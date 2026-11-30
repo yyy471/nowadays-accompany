@@ -2,9 +2,59 @@ import { createHash, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { extractMcpWebFragments, parseWebJson } from "../../domain/web-reading.js";
 
+/** 自主活动窗口不是用户可直接操作的对话窗口，其证据沿用原有整理规则。 */
+export const INTERNAL_WINDOW_SOURCE = "nowadays-autonomy";
+
 /** 查询方将 messages、windows 分别命名为 m、w；整理和跨窗口回查共用实际发表条件。 */
-export const SPOKEN_REPLY_SQL = `w.source <> 'nowadays-autonomy' AND m.sender = 'assistant'
+export const SPOKEN_REPLY_SQL = `w.source <> '${INTERNAL_WINDOW_SOURCE}' AND m.sender = 'assistant'
   AND m.status IN ('completed', 'interrupted') AND length(trim(m.content)) > 0`;
+
+/** 消息所属轮次：用户消息按处理执行归属，未处理时回退实际领取执行；助手消息按自身执行归属。 */
+function messageOwnerExecutionSql(alias: string): string {
+  return `(CASE WHEN ${alias}.sender = 'user'
+    THEN COALESCE(${alias}.processed_by_execution_id, ${alias}.claimed_by_execution_id, ${alias}.execution_id)
+    ELSE ${alias}.execution_id END)`;
+}
+
+/**
+ * DL-204：直接聊天窗口末轮与软删消息的证据整理屏蔽条件。
+ *
+ * - 软删消息的证据不再进入整理，也不回写既有事件；
+ * - 直接聊天窗口最新轮的证据暂缓整理：窗口实际存在执行轮次（最新消息归属执行）
+ *   时才成立。尚未被执行的用户消息在提交阶段还未登记证据，因此不会被误整理；
+ * - 同一窗口接受新一轮后，最新执行变为新轮，上一轮自然放行；
+ * - 删空末轮仍以末条消息定位所属执行，旧轮继续按已放行范围整理；
+ * - 自主活动窗口、工具回执与角色互聊证据不受影响。
+ *
+ * 调用方以 `NOT (${evidenceRoundShieldSql(alias)})` 过滤候选与待整理计数；
+ * 已整理证据不在此处重置，迁移与存量数据保持原状态。
+ */
+export function evidenceRoundShieldSql(alias = "er"): string {
+  const owner = messageOwnerExecutionSql("m");
+  return `(
+    ${alias}.source_kind = 'message' AND EXISTS (
+      SELECT 1
+        FROM messages m
+        JOIN windows w ON w.window_id = m.window_id
+       WHERE m.message_id = ${alias}.source_id
+         AND w.role_id = ${alias}.role_id
+         AND (
+           m.deleted_at IS NOT NULL
+           OR (
+             w.source <> '${INTERNAL_WINDOW_SOURCE}'
+             AND ${owner} IS NOT NULL
+             AND ${owner} = (
+               SELECT ${messageOwnerExecutionSql("lm")}
+                 FROM messages lm
+                WHERE lm.window_id = m.window_id
+                ORDER BY lm.sequence DESC
+                LIMIT 1
+             )
+           )
+         )
+    )
+  )`;
+}
 
 interface MessageEvidenceRow {
   message_id: string;

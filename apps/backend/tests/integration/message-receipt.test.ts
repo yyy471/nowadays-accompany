@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { listen } from "../../src/bootstrap/app.js";
 import { createFixture, createFixtureWithModel, deferred, type Fixture } from "../fixtures/conversation-fixture.js";
-import type { ModelEvent } from "../../src/domain/model.js";
+import type { ModelEvent, ModelPort, ModelRequest } from "../../src/domain/model.js";
 
 interface ApiResult {
   status: number;
@@ -87,6 +87,104 @@ test("失败可按原消息恢复，保留已展示的半句，过期及跨窗�
     assert.equal(errorCode(await api(base, "POST", retry, { executionId: failed.executionId })), "REPLY_RETRY_STALE");
     assert.equal(calls, 2);
   } finally { release.resolve(); await fixture.close(); }
+});
+
+test("编辑失败消息后按消息编号直接重试，绕开原提交正文哈希", { timeout: 30_000 }, async () => {
+  let calls = 0;
+  const requests: ModelRequest[] = [];
+  const model: ModelPort = {
+    async *stream(request: ModelRequest): AsyncIterable<ModelEvent> {
+      requests.push(request);
+      calls += 1;
+      if (calls === 1) {
+        yield { type: "text_delta", text: "半句失败" };
+        throw Error("offline interruption");
+      }
+      yield { type: "text_delta", text: "重试后完成" };
+      yield { type: "completed", stopReason: "stop" };
+    },
+  };
+  const fixture = createFixtureWithModel(model);
+  try {
+    const { roleId, windowId } = fixture;
+    const base = await start(fixture);
+    const route = `/v1/roles/${roleId}/windows/${windowId}/messages`;
+    const submissionId = randomUUID();
+    const received = await submit(base, roleId, windowId, {
+      content: "原始提问",
+      submissionId,
+    });
+    const messageId = (received.body.message as { messageId: string })
+      .messageId;
+    await fixture.app.conversation.waitForIdle(roleId);
+
+    const failed = (await api(base, "GET", route)).body.failedReply as {
+      executionId: string;
+      messageId: string;
+    };
+    assert.equal(failed.messageId, messageId);
+
+    // 编辑后正文与原 submissionHash 不同，直接重试不能再走提交去重。
+    const edited = await api(
+      base,
+      "PATCH",
+      `${route}/${messageId}`,
+      { content: "改过的提问" },
+    );
+    assert.equal(edited.status, 200);
+    assert.equal(edited.body.previousContent, "原始提问");
+    assert.equal(
+      (edited.body.message as { content: string }).content,
+      "改过的提问",
+    );
+    assert.equal(
+      (edited.body.message as { submissionId: string }).submissionId,
+      submissionId,
+    );
+
+    // 新客户端只带消息编号；旧客户端可继续携带 executionId。
+    const retried = await api(base, "POST", `${route}/${messageId}/retry`);
+    assert.equal(retried.status, 200);
+    assert.equal(
+      (retried.body.message as { content: string; submissionId: string })
+        .content,
+      "改过的提问",
+    );
+    assert.equal(
+      (retried.body.message as { submissionId: string }).submissionId,
+      submissionId,
+    );
+    assert.equal(
+      errorCode(
+        await api(base, "POST", `${route}/${messageId}/retry`, {
+          executionId: failed.executionId,
+        }),
+      ),
+      "REPLY_RETRY_STALE",
+    );
+
+    await fixture.app.conversation.waitForIdle(roleId);
+    assert.equal(calls, 2);
+    const lastUser = requests[1]?.messages.find(
+      (message) => message.role === "user",
+    );
+    assert.equal(
+      lastUser !== undefined && lastUser.role === "user"
+        ? lastUser.content
+        : null,
+      "改过的提问",
+    );
+    const done = (await api(base, "GET", route)).body;
+    assert.equal(done.failedReply, null);
+    assert.equal(
+      (done.items as { sender: string }[]).filter(
+        (message) => message.sender === "user",
+      ).length,
+      1,
+    );
+  } finally {
+    await fixture.close();
+  }
 });
 
 async function submit(

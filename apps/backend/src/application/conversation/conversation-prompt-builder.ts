@@ -23,17 +23,21 @@ import { engineeringWait } from "../../storage/conversation/engineering-jobs.js"
 import { splitRoleCardForDialogue } from "../role/role-card-dialogue.js";
 import type { AgentSystemPrompt } from "./agent-context.js";
 import type { ConversationContext } from "./conversation-internal-types.js";
+import { voiceEmotionEngineHint } from "./segment-annotation-service.js";
 import {
   formatWindowRollingSummary,
   type WindowContextStateRecord,
 } from "./window-context-cycle.js";
 
+/** DL-203：故事自动推进没有用户发言时补足协议输入的门控文案，不写入消息或记忆证据。 */
+export const STORY_CONTINUE_INPUT =
+  "〔应用触发：故事自动推进〕没有新的用户发言。请承接既有故事，自然续写下一段。";
+
 /**
  * 会话提示词与上下文组装：纯构造逻辑，只依赖注入的查询/时间配置，
  * 不保存任何跨轮可变业务状态。
  */
-export class ConversationPromptBuilder {
-  constructor(private readonly ctx: ConversationContext) {}
+export class ConversationPromptBuilder {  constructor(private readonly ctx: ConversationContext) {}
 
   async autoRecall(
     roleId: string,
@@ -190,7 +194,14 @@ export class ConversationPromptBuilder {
       current:
         current === null
           ? null
-          : { outfitId: current.outfitId, name: current.name },
+          : {
+              outfitId: current.outfitId,
+              name: current.name,
+              sprites: current.sprites.map((sprite) => ({
+                assetId: sprite.assetId,
+                displayName: sprite.displayName,
+              })),
+            },
       items: outfits.map((outfit) => ({
         outfitId: outfit.outfitId,
         name: outfit.name,
@@ -247,10 +258,26 @@ export class ConversationPromptBuilder {
     segmentHalt: AgentSegmentStopKind | null;
     /** 当前窗口周期滚动摘要状态（DL-202 Layer 2 周期稳定材料）。 */
     windowContextState?: WindowContextStateRecord | null;
+    /** 本执行开始时固化的对话模式快照（DL-203）。 */
+    dialogueMode?: "chat" | "story";
+    /** 本次是否由无用户消息的故事自动推进触发（DL-203）。 */
+    storyContinue?: boolean;
+    /**
+     * DL-206 主对话内联演出：只列当前服饰可用差分；语音开启时才要求附带
+     * 简短语音情绪。为 null 时（自主活动等）不注入演出标记要求。
+     */
+    inlinePerformance?: {
+      sprites: readonly { assetId: string; displayName: string }[];
+      voiceEmotion: boolean;
+      /** 当前生效语音引擎；与后台标注共用措辞，未识别时按默认 CosyVoice3 处理。 */
+      ttsEngine?: string | null;
+    } | null;
   }): AgentSystemPrompt {
     const optional: Array<AgentSystemPrompt["optional"][number]> = [];
     const userMessages = input.pendingMessages.map((message) => message.content);
     const adminSeat = isAdminSeat(input.roleContext.builtinKey);
+    // 自主活动里的角色互聊分支不面向用户，收尾提示保持原样。
+    const exchange = input.tools.some((tool) => tool.name === "role_chat_reply");
     const card = splitRoleCardForDialogue(
       input.roleContext.definitionText,
       input.roleContext.definitionPayload,
@@ -337,14 +364,18 @@ export class ConversationPromptBuilder {
     const turnRequiredLines: string[] = [
       `当前状态（版本 ${input.roleContext.stateVersion}）：${JSON.stringify(input.roleContext.state)}`,
       `当前时间：${this.ctx.now().toISOString()}`,
-      input.autonomy === null
-        ? "直接回应眼前的话。平常聊天可以只有台词，意思说完就停。确有动作值得让对方看见时，用星号标出。最近已反复出现的姿态和话尾可以省去，别换个近义词再演一遍。对方要听原话、约好的暗号，或人物有意重申自己的立场时，可以照说。"
-        : "这次思考和收尾文字只记入自己的活动。想独处时可以安静结束，把心情留在私下；只有此刻确实想把某件事告诉对方，才另用主动分享工具发消息。",
+      input.autonomy !== null
+        ? "这次思考和收尾文字只记入自己的活动。想独处时可以安静结束，把心情留在私下；只有此刻确实想把某件事告诉对方，才另用主动分享工具发消息。"
+        : input.dialogueMode === "story"
+          ? input.storyContinue === true
+            ? "当前是故事模式的自动推进：本轮没有新的用户发言。请承接已有情节，以小说式叙述续写下一段：默认写成几段自然分段、彼此连贯且内容充实的叙述，兼顾旁白、对白、动作与环境，并推进与当前情节相关的进展；本轮没有硬性字数要求，用户明确要求放慢节奏或只写短片时按其节奏处理。不要复述旧段，不要替用户决定言行，也不要输出用户侧发言。"
+            : "当前是故事模式：请以小说式叙述承接上下文推进情节，默认写成几段自然分段、彼此连贯且内容充实的叙述，兼顾旁白、对白、动作与环境，并推进与当前情节相关的进展；本轮没有硬性字数要求，用户明确要求放慢节奏或只写短片时按其节奏处理。不要替用户决定言行，也不要输出用户侧发言。"
+          : "直接回应眼前的话。平常聊天可以只有台词，意思说完就停。确有动作值得让对方看见时，用星号标出。最近已反复出现的姿态和话尾可以省去，别换个近义词再演一遍。对方要听原话、约好的暗号，或人物有意重申自己的立场时，可以照说。",
     ];
     if (card.onDemandReference !== null) {
       turnRequiredLines.push(card.onDemandReference);
     }
-    if (input.autonomy === null) {
+    if (input.autonomy === null && input.storyContinue !== true) {
       turnRequiredLines.push(
         "本轮用户已发送的消息已按顺序放在对话历史中；同一窗口的多条未处理消息应共同判断和回应。",
       );
@@ -388,12 +419,17 @@ export class ConversationPromptBuilder {
       turnRequiredLines.push(
         "这是一次自主活动：你按自己的安排醒来，不是用户刚发来新消息。",
         `本次自主安排的目标：${input.autonomy.intent}`,
-        input.tools.some((tool) => tool.name === "role_chat_reply")
+        exchange
           ? "轮到你向另一角色发言。会话记录、已发表的回复与记忆摘录都要按当时的说话人理解。被问到具体事实时，依据自己的记录回应；来源有冲突就说明分歧，找不到就说明记不清或请对方核实，不补写姓名、代号、地点等细节。"
           : "可以实际使用已启用工具做事并保存真实成果；需要时调用 autonomy_share 主动分享到主对话，或调用 autonomy_schedule 安排下一次，也可以不调用工具。",
         "可以保留尚无下一步的兴趣，等自己想继续或出现新线索再行动。",
         "不要虚构用户发言、离线经历或未实际发生的工具结果。",
       );
+      if (!exchange) {
+        turnRequiredLines.push(
+          "自主活动窗口里的收尾文字用户看不到。暂停后若确实需要用户拍板或补充信息，先在调用 task_pause 之前用 autonomy_share 把具体问题发到主对话；只是内部阶段完成或按计划稍后继续，保留进度摘要即可，不必额外分享。",
+        );
+      }
       if (input.autonomy.resumed) {
         turnRequiredLines.push(
           "这是额度恢复或中断后继续的自主任务；先结合最新情况与已有结果重新评估，不重复已完成操作。",
@@ -420,6 +456,34 @@ export class ConversationPromptBuilder {
         );
       }
     }
+    if (input.inlinePerformance !== undefined && input.inlinePerformance !== null) {
+      const { sprites, voiceEmotion, ttsEngine } = input.inlinePerformance;
+      if (sprites.length > 0 || voiceEmotion) {
+        turnRequiredLines.push(
+          "本轮可在句段正文前输出演出标记；系统会在展示、保存和后续输入前剥离，用户看不到标记，也不要解释标记本身。",
+        );
+        if (sprites.length > 0) {
+          const list = sprites
+            .map((sprite) => `${sprite.displayName}（id=${sprite.assetId}）`)
+            .join("、");
+          turnRequiredLines.push(
+            `当前服饰可用差分：${list}。`,
+            "差分标记只写在对应句段正文之前：[[nd:sprite=差分id]]。表情延续到下一个标记；不需要切换的句段不要重复标注。没有合适差分或不确定时不要输出 sprite，系统会回退默认立绘。",
+          );
+        }
+        if (voiceEmotion) {
+          turnRequiredLines.push(
+            "本轮已开启角色语音：每句台词前用 voice=简短情绪一并标注（如 [[nd:voice=温柔]]）；旁白不需要 voice。",
+            `- 语音情绪指令${voiceEmotionEngineHint(ttsEngine)}`,
+          );
+        }
+        if (sprites.length > 0 && voiceEmotion) {
+          turnRequiredLines.push(
+            "同一句同时需要差分和语音时合并为一个标记：[[nd:sprite=差分id;voice=情绪]]。",
+          );
+        }
+      }
+    }
     if (input.recallBriefs.length > 0) {
       optional.push("自动召回的相关长期记忆概况（不是完整原文）：");
       for (const brief of input.recallBriefs) {
@@ -444,7 +508,12 @@ export class ConversationPromptBuilder {
       optional.push(`扩展资源提示：${input.warnings.join("；")}`);
     }
     if (input.segmentHalt !== null) {
-      turnRequiredLines.push(`本段收尾（${input.segmentHalt}）：${segmentHaltInstruction(input.segmentHalt)}`);
+      turnRequiredLines.push(
+        `本段收尾（${input.segmentHalt}）：${segmentHaltInstruction(input.segmentHalt, {
+          autonomous: input.autonomy !== null,
+          exchange,
+        })}`,
+      );
     }
 
     const stablePrefix = stableLines.join("\n");
@@ -467,7 +536,12 @@ export class ConversationPromptBuilder {
 interface OutfitBrief {
   localDate: string;
   reviewedToday: boolean;
-  current: { outfitId: string; name: string } | null;
+  current: {
+    outfitId: string;
+    name: string;
+    /** DL-206：当前服饰可用差分，用于主对话内联演出提示。 */
+    sprites: Array<{ assetId: string; displayName: string }>;
+  } | null;
   items: Array<{
     outfitId: string;
     name: string;
@@ -582,14 +656,24 @@ export function truncate(value: string, limit: number): string {
 }
 
 /** 收尾轮的系统指令：只产出面向用户的说明，不再派发工具。 */
-function segmentHaltInstruction(kind: AgentSegmentStopKind): string {
+function segmentHaltInstruction(
+  kind: AgentSegmentStopKind,
+  scope: { autonomous: boolean; exchange: boolean } = {
+    autonomous: false,
+    exchange: false,
+  },
+): string {
   switch (kind) {
     case "round_limit":
       return "已达到单段执行轮次上限，本轮不得再调用任何工具。请用简短文字说明已完成的步骤、当前真实结果与接下来会继续推进的部分，任务会自动接着执行。";
     case "continue_requested":
       return "本轮已声明分段续行，不得再调用任何工具。请用简短文字说明当前进展与下一段要做的事，任务会自动接着执行。";
     case "pause_requested":
-      return "本轮已调用 task_pause 暂停任务，不得再调用任何工具。请只输出面向用户的澄清提问或进度说明，等待用户答复后接回同一任务。";
+      // 自主活动窗口不是用户直接对话：收尾文字只是内部记录，真正需要用户回应时
+      // 必须在暂停前用 autonomy_share 发出问题。角色互聊分支保持原有收尾文案。
+      return scope.autonomous && !scope.exchange
+        ? "本轮已调用 task_pause 暂停任务，不得再调用任何工具。这里的文字只作为自主活动的内部进度记录，用户看不到；若需要用户回应，应在暂停前用 autonomy_share 发出具体问题。请简要写下当前进度和等待事项。"
+        : "本轮已调用 task_pause 暂停任务，不得再调用任何工具。请只输出面向用户的澄清提问或进度说明，等待用户答复后接回同一任务。";
     case "circuit_breaker":
       return "本轮连续失败已触发熔断，不得再调用任何工具。请如实说明遇到的障碍、已保存的真实进度，并请用户决定是否调整目标或取消任务。";
   }

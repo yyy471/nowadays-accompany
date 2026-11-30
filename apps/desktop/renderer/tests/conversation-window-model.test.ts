@@ -57,6 +57,15 @@ test("过场图失败保留可操作的错误码，供界面直达生图设置",
   });
 });
 
+test("自动任务的排队与规划阶段进入所属回复加载态，并保留旧图可查看", () => {
+  const autoQueued = { id: "q", messageId: "m1", mode: "background", status: "generating", source: "auto", assetUrl: null };
+  assert.deepEqual(targetModule.sceneFeedback([autoQueued], new Set(), new Map(), "m1"), { pending: true, error: null });
+  const old = { id: "old", messageId: "m1", mode: "background", status: "succeeded" };
+  // 仍在生成时不覆盖旧图，重画图标按成功图出现。
+  assert.equal(targetModule.sceneForEachReply([old, autoQueued]).get("m1"), old);
+  assert.deepEqual(targetModule.sceneFeedback([old, autoQueued], new Set(), new Map(), "m1"), { pending: true, error: null });
+});
+
 test("历史结构化消息按保存的原文重建，历史与实时的行标识相同", () => {
   const text = "### 权限\n\n- **查看**状态";
   const registry = targetModule.createRowIdRegistry();
@@ -309,7 +318,13 @@ test("过场图任务映射到同轮句段区间与素材地址", async () => {
 
   const skipped = sceneView({ ...base, status: "skipped", result: null }, grouped, "r1");
   assert.equal(skipped, null);
-  assert.equal(sceneView({ ...base, trigger: "auto", status: "planning" }, grouped, "r1"), null);
+  // 自动任务排队／规划阶段也进入加载态，与手动一致，避免前端出现假可点入口（DL-189）。
+  for (const status of ["queued", "planning"]) {
+    const autoPending = sceneView({ ...base, trigger: "auto", status, result: null }, grouped, "r1");
+    assert.equal(autoPending.status, "generating");
+    assert.equal(autoPending.source, "auto");
+    assert.equal(autoPending.assetUrl, null);
+  }
 
   const missing = sceneView({ ...base, startSegmentId: "unknown", endSegmentId: "unknown", status: "failed" }, grouped, "r1");
   assert.equal(missing.start, -1);

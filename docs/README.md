@@ -118,6 +118,8 @@ docs/
 
 ### 05 · 模型配置、首次启动与对话演出修复（`archive/05-model-settings-and-dialogue/`，`268`–`276`）
 
+近期排查与开发记录：[Vertex 响应故障及过场图 16k 规划](./archive/05-model-settings-and-dialogue/vertex-scene-failure-investigation.md)。
+
 <details>
 <summary>展开 05 专项 9 份文档索引（`268`–`276`）</summary>
 
@@ -209,6 +211,8 @@ docs/
 </details>
 
 ### 02 · 桌面基础重构、关系藏页与动态页（`archive/02-desktop-ui-and-relations/`，含 `403`）
+
+近期开发方案：[全页示例对齐、对话与设置](./archive/02-desktop-ui-and-relations/demo-dialogue-settings-development-plan.md)。
 
 <details>
 <summary>展开 02 专项文档索引</summary>

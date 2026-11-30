@@ -78,6 +78,8 @@ async function checkLayout(page) {
         if (el.scrollWidth > el.clientWidth + 2) issues.push(el.className + ' overflows by ' + (el.scrollWidth-el.clientWidth));
       }
       for (const el of document.querySelectorAll('.role-entry-name em,.role-entry-figure,.role-entry-meta')) {
+        // 矮窗会收起席位装饰字；未渲染元素没有可比较的几何，不能算作溢出。
+        if (!el.getClientRects().length) continue;
         const r = el.getBoundingClientRect(), card = el.closest('button').getBoundingClientRect();
         if (r.right > card.right+1 || r.left < card.left-1 || r.bottom > card.bottom+1) issues.push(el.className || el.tagName);
       }

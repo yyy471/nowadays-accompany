@@ -113,6 +113,7 @@ Skill 包目录与可写工作空间须位于互不包含的目录中。两者�
 
 ### 3.3 记忆形成、容量预算、检索与主客观演化（`GAP-04`、`GAP-06`、`306`）
 
+- **直接对话末轮（DL-204，待落地）**。最新可操作轮暂缓整理，同一窗口接受新一轮后放行转为只读的上一轮。已有触发方式都按已放行的范围执行；已放行轮继续只读。见 [开发方案](../archive/02-desktop-ui-and-relations/demo-dialogue-settings-development-plan.md)。
 - **触发、串行与模型继承**：证据在消息入库与工具结算时写入 `evidence_records` 并按当时配置时区固定 `experience_date`。同一角色经 `idx_memory_batch_single_running` 与 [MemoryRuntime](../../apps/backend/src/application/memory/memory-runtime.ts#L60-L413) 双重约束保持单批串行且不阻塞聊天。触发条件为同窗待处理消息 `>=50`（`message_threshold`）、`>=30` 且停歇 `60s`（`idle`）、任务进入 `completed`/`failed` 或晚到工具结果补记（`task_end`）及 `manual`。模型通过 `resolveMemory` 取启用的 `memory_model`，未单独绑定则继承 `chat_model`；缺绑定、角色删除中或模型维护时保留触发与进度、暂不调度；失败按 `[30s, 2m, 10m, 1h]` 退避（之后维持 1 小时），**不自动换模型**；角色目录暂时缺失或 `SQLITE_BUSY` 时暂停轮询并保留启动恢复标记（[283 §26](../archive/06-workflow-simplification/283-278-workflow-simplification-independent-review.md#26-306-补修独立复验)）。
 - **容量分批与严谨 JSON 校验（`GAP-04`／`R06`）**：[MemoryService](../../apps/backend/src/application/memory/memory-service.ts#L112-L345) 在绑定模型声明 `maxInputChars`／`maxOutputChars` 时，按完整请求（系统提示 ＋ `1000` 骨架冗余 ＋ 候选元数据 ＋ JSON 转义后证据分段 `memory_evidence_segments` ＋ 输出预留）核算预算并在发送前复检 `assertRequestCapacity`；未声明时使用保守默认（`DEFAULT_MEMORY_BUDGET_CHARS = 24_000`、`DEFAULT_OUTPUT_RESERVE_CHARS = 4_000`、`requestOverheadChars = 2_000`）。每子批校验严格 JSON schema 后原子提交并推进证据状态，任一操作失败整批回滚（已提交前序子批保留）。
 - **混合检索与实际召回**。角色可按关键词、日期、人物和地点取回经历、日常摘要与日记。检索先登记候选，模型接受请求后按实际出站内容更新送达状态。自动概况、工具结果与原任务续行共用这套规则。同一次执行读同一条只计一次，容量裁掉的正文、仅供回查的编号及人工查找均不增加计数。[检索服务](../../apps/backend/src/application/memory/memory-query-service.ts) · [上下文裁选](../../apps/backend/src/application/conversation/agent-context.ts)
@@ -202,6 +203,10 @@ Skill 包目录与可写工作空间须位于互不包含的目录中。两者�
 互聊召回使用话题和对方最新一轮发言。为衔接尚未整理的近期对话，角色还可参考自己在本机直接窗口已发表的相关回复摘录。摘录携带发言时间，占用该次互聊的可选上下文。发言只能证明当时说过，核对具体事实时应保留来源与不确定性。
 
 `GET /v1/role-exchanges` 按开始时间倒序返回去重摘要，支持 `from`、`to`、`limit` 和 `offset`。`GET /v1/role-exchanges/:sessionId` 返回该次会话和按轮次排列的完整记录。动态页在「全部」和「往来」中按会话展示，单方删除后沿用另一方的存证和姓名快照。
+
+### 3.14 动态待回复与任务续行（DL-208，待落地）
+
+角色已发出的直接对话消息与任务等待关联后，动态页显示「等你回复」及活动进度。动态详情和对话回复同一提问时只写入一条答复记录。服务端接收答复后同步结束本次等待并按原任务编号恢复执行，任务进度继续在动态详情展示。见 [开发方案](../archive/02-desktop-ui-and-relations/demo-dialogue-settings-development-plan.md)。
 
 ## 4. 已验证范围、未实现／未验证边界与验证命令
 

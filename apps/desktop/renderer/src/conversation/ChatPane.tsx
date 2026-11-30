@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
-import { Button, Icon, useMotionPolicy } from '../ui';
+import { Button, Icon, IconButton, useMotionPolicy } from '../ui';
 import { errorDescriptions } from '../lib/error-descriptions';
 import { VoiceWave } from '../ui/voice-wave';
 import { dayKey, dateLabel } from './history';
@@ -11,6 +11,7 @@ import { syncMessageFeather } from './message-scroll';
 import type { SceneLayerMode } from './performance';
 import type { ConversationSnapshot } from './use-window-session';
 import { shouldAdvanceFromClick, shouldAdvanceFromKey } from './advance';
+import { canOfferStoryContinue, storyFailureText, storySubmissionText, storyWaitText } from './story-continue';
 import '../styles/conversation-feedback.css';
 import { PhotoDevelopment } from '../ui/photo-development';
 
@@ -34,6 +35,9 @@ export function ChatPane({
   location,
   dateNotice,
   requestDraftFocus,
+  awaitingReplyIds,
+  replyTarget,
+  onReplyTarget,
   initialDraft,
   onDraftChange,
   recoveredDraft,
@@ -44,6 +48,7 @@ export function ChatPane({
   onScrollFollow,
   onLatest,
   onSend,
+  onStoryContinue,
   onTyping,
   onLoadOlder,
   onAdvance,
@@ -51,8 +56,8 @@ export function ChatPane({
   onSpeaker,
   onGenerateScene,
   onRetryScene,
+  onRegenerateScene,
   onOpenScene,
-  notice,
   waitReason,
   roleStopped,
   resuming,
@@ -61,6 +66,12 @@ export function ChatPane({
   onConfigureModel,
   onRetryWaiting,
   onRetryFailedReply,
+  onRetryStoryContinue,
+  onEditMessage,
+  onDeleteMessage,
+  onRegenerateMessage,
+  replySettled,
+  onDismissReplySettled,
 }: {
   snapshot: ConversationSnapshot;
   pendingVoiceId: number | null;
@@ -71,6 +82,11 @@ export function ChatPane({
   location: DialogueLocation | null;
   dateNotice: string | null;
   requestDraftFocus: number;
+  /** DL-208：当前窗口由 task API 投影的真实助手提问锚点。 */
+  awaitingReplyIds: ReadonlySet<string>;
+  /** 已选中的动态提问；发送时沿原路径携带 replyToMessageId。 */
+  replyTarget: string | null;
+  onReplyTarget: (messageId: string | null) => void;
   initialDraft: string;
   onDraftChange: (value: string) => void;
   recoveredDraft: { value: string; sequence: number } | null;
@@ -83,6 +99,8 @@ export function ChatPane({
   onScrollFollow: (follow: boolean) => void;
   onLatest: () => void;
   onSend: (text: string) => boolean;
+  /** 空输入时推进一次故事续写；不产生用户消息。 */
+  onStoryContinue: () => boolean;
   onTyping: () => void;
   onLoadOlder: () => void;
   onAdvance: () => void;
@@ -90,9 +108,9 @@ export function ChatPane({
   onSpeaker: (row: PerfRow) => void;
   onGenerateScene: (messageId: string) => void;
   onRetryScene: (messageId: string, mode: SceneLayerMode) => void;
+  /** 已有成图时重画：沿用该图原有图层，并在生成期间保留旧图。 */
+  onRegenerateScene: (scene: PerfScene) => void;
   onOpenScene: (scene: PerfScene) => void;
-  /** 衣柜与当前穿着的提示，例如未选择服饰或服饰没有差分。 */
-  notice?: string | null;
   /** 已收下但未安排回复的原因；显示等待原因与恢复入口。 */
   waitReason: string | null;
   /** 页面已知角色处于停止状态；发送被拒绝时也会进入同一恢复入口。 */
@@ -103,6 +121,17 @@ export function ChatPane({
   onConfigureModel: () => void;
   onRetryWaiting: () => void;
   onRetryFailedReply: () => void;
+  /** DL-203：按同一失败意图编号原位重试故事续写。 */
+  onRetryStoryContinue: () => void;
+  /** DL-204：保存最后一轮用户消息的新文字，返回是否成功。 */
+  onEditMessage: (messageId: string, content: string) => Promise<boolean>;
+  /** DL-204：删除最后一轮的指定消息，返回是否成功。 */
+  onDeleteMessage: (messageId: string) => Promise<boolean>;
+  /** DL-204：重新生成整轮助手回复，返回是否成功。 */
+  onRegenerateMessage: (messageId: string) => Promise<boolean>;
+  /** DL-208：另一处已结算当前提问；保留草稿并提示，下一次发送才作为普通消息。 */
+  replySettled: boolean;
+  onDismissReplySettled: () => void;
 }) {
   const policy = useMotionPolicy();
   const scroller = useRef<HTMLDivElement>(null);
@@ -119,6 +148,13 @@ export function ChatPane({
   const followRef = useRef(follow);
   followRef.current = follow;
   const advancing = snapshot.activeId !== null;
+  // 选中的动态提问仍须属于当前窗口；父层已按窗口投影，这里只做发送前一致性检查。
+  const replyingToTask = replyTarget !== null && awaitingReplyIds.has(replyTarget);
+  const latestTurn = snapshot.latestTurn;
+  // DL-204：最后一轮的行内编辑与进行中的删除/重生成。
+  const [editing, setEditing] = useState<{ messageId: string; value: string; busy: boolean } | null>(null);
+  const [operationBusy, setOperationBusy] = useState<string | null>(null);
+  const editComposing = useRef(false);
 
   useEffect(() => {
     if (!recoveredDraft || recoveredDraft.sequence <= recoveredSequence.current) return;
@@ -222,12 +258,66 @@ export function ChatPane({
     }
   };
 
+  /** 编辑最后一轮用户消息：定位到消息末端并聚焦输入框。 */
+  const beginEdit = (messageId: string, text: string) => {
+    setEditing({ messageId, value: text, busy: false });
+    setOperationBusy(null);
+    window.requestAnimationFrame(() => {
+      const article = [...rows.current.values()].find(element => element.dataset.messageId === messageId);
+      article?.scrollIntoView({ block: 'nearest' });
+      document.getElementById(`dialogue-edit-${messageId}`)?.focus({ preventScroll: true });
+    });
+  };
+
+  const cancelEdit = () => setEditing(null);
+
+  const onEditChange = (value: string) => {
+    setEditing(current => current === null ? current : { ...current, value });
+  };
+
+  const commitEdit = async (event: { preventDefault: () => void }) => {
+    event.preventDefault();
+    const current = editing;
+    if (current === null || current.busy) return;
+    const value = current.value.trim();
+    if (!value) return;
+    setEditing({ ...current, busy: true });
+    const saved = await onEditMessage(current.messageId, value);
+    setEditing(latest => saved ? null : latest === null ? null : { ...latest, busy: false });
+  };
+
+  const onEditKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      cancelEdit();
+      return;
+    }
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !editComposing.current && event.keyCode !== 229) {
+      event.preventDefault();
+      if (!event.repeat) void commitEdit(event);
+    }
+  };
+
+  /** 删除/重生成互斥，避免同一轮重复提交；成功后行由快照更新移除或重载。 */
+  const runOperation = async (messageId: string, action: () => Promise<boolean>) => {
+    if (operationBusy !== null) return;
+    setOperationBusy(messageId);
+    if (editing?.messageId === messageId) setEditing(null);
+    try {
+      await action();
+    } finally {
+      setOperationBusy(null);
+    }
+  };
+
   const submission = snapshot.submission;
   const firstReplyText = submission?.kind === 'retry'
     ? submission.awaitingReceipt ? '正在请求重新回复…' : '正在重新生成回复…'
-    : submission?.kind === 'send'
-      ? submission.awaitingReceipt ? '正在发送消息…' : '消息已接收，正在组织回复…'
-      : '正在组织回复…';
+    : submission?.kind === 'story'
+      ? storySubmissionText(submission.awaitingReceipt)
+      : submission?.kind === 'send'
+        ? submission.awaitingReceipt ? '正在发送消息…' : '消息已接收，正在组织回复…'
+        : '正在组织回复…';
   // 请求回执与首句等待分开，已展示的回复继续使用逐句反馈。
   const waitingText = !advancing
     ? null
@@ -257,6 +347,14 @@ export function ChatPane({
   let lastDay = '';
   // 已停止、等待恢复或发送被拒绝都提供同一处恢复入口（283 §4 R07）。
   const stoppedNotice = roleStopped || waitReason === 'ROLE_STOPPED' || snapshot.roleRejected;
+  const storyWaiting = snapshot.waitKind === 'story' && waitReason !== null;
+  // 输入为空、故事模式且开启自动推进时才提供一次「推进故事」；有草稿走普通发送。
+  const storyContinueAvailable = canOfferStoryContinue({
+    dialogueMode: snapshot.dialogueMode,
+    storyAutoContinue: snapshot.storyAutoContinue,
+    draft: draftValue,
+    busy: advancing || waitReason !== null || snapshot.roleRejected || replyingToTask || snapshot.storyRetry !== null
+  });
   const replyError = snapshot.failedReply && errorDescriptions.get(snapshot.failedReply.errorCode);
   return <div className="dialogue-chat">
     <div className="dialogue-messages-wrap">
@@ -278,6 +376,9 @@ export function ChatPane({
         const divider = key !== lastDay;
         lastDay = key;
         const isLive = liveRowId === row.id;
+        const awaitingReply = row.role === 'assistant' && lastOfRound.get(row.messageId) === row.id
+          && awaitingReplyIds.has(row.messageId);
+        const replying = awaitingReply && replyTarget === row.messageId;
         const atEnd = row.role === 'assistant' && lastOfRound.get(row.messageId) === row.id && snapshot.activeId !== row.messageId && snapshot.availableRounds.has(row.messageId);
         const scene = atEnd ? scenesByReply.get(row.messageId) : undefined;
         const feedback = sceneFeedback(snapshot.scenes, snapshot.sceneRequests, snapshot.sceneRequestErrors, row.messageId);
@@ -285,14 +386,30 @@ export function ChatPane({
         const failure = atEnd ? feedback.error : null;
         const canDraw = atEnd && snapshot.sceneImagesAvailable && !!row.segmentId;
         const needsImageConfig = failure?.code === 'SCENE_IMAGE_NOT_CONFIGURED' || failure?.code === 'IMAGE_SERVICE_DISABLED';
+        // DL-204：文字操作只对当前窗口最后一轮开放；较早轮次无 capability 项即为只读。
+        const operation = latestTurn?.operations.get(row.messageId) ?? null;
+        const userTools = row.role === 'user' && operation !== null
+          && (operation.canEdit || operation.canDelete) && editing?.messageId !== row.messageId
+          ? operation : null;
+        const assistantTools = row.role === 'assistant' && lastOfRound.get(row.messageId) === row.id
+          && operation !== null && (operation.canDelete || operation.canRegenerate)
+          ? operation : null;
+        const editor = editing?.messageId === row.messageId ? editing : null;
+        // 回复末尾统一用小图标承载生成、查看与重画，悬停由 IconButton 的 title/aria-label 给出功能名。
+        const succeeded = scene?.status === 'succeeded' ? scene : null;
+        const sceneLabel = succeeded?.mode === 'background' ? '背景图' : '人物场景图';
         let sceneControl: ReactNode = null;
-        if (scene?.status === 'succeeded' || pending || failure || canDraw) sceneControl = <>
-          {scene?.status === 'succeeded' && <button type="button" className="dialogue-scene-chip" onClick={() => onOpenScene(scene)}>查看{scene.mode === 'background' ? '背景图' : '人物场景图'}</button>}
-          {pending ? <PhotoDevelopment state="pending" /> : failure ? <PhotoDevelopment state="failed" reason={failure.reason}
+        if (succeeded || pending || failure || canDraw) sceneControl = <>
+          {succeeded && <IconButton className="dialogue-scene-tool" icon="image" label={`查看${sceneLabel}`} onClick={() => onOpenScene(succeeded)} />}
+          {/* 生成中保留重画入口并置为忙碌，既拦截重复提交又不丢焦点；旧图仍可查看。 */}
+          {succeeded && <IconButton className="dialogue-scene-tool" icon="refresh" label="重新生成过场图" busy={pending} onClick={() => onRegenerateScene(succeeded)} />}
+          {!succeeded && pending ? <span className="dialogue-scene-pending" role="status"><span className="spinner" aria-hidden="true" />相纸显影中…</span> : null}
+          {failure ? <PhotoDevelopment state="failed" reason={failure.reason}
             actionLabel={needsImageConfig ? '去生图设置' : undefined}
             onAction={needsImageConfig ? onConfigureModel : undefined}
-            onRetry={needsImageConfig ? undefined : canDraw ? () => onRetryScene(row.messageId, failure.mode) : undefined} />
-            : !scene && canDraw ? <button type="button" className="dialogue-scene-chip" data-history-generate={row.messageId !== snapshot.latestSceneTarget || undefined} onClick={() => onGenerateScene(row.messageId)}><Icon name="image" size={15} />生成过场图</button> : null}
+            onRetry={!succeeded && !needsImageConfig && canDraw ? () => onRetryScene(row.messageId, failure.mode) : undefined} />
+            : !succeeded && !pending && canDraw ? <IconButton className="dialogue-scene-tool" icon="image" label="生成过场图"
+              data-history-generate={row.messageId !== snapshot.latestSceneTarget || undefined} onClick={() => onGenerateScene(row.messageId)} /> : null}
         </>;
         const located = location?.rowId === row.id ? location : null;
         const parts: ReactNode[] = [];
@@ -305,7 +422,21 @@ export function ChatPane({
           const voiceState = playingId === row.id ? 'playing' : pendingVoiceId === row.id ? 'synthesizing' : null;
           const voiceAction = voiceState === 'playing' ? '停止播放这句' : voiceState === 'synthesizing' ? '合成中，可取消' : '播放这句';
           parts.push(<div key={`speech-${row.id}`} className="dialogue-speech" data-live={isLive ? '' : undefined}>
-            <div className="dialogue-bubble"><ReplyContent row={row} /></div>
+            {editor ? <form className="dialogue-message-edit" onSubmit={event => void commitEdit(event)}>
+              <label className="sr-only" htmlFor={`dialogue-edit-${row.messageId}`}>编辑消息</label>
+              <textarea id={`dialogue-edit-${row.messageId}`} rows={2} maxLength={2000}
+                value={editor.value} disabled={editor.busy}
+                onChange={event => onEditChange(event.target.value)}
+                onCompositionStart={() => { editComposing.current = true; }}
+                onCompositionEnd={() => { editComposing.current = false; }}
+                onKeyDown={onEditKeyDown} />
+              <div className="dialogue-message-edit-actions">
+                <button type="button" className="dialogue-scene-chip" onClick={cancelEdit}>取消</button>
+                <button type="submit" className="dialogue-scene-chip" disabled={editor.busy || !editor.value.trim()}>
+                  {editor.busy ? '保存中…' : '保存'}
+                </button>
+              </div>
+            </form> : <div className="dialogue-bubble"><ReplyContent row={row} /></div>}
             {row.role === 'assistant' && !row.format && row.segmentId && <button type="button" className="dialogue-speaker" aria-label={`${voiceAction}：${row.text.slice(0, 28)}`} title={voiceUnavailable ? '尚未配置音色' : voiceAction}
               aria-disabled={voiceUnavailable || undefined}
               aria-busy={voiceState === 'synthesizing' || undefined} data-playing={voiceState === 'playing' ? '' : undefined} data-voice={voiceState ?? undefined} onClick={() => onSpeaker(row)}>
@@ -328,7 +459,27 @@ export function ChatPane({
           <div className="dialogue-message-content">
             {parts}
             {row.deliveredReceipt && <div className="dialogue-status" role="status">系统回执 · {row.deliveredReceipt}</div>}
-            {sceneControl && <div className="dialogue-round-tools" data-tools>{sceneControl}</div>}
+            {awaitingReply && <div className="dialogue-status dialogue-awaiting-reply" data-awaiting-reply={row.messageId}>
+              <span>来自动态的提问，等你回复。</span>
+              <button type="button" className="dialogue-scene-chip" aria-pressed={replying}
+                onClick={() => onReplyTarget(replying ? null : row.messageId)}>
+                <Icon name={replying ? 'close' : 'messages'} size={14} />
+                <span>{replying ? '取消回复' : '在这里回复'}</span>
+              </button>
+            </div>}
+            {userTools && <div className="dialogue-round-tools dialogue-message-tools" data-align="end" data-tools>
+              {userTools.canEdit && <IconButton className="dialogue-scene-tool" icon="edit" label="编辑消息" busy={operationBusy === row.messageId}
+                onClick={() => beginEdit(row.messageId, row.text)} />}
+              {userTools.canDelete && <IconButton className="dialogue-scene-tool" icon="trash" label="删除消息" busy={operationBusy === row.messageId}
+                onClick={() => void runOperation(row.messageId, () => onDeleteMessage(row.messageId))} />}
+            </div>}
+            {assistantTools !== null || sceneControl ? <div className="dialogue-round-tools" data-tools>
+              {assistantTools?.canRegenerate && <IconButton className="dialogue-scene-tool" icon="refresh" label="重新生成回复" busy={operationBusy === row.messageId}
+                onClick={() => void runOperation(row.messageId, () => onRegenerateMessage(row.messageId))} />}
+              {assistantTools?.canDelete && <IconButton className="dialogue-scene-tool" icon="trash" label="删除回复" busy={operationBusy === row.messageId}
+                onClick={() => void runOperation(row.messageId, () => onDeleteMessage(row.messageId))} />}
+              {sceneControl}
+            </div> : null}
             <time className="dialogue-time" title={`${dateCaption(key)} ${timeLabel(row.createdAt)}`}>{timeLabel(row.createdAt)}</time>
             {located && <span key={located.sequence} className="dialogue-location-ink" data-from-history={located.fromHistory || undefined} aria-hidden="true" />}
           </div>
@@ -352,23 +503,28 @@ export function ChatPane({
           : '上一条消息已保存，回复中断了。'}{replyError && <small>（{replyError}）</small>}</span>
         {!snapshot.failedReply.receiptSummary && <button type="button" onClick={onRetryFailedReply} disabled={stoppedNotice}>重新回复</button>}
       </div>}
+      {snapshot.storyRetry && !stoppedNotice && !snapshot.failedReply && !advancing && !waitReason ? <div className="dialogue-wait-notice" role="status" data-story-retry={snapshot.storyRetry.intentId}>
+        <span title={snapshot.storyRetry.errorCode ?? undefined}>{storyFailureText(snapshot.storyRetry.errorCode)}</span>
+        <button type="button" onClick={onRetryStoryContinue} disabled={stoppedNotice}>重新回复</button>
+      </div> : null}
       {waitReason || roleStopped || snapshot.roleRejected ? <div className="dialogue-wait-notice" role="status">
-        <span>{waitReason === 'MODEL_MISSING'
-          ? '消息已接收，但还没有可用的对话模型。'
-          : waitReason === 'ROLE_STOPPED'
-            ? '消息已接收。角色已停止，恢复活动后会继续处理。'
-            : waitReason === 'WINDOW_BLOCKED'
-              ? '消息已接收；这个窗口当前无法继续。'
-              : waitReason
-                ? '消息已接收，正在等待处理。'
-                : snapshot.roleRejected
-                  ? '角色已停止，消息还没有发送。恢复活动后请再发送一次。'
-                  : '角色已停止，恢复活动后即可继续对话。'}</span>
+        <span>{storyWaiting
+          ? storyWaitText(waitReason)
+          : waitReason === 'MODEL_MISSING'
+            ? '消息已接收，但还没有可用的对话模型。'
+            : waitReason === 'ROLE_STOPPED'
+              ? '消息已接收。角色已停止，恢复活动后会继续处理。'
+              : waitReason === 'WINDOW_BLOCKED'
+                ? '消息已接收；这个窗口当前无法继续。'
+                : waitReason
+                  ? '消息已接收，正在等待处理。'
+                  : snapshot.roleRejected
+                    ? '角色已停止，这次内容还没有发送。恢复活动后请再试一次。'
+                    : '角色已停止，恢复活动后即可继续对话。'}</span>
         {stoppedNotice ? <Button size="sm" busy={resuming} onClick={onResumeRole}>恢复活动</Button> : null}
         {waitReason === 'MODEL_MISSING' ? <button type="button" onClick={onConfigureModel}>配置对话模型</button> : null}
         {waitReason ? <button type="button" onClick={onRetryWaiting}>重试</button> : null}
       </div> : null}
-      {notice ? <p className="dialogue-outfit-notice" role="status">{notice}</p> : null}
       {advancing ? <div className="dialogue-advance-bar">
         {snapshot.canAdvance && !snapshot.awaiting ? <>
           <span className="dialogue-advance-meta">
@@ -383,9 +539,17 @@ export function ChatPane({
           <span>{waitingText || '正在组织回复…'}</span>
         </span>}
       </div> : <form className="dialogue-composer" onSubmit={submit}>
+            {replyingToTask ? <div className="dialogue-wait-notice" role="status">
+              <span>正在回复动态里的提问，发送后会结束这次等待。</span>
+              <button type="button" onClick={() => onReplyTarget(null)}>取消回复</button>
+            </div> : null}
+            {replySettled && !replyingToTask ? <div className="dialogue-wait-notice" role="status" data-reply-settled>
+              <span>这条提问已在另一处回复，草稿已保留；再发送一次会作为普通消息。</span>
+              <button type="button" onClick={onDismissReplySettled}>知道了</button>
+            </div> : null}
             <div className="dialogue-writing">
               <label className="sr-only" htmlFor="dialogue-draft">输入消息</label>
-              <textarea ref={draft} id="dialogue-draft" rows={2} maxLength={2000} placeholder="想说什么，就慢慢说。"
+              <textarea ref={draft} id="dialogue-draft" rows={2} maxLength={2000} placeholder={replyingToTask ? '写下对这条提问的答复…' : '想说什么，就慢慢说。'}
                 aria-describedby="dialogue-composer-hint"
                 spellCheck={false} value={draftValue} onChange={event => { setDraftValue(event.target.value); onDraftChange(event.target.value); resizeDraft(event.target); onTyping(); }}
                 onInput={event => resizeDraft(event.currentTarget)}
@@ -393,13 +557,17 @@ export function ChatPane({
                 onCompositionEnd={event => { composing.current = false; resizeDraft(event.currentTarget); }}
                 onKeyDown={onKeyDown} />
               <div className="dialogue-composer-row">
-                <span className="dialogue-composer-hint" id="dialogue-composer-hint">Enter 发送 · Shift + Enter 换行</span>
-                <button type="submit" className="dialogue-send" disabled={!draftValue.trim()} aria-disabled={!draftValue.trim()}>
+                <span className="dialogue-composer-hint" id="dialogue-composer-hint">{storyContinueAvailable
+                  ? '输入为空时可点「推进故事」继续情节'
+                  : 'Enter 发送 · Shift + Enter 换行'}</span>
+                {storyContinueAvailable ? <button type="button" className="dialogue-send dialogue-story-continue" onClick={() => onStoryContinue()}>
+                  <span>推进故事</span><Icon name="play" size={16} />
+                </button> : <button type="submit" className="dialogue-send" disabled={!draftValue.trim()} aria-disabled={!draftValue.trim()}>
                   <span>发送</span><Icon name="send" size={16} />
-                </button>
+                </button>}
               </div>
             </div>
-            {snapshot.error ? <p className="dialogue-reply-error" role="status">{snapshot.error}</p> : null}
+            {snapshot.error && !snapshot.storyRetry ? <p className="dialogue-reply-error" role="status">{snapshot.error}</p> : null}
           </form>}
     </div>
   </div>;

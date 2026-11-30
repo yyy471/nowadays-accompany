@@ -7,7 +7,6 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
 import Database from "better-sqlite3";
 import { createBackendApp, listen } from "../../src/bootstrap/app.js";
 import { parseBackendConfig, rolePaths } from "../../src/bootstrap/config.js";
@@ -424,75 +423,35 @@ test("V18 database migrates to V19 while preserving voice config, messages and S
   }
 });
 
-test("dialogue-first voiceEmotion runs without outfits, injects persona and history, omits narration, and Segment-0 waits for annotation", { timeout: 30_000 }, async () => {
+test("dialogue-first inline voiceEmotion runs without outfits, injects persona and history, omits narration, and synthesizes immediately", { timeout: 30_000 }, async () => {
   const fake = await startDualEngineFakeTts();
-  let callIndex = 0;
-  let annotationStarted = deferred<void>();
-  let releaseAnnotation = deferred<void>();
-  let holdSecondAnnotation = false;
   const recordedRequests: ModelRequest[] = [];
+  let callIndex = 0;
 
-  const gatedModel: ModelPort = {
+  const inlineModel: ModelPort = {
     async *stream(request: ModelRequest): AsyncIterable<ModelEvent> {
       recordedRequests.push(request);
       callIndex += 1;
-      // Call 1: turn 1 reply
+      // Turn 1：普通回复，不携带演出标记。
       if (callIndex === 1) {
         yield { type: "text_delta", text: "好呀，我刚才也在想这个！" };
         yield { type: "completed", stopReason: "stop" };
         return;
       }
-      // Call 2: turn 1 annotation
+      // Turn 2：DL-206 直接流内联情绪；旁白处也故意写 voice，验证服务端丢弃旁白情绪。
       if (callIndex === 2) {
-        const userMsg = request.messages[0];
-        const parsed = JSON.parse(userMsg && userMsg.role === "user" ? userMsg.content : "{}") as {
-          segments: Array<{ segmentId: string; kind: string }>;
-        };
         yield {
           type: "text_delta",
-          text: JSON.stringify({
-            segments: parsed.segments.map((s) => ({
-              segmentId: s.segmentId,
-              voiceEmotion: "明亮轻快带点期待",
-            })),
-          }),
+          text: "[[nd:voice=温柔轻声哄人]]哎呀，怎么这么辛苦。\n[[nd:voice=错误旁白情绪]]（她轻轻抱住你）\n[[nd:voice=温柔轻声哄人]]快坐下休息吧。",
         };
         yield { type: "completed", stopReason: "stop" };
         return;
       }
-      // Call 3: turn 2 reply (mixed speech + narration + speech)
-      if (callIndex === 3) {
-        yield {
-          type: "text_delta",
-          text: "哎呀，怎么这么辛苦。\n（她轻轻抱住你）\n快坐下休息吧。",
-        };
-        yield { type: "completed", stopReason: "stop" };
-        return;
-      }
-      // Call 4: turn 2 annotation (holds on gate so Segment-0 /speech must wait)
-      const userMsg = request.messages[0];
-      const parsed = JSON.parse(userMsg && userMsg.role === "user" ? userMsg.content : "{}") as {
-        segments: Array<{ segmentId: string; kind: string; text: string }>;
-      };
-      if (holdSecondAnnotation) {
-        annotationStarted.resolve();
-        await releaseAnnotation.promise;
-      }
-      yield {
-        type: "text_delta",
-        text: JSON.stringify({
-          segments: parsed.segments.map((s) => ({
-            segmentId: s.segmentId,
-            // Deliberately attempt to annotate narration too to verify server filters narration out
-            voiceEmotion: s.kind === "narration" ? "错误旁白情绪" : "温柔轻声哄人",
-          })),
-        }),
-      };
-      yield { type: "completed", stopReason: "stop" };
+      throw new Error(`unexpected model call ${callIndex}`);
     },
   };
 
-  const fixture = createFixtureWithModel(gatedModel);
+  const fixture = createFixtureWithModel(inlineModel);
   const sseAbort = new AbortController();
   try {
     const port = await listen(fixture.app.server, 0, "127.0.0.1");
@@ -519,19 +478,14 @@ test("dialogue-first voiceEmotion runs without outfits, injects persona and hist
     });
     assert.equal(saved.status, 200);
 
-    // Turn 1: establishes preceding context
+    // Turn 1: establishes preceding context；直接对话只发一次主回复调用。
     fixture.app.conversation.submitMessage(fixture.roleId, fixture.windowId, {
       content: "今晚要不要一起吃火锅？",
       submissionId: randomUUID(),
       sourcePlatform: "nowadays",
     });
     await fixture.app.conversation.waitForIdle(fixture.roleId);
-    assert.equal(recordedRequests.length, 2);
-
-    // Prepare gated annotation for Turn 2
-    annotationStarted = deferred<void>();
-    releaseAnnotation = deferred<void>();
-    holdSecondAnnotation = true;
+    assert.equal(recordedRequests.length, 1);
 
     // Subscribe to SSE before turn 2
     const sseRes = await fetch(
@@ -547,53 +501,61 @@ test("dialogue-first voiceEmotion runs without outfits, injects persona and hist
       submissionId: randomUUID(),
       sourcePlatform: "nowadays",
     });
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
 
-    // Wait until annotation call has actually entered gatedModel (reply already completed)
-    await annotationStarted.promise;
+    // 内联演出不再派生独立标注调用：两轮共两次主回复调用。
+    assert.equal(recordedRequests.length, 2);
 
     const assistantTurn2 = fixture.app.services.messages
       .list(fixture.roleId, fixture.windowId, 0, 50)
       .items.filter((m) => m.sender === "assistant")
       .at(-1);
     assert.ok(assistantTurn2);
-    const detailWhilePending = fixture.app.services.messages.get(
+    const detail = fixture.app.services.messages.get(
       fixture.roleId,
       fixture.windowId,
       assistantTurn2.messageId,
     );
-    const speechSeg0 = detailWhilePending.segments.find((s) => s.ordinal === 0);
-    const narrationSeg = detailWhilePending.segments.find((s) => s.kind === "narration");
+    const speechSeg0 = detail.segments.find((s) => s.ordinal === 0);
+    const narrationSeg = detail.segments.find((s) => s.kind === "narration");
+    const lastSpeechSeg = detail.segments.filter((s) => s.kind === "speech").at(-1);
     assert.ok(speechSeg0);
     assert.ok(narrationSeg);
+    assert.ok(lastSpeechSeg);
 
-    // Kick off Segment-0 speech WHILE turn-2 annotation is still in-flight
-    const speechPromise = configFetch(
+    // 内联情绪已落库到台词句段，旁白情绪被丢弃。
+    assert.equal(speechSeg0.voiceEmotion, "温柔轻声哄人");
+    assert.equal(narrationSeg.voiceEmotion ?? null, null);
+    assert.equal(lastSpeechSeg.voiceEmotion, "温柔轻声哄人");
+
+    // 主回复提示词携带内联语音指引、人设和上下文历史。
+    const turn2Req = recordedRequests[1]!;
+    const serializedPrompt = `${turn2Req.system ?? ""}\n${turn2Req.turnContext ?? ""}\n${turn2Req.messages.map((m) => ("content" in m ? m.content : JSON.stringify(m))).join("\n")}`;
+    assert.ok(serializedPrompt.includes("阿澄"), `missing persona in: ${serializedPrompt}`);
+    assert.ok(serializedPrompt.includes("其实我今天加班好累"), `missing current turn in: ${serializedPrompt}`);
+    assert.ok(serializedPrompt.includes("今晚要不要一起吃火锅"), `missing history in: ${serializedPrompt}`);
+    assert.ok(serializedPrompt.includes("[[nd:voice="), `missing inline voice guidance in: ${serializedPrompt}`);
+    // 引擎跟随已配置的 CosyVoice3：内联指引延续独立标注的自然语言指令措辞。
+    assert.ok(serializedPrompt.includes("CosyVoice3"), `missing cosyvoice engine hint in: ${serializedPrompt}`);
+    assert.ok(serializedPrompt.includes("4～16 字"), `missing cosyvoice wording in: ${serializedPrompt}`);
+
+    // Segment-0 语音立即合成：情绪已内联落库，无独立标注等待。
+    assert.equal(fake.calls.length, 0);
+    const startedAt = Date.now();
+    const speechRes = await configFetch(
       `${base}/windows/${fixture.windowId}/segments/${speechSeg0.segmentId}/speech`,
       { method: "POST" },
     );
-
-    // Confirm TTS has NOT been called prematurely without annotated emotion
-    await delay(150);
-    assert.equal(fake.calls.length, 0);
-
-    // Release annotation now
-    releaseAnnotation.resolve();
-
-    const speechRes = await speechPromise;
+    const elapsedMs = Date.now() - startedAt;
     assert.equal(speechRes.status, 200);
-    await fixture.app.conversation.waitForIdle(fixture.roleId);
+    assert.ok(elapsedMs < 1600, `speech waited for annotation: elapsedMs=${elapsedMs}`);
 
-    // Verify TTS received annotated voiceEmotion + ttsEngine!
+    // Verify TTS received inline voiceEmotion + routed engine!
     assert.equal(fake.calls.length, 1);
     assert.equal(fake.calls[0]!.engine, "cosyvoice");
     assert.equal(fake.calls[0]!.emotion, "温柔轻声哄人");
-
-    // Verify annotation prompt included persona, history, and cosyvoice guidance
-    const annReq = recordedRequests[3]!;
-    const serializedPrompt = `${annReq.system ?? ""}\n${annReq.messages.map((m) => ("content" in m ? m.content : JSON.stringify(m))).join("\n")}`;
-    assert.ok(serializedPrompt.includes("阿澄"), `missing persona in: ${serializedPrompt}`);
-    assert.ok(serializedPrompt.includes("其实我今天加班好累"), `missing history in: ${serializedPrompt}`);
-    assert.ok(serializedPrompt.includes("CosyVoice3"), `missing engine guidance in: ${serializedPrompt}`);
+    // 仍无独立标注调用。
+    assert.equal(recordedRequests.length, 2);
 
     // Verify stored segments omit voiceEmotion on narration
     const detailAfter = fixture.app.services.messages.get(
@@ -606,7 +568,7 @@ test("dialogue-first voiceEmotion runs without outfits, injects persona and hist
     assert.equal(storedSpeech0?.voiceEmotion, "温柔轻声哄人");
     assert.equal(storedNarration?.voiceEmotion ?? null, null);
 
-    // Verify SSE stream emitted segment_annotations with voiceEmotion only on speech
+    // Verify SSE stream carried the inline segments with voiceEmotion only on speech
     const decoder = new TextDecoder();
     let sseText = "";
     const deadline = Date.now() + 4000;
@@ -617,7 +579,7 @@ test("dialogue-first voiceEmotion runs without outfits, injects persona and hist
     }
     sseAbort.abort();
     await reader.cancel().catch(() => {});
-    assert.ok(sseText.includes("segment_annotations"));
+    assert.ok(sseText.includes("message_segments"));
     assert.ok(sseText.includes("温柔轻声哄人"));
     assert.equal(sseText.includes("错误旁白情绪"), false);
   } finally {
@@ -627,7 +589,7 @@ test("dialogue-first voiceEmotion runs without outfits, injects persona and hist
   }
 });
 
-test("Segment-0 speech respects bounded annotation timeout and degrades gracefully when annotation hangs", { timeout: 30_000 }, async () => {
+test("Segment-0 speech respects bounded annotation timeout and degrades gracefully when a pending annotation hangs", { timeout: 30_000 }, async () => {
   const fake = await startDualEngineFakeTts();
   let callIndex = 0;
   const hangGate = deferred<void>();
@@ -641,6 +603,7 @@ test("Segment-0 speech respects bounded annotation timeout and degrades graceful
         yield { type: "completed", stopReason: "stop" };
         return;
       }
+      // 第二次调用是测试显式排队的句段标注：一直挂起，直到语音等待有界超时后再释放。
       annotationStarted.resolve();
       await hangGate.promise;
     },
@@ -675,7 +638,7 @@ test("Segment-0 speech respects bounded annotation timeout and degrades graceful
       submissionId: randomUUID(),
       sourcePlatform: "nowadays",
     });
-    await annotationStarted.promise;
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
 
     const assistant = fixture.app.services.messages
       .list(fixture.roleId, fixture.windowId, 0, 50)
@@ -687,6 +650,29 @@ test("Segment-0 speech respects bounded annotation timeout and degrades graceful
       assistant.messageId,
     );
     const seg0 = detail.segments[0]!;
+    // 内联路径下回复没有情绪标签，句段保持待标注；显式排队一次真实后台标注，
+    // 覆盖首句合成对在途标注的有界等待与降级（而非依赖已废弃的自动标注调用）。
+    assert.equal(seg0.voiceEmotion ?? null, null);
+    assert.equal(seg0.annotatedAt ?? null, null);
+    const executionId = withStorage(
+      fixture,
+      (storage) =>
+        (
+          storage.business.db
+            .prepare(
+              "SELECT execution_id AS id FROM executions WHERE window_id = ? ORDER BY rowid DESC LIMIT 1",
+            )
+            .get(fixture.windowId) as { id: string | null }
+        ).id,
+    );
+    assert.ok(executionId);
+    fixture.app.conversation.queueSegmentAnnotation({
+      roleId: fixture.roleId,
+      windowId: fixture.windowId,
+      messageId: assistant.messageId,
+      executionId,
+    });
+    await annotationStarted.promise;
 
     const startedAt = Date.now();
     const res = await configFetch(
@@ -710,32 +696,17 @@ test("Segment-0 speech respects bounded annotation timeout and degrades graceful
 test("global voice services support CRUD, probe, global write guard, role binding, and runtime status", { timeout: 30_000 }, async () => {
   const fake = await startDualEngineFakeTts();
   const secondary = await startDualEngineFakeTts();
-  const capturedEngineHints: Array<string | null> = [];
-  let callIndex = 0;
+  const capturedSystemPrompts: Array<string | null> = [];
 
   const model: ModelPort = {
     async *stream(request: ModelRequest): AsyncIterable<ModelEvent> {
-      callIndex += 1;
-      if (callIndex % 2 === 1) {
-        yield { type: "text_delta", text: "你好，这里已经切换好全局语音服务啦。" };
-        yield { type: "completed", stopReason: "stop" };
-        return;
-      }
-      const userMsg = request.messages[0];
-      const parsed = JSON.parse(
-        userMsg && userMsg.role === "user" ? userMsg.content : "{}",
-      ) as {
-        segments?: Array<{ segmentId: string }>;
-      };
-      capturedEngineHints.push(request.system ?? null);
+      capturedSystemPrompts.push(
+        `${request.system ?? ""}\n${request.turnContext ?? ""}`,
+      );
+      // DL-206 直接对话：情绪随正文内联返回，不再有独立标注调用。
       yield {
         type: "text_delta",
-        text: JSON.stringify({
-          segments: (parsed.segments ?? []).map((s) => ({
-            segmentId: s.segmentId,
-            voiceEmotion: "柔和开心",
-          })),
-        }),
+        text: "[[nd:voice=柔和开心]]你好，这里已经切换好全局语音服务啦。",
       };
       yield { type: "completed", stopReason: "stop" };
     },
@@ -837,7 +808,12 @@ test("global voice services support CRUD, probe, global write guard, role bindin
     const sp1 = await configFetch(`${base}/windows/${fixture.windowId}/segments/${seg1.segmentId}/speech`, { method: "POST" });
     assert.equal(sp1.status, 200);
     assert.equal(fake.calls.at(-1)!.engine, "indextts");
-    assert.ok((capturedEngineHints[0] ?? "").includes("IndexTTS"));
+    // 内联情绪直接进入 TTS，主回复提示词带有内联语音指引（引擎跟随全局默认 indextts）。
+    assert.equal(fake.calls.at(-1)!.emotion, "柔和开心");
+    assert.ok((capturedSystemPrompts[0] ?? "").includes("[[nd:voice="));
+    // 引擎跟随全局服务默认 indextts：内联指引应带 IndexTTS 情绪词措辞。
+    assert.ok((capturedSystemPrompts[0] ?? "").includes("IndexTTS"), `missing indextts engine hint in: ${capturedSystemPrompts[0] ?? ""}`);
+    assert.ok((capturedSystemPrompts[0] ?? "").includes("2～6 字"), `missing indextts wording in: ${capturedSystemPrompts[0] ?? ""}`);
 
     // 4. 停用全局语音服务只暂停依赖角色，响应回带本次暂停名单。
     const disabledPatch = await fetch(`${rootUrl}/voice-services/${svc.serviceId}`, {

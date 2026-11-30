@@ -125,6 +125,8 @@ async function run(verify) {
   await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
   ws.onmessage = ({ data }) => { const message = JSON.parse(data); if (message.id) { const job = waiting.get(message.id); waiting.delete(message.id); message.error ? job?.reject(new Error(JSON.stringify(message.error))) : job?.resolve(message.result); } else if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text); };
   await cmd('Runtime.enable');
+  // 并发 Electron 窗口可能互相遮挡致 document.hidden；模拟页面保持前台可见，主题过渡才会稳定创建快照。
+  await cmd('Emulation.setFocusEmulationEnabled', { enabled: true });
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   await until(() => ev("!!document.querySelector('.ui-menu-trigger')"), 'menu');
   await ev("document.querySelector('.ui-menu-trigger').click()");

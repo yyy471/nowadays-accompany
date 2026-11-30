@@ -195,15 +195,58 @@ export function updateResourceConfigDirect(
 export function withStorage<T>(
   fixture: Fixture,
   action: (storage: RoleStorage) => T,
+  roleId = fixture.roleId,
 ): T {
   const storage = RoleStorage.openExisting(
-    rolePaths(fixture.app.config.dataRoot, fixture.roleId),
+    rolePaths(fixture.app.config.dataRoot, roleId),
   );
   try {
     return action(storage);
   } finally {
     storage.close();
   }
+}
+
+/**
+ * 测试辅助：追加一个无用户、无证据的助手轮，模拟“同一窗口已接受新一轮”。
+ * 用于在断言旧轮记忆整理资格时放行旧轮，而不产生新的可整理证据。
+ */
+export function appendRoundBoundary(
+  fixture: Fixture,
+  roleId = fixture.roleId,
+  windowId = fixture.windowId,
+): void {
+  withStorage(fixture, ({ business }) => {
+    const execution = business.createExecution({
+      roleId,
+      windowId,
+      triggerType: "tool_result",
+    });
+    const db = business.db;
+    db.prepare(
+      "UPDATE executions SET status = 'completed' WHERE execution_id = ?",
+    ).run(execution.executionId);
+    const next = (
+      db
+        .prepare(
+          "SELECT COALESCE(MAX(sequence), 0) + 1 AS next FROM messages WHERE window_id = ?",
+        )
+        .get(windowId) as { next: number }
+    ).next;
+    db.prepare(
+      `INSERT INTO messages
+         (message_id, window_id, sender, content, source_platform, status, sequence,
+          submission_id, submission_hash, created_at, updated_at, execution_id)
+       VALUES (?, ?, 'assistant', '', 'nowadays', 'completed', ?, NULL, NULL, ?, ?, ?)`,
+    ).run(
+      randomUUID(),
+      windowId,
+      next,
+      new Date().toISOString(),
+      new Date().toISOString(),
+      execution.executionId,
+    );
+  }, roleId);
 }
 
 export interface SeededEvent {

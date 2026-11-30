@@ -41,6 +41,11 @@ test("测试结果文案区分成功与失败", async () => {
     modelTestNote({ ok: false, error: { message: "模型返回 401" } }),
     "测试失败：模型返回 401"
   );
+  // G5：非中文的探测错误统一收敛为中文短句。
+  assert.equal(
+    modelTestNote({ ok: false, error: { message: "Unauthorized" } }),
+    "测试失败：操作暂时未完成，请稍后重试"
+  );
 });
 
 test("切换接口协议时自动补齐 Gemini 请求路径并保留自定义地址", async () => {

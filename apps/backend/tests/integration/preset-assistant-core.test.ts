@@ -14,6 +14,7 @@ import { configFetch } from "../fixtures/config-write.js";
 import { createLegacyRole, seedLegacyPresetAssistant } from "../fixtures/legacy-role-fixture.js";
 import {
   ScriptedChatModel,
+  appendRoundBoundary,
   createFixtureWithModel,
   deferred,
   withStorage,
@@ -1308,9 +1309,7 @@ test("包1：任务用量汇总跨轮累计、保留失败前 usage、严格排�
       { content: "执行并统计 token", submissionId: randomUUID() },
     );
     await waitUntil(
-      () =>
-        app.conversation.listTasks(role.roleId)[0]?.status === "paused" &&
-        annotationCount >= 1,
+      () => app.conversation.listTasks(role.roleId)[0]?.status === "paused",
     );
     await app.conversation.waitForIdle(role.roleId);
     const taskId = app.conversation.listTasks(role.roleId)[0]!.taskId;
@@ -1325,6 +1324,19 @@ test("包1：任务用量汇总跨轮累计、保留失败前 usage、严格排�
       () => app.conversation.getTask(role.roleId, taskId).status === "failed",
     );
     await app.conversation.waitForIdle(role.roleId);
+    // DL-204：最新轮暂缓整理，追加无证据的新轮放行本轮，保证手动整理可取得证据。
+    appendRoundBoundary(
+      {
+        app,
+        roleId: role.roleId,
+        root,
+        windowId: role.defaultWindowId,
+        model: scriptedModel,
+        close: async () => {},
+      },
+      role.roleId,
+      role.defaultWindowId,
+    );
 
     // 触发一次后台记忆整理（purpose = 'memory_maintenance'）。
     const batchRes = await jsonApi(
@@ -1340,6 +1352,34 @@ test("包1：任务用量汇总跨轮累计、保留失败前 usage、严格排�
           (batch) => batch.status === "completed" || batch.status === "failed",
         ),
     );
+    // DL-206：直接对话改为内联差分后不再产生独立标注调用。异步句段标注仅保留在
+    // 自主分享等无内联能力的特殊通道，用其真实调用验证巨大 token 仍被任务用量排除。
+    app.services.autonomy.setBudget(role.roleId, {
+      dailyLimit: 5,
+      unlimited: false,
+    });
+    const annotationExecution = withStorage(
+      {
+        app,
+        roleId: role.roleId,
+        root,
+        windowId: role.defaultWindowId,
+        model: scriptedModel,
+        close: async () => {},
+      },
+      (storage) =>
+        storage.business.createExecution({
+          roleId: role.roleId,
+          windowId: role.defaultWindowId,
+          triggerType: "autonomous",
+        }),
+    );
+    app.services.autonomy.shareMessage(role.roleId, {
+      content: "自主分享用于检查异步标注不计入任务用量。",
+      executionId: annotationExecution.executionId,
+    });
+    await waitUntil(() => annotationCount >= 1);
+    await app.conversation.waitForIdle(role.roleId);
     // 再显式注入一条带超大 token 的 memory_maintenance 记录到同一 task_id，确保查询条件严格过滤记忆整理。
     withStorage(
       {

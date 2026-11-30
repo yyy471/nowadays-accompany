@@ -60,18 +60,27 @@ export function MediaSheet({ id, active, state, children, footer }: { id: string
   return <SheetHost id={`media:${id}`} active={active} state={state} footer={footer}>{children}</SheetHost>;
 }
 
-export function RoleSaveActions({ count, pause, busy, invalid = false, error, onSave }: {
+/** DL-205 底栏只给一条通用汇总，具体原因由各字段就地显示。 */
+export const FORM_INVALID_HINT = '有内容错误或遗漏';
+
+export function RoleSaveActions({ count, pause, busy, invalid = false, error, onSave, onInvalidSubmit }: {
   count: number; pause: boolean; busy: boolean; invalid?: boolean; error?: string; onSave: () => void;
+  /** 传入后，有改动但校验失败时保存仍可点击，交由调用方就地标错并聚焦首错。 */
+  onInvalidSubmit?: () => void;
 }) {
   const { requestClose } = useSheet();
   const write = useWrite();
-  const enabled = count > 0 && !invalid;
+  const enabled = count > 0 && (!invalid || Boolean(onInvalidSubmit));
   const pausing = busy && pause && write.phase === 'pause';
   const status = busy ? pausing ? T29.pausing : T29.saving : error ? T29.retry('保存') : pause && count > 0 ? '暂停并保存' : '保存';
+  const submit = () => {
+    if (invalid && onInvalidSubmit) { onInvalidSubmit(); return; }
+    onSave();
+  };
   return <div className="config-sheet-actions config-role-save-actions">
-    <div className="config-sheet-spacer" role={error ? 'alert' : undefined}>{error || (pausing ? write.pauseNotice || status : busy ? status : count > 0 ? T8.dirty(count) : '')}</div>
+    <div className="config-sheet-spacer" role={error ? 'alert' : undefined}>{error || (pausing ? write.pauseNotice || status : busy ? status : count > 0 ? invalid && onInvalidSubmit ? FORM_INVALID_HINT : T8.dirty(count) : '')}</div>
     <button className="config-sheet-cancel" type="button" disabled={busy || write.busy} onClick={() => requestClose()}>取消</button>
-    <ControlButton className="config-save-btn" type="button" data-on={enabled || undefined} busy={busy} disabled={!enabled || write.busy || write.resuming} onClick={onSave}
+    <ControlButton className="config-save-btn" type="button" data-on={enabled || undefined} busy={busy} disabled={!enabled || write.busy || write.resuming} onClick={submit}
       aria-label={busy || error ? undefined : count === 0 ? ARIA.saveIdle : invalid ? ARIA.saveInvalid : pause ? T29.pauseAndSave(count) : ARIA.saveCount(count)}>
       {busy && <span className="spinner" aria-hidden="true"/>}{status}<span className="config-save-n" data-count-hidden={busy || undefined} aria-hidden="true">{!busy && !error && enabled ? count : ''}</span>
     </ControlButton>

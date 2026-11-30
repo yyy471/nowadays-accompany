@@ -21,6 +21,7 @@ const SUITE = [
   "boot-window-intent.e2e.cjs",
   "managed-backend-shutdown.e2e.cjs",
   "managed-backend-diagnostics.e2e.cjs",
+  "backend-recovery.e2e.cjs",
   "startup-flow-fixes.e2e.cjs",
   "settings-workspace.e2e.cjs",
   "settings-real-backend.e2e.cjs",
@@ -31,7 +32,9 @@ const SUITE = [
   "settings-binding-recovery.e2e.cjs",
   "token-usage.e2e.cjs",
   "dialogue-layout.e2e.cjs",
+  "dl206-stage-frame.e2e.cjs",
   "cross-page-share.e2e.cjs",
+  "task-reply-dl208.e2e.cjs",
   "engineering-capsule.e2e.cjs",
   "role-exchanges.e2e.cjs",
   "extension-ui-slots.e2e.cjs",
@@ -53,8 +56,9 @@ const SERIAL_CHAINS = [
   ],
 ];
 const serialNames = new Set(SERIAL_CHAINS.flat());
-// v6 断言精确过渡时长，任何同机 Electron 并发都可能拉长动画；它最后独占运行。
-const EXCLUSIVE_STEPS = ["settings-v6-behavior.e2e.cjs"];
+// v6 断言精确过渡时长；DL-206 断言差分图解码与首帧同帧揭示。两者都最后独占运行，
+// 避免同机其他 Electron 实例拉长动画或解码窗口。
+const EXCLUSIVE_STEPS = ["settings-v6-behavior.e2e.cjs", "dl206-stage-frame.e2e.cjs"];
 
 function parseArgs(argv) {
   const options = { filter: null, list: false };

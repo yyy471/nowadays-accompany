@@ -115,7 +115,18 @@ test("notePreviewView：A 已就绪时切到 B，身份不匹配立即回到加�
   assert.deepEqual(notePreviewView(request(), state), { kind: "content", note: detail("notes/a.md", "笔记 A 正文") });
   assert.deepEqual(notePreviewView(request({ path: "notes/b.md" }), state), { kind: "loading" });
   assert.deepEqual(notePreviewView(request({ roleId: "role-b" }), state), { kind: "loading" });
-  assert.deepEqual(notePreviewView(request({ revision: 1 }), state), { kind: "loading" });
+});
+
+test("notePreviewView：同篇刷新保留已读预览，加载与失败仍按轮次校验", () => {
+  const ready: NoteDetailState = { phase: "ready", request: request(), note: detail("notes/a.md", "笔记 A 正文") };
+  // 刷新同一篇（角色与路径不变、仅轮次递增）继续展示已读正文，避免闪烁。
+  assert.deepEqual(notePreviewView(request({ revision: 1 }), ready), { kind: "content", note: detail("notes/a.md", "笔记 A 正文") });
+  // 旧轮次的加载与失败不回显到新轮次；当前轮次的失败仍给出错误状态。
+  const staleLoading: NoteDetailState = { phase: "loading", request: request() };
+  const staleError: NoteDetailState = { phase: "error", request: request(), error: "读取失败" };
+  assert.deepEqual(notePreviewView(request({ revision: 1 }), staleLoading), { kind: "loading" });
+  assert.deepEqual(notePreviewView(request({ revision: 1 }), staleError), { kind: "loading" });
+  assert.deepEqual(notePreviewView(request(), staleError), { kind: "error", message: "读取失败" });
 });
 
 test("notePreviewView：旧请求的加载与失败也不会落到新选择上", () => {

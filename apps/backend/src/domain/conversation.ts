@@ -20,7 +20,31 @@ export type ConversationStreamType =
   | "execution_superseded"
   | "execution_paused"
   | "execution_failed"
-  | "task_cancelled";
+  | "task_cancelled"
+  | "turn_mutated";
+
+/**
+ * DL-204：最后一轮文字操作类型。
+ * - `edit`：仅保存用户消息修改后的文字，不自动触发重新生成；
+ * - `delete`：逻辑删除目标消息，不连带删除同轮的其他消息；
+ * - `regenerate`：以已保存的助手回复编号原地重新生成。
+ */
+export type TurnMutationOperation = "edit" | "delete" | "regenerate";
+
+/**
+ * `turn_mutated` 流事件载荷 v1 契约（DL-204）。
+ *
+ * 只以已保存消息编号定位目标，不携带正文或工具/状态证据；`seq` 为可选的最小游标，
+ * 供前端判断变更是否早于本地状态并据此清理失效草稿、音频与预览。事件本身只是
+ * 同步通知，不是任何执行的终态，不替代 `message_completed` 等既有终态事件。
+ */
+export const TURN_MUTATED_PAYLOAD_VERSION = 1;
+
+export interface TurnMutatedPayload {
+  messageId: string;
+  operation: TurnMutationOperation;
+  seq?: number;
+}
 
 export interface ConversationStreamEvent {
   streamEventId: number;

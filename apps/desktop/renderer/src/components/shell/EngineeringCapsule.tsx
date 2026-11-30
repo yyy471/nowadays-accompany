@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { backendBaseUrl } from '../../conversation/backend-base';
 import { Button, UiThemeScope, useMotionPolicy, readMotionTime } from '../../ui';
+import { errorText } from '../../lib/error-text';
 import { cancelEngineering, engineeringElapsed, subscribeEngineering, type RunningJob } from './engineering-progress';
 import '../../styles/engineering-capsule.css';
 
@@ -27,7 +28,7 @@ function EngineeringRow({job, now, remove}: {job: Ticket; now: number; remove: (
     setError('');
     try { await cancelEngineering(job.jobId); }
     catch (cause) {
-      setError(cause instanceof Error ? cause.message : '工程取消失败');
+      setError(errorText(cause) || '工程取消失败');
       setCancelling(false);
     }
   }

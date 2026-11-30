@@ -2,21 +2,31 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../api';
 import { errorText } from '../lib/error-text';
 import type {
+  DeleteLatestMessageView,
+  EditLatestMessageView,
   FailedReplyView,
   MessagePageView,
   MessageView,
+  RegenerateMessageView,
+  RetryStoryContinueView,
   SceneTaskView,
   SubmitMessageView,
+  SubmitStoryContinueView,
   ConversationWaitReason,
+  WindowSettingsInput,
   WindowView
 } from './api-types';
 import { createRowIdRegistry, groupSegments, lastRowOf, nextMessageSequence, rowsForMessage } from './window-model';
 import { createTypingState } from './typing-state';
+import { storyFailureText } from './story-continue';
 import type { SceneLayerMode } from './performance';
-import type { ConversationSnapshot, SessionContext, SessionEvent, SubmissionRecord } from './session-types';
-import { createEmptyState, LIMIT, makeUuid, pendingSubmission, rememberScene, syntheticReplyRecord } from './session-types';
-import { buildSnapshot, hydratePage, mergeMessageIntoState, mergeTerminalReply } from './session-snapshot';
+import type { ConversationSnapshot, PendingReply, SessionContext, SessionEvent, SessionState, SubmissionRecord } from './session-types';
+import { createEmptyState, LIMIT, makeUuid, pendingSubmission, rememberScene, submitMessageBody, syntheticReplyRecord } from './session-types';
+import { applyStoryRetryProjection, buildSnapshot, hydratePage, mergeMessageIntoState, mergeTerminalReply } from './session-snapshot';
 import { handleStreamEvent, subscribeEvents } from './session-events';
+import { StageFrameGate } from './stage-frame';
+import { createStageRevealBridge, setStageReveal, type StageRevealBridge } from './stage-reveal';
+import { latestTurnErrorText } from './latest-turn';
 
 export type { ConnectionState, SessionEventReason, SessionEvent, ConversationSnapshot } from './session-types';
 
@@ -28,11 +38,17 @@ export type { ConnectionState, SessionEventReason, SessionEvent, ConversationSna
 export function useWindowSession({
   roleId,
   preferredWindowId,
-  onEvent
+  onEvent,
+  stageFrameGate,
+  resolveSprite
 }: {
   roleId: string;
   preferredWindowId?: string | null;
   onEvent: (snapshot: ConversationSnapshot, event: SessionEvent) => void;
+  /** DL-206：与舞台预览共享的解码门；首句/推进前用它做短时有界等待。 */
+  stageFrameGate?: StageFrameGate;
+  /** 差分素材编号解析为图片地址；与舞台立绘使用同一解析。 */
+  resolveSprite?: (assetId: string) => string;
 }) {
   const state = useRef(createEmptyState());
   const generationCounter = useRef(0);
@@ -42,6 +58,8 @@ export function useWindowSession({
   const typing = useRef<ReturnType<typeof createTypingState> | null>(null);
   const historyRequest = useRef<AbortController | null>(null);
   const submissions = useRef(new Map<string, SubmissionRecord>());
+  // 故事续写按窗口保留未收尾的提交标识，重复点击或重试复用同一意图（DL-203）。
+  const storySubmissions = useRef(new Map<string, string>());
   const onEventRef = useRef(onEvent);
   onEventRef.current = onEvent;
   const [snapshot, setSnapshot] = useState<ConversationSnapshot | null>(null);
@@ -53,6 +71,25 @@ export function useWindowSession({
   preferred.current = preferredWindowId;
   const roleRef = useRef(roleId);
   roleRef.current = roleId;
+
+  // DL-206：揭示闸与舞台共享同一解码门/缓存；在首句、终态直出与手动推进前短暂等待。
+  const resolveSpriteRef = useRef(resolveSprite);
+  resolveSpriteRef.current = resolveSprite;
+  const stageGateRef = useRef<StageFrameGate | null>(null);
+  let stageGate = stageGateRef.current;
+  if (stageGate === null) {
+    stageGate = stageFrameGate ?? new StageFrameGate();
+    stageGateRef.current = stageGate;
+  }
+  const revealRef = useRef<StageRevealBridge | null>(null);
+  let revealBridge = revealRef.current;
+  if (revealBridge === null) {
+    revealBridge = createStageRevealBridge({
+      gate: stageGate,
+      resolveSprite: assetId => resolveSpriteRef.current?.(assetId) ?? ''
+    });
+    revealRef.current = revealBridge;
+  }
 
   useEffect(() => {
     if (!roleId || !windowId) return;
@@ -88,10 +125,14 @@ export function useWindowSession({
     rowIds,
     source,
     submissions,
+    storySubmissions,
     draftConfirmationSequence,
-    emit
+    emit,
+    refresh: () => {}
   });
   ctx.emit = emit;
+  // 事件分发层通过会话实例找回同一扇揭示闸（不引入模块级单例）。
+  setStageReveal(ctx, revealBridge);
 
   // 角色切换：读取窗口列表并选定默认窗口。
   useEffect(() => {
@@ -108,6 +149,7 @@ export function useWindowSession({
     state.current.windows = [];
     state.current.pending = null;
     state.current.failedReply = null;
+    state.current.storyRetry = null;
     state.current.messages = new Map();
     state.current.scenes = new Map();
     state.current.error = '';
@@ -141,18 +183,20 @@ export function useWindowSession({
     const targetRole = roleId;
     const targetWindow = windowId;
     if (!targetRole || !targetWindow) return;
-    if (!windows.some(item => item.windowId === targetWindow)) return;
+    if (!state.current.windows.some(item => item.windowId === targetWindow)) return;
     const generation = ++generationCounter.current;
     source.current?.close();
     source.current = null;
     const fresh = createEmptyState();
     fresh.generation = generation;
-    fresh.windows = windows;
+    fresh.windows = state.current.windows;
     fresh.windowId = targetWindow;
     fresh.loading = true;
     fresh.connection = 'connecting';
     state.current = fresh;
     rowIds.current = createRowIdRegistry();
+    // 切角色/窗口后旧纪元无权再补播揭示。
+    revealRef.current?.cancel();
     emit({ reason: 'load' });
     let active = true;
     void api<MessagePageView>(`/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(targetWindow)}/messages?limit=${LIMIT}`).then(page => {
@@ -175,33 +219,42 @@ export function useWindowSession({
       historyRequest.current?.abort();
       historyRequest.current = null;
       state.current.generation = ++generationCounter.current;
+      revealRef.current?.cancel();
       source.current?.close();
       source.current = null;
     };
-    // windows 数组只在角色切换或重试时更换；避免因引用变化重复加载。
+    // 窗口列表只在角色切换或列表重试时更换；读取共享状态避免设置更新触发整窗重载。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [roleId, windowId, windows, reloadToken]);
+  }, [roleId, windowId, reloadToken]);
 
-  const send = useCallback((text: string, failed?: FailedReplyView): boolean => {
+  const send = useCallback((text: string, failed?: FailedReplyView, replyToMessageId?: string | null): boolean => {
     const targetRole = roleRef.current;
     const targetWindow = state.current.windowId;
     const content = text.trim();
     if (!targetRole || !targetWindow || (!content && !failed) || state.current.pending !== null) return false;
     state.current.error = '';
     state.current.wait = null;
+    state.current.storyRetry = null;
     const pending = pendingSubmission(failed ? 'retry' : 'send');
     state.current.pending = pending;
     emit({ reason: failed ? 'retryReply' : 'send' });
     const submissionKey = JSON.stringify([targetRole, targetWindow]);
     const previous = failed ? undefined : submissions.current.get(submissionKey);
-    const submissionId = previous?.content === content ? previous.submissionId : makeUuid();
-    const startCursor = previous?.content === content ? previous.startCursor : state.current.cursor;
-    if (!failed) submissions.current.set(submissionKey, { content, submissionId, startCursor });
+    // DL-208：答复与普通发送共用提交路径；原提问编号参与幂等身份，
+    // 同一段文字答复不同提问时不能复用提交标识。
+    const replyTarget = replyToMessageId ?? null;
+    const sameIntent = previous !== undefined && previous.content === content
+      && (previous.replyToMessageId ?? null) === replyTarget;
+    const submissionId = sameIntent && previous !== undefined ? previous.submissionId : makeUuid();
+    const startCursor = sameIntent && previous !== undefined ? previous.startCursor : state.current.cursor;
+    if (!failed) submissions.current.set(submissionKey, { content, submissionId, startCursor, replyToMessageId: replyTarget });
     const generation = state.current.generation;
     const messagesUrl = `/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(targetWindow)}/messages`;
     void api<SubmitMessageView>(failed ? `${messagesUrl}/${encodeURIComponent(failed.messageId)}/retry` : messagesUrl, {
       method: 'POST',
-      body: failed ? { executionId: failed.executionId } : { content, submissionId, source: 'nowadays' }
+      body: failed
+        ? { executionId: failed.executionId }
+        : submitMessageBody({ content, submissionId, sourcePlatform: 'nowadays', replyToMessageId: replyTarget })
     }).then(result => {
       if (state.current.windowId !== targetWindow || state.current.generation !== generation || roleRef.current !== targetRole) return;
       const waitReason = result.waitReason ?? null;
@@ -229,10 +282,12 @@ export function useWindowSession({
         if (waitRejected) {
           // 消息已收下但没有安排回复：显示原因、释放输入区，保留原提交标识供重试。
           state.current.wait = {
+            kind: 'message',
             reason: waitReason as ConversationWaitReason,
             submissionId: message.submissionId ?? submissionId,
             content: message.content,
             messageId: message.messageId,
+            ...(replyTarget ? { replyToMessageId: replyTarget } : {}),
             ...(failed ? { failedReply: failed } : {})
           };
           state.current.pending = null;
@@ -282,13 +337,244 @@ export function useWindowSession({
     return true;
   }, [emit]);
 
+  /**
+   * 无用户消息的故事续写（DL-203）：不写用户消息，只提交幂等意图。
+   * 同一窗口重试复用提交标识；执行由 SSE execution_started 按意图编号认领。
+   */
+  const storyContinue = useCallback((): boolean => {
+    const targetRole = roleRef.current;
+    const targetWindow = state.current.windowId;
+    if (!targetRole || !targetWindow || state.current.pending !== null) return false;
+    const key = JSON.stringify([targetRole, targetWindow]);
+    const submissionId = storySubmissions.current.get(key) ?? makeUuid();
+    storySubmissions.current.set(key, submissionId);
+    state.current.error = '';
+    state.current.wait = null;
+    state.current.roleRejected = false;
+    // 新的一次推进不沿用旧的失败入口；重试走显式的原位重试。
+    state.current.storyRetry = null;
+    const pending = pendingSubmission('story');
+    state.current.pending = pending;
+    emit({ reason: 'storyContinue' });
+    const generation = state.current.generation;
+
+    const fail = (error: unknown): void => {
+      if (state.current.generation !== generation || roleRef.current !== targetRole || state.current.windowId !== targetWindow) return;
+      if (state.current.pending === pending) state.current.pending = null;
+      // 回执丢失时执行可能已经开始：先消化缓冲事件，正文仍可照常到达。
+      const buffered = pending.bufferedEvents;
+      pending.bufferedEvents = [];
+      for (const event of buffered) handleStreamEvent(ctx, event);
+      // 明确的 4xx 表示意图没有建立，换新标识；网络或服务端不确定时保留以便幂等重试。
+      if (error instanceof ApiError && error.status > 0 && error.status < 500) storySubmissions.current.delete(key);
+      const message = errorText(error);
+      if (error instanceof ApiError && error.code === 'ROLE_ACTIVITY_STOPPED') {
+        state.current.roleRejected = true;
+        emit({ reason: 'error', message });
+        return;
+      }
+      state.current.error = message;
+      emit({ reason: 'error', message });
+    };
+
+    const post = (id: string): void => {
+      void api<SubmitStoryContinueView>(`/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(targetWindow)}/story-continue`, {
+        method: 'POST',
+        body: { submissionId: id }
+      }).then(result => {
+        if (state.current.generation !== generation || roleRef.current !== targetRole || state.current.windowId !== targetWindow) return;
+        if (state.current.pending !== pending) return;
+        pending.awaitingSubmission = false;
+        const intent = result.intent;
+        pending.storyIntentId = intent.intentId;
+        if (intent.status === 'failed' || intent.status === 'superseded') {
+          storySubmissions.current.delete(key);
+          state.current.pending = null;
+          // 失败保留同一意图编号供原位重试；被新消息取代则没有可重试的失败意图。
+          state.current.storyRetry = intent.status === 'failed'
+            ? { intentId: intent.intentId, errorCode: intent.errorCode }
+            : null;
+          const message = storyFailureText(intent.errorCode);
+          state.current.error = message;
+          emit({ reason: 'error', message });
+          return;
+        }
+        if (intent.status === 'paused') {
+          state.current.pending = null;
+          state.current.wait = { kind: 'story', reason: 'ROLE_STOPPED', submissionId: id, content: '' };
+          emit({ reason: 'ready' });
+          return;
+        }
+        if (intent.status === 'completed') {
+          // 找回的是已收尾的旧意图：清掉旧标识并重载窗口，让已保存的续写先显示出来。
+          storySubmissions.current.delete(key);
+          pending.bufferedEvents = [];
+          state.current.pending = null;
+          emit({ reason: 'ready' });
+          setReloadToken(value => value + 1);
+          return;
+        }
+        if (intent.executionId !== null) {
+          pending.executionId = intent.executionId;
+          pending.awaitingExecution = false;
+        }
+        const waitReason = result.waitReason ?? null;
+        const bufferedHasExecution = pending.bufferedEvents.some(event => event.type === 'execution_started');
+        const releaseWaiting = result.decisionScheduled === false && (
+          waitReason === 'ROLE_STOPPED' || waitReason === 'MODEL_MISSING' || waitReason === 'WINDOW_BLOCKED'
+        );
+        if (releaseWaiting && pending.executionId === null && !bufferedHasExecution) {
+          state.current.wait = {
+            kind: 'story',
+            reason: waitReason as ConversationWaitReason,
+            submissionId: id,
+            content: ''
+          };
+          state.current.pending = null;
+          emit({ reason: 'ready' });
+          return;
+        }
+        // 响应可能晚于 SSE：补放等待期间到达的执行与句段事件。
+        const buffered = pending.bufferedEvents;
+        pending.bufferedEvents = [];
+        for (const event of buffered) handleStreamEvent(ctx, event);
+        emit({ reason: 'ready' });
+      }).catch(fail);
+    };
+
+    post(submissionId);
+    return true;
+  }, [emit]);
+
+  /**
+   * DL-203：失败故事续写原位重试。
+   * 携带失败意图编号调用存储里的重试端点，复用同一意图重新排队，
+   * 不新建意图也不伪造用户消息；`STORY_RETRY_STALE` 与普通失败分开处理。
+   */
+  const retryStoryContinue = useCallback((): boolean => {
+    const targetRole = roleRef.current;
+    const targetWindow = state.current.windowId;
+    const failedIntent = state.current.storyRetry;
+    if (!targetRole || !targetWindow || failedIntent === null || state.current.pending !== null) return false;
+    state.current.error = '';
+    state.current.wait = null;
+    state.current.roleRejected = false;
+    const pending = pendingSubmission('story');
+    pending.storyIntentId = failedIntent.intentId;
+    state.current.pending = pending;
+    state.current.storyRetry = null;
+    emit({ reason: 'storyContinue' });
+    const generation = state.current.generation;
+
+    const fail = (error: unknown): void => {
+      if (state.current.generation !== generation || roleRef.current !== targetRole || state.current.windowId !== targetWindow) return;
+      if (state.current.pending === pending) state.current.pending = null;
+      const buffered = pending.bufferedEvents;
+      pending.bufferedEvents = [];
+      for (const event of buffered) handleStreamEvent(ctx, event);
+      if (error instanceof ApiError && error.code === 'STORY_RETRY_STALE') {
+        // 意图已完成或被更新轮次取代：不再保留旧入口，按最新快照接续。
+        state.current.storyRetry = null;
+        state.current.error = '';
+        emit({ reason: 'ready' });
+        setReloadToken(value => value + 1);
+        return;
+      }
+      // 角色停止、模式被切回或网络不确定时都保留原意图入口，恢复后可再次原位重试。
+      state.current.storyRetry = failedIntent;
+      const message = errorText(error);
+      if (error instanceof ApiError && error.code === 'ROLE_ACTIVITY_STOPPED') {
+        state.current.roleRejected = true;
+        emit({ reason: 'error', message });
+        return;
+      }
+      state.current.error = message;
+      emit({ reason: 'error', message });
+    };
+
+    void api<RetryStoryContinueView>(`/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(targetWindow)}/story-continue/retry`, {
+      method: 'POST',
+      body: { intentId: failedIntent.intentId }
+    }).then(result => {
+      if (state.current.generation !== generation || roleRef.current !== targetRole || state.current.windowId !== targetWindow) return;
+      if (state.current.pending !== pending) return;
+      pending.awaitingSubmission = false;
+      const intent = result.intent;
+      pending.storyIntentId = intent.intentId;
+      if (intent.status === 'failed' || intent.status === 'superseded') {
+        state.current.pending = null;
+        state.current.storyRetry = intent.status === 'failed'
+          ? { intentId: intent.intentId, errorCode: intent.errorCode }
+          : null;
+        const message = storyFailureText(intent.errorCode);
+        state.current.error = message;
+        const buffered = pending.bufferedEvents;
+        pending.bufferedEvents = [];
+        for (const event of buffered) handleStreamEvent(ctx, event);
+        emit({ reason: 'error', message });
+        return;
+      }
+      if (intent.status === 'completed') {
+        // 竞态下原意图已收尾：清掉入口并重载，让已保存的续写先显示出来。
+        pending.bufferedEvents = [];
+        state.current.pending = null;
+        state.current.storyRetry = null;
+        emit({ reason: 'ready' });
+        setReloadToken(value => value + 1);
+        return;
+      }
+      if (intent.executionId !== null) {
+        pending.executionId = intent.executionId;
+        pending.awaitingExecution = false;
+      }
+      // 响应可能晚于 SSE：补放等待期间到达的执行与句段事件。
+      const buffered = pending.bufferedEvents;
+      pending.bufferedEvents = [];
+      for (const event of buffered) handleStreamEvent(ctx, event);
+      emit({ reason: 'ready' });
+    }).catch(fail);
+    return true;
+  }, [emit]);
+
+  /** 窗口演出设置（DL-203）：更新本地窗口列表与当前快照；失败时交给调用方就地展示。 */
+  const updateWindowSettings = useCallback(async (input: WindowSettingsInput): Promise<string | null> => {
+    const targetRole = roleRef.current;
+    const targetWindow = state.current.windowId;
+    if (!targetRole || !targetWindow) return '暂时没有可设置的窗口。';
+    try {
+      const updated = await api<WindowView>(`/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(targetWindow)}/settings`, {
+        method: 'PATCH',
+        body: input
+      });
+      if (roleRef.current !== targetRole || state.current.windowId !== targetWindow) return null;
+      const apply = (list: WindowView[]) => list.map(item => item.windowId === updated.windowId ? updated : item);
+      state.current.windows = apply(state.current.windows);
+      setWindows(apply);
+      // 切回普通模式后，尚未开始执行的续写意图不会再被领取，释放输入区。
+      if (updated.dialogueMode !== 'story' && state.current.pending?.submissionKind === 'story'
+        && state.current.pending.executionId === null) {
+        state.current.pending = null;
+      }
+      if (updated.dialogueMode !== 'story' || !updated.storyAutoContinue) {
+        if (state.current.wait?.kind === 'story') state.current.wait = null;
+        // 关闭自动推进后，服务端会拒绝原位重试，旧入口一并收起。
+        state.current.storyRetry = null;
+      }
+      emit({ reason: 'ready' });
+      return null;
+    } catch (error) {
+      return errorText(error);
+    }
+  }, [emit]);
+
   /** 等待原因解除后（恢复活动、补好模型）用原提交标识重试，避免重复入库。 */
   const retryWaiting = useCallback((): boolean => {
     const wait = state.current.wait;
     if (wait === null) return false;
     state.current.wait = null;
-    return send(wait.content, wait.failedReply);
-  }, [send]);
+    if (wait.kind === 'story') return storyContinue();
+    return send(wait.content, wait.failedReply, wait.replyToMessageId);
+  }, [send, storyContinue]);
 
   const retryFailedReply = useCallback((): boolean => {
     const failed = state.current.failedReply;
@@ -302,31 +588,70 @@ export function useWindowSession({
     emit({ reason: 'ready' });
   }, [emit]);
 
+  /**
+   * DL-206：用同一扇揭示闸决定何时把目标句写入「已展示」。
+   * 帧已就绪/已失败/无差分时同步提交，保持原先的即时推进；
+   * 冷缓存时短时等待，就绪后与文字同帧揭示，超时也提交并走默认回退。
+   */
+  const requestReveal = useCallback((
+    current: SessionState,
+    pending: PendingReply,
+    target: number,
+    key: string,
+    run: () => void
+  ): void => {
+    const bridge = revealRef.current;
+    if (bridge === null) {
+      run();
+      return;
+    }
+    const record = syntheticReplyRecord(pending, nextMessageSequence([...current.messages.values()].map(item => item.record)));
+    const rows = rowsForMessage({ ...record, status: 'generating' }, pending.segments.slice(0, target), rowIds.current!.id);
+    bridge.request({ key, row: lastRowOf(rows), rows, run });
+  }, []);
+
   const advance = useCallback((): boolean => {
-    const pending = state.current.pending;
+    const current = state.current;
+    const pending = current.pending;
     if (pending === null || pending.shown >= pending.segments.length) return false;
-    pending.shown += 1;
-    const record = syntheticReplyRecord(pending, nextMessageSequence([...state.current.messages.values()].map(item => item.record)));
-    const effective: MessageView = { ...record, status: 'generating' };
-    const row = lastRowOf(rowsForMessage(effective, pending.segments.slice(0, pending.shown), rowIds.current!.id));
-    if (row) state.current.current = row;
-    if (pending.terminal !== null && pending.shown >= pending.segments.length) mergeTerminalReply(ctx);
-    emit({ reason: 'segment', row: row ?? undefined });
+    const target = pending.shown + 1;
+    const replyId = pending.replyMessageId ?? pending.executionId ?? 'pending';
+    requestReveal(current, pending, target, `advance:${replyId}:${target}`, () => {
+      if (state.current !== current || state.current.pending !== pending) return;
+      const shown = Math.min(target, pending.segments.length);
+      if (shown <= pending.shown) return;
+      pending.shown = shown;
+      const record = syntheticReplyRecord(pending, nextMessageSequence([...state.current.messages.values()].map(item => item.record)));
+      const effective: MessageView = { ...record, status: 'generating' };
+      const row = lastRowOf(rowsForMessage(effective, pending.segments.slice(0, pending.shown), rowIds.current!.id));
+      if (row) state.current.current = row;
+      if (pending.terminal !== null && pending.shown >= pending.segments.length) mergeTerminalReply(ctx);
+      emit({ reason: 'segment', row: row ?? undefined });
+    });
     return true;
-  }, [emit]);
+  }, [emit, requestReveal]);
 
   const advanceAll = useCallback((): boolean => {
-    const pending = state.current.pending;
+    const current = state.current;
+    const pending = current.pending;
     if (pending === null || pending.shown >= pending.segments.length) return false;
-    pending.shown = pending.segments.length;
-    const record = syntheticReplyRecord(pending, nextMessageSequence([...state.current.messages.values()].map(item => item.record)));
-    const effective: MessageView = { ...record, status: 'generating' };
-    const row = lastRowOf(rowsForMessage(effective, pending.segments, rowIds.current!.id));
-    if (row) state.current.current = row;
-    if (pending.terminal !== null) mergeTerminalReply(ctx);
-    emit({ reason: 'segment', row: row ?? undefined });
+    const target = pending.segments.length;
+    const replyId = pending.replyMessageId ?? pending.executionId ?? 'pending';
+    requestReveal(current, pending, target, `advanceAll:${replyId}:${target}`, () => {
+      if (state.current !== current || state.current.pending !== pending) return;
+      // 保持点击时的目标：等待期间新到的句段留作后续「继续」，不一次多放。
+      const shown = Math.min(target, pending.segments.length);
+      if (shown <= pending.shown) return;
+      pending.shown = shown;
+      const record = syntheticReplyRecord(pending, nextMessageSequence([...state.current.messages.values()].map(item => item.record)));
+      const effective: MessageView = { ...record, status: 'generating' };
+      const row = lastRowOf(rowsForMessage(effective, pending.segments.slice(0, shown), rowIds.current!.id));
+      if (row) state.current.current = row;
+      if (pending.terminal !== null && shown >= pending.segments.length) mergeTerminalReply(ctx);
+      emit({ reason: 'segment', row: row ?? undefined });
+    });
     return true;
-  }, [emit]);
+  }, [emit, requestReveal]);
 
   const requestScene = useCallback((messageId: string, mode: SceneLayerMode): void => {
     const targetRole = roleRef.current;
@@ -442,6 +767,133 @@ export function useWindowSession({
     emit({ reason: 'history' });
   }, [emit]);
 
+  /**
+   * DL-208：可靠快照补齐。动态页答复后，本窗口可能只收到回复侧事件，
+   * 用户消息需要从同一消息分页补齐；按消息编号去重，重复调用保持幂等。
+   */
+  const refreshMessages = useCallback(async (): Promise<void> => {
+    const targetRole = roleRef.current;
+    const current = state.current;
+    const targetWindow = current.windowId;
+    if (!targetRole || !targetWindow) return;
+    const generation = current.generation;
+    try {
+      const page = await api<MessagePageView>(`/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(targetWindow)}/messages?limit=${LIMIT}`);
+      if (state.current.generation !== generation || roleRef.current !== targetRole || state.current.windowId !== targetWindow) return;
+      const grouped = groupSegments(page.segments);
+      const serverDeleted = new Set(page.latestTurn?.deletedMessageIds ?? []);
+      let changed = false;
+      for (const message of page.items) {
+        if (state.current.messages.has(message.messageId)) continue;
+        if (state.current.locallyDeletedMessageIds.has(message.messageId) || serverDeleted.has(message.messageId)) continue;
+        state.current.messages.set(message.messageId, { record: message, segments: grouped.get(message.messageId) ?? [] });
+        changed = true;
+      }
+      if (page.latestTurn !== undefined) {
+        state.current.latestTurn = page.latestTurn ?? null;
+        changed = true;
+      }
+      // DL-203：增量补读同步恢复失败续写入口，不覆盖草稿、舞台与在途执行。
+      changed = applyStoryRetryProjection(state.current, page.storyRetry) || changed;
+      for (const task of page.sceneImages ?? []) rememberScene(state.current, task);
+      if (changed) emit({ reason: 'ready' });
+    } catch {
+      // 断开时保留现有快照；下一次轮询或用户重试会再读取。
+    }
+  }, [emit]);
+  // DL-204：SSE 收到别处的轮次改写时，由事件层通过同一快照补齐 latestTurn。
+  ctx.refresh = () => { void refreshMessages(); };
+
+  /**
+   * DL-204：编辑最后一轮单条用户消息的文字。不自动触发重新生成；
+   * 成功后就地更新本地正文，并补读一次能力投影（服务端接入后校准）。
+   */
+  const editMessage = useCallback(async (messageId: string, content: string): Promise<string | null> => {
+    const targetRole = roleRef.current;
+    const targetWindow = state.current.windowId;
+    if (!targetRole || !targetWindow) return '当前对话窗口暂不可用。';
+    if (content.trim().length === 0) return '消息内容不能为空。';
+    try {
+      const result = await api<EditLatestMessageView>(
+        `/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(targetWindow)}/messages/${encodeURIComponent(messageId)}`,
+        { method: 'PATCH', body: { content } }
+      );
+      if (roleRef.current !== targetRole || state.current.windowId !== targetWindow) return null;
+      const entry = state.current.messages.get(messageId);
+      if (entry) entry.record = { ...entry.record, content: result.message.content, updatedAt: result.message.updatedAt };
+      const history = state.current.historyEntries.get(messageId);
+      if (history) history.record = { ...history.record, content: result.message.content, updatedAt: result.message.updatedAt };
+      if (state.current.current?.messageId === messageId) state.current.current = null;
+      emit({ reason: 'ready' });
+      void refreshMessages();
+      return null;
+    } catch (error) {
+      return latestTurnErrorText(error);
+    }
+  }, [emit, refreshMessages]);
+
+  /**
+   * DL-204：软删除最后一轮的一条消息。用户消息与助手回复各自独立；
+   * 本地移除后补读快照。调用方负责先停掉失效演出与音频。
+   */
+  const deleteMessage = useCallback(async (messageId: string): Promise<string | null> => {
+    const targetRole = roleRef.current;
+    const targetWindow = state.current.windowId;
+    if (!targetRole || !targetWindow) return '当前对话窗口暂不可用。';
+    try {
+      await api<DeleteLatestMessageView>(
+        `/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(targetWindow)}/messages/${encodeURIComponent(messageId)}`,
+        { method: 'DELETE' }
+      );
+      if (roleRef.current !== targetRole || state.current.windowId !== targetWindow) return null;
+      state.current.locallyDeletedMessageIds.add(messageId);
+      state.current.messages.delete(messageId);
+      state.current.historyEntries.delete(messageId);
+      for (const [taskId, task] of state.current.scenes) {
+        if (task.messageId === messageId) state.current.scenes.delete(taskId);
+      }
+      state.current.sceneRequests.delete(messageId);
+      state.current.sceneRequestErrors.delete(messageId);
+      state.current.extraSegments.delete(messageId);
+      if (state.current.failedReply?.messageId === messageId) state.current.failedReply = null;
+      if (state.current.current?.messageId === messageId) state.current.current = null;
+      emit({ reason: 'ready' });
+      void refreshMessages();
+      return null;
+    } catch (error) {
+      return latestTurnErrorText(error);
+    }
+  }, [emit, refreshMessages]);
+
+  /**
+   * DL-204：按回复消息编号重新生成整轮。端点与响应仍在服务端接入中；
+   * 成功后重读窗口快照，让新执行与旧回复的去留以服务端为准。
+   */
+  const regenerateMessage = useCallback(async (messageId: string): Promise<string | null> => {
+    const targetRole = roleRef.current;
+    const targetWindow = state.current.windowId;
+    if (!targetRole || !targetWindow) return '当前对话窗口暂不可用。';
+    try {
+      await api<RegenerateMessageView>(
+        `/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(targetWindow)}/messages/${encodeURIComponent(messageId)}/regenerate`,
+        { method: 'POST' }
+      );
+      if (roleRef.current !== targetRole || state.current.windowId !== targetWindow) return null;
+      state.current.error = '';
+      state.current.failedReply = null;
+      // 原回复在重新生成期间由服务端收起；先本地隐藏，避免重读快照前短暂显示两条。
+      state.current.locallyDeletedMessageIds.add(messageId);
+      state.current.messages.delete(messageId);
+      if (state.current.current?.messageId === messageId) state.current.current = null;
+      emit({ reason: 'ready' });
+      setReloadToken(value => value + 1);
+      return null;
+    } catch (error) {
+      return latestTurnErrorText(error);
+    }
+  }, [emit]);
+
+
   const ensureVisible = useCallback(async (rowId: number): Promise<boolean> => {
     const generation = state.current.generation;
     const targetRole = roleRef.current;
@@ -471,5 +923,5 @@ export function useWindowSession({
   }, [windows.length]);
 
   const noteTyping = useCallback(() => typing.current?.input(), []);
-  return { snapshot, windows, windowId, selectWindow, retry, send, retryWaiting, retryFailedReply, clearRejection, advance, advanceAll, requestScene, noteTyping, loadOlder, loadHistory, cancelHistory, ensureVisible, locateMessage };
+  return { snapshot, windows, windowId, selectWindow, retry, send, storyContinue, retryStoryContinue, updateWindowSettings, retryWaiting, retryFailedReply, clearRejection, advance, advanceAll, requestScene, noteTyping, loadOlder, loadHistory, cancelHistory, ensureVisible, locateMessage, refreshMessages, editMessage, deleteMessage, regenerateMessage };
 }

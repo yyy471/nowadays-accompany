@@ -556,14 +556,10 @@ test("a proactive share also stores segments and publishes them before completio
   }
 });
 
-test("annotation selects a sprite from the committed outfit and ignores unknown ids", { timeout: 60_000 }, async () => {
+test("自主分享的标注从已提交服饰选择差分并忽略未知标识", { timeout: 60_000 }, async () => {
   const ids = { black: "", blackSprite: "", blackHome: "", white: "", whiteSprite: "" };
+  // DL-206：直接对话改为内联差分，异步标注仅在自主分享等无内联能力的特殊通道发生。
   const fixture = createFixture([
-    () =>
-      toolCall("wire-outfit-black", "state_update", {
-        patch: { outfitId: ids.black },
-      }),
-    reply("今天穿黑白长裙。\n（她理了理裙摆）环顾四周。"),
     (request) => {
       assert.match(request.system, /立绘标注器/);
       assert.match(request.system, /黑白长裙/);
@@ -599,11 +595,6 @@ test("annotation selects a sprite from the committed outfit and ignores unknown 
         }),
       );
     },
-    () =>
-      toolCall("wire-outfit-white", "state_update", {
-        patch: { outfitId: ids.white },
-      }),
-    reply("换上白色针织裙。"),
     (request) => {
       assert.match(request.system, /白色针织裙/);
       const payload = JSON.parse(userContent(request)) as {
@@ -622,6 +613,19 @@ test("annotation selects a sprite from the committed outfit and ignores unknown 
       );
     },
   ]);
+  const share = (content: string) => {
+    const execution = withStorage(fixture, (storage) =>
+      storage.business.createExecution({
+        roleId: fixture.roleId,
+        windowId: fixture.windowId,
+        triggerType: "autonomous",
+      }),
+    );
+    return fixture.app.services.autonomy.shareMessage(fixture.roleId, {
+      content,
+      executionId: execution.executionId,
+    });
+  };
   try {
     const black = await importOutfit(fixture, "黑白长裙", ["微笑", "侧目"]);
     ids.black = black.outfitId;
@@ -630,25 +634,20 @@ test("annotation selects a sprite from the committed outfit and ignores unknown 
     const white = await importOutfit(fixture, "白色针织裙", ["浅笑"]);
     ids.white = white.outfitId;
     ids.whiteSprite = white.sprites[0]!.assetId;
+    fixture.app.services.autonomy.setBudget(fixture.roleId, {
+      dailyLimit: 5,
+      unlimited: false,
+    });
 
-    submit(fixture, "今天穿什么？");
+    fixture.app.services.roles.setState(fixture.roleId, {
+      state: { outfitId: ids.black },
+    });
+    const first = share("今天穿黑白长裙。\n（她理了理裙摆）环顾四周。");
     await fixture.app.conversation.waitForIdle(fixture.roleId);
 
-    const listed = fixture.app.services.messages.list(
-      fixture.roleId,
-      fixture.windowId,
-      0,
-      50,
-    );
-    const first = listed.items.find(
-      (message) =>
-        message.sender === "assistant" &&
-        message.content.startsWith("今天穿黑白长裙"),
-    );
-    assert.ok(first);
     const firstDetail = fixture.app.services.messages.get(
       fixture.roleId,
-      fixture.windowId,
+      first.windowId,
       first.messageId,
     );
     assert.equal(firstDetail.segments.length, 3);
@@ -689,39 +688,30 @@ test("annotation selects a sprite from the committed outfit and ignores unknown 
       },
     ]);
 
-    submit(fixture, "换一套");
+    fixture.app.services.roles.setState(fixture.roleId, {
+      state: { outfitId: ids.white },
+    });
+    const second = share("换上白色针织裙。");
     await fixture.app.conversation.waitForIdle(fixture.roleId);
 
     const replayDetail = fixture.app.services.messages.get(
       fixture.roleId,
-      fixture.windowId,
+      first.windowId,
       first.messageId,
     );
     assert.equal(replayDetail.segments[0]!.outfitId, ids.black);
     assert.equal(replayDetail.segments[0]!.spriteAssetId, ids.blackSprite);
 
-    const afterSwitch = fixture.app.services.messages.list(
-      fixture.roleId,
-      fixture.windowId,
-      0,
-      50,
-    );
-    const second = afterSwitch.items.find(
-      (message) =>
-        message.sender === "assistant" &&
-        message.content.startsWith("换上白色针织裙"),
-    );
-    assert.ok(second);
     const secondDetail = fixture.app.services.messages.get(
       fixture.roleId,
-      fixture.windowId,
+      second.windowId,
       second.messageId,
     );
     assert.equal(secondDetail.segments[0]!.outfitId, ids.white);
     assert.equal(secondDetail.segments[0]!.spriteAssetId, ids.whiteSprite);
     assert.equal(
       (fixture.model as ScriptedChatModel).requests.length,
-      6,
+      2,
     );
     assert.deepEqual(
       fixture.app.services.roles.getState(fixture.roleId).state.outfitId,
@@ -866,35 +856,48 @@ test("an outfit without sprites saves segments without calling the annotation mo
   }
 });
 
-test("标注为推理和完整 JSON 保留有限输出空间，尊重绑定的可见字符上限", { timeout: 30_000 }, async () => {
+test("自主分享的异步标注为推理和完整 JSON 保留有限输出空间，尊重绑定的可见字符上限", { timeout: 30_000 }, async () => {
   const pick = (request: ModelRequest) => {
     const payload = JSON.parse(userContent(request)) as {
       segments: Array<{ segmentId: string }>; sprites: Array<{ spriteAssetId: string }>;
     };
     return JSON.stringify({ segments: [{ segmentId: payload.segments[0]!.segmentId, spriteAssetId: payload.sprites[0]!.spriteAssetId }] });
   };
+  // DL-206：直接对话改为内联差分，异步标注仅在自主分享等特殊通道发生。
   const fixture = createFixture([
-    reply("进来坐坐。"),
     request => {
       assert.ok(request.maxOutputTokens && request.maxOutputTokens <= 4096);
       if (request.maxOutputTokens < 1800) return [{ type: "completed", stopReason: "length" }];
       return reply(pick(request));
     },
-    reply("我看到你了。"),
     request => {
       assert.equal(request.maxOutputTokens, 512);
       // 一个 token 可以包含多个字符，协议 token 上限本身不能保证可见正文的字符数。
       return reply(" ".repeat(512) + pick(request));
     },
   ]);
+  const share = (content: string) => {
+    const execution = withStorage(fixture, storage =>
+      storage.business.createExecution({
+        roleId: fixture.roleId,
+        windowId: fixture.windowId,
+        triggerType: "autonomous",
+      }),
+    );
+    return fixture.app.services.autonomy.shareMessage(fixture.roleId, {
+      content,
+      executionId: execution.executionId,
+    });
+  };
   try {
     const outfit = await importOutfit(fixture, "日常", ["微笑"]);
     fixture.app.services.roles.setState(fixture.roleId, { state: { outfitId: outfit.outfitId } });
-    submit(fixture, "我到了");
+    fixture.app.services.autonomy.setBudget(fixture.roleId, { dailyLimit: 5, unlimited: false });
+    const first = share("进来坐坐。");
     await fixture.app.conversation.waitForIdle(fixture.roleId);
     const binding = fixture.app.services.resources.listBindings(fixture.roleId).find(item => item.capability === "chat_model")!;
     fixture.app.appStore.updateResource({ resourceId: binding.resourceId, config: { protocol: "openai-chat", baseUrl: "http://offline.invalid/v1", maxOutputChars: 512 } });
-    submit(fixture, "门口见");
+    const second = share("我看到你了。");
     await fixture.app.conversation.waitForIdle(fixture.roleId);
     const calls = withStorage(fixture, storage => storage.business.db.prepare(
       "SELECT status, error_code AS error FROM model_calls WHERE call_kind = 'segment_annotation' ORDER BY rowid",
@@ -904,8 +907,8 @@ test("标注为推理和完整 JSON 保留有限输出空间，尊重绑定的�
     const replies = list.items.filter(item => item.sender === "assistant");
     assert.deepEqual(replies.map(item => item.content), ["进来坐坐。", "我看到你了。"]);
     const pose = (messageId: string) => fixture.app.services.messages.get(fixture.roleId, fixture.windowId, messageId).segments[0]?.spriteAssetId;
-    assert.equal(pose(replies[0]!.messageId), outfit.sprites[0]!.assetId);
-    assert.equal(pose(replies[1]!.messageId), null);
+    assert.equal(pose(first.messageId), outfit.sprites[0]!.assetId);
+    assert.equal(pose(second.messageId), null);
   } finally { await fixture.close(); }
 });
 
@@ -1133,14 +1136,10 @@ test("message list returns the newest page and pages backwards with before", { t
   }
 });
 
-test("segments keep the committed outfit even when annotation is omitted", { timeout: 60_000 }, async () => {
+test("自主分享的句段保留提交时服饰，即使标注省略", { timeout: 60_000 }, async () => {
   const ids = { black: "", blackSprite: "", white: "", whiteSprite: "" };
+  // DL-206：直接对话改为内联差分，异步标注仅在自主分享等特殊通道发生。
   const fixture = createFixture([
-    () =>
-      toolCall("wire-black-1", "state_update", {
-        patch: { outfitId: ids.black },
-      }),
-    reply("今天穿黑白长裙。"),
     (request) => {
       const payload = JSON.parse(userContent(request)) as {
         segments: Array<{ segmentId: string }>;
@@ -1157,17 +1156,7 @@ test("segments keep the committed outfit even when annotation is omitted", { tim
         }),
       );
     },
-    () =>
-      toolCall("wire-white", "state_update", {
-        patch: { outfitId: ids.white },
-      }),
-    reply("换上白色针织裙。"),
     () => reply(JSON.stringify({ segments: [] })),
-    () =>
-      toolCall("wire-black-2", "state_update", {
-        patch: { outfitId: ids.black },
-      }),
-    reply("又换回黑白长裙。"),
     (request) => {
       const payload = JSON.parse(userContent(request)) as {
         segments: Array<{ segmentId: string }>;
@@ -1185,6 +1174,19 @@ test("segments keep the committed outfit even when annotation is omitted", { tim
       );
     },
   ]);
+  const share = (content: string) => {
+    const execution = withStorage(fixture, (storage) =>
+      storage.business.createExecution({
+        roleId: fixture.roleId,
+        windowId: fixture.windowId,
+        triggerType: "autonomous",
+      }),
+    );
+    return fixture.app.services.autonomy.shareMessage(fixture.roleId, {
+      content,
+      executionId: execution.executionId,
+    });
+  };
   try {
     const black = await importOutfit(fixture, "黑白长裙", ["微笑"]);
     const white = await importOutfit(fixture, "白色针织裙", ["浅笑"]);
@@ -1192,46 +1194,43 @@ test("segments keep the committed outfit even when annotation is omitted", { tim
     ids.blackSprite = black.sprites[0]!.assetId;
     ids.white = white.outfitId;
     ids.whiteSprite = white.sprites[0]!.assetId;
+    fixture.app.services.autonomy.setBudget(fixture.roleId, {
+      dailyLimit: 5,
+      unlimited: false,
+    });
     const usedBefore = fixture.app.services.autonomy.getBudget(
       fixture.roleId,
     ).usedPoints;
 
-    submit(fixture, "第一套");
+    fixture.app.services.roles.setState(fixture.roleId, {
+      state: { outfitId: ids.black },
+    });
+    const first = share("今天穿黑白长裙。");
     await fixture.app.conversation.waitForIdle(fixture.roleId);
-    submit(fixture, "第二套");
+    fixture.app.services.roles.setState(fixture.roleId, {
+      state: { outfitId: ids.white },
+    });
+    const second = share("换上白色针织裙。");
     await fixture.app.conversation.waitForIdle(fixture.roleId);
-    submit(fixture, "第三套");
+    fixture.app.services.roles.setState(fixture.roleId, {
+      state: { outfitId: ids.black },
+    });
+    const third = share("又换回黑白长裙。");
     await fixture.app.conversation.waitForIdle(fixture.roleId);
-
-    const assistantMessages = fixture.app.services.messages
-      .list(fixture.roleId, fixture.windowId, 0, 50)
-      .items.filter((message) => message.sender === "assistant");
-    const first = assistantMessages.find((message) =>
-      message.content.startsWith("今天穿黑白长裙"),
-    );
-    const second = assistantMessages.find((message) =>
-      message.content.startsWith("换上白色针织裙"),
-    );
-    const third = assistantMessages.find((message) =>
-      message.content.startsWith("又换回黑白长裙"),
-    );
-    assert.ok(first);
-    assert.ok(second);
-    assert.ok(third);
 
     const firstDetail = fixture.app.services.messages.get(
       fixture.roleId,
-      fixture.windowId,
+      first.windowId,
       first.messageId,
     );
     const secondDetail = fixture.app.services.messages.get(
       fixture.roleId,
-      fixture.windowId,
+      second.windowId,
       second.messageId,
     );
     const thirdDetail = fixture.app.services.messages.get(
       fixture.roleId,
-      fixture.windowId,
+      third.windowId,
       third.messageId,
     );
     assert.equal(firstDetail.segments[0]!.outfitId, ids.black);
@@ -1244,7 +1243,7 @@ test("segments keep the committed outfit even when annotation is omitted", { tim
 
     const secondAgain = fixture.app.services.messages.get(
       fixture.roleId,
-      fixture.windowId,
+      second.windowId,
       second.messageId,
     );
     assert.equal(secondAgain.segments[0]!.outfitId, ids.white);
@@ -1264,7 +1263,7 @@ test("segments keep the committed outfit even when annotation is omitted", { tim
       }>,
     );
     assert.deepEqual(modelCalls, [
-      { purpose: "user_chat", count: 9, succeeded: 9 },
+      { purpose: "autonomous", count: 3, succeeded: 3 },
     ]);
     const metering = withStorage(fixture, (storage) =>
       storage.business.db
@@ -1274,14 +1273,14 @@ test("segments keep the committed outfit even when annotation is omitted", { tim
         )
         .get(fixture.roleId) as { count: number; counted: number },
     );
-    assert.deepEqual(metering, { count: 9, counted: 0 });
+    assert.deepEqual(metering, { count: 3, counted: 3 });
     assert.equal(
       fixture.app.services.autonomy.getBudget(fixture.roleId).usedPoints,
-      usedBefore,
+      usedBefore + 3,
     );
     assert.equal(
       (fixture.model as ScriptedChatModel).requests.length,
-      9,
+      3,
     );
   } finally {
     await fixture.close();

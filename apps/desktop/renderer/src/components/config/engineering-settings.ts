@@ -40,3 +40,29 @@ export function memberStatus(member: MemberSummary, elapsedSeconds: number) {
   }
   return { ready: '可用', disabled: '已停用', invalid: '服务或型号无效', maintenance: '维护中' }[member.state];
 }
+
+export type EngineeringAddDraft = { resourceId: string; modelName: string; maxTokens: string };
+export type EngineeringAddErrors = { resourceId?: string; modelName?: string; maxTokens?: string };
+
+/**
+ * 添加成员纸笺的按项校验（DL-205）：服务必选且须在可用列表中，型号非空且不能与池中重复，
+ * Token 留空即按协议自动，填了须为 1024～131072 的整数。返回全部原因供各 Field 就地提示。
+ */
+export function engineeringAddErrors(
+  draft: EngineeringAddDraft,
+  context: { serviceAvailable: boolean; duplicate: boolean },
+): EngineeringAddErrors {
+  const errors: EngineeringAddErrors = {};
+  if (!context.serviceAvailable) errors.resourceId = '请选择模型服务';
+  const modelName = draft.modelName.trim();
+  if (!modelName) errors.modelName = '请填写模型名';
+  else if (context.duplicate) errors.modelName = '这个服务和型号已在池中';
+  const tokens = draft.maxTokens.trim();
+  if (tokens) {
+    const parsed = Number(tokens);
+    if (!Number.isInteger(parsed) || parsed < 1024 || parsed > 131072) {
+      errors.maxTokens = '最大输出 Token 需为 1024～131072 的整数';
+    }
+  }
+  return errors;
+}

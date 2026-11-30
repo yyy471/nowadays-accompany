@@ -6,6 +6,7 @@ import { parseBackendConfig } from "../../src/bootstrap/config.js";
 import type { MemoryFormationInput } from "../../src/domain/memory.js";
 import { ScriptedMemoryModel } from "../../src/model/offline-memory.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
+import { LatestMessageOperations } from "../../src/storage/conversation/latest-message-operations.js";
 import { registerMessageEvidence } from "../../src/storage/memory/evidence.js";
 import { MemoryStore } from "../../src/storage/memory/memory-store.js";
 import {
@@ -217,6 +218,147 @@ test("restart marks an abandoned execution failed and rebuilds its partial reply
         ["assistant", "completed", "这次说完。"],
       ],
     );
+  } finally {
+    await reopened?.close();
+    await fixture.close();
+  }
+});
+
+test("restart settles a stranded regeneration marker and keeps the old reply", { timeout: 20_000 }, async () => {
+  const fixture = createFixtureWithModel(
+    new ScriptedChatModel([
+      [
+        { type: "text_delta", text: "旧回复" },
+        { type: "completed", stopReason: "stop" },
+      ],
+    ]),
+  );
+  let reopened: ReturnType<typeof createBackendApp> | null = null;
+  try {
+    fixture.app.conversation.submitMessage(fixture.roleId, fixture.windowId, {
+      content: "会被重新生成的一句",
+      submissionId: randomUUID(),
+      sourcePlatform: "nowadays",
+    });
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+
+    // 模拟进程停在「原回复已收起、替换执行已失败但未结算」之间。
+    const staged = withStorage(fixture, (storage) => {
+      const db = storage.business.db;
+      const store = new ConversationStore(db, fixture.roleId, "Asia/Shanghai");
+      const ops = new LatestMessageOperations(db, fixture.roleId);
+      const reply = db
+        .prepare(
+          "SELECT message_id, execution_id FROM messages WHERE window_id = ? AND sender = 'assistant' AND deleted_at IS NULL ORDER BY sequence DESC LIMIT 1",
+        )
+        .get(fixture.windowId) as {
+        message_id: string;
+        execution_id: string;
+      };
+      const prepared = ops.prepareRegenerateLatestRound({
+        messageId: reply.message_id,
+      });
+      const attempt = store.beginExecution({ windowId: fixture.windowId });
+      assert.ok(attempt);
+      ops.markRegenerationStarted(
+        fixture.windowId,
+        prepared.previousExecutionId,
+        "2030-10-01T00:00:00.000Z",
+      );
+      store.appendMessageDelta({
+        executionId: attempt.execution.executionId,
+        windowId: fixture.windowId,
+        text: "失败替换的半句",
+        fullText: "失败替换的半句",
+      });
+      store.interruptExecution({
+        executionId: attempt.execution.executionId,
+        partialText: "失败替换的半句",
+        status: "failed",
+        reason: "EXECUTION_FAILED",
+        errorCode: "EXECUTION_FAILED",
+        now: "2030-10-01T00:00:01.000Z",
+      });
+      return {
+        replyMessageId: reply.message_id,
+        previousExecutionId: prepared.previousExecutionId,
+        attemptExecutionId: attempt.execution.executionId,
+      };
+    });
+    await fixture.app.close();
+
+    reopened = createBackendApp(
+      parseBackendConfig(["--app-root", fixture.root, "--port", "0"]),
+      {
+        typingMs: 1000,
+        timeZone: "Asia/Shanghai",
+        modelPortFactory: () => new ScriptedChatModel([]),
+        disableMemoryRuntime: true,
+      },
+    );
+
+    const recovered = withStorage(fixture, (storage) => {
+      const db = storage.business.db;
+      return {
+        oldReply: db
+          .prepare(
+            "SELECT status, deleted_at, content FROM messages WHERE message_id = ?",
+          )
+          .get(staged.replyMessageId) as {
+          status: string;
+          deleted_at: string | null;
+          content: string;
+        },
+        fragment: db
+          .prepare(
+            "SELECT status, deleted_at FROM messages WHERE execution_id = ? AND sender = 'assistant'",
+          )
+          .get(staged.attemptExecutionId) as {
+          status: string;
+          deleted_at: string | null;
+        },
+        user: db
+          .prepare(
+            "SELECT processed_by_execution_id, claimed_by_execution_id, execution_id FROM messages WHERE window_id = ? AND sender = 'user' ORDER BY sequence ASC LIMIT 1",
+          )
+          .get(fixture.windowId) as {
+          processed_by_execution_id: string | null;
+          claimed_by_execution_id: string | null;
+          execution_id: string | null;
+        },
+        marker: new LatestMessageOperations(
+          db,
+          fixture.roleId,
+        ).findPendingRegeneration(fixture.windowId),
+        pendingWindows: new ConversationStore(
+          db,
+          fixture.roleId,
+          "Asia/Shanghai",
+        ).listPendingWindows(),
+      };
+    });
+    assert.deepEqual(recovered.oldReply, {
+      status: "completed",
+      deleted_at: null,
+      content: "旧回复",
+    });
+    assert.equal(recovered.fragment.status, "regenerate_discarded");
+    assert.notEqual(recovered.fragment.deleted_at, null);
+    assert.deepEqual(recovered.user, {
+      processed_by_execution_id: staged.previousExecutionId,
+      claimed_by_execution_id: null,
+      execution_id: staged.previousExecutionId,
+    });
+    assert.equal(recovered.marker, null);
+    // 失败不自动重跑；恢复后仍可显式再次重新生成（实际重试）。
+    assert.deepEqual(recovered.pendingWindows, []);
+    const retried = withStorage(fixture, (storage) =>
+      new LatestMessageOperations(
+        storage.business.db,
+        fixture.roleId,
+      ).prepareRegenerateLatestRound({ messageId: staged.replyMessageId }),
+    );
+    assert.equal(retried.previousExecutionId, staged.previousExecutionId);
   } finally {
     await reopened?.close();
     await fixture.close();

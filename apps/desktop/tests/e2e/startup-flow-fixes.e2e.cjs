@@ -414,6 +414,9 @@ async function run() {
 
   // === #3 & 用户裁决 2(B)：已有导入服饰且未选首套时，仅展示背景 + 「即将赶来」，不闪现主题图和「当前未选择服饰」 ===
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='conversation' && document.querySelector('.dialogue-connection')?.dataset.state==='open'"), 'conversation-ready');
+  // 仅做时序等待：确认外观已读完且首套未选（换装提示取代读取提示）后再取初始画面，
+  // 不改变「不闪现主题图/未选择服饰」的真实断言。
+  await until(() => ev("document.querySelector('.dialogue-stage-arriving')?.innerText.includes('即将赶来')"), 'initial-wardrobe-selection-null');
   const initialStage = await ev(`({
     arriving: document.querySelector('.dialogue-stage-arriving')?.innerText || '',
     charImgs: [...document.querySelectorAll('.dialogue-character img')].map(i=>i.getAttribute('src')||''),

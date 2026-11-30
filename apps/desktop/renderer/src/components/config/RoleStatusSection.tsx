@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
 import { errorText } from '../../lib/error-text';
 import { RolePortrait } from '../RolePortrait';
@@ -34,9 +34,15 @@ function WorkspaceSheets({ pendingSwitch, clearPendingSwitch, onSwitch, onCreate
   const [definition, setDefinition] = useState('');
   const [busy, setLocalBusy] = useState(false);
   const [error, setError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<{ name?: string; definition?: string }>({});
+  const nameRef = useRef<HTMLInputElement>(null);
+  const definitionRef = useRef<HTMLTextAreaElement>(null);
   const openSwitch = sheet?.id === 'switch-role';
   const openCreate = sheet?.id === 'create-role';
-  const count = Number(name.length > 0) + Number(definition.length > 0);
+  const count = Number(name.trim().length > 0) + Number(definition.trim().length > 0);
+  const invalid = Boolean(fieldErrors.name || fieldErrors.definition);
+  // 底栏最多一条汇总提示；字段原因由各自 Field 就地显示。
+  const summary = error || (invalid ? '有内容错误或遗漏' : '');
   useEffect(() => { if (openCreate) setDirty(count > 0, count); }, [openCreate, count, setDirty]);
   // 关闭（含「放弃修改」）后清空新建角色的草稿，避免下次打开残留上次输入（R11-2）。
   useEffect(() => {
@@ -44,10 +50,21 @@ function WorkspaceSheets({ pendingSwitch, clearPendingSwitch, onSwitch, onCreate
     setName('');
     setDefinition('');
     setError('');
+    setFieldErrors({});
   }, [discardToken, closedId]);
   const create = async () => {
-    if (busy || !name.trim() || !definition.trim()) return;
-    setLocalBusy(true); setError('');
+    if (busy) return;
+    setError('');
+    const next: { name?: string; definition?: string } = {};
+    if (!name.trim()) next.name = '请填写名字';
+    if (!definition.trim()) next.definition = '请填写角色设定';
+    setFieldErrors(next);
+    if (next.name || next.definition) {
+      // 首次点击空表单也执行校验，并把焦点落到第一个失效字段。
+      (next.name ? nameRef : definitionRef).current?.focus({ preventScroll: true });
+      return;
+    }
+    setLocalBusy(true);
     setBusy(true);
     try {
       let role: RoleDetail | undefined;
@@ -73,17 +90,17 @@ function WorkspaceSheets({ pendingSwitch, clearPendingSwitch, onSwitch, onCreate
       </div>}
     </Sheet>
     <Sheet idPrefix="create-role" footer={openCreate ? <div className="config-sheet-actions">
-      {error && <p className="config-sheet-error" role="alert">{error}</p>}
-      <span className="config-sheet-spacer">{!error && (busy ? T29.saving : count ? T8.filled(count) : '')}</span>
+      {summary && <p className="config-sheet-error" role="alert">{summary}</p>}
+      <span className="config-sheet-spacer">{!summary && (busy ? T29.saving : count ? T8.filled(count) : '')}</span>
       <button type="button" disabled={busy} onClick={() => requestClose()}>{T37.cancel}</button>
-      <Button disabled={!busy && (!name.trim() || !definition.trim())} busy={busy} onClick={() => void create()}>创建角色</Button>
+      <Button disabled={busy} busy={busy} onClick={() => void create()}>创建角色</Button>
     </div> : null}>
       {openCreate && <div className="config-sheet-groups">
         <div className="config-grp" data-sheet-group>
           <div className="config-grp-label"><b>新角色</b></div>
           <div className="config-grp-fields">
-            <Field label="名字"><Input data-sheet-focus value={name} maxLength={200} disabled={busy} onChange={event => setName(event.target.value)}/></Field>
-            <Field label="角色设定"><Textarea rows={6} value={definition} disabled={busy} onChange={event => setDefinition(event.target.value)}/></Field>
+            <Field label="名字" error={fieldErrors.name}><Input ref={nameRef} data-sheet-focus value={name} maxLength={200} disabled={busy} onChange={event => { setName(event.target.value); if (fieldErrors.name && event.target.value.trim()) setFieldErrors(previous => ({ ...previous, name: undefined })); }}/></Field>
+            <Field label="角色设定" error={fieldErrors.definition}><Textarea ref={definitionRef} rows={6} value={definition} disabled={busy} onChange={event => { setDefinition(event.target.value); if (fieldErrors.definition && event.target.value.trim()) setFieldErrors(previous => ({ ...previous, definition: undefined })); }}/></Field>
           </div>
         </div>
       </div>}
@@ -91,11 +108,11 @@ function WorkspaceSheets({ pendingSwitch, clearPendingSwitch, onSwitch, onCreate
   </>;
 }
 
-function RoleStatusCards({ roles, activities, resources, voiceServices, imageServices, loading, error, onRefresh, onRolesChanged, onChanged, onConfigure }: {
+function RoleStatusCards({ roles, activities, resources, voiceServices, imageServices, loading, error, onRefresh, onRolesChanged, onChanged, onConfigure, onCreate }: {
   roles: RoleListItem[]; activities: Activity[]; loading: boolean; error: string;
   resources: Resource[]; voiceServices: VoiceServiceItem[]; imageServices: ImageService[];
   onRefresh: (signal: AbortSignal) => Promise<boolean>; onRolesChanged: () => Promise<void>;
-  onChanged: (activity: Activity) => void; onConfigure: (roleId: string) => void;
+  onChanged: (activity: Activity) => void; onConfigure: (roleId: string) => void; onCreate: () => void;
 }) {
   const write = useWrite();
   const [pending, setPending] = useState<Record<string, 'stop' | 'resume'>>({});
@@ -150,7 +167,7 @@ function RoleStatusCards({ roles, activities, resources, voiceServices, imageSer
       finish();
     }
   };
-  return <div className="config-prose config-status-page"><header className="config-sec-head"><h2 tabIndex={-1}>角色状态</h2><Button size="sm" onClick={() => setImportOpen(true)}>导入角色包</Button><SettingsRefresh label="刷新状态" success="状态已刷新" disabled={write.busy || write.resuming} onRefresh={onRefresh}/></header>
+  return <div className="config-prose config-status-page"><header className="config-sec-head"><h2 tabIndex={-1}>角色状态</h2><Button size="sm" disabled={write.busy || write.resuming} onClick={() => setImportOpen(true)}>导入角色包</Button><Button size="sm" disabled={write.busy || write.resuming} onClick={onCreate}>新建角色</Button><SettingsRefresh label="刷新状态" success="状态已刷新" disabled={write.busy || write.resuming} onRefresh={onRefresh}/></header>
     {error && <p role="alert">状态获取失败：{error}</p>}
     <div className="config-status-wall">{roles.map(role => {
       const activity = activities.find(item => item.roleId === role.roleId);
@@ -168,8 +185,9 @@ function RoleStatusCards({ roles, activities, resources, voiceServices, imageSer
         <span className="config-status-state"><StatusDot status={status} label={label}/></span>
         {failed && <small className="config-status-error">{T21(role.initError || '初始化失败')}</small>}
         <div className="config-status-actions">{(activity || failed) && <Button size="sm" busy={moving} disabled={!moving && (write.busy || write.resuming)} onClick={() => void change(role.roleId, state === 'stopped' ? 'resume' : 'stop')}>{activityLabel}</Button>}
-          <Button size="sm" variant="ghost" busy={exporting === role.roleId} disabled={write.busy || write.resuming || (!!exporting && exporting !== role.roleId)} onClick={() => void exportPackage(role, state)}>导出</Button>
+          <Button size="sm" variant="ghost" busy={exporting === role.roleId} disabled={write.busy || write.resuming || state !== 'stopped' || (!!exporting && exporting !== role.roleId)} onClick={() => void exportPackage(role, state)}>导出</Button>
           <button type="button" className="config-status-link" aria-label={`${role.displayName}的角色配置`} onClick={() => onConfigure(role.roleId)}>{T20.configure}</button></div>
+        {state && state !== 'stopped' && <small className="config-status-hint">停止活动后可导出</small>}
         {errors[role.roleId] && <small className="config-status-error" role="alert">{errors[role.roleId]}</small>}
       </article>;
     })}</div>

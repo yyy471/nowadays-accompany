@@ -34,6 +34,7 @@ import {
   parseStreamJson,
   RawResponseCollector,
   readSse,
+  safeNetworkCauseCode,
 } from "./sse-reader.js";
 import type { StreamTransportContext } from "./stream-transport.js";
 
@@ -220,7 +221,9 @@ export class HttpModelAdapter implements ModelPort {
         ? undefined
         : setTimeout(() => {
             headerTimedOut = true;
-            headerController.abort(new ModelRequestTimeoutError(timeoutMs));
+            headerController.abort(
+              new ModelRequestTimeoutError(timeoutMs, "headers"),
+            );
           }, timeoutMs);
     headerTimer?.unref?.();
     const signals = [init.signal, options.signal, headerController?.signal].filter(
@@ -242,7 +245,7 @@ export class HttpModelAdapter implements ModelPort {
       });
     } catch (error) {
       if (headerTimedOut) {
-        throw new ModelRequestTimeoutError(timeoutMs ?? 0);
+        throw new ModelRequestTimeoutError(timeoutMs ?? 0, "headers");
       }
       if (
         error instanceof Error &&
@@ -250,10 +253,14 @@ export class HttpModelAdapter implements ModelPort {
       ) {
         throw new ModelRequestFailedError("模型请求已取消", {
           reason: "ABORTED",
+          phase: "headers",
         });
       }
+      const causeCode = safeNetworkCauseCode(error);
       throw new ModelRequestFailedError("模型服务不可达", {
         reason: error instanceof Error ? error.name : "NETWORK_ERROR",
+        phase: "headers",
+        ...(causeCode === undefined ? {} : { causeCode }),
       });
     } finally {
       if (headerTimer !== undefined) {
@@ -274,6 +281,7 @@ export class HttpModelAdapter implements ModelPort {
         {
           status: response.status,
           reason: safeUpstreamReason(response.status, body),
+          phase: "headers",
         },
       );
     }

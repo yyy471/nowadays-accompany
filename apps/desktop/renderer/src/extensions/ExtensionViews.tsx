@@ -60,6 +60,8 @@ type RecentStatus = 'running' | 'completed' | 'failed' | 'cancelled' | 'timed_ou
 interface RecentStep { at: string; tool: string; target?: string; isError: boolean; durationMs?: number; exitCode?: number; tail?: string }
 interface RecentJob {
   jobId: string; roleId: string; taskId: string; windowId: string; extId: string; title: string;
+  /** 内部自主工程没有可直接返回的用户对话窗口，只保留步骤详情。 */
+  origin?: 'user' | 'autonomous';
   modelName: string | null; status: RecentStatus; summary: string; startedAt: string; finishedAt: string | null;
   durationMs: number | null; steps: RecentStep[];
 }
@@ -121,7 +123,7 @@ function RecentJobs({ onOpenWindow }: { onOpenWindow?: (target: { roleId: string
           <summary>过程记录（{job.steps.length} 步）</summary>
           <ol className="extension-recent-steps">{job.steps.map((step, index) => <RecentStepRow key={index} step={step}/>)}</ol>
         </details>}
-        {onOpenWindow && job.roleId && job.windowId && <div className="extension-recent-actions">
+        {onOpenWindow && job.roleId && job.windowId && job.origin !== 'autonomous' && <div className="extension-recent-actions">
           <Button size="sm" onClick={() => onOpenWindow({ roleId: job.roleId, windowId: job.windowId })}>查看对应对话</Button>
         </div>}
       </li>)}</ul>}
@@ -192,7 +194,8 @@ export function ExtensionsPage({ state, roles, seat, image, initial, onPosition,
         <h2 id="extension-catalog-heading">已安装扩展</h2>
         {status === 'empty' ? <div className="extension-invitation">
           <h3>台面还空着</h3><p>这里会摆放角色为你做的小工具、桌面挂件与小游戏，随时可以在对话里提一个想法。</p>
-          <Button size="sm" variant="default" onClick={onIdea}>去对话里提一个想法</Button>
+          {/* 工程池未配置时以下方配置入口为唯一主行动，把对话邀请降为次级。 */}
+          <Button size="sm" variant={poolHint && onOpenEngineering ? 'ghost' : 'default'} onClick={onIdea}>去对话里提一个想法</Button>
         </div> : status === 'loading' ? <PaperSkeleton label="正在读取扩展…"/>
           : status !== 'installed' ? <p role="status">扩展连接中断，正在重连…</p> : <>
           <div className="extension-filter" role="group" aria-label="按角色查看工具">

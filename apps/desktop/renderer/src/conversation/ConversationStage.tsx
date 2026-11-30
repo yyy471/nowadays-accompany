@@ -18,6 +18,39 @@ export interface StageSources {
   resolveSprite?: (assetId: string) => string;
 }
 
+/**
+ * 父层预解码完成的角色直出帧（DL-206）。
+ * 只在图片已可绘制时传入；舞台在同一次 render 中直接切换，不再等待解码或渐变。
+ * `undefined` 表示父层未接入同步帧管理，舞台沿用默认立绘回退链（含差分）；
+ * `null` 表示已接入但当前帧未就绪/无差分，实时演出只走句段主页 → 服饰 → 主题回退，
+ * 不再把未就绪差分交给旧交叉渐变，避免新句后迟到切换。
+ */
+export interface StageCharacterFrame {
+  /** 已完成解码的角色图地址。 */
+  url: string;
+  /** 帧标识（差分素材或句段编号），仅用于 React 元素定位与父层缓存。 */
+  key?: string;
+}
+
+/** 角色图回退链：预解码直出帧 → 句段差分 → 句段主页立绘 → 当前服饰 → 主题图，重复地址只保留首个。 */
+export function characterFallbackChain(frameUrl: string | null, options: {
+  poseUrl: string | null;
+  segmentHomeUrl?: string | null;
+  outfitUrl?: string | null;
+  themeUrl?: string | null;
+}): string[] {
+  const chain: string[] = [];
+  for (const src of [frameUrl, options.poseUrl, options.segmentHomeUrl ?? null, options.outfitUrl ?? null, options.themeUrl ?? null]) {
+    if (typeof src === 'string' && src.length > 0 && !chain.includes(src)) chain.push(src);
+  }
+  return chain;
+}
+
+/** 跳过已读取失败的地址；整条链都失败时返回 null，由舞台显示空画面。 */
+export function firstUsableCharacter(chain: readonly string[], failed: ReadonlySet<string>): string | null {
+  return chain.find(src => !failed.has(src)) ?? null;
+}
+
 function decodeImage(src: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const image = new Image();
@@ -72,8 +105,10 @@ export function ConversationStage({
   cue,
   waitingOutfit = false,
   waitingText,
+  notice,
   onDismiss,
-  onRegenerate, regenerating, sceneFailure,
+  regenerating, sceneFailure,
+  characterFrame,
 }: {
   snapshot: PerformanceSnapshot;
   current: PerfRow | null;
@@ -86,10 +121,13 @@ export function ConversationStage({
   /** 角色已有衣柜但尚未选定首套服饰或外观仍在同步时，先只显示背景与过渡提示，避免闪现主题占位图。 */
   waitingOutfit?: boolean;
   waitingText?: string;
+  /** 外观缺项提示（如缺少主页立绘或差分）。在舞台上就地呈现，不额外占用对话行。 */
+  notice?: string | null;
   onDismiss: () => void;
-  onRegenerate: (scene: PerfScene) => void;
   regenerating: boolean;
   sceneFailure?: string | null;
+  /** 父层预解码好的句段角色图；回看冻结时父层不更新该值。 */
+  characterFrame?: StageCharacterFrame | null;
 }) {
   const policy = useMotionPolicy();
   const visible = visibleScene;
@@ -99,9 +137,21 @@ export function ConversationStage({
   const [failedSources, setFailedSources] = useState<ReadonlySet<string>>(() => new Set());
   const [readySceneAsset, setReadySceneAsset] = useState<string | null>(null);
   const poseUrl = poseId !== null ? sources.resolveSprite?.(poseId) ?? null : null;
-  // 实时回退顺序：差分 → 句段主页快照 → 当前服饰立绘 → 主题图；读取失败继续下一张。
-  const chain = [poseUrl, sources.segmentHomeUrl ?? null, sources.outfitUrl ?? null, sources.themeUrl ?? null];
-  const characterUrl = chain.find((src): src is string => typeof src === 'string' && src.length > 0 && !failedSources.has(src)) ?? null;
+  const frameUrl = characterFrame?.url ?? null;
+  // 父层接入同步帧管理时（characterFrame 为 undefined 表示未接入）由它决定当前差分是否可直出。
+  const managedFrame = characterFrame !== undefined;
+  // DL-206：实时演出里当前差分未就绪/失败时走回退链，不再把它交给旧 Crossfade 迟到切换；
+  // 非实时回看或未接入同步帧时仍保留差分回退。
+  const fallbackPoseUrl = live && managedFrame ? null : poseUrl;
+  // 预解码帧优先直出；读取失败或缺省时按差分 → 句段主页快照 → 当前服饰立绘 → 主题图回退。
+  const chain = characterFallbackChain(frameUrl, {
+    poseUrl: fallbackPoseUrl,
+    segmentHomeUrl: sources.segmentHomeUrl ?? null,
+    outfitUrl: sources.outfitUrl ?? null,
+    themeUrl: sources.themeUrl ?? null,
+  });
+  const directUrl = frameUrl !== null && frameUrl.length > 0 && !failedSources.has(frameUrl) ? frameUrl : null;
+  const characterUrl = firstUsableCharacter(chain, failedSources);
   const sceneAsset = visible?.assetUrl ?? null;
   const backgroundSrc = visible && !full ? (sceneAsset ?? sources.backgroundUrl) : sources.backgroundUrl;
   const showCue = !policy.reduced && current?.action && live && cue;
@@ -117,21 +167,24 @@ export function ConversationStage({
   };
   return <section className="dialogue-stage" data-scene={visible?.mode ?? ''} aria-label="背景与角色独立的演出画布">
     <CrossfadeLayer className="dialogue-background" src={backgroundSrc} alt="" onReady={src => { if (!full && src === sceneAsset) setReadySceneAsset(src); }} />
-    <CrossfadeLayer className="dialogue-character" src={characterUrl} alt="角色立绘" onDecodeError={handleCharacterError} />
+    {directUrl
+      ? <div className="dialogue-character" aria-hidden="true">
+        <img key={characterFrame?.key ?? directUrl} className="layer-image active" src={directUrl} alt="角色立绘"
+          decoding="sync" onError={() => handleCharacterError(directUrl)} />
+      </div>
+      : <CrossfadeLayer className="dialogue-character" src={characterUrl} alt="角色立绘" onDecodeError={handleCharacterError} />}
     {waitingOutfit && characterUrl === null && !full ? <div className="dialogue-stage-arriving" role="status">
       {!policy.reduced ? <span className="dialogue-waiting-dots" aria-hidden="true"><i /><i /><i /></span> : null}
       <span>{waitingText || '角色正在换装，即将赶来…'}</span>
     </div> : null}
     {full && sceneAsset ? <div className="dialogue-scene-full"><img src={sceneAsset} alt="过场图" onLoad={() => setReadySceneAsset(sceneAsset)} /></div> : null}
     {visible && sceneAsset && readySceneAsset === sceneAsset && !regenerating && !sceneFailure ? <PhotoDevelopment key={sceneAsset} state="developed" /> : null}
-    {visible && (regenerating || sceneFailure) ? <div className="dialogue-scene-feedback">
-      <PhotoDevelopment state={regenerating ? 'pending' : 'failed'} reason={sceneFailure} onRetry={() => onRegenerate(visible)} />
-    </div> : null}
+    {/* 外观缺项提示贴在舞台左下角，仍可被看见，但不单独占据对话区的行（DL/G3）。 */}
+    {notice ? <p className="dialogue-stage-note" role="status">{notice}</p> : null}
     <div key={showCue ? current?.id : undefined} className="dialogue-stage-cue" aria-hidden="true" data-live={showCue ? 'cue' : ''} />
+    {/* 舞台只保留图片与收起；生成、查看和重画统一迁至所属回复末尾（DL-189）。 */}
     {visible ? <div className="dialogue-scene-actions">
       <Button size="sm" className="dialogue-scene-dismiss" onClick={onDismiss}>收起过场图</Button>
-      <Button size="sm" className="dialogue-scene-regenerate" aria-disabled={regenerating || undefined}
-        aria-busy={regenerating || undefined} onClick={() => onRegenerate(visible)}>{regenerating ? '生成中…' : '重新生成'}</Button>
     </div> : null}
   </section>;
 }

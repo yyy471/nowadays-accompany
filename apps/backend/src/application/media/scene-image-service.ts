@@ -32,7 +32,7 @@ import type {
 import { rolePaths } from "../../bootstrap/config.js";
 import type { AppStore } from "../../storage/core/app-store.js";
 import { ConversationStore } from "../../storage/conversation/conversation-store.js";
-import { readSceneReference, readSceneReferenceByRecord, type SceneReference } from "../../storage/media/scene-reference.js";
+import { readSceneReference, readSceneReferenceByRecord, sceneReference, type SceneReference } from "../../storage/media/scene-reference.js";
 import {
   SceneImageStore,
   type SceneImageCharacterReference,
@@ -41,6 +41,7 @@ import type { RoleAccess } from "../role/role-access.js";
 import { inspectImage } from "./image-inspect.js";
 import { FakeSceneImageGenerator } from "../../scene/fake-generator.js";
 import { FixedSceneImagePlanner } from "../../scene/fixed-planner.js";
+import { availableSceneImageLayers } from "../../scene/comfyui-generator.js";
 
 const MAX_SCENE_IMAGE_BYTES = 32 * 1024 * 1024;
 const MAX_REFERENCE_BYTES = 8 * 1024 * 1024;
@@ -49,6 +50,12 @@ const MAX_ERROR_SUMMARY_CHARS = 500;
 const MAX_CONTEXT_MESSAGES = 4;
 const DEFAULT_GENERATION_TIMEOUT_MS = 180_000;
 const INTERRUPTED_CODE = "SCENE_IMAGE_INTERRUPTED";
+/**
+ * DL-204：目标消息被撤回或重新生成时，关联过场图任务的终态错误码。
+ * 任务保留为 `skipped` 墓碑，素材记录与文件删除，晚到结果不得再落库。
+ */
+export const SCENE_IMAGE_MESSAGE_MUTATED_CODE = "SCENE_IMAGE_MESSAGE_MUTATED";
+const MESSAGE_MUTATED_SUMMARY = "消息已修改、撤回或重新生成，过场图任务已取消并清理";
 
 import type { MediaMaintenance } from './media-maintenance.js';
 
@@ -76,9 +83,43 @@ export interface SceneImageRequestResult {
   duplicate: boolean;
 }
 
+/**
+ * 图层标识与前端选项标题的标题契约（DL-189）。
+ * 接口只返回 `background` / `full_scene` 标识，界面按此表显示选项标题，
+ * 后端不向接口暴露路径、模型目录、服务地址或凭据。
+ */
+export const SCENE_IMAGE_LAYER_TITLES = {
+  background: "只换背景",
+  full_scene: "人物与背景",
+} as const satisfies Record<SceneImageLayerMode, string>;
+
+/** 按目标回复给出的可用图层；配置未就绪时 layers 为空并带中文原因。 */
+export interface SceneImageOptionsResult {
+  layers: SceneImageLayerMode[];
+  reason?: string;
+}
+
 export interface SceneImageAssetFile {
   data: Buffer;
   mediaType: string;
+}
+
+/** 按消息撤销过场图的清理结果，供轮次删改调用方记录与观测。 */
+export interface SceneImageMessageCancellationResult {
+  /** 被置为终态墓碑的任务编号（含在途与已成功的旧任务）。 */
+  canceledTaskIds: string[];
+  /** 已删除记录的受管素材编号。 */
+  removedAssetIds: string[];
+  /** 记录已删除但文件未能清理、需后续维护的相对路径。 */
+  undeletedFiles: string[];
+}
+
+interface ActiveSceneImageTask {
+  roleId: string;
+  windowId: string;
+  messageId: string;
+  controller: AbortController;
+  promise: Promise<void>;
 }
 
 export class SceneImageService {
@@ -92,6 +133,7 @@ export class SceneImageService {
   private readonly inspect: typeof inspectImage;
   private readonly isRoleDeleting: (roleId: string) => boolean;
   private readonly inFlight = new Map<string, Set<Promise<void>>>();
+  private readonly activeTasks = new Map<string, ActiveSceneImageTask>();
   private readonly controllers = new Set<AbortController>();
   private readonly controllerRoles = new Map<AbortController, string>();
   private closed = false;
@@ -149,7 +191,7 @@ export class SceneImageService {
         return;
       }
     }
-    void this.start(roleId, windowId, task.taskId, release).finally(() => {
+    void this.start(roleId, windowId, task.taskId, task.messageId, release).finally(() => {
       this.automaticWindows.delete(windowId);
       this.dispatchAutomatic(roleId, windowId);
     });
@@ -232,7 +274,7 @@ export class SceneImageService {
       });
     }); } catch (error) { release?.(); throw error; }
     if (!result.duplicate) {
-      this.start(roleId, windowId, result.task.taskId, release);
+      this.start(roleId, windowId, result.task.taskId, result.task.messageId, release);
     } else { release?.(); }
     return result;
   }
@@ -248,6 +290,73 @@ export class SceneImageService {
       }
       return task;
     });
+  }
+
+  /**
+   * `GET .../scene-image-options` 的读取契约（DL-189）。
+   *
+   * 返回 `{ layers, reason? }`：`layers` 只含后端已确认可生成的图层标识，
+   * 标题按 `SCENE_IMAGE_LAYER_TITLES` —— background =「只换背景」、
+   * full_scene =「人物与背景」；`reason` 是可展示的中文说明，只在存在
+   * 不可用图层时提供。判定依据为目标回复保存的服饰、该服饰的参考图、
+   * 角色生图模式与实际工作流，不读取也不返回绝对路径或服务凭据。
+   *
+   * 目标回复的归属错误沿用既有守卫；生图服务未配置、停用或已删除时
+   * 返回空 `layers`，不抛配置错误。
+   */
+  getOptions(
+    roleId: string,
+    windowId: string,
+    messageId: string,
+  ): SceneImageOptionsResult {
+    const config = this.captureOptionsConfig(roleId);
+    return this.roleAccess.withStore(roleId, (storage) => {
+      storage.business.getWindow(roleId, windowId);
+      const store = new SceneImageStore(storage.business.db, roleId);
+      const anchor = store.getAnchor(windowId, messageId);
+      if (anchor === null) {
+        throw new MessageNotFoundError(windowId, messageId);
+      }
+      if (anchor.sender !== "assistant") {
+        throw new SceneImageAnchorInvalidError("只能从角色回复发起过场图");
+      }
+      if (anchor.status === "generating") {
+        throw new SceneImageAnchorInvalidError(
+          "回复仍在生成，完成或中断后再发起过场图",
+        );
+      }
+      if (anchor.executionId === null) {
+        throw new SceneImageAnchorInvalidError("目标回复缺少执行归属");
+      }
+      const settings = config?.settings;
+      if (settings === null || settings === undefined) {
+        return { layers: [], reason: "生图服务尚未配置或不可用" };
+      }
+      const outfit = store.outfitForMessage(windowId, messageId);
+      const hasReference =
+        outfit !== null &&
+        sceneReference(storage, roleId, outfit.outfitId) !== null;
+      const support = availableSceneImageLayers(settings, hasReference);
+      if (support.unavailable.length === 0) {
+        return { layers: support.layers };
+      }
+      const reason = support.unavailable
+        .map(
+          (item) =>
+            `${SCENE_IMAGE_LAYER_TITLES[item.layer]}不可用：${item.reason}`,
+        )
+        .join("；");
+      return { layers: support.layers, reason };
+    });
+  }
+
+  /** 读取展示用配置；服务缺失、停用或角色存储暂不可用时按配置未就绪处理。 */
+  private captureOptionsConfig(roleId: string): SceneImageConfigSnapshot | null {
+    try {
+      return this.captureImageService?.(roleId) ?? null;
+    } catch {
+      return null;
+    }
   }
 
   /** 受管图片读取：只按角色归属取图，路径与真实服务配置留在后端。 */
@@ -355,7 +464,89 @@ export class SceneImageService {
     }
   }
 
-  private start(roleId: string, windowId: string, taskId: string, release?: () => void): Promise<void> {
+  /**
+   * DL-204：按消息编号撤销过场图，供轮次删改/重生成前统一清理。
+   *
+   * 语义：
+   * - 只作用于该角色该窗口该条消息，其他消息与角色的任务、文件保持不变；
+   * - 先标记任务终态 `skipped`（墓碑）并删除受管素材记录，再删除磁盘文件，
+   *   因此晚到的生成结果会因任务不再是 `generating` 而被拒绝，不会重新落库；
+   * - 已成功的旧素材仅在消息被撤回/重生成时清理；正常的「重新生成过场图」
+   *   不经过本方法，仍按原逻辑保留旧资产；
+   * - 中止在途任务并等待其收尾，确保临时文件被丢弃；重复调用是幂等的。
+   */
+  async cancelForMessage(
+    roleId: string,
+    windowId: string,
+    messageId: string,
+  ): Promise<SceneImageMessageCancellationResult> {
+    const active = [...this.activeTasks.values()].filter(
+      (task) =>
+        task.roleId === roleId &&
+        task.windowId === windowId &&
+        task.messageId === messageId,
+    );
+    // 先触发中止，让竞速等待立刻返回；随后同步落库墓碑，防止微任务里的结算抢先。
+    for (const task of active) {
+      task.controller.abort();
+    }
+    const plan = this.roleAccess.withStore(roleId, (storage) =>
+      new SceneImageStore(storage.business.db, roleId).cancelForMessage(
+        windowId,
+        messageId,
+        this.nowIso(),
+        SCENE_IMAGE_MESSAGE_MUTATED_CODE,
+        MESSAGE_MUTATED_SUMMARY,
+      ),
+    );
+    const undeletedFiles = this.removeManagedAssets(roleId, plan.assets);
+    if (active.length > 0) {
+      await Promise.allSettled(active.map((task) => task.promise));
+    }
+    return {
+      canceledTaskIds: plan.canceledTaskIds,
+      removedAssetIds: plan.assets.map((asset) => asset.assetId),
+      undeletedFiles,
+    };
+  }
+
+  /** 删除已从记录中移除的受管素材文件；失败项留给后续维护并随结果返回。 */
+  private removeManagedAssets(
+    roleId: string,
+    assets: ReadonlyArray<{ assetId: string; relativePath: string }>,
+  ): string[] {
+    if (assets.length === 0) {
+      return [];
+    }
+    const sceneImageDir = rolePaths(this.dataRoot, roleId).sceneImageDir;
+    const undeleted: string[] = [];
+    for (const asset of assets) {
+      let filePath: string;
+      try {
+        filePath = resolveAssetPath(sceneImageDir, asset.relativePath);
+      } catch {
+        undeleted.push(asset.relativePath);
+        continue;
+      }
+      try {
+        fs.rmSync(filePath, { force: true });
+      } catch (error) {
+        console.warn(
+          `[scene-image] 撤销过场图素材未能删除：${filePath}（${messageOf(error)}）`,
+        );
+        undeleted.push(asset.relativePath);
+      }
+    }
+    return undeleted;
+  }
+
+  private start(
+    roleId: string,
+    windowId: string,
+    taskId: string,
+    messageId: string,
+    release?: () => void,
+  ): Promise<void> {
     if (this.closed) {
       this.settle(roleId, taskId, INTERRUPTED_CODE, "服务已关闭，任务未开始");
       release?.();
@@ -381,6 +572,7 @@ export class SceneImageService {
       .finally(() => {
         if (release && generation.pending) void generation.pending.then(release, release);
         else release?.();
+        this.activeTasks.delete(taskId);
         this.controllers.delete(controller);
         this.controllerRoles.delete(controller);
         const tasks = this.inFlight.get(roleId);
@@ -394,6 +586,13 @@ export class SceneImageService {
     const tasks = this.inFlight.get(roleId) ?? new Set<Promise<void>>();
     tasks.add(promise);
     this.inFlight.set(roleId, tasks);
+    this.activeTasks.set(taskId, {
+      roleId,
+      windowId,
+      messageId,
+      controller,
+      promise,
+    });
     return promise;
   }
 

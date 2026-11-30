@@ -15,13 +15,22 @@ import type {
   BackgroundToolSettlement,
 } from "../../domain/conversation.js";
 import type { ModelMessage } from "../../domain/model.js";
+import type { VoiceSettingsRecord } from "../../domain/voice.js";
 import { localDateFromIso } from "../../storage/memory/evidence.js";
 import { MemoryStore } from "../../storage/memory/memory-store.js";
 import {
   ConversationStore,
   type CommitConversationTaskDecision,
+  type InlinePerformanceDirectiveInput,
 } from "../../storage/conversation/conversation-store.js";
+import { VoiceStore } from "../../storage/media/voice-store.js";
+import type { InlinePerformanceDirective } from "../../domain/inline-performance-tags.js";
 import { AutonomyStore } from "../../storage/conversation/autonomy-store.js";
+import {
+  TASK_REPLY_USER_WAIT_REASONS,
+  TaskReplyRequests,
+  type TaskAwaitingReply,
+} from "../../storage/conversation/task-reply-requests.js";
 import type { ExecutionRecord, TaskRecord } from "../../storage/role/role-store.js";
 import type { RoleStorage } from "../../storage/core/role-storage.js";
 import { prepareModelWebReadings, readWebHistoryProjection, recordAcceptedWebReadings } from "../../storage/conversation/web-reading.js";
@@ -34,6 +43,11 @@ import {
 } from "./agent-graph.js";
 import type { AgentSystemPrompt } from "./agent-context.js";
 import { findAgentEvidence } from "./conversation-history.js";
+import {
+  formatModelFailureReason,
+  formatModelFailureSummary,
+  modelFailureDiagnostics,
+} from "./conversation-failure-diagnostics.js";
 import { loadAgentTools, type AgentToolCatalog } from "./agent-tools.js";
 import type {
   ConversationContext,
@@ -45,6 +59,7 @@ import {
   memoryDetailTools,
   recallStepTopic,
   segmentNotice,
+  STORY_CONTINUE_INPUT,
   toCommittedTaskDecision,
   truncate,
   windowKey,
@@ -69,6 +84,10 @@ export class ConversationExecutionRunner {
     const roleId = execution.roleId;
     const windowId = execution.windowId ?? running.windowId;
     const autonomy = input.autonomy ?? null;
+    // DL-203：执行开始时固化的对话模式与故事续写意图；恢复执行同样据此重建。
+    const storyContext = store.getExecutionStoryContext(execution.executionId);
+    const dialogueMode = storyContext.dialogueMode;
+    const storyContinue = storyContext.storyIntentId !== null;
     // 每日穿搭按本轮开始决策的业务本地日期登记，跨零点不改变本轮日期。
     const roundLocalDate = localDateFromIso(
       this.ctx.now().toISOString(),
@@ -138,6 +157,24 @@ export class ConversationExecutionRunner {
               return reservation;
             },
           };
+    // 复用的任务目录可能来自自主执行、带有 autonomy_share；本轮是用户直接执行
+    // （autonomy === null，与新建目录的 allowAutonomyShare 同判据）时只在派发合同
+    // 里过滤该工具，不改写缓存目录本身，也不提前关闭其资源。purpose 只用于计量。
+    const perRunCatalog = (base: AgentToolCatalog): AgentToolCatalog => {
+      if (autonomy !== null) return base;
+      const refreshEngineering = base.refreshEngineering;
+      return {
+        get tools() {
+          return base.tools.filter((tool) => tool.name !== "autonomy_share");
+        },
+        skillBriefs: base.skillBriefs,
+        warnings: base.warnings,
+        ...(refreshEngineering === undefined
+          ? {}
+          : { refreshEngineering: (id: string) => refreshEngineering(id) }),
+        close: () => base.close(),
+      };
+    };
     let catalog: AgentToolCatalog | null = null;
     let pausedForBudget = false;
     let pausedByDecision = false;
@@ -209,6 +246,11 @@ export class ConversationExecutionRunner {
         }
       });
     };
+    // DL-206：主对话内联演出绑定。启动后按当前服饰差分／语音开关决定是否启用；
+    // 指令偏移由 agent-graph 的净正文累计偏移换算为最终正文绝对偏移。
+    let inlinePerformance:
+      | { outfitId: string | null; directives: InlinePerformanceDirectiveInput[] }
+      | null = null;
     const emitDelta = (text: string): void => {
       checkRunning();
       running.partialText += text;
@@ -217,6 +259,7 @@ export class ConversationExecutionRunner {
         executionId: execution.executionId,
         text,
         fullText: running.partialText,
+        ...(inlinePerformance === null ? {} : { inlinePerformance }),
         now: this.ctx.now().toISOString(),
       });
     };
@@ -271,6 +314,16 @@ export class ConversationExecutionRunner {
         this.ctx.windowCycle,
       );
       const recent = cycle.messages;
+      // 无用户消息的续写从最近已提交消息提取检索／世界书上下文，不伪造用户 ID。
+      const storyQuery = storyContinue
+        ? recent
+            .slice(-6)
+            .map((message) => message.content)
+            .join(" ")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 500)
+        : "";
       let contextPressureTriggered = false;
       // 补答遇到已派发的工具时只读取回执；即便模型再次要求执行，也没有工具可派发。
       const replyToolSource = store.savedReplyToolSource(execution.executionId);
@@ -289,7 +342,14 @@ export class ConversationExecutionRunner {
         execution.executionId,
         pendingMessages,
         recent,
-        exchangeContext?.query ?? autonomy?.intent ?? continuationTask?.goal ?? "",
+        [
+          exchangeContext?.query,
+          autonomy?.intent,
+          continuationTask?.goal,
+          storyQuery,
+        ]
+          .filter((part): part is string => typeof part === "string" && part.length > 0)
+          .join(" "),
       );
       const outfitBrief = this.ctx.prompt.buildOutfitBrief(
         storage,
@@ -297,6 +357,24 @@ export class ConversationExecutionRunner {
         store.getRoleContext().state,
         roundLocalDate,
       );
+      // DL-206：仅直接对话启用内联演出；主动分享与自主执行保持既有独立标注。
+      const inlineSprites = outfitBrief?.current?.sprites ?? [];
+      const inlineVoice = readInlineVoice(storage, roleId, (settings) =>
+        this.ctx.segmentAnnotation.resolveEffectiveVoice(settings),
+      );
+      const inlineVoiceEmotion = inlineVoice.enabled;
+      const inlineEnabled =
+        purpose === "user_chat" &&
+        (inlineSprites.length > 0 || inlineVoiceEmotion);
+      const inlineSpriteWhitelist = new Set(
+        inlineSprites.map((sprite) => sprite.assetId),
+      );
+      if (inlineEnabled) {
+        inlinePerformance = {
+          outfitId: outfitBrief?.current?.outfitId ?? null,
+          directives: [],
+        };
+      }
       if (replyToolSource) {
         catalog = { tools: [], skillBriefs: [], warnings: [], close: async () => {} };
       } else if (
@@ -333,6 +411,9 @@ export class ConversationExecutionRunner {
           });
         }
       }
+      // 本轮所有阶段的工具合同（系统提示与图派发）统一读取同一投影；
+      // 非自主执行时过滤缓存目录里的 autonomy_share，但不改写缓存本身。
+      const toolsCatalog = catalog === null ? null : perRunCatalog(catalog);
       const engineering = new EngineeringJobs(storage.business.db);
       if (taskId && !running.superseded && continuationTask?.status === "active") engineering.claim(taskId, execution.executionId);
       const receipts = taskId ? engineering.receipts(taskId, execution.executionId) : [];
@@ -341,6 +422,7 @@ export class ConversationExecutionRunner {
         ...pendingMessages.map(message => ({ id: message.messageId, text: message.content })),
         { text: continuationTask?.goal ?? "" },
         { text: autonomy?.intent ?? "" },
+        { text: storyQuery },
       ]);
       let previousStep: string | null = null;
       const systemPrompt = async (messages: readonly ModelMessage[], round: number): Promise<AgentSystemPrompt> => {
@@ -357,9 +439,9 @@ export class ConversationExecutionRunner {
           roleContext: store.getRoleContext(),
           recallBriefs: activeRecall.briefs,
           recallWarning: activeRecall.warning,
-          skillBriefs: catalog?.skillBriefs ?? [],
-          warnings: catalog?.warnings ?? [],
-          tools: catalog?.tools ?? [],
+          skillBriefs: toolsCatalog?.skillBriefs ?? [],
+          warnings: toolsCatalog?.warnings ?? [],
+          tools: toolsCatalog?.tools ?? [],
           pendingMessages,
           taskBrief: this.ctx.prompt.buildTaskBrief(storage, roleId, taskId),
           continuation:
@@ -379,6 +461,15 @@ export class ConversationExecutionRunner {
           outfitBrief,
           segmentHalt: haltKind,
           windowContextState: cycle.state,
+          dialogueMode,
+          storyContinue,
+          inlinePerformance: inlinePerformance === null
+            ? null
+            : {
+                sprites: inlineSprites,
+                voiceEmotion: inlineVoiceEmotion,
+                ttsEngine: inlineVoice.ttsEngine,
+              },
         });
         const appendTurnRequired = (extra: string) => {
           prompt.turnRequired = prompt.turnRequired
@@ -429,13 +520,17 @@ export class ConversationExecutionRunner {
       };
       ensureTaskForStop = ensureTask;
       const messages = this.ctx.prompt.buildMessages(recent, pendingMessages);
+      if (storyContinue) {
+        // 无用户消息时补足协议所需的输入轮；只在本次模型请求使用，不落库为消息。
+        messages.push({ role: "user", content: STORY_CONTINUE_INPUT });
+      }
       const runner = new AgentGraphRunner(
         {
           store,
           roleStore: storage.business,
           resolveModel,
           replyOnly: replyToolSource !== null,
-          get tools() { return catalog!.tools; },
+          get tools() { return toolsCatalog!.tools; },
           systemPrompt,
           prepareModelMessages: (messages) => prepareModelWebReadings(storage.business.db, roleId, messages),
           onModelAccepted: (accepted) => {
@@ -452,6 +547,7 @@ export class ConversationExecutionRunner {
             ...replyToolKeys,
             continuationTask?.goal ?? "",
             autonomy?.intent ?? "",
+            storyQuery,
           ].join("\n"),
           selectEvidence: (context) => findAgentEvidence(
             storage.business.db,
@@ -490,6 +586,29 @@ export class ConversationExecutionRunner {
           onSegmentHalt: (kind) => {
             haltKind = kind;
           },
+          ...(inlinePerformance === null
+            ? {}
+            : {
+                inlinePerformanceTags: {
+                  spriteWhitelist: inlineSpriteWhitelist,
+                  onDirectives: (
+                    directives: readonly InlinePerformanceDirective[],
+                    baseOffset: number,
+                  ) => {
+                    for (const directive of directives) {
+                      inlinePerformance?.directives.push({
+                        offset: baseOffset + directive.offset,
+                        ...(directive.sprite === undefined
+                          ? {}
+                          : { sprite: directive.sprite }),
+                        ...(directive.voice === undefined
+                          ? {}
+                          : { voice: directive.voice }),
+                      });
+                    }
+                  },
+                },
+              }),
           registerBackgroundTool: (settlement, backgroundRoleId) => {
             // 按任务记在途工具：任务终结后要等它们结算再释放资源（283 R03）。
             const backgroundTaskId = taskId;
@@ -608,6 +727,13 @@ export class ConversationExecutionRunner {
       const automaticScene = !completionOnly && autonomy === null && content.trim()
         ? this.ctx.autoScenes?.captureAutomaticConfig(roleId, storage.business.db) ?? null : null;
       const waiting = taskDecision?.action.kind === "pause" && taskDecision.action.waitReason === engineeringWait;
+      // DL-206：直接对话启用内联演出后，即使模型漏标或只有无效标记也走默认立绘链，
+      // 不再提交后调用独立标注模型；未启用内联的特殊通道保留既有标注（含自主额度语义）。
+      const inlineApplied = inlinePerformance !== null;
+      const inlineBinding =
+        inlinePerformance !== null && inlinePerformance.directives.length > 0
+          ? inlinePerformance
+          : null;
       const commitReply = () => store.commitConversation({
         automaticScene,
         executionId: execution.executionId,
@@ -619,6 +745,7 @@ export class ConversationExecutionRunner {
         ),
         countsAsConversationRound: autonomy === null,
         ...(this.ctx.batchDelayMs === undefined ? {} : { batchDelayMs: this.ctx.batchDelayMs }),
+        ...(inlineBinding === null ? {} : { inlinePerformance: inlineBinding }),
         taskDecision,
         now: this.ctx.now().toISOString(),
       });
@@ -647,7 +774,7 @@ export class ConversationExecutionRunner {
       if (postCommitCycle.compaction !== null) {
         this.ctx.scheduleWindowCompaction(postCommitCycle.compaction);
       }
-      if (!completionOnly) this.ctx.queueSegmentAnnotation({
+      if (!completionOnly && !inlineApplied) this.ctx.queueSegmentAnnotation({
         roleId,
         windowId,
         executionId: execution.executionId,
@@ -660,9 +787,21 @@ export class ConversationExecutionRunner {
       if (result.taskId !== null && taskDecision !== null) {
         taskId = result.taskId;
         if (waiting) pausedByDecision = true;
-        else this.applyCommittedTaskDecision(storage, roleId, taskDecision, () => {
-          pausedByDecision = true;
-        });
+        else this.applyCommittedTaskDecision(
+          storage,
+          roleId,
+          taskDecision,
+          this.findProactiveShareAnchor(
+            storage,
+            roleId,
+            taskDecision,
+            execution.executionId,
+            autonomy?.activityId ?? null,
+          ),
+          () => {
+            pausedByDecision = true;
+          },
+        );
       }
       if (taskDecision !== null && taskDecision.action.kind === "continue") {
         this.ctx.scheduler.queueTaskContinuation(roleId, {
@@ -693,11 +832,22 @@ export class ConversationExecutionRunner {
         });
       }
       if (autonomy !== null && !waiting) {
+        // 真实任务已暂停时，活动也要标记为暂停（Feed 只展示等待中的暂停活动）；
+        // 当前唤醒仍按完成结算，工程等待已在上面的提交事务里单独暂停活动。
+        let taskPaused = false;
+        if (taskId !== null) {
+          try {
+            taskPaused =
+              storage.business.getTask(roleId, taskId).status === "paused";
+          } catch {
+            taskPaused = false;
+          }
+        }
         try {
           if (autonomy.activityId !== null) {
             this.ctx.autonomy?.updateActivity(roleId, {
               activityId: autonomy.activityId,
-              status: "completed",
+              status: taskPaused ? "paused" : "completed",
               summary: truncate(content, 2000),
             });
           }
@@ -734,6 +884,9 @@ export class ConversationExecutionRunner {
               reason: code,
               errorCode: code,
               keepClaimedMessages: true,
+              ...(inlinePerformance !== null && inlinePerformance.directives.length > 0
+                ? { inlinePerformance }
+                : {}),
               now: this.ctx.now().toISOString(),
             });
           } catch {
@@ -752,6 +905,9 @@ export class ConversationExecutionRunner {
               reason: code,
               errorCode: code,
               keepClaimedMessages: true,
+              ...(inlinePerformance !== null && inlinePerformance.directives.length > 0
+                ? { inlinePerformance }
+                : {}),
               now: this.ctx.now().toISOString(),
             });
           } catch {
@@ -783,6 +939,9 @@ export class ConversationExecutionRunner {
               status: "paused",
               reason: code,
               errorCode: code,
+              ...(inlinePerformance !== null && inlinePerformance.directives.length > 0
+                ? { inlinePerformance }
+                : {}),
               now: this.ctx.now().toISOString(),
             });
           } catch {
@@ -801,11 +960,21 @@ export class ConversationExecutionRunner {
           }
           this.ctx.memoryRuntime?.notifyEvidence(roleId);
         } else {
+          // DL-207：把 sse-reader / protocols 已产出的安全诊断（阶段、HTTP 状态、
+          // 白名单 cause code）补进 execution_failed 可观察字段；沿用 runner 原有
+          // modelErrorReason / modelHttpStatus，不写入凭据、正文、URL 或原始异常文本。
+          const diagnostics =
+            code === "MODEL_REQUEST_FAILED"
+              ? modelFailureDiagnostics(error, running.partialText)
+              : null;
           try {
-            const details = error instanceof AppError ? error.details : null;
-            const upstreamStatus = details && typeof details === "object" && "status" in details ? details.status : undefined;
+            const upstreamStatus = diagnostics?.httpStatus;
+            const modelErrorReason =
+              diagnostics === null
+                ? undefined
+                : formatModelFailureReason(diagnostics);
             const retryableModelError = (code === "MODEL_REQUEST_FAILED" || code === "EXECUTION_FAILED") &&
-              !(typeof upstreamStatus === "number" && upstreamStatus >= 400 && upstreamStatus < 500 && upstreamStatus !== 408);
+              !(upstreamStatus !== undefined && upstreamStatus >= 400 && upstreamStatus < 500 && upstreamStatus !== 408);
             store.interruptExecution({
               executionId: execution.executionId,
               partialText: running.partialText,
@@ -813,6 +982,12 @@ export class ConversationExecutionRunner {
               reportReceiptsImmediately: !retryableModelError,
               reason: code,
               errorCode: code,
+              ...(inlinePerformance !== null && inlinePerformance.directives.length > 0
+                ? { inlinePerformance }
+                : {}),
+              ...(modelErrorReason === undefined ? {} : { modelErrorReason }),
+              ...(upstreamStatus !== undefined && upstreamStatus >= 400 && upstreamStatus <= 599
+                ? { modelHttpStatus: upstreamStatus } : {}),
               now: this.ctx.now().toISOString(),
             });
           } catch {
@@ -836,9 +1011,16 @@ export class ConversationExecutionRunner {
           if (autonomy !== null) {
             try {
               if (autonomy.activityId !== null) {
+                const failureSummary =
+                  diagnostics === null || diagnostics.stage === "unknown"
+                    ? undefined
+                    : formatModelFailureSummary(diagnostics);
                 this.ctx.autonomy?.updateActivity(roleId, {
                   activityId: autonomy.activityId,
                   status: "failed",
+                  ...(failureSummary === undefined
+                    ? {}
+                    : { summary: failureSummary }),
                 });
               }
               if (autonomy.wakeId !== null) {
@@ -1022,10 +1204,49 @@ export class ConversationExecutionRunner {
     deferred.unref?.();
   }
 
+  /**
+   * 只有「角色主动发送到主对话窗口、且与本任务链关联」的分享才能登记待回复。
+   *
+   * 普通用户触发回复、故事续写、工具／系统状态汇报和内部自主窗口都不产生
+   * 待回复锚点。定位依赖已保存的 execution_stream_events 与 execution_tasks，
+   * 不靠正文文案或时间猜测。
+   */
+  private findProactiveShareAnchor(
+    storage: RoleStorage,
+    roleId: string,
+    decision: CommitConversationTaskDecision,
+    executionId: string,
+    activityId: string | null,
+  ): TaskAwaitingReply | null {
+    if (decision.action.kind !== "pause") {
+      return null;
+    }
+    const waitReason =
+      decision.action.waitReason ?? "AWAITING_USER_INPUT";
+    if (
+      !(TASK_REPLY_USER_WAIT_REASONS as readonly string[]).includes(waitReason)
+    ) {
+      return null;
+    }
+    try {
+      return new TaskReplyRequests(storage.business.db, roleId)
+        .findProactiveShareAnchor({
+          taskId: decision.taskId,
+          executionId,
+          activityId,
+        });
+    } catch {
+      // 定位失败时仍按原决定暂停任务，只是不登记待回复。
+      return null;
+    }
+  }
+
   private applyCommittedTaskDecision(
     storage: RoleStorage,
     roleId: string,
     decision: CommitConversationTaskDecision,
+    /** 本次暂停执行中已验证的主动分享锚点；没有则为空。 */
+    anchor: TaskAwaitingReply | null,
     onPause?: () => void,
   ): void {
     if (decision.action.kind === "continue") {
@@ -1035,13 +1256,36 @@ export class ConversationExecutionRunner {
     if (decision.action.kind === "pause") {
       onPause?.();
       try {
-        // 暂停保留原任务编号与资源延续，等待唤醒或后续轮次接回。
-        storage.business.pauseTask({
-          roleId,
-          taskId: decision.taskId,
-          endReason: decision.action.reason,
-          waitReason: decision.action.waitReason ?? "AWAITING_USER_INPUT",
-        });
+        const waitReason = decision.action.waitReason ?? "AWAITING_USER_INPUT";
+        // 闭包内无法保留判别联合的收窄，捕获已收窄的暂停原因。
+        const pauseReason = decision.action.reason;
+        const shouldRegister =
+          anchor !== null &&
+          (TASK_REPLY_USER_WAIT_REASONS as readonly string[]).includes(waitReason);
+        // 暂停与待回复登记同事务提交：避免重启后出现「已暂停但无待回复」的缝隙。
+        const applyPause = () => {
+          // 暂停保留原任务编号与资源延续，等待唤醒或后续轮次接回。
+          storage.business.pauseTask({
+            roleId,
+            taskId: decision.taskId,
+            endReason: pauseReason,
+            waitReason,
+          });
+          if (shouldRegister && anchor !== null) {
+            // 只有已验证的主动分享锚点才登记待回复；登记异常不得回滚任务暂停。
+            try {
+              new TaskReplyRequests(storage.business.db, roleId).register({
+                taskId: decision.taskId,
+                messageId: anchor.messageId,
+                windowId: anchor.windowId,
+              });
+            } catch {
+              // 锚点已失效或过期时只保留真实暂停，不伪造等待。
+            }
+          }
+        };
+        if (shouldRegister) storage.business.db.transaction(applyPause)();
+        else applyPause();
       } catch {
         // 决定已随回复提交；写入失败时任务保持原状，重启按原决定恢复。
       }
@@ -1390,5 +1634,26 @@ export class ConversationExecutionRunner {
       void this.ctx.schedule(input.roleId);
     }
     return finished;
+  }
+}
+
+/**
+ * DL-206：内联语音情绪与后台标注共用同一生效引擎解析。
+ * 读取失败或未启用时按不注入处理，不影响正文生成。
+ */
+function readInlineVoice(
+  storage: RoleStorage,
+  roleId: string,
+  resolve: (
+    settings: VoiceSettingsRecord,
+  ) => { enabled: boolean; ttsEngine: string | null },
+): { enabled: boolean; ttsEngine: string | null } {
+  try {
+    const settings = new VoiceStore(storage.business.db, roleId).getSettings();
+    return settings === null
+      ? { enabled: false, ttsEngine: null }
+      : resolve(settings);
+  } catch {
+    return { enabled: false, ttsEngine: null };
   }
 }

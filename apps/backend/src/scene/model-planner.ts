@@ -26,8 +26,21 @@ import type { ModelCallClaim } from "../application/resources/model-maintenance.
 const MAX_CONTENT_CHARS = 4_000;
 const MAX_CONTEXT_MESSAGE_CHARS = 600;
 const MAX_SEGMENT_TEXT_CHARS = 800;
-const DEFAULT_MAX_OUTPUT_TOKENS = 900;
-const TEXT_SCENE_MAX_OUTPUT_TOKENS = 1800;
+const DEFAULT_MAX_OUTPUT_TOKENS = 16_000;
+
+/**
+ * 规划请求的输出上限：默认 16000；绑定配置声明了有效上限时再取交集，
+ * 显式覆盖同样不能超过配置上限。这里不复用主对话的 10000 默认。
+ */
+function resolveScenePlanMaxOutputTokens(
+  override: number | undefined,
+  configLimit: number | undefined,
+): number {
+  const base = override ?? DEFAULT_MAX_OUTPUT_TOKENS;
+  return configLimit === undefined || !Number.isFinite(configLimit) || configLimit <= 0
+    ? base
+    : Math.min(base, configLimit);
+}
 
 export type SceneImagePlannerModelFactory = (
   binding: ResolvedModelBinding,
@@ -164,8 +177,9 @@ export class ModelSceneImagePlanner implements SceneImagePlannerPort {
       system: prompt.system,
       messages: [{ role: "user", content: prompt.user }],
       tools: [],
-      maxOutputTokens: this.options.maxOutputTokens ?? (
-        input.textAnchors && input.requestedLayerMode !== "background" ? TEXT_SCENE_MAX_OUTPUT_TOKENS : DEFAULT_MAX_OUTPUT_TOKENS
+      maxOutputTokens: resolveScenePlanMaxOutputTokens(
+        this.options.maxOutputTokens,
+        binding.config.maxOutputTokens,
       ),
       ...(signal === undefined ? {} : { signal }),
     };

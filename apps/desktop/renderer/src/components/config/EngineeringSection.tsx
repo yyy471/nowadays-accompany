@@ -1,10 +1,12 @@
 import { errorText } from '../../lib/error-text';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
-import { AsyncBoundary, Button, Field, Input, Select, Switch } from '../../ui';
-import { memberInputs, memberStatus, moveMember, type EngineeringMember, type EngineeringSettings, type EngineeringThinkingLevel } from './engineering-settings';
+import { AsyncBoundary, Button, ControlButton, Field, Input, Select, Switch } from '../../ui';
+import { engineeringAddErrors, memberInputs, memberStatus, moveMember, type EngineeringMember, type EngineeringSettings, type EngineeringThinkingLevel } from './engineering-settings';
+import { FORM_INVALID_HINT } from './MediaSheet';
+import { ARIA, T8, T29 } from './config-texts';
 import { ShellSetting } from './ShellSetting';
-import { ServiceSheet, ServiceSheetActions } from './ServiceParts';
+import { ServiceSheet } from './ServiceParts';
 import { useSheet } from './sheet/sheet-context';
 import { useWrite } from './write-runner';
 import '../../styles/engineering-settings.css';
@@ -13,6 +15,10 @@ const endpoint = '/v1/engineering/settings';
 const addSheet = 'engineering:add';
 const readinessLabels = {
   ready: '已就绪', disabled: '工程已关闭', unbound: '主角色尚未启用工程席位，重新打开工程可启用席位', empty: '工程池没有可用成员', exhausted: '成员正在维护或冷却',
+};
+// 界面只给中文短句；未绑定席位的内部状态名保留在 title 供排查。
+const readinessTitles: Partial<Record<EngineeringSettings['readiness'], string>> = {
+  unbound: 'unbound：主角色尚未启用工程席位，重新打开工程可启用席位',
 };
 type ModelOption = { resourceId: string; name: string; config: Record<string, unknown> };
 type Patch = Partial<Pick<EngineeringSettings, 'enabled' | 'mode' | 'allowShell'>> & { members?: EngineeringMember[] };
@@ -30,8 +36,12 @@ export function EngineeringSection({ models, catalogError, catalogReady, onAddSe
   const [maxTokens, setMaxTokens] = useState('');
   const [thinkingLevel, setThinkingLevel] = useState<EngineeringThinkingLevel>('off');
   const [saving, setSaving] = useState(false);
+  const [showAddErrors, setShowAddErrors] = useState(false);
   const version = useRef(0);
   const writing = useRef(false);
+  const resourceRef = useRef<HTMLSelectElement>(null);
+  const modelNameRef = useRef<HTMLInputElement>(null);
+  const maxTokensRef = useRef<HTMLInputElement>(null);
   const sheet = useSheet();
   const write = useWrite();
   const settings = snapshot?.settings;
@@ -91,16 +101,31 @@ export function EngineeringSection({ models, catalogError, catalogReady, onAddSe
       finish();
     }
   };
-  const resetForm = () => { setResourceId(''); setModelName(''); setMaxTokens(''); setThinkingLevel('off'); setWriteError(''); };
+  const resetForm = () => { setResourceId(''); setModelName(''); setMaxTokens(''); setThinkingLevel('off'); setWriteError(''); setShowAddErrors(false); };
   const selected = models.find(item => item.resourceId === resourceId);
   const trimmedName = modelName.trim();
-  const duplicate = settings?.members.some(item => item.resourceId === resourceId && item.modelName === trimmedName);
+  const duplicate = Boolean(trimmedName) && Boolean(settings?.members.some(item => item.resourceId === resourceId && item.modelName === trimmedName));
   const parsedTokens = maxTokens.trim() ? Number(maxTokens) : undefined;
-  const tokensInvalid = parsedTokens !== undefined && (!Number.isInteger(parsedTokens) || parsedTokens < 1024 || parsedTokens > 131072);
-  const invalid = !selected ? '请选择模型服务' : !trimmedName ? '请填写模型名'
-    : tokensInvalid ? '最大输出 Token 需为 1024～131072 的整数'
-    : duplicate ? '这个服务和型号已在池中' : '';
+  const addErrors = engineeringAddErrors({ resourceId, modelName, maxTokens }, { serviceAvailable: Boolean(selected), duplicate });
+  const addInvalid = Boolean(addErrors.resourceId || addErrors.modelName || addErrors.maxTokens);
   const count = Number(!!resourceId) + Number(!!trimmedName);
+  const addBlocked = saving || write.busy || write.resuming;
+  // 修正后即时解除字段原因；重新变为无效时等下一次提交再显示。
+  useEffect(() => { if (!addInvalid) setShowAddErrors(false); }, [addInvalid]);
+  const focusFirstAddError = () => {
+    if (addErrors.resourceId) resourceRef.current?.focus({ preventScroll: true });
+    else if (addErrors.modelName) modelNameRef.current?.focus({ preventScroll: true });
+    else if (addErrors.maxTokens) maxTokensRef.current?.focus({ preventScroll: true });
+  };
+  const submitAdd = () => {
+    if (addBlocked || !settings) return;
+    if (addInvalid) { setShowAddErrors(true); setWriteError(''); focusFirstAddError(); return; }
+    void save({ members: [...memberInputs(settings.members), {
+      resourceId, modelName: trimmedName, enabled: true,
+      ...(parsedTokens === undefined ? {} : { maxTokens: parsedTokens }),
+      ...(thinkingLevel === 'off' ? {} : { thinkingLevel }),
+    }] }, '已添加工程模型');
+  };
   const elapsed = snapshot ? Math.max(0, Math.floor((now - snapshot.received) / 1000)) : 0;
   return <div className="config-prose nd-usage-page engineering-settings">
     <header className="config-sec-head nd-usage-head"><h2 tabIndex={-1}>工程</h2></header>
@@ -110,7 +135,7 @@ export function EngineeringSection({ models, catalogError, catalogReady, onAddSe
         <section className="nd-usage-section" aria-label="工程开关">
           <Switch label="启用工程" checked={settings.enabled} disabled={blocked}
             onCheckedChange={enabled => void save({ enabled }, enabled ? '已启用工程' : '已关闭工程')}/>
-          <p className="nd-usage-caption" role="status">{readinessLabels[settings.readiness]}</p>
+          <p className="nd-usage-caption" role="status" title={readinessTitles[settings.readiness]}>{readinessLabels[settings.readiness]}</p>
         </section>
         <ShellSetting allowShell={settings.allowShell} disabled={blocked} save={patch => void save(patch, '已更新本机 Shell 权限')}/>
         <section className="nd-usage-section" aria-label="工程模型消耗池">
@@ -135,7 +160,7 @@ export function EngineeringSection({ models, catalogError, catalogReady, onAddSe
               return <li key={JSON.stringify([member.resourceId, member.modelName])}>
                 <div><strong>{name}</strong><span className="nd-usage-caption">{memberStatus(member, elapsed)}{extras ? ` · ${extras}` : ''}</span></div>
                 <div className="engineering-pool-actions" role="group" aria-label={name}>
-                  <Switch label="参与调度" checked={member.enabled} disabled={blocked}
+                  <Switch label="参与调度" checked={member.enabled} disabled={blocked} offLabel="已暂停"
                     onCheckedChange={enabled => void save({ members: memberInputs(settings.members).map((item, i) => i === index ? { ...item, enabled } : item) }, '已更新成员状态')}/>
                   <Button size="sm" aria-label={`上移 ${name}`} disabled={blocked || index === 0} onClick={() => void save({ members: moveMember(settings.members, index, -1) }, '已更新成员顺序')}>上移</Button>
                   <Button size="sm" aria-label={`下移 ${name}`} disabled={blocked || index === settings.members.length - 1} onClick={() => void save({ members: moveMember(settings.members, index, 1) }, '已更新成员顺序')}>下移</Button>
@@ -152,27 +177,41 @@ export function EngineeringSection({ models, catalogError, catalogReady, onAddSe
         </section>
         <p className="nd-usage-caption">共享主角色已启用的 Skill 与常规外部 MCP</p>
         <ServiceSheet id={addSheet} active={adding} count={count} busy={saving} onDiscard={resetForm}
-          footer={<ServiceSheetActions creating count={count} busy={saving} error={writeError} invalid={invalid} onSubmit={() => {
-            if (!invalid) void save({ members: [...memberInputs(settings.members), {
-              resourceId, modelName: trimmedName, enabled: true,
-              ...(parsedTokens === undefined ? {} : { maxTokens: parsedTokens }),
-              ...(thinkingLevel === 'off' ? {} : { thinkingLevel }),
-            }] }, '已添加工程模型');
-          }}/>}>
-          {() => <div className="config-grp-fields"><Field label="模型服务"><Select value={resourceId} disabled={saving} onChange={event => {
-            const resource = models.find(item => item.resourceId === event.target.value);
-            setResourceId(event.target.value);
-            setModelName(typeof resource?.config.modelName === 'string' ? resource.config.modelName : '');
-          }}><option value="">请选择模型服务</option>{models.map(item => <option key={item.resourceId} value={item.resourceId}>{item.name}</option>)}</Select></Field>
-          <Field label="模型名"><Input value={modelName} maxLength={200} disabled={saving} onChange={event => setModelName(event.target.value)}/></Field>
-          <Field label="最大输出 Token"><Input type="number" inputMode="numeric" min={1024} max={131072} step={1}
-            value={maxTokens} placeholder="默认按协议自动（16384 / 32768）" disabled={saving}
-            onChange={event => setMaxTokens(event.target.value)}/></Field>
-          <Field label="深度思考"><Select value={thinkingLevel} disabled={saving}
-            onChange={event => setThinkingLevel(event.target.value as EngineeringThinkingLevel)}>
-            <option value="off">关闭（默认）</option><option value="low">低（low）</option>
-            <option value="medium">中（medium）</option><option value="high">高（high）</option>
-          </Select></Field></div>}
+          footer={<div className="config-sheet-actions config-service-actions">
+            <div className="config-service-action-status">
+              {writeError ? <span className="config-sheet-error" role="alert">{writeError}</span>
+                : saving ? null
+                : showAddErrors && addInvalid ? <span>{FORM_INVALID_HINT}</span>
+                : count > 0 ? <span>{T8.filled(count)}</span> : null}
+            </div>
+            <button className="config-sheet-cancel" type="button" disabled={saving} onClick={() => sheet.requestClose()}>取消</button>
+            <ControlButton className="config-save-btn" type="button" busy={saving} disabled={addBlocked}
+              data-on={addBlocked ? undefined : 'true'}
+              aria-label={addBlocked ? undefined : addInvalid ? ARIA.addNeedRequired : undefined}
+              onClick={submitAdd}>{saving && <span className="spinner" aria-hidden="true"/>}{saving ? T29.saving : T29.add}</ControlButton>
+          </div>}>
+          {() => <div className="config-grp-fields">
+            <Field label="模型服务" error={showAddErrors ? addErrors.resourceId : undefined}>
+              <Select ref={resourceRef} value={resourceId} disabled={saving} onChange={event => {
+                const resource = models.find(item => item.resourceId === event.target.value);
+                setResourceId(event.target.value);
+                setModelName(typeof resource?.config.modelName === 'string' ? resource.config.modelName : '');
+              }}><option value="">请选择模型服务</option>{models.map(item => <option key={item.resourceId} value={item.resourceId}>{item.name}</option>)}</Select>
+            </Field>
+            <Field label="模型名" error={showAddErrors ? addErrors.modelName : undefined}>
+              <Input ref={modelNameRef} value={modelName} maxLength={200} disabled={saving} onChange={event => setModelName(event.target.value)}/>
+            </Field>
+            <Field label="最大输出 Token" error={showAddErrors ? addErrors.maxTokens : undefined}>
+              <Input ref={maxTokensRef} type="number" inputMode="numeric" min={1024} max={131072} step={1}
+                value={maxTokens} placeholder="默认按协议自动（16384 / 32768）" disabled={saving}
+                onChange={event => setMaxTokens(event.target.value)}/>
+            </Field>
+            <Field label="深度思考"><Select value={thinkingLevel} disabled={saving}
+              onChange={event => setThinkingLevel(event.target.value as EngineeringThinkingLevel)}>
+              <option value="off">关闭（默认）</option><option value="low">低（low）</option>
+              <option value="medium">中（medium）</option><option value="high">高（high）</option>
+            </Select></Field>
+          </div>}
         </ServiceSheet>
       </>}
     </AsyncBoundary>

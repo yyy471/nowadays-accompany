@@ -73,6 +73,106 @@ export function composeSceneImagePrompt(
   return [SCENE_PAINTING_STYLE, portrait, clothing, sceneText.trim()].filter(Boolean).join("\n");
 }
 
+export interface SceneImageLayerAvailability {
+  layers: SceneImageLayerMode[];
+  unavailable: Array<{ layer: SceneImageLayerMode; reason: string }>;
+}
+
+/**
+ * 只按已保存配置与实际工作流判定可用图层，规则与
+ * `ComfyUiImageGenerator.generate` 保持一致：
+ * - 文生图两层都可用；
+ * - 图生图的纯背景依赖独立背景分支，未配置时回退 MOSS-Image 内置模板；
+ * - 图生图的整幅图依赖带 LoadImage 的图生图工作流与目标服饰参考图。
+ * `reason` 为可直接展示的中文说明，不包含路径、地址或凭据。
+ */
+export function availableSceneImageLayers(
+  settings: Pick<
+    SceneImageSettingsRecord,
+    "modelType" | "workflow" | "outputNodeId" | "modelPath"
+  >,
+  hasReference: boolean,
+): SceneImageLayerAvailability {
+  const layers: SceneImageLayerMode[] = [];
+  const unavailable: Array<{ layer: SceneImageLayerMode; reason: string }> = [];
+
+  let configured: ComfyWorkflow | undefined;
+  let workflowError: string | undefined;
+  if (settings.workflow !== null) {
+    try {
+      configured = parseComfyWorkflow(settings.workflow);
+    } catch (error) {
+      workflowError =
+        error instanceof Error ? error.message : "生图工作流结构不正确";
+    }
+  }
+  // 工作流本身不可解析时，真实生成会在此之前失败，两层都不可用。
+  if (workflowError !== undefined) {
+    return {
+      layers,
+      unavailable: [
+        { layer: "background", reason: workflowError },
+        { layer: "full_scene", reason: workflowError },
+      ],
+    };
+  }
+  if (settings.modelType === "text2img") {
+    return { layers: ["background", "full_scene"], unavailable };
+  }
+
+  let backgroundSupported = false;
+  let backgroundError: string | undefined;
+  if (configured !== undefined) {
+    try {
+      backgroundSupported =
+        backgroundBranch(configured, settings.outputNodeId) !== undefined;
+    } catch (error) {
+      backgroundError =
+        error instanceof Error ? error.message : "纯背景输出配置无效";
+    }
+  }
+  if (backgroundError !== undefined) {
+    unavailable.push({ layer: "background", reason: backgroundError });
+  } else if (backgroundSupported || /moss/i.test(settings.modelPath)) {
+    layers.push("background");
+  } else {
+    unavailable.push({
+      layer: "background",
+      reason:
+        "该模型未配置独立的纯背景输出，请在工作流中增加不读取角色参考图的 SaveImage 分支",
+    });
+  }
+
+  if (settings.workflow === null) {
+    unavailable.push({
+      layer: "full_scene",
+      reason: "图生图需要导入带 LoadImage 的 ComfyUI API 工作流",
+    });
+  } else if (configured === undefined) {
+    unavailable.push({ layer: "full_scene", reason: "生图工作流不可用" });
+  } else {
+    try {
+      referenceWorkflow(configured, settings.outputNodeId);
+      if (hasReference) {
+        layers.push("full_scene");
+      } else {
+        unavailable.push({
+          layer: "full_scene",
+          reason: "目标回复的服饰没有可用的图生图参考图",
+        });
+      }
+    } catch (error) {
+      unavailable.push({
+        layer: "full_scene",
+        reason:
+          error instanceof Error ? error.message : "图生图工作流缺少服饰参考输入",
+      });
+    }
+  }
+
+  return { layers, unavailable };
+}
+
 /**
  * 取角色当前生效的生图配置。完全没有配置时返回 null，交给调用方决定
  * 是否回退；配了但服务被删除或停用时直接报错，不能静默换成占位图。

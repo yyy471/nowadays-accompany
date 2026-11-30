@@ -1,15 +1,18 @@
 import { errorText } from '../../lib/error-text';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api';
 import { Button, Field, Input, Select, StatusDot, Switch } from '../../ui';
 import {
+  embeddingFieldErrors,
   embeddingStatusLabel,
   filterEmbeddingCompatibleModels,
   toEmbeddingDraft,
   validateEmbeddingDraft,
   type EmbeddingModelOption,
+  type EmbeddingFieldErrors,
   type MemoryEmbeddingSettings,
 } from './memory-embedding';
+import { FORM_INVALID_HINT } from './MediaSheet';
 
 const endpoint = '/v1/memory/embedding-settings';
 const testEndpoint = '/v1/memory/embedding-settings/test';
@@ -30,6 +33,9 @@ export function MemoryEmbeddingGroup({ active, models }: {
   const [testNotice, setTestNotice] = useState('');
   const [testError, setTestError] = useState('');
   const [testing, setTesting] = useState(false);
+  const [showErrors, setShowErrors] = useState(false);
+  const resourceRef = useRef<HTMLSelectElement>(null);
+  const modelRef = useRef<HTMLInputElement>(null);
 
   // 分区可见时静默读取；隐藏即中止，避免跨页迟到回包覆盖草稿。
   useEffect(() => {
@@ -41,6 +47,7 @@ export function MemoryEmbeddingGroup({ active, models }: {
         if (controller.signal.aborted) return;
         setSettings(result.settings);
         setDraft(toEmbeddingDraft(result.settings));
+        setShowErrors(false);
       })
       .catch((reason) => {
         if (!controller.signal.aborted) setReadError(errorText(reason));
@@ -52,16 +59,29 @@ export function MemoryEmbeddingGroup({ active, models }: {
   const compatibleModels = useMemo(() => filterEmbeddingCompatibleModels(models), [models]);
   const enabledModelIds = useMemo(() => compatibleModels.map(item => item.resourceId), [compatibleModels]);
   const validation = validateEmbeddingDraft(draft, enabledModelIds);
+  const fieldErrors: EmbeddingFieldErrors = showErrors ? embeddingFieldErrors(draft, enabledModelIds) : {};
   const baseline = settings ? toEmbeddingDraft(settings) : null;
   const dirty = baseline !== null && (
     draft.enabled !== baseline.enabled
     || draft.resourceId !== baseline.resourceId
     || draft.modelName !== baseline.modelName
   );
-  const canSave = settings !== null && !saving && validation.ok && (dirty || draft.enabled);
+  // 有错时保存仍可点击以触发字段内校验；写入中、未加载及未改动时保持禁用。
+  const canSave = settings !== null && !saving && (dirty || draft.enabled);
+
+  // 修正后即时解除字段原因；重新变为无效时等下一次提交再显示。
+  useEffect(() => { if (validation.ok) setShowErrors(false); }, [validation.ok]);
 
   const save = async () => {
-    if (!validation.ok) { setWriteError(validation.message); return; }
+    if (!validation.ok) {
+      setShowErrors(true);
+      setWriteError('');
+      setNotice('');
+      const errors = embeddingFieldErrors(draft, enabledModelIds);
+      (errors.resourceId ? resourceRef : modelRef).current?.focus({ preventScroll: true });
+      return;
+    }
+    setShowErrors(false);
     setSaving(true);
     setWriteError('');
     setNotice('');
@@ -105,21 +125,21 @@ export function MemoryEmbeddingGroup({ active, models }: {
   return <div className="config-grp" id="config-local-memory-embedding">
     <div className="config-grp-label"><b>记忆语义检索</b><span className="nd-usage-caption">可选 · 默认关闭</span></div>
     <div className="config-grp-fields">
-      <p className="nd-usage-caption">未开启时默认仅使用本地 FTS5 全文检索（零额外依赖）；开启后将结合所选模型的 <code>/embeddings</code> 接口做混合语义召回，不可用时自动退回 FTS5。</p>
+      <p className="nd-usage-caption" title="FTS5：本地全文检索；RRF：倒数排名融合，合并字面与向量结果。">未开启时默认仅使用本地全文检索（零额外依赖）；开启后会结合所选模型的 <code>/embeddings</code> 接口做混合语义召回，不可用时自动退回本地全文检索。</p>
       <StatusDot status={status.tone} label={status.label}/>
-      <Switch label="启用可选语义向量召回（FTS5 + Embedding RRF）" checked={draft.enabled} disabled={saving || settings === null}
+      <Switch label="启用可选语义向量召回" title="FTS5 + Embedding RRF 混合召回" checked={draft.enabled} disabled={saving || settings === null}
         onCheckedChange={(enabled) => { setNotice(''); setDraft(previous => ({ ...previous, enabled })); }}/>
       {draft.enabled && <>
-        <Field label="向量模型服务">
-          <Select value={draft.resourceId} disabled={saving} onChange={event => { setNotice(''); setTestNotice(''); setTestError(''); setDraft(previous => ({ ...previous, resourceId: event.target.value })); }}>
+        <Field label="向量模型服务" error={fieldErrors.resourceId}>
+          <Select ref={resourceRef} value={draft.resourceId} disabled={saving} onChange={event => { setNotice(''); setTestNotice(''); setTestError(''); setDraft(previous => ({ ...previous, resourceId: event.target.value })); }}>
             <option value="">请选择模型服务</option>
             {compatibleModels.map(item => <option key={item.resourceId} value={item.resourceId}>{item.name}</option>)}
           </Select>
         </Field>
         {models.length === 0 && <p className="nd-usage-caption">还没有启用的模型服务，请先在「模型」页添加并启用。</p>}
         {models.length > 0 && compatibleModels.length === 0 && <p className="nd-usage-caption">当前已启用的模型服务协议暂不支持 /embeddings（仅支持 OpenAI 兼容协议）。</p>}
-        <Field label="Embedding 型号">
-          <Input value={draft.modelName} maxLength={200} disabled={saving} placeholder="例如 text-embedding-3-small 或 bge-m3"
+        <Field label="Embedding 型号" error={fieldErrors.modelName}>
+          <Input ref={modelRef} value={draft.modelName} maxLength={200} disabled={saving} placeholder="例如 text-embedding-3-small 或 bge-m3"
             onChange={event => { setNotice(''); setTestNotice(''); setTestError(''); setDraft(previous => ({ ...previous, modelName: event.target.value })); }}/>
         </Field>
       </>}
@@ -128,7 +148,7 @@ export function MemoryEmbeddingGroup({ active, models }: {
           <Button size="sm" busy={saving} disabled={!canSave} onClick={() => void save()}>保存</Button>
           {draft.enabled && <Button size="sm" busy={testing} disabled={!validation.ok || saving || testing} onClick={() => void testConnection()}>测试连接</Button>}
         </div>
-        {draft.enabled && !validation.ok && <p className="nd-usage-caption" role="alert">{validation.message}</p>}
+        {showErrors && !validation.ok && <p className="nd-usage-caption" role="alert">{FORM_INVALID_HINT}</p>}
         {readError && <p role="alert">{readError}</p>}
         {writeError && <p role="alert">{writeError}</p>}
         {notice && <p className="nd-usage-caption" role="status">{notice}</p>}

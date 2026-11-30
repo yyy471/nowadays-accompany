@@ -4,6 +4,7 @@ import test from "node:test";
 import type { ModelEvent, ModelRequest } from "../../src/domain/model.js";
 import { historyLookupTool } from "../../src/application/conversation/conversation-history.js";
 import { RoleAccess } from "../../src/application/role/role-access.js";
+import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
 import { registerMessageEvidence } from "../../src/storage/memory/evidence.js";
 import {
   GatedChatModel,
@@ -93,7 +94,12 @@ test("user_quote 只返回同角色、本机直接对话里已处理的用户原
       assert.ok(record?.executionId);
       return record;
     };
-    const makeWindow = (source: string) => app.services.roles.createWindow(roleId, { kind: "custom", source }).windowId;
+    // 内部自主窗口走调度器同一条存储层路径，不经过 RoleService 的用户入口。
+    const makeWindow = (source: string) => source === "nowadays-autonomy"
+      ? withStorage(fixture, ({ business }) => business.createWindow({
+          roleId, kind: "custom", source,
+        })).windowId
+      : app.services.roles.createWindow(roleId, { kind: "custom", source }).windowId;
     const direct = makeWindow("nowadays");
     const privateWindow = makeWindow("nowadays-autonomy");
     const foreign = makeWindow("qq");
@@ -135,6 +141,70 @@ test("user_quote 只返回同角色、本机直接对话里已处理的用户原
       { entry: null, nextOffset: null },
     );
     assert.equal((await lookup(roleId, direct, directCall.executionId, { scope: "user_quote" })).diagnosticCode, "HISTORY_QUERY_REQUIRED");
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("故事续写继承本机直接会话的 user_quote 授权且不扩大非直接窗口", async () => {
+  const reply = (text: string): ModelEvent[] => [
+    { type: "text_delta", text }, { type: "completed", stopReason: "stop" },
+  ];
+  const fixture = createFixture([reply("记住了。")]);
+  try {
+    const { app, roleId, windowId } = fixture;
+    const original = "我喜欢在水杉林里散步。";
+    app.conversation.submitMessage(roleId, windowId, {
+      content: original, submissionId: randomUUID(), sourcePlatform: "nowadays",
+    });
+    await app.conversation.waitForIdle(roleId);
+
+    // 通过 V35 故事续写意图领取一条无用户消息的执行。
+    const beginStory = (targetWindow: string): string =>
+      withStorage(fixture, ({ business }) => {
+        business.updateWindowSettings({
+          roleId, windowId: targetWindow, dialogueMode: "story", storyAutoContinue: true,
+        });
+        const store = new ConversationStore(business.db, roleId, "Asia/Shanghai");
+        const { intent } = store.createStoryContinueIntent({
+          windowId: targetWindow, submissionId: randomUUID(),
+        });
+        const begun = store.beginStoryContinuation({ intentId: intent.intentId });
+        assert.ok(begun);
+        business.db
+          .prepare("UPDATE executions SET status = 'completed' WHERE execution_id = ?")
+          .run(begun!.execution.executionId);
+        return begun!.execution.executionId;
+      });
+
+    const lookup = (targetWindow: string, executionId: string, args: Record<string, unknown>) =>
+      historyLookupTool(roleId, app.roleAccess).execute(args, {
+        roleId, windowId: targetWindow, executionId, taskId: null,
+        signal: new AbortController().signal,
+      });
+
+    // 故事续写没有自己的用户消息，但继承本机直接会话的授权口径。
+    const storyExecutionId = beginStory(windowId);
+    const found = (await lookup(windowId, storyExecutionId, { scope: "user_quote", query: "水杉" })).adaptedResult as {
+      entries: Array<{ label: string; snippet: string }>;
+    };
+    assert.equal(found.entries.length, 1);
+    assert.equal(found.entries[0]?.label, "user");
+    assert.match(found.entries[0]?.snippet ?? "", /水杉/);
+
+    // 应用注入的续写提示不是用户原话，按其特征词回查不到任何用户发言。
+    const internal = (await lookup(windowId, storyExecutionId, { scope: "user_quote", query: "故事自动推进" })).adaptedResult as {
+      entries: Array<unknown>;
+    };
+    assert.deepEqual(internal.entries, []);
+
+    // 非直接窗口里的故事续写不继承授权，不能借续写扩大窗口权限。
+    const foreignWindowId = app.services.roles.createWindow(roleId, { kind: "custom", source: "qq" }).windowId;
+    const foreignExecutionId = beginStory(foreignWindowId);
+    const denied = (await lookup(foreignWindowId, foreignExecutionId, { scope: "user_quote", query: "水杉" })).adaptedResult as {
+      entries: Array<unknown>;
+    };
+    assert.deepEqual(denied.entries, []);
   } finally {
     await fixture.close();
   }
@@ -197,7 +267,9 @@ test("recall follows topic changes and spoken lookup only returns published role
     assert.equal(queries[1]?.query, "今晚吃什么？");
     assert.match(queries[2]!.query, /今晚吃面/);
     assert.doesNotMatch(queries[2]!.query, /旧地图/);
-    const privateWindow = fixture.app.services.roles.createWindow(fixture.roleId, { kind: "custom", source: "nowadays-autonomy" });
+    const privateWindow = withStorage(fixture, ({ business }) => business.createWindow({
+      roleId: fixture.roleId, kind: "custom", source: "nowadays-autonomy",
+    }));
     withStorage(fixture, ({ business }) => {
       const seed = business.db.prepare(`INSERT INTO messages
         (message_id, window_id, sender, content, source_platform, status, sequence, created_at, updated_at)

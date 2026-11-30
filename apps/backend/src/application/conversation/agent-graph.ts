@@ -30,6 +30,11 @@ import {
   type ModelToolSpec,
   type ModelUsage,
 } from "../../domain/model.js";
+import {
+  InlinePerformanceTagParser,
+  type InlinePerformanceDirective,
+  type InlinePerformanceTagOptions,
+} from "../../domain/inline-performance-tags.js";
 import { mergeModelUsage, type TokenUsageCallEvent } from "../../domain/token-usage.js";
 import { webReadingReference } from "../../domain/web-reading.js";
 import type { ModelProvider, VertexSafetyLevel } from "../../domain/model-providers.js";
@@ -64,6 +69,26 @@ export interface AgentToolReservation {
 export interface AgentCallMeter {
   consume(kind: "model" | "tool"): boolean;
   reserveTool(toolCallId: string): AgentToolReservation;
+}
+
+/**
+ * DL-206 主模型流内联演出标签解析（opt-in）。
+ * 缺省时不解析，正文与续轮材料原样透传；显式提供时，`text_delta` 在交给
+ * publish／roundText／助手消息／续轮材料前先剥离标签，只保留净正文。
+ */
+export interface AgentInlinePerformanceOptions {
+  /** 当前服饰可用的差分标识白名单；用于过滤 `sprite` 字段，未提供则不校验。 */
+  spriteWhitelist?: ReadonlySet<string>;
+  /** 单标签候选最大长度，超过仍未闭合时按普通正文处理。 */
+  maxTagLength?: number;
+  /**
+   * 每批成功解析的标签回调。`offset` 基于本轮净正文字符偏移；
+   * `baseOffset` 为本轮开始时所在执行已累计的净正文偏移，便于接线到句段绝对位置。
+   */
+  onDirectives?: (
+    directives: readonly InlinePerformanceDirective[],
+    baseOffset: number,
+  ) => void;
 }
 
 export interface AgentGraphDeps {
@@ -130,6 +155,8 @@ export interface AgentGraphDeps {
     limit: number;
     mode: "tokens" | "chars";
   }) => void;
+  /** 主直接对话显式开启内联演出标签解析；缺省时正文原样透传（DL-206）。 */
+  inlinePerformanceTags?: AgentInlinePerformanceOptions;
 }
 
 /** 办事任务单段执行上限；达到后提交进度回复并自动切段续行（DL-154）。 */
@@ -376,6 +403,36 @@ export class AgentGraphRunner {
       comparingPrefix = false;
       this.deps.emitDelta(roundText);
     };
+    // DL-206：显式 opt-in 时先剥离内联演出标签，净正文才进入发布、回显比较与落库。
+    const inlinePerformance = this.deps.inlinePerformanceTags;
+    const inlineParser = inlinePerformance === undefined
+      ? null
+      : new InlinePerformanceTagParser(inlineTagParserOptions(inlinePerformance));
+    const inlineBaseOffset = state.text.length;
+    let inlineFlushed = false;
+    const deliverInlineDirectives = (
+      directives: readonly InlinePerformanceDirective[],
+    ): void => {
+      if (directives.length === 0) return;
+      inlinePerformance?.onDirectives?.(directives, inlineBaseOffset);
+    };
+    const publishModelText = (text: string): void => {
+      if (inlineParser === null) {
+        publish(text);
+        return;
+      }
+      const chunk = inlineParser.push(text);
+      // 先交付本分片内已完成的演出元数据，使接线在正文落段前就能按偏移绑定。
+      deliverInlineDirectives(chunk.directives);
+      if (chunk.text.length > 0) publish(chunk.text);
+    };
+    const flushInlineTags = (): void => {
+      if (inlineParser === null || inlineFlushed) return;
+      inlineFlushed = true;
+      const tail = inlineParser.flush();
+      deliverInlineDirectives(tail.directives);
+      if (tail.text.length > 0) publish(tail.text);
+    };
     let accepted = false;
     const onAccepted = (): void => {
       if (accepted) return;
@@ -405,7 +462,7 @@ export class AgentGraphRunner {
         // 注入适配器以第一个已产生的事件证明已实际消费请求。
         if (!this.deps.signal.aborted) onAccepted();
         if (event.type === "text_delta") {
-          publish(event.text);
+          publishModelText(event.text);
           continue;
         }
         if (event.type === "tool_call") {
@@ -433,6 +490,7 @@ export class AgentGraphRunner {
             : { rawResponse: event.rawResponse }),
         };
       }
+      flushInlineTags();
       flushPartialPrefix();
       if (completed === null) {
         throw new ModelRequestFailedError("模型流未收到完整终态", {
@@ -447,6 +505,25 @@ export class AgentGraphRunner {
       }
     } catch (error) {
       streamFailure = { error };
+    }
+    // 续轮材料中的可见正文同样先剥标签，避免下一轮把标签回放给模型；
+    // 工具事实、思考内容与签名等非可见字段保持原样。
+    if (
+      streamFailure === null &&
+      completed !== null &&
+      inlinePerformance !== undefined &&
+      completed.continuation !== undefined
+    ) {
+      const sanitized = stripInlinePerformanceTagsFromContinuation(
+        completed.continuation,
+        inlinePerformance,
+      );
+      if (sanitized === undefined) {
+        const { continuation: _continuation, ...rest } = completed;
+        completed = rest;
+      } else {
+        completed = { ...completed, continuation: sanitized };
+      }
     }
     const finishedAt = this.deps.now().toISOString();
     const callStatus: "succeeded" | "failed" =
@@ -491,7 +568,10 @@ export class AgentGraphRunner {
     }
     if (streamFailure !== null) {
       // 未满整段即断流仍是部分有效正文。已被用户新消息打断时，旧执行禁止再吐字。
-      if (!this.deps.signal.aborted) flushPartialPrefix();
+      if (!this.deps.signal.aborted) {
+        flushInlineTags();
+        flushPartialPrefix();
+      }
       throw streamFailure.error;
     }
     if (completed === null) {
@@ -1359,6 +1439,161 @@ export class AgentGraphRunner {
     this.deps.store.saveInternalToolReceipt({ ...common, counted, outcome, now: this.deps.now().toISOString() });
     return outcome;
   }
+}
+
+/**
+ * 剥离协议原生 continuation 中可回放的可见正文标签，工具事实、思考内容与签名保持原样。
+ * 返回 `undefined` 表示清理后已无可用回放材料。
+ */
+export function stripInlinePerformanceTagsFromContinuation(
+  continuation: ModelContinuation,
+  options: AgentInlinePerformanceOptions = {},
+): ModelContinuation | undefined {
+  const parserOptions = inlineTagParserOptions(options);
+  let items: Record<string, unknown>[];
+  switch (continuation.protocol) {
+    case "anthropic-messages":
+      items = cleanAnthropicContinuationItems(continuation.items, parserOptions);
+      break;
+    case "openai-responses":
+      items = cleanOpenAiResponsesContinuationItems(continuation.items, parserOptions);
+      break;
+    case "google-gemini":
+      items = cleanGeminiContinuationItems(continuation.items, parserOptions);
+      break;
+    default:
+      // openai-chat 的可见正文不在续轮材料里，推理字段属于思考内容，保持原样。
+      return continuation;
+  }
+  return items.length === 0 ? undefined : { ...continuation, items };
+}
+
+function inlineTagParserOptions(
+  options: AgentInlinePerformanceOptions,
+): InlinePerformanceTagOptions {
+  return {
+    ...(options.spriteWhitelist === undefined
+      ? {}
+      : { spriteWhitelist: options.spriteWhitelist }),
+    ...(options.maxTagLength === undefined
+      ? {}
+      : { maxTagLength: options.maxTagLength }),
+  };
+}
+
+/** 按内容块出现顺序喂给同一个解析器，保证跨块切开的标签也能完整剥离。 */
+function cleanContinuationTexts(
+  texts: readonly string[],
+  options: InlinePerformanceTagOptions,
+): string[] {
+  if (texts.length === 0) return [];
+  const parser = new InlinePerformanceTagParser(options);
+  const cleaned = texts.map((text) => parser.push(text).text);
+  const tail = parser.flush().text;
+  if (tail.length > 0) {
+    const last = cleaned.length - 1;
+    cleaned[last] = `${cleaned[last] ?? ""}${tail}`;
+  }
+  return cleaned;
+}
+
+/** Anthropic 只有 `type=text` 的块是可见正文；thinking／redacted_thinking／tool_use 原样保留。 */
+function cleanAnthropicContinuationItems(
+  items: readonly Record<string, unknown>[],
+  options: InlinePerformanceTagOptions,
+): Record<string, unknown>[] {
+  const texts: string[] = [];
+  for (const item of items) {
+    if (item.type === "text" && typeof item.text === "string") texts.push(item.text);
+  }
+  const cleaned = cleanContinuationTexts(texts, options);
+  let cursor = 0;
+  const out: Record<string, unknown>[] = [];
+  for (const item of items) {
+    if (item.type === "text" && typeof item.text === "string") {
+      const text = cleaned[cursor] ?? "";
+      cursor += 1;
+      if (text.length > 0) out.push({ ...item, text });
+      continue;
+    }
+    out.push(item);
+  }
+  return out;
+}
+
+/** Responses 只清理 assistant message 里的 output_text；reasoning 摘要与 function_call 原样保留。 */
+function cleanOpenAiResponsesContinuationItems(
+  items: readonly Record<string, unknown>[],
+  options: InlinePerformanceTagOptions,
+): Record<string, unknown>[] {
+  const texts: string[] = [];
+  for (const item of items) {
+    if (item.type !== "message" || !Array.isArray(item.content)) continue;
+    for (const part of item.content) {
+      const record = asObject(part);
+      if (record?.type === "output_text" && typeof record.text === "string") {
+        texts.push(record.text);
+      }
+    }
+  }
+  const cleaned = cleanContinuationTexts(texts, options);
+  let cursor = 0;
+  const out: Record<string, unknown>[] = [];
+  for (const item of items) {
+    if (item.type !== "message" || !Array.isArray(item.content)) {
+      out.push(item);
+      continue;
+    }
+    const content: unknown[] = [];
+    for (const part of item.content) {
+      const record = asObject(part);
+      if (record?.type === "output_text" && typeof record.text === "string") {
+        const text = cleaned[cursor] ?? "";
+        cursor += 1;
+        if (text.length > 0) content.push({ ...record, text });
+        continue;
+      }
+      content.push(part);
+    }
+    if (content.length > 0) out.push({ ...item, content });
+  }
+  return out;
+}
+
+/** Gemini 仅清理普通 text part；thought part、thoughtSignature 与 functionCall 原样保留。 */
+function cleanGeminiContinuationItems(
+  items: readonly Record<string, unknown>[],
+  options: InlinePerformanceTagOptions,
+): Record<string, unknown>[] {
+  const isVisibleText = (item: Record<string, unknown>): boolean =>
+    typeof item.text === "string" && item.thought !== true;
+  const texts: string[] = [];
+  for (const item of items) {
+    if (isVisibleText(item)) texts.push(item.text as string);
+  }
+  const cleaned = cleanContinuationTexts(texts, options);
+  let cursor = 0;
+  const out: Record<string, unknown>[] = [];
+  for (const item of items) {
+    if (!isVisibleText(item)) {
+      out.push(item);
+      continue;
+    }
+    const text = cleaned[cursor] ?? "";
+    cursor += 1;
+    if (text.length === 0) {
+      if (hasOnlyTextPartKeys(item)) continue;
+      const { text: _text, ...rest } = item;
+      out.push(rest);
+      continue;
+    }
+    out.push({ ...item, text });
+  }
+  return out;
+}
+
+function hasOnlyTextPartKeys(part: Record<string, unknown>): boolean {
+  return Object.keys(part).every((key) => key === "text" || key === "thought");
 }
 
 /** 递归按字典序规范化 JSON Schema 对象键，确保同版本工具定义序列化逐字节一致（DL-202）。 */

@@ -8,6 +8,7 @@ import type { MemoryModelPort } from "../../src/domain/memory.js";
 import type { ModelEvent, ModelPort, ModelRequest } from "../../src/domain/model.js";
 import {
   addBinding,
+  appendRoundBoundary,
   createFixture,
   createFixtureWithModel,
   deferred,
@@ -458,6 +459,8 @@ test("已开始的后台记忆调用计入维护等待，结算后才写入新�
       },
     );
     await fixture.app.conversation.waitForIdle(fixture.roleId);
+    // DL-204：末轮暂缓整理；追加无证据新一轮，放行刚完成的一轮。
+    appendRoundBoundary(fixture);
     void fixture.app.conversation.runMemoryPending(fixture.roleId);
     await memoryStarted.promise;
 
@@ -545,9 +548,10 @@ test("多角色暂停超时时返回已经停止的角色名单", { timeout: 60_
       },
     ]);
     fixture.app.services.activity.resume(busy.roleId);
+    const busyWindowId = fixture.app.services.roles.listWindows(busy.roleId)[0]!.windowId;
     fixture.app.conversation.submitMessage(
       busy.roleId,
-      fixture.app.services.roles.listWindows(busy.roleId)[0]!.windowId,
+      busyWindowId,
       {
         content: "整理一下今天的记忆",
         submissionId: randomUUID(),
@@ -555,6 +559,7 @@ test("多角色暂停超时时返回已经停止的角色名单", { timeout: 60_
       },
     );
     await fixture.app.conversation.waitForIdle(busy.roleId);
+    appendRoundBoundary(fixture, busy.roleId, busyWindowId);
     void fixture.app.conversation.runMemoryPending(busy.roleId);
     await memoryStarted.promise;
 
@@ -631,6 +636,7 @@ test("对话与后台记忆同时在途时等两者都到边界才确认停止",
       sourcePlatform: "nowadays",
     });
     await fixture.app.conversation.waitForIdle(fixture.roleId);
+    appendRoundBoundary(fixture);
     void fixture.app.conversation.runMemoryPending(fixture.roleId);
     await memoryStarted.promise;
     // 第二轮对话也进入模型调用并挂起。
@@ -724,6 +730,7 @@ test("用户先前发起停止的角色不进入本次维护暂停名单", { tim
       sourcePlatform: "nowadays",
     });
     await fixture.app.conversation.waitForIdle(fixture.roleId);
+    appendRoundBoundary(fixture);
     void fixture.app.conversation.runMemoryPending(fixture.roleId);
     await memoryStarted.promise;
 
@@ -796,6 +803,7 @@ test("已停止角色的在途记忆调用仍计入维护等待且不加入恢�
       sourcePlatform: "nowadays",
     });
     await fixture.app.conversation.waitForIdle(fixture.roleId);
+    appendRoundBoundary(fixture);
     assert.equal(
       fixture.app.services.activity.requestStop(fixture.roleId).confirmed,
       true,
@@ -894,6 +902,7 @@ test("服务停用后维护仍等待目标服务的旧在途调用", { timeout: 
       sourcePlatform: "nowadays",
     });
     await fixture.app.conversation.waitForIdle(fixture.roleId);
+    appendRoundBoundary(fixture);
     assert.equal(
       fixture.app.services.activity.requestStop(fixture.roleId).confirmed,
       true,
@@ -980,6 +989,7 @@ test("角色改绑到其他服务后维护仍等待旧服务的在途调用", { 
       sourcePlatform: "nowadays",
     });
     await fixture.app.conversation.waitForIdle(fixture.roleId);
+    appendRoundBoundary(fixture);
     assert.equal(
       fixture.app.services.activity.requestStop(fixture.roleId).confirmed,
       true,
@@ -1084,6 +1094,7 @@ test("旧服务仍有在途调用时删除被拒绝，结算后可删除且无�
       sourcePlatform: "nowadays",
     });
     await fixture.app.conversation.waitForIdle(fixture.roleId);
+    appendRoundBoundary(fixture);
     assert.equal(
       fixture.app.services.activity.requestStop(fixture.roleId).confirmed,
       true,
@@ -1466,6 +1477,7 @@ test("在途记忆整理超过删除期限时保留角色并释放删除队列",
       sourcePlatform: "nowadays",
     });
     await fixture.app.conversation.waitForIdle(fixture.roleId);
+    appendRoundBoundary(fixture);
     assert.equal(
       fixture.app.services.activity.requestStop(fixture.roleId).confirmed,
       true,
@@ -1569,6 +1581,7 @@ test("删除超时后补发删除期间被拒绝的维护唤醒", { timeout: 40_
       sourcePlatform: "nowadays",
     });
     await fixture.app.conversation.waitForIdle(fixture.roleId);
+    appendRoundBoundary(fixture);
     assert.equal(
       fixture.app.services.activity.requestStop(fixture.roleId).confirmed,
       true,

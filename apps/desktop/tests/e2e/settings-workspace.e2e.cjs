@@ -612,10 +612,17 @@ async function run() {
   await closed();
   await tab('额度');
   await openRoleRow('quota');
+  const quotaInput = 'input[type=number]';
+  const quotaSave = element(`${actions} .config-save-btn`);
+  const budgetBefore = { dailyLimit: budgets.b.dailyLimit, unlimited: budgets.b.unlimited };
   for (const invalid of ['0', '1.5', '', '1000001']) {
-    await value('input[type=number]', invalid);
+    await value(quotaInput, invalid);
+    assert.equal(await ev(`${quotaSave}?.disabled`), false, '非法额度仍可提交以就地标错');
+    await click(quotaSave);
     await sheetText('请输入 1–1000000 的整数');
-    assert.equal(await ev(`${button('保存', actions)}?.disabled`), true, '非法额度不能提交');
+    assert.equal(await ev(`${field(quotaInput)}?.getAttribute('aria-invalid')`), 'true', '非法额度应就地标错');
+    assert.equal(await ev(`document.activeElement === ${field(quotaInput)}`), true, '非法额度提交后应聚焦输入');
+    assert.deepEqual({ dailyLimit: budgets.b.dailyLimit, unlimited: budgets.b.unlimited }, budgetBefore, '非法额度不得写入');
   }
   await click(field('input[type=checkbox]'));
   await until(() => ev(`!${element(sheet)}?.innerText.includes('请输入 1–1000000 的整数')`));
@@ -748,6 +755,11 @@ async function run() {
       const { controls: [closeControl] } = await noticeGeometry([`${activeSheet} .config-sheet-x`, ...themeControls], `${label} 编辑纸笺`);
       await pointClick(closeControl);
       await closed();
+      // 关闭后退场动画可能仍在收尾；等可见回执与纸笺都稳定落定，再量几何避免偶发超时。
+      await until(() => ev(`(() => {
+        const notice = document.querySelector('.config-result-notice');
+        return !!notice && notice.getClientRects().length > 0 && !${element(activeSheet)};
+      })()`));
       const { notice } = await noticeGeometry([...themeControls, '.config-return-link'], `${label} 关闭后`);
       const noticePoint = { x: notice.left + notice.width / 2, y: notice.top + notice.height / 2 };
       if (preset === 'nightwave' && width === 720) {
@@ -793,7 +805,25 @@ async function run() {
   await heading('摘录方法');
   const editedRole = await ev("document.querySelector('.config-role-switch')?.value");
   await click(button('去角色配置启用', body));
-  await until(() => ev("document.activeElement?.closest('.config-toggle-row[data-located]')?.innerText.includes('摘录方法')"));
+  const focusSnapshot = () => ev(`(() => {
+    const active = document.activeElement;
+    const located = document.querySelector('.config-toggle-row[data-located]');
+    const panel = document.querySelector('.config-sheet:not([hidden],[data-exiting],[aria-hidden="true"])');
+    const clean = text => (text || '').replace(/\\s+/g, ' ').trim().slice(0, 120);
+    return {
+      page: document.querySelector('.studio-shell')?.dataset.page ?? null,
+      role: document.querySelector('.config-footer-ident strong')?.textContent?.trim() ?? document.querySelector('.config-role-switch')?.value ?? null,
+      sheet: panel ? (panel.querySelector('h3')?.textContent ?? panel.getAttribute('data-shape')) : null,
+      located: located ? clean(located.innerText) : null,
+      focused: active ? { tag: active.tagName.toLowerCase(), text: clean(active.textContent), ariaLabel: active.getAttribute('aria-label') } : null,
+      focusedInLocated: !!active?.closest('.config-toggle-row[data-located]')
+    };
+  })()`);
+  try {
+    await until(() => ev("document.activeElement?.closest('.config-toggle-row[data-located]')?.innerText.includes('摘录方法')"));
+  } catch (error) {
+    throw new Error(`扩展定位焦点未落到「摘录方法」行：${JSON.stringify(await focusSnapshot())}；${error.message}`);
+  }
   if (editedRole) assert.equal(await ev("document.querySelector('.config-role-switch').value"), editedRole);
   assert.equal(await ev("document.querySelector('.config-toggle-row[data-located] [role=switch]').getAttribute('aria-checked')"), 'false');
   await click(sheetButton('在设置中管理 →'));
@@ -1032,7 +1062,8 @@ async function run() {
   const notesScope = `${editor} .workspace-notes`;
   const noteNodes = selector => `[...document.querySelectorAll(${JSON.stringify(`${editor} ${selector}`)})].filter(node=>node.getClientRects().length && !node.closest('[inert]'))`;
   const noteNode = selector => `${noteNodes(selector)}[0]`;
-  const noteItem = relativePath => `${noteNodes('.workspace-notes-item')}.find(item=>item.textContent.includes(${JSON.stringify(relativePath)}))`;
+  // 列表只展示文件名，完整路径放在 title 上，选择器按 title 精确定位。
+  const noteItem = relativePath => `${noteNodes('.workspace-notes-item')}.find(item=>item.title===${JSON.stringify(relativePath)})`;
   const noteSays = (selector, text) => `${noteNodes(selector)}.some(node=>node.textContent===${JSON.stringify(text)})`;
   const noteHas = (selector, text) => `${noteNodes(selector)}.some(node=>node.textContent.includes(${JSON.stringify(text)}))`;
   await click(`${noteNodes('.ui-disclosure-trigger')}.find(trigger=>trigger.textContent.includes('书案笔记'))`);

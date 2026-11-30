@@ -77,7 +77,7 @@ iframe 使用 `sandbox="allow-scripts"`。宿主按当前元素的 `contentWindo
 | control | 13 / 20 | 按钮、输入框、菜单项 |
 | caption | 12 / 18 | 辅助说明、时间、状态 |
 
-字重只用 `type-regular`（400）、`type-emphasis`（600）、`type-heading`（700）。时间、日期、计数等数字用 `font-variant-numeric: tabular-nums`，避免跳动。图标线宽现为 1.7（`Icon`），动效规范建议 1.5 与 400 字重对齐，尚未采纳。中文正文行高不低于 1.6；长文本阅读区（对话、日记）按页面需要放宽，但要写成该页面的组件令牌，不在页面里临时试数。
+字重只用 `type-regular`（400）、`type-emphasis`（600）、`type-heading`（700）。时间、日期、计数等数字用 `font-variant-numeric: tabular-nums`，避免跳动。图标线宽现为 1.7（`Icon`），动效规范建议 1.5 与 400 字重对齐，尚未采纳。中文正文行高不低于 1.6；长文本阅读区（对话、日记）按页面需要放宽，但要写成该页面的组件令牌，不在页面里临时试数。**12px（`caption`）是可见文字的下限**；更小的字号只允许用于藏书票英文眉题、票号等纯装饰拉丁小字，并须按 11.3 写带原因的块级豁免，其余由 `npm run lint:styles` 的 `ds/font-size` 拦截。
 
 ## 2. 间距网格
 
@@ -231,6 +231,7 @@ iframe 使用 `sandbox="allow-scripts"`。宿主按当前元素的 `contentWindo
 | 连接测试 | `ProbeFeedback` 原位显示进行状态、该次响应给出的指标或错误；重复测试重新触发成功反馈。 |
 | 声音合成与播放 | `VoiceWave` 随真实合成和播放器状态切换。文字与可操作的停止按钮使状态在减少动效时仍然明确。 |
 | 写入和刷新 | 忙碌控件拦截重复触发。配置回执纸签在顶栏下方水平居中，为主题切换、返回和关闭按钮留出空间。关闭编辑纸笺后才显示的回执由收起结束触发。常规轮询保持安静。 |
+| 表单保存校验（DL-205，待落地） | 缺填及无效值在对应输入项内用简短文字提示，使用 `Field` 和 `aria-invalid`。保存区域只简短概括存在错误或遗漏。无法归到字段的写入失败和等待状态就近说明。 |
 | 控件触感 | 指针悬停、按下与键盘聚焦各有反馈。忙碌中保留焦点，减少动效时可依靠文字、焦点环与选中状态操作。 |
 | 复合搜索框 | 输入区获得键盘焦点时，焦点环沿整条搜索框的圆角绘制；清除按钮获得焦点时使用自己的焦点环。 |
 | 返回与定位 | 历史命中、动态返回卡和关系证据落位后同步恢复焦点；正常动效短暂突出目标，减少动效使用静态标记。 |
@@ -360,8 +361,11 @@ node ../../scripts/check-design-tokens.mjs --json         # 机器可读输出
 | `ds/color` | `#rgb[a]`、`rgb()/rgba()/hsl()/hsla()/hwb()/lab()/lch()/oklab()/oklch()` 里写字面量 | `var(--…)`、`rgba(var(--x-rgb), .5)`（只含变量的写法）、`currentColor`、`transparent`；`url()` 与字符串里的 `#` 不算 |
 | `ds/shadow` | 带模糊半径（第 3 个长度 >0）的 `box-shadow` 层 | `none`、`var(--nd-…shadow…)`、零模糊的描边环 |
 | `ds/radius` | `border-radius` 及单角圆角里的非 0 的 px 字面量 | `0`、百分比、`var()`、`calc()` |
+| `ds/font-size` | `font-size` 与 `font` 简写里低于 12px 的 `px`/`rem` 字面量 | `var(--nd-semantic-type-*)`、≥12px、单位无关的 `0`；装饰性小字写带原因的块级豁免 |
 
 范围：`renderer/src` 下所有 `.css`；`ui/character-tokens.css`（生成物）整体跳过。检查针对 CSS 声明，不检查 TSX 内联样式（见第 12 节）。
+
+`ds/font-size` 只判断可静态折算的 `px` 与 `rem`（`rem` 按 16px 根字号估算）；`em`/`%` 依赖上下文，不作静态判定。`font` 简写只读取第一个 `/` 之前的字号，行高不参与下限判断。
 
 ### 11.3 豁免
 
@@ -385,16 +389,17 @@ a { /* ds-allow: ds/color — 品牌色与主题无关 */ color: #fff; }
 node apps/desktop/scripts/check-design-tokens.mjs --list-allow
 ```
 
-当前历史豁免主要分为四类：
+当前历史豁免主要覆盖以下场景：
 
-- **旧版琥珀调板与基础色阶**（`styles.css`、`ui/theme.css`）：与 `xiacheng` 语义色不同值，待设计确认后整体迁移。
+- **旧版琥珀调板与基础色阶**（`styles/legacy/`、`ui/theme.css`）：与 `xiacheng` 语义色不同值，待设计确认后整体迁移。
 - **独立页面艺术色与光效**（`styles/settings-workspace.css`、`styles/relations-exlibris.css`、`styles/conversation.css`、`styles/appearance.css`、`styles/voice.css`）：如配置书封面/丝带（`--cfg-*`）、藏书票页内独立 `data-theme`、对话页昼夜提示线。
-- **逐件调校的纸感投影**（`styles/settings-workspace.css`、`styles/relations-exlibris.css`、`ui/dock-notebook.css`、`styles.css`、`styles/conversation.css`）：负扩散与偏移逐件调校，暂未并入层级阴影令牌。
+- **逐件调校的纸感投影**（`styles/settings-workspace.css`、`styles/relations-exlibris.css`、`ui/dock-notebook.css`、`styles/legacy/`、`styles/conversation.css`）：负扩散与偏移逐件调校，暂未并入层级阴影令牌。
+- **字号下限**（`styles/legacy/`、`styles/settings-workspace.css`、`styles/settings-catalog.css` 的文件级棘轮，以及 `styles/relations-exlibris.css` 的块级豁免）：旧设置页 9–11.5px 的编号和页脚辅助字维持冻结上限，逐页迁移到 `caption` 档。藏书票的英文眉题、票号与角色序号使用带原因的局部豁免。
 
 ## 12. 未覆盖与后续
 
 - **颜色未收敛**：旧版琥珀调板与配置书/藏书票/对话页的昼夜艺术色，建议后续逐页建「页面级语义令牌」（如 `--nd-component-config-book-cover`）再替换。
 - **纸感阴影未收敛**：手账、配置书、藏书票等逐件调校的阴影，待设计确认是否并入 `rest/hover/raised/overlay`。
-- **间距、字号、`z-index`、`font-size` 字面量**暂无检查规则；历史样式里仍有大量 px 字面量，后续可按本文第 1、2、4 节增加规则。
+- **间距与 `z-index`**暂无检查规则；`font-size` 已由 `ds/font-size` 守住 12px 可见下限，但尚未强制使用字号档位令牌；历史样式里仍有大量 px 字面量，后续可按本文第 1、2、4 节增加规则。
 - **TSX 内联样式**不在检查范围内。
 - 焦点光晕 `shadow-focus-halo` 已作为令牌提供，尚未在全部控件上启用。

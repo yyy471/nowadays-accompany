@@ -6,6 +6,11 @@ import type {
   RecoveredExecution,
 } from "../../storage/conversation/conversation-store.js";
 import { AutonomyStore } from "../../storage/conversation/autonomy-store.js";
+import { LatestMessageOperations } from "../../storage/conversation/latest-message-operations.js";
+import {
+  TASK_REPLY_USER_WAIT_REASONS,
+  TaskReplyRequests,
+} from "../../storage/conversation/task-reply-requests.js";
 import type { RoleStorageLease } from "../role/role-access.js";
 import type { RoleStorage } from "../../storage/core/role-storage.js";
 import type { ExecutionRecord } from "../../storage/role/role-store.js";
@@ -39,6 +44,7 @@ export class ConversationRecovery {
         let superseded: RecoverableTaskContinuation[] = [];
         const resumable: ResumableExecution[] = [];
         let pendingUserRecovery = false;
+        let pendingStoryRecovery = false;
         try {
           const store = new ConversationStore(
             storage.business.db,
@@ -46,8 +52,23 @@ export class ConversationRecovery {
             this.ctx.timeZone,
           );
           const jobs = new EngineeringJobs(storage.business.db);
+          const latestMessages = new LatestMessageOperations(
+            storage.business.db,
+            index.roleId,
+          );
           for (const job of jobs.listRunning()) jobs.settle(job.jobId, "interrupted_unknown", "宿主重新启动，工程结果待核查", now);
           for (const execution of store.listRunningExecutions()) {
+            // DL-204：重新生成的替换执行不续跑，交由批量中断恢复判失败后
+            // 按真实终态恢复原回复，避免重复生成或遗留隐藏标记。
+            if (
+              execution.windowId !== null &&
+              latestMessages.isPendingRegenerationAttempt(
+                execution.windowId,
+                execution.executionId,
+              )
+            ) {
+              continue;
+            }
             const resumableTask = this.resumableTask(
               store,
               storage,
@@ -80,6 +101,18 @@ export class ConversationRecovery {
             // 预留结算失败保留原状态，后续启动继续重试。
           }
           interrupted = store.recoverInterruptedExecutions(now, resumableIds);
+          // DL-204：按替换执行的真实终态结算遗留的重新生成标记，避免重启后
+          // 原回复一直被收起、窗口永远停留在「处理中」。
+          try {
+            latestMessages.reconcilePendingRegenerations({
+              settlePaused: true,
+              now,
+            });
+          } catch {
+            // 单个窗口结算失败保留标记，后续调度或下次启动重试。
+          }
+          // 进程中断的续写意图已回到待领取；重启后由统一调度重新领取。
+          pendingStoryRecovery = store.hasPendingStoryContinue();
           store.failOrphanedModelCalls(now);
           superseded = store.listSupersededTaskContinuations();
           storage.business.recoverInterruptedToolCalls(
@@ -139,7 +172,7 @@ export class ConversationRecovery {
         recovered += interrupted.length;
         this.ctx.scheduler.registerFirstActivation(index.roleId);
         this.ctx.scheduler.armWakeTimer(index.roleId);
-        if (continuationQueued || pendingUserRecovery || resumeFallback || this.ctx.withConversationStore(index.roleId, s => s.nextEngineeringDelivery())) {
+        if (continuationQueued || pendingUserRecovery || pendingStoryRecovery || resumeFallback || this.ctx.withConversationStore(index.roleId, s => s.nextEngineeringDelivery())) {
           this.ctx.schedule(index.roleId);
         }
       } catch {
@@ -220,12 +253,76 @@ export class ConversationRecovery {
         }
         if (decision?.action.kind === "pause") {
           // 回复已提交但暂停写入中断：按原决定暂停，保留资源续行与唤醒。
-          storage.business.pauseTask({
-            roleId,
-            taskId: gap.taskId,
-            endReason: decision.action.reason,
-            waitReason: decision.action.waitReason ?? "AWAITING_USER_INPUT",
-          });
+          const waitReason =
+            decision.action.waitReason ?? "AWAITING_USER_INPUT";
+          // 闭包内无法保留判别联合的收窄，捕获已收窄的暂停原因。
+          const pauseReason = decision.action.reason;
+          // 只有当前执行中已验证的主动分享锚点才补齐待回复登记；
+          // 普通回复或历史失效锚点只落实真实暂停，不伪造等待。
+          let recoveredActivity: ReturnType<
+            AutonomyStore["getActivityByExecution"]
+          > = null;
+          try {
+            recoveredActivity = autonomyStore.getActivityByExecution(
+              gap.executionId,
+            );
+          } catch {
+            recoveredActivity = null;
+          }
+          const activityId = recoveredActivity?.activityId ?? null;
+          let anchor: { messageId: string; windowId: string } | null = null;
+          try {
+            anchor = new TaskReplyRequests(storage.business.db, roleId)
+              .findProactiveShareAnchor({
+                taskId: gap.taskId,
+                executionId: gap.executionId,
+                activityId,
+              });
+          } catch {
+            anchor = null;
+          }
+          const shouldRegister =
+            anchor !== null &&
+            (TASK_REPLY_USER_WAIT_REASONS as readonly string[]).includes(waitReason);
+          const applyPause = () => {
+            storage.business.pauseTask({
+              roleId,
+              taskId: gap.taskId,
+              endReason: pauseReason,
+              waitReason,
+            });
+            // 重启后补齐待回复登记：只认已验证的主动分享，不推断旧进度。
+            if (shouldRegister && anchor !== null) {
+              try {
+                new TaskReplyRequests(storage.business.db, roleId).register({
+                  taskId: gap.taskId,
+                  messageId: anchor.messageId,
+                  windowId: anchor.windowId,
+                  now,
+                });
+              } catch {
+                // 单条登记失败不阻塞恢复；任务暂停不受影响。
+              }
+            }
+            // 真实任务决定为暂停时，关联的活动也要标记为暂停；
+            // 否则 Feed 只会显示运行中的活动，看不到等待中的暂停。
+            if (
+              recoveredActivity !== null &&
+              recoveredActivity.status === "running"
+            ) {
+              try {
+                autonomyStore.updateActivity({
+                  activityId: recoveredActivity.activityId,
+                  status: "paused",
+                  now,
+                });
+              } catch {
+                // 活动状态补齐失败不阻塞任务暂停恢复。
+              }
+            }
+          };
+          if (shouldRegister) storage.business.db.transaction(applyPause)();
+          else applyPause();
           continue;
         }
         const status =
@@ -317,6 +414,7 @@ export class ConversationRecovery {
         promise: Promise.resolve(),
       };
       this.ctx.state.running.set(roleId, controller);
+      const storyContext = store.getExecutionStoryContext(execution.executionId);
       store.appendStreamEvent({
         windowId: execution.windowId,
         executionId: execution.executionId,
@@ -327,6 +425,13 @@ export class ConversationRecovery {
           triggerType: execution.triggerType,
           taskId: task?.taskId ?? null,
           messageIds: pendingMessages.map((message) => message.messageId),
+          ...(storyContext.storyIntentId === null
+            ? {}
+            : {
+                triggerKind: "story_continue",
+                storyIntentId: storyContext.storyIntentId,
+              }),
+          dialogueMode: storyContext.dialogueMode,
           recovered: true,
         },
         now: this.ctx.now().toISOString(),

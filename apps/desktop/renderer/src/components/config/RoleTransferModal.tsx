@@ -41,6 +41,14 @@ const OUTCOME_LABELS: Record<TransferApplyResult['outcome'], string> = {
   unchanged: '本机已是最新无需变更'
 };
 
+/** 资源缺少可读名称时给出友好占位，避免下拉与绑定行出现空白。 */
+function resourceLabel(name: string | null | undefined, fallbackId: string): string {
+  const trimmed = name?.trim();
+  if (trimmed) return trimmed;
+  const id = fallbackId.trim();
+  return id ? `未命名资源（${id}）` : '未命名资源';
+}
+
 type RoleTransferModalProps = TransferCatalogs & {
   open: boolean;
   onClose: () => void;
@@ -75,22 +83,25 @@ export function RoleTransferModal({ open, onClose, onImported, onActivityChanged
   const pickImportFile = async () => {
     const picker = window.nowadaysDesk?.chooseRoleImportFile;
     if (!picker) return;
+    let picked: string | null = null;
     try {
-      const picked = await picker();
-      if (!picked) return;
-      setFile(picked);
-      setPreview(null);
-      setChoice(null);
-      setMapping({});
-      setResult(null);
-      setError('');
+      picked = await picker();
     } catch {
       setError('无法打开文件选择窗口。');
+      return;
     }
+    if (!picked) return;
+    setFile(picked);
+    setPreview(null);
+    setChoice(null);
+    setMapping({});
+    setResult(null);
+    setError('');
+    await runPreflight({}, picked);
   };
 
-  const runPreflight = async (nextMapping: Record<string, string> = mapping) => {
-    const target = file.trim();
+  const runPreflight = async (nextMapping: Record<string, string> = mapping, targetFile: string = file) => {
+    const target = targetFile.trim();
     if (!target) {
       setError('请先选择或填写角色包文件路径。');
       return;
@@ -165,7 +176,7 @@ export function RoleTransferModal({ open, onClose, onImported, onActivityChanged
   const relation = preview ? transferRelationMeta(preview.relation) : null;
   const running = Boolean(preview?.localActivityState && preview.localActivityState !== 'stopped');
 
-  return <Modal open={open} title="导入角色包" description="先预检，再确认时间线与资源映射。" className="role-transfer-modal"
+  return <Modal open={open} title="导入角色包" description="先预检，再确认时间线与资源映射。" className="role-transfer-modal role-transfer-import"
     closeDisabled={busy} onClose={onClose}>
     {result ? <div className="role-transfer-receipt" role="status">
       <strong>{OUTCOME_LABELS[result.outcome]}</strong>
@@ -175,10 +186,15 @@ export function RoleTransferModal({ open, onClose, onImported, onActivityChanged
         <h3>角色包文件</h3>
         <div className="role-transfer-file">
           <Field label="文件路径"><Input value={file} disabled={busy} placeholder="选择或填写 .json 角色包路径"
-            onChange={event => { setFile(event.target.value); setPreview(null); setChoice(null); setMapping({}); setResult(null); }} /></Field>
+            onChange={event => { setFile(event.target.value); setPreview(null); setChoice(null); setMapping({}); setResult(null); }}
+            onKeyDown={event => {
+              if (event.key !== 'Enter' || busy || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              void runPreflight();
+            }} /></Field>
           <div className="role-transfer-file-actions">
             {window.nowadaysDesk?.chooseRoleImportFile && <Button size="sm" variant="ghost" icon="upload" disabled={busy} onClick={() => void pickImportFile()}>选择文件</Button>}
-            <Button size="sm" disabled={busy || !file.trim()} onClick={() => void runPreflight()}>预检角色包</Button>
+            <Button size="sm" busy={phase === 'preflight'} disabled={busy || !file.trim()} onClick={() => void runPreflight()}>{phase === 'preflight' ? '预检中…' : '预检角色包'}</Button>
           </div>
         </div>
       </section>
@@ -206,19 +222,19 @@ export function RoleTransferModal({ open, onClose, onImported, onActivityChanged
 
         {preview.bindings.length > 0 && <section className="role-transfer-section">
           <h3>绑定映射</h3>
-          <p className="role-transfer-notice">仍有 {preview.unresolved.length} 项未映射。选择本机资源后会自动重新预检；也可以先不映射，导入后在角色配置中手动补上。</p>
+          {preview.unresolved.length > 0 && <p className="role-transfer-notice">仍有 {preview.unresolved.length} 项未映射。选择本机资源后会自动重新预检；也可以先不映射，导入后在角色配置中手动补上。</p>}
           <div className="role-transfer-bindings">
             {preview.bindings.map(binding => {
               const candidates = candidatesForBinding(binding, { resources, voiceServices, imageServices });
               return <div className="role-transfer-binding" key={binding.key}>
                 <div>
                   <strong>{transferCapabilityLabel(binding.capability)}</strong>
-                  <small title={binding.sourceResourceId}>{binding.modelName || binding.sourceResourceId}</small>
+                  <small title={binding.sourceResourceId}>{resourceLabel(binding.modelName, binding.sourceResourceId)}</small>
                 </div>
                 <Select aria-label={`${transferCapabilityLabel(binding.capability)}的映射`} value={mapping[binding.key] ?? ''}
                   disabled={busy} onChange={event => changeMapping(binding.key, event.target.value)}>
                   <option value="">暂不映射（导入后手配）</option>
-                  {candidates.map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
+                  {candidates.map(candidate => <option key={candidate.id} value={candidate.id}>{resourceLabel(candidate.name, candidate.id)}</option>)}
                 </Select>
               </div>;
             })}
@@ -308,6 +324,7 @@ export function RoleExportModal({ open, role, onClose }: { open: boolean; role: 
         <div className="role-transfer-file">
           <Field label="文件路径"><Input value={file} disabled={busy} placeholder="填写角色包要保存到的 .json 路径"
             onChange={event => setFile(event.target.value)} /></Field>
+          {!file.trim() && <p className="role-transfer-notice" role="status">保存路径为空，请选择或填写 .json 角色包路径后再导出。</p>}
           <div className="role-transfer-file-actions">
             {picker && <Button size="sm" variant="ghost" icon="folder" disabled={busy} onClick={() => void pickFile()}>选择文件</Button>}
             {!picker && <p className="role-transfer-notice">当前环境没有桌面文件选择器，请直接填写保存路径。</p>}

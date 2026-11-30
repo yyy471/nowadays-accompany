@@ -141,6 +141,44 @@ export function getWindowContextState(
   return row === undefined ? null : mapStateRow(row);
 }
 
+/**
+ * DL-204：轮次删改后安全校正窗口滚动摘要派生状态。
+ *
+ * 摘要文本只覆盖 `covered_until_sequence` 之前、已移出当前周期的消息：
+ * - 删改落入已覆盖区间时，冻结的摘要文本已无法反映新正文/墓碑，直接删除该派生
+ *   状态行，让下一次选史从仍然完整的消息表重建（不触碰消息、证据或序号）；
+ * - 仅落在当前周期的起算基线上时，把 `cycle_start_sequence` 前移到变更点之前，
+ *   让该消息在下一轮重新计入新增量，摘要文本本身仍然有效。
+ *
+ * 两个分支都只改派生状态，不物理删除任何消息。
+ */
+export function adjustWindowContextAfterMutation(
+  db: Database.Database,
+  windowId: string,
+  sequence: number,
+  now: string,
+): "reset" | "cycle" | "unchanged" {
+  const state = getWindowContextState(db, windowId);
+  if (state === null) {
+    return "unchanged";
+  }
+  if (sequence <= state.coveredUntilSequence) {
+    db.prepare("DELETE FROM window_context_states WHERE window_id = ?").run(
+      windowId,
+    );
+    return "reset";
+  }
+  if (sequence <= state.cycleStartSequence) {
+    db.prepare(
+      `UPDATE window_context_states
+          SET cycle_start_sequence = ?, updated_at = ?
+        WHERE window_id = ?`,
+    ).run(Math.max(0, sequence - 1), now, windowId);
+    return "cycle";
+  }
+  return "unchanged";
+}
+
 function listCommittedPublicMessages(
   db: Database.Database,
   windowId: string,
@@ -151,7 +189,8 @@ function listCommittedPublicMessages(
     .prepare(
       `SELECT message_id, window_id, sender, content, status, sequence, created_at
        FROM messages
-       WHERE window_id = ? AND status != 'generating' AND sequence >= ?
+       WHERE window_id = ? AND status != 'generating' AND deleted_at IS NULL
+         AND sequence >= ?
        ORDER BY sequence ASC`,
     )
     .all(windowId, fromSequence) as CommittedMessageRow[];
@@ -169,27 +208,57 @@ function listCommittedPublicMessages(
 }
 
 /**
- * 寻找保留最近约 targetKeep 条消息时的左边界索引，并对齐到完整交互起点（user 消息）。
- * 若向前对齐找不到 user 消息则向后寻找，确保不以悬空 assistant 回复开头。
+ * 读取本窗口由 V35 故事自动续写（`story_continue_intents` 领取执行）产出的助手消息。
+ * 这些消息是没有用户轮的真实续写起点，可安全作为历史左边界。
+ */
+function listStoryContinuationMessageIds(
+  db: Database.Database,
+  windowId: string,
+): ReadonlySet<string> {
+  const rows = db
+    .prepare(
+      `SELECT m.message_id AS message_id
+         FROM messages m
+         JOIN executions e ON e.execution_id = m.execution_id
+         JOIN story_continue_intents s ON s.intent_id = e.story_intent_id
+        WHERE m.window_id = ? AND m.sender = 'assistant'
+          AND m.deleted_at IS NULL
+          AND s.window_id = m.window_id`,
+    )
+    .all(windowId) as Array<{ message_id: string }>;
+  return new Set(rows.map((row) => row.message_id));
+}
+
+/**
+ * 寻找保留最近约 targetKeep 条消息时的左边界索引，并对齐到完整交互起点。
+ *
+ * - 普通对话以 user 消息作为一轮交互起点，向前对齐保留完整问答对；
+ * - 故事自动续写是无用户轮的连续助手发言，`continuationMessageIds`（V35
+ *   `story_continue_intents` 领取执行产出的消息）可作为真实续写起点；
+ * - 回溯与后寻都限制在最近 targetKeep 条内（可验证有界行为），界内没有可用
+ *   起点时直接从目标索引开始，避免连续续写一直退到很早的 user 消息或首索引。
  */
 export function alignKeepStartIndex(
   messages: readonly ConversationMessageView[],
   targetKeep: number,
+  continuationMessageIds?: ReadonlySet<string>,
 ): number {
   if (messages.length <= targetKeep) return 0;
-  let index = messages.length - targetKeep;
-  // 优先向前微调到当前交互的 user 起点，保留完整问答对。
-  let backward = index;
-  while (backward > 0 && messages[backward]?.sender !== "user") {
-    backward -= 1;
+  const index = messages.length - targetKeep;
+  const isTurnStart = (message: ConversationMessageView | undefined): boolean =>
+    message !== undefined &&
+    (message.sender === "user" || continuationMessageIds?.has(message.messageId) === true);
+  // 优先向前微调到当前交互起点，仅在最近 targetKeep 条范围内回溯。
+  const lowerBound = Math.max(0, index - targetKeep);
+  for (let cursor = index; cursor >= lowerBound; cursor -= 1) {
+    if (isTurnStart(messages[cursor])) return cursor;
   }
-  if (messages[backward]?.sender === "user") {
-    return backward;
+  // 界内没有前置起点时，在同一有界范围内向后寻找最近起点，避免过度移出历史。
+  const upperBound = Math.min(messages.length - 1, index + targetKeep);
+  for (let cursor = index + 1; cursor <= upperBound; cursor += 1) {
+    if (isTurnStart(messages[cursor])) return cursor;
   }
-  // 找不到前置 user 时向后找最近 user 起点，仍保留至少一条消息。
-  while (index < messages.length - 1 && messages[index]?.sender !== "user") {
-    index += 1;
-  }
+  // 连续续写段在界内没有 user 起点：直接从目标索引开始，保证 30+n 周期仍可压缩。
   return index;
 }
 
@@ -213,11 +282,16 @@ export function selectCycleHistory(
     1,
     policy.triggerNewMessages ?? DEFAULT_CYCLE_TRIGGER_NEW_MESSAGES,
   );
+  const continuationMessageIds = listStoryContinuationMessageIds(db, windowId);
 
   let state = getWindowContextState(db, windowId);
   if (state === null) {
     const allCommitted = listCommittedPublicMessages(db, windowId, 1, pendingIds);
-    const keepIndex = alignKeepStartIndex(allCommitted, baseMessages);
+    const keepIndex = alignKeepStartIndex(
+      allCommitted,
+      baseMessages,
+      continuationMessageIds,
+    );
     const leftSequence = allCommitted[keepIndex]?.sequence ?? 1;
     const latestSeq = allCommitted.at(-1)?.sequence ?? 0;
     // 若首次建态时历史已超过 baseMessages，以当前对齐位置作为本周期起点；
@@ -261,7 +335,11 @@ export function selectCycleHistory(
 
   let compaction: ProposedWindowCompaction | null = null;
   if (shouldCompact) {
-    const keepIndex = alignKeepStartIndex(messages, baseMessages);
+    const keepIndex = alignKeepStartIndex(
+      messages,
+      baseMessages,
+      continuationMessageIds,
+    );
     if (keepIndex > 0) {
       const evicted = messages.slice(0, keepIndex);
       const proposedLeft = messages[keepIndex]!.sequence;
@@ -327,6 +405,7 @@ export function tryCommitWindowSummary(
         `SELECT MAX(sequence) AS max_seq
          FROM messages
          WHERE window_id = ? AND status != 'generating'
+           AND deleted_at IS NULL
            AND sequence >= ? AND sequence < ?`,
       )
       .get(
@@ -342,7 +421,8 @@ export function tryCommitWindowSummary(
     const boundaryRow = db
       .prepare(
         `SELECT sender FROM messages
-         WHERE window_id = ? AND sequence = ? AND status != 'generating'`,
+         WHERE window_id = ? AND sequence = ? AND status != 'generating'
+           AND deleted_at IS NULL`,
       )
       .get(input.windowId, input.proposedLeftSequence) as
       | { sender: "user" | "assistant" }

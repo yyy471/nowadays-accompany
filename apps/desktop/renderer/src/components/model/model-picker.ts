@@ -8,6 +8,7 @@ import {
   GOOGLE_AI_STUDIO_URL, GOOGLE_VERTEX_EXPRESS_URL, isModelProvider, MODEL_PROVIDERS,
   isVertexPublisherBaseUrl, vertexModelPresets, type VertexSafetyLevel,
 } from "../../../../../backend/src/domain/model-providers";
+import { errorText } from "../../lib/error-text";
 
 export type { VertexSafetyLevel };
 export function vertexSafetyOf(value: unknown): VertexSafetyLevel {
@@ -152,7 +153,7 @@ export function modelTestNote(
     const ms = Math.max(0, Math.round(Number(result.elapsedMs ?? 0)));
     return `测试通过 · ${ms} ms`;
   }
-  return `测试失败：${result.error?.message ?? "模型请求失败"}`;
+  return `测试失败：${errorText(result.error?.message || "模型请求失败")}`;
 }
 
 /** 过滤并决定模型控件下方展示的单条点击日志（读取列表与测试连接相互覆盖）。 */

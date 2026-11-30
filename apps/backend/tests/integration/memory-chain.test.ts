@@ -14,6 +14,7 @@ import { RoleStorage } from "../../src/storage/core/role-storage.js";
 import {
   ScriptedChatModel,
   addBinding,
+  appendRoundBoundary,
   createFixture,
   createFixtureWithModel,
   seedEvent,
@@ -139,6 +140,8 @@ test("conversation-formed memory is recalled with original evidence in the next 
       },
     );
     await fixture.app.conversation.waitForIdle(fixture.roleId);
+    // DL-204：直接对话末轮暂缓整理；以新一轮边界放行刚完成的一轮。
+    appendRoundBoundary(fixture);
     await fixture.app.conversation.runMemoryPending(fixture.roleId);
 
     const formed = withStorage(fixture, (storage) => {
@@ -259,6 +262,23 @@ test("30 pending messages form memory after the idle interval without a manual c
           timeZone: "Asia/Shanghai",
         });
       }
+    });
+    // DL-204：直接对话末轮暂缓整理。先以无证据的空边界轮把上面 30 条认定为上一轮，
+    // 随后请求的对话成为新一轮；空闲计时到点后自动放行上一轮，仍由这 30 条触发整理。
+    appendRoundBoundary(fixture);
+    withStorage(fixture, (storage) => {
+      const boundary = storage.business.db
+        .prepare(
+          "SELECT execution_id FROM messages WHERE window_id = ? AND sender = 'assistant' ORDER BY sequence DESC LIMIT 1",
+        )
+        .get(fixture.windowId) as { execution_id: string };
+      storage.business.db
+        .prepare(
+          `UPDATE messages
+              SET processed_by_execution_id = ?, claimed_by_execution_id = NULL
+            WHERE window_id = ? AND sender = 'user' AND processed_by_execution_id IS NULL`,
+        )
+        .run(boundary.execution_id, fixture.windowId);
     });
     fixture.app.conversation.submitMessage(
       fixture.roleId,
@@ -402,6 +422,7 @@ test("default HttpMemoryModel sends the full output protocol and saves the opera
   try {
     submitForMemory(fixture);
     await fixture.app.conversation.waitForIdle(fixture.roleId);
+    appendRoundBoundary(fixture);
     const result = await withHttpMemoryService(
       fixture,
       protocolModel,
@@ -487,6 +508,7 @@ test("memory formation rejects the old plural tag keys without advancing evidenc
   try {
     submitForMemory(fixture);
     await fixture.app.conversation.waitForIdle(fixture.roleId);
+    appendRoundBoundary(fixture);
     const result = await withHttpMemoryService(
       fixture,
       pluralTagModel,
@@ -534,6 +556,7 @@ for (const mode of ["incomplete", "max_tokens"] as const) {
     try {
       submitForMemory(fixture);
       await fixture.app.conversation.waitForIdle(fixture.roleId);
+      appendRoundBoundary(fixture);
       const result = await withHttpMemoryService(
         fixture,
         incompleteModel,

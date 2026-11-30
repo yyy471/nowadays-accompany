@@ -8,6 +8,8 @@ export const featherThemeTransition: ThemeTransitionStrategy = ({ startedAt, fro
   const shell = document.querySelector<HTMLElement>('.studio-shell');
   if (!shell) return;
   const root = document.documentElement;
+  // 克隆内容铺开前先铺旧画布色：快照首帧与旧画面一致，避免透出新主题造成亮度回跳。
+  const canvas = getComputedStyle(shell).backgroundColor;
   const total = Math.min(550, readMotionTime(shell, '--nd-semantic-motion-theme-total', 550));
   const reveal = readMotionTime(shell, '--nd-semantic-motion-theme-reveal', 400);
   const cleanupDeadline = total - 48;
@@ -20,6 +22,7 @@ export const featherThemeTransition: ThemeTransitionStrategy = ({ startedAt, fro
   layer.setAttribute('aria-hidden', 'true');
   const feather = document.createElement('div');
   feather.className = 'theme-feather';
+  feather.style.backgroundColor = canvas;
   feather.dataset.direction = to === 'daylight' ? 'down' : 'up';
   const veil = shell.cloneNode(false) as HTMLElement;
   veil.classList.add('config-theme-veil');

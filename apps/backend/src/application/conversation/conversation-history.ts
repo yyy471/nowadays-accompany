@@ -176,8 +176,12 @@ export function historyLookupTool(roleId: string, access: RoleAccess, webProject
 }
 
 function canReadUserQuotes(db: Database.Database, roleId: string, windowId: string, executionId: string): boolean {
+  // 故事自动续写执行没有自己的用户消息（V35 story_continue_intents 领取），
+  // 此时继承同窗口本机直接会话的执行范围；仍要求所有用户消息都来自本机直接对话，
+  // 既不把续写内部提示当用户原话，也不放宽到外部/自主窗口。
   const row = db.prepare(`WITH caller AS (
-    SELECT x.execution_id, x.rowid AS ordinal, x.trigger_type FROM executions x JOIN windows w USING (window_id)
+    SELECT x.execution_id, x.rowid AS ordinal, x.trigger_type, x.window_id, x.story_intent_id
+      FROM executions x JOIN windows w USING (window_id)
     WHERE x.execution_id=? AND x.role_id=? AND x.window_id=? AND w.source='nowadays'
   ), origin AS (
     SELECT execution_id FROM caller
@@ -186,11 +190,18 @@ function canReadUserQuotes(db: Database.Database, roleId: string, windowId: stri
       JOIN executions prior ON prior.execution_id=ancestor.execution_id
       WHERE c.trigger_type='tool_result' AND et.relation IN ('initiates','continues')
         AND ancestor.relation IN ('initiates','continues') AND prior.role_id=? AND prior.rowid<=c.ordinal
+    UNION SELECT session.execution_id FROM caller c
+      JOIN story_continue_intents s ON s.intent_id=c.story_intent_id
+        AND s.window_id=c.window_id AND s.role_id=?
+      JOIN executions session ON session.window_id=c.window_id AND session.role_id=?
+        AND session.rowid<=c.ordinal
   )
   SELECT COUNT(*) AS total, COUNT(CASE WHEN m.source_platform='nowadays' AND w.source='nowadays' THEN 1 END) AS direct
     FROM origin JOIN executions x USING (execution_id)
     JOIN messages m ON m.message_id=x.trigger_message_id OR m.claimed_by_execution_id=x.execution_id OR m.processed_by_execution_id=x.execution_id
-    JOIN windows w ON w.window_id=m.window_id WHERE m.sender='user'`).get(executionId,roleId,windowId,roleId) as {total:number; direct:number};
+    JOIN windows w ON w.window_id=m.window_id WHERE m.sender='user'`).get(
+    executionId, roleId, windowId, roleId, roleId, roleId,
+  ) as {total:number; direct:number};
   return row.total > 0 && row.direct === row.total;
 }
 

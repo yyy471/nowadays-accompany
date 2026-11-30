@@ -4,7 +4,7 @@ import { flushSync } from 'react-dom';
 import { api, apiUpload, ApiError } from '../../api';
 import type { Outfit, OutfitAsset, RoleStateResponse } from '../../types';
 import { appearanceAssetUrl } from '../../types';
-import { Button, createMotionScope, Field, Select, useMotionPolicy } from '../../ui';
+import { Button, createMotionScope, Field, Input, Select, useMotionPolicy } from '../../ui';
 import { PhotoDevelopment, PhotoImage } from '../../ui/photo-development';
 import { Sheet } from '../config/sheet/Sheet';
 import { animateSheetExit } from '../config/sheet/sheet-motion';
@@ -23,6 +23,7 @@ import {
   type AppearanceImportPlan,
   type AppearanceScanResult,
 } from '../../appearance-import';
+import { outfitIssues } from './outfit-validation';
 
 type Props = {
   roleId: string;
@@ -98,6 +99,8 @@ export function AppearancePanel({
   const [assetDelete, setAssetDelete] = useState<OutfitAsset | null>(null);
   const [selectedAssetId, setSelectedAssetId] = useState('');
   const [previewAssetId, setPreviewAssetId] = useState<string | null>(null);
+  // DL-205：显式提交后才在具体字段内标错；底栏只留通用汇总。
+  const [showErrors, setShowErrors] = useState(false);
   const [assetUpload, setAssetUpload] = useState<{ input: OutfitUpload; pending: boolean; error: string } | null>(null);
   const [importing, setImporting] = useState(false);
   const replacingSprite = useRef<string | null>(null);
@@ -329,10 +332,28 @@ export function AppearancePanel({
   const previewAsset = assets.find(asset => asset.assetId === previewAssetId) ?? activeOutfit?.home;
   const selectedAsset = assets.find(asset => asset.assetId === selectedAssetId) ?? assets[0];
   const assetNames = activeOutfit && draft ? changedAssetNames(activeOutfit, draft) : {};
-  const invalidAssetName = Object.values(assetNames).includes('');
   const dirtyCount = activeOutfit && draft
     ? Number(draft.name.trim() !== activeOutfit.name) + Number(draft.description.trim() !== (activeOutfit.description ?? '')) + Object.keys(assetNames).length
     : 0;
+  const issues = activeOutfit && draft ? outfitIssues(draft.name, assetNames) : [];
+  const nameError = showErrors ? issues.find(issue => issue.field === 'name')?.message : undefined;
+  const assetNameError = showErrors
+    ? issues.find(issue => issue.field === 'assetName' && issue.assetId === selectedAsset?.assetId)?.message
+    : undefined;
+  const revealFirstIssue = () => {
+    setShowErrors(true);
+    const first = issues[0];
+    if (!first) return;
+    // 素材显示名的错误可能不在当前选中的素材上：先切到对应素材再聚焦。
+    if (first.field === 'assetName') setSelectedAssetId(first.assetId);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const target = document.querySelector<HTMLElement>('.config-sheet [aria-invalid="true"]');
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: 'nearest' });
+    }));
+  };
+  // 修正后即时解除已修正字段；重新变为无效时等下一次提交再显示。
+  useEffect(() => { if (issues.length === 0) setShowErrors(false); }, [issues.length]);
 
   // 草稿改动同步到纸笺状态：关闭时才会出 T9 确认，页脚才会出 T8。
   useEffect(() => {
@@ -344,6 +365,7 @@ export function AppearancePanel({
     setSelectedAssetId('');
     setPreviewAssetId(null); setAssetUpload(null);
     setConfirmDelete(false); setAssetDelete(null);
+    setShowErrors(false);
     setError('');
     open({ id: `outfit:${outfit.outfitId}`, title: '编辑服饰', shape: 'full', anchor: trigger, focusReturn: trigger });
     onPreview?.(outfit);
@@ -362,8 +384,8 @@ export function AppearancePanel({
 
   const saveOutfit = async () => {
     if (!activeOutfit || !draft || write.busy || !canWrite) return;
+    if (issues.length > 0) { revealFirstIssue(); return; }
     const name = draft.name.trim();
-    if (!name || invalidAssetName) return;
     const description = draft.description.trim();
     if (dirtyCount === 0) return;
     const token = roleToken.current;
@@ -500,7 +522,8 @@ export function AppearancePanel({
         {write.busy ? write.phase === 'pause' ? T29.pausing : T29.deleting : error ? T29.retry('删除') : pausedWrite ? T31.pauseAndDelete : T31.delete}
       </Button>
     </div>
-    : <RoleSaveActions count={dirtyCount} pause={false} busy={write.busy} invalid={!canWrite || invalidAssetName || !draft?.name.trim()} error={error} onSave={() => void saveOutfit()}/>) : null;
+    : <RoleSaveActions count={dirtyCount} pause={false} busy={write.busy} invalid={!canWrite || issues.length > 0} error={error}
+        onInvalidSubmit={canWrite ? revealFirstIssue : undefined} onSave={() => void saveOutfit()}/>) : null;
 
   return <div className="nd-appearance">
     <ConfigNotice message={deleteNotice} noticeKey={deleteNoticeKey} tone="success" onDismiss={() => setDeleteNotice('')}/>
@@ -612,8 +635,8 @@ export function AppearancePanel({
                 src={appearanceAssetUrl(roleId, previewAsset.assetId)} alt={previewAsset.displayName || activeOutfit.name} />
                 : <span className="config-outfit-hero-thumb"><i>{T22}</i></span>}
               <div className="config-grp-fields">
-                <Field label="名称">
-                  <input ref={renameInput} className="ui-input" data-sheet-focus value={draft.name} maxLength={200} disabled={write.busy} onChange={event => setDraft({ ...draft, name: event.target.value })} />
+                <Field label="名称" error={nameError}>
+                  <Input ref={renameInput} data-sheet-focus value={draft.name} maxLength={200} disabled={write.busy} onChange={event => setDraft({ ...draft, name: event.target.value })} />
                 </Field>
                 <Field label="说明">
                   <textarea className="ui-textarea" rows={3} maxLength={500} value={draft.description} disabled={write.busy} onChange={event => setDraft({ ...draft, description: event.target.value })} />
@@ -654,8 +677,8 @@ export function AppearancePanel({
                     {assets.map(asset => <option key={asset.assetId} value={asset.assetId}>{asset.usage === 'home' ? '立绘' : '差分'} · {asset.displayName}</option>)}
                   </Select>
                 </Field>
-                <Field label="素材显示名">
-                  <input className="ui-input" aria-label="素材显示名" maxLength={100} disabled={write.busy || !canWrite} value={draft.assetNames[selectedAsset.assetId] ?? selectedAsset.displayName}
+                <Field label="素材显示名" error={assetNameError}>
+                  <Input aria-label="素材显示名" maxLength={100} disabled={write.busy || !canWrite} value={draft.assetNames[selectedAsset.assetId] ?? selectedAsset.displayName}
                     onChange={event => setDraft({ ...draft, assetNames: { ...draft.assetNames, [selectedAsset.assetId]: event.target.value } })}/>
                 </Field>
                 <div className="config-sheet-row">{selectedAsset.usage === 'home'

@@ -85,6 +85,205 @@ test("按服饰往返两张参考图，旧包无参考表仍保留原指纹", as
   assert.equal(captureRoleTransfer(target, roleId).timelineFingerprint, current.timelineFingerprint);
 });
 
+test("V34 窗口模式与消息删除标记往返，缺列旧包与默认快照共用时间线", async (t) => {
+  const source = installation();
+  const target = installation();
+  const legacyTarget = installation();
+  const app = createBackendApp(source, options);
+  t.after(async () => {
+    await app.close();
+    removeInstallation(source); removeInstallation(target); removeInstallation(legacyTarget);
+  });
+  const role = app.services.roles.createRole(roleInput);
+  // 默认列不进入导出投影：新版本采集的默认包与旧 v1 包同形。
+  const defaults = captureRoleTransfer(source, role.roleId);
+  for (const row of defaults.tables.windows) {
+    assert.equal(Object.hasOwn(row, "dialogue_mode"), false);
+    assert.equal(Object.hasOwn(row, "story_auto_continue"), false);
+  }
+  for (const row of defaults.tables.executions) assert.equal(Object.hasOwn(row, "dialogue_mode"), false);
+  for (const row of defaults.tables.messages) assert.equal(Object.hasOwn(row, "deleted_at"), false);
+  // 显式写回默认值不改变时间线指纹，旧包与升级后快照仍可比较。
+  const explicitDefaults = structuredClone(defaults);
+  for (const row of explicitDefaults.tables.windows) Object.assign(row, { dialogue_mode: "chat", story_auto_continue: 0 });
+  for (const row of explicitDefaults.tables.executions) Object.assign(row, { dialogue_mode: "chat" });
+  for (const row of explicitDefaults.tables.messages) Object.assign(row, { deleted_at: null });
+  assert.equal(roleTransferTimelineFingerprint(explicitDefaults), defaults.timelineFingerprint);
+
+  // 旧包形态（缺 V34 列）可读取并应用到本地旧包。
+  const { digest: _digest, ...legacyBody } = defaults;
+  const legacyPath = path.join(source.appRoot, "legacy-v34.json");
+  fs.writeFileSync(legacyPath, canonicalJson({ ...legacyBody, digest: sha256(canonicalJson(legacyBody)) }));
+  const legacy = readRoleTransferPackage(legacyPath);
+  const legacyTargetPaths = rolePaths(legacyTarget.dataRoot, role.roleId);
+  stageRoleTransfer(legacyTargetPaths, legacy, resolveRoleTransferBindings(legacyTarget, legacy, {}));
+  assert.equal(captureRoleTransfer(legacyTarget, role.roleId).timelineFingerprint, defaults.timelineFingerprint);
+
+  // 非默认模式与逻辑删除标记进入导出、指纹与导入往返。
+  const submitted = app.conversation.submitMessage(role.roleId, role.defaultWindowId, {
+    content: "故事模式下的第一句。", submissionId: randomUUID(), sourcePlatform: "nowadays",
+  });
+  const sourceStorage = RoleStorage.openExisting(rolePaths(source.dataRoot, role.roleId));
+  const executionId = randomUUID();
+  try {
+    const { db } = sourceStorage.business;
+    db.prepare("UPDATE windows SET dialogue_mode = 'story', story_auto_continue = 1 WHERE window_id = ?").run(role.defaultWindowId);
+    db.prepare("UPDATE messages SET deleted_at = ? WHERE message_id = ?").run(NOW, submitted.message.messageId);
+    db.prepare(`INSERT INTO executions (execution_id,role_id,window_id,trigger_type,status,created_at,updated_at,dialogue_mode)
+      VALUES (?,?,?,'user_message','completed',?,?,'story')`)
+      .run(executionId, role.roleId, role.defaultWindowId, NOW, NOW);
+  } finally { sourceStorage.close(); }
+  await app.close();
+
+  const pkg = captureRoleTransfer(source, role.roleId);
+  assert.equal(pkg.tables.windows.find((row) => row.window_id === role.defaultWindowId)?.dialogue_mode, "story");
+  assert.equal(pkg.tables.windows.find((row) => row.window_id === role.defaultWindowId)?.story_auto_continue, 1);
+  assert.equal(pkg.tables.messages.find((row) => row.message_id === submitted.message.messageId)?.deleted_at, NOW);
+  assert.equal(pkg.tables.executions.find((row) => row.execution_id === executionId)?.dialogue_mode, "story");
+  assert.equal(pkg.timelineFingerprint, roleTransferTimelineFingerprint(pkg));
+
+  // 旧 v1 包里的既有消息同样缺 deleted_at 等列，仍应通过缺列严格校验。
+  const legacyWithMessage = structuredClone(pkg);
+  for (const row of legacyWithMessage.tables.windows) { delete row.dialogue_mode; delete row.story_auto_continue; }
+  for (const row of legacyWithMessage.tables.executions) delete row.dialogue_mode;
+  for (const row of legacyWithMessage.tables.messages) delete row.deleted_at;
+  legacyWithMessage.timelineFingerprint = roleTransferTimelineFingerprint(legacyWithMessage);
+  const { digest: _messageDigest, ...messageBody } = legacyWithMessage;
+  const messageLegacyPath = path.join(source.appRoot, "legacy-v34-message.json");
+  fs.writeFileSync(messageLegacyPath, canonicalJson({ ...messageBody, digest: sha256(canonicalJson(messageBody)) }));
+  assert.equal(readRoleTransferPackage(messageLegacyPath).tables.messages
+    .find((row) => row.message_id === submitted.message.messageId)?.deleted_at, undefined);
+
+  const targetPaths = rolePaths(target.dataRoot, role.roleId);
+  stageRoleTransfer(targetPaths, pkg, resolveRoleTransferBindings(target, pkg, {}));
+  assert.equal(captureRoleTransfer(target, role.roleId).timelineFingerprint, pkg.timelineFingerprint);
+  const restored = RoleStorage.openExisting(targetPaths);
+  try {
+    const window = restored.business.db.prepare(
+      "SELECT dialogue_mode, story_auto_continue FROM windows WHERE window_id = ?",
+    ).get(role.defaultWindowId) as { dialogue_mode: string; story_auto_continue: number };
+    assert.deepEqual(window, { dialogue_mode: "story", story_auto_continue: 1 });
+    assert.equal(restored.business.db.prepare("SELECT deleted_at FROM messages WHERE message_id = ?")
+      .pluck().get(submitted.message.messageId), NOW);
+    assert.equal(restored.business.db.prepare("SELECT dialogue_mode FROM executions WHERE execution_id = ?")
+      .pluck().get(executionId), "story");
+  } finally { restored.close(); }
+});
+
+test("DL203/DL208 故事续写轮次与待回复锚点随包往返，旧包缺表仍可导入", async (t) => {
+  const source = installation();
+  const target = installation();
+  const legacyTarget = installation();
+  const app = createBackendApp(source, options);
+  t.after(async () => {
+    await app.close();
+    removeInstallation(source); removeInstallation(target); removeInstallation(legacyTarget);
+  });
+  const role = app.services.roles.createRole(roleInput);
+  await app.close();
+
+  const storyIntentId = randomUUID();
+  const storyExecutionId = randomUUID();
+  const storyMessageId = randomUUID();
+  const taskId = randomUUID();
+  const promptMessageId = randomUUID();
+  const replyRequestId = randomUUID();
+  const storage = RoleStorage.openExisting(rolePaths(source.dataRoot, role.roleId));
+  try {
+    const { db } = storage.business;
+    db.prepare("UPDATE windows SET dialogue_mode = 'story' WHERE window_id = ?").run(role.defaultWindowId);
+    // 先写外键父行：executions 不引用意图（story_intent_id 为普通文本列），
+    // 意图与消息均引用 executions，任务与待回复登记再引用消息/任务。
+    db.prepare(`INSERT INTO executions
+      (execution_id,role_id,window_id,trigger_type,status,created_at,updated_at,dialogue_mode,story_intent_id)
+      VALUES (?,?,?,'user_message','completed',?,?,'story',?)`)
+      .run(storyExecutionId, role.roleId, role.defaultWindowId, NOW, NOW, storyIntentId);
+    db.prepare(`INSERT INTO story_continue_intents
+      (intent_id,role_id,window_id,submission_id,status,execution_id,dialogue_mode,created_at,updated_at)
+      VALUES (?,?,?,?,'completed',?,'story',?,?)`)
+      .run(storyIntentId, role.roleId, role.defaultWindowId, randomUUID(), storyExecutionId, NOW, NOW);
+    db.prepare(`INSERT INTO messages
+      (message_id,window_id,sender,content,source_platform,status,sequence,created_at,updated_at,execution_id)
+      VALUES (?,?,'assistant','故事自动推进。','nowadays','completed',1,?,?,?)`)
+      .run(storyMessageId, role.defaultWindowId, NOW, NOW, storyExecutionId);
+    db.prepare(`INSERT INTO messages
+      (message_id,window_id,sender,content,source_platform,status,sequence,created_at,updated_at)
+      VALUES (?,?,'assistant','任务完成后等你回复。','nowadays','completed',2,?,?)`)
+      .run(promptMessageId, role.defaultWindowId, NOW, NOW);
+    db.prepare(`INSERT INTO tasks
+      (task_id,role_id,goal,status,origin,continuable,wait_reason,created_at,updated_at)
+      VALUES (?,?,'等待用户回复','paused','user',1,'AWAITING_USER_INPUT',?,?)`)
+      .run(taskId, role.roleId, NOW, NOW);
+    db.prepare(`INSERT INTO task_reply_requests
+      (request_id,role_id,task_id,window_id,message_id,status,created_at,updated_at)
+      VALUES (?,?,?,?,?,'pending',?,?)`)
+      .run(replyRequestId, role.roleId, taskId, role.defaultWindowId, promptMessageId, NOW, NOW);
+  } finally {
+    storage.close();
+  }
+
+  // 导出投影保留故事轮次身份、执行与意图双向引用，以及待回复任务/消息锚点。
+  const pkg = captureRoleTransfer(source, role.roleId);
+  assert.deepEqual(pkg.tables.story_continue_intents.map((row) => row.intent_id), [storyIntentId]);
+  assert.equal(pkg.tables.executions.find((row) => row.execution_id === storyExecutionId)?.story_intent_id, storyIntentId);
+  assert.deepEqual(pkg.tables.task_reply_requests.map((row) => row.request_id), [replyRequestId]);
+  assert.equal(pkg.tables.task_reply_requests[0]?.message_id, promptMessageId);
+  assert.equal(pkg.timelineFingerprint, roleTransferTimelineFingerprint(pkg));
+
+  // 通过文件写入/读取后仍保留摘要与同一身份。
+  const file = path.join(source.appRoot, "story-roundtrip.json");
+  writeRoleTransferPackage(file, pkg);
+  const read = readRoleTransferPackage(file);
+  assert.equal(read.digest, pkg.digest);
+  assert.equal(read.tables.story_continue_intents[0]?.intent_id, storyIntentId);
+  assert.equal(read.tables.task_reply_requests[0]?.request_id, replyRequestId);
+
+  // 过渡版/旧 v1 包整体缺少新表且 executions 缺 story_intent_id，校验摘要按原投影保持。
+  const legacy = structuredClone(pkg);
+  Reflect.deleteProperty(legacy.tables, "story_continue_intents");
+  Reflect.deleteProperty(legacy.tables, "task_reply_requests");
+  for (const row of legacy.tables.executions) delete row.story_intent_id;
+  legacy.timelineFingerprint = roleTransferTimelineFingerprint(legacy);
+  const { digest: _legacyDigest, ...legacyBody } = legacy;
+  const legacyPath = path.join(source.appRoot, "legacy-no-story.json");
+  fs.writeFileSync(legacyPath, canonicalJson({ ...legacyBody, digest: sha256(canonicalJson(legacyBody)) }));
+  const legacyRead = readRoleTransferPackage(legacyPath);
+  assert.equal(legacyRead.timelineFingerprint, legacy.timelineFingerprint);
+  assert.equal(Object.hasOwn(legacyRead.tables, "story_continue_intents"), false);
+
+  // 完整包导入目标：同一意图、执行、消息与待回复任务/锚点身份全部保留。
+  const targetPaths = rolePaths(target.dataRoot, role.roleId);
+  stageRoleTransfer(targetPaths, pkg, resolveRoleTransferBindings(target, pkg, {}));
+  const restored = RoleStorage.openExisting(targetPaths);
+  try {
+    const { db } = restored.business;
+    assert.deepEqual(
+      db.prepare("SELECT intent_id, execution_id, status FROM story_continue_intents WHERE role_id = ?")
+        .get(role.roleId),
+      { intent_id: storyIntentId, execution_id: storyExecutionId, status: "completed" },
+    );
+    assert.equal(db.prepare("SELECT story_intent_id FROM executions WHERE execution_id = ?")
+      .pluck().get(storyExecutionId), storyIntentId);
+    assert.deepEqual(
+      db.prepare("SELECT window_id, execution_id FROM messages WHERE message_id = ?").get(storyMessageId),
+      { window_id: role.defaultWindowId, execution_id: storyExecutionId },
+    );
+    assert.deepEqual(
+      db.prepare(`SELECT request_id, task_id, window_id, message_id, status
+        FROM task_reply_requests WHERE role_id = ?`).get(role.roleId),
+      { request_id: replyRequestId, task_id: taskId, window_id: role.defaultWindowId, message_id: promptMessageId, status: "pending" },
+    );
+  } finally {
+    restored.close();
+  }
+  assert.equal(captureRoleTransfer(target, role.roleId).timelineFingerprint, pkg.timelineFingerprint);
+
+  // 旧包仍可导入，且导入后按原投影生成相同指纹。
+  const legacyTargetPaths = rolePaths(legacyTarget.dataRoot, role.roleId);
+  stageRoleTransfer(legacyTargetPaths, legacyRead, resolveRoleTransferBindings(legacyTarget, legacyRead, {}));
+  assert.equal(captureRoleTransfer(legacyTarget, role.roleId).timelineFingerprint, legacyRead.timelineFingerprint);
+});
+
 test("两套安装走本地凭据，迁移历史和素材且不重放待处理消息", { timeout: 20_000 }, async (t) => {
   const source = installation();
   const target = installation();

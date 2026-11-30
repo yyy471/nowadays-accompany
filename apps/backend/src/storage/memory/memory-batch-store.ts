@@ -10,6 +10,7 @@ import type {
 } from "../../domain/memory.js";
 import type { MemoryEventStore } from "./memory-event-store.js";
 import type { MemoryEvidenceStore } from "./memory-evidence-store.js";
+import { evidenceRoundShieldSql } from "./evidence.js";
 import {
   loadEvidenceContent,
   mapBatch,
@@ -188,9 +189,11 @@ export class MemoryBatchStore {
       }
       if (input.includeDeferred === true) {
         // 手动整理领取时固定本轮延后证据；本轮再次 defer 的证据不会被重复领取。
+        // 末轮与软删证据即使仍为 deferred 也不提前放行，等窗口接受新一轮后再领取。
         this.db.prepare(`UPDATE evidence_processing SET status = 'pending'
           WHERE status = 'deferred' AND evidence_id IN
-            (SELECT evidence_id FROM evidence_records WHERE role_id = ?)`)
+            (SELECT er.evidence_id FROM evidence_records er WHERE er.role_id = ?
+               AND NOT ${evidenceRoundShieldSql("er")})`)
           .run(input.roleId);
       }
       const rows = this.db
@@ -218,6 +221,7 @@ export class MemoryBatchStore {
                  )
                )
              )
+             AND NOT ${evidenceRoundShieldSql("er")}
            ORDER BY er.role_sequence ASC`,
         )
         .all(input.roleId, now, input.includeDeferred ? 1 : 0) as Array<

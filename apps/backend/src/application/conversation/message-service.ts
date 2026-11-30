@@ -11,9 +11,17 @@ import type {
   SubmitMessageInput,
   SubmitMessageResult,
 } from "../../storage/role/role-store.js";
-import { ConversationStore } from "../../storage/conversation/conversation-store.js";
+import {
+  ConversationStore,
+  type StoryContinueIntentRecord,
+} from "../../storage/conversation/conversation-store.js";
 import { SceneImageStore } from "../../storage/media/scene-image-store.js";
+import { AppError } from "../../domain/errors.js";
 import { RoleAccess } from "../role/role-access.js";
+import {
+  projectLatestTurn,
+  type LatestTurnCapability,
+} from "./latest-turn-capability.js";
 
 export interface MessagePageResult extends ListMessagesResult {
   segments: MessageSegmentRecord[];
@@ -24,10 +32,26 @@ export interface MessagePageResult extends ListMessagesResult {
   cursor: number;
   /** 本页消息关联的过场图任务与结果引用。 */
   sceneImages: SceneImageTaskRecord[];
+  /** DL-204：当前窗口最新轮能力；内部窗口或无消息时为 null。 */
+  latestTurn: LatestTurnCapability | null;
+  /** DL-203：整页重载后仍可原位重试的最新失败故事续写；不可重试时为 null。 */
+  storyRetry: StoryContinueIntentRecord | null;
 }
 
 export interface MessageDetailResult extends MessageDetail {
   sceneImages: SceneImageTaskRecord[];
+}
+
+/**
+ * DL-203：失败故事续写原位重试结果。
+ * 只复用存储里同一条失败意图，不新建意图或伪造用户消息。
+ */
+export interface StoryContinueRetryResult {
+  intent: StoryContinueIntentRecord;
+  /** 意图已在排队／执行，重复点击未再次调度。 */
+  duplicate: boolean;
+  /** 本次真正把失败意图改回待领取，调用方可唤醒统一调度。 */
+  requeued: boolean;
 }
 
 export class MessageService {
@@ -44,6 +68,41 @@ export class MessageService {
     return this.access.withStore(roleId, (storage) =>
       storage.business.submitMessage(roleId, windowId, input, this.now().toISOString()),
     );
+  }
+
+  /**
+   * DL-203：失败故事续写原位重试。
+   *
+   * 按窗口读取最新一条已持久化的失败意图并复用其编号改回待领取，
+   * 不提交新消息也不构造伪造用户输入。没有可重试的失败意图、
+   * 意图已完成或窗口内已有更新轮次时返回 `STORY_RETRY_STALE`。
+   */
+  retryFailedStory(
+    roleId: string,
+    windowId: string,
+    intentId?: string,
+  ): StoryContinueRetryResult {
+    return this.access.withStore(roleId, (storage) => {
+      const store = new ConversationStore(storage.business.db, roleId);
+      const result = store.retryLatestFailedStoryContinue({
+        windowId,
+        ...(intentId === undefined ? {} : { intentId }),
+        now: this.now().toISOString(),
+      });
+      if (result.status === "stale") {
+        throw new AppError(
+          409,
+          "STORY_RETRY_STALE",
+          "这次故事推进的处理状态已更新，请查看最新进度。",
+          { windowId, intentId: result.intent?.intentId ?? null },
+        );
+      }
+      return {
+        intent: result.intent,
+        duplicate: result.status === "inflight",
+        requeued: result.status === "requeued",
+      };
+    });
   }
 
   list(
@@ -76,6 +135,8 @@ export class MessageService {
             windowId,
             messageIds,
           ),
+          latestTurn: projectLatestTurn(db, roleId, windowId),
+          storyRetry: store.latestRetryableFailedStoryContinue(windowId),
         };
       })();
     });

@@ -1,3 +1,4 @@
+/* ds-allow-file: ds/font-size=1 — 旧服务摘要编号沿用 10px 等宽刻度，待页面级字号收敛 */
 /* 设置页的目录、服务摘要与本机界面。纸笺和摘要行的基础几何由配置书共用。 */
 .config-workspace .config-index {
   gap: 10px;

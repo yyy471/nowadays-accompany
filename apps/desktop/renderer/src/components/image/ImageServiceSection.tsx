@@ -1,0 +1,126 @@
+import { Button, Field, Input, Select } from '../../ui';
+import type { ImageForm } from '../../image-config';
+import { T25, T33, T34 } from '../config/config-texts';
+import type { ProbeNotice } from '../model/model-picker';
+import { ImageModelPicker } from './ImageModelPicker';
+
+export interface ServiceItem {
+  serviceId: string;
+  name: string;
+  enabled: boolean;
+  updatedAt?: string;
+  config: {
+    protocol?: 'comfyui';
+    baseUrl: string;
+    modelName?: string;
+    credentialRef?: string;
+    timeoutMs?: number;
+  };
+  credential: {
+    status: string;
+    reference?: string | null;
+    resolvable?: boolean;
+  };
+}
+
+type Props = {
+  form: ImageForm;
+  services: ServiceItem[];
+  busy: boolean;
+  fieldError: (field: string) => string | undefined;
+  missingSelectedService: boolean;
+  disabledSelectedService: boolean;
+  hasAvailableService: boolean;
+  selectedService: ServiceItem | undefined;
+  onOpenImageSettings?: (target?: { serviceId?: string; createNew?: boolean }) => void;
+  onSelectService: (serviceId: string) => void;
+  onPatch: (next: Partial<ImageForm>) => void;
+  onWorkflowFile: (file: File) => void;
+  models: readonly string[];
+  listBusy: boolean;
+  testBusy: boolean;
+  notice: ProbeNotice | null | undefined;
+  onRefreshModels: () => void;
+  onTestModel: () => void;
+  probeDisabled: boolean;
+};
+
+/** 服务纸笺分组：服务选择、生成方式、工作流与模型探测字段保持原有行为。 */
+export function ImageServiceSection({
+  form,
+  services,
+  busy,
+  fieldError,
+  missingSelectedService,
+  disabledSelectedService,
+  hasAvailableService,
+  selectedService,
+  onOpenImageSettings,
+  onSelectService,
+  onPatch,
+  onWorkflowFile,
+  models,
+  listBusy,
+  testBusy,
+  notice,
+  onRefreshModels,
+  onTestModel,
+  probeDisabled,
+}: Props) {
+  return <>
+    <Field label="生图服务" hint="切换服务时会带入它的默认模型。" error={fieldError('serviceId')}>
+      <div className="nd-image-service-row">
+        <Select value={form.serviceId} disabled={busy} onChange={event => onSelectService(event.target.value)}>
+          {services.length === 0 && <option value="">还没有生图服务</option>}
+          {services.length > 0 && form.serviceId === '' && <option value="">请选择生图服务</option>}
+          {missingSelectedService && <option value={form.serviceId} disabled>{T34.option}</option>}
+          {services.map(service => <option key={service.serviceId} value={service.serviceId} disabled={!service.enabled}>
+            {service.name}{service.enabled ? '' : T33.optionSuffix}
+          </option>)}
+        </Select>
+        {onOpenImageSettings && <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => onOpenImageSettings(
+            !hasAvailableService ? { createNew: true } : selectedService
+              ? { serviceId: selectedService.serviceId }
+              : undefined,
+          )}
+        >
+          {hasAvailableService ? T25.manage : T25.add}
+        </Button>}
+      </div>
+      {missingSelectedService && <p role="alert" className="nd-appearance-hint nd-image-warn">当前所选生图服务已不存在，请重新选择或前往设置新建。</p>}
+      {disabledSelectedService && <p role="alert" className="nd-appearance-hint nd-image-warn">{T33.selectedNote}</p>}
+    </Field>
+
+    <Field label="生成方式"><Select value={form.modelType} disabled={busy} onChange={e => onPatch({ modelType: e.target.value as ImageForm['modelType'] })}>
+      <option value="text2img">文生图</option><option value="img2img">图生图</option>
+    </Select></Field>
+    <Field label="ComfyUI 工作流" error={fieldError('workflow')} hint={form.workflow ? '可以另选一个 API 格式的 JSON 文件来替换当前工作流。' :
+      form.modelType === 'img2img' ? '请导入 API 格式的 JSON 文件，并让选定的图片输出连接到一个 LoadImage 参考图节点。' : '当前使用内置的 MOSS-Image 工作流。'}>
+      <Input type="file" accept=".json,application/json" disabled={busy} onChange={event => {
+        const file = event.target.files?.[0]; event.target.value = ''; if (file) onWorkflowFile(file);
+      }}/>
+    </Field>
+    {form.workflow && <><Field label="输出节点 ID" hint="留空使用首个 SaveImage。">
+      <Input value={form.outputNodeId ?? ''} disabled={busy} onChange={e => onPatch({ outputNodeId: e.target.value.trim() || null })}/></Field>
+      <Button size="sm" disabled={busy} onClick={() => onPatch({ workflow: null, outputNodeId: null })}>清除工作流</Button></>}
+    <ImageModelPicker
+      label="模型名称或目录"
+      testAnnouncedExternally
+      hint="可以从列表选取模型，自定义工作流也可以填写本地模型目录。"
+      value={form.modelPath}
+      onChange={value => onPatch({ modelPath: value })}
+      models={models}
+      listBusy={listBusy}
+      testBusy={testBusy}
+      notice={notice}
+      onRefresh={onRefreshModels}
+      onTest={onTestModel}
+      probeDisabled={probeDisabled}
+      disabled={busy}
+      error={fieldError('modelPath')}
+    />
+  </>;
+}

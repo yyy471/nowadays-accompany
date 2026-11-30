@@ -120,6 +120,9 @@ function observeSwitch(to, fold) {
   const selector = fold ? '.fold-morph i' : '.theme-snapshot';
   const present = () => !!document.querySelector(selector);
   const result = { to, dpr: devicePixelRatio, visibility: document.visibilityState, frames: [], ripple: false };
+  // 点击前记录当前可见 shell 的画布色；羽化快照必须从这块旧画布起飞。
+  const shell = document.querySelector('.studio-shell');
+  result.shellCanvas = shell ? getComputedStyle(shell).backgroundColor : null;
   return new Promise((resolve, reject) => {
     let start, raf;
     const timeout = setTimeout(() => { cleanup(); reject(Error('THEME_CLEANUP_TIMEOUT')); }, 2400);
@@ -130,6 +133,7 @@ function observeSwitch(to, fold) {
         result.clean = !document.querySelector('.theme-snapshot,.fold-morph i,.exlibris-ripple,.collection.illuminating')
           && !root.hasAttribute('data-switching') && !root.hasAttribute('data-theme-transition');
         result.history = !history || history === document.querySelector('.dialogue-history[data-open]');
+        result.monotone = result.frames.every((edge, index) => index === 0 || edge >= result.frames[index - 1]);
         cleanup();
         resolve(result);
       }
@@ -175,6 +179,12 @@ function observeSwitch(to, fold) {
     button.click();
     result.clickMs = performance.now() - start;
     if (!present()) { cleanup(); reject(Error('THEME_LAYER_MISSING ' + JSON.stringify(result))); return; }
+    if (!fold) {
+      // 同一点击任务内、任何新绘制前核对快照起始画布色。
+      const feather = document.querySelector('.theme-feather');
+      result.startCanvas = feather ? getComputedStyle(feather).backgroundColor : null;
+      result.canvasMatch = !!result.startCanvas && result.startCanvas === result.shellCanvas;
+    }
     raf = requestAnimationFrame(sample);
   });
 }
@@ -196,6 +206,20 @@ async function measure(page, to, count) {
     assert.match(v.warm, /linear-gradient/);
     assert.ok(v.historyDuring && v.iframes === 0, JSON.stringify(v));
   }
+}
+
+// G6：动态页羽化必须从切换前可见画布起飞，遮罩边缘单调推进，且不重截像素。
+async function measureFeed(page, to) {
+  const v = await ev('(' + observeSwitch.toString() + ')(' + JSON.stringify(to) + ',false)');
+  timeline.push(page + ' ' + JSON.stringify(v));
+  assert.equal(v.final, to);
+  assert.ok(v.clean && v.history && !v.ripple, JSON.stringify(v));
+  assert.ok(v.shellCanvas && v.canvasMatch, '羽毛起始画布应等于旧 shell 画布 ' + JSON.stringify(v));
+  assert.ok(v.elapsed <= 550 && v.frames.length > 1, JSON.stringify(v));
+  assert.ok(v.monotone, '羽毛遮罩边缘应单调推进 ' + JSON.stringify(v));
+  assert.equal(v.direction, to === 'daylight' ? 'to bottom' : 'to top');
+  assert.match(v.mask, /linear-gradient/);
+  assert.equal(v.iframes, 0, JSON.stringify(v));
 }
 
 // 截图单独走一次切换，截图编码和 CDP 往返均不进入时限断言。
@@ -287,6 +311,27 @@ async function run() {
   await delay(400);
   await shot('relations-720x540-fold.png');
   await until(() => ev("!document.querySelector('.fold-morph i')"));
+
+  // ---------- G6 动态页：日→夜→日羽化从切换前画布起飞 ----------
+  await ev(`${themeButton('白昼来信')}.click()`);
+  await until(() => ev("document.documentElement.dataset.uiPreset==='daylight' && !document.querySelector('.fold-morph i') && !document.documentElement.hasAttribute('data-theme-transition')"));
+  await ev("document.querySelector('.ui-page-dock .ui-menu-trigger').click()");
+  await until(() => ev("[...document.querySelectorAll('.ui-menu-item')].some(b=>b.textContent.includes('动态'))"));
+  await ev("[...document.querySelectorAll('.ui-menu-item')].find(b=>b.textContent.includes('动态')).click()");
+  await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='feed' && !!document.querySelector('.feed-book') && !document.querySelector('.theme-snapshot')"));
+  await delay(450);
+  await measureFeed('动态 日→夜', 'nightwave');
+  await measureFeed('动态 夜→日', 'daylight');
+
+  // 减少动效下动态页只提交主题，不留快照、羽化或遮罩层。
+  await cmd('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+  await until(() => ev("document.querySelector('.feed-scope')?.dataset.motion==='reduced'"));
+  await ev(`${themeButton('晚风电台')}.click()`);
+  const feedReduced = await ev("({page:document.querySelector('.studio-shell')?.dataset.page,preset:document.documentElement.dataset.uiPreset,motion:document.querySelector('.feed-scope')?.dataset.motion,layers:document.querySelectorAll('.theme-snapshot,.theme-feather,.config-theme-veil,.fold-morph i,.exlibris-ripple').length})");
+  timeline.push('动态系统减少动效 ' + JSON.stringify(feedReduced));
+  assert.deepEqual(feedReduced, {page:'feed',preset:'nightwave',motion:'reduced',layers:0});
+  await cmd('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
+  await until(() => ev("document.querySelector('.feed-scope')?.dataset.motion==='full'"));
 
   await direct('对话');
   await until(() => ev("document.querySelectorAll('.dialogue-message').length >= 4"));

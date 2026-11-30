@@ -62,6 +62,16 @@ export class WindowNotFoundError extends AppError {
   }
 }
 
+/**
+ * DL-04/DL-05：自主活动等系统保留来源窗口只能由调度器经存储层操作，
+ * 外部创建、演出设置与故事推进等直接对话能力一律拒绝。
+ */
+export class WindowSourceReservedError extends AppError {
+  constructor(source: string) {
+    super(400, "WINDOW_SOURCE_RESERVED", "对话窗口来源为系统保留值", { source });
+  }
+}
+
 export class MessageNotFoundError extends AppError {
   constructor(windowId: string, messageId: string) {
     super(404, "MESSAGE_NOT_FOUND", "消息不存在", { windowId, messageId });
@@ -73,6 +83,24 @@ export class SubmissionConflictError extends AppError {
     super(409, "SUBMISSION_CONFLICT", "同一提交编号对应了不同消息内容", {
       windowId,
       submissionId,
+    });
+  }
+}
+
+/** DL-203：故事自动推进只在故事模式可触发；普通对话窗口拒绝空输入续写。 */
+export class StoryModeRequiredError extends AppError {
+  constructor(windowId: string) {
+    super(409, "STORY_MODE_REQUIRED", "仅故事模式支持故事自动推进", {
+      windowId,
+    });
+  }
+}
+
+/** DL-203：故事模式未开启自动推进时，空输入续写入口不可用。 */
+export class StoryAutoContinueDisabledError extends AppError {
+  constructor(windowId: string) {
+    super(409, "STORY_AUTO_CONTINUE_DISABLED", "故事自动推进未开启", {
+      windowId,
     });
   }
 }
@@ -115,6 +143,27 @@ export class ModelCredentialUnavailableError extends AppError {
   }
 }
 
+/**
+ * 出站模型请求的失败阶段：
+ * `headers`＝建连与响应头阶段（含已拿到响应头的 HTTP 状态错误），
+ * `stream`＝响应头已到、读取流正文阶段。
+ */
+export type ModelRequestFailurePhase = "headers" | "stream";
+
+/**
+ * 出站诊断的安全字段。只允许放白名单内的结构化值：
+ * 不包含凭据、请求正文、完整 URL 或原始异常文本。
+ */
+export interface ModelRequestFailureDetails {
+  /** 既有失败原因语义（如 `invalid_api_key`、`http_500`、异常 name）。 */
+  reason?: string;
+  phase?: ModelRequestFailurePhase;
+  /** 已收到响应头时记录 HTTP 状态。 */
+  status?: number;
+  /** 白名单内的底层网络 `cause.code`，如 `UND_ERR_CONNECT_TIMEOUT`。 */
+  causeCode?: string;
+}
+
 export class ModelRequestFailedError extends AppError {
   constructor(message: string, details?: unknown) {
     super(502, "MODEL_REQUEST_FAILED", message, details);
@@ -138,8 +187,11 @@ export class ModelListIncompatibleError extends AppError {
 }
 
 export class ModelRequestTimeoutError extends AppError {
-  constructor(timeoutMs: number) {
-    super(504, "MODEL_REQUEST_TIMEOUT", "模型服务请求超时", { timeoutMs });
+  constructor(timeoutMs: number, phase?: ModelRequestFailurePhase) {
+    super(504, "MODEL_REQUEST_TIMEOUT", "模型服务请求超时", {
+      timeoutMs,
+      ...(phase === undefined ? {} : { phase }),
+    });
   }
 }
 

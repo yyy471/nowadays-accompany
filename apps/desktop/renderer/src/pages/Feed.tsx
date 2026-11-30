@@ -2,18 +2,21 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { flushSync } from 'react-dom';
 import { PaperSkeleton } from '../components/PaperSkeleton';
 import { RoleFace } from '../components/RoleFace';
-import { Button, Disclosure, ControlButton, Icon, IconButton, Modal, StatusDot, UiThemeScope, readMotionPx, readMotionTime, readMotionValue, useMotionPolicy, type DotStatus } from '../ui';
+import { Button, Disclosure, ControlButton, Icon, IconButton, Modal, StatusDot, Textarea, UiThemeScope, readMotionPx, readMotionTime, readMotionValue, useMotionPolicy, type DotStatus } from '../ui';
 import { ConfigNotice } from '../components/config/ConfigNotice';
 import { ConfigThemeTransition } from '../ui/config-theme-transition';
 import { useThemePreset } from '../ui/presets';
+import { api } from '../api';
+import { makeUuid } from '../conversation/session-types';
 import { errorText } from '../lib/error-text';
 import { errorDescriptions } from '../lib/error-descriptions';
 import { backendBaseUrl } from '../conversation/backend-base';
 import { isFirstActivation, wakeText } from '../feed/wake-label';
+import { useRoleActivity, type RoleActivityView } from '../activity/role-activity';
 import type { RoleListItem } from '../types';
 import {
-  loadFeed, loadUpcoming, loadTranscript, upcomingForRole, orderedExchangeTurns, messageKey, type Exchange, type ExchangeTurn,
-  type Activity, type FeedData, type MemoryBatch, type RoleActivity, type SharedMessage, type Task, type Wake,
+  loadFeed, loadUpcoming, loadTranscript, upcomingForRole, orderedExchangeTurns, messageKey, awaitingReplyFor, type Exchange, type ExchangeTurn,
+  type Activity, type FeedData, type MemoryBatch, type SharedMessage, type Task, type Wake,
 } from '../feed/data';
 
 type FeedType = 'exchange' | 'share' | 'activity' | 'wake' | 'system';
@@ -26,7 +29,7 @@ type FeedEvent = {
   wake?: Wake;
   activity?: Activity;
   batch?: MemoryBatch;
-  roleActivity?: RoleActivity;
+  roleActivity?: RoleActivityView;
 };
 type Range = 'today' | 'week' | 'all';
 type LoadState<T> = { data: T | null; error: string; initialFailure?: boolean; loading: boolean; readStarted: number };
@@ -109,7 +112,7 @@ function useFeedRead<T>(roles: RoleListItem[], loader: (roles: RoleListItem[], s
   };
 }
 
-function eventList(data: FeedData): FeedEvent[] {
+function eventList(data: FeedData, roleActivities: readonly RoleActivityView[]): FeedEvent[] {
   const events: FeedEvent[] = [
     ...data.exchanges.map(exchange => ({
       id: JSON.stringify(['exchange', exchange.sessionId]), roleId: exchange.initiatorRoleId,
@@ -128,7 +131,7 @@ function eventList(data: FeedData): FeedEvent[] {
       id: JSON.stringify([batch.roleId, 'memory', batch.batchId]), roleId: batch.roleId,
       at: batch.finishedAt ?? batch.startedAt, type: 'system' as const, batch,
     })),
-    ...data.roleActivities.filter(role => role.state === 'stopped' && role.confirmedAt).map(role => ({
+    ...roleActivities.filter(role => role.state === 'stopped' && role.confirmedAt).map(role => ({
       id: JSON.stringify([role.roleId, 'stop', role.confirmedAt]), roleId: role.roleId,
       at: role.confirmedAt!, type: 'system' as const, roleActivity: role,
     })),
@@ -137,11 +140,12 @@ function eventList(data: FeedData): FeedEvent[] {
     .sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || b.id.localeCompare(a.id));
 }
 
-function activityStatus(activity: Activity, task?: Task, role?: RoleActivity): Status {
+function activityStatus(activity: Activity, task?: Task, role?: RoleActivityView): Status {
   if (activity.status === 'running') return { status: 'off', label: '进行中', pulse: true };
   if (activity.status === 'failed') return { status: 'error', label: '失败' };
   if (activity.status === 'paused') {
-    if (task?.waitReason === 'AWAITING_USER_INPUT') return { status: 'dirty', label: '等你回复' };
+    if (awaitingReplyFor(activity, task)) return { status: 'dirty', label: '等你回复' };
+    if (task?.waitReason === 'AWAITING_USER_INPUT') return { status: 'off', label: '已暂停' };
     if (task?.waitReason === 'CIRCUIT_BREAKER') return { status: 'error', label: '连续失败，已暂停' };
     if (task?.waitReason === 'AUTONOMY_BUDGET_EXHAUSTED') return { status: 'off', label: '额度用尽，已暂停' };
     if (role && role.state !== 'active') return { status: 'off', label: '角色已停止，已暂停' };
@@ -149,7 +153,7 @@ function activityStatus(activity: Activity, task?: Task, role?: RoleActivity): S
   }
   return { status: 'ok', label: '已完成', bare: true, faint: true };
 }
-function wakeStatus(wake: Wake, role?: RoleActivity): Status {
+function wakeStatus(wake: Wake, role?: RoleActivityView): Status {
   if (wake.status === 'cancelled') return { status: 'off', label: '已取消' };
   if (wake.status === 'pending') {
     return role && role.state !== 'active'
@@ -204,7 +208,7 @@ function Intent({ children }: { children: ReactNode }) {
     if (!element || !changed || reduced) return;
     const duration = readMotionTime(element, expanded ? '--nd-semantic-motion-component' : '--nd-semantic-motion-component-exit', expanded ? 220 : 160);
     const offset = readMotionPx(element, '--nd-semantic-motion-detail-page-offset', 4);
-    const current = element.animate([{ opacity: .55, transform: `translateY(${expanded ? -offset : offset}px)` }, { opacity: 1, transform: 'none' }], {
+    const current = element.animate([{ opacity: 0, transform: `translateY(${expanded ? -offset : offset}px)` }, { opacity: 1, transform: 'none' }], {
       duration, easing: readMotionValue(element, expanded ? '--nd-semantic-motion-ease-out' : '--nd-semantic-motion-ease-in', 'ease'),
     });
     return () => current.cancel();
@@ -289,7 +293,7 @@ function moveTimelineFocus(event: KeyboardEvent<HTMLDivElement>) {
   button.closest('.feed-event')?.scrollIntoView({ block: 'nearest' });
 }
 
-function Upcoming({ wakes, roles, states, portraits, onOpen }: { wakes: Wake[]; roles: RoleListItem[]; states: RoleActivity[]; portraits: FeedData['portraits']; onOpen: (event: FeedEvent, source: HTMLElement) => void }) {
+function Upcoming({ wakes, roles, states, portraits, onOpen }: { wakes: Wake[]; roles: RoleListItem[]; states: RoleActivityView[]; portraits: FeedData['portraits']; onOpen: (event: FeedEvent, source: HTMLElement) => void }) {
   return <ul className="feed-next-list">{wakes.map(wake => {
     const role = roles.find(item => item.roleId === wake.roleId);
     const state = states.find(item => item.roleId === wake.roleId);
@@ -314,7 +318,14 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
 }) {
   const { preset } = useThemePreset();
   const { reduced } = useMotionPolicy();
+  // 角色活动快照由 App 层的 RoleActivityProvider 统一维护；动态只订阅，不重复读取。
+  const { activities: roleActivities, refresh: refreshActivities } = useRoleActivity();
   const canRead = active && !rolesLoading && !roleError;
+  // 动态页可见时顺势刷新共享快照；并发读取由 Provider 合并，不会与首页重复。
+  useEffect(() => {
+    if (!active) return;
+    void refreshActivities();
+  }, [active, refreshActivities]);
   const feed = useFeedRead(roles, loadFeed, canRead);
   const upcoming = useFeedRead(roles, loadUpcoming, canRead);
   const [roleId, setRoleId] = useState('all');
@@ -326,6 +337,11 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
   const [announcement, setAnnouncement] = useState('');
   const [refreshRequest, setRefreshRequest] = useState<RefreshRequest | null>(null);
   const [refreshNotice, setRefreshNotice] = useState<RefreshNotice | null>(null);
+  const [replyDraft, setReplyDraft] = useState('');
+  const [replyBusy, setReplyBusy] = useState(false);
+  const [replyError, setReplyError] = useState('');
+  const replyEvent = useRef<string | null>(null);
+  const replySubmission = useRef<{ key: string; content: string; id: string } | null>(null);
   const [locatedEvent, setLocatedEvent] = useState<string | null>(null);
   const [seen, setSeen] = useState<Set<string>>(() => new Set());
   const [fading, setFading] = useState<Set<string>>(() => new Set());
@@ -432,6 +448,8 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
   const refresh = (scope?: keyof RefreshRequest) => {
     if (!canRead || refreshRequest) return;
     setRefreshNotice(null);
+    // 手动刷新同时同步共享活动快照，保持角色状态与动态一致。
+    void refreshActivities();
     setRefreshRequest({
       feed: scope !== 'upcoming' ? feed.retry() : undefined,
       upcoming: scope !== 'feed' ? upcoming.retry() : undefined,
@@ -457,6 +475,8 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
       } else if (changed.has('activity') || changed.has('exchange') || changed.has('memory')) {
         feed.reload();
       }
+      // 活动状态已拆到共享快照，角色启停事件需同步刷新 Provider。
+      if (changed.has('role_activity')) void refreshActivities();
     };
     const onChange = (event: Event) => {
       const data = (event as MessageEvent<string>).data;
@@ -496,8 +516,8 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
       if (reconnectTimer) window.clearTimeout(reconnectTimer);
       stream?.close();
     };
-  }, [active, feed.reload, upcoming.reload]);
-  const events = useMemo(() => feed.data ? eventList(feed.data) : [], [feed.data]);
+  }, [active, feed.reload, upcoming.reload, refreshActivities]);
+  const events = useMemo(() => feed.data ? eventList(feed.data, roleActivities) : [], [feed.data, roleActivities]);
   const selected = useMemo(() => {
     if (!selectedSnapshot || (!selectedSnapshot.exchange && !roles.some(role => role.roleId === selectedSnapshot.roleId))) return null;
     if (selectedSnapshot.wake && upcoming.data && upcoming.readStarted >= feed.readStarted) {
@@ -554,6 +574,13 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
 
   const open = (event: FeedEvent, trigger: HTMLElement) => {
     trigger.focus({ preventScroll: true });
+    if (replyEvent.current !== event.id) {
+      replyEvent.current = event.id;
+      replySubmission.current = null;
+      setReplyDraft('');
+      setReplyError('');
+      setReplyBusy(false);
+    }
     setSelected(event);
     setSource(trigger);
     setSheetOpen(true);
@@ -561,9 +588,10 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
   const portraits = feed.data?.portraits ?? {};
   const currentData = feed.data;
   const roleFor = (id: string) => roles.find(role => role.roleId === id);
-  const stateFor = (id: string) => (upcoming.data && upcoming.readStarted >= feed.readStarted ? upcoming.data.roleActivities : currentData?.roleActivities ?? upcoming.data?.roleActivities)?.find(role => role.roleId === id);
+  const stateFor = (id: string) => roleActivities.find(role => role.roleId === id);
   const taskFor = (role: string, id?: string | null) => currentData?.tasks.find(task => task.roleId === role && task.taskId === id);
   const wakeFor = (role: string, id?: string | null) => currentData?.wakes.find(wake => wake.roleId === role && wake.wakeId === id);
+  const awaitingFor = (event: FeedEvent) => awaitingReplyFor(event.activity, event.activity ? taskFor(event.roleId, event.activity.taskId) : undefined);
   const showStatus = (event: FeedEvent): Status | null => {
     if (event.activity) return activityStatus(event.activity, taskFor(event.roleId, event.activity.taskId), stateFor(event.roleId));
     if (event.batch) return batchStatus(event.batch);
@@ -574,7 +602,11 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
   };
   const chatTarget = (event: FeedEvent): ChatTarget | null => {
     const role = roleFor(event.roleId);
-    if (!event.activity || !role?.defaultWindowId) return null;
+    if (!event.activity) return null;
+    // 待回复动态直达角色提问所在的直接会话消息，而不是自主活动窗口。
+    const awaiting = awaitingFor(event);
+    if (awaiting) return { roleId: event.roleId, windowId: awaiting.windowId, messageId: awaiting.messageId, eventId: event.id };
+    if (!role?.defaultWindowId) return null;
     if (event.type === 'share') {
       const message = currentData?.messages[messageKey(event.roleId, event.activity.sharedMessageId ?? '')];
       if (!message || message.windowId !== role.defaultWindowId) return null;
@@ -594,6 +626,37 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
       setSheetOpen(false);
     } else onOpenChat(target);
   };
+  // 原位回复与对话页共用消息提交路径；成功后刷新动态，失败保留草稿和同一提交标识。
+  const submitReply = async () => {
+    const event = selected;
+    const awaiting = event ? awaitingFor(event) : null;
+    const content = replyDraft.trim();
+    if (!event || !awaiting || !content || replyBusy) return;
+    const key = `${event.roleId}:${awaiting.windowId}:${awaiting.messageId}`;
+    const previous = replySubmission.current;
+    const submissionId = previous?.key === key && previous.content === content ? previous.id : makeUuid();
+    replySubmission.current = { key, content, id: submissionId };
+    setReplyBusy(true);
+    setReplyError('');
+    try {
+      await api(`/v1/roles/${encodeURIComponent(event.roleId)}/windows/${encodeURIComponent(awaiting.windowId)}/messages`, {
+        method: 'POST',
+        body: {
+          content, submissionId, source: 'nowadays',
+          replyToMessageId: awaiting.messageId,
+        },
+      });
+      replySubmission.current = null;
+      setReplyDraft('');
+      setSheetOpen(false);
+      setAnnouncement('回复已发送，等待已结束');
+      feed.reload();
+    } catch (error) {
+      setReplyError(errorText(error));
+    } finally {
+      setReplyBusy(false);
+    }
+  };
   const emptyUpcoming = upcoming.data && pending.length === 0 && !roleError && !upcoming.error;
   const nextContent = <>
     {(roleError || upcoming.error) && <div className="feed-error" role={roleError || upcoming.initialFailure ? 'alert' : undefined}>
@@ -604,10 +667,11 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
     </div>}
     {canRead && upcoming.loading && !upcoming.data
       ? <PaperSkeleton label="正在读取安排…"/>
-      : upcoming.data && <Upcoming wakes={pending} roles={roles} states={upcoming.data.roleActivities} portraits={portraits} onOpen={open}/>}
+      : upcoming.data && <Upcoming wakes={pending} roles={roles} states={roleActivities} portraits={portraits} onOpen={open}/>}
   </>;
 
   const detailRows: Array<[string, ReactNode]> = [];
+  const selectedAwaiting = selected ? awaitingFor(selected) : null;
   if (selected) {
     const status = showStatus(selected);
     if (selected.exchange) {
@@ -675,7 +739,7 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
               <div className="feed-roles" role="group" aria-label="角色筛选">
                 <ControlButton className="feed-role-all" aria-pressed={roleId === 'all'} onClick={() => setRoleId('all')}>全部角色</ControlButton>
                 {roles.map(role => {
-                  const state = (upcoming.data?.roleActivities ?? currentData?.roleActivities)?.find(item => item.roleId === role.roleId);
+                  const state = roleActivities.find(item => item.roleId === role.roleId);
                   const stopped = state?.state === 'stopped';
                   return <ControlButton key={role.roleId} className="feed-role" aria-pressed={roleId === role.roleId}
                     aria-label={`${role.displayName}${stopped ? '，已停止' : ''}`} title={`${role.displayName}${stopped ? ' · 已停止' : ''}`}
@@ -743,7 +807,7 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
                   <EventContent event={event} message={message} task={task}/>
                 </div>
                 <div className="feed-event-end">
-                  {event.type !== 'share' && status && <StatusView value={status}/>}
+                  {status && (event.type !== 'share' || status.status === 'dirty') && <StatusView value={status}/>}
                   <Button className="feed-detail" size="sm" aria-label={event.exchange ? `查看「${event.exchange.topic}」的完整聊天记录` : `${role?.displayName || '角色'}的${eventLabel(event)}详情`}
                     onClick={click => open(event, click.currentTarget)}>详情</Button>
                 </div>
@@ -776,7 +840,17 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
         {detailRows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
       </dl>
       {sheetOpen && selected?.exchange && <ExchangeTranscript key={selected.exchange.sessionId} exchange={selected.exchange}/>}
-      {selected?.activity && (selected.type === 'share' || showStatus(selected)?.label === '等你回复') && <div className="feed-dialog-actions">
+      {sheetOpen && selected?.activity && selectedAwaiting && <div className="feed-reply">
+        <label className="feed-reply-label" htmlFor="feed-reply-draft">回复这条等待</label>
+        <Textarea id="feed-reply-draft" rows={3} value={replyDraft} disabled={replyBusy}
+          placeholder="在这里回复，内容会同步到对应对话。" onChange={event => setReplyDraft(event.target.value)}/>
+        <p className="feed-reply-hint">答复会发到角色提问的对话窗口，并结束本次等待。</p>
+        {replyError && <p className="feed-reply-error" role="alert">{replyError}</p>}
+        <div className="feed-reply-actions">
+          <Button variant="primary" size="sm" busy={replyBusy} disabled={!replyDraft.trim()} onClick={() => void submitReply()}>发送回复</Button>
+        </div>
+      </div>}
+      {selected?.activity && (selected.type === 'share' || selectedAwaiting) && <div className="feed-dialog-actions">
         <Button variant="primary" size="sm" disabled={selected.type === 'share' && !chatTarget(selected)} onClick={() => goChat(selected, true)}>打开对话</Button>
       </div>}
     </Modal>

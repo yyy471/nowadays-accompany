@@ -68,7 +68,12 @@ export function WorkspaceNotesPanel({ roleId, active }: Props) {
     if (!open || !active || !selectedPath) { setNoteState(null); return; }
     const request = new AbortController();
     const identity = { roleId, path: selectedPath, revision };
-    setNoteState({ phase: 'loading', request: identity });
+    // 同篇刷新时保留已读正文，只有切换角色/路径或尚无正文才进入加载态。
+    setNoteState(previous => previous?.phase === 'ready'
+      && previous.request.roleId === roleId
+      && previous.request.path === selectedPath
+      ? previous
+      : { phase: 'loading', request: identity });
     api<{ note: WorkspaceNoteDetail }>(
       `/v1/roles/${encodeURIComponent(roleId)}/workspace/note?path=${encodeURIComponent(selectedPath)}`,
       { signal: request.signal }
@@ -109,7 +114,6 @@ export function WorkspaceNotesPanel({ roleId, active }: Props) {
             <button type="button" className="workspace-notes-item" aria-current={selectedPath === item.relativePath ? 'true' : undefined}
               title={item.relativePath} onClick={() => setSelected({ roleId, path: item.relativePath })}>
               <strong>{item.name}</strong>
-              <small>{item.relativePath}</small>
               <span>{formatNoteBytes(item.sizeBytes)} · {formatNoteTimestamp(item.updatedAt)}</span>
             </button>
           </li>)}
@@ -118,7 +122,7 @@ export function WorkspaceNotesPanel({ roleId, active }: Props) {
           {preview.kind === 'error' ? <p className="workspace-notes-error" role="alert">{preview.message}</p>
             : preview.kind === 'loading' ? <p className="workspace-notes-notice" role="status">正在读取笔记…</p>
             : preview.kind === 'content' ? <>
-              <header className="workspace-notes-preview-head"><strong>{preview.note.name}</strong><small>{preview.note.relativePath}</small></header>
+              <header className="workspace-notes-preview-head" title={preview.note.relativePath}><strong>{preview.note.name}</strong></header>
               <pre className="workspace-note-body">{preview.note.content}</pre>
             </> : <p className="workspace-notes-notice">选择左侧笔记查看内容。</p>}
         </div>

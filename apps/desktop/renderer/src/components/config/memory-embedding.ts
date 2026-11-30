@@ -23,6 +23,12 @@ export type EmbeddingValidation =
   | { ok: true; payload: MemoryEmbeddingPayload }
   | { ok: false; message: string };
 
+/** DL-205：启用状态下按输入项拆分的原因，供 Field 就地提示与聚焦首错。 */
+export type EmbeddingFieldErrors = {
+  resourceId?: string;
+  modelName?: string;
+};
+
 export type EmbeddingModelOption = {
   resourceId: string;
   name: string;
@@ -58,9 +64,9 @@ export function validateEmbeddingDraft(
   draft: MemoryEmbeddingDraft,
   enabledModelIds: readonly string[],
 ): EmbeddingValidation {
-  const resourceId = draft.resourceId.trim();
-  const modelName = draft.modelName.trim();
   if (!draft.enabled) {
+    const resourceId = draft.resourceId.trim();
+    const modelName = draft.modelName.trim();
     return {
       ok: true,
       payload: {
@@ -70,12 +76,31 @@ export function validateEmbeddingDraft(
       },
     };
   }
-  if (!resourceId) return { ok: false, message: '请选择用于语义召回的向量模型服务' };
-  if (!enabledModelIds.includes(resourceId)) {
-    return { ok: false, message: '所选模型服务已停用或不可用，请重新选择' };
-  }
-  if (!modelName) return { ok: false, message: '请填写 Embedding 型号，例如 text-embedding-3-small' };
-  return { ok: true, payload: { enabled: true, resourceId, modelName } };
+  const errors = embeddingFieldErrors(draft, enabledModelIds);
+  if (errors.resourceId) return { ok: false, message: errors.resourceId };
+  if (errors.modelName) return { ok: false, message: errors.modelName };
+  return {
+    ok: true,
+    payload: { enabled: true, resourceId: draft.resourceId.trim(), modelName: draft.modelName.trim() },
+  };
+}
+
+/**
+ * 按输入项拆分启用状态下的校验原因（DL-205）。
+ * 服务可用性沿用与 `validateEmbeddingDraft` 相同的判定，修正某一项只解除该项。
+ */
+export function embeddingFieldErrors(
+  draft: MemoryEmbeddingDraft,
+  enabledModelIds: readonly string[],
+): EmbeddingFieldErrors {
+  if (!draft.enabled) return {};
+  const resourceId = draft.resourceId.trim();
+  const modelName = draft.modelName.trim();
+  const errors: EmbeddingFieldErrors = {};
+  if (!resourceId) errors.resourceId = '请选择用于语义召回的向量模型服务';
+  else if (!enabledModelIds.includes(resourceId)) errors.resourceId = '所选模型服务已停用或不可用，请重新选择';
+  if (!modelName) errors.modelName = '请填写 Embedding 型号，例如 text-embedding-3-small';
+  return errors;
 }
 
 /** 状态点三态：关闭只用 FTS5；开启且就绪走混合召回；开启未就绪自动退回 FTS5。 */
@@ -84,10 +109,10 @@ export function embeddingStatusLabel(settings: MemoryEmbeddingSettings | null): 
   label: string;
 } {
   if (!settings || !settings.enabled) {
-    return { tone: 'off', label: '仅使用 FTS5 全文检索' };
+    return { tone: 'off', label: '仅使用本地全文检索' };
   }
   if (settings.ready) {
     return { tone: 'ok', label: '已启用混合语义召回' };
   }
-  return { tone: 'dirty', label: '已启用（模型未就绪，自动退回 FTS5）' };
+  return { tone: 'dirty', label: '已启用（模型未就绪，自动退回本地全文检索）' };
 }

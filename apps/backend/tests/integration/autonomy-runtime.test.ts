@@ -205,7 +205,9 @@ test("an autonomous wake reads local material, shares to the main window and sch
     assert.equal(mainMessage.content, "我把书架上的旧地图找到了，等你回来一起看。");
     assert.equal(activity.sharedMessageId, mainMessage.messageId);
 
-    const windows = fixture.app.services.roles.listWindows(fixture.roleId);
+    const windows = fixture.app.services.roles.listWindows(fixture.roleId, {
+      includeInternal: true,
+    });
     const autonomyWindow = windows.find(
       (window) => window.source === "nowadays-autonomy",
     );

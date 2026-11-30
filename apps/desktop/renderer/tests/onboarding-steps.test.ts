@@ -9,7 +9,13 @@ const snapshot = (overrides: Partial<OnboardingSnapshot> = {}): OnboardingSnapsh
   hasEnabledModelService: false,
   hasChatBinding: false,
   roleActive: false,
+  roleStopped: false,
   ...overrides,
+});
+
+test('起手引导：进度固定为三步', () => {
+  assert.equal(deriveOnboardingState(snapshot()).totalCount, 3);
+  assert.equal(deriveOnboardingState(snapshot({ hasEnabledModelService: true })).totalCount, 3);
 });
 
 test('起手引导：没有模型服务时停在第一步', () => {
@@ -49,6 +55,25 @@ test('起手引导：已绑定对话模型但角色未启用时不收起', () =>
   assert.equal(second.done, false);
   assert.equal(second.current, true);
   assert.equal(second.detail, '已绑定模型，启用角色后即可对话');
+});
+
+test('起手引导：角色被手动停止且已绑模型时提供一键恢复', () => {
+  const state = deriveOnboardingState(snapshot({ hasEnabledModelService: true, hasChatBinding: true, roleStopped: true }));
+  assert.equal(state.visible, true);
+  assert.equal(state.completedCount, 1);
+  const second = state.steps[1];
+  assert.equal(second.done, false);
+  assert.equal(second.current, true);
+  assert.equal(second.recovery, true);
+  assert.equal(second.actionLabel, '恢复活动');
+  assert.equal(second.detail, '角色已停止，恢复活动后即可对话');
+});
+
+test('起手引导：未绑定模型或角色未停机时不提供恢复', () => {
+  assert.equal(deriveOnboardingState(snapshot({ hasChatBinding: false, roleStopped: true })).steps[1].recovery, false);
+  assert.equal(deriveOnboardingState(snapshot({ hasChatBinding: true, roleActive: true, roleStopped: false })).steps[1].recovery, false);
+  const idle = deriveOnboardingState(snapshot({ hasChatBinding: true, roleStopped: true }));
+  assert.deepEqual(idle.steps.map(step => step.recovery), [false, true, false]);
 });
 
 test('起手引导：模型服务与对话绑定都配齐后自动收起', () => {

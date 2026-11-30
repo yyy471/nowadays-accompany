@@ -72,7 +72,9 @@ async function verifyEntryRetry() {
   const retry = () => ev(`document.querySelector('${notice} button').click()`);
   await until(() => ev(`document.querySelector('${notice}')?.textContent.includes('本机角色库正在准备')`));
   assert.ok(await ev(`document.querySelector('${notice} p').textContent.startsWith('暂时无法读取角色列表。')`));
-  assert.equal(await ev(`${enter}.disabled`), true);
+  // 角色列表读取失败按专项只给错误与重试：没有可用角色时不渲染进入入口与卡片。
+  assert.equal(await ev(`!!${enter}`), false);
+  assert.equal(await ev("document.querySelectorAll('.role-entry-card').length"), 0);
   rolesAvailable = true;
   await retry();
   await until(() => ev(`document.querySelector('${notice}')?.textContent.includes('首位角色的资料暂时不可读取')`));
@@ -231,10 +233,10 @@ async function run() {
   const leftRatio = await ev("document.querySelector('.book-surface .leaf.left').getBoundingClientRect().width / document.querySelector('.book-surface').getBoundingClientRect().width");
   assert.ok(Math.abs(leftRatio - .34) < .01, `左页比例意外改变: ${leftRatio}`);
   await screenshot('desktop-day.png');
-  await ev("document.querySelector('.plate-switch button').click()");
-  const selector = await ev("(()=>{const p=document.querySelector('.person-selector').getBoundingClientRect(),b=document.querySelector('.collection').getBoundingClientRect();return {top:p.top,bottom:p.bottom,bookTop:b.top,bookBottom:b.bottom}})()");
+  await ev("document.querySelector('.ticket-namebutton').click()");
+  const selector = await ev("(()=>{const p=document.querySelector('.ticket-menu').getBoundingClientRect(),b=document.querySelector('.collection').getBoundingClientRect();return {top:p.top,bottom:p.bottom,bookTop:b.top,bookBottom:b.bottom}})()");
   assert.ok(selector.top >= selector.bookTop && selector.bottom <= selector.bookBottom, `角色选择器被裁切: ${JSON.stringify(selector)}`);
-  await ev("[...document.querySelectorAll('.person-option')].find(x=>x.textContent.includes('乙角色')).click()");
+  await ev("[...document.querySelectorAll('.ticket-menu [role=menuitemradio]')].find(x=>x.textContent.includes('乙角色')).click()");
   await until(() => ev("document.querySelector('.current-state')?.textContent.includes('乙角色的近况')"));
   await ev("document.querySelector('.tab-experiences').click()");
   await until(() => ev("document.querySelector('.moment-title')?.textContent.includes('乙角色的经历')"));
@@ -264,18 +266,20 @@ async function run() {
   await ev("[...document.querySelectorAll('.ui-theme-switcher button')].find(x=>x.textContent.includes('晚风电台')).click()");
   await until(() => ev("document.querySelector('.exlibris')?.dataset.theme==='night'")); await delay(1800);
   await checkStrip('night');
-  assert.equal(await ev("getComputedStyle(document.querySelector('.photo-caption .night-only')).display !== 'none' && getComputedStyle(document.querySelector('.photo-caption .day-only')).display === 'none'"), true, '夜间文案未切换');
-  assert.equal(await ev("getComputedStyle(document.querySelector('.portrait-mat img')).objectFit"), 'contain', '全身立绘被裁切');
+  assert.equal(await ev("document.querySelector('.photo-caption') === null"), true, '旧图注仍在');
+  assert.equal(await ev("!!document.querySelector('.portrait-mat img') && getComputedStyle(document.querySelector('.portrait-mat img')).filter === 'none'"), true, '夜间立绘缺失或被滤镜处理');
+  // 内置素材按胸像 cover 取景，自定义素材（当前 fixture）安全 contain。
+  assert.equal(await ev("(()=>{const img=document.querySelector('.portrait-mat img');return getComputedStyle(img).objectFit === (img.hasAttribute('data-preset') ? 'cover' : 'contain')})()"), true, '立绘取景与素材类型不符');
   await screenshot('desktop-night.png');
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1024, height: 700, deviceScaleFactor: 1, mobile: false }); await delay(400);
-  const compact = await ev("(()=>{const s=document.querySelector('.plate-switch').getBoundingClientRect(),f=document.querySelector('.sheet-footer').getBoundingClientRect(),b=document.querySelector('.collection').getBoundingClientRect();return {switchBottom:s.bottom,footerTop:f.top,bookBottom:b.bottom}})()");
+  const compact = await ev("(()=>{const s=document.querySelector('.ticket-nameplate').getBoundingClientRect(),f=document.querySelector('.sheet-footer').getBoundingClientRect(),b=document.querySelector('.collection').getBoundingClientRect();return {switchBottom:s.bottom,footerTop:f.top,bookBottom:b.bottom}})()");
   assert.ok(compact.switchBottom <= compact.footerTop && compact.switchBottom <= compact.bookBottom, `紧凑窗口下换人入口遮挡: ${JSON.stringify(compact)}`);
   await screenshot('compact-night.png');
   await cmd('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false }); await delay(500);
   await checkStrip('night');
   assert.equal(await ev("document.documentElement.scrollWidth <= innerWidth + 1"), true, '窄屏出现横向溢出');
   await screenshot('mobile-night.png');
-  const mobileSwitch = await ev("(()=>{const p=document.querySelector('.plate-switch').getBoundingClientRect(),b=document.querySelector('.collection').getBoundingClientRect();return {top:p.top,bottom:p.bottom,bookTop:b.top,bookBottom:b.bottom}})()");
+  const mobileSwitch = await ev("(()=>{const p=document.querySelector('.ticket-nameplate').getBoundingClientRect(),b=document.querySelector('.collection').getBoundingClientRect();return {top:p.top,bottom:p.bottom,bookTop:b.top,bookBottom:b.bottom}})()");
   assert.ok(mobileSwitch.top >= mobileSwitch.bookTop && mobileSwitch.bottom <= mobileSwitch.bookBottom, `窄屏角色切换被裁切: ${JSON.stringify(mobileSwitch)}`);
   await cmd('Emulation.setDeviceMetricsOverride', { width: 320, height: 700, deviceScaleFactor: 1, mobile: false }); await delay(350);
   await checkStrip('night');

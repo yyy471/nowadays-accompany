@@ -129,7 +129,7 @@ async function verifyResumeActivity() {
     draft.dispatchEvent(new Event('input', { bubbles: true }));
   })()`);
   await ev("document.querySelector('.dialogue-send').click()");
-  await until(() => ev("document.querySelector('.dialogue-wait-notice')?.textContent.includes('消息还没有发送')"));
+  await until(() => ev("document.querySelector('.dialogue-wait-notice')?.textContent.includes('还没有发送')"));
   assert.equal(await ev("document.querySelector('.dialogue-reply-error')"), null);
   assert.equal(await ev("document.querySelector('#dialogue-draft').value"), '等你回来。');
   const stopped = await layoutAt(720, 540);
@@ -283,7 +283,10 @@ async function run() {
   const target = await until(async () => (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(item => item.url.startsWith('desk://bundle/')));
   ws = new WebSocket(target.webSocketDebuggerUrl); await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
   ws.onmessage = ({ data }) => { const msg = JSON.parse(data); if (msg.id) { const job = waiting.get(msg.id); waiting.delete(msg.id); msg.error ? job?.reject(msg.error) : job?.resolve(msg.result); } else if (msg.method === 'Runtime.exceptionThrown') errors.push(msg.params.exceptionDetails.text); };
-  await cmd('Runtime.enable'); await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  await cmd('Runtime.enable');
+  // 并发窗口可能互相遮挡；按用户正查看此页模拟前台焦点，避免 :focus-visible 因窗口失焦而不成立。
+  await cmd('Emulation.setFocusEmulationEnabled', { enabled: true });
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   await until(() => ev("!!document.querySelector('.ui-page-dock')"));
   assert.equal(await ev("!!document.querySelector('.ui-settings-launcher')"), false);
   await verifyOfflineRecovery();
@@ -332,6 +335,8 @@ async function run() {
   await ev("document.querySelector('.ui-studio-brand').click()");
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='home' && !!document.querySelector('.ui-page-dock')"));
   await cmd('Page.reload');
+  // 重新加载会重建文档；补回前台焦点模拟，保证后续 :focus-visible 断言不受窗口遮挡影响。
+  await cmd('Emulation.setFocusEmulationEnabled', { enabled: true });
   await until(() => ev("!!document.querySelector('.ui-page-dock')"));
   await ev("[...document.querySelectorAll('.ui-dock-item')].find(x=>x.textContent.includes('对话')).click()");
   await until(() => ev("document.querySelector('.dialogue-connection')?.dataset.state==='open' && !document.querySelector('.ui-page-dock')"));

@@ -27,12 +27,15 @@ export interface Activity {
   sharedMessage: SharedMessage | null;
 }
 export interface SharedMessage { messageId: string; windowId: string; content: string; createdAt: string }
+export interface AwaitingReply { windowId: string; messageId: string }
 export interface Task {
   taskId: string;
   roleId: string;
   goal: string;
   waitReason: string | null;
   endReason: string | null;
+  /** 后端只投影当前未答且已发到直接会话的提问消息；缺失时按通常状态展示。 */
+  awaitingReply?: AwaitingReply | null;
 }
 export interface MemoryBatch {
   batchId: string;
@@ -44,12 +47,6 @@ export interface MemoryBatch {
   lastErrorCode: string | null;
   startedAt: string;
   finishedAt: string | null;
-}
-export interface RoleActivity {
-  roleId: string;
-  state: 'active' | 'stopping' | 'stopped';
-  requestedAt: string | null;
-  confirmedAt: string | null;
 }
 export interface Exchange {
   sessionId: string; initiatorRoleId: string; targetRoleId: string; initiatorName: string; targetName: string;
@@ -67,7 +64,6 @@ export interface FeedData {
   activities: Activity[];
   tasks: Task[];
   batches: MemoryBatch[];
-  roleActivities: RoleActivity[];
   messages: Record<string, SharedMessage>;
   portraits: Record<string, RoleFaceImage | undefined>;
 }
@@ -80,7 +76,7 @@ export function orderedExchangeTurns(turns: readonly ExchangeTurn[]): ExchangeTu
   return [...turns].sort((a, b) => a.turnIndex - b.turnIndex);
 }
 
-export interface UpcomingData { wakes: Wake[]; roleActivities: RoleActivity[] }
+export interface UpcomingData { wakes: Wake[] }
 
 async function allPages<T>(path: string, limit: number, signal: AbortSignal, idOf: (item: T) => string): Promise<T[]> {
   const items: T[] = [];
@@ -95,6 +91,31 @@ const rolePath = (id: string) => `/v1/roles/${encodeURIComponent(id)}`;
 const readyRoles = (roles: RoleListItem[]) => roles.filter(role => role.status === 'ready');
 export const messageKey = (roleId: string, messageId: string) => JSON.stringify([roleId, messageId]);
 
+/** 后端投影的待回复消息是真实等待的唯一依据；无投影或字段不完整时按普通状态处理。 */
+export function awaitingReplyOf(task?: Task | null): AwaitingReply | null {
+  const reply = task?.awaitingReply;
+  if (!reply || typeof reply.windowId !== 'string' || !reply.windowId
+    || typeof reply.messageId !== 'string' || !reply.messageId) return null;
+  return reply;
+}
+
+/**
+ * 只有暂停中的活动确实发布了任务投影里的那条待回复分享，才显示「等你回复」和原位回复。
+ * 同一任务较早的暂停活动、普通消息或无分享的暂停都不得复用该投影。
+ */
+export function awaitingReplyFor(activity: Activity | null | undefined, task?: Task | null): AwaitingReply | null {
+  if (!activity || activity.status !== 'paused') return null;
+  const reply = awaitingReplyOf(task);
+  if (!reply) return null;
+  // 活动必须实际把这条提问分享出去；旧活动或无分享的暂停不能凭同一任务补造等待。
+  if (!activity.sharedMessageId || activity.sharedMessageId !== reply.messageId) return null;
+  // 任务投影与活动必须属于同一角色，避免跨角色误认。
+  if (task?.roleId && activity.roleId && task.roleId !== activity.roleId) return null;
+  // 已投影的分享消息必须与提问所在窗口一致，防止旧窗口/跨窗口的分享冒充。
+  if (activity.sharedMessage && activity.sharedMessage.windowId !== reply.windowId) return null;
+  return reply;
+}
+
 
 async function portrait(role: RoleListItem, signal: AbortSignal): Promise<RoleFaceImage | undefined> {
   const path = rolePath(role.roleId);
@@ -107,18 +128,15 @@ async function portrait(role: RoleListItem, signal: AbortSignal): Promise<RoleFa
   return roleFaceImage(role.roleId, chosen?.home);
 }
 
+/** 角色活动状态由 App 层的 RoleActivityProvider 统一提供，这里只读取安排。 */
 export async function loadUpcoming(roles: RoleListItem[], signal: AbortSignal): Promise<UpcomingData> {
-  const [roleActivities, wakes] = await Promise.all([
-    api<{ items: RoleActivity[] }>('/v1/activities', { signal }),
-    Promise.all(readyRoles(roles).map(role => allPages<Wake>(`${rolePath(role.roleId)}/autonomy/wakes`, 500, signal, item => item.wakeId))),
-  ]);
-  return { roleActivities: roleActivities.items, wakes: wakes.flat().filter(w => !w.wakeId.startsWith('role-exchange:')) };
+  const wakes = await Promise.all(readyRoles(roles).map(role => allPages<Wake>(`${rolePath(role.roleId)}/autonomy/wakes`, 500, signal, item => item.wakeId)));
+  return { wakes: wakes.flat().filter(w => !w.wakeId.startsWith('role-exchange:')) };
 }
 
 export async function loadFeed(roles: RoleListItem[], signal: AbortSignal): Promise<FeedData> {
-  const [exchanges, roleActivities, snapshots] = await Promise.all([
+  const [exchanges, snapshots] = await Promise.all([
     allPages<Exchange>('/v1/role-exchanges', 500, signal, s => s.sessionId),
-    api<{ items: RoleActivity[] }>('/v1/activities', { signal }),
     Promise.all(readyRoles(roles).map(async role => {
       const path = rolePath(role.roleId);
       const [wakes, activities, tasks, batches, image] = await Promise.all([
@@ -141,7 +159,6 @@ export async function loadFeed(roles: RoleListItem[], signal: AbortSignal): Prom
     activities: snapshots.flatMap(item => item.activities).filter(a => !a.wakeId?.startsWith('role-exchange:')),
     tasks: snapshots.flatMap(item => item.tasks),
     batches: snapshots.flatMap(item => item.batches),
-    roleActivities: roleActivities.items,
     messages: Object.fromEntries(snapshots.flatMap(item => item.messages.map(message => [messageKey(item.role.roleId, message.messageId), message]))),
     portraits: Object.fromEntries(snapshots.map(item => [item.role.roleId, item.image])),
   };

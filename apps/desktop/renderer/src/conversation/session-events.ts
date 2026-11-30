@@ -16,6 +16,7 @@ import type {
 } from './session-types';
 import { applySegmentPatch, mergeSceneTask, pendingSubmission, rememberScene, syntheticReplyRecord } from './session-types';
 import { applyAnnotationUpdate, mergeTerminalReply } from './session-snapshot';
+import { stageRevealFor } from './stage-reveal';
 
 /** 读取实时事件游标后建立连接；地址解析失败时退回同源代理。 */
 export function subscribeEvents(ctx: SessionContext, targetRole: string, targetWindow: string): void {
@@ -91,6 +92,29 @@ function bindPending(current: SessionState, payload: Record<string, unknown>): P
   return pending;
 }
 
+/**
+ * DL-206：在写入「已展示」状态前，先让目标差分解码完成（短时有界），
+ * 就绪后与文字在同一次快照提交里揭示。没有差分、已就绪、已失败或超时都放行回退链，
+ * 不阻塞 SSE 接收，也不补播晚到切换。
+ */
+function revealPending(
+  ctx: SessionContext,
+  current: SessionState,
+  pending: PendingReply,
+  shownTarget: number,
+  key: string,
+  run: () => void
+): void {
+  const bridge = stageRevealFor(ctx);
+  if (bridge === undefined) {
+    run();
+    return;
+  }
+  const record = syntheticReplyRecord(pending, nextMessageSequence([...current.messages.values()].map(item => item.record)));
+  const rows = rowsForMessage({ ...record, status: 'generating' }, pending.segments.slice(0, shownTarget), ctx.rowIds.current!.id);
+  bridge.request({ key, row: lastRowOf(rows), rows, run });
+}
+
 export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView): void {
   const current = ctx.state.current;
   if (current.pending?.awaitingSubmission) {
@@ -106,6 +130,22 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
     case 'execution_started': {
       const messageIds = Array.isArray(payload.messageIds) ? payload.messageIds.filter(item => typeof item === 'string') as string[] : [];
       const triggerType = typeof payload.triggerType === 'string' ? payload.triggerType : '';
+      // DL-203：无用户消息的故事续写没有 messageIds，只能按意图编号认领执行。
+      const storyIntentId = typeof payload.storyIntentId === 'string' ? payload.storyIntentId : null;
+      const storyTrigger = payload.triggerKind === 'story_continue' || storyIntentId !== null;
+      // 新一轮用户消息会取代此前失败的故事意图：旧入口已不可能原位重试。
+      if (!storyTrigger && triggerType === 'user_message') current.storyRetry = null;
+      const storyPending = current.pending;
+      if (storyPending !== null && storyPending.submissionKind === 'story' && storyTrigger
+        && (storyPending.storyIntentId === null || storyIntentId === null || storyIntentId === storyPending.storyIntentId)) {
+        if (storyIntentId !== null) storyPending.storyIntentId = storyIntentId;
+        if (typeof payload.executionId === 'string') storyPending.executionId = payload.executionId;
+        storyPending.awaitingExecution = false;
+        current.storyRetry = null;
+        if (current.wait?.kind === 'story') current.wait = null;
+        ctx.emit({ reason: 'ready' });
+        return;
+      }
       if (current.failedReply && messageIds.includes(current.failedReply.messageId) && triggerType === 'user_message') {
         if (current.pending?.terminal === 'failed') mergeTerminalReply(ctx);
         current.pending ??= { ...pendingSubmission(), submittedMessageId: current.failedReply.messageId, awaitingSubmission: false };
@@ -115,7 +155,8 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
       // 原消息对应的执行真正开始：清除「等待处理」提示。其他窗口或自主
       // 消息不会出现在本窗口的 messageIds 里，不会提前清除（283 §4 R02）。
       let clearedWait = false;
-      if (current.wait !== null && triggerType === 'user_message' && messageIds.includes(current.wait.messageId)) {
+      const waitMessageId = current.wait?.messageId;
+      if (current.wait !== null && waitMessageId !== undefined && triggerType === 'user_message' && messageIds.includes(waitMessageId)) {
         // 原执行已被确认：结束对应的重试记录，之后同文本再发使用新标识。
         // 尚未确认的提交仍保留原标识用于去重（283 §6 R02）。
         const cleared = current.wait;
@@ -168,12 +209,16 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
         }
         const added = pending.segments.length > before;
         if (pending.shown === 0 && pending.segments.length > 0) {
-          pending.shown = 1;
-          const record = syntheticReplyRecord(pending, nextMessageSequence([...current.messages.values()].map(item => item.record)));
-          const row = lastRowOf(rowsForMessage({ ...record, status: 'generating' }, pending.segments.slice(0, 1), ctx.rowIds.current!.id));
-          if (row) current.current = row;
-          if (pending.terminal !== null && pending.shown >= pending.segments.length) mergeTerminalReply(ctx);
-          ctx.emit({ reason: 'segment', row: row ?? undefined });
+          const replyId = pending.replyMessageId ?? pending.executionId ?? 'pending';
+          revealPending(ctx, current, pending, 1, `first:${replyId}:1`, () => {
+            if (ctx.state.current !== current || current.pending !== pending || pending.shown !== 0) return;
+            pending.shown = 1;
+            const record = syntheticReplyRecord(pending, nextMessageSequence([...current.messages.values()].map(item => item.record)));
+            const row = lastRowOf(rowsForMessage({ ...record, status: 'generating' }, pending.segments.slice(0, 1), ctx.rowIds.current!.id));
+            if (row) current.current = row;
+            if (pending.terminal !== null && pending.shown >= pending.segments.length) mergeTerminalReply(ctx);
+            ctx.emit({ reason: 'segment', row: row ?? undefined });
+          });
           return;
         }
         if (pending.terminal !== null && pending.shown >= pending.segments.length) {
@@ -197,10 +242,21 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
       return;
     }
     case 'message_completed': {
+      clearStorySubmission(ctx, payload);
       const pending = bindPending(current, payload as Record<string, unknown>);
       if (pending !== null) {
         pending.terminal = 'completed';
-        if (payload.receiptReply === true) pending.shown = pending.segments.length;
+        if (payload.receiptReply === true) {
+          // 终态直接发布：先等目标差分有界就绪，再与全部文字同帧揭示。
+          const target = pending.segments.length;
+          const replyId = pending.replyMessageId ?? pending.executionId ?? 'pending';
+          revealPending(ctx, current, pending, target, `terminal:${replyId}:${target}`, () => {
+            if (ctx.state.current !== current || current.pending !== pending) return;
+            pending.shown = pending.segments.length;
+            settlePending(ctx);
+          });
+          return;
+        }
         settlePending(ctx);
         return;
       }
@@ -209,6 +265,7 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
       return;
     }
     case 'message_interrupted': {
+      clearStorySubmission(ctx, payload);
       const pending = bindPending(current, payload as Record<string, unknown>);
       if (pending !== null) {
         pending.terminal = 'interrupted';
@@ -223,6 +280,19 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
     case 'execution_superseded':
     case 'execution_paused':
     case 'execution_failed': {
+      // DL-203：失败的续写意图可按原编号原位重试；本页即使没持有在途提交也能给出入口。
+      const storyIntentId = typeof payload.storyIntentId === 'string' ? payload.storyIntentId : null;
+      if (payload.type === 'execution_failed' && storyIntentId !== null
+        && (current.pending === null || current.pending.storyIntentId === storyIntentId)) {
+        current.storyRetry = {
+          intentId: storyIntentId,
+          errorCode: typeof payload.errorCode === 'string' ? payload.errorCode : 'EXECUTION_FAILED'
+        };
+      }
+      // 本轮重新生成失败时，服务端会恢复原回复；本地同步解除临时隐藏。
+      if (payload.type === 'execution_failed') restoreRegeneratingReplies(current);
+      // 暂停的故事意图会在恢复活动后由服务端重新排入，保留提交标识以便重试复用。
+      if (payload.type !== 'execution_paused') clearStorySubmission(ctx, payload);
       const pending = current.pending;
       const executionId = typeof payload.executionId === 'string' ? payload.executionId : null;
       if (payload.type === 'execution_failed' && typeof payload.failedMessageId === 'string' && typeof payload.deliveredReceipt === 'string') {
@@ -247,10 +317,20 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
         if (pending.segments.length === 0) pending.error = '这轮回复暂时停了下来。';
       } else {
         pending.terminal = 'failed';
-        if (payload.deliveredReceipt) pending.shown = pending.segments.length;
         if (pending.segments.length === 0 && !current.failedReply && !payload.deliveredReceipt) {
           const reason = errorDescriptions.get(typeof payload.errorCode === 'string' ? payload.errorCode : 'EXECUTION_FAILED');
           pending.error = reason ? `这轮回复暂时没有送达（${reason}）。` : '这轮回复暂时没有送达。';
+        }
+        if (payload.deliveredReceipt) {
+          // 失败但回执已送达：同样先等目标差分有界就绪，再与文字同帧揭示。
+          const target = pending.segments.length;
+          const replyId = pending.replyMessageId ?? pending.executionId ?? 'pending';
+          revealPending(ctx, current, pending, target, `terminal:${replyId}:${target}`, () => {
+            if (ctx.state.current !== current || current.pending !== pending) return;
+            pending.shown = pending.segments.length;
+            settlePending(ctx);
+          });
+          return;
         }
       }
       settlePending(ctx);
@@ -266,9 +346,118 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
       ctx.emit({ reason: 'scene' });
       return;
     }
+    case 'turn_mutated': {
+      // DL-204：别处编辑/删除/重新生成只以真实消息编号同步，不替代任何执行终态。
+      const messageId = typeof payload.messageId === 'string' ? payload.messageId : null;
+      const operation = payload.operation;
+      if (messageId === null) return;
+      if (operation !== 'edit' && operation !== 'delete' && operation !== 'regenerate') return;
+      applyTurnMutation(ctx, current, messageId, operation);
+      return;
+    }
     default:
       return;
   }
+}
+
+/**
+ * DL-204：把别处的轮次改写并入本地快照。
+ * - 删除与重新生成把目标消息记为墓碑，补读分页时不复活旧内容；
+ * - 只清理本条消息的过场图与状态，保留无关的待发送草稿与在途回合；
+ * - 编辑需要拉取正文，其余交给窗口快照补齐 latestTurn 与新回复。
+ */
+function applyTurnMutation(
+  ctx: SessionContext,
+  current: SessionState,
+  messageId: string,
+  operation: 'edit' | 'delete' | 'regenerate'
+): void {
+  if (operation === 'delete') {
+    // 删除是墓碑：记为本地已删，补读分页时不会把旧内容复活。
+    current.locallyDeletedMessageIds.add(messageId);
+    current.messages.delete(messageId);
+    current.historyEntries.delete(messageId);
+  } else if (operation === 'regenerate') {
+    // 重新生成只是临时收起原回复；执行失败时服务端会恢复，不能用墓碑永久隐藏。
+    const entry = current.messages.get(messageId);
+    if (entry !== undefined) {
+      current.messages.set(messageId, { ...entry, record: { ...entry.record, status: 'regenerating' } });
+    }
+  }
+  if (operation === 'delete' || operation === 'regenerate') {
+    // 旧回复的迟到碎片不能把它重新拼回列表。
+    current.extraSegments.delete(messageId);
+    for (const [taskId, task] of current.scenes) {
+      if (task.messageId === messageId) current.scenes.delete(taskId);
+    }
+    current.sceneRequests.delete(messageId);
+    current.sceneRequestErrors.delete(messageId);
+    if (current.pending?.replyMessageId === messageId) current.pending = null;
+  }
+  if (current.current?.messageId === messageId) current.current = null;
+  if (current.failedReply?.messageId === messageId) current.failedReply = null;
+  if (operation === 'edit') void refreshMessageDetail(ctx, messageId);
+  ctx.refresh();
+  ctx.emit({ reason: 'mutation', messageId, operation });
+}
+
+/** 编辑只改正文：按编号补读被触碰的一条消息，不整页覆盖其他在途内容。 */
+async function refreshMessageDetail(ctx: SessionContext, messageId: string): Promise<void> {
+  const current = ctx.state.current;
+  const generation = current.generation;
+  const windowId = current.windowId;
+  if (windowId === null || current.locallyDeletedMessageIds.has(messageId)) return;
+  try {
+    const detail = await api<MessageDetailView>(`/v1/roles/${encodeURIComponent(ctx.roleRef.current)}/windows/${encodeURIComponent(windowId)}/messages/${encodeURIComponent(messageId)}`);
+    if (ctx.state.current.generation !== generation) return;
+    if (ctx.state.current.locallyDeletedMessageIds.has(messageId)) return;
+    const entry = ctx.state.current.messages.get(messageId);
+    if (entry !== undefined) {
+      entry.record = { ...entry.record, ...detail.message };
+      entry.segments = detail.segments;
+    } else {
+      const history = ctx.state.current.historyEntries.get(messageId);
+      if (history !== undefined) {
+        history.record = { ...history.record, ...detail.message };
+        history.segments = detail.segments;
+      }
+    }
+    for (const task of detail.sceneImages ?? []) rememberScene(ctx.state.current, task);
+    ctx.emit({ reason: 'ready' });
+  } catch {
+    // 断开时保留现有快照；下一次补读或用户重试会再读取。
+  }
+}
+
+/** 重新生成执行失败：恢复原回复可见；原本已删除的原回复保持隐藏。 */
+function restoreRegeneratingReplies(current: SessionState): void {
+  for (const [messageId, entry] of current.messages) {
+    if (entry.record.status === 'regenerating') {
+      current.messages.set(messageId, { ...entry, record: { ...entry.record, status: 'completed' } });
+    } else if (entry.record.status === 'regenerating_deleted') {
+      current.messages.delete(messageId);
+    }
+  }
+}
+
+/** 一轮回复收尾后清理该窗口的故事提交标识；仍在等提交回执时保留以继续去重。 */function clearStorySubmission(ctx: SessionContext, payload: StreamEventView): void {
+  const pending = ctx.state.current.pending;
+  const key = JSON.stringify([ctx.roleRef.current, ctx.state.current.windowId]);
+  if (pending?.submissionKind === 'story') {
+    if (pending.awaitingSubmission) return;
+    const storyIntentId = typeof payload.storyIntentId === 'string' ? payload.storyIntentId : null;
+    const executionId = typeof payload.executionId === 'string' ? payload.executionId : null;
+    // 同一窗口的其他执行收尾时，不清理尚未开始的本次故事意图。
+    if (storyIntentId !== null) {
+      if (pending.storyIntentId !== null && storyIntentId !== pending.storyIntentId) return;
+    } else if (executionId !== null && (pending.executionId === null || executionId !== pending.executionId)) {
+      return;
+    }
+    ctx.storySubmissions.current.delete(key);
+    return;
+  }
+  // 没有在途故事时，任意回复收尾都说明此前的故事意图已经结束。
+  ctx.storySubmissions.current.delete(key);
 }
 
 function settlePending(ctx: SessionContext): void {

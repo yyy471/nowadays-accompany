@@ -8,6 +8,7 @@ import { Sheet } from './sheet/Sheet';
 import { useSheet } from './sheet/sheet-context';
 import { useWrite } from './write-runner';
 import { ARIA, T8, T13, T16, T17, T29, T31, T32, T35, T35_RETRY, T36 } from './config-texts';
+import { FORM_INVALID_HINT } from './MediaSheet';
 
 export type ServiceKind = 'model' | 'voice' | 'image' | 'mcp' | 'skill';
 export const SERVICE_NAMES: Record<ServiceKind, string> = { model: '模型服务', voice: '语音服务', image: '生图服务', mcp: 'MCP', skill: 'Skill' };
@@ -158,26 +159,39 @@ export function serviceWriteFailure(error: unknown, verb: string, reason: string
   return paused.length ? T32.saveFailPaused(verb, reason, paused.map(label)) : T32.saveFail(verb, reason);
 }
 
-export function ServiceSheetActions({ count, creating, busy, invalid, blockedReason, error, pauseNames = [], onSubmit }: {
+export function ServiceSheetActions({ count, creating, busy, invalid, blockedReason, error, pauseNames = [], onSubmit, onInvalidSubmit }: {
   count: number; creating?: boolean; busy: boolean; invalid?: string | boolean; blockedReason?: string; error?: string; pauseNames?: string[]; onSubmit: () => void;
+  /** DL-205：传入后，字段不完整时纸笺仍可提交，由调用方就地标错并聚焦首错。 */
+  onInvalidSubmit?: () => void;
 }) {
   const { requestClose } = useSheet();
   const write = useWrite();
   const reasonId = useId();
   const waiting = pauseNames.length > 0;
   const pausing = busy && waiting && write.phase === 'pause';
-  const blocked = write.busy || write.resuming || !!invalid || !!blockedReason || count === 0;
-  const showCount = !creating && count > 0 && !invalid && !busy && !error;
-  const showBlockedReason = !busy && !error && !invalid && count > 0 && !!blockedReason;
+  const invalidField = Boolean(invalid);
+  // 新建表单允许在完全空白时提交，以便标出必填项。
+  const allowEmpty = !!creating && !!onInvalidSubmit;
+  const canSubmitInvalid = invalidField && !!onInvalidSubmit;
+  const blocked = write.busy || write.resuming || (invalidField && !canSubmitInvalid) || !!blockedReason || (count === 0 && !allowEmpty);
+  const showCount = !creating && count > 0 && !invalidField && !busy && !error;
+  const showBlockedReason = !busy && !error && !invalidField && count > 0 && !!blockedReason;
+  const submit = () => {
+    if (invalidField && onInvalidSubmit) { onInvalidSubmit(); return; }
+    onSubmit();
+  };
   const label = busy ? pausing ? T29.pausing : T29.saving : error ? T29.retry(creating ? '添加' : '保存') : creating ? T29.add : waiting ? '暂停并保存' : '保存';
   return <div className="config-sheet-actions config-service-actions">
     <div className="config-service-action-status">
-      {error ? <span className="config-sheet-error" role="alert">{error}</span> : busy ? pausing ? T29.pausingRoles(pauseNames) : null : typeof invalid === 'string' && invalid && count ? invalid : showBlockedReason ? <span id={reasonId}>{blockedReason}</span> : count ? creating ? T8.filled(count) : T8.dirty(count) : null}
+      {error ? <span className="config-sheet-error" role="alert">{error}</span> : busy ? pausing ? T29.pausingRoles(pauseNames) : null
+        : canSubmitInvalid ? FORM_INVALID_HINT
+          : typeof invalid === 'string' && invalid && count ? invalid
+            : showBlockedReason ? <span id={reasonId}>{blockedReason}</span> : count ? creating ? T8.filled(count) : T8.dirty(count) : null}
     </div>
     {!busy && !error && waiting && <span className="config-service-action-dep" title={pauseNames.join('、')}>{T13(pauseNames)}</span>}
     <button className="config-sheet-cancel" type="button" disabled={busy} onClick={() => requestClose()}>取消</button>
-    <ControlButton className="config-save-btn" type="button" data-on={count > 0 && !invalid && !blockedReason || undefined} busy={busy} disabled={blocked} onClick={onSubmit} aria-describedby={showBlockedReason ? reasonId : undefined}
-      aria-label={!busy && !error ? creating ? invalid ? ARIA.addNeedRequired : undefined : count === 0 ? ARIA.saveIdle : invalid ? ARIA.saveInvalid : waiting ? T29.pauseAndSave(count) : ARIA.saveCount(count) : undefined}>{busy && <span className="spinner" aria-hidden="true"/>}{label}{!creating && <span className="config-save-n" data-count-hidden={!showCount || undefined} aria-hidden="true">{showCount ? ` ${count}` : ''}</span>}</ControlButton>
+    <ControlButton className="config-save-btn" type="button" data-on={count > 0 && !(invalidField && !canSubmitInvalid) && !blockedReason || undefined} busy={busy} disabled={blocked} onClick={submit} aria-describedby={showBlockedReason ? reasonId : undefined}
+      aria-label={!busy && !error ? creating ? invalidField ? ARIA.addNeedRequired : undefined : count === 0 ? ARIA.saveIdle : invalidField ? ARIA.saveInvalid : waiting ? T29.pauseAndSave(count) : ARIA.saveCount(count) : undefined}>{busy && <span className="spinner" aria-hidden="true"/>}{label}{!creating && <span className="config-save-n" data-count-hidden={!showCount || undefined} aria-hidden="true">{showCount ? ` ${count}` : ''}</span>}</ControlButton>
   </div>;
 }
 

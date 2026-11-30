@@ -31,24 +31,18 @@ export function entrySubtitle(role: RoleListItem | undefined): string {
 
 /**
  * 冷启动是否需要先停在选角页。
- * 出错且没有任何角色时仍停在入口页，由页面呈现错误与重试，不闪进空工作区。
+ * 只要尚未进入（含读取失败与健康零角色），都停在入口页，由页面呈现空态、错误与重试；
+ * 进入后由 entered 放行，不再拦路。其余参数仅为兼容调用方保留。
  */
 export function needsEntryPick({
-  loading,
-  roles,
   entered,
-  error,
 }: {
   loading: boolean;
   roles: RoleListItem[] | undefined;
   entered: boolean;
   error?: string;
 }): boolean {
-  if (entered) return false;
-  if (loading) return true;
-  // 无角色且读取失败时停在入口页，让 RoleEntry 的错误分支与「重试」可达。
-  if (error && (roles || []).length === 0) return true;
-  return (roles || []).length > 0;
+  return !entered;
 }
 
 /** 选定角色进入工作区；编号失效时回退到排序后的第一位。 */

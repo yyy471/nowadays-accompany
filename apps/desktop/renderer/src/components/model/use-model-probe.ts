@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { api, ApiError } from '../../api';
+import { api } from '../../api';
+import { errorText } from '../../lib/error-text';
 import { modelTestNote, type ProbeNotice, type VertexSafetyLevel } from './model-picker';
 import { T4 } from '../config/config-texts';
 import {
@@ -51,14 +52,6 @@ interface ModelTestResult {
   elapsedMs?: number;
   testCallId?: string;
   error?: { message?: string };
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof ApiError
-    ? error.message
-    : error instanceof Error
-      ? error.message
-      : String(error);
 }
 
 /** 换密钥会推进供应商缓存代次；晚到的旧结果（成功或失败）都应丢弃。 */
@@ -250,7 +243,7 @@ export function useModelProbe(key: string, options: ModelProbeOptions = {}) {
     } catch (error) {
       if (version !== listGeneration.current || capturedKey !== keyRef.current) return;
       if (staleAfterRotation(target, epoch)) return;
-      const msg = messageOf(error);
+      const msg = errorText(error) || '模型请求失败';
       if (logSeq === clickLogSeq.current) {
         setListError(msg);
         setNotice({
@@ -295,8 +288,9 @@ export function useModelProbe(key: string, options: ModelProbeOptions = {}) {
         setDraftTestCallId(result.testCallId);
         if (result.vertexRegion) draftRoutes.current.set(model, result.testCallId);
       }
+      const failure = errorText(result.error?.message || '模型请求失败');
       const message = savedHooks.current.scope === 'role'
-        ? result.ok === true ? T4.ok(Math.max(0, Math.round(result.elapsedMs ?? 0))) : T4.fail(result.error?.message ?? '模型请求失败')
+        ? result.ok === true ? T4.ok(Math.max(0, Math.round(result.elapsedMs ?? 0))) : T4.fail(failure)
         : modelTestNote(result);
       const note = result.ok && result.vertexRegion ? `${message} · ${result.vertexRegion} 入口` : message;
       if (logSeq === clickLogSeq.current) {
@@ -313,7 +307,8 @@ export function useModelProbe(key: string, options: ModelProbeOptions = {}) {
     } catch (error) {
       if (version !== testGeneration.current || capturedKey !== keyRef.current) return;
       if (staleAfterRotation(target, epoch)) return;
-      const note = savedHooks.current.scope === 'role' ? T4.fail(messageOf(error)) : `测试失败：${messageOf(error)}`;
+      const reason = errorText(error) || '模型请求失败';
+      const note = savedHooks.current.scope === 'role' ? T4.fail(reason) : `测试失败：${reason}`;
       if (logSeq === clickLogSeq.current) {
         setTestNote(note);
         setNotice({

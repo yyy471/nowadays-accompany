@@ -1,15 +1,39 @@
 import { RoleExchangeService } from "./role-exchanges.js";
 import { DialogueBatchDelivery } from "./dialogue-batch-delivery.js";
+import type Database from "better-sqlite3";
 import type {
   ConversationExecutionDetail,
   ConversationWaitReason,
 } from "../../domain/conversation.js";
-import { AppError } from "../../domain/errors.js";
+import {
+  AppError,
+  StoryAutoContinueDisabledError,
+  StoryModeRequiredError,
+  WindowSourceReservedError,
+} from "../../domain/errors.js";
 import type { RoleActivityGate } from "../../domain/role-activity.js";
 import { resolveCredential } from "../../model/credentials.js";
 import { HttpModelAdapter } from "../../model/protocols.js";
 import type { AppStore } from "../../storage/core/app-store.js";
-import { ConversationStore } from "../../storage/conversation/conversation-store.js";
+import { INTERNAL_WINDOW_SOURCE } from "../../storage/memory/evidence.js";
+import {
+  ConversationStore,
+  type StoryContinueIntentRecord,
+} from "../../storage/conversation/conversation-store.js";
+import {
+  LatestMessageOperations,
+  type EditLatestUserMessageResult,
+  type SoftDeleteLatestMessageResult,
+  type LatestMessageView,
+  type LatestRoundResolution,
+  type LatestRoundWriteState,
+  type TurnMutationSignal,
+} from "../../storage/conversation/latest-message-operations.js";
+import { discardUndeliveredDialogueBatchesForMessages } from "../../storage/conversation/dialogue-batches.js";
+import {
+  TaskReplyRequests,
+  taskAwaitsUserReply,
+} from "../../storage/conversation/task-reply-requests.js";
 import type { AutonomyService } from "./autonomy-service.js";
 import type { CredentialResolver } from "../resources/credential-resolver.js";
 import { InputStateRegistry } from "./input-state.js";
@@ -43,6 +67,7 @@ import { ConversationExecutionRunner } from "./conversation-execution-runner.js"
 import { ConversationScheduler } from "./conversation-scheduler.js";
 import { StaticTokenCountCache } from "./context-budget.js";
 import {
+  adjustWindowContextAfterMutation,
   tryCommitWindowSummary,
   type ProposedWindowCompaction,
   type WindowCyclePolicy,
@@ -98,6 +123,85 @@ export interface SubmitConversationResult extends SubmitMessageResult {
   decisionScheduled: boolean;
   /** 未安排回复时的可读原因；已安排或重复找回且可调度时为 null。 */
   waitReason: ConversationWaitReason | null;
+}
+
+/** DL-203：无用户消息的故事自动推进提交结果。 */
+export interface SubmitStoryContinueResult {
+  intent: StoryContinueIntentRecord;
+  duplicate: boolean;
+  decisionScheduled: boolean;
+  waitReason: ConversationWaitReason | null;
+}
+
+/**
+ * DL-204：操作后最新轮的紧凑快照。
+ * 只给前端标识与状态，不复制正文历史。
+ */
+export interface LatestRoundSnapshot {
+  roleId: string;
+  windowId: string;
+  executionId: string | null;
+  latestMessageId: string;
+  state: LatestRoundWriteState;
+  messageIds: string[];
+  deletedMessageIds: string[];
+}
+
+/** DL-204：编辑末轮用户消息的响应；正文只返回目标消息本身。 */
+export interface LatestMessageEditResponse {
+  message: LatestMessageView;
+  previousContent: string;
+  round: LatestRoundSnapshot;
+}
+
+/** DL-204：软删除末轮消息的响应；重复删除仍返回首次的 deletedAt。 */
+export interface LatestMessageDeleteResponse {
+  message: LatestMessageView;
+  alreadyDeleted: boolean;
+  round: LatestRoundSnapshot;
+}
+
+/** DL-204：重新生成的响应；只返回轮次快照与调度状态，不复制正文。 */
+export interface LatestMessageRegenerateResponse {
+  round: LatestRoundSnapshot;
+  regenerating: boolean;
+  decisionScheduled: boolean;
+  waitReason: ConversationWaitReason | null;
+}
+
+function latestRoundSnapshot(round: LatestRoundResolution): LatestRoundSnapshot {
+  return {
+    roleId: round.roleId,
+    windowId: round.windowId,
+    executionId: round.latestExecutionId,
+    latestMessageId: round.latestMessageId,
+    state: round.state,
+    messageIds: round.roundMessages.map((message) => message.messageId),
+    deletedMessageIds: round.roundMessages
+      .filter((message) => message.deletedAt !== null)
+      .map((message) => message.messageId),
+  };
+}
+
+/**
+ * DL-208：只有真实登记且任务仍在等待用户时才投影 `awaitingReply`。
+ * 旧暂停任务没有登记记录，因此不会凭任务状态伪造待回复。
+ */
+function withAwaitingReply(
+  requests: TaskReplyRequests,
+  task: TaskRecord,
+): TaskRecord {
+  if (
+    !taskAwaitsUserReply({
+      status: task.status,
+      continuable: task.continuable,
+      waitReason: task.waitReason,
+    })
+  ) {
+    return task;
+  }
+  const awaiting = requests.awaitingReply(task.taskId);
+  return awaiting === null ? task : { ...task, awaitingReply: awaiting };
 }
 
 export class ConversationService {
@@ -223,6 +327,7 @@ export class ConversationService {
       catalogClosePending: new Set(),
       activeStreams: new Map(),
       blockedWindows: new Set(),
+      resumeTasksByWindow: new Map(),
       windowCompactions: new Map(),
       closed: false,
     };
@@ -300,9 +405,45 @@ export class ConversationService {
     windowId: string,
     input: SubmitMessageInput,
   ): SubmitConversationResult {
-    const result = this.roleAccess.withStore(roleId, (storage) =>
-      storage.business.submitMessage(roleId, windowId, input, this.now().toISOString()),
-    );
+    // DL-208：带提问消息编号时，答复写入与本次等待结算在同一事务内完成；
+    // 校验失败整体回滚，普通发送路径（无 replyToMessageId）保持原行为。
+    let resumedTaskId: string | null = null;
+    const replyToMessageId = input.replyToMessageId;
+    const result = this.roleAccess.withStore(roleId, (storage) => {
+      const now = this.now().toISOString();
+      if (replyToMessageId === undefined) {
+        return storage.business.submitMessage(roleId, windowId, input, now);
+      }
+      const db = storage.business.db;
+      return db.transaction(() => {
+        const submitted = storage.business.submitMessage(
+          roleId,
+          windowId,
+          input,
+          now,
+        );
+        const settled = new TaskReplyRequests(db, roleId).settleByMessage({
+          anchorMessageId: replyToMessageId,
+          replyMessageId: submitted.message.messageId,
+          windowId,
+          now,
+        });
+        if (settled === null) {
+          throw new AppError(
+            409,
+            "TASK_REPLY_NOT_PENDING",
+            "这条提问已处理或对应任务已不再等待，本次答复未保存",
+            { replyToMessageId },
+          );
+        }
+        resumedTaskId = settled.request.taskId;
+        return submitted;
+      })();
+    });
+    if (resumedTaskId !== null) {
+      // 同一提交已把答复绑定到原任务：调度优先接回该 taskId，不另开任务链。
+      this.scheduler.focusTaskResume(roleId, windowId, resumedTaskId);
+    }
     if (result.duplicate) {
       // 响应丢失后的重试：已有消息按当前角色与模型状态重新尝试调度。
       // 用户用原提交标识再次提交就是明确的重试意图，解除此前的窗口阻塞，
@@ -319,6 +460,10 @@ export class ConversationService {
     }
     this.state.blockedWindows.delete(windowKey(roleId, windowId));
     this.scheduler.supersedeWindow(roleId, windowId);
+    // 普通发送优先于尚未领取的故事自动推进；作废遗留意图，避免落后再写一轮。
+    this.context.withConversationStore(roleId, (store) =>
+      store.cancelPendingStoryContinues(windowId, this.now().toISOString()),
+    );
     const decisionScheduled = this.scheduler.schedule(roleId);
     return {
       ...result,
@@ -329,19 +474,181 @@ export class ConversationService {
     };
   }
 
-  /** 只重派当前失败尝试所对应的已收消息，过时的按钮不能唤醒其他消息。 */
-  retryFailedReply(roleId: string, windowId: string, messageId: string, executionId: string): SubmitConversationResult {
-    const message = this.context.withConversationStore(roleId, (store) => {
+  /**
+   * DL-204：按消息编号编辑当前直接窗口最新轮的用户消息。
+   *
+   * 只改文字与更新时间，不触发重新生成；轮次身份、提交标识与哈希保持不变。
+   */
+  editLatestUserMessage(
+    roleId: string,
+    windowId: string,
+    messageId: string,
+    content: string,
+  ): LatestMessageEditResponse {
+    const now = this.now().toISOString();
+    this.prepareEditCleanup(roleId, windowId, messageId, content);
+    const result: EditLatestUserMessageResult = this.roleAccess.withStore(
+      roleId,
+      (storage) => {
+        const db = storage.business.db;
+        const store = new ConversationStore(db, roleId, this.timeZone);
+        return new LatestMessageOperations(
+          db,
+          roleId,
+        ).editLatestUserMessage({
+          messageId,
+          content,
+          windowId,
+          now,
+          onMutated: (signal) =>
+            this.applyTurnMutation(db, store, windowId, signal, now),
+        });
+      },
+    );
+    return {
+      message: result.message,
+      previousContent: result.previousContent,
+      round: latestRoundSnapshot(result.round),
+    };
+  }
+
+  /**
+   * DL-204：按消息编号软删除当前直接窗口最新轮的消息。
+   *
+   * 用户消息与助手回复各自独立，不连带删除另一侧；不物理清理、不复用 sequence。
+   */
+  softDeleteLatestMessage(
+    roleId: string,
+    windowId: string,
+    messageId: string,
+  ): LatestMessageDeleteResponse {
+    const now = this.now().toISOString();
+    this.prepareDeleteCleanup(roleId, windowId, messageId);
+    const result: SoftDeleteLatestMessageResult = this.roleAccess.withStore(
+      roleId,
+      (storage) => {
+        const db = storage.business.db;
+        const store = new ConversationStore(db, roleId, this.timeZone);
+        return new LatestMessageOperations(
+          db,
+          roleId,
+        ).softDeleteLatestMessage({
+          messageId,
+          windowId,
+          now,
+          onMutated: (signal) =>
+            this.applyTurnMutation(db, store, windowId, signal, now),
+        });
+      },
+    );
+    return {
+      message: result.message,
+      alreadyDeleted: result.alreadyDeleted,
+      round: latestRoundSnapshot(result.round),
+    };
+  }
+
+  /**
+   * DL-204：按消息编号重新生成当前直接窗口的最后一轮回复。
+   *
+   * 复用本轮已保存（可能已编辑）的真实用户消息，不写入新用户气泡；
+   * 校验与入队由 {@link LatestMessageOperations.prepareRegenerateLatestRound}
+   * 在同一短事务内完成，随后沿用既有调度领取。原回复在失败时恢复，
+   * 成功时由执行终态结算为软删除。
+   */
+  regenerateLatestReply(
+    roleId: string,
+    windowId: string,
+    messageId: string,
+  ): LatestMessageRegenerateResponse {
+    const now = this.now().toISOString();
+    this.prepareRegenerateCleanup(roleId, windowId, messageId);
+    const prepared = this.roleAccess.withStore(roleId, (storage) => {
+      const db = storage.business.db;
+      const store = new ConversationStore(db, roleId, this.timeZone);
+      return new LatestMessageOperations(
+        db,
+        roleId,
+      ).prepareRegenerateLatestRound({
+        messageId,
+        windowId,
+        now,
+        onMutated: (signal) =>
+          this.applyTurnMutation(db, store, windowId, signal, now),
+      });
+    });
+    this.state.blockedWindows.delete(windowKey(roleId, windowId));
+    const reason = this.scheduler.roleWaitReason(roleId, windowId);
+    const decisionScheduled =
+      reason === null ? this.scheduler.schedule(roleId) : false;
+    return {
+      round: latestRoundSnapshot(prepared.round),
+      regenerating: true,
+      decisionScheduled,
+      waitReason: decisionScheduled ? null : (reason ?? "QUEUE_PENDING"),
+    };
+  }
+
+  /**
+   * DL-204：按消息编号重派当前失败目标。
+   *
+   * 直接重调度已保存的消息，不再次提交，因此不会被编辑后的正文与原
+   * submission hash 比较拦住；旧客户端仍可携带 executionId 防止过期点击。
+   */
+  retryFailedReply(
+    roleId: string,
+    windowId: string,
+    messageId: string,
+    executionId?: string,
+  ): SubmitConversationResult {
+    const message = this.roleAccess.withStore(roleId, (storage) => {
+      const store = new ConversationStore(
+        storage.business.db,
+        roleId,
+        this.timeZone,
+      );
+      // 先按窗口归属读取目标，跨窗口点击继续返回 MESSAGE_NOT_FOUND。
       const { message } = store.getMessageDetail(windowId, messageId);
       const failed = store.getFailedReply(windowId);
-      if (failed?.messageId !== messageId || failed.executionId !== executionId || !message.submissionId) {
-        throw new AppError(409, "REPLY_RETRY_STALE", "这条消息的处理状态已更新，请查看最新回复。");
+      if (
+        failed === null ||
+        failed.messageId !== messageId ||
+        (executionId !== undefined && failed.executionId !== executionId)
+      ) {
+        throw new AppError(
+          409,
+          "REPLY_RETRY_STALE",
+          "这条消息的处理状态已更新，请查看最新回复。",
+        );
+      }
+      // 已软删除的末轮消息不再具备重试目标；读取过滤留给后续批次，
+      // 这里只阻止把 tombstone 重新唤醒成一条新回复。
+      const round = new LatestMessageOperations(
+        storage.business.db,
+        roleId,
+      ).resolveLatestRound(messageId, windowId);
+      if (round.target.deletedAt !== null) {
+        throw new AppError(
+          409,
+          "REPLY_RETRY_STALE",
+          "这条消息的处理状态已更新，请查看最新回复。",
+        );
       }
       return message;
     });
-    return this.submitMessage(roleId, windowId, {
-      submissionId: message.submissionId!, content: message.content, sourcePlatform: message.sourcePlatform,
-    });
+    // 与已接收消息的重试一致：解除窗口阻塞后按当前角色与模型状态重新调度。
+    this.state.blockedWindows.delete(windowKey(roleId, windowId));
+    const reason = this.scheduler.roleWaitReason(roleId, windowId);
+    const decisionScheduled =
+      reason === null ? this.scheduler.schedule(roleId) : false;
+    return {
+      message,
+      duplicate: true,
+      decisionScheduled,
+      waitReason: decisionScheduled
+        ? null
+        : (reason ?? "QUEUE_PENDING"),
+    };
   }
 
   /** 角色已停止时仍能确认原提交是否入库。 */
@@ -353,6 +660,84 @@ export class ConversationService {
     return this.roleAccess.withStore(roleId, (storage) =>
       storage.business.findMessageBySubmission(windowId, submissionId),
     );
+  }
+
+  /** 按提交标识找回已接收的故事续写意图（活动停止后仍可确认）。 */
+  findSubmittedStoryIntent(
+    roleId: string,
+    windowId: string,
+    submissionId: string,
+  ): StoryContinueIntentRecord | null {
+    return this.context.withConversationStore(roleId, (store) =>
+      store.findStoryContinueIntent(windowId, submissionId),
+    );
+  }
+
+  /**
+   * 故事自动推进入口守卫：窗口须属于该角色、处于故事模式且已开启自动推进。
+   * 角色活动门禁由 HTTP 路由在真正新建意图前调用，已存在意图的重试可跳过。
+   */
+  assertCanStoryContinue(roleId: string, windowId: string): void {
+    const window = this.roleAccess.withStore(roleId, (storage) =>
+      storage.business.getWindow(roleId, windowId),
+    );
+    // 内部自主窗口不属于用户直接对话，即使历史数据里带着故事标记也不允许手动推进。
+    if (window.source.trim() === INTERNAL_WINDOW_SOURCE) {
+      throw new WindowSourceReservedError(window.source);
+    }
+    if (window.dialogueMode !== "story") {
+      throw new StoryModeRequiredError(windowId);
+    }
+    if (!window.storyAutoContinue) {
+      throw new StoryAutoContinueDisabledError(windowId);
+    }
+  }
+
+  /**
+   * 提交一次无用户消息的故事自动推进（DL-203）。
+   * 以 `submissionId` 幂等；不写入用户消息行，只持久化播放意图并交给统一调度领取。
+   */
+  submitStoryContinue(
+    roleId: string,
+    windowId: string,
+    input: { submissionId: string },
+  ): SubmitStoryContinueResult {
+    const existing = this.findSubmittedStoryIntent(
+      roleId,
+      windowId,
+      input.submissionId,
+    );
+    if (existing === null) {
+      this.assertCanStoryContinue(roleId, windowId);
+    }
+    const created = this.context.withConversationStore(roleId, (store) =>
+      store.createStoryContinueIntent({
+        windowId,
+        submissionId: input.submissionId,
+        now: this.now().toISOString(),
+      }),
+    );
+    if (created.duplicate) {
+      this.state.blockedWindows.delete(windowKey(roleId, windowId));
+    }
+    let decisionScheduled = false;
+    if (created.intent.status === "pending") {
+      this.state.blockedWindows.delete(windowKey(roleId, windowId));
+      decisionScheduled = this.scheduler.schedule(roleId);
+    }
+    const intent =
+      this.findSubmittedStoryIntent(roleId, windowId, input.submissionId) ??
+      created.intent;
+    const waitReason =
+      intent.status !== "pending" || decisionScheduled
+        ? null
+        : (this.scheduler.storyWaitReason(roleId, windowId) ?? "QUEUE_PENDING");
+    return {
+      intent,
+      duplicate: created.duplicate,
+      decisionScheduled,
+      waitReason,
+    };
   }
 
   /** 回复落库后异步标注句段表情；正文与句段事件不等待标注完成。 */
@@ -474,15 +859,22 @@ export class ConversationService {
   }
 
   listTasks(roleId: string): TaskRecord[] {
-    return this.roleAccess.withStore(roleId, (storage) =>
-      storage.business.listTasks(roleId),
-    );
+    return this.roleAccess.withStore(roleId, (storage) => {
+      const requests = new TaskReplyRequests(storage.business.db, roleId);
+      return storage.business
+        .listTasks(roleId)
+        .map((task) => withAwaitingReply(requests, task));
+    });
   }
 
   getTask(roleId: string, taskId: string): TaskRecord {
-    return this.roleAccess.withStore(roleId, (storage) =>
-      storage.business.getTask(roleId, taskId),
-    );
+    return this.roleAccess.withStore(roleId, (storage) => {
+      const requests = new TaskReplyRequests(storage.business.db, roleId);
+      return withAwaitingReply(
+        requests,
+        storage.business.getTask(roleId, taskId),
+      );
+    });
   }
 
   finishTask(input: {
@@ -713,6 +1105,149 @@ export class ConversationService {
       summaryText: summaryText.trim(),
       coveredUntilSequence: input.targetCoveredUntilSequence,
     };
+  }
+
+  /**
+   * DL-204：写前同步清理三条关联链路（在途滚动摘要、未投递观察批次、目标过场图）。
+   * 仅在只读校验确认为真实变更时调用，避免被拒绝的陈旧操作误伤其他任务。
+   */
+  private cleanupBeforeTurnMutation(input: {
+    roleId: string;
+    windowId: string;
+    messageIds: readonly string[];
+    sceneMessageIds: readonly string[];
+  }): void {
+    this.stopWindowCompaction(input.roleId, input.windowId);
+    this.roleAccess.withStore(input.roleId, (storage) => {
+      discardUndeliveredDialogueBatchesForMessages(
+        storage.business.db,
+        input.roleId,
+        input.messageIds,
+      );
+    });
+    const scenes = this.context.autoScenes;
+    if (scenes === null) {
+      return;
+    }
+    // cancelForMessage 的同步前缀先中止并墓碑化任务，随后才异步等待收尾；
+    // fire-and-forget 也能保证晚到生成结果因状态已非 generating 而不落盘。
+    for (const messageId of new Set(input.sceneMessageIds)) {
+      void scenes
+        .cancelForMessage(input.roleId, input.windowId, messageId)
+        .catch(() => undefined);
+    }
+  }
+
+  private prepareEditCleanup(
+    roleId: string,
+    windowId: string,
+    messageId: string,
+    content: string,
+  ): void {
+    const round = this.roleAccess.withStore(roleId, (storage) =>
+      new LatestMessageOperations(
+        storage.business.db,
+        roleId,
+      ).resolveLatestRound(messageId, windowId),
+    );
+    if (
+      round.state === "writable" &&
+      round.target.sender === "user" &&
+      round.target.deletedAt === null &&
+      round.target.content !== content &&
+      content.trim().length > 0
+    ) {
+      this.cleanupBeforeTurnMutation({
+        roleId,
+        windowId,
+        messageIds: [messageId],
+        sceneMessageIds: [],
+      });
+    }
+  }
+
+  private prepareDeleteCleanup(
+    roleId: string,
+    windowId: string,
+    messageId: string,
+  ): void {
+    const round = this.roleAccess.withStore(roleId, (storage) =>
+      new LatestMessageOperations(
+        storage.business.db,
+        roleId,
+      ).resolveLatestRound(messageId, windowId),
+    );
+    if (round.state === "writable" && round.target.deletedAt === null) {
+      this.cleanupBeforeTurnMutation({
+        roleId,
+        windowId,
+        messageIds: [messageId],
+        sceneMessageIds: [messageId],
+      });
+    }
+  }
+
+  private prepareRegenerateCleanup(
+    roleId: string,
+    windowId: string,
+    messageId: string,
+  ): void {
+    const round = this.roleAccess.withStore(roleId, (storage) =>
+      new LatestMessageOperations(
+        storage.business.db,
+        roleId,
+      ).resolveLatestRound(messageId, windowId),
+    );
+    if (round.state !== "writable") {
+      return;
+    }
+    // 重新生成会以新回复替换本轮最后一条助手回复，撤回其过场图。
+    const reply = [...round.roundMessages]
+      .reverse()
+      .find((message) => message.sender === "assistant");
+    this.cleanupBeforeTurnMutation({
+      roleId,
+      windowId,
+      messageIds: round.roundMessages.map((message) => message.messageId),
+      sceneMessageIds: reply === undefined ? [] : [reply.messageId],
+    });
+  }
+
+  /**
+   * DL-204：在写入事务内同步校正窗口摘要派生状态并追加 `turn_mutated` 事件。
+   * 事件与消息写入同事务，只有真实变更才会到这里。
+   */
+  private applyTurnMutation(
+    db: Database.Database,
+    store: ConversationStore,
+    windowId: string,
+    signal: TurnMutationSignal,
+    now: string,
+  ): void {
+    adjustWindowContextAfterMutation(db, windowId, signal.sequence, now);
+    if (signal.executionId === null) {
+      return;
+    }
+    store.appendStreamEvent({
+      windowId,
+      executionId: signal.executionId,
+      type: "turn_mutated",
+      payload: { messageId: signal.messageId, operation: signal.operation },
+      now,
+    });
+  }
+
+  /** 同步中止并移除该窗口的在途滚动摘要整理，防止其提交已失效的覆盖区间。 */
+  private stopWindowCompaction(roleId: string, windowId: string): void {
+    const key = windowKey(roleId, windowId);
+    const entry = this.state.windowCompactions.get(key);
+    if (entry === undefined) {
+      return;
+    }
+    entry.controller.abort();
+    if (this.state.windowCompactions.get(key) === entry) {
+      this.state.windowCompactions.delete(key);
+    }
   }
 
   streamEvents(input: StreamEventsInput): Promise<void> {

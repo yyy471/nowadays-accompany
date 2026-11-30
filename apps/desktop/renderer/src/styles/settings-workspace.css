@@ -1,4 +1,4 @@
-/* ds-allow-file: ds/color=33, ds/shadow=15 — color：配置书的封面/书脊/丝带是昼夜两套艺术色（--cfg-*），与语义色不同值；待设计确认再入令牌；shadow：书页/纸片投影用 color-mix 配色的逐件几何（负扩散、偏移），暂不并入 rest/hover/raised/overlay */
+/* ds-allow-file: ds/color=33, ds/shadow=15, ds/font-size=10 — color：配置书的封面/书脊/丝带是昼夜两套艺术色（--cfg-*），与语义色不同值；待设计确认再入令牌；shadow：书页/纸片投影用 color-mix 配色的逐件几何（负扩散、偏移），暂不并入 rest/hover/raised/overlay；font-size：配置书 9–11px 的编号/页脚辅助字，待主题 CSS 拆分（G7）后收敛 */
 /* 角色配置与设置共用 v6 书本和纸笺。 */
 .config-workspace {
   --cfg-ink:var(--nd-semantic-color-text); --cfg-muted:var(--nd-semantic-color-text-muted);
@@ -80,7 +80,7 @@
 .config-leaf-head { display:flex; justify-content:space-between; align-items:center; gap:12px; height:48px; margin:0 28px 0 24px; border-bottom:1px solid color-mix(in srgb,var(--cfg-line) 80%,transparent); font-size:12px; color:var(--cfg-muted); }.config-crumb { display:flex; align-items:center; gap:7px; overflow:hidden; white-space:nowrap; }.config-crumb i { font-style:normal; opacity:.6; }.config-crumb b { color:var(--cfg-accent); }.config-folio { font:11px var(--nd-semantic-font-code); white-space:nowrap; }
 .config-crumb-role{min-width:0;max-width:160px;overflow:hidden;text-overflow:ellipsis}
 .config-leaf-body { min-height:0; overflow:auto; padding:16px 28px 18px 24px; scrollbar-width:thin; scrollbar-color:color-mix(in srgb,var(--nd-semantic-color-line-control) 65%,transparent) transparent; }.config-prose h2 { margin:6px 0 4px; font:700 28px/36px var(--nd-semantic-font-heading); }.config-prose p { color:var(--cfg-muted); line-height:1.55; }.config-prose .field { margin:14px 0; }.config-prose .ui-input,.config-prose .ui-textarea,.config-prose .ui-select { width:100%; box-sizing:border-box; }
-.config-leaf-foot { display:flex; align-items:center; gap:10px; min-height:52px; margin:0 28px 0 24px; border-top:1px dashed var(--cfg-line); color:var(--cfg-muted); font-size:12px; }.config-leaf-foot span { flex:1; }
+.config-leaf-foot { display:flex; align-items:center; gap:10px; min-height:52px; margin:0 28px 0 24px; border-top:1px dashed var(--cfg-line); color:var(--cfg-muted); font-size:12px; }.config-leaf-foot>.config-leaf-foot-label,.config-leaf-foot>.config-profile-write-status { flex:1; min-width:0; }
 .config-section-heading { display:flex; flex-direction:column; align-items:flex-start; padding:0 0 14px; }.config-section-heading small { display:inline-flex; align-items:center; gap:8px; font:var(--nd-semantic-type-caption-size)/16px var(--nd-semantic-font-code); letter-spacing:.08em; color:var(--cfg-accent); }.config-section-heading small i { display:grid; place-items:center; min-width:22px; height:18px; border:1px solid color-mix(in srgb,var(--cfg-accent) 55%,var(--cfg-line)); border-radius:var(--nd-semantic-radius-chip); font-style:normal; font-size:10px; }.config-section-heading p { margin:0; font-size:12.5px; line-height:19px; max-width:68ch; }
 .config-active-note { display:flex; align-items:center; gap:10px; padding:8px 10px; margin-bottom:10px; border:1px solid color-mix(in srgb,var(--cfg-accent) 30%,var(--cfg-line)); border-radius:var(--nd-semantic-radius-action); background:color-mix(in srgb,var(--cfg-selection) 45%,var(--cfg-paper)); font-size:12px; }.config-active-note>span { color:var(--cfg-accent); }.config-active-note p { flex:1; margin:0; color:var(--cfg-ink); }.config-active-note button { flex:none; }
 .config-ledger { display:grid; grid-template-columns:140px minmax(0,1fr); gap:14px; padding:15px 0; border-top:1px solid var(--cfg-line); }.config-ledger-label { display:flex; flex-direction:column; }.config-ledger-label small { color:var(--cfg-muted); font-size:var(--nd-semantic-type-caption-size); line-height:18px; }.config-inline-hint { display:inline-block; margin-left:10px; color:var(--cfg-muted); }.config-prose .config-ledger .ui-input { max-width:280px; }.config-prose .config-ruled { background-image:repeating-linear-gradient(180deg,transparent 0 23px,color-mix(in srgb,var(--cfg-line) 70%,transparent) 23px 24px); line-height:24px; }
@@ -403,8 +403,7 @@ html[data-config-switching] .studio-shell *,html[data-config-switching] .studio-
 
 /* 摘要片段覆盖工作区通用按钮外观；保留原生按钮语义与焦点。 */
 .config-workspace button.config-chip-v:not(.ui-button),.config-workspace button.config-chip-k:not(.ui-button){display:inline;min-height:0;border:0;margin:0;padding:0;background:none;font:inherit;color:inherit;text-align:left;box-shadow:none}
-.config-workspace button.config-sum-edit:not(.ui-button){display:inline-flex;align-items:center;gap:6px;box-sizing:border-box;height:28px;padding:0 10px;border:1px solid var(--cfg-line);background:transparent;color:var(--cfg-muted);font:600 12px var(--nd-semantic-font-body);transform:translateX(4px);transition:opacity var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out),transform var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out)}
-.config-sum:hover button.config-sum-edit,.config-sum:focus-within button.config-sum-edit,.config-workspace button.config-sum-edit:focus-visible{transform:none}
+.config-workspace button.config-sum-edit:not(.ui-button){display:inline-flex;align-items:center;gap:6px;box-sizing:border-box;height:28px;padding:0 10px;border:1px solid var(--cfg-line);background:transparent;color:var(--cfg-muted);font:600 12px var(--nd-semantic-font-body);transition:opacity var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out)}
 .config-leaf-head{height:44px}
 @media(max-width:900px){
   .config-plate{grid-template-rows:auto minmax(0,1fr)}
@@ -437,6 +436,7 @@ html[data-config-switching] .studio-shell *,html[data-config-switching] .studio-
 .config-status-poster[data-state="stopping"] .ui-dot:before,.config-status-poster[data-state="resuming"] .ui-dot:before{animation:config-status-pulse var(--nd-semantic-motion-decay) var(--nd-semantic-motion-ease-standard) infinite alternate}
 @keyframes config-status-pulse{from{opacity:1}to{opacity:.25}}
 .config-status-error{color:var(--nd-semantic-color-danger)!important;font-size:var(--nd-semantic-type-caption-size);line-height:16px}
+.config-status-hint{color:var(--cfg-muted);font-size:var(--nd-semantic-type-caption-size);line-height:16px}
 .config-status-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;padding:0;border:0}
 .config-workspace .config-status-actions .config-status-link:not(.ui-button){padding:0;border:0;background:none;color:var(--cfg-accent);font-size:12px!important}
 .config-workspace .config-status-refresh:not(.ui-button){display:grid;place-items:center;width:28px;height:28px;padding:0;border:1px solid var(--cfg-line);border-radius:var(--nd-semantic-radius-round);background:transparent;color:var(--cfg-muted)}
@@ -456,7 +456,7 @@ html[data-config-switching] .studio-shell *,html[data-config-switching] .studio-
 .config-leaf-foot[data-empty="true"]:has(.config-pause-feedback){height:auto;min-height:52px;margin:0 28px 0 24px;border-top:1px dashed var(--cfg-line);overflow:visible}
 .config-pause-feedback{display:flex;align-items:center;gap:10px;min-width:0;width:100%;color:var(--cfg-muted);font-size:12px}
 .config-pause-feedback>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.config-workspace .config-pause-feedback .config-resume-save:not(.ui-button){border:0;padding:0;background:none;color:var(--cfg-accent);white-space:nowrap}
+.config-pause-feedback>.config-pause-resume>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:900px){.config-leaf-foot[data-empty="true"]:has(.config-pause-feedback){min-height:42px;margin:0 14px}}
 
 .config-leaf-foot,.config-leaf-foot[data-empty="true"]:has(.config-pause-feedback){min-height:0;height:auto;overflow:hidden}

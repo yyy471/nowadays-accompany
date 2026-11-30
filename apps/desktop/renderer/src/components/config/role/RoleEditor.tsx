@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { api, ApiError } from '../../../api';
 import { errorText } from '../../../lib/error-text';
 import type { Outfit, RoleDetail } from '../../../types';
-import { Button, Field, Icon, Input, Select, StatusDot, Switch, Textarea, announceLive, readMotionTime, readMotionValue } from '../../../ui';
+import { Button, Field, Icon, Input, Select, StatusDot, Switch, Textarea, announceLive, readMotionPx, readMotionTime, readMotionValue } from '../../../ui';
 import { AppearancePanel } from '../../appearance/AppearancePanel';
 import { useSheet } from '../sheet/sheet-context';
 import { useWrite } from '../write-runner';
@@ -13,7 +13,7 @@ import { WorkspaceNotesPanel } from './WorkspaceNotesPanel';
 import { ProbeFeedback } from '../ProbeFeedback';
 import { Sheet } from '../sheet/Sheet';
 import { chatRowStatus, memoryRowStatus, quotaLimitBad, rowDotVisible } from '../summary';
-import { MediaStateRow, RoleSaveActions, type MediaSummaryStatus } from '../MediaSheet';
+import { FORM_INVALID_HINT, MediaStateRow, RoleSaveActions, type MediaSummaryStatus } from '../MediaSheet';
 import { T1, T2, T6, T19, T23, T25, T28, T29, T33, T34, T36 } from '../config-texts';
 import { VoicePanel } from '../../voice/VoicePanel';
 import { ImagePanel } from '../../image/ImagePanel';
@@ -39,7 +39,7 @@ import {
   type SettingsSection,
 } from '../settings-shared';
 
-export function RoleEditor({ roleId, roleCount, active, activity, activityLoading = false, voiceServiceVersion = 0, voiceServiceEpochs = {}, imageServiceVersion = 0, imageServiceEpochs = {}, section, draft, setDraft, resources, removedResources, resourceError, onEditorState, onOpenSettings, onStartConversation, onPreviewOutfit, onPreviewAsset, onClearPreview, onDeleted, onRefresh, onChangeSection }: { roleId: string; roleCount: number; active: boolean; activity?: Activity; activityLoading?: boolean; voiceServiceVersion?: number; voiceServiceEpochs?: Record<string, number>; imageServiceVersion?: number; imageServiceEpochs?: Record<string, number>; section: RoleSection; draft?: Draft; setDraft: (draft: Draft) => void; resources: Resource[]; removedResources: string[]; resourceError: string; onEditorState: (roleId: string, state: RoleEditorState | null) => void; onOpenSettings: (section: SettingsSection, options?: OpenSettingsOptions) => void; onStartConversation?: (roleId: string) => void; onPreviewOutfit: (outfit: Outfit) => void; onPreviewAsset: (assetId: string) => void; onClearPreview: () => void; onDeleted: (roleId: string, keepHistory: boolean, filesRemoved: boolean) => Promise<void>; onRefresh: () => Promise<void>; onChangeSection: (section: RoleSection) => void }) {
+export function RoleEditor({ roleId, roleCount, active, activity, activityLoading = false, voiceServiceVersion = 0, voiceServiceEpochs = {}, imageServiceVersion = 0, imageServiceEpochs = {}, section, draft, setDraft, resources, removedResources, resourceError, onEditorState, onOpenSettings, onPreviewOutfit, onPreviewAsset, onClearPreview, onDeleted, onRefresh, onChangeSection }: { roleId: string; roleCount: number; active: boolean; activity?: Activity; activityLoading?: boolean; voiceServiceVersion?: number; voiceServiceEpochs?: Record<string, number>; imageServiceVersion?: number; imageServiceEpochs?: Record<string, number>; section: RoleSection; draft?: Draft; setDraft: (draft: Draft) => void; resources: Resource[]; removedResources: string[]; resourceError: string; onEditorState: (roleId: string, state: RoleEditorState | null) => void; onOpenSettings: (section: SettingsSection, options?: OpenSettingsOptions) => void; onPreviewOutfit: (outfit: Outfit) => void; onPreviewAsset: (assetId: string) => void; onClearPreview: () => void; onDeleted: (roleId: string, keepHistory: boolean, filesRemoved: boolean) => Promise<void>; onRefresh: () => Promise<void>; onChangeSection: (section: RoleSection) => void }) {
 
   const write = useWrite();
   const sheetApi = useSheet();
@@ -70,6 +70,11 @@ export function RoleEditor({ roleId, roleCount, active, activity, activityLoadin
   const [budgetRead, setBudgetRead] = useState(0);
   const [savedProfile, setSavedProfile] = useState<Draft | undefined>(draft);
   const [saveBusy, setSaveBusy] = useState(false);
+  // DL-205：保存时先全表校验，字段原因就地显示；底栏只保留通用汇总。
+  const [profileErrors, setProfileErrors] = useState<{ name?: string; definition?: string }>({});
+  const nameRef = useRef<HTMLInputElement>(null);
+  const definitionRef = useRef<HTMLTextAreaElement>(null);
+  const profileInvalid = Boolean(profileErrors.name || profileErrors.definition);
   const guardAction = async <T,>(action: () => Promise<T>, verb = '保存配置', announceSuccess = true): Promise<T> => {
     let response: T | undefined;
     const result = await write.runWrite({ roleIds: [roleId], verb, announceSuccess, commit: async () => { response = await action(); } });
@@ -190,9 +195,21 @@ export function RoleEditor({ roleId, roleCount, active, activity, activityLoadin
     return () => { live = false; };
   }, [roleId, bindingLoaded, bindingBusy, removedResources]);
   useEffect(() => { if (!active) return; if (section === 'look') setLoaded(v => ({ ...v, look: true })); if (section === 'models' || section === 'done') setLoaded(v => ({ ...v, voice: true, image: true })); }, [active, section]);
+  // 校验不进入写入流程，因此不会触发「暂停并保存」；焦点落到第一个失效字段。
+  const validateProfile = (value: Draft) => {
+    const next: { name?: string; definition?: string } = {};
+    if (!value.name.trim()) next.name = '请填写显示名';
+    if (!value.definition.trim()) next.definition = '请填写角色设定';
+    setProfileErrors(next);
+    if (next.name) nameRef.current?.focus({ preventScroll: true });
+    else if (next.definition) definitionRef.current?.focus({ preventScroll: true });
+    return !next.name && !next.definition;
+  };
   const saveProfile = async () => {
-    if (!draft || saveBusy || !draft.name.trim() || !draft.definition.trim()) return;
-    setSaveBusy(true); setDetailError('');
+    if (!draft || saveBusy) return;
+    setDetailError('');
+    if (!validateProfile(draft)) return;
+    setSaveBusy(true); setProfileErrors({});
     try {
       const result = await write.runWrite({
         roleIds: [roleId],
@@ -305,7 +322,6 @@ export function RoleEditor({ roleId, roleCount, active, activity, activityLoadin
   const profileCount = Number(nameDirty) + Number(definitionDirty) + Number(bioDirty);
   const dirtyProfile = profileCount > 0;
   // 人设自动增高（§5）：最小 136，上限 max(140, 窗口高×0.4 与正文可视高−120 的较小者)。
-  const definitionRef = useRef<HTMLTextAreaElement>(null);
   const growDefinition = useCallback(() => {
     const node = definitionRef.current;
     if (!node) return;
@@ -331,6 +347,7 @@ export function RoleEditor({ roleId, roleCount, active, activity, activityLoadin
     const discardProfile = () => {
       if (savedProfile) setDraft(savedProfile);
       setDetailError('');
+      setProfileErrors({});
     };
     const discard = () => {
       discardProfile();
@@ -356,7 +373,8 @@ export function RoleEditor({ roleId, roleCount, active, activity, activityLoadin
     if (!dirtyProfile || !actions) return;
     const duration = readMotionTime(actions, '--nd-semantic-motion-component', 220);
     if (duration <= 0) return;
-    const animation = actions.animate([{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }], {
+    const offset = readMotionPx(actions, '--nd-semantic-motion-detail-page-offset', 4);
+    const animation = actions.animate([{ opacity: 0, transform: `translateY(${offset}px)` }, { opacity: 1, transform: 'none' }], {
       duration, easing: readMotionValue(actions, '--nd-semantic-motion-ease-out', 'ease-out'),
     });
     return () => animation.cancel();
@@ -379,9 +397,9 @@ export function RoleEditor({ roleId, roleCount, active, activity, activityLoadin
     <div hidden={!active || section !== 'profile'} className="config-prose">
       <header className="config-sec-head"><h2 tabIndex={-1}>设定</h2></header>
       {!draft && <MediaStateRow label="设定" loading={!detailError} error={detailError} onRetry={() => setDetailRead(previous => previous + 1)}/>}
-      {draft && <><div className="config-ledger"><div className="config-ledger-label"><b>显示名</b></div><div><div className="config-ctl" data-dirty={nameDirty || undefined}><Input aria-label="显示名" aria-describedby={draft.isBuiltin ? `config-builtin-name-${roleId}` : undefined} disabled={saveBusy} value={draft.name} maxLength={200} onChange={event => setDraft({ ...draft, name: event.target.value })}/></div>{draft.isBuiltin && <small className="config-inline-hint" id={`config-builtin-name-${roleId}`}>常驻主角色 · 默认保留</small>}</div></div>
+      {draft && <><Field label="显示名" error={profileErrors.name}><div className="config-ctl" data-dirty={nameDirty || undefined}><Input ref={nameRef} aria-label="显示名" aria-describedby={draft.isBuiltin ? `config-builtin-name-${roleId}` : undefined} disabled={saveBusy} value={draft.name} maxLength={200} onChange={event => { const name = event.target.value; setDraft({ ...draft, name }); if (profileErrors.name && name.trim()) setProfileErrors(previous => ({ ...previous, name: undefined })); }}/></div>{draft.isBuiltin && <small className="config-inline-hint" id={`config-builtin-name-${roleId}`}>常驻主角色 · 默认保留</small>}</Field>
       {draft.isBuiltin && <div className="config-ledger"><div className="config-ledger-label"><b>人物介绍</b></div><div className="config-ctl" data-dirty={bioDirty || undefined}><Textarea aria-label="人物介绍" disabled={saveBusy} rows={3} value={draft.bio} onChange={event => setDraft({ ...draft, bio: event.target.value })}/></div></div>}
-      <div className="config-ledger"><div className="config-ledger-label"><b>人设</b></div><div><div className="config-ctl" data-dirty={definitionDirty || undefined}><Textarea ref={definitionRef} aria-label="角色设定" aria-describedby="config-definition-count" className="config-ruled" disabled={saveBusy} rows={4} value={draft.definition} onChange={event => setDraft({ ...draft, definition: event.target.value })}/></div><div className="config-field-foot"><span/><span className="config-count" id="config-definition-count"><b>{draft.definition.length}</b> 字</span></div></div></div>
+      <Field label="人设" error={profileErrors.definition}><div className="config-ctl" data-dirty={definitionDirty || undefined}><Textarea ref={definitionRef} aria-label="角色设定" aria-describedby="config-definition-count" className="config-ruled" disabled={saveBusy} rows={4} value={draft.definition} onChange={event => { const definition = event.target.value; setDraft({ ...draft, definition }); if (profileErrors.definition && definition.trim()) setProfileErrors(previous => ({ ...previous, definition: undefined })); }}/></div><div className="config-field-foot"><span/><span className="config-count" id="config-definition-count"><b>{draft.definition.length}</b> 字</span></div></Field>
       <RoleDeleteEntry roleCount={roleCount} isBuiltin={draft.isBuiltin}/>
       <RoleSheetHost active={active} roleId={roleId} roleName={draft.name} roleCount={roleCount} needsPause={activity?.state !== 'stopped'} onDeleted={onDeleted}/></>}
     </div>
@@ -416,10 +434,11 @@ export function RoleEditor({ roleId, roleCount, active, activity, activityLoadin
       </div>)}</div>
     </div>
   </div>{active && section === 'profile' && draft && dirtyProfile && footer && createPortal(<>
-    {(detailError || saveBusy) && <span className={`config-profile-write-status${detailError ? ' config-sheet-error' : ''}`} role={detailError ? 'alert' : undefined}>{detailError || (profilePausing ? write.pauseNotice || T29.pausing : T29.saving)}</span>}
+    {/* 暂停提示只由页脚的 PausedRolesFooter 提供，这里不再重复；保留 DL-205 的字段汇总提示与保存态。 */}
+    {(detailError || (saveBusy && !profilePausing) || profileInvalid) && <span className={`config-profile-write-status${detailError ? ' config-sheet-error' : ''}`} role={detailError ? 'alert' : undefined}>{detailError || (saveBusy ? T29.saving : FORM_INVALID_HINT)}</span>}
     <div className="config-profile-actions" ref={profileActions}>
-      <Button variant="ghost" disabled={saveBusy || write.busy} onClick={() => { if (savedProfile) setDraft(savedProfile); }}>{T6.discard}</Button>
-      <Button busy={saveBusy} disabled={!saveBusy && (write.busy || write.resuming || !draft.name.trim() || !draft.definition.trim())} onClick={() => void saveProfile()}>
+      <Button variant="ghost" disabled={saveBusy || write.busy} onClick={() => { if (savedProfile) { setDraft(savedProfile); setProfileErrors({}); } }}>{T6.discard}</Button>
+      <Button busy={saveBusy} disabled={!saveBusy && (write.busy || write.resuming)} onClick={() => void saveProfile()}>
         {saveBusy ? profilePausing ? T29.pausing : T29.saving : detailError ? T29.retry('保存') : activity?.state === 'stopped' ? T6.save(profileCount) : T6.pauseAndSave(profileCount)}
       </Button>
     </div>
@@ -492,24 +511,30 @@ function ExtSheetHosts({ active, resources, draft, setDraft, bindings, loaded, n
 /** 自主额度纸笺：紧凑形态只含「每日额度」组，含 T28 校验与「不限制」。 */
 function QuotaSheetHost({ active, budget, draft, setDraft, notice, error, pause, busy, onSave }: { active: boolean; budget: { usedPoints: number; dailyLimit: number; unlimited: boolean; localDate: string }; draft: { dailyLimit: number; unlimited: boolean }; setDraft: (next: { dailyLimit: number; unlimited: boolean }) => void; notice: string; error: string; pause: boolean; busy: boolean; onSave: () => Promise<void> }) {
   const { sheet, setDirty, setBusy, discardToken, closedId } = useSheet();
+  const quotaRef = useRef<HTMLInputElement>(null);
+  const [showError, setShowError] = useState(false);
   const open = active && sheet?.id === 'quota';
   const invalid = quotaLimitBad(draft);
   const count = Number(!draft.unlimited && draft.dailyLimit !== budget.dailyLimit) + Number(draft.unlimited !== budget.unlimited);
   useEffect(() => { if (open) { setDirty(count > 0, count); setBusy(busy); } }, [open, count, busy, setDirty, setBusy]);
+  // 修正后即时收起字段原因；重新变为无效时等下一次提交再显示。
+  useEffect(() => { if (!invalid) setShowError(false); }, [invalid]);
   useEffect(() => {
     if (!active || !discardToken || closedId !== 'quota') return;
     setDraft({ dailyLimit: budget.dailyLimit, unlimited: budget.unlimited });
+    setShowError(false);
   }, [discardToken]);
-  return <Sheet idPrefix="quota" enabled={active} footer={<RoleSaveActions count={count} pause={pause} busy={busy} invalid={invalid} error={error} onSave={() => void onSave()}/>}>
+  return <Sheet idPrefix="quota" enabled={active} footer={<RoleSaveActions count={count} pause={pause} busy={busy} invalid={invalid} error={error} onInvalidSubmit={() => { setShowError(true); quotaRef.current?.focus({ preventScroll: true }); }} onSave={() => void onSave()}/>}>
     {open && <div className="config-sheet-groups">
       <div className="config-grp" data-sheet-group>
         <div className="config-grp-label"><b>每日额度</b><small>{budget.localDate} · 本机 00:00 重置</small></div>
         <div>
-          <div className="config-quota-input">
-            <Input type="number" min={1} max={1000000} step={1} disabled={busy || draft.unlimited} value={draft.dailyLimit === 0 ? '' : String(draft.dailyLimit)} aria-label="每日额度" aria-invalid={invalid || undefined} aria-describedby={invalid ? 'quota-error' : undefined} data-sheet-focus onChange={event => setDraft({ ...draft, dailyLimit: Number(event.target.value) })}/>
-            <label className="config-sheet-check"><input type="checkbox" disabled={busy} checked={draft.unlimited} onChange={event => setDraft({ ...draft, unlimited: event.target.checked })}/> 不限制</label>
-          </div>
-          {invalid && <p className="config-sheet-error" id="quota-error">{T28}</p>}
+          <Field label="每日额度" error={invalid && showError ? T28 : undefined}>
+            <div className="config-quota-input">
+              <Input ref={quotaRef} type="number" min={1} max={1000000} step={1} disabled={busy || draft.unlimited} value={draft.dailyLimit === 0 ? '' : String(draft.dailyLimit)} aria-label="每日额度" data-sheet-focus onChange={event => setDraft({ ...draft, dailyLimit: Number(event.target.value) })}/>
+              <label className="config-sheet-check"><input type="checkbox" disabled={busy} checked={draft.unlimited} onChange={event => setDraft({ ...draft, unlimited: event.target.checked })}/> 不限制</label>
+            </div>
+          </Field>
           {notice && <p className="config-sheet-note" role="status">{notice}</p>}
         </div>
       </div>
@@ -583,7 +608,7 @@ function ModelSheetHost({ active, draft, setDraft, resources, bindings, loaded, 
   onReload?: () => Promise<void>;
   onSave: (scope: 'models' | 'ext', options?: { enableAfterSave?: boolean }) => Promise<void>;
 }) {
-  const { sheet, requestClose, setDirty, setBusy, discardToken, closedId } = useSheet();
+  const { sheet, requestClose, open, setDirty, setBusy, discardToken, closedId } = useSheet();
   const kind = active && sheet !== null && sheet.id.startsWith('model:') ? (sheet.id.startsWith('model:chat') ? 'chat' : 'memory') : null;
   const group = kind === 'chat' ? (sheet?.id === 'model:chat:test' ? 'test' : sheet?.id === 'model:chat:service' ? 'service' : null) : null;
   const defaultEnableAfterSave = shouldDefaultEnableOnChatBind({
@@ -592,6 +617,8 @@ function ModelSheetHost({ active, draft, setDraft, resources, bindings, loaded, 
   });
   // 未触碰时跟随默认勾选；每次打开对话纸笺重新回到默认。
   const [enableAfterSave, setEnableAfterSave] = useState<boolean | null>(null);
+  // DL-205：显式提交后才在字段内标出模型绑定错误。
+  const [showModelErrors, setShowModelErrors] = useState(false);
   const openedChatId = useRef<string | null>(null);
   useEffect(() => {
     const id = sheet?.id ?? null;
@@ -617,6 +644,7 @@ function ModelSheetHost({ active, draft, setDraft, resources, bindings, loaded, 
     setDraft(previous => closedId.startsWith('model:chat')
       ? { ...previous, chatResource: chat?.resourceId || '', chatModel: chat?.modelName || '' }
       : { ...previous, memoryResource: memory?.resourceId || '', memoryModel: memory?.modelName || '' });
+    setShowModelErrors(false);
   }, [discardToken]);
   const options = resources.filter(item => item.kind === 'model');
   const probe = kind === 'chat' ? chatProbe : memoryProbe;
@@ -633,10 +661,28 @@ function ModelSheetHost({ active, draft, setDraft, resources, bindings, loaded, 
   const service = options.find(item => item.resourceId === resourceId);
   const missing = !!resourceId && !service;
   const canBindAndEnable = kind === 'chat' && canEnableAfterSave && !!resourceId && !missing && !!modelName.trim();
+  // DL-205：已选服务需有模型 ID；原服务被删时在服务项内标出。显式提交后才显示。
+  const serviceError = missing ? T34.value : undefined;
+  const modelError = resourceId && !modelName.trim() ? '请填写模型 ID。' : undefined;
+  const fieldInvalid = Boolean(serviceError || modelError);
+  const focusModelError = () => {
+    setShowModelErrors(true);
+    // 紧凑的「连接测试」组不含服务字段：带错时切回完整纸笺，确保首错可见并可聚焦。
+    if (sheet?.shape === 'compact' && group === 'test') open({ id: kind === 'chat' ? 'model:chat' : 'model:memory', title: '编辑对话', shape: 'full' });
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>('.config-sheet [aria-invalid="true"]')?.focus({ preventScroll: true });
+    }));
+  };
+  // 修正后即时解除；重新变为无效时等下一次提交再显示。
+  useEffect(() => { if (!fieldInvalid) setShowModelErrors(false); }, [fieldInvalid]);
+  const saveModels = () => {
+    if (fieldInvalid) { focusModelError(); return; }
+    void onSave('models', canBindAndEnable ? { enableAfterSave: enableAfterSave ?? defaultEnableAfterSave } : undefined);
+  };
   const serviceGroup = kind !== null && <div className="config-grp config-role-model-service" data-sheet-group={group === 'service' ? '' : undefined}>
     <div className="config-grp-label"><b>服务</b></div>
     <div className="config-grp-fields">
-      <Field label={kind === 'chat' ? '对话模型' : '记忆模型'}>
+      <Field label={kind === 'chat' ? '对话模型' : '记忆模型'} error={showModelErrors ? serviceError : undefined}>
         <Select disabled={!loaded || busy} value={resourceId} onChange={event => pick(event.target.value)}>
           {missing && <option value={resourceId} disabled>{T34.option}</option>}
           <option value="">{kind === 'chat' ? '未选择' : '跟随对话模型'}</option>
@@ -645,13 +691,12 @@ function ModelSheetHost({ active, draft, setDraft, resources, bindings, loaded, 
       </Field>
       {loaded && options.every(item => !item.enabled) && <p className="config-sheet-note"><button type="button" className="config-sheet-link" onClick={() => requestClose(() => onOpenSettings('model', { modelKind: 'model' }))}>{T25.add}</button></p>}
       {kind === 'chat' && !resourceId && <p className="config-sheet-note">{T1}</p>}
-      {missing && <p className="config-sheet-error" role="alert">{T34.value}</p>}
       {service?.enabled === false && <p className="config-sheet-note" data-warning>{T33.selectedNote}</p>}
-      {service?.enabled && <ModelNamePicker presets={modelPresets(service.config.protocol, service.config.baseUrl)} roleLayout={kind === 'chat' ? 'service' : 'memory'} value={modelName} onChange={setName} models={probe.models} listBusy={probe.listBusy} listError={probe.listError} listLoaded={probe.listLoaded} testBusy={probe.testBusy} testNote={probe.testModel === modelName ? probe.testNote : ''} notice={kind === 'chat' && probe.notice?.source === 'test' ? null : probe.notice} onRefresh={() => void probe.refresh({ kind: 'saved', resourceId, cacheKey })} onTest={() => void probe.test({ kind: 'saved', resourceId, cacheKey }, modelName.trim())} testDisabled={!modelName.trim()} disabled={!loaded}/>}
+      {service?.enabled && <ModelNamePicker presets={modelPresets(service.config.protocol, service.config.baseUrl)} roleLayout={kind === 'chat' ? 'service' : 'memory'} value={modelName} onChange={setName} models={probe.models} listBusy={probe.listBusy} listError={probe.listError} listLoaded={probe.listLoaded} testBusy={probe.testBusy} testNote={probe.testModel === modelName ? probe.testNote : ''} error={showModelErrors ? modelError : undefined} notice={kind === 'chat' && probe.notice?.source === 'test' ? null : probe.notice} onRefresh={() => void probe.refresh({ kind: 'saved', resourceId, cacheKey })} onTest={() => void probe.test({ kind: 'saved', resourceId, cacheKey }, modelName.trim())} testDisabled={!modelName.trim()} disabled={!loaded}/>}
       {canBindAndEnable && <label className="config-sheet-check"><input type="checkbox" disabled={busy} checked={enableAfterSave ?? defaultEnableAfterSave} onChange={event => setEnableAfterSave(event.target.checked)} /> 保存并立即启用角色</label>}
     </div>
   </div>;
-  return <Sheet idPrefix="model:" enabled={active} footer={<RoleSaveActions count={count} pause={pause} busy={busy} invalid={!loaded || !!onReload || Boolean(resourceId && !modelName.trim())} error={error} onSave={() => void onSave('models', canBindAndEnable ? { enableAfterSave: enableAfterSave ?? defaultEnableAfterSave } : undefined)}/>}>
+  return <Sheet idPrefix="model:" enabled={active} footer={<RoleSaveActions count={count} pause={pause} busy={busy} invalid={!loaded || !!onReload || (showModelErrors && fieldInvalid)} error={error} onInvalidSubmit={loaded && !onReload && fieldInvalid ? focusModelError : undefined} onSave={saveModels}/>}>
     {kind !== null && <div className="config-sheet-groups">
       {group !== 'test' && serviceGroup}
       {kind === 'chat' && service?.enabled && group !== 'service' && <div className="config-grp" data-sheet-group={group === 'test' ? '' : undefined}>

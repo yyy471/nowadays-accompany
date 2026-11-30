@@ -53,13 +53,22 @@ export interface RoleRecord {
   updatedAt: string;
 }
 
+export type DialogueMode = "chat" | "story";
+
 export interface WindowRecord {
   windowId: string;
   roleId: string;
   kind: "main" | "custom";
   source: string;
+  dialogueMode: DialogueMode;
+  storyAutoContinue: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface WindowSettingsInput {
+  dialogueMode?: DialogueMode | undefined;
+  storyAutoContinue?: boolean | undefined;
 }
 
 export interface MessageRecord {
@@ -80,6 +89,8 @@ export interface SubmitMessageInput {
   content: string;
   submissionId: string;
   sourcePlatform: string;
+  /** DL-208：答复动态「等你回复」时携带提问消息编号，在同一次提交内结算等待。 */
+  replyToMessageId?: string;
 }
 
 export interface SubmitMessageResult {
@@ -148,6 +159,8 @@ export interface TaskRecord {
   usage: TaskUsageSummary;
   createdAt: string;
   updatedAt: string;
+  /** DL-208：仅由真实待回复记录投影，旧暂停数据不推断。 */
+  awaitingReply?: { windowId: string; messageId: string } | null;
 }
 
 export type ExecutionTriggerType =
@@ -285,6 +298,8 @@ interface WindowRow {
   role_id: string;
   kind: "main" | "custom";
   source: string;
+  dialogue_mode: DialogueMode;
+  story_auto_continue: number;
   created_at: string;
   updated_at: string;
 }
@@ -511,7 +526,7 @@ export class RoleStore {
   getDefaultWindow(roleId: string): WindowRecord {
     const row = this.db
       .prepare(
-        "SELECT window_id, role_id, kind, source, created_at, updated_at FROM windows WHERE role_id = ? AND kind = 'main' ORDER BY rowid ASC LIMIT 1",
+        "SELECT window_id, role_id, kind, source, dialogue_mode, story_auto_continue, created_at, updated_at FROM windows WHERE role_id = ? AND kind = 'main' ORDER BY rowid ASC LIMIT 1",
       )
       .get(roleId) as WindowRow | undefined;
     if (!row) {
@@ -630,7 +645,7 @@ export class RoleStore {
       }
       const row = this.db
         .prepare(
-          `SELECT window_id, role_id, kind, source, created_at, updated_at
+          `SELECT window_id, role_id, kind, source, dialogue_mode, story_auto_continue, created_at, updated_at
              FROM windows
             WHERE role_id = ? AND kind = ? AND source = ?
             ORDER BY rowid ASC LIMIT 1`,
@@ -646,7 +661,7 @@ export class RoleStore {
   listWindows(roleId: string): WindowRecord[] {
     const rows = this.db
       .prepare(
-        "SELECT window_id, role_id, kind, source, created_at, updated_at FROM windows WHERE role_id = ? ORDER BY rowid ASC",
+        "SELECT window_id, role_id, kind, source, dialogue_mode, story_auto_continue, created_at, updated_at FROM windows WHERE role_id = ? ORDER BY rowid ASC",
       )
       .all(roleId) as WindowRow[];
     return rows.map(mapWindow);
@@ -655,13 +670,47 @@ export class RoleStore {
   getWindow(roleId: string, windowId: string): WindowRecord {
     const row = this.db
       .prepare(
-        "SELECT window_id, role_id, kind, source, created_at, updated_at FROM windows WHERE window_id = ? AND role_id = ?",
+        "SELECT window_id, role_id, kind, source, dialogue_mode, story_auto_continue, created_at, updated_at FROM windows WHERE window_id = ? AND role_id = ?",
       )
       .get(windowId, roleId) as WindowRow | undefined;
     if (!row) {
       throw new WindowNotFoundError(windowId);
     }
     return mapWindow(row);
+  }
+
+  /**
+   * 更新窗口演出设置（DL-203）。
+   *
+   * 普通对话模式不承载故事续写：切回 chat 时无条件清零 story_auto_continue，
+   * 避免留下无效开关。窗口归属由 getWindow 在同一事务内校验。
+   */
+  updateWindowSettings(input: {
+    roleId: string;
+    windowId: string;
+    dialogueMode?: DialogueMode | undefined;
+    storyAutoContinue?: boolean | undefined;
+  }): WindowRecord {
+    return this.db.transaction(() => {
+      const current = this.getWindow(input.roleId, input.windowId);
+      const dialogueMode = input.dialogueMode ?? current.dialogueMode;
+      const storyAutoContinue =
+        dialogueMode === "story"
+          ? (input.storyAutoContinue ?? current.storyAutoContinue)
+          : false;
+      this.db
+        .prepare(
+          "UPDATE windows SET dialogue_mode = ?, story_auto_continue = ?, updated_at = ? WHERE window_id = ? AND role_id = ?",
+        )
+        .run(
+          dialogueMode,
+          storyAutoContinue ? 1 : 0,
+          new Date().toISOString(),
+          input.windowId,
+          input.roleId,
+        );
+      return this.getWindow(input.roleId, input.windowId);
+    })();
   }
 
   submitMessage(
@@ -744,7 +793,7 @@ export class RoleStore {
 
   /**
    * 无游标时返回最近一页；after 向前翻页，before 向历史翻页。
-   * 返回按 sequence 升序。
+   * 返回按 sequence 升序。软删除墓碑保留行号但不出现在页内，游标仍按可见行单调推进。
    */
   listMessagePage(
     roleId: string,
@@ -758,7 +807,9 @@ export class RoleStore {
     if (query.after !== undefined && query.after !== null) {
       const rows = this.db
         .prepare(
-          `SELECT ${columns} FROM messages m WHERE window_id = ? AND sequence > ? AND sequence <= ?
+          `SELECT ${columns} FROM messages m
+            WHERE window_id = ? AND sequence > ? AND sequence <= ?
+              AND m.deleted_at IS NULL
            ${query.batchId === undefined ? "" : "AND message_id IN (SELECT message_id FROM observed_dialogue_members WHERE batch_id = ?)"}
            ORDER BY sequence ASC LIMIT ?`,
         )
@@ -778,7 +829,9 @@ export class RoleStore {
         : Number.MAX_SAFE_INTEGER;
     const rows = this.db
       .prepare(
-        `SELECT ${columns} FROM messages m WHERE window_id = ? AND sequence < ? ORDER BY sequence DESC LIMIT ?`,
+        `SELECT ${columns} FROM messages m
+          WHERE window_id = ? AND sequence < ? AND m.deleted_at IS NULL
+          ORDER BY sequence DESC LIMIT ?`,
       )
       .all(windowId, before, limit + 1) as MessageRow[];
     const hasMore = rows.length > limit;
@@ -2092,6 +2145,8 @@ function mapWindow(row: WindowRow): WindowRecord {
     roleId: row.role_id,
     kind: row.kind,
     source: row.source,
+    dialogueMode: row.dialogue_mode,
+    storyAutoContinue: row.story_auto_continue === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

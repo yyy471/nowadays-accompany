@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { rolePaths } from "../../src/bootstrap/config.js";
 import type { ModelEvent, ModelPort, ModelRequest } from "../../src/domain/model.js";
 import { MemoryStore } from "../../src/storage/memory/memory-store.js";
-import { addBinding, createFixture, createFixtureWithModel, withStorage, type Fixture } from "../fixtures/conversation-fixture.js";
+import { addBinding, appendRoundBoundary, createFixture, createFixtureWithModel, withStorage, type Fixture } from "../fixtures/conversation-fixture.js";
 
 const output = path.resolve(process.env.NOWADAYS_REVIEW_OUTPUT ?? "../../test-results/backend-acceptance/p2-06-acceptance-20261104");
 fs.mkdirSync(output, { recursive: true });
@@ -219,6 +219,7 @@ await probe("A04-background-memory-does-not-block-chat", async () => {
   ], { disableMemoryRuntime: false, memoryModelFactory: () => ({ async form() { started = true; await gate; finished = true; return { operations: [] }; } }) });
   try {
     send(fixture, "第一轮"); await fixture.app.conversation.waitForIdle(fixture.roleId);
+    appendRoundBoundary(fixture);
     const maintenance = fixture.app.conversation.runMemoryPending(fixture.roleId);
     await until(() => started);
     send(fixture, "现在仍然需要回复"); await fixture.app.conversation.waitForIdle(fixture.roleId);

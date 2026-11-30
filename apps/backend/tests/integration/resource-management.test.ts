@@ -9,6 +9,7 @@ import { RoleStorage } from "../../src/storage/core/role-storage.js";
 import {
   ScriptedChatModel,
   addBinding,
+  appendRoundBoundary,
   createFixture,
   createFixtureWithModel,
   withStorage,
@@ -218,6 +219,7 @@ test("独立记忆模型可单独绑定，未绑定时跟随对话模型", { tim
       },
     );
     await fixture.app.conversation.waitForIdle(fixture.roleId);
+    appendRoundBoundary(fixture);
     await fixture.app.conversation.runMemoryPending(fixture.roleId);
     // 只绑对话模型：记忆运行时跟随对话模型。一次待处理可能分多批执行，
     // 每批都要落在同一个模型上。
@@ -254,6 +256,7 @@ test("独立记忆模型可单独绑定，未绑定时跟随对话模型", { tim
       },
     );
     await fixture.app.conversation.waitForIdle(fixture.roleId);
+    appendRoundBoundary(fixture);
     await fixture.app.conversation.runMemoryPending(fixture.roleId);
     // 绑了独立记忆模型后改用它，不再借用对话模型。
     assert.ok(captured.length > before, "新增记忆模型后应再次运行记忆");

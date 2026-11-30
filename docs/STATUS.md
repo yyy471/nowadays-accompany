@@ -1,8 +1,16 @@
-# 项目当前状态与基线（2026-11-28）
+# 项目当前状态与基线（2026-11-30）
 
 本文件集中维护当前开发状态、待办事项与最新验收基线，替代过去堆在 `AGENTS.md` 顶部的历史流水账。历史过程细节请直接查看 `archive/` 下各专项复核与实施记录。
 
 ## 1. 当前结论概览
+
+Vertex 连接与流式响应独立排查。底层诊断字段、对话失败事件的结构化记录及 16k 过场图规划均已通过定向离线测试，桌面托管后端的 Vertex 与 ComfyUI 真实复验待完成。见 [专项记录](./archive/05-model-settings-and-dialogue/vertex-scene-failure-investigation.md)。
+
+第一期 A～F、对话故事续写、最新轮操作、动态待回复、过场图图标及差分同帧揭示已实施。第二期 G～H 随后完成。全仓离线门禁串行 Electron 复验 11/11 通过，后端验收 21/21 步、857/857 项，渲染器 311/311 项，Electron 32/32 项。实施与复验见 [开发方案](./archive/02-desktop-ui-and-relations/demo-dialogue-settings-development-plan.md)。
+
+DL-208 后续复验收紧「等你回复」的消息来源。只有角色主动发给用户的直接对话消息，且同一原任务等待用户答复时，才登记等待。后端离线复跑 21/21 步、862/862 项，渲染器 311/311 项，动态与对话双入口桌面回归通过。
+
+角色尚未选定穿着时，桌面与人物介绍会展示衣柜中首套带主页立绘的服饰。对话舞台等待角色实际选定服饰，以保持首次换装提示与真实舞台图层一致。桌面启动场景已复验。
 
 **410 `R2-14`（`DL-202` 主对话上下文与前缀缓存）与 411 全部 16 项（`R3-01`～`R3-16`）已完成实施，并通过全仓离线门禁 `node scripts/verify.mjs gate` 11/11 全通（基线 `1595f61`，实施方离线自验；独立复核、干净机便携 EXE 与真实云端/媒体/缓存费用联调仍单独留证）。** 主对话升级角色业务库至 V33（`window_context_states`），以 `128k` 输入 / `10k` 输出 token 预算、完整核心角色设定（取消 2,000 字截断）、四协议 `systemBlocks` + `turnContext` 稳定前缀分层（Anthropic ≤4 缓存断点、工具确定性排序）及 `30+n` 周期历史切换+原子滚动摘要收口。仓库 Node 24.22.2 实跑：`accept-offline` **21/21**（93 文件 **735/735** + 交付 **5/5** + 进程冒烟 + 81 场景，`realServiceCalls=0`）、`pi-tests` 串行 **14/14**（`survivors=0`）、`backend-eval` **8/8**、`feed-integration` **3/3**、渲染器 `check` + **230/230** + 构建、桌面壳 **40/40**、Electron 39 并发 E2E **29/29**、文档巡检 0 错误 0 警告、仓库卫生 0 错误。[410 R2-14 记录](./archive/07-documentation/410-second-round-strict-audit-backlog.md#r2-14-实施与第-4-轮全仓离线门禁终验2026-11-28) · [411 终验记录](./archive/07-documentation/411-post-remediation-targeted-review.md#全仓离线门禁终验2026-11-28基线-1595f61)
 

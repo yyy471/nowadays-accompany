@@ -12,8 +12,8 @@ import {
 import { useMediaOccupancy } from '../config/use-media-occupancy';
 import { captureSavedSummary } from '../config/sheet/save-feedback';
 import { useSheet } from '../config/sheet/sheet-context';
-import { T10, T15, T16, T32 } from '../config/config-texts';
-import { describeVoiceFailure, toVoiceServiceConfig, validateVoiceServiceDraft, type VoiceProtocol, type VoiceServiceItem } from '../../voice-config';
+import { T15, T16, T32 } from '../config/config-texts';
+import { describeVoiceFailure, toVoiceServiceConfig, voiceServiceIssues, type VoiceProtocol, type VoiceServiceItem } from '../../voice-config';
 import { clearVoiceProbeCache, voiceServiceCacheKey, writeVoiceProbeCache } from './voice-cache';
 import { useVoiceProbe, type VoiceProbeTarget } from './use-voice-probe';
 import { useWrite } from '../config/write-runner';
@@ -75,6 +75,8 @@ function VoiceServiceEditor({ service, trigger, occupancy, roleName = id => id, 
   const [draft, setDraft] = useState(baseline);
   const [operation, setOperation] = useState<'save' | 'toggle' | 'delete' | null>(null);
   const [error, setError] = useState('');
+  // DL-205：显式提交后才在字段内标错，修正后即时消失。
+  const [showErrors, setShowErrors] = useState(false);
   const [probeRequested, setProbeRequested] = useState(false);
   const [draftTest, setDraftTest] = useState<boolean | null>(null);
   const [probeNeedsUrl, setProbeNeedsUrl] = useState(false);
@@ -96,7 +98,24 @@ function VoiceServiceEditor({ service, trigger, occupancy, roleName = id => id, 
     draft.baseUrl.trim() !== baseline.baseUrl,
     draft.defaultEngine !== baseline.defaultEngine,
   ].filter(Boolean).length;
-  const invalid = !draft.name.trim() ? T10.name : !draft.baseUrl.trim() ? T10.url : '';
+  const issues = voiceServiceIssues(draft);
+  const fieldInvalid = issues.length > 0;
+  const fieldError = (field: 'name' | 'protocol' | 'baseUrl') => showErrors ? issues.find(issue => issue.field === field)?.message : undefined;
+  // DL-205：折叠纸笺只显示一组，首错不在当前组时展开完整表单再聚焦。
+  const expandAndFocus = () => {
+    setShowErrors(true);
+    setError('');
+    const firstField = issues[0]?.field;
+    const firstGroup = firstField === 'name' ? '名称' : firstField ? '连接' : null;
+    if (sheet.sheet?.id === sheetId && sheet.sheet.shape === 'compact' && sheet.sheet.group !== firstGroup) {
+      sheet.open({ id: sheetId, title: service ? `编辑「${service.name}」` : '添加语音服务', shape: 'full' });
+    }
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>('.config-sheet [aria-invalid="true"]')?.focus({ preventScroll: true });
+    }));
+  };
+  // 修正后即时解除；重新变为无效时等下一次提交再显示。
+  useEffect(() => { if (!fieldInvalid) setShowErrors(false); }, [fieldInvalid]);
   const affected = occupancy?.activeIds ?? [];
   const pauseNames = !creating && !matchesSaved ? affected.map(roleName) : [];
   const updateConnection = (patch: Partial<VoiceDraft>) => {
@@ -127,9 +146,9 @@ function VoiceServiceEditor({ service, trigger, occupancy, roleName = id => id, 
   }, [probe.notice, probeRequested, matchesSaved]);
 
   const submit = async () => {
-    if (operation || invalid || !count) return;
-    const problem = validateVoiceServiceDraft(draft);
-    if (problem) { setError(problem); return; }
+    if (operation) return;
+    if (fieldInvalid) { expandAndFocus(); return; }
+    if (!count) return;
     const finish = write.beginWrite(pauseNames.length ? affected : []);
     if (!finish) return;
     const carriedProbe = probe.result;
@@ -198,7 +217,7 @@ function VoiceServiceEditor({ service, trigger, occupancy, roleName = id => id, 
     finally { setOperation(null); finish(); }
   };
 
-  const discard = () => { setDraft(toDraft(saved.current)); setError(''); setDraftTest(null); onCancel?.(); };
+  const discard = () => { setDraft(toDraft(saved.current)); setError(''); setDraftTest(null); setShowErrors(false); onCancel?.(); };
   const open = (group: string | undefined, trigger: HTMLElement) => {
     if (!service || write.busy) return;
     sheet.open({ id: sheetId, title: group ? `${service.name} · ${group}` : `编辑「${service.name}」`, shape: group ? 'compact' : 'full', group,
@@ -229,17 +248,17 @@ function VoiceServiceEditor({ service, trigger, occupancy, roleName = id => id, 
       <ServiceDeleteSheet id={deleteId} name={service.name} occupied={names} busy={operation === 'delete'} disabled={affected.length > 0}
         error={error} onRemove={() => void remove()}/>
     </>}
-    <ServiceSheet id={sheetId} active count={count} busy={operation === 'save'} onDiscard={discard} footer={<ServiceSheetActions creating={creating} count={count} busy={operation === 'save'} invalid={invalid} error={error} pauseNames={pauseNames} onSubmit={() => void submit()}/>}>
+    <ServiceSheet id={sheetId} active count={count} busy={operation === 'save'} onDiscard={discard} footer={<ServiceSheetActions creating={creating} count={count} busy={operation === 'save'} invalid={showErrors && fieldInvalid} error={error} pauseNames={pauseNames} onInvalidSubmit={expandAndFocus} onSubmit={() => void submit()}/>}>
       {group => <>
-        <MediaGroup title="名称" group={group}><div className="config-service-field-one"><Field label="语音服务名称"><Input aria-label="语音服务名称" disabled={busy} maxLength={200} placeholder={creating ? '起一个好认的名字' : undefined} value={draft.name}
+        <MediaGroup title="名称" group={group}><div className="config-service-field-one"><Field label="语音服务名称" error={fieldError('name')}><Input aria-label="语音服务名称" disabled={busy} maxLength={200} placeholder={creating ? '起一个好认的名字' : undefined} value={draft.name}
           onChange={event => setDraft(previous => ({ ...previous, name: event.target.value }))}/></Field></div></MediaGroup>
         <MediaGroup title="连接" group={group}>
           <div className="config-connection">
-            <Field label="语音接口协议"><Select aria-label="语音接口协议" disabled={busy} value={draft.protocol} onChange={event => {
+            <Field label="语音接口协议" error={fieldError('protocol')}><Select aria-label="语音接口协议" disabled={busy} value={draft.protocol} onChange={event => {
               const protocol = event.target.value as VoiceProtocol;
               updateConnection({ protocol, ...(protocol === 'indextts' ? { defaultEngine: '' } : {}) });
             }}><option value={DEFAULT_PROTOCOL}>统一语音协议（nowadays-tts-v1）</option><option value="indextts">旧 IndexTTS 协议</option></Select></Field>
-            <Field label="语音服务地址"><Input aria-label="语音服务地址" disabled={busy} placeholder="http://127.0.0.1:9890" value={draft.baseUrl} spellCheck={false} onChange={event => updateConnection({ baseUrl: event.target.value })}/></Field>
+            <Field label="语音服务地址" error={fieldError('baseUrl')}><Input aria-label="语音服务地址" disabled={busy} placeholder="http://127.0.0.1:9890" value={draft.baseUrl} spellCheck={false} onChange={event => updateConnection({ baseUrl: event.target.value })}/></Field>
           </div>
           {group !== '引擎' && probeButton}
         </MediaGroup>

@@ -1,6 +1,7 @@
 import { errorText } from '../lib/error-text';
 import { api } from '../api';
 import { appearanceAssetUrl, type Outfit, type RoleDetail, type RoleStateResponse } from '../types';
+import { displayOutfit } from '../components/role-face-image';
 import { diaryParagraphs, diaryTitle, formatExperienceDate, stateLines, stateSentence, type RelationDiary, type RelationPacket } from './dossier';
 
 interface SearchItem { type: string; id: string; title: string; snippet: string }
@@ -34,7 +35,7 @@ export async function loadRelationPacket(
     api<{ items: Outfit[] }>(`/v1/roles/${encodeURIComponent(roleId)}/appearance/outfits`, { signal })
   ]);
   const outfitId = typeof stateResult.state.outfitId === 'string' ? stateResult.state.outfitId : '';
-  const home = wardrobe.items.find(item => item.outfitId === outfitId)?.home ?? null;
+  const home = displayOutfit(wardrobe.items, outfitId)?.home ?? null;
   const packet: RelationPacket = {
     roleId,
     displayName: role.displayName,

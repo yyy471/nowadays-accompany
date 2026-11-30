@@ -310,6 +310,45 @@ test("savedImageModelOf、toImageServiceProbePayload 与 evaluateImageConnection
   });
 });
 
+test("imageServiceIssues 按字段拆分名称、地址与凭据原因", async () => {
+  const { imageServiceIssues } = await load();
+  assert.deepEqual(
+    imageServiceIssues({ name: "  ", baseUrl: "" }).map((item) => [item.field, item.message]),
+    [
+      ["name", "请填写名称。"],
+      ["baseUrl", "请填写服务地址。"]
+    ]
+  );
+  assert.deepEqual(
+    imageServiceIssues(
+      { name: "本机 ComfyUI", baseUrl: "http://127.0.0.1:8188" },
+      { credentialMessage: "换了站点，请重新填写密钥。" },
+    ),
+    [{ field: "credential", message: "换了站点，请重新填写密钥。" }],
+    "凭据原因由调用方按站点与密钥状态注入"
+  );
+  assert.deepEqual(imageServiceIssues({ name: "本机 ComfyUI", baseUrl: "http://127.0.0.1:8188" }), []);
+});
+
+test("imageFieldErrors 每个字段只保留首条原因", async () => {
+  const { createImageForm, validateImageForm, imageFieldErrors } = await load();
+  const form = {
+    ...createImageForm(saved),
+    width: 1000,
+    height: 4096,
+    steps: 0,
+    cfg: 31,
+    seed: -1,
+  };
+  assert.deepEqual(imageFieldErrors(validateImageForm(form)), {
+    width: "宽度必须是 16 的倍数",
+    height: "高度需在 256～2048 之间",
+    steps: "步数需为 1～150 的整数",
+    cfg: "CFG 需在 0～30 之间",
+    seed: "种子需为 0～2147483647 的整数",
+  });
+});
+
 test("syncImageFormServices 自动选中首个可用生图服务并补全默认模型，同时保留已有草稿", async () => {
   const { createImageForm, syncImageFormServices } = await load();
   const initial = createImageForm(null);

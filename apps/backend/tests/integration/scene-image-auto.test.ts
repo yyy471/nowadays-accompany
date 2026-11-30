@@ -78,6 +78,33 @@ test("正式回复才判图，模型跳过、按窗口冷却和无服务都有�
   assert.equal(generations,2);
 });
 
+test("重新生成回复按既有自动配置为新回复建过场图任务，不复用已删旧回复", async t => {
+  const model = new SceneDecisionModel();
+  const f = createFixtureWithModel(model,{sceneImageGenerator:new FakeSceneImageGenerator({background:{width:32,height:32}})});
+  t.after(() => f.close());
+  const service = f.app.services.imageServices.create({name:"重新生成判图",config:{protocol:"comfyui",baseUrl:"http://127.0.0.1:1"}});
+  f.app.services.sceneImageSettings.save(f.roleId, sceneImageSettingsSchema.parse({
+    serviceId: service.serviceId, modelType:"text2img", modelPath:"offline.safetensors",
+    autoGenerateEnabled:true, autoCooldownMinutes:0,
+  }));
+  const [oldTask] = await reply(f);
+  assert.ok(oldTask, "首个自动判图任务应已登记");
+  // 让下一次判图明确选择出图，并重新生成本轮回复。
+  model.decisions = 1;
+  f.app.conversation.regenerateLatestReply(f.roleId, f.windowId, oldTask.messageId);
+  await f.app.conversation.waitForIdle(f.roleId);
+  await f.app.services.sceneImages.waitForIdle(f.roleId);
+  const newReply = f.app.services.messages.list(f.roleId, f.windowId, null, 100)
+    .items.filter((item) => item.sender === "assistant").at(-1)!;
+  assert.notEqual(newReply.messageId, oldTask.messageId);
+  const tasks = withStorage(f, (s) =>
+    new SceneImageStore(s.business.db, f.roleId).listForMessages(f.windowId, [newReply.messageId]));
+  assert.equal(tasks.length, 1);
+  assert.equal(tasks[0]!.messageId, newReply.messageId);
+  assert.equal(tasks[0]!.trigger, "auto");
+  assert.equal(tasks[0]!.status, "succeeded", tasks[0]!.errorSummary ?? undefined);
+});
+
 test("重启恢复安全队列，生成阶段的未知结果不重复出图", async t => {
   const model = new SceneDecisionModel();
   const f = createFixtureWithModel(model,{sceneImageGenerator:new FakeSceneImageGenerator({background:{width:32,height:32}})});

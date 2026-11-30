@@ -288,6 +288,26 @@ test("全链路 7 类调用记账、缓存字段保留、删角色与删服务�
   });
   await app.conversation.waitForIdle(roleA.roleId);
 
+  // 6.5) DL-206：直接对话改为内联标注后不再产生独立标注调用。这里走受支持的自主分享通道
+  // 触发一次真实异步句段标注，继续覆盖 annotation 用途并保持 8 次已上报调用的账本口径。
+  const shareExecutionId = (() => {
+    const shareStorage = RoleStorage.openExisting(rolePaths(config.dataRoot, roleA.roleId));
+    try {
+      return shareStorage.business.createExecution({
+        roleId: roleA.roleId,
+        windowId: roleA.defaultWindowId,
+        triggerType: "tool_result",
+      }).executionId;
+    } finally {
+      shareStorage.close();
+    }
+  })();
+  app.services.autonomy.shareMessage(roleA.roleId, {
+    content: "自主分享补充一次异步句段标注。",
+    executionId: shareExecutionId,
+  });
+  await app.conversation.waitForIdle(roleA.roleId);
+
   // 7) 查询全量汇总，核对 7 类用途齐备与精确数字
   const { status, body: summary } = await getJson<TokenUsageSummaryView>(
     `${baseUrl}/v1/usage/tokens?range=today`,
@@ -776,6 +796,38 @@ test("AgentGraphRunner 与 MemoryService 隔离角色库写失败，且容量超
     executionId: execution.executionId,
     now: now.toISOString(),
   });
+  // DL-204：最新一轮证据暂缓整理；先以无证据的空边界轮 seal 上一轮，
+  // 放行上面的主动分享消息后再验证前置写失败与全局用量上报。
+  const boundaryExecution = storage.business.createExecution({
+    roleId: role.roleId,
+    windowId: role.defaultWindowId,
+    triggerType: "tool_result",
+  });
+  storage.business.db
+    .prepare("UPDATE executions SET status = 'completed' WHERE execution_id = ?")
+    .run(boundaryExecution.executionId);
+  const boundarySequence = (
+    storage.business.db
+      .prepare(
+        "SELECT COALESCE(MAX(sequence), 0) + 1 AS next FROM messages WHERE window_id = ?",
+      )
+      .get(role.defaultWindowId) as { next: number }
+  ).next;
+  storage.business.db
+    .prepare(
+      `INSERT INTO messages
+         (message_id, window_id, sender, content, source_platform, status, sequence,
+          submission_id, submission_hash, created_at, updated_at, execution_id)
+       VALUES (?, ?, 'assistant', '', 'nowadays', 'completed', ?, NULL, NULL, ?, ?, ?)`,
+    )
+    .run(
+      randomUUID(),
+      role.defaultWindowId,
+      boundarySequence,
+      now.toISOString(),
+      now.toISOString(),
+      boundaryExecution.executionId,
+    );
   const memStore = new MemoryStore(storage.business.db);
   const memEvents: TokenUsageCallEvent[] = [];
   let formInvocations = 0;

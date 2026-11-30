@@ -4,20 +4,65 @@
  */
 import type {
   ConversationWaitReason,
+  DialogueMode,
   FailedReplyView,
+  LatestTurnCapability,
   MessageView,
   SceneTaskView,
   SegmentView,
   StreamEventView,
   WindowView
 } from './api-types';
+import type { LatestTurnView } from './latest-turn';
 import type { PerfRow } from './history';
 import type { PerformanceSnapshot } from './performance';
 import type { RowIdRegistry, SceneRequestError } from './window-model';
 import { mergeSegments, newerSceneTask, reconcileFinalSegments } from './window-model';
 
+/** task API 里与本链相关的字段；其余任务信息不由对话页消费。 */
+export interface TaskReplyProjection {
+  awaitingReply?: {
+    windowId?: unknown;
+    messageId?: unknown;
+  } | null;
+}
+
+/**
+ * 只保留当前窗口、字段完整的待回复锚点。
+ * 后端未登记或任务已不再等待时不会投影该字段，这里也不凭任务状态补造。
+ */
+export function awaitingReplyIdsForWindow(
+  tasks: readonly TaskReplyProjection[] | null | undefined,
+  windowId: string | null | undefined
+): ReadonlySet<string> {
+  const ids = new Set<string>();
+  if (!windowId) return ids;
+  for (const task of tasks ?? []) {
+    const reply = task?.awaitingReply;
+    if (!reply || typeof reply.windowId !== 'string' || reply.windowId !== windowId) continue;
+    if (typeof reply.messageId !== 'string' || !reply.messageId) continue;
+    ids.add(reply.messageId);
+  }
+  return ids;
+}
+
+/** 普通发送与动态答复共用提交路径；只有答复才携带原提问消息编号。 */
+export function submitMessageBody(input: {
+  content: string;
+  submissionId: string;
+  sourcePlatform?: string;
+  replyToMessageId?: string | null;
+}): { content: string; submissionId: string; source: string; replyToMessageId?: string } {
+  return {
+    content: input.content,
+    submissionId: input.submissionId,
+    source: input.sourcePlatform ?? 'nowadays',
+    ...(input.replyToMessageId ? { replyToMessageId: input.replyToMessageId } : {})
+  };
+}
+
 export type ConnectionState = 'connecting' | 'open' | 'retrying' | 'closed';
-export type SessionEventReason = 'load' | 'send' | 'retryReply' | 'segment' | 'ready' | 'annotation' | 'terminal' | 'scene' | 'error' | 'connection' | 'history';
+export type SessionEventReason = 'load' | 'send' | 'retryReply' | 'storyContinue' | 'segment' | 'ready' | 'annotation' | 'terminal' | 'scene' | 'error' | 'connection' | 'history' | 'mutation';
 
 export interface SessionEvent {
   reason: SessionEventReason;
@@ -26,6 +71,15 @@ export interface SessionEvent {
   /** 需要提示的错误摘要（提交、过场图或连接）。 */
   message?: string;
   draft?: string;
+  /** DL-204：另一处改写了这一轮消息；页面据此只失效该消息相关的音频、舞台与预览。 */
+  messageId?: string;
+  operation?: 'edit' | 'delete' | 'regenerate';
+}
+
+/** DL-203：可按原意图编号原位重试的失败故事续写。 */
+export interface StoryRetryState {
+  intentId: string;
+  errorCode: string | null;
 }
 
 export interface ConversationSnapshot extends PerformanceSnapshot {
@@ -48,20 +102,32 @@ export interface ConversationSnapshot extends PerformanceSnapshot {
   historyError: string;
   /** 已收下但未安排回复的原因；null 表示正常排队或正在生成。 */
   waitReason: string | null;
+  /** 等待原因来自普通消息还是无用户消息的故事续写。 */
+  waitKind: 'message' | 'story' | null;
+  /** 当前窗口的对话模式；故事续写入口据此显示。 */
+  dialogueMode: DialogueMode;
+  /** 仅故事模式有效；关闭时不提供空输入续写。 */
+  storyAutoContinue: boolean;
   /** 本窗口主动提交的发信或重试，确认前不显示已送达。 */
   submission: { kind: SubmissionKind; awaitingReceipt: boolean } | null;
   failedReply: FailedReplyView | null;
+  /** DL-203：失败的本次故事续写；提供按原意图编号原位重试的入口。 */
+  storyRetry: StoryRetryState | null;
   /** 最近一次发送因角色停止被拒绝：消息未入库，恢复后由用户再提交。 */
   roleRejected: boolean;
   /** 快照确认某条原提交已入库：页面据此收敛失败后恢复的草稿（283 §8 R02）。 */
   confirmedDraft: { content: string; sequence: number } | null;
+  /** DL-204：当前窗口最新轮的文字操作能力；null 表示没有可操作轮次。 */
+  latestTurn: LatestTurnView | null;
 }
 
-export type SubmissionKind = 'send' | 'retry';
+export type SubmissionKind = 'send' | 'retry' | 'story';
 
 export interface PendingReply {
   receiptSummary?: string;
   submissionKind: SubmissionKind | null;
+  /** 故事续写的意图编号；用于在 SSE 中认领无用户消息的执行。 */
+  storyIntentId: string | null;
   executionId: string | null;
   replyMessageId: string | null;
   replySequence: number | null;
@@ -104,18 +170,28 @@ export interface SessionState {
   historyError: string;
   /** 已收下但未安排回复：显示可读原因并释放输入区等待。 */
   wait: {
+    kind: 'message' | 'story';
     reason: ConversationWaitReason;
     submissionId: string;
+    /** 普通消息的原文；故事续写为空。 */
     content: string;
     /** 原消息标识：对应执行真正开始后清除等待（283 §4 R02）。 */
-    messageId: string;
+    messageId?: string;
+    /** DL-208：这次等待来自动态答复时，重试仍按原提问结算。 */
+    replyToMessageId?: string;
     failedReply?: FailedReplyView;
   } | null;
   failedReply: FailedReplyView | null;
+  /** DL-203：可按原编号原位重试的失败故事续写。 */
+  storyRetry: StoryRetryState | null;
   /** 发送被角色停止拒绝：消息未入库，保留草稿与原提交标识。 */
   roleRejected: boolean;
   /** 快照确认的原提交；同一窗口重新载入时据此清除重复草稿。 */
   confirmedDraft: { content: string; sequence: number } | null;
+  /** DL-204：服务端返回的最新轮能力；渲染时再与本地消息对账。 */
+  latestTurn: LatestTurnCapability | null;
+  /** DL-204：本页刚软删除的消息，避免分页补读时立刻重新出现。 */
+  locallyDeletedMessageIds: Set<string>;
 }
 
 /** 同一窗口的原提交记录，用于去重与快照确认。 */
@@ -123,6 +199,8 @@ export interface SubmissionRecord {
   content: string;
   submissionId: string;
   startCursor: number;
+  /** DL-208：动态答复的原提问；普通发送为空。 */
+  replyToMessageId?: string | null;
 }
 
 /** 拆出的模块共享同一份可变引用，调用时读取最新值。 */
@@ -132,8 +210,12 @@ export interface SessionContext {
   rowIds: { current: RowIdRegistry | null };
   source: { current: EventSource | null };
   submissions: { current: Map<string, SubmissionRecord> };
+  /** 每个窗口尚未收尾的故事续写提交标识；重试复用避免重复意图。 */
+  storySubmissions: { current: Map<string, string> };
   draftConfirmationSequence: { current: number };
   emit: (event: SessionEvent) => void;
+  /** DL-204：重新读取窗口快照与 latestTurn，补齐别处改写后的消息投影。 */
+  refresh: () => void;
 }
 
 export type SegmentAnnotationItem = {
@@ -173,14 +255,18 @@ export function createEmptyState(): SessionState {
     historyError: '',
     wait: null,
     failedReply: null,
+    storyRetry: null,
     roleRejected: false,
-    confirmedDraft: null
+    confirmedDraft: null,
+    latestTurn: null,
+    locallyDeletedMessageIds: new Set()
   };
 }
 
 export function pendingSubmission(submissionKind: SubmissionKind | null = null): PendingReply {
   return {
     submissionKind,
+    storyIntentId: null,
     executionId: null, replyMessageId: null, replySequence: null, replyCreatedAt: null,
     submittedMessageId: null, messageRecord: null, segments: [], shown: 0, terminal: null,
     error: '', awaitingExecution: true, startedAt: Date.now(), awaitingSubmission: true, bufferedEvents: []

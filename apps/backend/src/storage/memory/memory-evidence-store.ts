@@ -8,6 +8,7 @@ import type {
   MemorySourceKind,
 } from "../../domain/memory.js";
 import { readWebEvidenceProjection } from "../conversation/web-reading.js";
+import { evidenceRoundShieldSql } from "./evidence.js";
 import {
   loadEvidenceContent,
   mapBatch,
@@ -413,6 +414,7 @@ export class MemoryEvidenceStore {
          FROM evidence_records er
          JOIN evidence_processing ep ON ep.evidence_id = er.evidence_id
          WHERE er.role_id = ? AND er.source_kind = 'message' AND ep.status = 'pending'
+           AND NOT ${evidenceRoundShieldSql("er")}
          GROUP BY er.window_id`,
       )
       .all(roleId) as Array<{
@@ -433,7 +435,8 @@ export class MemoryEvidenceStore {
         `SELECT COUNT(*) AS count
          FROM evidence_records er
          JOIN evidence_processing ep ON ep.evidence_id = er.evidence_id
-         WHERE er.role_id = ? AND er.task_id = ? AND ep.status = 'pending'`,
+         WHERE er.role_id = ? AND er.task_id = ? AND ep.status = 'pending'
+           AND NOT ${evidenceRoundShieldSql("er")}`,
       )
       .get(roleId, taskId) as { count: number };
     return row.count;
@@ -446,7 +449,8 @@ export class MemoryEvidenceStore {
            FROM evidence_processing ep
            JOIN evidence_records er ON er.evidence_id = ep.evidence_id
           WHERE er.role_id = ? AND ep.status = 'failed'
-            AND ep.next_retry_at IS NOT NULL`,
+            AND ep.next_retry_at IS NOT NULL
+            AND NOT ${evidenceRoundShieldSql("er")}`,
       )
       .get(roleId) as { at: string | null };
     return row.at;
@@ -460,6 +464,7 @@ export class MemoryEvidenceStore {
            JOIN evidence_records er ON er.evidence_id = ep.evidence_id
           WHERE er.role_id = ? AND ep.status = 'failed'
             AND (ep.next_retry_at IS NULL OR ep.next_retry_at <= ?)
+            AND NOT ${evidenceRoundShieldSql("er")}
           LIMIT 1`,
       )
       .get(roleId, now) as { due: number } | undefined;
@@ -613,7 +618,8 @@ export class MemoryEvidenceStore {
            SUM(CASE WHEN ep.status = 'deferred' THEN 1 ELSE 0 END) AS deferred
          FROM evidence_records er
          JOIN evidence_processing ep ON ep.evidence_id = er.evidence_id
-         WHERE er.role_id = ?`,
+         WHERE er.role_id = ?
+           AND NOT ${evidenceRoundShieldSql("er")}`,
       )
       .get(roleId) as {
       pending: number | null;

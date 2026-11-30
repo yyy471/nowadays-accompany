@@ -16,10 +16,12 @@ import type {
 } from "../../src/domain/scene-image.js";
 import { FakeSceneImageGenerator } from "../../src/scene/fake-generator.js";
 import { FixedSceneImagePlanner } from "../../src/scene/fixed-planner.js";
+import { sceneImageSettingsSchema } from "../../src/domain/scene-image-settings.js";
 import { SceneImageStore } from "../../src/storage/media/scene-image-store.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
 import {
   addBinding,
+  appendRoundBoundary,
   createFixtureWithModel,
   deferred,
   ScriptedChatModel,
@@ -245,6 +247,8 @@ test("the model planner reads the saved reply, outfit and nearby context", { tim
 
     const plannerRequest = model.requests[2];
     assert.ok(plannerRequest);
+    // 规划默认吃满 16000，不再按 900/1800 分支收窄。
+    assert.equal(plannerRequest.maxOutputTokens, 16_000);
     assert.match(plannerRequest.system, /过场图规划器/);
     assert.match(plannerRequest.system, /深色长外套/);
     assert.match(plannerRequest.system, /深色长外套与围巾/);
@@ -1062,6 +1066,7 @@ test("scene planning waits for the model service maintenance window", { timeout:
   try {
     await attachOutfit(fixture, "深色长外套");
     const reply = await send(fixture, "去河边走走吧");
+    appendRoundBoundary(fixture);
     const resource = fixture.app.services.resources.list("model")[0];
     assert.ok(resource);
     // 让目标服务上有一个挂起的后台记忆调用，模型维护进入等待。
@@ -1178,24 +1183,46 @@ class HangingPlanModel implements ModelPort {
   }
 }
 
-/** 第一轮回复，第二轮句段标注挂起；用于观察标注在途占用。 */
+/** 仅处理自主分享通道的异步句段标注：每次调用都挂起，直到测试放行。 */
 class HangingAnnotationModel implements ModelPort {
   readonly annotationStarted = deferred<void>();
   readonly annotationRelease = deferred<void>();
-  private calls = 0;
 
   async *stream(): AsyncIterable<ModelEvent> {
-    this.calls += 1;
-    if (this.calls === 1) {
-      yield { type: "text_delta", text: REPLY_CONTENT };
-      yield { type: "completed", stopReason: "stop" };
-      return;
-    }
     this.annotationStarted.resolve();
     await this.annotationRelease.promise;
     yield { type: "text_delta", text: '{"segments":[]}' };
     yield { type: "completed", stopReason: "stop" };
   }
+}
+
+/**
+ * DL-206：直接对话改为内联差分后不再产生独立标注调用。异步标注（含预算扣点
+ * 与在途占用）仍由自主分享等无内联能力的特殊通道承担，这里用其构造在途调用。
+ */
+function shareAutonomously(
+  fixture: Fixture,
+  content: string,
+): { messageId: string; windowId: string } {
+  fixture.app.services.autonomy.setBudget(fixture.roleId, {
+    dailyLimit: 5,
+    unlimited: false,
+  });
+  const execution = withStorage(fixture, (storage) => {
+    const created = storage.business.createExecution({
+      roleId: fixture.roleId,
+      windowId: fixture.windowId,
+      triggerType: "autonomous",
+    });
+    storage.business.db
+      .prepare("UPDATE executions SET status = 'completed' WHERE execution_id = ?")
+      .run(created.executionId);
+    return created;
+  });
+  return fixture.app.services.autonomy.shareMessage(fixture.roleId, {
+    content,
+    executionId: execution.executionId,
+  });
 }
 
 async function attachOutfitWithSprite(fixture: Fixture, name: string): Promise<string> {
@@ -1232,19 +1259,10 @@ test("删除收尾期间拒绝该角色的新过场图任务", { timeout: 60_000
     await attachOutfitWithSprite(fixture, "删除期服饰");
     const port = await listen(fixture.app.server, 0, "127.0.0.1");
     const base = resourceBase(port);
-    fixture.app.conversation.submitMessage(fixture.roleId, fixture.windowId, {
-      content: "删除前的一句话",
-      submissionId: randomUUID(),
-      sourcePlatform: "nowadays",
-    });
+    // DL-206：改用自主分享构造在途异步标注，直接对话已不再产生独立标注调用。
+    const shared = shareAutonomously(fixture, "删除前主动分享的一句话。");
     await model.annotationStarted.promise;
-    const page = fixture.app.services.messages.list(
-      fixture.roleId,
-      fixture.windowId,
-      null,
-      50,
-    );
-    const reply = page.items.filter((item) => item.sender === "assistant").at(-1);
+    const reply = shared;
     assert.ok(reply);
     const kept = fixture.app.services.roles.createRole({
       displayName: "留下的角色",
@@ -1270,7 +1288,7 @@ test("删除收尾期间拒绝该角色的新过场图任务", { timeout: 60_000
     );
 
     const blocked = await fetch(
-      `${base}/v1/roles/${fixture.roleId}/windows/${fixture.windowId}/messages/${reply.messageId}/scene-images`,
+      `${base}/v1/roles/${fixture.roleId}/windows/${reply.windowId}/messages/${reply.messageId}/scene-images`,
       {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -1573,11 +1591,8 @@ test("句段标注在途时计入占用并阻挡服务修改", { timeout: 60_000
     const resource = fixture.app.services.resources.list("model")[0];
     assert.ok(resource);
     const port = await listen(fixture.app.server, 0, "127.0.0.1");
-    fixture.app.conversation.submitMessage(fixture.roleId, fixture.windowId, {
-      content: "今天风很轻",
-      submissionId: randomUUID(),
-      sourcePlatform: "nowadays",
-    });
+    // DL-206：自主分享等特殊通道仍走异步标注，用于验证在途占用与预算语义。
+    shareAutonomously(fixture, "今天风很轻，主动分享。");
     await model.annotationStarted.promise;
 
     const busy = fixture.app.services.resources.references(resource.resourceId);
@@ -1623,6 +1638,56 @@ test("句段标注在途时计入占用并阻挡服务修改", { timeout: 60_000
   } finally {
     model.annotationRelease.resolve();
     if (patch !== null) await patch.catch(() => undefined);
+    await fixture.close();
+  }
+});
+
+test("scene image options report usable layers and stay empty before configuration", { timeout: 30_000 }, async () => {
+  const fixture = createFixtureWithModel(
+    new ScriptedChatModel([replyScript()]),
+    { sceneImageGenerator: new RecordingGenerator() },
+  );
+  try {
+    const reply = await send(fixture, "去河边走走吧");
+    const http = await httpContext(fixture);
+    const url = `${http.base}/messages/${reply.messageId}/scene-image-options`;
+
+    const unconfigured = await fetch(url);
+    assert.equal(unconfigured.status, 200);
+    assert.deepEqual(await unconfigured.json(), {
+      layers: [],
+      reason: "生图服务尚未配置或不可用",
+    });
+
+    const missing = await fetch(
+      `${http.base}/messages/not-a-message/scene-image-options`,
+    );
+    assert.equal(missing.status, 404);
+    const missingBody = (await missing.json()) as {
+      error: { code: string; message: string };
+    };
+    assert.equal(missingBody.error.code, "MESSAGE_NOT_FOUND");
+    assert.equal(missingBody.error.message, "消息不存在");
+
+    const service = fixture.app.services.imageServices.create({
+      name: "离线生图",
+      config: { protocol: "comfyui", baseUrl: "http://127.0.0.1:1" },
+    });
+    fixture.app.services.sceneImageSettings.save(
+      fixture.roleId,
+      sceneImageSettingsSchema.parse({
+        serviceId: service.serviceId,
+        modelType: "text2img",
+        modelPath: "offline.safetensors",
+      }),
+    );
+
+    const text2img = await fetch(url);
+    assert.equal(text2img.status, 200);
+    assert.deepEqual(await text2img.json(), {
+      layers: ["background", "full_scene"],
+    });
+  } finally {
     await fixture.close();
   }
 });

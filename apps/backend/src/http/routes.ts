@@ -3,6 +3,7 @@ import type {
   CreateWindowBody,
   CreateRoleBody,
   DiaryCreateBody,
+  EditLatestMessageBody,
   EventCorrectionBody,
   InputStateBody,
   MemorySearchBody,
@@ -12,6 +13,8 @@ import type {
   PutBindingsBody,
   PutStateBody,
   SubmitMessageBody,
+  StoryContinueBody,
+  StoryContinueRetryBody,
   SummaryCorrectionBody,
   TaskCancelBody,
   TaskFinishBody,
@@ -19,6 +22,7 @@ import type {
   AutonomyWakeBody,
   UpdateDefinitionBody,
   UpdateResourceBody,
+  UpdateWindowSettingsBody,
 } from "./schemas.js";
 import { readJsonBody, readOptionalJsonBody } from "./body.js";
 import { HttpError, type JsonResponse } from "./errors.js";
@@ -69,6 +73,7 @@ import {
   createRoleSchema,
   createWindowSchema,
   diaryCreateBodySchema,
+  editLatestMessageSchema,
   eventCorrectionBodySchema,
   inputStateBodySchema,
   memorySearchBodySchema,
@@ -79,6 +84,8 @@ import {
   resourceModelTestSchema,
   retryReplySchema,
   submitMessageSchema,
+  storyContinueSchema,
+  storyContinueRetrySchema,
   summaryCorrectionBodySchema,
   taskCancelBodySchema,
   taskFinishBodySchema,
@@ -86,6 +93,7 @@ import {
   autonomyWakeBodySchema,
   updateDefinitionSchema,
   updateResourceSchema,
+  updateWindowSettingsSchema,
 } from "./schemas.js";
 import { parseBody, queryInt } from "./validation.js";
 import { startSse } from "./sse.js";
@@ -427,6 +435,81 @@ export function registerApiRoutes(
   );
 
   router.add(
+    "PATCH",
+    "/v1/roles/:roleId/windows/:windowId/settings",
+    async ({ request, params }): Promise<JsonResponse> => {
+      const body = parseBody<UpdateWindowSettingsBody>(
+        updateWindowSettingsSchema,
+        await readJsonBody(request),
+      );
+      return {
+        status: 200,
+        body: services.roles.updateWindowSettings(
+          params.roleId ?? "",
+          params.windowId ?? "",
+          body,
+        ),
+      };
+    },
+  );
+
+  router.add(
+    "POST",
+    "/v1/roles/:roleId/windows/:windowId/story-continue",
+    async ({ request, params }): Promise<JsonResponse> => {
+      const body = parseBody<StoryContinueBody>(
+        storyContinueSchema,
+        await readJsonBody(request),
+      );
+      const roleId = params.roleId ?? "";
+      const windowId = params.windowId ?? "";
+      // 已存在意图的重试可跳过活动停止门槛，与消息提交的去重语义一致。
+      const existing = services.conversation.findSubmittedStoryIntent(
+        roleId,
+        windowId,
+        body.submissionId,
+      );
+      if (existing === null) {
+        activity.assertCanStart(roleId);
+      }
+      const result = services.conversation.submitStoryContinue(roleId, windowId, {
+        submissionId: body.submissionId,
+      });
+      return {
+        status: result.duplicate ? 200 : 201,
+        body: result,
+      };
+    },
+  );
+
+  router.add(
+    "POST",
+    "/v1/roles/:roleId/windows/:windowId/story-continue/retry",
+    async ({ request, params }): Promise<JsonResponse> => {
+      // DL-203：失败续写按存储里的最新失败意图原位重试，不新建意图或伪造用户消息。
+      const body = parseBody<StoryContinueRetryBody>(
+        storyContinueRetrySchema,
+        await readOptionalJsonBody(request),
+      );
+      const roleId = params.roleId ?? "";
+      const windowId = params.windowId ?? "";
+      // 校验直接故事窗口、自动推进开启与角色活动可用；旧轮由存储的新轮守卫拒绝。
+      services.conversation.assertCanStoryContinue(roleId, windowId);
+      activity.assertCanStart(roleId);
+      const result = services.messages.retryFailedStory(
+        roleId,
+        windowId,
+        body.intentId,
+      );
+      // 只有本次真正把同一意图改回待领取时才唤醒调度；重复点击不会并发启动。
+      if (result.requeued) {
+        services.conversation.wakePendingWork(roleId);
+      }
+      return { status: 200, body: result };
+    },
+  );
+
+  router.add(
     "POST",
     "/v1/roles/:roleId/windows/:windowId/messages",
     async ({ request, params }): Promise<JsonResponse> => {
@@ -449,6 +532,9 @@ export function registerApiRoutes(
         content: body.content,
         submissionId: body.submissionId,
         sourcePlatform: body.source ?? "nowadays",
+        ...(body.replyToMessageId === undefined
+          ? {}
+          : { replyToMessageId: body.replyToMessageId }),
       });
       return {
         status: result.duplicate ? 200 : 201,
@@ -461,11 +547,36 @@ export function registerApiRoutes(
     "POST",
     "/v1/roles/:roleId/windows/:windowId/messages/:messageId/retry",
     async ({ request, params }): Promise<JsonResponse> => {
-      const { executionId } = parseBody(retryReplySchema, await readJsonBody(request));
-      return { status: 200, body: services.conversation.retryFailedReply(
-        params.roleId ?? "", params.windowId ?? "", params.messageId ?? "", executionId,
-      ) };
+      // DL-204：按消息编号校验当前失败目标并直接重调度；旧客户端的执行编号可选携带。
+      const { executionId } = parseBody(
+        retryReplySchema,
+        await readOptionalJsonBody(request),
+      );
+      return {
+        status: 200,
+        body: services.conversation.retryFailedReply(
+          params.roleId ?? "",
+          params.windowId ?? "",
+          params.messageId ?? "",
+          executionId,
+        ),
+      };
     },
+  );
+
+  router.add(
+    "POST",
+    "/v1/roles/:roleId/windows/:windowId/messages/:messageId/regenerate",
+    ({ params }): JsonResponse => ({
+      // DL-204：按消息编号校验当前最后一轮并复用已保存用户消息重新生成，
+      // 不新增用户气泡，也不接受提交编号或伪造用户消息。
+      status: 200,
+      body: services.conversation.regenerateLatestReply(
+        params.roleId ?? "",
+        params.windowId ?? "",
+        params.messageId ?? "",
+      ),
+    }),
   );
 
   router.add(
@@ -519,6 +630,40 @@ export function registerApiRoutes(
     ({ params }): JsonResponse => ({
       status: 200,
       body: services.messages.get(
+        params.roleId ?? "",
+        params.windowId ?? "",
+        params.messageId ?? "",
+      ),
+    }),
+  );
+
+  router.add(
+    "PATCH",
+    "/v1/roles/:roleId/windows/:windowId/messages/:messageId",
+    async ({ request, params }): Promise<JsonResponse> => {
+      // DL-204：只允许当前直接窗口最新轮的用户消息按编号改文字，不触发重生成。
+      const body = parseBody<EditLatestMessageBody>(
+        editLatestMessageSchema,
+        await readJsonBody(request),
+      );
+      return {
+        status: 200,
+        body: services.conversation.editLatestUserMessage(
+          params.roleId ?? "",
+          params.windowId ?? "",
+          params.messageId ?? "",
+          body.content,
+        ),
+      };
+    },
+  );
+
+  router.add(
+    "DELETE",
+    "/v1/roles/:roleId/windows/:windowId/messages/:messageId",
+    ({ params }): JsonResponse => ({
+      status: 200,
+      body: services.conversation.softDeleteLatestMessage(
         params.roleId ?? "",
         params.windowId ?? "",
         params.messageId ?? "",

@@ -10,10 +10,15 @@ import type { PerfScene, SceneLayerMode } from '../conversation/performance';
 import type { PerfRow } from '../conversation/history';
 import { dayKey, dateLabel } from '../conversation/history';
 import { useWindowSession, type ConversationSnapshot, type SessionEvent } from '../conversation/use-window-session';
+import { awaitingReplyIdsForWindow, type TaskReplyProjection } from '../conversation/session-types';
+import { replyTargetLoss } from '../conversation/latest-turn';
+import type { WindowSettingsInput } from '../conversation/api-types';
 import { useSegmentVoice } from '../conversation/use-segment-voice';
-import { sceneFeedback, sceneForEachReply, shouldClearRecoveredDraft } from '../conversation/window-model';
+import { sceneFeedback, sceneForEachReply, shouldClearRecoveredDraft, spriteForRow } from '../conversation/window-model';
+import { chooseInitialSceneAction, type SceneImageOptionsView } from '../conversation/scene-options';
 import { pickCancelableTask, taskCancelLabel, taskCancelNotice, taskCancelTitle, type CancelableTask } from '../conversation/task-actions';
 import { ConversationStage, type StageSources } from '../conversation/ConversationStage';
+import { StageFrameGate, stageFrameTargets, useStageCharacterFrame } from '../conversation/stage-frame';
 import { ChatPane, type DialogueLocation } from '../conversation/ChatPane';
 import { HistoryPanel } from '../conversation/HistoryPanel';
 import scene from '../assets/themes/study/dialogue-day.webp';
@@ -31,6 +36,8 @@ function windowLabel(windowItem: { kind: string; source: string }, index: number
   const source = windowItem.source === 'nowadays' ? '页面窗口' : windowItem.source === 'qq' ? 'QQ 窗口' : (windowItem.source || '自定义窗口');
   return `${source} ${index + 1}`;
 }
+
+type RoleTaskItem = CancelableTask & TaskReplyProjection;
 
 export function ConversationPage({
   roles,
@@ -117,17 +124,31 @@ export function ConversationPage({
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
   const [sceneTarget, setSceneTarget] = useState<string | null>(null);
   const [performanceOpen, setPerformanceOpen] = useState(false);
+  const [windowSettingsBusy, setWindowSettingsBusy] = useState(false);
+  const [settingsError, setSettingsError] = useState('');
   const [sceneOpen, setSceneOpen] = useState(false);
   const [voiceAuto, setVoiceAuto] = useState(() => readPreference('voice'));
   const [sceneAuto, setSceneAuto] = useState(() => readPreference('scene'));
   const [task, setTask] = useState<CancelableTask | null>(null);
+  // DL-208：任务 API 投影的待回复锚点；只用于当前窗口的助手消息提示。
+  const [taskReplies, setTaskReplies] = useState<TaskReplyProjection[]>([]);
+  const [taskRefreshToken, setTaskRefreshToken] = useState(0);
+  const [replyTarget, setReplyTarget] = useState<string | null>(null);
+  // DL-208：等待锚点被另一处结算时，保留草稿并提示，不能悄悄降级为普通发送。
+  const [replySettled, setReplySettled] = useState(false);
+  const locallySettledReplies = useRef(new Set<string>());
+  // 本次提交是否沿动态答复路径；成功后尽快重读投影，收起已结算的选择。
+  const sentReplyTarget = useRef<string | null>(null);
+  // 断线重连后补一次可靠快照，避免只靠 SSE 错过动态侧写入的用户消息。
+  const connectionRef = useRef<string>('connecting');
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelBusy, setCancelBusy] = useState(false);
   const [announce, setAnnounce] = useState('');
   const [requestDraftFocus, setRequestDraftFocus] = useState(0);
   const [toast, setToast] = useState<{ message: string; error: boolean } | null>(null);
   const [cue, setCue] = useState(false);
-  const [stageRow, setStageRow] = useState<PerfRow | null>(null);
+  // 实时位置直接派生舞台行；离开实时后由 layout effect 冻结，避免 stageRow 二次更新滞后一段。
+  const frozenStageRow = useRef<PerfRow | null>(null);
   const [recoveredDraft, setRecoveredDraft] = useState<{ key: string; value: string; sequence: number } | null>(null);
   const recoverySequence = useRef(0);
   const drafts = useRef(new Map<string, string>());
@@ -177,10 +198,16 @@ export function ConversationPage({
   }, [task, cancelBusy, currentId, showToast, onRoleStateChanged]);
 
   const handleEventRef = useRef<(snapshot: ConversationSnapshot, event: SessionEvent) => void>(() => {});
+  // DL-206：会话层与舞台共享同一解码门，首句/推进的揭示与差分解码同帧落定。
+  const stageGateRef = useRef<StageFrameGate | null>(null);
+  if (stageGateRef.current === null) stageGateRef.current = new StageFrameGate();
+  const stageGate = stageGateRef.current ?? new StageFrameGate();
   const session = useWindowSession({
     roleId: currentId,
     preferredWindowId: initialTarget?.roleId === currentId ? initialTarget.windowId : rememberedWindowId ?? role?.defaultWindowId ?? null,
-    onEvent: (snapshot, event) => handleEventRef.current(snapshot, event)
+    onEvent: (snapshot, event) => handleEventRef.current(snapshot, event),
+    stageFrameGate: stageGate,
+    resolveSprite: assetId => appearanceAssetUrl(currentId, assetId)
   });
   const snapshot = session.snapshot;
   const readWindows = useRef(new Set<string>());
@@ -241,23 +268,61 @@ export function ConversationPage({
     return () => { active = false; targetRequest.current = false; };
   }, [initialTarget, currentId, snapshot?.roleId, snapshot?.windowId, snapshot?.loading, snapshot?.loadError, session.locateMessage, onTargetHandled, showToast, placeLocation]);
   // 办事任务可能在本页之外推进（自主唤醒、续行段），本轮只用 snapshot 判定刷新时机。
+  // DL-208：同一请求同时读取任务投影的待回复锚点，按当前窗口筛出真实助手消息。
   useEffect(() => {
-    if (!currentId) { setTask(null); return; }
+    if (!currentId) { setTask(null); setTaskReplies([]); return; }
     let live = true;
     const load = async () => {
       try {
-        const result = await api<{ items: CancelableTask[] }>(`/v1/roles/${encodeURIComponent(currentId)}/tasks`);
-        if (live) setTask(pickCancelableTask(result.items));
+        const result = await api<{ items: RoleTaskItem[] }>(`/v1/roles/${encodeURIComponent(currentId)}/tasks`);
+        if (!live) return;
+        setTask(pickCancelableTask(result.items));
+        setTaskReplies(result.items);
       } catch {
-        // 读取失败时保留上一次结果，不影响对话本身。
+        // 读取失败时保留上一次结果，不影响对话本身；断线期间提示与答复仍由后端裁决。
       }
     };
     void load();
     const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 5000);
     return () => { live = false; window.clearInterval(timer); };
-  }, [currentId, snapshot?.activeId]);
+  }, [currentId, snapshot?.activeId, session.windowId, taskRefreshToken]);
+  const awaitingReplyIds = useMemo(
+    () => awaitingReplyIdsForWindow(taskReplies, session.windowId),
+    [taskReplies, session.windowId]
+  );
+  // 锚点消失说明动态侧已答或任务已不再等待：补一次可靠快照，幂等收下同一条真实用户消息。
+  const priorAwaitingReplyIds = useRef<{ windowId: string | null; ids: ReadonlySet<string> } | null>(null);
+  useEffect(() => {
+    const prior = priorAwaitingReplyIds.current;
+    priorAwaitingReplyIds.current = { windowId: session.windowId, ids: awaitingReplyIds };
+    if (!prior || prior.windowId !== session.windowId) return;
+    for (const id of prior.ids) {
+      if (!awaitingReplyIds.has(id)) {
+        void session.refreshMessages();
+        break;
+      }
+    }
+  }, [awaitingReplyIds, session.windowId, session.refreshMessages]);
+  // 当前选择只对仍在本窗口等待的锚点有效；切窗、断线后重新投影或动态已答都会释放。
+  useEffect(() => {
+    if (!replyTarget || awaitingReplyIds.has(replyTarget)) return;
+    const loss = replyTargetLoss(replyTarget, awaitingReplyIds, locallySettledReplies.current);
+    locallySettledReplies.current.delete(replyTarget);
+    setReplyTarget(null);
+    if (loss === 'external') {
+      // 另一处已结算：保留已输入草稿，明确提示而非静默改走普通发送。
+      setReplySettled(true);
+      showToast('这条提问已在另一处回复，草稿已保留。', false);
+    }
+  }, [awaitingReplyIds, replyTarget, showToast]);
   const sessionRef = useRef(session);
   sessionRef.current = session;
+  // DL-189 首次生图预检：同一轮在途时不重复读取；换角色/换窗口后旧响应作废。
+  const sceneOptionsScope = useRef(0);
+  const scenePrecheck = useRef(new Map<string, number>());
+  const scenePrecheckSeq = useRef(0);
+  const activeScope = useRef<{ roleId: string; windowId: string | null }>({ roleId: currentId, windowId: session.windowId });
+  activeScope.current = { roleId: currentId, windowId: session.windowId };
   const resumeRole = async () => {
     const scope = currentRole.current;
     if (!scope || scope.id !== currentId || scope.resuming) return;
@@ -308,14 +373,26 @@ export function ConversationPage({
     setScenePreview(null);
     frozenScene.current = null;
     setDismissed(new Set());
-    setStageRow(null);
+    frozenStageRow.current = null;
     setRequestDraftFocus(0);
+    setReplyTarget(null);
+    setReplySettled(false);
+    locallySettledReplies.current.clear();
+    sentReplyTarget.current = null;
+    connectionRef.current = 'connecting';
+    // 换角色/窗口后作废在途预检，并关闭可能残留的图层选择弹窗。
+    sceneOptionsScope.current += 1;
+    scenePrecheck.current.clear();
+    setSceneOpen(false);
+    setSceneTarget(null);
   }, [currentId, session.windowId]);
 
   // 舞台只跟随实时演出；回看或历史定位期间冻结在离开实时位置时的句段。
-  useEffect(() => {
-    if (follow && !historyLock && !historyOpen) setStageRow(snapshot?.current ?? null);
-  }, [follow, historyLock, historyOpen, snapshot?.current]);
+  const stageLive = follow && !historyLock && !historyOpen;
+  useLayoutEffect(() => {
+    if (stageLive) frozenStageRow.current = snapshot?.current ?? null;
+  }, [stageLive, snapshot?.current]);
+  const stageRow = stageLive ? snapshot?.current ?? null : frozenStageRow.current;
 
   useEffect(() => () => {
     if (cueTimer.current) window.clearTimeout(cueTimer.current);
@@ -349,6 +426,11 @@ export function ConversationPage({
       if (event.reason === 'send' && session.windowId) draftRecovery.current.delete(`${currentId}:${session.windowId}`);
       if (!followRef.current) setHasNew(true);
       setAnnounce(event.reason === 'retryReply' ? '正在请求重新回复。' : '正在发送消息。');
+    } else if (event.reason === 'storyContinue') {
+      setLiveRowId(null);
+      voice.cancelPending();
+      if (!followRef.current) setHasNew(true);
+      setAnnounce('正在续写故事。');
     } else if (event.reason === 'segment') {
       const row = event.row;
       setLiveRowId(row?.id ?? null);
@@ -368,14 +450,50 @@ export function ConversationPage({
       setAnnounce('本轮回复未说完。');
     } else if (event.reason === 'error') {
       if (event.message) showToast(event.message);
-      if (event.draft && session.windowId) {
-        const key = `${currentId}:${session.windowId}`;
-        drafts.current.set(key, event.draft);
-        draftRecovery.current.set(key, { value: event.draft, edited: false });
-        setRecoveredDraft({ key, value: event.draft, sequence: ++recoverySequence.current });
+      if (event.draft !== undefined) {
+        const previousTarget = sentReplyTarget.current;
+        if (previousTarget !== null) locallySettledReplies.current.delete(previousTarget);
+        sentReplyTarget.current = null;
+        if (session.windowId) {
+          const key = `${currentId}:${session.windowId}`;
+          drafts.current.set(key, event.draft);
+          draftRecovery.current.set(key, { value: event.draft, edited: false });
+          setRecoveredDraft({ key, value: event.draft, sequence: ++recoverySequence.current });
+        }
+        // 答复失败可能因为动态侧已答或任务已不再等待：立即重读投影，收起陈旧提示。
+        setTaskRefreshToken(value => value + 1);
       }
-    } else if (event.reason === 'connection' && event.message) {
-      showToast(event.message);
+    } else if (event.reason === 'connection') {
+      if (event.message) showToast(event.message);
+      const was = connectionRef.current;
+      connectionRef.current = next.connection;
+      // 重连后 REST 快照是最可靠的补齐来源；初始连接已由窗口快照覆盖。
+      if (next.connection === 'open' && (was === 'retrying' || was === 'closed')) {
+        void session.refreshMessages();
+        setTaskRefreshToken(value => value + 1);
+      }
+    } else if (event.reason === 'mutation') {
+      // DL-204：别处改写这一轮时只失效被触碰消息的音频、舞台与预览，保留无关草稿。
+      const touched = event.messageId;
+      if (touched) {
+        const rowIds = new Set([...(snapshot?.messages ?? []), ...(snapshot?.upcoming ?? [])]
+          .filter(row => row.messageId === touched).map(row => row.id));
+        if ((voice.playingId !== null && rowIds.has(voice.playingId))
+          || (voice.pendingId !== null && rowIds.has(voice.pendingId))) voice.stop();
+        if (liveRowId !== null && rowIds.has(liveRowId)) {
+          setLiveRowId(null);
+          setCue(false);
+        }
+        if (frozenScene.current?.messageId === touched) frozenScene.current = null;
+        setScenePreview(current => current?.messageId === touched ? null : current);
+      }
+      // 提问可能被别处删除/结算：重读任务投影，但不改动用户草稿。
+      setTaskRefreshToken(value => value + 1);
+      setAnnounce('对话已在另一处更新。');
+    }
+    if (event.reason === 'ready' && sentReplyTarget.current !== null) {
+      sentReplyTarget.current = null;
+      setTaskRefreshToken(value => value + 1);
     }
     if (event.reason === 'terminal' || event.reason === 'annotation' || (wasAdvancing && next.activeId === null)) {
       onRoleStateChanged?.();
@@ -402,7 +520,6 @@ export function ConversationPage({
   const visibleStageRow = stageRow
     ? snapshot?.messages.find(row => row.id === stageRow.id) ?? stageRow
     : null;
-  const stageLive = follow && !historyLock && !historyOpen;
   const replyScenes = useMemo(() => sceneForEachReply(snapshot?.scenes ?? []), [snapshot?.scenes]);
   const candidate = visibleStageRow && replyScenes.get(visibleStageRow.messageId);
   const liveScene = stageLive && sceneAuto && visibleStageRow && candidate?.status === 'succeeded'
@@ -419,6 +536,19 @@ export function ConversationPage({
     : null;
   const hasOutfits = outfits.length > 0;
   const awaitingInitialOutfit = !appearanceLoading && hasOutfits && currentOutfit === null;
+  // 外观缺项只贴在舞台上提示；真实换装等待仍由 awaitingInitialOutfit 驱动，两者互斥。
+  const appearanceNotice = !appearanceLoading && !hasOutfits
+    ? '还没有主页立绘，可在角色配置的「外观」中添加服饰。'
+    : currentOutfit && currentOutfit.sprites.length === 0
+      ? '这套服饰还没有对话表情，可在「外观」中添加差分。'
+      : null;
+  // DL-189：舞台当前是否具备立绘。背景由页面主题常驻，只按立绘判断是否缺舞台素材。
+  const stagePoseId = spriteForRow(snapshot?.messages ?? [], visibleStageRow);
+  const stageHasSprite = Boolean(
+    (stagePoseId ? appearanceAssetUrl(currentId, stagePoseId) : null)
+    || segmentHomeUrl
+    || outfitHomeUrl
+  );
   const sources: StageSources = useMemo(() => ({
     backgroundUrl: night ? nightScene : scene,
     segmentHomeUrl,
@@ -427,13 +557,99 @@ export function ConversationPage({
     themeUrl: null,
     resolveSprite: (assetId: string) => appearanceAssetUrl(currentId, assetId)
   }), [currentId, night, segmentHomeUrl, outfitHomeUrl, appearanceLoading, hasOutfits]);
+  // DL-206：推进前预解码当前与后续可见句段的差分图；作用域变化后旧解码结果无权换图。
+  const stageFramePlan = useMemo(
+    () => stageFrameTargets(snapshot?.messages ?? [], visibleStageRow, snapshot?.upcoming ?? [],
+      assetId => appearanceAssetUrl(currentId, assetId)),
+    [currentId, snapshot?.messages, snapshot?.upcoming, visibleStageRow]
+  );
+  const stageFrameScope = `${currentId}:${session.windowId ?? ''}:${currentOutfit?.outfitId ?? ''}`;
+  const stageCharacterFrame = useStageCharacterFrame({
+    scope: stageFrameScope,
+    live: stageLive,
+    targets: stageFramePlan,
+    gate: stageGate
+  });
 
   const send = (text: string) => {
-    if (!session.send(text)) return false;
+    // DL-208：锚点已被另一处结算时，先反馈并保留草稿；下一次发送才明确降级为普通消息。
+    if (replySettled) {
+      setReplySettled(false);
+      showToast('草稿已保留，再发送一次会作为普通消息。', false);
+      return false;
+    }
+    // DL-208：只有仍在本窗口等待的锚点才携带 replyToMessageId，普通发送保持无关联。
+    const target = replyTarget && awaitingReplyIds.has(replyTarget) ? replyTarget : null;
+    if (!session.send(text, undefined, target)) return false;
+    sentReplyTarget.current = target;
+    // 本次答复可能立即在服务端结算等待；记下来避免把锚点消失误判为另一处处理。
+    if (target !== null) locallySettledReplies.current.add(target);
+    // 选中保持到投影确认该提问已结算；失败时草稿恢复后可直接按原提问重发。
     setHistoryLock(false);
     setFollow(true);
     setHasNew(false);
     return true;
+  };
+
+  const chooseReplyTarget = (messageId: string | null) => {
+    if (messageId && !awaitingReplyIds.has(messageId)) return;
+    setReplySettled(false);
+    setReplyTarget(messageId);
+    if (messageId) setRequestDraftFocus(value => value + 1);
+  };
+
+  /** DL-204：删除或重生成前停掉该轮正在播放/合成的语音与实时演出。 */
+  const stopMessageMedia = (messageId: string) => {
+    voice.stop();
+    voice.cancelPending();
+    setLiveRowId(null);
+    setCue(false);
+    if (frozenScene.current?.messageId === messageId) frozenScene.current = null;
+    setScenePreview(current => current?.messageId === messageId ? null : current);
+  };
+
+  const editMessage = async (messageId: string, content: string) => {
+    const failure = await session.editMessage(messageId, content);
+    if (failure) {
+      showToast(failure);
+      return false;
+    }
+    return true;
+  };
+
+  const deleteMessage = async (messageId: string) => {
+    const failure = await session.deleteMessage(messageId);
+    if (failure) {
+      showToast(failure);
+      return false;
+    }
+    stopMessageMedia(messageId);
+    if (replyTarget === messageId) {
+      setReplyTarget(null);
+      setReplySettled(false);
+    }
+    return true;
+  };
+
+  const regenerateMessage = async (messageId: string) => {
+    // 旧回复即将失效：先停掉正在播出的这一轮语音与舞台演示。
+    stopMessageMedia(messageId);
+    const failure = await session.regenerateMessage(messageId);
+    if (failure) {
+      showToast(failure);
+      return false;
+    }
+    return true;
+  };
+
+  /** 演出设置里的窗口模式与自动推进：失败时就地展示，不关闭面板。 */
+  const applyWindowSettings = async (input: WindowSettingsInput) => {
+    if (windowSettingsBusy) return;
+    setWindowSettingsBusy(true);
+    setSettingsError('');
+    const failure = await session.updateWindowSettings(input);
+    if (failure) setSettingsError(failure);
+    setWindowSettingsBusy(false);
   };
 
   const advance = () => {
@@ -547,13 +763,13 @@ export function ConversationPage({
       {heading}
       <div className="dialogue-layout">
         <ConversationStage snapshot={snapshot} current={visibleStageRow} sources={sources}
-          visibleScene={visibleScene} live={stageLive} cue={cue}
+          visibleScene={visibleScene} live={stageLive} cue={cue} characterFrame={stageCharacterFrame}
           waitingOutfit={appearanceLoading || awaitingInitialOutfit}
           waitingText={appearanceLoading ? '正在读取外观…' : `${roleName} 正在换装，即将赶来…`}
+          notice={appearanceNotice}
           onDismiss={dismissScene} regenerating={!!visibleScene && (!!snapshot?.sceneRequests.has(visibleScene.messageId)
             || !!snapshot?.scenes.some(s => s.messageId === visibleScene.messageId && s.status === 'generating'))}
-          sceneFailure={sceneState?.error?.reason}
-          onRegenerate={image => { setScenePreview(image); session.requestScene(image.messageId, sceneState?.error?.mode ?? image.mode); }} />
+          sceneFailure={sceneState?.error?.reason} />
         <section ref={paneRef} className="dialogue-pane" aria-label={historyOpen ? '历史消息' : `与 ${roleName} 的对话`}>
         <div className="dialogue-pane-toolbar" inert={historyOpen} aria-hidden={historyOpen || undefined}>
           <div className="dialogue-pane-switches">
@@ -577,7 +793,7 @@ export function ConversationPage({
               <Icon name="close" size={14} /><span>{taskCancelLabel(task)}</span>
             </ControlButton> : null}
             <span className="dialogue-connection" data-state={snapshot.loading ? 'loading' : snapshot.connection} role="status" aria-label={snapshot.loading ? '读取中' : connectionText} title={snapshot.loading ? '读取中' : connectionText}><span className="sr-only">{snapshot.loading ? '读取中' : connectionText}</span></span>
-            <IconButton className="dialogue-pane-icon" icon="tune" label="演出设置" onClick={() => setPerformanceOpen(true)} />
+            <IconButton className="dialogue-pane-icon" icon="tune" label="演出设置" onClick={() => { setSettingsError(''); setPerformanceOpen(true); }} />
             <IconButton ref={historyButton} className="dialogue-pane-icon dialogue-history-button" icon="history" label="历史消息" aria-expanded={historyOpen} onClick={toggleHistory} />
           </div>
         </div>
@@ -599,22 +815,29 @@ export function ConversationPage({
                   clearDraft={clearDraft?.key === `${currentId}:${session.windowId}` ? clearDraft.sequence : null}
                   onClearDraftApplied={() => setClearDraft(null)}
                   liveRowId={liveRowId} location={location} dateNotice={dateNotice} requestDraftFocus={requestDraftFocus}
+                  awaitingReplyIds={awaitingReplyIds} replyTarget={replyTarget} onReplyTarget={chooseReplyTarget}
                   onDraftFocusHandled={() => setRequestDraftFocus(0)}
                   onScrollFollow={next => { setLocation(null); setFollow(next); if (next) { setHasNew(false); setHistoryLock(false); } }}
-                  onLatest={onLatest} onSend={send} onTyping={session.noteTyping} onLoadOlder={() => void session.loadOlder()} onAdvance={advance} onAdvanceAll={advanceAll}
-                  notice={!appearanceLoading && !hasOutfits ? '还没有主页立绘，可在角色配置的「外观」中添加服饰。' : currentOutfit && currentOutfit.sprites.length === 0 ? '这套服饰还没有对话表情，可在「外观」中添加差分。' : null}
+                  onLatest={onLatest} onSend={send} onStoryContinue={() => session.storyContinue()} onTyping={session.noteTyping} onLoadOlder={() => void session.loadOlder()} onAdvance={advance} onAdvanceAll={advanceAll}
                   waitReason={snapshot.waitReason}
                   roleStopped={roleActivity?.state === 'stopped'}
                   resuming={resuming} onResumeRole={resumeRole} voiceUnavailable={voice.available === false}
                   onConfigureModel={onConfigureModel}
                   onRetryWaiting={() => { session.retryWaiting(); }}
                   onRetryFailedReply={() => { session.retryFailedReply(); }}
+                  onRetryStoryContinue={() => { session.retryStoryContinue(); }}
+                  onEditMessage={editMessage}
+                  onDeleteMessage={deleteMessage}
+                  onRegenerateMessage={regenerateMessage}
+                  replySettled={replySettled}
+                  onDismissReplySettled={() => setReplySettled(false)}
                   onSpeaker={row => {
                     if (voice.playingId === row.id) voice.stop();
                     else if (voice.pendingId === row.id) voice.cancelPending();
                     else voice.play(row);
-                  }} onGenerateScene={messageId => { setSceneTarget(messageId); setSceneOpen(true); }}
+                  }} onGenerateScene={beginSceneGeneration}
                   onRetryScene={(messageId, mode) => session.requestScene(messageId, mode)}
+                  onRegenerateScene={image => { setScenePreview(image); session.requestScene(image.messageId, image.mode); }}
                   onOpenScene={openScene} />}
           </div>
           <HistoryPanel open={historyOpen} feedback={historyOpen ? feedback : null} messages={snapshot.historyMessages} scenes={snapshot.scenes}
@@ -639,6 +862,20 @@ export function ConversationPage({
 
     <Modal open={performanceOpen} title="演出设置" onClose={() => setPerformanceOpen(false)}>
       <div className="dialogue-settings-options">
+        <label className="dialogue-option dialogue-option-select">
+          <span>对话模式</span>
+          <select value={snapshot.dialogueMode} disabled={windowSettingsBusy}
+            onChange={event => void applyWindowSettings({ dialogueMode: event.target.value === 'story' ? 'story' : 'chat' })}>
+            <option value="chat">普通对话</option>
+            <option value="story">故事模式</option>
+          </select>
+        </label>
+        {snapshot.dialogueMode === 'story' ? <>
+          <label className="dialogue-option"><input type="checkbox" checked={snapshot.storyAutoContinue} disabled={windowSettingsBusy}
+            onChange={event => void applyWindowSettings({ storyAutoContinue: event.target.checked })} /><span>输入为空时可推进故事</span></label>
+          <p className="dialogue-setting-hint">开启后，输入为空时输入区会出现「推进故事」。</p>
+        </> : null}
+        {settingsError ? <p className="dialogue-reply-error" role="status">{settingsError}</p> : null}
         <label className="dialogue-option"><input type="checkbox" checked={hideDock} onChange={event => onHideDockChange(event.target.checked)} /><span>隐藏底部导航栏</span></label>
         <label className="dialogue-option"><input type="checkbox" checked={voiceAuto} onChange={event => {
           const next = event.target.checked;
@@ -662,5 +899,46 @@ export function ConversationPage({
 
   function requestScene(mode: SceneLayerMode) {
     if (sceneTarget) session.requestScene(sceneTarget, mode);
+  }
+
+  /**
+   * 首次点击生成图标（DL-189）：先读取该轮可用图层，再决定直接生成、弹出选择或就地提示。
+   * 同一轮的预检在途时不重复发起；换角色/窗口后旧响应按作用域与序号作废。
+   */
+  function beginSceneGeneration(messageId: string) {
+    if (!messageId) return;
+    const targetRole = currentId;
+    const targetWindow = session.windowId;
+    if (!targetRole || !targetWindow) return;
+    if (scenePrecheck.current.has(messageId)) return;
+    const token = ++scenePrecheckSeq.current;
+    scenePrecheck.current.set(messageId, token);
+    const scopeVersion = sceneOptionsScope.current;
+    const scope = { roleId: targetRole, windowId: targetWindow };
+    const hasSprite = stageHasSprite;
+    const stale = () => scopeVersion !== sceneOptionsScope.current
+      || activeScope.current.roleId !== scope.roleId
+      || activeScope.current.windowId !== scope.windowId;
+    void api<SceneImageOptionsView>(`/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(targetWindow)}/messages/${encodeURIComponent(messageId)}/scene-image-options`)
+      .then(options => {
+        if (stale()) return;
+        const action = chooseInitialSceneAction(options?.layers, hasSprite);
+        if (action.kind === 'none') {
+          showToast(options?.reason || '这一轮暂时没有可用的过场图图层。');
+          return;
+        }
+        if (action.kind === 'choose') {
+          setSceneTarget(messageId);
+          setSceneOpen(true);
+          return;
+        }
+        session.requestScene(messageId, action.mode);
+      })
+      .catch(error => {
+        if (!stale()) showToast(errorText(error));
+      })
+      .finally(() => {
+        if (scenePrecheck.current.get(messageId) === token) scenePrecheck.current.delete(messageId);
+      });
   }
 }

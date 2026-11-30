@@ -3,6 +3,7 @@ import { PaperSkeleton } from '../components/PaperSkeleton';
 import { Fragment, useEffect, useId, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import type { RoleListItem } from '../types';
 import { Button, IconButton, UiThemeScope, readMotionTime, useMotionPolicy } from '../ui';
+import { RoleFace, type RoleFaceImage } from '../components/RoleFace';
 import { EvidenceRecord } from '../relations/EvidenceRecord';
 import { MemoryCorrection, type MemoryTarget } from '../relations/MemoryCorrection';
 import { useThemePreset, useThemeTransitionStrategy } from '../ui/presets';
@@ -20,6 +21,8 @@ type Props = {
   visit: number;
   onSelect: (id: string) => void;
   onOpenSettings: () => void;
+  /** 父层统一注入的活动状态；关系页不自行读取，未注入时只显示角色顺序。 */
+  activities?: Record<string, 'active' | 'stopping' | 'stopped'>;
 };
 
 const views = ['home', 'experiences', 'diary', 'profile'] as const;
@@ -38,8 +41,22 @@ function AccountsIcon() {
 function FoldIcon() {
   return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h12l4 4v12H4V4Zm12 0v5h4M7 12h10M7 16h7" /></svg>;
 }
+function Caret() {
+  return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>;
+}
 
-export function Relations({ roles, loading, error, retrying, onRetry, currentId, visit, onSelect, onOpenSettings }: Props) {
+/** 首页藏书票取景：预设素材取校准胸像铺满，自定义素材安全 contain，缺图回落姓名首字。 */
+function TicketPortrait({ name, url, preset, failed, loading, fallbackLabel, onFail }: {
+  name: string; url: string | null; preset: boolean; failed: boolean; loading: boolean; fallbackLabel: string; onFail: () => void;
+}) {
+  if (url && !failed) return <img key={url} src={url} alt={name ? `${name}的主页立绘` : ''} data-preset={preset || undefined} onError={onFail} />;
+  if (loading) return <div className="portrait-empty">正在读取立绘…</div>;
+  const initial = Array.from(name.trim())[0];
+  if (initial) return <span className="ticket-initial" aria-hidden="true">{initial}</span>;
+  return fallbackLabel ? <div className="portrait-empty">{fallbackLabel}</div> : null;
+}
+
+export function Relations({ roles, loading, error, retrying, onRetry, currentId, visit, onSelect, onOpenSettings, activities }: Props) {
   const { preset } = useThemePreset();
   const motion = useMotionPolicy();
   useThemeTransitionStrategy(exlibrisThemeTransition);
@@ -63,6 +80,7 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
   const evidencePanelId = useId();
   const switchButtonRef = useRef<HTMLButtonElement>(null);
   const selectorRef = useRef<HTMLDivElement>(null);
+  const selectorTriggerRef = useRef<HTMLButtonElement | null>(null);
   const enterTimer = useRef<number | undefined>(undefined);
   const finishEntering = useRef<(() => void) | null>(null);
   const night = preset === 'nightwave';
@@ -74,8 +92,19 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
   const profile = profileModel(displayedUi, listRole?.displayName ?? '');
   const definition = packet ? splitDefinition(packet.definitionText) : { quote: '', body: '' };
   const diary = packet?.diaries[ui.diaryIndex] ?? packet?.diaries[0];
+  const rolePosition = roles.findIndex(role => role.roleId === currentId);
+  const roleOrdinal = String(rolePosition >= 0 ? rolePosition + 1 : 1).padStart(2, '0');
+  const roleTotal = String(Math.max(roles.length, 1)).padStart(2, '0');
+  const ticketIndex = roles.length ? `${roleOrdinal} / ${roleTotal}` : '';
+  const currentStopped = activities?.[currentId] === 'stopped' || listRole?.status === 'stopped';
+  // 预设素材按校准胸像铺满；自定义素材保持安全 contain。父层后续可按素材身份精确注入。
+  const portraitPreset = listRole?.isBuiltin === true;
+  const portraitUrl = packet?.portraitUrl ?? null;
+  const currentFace: RoleFaceImage | undefined = currentId && portraitUrl && !portraitFailed
+    ? { roleId: currentId, url: portraitUrl, preset: portraitPreset }
+    : undefined;
 
-  useEffect(() => { if (visit > 0) dispatch({ type: 'view', view: 'home' }); }, [visit]);
+  useEffect(() => { if (visit > 0) { setSelector(false); dispatch({ type: 'view', view: 'home' }); } }, [visit]);
   useEffect(() => () => { if (enterTimer.current !== undefined) window.clearTimeout(enterTimer.current); }, []);
   useLayoutEffect(() => {
     if (!motion.reduced || !finishEntering.current) return;
@@ -87,14 +116,14 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
     if (!selector) return;
     const panel = selectorRef.current;
     if (!panel) return;
-    const options = panel.querySelectorAll<HTMLButtonElement>('.person-option');
-    const current = panel.querySelector<HTMLButtonElement>('.person-option[aria-pressed="true"]');
+    const options = panel.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"], .person-option');
+    const current = panel.querySelector<HTMLButtonElement>('[role="menuitemradio"][aria-checked="true"], .person-option[aria-pressed="true"]');
     (current ?? options[0])?.focus();
   }, [selector]);
   useEffect(() => {
     if (!selector) return;
     const onPointerDown = (event: PointerEvent) => {
-      if (event.target instanceof Element && !event.target.closest('.plate-switch')) setSelector(false);
+      if (event.target instanceof Element && !event.target.closest('.ticket-nameplate, .plate-switch')) setSelector(false);
     };
     document.addEventListener('pointerdown', onPointerDown);
     return () => document.removeEventListener('pointerdown', onPointerDown);
@@ -144,7 +173,7 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
 
   const closeSelector = (restoreFocus: boolean) => {
     setSelector(false);
-    if (restoreFocus) switchButtonRef.current?.focus();
+    if (restoreFocus) (selectorTriggerRef.current ?? switchButtonRef.current)?.focus();
   };
 
   const closeCorrection = () => setCorrection(value => value && { ...value, closing: true });
@@ -152,6 +181,7 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
   const openView = (view: RelationUi['view'], focus?: HTMLButtonElement | null) => {
     if (ui.view === 'home' && view !== 'home' && focus) lastHomeTab.current = view;
     if (enterTimer.current !== undefined) window.clearTimeout(enterTimer.current);
+    setSelector(false);
     const previousFocus = document.activeElement;
     setEnter(motion.reduced ? '' : view);
     dispatch({ type: 'view', view });
@@ -191,8 +221,9 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
   const previewDiary = packet?.diaries[0]?.title ? `「${packet.diaries[0].title}」` : (packet ? (packet.pending.diaries ? '正在读取' : packet.diaryError ? '日记暂时无法读取' : '还没有日记') : '正在读取');
   const pageCode = ui.view === 'home' ? '001' : String(views.indexOf(ui.view) + 1).padStart(3, '0');
   const sentence = packet ? (packet.sentence || '暂未写下近况') : coverError || (currentId ? '正在读取近况…' : missingRoleName);
-  const personSwitch = (rail = false) => roles.length < 2 ? null : <div className={'plate-switch' + (rail ? ' in-rail' : '')}>
-    <button type="button" ref={switchButtonRef} className="wj-action" aria-expanded={selector} onClick={() => setSelector(value => !value)}><AccountsIcon />换一位</button>
+  const personSwitch = roles.length < 2 ? null : <div className="plate-switch in-rail">
+    <button type="button" ref={switchButtonRef} className="wj-action" aria-expanded={selector}
+      onClick={event => { selectorTriggerRef.current = event.currentTarget; setSelector(value => !value); }}><AccountsIcon />换一位</button>
     {selector && <div className="person-selector" ref={selectorRef}>
       <div className="selector-head"><span>翻到另一位</span><button type="button" aria-label="关闭人物选择" onClick={() => closeSelector(true)}>×</button></div>
       <div className="person-options">{roles.map((role, index) => <button type="button" key={role.roleId} className="person-option" title={role.displayName} aria-pressed={role.roleId === currentId} onClick={() => { if (role.roleId !== currentId) onSelect(role.roleId); closeSelector(true); }}><span>{role.displayName}</span><small>{String(index + 1).padStart(2, '0')}</small></button>)}</div>
@@ -233,22 +264,52 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
               <button type="button" className="paper-tab tab-profile" ref={element => { if (element) homeTabs.current.profile = element; else delete homeTabs.current.profile; }} onClick={event => openView('profile', event.currentTarget)}><span className="tab-number">03</span><span className="tab-title">角色介绍</span><span className="tab-caption">关于这个人</span><span className="tab-preview">人物设定与近况</span><Arrow /><i className="tab-led" aria-hidden="true" /></button>
             </div>
             <article className={'portrait-plate' + (turning ? ' turning' : '')} aria-label={profile.name ? `${profile.name}的人物藏书票` : '人物藏书票'}>
-              <div className="plate-topline"><span>人物藏书票 <b className="person-number">{String(Math.max(1, roles.findIndex(role => role.roleId === currentId) + 1)).padStart(2, '0')}</b></span><span>{packet?.portraitUrl && !portraitFailed ? '当前服饰' : '外观'}</span></div>
-              <div className="portrait-mat">
-                <i className="tape" aria-hidden="true" />
-                {packet?.portraitUrl && !portraitFailed
-                  ? <img key={packet.portraitUrl} src={packet.portraitUrl} alt={`${profile.name}的主页立绘`} onError={() => setPortraitFailed(true)} />
-                  : firstPacketRead ? <div className="portrait-empty">正在读取立绘…</div>
-                  : <div className="portrait-empty">{currentId ? '暂无立绘' : coverError || loading ? '' : '还没有角色'}</div>}
-                <span className="portrait-tint" aria-hidden="true" />
-                <span className="photo-caption"><span className="day-only">本页请来的人</span><span className="night-only">留在这一页的人</span></span>
+              <div className="ticket-nameplate">
+                {roles.length > 1 ? <button type="button" className="ticket-namebutton" aria-haspopup="menu" aria-expanded={selector}
+                  onClick={event => { selectorTriggerRef.current = event.currentTarget; setSelector(value => !value); }}>
+                  <RoleFace name={profile.name} image={currentFace} />
+                  <span className="ticket-name" data-testid="plate-name">{profile.name || missingRoleName}</span>
+                  <span className="ticket-index">{currentStopped ? '已停止' : ticketIndex}</span>
+                  <span className="ticket-caret" aria-hidden="true"><Caret /></span>
+                </button> : <div className="ticket-namebutton static">
+                  <RoleFace name={profile.name} image={currentFace} />
+                  <span className="ticket-name" data-testid="plate-name">{profile.name || missingRoleName}</span>
+                  <span className="ticket-index">{currentStopped ? '已停止' : ticketIndex}</span>
+                </div>}
+                {selector && roles.length > 1 && <div className="ticket-menu" role="menu" aria-label="翻阅角色" ref={selectorRef} onKeyDown={event => {
+                  const options = Array.from(selectorRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? []);
+                  if (!options.length) return;
+                  const current = options.indexOf(document.activeElement as HTMLButtonElement);
+                  if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeSelector(true); return; }
+                  let next: number | null = null;
+                  if (event.key === 'ArrowDown' || event.key === 'ArrowRight') next = current < 0 ? 0 : (current + 1) % options.length;
+                  else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') next = current < 0 ? options.length - 1 : (current - 1 + options.length) % options.length;
+                  else if (event.key === 'Home') next = 0;
+                  else if (event.key === 'End') next = options.length - 1;
+                  if (next === null) return;
+                  event.preventDefault();
+                  options[next]?.focus();
+                }}>
+                  {roles.map((role, index) => {
+                    const checked = role.roleId === currentId;
+                    return <button type="button" key={role.roleId} role="menuitemradio" aria-checked={checked} className="ticket-option"
+                      onClick={() => { if (!checked) onSelect(role.roleId); closeSelector(true); }}>
+                      <RoleFace name={role.displayName} image={checked ? currentFace : undefined} />
+                      <span className="ticket-option-name">{role.displayName}</span>
+                      <span className="ticket-option-meta">{activities?.[role.roleId] === 'stopped' || role.status === 'stopped' ? '已停止' : String(index + 1).padStart(2, '0')}</span>
+                    </button>;
+                  })}
+                </div>}
               </div>
-              <div className="portrait-name"><h2 data-testid="plate-name">{profile.name || missingRoleName}</h2><span className="edition-seal" aria-hidden="true">藏</span></div>
+              <div className="portrait-mat">
+                <TicketPortrait name={profile.name} url={portraitUrl} preset={portraitPreset} failed={portraitFailed}
+                  loading={firstPacketRead} fallbackLabel={currentId ? '暂无立绘' : coverError || loading ? '' : '还没有角色'}
+                  onFail={() => setPortraitFailed(true)} />
+              </div>
               <p className="current-state" data-testid="plate-state">{sentence}</p>
               <div className="plate-baseline"><span>{packet ? `设定 · 第 ${packet.definitionRevision} 版` : '此刻'}</span><span>{listRole && listRole.status !== 'ready' ? (listRole.initError || '准备中') : '共同的一页'}</span></div>
               <div className="plate-reverse" aria-hidden="true"><FoldIcon /><span>在每一个普通日子里。</span></div>
             </article>
-            {personSwitch()}
           </div>
           <div className="home-copy">
             <div className="home-eyebrow"><span className="day-only">A NOTE FOR OUR DAYS</span><span className="night-only">STAY A LITTLE, LISTEN A LITTLE</span></div>
@@ -265,7 +326,7 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
               <span className="eyebrow">这一页 · 关于她</span>
               <h2 data-testid="rail-name">{profile.name}</h2>
               <p>{sentence}</p>
-              {personSwitch(true)}
+              {personSwitch}
             </div>
             <nav className="inner-nav" aria-label="藏页目录">
               {(['experiences', 'diary', 'profile'] as const).map((view, index) => <button type="button" key={view} aria-current={ui.view === view ? 'page' : undefined} onClick={() => openView(view)}>{String(index + 1).padStart(2, '0')} <span>{viewTitle[view]}</span></button>)}

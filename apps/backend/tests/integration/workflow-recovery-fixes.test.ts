@@ -16,6 +16,7 @@ import type { MemoryModelPort } from "../../src/domain/memory.js";
 import type { ModelEvent, ModelPort, ModelRequest } from "../../src/domain/model.js";
 import {
   addBinding,
+  appendRoundBoundary,
   createFixture,
   createFixtureWithModel,
   deferred,
@@ -921,6 +922,8 @@ test("单项任务触发补写失败不阻塞手动整理与独立对话整理�
         sourcePlatform: "nowadays",
       });
       await fixture.app.conversation.waitForIdle(fixture.roleId);
+      // DL-204：直接聊天最新轮暂缓整理，追加无证据的新轮放行上一轮。
+      appendRoundBoundary(fixture);
 
       const messageEvidenceIds = withStorage(fixture, (storage) =>
         new MemoryStore(storage.business.db)
@@ -1042,6 +1045,8 @@ test("单项任务触发补写失败不阻塞手动整理与独立对话整理�
         sourcePlatform: "nowadays",
       });
       await fixture.app.conversation.waitForIdle(fixture.roleId);
+      // DL-204：追加无证据的新轮放行上一轮，重启后手动整理仍能直接处理。
+      appendRoundBoundary(fixture);
 
       assert.equal(
         fixture.app.services.activity.requestStop(fixture.roleId).confirmed,

@@ -1,4 +1,5 @@
 import { EngineeringJobs } from "./engineering-jobs.js";
+import { TaskReplyRequests } from "./task-reply-requests.js";
 import { isAdminSeat } from "../../domain/admin-seat.js";
 import { randomUUID } from "node:crypto";
 import { observeDialogue } from "./dialogue-batches.js";
@@ -31,11 +32,12 @@ import {
   StateVersionConflictError,
   WindowNotFoundError,
 } from "../../domain/errors.js";
-import { registerMessageEvidence } from "../memory/evidence.js";
+import { INTERNAL_WINDOW_SOURCE, registerMessageEvidence } from "../memory/evidence.js";
 import { readWebToolProjection } from "./web-reading.js";
 import { deliveredReceiptColumn } from "../role/role-store.js";
 import type { ModelProtocol, ModelUsage } from "../../domain/model.js";
 import type {
+  DialogueMode,
   ExecutionRecord,
   ExecutionStatus,
   ExecutionTriggerType,
@@ -102,10 +104,67 @@ interface SegmentRow {
   created_at: string;
 }
 
+interface StoryIntentRow {
+  intent_id: string;
+  role_id: string;
+  window_id: string;
+  submission_id: string;
+  status: StoryContinueStatus;
+  execution_id: string | null;
+  error_code: string | null;
+  dialogue_mode: DialogueMode;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface BeginExecutionResult {
   execution: ExecutionRecord;
   messages: ClaimedMessage[];
   taskId: string | null;
+}
+
+/** 无用户消息的故事自动推进意图状态（DL-203）。 */
+export type StoryContinueStatus =
+  | "pending"
+  | "claimed"
+  | "completed"
+  | "failed"
+  | "superseded"
+  | "paused";
+
+export interface StoryContinueIntentRecord {
+  intentId: string;
+  roleId: string;
+  windowId: string;
+  submissionId: string;
+  status: StoryContinueStatus;
+  executionId: string | null;
+  errorCode: string | null;
+  dialogueMode: DialogueMode;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BeginStoryContinuationResult {
+  execution: ExecutionRecord;
+  intent: StoryContinueIntentRecord;
+}
+
+/**
+ * DL-203：失败故事续写原位重试的存储结果。
+ * - `requeued`：本次把同一意图从失败改回待领取，调用方可以调度一次；
+ * - `inflight`：意图已在排队或执行，重复点击不再次调度；
+ * - `stale`：没有可重试的最新失败意图（已完成、被新轮取代或窗口内已有更新执行）。
+ */
+export type RetryStoryContinueResult =
+  | { status: "requeued"; intent: StoryContinueIntentRecord }
+  | { status: "inflight"; intent: StoryContinueIntentRecord }
+  | { status: "stale"; intent: StoryContinueIntentRecord | null };
+
+export interface ExecutionStoryContext {
+  dialogueMode: DialogueMode;
+  /** 非空表示本执行由故事自动推进意图产生（无用户消息）。 */
+  storyIntentId: string | null;
 }
 
 export interface CommitConversationTaskDecision {
@@ -124,6 +183,8 @@ export interface CommitConversationInput {
   statePatch: Record<string, unknown>;
   countsAsConversationRound?: boolean;
   taskDecision?: CommitConversationTaskDecision | null;
+  /** DL-206：主对话内联演出标签解析得到的差分／语音绑定。 */
+  inlinePerformance?: InlinePerformanceInput;
   now?: string;
 }
 
@@ -132,6 +193,19 @@ export interface SegmentAnnotationInput {
   outfitId: string | null;
   spriteAssetId: string | null;
   voiceEmotion?: string | null;
+}
+
+/** 内联演出标签的净正文偏移绑定；`offset` 对应该句段正文起点（字符偏移）。 */
+export interface InlinePerformanceDirectiveInput {
+  offset: number;
+  sprite?: string;
+  voice?: string;
+}
+
+/** 主对话流内联演出标签落到句段的输入，服饰用于补齐主页立绘与归属。 */
+export interface InlinePerformanceInput {
+  outfitId: string | null;
+  directives: readonly InlinePerformanceDirectiveInput[];
 }
 
 export interface CommitConversationResult {
@@ -151,12 +225,16 @@ export interface InterruptExecutionInput {
   status: "superseded" | "failed" | "paused";
   reason: string;
   errorCode?: string | null;
+  modelErrorReason?: string;
+  modelHttpStatus?: number;
   supersededByExecutionId?: string | null;
   /**
    * 为 true 时不释放本执行领取的用户消息（慢工具转后台场景），
    * 消息由原任务的续行接手，避免立即重新决策。
    */
   keepClaimedMessages?: boolean;
+  /** DL-206：已产出的内联演出绑定随中断段落一并保存。 */
+  inlinePerformance?: InlinePerformanceInput;
   now?: string;
 }
 
@@ -193,6 +271,8 @@ export interface CommittedExecutionGap {
   taskId: string;
   windowId: string | null;
   replyContent: string;
+  /** 已提交的助手回复消息编号；用于重启后重建待回复登记（DL-208）。 */
+  replyMessageId: string | null;
   taskDecision: CommitConversationTaskDecision | null;
 }
 
@@ -221,6 +301,7 @@ export class ConversationStore {
            FROM messages m JOIN windows w ON w.window_id = m.window_id
           WHERE w.role_id = ? AND m.sender = 'user'
             AND m.status <> 'transfer_interrupted'
+            AND m.deleted_at IS NULL
             AND m.processed_by_execution_id IS NULL
             AND m.claimed_by_execution_id IS NULL
           GROUP BY m.window_id
@@ -277,6 +358,7 @@ export class ConversationStore {
          JOIN tasks t ON t.task_id = et.task_id
         WHERE m.window_id = ? AND e.role_id = ? AND m.sender = 'user'
           AND m.status <> 'transfer_interrupted'
+          AND m.deleted_at IS NULL
           AND m.processed_by_execution_id IS NULL
           AND m.claimed_by_execution_id IS NULL
           AND e.status = 'failed' AND t.status = 'active' AND t.origin = 'user'
@@ -322,13 +404,430 @@ export class ConversationStore {
     return result;
   }
 
+  /** 按提交标识找回已接收的故事续写意图（幂等与活动停止后确认）。 */
+  findStoryContinueIntent(
+    windowId: string,
+    submissionId: string,
+  ): StoryContinueIntentRecord | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM story_continue_intents
+          WHERE role_id = ? AND window_id = ? AND submission_id = ?`,
+      )
+      .get(this.roleId, windowId, submissionId) as StoryIntentRow | undefined;
+    return row === undefined ? null : mapStoryIntent(row);
+  }
+
+  /** 新建故事自动推进意图；同一窗口与提交标识幂等复用。 */
+  createStoryContinueIntent(input: {
+    windowId: string;
+    submissionId: string;
+    now?: string;
+  }): { intent: StoryContinueIntentRecord; duplicate: boolean } {
+    const now = input.now ?? new Date().toISOString();
+    return this.db.transaction(() => {
+      const window = this.db
+        .prepare(
+          "SELECT dialogue_mode FROM windows WHERE window_id = ? AND role_id = ?",
+        )
+        .get(input.windowId, this.roleId) as
+        | { dialogue_mode: DialogueMode }
+        | undefined;
+      if (!window) {
+        throw new WindowNotFoundError(input.windowId);
+      }
+      const existing = this.findStoryContinueIntent(
+        input.windowId,
+        input.submissionId,
+      );
+      if (existing !== null) {
+        return { intent: existing, duplicate: true };
+      }
+      const intentId = randomUUID();
+      this.db
+        .prepare(
+          `INSERT INTO story_continue_intents
+             (intent_id, role_id, window_id, submission_id, status, execution_id,
+              error_code, dialogue_mode, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'pending', NULL, NULL, ?, ?, ?)`,
+        )
+        .run(
+          intentId,
+          this.roleId,
+          input.windowId,
+          input.submissionId,
+          window.dialogue_mode,
+          now,
+          now,
+        );
+      return {
+        intent: this.getStoryContinueIntent(intentId)!,
+        duplicate: false,
+      };
+    })();
+  }
+
+  /** 最早待领取的故事续写意图。 */
+  nextPendingStoryContinue(): StoryContinueIntentRecord | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM story_continue_intents
+          WHERE role_id = ? AND status = 'pending'
+          ORDER BY created_at ASC, rowid ASC LIMIT 1`,
+      )
+      .get(this.roleId) as StoryIntentRow | undefined;
+    return row === undefined ? null : mapStoryIntent(row);
+  }
+
+  hasPendingStoryContinue(): boolean {
+    return (
+      this.db
+        .prepare(
+          "SELECT 1 FROM story_continue_intents WHERE role_id = ? AND status = 'pending' LIMIT 1",
+        )
+        .get(this.roleId) !== undefined
+    );
+  }
+
+  /** 普通发送抢占窗口：尚未领取的故事续写意图一并作废，避免落后触发。 */
+  cancelPendingStoryContinues(
+    windowId: string,
+    now = new Date().toISOString(),
+  ): number {
+    return this.db
+      .prepare(
+        `UPDATE story_continue_intents
+            SET status = 'superseded', error_code = 'NEW_MESSAGE', updated_at = ?
+          WHERE role_id = ? AND window_id = ? AND status = 'pending'`,
+      )
+      .run(now, this.roleId, windowId).changes;
+  }
+
+  /** 恢复活动后重新排队因角色停止而暂停的故事续写意图（RA-R02）。 */
+  requeuePausedStoryContinues(
+    now = new Date().toISOString(),
+  ): number {
+    return this.db
+      .prepare(
+        `UPDATE story_continue_intents
+            SET status = 'pending', execution_id = NULL, error_code = NULL, updated_at = ?
+          WHERE role_id = ? AND status = 'paused'`,
+      )
+      .run(now, this.roleId).changes;
+  }
+
+  /** 窗口内最新一条故事续写意图；无则返回 null。 */
+  private latestStoryContinueIntent(
+    windowId: string,
+  ): StoryContinueIntentRecord | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM story_continue_intents
+          WHERE role_id = ? AND window_id = ?
+          ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+      )
+      .get(this.roleId, windowId) as StoryIntentRow | undefined;
+    return row === undefined ? null : mapStoryIntent(row);
+  }
+
+  /**
+   * 窗口本身是否仍允许手动故事推进：与 HTTP 入口的守卫一致，
+   * 内部自主窗口、非故事模式或已关闭自动推进时都不再提供重试。
+   */
+  private storyContinueWindowAllowsRetry(windowId: string): boolean {
+    const window = this.db
+      .prepare(
+        "SELECT source, dialogue_mode, story_auto_continue FROM windows WHERE window_id = ? AND role_id = ?",
+      )
+      .get(windowId, this.roleId) as
+      | { source: string; dialogue_mode: DialogueMode; story_auto_continue: number }
+      | undefined;
+    return window !== undefined
+      && window.source.trim() !== INTERNAL_WINDOW_SOURCE
+      && window.dialogue_mode === "story"
+      && window.story_auto_continue === 1;
+  }
+
+  /**
+   * 新轮守卫：失败执行之后若已插入其他执行（用户新话或后续轮次），
+   * 或仍有已接收但未领取的用户消息，旧失败意图都不能再原位重试。
+   */
+  private hasNewerStoryContinueTurn(
+    windowId: string,
+    executionId: string,
+  ): boolean {
+    const newerTurn = this.db
+      .prepare(
+        `SELECT 1 FROM executions
+          WHERE role_id = ? AND window_id = ?
+            AND rowid > (SELECT rowid FROM executions WHERE execution_id = ? AND role_id = ?)
+          LIMIT 1`,
+      )
+      .get(this.roleId, windowId, executionId, this.roleId);
+    if (newerTurn !== undefined) return true;
+    const newerMessage = this.db
+      .prepare(
+        `SELECT 1 FROM messages
+          WHERE window_id = ? AND sender = 'user' AND deleted_at IS NULL
+            AND processed_by_execution_id IS NULL AND claimed_by_execution_id IS NULL
+          LIMIT 1`,
+      )
+      .get(windowId);
+    return newerMessage !== undefined;
+  }
+
+  /**
+   * DL-203：消息页读取时投影仍可原位重试的最新失败意图。
+   * 只读，不迁移状态；与 retryLatestFailedStoryContinue 共用同一套
+   * 窗口模式、新执行与未领取消息守卫，整页重载后据此恢复重试入口。
+   */
+  latestRetryableFailedStoryContinue(
+    windowId: string,
+  ): StoryContinueIntentRecord | null {
+    const latest = this.latestStoryContinueIntent(windowId);
+    if (latest === null || latest.status !== "failed" || latest.executionId === null) {
+      return null;
+    }
+    if (!this.storyContinueWindowAllowsRetry(windowId)) return null;
+    if (this.hasNewerStoryContinueTurn(windowId, latest.executionId)) return null;
+    return latest;
+  }
+
+  /**
+   * DL-203：失败故事续写原位重试。
+   *
+   * 只复用窗口内已保存的最新意图本身，不新建意图、不写伪造用户消息；
+   * 仍失败的才迁回待领取（保留原 `intent_id` 与 `submission_id`），
+   * 已完成后又有新意图、或失败后已有更新的执行轮次时返回 `stale`，
+   * 保住已完成的故事且避免旧轮乱序重试。重复点击在排队／执行中返回
+   * `inflight`，调用方据此不再启动第二个调度。
+   */
+  retryLatestFailedStoryContinue(input: {
+    windowId: string;
+    /** 旧页面携带的意图编号；与当前最新意图不符时判为过期点击。 */
+    intentId?: string;
+    now?: string;
+  }): RetryStoryContinueResult {
+    const now = input.now ?? new Date().toISOString();
+    return this.db.transaction((): RetryStoryContinueResult => {
+      const latest = this.latestStoryContinueIntent(input.windowId);
+      if (latest === null) {
+        return { status: "stale", intent: null };
+      }
+      if (input.intentId !== undefined && latest.intentId !== input.intentId) {
+        return { status: "stale", intent: latest };
+      }
+      if (latest.status === "pending" || latest.status === "claimed") {
+        // 重试请求已在排队或正被调度：不重复启动。
+        return { status: "inflight", intent: latest };
+      }
+      if (
+        latest.status !== "failed"
+        || latest.executionId === null
+        || !this.storyContinueWindowAllowsRetry(input.windowId)
+        || this.hasNewerStoryContinueTurn(input.windowId, latest.executionId)
+      ) {
+        // completed / superseded / paused、缺少失败执行锚点、模式关闭或已有更新轮次：保持现状。
+        return { status: "stale", intent: latest };
+      }
+      const changed = this.db
+        .prepare(
+          `UPDATE story_continue_intents
+              SET status = 'pending', execution_id = NULL, error_code = NULL, updated_at = ?
+            WHERE intent_id = ? AND role_id = ? AND status = 'failed'`,
+        )
+        .run(now, latest.intentId, this.roleId).changes;
+      if (changed === 0) {
+        // 并发重试抢先改写：以读回状态为准，已在排队／执行时按重复点击处理。
+        const current = this.getStoryContinueIntent(latest.intentId);
+        if (current === null) {
+          return { status: "stale", intent: null };
+        }
+        return current.status === "pending" || current.status === "claimed"
+          ? { status: "inflight", intent: current }
+          : { status: "stale", intent: current };
+      }
+      return {
+        status: "requeued",
+        intent: this.getStoryContinueIntent(latest.intentId)!,
+      };
+    })();
+  }
+
+  /**
+   * 领取故事续写意图并建立无用户消息的执行。
+   * 窗口模式在领取时仍须为 story；否则作废该意图，避免累计无效触发。
+   */
+  beginStoryContinuation(input: {
+    intentId: string;
+    now?: string;
+  }): BeginStoryContinuationResult | null {
+    const now = input.now ?? new Date().toISOString();
+    return this.db.transaction(() => {
+      if (this.getRunningExecution()) {
+        return null;
+      }
+      const row = this.db
+        .prepare(
+          `SELECT * FROM story_continue_intents
+            WHERE intent_id = ? AND role_id = ? AND status = 'pending'`,
+        )
+        .get(input.intentId, this.roleId) as StoryIntentRow | undefined;
+      if (!row) {
+        return null;
+      }
+      const window = this.db
+        .prepare(
+          "SELECT dialogue_mode FROM windows WHERE window_id = ? AND role_id = ?",
+        )
+        .get(row.window_id, this.roleId) as
+        | { dialogue_mode: DialogueMode }
+        | undefined;
+      if (!window) {
+        this.db
+          .prepare(
+            "UPDATE story_continue_intents SET status = 'failed', error_code = 'WINDOW_NOT_FOUND', updated_at = ? WHERE intent_id = ?",
+          )
+          .run(now, input.intentId);
+        return null;
+      }
+      if (window.dialogue_mode !== "story") {
+        this.db
+          .prepare(
+            "UPDATE story_continue_intents SET status = 'failed', error_code = 'STORY_MODE_REQUIRED', updated_at = ? WHERE intent_id = ?",
+          )
+          .run(now, input.intentId);
+        return null;
+      }
+      const role = this.db
+        .prepare("SELECT state_version FROM roles WHERE role_id = ?")
+        .get(this.roleId) as { state_version: number } | undefined;
+      if (!role) {
+        return null;
+      }
+      const executionId = randomUUID();
+      this.db
+        .prepare(
+          `INSERT INTO executions
+             (execution_id, role_id, window_id, trigger_type, trigger_message_id,
+              status, state_version_loaded, state_version_committed, dialogue_mode,
+              story_intent_id, created_at, updated_at)
+           VALUES (?, ?, ?, 'user_message', NULL, 'running', ?, NULL, 'story', ?, ?, ?)`,
+        )
+        .run(
+          executionId,
+          this.roleId,
+          row.window_id,
+          role.state_version,
+          input.intentId,
+          now,
+          now,
+        );
+      this.db
+        .prepare(
+          `UPDATE story_continue_intents
+              SET status = 'claimed', execution_id = ?, error_code = NULL, updated_at = ?
+            WHERE intent_id = ?`,
+        )
+        .run(executionId, now, input.intentId);
+      return {
+        execution: this.getExecution(executionId),
+        intent: this.getStoryContinueIntent(input.intentId)!,
+      };
+    })();
+  }
+
+  private getStoryContinueIntent(
+    intentId: string,
+  ): StoryContinueIntentRecord | null {
+    const row = this.db
+      .prepare(
+        "SELECT * FROM story_continue_intents WHERE intent_id = ? AND role_id = ?",
+      )
+      .get(intentId, this.roleId) as StoryIntentRow | undefined;
+    return row === undefined ? null : mapStoryIntent(row);
+  }
+
+  /** 执行开始时固化的对话模式与故事意图编号；供提示词、SSE 与终态落库关联。 */
+  getExecutionStoryContext(executionId: string): ExecutionStoryContext {
+    const row = this.db
+      .prepare(
+        "SELECT dialogue_mode, story_intent_id FROM executions WHERE execution_id = ? AND role_id = ?",
+      )
+      .get(executionId, this.roleId) as
+      | { dialogue_mode: DialogueMode; story_intent_id: string | null }
+      | undefined;
+    return row === undefined
+      ? { dialogueMode: "chat", storyIntentId: null }
+      : { dialogueMode: row.dialogue_mode, storyIntentId: row.story_intent_id };
+  }
+
+  private storyIntentIdOf(executionId: string): string | null {
+    const row = this.db
+      .prepare(
+        "SELECT story_intent_id FROM executions WHERE execution_id = ? AND role_id = ?",
+      )
+      .get(executionId, this.roleId) as
+      | { story_intent_id: string | null }
+      | undefined;
+    return row?.story_intent_id ?? null;
+  }
+
   /**
    * 同窗口等待用户回应的暂停任务（DL-158）。
    *
    * 模型暂停（内容待澄清）或熔断暂停的任务保留 `continuable = 1`；
    * 用户在该窗口发新消息时自动接回同一任务，不另开新任务链。
    */
-  findResumablePausedTask(windowId: string): string | null {
+  findResumablePausedTask(
+    windowId: string,
+    preferredTaskId?: string,
+  ): string | null {
+    // 带答复的提交优先接回该等待关联的原任务；重启后仍可由此持久关联恢复。
+    const preferred =
+      preferredTaskId ??
+      new TaskReplyRequests(this.db, this.roleId).resumableTaskForWindow(
+        windowId,
+      ) ??
+      undefined;
+    if (preferred !== undefined) {
+      // 主动分享锚定的自主任务同样可在用户答复后接回；普通暂停仍只接回用户任务。
+      // 自主执行的窗口是内部活动窗口，因此以主对话窗口里已结算的待回复关联为准。
+      const derived = this.db
+        .prepare(
+          `SELECT t.task_id AS task_id
+             FROM tasks t
+            WHERE t.role_id = @roleId AND t.task_id = @taskId
+              AND t.status = 'paused'
+              AND t.continuable = 1
+              AND t.wait_reason IN ('AWAITING_USER_INPUT', 'CIRCUIT_BREAKER')
+              AND (
+                (
+                  t.origin = 'user'
+                  AND EXISTS (
+                    SELECT 1 FROM execution_tasks et
+                      JOIN executions e ON e.execution_id = et.execution_id
+                     WHERE et.task_id = t.task_id
+                       AND e.window_id = @windowId AND e.role_id = @roleId
+                  )
+                )
+                OR EXISTS (
+                  SELECT 1 FROM task_reply_requests r
+                   WHERE r.role_id = @roleId AND r.task_id = t.task_id
+                     AND r.window_id = @windowId AND r.status = 'settled'
+                )
+              )
+            LIMIT 1`,
+        )
+        .get({
+          roleId: this.roleId,
+          taskId: preferred,
+          windowId,
+        }) as { task_id: string } | undefined;
+      if (derived !== undefined) {
+        return derived.task_id;
+      }
+    }
     const row = this.db
       .prepare(
         `SELECT t.task_id AS task_id
@@ -348,6 +847,8 @@ export class ConversationStore {
   beginExecution(input: {
     windowId: string;
     triggerType?: ExecutionTriggerType;
+    /** DL-208：优先接回待回复登记关联的原任务，避免同窗多待答时接错。 */
+    preferredTaskId?: string;
     now?: string;
   }): BeginExecutionResult | null {
     const now = input.now ?? new Date().toISOString();
@@ -357,7 +858,10 @@ export class ConversationStore {
         return null;
       }
       // 暂停等待用户澄清／熔断的任务优先接回；其次才是中断执行的原任务。
-      const pausedTaskId = this.findResumablePausedTask(input.windowId);
+      const pausedTaskId = this.findResumablePausedTask(
+        input.windowId,
+        input.preferredTaskId,
+      );
       const taskId =
         pausedTaskId ?? this.findInterruptedUserTask(input.windowId);
       if (pausedTaskId !== null) {
@@ -370,6 +874,11 @@ export class ConversationStore {
               WHERE task_id = ? AND role_id = ? AND status = 'paused'`,
           )
           .run(now, pausedTaskId, this.roleId);
+        // 已经接回原任务：没被本次答复结算的陈旧待回复不再展示（DL-208）。
+        new TaskReplyRequests(this.db, this.roleId).closePendingForTask(
+          pausedTaskId,
+          now,
+        );
       }
       const messages = this.db
         .prepare(
@@ -377,6 +886,7 @@ export class ConversationStore {
              FROM messages m JOIN windows w ON w.window_id = m.window_id
             WHERE m.window_id = ? AND w.role_id = ? AND m.sender = 'user'
               AND m.status <> 'transfer_interrupted'
+              AND m.deleted_at IS NULL
               AND m.processed_by_execution_id IS NULL
               AND m.claimed_by_execution_id IS NULL
             ORDER BY m.sequence ASC`,
@@ -391,6 +901,16 @@ export class ConversationStore {
       if (messages.length === 0) {
         return null;
       }
+      const window = this.db
+        .prepare(
+          "SELECT dialogue_mode FROM windows WHERE window_id = ? AND role_id = ?",
+        )
+        .get(input.windowId, this.roleId) as
+        | { dialogue_mode: DialogueMode }
+        | undefined;
+      if (!window) {
+        return null;
+      }
       const role = this.db
         .prepare("SELECT state_version FROM roles WHERE role_id = ?")
         .get(this.roleId) as { state_version: number } | undefined;
@@ -403,8 +923,9 @@ export class ConversationStore {
         .prepare(
           `INSERT INTO executions
              (execution_id, role_id, window_id, trigger_type, trigger_message_id,
-              status, state_version_loaded, state_version_committed, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, 'running', ?, NULL, ?, ?)`,
+              status, state_version_loaded, state_version_committed, dialogue_mode,
+              story_intent_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 'running', ?, NULL, ?, NULL, ?, ?)`,
         )
         .run(
           executionId,
@@ -413,6 +934,7 @@ export class ConversationStore {
           input.triggerType ?? "user_message",
           triggerMessageId,
           role.state_version,
+          window.dialogue_mode,
           now,
           now,
         );
@@ -428,6 +950,7 @@ export class ConversationStore {
               SET execution_id = ?, claimed_by_execution_id = ?
             WHERE window_id = ? AND sender = 'user'
               AND status <> 'transfer_interrupted'
+              AND deleted_at IS NULL
               AND processed_by_execution_id IS NULL
               AND claimed_by_execution_id IS NULL`,
         )
@@ -464,6 +987,16 @@ export class ConversationStore {
       if (!task || task.status !== "active") {
         return null;
       }
+      const window = this.db
+        .prepare(
+          "SELECT dialogue_mode FROM windows WHERE window_id = ? AND role_id = ?",
+        )
+        .get(input.windowId, this.roleId) as
+        | { dialogue_mode: DialogueMode }
+        | undefined;
+      if (!window) {
+        return null;
+      }
       const role = this.db
         .prepare("SELECT state_version FROM roles WHERE role_id = ?")
         .get(this.roleId) as { state_version: number } | undefined;
@@ -475,14 +1008,16 @@ export class ConversationStore {
         .prepare(
           `INSERT INTO executions
              (execution_id, role_id, window_id, trigger_type, trigger_message_id,
-              status, state_version_loaded, state_version_committed, created_at, updated_at)
-           VALUES (?, ?, ?, 'tool_result', NULL, 'running', ?, NULL, ?, ?)`,
+              status, state_version_loaded, state_version_committed, dialogue_mode,
+              story_intent_id, created_at, updated_at)
+           VALUES (?, ?, ?, 'tool_result', NULL, 'running', ?, NULL, ?, NULL, ?, ?)`,
         )
         .run(
           executionId,
           this.roleId,
           input.windowId,
           role.state_version,
+          window.dialogue_mode,
           now,
           now,
         );
@@ -500,6 +1035,7 @@ export class ConversationStore {
           `UPDATE messages
               SET claimed_by_execution_id = ?, updated_at = ?
             WHERE processed_by_execution_id IS NULL
+              AND deleted_at IS NULL
               AND claimed_by_execution_id IN (
                 SELECT e.execution_id FROM executions e
                 JOIN execution_tasks et ON et.execution_id = e.execution_id
@@ -623,7 +1159,9 @@ export class ConversationStore {
     const rows = this.db
       .prepare(
         `SELECT * FROM (
-           SELECT * FROM messages WHERE window_id = ? AND (sender = 'user' OR content <> '')
+           SELECT * FROM messages
+            WHERE window_id = ? AND deleted_at IS NULL
+              AND (sender = 'user' OR content <> '')
             ORDER BY sequence DESC LIMIT ?
          ) ORDER BY sequence ASC`,
       )
@@ -643,7 +1181,8 @@ export class ConversationStore {
     const row = this.db
       .prepare(
         `SELECT m.*, ${deliveredReceiptColumn} FROM messages m JOIN windows w ON w.window_id = m.window_id
-          WHERE m.message_id = ? AND m.window_id = ? AND w.role_id = ?`,
+          WHERE m.message_id = ? AND m.window_id = ? AND w.role_id = ?
+            AND m.deleted_at IS NULL`,
       )
       .get(messageId, windowId, this.roleId) as MessageRow | undefined;
     if (!row) {
@@ -662,6 +1201,7 @@ export class ConversationStore {
            JOIN messages m ON m.message_id = s.message_id
            JOIN windows w ON w.window_id = m.window_id
           WHERE s.message_id = ? AND w.role_id = ?
+            AND m.deleted_at IS NULL
           ORDER BY s.ordinal ASC`,
       )
       .all(messageId, this.roleId) as SegmentRow[];
@@ -672,8 +1212,10 @@ export class ConversationStore {
     const row = this.db
       .prepare(
         `SELECT s.* FROM message_segments s
+           JOIN messages m ON m.message_id = s.message_id
            JOIN windows w ON w.window_id = s.window_id
-          WHERE s.segment_id = ? AND s.window_id = ? AND w.role_id = ?`,
+          WHERE s.segment_id = ? AND s.window_id = ? AND w.role_id = ?
+            AND m.deleted_at IS NULL`,
       )
       .get(segmentId, windowId, this.roleId) as SegmentRow | undefined;
     if (!row) {
@@ -696,6 +1238,7 @@ export class ConversationStore {
            JOIN messages m ON m.message_id = s.message_id
            JOIN windows w ON w.window_id = m.window_id
           WHERE s.window_id = ? AND w.role_id = ?
+            AND m.deleted_at IS NULL
             AND s.message_id IN (${placeholders})
           ORDER BY m.sequence ASC, s.ordinal ASC`,
       )
@@ -710,6 +1253,7 @@ export class ConversationStore {
            JOIN windows w ON w.window_id = m.window_id
           WHERE m.window_id = ? AND w.role_id = ?
             AND m.sender = 'assistant' AND m.status = 'generating'
+            AND m.deleted_at IS NULL
           ORDER BY m.sequence DESC LIMIT 1`,
       )
       .get(windowId, this.roleId) as
@@ -732,6 +1276,7 @@ export class ConversationStore {
       FROM messages m JOIN executions e ON e.execution_id = m.claimed_by_execution_id
       WHERE e.role_id = ? AND e.window_id = ? AND m.window_id = e.window_id
         AND e.status = 'running' AND m.sender = 'user' AND m.processed_by_execution_id IS NULL
+        AND m.deleted_at IS NULL
       ORDER BY m.sequence DESC LIMIT 1`).get(this.roleId, windowId) as { executionId: string; messageId: string; receipt: string | null } | undefined;
     return row ? {executionId:row.executionId, messageId:row.messageId, ...(row.receipt ? {receiptSummary:row.receipt} : {})} : null;
   }
@@ -742,6 +1287,7 @@ export class ConversationStore {
       WITH latest AS (
         SELECT m.* FROM messages m JOIN windows w ON w.window_id = m.window_id
          WHERE m.window_id = ? AND w.role_id = ? AND m.sender = 'user'
+           AND m.deleted_at IS NULL
          ORDER BY m.sequence DESC LIMIT 1
       )
       SELECT m.message_id AS messageId, e.execution_id AS executionId,
@@ -836,7 +1382,8 @@ export class ConversationStore {
       .prepare(
         `SELECT m.sequence
            FROM messages m JOIN windows w ON w.window_id = m.window_id
-          WHERE m.message_id = ? AND m.window_id = ? AND w.role_id = ?`,
+          WHERE m.message_id = ? AND m.window_id = ? AND w.role_id = ?
+            AND m.deleted_at IS NULL`,
       )
       .get(messageId, windowId, this.roleId) as { sequence: number } | undefined;
     if (!target) {
@@ -849,6 +1396,7 @@ export class ConversationStore {
              FROM messages m JOIN windows w ON w.window_id = m.window_id
             WHERE m.window_id = ? AND w.role_id = ?
               AND m.sequence < ? AND m.sender IN ('user', 'assistant')
+              AND m.deleted_at IS NULL
               AND (m.sender = 'user' OR (m.status IN ('completed', 'interrupted') AND m.content <> ''))
             ORDER BY m.sequence DESC LIMIT ?
          ) ORDER BY sequence ASC`,
@@ -933,6 +1481,101 @@ export class ConversationStore {
     })();
   }
 
+  /**
+   * DL-206：把内联演出标签按净正文偏移落到尚未标注的句段。
+   *
+   * 标签位于其关联句段正文之前，作用范围从该净正文偏移起直到下一个标签，
+   * 因此句段取最后一个 `offset < endOffset` 的标签；没有前置标签的句段保持
+   * 默认立绘回退（不写入差分，也不额外调用独立标注模型）。语音情绪只写入
+   * 台词句段。已标注的句段不再改写，便于 partial 与最终提交重复调用。
+   */
+  private applyInlinePerformance(
+    messageId: string,
+    windowId: string,
+    segments: readonly MessageSegmentRecord[],
+    input: InlinePerformanceInput,
+    now: string,
+  ): MessageSegmentRecord[] {
+    if (segments.length === 0 || input.directives.length === 0) {
+      return [...segments];
+    }
+    const directives = [...input.directives].sort((a, b) => a.offset - b.offset);
+    const update = this.db.prepare(
+      `UPDATE message_segments
+          SET outfit_id = COALESCE(outfit_id, ?),
+              sprite_asset_id = ?,
+              home_asset_id = COALESCE(
+                home_asset_id,
+                (SELECT a.asset_id
+                   FROM outfit_assets a
+                  WHERE a.outfit_id = COALESCE(message_segments.outfit_id, ?)
+                    AND a.role_id = ?
+                    AND a.usage = 'home'
+                    AND a.deleted_at IS NULL
+                  ORDER BY a.created_at DESC, a.rowid DESC
+                  LIMIT 1)
+              ),
+              voice_emotion = CASE
+                WHEN kind = 'speech' THEN COALESCE(voice_emotion, ?)
+                ELSE voice_emotion
+              END,
+              annotated_at = ?
+        WHERE segment_id = ? AND message_id = ? AND window_id = ?
+          AND annotated_at IS NULL`,
+    );
+    const select = this.db.prepare(
+      "SELECT * FROM message_segments WHERE segment_id = ?",
+    );
+    const updated = new Map<string, MessageSegmentRecord>();
+    for (const segment of segments) {
+      if (segment.annotatedAt !== null) {
+        continue;
+      }
+      let chosen: InlinePerformanceDirectiveInput | undefined;
+      for (const directive of directives) {
+        if (directive.offset >= segment.endOffset) {
+          break;
+        }
+        chosen = directive;
+      }
+      if (chosen === undefined) {
+        continue;
+      }
+      // 换装时本片段绑定的是提交后的新服饰：标签里的差分来自本轮开始时的旧服饰
+      // 白名单，必须重新核对归属，避免把旧服饰差分挂到新服饰上。
+      const sprite =
+        chosen.sprite !== undefined &&
+        this.spriteBelongsToOutfit(
+          chosen.sprite,
+          segment.outfitId ?? input.outfitId,
+        )
+          ? chosen.sprite
+          : null;
+      const voice = chosen.voice ?? null;
+      if (sprite === null && voice === null) {
+        continue;
+      }
+      const result = update.run(
+        input.outfitId,
+        sprite,
+        input.outfitId,
+        this.roleId,
+        voice,
+        now,
+        segment.segmentId,
+        messageId,
+        windowId,
+      );
+      if (result.changes > 0) {
+        updated.set(
+          segment.segmentId,
+          mapSegment(select.get(segment.segmentId) as SegmentRow),
+        );
+      }
+    }
+    return segments.map((segment) => updated.get(segment.segmentId) ?? segment);
+  }
+
   private insertMessageSegments(
     messageId: string,
     windowId: string,
@@ -961,8 +1604,22 @@ export class ConversationStore {
           .run(messageId, retained);
       }
       this.db.prepare(
-        "UPDATE message_segments SET outfit_id = ?, home_asset_id = ? WHERE message_id = ?",
-      ).run(outfitId, homeAssetId, messageId);
+        `UPDATE message_segments
+            SET outfit_id = ?, home_asset_id = ?,
+                sprite_asset_id = CASE
+                  WHEN sprite_asset_id IS NULL THEN NULL
+                  WHEN EXISTS (
+                    SELECT 1 FROM outfit_assets a
+                     WHERE a.asset_id = message_segments.sprite_asset_id
+                       AND a.outfit_id = ?
+                       AND a.role_id = ?
+                       AND a.usage = 'sprite'
+                       AND a.deleted_at IS NULL
+                  ) THEN sprite_asset_id
+                  ELSE NULL
+                END
+          WHERE message_id = ?`,
+      ).run(outfitId, homeAssetId, outfitId, this.roleId, messageId);
     }
     const pending = drafts.slice(retained);
     if (streaming && pending.length === 0) {
@@ -1011,6 +1668,25 @@ export class ConversationStore {
       )
       .get(outfitId, this.roleId);
     return row === undefined ? null : outfitId;
+  }
+
+  /** 校验差分资源确实属于指定服饰；换装后旧服饰的差分不能沿用到新片段。 */
+  private spriteBelongsToOutfit(
+    sprite: string,
+    outfitId: string | null,
+  ): boolean {
+    if (outfitId === null) {
+      return false;
+    }
+    return (
+      this.db
+        .prepare(
+          `SELECT 1 FROM outfit_assets
+            WHERE asset_id = ? AND outfit_id = ? AND role_id = ?
+              AND usage = 'sprite' AND deleted_at IS NULL`,
+        )
+        .get(sprite, outfitId, this.roleId) !== undefined
+    );
   }
 
   /** 句段落库时快照服饰当前的主页立绘，之后替换或删除不影响旧回放。 */
@@ -1227,6 +1903,8 @@ export class ConversationStore {
     windowId: string;
     text: string;
     fullText?: string;
+    /** DL-206：仅主对话内联演出时提供，用于给新结算句段绑定差分／语音。 */
+    inlinePerformance?: InlinePerformanceInput;
     now?: string;
   }): ConversationStreamEvent {
     const now = input.now ?? new Date().toISOString();
@@ -1254,7 +1932,7 @@ export class ConversationStore {
         now,
       });
       if (messageMeta !== null && input.fullText !== undefined) {
-        const segments = this.insertMessageSegments(
+        const inserted = this.insertMessageSegments(
           messageMeta.messageId,
           input.windowId,
           input.fullText,
@@ -1262,6 +1940,15 @@ export class ConversationStore {
           now,
           true,
         );
+        const segments = input.inlinePerformance === undefined
+          ? inserted
+          : this.applyInlinePerformance(
+              messageMeta.messageId,
+              input.windowId,
+              inserted,
+              input.inlinePerformance,
+              now,
+            );
         if (segments.length > 0) {
           this.appendStreamEventInternal({
             windowId: input.windowId,
@@ -1341,6 +2028,12 @@ export class ConversationStore {
         .run(JSON.stringify(nextState), nextVersion, now, this.roleId);
       const generatingId = this.generatingMessageId(input.executionId);
       const windowId = execution.windowId;
+      // DL-204：重新生成沿用原轮已保存的用户消息，本次提交只是在替换原回复。
+      // 该轮不推进对话轮次，也不再登记观察批次：原用户消息在更早批次里已经观察过，
+      // 已投递批次保留为原始证据，未投递批次由重新生成清理提前丢弃。
+      const replacingRegeneration =
+        windowId !== null &&
+        this.hasPendingRegenerationMarker(windowId, input.executionId);
       let replyMessage: MessageRecord | null = null;
       if (windowId === null) {
         replyMessage = null;
@@ -1364,7 +2057,7 @@ export class ConversationStore {
         throw new ExecutionNotRunningError(input.executionId, "window_missing");
       }
       const round =
-        input.countsAsConversationRound === false
+        input.countsAsConversationRound === false || replacingRegeneration
           ? null
           : (
               this.db
@@ -1402,23 +2095,38 @@ export class ConversationStore {
           "SELECT message_id, sequence FROM messages WHERE processed_by_execution_id = ? AND sender = 'user' AND window_id = ? ORDER BY sequence ASC",
         )
         .all(input.executionId, windowId) as Array<{ message_id: string; sequence: number }>;
+      // 故事自动续写没有用户消息，但仍是用户直窗的一次成功回复，同样登记观察批次。
+      const storyIntentId = this.storyIntentIdOf(input.executionId);
       const observedBatch = round !== null && execution.triggerType !== "autonomous" &&
-        userMessages.length > 0 && !isAdminSeat(role.builtin_key);
-      if (observedBatch && userMessages[0]) {
+        (userMessages.length > 0 || storyIntentId !== null) &&
+        !isAdminSeat(role.builtin_key);
+      if (observedBatch) {
+        // 无用户消息时以真实助手回复作为批次起点，成员只来自本轮实际领取的来信与回复，
+        // 不写空或伪造的用户 messageId。
         observeDialogue(this.db, {
           roleId: this.roleId, windowId, executionId: input.executionId,
           replyId: replyMessage.messageId, replySeq: replyMessage.sequence,
-          firstUserSeq: userMessages[0].sequence, userCount: userMessages.length,
+          firstSeq: userMessages[0]?.sequence ?? replyMessage.sequence,
+          userCount: userMessages.length,
           delayMs: input.batchDelayMs ?? 3000, now,
         });
       }
-      const segments = this.insertMessageSegments(
+      const insertedSegments = this.insertMessageSegments(
         replyMessage.messageId,
         windowId,
         input.content,
         this.outfitIdOf(nextState),
         now,
       );
+      const segments = input.inlinePerformance === undefined
+        ? insertedSegments
+        : this.applyInlinePerformance(
+            replyMessage.messageId,
+            windowId,
+            insertedSegments,
+            input.inlinePerformance,
+            now,
+          );
       if (segments.length > 0) {
         this.appendStreamEventInternal({
           windowId,
@@ -1444,6 +2152,16 @@ export class ConversationStore {
         ...(this.timeZone === undefined ? {} : { timeZone: this.timeZone }),
         now,
       });
+      // 故事自动推进意图随回复提交一并终结，SSE 与该轮执行可按意图编号关联。
+      if (storyIntentId !== null) {
+        this.db
+          .prepare(
+            `UPDATE story_continue_intents
+                SET status = 'completed', execution_id = ?, error_code = NULL, updated_at = ?
+              WHERE intent_id = ?`,
+          )
+          .run(input.executionId, now, storyIntentId);
+      }
       const event = this.appendStreamEventInternal({
         windowId,
         executionId: input.executionId,
@@ -1451,6 +2169,9 @@ export class ConversationStore {
         payload: {
           executionId: input.executionId,
           ...(this.savedReplyToolSource(input.executionId) ? { receiptReply: true } : {}),
+          ...(storyIntentId === null
+            ? {}
+            : { storyIntentId, triggerKind: "story_continue" }),
           replyMessageId: replyMessage.messageId,
           replySequence: replyMessage.sequence,
           replyCreatedAt: replyMessage.createdAt,
@@ -1459,12 +2180,23 @@ export class ConversationStore {
         },
         now,
       });
-      if (round !== null && input.automaticScene?.settings?.autoGenerateEnabled && segments.length > 0) {
+      // DL-204：重新生成不推进轮次（round 为空、不重复登记观察者），但仍是直接对话的
+      // 新回复。自动过场图沿用本轮已校验的配置，从替换后的新消息与新句段建任务，
+      // 不读取已被软删除的旧回复；手动过场图入口不受影响。
+      const automaticSceneConfig = input.automaticScene?.settings?.autoGenerateEnabled
+        ? input.automaticScene
+        : null;
+      const automaticSceneEligible =
+        automaticSceneConfig !== null &&
+        segments.length > 0 &&
+        execution.triggerType !== "autonomous" &&
+        (round !== null || replacingRegeneration);
+      if (automaticSceneEligible) {
         // 与正式回复同事务登记，即使完成后进程立即退出，待判图任务也不会丢失。
         new SceneImageStore(this.db, this.roleId).createTask({
           roleId: this.roleId, windowId, messageId: replyMessage.messageId, executionId: input.executionId,
           trigger: "auto", layerMode: "full_scene", startSegmentId: segments[0]!.segmentId,
-          endSegmentId: segments.at(-1)!.segmentId, idempotencyKey: null, attempt: 1, config: input.automaticScene, now,
+          endSegmentId: segments.at(-1)!.segmentId, idempotencyKey: null, attempt: 1, config: automaticSceneConfig, now,
         });
       }
       return {
@@ -1533,13 +2265,22 @@ export class ConversationStore {
             ...(this.timeZone === undefined ? {} : { timeZone: this.timeZone }),
             now,
           });
-          const segments = this.insertMessageSegments(
+          const insertedSegments = this.insertMessageSegments(
             replyMessage.messageId,
             execution.windowId,
             input.partialText,
             this.readCurrentOutfitId(),
             now,
           );
+          const segments = input.inlinePerformance === undefined
+            ? insertedSegments
+            : this.applyInlinePerformance(
+                replyMessage.messageId,
+                execution.windowId,
+                insertedSegments,
+                input.inlinePerformance,
+                now,
+              );
           if (segments.length > 0) {
             this.appendStreamEventInternal({
               windowId: execution.windowId,
@@ -1598,6 +2339,34 @@ export class ConversationStore {
           )
           .run(input.status, now, input.executionId);
       }
+      // 故事自动推进意图随执行终态结算。进程中断的执行回到待领取，
+      // 重启后的统一调度可重新领取；模型失败等其他终态保持失败以供观察。
+      const storyIntentId = this.storyIntentIdOf(input.executionId);
+      if (storyIntentId !== null) {
+        const recoverable =
+          input.reason === "PROCESS_INTERRUPTED" ||
+          input.reason === "RECOVERY_RESUME_FAILED";
+        const nextStatus: StoryContinueStatus =
+          input.status === "paused"
+            ? "paused"
+            : input.status === "superseded"
+              ? "superseded"
+              : recoverable
+                ? "pending"
+                : "failed";
+        this.db
+          .prepare(
+            `UPDATE story_continue_intents
+                SET status = ?, error_code = ?, updated_at = ?
+              WHERE intent_id = ?`,
+          )
+          .run(
+            nextStatus,
+            nextStatus === "pending" ? null : (input.errorCode ?? input.reason),
+            now,
+            storyIntentId,
+          );
+      }
       const failedReply = input.status === "failed" && execution.windowId !== null ? this.getFailedReply(execution.windowId) : null;
       // 补答失败或遇到不能重试的错误时，保留模型失败与半句，系统回执附在用户原消息下。
       const deliveredReceipt = failedReply?.executionId === input.executionId &&
@@ -1626,12 +2395,20 @@ export class ConversationStore {
             input.status === "superseded"
               ? {
                   executionId: input.executionId,
+                  ...(storyIntentId === null
+                    ? {}
+                    : { storyIntentId, triggerKind: "story_continue" }),
                   supersededByExecutionId:
                     input.supersededByExecutionId ?? null,
                 }
               : {
                   executionId: input.executionId,
+                  ...(storyIntentId === null
+                    ? {}
+                    : { storyIntentId, triggerKind: "story_continue" }),
                   errorCode: input.errorCode ?? "EXECUTION_FAILED",
+                  ...(input.modelErrorReason ? { modelErrorReason: input.modelErrorReason } : {}),
+                  ...(input.modelHttpStatus ? { modelHttpStatus: input.modelHttpStatus } : {}),
                   ...(failedReply?.executionId === input.executionId ? {
                     failedMessageId: failedReply.messageId,
                     ...(failedReply.receiptSummary ? { receiptSummary: failedReply.receiptSummary } : {}),
@@ -2225,6 +3002,7 @@ export class ConversationStore {
            FROM messages m JOIN windows w ON w.window_id = m.window_id
           WHERE m.claimed_by_execution_id = ? AND w.role_id = ?
             AND m.sender = 'user' AND m.processed_by_execution_id IS NULL
+            AND m.deleted_at IS NULL
           ORDER BY m.sequence ASC`,
       )
       .all(executionId, this.roleId) as Array<{
@@ -2313,7 +3091,13 @@ export class ConversationStore {
                 (SELECT m.content FROM messages m
                   WHERE m.execution_id = e.execution_id
                     AND m.sender = 'assistant' AND m.status = 'completed'
-                  ORDER BY m.sequence DESC LIMIT 1) AS reply_content
+                    AND m.deleted_at IS NULL
+                  ORDER BY m.sequence DESC LIMIT 1) AS reply_content,
+                (SELECT m.message_id FROM messages m
+                  WHERE m.execution_id = e.execution_id
+                    AND m.sender = 'assistant' AND m.status = 'completed'
+                    AND m.deleted_at IS NULL
+                  ORDER BY m.sequence DESC LIMIT 1) AS reply_message_id
            FROM executions e
            JOIN execution_tasks et ON et.execution_id = e.execution_id
              AND et.relation IN ('initiates', 'continues')
@@ -2324,6 +3108,7 @@ export class ConversationStore {
               SELECT 1 FROM messages m
                WHERE m.execution_id = e.execution_id
                  AND m.sender = 'assistant' AND m.status = 'completed'
+                 AND m.deleted_at IS NULL
             )
             AND NOT EXISTS (
               SELECT 1 FROM execution_tasks et2
@@ -2347,12 +3132,14 @@ export class ConversationStore {
       window_id: string | null;
       task_decision_json: string | null;
       reply_content: string;
+      reply_message_id: string | null;
     }>;
     return rows.map((row) => ({
       executionId: row.execution_id,
       taskId: row.task_id,
       windowId: row.window_id,
       replyContent: row.reply_content,
+      replyMessageId: row.reply_message_id,
       taskDecision: parseTaskDecision(row.task_decision_json),
     }));
   }
@@ -2434,6 +3221,30 @@ export class ConversationStore {
       | { decision_round: number | null }
       | undefined;
     return row?.decision_round ?? null;
+  }
+
+  /**
+   * 该窗口是否有本次提交之外、仍等待结算的重新生成原回复标记（DL-204）。
+   *
+   * 标记由重新生成准备阶段落在原回复上，直到替换执行提交后才结算。提交时
+   * 据此把本次识别为「回复重写」：沿用的用户消息不再重复登记观察批次，也不
+   * 推进对话轮次，避免 UNIQUE(message_id) 与记忆末轮封存计数错位。
+   */
+  private hasPendingRegenerationMarker(
+    windowId: string,
+    executionId: string,
+  ): boolean {
+    return (
+      this.db
+        .prepare(
+          `SELECT 1 FROM messages
+            WHERE window_id = ? AND sender = 'assistant'
+              AND status IN ('regenerating', 'regenerating_deleted')
+              AND execution_id IS NOT NULL AND execution_id <> ?
+            LIMIT 1`,
+        )
+        .get(windowId, executionId) !== undefined
+    );
   }
 
   private appendStreamEventInternal(input: {
@@ -2528,6 +3339,21 @@ function sameSegment(
     segment.text === draft.text &&
     segment.startOffset === draft.startOffset &&
     segment.endOffset === draft.endOffset;
+}
+
+function mapStoryIntent(row: StoryIntentRow): StoryContinueIntentRecord {
+  return {
+    intentId: row.intent_id,
+    roleId: row.role_id,
+    windowId: row.window_id,
+    submissionId: row.submission_id,
+    status: row.status,
+    executionId: row.execution_id,
+    errorCode: row.error_code,
+    dialogueMode: row.dialogue_mode,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
 }
 
 function mapSegment(row: SegmentRow): MessageSegmentRecord {

@@ -14,6 +14,7 @@ import {
 } from "../../src/application/conversation/context-budget.js";
 import { selectAgentContext } from "../../src/application/conversation/agent-context.js";
 import {
+  alignKeepStartIndex,
   getWindowContextState,
   selectCycleHistory,
   tryCommitWindowSummary,
@@ -22,8 +23,10 @@ import {
 import { splitRoleCardForDialogue } from "../../src/application/role/role-card-dialogue.js";
 import { createBackendApp, type BackendAppOptions } from "../../src/bootstrap/app.js";
 import { parseBackendConfig } from "../../src/bootstrap/config.js";
+import type { ConversationMessageView } from "../../src/domain/conversation.js";
 import type { ModelProtocol, ModelRequest } from "../../src/domain/model.js";
 import { serializeModelRequest } from "../../src/model/protocols.js";
+import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
 import { BUSINESS_SCHEMA_VERSION } from "../../src/storage/core/schema.js";
 import {
   createFixtureWithModel,
@@ -544,6 +547,217 @@ test("DL-202 30+n 历史周期：延迟/失败/覆盖不足保持旧窗口，达
       );
       assert.equal(selected.state.summaryVersion, 1);
     });
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("窗口历史与整理查询排除已删除 tombstone（DL-204）", async () => {
+  const fixture = createCustomFixture(new ScriptedChatModel([]));
+  try {
+    const now = "2026-11-30T00:00:00.000Z";
+    let tombstoneSequence = 0;
+    withStorage(fixture, ({ business }) => {
+      const store = new ConversationStore(
+        business.db,
+        fixture.roleId,
+        "Asia/Shanghai",
+      );
+      const execution = business.createExecution({
+        roleId: fixture.roleId,
+        windowId: fixture.windowId,
+        triggerType: "user_message",
+      });
+      business.db
+        .prepare("UPDATE executions SET status = 'completed' WHERE execution_id = ?")
+        .run(execution.executionId);
+      business.submitMessage(fixture.roleId, fixture.windowId, {
+        content: "第一句",
+        submissionId: randomUUID(),
+        sourcePlatform: "nowadays",
+      });
+      store.insertAssistantMessage({
+        windowId: fixture.windowId,
+        content: "回复一",
+        status: "completed",
+        executionId: execution.executionId,
+        now,
+      });
+      business.submitMessage(fixture.roleId, fixture.windowId, {
+        content: "第二句",
+        submissionId: randomUUID(),
+        sourcePlatform: "nowadays",
+      });
+      store.insertAssistantMessage({
+        windowId: fixture.windowId,
+        content: "回复二",
+        status: "completed",
+        executionId: execution.executionId,
+        now,
+      });
+      // 重新生成失败留下的墓碑：序号最大，但不应进入历史、也不应成为新左边界。
+      const tombstone = store.insertAssistantMessage({
+        windowId: fixture.windowId,
+        content: "失败替换的半句",
+        status: "completed",
+        executionId: execution.executionId,
+        now,
+      });
+      business.db
+        .prepare(
+          "UPDATE messages SET status = 'regenerate_discarded', deleted_at = ? WHERE message_id = ?",
+        )
+        .run(now, tombstone.messageId);
+      tombstoneSequence = tombstone.sequence;
+    });
+
+    withStorage(fixture, ({ business }) => {
+      const selected = selectCycleHistory(
+        business.db,
+        fixture.roleId,
+        fixture.windowId,
+        new Set(),
+        now,
+        { baseMessages: 30, triggerNewMessages: 20 },
+      );
+      assert.deepEqual(
+        selected.messages.map((message) => message.content),
+        ["第一句", "回复一", "第二句", "回复二"],
+      );
+      assert.equal(
+        selected.messages.some(
+          (message) => message.content === "失败替换的半句",
+        ),
+        false,
+      );
+      // 新左边界落在已删除 tombstone 上时拒绝提交，避免把墓碑当成完整交互起点。
+      const commit = tryCommitWindowSummary(business.db, {
+        windowId: fixture.windowId,
+        roleId: fixture.roleId,
+        expectedSummaryVersion: selected.state.summaryVersion,
+        summaryText: "覆盖前四条的摘要",
+        coveredUntilSequence: tombstoneSequence - 1,
+        proposedLeftSequence: tombstoneSequence,
+        latestCommittedSequence: tombstoneSequence - 1,
+        now,
+      });
+      assert.deepEqual(commit, {
+        committed: false,
+        reason: "INVALID_BOUNDARY",
+      });
+    });
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("alignKeepStartIndex 普通相邻问答保留完整交互起点", () => {
+  const messages: ConversationMessageView[] = Array.from({ length: 12 }, (_, i) => ({
+    messageId: `m${i + 1}`,
+    windowId: "w",
+    sender: i % 2 === 0 ? "user" : "assistant",
+    content: `#${i + 1}`,
+    status: "completed",
+    sequence: i + 1,
+    createdAt: "2026-11-30T00:00:00.000Z",
+  }));
+  // 长度 12、保留 5 条 -> 目标索引 7 为 assistant，向前对齐到完整问答起点 6。
+  assert.equal(alignKeepStartIndex(messages, 5), 6);
+  // 历史不超过保留量时从头开始。
+  assert.equal(alignKeepStartIndex(messages.slice(0, 4), 5), 0);
+});
+
+test("DL-203 连续故事续写以真实续写起点压缩，不退到很早的用户消息", async () => {
+  const fixture = createCustomFixture(new ScriptedChatModel([]));
+  try {
+    const now = "2026-11-30T00:00:00.000Z";
+    // 1 条用户种子 + 29 条故事续写助手消息 = 30 条，先建立窗口周期状态。
+    let executionId = "";
+    withStorage(fixture, ({ business }) => {
+      business.updateWindowSettings({
+        roleId: fixture.roleId,
+        windowId: fixture.windowId,
+        dialogueMode: "story",
+        storyAutoContinue: true,
+      });
+      business.submitMessage(fixture.roleId, fixture.windowId, {
+        content: "水杉林里的约定",
+        submissionId: randomUUID(),
+        sourcePlatform: "nowadays",
+      });
+      const store = new ConversationStore(business.db, fixture.roleId, "Asia/Shanghai");
+      const { intent } = store.createStoryContinueIntent({
+        windowId: fixture.windowId,
+        submissionId: randomUUID(),
+        now,
+      });
+      const begun = store.beginStoryContinuation({ intentId: intent.intentId, now });
+      assert.ok(begun);
+      executionId = begun!.execution.executionId;
+      for (let i = 0; i < 29; i += 1) {
+        store.insertAssistantMessage({
+          windowId: fixture.windowId,
+          content: `续写第 ${i + 1} 段`,
+          status: "completed",
+          executionId,
+          now,
+        });
+      }
+      business.db
+        .prepare("UPDATE executions SET status = 'completed' WHERE execution_id = ?")
+        .run(executionId);
+    });
+
+    const first = withStorage(fixture, ({ business }) =>
+      selectCycleHistory(
+        business.db,
+        fixture.roleId,
+        fixture.windowId,
+        new Set(),
+        now,
+        { baseMessages: 30, triggerNewMessages: 20 },
+      ),
+    );
+    assert.equal(first.compaction, null);
+
+    // 再追加 20 条续写，达到 n=20 的整理阈值。
+    withStorage(fixture, ({ business }) => {
+      const store = new ConversationStore(business.db, fixture.roleId, "Asia/Shanghai");
+      for (let i = 0; i < 20; i += 1) {
+        store.insertAssistantMessage({
+          windowId: fixture.windowId,
+          content: `续写第 ${i + 30} 段`,
+          status: "completed",
+          executionId,
+          now,
+        });
+      }
+    });
+
+    const second = withStorage(fixture, ({ business }) =>
+      selectCycleHistory(
+        business.db,
+        fixture.roleId,
+        fixture.windowId,
+        new Set(),
+        now,
+        { baseMessages: 30, triggerNewMessages: 20 },
+      ),
+    );
+    assert.equal(second.shouldCompact, true);
+    assert.ok(second.compaction, "连续续写达到阈值后必须能生成整理计划");
+    // 左边界停在目标索引（消息序号 21）的真实续写起点，而不是退回种子用户消息（序号 1）。
+    assert.equal(second.compaction!.proposedLeftSequence, 21);
+    assert.equal(second.compaction!.evictedMessages[0]?.sequence, 1);
+
+    // 对照：无真实续写标记时纯 user 对齐会退到很早的种子用户消息，导致无法压缩。
+    const continuationIds = new Set(
+      second.messages
+        .filter((message) => message.sender === "assistant")
+        .map((message) => message.messageId),
+    );
+    assert.equal(alignKeepStartIndex(second.messages, 30, continuationIds), 20);
+    assert.equal(alignKeepStartIndex(second.messages, 30), 0);
   } finally {
     await fixture.close();
   }

@@ -59,24 +59,35 @@ export function useModelAddress(initial: string, initialRouting?: unknown) {
   return { url, error, location, manualExpress: location?.region.trim() === 'express', setAddress, setLocation };
 }
 
-export function ModelConnectionInputs({ adapter, address, safety, disabled, onAdapter, onAddress, onSafety }: {
+export function ModelConnectionInputs({ adapter, address, safety, disabled, onAdapter, onAddress, onSafety, errors, showErrors = false }: {
   safety: VertexSafetyLevel; onSafety: (value: VertexSafetyLevel) => void;
   adapter: string; address: ReturnType<typeof useModelAddress>; disabled: boolean; onAdapter: (value: string) => void; onAddress: (value: string) => void;
+  /** DL-205：显式提交后显示在服务地址输入项内的原因。 */
+  errors?: { address?: ReactNode };
+  showErrors?: boolean;
 }) {
   const regions = useId();
   const location = adapter === 'google-gemini' ? address.location : undefined;
-  const addressField = <Field label="服务地址"><Input disabled={disabled} value={address.url} placeholder={address.error ? '填写地区和项目后生成地址' : modelBaseUrlPlaceholder(adapter)}
+  const regionText = location?.region.trim() ?? '';
+  const manualRegion = !!location && regionText !== '' && regionText !== 'express';
+  // Vertex 地区或项目无效时，地址由两者生成，错误落在对应字段并展开高级设置。
+  const locationError = showErrors && location ? vertexLocationAddress(location).error : '';
+  const regionInvalid = manualRegion && (!/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(regionText) || regionText.length > 52);
+  const regionError = locationError && regionInvalid ? locationError : undefined;
+  const projectError = locationError && !regionInvalid ? locationError : undefined;
+  const addressError = showErrors && !regionError && !projectError ? errors?.address : undefined;
+  const addressField = <Field label="服务地址" error={addressError}><Input disabled={disabled} value={address.url} placeholder={address.error ? '填写地区和项目后生成地址' : modelBaseUrlPlaceholder(adapter)}
     onChange={event => onAddress(event.target.value)}/></Field>;
   return <div className="config-connection">
     <Field label="协议"><Select disabled={disabled} value={adapter} onChange={event => onAdapter(event.target.value)}>
       {MODEL_ADAPTER_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
     </Select></Field>
-    {location ? <details><summary>高级设置 · {location.region || '自动选择入口'}</summary>
-      <Field label="地区" hint="留空时，测试连接会为该模型寻找可用入口。指定地区后始终直连。"><Input disabled={disabled} list={regions} value={location.region} placeholder="自动选择"
+    {location ? <details open={regionError || projectError ? true : undefined}><summary>高级设置 · {location.region || '自动选择入口'}</summary>
+      <Field label="地区" error={regionError} hint="留空时，测试连接会为该模型寻找可用入口。指定地区后始终直连。"><Input disabled={disabled} list={regions} value={location.region} placeholder="自动选择"
         onChange={event => address.setLocation({ ...location, region: event.target.value })}/>
         <datalist id={regions}>{['express', 'global', 'us-central1', 'europe-west4', 'asia-northeast1'].map(region => <option key={region} value={region}/>)}</datalist>
       </Field>
-      {location.region.trim() && location.region.trim() !== 'express' && <Field label="Google Cloud 项目"><Input disabled={disabled} value={location.project} placeholder="项目 ID 或项目编号"
+      {manualRegion && <Field label="Google Cloud 项目" error={projectError}><Input disabled={disabled} value={location.project} placeholder="项目 ID 或项目编号"
         onChange={event => address.setLocation({ ...location, project: event.target.value })}/></Field>}
       {addressField}
     </details> : addressField}
@@ -86,10 +97,10 @@ export function ModelConnectionInputs({ adapter, address, safety, disabled, onAd
   </div>;
 }
 
-export function NewModelSheet({ active, trigger, count, busy, invalid, error, onSave, onCancel, children }: { active: boolean; trigger: HTMLElement | null; count: number; busy: boolean; invalid: string; error: string; onSave: () => void; onCancel: () => void; children: (group?: string) => ReactNode }) {
+export function NewModelSheet({ active, trigger, count, busy, invalid, error, onSave, onCancel, onInvalidSubmit, children }: { active: boolean; trigger: HTMLElement | null; count: number; busy: boolean; invalid: string; error: string; onSave: () => void; onCancel: () => void; onInvalidSubmit?: () => void; children: (group?: string) => ReactNode }) {
   const sheet = useSheet();
   useEffect(() => { if (active) sheet.open({ id: 'new-model-service', title: '添加模型服务', shape: 'full', focusReturn: trigger }); }, [active]);
-  return <ServiceSheet id="new-model-service" active={active} count={count} busy={busy} onDiscard={onCancel} footer={<ServiceSheetActions creating count={count} busy={busy} invalid={invalid} error={error} onSubmit={onSave}/>}>{children}</ServiceSheet>;
+  return <ServiceSheet id="new-model-service" active={active} count={count} busy={busy} onDiscard={onCancel} footer={<ServiceSheetActions creating count={count} busy={busy} invalid={invalid} error={error} onInvalidSubmit={onInvalidSubmit} onSubmit={onSave}/>}>{children}</ServiceSheet>;
 }
 
 export function SettingsRefresh({ label, success, disabled, onRefresh }: { label: string; success: string; disabled?: boolean; onRefresh: (signal: AbortSignal) => Promise<boolean> }) {
@@ -121,7 +132,7 @@ export function PausedRolesFooter({ roles, controller }: { roles: RoleListItem[]
   return createPortal(<div className="config-pause-feedback">
     {write.statusError ? <span className="config-sheet-error config-write-error" role="alert">{write.statusError}</span>
       : write.pendingPauseIds.length > 0 ? <span className="config-write-error">{T29.pausingRoles(write.pendingPauseIds.map(id => roleDisplayName(roles, id)))}</span> : null}
-    {names.length > 0 && <div className="config-pause-resume" role="status"><span title={names.join('、')}>{T30.text(names)}</span><ControlButton className="config-resume-save" busy={write.resuming} disabled={write.busy} onClick={() => void write.resumePaused()}>{write.resuming && <span className="spinner" aria-hidden="true"/>}{write.resuming ? T30.resuming : T30.resume}</ControlButton></div>}
+    {names.length > 0 && <div className="config-pause-resume" role="status"><span title={names.join('、')}>{T30.text(names)}</span><Button size="sm" busy={write.resuming} disabled={write.busy} onClick={() => void write.resumePaused()}>{write.resuming ? T30.resuming : T30.resume}</Button></div>}
   </div>, target);
 }
 

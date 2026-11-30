@@ -8,6 +8,8 @@ export interface OnboardingSnapshot {
   hasEnabledModelService: boolean;
   hasChatBinding: boolean;
   roleActive: boolean;
+  /** 角色被手动停止且初始化正常；已绑模型时可在引导卡片一键恢复。 */
+  roleStopped: boolean;
 }
 
 export type OnboardingStepId = 'model-service' | 'role-binding' | 'conversation';
@@ -21,11 +23,15 @@ export interface OnboardingStep {
   current: boolean;
   actionLabel: string;
   disabled: boolean;
+  /** 该步骤提供「恢复活动」而不是跳转配置。 */
+  recovery: boolean;
 }
 
 export interface OnboardingState {
   visible: boolean;
   completedCount: number;
+  /** 卡片固定三步；进度分母与展示的步骤数一致。 */
+  totalCount: number;
   steps: OnboardingStep[];
 }
 
@@ -33,11 +39,13 @@ export interface OnboardingState {
 export function deriveOnboardingState(snapshot: OnboardingSnapshot): OnboardingState {
   const step1Done = snapshot.hasEnabledModelService;
   const step2Done = snapshot.hasRole && snapshot.hasChatBinding && snapshot.roleActive;
+  const canRecover = snapshot.hasRole && snapshot.hasChatBinding && snapshot.roleStopped && !snapshot.roleActive;
   const visible = !(step1Done && step2Done);
   const completedCount = (step1Done ? 1 : 0) + (step2Done ? 1 : 0);
   return {
     visible,
     completedCount,
+    totalCount: 3,
     steps: [
       {
         id: 'model-service',
@@ -48,19 +56,22 @@ export function deriveOnboardingState(snapshot: OnboardingSnapshot): OnboardingS
         current: !step1Done,
         actionLabel: step1Done ? '查看服务' : '去添加',
         disabled: false,
+        recovery: false,
       },
       {
         id: 'role-binding',
         index: 2,
         title: '为角色绑定对话模型并启用',
         detail: !snapshot.hasRole ? '先创建一位角色'
+          : canRecover ? '角色已停止，恢复活动后即可对话'
           : step2Done ? '已绑定对话模型并启用'
           : snapshot.hasChatBinding ? '已绑定模型，启用角色后即可对话'
           : '选择对话模型并启用当前角色',
         done: step2Done,
         current: step1Done && !step2Done,
-        actionLabel: !snapshot.hasRole ? '去创建' : step2Done ? '去调整' : '去配置',
+        actionLabel: !snapshot.hasRole ? '去创建' : canRecover ? '恢复活动' : step2Done ? '去调整' : '去配置',
         disabled: false,
+        recovery: canRecover,
       },
       {
         id: 'conversation',
@@ -71,6 +82,7 @@ export function deriveOnboardingState(snapshot: OnboardingSnapshot): OnboardingS
         current: false,
         actionLabel: '去对话',
         disabled: !snapshot.hasRole,
+        recovery: false,
       },
     ],
   };

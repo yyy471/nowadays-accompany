@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isOrdinaryResource, memberInputs, memberStatus, moveMember, type EngineeringMember, type MemberSummary } from '../src/components/config/engineering-settings.ts';
+import { engineeringAddErrors, isOrdinaryResource, memberInputs, memberStatus, moveMember, type EngineeringMember, type MemberSummary } from '../src/components/config/engineering-settings.ts';
 import { mergeBindingDrafts } from '../src/components/model/binding-merge.ts';
 import { createServer } from 'vite';
 import { after } from 'node:test';
@@ -47,6 +47,41 @@ test('本地冷却倒计时归零后等待服务报告恢复', () => {
   assert.equal(memberStatus({ ...first, state: 'maintenance' }, 300), '维护中');
 });
 
+test('添加成员按项校验：服务、型号、Token 与重复项分开标记', () => {
+  assert.deepEqual(
+    engineeringAddErrors({ resourceId: '', modelName: '', maxTokens: '' }, { serviceAvailable: false, duplicate: false }),
+    { resourceId: '请选择模型服务', modelName: '请填写模型名' },
+  );
+  assert.deepEqual(
+    engineeringAddErrors({ resourceId: 'a', modelName: '  ', maxTokens: '' }, { serviceAvailable: true, duplicate: false }),
+    { modelName: '请填写模型名' },
+  );
+  assert.deepEqual(
+    engineeringAddErrors({ resourceId: 'a', modelName: 'm', maxTokens: '' }, { serviceAvailable: true, duplicate: true }),
+    { modelName: '这个服务和型号已在池中' },
+  );
+  // Token 留空按协议自动；非整数或越界给出同一条原因。
+  assert.deepEqual(
+    engineeringAddErrors({ resourceId: 'a', modelName: 'm', maxTokens: '  ' }, { serviceAvailable: true, duplicate: false }),
+    {},
+  );
+  for (const maxTokens of ['1023', '131073', '1.5', 'abc']) {
+    assert.deepEqual(
+      engineeringAddErrors({ resourceId: 'a', modelName: 'm', maxTokens }, { serviceAvailable: true, duplicate: false }),
+      { maxTokens: '最大输出 Token 需为 1024～131072 的整数' },
+    );
+  }
+  assert.deepEqual(
+    engineeringAddErrors({ resourceId: 'a', modelName: 'm', maxTokens: '32768' }, { serviceAvailable: true, duplicate: false }),
+    {},
+  );
+  // 缺服务与型号重复各自独立标记，调用方按服务优先聚焦。
+  assert.deepEqual(
+    engineeringAddErrors({ resourceId: '', modelName: 'm', maxTokens: '' }, { serviceAvailable: false, duplicate: true }),
+    { resourceId: '请选择模型服务', modelName: '这个服务和型号已在池中' },
+  );
+});
+
 test('普通扩展入口识别两种内置工程标记，保留普通 MCP 和同名外部服务', () => {
   const base = { kind: 'mcp', config: { command: 'node' } };
   assert.equal(isOrdinaryResource(base), true);
@@ -69,10 +104,13 @@ test('工程 Shell 默认关闭，说明风险并仅提交修改字段', () => {
   const section = ShellSetting({ disabled: false, save: (patch: unknown) => patches.push(patch) });
   const [toggle, caption] = section.props.children;
   assert.equal(toggle.props.checked, false);
-  assert.equal(toggle.props.label, '允许 Pi 使用完整本机 Shell（高风险）');
+  assert.equal(toggle.props.label, '允许后台工程使用完整本机 Shell（高风险）');
+  assert.match(String(toggle.props.title), /Pi/);
   assert.match(caption.props.children, /草稿目录.*draft_test/);
   assert.match(caption.props.children, /当前账户权限.*访问个人文件、修改文件与运行系统命令/);
   assert.match(caption.props.children, /仅影响新工程/);
+  assert.doesNotMatch(caption.props.children, /Pi/);
+  assert.match(String(caption.props.title), /Pi/);
   toggle.props.onCheckedChange(true);
   assert.deepEqual(patches, [{ allowShell: true }]);
   const saved = ShellSetting({ allowShell: true, disabled: false, save: (patch: unknown) => patches.push(patch) });

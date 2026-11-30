@@ -1,6 +1,8 @@
+import type Database from "better-sqlite3";
 import { MemoryStore } from "../memory/memory-store.js";
 import { backfillEvidence } from "../memory/evidence.js";
 import { restoreAutonomyShareLinks } from "../conversation/autonomy-store.js";
+import { TASK_REPLY_REQUESTS_SCHEMA_SQL } from "../conversation/task-reply-requests.js";
 import {
   retireLegacyWebPrefetchEvidence,
   WEB_READING_SCHEMA_SQL,
@@ -204,6 +206,203 @@ CREATE INDEX IF NOT EXISTS idx_window_context_states_role
   ON window_context_states(role_id);
 `;
 
+/**
+ * V34：窗口对话模式与故事续写开关持久化，消息支持逻辑删除（V34 第一步）。
+ * windows 记录本窗口是普通聊天还是故事模式，以及故事模式是否自动续写；
+ * executions 快照触发时的对话模式便于回溯；messages.deleted_at 非空表示已逻辑删除，
+ * 保留行与序号，不物理清理。
+ */
+const BUSINESS_V34_SQL = `
+ALTER TABLE windows ADD COLUMN dialogue_mode TEXT NOT NULL DEFAULT 'chat'
+  CHECK (dialogue_mode IN ('chat', 'story'));
+ALTER TABLE windows ADD COLUMN story_auto_continue INTEGER NOT NULL DEFAULT 0
+  CHECK (story_auto_continue IN (0, 1));
+ALTER TABLE executions ADD COLUMN dialogue_mode TEXT NOT NULL DEFAULT 'chat'
+  CHECK (dialogue_mode IN ('chat', 'story'));
+ALTER TABLE messages ADD COLUMN deleted_at TEXT;
+`;
+
+/**
+ * V34 升级按仓库既有幂等加列模式逐列补齐。
+ *
+ * 全新库仍直接执行 BUSINESS_V34_SQL；而旧库可能已存在其中部分列
+ * （例如完整初始化后回退 user_version 的回归夹具），整体 exec 会触发
+ * duplicate column name。逐列 addColumnIfMissing 既保留真实旧库升级，
+ * 也不放宽任何列约束。
+ */
+function migrateBusinessV34(db: Database.Database): void {
+  addColumnIfMissing(
+    db,
+    "windows",
+    "dialogue_mode",
+    "TEXT NOT NULL DEFAULT 'chat' CHECK (dialogue_mode IN ('chat', 'story'))",
+  );
+  addColumnIfMissing(
+    db,
+    "windows",
+    "story_auto_continue",
+    "INTEGER NOT NULL DEFAULT 0 CHECK (story_auto_continue IN (0, 1))",
+  );
+  addColumnIfMissing(
+    db,
+    "executions",
+    "dialogue_mode",
+    "TEXT NOT NULL DEFAULT 'chat' CHECK (dialogue_mode IN ('chat', 'story'))",
+  );
+  addColumnIfMissing(db, "messages", "deleted_at", "TEXT");
+}
+
+/**
+ * V35：无用户消息的故事自动推进续写意图（DL-203）。
+ *
+ * 续写触发以 `submission_id` 幂等持久化，领取后关联执行以便崩溃恢复、
+ * 重启后重新调度与 SSE 终态关联；不写入任何用户消息行。
+ * `executions.story_intent_id` 指向产生该执行的意图，普通发送保持为空。
+ */
+const STORY_CONTINUE_INTENTS_SQL = `
+CREATE TABLE IF NOT EXISTS story_continue_intents (
+  intent_id TEXT PRIMARY KEY,
+  role_id TEXT NOT NULL REFERENCES roles(role_id),
+  window_id TEXT NOT NULL REFERENCES windows(window_id),
+  submission_id TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('pending','claimed','completed','failed','superseded','paused')),
+  execution_id TEXT REFERENCES executions(execution_id),
+  error_code TEXT,
+  dialogue_mode TEXT NOT NULL CHECK (dialogue_mode IN ('chat', 'story')),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (window_id, submission_id)
+);
+CREATE INDEX IF NOT EXISTS idx_story_continue_pending
+  ON story_continue_intents (window_id, status, created_at);
+`;
+
+const BUSINESS_V35_SQL = `${STORY_CONTINUE_INTENTS_SQL}
+ALTER TABLE executions ADD COLUMN story_intent_id TEXT;
+`;
+
+/** 与 BUSINESS_V35_SQL 等价，但 story_intent_id 按缺失幂等补加，避免旧库重复列。 */
+function migrateBusinessV35(db: Database.Database): void {
+  db.exec(STORY_CONTINUE_INTENTS_SQL);
+  addColumnIfMissing(db, "executions", "story_intent_id", "TEXT");
+}
+
+/**
+ * V36：「等你回复」待回复登记（DL-208）。
+ *
+ * 只引用角色在直接对话窗口中实际保存的助手消息作为锚点，关联原任务与窗口；
+ * 同一任务至多一条 pending，结算后保留记录供幂等重试与并发判断。
+ */
+const BUSINESS_V36_SQL = TASK_REPLY_REQUESTS_SCHEMA_SQL;
+
+/**
+ * V37：轮次变更同步事件 `turn_mutated`（DL-204）。
+ *
+ * 只把 `turn_mutated` 追加进 `execution_stream_events.event_type` 白名单，
+ * 不改动任何既有事件、正文或游标语义。CHECK 约束无法原地修改，因此重建表：
+ * - 保留原外键指向（roles/windows/executions）；
+ * - 以原 `stream_event_id` 显式回填，原事件编号与历史全部保留；
+ * - 重建后恢复 AUTOINCREMENT 序列，已删除过的编号永不复用。
+ * 该事件仅用于通知各页面同步刷新，不伪造成任何执行的终态事件。
+ */
+const BUSINESS_V37_STREAM_SQL = `
+ALTER TABLE execution_stream_events RENAME TO execution_stream_events_v37_old;
+DROP INDEX IF EXISTS idx_execution_stream_window;
+DROP INDEX IF EXISTS idx_execution_stream_execution;
+
+CREATE TABLE execution_stream_events (
+  stream_event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  role_id TEXT NOT NULL REFERENCES roles(role_id),
+  window_id TEXT REFERENCES windows(window_id),
+  execution_id TEXT NOT NULL REFERENCES executions(execution_id),
+  event_type TEXT NOT NULL CHECK (event_type IN (
+    'execution_started', 'message_delta', 'tool_started', 'tool_result_saved',
+    'tool_backgrounded', 'message_segments', 'segment_annotations',
+    'scene_image_task', 'message_completed', 'message_interrupted',
+    'execution_superseded', 'execution_paused', 'execution_failed',
+    'task_cancelled', 'turn_mutated'
+  )),
+  payload_json TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+INSERT INTO execution_stream_events
+  (stream_event_id, role_id, window_id, execution_id, event_type, payload_json, created_at)
+SELECT stream_event_id, role_id, window_id, execution_id, event_type, payload_json, created_at
+  FROM execution_stream_events_v37_old;
+
+DROP TABLE execution_stream_events_v37_old;
+
+CREATE INDEX idx_execution_stream_window
+  ON execution_stream_events (window_id, stream_event_id);
+CREATE INDEX idx_execution_stream_execution
+  ON execution_stream_events (execution_id, stream_event_id);
+`;
+
+function eventTypeWhitelisted(
+  db: Database.Database,
+  table: string,
+  eventType: string,
+): boolean {
+  const row = db
+    .prepare(
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+    )
+    .get(table) as { sql: string | null } | undefined;
+  return (row?.sql ?? "").includes(`'${eventType}'`);
+}
+
+function readAutoincrementCursor(
+  db: Database.Database,
+  table: string,
+): number | null {
+  const hasSequence = db
+    .prepare(
+      "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'",
+    )
+    .get();
+  if (!hasSequence) return null;
+  const row = db
+    .prepare("SELECT seq FROM sqlite_sequence WHERE name = ?")
+    .get(table) as { seq: number } | undefined;
+  return row === undefined ? null : Number(row.seq);
+}
+
+function restoreAutoincrementCursor(
+  db: Database.Database,
+  table: string,
+  cursor: number | null,
+): void {
+  if (cursor === null) return;
+  const current = readAutoincrementCursor(db, table);
+  const target = current === null ? cursor : Math.max(cursor, current);
+  if (current === null) {
+    db.prepare("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)").run(
+      table,
+      target,
+    );
+  } else if (current < target) {
+    db.prepare("UPDATE sqlite_sequence SET seq = ? WHERE name = ?").run(
+      target,
+      table,
+    );
+  }
+}
+
+/**
+ * 幂等：库若已支持 `turn_mutated`（例如完整初始化后回退 user_version 的回归夹具），
+ * 直接跳过重建，保留全部列与数据。
+ */
+function migrateBusinessV37(db: Database.Database): void {
+  if (eventTypeWhitelisted(db, "execution_stream_events", "turn_mutated")) {
+    return;
+  }
+  const cursor = readAutoincrementCursor(db, "execution_stream_events");
+  db.exec(BUSINESS_V37_STREAM_SQL);
+  restoreAutoincrementCursor(db, "execution_stream_events", cursor);
+}
+
+
 export function openBusinessDatabase(
   dbPath: string,
   options: DatabaseOpenOptions = {},
@@ -211,7 +410,7 @@ export function openBusinessDatabase(
   return openVersionedDatabase(
     dbPath,
     BUSINESS_SCHEMA_VERSION,
-    BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL,
+    BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL + BUSINESS_V34_SQL + BUSINESS_V35_SQL + BUSINESS_V36_SQL + BUSINESS_V37_STREAM_SQL,
     {
       1: (db) => {
         db.exec(BUSINESS_V2_SQL);
@@ -269,6 +468,10 @@ export function openBusinessDatabase(
       },
       31: (db) => db.exec(BUSINESS_V32_SQL),
       32: (db) => db.exec(BUSINESS_V33_SQL),
+      33: migrateBusinessV34,
+      34: migrateBusinessV35,
+      35: (db) => db.exec(BUSINESS_V36_SQL),
+      36: migrateBusinessV37,
     },
     BUSINESS_TABLES,
     BUSINESS_INDEXES,

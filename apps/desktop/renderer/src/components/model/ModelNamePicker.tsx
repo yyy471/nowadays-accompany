@@ -1,4 +1,4 @@
-import { useId, useMemo, useState, type KeyboardEvent } from 'react';
+import { useId, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Button, Field, Input } from '../../ui';
 import { ProbeFeedback } from '../config/ProbeFeedback';
 import { filterModelNames, visibleProbeNotice, type ProbeNotice } from './model-picker';
@@ -24,6 +24,8 @@ export interface ModelNamePickerProps {
   testDisabled?: boolean;
   label?: string;
   hint?: string;
+  /** DL-205：显式提交后由调用方给出的字段原因，显示在本控件输入项内。 */
+  error?: ReactNode;
 }
 
 /**
@@ -51,6 +53,7 @@ export function ModelNamePicker({
   testDisabled = false,
   label = '模型名称',
   hint,
+  error,
 }: ModelNamePickerProps) {
   const listId = `model-options-${useId()}`;
   const [open, setOpen] = useState(false);
@@ -132,7 +135,7 @@ export function ModelNamePicker({
     }
   };
 
-  return <Field label={label} hint={settings || roleLayout ? undefined : hint ?? '没有候选时，也可以手动输入模型名称后测试和保存。'}>
+  return <Field label={label} error={error} hint={settings || roleLayout ? undefined : hint ?? '没有候选时，也可以手动输入模型名称后测试和保存。'}>
     <div className={roleLayout ? 'config-role-model-picker' : settings ? 'config-service-model-picker' : undefined}>
     <div className="nd-model-picker">
       <Input

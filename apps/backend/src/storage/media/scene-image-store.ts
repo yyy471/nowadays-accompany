@@ -113,6 +113,14 @@ export interface NewSceneImageAssetInput {
   createdAt: string;
 }
 
+/** 按消息撤销过场图时返回的清理计划；素材文件由服务层在事务后删除。 */
+export interface SceneImageMessageCancellationPlan {
+  /** 本次被置为终态墓碑的任务编号。 */
+  canceledTaskIds: string[];
+  /** 已从记录中删除、仍需清理磁盘文件的受管素材。 */
+  assets: Array<{ assetId: string; relativePath: string }>;
+}
+
 const TASK_SELECT = `
   SELECT t.*, a.asset_id AS result_asset_id, a.media_type AS result_media_type,
          a.width AS result_width, a.height AS result_height,
@@ -531,6 +539,80 @@ export class SceneImageStore {
       const task = this.requireTaskByTaskId(taskId);
       this.emit(task, now);
       return task;
+    })();
+  }
+
+  /**
+   * DL-204：按消息撤销过场图，供轮次删改/重生成前统一清理。
+   *
+   * - 只处理本角色、本窗口、本消息的任务，不触碰其他消息或角色；
+   * - 在途与已成功的任务都转为 `skipped` 终态墓碑，写入窗口流事件，
+   *   保留任务行以维持外键与 SSE 游标，且 `previousCharacterScene` 不再
+   *   把已撤回轮次当作后续画面上下文；
+   * - 删除该消息全部受管素材记录，并把相对路径交给服务层删除文件；
+   * - 清空幂等键，避免消息恢复后旧座位挡住新的手动请求。
+   *
+   * 调用后任何晚到的 `completeTask` 都会因状态不再是 `generating` 而被拒绝。
+   */
+  cancelForMessage(
+    windowId: string,
+    messageId: string,
+    now: string,
+    errorCode: string,
+    errorSummary: string,
+  ): SceneImageMessageCancellationPlan {
+    return this.db.transaction(() => {
+      const tasks = this.db
+        .prepare(
+          `${TASK_SELECT}
+            WHERE t.role_id = ? AND t.window_id = ? AND t.message_id = ?`,
+        )
+        .all(this.roleId, windowId, messageId) as TaskRow[];
+      const assets = this.db
+        .prepare(
+          `SELECT a.asset_id AS assetId, a.relative_path AS relativePath
+             FROM scene_image_assets a
+             JOIN scene_image_tasks t ON t.task_id = a.task_id
+            WHERE t.role_id = ? AND t.window_id = ? AND t.message_id = ?`,
+        )
+        .all(this.roleId, windowId, messageId) as Array<{
+        assetId: string;
+        relativePath: string;
+      }>;
+      if (assets.length > 0) {
+        const placeholders = assets.map(() => "?").join(", ");
+        this.db
+          .prepare(
+            `DELETE FROM scene_image_assets WHERE asset_id IN (${placeholders})`,
+          )
+          .run(...assets.map((asset) => asset.assetId));
+      }
+      const canceledTaskIds: string[] = [];
+      for (const task of tasks) {
+        if (
+          task.status !== "queued" &&
+          task.status !== "planning" &&
+          task.status !== "generating" &&
+          task.status !== "succeeded"
+        ) {
+          continue;
+        }
+        const updated = this.db
+          .prepare(
+            `UPDATE scene_image_tasks
+                SET status = 'skipped', idempotency_key = NULL,
+                    error_code = ?, error_summary = ?, updated_at = ?
+              WHERE task_id = ? AND role_id = ?
+                AND status IN ('queued', 'planning', 'generating', 'succeeded')`,
+          )
+          .run(errorCode, errorSummary, now, task.task_id, this.roleId);
+        if (updated.changes === 0) {
+          continue;
+        }
+        canceledTaskIds.push(task.task_id);
+        this.emit(this.requireTaskByTaskId(task.task_id), now);
+      }
+      return { canceledTaskIds, assets };
     })();
   }
 

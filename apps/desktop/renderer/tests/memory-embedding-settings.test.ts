@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  embeddingFieldErrors,
   embeddingStatusLabel,
   filterEmbeddingCompatibleModels,
   isEmbeddingCompatibleProtocol,
@@ -66,16 +67,39 @@ test('启用且服务可用、型号非空时放行并裁剪型号空白', () =>
   );
 });
 
+test('embeddingFieldErrors 仅启用时按输入项分别给出原因', () => {
+  assert.deepEqual(embeddingFieldErrors({ enabled: false, resourceId: '', modelName: '' }, []), {});
+  assert.deepEqual(
+    embeddingFieldErrors({ enabled: true, resourceId: '', modelName: '  ' }, ['model-a']),
+    {
+      resourceId: '请选择用于语义召回的向量模型服务',
+      modelName: '请填写 Embedding 型号，例如 text-embedding-3-small',
+    },
+  );
+  assert.deepEqual(
+    embeddingFieldErrors({ enabled: true, resourceId: 'retired', modelName: 'bge-m3' }, ['model-a']),
+    { resourceId: '所选模型服务已停用或不可用，请重新选择' },
+  );
+  assert.deepEqual(
+    embeddingFieldErrors({ enabled: true, resourceId: 'model-a', modelName: 'bge-m3' }, ['model-a']),
+    {},
+  );
+  // 首错顺序与 validateEmbeddingDraft 的提示一致：服务优先于型号。
+  const errors = embeddingFieldErrors({ enabled: true, resourceId: '', modelName: '' }, ['model-a']);
+  const legacy = validateEmbeddingDraft({ enabled: true, resourceId: '', modelName: '' }, ['model-a']);
+  assert.equal(legacy.ok ? '' : legacy.message, errors.resourceId);
+});
+
 test('embeddingStatusLabel 覆盖未加载、关闭、就绪与未就绪三态', () => {
-  assert.deepEqual(embeddingStatusLabel(null), { tone: 'off', label: '仅使用 FTS5 全文检索' });
+  assert.deepEqual(embeddingStatusLabel(null), { tone: 'off', label: '仅使用本地全文检索' });
   assert.deepEqual(
     embeddingStatusLabel({ enabled: false, resourceId: 'model-a', modelName: 'bge-m3', ready: true }),
-    { tone: 'off', label: '仅使用 FTS5 全文检索' },
+    { tone: 'off', label: '仅使用本地全文检索' },
   );
   assert.deepEqual(embeddingStatusLabel(ready), { tone: 'ok', label: '已启用混合语义召回' });
   assert.deepEqual(
     embeddingStatusLabel({ ...ready, ready: false }),
-    { tone: 'dirty', label: '已启用（模型未就绪，自动退回 FTS5）' },
+    { tone: 'dirty', label: '已启用（模型未就绪，自动退回本地全文检索）' },
   );
 });
 

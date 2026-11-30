@@ -9,6 +9,7 @@ import { readMotionPx, type MotionPreference } from '../ui/motion';
 import { RolePortrait } from '../components/RolePortrait';
 import { SheetProvider, type SheetContextValue } from '../components/config/sheet/sheet-context';
 import { WriteProvider, WriteResultNotice, useWrite } from '../components/config/write-runner';
+import { useRoleActivity } from '../activity/role-activity';
 import { MediaGroup } from '../components/config/MediaSheet';
 import {
   ServiceIndex,
@@ -54,7 +55,6 @@ import {
   roleSections,
   settingSections,
   wideSection,
-  type Activity,
   type ConfigNavigationGuard,
   type Draft,
   type OpenSettingsOptions,
@@ -71,10 +71,10 @@ import { ResourceDetail } from '../components/config/ResourceDetailSection';
 
 export type { ConfigNavigationGuard, SettingsSection, WorkspaceRequest };
 
-type Props = { page: string; roles: RoleListItem[]; currentId: string; roleListError: string; retryingRoles: boolean; onRetryRoles: () => void; onRoleDeleted: (id: string) => void; onRefresh: () => Promise<void>; onNavigate: (page: string) => void; navigationGuard?: MutableRefObject<ConfigNavigationGuard | null>; footerLeft?: HTMLElement | null; footerRight?: HTMLElement | null; workspaceRequest?: (WorkspaceRequest & { key: number }) | null; onConfigureResource: (roleId: string, resourceId: string) => void; onWorkspaceRequestHandled?: (key: number) => void; onStartConversation?: (roleId: string) => void };
+type Props = { page: string; roles: RoleListItem[]; currentId: string; roleListError: string; retryingRoles: boolean; onRetryRoles: () => void; onRoleDeleted: (id: string) => void; onRefresh: () => Promise<void>; onNavigate: (page: string) => void; navigationGuard?: MutableRefObject<ConfigNavigationGuard | null>; footerLeft?: HTMLElement | null; footerRight?: HTMLElement | null; workspaceRequest?: (WorkspaceRequest & { key: number }) | null; onConfigureResource: (roleId: string, resourceId: string) => void; onWorkspaceRequestHandled?: (key: number) => void };
 
 /** 两页常驻以保留跨页草稿；编辑对象绝不隐式改变当前角色（DL-147）。 */
-export function SettingsWorkspace({ page, roles, currentId, roleListError, retryingRoles, onRetryRoles, onRoleDeleted, onRefresh, onNavigate, navigationGuard, footerLeft, footerRight, workspaceRequest, onConfigureResource, onWorkspaceRequestHandled, onStartConversation }: Props) {
+export function SettingsWorkspace({ page, roles, currentId, roleListError, retryingRoles, onRetryRoles, onRoleDeleted, onRefresh, onNavigate, navigationGuard, footerLeft, footerRight, workspaceRequest, onConfigureResource, onWorkspaceRequestHandled }: Props) {
   const motion = useMotionPolicy();
   const { preset } = useThemePreset();
   const [editId, setEditId] = useState('');
@@ -97,13 +97,16 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
   const resources = useMemo(() => allResources.filter(isOrdinaryResource), [allResources]);
   const [removedResources, setRemovedResources] = useState<string[]>([]);
   const [resourceError, setResourceError] = useState('');
-  const [activities, setActivities] = useState<Activity[]>([]);
-  const [activityError, setActivityError] = useState('');
-  const [activityReady, setActivityReady] = useState(false);
-  const [activityRefreshing, setActivityRefreshing] = useState(false);
+  // 活动快照由 App 层的 RoleActivityProvider 统一维护，本页只订阅与触发刷新。
+  const { activities, error: activityError, ready: activityReady, refreshing: activityRefreshing, refresh: refreshActivities, apply: applyActivity } = useRoleActivity();
   const handledWorkspaceKey = useRef<number | null>(null);
+  // 「去角色配置启用」需等目标角色与扩展分区提交、资源目录就绪后再开纸笺：
+  // 同一副作用里 setEditId/setRoleSection 尚未提交或 resources 还没加载时直接 open 会落空。
+  const [pendingExt, setPendingExt] = useState<{ key: number; roleId: string; resourceId: string } | null>(null);
   const switchRef = useRef<HTMLButtonElement | HTMLSelectElement>(null);
   const roleFocus = useRef<string | null>(null);
+  // 新建角色纸笺的入口：设置页创建后留在列表，页脚入口创建后切到角色配置（DL-205）。
+  const createOrigin = useRef<'settings' | 'role' | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const indexRef = useRef<HTMLElement>(null);
   const lastIndexSection = useRef<SettingsSection | null>(null);
@@ -161,6 +164,8 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
   const [showNewSecret, setShowNewSecret] = useState(false);
   const [modelBusy, setModelBusy] = useState(false);
   const [modelError, setModelError] = useState('');
+  // DL-205：新建模型纸笺显式提交后才在字段内标错。
+  const [newModelErrors, setNewModelErrors] = useState(false);
   const [newModelProbePrompt, setNewModelProbePrompt] = useState<ReturnType<typeof serviceProbeNotice>>(null);
   const writeController = useRef<ReturnType<typeof useWrite> | null>(null);
   const confirm = useConfirm();
@@ -239,6 +244,7 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
     setShowNewSecret(false);
     setNewModelName('');
     setModelError('');
+    setNewModelErrors(false);
     newModelProbe.reset();
   };
   const [refreshVersion, setRefreshVersion] = useState(0);
@@ -279,43 +285,42 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
     if (page !== 'role-config') return;
     if (workspaceRequest.kind === 'create') {
       handledWorkspaceKey.current = workspaceRequest.key;
+      createOrigin.current = 'role';
       sheetController.current?.open({ id: 'create-role', title: '新建角色', shape: 'full' });
       onWorkspaceRequestHandled?.(workspaceRequest.key);
       return;
     }
     if (!roles.some(role => role.roleId === workspaceRequest.roleId)) return;
-    handledWorkspaceKey.current = workspaceRequest.key;
     setEditId(workspaceRequest.roleId);
     setRoleSection(workspaceRequest.section);
     if (workspaceRequest.section === 'ext') {
-      const resource = resources.find(item => item.resourceId === workspaceRequest.resourceId);
-      if (resource && resource.kind !== 'model') sheetController.current?.open({
-        id: 'ext:' + resource.kind, title: resource.kind === 'mcp' ? 'MCP' : 'Skill',
-        shape: 'full', resourceId: resource.resourceId
-      });
+      // 等到角色/分区提交且资源可定位后再开纸笺并聚焦；此处不标记已处理，避免静默丢弃。
+      const { key, roleId, resourceId } = workspaceRequest;
+      setPendingExt(previous => previous?.key === key ? previous : { key, roleId, resourceId });
+      return;
     }
+    handledWorkspaceKey.current = workspaceRequest.key;
     onWorkspaceRequestHandled?.(workspaceRequest.key);
-  }, [workspaceRequest, page, roles, resources, onWorkspaceRequestHandled]);
-  const activityRead = useRef(0);
+  }, [workspaceRequest, page, roles, onWorkspaceRequestHandled]);
+  useEffect(() => {
+    if (!pendingExt) return;
+    if (page !== 'role-config' || editId !== pendingExt.roleId || roleSection !== 'ext') return;
+    const resource = resources.find(item => item.resourceId === pendingExt.resourceId);
+    if (!resource) return;
+    if (resource.kind !== 'model') sheetController.current?.open({
+      id: 'ext:' + resource.kind, title: resource.kind === 'mcp' ? 'MCP' : 'Skill',
+      shape: 'full', resourceId: resource.resourceId
+    });
+    handledWorkspaceKey.current = pendingExt.key;
+    onWorkspaceRequestHandled?.(pendingExt.key);
+    setPendingExt(null);
+  }, [pendingExt, page, editId, roleSection, resources, onWorkspaceRequestHandled]);
   const requestedStops = useRef(new Set<string>());
+  // 保留 AbortSignal 调用签名；真正的读取与去重由 App 层活动上下文负责。
   const readActivities = useCallback(async (signal?: AbortSignal) => {
-    const sequence = ++activityRead.current;
-    setActivityRefreshing(true);
-    try {
-      const result = await api<{ items: Activity[] }>('/v1/activities', { signal });
-      if (signal?.aborted || sequence !== activityRead.current) return false;
-      setActivities(result.items);
-      setActivityError('');
-      setActivityReady(true);
-      return true;
-    } catch (error) {
-      if (signal?.aborted || sequence !== activityRead.current) return false;
-      setActivityError(errorText(error));
-      return false;
-    } finally {
-      if (sequence === activityRead.current) setActivityRefreshing(false);
-    }
-  }, []);
+    if (signal?.aborted) return false;
+    return refreshActivities();
+  }, [refreshActivities]);
   useEffect(() => {
     if (!roleActive && !settingsActive) return;
     const request = new AbortController();
@@ -355,6 +360,7 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
     newModelProbe.clearLog();
     setModelError('');
     setShowNewSecret(false);
+    setNewModelErrors(false);
   }, [newModelVisible, newModelProbe.clearLog]);
   const openSettings = (section: SettingsSection, options?: OpenSettingsOptions) => {
     setNewModel(false);
@@ -380,8 +386,21 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
     else void newModelProbe.test(newModelTarget(), newModelName.trim());
   };
   const newModelNotice = newModelProbePrompt ?? serviceProbeNotice(newModelProbe.notice, newModelProbe.models.length);
+  const newModelNameInvalid = !modelName.trim();
+  const newModelAddressInvalid = Boolean(newAddress.error) || !modelUrl.trim();
+  const newModelFieldInvalid = newModelNameInvalid || newModelAddressInvalid;
+  // 修正后即时收起字段原因；重新变为无效时等下一次提交再显示。
+  useEffect(() => { if (!newModelFieldInvalid) setNewModelErrors(false); }, [newModelFieldInvalid]);
+  const focusNewModelFirstError = () => requestAnimationFrame(() => requestAnimationFrame(() => {
+    document.querySelector<HTMLElement>('.config-sheet [aria-invalid="true"]')?.focus({ preventScroll: true });
+  }));
   const createModel = async () => {
-    if (modelBusy || !modelName.trim() || !modelUrl.trim()) return;
+    if (modelBusy) return;
+    if (newModelFieldInvalid) {
+      setNewModelErrors(true);
+      focusNewModelFirstError();
+      return;
+    }
     // 保存前的草稿候选与提交配置一致时，转给保存后的资源继续共享。
     const carriedModels = newModelProbe.listLoaded ? [...newModelProbe.models] : [];
     const trimmedModel = newModelName.trim();
@@ -421,6 +440,7 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
   const chosen = roles.find(role => role.roleId === editId);
   const applyRole = (roleId: string) => {
     if (roleId === '__new') {
+      createOrigin.current = 'role';
       sheetController.current?.open({ id: 'create-role', title: '新建角色', shape: 'full' });
       return;
     }
@@ -514,11 +534,23 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
     }
   }, [page]);
 
-  // 新建角色纸笺创建成功：刷新列表、建立草稿并切到新角色。
+  // 新建角色纸笺创建成功：刷新列表、建立草稿。设置页入口留在列表（DL-205），
+  // 其他入口仍切到新角色的「设定」分区并把焦点交回页脚切换器（此时 switchRef 已挂载）。
   const createFromSheet = async (role: RoleDetail) => {
+    const origin = createOrigin.current;
+    createOrigin.current = null;
     await onRefresh();
     setRefreshVersion(v => v + 1);
     setDrafts(previous => ({ ...previous, [role.roleId]: { name: role.displayName, definition: role.definition.text, revision: role.definitionRevision, payload: role.definition.payload, isBuiltin: role.isBuiltin === true, bio: role.bio ?? '' } }));
+    if (origin === 'settings') {
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        const card = document.querySelector<HTMLElement>(`.config-status-poster[data-role="${CSS.escape(role.roleId)}"]`);
+        const target = card?.querySelector<HTMLElement>('.config-status-link') ?? card;
+        if (target) target.focus({ preventScroll: true });
+        else focusSectionHeading();
+      }));
+      return;
+    }
     setEditId(role.roleId);
     setRoleSection('profile');
     requestAnimationFrame(() => switchRef.current?.focus({ preventScroll: true }));
@@ -612,9 +644,9 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
     {(roleActive || settingsActive) && <ConfigThemeTransition/>}
     <PausedRolesFooter roles={roles} controller={writeController}/>
     {footerLeft && roleActive && createPortal(<RoleFooterIdentity role={chosen} activity={activities.find(item => item.roleId === editId)} error={!!activityError} englishName={drafts[editId]?.payload.englishName}/>, footerLeft)}
-    {footerRight && roleActive && createPortal( <div className="config-footer-tools"><select ref={switchRef as React.RefObject<HTMLSelectElement>} className="config-role-switch" aria-label="切换角色" value={editId} onChange={event => { const next = event.target.value; event.target.value = editId; switchRole(next); }}>
+    {footerRight && roleActive && (!roleListError || roles.length > 0) && createPortal( <div className="config-footer-tools"><select ref={switchRef as React.RefObject<HTMLSelectElement>} className="config-role-switch" aria-label="切换角色" value={editId} onChange={event => { const next = event.target.value; event.target.value = editId; switchRole(next); }}>
       {roles.map(role => { const state = activities.find(item => item.roleId === role.roleId)?.state; return <option key={role.roleId} value={role.roleId}>{role.displayName}{state === 'stopped' ? '（已停止）' : ''}</option>; })}
-      <option value="__new">＋ 新建角色…</option>
+      {!roleListError && <option value="__new">＋ 新建角色…</option>}
     </select></div>, footerRight)}
     <div className="config-book" data-layout={settingsActive && wideSection(settingsSection) ? 'wide' : settingsActive ? 'catalog' : 'role'}>
       <div className="config-book-surface" aria-hidden="true"><div className="config-paper-left"/><div className="config-gutter"/><div className="config-paper-right"/><div className="config-grain"/><div className="config-thread"><i/><i/></div></div>
@@ -635,8 +667,8 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
       <section className="config-leaf"><header className="config-leaf-head">{roleActive ? <div className="config-crumb">角色配置 <i>/</i> <span className="config-crumb-role" title={chosen?.displayName}>{chosen?.displayName || '选择角色'}</span> <i>/</i> <b>{sectionTitle}</b></div> : <button type="button" className="config-return-link" onClick={() => afterSheetClose(() => { onNavigate('role-config'); focusSectionHeadingSoon(); })}><Icon name="chev-left" size={14}/>返回角色配置</button>}</header>
         <div className="config-leaf-body" ref={contentRef}>
           {roleListError && <p role="alert" className="config-delete-notice">角色列表同步失败：{roleListError} <button type="button" disabled={retryingRoles} aria-busy={retryingRoles} onClick={onRetryRoles}>重试读取角色列表</button></p>}
-          {visited.filter(id => roles.some(role => role.roleId === id)).map(id => <RoleEditor key={id} roleId={id} roleCount={roles.length} active={roleActive && editId === id} activity={activityError ? undefined : activities.find(item => item.roleId === id)} activityLoading={!activityError && (!activityReady || activityRefreshing)} voiceServiceVersion={voiceServiceVersion} voiceServiceEpochs={voiceServiceEpochs} imageServiceVersion={imageServiceVersion} imageServiceEpochs={imageServiceEpochs} section={roleSection} draft={drafts[id]} setDraft={draft => setDrafts(previous => ({ ...previous, [id]: draft }))} resources={resources} removedResources={removedResources} resourceError={resourceError} onEditorState={updateEditorState} onOpenSettings={openSettings} onStartConversation={onStartConversation} onPreviewOutfit={outfit => { setStageOutfitName(outfit.name); setStagePreview({ roleId: id, assetId: outfit.home?.assetId ?? null }); }} onPreviewAsset={assetId => setStagePreview({ roleId: id, assetId })} onClearPreview={() => setStagePreview(previous => previous?.roleId === id ? null : previous)} onChangeSection={changeSection} onDeleted={async (roleId, keepHistory, filesRemoved) => { const removedIndex = roles.findIndex(item => item.roleId === roleId); const nextRole = roles[removedIndex + 1] ?? roles[removedIndex - 1]; if (nextRole) setEditId(nextRole.roleId); onRoleDeleted(roleId); setStagePreview(previous => previous?.roleId === roleId ? null : previous); const message = keepHistory ? '角色已移除，记忆与对话数据保留在本机目录。' : filesRemoved ? '角色及其本机数据已删除。' : '角色已移除，部分文件尚待清理，后端将继续处理。'; writeController.current?.reportResult(message, !keepHistory && !filesRemoved ? 'warning' : 'success'); await onRefresh(); setDrafts(previous => { const next = { ...previous }; delete next[roleId]; return next; }); setRefreshVersion(v => v + 1); focusSectionHeadingSoon(); }} onRefresh={async () => { await onRefresh(); setRefreshVersion(v => v + 1); }} />)}
-          {roleActive && !editId && <p>还没有角色，可以从下方新建一位。</p>}
+          {visited.filter(id => roles.some(role => role.roleId === id)).map(id => <RoleEditor key={id} roleId={id} roleCount={roles.length} active={roleActive && editId === id} activity={activities.find(item => item.roleId === id)} activityLoading={!activityError && (!activityReady || activityRefreshing)} voiceServiceVersion={voiceServiceVersion} voiceServiceEpochs={voiceServiceEpochs} imageServiceVersion={imageServiceVersion} imageServiceEpochs={imageServiceEpochs} section={roleSection} draft={drafts[id]} setDraft={draft => setDrafts(previous => ({ ...previous, [id]: draft }))} resources={resources} removedResources={removedResources} resourceError={resourceError} onEditorState={updateEditorState} onOpenSettings={openSettings} onPreviewOutfit={outfit => { setStageOutfitName(outfit.name); setStagePreview({ roleId: id, assetId: outfit.home?.assetId ?? null }); }} onPreviewAsset={assetId => setStagePreview({ roleId: id, assetId })} onClearPreview={() => setStagePreview(previous => previous?.roleId === id ? null : previous)} onChangeSection={changeSection} onDeleted={async (roleId, keepHistory, filesRemoved) => { const removedIndex = roles.findIndex(item => item.roleId === roleId); const nextRole = roles[removedIndex + 1] ?? roles[removedIndex - 1]; if (nextRole) setEditId(nextRole.roleId); onRoleDeleted(roleId); setStagePreview(previous => previous?.roleId === roleId ? null : previous); const message = keepHistory ? '角色已移除，记忆与对话数据保留在本机目录。' : filesRemoved ? '角色及其本机数据已删除。' : '角色已移除，部分文件尚待清理，后端将继续处理。'; writeController.current?.reportResult(message, !keepHistory && !filesRemoved ? 'warning' : 'success'); await onRefresh(); setDrafts(previous => { const next = { ...previous }; delete next[roleId]; return next; }); setRefreshVersion(v => v + 1); focusSectionHeadingSoon(); }} onRefresh={async () => { await onRefresh(); setRefreshVersion(v => v + 1); }} />)}
+          {roleActive && !roleListError && !editId && <p>还没有角色，可以从下方新建一位。</p>}
           {visitedResources.map(id => {
             const resource = resources.find(item => item.resourceId === id);
             if (!resource) return null;
@@ -665,14 +697,15 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
           {settingsActive && catalogKind === 'image' && newImageService && <ImageServiceCreate trigger={addTrigger.current} onCancel={() => setNewImageService(false)} onCreated={(service, tested) => { if (tested !== undefined) rememberTest(service.serviceId, tested); bumpImageServiceEpoch(service.serviceId); setImageServices(previous => [...previous.filter(item => item.serviceId !== service.serviceId), service]); selectAfterChange(service.serviceId, true); setNewImageService(false); setImageServiceVersion(v => v + 1); setRefreshVersion(v => v + 1); }}/>}
           <NewModelSheet active={newModelVisible} trigger={addTrigger.current}
             count={[modelName.trim(), modelUrl.trim(), modelSecret, newModelName.trim(), modelAdapter !== 'openai-chat', hasVertexSafety(modelAdapter, modelUrl) && modelSafety !== 'default'].filter(Boolean).length}
-            busy={modelBusy} invalid={!modelName.trim() ? T10.name : newAddress.error || (!modelUrl.trim() ? T10.url : '')}
-            error={modelError} onSave={() => void createModel()} onCancel={closeNewModelDraft}>
+            busy={modelBusy} invalid={newModelErrors ? (newModelNameInvalid ? T10.name : newAddress.error || (newModelAddressInvalid ? T10.url : '')) : ''}
+            error={modelError} onSave={() => void createModel()} onInvalidSubmit={() => { setNewModelErrors(true); focusNewModelFirstError(); }} onCancel={closeNewModelDraft}>
             {group => <>
               <MediaGroup title="名称" group={group}>
-                <div className="config-service-field-one"><Field label="模型服务名称"><Input disabled={modelBusy} value={modelName} maxLength={200} placeholder="起一个好认的名字" onChange={event => setModelName(event.target.value)}/></Field></div>
+                <div className="config-service-field-one"><Field label="模型服务名称" error={newModelErrors && newModelNameInvalid ? T10.name : undefined}><Input disabled={modelBusy} value={modelName} maxLength={200} placeholder="起一个好认的名字" onChange={event => setModelName(event.target.value)}/></Field></div>
               </MediaGroup>
               <MediaGroup title="连接" group={group}>
                 <ModelConnectionInputs safety={modelSafety} onSafety={setModelSafety} adapter={modelAdapter} address={newAddress} disabled={modelBusy} onAdapter={changeNewModelAdapter}
+                  showErrors={newModelErrors} errors={{ address: !modelUrl.trim() ? (newAddress.error || T10.url) : '' }}
                   onAddress={value => { setModelUrl(value); newModelProbe.reset(); }}/>
               </MediaGroup>
               <MediaGroup title="密钥" group={group}>
@@ -687,10 +720,15 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
               </MediaGroup>
             </>}
           </NewModelSheet>
-          {settingsActive && settingsSection === 'roles' && <RoleStatusCards roles={roles} activities={activities} resources={resources} voiceServices={voiceServices} imageServices={imageServices} loading={!activityReady || activityRefreshing} error={activityError}
+          {settingsActive && settingsSection === 'roles' && !roleListError && <RoleStatusCards roles={roles} activities={activities} resources={resources} voiceServices={voiceServices} imageServices={imageServices} loading={!activityReady || activityRefreshing} error={activityError}
             onRefresh={readActivities} onRolesChanged={onRefresh}
-            onChanged={item => { if (item.state === 'stopping') requestedStops.current.add(item.roleId); activityRead.current += 1; setActivityRefreshing(false); setActivities(previous => [...previous.filter(value => value.roleId !== item.roleId), item]); }}
-            onConfigure={roleId => { setEditId(roleId); setRoleSection('profile'); onNavigate('role-config'); focusSectionHeadingSoon(); }}/>}
+            onChanged={item => { if (item.state === 'stopping') requestedStops.current.add(item.roleId); applyActivity(item); }}
+            onConfigure={roleId => { setEditId(roleId); setRoleSection('profile'); onNavigate('role-config'); focusSectionHeadingSoon(); }}
+            onCreate={() => {
+              if (writeController.current?.busy || writeController.current?.resuming) return;
+              createOrigin.current = 'settings';
+              sheetController.current?.open({ id: 'create-role', title: '新建角色', shape: 'full' });
+            }}/>}
           {settingsActive && settingsSection === 'usage' && <TokenUsageSection active={true} />}
           {settingsActive && settingsSection === 'engineering' && <EngineeringSection models={resources.filter(item => item.kind === 'model' && item.enabled)}
             catalogError={resourceError} catalogReady={catalogReady.resources} onAddService={() => {

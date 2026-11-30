@@ -4,6 +4,7 @@
  */
 import type { MessagePageView, MessageView, SegmentView } from './api-types';
 import type { PerfRow } from './history';
+import type { PerfScene } from './performance';
 import {
   applySegmentAnnotations,
   groupSegments,
@@ -22,6 +23,23 @@ import type {
   SessionState
 } from './session-types';
 import { parseDate, pendingSubmission, rememberScene, syntheticReplyRecord } from './session-types';
+import { resolveLatestTurn } from './latest-turn';
+
+/**
+ * DL-203：用消息快照投影恢复仍可原位重试的失败故事续写。
+ * 旧服务端不提供该字段时保留现有入口；返回本次是否改变了重试状态。
+ */
+export function applyStoryRetryProjection(
+  current: SessionState,
+  retry: MessagePageView['storyRetry']
+): boolean {
+  if (retry === undefined) return false;
+  const next = retry === null ? null : { intentId: retry.intentId, errorCode: retry.errorCode };
+  const previous = current.storyRetry;
+  if (previous?.intentId === next?.intentId && previous?.errorCode === next?.errorCode) return false;
+  current.storyRetry = next;
+  return true;
+}
 
 /** 把接入层状态投影成页面快照；行标识由调用方提供以保持稳定。 */
 export function buildSnapshot(
@@ -32,16 +50,32 @@ export function buildSnapshot(
   const rows: PerfRow[] = [];
   const segmentsByMessage = new Map<string, SegmentView[]>();
   const entries = [...current.messages.values()].sort((left, right) => left.record.sequence - right.record.sequence);
+  // 软删除消息不应因分页补读或旧服务端未过滤 deleted_at 而重新出现。
+  const deletedMessageIds = new Set(current.locallyDeletedMessageIds);
+  for (const messageId of current.latestTurn?.deletedMessageIds ?? []) deletedMessageIds.add(messageId);
+  // 后端重新生成期间把原回复标记为这两个临时状态，成功后软删除、失败恢复。
+  const hiddenStatus = (status: string) => status === 'regenerating' || status === 'regenerating_deleted';
+  let latestVisibleAssistantSequence = -1;
   for (const entry of entries) {
+    if (deletedMessageIds.has(entry.record.messageId) || hiddenStatus(entry.record.status)) continue;
+    if (entry.record.sender === 'assistant') latestVisibleAssistantSequence = Math.max(latestVisibleAssistantSequence, entry.record.sequence);
+  }
+  const visibleEntries = entries.filter(entry => !deletedMessageIds.has(entry.record.messageId)
+    && !hiddenStatus(entry.record.status));
+  // 旧回复仍标记为重新生成且尚无更晚的新回复时，本轮视为在途；新回复出现后自行解除。
+  const regenerating = entries.some(entry => hiddenStatus(entry.record.status)
+    && entry.record.sequence > latestVisibleAssistantSequence);
+  for (const entry of visibleEntries) {
     segmentsByMessage.set(entry.record.messageId, entry.segments);
     if (current.pending?.replyMessageId === entry.record.messageId) continue;
     rows.push(...rowsForMessage(entry.record, entry.segments, idFor));
   }
   const historyEntries = new Map(current.historyEntries);
-  for (const entry of entries) {
+  for (const entry of visibleEntries) {
     if (entry.record.status !== 'generating') historyEntries.set(entry.record.messageId, entry);
   }
   const historyMessages = [...historyEntries.values()]
+    .filter(entry => !deletedMessageIds.has(entry.record.messageId) && !hiddenStatus(entry.record.status))
     .sort((left, right) => left.record.sequence - right.record.sequence)
     .flatMap(entry => {
       segmentsByMessage.set(entry.record.messageId, entry.segments);
@@ -69,9 +103,10 @@ export function buildSnapshot(
   const currentRow = current.current ?? lastRowOf(rows);
   // 历史分页可能在实时事件之后返回，按任务创建时间决定哪张属于最新版本。
   const scenes = [...current.scenes.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-    .map(task => sceneView(task, segmentsByMessage, roleId)).filter(scene => scene !== null);
+    .map(task => sceneView(task, segmentsByMessage, roleId))
+    .filter((scene): scene is PerfScene => scene !== null && !deletedMessageIds.has(scene.messageId));
   const availableRounds = new Set(
-    entries
+    visibleEntries
       .filter(entry => entry.record.sender === 'assistant' && entry.record.status !== 'generating')
       .map(entry => entry.record.messageId)
   );
@@ -81,8 +116,9 @@ export function buildSnapshot(
     if (task.status !== 'skipped') excluded.add(task.messageId);
   }
   if (current.pending?.replyMessageId) excluded.add(current.pending.replyMessageId);
+  const currentWindow = current.windows.find(item => item.windowId === current.windowId);
   return {
-    latestSceneTarget: current.sceneImagesAvailable ? latestSceneTarget(entries, excluded) : null,
+    latestSceneTarget: current.sceneImagesAvailable ? latestSceneTarget(visibleEntries, excluded) : null,
     messages: rows,
     activeId: current.pending === null ? null : (current.pending.replyMessageId ?? '__reply__'),
     canAdvance: current.pending !== null && current.pending.shown < current.pending.segments.length,
@@ -108,14 +144,24 @@ export function buildSnapshot(
     historyComplete: current.historyBefore === null,
     historyError: current.historyError,
     waitReason: current.wait?.reason ?? null,
+    waitKind: current.wait?.kind ?? null,
+    dialogueMode: currentWindow?.dialogueMode ?? 'chat',
+    storyAutoContinue: currentWindow?.storyAutoContinue ?? false,
     submission: current.pending?.submissionKind ? {
       kind: current.pending.submissionKind,
       awaitingReceipt: current.pending.awaitingSubmission,
     } : null,
     failedReply: current.failedReply,
+    storyRetry: current.storyRetry,
     pendingReceipt: current.pending?.receiptSummary,
     roleRejected: current.roleRejected,
-    confirmedDraft: current.confirmedDraft
+    confirmedDraft: current.confirmedDraft,
+    // DL-204：服务端能力优先；发送新消息后尚未刷新时按本地消息保守推导。
+    latestTurn: resolveLatestTurn(
+      current.latestTurn,
+      visibleEntries.map(entry => entry.record),
+      current.pending !== null || regenerating
+    )
   };
 }
 
@@ -123,6 +169,8 @@ export function buildSnapshot(
 export function hydratePage(ctx: SessionContext, page: MessagePageView): void {
   const current = ctx.state.current;
   current.failedReply = page.failedReply ?? null;
+  // DL-203：整页重载后从消息快照恢复同一失败续写意图；不可重试时投影为 null。
+  applyStoryRetryProjection(current, page.storyRetry);
   // 读取快照时对照原提交：同一提交标识的消息已入库就结束重试记录，
   // 并通知页面收敛失败后恢复的草稿（283 §7 R02、§8 R02）。
   const submissionKey = JSON.stringify([ctx.roleRef.current, current.windowId]);
@@ -141,6 +189,7 @@ export function hydratePage(ctx: SessionContext, page: MessagePageView): void {
     if (activeReply !== null && activeReply.messageId === message.messageId) {
       current.pending = {
         submissionKind: null,
+        storyIntentId: null,
         executionId: activeReply.executionId,
         replyMessageId: message.messageId,
         replySequence: message.sequence,
@@ -167,6 +216,8 @@ export function hydratePage(ctx: SessionContext, page: MessagePageView): void {
       submittedMessageId: page.awaitingReply.messageId, awaitingSubmission: false, awaitingExecution: false };
   }
   current.sceneImagesAvailable = Array.isArray(page.sceneImages);
+  // DL-204：最新轮能力随页面快照更新；旧服务端缺省时保留 null 并走本地推导。
+  current.latestTurn = page.latestTurn ?? null;
   if (current.pending && page.awaitingReply?.receiptSummary) current.pending.receiptSummary = page.awaitingReply.receiptSummary;
   for (const task of page.sceneImages ?? []) rememberScene(current, task);
   if (current.pending === null) {
@@ -181,6 +232,8 @@ export function hydratePage(ctx: SessionContext, page: MessagePageView): void {
 
 /** 向前补页时只新增本地没有的消息，已有记录由实时事件维护。 */
 export function mergeMessageIntoState(current: SessionState, message: MessageView, segments: SegmentView[]): void {
+  if (current.locallyDeletedMessageIds.has(message.messageId)) return;
+  if (current.latestTurn?.deletedMessageIds.includes(message.messageId)) return;
   if (!current.messages.has(message.messageId)) {
     current.messages.set(message.messageId, { record: message, segments });
   }

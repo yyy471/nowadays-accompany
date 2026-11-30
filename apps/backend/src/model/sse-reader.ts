@@ -8,6 +8,69 @@ import type { ModelUsage } from "../domain/model.js";
 /** 单个流式调用最多保留的原始响应字节数，避免长流无限占用内存。 */
 export const DEFAULT_MAX_RAW_RESPONSE_BYTES = 256 * 1024;
 
+/**
+ * 出站诊断允许上报的底层网络错误码白名单。
+ * 只读 `code` 字段，不读取或转发异常消息。
+ */
+const SAFE_NETWORK_CAUSE_CODES = new Set([
+  // DNS
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EAI_NONAME",
+  // 建连、读写与套接字
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "ESOCKETTIMEDOUT",
+  "EPIPE",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "ENETDOWN",
+  "EHOSTDOWN",
+  // TLS
+  "CERT_HAS_EXPIRED",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "ERR_TLS_CERT_ALTNAME_INVALID",
+  "ERR_TLS_HANDSHAKE_TIMEOUT",
+  // undici
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+  "UND_ERR_SOCKET",
+  "UND_ERR_CLOSED",
+  "UND_ERR_ABORTED",
+  "UND_ERR_RES_CONTENT_LENGTH_MISMATCH",
+  "UND_ERR_REQ_CONTENT_LENGTH_MISMATCH",
+  "UND_ERR_HTTP2_ERROR",
+]);
+
+/**
+ * 沿 `cause`／`errors` 链提取白名单内的底层网络错误码。
+ * 只返回枚举内字符串，避免原始异常文本或未预期字段泄漏。
+ */
+export function safeNetworkCauseCode(error: unknown): string | undefined {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4; depth += 1) {
+    if (current === null || typeof current !== "object") {
+      return undefined;
+    }
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === "string" && SAFE_NETWORK_CAUSE_CODES.has(code)) {
+      return code;
+    }
+    const cause = (current as { cause?: unknown }).cause;
+    if (cause !== undefined) {
+      current = cause;
+      continue;
+    }
+    const errors = (current as { errors?: unknown }).errors;
+    current = Array.isArray(errors) ? errors[0] : undefined;
+  }
+  return undefined;
+}
+
 export interface SsePayload {
   event: string | undefined;
   data: string;
@@ -24,7 +87,10 @@ export async function* readSse(
 ): AsyncGenerator<SsePayload> {
   const body = response.body;
   if (!body) {
-    throw new ModelRequestFailedError("模型响应缺少流正文");
+    throw new ModelRequestFailedError("模型响应缺少流正文", {
+      phase: "stream",
+      status: response.status,
+    });
   }
   // options.signal 已同时传给 fetch；外部取消会让 body reader 以 AbortError 结束，
   // 这里只需负责“相邻数据块之间的空闲超时”。
@@ -49,7 +115,10 @@ export async function* readSse(
             new Promise<never>((_resolve, reject) => {
               timer = setTimeout(() => {
                 idleTimedOut = true;
-                const timeoutError = new ModelRequestTimeoutError(idleTimeoutMs);
+                const timeoutError = new ModelRequestTimeoutError(
+                  idleTimeoutMs,
+                  "stream",
+                );
                 reject(timeoutError);
                 // 先拒绝 race 再取消底层流，避免 reader.cancel() 先把 pending read 结算为 done: true。
                 void reader.cancel(timeoutError).catch(() => undefined);
@@ -64,7 +133,7 @@ export async function* readSse(
         }
       }
       if (idleTimedOut && idleTimeoutMs !== undefined) {
-        throw new ModelRequestTimeoutError(idleTimeoutMs);
+        throw new ModelRequestTimeoutError(idleTimeoutMs, "stream");
       }
       if (done) {
         break;
@@ -117,14 +186,17 @@ export async function* readSse(
     if (error instanceof Error && error.name === "AbortError") {
       throw error;
     }
+    const causeCode = safeNetworkCauseCode(error);
     throw new ModelRequestFailedError("模型流中断", {
       reason: error instanceof Error ? error.name : "STREAM_ERROR",
+      phase: "stream",
+      status: response.status,
+      ...(causeCode === undefined ? {} : { causeCode }),
     });
   } finally {
     reader.releaseLock();
   }
 }
-
 export function parseStreamJson(data: string): Record<string, unknown> {
   try {
     const value = JSON.parse(data) as unknown;

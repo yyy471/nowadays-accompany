@@ -45,6 +45,14 @@ export interface ImageFormIssue {
   message: string;
 }
 
+/** DL-205：全局生图服务草稿按输入项拆分的原因，供 Field 就地提示与首错定位。 */
+export type ImageServiceField = "name" | "baseUrl" | "credential";
+
+export interface ImageServiceIssue {
+  field: ImageServiceField;
+  message: string;
+}
+
 export interface ImageProbe {
   reachable: boolean;
   comfyuiVersion: string | null;
@@ -277,6 +285,39 @@ export function validateImageForm(form: ImageForm): ImageFormIssue[] {
     if (!Number.isInteger(form.seed) || form.seed < 0 || form.seed > 2147483647) {
       push("seed", "SEED_OUT_OF_RANGE", "种子需为 0～2147483647 的整数");
     }
+  }
+  return issues;
+}
+
+/** DL-205：把校验结果收敛成「字段 → 首条原因」，同字段只显示第一项。 */
+export function imageFieldErrors(issues: readonly ImageFormIssue[]): Record<string, string> {
+  const errors: Record<string, string> = {};
+  for (const issue of issues) {
+    if (errors[issue.field] === undefined) {
+      errors[issue.field] = issue.message;
+    }
+  }
+  return errors;
+}
+
+/**
+ * DL-205：全局生图服务草稿按输入项拆分的原因。
+ * 凭据提示由调用方按当前地址与密钥状态给出（如换了站点需重填密钥）。
+ */
+export function imageServiceIssues(
+  draft: { name?: string; baseUrl?: string },
+  options: { credentialMessage?: string | null } = {},
+): ImageServiceIssue[] {
+  const issues: ImageServiceIssue[] = [];
+  if (!String(draft?.name ?? "").trim()) {
+    issues.push({ field: "name", message: "请填写名称。" });
+  }
+  if (!String(draft?.baseUrl ?? "").trim()) {
+    issues.push({ field: "baseUrl", message: "请填写服务地址。" });
+  }
+  const credentialMessage = String(options.credentialMessage ?? "").trim();
+  if (credentialMessage.length > 0) {
+    issues.push({ field: "credential", message: credentialMessage });
   }
   return issues;
 }

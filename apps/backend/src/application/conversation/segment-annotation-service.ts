@@ -130,6 +130,28 @@ export class SegmentAnnotationService {
     this.onModelCallFinished = options.onModelCallFinished;
   }
 
+  /**
+   * DL-206：内联演出与后台标注共用同一生效语音运行态解析。
+   * 只读角色设置并套用注入的全局服务解析，不发起模型或网络调用。
+   */
+  resolveEffectiveVoice(settings: VoiceSettingsRecord): {
+    enabled: boolean;
+    ttsEngine: string | null;
+  } {
+    const effective = this.resolveVoiceRuntime
+      ? this.resolveVoiceRuntime(settings)
+      : {
+          protocol: settings.protocol,
+          enabled: settings.enabled,
+          ttsEngine: settings.ttsEngine,
+        };
+    return {
+      enabled:
+        effective.enabled && effective.protocol === "nowadays-tts-v1",
+      ttsEngine: effective.ttsEngine ?? null,
+    };
+  }
+
   /** 若指定消息的句段标注仍在执行，最多等待 timeoutMs 让语音首句拿到情绪指令。 */
   async awaitMessage(
     messageId: string,
@@ -427,19 +449,10 @@ export class SegmentAnnotationService {
         input.roleId,
       ).getSettings();
       const effectiveVoice =
-        voiceSettings === null
-          ? null
-          : this.resolveVoiceRuntime
-            ? this.resolveVoiceRuntime(voiceSettings)
-            : {
-                protocol: voiceSettings.protocol,
-                enabled: voiceSettings.enabled,
-                ttsEngine: voiceSettings.ttsEngine,
-              };
+        voiceSettings === null ? null : this.resolveEffectiveVoice(voiceSettings);
       const hasVoiceEmotion =
         effectiveVoice !== null &&
         effectiveVoice.enabled &&
-        effectiveVoice.protocol === "nowadays-tts-v1" &&
         pending.some((segment) => segment.kind === "speech");
       if (outfit === null && !hasVoiceEmotion) {
         return null;
@@ -462,6 +475,18 @@ export class SegmentAnnotationService {
       };
     });
   }
+}
+
+/**
+ * DL-206：语音情绪指令的引擎专属措辞。纯文本，不读取凭据、不发起模型/网络调用；
+ * 后台句段标注与主对话内联演出共用，避免两处规则漂移。
+ */
+export function voiceEmotionEngineHint(
+  ttsEngine: string | null | undefined,
+): string {
+  return ttsEngine === "indextts"
+    ? "面向 IndexTTS 情感合成，优先使用凝练明确的中文情绪/神态词（如：温柔、开心、傲娇、撒娇、俏皮、委屈、难过、哭泣、紧张、害怕、兴奋、激动、惊喜、生气、愤怒、嫌弃、无奈、平静）或 2～6 字情绪短语。"
+    : "面向自然语言语音指令（如 CosyVoice3），请结合说话动机输出 4～16 字中文语气与神态指示（如「温柔轻声哄人」「嘴硬傲娇带点羞涩」「轻快含笑打趣」「委屈低声强装平静」「惊喜扬眉」），兼顾音调轻重与气息感。";
 }
 
 export function buildSegmentAnnotationPrompt(input: AnnotationModelInput): {
@@ -496,10 +521,9 @@ export function buildSegmentAnnotationPrompt(input: AnnotationModelInput): {
   const formatExample = hasSprites
     ? '{"segments":[{"segmentId":"...","spriteAssetId":"可选或null","voiceEmotion":"对白句段填写简短情绪语气"}]}'
     : '{"segments":[{"segmentId":"...","voiceEmotion":"简短情绪语气"}]}';
-  const engineHint =
-    input.voiceEmotion?.ttsEngine === "indextts"
-      ? "- voiceEmotion 面向 IndexTTS 情感合成，优先使用凝练明确的中文情绪/神态词（如：温柔、开心、傲娇、撒娇、俏皮、委屈、难过、哭泣、紧张、害怕、兴奋、激动、惊喜、生气、愤怒、嫌弃、无奈、平静）或 2～6 字情绪短语。"
-      : "- voiceEmotion 面向自然语言语音指令（如 CosyVoice3），请结合说话动机输出 4～16 字中文语气与神态指示（如「温柔轻声哄人」「嘴硬傲娇带点羞涩」「轻快含笑打趣」「委屈低声强装平静」「惊喜扬眉」），兼顾音调轻重与气息感。";
+  const engineHint = `- voiceEmotion ${voiceEmotionEngineHint(
+    input.voiceEmotion?.ttsEngine,
+  )}`;
   const systemLines = [
     `你是对话演出的配音与表演导演，为角色「${input.displayName}」${
       hasSprites && input.outfitName ? `当前服饰「${input.outfitName}」` : ""

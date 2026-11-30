@@ -81,18 +81,19 @@ export function noteListFeedback(loading: boolean, count: number, truncated: boo
 }
 
 /**
- * 只渲染与当前角色、路径和刷新轮次完全一致的详情响应。
- * 身份不匹配时立即视为加载中，不等 useEffect 清空旧正文。
+ * 只渲染与当前角色和路径一致的详情响应。
+ * 同篇刷新时保留已读正文，避免重新请求期间闪烁；切换角色或路径时立即视为加载中，
+ * 不等 useEffect 清空旧正文。加载与失败仍按刷新轮次校验，上一轮的结果不会落到新请求上。
  */
 export function notePreviewView(request: NoteDetailRequest | null, state: NoteDetailState | null): NotePreviewView {
   if (!request) return { kind: 'placeholder' };
   if (!state
     || state.request.roleId !== request.roleId
-    || state.request.path !== request.path
-    || state.request.revision !== request.revision) {
+    || state.request.path !== request.path) {
     return { kind: 'loading' };
   }
-  if (state.phase === 'error') return { kind: 'error', message: state.error };
   if (state.phase === 'ready') return { kind: 'content', note: state.note };
+  if (state.request.revision !== request.revision) return { kind: 'loading' };
+  if (state.phase === 'error') return { kind: 'error', message: state.error };
   return { kind: 'loading' };
 }

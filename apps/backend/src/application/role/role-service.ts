@@ -1,13 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { rolePaths } from "../../bootstrap/config.js";
 import {
+  AppError,
   RoleInitializationError,
   WindowNotFoundError,
+  WindowSourceReservedError,
 } from "../../domain/errors.js";
 import type { AppStore, RoleInitPayload } from "../../storage/core/app-store.js";
 import { RoleStorage } from "../../storage/core/role-storage.js";
 import { RoleActivityStore } from "../../storage/role/role-activity-store.js";
-import type { RoleRecord, WindowRecord } from "../../storage/role/role-store.js";
+import type { RoleRecord, WindowRecord, WindowSettingsInput } from "../../storage/role/role-store.js";
 import { RoleAccess } from "./role-access.js";
 import type { Worldbook } from "../../domain/worldbook.js";
 import { readWorldbooks, replaceWorldbooks, readWorldbookUsage } from "../../storage/role/worldbook-store.js";
@@ -56,6 +58,14 @@ export interface CreateRoleInput {
 export interface CreateRoleInternalOptions {
   builtinKey?: string;
   bioText?: string;
+}
+
+/** 自主活动窗口由调度器直接经存储层惰性创建，不属于用户可操作的对话窗口。 */
+export const INTERNAL_WINDOW_SOURCE = "nowadays-autonomy";
+
+export interface ListWindowsOptions {
+  /** 仅内部诊断或迁移需要显式打开；HTTP 列表默认不暴露自主活动窗口。 */
+  includeInternal?: boolean;
 }
 
 export class RoleService {
@@ -335,15 +345,47 @@ export class RoleService {
     roleId: string,
     input: { kind: "main" | "custom"; source: string },
   ): WindowRecord {
+    // 自主活动窗口只允许调度器经存储层内部路径创建，避免外部写入内部来源。
+    if (input.source.trim() === INTERNAL_WINDOW_SOURCE) {
+      throw new AppError(
+        400,
+        "WINDOW_SOURCE_RESERVED",
+        "对话窗口来源为系统保留值",
+        { source: input.source },
+      );
+    }
     return this.access.withStore(roleId, (storage) =>
       storage.business.createWindow({ roleId, ...input }),
     );
   }
 
-  listWindows(roleId: string): WindowRecord[] {
-    return this.access.withStore(roleId, (storage) =>
-      storage.business.listWindows(roleId),
-    );
+  listWindows(
+    roleId: string,
+    options?: ListWindowsOptions,
+  ): WindowRecord[] {
+    return this.access.withStore(roleId, (storage) => {
+      const windows = storage.business.listWindows(roleId);
+      // 只隐藏系统内部来源；历史自定义来源（qq、旧客户端值等）原样保留。
+      return options?.includeInternal
+        ? windows
+        : windows.filter((window) => window.source !== INTERNAL_WINDOW_SOURCE);
+    });
+  }
+
+  /** 窗口演出设置（DL-203）：模式与故事自动推进按窗口持久化。 */
+  updateWindowSettings(
+    roleId: string,
+    windowId: string,
+    input: WindowSettingsInput,
+  ): WindowRecord {
+    return this.access.withStore(roleId, (storage) => {
+      // 内部自主窗口不是用户可直接操作的对话窗口，拒绝外部写入演出设置。
+      const window = storage.business.getWindow(roleId, windowId);
+      if (window.source.trim() === INTERNAL_WINDOW_SOURCE) {
+        throw new WindowSourceReservedError(window.source);
+      }
+      return storage.business.updateWindowSettings({ roleId, windowId, ...input });
+    });
   }
 
   private markFailed(roleId: string, error: unknown): void {

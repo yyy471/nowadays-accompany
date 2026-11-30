@@ -154,6 +154,33 @@
   width: min(720px, 100%);
 }
 
+.ui-modal-panel.role-transfer-import {
+  display: flex;
+  flex-direction: column;
+  width: min(720px, 100%);
+  overflow: hidden;
+}
+
+/* 固定导入弹窗头尾，仅中间内容滚动，避免长映射列表把底栏顶出视口。 */
+.role-transfer-import > .ui-modal-header,
+.role-transfer-import > .ui-dialog-actions {
+  flex: none;
+}
+
+.role-transfer-import > .role-transfer-body,
+.role-transfer-import > .role-transfer-receipt {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.role-transfer-import > .ui-dialog-actions {
+  border-top: 1px solid var(--nd-semantic-color-line-decorative);
+  padding-top: var(--nd-semantic-space-panel-inset);
+}
+
 .role-transfer-body {
   display: flex;
   flex-direction: column;

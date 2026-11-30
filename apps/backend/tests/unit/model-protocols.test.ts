@@ -6,6 +6,7 @@ import http from "node:http";
 import type { Socket } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { ReadableStream } from "node:stream/web";
 import test from "node:test";
 import { ModelBindingResolver } from "../../src/application/resources/model-binding-resolver.js";
 import { RoleAccess } from "../../src/application/role/role-access.js";
@@ -1194,6 +1195,112 @@ test("connection tests reject empty streams and upstream errors leak no body", a
     await codeEchoServer.close();
     await plainErrorServer.close();
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("outbound diagnostics keep header phase and whitelisted network cause code", async () => {
+  const mutableGlobal = globalThis as unknown as { fetch: typeof fetch };
+  const originalFetch = mutableGlobal.fetch;
+  try {
+    mutableGlobal.fetch = (async () => {
+      throw new TypeError("fetch failed", {
+        cause: Object.assign(new Error("raw exception secret"), {
+          code: "UND_ERR_CONNECT_TIMEOUT",
+        }),
+      });
+    }) as typeof fetch;
+    const adapter = new HttpModelAdapter(
+      { protocol: "openai-chat", baseUrl: "http://example.invalid/v1" },
+      "DUMMY_SECRET_VALUE",
+    );
+    await assert.rejects(
+      () => adapter.listModels(),
+      (error: unknown) => {
+        const appError = error as {
+          code?: string;
+          details?: Record<string, unknown>;
+        };
+        assert.equal(appError.code, "MODEL_REQUEST_FAILED");
+        assert.equal(appError.details?.reason, "TypeError");
+        assert.equal(appError.details?.phase, "headers");
+        assert.equal(appError.details?.causeCode, "UND_ERR_CONNECT_TIMEOUT");
+        const serialized = JSON.stringify(appError.details);
+        assert.equal(serialized.includes("raw exception secret"), false);
+        assert.equal(serialized.includes("example.invalid"), false);
+        assert.equal(serialized.includes("DUMMY_SECRET_VALUE"), false);
+        return true;
+      },
+    );
+  } finally {
+    mutableGlobal.fetch = originalFetch;
+  }
+});
+
+test("stream diagnostics keep read phase, received HTTP status and whitelisted cause code", async () => {
+  const mutableGlobal = globalThis as unknown as { fetch: typeof fetch };
+  const originalFetch = mutableGlobal.fetch;
+  try {
+    mutableGlobal.fetch = (async () => {
+      const encoder = new TextEncoder();
+      let pullCount = 0;
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            pullCount += 1;
+            if (pullCount === 1) {
+              controller.enqueue(
+                encoder.encode(textDelta("openai-chat", "部分")),
+              );
+              return;
+            }
+            controller.error(
+              new TypeError("terminated", {
+                cause: Object.assign(new Error("raw socket secret"), {
+                  code: "UND_ERR_SOCKET",
+                }),
+              }),
+            );
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      const response = {
+        ok: true,
+        status: 200,
+        body,
+      } as unknown as Response;
+      return response;
+    }) as typeof fetch;
+    const adapter = new HttpModelAdapter(
+      { protocol: "openai-chat", baseUrl: "http://example.invalid/v1" },
+      "DUMMY_SECRET_VALUE",
+    );
+    const events: ModelEvent[] = [];
+    await assert.rejects(
+      () => streamAll(adapter, events),
+      (error: unknown) => {
+        const appError = error as {
+          code?: string;
+          details?: Record<string, unknown>;
+        };
+        assert.equal(appError.code, "MODEL_REQUEST_FAILED");
+        assert.equal(appError.details?.phase, "stream");
+        assert.equal(appError.details?.status, 200);
+        assert.equal(appError.details?.reason, "TypeError");
+        assert.equal(appError.details?.causeCode, "UND_ERR_SOCKET");
+        const serialized = JSON.stringify(appError.details);
+        assert.equal(serialized.includes("raw socket secret"), false);
+        assert.equal(serialized.includes("example.invalid"), false);
+        assert.equal(serialized.includes("DUMMY_SECRET_VALUE"), false);
+        return true;
+      },
+    );
+    assert.equal(
+      events.some((event) => event.type === "text_delta"),
+      true,
+    );
+  } finally {
+    mutableGlobal.fetch = originalFetch;
   }
 });
 

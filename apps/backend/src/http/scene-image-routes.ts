@@ -32,6 +32,21 @@ export function registerSceneImageRoutes(
 
   router.add(
     "GET",
+    "/v1/roles/:roleId/windows/:windowId/messages/:messageId/scene-image-options",
+    ({ params }): RouteResponse => ({
+      status: 200,
+      // 返回 { layers: ('background' | 'full_scene')[], reason?: string }；
+      // 标题契约见 SceneImageService.getOptions / SCENE_IMAGE_LAYER_TITLES。
+      body: services.sceneImages.getOptions(
+        params.roleId ?? "",
+        params.windowId ?? "",
+        params.messageId ?? "",
+      ),
+    }),
+  );
+
+  router.add(
+    "GET",
     "/v1/roles/:roleId/windows/:windowId/scene-images/:taskId",
     ({ params }): RouteResponse => ({
       status: 200,

@@ -1,17 +1,15 @@
 import { errorText } from '../../lib/error-text';
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type SetStateAction } from 'react';
 import { api, ApiError } from '../../api';
-import { appearanceAssetUrl, type Outfit } from '../../types';
-import { Button, Field, Input, Select, Textarea } from '../../ui';
-import { PhotoDevelopment } from '../../ui/photo-development';
+import type { Outfit } from '../../types';
 import { announceLive } from '../../ui/live-announcer';
 import type { ConfigDraftState } from '../config-draft';
 import { MediaGroup, MediaRow, MediaSheet, MediaStateRow, RoleSaveActions, type MediaSummaryStatus } from '../config/MediaSheet';
 import { useSheet } from '../config/sheet/sheet-context';
-import { T25, T33, T34 } from '../config/config-texts';
 import {
   createImageForm,
   describeImageFailure,
+  imageFieldErrors,
   imageServiceSnapshotKey,
   savedImageModelOf,
   syncImageFormServices,
@@ -23,8 +21,10 @@ import {
   type ImagePreview,
   type ImageSettingsViewPayload,
 } from '../../image-config';
-import { ImageModelPicker } from './ImageModelPicker';
-import { OutfitReferences } from './OutfitReferences';
+import { ImageParametersSection } from './ImageParametersSection';
+import { ImagePreviewSection } from './ImagePreviewSection';
+import { ImagePromptSettings } from './ImagePromptSettings';
+import { ImageServiceSection, type ServiceItem } from './ImageServiceSection';
 import { imageServiceCacheKey } from './image-cache';
 import { useImageProbe } from './use-image-probe';
 
@@ -42,25 +42,6 @@ type Props = {
   guardDelete?: <T>(action: () => Promise<T>, verb?: string) => Promise<T>;
   pausedWrite?: boolean;
 };
-
-interface ServiceItem {
-  serviceId: string;
-  name: string;
-  enabled: boolean;
-  updatedAt?: string;
-  config: {
-    protocol?: 'comfyui';
-    baseUrl: string;
-    modelName?: string;
-    credentialRef?: string;
-    timeoutMs?: number;
-  };
-  credential: {
-    status: string;
-    reference?: string | null;
-    resolvable?: boolean;
-  };
-}
 
 interface AnchorPromptResponse {
   target: 'base' | 'outfit';
@@ -85,6 +66,16 @@ type NoticeKind = '' | 'anchor' | 'preview' | 'save';
 
 const DEFAULT_PREVIEW_PROMPT = '半身肖像，柔和自然光，背景简洁，细节清晰';
 
+/** DL-205：字段所属的纸笺分组与表单顺序，用于提交时展开并聚焦首错。 */
+const FIELD_GROUP: Record<string, string> = {
+  serviceId: '服务', workflow: '服务', modelPath: '服务',
+  basePrompt: '提示词', negativePrompt: '提示词',
+  width: '参数', height: '参数', steps: '参数', cfg: '参数',
+  sampler: '参数', scheduler: '参数', seed: '参数', autoCooldownMinutes: '参数',
+};
+const FIELD_ORDER = ['serviceId', 'workflow', 'modelPath', 'basePrompt', 'negativePrompt',
+  'width', 'height', 'steps', 'cfg', 'sampler', 'scheduler', 'seed', 'autoCooldownMinutes'];
+
 function failureText(reason: unknown): string {
   if (reason instanceof ApiError) return describeImageFailure(reason.code, errorText(reason));
   return errorText(reason);
@@ -104,7 +95,7 @@ export function ImagePanel({
   guardDelete,
   pausedWrite = false,
 }: Props) {
-  const { sheet, closeNow } = useSheet();
+  const { sheet, open: openSheet, closeNow } = useSheet();
   const editing = active && sheet?.id === 'media:image';
   const [view, setView] = useState<ImageSettingsViewPayload | null>(null);
   const [services, setServices] = useState<ServiceItem[]>([]);
@@ -135,6 +126,8 @@ export function ImagePanel({
   const [notice, setNotice] = useState('');
   const [noticeKind, setNoticeKind] = useState<NoticeKind>('');
   const [error, setError] = useState('');
+  // DL-205：显式提交后才在字段内标错，修正后即时消失。
+  const [showFieldErrors, setShowFieldErrors] = useState(false);
 
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const pendingUploadRef = useRef<{ target: 'base' | 'outfit'; outfitId?: string } | null>(null);
@@ -177,6 +170,34 @@ export function ImagePanel({
   const isStale = (token: number) => !mounted.current || roleToken.current !== token;
 
   const selectedService = services.find(service => service.serviceId === form.serviceId);
+  // DL-205：保存前按字段拆分校验结果；有效字段修正后即时清除错误。
+  const fieldIssues = validateImageForm(form);
+  const fieldErrors = imageFieldErrors(fieldIssues);
+  const fieldInvalid = fieldIssues.length > 0;
+  const fieldError = (field: string) => showFieldErrors ? fieldErrors[field] : undefined;
+  const revealFirstIssue = () => {
+    setShowFieldErrors(true);
+    setError('');
+    const firstField = FIELD_ORDER.find(field => fieldErrors[field] !== undefined) ?? fieldIssues[0]?.field;
+    // 冷却时间只在开启自动生成时渲染；字段不可见时改在页脚就近说明原因。
+    const rendered = firstField !== 'autoCooldownMinutes' || form.autoGenerateEnabled;
+    const group = firstField && rendered ? FIELD_GROUP[firstField] : undefined;
+    // 无法归到当前面板输入项时就近说明，避免只剩通用汇总。
+    if (firstField && group === undefined) {
+      setShowFieldErrors(false);
+      setError(fieldErrors[firstField] ?? '');
+      return;
+    }
+    // 首错不在当前紧凑分组时展开完整表单，保证能聚焦到对应输入项。
+    if (sheet?.id === 'media:image' && sheet.shape === 'compact' && sheet.group !== group) {
+      openSheet({ id: 'media:image', title: group ? `生图 · ${group}` : '编辑生图', shape: 'full' });
+    }
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>('.config-sheet [aria-invalid="true"]')?.focus({ preventScroll: true });
+    }));
+  };
+  // 修正后即时解除；重新变为无效时等下一次提交再显示。
+  useEffect(() => { if (!fieldInvalid) setShowFieldErrors(false); }, [fieldInvalid]);
   const probeCacheKey =
     selectedService && selectedService.enabled
       ? imageServiceCacheKey(selectedService)
@@ -227,6 +248,7 @@ export function ImagePanel({
         invalidateAnchor(true);
         if (savedForm) setForm(savedForm);
         setError(''); setNotice(''); setNoticeKind('');
+        setShowFieldErrors(false);
       },
     };
     draftCallback.current?.(draftStateRef.current);
@@ -270,6 +292,7 @@ export function ImagePanel({
     invalidatePreview(true);
     invalidateAnchor(true);
     setLoading(true); setError(''); setNotice(''); setNoticeKind(''); setView(null);
+    setShowFieldErrors(false);
     setForms({ form: createImageForm(null), savedForm: null });
     if (!roleId) { setLoading(false); return; }
     Promise.all([
@@ -403,6 +426,17 @@ export function ImagePanel({
     });
   };
 
+  const handleWorkflowFile = async (file: File) => {
+    const token = roleToken.current;
+    try {
+      const workflow = JSON.parse(await file.text());
+      if (isStale(token)) return;
+      if (!workflow || typeof workflow !== 'object' || Array.isArray(workflow) || !Object.keys(workflow).length ||
+        !Object.values(workflow).every(node => node && typeof node === 'object' && 'class_type' in node && 'inputs' in node)) throw Error('请选择 ComfyUI 导出的 API 格式工作流 JSON。');
+      patch({ workflow, outputNodeId: null }); setError('');
+    } catch (reason) { if (!isStale(token)) setError(errorText(reason)); }
+  };
+
   const runAnchorGeneration = async (
     target: 'base' | 'outfit',
     outfitId?: string,
@@ -497,8 +531,7 @@ export function ImagePanel({
 
   const save = async () => {
     if (busy) return;
-    const issues = validateImageForm(form);
-    if (issues.length > 0) { setError(issues[0]!.message); return; }
+    if (fieldInvalid) { revealFirstIssue(); return; }
     const currentLocal = services.find(service => service.serviceId === form.serviceId);
     if (!currentLocal) {
       setError('当前所选生图服务已不存在，请重新选择或前往设置新建。');
@@ -533,6 +566,7 @@ export function ImagePanel({
       if (isStale(token)) return;
       setView(saved);
       setForms(previous => ({ ...previous, savedForm: submittedForm }));
+      setShowFieldErrors(false);
       closeNow(undefined, '已保存生图配置');
       onChanged?.();
     } catch (reason) {
@@ -601,6 +635,16 @@ export function ImagePanel({
     setNotice('已取消本次试生图。');
   };
 
+  const changePreviewPrompt = (value: string) => {
+    invalidatePreview(false);
+    setPreviewPrompt(value);
+  };
+
+  const changePreviewOutfit = (value: string) => {
+    invalidatePreview(false);
+    setPreviewOutfitId(value);
+  };
+
   const missingSelectedService = form.serviceId !== '' && !selectedService;
   const hasAvailableService = services.some(service => service.enabled);
   const disabledSelectedService = Boolean(selectedService && !selectedService.enabled);
@@ -651,7 +695,7 @@ export function ImagePanel({
       {label:'步数', value:`${form.steps} 步 · CFG ${form.cfg}`, group:'参数'},
       {label:'采样', value:`${form.sampler} / ${form.scheduler}`, group:'参数'},
     ] : []}/>
-    <MediaSheet id="image" active={active} state={state} footer={<RoleSaveActions count={count} pause={pausedWrite} busy={busy} invalid={validateImageForm(form).length > 0} error={error} onSave={() => void save()}/>}>
+    <MediaSheet id="image" active={active} state={state} footer={<RoleSaveActions count={count} pause={pausedWrite} busy={busy} invalid={showFieldErrors && fieldInvalid} error={error} onInvalidSubmit={showFieldErrors && fieldInvalid ? revealFirstIssue : undefined} onSave={() => void save()}/>}>
     {group => <div className="nd-image">
     <input
       ref={uploadInputRef}
@@ -661,260 +705,66 @@ export function ImagePanel({
       onChange={handleUploadChange}
     />
 
-    <MediaGroup title="服务" group={group}><Field label="生图服务" hint="切换服务时会带入它的默认模型。">
-      <div className="nd-image-service-row">
-        <Select value={form.serviceId} disabled={busy} onChange={event => selectService(event.target.value)}>
-          {services.length === 0 && <option value="">还没有生图服务</option>}
-          {services.length > 0 && form.serviceId === '' && <option value="">请选择生图服务</option>}
-          {missingSelectedService && <option value={form.serviceId} disabled>{T34.option}</option>}
-          {services.map(service => <option key={service.serviceId} value={service.serviceId} disabled={!service.enabled}>
-            {service.name}{service.enabled ? '' : T33.optionSuffix}
-          </option>)}
-        </Select>
-        {onOpenImageSettings && <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => onOpenImageSettings(
-            !hasAvailableService ? { createNew: true } : selectedService
-              ? { serviceId: selectedService.serviceId }
-              : undefined,
-          )}
-        >
-          {hasAvailableService ? T25.manage : T25.add}
-        </Button>}
-      </div>
-      {missingSelectedService && <p role="alert" className="nd-appearance-hint nd-image-warn">当前所选生图服务已不存在，请重新选择或前往设置新建。</p>}
-      {disabledSelectedService && <p role="alert" className="nd-appearance-hint nd-image-warn">{T33.selectedNote}</p>}
-    </Field>
-
-    <Field label="生成方式"><Select value={form.modelType} disabled={busy} onChange={e => patch({ modelType: e.target.value as ImageForm['modelType'] })}>
-      <option value="text2img">文生图</option><option value="img2img">图生图</option>
-    </Select></Field>
-    <Field label="ComfyUI 工作流" hint={form.workflow ? '可以另选一个 API 格式的 JSON 文件来替换当前工作流。' :
-      form.modelType === 'img2img' ? '请导入 API 格式的 JSON 文件，并让选定的图片输出连接到一个 LoadImage 参考图节点。' : '当前使用内置的 MOSS-Image 工作流。'}>
-      <Input type="file" accept=".json,application/json" disabled={busy} onChange={async e => {
-        const file = e.target.files?.[0]; e.target.value = ''; if (!file) return;
-        const token = roleToken.current;
-        try {
-          const workflow = JSON.parse(await file.text());
-          if (isStale(token)) return;
-          if (!workflow || typeof workflow !== 'object' || Array.isArray(workflow) || !Object.keys(workflow).length ||
-            !Object.values(workflow).every(node => node && typeof node === 'object' && 'class_type' in node && 'inputs' in node)) throw Error('请选择 ComfyUI 导出的 API 格式工作流 JSON。');
-          patch({ workflow, outputNodeId: null }); setError('');
-        } catch (reason) { if (!isStale(token)) setError(errorText(reason)); }
-      }}/>
-    </Field>
-    {form.workflow && <><Field label="输出节点 ID" hint="留空使用首个 SaveImage。">
-      <Input value={form.outputNodeId ?? ''} disabled={busy} onChange={e => patch({ outputNodeId: e.target.value.trim() || null })}/></Field>
-      <Button size="sm" disabled={busy} onClick={() => patch({ workflow: null, outputNodeId: null })}>清除工作流</Button></>}
-    <ImageModelPicker
-      label="模型名称或目录"
-      testAnnouncedExternally
-      hint="可以从列表选取模型，自定义工作流也可以填写本地模型目录。"
-      value={form.modelPath}
-      onChange={value => patch({ modelPath: value })}
-      models={roleProbeTarget ? imageProbe.models : []}
-      listBusy={imageProbe.listBusy}
-      testBusy={imageProbe.testBusy}
-      notice={imageProbe.notice}
-      onRefresh={() => { if (roleProbeTarget) void imageProbe.refresh(roleProbeTarget); }}
-      onTest={() => { if (roleProbeTarget) void imageProbe.test(roleProbeTarget, form.modelPath); }}
-      probeDisabled={!roleProbeTarget}
-      disabled={busy}
-    />
-
-    </MediaGroup><MediaGroup title="提示词" group={group}><section className="nd-image-section" aria-label="基础锚点提示词">
-      <div className="nd-image-section-head">
-        <div className="nd-image-section-title">
-          <h3>基础锚点提示词</h3>
-          <p className="nd-appearance-hint">{form.modelType === 'text2img'
-            ? '文生图统一使用细线、柔和渐层的日系动画插画画风。这里填写角色的默认外貌，如脸型、瞳色和发型。剧情中剪发、扎发等变化会体现在当时的画面里。'
-            : '记下角色在不同画面里都保留的特征，如脸型、发色、瞳色和画风。'}</p>
-        </div>
-        <div className="nd-image-inline-actions">
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={busy || anchorBusyKey !== ''}
-            aria-label="用对话模型生成基础锚点提示词"
-            onClick={() => void runAnchorGeneration('base')}
-          >
-            {anchorBusyKey === 'base'
-              ? '正在生成…'
-              : form.basePrompt.trim()
-                ? '对话模型重新生成'
-                : '用对话模型生成'}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={busy || anchorBusyKey !== ''}
-            aria-label="上传参考图生成基础锚点提示词"
-            onClick={() => triggerUploadPrompt('base')}
-          >
-            传参考图生成
-          </Button>
-        </div>
-      </div>
-      <Textarea
-        rows={3}
-        aria-label="基础锚点提示词"
-        value={form.basePrompt}
-        maxLength={2000}
-        placeholder={form.modelType === 'text2img' ? '填写默认外貌，或从角色立绘提取' : '可填写外貌与画风，或用对话模型参考立绘生成'}
-        onChange={event => patch({ basePrompt: event.target.value })}
+    <MediaGroup title="服务" group={group}>
+      <ImageServiceSection
+        form={form}
+        services={services}
+        busy={busy}
+        fieldError={fieldError}
+        missingSelectedService={missingSelectedService}
+        disabledSelectedService={disabledSelectedService}
+        hasAvailableService={hasAvailableService}
+        selectedService={selectedService}
+        onOpenImageSettings={onOpenImageSettings}
+        onSelectService={selectService}
+        onPatch={patch}
+        onWorkflowFile={file => void handleWorkflowFile(file)}
+        models={roleProbeTarget ? imageProbe.models : []}
+        listBusy={imageProbe.listBusy}
+        testBusy={imageProbe.testBusy}
+        notice={imageProbe.notice}
+        onRefreshModels={() => { if (roleProbeTarget) void imageProbe.refresh(roleProbeTarget); }}
+        onTestModel={() => { if (roleProbeTarget) void imageProbe.test(roleProbeTarget, form.modelPath); }}
+        probeDisabled={!roleProbeTarget}
       />
-      {anchorNotes.base && <p className="nd-image-source-note">{anchorNotes.base}</p>}
-    </section>
 
-    {form.modelType === 'img2img' ? <OutfitReferences key={roleId} roleId={roleId} outfits={outfits} guardWrite={guardWrite} guardDelete={guardDelete ?? guardWrite}
-      onChanged={() => invalidatePreview(true)} /> : <section className="nd-image-section" aria-label="服饰锚点提示词">
-      <div className="nd-image-section-title">
-        <h3>服饰锚点提示词</h3>
-        <p className="nd-appearance-hint">填写这套衣服的默认款式与配色。聊天中按出镜人物分别取当时的穿着；动作、表情、构图和光照随镜头变化。</p>
-      </div>
-      {outfits.length === 0 ? (
-        <p className="nd-appearance-hint">可以先到「外观」添加服饰，再回来为它写提示词。</p>
-      ) : (
-        <div className="nd-image-outfits">
-          {outfits.map(outfit => {
-            const anchorAsset = outfit.home ?? outfit.sprites[0] ?? null;
-            const currentPrompt = form.outfitPrompts[outfit.outfitId] ?? '';
-            const generating = anchorBusyKey === outfit.outfitId;
-            return <div className="nd-image-outfit-card" key={outfit.outfitId}>
-              <div className="nd-image-outfit-thumb">
-                {anchorAsset
-                  ? <img src={appearanceAssetUrl(roleId, anchorAsset.assetId)} alt={outfit.name} />
-                  : <span>无立绘</span>}
-              </div>
-              <div className="nd-image-outfit-body">
-                <div className="nd-image-outfit-head">
-                  <div className="nd-image-outfit-meta">
-                    <strong>{outfit.name}</strong>
-                    <small>
-                      {outfit.home
-                        ? '使用主页立绘'
-                        : anchorAsset
-                          ? '使用差分立绘'
-                          : '还没有立绘，可以上传参考图'}
-                    </small>
-                  </div>
-                  <div className="nd-image-inline-actions">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={busy || anchorBusyKey !== ''}
-                      aria-label={`用对话模型生成「${outfit.name}」服饰提示词`}
-                      onClick={() => void runAnchorGeneration('outfit', outfit.outfitId)}
-                    >
-                      {generating
-                        ? '正在生成…'
-                        : currentPrompt.trim()
-                          ? '对话模型重新生成'
-                          : '用对话模型生成'}
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={busy || anchorBusyKey !== ''}
-                      aria-label={`上传参考图生成「${outfit.name}」服饰提示词`}
-                      onClick={() => triggerUploadPrompt('outfit', outfit.outfitId)}
-                    >
-                      传参考图生成
-                    </Button>
-                  </div>
-                </div>
-                <Input
-                  aria-label={`${outfit.name}提示词`}
-                  value={currentPrompt}
-                  maxLength={1000}
-                  placeholder="例如：米色风衣，深色长裤"
-                  onChange={event => updateForm(previous => withOutfitPrompt(previous, outfit.outfitId, event.target.value))}
-                />
-                {anchorNotes[outfit.outfitId] && (
-                  <p className="nd-image-source-note">{anchorNotes[outfit.outfitId]}</p>
-                )}
-              </div>
-            </div>;
-          })}
-        </div>
-      )}
-    </section>}
+    </MediaGroup><MediaGroup title="提示词" group={group}>
+      <ImagePromptSettings
+        roleId={roleId}
+        form={form}
+        outfits={outfits}
+        busy={busy}
+        anchorBusyKey={anchorBusyKey}
+        anchorNotes={anchorNotes}
+        fieldError={fieldError}
+        guardWrite={guardWrite}
+        guardDelete={guardDelete}
+        onPatch={patch}
+        onUpdateForm={updateForm}
+        onGenerateAnchor={(target, outfitId) => void runAnchorGeneration(target, outfitId)}
+        onUploadPrompt={triggerUploadPrompt}
+        onOutfitsChanged={() => invalidatePreview(true)}
+      />
 
-      <Field label="负向提示词" hint={form.modelType === 'text2img'
-        ? '每次生图都会使用。适合填写水印、模糊等通用问题；发型和穿着留给剧情决定。'
-        : '可以留空，也可以写下希望画面避开的细节。'}>
-        <Input
-          value={form.negativePrompt}
-          maxLength={2000}
-          placeholder="nsfw, worst quality, bad anatomy, watermark, jpeg artifact"
-          onChange={event => patch({ negativePrompt: event.target.value })}
-        />
-      </Field>
-
-    </MediaGroup><MediaGroup title="参数" group={group}><div className="nd-image-grid">
-        <Field label="宽度"><Input type="number" min={256} max={2048} step={16} value={form.width} onChange={event => patch({ width: Number(event.target.value) })} /></Field>
-        <Field label="高度"><Input type="number" min={256} max={2048} step={16} value={form.height} onChange={event => patch({ height: Number(event.target.value) })} /></Field>
-        <Field label="步数"><Input type="number" min={1} max={150} value={form.steps} onChange={event => patch({ steps: Number(event.target.value) })} /></Field>
-        <Field label="CFG"><Input type="number" min={0} max={30} step={0.5} value={form.cfg} onChange={event => patch({ cfg: Number(event.target.value) })} /></Field>
-        <Field label="采样器"><Input value={form.sampler} onChange={event => patch({ sampler: event.target.value })} /></Field>
-        <Field label="调度器"><Input value={form.scheduler} onChange={event => patch({ scheduler: event.target.value })} /></Field>
-        <Field label="种子">
-          <Input
-            type="number"
-            min={0}
-            value={form.seed === null ? '' : form.seed}
-            placeholder="留空则每次随机"
-            onChange={event => patch({ seed: event.target.value === '' ? null : Number(event.target.value) })}
-          />
-        </Field>
-        <Field label="自动生成过场图"><Select value={form.autoGenerateEnabled ? 'on' : 'off'} disabled={busy} onChange={e => patch({ autoGenerateEnabled: e.target.value === 'on' })}>
-          <option value="off">关闭</option><option value="on">开启</option></Select></Field>
-        {form.autoGenerateEnabled && <Field label="同一窗口冷却时间（分钟）" hint="0 表示不限制间隔。">
-          <Input type="number" min={0} max={10080} step={1} value={form.autoCooldownMinutes} disabled={busy} onChange={e => patch({autoCooldownMinutes: Number(e.target.value)})}/>
-        </Field>}
-      </div>
-    </MediaGroup><MediaGroup title="试生图" group={group}><div className="nd-image-preview">
-      {previewBusy || previewError || activePreview ? <figure className="nd-image-figure">
-        {previewBusy ? <PhotoDevelopment state="pending" pendingLabel={`相纸显影中（${previewElapsed}s）…`} />
-          : previewError ? <PhotoDevelopment state="failed" failureLabel="样图没有生成" reason={previewError} onRetry={() => void runPreview()} />
-            : activePreview ? <>
-              <div className="photo-preview-frame">
-                <img src={`data:${activePreview.mediaType};base64,${activePreview.dataBase64}`} alt="测试生图结果" />
-                <PhotoDevelopment key={preview?.sequence} state="developed" />
-              </div>
-              <figcaption title={activePreview.prompt}>{activePreview.prompt}</figcaption>
-            </> : null}
-      </figure> : null}
-      <div className="nd-image-preview-controls">
-        <Field label="测试画面描述">
-          <Input
-            value={previewPrompt}
-            maxLength={2000}
-            onChange={event => {
-              invalidatePreview(false);
-              setPreviewPrompt(event.target.value);
-            }}
-          />
-        </Field>
-        <Field label="试生图参考服饰">
-          <Select
-            value={previewOutfitId}
-            onChange={event => {
-              invalidatePreview(false);
-              setPreviewOutfitId(event.target.value);
-            }}
-          >
-            <option value="">{form.modelType === 'img2img' ? '请选择已上传参考图的服饰' : '不带服饰提示词'}</option>
-            {outfits.map(outfit => <option key={outfit.outfitId} value={outfit.outfitId}>{outfit.name}</option>)}
-          </Select>
-        </Field>
-        <div className="nd-image-actions"><Button variant="ghost" busy={previewBusy} disabled={busy} onClick={() => void runPreview()}>
-          {previewBusy ? `正在出图（${previewElapsed}s）…` : '测试生图'}
-        </Button>
-        {previewBusy && <Button variant="ghost" onClick={cancelPreview}>取消</Button>}</div>
-      </div>
-    </div>
+    </MediaGroup><MediaGroup title="参数" group={group}>
+      <ImageParametersSection form={form} busy={busy} fieldError={fieldError} onPatch={patch} />
+    </MediaGroup><MediaGroup title="试生图" group={group}>
+      <ImagePreviewSection
+        form={form}
+        outfits={outfits}
+        previewBusy={previewBusy}
+        previewError={previewError}
+        previewElapsed={previewElapsed}
+        previewSequence={preview?.sequence}
+        activePreview={activePreview}
+        previewPrompt={previewPrompt}
+        previewOutfitId={previewOutfitId}
+        busy={busy}
+        onPromptChange={changePreviewPrompt}
+        onOutfitChange={changePreviewOutfit}
+        onRun={() => void runPreview()}
+        onCancel={cancelPreview}
+      />
 
     </MediaGroup>
     {(notice || error) && <p role={error ? 'alert' : 'status'} className={`nd-appearance-hint${error ? ' nd-image-warn' : ''}`}>{error || notice}</p>}

@@ -7,6 +7,7 @@
  *   ds/color         十六进制 / rgb() / rgba() / hsl() 色值（rgba(var(--x-rgb), a) 这类只含变量的写法除外）
  *   ds/shadow        带模糊半径的 box-shadow（零模糊的描边环与 var(--nd-…) 令牌除外）
  *   ds/radius        border-radius 的 px 字面量（0、50%、百分比、var()、calc() 除外）
+ *   ds/font-size     font-size / font 简写里低于 12px 的 px 与 rem 字面量（0、var()、em/% 除外）
  * 令牌文件 ui/character-tokens.css 是生成物，整体不检查。
  *
  * 豁免（必须写原因）：
@@ -28,7 +29,7 @@ const srcDir = rootArg ? path.resolve(rootArg) : path.join(rendererDir, 'src');
 const require = createRequire(path.join(rendererDir, 'package.json'));
 const postcss = require('postcss');
 
-export const RULES = ['ds/font-family', 'ds/cubic-bezier', 'ds/duration', 'ds/color', 'ds/shadow', 'ds/radius'];
+export const RULES = ['ds/font-family', 'ds/cubic-bezier', 'ds/duration', 'ds/color', 'ds/shadow', 'ds/radius', 'ds/font-size'];
 const GENERATED = new Set(['ui/character-tokens.css']);
 
 const walk = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
@@ -52,6 +53,18 @@ const splitTop = (value, sep = ',') => {
 const TIME = /(?<![\w.#-])(\d*\.?\d+)(ms|s)\b/g;
 /** 0 与 ≤1ms 视为「瞬时」（reduced 兜底、动画归零），不算时长。 */
 const isInstant = (amount, unit) => Number.parseFloat(amount) * (unit === 's' ? 1000 : 1) <= 1;
+/** 可见文字字号下限；0（含 0px）用于隐藏文字，rem 按 16px 根字号折算，em/% 依赖上下文不作静态判定。 */
+const FONT_SIZE = /(?<![\w.-])(\d*\.?\d+)(px|rem)\b/gi;
+const MIN_FONT_SIZE = 12;
+const fontPx = (amount, unit) => Number.parseFloat(amount) * (unit.toLowerCase() === 'rem' ? 16 : 1);
+const stripVars = value => value.replace(/var\((?:[^()]|\([^()]*\))*\)/gi, ' ');
+const smallFont = value => {
+  for (const m of stripVars(value).matchAll(FONT_SIZE)) {
+    const px = fontPx(m[1], m[2]);
+    if (px > 0 && px < MIN_FONT_SIZE) return m[0];
+  }
+  return null;
+};
 
 function checkDeclaration(decl) {
   const prop = decl.prop.toLowerCase();
@@ -65,6 +78,15 @@ function checkDeclaration(decl) {
     if (prop === 'font-family' ? !/^(inherit|initial|unset|var\(--nd-[\w-]+\))$/.test(value.trim()) && !decl.parent?.type?.includes('atrule') : isStack) add('ds/font-family', `字体栈写死：${raw.slice(0, 60)}`);
   }
   if (prop === 'font' && (/\b(sans-serif|serif|monospace|system-ui)\b/i.test(value) || /""/.test(value))) add('ds/font-family', `font 简写里写死字体栈：${raw.slice(0, 60)}`);
+  if (prop === 'font-size') {
+    const small = smallFont(value);
+    if (small) add('ds/font-size', `可见字号小于 ${MIN_FONT_SIZE}px：${small}`);
+  }
+  if (prop === 'font') {
+    // 简写里字号位于第一个 "/" 之前；行高不参与下限判断。
+    const small = smallFont(value.split('/')[0]);
+    if (small) add('ds/font-size', `font 简写字号小于 ${MIN_FONT_SIZE}px：${small}`);
+  }
   if (/cubic-bezier\(/i.test(value)) add('ds/cubic-bezier', `曲线写死：${raw.match(/cubic-bezier\([^)]*\)/i)[0]}`);
   if (!/^(font|src)/.test(prop) && !/font-display/.test(prop)) {
     for (const m of value.matchAll(TIME)) if (!isInstant(m[1], m[2])) add('ds/duration', `时长写死：${m[0]}`);

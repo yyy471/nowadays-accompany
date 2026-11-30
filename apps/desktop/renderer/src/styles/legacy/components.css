@@ -1,0 +1,386 @@
+/* ds-allow-file: ds/color=3, ds/font-size=14 — color：旧版琥珀色调板（:root 变量 + 各处 rgba 色阶），不属于 xiacheng 语义色；换成语义色会整体改变外观，需设计决策后迁移；shadow：旧版琥珀光晕/卡片阴影的有色投影，几何逐处调校；font-size：旧设置/配置页的 9–11.5px 辅助标签，待主题 CSS 拆分（G7）后按 caption 档收敛；G7 split components (apps/desktop/renderer/src/styles/legacy/components.css) 按实际命中重新分配；原预算 ds/color=74, ds/shadow=2, ds/font-size=94。 */
+
+/* Slots */
+.slot-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(370px, 1fr));
+  gap: 14px;
+}
+
+.slot-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--nd-semantic-radius-card);
+  background: var(--panel-2);
+  transition: border-color var(--nd-semantic-motion-component-exit) ease, transform var(--nd-semantic-motion-component-exit) ease;
+}
+
+.slot-card:hover {
+  border-color: rgba(var(--neutral-rgb), 0.22);
+  transform: translateY(-1px);
+}
+
+.slot-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.slot-head h3 {
+  margin: 0 0 3px;
+  font-family: var(--nd-semantic-font-code);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.slot-head .mono {
+  font-size: 10px;
+  word-break: break-all;
+}
+
+.slot-meta {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--nd-semantic-radius-action);
+  background: var(--panel-2);
+}
+
+.slot-meta .meta-value {
+  font-size: 11.5px;
+  word-break: break-word;
+}
+
+.slot-profile {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 60px;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--nd-semantic-radius-action);
+  background: rgba(var(--neutral-rgb), 0.035);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.profile-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.profile-line svg {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
+.profile-line strong {
+  font-weight: 600;
+}
+
+.profile-warn {
+  color: var(--text);
+}
+
+.profile-warn svg {
+  color: var(--warn);
+}
+
+.slot-error {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  padding: 7px 9px;
+  border-radius: var(--nd-semantic-radius-action);
+  background: rgba(var(--bad-rgb), 0.06);
+  color: var(--text);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+.slot-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.slot-runtime {
+  margin-left: auto;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 9.5px;
+}
+
+/* Accounts */
+.account-list {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+.account-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.account-identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.avatar {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex: 0 0 40px;
+  border: 1px solid rgba(185, 130, 55, 0.3);
+  border-radius: var(--nd-semantic-radius-field);
+  background: linear-gradient(135deg, rgba(185, 130, 55, 0.3), rgba(169, 121, 63, 0.24));
+  color: var(--text);
+  font-family: var(--nd-semantic-font-code);
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+}
+
+.avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.account-identity h3 {
+  margin: 0 0 2px;
+  font-family: var(--nd-semantic-font-code);
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.account-identity .mono {
+  display: block;
+  max-width: 620px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+}
+
+.account-head-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.account-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 20px;
+  margin-top: 14px;
+}
+
+.account-profile-summary {
+  flex: 1;
+  min-width: 0;
+}
+
+.plugin-label {
+  margin-top: 12px;
+  margin-bottom: 5px;
+}
+
+.role-preview {
+  margin: 5px 0 10px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--nd-semantic-radius-action);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 11.5px;
+  line-height: 1.65;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+}
+
+.role-preview-tall {
+  -webkit-line-clamp: 6;
+}
+
+.account-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.profile-editor {
+  margin-top: 15px;
+  padding-top: 15px;
+  border-top: 1px solid var(--line);
+}
+
+.profile-editor-grid {
+  display: grid;
+  grid-template-columns: minmax(240px, 1fr) minmax(280px, 1.3fr);
+  gap: 18px;
+}
+
+.plugin-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow: auto;
+  padding: 2px;
+}
+
+.check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--nd-semantic-radius-action);
+  background: var(--panel-2);
+  cursor: pointer;
+}
+
+.check-row:hover {
+  border-color: var(--line-strong);
+}
+
+.check-row input {
+  width: auto;
+  margin-top: 2px;
+  accent-color: var(--accent);
+}
+
+.check-row strong {
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.check-desc {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+/* Artifacts */
+.artifact-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(440px, 1fr));
+  gap: 14px;
+}
+
+.artifact-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.artifact-kind-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 5px;
+  font-size: 10px;
+}
+
+.artifact-head h3 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.artifact-desc {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.artifact-current {
+  flex: 0 0 auto;
+  text-align: right;
+}
+
+.artifact-current .mono {
+  display: block;
+  margin-top: 4px;
+  color: var(--accent);
+  font-size: 11.5px;
+}
+
+.artifact-meta {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.artifact-meta code {
+  color: var(--text);
+}
+
+.revision-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 12px;
+}
+
+.revision-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--nd-semantic-radius-action);
+  background: var(--panel-2);
+}
+
+.revision-row.is-current {
+  border-color: rgba(var(--ok-rgb), 0.18);
+  background: rgba(var(--ok-rgb), 0.04);
+}
+
+.revision-name {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 11.5px;
+}
+
+.revision-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}

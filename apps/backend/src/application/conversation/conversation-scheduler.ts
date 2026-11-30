@@ -7,11 +7,13 @@ import { ModelCredentialUnavailableError } from "../../domain/errors.js";
 import { ROLE_STOP_TASK_END_REASON } from "../../domain/role-activity.js";
 import {
   ConversationStore,
+  type StoryContinueIntentRecord,
 } from "../../storage/conversation/conversation-store.js";
 import {
   isFirstActivationWake,
   type AutonomyWakeRecord,
 } from "../../storage/conversation/autonomy-store.js";
+import { LatestMessageOperations } from "../../storage/conversation/latest-message-operations.js";
 import type { RoleStorage } from "../../storage/core/role-storage.js";
 import type { RoleStorageLease } from "../role/role-access.js";
 import type { ResolvedModelBinding } from "../resources/model-binding-resolver.js";
@@ -84,6 +86,32 @@ export class ConversationScheduler {
     return hasModel ? null : "MODEL_MISSING";
   }
 
+  /**
+   * 故事自动推进意图（无用户消息）未安排时的可读原因。
+   * 与消息不同，待领取意图不进入用户消息队列，因此单独判断模型与占用。
+   */
+  storyWaitReason(
+    roleId: string,
+    windowId: string,
+  ): ConversationWaitReason | null {
+    if (this.ctx.activity !== null && !this.ctx.activity.canStart(roleId)) {
+      return "ROLE_STOPPED";
+    }
+    if (this.state.running.has(roleId)) {
+      return "BUSY";
+    }
+    if (this.state.blockedWindows.has(windowKey(roleId, windowId))) {
+      return "WINDOW_BLOCKED";
+    }
+    if (
+      !this.ctx.bindings.hasChatBinding(roleId) ||
+      this.chatTargetUnderMaintenance(roleId, null)
+    ) {
+      return "MODEL_MISSING";
+    }
+    return null;
+  }
+
   schedule(roleId: string): boolean {
     const started = this.scheduleInternal(roleId);
     this.armWakeTimer(roleId);
@@ -139,6 +167,18 @@ export class ConversationScheduler {
       return false;
     }
     this.registerFirstActivation(roleId);
+    // DL-204：结算已终态但尚未落库的重新生成标记（如发送新消息抢占后），
+    // 避免遗留标记把窗口误判为处理中或触发重复领取。
+    try {
+      this.ctx.roleAccess.withStore(roleId, (storage) => {
+        new LatestMessageOperations(
+          storage.business.db,
+          roleId,
+        ).reconcilePendingRegenerations({ now: this.ctx.now().toISOString() });
+      });
+    } catch {
+      // 结算失败保留标记，不阻塞本轮正常调度。
+    }
     let pending: ReturnType<ConversationStore["listPendingWindows"]>;
     try {
       pending = this.ctx.withConversationStore(roleId, (store) =>
@@ -188,6 +228,25 @@ export class ConversationScheduler {
       && this.ctx.withConversationStore(roleId, store => store.nextEngineeringDelivery());
     if (engineering && !this.chatTargetUnderMaintenance(roleId, engineering.taskId)) {
       return this.startTaskContinuation(roleId, { ...engineering, engineering: true });
+    }
+    // 无用户消息的故事自动推进意图：用户消息与任务续行优先，空闲时领取最早一条。
+    let story: StoryContinueIntentRecord | null = null;
+    try {
+      story = this.ctx.withConversationStore(roleId, (store) =>
+        store.nextPendingStoryContinue(),
+      );
+    } catch {
+      story = null;
+    }
+    if (story !== null) {
+      if (this.chatTargetUnderMaintenance(roleId, null) || !this.ctx.bindings.hasChatBinding(roleId)) {
+        // 模型未就绪时保留意图，不改为自主活动，等待模型恢复后重新调度。
+        return false;
+      }
+      if (this.ctx.inputStates.isTyping(roleId, story.windowId)) {
+        return true;
+      }
+      return this.startStoryContinuation(roleId, story);
     }
     return this.startDueAutonomy(roleId);
   }
@@ -308,6 +367,19 @@ export class ConversationScheduler {
     let resumed: PendingTaskContinuation[] = [];
     try {
       resumed = this.ctx.roleAccess.withStore(roleId, (storage) => {
+        // DL-204：角色恢复时按替换执行的真实终态结算遗留的重新生成标记，
+        // 避免因停止而暂停的执行把窗口永久留在「处理中」。
+        try {
+          new LatestMessageOperations(
+            storage.business.db,
+            roleId,
+          ).reconcilePendingRegenerations({
+            settlePaused: true,
+            now: this.ctx.now().toISOString(),
+          });
+        } catch {
+          // 结算失败保留标记，由下一次调度或重启恢复继续处理。
+        }
         const store = new ConversationStore(
           storage.business.db,
           roleId,
@@ -333,6 +405,14 @@ export class ConversationScheduler {
     }
     for (const continuation of resumed) {
       this.queueTaskContinuation(roleId, continuation);
+    }
+    // 因停止而暂停的故事自动推进意图随恢复活动重新排队。
+    try {
+      this.ctx.withConversationStore(roleId, (store) =>
+        store.requeuePausedStoryContinues(this.ctx.now().toISOString()),
+      );
+    } catch {
+      // 存储暂不可用时由下一次调度重新检查。
     }
     // 统一调度同时负责重挂唤醒定时器，让停止期间到期的待办继续推进。
     this.schedule(roleId);
@@ -721,6 +801,88 @@ export class ConversationScheduler {
     void this.closeTaskCatalog(taskId);
   }
 
+  /**
+   * 领取无用户消息的故事自动推进意图并建立执行（DL-203）。
+   * 执行使用领取时固化的故事模式与意图编号，不写入任何用户消息行。
+   */
+  private startStoryContinuation(
+    roleId: string,
+    intent: StoryContinueIntentRecord,
+  ): boolean {
+    let storage: RoleStorage | null = null;
+    let lease: RoleStorageLease | null = null;
+    try {
+      lease = this.ctx.roleAccess.borrow(roleId);
+      storage = lease.storage;
+      const store = new ConversationStore(
+        storage.business.db,
+        roleId,
+        this.ctx.timeZone,
+      );
+      const begun = store.beginStoryContinuation({
+        intentId: intent.intentId,
+        now: this.ctx.now().toISOString(),
+      });
+      if (!begun) {
+        lease.release();
+        // 领取失败可能是模式被切回普通或窗口已删除，意图已被存储结算。
+        return false;
+      }
+      const controller: RunningExecution = {
+        roleId,
+        windowId: begun.execution.windowId ?? intent.windowId,
+        executionId: begun.execution.executionId,
+        controller: new AbortController(),
+        partialText: "",
+        superseded: false,
+        autonomous: false,
+        promise: Promise.resolve(),
+      };
+      this.state.running.set(roleId, controller);
+      store.appendStreamEvent({
+        windowId: controller.windowId,
+        executionId: begun.execution.executionId,
+        type: "execution_started",
+        payload: {
+          executionId: begun.execution.executionId,
+          windowId: controller.windowId,
+          triggerType: begun.execution.triggerType,
+          triggerKind: "story_continue",
+          storyIntentId: intent.intentId,
+          dialogueMode: "story",
+          messageIds: [],
+        },
+        now: this.ctx.now().toISOString(),
+      });
+      controller.promise = this.ctx.runner.runExecution({
+        storage,
+        store,
+        running: controller,
+        execution: begun.execution,
+        pendingMessages: [],
+        taskId: null,
+      })
+        .finally(lease.release)
+        .catch(() => {
+          // runExecution 内部已保存失败／中断状态，这里只防止未处理的 Promise。
+        })
+        .finally(() => {
+          if (
+            this.state.running.get(roleId)?.executionId ===
+            begun.execution.executionId
+          ) {
+            this.state.running.delete(roleId);
+          }
+          this.state.detached.delete(controller);
+          void this.schedule(roleId);
+        });
+      return true;
+    } catch {
+      lease?.release();
+      return false;
+    }
+  }
+
   private startExecution(roleId: string, windowId: string): boolean {
     let storage: RoleStorage | null = null;
     let lease: RoleStorageLease | null = null;
@@ -732,16 +894,38 @@ export class ConversationScheduler {
         roleId,
         this.ctx.timeZone,
       );
+      // DL-204：重新生成沿用已保存的用户消息，以 replyOnly 模式只重写文字，
+      // 不派发外部工具、不重跑角色写入。须在领取消息前读取，领取会改写归属。
+      const latestMessages = new LatestMessageOperations(
+        storage.business.db,
+        roleId,
+      );
+      const regeneration = latestMessages.findPendingRegeneration(windowId);
       const failed = store.getFailedReply(windowId);
-      const replyToolSource = failed && (failed.receiptSummary || failed.errorCode !== "PROCESS_INTERRUPTED")
-        ? store.replyToolSource(failed.executionId) : null;
+      const replyToolSource = regeneration !== null
+        ? regeneration.previousExecutionId
+        : failed && (failed.receiptSummary || failed.errorCode !== "PROCESS_INTERRUPTED")
+          ? store.replyToolSource(failed.executionId)
+          : null;
+      const resumeKey = windowKey(roleId, windowId);
+      const preferredTaskId = this.state.resumeTasksByWindow.get(resumeKey);
       const begun = store.beginExecution({
         windowId,
+        ...(preferredTaskId === undefined ? {} : { preferredTaskId }),
         now: this.ctx.now().toISOString(),
       });
+      this.state.resumeTasksByWindow.delete(resumeKey);
       if (!begun) {
         lease.release();
         return false;
+      }
+      if (regeneration !== null) {
+        // 先在业务库留痕再启动：成功保留软删除，失败恢复原回复。
+        latestMessages.markRegenerationStarted(
+          windowId,
+          regeneration.previousExecutionId,
+          this.ctx.now().toISOString(),
+        );
       }
       const controller: RunningExecution = {
         roleId,
@@ -775,6 +959,62 @@ export class ConversationScheduler {
         pendingMessages: begun.messages,
         taskId: begun.taskId,
       })
+        .then(
+          () => {
+            if (regeneration === null) {
+              return;
+            }
+            // 在释放租约前按终态结算：成功保留新回复、失败恢复原回复；
+            // 暂停/被抢占时保留标记，由下一次领取继续处理。
+            try {
+              const status = store.getExecution(begun.execution.executionId).status;
+              if (status === "completed" || status === "failed") {
+                latestMessages.finalizeRegeneration(
+                  windowId,
+                  regeneration.previousExecutionId,
+                  status === "completed",
+                  this.ctx.now().toISOString(),
+                  begun.execution.executionId,
+                );
+                if (status === "completed") {
+                  // DL-204：成功终态确认原回复已被新回复替换，广播轮次变更。
+                  try {
+                    store.appendStreamEvent({
+                      windowId,
+                      executionId: begun.execution.executionId,
+                      type: "turn_mutated",
+                      payload: {
+                        messageId: regeneration.replyMessageId,
+                        operation: "regenerate",
+                      },
+                      now: this.ctx.now().toISOString(),
+                    });
+                  } catch {
+                    // 仅同步事件失败，不影响已提交的重新生成结果。
+                  }
+                }
+              }
+            } catch {
+              // 结算失败保留标记，重启恢复流程会重新领取并再次结算。
+            }
+          },
+          () => {
+            if (regeneration === null) {
+              return;
+            }
+            try {
+              latestMessages.finalizeRegeneration(
+                windowId,
+                regeneration.previousExecutionId,
+                false,
+                this.ctx.now().toISOString(),
+                begun.execution.executionId,
+              );
+            } catch {
+              // 同上：保留标记等待恢复。
+            }
+          },
+        )
         .finally(lease.release)
         .catch(() => {
           // runExecution 内部已保存失败／中断状态，这里只防止未处理的 Promise。
@@ -791,6 +1031,14 @@ export class ConversationScheduler {
       lease?.release();
       return false;
     }
+  }
+
+  /**
+   * DL-208：记录待回复答复关联的原任务，窗口下次领取时优先接回。
+   * 只是调度提示，不改变领取条件；任务不再可恢复时自然回落到同窗默认选择。
+   */
+  focusTaskResume(roleId: string, windowId: string, taskId: string): void {
+    this.state.resumeTasksByWindow.set(windowKey(roleId, windowId), taskId);
   }
 
   supersedeWindow(roleId: string, windowId: string): void {
@@ -842,6 +1090,12 @@ export class ConversationScheduler {
       return false;
     }
     try {
+      const hasStory = this.ctx.withConversationStore(roleId, (store) =>
+        store.hasPendingStoryContinue(),
+      );
+      if (hasStory) {
+        return false;
+      }
       const pending = this.ctx.withConversationStore(roleId, (store) =>
         store.listPendingWindows(),
       );

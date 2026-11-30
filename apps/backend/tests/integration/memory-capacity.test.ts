@@ -10,6 +10,7 @@ import {
   type MemoryModelPort,
 } from "../../src/domain/memory.js";
 import {
+  appendRoundBoundary,
   createFixture,
   seedEvent,
   withStorage,
@@ -75,6 +76,8 @@ test("declared capacity bounds the assembled request and splits evidence across 
   try {
     seedEvidence(fixture, "甲".repeat(20_000), "2026-11-03T10:00:00.000Z");
     seedEvidence(fixture, "乙".repeat(20_000), "2026-11-03T11:00:00.000Z");
+    // DL-204：末轮暂缓整理；追加无证据新一轮，放行上面两轮。
+    appendRoundBoundary(fixture);
     await runMemory(fixture, (store) => {
       const service = new MemoryService(store, model, {
         capacity: {
@@ -122,6 +125,7 @@ test("a larger declared capacity batches the same material in fewer rounds", { t
   try {
     seedEvidence(fixture, "甲".repeat(20_000), "2026-11-03T10:00:00.000Z");
     seedEvidence(fixture, "乙".repeat(20_000), "2026-11-03T11:00:00.000Z");
+    appendRoundBoundary(fixture);
     await runMemory(fixture, (store) => {
       const service = new MemoryService(store, model, {
         capacity: {
@@ -147,6 +151,7 @@ test("without a declared capacity the legacy conservative budget is kept", { tim
   const fixture = createFixture([], { disableMemoryRuntime: true });
   try {
     seedEvidence(fixture, "内容".repeat(100), "2026-11-03T10:00:00.000Z");
+    appendRoundBoundary(fixture);
     await runMemory(fixture, (store) => {
       const service = new MemoryService(store, model);
       return service.runBatch(fixture.roleId);
@@ -174,6 +179,7 @@ test("a declared capacity smaller than the fixed overhead fails with MEMORY_CAPA
   const fixture = createFixture([], { disableMemoryRuntime: true });
   try {
     seedEvidence(fixture, "小容量测试", "2026-11-03T10:00:00.000Z");
+    appendRoundBoundary(fixture);
     let errorCode: string | null = null;
     let batchId: string | null | undefined;
     await runMemory(fixture, async (store) => {
@@ -201,6 +207,7 @@ test("a failed model call keeps progress so the retry continues from the same ev
   try {
     seedEvidence(fixture, "甲".repeat(20_000), "2026-11-03T10:00:00.000Z");
     seedEvidence(fixture, "乙".repeat(20_000), "2026-11-03T11:00:00.000Z");
+    appendRoundBoundary(fixture);
     const failing: MemoryModelPort = {
       async form() {
         throw new Error("MEMORY_MODEL_DOWN");
@@ -258,6 +265,7 @@ test("escaped evidence and legacy oversized segments stay within declared capaci
   try {
     seedEvidence(fixture, "\\".repeat(4_000), "2026-11-03T10:00:00.000Z");
     seedEvidence(fixture, '"'.repeat(4_000), "2026-11-03T11:00:00.000Z");
+    appendRoundBoundary(fixture);
     await runMemory(fixture, async (store) => {
       // 模拟上一版本按原始字符切出的旧分段：单段远大于序列化后的容量。
       const seeded = store.startBatch({

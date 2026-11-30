@@ -67,6 +67,8 @@
 .dialogue-character .layer-image { object-fit: contain; object-position: 50% 100%; padding: 7px 5px 0; }
 .dialogue-stage .layer-image { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; transition: opacity var(--nd-semantic-motion-linger) var(--nd-semantic-motion-ease-standard); }
 .dialogue-stage .layer-image.active { opacity: 1; }
+/* DL-206：角色层不参与共享渐变，预解码就绪的差分随句段首帧直出；背景与过场图继续各自渐变。 */
+.dialogue-stage .dialogue-character .layer-image { transition: none; }
 .dialogue-scene-full { position: absolute; inset: 0; z-index: 3; pointer-events: none; }
 .dialogue-scene-full img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .dialogue-stage-cue { position: absolute; inset: 35% 9% 8%; background: radial-gradient(ellipse at 55% 70%, #d9b2bc36, transparent 68%); z-index: 1; pointer-events: none; opacity: 0; }
@@ -94,6 +96,8 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
 .dialogue-document table { border-collapse: collapse; }
 .dialogue-document :is(th, td) { padding: 4px 8px; border: 1px solid var(--dlg-rule); }
 .dialogue-stage-arriving { position: absolute; left: 50%; bottom: 24px; translate: -50% 0; z-index: 2; display: inline-flex; align-items: center; gap: 10px; max-width: calc(100% - 32px); padding: 9px 16px; border: 1px solid var(--dlg-rule); border-radius: var(--nd-semantic-radius-field); background: color-mix(in srgb, var(--dlg-paper) 88%, transparent); color: var(--dlg-ink); font-size: 13px; line-height: 20px; box-shadow: var(--nd-semantic-shadow-rest); backdrop-filter: blur(6px); pointer-events: none; animation: dialogue-date-notice var(--nd-semantic-motion-linger) var(--nd-semantic-motion-ease-out) both; }
+/* 外观缺项就地贴在舞台左下角，不占用对话区的独立行。 */
+.dialogue-stage-note { position: absolute; left: var(--nd-primitive-space-2); bottom: var(--nd-primitive-space-2); z-index: var(--nd-semantic-layer-popover); max-width: min(24rem, calc(100% - 2 * var(--nd-primitive-space-2))); margin: 0; padding: 5px 10px; border: 1px solid var(--dlg-rule); border-radius: var(--nd-semantic-radius-action); background: color-mix(in srgb, var(--dlg-paper) 88%, transparent); color: var(--dlg-muted); font-size: var(--nd-semantic-type-caption-size); line-height: var(--nd-semantic-type-caption-line); box-shadow: var(--nd-semantic-shadow-rest); backdrop-filter: blur(6px); pointer-events: none; }
 
 /* ---------- Conversation pane ---------- */
 .dialogue-pane { position: relative; isolation: isolate; display: flex; flex-direction: column; min-height: 0; min-width: 0; border: 1px solid var(--dlg-rule); border-radius: var(--nd-semantic-radius-field); background: var(--dlg-paper); overflow: hidden; }
@@ -125,7 +129,7 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
 .dialogue-direction[data-reveal] .cue-line { animation: dialogue-cue-draw var(--nd-semantic-motion-page) var(--nd-semantic-motion-ease-standard) both; }
 .dialogue-direction[data-reveal] .cue-text { animation: dialogue-cue-fade var(--nd-semantic-motion-page-exit) var(--nd-semantic-motion-ease-out) var(--nd-semantic-motion-page-exit) both; }
 .dialogue-status { font-size: var(--nd-semantic-type-caption-size); line-height: 18px; color: var(--dlg-entry); padding: 4px 7px 0; }
-.dialogue-time { position: absolute; right: calc(6% + 11px); bottom: 5px; font-family: var(--nd-semantic-font-code); font-size: 10px; line-height: 16px; color: var(--dlg-muted); opacity: 0; pointer-events: none; transform: translateY(4px); transition: opacity var(--nd-semantic-motion-component-exit), transform var(--nd-semantic-motion-component-exit); background: var(--dlg-paper); padding: 0 3px; border-radius: var(--nd-semantic-radius-tick); }
+.dialogue-time { position: absolute; right: calc(6% + 11px); bottom: 5px; font-family: var(--nd-semantic-font-code); font-size: var(--nd-semantic-type-caption-size); line-height: 16px; color: var(--dlg-muted); opacity: 0; pointer-events: none; transform: translateY(4px); transition: opacity var(--nd-semantic-motion-component-exit), transform var(--nd-semantic-motion-component-exit); background: var(--dlg-paper); padding: 0 3px; border-radius: var(--nd-semantic-radius-tick); }
 .dialogue-message:hover .dialogue-time, .dialogue-message:focus-within .dialogue-time { opacity: 0.8; transform: translateY(0); }
 .dialogue-message.user .dialogue-time { right: 10px; background: var(--dlg-selection); }
 .dialogue-message[data-live] .dialogue-bubble { animation: dialogue-first-ink var(--nd-semantic-motion-page-exit) var(--nd-semantic-motion-ease-out) both; }
@@ -143,7 +147,24 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
 .dialogue-scene-chip { display: inline-flex; align-items: center; gap: 5px; min-height: 36px; color: var(--dlg-entry); font-size: 12px; }
 .dialogue-scene-chip:hover { text-decoration: underline; text-underline-offset: 4px; }
 .dialogue-scene-chip svg { width: 15px; height: 15px; }
-.dialogue-scene-pending { color: var(--dlg-muted); font-size: 13px; }
+.dialogue-page .dialogue-round-tools .dialogue-scene-tool {
+  display: grid; place-items: center; width: 30px; height: 30px; min-width: 30px; padding: 0;
+  border: 1px solid transparent; border-radius: var(--nd-semantic-radius-action);
+  color: var(--dlg-muted); background: transparent; box-shadow: none;
+}
+.dialogue-page .dialogue-round-tools .dialogue-scene-tool:hover,
+.dialogue-page .dialogue-round-tools .dialogue-scene-tool:focus-visible { color: var(--dlg-ink); background: var(--dlg-selection); }
+.dialogue-scene-tool svg { width: 16px; height: 16px; }
+.dialogue-scene-pending { display: inline-flex; align-items: center; gap: 6px; color: var(--dlg-muted); font-size: 13px; }
+.dialogue-scene-pending .spinner { color: var(--dlg-entry); }
+/* DL-204：最后一轮文字操作与过场图共用回复末尾的小图标区；用户侧靠末端对齐。 */
+.dialogue-message-tools[data-align="end"] { justify-content: flex-end; padding-inline: 3px 1px; }
+.dialogue-message.user .dialogue-message-tools { margin-top: 1px; }
+.dialogue-message-edit { display: grid; gap: 8px; width: 100%; min-width: 220px; max-width: 100%; }
+.dialogue-message-edit textarea { width: 100%; min-height: 64px; max-height: 240px; resize: vertical; padding: 7px 9px; border: 1px solid var(--dlg-outline); border-radius: var(--nd-semantic-radius-action); background: var(--dlg-paper); color: var(--dlg-ink); font: inherit; font-size: 15px; line-height: 25px; }
+.dialogue-message-edit textarea:focus-visible { outline: var(--nd-component-focus-width) solid var(--nd-component-focus-color); outline-offset: var(--nd-component-focus-offset); }
+.dialogue-message-edit-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
+.dialogue-message-edit-actions button[disabled] { opacity: .5; }
 
 /* Latest + date notice */
 .dialogue-page .dialogue-latest { position: absolute; bottom: 13px; left: 50%; right: auto; translate: -50% 0; display: flex; align-items: center; gap: 6px; background: var(--nd-semantic-color-surface); border: 1px solid var(--dlg-outline); border-radius: var(--nd-semantic-radius-round); padding: 5px 12px; font-size: 12px; line-height: 20px; box-shadow: var(--nd-semantic-shadow-rest); z-index: 6; }
@@ -183,7 +204,6 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
 .dialogue-page .dialogue-advance-secondary:hover { background: var(--dlg-selection); }
 .dialogue-page .dialogue-advance-primary { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; padding: 6px 14px; border: 1px solid var(--dlg-commit); border-radius: var(--nd-semantic-radius-action); background: var(--dlg-commit); color: var(--nd-semantic-color-on-solid); font-size: 13px; font-weight: 600; }
 .dialogue-page .dialogue-advance-primary:hover { background: var(--nd-semantic-color-commit-hover); }
-.dialogue-outfit-notice { margin: 0 0 7px; color: var(--dlg-muted); font-size: 12px; line-height: 18px; }
 .dialogue-page[data-motion="reduced"] .dialogue-waiting-dots i,
 .dialogue-page[data-motion="reduced"] .dialogue-connection::before { animation: none; }
 
@@ -239,7 +259,7 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
 .dialogue-timeline-track[data-searching] .dialogue-tl-day.has .dialogue-tl-dot[data-hit] { opacity: 1; background: var(--dlg-entry); box-shadow: 0 0 0 3px color-mix(in srgb, var(--dlg-entry) 18%, transparent); }
 .dialogue-tl-day.has[aria-pressed="true"] .dialogue-tl-dot { opacity: 1; background: var(--dlg-entry); }
 .dialogue-tl-day.has[aria-pressed="true"]::before { content: ''; position: absolute; left: 50%; top: 2px; height: 32px; width: 1px; background: var(--dlg-entry); opacity: 0.65; }
-.dialogue-tl-num { position: absolute; left: 50%; top: 28px; translate: -50% 0; font-family: var(--nd-semantic-font-code); font-size: 10px; line-height: 14px; color: var(--dlg-muted); white-space: nowrap; pointer-events: none; }
+.dialogue-tl-num { position: absolute; left: 50%; top: 28px; translate: -50% 0; font-family: var(--nd-semantic-font-code); font-size: var(--nd-semantic-type-caption-size); line-height: 14px; color: var(--dlg-muted); white-space: nowrap; pointer-events: none; }
 .dialogue-tl-day.has[aria-pressed="true"] .dialogue-tl-num { color: var(--dlg-entry); font-weight: 600; }
 .dialogue-history-day { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 22px 2px; flex-shrink: 0; min-height: 44px; }
 .dialogue-day-title { min-width: 0; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
@@ -290,6 +310,12 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
 .dialogue-settings-options { display: flex; flex-direction: column; gap: 2px; padding: 0 24px 22px; }
 .dialogue-option { display: flex; align-items: center; gap: 9px; min-height: 44px; font-size: 14px; cursor: pointer; }
 .dialogue-option input { width: 17px; height: 17px; accent-color: var(--dlg-commit); }
+.dialogue-option-select { justify-content: space-between; }
+.dialogue-option-select select { min-height: 34px; padding: 4px 10px; border: 1px solid var(--dlg-outline); border-radius: var(--nd-semantic-radius-action); background: var(--dlg-paper); color: var(--dlg-ink); font: 13px/20px var(--nd-semantic-font-body); }
+.dialogue-option-select select:disabled { opacity: 0.6; cursor: progress; }
+.dialogue-setting-hint { margin: -2px 0 4px 26px; font-size: var(--nd-semantic-type-caption-size); line-height: var(--nd-semantic-type-caption-line); color: var(--dlg-muted); }
+.dialogue-story-continue { background: var(--dlg-entry); }
+.dialogue-story-continue:hover:not(:disabled) { background: color-mix(in srgb, var(--dlg-entry) 86%, var(--dlg-ink)); }
 .dialogue-scene-options { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 24px 22px; }
 .dialogue-scene-options .btn { min-height: 44px; }
 .dialogue-toast[data-error] { pointer-events: auto; overscroll-behavior: contain; }
@@ -343,7 +369,7 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
   .dialogue-search-field { min-height: 38px; }
   .dialogue-search-field input { height: 36px; font-size: 13px; }
   .dialogue-hit-nav .dialogue-hit { width: 30px; min-width: 30px; height: 32px; }
-  .dialogue-hit-nav > span { min-width: 44px; font-size: 11px; }
+  .dialogue-hit-nav > span { min-width: 44px; font-size: var(--nd-semantic-type-caption-size); }
   .dialogue-timeline-scroll { padding-inline: 14px; }
   .dialogue-timeline-track { --dlg-day-w: 12px; }
   .dialogue-timeline-legend { display: none; }

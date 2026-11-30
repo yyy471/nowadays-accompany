@@ -7,7 +7,7 @@ import { useSheet } from './sheet/sheet-context';
 import { useWrite } from './write-runner';
 import { captureSavedSummary } from './sheet/save-feedback';
 import { ExtensionFields, SavedMcpProbe, parseExtensionEnv } from './ExtensionImport';
-import { COMMAND_MCP_RISK, isCommandMcp } from './extension-import';
+import { COMMAND_MCP_RISK, extensionIssues, isCommandMcp } from './extension-import';
 import { MediaGroup } from './MediaSheet';
 import { ModelNamePicker } from '../model/ModelNamePicker';
 import { SecretInput } from '../model/SecretInput';
@@ -26,7 +26,6 @@ import {
   SECRET_MASK_SENTINEL,
   secretOperationOf,
   vertexSafetyOf,
-  visibleProbeNotice,
 } from '../model/model-picker';
 import { clearModelCache, providerCacheKey, writeModelCache } from '../model/model-cache';
 import {
@@ -65,6 +64,8 @@ function ResourceDetail({ resource, onConfigure, roles, activities, active, canW
   const savedModelRef = useRef(savedModelNameOf(resource));
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  // DL-205：模型服务表单显式提交后才在字段内标错。
+  const [showErrors, setShowErrors] = useState(false);
   const [draftName, setDraftName] = useState(resource.name);
   const [draftAdapter, setDraftAdapter] = useState(modelAdapterOf(resource.config));
   const [draftSafety, setDraftSafety] = useState(() => vertexSafetyOf(resource.config.vertexSafety));
@@ -117,6 +118,7 @@ function ResourceDetail({ resource, onConfigure, roles, activities, active, canW
     setProbePrompt(null);
     setSecretVisible(false);
     setSecretDraft(previous => hideUneditedSecret(previous));
+    setShowErrors(false);
     probe.cancelPending();
   });
   useEffect(() => { savedRef.current = resource; }, [resource]);
@@ -145,6 +147,7 @@ function ResourceDetail({ resource, onConfigure, roles, activities, active, canW
     setSecretDraft(previous => hideUneditedSecret(previous));
     setSecretError('');
     setMessage('');
+    setShowErrors(false);
   }, [active, probe.clearLog]);
   useEffect(() => {
     if (!active || resource.kind !== 'model') return;
@@ -222,8 +225,25 @@ function ResourceDetail({ resource, onConfigure, roles, activities, active, canW
   };
   const probeNotice = probePrompt ?? serviceProbeNotice(probe.notice, probe.models.length);
   const count = [routingDirty, safetyDirty, draftName !== resource.name, draftAdapter !== savedAdapter, draftUrl.trim() !== savedBaseUrl, model.trim() !== savedModelNameOf(resource), secretOp.action !== 'keep'].filter(Boolean).length;
+  // DL-205：名称、地址与换站点后的密钥在各自输入项内标出；紧凑纸笺提交时展开完整表单。
+  const nameInvalid = !draftName.trim();
+  const addressInvalid = Boolean(draftAddress.error) || !draftUrl.trim();
+  const fieldInvalid = nameInvalid || addressInvalid || staleSite;
+  const expandAndFocus = () => {
+    setShowErrors(true);
+    // 紧凑纸笺只渲染一组：首错不在当前组时展开完整表单（含换站点后的密钥组）。
+    const firstErrorGroup = nameInvalid ? '名称' : addressInvalid ? '连接' : staleSite ? '密钥' : null;
+    if (sheetApi.sheet?.id === sheetId && sheetApi.sheet.shape === 'compact' && sheetApi.sheet.group !== firstErrorGroup) sheetApi.open({ id: sheetId, title: `编辑「${resource.name}」`, shape: 'full' });
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>('.config-sheet [aria-invalid="true"]')?.focus({ preventScroll: true });
+    }));
+  };
+  // 修正后即时解除；重新变为无效时等下一次提交再显示。
+  useEffect(() => { if (!fieldInvalid) setShowErrors(false); }, [fieldInvalid]);
   const save = async () => {
-    if (busy || !canWrite || !count || !draftName.trim() || !draftUrl.trim() || staleSite) return;
+    if (busy || !canWrite) return;
+    if (fieldInvalid) { expandAndFocus(); return; }
+    if (!count) return;
     const finish = write.beginWrite(connectionDirty ? activeDeps.map(item => item.roleId) : []);
     if (!finish) return;
     // 提交配置与读取列表时一致才转交候选；换密钥先清理旧候选。
@@ -287,7 +307,7 @@ function ResourceDetail({ resource, onConfigure, roles, activities, active, canW
   };
   if (resource.kind !== 'model') return <ExtensionManagement onConfigure={onConfigure} resource={resource} roles={roles} activities={activities} active={active} onRemoved={onRemoved} onUpdated={onUpdated}/>;
   const open = (group?: string, trigger?: HTMLElement) => sheetApi.open({ id: sheetId, title: group ? `${resource.name} · ${group}` : `编辑「${resource.name}」`, shape: group ? 'compact' : 'full', group, anchor: trigger?.closest<HTMLElement>('.config-sum') ?? trigger, focusReturn: trigger?.matches('button') ? trigger : trigger?.querySelector<HTMLElement>('.config-sum-edit') });
-  const discard = () => { const saved = savedRef.current; setDraftName(saved.name); setDraftSafety(vertexSafetyOf(saved.config.vertexSafety)); setDraftAdapter(modelAdapterOf(saved.config)); setDraftUrl(String(saved.config.baseUrl || ''), saved.config.vertexRouting); setModel(savedModelNameOf(saved)); setSecretDraft(createSecretDraft(saved.credential?.status)); setSecretVisible(false); setSecretError(''); setMessage(''); probe.cancelPending(); };
+  const discard = () => { const saved = savedRef.current; setDraftName(saved.name); setDraftSafety(vertexSafetyOf(saved.config.vertexSafety)); setDraftAdapter(modelAdapterOf(saved.config)); setDraftUrl(String(saved.config.baseUrl || ''), saved.config.vertexRouting); setModel(savedModelNameOf(saved)); setSecretDraft(createSecretDraft(saved.credential?.status)); setSecretVisible(false); setSecretError(''); setMessage(''); setShowErrors(false); probe.cancelPending(); };
   const secretStatus = !resource.credential?.status || resource.credential.status === 'missing' ? 'none' : resource.credential?.status === 'unavailable' ? 'error' : 'ok';
   const tested = testedOverride !== undefined ? testedOverride : resource.lastTest && !resource.lastTest.stale ? resource.lastTest.ok : null;
   return <div hidden={!active} className="config-prose">
@@ -297,16 +317,17 @@ function ResourceDetail({ resource, onConfigure, roles, activities, active, canW
     <ServiceRow label="模型" value={savedModelNameOf(resource) || '未选择'} keys={sameConnection && probe.listLoaded ? [`${probe.models.length} 个可选`] : []} status={tested === null ? 'off' : tested ? 'ok' : 'error'} statusText={tested === null ? '尚未测试' : tested ? '连接正常' : '连接失败'} onOpen={trigger => open('模型', trigger)}/>
     <ModelManagement resource={resource} roles={roles} activities={activities} impact={impact} active={active} canWrite={canWrite} onRemoved={onRemoved} onUpdated={onUpdated}/>
     <ServiceSheet id={sheetId} active={active} count={count} busy={busy} onDiscard={discard}
-      footer={<ServiceSheetActions count={count} busy={busy} invalid={!draftName.trim() ? T10.name : draftAddress.error || (!draftUrl.trim() ? T10.url : !!staleSite)} error={message} pauseNames={pauseNames} onSubmit={() => void save()}/>}>
+      footer={<ServiceSheetActions count={count} busy={busy} invalid={showErrors ? (nameInvalid ? T10.name : addressInvalid ? (draftAddress.error || T10.url) : staleSite ? credentialNotice : '') : ''} error={message} pauseNames={pauseNames} onInvalidSubmit={showErrors && fieldInvalid ? expandAndFocus : undefined} onSubmit={() => void save()}/>}>
       {group => <>
-        <MediaGroup title="名称" group={group}><div className="config-service-field-one"><Field label="模型服务名称"><Input aria-label="模型服务名称" maxLength={200} disabled={busy} value={draftName} onChange={event => setDraftName(event.target.value)}/></Field></div></MediaGroup>
+        <MediaGroup title="名称" group={group}><div className="config-service-field-one"><Field label="模型服务名称" error={showErrors && nameInvalid ? T10.name : undefined}><Input aria-label="模型服务名称" maxLength={200} disabled={busy} value={draftName} onChange={event => setDraftName(event.target.value)}/></Field></div></MediaGroup>
         <MediaGroup title="连接" group={group}>
           <ModelConnectionInputs safety={draftSafety} onSafety={setDraftSafety} adapter={draftAdapter} address={draftAddress} disabled={busy} onAdapter={changeDraftAdapter}
+            showErrors={showErrors} errors={{ address: !draftUrl.trim() ? (draftAddress.error || T10.url) : '' }}
             onAddress={value => { setDraftUrl(value); probe.reset(); }}/>
           {group === '连接' && <ServiceProbeAction busy={probe.testBusy} disabled={busy || probe.listBusy} notice={probeGroup === 'connection' ? probeNotice : null} onClick={() => runProbe('test', 'connection')}/>}
           <div className="config-connection-feedback">{staleSite && <p className="config-service-form-note">{credentialNotice}</p>}
             {impactError && connectionDirty && <p role="alert">影响范围读取失败：{impactError}</p>}</div></MediaGroup>
-        <MediaGroup title="密钥" group={group}><SecretInput aria-label="模型密钥" disabled={busy} loading={secretLoading} value={secretDraft.value} visible={secretVisible} placeholder={secretDraft.hasExisting ? '留空则保留原密钥' : '选填'} onFocus={event => { if (!secretDraft.dirty && secretDraft.baselineSecret === null && secretDraft.value === SECRET_MASK_SENTINEL) event.currentTarget.select(); }} onToggleVisible={() => void toggleSecretVisible()} onChange={nextValue => { setSecretDraft(previous => nextSecretDraftOnInput(previous, nextValue)); setSecretError(''); probe.reset(); }}/>{secretError && <p role="alert">{secretError}</p>}</MediaGroup>
+        <MediaGroup title="密钥" group={group}><Field label="模型密钥" error={staleSite ? credentialNotice : undefined}><SecretInput aria-label="模型密钥" disabled={busy} loading={secretLoading} value={secretDraft.value} visible={secretVisible} placeholder={secretDraft.hasExisting ? '留空则保留原密钥' : '选填'} onFocus={event => { if (!secretDraft.dirty && secretDraft.baselineSecret === null && secretDraft.value === SECRET_MASK_SENTINEL) event.currentTarget.select(); }} onToggleVisible={() => void toggleSecretVisible()} onChange={nextValue => { setSecretDraft(previous => nextSecretDraftOnInput(previous, nextValue)); setSecretError(''); probe.reset(); }}/></Field>{secretError && <p role="alert">{secretError}</p>}</MediaGroup>
         <MediaGroup title="模型" group={group}><ModelNamePicker settings presets={modelPresets(draftAdapter, draftUrl)} value={model} onChange={value => { setModel(value); probe.invalidateTest(); }} models={probe.models} listBusy={probe.listBusy} listError={probe.listError} listLoaded={probe.listLoaded} testBusy={probe.testBusy} testNote={probe.testModel === model ? probe.testNote : ''} notice={probeGroup === 'model' ? probeNotice : null} onRefresh={() => runProbe('list')} onTest={() => runProbe('test')} disabled={busy}/></MediaGroup>
       </>}
     </ServiceSheet>
@@ -556,6 +577,8 @@ function ExtensionManagement({ resource, onConfigure, roles, activities, active,
   const [toggleBusy, setToggleBusy] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const [writeError, setWriteError] = useState('');
+  // DL-205：显式提交后才在字段内标错，修正后即时消失。
+  const [showErrors, setShowErrors] = useState(false);
   const [version, setVersion] = useState(0);
   const useActions = useResourceUseActions(resource.resourceId, roles, () => { setVersion(value => value + 1); onUpdated(); });
   useEffect(() => {
@@ -569,7 +592,9 @@ function ExtensionManagement({ resource, onConfigure, roles, activities, active,
   const isMcp = resource.kind === 'mcp';
   const kind = isMcp ? 'mcp' : 'skill';
   const variables = parseExtensionEnv(env);
-  const invalid = !name.trim() ? T10.name : isMcp ? !command.trim() ? T10.command : variables ? '' : T10.env : !sourcePath.trim() ? T10.source : '';
+  const issues = extensionIssues({ kind, name, command, env, source: sourcePath });
+  const fieldInvalid = issues.length > 0;
+  const firstIssue = issues[0];
   const argsText = Array.isArray(resource.config.args) ? resource.config.args.join('\n') : '';
   const envSaved = JSON.stringify(resource.config.env || {}, null, 2);
   const envChanged = variables ? !sameExtensionEnv(variables, resource.config.env) : env !== envSaved;
@@ -580,9 +605,23 @@ function ExtensionManagement({ resource, onConfigure, roles, activities, active,
   const activeUsers = users.filter(item => item.state !== 'stopped');
   const names = users.map(item => `${item.name} · ${item.usages.join('、')}`);
   const pauseNames = connectionChanges.some(Boolean) ? activeUsers.map(item => item.name) : [];
+  // DL-205：折叠纸笺只显示一组，首错不在当前组时展开完整表单再聚焦。
+  const expandAndFocus = () => {
+    setShowErrors(true);
+    if (sheetApi.sheet?.id === sheetId && sheetApi.sheet.shape === 'compact' && sheetApi.sheet.group !== firstIssue?.group) {
+      sheetApi.open({ id: sheetId, title: `编辑「${resource.name}」`, shape: 'full' });
+    }
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>('.config-sheet [aria-invalid="true"]')?.focus({ preventScroll: true });
+    }));
+  };
+  // 修正后即时解除；重新变为无效时等下一次提交再显示。
+  useEffect(() => { if (!fieldInvalid) setShowErrors(false); }, [fieldInvalid]);
+  useEffect(() => { if (!active) setShowErrors(false); }, [active]);
   const path = `/v1/resources/${encodeURIComponent(resource.resourceId)}`;
   const run = async (operation: 'save' | 'enable' | 'disable' | 'delete') => {
-    if (busy || !report || (operation === 'save' && (!report.canUpdate || invalid || !count)) || (operation === 'disable' && !report.canDisable) || (operation === 'delete' && (!report.canDelete || activeUsers.length))) return;
+    if (busy || !report || (operation === 'save' && (!report.canUpdate || !count)) || (operation === 'disable' && !report.canDisable) || (operation === 'delete' && (!report.canDelete || activeUsers.length))) return;
+    if (operation === 'save' && fieldInvalid) { expandAndFocus(); return; }
     if (operation === 'enable' || operation === 'disable') {
       setToggleBusy(true);
       const enabled = operation === 'enable';
@@ -629,7 +668,7 @@ function ExtensionManagement({ resource, onConfigure, roles, activities, active,
   const discard = () => {
     const saved = savedRef.current;
     setName(saved.name); setCommand(String(saved.config.command || '')); setArgs(Array.isArray(saved.config.args) ? saved.config.args.join('\n') : '');
-    setEnv(JSON.stringify(saved.config.env || {}, null, 2)); setSourcePath(String(saved.config.sourcePath || '')); setWriteError('');
+    setEnv(JSON.stringify(saved.config.env || {}, null, 2)); setSourcePath(String(saved.config.sourcePath || '')); setWriteError(''); setShowErrors(false);
   };
   const address = isMcp ? `stdio · ${String(resource.config.command || '')}` : String(resource.config.sourcePath || '');
   const envKeys = Object.keys((resource.config.env || {}) as Record<string, unknown>);
@@ -646,8 +685,8 @@ function ExtensionManagement({ resource, onConfigure, roles, activities, active,
       blocker={report && !report.canDelete ? '资源仍在使用，请查看占用详情。' : undefined}/>
     {useActions.error && <p role="alert">{useActions.error}</p>}
     <ServiceSheet id={sheetId} active={active} count={count} busy={busy} onDiscard={discard}
-      footer={<ServiceSheetActions count={count} busy={busy} invalid={invalid} blockedReason={report ? !report.canUpdate ? '请先解除正在使用的绑定或任务。' : undefined : reportError || '正在检查占用…'} error={writeError} pauseNames={pauseNames} onSubmit={() => void run('save')}/>}>
-      {group => <><ExtensionFields kind={kind} group={group} name={name} onName={setName} command={command} onCommand={setCommand} args={args} onArgs={setArgs} env={env} onEnv={setEnv} source={sourcePath} onSource={setSourcePath} busy={busy}/></>}
+      footer={<ServiceSheetActions count={count} busy={busy} invalid={showErrors && fieldInvalid} blockedReason={report ? !report.canUpdate ? '请先解除正在使用的绑定或任务。' : undefined : reportError || '正在检查占用…'} error={writeError} pauseNames={pauseNames} onInvalidSubmit={showErrors && fieldInvalid ? expandAndFocus : undefined} onSubmit={() => void run('save')}/>}>
+      {group => <><ExtensionFields kind={kind} group={group} name={name} onName={setName} command={command} onCommand={setCommand} args={args} onArgs={setArgs} env={env} onEnv={setEnv} source={sourcePath} onSource={setSourcePath} busy={busy} showErrors={showErrors}/></>}
     </ServiceSheet>
     <ServiceDeleteSheet id={deleteId} active={active} name={resource.name} occupied={names} busy={busy} disabled={!report?.canDelete || activeUsers.length > 0} error={deleteError} onRemove={() => void run('delete')}/>
   </div>;

@@ -11,11 +11,12 @@ export interface DialogueBatch {
 }
 
 // 调用方已在回复提交事务内。只把本轮实际领取的来信及其回复登记到批次。
+// 故事自动续写没有用户消息：此时 firstSeq 取真实助手回复序号，成员只含该回复。
 export function observeDialogue(db: Database.Database, input: {
   roleId: string; windowId: string; executionId: string; replyId: string; replySeq: number;
-  firstUserSeq: number; userCount: number; now: string; delayMs: number;
+  firstSeq: number; userCount: number; now: string; delayMs: number;
 }): void {
-  const {roleId, windowId, executionId, replySeq, firstUserSeq, now} = input;
+  const {roleId, windowId, executionId, replySeq, firstSeq, now} = input;
   const open = db.prepare(`SELECT batch_id FROM observed_dialogue_batches
     WHERE role_id = ? AND window_id = ? AND delivered_at IS NULL AND due_at > ?
     ORDER BY completed_at DESC, rowid DESC LIMIT 1`).get(roleId, windowId, now) as {batch_id: string} | undefined;
@@ -26,7 +27,7 @@ export function observeDialogue(db: Database.Database, input: {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(batch_id) DO UPDATE SET
     after_seq = MIN(after_seq, excluded.after_seq), up_to_seq = MAX(up_to_seq, excluded.up_to_seq),
     message_count = message_count + excluded.message_count, completed_at = excluded.completed_at,
-    due_at = excluded.due_at`).run(batchId, roleId, windowId, firstUserSeq - 1, replySeq, input.userCount + 1, now, dueAt);
+    due_at = excluded.due_at`).run(batchId, roleId, windowId, firstSeq - 1, replySeq, input.userCount + 1, now, dueAt);
   db.prepare(`INSERT INTO observed_dialogue_members (message_id, batch_id)
     SELECT message_id, ? FROM messages WHERE window_id = ? AND
     ((sender = 'user' AND processed_by_execution_id = ?) OR message_id = ?)`).run(batchId, windowId, executionId, input.replyId);
@@ -37,4 +38,49 @@ export function pendingDialogueBatches(db: Database.Database, roleId: string, no
     after_seq AS afterSeq, up_to_seq AS upToSeq, message_count AS messageCount, completed_at AS completedAt
     FROM observed_dialogue_batches WHERE role_id = ? AND delivered_at IS NULL AND due_at <= ?
     ORDER BY due_at, rowid`).all(roleId, now) as DialogueBatch[];
+}
+
+/**
+ * DL-204：轮次删改前清理尚未投递的观察批次。
+ *
+ * 只删除仍 `delivered_at IS NULL` 的延迟批次及其成员；已经投递给主角色的批次
+ * 保留为原始证据，不因后续编辑/删除而改写。批次未投递说明记忆尚未消费，
+ * 丢弃不会丢失已交付事实。
+ */
+export function discardUndeliveredDialogueBatchesForMessages(
+  db: Database.Database,
+  roleId: string,
+  messageIds: readonly string[],
+): number {
+  const ids = [...new Set(messageIds)].filter((id) => id.length > 0);
+  if (ids.length === 0) {
+    return 0;
+  }
+  return db.transaction(() => {
+    const placeholders = ids.map(() => "?").join(", ");
+    const batches = db
+      .prepare(
+        `SELECT DISTINCT b.batch_id AS batch_id
+           FROM observed_dialogue_batches b
+           JOIN observed_dialogue_members m ON m.batch_id = b.batch_id
+          WHERE b.role_id = ? AND b.delivered_at IS NULL
+            AND m.message_id IN (${placeholders})`,
+      )
+      .all(roleId, ...ids) as Array<{ batch_id: string }>;
+    if (batches.length === 0) {
+      return 0;
+    }
+    const batchIds = batches.map((row) => row.batch_id);
+    const batchPlaceholders = batchIds.map(() => "?").join(", ");
+    db.prepare(
+      `DELETE FROM observed_dialogue_members WHERE batch_id IN (${batchPlaceholders})`,
+    ).run(...batchIds);
+    const result = db
+      .prepare(
+        `DELETE FROM observed_dialogue_batches
+          WHERE batch_id IN (${batchPlaceholders}) AND delivered_at IS NULL`,
+      )
+      .run(...batchIds);
+    return result.changes;
+  })();
 }

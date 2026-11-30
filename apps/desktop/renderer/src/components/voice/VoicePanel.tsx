@@ -1,24 +1,21 @@
 import { useCallback, useEffect, useRef, useState, type SetStateAction } from 'react';
 import { api, apiBinary } from '../../api';
-import { Button, Field, Input, Select, Textarea } from '../../ui';
-import { VoiceWave } from '../../ui/voice-wave';
 import { announceLive } from '../../ui/live-announcer';
 import { useWrite } from '../config/write-runner';
 import type { ConfigDraftState } from '../config-draft';
-import { MediaGroup, MediaRow, MediaSheet, MediaStateRow, RoleSaveActions, type MediaSummaryStatus } from '../config/MediaSheet';
+import { MediaStateRow, type MediaSummaryStatus } from '../config/MediaSheet';
 import { useSheet } from '../config/sheet/sheet-context';
-import { T3, T25, T33, T34 } from '../config/config-texts';
 import {
   createVoiceForm,
   describeVoiceFailure,
   isPresetVoiceAvailable,
   normalizeBaseUrl,
-  pickPresetVoiceForEngine,
   resolveCapabilities,
   resolveEngines,
   syncVoiceFormServices,
   toVoicePayload,
   validateVoiceForm,
+  voiceFieldErrors,
   withPendingReferenceAudio,
   withReferenceAudio,
   type VoiceConfigView,
@@ -28,9 +25,8 @@ import {
 } from '../../voice-config';
 import { voiceServiceCacheKey } from './voice-cache';
 import { useVoiceProbe } from './use-voice-probe';
-import { formatVoiceEngineLabel, VoiceProbeFeedback, VoiceProbeSummaryBox } from './VoiceProbeView';
-
-const PREVIEW_EMOTION_PRESETS = ['温柔', '开心', '傲娇', '撒娇', '俏皮', '委屈', '激动', '生气', '平静'];
+import { VoicePanelView } from './VoicePanelView';
+import { DEFAULT_PREVIEW_TEXT, failureText, VOICE_FIELD_GROUP, VOICE_FIELD_ORDER, type PlaybackSource } from './voice-panel-shared';
 
 const MAX_REFERENCE_AUDIO_BYTES = 32 * 1024 * 1024;
 
@@ -48,9 +44,6 @@ type Props = {
   onSummaryStatus?: (status: MediaSummaryStatus) => void;
 };
 
-const DEFAULT_PREVIEW_TEXT = '这是一段语音试听文本。';
-type PlaybackSource = 'preview' | 'reference';
-
 export function VoicePanel({
   roleId,
   active,
@@ -62,7 +55,7 @@ export function VoicePanel({
   onSummaryStatus,
   guardWrite = action => action(),
 }: Props) {
-  const { sheet, closeNow } = useSheet();
+  const { sheet, open: openSheet, closeNow } = useSheet();
   const { reportResult } = useWrite();
   const editing = Boolean(active && sheet?.id === 'media:voice');
   const [config, setConfig] = useState<VoiceConfigView | null>(null);
@@ -110,6 +103,8 @@ export function VoicePanel({
   const [readRetry, setReadRetry] = useState(0);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  // DL-205：显式提交后才在字段内标错，修正后即时消失。
+  const [showFieldErrors, setShowFieldErrors] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const previewUrl = useRef<string | null>(null);
@@ -215,6 +210,7 @@ export function VoicePanel({
         setPreviewEmotion('');
         setError('');
         setNotice('');
+        setShowFieldErrors(false);
       },
     };
     draftCallback.current?.(draftStateRef.current);
@@ -259,6 +255,7 @@ export function VoicePanel({
     setPreviewEmotion('');
     setNotice('');
     setError('');
+    setShowFieldErrors(false);
     setPreviewBusy(false);
     setBusy(false);
     setToggleBusy(false);
@@ -350,6 +347,13 @@ export function VoicePanel({
   }, []);
 
   const patch = (next: Partial<VoiceForm>) => setForm(previous => ({ ...previous, ...next }));
+
+  const changeReference = (assetId: string) => {
+    resetPreviewRequest();
+    setReferenceError('');
+    setPendingFile(null);
+    setForm(previous => withReferenceAudio(previous, assetId));
+  };
 
   const selectService = (nextServiceId: string) => {
     if (nextServiceId === form.serviceId) return;
@@ -444,6 +448,38 @@ export function VoicePanel({
     probe: voiceProbe.result,
     probeSource,
   });
+  // DL-205：保存前按字段拆分校验结果；有效字段修正后即时清除错误。
+  const stagedReferenceActive = pendingFile !== null && (form.protocol === 'indextts' || form.sourceKind === 'reference');
+  const fieldIssues = validateVoiceForm(form, {
+    capabilities: activeCapabilities,
+    engines: activeEngines.engines,
+    hasPendingReference: stagedReferenceActive,
+    requireService: form.serviceId.length > 0 || services.length > 0,
+  });
+  const fieldErrors = voiceFieldErrors(fieldIssues);
+  const fieldInvalid = fieldIssues.length > 0;
+  const fieldError = (field: string) => showFieldErrors ? fieldErrors[field] : undefined;
+  const revealFirstIssue = () => {
+    setShowFieldErrors(true);
+    setError('');
+    const firstField = VOICE_FIELD_ORDER.find(field => fieldErrors[field] !== undefined) ?? fieldIssues[0]?.field;
+    const group = firstField ? VOICE_FIELD_GROUP[firstField] : undefined;
+    // 无法归到当前角色面板输入项（如直连地址）时就近说明，避免只剩通用汇总。
+    if (firstField && group === undefined) {
+      setShowFieldErrors(false);
+      setError(fieldErrors[firstField] ?? '');
+      return;
+    }
+    // 首错不在当前紧凑分组时展开完整表单，保证能聚焦到对应输入项。
+    if (sheet?.id === 'media:voice' && sheet.shape === 'compact' && sheet.group !== group) {
+      openSheet({ id: 'media:voice', title: group ? `语音 · ${group}` : '编辑语音', shape: 'full' });
+    }
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>('.config-sheet [aria-invalid="true"]')?.focus({ preventScroll: true });
+    }));
+  };
+  // 修正后即时解除；重新变为无效时等下一次提交再显示。
+  useEffect(() => { if (!fieldInvalid) setShowFieldErrors(false); }, [fieldInvalid]);
 
   const validateServiceSelectionBeforeAction = (allowRetained = false): string | null => {
     if (form.serviceId === '' && form.baseUrl.trim().length === 0) {
@@ -612,21 +648,12 @@ export function VoicePanel({
       setError(serviceProblem);
       return;
     }
+    if (fieldInvalid) { revealFirstIssue(); return; }
     const stagedFile =
       pendingFile !== null && (form.protocol === 'indextts' || form.sourceKind === 'reference')
         ? pendingFile
         : null;
     const hasPendingReference = stagedFile !== null;
-    const issues = validateVoiceForm(form, {
-      capabilities: activeCapabilities,
-      engines: activeEngines.engines,
-      hasPendingReference,
-      requireService: form.serviceId.length > 0 || services.length > 0,
-    });
-    if (issues.length > 0) {
-      setError(issues.map(item => item.message).join('；'));
-      return;
-    }
     const lock = acquire('save');
     const token = roleToken.current;
     const configSeq = stateSeq.current;
@@ -678,6 +705,7 @@ export function VoicePanel({
       serviceDrafts.current.delete(saved.serviceId);
       if (saved.serviceId) savedServiceForms.current.set(saved.serviceId, saved);
       setForms({ form: saved, savedForm: saved });
+      setShowFieldErrors(false);
       closeNow(undefined, '已保存声音配置');
       void refreshReferences(token).catch(() => { /* 配置已保存；再次打开时仍可读取参考音频列表。 */ });
       onChanged?.();
@@ -746,422 +774,25 @@ export function VoicePanel({
   }, [status, statusText, loading, Boolean(savedForm), Boolean(error), onSummaryStatus]);
   if (loading || (!savedForm && error)) return <MediaStateRow label="语音" loading={loading} error={error} onRetry={() => setReadRetry(value => value + 1)}/>;
 
-  return (<>
-    <MediaRow id="voice" label="语音" value={unset || !form.serviceId ? '未选择' : !selectedService ? '原服务已删除，请重新选择' : `${selectedService.name} · ${form.sourceKind === 'preset' ? '预置音色' : '参考音频'}`} status={status} statusText={statusText} keys={!unset && selectedService ? [
-      {label:'音色', value:tone || (form.sourceKind === 'preset' ? '未选音色' : '未选参考音频'), group:'音色'},
-      {label:'语速', value:`${Number(form.speed).toFixed(1)}×`, group:'表现'},
-      {label:'情感强度', value:`情感 ${Number(form.emoAlpha).toFixed(1)}`, group:'表现'},
-    ] : []}/>
-    <MediaSheet id="voice" active={Boolean(active)} state={state} footer={<RoleSaveActions count={count} pause={false} busy={busy || toggleBusy} error={error} onSave={() => void save()}/>}>
-    {group => <div className="nd-voice"><MediaGroup title="服务" group={group}>
-
-      <label className="nd-voice-toggle">
-        <input
-          type="checkbox"
-          checked={config !== null && config.enabled !== false}
-          disabled={config === null || busy || toggleBusy || (config.enabled === false && (disabledSelectedService || missingSelectedService))}
-          onChange={event => void toggleVoiceEnabled(event.target.checked)}
-        />
-        <span>启用角色语音</span>
-        <small>
-          {config === null
-            ? '保存配置后可以启用或停用。'
-            : config.enabled === false
-              ? '已停用：对话不再合成语音，这份配置保留。'
-              : '对话会按句合成语音。'}
-        </small>
-      </label>
-
-      <Field
-        label="语音服务"
-        hint={
-          selectedService
-            ? `${selectedService.config.protocol === 'indextts' ? '旧 IndexTTS 协议（仅试听验证）' : '统一语音协议'} · ${selectedService.config.baseUrl}`
-            : config !== null && !config.serviceId && config.baseUrl
-              ? `当前沿用直连地址 ${config.baseUrl}；建议改为选择设置中维护的全局语音服务。`
-              : '服务地址与协议在「设置 -> 模型 -> 语音」统一维护，这里按角色选择服务与音色。'
-        }
-      >
-        <div className="nd-voice-service-row">
-          <Select
-            aria-label="语音服务"
-            disabled={busy}
-            value={form.serviceId}
-            onChange={event => selectService(event.target.value)}
-          >
-            {services.length === 0 ? <option value="">还没有语音服务</option> : null}
-            {services.length > 0 && form.serviceId === '' ? (
-              <option value="">请选择语音服务</option>
-            ) : null}
-            {missingSelectedService ? (
-              <option value={form.serviceId} disabled>{T34.option}</option>
-            ) : null}
-            {services.map(service => (
-              <option key={service.serviceId} value={service.serviceId} disabled={!service.enabled}>
-                {service.name}
-                {service.enabled ? '' : T33.optionSuffix}
-              </option>
-            ))}
-          </Select>
-          {selectedService && !isLegacy ? (
-            <Button
-              busy={voiceProbe.busy}
-              disabled={busy || disabledSelectedService}
-              onClick={() => void runProbe()}
-            >
-              {voiceProbe.busy ? '正在测试…' : '测试连接'}
-            </Button>
-          ) : null}
-          {onOpenVoiceSettings ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() =>
-                onOpenVoiceSettings(
-                  !hasAvailableService ? { createNew: true } : selectedService
-                    ? { serviceId: selectedService.serviceId }
-                    : undefined,
-                )
-              }
-            >
-              {hasAvailableService ? T25.manage : T25.add}
-            </Button>
-          ) : null}
-        </div>
-        {missingSelectedService ? (
-          <p role="alert" className="nd-appearance-hint nd-voice-warn">
-            当前所选语音服务已不存在，请重新选择或前往设置新建。
-          </p>
-        ) : null}
-        {disabledSelectedService ? (
-          <p role="alert" className="nd-appearance-hint nd-voice-warn">
-            {T33.selectedNote}
-          </p>
-        ) : null}
-        {isLegacy && selectedService ? (
-          <small className="nd-voice-note">旧 IndexTTS 协议没有探测接口，请直接用下方试听验证连接。</small>
-        ) : null}
-      </Field>
-
-      <VoiceProbeFeedback busy={voiceProbe.busy} notice={voiceProbe.notice}/>
-      <VoiceProbeSummaryBox probe={probeSource !== null ? voiceProbe.result : null} />
-
-      {!isLegacy && (availableEngineEntries.length > 0 || form.ttsEngine.length > 0 || activeDefaultEngine) ? (
-        <Field
-          label="语音引擎"
-          hint={
-            activeDefaultEngine
-              ? `当前服务默认 ${activeDefaultEngine}；可按角色覆盖 CosyVoice3（自然语言情绪指令更细腻、更省显存）或 IndexTTS-2.5（热态推理更快）。`
-              : '由当前服务探测声明；留空则使用服务端默认引擎。'
-          }
-        >
-          <Select
-            aria-label="语音引擎"
-            disabled={busy}
-            value={form.ttsEngine}
-            onChange={event => {
-              const nextEngine = event.target.value;
-              const mappedVoiceId =
-                form.sourceKind === 'preset' && voices
-                  ? pickPresetVoiceForEngine(voices, form.voiceId, nextEngine)
-                  : form.voiceId;
-              patch({ ttsEngine: nextEngine, voiceId: mappedVoiceId });
-            }}
-          >
-            <option value="">
-              {activeDefaultEngine ? `跟随服务默认（${activeDefaultEngine}）` : '跟随服务默认'}
-            </option>
-            {availableEngineEntries.map(([id, status]) => (
-              <option key={id} value={id}>
-                {formatVoiceEngineLabel(id, status, activeDefaultEngine)}
-              </option>
-            ))}
-            {form.ttsEngine.length > 0 && !availableEngineEntries.some(([id]) => id === form.ttsEngine) ? (
-              <option value={form.ttsEngine}>{form.ttsEngine}（未在当前探测列表）</option>
-            ) : null}
-          </Select>
-        </Field>
-      ) : null}
-
-      </MediaGroup><MediaGroup title="音色" group={group}>{!isLegacy ? (
-        <Field label="音色来源">
-          <Select
-            aria-label="音色来源"
-            disabled={busy}
-            value={form.sourceKind}
-            onChange={event => patch({ sourceKind: event.target.value as VoiceForm['sourceKind'] })}
-          >
-            <option value="reference">参考音频</option>
-            <option value="preset">预置音色</option>
-          </Select>
-        </Field>
-      ) : null}
-
-      {usePreset ? (
-        <Field
-          label="预置音色"
-          hint={
-            capabilities !== null && capabilities.presetVoices === false
-              ? T3
-              : voices && voices.length > 0
-                ? undefined
-                : '可手填音色 ID，或测试连接以获取音色列表。'
-          }
-        >
-          {voices && voices.length > 0 ? (
-            <Select
-              aria-label="预置音色"
-              disabled={busy}
-              value={form.voiceId}
-              onChange={event => patch({ voiceId: event.target.value })}
-            >
-              <option value="">请选择音色</option>
-              {voices.map(voice => (
-                <option key={voice.id} value={voice.id}>
-                  {voice.label || voice.id}
-                </option>
-              ))}
-              {form.voiceId.length > 0 && !voices.some(voice => voice.id === form.voiceId) ? (
-                <option value={form.voiceId}>{form.voiceId}（不在服务端列表）</option>
-              ) : null}
-            </Select>
-          ) : (
-            <Input
-              aria-label="预置音色"
-              disabled={busy}
-              placeholder="音色 ID"
-              value={form.voiceId}
-              onChange={event => patch({ voiceId: event.target.value })}
-            />
-          )}
-        </Field>
-      ) : (
-        <>
-          <Field label="参考音频" hint="选定新录音先暂存在表单中，可先试听；点击「保存声音配置」后才写入角色目录。使用中的参考音频不能删除。">
-            <Select
-              aria-label="参考音频"
-              disabled={busy}
-              value={form.referenceAssetId}
-              onChange={event => {
-                resetPreviewRequest();
-                setReferenceError('');
-                setPendingFile(null);
-                setForm(previous => withReferenceAudio(previous, event.target.value));
-              }}
-            >
-              <option value="">{pendingFile ? `待上传：${pendingFile.name}` : '请选择参考音频'}</option>
-              {references.map(item => (
-                <option key={item.assetId} value={item.assetId}>
-                  {item.fileName}
-                  {item.inUse ? '（使用中）' : ''}
-                </option>
-              ))}
-              {form.referenceAssetId.length > 0 && !references.some(item => item.assetId === form.referenceAssetId) ? (
-                <option value={form.referenceAssetId}>已选音频（列表里没有）</option>
-              ) : null}
-            </Select>
-          </Field>
-          <div className="nd-appearance-actions">
-            <input
-              ref={fileInput}
-              type="file"
-              accept="audio/wav,audio/mpeg,audio/flac,audio/ogg"
-              className="nd-visually-hidden"
-              onChange={event => selectPendingReference(event.target.files)}
-            />
-            <Button disabled={busy} onClick={() => fileInput.current?.click()}>
-              选择参考音频
-            </Button>
-            {pendingFile ? (
-              <Button variant="ghost" size="sm" disabled={busy} onClick={clearPendingReference}>
-                取消待上传
-              </Button>
-            ) : null}
-            <small className="nd-voice-note">支持 WAV、MP3、FLAC、OGG，单个不超过 32 MiB；保存后正式上传。</small>
-          </div>
-          {pendingFile ? (
-            <div className="nd-voice-probe nd-voice-reference-playback">
-              <small role="status">
-                待上传：{pendingFile.name}（{(pendingFile.size / 1024).toFixed(1)} KiB）· 点击「保存声音配置」后正式写入
-              </small>
-              <Button size="sm" className="nd-voice-playback" disabled={busy || previewBusy}
-                aria-busy={playback?.source === 'reference' && !playback.playing || undefined}
-                onClick={() => {
-                  if (playback?.source === 'reference') { stopPreview(); return; }
-                  setReferenceError(''); setNotice('');
-                  playBlob(pendingFile, 'reference');
-                }}>
-                {playback?.source === 'reference' ? <>
-                  <VoiceWave state={playback.playing ? 'playing' : 'synthesizing'} />
-                  {playback.playing ? '停止参考录音' : '取消载入录音'}
-                </> : '播放参考录音'}
-              </Button>
-              {referenceError && <small role="alert" className="nd-appearance-error">{referenceError}</small>}
-            </div>
-          ) : null}
-          {references.length > 0 ? (
-            <ul className="nd-voice-references">
-              {references.map(item => (
-                <li key={item.assetId}>
-                  <span>
-                    {item.fileName}
-                    {item.inUse ? <em>使用中</em> : null}
-                  </span>
-                  <button type="button" disabled={busy || item.inUse} onClick={() => void removeReference(item)}>
-                    删除
-                  </button>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="nd-appearance-empty">还没有上传参考音频。</p>
-          )}
-          {modes.length > 0 ? (
-            <Field label="参考模式" hint="模式由当前服务声明，换服务后需要重新选择。">
-              <Select
-                aria-label="参考模式"
-                disabled={busy}
-                value={form.referenceMode}
-                onChange={event => patch({ referenceMode: event.target.value })}
-              >
-                <option value="">请选择参考模式</option>
-                {modes.map(mode => (
-                  <option key={mode.id} value={mode.id}>
-                    {mode.label}
-                    {mode.requiresReferenceText ? '（需参考文本）' : ''}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-          ) : isLegacy ? null : (
-            <p className="nd-appearance-hint">
-              {capabilities === null
-                ? '测试连接后可选择参考模式。'
-                : '当前服务未声明参考音频模式，不能使用参考音频音色，请改用预置音色。'}
-            </p>
-          )}
-          {selectedMode?.requiresReferenceText ? (
-            <Field label="参考文本" hint="服务要求与参考音频对应的文本，用于对齐音色。换录音后需要重新填写。">
-              <Textarea
-                aria-label="参考文本"
-                rows={3}
-                disabled={busy}
-                value={form.referenceText}
-                onChange={event => patch({ referenceText: event.target.value })}
-              />
-            </Field>
-          ) : null}
-        </>
-      )}
-
-      </MediaGroup><MediaGroup title="表现" group={group}><div className="config-media-performance"><Field label="语言">
-        <Select aria-label="语言" disabled={busy} value={form.language} onChange={event => patch({ language: event.target.value })}>
-          {[...new Set([...(languages.length ? languages : ['auto', 'zh', 'ja', 'en']), form.language])].map(code => (
-            <option key={code} value={code}>{({ auto: '自动判断', zh: '中文', ja: '日语', en: '英语' } as Record<string, string>)[code] ?? code}</option>
-          ))}
-        </Select>
-      </Field>
-
-      <Field label="语速"><div className="config-media-range">
-        <input
-          aria-label="语速"
-          type="range"
-          step="0.1"
-          min={speedRange?.min ?? Math.min(0.5, form.speed)}
-          max={speedRange?.max ?? Math.max(2, form.speed)}
-          disabled={busy}
-          value={String(form.speed)}
-          onChange={event => patch({ speed: Number(event.target.value) })}
-        /><output>{Number(form.speed).toFixed(1)}×</output></div>
-      </Field></div>
-
-      <Field label="情感强度"><div className="config-media-range">
-        <input
-          aria-label="情感强度"
-          type="range"
-          step="0.1"
-          min="0"
-          max="1"
-          disabled={busy}
-          value={String(form.emoAlpha)}
-          onChange={event => patch({ emoAlpha: Number(event.target.value) })}
-        /><output>{Number(form.emoAlpha).toFixed(1)}</output></div>
-      </Field>
-
-      </MediaGroup><MediaGroup title="试听" group={group}>{!isLegacy ? (
-        <Field
-          label="试听情绪指令"
-          hint="可选；留空由服务自动判断。CosyVoice 支持自然语言语气，IndexTTS 支持情绪词（对话中会由模型按语境自动标注）。"
-        >
-          <div className="nd-voice">
-            <Select
-              aria-label="预设试听情绪"
-              disabled={busy || previewBusy}
-              value={PREVIEW_EMOTION_PRESETS.includes(previewEmotion) ? previewEmotion : ''}
-              onChange={event => setPreviewEmotion(event.target.value)}
-            >
-              <option value="">自动判断 / 自定义输入</option>
-              {PREVIEW_EMOTION_PRESETS.map(item => (
-                <option key={item} value={item}>
-                  {item}
-                </option>
-              ))}
-            </Select>
-            <Input
-              aria-label="试听情绪指令"
-              disabled={busy || previewBusy}
-              maxLength={100}
-              placeholder="例如：温柔轻声哄人、傲娇嘴硬（留空自动）"
-              value={previewEmotion}
-              onChange={event => setPreviewEmotion(event.target.value)}
-            />
-          </div>
-        </Field>
-      ) : null}
-
-      <Field label="试听文本">
-        <Textarea
-          aria-label="试听文本"
-          rows={2}
-          disabled={busy || previewBusy}
-          maxLength={4000}
-          value={previewText}
-          onChange={event => setPreviewText(event.target.value)}
-        />
-      </Field>
-
-      <div className="nd-appearance-actions nd-voice-preview-actions">
-        <Button className="nd-voice-playback" disabled={busy} aria-busy={previewBusy || undefined} aria-disabled={previewBusy || undefined} onClick={() => void runPreview()}>
-          {previewBusy ? <><VoiceWave state="synthesizing" />{`正在合成（${previewElapsed}s）…`}</> : '生成试听'}
-        </Button>
-        {previewBusy && <Button variant="ghost" onClick={cancelPreview}>取消</Button>}
-        <Button className="nd-voice-playback" disabled={playback?.source !== 'preview'} onClick={() => { stopPreview(); setNotice('已停止试听。'); }}>
-          {playback?.source === 'preview' && <VoiceWave state={playback.playing ? 'playing' : 'synthesizing'} />}停止播放
-        </Button>
-      </div>
-      {previewError && <p role="alert" className="nd-appearance-error">{previewError}</p>}
-      </MediaGroup>
-      {notice ? (
-        <p className="nd-appearance-notice" role="status">
-          {notice}
-        </p>
-      ) : null}
-      {error ? (
-        <p className="nd-appearance-error" role="alert">
-          {error}
-        </p>
-      ) : null}
-    </div>}
-    </MediaSheet>
-  </>);
-}
-
-function failureText(reason: unknown): string {
-  if (reason instanceof Error) {
-    return describeVoiceFailure({
-      code: (reason as { code?: string | null }).code ?? null,
-      message: reason.message,
-    });
-  }
-  return describeVoiceFailure({ message: String(reason) });
+  return <VoicePanelView
+    active={Boolean(active)} state={state} count={count} busy={busy} toggleBusy={toggleBusy}
+    showFieldErrors={showFieldErrors} fieldInvalid={fieldInvalid} error={error} notice={notice}
+    onSave={save} onRevealFirstIssue={revealFirstIssue}
+    unset={unset} form={form} selectedService={selectedService} status={status} statusText={statusText} tone={tone}
+    config={config} onToggleEnabled={toggleVoiceEnabled} fieldError={fieldError} services={services}
+    onSelectService={selectService} missingSelectedService={missingSelectedService} disabledSelectedService={disabledSelectedService}
+    isLegacy={isLegacy} probe={probeSource !== null ? voiceProbe.result : null} probeBusy={voiceProbe.busy}
+    probeNotice={voiceProbe.notice} onRunProbe={runProbe} onOpenVoiceSettings={onOpenVoiceSettings}
+    hasAvailableService={hasAvailableService} activeDefaultEngine={activeDefaultEngine}
+    availableEngineEntries={availableEngineEntries} onPatch={patch} voices={voices} usePreset={usePreset}
+    capabilities={capabilities} references={references} pendingFile={pendingFile}
+    onReferenceChange={changeReference} fileInput={fileInput}
+    onSelectPendingReference={selectPendingReference} onClearPendingReference={clearPendingReference}
+    playback={playback} previewBusy={previewBusy} onStopPreview={stopPreview} onSetNotice={setNotice}
+    onSetReferenceError={setReferenceError} playBlob={playBlob} referenceError={referenceError}
+    onRemoveReference={removeReference} modes={modes} selectedMode={selectedMode} languages={languages}
+    speedRange={speedRange} previewEmotion={previewEmotion} onPreviewEmotionChange={setPreviewEmotion}
+    previewText={previewText} onPreviewTextChange={setPreviewText} previewElapsed={previewElapsed}
+    onRunPreview={runPreview} onCancelPreview={cancelPreview} previewError={previewError}
+  />;
 }

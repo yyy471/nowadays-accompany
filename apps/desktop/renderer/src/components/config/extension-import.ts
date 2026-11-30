@@ -1,4 +1,5 @@
 import { ApiError } from '../../api';
+import { T10, T11 } from './config-texts';
 
 export interface McpDraft {
   name: string;
@@ -22,6 +23,42 @@ export function isCommandMcp(config: Record<string, unknown>): boolean {
   }
   const script = [command, ...args].some(arg => /(?:^|[\\/])(?:src[\\/]mcp[\\/]local-server\.(?:js|ts)|dist[\\/]mcp[\\/]local-server\.js)$/i.test(arg.replace(/^['"]|['"]$/g, '')) || /^\.?[\\/]?local-server\.(?:js|ts)$/i.test(arg.replace(/^['"]|['"]$/g, '')));
   return script && args.some((arg, i) => arg === '--mode' && args[i + 1] === 'command');
+}
+
+export function parseExtensionEnv(value: string): Record<string, string> | null {
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Object.values(parsed).every(item => typeof item === 'string')) {
+      return parsed as Record<string, string>;
+    }
+  } catch { return null; }
+  return null;
+}
+
+export type ExtensionField = 'name' | 'command' | 'env' | 'source';
+export interface ExtensionIssue {
+  field: ExtensionField;
+  /** 纸笺分组：首错不在当前分组时展开完整表单。 */
+  group: string;
+  message: string;
+}
+
+/** DL-205：MCP / Skill 新建与编辑共用的就地字段校验，返回顺序即首错聚焦顺序。 */
+export function extensionIssues(input: { kind: 'mcp' | 'skill'; name: string; command: string; env: string; source: string; nameRequired?: boolean }): ExtensionIssue[] {
+  const issues: ExtensionIssue[] = [];
+  // 扫描导入的 Skill 名称取自所选目录的 SKILL.md，导入入口没有名称输入；保存已有 Skill 仍用默认的必填校验。
+  if (input.nameRequired !== false && !input.name.trim()) issues.push({ field: 'name', group: '名称', message: T10.name });
+  if (input.kind === 'mcp') {
+    if (!input.command.trim()) issues.push({ field: 'command', group: '启动', message: T10.command });
+    if (!parseExtensionEnv(input.env)) issues.push({ field: 'env', group: '环境变量', message: T11 });
+  } else if (!input.source.trim()) {
+    issues.push({ field: 'source', group: '来源目录', message: T10.source });
+  }
+  return issues;
+}
+
+export function extensionFieldError(issues: ExtensionIssue[], field: ExtensionField): string | undefined {
+  return issues.find(issue => issue.field === field)?.message;
 }
 
 function record(value: unknown): value is Record<string, unknown> {

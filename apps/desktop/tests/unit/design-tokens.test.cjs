@@ -23,7 +23,7 @@ test('renderer 样式不绕过令牌（含文件级豁免上限）', { skip: !ha
   assert.ok(result.files > 10);
 });
 
-test('六类原始值各自被拦截', { skip: !hasPostcss && '未安装 renderer 依赖' }, async () => {
+test('七类原始值各自被拦截', { skip: !hasPostcss && '未安装 renderer 依赖' }, async () => {
   const { checkFile } = await load();
   const run = css => rulesOf(checkFile('x.css', css));
   assert.deepEqual(run('a{font-family:"Segoe UI",sans-serif}'), ['ds/font-family']);
@@ -34,6 +34,8 @@ test('六类原始值各自被拦截', { skip: !hasPostcss && '未安装 rendere
   assert.deepEqual(run('a{color:#fff;background:rgba(0,0,0,.4);border-color:hsl(10 20% 30%)}'), ['ds/color', 'ds/color', 'ds/color']);
   assert.deepEqual(run('a{box-shadow:0 6px 18px rgba(0,0,0,.2)}'), ['ds/color', 'ds/shadow']);
   assert.deepEqual(run('a{border-radius:12px 12px 4px 0}'), ['ds/radius', 'ds/radius', 'ds/radius']);
+  assert.deepEqual(run('a{font-size:11px}'), ['ds/font-size']);
+  assert.deepEqual(run('a{font:600 10.5px/1 var(--nd-semantic-font-code)}'), ['ds/font-size']);
 });
 
 test('令牌写法与无害写法通过', { skip: !hasPostcss && '未安装 renderer 依赖' }, async () => {
@@ -45,6 +47,7 @@ test('令牌写法与无害写法通过', { skip: !hasPostcss && '未安装 rend
     'a{color:var(--nd-semantic-color-text);background:rgba(var(--paper-rgb),.65);box-shadow:var(--nd-semantic-shadow-rest)}',
     'a{box-shadow:0 0 0 2px var(--nd-semantic-color-focus);box-shadow:none;box-shadow:inset 0 0 0 1px var(--x)}',
     'a{border-radius:0;border-radius:50%;border-radius:var(--nd-semantic-radius-action);border-radius:calc(var(--r) - 2px)}',
+    'a{font-size:12px;font-size:var(--nd-semantic-type-caption-size);font-size:.75rem;font:12px/18px var(--nd-semantic-font-code);font-size:0;font-size:0px}',
     'a{background:url("data:image/svg+xml;utf8,<svg fill=\'%23fff\'/>")}',
     '@font-face{font-family:"WJ Hand";src:url(x.woff2)}'
   ];
@@ -62,4 +65,8 @@ test('豁免：块级需要原因，文件级需要数量上限并只减不增',
   assert.deepEqual(checkFile('x.css', file(2)).errors, []);
   assert.deepEqual(rulesOf(checkFile('x.css', file(1))), ['ds/exempt']);
   assert.deepEqual(rulesOf(checkFile('x.css', '/* ds-allow-file: ds/color — 缺少上限 */\na{color:#fff}')), ['ds/exempt']);
+  assert.deepEqual(checkFile('x.css', 'a{/* ds-allow: ds/font-size — 装饰性票号刻度 */font-size:10px}').errors, []);
+  const sizeFile = n => `/* ds-allow-file: ds/font-size=${n} — 旧小号辅助文字待收敛 */\na{font-size:11px}`;
+  assert.deepEqual(checkFile('x.css', sizeFile(1)).errors, []);
+  assert.deepEqual(rulesOf(checkFile('x.css', sizeFile(0))), ['ds/exempt']);
 });

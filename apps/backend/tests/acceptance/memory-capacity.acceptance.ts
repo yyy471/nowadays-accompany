@@ -5,6 +5,7 @@ import { MemoryService } from "../../src/application/memory/memory-service.js";
 import { MemoryStore } from "../../src/storage/memory/memory-store.js";
 import { DEFAULT_MEMORY_BUDGET_CHARS } from "../../src/domain/memory.js";
 import {
+  appendRoundBoundary,
   createFixture,
   seedEvent,
   withStorage,
@@ -94,6 +95,8 @@ async function runDeclared(capacity: {
     },
   });
   seedMaterial(fixture);
+  // DL-204：末轮暂缓整理；追加无证据新一轮，放行容量材料。
+  appendRoundBoundary(fixture);
   await fixture.app.conversation.runMemoryPending(fixture.roleId);
   return { fixture, model, batches: batchesOf(fixture) };
 }
@@ -151,6 +154,7 @@ async function caseLegacyDefault(): Promise<CaseResult> {
       summary: "默认预算",
       occurredAt: "2026-11-05T02:00:00.000Z",
     });
+    appendRoundBoundary(fixture);
     await fixture.app.conversation.runMemoryPending(fixture.roleId);
     const batches = batchesOf(fixture);
     return {

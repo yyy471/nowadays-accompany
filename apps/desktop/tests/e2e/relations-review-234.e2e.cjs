@@ -117,9 +117,9 @@ async function run() {
     // 甲角色的第九篇日记挂起时换到乙角色：晚到的甲角色资料不能写进乙角色的页面。
     await until(() => releaseSlow && requests.some(request => request.path.endsWith('/roles/role-one/diaries')), 12000);
     await delay(600);
-    await ev("document.querySelector('.plate-switch > button').click()");
-    await until(() => ev("!!document.querySelector('.person-selector')"));
-    await ev("[...document.querySelectorAll('.person-option')].find(x=>x.textContent.includes('乙角色')).click()");
+    await ev("document.querySelector('.ticket-namebutton').click()");
+    await until(() => ev("!!document.querySelector('.ticket-menu')"));
+    await ev("[...document.querySelectorAll('.ticket-menu [role=menuitemradio]')].find(x=>x.textContent.includes('乙角色')).click()");
     await until(() => ev("document.querySelector('.current-state')?.textContent.includes('乙角色的近况')"), 12000);
     await ev("document.querySelector('.tab-diary').click()");
     await until(() => ev("document.querySelectorAll('.date-index button').length===9"), 12000);
@@ -202,19 +202,19 @@ async function run() {
 
   if (mode === 'many') {
     await until(() => ev("document.querySelector('.current-state')?.textContent.includes('甲角色的近况')"));
-    await ev("document.querySelector('.plate-switch button').click()");
-    await until(() => ev("document.querySelectorAll('.person-option').length===20"));
+    await ev("document.querySelector('.ticket-namebutton').click()");
+    await until(() => ev("document.querySelectorAll('.ticket-menu [role=menuitemradio]').length===20"));
     await delay(400);
-    const wide = await ev("(()=>{const p=document.querySelector('.person-selector').getBoundingClientRect(),b=document.querySelector('.collection').getBoundingClientRect();return {panelTop:p.top,panelBottom:p.bottom,bookTop:b.top,bookBottom:b.bottom}})()");
+    const wide = await ev("(()=>{const p=document.querySelector('.ticket-menu').getBoundingClientRect(),b=document.querySelector('.collection').getBoundingClientRect();return {panelTop:p.top,panelBottom:p.bottom,bookTop:b.top,bookBottom:b.bottom}})()");
     assert.ok(wide.panelTop >= wide.bookTop - 1 && wide.panelBottom <= wide.bookBottom + 1, `1280×800 角色选择器被裁切: ${JSON.stringify(wide)}`);
     await screenshot('many-roles-wide.png');
-    await ev("document.querySelector('.plate-switch > button').click()");
+    await ev("document.querySelector('.ticket-namebutton').click()");
     await cmd('Emulation.setDeviceMetricsOverride', { width: 1024, height: 700, deviceScaleFactor: 1, mobile: false });
     await delay(400);
-    await ev("document.querySelector('.plate-switch button').click()");
-    await until(() => ev("document.querySelectorAll('.person-option').length===20"));
-    const bounds = await ev("(()=>{const panel=document.querySelector('.person-selector').getBoundingClientRect(),book=document.querySelector('.collection').getBoundingClientRect(),list=document.querySelector('.person-options'),options=[...list.children],rects=options.map(o=>o.getBoundingClientRect());let overlap=false;for(let i=0;i<rects.length;i++)for(let j=i+1;j<rects.length;j++){const a=rects[i],b=rects[j];if(a.left<b.right-0.5&&b.left<a.right-0.5&&a.top<b.bottom-0.5&&b.top<a.bottom-0.5)overlap=true;}const last=list.lastElementChild;last.scrollIntoView({block:'nearest'});const r=last.getBoundingClientRect();return {options:options.length,panelTop:panel.top,panelBottom:panel.bottom,bookTop:book.top,bookBottom:book.bottom,minButtonWidth:Math.min(...rects.map(x=>x.width)),overlap,listClientHeight:list.clientHeight,listScrollHeight:list.scrollHeight,listScrollable:list.scrollHeight>list.clientHeight+1,overflowY:getComputedStyle(list).overflowY,horizontalOverflow:list.scrollWidth>list.clientWidth+1,lastClickable:last.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}})()");
-    await ev("document.querySelector('.person-options').scrollTop = 0");
+    await ev("document.querySelector('.ticket-namebutton').click()");
+    await until(() => ev("document.querySelectorAll('.ticket-menu [role=menuitemradio]').length===20"));
+    const bounds = await ev("(()=>{const panel=document.querySelector('.ticket-menu').getBoundingClientRect(),book=document.querySelector('.collection').getBoundingClientRect(),list=document.querySelector('.ticket-menu'),options=[...list.children],rects=options.map(o=>o.getBoundingClientRect());let overlap=false;for(let i=0;i<rects.length;i++)for(let j=i+1;j<rects.length;j++){const a=rects[i],b=rects[j];if(a.left<b.right-0.5&&b.left<a.right-0.5&&a.top<b.bottom-0.5&&b.top<a.bottom-0.5)overlap=true;}const last=list.lastElementChild;last.scrollIntoView({block:'nearest'});const r=last.getBoundingClientRect();return {options:options.length,panelTop:panel.top,panelBottom:panel.bottom,bookTop:book.top,bookBottom:book.bottom,minButtonWidth:Math.min(...rects.map(x=>x.width)),overlap,listClientHeight:list.clientHeight,listScrollHeight:list.scrollHeight,listScrollable:list.scrollHeight>list.clientHeight+1,overflowY:getComputedStyle(list).overflowY,horizontalOverflow:list.scrollWidth>list.clientWidth+1,lastClickable:last.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}})()");
+    await ev("document.querySelector('.ticket-menu').scrollTop = 0");
     await delay(600);
     await screenshot('many-roles.png');
     assert.ok(bounds.minButtonWidth >= 88, `角色按钮过窄: ${bounds.minButtonWidth}`);
@@ -225,13 +225,13 @@ async function run() {
     assert.ok(bounds.panelTop >= bounds.bookTop - 1 && bounds.panelBottom <= bounds.bookBottom + 1, `角色选择器被裁切: ${JSON.stringify(bounds)}`);
     assert.equal(bounds.lastClickable, true, '最后一位角色应可点击');
     // 窄屏同样要留在书页内，且角色列表可滚动。
-    await ev("document.querySelector('.plate-switch > button').click()");
+    await ev("document.querySelector('.ticket-namebutton').click()");
     await cmd('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
     await delay(500);
-    await ev("document.querySelector('.plate-switch > button').click()");
-    await until(() => ev("!!document.querySelector('.person-selector')"));
+    await ev("document.querySelector('.ticket-namebutton').click()");
+    await until(() => ev("!!document.querySelector('.ticket-menu')"));
     await delay(400);
-    const narrow = await ev("(()=>{const p=document.querySelector('.person-selector').getBoundingClientRect(),b=document.querySelector('.collection').getBoundingClientRect(),list=document.querySelector('.person-options'),r=[...list.children].map(o=>o.getBoundingClientRect());return {panelTop:p.top,panelBottom:p.bottom,panelLeft:p.left,panelRight:p.right,bookTop:b.top,bookBottom:b.bottom,bookLeft:b.left,bookRight:b.right,minButtonWidth:Math.min(...r.map(x=>x.width)),listScrollable:list.scrollHeight>list.clientHeight+1,horizontalOverflow:document.documentElement.scrollWidth>innerWidth+1}})()");
+    const narrow = await ev("(()=>{const p=document.querySelector('.ticket-menu').getBoundingClientRect(),b=document.querySelector('.collection').getBoundingClientRect(),list=document.querySelector('.ticket-menu'),r=[...list.children].map(o=>o.getBoundingClientRect());return {panelTop:p.top,panelBottom:p.bottom,panelLeft:p.left,panelRight:p.right,bookTop:b.top,bookBottom:b.bottom,bookLeft:b.left,bookRight:b.right,minButtonWidth:Math.min(...r.map(x=>x.width)),listScrollable:list.scrollHeight>list.clientHeight+1,horizontalOverflow:document.documentElement.scrollWidth>innerWidth+1}})()");
     await screenshot('many-roles-mobile.png');
     assert.ok(narrow.panelTop >= narrow.bookTop - 1 && narrow.panelBottom <= narrow.bookBottom + 1, `窄屏角色选择器被裁切: ${JSON.stringify(narrow)}`);
     assert.ok(narrow.panelLeft >= narrow.bookLeft - 1 && narrow.panelRight <= narrow.bookRight + 1, `窄屏角色选择器横向超出: ${JSON.stringify(narrow)}`);
@@ -245,23 +245,23 @@ async function run() {
 
   if (mode === 'focus') {
     await until(() => ev("document.querySelector('.current-state')?.textContent.includes('甲角色的近况')"));
-    await ev("(()=>{const trigger=document.querySelector('.plate-switch > button');trigger.focus();trigger.click();return true})()");
-    await until(() => ev("!!document.querySelector('.person-option')"));
-    const afterOpen = await ev("(()=>{const active=document.activeElement;return {option:active.matches('.person-option'),current:active.getAttribute('aria-pressed')==='true',label:active.textContent.trim(),trigger:active.matches('.plate-switch > button'),focusVisible:active.matches(':focus-visible'),outline:getComputedStyle(active).outlineStyle+' '+getComputedStyle(active).outlineColor+' '+getComputedStyle(active).outlineWidth}})()");
+    await ev("(()=>{const trigger=document.querySelector('.ticket-namebutton');trigger.focus();trigger.click();return true})()");
+    await until(() => ev("!!document.querySelector('.ticket-menu [role=menuitemradio]')"));
+    const afterOpen = await ev("(()=>{const active=document.activeElement;return {option:active.matches('[role=menuitemradio]'),current:active.getAttribute('aria-checked')==='true',label:active.textContent.trim(),trigger:active.matches('.ticket-namebutton'),focusVisible:active.matches(':focus-visible'),outline:getComputedStyle(active).outlineStyle+' '+getComputedStyle(active).outlineColor+' '+getComputedStyle(active).outlineWidth}})()");
     await screenshot('focus-open.png');
-    await ev("(()=>{const options=[...document.querySelectorAll('.person-option')];options[1].focus();options[1].dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));return true})()");
-    await until(() => ev("!document.querySelector('.person-selector')"));
-    const afterEscape = await ev("(()=>{const active=document.activeElement;return {body:active===document.body,trigger:active.matches('.plate-switch > button'),expanded:document.querySelector('.plate-switch > button').getAttribute('aria-expanded')}})()");
-    await ev("document.querySelector('.plate-switch > button').click()");
-    await until(() => ev("!!document.querySelector('.person-selector')"));
-    await ev("(()=>{document.querySelectorAll('.person-option')[1].focus();document.querySelector('.selector-head button').click();return true})()");
-    await until(() => ev("!document.querySelector('.person-selector')"));
-    const afterClose = await ev("(()=>{const active=document.activeElement;return {trigger:active.matches('.plate-switch > button')}})()");
+    await ev("(()=>{const options=[...document.querySelectorAll('.ticket-menu [role=menuitemradio]')];options[1].focus();options[1].dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));return true})()");
+    await until(() => ev("!document.querySelector('.ticket-menu')"));
+    const afterEscape = await ev("(()=>{const active=document.activeElement;return {body:active===document.body,trigger:active.matches('.ticket-namebutton'),expanded:document.querySelector('.ticket-namebutton').getAttribute('aria-expanded')}})()");
+    await ev("document.querySelector('.ticket-namebutton').click()");
+    await until(() => ev("!!document.querySelector('.ticket-menu')"));
+    await ev("(()=>{document.querySelectorAll('.ticket-menu [role=menuitemradio]')[1].focus();const trigger=document.querySelector('.ticket-namebutton');trigger.focus();trigger.click();return true})()");
+    await until(() => ev("!document.querySelector('.ticket-menu')"));
+    const afterClose = await ev("(()=>{const active=document.activeElement;return {trigger:active.matches('.ticket-namebutton')}})()");
     assert.equal(afterOpen.current, true, '打开时应聚焦当前角色');
     assert.equal(afterOpen.label.includes('甲角色'), true, `打开时聚焦了错误的角色: ${afterOpen.label}`);
-    assert.equal(afterEscape.trigger, true, 'Esc 关闭后焦点应回到「换一位」');
+    assert.equal(afterEscape.trigger, true, 'Esc 关闭后焦点应回到名牌按钮');
     assert.equal(afterEscape.expanded, 'false');
-    assert.equal(afterClose.trigger, true, '× 关闭后焦点应回到「换一位」');
+    assert.equal(afterClose.trigger, true, '收起点名片菜单后焦点应回到名牌按钮');
     assert.equal(errors.length, 0, JSON.stringify(errors));
     console.log(JSON.stringify({ mode, afterOpen, afterEscape, afterClose, errors }, null, 2));
     return;
@@ -271,10 +271,10 @@ async function run() {
   await delay(1200);
   const width = await ev("document.querySelector('.collection').getBoundingClientRect().width");
   assert.ok(width > 1100, `书页意外收窄: ${width}`);
-  await ev("document.querySelector('.plate-switch button').click()");
-  const selector = await ev("(()=>{const p=document.querySelector('.person-selector').getBoundingClientRect(),b=document.querySelector('.collection').getBoundingClientRect();return {top:p.top,bottom:p.bottom,bookTop:b.top,bookBottom:b.bottom}})()");
+  await ev("document.querySelector('.ticket-namebutton').click()");
+  const selector = await ev("(()=>{const p=document.querySelector('.ticket-menu').getBoundingClientRect(),b=document.querySelector('.collection').getBoundingClientRect();return {top:p.top,bottom:p.bottom,bookTop:b.top,bookBottom:b.bottom}})()");
   assert.ok(selector.top >= selector.bookTop && selector.bottom <= selector.bookBottom, `角色选择器被裁切: ${JSON.stringify(selector)}`);
-  await ev("[...document.querySelectorAll('.person-option')].find(x=>x.textContent.includes('乙角色')).click()");
+  await ev("[...document.querySelectorAll('.ticket-menu [role=menuitemradio]')].find(x=>x.textContent.includes('乙角色')).click()");
   await until(() => ev("document.querySelector('.current-state')?.textContent.includes('乙角色的近况')"));
   await ev("document.querySelector('.tab-experiences').click()");
   await until(() => ev("document.querySelector('.moment-title')?.textContent.includes('乙角色的经历')"));

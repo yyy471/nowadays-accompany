@@ -8,7 +8,7 @@ import {
   ServiceDeleteEntry, ServiceDeleteSheet, ServiceHeading, ServiceManagementRow, ServiceProbeAction,
   ServiceRow, ServiceSheet, ServiceSheetActions, ServiceUseRow, serviceHost, serviceMaintenanceOf, serviceProbeNotice, serviceWriteFailure, useServiceSheetExit,
 } from '../config/ServiceParts';
-import { T10, T12, T16, T32 } from '../config/config-texts';
+import { T12, T16, T32 } from '../config/config-texts';
 import { captureSavedSummary } from '../config/sheet/save-feedback';
 import { useSheet } from '../config/sheet/sheet-context';
 import { useMediaOccupancy } from '../config/use-media-occupancy';
@@ -18,7 +18,7 @@ import { createSecretDraft, nextSecretDraftOnInput, SECRET_MASK_SENTINEL, secret
 import { ImageModelPicker } from './ImageModelPicker';
 import { clearImageModelCache, imageServiceCacheKey, writeImageModelCache } from './image-cache';
 import { useImageProbe, type ImageProbeTarget } from './use-image-probe';
-import { describeImageFailure, savedImageModelOf } from '../../image-config';
+import { describeImageFailure, imageServiceIssues, savedImageModelOf } from '../../image-config';
 
 export type ImageService = {
   serviceId: string;
@@ -80,6 +80,8 @@ function ImageServiceEditor({ service, trigger, occupancy, roleName = id => id, 
   const [secretUpdated, setSecretUpdated] = useState(false);
   const [operation, setOperation] = useState<'save' | 'toggle' | 'delete' | null>(null);
   const [error, setError] = useState('');
+  // DL-205：显式提交后才在字段内标错，修正后即时消失。
+  const [showErrors, setShowErrors] = useState(false);
   const [draftTest, setDraftTest] = useState<boolean | null>(null);
   const [probeGroup, setProbeGroup] = useState<'connection' | 'model'>('model');
   const [probeNeedsUrl, setProbeNeedsUrl] = useState<'test' | 'list' | null>(null);
@@ -99,8 +101,25 @@ function ImageServiceEditor({ service, trigger, occupancy, roleName = id => id, 
 
   const modelChanged = model.trim() !== savedImageModelOf(service);
   const count = [name.trim() !== (service?.name ?? ''), url.trim() !== (service?.config.baseUrl ?? ''), modelChanged, secretOp.action !== 'keep'].filter(Boolean).length;
-  const invalid = !name.trim() ? T10.name : !url.trim() ? T10.url : '';
   const mustReplace = !!service && !!url.trim() && secret.hasExisting && serviceHost(url) !== serviceHost(service.config.baseUrl) && secretOp.action === 'keep';
+  const issues = imageServiceIssues({ name, baseUrl: url }, { credentialMessage: mustReplace ? T12 : '' });
+  const fieldInvalid = issues.length > 0;
+  const fieldError = (field: 'name' | 'baseUrl' | 'credential') => showErrors ? issues.find(issue => issue.field === field)?.message : undefined;
+  // DL-205：折叠纸笺只显示一组；首错在别的组（尤其换站点后的密钥）时展开完整表单再聚焦。
+  const expandAndFocus = () => {
+    setShowErrors(true);
+    setError('');
+    const firstField = issues[0]?.field;
+    const firstGroup = firstField === 'name' ? '名称' : firstField === 'credential' ? '密钥' : firstField ? '连接' : null;
+    if (sheet.sheet?.id === sheetId && sheet.sheet.shape === 'compact' && sheet.sheet.group !== firstGroup) {
+      sheet.open({ id: sheetId, title: service ? `编辑「${service.name}」` : '添加生图服务', shape: 'full' });
+    }
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>('.config-sheet [aria-invalid="true"]')?.focus({ preventScroll: true });
+    }));
+  };
+  // 修正后即时解除；重新变为无效时等下一次提交再显示。
+  useEffect(() => { if (!fieldInvalid) setShowErrors(false); }, [fieldInvalid]);
   const affected = occupancy?.activeIds ?? [];
   const pauseNames = service && connectionChanged ? affected.map(roleName) : [];
   const target = (): ImageProbeTarget => service && matchesSaved ? { kind: 'savedService', serviceId: service.serviceId, cacheKey: savedKey } : {
@@ -121,7 +140,9 @@ function ImageServiceEditor({ service, trigger, occupancy, roleName = id => id, 
   }, [probe.notice, matchesSaved, modelChanged]);
 
   const submit = async () => {
-    if (operation || invalid || mustReplace || !count) return;
+    if (operation) return;
+    if (fieldInvalid) { expandAndFocus(); return; }
+    if (!count) return;
     const finish = write.beginWrite(pauseNames.length ? affected : []);
     if (!finish) return;
     const carriedModels = probe.listLoaded ? [...probe.models] : null;
@@ -207,6 +228,7 @@ function ImageServiceEditor({ service, trigger, occupancy, roleName = id => id, 
     setVisible(false);
     setError('');
     setDraftTest(null);
+    setShowErrors(false);
     onCancel?.();
   };
   const open = (group: string | undefined, trigger: HTMLElement) => {
@@ -240,19 +262,19 @@ function ImageServiceEditor({ service, trigger, occupancy, roleName = id => id, 
       <ServiceDeleteSheet id={deleteId} name={service.name} occupied={names} busy={operation === 'delete'} disabled={affected.length > 0}
         error={error} onRemove={() => void remove()}/>
     </>}
-    <ServiceSheet id={sheetId} active count={count} busy={operation === 'save'} onDiscard={discard} footer={<ServiceSheetActions creating={creating} count={count} busy={operation === 'save'} invalid={invalid || mustReplace} error={error} pauseNames={pauseNames} onSubmit={() => void submit()}/>}>
+    <ServiceSheet id={sheetId} active count={count} busy={operation === 'save'} onDiscard={discard} footer={<ServiceSheetActions creating={creating} count={count} busy={operation === 'save'} invalid={showErrors && fieldInvalid} error={error} pauseNames={pauseNames} onInvalidSubmit={expandAndFocus} onSubmit={() => void submit()}/>}>
       {group => <>
-        <MediaGroup title="名称" group={group}><div className="config-service-field-one"><Field label="生图服务名称"><Input aria-label="生图服务名称" maxLength={200} value={name} disabled={busy} placeholder={creating ? '起一个好认的名字' : undefined} onChange={event => setName(event.target.value)}/></Field></div></MediaGroup>
+        <MediaGroup title="名称" group={group}><div className="config-service-field-one"><Field label="生图服务名称" error={fieldError('name')}><Input aria-label="生图服务名称" maxLength={200} value={name} disabled={busy} placeholder={creating ? '起一个好认的名字' : undefined} onChange={event => setName(event.target.value)}/></Field></div></MediaGroup>
         <MediaGroup title="连接" group={group}>
-          <div className="config-service-unlabelled"><Field label="服务地址"><Input spellCheck={false} value={url} disabled={busy} placeholder="http://127.0.0.1:8188" onChange={event => { setUrl(event.target.value); setDraftTest(null); setProbeNeedsUrl(null); probe.reset(); }}/></Field></div>
+          <div className="config-service-unlabelled"><Field label="服务地址" error={fieldError('baseUrl')}><Input spellCheck={false} value={url} disabled={busy} placeholder="http://127.0.0.1:8188" onChange={event => { setUrl(event.target.value); setDraftTest(null); setProbeNeedsUrl(null); probe.reset(); }}/></Field></div>
           {group === '连接' && <ServiceProbeAction busy={probe.testBusy} disabled={busy || mustReplace || probe.listBusy} notice={probeGroup === 'connection' ? probeNotice : null}
             onClick={() => runProbe('test', 'connection')}/>}
           {mustReplace && <p className="config-service-form-note">{T12}</p>}
         </MediaGroup>
-        <MediaGroup title="密钥" group={group}><SecretInput aria-label="生图密钥" placeholder={secret.hasExisting ? '留空则保留原密钥' : '选填'} disabled={busy}
+        <MediaGroup title="密钥" group={group}><Field label="生图密钥" error={fieldError('credential')}><SecretInput aria-label="生图密钥" placeholder={secret.hasExisting ? '留空则保留原密钥' : '选填'} disabled={busy}
           value={secret.value} visible={visible} onToggleVisible={() => setVisible(previous => !previous)}
           onFocus={event => { if (!secret.dirty && secret.value === SECRET_MASK_SENTINEL) event.currentTarget.select(); }}
-          onChange={value => { setSecret(previous => nextSecretDraftOnInput(previous, value)); setDraftTest(null); probe.reset(); }}/>
+          onChange={value => { setSecret(previous => nextSecretDraftOnInput(previous, value)); setDraftTest(null); probe.reset(); }}/></Field>
         </MediaGroup>
         <MediaGroup title="默认模型" group={group}><ImageModelPicker settings label="默认模型" placeholder="可选，如 xxx.safetensors" value={model} onChange={value => { setModel(value); setDraftTest(null); probe.invalidateTest(); }}
           models={probe.models} listBusy={probe.listBusy} testBusy={probe.testBusy} notice={probeGroup === 'model' ? probeNotice : null}

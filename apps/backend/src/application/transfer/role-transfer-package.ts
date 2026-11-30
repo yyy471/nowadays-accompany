@@ -15,7 +15,8 @@ import {
 } from "./role-transfer-bindings.js";
 import { installCredentialValues, RoleTransferCredentialFilter } from "./role-transfer-credentials.js";
 import {
-  canonicalJson, normalizeExecutionFacts, portableTransferTables, rebuildTransferMemorySearch, sha256, sortedRows, TRANSFER_TABLES,
+  canonicalJson, isDefaultTransferColumn, normalizeExecutionFacts, optionalTransferColumns, portableTransferTables,
+  rebuildTransferMemorySearch, sha256, sortedRows, TRANSFER_TABLES,
   transferColumns, type TransferRow, type TransferTables,
 } from "./role-transfer-data.js";
 import { assertRegularPath, captureTransferFiles, readBoundedFile, stageTransferFiles, validateTransferFiles } from "./role-transfer-files.js";
@@ -104,7 +105,18 @@ function captureTables(db: Database.Database): TransferTables {
     if (table === "role_scene_image_settings" && !db.prepare(
       "SELECT 1 FROM pragma_table_info('role_scene_image_settings') WHERE name='auto_generate_enabled'",
     ).get()) columns = columns.filter(column => !column.startsWith("auto_"));
+    const optional = optionalTransferColumns(table);
+    if (optional.length > 0) {
+      const existing = new Set((db.pragma(`table_info("${table}")`) as { name: string }[]).map((column) => column.name));
+      columns = columns.filter(column => !optional.includes(column) || existing.has(column));
+    }
     const rows = db.prepare(`SELECT ${columns.map(column => `"${column}"`).join(", ")} FROM "${table}"`).all() as TransferRow[];
+    // 旧包没有 V34 列；默认值不写入投影，保持既有时间线指纹稳定。
+    for (const row of rows) {
+      for (const column of optional) {
+        if (Object.hasOwn(row, column) && isDefaultTransferColumn(table, column, row[column]!)) delete row[column];
+      }
+    }
     // 默认配置沿用早期 v1 的投影，旧时间线不会仅因升级而分叉。
     if (table === "role_scene_image_settings") for (const row of rows) {
       if (row.auto_generate_enabled === 0 && row.auto_cooldown_minutes === 30) {
@@ -302,9 +314,14 @@ function validateOwnership(roleId: string, builtinKey: unknown, tables: Transfer
   // 早期 v1 包尚无世界书；两表成对出现，新表为空时保持既有时间线指纹。
   const hasBooks = Object.hasOwn(tables, "role_worldbooks");
   const hasJobs = Object.hasOwn(tables, "engineering_jobs");
-  const tableCount = TRANSFER_TABLES.length - (hasJobs ? 0 : 2) - (hasBooks ? 0 : 2) - (Object.hasOwn(tables, "role_scene_references") ? 0 : 1);
+  // DL-203 / DL-208 表在旧 v1 与过渡版包中整体缺失，二者相互独立。
+  const hasStoryIntents = Object.hasOwn(tables, "story_continue_intents");
+  const hasTaskReplies = Object.hasOwn(tables, "task_reply_requests");
+  const tableCount = TRANSFER_TABLES.length - (hasJobs ? 0 : 2) - (hasBooks ? 0 : 2) -
+    (Object.hasOwn(tables, "role_scene_references") ? 0 : 1) - (hasStoryIntents ? 0 : 1) - (hasTaskReplies ? 0 : 1);
   if (Object.keys(tables).length !== tableCount || Object.hasOwn(tables, "engineering_wakes") !== hasJobs || Object.hasOwn(tables, "worldbook_usage") !== hasBooks ||
-      !TRANSFER_TABLES.every(table => Object.hasOwn(tables, table) || isWorldbookTable(table) || isEngineeringTable(table) || table === "role_scene_references")) {
+      !TRANSFER_TABLES.every(table => Object.hasOwn(tables, table) || isWorldbookTable(table) || isEngineeringTable(table) ||
+        table === "role_scene_references" || table === "story_continue_intents" || table === "task_reply_requests")) {
     throw new Error("ROLE_TRANSFER_TABLE_INVALID");
   }
   if (tables.roles.length !== 1 || tables.roles[0]?.role_id !== roleId ||
@@ -312,12 +329,14 @@ function validateOwnership(roleId: string, builtinKey: unknown, tables: Transfer
     throw new Error("ROLE_TRANSFER_ROLE_OWNERSHIP_MISMATCH");
   }
   for (const table of TRANSFER_TABLES) {
+    const optional = optionalTransferColumns(table);
     for (const row of tables[table] ?? []) {
       const legacyJob = table === "engineering_jobs" && !Object.hasOwn(row, "model_resource_id") && !Object.hasOwn(row, "model_name");
       const columns = transferColumns(table).filter(column =>
         !(legacyJob && (column === "model_resource_id" || column === "model_name")) &&
         !(table === "role_scene_image_settings" && !Object.hasOwn(row, "auto_generate_enabled") &&
-          !Object.hasOwn(row, "auto_cooldown_minutes") && column.startsWith("auto_")));
+          !Object.hasOwn(row, "auto_cooldown_minutes") && column.startsWith("auto_")) &&
+        !(optional.includes(column) && !Object.hasOwn(row, column)));
       if (Object.keys(row).length !== columns.length || !columns.every((column) => Object.hasOwn(row, column))) {
         throw new Error(`ROLE_TRANSFER_COLUMNS_INVALID:${table}`);
       }
@@ -356,11 +375,13 @@ export function roleTransferWithAncestors(
 
 function timelineProjection(pkg: Pick<RoleTransferPackage, "roleId" | "tables" | "files">) {
   const tables = Object.fromEntries(TRANSFER_TABLES.filter((table) => table !== "execution_stream_events" &&
-    (!(isEngineeringTable(table) || isWorldbookTable(table) || table === "role_scene_references") || pkg.tables[table]?.length)).map((table) => {
+    (!(isEngineeringTable(table) || isWorldbookTable(table) || table === "role_scene_references" ||
+      table === "story_continue_intents" || table === "task_reply_requests") || pkg.tables[table]?.length)).map((table) => {
     const rows = pkg.tables[table].map((row) => Object.fromEntries(Object.entries(row).filter(([column, value]) =>
       !(table === "engineering_jobs" && value === null && (column === "model_resource_id" || column === "model_name")) &&
       column !== "updated_at" && !(table === "model_calls" && column === "resource_id") &&
-      !(table === "role_voice_settings" && column === "enabled"))));
+      !(table === "role_voice_settings" && column === "enabled") &&
+      !(isDefaultTransferColumn(table, column, value)))));
     return [table, sortedRows(rows)];
   }));
   const files = pkg.files.map((entry) => entry.kind === "file" ? [entry.path, entry.sha256] : [entry.path]).sort((a, b) =>
@@ -415,10 +436,17 @@ function writeBusinessFacts(
 function insertRows(db: Database.Database, table: string, rows: TransferRow[]): void {
   if (rows.length === 0) return;
   const schema = db.pragma(`table_info("${table}")`) as { name: string; type: string }[];
-  const columns = Object.keys(rows[0]!);
   const types = new Map(schema.map(({ name, type }) => [name, type]));
-  const insert = db.prepare(`INSERT INTO "${table}" (${columns.map((name) => `"${name}"`).join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`);
+  const statements = new Map<string, Database.Statement>();
+  // 每行按自身列集合插入：旧包缺少的 V34 列与默认值列交给数据库默认值，避免跨行串列。
   for (const row of rows) {
+    const columns = Object.keys(row);
+    const statement = `INSERT INTO "${table}" (${columns.map((name) => `"${name}"`).join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`;
+    let insert = statements.get(statement);
+    if (insert === undefined) {
+      insert = db.prepare(statement);
+      statements.set(statement, insert);
+    }
     const values = columns.map((column) => {
       const value = row[column];
       const type = types.get(column);
@@ -454,6 +482,20 @@ function assertTransferRelations(db: Database.Database): void {
     UNION ALL
     SELECT 1 FROM role_scene_references r JOIN outfits o ON o.outfit_id = r.outfit_id
       WHERE r.role_id <> o.role_id OR o.deleted_at IS NOT NULL
+    UNION ALL
+    SELECT 1 FROM story_continue_intents s
+      WHERE s.execution_id IS NOT NULL AND NOT EXISTS
+        (SELECT 1 FROM executions e WHERE e.execution_id = s.execution_id
+          AND e.role_id = s.role_id AND e.story_intent_id = s.intent_id)
+    UNION ALL
+    SELECT 1 FROM task_reply_requests r JOIN windows w ON w.window_id = r.window_id
+      WHERE w.role_id <> r.role_id
+    UNION ALL
+    SELECT 1 FROM task_reply_requests r JOIN messages m ON m.message_id = r.message_id
+      WHERE m.window_id <> r.window_id OR m.sender <> 'assistant'
+    UNION ALL
+    SELECT 1 FROM task_reply_requests r JOIN messages m ON m.message_id = r.reply_message_id
+      WHERE m.window_id <> r.window_id OR m.sender <> 'user'
     LIMIT 1`).get();
   if (bad) throw new Error("ROLE_TRANSFER_RELATION_INVALID");
 }

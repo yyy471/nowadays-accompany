@@ -10,10 +10,10 @@ export type TransferTables = Record<TransferTable, TransferRow[]>;
 // 包 v1 的业务投影固定列名。授权、目标配置快照与派生搜索索引由目标重建。
 const PROJECTION = {
   roles: "role_id display_name definition_text definition_payload_json definition_revision state_json state_version created_at updated_at builtin_key bio_text first_activation_pending",
-  windows: "window_id role_id kind source created_at updated_at",
-  messages: "message_id window_id sender content source_platform status sequence submission_id submission_hash created_at updated_at execution_id claimed_by_execution_id processed_by_execution_id",
+  windows: "window_id role_id kind source created_at updated_at dialogue_mode story_auto_continue",
+  messages: "message_id window_id sender content source_platform status sequence submission_id submission_hash created_at updated_at execution_id claimed_by_execution_id processed_by_execution_id deleted_at",
   tasks: "task_id role_id goal status end_reason created_at updated_at origin initiator_execution_id continuable wait_reason consecutive_failures consecutive_no_progress",
-  executions: "execution_id role_id window_id trigger_type trigger_message_id status state_version_loaded state_version_committed created_at updated_at decision_round superseded_by_execution_id task_decision_json",
+  executions: "execution_id role_id window_id trigger_type trigger_message_id status state_version_loaded state_version_committed created_at updated_at decision_round superseded_by_execution_id task_decision_json dialogue_mode story_intent_id",
   execution_tasks: "execution_id task_id relation created_at",
   engineering_jobs: "job_id role_id task_id window_id origin ext_id title started_at finished_at status summary model_resource_id model_name",
   engineering_wakes: "wake_id job_id execution_id",
@@ -56,12 +56,32 @@ const PROJECTION = {
   scene_image_assets: "asset_id task_id role_id window_id message_id media_type relative_path width height byte_size created_at",
   role_scene_references: "role_id outfit_id asset_id relative_path media_type updated_at",
   role_scene_image_settings: "role_id model_type base_prompt negative_prompt outfit_prompts_json width height steps cfg sampler scheduler seed updated_at auto_generate_enabled auto_cooldown_minutes",
+  // DL-203 / DL-208：故事续写轮次身份与待回复任务/消息锚点。整表在旧包中缺失时保持原指纹。
+  story_continue_intents: "intent_id role_id window_id submission_id status execution_id error_code dialogue_mode created_at updated_at",
+  task_reply_requests: "request_id role_id task_id window_id message_id status reply_message_id created_at updated_at settled_at closed_at",
 } as const;
 
 export type TransferTable = keyof typeof PROJECTION;
 export const TRANSFER_TABLES = Object.keys(PROJECTION) as TransferTable[];
 export function transferColumns(table: TransferTable): string[] {
   return PROJECTION[table].split(" ");
+}
+
+// V34 新增列。旧 v1 包没有这些列，默认值也按旧投影省略，
+// 这样旧包与升级后的默认快照共用同一时间线指纹，仅非默认值与删除标记参与往返。
+const TRANSFER_COLUMN_DEFAULTS: Partial<Record<TransferTable, Record<string, TransferCell>>> = {
+  windows: { dialogue_mode: "chat", story_auto_continue: 0 },
+  executions: { dialogue_mode: "chat", story_intent_id: null },
+  messages: { deleted_at: null },
+};
+
+export function isDefaultTransferColumn(table: TransferTable, column: string, value: TransferCell): boolean {
+  const defaults = TRANSFER_COLUMN_DEFAULTS[table];
+  return defaults !== undefined && Object.hasOwn(defaults, column) && defaults[column] === value;
+}
+
+export function optionalTransferColumns(table: TransferTable): string[] {
+  return Object.keys(TRANSFER_COLUMN_DEFAULTS[table] ?? {});
 }
 
 export function sha256(data: string | Buffer): string {
@@ -108,6 +128,15 @@ export function normalizeExecutionFacts(tables: TransferTables): void {
   }
   for (const row of tables.executions) {
     if (row.status === "running") row.status = "failed";
+  }
+  // DL-203：已领取的故事续写轮次随着运行中执行一起终止。保留原 intent_id 与
+  // execution_id 锚点，目标端仍可用既有“失败原位重试”接回；不能留 claimed，
+  // 否则会指向已失败执行且不再进入待领取调度。pending/paused 仍可安全恢复。
+  for (const row of tables.story_continue_intents ?? []) {
+    if (row.status === "claimed") {
+      row.status = "failed";
+      row.error_code = INTERRUPTED;
+    }
   }
   for (const row of tables.messages) {
     if (row.sender === "user" && row.processed_by_execution_id === null) {

@@ -449,6 +449,46 @@ test("暂存待上传参考音频时保留参考文本并通过校验，且切�
   });
 });
 
+test("voiceServiceIssues 按字段拆分全局语音服务原因", async () => {
+  const { voiceServiceIssues } = await load();
+  assert.deepEqual(
+    voiceServiceIssues({ name: "  ", baseUrl: "", protocol: "nowadays-tts-v1" }).map((item) => [item.field, item.message]),
+    [
+      ["name", "语音服务名称不能为空。"],
+      ["baseUrl", "音色服务地址不能为空。"]
+    ]
+  );
+  assert.deepEqual(
+    voiceServiceIssues({ name: "主语音", baseUrl: "ftp://127.0.0.1", protocol: "nowadays-tts-v1" }).map((item) => item.field),
+    ["baseUrl"],
+    "地址格式问题落在地址字段"
+  );
+  assert.deepEqual(
+    voiceServiceIssues({ name: "主语音", baseUrl: "http://127.0.0.1:9002", protocol: "other" }).map((item) => item.field),
+    ["protocol"]
+  );
+  assert.deepEqual(
+    voiceServiceIssues({ name: "主语音", baseUrl: "http://127.0.0.1:9002/", protocol: "indextts" }),
+    [],
+    "合法服务没有字段原因"
+  );
+});
+
+test("voiceFieldErrors 每个字段只保留首条原因", async () => {
+  const { createVoiceForm, validateVoiceForm, voiceFieldErrors } = await load();
+  const form = {
+    ...createVoiceForm(referenceConfig),
+    referenceMode: "",
+    speed: 3,
+    language: "fr"
+  };
+  assert.deepEqual(voiceFieldErrors(validateVoiceForm(form)), {
+    speed: "语速需要在 0.5～2 之间",
+    language: "服务不支持语言「fr」",
+    referenceMode: "需要选择服务声明的参考模式"
+  });
+});
+
 test("syncVoiceFormServices 在未配置时自动选中首个可用语音服务，并在服务变更时同步协议与地址", async () => {
   const { createVoiceForm, syncVoiceFormServices } = await load();
   const initial = createVoiceForm(null);

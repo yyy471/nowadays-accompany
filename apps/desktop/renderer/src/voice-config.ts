@@ -141,6 +141,14 @@ export interface VoiceFormIssue {
   message: string;
 }
 
+/** DL-205：全局语音服务草稿按输入项拆分的原因，供 Field 就地提示与首错定位。 */
+export type VoiceServiceField = "name" | "protocol" | "baseUrl";
+
+export interface VoiceServiceIssue {
+  field: VoiceServiceField;
+  message: string;
+}
+
 export interface VoiceProbeSummary {
   ready: boolean;
   service: string;
@@ -402,6 +410,17 @@ export function validateVoiceForm(
   return issues;
 }
 
+/** DL-205：把校验结果收敛成「字段 → 首条原因」，同字段只显示第一项。 */
+export function voiceFieldErrors(issues: readonly VoiceFormIssue[]): Record<string, string> {
+  const errors: Record<string, string> = {};
+  for (const item of issues) {
+    if (errors[item.field] === undefined) {
+      errors[item.field] = item.message;
+    }
+  }
+  return errors;
+}
+
 export function summarizeProbe(probe?: VoiceProbeResult | null): VoiceProbeSummary | null {
   if (probe === null || probe === undefined) return null;
   const capabilities: Partial<VoiceCapabilities> = probe.capabilities ?? {};
@@ -634,21 +653,35 @@ export function validateVoiceServiceDraft(draft: {
   protocol?: VoiceProtocol | string;
   baseUrl?: string;
 }): string | null {
+  return voiceServiceIssues(draft)[0]?.message ?? null;
+}
+
+/**
+ * DL-205：按输入项拆分全局语音服务草稿的原因。
+ * 顺序即字段渲染顺序，首项就是应聚焦的位置；协议选项来自下拉，正常不会命中。
+ */
+export function voiceServiceIssues(draft: {
+  name?: string;
+  protocol?: VoiceProtocol | string;
+  baseUrl?: string;
+}): VoiceServiceIssue[] {
+  const issues: VoiceServiceIssue[] = [];
   if (!String(draft?.name ?? "").trim()) {
-    return "语音服务名称不能为空。";
+    issues.push({ field: "name", message: "语音服务名称不能为空。" });
   }
   const baseUrl = String(draft?.baseUrl ?? "").trim();
   if (!baseUrl) {
-    return "音色服务地址不能为空。";
-  }
-  const problem = describeBaseUrlProblem(baseUrl);
-  if (problem !== null) {
-    return problem;
+    issues.push({ field: "baseUrl", message: "音色服务地址不能为空。" });
+  } else {
+    const problem = describeBaseUrlProblem(baseUrl);
+    if (problem !== null) {
+      issues.push({ field: "baseUrl", message: problem });
+    }
   }
   if (draft?.protocol !== "nowadays-tts-v1" && draft?.protocol !== "indextts") {
-    return "不支持的语音服务协议。";
+    issues.push({ field: "protocol", message: "不支持的语音服务协议。" });
   }
-  return null;
+  return issues;
 }
 
 /** 构造全局语音服务的 config 请求体。 */

@@ -1,4 +1,4 @@
-import { useId, useMemo, useState, type KeyboardEvent } from 'react';
+import { useId, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Button, Field, Input } from '../../ui';
 import { ProbeFeedback } from '../config/ProbeFeedback';
 import { filterModelNames, visibleProbeNotice, type ProbeNotice } from '../model/model-picker';
@@ -19,6 +19,8 @@ export interface ImageModelPickerProps {
   label?: string;
   hint?: string;
   placeholder?: string;
+  /** DL-205：显式提交后由调用方给出的字段原因，显示在本控件输入项内。 */
+  error?: ReactNode;
 }
 
 /**
@@ -41,6 +43,7 @@ export function ImageModelPicker({
   label = '默认生图模型',
   hint = '可以从列表选择或手动输入，也可以留到角色配置时再选。',
   placeholder = 'moss_image_sft_int8_convrot.safetensors',
+  error,
 }: ImageModelPickerProps) {
   const listId = `image-model-options-${useId()}`;
   const [open, setOpen] = useState(false);
@@ -104,7 +107,7 @@ export function ImageModelPicker({
   };
 
   return (
-    <Field label={label} hint={settings ? undefined : hint}>
+    <Field label={label} hint={settings ? undefined : hint} error={error}>
       <div className="nd-model-picker">
         <Input
           value={value}

@@ -48,7 +48,14 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   await fill('关键词', '海港\n灯塔');
   await fill('设定正文', '潮汐表贴在门边');
   await click(button('添加条目', sheet));
-  assert.equal(await ev(`${element(`${sheet} .config-save-btn`)}.disabled`), true);
+  const booksBeforeInvalidSubmit = (await request(route)).books;
+  const saveButton = element(`${sheet} .config-save-btn`);
+  assert.equal(await ev(`${saveButton}.disabled`), false, '缺字段时仍可提交以就地标错');
+  await click(saveButton);
+  await until(() => ev(`${element(sheet)}?.innerText.includes('请填写条目标题。')`), 'worldbook-inline-error');
+  await until(() => ev(`document.activeElement === ${field('条目标题')}`), 'worldbook-invalid-focus');
+  assert.equal(await ev(`${field('条目标题')}?.getAttribute('aria-invalid')`), 'true', '条目标题应就地标错');
+  assert.deepEqual((await request(route)).books, booksBeforeInvalidSubmit, '校验失败不得写入世界书');
   await fill('条目标题', '暗号');
   await fill('关键词', '灯塔');
   await fill('设定正文', '作者笔记');
@@ -136,6 +143,7 @@ async function verifyModelProviders(roleId) {
     await ev(setValue(address, `http://127.0.0.1:${upstream.address().port}/v1`));
     await ev(setValue(element(`${sheet} input[aria-label="模型密钥"]`), 'offline-test'));
     assert.equal(reads, 0);
+    assert.equal(await ev("document.visibilityState === 'visible' && !document.hidden"), true, '读取模型列表前测试页应处于前台可见状态');
     await click(button('读取列表', sheet));
     await until(() => reads === 1);
     await openCandidates('mimo-offline-chat');
@@ -195,7 +203,10 @@ async function run() {
   const target = await until(async () => (await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json()).find(item => item.url.startsWith('desk://bundle/')));
   ws = new WebSocket(target.webSocketDebuggerUrl); await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
   ws.onmessage = ({ data }) => { const message = JSON.parse(data); if (message.id) { const job = waiting.get(message.id); waiting.delete(message.id); message.error ? job?.reject(message.error) : job?.resolve(message.result); } else if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text); };
-  await cmd('Runtime.enable'); await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  await cmd('Runtime.enable');
+  // 并发 Electron 窗口可能互相遮挡致 document.hidden；模拟页面保持前台可见，读取列表的点击与焦点才不会被隐藏页吞掉。
+  await cmd('Emulation.setFocusEmulationEnabled', { enabled: true });
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   await until(() => ev("!!document.querySelector('.ui-menu-trigger')")); await ev("document.querySelector('.ui-menu-trigger').click()");
   await until(() => ev("[...document.querySelectorAll('.ui-menu-item')].some(x=>x.textContent.includes('角色配置'))")); await ev("[...document.querySelectorAll('.ui-menu-item')].find(x=>x.textContent.includes('角色配置')).click()");
   // 启动即存在内置助手夏澄，默认编辑对象可能不是联调甲；显式切到联调甲再继续。

@@ -187,7 +187,8 @@ export function applySegmentAnnotations(
 
 /** 把过场图任务映射为舞台区间；起止句段取同轮已读句段的首尾序号。 */
 export function sceneView(task: SceneTaskView, segmentsByMessage: Map<string, SegmentView[]>, roleId: string): PerfScene | null {
-  if (task.status === 'skipped' || (task.trigger === 'auto' && ['queued', 'planning'].includes(task.status))) return null;
+  // 自动与手动任务共用排队／规划阶段的加载态；只有 skip 的结果不作为图片展示（DL-189）。
+  if (task.status === 'skipped') return null;
   const segments = segmentsByMessage.get(task.messageId) ?? [];
   const start = segments.find(segment => segment.segmentId === task.startSegmentId);
   const end = segments.find(segment => segment.segmentId === task.endSegmentId);

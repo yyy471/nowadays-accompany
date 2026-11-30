@@ -73,15 +73,58 @@ export const createWindowSchema = z
   })
   .strict();
 
+/** DL-203：窗口模式设置，字段可选但至少提供一项，拒绝未知字段。 */
+export const updateWindowSettingsSchema = z
+  .object({
+    dialogueMode: z.enum(["chat", "story"]).optional(),
+    storyAutoContinue: z.boolean().optional(),
+  })
+  .strict()
+  .refine(
+    (value) =>
+      value.dialogueMode !== undefined || value.storyAutoContinue !== undefined,
+    { message: "dialogueMode 或 storyAutoContinue 至少提供一项" },
+  );
+
 export const submitMessageSchema = z
   .object({
     content: z.string().min(1).max(200_000),
     submissionId: z.string().min(1).max(128),
     source: z.string().trim().min(1).max(100).optional(),
+    /** DL-208：答复动态「等你回复」时携带的提问消息编号。 */
+    replyToMessageId: z.uuid().optional(),
   })
   .strict();
 
-export const retryReplySchema = z.object({ executionId: z.uuid() }).strict();
+/** DL-203：故事自动推进没有用户消息，只需提交标识幂等去重。 */
+export const storyContinueSchema = z
+  .object({
+    submissionId: z.string().min(1).max(128),
+  })
+  .strict();
+
+/**
+ * DL-203：失败续写原位重试。
+ * 服务端按存储里的最新失败意图定位，`intentId` 仅用于旧点击的过期保护。
+ */
+export const storyContinueRetrySchema = z
+  .object({
+    intentId: z.uuid().optional(),
+  })
+  .strict();
+
+/**
+ * DL-204：末轮用户消息只改正文，按消息编号定位，不接受提交标识或哈希。
+ * 空白正文由存储层返回稳定的 CONTENT_REQUIRED 业务错误。
+ */
+export const editLatestMessageSchema = z
+  .object({ content: z.string().min(1).max(200_000) })
+  .strict();
+
+/** DL-204：失败重试按消息编号定位当前目标，旧客户端的执行编号仍可选携带。 */
+export const retryReplySchema = z
+  .object({ executionId: z.uuid().optional() })
+  .strict();
 
 export const createResourceSchema = z
   .object({
@@ -302,7 +345,11 @@ export type UpdateDefinitionBody = z.infer<typeof updateDefinitionSchema>;
 export type RenameOutfitBody = z.infer<typeof renameOutfitBodySchema>;
 export type PutStateBody = z.infer<typeof putStateSchema>;
 export type CreateWindowBody = z.infer<typeof createWindowSchema>;
+export type UpdateWindowSettingsBody = z.infer<typeof updateWindowSettingsSchema>;
 export type SubmitMessageBody = z.infer<typeof submitMessageSchema>;
+export type EditLatestMessageBody = z.infer<typeof editLatestMessageSchema>;
+export type StoryContinueBody = z.infer<typeof storyContinueSchema>;
+export type StoryContinueRetryBody = z.infer<typeof storyContinueRetrySchema>;
 export type CreateResourceBody = z.infer<typeof createResourceSchema>;
 export type UpdateResourceBody = z.infer<typeof updateResourceSchema>;
 export type PutBindingsBody = z.infer<typeof putBindingsSchema>;
