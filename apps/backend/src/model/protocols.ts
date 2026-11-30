@@ -28,6 +28,12 @@ import {
   serializeModelRequest,
 } from "./protocol-serializers.js";
 import {
+  activeOutboundNetwork,
+  type OutboundNetwork,
+  type OutboundRoute,
+} from "./outbound-network.js";
+import { outboundFetch } from "./outbound-fetch.js";
+import {
   DEFAULT_MAX_RAW_RESPONSE_BYTES,
   isRecord,
   normalizeUsage,
@@ -59,6 +65,8 @@ export interface HttpModelAdapterOptions {
   maxRawResponseBytes?: number;
   /** 仅测试使用：允许服务账号 token_uri 指向本地 mock OAuth 服务。 */
   allowCustomGoogleTokenUri?: boolean;
+  /** 出站网络策略；缺省使用进程级装配实例（未装配时纯直连，连接上限仍是 30 秒）。 */
+  outbound?: OutboundNetwork;
 }
 
 export class HttpModelAdapter implements ModelPort {
@@ -67,6 +75,7 @@ export class HttpModelAdapter implements ModelPort {
   private readonly streamIdleTimeoutMs: number;
   private readonly maxRawResponseBytes: number;
   private readonly allowCustomGoogleTokenUri: boolean;
+  private readonly outbound: OutboundNetwork;
   private readonly googleTokenCache: { current: GoogleOAuthTokenCache | undefined } = {
     current: undefined,
   };
@@ -84,6 +93,7 @@ export class HttpModelAdapter implements ModelPort {
     this.maxRawResponseBytes =
       options.maxRawResponseBytes ?? DEFAULT_MAX_RAW_RESPONSE_BYTES;
     this.allowCustomGoogleTokenUri = options.allowCustomGoogleTokenUri ?? false;
+    this.outbound = options.outbound ?? activeOutboundNetwork();
   }
 
   async listModels(signal?: AbortSignal): Promise<string[]> {
@@ -236,13 +246,22 @@ export class HttpModelAdapter implements ModelPort {
           ? signals[0]
           : AbortSignal.any(signals);
     let response: Response;
+    let routeDetail: Record<string, string> = {};
     try {
-      response = await fetch(url, {
-        ...init,
-        // 带凭据的请求不跟随重定向，避免密钥被带到未预期的地址。
-        redirect: "manual",
-        ...(signal === undefined ? {} : { signal }),
-      });
+      // 先算路由再发请求：失败时 catch 才能记下当时走的是直连还是代理。
+      // 出站统一走唯一入口：连接阶段 30 秒上限由分派器保证
+      //（undici 缺省 10 秒会把握手慢但可用的链路直接判死）。
+      routeDetail = outboundRouteDetail(await this.outbound.routeFor(url));
+      response = await outboundFetch(
+        url,
+        {
+          ...init,
+          // 带凭据的请求不跟随重定向，避免密钥被带到未预期的地址。
+          redirect: "manual",
+          ...(signal === undefined ? {} : { signal }),
+        },
+        this.outbound,
+      );
     } catch (error) {
       if (headerTimedOut) {
         throw new ModelRequestTimeoutError(timeoutMs ?? 0, "headers");
@@ -254,6 +273,7 @@ export class HttpModelAdapter implements ModelPort {
         throw new ModelRequestFailedError("模型请求已取消", {
           reason: "ABORTED",
           phase: "headers",
+          ...routeDetail,
         });
       }
       const causeCode = safeNetworkCauseCode(error);
@@ -261,6 +281,7 @@ export class HttpModelAdapter implements ModelPort {
         reason: error instanceof Error ? error.name : "NETWORK_ERROR",
         phase: "headers",
         ...(causeCode === undefined ? {} : { causeCode }),
+        ...routeDetail,
       });
     } finally {
       if (headerTimer !== undefined) {
@@ -287,6 +308,16 @@ export class HttpModelAdapter implements ModelPort {
     }
     return response;
   }
+}
+
+/**
+ * 出站路由的安全诊断投影：只保留“直连/代理”与档位来源，
+ * 绝不把代理地址、凭据或目标 URL 写进持久事件。
+ */
+function outboundRouteDetail(route: OutboundRoute): Record<string, string> {
+  return route.kind === "proxy"
+    ? { route: "proxy", routeSource: route.source }
+    : { route: "direct", routeSource: route.reason };
 }
 
 const SAFE_UPSTREAM_REASONS = new Set([

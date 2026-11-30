@@ -4,6 +4,8 @@
 
 ## 1. 当前结论概览
 
+**DL-209 模型出站代理与 30 秒连接上限已实施（自验，待独立复核）。** 三档策略（跟随系统为默认／手动／直连）作用于主对话、自主调用、句段标注、过场图规划、记忆向量检索、工程模型转发与 ComfyUI／TTS／CLI 客户端；连接阶段上限 30 秒，代理隧道同时放宽 `connect`／`requestTls`／`proxyTls`；代理协议含 HTTP(S) 与 SOCKS4／SOCKS5（后者经自定义 connector 打隧道）；全仓出站收敛到唯一出口 `outbound-fetch.ts`，新增裸 `fetch` 会被静态检查拦下；设置入口在「设置 → 本机 → 网络代理」，保存后新请求立即生效。后端类型检查通过，全量 879 项中 849 通过；未通过的 30 项为本机沙箱限制（`reg.exe` 被列入程序黑名单、单次批量删除超阈值被安全策略拦截），与本次改动无关，需在正常桌面环境复跑。新增单测覆盖策略解析、SOCKS 握手与隧道回包、默认端口补齐、唯一出口扫描、适配器确实使用注入分派器、失败诊断路由与设置接口；渲染器 `check` + 317/317 + 构建、桌面壳单测 40/40 通过。真实链路对照：经系统代理 12.8 秒返回 HTTP 404、强制直连 2.7 秒返回 HTTP 404、经最小 SOCKS5 服务对 `aiplatform.googleapis.com:443` 完成 HTTPS 握手并收到 HTTP 404（均表示到达 Google）。规范见 [模型出站网络与代理规范](./specs/outbound-network.md)，排查过程见 [专项记录](./archive/05-model-settings-and-dialogue/vertex-scene-failure-investigation.md)。
+
 Vertex 连接与流式响应独立排查。底层诊断字段、对话失败事件的结构化记录及 16k 过场图规划均已通过定向离线测试，桌面托管后端的 Vertex 与 ComfyUI 真实复验待完成。见 [专项记录](./archive/05-model-settings-and-dialogue/vertex-scene-failure-investigation.md)。
 
 第一期 A～F、对话故事续写、最新轮操作、动态待回复、过场图图标及差分同帧揭示已实施。第二期 G～H 随后完成。全仓离线门禁串行 Electron 复验 11/11 通过，后端验收 21/21 步、857/857 项，渲染器 311/311 项，Electron 32/32 项。实施与复验见 [开发方案](./archive/02-desktop-ui-and-relations/demo-dialogue-settings-development-plan.md)。

@@ -1,3 +1,4 @@
+import { outboundFetch } from "../model/outbound-fetch.js";
 import { createHash } from "node:crypto";
 import {
   ImageGenerationFailedError,
@@ -295,7 +296,7 @@ export class ComfyUiClient {
         ? timeout
         : AbortSignal.any([init.signal, timeout]);
     try {
-      const response = await fetch(`${this.baseUrl}${path}`, {
+      const response = await outboundFetch(`${this.baseUrl}${path}`, {
         method,
         redirect: "manual",
         headers: {

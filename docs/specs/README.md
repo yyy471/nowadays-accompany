@@ -11,6 +11,7 @@
 | TTS 与生图服务接入 | [TTS 与生图服务接入规范](./tts-and-image-services.md)（整合 `218`～`222`/`243`/`246`～`251`/`292 §6～§9`） | `nowadays-tts-v1` 与旧 IndexTTS 适配、单份语音配置／启停与暂存试听、全局 ComfyUI 服务目录与凭据重验、MOSS-Image 按节点打补丁与草稿探测出图；独立复核状态见 [状态页](../STATUS.md) |
 | 存储、记忆与自主执行 | [存储、记忆与自主执行规范](./storage-memory-and-autonomy.md)（整合 `170`/`174 §1～§7、§9～§14`/`186`/`190`/`196`～`199`/`278 §4`/`306`） | 分库与 `master.key` 静态加密、角色 4 步初始化、自有节点执行循环与慢工具转后台、任务决定与 `unknown` 补录、Skill 脚本、记忆按容量分批／`FTS5`／日记读写、自主额度与零点重置、启动崩溃恢复及桌面首次配置引导 |
 | 桌面前端设计系统 | [前端设计规范](./frontend-design-system.md)（原 `307`） | 桌面渲染层字体、间距、圆角、阴影、颜色、动效、`ui/` 组件约定与 `lint:styles` 门禁；令牌唯一源在 [`design/character-studio/tokens.json`](../design/character-studio/tokens.json) |
+| 模型出站网络与代理 | [模型出站网络与代理规范](./outbound-network.md)（`DL-209`） | 三档代理策略（跟随/手动/直连）、绕过列表、30 秒连接上限（含代理隧道三段超时）、设置入口与失败诊断字段 |
 | 角色与美术资产生成 | [美术资产生成指南](../../apps/desktop/ART-GENERATION-GUIDE.md) | 角色与书房背景生图基准、工作流与风格约束 |
 | 后端运行、API 与数据布局 | [后端使用与运行说明](../../apps/backend/README.md) | Node 24 环境、CLI/HTTP/SSE 入口、语音/生图接口概要与 `accept:offline` 验收 |
 | 产品方向与持续决策 | [持续决策记录](../161-digital-life-direction-decisions.md) | 已确认的产品需求与边界，按稳定的 `DL` 编号查阅 |

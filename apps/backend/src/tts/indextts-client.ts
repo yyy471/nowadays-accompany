@@ -1,3 +1,4 @@
+import { outboundFetch } from "../model/outbound-fetch.js";
 import {
   TtsCanceledError,
   TtsSynthesisFailedError,
@@ -43,7 +44,7 @@ export class IndexTtsClient {
     try {
       let response: Response;
       try {
-        response = await fetch(endpoint(this.baseUrl, "tts"), {
+        response = await outboundFetch(endpoint(this.baseUrl, "tts"), {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({

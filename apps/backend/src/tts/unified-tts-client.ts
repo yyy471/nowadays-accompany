@@ -1,3 +1,4 @@
+import { outboundFetch } from "../model/outbound-fetch.js";
 import { z } from "zod";
 import {
   TtsCanceledError,
@@ -128,7 +129,7 @@ export class UnifiedTtsClient {
     try {
       let response: Response;
       try {
-        response = await fetch(endpoint(this.baseUrl, "tts"), {
+        response = await outboundFetch(endpoint(this.baseUrl, "tts"), {
           method: "POST",
           body: form,
           redirect: "manual",
@@ -234,7 +235,7 @@ export class UnifiedTtsClient {
     scope: ReturnType<typeof createRequestScope>,
   ): Promise<Response> {
     try {
-      return await fetch(endpoint(this.baseUrl, path), {
+      return await outboundFetch(endpoint(this.baseUrl, path), {
         headers: { accept: "application/json" },
         redirect: "manual",
         signal: scope.signal,

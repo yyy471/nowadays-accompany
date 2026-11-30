@@ -1,3 +1,4 @@
+import { outboundFetch } from "../model/outbound-fetch.js";
 export class CliError extends Error {
   readonly code: string;
   readonly status?: number | undefined;
@@ -56,7 +57,7 @@ export class HttpClient {
     }
     let response: Response;
     try {
-      response = await fetch(`${this.baseUrl}${path}`, {
+      response = await outboundFetch(`${this.baseUrl}${path}`, {
         method,
         headers,
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -100,7 +101,7 @@ export class HttpClient {
   async *stream(path: string): AsyncGenerator<string> {
     let response: Response;
     try {
-      response = await fetch(`${this.baseUrl}${path}`, {
+      response = await outboundFetch(`${this.baseUrl}${path}`, {
         headers: {
           accept: "text/event-stream",
           ...(this.hostToken === undefined

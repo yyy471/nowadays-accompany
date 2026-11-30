@@ -34,6 +34,8 @@ import type { FeedEventHub } from "../application/conversation/feed-events.js";
 import type { MemoryQueryService } from "../application/memory/memory-query-service.js";
 import type { MemoryEmbeddingSettingsService } from "../application/memory/memory-embedding-settings.js";
 import { memoryEmbeddingSettingsUpdateSchema, memoryEmbeddingTestSchema } from "../application/memory/memory-embedding-settings.js";
+import { networkProxySettingsUpdateSchema } from "../application/settings/network-proxy-settings.js";
+import type { NetworkProxySettingsService } from "../application/settings/network-proxy-settings.js";
 import type { MessageService } from "../application/conversation/message-service.js";
 import type { ModelService } from "../application/resources/model-service.js";
 import type { ResourceService } from "../application/resources/resource-service.js";
@@ -118,6 +120,8 @@ export interface ApiServices {
   resources: ResourceService;
   memory: MemoryQueryService;
   memoryEmbeddingSettings: MemoryEmbeddingSettingsService;
+  /** DL-209：出站代理策略（auto／manual／off）。 */
+  networkProxySettings: NetworkProxySettingsService;
   modelServices: ModelService;
   conversation: ConversationService;
   autonomy: AutonomyService;
@@ -1185,6 +1189,27 @@ export function registerApiRoutes(
       );
       const result = await services.memoryEmbeddingSettings.testConnection(input);
       return { status: 200, body: { result } };
+    },
+  );
+
+  // DL-209：出站网络策略。返回当前设置、实际生效路由与系统代理探测结果。
+  router.add("GET", "/v1/network/proxy-settings", async (): Promise<JsonResponse> => ({
+    status: 200,
+    body: { settings: await services.networkProxySettings.get() },
+  }));
+
+  router.add(
+    "PUT",
+    "/v1/network/proxy-settings",
+    async ({ request }): Promise<JsonResponse> => {
+      const body = parseBody(
+        networkProxySettingsUpdateSchema,
+        await readJsonBody(request),
+      );
+      return {
+        status: 200,
+        body: { settings: await services.networkProxySettings.update(body) },
+      };
     },
   );
 

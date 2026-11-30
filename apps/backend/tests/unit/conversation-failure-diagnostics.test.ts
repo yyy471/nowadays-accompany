@@ -28,6 +28,8 @@ test("header-phase network failure keeps cause code and hides raw details", () =
     causeCode: "UND_ERR_CONNECT_TIMEOUT",
     partialOutput: false,
     truncated: false,
+    route: undefined,
+    routeSource: undefined,
   });
   assert.equal(
     formatModelFailureReason(diagnostics),
@@ -151,4 +153,45 @@ test("errors without safe details keep the previous empty diagnostic behavior", 
   const diagnostics = modelFailureDiagnostics(new Error("boom"), "");
   assert.equal(diagnostics.stage, "unknown");
   assert.equal(formatModelFailureReason(diagnostics), undefined);
+});
+
+test("outbound route is recorded so direct and proxied failures stay distinguishable", () => {
+  const proxied = modelFailureDiagnostics(
+    failure({
+      reason: "TypeError",
+      phase: "headers",
+      causeCode: "UND_ERR_CONNECT_TIMEOUT",
+      route: "proxy",
+      routeSource: "system",
+    }),
+    "",
+  );
+  assert.equal(proxied.route, "proxy");
+  assert.equal(proxied.routeSource, "system");
+  assert.equal(
+    formatModelFailureReason(proxied),
+    "fetch:TypeError:UND_ERR_CONNECT_TIMEOUT:via=proxy:system",
+  );
+
+  const direct = modelFailureDiagnostics(
+    failure({ reason: "TypeError", phase: "headers", causeCode: "ENOTFOUND", route: "direct", routeSource: "off" }),
+    "",
+  );
+  assert.equal(
+    formatModelFailureReason(direct),
+    "fetch:TypeError:ENOTFOUND:via=direct:off",
+  );
+});
+
+test("unknown route values are dropped instead of persisted", () => {
+  const diagnostics = modelFailureDiagnostics(
+    failure({ phase: "headers", route: "carrier-pigeon", routeSource: "http://secret:8080" }),
+    "",
+  );
+  assert.equal(diagnostics.route, undefined);
+  assert.equal(diagnostics.routeSource, undefined);
+  assert.equal(
+    JSON.stringify(formatModelFailureReason(diagnostics)).includes("secret"),
+    false,
+  );
 });

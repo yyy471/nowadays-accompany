@@ -28,7 +28,22 @@ export interface ModelFailureDiagnostics {
   partialOutput: boolean;
   /** 是否为显式不完整或缺少终态的截断。 */
   truncated: boolean;
+  /** DL-209：这条请求当时走的是直连还是代理。 */
+  route: OutboundRouteKind | undefined;
+  /** DL-209：直连/代理的判定来源（off／bypass／unresolved／manual／environment／system）。 */
+  routeSource: string | undefined;
 }
+
+export type OutboundRouteKind = "direct" | "proxy";
+
+const SAFE_ROUTE_SOURCES = new Set([
+  "off",
+  "bypass",
+  "unresolved",
+  "manual",
+  "environment",
+  "system",
+]);
 
 /** 允许进入可观察字段的原因白名单。新增 INCOMPLETE_RESPONSE 以覆盖显式截断。 */
 const SAFE_MODEL_FAILURE_REASONS = new Set([
@@ -114,6 +129,15 @@ export function modelFailureDiagnostics(
     reason === "INCOMPLETE_RESPONSE" ||
     (error instanceof Error && error.message === "模型响应显式不完整");
   const partialOutput = partialText.length > 0;
+  const route =
+    details?.route === "direct" || details?.route === "proxy"
+      ? details.route
+      : undefined;
+  const routeSource =
+    typeof details?.routeSource === "string" &&
+    SAFE_ROUTE_SOURCES.has(details.routeSource)
+      ? details.routeSource
+      : undefined;
   let stage: ModelFailureStage;
   if (truncated) {
     stage = "truncated";
@@ -126,7 +150,7 @@ export function modelFailureDiagnostics(
   } else {
     stage = "unknown";
   }
-  return { stage, reason, httpStatus, causeCode, partialOutput, truncated };
+  return { stage, reason, httpStatus, causeCode, partialOutput, truncated, route, routeSource };
 }
 
 /**
@@ -140,7 +164,7 @@ export function modelFailureDiagnostics(
 export function formatModelFailureReason(
   diagnostics: ModelFailureDiagnostics,
 ): string | undefined {
-  const { stage, reason, causeCode, httpStatus } = diagnostics;
+  const { stage, reason, causeCode, httpStatus, route, routeSource } = diagnostics;
   const base =
     reason ??
     causeCode ??
@@ -154,6 +178,12 @@ export function formatModelFailureReason(
   }
   if (causeCode !== undefined && causeCode !== base) {
     tokens.push(causeCode);
+  }
+  // DL-209：记录当时走的是直连还是代理，事后才能判断到底是链路问题还是配置问题。
+  if (route !== undefined) {
+    tokens.push(
+      routeSource === undefined ? `via=${route}` : `via=${route}:${routeSource}`,
+    );
   }
   return tokens.join(":");
 }

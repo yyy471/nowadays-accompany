@@ -35,6 +35,12 @@ import { RoleDeletionService } from "../application/role/role-deletion-service.j
 import { RoleWorkspaceService } from "../application/role/role-workspace-service.js";
 import { RoleTransferHttpService } from "../application/transfer/role-transfer-service.js";
 import { TokenUsageService } from "../application/resources/token-usage-service.js";
+import { NetworkProxySettingsService } from "../application/settings/network-proxy-settings.js";
+import {
+  OutboundNetwork,
+  installOutboundNetwork,
+  readWindowsSystemProxy,
+} from "../model/outbound-network.js";
 import { ensurePresetAssistant } from "../application/role/preset-assistant.js";
 import type { AdminToolServices } from "../application/role/admin-tools.js";
 import { AppError } from "../domain/errors.js";
@@ -91,6 +97,10 @@ export interface BackendAppOptions {
   /** 30+n 窗口周期策略与摘要整理器注入（DL-202）。 */
   windowCycle?: import("../application/conversation/window-context-cycle.js").WindowCyclePolicy;
   windowSummaryCompactor?: import("../application/conversation/window-context-cycle.js").WindowSummaryCompactor;
+  /** 出站网络设施注入（离线测试用固定策略，避免继承测试机的代理环境）。 */
+  outboundNetwork?: OutboundNetwork;
+  /** 系统代理探测注入；缺省读 Windows Internet 选项。 */
+  readSystemProxy?: () => Promise<string | null>;
 }
 
 import { MediaMaintenance } from '../application/media/media-maintenance.js';
@@ -152,6 +162,20 @@ function assembleBackendApp(
   config: BackendConfig, appStore: AppStore, options: BackendAppOptions, roleAccess: RoleAccess, registerStartupStop: (stop: () => Promise<void>) => void,
 ): BackendApp {
   const now = options.now ?? (() => new Date());
+  // 出站网络：策略持久化在 app_meta，进程内只装配一次；模型请求经它决定直连或代理。
+  const outboundNetwork = options.outboundNetwork ?? new OutboundNetwork({
+    ...(options.readSystemProxy === undefined
+      ? {}
+      : { readSystemProxy: options.readSystemProxy }),
+  });
+  installOutboundNetwork(outboundNetwork);
+  const networkProxySettings = new NetworkProxySettingsService({
+    appStore,
+    network: outboundNetwork,
+    ...(options.readSystemProxy === undefined
+      ? {}
+      : { probeSystemProxy: options.readSystemProxy }),
+  });
   const credentials = new CredentialResolver(
     config.appRoot,
     new SecretStore(
@@ -610,6 +634,7 @@ function assembleBackendApp(
     resources: resourceService,
     memory: memoryService,
     memoryEmbeddingSettings,
+    networkProxySettings,
     modelServices: modelService,
     conversation,
     autonomy,
@@ -648,7 +673,7 @@ function assembleBackendApp(
     } finally {
       try { unsubscribeActivityFeed(); }
       finally { try { await sceneImages.close(); await sceneImageSettings.close(); }
-      finally { await extensions.close(); } }
+      finally { try { await extensions.close(); } finally { void outboundNetwork.close(); } } }
     }
   })();
   registerStartupStop(closeRuntime);

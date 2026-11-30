@@ -1,4 +1,5 @@
 import { ModelRequestTimeoutError } from "../domain/errors.js";
+import { outboundFetch } from "../model/outbound-fetch.js";
 
 /** 兼容 node:stream/web 与全局 Fetch/DOM ReadableStreamReadResult 的分片结果。 */
 export type ByteStreamReadResult =
@@ -42,7 +43,7 @@ export async function fetchWithHeaderTimeout(
   }, options.timeoutMs);
   timer.unref?.();
   try {
-    return await fetch(url, {
+    return await outboundFetch(url, {
       ...init,
       // 带凭据的请求不跟随重定向，与既有 Pi 代理一致。
       redirect: "error",

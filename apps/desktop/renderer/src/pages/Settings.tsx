@@ -42,6 +42,7 @@ import { useThemePreset } from '../ui/presets';
 import { ConfigThemeTransition } from '../ui/config-theme-transition';
 import { TokenUsageSection } from '../components/config/TokenUsageSection';
 import { EngineeringSection } from '../components/config/EngineeringSection';
+import { NetworkProxyGroup } from '../components/config/NetworkProxyGroup';
 import { MemoryEmbeddingGroup } from '../components/config/MemoryEmbeddingGroup';
 import { isOrdinaryResource } from '../components/config/engineering-settings';
 import {
@@ -654,7 +655,7 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
         <RolePortrait roleId={editId} version={refreshVersion} previewAssetId={stagePreview?.roleId === editId && roleSection === 'look' ? stagePreview.assetId : undefined} onOutfitName={setStageOutfitName} />
       </figure></aside> : <aside className="config-index" ref={indexRef}>
         {settingsSection === 'model' && <div className="config-index-heading"><div className="config-kind-tabs" role="group" aria-label="模型分类" data-active={modelKind}><i aria-hidden="true"/>{([['model', '模型'], ['voice', '语音'], ['image', '生图']] as const).map(([id, label]) => <button key={id} type="button" aria-pressed={modelKind === id} onClick={() => changeServiceKind(id)}>{label}</button>)}</div></div>}
-        {settingsSection === 'local' ? <div className="config-index-list">{([['appearance','外观与动效'], ['connection','版本与连接']] as const).map(([id, label], index) => <button key={id} type="button" className="config-index-item config-local-anchor" data-selected={localAnchor === id} aria-current={localAnchor === id ? 'true' : undefined} onClick={() => { setLocalAnchor(id); document.getElementById(`config-local-${id}`)?.scrollIntoView({ block: 'start' }); }}><small>{String(index + 1).padStart(2, '0')}</small><strong>{label}</strong></button>)}</div>
+        {settingsSection === 'local' ? <div className="config-index-list">{([['appearance','外观与动效'], ['network','网络代理'], ['connection','版本与连接']] as const).map(([id, label], index) => <button key={id} type="button" className="config-index-item config-local-anchor" data-selected={localAnchor === id} aria-current={localAnchor === id ? 'true' : undefined} onClick={() => { setLocalAnchor(id); document.getElementById(`config-local-${id}`)?.scrollIntoView({ block: 'start' }); }}><small>{String(index + 1).padStart(2, '0')}</small><strong>{label}</strong></button>)}</div>
           : catalogKind && <ServiceIndex kind={catalogKind} entries={indexEntries} selected={selectedResource} loading={catalogLoading} onSelect={id => { if (id !== selectedResource) afterSheetClose(() => setSelectedResource(id)); }} onAdd={addCatalogItem}/>}
       </aside>}
       <nav className="config-tabs" aria-label={roleActive ? '角色配置分区' : '设置分区'} onKeyDown={event => {
@@ -736,6 +737,7 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
             }}/>}
           {settingsActive && settingsSection === 'local' && <div className="config-prose config-local-page"><header className="config-sec-head"><h2 tabIndex={-1}>本机</h2></header>
             <div className="config-grp" id="config-local-appearance"><div className="config-grp-label"><b>外观与动效</b></div><div className="config-grp-fields"><Field label="动效偏好"><Select value={motion.preference} onChange={event => motion.select(event.target.value as MotionPreference)}><option value="system">跟随系统</option><option value="reduced">减少动效</option><option value="full">完整动效</option></Select></Field></div></div>
+            <NetworkProxyGroup active={settingsActive && settingsSection === 'local'}/>
             <MemoryEmbeddingGroup active={settingsActive && settingsSection === 'local'} models={resources.filter(item => item.kind === 'model' && item.enabled).map(item => ({ resourceId: item.resourceId, name: item.name, protocol: typeof item.config?.protocol === 'string' ? item.config.protocol : undefined }))}/>
             <div className="config-grp" id="config-local-connection"><div className="config-grp-label"><b>版本与连接</b></div><div className="config-grp-fields config-local-values">
               <div><span>资源读取</span><StatusDot status={resourceError ? 'error' : catalogReady.resources ? 'ok' : 'off'} label={resourceError ? T26.failed : catalogReady.resources ? T26.connected : '正在读取…'}/><SettingsRefresh label="刷新资源读取" success="资源读取已刷新" disabled={!catalogReady.resources} onRefresh={async signal => {

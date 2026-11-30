@@ -7,6 +7,7 @@
 
 import { createHash } from "node:crypto";
 import type { ModelUsage } from "../../domain/model.js";
+import { outboundFetch } from "../../model/outbound-fetch.js";
 
 /** Embedding 响应体上限：16 MiB，防止恶意或异常服务返回超大正文拖垮进程。 */
 export const MAX_EMBEDDING_RESPONSE_BYTES = 16 * 1024 * 1024;
@@ -175,7 +176,8 @@ export class HttpOpenAiEmbeddingPort implements EmbeddingPort {
       ? AbortSignal.any([signal, controller.signal])
       : controller.signal;
     try {
-      const response = await fetch(`${this.baseUrl}/embeddings`, {
+      // DL-209：Embedding 与对话共用同一条出站策略（经唯一出站入口，不直接调 fetch）。
+      const response = await outboundFetch(`${this.baseUrl}/embeddings`, {
         method: "POST",
         headers: {
           "content-type": "application/json",
