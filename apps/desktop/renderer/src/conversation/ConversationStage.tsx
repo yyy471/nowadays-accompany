@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { PerformanceSnapshot, PerfScene } from './performance';
 import type { PerfRow } from './history';
 import { spriteForRow } from './window-model';
-import { Button, useMotionPolicy } from '../ui';
+import { IconButton, useMotionPolicy } from '../ui';
 import { PhotoDevelopment } from '../ui/photo-development';
 
 export interface StageSources {
@@ -61,7 +61,7 @@ function decodeImage(src: string): Promise<void> {
 }
 
 /** 双缓冲图层：新图解码成功后淡入，旧图留在非活动缓冲槽。 */
-function CrossfadeLayer({ src, alt, className, onDecodeError, onReady }: { src: string | null; alt: string; className: string; onDecodeError?: (src: string) => void; onReady?: (src: string) => void }) {
+function CrossfadeLayer({ src, alt, className, sceneAsset, onDecodeError, onReady }: { src: string | null; alt: string; className: string; sceneAsset?: string | null; onDecodeError?: (src: string) => void; onReady?: (src: string) => void }) {
   const [slots, setSlots] = useState<[string, string]>([src ?? '', '']);
   const [active, setActive] = useState(0);
   const generation = useRef(0);
@@ -90,8 +90,8 @@ function CrossfadeLayer({ src, alt, className, onDecodeError, onReady }: { src: 
   }, [src, slots, active]);
   const first = active === 0;
   return <div className={className} aria-hidden="true">
-    {slots[0] ? <img className={`layer-image${first ? ' active' : ''}`} src={slots[0]} alt={first ? alt : ''} onError={() => onDecodeError?.(slots[0])} /> : null}
-    {slots[1] ? <img className={`layer-image${first ? '' : ' active'}`} src={slots[1]} alt={first ? '' : alt} onError={() => onDecodeError?.(slots[1])} /> : null}
+    {slots[0] ? <img className={`layer-image${first ? ' active' : ''}`} data-scene-art={first && slots[0] === sceneAsset || undefined} src={slots[0]} alt={first ? alt : ''} onError={() => onDecodeError?.(slots[0])} /> : null}
+    {slots[1] ? <img className={`layer-image${first ? '' : ' active'}`} data-scene-art={!first && slots[1] === sceneAsset || undefined} src={slots[1]} alt={first ? '' : alt} onError={() => onDecodeError?.(slots[1])} /> : null}
   </div>;
 }
 
@@ -107,6 +107,9 @@ export function ConversationStage({
   waitingText,
   notice,
   onDismiss,
+  onExpand,
+  sceneExpanded = false,
+  frameLoading = false,
   regenerating, sceneFailure,
   characterFrame,
 }: {
@@ -118,12 +121,15 @@ export function ConversationStage({
   live: boolean;
   /** 上一段为动作时点亮舞台提示。 */
   cue: boolean;
-  /** 角色已有衣柜但尚未选定首套服饰或外观仍在同步时，先只显示背景与过渡提示，避免闪现主题占位图。 */
+  /** 外观同步中或尚未选装且缺少可用预览时，在空舞台上显示过渡提示。 */
   waitingOutfit?: boolean;
   waitingText?: string;
   /** 外观缺项提示（如缺少主页立绘或差分）。在舞台上就地呈现，不额外占用对话行。 */
   notice?: string | null;
   onDismiss: () => void;
+  onExpand?: (scene: PerfScene) => void;
+  sceneExpanded?: boolean;
+  frameLoading?: boolean;
   regenerating: boolean;
   sceneFailure?: string | null;
   /** 父层预解码好的句段角色图；回看冻结时父层不更新该值。 */
@@ -136,6 +142,7 @@ export function ConversationStage({
   const poseId = spriteForRow(snapshot.messages, current);
   const [failedSources, setFailedSources] = useState<ReadonlySet<string>>(() => new Set());
   const [readySceneAsset, setReadySceneAsset] = useState<string | null>(null);
+  const [failedFullSceneAsset, setFailedFullSceneAsset] = useState<string | null>(null);
   const poseUrl = poseId !== null ? sources.resolveSprite?.(poseId) ?? null : null;
   const frameUrl = characterFrame?.url ?? null;
   // 父层接入同步帧管理时（characterFrame 为 undefined 表示未接入）由它决定当前差分是否可直出。
@@ -153,6 +160,8 @@ export function ConversationStage({
   const directUrl = frameUrl !== null && frameUrl.length > 0 && !failedSources.has(frameUrl) ? frameUrl : null;
   const characterUrl = firstUsableCharacter(chain, failedSources);
   const sceneAsset = visible?.assetUrl ?? null;
+  const showFullScene = full && sceneAsset !== null && failedFullSceneAsset !== sceneAsset;
+  const fullSceneReady = showFullScene && readySceneAsset === sceneAsset;
   const backgroundSrc = visible && !full ? (sceneAsset ?? sources.backgroundUrl) : sources.backgroundUrl;
   const showCue = !policy.reduced && current?.action && live && cue;
   // 任一层图片读取失败时标记该地址，下一次渲染继续尝试后面的回退图。
@@ -165,8 +174,10 @@ export function ConversationStage({
       return next;
     });
   };
-  return <section className="dialogue-stage" data-scene={visible?.mode ?? ''} aria-label="背景与角色独立的演出画布">
-    <CrossfadeLayer className="dialogue-background" src={backgroundSrc} alt="" onReady={src => { if (!full && src === sceneAsset) setReadySceneAsset(src); }} />
+  return <section className="dialogue-stage" data-scene={visible?.mode ?? ''} data-scene-expanded={sceneExpanded || undefined}
+    data-full-scene={showFullScene || undefined} data-full-scene-ready={fullSceneReady || undefined}
+    data-stage-loading={frameLoading || undefined} aria-label="背景与角色独立的演出画布">
+    <CrossfadeLayer className="dialogue-background" src={backgroundSrc} sceneAsset={full ? null : sceneAsset} alt="" onReady={src => { if (!full && src === sceneAsset) setReadySceneAsset(src); }} />
     {directUrl
       ? <div className="dialogue-character" aria-hidden="true">
         <img key={characterFrame?.key ?? directUrl} className="layer-image active" src={directUrl} alt="角色立绘"
@@ -177,14 +188,17 @@ export function ConversationStage({
       {!policy.reduced ? <span className="dialogue-waiting-dots" aria-hidden="true"><i /><i /><i /></span> : null}
       <span>{waitingText || '角色正在换装，即将赶来…'}</span>
     </div> : null}
-    {full && sceneAsset ? <div className="dialogue-scene-full"><img src={sceneAsset} alt="过场图" onLoad={() => setReadySceneAsset(sceneAsset)} /></div> : null}
-    {visible && sceneAsset && readySceneAsset === sceneAsset && !regenerating && !sceneFailure ? <PhotoDevelopment key={sceneAsset} state="developed" /> : null}
+    {showFullScene && sceneAsset ? <div className="dialogue-scene-full"><img src={sceneAsset} data-scene-art alt="过场图"
+      onLoad={() => setReadySceneAsset(sceneAsset)} onError={() => setFailedFullSceneAsset(sceneAsset)} /></div> : null}
+    {visible && sceneAsset && !sceneExpanded && readySceneAsset === sceneAsset && !regenerating && !sceneFailure ? <PhotoDevelopment key={sceneAsset} state="developed" /> : null}
     {/* 外观缺项提示贴在舞台左下角，仍可被看见，但不单独占据对话区的行（DL/G3）。 */}
     {notice ? <p className="dialogue-stage-note" role="status">{notice}</p> : null}
     <div key={showCue ? current?.id : undefined} className="dialogue-stage-cue" aria-hidden="true" data-live={showCue ? 'cue' : ''} />
-    {/* 舞台只保留图片与收起；生成、查看和重画统一迁至所属回复末尾（DL-189）。 */}
+    {/* 生成、查看与重画仍在所属回复末尾，舞台仅提供画面操作。 */}
     {visible ? <div className="dialogue-scene-actions">
-      <Button size="sm" className="dialogue-scene-dismiss" onClick={onDismiss}>收起过场图</Button>
+      {sceneAsset && readySceneAsset === sceneAsset && failedFullSceneAsset !== sceneAsset && onExpand
+        ? <IconButton icon="expand" label="展开画面" size={16} aria-haspopup="dialog" onClick={() => onExpand(visible)} /> : null}
+      <IconButton icon="close" label="收起过场图" size={16} className="dialogue-scene-dismiss" onClick={onDismiss} />
     </div> : null}
   </section>;
 }

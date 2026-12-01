@@ -255,9 +255,11 @@ test("故事自动推进守卫：内部自主窗口被拒绝，历史自定义�
 });
 
 test("故事自动推进成功：无用户气泡、模式快照与 SSE 意图关联", async () => {
+  const content = "雨停之后，她推开了窗。“你听，雨停了。”\n院子里传来鸟鸣。";
   const fixture = createFixture([
     [
-      { type: "text_delta", text: "雨停之后，她推开了窗。" },
+      { type: "text_delta", text: "雨停之后，她推开了窗。“你听，" },
+      { type: "text_delta", text: "雨停了。”\n院子里传来鸟鸣。" },
       { type: "completed", stopReason: "stop" },
     ],
   ]);
@@ -287,15 +289,26 @@ test("故事自动推进成功：无用户气泡、模式快照与 SSE 意图关
     assert.equal(items.filter((item) => item.sender === "user").length, 0);
     assert.deepEqual(
       items.filter((item) => item.sender === "assistant").map((item) => item.content),
-      ["雨停之后，她推开了窗。"],
+      [content],
     );
+    const segments = page.segments as Array<{ kind: string; text: string; segmentId: string }>;
+    assert.deepEqual(segments.map(({ kind, text }) => [kind, text]), [
+      ["narration", "雨停之后，她推开了窗。"],
+      ["speech", "“你听，雨停了。”"],
+      ["narration", "院子里传来鸟鸣。"],
+    ]);
+    const firstStreamed = withStorage(fixture, (storage) => storage.business.db.prepare(
+      "SELECT payload_json FROM execution_stream_events WHERE role_id = ? AND event_type = 'message_segments' ORDER BY stream_event_id LIMIT 1",
+    ).get(fixture.roleId) as { payload_json: string });
+    const streamed = JSON.parse(firstStreamed.payload_json).segments as Array<{ segmentId: string }>;
+    assert.deepEqual(streamed.map(({ segmentId }) => segmentId), segments.slice(0, 2).map(({ segmentId }) => segmentId));
 
     // 业务库：无用户消息行、执行固化故事模式并关联意图、意图已完成。
     const facts = readExecutionFacts(fixture);
     assert.equal(facts.userMessageCount, 0);
     assert.equal(facts.dialogueMode, "story");
     assert.equal(facts.storyIntentId, intent.intentId);
-    assert.equal(facts.replyContent, "雨停之后，她推开了窗。");
+    assert.equal(facts.replyContent, content);
     const intentStatus = withStorage(fixture, (storage) =>
       (
         storage.business.db

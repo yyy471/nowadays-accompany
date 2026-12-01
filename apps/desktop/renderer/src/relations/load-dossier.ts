@@ -5,7 +5,7 @@ import { displayOutfit } from '../components/role-face-image';
 import { diaryParagraphs, diaryTitle, formatExperienceDate, stateLines, stateSentence, type RelationDiary, type RelationPacket } from './dossier';
 
 interface SearchItem { type: string; id: string; title: string; snippet: string }
-interface EventDetail { title: string; summary: string; subjectiveExperience?: string; experienceDate: string; sources?: Array<{ evidenceId: string }> }
+interface EventDetail { title: string; summary: string; subjectiveExperience?: string; experienceDate: string; sources?: Array<{ evidenceId: string; consultedRoleId?: string }> }
 interface DiaryRecord { diaryId: string; experienceDate: string }
 interface DiaryDetail { content: string; experienceDate: string }
 interface SummaryDetail { topic?: string; summary: string; experienceDate: string }
@@ -80,13 +80,16 @@ export async function loadRelationPacket(
         const events = await Promise.all(eventHits.map(async hit => {
           try {
             const detail = await api<EventDetail>(`/v1/roles/${encodeURIComponent(roleId)}/memory/events/${encodeURIComponent(hit.id)}`, { signal });
+            const sources = detail.sources ?? [];
+            const lookups = sources.filter(source => source.consultedRoleId && source.consultedRoleId !== roleId);
             return {
               id: hit.id,
               date: formatExperienceDate(detail.experienceDate),
               title: detail.title || hit.title,
               summary: detail.summary || hit.snippet,
               subjective: (detail.subjectiveExperience || '').trim(),
-              evidenceIds: (detail.sources ?? []).map(source => source.evidenceId).filter(Boolean)
+              evidenceIds: [...new Set([...lookups, ...sources].map(source => source.evidenceId).filter(Boolean))],
+              consultedRoleIds: [...new Set(lookups.map(source => source.consultedRoleId!))]
             };
           } catch {
             return { id: hit.id, date: '', title: hit.title, summary: hit.snippet, subjective: '', evidenceIds: [] };

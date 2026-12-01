@@ -15,8 +15,8 @@ import { isFirstActivation, wakeText } from '../feed/wake-label';
 import { useRoleActivity, type RoleActivityView } from '../activity/role-activity';
 import type { RoleListItem } from '../types';
 import {
-  loadFeed, loadUpcoming, loadTranscript, upcomingForRole, orderedExchangeTurns, messageKey, awaitingReplyFor, type Exchange, type ExchangeTurn,
-  type Activity, type FeedData, type MemoryBatch, type SharedMessage, type Task, type Wake,
+  loadFeed, loadUpcoming, loadTranscript, upcomingForRole, orderedExchangeTurns, messageKey, awaitingReplyFor, isInternalWakeId, type Exchange, type ExchangeTurn,
+  type Activity, type FeedData, type SharedMessage, type Task, type Wake,
 } from '../feed/data';
 
 type FeedType = 'exchange' | 'share' | 'activity' | 'wake' | 'system';
@@ -28,7 +28,6 @@ type FeedEvent = {
   exchange?: Exchange;
   wake?: Wake;
   activity?: Activity;
-  batch?: MemoryBatch;
   roleActivity?: RoleActivityView;
 };
 type Range = 'today' | 'week' | 'all';
@@ -127,10 +126,6 @@ function eventList(data: FeedData, roleActivities: readonly RoleActivityView[]):
       at: data.messages[messageKey(activity.roleId, activity.sharedMessageId ?? '')]?.createdAt ?? activity.startedAt,
       type: activity.sharedMessageId ? 'share' as const : 'activity' as const, activity,
     })),
-    ...data.batches.map(batch => ({
-      id: JSON.stringify([batch.roleId, 'memory', batch.batchId]), roleId: batch.roleId,
-      at: batch.finishedAt ?? batch.startedAt, type: 'system' as const, batch,
-    })),
     ...roleActivities.filter(role => role.state === 'stopped' && role.confirmedAt).map(role => ({
       id: JSON.stringify([role.roleId, 'stop', role.confirmedAt]), roleId: role.roleId,
       at: role.confirmedAt!, type: 'system' as const, roleActivity: role,
@@ -163,12 +158,6 @@ function wakeStatus(wake: Wake, role?: RoleActivityView): Status {
   if (wake.status === 'claimed') return { status: 'off', label: '执行中', pulse: true };
   if (wake.lastErrorCode) return { status: 'error', label: '执行失败' };
   return { status: 'ok', label: '已执行', bare: true, faint: true };
-}
-function batchStatus(batch: MemoryBatch): Status {
-  if (batch.status === 'failed') return { status: 'error', label: '整理失败' };
-  if (batch.status === 'partial') return { status: 'off', label: '部分未完成' };
-  if (batch.status === 'running') return { status: 'off', label: '整理中', pulse: true };
-  return { status: 'ok', label: '已整理', bare: true, faint: true };
 }
 function dateKey(value: string | Date): string {
   const date = new Date(value);
@@ -261,9 +250,6 @@ function EventContent({ event, message, task }: { event: FeedEvent; message?: Sh
   if (event.activity) {
     const goal = isFirstActivation(event.activity) ? '从这时起开始记录活动。' : task?.goal;
     return <p className={!event.activity.summary ? 'feed-muted' : ''}>{event.activity.summary || goal || '—'}</p>;
-  }
-  if (event.batch) {
-    return <p>整理了一批记忆 <span className="feed-number">第 {event.batch.inputFromSequence}–{event.batch.inputToSequence} 条消息</span></p>;
   }
   if (event.roleActivity) return <p>不再产生新的活动，已排的安排保留</p>;
   if (event.wake) {
@@ -472,7 +458,7 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
       if (changed.has('wake') || changed.has('role_activity')) {
         feed.reload();
         upcoming.reload();
-      } else if (changed.has('activity') || changed.has('exchange') || changed.has('memory')) {
+      } else if (changed.has('activity') || changed.has('exchange')) {
         feed.reload();
       }
       // 活动状态已拆到共享快照，角色启停事件需同步刷新 Provider。
@@ -594,7 +580,6 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
   const awaitingFor = (event: FeedEvent) => awaitingReplyFor(event.activity, event.activity ? taskFor(event.roleId, event.activity.taskId) : undefined);
   const showStatus = (event: FeedEvent): Status | null => {
     if (event.activity) return activityStatus(event.activity, taskFor(event.roleId, event.activity.taskId), stateFor(event.roleId));
-    if (event.batch) return batchStatus(event.batch);
     if (event.roleActivity) return { status: 'off', label: '已停止' };
     if (event.wake?.kind === 'budget_resume') return { status: 'off', label: '额度用尽' };
     if (event.wake) return wakeStatus(event.wake, stateFor(event.roleId));
@@ -677,38 +662,32 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
     if (selected.exchange) {
       const exchange = selected.exchange;
       detailRows.push(['话题', exchange.topic], ['状态', {active: '进行中', completed: '已结束', failed: '未完成', cancelled: '已取消'}[exchange.status]]);
-      if (exchange.reason) detailRows.push(['原因', errorDescriptions.get(exchange.reason) || exchange.reason]);
+      if (exchange.reason) detailRows.push(['原因', errorDescriptions.get(exchange.reason) || '这次往来已中止。']);
     } else if (selected.activity) {
       const activity = selected.activity;
       const task = taskFor(selected.roleId, activity.taskId);
       const wake = wakeFor(selected.roleId, activity.wakeId);
+      const internal = isInternalWakeId(activity.wakeId);
+      if (!internal) detailRows.push(['任务目标', isFirstActivation(activity) ? '首次活动' : task?.goal || '—']);
       detailRows.push(
-        ['任务目标', isFirstActivation(activity) ? '首次活动' : task?.goal || '—'], ['状态', status && <StatusView value={status} visible/>],
+        ['状态', status && <StatusView value={status} visible/>],
         ['开始', dateTime(activity.startedAt)], ['结束', dateTime(activity.finishedAt)],
       );
       if (activity.finishedAt) detailRows.push(['用时', duration(activity.startedAt, activity.finishedAt)]);
-      detailRows.push(['摘要', activity.summary || '没有留下摘要']);
+      if (!internal) detailRows.push(['摘要', activity.summary || '没有留下摘要']);
       if (selected.type === 'share' && !chatTarget(selected)) detailRows.push(['分享原文', '不可用']);
       const code = wake?.lastErrorCode || (task?.waitReason === 'CIRCUIT_BREAKER' ? task.endReason || 'TASK_CIRCUIT_BREAKER' : null);
-      if (code) detailRows.push(['错误码', <><code>{code}</code> {errorDescriptions.get(code)}</>]);
+      if (code && !internal) detailRows.push(['原因', errorDescriptions.get(code) || '活动暂时无法继续。']);
       if (wake) detailRows.push(isFirstActivation(wake)
         ? ['来自', `首次活动 · ${dateTime(wake.scheduledAt)}`]
-        : ['来自安排', `${dateTime(wake.scheduledAt)} · ${wake.intent}`]);
+        : ['来自安排', `${dateTime(wake.scheduledAt)} · ${wakeText(wake)}`]);
     } else if (selected.wake) {
       const wake = selected.wake;
       detailRows.push(
-        isFirstActivation(wake) ? ['类型', '首次活动'] : ['意图', wake.intent], ['预定唤醒', dateTime(wake.scheduledAt)],
+        isFirstActivation(wake) ? ['类型', '首次活动'] : ['安排', wakeText(wake)], ['预定时间', dateTime(wake.scheduledAt)],
         ['安排于', dateTime(wake.createdAt)], ['状态', status && <StatusView value={status} visible/>],
       );
-      if (wake.lastErrorCode) detailRows.push(['错误码', <><code>{wake.lastErrorCode}</code> {errorDescriptions.get(wake.lastErrorCode)}</>]);
-    } else if (selected.batch) {
-      const batch = selected.batch;
-      detailRows.push(
-        ['范围', `第 ${batch.inputFromSequence}–${batch.inputToSequence} 条消息`],
-        ['状态', status && <StatusView value={status} visible/>], ['尝试', `${batch.attemptCount} 次`],
-        ['开始', dateTime(batch.startedAt)], ['结束', dateTime(batch.finishedAt)],
-      );
-      if (batch.lastErrorCode) detailRows.push(['错误码', <><code>{batch.lastErrorCode}</code> {errorDescriptions.get(batch.lastErrorCode)}</>]);
+      if (wake.lastErrorCode) detailRows.push(['原因', errorDescriptions.get(wake.lastErrorCode) || '这次安排执行失败。']);
     } else if (selected.roleActivity) {
       detailRows.push(
         ['请求停止', dateTime(selected.roleActivity.requestedAt)],

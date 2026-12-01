@@ -57,6 +57,15 @@ const server = http.createServer((req, res) => {
     return json(res, { error: { code: 'ROLE_ACTIVITY_STOPPED', message: '角色活动已停止，请先恢复活动' } }, 409);
   }
   if (p.endsWith('/voice')) return json(res, { voice: null });
+  if (p.endsWith('/windows/w1/scene-state')) return json(res, {
+    roleId: role.roleId, windowId: 'w1', dialogueMode: 'chat', explicitEnabled: true, enabled: true,
+    version: 1, lastMessageId: null, updatedAt: date, busy: false,
+    state: {
+      timeAndScene: { clockMode: 'realtime', storyTime: '', location: '书房', subLocation: '', fixedAppearance: '', weather: '', lightingAndEnv: '' },
+      present: [], spatialRelations: '', characterProfiles: [], goals: [], relationshipAndTone: { tone: '', relationshipDynamics: '' },
+      userLocked: { windowRules: [], protagonistAppearance: '' }, notes: [],
+    },
+  });
   if (p.endsWith('/windows')) return json(res, { items: ['w1', 'w2'].map((windowId, i) => ({ windowId, roleId: role.roleId, kind: i ? 'custom' : 'main', source: 'nowadays', createdAt: date, updatedAt: date })) });
   if (p.endsWith('/events')) { res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', 'access-control-allow-origin': '*' }); res.write(': connected\n\n'); streams.add(res); res.on('close', () => streams.delete(res)); return; }
   if (p === '/v1/roles/b/windows/w2/segments/s1/speech') { speechResponse = res; return; }
@@ -82,6 +91,30 @@ async function pressKey(key, windowsVirtualKeyCode) {
   const params = { key, code: key, windowsVirtualKeyCode };
   await cmd('Input.dispatchKeyEvent', { ...params, type: 'keyDown', text: key === 'Enter' ? '\r' : undefined });
   await cmd('Input.dispatchKeyEvent', { ...params, type: 'keyUp' });
+}
+async function verifySettingsExit(openerLabel, contentSelector) {
+  const opener = `document.querySelector('[aria-label="${openerLabel}"]')`;
+  const panel = 'document.querySelector(".ui-modal-panel[aria-modal=true]")';
+  await ev(`${opener}.focus(); ${opener}.click()`);
+  await until(() => ev(`${panel}?.querySelector(${JSON.stringify(contentSelector)}) && ${panel}.getAnimations().length === 0`));
+  const final = await ev(`(async () => {
+    const panel = ${panel};
+    const backdrop = panel.parentElement;
+    const content = panel.querySelector(${JSON.stringify(contentSelector)});
+    panel.querySelector('[aria-label="关闭弹窗"]').click();
+    while (!backdrop.dataset.closing) await new Promise(resolve => requestAnimationFrame(resolve));
+    const contentRetained = panel.contains(content);
+    const fade = panel.getAnimations().find(animation => animation.effect.getKeyframes().at(-1)?.opacity === '0');
+    await fade.finished;
+    return {
+      contentRetained,
+      panelOpacity: panel.isConnected ? Number(getComputedStyle(panel).opacity) : 0,
+      backdropOpacity: backdrop.isConnected ? Number(getComputedStyle(backdrop).opacity) : 0,
+    };
+  })()`);
+  assert.equal(final.contentRetained, true, `${openerLabel}应保留内容直到退场结束`);
+  assert.ok(final.panelOpacity <= 0.01 && final.backdropOpacity <= 0.01, `${openerLabel}关闭时透明度回跳 ${JSON.stringify(final)}`);
+  await until(() => ev(`!${panel} && document.activeElement === ${opener}`));
 }
 async function verifyOfflineRecovery() {
   const dock = label => ev(`[...document.querySelectorAll('.ui-dock-item')].find(item => item.textContent.includes(${JSON.stringify(label)})).click()`);
@@ -322,6 +355,9 @@ async function run() {
     await shot(width === 1280 ? 'desktop.png' : `desktop-${width}.png`);
   }
   assert.equal(await ev("!!document.querySelector('.dialogue-topbar')"), false);
+  await cmd('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
+  await verifySettingsExit('演出设置', '.dialogue-settings-options');
+  await verifySettingsExit('场景与故事状态', '.dialogue-scene-state-body');
   await ev("document.querySelector('[aria-label=演出设置]').click()");
   await until(() => ev("[...document.querySelectorAll('[role=dialog]')].some(x=>x.textContent.includes('演出设置'))"));
   await ev("[...document.querySelectorAll('.dialogue-option')].find(x=>x.textContent.includes('隐藏底部导航栏')).querySelector('input').click()");

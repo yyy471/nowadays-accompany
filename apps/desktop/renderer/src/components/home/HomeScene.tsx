@@ -41,7 +41,7 @@ export function HomeScene({ outfitHomeUrl, outfitName, hasOutfits, ready }: { ou
   }, []);
   useEffect(() => {
     let current = true;
-    // 两套本地原画预解码；冷加载时保留上一套完整插画，避免空白或只换一半。
+    // 当前主题优先解码，另一套原画等首屏稳定后再预热。
     const warm = (selected: typeof preset) => {
       let ready = artReady.current.get(selected);
       if (!ready) {
@@ -54,9 +54,17 @@ export function HomeScene({ outfitHomeUrl, outfitName, hasOutfits, ready }: { ou
       return ready;
     };
     reset();
-    void warm(preset).then(() => { if (current) { setArtPreset(preset); setFailed(false); } }).catch(() => { if (current) setFailed(true); });
-    void warm(preset === 'nightwave' ? 'daylight' : 'nightwave').catch(() => {});
-    return () => { current = false; };
+    let idle: number | undefined;
+    void warm(preset).then(() => {
+      if (!current) return;
+      setArtPreset(preset);
+      setFailed(false);
+      idle = window.requestIdleCallback?.(() => { void warm(preset === 'nightwave' ? 'daylight' : 'nightwave').catch(() => {}); });
+    }).catch(() => { if (current) setFailed(true); });
+    return () => {
+      current = false;
+      if (idle !== undefined) window.cancelIdleCallback?.(idle);
+    };
   }, [preset]);
   useEffect(() => {
     let active = true;

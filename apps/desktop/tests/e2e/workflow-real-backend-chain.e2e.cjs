@@ -380,7 +380,7 @@ async function pressKey(key, windowsVirtualKeyCode, modifiers = 0) {
 }
 async function sceneActionStyles() {
   return ev(`(() => {
-    const dismiss = document.querySelector('.dialogue-scene-actions .btn');
+    const dismiss = document.querySelector('.dialogue-scene-dismiss');
     // 用同一画布上实际渲染的 1px 细线校准系统缩放带来的设备像素取整。
     const reference = document.createElement('span');
     reference.style.cssText = 'position: absolute; visibility: hidden; border-top: 1px solid var(--nd-semantic-color-line-control)';
@@ -388,8 +388,14 @@ async function sceneActionStyles() {
     const referenceBorder = getComputedStyle(reference).borderTop;
     reference.remove();
     const style = getComputedStyle(dismiss);
-    return { background: style.backgroundColor, color: style.color, border: style.borderTop, referenceBorder,
-      shadow: style.boxShadow, backdrop: style.backdropFilter };
+    const canvas = document.createElement('canvas');
+    const paint = canvas.getContext('2d');
+    paint.fillStyle = style.backgroundColor;
+    paint.fillRect(0, 0, 1, 1);
+    const bounds = dismiss.getBoundingClientRect();
+    return { background: style.backgroundColor, opacity: paint.getImageData(0, 0, 1, 1).data[3] / 255,
+      border: style.borderTop, referenceBorder, radius: parseFloat(style.borderTopLeftRadius),
+      width: bounds.width, height: bounds.height, backdrop: style.backdropFilter };
   })()`);
 }
 async function request(route, options = {}) {
@@ -1193,16 +1199,20 @@ async function run() {
   const nightAction = await sceneActionStyles();
   assert.notEqual(daylightAction.background, nightAction.background);
   for (const style of [daylightAction, nightAction]) {
-    assert.match(style.background, /^rgb\(/, '纸面需遮住图像底色');
+    assert.ok(style.opacity > 0.8, '贴图图标需要可辨认的底色');
     assert.ok(parseFloat(style.border) > 0, '场景操作需保留可见描边');
     assert.equal(style.border, style.referenceBorder, '细实线应与同一画布上的 1px 设计描边一致');
-    assert.notEqual(style.shadow, 'none');
+    assert.equal(style.width, style.height, '图标按键应保持圆形');
+    assert.ok(style.radius >= style.width / 2, '图标按键应保持圆形');
     assert.equal(style.backdrop, 'none');
   }
   assert.equal(await ev(`(() => {
     const stage = document.querySelector('.dialogue-stage').getBoundingClientRect();
-    const button = document.querySelector('.dialogue-scene-actions .btn').getBoundingClientRect();
-    return button.left > stage.left && button.right < stage.right && button.top > stage.top && button.bottom < stage.bottom;
+    const buttons = [...document.querySelectorAll('.dialogue-scene-actions .ui-icon-button')];
+    return buttons.length === 2 && buttons.every(element => {
+      const button = element.getBoundingClientRect();
+      return button.left > stage.left && button.right < stage.right && button.top > stage.top && button.bottom < stage.bottom;
+    });
   })()`), true, '窄窗下收起操作应可达');
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   await clickWhen("document.querySelectorAll('.ui-theme-switcher button')[0]");
@@ -1253,6 +1263,8 @@ async function run() {
     return rows.length > 0 && views.length === 1 && views[0].getAttribute('aria-label') === '查看背景图' && regens.length === 1
       && document.querySelector('.dialogue-stage').dataset.scene === 'background';
   })()`), 'one-scene-per-reply-across-layers');
+  await until(() => ev("!!document.querySelector('.dialogue-background img.active[data-scene-art]')"), 'background-scene-ready');
+  assert.equal(await ev("getComputedStyle(document.querySelector('.dialogue-character')).visibility"), 'visible', '只换背景时角色立绘仍参与演出');
   await clickWhen("document.querySelector('.dialogue-history-button')");
   await until(() => ev("document.querySelectorAll('.dialogue-history .dialogue-scene-chip').length === 1 && document.querySelector('.dialogue-history .dialogue-scene-chip').textContent === '查看背景图'"), 'one-scene-in-history');
   await clickWhen("document.querySelector('.dialogue-history-close')");

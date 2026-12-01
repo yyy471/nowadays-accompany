@@ -40,26 +40,3 @@ export function useRoleFaces(roleIds: readonly string[], active: boolean): Recor
   }, [active, ids]);
   return faces;
 }
-
-const warmed = new Set<string>();
-
-/**
- * 预取头像：把图和地址提前放进浏览器缓存，切角色时不必等解码。
- * 只预热一次，失败下次还能重试。
- */
-export async function preloadRoleFace(roleId: string): Promise<void> {
-  if (warmed.has(roleId)) return;
-  warmed.add(roleId);
-  try {
-    const face = await roleFace(roleId);
-    if (!face) { warmed.delete(roleId); return; }
-    await new Promise<void>(resolve => {
-      const image = new Image();
-      image.onload = () => resolve();
-      image.onerror = () => resolve();
-      image.src = face.url;
-    });
-  } catch {
-    warmed.delete(roleId);
-  }
-}

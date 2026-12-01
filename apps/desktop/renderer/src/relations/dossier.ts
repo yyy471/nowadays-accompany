@@ -39,6 +39,7 @@ export interface RelationEvent {
   summary: string;
   subjective: string;
   evidenceIds: string[];
+  consultedRoleIds?: string[];
 }
 export interface RelationDiary {
   id: string;

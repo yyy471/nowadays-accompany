@@ -328,14 +328,26 @@ export class MemoryEventStore {
     this.getEvent(roleId, eventId);
     const rows = this.db
       .prepare(
-        `SELECT er.*
+        `SELECT er.*, CASE WHEN json_valid(tc.args_json)
+                     THEN json_extract(tc.args_json, '$.roleId') END AS consulted_role_id
          FROM memory_event_sources s
          JOIN evidence_records er ON er.evidence_id = s.evidence_id
+         LEFT JOIN tool_calls tc ON tc.tool_call_id = er.source_id
+           AND er.source_kind = 'tool_result' AND er.source_status = 'success'
+           AND tc.tool_name = 'app_role_records_query'
          WHERE s.event_id = ? AND er.role_id = ?
          ORDER BY er.role_sequence ASC`,
       )
-      .all(eventId, roleId) as EvidenceRow[];
-    return rows.map(row => ({ ...mapEventSource(row), sender: readEvidenceMessageContext(this.db, row.source_kind, row.source_id).sender }));
+      .all(eventId, roleId) as Array<EvidenceRow & { consulted_role_id: unknown }>;
+    return rows.map(row => {
+      const consultedRoleId = row.consulted_role_id;
+      return {
+        ...mapEventSource(row),
+        sender: readEvidenceMessageContext(this.db, row.source_kind, row.source_id).sender,
+        ...(typeof consultedRoleId === "string" && consultedRoleId.length > 0 && consultedRoleId !== roleId
+          ? { consultedRoleId } : {}),
+      };
+    });
   }
 
   listRefineCandidates(

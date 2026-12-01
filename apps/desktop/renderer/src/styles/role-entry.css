@@ -232,6 +232,7 @@
 .role-entry-window .config-portrait { position: absolute; inset: 0; display: block; }
 .role-entry-window .config-portrait > span { display: none; }
 .role-entry-window .config-portrait img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: 50% 18%; }
+.role-entry-col:not(.on) .role-entry-window .config-portrait img { object-fit: contain; object-position: center bottom; }
 
 .role-entry-glyph {
   position: absolute;
@@ -250,9 +251,6 @@
   background: radial-gradient(120% 90% at 50% 40%, var(--nd-semantic-color-canvas) 55%, color-mix(in srgb, var(--nd-semantic-color-canvas) 88%, var(--nd-semantic-color-text) 12%));
 }
 .role-entry-window:has(.config-portrait img) .role-entry-glyph { opacity: 0; }
-
-/* 大胸像只保留当前角色：换人时整块重挂，旧图立即移除，不做跨角色交叉淡出。 */
-.role-entry-bust { position: absolute; inset: 0; }
 
 .role-entry-foot {
   position: relative;

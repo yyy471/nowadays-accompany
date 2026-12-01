@@ -118,12 +118,16 @@
 
 - **句段切分规则**（[message-segments.ts](../../apps/backend/src/domain/message-segments.ts)）：
   - 整行 `*...*`、`旁白：`、`【旁白】` 划为 `narration`；显式旁白内若出现引号台词或 `台词：` / `对白：` 再切出 `speech`；行内 `*动作*` 与台词拆分保留原文起止偏移；短句合并门槛为 `SHORT_SEGMENT_CHARS = 8`、`MAX_MERGED_CHARS = 30`。
-  - 流式增量期间 `insertMessageSegments(..., partial=true)` 为已稳定段落提前发出 `message_segments`（`partial: true`）并保持 `segmentId`；终态提交或打断时对齐／替换未稳定末段。前端 `reconcileFinalSegments` 同步修正 `shown` 进度：若被缩短或末尾段已露出，则立即恢复输入框（`FE-R01` 闭环）。
+  - 故事模式以执行开始时记录的模式切分，默认正文是旁白，成对的中文引号及显式台词标记用于识别对白。对话区试用强调色与较重字形标记引号对白，旁白使用正文色（DL-212）。
+  - 流式增量期间 `insertMessageSegments` 为已稳定段落提前发出 `message_segments`（`partial: true`）并保持 `segmentId`；终态提交或打断时对齐／替换未稳定末段。前端 `reconcileFinalSegments` 同步修正 `shown` 进度：若被缩短或末尾段已露出，则立即恢复输入框（`FE-R01` 闭环）。
 - **异步表情与语音情绪标注与计量边界**（[segment-annotation-service.ts](../../apps/backend/src/application/conversation/segment-annotation-service.ts)）：
   - 回复正式提交（或主动分享写入）之后异步派发；不再以「存在服饰或 `sprites`」为前提，只要存在未标注句段且需立绘标注或存在 `speech` 台词段即启动标注：无当前服饰／无可用差分时仍基于角色人设、前置对话历史（`listRecentContextBefore` 包含 `sender = 'user'` 的已接收消息及已结束／被打断助手消息）、当前引擎提示（`ttsEngine`）与相邻 `narration`/`speech` 语境生成精炼语音情绪指令 `voiceEmotion`；存在有效差分时在同一调用中联合输出 `spriteAssetId` 与 `voiceEmotion`。
   - 经 `resolveClaimedModelBinding` 协调模型维护窗口与在途占用，并**在扣点与 `model_calls` 登记前先完成适配器及凭据初始化**；因此 `file:` 凭据缺失或格式错误时 `model_calls` 与自主点数均不递增（`216 R03` 终版闭环）。
   - 仅在模型调用返回合法 JSON 后按白名单校验 `spriteAssetId` 并清洗 `voiceEmotion`（非 `speech` 句段强制置 `null`）写回 `message_segments`，同时推送包含 `items[].voiceEmotion` 的 `segment_annotations` SSE 事件；任何解析异常或调用失败都只记录调用结局，**不影响已保存正文与句段展示**。
 - **立绘渲染与跨服饰回退链**（[ConversationStage.tsx](../../apps/desktop/renderer/src/conversation/ConversationStage.tsx#L88-L115) 与 [270 §1](../archive/05-model-settings-and-dialogue/270-268-progress-dialogue-model-picker.md#L5-L12)）：
+  - 对话首帧等待窗口快照与已有差分的有界解码结果。选定完整过场图后从加载阶段接管基础立绘与背景，读取失败时回到基础舞台。
+  - 「人物与背景」成图就绪后覆盖基础背景与角色立绘，图片透明部分使用舞台底色。「只换背景」保留角色层。展开期间固定正在查看的过场图，收回后继续在舞台查看（DL-215）。
+  - 首次选装前，舞台的基础角色图预览衣柜中第一套可用主页立绘。预览不提交服饰状态，实际服饰与句段演出由角色选装和后端落库确定（DL-213）。
   - 差分选取由 `spriteForRow` 按 `spriteAssetId` 应用，不强制要求句段携带 `outfitId`；同一轮无标注句段沿用同轮前一个有效差分；每一段在提交时同时固化当轮 `outfitId` 与 `homeAssetId`。
   - 舞台角色图按严格降级链取首个未触发解码错误（`failedSources`）的源：`spriteAssetId` 差分图 -> 句段当轮快照 `segmentHomeUrl`（`homeAssetId`） -> 角色当前服饰主页图 `outfitUrl` -> 主题角色底图 `themeUrl`。双缓冲 `CrossfadeLayer` 仅在新图解码完成后切槽淡入。
 

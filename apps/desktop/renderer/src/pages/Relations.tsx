@@ -51,7 +51,7 @@ function Caret() {
 function TicketBust({ name, url, onFail }: { name: string; url: string; onFail: () => void }) {
   const [ref, size] = useFrameSize<HTMLSpanElement>();
   return <span className="bust-frame" ref={ref}>
-    <BustImage src={url} alt={name ? `${name}的主页立绘` : ''} size={size} onError={onFail}/>
+    <BustImage src={url} alt={name ? `${name}的主页立绘` : ''} size={size} waitForFraming onError={onFail}/>
   </span>;
 }
 
@@ -175,7 +175,7 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
     return () => controller.abort();
   }, [currentId, loadRevision]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const willTurn = !!currentId && !motion.reduced;
     setTurning(willTurn);
     if (!willTurn) return;
@@ -321,9 +321,11 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
                 </div>}
               </div>
               <div className="portrait-mat">
-                <TicketPortrait name={profile.name} url={portraitUrl} failed={portraitFailed}
-                  loading={firstPacketRead} fallbackLabel={currentId ? '暂无立绘' : coverError || loading ? '' : '还没有角色'}
-                  onFail={() => setPortraitFailed(true)} />
+                <div className="portrait-content">
+                  <TicketPortrait name={profile.name} url={portraitUrl} failed={portraitFailed}
+                    loading={firstPacketRead} fallbackLabel={currentId ? '暂无立绘' : coverError || loading ? '' : '还没有角色'}
+                    onFail={() => setPortraitFailed(true)} />
+                </div>
               </div>
               <div className="portrait-name">
                 <h2 data-testid="plate-name">{profile.name || missingRoleName}</h2>
@@ -381,7 +383,9 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
                 <div className="moments">{packet.events.map(event => <article className="moment" key={event.id}>
                   <button type="button" className="moment-open" aria-expanded={ui.openEventId === event.id} onClick={() => dispatch({ type: 'event', eventId: event.id })}>
                     <time className="moment-date">{event.date || '日期未记'}</time>
-                    <span><strong className="moment-title">{event.title}</strong><span className="moment-summary">{event.summary}</span></span>
+                    <span><strong className="moment-title">{event.title}</strong>
+                      {!!event.consultedRoleIds?.length && <span className="moment-provenance">查询所得 · {event.consultedRoleIds.map(id => roles.find(role => role.roleId === id)?.displayName ?? '其他角色').join('、')}</span>}
+                      <span className="moment-summary">{event.summary}</span></span>
                     <Arrow />
                   </button>
                   {ui.openEventId === event.id && <div className="moment-detail">

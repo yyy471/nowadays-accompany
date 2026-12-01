@@ -413,6 +413,16 @@ async function run() {
   await until(() => ev("!!document.querySelector('.config-stage img')"));
   await delay(450);
   assert.ok(await ev("document.querySelector('.config-footer-ident strong')?.textContent==='甲角色'"), '当前编辑角色应为甲角色（包 3 起右页脚为切换按钮，不再显示陪伴名）');
+  const rolePortrait = "document.querySelector('.config-stage img[alt=\"角色立绘\"]')?.getAttribute('src')";
+  const profilePortrait = await ev(rolePortrait);
+  assert.match(profilePortrait, /\/roles\/a\/appearance\/assets\/home-[12]$/, '预览属于当前编辑角色');
+  await ev("document.querySelector('.config-tabs button[aria-label=\"模型\"]').click()");
+  await until(() => ev(`!!(${rolePortrait}) && (${rolePortrait}) !== ${JSON.stringify(profilePortrait)}`));
+  const modelPortrait = await ev(rolePortrait);
+  await ev("document.querySelector('.config-tabs button[aria-label=\"模型\"]').click()");
+  assert.equal(await ev(rolePortrait), modelPortrait, '重复点击同一标签不重新抽图');
+  await ev("document.querySelector('.config-tabs button[aria-label=\"设定\"]').click()");
+  await until(() => ev(`(${rolePortrait}) === ${JSON.stringify(profilePortrait)}`));
   const visibleBounds = await ev("(()=>{const book=document.querySelector('.config-book').getBoundingClientRect(),last=document.querySelector('.config-tabs button:last-child').getBoundingClientRect(),button=document.querySelector('.config-role-switch').getBoundingClientRect();return {bookBottom:book.bottom,lastBottom:last.bottom,switchBottom:button.bottom,innerHeight}})()");
   assert.ok(visibleBounds.lastBottom <= visibleBounds.bookBottom && visibleBounds.switchBottom <= visibleBounds.innerHeight, JSON.stringify(visibleBounds));
   const portraitRect = await ev("(()=>{const r=document.querySelector('.config-stage .config-portrait').getBoundingClientRect();return {top:r.top,bottom:r.bottom,left:r.left,right:r.right}})()");

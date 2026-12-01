@@ -247,6 +247,10 @@ html[data-theme-transition="relationship-journal"] .exlibris[data-motion="full"]
 
 /* B3 票上名牌与迷你票菜单：名牌骑在藏书票上沿，菜单只接管翻人，不合并藏页。 */
 .exlibris .portrait-mat .portrait-empty { border: 0; background: transparent; }
+.exlibris .portrait-content { position: absolute; inset: 0; display: grid; place-items: center; }
+.exlibris .turning .portrait-content { animation: portrait-turn-reveal var(--nd-semantic-motion-scene) step-end both; }
+@keyframes portrait-turn-reveal { 0% { visibility: hidden; } 50%, 100% { visibility: visible; } }
+.exlibris .moment-provenance { display: block; color: var(--nd-semantic-color-text-muted); font-size: var(--nd-semantic-type-caption-size); line-height: var(--nd-semantic-type-caption-line); }
 .exlibris .ticket-initial {
   font-family: var(--nd-semantic-font-title);
   font-size: 58px;

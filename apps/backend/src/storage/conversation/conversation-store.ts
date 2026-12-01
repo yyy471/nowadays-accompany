@@ -1582,9 +1582,9 @@ export class ConversationStore {
     content: string,
     outfitId: string | null,
     now: string,
-    streaming = false,
+    { mode = "chat", streaming = false }: { mode?: DialogueMode; streaming?: boolean } = {},
   ): MessageSegmentRecord[] {
-    const drafts = streaming ? settledMessageSegments(content) : segmentMessage(content);
+    const drafts = streaming ? settledMessageSegments(content, mode) : segmentMessage(content, mode);
     if (streaming && drafts.length === 0) {
       return [];
     }
@@ -1938,7 +1938,7 @@ export class ConversationStore {
           input.fullText,
           null,
           now,
-          true,
+          { mode: this.getExecutionStoryContext(input.executionId).dialogueMode, streaming: true },
         );
         const segments = input.inlinePerformance === undefined
           ? inserted
@@ -2117,6 +2117,7 @@ export class ConversationStore {
         input.content,
         this.outfitIdOf(nextState),
         now,
+        { mode: this.getExecutionStoryContext(input.executionId).dialogueMode },
       );
       const segments = input.inlinePerformance === undefined
         ? insertedSegments
@@ -2271,6 +2272,7 @@ export class ConversationStore {
             input.partialText,
             this.readCurrentOutfitId(),
             now,
+            { mode: this.getExecutionStoryContext(input.executionId).dialogueMode },
           );
           const segments = input.inlinePerformance === undefined
             ? insertedSegments
@@ -2958,6 +2960,7 @@ export class ConversationStore {
               text,
               this.readCurrentOutfitId(),
               now,
+              { mode: this.getExecutionStoryContext(executionId).dialogueMode },
             );
             if (segments.length > 0) {
               this.appendStreamEventInternal({

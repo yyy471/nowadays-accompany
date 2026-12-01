@@ -191,28 +191,29 @@ export function SceneStateModal({
     }
   }, [loadSceneState]);
 
+  const clearAfterExit = () => {
+    setView(null);
+    setSaved(null);
+    setDraft(null);
+    setRulesText('');
+    setNotesText('');
+    setLoading(false);
+    setSaving(false);
+    setResetting(false);
+    setEnabledBusy(false);
+    setError('');
+    setConflict(false);
+    setNote('');
+    preserveLocked.current = true;
+  };
+
   useEffect(() => {
-    if (!open) {
-      requestSequence.current += 1;
-      setView(null);
-      setSaved(null);
-      setDraft(null);
-      setRulesText('');
-      setNotesText('');
-      setLoading(false);
-      setSaving(false);
-      setResetting(false);
-      setEnabledBusy(false);
-      setError('');
-      setConflict(false);
-      setNote('');
-      preserveLocked.current = true;
-      return;
-    }
+    if (!open) return;
     setConflict(false);
     setError('');
     setNote('');
     void load(true);
+    return () => { requestSequence.current += 1; };
   }, [open, windowId, load]);
 
   // 生成结束、窗口切换或设置变更后：草稿没改动才静默同步，避免覆盖用户编辑。
@@ -331,7 +332,7 @@ export function SceneStateModal({
 
   return <Modal open={open} onClose={onClose} title="场景与故事状态"
     description="只作用于当前对话窗口；聊天气泡与主面板保持原有节奏。"
-    className="dialogue-scene-state-modal" source={source}>
+    className="dialogue-scene-state-modal" source={source} onExited={clearAfterExit}>
     <div className="dialogue-scene-state">
       <div className="dialogue-scene-state-status">
         <div className="dialogue-scene-state-headline">

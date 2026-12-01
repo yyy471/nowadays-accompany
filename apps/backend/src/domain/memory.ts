@@ -248,6 +248,7 @@ export type DiaryCreateInput = z.infer<typeof diaryCreateSchema>;
 
 export interface MemoryEventSourceRecord {
   sender?: EvidenceSender;
+  consultedRoleId?: string;
   evidenceId: string;
   sourceKind: MemorySourceKind;
   sourceId: string;

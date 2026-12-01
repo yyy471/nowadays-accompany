@@ -36,6 +36,7 @@ function json(res, value, status = 200) {
 }
 
 let healthy = true, microPageLoads = 0;
+const wardrobeLoads = new Map();
 const server = http.createServer((req, res) => {
   let raw = '';
   req.on('data', chunk => { raw += chunk; });
@@ -56,7 +57,10 @@ const server = http.createServer((req, res) => {
     }
     if (p === '/v1/roles') return json(res, { items: roles });
     if (p === `/v1/roles/${role.roleId}`) return json(res, { ...role, definition: { text: `${role.displayName}的介绍`, payload: {} }, definitionRevision: 1 });
-    if (p.endsWith('/appearance/outfits')) return json(res, { items: [{ outfitId: 'o', roleId: role.roleId, name: '服饰', home: { assetId: 'portrait', outfitId: 'o', usage: 'home' }, sprites: [] }] });
+    if (p.endsWith('/appearance/outfits')) {
+      wardrobeLoads.set(role.roleId, (wardrobeLoads.get(role.roleId) ?? 0) + 1);
+      return json(res, { items: [{ outfitId: 'o', roleId: role.roleId, name: '服饰', home: { assetId: 'portrait', outfitId: 'o', usage: 'home' }, sprites: [] }] });
+    }
     if (p.endsWith('/appearance/assets/portrait')) {
       res.writeHead(200, { 'content-type': 'image/png' });
       return res.end(fs.readFileSync(xiachengPortraitFixture));
@@ -235,9 +239,9 @@ async function run() {
   const env = {
     ...process.env,
     NOWADAYS_BACKEND_URL: `http://127.0.0.1:${server.address().port}`,
-    NOWADAYS_APP_ROOT: path.join(temp, 'data'),
-    NOWADAYS_SKIP_ROLE_PICKER: '1'
+    NOWADAYS_APP_ROOT: path.join(temp, 'data')
   };
+  delete env.NOWADAYS_SKIP_ROLE_PICKER;
   delete env.ELECTRON_RUN_AS_NODE;
   proc = spawn(resolveElectronExecutable({ repoRoot: root }), [
     '--no-sandbox', '--remote-debugging-port=0', `--user-data-dir=${path.join(temp, 'chrome')}`,
@@ -260,6 +264,9 @@ async function run() {
   await cmd('Runtime.enable');
   // 并发 Electron 窗口可能互相遮挡，持续按用户正查看此页的状态测量可见帧。
   await cmd('Emulation.setFocusEmulationEnabled', { enabled: true });
+  await until(() => ev("[...document.querySelectorAll('.role-entry-card .config-portrait img[alt=\"角色立绘\"]')].filter(img => img.naturalWidth > 0).length === 2"));
+  assert.deepEqual(roles.map(role => wardrobeLoads.get(role.roleId)), [1, 1], '选角页每个角色的衣柜只读取一次');
+  await ev("[...document.querySelectorAll('.role-entry-actions button')].find(button => button.textContent === '进入书房').click()");
   await until(() => ev("!!document.querySelector('.ui-page-dock') && !!document.querySelector('.ui-theme-switcher')"));
   const resize = (width, height, deviceScaleFactor = 1) => cmd('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor, mobile:false});
   const direct = label => ev("[...document.querySelectorAll('.ui-dock-item')].find(b=>b.textContent.includes(" + JSON.stringify(label) + ")).click()");

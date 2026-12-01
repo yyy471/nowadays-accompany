@@ -49,7 +49,7 @@ const server = http.createServer((req, res) => {
     }
     if (p.endsWith('/memory/events/event-1')) return json(res, {
       title: `${role.displayName}的经历`, summary: '一起散步', subjectiveExperience: '很开心', experienceDate: '2026-11-09',
-      sources: [{ evidenceId: 'e1' }], version: 1,
+      sources: [{ evidenceId: 'e1', ...(role.roleId === 'role-two' ? { consultedRoleId: 'role-one' } : {}) }], version: 1,
       claims: Array.from({ length: 12 }, (_, index) => ({ claimId: `c${index}`, kind: 'observation', text: `往事线索 ${index}` }))
     });
     if (p.endsWith('/memory/evidence/e1')) { evidenceResponses.push(res); return; }
@@ -237,9 +237,26 @@ async function run() {
   const selector = await ev("(()=>{const p=document.querySelector('.ticket-menu').getBoundingClientRect(),b=document.querySelector('.collection').getBoundingClientRect();return {top:p.top,bottom:p.bottom,bookTop:b.top,bookBottom:b.bottom}})()");
   assert.ok(selector.top >= selector.bookTop && selector.bottom <= selector.bookBottom, `角色选择器被裁切: ${JSON.stringify(selector)}`);
   await ev("[...document.querySelectorAll('.ticket-menu [role=menuitemradio]')].find(x=>x.textContent.includes('乙角色')).click()");
+  const portraitReveal = await ev(`(async () => {
+    for (let i = 0; i < 5 && !document.querySelector('.portrait-plate.turning'); i += 1) {
+      await new Promise(requestAnimationFrame);
+    }
+    const portrait = document.querySelector('.portrait-content');
+    const animation = portrait.getAnimations().find(item => item.animationName === 'portrait-turn-reveal');
+    if (!animation) return null;
+    animation.pause();
+    animation.currentTime = 0;
+    const before = getComputedStyle(portrait).visibility;
+    animation.currentTime = animation.effect.getTiming().duration * 0.75;
+    const after = getComputedStyle(portrait).visibility;
+    animation.play();
+    return {before, after};
+  })()`);
+  assert.deepEqual(portraitReveal, { before: 'hidden', after: 'visible' }, '藏书票翻过中点后只揭示一次立绘');
   await until(() => ev("document.querySelector('.current-state')?.textContent.includes('乙角色的近况')"));
   await ev("document.querySelector('.tab-experiences').click()");
   await until(() => ev("document.querySelector('.moment-title')?.textContent.includes('乙角色的经历')"));
+  assert.equal(await ev("document.querySelector('.moment-provenance')?.textContent"), '查询所得 · 甲角色');
   assert.equal(await ev("document.querySelector('#inner-eyebrow')?.textContent"), '经历 · 回看');
   assert.equal(await ev("document.querySelector('#inner-title')?.textContent"), '一起经过');
   await checkStrip('day');

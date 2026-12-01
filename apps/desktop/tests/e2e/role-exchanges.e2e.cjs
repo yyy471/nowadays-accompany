@@ -25,6 +25,8 @@ const sharedMessage = {
   createdAt: new Date(Date.now() - 3600000).toISOString(),
 };
 let exchangeReads = 0;
+let memoryReads = 0;
+const internalIntent = '其他角色窗口已完成一批对话。批次事实：private-window-facts';
 let exchangeStatus = 200;
 let holdExchange = false;
 let releaseExchange;
@@ -37,12 +39,22 @@ function route(path, req, res) {
   }, {
     wakeId: 'first-activation:a', roleId: 'a', kind: 'scheduled', status: 'completed',
     scheduledAt: sharedMessage.createdAt, createdAt: sharedMessage.createdAt, intent: firstIntent,
+  }, {
+    wakeId: 'dialogue-private', roleId: 'a', kind: 'scheduled', status: 'pending',
+    scheduledAt: wakes[0].scheduledAt, createdAt: sessions[0].startedAt, intent: internalIntent,
   }]};
   else if (path === '/v1/roles/b/autonomy/wakes') body = {items: wakes.filter(wake => wake.roleId === 'b')};
   else if (path === '/v1/roles/a/autonomy/activities') body = {items: [{
     activityId: 'share', roleId: 'a', wakeId: 'first-activation:a', taskId: 'task', windowId: 'wa', status: 'completed',
     startedAt: sharedMessage.createdAt, finishedAt: sharedMessage.createdAt, sharedMessageId: sharedMessage.messageId, sharedMessage,
+  }, {
+    activityId: 'private-activity', roleId: 'a', wakeId: 'dialogue-private', taskId: 'private-task', windowId: 'wa', status: 'completed',
+    startedAt: sharedMessage.createdAt, finishedAt: sharedMessage.createdAt, summary: internalIntent,
   }]};
+  else if (path.endsWith('/memory/batches')) {
+    memoryReads += 1;
+    body = {items: [{ batchId: 'private-memory', roleId: 'a', status: 'completed', inputFromSequence: 1, inputToSequence: 2, startedAt: sharedMessage.createdAt }]};
+  }
   else if (path === '/v1/roles/a/tasks') body = {items: [{ taskId: 'task', roleId: 'a', goal: firstIntent }]};
   else if (path === '/v1/roles/a/windows') body = {items: [{
     windowId: 'wa', roleId: 'a', source: 'nowadays', kind: 'main', createdAt: sharedMessage.createdAt, updatedAt: sharedMessage.createdAt,
@@ -79,6 +91,9 @@ check(async ({cmd, ev, until, errors}) => {
   await ev("[...document.querySelectorAll('.ui-menu-item')].find(b=>b.textContent.includes('动态')).click()");
   const slips = "[...document.querySelectorAll('.feed-slip')]";
   await until(() => ev("document.querySelectorAll('.feed-exchange').length===2"), '全部时间线显示两张合笺');
+  assert.equal(memoryReads, 0, '动态没有读取后台记忆批次');
+  assert.equal(await ev("document.querySelector('.feed-scope').textContent.includes('private-window-facts')"), false, '观察唤醒及其内部活动不会出现在动态');
+  assert.ok(await ev("document.querySelector('.feed-book').getBoundingClientRect().width > Math.min(innerWidth - 96, 1500)"), '动态书页使用关系页量级的宽度');
   const cards = await ev("[...document.querySelectorAll('.feed-slip.feed-exchange')].map(card => ({names:[...card.querySelectorAll('.feed-event-title strong')].map(el=>el.textContent), topic:card.querySelector('.feed-exchange-topic').textContent, count:card.querySelector('.feed-turn-count').textContent}))");
   assert.deepEqual(cards, [...sessions].reverse().map(s => ({names:[s.initiatorName, s.targetName], topic:s.topic, count:s.turnCount + ' 轮'})));
   assert.ok(await ev(slips + ".some(b=>b.textContent.includes('整理笔记'))"));

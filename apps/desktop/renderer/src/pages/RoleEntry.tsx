@@ -4,7 +4,6 @@ import type { RoleListItem } from '../types';
 import { Button, BrandMark, UiThemeScope, readMotionTime, useMotionPolicy } from '../ui';
 import { useThemePreset } from '../ui/presets';
 import { RolePortrait } from '../components/RolePortrait';
-import { preloadRoleFace } from '../components/use-role-faces';
 import { defaultEntryChoice, entryBadge, entryRoles, entrySubtitle, resolveEntryChoice } from '../entry/role-entry';
 
 type EntryActivity = 'active' | 'stopping' | 'stopped';
@@ -18,15 +17,6 @@ const TILTS = ['-0.8deg', '0.6deg', '-0.4deg', '0.9deg', '-0.6deg', '0.4deg', '-
 
 function ordinal(index: number): string {
   return String(index + 1).padStart(2, '0');
-}
-
-/**
- * 选角页的大胸像。换角色时整块重挂（父层用 key），旧角色立刻消失，
- * 新角色等到自己的图就位再淡入——不再留上一张做交叉淡出，
- * 否则选框已经移走、画框里还停在原来的角色上。
- */
-function RoleEntryBust({ roleId }: { roleId: string }) {
-  return <div className="role-entry-bust"><RolePortrait roleId={roleId} framing="bust"/></div>;
 }
 
 /**
@@ -44,6 +34,7 @@ export function RoleEntry({
   onRetry,
   retrying,
   activities,
+  primaryPortrait,
 }: {
   roles: RoleListItem[];
   loading: boolean;
@@ -55,6 +46,7 @@ export function RoleEntry({
   retrying?: boolean;
   /** 活动状态由 App 统一注入；本轮未接线时仅初始化状态可用。 */
   activities?: Record<string, EntryActivity>;
+  primaryPortrait?: { roleId: string; assetId: string | null };
 }) {
   const { preset } = useThemePreset();
   const night = preset === 'nightwave';
@@ -84,13 +76,6 @@ export function RoleEntry({
     const next = resolveEntryChoice(roles, selected);
     if (next !== selected) setSelected(next);
   }, [roles, selected]);
-
-  // 预取每位角色的头像：换人时只差一次本地接口往返，画框不会长时间空着。
-  useEffect(() => {
-    for (const role of cards) void preloadRoleFace(role.roleId);
-    // 只在角色数量变化时预热一次，轮询刷新不重复请求。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cards.length]);
 
   useEffect(() => {
     if (!loading && !error && cards.length > 0) firstCard.current?.focus();
@@ -240,7 +225,8 @@ export function RoleEntry({
                       </span>
                       <span className="role-entry-window" aria-hidden="true">
                         <span className="role-entry-glyph">{firstCharacter(role.displayName)}</span>
-                        {on ? <RoleEntryBust key={choice} roleId={choice}/> : <RolePortrait roleId={role.roleId} framing="full"/>}
+                        <RolePortrait roleId={role.roleId} framing={on ? 'bust' : 'full'}
+                          previewAssetId={primaryPortrait?.roleId === role.roleId ? primaryPortrait.assetId : undefined}/>
                       </span>
                       <span className="role-entry-foot" aria-hidden="true">
                         <b className="role-entry-name">{role.displayName}{badge && <em>{badge}</em>}</b>

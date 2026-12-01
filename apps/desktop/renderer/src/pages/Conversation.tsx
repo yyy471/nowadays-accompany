@@ -1,10 +1,11 @@
 import { PaperSkeleton } from '../components/PaperSkeleton';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { api } from '../api';
 import { errorText } from '../lib/error-text';
 import type { Outfit, RoleListItem } from '../types';
 import { appearanceAssetUrl } from '../types';
-import { Button, ControlButton, DropdownMenu, Icon, IconButton, Modal, Switch, UiThemeScope, readMotionTime, useMotionPolicy } from '../ui';
+import { Button, ControlButton, DropdownMenu, Icon, IconButton, Modal, Switch, UiThemeScope, readMotionTime, readMotionValue, useMotionPolicy } from '../ui';
 import { useThemePreset } from '../ui/presets';
 import type { PerfScene, SceneLayerMode } from '../conversation/performance';
 import type { PerfRow } from '../conversation/history';
@@ -123,6 +124,8 @@ export function ConversationPage({
   const [location, setLocation] = useState<DialogueLocation | null>(null);
   const [dateNotice, setDateNotice] = useState<string | null>(null);
   const [scenePreview, setScenePreview] = useState<PerfScene | null>(null);
+  const [expandedScene, setExpandedScene] = useState<{ roleId: string; windowId: string | null; image: PerfScene } | null>(null);
+  const sceneImageTransition = useRef<ViewTransition | null>(null);
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
   const [sceneTarget, setSceneTarget] = useState<string | null>(null);
   const [performanceOpen, setPerformanceOpen] = useState(false);
@@ -375,6 +378,7 @@ export function ConversationPage({
     setLocation(null);
     setDateNotice(null);
     setScenePreview(null);
+    setExpandedScene(null);
     frozenScene.current = null;
     setDismissed(new Set());
     frozenStageRow.current = null;
@@ -402,10 +406,12 @@ export function ConversationPage({
     if (cueTimer.current) window.clearTimeout(cueTimer.current);
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
     if (noticeTimer.current) window.clearTimeout(noticeTimer.current);
+    sceneImageTransition.current?.skipTransition();
   }, []);
 
   useEffect(() => {
     if (!motion.reduced) return;
+    sceneImageTransition.current?.skipTransition();
     window.clearTimeout(cueTimer.current);
     setCue(false);
   }, [motion.reduced]);
@@ -490,6 +496,7 @@ export function ConversationPage({
         }
         if (frozenScene.current?.messageId === touched) frozenScene.current = null;
         setScenePreview(current => current?.messageId === touched ? null : current);
+        setExpandedScene(current => current?.image.messageId === touched ? null : current);
       }
       // 提问可能被别处删除/结算：重读任务投影，但不改动用户草稿。
       setTaskRefreshToken(value => value + 1);
@@ -528,9 +535,10 @@ export function ConversationPage({
   const candidate = visibleStageRow && replyScenes.get(visibleStageRow.messageId);
   const liveScene = stageLive && sceneAuto && visibleStageRow && candidate?.status === 'succeeded'
     && candidate.start <= visibleStageRow.ordinal && visibleStageRow.ordinal <= candidate.end && !dismissed.has(candidate.id) ? candidate : null;
+  const expanded = expandedScene?.roleId === currentId && expandedScene.windowId === session.windowId ? expandedScene : null;
   const preview = scenePreview && replyScenes.get(scenePreview.messageId);
-  const visibleScene = scenePreview ? (preview?.status === 'succeeded' ? preview : scenePreview)
-    : stageLive ? liveScene : frozenScene.current;
+  const visibleScene = expanded?.image ?? (scenePreview ? (preview?.status === 'succeeded' ? preview : scenePreview)
+    : stageLive ? liveScene : frozenScene.current);
   const sceneState = visibleScene && snapshot ? sceneFeedback(snapshot.scenes, snapshot.sceneRequests, snapshot.sceneRequestErrors, visibleScene.messageId) : null;
   useLayoutEffect(() => {
     if (stageLive) frozenScene.current = visibleScene;
@@ -539,7 +547,7 @@ export function ConversationPage({
     ? appearanceAssetUrl(currentId, visibleStageRow.homeAssetId)
     : null;
   const hasOutfits = outfits.length > 0;
-  const awaitingInitialOutfit = !appearanceLoading && hasOutfits && currentOutfit === null;
+  const awaitingInitialOutfit = !appearanceLoading && hasOutfits && currentOutfit === null && !outfitHomeUrl;
   // 外观缺项只贴在舞台上提示；真实换装等待仍由 awaitingInitialOutfit 驱动，两者互斥。
   const appearanceNotice = !appearanceLoading && !hasOutfits
     ? '还没有主页立绘，可在角色配置的「外观」中添加服饰。'
@@ -574,6 +582,15 @@ export function ConversationPage({
     targets: stageFramePlan,
     gate: stageGate
   });
+  const stageWindow = JSON.stringify([currentId, session.windowId]);
+  const primedStage = useRef('');
+  const initialPoseUrl = stageFramePlan.find(target => target.current)?.url;
+  const waitingInitialPose = primedStage.current !== stageWindow && stageLive && !!initialPoseUrl && !stageCharacterFrame
+    && (!stageGate.matchesScope(stageFrameScope) || !stageGate.hasFailed(initialPoseUrl));
+  const waitingStageFrame = !snapshot || snapshot.loading || waitingInitialPose;
+  useLayoutEffect(() => {
+    if (!waitingStageFrame && snapshot?.windowId) primedStage.current = stageWindow;
+  }, [snapshot?.windowId, stageWindow, waitingStageFrame]);
 
   const send = (text: string) => {
     // DL-208：锚点已被另一处结算时，先反馈并保留草稿；下一次发送才明确降级为普通消息。
@@ -676,6 +693,48 @@ export function ConversationPage({
     setScenePreview(sceneView);
   };
 
+  const resizeScene = (image: PerfScene | null) => {
+    if (image && sceneImageTransition.current) return;
+    const apply = () => {
+      if (!image && expanded) setScenePreview(expanded.image);
+      setExpandedScene(image && { roleId: currentId, windowId: session.windowId, image });
+    };
+    const page = pageRef.current;
+    const source = page?.querySelector<HTMLImageElement>('.dialogue-stage img[data-scene-art]');
+    const assetUrl = image?.assetUrl ?? expanded?.image.assetUrl;
+    const root = document.documentElement;
+    if (sceneImageTransition.current || motion.reduced || document.hidden || !document.startViewTransition
+      || root.matches('[data-switching], [data-theme-transition], [data-feed-transition]')
+      || !source?.complete || !source.naturalWidth || source.getAttribute('src') !== assetUrl) {
+      sceneImageTransition.current?.skipTransition();
+      apply();
+      return;
+    }
+    root.dataset.dialogueSceneTransition = image ? 'expand' : 'collapse';
+    root.style.setProperty('--scene-transition-duration', `${readMotionTime(source, image ? '--nd-semantic-motion-page' : '--nd-semantic-motion-page-exit', image ? 360 : 260)}ms`);
+    root.style.setProperty('--scene-transition-ease', readMotionValue(source, image ? '--nd-semantic-motion-ease-out' : '--nd-semantic-motion-ease-in', 'ease'));
+    const clearTransition = () => {
+      sceneImageTransition.current = null;
+      delete root.dataset.dialogueSceneTransition;
+      root.style.removeProperty('--scene-transition-duration');
+      root.style.removeProperty('--scene-transition-ease');
+    };
+    try {
+      const transition = document.startViewTransition(async () => {
+        if (!page?.isConnected) return;
+        flushSync(apply);
+        // 扩大图已挂载后再采集新画面，避免浏览器截图时图片仍未绘制。
+        if (image) await document.querySelector<HTMLImageElement>('.dialogue-scene-expanded-art')?.decode().catch(() => {});
+      });
+      sceneImageTransition.current = transition;
+      void transition.ready.catch(() => {});
+      void transition.finished.then(clearTransition, clearTransition);
+    } catch {
+      clearTransition();
+      apply();
+    }
+  };
+
   const dismissScene = () => {
     const visible = visibleScene;
     if (visible) setDismissed(current => new Set([...current, ...(snapshot?.scenes ?? [visible])
@@ -774,10 +833,12 @@ export function ConversationPage({
       <div className="dialogue-layout">
         <ConversationStage snapshot={snapshot} current={visibleStageRow} sources={sources}
           visibleScene={visibleScene} live={stageLive} cue={cue} characterFrame={stageCharacterFrame}
+          frameLoading={waitingStageFrame}
           waitingOutfit={appearanceLoading || awaitingInitialOutfit}
           waitingText={appearanceLoading ? '正在读取外观…' : `${roleName} 正在换装，即将赶来…`}
           notice={appearanceNotice}
-          onDismiss={dismissScene} regenerating={!!visibleScene && (!!snapshot?.sceneRequests.has(visibleScene.messageId)
+          onDismiss={dismissScene} onExpand={resizeScene} sceneExpanded={expanded !== null}
+          regenerating={!!visibleScene && (!!snapshot?.sceneRequests.has(visibleScene.messageId)
             || !!snapshot?.scenes.some(s => s.messageId === visibleScene.messageId && s.status === 'generating'))}
           sceneFailure={sceneState?.error?.reason} />
         <section ref={paneRef} className="dialogue-pane" aria-label={historyOpen ? '历史消息' : `与 ${roleName} 的对话`}>
@@ -860,6 +921,12 @@ export function ConversationPage({
       </div>
       <div className="sr-only" aria-live="polite" aria-atomic="true">{announce}</div>
     </div>
+
+    <Modal open={expanded !== null} animate={false} title={<span className="sr-only">过场图</span>}
+      className="dialogue-scene-expanded" backdropClassName="dialogue-scene-overlay"
+      onClose={() => resizeScene(null)}>
+      {expanded?.image.assetUrl && <img className="dialogue-scene-expanded-art" src={expanded.image.assetUrl} alt="过场图原画" />}
+    </Modal>
 
     <Modal open={cancelOpen} title={taskCancelLabel(task) || '取消任务'} onClose={() => setCancelOpen(false)} description={task ? taskCancelTitle(task) : ''}>
       <div className="dialogue-cancel-task">

@@ -9,6 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { createBackendApp, listen } from "../../src/bootstrap/app.js";
 import type { ModelEvent } from "../../src/domain/model.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
+import { MemoryStore } from "../../src/storage/memory/memory-store.js";
 import { RoleAccess } from "../../src/application/role/role-access.js";
 import { createAdminTools } from "../../src/application/role/admin-tools.js";
 import { createFixtureWithModel, ScriptedChatModel } from "../fixtures/conversation-fixture.js";
@@ -88,9 +89,9 @@ test("普通来信合批，跨重启幂等投递；主角色先回复用户，�
     assert.match(model.requests[4]!.turnContext ?? "", new RegExp(a.wakeId));
     assert.doesNotMatch(model.requests[4]!.turnContext ?? "", /原文甲|原文乙/);
     const receipt = db().withStore(seatId, s => s.business.db.prepare(
-      `SELECT adapted_result_json FROM tool_results JOIN tool_calls USING(tool_call_id)
+      `SELECT adapted_result_json, evidence_id FROM tool_results JOIN tool_calls USING(tool_call_id)
        JOIN evidence_records ON source_kind = 'tool_result' AND source_id = tool_call_id WHERE tool_name='app_role_records_query'`,
-    ).get()) as {adapted_result_json: string};
+    ).get()) as {adapted_result_json: string; evidence_id: string};
     const result = JSON.parse(receipt.adapted_result_json);
     assert.equal(result.provenance, "查阅其他角色窗口的引述记录");
     assert.equal(result.roleId, roleId);
@@ -98,6 +99,14 @@ test("普通来信合批，跨重启幂等投递；主角色先回复用户，�
     assert.equal(result.consultedAt, new Date(clock).toISOString());
     assert.deepEqual(result.items.map((m: {messageId: string; createdAt: string; content: string}) => [m.messageId, m.createdAt, m.content]),
       expected.map(m => [m.messageId, m.createdAt, m.content]));
+    const consultation = db().withStore(seatId, ({ business }) => new MemoryStore(business.db).createEvent({
+      roleId: seatId, title: "查阅记录", summary: "按批查看来信", subjectiveExperience: "", tags: {},
+      occurredAtStart: result.consultedAt, occurredAtEnd: null, experienceDate: result.consultedAt.slice(0, 10),
+      now: result.consultedAt, currentRound: 1, evidenceIds: [receipt.evidence_id],
+    }));
+    const [source] = app.services.memory.getEvent(seatId, consultation.eventId).sources;
+    assert.equal(source?.consultedRoleId, roleId);
+    assert.equal(source?.evidenceId, receipt.evidence_id);
     assert.equal(wakes().find(w => w.wakeId !== a.wakeId)?.lastErrorCode, "AUTONOMY_BUDGET_EXHAUSTED");
     assert.equal(app.services.autonomy.getBudget(seatId).usedPoints, 3);
     assert.equal(db().withStore(seatId, s => s.business.db.prepare("SELECT 1 FROM observed_dialogue_batches").get()), undefined);

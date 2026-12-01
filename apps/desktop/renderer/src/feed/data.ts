@@ -37,17 +37,6 @@ export interface Task {
   /** 后端只投影当前未答且已发到直接会话的提问消息；缺失时按通常状态展示。 */
   awaitingReply?: AwaitingReply | null;
 }
-export interface MemoryBatch {
-  batchId: string;
-  roleId: string;
-  status: 'running' | 'completed' | 'failed' | 'partial';
-  inputFromSequence: number;
-  inputToSequence: number;
-  attemptCount: number;
-  lastErrorCode: string | null;
-  startedAt: string;
-  finishedAt: string | null;
-}
 export interface Exchange {
   sessionId: string; initiatorRoleId: string; targetRoleId: string; initiatorName: string; targetName: string;
   topic: string; startedAt: string; turnCount: number; status: 'active' | 'completed' | 'failed' | 'cancelled'; reason: string | null;
@@ -63,7 +52,6 @@ export interface FeedData {
   wakes: Wake[];
   activities: Activity[];
   tasks: Task[];
-  batches: MemoryBatch[];
   messages: Record<string, SharedMessage>;
   portraits: Record<string, RoleFaceImage | undefined>;
 }
@@ -77,6 +65,11 @@ export function orderedExchangeTurns(turns: readonly ExchangeTurn[]): ExchangeTu
 }
 
 export interface UpcomingData { wakes: Wake[] }
+
+/** 内部观察批次与角色间往来各自有记录，动态不展示它们的调度意图。 */
+export function isInternalWakeId(id?: string | null): boolean {
+  return !!id && (id.startsWith('dialogue-') || id.startsWith('role-exchange:'));
+}
 
 async function allPages<T>(path: string, limit: number, signal: AbortSignal, idOf: (item: T) => string): Promise<T[]> {
   const items: T[] = [];
@@ -131,7 +124,7 @@ async function portrait(role: RoleListItem, signal: AbortSignal): Promise<RoleFa
 /** 角色活动状态由 App 层的 RoleActivityProvider 统一提供，这里只读取安排。 */
 export async function loadUpcoming(roles: RoleListItem[], signal: AbortSignal): Promise<UpcomingData> {
   const wakes = await Promise.all(readyRoles(roles).map(role => allPages<Wake>(`${rolePath(role.roleId)}/autonomy/wakes`, 500, signal, item => item.wakeId)));
-  return { wakes: wakes.flat().filter(w => !w.wakeId.startsWith('role-exchange:')) };
+  return { wakes: wakes.flat().filter(w => !isInternalWakeId(w.wakeId)) };
 }
 
 export async function loadFeed(roles: RoleListItem[], signal: AbortSignal): Promise<FeedData> {
@@ -139,26 +132,25 @@ export async function loadFeed(roles: RoleListItem[], signal: AbortSignal): Prom
     allPages<Exchange>('/v1/role-exchanges', 500, signal, s => s.sessionId),
     Promise.all(readyRoles(roles).map(async role => {
       const path = rolePath(role.roleId);
-      const [wakes, activities, tasks, batches, image] = await Promise.all([
+      const [wakes, activities, tasks, image] = await Promise.all([
         allPages<Wake>(`${path}/autonomy/wakes`, 500, signal, item => item.wakeId),
         allPages<Activity>(`${path}/autonomy/activities?includeSharedMessage=1`, 500, signal, item => item.activityId),
         api<{ items: Task[] }>(`${path}/tasks`, { signal }),
-        allPages<MemoryBatch>(`${path}/memory/batches`, 200, signal, item => item.batchId),
         portrait(role, signal).catch(error => {
           if (signal.aborted) throw error;
           return undefined;
         }),
       ]);
       const messages = activities.flatMap(activity => activity.sharedMessage ? [activity.sharedMessage] : []);
-      return { role, wakes, activities, tasks: tasks.items, batches, image, messages };
+      return { role, wakes, activities, tasks: tasks.items, image, messages };
     })),
   ]);
   return {
     exchanges,
-    wakes: snapshots.flatMap(item => item.wakes).filter(w => !w.wakeId.startsWith('role-exchange:')),
-    activities: snapshots.flatMap(item => item.activities).filter(a => !a.wakeId?.startsWith('role-exchange:')),
+    wakes: snapshots.flatMap(item => item.wakes).filter(w => !isInternalWakeId(w.wakeId)),
+    activities: snapshots.flatMap(item => item.activities).filter(a => !isInternalWakeId(a.wakeId)
+      || (a.wakeId?.startsWith('dialogue-') && !!a.sharedMessageId)),
     tasks: snapshots.flatMap(item => item.tasks),
-    batches: snapshots.flatMap(item => item.batches),
     messages: Object.fromEntries(snapshots.flatMap(item => item.messages.map(message => [messageKey(item.role.roleId, message.messageId), message]))),
     portraits: Object.fromEntries(snapshots.map(item => [item.role.roleId, item.image])),
   };

@@ -236,12 +236,12 @@ export function bustFrame(
 }
 
 /** 读一次元素的内容盒尺寸，窗口或布局变化时跟着更新。 */
-export function useFrameSize<T extends HTMLElement>(): readonly [RefObject<T | null>, { width: number; height: number }] {
+export function useFrameSize<T extends HTMLElement>(enabled = true): readonly [RefObject<T | null>, { width: number; height: number }] {
   const ref = useRef<T | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   useLayoutEffect(() => {
     const node = ref.current;
-    if (!node) return;
+    if (!enabled || !node) return;
     const read = () => setSize(previous => (
       previous.width === node.clientWidth && previous.height === node.clientHeight
         ? previous
@@ -251,25 +251,27 @@ export function useFrameSize<T extends HTMLElement>(): readonly [RefObject<T | n
     const observer = new ResizeObserver(read);
     observer.observe(node);
     return () => observer.disconnect();
-  }, []);
+  }, [enabled]);
   return [ref, size] as const;
 }
 
-function useBustMetrics(src: string | null | undefined): BustMetrics | null {
-  const [metrics, setMetrics] = useState<BustMetrics | null>(null);
+function useBustMetrics(src: string | null): BustMetrics | null | undefined {
+  const [result, setResult] = useState<{ src: string; metrics: BustMetrics | null }>();
   useEffect(() => {
-    if (!src) { setMetrics(null); return; }
+    if (!src) return;
     let live = true;
-    portraitMetrics(src).then(next => { if (live) setMetrics(next); }, () => { if (live) setMetrics(null); });
+    portraitMetrics(src).then(metrics => { if (live) setResult({ src, metrics }); }, () => { if (live) setResult({ src, metrics: null }); });
     return () => { live = false; };
   }, [src]);
-  return metrics;
+  return result?.src === src ? result.metrics : undefined;
 }
 
 type BustImageProps = Omit<ImgHTMLAttributes<HTMLImageElement>, 'src'> & {
   src: string;
   size: { width: number; height: number };
   mode?: BustMode;
+  waitForFraming?: boolean;
+  measureFraming?: boolean;
 };
 
 /**
@@ -287,14 +289,15 @@ export function BustPicture({ src, alt = '', mode = 'head', className }: {
 }
 
 /** 按取景模式渲染的图片；量不出来时退回 CSS 的 cover 取景。 */
-export function BustImage({ src, size, style, alt = '', mode = 'bust', ...rest }: BustImageProps) {
-  const metrics = useBustMetrics(src);
+export function BustImage({ src, size, style, alt = '', mode = 'bust', waitForFraming = false, measureFraming = true, ...rest }: BustImageProps) {
+  const metrics = useBustMetrics(measureFraming ? src : null);
   const frame = metrics && size.width > 0 && size.height > 0 ? bustFrame(metrics, size.width, size.height, mode) : null;
   return <img
     {...rest}
     src={src}
     alt={alt}
     draggable={false}
-    style={{ ...style, ...(frame ? { width: frame.width, height: 'auto', left: frame.left, top: frame.top } : null) }}
+    style={{ ...style, ...(frame ? { width: frame.width, height: 'auto', left: frame.left, top: frame.top } : null),
+      ...(waitForFraming && metrics !== null && !frame ? { visibility: 'hidden' } : null) }}
   />;
 }

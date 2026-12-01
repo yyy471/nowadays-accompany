@@ -11,7 +11,7 @@ async function pickRole(name) {
  * 2. 衣柜去除「当前穿着」与默认选中，点开可收起；生图试跑标签语义隔离；
  * 3. 模型 /models 404 时给出手填指引，新建草稿测试通过后保存立刻保留「测试通过」；
  * 4. 语音/生图预览支持主动取消并显示已耗时；
- * 5. 对话首次进入且角色未选首套服饰时不闪现主题图/「未选择服饰」，展示背景与「即将赶来」提示；
+ * 5. 对话首次进入且角色未选首套服饰时，预览已上传的主页立绘，角色仍可自主选装；
  * 6. 多句按句推进在底部提供「继续下一句 / 全部展开」，两轮实时对话严格按正序排列。
  */
 const { spawn } = require('node:child_process');
@@ -412,17 +412,17 @@ async function run() {
   // DL-148 方案 A：停机角色首次绑定对话模型默认勾选「保存并立即启用角色」，进对话页已处于活动态。
   await until(async () => (await request(`/v1/roles/${roleId}/activity`)).activity.state === 'active', 'conversation-role-active');
 
-  // === #3 & 用户裁决 2(B)：已有导入服饰且未选首套时，仅展示背景 + 「即将赶来」，不闪现主题图和「当前未选择服饰」 ===
+  // 已导入服饰而角色尚未选装时，舞台预览导入的主页立绘。
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='conversation' && document.querySelector('.dialogue-connection')?.dataset.state==='open'"), 'conversation-ready');
-  // 仅做时序等待：确认外观已读完且首套未选（换装提示取代读取提示）后再取初始画面，
-  // 不改变「不闪现主题图/未选择服饰」的真实断言。
-  await until(() => ev("document.querySelector('.dialogue-stage-arriving')?.innerText.includes('即将赶来')"), 'initial-wardrobe-selection-null');
+  const uploadedUrl = `/v1/roles/${roleId}/appearance/assets/${imported.home.assetId}`;
+  await until(() => ev(`document.querySelector('.dialogue-character img.active')?.getAttribute('src') === ${JSON.stringify(uploadedUrl)}`), 'initial-wardrobe-preview');
+  assert.equal((await request(`/v1/roles/${roleId}/state`)).state.outfitId ?? null, null, '展示预览不写入角色的穿搭决定');
   const initialStage = await ev(`({
     arriving: document.querySelector('.dialogue-stage-arriving')?.innerText || '',
     charImgs: [...document.querySelectorAll('.dialogue-character img')].map(i=>i.getAttribute('src')||''),
     bodyText: document.body.innerText
   })`);
-  assert.equal(initialStage.arriving.includes('即将赶来'), true, `应展示角色即将赶来过渡提示，实际: ${initialStage.arriving}`);
+  assert.equal(initialStage.arriving, '', '有可用预览时退出换装等待提示');
   assert.equal(initialStage.charImgs.some(src => src.includes('character')), false, '不得闪现夏澄主题角色立绘');
   assert.equal(initialStage.bodyText.includes('当前未选择服饰'), false, '不得提示当前未选择服饰');
 

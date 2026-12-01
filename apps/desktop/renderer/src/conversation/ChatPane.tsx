@@ -414,9 +414,9 @@ export function ChatPane({
         const located = location?.rowId === row.id ? location : null;
         const parts: ReactNode[] = [];
         if (row.action) {
-          parts.push(<div key={`action-${row.id}`} className="dialogue-direction" data-reveal={isLive ? '' : undefined}>
+          parts.push(<div key={`action-${row.id}`} className="dialogue-direction" data-story={snapshot.dialogueMode === 'story' || undefined} data-reveal={isLive ? '' : undefined}>
             <span className="cue-line" aria-hidden="true" />
-            <span className="sr-only">动作：</span><span className="cue-text">{row.action}</span>
+            <span className="sr-only">{snapshot.dialogueMode === 'story' ? '旁白：' : '动作：'}</span><span className="cue-text">{row.action}</span>
           </div>);
         } else {
           const voiceState = playingId === row.id ? 'playing' : pendingVoiceId === row.id ? 'synthesizing' : null;
@@ -436,7 +436,7 @@ export function ChatPane({
                   {editor.busy ? '保存中…' : '保存'}
                 </button>
               </div>
-            </form> : <div className="dialogue-bubble"><ReplyContent row={row} /></div>}
+            </form> : <div className="dialogue-bubble"><ReplyContent row={row} story={snapshot.dialogueMode === 'story'} /></div>}
             {row.role === 'assistant' && !row.format && row.segmentId && <button type="button" className="dialogue-speaker" aria-label={`${voiceAction}：${row.text.slice(0, 28)}`} title={voiceUnavailable ? '尚未配置音色' : voiceAction}
               aria-disabled={voiceUnavailable || undefined}
               aria-busy={voiceState === 'synthesizing' || undefined} data-playing={voiceState === 'playing' ? '' : undefined} data-voice={voiceState ?? undefined} onClick={() => onSpeaker(row)}>

@@ -32,6 +32,7 @@ export type IconName =
   | 'speaker'
   | 'history'
   | 'image'
+  | 'expand'
   | 'tune'
   | 'down'
   | 'person'
@@ -204,6 +205,7 @@ const ICONS: Record<IconName, ReactNode> = {
       <path d="m4 18 5-5 4 4 3-3 5 5" />
     </>
   ),
+  expand: <path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5" />,
   tune: <path d="M4 7h16M4 12h16M4 17h16M8 5v4m8 1v4m-6 1v4" />,
   down: <path d="M12 4v16m-6-6 6 6 6-6" />,
   person: (

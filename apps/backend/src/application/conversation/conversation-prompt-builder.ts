@@ -509,6 +509,9 @@ export class ConversationPromptBuilder {  constructor(private readonly ctx: Conv
         );
       }
     }
+    if (input.dialogueMode === "story") {
+      turnRequiredLines.push("故事正文中，人物实际说出口的话用中文双引号“”括住；动作、环境和内心叙述用普通正文，书名用书名号。不要用引号装饰旁白中的普通词语。");
+    }
     if (input.inlinePerformance !== undefined && input.inlinePerformance !== null) {
       const { sprites, voiceEmotion, ttsEngine } = input.inlinePerformance;
       if (sprites.length > 0 || voiceEmotion) {

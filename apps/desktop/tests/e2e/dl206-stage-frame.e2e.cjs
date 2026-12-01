@@ -13,7 +13,7 @@ const path = require("node:path");
 const assert = require("node:assert/strict");
 const { setTimeout: delay } = require("node:timers/promises");
 const { withDesktop, until } = require("../helpers/live-desktop.cjs");
-const { xiachengPortraitFixture } = require("../helpers/paths.cjs");
+const { rendererDir, testResultsDir, xiachengPortraitFixture } = require("../helpers/paths.cjs");
 
 const ROLE_ID = "a";
 const WINDOW_ID = "w1";
@@ -25,15 +25,14 @@ const HOME_ASSET_ID = "outfit-home";
 const date = "2026-11-30T10:00:00.000Z";
 
 const SEGMENTS = [
-  { segmentId: "seg-1", ordinal: 0, text: "第一句：冷缓存也要同帧揭示。", spriteAssetId: "sprite-one", homeAssetId: null, startOffset: 0 },
-  { segmentId: "seg-2", ordinal: 1, text: "第二句：下一句先解码再出现。", spriteAssetId: "sprite-two", homeAssetId: null, startOffset: 20 },
-  { segmentId: "seg-3", ordinal: 2, text: "第三句：超时就回退，迟到不再换图。", spriteAssetId: "sprite-three", homeAssetId: "home-fallback", startOffset: 40 },
+  { segmentId: "seg-1", ordinal: 0, text: "“你听，雨停了。”", kind: "speech", spriteAssetId: "sprite-one", homeAssetId: null, startOffset: 0 },
+  { segmentId: "seg-2", ordinal: 1, text: "她推开窗，院子里传来鸟鸣。", kind: "narration", spriteAssetId: "sprite-two", homeAssetId: null, startOffset: 20 },
+  { segmentId: "seg-3", ordinal: 2, text: "“等天亮，我们一起出去走走吧。”", kind: "speech", spriteAssetId: "sprite-three", homeAssetId: "home-fallback", startOffset: 40 },
 ].map((segment) => ({
   ...segment,
   messageId: REPLY_ID,
   windowId: WINDOW_ID,
   endOffset: segment.startOffset + segment.text.length,
-  kind: "speech",
   outfitId: OUTFIT_ID,
   voiceEmotion: null,
   annotatedAt: date,
@@ -82,7 +81,7 @@ const windowView = {
   roleId: ROLE_ID,
   kind: "main",
   source: "nowadays",
-  dialogueMode: "chat",
+  dialogueMode: "story",
   storyAutoContinue: false,
   createdAt: date,
   updatedAt: date,
@@ -94,6 +93,7 @@ const windowView = {
 const HELD_ASSETS = new Set(["sprite-one", "sprite-two", "sprite-three"]);
 const AUTO_RELEASE_MS = new Map([["sprite-two", 100]]);
 const png = fs.readFileSync(xiachengPortraitFixture);
+const scenePng = fs.readFileSync(path.join(rendererDir, "src", "assets", "themes", "xiacheng", "scene-ink.png"));
 const heldResponses = new Map();
 const requestCounts = new Map();
 const firstRequestWaiters = new Map();
@@ -102,6 +102,9 @@ const streams = new Set();
 let chatStream = null;
 let submission = null;
 let submissionResolve;
+let holdInitialSnapshot = false;
+let initialSnapshotResponse;
+let initialSceneResponse;
 const submissionArrived = new Promise((resolve) => { submissionResolve = resolve; });
 
 function json(res, data, status = 200) {
@@ -240,9 +243,20 @@ async function route(req, res) {
   if (pathname === `/v1/roles/${ROLE_ID}/autonomy/activities`) return json(res, { items: [] });
   if (pathname === `/v1/roles/${ROLE_ID}/memory/batches`) return json(res, { items: [] });
   if (pathname === "/v1/role-exchanges") return json(res, { items: [] });
-  if (pathname === `/v1/roles/${ROLE_ID}/windows/${WINDOW_ID}/messages`) return json(res, messagePage());
+  if (pathname === `/v1/roles/${ROLE_ID}/windows/${WINDOW_ID}/messages`) {
+    if (holdInitialSnapshot) { initialSnapshotResponse = res; return; }
+    return json(res, messagePage());
+  }
   const asset = new RegExp(`^/v1/roles/${ROLE_ID}/appearance/assets/([^/]+)$`).exec(pathname);
   if (asset) return handleImage(decodeURIComponent(asset[1]), res);
+  if (pathname === `/v1/roles/${ROLE_ID}/scene-images/assets/scene-preview`) {
+    res.writeHead(200, { "content-type": "image/png" });
+    return res.end(scenePng);
+  }
+  if (pathname === `/v1/roles/${ROLE_ID}/scene-images/assets/cold-scene`) {
+    initialSceneResponse = res;
+    return;
+  }
   if (pathname === `/v1/roles/${ROLE_ID}/windows/${WINDOW_ID}/events`) {
     chatStream = eventStream(res);
     res.on("close", () => { if (chatStream === res) chatStream = null; });
@@ -275,7 +289,7 @@ function setInputExpression(selector, value) {
 }
 
 function visibleExpression(text) {
-  return `[...document.querySelectorAll('.dialogue-message.assistant .dialogue-bubble')]
+  return `[...document.querySelectorAll('.dialogue-message.assistant :is(.dialogue-bubble,.cue-text)')]
     .some(node => node.innerText.includes(${JSON.stringify(text)}))`;
 }
 
@@ -288,7 +302,7 @@ const RECORDER = `(() => {
     const rows = [...document.querySelectorAll('.dialogue-message.assistant')];
     const texts = rows.map(row => ({
       segmentId: row.dataset.segmentId || '',
-      text: (row.querySelector('.dialogue-bubble')?.innerText ?? '').trim(),
+      text: (row.querySelector('.dialogue-bubble,.cue-text')?.innerText ?? '').trim(),
     }));
     const image = document.querySelector('.dialogue-character img.active')
       ?? document.querySelector('.dialogue-character img');
@@ -334,6 +348,7 @@ async function main() {
       await cmd("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
       await cmd("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
       await wait("!!document.querySelector('.ui-dock-item')", "桌面壳");
+      await ev("localStorage.setItem('nowadays-dialogue-scene', '1')");
       await ev("[...document.querySelectorAll('.ui-dock-item')].find(item => item.textContent.includes('对话')).click()");
       await wait("document.querySelector('.studio-shell')?.dataset.page==='conversation'", "对话页");
       await wait("document.querySelector('.dialogue-connection')?.dataset.state==='open'", "对话事件流");
@@ -407,6 +422,138 @@ async function main() {
 
       // 第三句：继续保持 sprite-three 解码，超过短窗口后按默认立绘回退。
       await requireImageRequest("sprite-three", "第三句差分");
+      emit({
+        type: "scene_image_task", taskId: "scene-1", messageId: REPLY_ID, status: "succeeded", trigger: "auto",
+        layerMode: "full_scene", startSegmentId: SEGMENTS[0].segmentId, endSegmentId: SEGMENTS[2].segmentId,
+        result: { assetId: "scene-preview" },
+      });
+      const expand = "document.querySelector('.dialogue-scene-actions button[aria-label=\"展开画面\"]')";
+      const actionOpacity = "getComputedStyle(document.querySelector('.dialogue-scene-actions')).opacity";
+      const assertFullSceneOnStage = async () => {
+        const shown = await ev(`(() => {
+          const stage = document.querySelector('.dialogue-stage');
+          const photo = stage.querySelector('.dialogue-scene-full img');
+          return {
+            asset: photo?.getAttribute('src'),
+            photo: photo ? getComputedStyle(photo).visibility : null,
+            background: getComputedStyle(stage.querySelector('.dialogue-background')).visibility,
+            character: getComputedStyle(stage.querySelector('.dialogue-character')).visibility,
+          };
+        })()`);
+        assert.deepEqual(shown, {
+          asset: `/v1/roles/${ROLE_ID}/scene-images/assets/scene-preview`,
+          photo: 'visible', background: 'hidden', character: 'hidden',
+        }, '完整过场图取代基础立绘和背景，收回后仍是同一张图');
+      };
+      await wait(`!!${expand} && ${actionOpacity} === '0'`, "舞台图标默认隐藏");
+      await wait("document.querySelector('.dialogue-stage')?.hasAttribute('data-full-scene-ready')", "透明成图就绪");
+      await assertFullSceneOnStage();
+      const stagePoint = await ev(`(() => {
+        const stage = document.querySelector('.dialogue-stage').getBoundingClientRect();
+        return { x: Math.round(stage.x + stage.width / 2), y: Math.round(stage.y + stage.height / 2) };
+      })()`);
+      await cmd("Input.dispatchMouseEvent", { type: "mouseMoved", ...stagePoint });
+      await wait(`${actionOpacity} === '1'`, "悬停舞台显示图标");
+      await cmd("Input.dispatchMouseEvent", { type: "mouseMoved", x: 5, y: 5 });
+      await wait(`${actionOpacity} === '0'`, "离开舞台后隐藏图标");
+      await ev(`${expand}.focus()`);
+      await wait(`${actionOpacity} === '1'`, "键盘聚焦显示图标");
+      await ev(`${expand}.click()`);
+      await wait("document.querySelector('.dialogue-scene-expanded-art')?.naturalWidth > 0", "展开画面原图就绪");
+      const imageFit = await ev(`(() => {
+        const dialog = document.querySelector('.dialogue-scene-expanded');
+        const image = dialog.querySelector('.dialogue-scene-expanded-art');
+        const bounds = image.getBoundingClientRect();
+        return {
+          fit: getComputedStyle(image).objectFit,
+          ratioError: Math.abs(bounds.width / bounds.height - image.naturalWidth / image.naturalHeight),
+          backdrop: getComputedStyle(dialog.parentElement).backgroundColor,
+          background: getComputedStyle(dialog).backgroundColor,
+          border: getComputedStyle(dialog).borderTopWidth,
+          buttons: [...dialog.querySelectorAll('button')].map(button => button.getAttribute('aria-label')),
+          nextVisible: ${visibleExpression(SEGMENTS[2].text)},
+        };
+      })()`);
+      assert.equal(imageFit.fit, "contain");
+      assert.ok(imageFit.ratioError < 0.01);
+      assert.equal(imageFit.backdrop, "rgba(0, 0, 0, 0)");
+      assert.equal(imageFit.background, "rgba(0, 0, 0, 0)");
+      assert.equal(imageFit.border, "0px");
+      assert.deepEqual(imageFit.buttons, ["关闭弹窗"]);
+      assert.equal(imageFit.nextVisible, false, "看图不推进对白");
+      assert.equal(await ev("getComputedStyle(document.querySelector('.dialogue-stage img[data-scene-art]')).visibility"), "hidden", "展开只显示一份成图");
+      assert.equal(await ev("document.documentElement.hasAttribute('data-dialogue-scene-transition')"), false, "减少动效时直接切换");
+      const sceneScreenshot = await cmd("Page.captureScreenshot", { format: "png" });
+      fs.mkdirSync(testResultsDir, { recursive: true });
+      fs.writeFileSync(path.join(testResultsDir, "expanded-scene-preview.png"), Buffer.from(sceneScreenshot.data, "base64"));
+      await cmd("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape" });
+      await cmd("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape" });
+      await wait("!document.querySelector('.dialogue-scene-expanded') && !!document.querySelector('.dialogue-layout')", "Esc 返回双栏");
+      await assertFullSceneOnStage();
+      await wait(`document.activeElement === ${expand}`, "关闭后焦点回到展开图标");
+      await ev(`${expand}.click()`);
+      await wait("!!document.querySelector('.dialogue-scene-overlay')", "重新打开过场图");
+      await cmd("Input.dispatchMouseEvent", { type: "mousePressed", x: 5, y: 5, button: "left", clickCount: 1 });
+      await cmd("Input.dispatchMouseEvent", { type: "mouseReleased", x: 5, y: 5, button: "left", clickCount: 1 });
+      await wait("!document.querySelector('.dialogue-scene-overlay')", "点击图片外收起浮层");
+      await assertFullSceneOnStage();
+
+      await cmd("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "no-preference" }] });
+      await wait("document.querySelector('.dialogue-page')?.dataset.motion === 'full'", "启动完整动效");
+      await ev(`(() => {
+        const start = document.startViewTransition.bind(document);
+        document.startViewTransition = update => {
+          const result = start(update);
+          result.ready.then(() => {
+            const group = document.getAnimations().find(animation => animation.animationName?.includes('dialogue-scene-art'));
+            if (!group) return;
+            group.pause();
+            group.currentTime = 0;
+            window.__sceneAnimation = group;
+          }, () => {});
+          return result;
+        };
+      })()`);
+      const framesDir = path.join(testResultsDir, 'scene-zoom-frames');
+      const recordMotion = process.env.NOWADAYS_RECORD_SCENE_ZOOM === '1';
+      if (recordMotion) fs.mkdirSync(framesDir, { recursive: true });
+      let frameNumber = 0;
+      const captureFrame = async (hold = 1) => {
+        if (!recordMotion) return;
+        const { data } = await cmd('Page.captureScreenshot', { format: 'png' });
+        const bytes = Buffer.from(data, 'base64');
+        for (let index = 0; index < hold; index += 1) {
+          fs.writeFileSync(path.join(framesDir, `frame-${String(frameNumber++).padStart(3, '0')}.png`), bytes);
+        }
+      };
+      const captureMotion = async (phase, steps) => {
+        await wait(`!!window.__sceneAnimation && document.documentElement.dataset.dialogueSceneTransition === ${JSON.stringify(phase)}`, `画面${phase}共享动画`);
+        assert.ok(await ev("window.__sceneAnimation.effect.getKeyframes().length >= 2"));
+        if (phase === 'collapse') await assertFullSceneOnStage();
+        const fractions = recordMotion ? Array.from({ length: steps }, (_, index) => index / steps) : [0.5];
+        for (const fraction of fractions) {
+          await ev(`new Promise(resolve => {
+            const animation = window.__sceneAnimation;
+            animation.currentTime = animation.effect.getTiming().duration * ${fraction};
+            requestAnimationFrame(() => requestAnimationFrame(resolve));
+          })`);
+          await captureFrame();
+        }
+        await ev("window.__sceneAnimation.finish(); window.__sceneAnimation = null");
+        await wait("!document.documentElement.hasAttribute('data-dialogue-scene-transition')", `画面${phase}结束`);
+      };
+      await captureFrame(12);
+      await ev(`${expand}.click()`);
+      await captureMotion('expand', 11);
+      assert.equal(await ev("getComputedStyle(document.querySelector('.dialogue-stage img[data-scene-art]')).visibility"), "hidden");
+      await captureFrame(23);
+      await cmd("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape" });
+      await cmd("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape" });
+      await captureMotion('collapse', 8);
+      await assertFullSceneOnStage();
+      await captureFrame(12);
+      await cmd("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+      await wait("document.querySelector('.dialogue-page')?.dataset.motion === 'reduced'", "恢复逐句测试的减少动效设置");
       await ev("document.querySelector('.dialogue-advance-primary').click()");
       await wait(visibleExpression(SEGMENTS[2].text), "第三句超时回退揭示");
       await wait(
@@ -444,6 +591,48 @@ async function main() {
         && !(frame.texts ?? []).some((row) => String(row.text).includes(SEGMENTS[1].text)));
       assert.equal(leakedNext.length, 0, "预热帧不得被当作当前帧提前展示");
       assert.equal(frames.filter((frame) => String(frame.src).includes("sprite-three")).length, 0, "超时差分不得补播");
+
+      const storyStyles = await ev(`(() => {
+        const speech = document.querySelector('.dialogue-story-speech');
+        const narration = document.querySelector('.dialogue-direction[data-story] .cue-text');
+        return speech && narration ? {
+          speech: speech.textContent,
+          speechColor: getComputedStyle(speech).color,
+          speechWeight: Number(getComputedStyle(speech).fontWeight),
+          narrationColor: getComputedStyle(narration).color,
+          narrationWeight: Number(getComputedStyle(narration).fontWeight),
+        } : null;
+      })()`);
+      assert.equal(storyStyles?.speech, SEGMENTS[0].text, "只有引号对白使用强调样式");
+      assert.notEqual(storyStyles.speechColor, storyStyles.narrationColor);
+      assert.ok(storyStyles.speechWeight > storyStyles.narrationWeight);
+      const screenshot = await cmd("Page.captureScreenshot", { format: "png" });
+      fs.mkdirSync(testResultsDir, { recursive: true });
+      fs.writeFileSync(path.join(testResultsDir, "story-dialogue-preview.png"), Buffer.from(screenshot.data, "base64"));
+
+      await ev("[...document.querySelectorAll('.ui-dock-item')].find(item => item.textContent.includes('桌面')).click()");
+      await wait("document.querySelector('.studio-shell')?.dataset.page === 'home'", "离开对话");
+      holdInitialSnapshot = true;
+      await ev("[...document.querySelectorAll('.ui-dock-item')].find(item => item.textContent.includes('对话')).click()");
+      await until(() => !!initialSnapshotResponse, "首屏快照已请求");
+      const stageCharacterVisible = "getComputedStyle(document.querySelector('.dialogue-character')).visibility === 'visible'";
+      await wait("!!document.querySelector('.dialogue-stage[data-stage-loading]')", "舞台等待首屏快照");
+      assert.equal(await ev(stageCharacterVisible), false, "历史快照到达前不闪现基础立绘");
+      holdInitialSnapshot = false;
+      json(initialSnapshotResponse, {
+        ...messagePage(),
+        items: [{ messageId: REPLY_ID, windowId: WINDOW_ID, sender: 'assistant', content: SEGMENTS.map(item => item.text).join('\n'),
+          status: 'completed', sourcePlatform: 'nowadays', sequence: 2, createdAt: date, updatedAt: date }],
+        segments: SEGMENTS,
+        sceneImages: [{ taskId: 'cold-task', messageId: REPLY_ID, windowId: WINDOW_ID, status: 'succeeded', trigger: 'auto',
+          layerMode: 'full_scene', startSegmentId: SEGMENTS[0].segmentId, endSegmentId: SEGMENTS[2].segmentId,
+          result: { assetId: 'cold-scene' }, createdAt: date, updatedAt: date }],
+      });
+      await until(() => !!initialSceneResponse, "首屏成图已请求");
+      assert.equal(await ev(stageCharacterVisible), false, "成图下载期间继续隐藏基础立绘");
+      initialSceneResponse.writeHead(200, { 'content-type': 'image/png' });
+      initialSceneResponse.end(scenePng);
+      await wait("!!document.querySelector('.dialogue-stage[data-full-scene-ready] img[src$=cold-scene]')", "首屏显示已有成图");
 
       console.log(JSON.stringify({
         segments: SEGMENTS.length,

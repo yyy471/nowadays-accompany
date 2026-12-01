@@ -305,8 +305,14 @@ async function run() {
       body: JSON.stringify({ displayName: 'ArchiveKeeperWithAnUnbrokenName' + i, definition: {text:'选角布局测试'} }) });
     assert.ok(response.ok, '创建长名称测试角色');
   }
-  await cmd('Page.reload');
-  await until(() => ev("document.querySelectorAll('.role-entry-card').length >= 13"), 'single-row-entry');
+  await cmd('Page.reload', { ignoreCache: true });
+  await until(async () => {
+    const entry = await ev(`({ cards: document.querySelectorAll('.role-entry-card').length,
+      page: document.querySelector('.studio-shell')?.dataset.page,
+      title: document.querySelector('.role-entry h1')?.textContent })`);
+    assert.ok(entry.cards >= 13, JSON.stringify(entry));
+    return true;
+  }, 'single-row-entry');
   await checkLayout('entry-many');
   assert.deepEqual(layoutIssues, []);
   // 藏书票陈列是单行横向书架：13 位角色靠架内横滚到达首尾，页面本身不出现纵向滚动区。

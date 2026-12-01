@@ -502,11 +502,10 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
   const outfitHomeUrl = currentOutfit?.home ? appearanceAssetUrl(currentId, currentOutfit.home.assetId) : null;
   const faceImage = currentId === appearanceRoleId && currentOutfit?.roleId === currentId
     ? roleFaceImage(currentId, currentOutfit.home) : undefined;
-  // 对话只拿角色本人真正选中的服饰：无选中或仍是上一角色的暂存快照时保持空态，让舞台展示「即将赶来」。
+  // 演出状态仍绑定实际服饰，舞台的基础图可预览尚未选装角色的第一套主页立绘。
   const conversationOutfit = currentId === appearanceRoleId && currentOutfit?.roleId === currentId
     && currentOutfit.outfitId === state.outfitId ? currentOutfit : null;
-  const conversationOutfitHomeUrl = conversationOutfit?.home
-    ? appearanceAssetUrl(currentId, conversationOutfit.home.assetId) : null;
+  const conversationOutfitHomeUrl = faceImage?.url ?? null;
   const seat = roles?.find(role => role.isBuiltin && role.status === 'ready');
   const dockHidden = page === 'conversation' && hideConversationDock;
   const setConversationDockHidden = (hidden: boolean) => {
@@ -523,6 +522,7 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
       onEnter={roleId => { setCurrentId(roleId); setEntered(true); setPage('home'); }}
       onCreate={() => { issueWorkspaceRequest({ kind: 'create' }); setEntered(true); setPage('role-config'); }}
       activities={entryActivities}
+      primaryPortrait={currentId && !detailError ? { roleId: currentId, assetId: faceImage ? currentOutfit?.home?.assetId ?? null : null } : undefined}
     />;
   }
   return <div className="studio-shell" data-ui-palette="xiacheng" data-ui-preset={preset} data-page={page} data-dialogue-dock-hidden={dockHidden || undefined}>

@@ -10,12 +10,14 @@ import { createModalLayerManager, useModalLayerManager, type ModalLayer } from '
  * All application dialogs share isolation, focus trapping, Escape and focus restoration.
  * 进退场由当前实例持有；退出结束前继续隔离并拦截重复关闭，完成后才恢复背景与焦点。
  */
-export function Modal({ open, title, description, children, onClose, closeDisabled = false, className = '', backdropClassName = '', headerClassName = '', eyebrow, headerExtra, role = 'dialog', source, onExited }: {
+export function Modal({ open, title, description, children, onClose, closeDisabled = false, className = '', backdropClassName = '', headerClassName = '', eyebrow, headerExtra, role = 'dialog', source, onExited, animate = true }: {
   open: boolean; title: ReactNode; description?: ReactNode; children: ReactNode; onClose: () => void;
   closeDisabled?: boolean; className?: string; backdropClassName?: string; headerClassName?: string;
   eyebrow?: string; headerExtra?: ReactNode; role?: 'dialog' | 'alertdialog';
   /** 可选的真实触发点；缺省使用打开时的焦点元素，再退化为中心进入。 */
   source?: HTMLElement | null; onExited?: () => void;
+  /** 由调用方接管共享元素过渡时同步挂载，继续使用弹窗的交互与焦点管理。 */
+  animate?: boolean;
 }) {
   const panel = useRef<HTMLDivElement>(null);
   const backdrop = useRef<HTMLDivElement>(null);
@@ -28,7 +30,8 @@ export function Modal({ open, title, description, children, onClose, closeDisabl
   reduced.current = policy.reduced;
   const openRef = useRef(open);
   openRef.current = open;
-  const [present, setPresent] = useState(open);
+  const [retained, setPresent] = useState(open);
+  const present = animate ? retained : open;
   const [closing, setClosing] = useState(false);
   const closingRef = useRef(closing);
   closingRef.current = closing;
@@ -50,7 +53,8 @@ export function Modal({ open, title, description, children, onClose, closeDisabl
     exitedRef.current?.();
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!animate) return;
     if (open) {
       notified.current = false;
       setPresent(true);
@@ -60,17 +64,16 @@ export function Modal({ open, title, description, children, onClose, closeDisabl
     if (!present) return;
     if (policy.reduced) {
       generation.current += 1;
-      scope.cancelAll();
       setPresent(false);
       setClosing(false);
       notifyExited();
       return;
     }
     setClosing(true);
-  }, [open, present, policy.reduced, scope]);
+  }, [animate, open, present, policy.reduced]);
 
   useLayoutEffect(() => {
-    if (!present || !open) return;
+    if (!animate || !present || !open) return;
     const panelElement = panel.current;
     const backdropElement = backdrop.current;
     if (!panelElement || !backdropElement) return;
@@ -105,20 +108,20 @@ export function Modal({ open, title, description, children, onClose, closeDisabl
       { opacity: continuing && Number.isFinite(backdropStart) ? backdropStart : 0 },
       { opacity: 1 }
     ], { duration, easing: ease, slot: 'backdrop', fill: 'backwards' });
-  }, [present, open, scope]);
+  }, [animate, present, open, scope]);
 
   useLayoutEffect(() => {
     if (present && open && policy.reduced) scope.cancelAll();
   }, [present, open, policy.reduced, scope]);
 
   useLayoutEffect(() => {
-    if (!present || open || !closing) return;
+    if (!animate || !present || open || !closing) return;
     const panelElement = panel.current;
     const backdropElement = backdrop.current;
     const current = ++generation.current;
     const finish = (): void => {
       if (generation.current !== current || openRef.current) return;
-      scope.cancelAll();
+      // 退出最后一帧保持透明，等 React 移除浮层后再清理动画。
       setPresent(false);
       setClosing(false);
       notifyExited();
@@ -146,7 +149,11 @@ export function Modal({ open, title, description, children, onClose, closeDisabl
     const visibility = () => { if (document.hidden) finish(); };
     document.addEventListener('visibilitychange', visibility);
     return () => document.removeEventListener('visibilitychange', visibility);
-  }, [present, open, closing, policy.reduced, scope]);
+  }, [animate, present, open, closing, policy.reduced, scope]);
+
+  useLayoutEffect(() => {
+    if (!present) scope.cancelAll();
+  }, [present, scope]);
 
   useEffect(() => {
     if (!present || !panel.current || !backdrop.current) return;
