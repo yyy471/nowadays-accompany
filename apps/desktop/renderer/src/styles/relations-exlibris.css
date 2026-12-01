@@ -257,31 +257,44 @@ html[data-theme-transition="relationship-journal"] .exlibris[data-motion="full"]
 }
 .exlibris .ticket-nameplate {
   position: absolute;
-  left: 10px;
-  right: 10px;
-  top: -17px;
+  left: 14px;
+  top: -15px;
   z-index: 5;
+  display: inline-flex;
+  max-width: 232px;
   height: 34px;
 }
 .exlibris .ticket-namebutton {
-  display: flex;
+  position: relative;
+  display: inline-flex;
   align-items: center;
   gap: 8px;
-  width: 100%;
+  width: auto;
+  max-width: 232px;
   height: 34px;
   min-width: 0;
   padding: 0 10px 0 4px;
   border: 1px solid var(--rule);
   border-radius: var(--nd-semantic-radius-round);
-  background: var(--surface);
+  background: linear-gradient(175deg, color-mix(in srgb, var(--surface) 90%, var(--nd-semantic-color-on-solid) 10%), var(--surface));
   color: var(--ink);
   text-align: left;
   box-shadow: var(--nd-semantic-shadow-rest);
+  transition: border-color var(--nd-semantic-motion-micro), box-shadow var(--nd-semantic-motion-component) var(--nd-semantic-motion-ease-out), transform var(--nd-semantic-motion-micro);
+}
+.exlibris .ticket-namebutton::before {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border: 1px solid color-mix(in srgb, var(--pink) 55%, transparent);
+  border-radius: var(--nd-semantic-radius-round);
+  pointer-events: none;
 }
 .exlibris .ticket-namebutton.static { cursor: default; }
 .exlibris .plate-reverse { z-index: 6; }
 .exlibris button.ticket-namebutton:hover,
-.exlibris button.ticket-namebutton[aria-expanded=true] { background: var(--selection); }
+.exlibris button.ticket-namebutton[aria-expanded=true] { border-color: var(--outline); transform: translateY(-1px); }
+.exlibris button.ticket-namebutton:active { transform: translateY(var(--nd-semantic-motion-detail-press-offset)); }
 .exlibris .ticket-namebutton .role-face { width: 26px; height: 26px; border-radius: calc(var(--nd-semantic-radius-round) - 4px); }
 .exlibris .ticket-name {
   flex: 1 1 auto;
@@ -289,12 +302,13 @@ html[data-theme-transition="relationship-journal"] .exlibris[data-motion="full"]
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font: 400 17px/22px var(--nd-semantic-font-title);
+  font: 400 15px/1 var(--nd-semantic-font-title);
+  letter-spacing: .04em;
 }
 .exlibris .ticket-index {
   flex: none;
-  font: var(--nd-semantic-type-caption-size)/16px var(--nd-semantic-font-code);
-  color: var(--muted);
+  font: var(--nd-semantic-type-caption-size)/1 var(--nd-semantic-font-code);
+  color: var(--entry);
   white-space: nowrap;
 }
 .exlibris .ticket-caret {
@@ -315,9 +329,10 @@ html[data-theme-transition="relationship-journal"] .exlibris[data-motion="full"]
 .exlibris .ticket-namebutton[aria-expanded=true] .ticket-caret { transform: rotate(180deg); }
 .exlibris .ticket-menu {
   position: absolute;
-  left: 0;
-  right: 0;
+  left: -6px;
   top: calc(100% + 7px);
+  width: 276px;
+  max-width: calc(100vw - 32px);
   z-index: 14;
   max-height: min(272px, 52vh);
   overflow-y: auto;
@@ -368,4 +383,84 @@ html[data-theme-transition="relationship-journal"] .exlibris[data-motion="full"]
   .exlibris .ticket-name { font-size: 15px; }
   .exlibris .ticket-index { font-size: var(--nd-semantic-type-caption-size); }
   .exlibris .ticket-initial { font-size: 48px; }
+}
+
+/* 票面：胸像取景、票内人名与藏印（对照离线示例的票面层级：立绘→人名→近况→基线）。
+   立绘由 BustPortrait 按人物包围盒放大定位，这里的尺寸只是量不出边界时的兜底。 */
+.exlibris .portrait-mat .bust-frame img { position: absolute; left: 0; top: 0; width: 100%; height: 100%; max-width: none; object-fit: cover; object-position: 50% 15%; }
+.exlibris .portrait-name { position: relative; display: flex; align-items: baseline; gap: 12px; margin-top: 15px; }
+.exlibris .portrait-name h2 { font: 400 25px/30px var(--nd-semantic-font-title); margin: 0; color: var(--ink); }
+.exlibris .edition-seal { font: 12px/22px var(--nd-semantic-font-title); border: 1px solid var(--pink); border-radius: var(--nd-semantic-radius-chip); position: absolute; right: 0; top: 3px; text-align: center; width: 24px; height: 24px; color: var(--entry); transform: rotate(3deg); }
+
+@media (max-width: 599px) {
+  .exlibris .portrait-name { margin-top: 13px; gap: 8px; }
+  .exlibris .portrait-name h2 { font-size: 22px; line-height: 28px; }
+  .exlibris .edition-seal { width: 21px; height: 21px; font-size: var(--nd-semantic-type-caption-size); line-height: 19px; }
+}
+/* 票面纵向弹性布局：四段按示例高度排布，近况最多两行，基线始终落在票底内侧。 */
+.exlibris .portrait-plate { display: flex; flex-direction: column; }
+.exlibris .portrait-mat { flex: none; }
+.exlibris .portrait-name { flex: none; }
+.exlibris .current-state { display: -webkit-box; flex: none; overflow: hidden; min-height: 0; margin: 6px 0 8px; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.exlibris .plate-baseline { flex: none; }
+
+/* 内页左侧身份栏：头像（head 取景）而非整身立绘。 */
+.exlibris .rail-identity .rail-face {
+  float: left;
+  width: 86px;
+  height: 104px;
+  box-sizing: border-box;
+  margin: 0 20px 15px 0;
+  border: 1px solid var(--rule);
+  border-radius: var(--nd-semantic-radius-field);
+  background: var(--surface);
+}
+.exlibris .rail-identity .rail-face img {
+  position: absolute;
+  left: 0;
+  top: 0;
+  max-width: none;
+  transform: none;
+  margin: 0;
+  object-fit: cover;
+  object-position: 50% 10%;
+}
+
+/* 《换一位》下拉里的人物卡：顶部一张头像，下面名字与序号。 */
+.exlibris .person-selector .person-face {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100px;
+  margin-bottom: 9px;
+  overflow: hidden;
+  border: 1px solid var(--rule);
+  border-radius: var(--nd-semantic-radius-action);
+  background: var(--surface);
+}
+.exlibris .person-selector .person-face img {
+  position: absolute;
+  left: 0;
+  top: 0;
+  max-width: none;
+  margin: 0;
+  transform: none;
+  object-fit: cover;
+  object-position: 50% 10%;
+}
+.exlibris .person-selector .person-face-empty {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100px;
+  margin-bottom: 9px;
+  border: 1px solid var(--rule);
+  border-radius: var(--nd-semantic-radius-action);
+  background: var(--surface);
+  color: var(--muted);
+  font: var(--nd-semantic-type-title-size)/1 var(--nd-semantic-font-title);
+}
+
+@media (max-height: 820px) and (min-width: 960px) {
+  .exlibris .rail-identity .rail-face { width: 72px; height: 90px; margin-right: 16px; }
 }

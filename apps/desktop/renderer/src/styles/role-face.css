@@ -1,9 +1,21 @@
 .role-face {
+  position: relative;
   width: 30px; height: 30px; flex: none; display: grid; place-items: center; overflow: hidden;
   border: 1px solid var(--nd-semantic-color-line-decorative);
   border-radius: var(--nd-semantic-radius-round);
   background: var(--nd-semantic-color-surface);
   font-family: var(--nd-semantic-font-heading);
 }
-.role-face img { width: 100%; height: 100%; object-fit: contain; }
-.role-face img[data-preset] { object-fit: cover; object-position: center top; transform: translateY(4%) scale(2.8); transform-origin: center top; }
+/* 量出头部之前先按胸像铺满，量好后由内联 width/left/top 接管。 */
+.role-face img {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  object-fit: cover;
+  object-position: 50% 10%;
+  transform: none;
+  bottom: auto;
+}

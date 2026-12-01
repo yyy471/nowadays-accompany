@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
+import type { SyntheticEvent } from 'react';
 import { api } from '../api';
 import type { Outfit, RoleStateResponse } from '../types';
 import { appearanceAssetUrl } from '../types';
 import { useMotionPolicy } from '../ui';
+import { BustImage, useFrameSize } from './BustPortrait';
 
 type PortraitImages = { current: string; previous: string; pending: string };
 const emptyImages: PortraitImages = { current: '', previous: '', pending: '' };
@@ -11,7 +13,14 @@ const emptyImages: PortraitImages = { current: '', previous: '', pending: '' };
  * 角色立绘缩略图：优先当前服饰，其次任意有主页图的服饰。
  * 没有任何主页图时显示明确空态，不回退到内置主题插画（DL-153）。
  */
-export function RolePortrait({ roleId, version = 0, previewAssetId, onOutfitName }: { roleId: string; version?: number; previewAssetId?: string | null; onOutfitName?: (name: string) => void }) {
+export function RolePortrait({ roleId, version = 0, previewAssetId, onOutfitName, framing }: {
+  roleId: string;
+  version?: number;
+  previewAssetId?: string | null;
+  onOutfitName?: (name: string) => void;
+  /** `bust` 只露到胸口，`full` 全身等比缩进框内；藏书票与选角票面按选中状态切换。 */
+  framing?: 'bust' | 'full';
+}) {
   const [images, setImages] = useState<PortraitImages>(emptyImages);
   const currentRole = useRef('');
   // 立绘框上方只写当前服饰名（规范 §二.1）；回调用 ref 保存避免每次渲染重触发读取。
@@ -20,6 +29,7 @@ export function RolePortrait({ roleId, version = 0, previewAssetId, onOutfitName
   const { reduced } = useMotionPolicy();
   const reducedRef = useRef(reduced);
   reducedRef.current = reduced;
+  const [bustRef, bustSize] = useFrameSize<HTMLDivElement>();
   useEffect(() => {
     let live = true;
     if (currentRole.current !== roleId) { currentRole.current = roleId; setImages(emptyImages); }
@@ -52,15 +62,21 @@ export function RolePortrait({ roleId, version = 0, previewAssetId, onOutfitName
     }, () => setImages(previous => previous.pending === url ? { ...previous, pending: '' } : previous));
   };
   // 预备和显示使用同一个 img 节点；等新图可绘制后，旧图才开始淡出。
-  return <div className="config-portrait">
+  return <div className={'config-portrait' + (framing ? ' is-bust' : '')} ref={framing ? bustRef : undefined}>
     {[images.current, images.previous, images.pending].filter(Boolean).map(url => {
       const pending = url === images.pending;
       const previous = url === images.previous;
-      return <img key={url} src={url} alt={pending || previous ? '' : '角色立绘'}
-        aria-hidden={pending || previous || undefined} className={pending ? 'config-portrait-pending' : previous ? 'config-portrait-old' : undefined}
-        onLoad={pending ? event => ready(url, event.currentTarget) : undefined}
-        onError={pending ? () => setImages(state => state.pending === url ? { ...state, pending: '' } : state) : undefined}
-        onAnimationEnd={previous ? () => setImages(state => state.previous === url ? { ...state, previous: '' } : state) : undefined}/>;
+      const props = {
+        key: url,
+        src: url,
+        alt: pending || previous ? '' : '角色立绘',
+        'aria-hidden': pending || previous || undefined,
+        className: pending ? 'config-portrait-pending' : previous ? 'config-portrait-old' : undefined,
+        onLoad: pending ? (event: SyntheticEvent<HTMLImageElement>) => ready(url, event.currentTarget) : undefined,
+        onError: pending ? () => setImages(state => state.pending === url ? { ...state, pending: '' } : state) : undefined,
+        onAnimationEnd: previous ? () => setImages(state => state.previous === url ? { ...state, previous: '' } : state) : undefined,
+      };
+      return framing ? <BustImage {...props} size={bustSize} mode={framing}/> : <img {...props}/>;
     })}
     {!images.current && <span>还没有立绘</span>}
   </div>;

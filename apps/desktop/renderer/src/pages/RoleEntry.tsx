@@ -4,6 +4,7 @@ import type { RoleListItem } from '../types';
 import { Button, BrandMark, UiThemeScope, readMotionTime, useMotionPolicy } from '../ui';
 import { useThemePreset } from '../ui/presets';
 import { RolePortrait } from '../components/RolePortrait';
+import { preloadRoleFace } from '../components/use-role-faces';
 import { defaultEntryChoice, entryBadge, entryRoles, entrySubtitle, resolveEntryChoice } from '../entry/role-entry';
 
 type EntryActivity = 'active' | 'stopping' | 'stopped';
@@ -12,41 +13,26 @@ function firstCharacter(name: string): string {
   return Array.from(name.trim())[0] || '角';
 }
 
+/** 书架上未选中藏书票的轻微倾斜，按序取用，避免整排过于整齐。 */
+const TILTS = ['-0.8deg', '0.6deg', '-0.4deg', '0.9deg', '-0.6deg', '0.4deg', '-0.9deg', '0.7deg'];
+
+function ordinal(index: number): string {
+  return String(index + 1).padStart(2, '0');
+}
+
 /**
- * 选角页的大胸像。切换角色时保留上一张，新图在上层淡入 220ms；
- * 减少动效时直接替换，不再创建动画。
+ * 选角页的大胸像。换角色时整块重挂（父层用 key），旧角色立刻消失，
+ * 新角色等到自己的图就位再淡入——不再留上一张做交叉淡出，
+ * 否则选框已经移走、画框里还停在原来的角色上。
  */
-function RoleEntryBust({ roleId, reduced }: { roleId: string; reduced: boolean }) {
-  const [layers, setLayers] = useState<string[]>(() => roleId ? [roleId] : []);
-  const root = useRef<HTMLDivElement | null>(null);
-  const shown = useRef(roleId);
-  const reducedRef = useRef(reduced);
-  reducedRef.current = reduced;
-  const settle = useRef<number | undefined>(undefined);
-
-  useEffect(() => {
-    if (roleId === shown.current) return;
-    shown.current = roleId;
-    window.clearTimeout(settle.current);
-    if (!roleId) { setLayers([]); return; }
-    const duration = readMotionTime(root.current, '--nd-semantic-motion-component', 220);
-    if (reducedRef.current || duration <= 0) { setLayers([roleId]); return; }
-    setLayers(previous => previous[previous.length - 1] === roleId ? previous : [...previous.slice(-1), roleId]);
-    settle.current = window.setTimeout(() => setLayers([roleId]), duration);
-    return () => window.clearTimeout(settle.current);
-  }, [roleId]);
-
-  return <div className="role-entry-bust" ref={root}>
-    {layers.map(id => <div key={id} className={`role-entry-bust-layer${id === roleId ? ' is-current' : ' is-leaving'}`}>
-      <RolePortrait roleId={id}/>
-    </div>)}
-  </div>;
+function RoleEntryBust({ roleId }: { roleId: string }) {
+  return <div className="role-entry-bust"><RolePortrait roleId={roleId} framing="bust"/></div>;
 }
 
 /**
  * 冷启动选角页（DL-147）：进入工作区前先选一位角色。
+ * C2 方向 A 的藏书票陈列：整页是一排立在书架上的票，选中那张原地放大并挂出「进入书房」吊牌。
  * 与关系页、对话页共享同一个「当前角色」，只在此处决定初始值。
- * C2 改为藏书票陈列：listbox 键盘模型、零角色/读取失败各自独立，已有角色不显示创建入口与人数。
  */
 export function RoleEntry({
   roles,
@@ -75,17 +61,14 @@ export function RoleEntry({
   const motion = useMotionPolicy();
   const [selected, setSelected] = useState(() => defaultEntryChoice(roles));
   const [autoFocus, setAutoFocus] = useState(true);
-  const [previewId, setPreviewId] = useState(() => defaultEntryChoice(roles));
-  const firstCard = useRef<HTMLButtonElement | null>(null);
+  const [leaving, setLeaving] = useState(false);
+  const firstCard = useRef<HTMLDivElement | null>(null);
   const root = useRef<HTMLDivElement | null>(null);
-  const cardsById = useRef(new Map<string, HTMLButtonElement>());
-  const previewTimer = useRef<number | undefined>(undefined);
+  const cardsById = useRef(new Map<string, HTMLDivElement>());
+  const enterGuard = useRef(false);
   const cards = entryRoles(roles);
   const choice = resolveEntryChoice(roles, selected);
-  const previewRole = cards.find(role => role.roleId === previewId)
-    || cards.find(role => role.roleId === choice)
-    || cards[0];
-  const countTier = cards.length === 1 ? 'one' : cards.length <= 4 ? 'few' : 'many';
+  const countTier = cards.length <= 1 ? 'one' : cards.length <= 3 ? 'few' : cards.length <= 6 ? 'mid' : 'many';
   const errorTitle = errorSource === 'details' ? '角色资料暂时无法更新。'
     : cards.length ? '暂时无法更新角色列表。' : '暂时无法读取角色列表。';
   // 角色列表读取失败按专项只给错误与重试；只有列表已就绪、单人详情读取失败时，
@@ -96,23 +79,18 @@ export function RoleEntry({
   const errorReason = reason === 'Failed to fetch' ? '无法连接本机服务。'
     : reason.length > 100 ? `${reason.slice(0, 100)}…` : reason;
   const stoppedOf = (role: RoleListItem) => activities?.[role.roleId] === 'stopped' || role.status === 'stopped';
-  const statusOf = (role: RoleListItem) => stoppedOf(role) ? '已停止'
-    : role.status && role.status !== 'ready' ? '准备中' : '';
 
   useEffect(() => {
     const next = resolveEntryChoice(roles, selected);
     if (next !== selected) setSelected(next);
   }, [roles, selected]);
 
+  // 预取每位角色的头像：换人时只差一次本地接口往返，画框不会长时间空着。
   useEffect(() => {
-    if (!choice) { setPreviewId(''); return; }
-    if (choice === previewId) return;
-    window.clearTimeout(previewTimer.current);
-    const delay = readMotionTime(root.current, '--nd-semantic-motion-micro', 120);
-    if (motion.reduced || delay <= 0) { setPreviewId(choice); return; }
-    previewTimer.current = window.setTimeout(() => setPreviewId(choice), delay);
-    return () => window.clearTimeout(previewTimer.current);
-  }, [choice, previewId, motion.reduced]);
+    for (const role of cards) void preloadRoleFace(role.roleId);
+    // 只在角色数量变化时预热一次，轮询刷新不重复请求。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cards.length]);
 
   useEffect(() => {
     if (!loading && !error && cards.length > 0) firstCard.current?.focus();
@@ -132,6 +110,18 @@ export function RoleEntry({
     focusOption(roleId);
   };
 
+  // 进入书房前先放完示例的一段离场：其余票沉下去、吊牌退出、整页淡出。
+  const enter = (roleId: string) => {
+    if (enterGuard.current) return;
+    const duration = readMotionTime(root.current, '--nd-semantic-motion-page-exit', 260);
+    if (motion.reduced || duration <= 0) { onEnter(roleId); return; }
+    enterGuard.current = true;
+    setLeaving(true);
+    window.setTimeout(() => onEnter(roleId), duration);
+    // 万一页面没有切走（父层拒绝或后端报错），别把选角页永久锁在离场态。
+    window.setTimeout(() => { enterGuard.current = false; setLeaving(false); }, duration + 1500);
+  };
+
   const onListKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     const current = cards.findIndex(role => role.roleId === choice);
@@ -147,7 +137,7 @@ export function RoleEntry({
       case 'Enter': {
         event.preventDefault();
         const target = choice || cards[index]?.roleId;
-        if (target) onEnter(target);
+        if (target) enter(target);
         return;
       }
       case ' ': {
@@ -176,98 +166,106 @@ export function RoleEntry({
   };
 
   return <UiThemeScope theme="xiacheng" preset={preset} motion={motion.reduced ? 'reduced' : 'full'} className="role-entry-host">
-    <div className="role-entry" ref={root} data-ui-preset={preset} data-theme={night ? 'night' : 'day'} data-motion={motion.reduced ? 'reduced' : 'full'}
+    <div className={'role-entry' + (leaving ? ' is-leaving' : '')} ref={root} data-ui-preset={preset} data-theme={night ? 'night' : 'day'} data-motion={motion.reduced ? 'reduced' : 'full'}
       onKeyDownCapture={() => setAutoFocus(false)}>
       <header className="role-entry-header">
         <span className="role-entry-brand"><BrandMark/><span>Nowadays<small>A NOTE FOR YOUR EVERYDAY.</small></span></span>
       </header>
       <main className="role-entry-stage" aria-labelledby="role-entry-title">
-        <h1 className="role-entry-title nd-visually-hidden" id="role-entry-title">选择角色</h1>
-        <p className="role-entry-help nd-visually-hidden" id="role-entry-help">用方向键选择角色，Home 和 End 移到首尾，Enter 进入书房，也可以双击卡片进入。</p>
-        {blockingError ? <div className="role-entry-status role-entry-note" role="alert">
-          <p className="role-entry-status-title">{errorTitle}</p>
-          {errorReason && <p className="role-entry-error-reason">{errorReason}</p>}
+        <span className="role-entry-lamp" aria-hidden="true"/>
+        <h1 className="nd-visually-hidden" id="role-entry-title">选择角色</h1>
+        <span className="nd-visually-hidden" id="role-entry-help">左右键挑选，按 Enter 进入书房</span>
+        {blockingError ? <div className="role-entry-note" role="alert">
+          <p>{errorTitle}{errorReason && <small>{errorReason}</small>}</p>
           <Button busy={retrying} onClick={onRetry}>重试</Button>
-        </div> : loading && cards.length === 0 ? <div className="role-entry-shelf role-entry-shelf-loading" aria-busy="true">
-          <div className="role-entry-track" data-count="many" aria-hidden="true">
-            {[0, 1, 2, 3].map(index => <div className="role-entry-card role-entry-skeleton-card" key={index}>
-              <span className="role-entry-figure role-entry-skeleton-figure"/>
-              <span className="role-entry-meta">
-                <span className="role-entry-skeleton-line"/>
-                <span className="role-entry-skeleton-line role-entry-skeleton-short"/>
-              </span>
-            </div>)}
+        </div> : loading && cards.length === 0 ? <div className="role-entry-shelf" data-count="many" aria-busy="true">
+          <span className="role-entry-ornament" aria-hidden="true"><i/><b/><i/></span>
+          <div className="role-entry-rack">
+            <div className="role-entry-track" aria-hidden="true">
+              {[0, 1, 2, 3].map(index => <div className="role-entry-col" key={index} style={{ '--i': Math.min(index, 8) } as React.CSSProperties}>
+                <div className="role-entry-card role-entry-skeleton">
+                  <span className="role-entry-window"/>
+                  <span className="role-entry-foot"><span className="role-entry-skeleton-line"/></span>
+                </div>
+              </div>)}
+            </div>
+            <span className="role-entry-ledge" aria-hidden="true"/>
           </div>
           <p className="nd-visually-hidden" role="status">正在读取角色…</p>
-        </div> : cards.length === 0 ? <div className="role-entry-status" role="status">
-          <p className="role-entry-status-title">还没有角色</p>
+        </div> : cards.length === 0 ? <div className="role-entry-empty" role="status">
+          <p>还没有角色</p>
           <Button variant="entry" onClick={onCreate}>创建角色</Button>
         </div> : <>
-          {inlineError && <div className="role-entry-status role-entry-note role-entry-note-inline" role="alert">
-            <p className="role-entry-status-title">{errorTitle}</p>
-            {errorReason && <p className="role-entry-error-reason">{errorReason}</p>}
+          {inlineError && <div className="role-entry-note" role="alert">
+            <p>{errorTitle}{errorReason && <small>{errorReason}</small>}</p>
             <Button busy={retrying} onClick={onRetry}>重试</Button>
           </div>}
-          <div className="role-entry-showcase">
-            <article className="role-entry-plate" aria-live="polite" aria-atomic="true">
-              <div className="role-entry-plate-top"><span>人物藏书票</span><span>{statusOf(previewRole) || '馆藏'}</span></div>
-              <div className="role-entry-mat">
-                <span className="role-entry-initial" aria-hidden="true">{firstCharacter(previewRole.displayName)}</span>
-                <RoleEntryBust roleId={previewRole.roleId} reduced={motion.reduced}/>
+          <div className="role-entry-shelf" data-count={countTier}>
+            <span className="role-entry-ornament" aria-hidden="true"><i/><b/><i/></span>
+            <div className="role-entry-rack">
+              <div className="role-entry-track" role="listbox" aria-label="角色" aria-orientation="horizontal" aria-describedby="role-entry-help"
+                onKeyDown={onListKeyDown}>
+                {cards.map((role, index) => {
+                  const on = role.roleId === choice;
+                  const stopped = stoppedOf(role);
+                  const badge = entryBadge(role);
+                  return <div className={'role-entry-col' + (on ? ' on' : '')} key={role.roleId}
+                    style={{ '--i': Math.min(index, 8), '--tilt': on ? '0deg' : TILTS[index % TILTS.length] } as React.CSSProperties}>
+                    <div
+                      role="option"
+                      aria-selected={on}
+                      aria-label={role.displayName + (stopped ? '，已停止' : '')}
+                      aria-describedby="role-entry-help"
+                      tabIndex={on ? 0 : -1}
+                      className="role-entry-card"
+                      data-builtin={role.isBuiltin ? '' : undefined}
+                      data-stopped={stopped ? '' : undefined}
+                      data-autofocus={autoFocus && index === 0 ? '' : undefined}
+                      ref={element => {
+                        if (element) {
+                          cardsById.current.set(role.roleId, element);
+                          if (index === 0) firstCard.current = element;
+                        } else {
+                          cardsById.current.delete(role.roleId);
+                        }
+                      }}
+                      onBlur={() => setAutoFocus(false)}
+                      onClick={() => setSelected(role.roleId)}
+                      onDoubleClick={() => enter(role.roleId)}
+                    >
+                      <span className="role-entry-corners" aria-hidden="true"><i/><i/><i/><i/></span>
+                      <span className="role-entry-head" aria-hidden="true">
+                        <span>EX LIBRIS</span>
+                        <span className="role-entry-no">№ {ordinal(index)}</span>
+                      </span>
+                      <span className="role-entry-window" aria-hidden="true">
+                        <span className="role-entry-glyph">{firstCharacter(role.displayName)}</span>
+                        {on ? <RoleEntryBust key={choice} roleId={choice}/> : <RolePortrait roleId={role.roleId} framing="full"/>}
+                      </span>
+                      <span className="role-entry-foot" aria-hidden="true">
+                        <b className="role-entry-name">{role.displayName}{badge && <em>{badge}</em>}</b>
+                        {stopped && <span className="role-entry-stop"><i/>已停止</span>}
+                      </span>
+                      <span className="role-entry-bio nd-visually-hidden">{entrySubtitle(role)}</span>
+                      {on && <span className="role-entry-seal" aria-hidden="true"><span>{firstCharacter(role.displayName)}</span></span>}
+                    </div>
+                    <span className="role-entry-contact" aria-hidden="true"/>
+                    {on && <div className="role-entry-tag role-entry-actions">
+                      <span className="role-entry-string" aria-hidden="true"/>
+                      <button type="button" className="role-entry-tag-btn" onClick={() => enter(role.roleId)}>
+                        <span className="role-entry-hole" aria-hidden="true"/>
+                        <span>进入书房</span>
+                        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h9M8.5 4.5 12 8l-3.5 3.5"/></svg>
+                      </button>
+                    </div>}
+                  </div>;
+                })}
               </div>
-              <div className="role-entry-plate-name">
-                <strong title={previewRole.displayName}>{previewRole.displayName}</strong>
-                {entryBadge(previewRole) && <em>{entryBadge(previewRole)}</em>}
-              </div>
-              <p className="role-entry-plate-bio">{entrySubtitle(previewRole)}</p>
-            </article>
-          </div>
-          <div className="role-entry-shelf">
-            <div className="role-entry-track" role="listbox" aria-label="角色列表" aria-orientation="horizontal" aria-describedby="role-entry-help"
-              data-count={countTier} onKeyDown={onListKeyDown}>
-              {cards.map((role, index) => <button
-                type="button"
-                key={role.roleId}
-                role="option"
-                aria-selected={role.roleId === choice}
-                className="role-entry-card"
-                ref={element => {
-                  if (element) {
-                    cardsById.current.set(role.roleId, element);
-                    if (index === 0) firstCard.current = element;
-                  } else {
-                    cardsById.current.delete(role.roleId);
-                  }
-                }}
-                tabIndex={role.roleId === choice ? 0 : -1}
-                data-autofocus={autoFocus && index === 0 ? '' : undefined}
-                data-builtin={role.isBuiltin ? '' : undefined}
-                data-stopped={stoppedOf(role) ? '' : undefined}
-                style={{ animationDelay: `calc(var(--nd-semantic-motion-stagger) * ${Math.min(index, 8)})` }}
-                onBlur={() => setAutoFocus(false)}
-                onClick={() => setSelected(role.roleId)}
-                onDoubleClick={() => onEnter(role.roleId)}
-              >
-                <span className="role-entry-figure">
-                  <span className="role-entry-initial" aria-hidden="true">{firstCharacter(role.displayName)}</span>
-                  <RolePortrait roleId={role.roleId}/>
-                  <span className="role-entry-seal" aria-hidden="true">此位</span>
-                  {stoppedOf(role) && <span className="role-entry-stopped">已停止</span>}
-                </span>
-                <span className="role-entry-meta">
-                  <span className="role-entry-name"><strong title={role.displayName}>{role.displayName}</strong>{entryBadge(role) && <em>{entryBadge(role)}</em>}</span>
-                  <span className="role-entry-bio">{entrySubtitle(role)}</span>
-                </span>
-              </button>)}
+              <span className="role-entry-ledge" aria-hidden="true"/>
             </div>
           </div>
         </>}
       </main>
-      {cards.length > 0 && (!error || errorSource === 'details') && <footer className="role-entry-actions">
-        <div className="role-entry-buttons">
-          <Button variant="entry" disabled={!choice} onClick={() => choice && onEnter(choice)}>进入书房</Button>
-        </div>
-      </footer>}
     </div>
   </UiThemeScope>;
 }

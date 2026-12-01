@@ -268,8 +268,8 @@ async function run() {
   await checkStrip('night');
   assert.equal(await ev("document.querySelector('.photo-caption') === null"), true, '旧图注仍在');
   assert.equal(await ev("!!document.querySelector('.portrait-mat img') && getComputedStyle(document.querySelector('.portrait-mat img')).filter === 'none'"), true, '夜间立绘缺失或被滤镜处理');
-  // 内置素材按胸像 cover 取景，自定义素材（当前 fixture）安全 contain。
-  assert.equal(await ev("(()=>{const img=document.querySelector('.portrait-mat img');return getComputedStyle(img).objectFit === (img.hasAttribute('data-preset') ? 'cover' : 'contain')})()"), true, '立绘取景与素材类型不符');
+  // 票面按胸像取景：立绘放大到超过画框宽度，只露到胸口。
+  assert.equal(await ev("(()=>{const img=document.querySelector('.portrait-mat img'),mat=document.querySelector('.portrait-mat');return !!img && getComputedStyle(img).objectFit === 'cover' && img.getBoundingClientRect().width > mat.getBoundingClientRect().width * 1.4})()"), true, '立绘未按胸像取景放大');
   await screenshot('desktop-night.png');
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1024, height: 700, deviceScaleFactor: 1, mobile: false }); await delay(400);
   const compact = await ev("(()=>{const s=document.querySelector('.ticket-nameplate').getBoundingClientRect(),f=document.querySelector('.sheet-footer').getBoundingClientRect(),b=document.querySelector('.collection').getBoundingClientRect();return {switchBottom:s.bottom,footerTop:f.top,bookBottom:b.bottom}})()");

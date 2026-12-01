@@ -306,17 +306,22 @@ async function run() {
     assert.ok(response.ok, '创建长名称测试角色');
   }
   await cmd('Page.reload');
-  await until(() => ev("document.querySelectorAll('.role-entry-card').length >= 13"), 'multi-row-entry');
+  await until(() => ev("document.querySelectorAll('.role-entry-card').length >= 13"), 'single-row-entry');
   await checkLayout('entry-many');
   assert.deepEqual(layoutIssues, []);
+  // 藏书票陈列是单行横向书架：13 位角色靠架内横滚到达首尾，页面本身不出现纵向滚动区。
   assert.ok(await ev(`(() => {
+    const track = document.querySelector('.role-entry-track');
     const stage = document.querySelector('.role-entry-stage');
-    stage.scrollTop = 0;
     const cards = document.querySelectorAll('.role-entry-card');
-    const first = cards[0].getBoundingClientRect().top >= stage.getBoundingClientRect().top;
-    stage.scrollTop = stage.scrollHeight;
-    return first && cards[cards.length - 1].getBoundingClientRect().bottom <= stage.getBoundingClientRect().bottom + 1;
-  })()`), '多行选角可滚动到首尾');
+    if (!track || !cards.length) return false;
+    if (track.scrollWidth <= track.clientWidth + 1) return false;
+    track.scrollLeft = 0;
+    const first = cards[0].getBoundingClientRect().left >= stage.getBoundingClientRect().left - 1;
+    track.scrollLeft = track.scrollWidth;
+    const last = cards[cards.length - 1].getBoundingClientRect().right <= stage.getBoundingClientRect().right + 1;
+    return first && last && document.documentElement.scrollWidth <= innerWidth + 1;
+  })()`), '单行书架可横滚到首尾且不产生页面级横向溢出');
 
   console.log(JSON.stringify({ entryVisible: true, builtinBadge: builtin.badge, plateName, errors }, null, 2));
   assert.deepEqual(errors, []);

@@ -4,6 +4,8 @@ import { Fragment, useEffect, useId, useLayoutEffect, useReducer, useRef, useSta
 import type { RoleListItem } from '../types';
 import { Button, IconButton, UiThemeScope, readMotionTime, useMotionPolicy } from '../ui';
 import { RoleFace, type RoleFaceImage } from '../components/RoleFace';
+import { useRoleFaces } from '../components/use-role-faces';
+import { BustImage, BustPicture, useFrameSize } from '../components/BustPortrait';
 import { EvidenceRecord } from '../relations/EvidenceRecord';
 import { MemoryCorrection, type MemoryTarget } from '../relations/MemoryCorrection';
 import { useThemePreset, useThemeTransitionStrategy } from '../ui/presets';
@@ -45,11 +47,19 @@ function Caret() {
   return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>;
 }
 
-/** 首页藏书票取景：预设素材取校准胸像铺满，自定义素材安全 contain，缺图回落姓名首字。 */
-function TicketPortrait({ name, url, preset, failed, loading, fallbackLabel, onFail }: {
-  name: string; url: string | null; preset: boolean; failed: boolean; loading: boolean; fallbackLabel: string; onFail: () => void;
+/** 票面胸像：按人物包围盒裁到胸口，与示例的 dd-frame 同一取景。 */
+function TicketBust({ name, url, onFail }: { name: string; url: string; onFail: () => void }) {
+  const [ref, size] = useFrameSize<HTMLSpanElement>();
+  return <span className="bust-frame" ref={ref}>
+    <BustImage src={url} alt={name ? `${name}的主页立绘` : ''} size={size} onError={onFail}/>
+  </span>;
+}
+
+/** 首页藏书票取景：按胸像铺满，缺图回落姓名首字。 */
+function TicketPortrait({ name, url, failed, loading, fallbackLabel, onFail }: {
+  name: string; url: string | null; failed: boolean; loading: boolean; fallbackLabel: string; onFail: () => void;
 }) {
-  if (url && !failed) return <img key={url} src={url} alt={name ? `${name}的主页立绘` : ''} data-preset={preset || undefined} onError={onFail} />;
+  if (url && !failed) return <TicketBust name={name} url={url} onFail={onFail}/>;
   if (loading) return <div className="portrait-empty">正在读取立绘…</div>;
   const initial = Array.from(name.trim())[0];
   if (initial) return <span className="ticket-initial" aria-hidden="true">{initial}</span>;
@@ -103,6 +113,8 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
   const currentFace: RoleFaceImage | undefined = currentId && portraitUrl && !portraitFailed
     ? { roleId: currentId, url: portraitUrl, preset: portraitPreset }
     : undefined;
+  // 下拉里的其他角色也要头像：打开时按需读取，避免整页启动就发 N 个请求。
+  const faces = useRoleFaces(roles.map(role => role.roleId), selector);
 
   useEffect(() => { if (visit > 0) { setSelector(false); dispatch({ type: 'view', view: 'home' }); } }, [visit]);
   useEffect(() => () => { if (enterTimer.current !== undefined) window.clearTimeout(enterTimer.current); }, []);
@@ -226,7 +238,13 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
       onClick={event => { selectorTriggerRef.current = event.currentTarget; setSelector(value => !value); }}><AccountsIcon />换一位</button>
     {selector && <div className="person-selector" ref={selectorRef}>
       <div className="selector-head"><span>翻到另一位</span><button type="button" aria-label="关闭人物选择" onClick={() => closeSelector(true)}>×</button></div>
-      <div className="person-options">{roles.map((role, index) => <button type="button" key={role.roleId} className="person-option" title={role.displayName} aria-pressed={role.roleId === currentId} onClick={() => { if (role.roleId !== currentId) onSelect(role.roleId); closeSelector(true); }}><span>{role.displayName}</span><small>{String(index + 1).padStart(2, '0')}</small></button>)}</div>
+      <div className="person-options">{roles.map((role, index) => {
+      const face = role.roleId === currentId ? currentFace : faces[role.roleId];
+      return <button type="button" key={role.roleId} className="person-option" title={role.displayName} aria-pressed={role.roleId === currentId} onClick={() => { if (role.roleId !== currentId) onSelect(role.roleId); closeSelector(true); }}>
+        {face ? <BustPicture className="bust-frame person-face" src={face.url} mode="head"/> : <span className="person-face-empty" aria-hidden="true">{Array.from(role.displayName.trim())[0] || '角'}</span>}
+        <span>{role.displayName}</span><small>{String(index + 1).padStart(2, '0')}</small>
+      </button>;
+    })}</div>
     </div>}
   </div>;
 
@@ -266,14 +284,15 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
             <article className={'portrait-plate' + (turning ? ' turning' : '')} aria-label={profile.name ? `${profile.name}的人物藏书票` : '人物藏书票'}>
               <div className="ticket-nameplate">
                 {roles.length > 1 ? <button type="button" className="ticket-namebutton" aria-haspopup="menu" aria-expanded={selector}
+                  aria-label={`换一位，当前是${profile.name || missingRoleName}`}
                   onClick={event => { selectorTriggerRef.current = event.currentTarget; setSelector(value => !value); }}>
                   <RoleFace name={profile.name} image={currentFace} />
-                  <span className="ticket-name" data-testid="plate-name">{profile.name || missingRoleName}</span>
+                  <span className="ticket-name">换一位</span>
                   <span className="ticket-index">{currentStopped ? '已停止' : ticketIndex}</span>
                   <span className="ticket-caret" aria-hidden="true"><Caret /></span>
                 </button> : <div className="ticket-namebutton static">
                   <RoleFace name={profile.name} image={currentFace} />
-                  <span className="ticket-name" data-testid="plate-name">{profile.name || missingRoleName}</span>
+                  <span className="ticket-name">{profile.name || missingRoleName}</span>
                   <span className="ticket-index">{currentStopped ? '已停止' : ticketIndex}</span>
                 </div>}
                 {selector && roles.length > 1 && <div className="ticket-menu" role="menu" aria-label="翻阅角色" ref={selectorRef} onKeyDown={event => {
@@ -294,7 +313,7 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
                     const checked = role.roleId === currentId;
                     return <button type="button" key={role.roleId} role="menuitemradio" aria-checked={checked} className="ticket-option"
                       onClick={() => { if (!checked) onSelect(role.roleId); closeSelector(true); }}>
-                      <RoleFace name={role.displayName} image={checked ? currentFace : undefined} />
+                      <RoleFace name={role.displayName} image={checked ? currentFace : faces[role.roleId]} />
                       <span className="ticket-option-name">{role.displayName}</span>
                       <span className="ticket-option-meta">{activities?.[role.roleId] === 'stopped' || role.status === 'stopped' ? '已停止' : String(index + 1).padStart(2, '0')}</span>
                     </button>;
@@ -302,12 +321,16 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
                 </div>}
               </div>
               <div className="portrait-mat">
-                <TicketPortrait name={profile.name} url={portraitUrl} preset={portraitPreset} failed={portraitFailed}
+                <TicketPortrait name={profile.name} url={portraitUrl} failed={portraitFailed}
                   loading={firstPacketRead} fallbackLabel={currentId ? '暂无立绘' : coverError || loading ? '' : '还没有角色'}
                   onFail={() => setPortraitFailed(true)} />
               </div>
+              <div className="portrait-name">
+                <h2 data-testid="plate-name">{profile.name || missingRoleName}</h2>
+                <span className="edition-seal" aria-hidden="true">藏</span>
+              </div>
               <p className="current-state" data-testid="plate-state">{sentence}</p>
-              <div className="plate-baseline"><span>{packet ? `设定 · 第 ${packet.definitionRevision} 版` : '此刻'}</span><span>{listRole && listRole.status !== 'ready' ? (listRole.initError || '准备中') : '共同的一页'}</span></div>
+              <div className="plate-baseline"><span>{listRole && listRole.status !== 'ready' ? (listRole.initError || '准备中') : '共同的一页'}</span></div>
               <div className="plate-reverse" aria-hidden="true"><FoldIcon /><span>在每一个普通日子里。</span></div>
             </article>
           </div>
@@ -322,7 +345,9 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
           <div className="inner-rail">
             <button type="button" className="back-button wj-action ghost" onClick={() => openView('home')}><Back />合上藏页</button>
             <div className="rail-identity">
-              {packet?.portraitUrl && !portraitFailed ? <img src={packet.portraitUrl} alt="" /> : <div className="portrait-empty">暂无立绘</div>}
+              {packet?.portraitUrl && !portraitFailed
+                ? <BustPicture className="bust-frame rail-face" src={packet.portraitUrl} mode="head"/>
+                : <div className="portrait-empty">暂无立绘</div>}
               <span className="eyebrow">这一页 · 关于她</span>
               <h2 data-testid="rail-name">{profile.name}</h2>
               <p>{sentence}</p>

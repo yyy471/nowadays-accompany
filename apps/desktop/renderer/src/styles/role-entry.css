@@ -1,119 +1,464 @@
-/* 冷启动选角页（DL-147 / C2 藏书票陈列）：全屏入口，使用语义令牌，材质与藏书票墙一致。 */
+/* 选角页 · 藏书票陈列（DL-147 / C2 方向 A）
+   整页是一排立在书架上的藏书票：选中那张原地放大，并挂出「进入书房」吊牌。
+   尺寸与层级按离线示例，颜色、圆角、阴影、时长一律走 --nd-semantic-* 令牌。 */
+
 .role-entry-host { height: 100dvh; min-height: 0; }
-.role-entry { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; height: 100%; min-height: 0; overflow: hidden; padding: 0 clamp(16px, 4vw, 56px); background: var(--nd-semantic-color-canvas); color: var(--nd-semantic-color-text); font-family: var(--nd-semantic-font-body); font-size: var(--nd-semantic-type-body-size); line-height: var(--nd-semantic-type-body-line); }
-.role-entry-header { display: flex; align-items: center; min-height: var(--nd-semantic-size-header); border-bottom: 1px solid var(--nd-semantic-color-line-decorative); }
+
+.role-entry {
+  position: relative;
+  display: grid;
+  grid-template-rows: var(--nd-semantic-size-shell-header) minmax(0, 1fr);
+  height: 100dvh;
+  box-sizing: border-box;
+  padding: 0 24px;
+  overflow: hidden;
+  background: var(--nd-semantic-color-canvas);
+  color: var(--nd-semantic-color-text);
+  font-family: var(--nd-semantic-font-body);
+  font-size: var(--nd-semantic-type-body-size);
+  line-height: var(--nd-semantic-type-body-line);
+}
+
+.role-entry-header { display: flex; align-items: center; border-bottom: 1px solid var(--nd-semantic-color-line-decorative); }
 .role-entry-brand { display: flex; align-items: center; gap: 10px; font-family: var(--nd-semantic-font-title); font-size: var(--nd-semantic-type-subtitle-size); }
 .role-entry-brand small { display: block; margin-top: 2px; font-family: var(--nd-semantic-font-body); font-size: var(--nd-semantic-type-caption-size); letter-spacing: .12em; color: var(--nd-semantic-color-text-muted); }
+.role-entry-header .role-entry-brand { font-size: 19px; }
 
-.role-entry-stage { display: grid; grid-template-rows: minmax(0, 1fr) auto; align-content: stretch; gap: clamp(12px, 2.4dvh, 26px); width: 100%; max-width: 74rem; min-height: 0; margin-inline: auto; padding-block: clamp(12px, 3dvh, 32px); overflow: hidden auto; overscroll-behavior: contain; }
-/* 详情读取失败时在陈列上方加一条可重试提示，其余内容仍可进入。 */
-.role-entry-stage:has(.role-entry-note-inline) { grid-template-rows: auto minmax(0, 1fr) auto; }
-.role-entry-title { margin: 0; }
+.role-entry-stage {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  place-items: center;
+  align-content: center;
+  gap: 18px;
+  min-height: 0;
+  padding: 12px 0 20px;
+}
 
-/* 选中角色的大藏书票：胸像在纸边内取景，文字随后切换。 */
-.role-entry-showcase { display: flex; align-items: center; justify-content: center; min-height: 0; overflow: hidden; }
-.role-entry-plate { display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto; gap: var(--nd-semantic-space-2); block-size: min(100%, 34rem); inline-size: auto; max-inline-size: 100%; aspect-ratio: 260 / 392; min-height: 0; overflow: hidden; padding: var(--nd-semantic-space-3); border: 1px solid var(--nd-semantic-color-line-decorative); border-radius: var(--nd-semantic-radius-field); background: linear-gradient(180deg, color-mix(in srgb, var(--nd-semantic-color-surface) 92%, var(--nd-semantic-color-selection)), var(--nd-semantic-color-surface)); box-shadow: var(--nd-semantic-shadow-raised); animation: role-entry-plate-in var(--nd-semantic-motion-page) var(--nd-semantic-motion-ease-out) both; }
-.role-entry-plate-top { display: flex; align-items: center; justify-content: space-between; gap: var(--nd-semantic-space-icon-label); color: var(--nd-semantic-color-text-muted); font-family: var(--nd-semantic-font-code); font-size: var(--nd-semantic-type-caption-size); line-height: var(--nd-semantic-type-caption-line); letter-spacing: .04em; }
-.role-entry-mat { position: relative; min-height: 0; overflow: hidden; border: 1px solid var(--nd-semantic-color-line-decorative); border-radius: var(--nd-semantic-radius-action); background: var(--nd-semantic-color-canvas); }
-.role-entry-plate-name { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: var(--nd-semantic-space-field-hint); min-width: 0; font-family: var(--nd-semantic-font-title); }
-.role-entry-plate-name strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--nd-semantic-type-section-size); font-weight: 400; line-height: var(--nd-semantic-type-section-line); }
-.role-entry-plate-name em { min-width: 0; max-width: 100%; padding: 1px 6px; overflow: hidden; border-radius: var(--nd-semantic-radius-chip); background: var(--nd-semantic-color-selection); color: var(--nd-semantic-color-text); font-family: var(--nd-semantic-font-body); font-size: var(--nd-semantic-type-caption-size); font-style: normal; line-height: var(--nd-semantic-type-caption-line); text-overflow: ellipsis; white-space: nowrap; }
-.role-entry-plate-bio { display: -webkit-box; margin: 0; overflow: hidden; overflow-wrap: anywhere; color: var(--nd-semantic-color-text-muted); font-family: var(--nd-semantic-font-body); font-size: var(--nd-semantic-type-caption-size); line-height: var(--nd-semantic-type-caption-line); -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+/* 书桌上方的一片柔光。 */
+.role-entry-lamp {
+  position: fixed;
+  left: 50%;
+  top: 38%;
+  width: min(820px, 120vw);
+  aspect-ratio: 1.4;
+  translate: -50% -50%;
+  pointer-events: none;
+  opacity: .42;
+  background: radial-gradient(closest-side,
+    color-mix(in srgb, var(--nd-semantic-color-accent-decorative) 34%, transparent),
+    color-mix(in srgb, var(--nd-semantic-color-accent-decorative) 10%, transparent) 55%,
+    transparent);
+  animation: role-entry-lamp-settle var(--nd-semantic-motion-page) var(--nd-semantic-motion-ease-out) both;
+  animation-delay: calc(var(--nd-semantic-motion-page) * .35);
+}
 
-/* 大胸像：上一张留在底层，新一张在上层 220ms 淡入；减少动效时即时替换。 */
+.role-entry-note { position: relative; display: flex; align-items: center; gap: 14px; font-size: 13px; color: var(--nd-semantic-color-text-muted); }
+.role-entry-note small { display: block; font-size: var(--nd-semantic-type-caption-size); }
+.role-entry-empty { position: relative; display: grid; justify-items: center; gap: 14px; }
+.role-entry-empty p { margin: 0; font-family: var(--nd-semantic-font-title); font-size: 22px; }
+
+/* ---- 书架 ---- */
+.role-entry-shelf {
+  --tw: 146px;
+  --th: 219px;
+  --tw-on: 196px;
+  --th-on: 294px;
+  --gap: 26px;
+  --top: 54px;
+  --below: 96px;
+  --ledge: 14px;
+  --name: 17px;
+  --name-on: 22px;
+  position: relative;
+  display: grid;
+  justify-items: center;
+  width: 100%;
+  min-width: 0;
+  max-width: 1280px;
+}
+.role-entry-shelf[data-count="one"] { --tw: 232px; --th: 348px; --tw-on: 232px; --th-on: 348px; --name-on: 22px; }
+.role-entry-shelf[data-count="few"] { --tw: 170px; --th: 255px; --tw-on: 222px; --th-on: 333px; --gap: 34px; --name: 18px; --name-on: 23px; }
+.role-entry-shelf[data-count="many"] { --tw: 124px; --th: 186px; --tw-on: 172px; --th-on: 258px; --gap: 18px; --name: 16px; --name-on: 20px; }
+
+.role-entry-ornament { display: flex; align-items: center; gap: 10px; color: var(--nd-semantic-color-entry); opacity: .7; animation: role-entry-fade var(--nd-semantic-motion-page) var(--nd-semantic-motion-ease-out) both; animation-delay: calc(var(--nd-semantic-motion-page) * .35); }
+.role-entry-ornament i { width: 56px; height: 1px; background: linear-gradient(90deg, transparent, var(--nd-semantic-color-line-control)); }
+.role-entry-ornament i:last-child { transform: scaleX(-1); }
+.role-entry-ornament b { width: 6px; height: 6px; border: 1px solid currentColor; rotate: 45deg; }
+
+.role-entry-rack { position: relative; width: 100%; min-width: 0; }
+
+.role-entry-track {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: flex-end;
+  justify-content: safe center;
+  gap: var(--gap);
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: var(--top) 48px var(--below);
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scroll-padding-inline: 40px;
+  scrollbar-width: none;
+}
+.role-entry-track::-webkit-scrollbar { display: none; }
+
+/* 票立着的那道木沿。 */
+.role-entry-ledge {
+  position: absolute;
+  z-index: 0;
+  left: 6px;
+  right: 6px;
+  bottom: calc(var(--below) - var(--ledge));
+  height: var(--ledge);
+  border-radius: var(--nd-semantic-radius-tick);
+  background: linear-gradient(
+    color-mix(in srgb, var(--nd-semantic-color-surface) 80%, var(--nd-semantic-color-accent-decorative) 20%) 0 3px,
+    color-mix(in srgb, color-mix(in srgb, var(--nd-semantic-color-surface) 80%, var(--nd-semantic-color-accent-decorative) 20%) 78%, var(--nd-semantic-color-text) 22%));
+  box-shadow: inset 0 1px color-mix(in srgb, var(--nd-semantic-color-on-solid) 55%, transparent), var(--nd-semantic-shadow-rest);
+  transform-origin: 50% 50%;
+  animation: role-entry-ledge var(--nd-semantic-motion-page) var(--nd-semantic-motion-ease-out) both;
+  animation-delay: calc(var(--nd-semantic-motion-page) * .35);
+}
+
+/* ---- 单张票 ---- */
+.role-entry-col {
+  position: relative;
+  flex: none;
+  display: grid;
+  justify-items: center;
+  animation: role-entry-rise var(--nd-semantic-motion-component) var(--nd-semantic-motion-ease-out) both;
+  animation-delay: calc(var(--nd-semantic-motion-page) * .65 + var(--i) * var(--nd-semantic-motion-stagger));
+}
+
+.role-entry-card {
+  --lift: 0px;
+  position: relative;
+  display: grid;
+  grid-template-rows: 20px minmax(0, 1fr) 42px;
+  box-sizing: border-box;
+  width: var(--tw);
+  height: var(--th);
+  margin: 0;
+  padding: 11px 11px 0;
+  border: 1px solid var(--nd-semantic-color-line-decorative);
+  border-radius: var(--nd-semantic-radius-tick);
+  outline: none;
+  cursor: pointer;
+  isolation: isolate;
+  text-align: left;
+  background: linear-gradient(168deg,
+    color-mix(in srgb, var(--nd-semantic-color-surface) 92%, var(--nd-semantic-color-on-solid) 8%),
+    var(--nd-semantic-color-surface) 46%,
+    color-mix(in srgb, var(--nd-semantic-color-surface) 94%, var(--nd-semantic-color-text) 6%));
+  box-shadow: var(--nd-semantic-shadow-rest);
+  transform: translateY(var(--lift)) rotate(var(--tilt, 0deg));
+  transform-origin: 50% 100%;
+  transition:
+    width var(--nd-semantic-motion-component) var(--nd-semantic-motion-ease-out),
+    height var(--nd-semantic-motion-component) var(--nd-semantic-motion-ease-out),
+    transform var(--nd-semantic-motion-component) var(--nd-semantic-motion-ease-out),
+    box-shadow var(--nd-semantic-motion-component) var(--nd-semantic-motion-ease-out),
+    border-color var(--nd-semantic-motion-micro);
+}
+
+/* 纸纹：与示例同一张噪声图，软光叠在票面上。 */
+.role-entry-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border-radius: inherit;
+  pointer-events: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .9 0'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23g)'/%3E%3C/svg%3E");
+  background-size: 120px;
+  opacity: .12;
+  mix-blend-mode: soft-light;
+}
+
+/* 票面的双线内框。 */
+.role-entry-card::before {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  z-index: 2;
+  border: 3px double color-mix(in srgb, var(--nd-semantic-color-accent-decorative) 70%, var(--nd-semantic-color-line-decorative));
+  border-radius: var(--nd-semantic-radius-tick);
+  pointer-events: none;
+  opacity: .75;
+}
+
+.role-entry-corners { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+.role-entry-corners i { position: absolute; width: 5px; height: 5px; background: var(--nd-semantic-color-entry); rotate: 45deg; opacity: .55; }
+.role-entry-corners i:nth-child(1) { top: 3.5px; left: 3.5px; }
+.role-entry-corners i:nth-child(2) { top: 3.5px; right: 3.5px; }
+.role-entry-corners i:nth-child(3) { bottom: 3.5px; left: 3.5px; }
+.role-entry-corners i:nth-child(4) { bottom: 3.5px; right: 3.5px; }
+
+.role-entry-head {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 3px;
+  font-family: var(--nd-semantic-font-code);
+  font-size: var(--nd-semantic-type-caption-size);
+  line-height: 14px;
+  letter-spacing: .2em;
+  color: var(--nd-semantic-color-text-muted);
+}
+.role-entry-no { letter-spacing: .04em; color: var(--nd-semantic-color-entry); }
+.role-entry-col:not(.on) .role-entry-head > span:first-child { opacity: 0; transition: opacity var(--nd-semantic-motion-micro); }
+.role-entry-shelf[data-count="few"] .role-entry-head > span:first-child,
+.role-entry-shelf[data-count="one"] .role-entry-head > span:first-child { opacity: 1; }
+
+/* 胸像窗口：铺满、不加滤镜，缺图时显示首字。 */
+.role-entry-window {
+  position: relative;
+  z-index: 1;
+  display: block;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: var(--nd-semantic-radius-tick);
+  background: var(--nd-semantic-color-canvas);
+  /* ds-allow: ds/shadow — 胸像窗口顶部的内侧压深，没有对应令牌 */
+  box-shadow: inset 0 0 0 1px var(--nd-semantic-color-line-decorative), inset 0 2px 4px -2px color-mix(in srgb, var(--nd-semantic-color-text) 30%, transparent);
+}
+.role-entry-window .config-portrait { position: absolute; inset: 0; display: block; }
+.role-entry-window .config-portrait > span { display: none; }
+.role-entry-window .config-portrait img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: 50% 18%; }
+
+.role-entry-glyph {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-family: var(--nd-semantic-font-title);
+  font-size: calc(var(--tw) * .5);
+  line-height: 1;
+  color: var(--nd-semantic-color-text-muted);
+  opacity: .62;
+  transition: font-size var(--nd-semantic-motion-component) var(--nd-semantic-motion-ease-out);
+}
+.role-entry-col.on .role-entry-glyph { font-size: calc(var(--tw-on) * .56); color: var(--nd-semantic-color-entry); opacity: .55; }
+.role-entry-window:not(:has(.config-portrait img)) .role-entry-glyph {
+  background: radial-gradient(120% 90% at 50% 40%, var(--nd-semantic-color-canvas) 55%, color-mix(in srgb, var(--nd-semantic-color-canvas) 88%, var(--nd-semantic-color-text) 12%));
+}
+.role-entry-window:has(.config-portrait img) .role-entry-glyph { opacity: 0; }
+
+/* 大胸像只保留当前角色：换人时整块重挂，旧图立即移除，不做跨角色交叉淡出。 */
 .role-entry-bust { position: absolute; inset: 0; }
-.role-entry-bust-layer { position: absolute; inset: 0; }
-.role-entry-bust-layer.is-current { z-index: 2; animation: role-entry-bust-in var(--nd-semantic-motion-component) var(--nd-semantic-motion-ease-out) both; }
-.role-entry-bust-layer.is-leaving { z-index: 1; }
-.role-entry-bust-layer .config-portrait { display: block; width: 100%; height: 100%; }
-.role-entry-bust-layer .config-portrait > span { display: none; }
-.role-entry-bust-layer .config-portrait img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: 50% 18%; }
 
-/* 无立绘时显示姓名首字；任一素材加载后让位。 */
-.role-entry-initial { position: absolute; inset: 0; display: grid; place-items: center; z-index: 0; color: var(--nd-semantic-color-text-muted); font-family: var(--nd-semantic-font-title); font-size: clamp(2rem, 7vw, 4rem); line-height: 1; }
-.role-entry-mat:has(.role-entry-bust img) .role-entry-initial,
-.role-entry-figure:has(.config-portrait img) .role-entry-initial { opacity: 0; }
+.role-entry-foot {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 3px;
+}
+.role-entry-name {
+  overflow: hidden;
+  font-family: var(--nd-semantic-font-title);
+  font-size: var(--name);
+  font-weight: 400;
+  line-height: 1.2;
+  letter-spacing: .04em;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 0 color-mix(in srgb, black 60%, transparent);
+  transition: font-size var(--nd-semantic-motion-component) var(--nd-semantic-motion-ease-out);
+}
+.role-entry-col.on .role-entry-name {
+  font-size: var(--name-on);
+  color: transparent;
+  text-shadow: none;
+  background: linear-gradient(176deg,
+    color-mix(in srgb, var(--nd-semantic-color-entry) 55%, white 45%),
+    var(--nd-semantic-color-entry) 55%,
+    color-mix(in srgb, var(--nd-semantic-color-entry) 75%, black 25%));
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+.role-entry-name em { display: none; }
+.role-entry-stop { display: inline-flex; align-items: center; gap: 4px; flex: none; font-size: var(--nd-semantic-type-caption-size); color: var(--nd-semantic-color-text-muted); }
+.role-entry-stop i { width: 5px; height: 5px; border-radius: 50%; background: var(--nd-semantic-color-warning); }
 
-/* 横向书架：人数多时单行横滚，不撑破页面宽度。 */
-.role-entry-shelf { min-width: 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: thin; scroll-snap-type: x proximity; padding: var(--nd-semantic-space-1); }
-.role-entry-track { display: flex; align-items: stretch; justify-content: center; gap: clamp(10px, 1.4vw, 16px); width: max-content; min-width: 100%; margin-inline: auto; --role-entry-card-w: clamp(6.5rem, 9vw, 8.5rem); }
-.role-entry-track[data-count="one"] { --role-entry-card-w: min(12rem, 36vw); }
-.role-entry-track[data-count="few"] { --role-entry-card-w: clamp(7.5rem, 10vw, 9.5rem); }
-.role-entry-track[data-count="many"] { --role-entry-card-w: clamp(6.25rem, 8.5vw, 8rem); }
-.role-entry-card { display: grid; flex: 0 0 var(--role-entry-card-w); grid-template-rows: auto auto; gap: var(--nd-semantic-space-2); width: var(--role-entry-card-w); min-width: 0; padding: var(--nd-semantic-space-2); scroll-snap-align: center; border: 1px solid var(--nd-semantic-color-line-decorative); border-radius: var(--nd-semantic-radius-card); background: var(--nd-semantic-color-surface); color: inherit; text-align: left; cursor: pointer; transition: transform var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out), border-color var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out), background-color var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out); animation: role-entry-rise var(--nd-semantic-motion-page) var(--nd-semantic-motion-ease-out) both; }
-.role-entry-card[aria-selected="true"] { border-color: var(--nd-semantic-color-entry); background: color-mix(in srgb, var(--nd-semantic-color-selection) 45%, var(--nd-semantic-color-surface)); box-shadow: inset 0 0 0 1px var(--nd-semantic-color-line-decorative); }
-.role-entry-card[aria-selected="true"] .role-entry-name strong { color: var(--nd-semantic-color-entry); }
+/* 选中票里的小印。 */
+.role-entry-seal {
+  position: absolute;
+  z-index: 4;
+  right: 15px;
+  bottom: 50px;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  box-sizing: border-box;
+  border: 1px solid var(--nd-semantic-color-entry);
+  border-radius: var(--nd-semantic-radius-tick);
+  background: color-mix(in srgb, var(--nd-semantic-color-surface) 82%, transparent);
+  color: var(--nd-semantic-color-entry);
+  font-family: var(--nd-semantic-font-title);
+  font-size: 17px;
+  line-height: 1;
+  rotate: var(--nd-semantic-motion-detail-stamp-tilt);
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--nd-semantic-color-surface) 82%, transparent), inset 0 0 0 3px color-mix(in srgb, var(--nd-semantic-color-entry) 45%, transparent);
+  animation: role-entry-stamp var(--nd-semantic-motion-component) var(--nd-semantic-motion-ease-overshoot) var(--nd-semantic-motion-micro) both;
+}
+
+.role-entry-contact {
+  position: absolute;
+  left: 10%;
+  right: 10%;
+  bottom: -4px;
+  height: 8px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--nd-semantic-color-text) 34%, transparent), transparent);
+  pointer-events: none;
+  transition: opacity var(--nd-semantic-motion-component), transform var(--nd-semantic-motion-component);
+}
+
+/* 选中：原地放大、抬起、描边收紧。 */
+.role-entry-col.on .role-entry-card {
+  --lift: -18px;
+  width: var(--tw-on);
+  height: var(--th-on);
+  border-color: color-mix(in srgb, var(--nd-semantic-color-entry) 55%, var(--nd-semantic-color-line-decorative));
+  box-shadow: var(--nd-semantic-shadow-raised), 0 0 0 1px color-mix(in srgb, var(--nd-semantic-color-entry) 22%, transparent);
+}
+.role-entry-col.on .role-entry-contact { opacity: .45; transform: scaleX(1.15); }
+.role-entry-shelf[data-count="one"] .role-entry-col.on .role-entry-card { --lift: -8px; }
+
 @media (hover: hover) {
-  .role-entry-card:hover { border-color: var(--nd-semantic-color-line-control); background: color-mix(in srgb, var(--nd-semantic-color-selection) 38%, var(--nd-semantic-color-surface)); }
-  .role-entry-card[aria-selected="true"]:hover { border-color: var(--nd-semantic-color-entry); background: color-mix(in srgb, var(--nd-semantic-color-selection) 65%, var(--nd-semantic-color-surface)); }
+  .role-entry-col:not(.on) .role-entry-card:hover { --lift: -6px; border-color: var(--nd-semantic-color-line-control); box-shadow: var(--nd-semantic-shadow-hover); }
+  .role-entry-col:not(.on) .role-entry-card:hover .role-entry-head > span:first-child { opacity: 1; }
+  .role-entry-col:not(.on) .role-entry-card:active { --lift: -2px; }
 }
-.role-entry-card:active { transform: translateY(var(--nd-semantic-motion-detail-press-offset)); }
-.role-entry-card:focus-visible { outline: var(--nd-component-focus-width) solid var(--nd-component-focus-color); outline-offset: var(--nd-component-focus-offset); }
-.role-entry-card[data-autofocus]:focus-visible { outline-color: color-mix(in srgb, var(--nd-component-focus-color) 55%, transparent); }
-.role-entry-figure { position: relative; display: block; width: 100%; aspect-ratio: 4 / 5; overflow: hidden; border: 1px solid var(--nd-semantic-color-line-decorative); border-radius: var(--nd-semantic-radius-surface); background: var(--nd-semantic-color-canvas); }
-.role-entry-figure .config-portrait { position: absolute; inset: 0; display: block; }
-.role-entry-figure .config-portrait > span { display: none; }
-.role-entry-figure .config-portrait img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: 50% 18%; }
-.role-entry-seal { display: none; position: absolute; inset: auto 4px 4px auto; padding: 1px 5px; border: 1px solid currentColor; border-radius: var(--nd-semantic-radius-tick); color: var(--nd-semantic-color-entry); background: var(--nd-semantic-color-surface); font: var(--nd-semantic-type-caption-size)/var(--nd-semantic-type-caption-line) var(--nd-semantic-font-title); letter-spacing: .1em; }
-.role-entry-card[aria-selected="true"] .role-entry-seal { display: block; }
-.role-entry-stopped { position: absolute; inset: 4px auto auto 4px; padding: 1px 6px; border-radius: var(--nd-semantic-radius-chip); background: var(--nd-semantic-color-surface); color: var(--nd-semantic-color-text-muted); font-size: var(--nd-semantic-type-caption-size); line-height: var(--nd-semantic-type-caption-line); }
-.role-entry-meta { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--nd-semantic-space-field-hint); min-width: 0; padding: 0 2px 2px; }
-.role-entry-name { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: var(--nd-semantic-space-field-hint); min-width: 0; overflow-wrap: anywhere; font-family: var(--nd-semantic-font-title); font-size: var(--nd-semantic-type-section-size); line-height: var(--nd-semantic-type-section-line); }
-.role-entry-name strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
-.role-entry-name em { min-width: 0; max-width: 100%; padding: 1px 6px; overflow: hidden; border-radius: var(--nd-semantic-radius-chip); background: var(--nd-semantic-color-selection); color: var(--nd-semantic-color-text); font-family: var(--nd-semantic-font-body); font-size: var(--nd-semantic-type-caption-size); font-style: normal; line-height: var(--nd-semantic-type-caption-line); text-overflow: ellipsis; white-space: nowrap; }
-.role-entry-bio { display: -webkit-box; overflow: hidden; overflow-wrap: anywhere; color: var(--nd-semantic-color-text-muted); font-size: var(--nd-semantic-type-caption-size); line-height: var(--nd-semantic-type-caption-line); -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.role-entry-card:focus-visible { outline: 2px solid var(--nd-semantic-color-focus); outline-offset: 5px; }
 
-/* 空态、读取失败与骨架共用舞台中央的单一状态位。 */
-.role-entry-status { align-self: center; justify-self: center; display: flex; flex-direction: column; align-items: center; gap: var(--nd-semantic-space-field-group); max-width: 34rem; padding: var(--nd-semantic-space-6); text-align: center; }
-.role-entry-status-title { margin: 0; font-family: var(--nd-semantic-font-title); font-size: var(--nd-semantic-type-page-size); line-height: var(--nd-semantic-type-page-line); }
-/* 列表已就绪时的详情读取失败：紧凑横条，不挤占选角陈列。 */
-.role-entry-note-inline { align-self: start; justify-self: stretch; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: center; max-width: none; padding: var(--nd-semantic-space-2) var(--nd-semantic-space-3); gap: var(--nd-semantic-space-field-group); border: 1px solid var(--nd-semantic-color-line-decorative); border-radius: var(--nd-semantic-radius-field); background: var(--nd-semantic-color-surface); text-align: left; }
-.role-entry-note-inline .role-entry-status-title { font-family: var(--nd-semantic-font-body); font-size: var(--nd-semantic-type-caption-size); line-height: var(--nd-semantic-type-caption-line); }
-.role-entry-error-reason { margin: 0; overflow-wrap: anywhere; color: var(--nd-semantic-color-danger); font-size: var(--nd-semantic-type-caption-size); line-height: var(--nd-semantic-type-caption-line); }
-.role-entry-shelf-loading { align-self: center; }
-.role-entry-skeleton-card { cursor: default; animation: none; }
-.role-entry-skeleton-figure { background: repeating-linear-gradient(4deg, transparent 0 3px, color-mix(in srgb, var(--nd-semantic-color-text-muted) 4%, transparent) 3px 4px), color-mix(in srgb, var(--nd-semantic-color-text-muted) 8%, var(--nd-semantic-color-surface)); }
-.role-entry-skeleton-line { display: block; width: 82%; height: var(--nd-primitive-space-2); border-radius: var(--nd-semantic-radius-chip); background: color-mix(in srgb, var(--nd-semantic-color-text-muted) 10%, transparent); }
-.role-entry-skeleton-short { width: 56%; }
+/* 吊牌：一根细线加一枚箭头书签。 */
+.role-entry-tag {
+  position: absolute;
+  top: calc(100% + var(--ledge));
+  left: 50%;
+  z-index: 2;
+  display: grid;
+  justify-items: center;
+  translate: -50% 0;
+  transform-origin: 50% 0;
+  animation: role-entry-swing var(--nd-semantic-motion-page) var(--nd-semantic-motion-ease-overshoot) both;
+  animation-delay: calc(var(--nd-semantic-motion-page) * .65 + 6 * var(--nd-semantic-motion-stagger) + var(--nd-semantic-motion-component));
+}
+.role-entry-string { width: 1px; height: 14px; background: var(--nd-semantic-color-line-control); }
 
-.role-entry-actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--nd-semantic-space-field-group); padding: var(--nd-semantic-space-3) 0 var(--nd-semantic-space-4); border-top: 1px solid var(--nd-semantic-color-line-decorative); }
-.role-entry-buttons { display: flex; align-items: center; gap: var(--nd-semantic-space-2); }
+.role-entry-tag-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 16px 0 26px;
+  border: 0;
+  border-radius: 0 var(--nd-semantic-radius-tick) var(--nd-semantic-radius-tick) 0;
+  cursor: pointer;
+  white-space: nowrap;
+  background: var(--nd-semantic-color-entry);
+  color: var(--nd-semantic-color-on-solid);
+  font-family: var(--nd-semantic-font-body);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: .12em;
+  clip-path: polygon(11px 0, 100% 0, 100% 100%, 11px 100%, 0 50%);
+  box-shadow: inset 0 -2px 0 var(--nd-semantic-color-entry-depth);
+  transition: background-color var(--nd-semantic-motion-micro), transform var(--nd-semantic-motion-micro);
+}
+.role-entry-tag-btn:hover { background: var(--nd-semantic-color-entry-hover); }
+.role-entry-tag-btn:active { transform: translateY(var(--nd-semantic-motion-detail-press-offset)); }
+.role-entry-tag-btn:focus-visible { outline: 2px solid var(--nd-semantic-color-focus); outline-offset: 3px; }
+.role-entry-hole { position: absolute; left: 12px; top: 50%; width: 6px; height: 6px; margin-top: -3px; border-radius: 50%; background: var(--nd-semantic-color-canvas); }
+.role-entry-tag-btn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; transition: transform var(--nd-semantic-motion-micro); }
+.role-entry-tag-btn:hover svg { transform: translateX(var(--nd-semantic-motion-detail-arrow-offset)); }
 
-@keyframes role-entry-rise {
-  from { opacity: 0; transform: translateY(var(--nd-primitive-space-2)); }
-  to { opacity: 1; transform: none; }
+/* 加载骨架：先立四张空票，尺寸沿用票的变量。 */
+.role-entry-skeleton { cursor: default; }
+.role-entry-skeleton::before { opacity: .3; }
+.role-entry-skeleton .role-entry-window { background: color-mix(in srgb, var(--nd-semantic-color-canvas) 92%, var(--nd-semantic-color-text) 8%); }
+.role-entry-skeleton-line { display: block; width: 60%; height: 10px; border-radius: var(--nd-semantic-radius-tick); background: color-mix(in srgb, var(--nd-semantic-color-text) 12%, transparent); }
+
+/* 夜间：木沿与投影加深。 */
+.role-entry[data-theme="night"] .role-entry-ledge {
+  background: linear-gradient(
+    color-mix(in srgb, var(--nd-semantic-color-surface) 88%, var(--nd-semantic-color-on-solid) 12%),
+    color-mix(in srgb, var(--nd-semantic-color-surface) 70%, black 30%));
+  box-shadow: inset 0 1px color-mix(in srgb, var(--nd-semantic-color-entry) 35%, transparent), var(--nd-semantic-shadow-rest);
 }
-@keyframes role-entry-plate-in {
-  from { opacity: 0; transform: translateY(var(--nd-primitive-space-3)) scale(.98); }
-  to { opacity: 1; transform: none; }
-}
-@keyframes role-entry-bust-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
+.role-entry[data-theme="night"] .role-entry-col.on .role-entry-card { box-shadow: var(--nd-semantic-shadow-overlay), 0 0 0 1px color-mix(in srgb, var(--nd-semantic-color-entry) 22%, transparent); }
+.role-entry[data-theme="night"] .role-entry-contact { background: radial-gradient(closest-side, color-mix(in srgb, black 70%, transparent), transparent); }
+
+@keyframes role-entry-fade { from { opacity: 0; } }
+@keyframes role-entry-lamp-settle { from { opacity: 1; } }
+@keyframes role-entry-ledge { from { transform: scaleX(.2); opacity: 0; } }
+@keyframes role-entry-rise { from { opacity: 0; transform: translateY(calc(var(--nd-semantic-motion-detail-page-offset) * 2)); } }
+@keyframes role-entry-swing { from { opacity: 0; transform: rotate(-7deg) translateY(-6px); } 60% { opacity: 1; } }
+@keyframes role-entry-stamp { from { opacity: 0; transform: scale(1.5); rotate: var(--nd-semantic-motion-detail-stamp-start-tilt); } }
+
+@media (max-width: 900px) {
+  .role-entry-header .role-entry-brand > span { display: none; }
+  .role-entry-stage { gap: 10px; padding: 6px 0 10px; }
+  .role-entry-shelf,
+  .role-entry-shelf[data-count] {
+    --tw: 108px;
+    --th: 162px;
+    --tw-on: 144px;
+    --th-on: 216px;
+    --gap: 14px;
+    --top: 34px;
+    --below: 80px;
+    --ledge: 12px;
+    --name: 14px;
+    --name-on: 17px;
+  }
+  .role-entry-shelf[data-count="few"] { --tw: 124px; --th: 186px; --tw-on: 156px; --th-on: 234px; --gap: 20px; }
+  .role-entry-shelf[data-count="one"] { --tw: 168px; --th: 252px; --tw-on: 168px; --th-on: 252px; --name-on: 19px; }
+  .role-entry-track { padding-inline: 28px; scroll-padding-inline: 28px; -webkit-mask-image: linear-gradient(90deg, transparent, black 22px, black calc(100% - 22px), transparent); mask-image: linear-gradient(90deg, transparent, black 22px, black calc(100% - 22px), transparent); }
+  .role-entry-card { grid-template-rows: 16px minmax(0, 1fr) 34px; padding: 8px 8px 0; }
+  .role-entry-head { font-size: var(--nd-semantic-type-caption-size); letter-spacing: .12em; }
+  .role-entry-col .role-entry-head > span:first-child { display: none; }
+  .role-entry-head { justify-content: flex-end; }
+  .role-entry-seal { right: 11px; bottom: 40px; width: 26px; height: 26px; font-size: 14px; }
+  .role-entry-col.on .role-entry-card { --lift: -12px; }
+  .role-entry-tag-btn { height: 36px; font-size: 13px; }
 }
 
-@media (max-width: 959px) {
-  .role-entry-stage { gap: var(--nd-semantic-space-3); padding-block: var(--nd-semantic-space-3); }
-  .role-entry-plate { block-size: min(100%, 28rem); }
+@media (max-height: 640px) and (min-width: 901px) {
+  .role-entry-shelf { --tw: 124px; --th: 186px; --tw-on: 164px; --th-on: 246px; --top: 40px; --below: 84px; }
 }
-@media (max-height: 620px) {
-  .role-entry-header { min-height: var(--nd-primitive-space-16); }
-  .role-entry-brand small { display: none; }
-  .role-entry-stage { gap: var(--nd-semantic-space-2); padding-block: var(--nd-semantic-space-1); }
-  .role-entry-actions { padding-block: var(--nd-semantic-space-2); }
-  .role-entry-card { gap: var(--nd-semantic-space-1); padding: var(--nd-semantic-space-1); }
-  .role-entry-figure { aspect-ratio: 1 / 1; }
-  .role-entry-bio { -webkit-line-clamp: 1; }
-  .role-entry-name em { display: none; }
-  .role-entry-track[data-count="one"] { --role-entry-card-w: min(9rem, 30vw); }
-}
-@media (max-height: 520px) {
-  .role-entry-showcase { display: none; }
-}
-@media (max-width: 599px) {
-  .role-entry-plate { max-inline-size: min(16rem, 82vw); }
-  .role-entry-status { padding: var(--nd-semantic-space-4); }
-}
-.role-entry[data-motion="reduced"] *,
-.role-entry[data-motion="reduced"] *::before,
-.role-entry[data-motion="reduced"] *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+
+/* 减少动效：票直接立在架上，不再逐个升起。 */
+.role-entry[data-motion="reduced"] .role-entry-lamp,
+.role-entry[data-motion="reduced"] .role-entry-ornament,
+.role-entry[data-motion="reduced"] .role-entry-ledge,
+.role-entry[data-motion="reduced"] .role-entry-col,
+.role-entry[data-motion="reduced"] .role-entry-tag,
+.role-entry[data-motion="reduced"] .role-entry-seal,
+.role-entry[data-motion="reduced"] .role-entry-card,
+.role-entry[data-motion="reduced"] .role-entry-name,
+.role-entry[data-motion="reduced"] .role-entry-glyph,
+.role-entry[data-motion="reduced"] .role-entry-contact { transition: none; }
+
+/* 进入书房：其余票沉下去、吊牌先退、整页随后淡出（示例的三段离场）。 */
+.role-entry.is-leaving .role-entry-col:not(.on) { animation: role-entry-sink var(--nd-semantic-motion-component-exit) var(--nd-semantic-motion-ease-in) forwards; }
+.role-entry.is-leaving .role-entry-col.on .role-entry-card { --lift: -28px; }
+.role-entry.is-leaving .role-entry-tag { animation: role-entry-out var(--nd-semantic-motion-micro-exit) var(--nd-semantic-motion-ease-in) forwards; }
+.role-entry.is-leaving .role-entry-stage { animation: role-entry-out var(--nd-semantic-motion-page-exit) var(--nd-semantic-motion-ease-in) forwards; }
+@keyframes role-entry-sink { to { opacity: 0; transform: translateY(10px); } }
+@keyframes role-entry-out { to { opacity: 0; } }

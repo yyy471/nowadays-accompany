@@ -1,8 +1,10 @@
-# 项目当前状态与基线（2026-11-30）
+# 项目当前状态与基线（2026-12-01）
 
 本文件集中维护当前开发状态、待办事项与最新验收基线，替代过去堆在 `AGENTS.md` 顶部的历史流水账。历史过程细节请直接查看 `archive/` 下各专项复核与实施记录。
 
 ## 1. 当前结论概览
+
+**选角页与关系页按离线示例对齐画面、样式与动效（C2 方向 A / B2-B3），已自验，待独立复核。** 选角页是整排藏书票立在书架上：选中票原地放大并切成胸像、未选中票露全身，`EX LIBRIS` 抬头与 `№ 01` 票号、票内姓名与首字印、吊牌「进入书房」，纸纹、灯光、错峰升起与进入前的三段离场按示例时序实现。关系页票面四段（胸像取景 → 25px 票内人名 + 「藏」印 → 近况两行 → 基线）与示例逐像素对齐，票上名牌改为 34px 胶囊（左距 14、最宽 232、内圈细描边、姓名 15px）。名牌胶囊改为「换一位」按钮（读屏名带当前角色），两处换人下拉都带头像，票底只留状态；内页左侧身份栏改用头像。立绘取景改为「头部锚定」（`BustPortrait`）：量出人物包围盒与头部横向中心，按人物纵横比推算头部高度，再由「头部占画框多高」反推缩放——票面 `bust` 取 40%（头、颈、胸），名牌胶囊与各处小圆头像 `head` 取 74%（只留脸），整身图不再被等比缩进画框或圆圈。渲染器 `check`（45 份 CSS / 0 违规）、324/324 单测、生产构建通过；`pack3-entry`、`relations-desktop`、`relations-review-234`（base／many／inner）、`dialogue-layout`、`theme-transition` 通过。实施记录见 [开发方案 §6.5 版式](./archive/02-desktop-ui-and-relations/demo-dialogue-settings-development-plan.md#65-选角页与关系页的画面样式与动效对齐2026-12-01) 、[§6.6 取景](./archive/02-desktop-ui-and-relations/demo-dialogue-settings-development-plan.md#66-立绘取景改为头部锚定2026-12-01) 与 [§6.7 换人体验](./archive/02-desktop-ui-and-relations/demo-dialogue-settings-development-plan.md#67-换人体验与内页头像2026-12-01)。
 
 **DL-209 模型出站代理与 30 秒连接上限已实施（自验，待独立复核）。** 三档策略（跟随系统为默认／手动／直连）作用于主对话、自主调用、句段标注、过场图规划、记忆向量检索、工程模型转发与 ComfyUI／TTS／CLI 客户端；连接阶段上限 30 秒，代理隧道同时放宽 `connect`／`requestTls`／`proxyTls`；代理协议含 HTTP(S) 与 SOCKS4／SOCKS5（后者经自定义 connector 打隧道）；全仓出站收敛到唯一出口 `outbound-fetch.ts`，新增裸 `fetch` 会被静态检查拦下；设置入口在「设置 → 本机 → 网络代理」，保存后新请求立即生效。后端类型检查通过，全量 879 项中 849 通过；未通过的 30 项为本机沙箱限制（`reg.exe` 被列入程序黑名单、单次批量删除超阈值被安全策略拦截），与本次改动无关，需在正常桌面环境复跑。新增单测覆盖策略解析、SOCKS 握手与隧道回包、默认端口补齐、唯一出口扫描、适配器确实使用注入分派器、失败诊断路由与设置接口；渲染器 `check` + 317/317 + 构建、桌面壳单测 40/40 通过。真实链路对照：经系统代理 12.8 秒返回 HTTP 404、强制直连 2.7 秒返回 HTTP 404、经最小 SOCKS5 服务对 `aiplatform.googleapis.com:443` 完成 HTTPS 握手并收到 HTTP 404（均表示到达 Google）。规范见 [模型出站网络与代理规范](./specs/outbound-network.md)，排查过程见 [专项记录](./archive/05-model-settings-and-dialogue/vertex-scene-failure-investigation.md)。
 
