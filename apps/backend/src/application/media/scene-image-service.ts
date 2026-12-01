@@ -27,11 +27,14 @@ import type {
   SceneImagePlanRecord,
   SceneImagePlannerPort,
   SceneImageReferenceImage,
+  SceneImageSnapshotContext,
   SceneImageTaskRecord,
 } from "../../domain/scene-image.js";
+import { isSceneLedgerEmpty, type DialogueMode } from "../../domain/scene-ledger.js";
 import { rolePaths } from "../../bootstrap/config.js";
 import type { AppStore } from "../../storage/core/app-store.js";
 import { ConversationStore } from "../../storage/conversation/conversation-store.js";
+import { SceneLedgerStore } from "../../storage/conversation/scene-ledger-store.js";
 import { readSceneReference, readSceneReferenceByRecord, sceneReference, type SceneReference } from "../../storage/media/scene-reference.js";
 import {
   SceneImageStore,
@@ -628,6 +631,15 @@ export class SceneImageService {
         return null;
       }
       const outfit = store.outfitForMessage(windowId, task.messageId);
+      // DL-210 阶段 3：规划前固定场景快照。最新轮用窗口当前账本（含用户手改），
+      // 历史轮只读该消息保存的快照，绝不把后来的地点／服装倒灌进旧画面。
+      const sceneSnapshot = loadSceneSnapshot(
+        db,
+        roleId,
+        windowId,
+        task.messageId,
+        storage.business.getWindow(roleId, windowId).dialogueMode,
+      );
       const img2img = config?.settings?.modelType === "img2img";
       const settings = config?.settings;
       const textAnchors = settings?.modelType === "text2img" ? {
@@ -669,6 +681,7 @@ export class SceneImageService {
         ),
         config,
         appearanceDir: storage.paths.appearanceDir,
+        sceneSnapshot,
       };
     });
     if (prepared === null) {
@@ -727,6 +740,9 @@ export class SceneImageService {
               context,
               requestedLayerMode:
                 task.trigger === "manual" ? task.layerMode : null,
+              ...(prepared.sceneSnapshot
+                ? { sceneSnapshot: prepared.sceneSnapshot }
+                : {}),
             },
             signal,
           ),
@@ -959,6 +975,56 @@ function attachPinnedReferences(
 ): SceneImageConfigSnapshot {
   if (config.settings?.modelType !== "img2img") return config;
   return { ...config, pinnedReferences: pinnedReferencesFrom(db, roleId) };
+}
+
+/**
+ * 读取目标助手消息对应的场景快照（DL-210 阶段 3）。
+ *
+ * - 目标是最新一条已完成／已中断助手消息：以窗口当前账本为准，用户在场景
+ *   面板的手动修改与主角外观备注会立即进入规划；变化标记取该消息保存的快照。
+ * - 目标是历史消息：只读该消息保存的 `message_scene_snapshots`，后续轮次的
+ *   地点／服装变化不会倒灌进旧轮次；无快照的旧数据返回 null，保持原有行为。
+ */
+function loadSceneSnapshot(
+  db: Database.Database,
+  roleId: string,
+  windowId: string,
+  messageId: string,
+  dialogueMode: DialogueMode,
+): SceneImageSnapshotContext | null {
+  const ledgerStore = new SceneLedgerStore(db, roleId);
+  const messageSnapshot = ledgerStore.getMessageSnapshot(messageId);
+  const latestAssistant = db
+    .prepare(
+      `SELECT message_id FROM messages
+        WHERE window_id = ? AND sender = 'assistant' AND deleted_at IS NULL
+          AND status IN ('completed', 'interrupted')
+        ORDER BY sequence DESC, rowid DESC LIMIT 1`,
+    )
+    .get(windowId) as { message_id: string } | undefined;
+  if (latestAssistant?.message_id !== messageId) {
+    return messageSnapshot === null
+      ? null
+      : {
+          state: messageSnapshot.snapshot,
+          changeFlags: messageSnapshot.changeFlags,
+        };
+  }
+  const windowState = ledgerStore.getWindowState(windowId, dialogueMode);
+  const hasManualProtagonist =
+    windowState.state.userLocked.protagonistAppearance.trim().length > 0;
+  if (
+    windowState.version === 0 &&
+    isSceneLedgerEmpty(windowState.state) &&
+    messageSnapshot === null &&
+    !hasManualProtagonist
+  ) {
+    return null;
+  }
+  return {
+    state: windowState.state,
+    changeFlags: messageSnapshot?.changeFlags ?? null,
+  };
 }
 
 function pinnedReferencesFrom(

@@ -14,6 +14,11 @@ import type {
 } from "../../domain/conversation.js";
 import type { ModelMessage, ModelToolCall } from "../../domain/model.js";
 import { localDateFromIso } from "../../storage/memory/evidence.js";
+import {
+  formatSceneStateForPrompt,
+  isSceneLedgerEmpty,
+  type WindowSceneState,
+} from "../../domain/scene-ledger.js";
 import type {
   CommitConversationTaskDecision,
   ConversationStore,
@@ -272,6 +277,14 @@ export class ConversationPromptBuilder {  constructor(private readonly ctx: Conv
       /** 当前生效语音引擎；与后台标注共用措辞，未识别时按默认 CosyVoice3 处理。 */
       ttsEngine?: string | null;
     } | null;
+    /**
+     * DL-210 窗口场景账本：启用时在 Layer 4 注入一致性护栏、最新一份账本快照
+     * 与内联补丁输出指令；未启用时只给轻量去复读护栏。绝不进入 Layer 1/2。
+     */
+    sceneLedger?: {
+      enabled: boolean;
+      state: WindowSceneState;
+    } | null;
   }): AgentSystemPrompt {
     const optional: Array<AgentSystemPrompt["optional"][number]> = [];
     const userMessages = input.pendingMessages.map((message) => message.content);
@@ -372,6 +385,46 @@ export class ConversationPromptBuilder {  constructor(private readonly ctx: Conv
             : "当前是故事模式：请以小说式叙述承接上下文推进情节，默认写成几段自然分段、彼此连贯且内容充实的叙述，兼顾旁白、对白、动作与环境，并推进与当前情节相关的进展；本轮没有硬性字数要求，用户明确要求放慢节奏或只写短片时按其节奏处理。不要替用户决定言行，也不要输出用户侧发言。"
           : "直接回应眼前的话。平常聊天可以只有台词，意思说完就停。确有动作值得让对方看见时，用星号标出。最近已反复出现的姿态和话尾可以省去，别换个近义词再演一遍。对方要听原话、约好的暗号，或人物有意重申自己的立场时，可以照说。",
     ];
+    if (input.autonomy === null) {
+      if (input.sceneLedger?.enabled !== true) {
+        // 账本未启用时只加一条轻量护栏，避免把普通聊天写成长篇旁白。
+        turnRequiredLines.push(
+          "本轮正文只承接眼前对话：近几轮已出现的感官描写、招牌动作和话尾不要换个词再演一遍；不要说教、总结、替人圆场或滑向客服腔，保留角色卡原有的性格棱角与说话口吻。",
+        );
+      } else {
+        turnRequiredLines.push(
+          "本轮已启用窗口场景账本。以下一致性护栏只约束描写与推进，不改变角色设定或当前情节：",
+          "1. 空间与物理连续性：承接上一轮的位置、接触、手持物、冷暖与风雨；人物移动、拿放物品都要有过程，不得瞬移或凭空换手。",
+          "2. 反全知与信息差：只写角色在场且被明确告知的信息；不在场、未听闻的事不可知情，不读心，也不靠无依据的直觉猜透他人秘密。",
+          "3. 去复读与去 AI 说教腔：近几轮已出现的感官描写、招牌动作与话尾不要换词重演；杜绝说教、总结与强行圆场，保留角色卡的性格棱角与独特口吻。",
+          "4. 情绪内驱与推进感：用语气、用词和实际动作表达情绪，避免原地反复犹豫；让本轮有真实可感的推进，而不是空转。",
+        );
+        if (adminSeat) {
+          turnRequiredLines.push(
+            "当真实工具调用结果、文件内容或系统管理规则与剧情、场景规则冲突时，始终以真实结果与系统规则为准。",
+          );
+        }
+        const scene = input.sceneLedger.state;
+        if (scene.timeAndScene.clockMode === "story") {
+          turnRequiredLines.push(
+            "当前窗口采用剧情推进时钟：以账本中的剧情时间与地点为准，系统当前时间仅作现实参考。",
+          );
+        }
+        if (isSceneLedgerEmpty(scene)) {
+          turnRequiredLines.push(
+            "【当前场景账本】尚未初始化。请在正文结束后输出完整初始场景，覆盖 timeAndScene、present、spatialRelations、characterProfiles（有配角时）、goals、relationshipAndTone 与 notes。",
+          );
+        } else {
+          turnRequiredLines.push(
+            "【当前场景账本（最新一份，仅此一份）】",
+            formatSceneStateForPrompt(scene),
+          );
+        }
+        turnRequiredLines.push(
+          "正文完全结束后，在回复最后单起一行输出场景账本补丁：[[nd:scene]]{...JSON...}[[/nd:scene]]。系统会在流式入口剥离该块，用户看不到，也不要在正文提及或解释。首次空账本填全初始场景；后续轮次只输出有变化的增量字段（可用 removePresentNames、removeGoalTitles、appendNotes、removeNotes；characterProfiles 按 name 增量更新）；禁止输出或尝试修改 userLocked；有变化时填写 changeFlags。",
+        );
+      }
+    }
     if (card.onDemandReference !== null) {
       turnRequiredLines.push(card.onDemandReference);
     }

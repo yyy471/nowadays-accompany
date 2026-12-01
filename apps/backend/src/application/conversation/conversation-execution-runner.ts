@@ -37,6 +37,17 @@ import { prepareModelWebReadings, readWebHistoryProjection, recordAcceptedWebRea
 import { matchWorldbooks } from "../../domain/worldbook.js";
 import { readWorldbooks, recordWorldbookUsage } from "../../storage/role/worldbook-store.js";
 import {
+  effectiveSceneLedgerEnabled,
+  extractWorldbookCluesFromScene,
+  mergeSceneLedgerPatch,
+  type SceneChangeFlags,
+  type SceneLedgerPatch,
+} from "../../domain/scene-ledger.js";
+import {
+  SceneLedgerStore,
+  type WindowSceneStateRecord,
+} from "../../storage/conversation/scene-ledger-store.js";
+import {
   AgentGraphRunner,
   CIRCUIT_FAILURE_THRESHOLD,
   type AgentModelHandle,
@@ -264,6 +275,25 @@ export class ConversationExecutionRunner {
       });
     };
     try {
+      // DL-210：仅直接对话启用场景账本；故事模式默认开、普通对话默认关，
+      // 显式覆写优先。执行开始时固化为本轮快照，世界书线索、提示词与提交合并共用。
+      const sceneLedgerWindow = storage.business.getWindow(roleId, windowId);
+      const sceneLedgerActive =
+        purpose === "user_chat" &&
+        autonomy === null &&
+        effectiveSceneLedgerEnabled(
+          sceneLedgerWindow.sceneLedgerEnabled,
+          dialogueMode,
+        );
+      const sceneLedgerStore = sceneLedgerActive
+        ? new SceneLedgerStore(storage.business.db, roleId)
+        : null;
+      const sceneStateRecord: WindowSceneStateRecord | null =
+        sceneLedgerStore === null
+          ? null
+          : sceneLedgerStore.getWindowState(windowId, dialogueMode);
+      /** 本轮流式入口剥离并收集的场景补丁；正式提交前只留在内存。 */
+      const collectedScenePatches: SceneLedgerPatch[] = [];
       const continuationResourceIds =
         input.taskId !== null &&
         input.taskId !== undefined
@@ -423,6 +453,13 @@ export class ConversationExecutionRunner {
         { text: continuationTask?.goal ?? "" },
         { text: autonomy?.intent ?? "" },
         { text: storyQuery },
+        // DL-210：场景账本中的地点与在场人物持续触发世界书，即使用户本轮未重提；
+        // 不含 id，避免把账本线索伪装成用户消息引用。
+        ...(sceneStateRecord === null
+          ? []
+          : extractWorldbookCluesFromScene(sceneStateRecord.state).map((text) => ({
+              text,
+            }))),
       ]);
       let previousStep: string | null = null;
       const systemPrompt = async (messages: readonly ModelMessage[], round: number): Promise<AgentSystemPrompt> => {
@@ -470,6 +507,10 @@ export class ConversationExecutionRunner {
                 voiceEmotion: inlineVoiceEmotion,
                 ttsEngine: inlineVoice.ttsEngine,
               },
+          // 同一执行内工具续轮沿用本轮起始快照，保证可见状态一致。
+          sceneLedger: sceneStateRecord === null
+            ? null
+            : { enabled: true, state: sceneStateRecord.state },
         });
         const appendTurnRequired = (extra: string) => {
           prompt.turnRequired = prompt.turnRequired
@@ -606,6 +647,16 @@ export class ConversationExecutionRunner {
                           : { voice: directive.voice }),
                       });
                     }
+                  },
+                },
+              }),
+          // DL-210：场景标签先于演出标签剥离；补丁在提交事务内合并，失败不落库。
+          ...(sceneLedgerStore === null
+            ? {}
+            : {
+                inlineSceneTags: {
+                  onPatches: (patches: readonly SceneLedgerPatch[]) => {
+                    collectedScenePatches.push(...patches);
                   },
                 },
               }),
@@ -759,6 +810,50 @@ export class ConversationExecutionRunner {
         return reply;
       })(result.taskId) : commitReply();
       if (committed.observedBatch) this.ctx.batchDelivery.notify(roleId);
+      // DL-210：回复正式提交后、自动过场图派发前，把本轮收集到的场景补丁
+      // 合并进最新窗口账本并保存快照。重读最新状态以保留用户锁定区与并发编辑。
+      if (sceneLedgerStore !== null && !completionOnly) {
+        const sceneNow = this.ctx.now().toISOString();
+        const latest = sceneLedgerStore.getWindowState(windowId, dialogueMode);
+        let nextState = latest.state;
+        let changeFlags: SceneChangeFlags = {
+          locationChanged: false,
+          charactersChanged: false,
+          outfitChanged: false,
+          lightingChanged: false,
+          majorBeat: false,
+          summary: "",
+        };
+        for (const patch of collectedScenePatches) {
+          const merged = mergeSceneLedgerPatch(nextState, patch);
+          nextState = merged.state;
+          const flags = merged.changeFlags;
+          changeFlags = {
+            locationChanged: changeFlags.locationChanged || flags.locationChanged,
+            charactersChanged:
+              changeFlags.charactersChanged || flags.charactersChanged,
+            outfitChanged: changeFlags.outfitChanged || flags.outfitChanged,
+            lightingChanged: changeFlags.lightingChanged || flags.lightingChanged,
+            majorBeat: changeFlags.majorBeat || flags.majorBeat,
+            summary: flags.summary.length > 0 ? flags.summary : changeFlags.summary,
+          };
+        }
+        sceneLedgerStore.saveWindowState({
+          windowId,
+          state: nextState,
+          lastMessageId: committed.replyMessage.messageId,
+          now: sceneNow,
+        });
+        // 快照供历史过场图与 DL-204 末轮回退；同一消息重放按主键覆盖。
+        sceneLedgerStore.saveMessageSnapshot({
+          messageId: committed.replyMessage.messageId,
+          windowId,
+          sequence: committed.replyMessage.sequence,
+          snapshot: nextState,
+          changeFlags,
+          now: sceneNow,
+        });
+      }
       if (automaticScene) this.ctx.autoScenes?.dispatchAutomatic(roleId, windowId);
       // 30+n 周期评估：本轮消息与回复提交后检查是否达到整理阈值或 token 压力；
       // 整理在后台异步执行，完成并核对覆盖范围后才原子切换下一周期左边界。

@@ -120,7 +120,7 @@ docs/
 
 ### 05 · 模型配置、首次启动与对话演出修复（`archive/05-model-settings-and-dialogue/`，`268`–`276`）
 
-近期排查与开发记录：[Vertex 响应故障及过场图 16k 规划](./archive/05-model-settings-and-dialogue/vertex-scene-failure-investigation.md)。
+近期排查与开发记录：[Vertex 响应故障及过场图 16k 规划](./archive/05-model-settings-and-dialogue/vertex-scene-failure-investigation.md) · [DL-210 窗口级场景账本与对话稳定性方案](./archive/05-model-settings-and-dialogue/scene-ledger-and-dialogue-stability.md)。
 
 <details>
 <summary>展开 05 专项 9 份文档索引（`268`–`276`）</summary>

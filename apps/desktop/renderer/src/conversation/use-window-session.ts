@@ -13,6 +13,8 @@ import type {
   SubmitMessageView,
   SubmitStoryContinueView,
   ConversationWaitReason,
+  WindowSceneState,
+  WindowSceneStateView,
   WindowSettingsInput,
   WindowView
 } from './api-types';
@@ -189,6 +191,8 @@ export function useWindowSession({
     source.current = null;
     const fresh = createEmptyState();
     fresh.generation = generation;
+    // DL-210：切换窗口后场景账本属于另一份数据，弹窗按代际重新读取。
+    fresh.sceneStateRevision = state.current.sceneStateRevision + 1;
     fresh.windows = state.current.windows;
     fresh.windowId = targetWindow;
     fresh.loading = true;
@@ -560,12 +564,66 @@ export function useWindowSession({
         // 关闭自动推进后，服务端会拒绝原位重试，旧入口一并收起。
         state.current.storyRetry = null;
       }
+      // DL-210：生效开关或对话模式可能已变，场景弹窗需要重读顶部状态。
+      state.current.sceneStateRevision += 1;
       emit({ reason: 'ready' });
       return null;
     } catch (error) {
       return errorText(error);
     }
   }, [emit]);
+
+  /**
+   * DL-210：读取当前窗口的场景账本。返回值包含生效开关、版本与生成中标记；
+   * 窗口在请求期间切换时返回 null，调用方按过期作废处理。
+   */
+  const loadSceneState = useCallback(async (): Promise<WindowSceneStateView | null> => {
+    const targetRole = roleRef.current;
+    const targetWindow = state.current.windowId;
+    if (!targetRole || !targetWindow) return null;
+    const generation = state.current.generation;
+    const result = await api<WindowSceneStateView>(
+      `/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(targetWindow)}/scene-state`
+    );
+    if (state.current.generation !== generation || roleRef.current !== targetRole
+      || state.current.windowId !== targetWindow) return null;
+    return result;
+  }, []);
+
+  /** DL-210：整体保存场景账本（含用户锁定区），带乐观锁版本。 */
+  const saveSceneState = useCallback(async (
+    next: WindowSceneState,
+    expectedVersion: number
+  ): Promise<WindowSceneStateView | null> => {
+    const targetRole = roleRef.current;
+    const targetWindow = state.current.windowId;
+    if (!targetRole || !targetWindow) return null;
+    const generation = state.current.generation;
+    const result = await api<WindowSceneStateView>(
+      `/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(targetWindow)}/scene-state`,
+      { method: 'PUT', body: { state: next, expectedVersion } }
+    );
+    if (state.current.generation !== generation || roleRef.current !== targetRole
+      || state.current.windowId !== targetWindow) return null;
+    return result;
+  }, []);
+
+  /** DL-210：重置场景账本；默认保留用户锁定区。 */
+  const resetSceneState = useCallback(async (
+    preserveUserLocked: boolean
+  ): Promise<WindowSceneStateView | null> => {
+    const targetRole = roleRef.current;
+    const targetWindow = state.current.windowId;
+    if (!targetRole || !targetWindow) return null;
+    const generation = state.current.generation;
+    const result = await api<WindowSceneStateView>(
+      `/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(targetWindow)}/scene-state?preserveUserLocked=${preserveUserLocked ? 1 : 0}`,
+      { method: 'DELETE' }
+    );
+    if (state.current.generation !== generation || roleRef.current !== targetRole
+      || state.current.windowId !== targetWindow) return null;
+    return result;
+  }, []);
 
   /** 等待原因解除后（恢复活动、补好模型）用原提交标识重试，避免重复入库。 */
   const retryWaiting = useCallback((): boolean => {
@@ -923,5 +981,5 @@ export function useWindowSession({
   }, [windows.length]);
 
   const noteTyping = useCallback(() => typing.current?.input(), []);
-  return { snapshot, windows, windowId, selectWindow, retry, send, storyContinue, retryStoryContinue, updateWindowSettings, retryWaiting, retryFailedReply, clearRejection, advance, advanceAll, requestScene, noteTyping, loadOlder, loadHistory, cancelHistory, ensureVisible, locateMessage, refreshMessages, editMessage, deleteMessage, regenerateMessage };
+  return { snapshot, windows, windowId, selectWindow, retry, send, storyContinue, retryStoryContinue, updateWindowSettings, retryWaiting, retryFailedReply, clearRejection, advance, advanceAll, requestScene, noteTyping, loadOlder, loadHistory, cancelHistory, ensureVisible, locateMessage, refreshMessages, editMessage, deleteMessage, regenerateMessage, sceneStateRevision: snapshot?.sceneStateRevision ?? 0, loadSceneState, saveSceneState, resetSceneState };
 }

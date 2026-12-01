@@ -51,7 +51,23 @@ import {
 } from "./segment-annotation-service.js";
 import type { TokenUsageCallEvent } from "../../domain/token-usage.js";
 import type { AdminToolServices } from "../role/admin-tools.js";
-import type { MessageRecord, SubmitMessageInput, SubmitMessageResult, TaskRecord } from "../../storage/role/role-store.js";
+import type {
+  DialogueMode,
+  MessageRecord,
+  SubmitMessageInput,
+  SubmitMessageResult,
+  TaskRecord,
+  WindowRecord,
+} from "../../storage/role/role-store.js";
+import type { RoleStorage } from "../../storage/core/role-storage.js";
+import {
+  SceneLedgerStore,
+  type WindowSceneStateRecord,
+} from "../../storage/conversation/scene-ledger-store.js";
+import {
+  effectiveSceneLedgerEnabled,
+  type WindowSceneState,
+} from "../../domain/scene-ledger.js";
 import { DEFAULT_MAX_TOOL_ROUNDS } from "./agent-graph.js";
 import {
   type ChatModelPortFactory,
@@ -167,6 +183,46 @@ export interface LatestMessageRegenerateResponse {
   regenerating: boolean;
   decisionScheduled: boolean;
   waitReason: ConversationWaitReason | null;
+}
+
+/** DL-210：窗口场景账本的读取/写入视图，含生效开关与生成中标记。 */
+export interface WindowSceneStateView {
+  roleId: string;
+  windowId: string;
+  dialogueMode: DialogueMode;
+  /** 窗口上的显式覆写；null 表示跟随对话模式。 */
+  explicitEnabled: boolean | null;
+  /** 综合对话模式后的实际生效开关。 */
+  enabled: boolean;
+  version: number;
+  lastMessageId: string | null;
+  updatedAt: string | null;
+  /** 该窗口当前是否有生成中的执行；读取接口同样返回。 */
+  busy: boolean;
+  state: WindowSceneState;
+}
+
+function windowSceneStateView(
+  roleId: string,
+  window: WindowRecord,
+  record: WindowSceneStateRecord,
+  busy: boolean,
+): WindowSceneStateView {
+  return {
+    roleId,
+    windowId: window.windowId,
+    dialogueMode: window.dialogueMode,
+    explicitEnabled: window.sceneLedgerEnabled,
+    enabled: effectiveSceneLedgerEnabled(
+      window.sceneLedgerEnabled,
+      window.dialogueMode,
+    ),
+    version: record.version,
+    lastMessageId: record.lastMessageId,
+    updatedAt: record.updatedAt,
+    busy,
+    state: record.state,
+  };
 }
 
 function latestRoundSnapshot(round: LatestRoundResolution): LatestRoundSnapshot {
@@ -528,6 +584,7 @@ export class ConversationService {
       roleId,
       (storage) => {
         const db = storage.business.db;
+        const window = storage.business.getWindow(roleId, windowId);
         const store = new ConversationStore(db, roleId, this.timeZone);
         return new LatestMessageOperations(
           db,
@@ -536,8 +593,28 @@ export class ConversationService {
           messageId,
           windowId,
           now,
-          onMutated: (signal) =>
-            this.applyTurnMutation(db, store, windowId, signal, now),
+          onMutated: (signal) => {
+            this.applyTurnMutation(db, store, windowId, signal, now);
+            // DL-210/DL-204：助手回复真正被软删除时，账本回退到上一条有效快照，
+            // 并保留当前用户锁定区。用户消息删除不影响场景账本。
+            if (signal.operation !== "delete") {
+              return;
+            }
+            const target = db
+              .prepare(
+                "SELECT sender FROM messages WHERE message_id = ? AND window_id = ?",
+              )
+              .get(signal.messageId, windowId) as
+              | { sender: string }
+              | undefined;
+            if (target?.sender === "assistant") {
+              new SceneLedgerStore(db, roleId).rollbackToLatestActiveMessage(
+                windowId,
+                window.dialogueMode,
+                now,
+              );
+            }
+          },
         });
       },
     );
@@ -565,6 +642,7 @@ export class ConversationService {
     this.prepareRegenerateCleanup(roleId, windowId, messageId);
     const prepared = this.roleAccess.withStore(roleId, (storage) => {
       const db = storage.business.db;
+      const window = storage.business.getWindow(roleId, windowId);
       const store = new ConversationStore(db, roleId, this.timeZone);
       return new LatestMessageOperations(
         db,
@@ -573,8 +651,18 @@ export class ConversationService {
         messageId,
         windowId,
         now,
-        onMutated: (signal) =>
-          this.applyTurnMutation(db, store, windowId, signal, now),
+        onMutated: (signal) => {
+          this.applyTurnMutation(db, store, windowId, signal, now);
+          // DL-210/DL-204：原回复进入重新生成后，账本先回退到上一轮有效快照，
+          // 保证重新生成时模型看到的是被作废回复之前的状态；userLocked 保留。
+          if (signal.operation === "regenerate") {
+            new SceneLedgerStore(db, roleId).rollbackToLatestActiveMessage(
+              windowId,
+              window.dialogueMode,
+              now,
+            );
+          }
+        },
       });
     });
     this.state.blockedWindows.delete(windowKey(roleId, windowId));
@@ -690,6 +778,128 @@ export class ConversationService {
     }
     if (!window.storyAutoContinue) {
       throw new StoryAutoContinueDisabledError(windowId);
+    }
+  }
+
+  /**
+   * DL-210：该窗口是否仍在生成回复。
+   *
+   * 同时检查内存中的前台执行与业务库 `executions.status = 'running'`，
+   * 覆盖进程刚重启、内存状态尚未重建但数据库仍有在途执行的场景。
+   */
+  isWindowBusy(
+    roleId: string,
+    windowId: string,
+    storage?: RoleStorage,
+  ): boolean {
+    const running = this.state.running.get(roleId);
+    if (
+      running !== undefined &&
+      !running.superseded &&
+      running.windowId === windowId
+    ) {
+      return true;
+    }
+    const query = (target: RoleStorage): boolean =>
+      target.business.db
+        .prepare(
+          "SELECT 1 AS found FROM executions WHERE role_id = ? AND window_id = ? AND status = 'running' LIMIT 1",
+        )
+        .get(roleId, windowId) !== undefined;
+    return storage === undefined
+      ? this.roleAccess.withStore(roleId, query)
+      : query(storage);
+  }
+
+  /** 读取窗口场景账本与生效开关；内部自主窗口不属于直接对话，拒绝访问。 */
+  getWindowSceneState(
+    roleId: string,
+    windowId: string,
+  ): WindowSceneStateView {
+    return this.roleAccess.withStore(roleId, (storage) => {
+      const window = storage.business.getWindow(roleId, windowId);
+      this.assertDirectWindow(window);
+      const record = new SceneLedgerStore(
+        storage.business.db,
+        roleId,
+      ).getWindowState(windowId, window.dialogueMode);
+      return windowSceneStateView(
+        roleId,
+        window,
+        record,
+        this.isWindowBusy(roleId, windowId, storage),
+      );
+    });
+  }
+
+  /**
+   * 整体保存窗口场景账本（含用户锁定区），支持乐观锁版本。
+   * 生成中拒绝修改，避免与流式回复的补丁合并互相覆盖。
+   */
+  updateWindowSceneState(
+    roleId: string,
+    windowId: string,
+    input: { state: WindowSceneState; expectedVersion?: number },
+  ): WindowSceneStateView {
+    return this.roleAccess.withStore(roleId, (storage) => {
+      const window = storage.business.getWindow(roleId, windowId);
+      this.assertDirectWindow(window);
+      if (this.isWindowBusy(roleId, windowId, storage)) {
+        throw new AppError(
+          409,
+          "WINDOW_GENERATING",
+          "当前窗口正在生成回复，请稍后再修改场景账本",
+          { roleId, windowId },
+        );
+      }
+      const record = new SceneLedgerStore(
+        storage.business.db,
+        roleId,
+      ).saveWindowState({
+        windowId,
+        state: input.state,
+        ...(input.expectedVersion === undefined
+          ? {}
+          : { expectedVersion: input.expectedVersion }),
+        now: this.now().toISOString(),
+      });
+      return windowSceneStateView(roleId, window, record, false);
+    });
+  }
+
+  /** 重置窗口场景账本；默认保留用户锁定区，生成中同样拒绝。 */
+  resetWindowSceneState(
+    roleId: string,
+    windowId: string,
+    input?: { preserveUserLocked?: boolean },
+  ): WindowSceneStateView {
+    return this.roleAccess.withStore(roleId, (storage) => {
+      const window = storage.business.getWindow(roleId, windowId);
+      this.assertDirectWindow(window);
+      if (this.isWindowBusy(roleId, windowId, storage)) {
+        throw new AppError(
+          409,
+          "WINDOW_GENERATING",
+          "当前窗口正在生成回复，请稍后再重置场景账本",
+          { roleId, windowId },
+        );
+      }
+      const record = new SceneLedgerStore(
+        storage.business.db,
+        roleId,
+      ).resetWindowState({
+        windowId,
+        dialogueMode: window.dialogueMode,
+        preserveUserLocked: input?.preserveUserLocked ?? true,
+        now: this.now().toISOString(),
+      });
+      return windowSceneStateView(roleId, window, record, false);
+    });
+  }
+
+  private assertDirectWindow(window: WindowRecord): void {
+    if (window.source.trim() === INTERNAL_WINDOW_SOURCE) {
+      throw new WindowSourceReservedError(window.source);
     }
   }
 

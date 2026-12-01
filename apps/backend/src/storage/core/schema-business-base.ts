@@ -21,11 +21,13 @@ import {
   BUSINESS_V22_SQL,
 } from "./schema-business-migrations.js";
 
-export const BUSINESS_SCHEMA_VERSION = 37;
+export const BUSINESS_SCHEMA_VERSION = 38;
 
 export const BUSINESS_TABLES = [
   "engineering_jobs", "engineering_wakes",
   "window_context_states",
+  "window_scene_states",
+  "message_scene_snapshots",
   "story_continue_intents",
   "task_reply_requests",
   "roles",

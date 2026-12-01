@@ -1,0 +1,235 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  createEmptyWindowSceneState,
+  effectiveSceneLedgerEnabled,
+  extractWorldbookCluesFromScene,
+  formatSceneStateForPrompt,
+  isSceneLedgerEmpty,
+  mergeSceneLedgerPatch,
+  normalizeWindowSceneState,
+  sceneLedgerPatchSchema,
+  windowSceneStateSchema,
+  type SceneLedgerPatch,
+} from "../../src/domain/scene-ledger.js";
+
+/** 通过 Zod 归一化构造补丁，避免测试里手写全部默认字段。 */
+function patch(raw: unknown): SceneLedgerPatch {
+  return sceneLedgerPatchSchema.parse(raw);
+}
+
+test("空账本按对话模式选择时钟，且除时钟与锁定区外视为空", () => {
+  const chat = createEmptyWindowSceneState("chat");
+  const story = createEmptyWindowSceneState("story");
+  assert.equal(chat.timeAndScene.clockMode, "realtime");
+  assert.equal(story.timeAndScene.clockMode, "story");
+  assert.equal(isSceneLedgerEmpty(chat), true);
+  assert.deepEqual(chat.notes, []);
+  assert.deepEqual(chat.present, []);
+
+  // 用户锁定区与时钟模式不算实质内容。
+  chat.userLocked.windowRules = ["先敲门再进入"];
+  assert.equal(isSceneLedgerEmpty(chat), true);
+  chat.timeAndScene.location = "书房";
+  assert.equal(isSceneLedgerEmpty(chat), false);
+});
+
+test("增量补丁只覆盖显式字段并生成变化标记", () => {
+  const previous = createEmptyWindowSceneState("story");
+  previous.timeAndScene.location = "书房";
+  previous.timeAndScene.weather = "小雨";
+  previous.timeAndScene.lightingAndEnv = "暖黄台灯";
+
+  const { state, changeFlags } = mergeSceneLedgerPatch(
+    previous,
+    patch({ timeAndScene: { subLocation: "靠窗书桌" } }),
+  );
+  assert.equal(state.timeAndScene.location, "书房");
+  assert.equal(state.timeAndScene.subLocation, "靠窗书桌");
+  assert.equal(state.timeAndScene.weather, "小雨");
+  assert.equal(changeFlags.locationChanged, true);
+  assert.match(changeFlags.summary, /地点/);
+});
+
+test("补丁中的 userLocked 被 Schema 剥离，合并时不可改动用户锁定区", () => {
+  const previous = createEmptyWindowSceneState("story");
+  previous.userLocked = {
+    windowRules: ["保持第一人称", "不替主角决定台词"],
+    protagonistAppearance: "黑色短发，灰色风衣",
+  };
+
+  // Zod 默认剥离未知键：模型即使误传 userLocked 也不会进入补丁。
+  const parsed = sceneLedgerPatchSchema.parse({
+    timeAndScene: { location: "庭院" },
+    userLocked: {
+      windowRules: ["模型篡改"],
+      protagonistAppearance: "模型篡改外观",
+    },
+  });
+  assert.equal(Object.hasOwn(parsed, "userLocked"), false);
+
+  const { state } = mergeSceneLedgerPatch(previous, parsed);
+  assert.deepEqual(state.userLocked, {
+    windowRules: ["保持第一人称", "不替主角决定台词"],
+    protagonistAppearance: "黑色短发，灰色风衣",
+  });
+  assert.equal(state.timeAndScene.location, "庭院");
+});
+
+test("配角档案按 name 合并，离场配角不因本轮未提及而丢失", () => {
+  const previous = createEmptyWindowSceneState("story");
+  previous.characterProfiles = [
+    {
+      name: "管家",
+      appearance: "银白头发",
+      clothing: "黑色燕尾服",
+      status: "offscreen",
+      offscreenLocation: "厨房",
+      offscreenActivity: "准备晚餐",
+      knowledgeBoundary: "只知道老爷的安排",
+    },
+  ];
+  previous.present = [
+    {
+      name: "少爷",
+      kind: "role",
+      position: "门口",
+      action: "摘下手套",
+      holding: "",
+      appearanceDelta: "",
+      mood: "冷淡",
+      subtext: "",
+    },
+  ];
+
+  const { state } = mergeSceneLedgerPatch(
+    previous,
+    patch({ timeAndScene: { location: "客厅" } }),
+  );
+  assert.equal(state.characterProfiles.length, 1);
+  assert.equal(state.characterProfiles[0]?.name, "管家");
+  assert.equal(state.characterProfiles[0]?.status, "offscreen");
+
+  // 只补充部分档案字段时，既有离场信息保持不动。
+  const updated = mergeSceneLedgerPatch(
+    previous,
+    patch({ characterProfiles: [{ name: "管家", offscreenActivity: "端茶走来" }] }),
+  ).state;
+  assert.equal(updated.characterProfiles[0]?.offscreenActivity, "端茶走来");
+  assert.equal(updated.characterProfiles[0]?.offscreenLocation, "厨房");
+  assert.equal(updated.characterProfiles[0]?.clothing, "黑色燕尾服");
+});
+
+test("便签最多保留 10 条，超出时裁掉最旧", () => {
+  const previous = createEmptyWindowSceneState("story");
+  previous.notes = Array.from({ length: 10 }, (_, index) => `旧便签${index + 1}`);
+
+  const { state } = mergeSceneLedgerPatch(
+    previous,
+    patch({ appendNotes: ["新便签1", "新便签2"] }),
+  );
+  assert.equal(state.notes.length, 10);
+  assert.equal(state.notes[0], "旧便签3");
+  assert.deepEqual(state.notes.slice(-2), ["新便签1", "新便签2"]);
+
+  const normalized = normalizeWindowSceneState({
+    notes: Array.from({ length: 12 }, (_, index) => `n${index + 1}`),
+  });
+  assert.equal(normalized.notes.length, 10);
+  assert.equal(normalized.notes[0], "n3");
+});
+
+test("目标超限时优先清理已完成的旧目标", () => {
+  const previous = createEmptyWindowSceneState("story");
+  const goals = Array.from({ length: 22 }, (_, index) => ({
+    title: `目标${index + 1}`,
+    status: index < 2 ? "completed" : "active",
+  }));
+  const { state } = mergeSceneLedgerPatch(previous, patch({ goals }));
+  assert.equal(state.goals.length, 20);
+  assert.equal(state.goals[0]?.title, "目标3");
+  assert.equal(state.goals.some((goal) => goal.title === "目标1"), false);
+  assert.equal(state.goals.some((goal) => goal.title === "目标2"), false);
+});
+
+test("世界书线索提取地点、非主角在场人物与活跃目标并去重", () => {
+  const state = createEmptyWindowSceneState("story");
+  state.timeAndScene.location = "古宅";
+  state.timeAndScene.subLocation = "书房";
+  state.present = [
+    { name: "少爷", kind: "role", position: "", action: "", holding: "", appearanceDelta: "", mood: "", subtext: "" },
+    { name: "主角", kind: "protagonist", position: "", action: "", holding: "", appearanceDelta: "", mood: "", subtext: "" },
+    { name: "管家", kind: "npc", position: "", action: "", holding: "", appearanceDelta: "", mood: "", subtext: "" },
+  ];
+  state.goals = [
+    { title: "找出密室钥匙", progress: "", status: "active" },
+    { title: "喝早茶", progress: "", status: "completed" },
+    { title: "古宅", progress: "", status: "active" },
+  ];
+  assert.deepEqual(extractWorldbookCluesFromScene(state), [
+    "古宅",
+    "书房",
+    "少爷",
+    "管家",
+    "找出密室钥匙",
+  ]);
+});
+
+test("提示词格式化跳过空区块并覆盖主要板块", () => {
+  const state = createEmptyWindowSceneState("story");
+  state.timeAndScene.storyTime = "黄昏";
+  state.timeAndScene.location = "庭院";
+  state.timeAndScene.fixedAppearance = "青石地面与六角亭";
+  state.present = [
+    { name: "沈砚", kind: "role", position: "亭下", action: "合上折扇", holding: "折扇", appearanceDelta: "披着外袍", mood: "戒备", subtext: "试探" },
+  ];
+  state.spatialRelations = "两人相距三步，面对面";
+  state.characterProfiles = [
+    { name: "管家", appearance: "", clothing: "黑色燕尾服", status: "offscreen", offscreenLocation: "厨房", offscreenActivity: "备茶", knowledgeBoundary: "不知今夜来客" },
+  ];
+  state.goals = [{ title: "找出密室钥匙", progress: "已找到线索一", status: "active" }];
+  state.relationshipAndTone = { tone: "紧张", relationshipDynamics: "信任尚未建立" };
+  state.userLocked = { windowRules: ["保持第一人称"], protagonistAppearance: "灰色风衣" };
+  state.notes = ["钥匙可能在账房"];
+
+  const text = formatSceneStateForPrompt(state);
+  assert.match(text, /【时空与场景】/);
+  assert.match(text, /庭院/);
+  assert.match(text, /固定样貌：青石地面与六角亭/);
+  assert.match(text, /【在场人物】沈砚（AI 角色）：亭下，合上折扇/);
+  assert.match(text, /【空间关系】两人相距三步/);
+  assert.match(text, /【人物档案】管家（离场，位于厨房）/);
+  assert.match(text, /【目标账本】找出密室钥匙（进行中：已找到线索一）/);
+  assert.match(text, /【关系与基调】紧张/);
+  assert.match(text, /【用户锁定】窗口规则：保持第一人称/);
+  assert.match(text, /【便签】钥匙可能在账房/);
+
+  assert.equal(formatSceneStateForPrompt(createEmptyWindowSceneState("chat")), "");
+});
+
+test("归一化补齐缺失板块、保留无效输入回退与故事时钟", () => {
+  const partial = normalizeWindowSceneState(
+    { timeAndScene: { location: "码头" }, present: [{ name: "船员" }] },
+    "story",
+  );
+  assert.equal(partial.timeAndScene.location, "码头");
+  assert.equal(partial.timeAndScene.clockMode, "story");
+  assert.equal(partial.present[0]?.kind, "npc");
+
+  const invalid = normalizeWindowSceneState("不是对象", "chat");
+  assert.equal(isSceneLedgerEmpty(invalid), true);
+  assert.equal(invalid.timeAndScene.clockMode, "realtime");
+
+  const fromRawStory = windowSceneStateSchema.parse({
+    timeAndScene: { clockMode: "story", location: "船舱" },
+  });
+  assert.equal(fromRawStory.timeAndScene.clockMode, "story");
+  assert.equal(fromRawStory.timeAndScene.location, "船舱");
+});
+
+test("场景账本开关：显式值优先，否则按故事模式默认", () => {
+  assert.equal(effectiveSceneLedgerEnabled(true, "chat"), true);
+  assert.equal(effectiveSceneLedgerEnabled(false, "story"), false);
+  assert.equal(effectiveSceneLedgerEnabled(null, "story"), true);
+  assert.equal(effectiveSceneLedgerEnabled(null, "chat"), false);
+});

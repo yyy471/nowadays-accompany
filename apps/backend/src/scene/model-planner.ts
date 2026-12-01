@@ -9,6 +9,7 @@ import {
 } from "../domain/errors.js";
 import { isIncompleteCompletion } from "../domain/model.js";
 import { SceneImageNotSelected, sceneCastSchema, type SceneCast } from "../domain/scene-image.js";
+import type { SceneChangeFlags } from "../domain/scene-ledger.js";
 import type { ModelPort, ModelRequest, ModelUsage } from "../domain/model.js";
 import { mergeModelUsage, type TokenUsageCallEvent } from "../domain/token-usage.js";
 import type {
@@ -16,6 +17,7 @@ import type {
   SceneImagePlanRecord,
   SceneImagePlannerInput,
   SceneImagePlannerPort,
+  SceneImageSnapshotContext,
 } from "../domain/scene-image.js";
 import { resolveCredential } from "../model/credentials.js";
 import { HttpModelAdapter } from "../model/protocols.js";
@@ -306,9 +308,115 @@ export interface SceneImagePlanPrompt {
   user: string;
 }
 
+/** 场景账本中真正有视觉意义的变化标记；全空时不注入提示，控制提示体积。 */
+function hasVisualChangeFlags(flags: SceneChangeFlags): boolean {
+  return (
+    flags.locationChanged ||
+    flags.charactersChanged ||
+    flags.outfitChanged ||
+    flags.lightingChanged ||
+    flags.majorBeat ||
+    flags.summary.trim().length > 0
+  );
+}
+
+function nonEmptyText(value: string): string | null {
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * 构造送给规划器的结构化场景快照。
+ *
+ * 只保留有视觉意义的字段：隐藏的 `subtext`（心理独白）不会进入画面提示，
+ * 离场配角档案不注入，体积随在场人数自然受控。
+ */
+function buildSceneSnapshotPromptPayload(
+  context: SceneImageSnapshotContext,
+): Record<string, unknown> {
+  const state = context.state;
+  const scene = state.timeAndScene;
+  const timeAndScene: Record<string, string> = {};
+  for (const key of [
+    "storyTime",
+    "location",
+    "subLocation",
+    "fixedAppearance",
+    "weather",
+    "lightingAndEnv",
+  ] as const) {
+    const value = nonEmptyText(scene[key]);
+    if (value !== null) timeAndScene[key] = value;
+  }
+  // 在场人物给出站位、动作与手持物，但绝不带 `subtext`，
+  // 避免把不可见的心理独白画进画面。
+  const present = state.present.map((entry) => {
+    const mapped: Record<string, string> = {
+      name: entry.name,
+      kind: entry.kind,
+    };
+    for (const key of [
+      "position",
+      "action",
+      "holding",
+      "appearanceDelta",
+      "mood",
+    ] as const) {
+      const value = nonEmptyText(entry[key]);
+      if (value !== null) mapped[key] = value;
+    }
+    return mapped;
+  });
+  const presentNames = new Set(
+    state.present
+      .filter((entry) => entry.kind !== "protagonist")
+      .map((entry) => entry.name),
+  );
+  // 只注入在场配角（或本轮明确出场的 npc）的持久档案，离场档案不进画面。
+  const characterProfiles = state.characterProfiles
+    .filter(
+      (profile) =>
+        profile.status === "present" || presentNames.has(profile.name),
+    )
+    .map((profile) => {
+      const mapped: Record<string, string> = { name: profile.name };
+      for (const key of ["appearance", "clothing"] as const) {
+        const value = nonEmptyText(profile[key]);
+        if (value !== null) mapped[key] = value;
+      }
+      return mapped;
+    });
+  const payload: Record<string, unknown> = {};
+  if (Object.keys(timeAndScene).length > 0) payload.timeAndScene = timeAndScene;
+  if (present.length > 0) payload.present = present;
+  const spatialRelations = nonEmptyText(state.spatialRelations);
+  if (spatialRelations !== null) payload.spatialRelations = spatialRelations;
+  if (characterProfiles.length > 0) {
+    payload.characterProfiles = characterProfiles;
+  }
+  const protagonistAppearance = nonEmptyText(
+    state.userLocked.protagonistAppearance,
+  );
+  if (protagonistAppearance !== null) {
+    payload.protagonistAppearance = protagonistAppearance;
+  }
+  if (context.changeFlags !== null && hasVisualChangeFlags(context.changeFlags)) {
+    payload.changeFlags = context.changeFlags;
+  }
+  return payload;
+}
+
 export function buildSceneImagePlanPrompt(
   input: SceneImagePlannerInput,
 ): SceneImagePlanPrompt {
+  const snapshot = input.sceneSnapshot ?? null;
+  // 只有真正带视觉字段的快照才注入提示：窗口账本仅剩 windowRules／notes 等
+  // 非视觉内容时，快照载荷为空，绝不能向模型发出 `sceneSnapshot: {}`。
+  const snapshotPayload = snapshot
+    ? buildSceneSnapshotPromptPayload(snapshot)
+    : null;
+  const hasSnapshotPayload =
+    snapshotPayload !== null && Object.keys(snapshotPayload).length > 0;
   const outfitName = input.outfit.name ?? "未指定";
   const outfitLine =
     input.outfit.description === null
@@ -331,6 +439,21 @@ export function buildSceneImagePlanPrompt(
       "按所选句段列出实际出镜者，配角各有自己的外貌和服装。外貌和服饰写完整现状。尽量原样保留已有的五官、瞳色、发色和标志性细节。沿用前文中仍有效的变化，新发生的剪发、扎发、换装等只替换对应细节。留意目标服饰 ID 与上次不同的情况。动作、表情、机位与光线每幅重新判断。",
       "description 只写本镜头可见内容，交代谁在哪里做什么、表情、景别、前中远景的相对位置与大小、光线和天气。构图给关键动作留足画幅。不要再复述人物锚点或指定画风。",
     ] : [outfitLine, referenceLine]),
+    ...(hasSnapshotPayload ? [
+      "本轮附有 sceneSnapshot（窗口实时场景账本）。把它作为画面事实依据，规则：",
+      "- 场景与环境锚定：优先依据 sceneSnapshot 中的地点、fixedAppearance（固定建筑风格与核心陈设，同一地点严禁随意改换装修布局）、光线天气与动态环境（lightingAndEnv），以及人物的相对站位、动作与手持物组织画面。",
+      "- 穿着与临时变动：主角色以默认服饰（或 textAnchors.clothing）为底，叠加快照里的 appearanceDelta（如临时披风、脱掉外套、扎起马尾等）；在场配角沿用 sceneSnapshot.characterProfiles 中对应的稳定外貌与穿着。",
+      '- 第一人称视角优先：常规镜头默认采用第一人称主视角（POV），聚焦主角色及在场配角面对镜头的神态与互动，不把主角（kind="protagonist"）写入 cast；涉及直接触碰或递物时，可用前景局部（如伸出的手、伞沿、杯沿）表现互动。',
+      "- 特殊双人镜头：只有当本轮剧情确需双人同框才能成立时（如并肩远景、背后拥抱、双人剪影或用户明确要求同框）：若 sceneSnapshot 中没有 protagonistAppearance，主角只能以背影、侧影、剪影或局部肩背／手部入画，严禁凭空编造主角正脸，也不得把未提供外貌的主角写入 cast；若 protagonistAppearance 非空（或本轮对话明确交代了主角外貌衣着），才可按该外貌写入 cast。",
+      ...(input.trigger === "auto" &&
+      snapshot !== null &&
+      snapshot.changeFlags !== null &&
+      hasVisualChangeFlags(snapshot.changeFlags)
+        ? [
+            "- 自动判图联动：结合 sceneSnapshot.changeFlags 的 locationChanged、charactersChanged、outfitChanged、lightingChanged、majorBeat 判断本轮是否确有值得绘制的画面变化。",
+          ]
+        : []),
+    ] : []),
     "只输出 JSON 对象，不要代码块和解释，格式：",
     input.textAnchors
       ? '{"description":"本镜头","cast":[{"name":"出镜者","appearance":"当前外貌","clothing":"当前服饰"}],"layerMode":"background|full_scene","startSegmentId":"...","endSegmentId":"..."}；纯背景省略 cast。'
@@ -353,6 +476,9 @@ export function buildSceneImagePlanPrompt(
       description: input.outfit.description,
     },
     ...(input.textAnchors ? { textAnchors: input.textAnchors, outfitId: input.outfit.outfitId } : {}),
+    ...(hasSnapshotPayload && snapshotPayload !== null
+      ? { sceneSnapshot: snapshotPayload }
+      : {}),
     context: input.context.map((message) => ({
       ...(input.textAnchors ? { sequence: message.sequence } : {}),
       sender: message.sender,

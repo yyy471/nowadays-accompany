@@ -1,0 +1,213 @@
+/* DL-210：场景与故事状态弹窗。仅用语义令牌，兼容白昼／夜澜与 720×540 小窗。 */
+.ui-modal-panel.dialogue-scene-state-modal { width: min(780px, 100%); }
+
+.dialogue-scene-state {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nd-semantic-space-field-group);
+  padding: 0 var(--nd-semantic-space-panel-inset) 0;
+}
+
+/* ---------- 顶部开关 ---------- */
+.dialogue-scene-state-status {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nd-semantic-space-field-hint);
+  padding: var(--nd-semantic-space-field-group);
+  border: 1px solid var(--nd-semantic-color-line-decorative);
+  border-radius: var(--nd-semantic-radius-field);
+  background: var(--nd-semantic-color-canvas);
+}
+.dialogue-scene-state-headline {
+  display: flex;
+  align-items: center;
+  gap: var(--nd-semantic-space-icon-label);
+  color: var(--nd-semantic-color-text);
+  font-size: var(--nd-semantic-type-subtitle-size);
+  line-height: var(--nd-semantic-type-subtitle-line);
+  font-weight: var(--nd-semantic-type-emphasis);
+}
+.dialogue-scene-state-dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: var(--nd-semantic-radius-round);
+  background: var(--nd-semantic-color-text-muted);
+}
+.dialogue-scene-state-dot[data-on="true"] { background: var(--nd-semantic-color-success); }
+.dialogue-scene-state-summary {
+  margin: 0;
+  color: var(--nd-semantic-color-text-muted);
+  font-size: var(--nd-semantic-type-caption-size);
+  line-height: var(--nd-semantic-type-caption-line);
+}
+.dialogue-scene-state-restore { align-self: flex-start; }
+
+/* ---------- 只读与错误提示 ---------- */
+.dialogue-scene-readonly {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--nd-semantic-space-icon-label);
+  padding: var(--nd-semantic-space-label-field) var(--nd-semantic-space-field-group);
+  border-radius: var(--nd-semantic-radius-action);
+  background: var(--nd-semantic-color-warning-surface);
+  color: var(--nd-semantic-color-warning);
+  font-size: var(--nd-semantic-type-caption-size);
+  line-height: var(--nd-semantic-type-caption-line);
+}
+.dialogue-scene-readonly > svg { flex: none; margin-top: 2px; }
+.dialogue-scene-error {
+  margin: 0;
+  padding: var(--nd-semantic-space-label-field) var(--nd-semantic-space-field-group);
+  border-radius: var(--nd-semantic-radius-action);
+  background: var(--nd-semantic-color-danger-surface);
+  color: var(--nd-semantic-color-danger);
+  font-size: var(--nd-semantic-type-caption-size);
+  line-height: var(--nd-semantic-type-caption-line);
+}
+.dialogue-scene-conflict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nd-semantic-space-icon-label);
+  padding: var(--nd-semantic-space-label-field) var(--nd-semantic-space-field-group);
+  border-radius: var(--nd-semantic-radius-action);
+  background: var(--nd-semantic-color-danger-surface);
+  color: var(--nd-semantic-color-danger);
+}
+.dialogue-scene-conflict p {
+  margin: 0;
+  min-width: 0;
+  flex: 1 1 220px;
+  font-size: var(--nd-semantic-type-caption-size);
+  line-height: var(--nd-semantic-type-caption-line);
+}
+.dialogue-scene-loading {
+  margin: 0;
+  color: var(--nd-semantic-color-text-muted);
+  font-size: var(--nd-semantic-type-body-size);
+  line-height: var(--nd-semantic-type-body-line);
+}
+
+/* ---------- 分组编辑 ---------- */
+.dialogue-scene-state-body { display: flex; flex-direction: column; }
+.dialogue-scene-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  gap: var(--nd-semantic-space-field-group);
+}
+.dialogue-scene-wide { grid-column: 1 / -1; }
+.dialogue-scene-grid > * { min-width: 0; }
+.dialogue-scene-list { display: flex; flex-direction: column; gap: var(--nd-semantic-space-field-group); }
+.dialogue-scene-entry {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nd-semantic-space-field-group);
+  padding: var(--nd-semantic-space-field-group);
+  border: 1px solid var(--nd-semantic-color-line-decorative);
+  border-radius: var(--nd-semantic-radius-field);
+  background: var(--nd-semantic-color-canvas);
+}
+.dialogue-scene-entry-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nd-semantic-space-icon-label);
+  color: var(--nd-semantic-color-text-muted);
+  font-size: var(--nd-semantic-type-control-size);
+  line-height: var(--nd-semantic-type-control-line);
+}
+.dialogue-scene-empty {
+  margin: 0;
+  color: var(--nd-semantic-color-text-muted);
+  font-size: var(--nd-semantic-type-caption-size);
+  line-height: var(--nd-semantic-type-caption-line);
+}
+.dialogue-scene-add {
+  align-self: flex-start;
+  margin-top: var(--nd-semantic-space-icon-label);
+}
+.dialogue-scene-lock-note {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--nd-semantic-space-icon-label);
+  margin-bottom: var(--nd-semantic-space-field-group);
+  padding: var(--nd-semantic-space-label-field) var(--nd-semantic-space-field-group);
+  border-radius: var(--nd-semantic-radius-action);
+  background: var(--nd-semantic-color-selection);
+  color: var(--nd-semantic-color-commit);
+  font-size: var(--nd-semantic-type-caption-size);
+  line-height: var(--nd-semantic-type-caption-line);
+}
+.dialogue-scene-lock-note > svg { flex: none; margin-top: 1px; }
+.dialogue-scene-lock-note strong { font-weight: var(--nd-semantic-type-emphasis); }
+.dialogue-scene-count {
+  margin: var(--nd-semantic-space-field-hint) 0 0;
+  color: var(--nd-semantic-color-text-muted);
+  font-size: var(--nd-semantic-type-caption-size);
+  line-height: var(--nd-semantic-type-caption-line);
+  font-variant-numeric: tabular-nums;
+}
+.dialogue-scene-count[data-over="true"] { color: var(--nd-semantic-color-danger); }
+
+/* ---------- 底部操作 ---------- */
+.dialogue-scene-state-note {
+  min-height: 18px;
+  margin: 0;
+  color: var(--nd-semantic-color-success);
+  font-size: var(--nd-semantic-type-caption-size);
+  line-height: var(--nd-semantic-type-caption-line);
+}
+.dialogue-scene-state-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: var(--nd-semantic-layer-popover);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nd-semantic-space-icon-label);
+  margin: 0 calc(-1 * var(--nd-semantic-space-panel-inset));
+  padding: var(--nd-semantic-space-field-group) var(--nd-semantic-space-panel-inset);
+  border-top: 1px solid var(--nd-semantic-color-line-decorative);
+  background: var(--nd-component-modal-background);
+}
+.dialogue-scene-state-actions-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nd-semantic-space-icon-label);
+}
+@media (max-width: 600px) {
+  .dialogue-scene-state-actions-group { flex: 1 1 100%; }
+}
+
+/* ---------- 演出设置里的同步开关 ---------- */
+.dialogue-scene-ledger-setting {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nd-semantic-space-field-hint);
+  padding-block: var(--nd-semantic-space-field-hint);
+}
+.dialogue-scene-ledger-setting .dialogue-setting-hint {
+  margin-top: 0;
+  color: var(--nd-semantic-color-text-muted);
+}
+.dialogue-scene-ledger-restore {
+  align-self: flex-start;
+  margin-left: 26px;
+}
+
+/* ---------- 清空确认 ---------- */
+.dialogue-scene-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nd-semantic-space-field-group);
+}
+.dialogue-scene-confirm-option {
+  display: flex;
+  align-items: center;
+  gap: var(--nd-semantic-space-icon-label);
+  cursor: pointer;
+}

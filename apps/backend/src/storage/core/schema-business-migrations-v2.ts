@@ -403,6 +403,61 @@ function migrateBusinessV37(db: Database.Database): void {
 }
 
 
+/**
+ * V38：窗口级实时场景与故事账本（DL-210）。
+ *
+ * `windows.scene_ledger_enabled` 为 `NULL` 时跟随 `dialogue_mode === 'story'`，
+ * `0`/`1` 为用户显式覆写；`window_scene_states` 保存每窗口最新合并状态与乐观锁；
+ * `message_scene_snapshots` 保存每轮助手消息提交后的快照与变化标记，
+ * 供历史过场图重画及末轮删改回退。两表均为本机可重建的窗口级派生状态，
+ * 窗口／消息删除时随外键级联清理。
+ */
+const BUSINESS_V38_TABLES_SQL = `
+CREATE TABLE IF NOT EXISTS window_scene_states (
+  window_id TEXT PRIMARY KEY REFERENCES windows(window_id) ON DELETE CASCADE,
+  role_id TEXT NOT NULL REFERENCES roles(role_id),
+  version INTEGER NOT NULL DEFAULT 0 CHECK (version >= 0),
+  state_json TEXT NOT NULL CHECK (json_valid(state_json)),
+  last_message_id TEXT,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_window_scene_states_role
+  ON window_scene_states(role_id);
+
+CREATE TABLE IF NOT EXISTS message_scene_snapshots (
+  message_id TEXT PRIMARY KEY REFERENCES messages(message_id) ON DELETE CASCADE,
+  role_id TEXT NOT NULL REFERENCES roles(role_id),
+  window_id TEXT NOT NULL REFERENCES windows(window_id) ON DELETE CASCADE,
+  sequence INTEGER NOT NULL,
+  snapshot_json TEXT NOT NULL CHECK (json_valid(snapshot_json)),
+  change_flags_json TEXT NOT NULL CHECK (json_valid(change_flags_json)),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_message_scene_snapshots_window_seq
+  ON message_scene_snapshots(window_id, sequence DESC);
+`;
+
+/**
+ * 全新库直接执行完整 SQL；真实旧库可能已存在其中部分列／表，
+ * 迁移函数按仓库既有幂等模式逐项补齐，避免 duplicate column 名。
+ */
+export const BUSINESS_V38_SQL = `
+ALTER TABLE windows ADD COLUMN scene_ledger_enabled INTEGER
+  CHECK (scene_ledger_enabled IS NULL OR scene_ledger_enabled IN (0, 1));
+${BUSINESS_V38_TABLES_SQL}
+`;
+
+function migrateBusinessV38(db: Database.Database): void {
+  addColumnIfMissing(
+    db,
+    "windows",
+    "scene_ledger_enabled",
+    "INTEGER CHECK (scene_ledger_enabled IS NULL OR scene_ledger_enabled IN (0, 1))",
+  );
+  db.exec(BUSINESS_V38_TABLES_SQL);
+}
+
+
 export function openBusinessDatabase(
   dbPath: string,
   options: DatabaseOpenOptions = {},
@@ -410,7 +465,7 @@ export function openBusinessDatabase(
   return openVersionedDatabase(
     dbPath,
     BUSINESS_SCHEMA_VERSION,
-    BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL + BUSINESS_V34_SQL + BUSINESS_V35_SQL + BUSINESS_V36_SQL + BUSINESS_V37_STREAM_SQL,
+    BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL + BUSINESS_V34_SQL + BUSINESS_V35_SQL + BUSINESS_V36_SQL + BUSINESS_V37_STREAM_SQL + BUSINESS_V38_SQL,
     {
       1: (db) => {
         db.exec(BUSINESS_V2_SQL);
@@ -472,6 +527,7 @@ export function openBusinessDatabase(
       34: migrateBusinessV35,
       35: (db) => db.exec(BUSINESS_V36_SQL),
       36: migrateBusinessV37,
+      37: migrateBusinessV38,
     },
     BUSINESS_TABLES,
     BUSINESS_INDEXES,

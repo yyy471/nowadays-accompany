@@ -645,6 +645,92 @@ test("导出与读取共用最终 UTF-8 字节预算：恰好达限成功，超�
   assert.deepEqual(fs.readdirSync(dir).sort(), before);
 });
 
+test("DL-210 场景账本与消息快照随包往返，缺表旧包仍可导入", async (t) => {
+  const source = installation();
+  const target = installation();
+  const legacyTarget = installation();
+  const app = createBackendApp(source, options);
+  t.after(async () => {
+    await app.close();
+    removeInstallation(source); removeInstallation(target); removeInstallation(legacyTarget);
+  });
+  const role = app.services.roles.createRole(roleInput);
+  await app.close();
+
+  const messageId = randomUUID();
+  const stateJson = canonicalJson({
+    timeAndScene: { clockMode: "story", location: "书房", subLocation: "靠窗书桌" },
+    present: [{ name: "沈砚", kind: "role", position: "窗边", action: "翻书" }],
+    goals: [{ title: "找出密室钥匙", status: "active" }],
+  });
+  const flagsJson = canonicalJson({ locationChanged: true, summary: "进入书房" });
+  const storage = RoleStorage.openExisting(rolePaths(source.dataRoot, role.roleId));
+  try {
+    const { db } = storage.business;
+    db.prepare("UPDATE windows SET scene_ledger_enabled = 1, dialogue_mode = 'story' WHERE window_id = ?")
+      .run(role.defaultWindowId);
+    db.prepare(`INSERT INTO messages
+      (message_id,window_id,sender,content,source_platform,status,sequence,created_at,updated_at)
+      VALUES (?,?,'assistant','场景已更新。','nowadays','completed',1,?,?)`)
+      .run(messageId, role.defaultWindowId, NOW, NOW);
+    db.prepare(`INSERT INTO window_scene_states
+      (window_id,role_id,version,state_json,last_message_id,updated_at)
+      VALUES (?,?,1,?,?,?)`)
+      .run(role.defaultWindowId, role.roleId, stateJson, messageId, NOW);
+    db.prepare(`INSERT INTO message_scene_snapshots
+      (message_id,role_id,window_id,sequence,snapshot_json,change_flags_json,created_at)
+      VALUES (?,?,?,1,?,?,?)`)
+      .run(messageId, role.roleId, role.defaultWindowId, stateJson, flagsJson, NOW);
+  } finally {
+    storage.close();
+  }
+
+  const pkg = captureRoleTransfer(source, role.roleId);
+  assert.equal(pkg.tables.window_scene_states.length, 1);
+  assert.equal(pkg.tables.window_scene_states[0]?.window_id, role.defaultWindowId);
+  assert.equal(pkg.tables.message_scene_snapshots.length, 1);
+  assert.equal(pkg.tables.message_scene_snapshots[0]?.message_id, messageId);
+  assert.equal(pkg.tables.windows.find((row) => row.window_id === role.defaultWindowId)?.scene_ledger_enabled, 1);
+  assert.equal(pkg.timelineFingerprint, roleTransferTimelineFingerprint(pkg));
+
+  // 完整包导入目标后快照身份与状态原样保留。
+  const targetPaths = rolePaths(target.dataRoot, role.roleId);
+  stageRoleTransfer(targetPaths, pkg, resolveRoleTransferBindings(target, pkg, {}));
+  const restored = RoleStorage.openExisting(targetPaths);
+  try {
+    const state = restored.business.db
+      .prepare("SELECT version, last_message_id FROM window_scene_states WHERE window_id = ?")
+      .get(role.defaultWindowId) as { version: number; last_message_id: string | null };
+    assert.deepEqual(state, { version: 1, last_message_id: messageId });
+    assert.equal(restored.business.db
+      .prepare("SELECT message_id FROM message_scene_snapshots")
+      .pluck().get(), messageId);
+  } finally {
+    restored.close();
+  }
+  assert.equal(captureRoleTransfer(target, role.roleId).timelineFingerprint, pkg.timelineFingerprint);
+
+  // 过渡版/旧包整体缺少两张新表：按原投影保持摘要与时间线指纹，并可正常导入。
+  const legacy = structuredClone(pkg);
+  Reflect.deleteProperty(legacy.tables, "window_scene_states");
+  Reflect.deleteProperty(legacy.tables, "message_scene_snapshots");
+  legacy.timelineFingerprint = roleTransferTimelineFingerprint(legacy);
+  const { digest: _legacyDigest, ...legacyBody } = legacy;
+  const legacyPath = path.join(source.appRoot, "legacy-no-scene.json");
+  fs.writeFileSync(legacyPath, canonicalJson({ ...legacyBody, digest: sha256(canonicalJson(legacyBody)) }));
+  const legacyRead = readRoleTransferPackage(legacyPath);
+  assert.equal(legacyRead.timelineFingerprint, legacy.timelineFingerprint);
+  assert.equal(Object.hasOwn(legacyRead.tables, "window_scene_states"), false);
+  assert.equal(Object.hasOwn(legacyRead.tables, "message_scene_snapshots"), false);
+
+  const legacyPaths = rolePaths(legacyTarget.dataRoot, role.roleId);
+  stageRoleTransfer(legacyPaths, legacyRead, resolveRoleTransferBindings(legacyTarget, legacyRead, {}));
+  assert.equal(
+    captureRoleTransfer(legacyTarget, role.roleId).timelineFingerprint,
+    legacyRead.timelineFingerprint,
+  );
+});
+
 test("导出采集按 stat 的 Base64 预估体积提前拒绝明显超限", async (t) => {
   const config = installation();
   const app = createBackendApp(config, options);

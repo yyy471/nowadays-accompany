@@ -45,7 +45,8 @@ export type IconName =
   | 'upload'
   | 'sun'
   | 'moon'
-  | 'edit';
+  | 'edit'
+  | 'notebook';
 
 const ICONS: Record<IconName, ReactNode> = {
   overview: (
@@ -243,6 +244,13 @@ const ICONS: Record<IconName, ReactNode> = {
     <>
       <path d="M4 20h4L19.5 8.5l-4-4L4 16.5V20Z" />
       <path d="m13.5 6.5 4 4" />
+    </>
+  ),
+  notebook: (
+    <>
+      <rect x="5" y="3.5" width="14.5" height="17" rx="2.5" />
+      <path d="M8.5 3.5v17" />
+      <path d="M11.5 8h5.5M11.5 12h5.5M11.5 16h3.5" />
     </>
   )
 };

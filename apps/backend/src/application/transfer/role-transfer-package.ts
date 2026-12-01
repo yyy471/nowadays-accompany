@@ -317,11 +317,16 @@ function validateOwnership(roleId: string, builtinKey: unknown, tables: Transfer
   // DL-203 / DL-208 表在旧 v1 与过渡版包中整体缺失，二者相互独立。
   const hasStoryIntents = Object.hasOwn(tables, "story_continue_intents");
   const hasTaskReplies = Object.hasOwn(tables, "task_reply_requests");
+  // DL-210 窗口场景账本与消息快照同样允许旧包整表缺失，各自独立兼容。
+  const hasSceneStates = Object.hasOwn(tables, "window_scene_states");
+  const hasSceneSnapshots = Object.hasOwn(tables, "message_scene_snapshots");
   const tableCount = TRANSFER_TABLES.length - (hasJobs ? 0 : 2) - (hasBooks ? 0 : 2) -
-    (Object.hasOwn(tables, "role_scene_references") ? 0 : 1) - (hasStoryIntents ? 0 : 1) - (hasTaskReplies ? 0 : 1);
+    (Object.hasOwn(tables, "role_scene_references") ? 0 : 1) - (hasStoryIntents ? 0 : 1) - (hasTaskReplies ? 0 : 1) -
+    (hasSceneStates ? 0 : 1) - (hasSceneSnapshots ? 0 : 1);
   if (Object.keys(tables).length !== tableCount || Object.hasOwn(tables, "engineering_wakes") !== hasJobs || Object.hasOwn(tables, "worldbook_usage") !== hasBooks ||
       !TRANSFER_TABLES.every(table => Object.hasOwn(tables, table) || isWorldbookTable(table) || isEngineeringTable(table) ||
-        table === "role_scene_references" || table === "story_continue_intents" || table === "task_reply_requests")) {
+        table === "role_scene_references" || table === "story_continue_intents" || table === "task_reply_requests" ||
+        table === "window_scene_states" || table === "message_scene_snapshots")) {
     throw new Error("ROLE_TRANSFER_TABLE_INVALID");
   }
   if (tables.roles.length !== 1 || tables.roles[0]?.role_id !== roleId ||
@@ -376,7 +381,8 @@ export function roleTransferWithAncestors(
 function timelineProjection(pkg: Pick<RoleTransferPackage, "roleId" | "tables" | "files">) {
   const tables = Object.fromEntries(TRANSFER_TABLES.filter((table) => table !== "execution_stream_events" &&
     (!(isEngineeringTable(table) || isWorldbookTable(table) || table === "role_scene_references" ||
-      table === "story_continue_intents" || table === "task_reply_requests") || pkg.tables[table]?.length)).map((table) => {
+      table === "story_continue_intents" || table === "task_reply_requests" ||
+      table === "window_scene_states" || table === "message_scene_snapshots") || pkg.tables[table]?.length)).map((table) => {
     const rows = pkg.tables[table].map((row) => Object.fromEntries(Object.entries(row).filter(([column, value]) =>
       !(table === "engineering_jobs" && value === null && (column === "model_resource_id" || column === "model_name")) &&
       column !== "updated_at" && !(table === "model_calls" && column === "resource_id") &&

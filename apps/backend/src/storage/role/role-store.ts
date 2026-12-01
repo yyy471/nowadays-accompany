@@ -62,6 +62,8 @@ export interface WindowRecord {
   source: string;
   dialogueMode: DialogueMode;
   storyAutoContinue: boolean;
+  /** DL-210：场景账本显式覆写；null 表示跟随对话模式（故事默认开、聊天默认关）。 */
+  sceneLedgerEnabled: boolean | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -69,6 +71,8 @@ export interface WindowRecord {
 export interface WindowSettingsInput {
   dialogueMode?: DialogueMode | undefined;
   storyAutoContinue?: boolean | undefined;
+  /** undefined 保持原值；null 清除覆写恢复跟随模式；true/false 写入显式开关。 */
+  sceneLedgerEnabled?: boolean | null | undefined;
 }
 
 export interface MessageRecord {
@@ -300,6 +304,7 @@ interface WindowRow {
   source: string;
   dialogue_mode: DialogueMode;
   story_auto_continue: number;
+  scene_ledger_enabled: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -526,7 +531,7 @@ export class RoleStore {
   getDefaultWindow(roleId: string): WindowRecord {
     const row = this.db
       .prepare(
-        "SELECT window_id, role_id, kind, source, dialogue_mode, story_auto_continue, created_at, updated_at FROM windows WHERE role_id = ? AND kind = 'main' ORDER BY rowid ASC LIMIT 1",
+        "SELECT window_id, role_id, kind, source, dialogue_mode, story_auto_continue, scene_ledger_enabled, created_at, updated_at FROM windows WHERE role_id = ? AND kind = 'main' ORDER BY rowid ASC LIMIT 1",
       )
       .get(roleId) as WindowRow | undefined;
     if (!row) {
@@ -645,7 +650,7 @@ export class RoleStore {
       }
       const row = this.db
         .prepare(
-          `SELECT window_id, role_id, kind, source, dialogue_mode, story_auto_continue, created_at, updated_at
+          `SELECT window_id, role_id, kind, source, dialogue_mode, story_auto_continue, scene_ledger_enabled, created_at, updated_at
              FROM windows
             WHERE role_id = ? AND kind = ? AND source = ?
             ORDER BY rowid ASC LIMIT 1`,
@@ -661,7 +666,7 @@ export class RoleStore {
   listWindows(roleId: string): WindowRecord[] {
     const rows = this.db
       .prepare(
-        "SELECT window_id, role_id, kind, source, dialogue_mode, story_auto_continue, created_at, updated_at FROM windows WHERE role_id = ? ORDER BY rowid ASC",
+        "SELECT window_id, role_id, kind, source, dialogue_mode, story_auto_continue, scene_ledger_enabled, created_at, updated_at FROM windows WHERE role_id = ? ORDER BY rowid ASC",
       )
       .all(roleId) as WindowRow[];
     return rows.map(mapWindow);
@@ -670,7 +675,7 @@ export class RoleStore {
   getWindow(roleId: string, windowId: string): WindowRecord {
     const row = this.db
       .prepare(
-        "SELECT window_id, role_id, kind, source, dialogue_mode, story_auto_continue, created_at, updated_at FROM windows WHERE window_id = ? AND role_id = ?",
+        "SELECT window_id, role_id, kind, source, dialogue_mode, story_auto_continue, scene_ledger_enabled, created_at, updated_at FROM windows WHERE window_id = ? AND role_id = ?",
       )
       .get(windowId, roleId) as WindowRow | undefined;
     if (!row) {
@@ -690,6 +695,7 @@ export class RoleStore {
     windowId: string;
     dialogueMode?: DialogueMode | undefined;
     storyAutoContinue?: boolean | undefined;
+    sceneLedgerEnabled?: boolean | null | undefined;
   }): WindowRecord {
     return this.db.transaction(() => {
       const current = this.getWindow(input.roleId, input.windowId);
@@ -698,13 +704,19 @@ export class RoleStore {
         dialogueMode === "story"
           ? (input.storyAutoContinue ?? current.storyAutoContinue)
           : false;
+      // undefined 保持原值；null 清除显式覆写，恢复「故事默认开、聊天默认关」。
+      const sceneLedgerEnabled =
+        input.sceneLedgerEnabled === undefined
+          ? current.sceneLedgerEnabled
+          : input.sceneLedgerEnabled;
       this.db
         .prepare(
-          "UPDATE windows SET dialogue_mode = ?, story_auto_continue = ?, updated_at = ? WHERE window_id = ? AND role_id = ?",
+          "UPDATE windows SET dialogue_mode = ?, story_auto_continue = ?, scene_ledger_enabled = ?, updated_at = ? WHERE window_id = ? AND role_id = ?",
         )
         .run(
           dialogueMode,
           storyAutoContinue ? 1 : 0,
+          sceneLedgerEnabled === null ? null : sceneLedgerEnabled ? 1 : 0,
           new Date().toISOString(),
           input.windowId,
           input.roleId,
@@ -2147,6 +2159,10 @@ function mapWindow(row: WindowRow): WindowRecord {
     source: row.source,
     dialogueMode: row.dialogue_mode,
     storyAutoContinue: row.story_auto_continue === 1,
+    sceneLedgerEnabled:
+      row.scene_ledger_enabled === null
+        ? null
+        : row.scene_ledger_enabled === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

@@ -242,6 +242,8 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
       return;
     }
     case 'message_completed': {
+      // DL-210：本轮收尾后场景账本可能已被补丁合并，递增读取代际让弹窗重读。
+      current.sceneStateRevision += 1;
       clearStorySubmission(ctx, payload);
       const pending = bindPending(current, payload as Record<string, unknown>);
       if (pending !== null) {
@@ -265,6 +267,8 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
       return;
     }
     case 'message_interrupted': {
+      // DL-210：中断后不再生成，弹窗可恢复编辑并重读最新账本。
+      current.sceneStateRevision += 1;
       clearStorySubmission(ctx, payload);
       const pending = bindPending(current, payload as Record<string, unknown>);
       if (pending !== null) {
@@ -352,6 +356,8 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
       const operation = payload.operation;
       if (messageId === null) return;
       if (operation !== 'edit' && operation !== 'delete' && operation !== 'regenerate') return;
+      // DL-210：末轮改写可能连带场景账本变化；递增后由弹窗按草稿是否改动决定是否重读。
+      current.sceneStateRevision += 1;
       applyTurnMutation(ctx, current, messageId, operation);
       return;
     }

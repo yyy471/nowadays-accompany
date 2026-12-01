@@ -16,6 +16,7 @@ import {
   sceneImageSettingsCandidateShape,
   sceneImageSettingsSchema,
 } from "../domain/scene-image-settings.js";
+import { windowSceneStateSchema } from "../domain/scene-ledger.js";
 
 const recordSchema = z.record(z.string(), z.unknown());
 
@@ -73,18 +74,33 @@ export const createWindowSchema = z
   })
   .strict();
 
-/** DL-203：窗口模式设置，字段可选但至少提供一项，拒绝未知字段。 */
+/** DL-203 / DL-210：窗口模式与场景账本设置，字段可选但至少提供一项，拒绝未知字段。 */
 export const updateWindowSettingsSchema = z
   .object({
     dialogueMode: z.enum(["chat", "story"]).optional(),
     storyAutoContinue: z.boolean().optional(),
+    /** null 清除显式覆写，恢复跟随对话模式；缺省保持原值。 */
+    sceneLedgerEnabled: z.boolean().nullable().optional(),
   })
   .strict()
   .refine(
     (value) =>
-      value.dialogueMode !== undefined || value.storyAutoContinue !== undefined,
-    { message: "dialogueMode 或 storyAutoContinue 至少提供一项" },
+      value.dialogueMode !== undefined ||
+      value.storyAutoContinue !== undefined ||
+      value.sceneLedgerEnabled !== undefined,
+    { message: "dialogueMode、storyAutoContinue 或 sceneLedgerEnabled 至少提供一项" },
   );
+
+/**
+ * DL-210：整体保存窗口场景账本（含用户锁定区），可选乐观锁版本。
+ * 生成中的窗口由服务层返回 409 WINDOW_GENERATING。
+ */
+export const updateWindowSceneStateSchema = z
+  .object({
+    state: windowSceneStateSchema,
+    expectedVersion: z.number().int().min(0).optional(),
+  })
+  .strict();
 
 export const submitMessageSchema = z
   .object({
@@ -346,6 +362,7 @@ export type RenameOutfitBody = z.infer<typeof renameOutfitBodySchema>;
 export type PutStateBody = z.infer<typeof putStateSchema>;
 export type CreateWindowBody = z.infer<typeof createWindowSchema>;
 export type UpdateWindowSettingsBody = z.infer<typeof updateWindowSettingsSchema>;
+export type UpdateWindowSceneStateBody = z.infer<typeof updateWindowSceneStateSchema>;
 export type SubmitMessageBody = z.infer<typeof submitMessageSchema>;
 export type EditLatestMessageBody = z.infer<typeof editLatestMessageSchema>;
 export type StoryContinueBody = z.infer<typeof storyContinueSchema>;

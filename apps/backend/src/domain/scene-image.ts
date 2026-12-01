@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { MessageSegmentRecord } from "./conversation.js";
 import type { ImageServiceProtocol } from "./image-service.js";
 import type { SceneImageSettingsRecord } from "./scene-image-settings.js";
+import type { SceneChangeFlags, WindowSceneState } from "./scene-ledger.js";
 
 /** 过场图触发来源：用户从指定回复发起，或整轮完成后由系统判断。 */
 export type SceneImageTrigger = "manual" | "auto";
@@ -97,6 +98,17 @@ export interface SceneImageOutfitInput {
   hasCharacterReference: boolean;
 }
 
+/**
+ * 过场图规划使用的窗口场景快照（DL-210 阶段 3）。
+ *
+ * 最新一轮使用窗口当前账本（用户面板手改立即可见），历史轮次使用该条助手
+ * 消息保存的场景快照，避免后来更换的地点／服装倒灌进旧轮次。
+ */
+export interface SceneImageSnapshotContext {
+  state: WindowSceneState;
+  changeFlags: SceneChangeFlags | null;
+}
+
 export interface SceneImagePlannerInput {
   trigger?: SceneImageTrigger;
   roleId: string;
@@ -114,6 +126,8 @@ export interface SceneImagePlannerInput {
     previousScene: { cast: SceneCast; sequence: number; outfitId: string | null } | null;
   };
   requestedLayerMode: SceneImageLayerMode | null;
+  /** 窗口场景账本快照；未启用场景账本或旧数据缺失时为空。 */
+  sceneSnapshot?: SceneImageSnapshotContext | null;
 }
 
 /** 画面规划端口。模型规划与固定规划都实现该端口，缺绑定时可回退。 */

@@ -23,6 +23,7 @@ import type {
   UpdateDefinitionBody,
   UpdateResourceBody,
   UpdateWindowSettingsBody,
+  UpdateWindowSceneStateBody,
 } from "./schemas.js";
 import { readJsonBody, readOptionalJsonBody } from "./body.js";
 import { HttpError, type JsonResponse } from "./errors.js";
@@ -96,6 +97,7 @@ import {
   updateDefinitionSchema,
   updateResourceSchema,
   updateWindowSettingsSchema,
+  updateWindowSceneStateSchema,
 } from "./schemas.js";
 import { parseBody, queryInt } from "./validation.js";
 import { startSse } from "./sse.js";
@@ -455,6 +457,64 @@ export function registerApiRoutes(
         ),
       };
     },
+  );
+
+  // DL-210：窗口场景账本热生效读写；生成中写入由服务层返回 409 WINDOW_GENERATING。
+  router.add(
+    "GET",
+    "/v1/roles/:roleId/windows/:windowId/scene-state",
+    ({ params }): JsonResponse => ({
+      status: 200,
+      body: services.conversation.getWindowSceneState(
+        params.roleId ?? "",
+        params.windowId ?? "",
+      ),
+    }),
+  );
+
+  router.add(
+    "PUT",
+    "/v1/roles/:roleId/windows/:windowId/scene-state",
+    async ({ request, params }): Promise<JsonResponse> => {
+      const body = parseBody<UpdateWindowSceneStateBody>(
+        updateWindowSceneStateSchema,
+        await readJsonBody(request),
+      );
+      return {
+        status: 200,
+        body: services.conversation.updateWindowSceneState(
+          params.roleId ?? "",
+          params.windowId ?? "",
+          {
+            state: body.state,
+            ...(body.expectedVersion === undefined
+              ? {}
+              : { expectedVersion: body.expectedVersion }),
+          },
+        ),
+      };
+    },
+  );
+
+  router.add(
+    "DELETE",
+    "/v1/roles/:roleId/windows/:windowId/scene-state",
+    ({ params, url }): JsonResponse => ({
+      status: 200,
+      body: services.conversation.resetWindowSceneState(
+        params.roleId ?? "",
+        params.windowId ?? "",
+        {
+          // 默认保留用户锁定区；?preserveUserLocked=0 可一并重置。
+          preserveUserLocked:
+            queryInt(url, "preserveUserLocked", {
+              min: 0,
+              max: 1,
+              defaultValue: 1,
+            }) === 1,
+        },
+      ),
+    }),
   );
 
   router.add(

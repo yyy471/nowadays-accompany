@@ -11,6 +11,8 @@ export interface WindowView {
   dialogueMode: DialogueMode;
   /** 仅故事模式有效；关闭时输入区不提供故事续写。 */
   storyAutoContinue: boolean;
+  /** DL-210：场景账本显式覆写；未设置时跟随对话模式（故事默认开、聊天默认关）。 */
+  sceneLedgerEnabled?: boolean | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -224,6 +226,99 @@ export interface RetryStoryContinueView {
 export interface WindowSettingsInput {
   dialogueMode?: DialogueMode;
   storyAutoContinue?: boolean;
+  /** DL-210：null 清除显式覆写恢复跟随模式；缺省保持原值。 */
+  sceneLedgerEnabled?: boolean | null;
+}
+
+/** DL-210：窗口级实时场景与故事账本（与 backend/src/domain/scene-ledger.ts 对齐）。 */
+export type SceneClockMode = 'realtime' | 'story';
+export type ScenePresentKind = 'role' | 'protagonist' | 'npc';
+export type SceneProfileStatus = 'present' | 'offscreen';
+export type SceneGoalStatus = 'active' | 'completed';
+
+export interface SceneTimeAndScene {
+  clockMode: SceneClockMode;
+  storyTime: string;
+  location: string;
+  subLocation: string;
+  fixedAppearance: string;
+  weather: string;
+  lightingAndEnv: string;
+}
+
+export interface PresentEntry {
+  name: string;
+  kind: ScenePresentKind;
+  position: string;
+  action: string;
+  holding: string;
+  appearanceDelta: string;
+  mood: string;
+  subtext: string;
+}
+
+export interface CharacterProfileEntry {
+  name: string;
+  appearance: string;
+  clothing: string;
+  status: SceneProfileStatus;
+  offscreenLocation: string;
+  offscreenActivity: string;
+  knowledgeBoundary: string;
+}
+
+export interface SceneGoalEntry {
+  title: string;
+  progress: string;
+  status: SceneGoalStatus;
+}
+
+export interface SceneRelationshipAndTone {
+  tone: string;
+  relationshipDynamics: string;
+}
+
+/** 用户锁定区：模型只读；整体保存与重置接口同样以此为准。 */
+export interface SceneUserLocked {
+  /** 最多 20 条。 */
+  windowRules: string[];
+  /** 留空时按主角 POV 呈现，不额外锁定外观。 */
+  protagonistAppearance: string;
+}
+
+export interface WindowSceneState {
+  timeAndScene: SceneTimeAndScene;
+  present: PresentEntry[];
+  spatialRelations: string;
+  characterProfiles: CharacterProfileEntry[];
+  goals: SceneGoalEntry[];
+  relationshipAndTone: SceneRelationshipAndTone;
+  userLocked: SceneUserLocked;
+  /** 最多 10 条；超出时服务端裁掉最旧条目。 */
+  notes: string[];
+}
+
+/** GET/PUT/DELETE /v1/roles/:roleId/windows/:windowId/scene-state 的响应。 */
+export interface WindowSceneStateView {
+  roleId: string;
+  windowId: string;
+  dialogueMode: DialogueMode;
+  /** 窗口上的显式覆写；null 表示跟随对话模式。 */
+  explicitEnabled: boolean | null;
+  /** 综合对话模式后的实际生效开关。 */
+  enabled: boolean;
+  version: number;
+  lastMessageId: string | null;
+  updatedAt: string | null;
+  /** 该窗口当前是否有生成中的执行。 */
+  busy: boolean;
+  state: WindowSceneState;
+}
+
+export interface UpdateWindowSceneStateInput {
+  state: WindowSceneState;
+  /** 乐观锁版本；缺省表示不校验。 */
+  expectedVersion?: number;
 }
 
 export interface WindowsResponse { items: WindowView[]; }

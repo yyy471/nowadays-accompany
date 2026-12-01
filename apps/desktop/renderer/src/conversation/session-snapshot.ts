@@ -161,7 +161,8 @@ export function buildSnapshot(
       current.latestTurn,
       visibleEntries.map(entry => entry.record),
       current.pending !== null || regenerating
-    )
+    ),
+    sceneStateRevision: current.sceneStateRevision
   };
 }
 

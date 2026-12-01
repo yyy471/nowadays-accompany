@@ -119,6 +119,8 @@ export interface ConversationSnapshot extends PerformanceSnapshot {
   confirmedDraft: { content: string; sequence: number } | null;
   /** DL-204：当前窗口最新轮的文字操作能力；null 表示没有可操作轮次。 */
   latestTurn: LatestTurnView | null;
+  /** DL-210：场景账本读取代际；窗口切换与回复收尾后递增。 */
+  sceneStateRevision: number;
 }
 
 export type SubmissionKind = 'send' | 'retry' | 'story';
@@ -192,6 +194,8 @@ export interface SessionState {
   latestTurn: LatestTurnCapability | null;
   /** DL-204：本页刚软删除的消息，避免分页补读时立刻重新出现。 */
   locallyDeletedMessageIds: Set<string>;
+  /** DL-210：场景账本读取代际；窗口切换与回复收尾后递增，弹窗据此重读。 */
+  sceneStateRevision: number;
 }
 
 /** 同一窗口的原提交记录，用于去重与快照确认。 */
@@ -259,7 +263,8 @@ export function createEmptyState(): SessionState {
     roleRejected: false,
     confirmedDraft: null,
     latestTurn: null,
-    locallyDeletedMessageIds: new Set()
+    locallyDeletedMessageIds: new Set(),
+    sceneStateRevision: 0
   };
 }
 
