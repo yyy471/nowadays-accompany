@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { listen } from "../../../backend/src/bootstrap/app.js";
 import { createFixtureWithModel, ScriptedChatModel } from "../../../backend/tests/fixtures/conversation-fixture.js";
-import { loadFeed, loadUpcoming, messageKey } from "../../renderer/src/feed/data";
+import { loadFeed, loadUpcoming, type FeedData } from "../../renderer/src/feed/data";
 import type { RoleListItem } from "../../renderer/src/types";
+
+const shareFor = (feed: FeedData, roleId: string, id: string) =>
+  feed.activities.find(activity => activity.roleId === roleId && activity.sharedMessageId === id)?.sharedMessage;
 
 test("动态读取真实自主分享的主对话消息，安排可独立读取", { timeout: 20_000 }, async () => {
   const model = new ScriptedChatModel([
@@ -35,14 +38,16 @@ test("动态读取真实自主分享的主对话消息，安排可独立读取",
       .filter(role => role.roleId === fixture.roleId);
     globalThis.fetch = (input, init) => originalFetch(new URL(String(input), base), init);
     const feed = await loadFeed(roles, new AbortController().signal);
-    assert.equal(feed.messages[messageKey(fixture.roleId, activity.sharedMessageId)]?.content, "测试分享的真实消息。");
-    assert.equal(feed.messages[messageKey(fixture.roleId, activity.sharedMessageId)]?.windowId, fixture.windowId);
+    assert.equal(shareFor(feed, fixture.roleId, activity.sharedMessageId)?.content, "测试分享的真实消息。");
+    assert.equal(shareFor(feed, fixture.roleId, activity.sharedMessageId)?.windowId, fixture.windowId);
     assert.ok(feed.wakes.some(wake => wake.wakeId === activity.wakeId));
+    assert.ok(feed.activities.every(item => !Object.hasOwn(item, 'summary')));
+    assert.ok(feed.tasks.every(item => !Object.hasOwn(item, 'goal')));
 
-    globalThis.fetch = (input, init) => String(input).includes('/memory/batches')
-      ? Promise.resolve(new Response(JSON.stringify({ error: { message: '记忆读取失败' } }), { status: 503 }))
+    globalThis.fetch = (input, init) => String(input).includes('/v1/role-exchanges')
+      ? Promise.resolve(new Response(JSON.stringify({ error: { message: '往来读取失败' } }), { status: 503 }))
       : originalFetch(new URL(String(input), base), init);
-    await assert.rejects(loadFeed(roles, new AbortController().signal), /记忆读取失败/);
+    await assert.rejects(loadFeed(roles, new AbortController().signal), /往来读取失败/);
     const upcoming = await loadUpcoming(roles, new AbortController().signal);
     assert.ok(upcoming.wakes.some(wake => wake.wakeId === activity.wakeId));
   } finally {
@@ -73,8 +78,8 @@ test("不同角色使用相同消息编号时，分享内容仍按角色隔离",
   };
   try {
     const feed = await loadFeed(roles, new AbortController().signal);
-    assert.equal(feed.messages[messageKey('a', 'same-message')]?.content, '角色 a 的分享');
-    assert.equal(feed.messages[messageKey('b', 'same-message')]?.content, '角色 b 的分享');
+    assert.equal(shareFor(feed, 'a', 'same-message')?.content, '角色 a 的分享');
+    assert.equal(shareFor(feed, 'b', 'same-message')?.content, '角色 b 的分享');
   } finally { globalThis.fetch = originalFetch; }
 });
 
@@ -91,13 +96,13 @@ test("分享随活动分页更新，缺失不阻断其他动态且轮询无需�
     const url = new URL(String(input), "http://test.local");
     const roleId = /^\/v1\/roles\/([^/]+)/.exec(url.pathname)?.[1] ?? "";
     if (url.pathname.includes('/messages/')) messageRequests++;
-    if (fail && url.pathname.endsWith('/memory/batches')) return new Response('{}', { status: 503 });
+    if (fail && url.pathname === '/v1/role-exchanges') return new Response('{}', { status: 503 });
     let body: unknown = { items: [] };
     if (url.pathname.endsWith('/state')) body = { state: {} };
     if (url.pathname.endsWith('/autonomy/wakes')) body = { items: [{ wakeId: `wake-${roleId}`, roleId }] };
     if (url.pathname.endsWith('/autonomy/activities')) {
-      assert.equal(url.searchParams.get('includeSharedMessage'), '1');
-      const all = Array.from({ length: roleId === 'a' ? 250 : 1 }, (_, index) => {
+      assert.equal(url.searchParams.get('view'), 'feed');
+      const all = Array.from({ length: roleId === 'a' ? 501 : 1 }, (_, index) => {
         const id = `message-${index}`;
         return { activityId: `activity-${index}`, roleId, sharedMessageId: id,
           sharedMessage: index === 0 && roleId === 'a' && revision === 0 ? null : {
@@ -112,14 +117,14 @@ test("分享随活动分页更新，缺失不阻断其他动态且轮询无需�
   };
   try {
     const first = await loadFeed(roles, new AbortController().signal);
-    assert.equal(first.messages[messageKey('a', 'message-0')], undefined);
-    assert.equal(first.messages[messageKey('b', 'message-0')]?.content, 'b-0-0');
-    assert.equal(first.activities.length, 251);
+    assert.equal(shareFor(first, 'a', 'message-0'), null);
+    assert.equal(shareFor(first, 'b', 'message-0')?.content, 'b-0-0');
+    assert.equal(first.activities.length, 502);
     assert.equal(first.wakes.length, 2);
     revision = 1;
     const updated = await loadFeed(roles, new AbortController().signal);
-    assert.equal(updated.messages[messageKey('a', 'message-0')]?.content, 'a-0-1');
-    assert.equal(updated.messages[messageKey('a', 'message-249')]?.content, 'a-249-1');
+    assert.equal(shareFor(updated, 'a', 'message-0')?.content, 'a-0-1');
+    assert.equal(shareFor(updated, 'a', 'message-500')?.content, 'a-500-1');
     assert.equal(messageRequests, 0);
     fail = true;
     await assert.rejects(loadFeed(roles, new AbortController().signal));
@@ -128,7 +133,7 @@ test("分享随活动分页更新，缺失不阻断其他动态且轮询无需�
     await assert.rejects(loadFeed(roles, aborted.signal), { name: 'AbortError' });
     revision = 2;
     const recovered = await loadFeed(roles, new AbortController().signal);
-    assert.equal(recovered.messages[messageKey('a', 'message-0')]?.content, 'a-0-2');
+    assert.equal(shareFor(recovered, 'a', 'message-0')?.content, 'a-0-2');
     assert.equal(messageRequests, 0);
   } finally { globalThis.fetch = originalFetch; }
 });

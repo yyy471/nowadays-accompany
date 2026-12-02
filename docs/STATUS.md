@@ -4,6 +4,8 @@
 
 ## 1. 当前结论概览
 
+**动态正文、分享来源和迁移回填已修复，待独立复核。** 安排、活动与待回复使用专用展示字段，反思、共玩等内部唤醒只有实际分享时才在动态出现。分享回查与迁移校验角色、窗口、执行和主动分享事件，软删除后不再返回正文。往来卡用当前角色姓名，详情保留原始发言和会话时姓名。见 [动态文字来源复核与补修](./archive/02-desktop-ui-and-relations/403-feed-v2-migration.md#2026-12-03-动态文字来源复核与补修)。
+
 **DL-228 界面控件语言统一与对话／过场图交互修订已实施（离线及 Electron 假服务回归通过，待独立复核与真实模型／ComfyUI 联调）。** 落地内容包括：1）全部 `<Select>` 与角色切换 `<select>`（含 `.ui-select` 与 `.config-role-switch`）统一改为基于 `appearance: base-select` 与 `::picker(select)` 的昼夜纸墨下拉框，补齐 `hasOpenSelectPicker()` 守卫避免 `Escape` 误关闭外层 `Modal` / `Sheet`；2）移除关系藏书票底栏「打开角色配置」按钮；3）扩大对话页点击推进区域至左侧立绘／舞台与下方输入／推进区（`.dialogue-chat`），并支持全局按空格键或 `Enter` 推进（屏蔽输入、按钮、菜单与浮层）；4）初次生成过场图默认直接请求 `full_scene`（「人物与背景」，不可用时自动回退 `background`），回复末尾按真实阶段展示「检查配置 → 提交请求 → 排队等待 → 调用模型规划场景 → 绘制过场图」进度，点击消息末尾查看图标打开后支持再次点击收起，左侧场景区右上角仅保留「展开画面」；5）「重新生成过场图」弹窗预填完整正向提示词（后端 `plan.finalPrompt`），支持手工修改后跳过模型规划直接出图（`rawPrompt`）或重新调用模型规划。见 [DL-228](./161-digital-life-direction-decisions.md#dl-228-界面控件语言统一与对话过场图交互修订修订-dl-189dl-215)。
 
 - **DL-228 离线自验范围（`realServiceCalls=0`）**：后端 `typecheck` 及 5 组过场图集成测试 **69/69** 通过（全量离线单测 `944/946`，余 2 项既有时间竞态与既有互聊期待正则 `workspace-and-transfer-http.test.ts:252`、`role-exchanges.test.ts` 与本次改动无关）；渲染器 `check`（46 CSS / 0 违规）+ **342/342** + 构建、桌面壳 **40/40**、8 项定向 Electron E2E（`workflow-real-backend-chain`、`relations-desktop`、`dl206-stage-frame`、`dialogue-layout`、`settings-workspace`、`settings-sheet-focus`、`settings-real-backend`、`token-usage`）与文档/仓库巡检均通过。

@@ -30,12 +30,13 @@ test('往来合笺按发言轮序排布，同一时间戳也保留发起人与�
 
 test('只有实际分享出待回复提问的暂停活动才显示等你回复', () => {
   const reply = { windowId: 'window-1', messageId: 'message-1' };
-  const task = { roleId: 'role-1', awaitingReply: reply };
+  const task = { roleId: 'role-1', taskId: 'task-1', awaitingReply: reply };
   const shared = { messageId: 'message-1', windowId: 'window-1', content: '提问', createdAt: '2026-11-27T00:00:00Z' };
-  const pausedShare = { status: 'paused', roleId: 'role-1', sharedMessageId: 'message-1', sharedMessage: shared };
+  const pausedShare = { status: 'paused', roleId: 'role-1', taskId: 'task-1', sharedMessageId: 'message-1', sharedMessage: shared };
   assert.deepEqual(awaitingReplyFor(pausedShare as never, task as never), reply);
   // 同一任务较早的暂停活动没有分享（普通消息）或分享的是旧锚点，都不能复用投影。
   assert.equal(awaitingReplyFor({ ...pausedShare, sharedMessageId: null, sharedMessage: null } as never, task as never), null);
+  assert.equal(awaitingReplyFor({ ...pausedShare, sharedMessage: null } as never, task as never), null);
   assert.equal(awaitingReplyFor({ ...pausedShare, sharedMessageId: 'message-old', sharedMessage: { ...shared, messageId: 'message-old' } } as never, task as never), null);
   // 分享窗口与提问窗口不一致时不算。
   assert.equal(awaitingReplyFor({ ...pausedShare, sharedMessage: { ...shared, windowId: 'window-2' } } as never, task as never), null);

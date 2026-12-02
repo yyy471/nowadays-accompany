@@ -167,6 +167,12 @@ export class AutonomyService {
     );
   }
 
+  listFeedWakes(roleId: string, limit: number, offset: number) {
+    return this.access.withStore(roleId, (storage) =>
+      this.store(storage.business.db, roleId).listFeedWakes(limit, offset),
+    );
+  }
+
   cancelWake(roleId: string, wakeId: string): AutonomyWakeRecord {
     const wake = this.access.withStore(roleId, (storage) =>
       this.store(storage.business.db, roleId).cancelWake(
@@ -204,6 +210,12 @@ export class AutonomyService {
   listActivitiesWithShares(roleId: string, limit = 100, offset = 0) {
     return this.access.withStore(roleId, (storage) =>
       this.store(storage.business.db, roleId).listActivitiesWithShares(limit, offset),
+    );
+  }
+
+  listFeedActivities(roleId: string, limit: number, offset: number) {
+    return this.access.withStore(roleId, (storage) =>
+      this.store(storage.business.db, roleId).listFeedActivities(limit, offset),
     );
   }
 

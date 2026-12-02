@@ -6,29 +6,48 @@ import type { ExecutionRecord } from "../role/role-store.js";
 
 export const DEFAULT_AUTONOMY_DAILY_LIMIT = 200;
 
-/** 多次唤醒可续同一任务；取分享发生时已经启动的最近一次活动。 */
+/** 活动续行会更新 execution_id；用最初唤醒的执行定位当时已经启动的最近一次活动。 */
 const activityForExecution = `SELECT a.activity_id
   FROM execution_tasks et JOIN autonomy_activities a ON a.task_id = et.task_id AND a.role_id = x.role_id
-  JOIN executions first ON first.execution_id = a.execution_id
-  WHERE et.execution_id = x.execution_id AND et.relation IN ('initiates','continues') AND first.rowid <= x.rowid
-  ORDER BY first.rowid DESC LIMIT 1`;
+  JOIN executions current ON current.execution_id = a.execution_id
+  WHERE et.execution_id = x.execution_id AND et.relation IN ('initiates','continues')
+    AND CASE WHEN current.trigger_type = 'autonomous' AND current.created_at = a.started_at
+                   AND current.window_id = a.window_id THEN current.rowid
+      ELSE COALESCE((SELECT MIN(first.rowid) FROM executions first JOIN execution_tasks started
+        ON started.execution_id = first.execution_id AND started.task_id = a.task_id
+         AND started.relation IN ('initiates','continues')
+        WHERE first.role_id = a.role_id AND first.window_id = a.window_id
+          AND first.trigger_type = 'autonomous' AND first.created_at = a.started_at), current.rowid)
+      END <= x.rowid
+  ORDER BY a.started_at DESC, a.rowid DESC LIMIT 1`;
+
+// V25 的回填也使用这条查询。删除状态在 V34 引入，读取正文时另行检查。
+const verifiedAutonomyShares = `SELECT (${activityForExecution}) AS activity_id, m.message_id, s.stream_event_id
+    FROM execution_stream_events s JOIN executions x ON x.execution_id = s.execution_id AND x.role_id = s.role_id
+    JOIN messages m ON m.message_id = json_extract(s.payload_json,'$.replyMessageId')
+      AND m.window_id = s.window_id AND m.execution_id = s.execution_id
+    JOIN windows w ON w.window_id = m.window_id AND w.role_id = s.role_id
+    WHERE s.event_type = 'message_completed' AND json_extract(s.payload_json,'$.proactive') = 1
+      AND json_extract(s.payload_json,'$.source') = 'autonomy_share'
+      AND m.sender = 'assistant' AND m.status IN ('completed', 'interrupted')
+      AND w.window_id = (SELECT main.window_id FROM windows main
+        WHERE main.role_id = s.role_id AND main.kind = 'main' AND main.source <> 'nowadays-autonomy'
+        ORDER BY main.rowid ASC LIMIT 1)`;
 
 export function restoreAutonomyShareLinks(db: Database.Database): void {
-  db.exec(`WITH shares AS (
-    SELECT (${activityForExecution}) AS activity_id, m.message_id, s.stream_event_id
-    FROM execution_stream_events s JOIN executions x ON x.execution_id = s.execution_id AND x.role_id = s.role_id
-    JOIN messages m ON m.message_id = json_extract(s.payload_json,'$.replyMessageId') AND m.window_id = s.window_id
-    JOIN windows w ON w.window_id = m.window_id AND w.role_id = s.role_id AND w.kind = 'main'
-    WHERE s.event_type = 'message_completed' AND json_extract(s.payload_json,'$.proactive') = 1
-      AND m.sender = 'assistant' AND m.status = 'completed'
-  )
+  db.exec(`WITH shares AS MATERIALIZED (${verifiedAutonomyShares})
   UPDATE autonomy_activities AS a SET shared_message_id = (
     SELECT message_id FROM shares WHERE activity_id = a.activity_id ORDER BY stream_event_id DESC LIMIT 1
-  ) WHERE EXISTS (SELECT 1 FROM shares WHERE activity_id = a.activity_id)`);
+  ) WHERE EXISTS (SELECT 1 FROM shares WHERE activity_id = a.activity_id)
+      AND NOT EXISTS (SELECT 1 FROM shares WHERE activity_id = a.activity_id AND message_id = a.shared_message_id)`);
 }
 
 export type AutonomyWakeKind = "scheduled" | "budget_resume";
 const FIRST_ACTIVATION_WAKE_PREFIX = "first-activation:";
+
+// 角色、用户与管理工具登记的安排使用随机 UUID。其他唤醒需明确允许后才能进入动态。
+const explicitSchedule = `w.kind = 'scheduled' AND w.wake_id GLOB '????????-????-????-????-????????????'
+  AND length(replace(w.wake_id, '-', '')) = 32 AND lower(w.wake_id) NOT GLOB '*[^0-9a-f-]*'`;
 
 export function isFirstActivationWake(wakeId: string): boolean {
   return wakeId.startsWith(FIRST_ACTIVATION_WAKE_PREFIX);
@@ -102,6 +121,13 @@ export interface AutonomyActivityRecord {
 export interface AutonomyActivityWithShare extends AutonomyActivityRecord {
   sharedMessage: { messageId: string; windowId: string; content: string; createdAt: string } | null;
 }
+
+export type FeedWake = Pick<AutonomyWakeRecord, "wakeId" | "roleId" | "kind" | "scheduledAt" | "status" | "createdAt"> & {
+  displayIntent: string | null;
+  hasError: boolean;
+};
+export type FeedActivity = Pick<AutonomyActivityWithShare,
+  "activityId" | "roleId" | "wakeId" | "taskId" | "status" | "sharedMessageId" | "startedAt" | "finishedAt" | "sharedMessage">;
 
 interface BudgetRow {
   role_id: string;
@@ -724,6 +750,18 @@ export class AutonomyStore {
     return rows.map(mapWake);
   }
 
+  listFeedWakes(limit = 100, offset = 0): FeedWake[] {
+    return (this.db.prepare(`SELECT w.wake_id AS wakeId, w.role_id AS roleId, w.kind,
+      w.scheduled_at AS scheduledAt, w.status, w.created_at AS createdAt,
+      CASE WHEN ${explicitSchedule} THEN w.intent END AS displayIntent,
+      w.last_error_code IS NOT NULL AS hasError
+      FROM autonomy_wakes w WHERE w.role_id = ?
+        AND ((${explicitSchedule}) OR w.kind = 'budget_resume' OR w.wake_id = ?)
+      ORDER BY w.created_at DESC, w.rowid DESC LIMIT ? OFFSET ?`)
+      .all(this.roleId, `${FIRST_ACTIVATION_WAKE_PREFIX}${this.roleId}`, limit, offset) as Array<Omit<FeedWake, "hasError"> & { hasError: number }>)
+      .map(row => ({ ...row, hasError: Boolean(row.hasError) }));
+  }
+
   nextPendingWake(): AutonomyWakeRecord | null {
     const row = this.db
       .prepare(
@@ -835,21 +873,45 @@ export class AutonomyStore {
   }
 
   listActivitiesWithShares(limit = 100, offset = 0): AutonomyActivityWithShare[] {
+    return this.readActivitiesWithShares(limit, offset, false);
+  }
+
+  listFeedActivities(limit = 100, offset = 0): FeedActivity[] {
+    return this.readActivitiesWithShares(limit, offset, true).map(activity => ({
+      activityId: activity.activityId, roleId: activity.roleId, wakeId: activity.wakeId, taskId: activity.taskId,
+      status: activity.status, startedAt: activity.startedAt, finishedAt: activity.finishedAt,
+      sharedMessageId: activity.sharedMessageId, sharedMessage: activity.sharedMessage,
+    }));
+  }
+
+  private readActivitiesWithShares(limit: number, offset: number, feed: boolean): AutonomyActivityWithShare[] {
     const rows = this.db.prepare(
-      `SELECT a.*, m.message_id AS share_message_id, m.window_id AS share_window_id,
+      `WITH shares AS MATERIALIZED (${verifiedAutonomyShares} AND s.role_id = @roleId),
+        latest_shares AS (
+          SELECT activity_id, message_id, row_number() OVER (PARTITION BY activity_id ORDER BY stream_event_id DESC) AS rank
+          FROM shares WHERE activity_id IS NOT NULL
+        )
+        SELECT a.*, COALESCE(linked.message_id, latest.message_id) AS verified_id,
+              m.message_id AS share_message_id, m.window_id AS share_window_id,
               m.content AS share_content, m.created_at AS share_created_at
          FROM autonomy_activities a
-         LEFT JOIN messages m ON m.message_id = a.shared_message_id
-          AND m.window_id = (SELECT window_id FROM windows
-            WHERE role_id = a.role_id AND kind = 'main' ORDER BY rowid ASC LIMIT 1)
-        WHERE a.role_id = ?
-        ORDER BY a.created_at DESC, a.rowid DESC LIMIT ? OFFSET ?`,
-    ).all(this.roleId, limit, offset) as Array<ActivityRow & {
+         LEFT JOIN autonomy_wakes w ON w.wake_id = a.wake_id AND w.role_id = a.role_id
+         LEFT JOIN latest_shares latest ON latest.activity_id = a.activity_id AND latest.rank = 1
+         LEFT JOIN (SELECT DISTINCT activity_id, message_id FROM shares) linked
+           ON linked.activity_id = a.activity_id AND linked.message_id = a.shared_message_id
+         LEFT JOIN messages m ON m.message_id = COALESCE(linked.message_id, latest.message_id)
+           AND m.deleted_at IS NULL AND trim(m.content) <> ''
+        WHERE a.role_id = @roleId
+          AND (@feed = 0 OR m.message_id IS NOT NULL OR (${explicitSchedule}) OR w.kind = 'budget_resume')
+        ORDER BY a.created_at DESC, a.rowid DESC LIMIT @limit OFFSET @offset`,
+    ).all({ roleId: this.roleId, feed: Number(feed), limit, offset }) as Array<ActivityRow & {
+      verified_id: string | null;
       share_message_id: string | null; share_window_id: string | null;
       share_content: string | null; share_created_at: string | null;
     }>;
     return rows.map(row => ({
       ...mapActivity(row),
+      sharedMessageId: row.verified_id ?? (feed ? null : row.shared_message_id),
       sharedMessage: row.share_message_id === null ? null : {
         messageId: row.share_message_id, windowId: row.share_window_id!,
         content: row.share_content!, createdAt: row.share_created_at!,

@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { listen } from "../../src/bootstrap/app.js";
 import { rolePaths } from "../../src/bootstrap/config.js";
+import { AutonomyStore } from "../../src/storage/conversation/autonomy-store.js";
+import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
 import { RoleStorage } from "../../src/storage/core/role-storage.js";
 import { createFixtureWithModel, ScriptedChatModel } from "../fixtures/conversation-fixture.js";
 
@@ -48,24 +50,30 @@ test("动态所需的安排、活动与记忆批次可逐页读取，默认顺�
   } finally { await fixture.close(); }
 });
 
-test("分享投影只关联默认窗口，分页读取及时反映原文更新、缺失与恢复", async () => {
+test("分享投影只关联实际发送的主窗口分享，分页及时反映原文更新、软删除与恢复", async () => {
   const fixture = createFixtureWithModel(new ScriptedChatModel([]));
   const storage = RoleStorage.openExisting(rolePaths(fixture.app.config.dataRoot, fixture.roleId));
   try {
     const db = storage.business.db;
     db.pragma("foreign_keys = OFF");
     const time = "2026-11-01T00:00:00.000Z";
-    db.prepare("INSERT INTO windows (window_id,role_id,kind,source,created_at,updated_at) VALUES (?,?,'custom','test',?,?)")
-      .run("other-window", fixture.roleId, time, time);
-    const insertMessage = db.prepare(`INSERT INTO messages
-      (message_id,window_id,sender,content,source_platform,status,sequence,created_at,updated_at)
-      VALUES (?,?,'assistant',?,'nowadays','completed',?,?,?)`);
-    insertMessage.run("share-main", fixture.windowId, "原文", 101, time, time);
-    insertMessage.run("share-other", "other-window", "不能展示", 1, time, time);
+    const store = new AutonomyStore(db, fixture.roleId);
+    const conversation = new ConversationStore(db, fixture.roleId);
+    const other = storage.business.getOrCreateWindow({ roleId: fixture.roleId, kind: "custom", source: "nowadays-autonomy" });
+    store.createWake({ kind: "scheduled", scheduledAt: time, now: time, intent: "读取笔记" });
+    const begun = store.beginDueWake({ windowId: other.windowId, now: time });
+    assert.ok(begun);
+    const publish = (windowId: string, content: string, source?: "autonomy_share") => conversation.appendProactiveMessage({
+      windowId, content, executionId: begun.execution.executionId, now: time, ...(source ? { source } : {}),
+    }).messageId;
+    const share = publish(fixture.windowId, "原文", "autonomy_share");
+    const otherMessage = publish(other.windowId, "其他窗口", "autonomy_share");
+    const ordinaryNotice = publish(fixture.windowId, "主窗口系统消息");
+    store.updateActivity({ activityId: begun.activity.activityId, status: "completed", sharedMessageId: share, summary: "内部记录" });
     const insertActivity = db.prepare(`INSERT INTO autonomy_activities
       (activity_id,role_id,wake_id,task_id,execution_id,window_id,status,shared_message_id,started_at,created_at,updated_at)
       VALUES (?,?,?,?,?,?,'completed',?,?,?,?)`);
-    ["share-main", "share-other", "missing"].forEach((id, index) => insertActivity.run(
+    [otherMessage, ordinaryNotice, "missing"].forEach((id, index) => insertActivity.run(
       `projection-${index}`, fixture.roleId, `wake-${index}`, `task-${index}`, `exec-${index}`, fixture.windowId, id, time, time, time,
     ));
     const port = await listen(fixture.app.server, 0, "127.0.0.1");
@@ -78,15 +86,20 @@ test("分享投影只关联默认窗口，分页读取及时反映原文更新�
     assert.ok((await read("" )).every(item => !("sharedMessage" in item)));
     const projected = [...await read("?includeSharedMessage=1&limit=2&offset=0"), ...await read("?includeSharedMessage=1&limit=2&offset=2")];
     const byId = (items: typeof projected, id: string) => items.find(item => item.sharedMessageId === id)?.sharedMessage;
-    assert.equal(byId(projected, "share-main")?.content, "原文");
-    assert.equal(byId(projected, "share-main")?.windowId, fixture.windowId);
-    assert.equal(byId(projected, "share-other"), null);
+    assert.equal(byId(projected, share)?.content, "原文");
+    assert.equal(byId(projected, share)?.windowId, fixture.windowId);
+    assert.equal(byId(projected, otherMessage), null);
+    assert.equal(byId(projected, ordinaryNotice), null);
     assert.equal(byId(projected, "missing"), null);
-    db.prepare("UPDATE messages SET content = ? WHERE message_id = ?").run("更新后", "share-main");
-    assert.equal(byId(await read("?includeSharedMessage=1"), "share-main")?.content, "更新后");
-    db.prepare("DELETE FROM messages WHERE message_id = ?").run("share-main");
-    assert.equal(byId(await read("?includeSharedMessage=1"), "share-main"), null);
-    insertMessage.run("share-main", fixture.windowId, "已恢复", 101, time, time);
-    assert.equal(byId(await read("?includeSharedMessage=1"), "share-main")?.content, "已恢复");
+    const feed = await read("?view=feed&limit=1");
+    assert.equal(feed.length, 1);
+    assert.equal(byId(feed, share)?.content, "原文");
+    assert.equal(Object.hasOwn(feed[0]!, "summary"), false);
+    db.prepare("UPDATE messages SET content = ? WHERE message_id = ?").run("更新后", share);
+    assert.equal(byId(await read("?view=feed"), share)?.content, "更新后");
+    db.prepare("UPDATE messages SET deleted_at = ? WHERE message_id = ?").run(time, share);
+    assert.equal(byId(await read("?view=feed"), share), null);
+    db.prepare("UPDATE messages SET deleted_at = NULL WHERE message_id = ?").run(share);
+    assert.equal(byId(await read("?view=feed"), share)?.content, "更新后");
   } finally { storage.close(); await fixture.close(); }
 });

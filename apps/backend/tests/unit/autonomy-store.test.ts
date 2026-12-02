@@ -5,7 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { parseBackendConfig, rolePaths } from "../../src/bootstrap/config.js";
-import { AutonomyStore } from "../../src/storage/conversation/autonomy-store.js";
+import { AutonomyStore, restoreAutonomyShareLinks } from "../../src/storage/conversation/autonomy-store.js";
+import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
 import { RoleStorage } from "../../src/storage/core/role-storage.js";
 
 function createRoleStorage(): {
@@ -343,5 +344,71 @@ test("a due budget resume is cancelled instead of creating a task after the orig
   } finally {
     fixture.storage.close();
     fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("动态安排仅投影明确安排、首次活动和额度续接，分页不受内部唤醒影响", () => {
+  const { storage, roleId, root } = createRoleStorage();
+  try {
+    const store = new AutonomyStore(storage.business.db, roleId);
+    const now = "2026-12-02T09:00:00.000Z";
+    const wake = (intent: string, wakeId?: string, kind: "scheduled" | "budget_resume" = "scheduled") =>
+      store.createWake({ kind, intent, scheduledAt: now, now, ...(wakeId ? { wakeId } : {}) });
+    const actual = wake("角色约好稍后整理书签");
+    const first = wake("首次启动内部指令", `first-activation:${roleId}`);
+    const budget = wake("内部任务目标", undefined, "budget_resume");
+    for (const id of ["reflection:idle:1", "reflection:memory:2", "reflection:evening:3", "coplay/demo", "dialogue-1", "role-exchange:1", "unknown-internal"]) {
+      wake("内部唤醒指令", id);
+    }
+    const projected = [...store.listFeedWakes(2), ...store.listFeedWakes(2, 2)];
+    assert.deepEqual(projected.map(w => [w.wakeId, w.displayIntent]), [
+      [budget.wakeId, null], [first.wakeId, null], [actual.wakeId, actual.intent],
+    ]);
+    assert.equal(store.listWakes().length, 10);
+  } finally {
+    storage.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("动态和迁移只关联实际发出的主动分享，软删除后不回显旧正文", () => {
+  const { storage, roleId, root, mainWindowId, autonomyWindowId } = createRoleStorage();
+  try {
+    const { db } = storage.business;
+    const store = new AutonomyStore(db, roleId);
+    const conversation = new ConversationStore(db, roleId);
+    const startedAt = "2026-12-02T09:00:00.000Z";
+    const creation = { kind: "scheduled" as const, scheduledAt: startedAt, now: startedAt };
+    const wake = store.createWake({ ...creation, intent: "内部回顾指令", wakeId: "reflection:evening:example" });
+    const begun = store.beginDueWake({ windowId: autonomyWindowId, now: startedAt });
+    assert.ok(begun);
+    const activityId = begun.activity.activityId;
+    store.updateActivity({ activityId, status: "paused", summary: "内部回顾收尾" });
+    assert.deepEqual(store.listFeedActivities(), []);
+
+    const share = conversation.appendProactiveMessage({ source: "autonomy_share", executionId: begun.execution.executionId, windowId: mainWindowId, content: "真正发出的提问" });
+    const system = conversation.appendProactiveMessage({ source: "task_circuit_breaker", executionId: begun.execution.executionId, windowId: mainWindowId, content: "系统熔断及内部进度" });
+    store.updateActivity({ activityId, status: "paused", sharedMessageId: system.messageId });
+    // 续行更新当前执行编号后，首轮真实分享仍能回到同一活动。
+    const continuation = storage.business.createExecution({ roleId, windowId: mainWindowId, triggerType: "tool_result" });
+    storage.business.linkExecutionTask({ roleId, executionId: continuation.executionId, taskId: begun.taskId, relation: "continues" });
+    store.updateActivity({ activityId, executionId: continuation.executionId, status: "paused" });
+    const [visible] = store.listFeedActivities();
+    assert.ok(visible);
+    assert.equal(visible.sharedMessageId, share.messageId);
+    assert.equal(visible.sharedMessage?.content, share.content);
+    assert.equal(Object.hasOwn(visible, "summary"), false);
+    assert.equal(store.getActivity(activityId).sharedMessageId, system.messageId);
+
+    restoreAutonomyShareLinks(db);
+    restoreAutonomyShareLinks(db);
+    assert.equal(store.getActivity(activityId).sharedMessageId, share.messageId);
+    db.prepare("UPDATE messages SET deleted_at = ? WHERE message_id = ?").run(startedAt, share.messageId);
+    assert.deepEqual(store.listFeedActivities(), []);
+    assert.equal(store.listActivitiesWithShares()[0]?.sharedMessage, null);
+    assert.equal(store.getWake(wake.wakeId).intent, "内部回顾指令");
+  } finally {
+    storage.close();
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

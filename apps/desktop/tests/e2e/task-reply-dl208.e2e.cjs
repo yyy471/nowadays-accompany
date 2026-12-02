@@ -42,7 +42,7 @@ const history = [
 }));
 
 const tasks = [
-  { taskId: "task-feed", goal: "确认这趟行程的安排", anchor: ANCHOR.feed },
+  { taskId: "task-feed", goal: "内部调度目标：读取行程回执", anchor: ANCHOR.feed },
   { taskId: "task-chat", goal: "确认接下来先讲哪段回忆", anchor: ANCHOR.chat },
   // 旧任务只有暂停等待状态，没有 task_reply_requests 登记，投影不得补造待回复。
   { taskId: "task-legacy", goal: "旧版本遗留的等待任务", anchor: null },
@@ -117,7 +117,6 @@ function activityItems() {
     taskId: activity.taskId,
     windowId: WINDOW_ID,
     status: "paused",
-    summary: activity.summary,
     sharedMessageId: activity.sharedMessageId,
     startedAt: at(20 + index, index),
     finishedAt: null,
@@ -204,7 +203,10 @@ async function route(req, res) {
     });
   }
   if (pathname === `/v1/roles/${ROLE_ID}/tasks`) return json(res, { items: taskItems() });
-  if (pathname === `/v1/roles/${ROLE_ID}/autonomy/wakes`) return json(res, { items: [] });
+  if (pathname === `/v1/roles/${ROLE_ID}/autonomy/wakes`) return json(res, { items: activities.flatMap((activity, index) => activity.sharedMessageId ? [] : [{
+    wakeId: `wake-${activity.activityId}`, roleId: ROLE_ID, kind: 'scheduled', status: 'completed',
+    scheduledAt: at(20 + index, index), createdAt: at(20 + index, index), displayIntent: activity.summary, hasError: false,
+  }]) });
   if (pathname === `/v1/roles/${ROLE_ID}/autonomy/activities`) return json(res, { items: activityItems() });
   if (pathname === `/v1/roles/${ROLE_ID}/memory/batches`) return json(res, { items: [] });
   if (pathname === "/v1/role-exchanges") return json(res, { items: [] });
@@ -219,7 +221,7 @@ async function route(req, res) {
 }
 
 function cardExpression(summary) {
-  return `[...document.querySelectorAll('[data-feed-event]')].find(item => item.textContent.includes(${JSON.stringify(summary)}))`;
+  return `[...document.querySelectorAll('[data-feed-event]')].find(item => JSON.parse(item.dataset.feedEvent)[1] === 'activity' && item.textContent.includes(${JSON.stringify(summary)}))`;
 }
 
 function setTextExpression(selector, value) {
@@ -290,7 +292,9 @@ async function main() {
       // 动态原位回复：与对话页共用 /messages 提交入口，并携带原提问编号。
       await ev(`${cardExpression(SUMMARY.feed)}.querySelector('.feed-detail').click()`);
       await wait("!!document.querySelector('#feed-reply-draft')", "原位回复输入框");
-      assert.match(await ev("document.querySelector('.feed-detail-grid')?.innerText ?? ''"), /确认这趟行程的安排/, "任务进度详情应保留");
+      const detail = await ev("document.querySelector('.feed-detail-grid')?.innerText ?? ''");
+      assert.ok(detail.includes(SUMMARY.feed) && detail.includes('等你回复'), "详情保留真正发出的提问和当前状态");
+      assert.doesNotMatch(detail, /任务目标|内部调度目标/, "详情不读取内部任务目标");
       assert.equal(await ev(setTextExpression("#feed-reply-draft", FEED_REPLY)), true);
       await wait("!!document.querySelector('.feed-reply-actions button:not([disabled])')", "原位回复可发送");
       await ev("[...document.querySelectorAll('.feed-reply-actions button')].find(button => button.textContent.trim()==='发送回复').click()");

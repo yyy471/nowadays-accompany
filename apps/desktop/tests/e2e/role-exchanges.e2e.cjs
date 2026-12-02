@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { check } = require('./settings-media-sheet.e2e.cjs');
 
 const sessions = ['旧书', '观星'].map((topic, index) => ({
-  sessionId: 'exchange-' + index, topic, initiatorRoleId: 'a', targetRoleId: 'b', initiatorName: '甲角色', targetName: '乙角色',
+  sessionId: 'exchange-' + index, topic, initiatorRoleId: 'a', targetRoleId: 'b', initiatorName: '甲角色', targetName: index ? '乙角色' : '乙旧名',
   turnCount: 2, status: 'completed', reason: null, startedAt: new Date(Date.now() - (2 - index) * 60000).toISOString(),
 }));
 const roles = [
@@ -18,7 +18,7 @@ const wakes = Array.from({length: 4}, (_, i) => ({
   wakeId: i === 1 ? 'first-activation:b' : 'pending-' + i, roleId: i === 0 ? 'a' : 'b', kind: 'scheduled', status: 'pending',
   scheduledAt: new Date(Date.now() + (i === 3 ? 24 : i + 1) * 3600000).toISOString(),
   createdAt: new Date(Math.floor(Date.parse(sessions[0].startedAt) / 60000) * 60000 + i * 1000).toISOString(),
-  intent: i === 1 ? firstIntent : '下一项安排 ' + i,
+  displayIntent: i === 1 ? null : '下一项安排 ' + i,
 }));
 const sharedMessage = {
   messageId: 'old-share', windowId: 'wa', content: '整理书桌时发现的一张旧纸签',
@@ -35,21 +35,16 @@ function route(path, req, res) {
   if (path === '/v1/roles') body = {items: roles};
   else if (path === '/v1/roles/a/autonomy/wakes') body = {items: [...wakes.filter(wake => wake.roleId === 'a'), {
     wakeId: 'ordinary', roleId: 'a', kind: 'scheduled', status: 'completed', scheduledAt: sessions[0].startedAt,
-    createdAt: sessions[0].startedAt, intent: '整理笔记',
+    createdAt: sessions[0].startedAt, displayIntent: '整理笔记',
   }, {
     wakeId: 'first-activation:a', roleId: 'a', kind: 'scheduled', status: 'completed',
-    scheduledAt: sharedMessage.createdAt, createdAt: sharedMessage.createdAt, intent: firstIntent,
-  }, {
-    wakeId: 'dialogue-private', roleId: 'a', kind: 'scheduled', status: 'pending',
-    scheduledAt: wakes[0].scheduledAt, createdAt: sessions[0].startedAt, intent: internalIntent,
+    scheduledAt: sharedMessage.createdAt, createdAt: sharedMessage.createdAt, displayIntent: null,
   }]};
   else if (path === '/v1/roles/b/autonomy/wakes') body = {items: wakes.filter(wake => wake.roleId === 'b')};
   else if (path === '/v1/roles/a/autonomy/activities') body = {items: [{
     activityId: 'share', roleId: 'a', wakeId: 'first-activation:a', taskId: 'task', windowId: 'wa', status: 'completed',
     startedAt: sharedMessage.createdAt, finishedAt: sharedMessage.createdAt, sharedMessageId: sharedMessage.messageId, sharedMessage,
-  }, {
-    activityId: 'private-activity', roleId: 'a', wakeId: 'dialogue-private', taskId: 'private-task', windowId: 'wa', status: 'completed',
-    startedAt: sharedMessage.createdAt, finishedAt: sharedMessage.createdAt, summary: internalIntent,
+    summary: internalIntent,
   }]};
   else if (path.endsWith('/memory/batches')) {
     memoryReads += 1;
@@ -68,7 +63,7 @@ function route(path, req, res) {
     const status = exchangeStatus;
     const respond = () => {
       res.writeHead(status, {'content-type': 'application/json'});
-      res.end(JSON.stringify(status === 200 ? {items: sessions} : {message: '动态读取暂时不可用'}));
+      res.end(JSON.stringify(status === 200 ? {items: sessions} : {error: {message: '内部诊断 HTTP 503'}}));
     };
     if (holdExchange) releaseExchange = respond;
     else respond();
@@ -92,15 +87,16 @@ check(async ({cmd, ev, until, errors}) => {
   const slips = "[...document.querySelectorAll('.feed-slip')]";
   await until(() => ev("document.querySelectorAll('.feed-exchange').length===2"), '全部时间线显示两张合笺');
   assert.equal(memoryReads, 0, '动态没有读取后台记忆批次');
-  assert.equal(await ev("document.querySelector('.feed-scope').textContent.includes('private-window-facts')"), false, '观察唤醒及其内部活动不会出现在动态');
+  assert.equal(await ev("document.querySelector('.feed-scope').textContent.includes('private-window-facts')"), false, '分享卡只读原文');
   assert.ok(await ev("document.querySelector('.feed-book').getBoundingClientRect().width > Math.min(innerWidth - 96, 1500)"), '动态书页使用关系页量级的宽度');
   const cards = await ev("[...document.querySelectorAll('.feed-slip.feed-exchange')].map(card => ({names:[...card.querySelectorAll('.feed-event-title strong')].map(el=>el.textContent), topic:card.querySelector('.feed-exchange-topic').textContent, count:card.querySelector('.feed-turn-count').textContent}))");
-  assert.deepEqual(cards, [...sessions].reverse().map(s => ({names:[s.initiatorName, s.targetName], topic:s.topic, count:s.turnCount + ' 轮'})));
+  assert.deepEqual(cards, [...sessions].reverse().map(s => ({names:[s.initiatorName, '乙角色'], topic:s.topic, count:s.turnCount + ' 轮'})));
   assert.ok(await ev(slips + ".some(b=>b.textContent.includes('整理笔记'))"));
   assert.equal(await ev("document.querySelector('.feed-scope').textContent.includes('autonomy_share')"), false);
   await ev(slips + ".find(b=>b.classList.contains('feed-letter')).click()");
   await until(() => ev("document.querySelector('.feed-dialog')?.innerText.includes('首次活动')"), '首次活动来源');
   assert.equal(await ev("document.querySelector('.feed-dialog').textContent.includes('autonomy_share')"), false, '任务目标与来源均隐藏首次意图');
+  assert.equal(await ev("document.querySelector('.feed-dialog').textContent.includes('private-window-facts')"), false, '分享详情不展示内部小结');
   await ev("document.querySelector('.feed-dialog button[aria-label=关闭弹窗]').click()");
   await until(() => ev("!document.querySelector('.feed-dialog')"), '关闭活动详情');
   await ev("[...document.querySelectorAll('[aria-label=类型筛选] button')].find(b=>b.textContent==='安排').click()");
@@ -123,7 +119,8 @@ check(async ({cmd, ev, until, errors}) => {
     await ev(slips + ".find(b=>b.textContent.includes(" + JSON.stringify(s.topic) + ")).click()");
     await until(() => ev("document.querySelectorAll('[aria-label=完整聊天记录] li').length===2"), '完整记录');
     const transcript = await ev("[...document.querySelectorAll('[aria-label=完整聊天记录] li')].map(li=>[li.querySelector('strong').textContent, li.querySelector('p').textContent, li.querySelector('time').dateTime])");
-    assert.deepEqual(transcript, [['甲角色', s.topic + '的开场', s.startedAt], ['乙角色', s.topic + '的回复', s.startedAt]]);
+    assert.deepEqual(transcript, [['甲角色', s.topic + '的开场', s.startedAt], [s.targetName, s.topic + '的回复', s.startedAt]]);
+    assert.equal(await ev("document.querySelector('.feed-detail-grid').textContent.includes('会话时姓名')"), s.targetName !== '乙角色');
     await ev("document.querySelector('.feed-dialog button[aria-label=关闭弹窗]').click()");
     await until(() => ev("!document.querySelector('.feed-dialog')"), '纸笺关闭');
     assert.equal(await ev("document.activeElement.closest('.feed-exchange')?.querySelector('.feed-exchange-topic').textContent"), s.topic, '焦点回到本张合笺');
@@ -142,10 +139,10 @@ check(async ({cmd, ev, until, errors}) => {
     const button = panel + ".querySelectorAll('.feed-next-open')[" + i + "]";
     await ev(button + ".scrollIntoView({block:'center',behavior:'instant'})");
     const point = await ev("(() => {const b=" + button + ", r=b.getBoundingClientRect(), x=r.left+r.width/2,y=r.top+r.height/2; return b.contains(document.elementFromPoint(x,y)) ? {x,y} : null;})()");
-    assert.ok(point, wake.intent + ' 可在书页内滚动触达');
+    assert.ok(point, wake.wakeId + ' 可在书页内滚动触达');
     await cmd('Input.dispatchMouseEvent', {type:'mousePressed',button:'left',clickCount:1,...point});
     await cmd('Input.dispatchMouseEvent', {type:'mouseReleased',button:'left',clickCount:1,...point});
-    const expected = wake.wakeId.startsWith('first-activation:') ? '首次活动' : wake.intent;
+    const expected = wake.wakeId.startsWith('first-activation:') ? '首次活动' : wake.displayIntent;
     await until(() => ev("document.querySelector('.feed-dialog')?.innerText.includes(" + JSON.stringify(expected) + ")"), expected);
     if (expected === '首次活动') {
       assert.equal(await ev("document.querySelector('.feed-dialog').textContent.includes('autonomy_share')"), false);
@@ -188,6 +185,7 @@ check(async ({cmd, ev, until, errors}) => {
   await startRefresh();
   await until(() => ev(receipt + ".textContent==='安排已刷新，动态暂时无法刷新'"), '手动刷新部分失败回执');
   assert.equal(await ev("document.querySelector('.feed-scope .config-result-notice').dataset.tone"), 'warning');
+  assert.equal(await ev("document.querySelector('.feed-error').textContent.includes('内部诊断')"), false);
   assert.notEqual(await ev(refresh + ".getAttribute('aria-busy')"), 'true');
   assert.equal(await ev(slips + '.length'), 2);
   await ev("document.querySelector('.feed-scope .config-result-notice').click()");
@@ -220,11 +218,13 @@ check(async ({cmd, ev, until, errors}) => {
   };
   await checkLocation();
   await cmd('Emulation.setEmulatedMedia', {features: [{name: 'prefers-reduced-motion', value: 'reduce'}]});
+  await until(() => ev("document.querySelector('.feed-scope')?.dataset.motion==='reduced'"), '动态已应用减少动效');
   await openShare();
   await until(() => ev("document.querySelector('.studio-shell').dataset.page==='feed' && !!document.querySelector('.feed-return-ink')"), '减少动效下恢复原卡');
   assert.equal(await ev("document.querySelector('.feed-return-ink').getAnimations().length"), 0);
   await checkLocation();
   await cmd('Emulation.setEmulatedMedia', {features: [{name: 'prefers-reduced-motion', value: 'no-preference'}]});
+  await until(() => ev("document.querySelector('.feed-scope')?.dataset.motion==='full' && !document.hidden"), '动态已恢复完整动效');
   await ev(`(() => {
     const start = document.startViewTransition.bind(document);
     document.startViewTransition = update => start(() => new Promise(resolve => {

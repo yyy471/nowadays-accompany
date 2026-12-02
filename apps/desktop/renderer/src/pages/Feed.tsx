@@ -6,17 +6,16 @@ import { Button, Disclosure, ControlButton, Icon, IconButton, Modal, StatusDot, 
 import { ConfigNotice } from '../components/config/ConfigNotice';
 import { ConfigThemeTransition } from '../ui/config-theme-transition';
 import { useThemePreset } from '../ui/presets';
-import { api } from '../api';
+import { api, ApiError } from '../api';
 import { makeUuid } from '../conversation/session-types';
-import { errorText } from '../lib/error-text';
 import { errorDescriptions } from '../lib/error-descriptions';
 import { backendBaseUrl } from '../conversation/backend-base';
 import { isFirstActivation, wakeText } from '../feed/wake-label';
 import { useRoleActivity, type RoleActivityView } from '../activity/role-activity';
 import type { RoleListItem } from '../types';
 import {
-  loadFeed, loadUpcoming, loadTranscript, upcomingForRole, orderedExchangeTurns, messageKey, awaitingReplyFor, isInternalWakeId, type Exchange, type ExchangeTurn,
-  type Activity, type FeedData, type SharedMessage, type Task, type Wake,
+  loadFeed, loadUpcoming, loadTranscript, upcomingForRole, orderedExchangeTurns, awaitingReplyFor, type Exchange, type ExchangeTurn,
+  type Activity, type FeedData, type Task, type Wake,
 } from '../feed/data';
 
 type FeedType = 'exchange' | 'share' | 'activity' | 'wake' | 'system';
@@ -47,6 +46,12 @@ function eventLabel(event: FeedEvent) {
   return event.wake && isFirstActivation(event.wake) ? '首次活动' : labels[event.type];
 }
 
+function feedErrorText(error: unknown, fallback: string) {
+  if (!(error instanceof ApiError)) return fallback;
+  if (error.code === 'BACKEND_OFFLINE' || error.code === 'BACKEND_UNREACHABLE') return '本地服务暂时连不上';
+  return errorDescriptions.get(error.code ?? '') ?? fallback;
+}
+
 function useFeedRead<T>(roles: RoleListItem[], loader: (roles: RoleListItem[], signal: AbortSignal) => Promise<T>, activePage: boolean) {
   const [state, setState] = useState<LoadState<T>>({ data: null, error: '', loading: true, readStarted: 0 });
   const [retry, setRetry] = useState(0);
@@ -59,11 +64,13 @@ function useFeedRead<T>(roles: RoleListItem[], loader: (roles: RoleListItem[], s
     if (!activePage) { pendingRetry.current = 0; return; }
     let active = true;
     let running = false;
+    let reloadQueued = false;
     const controller = new AbortController();
     const retryToken = pendingRetry.current === retry ? retry : 0;
     const isCurrent = () => active && retrySeq.current === retry;
     const read = async (entry = false) => {
-      if (running || !isCurrent()) return;
+      if (!isCurrent()) return;
+      if (running) { reloadQueued = true; return; }
       running = true;
       const readStarted = performance.now();
       let ok = false;
@@ -75,7 +82,7 @@ function useFeedRead<T>(roles: RoleListItem[], loader: (roles: RoleListItem[], s
         if (isCurrent()) {
           setState(previous => ({
             ...previous, loading: false, initialFailure: entry && previous.loading && !retryToken,
-            error: errorText(error),
+            error: feedErrorText(error, '暂时无法读取，请重试。'),
           }));
         }
       } finally {
@@ -83,6 +90,10 @@ function useFeedRead<T>(roles: RoleListItem[], loader: (roles: RoleListItem[], s
         if (isCurrent() && retryToken && pendingRetry.current === retryToken) {
           pendingRetry.current = 0;
           setRefreshResult({ id: retryToken, ok });
+        }
+        if (reloadQueued && isCurrent()) {
+          reloadQueued = false;
+          void read();
         }
       }
     };
@@ -123,7 +134,7 @@ function eventList(data: FeedData, roleActivities: readonly RoleActivityView[]):
     })),
     ...data.activities.map(activity => ({
       id: JSON.stringify([activity.roleId, 'activity', activity.activityId]), roleId: activity.roleId,
-      at: data.messages[messageKey(activity.roleId, activity.sharedMessageId ?? '')]?.createdAt ?? activity.startedAt,
+      at: activity.sharedMessage?.createdAt ?? activity.startedAt,
       type: activity.sharedMessageId ? 'share' as const : 'activity' as const, activity,
     })),
     ...roleActivities.filter(role => role.state === 'stopped' && role.confirmedAt).map(role => ({
@@ -156,7 +167,7 @@ function wakeStatus(wake: Wake, role?: RoleActivityView): Status {
       : { status: 'follow', label: '待执行', bare: true };
   }
   if (wake.status === 'claimed') return { status: 'off', label: '执行中', pulse: true };
-  if (wake.lastErrorCode) return { status: 'error', label: '执行失败' };
+  if (wake.hasError) return { status: 'error', label: '执行失败' };
   return { status: 'ok', label: '已执行', bare: true, faint: true };
 }
 function dateKey(value: string | Date): string {
@@ -231,7 +242,7 @@ function ExchangeTranscript({ exchange }: { exchange: Exchange }) {
     void loadTranscript(exchange.sessionId, controller.signal).then(detail => {
       if (!controller.signal.aborted) setTurns(orderedExchangeTurns(detail.turns));
     }).catch(reason => {
-      if (!controller.signal.aborted) setError(errorText(reason));
+      if (!controller.signal.aborted) setError(feedErrorText(reason, '暂时无法读取往来记录。'));
     });
     return () => controller.abort();
   }, [exchange.sessionId, exchange.turnCount, retry]);
@@ -243,18 +254,16 @@ function ExchangeTranscript({ exchange }: { exchange: Exchange }) {
   </li>)}</ol>;
 }
 
-function EventContent({ event, message, task }: { event: FeedEvent; message?: SharedMessage; task?: Task }) {
+function EventContent({ event, activityWake }: { event: FeedEvent; activityWake?: Wake }) {
   if (event.exchange) return <p className="feed-exchange-topic">{event.exchange.topic}</p>;
+  const message = event.activity?.sharedMessage;
   if (message) return <p className="feed-letter-text">{message.content}</p>;
   if (event.type === 'share') return <p className="feed-muted">分享原文不可用</p>;
-  if (event.activity) {
-    const goal = isFirstActivation(event.activity) ? '从这时起开始记录活动。' : task?.goal;
-    return <p className={!event.activity.summary ? 'feed-muted' : ''}>{event.activity.summary || goal || '—'}</p>;
-  }
+  if (event.activity) return activityWake?.displayIntent ? <p>{activityWake.displayIntent}</p> : null;
   if (event.roleActivity) return <p>不再产生新的活动，已排的安排保留</p>;
   if (event.wake) {
     const time = scheduleTime(event.wake.scheduledAt, event.at);
-    if (event.wake.kind === 'budget_resume') return <p>进度已保存，{time}继续</p>;
+    if (event.wake.kind === 'budget_resume' && event.wake.status === 'pending') return <p>进度已保存，{time}继续</p>;
     return <Intent><span className="feed-number">{time}</span> {wakeText(event.wake)}</Intent>;
   }
   return null;
@@ -574,6 +583,10 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
   const portraits = feed.data?.portraits ?? {};
   const currentData = feed.data;
   const roleFor = (id: string) => roles.find(role => role.roleId === id);
+  const exchangeNames = (exchange: Exchange) => [
+    roleFor(exchange.initiatorRoleId)?.displayName || exchange.initiatorName,
+    roleFor(exchange.targetRoleId)?.displayName || exchange.targetName,
+  ];
   const stateFor = (id: string) => roleActivities.find(role => role.roleId === id);
   const taskFor = (role: string, id?: string | null) => currentData?.tasks.find(task => task.roleId === role && task.taskId === id);
   const wakeFor = (role: string, id?: string | null) => currentData?.wakes.find(wake => wake.roleId === role && wake.wakeId === id);
@@ -581,7 +594,7 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
   const showStatus = (event: FeedEvent): Status | null => {
     if (event.activity) return activityStatus(event.activity, taskFor(event.roleId, event.activity.taskId), stateFor(event.roleId));
     if (event.roleActivity) return { status: 'off', label: '已停止' };
-    if (event.wake?.kind === 'budget_resume') return { status: 'off', label: '额度用尽' };
+    if (event.wake?.kind === 'budget_resume' && event.wake.status === 'pending') return { status: 'off', label: '额度用尽' };
     if (event.wake) return wakeStatus(event.wake, stateFor(event.roleId));
     return null;
   };
@@ -591,13 +604,9 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
     // 待回复动态直达角色提问所在的直接会话消息，而不是自主活动窗口。
     const awaiting = awaitingFor(event);
     if (awaiting) return { roleId: event.roleId, windowId: awaiting.windowId, messageId: awaiting.messageId, eventId: event.id };
-    if (!role?.defaultWindowId) return null;
-    if (event.type === 'share') {
-      const message = currentData?.messages[messageKey(event.roleId, event.activity.sharedMessageId ?? '')];
-      if (!message || message.windowId !== role.defaultWindowId) return null;
-      return { roleId: event.roleId, windowId: role.defaultWindowId, messageId: message.messageId, eventId: event.id };
-    }
-    return { roleId: event.roleId, windowId: event.activity.windowId, eventId: event.id };
+    const message = event.activity.sharedMessage;
+    if (!message || message.windowId !== role?.defaultWindowId) return null;
+    return { roleId: event.roleId, windowId: message.windowId, messageId: message.messageId, eventId: event.id };
   };
   const goChat = (event: FeedEvent, fromSheet = false) => {
     const target = chatTarget(event);
@@ -637,7 +646,8 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
       setAnnouncement('回复已发送，等待已结束');
       feed.reload();
     } catch (error) {
-      setReplyError(errorText(error));
+      const ended = error instanceof ApiError && ['TASK_REPLY_NOT_PENDING', 'TASK_REPLY_ALREADY_SETTLED', 'TASK_REPLY_TASK_NOT_WAITING'].includes(error.code ?? '');
+      setReplyError(ended ? '这条提问已结束等待，请刷新动态。' : feedErrorText(error, '暂时无法发送回复，请重试。'));
     } finally {
       setReplyBusy(false);
     }
@@ -645,7 +655,7 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
   const emptyUpcoming = upcoming.data && pending.length === 0 && !roleError && !upcoming.error;
   const nextContent = <>
     {(roleError || upcoming.error) && <div className="feed-error" role={roleError || upcoming.initialFailure ? 'alert' : undefined}>
-      {roleError || upcoming.error}
+      {roleError ? '暂时无法读取角色，请重试。' : upcoming.error}
       <Button size="sm" busy={roleError ? retryingRoles : refreshRequest?.upcoming !== undefined}
         aria-disabled={!roleError && refreshRequest !== null && refreshRequest.upcoming === undefined ? true : undefined}
         onClick={roleError ? onRetryRoles : () => refresh('upcoming')}>重试</Button>
@@ -662,32 +672,29 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
     if (selected.exchange) {
       const exchange = selected.exchange;
       detailRows.push(['话题', exchange.topic], ['状态', {active: '进行中', completed: '已结束', failed: '未完成', cancelled: '已取消'}[exchange.status]]);
+      const historicalNames = [exchange.initiatorName, exchange.targetName];
+      if (exchangeNames(exchange).some((name, index) => name !== historicalNames[index])) {
+        detailRows.push(['会话时姓名', historicalNames.join(' 与 ')]);
+      }
       if (exchange.reason) detailRows.push(['原因', errorDescriptions.get(exchange.reason) || '这次往来已中止。']);
     } else if (selected.activity) {
       const activity = selected.activity;
-      const task = taskFor(selected.roleId, activity.taskId);
       const wake = wakeFor(selected.roleId, activity.wakeId);
-      const internal = isInternalWakeId(activity.wakeId);
-      if (!internal) detailRows.push(['任务目标', isFirstActivation(activity) ? '首次活动' : task?.goal || '—']);
       detailRows.push(
         ['状态', status && <StatusView value={status} visible/>],
         ['开始', dateTime(activity.startedAt)], ['结束', dateTime(activity.finishedAt)],
       );
       if (activity.finishedAt) detailRows.push(['用时', duration(activity.startedAt, activity.finishedAt)]);
-      if (!internal) detailRows.push(['摘要', activity.summary || '没有留下摘要']);
-      if (selected.type === 'share' && !chatTarget(selected)) detailRows.push(['分享原文', '不可用']);
-      const code = wake?.lastErrorCode || (task?.waitReason === 'CIRCUIT_BREAKER' ? task.endReason || 'TASK_CIRCUIT_BREAKER' : null);
-      if (code && !internal) detailRows.push(['原因', errorDescriptions.get(code) || '活动暂时无法继续。']);
+      if (selected.type === 'share') detailRows.push(['分享原文', activity.sharedMessage?.content ?? '不可用']);
       if (wake) detailRows.push(isFirstActivation(wake)
         ? ['来自', `首次活动 · ${dateTime(wake.scheduledAt)}`]
-        : ['来自安排', `${dateTime(wake.scheduledAt)} · ${wakeText(wake)}`]);
+        : [wake.kind === 'budget_resume' ? '来自' : '来自安排', `${dateTime(wake.scheduledAt)} · ${wakeText(wake)}`]);
     } else if (selected.wake) {
       const wake = selected.wake;
       detailRows.push(
         isFirstActivation(wake) ? ['类型', '首次活动'] : ['安排', wakeText(wake)], ['预定时间', dateTime(wake.scheduledAt)],
         ['安排于', dateTime(wake.createdAt)], ['状态', status && <StatusView value={status} visible/>],
       );
-      if (wake.lastErrorCode) detailRows.push(['原因', errorDescriptions.get(wake.lastErrorCode) || '这次安排执行失败。']);
     } else if (selected.roleActivity) {
       detailRows.push(
         ['请求停止', dateTime(selected.roleActivity.requestedAt)],
@@ -742,7 +749,7 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
               </Disclosure>
             </div>}
           {(roleError || feed.error) && <div className="feed-error" role={roleError || feed.initialFailure ? 'alert' : undefined}>
-            {roleError || feed.error}
+            {roleError ? '暂时无法读取角色，请重试。' : feed.error}
             <Button size="sm" busy={roleError ? retryingRoles : refreshRequest?.feed !== undefined}
               aria-disabled={!roleError && refreshRequest !== null && refreshRequest.feed === undefined ? true : undefined}
               onClick={roleError ? onRetryRoles : () => refresh('feed')}>重试</Button>
@@ -761,8 +768,7 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
             const role = roleFor(event.roleId);
             const status = showStatus(event);
             const activity = event.activity;
-            const task = taskFor(event.roleId, activity?.taskId);
-            const message = currentData?.messages[messageKey(event.roleId, activity?.sharedMessageId ?? '')];
+            const names = event.exchange ? exchangeNames(event.exchange) : null;
             const isNew = since.current !== null && Date.parse(event.at) > since.current && !seen.has(event.id);
             const time = timeLabel(event.at);
             const repeat = index > 0 && time === timeLabel(group.events[index - 1].at);
@@ -777,13 +783,13 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
                 }}>
                 <div className="feed-slip-main">
                   <div className="feed-event-title">
-                    {event.exchange ? <>
-                      <strong>{event.exchange.initiatorName}</strong><span>与</span><strong>{event.exchange.targetName}</strong>
+                    {event.exchange && names ? <>
+                      <strong>{names[0]}</strong><span>与</span><strong>{names[1]}</strong>
                       <span className="feed-turn-count">{event.exchange.turnCount} 轮</span>
                     </> : <><strong>{role?.displayName || '角色'}</strong><span>· {eventLabel(event)}</span></>}
                     {isNew && <span className="feed-new" data-fading={fading.has(event.id) || undefined}>新</span>}
                   </div>
-                  <EventContent event={event} message={message} task={task}/>
+                  <EventContent event={event} activityWake={wakeFor(event.roleId, activity?.wakeId)}/>
                 </div>
                 <div className="feed-event-end">
                   {status && (event.type !== 'share' || status.status === 'dirty') && <StatusView value={status}/>}
@@ -802,7 +808,7 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
         </div></div>
       </section>
     </div>
-    <Modal open={sheetOpen} title={selected ? `${eventLabel(selected)} · ${selected.exchange ? selected.exchange.initiatorName + ' 与 ' + selected.exchange.targetName : roleFor(selected.roleId)?.displayName || '角色'}` : '详情'}
+    <Modal open={sheetOpen} title={selected ? `${eventLabel(selected)} · ${selected.exchange ? exchangeNames(selected.exchange).join(' 与 ') : roleFor(selected.roleId)?.displayName || '角色'}` : '详情'}
       description={selected ? dateTime(selected.at) : undefined} source={source} className="feed-dialog"
       backdropClassName="feed-dialog-backdrop" onClose={() => setSheetOpen(false)} onExited={() => {
         if (!pendingChat.current) {

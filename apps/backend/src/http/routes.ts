@@ -825,14 +825,16 @@ export function registerApiRoutes(
   router.add(
     "DELETE",
     "/v1/roles/:roleId/windows/:windowId/messages/:messageId",
-    ({ params }): JsonResponse => ({
-      status: 200,
-      body: services.conversation.softDeleteLatestMessage(
-        params.roleId ?? "",
+    ({ params }): JsonResponse => {
+      const roleId = params.roleId ?? "";
+      const body = services.conversation.softDeleteLatestMessage(
+        roleId,
         params.windowId ?? "",
         params.messageId ?? "",
-      ),
-    }),
+      );
+      if (!body.alreadyDeleted && body.message.sender === "assistant") services.feedEvents.emit("activity", roleId);
+      return { status: 200, body };
+    },
   );
 
   router.add(
@@ -915,10 +917,13 @@ export function registerApiRoutes(
   router.add(
     "GET",
     "/v1/roles/:roleId/tasks",
-    ({ params }): JsonResponse => ({
-      status: 200,
-      body: { items: services.conversation.listTasks(params.roleId ?? "") },
-    }),
+    ({ params, url }): JsonResponse => {
+      const tasks = services.conversation.listTasks(params.roleId ?? "");
+      const items = url.searchParams.get("view") === "feed"
+        ? tasks.map(({ taskId, roleId, waitReason, awaitingReply }) => ({ taskId, roleId, waitReason, awaitingReply }))
+        : tasks;
+      return { status: 200, body: { items } };
+    },
   );
 
   router.add(
@@ -1023,7 +1028,9 @@ export function registerApiRoutes(
       return {
         status: 200,
         body: {
-          items: services.autonomy.listWakes(params.roleId ?? "", limit, offset),
+          items: url.searchParams.get("view") === "feed"
+            ? services.autonomy.listFeedWakes(params.roleId ?? "", limit, offset)
+            : services.autonomy.listWakes(params.roleId ?? "", limit, offset),
         },
       };
     },
@@ -1066,6 +1073,9 @@ export function registerApiRoutes(
         defaultValue: 100,
       });
       const offset = queryInt(url, "offset", { min: 0, max: 1_000_000_000, defaultValue: 0 });
+      if (url.searchParams.get("view") === "feed") {
+        return { status: 200, body: { items: services.autonomy.listFeedActivities(params.roleId ?? "", limit, offset) } };
+      }
       return {
         status: 200,
         body: {
