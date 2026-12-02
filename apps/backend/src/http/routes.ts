@@ -117,7 +117,11 @@ import { registerSceneImageRoutes } from "./scene-image-routes.js";
 import { registerImageServiceRoutes } from "./image-service-routes.js";
 import { registerVoiceRoutes } from "./voice-routes.js";
 import { registerVoiceServiceRoutes } from "./voice-service-routes.js";
-import { putWorldbooksSchema } from "../domain/worldbook.js";
+import {
+  parseImportedWorldbook,
+  parseWorldbookImportBodySchema,
+  putWorldbooksSchema,
+} from "../domain/worldbook.js";
 import { engineeringSettingsUpdate, type EngineeringPool } from "../mcp/engineering-pool.js";
 
 import type { MediaMaintenance } from '../application/media/media-maintenance.js';
@@ -300,11 +304,18 @@ export function registerApiRoutes(
   router.add("GET", "/v1/role-exchanges/:sessionId", ({ params }) => ({
     status: 200, body: services.conversation.exchanges.detail(params.sessionId ?? ""),
   }));
+  router.add("POST", "/v1/worldbooks/parse", async ({ request }): Promise<JsonResponse> => {
+    const body = parseBody(
+      parseWorldbookImportBodySchema,
+      await readJsonBody(request, 24 * 1024 * 1024),
+    );
+    return { status: 200, body: parseImportedWorldbook(body) };
+  });
   router.add("GET", "/v1/roles/:roleId/worldbooks", ({ params }) => ({
     status: 200, body: services.roles.getWorldbooks(params.roleId ?? ""),
   }));
   router.add("PUT", "/v1/roles/:roleId/worldbooks", async ({ params, request }) => {
-    // 支持最大 16 本、每本 64 条及 JSON 转义开销，其他接口维持原请求限额。
+    // 放开每本条目数限制后继续沿用 24 MiB 请求上限，避免大书保存被截断。
     const { expectedRevision, books } = parseBody(putWorldbooksSchema, await readJsonBody(request, 24 * 1024 * 1024));
     return { status: 200, body: services.roles.putWorldbooks(params.roleId ?? "", expectedRevision, books) };
   });

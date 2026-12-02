@@ -1,30 +1,41 @@
+import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { createHash } from "node:crypto";
+import { AppError } from "./errors.js";
+
+export const WORLDBOOK_BOOKS_MAX = 16;
+export const WORLDBOOK_TITLE_MAX = 80;
+export const WORLDBOOK_KEYWORDS_MAX = 16;
+export const WORLDBOOK_KEYWORD_MAX = 64;
+export const WORLDBOOK_CONTENT_MAX = 1800;
 
 const text = (limit: number) => z.string().trim().min(1).max(limit);
 const entrySchema = z.object({
   id: text(96),
-  title: text(80),
-  keywords: z.array(text(64)).min(1).max(16),
-  content: text(1800),
+  title: text(WORLDBOOK_TITLE_MAX),
+  keywords: z.array(text(WORLDBOOK_KEYWORD_MAX)).min(1).max(WORLDBOOK_KEYWORDS_MAX),
+  content: text(WORLDBOOK_CONTENT_MAX),
   enabled: z.boolean(),
   visibility: z.enum(["known", "author_only"]),
 }).strict();
 const bookSchema = z.object({
   id: text(96),
-  name: text(80),
+  name: text(WORLDBOOK_TITLE_MAX),
   enabled: z.boolean(),
-  entries: z.array(entrySchema).max(64),
+  entries: z.array(entrySchema),
 }).strict().refine(book => new Set(book.entries.map(entry => entry.id)).size === book.entries.length,
   { message: "同一本世界书内的条目 ID 须唯一" });
 
-export const worldbooksSchema = z.array(bookSchema).max(16).refine(
+export const worldbooksSchema = z.array(bookSchema).max(WORLDBOOK_BOOKS_MAX).refine(
   books => new Set(books.map(book => book.id)).size === books.length,
   { message: "世界书 ID 须唯一" },
 );
 export const putWorldbooksSchema = z.object({
   expectedRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   books: worldbooksSchema,
+}).strict();
+export const parseWorldbookImportBodySchema = z.object({
+  fileName: z.string().trim().max(260).optional(),
+  data: z.unknown(),
 }).strict();
 export type Worldbook = z.infer<typeof bookSchema>;
 export interface WorldbookSnapshot { revision: number; books: Worldbook[] }
@@ -39,41 +50,364 @@ export interface WorldbookMatch {
 export type WorldbookSelection = Omit<WorldbookMatch, "content" | "title"> & {
   status: "included" | "budget_omitted";
 };
+export interface WorldbookImportNoticeItem {
+  title: string;
+  reason: string;
+}
+export interface WorldbookDisabledByRuleItem {
+  entryId: string;
+  title: string;
+  reasons: string[];
+}
+export interface WorldbookImportResult {
+  book: Worldbook | null;
+  importedCount: number;
+  disabledByRuleCount: number;
+  disabledByRuleDetails: WorldbookDisabledByRuleItem[];
+  adjustedDetails: WorldbookImportNoticeItem[];
+  skippedDetails: WorldbookImportNoticeItem[];
+}
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+/** 按 UTF-16 安全截断标签字段，避免拆断代理对。设定正文绝不调用此函数。 */
+function clipUtf16(value: string, maxLength: number): string {
+  const trimmed = value.trim();
+  if (trimmed.length <= maxLength) return trimmed;
+  let end = maxLength;
+  const last = trimmed.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return trimmed.slice(0, end).trim();
+}
+
+function extractRawKeywords(value: unknown): string[] {
+  const items = Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string")
+    : typeof value === "string"
+      ? value.split(/[,，\n]/u)
+      : [];
+  const deduped: string[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    const keyword = item.trim();
+    if (!keyword || seen.has(keyword)) continue;
+    seen.add(keyword);
+    deduped.push(keyword);
+  }
+  return deduped;
+}
+
+function resolveDisplayTitle(entry: Record<string, unknown>, fallbackKeyword: string | undefined, index: number): string {
+  for (const raw of [entry.title, entry.comment, entry.name, entry.memo]) {
+    if (typeof raw === "string" && raw.trim()) return raw.trim();
+  }
+  if (fallbackKeyword?.trim()) return fallbackKeyword.trim();
+  return `未命名条目 ${index + 1}`;
+}
+
+function normalizeBookEntries(
+  rawEntries: readonly unknown[],
+  options: {
+    defaultVisibility: "known" | "author_only";
+    deterministicId: boolean;
+    requireKeysArray: boolean;
+  },
+): {
+  entries: Worldbook["entries"];
+  disabledByRuleDetails: WorldbookDisabledByRuleItem[];
+  adjustedDetails: WorldbookImportNoticeItem[];
+  skippedDetails: WorldbookImportNoticeItem[];
+} {
+  const entries: Worldbook["entries"] = [];
+  const disabledByRuleDetails: WorldbookDisabledByRuleItem[] = [];
+  const adjustedDetails: WorldbookImportNoticeItem[] = [];
+  const skippedDetails: WorldbookImportNoticeItem[] = [];
+  const seen = new Set<string>();
+
+  for (const [index, item] of rawEntries.entries()) {
+    const entry = asRecord(item);
+    if (!entry) {
+      if (!options.requireKeysArray) {
+        skippedDetails.push({ title: `条目 ${index + 1}`, reason: "条目结构不是有效的 JSON 对象" });
+      }
+      continue;
+    }
+    if (options.requireKeysArray && !Array.isArray(entry.keys)) continue;
+
+    const rawKeywordsSource = entry.keywords ?? entry.keys ?? entry.key;
+    const rawKeywords = extractRawKeywords(rawKeywordsSource);
+    const displayTitle = clipUtf16(resolveDisplayTitle(entry, rawKeywords[0], index), WORLDBOOK_TITLE_MAX);
+    const validKeywords = rawKeywords.filter(key => key.length <= WORLDBOOK_KEYWORD_MAX);
+    const droppedOverlong = rawKeywords.length - validKeywords.length;
+    if (validKeywords.length === 0) {
+      if (!options.requireKeysArray) {
+        skippedDetails.push({
+          title: displayTitle,
+          reason: droppedOverlong > 0
+            ? `关键词长度均超过 ${WORLDBOOK_KEYWORD_MAX} 字符`
+            : entry.constant === true
+              ? "仅常驻且缺少关键词，无法按关键词触发"
+              : "缺少有效关键词",
+        });
+      }
+      continue;
+    }
+
+    const keywords = options.requireKeysArray
+      ? validKeywords
+      : validKeywords.slice(0, WORLDBOOK_KEYWORDS_MAX);
+    if (!options.requireKeysArray && (droppedOverlong > 0 || validKeywords.length > WORLDBOOK_KEYWORDS_MAX)) {
+      const notes: string[] = [];
+      if (droppedOverlong > 0) notes.push(`${droppedOverlong} 个超长关键词（>${WORLDBOOK_KEYWORD_MAX} 字）已忽略`);
+      if (validKeywords.length > WORLDBOOK_KEYWORDS_MAX) notes.push(`关键词超过 ${WORLDBOOK_KEYWORDS_MAX} 个，已保留前 ${WORLDBOOK_KEYWORDS_MAX} 个`);
+      adjustedDetails.push({ title: displayTitle, reason: notes.join("；") });
+    }
+
+    const content = typeof entry.content === "string" ? entry.content.trim() : "";
+    if (!content) {
+      if (!options.requireKeysArray) skippedDetails.push({ title: displayTitle, reason: "设定正文为空" });
+      continue;
+    }
+    if (content.length > WORLDBOOK_CONTENT_MAX) {
+      if (!options.requireKeysArray) {
+        skippedDetails.push({
+          title: displayTitle,
+          reason: `正文 ${content.length} 字，超过 ${WORLDBOOK_CONTENT_MAX} 字上限（不截断正文）`,
+        });
+      }
+      continue;
+    }
+
+    const ruleReasons: string[] = [];
+    if (entry.constant === true) ruleReasons.push("常驻(constant)");
+    if (entry.use_regex === true) ruleReasons.push("正则(use_regex)");
+    if (entry.selective === true) ruleReasons.push("选择条件(selective)");
+    const rawEnabled = entry.enabled !== false && entry.disable !== true;
+    const enabled = rawEnabled && ruleReasons.length === 0;
+    const visibility: "known" | "author_only" = entry.visibility === "known"
+      ? "known"
+      : entry.visibility === "author_only"
+        ? "author_only"
+        : options.defaultVisibility;
+
+    let baseId: string;
+    if (options.deterministicId) {
+      const identity = typeof entry.id === "string" || Number.isSafeInteger(entry.id)
+        ? JSON.stringify(["id", entry.id]) : JSON.stringify(["keys", entry.name, entry.keys]);
+      baseId = "card-entry-" + createHash("sha256").update(identity).digest("hex").slice(0, 24);
+    } else {
+      const rawId = typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : "";
+      baseId = rawId && rawId.length <= 96 ? rawId : `wb-entry-${randomUUID()}`;
+    }
+
+    const candidate = entrySchema.safeParse({
+      id: baseId,
+      title: displayTitle,
+      keywords,
+      content,
+      enabled,
+      visibility,
+    });
+    if (!candidate.success) {
+      if (!options.requireKeysArray) {
+        skippedDetails.push({ title: displayTitle, reason: "条目字段不符合格式约束" });
+      }
+      continue;
+    }
+
+    let uniqueId = baseId;
+    if (seen.has(uniqueId)) {
+      if (options.deterministicId) {
+        for (let suffix = 2; seen.has(uniqueId); suffix++) uniqueId = `${baseId}-${suffix}`;
+      } else {
+        uniqueId = `wb-entry-${randomUUID()}`;
+      }
+    }
+    seen.add(uniqueId);
+    entries.push({ ...candidate.data, id: uniqueId });
+    if (rawEnabled && ruleReasons.length > 0) {
+      disabledByRuleDetails.push({ entryId: uniqueId, title: displayTitle, reasons: ruleReasons });
+    }
+  }
+
+  return { entries, disabledByRuleDetails, adjustedDetails, skippedDetails };
 }
 
 /** 兼容卡片内嵌的字符书。缺少角色知情标记的材料先保存在作者区，原卡完整保留。 */
 export function embeddedWorldbook(value: unknown): Worldbook | undefined {
   const source = asRecord(value);
   if (!source || !Array.isArray(source.entries)) return undefined;
-  const entries: Worldbook["entries"] = [];
-  const seen = new Set<string>();
-  for (const item of source.entries) {
-    if (entries.length >= 64) break;
-    const entry = asRecord(item);
-    if (!entry || !Array.isArray(entry.keys)) continue;
-    const identity = typeof entry.id === "string" || Number.isSafeInteger(entry.id)
-      ? JSON.stringify(["id", entry.id]) : JSON.stringify(["keys", entry.name, entry.keys]);
-    const id = "card-entry-" + createHash("sha256").update(identity).digest("hex").slice(0, 24);
-    const candidate = entrySchema.safeParse({
-      id,
-      title: entry.name || entry.keys[0],
-      content: entry.content, keywords: entry.keys,
-      enabled: entry.enabled !== false && entry.selective !== true && entry.use_regex !== true && entry.constant !== true,
-      visibility: entry.visibility === "known" ? "known" : "author_only",
+  const { entries } = normalizeBookEntries(source.entries, {
+    defaultVisibility: "author_only",
+    deterministicId: true,
+    requireKeysArray: true,
+  });
+  if (!entries.length) return undefined;
+  const name = text(WORLDBOOK_TITLE_MAX).safeParse(source.name);
+  return { id: "card-worldbook", name: name.success ? name.data : "角色卡世界书", enabled: true, entries };
+}
+
+function collectDictEntries(record: Record<string, unknown>): unknown[] | null {
+  const keys = Object.keys(record);
+  if (keys.length === 0) return [];
+  const sortedKeys = [...keys].sort((a, b) => {
+    const na = Number(a);
+    const nb = Number(b);
+    if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
+    if (Number.isFinite(na)) return -1;
+    if (Number.isFinite(nb)) return 1;
+    return 0;
+  });
+  const values = sortedKeys.map(key => record[key]);
+  // 对象字典模式下各条目应当至少是一个非空记录，避免误把普通键值配置当世界书。
+  if (!values.some(value => asRecord(value) !== undefined)) return null;
+  return values;
+}
+
+function unwrapImportedSource(data: unknown, fileName?: string | undefined): {
+  rawEntries: unknown[];
+  name: string;
+  enabled: boolean;
+} {
+  const baseFileName = (fileName ?? "").replace(/\.json$/iu, "").trim();
+  const rootRecord = asRecord(data);
+
+  if (rootRecord) {
+    if (Array.isArray(rootRecord.books)) {
+      if (rootRecord.books.length === 0) {
+        throw new AppError(
+          400,
+          "WORLDBOOK_IMPORT_EMPTY",
+          "文件中的世界书列表为空，没有可导入的世界书。",
+        );
+      }
+      if (rootRecord.books.length > 1) {
+        throw new AppError(
+          400,
+          "WORLDBOOK_IMPORT_MULTI_BOOK",
+          "检测到包含多本世界书的文件，当前支持按单本世界书 JSON 导入。",
+        );
+      }
+      return unwrapImportedSource(rootRecord.books[0], fileName);
+    }
+
+    const wrappedBook = asRecord(rootRecord.book);
+    if (wrappedBook) {
+      return unwrapImportedSource(wrappedBook, fileName);
+    }
+
+    const nestedData = asRecord(rootRecord.data);
+    const embeddedBook = asRecord(nestedData?.character_book) ?? asRecord(rootRecord.character_book);
+    if (embeddedBook) {
+      const cardNameRaw = typeof nestedData?.name === "string"
+        ? nestedData.name.trim()
+        : typeof rootRecord.name === "string"
+          ? rootRecord.name.trim()
+          : "";
+      const cardBookName = typeof embeddedBook.name === "string" && embeddedBook.name.trim()
+        ? embeddedBook.name.trim()
+        : cardNameRaw
+          ? `${cardNameRaw}的世界书`
+          : baseFileName || "角色卡世界书";
+      const embeddedEntries = Array.isArray(embeddedBook.entries)
+        ? embeddedBook.entries
+        : asRecord(embeddedBook.entries)
+          ? collectDictEntries(embeddedBook.entries as Record<string, unknown>)
+          : null;
+      if (embeddedEntries) {
+        return {
+          rawEntries: embeddedEntries,
+          name: clipUtf16(cardBookName, WORLDBOOK_TITLE_MAX) || "角色卡世界书",
+          enabled: embeddedBook.enabled === false ? false : true,
+        };
+      }
+    }
+
+    if (Array.isArray(rootRecord.entries)) {
+      const explicitName = typeof rootRecord.name === "string" && rootRecord.name.trim()
+        ? rootRecord.name.trim()
+        : baseFileName || "导入的世界书";
+      return {
+        rawEntries: rootRecord.entries,
+        name: clipUtf16(explicitName, WORLDBOOK_TITLE_MAX) || "导入的世界书",
+        enabled: rootRecord.enabled === false ? false : true,
+      };
+    }
+
+    const dictRecord = asRecord(rootRecord.entries);
+    if (dictRecord) {
+      const collected = collectDictEntries(dictRecord);
+      if (collected) {
+        const explicitName = typeof rootRecord.name === "string" && rootRecord.name.trim()
+          ? rootRecord.name.trim()
+          : baseFileName || "导入的世界书";
+        return {
+          rawEntries: collected,
+          name: clipUtf16(explicitName, WORLDBOOK_TITLE_MAX) || "导入的世界书",
+          enabled: rootRecord.enabled === false ? false : true,
+        };
+      }
+    }
+  } else if (Array.isArray(data)) {
+    const looksLikeEntries = data.length === 0 || data.some(item => {
+      const record = asRecord(item);
+      return Boolean(record && ("content" in record || "keywords" in record || "keys" in record || "key" in record));
     });
-    if (candidate.success) {
-      let uniqueId = id;
-      for (let suffix = 2; seen.has(uniqueId); suffix++) uniqueId = `${id}-${suffix}`;
-      seen.add(uniqueId);
-      entries.push({ ...candidate.data, id: uniqueId });
+    if (looksLikeEntries) {
+      return {
+        rawEntries: data,
+        name: clipUtf16(baseFileName || "导入的世界书", WORLDBOOK_TITLE_MAX) || "导入的世界书",
+        enabled: true,
+      };
     }
   }
-  if (!entries.length) return undefined;
-  const name = text(80).safeParse(source.name);
-  return { id: "card-worldbook", name: name.success ? name.data : "角色卡世界书", enabled: true, entries };
+
+  throw new AppError(
+    400,
+    "WORLDBOOK_IMPORT_UNRECOGNIZED",
+    "未识别到世界书数据（请检查是否为世界书 JSON 或包含 character_book 的角色卡）。",
+  );
+}
+
+/**
+ * 解析独立导入的世界书 JSON（DL-227）：
+ * 兼容 SillyTavern 字典/数组、含 character_book 的角色卡及 Nowadays 导出格式；
+ * 主动导入的未标注条目默认归入角色知道，常驻/正则/选择条件保留并默认停用，超长正文跳过不截断。
+ */
+export function parseImportedWorldbook(input: { fileName?: string | undefined; data: unknown }): WorldbookImportResult {
+  const { rawEntries, name, enabled } = unwrapImportedSource(input.data, input.fileName);
+  const { entries, disabledByRuleDetails, adjustedDetails, skippedDetails } = normalizeBookEntries(rawEntries, {
+    defaultVisibility: "known",
+    deterministicId: false,
+    requireKeysArray: false,
+  });
+
+  if (rawEntries.length > 0 && entries.length === 0) {
+    return {
+      book: null,
+      importedCount: 0,
+      disabledByRuleCount: 0,
+      disabledByRuleDetails: [],
+      adjustedDetails,
+      skippedDetails,
+    };
+  }
+
+  return {
+    book: {
+      id: `wb-book-${randomUUID()}`,
+      name,
+      enabled,
+      entries,
+    },
+    importedCount: entries.length,
+    disabledByRuleCount: disabledByRuleDetails.length,
+    disabledByRuleDetails,
+    adjustedDetails,
+    skippedDetails,
+  };
 }
 
 const normalize = (value: string) => value.normalize("NFKC").toLowerCase();

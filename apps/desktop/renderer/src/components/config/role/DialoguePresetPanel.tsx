@@ -76,6 +76,14 @@ function previewSnippet(text: string): string {
   return compacted.length > 44 ? `${compacted.slice(0, 44)}…` : compacted;
 }
 
+function formatJsonSample(raw: string): string {
+  try {
+    return JSON.stringify(JSON.parse(raw), null, 2);
+  } catch {
+    return raw;
+  }
+}
+
 function PresetToggleRow({
   title,
   subtitle,
@@ -527,7 +535,7 @@ export function DialoguePresetPanel({ roleId, active, guardWrite, onDraftChange 
       title = systemDetails.storyMode.title;
       subtitle = '系统能力 · 对话叙事方式';
       body = (
-        <div className="config-preset-detail">
+        <div className="ui-modal-content config-preset-detail">
           <p>{systemDetails.storyMode.summary}</p>
           <div className="config-preset-detail-section">
             <h4>普通轮次注入指令</h4>
@@ -543,13 +551,13 @@ export function DialoguePresetPanel({ roleId, active, guardWrite, onDraftChange 
       title = systemDetails.guardrails.title;
       subtitle = '系统场景约束（仅在启用至少 1 项场景能力时生效）';
       body = (
-        <div className="config-preset-detail">
+        <div className="ui-modal-content config-preset-detail">
           <p>{systemDetails.guardrails.intro}</p>
-          <ol className="config-preset-detail-rules">
+          <ul className="config-preset-detail-rules">
             {systemDetails.guardrails.rules.map((rule, idx) => (
               <li key={idx}>{rule}</li>
             ))}
-          </ol>
+          </ul>
         </div>
       );
     } else if (inspectTarget.kind === 'builtin_group') {
@@ -559,7 +567,7 @@ export function DialoguePresetPanel({ roleId, active, guardWrite, onDraftChange 
         ? '内置场景分组 · 随每轮对话自动更新并展示在对话情景页'
         : '内置场景分组 · 模型绝对只读，仅由用户在对话情景页维护';
       body = (
-        <div className="config-preset-detail">
+        <div className="ui-modal-content config-preset-detail">
           <p>{detail.summary}</p>
           <div className="config-preset-detail-section">
             <h4>包含字段</h4>
@@ -572,7 +580,7 @@ export function DialoguePresetPanel({ roleId, active, guardWrite, onDraftChange 
           {detail.promptSample ? (
             <div className="config-preset-detail-section">
               <h4>模型更新结构示例</h4>
-              <pre className="config-preset-detail-pre">{detail.promptSample}</pre>
+              <pre className="config-preset-detail-pre" data-code="true">{formatJsonSample(detail.promptSample)}</pre>
             </div>
           ) : null}
         </div>
@@ -586,7 +594,7 @@ export function DialoguePresetPanel({ roleId, active, guardWrite, onDraftChange 
           ? `${ITEM_KIND_LABEL.custom_scene} · 随剧情更新并展示于对话情景页`
           : `${ITEM_KIND_LABEL.tag_capture} · 流式隐藏剥离并展示于对话情景页`;
       body = (
-        <div className="config-preset-detail">
+        <div className="ui-modal-content config-preset-detail">
           {item.customSchema ? (
             <dl className="config-preset-detail-kv">
               <div><dt>字段键名</dt><dd><code>{item.customSchema.key}</code></dd></div>
@@ -620,9 +628,9 @@ export function DialoguePresetPanel({ roleId, active, guardWrite, onDraftChange 
         onClose={() => setInspectTarget(null)}
       >
         {body}
-        <div className="config-preset-detail-actions">
+        <footer className="ui-dialog-actions">
           <Button size="sm" onClick={() => setInspectTarget(null)}>关闭</Button>
-        </div>
+        </footer>
       </Modal>
     );
   };

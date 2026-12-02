@@ -531,21 +531,47 @@ html[data-motion="reduced"] .studio-shell:is([data-page="role-config"],[data-pag
 .config-preset-item-fieldset legend{padding:0 6px;font-size:var(--nd-semantic-type-caption-size);line-height:var(--nd-semantic-type-caption-line);color:var(--cfg-muted);font-weight:var(--nd-semantic-type-emphasis)}
 .config-preset-item-head,.config-preset-item-subgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:var(--nd-semantic-space-label-field)}
 .config-preset-item-controls{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--nd-semantic-space-icon-label)}
-.config-preset-editor-switch{display:inline-flex;align-items:center;gap:var(--nd-semantic-space-icon-label);font-size:var(--nd-semantic-type-control-size);line-height:var(--nd-semantic-type-control-line)}
-[data-ui-theme="xiacheng"] .config-preset-editor-switch .ui-switch{width:auto;padding:0}
-.config-preset-editor-switch .ui-switch :is(.ui-switch-label,.ui-switch-value){display:none}
+.config-preset-editor-switch,.config-worldbook-modal-switch{display:inline-flex;align-items:center;gap:var(--nd-semantic-space-icon-label);font-size:var(--nd-semantic-type-control-size);line-height:var(--nd-semantic-type-control-line)}
+[data-ui-theme="xiacheng"] :is(.config-preset-editor-switch,.config-worldbook-modal-switch) .ui-switch{width:auto;padding:0}
+:is(.config-preset-editor-switch,.config-worldbook-modal-switch) .ui-switch :is(.ui-switch-label,.ui-switch-value){display:none}
 .config-preset-item-order{display:flex;flex-wrap:wrap;align-items:center;gap:var(--nd-semantic-space-icon-label)}
 .config-preset-skip-details{font-size:var(--nd-semantic-type-caption-size);line-height:var(--nd-semantic-type-caption-line);color:var(--cfg-muted)}
 .config-preset-skip-details summary{cursor:pointer;padding-block:4px}
 .config-preset-skip-list{margin:4px 0 0;padding-left:18px;font-size:var(--nd-semantic-type-caption-size);line-height:var(--nd-semantic-type-caption-line);color:var(--cfg-muted)}
-.config-preset-detail{display:grid;gap:var(--nd-semantic-space-field-group)}
+.ui-modal-panel:is(.config-preset-detail-modal,.config-worldbook-modal){display:grid;grid-template-rows:auto minmax(0,1fr) auto;width:min(640px,100%);overflow:hidden}
+[data-ui-theme="xiacheng"] .ui-modal-panel:is(.config-preset-detail-modal,.config-worldbook-modal) .ui-modal-header{padding:var(--nd-semantic-space-field-group) var(--nd-component-modal-padding);border-bottom:1px solid var(--nd-semantic-color-line-decorative);align-items:flex-start}
+[data-ui-theme="xiacheng"] .ui-modal-panel:is(.config-preset-detail-modal,.config-worldbook-modal) .ui-modal-header p{margin:4px 0 0}
+[data-ui-theme="xiacheng"] .ui-modal-panel:is(.config-preset-detail-modal,.config-worldbook-modal) .ui-modal-content{display:grid;align-content:start;gap:var(--nd-semantic-space-field-group);min-block-size:0;padding:var(--nd-semantic-space-field-group) var(--nd-component-modal-padding);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+[data-ui-theme="xiacheng"] .ui-modal-panel:is(.config-preset-detail-modal,.config-worldbook-modal) .ui-dialog-actions{padding:var(--nd-semantic-space-label-field) var(--nd-component-modal-padding);border-top:1px solid var(--nd-semantic-color-line-decorative);margin:0}
 .config-preset-detail p{margin:0;line-height:var(--nd-semantic-type-body-line)}
 .config-preset-detail-section{display:grid;gap:var(--nd-semantic-space-icon-label)}
 .config-preset-detail-section h4{margin:0;font-size:var(--nd-semantic-type-caption-size);line-height:var(--nd-semantic-type-caption-line);color:var(--nd-semantic-color-text-muted);font-weight:var(--nd-semantic-type-emphasis)}
-.config-preset-detail-pre{margin:0;padding:var(--nd-semantic-space-label-field) var(--nd-semantic-space-field-group);border:1px solid var(--nd-semantic-color-line-decorative);border-radius:var(--nd-semantic-radius-action);background:var(--nd-semantic-color-canvas);font-family:inherit;font-size:var(--nd-semantic-type-body-size);line-height:var(--nd-semantic-type-body-line);white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto}
-.config-preset-detail-rules,.config-preset-detail-list{margin:0;padding-left:20px;display:grid;gap:var(--nd-semantic-space-icon-label);line-height:var(--nd-semantic-type-body-line)}
-.config-preset-detail-kv{margin:0;display:grid;gap:var(--nd-semantic-space-icon-label)}
+.config-preset-detail-pre{margin:0;padding:var(--nd-semantic-space-label-field) var(--nd-semantic-space-field-group);border:1px solid var(--nd-semantic-color-line-decorative);border-radius:var(--nd-semantic-radius-action);background:var(--nd-semantic-color-canvas);font-family:inherit;font-size:var(--nd-semantic-type-body-size);line-height:var(--nd-semantic-type-body-line);white-space:pre-wrap;overflow-wrap:anywhere}
+.config-preset-detail-pre[data-code="true"]{font-family:var(--nd-semantic-font-code);font-size:var(--nd-semantic-type-caption-size);line-height:var(--nd-semantic-type-caption-line)}
+.config-preset-detail-rules{margin:0;padding:0;list-style:none;display:grid;gap:var(--nd-semantic-space-icon-label);line-height:var(--nd-semantic-type-body-line)}
+.config-preset-detail-rules li{padding:var(--nd-semantic-space-icon-label) var(--nd-semantic-space-field-group);border:1px solid var(--nd-semantic-color-line-decorative);border-radius:var(--nd-semantic-radius-action);background:var(--nd-semantic-color-canvas)}
+.config-preset-detail-list{margin:0;padding-left:20px;display:grid;gap:var(--nd-semantic-space-icon-label);line-height:var(--nd-semantic-type-body-line)}
+.config-preset-detail-kv{margin:0;padding:var(--nd-semantic-space-label-field) var(--nd-semantic-space-field-group);border:1px solid var(--nd-semantic-color-line-decorative);border-radius:var(--nd-semantic-radius-action);background:var(--nd-semantic-color-canvas);display:grid;gap:var(--nd-semantic-space-icon-label)}
 .config-preset-detail-kv>div{display:grid;grid-template-columns:minmax(72px,auto) minmax(0,1fr);gap:var(--nd-semantic-space-icon-label);align-items:baseline}
 .config-preset-detail-kv dt{font-size:var(--nd-semantic-type-caption-size);line-height:var(--nd-semantic-type-caption-line);color:var(--nd-semantic-color-text-muted)}
 .config-preset-detail-kv dd{margin:0;overflow-wrap:anywhere}
-.config-preset-detail-actions{display:flex;justify-content:flex-end;margin-top:var(--nd-semantic-space-field-group)}
+.config-preset-detail-kv code{font-family:var(--nd-semantic-font-code);font-size:var(--nd-semantic-type-caption-size)}
+/* 角色级世界书清单、筛选与编辑弹窗（复用语义令牌与三段式弹窗框架） */
+.config-worldbook-book-row{padding:var(--nd-semantic-space-icon-label) var(--nd-semantic-space-label-field);border-radius:var(--nd-semantic-radius-action)}
+.config-worldbook-book-row:first-child{padding-top:var(--nd-semantic-space-icon-label)}
+.config-worldbook-book-row[data-selected="true"]{background:var(--nd-semantic-color-selection)}
+.config-worldbook-selected-bar{display:grid;gap:var(--nd-semantic-space-label-field);padding-top:var(--nd-semantic-space-label-field);border-top:1px solid var(--nd-semantic-color-line-decorative)}
+.config-worldbook-toolbar{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:var(--nd-semantic-space-icon-label)}
+.config-worldbook-toolbar .ui-search{min-height:var(--nd-semantic-size-compact);height:var(--nd-semantic-size-compact);box-sizing:border-box}
+.config-worldbook-toolbar .ui-search>.ui-input{height:auto;min-height:0;padding-block:0;border:0;box-shadow:none}
+@media (max-width:760px){.config-worldbook-toolbar{grid-template-columns:minmax(0,1fr) auto}}
+.config-worldbook-entry-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px;max-width:100%}
+.config-worldbook-badge{display:inline-flex;align-items:center;padding:1px 6px;border:1px solid var(--nd-semantic-color-line-decorative);border-radius:var(--nd-semantic-radius-chip);background:var(--nd-semantic-color-canvas);color:var(--nd-semantic-color-text-muted);font-size:var(--nd-semantic-type-caption-size);line-height:var(--nd-semantic-type-caption-line);white-space:nowrap}
+.config-worldbook-badge[data-tone="warning"]{background:var(--nd-semantic-color-warning-surface);color:var(--nd-semantic-color-warning);border-color:color-mix(in srgb,var(--nd-semantic-color-warning) 35%,transparent)}
+.config-worldbook-modal-body .field{display:grid;gap:var(--nd-semantic-space-field-hint);margin:0}
+.config-worldbook-modal-body .field-label{font-size:var(--nd-semantic-type-caption-size);line-height:var(--nd-semantic-type-caption-line);color:var(--nd-semantic-color-text-muted)}
+.config-worldbook-modal-body .ui-select{min-height:var(--nd-semantic-size-compact);height:var(--nd-semantic-size-compact)}
+.config-worldbook-modal-meta{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:var(--nd-semantic-space-field-group)}
+.config-worldbook-modal-switch{min-height:var(--nd-semantic-size-compact)}
+.config-worldbook-modal-actions{justify-content:space-between;flex-wrap:wrap;gap:var(--nd-semantic-space-icon-label)}
+.config-worldbook-modal-end{display:inline-flex;align-items:center;gap:var(--nd-semantic-space-icon-label);margin-left:auto}

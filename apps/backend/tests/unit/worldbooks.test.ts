@@ -158,3 +158,105 @@ test("旧角色卡内嵌条目在单独维护后可清空，展示人物卡原�
     assert.deepEqual(app.services.roles.getRole(roleId).definition.payload, payload);
   } finally { await fixture.close(); }
 });
+
+test("DL-227 取消单本 64 条上限并支持按角色隔离的独立世界书 JSON 导入", async () => {
+  const { embeddedWorldbook, parseImportedWorldbook } = await import("../../src/domain/worldbook.js");
+
+  // 1. 取消每本 64 条上限（80 条卡片内嵌书 & 独立导入均不截断在 64）。
+  const cardEntries = Array.from({ length: 80 }, (_, index) => ({
+    id: index + 1,
+    name: `内嵌条目-${index + 1}`,
+    keys: [`key_${index}`],
+    content: `内嵌内容-${index + 1}`,
+  }));
+  const cardBook = embeddedWorldbook({ name: "超限卡书", entries: cardEntries });
+  assert.equal(cardBook?.entries.length, 80);
+  assert.deepEqual(cardBook?.entries.map(item => item.visibility).slice(0, 2), ["author_only", "author_only"]);
+
+  // 2. 酒馆字典格式 JSON：未标知情默认 known、常驻/正则/选择条件保留但停用、缺词或超 1800 字不截断并记录跳过。
+  const stImport = parseImportedWorldbook({
+    fileName: "雾港风土记.json",
+    data: {
+      entries: {
+        "10": { uid: 10, key: ["尾声"], comment: "第十条", content: "排序应在第九条之后。", disable: false },
+        "0": { uid: 0, key: ["灯塔", "雾港"], comment: "灯塔守则", content: "雾夜亮起两盏绿灯。", disable: false },
+        "1": { uid: 1, key: ["暗门"], comment: "关着的条目", content: "原文就是停用的。", disable: true },
+        "2": { uid: 2, key: ["警戒"], comment: "常驻规则", content: "常驻条件条目默认停用。", constant: true, disable: false },
+        "3": { uid: 3, key: [], comment: "无词常驻", content: "没有触发关键词。", constant: true, disable: false },
+        "4": { uid: 4, key: ["超长正文"], comment: "超长设定", content: "字".repeat(1805), disable: false },
+        "5": {
+          uid: 5,
+          key: Array.from({ length: 20 }, (_, i) => `k${i}`),
+          comment: "过多关键词",
+          content: "保留前十六个关键词。",
+          disable: false,
+        },
+      },
+    },
+  });
+  assert.ok(stImport.book);
+  assert.equal(stImport.book.name, "雾港风土记");
+  assert.equal(stImport.importedCount, 5);
+  assert.deepEqual(stImport.book.entries.map(item => item.title), ["灯塔守则", "关着的条目", "常驻规则", "过多关键词", "第十条"]);
+  assert.equal(stImport.book.entries[0]!.visibility, "known");
+  assert.equal(stImport.book.entries[0]!.enabled, true);
+  assert.equal(stImport.book.entries[1]!.enabled, false);
+  assert.equal(stImport.book.entries[2]!.enabled, false);
+  assert.equal(stImport.disabledByRuleCount, 1);
+  assert.equal(stImport.disabledByRuleDetails[0]!.entryId, stImport.book.entries[2]!.id);
+  assert.equal(stImport.book.entries[3]!.keywords.length, 16);
+  assert.equal(stImport.adjustedDetails.length, 1);
+  assert.equal(stImport.skippedDetails.length, 2);
+  assert.match(stImport.skippedDetails[0]!.reason, /缺少关键词/);
+  assert.match(stImport.skippedDetails[1]!.reason, /1805 字，超过 1800 字上限/);
+
+  // 3. 角色卡 JSON 与 Nowadays 导出 JSON（保留显式 author_only），异常文件给出可读拒绝。
+  const cardJson = parseImportedWorldbook({
+    data: {
+      data: {
+        name: "夏澄",
+        character_book: {
+          entries: [
+            { keys: ["糖画"], content: "街角摊子。", visibility: "known" },
+            { keys: ["秘密"], content: "仅作者知晓。", visibility: "author_only" },
+            { keys: ["默认"], content: "主动导入未标默认可知。" },
+          ],
+        },
+      },
+    },
+  });
+  assert.equal(cardJson.book?.name, "夏澄的世界书");
+  assert.deepEqual(cardJson.book?.entries.map(item => item.visibility), ["known", "author_only", "known"]);
+  assert.throws(() => parseImportedWorldbook({ data: { prompts: [{ name: "preset" }] } }), /WORLDBOOK_IMPORT_UNRECOGNIZED|未识别/);
+
+  // 4. HTTP `/v1/worldbooks/parse` 解析并保存 80 条世界书至角色 A，角色 B 保持完全隔离。
+  const fixture = createFixture([]);
+  try {
+    const port = await listen(fixture.app.server, 0, "127.0.0.1");
+    const parseRes = await fetch(`http://127.0.0.1:${port}/v1/worldbooks/parse`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        fileName: "big-lore.json",
+        data: { entries: cardEntries },
+      }),
+    });
+    assert.equal(parseRes.status, 200);
+    const parsedBody = await parseRes.json() as { book: Worldbook; importedCount: number };
+    assert.equal(parsedBody.importedCount, 80);
+    assert.equal(parsedBody.book.entries.length, 80);
+
+    const putRes = await fetch(`http://127.0.0.1:${port}/v1/roles/${fixture.roleId}/worldbooks`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ expectedRevision: 0, books: [parsedBody.book] }),
+    });
+    assert.equal(putRes.status, 200);
+    const readA = await (await fetch(`http://127.0.0.1:${port}/v1/roles/${fixture.roleId}/worldbooks`)).json() as { books: Worldbook[] };
+    assert.equal(readA.books[0]!.entries.length, 80);
+
+    const other = fixture.app.services.roles.createRole({ displayName: "隔离对照", definition: { text: "独立" } });
+    const readB = await (await fetch(`http://127.0.0.1:${port}/v1/roles/${other.roleId}/worldbooks`)).json() as { books: Worldbook[] };
+    assert.deepEqual(readB.books, []);
+  } finally { await fixture.close(); }
+});

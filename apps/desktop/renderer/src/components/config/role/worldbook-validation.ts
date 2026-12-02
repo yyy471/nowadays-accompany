@@ -1,4 +1,4 @@
-/** 世界书草稿的提交前校验（DL-205）：按书 / 条目 / 字段拆分原因，供 Field 就地提示与首错定位。 */
+/** 世界书草稿的提交前校验与纯列表逻辑（DL-182、DL-205、DL-227）。 */
 
 export type WorldbookVisibility = 'known' | 'author_only';
 
@@ -12,10 +12,14 @@ export type WorldbookEntry = {
 };
 
 export type WorldbookBook = { id: string; name: string; enabled: boolean; entries: WorldbookEntry[] };
+export type WorldbookEntryFilter = 'all' | 'known' | 'author_only' | 'disabled';
 
-/** 与后端 `worldbook.ts` 的约束保持一致，避免前端放行后再被服务端拒绝。 */
+/** 与后端 `domain/worldbook.ts` 的边界保持一致（取消每本条目数上限）。 */
+export const WORLDBOOK_BOOKS_MAX = 16;
+export const WORLDBOOK_TITLE_MAX = 80;
 export const WORLDBOOK_KEYWORDS_MAX = 16;
 export const WORLDBOOK_KEYWORD_MAX = 64;
+export const WORLDBOOK_CONTENT_MAX = 1800;
 
 export type WorldbookField = 'name' | 'title' | 'keywords' | 'content';
 
@@ -30,28 +34,69 @@ export type WorldbookIssue = {
   message: string;
 };
 
+/** 校验单条世界书条目字段，供整书保存与编辑弹窗共用。 */
+export function worldbookEntryIssues(bookId: string, entry: WorldbookEntry): WorldbookIssue[] {
+  const issues: WorldbookIssue[] = [];
+  const title = entry.title.trim();
+  if (!title) {
+    issues.push({ bookId, entryId: entry.id, field: 'title', message: '请填写条目标题。' });
+  } else if (title.length > WORLDBOOK_TITLE_MAX) {
+    issues.push({
+      bookId,
+      entryId: entry.id,
+      field: 'title',
+      message: `条目标题最多 ${WORLDBOOK_TITLE_MAX} 个字符，当前 ${title.length} 个。`,
+    });
+  }
+  const keywords = entry.keywords.map(key => key.trim()).filter(Boolean);
+  if (keywords.length === 0) {
+    issues.push({ bookId, entryId: entry.id, field: 'keywords', message: '请至少填写一个关键词。' });
+  } else if (keywords.length > WORLDBOOK_KEYWORDS_MAX) {
+    issues.push({
+      bookId,
+      entryId: entry.id,
+      field: 'keywords',
+      message: `关键词最多 ${WORLDBOOK_KEYWORDS_MAX} 个，当前 ${keywords.length} 个。`,
+    });
+  } else if (keywords.some(key => key.length > WORLDBOOK_KEYWORD_MAX)) {
+    issues.push({
+      bookId,
+      entryId: entry.id,
+      field: 'keywords',
+      message: `每个关键词最多 ${WORLDBOOK_KEYWORD_MAX} 个字符。`,
+    });
+  }
+  const content = entry.content.trim();
+  if (!content) {
+    issues.push({ bookId, entryId: entry.id, field: 'content', message: '请填写设定正文。' });
+  } else if (content.length > WORLDBOOK_CONTENT_MAX) {
+    issues.push({
+      bookId,
+      entryId: entry.id,
+      field: 'content',
+      message: `设定正文最多 ${WORLDBOOK_CONTENT_MAX} 个字符，当前 ${content.length} 个。`,
+    });
+  }
+  return issues;
+}
+
 /** 列出草稿中所有不满足约束的字段；空草稿视为无问题。 */
 export function worldbookIssues(books: readonly WorldbookBook[]): WorldbookIssue[] {
   const issues: WorldbookIssue[] = [];
   for (const book of books) {
-    if (!book.name.trim()) {
+    const name = book.name.trim();
+    if (!name) {
       issues.push({ bookId: book.id, entryId: null, field: 'name', message: '请填写世界书名称。' });
+    } else if (name.length > WORLDBOOK_TITLE_MAX) {
+      issues.push({
+        bookId: book.id,
+        entryId: null,
+        field: 'name',
+        message: `世界书名称最多 ${WORLDBOOK_TITLE_MAX} 个字符，当前 ${name.length} 个。`,
+      });
     }
     for (const entry of book.entries) {
-      if (!entry.title.trim()) {
-        issues.push({ bookId: book.id, entryId: entry.id, field: 'title', message: '请填写条目标题。' });
-      }
-      const keywords = entry.keywords.map(key => key.trim()).filter(Boolean);
-      if (keywords.length === 0) {
-        issues.push({ bookId: book.id, entryId: entry.id, field: 'keywords', message: '请至少填写一个关键词。' });
-      } else if (keywords.length > WORLDBOOK_KEYWORDS_MAX) {
-        issues.push({ bookId: book.id, entryId: entry.id, field: 'keywords', message: `关键词最多 ${WORLDBOOK_KEYWORDS_MAX} 个，当前 ${keywords.length} 个。` });
-      } else if (keywords.some(key => key.length > WORLDBOOK_KEYWORD_MAX)) {
-        issues.push({ bookId: book.id, entryId: entry.id, field: 'keywords', message: `每个关键词最多 ${WORLDBOOK_KEYWORD_MAX} 个字符。` });
-      }
-      if (!entry.content.trim()) {
-        issues.push({ bookId: book.id, entryId: entry.id, field: 'content', message: '请填写设定正文。' });
-      }
+      issues.push(...worldbookEntryIssues(book.id, entry));
     }
   }
   return issues;
@@ -65,4 +110,112 @@ export function worldbookFieldError(
   field: WorldbookField,
 ): string | undefined {
   return issues.find(issue => issue.bookId === bookId && issue.entryId === entryId && issue.field === field)?.message;
+}
+
+/** 汇总单本世界书的条目规模与知情分布。 */
+export function summarizeWorldbook(book: Pick<WorldbookBook, 'entries'>): {
+  total: number;
+  known: number;
+  authorOnly: number;
+  enabled: number;
+  disabled: number;
+} {
+  let known = 0;
+  let enabled = 0;
+  for (const entry of book.entries) {
+    if (entry.visibility === 'known') known += 1;
+    if (entry.enabled) enabled += 1;
+  }
+  const total = book.entries.length;
+  return {
+    total,
+    known,
+    authorOnly: total - known,
+    enabled,
+    disabled: total - enabled,
+  };
+}
+
+/** 按筛选维度与标题／关键词／正文关键词过滤条目。 */
+export function filterWorldbookEntries(
+  entries: readonly WorldbookEntry[],
+  query: string,
+  filter: WorldbookEntryFilter,
+): WorldbookEntry[] {
+  const needle = query.trim().toLowerCase();
+  return entries.filter(entry => {
+    if (filter === 'known' && entry.visibility !== 'known') return false;
+    if (filter === 'author_only' && entry.visibility !== 'author_only') return false;
+    if (filter === 'disabled' && entry.enabled) return false;
+    if (!needle) return true;
+    return (
+      entry.title.toLowerCase().includes(needle) ||
+      entry.keywords.some(key => key.toLowerCase().includes(needle)) ||
+      entry.content.toLowerCase().includes(needle)
+    );
+  });
+}
+
+/** 规范化单条数据（裁剪首尾空白并去重关键词）。 */
+export function sanitizeWorldbookEntry(entry: WorldbookEntry): WorldbookEntry {
+  return {
+    ...entry,
+    title: entry.title.trim(),
+    content: entry.content.trim(),
+    keywords: [...new Set(entry.keywords.map(key => key.trim()).filter(Boolean))],
+  };
+}
+
+/** 规范化整份草稿以便提交保存。 */
+export function sanitizeWorldbookDraftForSave(books: readonly WorldbookBook[]): WorldbookBook[] {
+  return books.map(book => ({
+    ...book,
+    name: book.name.trim(),
+    entries: book.entries.map(sanitizeWorldbookEntry),
+  }));
+}
+
+/** 序列化单本世界书为标准导出 JSON（可无损再次导入）。 */
+export function serializeWorldbookExport(book: WorldbookBook): string {
+  const normalizedName = book.name.trim() || '未命名世界书';
+  return JSON.stringify(
+    {
+      format: 'nowadays-worldbook-v1',
+      book: {
+        name: normalizedName,
+        enabled: book.enabled,
+        entries: book.entries.map(item => {
+          const entry = sanitizeWorldbookEntry(item);
+          return {
+            title: entry.title,
+            keywords: entry.keywords,
+            content: entry.content,
+            enabled: entry.enabled,
+            visibility: entry.visibility,
+          };
+        }),
+      },
+    },
+    null,
+    2,
+  );
+}
+
+/** 生成跨平台安全的文件名。 */
+export function worldbookExportFileName(name: string): string {
+  const cleaned = name.trim().replace(/[\\/:*?"<>|]/gu, '_').slice(0, WORLDBOOK_TITLE_MAX).trim();
+  return `${cleaned || '世界书'}.json`;
+}
+
+export function entryKeywordsSummary(keywords: readonly string[], limit = 3): string {
+  const cleaned = keywords.map(key => key.trim()).filter(Boolean);
+  if (cleaned.length === 0) return '暂无关键词';
+  if (cleaned.length <= limit) return cleaned.join('、');
+  return `${cleaned.slice(0, limit).join('、')} 等 ${cleaned.length} 个`;
+}
+
+export function previewEntryContent(text: string, maxLength = 48): string {
+  const compacted = text.replace(/\s+/gu, ' ').trim();
+  if (!compacted) return '';
+  return compacted.length > maxLength ? `${compacted.slice(0, maxLength)}…` : compacted;
 }

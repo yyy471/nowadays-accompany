@@ -19,6 +19,16 @@ const node = process.execPath;
 const imagePath = xiachengPortraitFixture;
 const invalidImagePath = path.join(temp, 'bad.png');
 fs.writeFileSync(invalidImagePath, 'invalid image');
+const worldbookImportPath = path.join(temp, 'island-lore.json');
+fs.writeFileSync(worldbookImportPath, JSON.stringify({
+  name: '导入海岛录',
+  entries: {
+    '0': { key: ['潮汐', '礁石'], comment: '潮汐时刻', content: '每逢初一十五涨大潮。', constant: false, disable: false },
+    '1': { key: ['禁区'], comment: '灯塔禁区', content: '常驻条件规则。', constant: true, disable: false },
+    '2': { key: [], comment: '无词常驻', content: '没有关键词。', constant: true, disable: false },
+    '3': { key: ['超长'], comment: '超长设定', content: '长'.repeat(1805), disable: false },
+  },
+}));
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(fn) { let last; for (const start = Date.now(); Date.now() - start < 25000;) { try { const value = await fn(); if (value) return value; } catch (error) { last = error; } await delay(100); } throw Error(`等待超时: ${last || ''}`); }
 let backend, electron, ws, backendLog = '', electronLog = '', nextId = 0, base = '';
@@ -31,36 +41,60 @@ const json = body => ({ method: 'POST', headers: { 'content-type': 'application/
 async function verifyWorldbooks(roleId, otherRoleId) {
   const route = `/v1/roles/${roleId}/worldbooks`;
   const openBooks = () => openSheet(element(`${editor} button[aria-label="编辑世界书"]`), '编辑世界书');
-  const field = label => `[...document.querySelectorAll('.config-sheet .field-label')].find(node=>node.textContent===${JSON.stringify(label)})?.control`;
-  const fill = async (label, value) => {
-    const control = field(label);
+  const modal = '.ui-modal-panel.config-worldbook-modal';
+  const sheetField = label => `[...document.querySelectorAll('.config-sheet .field-label')].find(node=>node.textContent===${JSON.stringify(label)})?.control`;
+  const modalField = label => `[...document.querySelectorAll('${modal} .field-label')].find(node=>node.textContent===${JSON.stringify(label)})?.control`;
+  const fillSheet = async (label, value) => {
+    const control = sheetField(label);
     await until(() => ev(`!!(${control})`));
     await ev(setValue(control, value));
   };
+  const fillModal = async (label, value) => {
+    const control = modalField(label);
+    await until(() => ev(`!!(${control})`));
+    await ev(setValue(control, value));
+  };
+  const bookSwitch = label => `[...document.querySelectorAll('${sheet} .config-worldbook-book-row [role=switch]')].find(el=>(el.getAttribute('aria-label')||'').includes(${JSON.stringify(label)}))`;
+  const entryTrigger = label => `[...document.querySelectorAll('${sheet} .config-worldbook-entry-row button.config-preset-row-trigger')].find(el=>el.querySelector('strong')?.textContent.trim()===${JSON.stringify(label)})`;
   const save = () => click(element(`${sheet} .config-save-btn`));
   const closed = () => until(() => ev(`!${element(sheet)}`));
+
   await tab('扩展');
   await openBooks();
-  await click(button('添加世界书', sheet));
-  await fill('书名', '海岸记录');
-  await click(button('添加条目', sheet));
-  await fill('条目标题', '海港');
-  await fill('关键词', '海港\n灯塔');
-  await fill('设定正文', '潮汐表贴在门边');
-  await click(button('添加条目', sheet));
+  await click(button('新建世界书', sheet));
+  await fillSheet('书名', '海岸记录');
+
+  // 点击「新增条目」弹出三段式编辑器；校验通过才写入当前草稿。
+  await click(button('新增条目', sheet));
+  await until(() => ev(`!!document.querySelector('${modal}')`));
+  await fillModal('条目标题', '海港');
+  await fillModal('关键词', '海港\n灯塔');
+  await fillModal('设定正文', '潮汐表贴在门边');
+  await click(button('确定', modal));
+  await until(() => ev(`!document.querySelector('${modal}')`));
+
+  // 第二条空标题点击「确定」：在弹窗内就地标错并聚焦，不得污染草稿或后端。
   const booksBeforeInvalidSubmit = (await request(route)).books;
-  const saveButton = element(`${sheet} .config-save-btn`);
-  assert.equal(await ev(`${saveButton}.disabled`), false, '缺字段时仍可提交以就地标错');
-  await click(saveButton);
-  await until(() => ev(`${element(sheet)}?.innerText.includes('请填写条目标题。')`), 'worldbook-inline-error');
-  await until(() => ev(`document.activeElement === ${field('条目标题')}`), 'worldbook-invalid-focus');
-  assert.equal(await ev(`${field('条目标题')}?.getAttribute('aria-invalid')`), 'true', '条目标题应就地标错');
+  await click(button('新增条目', sheet));
+  await until(() => ev(`!!document.querySelector('${modal}')`));
+  await click(button('确定', modal));
+  await until(() => ev(`document.querySelector('${modal}')?.innerText.includes('请填写条目标题。')`), 'worldbook-inline-error');
+  await until(() => ev(`document.activeElement === ${modalField('条目标题')}`), 'worldbook-invalid-focus');
+  assert.equal(await ev(`${modalField('条目标题')}?.getAttribute('aria-invalid')`), 'true', '条目标题应就地标错');
   assert.deepEqual((await request(route)).books, booksBeforeInvalidSubmit, '校验失败不得写入世界书');
-  await fill('条目标题', '暗号');
-  await fill('关键词', '灯塔');
-  await fill('设定正文', '作者笔记');
-  await fill('角色知情范围', 'author_only');
-  await click(element(`${sheet} [aria-label="启用此条目"]`));
+  await fillModal('条目标题', '暗号');
+  await fillModal('关键词', '灯塔');
+  await fillModal('设定正文', '作者笔记');
+  await fillModal('角色知情范围', 'author_only');
+  await click(element(`${modal} [role="switch"]`));
+  await click(button('确定', modal));
+  await until(() => ev(`!document.querySelector('${modal}')`));
+
+  // 列表使用纯滑块，不重复展示「已开启/已关闭」。
+  const sheetText = await ev(`${element(sheet)}.innerText`);
+  assert.equal(sheetText.includes('已开启') || sheetText.includes('已关闭'), false, '世界书列表开关不应重复显示已开启/已关闭');
+  assert.ok(sheetText.includes('仅作者可见'), '仅作者可见条目应保留区分标记');
+
   await save();
   await closed();
   const first = await request(route);
@@ -69,26 +103,84 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   assert.deepEqual(known.keywords, ['海港', '灯塔']);
   assert.deepEqual([known.visibility, secret.visibility, secret.enabled], ['known', 'author_only', false]);
   assert.deepEqual((await request(`/v1/roles/${otherRoleId}/worldbooks`)).books, []);
+
+  // 筛选搜索、三段式弹窗几何、整本开关与从弹窗内移除条目。
   await openBooks();
-  await click(element(`${sheet} [aria-label="启用整本世界书"]`));
-  await fill('选择条目', secret.id);
-  await click(button('移除条目', sheet));
+  await click(bookSwitch('海岸记录'));
+  await ev(setValue(element(`${sheet} .config-worldbook-toolbar input[type=search]`), '暗号'));
+  await until(() => ev(`document.querySelectorAll('${sheet} .config-worldbook-entry-row').length === 1`));
+  await click(entryTrigger('暗号'));
+  await until(() => ev(`!!document.querySelector('${modal}')`));
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 720, height: 540, deviceScaleFactor: 1, mobile: false });
+  await delay(120);
+  const compactModalBox = await ev(`(() => {
+    const panel = document.querySelector('${modal}');
+    const header = panel.querySelector('.ui-modal-header').getBoundingClientRect();
+    const content = getComputedStyle(panel.querySelector('.ui-modal-content'));
+    const footer = panel.querySelector('.ui-dialog-actions').getBoundingClientRect();
+    const p = panel.getBoundingClientRect();
+    return { padLeft: parseFloat(content.paddingLeft), padRight: parseFloat(content.paddingRight), headerBottom: header.bottom, footerBottom: footer.bottom, panelBottom: p.bottom };
+  })()`);
+  assert.ok(compactModalBox.padLeft >= 20 && compactModalBox.padRight >= 20, JSON.stringify(compactModalBox));
+  assert.ok(compactModalBox.headerBottom < compactModalBox.footerBottom && compactModalBox.footerBottom <= compactModalBox.panelBottom + 1, JSON.stringify(compactModalBox));
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  await click(button('移除条目', modal));
+  await until(() => ev(`!document.querySelector('${modal}')`));
   await save();
   await closed();
   const second = await request(route);
   assert.equal(second.books[0].enabled, false);
   assert.deepEqual(second.books[0].entries, [known]);
+
+  // 版本冲突保留未保存草稿，再读取最新版本；然后移除此书。
   await openBooks();
-  await fill('书名', '未保存的书名');
+  await fillSheet('书名', '未保存的书名');
   await request(route, { ...json({ expectedRevision: second.revision, books: [{ ...second.books[0], name: '另一窗口的书名' }] }), method: 'PUT' });
   await save();
   await until(() => ev(`!!${button('读取最新版本', sheet)}`));
-  assert.equal(await ev(`(${field('书名')}).value`), '未保存的书名');
+  assert.equal(await ev(`(${sheetField('书名')}).value`), '未保存的书名');
   await click(button('读取最新版本', sheet));
   await click(element('.config-sheet-confirm .danger'));
   await closed();
   await openBooks();
-  await until(() => ev(`(${field('书名')})?.value==='另一窗口的书名'`));
+  await until(() => ev(`(${sheetField('书名')})?.value==='另一窗口的书名'`));
+  await click(button('移除这本书', sheet));
+  await save();
+  await closed();
+  assert.deepEqual((await request(route)).books, []);
+
+  // 真文件上传导入 JSON：默认角色知道、常驻/正则停用、缺词与超长跳过明细，导出与角色隔离。
+  await openBooks();
+  await cmd('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: temp }).catch(() => {});
+  const doc = await cmd('DOM.getDocument');
+  const fileInputNode = await cmd('DOM.querySelector', { nodeId: doc.root.nodeId, selector: `${sheet} input[type=file]` });
+  assert.ok(fileInputNode.nodeId, '世界书导入文件控件');
+  await cmd('DOM.setFileInputFiles', { nodeId: fileInputNode.nodeId, files: [worldbookImportPath] });
+  await until(() => ev(`${element(sheet)}?.innerText.includes('已导入「导入海岛录」')`));
+  await click(element(`${sheet} .config-preset-skip-details summary`));
+  const importText = await ev(`${element(sheet)}.innerText`);
+  assert.ok(importText.includes('跳过 2 条'), importText);
+  assert.ok(importText.includes('1 条含常驻/正则/选择条件已默认停用'), importText);
+  assert.ok(importText.includes('规则默认停用'), importText);
+  assert.ok(importText.includes('超过 1800 字上限'), importText);
+  await click(button('导出 JSON', sheet));
+  await until(() => ev(`${element(sheet)}?.innerText.includes('已导出「导入海岛录.json」')`));
+  await save();
+  await closed();
+  const importedSaved = await request(route);
+  assert.equal(importedSaved.books.length, 1);
+  assert.equal(importedSaved.books[0].name, '导入海岛录');
+  assert.deepEqual(
+    importedSaved.books[0].entries.map(item => ({ title: item.title, visibility: item.visibility, enabled: item.enabled })),
+    [
+      { title: '潮汐时刻', visibility: 'known', enabled: true },
+      { title: '灯塔禁区', visibility: 'known', enabled: false },
+    ],
+  );
+  assert.deepEqual((await request(`/v1/roles/${otherRoleId}/worldbooks`)).books, [], '导入世界书必须按角色严格隔离');
+
+  // 清理导入测试书以便后续测试不受影响。
+  await openBooks();
   await click(button('移除这本书', sheet));
   await save();
   await closed();
@@ -114,9 +206,34 @@ async function verifyDialoguePresets(roleId, otherRoleId) {
   assert.equal(initialSheetText.includes('对话页显示'), false, '内置场景分组不应拆分出对话页显示开关');
   assert.equal(initialSheetText.includes('已开启') || initialSheetText.includes('已关闭'), false, '预设列表开关不应重复显示已开启/已关闭');
 
-  // 点击系统能力行可弹出查看实际内容的小窗。
+  // 点击系统能力行可弹出查看实际内容的小窗（含对齐留白、头部/底部边界与无重复序号）。
   await click(rowTrigger('防穿帮与防复读约束'));
-  await until(() => ev("document.querySelector('.ui-modal-panel[aria-modal=true]')?.innerText.includes('1. 空间与物理连续性')"));
+  await until(() => ev("document.querySelector('.ui-modal-panel.config-preset-detail-modal')?.innerText.includes('1. 空间与物理连续性')"));
+  const readModalBox = () => ev(`(() => {
+    const panel = document.querySelector('.ui-modal-panel.config-preset-detail-modal');
+    const header = panel.querySelector('.ui-modal-header').getBoundingClientRect();
+    const content = panel.querySelector('.ui-modal-content');
+    const contentStyle = getComputedStyle(content);
+    const footer = panel.querySelector('.ui-dialog-actions').getBoundingClientRect();
+    const p = panel.getBoundingClientRect();
+    return {
+      text: panel.innerText,
+      padLeft: parseFloat(contentStyle.paddingLeft),
+      padRight: parseFloat(contentStyle.paddingRight),
+      headerBottom: header.bottom,
+      footerBottom: footer.bottom,
+      panelBottom: p.bottom,
+    };
+  })()`);
+  const modalBox = await readModalBox();
+  assert.ok(modalBox.padLeft >= 20 && modalBox.padRight >= 20, JSON.stringify(modalBox));
+  assert.ok(modalBox.headerBottom < modalBox.footerBottom && modalBox.footerBottom <= modalBox.panelBottom + 1, JSON.stringify(modalBox));
+  assert.equal(modalBox.text.includes('1. 1.'), false, modalBox.text);
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 720, height: 540, deviceScaleFactor: 1, mobile: false });
+  await delay(120);
+  const compactModalBox = await readModalBox();
+  assert.ok(compactModalBox.headerBottom < compactModalBox.footerBottom && compactModalBox.footerBottom <= compactModalBox.panelBottom + 1, JSON.stringify(compactModalBox));
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   await click(element('.ui-modal-panel [aria-label="关闭弹窗"]'));
   await until(() => ev("!document.querySelector('.ui-modal-panel[aria-modal=true]')"));
 
