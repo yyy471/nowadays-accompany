@@ -50,11 +50,15 @@ import type { RoleAccess } from "../role/role-access.js";
 import { inspectImage } from "./image-inspect.js";
 import { FakeSceneImageGenerator } from "../../scene/fake-generator.js";
 import { FixedSceneImagePlanner } from "../../scene/fixed-planner.js";
-import { availableSceneImageLayers } from "../../scene/comfyui-generator.js";
+import {
+  availableSceneImageLayers,
+  resolveSceneImageGenerationPrompt,
+} from "../../scene/comfyui-generator.js";
 
 const MAX_SCENE_IMAGE_BYTES = 32 * 1024 * 1024;
 const MAX_REFERENCE_BYTES = 8 * 1024 * 1024;
 const MAX_PROMPT_CHARS = 2000;
+const MAX_CUSTOM_PROMPT_CHARS = 8000;
 const MAX_ERROR_SUMMARY_CHARS = 500;
 const MAX_CONTEXT_MESSAGES = 4;
 const DEFAULT_GENERATION_TIMEOUT_MS = 180_000;
@@ -85,6 +89,8 @@ export interface SceneImageServiceOptions {
 export interface RequestSceneImageInput {
   idempotencyKey: string;
   layerMode?: SceneImageLayerMode;
+  /** 手工修改后的完整正向提示词；传入后跳过模型规划并原样送入生图。 */
+  prompt?: string;
 }
 
 export interface SceneImageRequestResult {
@@ -225,6 +231,17 @@ export class SceneImageService {
         { roleId },
       );
     }
+    const customPrompt =
+      input.prompt === undefined ? undefined : input.prompt.trim();
+    if (customPrompt !== undefined && customPrompt.length === 0) {
+      throw new SceneImagePlanInvalidError("画面提示词为空");
+    }
+    if (
+      customPrompt !== undefined &&
+      customPrompt.length > MAX_CUSTOM_PROMPT_CHARS
+    ) {
+      throw new SceneImagePlanInvalidError("画面提示词过长");
+    }
     // 重放已有幂等请求不启动新的调用，即使服务维护中也应返回原任务。
     // 此处只读；真正创建时仍由 createTask 的事务与唯一索引兜底。
     const existing = this.roleAccess.withStore(roleId, (storage) => {
@@ -264,10 +281,22 @@ export class SceneImageService {
       const first = segments[0]!;
       const last = segments.at(-1)!;
       // 图生图在接收事务里固定当时的服饰参考图；之后热替换只影响后续任务。
-      const pinnedConfig =
+      const baseConfig =
         config?.settings?.modelType === "img2img"
           ? { ...config, pinnedReferences: pinnedReferencesFrom(db, roleId) }
           : config;
+      const pinnedConfig =
+        customPrompt === undefined
+          ? baseConfig
+          : {
+              version: 1 as const,
+              settings: baseConfig?.settings ?? null,
+              service: baseConfig?.service ?? null,
+              ...(baseConfig?.pinnedReferences
+                ? { pinnedReferences: baseConfig.pinnedReferences }
+                : {}),
+              customPrompt,
+            };
       return store.createTask({
         roleId,
         windowId,
@@ -704,16 +733,6 @@ export class SceneImageService {
       );
       return;
     }
-    const planning = this.roleAccess.withStore(roleId, (storage) =>
-      new SceneImageStore(storage.business.db, roleId).markPlanning(
-        taskId,
-        this.nowIso(),
-      ),
-    );
-    if (planning === null) {
-      return;
-    }
-
     const outfitInput: SceneImageOutfitInput =
       prepared.outfit === null
         ? {
@@ -729,49 +748,78 @@ export class SceneImageService {
             hasCharacterReference: !!prepared.pinnedReference || prepared.reference !== null,
           };
     const context: SceneImageContextMessage[] = prepared.context;
+    const customPrompt = prepared.config?.customPrompt;
     let plan: SceneImagePlanRecord;
-    try {
-      plan = normalizePlan(
-        await raceWithSignal(
-          this.planner.plan(
-            {
-              roleId,
-              windowId,
-              messageId: task.messageId,
-              trigger: task.trigger,
-              executionId: task.executionId,
-              content: prepared.content,
-              segments,
-              outfit: outfitInput,
-              ...(prepared.textAnchors ? { textAnchors: prepared.textAnchors } : {}),
-              context,
-              requestedLayerMode:
-                task.trigger === "manual" ? task.layerMode : null,
-              ...(prepared.sceneSnapshot
-                ? { sceneSnapshot: prepared.sceneSnapshot }
-                : {}),
-            },
-            signal,
-          ),
-          signal,
+    if (customPrompt !== undefined) {
+      plan = {
+        description: customPrompt,
+        finalPrompt: customPrompt,
+        rawPrompt: true,
+        layerMode: task.layerMode,
+        startSegmentId: segments[0]!.segmentId,
+        endSegmentId: segments.at(-1)!.segmentId,
+      };
+    } else {
+      const planning = this.roleAccess.withStore(roleId, (storage) =>
+        new SceneImageStore(storage.business.db, roleId).markPlanning(
+          taskId,
+          this.nowIso(),
         ),
-        task,
-        segments,
       );
-    } catch (error) {
-      if (task.trigger === "auto" && error instanceof SceneImageNotSelected) {
-        this.roleAccess.withStore(roleId, storage => new SceneImageStore(storage.business.db, roleId).failTask(
-          taskId, "SCENE_IMAGE_AUTO_NOT_SELECTED", error.message, this.nowIso(), "skipped"));
+      if (planning === null) {
         return;
       }
-      this.settle(
-        roleId,
-        taskId,
-        errorCodeOf(error, "SCENE_IMAGE_PLAN_FAILED"),
-        messageOf(error),
-        signal,
-      );
-      return;
+      try {
+        const planned = normalizePlan(
+          await raceWithSignal(
+            this.planner.plan(
+              {
+                roleId,
+                windowId,
+                messageId: task.messageId,
+                trigger: task.trigger,
+                executionId: task.executionId,
+                content: prepared.content,
+                segments,
+                outfit: outfitInput,
+                ...(prepared.textAnchors ? { textAnchors: prepared.textAnchors } : {}),
+                context,
+                requestedLayerMode:
+                  task.trigger === "manual" ? task.layerMode : null,
+                ...(prepared.sceneSnapshot
+                  ? { sceneSnapshot: prepared.sceneSnapshot }
+                  : {}),
+              },
+              signal,
+            ),
+            signal,
+          ),
+          task,
+          segments,
+        );
+        const finalPrompt = resolveSceneImageGenerationPrompt({
+          settings: prepared.config?.settings,
+          layerMode: planned.layerMode,
+          outfitId: outfitInput.outfitId,
+          prompt: planned.description,
+          cast: planned.cast,
+        });
+        plan = { ...planned, finalPrompt };
+      } catch (error) {
+        if (task.trigger === "auto" && error instanceof SceneImageNotSelected) {
+          this.roleAccess.withStore(roleId, storage => new SceneImageStore(storage.business.db, roleId).failTask(
+            taskId, "SCENE_IMAGE_AUTO_NOT_SELECTED", error.message, this.nowIso(), "skipped"));
+          return;
+        }
+        this.settle(
+          roleId,
+          taskId,
+          errorCodeOf(error, "SCENE_IMAGE_PLAN_FAILED"),
+          messageOf(error),
+          signal,
+        );
+        return;
+      }
     }
 
     const generating = this.roleAccess.withStore(roleId, (storage) =>
@@ -814,7 +862,8 @@ export class SceneImageService {
       if (plan.layerMode === "full_scene" && prepared.referenceError) throw prepared.referenceError;
       const generatingCall = this.generator.generate({
           roleId,
-          prompt: plan.description,
+          prompt: plan.rawPrompt ? (plan.finalPrompt ?? plan.description) : plan.description,
+          ...(plan.rawPrompt ? { rawPrompt: true } : {}),
           ...(plan.cast === undefined ? {} : { cast: plan.cast }),
           layerMode: plan.layerMode,
           outfit: {

@@ -22,7 +22,6 @@ type Props = {
   currentId: string;
   visit: number;
   onSelect: (id: string) => void;
-  onOpenSettings: () => void;
   /** 父层统一注入的活动状态；关系页不自行读取，未注入时只显示角色顺序。 */
   activities?: Record<string, 'active' | 'stopping' | 'stopped'>;
 };
@@ -67,7 +66,7 @@ function TicketPortrait({ name, url, failed, loading, fallbackLabel, onFail }: {
   return fallbackLabel ? <div className="portrait-empty">{fallbackLabel}</div> : null;
 }
 
-export function Relations({ roles, loading, error, retrying, onRetry, currentId, visit, onSelect, onOpenSettings, activities }: Props) {
+export function Relations({ roles, loading, error, retrying, onRetry, currentId, visit, onSelect, activities }: Props) {
   const { preset } = useThemePreset();
   const motion = useMotionPolicy();
   useThemeTransitionStrategy(exlibrisThemeTransition);
@@ -451,8 +450,7 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
         <footer className="sheet-footer">
           {coverError ? <><span role="status">{roles.length ? '暂时无法更新，仍显示上次的内容。' : '角色资料暂时无法更新。'}</span>
             <Button size="sm" busy={retrying || loadingPacket} onClick={retryCover}>重试</Button></>
-            : <><span>{roles.length ? `${roles.length} 位角色` : missingRoleName}</span>
-              <button type="button" className="footer-hint" onClick={onOpenSettings}>打开角色配置</button></>}
+            : <span>{roles.length ? `${roles.length} 位角色` : missingRoleName}</span>}
           <span className="sheet-code">本地藏页 / {pageCode}</span>
         </footer>
       </div>

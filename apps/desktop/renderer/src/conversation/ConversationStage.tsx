@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { PerformanceSnapshot, PerfScene } from './performance';
 import type { PerfRow } from './history';
 import { spriteForRow } from './window-model';
+import { shouldAdvanceFromClick } from './advance';
 import { IconButton, useMotionPolicy } from '../ui';
 import { PhotoDevelopment } from '../ui/photo-development';
 
@@ -110,8 +111,11 @@ export function ConversationStage({
   onExpand,
   sceneExpanded = false,
   frameLoading = false,
-  regenerating, sceneFailure,
+  regenerating,
+  sceneFailure,
   characterFrame,
+  canAdvance = false,
+  onAdvance,
 }: {
   snapshot: PerformanceSnapshot;
   current: PerfRow | null;
@@ -126,14 +130,16 @@ export function ConversationStage({
   waitingText?: string;
   /** 外观缺项提示（如缺少主页立绘或差分）。在舞台上就地呈现，不额外占用对话行。 */
   notice?: string | null;
-  onDismiss: () => void;
+  /** 父层预解码好的句段角色图；回看冻结时父层不更新该值。 */
+  onDismiss?: () => void;
   onExpand?: (scene: PerfScene) => void;
   sceneExpanded?: boolean;
   frameLoading?: boolean;
   regenerating: boolean;
   sceneFailure?: string | null;
-  /** 父层预解码好的句段角色图；回看冻结时父层不更新该值。 */
   characterFrame?: StageCharacterFrame | null;
+  canAdvance?: boolean;
+  onAdvance?: () => void;
 }) {
   const policy = useMotionPolicy();
   const visible = visibleScene;
@@ -174,9 +180,17 @@ export function ConversationStage({
       return next;
     });
   };
+  const advanceFromStageClick = (event: React.MouseEvent<HTMLElement>) => {
+    if (!canAdvance || !onAdvance) return;
+    const selection = window.getSelection();
+    const hasSelection = selection !== null && !selection.isCollapsed;
+    if (!shouldAdvanceFromClick(event.target, hasSelection)) return;
+    onAdvance();
+  };
   return <section className="dialogue-stage" data-scene={visible?.mode ?? ''} data-scene-expanded={sceneExpanded || undefined}
     data-full-scene={showFullScene || undefined} data-full-scene-ready={fullSceneReady || undefined}
-    data-stage-loading={frameLoading || undefined} aria-label="背景与角色独立的演出画布">
+    data-stage-loading={frameLoading || undefined} data-can-advance={canAdvance ? 'true' : undefined}
+    onClick={advanceFromStageClick} aria-label="背景与角色独立的演出画布">
     <CrossfadeLayer className="dialogue-background" src={backgroundSrc} sceneAsset={full ? null : sceneAsset} alt="" onReady={src => { if (!full && src === sceneAsset) setReadySceneAsset(src); }} />
     {directUrl
       ? <div className="dialogue-character" aria-hidden="true">
@@ -194,11 +208,10 @@ export function ConversationStage({
     {/* 外观缺项提示贴在舞台左下角，仍可被看见，但不单独占据对话区的行（DL/G3）。 */}
     {notice ? <p className="dialogue-stage-note" role="status">{notice}</p> : null}
     <div key={showCue ? current?.id : undefined} className="dialogue-stage-cue" aria-hidden="true" data-live={showCue ? 'cue' : ''} />
-    {/* 生成、查看与重画仍在所属回复末尾，舞台仅提供画面操作。 */}
-    {visible ? <div className="dialogue-scene-actions">
-      {sceneAsset && readySceneAsset === sceneAsset && failedFullSceneAsset !== sceneAsset && onExpand
-        ? <IconButton icon="expand" label="展开画面" size={16} aria-haspopup="dialog" onClick={() => onExpand(visible)} /> : null}
-      <IconButton icon="close" label="收起过场图" size={16} className="dialogue-scene-dismiss" onClick={onDismiss} />
-    </div> : null}
+    {/* 生成、查看/收起与重画均在所属回复末尾；舞台右上角仅保留展开按钮（DL-228）。 */}
+    {visible && sceneAsset && readySceneAsset === sceneAsset && failedFullSceneAsset !== sceneAsset && onExpand
+      ? <div className="dialogue-scene-actions">
+        <IconButton icon="expand" label="展开画面" size={16} aria-haspopup="dialog" onClick={() => onExpand(visible)} />
+      </div> : null}
   </section>;
 }

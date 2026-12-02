@@ -1,8 +1,12 @@
-# 项目当前状态与基线（2026-12-02）
+# 项目当前状态与基线（2026-12-03）
 
 本文件集中维护当前开发状态、待办事项与最新验收基线，替代过去堆在 `AGENTS.md` 顶部的历史流水账。历史过程细节请直接查看 `archive/` 下各专项复核与实施记录。
 
 ## 1. 当前结论概览
+
+**DL-228 界面控件语言统一与对话／过场图交互修订已实施（离线及 Electron 假服务回归通过，待独立复核与真实模型／ComfyUI 联调）。** 落地内容包括：1）全部 `<Select>` 与角色切换 `<select>`（含 `.ui-select` 与 `.config-role-switch`）统一改为基于 `appearance: base-select` 与 `::picker(select)` 的昼夜纸墨下拉框，补齐 `hasOpenSelectPicker()` 守卫避免 `Escape` 误关闭外层 `Modal` / `Sheet`；2）移除关系藏书票底栏「打开角色配置」按钮；3）扩大对话页点击推进区域至左侧立绘／舞台与下方输入／推进区（`.dialogue-chat`），并支持全局按空格键或 `Enter` 推进（屏蔽输入、按钮、菜单与浮层）；4）初次生成过场图默认直接请求 `full_scene`（「人物与背景」，不可用时自动回退 `background`），回复末尾按真实阶段展示「检查配置 → 提交请求 → 排队等待 → 调用模型规划场景 → 绘制过场图」进度，点击消息末尾查看图标打开后支持再次点击收起，左侧场景区右上角仅保留「展开画面」；5）「重新生成过场图」弹窗预填完整正向提示词（后端 `plan.finalPrompt`），支持手工修改后跳过模型规划直接出图（`rawPrompt`）或重新调用模型规划。见 [DL-228](./161-digital-life-direction-decisions.md#dl-228-界面控件语言统一与对话过场图交互修订修订-dl-189dl-215)。
+
+- **DL-228 离线自验范围（`realServiceCalls=0`）**：后端 `typecheck` 及 5 组过场图集成测试 **69/69** 通过（全量离线单测 `944/946`，余 2 项既有时间竞态与既有互聊期待正则 `workspace-and-transfer-http.test.ts:252`、`role-exchanges.test.ts` 与本次改动无关）；渲染器 `check`（46 CSS / 0 违规）+ **342/342** + 构建、桌面壳 **40/40**、8 项定向 Electron E2E（`workflow-real-backend-chain`、`relations-desktop`、`dl206-stage-frame`、`dialogue-layout`、`settings-workspace`、`settings-sheet-focus`、`settings-real-backend`、`token-usage`）与文档/仓库巡检均通过。
 
 **DL-227 角色级世界书去限、JSON 导入／导出与清单弹窗已实施，待独立复核。** 取消每本世界书 **64 条**最大条目数上限（维持单角色 16 本、正文 1800 字、单条 1–16 关键词及单轮 6 条 / 4000 字注入边界）；新增 `POST /v1/worldbooks/parse` 支持 SillyTavern 字典／数组格式、含 `character_book` 角色卡 JSON 及 Nowadays 导出 JSON 导入当前角色草稿（按角色隔离；主动导入未标条目默认「角色知道」，常驻/正则/选择条件保留但默认停用，缺词与超 1800 字正文不截断并在明细列出）。桌面端「角色配置 → 扩展 → 世界书」改版为「书本清单 + 搜索筛选条目清单（单开关、单本导出 JSON）+ 三段式编辑弹窗」。见 [世界书与个人经历](./specs/storage-memory-and-autonomy.md#311-世界书与个人经历dl-182dl-227) 与 [DL-227](./161-digital-life-direction-decisions.md#dl-227-角色级独立世界书-json-导入不限条数与清单弹窗交互补充修订-dl-182)。
 

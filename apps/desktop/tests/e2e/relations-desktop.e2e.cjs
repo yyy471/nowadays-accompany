@@ -172,6 +172,7 @@ async function verifyRefresh() {
   json(refreshResponse, { state: { outfitId: 'o', mood: '已更新的近况', ...profileFields }, stateVersion: 2, updatedAt: now });
   await until(() => ev("document.querySelector('.rail-identity')?.textContent.includes('已更新的近况') && !document.querySelector('[aria-label=刷新藏页]').hasAttribute('aria-busy')"));
   assert.doesNotMatch(await ev("document.querySelector('.sheet-footer').textContent"), /仍显示上次的内容/);
+  assert.equal(await ev("document.querySelector('.sheet-footer .footer-hint')"), null, '关系页底栏不再显示打开角色配置');
 }
 async function verifyCorrectionLayout() {
   await cmd('Emulation.setDeviceMetricsOverride', { width: 720, height: 540, deviceScaleFactor: 1, mobile: false });

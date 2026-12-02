@@ -15,7 +15,6 @@ export interface SceneImageOptionsView {
 
 export type InitialSceneAction =
   | { kind: 'direct'; mode: SceneLayerMode }
-  | { kind: 'choose' }
   | { kind: 'none' };
 
 /** 过滤未知标识与重复项，避免后端新增取值时把界面带到无效分支。 */
@@ -33,22 +32,16 @@ export function normalizeSceneLayers(layers: unknown): SceneLayerMode[] {
 }
 
 /**
- * 首次点击生成图标时决定处理方式（DL-189）：
+ * 首次点击生成图标时决定处理方式（DL-228 修订 DL-189）：
  * - 无可用图层：`none`，由界面就地提示原因；
- * - 只有一种图层：直接使用该图层；
- * - 两种图层都可用且舞台同时具备立绘与背景：弹出「只换背景／人物与背景」；
- * - 两种图层可用但缺少舞台素材：优先直接生成「人物与背景」，不可用再退回「只换背景」。
- *
- * `stageHasSprite` 为当前舞台是否具备立绘；背景由页面主题常驻，不单独判断。
+ * - 其余情况直接默认请求「人物与背景」（`full_scene`），仅当其不可用时回退「只换背景」（`background`）。
  */
 export function chooseInitialSceneAction(
   layers: unknown,
-  stageHasSprite: boolean,
+  _stageHasSprite?: boolean,
 ): InitialSceneAction {
   const available = normalizeSceneLayers(layers);
   if (available.length === 0) return { kind: 'none' };
-  if (available.length === 1) return { kind: 'direct', mode: available[0] };
-  if (stageHasSprite) return { kind: 'choose' };
   const mode: SceneLayerMode = available.includes('full_scene') ? 'full_scene' : available[0];
   return { kind: 'direct', mode };
 }

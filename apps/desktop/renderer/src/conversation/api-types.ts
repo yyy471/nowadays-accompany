@@ -54,6 +54,8 @@ export type SceneLayerMode = 'background' | 'full_scene';
 
 export interface ScenePlanView {
   description: string;
+  finalPrompt?: string;
+  rawPrompt?: boolean;
   layerMode: SceneLayerMode;
   startSegmentId: string;
   endSegmentId: string;

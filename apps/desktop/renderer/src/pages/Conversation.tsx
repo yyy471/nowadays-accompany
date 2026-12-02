@@ -5,9 +5,9 @@ import { api } from '../api';
 import { errorText } from '../lib/error-text';
 import type { Outfit, RoleListItem } from '../types';
 import { appearanceAssetUrl } from '../types';
-import { Button, ControlButton, DropdownMenu, Icon, IconButton, Modal, UiThemeScope, readMotionTime, readMotionValue, useMotionPolicy } from '../ui';
+import { Button, CancelButton, ControlButton, DropdownMenu, Field, Icon, IconButton, Modal, Textarea, UiThemeScope, readMotionTime, readMotionValue, useMotionPolicy } from '../ui';
 import { useThemePreset } from '../ui/presets';
-import type { PerfScene, SceneLayerMode } from '../conversation/performance';
+import type { PerfScene } from '../conversation/performance';
 import type { PerfRow } from '../conversation/history';
 import { dayKey, dateLabel } from '../conversation/history';
 import { useWindowSession, type ConversationSnapshot, type SessionEvent } from '../conversation/use-window-session';
@@ -15,8 +15,9 @@ import { awaitingReplyIdsForWindow, type TaskReplyProjection } from '../conversa
 import { replyTargetLoss } from '../conversation/latest-turn';
 import type { WindowSettingsInput } from '../conversation/api-types';
 import { useSegmentVoice } from '../conversation/use-segment-voice';
-import { sceneFeedback, sceneForEachReply, shouldClearRecoveredDraft, spriteForRow } from '../conversation/window-model';
+import { sceneFeedback, sceneForEachReply, shouldClearRecoveredDraft } from '../conversation/window-model';
 import { chooseInitialSceneAction, type SceneImageOptionsView } from '../conversation/scene-options';
+import { shouldAdvanceFromGlobalKey } from '../conversation/advance';
 import { DialoguePresetSettings } from '../conversation/DialoguePresetSettings';
 import { SceneStateModal } from '../conversation/SceneStateModal';
 import { pickCancelableTask, taskCancelLabel, taskCancelNotice, taskCancelTitle, type CancelableTask } from '../conversation/task-actions';
@@ -129,12 +130,12 @@ export function ConversationPage({
   const [expandedScene, setExpandedScene] = useState<{ roleId: string; windowId: string | null; image: PerfScene } | null>(null);
   const sceneImageTransition = useRef<ViewTransition | null>(null);
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
-  const [sceneTarget, setSceneTarget] = useState<string | null>(null);
+  const [precheckingScenes, setPrecheckingScenes] = useState<ReadonlySet<string>>(() => new Set());
+  const [regenerateModal, setRegenerateModal] = useState<{ scene: PerfScene; prompt: string } | null>(null);
   const [performanceOpen, setPerformanceOpen] = useState(false);
   const [sceneStateOpen, setSceneStateOpen] = useState(false);
   const [windowSettingsBusy, setWindowSettingsBusy] = useState(false);
   const [settingsError, setSettingsError] = useState('');
-  const [sceneOpen, setSceneOpen] = useState(false);
   const [voiceAuto, setVoiceAuto] = useState(() => readPreference('voice'));
   const [sceneAuto, setSceneAuto] = useState(() => readPreference('scene'));
   const [task, setTask] = useState<CancelableTask | null>(null);
@@ -390,11 +391,11 @@ export function ConversationPage({
     locallySettledReplies.current.clear();
     sentReplyTarget.current = null;
     connectionRef.current = 'connecting';
-    // 换角色/窗口后作废在途预检，并关闭可能残留的图层选择弹窗。
+    // 换角色/窗口后作废在途预检，并关闭可能残留的重生成弹窗。
     sceneOptionsScope.current += 1;
     scenePrecheck.current.clear();
-    setSceneOpen(false);
-    setSceneTarget(null);
+    setPrecheckingScenes(new Set());
+    setRegenerateModal(null);
   }, [currentId, session.windowId]);
 
   // 舞台只跟随实时演出；回看或历史定位期间冻结在离开实时位置时的句段。
@@ -556,13 +557,6 @@ export function ConversationPage({
     : currentOutfit && currentOutfit.sprites.length === 0
       ? '这套服饰还没有对话表情，可在「外观」中添加差分。'
       : null;
-  // DL-189：舞台当前是否具备立绘。背景由页面主题常驻，只按立绘判断是否缺舞台素材。
-  const stagePoseId = spriteForRow(snapshot?.messages ?? [], visibleStageRow);
-  const stageHasSprite = Boolean(
-    (stagePoseId ? appearanceAssetUrl(currentId, stagePoseId) : null)
-    || segmentHomeUrl
-    || outfitHomeUrl
-  );
   const sources: StageSources = useMemo(() => ({
     backgroundUrl: night ? nightScene : scene,
     segmentHomeUrl,
@@ -691,7 +685,26 @@ export function ConversationPage({
     session.advanceAll();
   };
 
-  const openScene = (sceneView: PerfScene) => {
+  const dismissSceneFor = (target: PerfScene | null) => {
+    if (target) setDismissed(current => new Set([...current, ...(snapshot?.scenes ?? [target])
+      .filter(scene => scene.messageId === target.messageId).map(scene => scene.id)]));
+    frozenScene.current = null;
+    setScenePreview(null);
+  };
+
+  const toggleScene = (sceneView: PerfScene) => {
+    const showingSameReply =
+      visibleScene !== null &&
+      visibleScene.messageId === sceneView.messageId &&
+      (visibleScene.id === sceneView.id || visibleScene.assetId === sceneView.assetId);
+    if (showingSameReply) {
+      dismissSceneFor(sceneView);
+      return;
+    }
+    setDismissed(current => {
+      const removed = [...current].filter(id => id !== sceneView.id);
+      return removed.length === current.size ? current : new Set(removed);
+    });
     setScenePreview(sceneView);
   };
 
@@ -738,11 +751,7 @@ export function ConversationPage({
   };
 
   const dismissScene = () => {
-    const visible = visibleScene;
-    if (visible) setDismissed(current => new Set([...current, ...(snapshot?.scenes ?? [visible])
-      .filter(scene => scene.messageId === visible.messageId).map(scene => scene.id)]));
-    frozenScene.current = null;
-    setScenePreview(null);
+    dismissSceneFor(visibleScene);
   };
 
   const onLatest = () => {
@@ -787,6 +796,40 @@ export function ConversationPage({
       voice.cancelPending();
     }
   };
+
+  const keyAdvanceState = useRef({
+    canAdvance: false,
+    blocked: false,
+    advance: () => {},
+  });
+  keyAdvanceState.current = {
+    canAdvance: Boolean(snapshot?.canAdvance && !snapshot?.awaiting),
+    blocked: historyOpen || expanded !== null || cancelOpen || performanceOpen || sceneStateOpen || regenerateModal !== null,
+    advance,
+  };
+  useEffect(() => {
+    const onWindowKeyDown = (event: KeyboardEvent) => {
+      const current = keyAdvanceState.current;
+      if (!current.canAdvance) return;
+      const modalOpen = current.blocked || Boolean(document.querySelector('[aria-modal="true"], [role="menu"]'));
+      if (!shouldAdvanceFromGlobalKey({
+        key: event.key,
+        target: event.target,
+        altKey: event.altKey,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        shiftKey: event.shiftKey,
+        isComposing: event.isComposing,
+        repeat: event.repeat,
+        defaultPrevented: event.defaultPrevented,
+        blocked: modalOpen,
+      })) return;
+      event.preventDefault();
+      current.advance();
+    };
+    window.addEventListener('keydown', onWindowKeyDown);
+    return () => window.removeEventListener('keydown', onWindowKeyDown);
+  }, []);
 
   const heading = <h1 className="sr-only">{role ? `与 ${roleName} 的对话` : '对话'}</h1>;
   if (loading && !roles.length) {
@@ -835,6 +878,7 @@ export function ConversationPage({
           waitingText={appearanceLoading ? '正在读取外观…' : `${roleName} 正在换装，即将赶来…`}
           notice={appearanceNotice}
           onDismiss={dismissScene} onExpand={resizeScene} sceneExpanded={expanded !== null}
+          canAdvance={Boolean(snapshot.canAdvance && !snapshot.awaiting)} onAdvance={advance}
           regenerating={!!visibleScene && (!!snapshot?.sceneRequests.has(visibleScene.messageId)
             || !!snapshot?.scenes.some(s => s.messageId === visibleScene.messageId && s.status === 'generating'))}
           sceneFailure={sceneState?.error?.reason} />
@@ -906,8 +950,10 @@ export function ConversationPage({
                     else voice.play(row);
                   }} onGenerateScene={beginSceneGeneration}
                   onRetryScene={(messageId, mode) => session.requestScene(messageId, mode)}
-                  onRegenerateScene={image => { setScenePreview(image); session.requestScene(image.messageId, image.mode); }}
-                  onOpenScene={openScene} />}
+                  onRegenerateScene={image => { setRegenerateModal({ scene: image, prompt: image.prompt ?? image.planDescription ?? '' }); }}
+                  onOpenScene={toggleScene}
+                  activeSceneMessageId={visibleScene?.messageId ?? null}
+                  precheckingSceneIds={precheckingScenes} />}
           </div>
           <HistoryPanel open={historyOpen} feedback={historyOpen ? feedback : null} messages={snapshot.historyMessages}
             roleName={roleName} story={snapshot.dialogueMode === 'story'}
@@ -979,21 +1025,53 @@ export function ConversationPage({
       } : undefined}
     />
 
-    <Modal open={sceneOpen} title="为这一轮生成过场图" onClose={() => setSceneOpen(false)} description="只换背景时会保留当前立绘。">
-      <div className="dialogue-scene-options">
-        <Button size="sm" onClick={() => { requestScene('background'); setSceneOpen(false); }}>只换背景</Button>
-        <Button size="sm" onClick={() => { requestScene('full_scene'); setSceneOpen(false); }}>人物与背景</Button>
-      </div>
+    <Modal open={regenerateModal !== null} title="重新生成过场图" className="dialogue-regenerate-modal"
+      description="可使用或修改上次的正向提示词直接重画，或重新调用模型规划画面。"
+      onClose={() => setRegenerateModal(null)}>
+      {regenerateModal ? <div className="ui-modal-content dialogue-regenerate-body">
+        <Field label="上一次正向提示词" hint="支持直接增删改下方的完整提示词内容"
+          error={!regenerateModal.prompt.trim() ? '请先输入正向提示词，或选择重新调用模型生成。' : undefined}>
+          <Textarea rows={6} maxLength={8000} value={regenerateModal.prompt}
+            onChange={event => {
+              const nextPrompt = event.target.value;
+              setRegenerateModal(current => current ? { ...current, prompt: nextPrompt } : null);
+            }} />
+        </Field>
+        <div className="dialogue-regenerate-actions">
+          <CancelButton onClick={() => setRegenerateModal(null)} />
+          <Button onClick={() => submitRegenerate('model')}>重新调用模型生成</Button>
+          <Button variant="primary" disabled={!regenerateModal.prompt.trim()} onClick={() => submitRegenerate('prompt')}>使用当前提示词生成</Button>
+        </div>
+      </div> : null}
     </Modal>
   </UiThemeScope>;
 
-  function requestScene(mode: SceneLayerMode) {
-    if (sceneTarget) session.requestScene(sceneTarget, mode);
+  function submitRegenerate(mode: 'prompt' | 'model') {
+    if (!regenerateModal) return;
+    const { scene: target, prompt } = regenerateModal;
+    const trimmedPrompt = prompt.trim();
+    if (mode === 'prompt' && !trimmedPrompt) return;
+    setDismissed(current => {
+      const targetIds = new Set(
+        (snapshot?.scenes ?? [target])
+          .filter(item => item.messageId === target.messageId)
+          .map(item => item.id),
+      );
+      const next = [...current].filter(id => !targetIds.has(id));
+      return next.length === current.size ? current : new Set(next);
+    });
+    setScenePreview(target);
+    session.requestScene(
+      target.messageId,
+      target.mode,
+      mode === 'prompt' ? { prompt: trimmedPrompt } : undefined,
+    );
+    setRegenerateModal(null);
   }
 
   /**
-   * 首次点击生成图标（DL-189）：先读取该轮可用图层，再决定直接生成、弹出选择或就地提示。
-   * 同一轮的预检在途时不重复发起；换角色/窗口后旧响应按作用域与序号作废。
+   * 首次点击生成图标（DL-228 修订 DL-189）：先读取该轮可用图层，默认直接按「人物与背景」生成，
+   * 仅当其不可用时自动回退「只换背景」，无可用图层则就地提示。
    */
   function beginSceneGeneration(messageId: string) {
     if (!messageId) return;
@@ -1003,23 +1081,18 @@ export function ConversationPage({
     if (scenePrecheck.current.has(messageId)) return;
     const token = ++scenePrecheckSeq.current;
     scenePrecheck.current.set(messageId, token);
+    setPrecheckingScenes(current => current.has(messageId) ? current : new Set([...current, messageId]));
     const scopeVersion = sceneOptionsScope.current;
     const scope = { roleId: targetRole, windowId: targetWindow };
-    const hasSprite = stageHasSprite;
     const stale = () => scopeVersion !== sceneOptionsScope.current
       || activeScope.current.roleId !== scope.roleId
       || activeScope.current.windowId !== scope.windowId;
     void api<SceneImageOptionsView>(`/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(targetWindow)}/messages/${encodeURIComponent(messageId)}/scene-image-options`)
       .then(options => {
         if (stale()) return;
-        const action = chooseInitialSceneAction(options?.layers, hasSprite);
+        const action = chooseInitialSceneAction(options?.layers);
         if (action.kind === 'none') {
           showToast(options?.reason || '这一轮暂时没有可用的过场图图层。');
-          return;
-        }
-        if (action.kind === 'choose') {
-          setSceneTarget(messageId);
-          setSceneOpen(true);
           return;
         }
         session.requestScene(messageId, action.mode);
@@ -1028,7 +1101,15 @@ export function ConversationPage({
         if (!stale()) showToast(errorText(error));
       })
       .finally(() => {
-        if (scenePrecheck.current.get(messageId) === token) scenePrecheck.current.delete(messageId);
+        if (scenePrecheck.current.get(messageId) === token) {
+          scenePrecheck.current.delete(messageId);
+          setPrecheckingScenes(current => {
+            if (!current.has(messageId)) return current;
+            const next = new Set(current);
+            next.delete(messageId);
+            return next;
+          });
+        }
       });
   }
 }

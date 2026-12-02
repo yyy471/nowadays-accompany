@@ -1,7 +1,7 @@
 import { createPortal } from 'react-dom';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { IconButton } from './actions';
-import { canReceiveFocus, focusableControls } from './focus';
+import { canReceiveFocus, focusableControls, hasOpenSelectPicker } from './focus';
 import { useUiAppearance } from './appearance';
 import { createMotionScope, readMotionPx, readMotionTime, readMotionValue, useMotionPolicy, type MotionScope } from './motion';
 import { createModalLayerManager, useModalLayerManager, type ModalLayer } from './modal-layers';
@@ -171,6 +171,7 @@ export function Modal({ open, title, description, children, onClose, closeDisabl
     const keydown = (event: KeyboardEvent) => {
       if (!manager.isTop(layer)) return;
       if (event.key === 'Escape') {
+        if (hasOpenSelectPicker()) return;
         event.preventDefault(); event.stopPropagation();
         if (!closeState.current.closeDisabled && !closeState.current.closing) closeState.current.onClose();
       } else if (event.key === 'Tab') {

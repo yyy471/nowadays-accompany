@@ -374,25 +374,27 @@ async function shot(name) {
   fs.writeFileSync(path.join(screenshotDir, name), Buffer.from(result.data, 'base64'));
 }
 async function pressKey(key, windowsVirtualKeyCode, modifiers = 0) {
-  const params = { key, code: key, windowsVirtualKeyCode, modifiers };
-  await cmd('Input.dispatchKeyEvent', { ...params, type: 'keyDown', text: key === 'Enter' ? '\r' : undefined });
+  const code = key === ' ' ? 'Space' : key;
+  const text = key === 'Enter' ? '\r' : key === ' ' ? ' ' : undefined;
+  const params = { key, code, windowsVirtualKeyCode, modifiers };
+  await cmd('Input.dispatchKeyEvent', { ...params, type: 'keyDown', ...(text ? { text } : {}) });
   await cmd('Input.dispatchKeyEvent', { ...params, type: 'keyUp' });
 }
 async function sceneActionStyles() {
   return ev(`(() => {
-    const dismiss = document.querySelector('.dialogue-scene-dismiss');
+    const expand = document.querySelector('.dialogue-scene-actions .ui-icon-button');
     // 用同一画布上实际渲染的 1px 细线校准系统缩放带来的设备像素取整。
     const reference = document.createElement('span');
     reference.style.cssText = 'position: absolute; visibility: hidden; border-top: 1px solid var(--nd-semantic-color-line-control)';
-    dismiss.parentElement.append(reference);
+    expand.parentElement.append(reference);
     const referenceBorder = getComputedStyle(reference).borderTop;
     reference.remove();
-    const style = getComputedStyle(dismiss);
+    const style = getComputedStyle(expand);
     const canvas = document.createElement('canvas');
     const paint = canvas.getContext('2d');
     paint.fillStyle = style.backgroundColor;
     paint.fillRect(0, 0, 1, 1);
-    const bounds = dismiss.getBoundingClientRect();
+    const bounds = expand.getBoundingClientRect();
     return { background: style.backgroundColor, opacity: paint.getImageData(0, 0, 1, 1).data[3] / 255,
       border: style.borderTop, referenceBorder, radius: parseFloat(style.borderTopLeftRadius),
       width: bounds.width, height: bounds.height, backdrop: style.backdropFilter };
@@ -1167,12 +1169,29 @@ async function run() {
   await until(() => llmB.chatCalls.length > llmBCallsBeforeChat, 'llmB-called-after-repoint');
   assert.equal(llmB.chatCalls.at(-1).auth, 'Bearer key-b2', '修改模型连接并恢复活动后，对话应使用最新地址与新密钥');
 
-  // 推进或等待助理文字气泡出现并完成本轮演出（出现输入栏与生成过场图入口）
+  // 验证 DL-228：点击左侧立绘／舞台、点击下方输入推进区、按空格键均可推进下一句。
+  await until(() => ev("document.querySelector('.dialogue-stage')?.dataset.canAdvance==='true'"), 'first-segment-can-advance');
+  const stageCountBefore = await ev("document.querySelectorAll('.dialogue-message.assistant .dialogue-bubble, .dialogue-message.assistant .dialogue-direction').length");
+  await clickWhen("document.querySelector('.dialogue-stage')");
+  await until(() => ev(`document.querySelectorAll('.dialogue-message.assistant .dialogue-bubble, .dialogue-message.assistant .dialogue-direction').length > ${stageCountBefore}`), 'advance-by-stage-click');
+  const zoneCountBefore = await ev("document.querySelectorAll('.dialogue-message.assistant .dialogue-bubble, .dialogue-message.assistant .dialogue-direction').length");
+  await clickWhen("document.querySelector('.dialogue-advance-bar .dialogue-advance-meta')");
+  await until(() => ev(`document.querySelectorAll('.dialogue-message.assistant .dialogue-bubble, .dialogue-message.assistant .dialogue-direction').length > ${zoneCountBefore}`), 'advance-by-bottom-zone');
+  await until(() => ev("[...document.querySelectorAll('.dialogue-message.assistant .dialogue-bubble')].some(x=>x.textContent.includes('今天的风很轻呢')) && !document.querySelector('.dialogue-waiting') && !!document.querySelector('.dialogue-composer')"), 'assistant-reply-visible');
+
+  // 再发一句验证按空格键（focus 在 body 时不误滚动且可直接推进）。
+  await setInput(composer, '晚上风大吗？');
+  await clickWhen("document.querySelector('.dialogue-send')");
+  await until(() => ev("document.querySelector('.dialogue-stage')?.dataset.canAdvance==='true'"), 'second-reply-can-advance');
+  const spaceCountBefore = await ev("document.querySelectorAll('.dialogue-message.assistant .dialogue-bubble, .dialogue-message.assistant .dialogue-direction').length");
+  await ev("document.activeElement?.blur?.()");
+  await pressKey(' ', 32);
+  await until(() => ev(`document.querySelectorAll('.dialogue-message.assistant .dialogue-bubble, .dialogue-message.assistant .dialogue-direction').length > ${spaceCountBefore}`), 'advance-by-space');
   await until(async () => {
     const canAdv = await ev("document.querySelector('.dialogue-messages')?.dataset.canAdvance==='true'");
     if (canAdv) await ev("document.querySelector('.dialogue-messages')?.click()");
-    return ev("[...document.querySelectorAll('.dialogue-message.assistant .dialogue-bubble')].some(x=>x.textContent.includes('你好')) && !document.querySelector('.dialogue-waiting') && !!document.querySelector('.dialogue-composer')");
-  }, 'assistant-reply-visible');
+    return ev("!document.querySelector('.dialogue-waiting') && !!document.querySelector('.dialogue-composer')");
+  }, 'second-reply-complete');
 
   // 触发语音合成按钮 -> 验证真实后端 /speech 调本地假 TTS（兼容预取已触发或点击按需触发）
   await clickWhen("document.querySelector('.dialogue-message.assistant .dialogue-speaker')");
@@ -1181,16 +1200,23 @@ async function run() {
     throw e;
   });
 
-  // 触发手动过场图 -> 选「人物与背景」-> 验证真实后端 /scene-images 先用模型规划再调本地假 ComfyUI 并在对话中渲染查看
+  // 触发手动过场图 -> DL-228 默认直接请求「人物与背景」并分阶段展示进度，点击查看图标支持再次点击收起，左图右上角仅保留展开按钮。
   const comfyPromptsBeforeDialogue = comfyA.prompts.length;
-  await until(() => ev("!!document.querySelector('.dialogue-round-tools button[aria-label=\"生成过场图\"]')"), 'draw-scene-btn');
-  await clickWhen("document.querySelector('.dialogue-round-tools button[aria-label=\"生成过场图\"]')");
-  await until(() => ev("[...document.querySelectorAll('.dialogue-scene-options button')].some(x=>x.textContent==='人物与背景')"), 'scene-mode-modal');
-  await clickWhen("[...document.querySelectorAll('.dialogue-scene-options button')].find(x=>x.textContent==='人物与背景')");
+  const initialDraw = comfyA.holdNextPrompt('dialogue-scene-initial');
+  try {
+    await until(() => ev("!![...document.querySelectorAll('.dialogue-round-tools button[aria-label=\"生成过场图\"]')].at(-1)"), 'draw-scene-btn');
+    await clickWhen("[...document.querySelectorAll('.dialogue-round-tools button[aria-label=\"生成过场图\"]')].at(-1)");
+    assert.equal(await ev("document.querySelector('.dialogue-scene-options')"), null, '初次点击生成不再弹出图层二选一窗口');
+    await initialDraw.arrived;
+    await until(() => ev("!!document.querySelector('.dialogue-scene-pending')"), 'scene-pending-stage-label');
+  } finally {
+    initialDraw.release();
+  }
   await until(() => comfyA.prompts.length > comfyPromptsBeforeDialogue, 'dialogue-comfy-called');
   await until(() => ev("!!document.querySelector('.dialogue-round-tools button[aria-label^=\"查看\"]')"), 'scene-view-ready');
   await clickWhen("document.querySelector('.dialogue-round-tools button[aria-label^=\"查看\"]')");
   await until(() => ev("(() => { const full = document.querySelector('.dialogue-scene-full img'); return (full && full.complete && full.naturalWidth > 0) || !!document.querySelector('.dialogue-stage')?.dataset.scene; })()"), 'scene-displayed');
+  await until(() => ev("document.querySelector('.dialogue-round-tools button[aria-label^=\"收起\"]')?.getAttribute('aria-pressed') === 'true'"), 'scene-view-pressed');
   await shot('dialogue-scene.png');
   const daylightAction = await sceneActionStyles();
   await cmd('Emulation.setDeviceMetricsOverride', { width: 720, height: 540, deviceScaleFactor: 1, mobile: false });
@@ -1209,39 +1235,51 @@ async function run() {
   assert.equal(await ev(`(() => {
     const stage = document.querySelector('.dialogue-stage').getBoundingClientRect();
     const buttons = [...document.querySelectorAll('.dialogue-scene-actions .ui-icon-button')];
-    return buttons.length === 2 && buttons.every(element => {
-      const button = element.getBoundingClientRect();
-      return button.left > stage.left && button.right < stage.right && button.top > stage.top && button.bottom < stage.bottom;
-    });
-  })()`), true, '窄窗下收起操作应可达');
+    return buttons.length === 1
+      && buttons[0].getAttribute('aria-label') === '展开画面'
+      && buttons.every(element => {
+        const button = element.getBoundingClientRect();
+        return button.left > stage.left && button.right < stage.right && button.top > stage.top && button.bottom < stage.bottom;
+      });
+  })()`), true, '左侧场景图右上角应仅保留展开按钮并在窄窗可达');
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   await clickWhen("document.querySelectorAll('.ui-theme-switcher button')[0]");
   await until(() => ev("document.documentElement.dataset.uiPreset==='daylight' && !document.documentElement.hasAttribute('data-theme-transition')"), 'scene-daylight');
+  // 再次点击消息末尾查看/收起图标可关闭左侧场景图，再点击可重新打开。
+  await clickWhen("document.querySelector('.dialogue-round-tools button[aria-label^=\"收起\"]')");
+  await until(() => ev("!document.querySelector('.dialogue-stage')?.dataset.scene && document.querySelector('.dialogue-round-tools button[aria-label^=\"查看\"]')?.getAttribute('aria-pressed') === 'false'"), 'scene-toggled-closed');
+  await clickWhen("document.querySelector('.dialogue-round-tools button[aria-label^=\"查看\"]')");
+  await until(() => ev("!!document.querySelector('.dialogue-stage')?.dataset.scene && document.querySelector('.dialogue-round-tools button[aria-label^=\"收起\"]')?.getAttribute('aria-pressed') === 'true'"), 'scene-toggled-open');
   assert.equal(await ev(`(() => {
-    const tools = [...document.querySelectorAll('.dialogue-round-tools')].reverse().find(el => el.querySelector('button[aria-label^="查看"]'));
+    const tools = [...document.querySelectorAll('.dialogue-round-tools')].reverse().find(el => el.querySelector('button[aria-label^="收起"]'));
     const row = tools.closest('article');
     const group = [...document.querySelectorAll('article')].filter(el => el.dataset.messageId === row.dataset.messageId);
     return group.length > 1 && group.at(-1) === row
-      && !!tools.querySelector('button[aria-label^="查看"]')
+      && !!tools.querySelector('button[aria-label^="收起"]')
       && !!tools.querySelector('button[aria-label="重新生成过场图"]')
       && !tools.querySelector('button[aria-label="生成过场图"]');
   })()`), true);
   const oldImage = await ev("document.querySelector('.dialogue-scene-full img').src");
-  const dismiss = "document.querySelector('.dialogue-scene-dismiss')";
-  const view = "document.querySelector('.dialogue-round-tools button[aria-label^=\"查看\"]')";
+  const view = "document.querySelector('.dialogue-round-tools button[aria-label^=\"收起\"]')";
   const regenerate = "document.querySelector('.dialogue-round-tools button[aria-label=\"重新生成过场图\"]')";
   await ev(`${view}.focus()`);
   await pressKey('Tab', 9);
   assert.equal(await ev(`${regenerate} === document.activeElement && getComputedStyle(${regenerate}).outlineStyle === 'solid'`), true);
-  await ev(`${dismiss}.focus()`);
-  assert.equal(await ev(`${dismiss} === document.activeElement`), true);
-  await ev(`${regenerate}.focus()`);
   const promptsBeforeRedraw = comfyA.prompts.length;
+  const llmCallsBeforeCustomRedraw = llmB.chatCalls.length;
+  // 按 Enter 打开重生成弹窗 -> 预填上次完整提示词，支持手工改词直接出图且不再调用模型规划。
+  await pressKey('Enter', 13);
+  await until(() => ev("!!document.querySelector('.dialogue-regenerate-modal textarea')"), 'regenerate-modal-open');
+  const prefilledPrompt = await ev("document.querySelector('.dialogue-regenerate-modal textarea').value");
+  assert.ok(prefilledPrompt.length > 0 && prefilledPrompt.includes('午后书房窗边'), '重生成弹窗应预填上次正向提示词');
+  const editedPrompt = prefilledPrompt + '\n手改追加：微风拂动窗帘';
+  await setInput("document.querySelector('.dialogue-regenerate-modal textarea')", editedPrompt);
+  await shot('dialogue-regenerate-modal.png');
   const redraw = comfyA.holdNextPrompt('dialogue-scene-redrawing');
   try {
-    await pressKey('Enter', 13);
+    await clickWhen("[...document.querySelectorAll('.dialogue-regenerate-modal button')].find(b=>b.textContent==='使用当前提示词生成')");
     await redraw.arrived;
-    await until(() => ev(`${regenerate}?.matches('[aria-busy=true][aria-disabled=true]:focus-visible')`), 'scene-redraw-keeps-focus');
+    await until(() => ev(`${regenerate}?.matches('[aria-busy=true][aria-disabled=true]:focus-visible') && !!document.querySelector('.dialogue-round-tools .dialogue-scene-pending')`), 'scene-redraw-keeps-focus');
     assert.equal(await ev(`getComputedStyle(${regenerate}).cursor`), 'progress', '重画等待时沿用共用按钮的忙碌光标');
     assert.equal(await ev(`${regenerate}.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))`), false, '重画等待时应拦截重复提交');
     assert.equal(await ev("document.querySelector('.dialogue-scene-full img')?.src"), oldImage, '等待时保留已有成图');
@@ -1251,22 +1289,34 @@ async function run() {
   await until(() => ev(`document.querySelector('.dialogue-scene-full img')?.src !== ${JSON.stringify(oldImage)} && document.querySelector('.dialogue-scene-full img')?.naturalWidth > 0`), 'redrawn-image');
   await until(() => ev(`${regenerate}?.matches(':focus-visible:not([aria-disabled=true])')`), 'scene-redraw-finished');
   assert.equal(comfyA.prompts.length, promptsBeforeRedraw + 1);
+  assert.equal(llmB.chatCalls.length, llmCallsBeforeCustomRedraw, '使用手工提示词重画不应再调用模型规划');
+  assert.equal(comfyA.prompts.at(-1)?.workflow?.['4']?.inputs?.text, editedPrompt, 'ComfyUI 应直接收到手工编辑后的提示词');
+  // 再次点开重生成弹窗 -> 选择「重新调用模型生成」验证模型重规划分支。
+  await clickWhen(regenerate);
+  await until(() => ev("!!document.querySelector('.dialogue-regenerate-modal textarea')"), 'regenerate-modal-open-2');
+  assert.equal(await ev("document.querySelector('.dialogue-regenerate-modal textarea').value"), editedPrompt, '再次重生成应预填上一次手改提示词');
+  const llmCallsBeforeReplan = llmB.chatCalls.length;
+  await clickWhen("[...document.querySelectorAll('.dialogue-regenerate-modal button')].find(b=>b.textContent==='重新调用模型生成')");
+  await until(() => comfyA.prompts.length >= promptsBeforeRedraw + 2, 'replan-comfy-finished');
+  assert.ok(llmB.chatCalls.length > llmCallsBeforeReplan, '重新调用模型生成应再次调用规划模型');
+  await until(() => ev(`!document.querySelector('.dialogue-round-tools .dialogue-scene-pending')`), 'replan-settled');
   // 已有多版人物图的旧回复又生成背景图时，聊天、历史和已经打开的舞台都要切换到同一张。
-  const roundId = await ev("[...document.querySelectorAll('.dialogue-round-tools')].reverse().find(el => el.querySelector('button[aria-label^=\"查看\"]')).closest('article').dataset.messageId");
+  const roundId = await ev("[...document.querySelectorAll('.dialogue-round-tools')].reverse().find(el => el.querySelector('button[aria-label^=\"收起\"]') || el.querySelector('button[aria-label^=\"查看\"]')).closest('article').dataset.messageId");
   const mainWindow = (await request(`/v1/roles/${roleA.roleId}/windows`)).items.find(item => item.kind === 'main');
   await request(`/v1/roles/${roleA.roleId}/windows/${mainWindow.windowId}/messages/${roundId}/scene-images`, jsonReq({ idempotencyKey: 'second-layer-for-same-reply', layerMode: 'background' }));
   await until(() => ev(`(() => {
     const rows = [...document.querySelectorAll('article')].filter(row => row.dataset.messageId === ${JSON.stringify(roundId)});
     const tools = rows.at(-1)?.querySelector('.dialogue-round-tools');
-    const views = tools?.querySelectorAll('button[aria-label^="查看"]') ?? [];
+    const views = tools?.querySelectorAll('button[aria-label^="收起"], button[aria-label^="查看"]') ?? [];
     const regens = tools?.querySelectorAll('button[aria-label="重新生成过场图"]') ?? [];
-    return rows.length > 0 && views.length === 1 && views[0].getAttribute('aria-label') === '查看背景图' && regens.length === 1
+    return rows.length > 0 && views.length === 1 && views[0].getAttribute('aria-label') === '收起背景图' && regens.length === 1
       && document.querySelector('.dialogue-stage').dataset.scene === 'background';
   })()`), 'one-scene-per-reply-across-layers');
   await until(() => ev("!!document.querySelector('.dialogue-background img.active[data-scene-art]')"), 'background-scene-ready');
   assert.equal(await ev("getComputedStyle(document.querySelector('.dialogue-character')).visibility"), 'visible', '只换背景时角色立绘仍参与演出');
   await clickWhen("document.querySelector('.dialogue-history-button')");
-  await until(() => ev("document.querySelectorAll('.dialogue-history .dialogue-scene-chip').length === 1 && document.querySelector('.dialogue-history .dialogue-scene-chip').textContent === '查看背景图'"), 'one-scene-in-history');
+  await until(() => ev("!!document.querySelector('.dialogue-history .dialogue-history-entry')"), 'history-entries-open');
+  assert.equal(await ev("document.querySelectorAll('.dialogue-history .dialogue-scene-chip').length"), 0, 'DL-217：历史面板不保留场景图入口');
   await clickWhen("document.querySelector('.dialogue-history-close')");
   for (const [prompt, selector] of [['请列出两项权限', '.dialogue-document h3'], ['请返回清单原文', 'pre.dialogue-document']]) {
     await setInput("document.querySelector('.dialogue-composer textarea')", prompt);

@@ -2038,3 +2038,80 @@ test("JSON responses reject an oversized declared length before reading", { time
     });
   }
 });
+
+test("scene image persists finalPrompt and rawPrompt override bypasses planning and templating", { timeout: 60_000 }, async () => {
+  let plannerCalls = 0;
+  const fixed = new FixedSceneImagePlanner();
+  const planner: SceneImagePlannerPort = {
+    async plan(input) {
+      plannerCalls += 1;
+      return fixed.plan(input);
+    },
+  };
+  const context = await setup({ sceneImagePlanner: planner });
+  try {
+    const roleBase = `/v1/roles/${context.fixture.roleId}/scene-image`;
+    await api(context.base, "PUT", roleBase, settingsBody(context));
+    const replyId = await createReply(context);
+
+    const first = await api(
+      context.base,
+      "POST",
+      `/v1/roles/${context.fixture.roleId}/windows/${context.fixture.windowId}/messages/${replyId}/scene-images`,
+      { idempotencyKey: "final-prompt-1", layerMode: "full_scene" },
+    );
+    assert.equal(first.status, 201);
+    const firstTask = first.body.task as SceneImageTaskRecord;
+    await context.fixture.app.services.sceneImages.waitForIdle(context.fixture.roleId);
+    assert.equal(plannerCalls, 1);
+
+    const firstDetail = await api(
+      context.base,
+      "GET",
+      `/v1/roles/${context.fixture.roleId}/windows/${context.fixture.windowId}/scene-images/${firstTask.taskId}`,
+    );
+    const finishedFirst = firstDetail.body.task as SceneImageTaskRecord;
+    assert.equal(finishedFirst.status, "succeeded");
+    const firstSubmitted = context.comfy.workflows.at(-1) as Record<string, { inputs: Record<string, unknown> }>;
+    const firstSentPrompt = String(firstSubmitted["4"]?.inputs.text ?? "");
+    assert.ok(firstSentPrompt.includes(SCENE_PAINTING_STYLE));
+    assert.equal(finishedFirst.plan?.finalPrompt, firstSentPrompt);
+    assert.equal(finishedFirst.plan?.rawPrompt, undefined);
+
+    const badBlank = await api(
+      context.base,
+      "POST",
+      `/v1/roles/${context.fixture.roleId}/windows/${context.fixture.windowId}/messages/${replyId}/scene-images`,
+      { idempotencyKey: "blank-prompt", layerMode: "full_scene", prompt: "   " },
+    );
+    assert.equal(badBlank.status, 400);
+
+    const customPrompt = "用户手改正向提示词：黄昏书桌前，一盏琥珀台灯";
+    const second = await api(
+      context.base,
+      "POST",
+      `/v1/roles/${context.fixture.roleId}/windows/${context.fixture.windowId}/messages/${replyId}/scene-images`,
+      { idempotencyKey: "custom-prompt-1", layerMode: "full_scene", prompt: customPrompt },
+    );
+    assert.equal(second.status, 201);
+    const secondTask = second.body.task as SceneImageTaskRecord;
+    await context.fixture.app.services.sceneImages.waitForIdle(context.fixture.roleId);
+    assert.equal(plannerCalls, 1, "使用手工修改提示词重绘时不应再调用模型规划");
+
+    const secondDetail = await api(
+      context.base,
+      "GET",
+      `/v1/roles/${context.fixture.roleId}/windows/${context.fixture.windowId}/scene-images/${secondTask.taskId}`,
+    );
+    const finishedSecond = secondDetail.body.task as SceneImageTaskRecord;
+    assert.equal(finishedSecond.status, "succeeded");
+    assert.equal(finishedSecond.plan?.finalPrompt, customPrompt);
+    assert.equal(finishedSecond.plan?.description, customPrompt);
+    assert.equal(finishedSecond.plan?.rawPrompt, true);
+
+    const secondSubmitted = context.comfy.workflows.at(-1) as Record<string, { inputs: Record<string, unknown> }>;
+    assert.equal(String(secondSubmitted["4"]?.inputs.text ?? ""), customPrompt, "手工提示词应原样送入 ComfyUI，不得二次拼接风格模板");
+  } finally {
+    await context.close();
+  }
+});

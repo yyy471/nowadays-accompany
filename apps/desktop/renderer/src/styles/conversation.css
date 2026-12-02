@@ -186,7 +186,9 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
   color: var(--dlg-muted); background: transparent; box-shadow: none;
 }
 .dialogue-page .dialogue-round-tools .dialogue-scene-tool:hover,
-.dialogue-page .dialogue-round-tools .dialogue-scene-tool:focus-visible { color: var(--dlg-ink); background: var(--dlg-selection); }
+.dialogue-page .dialogue-round-tools .dialogue-scene-tool:focus-visible,
+.dialogue-page .dialogue-round-tools .dialogue-scene-tool[aria-pressed="true"] { color: var(--dlg-ink); background: var(--dlg-selection); }
+.dialogue-page .dialogue-round-tools .dialogue-scene-tool[aria-pressed="true"] { border-color: var(--dlg-outline); }
 .dialogue-scene-tool svg { width: 16px; height: 16px; }
 .dialogue-scene-pending { display: inline-flex; align-items: center; gap: 6px; color: var(--dlg-muted); font-size: 13px; }
 .dialogue-scene-pending .spinner { color: var(--dlg-entry); }
@@ -222,7 +224,10 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
 .dialogue-send:disabled { opacity: 0.45; cursor: not-allowed; }
 .dialogue-send svg { width: 16px; height: 16px; }
 .dialogue-reply-error { color: var(--dlg-muted); font-size: 13px; margin: 5px 0 0; }
+.dialogue-stage[data-can-advance="true"],
+.dialogue-chat[data-can-advance="true"],
 .dialogue-messages[data-can-advance="true"] { cursor: pointer; }
+.dialogue-chat[data-can-advance="true"] :is(.dialogue-round-tools, .dialogue-wait-notice, .dialogue-date, .dialogue-message-edit) { cursor: default; }
 .dialogue-waiting { display: flex; align-items: center; gap: 8px; padding: 4px 4px 10px; color: var(--dlg-muted); font-size: 13px; line-height: 20px; }
 .dialogue-waiting-dots { display: inline-flex; gap: 4px; }
 .dialogue-waiting-dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--dlg-entry); opacity: 0.3; animation: dialogue-waiting-dot calc(2 * var(--nd-semantic-motion-linger)) var(--nd-semantic-motion-ease-standard) infinite; }
@@ -482,6 +487,8 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
 .dialogue-story-continue:hover:not(:disabled) { background: color-mix(in srgb, var(--dlg-entry) 86%, var(--dlg-ink)); }
 .dialogue-scene-options { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 24px 22px; }
 .dialogue-scene-options .btn { min-height: 44px; }
+.dialogue-regenerate-body { display: grid; gap: var(--nd-semantic-space-field-group); min-width: 0; }
+.dialogue-regenerate-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--nd-semantic-space-icon-label); }
 .dialogue-toast[data-error] { pointer-events: auto; overscroll-behavior: contain; }
 .dialogue-toast { align-self: center; flex: none; margin-top: 8px; max-width: min(320px, calc(100% - 32px)); max-height: 64px; overflow: auto; overflow-wrap: anywhere; pointer-events: none; padding: 10px 16px; border: 1px solid var(--dlg-rule); border-radius: var(--nd-semantic-radius-action); background: var(--dlg-paper); color: var(--dlg-muted); font-size: 13px; line-height: 22px; box-shadow: var(--nd-semantic-shadow-raised); }
 .dialogue-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 40px 24px; text-align: center; color: var(--nd-semantic-color-text-muted); }

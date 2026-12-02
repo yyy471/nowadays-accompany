@@ -18,10 +18,23 @@ test("点击正文与动作推进，交互控件和选区不推进", async () =>
 });
 
 test("消息区焦点下 Enter/空格推进，内部控件不处理", async () => {
-  const { shouldAdvanceFromKey } = await load();
+  const { shouldAdvanceFromKey, shouldAdvanceFromGlobalKey, shouldAdvanceFromClick } = await load();
   const host = {};
   assert.equal(shouldAdvanceFromKey("Enter", host, host), true);
   assert.equal(shouldAdvanceFromKey(" ", host, host), true);
   assert.equal(shouldAdvanceFromKey("Tab", host, host), false);
   assert.equal(shouldAdvanceFromKey("Enter", {}, host), false);
+
+  const stageArea = { closest: () => null };
+  const inputArea = { closest: (s) => (s.includes("textarea") ? {} : null) };
+  const toolbarArea = { closest: (s) => (s.includes(".dialogue-pane-toolbar") ? {} : null) };
+  const menuItem = { closest: (s) => (s.includes('[role="menuitem"]') ? {} : null) };
+  assert.equal(shouldAdvanceFromGlobalKey({ key: " ", target: stageArea }), true);
+  assert.equal(shouldAdvanceFromGlobalKey({ key: "Enter", target: stageArea }), true);
+  assert.equal(shouldAdvanceFromGlobalKey({ key: " ", target: stageArea, blocked: true }), false);
+  assert.equal(shouldAdvanceFromGlobalKey({ key: " ", target: stageArea, repeat: true }), false);
+  assert.equal(shouldAdvanceFromGlobalKey({ key: " ", target: stageArea, ctrlKey: true }), false);
+  assert.equal(shouldAdvanceFromGlobalKey({ key: " ", target: inputArea }), false);
+  assert.equal(shouldAdvanceFromGlobalKey({ key: " ", target: toolbarArea }), false);
+  assert.equal(shouldAdvanceFromClick(menuItem, false), false);
 });

@@ -11,3 +11,13 @@ export function focusableControls(panel: HTMLElement): HTMLElement[] {
     .filter(element => element.tabIndex >= 0 && canReceiveFocus(element))
     .sort((left, right) => (left.tabIndex > 0 ? left.tabIndex : Infinity) - (right.tabIndex > 0 ? right.tabIndex : Infinity));
 }
+
+/** 当前存在已展开的 base-select 下拉面板时，让 Escape 优先关闭下拉面板而不是外层容器。 */
+export function hasOpenSelectPicker(): boolean {
+  if (typeof document === 'undefined') return false;
+  try {
+    return document.querySelector('select:open') !== null;
+  } catch {
+    return false;
+  }
+}

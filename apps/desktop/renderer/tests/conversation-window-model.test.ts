@@ -79,6 +79,33 @@ test("历史结构化消息按保存的原文重建，历史与实时的行标�
   assert.equal(historical.segmentId, "m1-1");
 });
 
+test("过场图分阶段文案与完整提示词透传映射（DL-228）", () => {
+  const { sceneFeedbackPhase, scenePendingLabel, sceneView } = targetModule;
+  const msgId = "m1";
+  assert.equal(scenePendingLabel("prechecking"), "正在检查生图配置…");
+  assert.equal(scenePendingLabel("submitting"), "正在提交生图请求…");
+  assert.equal(scenePendingLabel("queued"), "正在排队等待生成…");
+  assert.equal(scenePendingLabel("planning"), "正在调用模型规划场景…");
+  assert.equal(scenePendingLabel("generating"), "正在绘制过场图…");
+  assert.equal(sceneFeedbackPhase([], new Set([msgId]), msgId), "submitting");
+  assert.equal(sceneFeedbackPhase([{ id: "q", messageId: msgId, mode: "full_scene", status: "generating", taskStatus: "queued", source: "manual" }], new Set(), msgId), "queued");
+  assert.equal(sceneFeedbackPhase([{ id: "p", messageId: msgId, mode: "full_scene", status: "generating", taskStatus: "planning", source: "manual" }], new Set(), msgId), "planning");
+  assert.equal(sceneFeedbackPhase([{ id: "g", messageId: msgId, mode: "full_scene", status: "generating", taskStatus: "generating", source: "manual" }], new Set(), msgId), "generating");
+
+  const mapped = sceneView({
+    taskId: "t1", roleId: "r1", windowId: "w1", messageId: msgId, executionId: "e1",
+    trigger: "manual", layerMode: "full_scene", startSegmentId: "s1", endSegmentId: "s2",
+    status: "succeeded", attempt: 1,
+    plan: { description: "短描述", finalPrompt: "完整正向提示词", rawPrompt: true, layerMode: "full_scene", startSegmentId: "s1", endSegmentId: "s2" },
+    errorCode: null, errorSummary: null,
+    result: { assetId: "a1", mediaType: "image/png", width: 512, height: 512, byteSize: 123, createdAt: "2026-12-03T00:00:00Z" },
+    createdAt: "2026-12-03T00:00:00Z", updatedAt: "2026-12-03T00:00:01Z",
+  }, new Map([[msgId, [{ segmentId: "s1", ordinal: 0 }, { segmentId: "s2", ordinal: 1 }]]]), "r1");
+  assert.equal(mapped?.prompt, "完整正向提示词");
+  assert.equal(mapped?.planDescription, "短描述");
+  assert.equal(mapped?.rawPrompt, true);
+});
+
 const message = (overrides = {}) => ({
   messageId: "m1",
   windowId: "w1",

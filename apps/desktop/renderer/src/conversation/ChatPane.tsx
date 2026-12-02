@@ -6,7 +6,7 @@ import { dayKey, dateLabel } from './history';
 import type { PerfRow } from './history';
 import type { PerfScene } from './performance';
 import { ReplyContent } from './ReplyContent';
-import { sceneFeedback, sceneForEachReply } from './window-model';
+import { sceneFeedback, sceneFeedbackPhase, sceneForEachReply, scenePendingLabel } from './window-model';
 import { syncMessageFeather } from './message-scroll';
 import type { SceneLayerMode } from './performance';
 import type { ConversationSnapshot } from './use-window-session';
@@ -58,6 +58,8 @@ export function ChatPane({
   onRetryScene,
   onRegenerateScene,
   onOpenScene,
+  activeSceneMessageId = null,
+  precheckingSceneIds,
   waitReason,
   roleStopped,
   resuming,
@@ -111,6 +113,10 @@ export function ChatPane({
   /** 已有成图时重画：沿用该图原有图层，并在生成期间保留旧图。 */
   onRegenerateScene: (scene: PerfScene) => void;
   onOpenScene: (scene: PerfScene) => void;
+  /** 当前已在左侧舞台展示的过场图所属消息编号，供查看/收起状态切换。 */
+  activeSceneMessageId?: string | null;
+  /** 正在读取可用图层的消息集合，便于展示预检阶段文案。 */
+  precheckingSceneIds?: ReadonlySet<string>;
   /** 已收下但未安排回复的原因；显示等待原因与恢复入口。 */
   waitReason: string | null;
   /** 页面已知角色处于停止状态；发送被拒绝时也会进入同一恢复入口。 */
@@ -327,7 +333,7 @@ export function ChatPane({
         ? '下一句还在准备…'
         : null;
 
-  /** 点击消息区推进下一段；不吞掉按钮、链接、输入与选中文字的操作。 */
+  /** 点击对话栏（消息区或底部推进区）推进下一段；不吞掉按钮、链接、输入与选中文字的操作。 */
   const advanceFromClick = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (!snapshot.canAdvance) return;
     const selection = window.getSelection();
@@ -341,6 +347,7 @@ export function ChatPane({
     if (!snapshot.canAdvance) return;
     if (!shouldAdvanceFromKey(event.key, event.target, event.currentTarget)) return;
     event.preventDefault();
+    event.stopPropagation();
     onAdvance();
   };
 
@@ -356,14 +363,14 @@ export function ChatPane({
     busy: advancing || waitReason !== null || snapshot.roleRejected || replyingToTask || snapshot.storyRetry !== null
   });
   const replyError = snapshot.failedReply && errorDescriptions.get(snapshot.failedReply.errorCode);
-  return <div className="dialogue-chat">
+  return <div className="dialogue-chat" data-can-advance={snapshot.canAdvance ? 'true' : undefined} onClick={advanceFromClick}>
     <div className="dialogue-messages-wrap">
     <div className="dialogue-messages" ref={scroller} onScroll={onScroll}
-      onClick={advanceFromClick} onKeyDown={advanceFromKey}
+      onKeyDown={advanceFromKey}
       role="log" aria-live="off" tabIndex={0}
       data-can-advance={snapshot.canAdvance ? 'true' : undefined}
       aria-keyshortcuts={snapshot.canAdvance ? 'Enter Space' : undefined}
-      aria-label={snapshot.canAdvance ? '对话记录，可上下滚动；点击或按 Enter 继续下一句' : '对话记录，可上下滚动'}>
+      aria-label={snapshot.canAdvance ? '对话记录，可上下滚动；点击消息、立绘或按空格 / Enter 继续下一句' : '对话记录，可上下滚动'}>
       {snapshot.hasOlder && <button type="button" className="dialogue-scene-chip" disabled={snapshot.loadingOlder} onClick={() => {
         if (scroller.current) olderAnchor.current = { height: scroller.current.scrollHeight, top: scroller.current.scrollTop };
         onScrollFollow(false);
@@ -382,7 +389,9 @@ export function ChatPane({
         const atEnd = row.role === 'assistant' && lastOfRound.get(row.messageId) === row.id && snapshot.activeId !== row.messageId && snapshot.availableRounds.has(row.messageId);
         const scene = atEnd ? scenesByReply.get(row.messageId) : undefined;
         const feedback = sceneFeedback(snapshot.scenes, snapshot.sceneRequests, snapshot.sceneRequestErrors, row.messageId);
-        const pending = atEnd && feedback.pending;
+        const prechecking = atEnd && Boolean(precheckingSceneIds?.has(row.messageId));
+        const pendingPhase = prechecking ? 'prechecking' : sceneFeedbackPhase(snapshot.scenes, snapshot.sceneRequests, row.messageId);
+        const pending = atEnd && (prechecking || feedback.pending);
         const failure = atEnd ? feedback.error : null;
         const canDraw = atEnd && snapshot.sceneImagesAvailable && !!row.segmentId;
         const needsImageConfig = failure?.code === 'SCENE_IMAGE_NOT_CONFIGURED' || failure?.code === 'IMAGE_SERVICE_DISABLED';
@@ -395,15 +404,19 @@ export function ChatPane({
           && operation !== null && (operation.canDelete || operation.canRegenerate)
           ? operation : null;
         const editor = editing?.messageId === row.messageId ? editing : null;
-        // 回复末尾统一用小图标承载生成、查看与重画，悬停由 IconButton 的 title/aria-label 给出功能名。
+        // 回复末尾统一用小图标承载生成、查看/收起与重画，并按真实阶段展示进度（DL-228）。
         const succeeded = scene?.status === 'succeeded' ? scene : null;
         const sceneLabel = succeeded?.mode === 'background' ? '背景图' : '人物场景图';
+        const viewingScene = succeeded !== null && activeSceneMessageId === succeeded.messageId;
         let sceneControl: ReactNode = null;
         if (succeeded || pending || failure || canDraw) sceneControl = <>
-          {succeeded && <IconButton className="dialogue-scene-tool" icon="image" label={`查看${sceneLabel}`} onClick={() => onOpenScene(succeeded)} />}
-          {/* 生成中保留重画入口并置为忙碌，既拦截重复提交又不丢焦点；旧图仍可查看。 */}
+          {succeeded && <IconButton className="dialogue-scene-tool" icon="image"
+            label={viewingScene ? `收起${sceneLabel}` : `查看${sceneLabel}`}
+            aria-pressed={viewingScene}
+            onClick={() => onOpenScene(succeeded)} />}
+          {/* 生成中保留重画入口并置为忙碌，既拦截重复提交又不丢焦点；旧图仍可查看，并在下方显示真实阶段进度。 */}
           {succeeded && <IconButton className="dialogue-scene-tool" icon="refresh" label="重新生成过场图" busy={pending} onClick={() => onRegenerateScene(succeeded)} />}
-          {!succeeded && pending ? <span className="dialogue-scene-pending" role="status"><span className="spinner" aria-hidden="true" />相纸显影中…</span> : null}
+          {pending && pendingPhase ? <span className="dialogue-scene-pending" data-phase={pendingPhase} role="status"><span className="spinner" aria-hidden="true" />{scenePendingLabel(pendingPhase)}</span> : null}
           {failure ? <PhotoDevelopment state="failed" reason={failure.reason}
             actionLabel={needsImageConfig ? '去生图设置' : undefined}
             onAction={needsImageConfig ? onConfigureModel : undefined}
@@ -529,7 +542,7 @@ export function ChatPane({
         {snapshot.canAdvance && !snapshot.awaiting ? <>
           <span className="dialogue-advance-meta">
             <span>还有 {snapshot.upcoming?.length ?? 0} 句</span>
-            <small>点对话框、按 Enter 或点击右侧继续</small>
+            <small>点对话区、下方输入区、左侧立绘或按空格 / Enter 继续</small>
           </span>
           <div className="dialogue-advance-actions">
             {onAdvanceAll && (snapshot.upcoming?.length ?? 0) > 1 ? <button type="button" className="dialogue-advance-secondary" onClick={onAdvanceAll}>全部展开</button> : null}

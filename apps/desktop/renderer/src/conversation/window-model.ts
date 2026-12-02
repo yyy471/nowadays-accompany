@@ -32,6 +32,18 @@ export function latestSceneTarget(entries: readonly { record: MessageView; segme
 }
 
 export type SceneRequestError = { reason: string; mode: SceneLayerMode; code?: string };
+export type ScenePendingPhase = 'prechecking' | 'submitting' | 'queued' | 'planning' | 'generating';
+
+/** 按实时阶段给出中文进度文案，便于生成与重生成期间感知当前步骤（DL-228）。 */
+export function scenePendingLabel(phase: ScenePendingPhase): string {
+  switch (phase) {
+    case 'prechecking': return '正在检查生图配置…';
+    case 'submitting': return '正在提交生图请求…';
+    case 'queued': return '正在排队等待生成…';
+    case 'planning': return '正在调用模型规划场景…';
+    case 'generating': return '正在绘制过场图…';
+  }
+}
 
 /** 请求错误与后台任务失败都保留原图层，重试时不需要再次选择。 */
 export function sceneFeedback(scenes: readonly PerfScene[], requests: ReadonlySet<string>, errors: ReadonlyMap<string, SceneRequestError>, messageId: string) {
@@ -40,6 +52,16 @@ export function sceneFeedback(scenes: readonly PerfScene[], requests: ReadonlySe
   const error = errors.get(messageId) ?? (latest?.status === 'failed'
     ? { reason: latest.errorSummary || latest.errorCode || '暂时无法完成，请再试一次。', mode: latest.mode, ...(latest.errorCode ? { code: latest.errorCode } : {}) } : null);
   return { pending, error: pending ? null : error };
+}
+
+/** 独立计算过场图在途阶段，供消息区实时进度提示使用而不改变 sceneFeedback 返回结构。 */
+export function sceneFeedbackPhase(scenes: readonly PerfScene[], requests: ReadonlySet<string>, messageId: string): ScenePendingPhase | null {
+  if (requests.has(messageId)) return 'submitting';
+  const latest = scenes.filter(scene => scene.messageId === messageId).at(-1);
+  if (latest?.status !== 'generating') return null;
+  if (latest.taskStatus === 'queued') return 'queued';
+  if (latest.taskStatus === 'planning') return 'planning';
+  return 'generating';
 }
 
 export function sceneAssetUrl(roleId: string, assetId: string): string {
@@ -206,6 +228,9 @@ export function sceneView(task: SceneTaskView, segmentsByMessage: Map<string, Se
     status: task.status === 'succeeded' ? 'succeeded' : task.status === 'failed' ? 'failed' : 'generating',
     source: task.trigger,
     taskStatus: task.status,
+    prompt: task.plan?.finalPrompt ?? task.plan?.description ?? null,
+    planDescription: task.plan?.description ?? null,
+    ...(task.plan?.rawPrompt ? { rawPrompt: true } : {}),
     errorCode: task.errorCode,
     errorSummary: task.errorSummary,
     assetId: task.result?.assetId ?? null,

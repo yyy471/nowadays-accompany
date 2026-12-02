@@ -236,7 +236,7 @@ iframe 使用 `sandbox="allow-scripts"`。宿主按当前元素的 `contentWindo
 | 场景 | 使用约定 |
 | --- | --- |
 | 图片等待与解码 | 调用方持有真实请求和解码状态，用 `PhotoDevelopment` 呈现等待、显影或失败原因。可重试的失败保留原入口；重画期间可以查看已有成功图片。 |
-| 展开过场图 | 舞台右上角的展开与收起图标随悬停或键盘聚焦显示。同一张图从舞台展开到中央透明浮层，按原比例定格，关闭时回到舞台。展开期间暂时收起左侧舞台，减少动效时直接切换。关闭图标置于图片角落，Esc 或点击图片外部返回对话（DL-215）。 |
+| 展开过场图 | 舞台右上角仅保留展开图标（随悬停或键盘聚焦显示）；收起过场图由对话消息末尾对应的查看切换图标承担（DL-228 修订 DL-215）。同一张图从舞台展开到中央透明浮层，按原比例定格，关闭时回到舞台。展开期间暂时收起左侧舞台，减少动效时直接切换。关闭图标置于放大浮层角落，Esc 或点击图片外部返回对话（DL-215）。 |
 | 连接测试 | `ProbeFeedback` 原位显示进行状态、该次响应给出的指标或错误；重复测试重新触发成功反馈。 |
 | 声音合成与播放 | `VoiceWave` 随真实合成和播放器状态切换。文字与可操作的停止按钮使状态在减少动效时仍然明确。 |
 | 写入和刷新 | 忙碌控件拦截重复触发。配置回执纸签在顶栏下方水平居中，为主题切换、返回和关闭按钮留出空间。关闭编辑纸笺后才显示的回执由收起结束触发。常规轮询保持安静。 |
@@ -255,7 +255,7 @@ iframe 使用 `sandbox="allow-scripts"`。宿主按当前元素的 `contentWindo
 | 悬停 | 卡片/纸签：**不改颜色**，阴影从 `shadow-rest` 加深到 `shadow-hover` 并抬起 1–2px；离开用退出档 + `ease-in`。现有 `Button` 等控件悬停变底色，沿用现状。只在有悬停能力的设备生效（`@media (hover: hover)`） | 进入 `micro` + `ease-out`，离开 `micro-exit` + `ease-in` |
 | 按下 | 现有控件向下压 1px（`translateY`，`--nd-semantic-motion-detail-press-offset`），主按钮的深色底边收窄；新的卡片/按钮可用 `scale(0.98)` 轻压，松开回到 1，只压不弹；不放大 | `micro` 档 |
 | 键盘焦点 | **只在 `:focus-visible` 显示**：`outline: var(--nd-component-focus-width) solid var(--nd-component-focus-color); outline-offset: var(--nd-component-focus-offset)`（2px 实线、偏移 2px）；需要更醒目时再叠 `box-shadow: var(--nd-component-focus-halo)` | 强制颜色模式下改用 `Highlight` |
-| 配置书文本框及下拉框 | 常态使用 `input-border`、`input-radius`、`input-background` 组件令牌。聚焦时使用 `focus-color` 与 `focus-halo`，键盘焦点环偏移 −1px，与控件边框重合。 | v6 开发规范 §6.5，其他控件沿用通用焦点环 |
+| 配置书文本框及全局下拉框 | 常态使用 `input-border`、`input-radius`、`input-background` 组件令牌；全部 `<Select>` 与角色切换 `<select>` 通过 `appearance: base-select` 与 `::picker(select)` 统一呈现纸墨下拉菜单与选中态（DL-228），`forced-colors` 模式回退系统原生样式。聚焦时使用 `focus-color` 与 `focus-halo`，键盘焦点环偏移 −1px，与控件边框重合。 | v6 开发规范 §6.5，其他控件沿用通用焦点环 |
 | 禁用 | 底色 `color-disabled-surface`、文字 `color-disabled-text`、`cursor: not-allowed`，**不用降低 opacity** 表示禁用；`aria-disabled` 与 `disabled` 同样处理 | |
 | 忙碌 | 保留可聚焦，`aria-busy`；立即拦截重复触发并锁住最小宽度，`Button` 持续忙碌 300ms 后才显示 spinner | `Button busy`、`Switch busy` |
 | 选中 | `color-selection` 底；菜单/导航用 `--nd-component-menu-selected-background`、`--nd-component-dock-selected-*` | |

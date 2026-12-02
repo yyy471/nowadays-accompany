@@ -711,20 +711,25 @@ export function useWindowSession({
     return true;
   }, [emit, requestReveal]);
 
-  const requestScene = useCallback((messageId: string, mode: SceneLayerMode): void => {
+  const requestScene = useCallback((messageId: string, mode: SceneLayerMode, options?: { prompt?: string }): void => {
     const targetRole = roleRef.current;
     const targetWindow = state.current.windowId;
     if (!targetRole || !targetWindow || !state.current.sceneImagesAvailable) return;
     const requests = state.current.sceneRequests;
     if (requests.has(messageId) || [...state.current.scenes.values()].some(task => task.messageId === messageId
       && ['queued', 'planning', 'generating'].includes(task.status))) return;
+    const customPrompt = options?.prompt?.trim();
     requests.add(messageId);
     state.current.sceneRequestErrors.delete(messageId);
     emit({ reason: 'ready' });
     const generation = state.current.generation;
     void api<{ task: SceneTaskView; duplicate: boolean }>(`/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(targetWindow)}/messages/${encodeURIComponent(messageId)}/scene-images`, {
       method: 'POST',
-      body: { idempotencyKey: makeUuid(), layerMode: mode }
+      body: {
+        idempotencyKey: makeUuid(),
+        layerMode: mode,
+        ...(customPrompt ? { prompt: customPrompt } : {}),
+      }
     }).then(result => {
       if (state.current.generation !== generation || roleRef.current !== targetRole || state.current.windowId !== targetWindow) return;
       rememberScene(state.current, result.task);

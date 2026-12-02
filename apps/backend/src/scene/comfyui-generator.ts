@@ -73,6 +73,37 @@ export function composeSceneImagePrompt(
   return [SCENE_PAINTING_STYLE, portrait, clothing, sceneText.trim()].filter(Boolean).join("\n");
 }
 
+/** 计算最终送往生图服务的正向提示词；rawPrompt 为 true 或无真实配置时原样返回。 */
+export function resolveSceneImageGenerationPrompt(input: {
+  settings: Pick<
+    SceneImageSettingsRecord,
+    "basePrompt" | "modelType" | "outfitPrompts"
+  > | null | undefined;
+  layerMode: SceneImageLayerMode;
+  outfitId: string | null;
+  prompt: string;
+  cast?: SceneCast | undefined;
+  rawPrompt?: boolean | undefined;
+}): string {
+  const trimmed = input.prompt.trim();
+  if (input.rawPrompt || !input.settings) {
+    return trimmed;
+  }
+  const outfitPrompt =
+    input.settings.modelType === "text2img" &&
+    input.layerMode === "full_scene" &&
+    input.outfitId !== null
+      ? (input.settings.outfitPrompts[input.outfitId] ?? "")
+      : "";
+  return composeSceneImagePrompt(
+    input.settings,
+    input.layerMode,
+    outfitPrompt,
+    trimmed,
+    input.cast,
+  );
+}
+
 export interface SceneImageLayerAvailability {
   layers: SceneImageLayerMode[];
   unavailable: Array<{ layer: SceneImageLayerMode; reason: string }>;
@@ -328,18 +359,14 @@ export class ConfiguredSceneImageGenerator
       }
       return this.options.fallback.generate(input);
     }
-    const outfitId = input.outfit.outfitId;
-    const outfitPrompt =
-      runtime.settings.modelType === "text2img" && input.layerMode === "full_scene" && outfitId !== null
-        ? (runtime.settings.outfitPrompts[outfitId] ?? "")
-        : "";
-    const prompt = composeSceneImagePrompt(
-      runtime.settings,
-      input.layerMode,
-      outfitPrompt,
-      input.prompt,
-      input.cast,
-    );
+    const prompt = resolveSceneImageGenerationPrompt({
+      settings: runtime.settings,
+      layerMode: input.layerMode,
+      outfitId: input.outfit.outfitId,
+      prompt: input.prompt,
+      cast: input.cast,
+      rawPrompt: input.rawPrompt,
+    });
     return this.comfy.generate(runtime, prompt, input.signal, input.references?.[0], input.layerMode);
   }
 

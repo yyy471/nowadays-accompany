@@ -226,7 +226,6 @@ async function main() {
     const trigger = imageMode === "comfy" && mode === "background" ? "auto" : "manual";
     if (trigger === "manual") {
       await click(".dialogue-round-tools button", "生成过场图");
-      await click(".dialogue-scene-options button", mode === "background" ? "只换背景" : "人物与背景");
     }
     const ready = await until("SCENE_" + mode, async () => {
       const p = await api.get(route + "/messages");
@@ -237,7 +236,7 @@ async function main() {
     await click(".dialogue-round-tools button", label);
     const view = await sceneView(mode);
     await cdp("Page.captureScreenshot", { format: "png" }).then(({ data }) => fs.writeFileSync(path.join(out, mode + ".png"), Buffer.from(data, "base64")));
-    await click(".dialogue-scene-dismiss");
+    await click(".dialogue-round-tools button", label.replace(/^查看/, "收起"));
     assert.ok(view.character, "背景和角色应保持各自的底层素材");
     assert.ok(view.src.includes(ready.result.assetId), "画面应使用此条生成记录的真实资产");
     if (mode === "full_scene") assert.ok(view.overlayAboveCharacter);
@@ -259,9 +258,10 @@ async function main() {
   await cdp("Page.reload", { ignoreCache: true }); await openChat();
   const refreshed = [];
   for (const s of scenes) {
-    await click(".dialogue-round-tools button", s.mode === "background" ? "查看背景图" : "查看人物场景图");
+    const openLabel = s.mode === "background" ? "查看背景图" : "查看人物场景图";
+    await click(".dialogue-round-tools button", openLabel);
     const view = await sceneView(s.mode); assert.equal(view.src, s.view.src); refreshed.push(view);
-    await click(".dialogue-scene-dismiss");
+    await click(".dialogue-round-tools button", openLabel.replace(/^查看/, "收起"));
   }
   const restoredSprite = await activeSprite(segments[2]);
   signal("reload", { scenes: refreshed, sprite: restoredSprite });

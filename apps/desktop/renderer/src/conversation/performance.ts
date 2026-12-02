@@ -20,6 +20,10 @@ export interface PerfScene {
   source: 'manual' | 'auto';
   /** 真实后端任务的原始状态；演示引擎不填。 */
   taskStatus?: string;
+  /** 实际送往生图服务的完整正向提示词（重生成弹窗预填使用）。 */
+  prompt?: string | null;
+  planDescription?: string | null;
+  rawPrompt?: boolean;
   errorCode?: string | null;
   errorSummary?: string | null;
   assetId?: string | null;

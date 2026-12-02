@@ -264,6 +264,7 @@ export const sceneImageRequestSchema = z
   .object({
     idempotencyKey: z.string().trim().min(1).max(128),
     layerMode: z.enum(["background", "full_scene"]).optional(),
+    prompt: z.string().trim().min(1).max(8000).optional(),
   })
   .strict();
 

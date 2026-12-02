@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { T9 } from '../config-texts';
-import { focusableControls } from '../../../ui/focus';
+import { focusableControls, hasOpenSelectPicker } from '../../../ui/focus';
 import { createMotionScope, readMotionTime, readMotionValue, useMotionPolicy } from '../../../ui';
 import { SheetScrims } from './scrims';
 import { sheetKeyframe } from './sheet-motion';
@@ -135,6 +135,7 @@ export function Sheet({ children, footer, idPrefix, enabled = true, confirmation
     const frame = panel.current;
     if (!frame) return;
     if (event.key === 'Escape') {
+      if (hasOpenSelectPicker()) return;
       event.stopPropagation();
       if (busy) return;
       if (confirming) {

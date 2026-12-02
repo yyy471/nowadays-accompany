@@ -1068,8 +1068,30 @@ async function run() {
     assert.equal(await ev('document.documentElement.scrollWidth<=innerWidth+1'), true, `role-image ${width} 横向溢出`);
     await shot(`image-${width}.png`);
   }
+  // 统一基于 base-select 的下拉设计语言校验：白昼与晚风均应呈现自定义外观而非系统白框。
+  assert.equal(await ev(`getComputedStyle(document.querySelector('${image} select')).appearance`), 'base-select');
+  assert.equal(await ev(`getComputedStyle(document.querySelector('.config-role-switch')).appearance`), 'base-select');
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  const selectBox = await ev(`(() => { const r = document.querySelector('${image} .nd-image-service-row select').getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; })()`);
+  await cmd('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...selectBox });
+  await cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...selectBox });
+  await until(() => ev(`document.querySelector('${image} .nd-image-service-row select').matches(':open')`), 'daylight-select-open');
+  await shot('select-open-daylight.png');
+  await cmd('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await cmd('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await until(() => ev(`!document.querySelector('${image} .nd-image-service-row select').matches(':open')`), 'daylight-select-closed-by-escape');
+  assert.equal(await ev(`!!document.querySelector('${sheet}') && !document.querySelector('.config-sheet-confirm')`), true, 'Esc 关闭下拉菜单时不得误触关闭或丢弃确认框');
   await click("[...document.querySelectorAll('.ui-theme-switcher button')].find(item=>item.textContent.includes('晚风电台'))");
-  await until(() => ev("document.querySelector('.studio-shell')?.dataset.uiPreset==='nightwave'"));
+  await until(() => ev("document.querySelector('.studio-shell')?.dataset.uiPreset==='nightwave' && !document.documentElement.hasAttribute('data-theme-transition')"));
+  const selectBoxNight = await ev(`(() => { const r = document.querySelector('${image} .nd-image-service-row select').getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; })()`);
+  await cmd('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...selectBoxNight });
+  await cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...selectBoxNight });
+  await until(() => ev(`document.querySelector('${image} .nd-image-service-row select').matches(':open')`), 'nightwave-select-open');
+  await shot('select-open-nightwave.png');
+  await cmd('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await cmd('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await until(() => ev(`!document.querySelector('${image} .nd-image-service-row select').matches(':open')`), 'nightwave-select-closed');
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 720, height: 540, deviceScaleFactor: 1, mobile: false });
   await shot('image-night-720.png');
   await save();
   await until(() => !!sceneImages.b);

@@ -396,8 +396,8 @@ html[data-config-switching] .studio-shell *,html[data-config-switching] .studio-
 .config-check-list{display:flex;flex-direction:column}
 .config-check-view{margin-left:8px;border:0;background:none;padding:0;color:var(--cfg-accent);font-size:12px;cursor:pointer}
 
-/* 底栏角色切换（v6 §7.9）：原生 select，已停止的角色带后缀，末项为新建入口。 */
-.config-role-switch{height:38px;min-width:150px;max-width:230px;padding:0 30px 0 12px;border:1px solid var(--nd-semantic-color-line-control);border-radius:var(--nd-semantic-radius-field);background:var(--nd-semantic-color-surface);color:var(--nd-semantic-color-text);font:600 13px var(--nd-semantic-font-body);appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23887a6c' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 10px center;cursor:pointer}
+/* 底栏角色切换（v6 §7.9）：基于 base-select 的角色切换控件，已停止的角色带后缀，末项为新建入口。 */
+.config-role-switch{height:38px;min-width:150px;max-width:230px;padding:0 12px;border:1px solid var(--nd-semantic-color-line-control);border-radius:var(--nd-semantic-radius-field);background:var(--nd-semantic-color-surface);color:var(--nd-semantic-color-text);font:600 13px var(--nd-semantic-font-body);cursor:pointer}
 .config-role-switch:focus-visible{outline:2px solid var(--nd-semantic-color-focus);outline-offset:2px}
 @media(max-width:900px){.config-role-switch{height:32px;min-width:112px;max-width:42vw;font-size:12px}}
 
@@ -508,7 +508,6 @@ html[data-motion="reduced"] .studio-shell:is([data-page="role-config"],[data-pag
 
 .config-prose p[role="alert"]{color:var(--nd-semantic-color-danger)}
 [data-ui-preset="nightwave"] .config-workspace .config-portrait:not(:has(img)),[data-ui-preset="nightwave"] .config-outfit-thumb:not(:has(img)),[data-ui-preset="nightwave"] .config-outfit-hero-thumb:not(:has(img)){background:repeating-linear-gradient(90deg,transparent 0 31px,color-mix(in srgb,var(--nd-semantic-color-line-control) 35%,transparent) 31px 32px),repeating-linear-gradient(0deg,transparent 0 31px,color-mix(in srgb,var(--nd-semantic-color-line-control) 35%,transparent) 31px 32px),var(--nd-semantic-color-canvas)}
-.studio-shell[data-ui-preset="nightwave"] .config-role-switch{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")}
 
 .config-result-notice[data-tone="success"]{background:var(--nd-semantic-color-success-surface);color:var(--nd-semantic-color-success)}
 .config-result-notice .config-result-seal{display:inline-grid;place-items:center;vertical-align:middle;width:18px;height:18px;margin-inline-end:6px;border:1px solid currentColor;border-radius:var(--nd-semantic-radius-round);color:var(--nd-semantic-color-commit);animation:config-seal-press var(--nd-semantic-motion-component) var(--nd-semantic-motion-ease-out) both}
@@ -562,6 +561,7 @@ html[data-motion="reduced"] .studio-shell:is([data-page="role-config"],[data-pag
 .config-worldbook-book-row[data-selected="true"]{background:var(--nd-semantic-color-selection)}
 .config-worldbook-selected-bar{display:grid;gap:var(--nd-semantic-space-label-field);padding-top:var(--nd-semantic-space-label-field);border-top:1px solid var(--nd-semantic-color-line-decorative)}
 .config-worldbook-toolbar{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:var(--nd-semantic-space-icon-label)}
+.config-worldbook-toolbar .ui-select{width:148px;max-width:100%}
 .config-worldbook-toolbar .ui-search{min-height:var(--nd-semantic-size-compact);height:var(--nd-semantic-size-compact);box-sizing:border-box}
 .config-worldbook-toolbar .ui-search>.ui-input{height:auto;min-height:0;padding-block:0;border:0;box-shadow:none}
 @media (max-width:760px){.config-worldbook-toolbar{grid-template-columns:minmax(0,1fr) auto}}

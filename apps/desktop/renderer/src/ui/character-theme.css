@@ -184,7 +184,101 @@ html[data-motion="reduced"] [data-ui-theme="xiacheng"] .ui-button-end::after,
   font-weight: var(--nd-component-input-font-weight); line-height: var(--nd-component-input-line-height);
   box-shadow: none; opacity: 1;
 }
-[data-ui-theme="xiacheng"] .ui-select { appearance: auto; background-image: none; padding-right: 12px; }
+[data-ui-theme="xiacheng"] :is(.ui-select, .config-role-switch) {
+  appearance: base-select;
+  align-items: center;
+  gap: var(--nd-semantic-space-icon-label);
+  background-image: none;
+  cursor: pointer;
+}
+[data-ui-theme="xiacheng"] .ui-select { padding-right: 12px; }
+[data-ui-theme="xiacheng"] :is(.ui-select, .config-role-switch)::picker(select) {
+  appearance: base-select;
+  box-sizing: border-box;
+  min-width: anchor-size(width);
+  max-width: calc(100vw - 32px);
+  max-height: min(320px, 50dvh);
+  margin-block: 4px;
+  padding: 6px;
+  border: 1px solid var(--nd-semantic-color-line-control);
+  border-radius: var(--nd-component-menu-radius);
+  background: var(--nd-component-menu-background);
+  color: var(--nd-semantic-color-text);
+  box-shadow: var(--nd-component-menu-shadow);
+  font-family: var(--nd-semantic-font-body);
+  font-size: var(--nd-semantic-type-control-size);
+  line-height: var(--nd-semantic-type-control-line);
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--nd-semantic-color-line-control) 65%, transparent) transparent;
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    opacity var(--nd-semantic-motion-component) var(--nd-semantic-motion-ease-out),
+    transform var(--nd-semantic-motion-component) var(--nd-semantic-motion-ease-out),
+    overlay var(--nd-semantic-motion-component) allow-discrete,
+    display var(--nd-semantic-motion-component) allow-discrete;
+}
+[data-ui-theme="xiacheng"] :is(.ui-select, .config-role-switch):not(:open)::picker(select) {
+  opacity: 0;
+  transform: translateY(calc(-1 * var(--nd-semantic-motion-detail-page-offset)));
+}
+@starting-style {
+  [data-ui-theme="xiacheng"] :is(.ui-select, .config-role-switch):open::picker(select) {
+    opacity: 0;
+    transform: translateY(calc(-1 * var(--nd-semantic-motion-detail-page-offset)));
+  }
+}
+[data-ui-theme="xiacheng"] :is(.ui-select, .config-role-switch)::picker-icon {
+  color: var(--nd-semantic-color-text-muted);
+  margin-inline-start: auto;
+  flex-shrink: 0;
+  transition: transform var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out);
+}
+[data-ui-theme="xiacheng"] :is(.ui-select, .config-role-switch):open::picker-icon {
+  transform: rotate(180deg);
+}
+@media (hover: hover) {
+  [data-ui-theme="xiacheng"] :is(.ui-select, .config-role-switch):hover:not(:disabled) {
+    border-color: var(--nd-semantic-color-outline);
+  }
+}
+[data-ui-theme="xiacheng"] :is(.ui-select, .config-role-switch):open {
+  border-color: var(--nd-semantic-color-focus);
+}
+[data-ui-theme="xiacheng"] :is(.ui-select, .config-role-switch) option {
+  display: flex;
+  align-items: center;
+  gap: var(--nd-semantic-space-icon-label);
+  min-height: var(--nd-semantic-size-compact);
+  padding: 6px 10px;
+  border-radius: var(--nd-semantic-radius-action);
+  color: var(--nd-semantic-color-text);
+  background: var(--nd-semantic-color-transparent);
+  cursor: pointer;
+  transition: background var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out);
+}
+[data-ui-theme="xiacheng"] :is(.ui-select, .config-role-switch) option:hover:not(:disabled),
+[data-ui-theme="xiacheng"] :is(.ui-select, .config-role-switch) option:focus-visible {
+  background: color-mix(in srgb, var(--nd-semantic-color-selection) 65%, transparent);
+}
+[data-ui-theme="xiacheng"] :is(.ui-select, .config-role-switch) option:checked {
+  background: var(--nd-component-menu-selected-background);
+  font-weight: var(--nd-semantic-type-emphasis);
+}
+[data-ui-theme="xiacheng"] :is(.ui-select, .config-role-switch) option:disabled {
+  color: var(--nd-semantic-color-disabled-text);
+  cursor: not-allowed;
+}
+[data-ui-theme="xiacheng"] :is(.ui-select, .config-role-switch) option::checkmark {
+  order: 1;
+  margin-inline-start: auto;
+  color: var(--nd-semantic-color-commit);
+}
+[data-ui-theme="xiacheng"] :is(.ui-select, .config-role-switch) hr {
+  margin: 4px 6px;
+  border: 0;
+  border-top: 1px solid var(--nd-semantic-color-line-decorative);
+}
 [data-ui-theme="xiacheng"] .ui-textarea { min-height: var(--nd-semantic-size-textarea); resize: vertical; }
 [data-ui-theme="xiacheng"] .ui-input-file { width: 100%; min-width: 0; min-height: var(--nd-semantic-size-control); color: var(--nd-semantic-color-text); font-size: var(--nd-semantic-type-control-size); }
 [data-ui-theme="xiacheng"] .ui-input-file::file-selector-button { min-height: var(--nd-semantic-size-control); margin-right: 12px; padding: 8px 12px; border: 1px solid var(--nd-semantic-color-line-control); border-radius: var(--nd-semantic-radius-action); background: var(--nd-semantic-color-surface); color: var(--nd-semantic-color-text); font: inherit; cursor: pointer; }
@@ -254,7 +348,9 @@ html[data-motion="reduced"] :is([data-ui-theme="xiacheng"], [data-ui-palette="xi
   html:not([data-motion="full"]) :is([data-ui-theme="xiacheng"], [data-ui-palette="xiacheng"]) * { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
 @media (forced-colors: active) {
-  [data-ui-theme="xiacheng"] :is(.btn,.ui-input,.ui-select,.ui-textarea,.ui-icon-button,.ui-menu-trigger,.ui-switch-track,.ui-switch-thumb) { border: 1px solid ButtonText; box-shadow: none; }
+  [data-ui-theme="xiacheng"] :is(.btn,.ui-input,.ui-select,.config-role-switch,.ui-textarea,.ui-icon-button,.ui-menu-trigger,.ui-switch-track,.ui-switch-thumb) { border: 1px solid ButtonText; box-shadow: none; }
+  [data-ui-theme="xiacheng"] :is(.ui-select, .config-role-switch),
+  [data-ui-theme="xiacheng"] :is(.ui-select, .config-role-switch)::picker(select) { appearance: auto; }
   [data-ui-theme="xiacheng"] .ui-button-end::after,
   [data-ui-theme="xiacheng"] .ui-button-stamp { display: none; }
   [data-ui-theme="xiacheng"] .ui-switch[aria-checked="true"] .ui-switch-track { background: Highlight; }

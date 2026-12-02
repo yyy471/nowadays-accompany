@@ -447,12 +447,15 @@ export class SceneImageStore {
     now: string,
   ): SceneImageTaskRecord | null {
     return this.db.transaction(() => {
+      const allowedStatus = plan.rawPrompt
+        ? "('queued', 'planning')"
+        : "('planning')";
       const result = this.db
         .prepare(
           `UPDATE scene_image_tasks
               SET status = 'generating', plan_json = ?, layer_mode = ?, start_segment_id = ?,
                   end_segment_id = ?, updated_at = ?
-            WHERE task_id = ? AND role_id = ? AND status = 'planning'`,
+            WHERE task_id = ? AND role_id = ? AND status IN ${allowedStatus}`,
         )
         .run(
           JSON.stringify(plan),
@@ -745,6 +748,10 @@ function parsePlan(raw: string | null): SceneImagePlanRecord | null {
       const cast = sceneCastSchema.safeParse(value.cast);
       return {
         description: value.description,
+        ...(typeof value.finalPrompt === "string"
+          ? { finalPrompt: value.finalPrompt }
+          : {}),
+        ...(value.rawPrompt === true ? { rawPrompt: true } : {}),
         ...(cast.success ? { cast: cast.data } : {}),
         layerMode: value.layerMode,
         startSegmentId: value.startSegmentId,

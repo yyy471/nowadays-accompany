@@ -39,6 +39,10 @@ export type SceneCast = z.infer<typeof sceneCastSchema>;
 
 export interface SceneImagePlanRecord {
   description: string;
+  /** 实际送往生图服务的完整正向提示词，供重绘弹窗预填并支持手工微调。 */
+  finalPrompt?: string;
+  /** 为 true 时跳过模板拼接，直接使用 finalPrompt/description 原样生图。 */
+  rawPrompt?: boolean;
   cast?: SceneCast;
   layerMode: SceneImageLayerMode;
   startSegmentId: string;
@@ -165,11 +169,14 @@ export interface SceneImageConfigSnapshot {
     relativePath: string;
     mediaType: string;
   }>;
+  /** 用户在重绘弹窗中手工编辑的完整正向提示词；存在时跳过模型规划。 */
+  customPrompt?: string;
 }
 
 export interface SceneImageGenerationInput {
   roleId: string;
   prompt: string;
+  rawPrompt?: boolean;
   cast?: SceneCast;
   layerMode: SceneImageLayerMode;
   /** 目标回复实际使用的服饰；生成器据此取该服饰的锚点提示词。 */
