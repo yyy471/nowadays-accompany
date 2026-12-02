@@ -7,6 +7,7 @@ import { z } from "zod";
 import { rolePaths, type BackendConfig, type RolePaths } from "../../bootstrap/config.js";
 import { BUSINESS_SCHEMA_VERSION, openBusinessDatabase } from "../../storage/core/schema.js";
 import { worldbooksSchema } from "../../domain/worldbook.js";
+import { readRoleDialoguePresetConfig, readWindowDialoguePreset } from "../../domain/dialogue-preset.js";
 import { RoleStorage } from "../../storage/core/role-storage.js";
 import { XIA_CHENG_BUILTIN_KEY } from "../role/preset-assistant.js";
 import {
@@ -320,13 +321,17 @@ function validateOwnership(roleId: string, builtinKey: unknown, tables: Transfer
   // DL-210 窗口场景账本与消息快照同样允许旧包整表缺失，各自独立兼容。
   const hasSceneStates = Object.hasOwn(tables, "window_scene_states");
   const hasSceneSnapshots = Object.hasOwn(tables, "message_scene_snapshots");
+  // 角色级对话预设与执行快照在旧包或未定制角色中允许缺失。
+  const hasRolePresets = Object.hasOwn(tables, "role_dialogue_presets");
+  const hasRolePresetVersions = Object.hasOwn(tables, "role_dialogue_preset_versions");
   const tableCount = TRANSFER_TABLES.length - (hasJobs ? 0 : 2) - (hasBooks ? 0 : 2) -
     (Object.hasOwn(tables, "role_scene_references") ? 0 : 1) - (hasStoryIntents ? 0 : 1) - (hasTaskReplies ? 0 : 1) -
-    (hasSceneStates ? 0 : 1) - (hasSceneSnapshots ? 0 : 1);
+    (hasSceneStates ? 0 : 1) - (hasSceneSnapshots ? 0 : 1) - (hasRolePresets ? 0 : 1) - (hasRolePresetVersions ? 0 : 1);
   if (Object.keys(tables).length !== tableCount || Object.hasOwn(tables, "engineering_wakes") !== hasJobs || Object.hasOwn(tables, "worldbook_usage") !== hasBooks ||
       !TRANSFER_TABLES.every(table => Object.hasOwn(tables, table) || isWorldbookTable(table) || isEngineeringTable(table) ||
         table === "role_scene_references" || table === "story_continue_intents" || table === "task_reply_requests" ||
-        table === "window_scene_states" || table === "message_scene_snapshots")) {
+        table === "window_scene_states" || table === "message_scene_snapshots" ||
+        table === "role_dialogue_presets" || table === "role_dialogue_preset_versions")) {
     throw new Error("ROLE_TRANSFER_TABLE_INVALID");
   }
   if (tables.roles.length !== 1 || tables.roles[0]?.role_id !== roleId ||
@@ -349,6 +354,17 @@ function validateOwnership(roleId: string, builtinKey: unknown, tables: Transfer
       if (table === "role_worldbooks") {
         try { worldbooksSchema.parse(JSON.parse(String(row.books_json))); }
         catch { throw new Error("ROLE_TRANSFER_WORLDBOOK_INVALID"); }
+      }
+      if (table === "windows" && typeof row.dialogue_preset_json === "string") {
+        try { readWindowDialoguePreset(row.dialogue_preset_json); }
+        catch { throw new Error("ROLE_TRANSFER_DIALOGUE_PRESET_INVALID"); }
+      }
+      if (
+        (table === "role_dialogue_presets" || table === "role_dialogue_preset_versions") &&
+        typeof row.config_json === "string"
+      ) {
+        try { readRoleDialoguePresetConfig(row.config_json); }
+        catch { throw new Error("ROLE_TRANSFER_DIALOGUE_PRESET_INVALID"); }
       }
     }
   }
@@ -382,7 +398,8 @@ function timelineProjection(pkg: Pick<RoleTransferPackage, "roleId" | "tables" |
   const tables = Object.fromEntries(TRANSFER_TABLES.filter((table) => table !== "execution_stream_events" &&
     (!(isEngineeringTable(table) || isWorldbookTable(table) || table === "role_scene_references" ||
       table === "story_continue_intents" || table === "task_reply_requests" ||
-      table === "window_scene_states" || table === "message_scene_snapshots") || pkg.tables[table]?.length)).map((table) => {
+      table === "window_scene_states" || table === "message_scene_snapshots" ||
+      table === "role_dialogue_presets" || table === "role_dialogue_preset_versions") || pkg.tables[table]?.length)).map((table) => {
     const rows = pkg.tables[table].map((row) => Object.fromEntries(Object.entries(row).filter(([column, value]) =>
       !(table === "engineering_jobs" && value === null && (column === "model_resource_id" || column === "model_name")) &&
       column !== "updated_at" && !(table === "model_calls" && column === "resource_id") &&

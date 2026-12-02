@@ -241,6 +241,10 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
       ctx.emit({ reason: 'annotation' });
       return;
     }
+    case 'scene_state_updated': {
+      current.sceneStateRevision += 1;
+      return;
+    }
     case 'message_completed': {
       // DL-210：本轮收尾后场景账本可能已被补丁合并，递增读取代际让弹窗重读。
       current.sceneStateRevision += 1;

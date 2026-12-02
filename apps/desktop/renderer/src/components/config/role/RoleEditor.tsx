@@ -8,6 +8,7 @@ import { AppearancePanel } from '../../appearance/AppearancePanel';
 import { useSheet } from '../sheet/sheet-context';
 import { useWrite } from '../write-runner';
 import { RoleSheetHost } from './RoleSheetHost';
+import { DialoguePresetPanel } from './DialoguePresetPanel';
 import { WorldbooksPanel } from './WorldbooksPanel';
 import { WorkspaceNotesPanel } from './WorkspaceNotesPanel';
 import { ProbeFeedback } from '../ProbeFeedback';
@@ -57,6 +58,7 @@ export function RoleEditor({ roleId, roleCount, active, activity, activityLoadin
   const [voiceDraft, setVoiceDraft] = useState<ConfigDraftState | null>(null);
   const [imageDraft, setImageDraft] = useState<ConfigDraftState | null>(null);
   const [worldbookDraft, setWorldbookDraft] = useState<ConfigDraftState | null>(null);
+  const [presetDraft, setPresetDraft] = useState<ConfigDraftState | null>(null);
   const [voiceSummary, setVoiceSummary] = useState<MediaSummaryStatus>();
   const [imageSummary, setImageSummary] = useState<MediaSummaryStatus>();
 
@@ -354,11 +356,11 @@ export function RoleEditor({ roleId, roleCount, active, activity, activityLoadin
       setModelDraft({ chatResource: savedChat?.resourceId || '', chatModel: savedChat?.modelName || '', memoryResource: savedMemory?.resourceId || '', memoryModel: savedMemory?.modelName || '' });
       setExtensionDraft(Object.fromEntries(bindings.filter(item => item.capability === 'mcp' || item.capability === 'skill').map(item => [item.resourceId, item.enabled])));
       if (budget) setBudgetDraft({ dailyLimit: budget.dailyLimit, unlimited: budget.unlimited });
-      voiceDraft?.discard(); imageDraft?.discard(); worldbookDraft?.discard();
+      voiceDraft?.discard(); imageDraft?.discard(); worldbookDraft?.discard(); presetDraft?.discard();
       if (bindingRevision) setBindingError(''); setBudgetError('');
     };
-    onEditorState(roleId, { dirty: { profile: dirtyProfile, models: dirtyModels, voice: !!voiceDraft?.dirty, image: !!imageDraft?.dirty, ext: dirtyExt || !!worldbookDraft?.dirty, quota: dirtyQuota }, busy: saveBusy || bindingBusy || budgetBusy || !!voiceDraft?.busy || !!imageDraft?.busy || !!worldbookDraft?.busy, profileCount, discardProfile, discard });
-  }, [roleId, onEditorState, dirtyProfile, dirtyModels, dirtyExt, dirtyQuota, saveBusy, bindingBusy, bindingRevision, budgetBusy, savedProfile, bindings, budget, voiceDraft, imageDraft, worldbookDraft]);
+    onEditorState(roleId, { dirty: { profile: dirtyProfile, models: dirtyModels, voice: !!voiceDraft?.dirty, image: !!imageDraft?.dirty, ext: dirtyExt || !!worldbookDraft?.dirty || !!presetDraft?.dirty, quota: dirtyQuota }, busy: saveBusy || bindingBusy || budgetBusy || !!voiceDraft?.busy || !!imageDraft?.busy || !!worldbookDraft?.busy || !!presetDraft?.busy, profileCount, discardProfile, discard });
+  }, [roleId, onEditorState, dirtyProfile, dirtyModels, dirtyExt, dirtyQuota, saveBusy, bindingBusy, bindingRevision, budgetBusy, savedProfile, bindings, budget, voiceDraft, imageDraft, worldbookDraft, presetDraft]);
   useEffect(() => () => onEditorState(roleId, null), [roleId, onEditorState]);
   const footer = document.getElementById('config-leaf-actions');
   const needsBindingRead = !bindingRevision && (bindingLoaded || !!bindingError);
@@ -413,6 +415,7 @@ export function RoleEditor({ roleId, roleCount, active, activity, activityLoadin
       {loaded.voice && <VoicePanel roleId={roleId} active={active && section === 'models'} serviceRefreshVersion={voiceServiceVersion} serviceEpochs={voiceServiceEpochs} onOpenVoiceSettings={target => sheetApi.requestClose(() => onOpenSettings('model', { modelKind: 'voice', ...(target?.serviceId ? { resourceId: target.serviceId } : {}), ...(target?.createNew ? { newVoiceService: true } : {}) }))} guardWrite={guardAction} pausedWrite={activity?.state !== 'stopped'} onSummaryStatus={setVoiceSummary} onDraftStateChange={setVoiceDraft} onChanged={() => { void onRefresh(); }}/>}
     </div>
     <div hidden={!active || section !== 'ext'} className="config-prose"><header className="config-sec-head"><h2 tabIndex={-1}>扩展</h2></header>
+      <DialoguePresetPanel roleId={roleId} active={active && section === 'ext'} guardWrite={async action => action()} onDraftChange={setPresetDraft}/>
       <WorldbooksPanel roleId={roleId} active={active && section === 'ext'} pausedWrite={false} guardWrite={async action => action()} onDraftChange={setWorldbookDraft}/>
       {bindingAlert}
       {!firstReadError && (['mcp','skill'] as const).map(kind => <ExtensionRow key={kind} kind={kind} resources={resources.filter(item => item.kind === kind)} draft={extensionDraft} bindings={bindings} loaded={bindingLoaded} busy={bindingBusy || !bindingRevision || !!resourceError} onOpen={trigger => openExtension(kind, trigger)}/>)}

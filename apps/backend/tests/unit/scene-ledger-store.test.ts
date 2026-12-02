@@ -12,7 +12,7 @@ import {
   type SceneChangeFlags,
   type WindowSceneState,
 } from "../../src/domain/scene-ledger.js";
-import { openBusinessDatabase } from "../../src/storage/core/schema.js";
+import { BUSINESS_SCHEMA_VERSION, openBusinessDatabase } from "../../src/storage/core/schema.js";
 import { SceneLedgerStore } from "../../src/storage/conversation/scene-ledger-store.js";
 
 const NOW = "2026-12-01T00:00:00.000Z";
@@ -241,7 +241,7 @@ test("消息快照保存读取，末轮软删除后回退上一条并保留用�
   assert.equal(empty.lastMessageId, null);
 });
 
-test("V37 业务库幂等迁移到 V38 并补齐场景账本表与索引", (t) => {
+test("V37 业务库升级后补齐场景账本、索引与窗口预设列", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "nowadays-scene-v38-"));
   const dbPath = path.join(root, "business.sqlite");
   t.after(() =>
@@ -270,13 +270,14 @@ test("V37 业务库幂等迁移到 V38 并补齐场景账本表与索引", (t) =
     initial.db.close();
   }
 
-  // 回退到 V37 形态：移除 V38 新增列与两张表。
+  // 回退到 V37 形态，再升级验证两个版本新增列。
   const legacy = new Database(dbPath);
   try {
     legacy.exec(`
       DROP TABLE message_scene_snapshots;
       DROP TABLE window_scene_states;
       ALTER TABLE windows DROP COLUMN scene_ledger_enabled;
+      ALTER TABLE windows DROP COLUMN dialogue_preset_json;
       PRAGMA user_version = 37;
     `);
   } finally {
@@ -285,11 +286,12 @@ test("V37 业务库幂等迁移到 V38 并补齐场景账本表与索引", (t) =
 
   const upgraded = openBusinessDatabase(dbPath);
   try {
-    assert.equal(upgraded.schemaVersion, 38);
+    assert.equal(upgraded.schemaVersion, BUSINESS_SCHEMA_VERSION);
     const windowColumns = (
       upgraded.db.pragma(`table_info("windows")`) as Array<{ name: string }>
     ).map((column) => column.name);
     assert.ok(windowColumns.includes("scene_ledger_enabled"));
+    assert.ok(windowColumns.includes("dialogue_preset_json"));
 
     const tables = (
       upgraded.db

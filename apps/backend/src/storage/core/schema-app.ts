@@ -7,7 +7,7 @@ import {
   type RequiredIndex,
 } from "./schema-verify.js";
 
-export const APP_SCHEMA_VERSION = 17;
+export const APP_SCHEMA_VERSION = 18;
 
 export const APP_TABLES = [
   "roles",
@@ -29,6 +29,7 @@ export const APP_TABLES = [
   "token_usage_meta",
   "app_meta",
   "role_media_bindings",
+  "dialogue_presets",
 ] as const;
 
 const APP_V2_SQL = `
@@ -295,6 +296,7 @@ CREATE INDEX IF NOT EXISTS idx_role_media_bindings_service
 `;
 
 const APP_COLUMNS: readonly RequiredColumns[] = [
+  { table: "dialogue_presets", columns: ["preset_id", "name", "definition_json"] },
   { table: "engineering_settings", columns: ["id", "mode", "members_json", "allow_shell"] },
   { table: "builtin_resource_seeds", columns: ["command", "pending_resource_id"] },
   {
@@ -324,6 +326,14 @@ const APP_COLUMNS: readonly RequiredColumns[] = [
     ],
   },
 ];
+
+const APP_V18_SQL = `
+CREATE TABLE IF NOT EXISTS dialogue_presets (
+  preset_id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  definition_json TEXT NOT NULL
+);
+`;
 
 const APP_INDEXES: readonly RequiredIndex[] = [
   {
@@ -382,7 +392,7 @@ export function openAppDatabase(dbPath: string): OpenedDatabase {
       APP_V10_SQL +
       APP_V11_SQL +
       APP_V12_SQL +
-      APP_V13_SQL + APP_V14_SQL + APP_V15_SQL + APP_V17_SQL,
+      APP_V13_SQL + APP_V14_SQL + APP_V15_SQL + APP_V17_SQL + APP_V18_SQL,
     {
       1: (db) => db.exec(APP_V2_SQL),
       2: (db) => db.exec(APP_V3_SQL),
@@ -400,6 +410,7 @@ export function openAppDatabase(dbPath: string): OpenedDatabase {
       14: (db) => db.exec(APP_V15_SQL),
       15: (db) => addColumnIfMissing(db, "engineering_settings", "allow_shell", "INTEGER NOT NULL DEFAULT 0 CHECK (allow_shell IN (0,1))"),
       16: (db) => db.exec(APP_V17_SQL),
+      17: (db) => db.exec(APP_V18_SQL),
     },
     APP_TABLES,
     APP_INDEXES,

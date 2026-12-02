@@ -54,6 +54,7 @@ input.ui-input-checkbox:focus-visible,input.ui-input-radio:focus-visible { outli
   .ui-icon-button:hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"]) { color: var(--text); background: var(--panel-2); }
 }
 /* 折叠结构必须独立于主题作用域；未迁移页面也需真实隐藏内容。 */
+.ui-disclosure-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: stretch; }
 .ui-disclosure-body { display: none; }
 .ui-disclosure[data-open="true"] .ui-disclosure-body { display: block; }
 .ui-disclosure-inner { overflow: hidden; opacity: 1; transform: none; transition: opacity var(--nd-semantic-motion-component) var(--nd-semantic-motion-ease-out), transform var(--nd-semantic-motion-component) var(--nd-semantic-motion-ease-out); }

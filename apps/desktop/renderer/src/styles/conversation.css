@@ -405,10 +405,73 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
 .dialogue-settings-options { display: flex; flex-direction: column; gap: 2px; padding: 0 24px 22px; }
 .dialogue-option { display: flex; align-items: center; gap: 9px; min-height: 44px; font-size: 14px; cursor: pointer; }
 .dialogue-option input { width: 17px; height: 17px; accent-color: var(--dlg-commit); }
-.dialogue-option-select { justify-content: space-between; }
-.dialogue-option-select select { min-height: 34px; padding: 4px 10px; border: 1px solid var(--dlg-outline); border-radius: var(--nd-semantic-radius-action); background: var(--dlg-paper); color: var(--dlg-ink); font: 13px/20px var(--nd-semantic-font-body); }
-.dialogue-option-select select:disabled { opacity: 0.6; cursor: progress; }
-.dialogue-setting-hint { margin: -2px 0 4px 26px; font-size: var(--nd-semantic-type-caption-size); line-height: var(--nd-semantic-type-caption-line); color: var(--dlg-muted); }
+.dialogue-preset-settings { display: grid; gap: var(--nd-primitive-space-3); min-width: 0; }
+.dialogue-preset-summary {
+  display: grid;
+  gap: var(--nd-semantic-space-icon-label);
+  padding: var(--nd-semantic-space-label-field) var(--nd-semantic-space-field-group);
+  border: 1px solid var(--dlg-rule);
+  border-radius: var(--nd-semantic-radius-action);
+  background: var(--dlg-paper);
+}
+.dialogue-preset-summary-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nd-semantic-space-icon-label);
+}
+.dialogue-preset-summary-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--nd-semantic-space-icon-label);
+  min-width: 0;
+}
+.dialogue-preset-summary-kicker {
+  font-size: var(--nd-semantic-type-caption-size);
+  line-height: var(--nd-semantic-type-caption-line);
+  color: var(--nd-semantic-color-text-muted);
+}
+.dialogue-preset-summary-name {
+  font-size: var(--nd-semantic-type-control-size);
+  line-height: var(--nd-semantic-type-control-line);
+  font-weight: var(--nd-semantic-type-emphasis);
+  overflow-wrap: anywhere;
+}
+.dialogue-preset-summary-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nd-semantic-space-icon-label);
+}
+.dialogue-preset-badge,
+.dialogue-preset-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px var(--nd-semantic-space-icon-label);
+  border: 1px solid var(--dlg-rule);
+  border-radius: var(--nd-semantic-radius-pill);
+  font-size: var(--nd-semantic-type-caption-size);
+  line-height: var(--nd-semantic-type-caption-line);
+  color: var(--nd-semantic-color-text-muted);
+}
+.dialogue-preset-badge[data-tone="accent"] {
+  border-color: var(--nd-semantic-color-warning);
+  background: var(--nd-semantic-color-warning-surface);
+  color: var(--nd-semantic-color-warning);
+}
+.dialogue-preset-picker { display: flex; align-items: flex-end; gap: var(--nd-primitive-space-3); }
+.dialogue-preset-select { display: grid; flex: 1; min-width: 0; gap: var(--nd-primitive-space-2); }
+.dialogue-preset-select .ui-select { width: 100%; min-width: 0; text-overflow: ellipsis; }
+.dialogue-preset-picker .btn { flex: none; }
+.dialogue-preset-rows { display: grid; gap: var(--nd-primitive-space-2); min-width: 0; }
+.dialogue-preset-rows .ui-disclosure-trigger > span { min-width: 0; overflow-wrap: anywhere; }
+.dialogue-preset-rows .ui-disclosure-content p { margin-block: 0 var(--nd-primitive-space-2); }
+[data-ui-theme="xiacheng"] .dialogue-preset-switch.ui-switch { width: auto; padding-inline: var(--nd-semantic-space-panel-inset); }
+.dialogue-preset-switch :is(.ui-switch-label, .ui-switch-value) { display: none; }
+.dialogue-preset-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.dialogue-preset-skipped { margin-block: 0; }
+.dialogue-setting-hint { margin: 0; font-size: var(--nd-semantic-type-caption-size); line-height: var(--nd-semantic-type-caption-line); color: var(--nd-semantic-color-text-muted); }
 .dialogue-story-continue { background: var(--dlg-entry); }
 .dialogue-story-continue:hover:not(:disabled) { background: color-mix(in srgb, var(--dlg-entry) 86%, var(--dlg-ink)); }
 .dialogue-scene-options { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 24px 22px; }

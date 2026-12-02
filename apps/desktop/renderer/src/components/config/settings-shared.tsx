@@ -44,7 +44,7 @@ export const modelAdapterLabel = (adapter: string) => MODEL_ADAPTER_OPTIONS.find
 export type RoleDirty = { profile: boolean; models: boolean; voice: boolean; image: boolean; ext: boolean; quota: boolean };
 export type RoleEditorState = { dirty: RoleDirty; busy: boolean; profileCount: number; discardProfile: () => void; discard: () => void };
 export type WorkspaceRequest = { kind: 'create' } | { kind: 'section'; section: 'models'; roleId: string }
-  | { kind: 'section'; section: 'ext'; roleId: string; resourceId: string }
+  | { kind: 'section'; section: 'ext'; roleId: string; resourceId?: string; sheet?: 'dialogue-preset' }
   | { kind: 'settings'; section: SettingsSection; modelKind?: 'model' | 'voice' | 'image' };
 export type ConfigNavigationGuard = (next: string, proceed: () => void) => void;
 

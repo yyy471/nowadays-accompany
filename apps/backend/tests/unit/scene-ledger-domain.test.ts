@@ -4,6 +4,7 @@ import {
   createEmptyWindowSceneState,
   effectiveSceneLedgerEnabled,
   extractWorldbookCluesFromScene,
+  filterSceneStateForSceneImage,
   formatSceneStateForPrompt,
   isSceneLedgerEmpty,
   mergeSceneLedgerPatch,
@@ -232,4 +233,70 @@ test("场景账本开关：显式值优先，否则按故事模式默认", () =>
   assert.equal(effectiveSceneLedgerEnabled(false, "story"), false);
   assert.equal(effectiveSceneLedgerEnabled(null, "story"), true);
   assert.equal(effectiveSceneLedgerEnabled(null, "chat"), false);
+});
+
+test("B3 upsertPresent / upsertGoals、custom 字段增删、白名单过滤与下游过滤", () => {
+  const prev = createEmptyWindowSceneState("story");
+  prev.present = [
+    { name: "阿澄", kind: "role", position: "窗边", action: "喝咖啡", holding: "咖啡杯", appearanceDelta: "", mood: "开心", subtext: "" },
+    { name: "主角", kind: "protagonist", position: "沙发", action: "看手机", holding: "手机", appearanceDelta: "", mood: "平静", subtext: "" },
+  ];
+  prev.goals = [
+    { title: "完成调查", progress: "刚开始", status: "active" },
+    { title: "购置车票", progress: "已预订", status: "active" },
+  ];
+
+  const allowedGroups = new Set(["present_and_spatial", "goals"] as const);
+  const allowedCustom = new Map([
+    ["hp", { key: "hp", valueKind: "text" as const }],
+    ["stats", { key: "stats", valueKind: "kv" as const }],
+    ["bag", { key: "bag", valueKind: "list" as const }],
+  ]);
+
+  const { state } = mergeSceneLedgerPatch(
+    prev,
+    patch({
+      timeAndScene: { location: "应当被白名单拦截的地点" },
+      upsertPresent: [{ name: "阿澄", action: "跌倒在地上", holding: "空手", mood: "糟糕" }],
+      upsertGoals: [{ title: "完成调查", progress: "已获取线索", status: "completed" }],
+      custom: {
+        hp: "65/100",
+        stats: { 等级: "3", 力量: "12" },
+        bag: ["手电筒", "旧钥匙"],
+        undeclared: "应当被过滤",
+      },
+    }),
+    { allowedBuiltinGroups: allowedGroups, allowedCustomSchemas: allowedCustom },
+  );
+
+  assert.equal(state.timeAndScene.location, "");
+  assert.equal(state.present.length, 2);
+  assert.equal(state.present[0]?.action, "跌倒在地上");
+  assert.equal(state.present[1]?.holding, "手机");
+  assert.equal(state.goals.length, 2);
+  assert.equal(state.goals[0]?.status, "completed");
+  assert.equal(state.goals[1]?.progress, "已预订");
+  assert.deepEqual(state.custom.hp, { kind: "text", value: "65/100" });
+  assert.deepEqual(state.custom.stats, { kind: "kv", entries: { 等级: "3", 力量: "12" } });
+  assert.deepEqual(state.custom.bag, { kind: "list", items: ["手电筒", "旧钥匙"] });
+  assert.equal(state.custom.undeclared, undefined);
+
+  // kv 局部增量 + removeCustomKeys
+  const second = mergeSceneLedgerPatch(
+    state,
+    patch({
+      custom: { stats: { 力量: "15" } },
+      removeCustomKeys: ["hp"],
+    }),
+    { allowedBuiltinGroups: allowedGroups, allowedCustomSchemas: allowedCustom },
+  );
+  assert.deepEqual(second.state.custom.stats, { kind: "kv", entries: { 等级: "3", 力量: "15" } });
+  assert.equal(second.state.custom.hp, undefined);
+
+  // 世界书与过场图均按启用分组过滤且绝不泄漏 custom/capturedBlocks
+  assert.deepEqual(extractWorldbookCluesFromScene(state, new Set(["present_and_spatial"])), ["阿澄"]);
+  const imgState = filterSceneStateForSceneImage(state, new Set(["goals"]));
+  assert.equal(imgState.present.length, 0);
+  assert.deepEqual(imgState.custom, {});
+  assert.deepEqual(imgState.capturedBlocks, {});
 });

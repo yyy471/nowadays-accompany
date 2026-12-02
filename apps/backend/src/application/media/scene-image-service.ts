@@ -30,11 +30,17 @@ import type {
   SceneImageSnapshotContext,
   SceneImageTaskRecord,
 } from "../../domain/scene-image.js";
-import { isSceneLedgerEmpty, type DialogueMode } from "../../domain/scene-ledger.js";
+import { resolveEffectiveRolePreset } from "../../domain/dialogue-preset.js";
+import {
+  filterSceneStateForSceneImage,
+  isSceneLedgerEmpty,
+  type DialogueMode,
+} from "../../domain/scene-ledger.js";
 import { rolePaths } from "../../bootstrap/config.js";
 import type { AppStore } from "../../storage/core/app-store.js";
 import { ConversationStore } from "../../storage/conversation/conversation-store.js";
 import { SceneLedgerStore } from "../../storage/conversation/scene-ledger-store.js";
+import { RoleDialoguePresetStore } from "../../storage/role/role-dialogue-preset-store.js";
 import { readSceneReference, readSceneReferenceByRecord, sceneReference, type SceneReference } from "../../storage/media/scene-reference.js";
 import {
   SceneImageStore,
@@ -639,6 +645,7 @@ export class SceneImageService {
         windowId,
         task.messageId,
         storage.business.getWindow(roleId, windowId).dialogueMode,
+        task.executionId,
       );
       const img2img = config?.settings?.modelType === "img2img";
       const settings = config?.settings;
@@ -991,7 +998,28 @@ function loadSceneSnapshot(
   windowId: string,
   messageId: string,
   dialogueMode: DialogueMode,
+  executionId: string | null = null,
 ): SceneImageSnapshotContext | null {
+  const execRow = (
+    executionId
+      ? db
+          .prepare("SELECT dialogue_preset_version FROM executions WHERE execution_id = ?")
+          .get(executionId)
+      : db
+          .prepare(
+            `SELECT e.dialogue_preset_version AS dialogue_preset_version
+               FROM messages m
+               JOIN executions e ON e.execution_id = m.execution_id
+              WHERE m.message_id = ?`,
+          )
+          .get(messageId)
+  ) as { dialogue_preset_version: number | null } | undefined;
+  const resolvedPreset = resolveEffectiveRolePreset(
+    new RoleDialoguePresetStore(db, roleId).getVersionConfig(
+      execRow?.dialogue_preset_version ?? null,
+    ),
+  );
+
   const ledgerStore = new SceneLedgerStore(db, roleId);
   const messageSnapshot = ledgerStore.getMessageSnapshot(messageId);
   const latestAssistant = db
@@ -1003,26 +1031,41 @@ function loadSceneSnapshot(
     )
     .get(windowId) as { message_id: string } | undefined;
   if (latestAssistant?.message_id !== messageId) {
-    return messageSnapshot === null
-      ? null
-      : {
-          state: messageSnapshot.snapshot,
-          changeFlags: messageSnapshot.changeFlags,
-        };
+    if (messageSnapshot === null) return null;
+    const filtered = filterSceneStateForSceneImage(
+      messageSnapshot.snapshot,
+      resolvedPreset.enabledBuiltinGroups,
+    );
+    const hasManualProtagonist =
+      filtered.userLocked.protagonistAppearance.trim().length > 0;
+    if (isSceneLedgerEmpty(filtered) && !hasManualProtagonist) {
+      return null;
+    }
+    return {
+      state: filtered,
+      changeFlags: messageSnapshot.changeFlags,
+    };
   }
   const windowState = ledgerStore.getWindowState(windowId, dialogueMode);
+  const filteredLatest = filterSceneStateForSceneImage(
+    windowState.state,
+    resolvedPreset.enabledBuiltinGroups,
+  );
   const hasManualProtagonist =
-    windowState.state.userLocked.protagonistAppearance.trim().length > 0;
+    filteredLatest.userLocked.protagonistAppearance.trim().length > 0;
   if (
     windowState.version === 0 &&
-    isSceneLedgerEmpty(windowState.state) &&
+    isSceneLedgerEmpty(filteredLatest) &&
     messageSnapshot === null &&
     !hasManualProtagonist
   ) {
     return null;
   }
+  if (isSceneLedgerEmpty(filteredLatest) && !hasManualProtagonist) {
+    return null;
+  }
   return {
-    state: windowState.state,
+    state: filteredLatest,
     changeFlags: messageSnapshot?.changeFlags ?? null,
   };
 }

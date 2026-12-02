@@ -8,6 +8,11 @@
  */
 
 import { z } from "zod";
+import {
+  BUILTIN_SCENE_GROUP_KEYS,
+  type BuiltinSceneGroupKey,
+  type CustomSceneFieldSchema,
+} from "./dialogue-preset.js";
 
 export type SceneClockMode = "realtime" | "story";
 export type ScenePresentKind = "role" | "protagonist" | "npc";
@@ -113,6 +118,47 @@ const userLockedSchema = z.object({
   protagonistAppearance: textField(TEXT_LIMITS.protagonistAppearance),
 });
 
+/** 自定义结构化场景字段数量上限，防止单个预设无界膨胀。 */
+export const MAX_CUSTOM_SCENE_FIELDS = 40;
+/** 标签抓取区块保留数量上限。 */
+export const MAX_CAPTURED_SCENE_BLOCKS = 40;
+
+const customKeySchema = z.string().trim().min(1).max(80);
+const captureItemIdSchema = z.string().trim().min(1).max(160);
+
+export const customSceneTextSchema = z.object({
+  kind: z.literal("text"),
+  value: textField(2000),
+});
+
+export const customSceneKvSchema = z.object({
+  kind: z.literal("kv"),
+  entries: z.record(z.string().trim().min(1).max(80), text(500)).default({}),
+});
+
+export const customSceneListSchema = z.object({
+  kind: z.literal("list"),
+  items: z.array(text(400)).max(64).default([]),
+});
+
+export const customSceneValueSchema = z.discriminatedUnion("kind", [
+  customSceneTextSchema,
+  customSceneKvSchema,
+  customSceneListSchema,
+]);
+
+export type CustomSceneValue = z.infer<typeof customSceneValueSchema>;
+
+const customPatchRawValueSchema = z.union([
+  customSceneValueSchema,
+  text(2000),
+  z.array(text(400)).max(64),
+  z.record(
+    z.string().trim().min(1).max(80),
+    z.union([text(500), z.number(), z.boolean()]),
+  ),
+]);
+
 /** 窗口级场景账本完整状态；缺失板块自动归一化为空值。 */
 export const windowSceneStateSchema = z.object({
   timeAndScene: timeAndSceneSchema.prefault({}),
@@ -124,6 +170,8 @@ export const windowSceneStateSchema = z.object({
   userLocked: userLockedSchema.prefault({}),
   // 超限条目在归一化时裁掉最旧，因此这里放宽到 100 以免整块校验失败。
   notes: z.array(text(TEXT_LIMITS.note)).max(100).default([]),
+  custom: z.record(customKeySchema, customSceneValueSchema).default({}),
+  capturedBlocks: z.record(captureItemIdSchema, text(12_000)).default({}),
 });
 
 export type WindowSceneState = z.infer<typeof windowSceneStateSchema>;
@@ -152,6 +200,17 @@ const timeAndScenePatchSchema = z.object({
   fixedAppearance: text(TEXT_LIMITS.fixedAppearance).optional(),
   weather: text(TEXT_LIMITS.weather).optional(),
   lightingAndEnv: text(TEXT_LIMITS.lightingAndEnv).optional(),
+});
+
+const presentEntryPatchSchema = z.object({
+  name: text(TEXT_LIMITS.presentName).min(1),
+  kind: presentKindSchema.optional(),
+  position: text(TEXT_LIMITS.presentPosition).optional(),
+  action: text(TEXT_LIMITS.presentAction).optional(),
+  holding: text(TEXT_LIMITS.presentHolding).optional(),
+  appearanceDelta: text(TEXT_LIMITS.presentAppearanceDelta).optional(),
+  mood: text(TEXT_LIMITS.presentMood).optional(),
+  subtext: text(TEXT_LIMITS.presentSubtext).optional(),
 });
 
 const characterProfilePatchSchema = z.object({
@@ -185,22 +244,26 @@ const sceneChangeFlagsPatchSchema = z.object({
 });
 
 /**
- * 增量补丁：每个顶层字段均可选；`present`／`characterProfiles`／`goals`／`notes`
- * 既可整体更新数组，也可通过删除／追加字段局部变更。
+ * 增量补丁：每个顶层字段均可选；`present`／`goals` 支持全量覆盖或经 `upsertPresent`／
+ * `upsertGoals`／删除数组进行局部更新；`custom` 承担 B3 自定义结构化字段扩展区。
  * 不包含 `userLocked`；即使模型误传，也会被 Zod 默认剥离而非写入。
  */
 export const sceneLedgerPatchSchema = z.object({
   timeAndScene: timeAndScenePatchSchema.optional(),
   present: z.array(presentEntrySchema).max(MAX_SCENE_PRESENT).optional(),
+  upsertPresent: z.array(presentEntryPatchSchema).max(MAX_SCENE_PRESENT).optional(),
   spatialRelations: text(TEXT_LIMITS.spatialRelations).optional(),
   characterProfiles: z.array(characterProfilePatchSchema).max(MAX_SCENE_PROFILES).optional(),
   goals: z.array(goalPatchSchema).max(MAX_SCENE_GOALS * 2).optional(),
+  upsertGoals: z.array(goalPatchSchema).max(MAX_SCENE_GOALS).optional(),
   relationshipAndTone: relationshipAndTonePatchSchema.optional(),
   notes: z.array(text(TEXT_LIMITS.note)).max(100).optional(),
   removePresentNames: z.array(text(TEXT_LIMITS.presentName)).max(MAX_SCENE_PRESENT).optional(),
   removeGoalTitles: z.array(text(TEXT_LIMITS.goalTitle)).max(MAX_SCENE_GOALS).optional(),
   appendNotes: z.array(text(TEXT_LIMITS.note)).max(20).optional(),
   removeNotes: z.array(text(TEXT_LIMITS.note)).max(20).optional(),
+  custom: z.record(customKeySchema, customPatchRawValueSchema).optional(),
+  removeCustomKeys: z.array(customKeySchema).max(MAX_CUSTOM_SCENE_FIELDS).optional(),
   changeFlags: sceneChangeFlagsPatchSchema.optional(),
 });
 
@@ -243,6 +306,8 @@ export function createEmptyWindowSceneState(
       protagonistAppearance: "",
     },
     notes: [],
+    custom: {},
+    capturedBlocks: {},
   };
 }
 
@@ -462,10 +527,137 @@ function autoSummary(
  * - 便签上限 10 条，目标超限优先清理已完成旧目标；
  * - 最终变化标记结合前后差异与补丁显式标记。
  */
+export interface ScenePatchMergeOptions {
+  /** 仅允许写入当前执行冻结预设启用的系统分组；缺省保持对所有可写内置分组放行。 */
+  allowedBuiltinGroups?: ReadonlySet<BuiltinSceneGroupKey>;
+  /** 允许的自定义结构化字段声明表；传入时未知或未启用键将被静默丢弃。 */
+  allowedCustomSchemas?: ReadonlyMap<string, CustomSceneFieldSchema>;
+}
+
+type RawCustomPatchValue = NonNullable<SceneLedgerPatch["custom"]>[string];
+
+function normalizeCustomPatchEntry(
+  rawValue: RawCustomPatchValue,
+  schema: CustomSceneFieldSchema | undefined,
+  previous: CustomSceneValue | undefined,
+): CustomSceneValue | null {
+  const kind =
+    schema?.valueKind ??
+    (typeof rawValue === "string"
+      ? "text"
+      : Array.isArray(rawValue)
+        ? "list"
+        : typeof rawValue === "object" && rawValue !== null && "kind" in rawValue
+          ? rawValue.kind
+          : "kv");
+
+  if (kind === "text") {
+    let value = "";
+    if (typeof rawValue === "string") {
+      value = rawValue;
+    } else if (
+      typeof rawValue === "object" &&
+      rawValue !== null &&
+      "kind" in rawValue &&
+      rawValue.kind === "text" &&
+      "value" in rawValue &&
+      typeof rawValue.value === "string"
+    ) {
+      value = rawValue.value;
+    } else if (typeof rawValue === "object" && rawValue !== null && !Array.isArray(rawValue)) {
+      value = Object.entries(rawValue as Record<string, unknown>)
+        .map(([k, v]) => `${k}: ${String(v)}`)
+        .join("，");
+    } else if (Array.isArray(rawValue)) {
+      value = rawValue.map((entry) => String(entry)).join("、");
+    }
+    return { kind: "text", value: value.trim().slice(0, 2000) };
+  }
+
+  if (kind === "list") {
+    let incoming: string[] = [];
+    if (Array.isArray(rawValue)) {
+      incoming = rawValue.map((entry) => String(entry));
+    } else if (
+      typeof rawValue === "object" &&
+      rawValue !== null &&
+      "kind" in rawValue &&
+      rawValue.kind === "list" &&
+      "items" in rawValue &&
+      Array.isArray(rawValue.items)
+    ) {
+      incoming = rawValue.items.map((entry) => String(entry));
+    } else if (typeof rawValue === "string") {
+      incoming = rawValue
+        .split(/\r?\n|[,，;；]+/u)
+        .map((entry) => entry.trim())
+        .filter(Boolean);
+    }
+    return {
+      kind: "list",
+      items: incoming.map((entry) => entry.trim().slice(0, 400)).filter(Boolean).slice(0, 64),
+    };
+  }
+
+  // kv：按子键增量合并并保留未提及旧子键；传空串可删除对应子键。
+  const baseEntries: Record<string, string> =
+    previous?.kind === "kv" ? { ...previous.entries } : {};
+  let sourceEntries: Record<string, unknown> = {};
+  if (
+    typeof rawValue === "object" &&
+    rawValue !== null &&
+    "kind" in rawValue &&
+    rawValue.kind === "kv" &&
+    "entries" in rawValue &&
+    typeof rawValue.entries === "object" &&
+    rawValue.entries !== null
+  ) {
+    sourceEntries = rawValue.entries as Record<string, unknown>;
+  } else if (
+    typeof rawValue === "object" &&
+    rawValue !== null &&
+    !Array.isArray(rawValue)
+  ) {
+    sourceEntries = rawValue as Record<string, unknown>;
+  }
+  for (const [subKey, val] of Object.entries(sourceEntries)) {
+    const cleanKey = subKey.trim().slice(0, 80);
+    if (cleanKey.length === 0) continue;
+    const textVal = String(val ?? "").trim().slice(0, 500);
+    if (textVal.length === 0) {
+      delete baseEntries[cleanKey];
+    } else {
+      baseEntries[cleanKey] = textVal;
+    }
+  }
+  return { kind: "kv", entries: baseEntries };
+}
+
+function cloneCustomEntries(
+  custom: Readonly<Record<string, CustomSceneValue>>,
+): Record<string, CustomSceneValue> {
+  const result: Record<string, CustomSceneValue> = {};
+  for (const [key, value] of Object.entries(custom)) {
+    if (value.kind === "text") {
+      result[key] = { kind: "text", value: value.value };
+    } else if (value.kind === "list") {
+      result[key] = { kind: "list", items: [...value.items] };
+    } else {
+      result[key] = { kind: "kv", entries: { ...value.entries } };
+    }
+  }
+  return result;
+}
+
 export function mergeSceneLedgerPatch(
   previous: WindowSceneState,
   patch: SceneLedgerPatch,
+  options: ScenePatchMergeOptions = {},
 ): { state: WindowSceneState; changeFlags: SceneChangeFlags } {
+  const allowGroup = (key: BuiltinSceneGroupKey): boolean =>
+    options.allowedBuiltinGroups === undefined ||
+    options.allowedBuiltinGroups.has(key);
+
   const next: WindowSceneState = {
     timeAndScene: { ...previous.timeAndScene },
     present: previous.present.map((entry) => ({ ...entry })),
@@ -479,27 +671,51 @@ export function mergeSceneLedgerPatch(
       protagonistAppearance: previous.userLocked.protagonistAppearance,
     },
     notes: [...previous.notes],
+    custom: cloneCustomEntries(previous.custom),
+    capturedBlocks: { ...previous.capturedBlocks },
   };
 
-  if (patch.timeAndScene !== undefined) {
+  if (allowGroup("time_and_scene") && patch.timeAndScene !== undefined) {
     mergeDefined(next.timeAndScene, patch.timeAndScene);
   }
-  if (patch.spatialRelations !== undefined) {
-    next.spatialRelations = patch.spatialRelations;
+  if (allowGroup("present_and_spatial")) {
+    if (patch.spatialRelations !== undefined) {
+      next.spatialRelations = patch.spatialRelations;
+    }
+    if (patch.present !== undefined) {
+      next.present = patch.present.map((entry) => ({ ...entry }));
+    }
+    if (patch.upsertPresent !== undefined && patch.upsertPresent.length > 0) {
+      const byName = new Map(next.present.map((entry) => [entry.name, entry]));
+      for (const entry of patch.upsertPresent) {
+        const existing = byName.get(entry.name);
+        if (existing === undefined) {
+          byName.set(entry.name, {
+            name: entry.name,
+            kind: entry.kind ?? "npc",
+            position: entry.position ?? "",
+            action: entry.action ?? "",
+            holding: entry.holding ?? "",
+            appearanceDelta: entry.appearanceDelta ?? "",
+            mood: entry.mood ?? "",
+            subtext: entry.subtext ?? "",
+          });
+        } else {
+          mergeDefined(existing, entry);
+        }
+      }
+      next.present = [...byName.values()].slice(0, MAX_SCENE_PRESENT);
+    }
+    if (patch.removePresentNames !== undefined && patch.removePresentNames.length > 0) {
+      const removed = new Set(patch.removePresentNames.map((name) => name.trim()));
+      next.present = next.present.filter((entry) => !removed.has(entry.name));
+    }
   }
-  if (patch.relationshipAndTone !== undefined) {
+  if (allowGroup("relationship_and_tone") && patch.relationshipAndTone !== undefined) {
     mergeDefined(next.relationshipAndTone, patch.relationshipAndTone);
   }
 
-  if (patch.present !== undefined) {
-    next.present = patch.present.map((entry) => ({ ...entry }));
-  }
-  if (patch.removePresentNames !== undefined && patch.removePresentNames.length > 0) {
-    const removed = new Set(patch.removePresentNames.map((name) => name.trim()));
-    next.present = next.present.filter((entry) => !removed.has(entry.name));
-  }
-
-  if (patch.characterProfiles !== undefined) {
+  if (allowGroup("character_profiles") && patch.characterProfiles !== undefined) {
     const byName = new Map(next.characterProfiles.map((profile) => [profile.name, profile]));
     for (const entry of patch.characterProfiles) {
       const existing = byName.get(entry.name);
@@ -520,47 +736,231 @@ export function mergeSceneLedgerPatch(
     next.characterProfiles = capProfiles([...byName.values()]);
   }
 
-  if (patch.goals !== undefined) {
-    next.goals = dedupeGoals(
-      patch.goals.map((goal) => ({
-        title: goal.title,
-        progress: goal.progress ?? "",
-        status: goal.status ?? "active",
-      })),
-    );
+  if (allowGroup("goals")) {
+    if (patch.goals !== undefined) {
+      next.goals = dedupeGoals(
+        patch.goals.map((goal) => ({
+          title: goal.title,
+          progress: goal.progress ?? "",
+          status: goal.status ?? "active",
+        })),
+      );
+    }
+    if (patch.upsertGoals !== undefined && patch.upsertGoals.length > 0) {
+      const byTitle = new Map(next.goals.map((goal) => [goal.title, goal]));
+      for (const entry of patch.upsertGoals) {
+        const existing = byTitle.get(entry.title);
+        if (existing === undefined) {
+          byTitle.set(entry.title, {
+            title: entry.title,
+            progress: entry.progress ?? "",
+            status: entry.status ?? "active",
+          });
+        } else {
+          mergeDefined(existing, entry);
+        }
+      }
+      next.goals = [...byTitle.values()];
+    }
+    if (patch.removeGoalTitles !== undefined && patch.removeGoalTitles.length > 0) {
+      const removed = new Set(patch.removeGoalTitles.map((title) => title.trim()));
+      next.goals = next.goals.filter((goal) => !removed.has(goal.title));
+    }
+    next.goals = capGoals(next.goals);
   }
-  if (patch.removeGoalTitles !== undefined && patch.removeGoalTitles.length > 0) {
-    const removed = new Set(patch.removeGoalTitles.map((title) => title.trim()));
-    next.goals = next.goals.filter((goal) => !removed.has(goal.title));
-  }
-  next.goals = capGoals(next.goals);
 
-  let notes =
-    patch.notes !== undefined
-      ? patch.notes.map((note) => note)
-      : next.notes.slice();
-  if (patch.appendNotes !== undefined) {
-    notes = [...notes, ...patch.appendNotes];
+  if (allowGroup("notes")) {
+    let notes =
+      patch.notes !== undefined
+        ? patch.notes.map((note) => note)
+        : next.notes.slice();
+    if (patch.appendNotes !== undefined) {
+      notes = [...notes, ...patch.appendNotes];
+    }
+    if (patch.removeNotes !== undefined && patch.removeNotes.length > 0) {
+      const removed = new Set(patch.removeNotes.map((note) => note.trim()));
+      notes = notes.filter((note) => !removed.has(note.trim()));
+    }
+    next.notes = lastNotes(notes);
   }
-  if (patch.removeNotes !== undefined && patch.removeNotes.length > 0) {
-    const removed = new Set(patch.removeNotes.map((note) => note.trim()));
-    notes = notes.filter((note) => !removed.has(note.trim()));
+
+  if (patch.custom !== undefined) {
+    for (const [key, rawVal] of Object.entries(patch.custom)) {
+      if (
+        options.allowedCustomSchemas !== undefined &&
+        !options.allowedCustomSchemas.has(key)
+      ) {
+        continue;
+      }
+      if (
+        Object.keys(next.custom).length >= MAX_CUSTOM_SCENE_FIELDS &&
+        !Object.hasOwn(next.custom, key)
+      ) {
+        continue;
+      }
+      const normalized = normalizeCustomPatchEntry(
+        rawVal,
+        options.allowedCustomSchemas?.get(key),
+        next.custom[key],
+      );
+      if (normalized !== null) {
+        next.custom[key] = normalized;
+      }
+    }
   }
-  next.notes = lastNotes(notes);
+  if (patch.removeCustomKeys !== undefined && patch.removeCustomKeys.length > 0) {
+    for (const key of patch.removeCustomKeys) {
+      if (
+        options.allowedCustomSchemas !== undefined &&
+        !options.allowedCustomSchemas.has(key)
+      ) {
+        continue;
+      }
+      delete next.custom[key];
+    }
+  }
 
   const changeFlags = computeChangeFlags(previous, next, patch.changeFlags);
 
   return { state: next, changeFlags };
 }
 
-/** 除时钟模式与用户锁定区外，其余板块均无实质内容即视为空账本。 */
+/** 将本轮抓取标签块合入账本；未提及的抓取项保留既有内容。 */
+export function mergeCapturedBlocksIntoState(
+  previous: WindowSceneState,
+  captures: readonly { itemId: string; content: string }[],
+  allowedCaptureIds?: ReadonlySet<string>,
+): WindowSceneState {
+  if (captures.length === 0) return previous;
+  const capturedBlocks = { ...previous.capturedBlocks };
+  let changed = false;
+  for (const capture of captures) {
+    if (allowedCaptureIds !== undefined && !allowedCaptureIds.has(capture.itemId)) {
+      continue;
+    }
+    const content = capture.content.trim().slice(0, 12_000);
+    if (content.length === 0) continue;
+    if (
+      Object.keys(capturedBlocks).length >= MAX_CAPTURED_SCENE_BLOCKS &&
+      !Object.hasOwn(capturedBlocks, capture.itemId)
+    ) {
+      continue;
+    }
+    if (capturedBlocks[capture.itemId] !== content) {
+      capturedBlocks[capture.itemId] = content;
+      changed = true;
+    }
+  }
+  return changed ? { ...previous, capturedBlocks } : previous;
+}
+
+/** 计算前后两次状态之间发生变化的分段标识，供对话页高亮「本轮更新」。 */
+export function extractChangedSectionKeys(
+  previous: WindowSceneState,
+  next: WindowSceneState,
+): string[] {
+  const changed: string[] = [];
+  if (JSON.stringify(previous.timeAndScene) !== JSON.stringify(next.timeAndScene)) {
+    changed.push("builtin:time_and_scene");
+  }
+  if (
+    JSON.stringify(previous.present) !== JSON.stringify(next.present) ||
+    previous.spatialRelations !== next.spatialRelations
+  ) {
+    changed.push("builtin:present_and_spatial");
+  }
+  if (JSON.stringify(previous.characterProfiles) !== JSON.stringify(next.characterProfiles)) {
+    changed.push("builtin:character_profiles");
+  }
+  if (JSON.stringify(previous.goals) !== JSON.stringify(next.goals)) {
+    changed.push("builtin:goals");
+  }
+  if (JSON.stringify(previous.relationshipAndTone) !== JSON.stringify(next.relationshipAndTone)) {
+    changed.push("builtin:relationship_and_tone");
+  }
+  if (JSON.stringify(previous.userLocked) !== JSON.stringify(next.userLocked)) {
+    changed.push("builtin:user_locked");
+  }
+  if (JSON.stringify(previous.notes) !== JSON.stringify(next.notes)) {
+    changed.push("builtin:notes");
+  }
+  const customKeys = new Set([
+    ...Object.keys(previous.custom),
+    ...Object.keys(next.custom),
+  ]);
+  for (const key of customKeys) {
+    if (JSON.stringify(previous.custom[key]) !== JSON.stringify(next.custom[key])) {
+      changed.push(`custom:${key}`);
+    }
+  }
+  const captureIds = new Set([
+    ...Object.keys(previous.capturedBlocks),
+    ...Object.keys(next.capturedBlocks),
+  ]);
+  for (const id of captureIds) {
+    if (previous.capturedBlocks[id] !== next.capturedBlocks[id]) {
+      changed.push(`capture:${id}`);
+    }
+  }
+  return changed;
+}
+
+/** 为过场图规划过滤：只保留启用的系统内置视觉分组（排除 custom/capturedBlocks 及禁用分组）。 */
+export function filterSceneStateForSceneImage(
+  state: WindowSceneState,
+  enabledBuiltinGroups: ReadonlySet<BuiltinSceneGroupKey>,
+): WindowSceneState {
+  const empty = createEmptyWindowSceneState(
+    state.timeAndScene.clockMode === "story" ? "story" : "chat",
+  );
+  const timeEnabled = enabledBuiltinGroups.has("time_and_scene");
+  const presentEnabled = enabledBuiltinGroups.has("present_and_spatial");
+  const profileEnabled = enabledBuiltinGroups.has("character_profiles");
+  const goalsEnabled = enabledBuiltinGroups.has("goals");
+  const toneEnabled = enabledBuiltinGroups.has("relationship_and_tone");
+  const lockedEnabled = enabledBuiltinGroups.has("user_locked");
+  const notesEnabled = enabledBuiltinGroups.has("notes");
+  return {
+    timeAndScene: timeEnabled ? { ...state.timeAndScene } : empty.timeAndScene,
+    present: presentEnabled ? state.present.map((entry) => ({ ...entry })) : [],
+    spatialRelations: presentEnabled ? state.spatialRelations : "",
+    characterProfiles: profileEnabled
+      ? state.characterProfiles.map((profile) => ({ ...profile }))
+      : [],
+    goals: goalsEnabled ? state.goals.map((goal) => ({ ...goal })) : [],
+    relationshipAndTone: toneEnabled
+      ? { ...state.relationshipAndTone }
+      : empty.relationshipAndTone,
+    userLocked: lockedEnabled
+      ? {
+          windowRules: [...state.userLocked.windowRules],
+          protagonistAppearance: state.userLocked.protagonistAppearance,
+        }
+      : empty.userLocked,
+    notes: notesEnabled ? [...state.notes] : [],
+    custom: {},
+    capturedBlocks: {},
+  };
+}
+
+function hasCustomContent(value: CustomSceneValue): boolean {
+  if (value.kind === "text") return hasContent(value.value);
+  if (value.kind === "list") return value.items.some((item) => hasContent(item));
+  return Object.values(value.entries).some((entry) => hasContent(entry));
+}
+
+/** 除时钟模式与用户锁定区外，其余板块及扩展字段均无实质内容即视为空账本。 */
 export function isSceneLedgerEmpty(state: WindowSceneState): boolean {
   const scene = state.timeAndScene;
+  const hasCustom = Object.values(state.custom).some(hasCustomContent);
+  const hasCapture = Object.values(state.capturedBlocks).some(hasContent);
   return (
     state.present.length === 0 &&
     state.characterProfiles.length === 0 &&
     state.goals.length === 0 &&
     state.notes.length === 0 &&
+    !hasCustom &&
+    !hasCapture &&
     !hasContent(state.spatialRelations) &&
     !hasContent(state.relationshipAndTone.tone) &&
     !hasContent(state.relationshipAndTone.relationshipDynamics) &&
@@ -584,24 +984,33 @@ export function effectiveSceneLedgerEnabled(
 }
 
 /**
- * 从账本提取可用于世界书触发的线索：地点、子地点、在场非主角人物与活跃目标标题。
- * 去重后返回，供后续世界书匹配复用。
+ * 从账本提取可用于世界书触发的线索：只从已启用的系统分组提取
+ * 地点、子地点、在场非主角人物与活跃目标标题；去重后返回。
  */
 export function extractWorldbookCluesFromScene(
   state: WindowSceneState,
+  enabledBuiltinGroups?: ReadonlySet<BuiltinSceneGroupKey>,
 ): string[] {
   const clues: string[] = [];
+  const allow = (key: BuiltinSceneGroupKey): boolean =>
+    enabledBuiltinGroups === undefined || enabledBuiltinGroups.has(key);
   const push = (value: string): void => {
     const trimmed = value.trim();
     if (trimmed.length > 0 && !clues.includes(trimmed)) clues.push(trimmed);
   };
-  push(state.timeAndScene.location);
-  push(state.timeAndScene.subLocation);
-  for (const entry of state.present) {
-    if (entry.kind !== "protagonist") push(entry.name);
+  if (allow("time_and_scene")) {
+    push(state.timeAndScene.location);
+    push(state.timeAndScene.subLocation);
   }
-  for (const goal of state.goals) {
-    if (goal.status === "active") push(goal.title);
+  if (allow("present_and_spatial")) {
+    for (const entry of state.present) {
+      if (entry.kind !== "protagonist") push(entry.name);
+    }
+  }
+  if (allow("goals")) {
+    for (const goal of state.goals) {
+      if (goal.status === "active") push(goal.title);
+    }
   }
   return clues;
 }
@@ -649,49 +1058,113 @@ function formatGoal(goal: WindowSceneState["goals"][number]): string {
   return `${goal.title}（${status}${goal.progress.length > 0 ? `：${goal.progress}` : ""}）`;
 }
 
+function formatCustomValue(value: CustomSceneValue): string {
+  if (value.kind === "text") return value.value.trim();
+  if (value.kind === "list") return value.items.filter(hasContent).join("、");
+  return Object.entries(value.entries)
+    .filter(([, v]) => hasContent(v))
+    .map(([k, v]) => `${k}=${v}`)
+    .join("，");
+}
+
+export interface FormatScenePromptOptions {
+  enabledBuiltinGroups?: ReadonlySet<BuiltinSceneGroupKey>;
+  customItems?: readonly { title: string; customSchema: CustomSceneFieldSchema }[];
+  captureItems?: readonly { id: string; title: string }[];
+}
+
 /**
- * 紧凑中文格式化，供对话 Layer 4 注入；空区块直接跳过。
+ * 紧凑中文格式化，供对话 Layer 4 注入；按预设启用的分组与自定义项过滤，空区块直接跳过。
  */
-export function formatSceneStateForPrompt(state: WindowSceneState): string {
+export function formatSceneStateForPrompt(
+  state: WindowSceneState,
+  options: FormatScenePromptOptions = {},
+): string {
+  const allowGroup = (key: BuiltinSceneGroupKey): boolean =>
+    options.enabledBuiltinGroups === undefined ||
+    options.enabledBuiltinGroups.has(key);
   const lines: string[] = [];
   const scene = state.timeAndScene;
-  const sceneParts = joinParts([
-    scene.clockMode === "story" ? `剧情时间：${scene.storyTime}` : scene.storyTime.length > 0 ? `时间：${scene.storyTime}` : "",
-    scene.location,
-    scene.subLocation,
-    scene.weather.length > 0 ? `天气：${scene.weather}` : "",
-    scene.lightingAndEnv,
-    scene.fixedAppearance.length > 0 ? `固定样貌：${scene.fixedAppearance}` : "",
-  ]);
-  if (sceneParts.length > 0) lines.push(`【时空与场景】${sceneParts}`);
-  if (state.present.length > 0) {
-    lines.push(`【在场人物】${state.present.map(formatPresentEntry).join("；")}`);
+  if (allowGroup("time_and_scene")) {
+    const sceneParts = joinParts([
+      scene.storyTime.trim().length > 0
+        ? scene.clockMode === "story"
+          ? `剧情时间：${scene.storyTime}`
+          : `时间：${scene.storyTime}`
+        : "",
+      scene.location,
+      scene.subLocation,
+      scene.weather.length > 0 ? `天气：${scene.weather}` : "",
+      scene.lightingAndEnv,
+      scene.fixedAppearance.length > 0 ? `固定样貌：${scene.fixedAppearance}` : "",
+    ]);
+    if (sceneParts.length > 0) lines.push(`【时空与场景】${sceneParts}`);
   }
-  if (hasContent(state.spatialRelations)) {
-    lines.push(`【空间关系】${state.spatialRelations}`);
+  if (allowGroup("present_and_spatial")) {
+    if (state.present.length > 0) {
+      lines.push(`【在场人物】${state.present.map(formatPresentEntry).join("；")}`);
+    }
+    if (hasContent(state.spatialRelations)) {
+      lines.push(`【空间关系】${state.spatialRelations}`);
+    }
   }
-  if (state.characterProfiles.length > 0) {
+  if (allowGroup("character_profiles") && state.characterProfiles.length > 0) {
     lines.push(`【人物档案】${state.characterProfiles.map(formatProfile).join("；")}`);
   }
-  if (state.goals.length > 0) {
+  if (allowGroup("goals") && state.goals.length > 0) {
     lines.push(`【目标账本】${state.goals.map(formatGoal).join("；")}`);
   }
-  const tone = joinParts([
-    state.relationshipAndTone.tone,
-    state.relationshipAndTone.relationshipDynamics,
-  ]);
-  if (tone.length > 0) lines.push(`【关系与基调】${tone}`);
-  const locked = joinParts([
-    state.userLocked.windowRules.length > 0
-      ? `窗口规则：${state.userLocked.windowRules.join("；")}`
-      : "",
-    state.userLocked.protagonistAppearance.length > 0
-      ? `主角外观：${state.userLocked.protagonistAppearance}`
-      : "",
-  ]);
-  if (locked.length > 0) lines.push(`【用户锁定】${locked}`);
-  if (state.notes.length > 0) {
+  if (allowGroup("relationship_and_tone")) {
+    const tone = joinParts([
+      state.relationshipAndTone.tone,
+      state.relationshipAndTone.relationshipDynamics,
+    ]);
+    if (tone.length > 0) lines.push(`【关系与基调】${tone}`);
+  }
+  if (allowGroup("user_locked")) {
+    const locked = joinParts([
+      state.userLocked.windowRules.length > 0
+        ? `窗口规则：${state.userLocked.windowRules.join("；")}`
+        : "",
+      state.userLocked.protagonistAppearance.length > 0
+        ? `主角外观：${state.userLocked.protagonistAppearance}`
+        : "",
+    ]);
+    if (locked.length > 0) lines.push(`【用户锁定】${locked}`);
+  }
+  if (allowGroup("notes") && state.notes.length > 0) {
     lines.push(`【便签】${state.notes.join("；")}`);
   }
+
+  if (options.customItems !== undefined) {
+    for (const item of options.customItems) {
+      const value = state.custom[item.customSchema.key];
+      if (!value) continue;
+      const text = formatCustomValue(value);
+      if (text.length > 0) {
+        lines.push(`【${item.title}】${text}`);
+      }
+    }
+  } else {
+    for (const [key, value] of Object.entries(state.custom)) {
+      const text = formatCustomValue(value);
+      if (text.length > 0) lines.push(`【${key}】${text}`);
+    }
+  }
+
+  if (options.captureItems !== undefined) {
+    for (const item of options.captureItems) {
+      const block = state.capturedBlocks[item.id]?.trim();
+      if (block && block.length > 0) {
+        lines.push(`【${item.title}】${block}`);
+      }
+    }
+  } else {
+    for (const [id, block] of Object.entries(state.capturedBlocks)) {
+      if (block.trim().length > 0) lines.push(`【${id}】${block.trim()}`);
+    }
+  }
+
   return lines.join("\n");
 }
+export { BUILTIN_SCENE_GROUP_KEYS };

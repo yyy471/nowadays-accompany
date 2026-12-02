@@ -1,4 +1,9 @@
 import type Database from "better-sqlite3";
+import {
+  createDefaultRoleDialoguePresetConfig,
+  readWindowDialoguePreset,
+  type RoleDialoguePresetConfig,
+} from "../../domain/dialogue-preset.js";
 import { MemoryStore } from "../memory/memory-store.js";
 import { backfillEvidence } from "../memory/evidence.js";
 import { restoreAutonomyShareLinks } from "../conversation/autonomy-store.js";
@@ -457,6 +462,163 @@ function migrateBusinessV38(db: Database.Database): void {
   db.exec(BUSINESS_V38_TABLES_SQL);
 }
 
+const BUSINESS_V39_SQL = "ALTER TABLE windows ADD COLUMN dialogue_preset_json TEXT;";
+
+const BUSINESS_V40_TABLES_SQL = `
+CREATE TABLE IF NOT EXISTS role_dialogue_presets (
+  role_id TEXT PRIMARY KEY REFERENCES roles(role_id),
+  version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+  config_json TEXT NOT NULL CHECK (json_valid(config_json)),
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS role_dialogue_preset_versions (
+  role_id TEXT NOT NULL REFERENCES roles(role_id),
+  version INTEGER NOT NULL CHECK (version >= 1),
+  config_json TEXT NOT NULL CHECK (json_valid(config_json)),
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (role_id, version)
+);
+`;
+
+const BUSINESS_V40_STREAM_SQL = `
+ALTER TABLE execution_stream_events RENAME TO execution_stream_events_v40_old;
+DROP INDEX IF EXISTS idx_execution_stream_window;
+DROP INDEX IF EXISTS idx_execution_stream_execution;
+
+CREATE TABLE execution_stream_events (
+  stream_event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  role_id TEXT NOT NULL REFERENCES roles(role_id),
+  window_id TEXT REFERENCES windows(window_id),
+  execution_id TEXT NOT NULL REFERENCES executions(execution_id),
+  event_type TEXT NOT NULL CHECK (event_type IN (
+    'execution_started', 'message_delta', 'tool_started', 'tool_result_saved',
+    'tool_backgrounded', 'message_segments', 'segment_annotations',
+    'scene_image_task', 'scene_state_updated', 'message_completed', 'message_interrupted',
+    'execution_superseded', 'execution_paused', 'execution_failed',
+    'task_cancelled', 'turn_mutated'
+  )),
+  payload_json TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+INSERT INTO execution_stream_events
+  (stream_event_id, role_id, window_id, execution_id, event_type, payload_json, created_at)
+SELECT stream_event_id, role_id, window_id, execution_id, event_type, payload_json, created_at
+  FROM execution_stream_events_v40_old;
+
+DROP TABLE execution_stream_events_v40_old;
+
+CREATE INDEX idx_execution_stream_window
+  ON execution_stream_events (window_id, stream_event_id);
+CREATE INDEX idx_execution_stream_execution
+  ON execution_stream_events (execution_id, stream_event_id);
+`;
+
+const BUSINESS_V40_SQL = `
+${BUSINESS_V40_TABLES_SQL}
+${BUSINESS_V40_STREAM_SQL}
+ALTER TABLE executions ADD COLUMN dialogue_preset_version INTEGER;
+ALTER TABLE window_scene_states ADD COLUMN section_meta_json TEXT;
+`;
+
+function migrateBusinessV40(db: Database.Database): void {
+  if (!eventTypeWhitelisted(db, "execution_stream_events", "scene_state_updated")) {
+    const cursor = readAutoincrementCursor(db, "execution_stream_events");
+    db.exec(BUSINESS_V40_STREAM_SQL);
+    restoreAutoincrementCursor(db, "execution_stream_events", cursor);
+  }
+  db.exec(BUSINESS_V40_TABLES_SQL);
+  addColumnIfMissing(db, "executions", "dialogue_preset_version", "INTEGER");
+  addColumnIfMissing(db, "window_scene_states", "section_meta_json", "TEXT");
+
+  const roles = db
+    .prepare("SELECT role_id, updated_at FROM roles")
+    .all() as Array<{ role_id: string; updated_at: string }>;
+  for (const role of roles) {
+    const exists = db
+      .prepare("SELECT 1 FROM role_dialogue_presets WHERE role_id = ?")
+      .get(role.role_id);
+    if (exists) continue;
+    const windows = db
+      .prepare(
+        `SELECT window_id, kind, dialogue_mode, story_auto_continue,
+                scene_ledger_enabled, dialogue_preset_json
+           FROM windows
+          WHERE role_id = ?
+          ORDER BY CASE WHEN kind = 'main' THEN 0 ELSE 1 END, rowid ASC`,
+      )
+      .all(role.role_id) as Array<{
+      window_id: string;
+      kind: string;
+      dialogue_mode: "chat" | "story";
+      story_auto_continue: number;
+      scene_ledger_enabled: number | null;
+      dialogue_preset_json: string | null;
+    }>;
+    if (windows.length === 0) continue;
+    const main = windows[0]!;
+    const explicit =
+      main.scene_ledger_enabled === null
+        ? null
+        : main.scene_ledger_enabled === 1;
+    let parsedV39 = null;
+    try {
+      parsedV39 = main.dialogue_preset_json
+        ? readWindowDialoguePreset(main.dialogue_preset_json)
+        : null;
+    } catch {
+      parsedV39 = null;
+    }
+
+    const mixedWindows = windows.slice(1).some(
+      (win) =>
+        win.dialogue_mode !== main.dialogue_mode ||
+        win.story_auto_continue !== main.story_auto_continue ||
+        win.scene_ledger_enabled !== main.scene_ledger_enabled ||
+        win.dialogue_preset_json !== main.dialogue_preset_json,
+    );
+
+    const hasCustomMain =
+      main.dialogue_mode !== "chat" ||
+      main.story_auto_continue !== 0 ||
+      main.scene_ledger_enabled !== null ||
+      parsedV39?.preset !== null ||
+      mixedWindows;
+    if (!hasCustomMain) continue;
+
+    const base: RoleDialoguePresetConfig = createDefaultRoleDialoguePresetConfig(
+      role.updated_at,
+      {
+        dialogueMode: main.dialogue_mode,
+        storyAutoContinue: main.story_auto_continue === 1,
+        explicitSceneLedgerEnabled: explicit,
+      },
+    );
+    if (parsedV39?.preset) {
+      base.presetId = parsedV39.preset.id;
+      base.presetName = parsedV39.preset.name;
+      base.sourceKind = parsedV39.preset.sourceKind;
+      base.templateVersion = parsedV39.preset.templateVersion;
+      base.presetSnapshot = parsedV39.preset;
+      base.itemOverrides = parsedV39.overrides.map((ov) => ({
+        presetId: ov.presetId,
+        itemId: ov.itemId,
+        enabled: ov.enabled,
+      }));
+    }
+    base.migratedFromMixedWindows = mixedWindows;
+    const encoded = JSON.stringify(base);
+    db.prepare(
+      `INSERT INTO role_dialogue_presets (role_id, version, config_json, updated_at)
+       VALUES (?, 1, ?, ?)`,
+    ).run(role.role_id, encoded, role.updated_at);
+    db.prepare(
+      `INSERT INTO role_dialogue_preset_versions (role_id, version, config_json, created_at)
+       VALUES (?, 1, ?, ?)`,
+    ).run(role.role_id, encoded, role.updated_at);
+  }
+}
 
 export function openBusinessDatabase(
   dbPath: string,
@@ -465,7 +627,7 @@ export function openBusinessDatabase(
   return openVersionedDatabase(
     dbPath,
     BUSINESS_SCHEMA_VERSION,
-    BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL + BUSINESS_V34_SQL + BUSINESS_V35_SQL + BUSINESS_V36_SQL + BUSINESS_V37_STREAM_SQL + BUSINESS_V38_SQL,
+    BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL + BUSINESS_V34_SQL + BUSINESS_V35_SQL + BUSINESS_V36_SQL + BUSINESS_V37_STREAM_SQL + BUSINESS_V38_SQL + BUSINESS_V39_SQL + BUSINESS_V40_SQL,
     {
       1: (db) => {
         db.exec(BUSINESS_V2_SQL);
@@ -528,6 +690,8 @@ export function openBusinessDatabase(
       35: (db) => db.exec(BUSINESS_V36_SQL),
       36: migrateBusinessV37,
       37: migrateBusinessV38,
+      38: (db) => addColumnIfMissing(db, "windows", "dialogue_preset_json", "TEXT"),
+      39: migrateBusinessV40,
     },
     BUSINESS_TABLES,
     BUSINESS_INDEXES,

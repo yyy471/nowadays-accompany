@@ -23,7 +23,7 @@ export function findTurnContextInsertIndex(
   messages: readonly ModelMessage[],
 ): number {
   const firstCurrent = messages.findIndex(
-    (message) => message.role === "user" && message.source?.currentUserRequest === true,
+    (message) => message.role === "user" && (message.source?.currentUserRequest === true || message.source?.currentAppRequest === true),
   );
   if (firstCurrent >= 0) return firstCurrent;
   const firstActiveTool = messages.findIndex(

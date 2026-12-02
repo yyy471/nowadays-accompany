@@ -13,6 +13,10 @@ import type {
   SkillBrief,
 } from "../../domain/conversation.js";
 import type { ModelMessage, ModelToolCall } from "../../domain/model.js";
+import {
+  renderDialoguePresetText,
+  type ResolvedDialoguePreset,
+} from "../../domain/dialogue-preset.js";
 import { localDateFromIso } from "../../storage/memory/evidence.js";
 import {
   formatSceneStateForPrompt,
@@ -283,6 +287,7 @@ export class ConversationPromptBuilder {
     windowContextState?: WindowContextStateRecord | null;
     /** 本执行开始时固化的对话模式快照（DL-203）。 */
     dialogueMode?: "chat" | "story";
+    dialoguePreset?: ResolvedDialoguePreset | null;
     /** 本次是否由无用户消息的故事自动推进触发（DL-203）。 */
     storyContinue?: boolean;
     /**
@@ -307,6 +312,8 @@ export class ConversationPromptBuilder {
     reflectionContext?: string | null;
   }): AgentSystemPrompt {
     const optional: Array<AgentSystemPrompt["optional"][number]> = [];
+    const resolvedPreset = input.dialoguePreset ?? null;
+    const promptPresetItems = resolvedPreset?.promptItems ?? [];
     const userMessages = input.pendingMessages.map((message) => message.content);
     const adminSeat = isAdminSeat(input.roleContext.builtinKey);
     // 自主活动里的角色互聊分支不面向用户，收尾提示保持原样。
@@ -378,7 +385,7 @@ export class ConversationPromptBuilder {
       );
     }
 
-    // Layer 2：周期内稳定材料（窗口滚动摘要 + 持久适用的衣柜目录）。
+    // Layer 2：周期内稳定材料（窗口滚动摘要 + 持久适用的衣柜目录 + 直聊静态预设条目）。
     const cycleLines: string[] = [];
     const rollingSummary = formatWindowRollingSummary(input.windowContextState ?? null);
     if (rollingSummary.length > 0) {
@@ -395,6 +402,13 @@ export class ConversationPromptBuilder {
         );
       }
     }
+    if (input.autonomy === null && promptPresetItems.length > 0) {
+      for (const item of promptPresetItems) {
+        cycleLines.push(
+          `【对话预设 · ${item.title}】\n${renderDialoguePresetText(item.text, input.roleContext.displayName)}`,
+        );
+      }
+    }
 
     // Layer 4：本轮必选可变材料（当前状态、业务精度时间、按需角色卡片段、本轮互动/任务/穿搭状态）。
     const turnRequiredLines: string[] = [
@@ -406,48 +420,90 @@ export class ConversationPromptBuilder {
           ? input.storyContinue === true
             ? "当前是故事模式的自动推进：本轮没有新的用户发言。请承接已有情节，以小说式叙述续写下一段：默认写成几段自然分段、彼此连贯且内容充实的叙述，兼顾旁白、对白、动作与环境，并推进与当前情节相关的进展；本轮没有硬性字数要求，用户明确要求放慢节奏或只写短片时按其节奏处理。不要复述旧段，不要替用户决定言行，也不要输出用户侧发言。"
             : "当前是故事模式：请以小说式叙述承接上下文推进情节，默认写成几段自然分段、彼此连贯且内容充实的叙述，兼顾旁白、对白、动作与环境，并推进与当前情节相关的进展；本轮没有硬性字数要求，用户明确要求放慢节奏或只写短片时按其节奏处理。不要替用户决定言行，也不要输出用户侧发言。"
-          : "直接回应眼前的话。平常聊天可以只有台词，意思说完就停。确有动作值得让对方看见时，用星号标出。最近已反复出现的姿态和话尾可以省去，别换个近义词再演一遍。对方要听原话、约好的暗号，或人物有意重申自己的立场时，可以照说。",
+          : promptPresetItems.length > 0
+            ? "直接回应眼前的话。对话预设提供表达偏好，以当前事实、角色设定和用户本轮的明确要求为先。"
+            : "直接回应眼前的话。平常聊天可以只有台词，意思说完就停。确有动作值得让对方看见时，用星号标出。最近已反复出现的姿态和话尾可以省去，别换个近义词再演一遍。对方要听原话、约好的暗号，或人物有意重申自己的立场时，可以照说。",
     ];
     if (input.autonomy === null) {
-      if (input.sceneLedger?.enabled !== true) {
-        // 账本未启用时只加一条轻量护栏，避免把普通聊天写成长篇旁白。
+      const sceneFeatureActive =
+        resolvedPreset !== null
+          ? resolvedPreset.hasAnySceneFeatureForGuardrails
+          : input.sceneLedger?.enabled === true;
+      const guardrailsActive =
+        resolvedPreset !== null
+          ? resolvedPreset.guardrailsEnabled && resolvedPreset.hasAnySceneFeatureForGuardrails
+          : input.sceneLedger?.enabled === true;
+      const writableSceneOutput =
+        resolvedPreset !== null
+          ? resolvedPreset.hasAnyWritableSceneOutput
+          : input.sceneLedger?.enabled === true;
+
+      if (!sceneFeatureActive) {
+        // 场景/账本均未启用时只加一条轻量护栏，避免把普通聊天写成长篇旁白。
         turnRequiredLines.push(
           "本轮正文只承接眼前对话：近几轮已出现的感官描写、招牌动作和话尾不要换个词再演一遍；不要说教、总结、替人圆场或滑向客服腔，保留角色卡原有的性格棱角与说话口吻。",
         );
       } else {
-        turnRequiredLines.push(
-          "本轮已启用窗口场景账本。以下一致性护栏只约束描写与推进，不改变角色设定或当前情节：",
-          "1. 空间与物理连续性：承接上一轮的位置、接触、手持物、冷暖与风雨；人物移动、拿放物品都要有过程，不得瞬移或凭空换手。",
-          "2. 反全知与信息差：只写角色在场且被明确告知的信息；不在场、未听闻的事不可知情，不读心，也不靠无依据的直觉猜透他人秘密。",
-          "3. 去复读与去 AI 说教腔：近几轮已出现的感官描写、招牌动作与话尾不要换词重演；杜绝说教、总结与强行圆场，保留角色卡的性格棱角与独特口吻。",
-          "4. 情绪内驱与推进感：用语气、用词和实际动作表达情绪，避免原地反复犹豫；让本轮有真实可感的推进，而不是空转。",
-        );
-        if (adminSeat) {
+        if (guardrailsActive) {
           turnRequiredLines.push(
-            "当真实工具调用结果、文件内容或系统管理规则与剧情、场景规则冲突时，始终以真实结果与系统规则为准。",
+            "本轮已启用场景一致性约束。以下 4 条内置一致性守则只约束描写与推进，不改变角色设定或当前情节：",
+            "1. 空间与物理连续性：承接上一轮的位置、接触、手持物、冷暖与风雨；人物移动、拿放物品都要有过程，不得瞬移或凭空换手。",
+            "2. 反全知与信息差：只写角色在场且被明确告知的信息；不在场、未听闻的事不可知情，不读心，也不靠无依据的直觉猜透他人秘密。",
+            "3. 去复读与去 AI 说教腔：近几轮已出现的感官描写、招牌动作与话尾不要换词重演；杜绝说教、总结与强行圆场，保留角色卡的性格棱角与独特口吻。",
+            "4. 情绪内驱与推进感：用语气、用词和实际动作表达情绪，避免原地反复犹豫；让本轮有真实可感的推进，而不是空转。",
           );
+          if (adminSeat) {
+            turnRequiredLines.push(
+              "当真实工具调用结果、文件内容或系统管理规则与剧情、场景规则冲突时，始终以真实结果与系统规则为准。",
+            );
+          }
         }
-        const scene = input.sceneLedger.state;
-        if (scene.timeAndScene.clockMode === "story") {
+        const scene = input.sceneLedger?.state ?? null;
+        const timeGroupEnabled =
+          resolvedPreset === null ||
+          resolvedPreset.enabledBuiltinGroups.has("time_and_scene");
+        if (scene !== null && timeGroupEnabled && scene.timeAndScene.clockMode === "story") {
           turnRequiredLines.push(
             "当前窗口采用剧情推进时钟：以账本中的剧情时间与地点为准，系统当前时间仅作现实参考。",
           );
         }
-        if (isSceneLedgerEmpty(scene)) {
+        if (scene !== null) {
+          const formattedScene =
+            resolvedPreset !== null
+              ? formatSceneStateForPrompt(scene, {
+                  enabledBuiltinGroups: resolvedPreset.enabledBuiltinGroups,
+                  customItems: resolvedPreset.customSceneItems,
+                  captureItems: resolvedPreset.tagCaptureItems,
+                })
+              : formatSceneStateForPrompt(scene);
+          if (isSceneLedgerEmpty(scene) || formattedScene.length === 0) {
+            if (writableSceneOutput) {
+              turnRequiredLines.push(
+                "【当前场景账本】尚未初始化。请在正文结束后输出本轮已启用字段的初始场景状态。",
+              );
+            }
+          } else {
+            turnRequiredLines.push(
+              "【当前场景账本（最新一份，仅此一份）】",
+              formattedScene,
+            );
+          }
+        }
+        if (writableSceneOutput) {
           turnRequiredLines.push(
-            "【当前场景账本】尚未初始化。请在正文结束后输出完整初始场景，覆盖 timeAndScene、present、spatialRelations、characterProfiles（有配角时）、goals、relationshipAndTone 与 notes。",
-          );
-        } else {
-          turnRequiredLines.push(
-            "【当前场景账本（最新一份，仅此一份）】",
-            formatSceneStateForPrompt(scene),
+            ...buildSceneOutputInstructions(
+              resolvedPreset,
+              input.roleContext.displayName,
+            ),
           );
         }
-        turnRequiredLines.push(
-          "正文完全结束后，在最后一行按下方示例的标签包住一个 JSON 对象。不要在正文提及该块。空账本首次填入已知场景信息，后续只输出变化字段，无变化输出空对象 {}。未知字段省略，禁止编造事实或写入 userLocked。",
-          '严格按下例的 JSON 类型输出，示例内容不要照抄：[[nd:scene]]{"timeAndScene":{"storyTime":"傍晚","location":"书房","fixedAppearance":"靠窗有一张桌子"},"present":[{"name":"角色名","kind":"role","position":"窗边"},{"name":"用户","kind":"protagonist"}],"spatialRelations":"隔着书桌","characterProfiles":[{"name":"配角名","status":"offscreen","offscreenLocation":"走廊"}],"goals":[{"title":"阅读来信","status":"active","progress":"刚拆开信封"}],"relationshipAndTone":{"tone":"平静"},"notes":["桌上还有一封未拆的信"],"changeFlags":{"locationChanged":true,"summary":"进入书房"}}[[/nd:scene]]',
-          "timeAndScene、relationshipAndTone 和 changeFlags 必须是对象；present、characterProfiles、goals 必须是对象数组，每项分别带 name、name、title。present.kind 只用 role、protagonist 或 npc；档案 status 只用 present 或 offscreen；目标 status 只用 active 或 completed。changeFlags 的状态值用 true 或 false，摘要放 summary。禁止用字符串、字符串列表或 null 代替这些结构。配角档案按 name 更新，可用 removePresentNames、removeGoalTitles、appendNotes、removeNotes 提交字符串数组增量。",
-        );
+        if (resolvedPreset !== null && resolvedPreset.tagCaptureItems.length > 0) {
+          for (const item of resolvedPreset.tagCaptureItems) {
+            turnRequiredLines.push(
+              `【状态标签 · ${item.title}】请将内容用 ${item.captureTags.open}...${item.captureTags.close} 包住输出（系统会自动抓取并隐藏展示）：${renderDialoguePresetText(item.text, input.roleContext.displayName)}`,
+            );
+          }
+        }
       }
     }
     if (card.onDemandReference !== null) {
@@ -774,4 +830,106 @@ export function segmentNotice(kind: AgentSegmentStopKind): string {
     case "circuit_breaker":
       return "连续多次执行没有取得进展，我先暂停这个任务，请你确认下一步怎么处理。";
   }
+}
+
+/** 根据已启用的可写场景分组与自定义字段动态生成 `[[nd:scene]]` 输出指令。 */
+function buildSceneOutputInstructions(
+  resolved: ResolvedDialoguePreset | null,
+  roleName: string,
+): string[] {
+  const allowBuiltin = (key: "time_and_scene" | "present_and_spatial" | "character_profiles" | "goals" | "relationship_and_tone" | "notes"): boolean =>
+    resolved === null || resolved.enabledBuiltinGroups.has(key);
+
+  const sample: Record<string, unknown> = {};
+  if (allowBuiltin("time_and_scene")) {
+    sample.timeAndScene = { storyTime: "傍晚", location: "书房", fixedAppearance: "靠窗有一张桌子" };
+  }
+  if (allowBuiltin("present_and_spatial")) {
+    sample.present = [
+      { name: "角色名", kind: "role", position: "窗边" },
+      { name: "用户", kind: "protagonist" },
+    ];
+    sample.spatialRelations = "隔着书桌";
+  }
+  if (allowBuiltin("character_profiles")) {
+    sample.characterProfiles = [
+      { name: "配角名", status: "offscreen", offscreenLocation: "走廊" },
+    ];
+  }
+  if (allowBuiltin("goals")) {
+    sample.goals = [{ title: "阅读来信", status: "active", progress: "刚拆开信封" }];
+  }
+  if (allowBuiltin("relationship_and_tone")) {
+    sample.relationshipAndTone = { tone: "平静" };
+  }
+  if (allowBuiltin("notes")) {
+    sample.notes = ["桌上还有一封未拆的信"];
+  }
+  const customItems = resolved?.customSceneItems ?? [];
+  if (customItems.length > 0) {
+    const customSample: Record<string, unknown> = {};
+    for (const item of customItems) {
+      if (item.customSchema.valueKind === "text") {
+        customSample[item.customSchema.key] = "当前值";
+      } else if (item.customSchema.valueKind === "list") {
+        customSample[item.customSchema.key] = ["条目1"];
+      } else {
+        customSample[item.customSchema.key] = { 属性: "数值" };
+      }
+    }
+    sample.custom = customSample;
+  }
+  if (resolved === null || resolved.hasAnyWritableBuiltinGroup) {
+    sample.changeFlags = { locationChanged: true, summary: "进入书房" };
+  }
+
+  const lines: string[] = [
+    "正文完全结束后，在最后一行按下方示例的标签包住一个 JSON 对象。不要在正文提及该块。空状态首次填入已知信息，后续只输出变化字段，无变化输出空对象 {}。未知字段省略，禁止编造事实或写入 userLocked。",
+    `严格按下例的 JSON 类型输出，示例内容不要照抄：[[nd:scene]]${JSON.stringify(sample)}[[/nd:scene]]`,
+  ];
+
+  const rules: string[] = [];
+  if (allowBuiltin("time_and_scene")) {
+    rules.push("timeAndScene 必须是对象");
+  }
+  if (allowBuiltin("present_and_spatial")) {
+    rules.push(
+      "present / upsertPresent 必须是对象数组（每项带 name，present.kind 只用 role、protagonist 或 npc；upsertPresent 只修改或新增提及的人并保留其余人，可用 removePresentNames 移除离场人）",
+    );
+  }
+  if (allowBuiltin("character_profiles")) {
+    rules.push("characterProfiles 必须是对象数组（按 name 增量更新，status 只用 present 或 offscreen）");
+  }
+  if (allowBuiltin("goals")) {
+    rules.push(
+      "goals / upsertGoals 必须是对象数组（每项带 title，status 只用 active 或 completed；upsertGoals 只增量更新或新增目标并保留其余目标，可用 removeGoalTitles 移除目标）",
+    );
+  }
+  if (allowBuiltin("relationship_and_tone")) {
+    rules.push("relationshipAndTone 必须是对象");
+  }
+  if (allowBuiltin("notes")) {
+    rules.push("notes / appendNotes / removeNotes 为字符串数组");
+  }
+  if (customItems.length > 0) {
+    const fieldSpecs = customItems
+      .map((item) => {
+        const schema = item.customSchema;
+        const kindLabel =
+          schema.valueKind === "text"
+            ? "字符串(text)"
+            : schema.valueKind === "list"
+              ? "字符串数组(list)"
+              : "键值对对象(kv)";
+        const desc = schema.description ? `：${schema.description}` : "";
+        return `${schema.key}（${item.title}，${kindLabel}${desc}）— ${renderDialoguePresetText(item.text, roleName)}`;
+      })
+      .join("；");
+    rules.push(
+      `custom 为扩展场景对象，仅允许写入已启用字段：${fieldSpecs}；需删除某字段整项时用 removeCustomKeys 字符串数组`,
+    );
+  }
+  rules.push("禁止用字符串、字符串列表或 null 代替对象或对象数组结构。");
+  lines.push(rules.join("；"));
+  return lines;
 }

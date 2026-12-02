@@ -5,7 +5,7 @@ import { api } from '../api';
 import { errorText } from '../lib/error-text';
 import type { Outfit, RoleListItem } from '../types';
 import { appearanceAssetUrl } from '../types';
-import { Button, ControlButton, DropdownMenu, Icon, IconButton, Modal, Switch, UiThemeScope, readMotionTime, readMotionValue, useMotionPolicy } from '../ui';
+import { Button, ControlButton, DropdownMenu, Icon, IconButton, Modal, UiThemeScope, readMotionTime, readMotionValue, useMotionPolicy } from '../ui';
 import { useThemePreset } from '../ui/presets';
 import type { PerfScene, SceneLayerMode } from '../conversation/performance';
 import type { PerfRow } from '../conversation/history';
@@ -17,7 +17,7 @@ import type { WindowSettingsInput } from '../conversation/api-types';
 import { useSegmentVoice } from '../conversation/use-segment-voice';
 import { sceneFeedback, sceneForEachReply, shouldClearRecoveredDraft, spriteForRow } from '../conversation/window-model';
 import { chooseInitialSceneAction, type SceneImageOptionsView } from '../conversation/scene-options';
-import { effectiveSceneLedgerEnabled, sceneLedgerModeSummary } from '../conversation/scene-state';
+import { DialoguePresetSettings } from '../conversation/DialoguePresetSettings';
 import { SceneStateModal } from '../conversation/SceneStateModal';
 import { pickCancelableTask, taskCancelLabel, taskCancelNotice, taskCancelTitle, type CancelableTask } from '../conversation/task-actions';
 import { ConversationStage, type StageSources } from '../conversation/ConversationStage';
@@ -58,6 +58,7 @@ export function ConversationPage({
   onSelectRole,
   onOpenRelations,
   onConfigureModel,
+  onConfigureDialoguePreset,
   onCreateRole,
   onRoleStateChanged,
   initialTarget,
@@ -83,6 +84,7 @@ export function ConversationPage({
   onSelectRole: (id: string) => void;
   onOpenRelations: () => void;
   onConfigureModel: () => void;
+  onConfigureDialoguePreset?: () => void;
   onCreateRole: () => void;
   onRoleStateChanged?: () => void;
   initialTarget?: { roleId: string; windowId: string; messageId?: string } | null;
@@ -663,7 +665,7 @@ export function ConversationPage({
     return true;
   };
 
-  /** 演出设置里的窗口模式与自动推进：失败时就地展示，不关闭面板。 */
+  /** 窗口预设或演出设置更新失败时就地展示，保留浮层。 */
   const applyWindowSettings = async (input: WindowSettingsInput) => {
     if (windowSettingsBusy) return;
     setWindowSettingsBusy(true);
@@ -817,12 +819,7 @@ export function ConversationPage({
       : snapshot.connection === 'closed'
         ? '连接已断开'
         : '正在连接';
-  // DL-210：场景账本的显式覆写与生效开关只作用于当前窗口。
   const currentWindowView = snapshot.windows.find(item => item.windowId === session.windowId);
-  const sceneLedgerExplicit = currentWindowView?.sceneLedgerEnabled ?? null;
-  const sceneLedgerEffective = effectiveSceneLedgerEnabled(snapshot.dialogueMode, sceneLedgerExplicit);
-  const changeSceneLedger = async (value: boolean | null): Promise<string | null> =>
-    session.updateWindowSettings({ sceneLedgerEnabled: value });
 
   const feedback = <div className="dialogue-toast" hidden={!toast} role="status" data-error={toast?.error || undefined}
     onPointerEnter={() => window.clearTimeout(toastTimer.current)} onPointerLeave={restartToastTimer}
@@ -941,31 +938,17 @@ export function ConversationPage({
 
     <Modal open={performanceOpen} title="演出设置" onClose={() => setPerformanceOpen(false)}>
       <div className="dialogue-settings-options">
-        <label className="dialogue-option dialogue-option-select">
-          <span>对话模式</span>
-          <select value={snapshot.dialogueMode} disabled={windowSettingsBusy}
-            onChange={event => void applyWindowSettings({ dialogueMode: event.target.value === 'story' ? 'story' : 'chat' })}>
-            <option value="chat">普通对话</option>
-            <option value="story">故事模式</option>
-          </select>
-        </label>
-        {snapshot.dialogueMode === 'story' ? <>
-          <label className="dialogue-option"><input type="checkbox" checked={snapshot.storyAutoContinue} disabled={windowSettingsBusy}
-            onChange={event => void applyWindowSettings({ storyAutoContinue: event.target.checked })} /><span>输入为空时可推进故事</span></label>
-          <p className="dialogue-setting-hint">开启后，输入为空时输入区会出现「推进故事」。</p>
-        </> : null}
-        <div className="dialogue-scene-ledger-setting">
-          <Switch label="场景账本" checked={sceneLedgerEffective} busy={windowSettingsBusy}
-            disabled={windowSettingsBusy}
-            onCheckedChange={checked => void applyWindowSettings({ sceneLedgerEnabled: checked })} />
-          <p className="dialogue-setting-hint">
-            {sceneLedgerModeSummary(snapshot.dialogueMode, sceneLedgerExplicit)}。开启后模型每轮更新当前场景、在场人物与目标账本。
-          </p>
-          {sceneLedgerExplicit !== null
-            ? <Button size="sm" className="dialogue-scene-ledger-restore" disabled={windowSettingsBusy}
-                onClick={() => void applyWindowSettings({ sceneLedgerEnabled: null })}>恢复默认</Button>
-            : null}
-        </div>
+        <DialoguePresetSettings
+          open={performanceOpen}
+          roleId={currentId}
+          windowView={currentWindowView}
+          busy={windowSettingsBusy}
+          apply={applyWindowSettings}
+          onConfigureDialoguePreset={() => {
+            setPerformanceOpen(false);
+            onConfigureDialoguePreset?.();
+          }}
+        />
         {settingsError ? <p className="dialogue-reply-error" role="status">{settingsError}</p> : null}
         <label className="dialogue-option"><input type="checkbox" checked={hideDock} onChange={event => onHideDockChange(event.target.checked)} /><span>隐藏底部导航栏</span></label>
         <label className="dialogue-option"><input type="checkbox" checked={voiceAuto} onChange={event => {
@@ -980,12 +963,22 @@ export function ConversationPage({
       </div>
     </Modal>
 
-    <SceneStateModal open={sceneStateOpen} onClose={() => setSceneStateOpen(false)} source={sceneStateButton.current}
-      dialogueMode={snapshot.dialogueMode} explicitEnabled={sceneLedgerExplicit}
-      generating={snapshot.activeId !== null} windowId={session.windowId}
+    <SceneStateModal
+      open={sceneStateOpen}
+      onClose={() => setSceneStateOpen(false)}
+      source={sceneStateButton.current}
+      dialogueMode={snapshot.dialogueMode}
+      generating={snapshot.activeId !== null}
+      windowId={session.windowId}
       revision={session.sceneStateRevision}
-      loadSceneState={session.loadSceneState} saveSceneState={session.saveSceneState} resetSceneState={session.resetSceneState}
-      onChangeEnabled={changeSceneLedger} />
+      loadSceneState={session.loadSceneState}
+      saveSceneState={session.saveSceneState}
+      resetSceneState={session.resetSceneState}
+      onConfigureDialoguePreset={onConfigureDialoguePreset ? () => {
+        setSceneStateOpen(false);
+        onConfigureDialoguePreset();
+      } : undefined}
+    />
 
     <Modal open={sceneOpen} title="为这一轮生成过场图" onClose={() => setSceneOpen(false)} description="只换背景时会保留当前立绘。">
       <div className="dialogue-scene-options">

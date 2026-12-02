@@ -85,6 +85,7 @@ test("app and role stores initialize, persist and reopen", async () => {
     assert.deepEqual(tableNames(app.appStore.db), [
       "app_meta",
       "builtin_resource_seeds",
+      "dialogue_presets",
       "engineering_settings",
       "image_services",
       "model_test_calls",

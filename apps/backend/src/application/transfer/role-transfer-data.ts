@@ -10,10 +10,10 @@ export type TransferTables = Record<TransferTable, TransferRow[]>;
 // 包 v1 的业务投影固定列名。授权、目标配置快照与派生搜索索引由目标重建。
 const PROJECTION = {
   roles: "role_id display_name definition_text definition_payload_json definition_revision state_json state_version created_at updated_at builtin_key bio_text first_activation_pending",
-  windows: "window_id role_id kind source created_at updated_at dialogue_mode story_auto_continue scene_ledger_enabled",
+  windows: "window_id role_id kind source created_at updated_at dialogue_mode story_auto_continue scene_ledger_enabled dialogue_preset_json",
   messages: "message_id window_id sender content source_platform status sequence submission_id submission_hash created_at updated_at execution_id claimed_by_execution_id processed_by_execution_id deleted_at",
   tasks: "task_id role_id goal status end_reason created_at updated_at origin initiator_execution_id continuable wait_reason consecutive_failures consecutive_no_progress",
-  executions: "execution_id role_id window_id trigger_type trigger_message_id status state_version_loaded state_version_committed created_at updated_at decision_round superseded_by_execution_id task_decision_json dialogue_mode story_intent_id",
+  executions: "execution_id role_id window_id trigger_type trigger_message_id status state_version_loaded state_version_committed created_at updated_at decision_round superseded_by_execution_id task_decision_json dialogue_mode story_intent_id dialogue_preset_version",
   execution_tasks: "execution_id task_id relation created_at",
   engineering_jobs: "job_id role_id task_id window_id origin ext_id title started_at finished_at status summary model_resource_id model_name",
   engineering_wakes: "wake_id job_id execution_id",
@@ -60,8 +60,11 @@ const PROJECTION = {
   story_continue_intents: "intent_id role_id window_id submission_id status execution_id error_code dialogue_mode created_at updated_at",
   task_reply_requests: "request_id role_id task_id window_id message_id status reply_message_id created_at updated_at settled_at closed_at",
   // DL-210：窗口级场景账本与消息快照。旧包整表缺失时保持既有时间线指纹。
-  window_scene_states: "window_id role_id version state_json last_message_id updated_at",
+  window_scene_states: "window_id role_id version state_json last_message_id section_meta_json updated_at",
   message_scene_snapshots: "message_id role_id window_id sequence snapshot_json change_flags_json created_at",
+  // 角色级对话预设与执行冻结版本。未自定义或旧包缺失时保持原时间线指纹。
+  role_dialogue_presets: "role_id version config_json updated_at",
+  role_dialogue_preset_versions: "role_id version config_json created_at",
 } as const;
 
 export type TransferTable = keyof typeof PROJECTION;
@@ -73,8 +76,9 @@ export function transferColumns(table: TransferTable): string[] {
 // V34 新增列。旧 v1 包没有这些列，默认值也按旧投影省略，
 // 这样旧包与升级后的默认快照共用同一时间线指纹，仅非默认值与删除标记参与往返。
 const TRANSFER_COLUMN_DEFAULTS: Partial<Record<TransferTable, Record<string, TransferCell>>> = {
-  windows: { dialogue_mode: "chat", story_auto_continue: 0, scene_ledger_enabled: null },
-  executions: { dialogue_mode: "chat", story_intent_id: null },
+  windows: { dialogue_mode: "chat", story_auto_continue: 0, scene_ledger_enabled: null, dialogue_preset_json: null },
+  executions: { dialogue_mode: "chat", story_intent_id: null, dialogue_preset_version: null },
+  window_scene_states: { section_meta_json: null },
   messages: { deleted_at: null },
 };
 

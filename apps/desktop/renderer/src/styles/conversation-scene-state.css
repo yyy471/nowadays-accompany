@@ -184,22 +184,6 @@
   .dialogue-scene-state-actions-group { flex: 1 1 100%; }
 }
 
-/* ---------- 演出设置里的同步开关 ---------- */
-.dialogue-scene-ledger-setting {
-  display: flex;
-  flex-direction: column;
-  gap: var(--nd-semantic-space-field-hint);
-  padding-block: var(--nd-semantic-space-field-hint);
-}
-.dialogue-scene-ledger-setting .dialogue-setting-hint {
-  margin-top: 0;
-  color: var(--nd-semantic-color-text-muted);
-}
-.dialogue-scene-ledger-restore {
-  align-self: flex-start;
-  margin-left: 26px;
-}
-
 /* ---------- 清空确认 ---------- */
 .dialogue-scene-confirm {
   display: flex;
@@ -212,3 +196,123 @@
   gap: var(--nd-semantic-space-icon-label);
   cursor: pointer;
 }
+
+/* ---------- 2A 只读场景卡片视图与扩展字段编辑 ---------- */
+.dialogue-scene-state-summary { display: grid; gap: 4px; min-width: 0; }
+.dialogue-scene-preset-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--nd-semantic-space-icon-label); }
+.dialogue-scene-state-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--nd-semantic-space-icon-label); }
+.dialogue-scene-cards { display: grid; gap: var(--nd-semantic-space-field-group); }
+.dialogue-scene-card {
+  display: grid;
+  gap: var(--nd-semantic-space-icon-label);
+  padding: var(--nd-semantic-space-field-group);
+  border: 1px solid var(--dlg-rule);
+  border-radius: var(--nd-semantic-radius-field);
+  background: var(--nd-semantic-color-canvas);
+}
+.dialogue-scene-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--nd-semantic-space-icon-label);
+}
+.dialogue-scene-card-titles { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--nd-semantic-space-icon-label); min-width: 0; }
+.dialogue-scene-card-titles h4 {
+  margin: 0;
+  font-size: var(--nd-semantic-type-control-size);
+  line-height: var(--nd-semantic-type-control-line);
+  font-weight: var(--nd-semantic-type-emphasis);
+}
+.dialogue-scene-card-sub {
+  font-size: var(--nd-semantic-type-caption-size);
+  line-height: var(--nd-semantic-type-caption-line);
+  color: var(--nd-semantic-color-text-muted);
+}
+.dialogue-scene-card-badges { display: flex; flex-wrap: wrap; align-items: center; gap: var(--nd-semantic-space-icon-label); }
+.dialogue-scene-badge,
+.dialogue-scene-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px var(--nd-semantic-space-icon-label);
+  border: 1px solid var(--dlg-rule);
+  border-radius: var(--nd-semantic-radius-pill);
+  font-size: var(--nd-semantic-type-caption-size);
+  line-height: var(--nd-semantic-type-caption-line);
+  color: var(--nd-semantic-color-text-muted);
+}
+.dialogue-scene-badge[data-tone="updated"] {
+  border-color: var(--nd-semantic-color-commit);
+  background: var(--nd-semantic-color-success-surface);
+  color: var(--nd-semantic-color-success);
+}
+.dialogue-scene-badge[data-tone="stale"] {
+  border-color: var(--nd-semantic-color-warning);
+  background: var(--nd-semantic-color-warning-surface);
+  color: var(--nd-semantic-color-warning);
+}
+.dialogue-scene-chip[data-tone="muted"] { color: var(--nd-semantic-color-text-muted); }
+.dialogue-scene-card-body { display: grid; gap: var(--nd-semantic-space-icon-label); min-width: 0; }
+.dialogue-scene-kv { display: grid; gap: 4px; margin: 0; }
+.dialogue-scene-kv-row {
+  display: grid;
+  grid-template-columns: minmax(76px, auto) minmax(0, 1fr);
+  gap: var(--nd-semantic-space-label-field);
+  align-items: baseline;
+}
+.dialogue-scene-kv-row dt {
+  margin: 0;
+  font-size: var(--nd-semantic-type-caption-size);
+  line-height: var(--nd-semantic-type-caption-line);
+  color: var(--nd-semantic-color-text-muted);
+}
+.dialogue-scene-kv-row dd { margin: 0; overflow-wrap: anywhere; }
+.dialogue-scene-people { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--nd-semantic-space-icon-label); }
+.dialogue-scene-person { display: grid; gap: 2px; }
+.dialogue-scene-person-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--nd-semantic-space-icon-label); }
+.dialogue-scene-person-meta {
+  margin: 0;
+  font-size: var(--nd-semantic-type-caption-size);
+  line-height: var(--nd-semantic-type-caption-line);
+  color: var(--nd-semantic-color-text-muted);
+  overflow-wrap: anywhere;
+}
+.dialogue-scene-spatial { display: grid; gap: 4px; padding-top: 4px; border-top: 1px dashed var(--dlg-rule); }
+.dialogue-scene-spatial-label {
+  font-size: var(--nd-semantic-type-caption-size);
+  line-height: var(--nd-semantic-type-caption-line);
+  color: var(--nd-semantic-color-text-muted);
+}
+.dialogue-scene-list { margin: 0; padding-left: 18px; display: grid; gap: 4px; overflow-wrap: anywhere; }
+.dialogue-scene-block-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dialogue-scene-block-pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: inherit;
+  font-size: var(--nd-semantic-type-control-size);
+  line-height: var(--nd-semantic-type-control-line);
+}
+.dialogue-scene-empty {
+  display: grid;
+  gap: var(--nd-semantic-space-icon-label);
+  padding: var(--nd-semantic-space-field-group);
+  border: 1px dashed var(--dlg-rule);
+  border-radius: var(--nd-semantic-radius-field);
+  text-align: center;
+  justify-items: center;
+}
+.dialogue-scene-empty p { margin: 0; }
+.dialogue-scene-kv-editor { display: grid; gap: var(--nd-semantic-space-icon-label); }
+.dialogue-scene-kv-edit-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: var(--nd-semantic-space-icon-label); align-items: center; }
+.dialogue-scene-reset-panel {
+  display: grid;
+  gap: var(--nd-semantic-space-label-field);
+  padding: var(--nd-semantic-space-field-group);
+  border: 1px solid var(--nd-semantic-color-warning);
+  border-radius: var(--nd-semantic-radius-field);
+  background: var(--nd-semantic-color-warning-surface);
+}
+.dialogue-scene-reset-title { margin: 0; font-weight: var(--nd-semantic-type-emphasis); }
+.dialogue-scene-reset-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--nd-semantic-space-icon-label); }
+.dialogue-scene-state-footer { display: grid; gap: var(--nd-semantic-space-icon-label); }

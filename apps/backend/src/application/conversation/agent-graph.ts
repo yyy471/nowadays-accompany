@@ -39,6 +39,12 @@ import {
   InlineSceneTagParser,
   type InlineSceneTagOptions,
 } from "../../domain/inline-scene-tags.js";
+import {
+  InlineCaptureTagParser,
+  type CapturedTagBlock,
+  type CaptureTagSpec,
+  type InlineCaptureTagOptions,
+} from "../../domain/inline-capture-tags.js";
 import type { SceneLedgerPatch } from "../../domain/scene-ledger.js";
 import { mergeModelUsage, type TokenUsageCallEvent } from "../../domain/token-usage.js";
 import { webReadingReference } from "../../domain/web-reading.js";
@@ -111,6 +117,17 @@ export interface AgentInlineSceneOptions {
   onInvalidPatch?: () => void;
 }
 
+/**
+ * B3 自定义标签抓取流式解析（opt-in）：在场景 JSON 解析之后、演出标签之前运行，
+ * 剥离声明的自定义起止标签并将提取正文经 `onCaptures` 交回执行器持久化。
+ */
+export interface AgentInlineCaptureOptions {
+  specs: readonly CaptureTagSpec[];
+  maxBlockLength?: number;
+  onCaptures?: (captures: readonly CapturedTagBlock[]) => void;
+  onTruncated?: () => void;
+}
+
 export interface AgentGraphDeps {
   store: ConversationStore;
   roleStore: RoleStore;
@@ -179,6 +196,8 @@ export interface AgentGraphDeps {
   inlinePerformanceTags?: AgentInlinePerformanceOptions;
   /** 主直接对话显式开启内联场景账本标签解析；缺省时不剥离、不收集补丁（DL-210）。 */
   inlineSceneTags?: AgentInlineSceneOptions;
+  /** 主直接对话开启自定义起止标签抓取（B3）。 */
+  inlineCaptureTags?: AgentInlineCaptureOptions;
 }
 
 /** 办事任务单段执行上限；达到后提交进度回复并自动切段续行（DL-154）。 */
@@ -327,7 +346,7 @@ export class AgentGraphRunner {
       initialRound: state.round === 0,
     }) ?? [];
     const currentIndex = state.messages.findIndex((message) =>
-      message.source?.currentUserRequest === true || (
+      message.source?.currentUserRequest === true || message.source?.currentAppRequest === true || (
         message.role === "assistant" && message.toolCalls !== undefined
       ),
     );
@@ -430,11 +449,16 @@ export class AgentGraphRunner {
     const inlineParser = inlinePerformance === undefined
       ? null
       : new InlinePerformanceTagParser(inlineTagParserOptions(inlinePerformance));
-    // DL-210：场景账本标签先于演出标签剥离，补丁只回调收集、不进入任何可见文本。
+    // DL-210：场景账本标签先于捕获与演出标签剥离，补丁只回调收集、不进入任何可见文本。
     const inlineScene = this.deps.inlineSceneTags;
     const sceneParser = inlineScene === undefined
       ? null
       : new InlineSceneTagParser(sceneTagParserOptions(inlineScene));
+    const inlineCapture = this.deps.inlineCaptureTags;
+    const captureParser =
+      inlineCapture === undefined || inlineCapture.specs.length === 0
+        ? null
+        : new InlineCaptureTagParser(captureTagParserOptions(inlineCapture));
     const inlineBaseOffset = state.text.length;
     let inlineFlushed = false;
     const deliverInlineDirectives = (
@@ -447,14 +471,22 @@ export class AgentGraphRunner {
       if (patches.length === 0) return;
       inlineScene?.onPatches?.(patches);
     };
+    const deliverCaptures = (captures: readonly CapturedTagBlock[]): void => {
+      if (captures.length === 0) return;
+      inlineCapture?.onCaptures?.(captures);
+    };
     const publishModelText = (text: string): void => {
-      // 顺序固定：场景块 → 演出标签 → 可见正文。先剥离场景 JSON，避免其中的
-      // `[[nd:` 字样干扰演出解析器，也让补丁在正文落段前完成收集。
+      // 顺序固定：场景块 → B3 标签抓取 → 演出标签 → 可见正文。
       let remainder = text;
       if (sceneParser !== null) {
-        const sceneChunk = sceneParser.push(text);
+        const sceneChunk = sceneParser.push(remainder);
         deliverScenePatches(sceneChunk.patches);
         remainder = sceneChunk.text;
+      }
+      if (captureParser !== null) {
+        const captureChunk = captureParser.push(remainder);
+        deliverCaptures(captureChunk.captures);
+        remainder = captureChunk.text;
       }
       if (inlineParser === null) {
         publish(remainder);
@@ -474,6 +506,17 @@ export class AgentGraphRunner {
         deliverScenePatches(sceneTail.patches);
         if (sceneParser.invalidCount > 0) inlineScene?.onInvalidPatch?.();
         tailText = sceneTail.text;
+      }
+      if (captureParser !== null) {
+        if (tailText.length > 0) {
+          const capHead = captureParser.push(tailText);
+          deliverCaptures(capHead.captures);
+          tailText = capHead.text;
+        }
+        const capTail = captureParser.flush();
+        deliverCaptures(capTail.captures);
+        if (captureParser.truncatedCount > 0) inlineCapture?.onTruncated?.();
+        tailText = `${tailText}${capTail.text}`;
       }
       if (inlineParser === null) {
         if (tailText.length > 0) publish(tailText);
@@ -566,7 +609,9 @@ export class AgentGraphRunner {
     if (
       streamFailure === null &&
       completed !== null &&
-      (inlinePerformance !== undefined || inlineScene !== undefined) &&
+      (inlinePerformance !== undefined ||
+        inlineScene !== undefined ||
+        inlineCapture !== undefined) &&
       completed.continuation !== undefined
     ) {
       const sanitized = stripInlineVisibleTagsFromContinuation(
@@ -576,6 +621,7 @@ export class AgentGraphRunner {
             ? {}
             : { performance: inlinePerformance }),
           ...(inlineScene === undefined ? {} : { scene: inlineScene }),
+          ...(inlineCapture === undefined ? {} : { capture: inlineCapture }),
         },
       );
       if (sanitized === undefined) {
@@ -1505,6 +1551,7 @@ export class AgentGraphRunner {
 export interface ContinuationVisibleTagOptions {
   performance?: AgentInlinePerformanceOptions;
   scene?: AgentInlineSceneOptions;
+  capture?: AgentInlineCaptureOptions;
 }
 
 /**
@@ -1523,10 +1570,7 @@ export function stripInlinePerformanceTagsFromContinuation(
 }
 
 /**
- * 同时剥离场景账本标签与演出标签。
- *
- * 即使只启用了场景账本（未启用演出标签），也必须清理 continuation，
- * 否则工具续轮会把已经收集过补丁的 JSON 原样回放给模型。
+ * 同时剥离场景账本标签、B3 抓取标签与演出标签。
  */
 export function stripInlineVisibleTagsFromContinuation(
   continuation: ModelContinuation,
@@ -1540,6 +1584,10 @@ export function stripInlineVisibleTagsFromContinuation(
     options.scene === undefined
       ? undefined
       : sceneTagParserOptions(options.scene);
+  const captureOptions =
+    options.capture === undefined || options.capture.specs.length === 0
+      ? undefined
+      : captureTagParserOptions(options.capture);
   switch (continuation.protocol) {
     case "anthropic-messages":
       return finishContinuation(
@@ -1548,6 +1596,7 @@ export function stripInlineVisibleTagsFromContinuation(
           continuation.items,
           performanceOptions,
           sceneOptions,
+          captureOptions,
         ),
       );
     case "openai-responses":
@@ -1557,6 +1606,7 @@ export function stripInlineVisibleTagsFromContinuation(
           continuation.items,
           performanceOptions,
           sceneOptions,
+          captureOptions,
         ),
       );
     case "google-gemini":
@@ -1566,6 +1616,7 @@ export function stripInlineVisibleTagsFromContinuation(
           continuation.items,
           performanceOptions,
           sceneOptions,
+          captureOptions,
         ),
       );
     default:
@@ -1604,6 +1655,17 @@ function sceneTagParserOptions(
   };
 }
 
+function captureTagParserOptions(
+  options: AgentInlineCaptureOptions,
+): InlineCaptureTagOptions {
+  return {
+    specs: options.specs,
+    ...(options.maxBlockLength === undefined
+      ? {}
+      : { maxBlockLength: options.maxBlockLength }),
+  };
+}
+
 /** 按内容块出现顺序喂给同一解析器，保证跨块切开的标签也能完整剥离。 */
 function streamCleanTexts<P extends { push(text: string): { text: string }; flush(): { text: string } }>(
   texts: readonly string[],
@@ -1619,18 +1681,25 @@ function streamCleanTexts<P extends { push(text: string): { text: string }; flus
 }
 
 /**
- * 先按出现顺序剥离场景账本标签，再过演出标签解析器；
- * 两个解析器都跨块保持状态，避免分片切开的标签残留。
+ * 先按出现顺序剥离场景账本标签与 B3 抓取标签，再过演出标签解析器；
+ * 解析器均跨块保持状态，避免分片切开的标签残留。
  */
 function cleanContinuationTexts(
   texts: readonly string[],
   performanceOptions: InlinePerformanceTagOptions | undefined,
   sceneOptions?: InlineSceneTagOptions,
+  captureOptions?: InlineCaptureTagOptions,
 ): string[] {
   if (texts.length === 0) return [];
   let cleaned: readonly string[] = texts;
   if (sceneOptions !== undefined) {
     cleaned = streamCleanTexts(cleaned, new InlineSceneTagParser(sceneOptions));
+  }
+  if (captureOptions !== undefined && captureOptions.specs.length > 0) {
+    cleaned = streamCleanTexts(
+      cleaned,
+      new InlineCaptureTagParser(captureOptions),
+    );
   }
   if (performanceOptions !== undefined) {
     cleaned = streamCleanTexts(
@@ -1646,12 +1715,18 @@ function cleanAnthropicContinuationItems(
   items: readonly Record<string, unknown>[],
   performanceOptions: InlinePerformanceTagOptions | undefined,
   sceneOptions?: InlineSceneTagOptions,
+  captureOptions?: InlineCaptureTagOptions,
 ): Record<string, unknown>[] {
   const texts: string[] = [];
   for (const item of items) {
     if (item.type === "text" && typeof item.text === "string") texts.push(item.text);
   }
-  const cleaned = cleanContinuationTexts(texts, performanceOptions, sceneOptions);
+  const cleaned = cleanContinuationTexts(
+    texts,
+    performanceOptions,
+    sceneOptions,
+    captureOptions,
+  );
   let cursor = 0;
   const out: Record<string, unknown>[] = [];
   for (const item of items) {
@@ -1671,6 +1746,7 @@ function cleanOpenAiResponsesContinuationItems(
   items: readonly Record<string, unknown>[],
   performanceOptions: InlinePerformanceTagOptions | undefined,
   sceneOptions?: InlineSceneTagOptions,
+  captureOptions?: InlineCaptureTagOptions,
 ): Record<string, unknown>[] {
   const texts: string[] = [];
   for (const item of items) {
@@ -1682,7 +1758,12 @@ function cleanOpenAiResponsesContinuationItems(
       }
     }
   }
-  const cleaned = cleanContinuationTexts(texts, performanceOptions, sceneOptions);
+  const cleaned = cleanContinuationTexts(
+    texts,
+    performanceOptions,
+    sceneOptions,
+    captureOptions,
+  );
   let cursor = 0;
   const out: Record<string, unknown>[] = [];
   for (const item of items) {
@@ -1711,6 +1792,7 @@ function cleanGeminiContinuationItems(
   items: readonly Record<string, unknown>[],
   performanceOptions: InlinePerformanceTagOptions | undefined,
   sceneOptions?: InlineSceneTagOptions,
+  captureOptions?: InlineCaptureTagOptions,
 ): Record<string, unknown>[] {
   const isVisibleText = (item: Record<string, unknown>): boolean =>
     typeof item.text === "string" && item.thought !== true;
@@ -1718,7 +1800,12 @@ function cleanGeminiContinuationItems(
   for (const item of items) {
     if (isVisibleText(item)) texts.push(item.text as string);
   }
-  const cleaned = cleanContinuationTexts(texts, performanceOptions, sceneOptions);
+  const cleaned = cleanContinuationTexts(
+    texts,
+    performanceOptions,
+    sceneOptions,
+    captureOptions,
+  );
   let cursor = 0;
   const out: Record<string, unknown>[] = [];
   for (const item of items) {

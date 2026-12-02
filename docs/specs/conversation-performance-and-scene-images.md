@@ -86,8 +86,8 @@
    - 每条持久化流事件发送为 `id: <streamEventId>\nevent: execution\ndata: {"streamEventId":...,"type":...,...}\n\n`。
    - 游标解析（[routes.ts](../../apps/backend/src/http/routes.ts#L972-L998)）：同时存在查询参数 `?after=` 与请求头 `Last-Event-ID` 时取 `Math.max(...)`，防止 `EventSource` 带旧 URL 自动重连时重复吐字。
    - 空闲连接每 `15_000` ms 输出 `: heartbeat\n\n`；客户端断连或 `closeStreams(roleId)` 时立即清理对应的 `clientId` 输入态并尝试恢复队列调度。
-2. **现行 13 种 `ConversationStreamType`**（[conversation.ts](../../apps/backend/src/domain/conversation.ts#L6-L23)，已从 `174 §8.5` 原设计的 8 种扩展）：
-   - `execution_started`、`message_delta`、`tool_started`、`tool_backgrounded`、`tool_result_saved`、`message_segments`（支持流式 `partial: true` 与终态正式段）、`segment_annotations`、`scene_image_task`、`message_completed`、`message_interrupted`、`execution_superseded`、`execution_paused`、`execution_failed`。
+2. **现行 16 种 `ConversationStreamType`**（[conversation.ts](../../apps/backend/src/domain/conversation.ts#L9-L25)）：
+   - `execution_started`、`message_delta`、`tool_started`、`tool_backgrounded`、`tool_result_saved`、`message_segments`（支持流式 `partial: true` 与终态正式段）、`segment_annotations`、`scene_image_task`、`scene_state_updated`、`message_completed`、`message_interrupted`、`execution_superseded`、`execution_paused`、`execution_failed`、`task_cancelled`、`turn_mutated`。
 3. **消息接收等待原因 `ConversationWaitReason`**（[conversation.ts](../../apps/backend/src/domain/conversation.ts#L25-L30) 与 [conversation-scheduler.ts](../../apps/backend/src/application/conversation/conversation-scheduler.ts)）：
    - `ROLE_STOPPED`：角色处于停止／暂停态。
    - `MODEL_MISSING`：未配置或缺失可用对话模型。
@@ -169,6 +169,13 @@
   - 结构化回复（DL-189）以一条阅读块展示。Markdown 支持标题、列表、引用、代码块和表格，JSON、XML 与可识别的 YAML 保留原文。历史消息从保存的正文重建。阅读块跳过语音预取与播放，普通对白与星号动作沿用逐句演出。
 
 ---
+
+### 3.5 角色级对话预设与 B3 扩展场景（DL-226）
+
+- **单角色统一配置与全局模板库（3A）**：全局 `dialogue_presets`（`app.sqlite`）支持原生 JSON v1/v2、SillyTavern Chat Completion JSON 导入（仅启用支持项并保留 `skippedDetails` 跳过原因）及应用内新建、编辑、复制、删除（`system` 不可删）。角色级配置位于角色业务库 V40（`role_dialogue_presets`、`role_dialogue_preset_versions`）并纳入 [config-writes.ts](../../apps/backend/src/http/config-writes.ts) 热生效写入，绑定某模板后保存独立定义快照副本与递增版本号，供该角色全部直接对话窗口共用，修改或删除全局模板不影响已选角色，角色侧支持显式「同步模板更新」。
+- **自由叠加内置能力与 B3 三类条目**：选定任何预设均可独立开关「故事模式（含空输入推进）」、「内置 7 组场景分组（统一合并 `present_and_spatial`；`user_locked` 始终模型只读）」与「内置 4 条一致性护栏」。条目区分三类：`prompt`（无返回纯文本，仅启用开关，不入情景弹窗）、`custom_scene`（声明 `key` 与 `text|kv|list` 结构，经 `[[nd:scene]].custom` 与 `removeCustomKeys` 回填）、`tag_capture`（自定义起止标签对，流式捕获存入窗口 `capturedBlocks`，本轮未输出则保留上轮）。原 `PATCH /v1/roles/:roleId/windows/:windowId/settings` 兼容透传并升级合并原 V38/V39 默认主窗设定（跨窗差异给出提示）。
+- **执行固化、Layer 2 缓存与零竞态落库（5A）**：`beginExecution`、`beginStoryContinuation` 与 `beginTaskContinuation` 固化当轮 `dialogue_preset_version`（`DL-204` 重生成沿用源消息版本）。直聊仅把启用静态 `prompt` 条目放入 Layer 2（`cycleLines`）复用前缀缓存，自主活动与任务不加载；Layer 4 仅注入已启用场景分组／自定义／捕获块当前值、可选 4 条护栏及对应补丁／标签指令。流式出口串联 `InlineSceneTagParser` -> `InlineCaptureTagParser` -> `InlinePerformanceTagParser` 剥离并按执行白名单合并（含 `upsertPresent`/`upsertGoals` 局部增量与旧 `present`/`goals` 兼容），与回复正文在同事务内写入 `window_scene_states` 及快照并在 `message_completed` 前发出 `scene_state_updated`；世界书与过场图均按已启用内置分组过滤，排除 `custom` / `capturedBlocks` 干扰过场图规划。
+- **桌面对话端入口与交互（4B + 2A）**：对话页「演出设置」展示只读角色预设摘要、前往「角色配置 → 扩展 → 对话预设」跳链及与角色预设双向同步的故事模式／空输入推进开关，并保留本地播报、过场图与隐藏底栏；「对话情景」弹窗默认呈现简洁只读卡片，仅展示「已启用 + 勾选对话情景展示 + 当前非空」条目（标注「本轮更新」与「上次记录」），并支持一键切入行内编辑、乐观锁 409 重载与「保留用户锁定区」清空。
 
 ## 4. 验证范围与可执行命令
 

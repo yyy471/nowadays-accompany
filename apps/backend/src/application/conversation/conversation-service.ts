@@ -64,10 +64,14 @@ import {
   SceneLedgerStore,
   type WindowSceneStateRecord,
 } from "../../storage/conversation/scene-ledger-store.js";
+import { RoleDialoguePresetStore } from "../../storage/role/role-dialogue-preset-store.js";
 import {
-  effectiveSceneLedgerEnabled,
-  type WindowSceneState,
-} from "../../domain/scene-ledger.js";
+  resolveEffectiveRolePreset,
+  type BuiltinSceneGroupKey,
+  type CustomSceneValueKind,
+  type ResolvedDialoguePreset,
+} from "../../domain/dialogue-preset.js";
+import type { WindowSceneState } from "../../domain/scene-ledger.js";
 import { DEFAULT_MAX_TOOL_ROUNDS } from "./agent-graph.js";
 import {
   type ChatModelPortFactory,
@@ -191,15 +195,41 @@ export interface LatestMessageRegenerateResponse {
   waitReason: ConversationWaitReason | null;
 }
 
-/** DL-210：窗口场景账本的读取/写入视图，含生效开关与生成中标记。 */
+export interface VisibleCustomSceneFieldMeta {
+  id: string;
+  title: string;
+  key: string;
+  valueKind: CustomSceneValueKind;
+  description: string;
+}
+
+export interface VisibleCaptureSceneBlockMeta {
+  id: string;
+  title: string;
+  open: string;
+  close: string;
+}
+
+/** DL-210 / 角色级预设：窗口场景账本的读取/写入视图，含预设可见区与状态标记。 */
 export interface WindowSceneStateView {
   roleId: string;
   windowId: string;
   dialogueMode: DialogueMode;
   /** 窗口上的显式覆写；null 表示跟随对话模式。 */
   explicitEnabled: boolean | null;
-  /** 综合对话模式后的实际生效开关。 */
+  /** 是否存在任意已启用的场景账本分组或 B3 扩展场景条目。 */
   enabled: boolean;
+  /** 模型是否允许输出 `[[nd:scene]]` 更新账本或自定义字段。 */
+  writableEnabled: boolean;
+  presetId: string;
+  presetName: string;
+  presetVersion: number;
+  guardrailsEnabled: boolean;
+  visibleBuiltinGroups: BuiltinSceneGroupKey[];
+  visibleCustomItems: VisibleCustomSceneFieldMeta[];
+  visibleCaptureItems: VisibleCaptureSceneBlockMeta[];
+  updatedKeys: string[];
+  staleKeys: string[];
   version: number;
   lastMessageId: string | null;
   updatedAt: string | null;
@@ -214,6 +244,7 @@ function windowSceneStateView(
   window: WindowRecord,
   record: WindowSceneStateRecord,
   busy: boolean,
+  resolved: ResolvedDialoguePreset,
   lastScenePatchInvalid = false,
 ): WindowSceneStateView {
   return {
@@ -221,10 +252,36 @@ function windowSceneStateView(
     windowId: window.windowId,
     dialogueMode: window.dialogueMode,
     explicitEnabled: window.sceneLedgerEnabled,
-    enabled: effectiveSceneLedgerEnabled(
-      window.sceneLedgerEnabled,
-      window.dialogueMode,
-    ),
+    enabled:
+      resolved.hasAnySceneFeatureForGuardrails ||
+      resolved.visibleBuiltinGroups.size > 0 ||
+      resolved.visibleCustomKeys.size > 0 ||
+      resolved.visibleCaptureIds.size > 0,
+    writableEnabled: resolved.hasAnyWritableSceneOutput,
+    presetId: resolved.presetId,
+    presetName: resolved.presetName,
+    presetVersion: resolved.version,
+    guardrailsEnabled: resolved.guardrailsEnabled,
+    visibleBuiltinGroups: Array.from(resolved.visibleBuiltinGroups),
+    visibleCustomItems: resolved.customSceneItems
+      .filter((item) => item.showInDialogue)
+      .map((item) => ({
+        id: item.id,
+        title: item.title,
+        key: item.customSchema.key,
+        valueKind: item.customSchema.valueKind,
+        description: item.customSchema.description ?? "",
+      })),
+    visibleCaptureItems: resolved.tagCaptureItems
+      .filter((item) => item.showInDialogue)
+      .map((item) => ({
+        id: item.id,
+        title: item.title,
+        open: item.captureTags.open,
+        close: item.captureTags.close,
+      })),
+    updatedKeys: record.sectionMeta.updatedKeys,
+    staleKeys: record.sectionMeta.staleKeys,
     version: record.version,
     lastMessageId: record.lastMessageId,
     updatedAt: record.updatedAt,
@@ -836,7 +893,7 @@ export class ConversationService {
       : query(storage);
   }
 
-  /** 读取窗口场景账本与生效开关；内部自主窗口不属于直接对话，拒绝访问。 */
+  /** 读取窗口场景账本与预设可见配置；内部自主窗口不属于直接对话，拒绝访问。 */
   getWindowSceneState(
     roleId: string,
     windowId: string,
@@ -846,11 +903,15 @@ export class ConversationService {
       this.assertDirectWindow(window);
       const ledger = new SceneLedgerStore(storage.business.db, roleId);
       const record = ledger.getWindowState(windowId, window.dialogueMode);
+      const resolved = resolveEffectiveRolePreset(
+        new RoleDialoguePresetStore(storage.business.db, roleId).getConfig(),
+      );
       return windowSceneStateView(
         roleId,
         window,
         record,
         this.isWindowBusy(roleId, windowId, storage),
+        resolved,
         ledger.hasInvalidPatch(windowId, record.lastMessageId),
       );
     });
@@ -885,7 +946,17 @@ export class ConversationService {
           : { expectedVersion: input.expectedVersion }),
         now: this.now().toISOString(),
       });
-      return windowSceneStateView(roleId, window, record, false, ledger.hasInvalidPatch(windowId, record.lastMessageId));
+      const resolved = resolveEffectiveRolePreset(
+        new RoleDialoguePresetStore(storage.business.db, roleId).getConfig(),
+      );
+      return windowSceneStateView(
+        roleId,
+        window,
+        record,
+        false,
+        resolved,
+        ledger.hasInvalidPatch(windowId, record.lastMessageId),
+      );
     });
   }
 
@@ -915,7 +986,10 @@ export class ConversationService {
         preserveUserLocked: input?.preserveUserLocked ?? true,
         now: this.now().toISOString(),
       });
-      return windowSceneStateView(roleId, window, record, false);
+      const resolved = resolveEffectiveRolePreset(
+        new RoleDialoguePresetStore(storage.business.db, roleId).getConfig(),
+      );
+      return windowSceneStateView(roleId, window, record, false, resolved);
     });
   }
 

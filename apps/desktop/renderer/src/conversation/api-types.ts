@@ -13,6 +13,7 @@ export interface WindowView {
   storyAutoContinue: boolean;
   /** DL-210：场景账本显式覆写；未设置时跟随对话模式（故事默认开、聊天默认关）。 */
   sceneLedgerEnabled?: boolean | null;
+  dialoguePreset?: ImportedDialoguePreset | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -228,6 +229,152 @@ export interface WindowSettingsInput {
   storyAutoContinue?: boolean;
   /** DL-210：null 清除显式覆写恢复跟随模式；缺省保持原值。 */
   sceneLedgerEnabled?: boolean | null;
+  dialoguePresetId?: string;
+  dialoguePresetToggle?: { presetId: string; itemId: string; enabled: boolean };
+}
+
+export type BuiltinSceneGroupKey =
+  | 'time_and_scene'
+  | 'present_and_spatial'
+  | 'character_profiles'
+  | 'goals'
+  | 'relationship_and_tone'
+  | 'user_locked'
+  | 'notes';
+
+export type CustomSceneValueKind = 'text' | 'kv' | 'list';
+export type CustomSceneValue =
+  | { kind: 'text'; value: string }
+  | { kind: 'kv'; entries: Record<string, string> }
+  | { kind: 'list'; items: string[] };
+
+export type DialoguePresetItemKind = 'prompt' | 'custom_scene' | 'tag_capture';
+export type DialoguePresetSourceKind = 'system' | 'native_json' | 'sillytavern' | 'manual';
+
+export interface CustomSceneFieldSchema {
+  key: string;
+  valueKind: CustomSceneValueKind;
+  description?: string;
+}
+
+export interface CaptureTagPair {
+  open: string;
+  close: string;
+}
+
+export interface DialoguePresetItem {
+  id: string;
+  title: string;
+  kind: DialoguePresetItemKind;
+  text: string;
+  enabled: boolean;
+  showInDialogue: boolean;
+  customSchema?: CustomSceneFieldSchema;
+  captureTags?: CaptureTagPair;
+}
+
+export interface BuiltinSceneGroupSetting {
+  enabled: boolean;
+  showInDialogue: boolean;
+}
+
+export type RoleBuiltinGroupsConfig = Record<BuiltinSceneGroupKey, BuiltinSceneGroupSetting>;
+
+export interface DialoguePresetSummary {
+  id: string;
+  name: string;
+  description?: string;
+  sourceKind?: DialoguePresetSourceKind;
+  isBuiltin?: boolean;
+  itemCount?: number;
+  sceneItemCount?: number;
+  templateVersion?: number;
+  updatedAt?: string;
+}
+
+export interface ImportedDialoguePreset extends DialoguePresetSummary {
+  version?: number;
+  items: DialoguePresetItem[];
+  skipped: string[];
+  skippedDetails?: Array<{ title: string; reason: string }>;
+  defaultDialogueMode?: DialogueMode;
+  defaultStoryAutoContinue?: boolean;
+  defaultGuardrailsEnabled?: boolean;
+  defaultBuiltinGroups?: Partial<RoleBuiltinGroupsConfig>;
+}
+
+export interface DialoguePresetsListResponse {
+  systemPreset?: DialoguePresetSummary;
+  items: DialoguePresetSummary[];
+}
+
+export interface RolePresetItemOverride {
+  presetId: string;
+  itemId: string;
+  enabled: boolean;
+  showInDialogue?: boolean;
+}
+
+export interface RoleDialoguePresetView {
+  presetId: string;
+  presetName: string;
+  sourceKind: DialoguePresetSourceKind;
+  templateVersion: number;
+  version: number;
+  dialogueMode: DialogueMode;
+  storyAutoContinue: boolean;
+  guardrailsEnabled: boolean;
+  builtinGroupsFollowMode: boolean;
+  builtinGroups: RoleBuiltinGroupsConfig;
+  presetSnapshot: ImportedDialoguePreset | null;
+  itemOverrides: RolePresetItemOverride[];
+  migratedFromMixedWindows?: boolean;
+  updatedAt?: string;
+  templateUpdateAvailable: boolean;
+  latestTemplateVersion: number | null;
+  latestTemplateDeleted: boolean;
+}
+
+export interface SaveRoleDialoguePresetInput {
+  presetId?: string;
+  applyTemplateDefaults?: boolean;
+  dialogueMode?: DialogueMode;
+  storyAutoContinue?: boolean;
+  guardrailsEnabled?: boolean;
+  builtinGroups?: RoleBuiltinGroupsConfig;
+  itemOverrides?: RolePresetItemOverride[];
+  toggleItem?: {
+    presetId: string;
+    itemId: string;
+    enabled: boolean;
+    showInDialogue?: boolean;
+  };
+  expectedVersion?: number;
+}
+
+export interface ManualDialoguePresetInput {
+  name: string;
+  description: string;
+  items: DialoguePresetItem[];
+  defaultDialogueMode?: DialogueMode;
+  defaultStoryAutoContinue?: boolean;
+  defaultGuardrailsEnabled?: boolean;
+  defaultBuiltinGroups?: Partial<RoleBuiltinGroupsConfig>;
+}
+
+export interface VisibleCustomSceneFieldMeta {
+  id: string;
+  title: string;
+  key: string;
+  valueKind: CustomSceneValueKind;
+  description: string;
+}
+
+export interface VisibleCaptureSceneBlockMeta {
+  id: string;
+  title: string;
+  open: string;
+  close: string;
 }
 
 /** DL-210：窗口级实时场景与故事账本（与 backend/src/domain/scene-ledger.ts 对齐）。 */
@@ -296,6 +443,10 @@ export interface WindowSceneState {
   userLocked: SceneUserLocked;
   /** 最多 10 条；超出时服务端裁掉最旧条目。 */
   notes: string[];
+  /** B3 自定义结构化场景字段。 */
+  custom?: Record<string, CustomSceneValue>;
+  /** B3 自定义起止标签抓取到的最新块内容。 */
+  capturedBlocks?: Record<string, string>;
 }
 
 /** GET/PUT/DELETE /v1/roles/:roleId/windows/:windowId/scene-state 的响应。 */
@@ -305,8 +456,18 @@ export interface WindowSceneStateView {
   dialogueMode: DialogueMode;
   /** 窗口上的显式覆写；null 表示跟随对话模式。 */
   explicitEnabled: boolean | null;
-  /** 综合对话模式后的实际生效开关。 */
+  /** 是否存在任意已启用的场景账本分组或 B3 扩展场景条目。 */
   enabled: boolean;
+  writableEnabled?: boolean;
+  presetId?: string;
+  presetName?: string;
+  presetVersion?: number;
+  guardrailsEnabled?: boolean;
+  visibleBuiltinGroups?: BuiltinSceneGroupKey[];
+  visibleCustomItems?: VisibleCustomSceneFieldMeta[];
+  visibleCaptureItems?: VisibleCaptureSceneBlockMeta[];
+  updatedKeys?: string[];
+  staleKeys?: string[];
   version: number;
   lastMessageId: string | null;
   updatedAt: string | null;

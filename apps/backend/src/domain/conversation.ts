@@ -15,6 +15,7 @@ export type ConversationStreamType =
   | "message_segments"
   | "segment_annotations"
   | "scene_image_task"
+  | "scene_state_updated"
   | "message_completed"
   | "message_interrupted"
   | "execution_superseded"

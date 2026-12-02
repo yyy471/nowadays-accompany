@@ -74,6 +74,8 @@ export interface ModelMessageSource {
   webPrefetch?: boolean;
   summary?: boolean;
   currentUserRequest?: boolean;
+  /** 应用触发的无用户发言推进，作为本轮输入锚点。 */
+  currentAppRequest?: boolean;
 }
 
 export interface MemoryDelivery {

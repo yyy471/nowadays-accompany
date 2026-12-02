@@ -3,9 +3,9 @@ import { ControlButton } from './controls';
 import { Icon } from './icons';
 
 /** Keep editor children mounted when folded; hidden excludes them from keyboard focus. */
-export function Disclosure({ title, description, children, defaultOpen = false, open, onOpenChange, disabled = false }: {
+export function Disclosure({ title, description, children, defaultOpen = false, open, onOpenChange, disabled = false, action }: {
   title: string; description?: string; children: ReactNode; defaultOpen?: boolean;
-  open?: boolean; onOpenChange?: (open: boolean) => void; disabled?: boolean;
+  open?: boolean; onOpenChange?: (open: boolean) => void; disabled?: boolean; action?: ReactNode;
 }) {
   const [internalOpen, setInternalOpen] = useState(defaultOpen);
   const expanded = open ?? internalOpen;
@@ -21,15 +21,16 @@ export function Disclosure({ title, description, children, defaultOpen = false, 
       trigger.current?.focus();
     }
   }, [expanded]);
-  return <section className="ui-disclosure" data-open={expanded}>
-    <h3><ControlButton ref={trigger} className="ui-disclosure-trigger" aria-expanded={expanded} aria-controls={id}
+  const heading = <h3><ControlButton ref={trigger} className="ui-disclosure-trigger" aria-expanded={expanded} aria-controls={id}
       disabled={disabled || (open !== undefined && !onOpenChange)} onClick={() => {
         if (body.current?.contains(document.activeElement)) trigger.current?.focus();
         if (open === undefined) setInternalOpen(!expanded);
         onOpenChange?.(!expanded);
       }}>
       <span>{title}{description ? <small>{description}</small> : null}</span><Icon name="chevron" size={20} />
-    </ControlButton></h3>
+    </ControlButton></h3>;
+  return <section className="ui-disclosure" data-open={expanded}>
+    {action ? <div className="ui-disclosure-header">{heading}{action}</div> : heading}
     <div ref={body} id={id} className="ui-disclosure-body" inert={!expanded || undefined}
       onBlur={event => {
         if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) hadFocus.current = false;

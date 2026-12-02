@@ -40,10 +40,13 @@ import { prepareModelWebReadings, readWebHistoryProjection, recordAcceptedWebRea
 import { matchWorldbooks } from "../../domain/worldbook.js";
 import { readWorldbooks, recordWorldbookUsage } from "../../storage/role/worldbook-store.js";
 import {
-  effectiveSceneLedgerEnabled,
+  resolveEffectiveRolePreset,
+  type ResolvedDialoguePreset,
+} from "../../domain/dialogue-preset.js";
+import type { CapturedTagBlock } from "../../domain/inline-capture-tags.js";
+import { RoleDialoguePresetStore } from "../../storage/role/role-dialogue-preset-store.js";
+import {
   extractWorldbookCluesFromScene,
-  mergeSceneLedgerPatch,
-  type SceneChangeFlags,
   type SceneLedgerPatch,
 } from "../../domain/scene-ledger.js";
 import {
@@ -278,25 +281,25 @@ export class ConversationExecutionRunner {
       });
     };
     try {
-      // DL-210：仅直接对话启用场景账本；故事模式默认开、普通对话默认关，
-      // 显式覆写优先。执行开始时固化为本轮快照，世界书线索、提示词与提交合并共用。
-      const sceneLedgerWindow = storage.business.getWindow(roleId, windowId);
-      const sceneLedgerActive =
-        purpose === "user_chat" &&
-        autonomy === null &&
-        effectiveSceneLedgerEnabled(
-          sceneLedgerWindow.sceneLedgerEnabled,
-          dialogueMode,
-        );
-      const sceneLedgerStore = sceneLedgerActive
+      // 仅直接对话冻结本轮角色预设版本并准备场景账本；执行过程不受并发配置修改干扰。
+      const directDialogue = purpose === "user_chat" && autonomy === null;
+      const resolvedPreset: ResolvedDialoguePreset | null = directDialogue
+        ? resolveEffectiveRolePreset(
+            new RoleDialoguePresetStore(storage.business.db, roleId).getVersionConfig(
+              execution.dialoguePresetVersion ?? null,
+            ),
+          )
+        : null;
+      const sceneLedgerStore = directDialogue
         ? new SceneLedgerStore(storage.business.db, roleId)
         : null;
       const sceneStateRecord: WindowSceneStateRecord | null =
         sceneLedgerStore === null
           ? null
           : sceneLedgerStore.getWindowState(windowId, dialogueMode);
-      /** 本轮流式入口剥离并收集的场景补丁；正式提交前只留在内存。 */
+      /** 本轮流式入口剥离并收集的场景补丁与标签抓取区块；正式提交前只留在内存。 */
       const collectedScenePatches: SceneLedgerPatch[] = [];
+      const collectedCapturedBlocks: CapturedTagBlock[] = [];
       let invalidScenePatch = false;
       const continuationResourceIds =
         input.taskId !== null &&
@@ -457,11 +460,15 @@ export class ConversationExecutionRunner {
         { text: continuationTask?.goal ?? "" },
         { text: autonomy?.intent ?? "" },
         { text: storyQuery },
-        // DL-210：场景账本中的地点与在场人物持续触发世界书，即使用户本轮未重提；
-        // 不含 id，避免把账本线索伪装成用户消息引用。
-        ...(sceneStateRecord === null
+        // DL-210：仅从已启用系统分组的场景账本提取世界书线索；未启用分组不触发世界书。
+        ...(sceneStateRecord === null ||
+        resolvedPreset === null ||
+        !resolvedPreset.hasAnyEnabledBuiltinGroup
           ? []
-          : extractWorldbookCluesFromScene(sceneStateRecord.state).map((text) => ({
+          : extractWorldbookCluesFromScene(
+              sceneStateRecord.state,
+              resolvedPreset.enabledBuiltinGroups,
+            ).map((text) => ({
               text,
             }))),
       ]);
@@ -515,6 +522,7 @@ export class ConversationExecutionRunner {
           windowContextState: cycle.state,
           dialogueMode,
           storyContinue,
+          dialoguePreset: resolvedPreset,
           inlinePerformance: inlinePerformance === null
             ? null
             : {
@@ -522,10 +530,13 @@ export class ConversationExecutionRunner {
                 voiceEmotion: inlineVoiceEmotion,
                 ttsEngine: inlineVoice.ttsEngine,
               },
-          // 同一执行内工具续轮沿用本轮起始快照，保证可见状态一致。
-          sceneLedger: sceneStateRecord === null
-            ? null
-            : { enabled: true, state: sceneStateRecord.state },
+          // 同一执行内工具续轮沿用本轮起始快照，保证可见状态一致；仅在预设启用场景特性时注入。
+          sceneLedger:
+            sceneStateRecord !== null &&
+            resolvedPreset !== null &&
+            resolvedPreset.hasAnySceneFeatureForGuardrails
+              ? { enabled: true, state: sceneStateRecord.state }
+              : null,
         });
         const appendTurnRequired = (extra: string) => {
           prompt.turnRequired = prompt.turnRequired
@@ -578,7 +589,7 @@ export class ConversationExecutionRunner {
       const messages = this.ctx.prompt.buildMessages(recent, pendingMessages);
       if (storyContinue) {
         // 无用户消息时补足协议所需的输入轮；只在本次模型请求使用，不落库为消息。
-        messages.push({ role: "user", content: STORY_CONTINUE_INPUT });
+        messages.push({ role: "user", content: STORY_CONTINUE_INPUT, source: { currentAppRequest: true } });
       }
       const runner = new AgentGraphRunner(
         {
@@ -665,8 +676,8 @@ export class ConversationExecutionRunner {
                   },
                 },
               }),
-          // DL-210：场景标签先于演出标签剥离；补丁在提交事务内合并，失败不落库。
-          ...(sceneLedgerStore === null
+          // DL-210 / B3：场景标签与抓标签先于演出标签剥离；补丁在提交事务内按冻结预设白名单合并。
+          ...(resolvedPreset === null || !resolvedPreset.hasAnyWritableSceneOutput
             ? {}
             : {
                 inlineSceneTags: {
@@ -674,6 +685,16 @@ export class ConversationExecutionRunner {
                     collectedScenePatches.push(...patches);
                   },
                   onInvalidPatch: () => { invalidScenePatch = true; },
+                },
+              }),
+          ...(resolvedPreset === null || resolvedPreset.captureSpecs.length === 0
+            ? {}
+            : {
+                inlineCaptureTags: {
+                  specs: resolvedPreset.captureSpecs,
+                  onCaptures: (captures: readonly CapturedTagBlock[]) => {
+                    collectedCapturedBlocks.push(...captures);
+                  },
                 },
               }),
           registerBackgroundTool: (settlement, backgroundRoleId) => {
@@ -813,6 +834,54 @@ export class ConversationExecutionRunner {
         countsAsConversationRound: autonomy === null,
         ...(this.ctx.batchDelayMs === undefined ? {} : { batchDelayMs: this.ctx.batchDelayMs }),
         ...(inlineBinding === null ? {} : { inlinePerformance: inlineBinding }),
+        onBeforeComplete: ({ replyMessage, now }) => {
+          if (sceneLedgerStore === null || resolvedPreset === null || completionOnly) {
+            return;
+          }
+          const hasStoredLedger = (sceneStateRecord?.version ?? 0) > 0;
+          if (
+            !resolvedPreset.hasAnyWritableSceneOutput &&
+            resolvedPreset.captureSpecs.length === 0 &&
+            collectedScenePatches.length === 0 &&
+            collectedCapturedBlocks.length === 0 &&
+            !hasStoredLedger
+          ) {
+            return;
+          }
+          const enabledSectionKeys = new Set<string>();
+          for (const key of resolvedPreset.enabledBuiltinGroups) {
+            enabledSectionKeys.add(`builtin:${key}`);
+          }
+          for (const item of resolvedPreset.customSceneItems) {
+            enabledSectionKeys.add(`custom:${item.customSchema.key}`);
+          }
+          for (const item of resolvedPreset.tagCaptureItems) {
+            enabledSectionKeys.add(`capture:${item.id}`);
+          }
+          const updated = sceneLedgerStore.commitTurnSceneState({
+            windowId,
+            dialogueMode,
+            messageId: replyMessage.messageId,
+            sequence: replyMessage.sequence,
+            patches: collectedScenePatches,
+            capturedBlocks: collectedCapturedBlocks,
+            allowedBuiltinGroups: resolvedPreset.enabledBuiltinGroups,
+            allowedCustomSchemas: resolvedPreset.allowedCustomSchemas,
+            allowedCaptureIds: new Set(
+              resolvedPreset.tagCaptureItems.map((item) => item.id),
+            ),
+            enabledSectionKeys,
+            invalidScenePatch,
+            now,
+          });
+          return {
+            sceneStateUpdated: {
+              windowId,
+              version: updated.version,
+              updatedKeys: updated.sectionMeta.updatedKeys,
+            },
+          };
+        },
         taskDecision,
         now: this.ctx.now().toISOString(),
       });
@@ -827,51 +896,6 @@ export class ConversationExecutionRunner {
       })(result.taskId) : commitReply();
       if (committed.observedBatch && this.ctx.batchDelayMs !== undefined) {
         this.ctx.batchDelivery.notify(roleId);
-      }
-      // DL-210：回复正式提交后、自动过场图派发前，把本轮收集到的场景补丁
-      // 合并进最新窗口账本并保存快照。重读最新状态以保留用户锁定区与并发编辑。
-      if (sceneLedgerStore !== null && !completionOnly) {
-        const sceneNow = this.ctx.now().toISOString();
-        const latest = sceneLedgerStore.getWindowState(windowId, dialogueMode);
-        let nextState = latest.state;
-        let changeFlags: SceneChangeFlags = {
-          locationChanged: false,
-          charactersChanged: false,
-          outfitChanged: false,
-          lightingChanged: false,
-          majorBeat: false,
-          summary: "",
-        };
-        for (const patch of collectedScenePatches) {
-          const merged = mergeSceneLedgerPatch(nextState, patch);
-          nextState = merged.state;
-          const flags = merged.changeFlags;
-          changeFlags = {
-            locationChanged: changeFlags.locationChanged || flags.locationChanged,
-            charactersChanged:
-              changeFlags.charactersChanged || flags.charactersChanged,
-            outfitChanged: changeFlags.outfitChanged || flags.outfitChanged,
-            lightingChanged: changeFlags.lightingChanged || flags.lightingChanged,
-            majorBeat: changeFlags.majorBeat || flags.majorBeat,
-            summary: flags.summary.length > 0 ? flags.summary : changeFlags.summary,
-          };
-        }
-        sceneLedgerStore.saveWindowState({
-          windowId,
-          state: nextState,
-          lastMessageId: committed.replyMessage.messageId,
-          now: sceneNow,
-        });
-        // 快照供历史过场图与 DL-204 末轮回退；同一消息重放按主键覆盖。
-        sceneLedgerStore.saveMessageSnapshot({
-          messageId: committed.replyMessage.messageId,
-          windowId,
-          sequence: committed.replyMessage.sequence,
-          snapshot: nextState,
-          changeFlags,
-          invalidScenePatch,
-          now: sceneNow,
-        });
       }
       if (automaticScene) this.ctx.autoScenes?.dispatchAutomatic(roleId, windowId);
       // 30+n 周期评估：本轮消息与回复提交后检查是否达到整理阈值或 token 压力；

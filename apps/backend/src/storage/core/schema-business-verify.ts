@@ -29,7 +29,7 @@ export const BUSINESS_COLUMNS: readonly RequiredColumns[] = [
   },
   {
     table: "windows",
-    columns: ["scene_ledger_enabled"],
+    columns: ["scene_ledger_enabled", "dialogue_preset_json"],
   },
   {
     table: "window_scene_states",
@@ -39,8 +39,17 @@ export const BUSINESS_COLUMNS: readonly RequiredColumns[] = [
       "version",
       "state_json",
       "last_message_id",
+      "section_meta_json",
       "updated_at",
     ],
+  },
+  {
+    table: "role_dialogue_presets",
+    columns: ["role_id", "version", "config_json", "updated_at"],
+  },
+  {
+    table: "role_dialogue_preset_versions",
+    columns: ["role_id", "version", "config_json", "created_at"],
   },
   {
     table: "message_scene_snapshots",
@@ -56,7 +65,7 @@ export const BUSINESS_COLUMNS: readonly RequiredColumns[] = [
   },
   {
     table: "executions",
-    columns: ["decision_round", "superseded_by_execution_id", "task_decision_json", "dialogue_mode", "story_intent_id"],
+    columns: ["decision_round", "superseded_by_execution_id", "task_decision_json", "dialogue_mode", "story_intent_id", "dialogue_preset_version"],
   },
   {
     table: "story_continue_intents",

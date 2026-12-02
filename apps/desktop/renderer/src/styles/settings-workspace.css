@@ -520,3 +520,19 @@ html[data-motion="reduced"] .studio-shell:is([data-page="role-config"],[data-pag
 @media(prefers-reduced-motion:reduce){html:not([data-motion="full"]) :is(.config-result-seal,.config-status-refresh[aria-busy="true"]>span,.config-sheet-actions .spinner,.config-service-switch-busy,.config-resume-save .spinner){animation:none}}
 .config-result-notice[data-tone="warning"]{background:var(--nd-semantic-color-warning-surface);color:var(--nd-semantic-color-warning)}
 .config-result-notice[data-tone="error"]{background:var(--nd-semantic-color-danger-surface);color:var(--nd-semantic-color-danger)}
+
+/* 角色级对话预设纸笺与 3A 模板编辑器（仅用语义令牌，适配白昼／夜澜与 720×540） */
+.config-preset-sync-banner{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--nd-semantic-space-icon-label);margin-top:var(--nd-semantic-space-field-hint);padding:var(--nd-semantic-space-label-field) var(--nd-semantic-space-field-group);border:1px solid var(--nd-semantic-color-line-decorative);border-radius:var(--nd-semantic-radius-action);background:var(--nd-semantic-color-warning-surface);color:var(--nd-semantic-color-warning);font-size:var(--nd-semantic-type-caption-size);line-height:var(--nd-semantic-type-caption-line)}
+.config-preset-group-list{display:flex;flex-direction:column;gap:var(--nd-semantic-space-icon-label);margin-top:var(--nd-semantic-space-field-hint)}
+.config-preset-group-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--nd-semantic-space-icon-label);padding:var(--nd-semantic-space-label-field) var(--nd-semantic-space-field-group);border:1px solid var(--nd-semantic-color-line-decorative);border-radius:var(--nd-semantic-radius-action);background:var(--nd-semantic-color-canvas)}
+.config-preset-group-info{min-width:0;flex:1 1 180px;display:flex;flex-direction:column;gap:2px}
+.config-preset-group-info strong{font-size:var(--nd-semantic-type-control-size);line-height:var(--nd-semantic-type-control-line);font-weight:var(--nd-semantic-type-emphasis)}
+.config-preset-group-info small{font-size:var(--nd-semantic-type-caption-size);line-height:var(--nd-semantic-type-caption-line);color:var(--cfg-muted)}
+.config-preset-group-switches{display:flex;flex-wrap:wrap;align-items:center;gap:var(--nd-semantic-space-field-group)}
+.config-preset-items-editor{display:flex;flex-direction:column;gap:var(--nd-semantic-space-field-group)}
+.config-preset-item-fieldset{margin:0;padding:var(--nd-semantic-space-field-group);border:1px solid var(--nd-semantic-color-line-decorative);border-radius:var(--nd-semantic-radius-field);background:var(--nd-semantic-color-canvas);display:flex;flex-direction:column;gap:var(--nd-semantic-space-label-field)}
+.config-preset-item-fieldset legend{padding:0 6px;font-size:var(--nd-semantic-type-caption-size);line-height:var(--nd-semantic-type-caption-line);color:var(--cfg-muted);font-weight:var(--nd-semantic-type-emphasis)}
+.config-preset-item-head,.config-preset-item-subgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:var(--nd-semantic-space-label-field)}
+.config-preset-item-controls{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--nd-semantic-space-icon-label)}
+.config-preset-item-order{display:flex;flex-wrap:wrap;align-items:center;gap:var(--nd-semantic-space-icon-label)}
+.config-preset-skip-list{margin:0;padding-left:18px;font-size:var(--nd-semantic-type-caption-size);line-height:var(--nd-semantic-type-caption-line);color:var(--cfg-muted)}

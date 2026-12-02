@@ -13,6 +13,26 @@ import type { RoleRecord, WindowRecord, WindowSettingsInput } from "../../storag
 import { RoleAccess } from "./role-access.js";
 import type { Worldbook } from "../../domain/worldbook.js";
 import { readWorldbooks, replaceWorldbooks, readWorldbookUsage } from "../../storage/role/worldbook-store.js";
+import {
+  SYSTEM_DIALOGUE_PRESET_ID,
+  systemDialoguePresetSummary,
+  type ImportedDialoguePreset,
+  type ManualDialoguePresetInput,
+} from "../../domain/dialogue-preset.js";
+import {
+  createDialoguePreset,
+  deleteDialoguePreset,
+  duplicateDialoguePreset,
+  listDialoguePresets,
+  loadDialoguePreset,
+  saveImportedDialoguePreset,
+  updateDialoguePreset,
+} from "../../storage/conversation/dialogue-preset-store.js";
+import {
+  RoleDialoguePresetStore,
+  type RoleDialoguePresetView,
+  type SaveRoleDialoguePresetInput,
+} from "../../storage/role/role-dialogue-preset-store.js";
 
 export interface RoleView {
   roleId: string;
@@ -372,7 +392,76 @@ export class RoleService {
     });
   }
 
-  /** 窗口演出设置（DL-203）：模式与故事自动推进按窗口持久化。 */
+  listDialoguePresets() {
+    return listDialoguePresets(this.appStore.db);
+  }
+
+  getDialoguePreset(presetId: string): ImportedDialoguePreset | { system: true; summary: ReturnType<typeof systemDialoguePresetSummary> } {
+    if (presetId === SYSTEM_DIALOGUE_PRESET_ID) {
+      return { system: true, summary: systemDialoguePresetSummary() };
+    }
+    const preset = loadDialoguePreset(this.appStore.db, presetId);
+    if (preset === null) {
+      throw new AppError(404, "DIALOGUE_PRESET_NOT_FOUND", "对话预设模板不存在。");
+    }
+    return preset;
+  }
+
+  importDialoguePreset(fileName: string, data: unknown) {
+    return saveImportedDialoguePreset(this.appStore.db, fileName, data);
+  }
+
+  createDialoguePreset(input: ManualDialoguePresetInput): ImportedDialoguePreset {
+    return createDialoguePreset(this.appStore.db, input);
+  }
+
+  updateDialoguePreset(
+    presetId: string,
+    input: ManualDialoguePresetInput,
+  ): ImportedDialoguePreset {
+    return updateDialoguePreset(this.appStore.db, presetId, input);
+  }
+
+  duplicateDialoguePreset(presetId: string): ImportedDialoguePreset {
+    return duplicateDialoguePreset(this.appStore.db, presetId);
+  }
+
+  deleteDialoguePreset(presetId: string): { deleted: true; id: string } {
+    deleteDialoguePreset(this.appStore.db, presetId);
+    return { deleted: true, id: presetId };
+  }
+
+  getRoleDialoguePreset(roleId: string): RoleDialoguePresetView {
+    return this.access.withStore(roleId, (storage) =>
+      new RoleDialoguePresetStore(storage.business.db, roleId).getView(
+        this.appStore.db,
+      ),
+    );
+  }
+
+  saveRoleDialoguePreset(
+    roleId: string,
+    input: SaveRoleDialoguePresetInput,
+  ): RoleDialoguePresetView {
+    return this.access.withStore(roleId, (storage) => {
+      const store = new RoleDialoguePresetStore(storage.business.db, roleId);
+      store.saveConfig(input, this.appStore.db);
+      return store.getView(this.appStore.db);
+    });
+  }
+
+  syncRoleDialoguePreset(
+    roleId: string,
+    expectedVersion?: number,
+  ): RoleDialoguePresetView {
+    return this.access.withStore(roleId, (storage) => {
+      const store = new RoleDialoguePresetStore(storage.business.db, roleId);
+      store.syncFromTemplate(this.appStore.db, expectedVersion);
+      return store.getView(this.appStore.db);
+    });
+  }
+
+  /** 窗口预设与演出设置兼容接口；统一落到角色级预设与模式状态。 */
   updateWindowSettings(
     roleId: string,
     windowId: string,
@@ -384,7 +473,21 @@ export class RoleService {
       if (window.source.trim() === INTERNAL_WINDOW_SOURCE) {
         throw new WindowSourceReservedError(window.source);
       }
-      return storage.business.updateWindowSettings({ roleId, windowId, ...input });
+      const { dialoguePresetId, ...settings } = input;
+      const currentPresetId = new RoleDialoguePresetStore(
+        storage.business.db,
+        roleId,
+      ).getConfig().presetId;
+      const preset =
+        dialoguePresetId === undefined || dialoguePresetId === currentPresetId
+          ? undefined
+          : dialoguePresetId === SYSTEM_DIALOGUE_PRESET_ID
+            ? null
+            : loadDialoguePreset(this.appStore.db, dialoguePresetId);
+      if (preset === null && dialoguePresetId !== SYSTEM_DIALOGUE_PRESET_ID) {
+        throw new AppError(404, "DIALOGUE_PRESET_NOT_FOUND", "所选对话预设已找不到。");
+      }
+      return storage.business.updateWindowSettings({ roleId, windowId, ...settings, preset });
     });
   }
 

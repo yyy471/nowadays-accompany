@@ -21,11 +21,16 @@ import type {
   TaskFinishBody,
   AutonomyBudgetBody,
   AutonomyWakeBody,
+  CreateOrImportDialoguePresetBody,
+  SyncRoleDialoguePresetBody,
   UpdateDefinitionBody,
+  UpdateDialoguePresetBody,
   UpdateResourceBody,
+  UpdateRoleDialoguePresetBody,
   UpdateWindowSettingsBody,
   UpdateWindowSceneStateBody,
 } from "./schemas.js";
+import { systemDialoguePresetSummary } from "../domain/dialogue-preset.js";
 import { readJsonBody, readOptionalJsonBody } from "./body.js";
 import { HttpError, type JsonResponse } from "./errors.js";
 import type { Router } from "./router.js";
@@ -73,6 +78,7 @@ import {
 import { InputStateInvalidError, SseCursorInvalidError, AppError } from "../domain/errors.js";
 import { resourceKindSchema } from "../domain/resource.js";
 import {
+  createOrImportDialoguePresetBodySchema,
   createResourceSchema,
   createRoleSchema,
   createWindowSchema,
@@ -92,12 +98,15 @@ import {
   storyContinueSchema,
   storyContinueRetrySchema,
   summaryCorrectionBodySchema,
+  syncRoleDialoguePresetSchema,
   taskCancelBodySchema,
   taskFinishBodySchema,
   autonomyBudgetBodySchema,
   autonomyWakeBodySchema,
   updateDefinitionSchema,
+  updateDialoguePresetBodySchema,
   updateResourceSchema,
+  updateRoleDialoguePresetSchema,
   updateWindowSettingsSchema,
   updateWindowSceneStateSchema,
 } from "./schemas.js";
@@ -460,6 +469,84 @@ export function registerApiRoutes(
       };
     },
   );
+
+  router.add("GET", "/v1/dialogue-presets", (): JsonResponse => ({
+    status: 200,
+    body: {
+      systemPreset: systemDialoguePresetSummary(),
+      items: services.roles.listDialoguePresets(),
+    },
+  }));
+
+  router.add("GET", "/v1/dialogue-presets/:presetId", ({ params }): JsonResponse => ({
+    status: 200,
+    body: services.roles.getDialoguePreset(params.presetId ?? ""),
+  }));
+
+  router.add("POST", "/v1/dialogue-presets", async ({ request }): Promise<JsonResponse> => {
+    const body = parseBody<CreateOrImportDialoguePresetBody>(
+      createOrImportDialoguePresetBodySchema,
+      await readJsonBody(request),
+    );
+    const created =
+      "fileName" in body
+        ? services.roles.importDialoguePreset(body.fileName, body.data)
+        : services.roles.createDialoguePreset(body);
+    return { status: 201, body: created };
+  });
+
+  router.add("PATCH", "/v1/dialogue-presets/:presetId", async ({ request, params }): Promise<JsonResponse> => {
+    const body = parseBody<UpdateDialoguePresetBody>(
+      updateDialoguePresetBodySchema,
+      await readJsonBody(request),
+    );
+    return {
+      status: 200,
+      body: services.roles.updateDialoguePreset(params.presetId ?? "", body),
+    };
+  });
+
+  router.add("POST", "/v1/dialogue-presets/:presetId/duplicate", ({ params }): JsonResponse => ({
+    status: 201,
+    body: services.roles.duplicateDialoguePreset(params.presetId ?? ""),
+  }));
+
+  router.add("DELETE", "/v1/dialogue-presets/:presetId", ({ params }): JsonResponse => ({
+    status: 200,
+    body: services.roles.deleteDialoguePreset(params.presetId ?? ""),
+  }));
+
+  // 角色级对话预设与内置能力组合（热生效保存，执行期冻结版本号）。
+  router.add("GET", "/v1/roles/:roleId/dialogue-preset", ({ params }): JsonResponse => ({
+    status: 200,
+    body: services.roles.getRoleDialoguePreset(params.roleId ?? ""),
+  }));
+
+  router.add("PUT", "/v1/roles/:roleId/dialogue-preset", async ({ request, params }): Promise<JsonResponse> => {
+    const body = parseBody<UpdateRoleDialoguePresetBody>(
+      updateRoleDialoguePresetSchema,
+      await readJsonBody(request),
+    );
+    return {
+      status: 200,
+      body: services.roles.saveRoleDialoguePreset(params.roleId ?? "", body),
+    };
+  });
+
+  router.add("POST", "/v1/roles/:roleId/dialogue-preset/sync", async ({ request, params }): Promise<JsonResponse> => {
+    const raw = await readOptionalJsonBody(request);
+    const body =
+      raw === undefined
+        ? {}
+        : parseBody<SyncRoleDialoguePresetBody>(syncRoleDialoguePresetSchema, raw);
+    return {
+      status: 200,
+      body: services.roles.syncRoleDialoguePreset(
+        params.roleId ?? "",
+        body.expectedVersion,
+      ),
+    };
+  });
 
   // DL-210：窗口场景账本热生效读写；生成中写入由服务层返回 409 WINDOW_GENERATING。
   router.add(

@@ -31,6 +31,8 @@ export const ROLE_CONFIG_WRITES: ReadonlySet<string> = new Set([
  */
 export const ROLE_HOT_CONFIG_WRITES: ReadonlySet<string> = new Set([
   "PUT /v1/roles/:roleId/worldbooks",
+  "PUT /v1/roles/:roleId/dialogue-preset",
+  "POST /v1/roles/:roleId/dialogue-preset/sync",
   "PUT /v1/roles/:roleId/voice",
   "PUT /v1/roles/:roleId/voice/enabled",
   "POST /v1/roles/:roleId/voice/reference",

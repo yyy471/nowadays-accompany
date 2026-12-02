@@ -39,11 +39,148 @@ function silentWav() {
   return wav;
 }
 function json(res, data, status = 200) { res.writeHead(status, { 'content-type': 'application/json', 'access-control-allow-origin': '*' }); res.end(JSON.stringify(data)); }
+const dialoguePresets = [
+  {
+    id: 'tpl_rpg',
+    name: '雨夜探案预设',
+    description: '适用于推理与即时状态追踪',
+    sourceKind: 'manual',
+    isBuiltin: false,
+    itemCount: 3,
+    sceneItemCount: 2,
+    templateVersion: 2,
+    updatedAt: date,
+    skipped: [],
+    items: [
+      { id: 'p1', title: '叙事基调', kind: 'prompt', text: '保持冷峻细腻的侦探视角。', enabled: true, showInDialogue: false },
+      { id: 'c1', title: '体能与随身状态', kind: 'custom_scene', text: '追踪体力与理智数值。', enabled: true, showInDialogue: true, customSchema: { key: 'rpg_status', valueKind: 'kv', description: '实时数值' } },
+      { id: 't1', title: '此刻心声', kind: 'tag_capture', text: '使用 <thought>...</thought> 输出内心独白。', enabled: true, showInDialogue: true, captureTags: { open: '<thought>', close: '</thought>' } },
+    ],
+  },
+];
+const DEFAULT_BUILTIN_GROUPS = () => ({
+  time_and_scene: { enabled: true, showInDialogue: true },
+  present_and_spatial: { enabled: true, showInDialogue: true },
+  character_profiles: { enabled: true, showInDialogue: true },
+  goals: { enabled: true, showInDialogue: true },
+  relationship_and_tone: { enabled: true, showInDialogue: true },
+  user_locked: { enabled: true, showInDialogue: true },
+  notes: { enabled: true, showInDialogue: true },
+});
+const rolePresetConfigs = new Map([
+  ['a', {
+    roleId: 'a',
+    presetId: 'tpl_rpg',
+    presetName: '雨夜探案预设',
+    dialogueMode: 'story',
+    storyAutoContinue: true,
+    guardrailsEnabled: true,
+    builtinGroupsFollowMode: false,
+    builtinGroups: DEFAULT_BUILTIN_GROUPS(),
+    itemOverrides: [],
+    presetSnapshot: structuredClone(dialoguePresets[0]),
+    version: 2,
+    latestTemplateVersion: 2,
+    latestTemplateDeleted: false,
+    templateUpdateAvailable: false,
+    migratedFromMixedWindows: false,
+    updatedAt: date,
+  }],
+  ['b', {
+    roleId: 'b',
+    presetId: 'system',
+    presetName: '系统原生预设',
+    dialogueMode: 'chat',
+    storyAutoContinue: false,
+    guardrailsEnabled: true,
+    builtinGroupsFollowMode: true,
+    builtinGroups: DEFAULT_BUILTIN_GROUPS(),
+    itemOverrides: [],
+    presetSnapshot: null,
+    version: 1,
+    latestTemplateVersion: null,
+    latestTemplateDeleted: false,
+    templateUpdateAvailable: false,
+    migratedFromMixedWindows: false,
+    updatedAt: date,
+  }],
+]);
+function buildRolePresetView(cfg) {
+  const keys = Object.keys(cfg.builtinGroups);
+  return {
+    ...cfg,
+    effective: {
+      presetId: cfg.presetId,
+      presetName: cfg.presetName,
+      dialogueMode: cfg.dialogueMode,
+      storyAutoContinue: cfg.storyAutoContinue,
+      guardrailsEnabled: cfg.guardrailsEnabled,
+      enabledBuiltinGroups: keys.filter(k => cfg.builtinGroups[k].enabled),
+      visibleBuiltinGroups: keys.filter(k => cfg.builtinGroups[k].enabled && cfg.builtinGroups[k].showInDialogue),
+      promptItems: [],
+      customItems: [],
+      captureItems: [],
+    },
+  };
+}
+const sceneStates = new Map([
+  ['a', {
+    version: 1,
+    lastMessageId: 'previous-reply',
+    updatedAt: date,
+    lastScenePatchInvalid: true,
+    updatedKeys: ['builtin:present_and_spatial', 'custom:rpg_status'],
+    staleKeys: ['capture:t1'],
+    state: {
+      timeAndScene: { clockMode: 'realtime', storyTime: '', location: '书房', subLocation: '靠窗旧桌', fixedAppearance: '', weather: '细雨', lightingAndEnv: '台灯暖光' },
+      present: [{ name: '甲角色', kind: 'role', position: '窗边', action: '站起整理外套', holding: '温热咖啡', appearanceDelta: '', mood: '神色专注', subtext: '' }],
+      spatialRelations: '窗边书桌与门廊相隔三步。',
+      characterProfiles: [],
+      goals: [],
+      relationshipAndTone: { tone: '克制试探', relationshipDynamics: '' },
+      userLocked: { windowRules: [], protagonistAppearance: '' },
+      notes: [],
+      custom: { rpg_status: { kind: 'kv', entries: { 体力: '85/100', 理智: '稳定' } } },
+      capturedBlocks: { t1: '外面雨声更大了。' },
+    },
+  }],
+]);
+function withJsonBody(req, handle) {
+  let body = '';
+  req.setEncoding('utf8');
+  req.on('data', chunk => { body += chunk; });
+  req.on('end', () => handle(JSON.parse(body)));
+}
 const server = http.createServer((req, res) => {
   const p = new URL(req.url, 'http://127.0.0.1').pathname;
   requests.push(p);
   const role = roles.find(item => p.includes(`/roles/${item.roleId}`)) ?? roles[0];
   if (p === '/v1/health') return json(res, { status: 'ok' });
+  if (p === '/v1/dialogue-presets') {
+    if (req.method === 'POST') return withJsonBody(req, body => {
+      const data = body.data ?? body;
+      const preset = {
+        id: 'fixture-dialogue-preset', name: data.name, description: data.description ?? '',
+        sourceKind: 'manual', isBuiltin: false, itemCount: data.items.length,
+        sceneItemCount: data.items.filter(x => x.kind && x.kind !== 'prompt').length,
+        templateVersion: 1, updatedAt: date, skipped: [], items: data.items,
+      };
+      dialoguePresets.push(preset);
+      json(res, preset, 201);
+    });
+    return json(res, { items: dialoguePresets.map(({ items, skipped, ...summary }) => summary) });
+  }
+  if (p === `/v1/roles/${role.roleId}/dialogue-preset`) {
+    const cfg = rolePresetConfigs.get(role.roleId);
+    if (req.method === 'PUT') return withJsonBody(req, body => {
+      cfg.dialogueMode = body.dialogueMode ?? cfg.dialogueMode;
+      cfg.storyAutoContinue = body.storyAutoContinue ?? cfg.storyAutoContinue;
+      cfg.guardrailsEnabled = body.guardrailsEnabled ?? cfg.guardrailsEnabled;
+      cfg.version += 1;
+      json(res, buildRolePresetView(cfg));
+    });
+    return json(res, buildRolePresetView(cfg));
+  }
   // 握手成功后断开业务连接，让 Electron 的 desk:// 代理实际遇到网络错误。
   if (p === '/v1/roles') return rolesOffline ? res.destroy() : json(res, { items: roles });
   if (p === `/v1/roles/${role.roleId}`) return json(res, { ...role, definition: { text: '', payload: {} }, definitionRevision: 1 });
@@ -57,19 +194,69 @@ const server = http.createServer((req, res) => {
     return json(res, { error: { code: 'ROLE_ACTIVITY_STOPPED', message: '角色活动已停止，请先恢复活动' } }, 409);
   }
   if (p.endsWith('/voice')) return json(res, { voice: null });
-  if (p.endsWith('/windows/w1/scene-state')) return json(res, {
-    roleId: role.roleId, windowId: 'w1', dialogueMode: 'chat', explicitEnabled: true, enabled: true,
-    version: 1, lastMessageId: 'previous-reply', updatedAt: date, busy: false, lastScenePatchInvalid: true,
-    state: {
-      timeAndScene: { clockMode: 'realtime', storyTime: '', location: '书房', subLocation: '', fixedAppearance: '', weather: '', lightingAndEnv: '' },
-      present: [], spatialRelations: '', characterProfiles: [], goals: [], relationshipAndTone: { tone: '', relationshipDynamics: '' },
-      userLocked: { windowRules: [], protagonistAppearance: '' }, notes: [],
-    },
+  if (p.endsWith('/windows/w1/scene-state')) {
+    const cfg = rolePresetConfigs.get(role.roleId);
+    let record = sceneStates.get(role.roleId);
+    if (!record) {
+      record = {
+        version: 1, lastMessageId: 'previous-reply', updatedAt: date, lastScenePatchInvalid: false,
+        updatedKeys: [], staleKeys: [],
+        state: {
+          timeAndScene: { clockMode: 'realtime', storyTime: '', location: '书房', subLocation: '', fixedAppearance: '', weather: '', lightingAndEnv: '' },
+          present: [], spatialRelations: '', characterProfiles: [], goals: [], relationshipAndTone: { tone: '', relationshipDynamics: '' },
+          userLocked: { windowRules: [], protagonistAppearance: '' }, notes: [], custom: {}, capturedBlocks: {},
+        },
+      };
+      sceneStates.set(role.roleId, record);
+    }
+    if (req.method === 'PUT') return withJsonBody(req, body => {
+      record.state = body.state;
+      record.version += 1;
+      record.updatedKeys = [];
+      record.staleKeys = [];
+      record.lastScenePatchInvalid = false;
+      const view = buildRolePresetView(cfg);
+      json(res, {
+        roleId: role.roleId, windowId: 'w1', dialogueMode: cfg.dialogueMode, explicitEnabled: null, enabled: true,
+        presetId: cfg.presetId, presetName: cfg.presetName, presetVersion: cfg.version, guardrailsEnabled: cfg.guardrailsEnabled,
+        visibleBuiltinGroups: view.effective.visibleBuiltinGroups,
+        visibleCustomItems: cfg.presetSnapshot ? cfg.presetSnapshot.items.filter(x => x.kind === 'custom_scene' && x.showInDialogue).map(x => ({ id: x.id, title: x.title, key: x.customSchema.key, valueKind: x.customSchema.valueKind, description: x.customSchema.description ?? '' })) : [],
+        visibleCaptureItems: cfg.presetSnapshot ? cfg.presetSnapshot.items.filter(x => x.kind === 'tag_capture' && x.showInDialogue).map(x => ({ id: x.id, title: x.title, open: x.captureTags.open, close: x.captureTags.close })) : [],
+        updatedKeys: record.updatedKeys, staleKeys: record.staleKeys,
+        version: record.version, lastMessageId: record.lastMessageId, updatedAt: date, busy: false, lastScenePatchInvalid: record.lastScenePatchInvalid,
+        state: record.state,
+      });
+    });
+    const view = buildRolePresetView(cfg);
+    return json(res, {
+      roleId: role.roleId, windowId: 'w1', dialogueMode: cfg.dialogueMode, explicitEnabled: null, enabled: true,
+      presetId: cfg.presetId, presetName: cfg.presetName, presetVersion: cfg.version, guardrailsEnabled: cfg.guardrailsEnabled,
+      visibleBuiltinGroups: view.effective.visibleBuiltinGroups,
+      visibleCustomItems: cfg.presetSnapshot ? cfg.presetSnapshot.items.filter(x => x.kind === 'custom_scene' && x.showInDialogue).map(x => ({ id: x.id, title: x.title, key: x.customSchema.key, valueKind: x.customSchema.valueKind, description: x.customSchema.description ?? '' })) : [],
+      visibleCaptureItems: cfg.presetSnapshot ? cfg.presetSnapshot.items.filter(x => x.kind === 'tag_capture' && x.showInDialogue).map(x => ({ id: x.id, title: x.title, open: x.captureTags.open, close: x.captureTags.close })) : [],
+      updatedKeys: record.updatedKeys, staleKeys: record.staleKeys,
+      version: record.version, lastMessageId: record.lastMessageId, updatedAt: date, busy: false, lastScenePatchInvalid: record.lastScenePatchInvalid,
+      state: record.state,
+    });
+  }
+  const makeWindow = (windowId, i = windowId === 'w1' ? 0 : 1) => {
+    const cfg = rolePresetConfigs.get(role.roleId);
+    return {
+      windowId, roleId: role.roleId, kind: i ? 'custom' : 'main', source: 'nowadays', createdAt: date, updatedAt: date,
+      dialogueMode: cfg.dialogueMode,
+      storyAutoContinue: cfg.storyAutoContinue,
+      dialoguePreset: null,
+    };
+  };
+  if (p.endsWith('/windows')) return json(res, { items: ['w1', 'w2'].map(makeWindow) });
+  const settings = p.match(/\/windows\/(w[12])\/settings$/);
+  if (settings && req.method === 'PATCH') return withJsonBody(req, body => {
+    const windowId = settings[1];
+    const cfg = rolePresetConfigs.get(role.roleId);
+    if (body.dialogueMode) cfg.dialogueMode = body.dialogueMode;
+    if (typeof body.storyAutoContinue === 'boolean') cfg.storyAutoContinue = body.storyAutoContinue;
+    json(res, makeWindow(windowId));
   });
-  if (p.endsWith('/windows')) return json(res, { items: ['w1', 'w2'].map((windowId, i) => ({
-    windowId, roleId: role.roleId, kind: i ? 'custom' : 'main', source: 'nowadays', createdAt: date, updatedAt: date,
-    dialogueMode: role.roleId === 'a' && i === 0 ? 'story' : 'chat',
-  })) });
   if (p.endsWith('/events')) { res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', 'access-control-allow-origin': '*' }); res.write(': connected\n\n'); streams.add(res); res.on('close', () => streams.delete(res)); return; }
   if (p === '/v1/roles/b/windows/w2/segments/s1/speech') { speechResponse = res; return; }
   if (p === prefetchedSpeechPath) { prefetchedSpeechResponse = res; return; }
@@ -366,13 +553,8 @@ async function verifyVoiceFeedback() {
   assert.ok(await ev(`${first} === document.activeElement && ${first}.getAttribute('aria-busy') === 'true'`));
   assert.equal(await ev(`${first}.querySelectorAll('.ui-voice-wave > span').length`), 4);
   await cmd('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
-  const motionButton = "document.querySelector('.studio-header [aria-label=减少动效]')";
-  await until(() => ev(`${motionButton}.getAttribute('aria-pressed') === 'true'`));
+  await until(() => ev("document.querySelector('.dialogue-page')?.dataset.motion === 'reduced'"));
   assert.equal(await ev("document.documentElement.hasAttribute('data-motion')"), false);
-  await ev(`${motionButton}.click()`);
-  assert.equal(await ev("document.documentElement.dataset.motion"), 'full');
-  await ev(`${motionButton}.click()`);
-  assert.equal(await ev("localStorage.getItem('nowadays.motion-preference.v1')"), 'system');
   await until(() => ev(`getComputedStyle(${first}.querySelector('.ui-voice-wave > span')).animationName === 'none'`));
   await cmd('Emulation.setEmulatedMedia', { features: [] });
   speechResponse.writeHead(200, { 'content-type': 'audio/wav', 'access-control-allow-origin': '*' });
@@ -466,9 +648,48 @@ async function run() {
   assert.equal(await ev("!!document.querySelector('.dialogue-topbar')"), false);
   await cmd('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
   await verifySettingsExit('演出设置', '.dialogue-settings-options');
-  await verifySettingsExit('场景与故事状态', '.dialogue-scene-patch-warning');
+  await verifySettingsExit('场景与故事状态', '.dialogue-scene-state-banner');
+
+  // 2A：对话情景弹窗默认展示简洁只读卡片，支持一键切换编辑并保存。
+  await ev("document.querySelector('[aria-label=场景与故事状态]').click()");
+  await until(() => ev("!!document.querySelector('.dialogue-scene-cards')"));
+  const sceneCardText = await ev("document.querySelector('.dialogue-scene-cards').innerText");
+  assert.equal(await ev("!!document.querySelector('.dialogue-scene-state-form')"), false, '场景弹窗默认应为只读卡片视图');
+  assert.ok(sceneCardText.includes('在场与空间') && sceneCardText.includes('温热咖啡') && sceneCardText.includes('本轮更新'), sceneCardText);
+  assert.ok(sceneCardText.includes('体能与随身状态') && sceneCardText.includes('85/100'), sceneCardText);
+  assert.ok(sceneCardText.includes('此刻心声') && sceneCardText.includes('上次记录'), sceneCardText);
+  assert.equal(sceneCardText.includes('叙事基调'), false, 'prompt 类条目不应在对话情景卡片中展示');
+  await ev("[...document.querySelectorAll('.dialogue-scene-state-controls button')].find(x=>x.textContent.trim()==='编辑').click()");
+  await until(() => ev("!!document.querySelector('.dialogue-scene-state-form')"));
+  await ev(`(() => {
+    const label = [...document.querySelectorAll('.dialogue-scene-state-form label')].find(l => l.textContent.trim() === '主地点');
+    const loc = document.getElementById(label.getAttribute('for'));
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(loc, '雨夜书房');
+    loc.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await until(() => ev("![...document.querySelectorAll('.dialogue-scene-state-actions button')].find(x=>x.textContent.trim()==='保存改动').disabled"));
+  await ev("[...document.querySelectorAll('.dialogue-scene-state-actions button')].find(x=>x.textContent.trim()==='保存改动').click()");
+  await until(() => ev("!!document.querySelector('.dialogue-scene-cards') && document.querySelector('.dialogue-scene-cards').innerText.includes('雨夜书房')"));
+  await ev("document.querySelector('[role=dialog] [aria-label=关闭弹窗]').click()");
+  await until(() => ev("!document.querySelector('.ui-modal-panel[aria-modal=true]')"));
+
+  // 4B：演出设置仅展示当前角色预设摘要、去配置跳链与故事模式快捷开关。
   await ev("document.querySelector('[aria-label=演出设置]').click()");
-  await until(() => ev("[...document.querySelectorAll('[role=dialog]')].some(x=>x.textContent.includes('演出设置'))"));
+  await until(() => ev("!!document.querySelector('.dialogue-preset-summary') && document.querySelector('.dialogue-preset-summary').innerText.includes('雨夜探案预设')"));
+  assert.equal(await ev("!!document.querySelector('.dialogue-preset-picker')"), false, '演出设置不应保留导入文件与预设下拉选择器');
+  const summaryText = await ev("document.querySelector('.dialogue-preset-summary').innerText");
+  assert.ok(summaryText.includes('内置场景 7 / 7') && summaryText.includes('4 条守则开启') && summaryText.includes('去配置对话预设'), summaryText);
+  const presetRow = "document.querySelector('.dialogue-preset-rows .ui-disclosure')";
+  assert.equal(await ev(`${presetRow}.querySelector('.ui-disclosure-trigger').textContent`), '故事模式');
+  assert.equal(await ev(`${presetRow}.querySelector('[role=switch]').getAttribute('aria-checked')`), 'true');
+  await ev(`${presetRow}.querySelector('[role=switch]').click()`);
+  await until(() => ev(`${presetRow}.querySelector('[role=switch]').getAttribute('aria-checked') === 'false'`));
+  assert.equal(await ev(`${presetRow}.dataset.open`), 'false', '切换开关不会展开条目');
+  await ev(`${presetRow}.querySelector('.ui-disclosure-trigger').click()`);
+  assert.equal(await ev(`${presetRow}.dataset.open`), 'true');
+  await ev(`${presetRow}.querySelector('[role=switch]').click()`);
+  await until(() => ev(`${presetRow}.querySelector('[role=switch]').getAttribute('aria-checked') === 'true'`));
+  await until(() => ev(`${presetRow}.innerText.includes('输入为空时可推进故事')`));
   await ev("[...document.querySelectorAll('.dialogue-option')].find(x=>x.textContent.includes('隐藏底部导航栏')).querySelector('input').click()");
   await until(() => ev("!document.querySelector('.ui-page-dock')"));
   assert.ok(await ev(`document.querySelector('.dialogue-pane').getBoundingClientRect().bottom >= ${layouts.get(1280).pane.bottom} + 68`), '隐藏导航后没有释放对话空间');

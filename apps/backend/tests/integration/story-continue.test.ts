@@ -11,6 +11,7 @@ import {
   createFixtureWithModel,
   deferred,
   GatedChatModel,
+  ScriptedChatModel,
   withStorage,
   type Deferred,
   type Fixture,
@@ -70,6 +71,85 @@ function retryRoute(fixture: Fixture): string {
 function messageRoute(fixture: Fixture): string {
   return `/v1/roles/${fixture.roleId}/windows/${fixture.windowId}/messages`;
 }
+
+test("对话预设支持导入、模板库列出，并按角色绑定与故事模式/账本自由叠加且入 Layer 2", { timeout: 30_000 }, async () => {
+  const fixture = createFixture(Array.from({ length: 3 }, () => [
+    { type: "text_delta", text: "收到。" },
+    { type: "completed", stopReason: "stop" },
+  ]));
+  try {
+    const base = await start(fixture);
+    const rolePresetRoute = `/v1/roles/${fixture.roleId}/dialogue-preset`;
+    const initialPresets = await api(base, "GET", "/v1/dialogue-presets");
+    assert.deepEqual(initialPresets.body.items, []);
+    assert.equal((initialPresets.body.systemPreset as { id: string }).id, "system");
+
+    const result = await api(base, "POST", "/v1/dialogue-presets", {
+      fileName: "雨夜.json",
+      data: {
+        prompts: [
+          { identifier: "length", name: "简洁", content: "用一句话。" },
+          { identifier: "tone", name: "语气", content: "让 {{char}} 低声回答 {{user}}。" },
+          { identifier: "chatHistory", name: "历史", marker: true },
+        ],
+        prompt_order: [{ character_id: 100001, order: [
+          { identifier: "tone", enabled: true },
+          { identifier: "length", enabled: false },
+          { identifier: "chatHistory", enabled: true },
+        ] }],
+      },
+    });
+    assert.equal(result.status, 201);
+    const presetId = String(result.body.id);
+    assert.deepEqual(result.body.skipped, ["历史"]);
+    const listed = (await api(base, "GET", "/v1/dialogue-presets")).body.items as Array<{ id: string; name: string }>;
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0]?.id, presetId);
+    assert.equal(listed[0]?.name, "雨夜");
+
+    const disabledImport = await api(base, "POST", "/v1/dialogue-presets", {
+      fileName: "全部关闭.json",
+      data: { prompts: [{ identifier: "tone", content: "安静一些。" }], prompt_order: [] },
+    });
+    assert.equal(disabledImport.status, 201);
+    assert.equal((disabledImport.body.items as Array<{ id: string; enabled: boolean }>)[0]?.enabled, false);
+
+    // 创建第二个直聊窗口，开启故事模式 + 关闭内置场景账本，再切换到自定义预设：
+    // 预设为角色级配置，保留故事模式并覆盖全部直聊窗口。
+    const second = fixture.app.services.roles.createWindow(fixture.roleId, { kind: "custom", source: "nowadays" });
+    await api(base, "PATCH", settingsRoute(fixture), { dialogueMode: "story", storyAutoContinue: true, sceneLedgerEnabled: false });
+    const active = await api(base, "PATCH", settingsRoute(fixture), { dialoguePresetId: presetId });
+    assert.equal(active.status, 200);
+    assert.equal(active.body.dialogueMode, "story");
+    assert.equal(active.body.storyAutoContinue, true);
+    assert.equal(active.body.sceneLedgerEnabled, false);
+
+    const submit = async (windowId: string, content: string) => {
+      fixture.app.conversation.submitMessage(fixture.roleId, windowId, { content, submissionId: randomUUID(), sourcePlatform: "nowadays" });
+      await fixture.app.conversation.waitForIdle(fixture.roleId);
+    };
+    await submit(fixture.windowId, "你好");
+    const requests = (fixture.model as ScriptedChatModel).requests;
+    assert.match(requests[0]?.system ?? "", /让 阿澄 低声回答 用户/u);
+    assert.doesNotMatch(requests[0]?.system ?? "", /用一句话/u);
+    assert.doesNotMatch(requests[0]?.turnContext ?? "", /让 阿澄 低声回答 用户/u);
+
+    // 另一扇直聊窗口同样自动继承角色预设。
+    await submit(second.windowId, "另一个窗口");
+    assert.match(requests[1]?.system ?? "", /让 阿澄 低声回答 用户/u);
+
+    assert.equal((await api(base, "PATCH", settingsRoute(fixture), { dialoguePresetToggle: { presetId, itemId: "length", enabled: true } })).status, 200);
+    await api(base, "PUT", rolePresetRoute, { presetId: "system" });
+    await api(base, "PUT", rolePresetRoute, {
+      presetId,
+      toggleItem: { presetId, itemId: "length", enabled: true },
+    });
+    await submit(fixture.windowId, "继续聊");
+    assert.match(requests[2]?.system ?? "", /语气[^]*用一句话/u);
+  } finally {
+    await fixture.close();
+  }
+});
 
 /**
  * 首次请求直接失败、后续成功的离线模型；可选在第二次调用处阻塞，

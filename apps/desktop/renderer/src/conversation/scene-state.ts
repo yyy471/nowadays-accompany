@@ -7,7 +7,9 @@
 import { ApiError } from '../api';
 import { errorText } from '../lib/error-text';
 import type {
+  BuiltinSceneGroupKey,
   CharacterProfileEntry,
+  CustomSceneValue,
   DialogueMode,
   SceneClockMode,
   SceneGoalEntry,
@@ -15,6 +17,26 @@ import type {
   SceneProfileStatus,
   WindowSceneState
 } from './api-types';
+
+export const BUILTIN_SCENE_GROUP_KEYS: readonly BuiltinSceneGroupKey[] = [
+  'time_and_scene',
+  'present_and_spatial',
+  'character_profiles',
+  'goals',
+  'relationship_and_tone',
+  'user_locked',
+  'notes'
+];
+
+export const BUILTIN_SCENE_GROUP_LABELS: Record<BuiltinSceneGroupKey, string> = {
+  time_and_scene: '时空与场景',
+  present_and_spatial: '在场与空间',
+  character_profiles: '人物档案',
+  goals: '目标账本',
+  relationship_and_tone: '关系与基调',
+  user_locked: '用户锁定区',
+  notes: '便签'
+};
 
 const MAX_WINDOW_RULES = 20;
 const MAX_NOTES = 10;
@@ -47,8 +69,23 @@ export function createEmptyWindowSceneState(
       windowRules: [],
       protagonistAppearance: ''
     },
-    notes: []
+    notes: [],
+    custom: {},
+    capturedBlocks: {}
   };
+}
+
+function cloneCustomMap(
+  custom: Readonly<Record<string, CustomSceneValue>> | undefined
+): Record<string, CustomSceneValue> {
+  if (!custom) return {};
+  const next: Record<string, CustomSceneValue> = {};
+  for (const [key, value] of Object.entries(custom)) {
+    if (value.kind === 'text') next[key] = { kind: 'text', value: value.value };
+    else if (value.kind === 'list') next[key] = { kind: 'list', items: [...value.items] };
+    else next[key] = { kind: 'kv', entries: { ...value.entries } };
+  }
+  return next;
 }
 
 /** 逐层复制，避免草稿编辑改到已保存的账本对象。 */
@@ -64,7 +101,9 @@ export function cloneWindowSceneState(state: WindowSceneState): WindowSceneState
       windowRules: [...state.userLocked.windowRules],
       protagonistAppearance: state.userLocked.protagonistAppearance
     },
-    notes: [...state.notes]
+    notes: [...state.notes],
+    custom: cloneCustomMap(state.custom),
+    capturedBlocks: { ...(state.capturedBlocks ?? {}) }
   };
 }
 
@@ -152,6 +191,30 @@ export function normalizeWindowSceneStateForSave(
       status: goalStatusOf(goal.status)
     }))
     .filter(goal => goal.title.length > 0);
+  const customEntries: Record<string, CustomSceneValue> = {};
+  for (const key of Object.keys(state.custom ?? {}).sort()) {
+    const raw = state.custom![key]!;
+    if (raw.kind === 'text') {
+      const val = trim(raw.value);
+      if (val) customEntries[key] = { kind: 'text', value: val };
+    } else if (raw.kind === 'list') {
+      const items = raw.items.map(trim).filter(Boolean);
+      if (items.length > 0) customEntries[key] = { kind: 'list', items };
+    } else {
+      const kv: Record<string, string> = {};
+      for (const [k, v] of Object.entries(raw.entries)) {
+        const ck = trim(k);
+        const cv = trim(v);
+        if (ck && cv) kv[ck] = cv;
+      }
+      if (Object.keys(kv).length > 0) customEntries[key] = { kind: 'kv', entries: kv };
+    }
+  }
+  const capturedBlocks: Record<string, string> = {};
+  for (const id of Object.keys(state.capturedBlocks ?? {}).sort()) {
+    const val = trim(state.capturedBlocks![id] ?? '');
+    if (val) capturedBlocks[id] = val;
+  }
   return {
     timeAndScene: {
       clockMode: clockModeOf(state.timeAndScene.clockMode),
@@ -174,8 +237,42 @@ export function normalizeWindowSceneStateForSave(
       windowRules: linesToList(listToLines(state.userLocked.windowRules), MAX_WINDOW_RULES),
       protagonistAppearance: trim(state.userLocked.protagonistAppearance)
     },
-    notes: linesToList(listToLines(state.notes), MAX_NOTES)
+    notes: linesToList(listToLines(state.notes), MAX_NOTES),
+    custom: customEntries,
+    capturedBlocks
   };
+}
+
+/** 判断指定系统内置分组当前是否有实际展示内容。 */
+export function hasBuiltinGroupContent(
+  state: WindowSceneState,
+  key: BuiltinSceneGroupKey
+): boolean {
+  switch (key) {
+    case 'time_and_scene': {
+      const t = state.timeAndScene;
+      return Boolean(trim(t.storyTime) || trim(t.location) || trim(t.subLocation) || trim(t.weather) || trim(t.lightingAndEnv) || trim(t.fixedAppearance));
+    }
+    case 'present_and_spatial':
+      return state.present.length > 0 || Boolean(trim(state.spatialRelations));
+    case 'character_profiles':
+      return state.characterProfiles.length > 0;
+    case 'goals':
+      return state.goals.length > 0;
+    case 'relationship_and_tone':
+      return Boolean(trim(state.relationshipAndTone.tone) || trim(state.relationshipAndTone.relationshipDynamics));
+    case 'user_locked':
+      return state.userLocked.windowRules.length > 0 || Boolean(trim(state.userLocked.protagonistAppearance));
+    case 'notes':
+      return state.notes.length > 0;
+  }
+}
+
+export function hasCustomValueContent(value: CustomSceneValue | undefined): boolean {
+  if (!value) return false;
+  if (value.kind === 'text') return Boolean(trim(value.value));
+  if (value.kind === 'list') return value.items.some(item => Boolean(trim(item)));
+  return Object.values(value.entries).some(v => Boolean(trim(v)));
 }
 
 /** 基于归一化结果比较草稿与已保存状态。 */
@@ -195,6 +292,9 @@ export function sceneStateErrorText(error: unknown): string {
     }
     if (error.code === 'SCENE_STATE_VERSION_CONFLICT') {
       return '场景账本已在别处更新，请载入最新状态后再保存。';
+    }
+    if (error.code === 'ROLE_DIALOGUE_PRESET_VERSION_CONFLICT') {
+      return '角色对话预设已在别处更新，请重新载入最新配置。';
     }
   }
   return errorText(error);

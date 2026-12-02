@@ -514,7 +514,7 @@ function groupMessages(
         index,
         messages: [projected],
         required: message.role === "user" && (
-          message.source?.currentUserRequest === true || message.source === undefined
+          message.source?.currentUserRequest === true || message.source?.currentAppRequest === true || message.source === undefined
         ),
         active: false,
       });

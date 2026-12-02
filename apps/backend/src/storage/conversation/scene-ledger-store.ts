@@ -13,18 +13,30 @@ import type Database from "better-sqlite3";
 import { AppError } from "../../domain/errors.js";
 import {
   createEmptyWindowSceneState,
+  extractChangedSectionKeys,
+  mergeCapturedBlocksIntoState,
+  mergeSceneLedgerPatch,
   normalizeWindowSceneState,
   sceneChangeFlagsSchema,
   type DialogueMode,
   type SceneChangeFlags,
+  type SceneLedgerPatch,
+  type ScenePatchMergeOptions,
   type SceneUserLocked,
   type WindowSceneState,
 } from "../../domain/scene-ledger.js";
+
+export interface SceneLedgerSectionMeta {
+  updatedKeys: string[];
+  staleKeys: string[];
+  lastUpdatedSeq: Record<string, number>;
+}
 
 export interface WindowSceneStateRecord {
   version: number;
   state: WindowSceneState;
   lastMessageId: string | null;
+  sectionMeta: SceneLedgerSectionMeta;
   updatedAt: string | null;
 }
 
@@ -41,6 +53,7 @@ interface WindowStateRow {
   version: number;
   state_json: string;
   last_message_id: string | null;
+  section_meta_json: string | null;
   updated_at: string;
 }
 
@@ -61,6 +74,103 @@ const EMPTY_CHANGE_FLAGS: SceneChangeFlags = {
   majorBeat: false,
   summary: "",
 };
+
+function emptySectionMeta(): SceneLedgerSectionMeta {
+  return { updatedKeys: [], staleKeys: [], lastUpdatedSeq: {} };
+}
+
+function decodeSectionMeta(raw: string | null | undefined): SceneLedgerSectionMeta {
+  if (!raw) return emptySectionMeta();
+  try {
+    const parsed = JSON.parse(raw) as Partial<SceneLedgerSectionMeta>;
+    const updatedKeys = Array.isArray(parsed.updatedKeys)
+      ? parsed.updatedKeys.filter((k): k is string => typeof k === "string")
+      : [];
+    const staleKeys = Array.isArray(parsed.staleKeys)
+      ? parsed.staleKeys.filter((k): k is string => typeof k === "string")
+      : [];
+    const lastUpdatedSeq: Record<string, number> = {};
+    if (
+      parsed.lastUpdatedSeq &&
+      typeof parsed.lastUpdatedSeq === "object" &&
+      !Array.isArray(parsed.lastUpdatedSeq)
+    ) {
+      for (const [k, v] of Object.entries(parsed.lastUpdatedSeq)) {
+        if (typeof v === "number" && Number.isFinite(v)) {
+          lastUpdatedSeq[k] = v;
+        }
+      }
+    }
+    return { updatedKeys, staleKeys, lastUpdatedSeq };
+  } catch {
+    return emptySectionMeta();
+  }
+}
+
+function encodeSectionMeta(meta: SceneLedgerSectionMeta): string | null {
+  if (
+    meta.updatedKeys.length === 0 &&
+    meta.staleKeys.length === 0 &&
+    Object.keys(meta.lastUpdatedSeq).length === 0
+  ) {
+    return null;
+  }
+  return JSON.stringify(meta);
+}
+
+function nonEmptySectionKeys(state: WindowSceneState): Set<string> {
+  const keys = new Set<string>();
+  const s = state.timeAndScene;
+  if (
+    s.storyTime.trim() ||
+    s.location.trim() ||
+    s.subLocation.trim() ||
+    s.fixedAppearance.trim() ||
+    s.weather.trim() ||
+    s.lightingAndEnv.trim()
+  ) {
+    keys.add("builtin:time_and_scene");
+  }
+  if (state.present.length > 0 || state.spatialRelations.trim()) {
+    keys.add("builtin:present_and_spatial");
+  }
+  if (state.characterProfiles.length > 0) {
+    keys.add("builtin:character_profiles");
+  }
+  if (state.goals.length > 0) {
+    keys.add("builtin:goals");
+  }
+  if (
+    state.relationshipAndTone.tone.trim() ||
+    state.relationshipAndTone.relationshipDynamics.trim()
+  ) {
+    keys.add("builtin:relationship_and_tone");
+  }
+  if (
+    state.userLocked.windowRules.length > 0 ||
+    state.userLocked.protagonistAppearance.trim()
+  ) {
+    keys.add("builtin:user_locked");
+  }
+  if (state.notes.length > 0) {
+    keys.add("builtin:notes");
+  }
+  for (const [key, val] of Object.entries(state.custom)) {
+    if (
+      (val.kind === "text" && val.value.trim()) ||
+      (val.kind === "list" && val.items.some((i) => i.trim())) ||
+      (val.kind === "kv" && Object.values(val.entries).some((v) => v.trim()))
+    ) {
+      keys.add(`custom:${key}`);
+    }
+  }
+  for (const [id, text] of Object.entries(state.capturedBlocks)) {
+    if (text.trim()) {
+      keys.add(`capture:${id}`);
+    }
+  }
+  return keys;
+}
 
 function decodeState(raw: string, dialogueMode: DialogueMode): WindowSceneState {
   try {
@@ -99,7 +209,7 @@ export class SceneLedgerStore {
   ): WindowSceneStateRecord {
     const row = this.db
       .prepare(
-        `SELECT version, state_json, last_message_id, updated_at
+        `SELECT version, state_json, last_message_id, section_meta_json, updated_at
            FROM window_scene_states WHERE window_id = ?`,
       )
       .get(windowId) as WindowStateRow | undefined;
@@ -108,6 +218,7 @@ export class SceneLedgerStore {
         version: 0,
         state: createEmptyWindowSceneState(dialogueMode),
         lastMessageId: null,
+        sectionMeta: emptySectionMeta(),
         updatedAt: null,
       };
     }
@@ -115,31 +226,36 @@ export class SceneLedgerStore {
       version: row.version,
       state: decodeState(row.state_json, dialogueMode),
       lastMessageId: row.last_message_id,
+      sectionMeta: decodeSectionMeta(row.section_meta_json),
       updatedAt: row.updated_at,
     };
   }
 
   /**
-   * 在事务内校验乐观锁并整体保存账本。
-   * 提供 `expectedVersion` 时若与当前版本不符抛出 409 `SCENE_STATE_VERSION_CONFLICT`；
-   * 未提供 `lastMessageId` 时保留既有锚点，显式 `null` 才清空。
+   * 在事务内校验乐观锁并整体保存账本（用户手工编辑保存或内部保存）。
    */
   saveWindowState(input: {
     windowId: string;
     state: WindowSceneState;
     lastMessageId?: string | null;
     expectedVersion?: number;
+    sectionMeta?: SceneLedgerSectionMeta;
     now: string;
   }): WindowSceneStateRecord {
     const state = normalizeWindowSceneState(input.state);
     return this.db.transaction(() => {
       const row = this.db
         .prepare(
-          `SELECT version, last_message_id FROM window_scene_states
-            WHERE window_id = ?`,
+          `SELECT version, state_json, last_message_id, section_meta_json
+             FROM window_scene_states WHERE window_id = ?`,
         )
         .get(input.windowId) as
-        | { version: number; last_message_id: string | null }
+        | {
+            version: number;
+            state_json: string;
+            last_message_id: string | null;
+            section_meta_json: string | null;
+          }
         | undefined;
       const actualVersion = row?.version ?? 0;
       if (
@@ -157,18 +273,135 @@ export class SceneLedgerStore {
           },
         );
       }
+      let nextMeta: SceneLedgerSectionMeta;
+      if (input.sectionMeta !== undefined) {
+        nextMeta = input.sectionMeta;
+      } else {
+        const fallbackClock: DialogueMode =
+          state.timeAndScene.clockMode === "story" ? "story" : "chat";
+        const prevState = row ? decodeState(row.state_json, fallbackClock) : createEmptyWindowSceneState(fallbackClock);
+        const prevMeta = decodeSectionMeta(row?.section_meta_json);
+        const manualChanged = new Set(extractChangedSectionKeys(prevState, state));
+        nextMeta = {
+          updatedKeys: prevMeta.updatedKeys.filter((k) => !manualChanged.has(k)),
+          staleKeys: prevMeta.staleKeys.filter((k) => !manualChanged.has(k)),
+          lastUpdatedSeq: { ...prevMeta.lastUpdatedSeq },
+        };
+      }
       const nextVersion = actualVersion + 1;
       const lastMessageId =
         input.lastMessageId === undefined
           ? (row?.last_message_id ?? null)
           : input.lastMessageId;
-      this.upsertWindowState(input.windowId, nextVersion, state, lastMessageId, input.now);
+      this.upsertWindowState(input.windowId, nextVersion, state, lastMessageId, nextMeta, input.now);
       return {
         version: nextVersion,
         state,
         lastMessageId,
+        sectionMeta: nextMeta,
         updatedAt: input.now,
       };
+    })();
+  }
+
+  /**
+   * 回合提交事务内原子合入 `[[nd:scene]]` 补丁与标签抓取区块，并保存窗口状态与消息快照。
+   */
+  commitTurnSceneState(input: {
+    windowId: string;
+    dialogueMode: DialogueMode;
+    messageId: string;
+    sequence: number;
+    patches: readonly SceneLedgerPatch[];
+    capturedBlocks: readonly { itemId: string; content: string }[];
+    allowedBuiltinGroups?: ScenePatchMergeOptions["allowedBuiltinGroups"];
+    allowedCustomSchemas?: ScenePatchMergeOptions["allowedCustomSchemas"];
+    allowedCaptureIds?: ReadonlySet<string>;
+    enabledSectionKeys: ReadonlySet<string>;
+    invalidScenePatch: boolean;
+    now: string;
+  }): WindowSceneStateRecord {
+    return this.db.transaction(() => {
+      const latest = this.getWindowState(input.windowId, input.dialogueMode);
+      let nextState = latest.state;
+      let changeFlags: SceneChangeFlags = { ...EMPTY_CHANGE_FLAGS };
+      const mergeOptions: ScenePatchMergeOptions = {
+        ...(input.allowedBuiltinGroups === undefined
+          ? {}
+          : { allowedBuiltinGroups: input.allowedBuiltinGroups }),
+        ...(input.allowedCustomSchemas === undefined
+          ? {}
+          : { allowedCustomSchemas: input.allowedCustomSchemas }),
+      };
+
+      for (const patch of input.patches) {
+        const merged = mergeSceneLedgerPatch(nextState, patch, mergeOptions);
+        nextState = merged.state;
+        const flags = merged.changeFlags;
+        changeFlags = {
+          locationChanged: changeFlags.locationChanged || flags.locationChanged,
+          charactersChanged:
+            changeFlags.charactersChanged || flags.charactersChanged,
+          outfitChanged: changeFlags.outfitChanged || flags.outfitChanged,
+          lightingChanged: changeFlags.lightingChanged || flags.lightingChanged,
+          majorBeat: changeFlags.majorBeat || flags.majorBeat,
+          summary: flags.summary.length > 0 ? flags.summary : changeFlags.summary,
+        };
+      }
+
+      if (input.capturedBlocks.length > 0) {
+        nextState = mergeCapturedBlocksIntoState(
+          nextState,
+          input.capturedBlocks,
+          input.allowedCaptureIds,
+        );
+      }
+
+      const changedKeys = extractChangedSectionKeys(latest.state, nextState);
+      const changedSet = new Set(changedKeys);
+      const nonEmpty = nonEmptySectionKeys(nextState);
+      const nextLastSeq: Record<string, number> = {
+        ...latest.sectionMeta.lastUpdatedSeq,
+      };
+      for (const key of changedKeys) {
+        nextLastSeq[key] = input.sequence;
+      }
+      const nextStale = new Set(
+        latest.sectionMeta.staleKeys.filter(
+          (key) => nonEmpty.has(key) && !changedSet.has(key),
+        ),
+      );
+      for (const key of nonEmpty) {
+        if (!input.enabledSectionKeys.has(key) && (nextLastSeq[key] ?? 0) < input.sequence) {
+          nextStale.add(key);
+        }
+      }
+
+      const nextMeta: SceneLedgerSectionMeta = {
+        updatedKeys: changedKeys,
+        staleKeys: [...nextStale],
+        lastUpdatedSeq: nextLastSeq,
+      };
+
+      const saved = this.saveWindowState({
+        windowId: input.windowId,
+        state: nextState,
+        lastMessageId: input.messageId,
+        sectionMeta: nextMeta,
+        now: input.now,
+      });
+
+      this.saveMessageSnapshot({
+        messageId: input.messageId,
+        windowId: input.windowId,
+        sequence: input.sequence,
+        snapshot: nextState,
+        changeFlags,
+        invalidScenePatch: input.invalidScenePatch,
+        now: input.now,
+      });
+
+      return saved;
     })();
   }
 
@@ -199,11 +432,13 @@ export class SceneLedgerStore {
         );
       }
       const nextVersion = actualVersion + 1;
-      this.upsertWindowState(input.windowId, nextVersion, state, null, input.now);
+      const resetMeta = emptySectionMeta();
+      this.upsertWindowState(input.windowId, nextVersion, state, null, resetMeta, input.now);
       return {
         version: nextVersion,
         state,
         lastMessageId: null,
+        sectionMeta: resetMeta,
         updatedAt: input.now,
       };
     })();
@@ -327,11 +562,13 @@ export class SceneLedgerStore {
       // 回退后的锚点必须指向实际回退到的那条助手消息；无有效快照时才清空。
       const lastMessageId = row?.message_id ?? null;
       const nextVersion = actualVersion + 1;
-      this.upsertWindowState(windowId, nextVersion, state, lastMessageId, now);
+      const rollbackMeta = emptySectionMeta();
+      this.upsertWindowState(windowId, nextVersion, state, lastMessageId, rollbackMeta, now);
       return {
         version: nextVersion,
         state,
         lastMessageId,
+        sectionMeta: rollbackMeta,
         updatedAt: now,
       };
     })();
@@ -342,20 +579,31 @@ export class SceneLedgerStore {
     version: number,
     state: WindowSceneState,
     lastMessageId: string | null,
+    sectionMeta: SceneLedgerSectionMeta,
     now: string,
   ): void {
+    const encodedMeta = encodeSectionMeta(sectionMeta);
     this.db
       .prepare(
         `INSERT INTO window_scene_states
-           (window_id, role_id, version, state_json, last_message_id, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)
+           (window_id, role_id, version, state_json, last_message_id, section_meta_json, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(window_id) DO UPDATE SET
            role_id = excluded.role_id,
            version = excluded.version,
            state_json = excluded.state_json,
            last_message_id = excluded.last_message_id,
+           section_meta_json = excluded.section_meta_json,
            updated_at = excluded.updated_at`,
       )
-      .run(windowId, this.roleId, version, JSON.stringify(state), lastMessageId, now);
+      .run(
+        windowId,
+        this.roleId,
+        version,
+        JSON.stringify(state),
+        lastMessageId,
+        encodedMeta,
+        now,
+      );
   }
 }

@@ -2,6 +2,14 @@ import { isAdminSeat } from "../../domain/admin-seat.js";
 import { createHash, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import {
+  effectiveDialoguePreset,
+  readWindowDialoguePreset,
+  resolveEffectiveRolePreset,
+  SYSTEM_DIALOGUE_PRESET_ID,
+  type ImportedDialoguePreset,
+} from "../../domain/dialogue-preset.js";
+import { RoleDialoguePresetStore } from "./role-dialogue-preset-store.js";
+import {
   AppError,
   BindingConflictError,
   ExecutionAlreadyCommittedError,
@@ -64,6 +72,7 @@ export interface WindowRecord {
   storyAutoContinue: boolean;
   /** DL-210：场景账本显式覆写；null 表示跟随对话模式（故事默认开、聊天默认关）。 */
   sceneLedgerEnabled: boolean | null;
+  dialoguePreset: ImportedDialoguePreset | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -73,6 +82,8 @@ export interface WindowSettingsInput {
   storyAutoContinue?: boolean | undefined;
   /** undefined 保持原值；null 清除覆写恢复跟随模式；true/false 写入显式开关。 */
   sceneLedgerEnabled?: boolean | null | undefined;
+  dialoguePresetId?: string | undefined;
+  dialoguePresetToggle?: { presetId: string; itemId: string; enabled: boolean } | undefined;
 }
 
 export interface MessageRecord {
@@ -190,6 +201,7 @@ export interface ExecutionRecord {
   stateVersionLoaded: number | null;
   stateVersionCommitted: number | null;
   decisionRound: number | null;
+  dialoguePresetVersion?: number | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -305,6 +317,7 @@ interface WindowRow {
   dialogue_mode: DialogueMode;
   story_auto_continue: number;
   scene_ledger_enabled: number | null;
+  dialogue_preset_json: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -528,16 +541,28 @@ export class RoleStore {
     return this.getRole(input.roleId);
   }
 
+  private effectiveDialoguePresetForRole(roleId: string): ImportedDialoguePreset | null {
+    const config = new RoleDialoguePresetStore(this.db, roleId).getConfig();
+    if (config.presetId === SYSTEM_DIALOGUE_PRESET_ID || config.presetSnapshot === null) {
+      return null;
+    }
+    const resolved = resolveEffectiveRolePreset(config);
+    return {
+      ...config.presetSnapshot,
+      items: resolved.effectiveItems.map((item) => ({ ...item })),
+    };
+  }
+
   getDefaultWindow(roleId: string): WindowRecord {
     const row = this.db
       .prepare(
-        "SELECT window_id, role_id, kind, source, dialogue_mode, story_auto_continue, scene_ledger_enabled, created_at, updated_at FROM windows WHERE role_id = ? AND kind = 'main' ORDER BY rowid ASC LIMIT 1",
+        "SELECT window_id, role_id, kind, source, dialogue_mode, story_auto_continue, scene_ledger_enabled, dialogue_preset_json, created_at, updated_at FROM windows WHERE role_id = ? AND kind = 'main' ORDER BY rowid ASC LIMIT 1",
       )
       .get(roleId) as WindowRow | undefined;
     if (!row) {
       throw new WindowNotFoundError("main");
     }
-    return mapWindow(row);
+    return mapWindow(row, this.effectiveDialoguePresetForRole(roleId));
   }
 
   updateDefinition(input: {
@@ -630,13 +655,32 @@ export class RoleStore {
       }
       const windowId = randomUUID();
       const now = new Date().toISOString();
-      this.db
-        .prepare(
-          "INSERT INTO windows (window_id, role_id, kind, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-        )
-        .run(windowId, input.roleId, input.kind, input.source, now, now);
-      return this.getWindow(input.roleId, windowId);
-    })();
+    const config = new RoleDialoguePresetStore(this.db, input.roleId).getConfig();
+    const resolved = resolveEffectiveRolePreset(config);
+    const dialogueMode = config.dialogueMode;
+    const storyAutoContinue = config.storyAutoContinue;
+    const sceneLedgerEnabled = config.builtinGroupsFollowMode
+      ? null
+      : resolved.hasAnyEnabledBuiltinGroup;
+    this.db
+      .prepare(
+        `INSERT INTO windows
+           (window_id, role_id, kind, source, dialogue_mode, story_auto_continue, scene_ledger_enabled, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        windowId,
+        input.roleId,
+        input.kind,
+        input.source,
+        dialogueMode,
+        storyAutoContinue ? 1 : 0,
+        sceneLedgerEnabled === null ? null : sceneLedgerEnabled ? 1 : 0,
+        now,
+        now,
+      );
+    return this.getWindow(input.roleId, windowId);
+  })();
   }
 
   getOrCreateWindow(input: {
@@ -650,14 +694,14 @@ export class RoleStore {
       }
       const row = this.db
         .prepare(
-          `SELECT window_id, role_id, kind, source, dialogue_mode, story_auto_continue, scene_ledger_enabled, created_at, updated_at
+          `SELECT window_id, role_id, kind, source, dialogue_mode, story_auto_continue, scene_ledger_enabled, dialogue_preset_json, created_at, updated_at
              FROM windows
             WHERE role_id = ? AND kind = ? AND source = ?
             ORDER BY rowid ASC LIMIT 1`,
         )
         .get(input.roleId, input.kind, input.source) as WindowRow | undefined;
       if (row) {
-        return mapWindow(row);
+        return mapWindow(row, this.effectiveDialoguePresetForRole(input.roleId));
       }
       return this.createWindow(input);
     })();
@@ -666,61 +710,67 @@ export class RoleStore {
   listWindows(roleId: string): WindowRecord[] {
     const rows = this.db
       .prepare(
-        "SELECT window_id, role_id, kind, source, dialogue_mode, story_auto_continue, scene_ledger_enabled, created_at, updated_at FROM windows WHERE role_id = ? ORDER BY rowid ASC",
+        "SELECT window_id, role_id, kind, source, dialogue_mode, story_auto_continue, scene_ledger_enabled, dialogue_preset_json, created_at, updated_at FROM windows WHERE role_id = ? ORDER BY rowid ASC",
       )
       .all(roleId) as WindowRow[];
-    return rows.map(mapWindow);
+    const preset = this.effectiveDialoguePresetForRole(roleId);
+    return rows.map((row) => mapWindow(row, preset));
   }
 
   getWindow(roleId: string, windowId: string): WindowRecord {
+    return mapWindow(
+      this.requireWindowRow(roleId, windowId),
+      this.effectiveDialoguePresetForRole(roleId),
+    );
+  }
+
+  private requireWindowRow(roleId: string, windowId: string): WindowRow {
     const row = this.db
       .prepare(
-        "SELECT window_id, role_id, kind, source, dialogue_mode, story_auto_continue, scene_ledger_enabled, created_at, updated_at FROM windows WHERE window_id = ? AND role_id = ?",
+        "SELECT window_id, role_id, kind, source, dialogue_mode, story_auto_continue, scene_ledger_enabled, dialogue_preset_json, created_at, updated_at FROM windows WHERE window_id = ? AND role_id = ?",
       )
       .get(windowId, roleId) as WindowRow | undefined;
     if (!row) {
       throw new WindowNotFoundError(windowId);
     }
-    return mapWindow(row);
+    return row;
   }
 
   /**
-   * 更新窗口演出设置（DL-203）。
+   * 窗口演出设置兼容接口（DL-203 / DL-210 / 角色级预设）。
    *
-   * 普通对话模式不承载故事续写：切回 chat 时无条件清零 story_auto_continue，
-   * 避免留下无效开关。窗口归属由 getWindow 在同一事务内校验。
+   * 已统一收口至角色级预设与模式状态；允许预设与故事模式、内置场景账本自由叠加，
+   * 不再在切换预设时关闭故事模式或场景账本，并同步镜像到该角色全部直聊窗口。
    */
   updateWindowSettings(input: {
     roleId: string;
     windowId: string;
-    dialogueMode?: DialogueMode | undefined;
-    storyAutoContinue?: boolean | undefined;
-    sceneLedgerEnabled?: boolean | null | undefined;
-  }): WindowRecord {
+    preset?: ImportedDialoguePreset | null | undefined;
+  } & Omit<WindowSettingsInput, "dialoguePresetId">): WindowRecord {
     return this.db.transaction(() => {
-      const current = this.getWindow(input.roleId, input.windowId);
-      const dialogueMode = input.dialogueMode ?? current.dialogueMode;
-      const storyAutoContinue =
-        dialogueMode === "story"
-          ? (input.storyAutoContinue ?? current.storyAutoContinue)
-          : false;
-      // undefined 保持原值；null 清除显式覆写，恢复「故事默认开、聊天默认关」。
-      const sceneLedgerEnabled =
-        input.sceneLedgerEnabled === undefined
-          ? current.sceneLedgerEnabled
-          : input.sceneLedgerEnabled;
-      this.db
-        .prepare(
-          "UPDATE windows SET dialogue_mode = ?, story_auto_continue = ?, scene_ledger_enabled = ?, updated_at = ? WHERE window_id = ? AND role_id = ?",
-        )
-        .run(
-          dialogueMode,
-          storyAutoContinue ? 1 : 0,
-          sceneLedgerEnabled === null ? null : sceneLedgerEnabled ? 1 : 0,
-          new Date().toISOString(),
-          input.windowId,
-          input.roleId,
-        );
+      this.requireWindowRow(input.roleId, input.windowId);
+      const presetStore = new RoleDialoguePresetStore(this.db, input.roleId);
+      presetStore.saveConfig(
+        {
+          ...(input.preset === undefined
+            ? {}
+            : { presetSnapshotOverride: input.preset }),
+          ...(input.dialogueMode === undefined
+            ? {}
+            : { dialogueMode: input.dialogueMode }),
+          ...(input.storyAutoContinue === undefined
+            ? {}
+            : { storyAutoContinue: input.storyAutoContinue }),
+          ...(input.sceneLedgerEnabled === undefined
+            ? {}
+            : { legacySceneLedgerEnabled: input.sceneLedgerEnabled }),
+          ...(input.dialoguePresetToggle === undefined
+            ? {}
+            : { toggleItem: input.dialoguePresetToggle }),
+        },
+        null,
+        new Date().toISOString(),
+      );
       return this.getWindow(input.roleId, input.windowId);
     })();
   }
@@ -2151,7 +2201,10 @@ function mapRole(row: RoleRow): RoleRecord {
   };
 }
 
-function mapWindow(row: WindowRow): WindowRecord {
+function mapWindow(
+  row: WindowRow,
+  rolePreset?: ImportedDialoguePreset | null,
+): WindowRecord {
   return {
     windowId: row.window_id,
     roleId: row.role_id,
@@ -2163,6 +2216,10 @@ function mapWindow(row: WindowRow): WindowRecord {
       row.scene_ledger_enabled === null
         ? null
         : row.scene_ledger_enabled === 1,
+    dialoguePreset:
+      rolePreset !== undefined
+        ? rolePreset
+        : effectiveDialoguePreset(readWindowDialoguePreset(row.dialogue_preset_json)),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

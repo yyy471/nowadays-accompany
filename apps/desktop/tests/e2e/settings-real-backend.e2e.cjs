@@ -94,6 +94,63 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   await closed();
   assert.deepEqual((await request(route)).books, []);
 }
+async function verifyDialoguePresets(roleId, otherRoleId) {
+  const openPreset = () => openSheet(element(`${editor} button[aria-label="编辑对话预设"]`), '配置对话预设');
+  const field = label => `[...document.querySelectorAll('.config-sheet .field-label')].find(node=>node.textContent===${JSON.stringify(label)})?.control`;
+  const fill = async (label, value) => {
+    const control = field(label);
+    await until(() => ev(`!!(${control})`));
+    await ev(setValue(control, value));
+  };
+  const switchFor = label => `[...document.querySelectorAll('${sheet} [role=switch]')].find(el=>el.textContent.includes(${JSON.stringify(label)}))`;
+  const save = () => click(element(`${sheet} .config-save-btn`));
+  const closed = () => until(() => ev(`!${element(sheet)}`));
+
+  await openPreset();
+  await click(button('新建模板', sheet));
+  await until(() => ev(`!!(${field('模板名称')})`));
+  await click(saveButtonSelector());
+  await until(() => ev(`${element(sheet)}?.innerText.includes('请填写预设模板名称。')`));
+  assert.equal(await ev(`${field('模板名称')}?.getAttribute('aria-invalid')`), 'true');
+
+  await fill('模板名称', '地下城测试预设');
+  await fill('条目标题', '人物等级');
+  await fill('条目类型', 'custom_scene');
+  await fill('字段键名', 'rpg_level');
+  await fill('条目指令 / 提示正文', '记录当前角色等级与属性变化。');
+  await click(button('创建模板', sheet));
+  await until(() => ev(`!!${button('删除模板', sheet)}`));
+
+  await click(switchFor('故事模式'));
+  await until(() => ev(`!!(${switchFor('输入为空时可推进故事')})`));
+  await click(switchFor('输入为空时可推进故事'));
+  await click(switchFor('内置 4 条一致性守则'));
+  await save();
+  await closed();
+
+  const savedA = await request(`/v1/roles/${roleId}/dialogue-preset`);
+  assert.equal(savedA.presetName, '地下城测试预设');
+  assert.equal(savedA.dialogueMode, 'story');
+  assert.equal(savedA.storyAutoContinue, true);
+  assert.equal(savedA.guardrailsEnabled, false);
+  const savedB = await request(`/v1/roles/${otherRoleId}/dialogue-preset`);
+  assert.equal(savedB.presetId, 'system');
+  assert.equal(savedB.dialogueMode, 'chat');
+
+  // 删除全局模板后，验证全局列表移除而另一角色依然隔离。
+  await openPreset();
+  await click(button('删除模板', sheet));
+  await click(button('删除模板', '.ui-modal-panel'));
+  await until(() => ev(`(${field('当前角色使用预设')})?.value === 'system'`));
+  assert.equal((await request('/v1/dialogue-presets')).items.some(item => item.name === '地下城测试预设'), false);
+  await save();
+  await closed();
+  assert.equal((await request(`/v1/roles/${roleId}/dialogue-preset`)).presetId, 'system');
+
+  function saveButtonSelector() {
+    return element(`${sheet} .config-save-btn`);
+  }
+}
 async function verifyModelProviders(roleId) {
   let reads = 0;
   const upstream = http.createServer((req, res) => {
@@ -214,6 +271,7 @@ async function run() {
   await pickRole(a.roleId);
   await until(() => ev("document.querySelector('.config-role-switch')?.selectedOptions[0]?.textContent.includes('联调甲')"));
   await verifyWorldbooks(a.roleId, b.roleId);
+  await verifyDialoguePresets(a.roleId, b.roleId);
   await tab('外观');
   const outfitCard = (name) => element(`${editor} .config-outfit-card[aria-label="编辑服饰：${name}"]`);
   await openSheet(outfitCard('春装'), '编辑服饰');

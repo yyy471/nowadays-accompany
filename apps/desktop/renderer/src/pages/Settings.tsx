@@ -103,7 +103,7 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
   const handledWorkspaceKey = useRef<number | null>(null);
   // 「去角色配置启用」需等目标角色与扩展分区提交、资源目录就绪后再开纸笺：
   // 同一副作用里 setEditId/setRoleSection 尚未提交或 resources 还没加载时直接 open 会落空。
-  const [pendingExt, setPendingExt] = useState<{ key: number; roleId: string; resourceId: string } | null>(null);
+  const [pendingExt, setPendingExt] = useState<{ key: number; roleId: string; resourceId?: string; sheet?: 'dialogue-preset' } | null>(null);
   const switchRef = useRef<HTMLButtonElement | HTMLSelectElement>(null);
   const roleFocus = useRef<string | null>(null);
   // 新建角色纸笺的入口：设置页创建后留在列表，页脚入口创建后切到角色配置（DL-205）。
@@ -295,9 +295,9 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
     setEditId(workspaceRequest.roleId);
     setRoleSection(workspaceRequest.section);
     if (workspaceRequest.section === 'ext') {
-      // 等到角色/分区提交且资源可定位后再开纸笺并聚焦；此处不标记已处理，避免静默丢弃。
-      const { key, roleId, resourceId } = workspaceRequest;
-      setPendingExt(previous => previous?.key === key ? previous : { key, roleId, resourceId });
+      // 等到角色/分区提交且资源或预设面板就绪后再开纸笺并聚焦；此处不标记已处理，避免静默丢弃。
+      const { key, roleId, resourceId, sheet } = workspaceRequest;
+      setPendingExt(previous => previous?.key === key ? previous : { key, roleId, resourceId, sheet });
       return;
     }
     handledWorkspaceKey.current = workspaceRequest.key;
@@ -306,6 +306,13 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
   useEffect(() => {
     if (!pendingExt) return;
     if (page !== 'role-config' || editId !== pendingExt.roleId || roleSection !== 'ext') return;
+    if (pendingExt.sheet === 'dialogue-preset') {
+      sheetController.current?.open({ id: 'dialogue-preset', title: '配置对话预设', shape: 'full' });
+      handledWorkspaceKey.current = pendingExt.key;
+      onWorkspaceRequestHandled?.(pendingExt.key);
+      setPendingExt(null);
+      return;
+    }
     const resource = resources.find(item => item.resourceId === pendingExt.resourceId);
     if (!resource) return;
     if (resource.kind !== 'model') sheetController.current?.open({

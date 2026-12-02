@@ -1,46 +1,82 @@
 /**
- * DL-210：场景与故事状态弹窗。
+ * DL-210 & 2A：对话情景与场景状态弹窗。
  *
- * 以分组编辑器完整呈现窗口级场景账本；聊天气泡与主面板不内嵌任何状态块。
- * 生成中只读，轮次结束后按 `sceneStateRevision` 自动重读；版本冲突提供载入最新状态。
+ * 默认进入简洁只读卡片视图，仅展示「角色预设已启用 + 勾选对话情景展示 + 当前有内容」的区块；
+ * 支持一键切换行内编辑态（含 7 组内置账本、B3 自定义结构化字段与起止标签抓取内容）、
+ * 乐观锁冲突重载及一键清空重置（可选保留用户锁定区）。
  */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ApiError } from '../api';
 import {
   Button,
   Checkbox,
   Disclosure,
   Field,
-  Icon,
   IconButton,
   Input,
   Modal,
   Select,
-  Switch,
   Textarea,
-  useConfirm
 } from '../ui';
 import type {
+  BuiltinSceneGroupKey,
   CharacterProfileEntry,
+  CustomSceneValue,
   DialogueMode,
   PresentEntry,
   SceneGoalEntry,
+  VisibleCaptureSceneBlockMeta,
+  VisibleCustomSceneFieldMeta,
   WindowSceneState,
-  WindowSceneStateView
+  WindowSceneStateView,
 } from './api-types';
 import {
+  BUILTIN_SCENE_GROUP_KEYS,
+  BUILTIN_SCENE_GROUP_LABELS,
   cloneWindowSceneState,
-  effectiveSceneLedgerEnabled,
+  hasBuiltinGroupContent,
+  hasCustomValueContent,
   isSceneStateDirty,
   linesToList,
   listToLines,
   normalizeWindowSceneStateForSave,
-  sceneLedgerModeSummary,
-  sceneStateErrorText
+  sceneStateErrorText,
 } from './scene-state';
 
 const MAX_NOTES = 10;
 const MAX_WINDOW_RULES = 20;
+
+const PRESENT_KIND_LABEL: Record<PresentEntry['kind'], string> = {
+  role: '角色',
+  protagonist: '主角',
+  npc: 'NPC',
+};
+
+const PROFILE_STATUS_LABEL: Record<CharacterProfileEntry['status'], string> = {
+  present: '在场',
+  offscreen: '离场',
+};
+
+const GOAL_STATUS_LABEL: Record<SceneGoalEntry['status'], string> = {
+  active: '进行中',
+  completed: '已完成',
+};
+
+export type SceneStateModalProps = {
+  open: boolean;
+  onClose: () => void;
+  source?: HTMLElement | null;
+  dialogueMode: DialogueMode;
+  generating: boolean;
+  windowId: string | null;
+  revision: number;
+  loadSceneState: () => Promise<WindowSceneStateView | null>;
+  saveSceneState: (next: WindowSceneState, expectedVersion: number) => Promise<WindowSceneStateView | null>;
+  resetSceneState: (preserveUserLocked: boolean) => Promise<WindowSceneStateView | null>;
+  onConfigureDialoguePreset?: () => void;
+};
+
+type ModalMode = 'view' | 'edit';
 
 type TextFieldProps = {
   label: string;
@@ -51,7 +87,6 @@ type TextFieldProps = {
   multiline?: boolean;
   rows?: number;
   disabled?: boolean;
-  className?: string;
 };
 
 function TextField({
@@ -60,502 +95,1291 @@ function TextField({
   onChange,
   hint,
   placeholder,
-  multiline = false,
-  rows = 3,
-  disabled = false,
-  className
+  multiline,
+  rows = 2,
+  disabled,
 }: TextFieldProps) {
   return (
-    <div className={className}>
-      <Field label={label} hint={hint}>
-        {multiline
-          ? <Textarea value={value} rows={rows} placeholder={placeholder} disabled={disabled}
-              onChange={event => onChange(event.target.value)} />
-          : <Input value={value} placeholder={placeholder} disabled={disabled}
-              onChange={event => onChange(event.target.value)} />}
-      </Field>
+    <Field label={label} hint={hint}>
+      {multiline ? (
+        <Textarea
+          value={value}
+          rows={rows}
+          placeholder={placeholder}
+          disabled={disabled}
+          onChange={event => onChange(event.target.value)}
+        />
+      ) : (
+        <Input
+          value={value}
+          placeholder={placeholder}
+          disabled={disabled}
+          onChange={event => onChange(event.target.value)}
+        />
+      )}
+    </Field>
+  );
+}
+
+function EntryCard({
+  title,
+  onRemove,
+  removeLabel,
+  disabled,
+  children,
+}: {
+  title: string;
+  onRemove: () => void;
+  removeLabel: string;
+  disabled?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <div className="dialogue-scene-entry">
+      <div className="dialogue-scene-entry-head">
+        <strong>{title}</strong>
+        <IconButton icon="close" label={removeLabel} size={15} disabled={disabled} onClick={onRemove} />
+      </div>
+      <div className="dialogue-scene-entry-grid">{children}</div>
     </div>
   );
 }
 
-function EntryCard({ title, disabled, onRemove, children }: {
-  title: string;
-  disabled: boolean;
-  onRemove: () => void;
-  children: ReactNode;
+function SectionBadges({
+  sectionKey,
+  updatedSet,
+  staleSet,
+}: {
+  sectionKey: string;
+  updatedSet: ReadonlySet<string>;
+  staleSet: ReadonlySet<string>;
 }) {
-  return <div className="dialogue-scene-entry">
-    <div className="dialogue-scene-entry-head">
-      <span>{title || '未命名条目'}</span>
-      <IconButton icon="trash" size={15} label={`删除${title || '这条条目'}`} disabled={disabled} onClick={onRemove} />
-    </div>
-    <div className="dialogue-scene-grid">{children}</div>
-  </div>;
+  if (updatedSet.has(sectionKey)) {
+    return <span className="dialogue-scene-badge" data-tone="updated">本轮更新</span>;
+  }
+  if (staleSet.has(sectionKey)) {
+    return <span className="dialogue-scene-badge" data-tone="stale">上次记录</span>;
+  }
+  return null;
 }
 
-export type SceneStateModalProps = {
-  open: boolean;
-  onClose: () => void;
-  /** 触发按钮：让弹窗按同一锚点进退场。 */
-  source?: HTMLElement | null;
-  dialogueMode: DialogueMode;
-  /** 窗口上的显式覆写；null 表示跟随对话模式。 */
-  explicitEnabled: boolean | null;
-  /** 当前窗口是否有生成中的回复（与 view.busy 合并判断只读）。 */
-  generating: boolean;
-  /** 当前窗口编号；切换窗口时丢弃旧草稿并重读。 */
-  windowId: string | null;
-  /** 场景账本读取代际；变化时在草稿未改动的情况下静默重读。 */
-  revision: number;
-  loadSceneState: () => Promise<WindowSceneStateView | null>;
-  saveSceneState: (state: WindowSceneState, expectedVersion: number) => Promise<WindowSceneStateView | null>;
-  resetSceneState: (preserveUserLocked: boolean) => Promise<WindowSceneStateView | null>;
-  /** 切换启用／恢复默认；返回错误文案或 null。 */
-  onChangeEnabled: (enabled: boolean | null) => Promise<string | null>;
-};
+function SceneCard({
+  title,
+  subtitle,
+  badges,
+  extraTag,
+  children,
+}: {
+  title: string;
+  subtitle?: string;
+  badges?: ReactNode;
+  extraTag?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <article className="dialogue-scene-card">
+      <header className="dialogue-scene-card-head">
+        <div className="dialogue-scene-card-titles">
+          <h4>{title}</h4>
+          {subtitle ? <span className="dialogue-scene-card-sub">{subtitle}</span> : null}
+        </div>
+        <div className="dialogue-scene-card-badges">
+          {extraTag}
+          {badges}
+        </div>
+      </header>
+      <div className="dialogue-scene-card-body">{children}</div>
+    </article>
+  );
+}
+
+function KvRows({ items }: { items: Array<{ label: string; value: string }> }) {
+  const visible = items.filter(item => item.value.trim().length > 0);
+  if (visible.length === 0) return null;
+  return (
+    <dl className="dialogue-scene-kv">
+      {visible.map(item => (
+        <div key={item.label} className="dialogue-scene-kv-row">
+          <dt>{item.label}</dt>
+          <dd>{item.value.trim()}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function BuiltinSceneCard({
+  groupKey,
+  state,
+  updatedSet,
+  staleSet,
+}: {
+  groupKey: BuiltinSceneGroupKey;
+  state: WindowSceneState;
+  updatedSet: ReadonlySet<string>;
+  staleSet: ReadonlySet<string>;
+}) {
+  const badges = (
+    <SectionBadges
+      sectionKey={`builtin:${groupKey}`}
+      updatedSet={updatedSet}
+      staleSet={staleSet}
+    />
+  );
+  const title = BUILTIN_SCENE_GROUP_LABELS[groupKey];
+
+  switch (groupKey) {
+    case 'time_and_scene': {
+      const t = state.timeAndScene;
+      const loc = [t.location.trim(), t.subLocation.trim()].filter(Boolean).join(' · ');
+      const timeText = t.storyTime.trim() || (t.clockMode === 'realtime' ? '现实时间' : '');
+      return (
+        <SceneCard title={title} badges={badges}>
+          <KvRows
+            items={[
+              { label: '时间', value: timeText },
+              { label: '地点', value: loc },
+              { label: '固定外观', value: t.fixedAppearance },
+              { label: '天气', value: t.weather },
+              { label: '光线氛围', value: t.lightingAndEnv },
+            ]}
+          />
+        </SceneCard>
+      );
+    }
+
+    case 'present_and_spatial': {
+      const spatial = state.spatialRelations.trim();
+      return (
+        <SceneCard title={title} badges={badges}>
+          {state.present.length > 0 ? (
+            <ul className="dialogue-scene-people">
+              {state.present.map((entry, idx) => {
+                const details = [
+                  entry.position.trim() ? `位置：${entry.position.trim()}` : '',
+                  entry.action.trim() ? `动作：${entry.action.trim()}` : '',
+                  entry.holding.trim() ? `手持/物品：${entry.holding.trim()}` : '',
+                  entry.mood.trim() ? `神态心情：${entry.mood.trim()}` : '',
+                  entry.appearanceDelta.trim() ? `外观变化：${entry.appearanceDelta.trim()}` : '',
+                  entry.subtext.trim() ? `潜台词/状态：${entry.subtext.trim()}` : '',
+                ].filter(Boolean);
+                return (
+                  <li key={`${idx}:${entry.name}`} className="dialogue-scene-person">
+                    <div className="dialogue-scene-person-head">
+                      <strong>{entry.name.trim() || '未命名人物'}</strong>
+                      <span className="dialogue-scene-chip">{PRESENT_KIND_LABEL[entry.kind]}</span>
+                    </div>
+                    {details.length > 0 ? (
+                      <p className="dialogue-scene-person-meta">{details.join(' ｜ ')}</p>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
+          {spatial ? (
+            <div className="dialogue-scene-spatial">
+              <span className="dialogue-scene-spatial-label">空间与相对位置</span>
+              <p className="dialogue-scene-block-text">{spatial}</p>
+            </div>
+          ) : null}
+        </SceneCard>
+      );
+    }
+
+    case 'character_profiles':
+      return (
+        <SceneCard title={title} badges={badges}>
+          <ul className="dialogue-scene-people">
+            {state.characterProfiles.map((profile, idx) => {
+              const rows = [
+                profile.appearance.trim() ? `外貌：${profile.appearance.trim()}` : '',
+                profile.clothing.trim() ? `穿着：${profile.clothing.trim()}` : '',
+                profile.status === 'offscreen' && (profile.offscreenLocation.trim() || profile.offscreenActivity.trim())
+                  ? `离场去向：${[profile.offscreenLocation.trim(), profile.offscreenActivity.trim()].filter(Boolean).join(' · ')}`
+                  : '',
+                profile.knowledgeBoundary.trim() ? `未知边界：${profile.knowledgeBoundary.trim()}` : '',
+              ].filter(Boolean);
+              return (
+                <li key={`${idx}:${profile.name}`} className="dialogue-scene-person">
+                  <div className="dialogue-scene-person-head">
+                    <strong>{profile.name.trim() || '未命名角色'}</strong>
+                    <span className="dialogue-scene-chip" data-tone={profile.status === 'offscreen' ? 'muted' : undefined}>
+                      {PROFILE_STATUS_LABEL[profile.status]}
+                    </span>
+                  </div>
+                  {rows.length > 0 ? <p className="dialogue-scene-person-meta">{rows.join(' ｜ ')}</p> : null}
+                </li>
+              );
+            })}
+          </ul>
+        </SceneCard>
+      );
+
+    case 'goals':
+      return (
+        <SceneCard title={title} badges={badges}>
+          <ul className="dialogue-scene-people">
+            {state.goals.map((goal, idx) => (
+              <li key={`${idx}:${goal.title}`} className="dialogue-scene-person">
+                <div className="dialogue-scene-person-head">
+                  <strong>{goal.title.trim() || '未命名目标'}</strong>
+                  <span className="dialogue-scene-chip" data-tone={goal.status === 'completed' ? 'muted' : undefined}>
+                    {GOAL_STATUS_LABEL[goal.status]}
+                  </span>
+                </div>
+                {goal.progress.trim() ? (
+                  <p className="dialogue-scene-person-meta">{goal.progress.trim()}</p>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </SceneCard>
+      );
+
+    case 'relationship_and_tone':
+      return (
+        <SceneCard title={title} badges={badges}>
+          <KvRows
+            items={[
+              { label: '氛围基调', value: state.relationshipAndTone.tone },
+              { label: '互动动态', value: state.relationshipAndTone.relationshipDynamics },
+            ]}
+          />
+        </SceneCard>
+      );
+
+    case 'user_locked':
+      return (
+        <SceneCard
+          title={title}
+          badges={badges}
+          extraTag={<span className="dialogue-scene-chip">模型只读</span>}
+        >
+          {state.userLocked.protagonistAppearance.trim() ? (
+            <KvRows items={[{ label: '主角外观', value: state.userLocked.protagonistAppearance }]} />
+          ) : null}
+          {state.userLocked.windowRules.length > 0 ? (
+            <ul className="dialogue-scene-list">
+              {state.userLocked.windowRules.map((rule, idx) => <li key={`${idx}:${rule}`}>{rule}</li>)}
+            </ul>
+          ) : null}
+        </SceneCard>
+      );
+
+    case 'notes':
+      return (
+        <SceneCard title={title} badges={badges}>
+          <ul className="dialogue-scene-list">
+            {state.notes.map((note, idx) => <li key={`${idx}:${note}`}>{note}</li>)}
+          </ul>
+        </SceneCard>
+      );
+  }
+}
+
+function CustomSceneCard({
+  field,
+  value,
+  updatedSet,
+  staleSet,
+}: {
+  field: VisibleCustomSceneFieldMeta;
+  value: CustomSceneValue;
+  updatedSet: ReadonlySet<string>;
+  staleSet: ReadonlySet<string>;
+}) {
+  const badges = (
+    <SectionBadges
+      sectionKey={`custom:${field.key}`}
+      updatedSet={updatedSet}
+      staleSet={staleSet}
+    />
+  );
+  return (
+    <SceneCard title={field.title} subtitle={field.description || undefined} badges={badges}>
+      {value.kind === 'text' ? (
+        <p className="dialogue-scene-block-text">{value.value.trim()}</p>
+      ) : value.kind === 'list' ? (
+        <ul className="dialogue-scene-list">
+          {value.items.filter(item => item.trim().length > 0).map((item, idx) => (
+            <li key={`${idx}:${item}`}>{item.trim()}</li>
+          ))}
+        </ul>
+      ) : (
+        <KvRows
+          items={Object.entries(value.entries).map(([k, v]) => ({ label: k, value: v }))}
+        />
+      )}
+    </SceneCard>
+  );
+}
+
+function CaptureSceneCard({
+  item,
+  content,
+  updatedSet,
+  staleSet,
+}: {
+  item: VisibleCaptureSceneBlockMeta;
+  content: string;
+  updatedSet: ReadonlySet<string>;
+  staleSet: ReadonlySet<string>;
+}) {
+  const badges = (
+    <SectionBadges
+      sectionKey={`capture:${item.id}`}
+      updatedSet={updatedSet}
+      staleSet={staleSet}
+    />
+  );
+  return (
+    <SceneCard
+      title={item.title}
+      subtitle={`${item.open} … ${item.close}`}
+      badges={badges}
+    >
+      <pre className="dialogue-scene-block-pre">{content.trim()}</pre>
+    </SceneCard>
+  );
+}
+
+function KvFieldEditor({
+  entries,
+  disabled,
+  onChange,
+}: {
+  entries: Record<string, string>;
+  disabled?: boolean;
+  onChange: (next: Record<string, string>) => void;
+}) {
+  const pairs = Object.entries(entries);
+  const updatePair = (index: number, nextKey: string, nextVal: string) => {
+    const next: Record<string, string> = {};
+    pairs.forEach(([k, v], i) => {
+      const targetKey = i === index ? nextKey : k;
+      const targetVal = i === index ? nextVal : v;
+      if (targetKey in next && i === index) {
+        next[`${targetKey}_${i}`] = targetVal;
+      } else {
+        next[targetKey] = targetVal;
+      }
+    });
+    onChange(next);
+  };
+  const removePair = (index: number) => {
+    const next: Record<string, string> = {};
+    pairs.forEach(([k, v], i) => {
+      if (i !== index) next[k] = v;
+    });
+    onChange(next);
+  };
+  const addPair = () => {
+    let candidate = '属性';
+    let suffix = 1;
+    while (Object.hasOwn(entries, candidate)) {
+      suffix += 1;
+      candidate = `属性${suffix}`;
+    }
+    onChange({ ...entries, [candidate]: '' });
+  };
+
+  return (
+    <div className="dialogue-scene-kv-editor">
+      {pairs.map(([k, v], idx) => (
+        <div key={`${idx}:${k}`} className="dialogue-scene-kv-edit-row">
+          <Input
+            aria-label={`键名 ${idx + 1}`}
+            value={k}
+            placeholder="字段键名"
+            disabled={disabled}
+            onChange={event => updatePair(idx, event.target.value, v)}
+          />
+          <Input
+            aria-label={`内容 ${idx + 1}`}
+            value={v}
+            placeholder="对应值"
+            disabled={disabled}
+            onChange={event => updatePair(idx, k, event.target.value)}
+          />
+          <IconButton
+            icon="close"
+            label="删除键值项"
+            size={15}
+            disabled={disabled}
+            onClick={() => removePair(idx)}
+          />
+        </div>
+      ))}
+      <Button size="sm" disabled={disabled} onClick={addPair}>新增键值项</Button>
+    </div>
+  );
+}
 
 export function SceneStateModal({
   open,
   onClose,
   source,
   dialogueMode,
-  explicitEnabled,
   generating,
   windowId,
   revision,
   loadSceneState,
   saveSceneState,
   resetSceneState,
-  onChangeEnabled
+  onConfigureDialoguePreset,
 }: SceneStateModalProps) {
-  const confirm = useConfirm();
   const [view, setView] = useState<WindowSceneStateView | null>(null);
   const [saved, setSaved] = useState<WindowSceneState | null>(null);
   const [draft, setDraft] = useState<WindowSceneState | null>(null);
-  const [rulesText, setRulesText] = useState('');
-  const [notesText, setNotesText] = useState('');
+  const [mode, setMode] = useState<ModalMode>('view');
   const [loading, setLoading] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [resetting, setResetting] = useState(false);
-  const [enabledBusy, setEnabledBusy] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [conflict, setConflict] = useState(false);
-  const [note, setNote] = useState('');
-  const requestSequence = useRef(0);
-  const draftRef = useRef<WindowSceneState | null>(draft);
-  draftRef.current = draft;
-  const savedRef = useRef<WindowSceneState | null>(saved);
-  savedRef.current = saved;
-  // 确认框内的复选框在弹窗关闭时会被卸载，用外部引用保留用户选择。
-  const preserveLocked = useRef(true);
+  const [resetPanelOpen, setResetPanelOpen] = useState(false);
+  const [preserveUserLocked, setPreserveUserLocked] = useState(true);
+  const loadSeq = useRef(0);
+  const loadedRevision = useRef(-1);
 
-  /** 用服务端返回的完整状态替换草稿，并同步两段多行规则的原文。 */
-  const applyView = useCallback((next: WindowSceneStateView) => {
-    setView(next);
-    setSaved(normalizeWindowSceneStateForSave(next.state));
-    setDraft(cloneWindowSceneState(next.state));
-    setRulesText(listToLines(next.state.userLocked.windowRules));
-    setNotesText(listToLines(next.state.notes));
+  const applyView = useCallback((nextView: WindowSceneStateView) => {
+    const cloned = cloneWindowSceneState(nextView.state);
+    setView(nextView);
+    setSaved(cloned);
+    setDraft(cloneWindowSceneState(cloned));
+    setConflict(false);
+    setError('');
   }, []);
 
-  const load = useCallback(async (discardDraft: boolean) => {
-    const sequence = ++requestSequence.current;
+  const load = useCallback(async (forceResetDraft = false) => {
+    if (!windowId) return;
+    const seq = ++loadSeq.current;
     setLoading(true);
     setError('');
-    setConflict(false);
     try {
       const next = await loadSceneState();
-      if (requestSequence.current !== sequence) return;
-      if (next === null) {
-        setError('对话窗口已切换，请重新打开场景与故事状态。');
-        return;
-      }
-      const normalized = normalizeWindowSceneStateForSave(next.state);
-      const currentDraft = draftRef.current;
-      const currentSaved = savedRef.current;
+      if (!next || seq !== loadSeq.current) return;
       setView(next);
-      setSaved(normalized);
-      if (discardDraft || currentDraft === null || currentSaved === null
-        || !isSceneStateDirty(currentSaved, currentDraft)) {
-        // 草稿未改动时同步到最新账本；有未保存修改时保留用户正在编辑的内容。
-        setDraft(cloneWindowSceneState(next.state));
-        setRulesText(listToLines(next.state.userLocked.windowRules));
-        setNotesText(listToLines(next.state.notes));
-      }
-    } catch (loadError) {
-      if (requestSequence.current !== sequence) return;
-      setError(sceneStateErrorText(loadError));
-      setConflict(loadError instanceof ApiError && loadError.code === 'SCENE_STATE_VERSION_CONFLICT');
+      setSaved(cloneWindowSceneState(next.state));
+      setDraft(prev => {
+        if (forceResetDraft || !prev) return cloneWindowSceneState(next.state);
+        return prev;
+      });
+      setConflict(false);
+      loadedRevision.current = revision;
+    } catch (failure) {
+      if (seq !== loadSeq.current) return;
+      setError(sceneStateErrorText(failure));
     } finally {
-      if (requestSequence.current === sequence) setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
-  }, [loadSceneState]);
-
-  const clearAfterExit = () => {
-    setView(null);
-    setSaved(null);
-    setDraft(null);
-    setRulesText('');
-    setNotesText('');
-    setLoading(false);
-    setSaving(false);
-    setResetting(false);
-    setEnabledBusy(false);
-    setError('');
-    setConflict(false);
-    setNote('');
-    preserveLocked.current = true;
-  };
+  }, [loadSceneState, revision, windowId]);
 
   useEffect(() => {
-    if (!open) return;
-    setConflict(false);
-    setError('');
-    setNote('');
+    if (!open) {
+      loadedRevision.current = -1;
+      setMode('view');
+      setResetPanelOpen(false);
+      return;
+    }
+    setMode('view');
+    setResetPanelOpen(false);
     void load(true);
-    return () => { requestSequence.current += 1; };
   }, [open, windowId, load]);
 
-  // 生成结束、窗口切换或设置变更后：草稿没改动才静默同步，避免覆盖用户编辑。
+  // 轮次流式提交了新场景状态或窗口配置变化时，无未保存编辑则自动刷新最新内容。
   useEffect(() => {
-    if (!open) return;
-    const currentDraft = draftRef.current;
-    const currentSaved = savedRef.current;
-    if (currentDraft === null || currentSaved === null) return;
-    if (isSceneStateDirty(currentSaved, currentDraft)) return;
-    void load(false);
-  }, [revision, open, load]);
+    if (!open || !windowId) return;
+    if (loadedRevision.current === -1 || loadedRevision.current === revision) return;
+    const canOverwrite = !saved || !draft || !isSceneStateDirty(saved, draft);
+    if (canOverwrite) {
+      void load(true);
+    }
+  }, [draft, load, open, revision, saved, windowId]);
 
-  const effectiveEnabled = effectiveSceneLedgerEnabled(dialogueMode, explicitEnabled);
-  const busy = generating || Boolean(view?.busy);
-  const dirty = draft !== null && saved !== null && isSceneStateDirty(saved, draft);
-  const editingDisabled = busy || loading || saving || resetting || enabledBusy;
+  const busyGenerating = generating || Boolean(view?.busy);
+  const editLocked = busy || busyGenerating;
+  const dirty = Boolean(saved && draft && isSceneStateDirty(saved, draft));
+  const updatedSet = useMemo(() => new Set(view?.updatedKeys ?? []), [view?.updatedKeys]);
+  const staleSet = useMemo(() => new Set(view?.staleKeys ?? []), [view?.staleKeys]);
+  const visibleBuiltinGroups = useMemo(
+    () => view?.visibleBuiltinGroups ?? BUILTIN_SCENE_GROUP_KEYS,
+    [view?.visibleBuiltinGroups],
+  );
+  const visibleBuiltinSet = useMemo(
+    () => new Set<BuiltinSceneGroupKey>(visibleBuiltinGroups),
+    [visibleBuiltinGroups],
+  );
+  const visibleCustomItems = useMemo(
+    () => view?.visibleCustomItems ?? [],
+    [view?.visibleCustomItems],
+  );
+  const visibleCaptureItems = useMemo(
+    () => view?.visibleCaptureItems ?? [],
+    [view?.visibleCaptureItems],
+  );
 
-  const edit = (mutate: (next: WindowSceneState) => void) => {
-    if (editingDisabled) return;
-    setDraft(current => {
-      if (current === null) return current;
-      const next = cloneWindowSceneState(current);
-      mutate(next);
-      return next;
-    });
+  // 2A：只读态只展示「预设开启 + 对话情景展示 + 当前有内容」的条目。
+  const nonEmptyBuiltinCards = useMemo(() => {
+    if (!saved) return [] as BuiltinSceneGroupKey[];
+    return visibleBuiltinGroups.filter(key => hasBuiltinGroupContent(saved, key));
+  }, [saved, visibleBuiltinGroups]);
+
+  const nonEmptyCustomCards = useMemo(() => {
+    if (!saved) return [] as Array<{ field: VisibleCustomSceneFieldMeta; value: CustomSceneValue }>;
+    const customMap = saved.custom ?? {};
+    const list: Array<{ field: VisibleCustomSceneFieldMeta; value: CustomSceneValue }> = [];
+    for (const field of visibleCustomItems) {
+      const value = customMap[field.key];
+      if (hasCustomValueContent(value)) {
+        list.push({ field, value: value! });
+      }
+    }
+    return list;
+  }, [saved, visibleCustomItems]);
+
+  const nonEmptyCaptureCards = useMemo(() => {
+    if (!saved) return [] as Array<{ item: VisibleCaptureSceneBlockMeta; content: string }>;
+    const blockMap = saved.capturedBlocks ?? {};
+    const list: Array<{ item: VisibleCaptureSceneBlockMeta; content: string }> = [];
+    for (const item of visibleCaptureItems) {
+      const content = blockMap[item.id];
+      if (content && content.trim().length > 0) {
+        list.push({ item, content });
+      }
+    }
+    return list;
+  }, [saved, visibleCaptureItems]);
+
+  const visibleCardCount =
+    nonEmptyBuiltinCards.length + nonEmptyCustomCards.length + nonEmptyCaptureCards.length;
+
+  const enterEdit = () => {
+    if (saved) setDraft(cloneWindowSceneState(saved));
+    setConflict(false);
+    setError('');
+    setMode('edit');
+  };
+
+  const cancelEdit = () => {
+    if (saved) setDraft(cloneWindowSceneState(saved));
+    setConflict(false);
+    setError('');
+    setMode('view');
   };
 
   const handleSave = async () => {
-    if (draft === null || view === null || editingDisabled) return;
-    const normalized = normalizeWindowSceneStateForSave(draft);
-    setDraft(cloneWindowSceneState(normalized));
-    setSaving(true);
+    if (!view || !draft || editLocked || conflict) return;
+    setBusy(true);
     setError('');
-    setConflict(false);
-    setNote('');
     try {
+      const normalized = normalizeWindowSceneStateForSave(draft);
       const next = await saveSceneState(normalized, view.version);
-      if (next === null) {
-        setError('对话窗口已切换，请重新打开场景与故事状态。');
-        return;
+      if (next) {
+        applyView(next);
+        loadedRevision.current = revision;
+        setMode('view');
       }
-      applyView(next);
-      setNote('场景账本已保存。');
-    } catch (saveError) {
-      if (saveError instanceof ApiError && saveError.code === 'SCENE_STATE_VERSION_CONFLICT') setConflict(true);
-      setError(sceneStateErrorText(saveError));
-      if (saveError instanceof ApiError && saveError.code === 'WINDOW_GENERATING') void load(false);
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.code === 'SCENE_STATE_VERSION_CONFLICT') {
+        setConflict(true);
+      }
+      setError(sceneStateErrorText(failure));
     } finally {
-      setSaving(false);
+      setBusy(false);
     }
   };
 
   const handleReset = async () => {
-    if (editingDisabled) return;
-    const accepted = await confirm({
-      title: '清空场景账本',
-      description: <span className="dialogue-scene-confirm">
-        <span>清空后当前窗口的时空、在场人物、人物档案、目标、关系基调与便签都会被移除，下一轮由模型重新建立。</span>
-        <label className="dialogue-scene-confirm-option">
-          <Checkbox defaultChecked onChange={event => { preserveLocked.current = event.target.checked; }} />
-          <span>保留用户锁定规则</span>
-        </label>
-      </span>,
-      confirmLabel: '清空场景',
-      tone: 'danger'
+    if (editLocked) return;
+    setBusy(true);
+    setError('');
+    try {
+      const next = await resetSceneState(preserveUserLocked);
+      if (next) {
+        applyView(next);
+        loadedRevision.current = revision;
+        setResetPanelOpen(false);
+        setMode('view');
+      }
+    } catch (failure) {
+      setError(sceneStateErrorText(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const editDraft = (mutator: (next: WindowSceneState) => void) => {
+    setDraft(prev => {
+      if (!prev) return prev;
+      const next = cloneWindowSceneState(prev);
+      mutator(next);
+      return next;
     });
-    if (!accepted) return;
-    const keepLocked = preserveLocked.current;
-    setResetting(true);
-    setError('');
-    setConflict(false);
-    setNote('');
-    try {
-      const next = await resetSceneState(keepLocked);
-      if (next === null) {
-        setError('对话窗口已切换，请重新打开场景与故事状态。');
-        return;
-      }
-      applyView(next);
-      setNote(keepLocked ? '场景账本已清空，用户锁定规则已保留。' : '场景账本与用户锁定规则都已清空。');
-    } catch (resetError) {
-      setError(sceneStateErrorText(resetError));
-      if (resetError instanceof ApiError && resetError.code === 'WINDOW_GENERATING') void load(false);
-    } finally {
-      setResetting(false);
-    }
   };
 
-  const handleEnabledChange = async (next: boolean | null) => {
-    if (enabledBusy) return;
-    setEnabledBusy(true);
-    setError('');
-    setNote('');
-    try {
-      const failure = await onChangeEnabled(next);
-      if (failure) {
-        setError(failure);
-        return;
-      }
-      setNote(next === null ? '已恢复跟随对话模式。' : next ? '场景账本已开启。' : '场景账本已关闭。');
-    } catch (toggleError) {
-      setError(sceneStateErrorText(toggleError));
-    } finally {
-      setEnabledBusy(false);
-    }
+  const updatePresent = (index: number, patch: Partial<PresentEntry>) => {
+    editDraft(next => {
+      if (next.present[index]) Object.assign(next.present[index], patch);
+    });
   };
 
-  const updatePresent = (index: number, patch: Partial<PresentEntry>) =>
-    edit(next => { next.present[index] = { ...next.present[index], ...patch }; });
-  const updateProfile = (index: number, patch: Partial<CharacterProfileEntry>) =>
-    edit(next => { next.characterProfiles[index] = { ...next.characterProfiles[index], ...patch }; });
-  const updateGoal = (index: number, patch: Partial<SceneGoalEntry>) =>
-    edit(next => { next.goals[index] = { ...next.goals[index], ...patch }; });
-  const noteCount = linesToList(notesText).length;
-  const ruleCount = linesToList(rulesText).length;
+  const updateProfile = (index: number, patch: Partial<CharacterProfileEntry>) => {
+    editDraft(next => {
+      if (next.characterProfiles[index]) Object.assign(next.characterProfiles[index], patch);
+    });
+  };
 
-  return <Modal open={open} onClose={onClose} title="场景与故事状态"
-    description="只作用于当前对话窗口；聊天气泡与主面板保持原有节奏。"
-    className="dialogue-scene-state-modal" source={source} onExited={clearAfterExit}>
-    <div className="dialogue-scene-state">
-      <div className="dialogue-scene-state-status">
-        <div className="dialogue-scene-state-headline">
-          <span className="dialogue-scene-state-dot" data-on={effectiveEnabled || undefined} aria-hidden="true" />
-          <span>{effectiveEnabled ? '当前窗口已启用场景账本' : '当前窗口未启用场景账本'}</span>
+  const updateGoal = (index: number, patch: Partial<SceneGoalEntry>) => {
+    editDraft(next => {
+      if (next.goals[index]) Object.assign(next.goals[index], patch);
+    });
+  };
+
+  const updateCustomField = (key: string, value: CustomSceneValue) => {
+    editDraft(next => {
+      next.custom = { ...(next.custom ?? {}), [key]: value };
+    });
+  };
+
+  const updateCapturedBlock = (itemId: string, content: string) => {
+    editDraft(next => {
+      next.capturedBlocks = { ...(next.capturedBlocks ?? {}), [itemId]: content };
+    });
+  };
+
+  const effectiveMode = view?.dialogueMode ?? dialogueMode;
+  const presetLabel = view?.presetName ?? '系统原生预设';
+  const showEditMode = mode === 'edit' && !busyGenerating;
+  const hiddenPresetSummary =
+    visibleBuiltinGroups.length === 0 &&
+    visibleCustomItems.length === 0 &&
+    visibleCaptureItems.length === 0;
+
+  // 编辑态除预设声明的自定义/抓取项外，保留已有但未声明展示的旧键值，避免误丢。
+  const extraCustomKeys = useMemo(() => {
+    if (!draft?.custom) return [] as string[];
+    const declared = new Set(visibleCustomItems.map(item => item.key));
+    return Object.keys(draft.custom).filter(key => !declared.has(key));
+  }, [draft?.custom, visibleCustomItems]);
+
+  const extraCaptureKeys = useMemo(() => {
+    if (!draft?.capturedBlocks) return [] as string[];
+    const declared = new Set(visibleCaptureItems.map(item => item.id));
+    return Object.keys(draft.capturedBlocks).filter(id => !declared.has(id));
+  }, [draft?.capturedBlocks, visibleCaptureItems]);
+
+  return (
+    <Modal
+      open={open}
+      title="对话情景与场景状态"
+      description={
+        mode === 'view'
+          ? '按当前角色预设展示已启用且有记录的场景信息，随每轮对话自动刷新。'
+          : '手工修订本窗口的场景与锁定设定；模型只读「用户锁定区」。'
+      }
+      source={source}
+      className="dialogue-scene-state-modal"
+      onClose={onClose}
+    >
+      <div className="dialogue-scene-state">
+        <div className="dialogue-scene-state-top">
+          <div className="dialogue-scene-state-summary">
+            <div className="dialogue-scene-preset-row">
+              <strong>{presetLabel}</strong>
+              {view?.presetVersion ? (
+                <span className="dialogue-scene-chip">v{view.presetVersion}</span>
+              ) : null}
+              <span className="dialogue-scene-chip">
+                {effectiveMode === 'story' ? '故事模式' : '普通对话'}
+              </span>
+              {view ? (
+                <span className="dialogue-scene-chip" data-tone={view.guardrailsEnabled === false ? 'muted' : undefined}>
+                  {view.guardrailsEnabled === false ? '4 条守则关闭' : '4 条守则开启'}
+                </span>
+              ) : null}
+            </div>
+            <p className="dialogue-scene-state-hint">
+              {view
+                ? `窗口版本 v${view.version}${view.enabled ? ' · 场景注入已开启' : ' · 场景注入已全部关闭'}`
+                : '正在同步当前窗口场景账本…'}
+            </p>
+          </div>
+          <div className="dialogue-scene-state-controls">
+            {onConfigureDialoguePreset ? (
+              <Button size="sm" onClick={onConfigureDialoguePreset}>去配置预设</Button>
+            ) : null}
+            {!showEditMode ? (
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={!saved || loading || editLocked}
+                onClick={enterEdit}
+              >
+                编辑
+              </Button>
+            ) : (
+              <Button size="sm" disabled={busy} onClick={cancelEdit}>
+                返回查看
+              </Button>
+            )}
+          </div>
         </div>
-        <p className="dialogue-scene-state-summary">
-          {dialogueMode === 'story' ? '故事模式' : '普通对话'} · {sceneLedgerModeSummary(dialogueMode, explicitEnabled)}
-        </p>
-        <Switch label="场景账本" checked={effectiveEnabled} busy={enabledBusy}
-          disabled={busy || loading || saving || resetting}
-          onCheckedChange={checked => void handleEnabledChange(checked)} />
-        {explicitEnabled !== null
-          ? <Button size="sm" className="dialogue-scene-state-restore" disabled={busy || loading || saving || resetting || enabledBusy}
-              onClick={() => void handleEnabledChange(null)}>恢复默认</Button>
-          : null}
-      </div>
 
-      {busy
-        ? <div className="dialogue-scene-readonly" role="status">
-            <Icon name="clock" size={16} />
-            <span>当前窗口正在生成回复，场景账本暂为只读；生成结束后会自动读取最新状态。</span>
+        {busyGenerating ? (
+          <p className="dialogue-scene-state-banner" role="status">
+            正在生成当前回复，场景状态暂时只读，完成后将自动同步本轮变更。
+          </p>
+        ) : null}
+        {view?.lastScenePatchInvalid ? (
+          <p className="dialogue-scene-state-banner" role="status">
+            上一轮模型返回的部分场景标签未能解析，本窗口仍沿用上一版已确认场景。
+          </p>
+        ) : null}
+        {conflict ? (
+          <div className="dialogue-scene-state-conflict" role="alert">
+            <span>场景状态已在别处更新，请先载入最新内容后再继续修改。</span>
+            <Button size="sm" disabled={loading || busy} onClick={() => void load(true)}>
+              载入最新状态
+            </Button>
           </div>
-        : null}
+        ) : null}
+        {error ? <p className="dialogue-reply-error" role="alert">{error}</p> : null}
 
-      {view?.enabled && view.lastScenePatchInvalid && !busy
-        ? <p className="dialogue-scene-readonly dialogue-scene-patch-warning" role="status">上轮回复的场景数据格式有误，未通过校验的内容已跳过。</p>
-        : null}
-
-      {conflict
-        ? <div className="dialogue-scene-conflict" role="alert">
-            <p>{error || '场景账本已在别处更新。'}</p>
-            <Button size="sm" disabled={loading} onClick={() => void load(true)}>载入最新状态</Button>
+        {loading && !saved ? (
+          <p className="dialogue-scene-state-loading">正在读取窗口场景状态…</p>
+        ) : !showEditMode && saved ? (
+          <div className="dialogue-scene-cards">
+            {visibleCardCount > 0 ? (
+              <>
+                {nonEmptyBuiltinCards.map(groupKey => (
+                  <BuiltinSceneCard
+                    key={groupKey}
+                    groupKey={groupKey}
+                    state={saved}
+                    updatedSet={updatedSet}
+                    staleSet={staleSet}
+                  />
+                ))}
+                {nonEmptyCustomCards.map(({ field, value }) => (
+                  <CustomSceneCard
+                    key={field.key}
+                    field={field}
+                    value={value}
+                    updatedSet={updatedSet}
+                    staleSet={staleSet}
+                  />
+                ))}
+                {nonEmptyCaptureCards.map(({ item, content }) => (
+                  <CaptureSceneCard
+                    key={item.id}
+                    item={item}
+                    content={content}
+                    updatedSet={updatedSet}
+                    staleSet={staleSet}
+                  />
+                ))}
+              </>
+            ) : (
+              <div className="dialogue-scene-empty">
+                {!view?.enabled ? (
+                  <>
+                    <p>当前对话预设未启用任何场景数据或标签抓取。</p>
+                    <p className="dialogue-scene-state-hint">
+                      如需在对话中自动追踪时间、地点、人物或自定义属性，请前往「角色配置 → 扩展 → 对话预设」开启对应开关。
+                    </p>
+                    {onConfigureDialoguePreset ? (
+                      <Button size="sm" onClick={onConfigureDialoguePreset}>去开启场景能力</Button>
+                    ) : null}
+                  </>
+                ) : hiddenPresetSummary ? (
+                  <>
+                    <p>当前预设已启用的项目均未勾选「对话情景展示」。</p>
+                    <p className="dialogue-scene-state-hint">
+                      这些项目仍会在对话提示词中正常工作；如希望在这里查看实时卡片，请在「对话预设」中勾选展示开关，或点击右上角「编辑」手动调整。
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <p>当前还没有记录到任何非空场景信息。</p>
+                    <p className="dialogue-scene-state-hint">
+                      随着对话推进将自动更新；也可以点击右上角「编辑」预先填入初始场景、物品与锁定规则。
+                    </p>
+                  </>
+                )}
+              </div>
+            )}
           </div>
-        : error
-          ? <p className="dialogue-scene-error" role="alert">{error}</p>
-          : null}
+        ) : showEditMode && draft ? (
+          <div className="dialogue-scene-state-form">
+            <Disclosure
+              title={
+                BUILTIN_SCENE_GROUP_LABELS.time_and_scene +
+                (visibleBuiltinSet.has('time_and_scene') ? '' : '（未在情景页展示）')
+              }
+              defaultOpen={visibleBuiltinSet.has('time_and_scene')}
+            >
+              <div className="dialogue-scene-entry-grid">
+                <Field label="时间模式">
+                  <Select
+                    value={draft.timeAndScene.clockMode}
+                    disabled={editLocked}
+                    onChange={event => {
+                      const clockMode = event.target.value === 'story' ? 'story' : 'realtime';
+                      editDraft(next => { next.timeAndScene.clockMode = clockMode; });
+                    }}
+                  >
+                    <option value="realtime">现实时间</option>
+                    <option value="story">剧情时间</option>
+                  </Select>
+                </Field>
+                <TextField
+                  label="剧情时间"
+                  value={draft.timeAndScene.storyTime}
+                  disabled={editLocked}
+                  placeholder="例如：初秋傍晚、第三天夜里"
+                  onChange={value => editDraft(next => { next.timeAndScene.storyTime = value; })}
+                />
+                <TextField
+                  label="主地点"
+                  value={draft.timeAndScene.location}
+                  disabled={editLocked}
+                  placeholder="例如：老城咖啡馆"
+                  onChange={value => editDraft(next => { next.timeAndScene.location = value; })}
+                />
+                <TextField
+                  label="细分位置"
+                  value={draft.timeAndScene.subLocation}
+                  disabled={editLocked}
+                  placeholder="例如：临窗木桌旁"
+                  onChange={value => editDraft(next => { next.timeAndScene.subLocation = value; })}
+                />
+                <TextField
+                  label="天气"
+                  value={draft.timeAndScene.weather}
+                  disabled={editLocked}
+                  placeholder="例如：细雨、微风"
+                  onChange={value => editDraft(next => { next.timeAndScene.weather = value; })}
+                />
+                <TextField
+                  label="光线与氛围"
+                  value={draft.timeAndScene.lightingAndEnv}
+                  disabled={editLocked}
+                  placeholder="例如：暖黄壁灯与雨声"
+                  onChange={value => editDraft(next => { next.timeAndScene.lightingAndEnv = value; })}
+                />
+                <TextField
+                  label="固定场景外观"
+                  value={draft.timeAndScene.fixedAppearance}
+                  multiline
+                  rows={2}
+                  disabled={editLocked}
+                  placeholder="长期保持一致的环境陈设"
+                  onChange={value => editDraft(next => { next.timeAndScene.fixedAppearance = value; })}
+                />
+              </div>
+            </Disclosure>
 
-      {loading && draft === null
-        ? <p className="dialogue-scene-loading" role="status">正在读取场景账本…</p>
-        : draft === null
-          ? <p className="dialogue-scene-loading" role="status">暂时没有可编辑的场景账本。</p>
-          : <div className="dialogue-scene-state-body">
-              <Disclosure title="时空与场景" description="时钟、地点、天气与固定样貌" defaultOpen>
-                <div className="dialogue-scene-grid">
-                  <Field label="时钟模式">
-                    <Select value={draft.timeAndScene.clockMode} disabled={editingDisabled}
-                      onChange={event => edit(next => { next.timeAndScene.clockMode = event.target.value === 'story' ? 'story' : 'realtime'; })}>
-                      <option value="realtime">实时时钟</option>
-                      <option value="story">剧情时钟</option>
-                    </Select>
-                  </Field>
-                  <TextField label="时间" value={draft.timeAndScene.storyTime} disabled={editingDisabled}
-                    onChange={value => edit(next => { next.timeAndScene.storyTime = value; })} />
-                  <TextField label="地点" value={draft.timeAndScene.location} disabled={editingDisabled}
-                    onChange={value => edit(next => { next.timeAndScene.location = value; })} />
-                  <TextField label="子地点" value={draft.timeAndScene.subLocation} disabled={editingDisabled}
-                    onChange={value => edit(next => { next.timeAndScene.subLocation = value; })} />
-                  <TextField label="天气" value={draft.timeAndScene.weather} disabled={editingDisabled}
-                    onChange={value => edit(next => { next.timeAndScene.weather = value; })} />
-                  <TextField label="光线与氛围" value={draft.timeAndScene.lightingAndEnv} disabled={editingDisabled}
-                    onChange={value => edit(next => { next.timeAndScene.lightingAndEnv = value; })} multiline />
-                  <TextField label="固定样貌" value={draft.timeAndScene.fixedAppearance} disabled={editingDisabled}
-                    hint="进入新地点时固化建筑风格、主色调与核心家具布局。"
-                    onChange={value => edit(next => { next.timeAndScene.fixedAppearance = value; })} multiline className="dialogue-scene-wide" />
-                </div>
-              </Disclosure>
-
-              <Disclosure title="在场人物" description={`${draft.present.length} 位在场`}>
-                <div className="dialogue-scene-list">
-                  {draft.present.map((entry, index) => <EntryCard key={`present-${index}`}
-                    title={entry.name || `第 ${index + 1} 位`} disabled={editingDisabled}
-                    onRemove={() => edit(next => { next.present.splice(index, 1); })}>
-                    <TextField label="姓名" value={entry.name} disabled={editingDisabled}
-                      onChange={value => updatePresent(index, { name: value })} />
+            <Disclosure
+              title={
+                BUILTIN_SCENE_GROUP_LABELS.present_and_spatial +
+                (visibleBuiltinSet.has('present_and_spatial') ? '' : '（未在情景页展示）')
+              }
+              defaultOpen={visibleBuiltinSet.has('present_and_spatial')}
+            >
+              <div className="dialogue-scene-list-editor">
+                <TextField
+                  label="空间布局与相对位置"
+                  value={draft.spatialRelations}
+                  multiline
+                  rows={2}
+                  disabled={editLocked}
+                  placeholder="例如：窗边与门廊之间相隔三步，桌面上放着咖啡杯"
+                  onChange={value => editDraft(next => { next.spatialRelations = value; })}
+                />
+                {draft.present.map((entry, index) => (
+                  <EntryCard
+                    key={index}
+                    title={entry.name.trim() || `在场人物 ${index + 1}`}
+                    removeLabel={`移除在场人物 ${entry.name || index + 1}`}
+                    disabled={editLocked}
+                    onRemove={() => editDraft(next => { next.present.splice(index, 1); })}
+                  >
+                    <TextField
+                      label="姓名"
+                      value={entry.name}
+                      disabled={editLocked}
+                      onChange={value => updatePresent(index, { name: value })}
+                    />
                     <Field label="身份">
-                      <Select value={entry.kind} disabled={editingDisabled}
-                        onChange={event => updatePresent(index, { kind: event.target.value as PresentEntry['kind'] })}>
-                        <option value="role">AI 角色</option>
+                      <Select
+                        value={entry.kind}
+                        disabled={editLocked}
+                        onChange={event => {
+                          const v = event.target.value;
+                          const kind = v === 'protagonist' || v === 'npc' ? v : 'role';
+                          updatePresent(index, { kind });
+                        }}
+                      >
+                        <option value="role">角色</option>
                         <option value="protagonist">主角</option>
-                        <option value="npc">配角</option>
+                        <option value="npc">NPC</option>
                       </Select>
                     </Field>
-                    <TextField label="位置" value={entry.position} disabled={editingDisabled}
-                      onChange={value => updatePresent(index, { position: value })} />
-                    <TextField label="动作" value={entry.action} disabled={editingDisabled}
-                      onChange={value => updatePresent(index, { action: value })} />
-                    <TextField label="手持物" value={entry.holding} disabled={editingDisabled}
-                      onChange={value => updatePresent(index, { holding: value })} />
-                    <TextField label="外观差分" value={entry.appearanceDelta} disabled={editingDisabled}
-                      onChange={value => updatePresent(index, { appearanceDelta: value })} />
-                    <TextField label="情绪" value={entry.mood} disabled={editingDisabled}
-                      onChange={value => updatePresent(index, { mood: value })} />
-                    <TextField label="潜台词" value={entry.subtext} disabled={editingDisabled}
-                      onChange={value => updatePresent(index, { subtext: value })} />
-                  </EntryCard>)}
-                  {draft.present.length === 0 ? <p className="dialogue-scene-empty">还没有记录在场人物。</p> : null}
-                </div>
-                <Button size="sm" icon="plus" disabled={editingDisabled} className="dialogue-scene-add"
-                  onClick={() => edit(next => {
-                    next.present.push({ name: '', kind: 'npc', position: '', action: '', holding: '', appearanceDelta: '', mood: '', subtext: '' });
-                  })}>新增在场人物</Button>
-              </Disclosure>
+                    <TextField label="位置与朝向" value={entry.position} disabled={editLocked} onChange={value => updatePresent(index, { position: value })} />
+                    <TextField label="当前动作" value={entry.action} disabled={editLocked} onChange={value => updatePresent(index, { action: value })} />
+                    <TextField label="手持或随身物品" value={entry.holding} disabled={editLocked} onChange={value => updatePresent(index, { holding: value })} />
+                    <TextField label="即时外观变化" value={entry.appearanceDelta} disabled={editLocked} onChange={value => updatePresent(index, { appearanceDelta: value })} />
+                    <TextField label="情绪与神态" value={entry.mood} disabled={editLocked} onChange={value => updatePresent(index, { mood: value })} />
+                    <TextField label="潜台词或当前状态" value={entry.subtext} disabled={editLocked} onChange={value => updatePresent(index, { subtext: value })} />
+                  </EntryCard>
+                ))}
+                <Button
+                  size="sm"
+                  disabled={editLocked}
+                  onClick={() => editDraft(next => {
+                    next.present.push({
+                      name: '',
+                      kind: 'role',
+                      position: '',
+                      action: '',
+                      holding: '',
+                      appearanceDelta: '',
+                      mood: '',
+                      subtext: '',
+                    });
+                  })}
+                >
+                  添加在场人物
+                </Button>
+              </div>
+            </Disclosure>
 
-              <Disclosure title="空间关系" description="人物之间的方位、距离与遮挡">
-                <TextField label="空间关系" value={draft.spatialRelations} disabled={editingDisabled}
-                  placeholder="例如：主角坐在书桌后，角色站在窗边，两人相距两步。"
-                  onChange={value => edit(next => { next.spatialRelations = value; })} multiline rows={4} />
-              </Disclosure>
-
-              <Disclosure title="人物档案" description={`${draft.characterProfiles.length} 份档案`}>
-                <div className="dialogue-scene-list">
-                  {draft.characterProfiles.map((profile, index) => <EntryCard key={`profile-${index}`}
-                    title={profile.name || `第 ${index + 1} 份`} disabled={editingDisabled}
-                    onRemove={() => edit(next => { next.characterProfiles.splice(index, 1); })}>
-                    <TextField label="姓名" value={profile.name} disabled={editingDisabled}
-                      onChange={value => updateProfile(index, { name: value })} />
+            <Disclosure
+              title={
+                BUILTIN_SCENE_GROUP_LABELS.character_profiles +
+                (visibleBuiltinSet.has('character_profiles') ? '' : '（未在情景页展示）')
+              }
+            >
+              <div className="dialogue-scene-list-editor">
+                {draft.characterProfiles.map((entry, index) => (
+                  <EntryCard
+                    key={index}
+                    title={entry.name.trim() || `人物档案 ${index + 1}`}
+                    removeLabel={`移除人物档案 ${entry.name || index + 1}`}
+                    disabled={editLocked}
+                    onRemove={() => editDraft(next => { next.characterProfiles.splice(index, 1); })}
+                  >
+                    <TextField label="姓名" value={entry.name} disabled={editLocked} onChange={value => updateProfile(index, { name: value })} />
                     <Field label="状态">
-                      <Select value={profile.status} disabled={editingDisabled}
-                        onChange={event => updateProfile(index, { status: event.target.value as CharacterProfileEntry['status'] })}>
+                      <Select
+                        value={entry.status}
+                        disabled={editLocked}
+                        onChange={event => updateProfile(index, { status: event.target.value === 'offscreen' ? 'offscreen' : 'present' })}
+                      >
                         <option value="present">在场</option>
                         <option value="offscreen">离场</option>
                       </Select>
                     </Field>
-                    <TextField label="外貌" value={profile.appearance} disabled={editingDisabled}
-                      onChange={value => updateProfile(index, { appearance: value })} multiline />
-                    <TextField label="穿着" value={profile.clothing} disabled={editingDisabled}
-                      onChange={value => updateProfile(index, { clothing: value })} multiline />
-                    <TextField label="离场位置" value={profile.offscreenLocation} disabled={editingDisabled}
-                      onChange={value => updateProfile(index, { offscreenLocation: value })} />
-                    <TextField label="离场活动" value={profile.offscreenActivity} disabled={editingDisabled}
-                      onChange={value => updateProfile(index, { offscreenActivity: value })} />
-                    <TextField label="知情边界" value={profile.knowledgeBoundary} disabled={editingDisabled}
-                      hint="记录这个人知道什么、不知道什么，避免越界知情。"
-                      onChange={value => updateProfile(index, { knowledgeBoundary: value })} multiline className="dialogue-scene-wide" />
-                  </EntryCard>)}
-                  {draft.characterProfiles.length === 0 ? <p className="dialogue-scene-empty">还没有持久配角档案。</p> : null}
-                </div>
-                <Button size="sm" icon="plus" disabled={editingDisabled} className="dialogue-scene-add"
-                  onClick={() => edit(next => {
-                    next.characterProfiles.push({ name: '', appearance: '', clothing: '', status: 'present',
-                      offscreenLocation: '', offscreenActivity: '', knowledgeBoundary: '' });
-                  })}>新增人物档案</Button>
-              </Disclosure>
+                    <TextField label="长期外观" value={entry.appearance} disabled={editLocked} onChange={value => updateProfile(index, { appearance: value })} />
+                    <TextField label="当下衣着" value={entry.clothing} disabled={editLocked} onChange={value => updateProfile(index, { clothing: value })} />
+                    <TextField label="离场去向" value={entry.offscreenLocation} disabled={editLocked} onChange={value => updateProfile(index, { offscreenLocation: value })} />
+                    <TextField label="离场期间去做什么" value={entry.offscreenActivity} disabled={editLocked} onChange={value => updateProfile(index, { offscreenActivity: value })} />
+                    <TextField label="未知信息边界" value={entry.knowledgeBoundary} multiline rows={2} disabled={editLocked} onChange={value => updateProfile(index, { knowledgeBoundary: value })} />
+                  </EntryCard>
+                ))}
+                <Button
+                  size="sm"
+                  disabled={editLocked}
+                  onClick={() => editDraft(next => {
+                    next.characterProfiles.push({
+                      name: '',
+                      appearance: '',
+                      clothing: '',
+                      status: 'present',
+                      offscreenLocation: '',
+                      offscreenActivity: '',
+                      knowledgeBoundary: '',
+                    });
+                  })}
+                >
+                  添加人物档案
+                </Button>
+              </div>
+            </Disclosure>
 
-              <Disclosure title="目标账本" description={`${draft.goals.length} 个目标`}>
-                <div className="dialogue-scene-list">
-                  {draft.goals.map((goal, index) => <EntryCard key={`goal-${index}`}
-                    title={goal.title || `第 ${index + 1} 个目标`} disabled={editingDisabled}
-                    onRemove={() => edit(next => { next.goals.splice(index, 1); })}>
-                    <TextField label="目标" value={goal.title} disabled={editingDisabled}
-                      onChange={value => updateGoal(index, { title: value })} />
-                    <Field label="进度">
-                      <Select value={goal.status} disabled={editingDisabled}
-                        onChange={event => updateGoal(index, { status: event.target.value as SceneGoalEntry['status'] })}>
+            <Disclosure
+              title={
+                BUILTIN_SCENE_GROUP_LABELS.goals +
+                (visibleBuiltinSet.has('goals') ? '' : '（未在情景页展示）')
+              }
+            >
+              <div className="dialogue-scene-list-editor">
+                {draft.goals.map((entry, index) => (
+                  <EntryCard
+                    key={index}
+                    title={entry.title.trim() || `目标 ${index + 1}`}
+                    removeLabel={`移除目标 ${entry.title || index + 1}`}
+                    disabled={editLocked}
+                    onRemove={() => editDraft(next => { next.goals.splice(index, 1); })}
+                  >
+                    <TextField label="目标标题" value={entry.title} disabled={editLocked} onChange={value => updateGoal(index, { title: value })} />
+                    <Field label="完成状态">
+                      <Select
+                        value={entry.status}
+                        disabled={editLocked}
+                        onChange={event => updateGoal(index, { status: event.target.value === 'completed' ? 'completed' : 'active' })}
+                      >
                         <option value="active">进行中</option>
                         <option value="completed">已完成</option>
                       </Select>
                     </Field>
-                    <TextField label="进展" value={goal.progress} disabled={editingDisabled}
-                      onChange={value => updateGoal(index, { progress: value })} multiline className="dialogue-scene-wide" />
-                  </EntryCard>)}
-                  {draft.goals.length === 0 ? <p className="dialogue-scene-empty">还没有记录目标。</p> : null}
-                </div>
-                <Button size="sm" icon="plus" disabled={editingDisabled} className="dialogue-scene-add"
-                  onClick={() => edit(next => { next.goals.push({ title: '', progress: '', status: 'active' }); })}>新增目标</Button>
+                    <TextField label="进展摘要" value={entry.progress} multiline rows={2} disabled={editLocked} onChange={value => updateGoal(index, { progress: value })} />
+                  </EntryCard>
+                ))}
+                <Button
+                  size="sm"
+                  disabled={editLocked}
+                  onClick={() => editDraft(next => {
+                    next.goals.push({ title: '', progress: '', status: 'active' });
+                  })}
+                >
+                  添加目标
+                </Button>
+              </div>
+            </Disclosure>
+
+            <Disclosure
+              title={
+                BUILTIN_SCENE_GROUP_LABELS.relationship_and_tone +
+                (visibleBuiltinSet.has('relationship_and_tone') ? '' : '（未在情景页展示）')
+              }
+            >
+              <div className="dialogue-scene-entry-grid">
+                <TextField
+                  label="氛围基调"
+                  value={draft.relationshipAndTone.tone}
+                  disabled={editLocked}
+                  onChange={value => editDraft(next => { next.relationshipAndTone.tone = value; })}
+                />
+                <TextField
+                  label="关系与互动动态"
+                  value={draft.relationshipAndTone.relationshipDynamics}
+                  multiline
+                  rows={2}
+                  disabled={editLocked}
+                  onChange={value => editDraft(next => { next.relationshipAndTone.relationshipDynamics = value; })}
+                />
+              </div>
+            </Disclosure>
+
+            <Disclosure
+              title={
+                BUILTIN_SCENE_GROUP_LABELS.user_locked +
+                (visibleBuiltinSet.has('user_locked') ? '' : '（未在情景页展示）')
+              }
+            >
+              <div className="dialogue-scene-entry-grid">
+                <TextField
+                  label="本窗永久规则"
+                  hint="模型绝对只读，每行一条（最多 20 条）"
+                  value={listToLines(draft.userLocked.windowRules)}
+                  multiline
+                  rows={3}
+                  disabled={editLocked}
+                  onChange={value => editDraft(next => {
+                    next.userLocked.windowRules = linesToList(value, MAX_WINDOW_RULES);
+                  })}
+                />
+                <TextField
+                  label="主角固定外观"
+                  hint="留空时按主角视角呈现；模型只读"
+                  value={draft.userLocked.protagonistAppearance}
+                  multiline
+                  rows={2}
+                  disabled={editLocked}
+                  onChange={value => editDraft(next => {
+                    next.userLocked.protagonistAppearance = value;
+                  })}
+                />
+              </div>
+            </Disclosure>
+
+            <Disclosure
+              title={
+                BUILTIN_SCENE_GROUP_LABELS.notes +
+                (visibleBuiltinSet.has('notes') ? '' : '（未在情景页展示）')
+              }
+            >
+              <TextField
+                label="最新便签"
+                hint="每行一条，最多 10 条（超出时服务端裁掉最旧）"
+                value={listToLines(draft.notes)}
+                multiline
+                rows={4}
+                disabled={editLocked}
+                onChange={value => editDraft(next => { next.notes = linesToList(value, MAX_NOTES); })}
+              />
+            </Disclosure>
+
+            {visibleCustomItems.map(field => {
+              const current = draft.custom?.[field.key];
+              return (
+                <Disclosure key={`custom:${field.key}`} title={`${field.title}（自定义 · ${field.key}）`} defaultOpen>
+                  <div className="dialogue-scene-entry-grid">
+                    {field.description ? (
+                      <p className="dialogue-scene-state-hint">{field.description}</p>
+                    ) : null}
+                    {field.valueKind === 'text' ? (
+                      <TextField
+                        label={field.title}
+                        multiline
+                        rows={3}
+                        disabled={editLocked}
+                        value={current?.kind === 'text' ? current.value : ''}
+                        onChange={value => updateCustomField(field.key, { kind: 'text', value })}
+                      />
+                    ) : field.valueKind === 'list' ? (
+                      <TextField
+                        label={field.title}
+                        hint="每行一项"
+                        multiline
+                        rows={4}
+                        disabled={editLocked}
+                        value={listToLines(current?.kind === 'list' ? current.items : [])}
+                        onChange={value => updateCustomField(field.key, {
+                          kind: 'list',
+                          items: linesToList(value, 64),
+                        })}
+                      />
+                    ) : (
+                      <KvFieldEditor
+                        entries={current?.kind === 'kv' ? current.entries : {}}
+                        disabled={editLocked}
+                        onChange={entries => updateCustomField(field.key, { kind: 'kv', entries })}
+                      />
+                    )}
+                  </div>
+                </Disclosure>
+              );
+            })}
+
+            {extraCustomKeys.map(key => {
+              const current = draft.custom?.[key];
+              if (!current) return null;
+              return (
+                <Disclosure key={`extra-custom:${key}`} title={`历史自定义字段 · ${key}`}>
+                  {current.kind === 'text' ? (
+                    <TextField
+                      label={key}
+                      multiline
+                      rows={2}
+                      disabled={editLocked}
+                      value={current.value}
+                      onChange={value => updateCustomField(key, { kind: 'text', value })}
+                    />
+                  ) : current.kind === 'list' ? (
+                    <TextField
+                      label={key}
+                      hint="每行一项"
+                      multiline
+                      rows={3}
+                      disabled={editLocked}
+                      value={listToLines(current.items)}
+                      onChange={value => updateCustomField(key, { kind: 'list', items: linesToList(value, 64) })}
+                    />
+                  ) : (
+                    <KvFieldEditor
+                      entries={current.entries}
+                      disabled={editLocked}
+                      onChange={entries => updateCustomField(key, { kind: 'kv', entries })}
+                    />
+                  )}
+                </Disclosure>
+              );
+            })}
+
+            {visibleCaptureItems.map(item => (
+              <Disclosure key={`capture:${item.id}`} title={`${item.title}（标签抓取 ${item.open}…${item.close}）`} defaultOpen>
+                <TextField
+                  label={item.title}
+                  multiline
+                  rows={4}
+                  disabled={editLocked}
+                  value={draft.capturedBlocks?.[item.id] ?? ''}
+                  onChange={value => updateCapturedBlock(item.id, value)}
+                />
               </Disclosure>
+            ))}
 
-              <Disclosure title="关系与基调" description="当前互动语气与关系动态">
-                <div className="dialogue-scene-grid">
-                  <TextField label="基调" value={draft.relationshipAndTone.tone} disabled={editingDisabled}
-                    onChange={value => edit(next => { next.relationshipAndTone.tone = value; })} />
-                  <TextField label="关系动态" value={draft.relationshipAndTone.relationshipDynamics} disabled={editingDisabled}
-                    onChange={value => edit(next => { next.relationshipAndTone.relationshipDynamics = value; })} multiline className="dialogue-scene-wide" />
-                </div>
+            {extraCaptureKeys.map(id => (
+              <Disclosure key={`extra-capture:${id}`} title={`历史抓取块 · ${id}`}>
+                <TextField
+                  label={id}
+                  multiline
+                  rows={3}
+                  disabled={editLocked}
+                  value={draft.capturedBlocks?.[id] ?? ''}
+                  onChange={value => updateCapturedBlock(id, value)}
+                />
               </Disclosure>
+            ))}
+          </div>
+        ) : null}
 
-              <Disclosure title="用户锁定" description="模型只读，合并补丁时严格保留">
-                <div className="dialogue-scene-lock-note">
-                  <Icon name="shield" size={16} />
-                  <span><strong>模型只读</strong>　这些内容只由你维护，模型不会修改、覆盖或删除。</span>
-                </div>
-                <div className="dialogue-scene-grid">
-                  <TextField label="窗口规则" value={rulesText} disabled={editingDisabled}
-                    hint={`每行一条，最多保留 ${MAX_WINDOW_RULES} 条；当前 ${ruleCount} 条。`}
-                    onChange={value => {
-                      setRulesText(value);
-                      edit(next => { next.userLocked.windowRules = linesToList(value); });
-                    }} multiline rows={4} className="dialogue-scene-wide" />
-                  <TextField label="主角外观" value={draft.userLocked.protagonistAppearance} disabled={editingDisabled}
-                    hint="留空时按主角 POV 呈现，不额外锁定外观。"
-                    onChange={value => edit(next => { next.userLocked.protagonistAppearance = value; })} multiline className="dialogue-scene-wide" />
-                </div>
-              </Disclosure>
+        {resetPanelOpen ? (
+          <div className="dialogue-scene-reset-panel" role="region" aria-label="确认清空场景">
+            <p className="dialogue-scene-reset-title">确认清空当前窗口的场景状态吗？历史消息正文不会被删除。</p>
+            <label className="dialogue-option">
+              <Checkbox
+                checked={preserveUserLocked}
+                disabled={editLocked}
+                onChange={event => setPreserveUserLocked(event.target.checked)}
+              />
+              <span>保留用户锁定区（本窗永久规则与主角外观）</span>
+            </label>
+            <div className="dialogue-scene-reset-buttons">
+              <Button size="sm" disabled={busy} onClick={() => setResetPanelOpen(false)}>取消</Button>
+              <Button size="sm" variant="primary" busy={busy} disabled={editLocked} onClick={() => void handleReset()}>
+                确认清空
+              </Button>
+            </div>
+          </div>
+        ) : null}
 
-              <Disclosure title="便签" description={`${noteCount} / ${MAX_NOTES}`}>
-                <TextField label="便签" value={notesText} disabled={editingDisabled}
-                  hint={`每行一条，当前 ${noteCount} / ${MAX_NOTES} 条；保存时保留前 ${MAX_NOTES} 条。`}
-                  onChange={value => {
-                    setNotesText(value);
-                    edit(next => { next.notes = linesToList(value); });
-                  }} multiline rows={5} className="dialogue-scene-wide" />
-                <p className="dialogue-scene-count" data-over={noteCount > MAX_NOTES || undefined}>
-                  {noteCount} / {MAX_NOTES}
-                </p>
-              </Disclosure>
-            </div>}
-
-      <div className="dialogue-scene-state-note" role="status" aria-live="polite">{note}</div>
-
-      <footer className="dialogue-scene-state-actions">
-        <div className="dialogue-scene-state-actions-group">
-          <Button size="sm" variant="danger" icon="trash" disabled={editingDisabled}
-            onClick={() => void handleReset()}>清空场景</Button>
-          <Button size="sm" icon="refresh" disabled={loading || saving || resetting} busy={loading}
-            onClick={() => void load(false)}>刷新</Button>
+        <div className="dialogue-scene-state-footer">
+          <p className="dialogue-scene-state-note">
+            用户锁定区对模型严格只读；场景变更在每轮回复完成时原子落库。
+          </p>
+          <div className="dialogue-scene-state-actions">
+            {!resetPanelOpen ? (
+              <Button
+                size="sm"
+                disabled={!saved || editLocked}
+                onClick={() => setResetPanelOpen(true)}
+              >
+                清空场景
+              </Button>
+            ) : null}
+            {showEditMode ? (
+              <>
+                <Button size="sm" disabled={busy} onClick={cancelEdit}>取消编辑</Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  busy={busy}
+                  disabled={editLocked || conflict || !dirty}
+                  onClick={() => void handleSave()}
+                >
+                  保存改动
+                </Button>
+              </>
+            ) : (
+              <Button size="sm" onClick={onClose}>关闭</Button>
+            )}
+          </div>
         </div>
-        <div className="dialogue-scene-state-actions-group">
-          <Button size="sm" disabled={saving || resetting} onClick={onClose}>关闭</Button>
-          <Button size="sm" variant="primary" busy={saving} disabled={editingDisabled || !dirty}
-            onClick={() => void handleSave()}>保存修改</Button>
-        </div>
-      </footer>
-    </div>
-  </Modal>;
+      </div>
+    </Modal>
+  );
 }

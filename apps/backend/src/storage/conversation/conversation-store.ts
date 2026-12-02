@@ -33,6 +33,7 @@ import {
   WindowNotFoundError,
 } from "../../domain/errors.js";
 import { INTERNAL_WINDOW_SOURCE, registerMessageEvidence } from "../memory/evidence.js";
+import { RoleDialoguePresetStore } from "../role/role-dialogue-preset-store.js";
 import { readWebToolProjection } from "./web-reading.js";
 import { deliveredReceiptColumn } from "../role/role-store.js";
 import type { ModelProtocol, ModelUsage } from "../../domain/model.js";
@@ -59,6 +60,7 @@ interface ExecutionRow {
   state_version_committed: number | null;
   superseded_by_execution_id: string | null;
   decision_round: number | null;
+  dialogue_preset_version: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -185,6 +187,17 @@ export interface CommitConversationInput {
   taskDecision?: CommitConversationTaskDecision | null;
   /** DL-206：主对话内联演出标签解析得到的差分／语音绑定。 */
   inlinePerformance?: InlinePerformanceInput;
+  /** 同事务内提交衍生场景状态，保证在 message_completed 发出前完成落库。 */
+  onBeforeComplete?: (context: {
+    replyMessage: MessageRecord;
+    now: string;
+  }) => {
+    sceneStateUpdated?: {
+      windowId: string;
+      version: number;
+      updatedKeys: string[];
+    };
+  } | void;
   now?: string;
 }
 
@@ -706,13 +719,14 @@ export class ConversationStore {
         return null;
       }
       const executionId = randomUUID();
+      const presetVersion = new RoleDialoguePresetStore(this.db, this.roleId).activeExecutionVersion();
       this.db
         .prepare(
           `INSERT INTO executions
              (execution_id, role_id, window_id, trigger_type, trigger_message_id,
               status, state_version_loaded, state_version_committed, dialogue_mode,
-              story_intent_id, created_at, updated_at)
-           VALUES (?, ?, ?, 'user_message', NULL, 'running', ?, NULL, 'story', ?, ?, ?)`,
+              story_intent_id, dialogue_preset_version, created_at, updated_at)
+           VALUES (?, ?, ?, 'user_message', NULL, 'running', ?, NULL, 'story', ?, ?, ?, ?)`,
         )
         .run(
           executionId,
@@ -720,6 +734,7 @@ export class ConversationStore {
           row.window_id,
           role.state_version,
           input.intentId,
+          presetVersion,
           now,
           now,
         );
@@ -919,13 +934,28 @@ export class ConversationStore {
       }
       const executionId = randomUUID();
       const triggerMessageId = messages[0]?.message_id ?? null;
+      const regenSource = this.db
+        .prepare(
+          `SELECT e.dialogue_preset_version AS dialogue_preset_version
+             FROM messages m
+             JOIN executions e ON e.execution_id = m.execution_id
+            WHERE m.window_id = ? AND m.sender = 'assistant'
+              AND m.status IN ('regenerating', 'regenerating_deleted')
+              AND m.execution_id IS NOT NULL
+            ORDER BY m.sequence DESC
+            LIMIT 1`,
+        )
+        .get(input.windowId) as { dialogue_preset_version: number | null } | undefined;
+      const presetVersion = regenSource !== undefined
+        ? regenSource.dialogue_preset_version
+        : new RoleDialoguePresetStore(this.db, this.roleId).activeExecutionVersion();
       this.db
         .prepare(
           `INSERT INTO executions
              (execution_id, role_id, window_id, trigger_type, trigger_message_id,
               status, state_version_loaded, state_version_committed, dialogue_mode,
-              story_intent_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, 'running', ?, NULL, ?, NULL, ?, ?)`,
+              story_intent_id, dialogue_preset_version, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 'running', ?, NULL, ?, NULL, ?, ?, ?)`,
         )
         .run(
           executionId,
@@ -935,6 +965,7 @@ export class ConversationStore {
           triggerMessageId,
           role.state_version,
           window.dialogue_mode,
+          presetVersion,
           now,
           now,
         );
@@ -1004,13 +1035,26 @@ export class ConversationStore {
         return null;
       }
       const executionId = randomUUID();
+      const prevTaskExec = this.db
+        .prepare(
+          `SELECT e.dialogue_preset_version AS dialogue_preset_version
+             FROM execution_tasks et
+             JOIN executions e ON e.execution_id = et.execution_id
+            WHERE et.task_id = ?
+            ORDER BY e.rowid DESC
+            LIMIT 1`,
+        )
+        .get(input.taskId) as { dialogue_preset_version: number | null } | undefined;
+      const presetVersion = prevTaskExec !== undefined
+        ? prevTaskExec.dialogue_preset_version
+        : new RoleDialoguePresetStore(this.db, this.roleId).activeExecutionVersion();
       this.db
         .prepare(
           `INSERT INTO executions
              (execution_id, role_id, window_id, trigger_type, trigger_message_id,
               status, state_version_loaded, state_version_committed, dialogue_mode,
-              story_intent_id, created_at, updated_at)
-           VALUES (?, ?, ?, 'tool_result', NULL, 'running', ?, NULL, ?, NULL, ?, ?)`,
+              story_intent_id, dialogue_preset_version, created_at, updated_at)
+           VALUES (?, ?, ?, 'tool_result', NULL, 'running', ?, NULL, ?, NULL, ?, ?, ?)`,
         )
         .run(
           executionId,
@@ -1018,6 +1062,7 @@ export class ConversationStore {
           input.windowId,
           role.state_version,
           window.dialogue_mode,
+          presetVersion,
           now,
           now,
         );
@@ -2139,6 +2184,24 @@ export class ConversationStore {
             replySequence: replyMessage.sequence,
             replyCreatedAt: replyMessage.createdAt,
             segments,
+          },
+          now,
+        });
+      }
+      const hydratedReply = this.getMessage(replyMessage.messageId);
+      const beforeComplete = input.onBeforeComplete?.({
+        replyMessage: hydratedReply,
+        now,
+      });
+      if (beforeComplete?.sceneStateUpdated) {
+        this.appendStreamEventInternal({
+          windowId,
+          executionId: input.executionId,
+          type: "scene_state_updated",
+          payload: {
+            executionId: input.executionId,
+            replyMessageId: replyMessage.messageId,
+            ...beforeComplete.sceneStateUpdated,
           },
           now,
         });
@@ -3300,6 +3363,7 @@ function mapExecution(row: ExecutionRow): ExecutionRecord {
     stateVersionLoaded: row.state_version_loaded,
     stateVersionCommitted: row.state_version_committed,
     decisionRound: row.decision_round,
+    dialoguePresetVersion: row.dialogue_preset_version ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

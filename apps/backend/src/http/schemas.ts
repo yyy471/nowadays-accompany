@@ -17,6 +17,11 @@ import {
   sceneImageSettingsCandidateShape,
   sceneImageSettingsSchema,
 } from "../domain/scene-image-settings.js";
+import {
+  manualDialoguePresetInputSchema,
+  roleBuiltinGroupsSchema,
+  rolePresetItemOverrideSchema,
+} from "../domain/dialogue-preset.js";
 import { windowSceneStateSchema } from "../domain/scene-ledger.js";
 
 const recordSchema = z.record(z.string(), z.unknown());
@@ -82,24 +87,75 @@ export const updateWindowSettingsSchema = z
     storyAutoContinue: z.boolean().optional(),
     /** null 清除显式覆写，恢复跟随对话模式；缺省保持原值。 */
     sceneLedgerEnabled: z.boolean().nullable().optional(),
+    dialoguePresetId: z.union([z.literal("system"), z.string().uuid()]).optional(),
+    dialoguePresetToggle: z.object({
+      presetId: z.string().uuid(),
+      itemId: z.string().trim().min(1).max(160),
+      enabled: z.boolean(),
+    }).strict().optional(),
   })
   .strict()
   .refine(
     (value) =>
       value.dialogueMode !== undefined ||
       value.storyAutoContinue !== undefined ||
-      value.sceneLedgerEnabled !== undefined,
-    { message: "dialogueMode、storyAutoContinue 或 sceneLedgerEnabled 至少提供一项" },
+      value.sceneLedgerEnabled !== undefined ||
+      value.dialoguePresetId !== undefined ||
+      value.dialoguePresetToggle !== undefined,
+    { message: "至少提供一项窗口设置" },
   );
 
-/**
- * DL-210：整体保存窗口场景账本（含用户锁定区），可选乐观锁版本。
+/** DL-210：整体保存窗口场景账本（含用户锁定区），可选乐观锁版本。
  * 生成中的窗口由服务层返回 409 WINDOW_GENERATING。
  */
 export const updateWindowSceneStateSchema = z
   .object({
     state: windowSceneStateSchema,
     expectedVersion: z.number().int().min(0).optional(),
+  })
+  .strict();
+
+export const importDialoguePresetBodySchema = z
+  .object({
+    fileName: z.string().trim().min(1).max(255),
+    data: z.unknown(),
+  })
+  .strict();
+
+export const createDialoguePresetBodySchema = manualDialoguePresetInputSchema.strict();
+
+export const updateDialoguePresetBodySchema = manualDialoguePresetInputSchema.strict();
+
+export const createOrImportDialoguePresetBodySchema = z.union([
+  importDialoguePresetBodySchema,
+  createDialoguePresetBodySchema,
+]);
+
+export const updateRoleDialoguePresetSchema = z
+  .object({
+    presetId: z.union([z.literal("system"), z.string().uuid()]).optional(),
+    applyTemplateDefaults: z.boolean().optional(),
+    dialogueMode: z.enum(["chat", "story"]).optional(),
+    storyAutoContinue: z.boolean().optional(),
+    guardrailsEnabled: z.boolean().optional(),
+    builtinGroups: roleBuiltinGroupsSchema.optional(),
+    itemOverrides: z.array(rolePresetItemOverrideSchema).max(400).optional(),
+    toggleItem: z
+      .object({
+        presetId: z.string().uuid(),
+        itemId: z.string().trim().min(1).max(160),
+        enabled: z.boolean(),
+        showInDialogue: z.boolean().optional(),
+      })
+      .strict()
+      .optional(),
+    expectedVersion: z.number().int().min(1).optional(),
+  })
+  .strict();
+
+export const syncRoleDialoguePresetSchema = z
+  .object({
+    expectedVersion: z.number().int().min(1).optional(),
   })
   .strict();
 
@@ -365,6 +421,10 @@ export type PutStateBody = z.infer<typeof putStateSchema>;
 export type CreateWindowBody = z.infer<typeof createWindowSchema>;
 export type UpdateWindowSettingsBody = z.infer<typeof updateWindowSettingsSchema>;
 export type UpdateWindowSceneStateBody = z.infer<typeof updateWindowSceneStateSchema>;
+export type CreateOrImportDialoguePresetBody = z.infer<typeof createOrImportDialoguePresetBodySchema>;
+export type UpdateDialoguePresetBody = z.infer<typeof updateDialoguePresetBodySchema>;
+export type UpdateRoleDialoguePresetBody = z.infer<typeof updateRoleDialoguePresetSchema>;
+export type SyncRoleDialoguePresetBody = z.infer<typeof syncRoleDialoguePresetSchema>;
 export type SubmitMessageBody = z.infer<typeof submitMessageSchema>;
 export type EditLatestMessageBody = z.infer<typeof editLatestMessageSchema>;
 export type StoryContinueBody = z.infer<typeof storyContinueSchema>;
