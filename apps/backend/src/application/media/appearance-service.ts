@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { discardReferenceFile, removeSceneReference } from "../../storage/media/scene-reference.js";
+import { discardReferenceFile, removeSceneReference, sceneReference } from "../../storage/media/scene-reference.js";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { AppError } from "../../domain/errors.js";
@@ -19,9 +19,18 @@ const MAX_IMAGE_BYTES = 32 * 1024 * 1024;
 const MAX_OUTFIT_NAME_LENGTH = 100;
 const MAX_DESCRIPTION_LENGTH = 500;
 
+function normalizeImagePrompt(text: string): string {
+  const prompt = text.trim();
+  if (!prompt || prompt.length > 1000 || prompt.includes("\u0000")) {
+    throw new AppError(400, "INVALID_OUTFIT_IMAGE_PROMPT", "服饰提示词须为 1 至 1000 个字符的纯文本。");
+  }
+  return prompt;
+}
+
 export interface AppearanceImportInput {
   name: string;
   description?: string | null;
+  imagePrompt?: string | null;
   home?: UploadedImage | null;
   sprites?: readonly UploadedImage[];
 }
@@ -55,9 +64,14 @@ export class AppearanceService {
   constructor(private readonly roleAccess: RoleAccess) {}
 
   list(roleId: string): { items: OutfitRecord[] } {
-    return this.roleAccess.withStore(roleId, (storage) => ({
-      items: new AppearanceStore(storage.business.db, roleId).listOutfits(),
-    }));
+    return this.roleAccess.withStore(roleId, (storage) => {
+      const db = storage.business.db;
+      const prompts = new SceneImageSettingsStore(db, roleId).listOutfitPrompts();
+      return {
+        items: new AppearanceStore(db, roleId).listOutfits()
+          .map(outfit => ({ ...outfit, imagePrompt: prompts[outfit.outfitId]?.trim() || null })),
+      };
+    });
   }
 
   getOutfit(roleId: string, outfitId: string): OutfitRecord {
@@ -81,6 +95,7 @@ export class AppearanceService {
   ): Promise<OutfitRecord> {
     const name = normalizeName(input.name);
     const description = normalizeDescription(input.description);
+    const imagePrompt = input.imagePrompt == null ? null : normalizeImagePrompt(input.imagePrompt);
     return this.roleAccess.withStoreAsync(roleId, async (storage) => {
       const store = new AppearanceStore(storage.business.db, roleId);
       if (store.findByName(name) !== null) {
@@ -105,18 +120,38 @@ export class AppearanceService {
           );
         }
         const now = new Date().toISOString();
-        return store.createOutfitWithAssets({
-          name,
-          description,
-          assets,
-          now,
-        });
+        return storage.business.db.transaction(() => {
+          const outfit = store.createOutfitWithAssets({ name, description, assets, now });
+          if (imagePrompt !== null) {
+            new SceneImageSettingsStore(storage.business.db, roleId).setOutfitPrompt(outfit.outfitId, imagePrompt, now);
+          }
+          return { ...outfit, imagePrompt };
+        })();
       } catch (error) {
         for (const filePath of written) {
           fs.rmSync(filePath, { force: true });
         }
         throw error;
       }
+    });
+  }
+
+  importOutfitPrompt(roleId: string, outfitId: string, text: string, expectedPrompt: string | null): OutfitRecord {
+    const imagePrompt = normalizeImagePrompt(text);
+    return this.roleAccess.withStore(roleId, (storage) => {
+      const db = storage.business.db;
+      const outfits = new AppearanceStore(db, roleId);
+      const settings = new SceneImageSettingsStore(db, roleId);
+      return db.transaction(() => {
+        const outfit = requireOutfit(outfits, outfitId);
+        const current = settings.listOutfitPrompts()[outfitId]?.trim() || null;
+        if (current === imagePrompt) return { ...outfit, imagePrompt };
+        if (current !== expectedPrompt) {
+          throw new AppError(409, "OUTFIT_PROMPT_CHANGED", "该服饰的提示词已更新，请重新预览后再导入。");
+        }
+        settings.setOutfitPrompt(outfitId, imagePrompt, new Date().toISOString());
+        return { ...outfit, imagePrompt };
+      })();
     });
   }
 
@@ -217,7 +252,7 @@ export class AppearanceService {
    * 删除一套服饰：从衣柜、管理列表和 Agent 候选移除，并切换当前服饰到
    * 最早创建的另一套。历史句段引用的素材保留，其余清理（DL-151）。
    */
-  deleteOutfit(roleId: string, outfitId: string): AppearanceDeleteResult {
+  deleteOutfit(roleId: string, outfitId: string, fallbackOutfitId?: string): AppearanceDeleteResult {
     return this.roleAccess.withStore(roleId, (storage) => {
       const store = new AppearanceStore(storage.business.db, roleId);
       requireOutfit(store, outfitId);
@@ -239,10 +274,11 @@ export class AppearanceService {
         ).removeOutfitPrompt(outfitId, now);
         const current = storage.business.getState(roleId).state;
         if (current.outfitId === outfitId) {
-          const earliest = store.earliestActiveOutfit(outfitId);
+          const fallback = fallbackOutfitId === undefined ? null : store.getOutfit(fallbackOutfitId);
+          const nextOutfit = fallback ?? store.earliestActiveOutfit(outfitId);
           const nextState: Record<string, unknown> = {
             ...current,
-            outfitId: earliest?.outfitId ?? null,
+            outfitId: nextOutfit?.outfitId ?? null,
           };
           delete nextState.outfitReviewedOn;
           storage.business.setState({ roleId, state: nextState });
@@ -262,6 +298,36 @@ export class AppearanceService {
       }
       return { outfitId, removedAssets, retainedAssets };
     });
+  }
+
+  retireUnlistedPresetOutfits(roleId: string, presetKeys: readonly string[]): void {
+    const allowed = new Set(presetKeys);
+    const targets = this.roleAccess.withStore(roleId, storage => {
+      const db = storage.business.db;
+      const store = new AppearanceStore(db, roleId);
+      return db.transaction(() => {
+        const outfits = store.listOutfits();
+        const unlisted = outfits.filter(outfit => outfit.isPreset && outfit.presetKey !== null && !allowed.has(outfit.presetKey));
+        if (unlisted.length === 0) return null;
+        const prompts = new SceneImageSettingsStore(db, roleId).listOutfitPrompts();
+        const removable = new Set<string>();
+        const now = new Date().toISOString();
+        for (const outfit of unlisted) {
+          // 用户追加的素材和生图锚点保留在原 ID，避免历史或图生图引用失效。
+          const customized = outfit.home?.isPreset === false || outfit.sprites.some(sprite => !sprite.isPreset) ||
+            sceneReference(storage, roleId, outfit.outfitId) !== null || Boolean(prompts[outfit.outfitId]?.trim());
+          if (customized) store.detachPresetOutfit(outfit.outfitId, now);
+          else removable.add(outfit.outfitId);
+        }
+        const retained = outfits.filter(outfit => !removable.has(outfit.outfitId));
+        const retainedPresets = new Map(retained.map(outfit => [outfit.presetKey, outfit]));
+        const fallback = presetKeys.map(key => retainedPresets.get(key)).find(Boolean) ?? retained[0];
+        return fallback ? { removable, fallbackId: fallback.outfitId } : null;
+      }).immediate();
+    });
+    if (targets) {
+      for (const outfitId of targets.removable) this.deleteOutfit(roleId, outfitId, targets.fallbackId);
+    }
   }
 
   /** 删除单张差分；被历史句段引用时只从衣柜移除。 */

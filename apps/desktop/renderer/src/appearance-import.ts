@@ -20,6 +20,8 @@ export interface AppearanceImportEntry {
   home: File | null;
   homeCandidates: File[];
   sprites: File[];
+  promptFiles?: File[];
+  importFile?: { path: string; file: File };
   mergedFrom?: string[];
 }
 
@@ -91,7 +93,7 @@ interface NormalizedInputFile {
 }
 
 export function scanAppearanceFolder(
-  input: ReadonlyArray<AppearanceImportFileEntry | File>
+  input: ReadonlyArray<AppearanceImportFileEntry | File>,
 ): AppearanceScanResult {
   const files = normalizeInput(input);
   const skipped: AppearanceImportSkipped[] = [];
@@ -118,6 +120,8 @@ export function scanAppearanceFolder(
 
   const standees = new Map<string, File[]>();
   const expressions = new Map<string, File[]>();
+  const promptFiles = new Map<string, File[]>();
+  const importFiles = new Map<string, { path: string; file: File }>();
   const legacy = new Map<string, { home: File[]; sprites: File[] }>();
   const root = layout.roots[0];
   const sourceIndex = root === "" ? 0 : 1;
@@ -133,6 +137,18 @@ export function scanAppearanceFolder(
     const fileName = parts[parts.length - 1];
     const extension = extensionOf(fileName);
     const source = sourceIndex === 0 || parts[0] === root ? parts[sourceIndex] : undefined;
+    const outfitId = parts[sourceIndex + 1];
+
+    if (source === LEGACY_DIR && parts.length === sourceIndex + 3) {
+      if (fileName === "prompt.txt") {
+        if (file) pushTo(promptFiles, outfitId, file);
+        continue;
+      }
+      if (fileName === "import.json") {
+        if (file) importFiles.set(outfitId, { path: relativePath, file });
+        continue;
+      }
+    }
 
     if (layout.format === "standees") {
       // 新素材库里的 outfits 放的是用户自行生图用的服饰锚点，不进入素材库。
@@ -199,6 +215,8 @@ export function scanAppearanceFolder(
         standeeDir: standees.has(id) ? id : null,
         expressionDir: expressions.has(id) ? id : null,
         homeCandidates,
+        promptFiles: promptFiles.get(id),
+        importFile: importFiles.get(id),
         sprites
       })
     );
@@ -216,6 +234,8 @@ export function scanAppearanceFolder(
         standeeDir: null,
         expressionDir: null,
         homeCandidates,
+        promptFiles: promptFiles.get(name),
+        importFile: importFiles.get(name),
         sprites: sortFiles(group.sprites)
       })
     );
@@ -227,6 +247,9 @@ export function scanAppearanceFolder(
   if (entries.length === 0) {
     issues.push({ code: "NO_OUTFITS" });
   }
+  for (const id of promptFiles.keys()) {
+    if (!entries.some(entry => entry.id === id)) issues.push({ code: "UNMATCHED_OUTFIT_PROMPT", id });
+  }
 
   return {
     root,
@@ -236,6 +259,54 @@ export function scanAppearanceFolder(
     skipped,
     issues
   };
+}
+
+/** 源目录可声明显示名、匹配已有预置的键，或排除整套源素材。 */
+export async function applyOutfitImportMetadata(
+  scan: AppearanceScanResult,
+  presetNames: ReadonlyMap<string, string>,
+): Promise<AppearanceScanResult> {
+  const results = await Promise.all(scan.entries.map(async entry => {
+    if (!entry.importFile) return { entry };
+    try {
+      const { file, path } = entry.importFile;
+      if (file.size > 4096) throw new Error("文件超过 4 KiB");
+      const parsed: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer()));
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("需要 JSON 对象");
+      const { name, presetKey, import: enabled } = parsed as Record<string, unknown>;
+      if ((name !== undefined && (typeof name !== "string" || !name.trim() || name.trim().length > 100)) ||
+          (presetKey !== undefined && (typeof presetKey !== "string" || !presetKey.trim() || presetKey.length > 100)) ||
+          (enabled !== undefined && typeof enabled !== "boolean")) {
+        throw new Error("字段格式不正确");
+      }
+      if (enabled === false) return { skipped: { path, reason: "OUTFIT_IMPORT_DISABLED" } };
+      const existingName = typeof presetKey === "string" ? presetNames.get(presetKey.trim()) : undefined;
+      return { entry: { ...entry, name: existingName ?? (typeof name === "string" ? name.trim() : entry.name) } };
+    } catch {
+      return { issue: { code: "INVALID_OUTFIT_IMPORT_METADATA", id: entry.id } };
+    }
+  }));
+  const entries = results.flatMap(result => result.entry ? [result.entry] : []);
+  const included = new Set(entries.map(entry => entry.id));
+  return {
+    ...scan,
+    entries,
+    suggestedMerges: Object.fromEntries(Object.entries(scan.suggestedMerges)
+      .filter(([from, to]) => included.has(from) && included.has(to))),
+    skipped: [...scan.skipped, ...results.flatMap(result => result.skipped ? [result.skipped] : [])],
+    issues: [...scan.issues, ...results.flatMap(result => result.issue ? [result.issue] : [])],
+  };
+}
+
+/** 提示词是 UTF-8 纯文本，解码失败时只跳过文字，保留图片导入。 */
+export async function readOutfitPrompt(file: File): Promise<string | null> {
+  if (file.size > 4096) return null;
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer()).trim();
+    return text.length > 0 && text.length <= 1000 && !text.includes("\u0000") ? text : null;
+  } catch {
+    return null;
+  }
 }
 
 /** 把 `from` 条目的素材并入 `to` 条目。用于主页立绘与差分目录不同名的服饰。 */
@@ -257,6 +328,7 @@ export function mergeOutfitEntries(
     to.homeCandidates = homeCandidates;
     to.home = homeCandidates[0] ?? null;
     to.sprites = sprites;
+    to.promptFiles = [...new Set([...(to.promptFiles ?? []), ...(from.promptFiles ?? [])])];
     to.standeeDir = to.standeeDir ?? from.standeeDir;
     to.expressionDir = to.expressionDir ?? from.expressionDir;
     to.mergedFrom = [...(to.mergedFrom ?? []), fromId];
@@ -282,7 +354,7 @@ export function planOutfitImport(
     const duplicate = existing.has(name);
     const notes: string[] = [];
     if (duplicate) {
-      notes.push("已存在同名服饰，导入时会跳过");
+      notes.push("已存在同名服饰，跳过图片导入");
     }
     if (missingHome) {
       notes.push("没有主页立绘");
@@ -347,6 +419,8 @@ function createEntry({
   standeeDir,
   expressionDir,
   homeCandidates,
+  promptFiles,
+  importFile,
   sprites,
 }: {
   id: string;
@@ -354,6 +428,8 @@ function createEntry({
   standeeDir: string | null;
   expressionDir: string | null;
   homeCandidates: File[];
+  promptFiles?: File[] | undefined;
+  importFile?: AppearanceImportEntry["importFile"];
   sprites: File[];
 }): AppearanceImportEntry {
   return {
@@ -364,6 +440,8 @@ function createEntry({
     expressionDir,
     home: homeCandidates[0] ?? null,
     homeCandidates,
+    ...(promptFiles === undefined ? {} : { promptFiles }),
+    ...(importFile === undefined ? {} : { importFile }),
     sprites
   };
 }

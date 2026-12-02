@@ -90,6 +90,7 @@ async function uploadOutfit(
   input: {
     name: string;
     description?: string;
+    imagePrompt?: string;
     home?: FilePart | null;
     sprites?: FilePart[];
   },
@@ -99,6 +100,7 @@ async function uploadOutfit(
   if (input.description !== undefined) {
     form.append("description", input.description);
   }
+  if (input.imagePrompt !== undefined) form.append("imagePrompt", input.imagePrompt);
   if (input.home) {
     form.append(
       "home",
@@ -231,6 +233,92 @@ test("image inspector decodes real samples and rejects undecodable pixel data", 
         (error.details as { fileName?: string }).fileName === fileName,
       fileName,
     );
+  }
+});
+
+test("服饰提示词可先于生图服务导入，首次保存后沿用生图配置并校验替换前内容", async () => {
+  const fixture = createFixtureWithModel(new ScriptedChatModel([]));
+  try {
+    const port = await listen(fixture.app.server, 0, "127.0.0.1");
+    const base = `http://127.0.0.1:${port}`;
+    const makeOutfit = async (name: string, imagePrompt?: string) => {
+      const result = await uploadOutfit(base, fixture.roleId, {
+        name,
+        ...(imagePrompt === undefined ? {} : { imagePrompt }),
+        home: { fileName: "home.png", data: PNG_SAMPLE, mediaType: "image/png" },
+      });
+      assert.equal(result.status, 201);
+      return (await result.json()) as OutfitRecord;
+    };
+    const added = await makeOutfit("针织裙", "  白色针织裙  ");
+    const existing = await makeOutfit("常服");
+    assert.equal(added.imagePrompt, "白色针织裙");
+    const replace = (outfit: OutfitRecord, prompt: string, expectedPrompt: string | null) => configFetch(
+      `${base}/v1/roles/${fixture.roleId}/appearance/outfits/${outfit.outfitId}/image-prompt`,
+      { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ prompt, expectedPrompt }) },
+    );
+    assert.equal((await replace(existing, "橙色外套", null)).status, 200);
+    assert.equal((await replace(existing, "灰色外套", null)).status, 409);
+    assert.equal((await replace(existing, "橙色外套", null)).status, 200);
+    fixture.app.roleAccess.withStore(fixture.roleId, storage => {
+      const store = new SceneImageSettingsStore(storage.business.db, fixture.roleId);
+      assert.equal(store.get(), null);
+      assert.deepEqual(store.listOutfitPrompts(), {
+        [added.outfitId]: "白色针织裙",
+        [existing.outfitId]: "橙色外套",
+      });
+      const saved = store.save({
+        serviceId: "service-1", modelType: "text2img", modelPath: "moss",
+        basePrompt: "", negativePrompt: "", outfitPrompts: { [added.outfitId]: "" },
+        width: 1024, height: 1024, steps: 20, cfg: 4, sampler: "euler",
+        scheduler: "normal", seed: null, workflow: null, outputNodeId: null,
+      }, new Date().toISOString());
+      assert.deepEqual(saved.outfitPrompts, { [existing.outfitId]: "橙色外套" });
+    });
+    assert.equal((await replace(existing, "灰色外套", "橙色外套")).status, 200);
+    const listed = fixture.app.services.appearance.list(fixture.roleId).items;
+    assert.deepEqual(listed.map(item => item.imagePrompt), [null, "灰色外套"]);
+    assert.equal(listed[1]?.home?.assetId, existing.home?.assetId);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("保存旧生图草稿保留未编辑的新导入提示词，同一服饰发生冲突时报错", async () => {
+  const fixture = createFixtureWithModel(new ScriptedChatModel([]));
+  try {
+    const { app, roleId } = fixture;
+    const outfit = await app.services.appearance.importOutfit(roleId, { name: "常服" });
+    const image = app.services.imageServices.create({
+      name: "离线测试服务",
+      config: { protocol: "comfyui", baseUrl: "http://127.0.0.1:1" },
+    });
+    const port = await listen(app.server, 0, "127.0.0.1");
+    const save = (body: Record<string, unknown>) => configFetch(
+      `http://127.0.0.1:${port}/v1/roles/${roleId}/scene-image`,
+      { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) },
+    );
+    const base = { serviceId: image.serviceId, modelType: "text2img", modelPath: "moss", outfitPrompts: {} };
+    assert.equal((await save(base)).status, 200);
+    app.services.appearance.importOutfitPrompt(roleId, outfit.outfitId, "橙色外套", null);
+
+    const staleDraft = { ...base, width: 1088, baseOutfitPrompts: {} };
+    assert.equal((await save(staleDraft)).status, 200);
+    const current = app.services.sceneImageSettings.get(roleId).settings;
+    assert.equal(current?.width, 1088);
+    assert.equal(current?.outfitPrompts[outfit.outfitId], "橙色外套");
+
+    const conflicted = await save({ ...staleDraft, width: 1152, outfitPrompts: { [outfit.outfitId]: "白色外套" } });
+    assert.equal(conflicted.status, 409);
+    const body = await conflicted.json() as { error: { code: string; details: unknown } };
+    assert.equal(body.error.code, "OUTFIT_PROMPT_CHANGED");
+    assert.deepEqual(body.error.details, { outfitId: outfit.outfitId, currentPrompt: "橙色外套" });
+    assert.equal(app.services.sceneImageSettings.get(roleId).settings?.width, 1088);
+
+    assert.equal((await save({ ...staleDraft, baseOutfitPrompts: { [outfit.outfitId]: "橙色外套" } })).status, 200);
+    assert.deepEqual(app.services.sceneImageSettings.get(roleId).settings?.outfitPrompts, {});
+  } finally {
+    await fixture.close();
   }
 });
 

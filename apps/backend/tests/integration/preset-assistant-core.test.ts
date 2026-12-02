@@ -1457,7 +1457,7 @@ test("包1：任务用量汇总跨轮累计、保留失败前 usage、严格排�
   }
 });
 
-test("包1：夏澄默认预置服饰资源（日常常服与时序织梦）真实加载、激活默认项并同步中文展示名", async () => {
+test("包1：夏澄只加载日常常服，激活默认项并同步中文展示名", async () => {
   const root = tempRoot();
   const config = parseBackendConfig([
     "--app-root",
@@ -1482,18 +1482,13 @@ test("包1：夏澄默认预置服饰资源（日常常服与时序织梦）真�
     );
     assert.equal(outfitsRes.status, 200);
     const outfits = outfitsRes.body.items as OutfitRecord[];
-    assert.equal(outfits.length, 2);
+    assert.equal(outfits.length, 1);
 
     const daily = outfits.find((item) => item.name === "日常常服");
-    const weaver = outfits.find((item) => item.name === "时序织梦");
     assert.ok(daily);
-    assert.ok(weaver);
     assert.equal(daily.isPreset, true);
-    assert.equal(weaver.isPreset, true);
     assert.ok(daily.home);
-    assert.ok(weaver.home);
     assert.equal(daily.sprites.length, 19);
-    assert.equal(weaver.sprites.length, 19);
     assert.equal(
       app.services.roles.getState(builtin.roleId).state.outfitId,
       daily.outfitId,
@@ -1501,22 +1496,17 @@ test("包1：夏澄默认预置服饰资源（日常常服与时序织梦）真�
 
     const dailySmile = daily.sprites.find((item) => item.fileName === "smile.png");
     const dailyHair = daily.sprites.find((item) => item.fileName === "hair_tuck.png");
-    const weaverReserved = weaver.sprites.find((item) => item.fileName === "reserved.png");
     assert.equal(dailySmile?.displayName, "温暖微笑");
     assert.equal(dailyHair?.displayName, "整理发丝");
-    assert.equal(weaverReserved?.displayName, "不悦");
-
-    for (const outfit of [daily, weaver]) {
-      const homeResp = await fetch(
-        `${baseUrl}/v1/roles/${builtin.roleId}/appearance/assets/${outfit.home!.assetId}`,
-      );
-      assert.equal(homeResp.status, 200);
-      assert.equal(homeResp.headers.get("content-type"), "image/png");
-      const homeBytes = Buffer.from(await homeResp.arrayBuffer());
-      assert.ok(homeBytes.length > 100_000);
-    }
+    const homeResp = await fetch(
+      `${baseUrl}/v1/roles/${builtin.roleId}/appearance/assets/${daily.home.assetId}`,
+    );
+    assert.equal(homeResp.status, 200);
+    assert.equal(homeResp.headers.get("content-type"), "image/png");
+    const homeBytes = Buffer.from(await homeResp.arrayBuffer());
+    assert.ok(homeBytes.length > 100_000);
     const spriteResp = await fetch(
-      `${baseUrl}/v1/roles/${builtin.roleId}/appearance/assets/${weaver.sprites[0]!.assetId}`,
+      `${baseUrl}/v1/roles/${builtin.roleId}/appearance/assets/${daily.sprites[0]!.assetId}`,
     );
     assert.equal(spriteResp.status, 200);
     assert.equal(spriteResp.headers.get("content-type"), "image/png");

@@ -14,6 +14,58 @@ const image = (relativePath) => ({
 const byId = (entries, id) => entries.find((entry) => entry.id === id);
 const reasonsFor = (skipped) => skipped.map((item) => item.reason).sort();
 
+test("服饰的源配置可以匹配已有预置、设置名称或排除整套素材", async () => {
+  const { applyOutfitImportMetadata, scanAppearanceFolder, planOutfitImport } = await load();
+  const metadata = (id, body) => ({
+    relativePath: `测试角色/outfits/${id}/import.json`,
+    file: new File([body], "import.json"),
+  });
+  const files = [
+    image("测试角色/standees/01_daily/home.png"),
+    image("测试角色/outfits/01_daily/prompt.txt"),
+    metadata("01_daily", '{"presetKey":"default","name":"源名称"}'),
+    image("测试角色/standees/02_archive/home.png"),
+    image("测试角色/expressions/02_archive/smile.png"),
+    image("测试角色/outfits/02_archive/prompt.txt"),
+    metadata("02_archive", '{"import":false}'),
+    image("测试角色/standees/03_invalid/home.png"),
+    metadata("03_invalid", '{"import":"false"}'),
+  ];
+  const main = await applyOutfitImportMetadata(scanAppearanceFolder(files), new Map([["default", "已改名的常服"]]));
+  const plans = planOutfitImport(main.entries, { existingNames: ["已改名的常服"] });
+  assert.deepEqual(plans.map(plan => [plan.name, plan.status, plan.promptFiles.length]), [["已改名的常服", "duplicate", 1]]);
+  assert.equal(main.skipped.filter(item => item.reason === "OUTFIT_IMPORT_DISABLED").length, 1);
+  assert.deepEqual(main.issues, [{ code: "INVALID_OUTFIT_IMPORT_METADATA", id: "03_invalid" }]);
+  const unmatched = await applyOutfitImportMetadata(scanAppearanceFolder(files), new Map());
+  assert.deepEqual(unmatched.entries.map(entry => entry.name), ["源名称"]);
+});
+
+test("服饰提示词按目录匹配，跨立绘与差分归并时保留，锚点图片仍跳过", async () => {
+  const { scanAppearanceFolder, mergeOutfitEntries, readOutfitPrompt } = await load();
+  const file = new File(["\uFEFF  白色针织裙\n"], "prompt.txt");
+  const result = scanAppearanceFolder([
+    image("千叶/standees/06_white_knit_barelegs/main.png"),
+    image("千叶/expressions/06_white_knit/smile.png"),
+    image("千叶/outfits/06_white_knit_barelegs/anchor.png"),
+    { relativePath: "千叶/outfits/06_white_knit/prompt.txt", file },
+    { relativePath: "千叶/outfits/unmatched/prompt.txt", file },
+  ]);
+  const merged = mergeOutfitEntries(result.entries, result.suggestedMerges);
+  assert.deepEqual(merged[0].promptFiles, [file]);
+  assert.deepEqual(result.skipped.map(item => item.reason), ["OUTFITS_SKIPPED"]);
+  assert.deepEqual(result.issues, [{ code: "UNMATCHED_OUTFIT_PROMPT", id: "unmatched" }]);
+  assert.equal(await readOutfitPrompt(file), "白色针织裙");
+  assert.equal(await readOutfitPrompt(new File([new Uint8Array([0xff])], "prompt.txt")), null);
+  assert.equal(await readOutfitPrompt(new File(["字".repeat(1001)], "prompt.txt")), null);
+
+  const legacy = scanAppearanceFolder([
+    image("夏澄/outfits/常服/home.png"),
+    { relativePath: "夏澄/outfits/常服/prompt.txt", file },
+  ]);
+  assert.equal(legacy.format, "legacy");
+  assert.deepEqual(legacy.entries[0].promptFiles, [file]);
+});
+
 test("千叶：识别 standees 与 expressions，按同名配对，跳过 outfits 锚点", async () => {
   const { scanAppearanceFolder } = await load();
   const result = scanAppearanceFolder([

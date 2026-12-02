@@ -40,6 +40,7 @@ export const ROLE_HOT_CONFIG_WRITES: ReadonlySet<string> = new Set([
   "PUT /v1/roles/:roleId/scene-image",
   "PUT /v1/roles/:roleId/scene-image/outfits/:outfitId/reference",
   "POST /v1/roles/:roleId/appearance/outfits",
+  "PUT /v1/roles/:roleId/appearance/outfits/:outfitId/image-prompt",
   "PATCH /v1/roles/:roleId/appearance/outfits/:outfitId",
   "POST /v1/roles/:roleId/appearance/outfits/:outfitId/home",
   "POST /v1/roles/:roleId/appearance/outfits/:outfitId/sprites",

@@ -302,7 +302,9 @@ export const probeImageServiceSchema = imageServiceDraftSchema
   })
   .strict();
 
-export const sceneImageSettingsBodySchema = sceneImageSettingsSchema;
+export const sceneImageSettingsBodySchema = sceneImageSettingsSchema.extend({
+  baseOutfitPrompts: sceneImageSettingsCandidateShape.outfitPrompts.optional(),
+});
 
 export const sceneImageProbeBodySchema = z
   .object({

@@ -21,9 +21,10 @@ export interface OutfitRecord {
   roleId: string;
   name: string;
   description: string | null;
+  imagePrompt?: string | null;
   /** 是否为系统随应用预置的服饰，仅标记来源。 */
   isPreset: boolean;
-  /** 系统预置来源目录标识（如 "default" / "02_weaver"）；用户自定义服饰为 null。 */
+  /** 系统预置来源目录标识；用户自定义服饰为 null。 */
   presetKey: string | null;
   home: OutfitAssetRecord | null;
   sprites: OutfitAssetRecord[];

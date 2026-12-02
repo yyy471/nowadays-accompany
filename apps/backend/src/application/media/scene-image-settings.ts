@@ -273,7 +273,7 @@ export class SceneImageSettingsService {
     };
   }
 
-  save(roleId: string, input: SceneImageSettingsInput): SceneImageSettingsView {
+  save(roleId: string, input: SceneImageSettingsInput, baseOutfitPrompts?: Record<string, string>): SceneImageSettingsView {
     this.roleAccess.requireReady(roleId);
     const existingServiceId = this.read(roleId)?.serviceId;
     this.mediaMaintenance?.assertAvailable('image', existingServiceId);
@@ -301,6 +301,7 @@ export class SceneImageSettingsService {
       new SceneImageSettingsStore(storage.business.db, roleId).save(
         input,
         this.now().toISOString(),
+        baseOutfitPrompts,
       ),
     );
     this.mediaMaintenance?.syncBinding(roleId, "image", input.serviceId);

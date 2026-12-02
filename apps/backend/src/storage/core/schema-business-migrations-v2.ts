@@ -620,6 +620,8 @@ function migrateBusinessV40(db: Database.Database): void {
   }
 }
 
+const BUSINESS_V41_SQL = "ALTER TABLE outfits ADD COLUMN pending_image_prompt TEXT;";
+
 export function openBusinessDatabase(
   dbPath: string,
   options: DatabaseOpenOptions = {},
@@ -627,7 +629,7 @@ export function openBusinessDatabase(
   return openVersionedDatabase(
     dbPath,
     BUSINESS_SCHEMA_VERSION,
-    BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL + BUSINESS_V34_SQL + BUSINESS_V35_SQL + BUSINESS_V36_SQL + BUSINESS_V37_STREAM_SQL + BUSINESS_V38_SQL + BUSINESS_V39_SQL + BUSINESS_V40_SQL,
+    BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL + BUSINESS_V34_SQL + BUSINESS_V35_SQL + BUSINESS_V36_SQL + BUSINESS_V37_STREAM_SQL + BUSINESS_V38_SQL + BUSINESS_V39_SQL + BUSINESS_V40_SQL + BUSINESS_V41_SQL,
     {
       1: (db) => {
         db.exec(BUSINESS_V2_SQL);
@@ -692,6 +694,7 @@ export function openBusinessDatabase(
       37: migrateBusinessV38,
       38: (db) => addColumnIfMissing(db, "windows", "dialogue_preset_json", "TEXT"),
       39: migrateBusinessV40,
+      40: (db) => addColumnIfMissing(db, "outfits", "pending_image_prompt", "TEXT"),
     },
     BUSINESS_TABLES,
     BUSINESS_INDEXES,

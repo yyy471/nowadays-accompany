@@ -105,7 +105,7 @@ export function createImageForm(settings: ImageSettingsView | null | undefined):
   };
 }
 
-/** 空字符串的服饰提示词不提交，避免把「清空」当成一条空配置存下来。 */
+/** 序列化时省略空提示词。保存端根据草稿基线识别清空操作。 */
 export function toImagePayload(form: ImageForm): ImageSettingsView {
   const outfitPrompts: Record<string, string> = {};
   for (const [outfitId, text] of Object.entries(form.outfitPrompts ?? {})) {

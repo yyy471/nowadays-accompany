@@ -91,7 +91,7 @@ const server = http.createServer((req, res) => {
     return respond();
   }
   if (p.endsWith('/appearance/outfits')) return json(res, { items: wardrobes[role?.roleId] || [] });
-  const outfitMatch = /\/appearance\/outfits\/([^/]+)(?:\/(home|sprites)(?:\/([^/]+))?)?$/.exec(p);
+  const outfitMatch = /\/appearance\/outfits\/([^/]+)(?:\/(home|sprites|image-prompt)(?:\/([^/]+))?)?$/.exec(p);
   if (outfitMatch && role) {
     const list = wardrobes[role.roleId], outfit = list.find(item => item.outfitId === outfitMatch[1]);
     if (!outfit) return json(res, { error: { message: '服饰不存在' } }, 404);
@@ -99,6 +99,16 @@ const server = http.createServer((req, res) => {
     if (!outfitMatch[2] && req.method === 'PATCH') { let body = ''; req.on('data', chunk => body += chunk); return req.on('end', () => { outfit.name = JSON.parse(body).name; json(res, outfit); }); }
     if (!outfitMatch[2] && req.method === 'DELETE') { if (list.length === 1) return json(res, { error: { code: 'LAST_OUTFIT_REQUIRED', message: '至少保留一套服饰' } }, 409); list.splice(list.indexOf(outfit), 1); return json(res, { outfitId: outfit.outfitId, removedAssets: 0, retainedAssets: 1 }); }
     if (outfitMatch[2] === 'home' && req.method === 'POST') { req.resume(); outfit.home = { assetId: 'home-new' }; return json(res, outfit.home, 201); }
+    if (outfitMatch[2] === 'image-prompt' && req.method === 'PUT') {
+      let body = '';
+      req.on('data', chunk => body += chunk);
+      return req.on('end', () => {
+        const { prompt, expectedPrompt } = JSON.parse(body);
+        if (expectedPrompt !== (outfit.imagePrompt ?? null)) return json(res, { error: { code: 'OUTFIT_PROMPT_CHANGED' } }, 409);
+        outfit.imagePrompt = prompt;
+        json(res, outfit);
+      });
+    }
     if (outfitMatch[2] === 'sprites' && outfitMatch[3] && req.method === 'DELETE') { outfit.sprites = outfit.sprites.filter(item => item.assetId !== outfitMatch[3]); return json(res, { assetId: outfitMatch[3], retained: true }); }
   }
   if (p.includes('/appearance/assets/')) { res.writeHead(200, { 'content-type': 'image/png' }); return res.end(fs.readFileSync(xiachengPortraitFixture)); }
@@ -465,6 +475,39 @@ async function run() {
     return selected.current === 'page' && selected.hovered && selected.transform === 'none';
   });
   await cmd('Emulation.setEmulatedMedia', { features: [{ name:'prefers-reduced-motion', value:'reduce' }] });
+  await until(() => ev("!!document.querySelector('.nd-appearance input[webkitdirectory]')"));
+  const scanOutfitPrompt = text => ev(`(() => {
+    const input = document.querySelector('.nd-appearance input[webkitdirectory]');
+    const transfer = new DataTransfer();
+    for (const [relativePath, content] of [
+      ['角色/standees/source-outfit/home.png', 'fixture'],
+      ['角色/outfits/source-outfit/import.json', '{"name":"测试立绘"}'],
+      ['角色/outfits/source-outfit/prompt.txt', ${JSON.stringify(text)}],
+      ['角色/standees/excluded/home.png', 'fixture'],
+      ['角色/outfits/excluded/import.json', '{"import":false}'],
+    ]) {
+      const file = new File([content], relativePath.split('/').at(-1));
+      Object.defineProperty(file, 'webkitRelativePath', { value: relativePath });
+      transfer.items.add(file);
+    }
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  const confirmPrompt = "document.querySelector('.nd-import .nd-appearance-actions button')";
+  await scanOutfitPrompt('白色针织衫');
+  await until(() => ev("document.querySelector('.nd-import-prompt')?.textContent.includes('白色针织衫')"));
+  assert.equal(await ev("document.querySelectorAll('.nd-import-item').length"), 1);
+  await ev(`${confirmPrompt}.click()`);
+  await until(() => ev("!document.querySelector('.nd-import')"));
+  assert.equal(wardrobes.a[0].imagePrompt, '白色针织衫');
+  await scanOutfitPrompt('橙色夹克');
+  await until(() => ev("!!document.querySelector('.nd-import-prompt-replace input')"));
+  assert.equal(await ev(`${confirmPrompt}.disabled`), true);
+  await ev("document.querySelector('.nd-import-prompt-replace input').click()");
+  await ev(`${confirmPrompt}.click()`);
+  await until(() => ev("!document.querySelector('.nd-import')"));
+  assert.equal(wardrobes.a[0].imagePrompt, '橙色夹克');
+  assert.equal(wardrobes.a[0].home.assetId, 'home-1');
   await mouse('mouseMoved', await tabGeometry('设定'));
   const reducedBefore = await tabGeometry('模型');
   await mouse('mouseMoved', reducedBefore);

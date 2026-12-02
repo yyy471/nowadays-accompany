@@ -11,6 +11,7 @@ import {
 } from "../../storage/media/appearance-store.js";
 import type { RoleStorage } from "../../storage/core/role-storage.js";
 import { detectImageFormat } from "../media/image-inspect.js";
+import type { AppearanceService } from "../media/appearance-service.js";
 import type { RoleService } from "./role-service.js";
 
 export { XIA_CHENG_BUILTIN_KEY };
@@ -27,6 +28,7 @@ export const XIA_CHENG_DEFAULT_DEFINITION_TEXT = [
 export interface EnsurePresetAssistantDeps {
   appStore: AppStore;
   roleService: RoleService;
+  appearance: AppearanceService;
   presetAssetsDir: string;
   now?: () => Date;
 }
@@ -39,10 +41,13 @@ interface PresetOutfitSource {
   sprites: Array<{ fileName: string; displayName: string; data: Buffer }>;
 }
 
-/** 首次初始化及失败恢复时播种，就绪后完全保留用户维护的外壳。 */
+/** 首次初始化及失败恢复时播种，就绪后仅清理已退役的系统套装。 */
 export function ensurePresetAssistant(deps: EnsurePresetAssistantDeps): RoleIndexRecord {
   let index = deps.appStore.getRoleIndexByBuiltinKey(XIA_CHENG_BUILTIN_KEY);
-  if (index?.initStatus === "ready") return index;
+  if (index?.initStatus === "ready") {
+    reconcilePresetOutfitCatalog(deps, index.roleId);
+    return index;
+  }
   if (index === null) {
     const roleId = randomUUID();
     index = deps.appStore.createRoleIndex({
@@ -67,7 +72,18 @@ export function ensurePresetAssistant(deps: EnsurePresetAssistantDeps): RoleInde
       now: (deps.now?.() ?? new Date()).toISOString(),
     });
   });
+  reconcilePresetOutfitCatalog(deps, roleId);
   return deps.appStore.getRoleIndex(roleId)!;
+}
+
+function reconcilePresetOutfitCatalog(deps: EnsurePresetAssistantDeps, roleId: string): void {
+  try {
+    const catalog = readPresetOutfitCatalog(presetOutfitsRoot(deps.presetAssetsDir));
+    if (catalog) deps.appearance.retireUnlistedPresetOutfits(roleId, catalog);
+  } catch (error) {
+    // 退役是可重试的维护动作，主角色库异常时仍允许其他角色启动。
+    console.warn("PRESET_OUTFIT_RETIRE_DEFERRED", roleId, error);
+  }
 }
 
 function syncPresetOutfits(input: {
@@ -136,11 +152,7 @@ function syncPresetOutfits(input: {
           assets,
           now: input.now,
         });
-        if (defaultOutfitId === null && source.slug === "default") {
-          defaultOutfitId = created.outfitId;
-        } else if (defaultOutfitId === null) {
-          defaultOutfitId = created.outfitId;
-        }
+        defaultOutfitId ??= created.outfitId;
       } catch (error) {
         cleanupFiles(writtenFiles);
         throw error;
@@ -162,11 +174,7 @@ function syncPresetOutfits(input: {
       source,
       now: input.now,
     });
-    if (defaultOutfitId === null && source.slug === "default") {
-      defaultOutfitId = existingPreset.outfitId;
-    } else if (defaultOutfitId === null) {
-      defaultOutfitId = existingPreset.outfitId;
-    }
+    defaultOutfitId ??= existingPreset.outfitId;
   }
 
   if (
@@ -344,15 +352,11 @@ function resolveNonConflictingPresetName(
 }
 
 function scanPresetOutfitSources(presetAssetsDir: string): PresetOutfitSource[] {
-  const outfitsRoot = path.join(
-    presetAssetsDir,
-    XIA_CHENG_BUILTIN_KEY,
-    "outfits",
-  );
+  const outfitsRoot = presetOutfitsRoot(presetAssetsDir);
   if (!fs.existsSync(outfitsRoot)) {
     return [];
   }
-  const entries = fs
+  const entries = readPresetOutfitCatalog(outfitsRoot) ?? fs
     .readdirSync(outfitsRoot, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
     .map((entry) => entry.name)
@@ -379,6 +383,24 @@ function scanPresetOutfitSources(presetAssetsDir: string): PresetOutfitSource[] 
   return results;
 }
 
+function presetOutfitsRoot(presetAssetsDir: string): string {
+  return path.join(presetAssetsDir, XIA_CHENG_BUILTIN_KEY, "outfits");
+}
+
+/** 只有声明且完整的目录清单才允许对比已安装的系统服饰。 */
+function readPresetOutfitCatalog(root: string): string[] | null {
+  const file = path.join(root, "catalog.json");
+  if (!fs.existsSync(file)) return null;
+  const data = JSON.parse(fs.readFileSync(file, "utf8")) as { outfits?: unknown } | null;
+  const keys = data?.outfits;
+  if (!Array.isArray(keys) || keys.length === 0 || new Set(keys).size !== keys.length ||
+      !keys.every(key => typeof key === "string" && /^[\p{L}\p{N}_-]+$/u.test(key) &&
+        fs.statSync(path.join(root, key), { throwIfNoEntry: false })?.isDirectory())) {
+    throw new Error("INVALID_PRESET_OUTFIT_CATALOG");
+  }
+  return keys;
+}
+
 function readPresetOutfitManifest(
   dir: string,
   slug: string,
@@ -387,12 +409,10 @@ function readPresetOutfitManifest(
   description: string | null;
   spriteNames: Record<string, string>;
 } {
-  const defaultName = slug === "default" ? "日常常服" : slug;
-  const defaultDesc =
-    slug === "default" ? "夏澄的系统预置日常服饰。" : null;
+  const fallback = { name: slug, description: null, spriteNames: {} };
   const manifestPath = path.join(dir, "manifest.json");
   if (!fs.existsSync(manifestPath)) {
-    return { name: defaultName, description: defaultDesc, spriteNames: {} };
+    return fallback;
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as {
@@ -403,13 +423,11 @@ function readPresetOutfitManifest(
     const name =
       typeof parsed.name === "string" && parsed.name.trim().length > 0
         ? parsed.name.trim().slice(0, 100)
-        : defaultName;
+        : fallback.name;
     const description =
       typeof parsed.description === "string"
         ? parsed.description.trim().slice(0, 500) || null
-        : parsed.description === null
-          ? null
-          : defaultDesc;
+        : null;
     const spriteNames: Record<string, string> = {};
     if (
       parsed.spriteNames !== null &&
@@ -431,7 +449,7 @@ function readPresetOutfitManifest(
     }
     return { name, description, spriteNames };
   } catch {
-    return { name: defaultName, description: defaultDesc, spriteNames: {} };
+    return fallback;
   }
 }
 

@@ -69,6 +69,9 @@
    - **外观衣柜**：
      - `POST /v1/roles/:roleId/appearance/outfits`、`PATCH /v1/roles/:roleId/appearance/outfits/:outfitId`、`POST /v1/roles/:roleId/appearance/outfits/:outfitId/home`、`DELETE /v1/roles/:roleId/appearance/outfits/:outfitId`、`POST /v1/roles/:roleId/appearance/outfits/:outfitId/sprites`、`DELETE /v1/roles/:roleId/appearance/outfits/:outfitId/sprites/:assetId`、`DELETE /v1/roles/:roleId/appearance/outfits/:outfitId/home/:assetId`。
      - 服饰 PATCH 可附带 `assetNames`（素材 ID 至显示名的映射），与名称、说明同时提交。上传单张差分时可附带 `replaceAssetId` 替换指定差分。立绘与差分的历史引用沿用原素材，删除服饰仍须至少保留一套。
+     - 角色素材导入读取 `outfits/<服饰标识>/prompt.txt`（UTF-8，文件至多 4 KiB，去首尾空白后 1～1000 字符），随立绘与差分归并。预览标明对应服饰。同名服饰保留原有图片，可补填提示词，已有内容可逐套勾选替换。提示词先于生图服务配置导入时，首次保存生图配置会接收这些提示词。
+     - 新增服饰的 multipart 请求可传 `imagePrompt`。更新同名服饰只调用热写入 `PUT /v1/roles/:roleId/appearance/outfits/:outfitId/image-prompt`，请求同时携带 `prompt` 和预览时的 `expectedPrompt`（空值为 `null`）。并发更新返回 `409 OUTFIT_PROMPT_CHANGED`。
+     - 源文件夹可在 `outfits/<服饰标识>/import.json` 声明可选的 `name`、`presetKey` 和 `import`。已有衣柜中匹配 `presetKey` 的系统预置优先使用其当前名称，其次使用源配置名称或目录名。`import: false` 排除整套源素材。配置文件须为 UTF-8 JSON，至多 4 KiB，格式错误时该套跳过并在预览提示。
 
 2. **全局语音／生图服务写入**：
    - `PATCH` 和 `DELETE /v1/voice-services/:serviceId`、`/v1/image-services/:serviceId` 由服务维护协调器按当前依赖处理。`GLOBAL_CONFIG_WRITES` 现为空，后端这四条路由允许无关角色继续活动。见 [§3.2.1](#321-语音生图服务维护窗口)。

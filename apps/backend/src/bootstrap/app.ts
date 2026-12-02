@@ -719,6 +719,7 @@ function assembleBackendApp(
     const seat = ensurePresetAssistant({
       appStore,
       roleService,
+      appearance: appearanceService,
       presetAssetsDir: config.presetAssetsDir,
       now,
     });

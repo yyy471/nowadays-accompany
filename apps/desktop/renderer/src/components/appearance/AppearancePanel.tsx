@@ -4,7 +4,7 @@ import { flushSync } from 'react-dom';
 import { api, apiUpload, ApiError } from '../../api';
 import type { Outfit, OutfitAsset, RoleStateResponse } from '../../types';
 import { appearanceAssetUrl } from '../../types';
-import { Button, createMotionScope, Field, Input, Select, useMotionPolicy } from '../../ui';
+import { Button, Checkbox, createMotionScope, Field, Input, Select, useMotionPolicy } from '../../ui';
 import { PhotoDevelopment, PhotoImage } from '../../ui/photo-development';
 import { Sheet } from '../config/sheet/Sheet';
 import { animateSheetExit } from '../config/sheet/sheet-motion';
@@ -15,9 +15,11 @@ import { useWrite } from '../config/write-runner';
 import { T22, T25, T27, T29, T31, T36 } from '../config/config-texts';
 import { announceLive } from '../../ui/live-announcer';
 import {
+  applyOutfitImportMetadata,
   markImportedPlans,
   mergeOutfitEntries,
   planOutfitImport,
+  readOutfitPrompt,
   scanAppearanceFolder,
   summarizeOutfitPlan,
   type AppearanceImportPlan,
@@ -53,6 +55,7 @@ const SKIP_REASON_LABELS: Record<string, string> = {
   OUTFITS_SKIPPED: 'outfits 锚点目录',
   OUTSIDE_SOURCE: '素材目录外',
   UNRECOGNIZED: '无法归类',
+  OUTFIT_IMPORT_DISABLED: '源配置排除的服饰',
 };
 
 /** 纸笺内的编辑草稿：服饰名称、说明与素材显示名走草稿，其余素材操作即时写入。 */
@@ -132,6 +135,9 @@ export function AppearancePanel({
   const [merges, setMerges] = useState<Record<string, string>>({});
   const [renames, setRenames] = useState<Record<string, string>>({});
   const [homePicks, setHomePicks] = useState<Record<string, number>>({});
+  const [promptTexts, setPromptTexts] = useState(new Map<File, string | null>());
+  const [promptReplacements, setPromptReplacements] = useState<Record<string, string>>({});
+  const scanSequence = useRef(0);
   /** 按套保存上次导入失败原因；刷新列表后仍保留，重试成功才清除（283 §4 R09）。 */
   const [importFailures, setImportFailures] = useState<Record<string, string>>({});
   /** 本轮已确认上传成功的套；列表刷新失败时仍据此只重试未成功的套（283 §5 R09）。 */
@@ -171,6 +177,7 @@ export function AppearancePanel({
     let active = true;
     setItems([]); setError(''); setReadError(''); setLoading(true);
     setScan(null); setMerges({}); setRenames({}); setHomePicks({}); setImportFailures({}); setImportedIds({});
+    setPromptTexts(new Map()); setPromptReplacements({});
     void api<{ items: Outfit[] }>(`/v1/roles/${encodeURIComponent(roleId)}/appearance/outfits`).then(result => {
       if (!active) return;
       setItems(result.items);
@@ -195,6 +202,19 @@ export function AppearancePanel({
   }, [scan, merges, renames, items, importedIds]);
 
   const summary = useMemo(() => summarizeOutfitPlan(plans), [plans]);
+  const promptPlans = plans.map(plan => {
+    const files = plan.promptFiles ?? [];
+    const texts = new Set(files.map(file => promptTexts.get(file) ?? null));
+    const text = texts.size === 1 ? [...texts][0] : null;
+    const target = plan.status === 'duplicate' ? items.find(item => item.name === plan.name) : undefined;
+    const current = target?.imagePrompt ?? null;
+    const selection = target && current && text && current !== text
+      ? JSON.stringify([target.outfitId, current, text]) : null;
+    const replace = selection !== null && promptReplacements[plan.id] === selection;
+    return { plan, target, text, current, selection, replace, invalid: files.length > 0 && !text };
+  });
+  const promptUpdates = promptPlans.filter(({ plan, target, text, current, replace }) =>
+    !importedIds[plan.id] && target && text && (current === null || replace));
 
   // 缩略图只跟随扫描结果重建，改名和归并不会让图片重新解码。
   const thumbs = useMemo(() => {
@@ -211,23 +231,33 @@ export function AppearancePanel({
     for (const url of thumbs.values()) URL.revokeObjectURL(url);
   }, [thumbs]);
 
-  const scanFolder = (files: FileList | null) => {
+  const scanFolder = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
+    const sequence = ++scanSequence.current;
+    const token = roleToken.current;
     const entries = [...files].map(file => ({
       relativePath: (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name,
       file,
     }));
-    const result = scanAppearanceFolder(entries);
+    if (folderInput.current) folderInput.current.value = '';
+    const presetNames = new Map(items.flatMap(item =>
+      item.isPreset && item.presetKey ? [[item.presetKey, item.name] as const] : []));
+    const result = await applyOutfitImportMetadata(scanAppearanceFolder(entries), presetNames);
+    const promptFiles = result.entries.flatMap(entry => entry.promptFiles ?? []);
+    const read = await Promise.all(promptFiles.map(async file => [file, await readOutfitPrompt(file)] as const));
+    if (isStale(token) || sequence !== scanSequence.current) return;
+    setPromptTexts(new Map(read)); setPromptReplacements({});
     setScan(result); setMerges(result.suggestedMerges); setRenames({}); setHomePicks({});
     setImportFailures({}); setImportedIds({});
     setError('');
-    if (folderInput.current) folderInput.current.value = '';
     if (result.entries.length === 0) {
       setError('请选择包含 standees 或 expressions 的角色素材文件夹。');
     }
   };
 
   const cancelScan = () => {
+    scanSequence.current += 1;
+    setPromptTexts(new Map()); setPromptReplacements({});
     setScan(null); setMerges({}); setRenames({}); setHomePicks({});
     setImportFailures({}); setImportedIds({});
   };
@@ -254,33 +284,42 @@ export function AppearancePanel({
   };
 
   const confirmImport = async () => {
-    const ready = plans.filter(plan => plan.status === 'ready');
-    if (ready.length === 0 || write.busy || !canWrite) return;
+    const ready = [...promptPlans.filter(({ plan }) => plan.status === 'ready'), ...promptUpdates];
+    if (ready.length === 0 || write.busy || importing || !canWrite) return;
     const token = roleToken.current;
     setError('');
     const imported: string[] = [];
+    const updatedPrompts: string[] = [];
     const failed: string[] = [];
     const importedIds: string[] = [];
     const failureDetails: Record<string, string> = {};
     setBusy(true);
     setImporting(true);
     try {
-      for (const plan of ready) {
-        const form = new FormData();
-        form.append('name', plan.name);
-        const home = homeFor(plan);
-        if (home) form.append('home', home, home.name);
-        for (const sprite of plan.sprites) form.append('sprites', sprite, sprite.name);
+      for (const { plan, target, text, current } of ready) {
         const result = await write.runWrite({
           errorMessage,
-          verb: '导入服饰',
+          verb: target ? '导入服饰提示词' : '导入服饰',
           announceSuccess: false,
           commit: async () => {
-            await apiUpload<Outfit>(`/v1/roles/${encodeURIComponent(roleId)}/appearance/outfits`, form);
+            const base = `/v1/roles/${encodeURIComponent(roleId)}/appearance/outfits`;
+            if (target) {
+              await api<Outfit>(`${base}/${encodeURIComponent(target.outfitId)}/image-prompt`, {
+                method: 'PUT', body: { prompt: text, expectedPrompt: current },
+              });
+              return;
+            }
+            const form = new FormData();
+            form.append('name', plan.name);
+            if (text) form.append('imagePrompt', text);
+            const home = homeFor(plan);
+            if (home) form.append('home', home, home.name);
+            for (const sprite of plan.sprites) form.append('sprites', sprite, sprite.name);
+            await apiUpload<Outfit>(base, form);
           },
         });
         if (result.ok) {
-          imported.push(plan.name);
+          (target ? updatedPrompts : imported).push(plan.name);
           importedIds.push(plan.id);
         } else {
           const reason = result.failure.message;
@@ -301,10 +340,11 @@ export function AppearancePanel({
         for (const [id, reason] of Object.entries(failureDetails)) next[id] = reason;
         return next;
       });
-      const duplicates = plans.filter(plan => plan.status === 'duplicate').map(plan => plan.name);
+      const duplicates = plans.filter(plan => plan.status === 'duplicate' && !promptUpdates.some(update => update.plan === plan)).map(plan => plan.name);
       const missing = plans.filter(plan => plan.status === 'ready' && (plan.missingHome || plan.missingSprites)).map(plan => plan.name);
       const parts: string[] = [];
       if (imported.length > 0) parts.push(`已导入 ${imported.length} 套：${imported.join('、')}`);
+      if (updatedPrompts.length > 0) parts.push(`已补充或更新 ${updatedPrompts.length} 套服饰提示词`);
       if (duplicates.length > 0) parts.push(`跳过重名 ${duplicates.length} 套：${duplicates.join('、')}`);
       if (missing.length > 0) parts.push(`缺项待补：${missing.join('、')}`);
       if (failed.length > 0) parts.push(`失败 ${failed.length} 套`);
@@ -400,7 +440,9 @@ export function AppearancePanel({
           body: { name, description: description.length === 0 ? null : description, ...(Object.keys(assetNames).length ? { assetNames } : {}) },
         });
         if (isStale(token)) return;
-        setItems(previous => previous.map(outfit => outfit.outfitId === saved.outfitId ? saved : outfit));
+        setItems(previous => previous.map(outfit => outfit.outfitId === saved.outfitId
+          ? { ...outfit, ...saved }
+          : outfit));
         setDraft(draftOf(saved));
       },
     });
@@ -527,7 +569,7 @@ export function AppearancePanel({
 
   return <div className="nd-appearance">
     <ConfigNotice message={deleteNotice} noticeKey={deleteNoticeKey} tone="success" onDismiss={() => setDeleteNotice('')}/>
-    <input ref={folderInput} type="file" multiple {...folderAttributes} className="nd-visually-hidden" onChange={event => scanFolder(event.target.files)} />
+    <input ref={folderInput} type="file" multiple {...folderAttributes} className="nd-visually-hidden" onChange={event => void scanFolder(event.target.files)} />
 
     {loading ? <div className="config-outfit-grid" aria-busy="true" aria-label="正在读取衣柜">{[0, 1, 2].map(item => <div className="config-outfit-card config-skel" key={item} aria-hidden="true"><div className="config-outfit-thumb"/><i/><i className="short"/></div>)}</div>
       : readError ? <MediaStateRow label="衣柜" loading={false} error={readError} onRetry={() => setReadAttempt(value => value + 1)}/> : <>
@@ -565,12 +607,18 @@ export function AppearancePanel({
     {scan !== null ? <section className="nd-import" aria-label="导入预览">
       <div className="nd-import-summary">
         <b>识别到 {summary.total} 套服饰{scan.root ? `（${scan.root}）` : ''}</b>
-        <small>可导入 {summary.ready} · 重名 {summary.duplicate} · 缺主页图 {summary.missingHome} · 缺差分 {summary.missingSprites} · 差分共 {summary.spriteCount} 张</small>
+        <small>可导入 {summary.ready} 套新服饰{promptUpdates.length > 0 ? ` · 更新 ${promptUpdates.length} 套提示词` : ''} · 重名 {summary.duplicate} · 缺主页图 {summary.missingHome} · 缺差分 {summary.missingSprites} · 差分共 {summary.spriteCount} 张</small>
         {skippedSummary.length > 0 ? <small>已跳过：{skippedSummary.join('、')}</small> : null}
         {scan.issues.some(issue => issue.code === 'MULTIPLE_ROOTS') ? <small className="nd-import-warn">文件夹中有多个角色，本次只预览第一个角色的服饰。</small> : null}
+        {scan.issues.filter(issue => issue.code === 'UNMATCHED_OUTFIT_PROMPT').map(issue =>
+          <small key={issue.id} className="nd-import-warn">提示词未找到对应服饰：{issue.id}</small>
+        )}
+        {scan.issues.filter(issue => issue.code === 'INVALID_OUTFIT_IMPORT_METADATA').map(issue =>
+          <small key={issue.id} className="nd-import-warn">服饰导入配置格式错误，已跳过：{issue.id}</small>
+        )}
       </div>
       <ul className="nd-import-list">
-        {plans.map(plan => {
+        {promptPlans.map(({ plan, target, text, current, invalid, selection, replace }) => {
           const home = homeFor(plan);
           const thumb = home === null ? undefined : thumbs.get(home);
           const mergeTargets = plans.filter(other => other.id !== plan.id && (
@@ -597,6 +645,19 @@ export function AppearancePanel({
                 {mergeTargets.map(other => <option key={other.id} value={other.id}>{other.name}</option>)}
               </Select> : null}
               {plan.notes.length > 0 ? <small className="nd-import-notes">{plan.notes.join('；')}</small> : null}
+              {invalid ? <small className="nd-import-warn">提示词不符合 UTF-8 文本要求、超过 1000 字，或归并的服饰含不同提示词。本次跳过这套提示词。</small> : null}
+              {text ? <details className="nd-import-prompt">
+                <summary>预览服饰提示词</summary>
+                <small>{text}</small>
+                {current && current !== text ? <div><small>现有提示词：{current}</small></div> : null}
+              </details> : null}
+              {selection && !importedIds[plan.id] ? <label className="nd-import-prompt-replace">
+                <Checkbox checked={replace} disabled={write.busy || importing} onChange={event =>
+                  setPromptReplacements(previous => ({ ...previous, [plan.id]: event.target.checked ? selection : '' }))
+                } />
+                <span>替换这套服饰已有的提示词</span>
+              </label> : null}
+              {target && text && current === null && !importedIds[plan.id] ? <small>确认后补填提示词</small> : null}
               {importFailures[plan.id] ? <small className="nd-import-error" role="alert">上次导入失败：{importFailures[plan.id]}</small> : null}
               {plan.mergedFrom !== undefined && plan.mergedFrom.length > 0
                 ? <button type="button" className="nd-import-undo" onClick={() => undoMerge(plan.id)}>撤销归并</button>
@@ -607,8 +668,8 @@ export function AppearancePanel({
       </ul>
       {importing && <PhotoDevelopment state="pending" pendingLabel="正在导入服饰，相纸显影中…" />}
       <div className="nd-appearance-actions">
-        <Button variant="primary" disabled={write.busy || !canWrite || summary.ready === 0} onClick={() => void confirmImport()}>
-          {write.busy ? '正在导入…' : `确认导入 ${summary.ready} 套`}
+        <Button variant="primary" disabled={write.busy || importing || !canWrite || summary.ready + promptUpdates.length === 0} onClick={() => void confirmImport()}>
+          {write.busy || importing ? '正在导入…' : `确认导入 ${summary.ready + promptUpdates.length} 套`}
         </Button>
         <Button disabled={write.busy} onClick={cancelScan}>取消</Button>
       </div>

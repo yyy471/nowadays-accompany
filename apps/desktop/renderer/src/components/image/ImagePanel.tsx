@@ -81,6 +81,14 @@ function failureText(reason: unknown): string {
   return errorText(reason);
 }
 
+function outfitPromptConflict(reason: unknown): { outfitId: string; currentPrompt: string | null } | null {
+  if (!(reason instanceof ApiError) || reason.code !== 'OUTFIT_PROMPT_CHANGED' ||
+      reason.details === null || typeof reason.details !== 'object') return null;
+  const { outfitId, currentPrompt } = reason.details as Record<string, unknown>;
+  return typeof outfitId === 'string' && (currentPrompt === null || typeof currentPrompt === 'string')
+    ? { outfitId, currentPrompt } : null;
+}
+
 export function ImagePanel({
   roleId,
   active = true,
@@ -304,6 +312,11 @@ export function ImagePanel({
       setOutfits(wardrobe.items);
       setPreviewOutfitId(prev => prev && !wardrobe.items.some(item => item.outfitId === prev) ? '' : prev);
       const baseForm = createImageForm(config.settings);
+      if (!config.settings) {
+        for (const outfit of wardrobe.items) {
+          if (outfit.imagePrompt) baseForm.outfitPrompts[outfit.outfitId] = outfit.imagePrompt;
+        }
+      }
       if (syncSeq === serviceSyncSeq.current) {
         setView(config);
         servicesRef.current = available.items;
@@ -393,6 +406,27 @@ export function ImagePanel({
       .then(wardrobe => {
         if (isStale(token)) return;
         setOutfits(wardrobe.items);
+        setForms(({ form, savedForm }) => {
+          if (!savedForm) return { form, savedForm };
+          const outfitPrompts: Record<string, string> = {};
+          const draftPrompts: Record<string, string> = {};
+          for (const { outfitId, imagePrompt } of wardrobe.items) {
+            const original = savedForm.outfitPrompts[outfitId];
+            const latest = imagePrompt === undefined ? original : imagePrompt;
+            const edited = form.outfitPrompts[outfitId];
+            if ((edited?.trim() ?? '') !== (original?.trim() ?? '')) {
+              if (original) outfitPrompts[outfitId] = original;
+              if (edited !== undefined) draftPrompts[outfitId] = edited;
+            } else if (latest) {
+              outfitPrompts[outfitId] = latest;
+              draftPrompts[outfitId] = latest;
+            }
+          }
+          return {
+            form: { ...form, outfitPrompts: draftPrompts },
+            savedForm: { ...savedForm, outfitPrompts },
+          };
+        });
         const selectedOutfitId = previewOutfitRef.current;
         if (selectedOutfitId && !wardrobe.items.some(item => item.outfitId === selectedOutfitId)) {
           setPreviewOutfitId('');
@@ -561,16 +595,34 @@ export function ImagePanel({
       }
       const saved = await guardWrite(() => api<ImageSettingsViewPayload>(
         `/v1/roles/${encodeURIComponent(roleId)}/scene-image`,
-        { method: 'PUT', body: toImagePayload(submittedForm) },
+        {
+          method: 'PUT',
+          body: { ...toImagePayload(submittedForm), baseOutfitPrompts: savedForm?.outfitPrompts ?? {} },
+        },
       ), '保存生图配置', false);
       if (isStale(token)) return;
       setView(saved);
-      setForms(previous => ({ ...previous, savedForm: submittedForm }));
+      const persisted = createImageForm(saved.settings);
+      setForms(previous => ({
+        form: previous.form === submittedForm ? persisted : { ...previous.form, outfitPrompts: persisted.outfitPrompts },
+        savedForm: persisted,
+      }));
       setShowFieldErrors(false);
       closeNow(undefined, '已保存生图配置');
       onChanged?.();
     } catch (reason) {
-      if (!isStale(token)) setError(failureText(reason));
+      if (isStale(token)) return;
+      const conflict = outfitPromptConflict(reason);
+      if (conflict) {
+        const outfitName = outfits.find(outfit => outfit.outfitId === conflict.outfitId)?.name ?? '该服饰';
+        setForms(previous => ({
+          ...previous,
+          savedForm: previous.savedForm && withOutfitPrompt(previous.savedForm, conflict.outfitId, conflict.currentPrompt ?? ''),
+        }));
+        setError(`「${outfitName}」的提示词已更新。当前内容为${conflict.currentPrompt ? `「${conflict.currentPrompt}」` : '空白'}。草稿已保留，确认替换后可再次保存。`);
+      } else {
+        setError(failureText(reason));
+      }
     } finally {
       if (!isStale(token)) setBusy(false);
     }

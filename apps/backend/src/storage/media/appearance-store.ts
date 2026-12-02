@@ -136,6 +136,12 @@ export class AppearanceStore {
       .run(presetKey, outfitId, this.roleId);
   }
 
+  detachPresetOutfit(outfitId: string, now: string): void {
+    this.db.prepare(
+      "UPDATE outfits SET is_preset = 0, preset_key = NULL, updated_at = ? WHERE role_id = ? AND outfit_id = ? AND deleted_at IS NULL",
+    ).run(now, this.roleId, outfitId);
+  }
+
   /** 当前可用服饰数量；excludeId 用于排除即将删除的一套。 */
   countActiveOutfits(excludeId?: string): number {
     const row = this.db

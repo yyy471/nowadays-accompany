@@ -131,13 +131,13 @@ export function registerImageServiceRoutes(
     "PUT",
     "/v1/roles/:roleId/scene-image",
     async ({ request, params }): Promise<RouteResponse> => {
-      const body = parseBody(
+      const { baseOutfitPrompts, ...body } = parseBody(
         sceneImageSettingsBodySchema,
         await readJsonBody(request),
       );
       return {
         status: 200,
-        body: services.sceneImageSettings.save(params.roleId ?? "", body),
+        body: services.sceneImageSettings.save(params.roleId ?? "", body, baseOutfitPrompts),
       };
     },
   );

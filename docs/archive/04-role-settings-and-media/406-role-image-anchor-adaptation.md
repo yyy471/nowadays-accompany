@@ -82,7 +82,7 @@ curl.exe -s -X POST "http://127.0.0.1:3210/v1/roles/1d8b74a6-3a13-48c3-97c8-33c3
 **定稿对照图**（首行为参考立绘，其后为定稿方案出图）：
 
 - 常服参考：[default/home.png](../../../apps/backend/assets/presets/xiacheng/outfits/default/home.png) → [20](../../../test-results/image-anchor/20-final-desk-default.png) · [21](../../../test-results/image-anchor/21-final-street-default.png)
-- 礼服参考：[02_weaver/home.png](../../../apps/backend/assets/presets/xiacheng/outfits/02_weaver/home.png) → [22](../../../test-results/image-anchor/22-final-hall-weaver.png)
+- 礼服参考：当时的系统预置 `02_weaver/home.png` → [22](../../../test-results/image-anchor/22-final-hall-weaver.png)。该预置已退役。
 
 ### 色彩抽样（辅助证据，不作判据）
 

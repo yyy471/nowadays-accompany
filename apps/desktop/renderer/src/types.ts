@@ -25,7 +25,7 @@ export interface RoleDetail {
 }
 export interface RoleStateResponse { state: Record<string, unknown>; stateVersion: number; updatedAt: string }
 export interface OutfitAsset { assetId: string; outfitId: string; usage: 'home' | 'sprite'; fileName: string; displayName: string; mediaType: string; relativePath: string; createdAt: string; isPreset?: boolean }
-export interface Outfit { outfitId: string; roleId: string; name: string; description: string | null; home: OutfitAsset | null; sprites: OutfitAsset[]; createdAt: string; updatedAt: string; isPreset?: boolean; presetKey?: string | null }
+export interface Outfit { outfitId: string; roleId: string; name: string; description: string | null; imagePrompt?: string | null; home: OutfitAsset | null; sprites: OutfitAsset[]; createdAt: string; updatedAt: string; isPreset?: boolean; presetKey?: string | null }
 export function appearanceAssetUrl(roleId: string, assetId: string): string {
   return `/v1/roles/${encodeURIComponent(roleId)}/appearance/assets/${encodeURIComponent(assetId)}`;
 }

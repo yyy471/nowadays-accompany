@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import { AppError } from "../../domain/errors.js";
 import type {
   SceneImageSettingsInput,
   SceneImageSettingsRecord,
@@ -46,22 +47,97 @@ export class SceneImageSettingsStore {
     return row === undefined ? null : mapRow(row);
   }
 
+  listOutfitPrompts(): Record<string, string> {
+    const current = this.get();
+    if (current !== null) return current.outfitPrompts;
+    const rows = this.db.prepare(
+      "SELECT outfit_id, pending_image_prompt FROM outfits WHERE role_id = ? AND deleted_at IS NULL AND pending_image_prompt IS NOT NULL",
+    ).all(this.roleId) as { outfit_id: string; pending_image_prompt: string }[];
+    return Object.fromEntries(rows.map(row => [row.outfit_id, row.pending_image_prompt]));
+  }
+
+  setOutfitPrompt(outfitId: string, prompt: string, now: string): void {
+    const current = this.get();
+    if (current === null) {
+      this.db.prepare("UPDATE outfits SET pending_image_prompt = ? WHERE role_id = ? AND outfit_id = ?")
+        .run(prompt, this.roleId, outfitId);
+      return;
+    }
+    this.writeOutfitPrompts({ ...current.outfitPrompts, [outfitId]: prompt }, now);
+  }
+
   /** 删除服饰后清掉它的提示词，避免生图配置保留孤儿键。 */
   removeOutfitPrompt(outfitId: string, now: string): void {
+    this.db.prepare("UPDATE outfits SET pending_image_prompt = NULL WHERE role_id = ? AND outfit_id = ?")
+      .run(this.roleId, outfitId);
     const current = this.get();
     if (current === null || !(outfitId in current.outfitPrompts)) {
       return;
     }
     const next = { ...current.outfitPrompts };
     delete next[outfitId];
+    this.writeOutfitPrompts(next, now);
+  }
+
+  private writeOutfitPrompts(prompts: Record<string, string>, now: string): void {
     this.db
       .prepare(
         "UPDATE role_scene_image_settings SET outfit_prompts_json = ?, updated_at = ? WHERE role_id = ?",
       )
-      .run(JSON.stringify(next), now, this.roleId);
+      .run(JSON.stringify(prompts), now, this.roleId);
   }
 
-  save(input: SceneImageSettingsInput, now: string): SceneImageSettingsRecord {    this.db
+  save(input: SceneImageSettingsInput, now: string, baseOutfitPrompts?: Record<string, string>): SceneImageSettingsRecord {
+    return this.db.transaction(() => {
+      const current = this.get();
+      const prompts = baseOutfitPrompts !== undefined
+        ? this.mergeOutfitPrompts(current?.outfitPrompts ?? this.listOutfitPrompts(), baseOutfitPrompts, input.outfitPrompts)
+        : current === null
+          ? Object.fromEntries(Object.entries({ ...this.listOutfitPrompts(), ...input.outfitPrompts }).filter(([, text]) => text.trim()))
+          : input.outfitPrompts;
+      this.writeSettings(input, prompts, now);
+      if (current === null) {
+        this.db.prepare("UPDATE outfits SET pending_image_prompt = NULL WHERE role_id = ? AND pending_image_prompt IS NOT NULL")
+          .run(this.roleId);
+      }
+      return this.get()!;
+    }).immediate();
+  }
+
+  /** 只应用草稿相对打开时的改动，保留其他入口刚导入的提示词。 */
+  private mergeOutfitPrompts(
+    current: Record<string, string>,
+    base: Record<string, string>,
+    draft: Record<string, string>,
+  ): Record<string, string> {
+    const merged = new Map(Object.entries(current));
+    const original = new Map(Object.entries(base));
+    const edited = new Map(Object.entries(draft));
+    for (const outfitId of new Set([...original.keys(), ...edited.keys()])) {
+      const before = original.get(outfitId)?.trim() || null;
+      const next = edited.get(outfitId)?.trim() || null;
+      if (next === before) continue;
+      const latest = merged.get(outfitId)?.trim() || null;
+      if (latest === next) continue;
+      if (latest !== before) {
+        throw new AppError(409, "OUTFIT_PROMPT_CHANGED", "服饰提示词已被更新，请核对当前内容。", {
+          outfitId, currentPrompt: latest,
+        });
+      }
+      if (next === null) {
+        merged.delete(outfitId);
+      } else {
+        const exists = this.db.prepare("SELECT 1 FROM outfits WHERE role_id = ? AND outfit_id = ? AND deleted_at IS NULL")
+          .get(this.roleId, outfitId);
+        if (!exists) throw new AppError(404, "OUTFIT_NOT_FOUND", "服饰不存在", { outfitId });
+        merged.set(outfitId, next);
+      }
+    }
+    return Object.fromEntries(merged);
+  }
+
+  private writeSettings(input: SceneImageSettingsInput, prompts: Record<string, string>, now: string): void {
+    this.db
       .prepare(
         `INSERT INTO role_scene_image_settings
            (role_id, service_id, model_type, model_path, base_prompt, negative_prompt,
@@ -95,7 +171,7 @@ export class SceneImageSettingsStore {
         input.modelPath,
         input.basePrompt,
         input.negativePrompt,
-        JSON.stringify(input.outfitPrompts),
+        JSON.stringify(prompts),
         input.width,
         input.height,
         input.steps,
@@ -109,7 +185,6 @@ export class SceneImageSettingsStore {
         input.autoGenerateEnabled ? 1 : 0,
         input.autoCooldownMinutes ?? 30,
       );
-    return this.get()!;
   }
 }
 

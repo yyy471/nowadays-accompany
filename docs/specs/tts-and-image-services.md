@@ -61,7 +61,7 @@
 | `POST /v1/image-services/probe` | 无写锁；JSON | `{ serviceId?, config, secret?, workflow? }`（草稿探测，不落库） | `409 RESOURCE_CREDENTIAL_STALE`、`401 IMAGE_SERVICE_AUTH_FAILED`、`502 IMAGE_SERVICE_UNAVAILABLE` |
 | `POST /v1/image-services/:serviceId/probe` | 无写锁 | 探测已保存服务与内置 MOSS-Image 工作流节点齐全度 | `404 IMAGE_SERVICE_NOT_FOUND`、`502 IMAGE_SERVICE_UNAVAILABLE` |
 | `GET /v1/roles/:roleId/scene-image` | 无写锁 | 返回 `{ settings, service, configured }`（`service` 含 `modelName?` 展示字段，不解析凭据） | `404 ROLE_NOT_FOUND` |
-| `PUT /v1/roles/:roleId/scene-image` | **角色守卫**；JSON | 保存 `sceneImageSettingsSchema` 校验后的角色生图配置（`img2img` 须导入包含单一 `LoadImage` 上游与至多一个纯背景分支的自定义工作流） | `404 IMAGE_SERVICE_NOT_FOUND`、`409 IMAGE_SERVICE_DISABLED`、`400 IMAGE_WORKFLOW_INVALID`、`400 SCENE_REFERENCE_WORKFLOW_REQUIRED` |
+| `PUT /v1/roles/:roleId/scene-image` | **角色守卫**；JSON | 保存角色生图配置。客户端可提交打开草稿时的 `baseOutfitPrompts`，服务端只合并这次编辑的服饰提示词。`img2img` 须导入包含单一 `LoadImage` 上游与至多一个纯背景分支的自定义工作流 | `404 IMAGE_SERVICE_NOT_FOUND`、`409 IMAGE_SERVICE_DISABLED`、`409 OUTFIT_PROMPT_CHANGED`、`400 IMAGE_WORKFLOW_INVALID`、`400 SCENE_REFERENCE_WORKFLOW_REQUIRED` |
 | `GET /v1/roles/:roleId/scene-image/references` | 无写锁；— | 列出角色 `role_scene_references` 中全部服饰的 `img2img` 参考图元数据 | — |
 | `GET/PUT/DELETE /v1/roles/:roleId/scene-image/outfits/:outfitId/reference` | `PUT/DELETE` 须**角色守卫**；`PUT` 为 `multipart/form-data`（单文件 `image`） | 读取／上传替换／删除指定服饰的 `img2img` 参考图（校验解码与 `<= 8 MiB` 上限） | `400 SCENE_REFERENCE_REQUIRED`、`404 OUTFIT_NOT_FOUND`、`413 SCENE_REFERENCE_TOO_LARGE`、`404 SCENE_REFERENCE_MISSING` |
 | `POST /v1/roles/:roleId/scene-image/probe` | 无写锁；JSON | `{ serviceId?, serviceDraft?, workflow? }`（`serviceId` 与 `serviceDraft` 互斥） | `409 SCENE_IMAGE_NOT_CONFIGURED`、`400 IMAGE_WORKFLOW_INVALID` |

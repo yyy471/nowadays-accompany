@@ -1,4 +1,5 @@
 import type { Router } from "./router.js";
+import { z } from "zod";
 import type { ApiServices } from "./routes.js";
 import type { UploadedImage } from "../domain/appearance.js";
 import { HttpError, type RouteResponse } from "./errors.js";
@@ -45,9 +46,25 @@ export function registerAppearanceRoutes(
         body: await services.appearance.importOutfit(params.roleId ?? "", {
           name: form.fields.get("name") ?? "",
           description: form.fields.get("description") ?? null,
+          imagePrompt: form.fields.get("imagePrompt") ?? null,
           home: homes[0] === undefined ? null : toImage(homes[0]),
           sprites: sprites.map(toImage),
         }),
+      };
+    },
+  );
+
+  router.add(
+    "PUT",
+    "/v1/roles/:roleId/appearance/outfits/:outfitId/image-prompt",
+    async ({ request, params }): Promise<RouteResponse> => {
+      const body = parseBody(z.object({
+        prompt: z.string(),
+        expectedPrompt: z.string().nullable(),
+      }), await readJsonBody(request));
+      return {
+        status: 200,
+        body: services.appearance.importOutfitPrompt(params.roleId ?? "", params.outfitId ?? "", body.prompt, body.expectedPrompt),
       };
     },
   );

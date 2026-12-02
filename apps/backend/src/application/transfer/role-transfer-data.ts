@@ -47,7 +47,7 @@ const PROJECTION = {
   autonomy_activities: "activity_id role_id wake_id task_id execution_id window_id status summary shared_message_id started_at finished_at created_at updated_at",
   autonomy_tool_reservations: "tool_call_id role_id local_date counted status created_at updated_at",
   task_notes: "note_id task_id role_id note created_at",
-  outfits: "outfit_id role_id name description created_at updated_at deleted_at is_preset preset_key",
+  outfits: "outfit_id role_id name description created_at updated_at deleted_at is_preset preset_key pending_image_prompt",
   outfit_assets: "asset_id outfit_id role_id usage file_name display_name media_type relative_path created_at deleted_at is_preset",
   message_segments: "segment_id message_id window_id ordinal kind text start_offset end_offset outfit_id sprite_asset_id annotated_at created_at home_asset_id voice_emotion",
   voice_assets: "asset_id role_id file_name media_type relative_path created_at",
@@ -80,6 +80,7 @@ const TRANSFER_COLUMN_DEFAULTS: Partial<Record<TransferTable, Record<string, Tra
   executions: { dialogue_mode: "chat", story_intent_id: null, dialogue_preset_version: null },
   window_scene_states: { section_meta_json: null },
   messages: { deleted_at: null },
+  outfits: { pending_image_prompt: null },
 };
 
 export function isDefaultTransferColumn(table: TransferTable, column: string, value: TransferCell): boolean {

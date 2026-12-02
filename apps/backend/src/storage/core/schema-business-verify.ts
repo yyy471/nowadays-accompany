@@ -226,6 +226,7 @@ export const BUSINESS_COLUMNS: readonly RequiredColumns[] = [
       "description",
       "is_preset",
       "preset_key",
+      "pending_image_prompt",
       "deleted_at",
     ],
   },
