@@ -358,6 +358,10 @@ export function SceneStateModal({
           </div>
         : null}
 
+      {view?.enabled && view.lastScenePatchInvalid && !busy
+        ? <p className="dialogue-scene-readonly dialogue-scene-patch-warning" role="status">上轮回复的场景数据格式有误，未通过校验的内容已跳过。</p>
+        : null}
+
       {conflict
         ? <div className="dialogue-scene-conflict" role="alert">
             <p>{error || '场景账本已在别处更新。'}</p>

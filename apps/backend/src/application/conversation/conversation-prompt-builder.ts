@@ -421,7 +421,9 @@ export class ConversationPromptBuilder {  constructor(private readonly ctx: Conv
           );
         }
         turnRequiredLines.push(
-          "正文完全结束后，在回复最后单起一行输出场景账本补丁：[[nd:scene]]{...JSON...}[[/nd:scene]]。系统会在流式入口剥离该块，用户看不到，也不要在正文提及或解释。首次空账本填全初始场景；后续轮次只输出有变化的增量字段（可用 removePresentNames、removeGoalTitles、appendNotes、removeNotes；characterProfiles 按 name 增量更新）；禁止输出或尝试修改 userLocked；有变化时填写 changeFlags。",
+          "正文完全结束后，在最后一行按下方示例的标签包住一个 JSON 对象。不要在正文提及该块。空账本首次填入已知场景信息，后续只输出变化字段，无变化输出空对象 {}。未知字段省略，禁止编造事实或写入 userLocked。",
+          '严格按下例的 JSON 类型输出，示例内容不要照抄：[[nd:scene]]{"timeAndScene":{"storyTime":"傍晚","location":"书房","fixedAppearance":"靠窗有一张桌子"},"present":[{"name":"角色名","kind":"role","position":"窗边"},{"name":"用户","kind":"protagonist"}],"spatialRelations":"隔着书桌","characterProfiles":[{"name":"配角名","status":"offscreen","offscreenLocation":"走廊"}],"goals":[{"title":"阅读来信","status":"active","progress":"刚拆开信封"}],"relationshipAndTone":{"tone":"平静"},"notes":["桌上还有一封未拆的信"],"changeFlags":{"locationChanged":true,"summary":"进入书房"}}[[/nd:scene]]',
+          "timeAndScene、relationshipAndTone 和 changeFlags 必须是对象；present、characterProfiles、goals 必须是对象数组，每项分别带 name、name、title。present.kind 只用 role、protagonist 或 npc；档案 status 只用 present 或 offscreen；目标 status 只用 active 或 completed。changeFlags 的状态值用 true 或 false，摘要放 summary。禁止用字符串、字符串列表或 null 代替这些结构。配角档案按 name 更新，可用 removePresentNames、removeGoalTitles、appendNotes、removeNotes 提交字符串数组增量。",
         );
       }
     }

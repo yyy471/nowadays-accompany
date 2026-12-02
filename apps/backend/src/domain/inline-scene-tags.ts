@@ -104,6 +104,8 @@ export class InlineSceneTagParser {
           // 断流：未闭合场景块内容属于模型内部补丁，绝不外泄。
           this.buffer = "";
           this.inSceneBlock = false;
+          invalidCount += 1;
+          this.invalidCount += 1;
         }
         break;
       }

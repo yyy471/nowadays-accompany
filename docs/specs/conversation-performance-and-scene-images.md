@@ -143,6 +143,9 @@
 - **对象切换、恢复草稿与历史隔离**（[use-window-session.ts](../../apps/desktop/renderer/src/conversation/use-window-session.ts)、[Conversation.tsx](../../apps/desktop/renderer/src/pages/Conversation.tsx)）：
   - 每次切换 `roleId` 或 `windowId` 递增 `generation`，关闭旧 `EventSource`、释放全部语音对象 URL 并重置 `CacheGeneration` 与阅读跟随状态；各窗口未发送草稿独立记忆在 `drafts` Map；仅当快照确认了之前因异常恢复且**未被用户编辑过**（`shouldClearRecoveredDraft`）的草稿时才自动清空，避免吞掉用户续写内容（`283 §9 R02`）。
   - 打开 `HistoryPanel`、向上滚动离开底部跟随或定位历史消息时，`stageLive` 变为 `false`，舞台冻结在进入回看前的 `frozenScene` 与 `stageRow`；新到过场图与背景切换不打断当前回看，点击「回到最新」后才按实时进度更新（`FE-R04`）。
+  - 历史面板保留上方日期时间轴，支持悬停轻提示、滚轮横向平移及非最近日期时快捷「回到最近一天」；下方在浏览态按时段纵向展示当天完整对话（合并同条消息句段，保留说话人分栏、故事对白强调色与划词复制），在搜索态切为纵向命中清单并联动顶部上下跳转；点击消息或命中卡可定位原句，过场图继续由原对话消息提供入口（DL-218）。
+
+- **窗口场景账本格式反馈（DL-210）**：Layer 4 含可通过现有校验器的 JSON 示例，强调对象、对象数组和字段类型。格式有误的场景块仍从流式正文剥离，由消息快照保存失败标记。状态面板只提示当前账本锚点所关联的失败，随末轮回退、重置或新补丁刷新。
 
 ### 3.4 过场图任务状态机、配置锁定与图层语义
 

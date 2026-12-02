@@ -216,6 +216,7 @@ export class SceneLedgerStore {
     sequence: number;
     snapshot: WindowSceneState;
     changeFlags: SceneChangeFlags;
+    invalidScenePatch?: boolean;
     now: string;
   }): void {
     const snapshot = normalizeWindowSceneState(input.snapshot);
@@ -232,9 +233,23 @@ export class SceneLedgerStore {
         input.windowId,
         input.sequence,
         JSON.stringify(snapshot),
-        JSON.stringify(input.changeFlags),
+        JSON.stringify({
+          ...input.changeFlags,
+          ...(input.invalidScenePatch ? { invalidScenePatch: true } : {}),
+        }),
         input.now,
       );
+  }
+
+  /** 与快照同进退，旧快照没有校验失败标记。 */
+  hasInvalidPatch(windowId: string, messageId: string | null): boolean {
+    if (messageId === null) return false;
+    const row = this.db.prepare(
+      `SELECT json_extract(change_flags_json, '$.invalidScenePatch') AS invalid
+         FROM message_scene_snapshots
+        WHERE message_id = ? AND window_id = ? AND role_id = ?`,
+    ).get(messageId, windowId, this.roleId) as { invalid: number | null } | undefined;
+    return row?.invalid === 1;
   }
 
   /** 读取某条消息的场景快照；不存在时返回空。 */

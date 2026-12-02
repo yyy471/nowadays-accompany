@@ -35,6 +35,26 @@ export interface SnippetCard {
   lines: Array<PerfRow & { main: boolean }>;
 }
 
+export const SESSION_GAP_MS = 45 * 60000;
+
+export interface HistoryMessageEntry {
+  messageId: string;
+  targetId: number;
+  role: 'user' | 'assistant';
+  createdAt: number;
+  status: 'completed' | 'interrupted' | 'failed';
+  segments: PerfRow[];
+}
+
+export interface HistorySession {
+  id: string;
+  key: string;
+  startedAt: number;
+  endedAt: number;
+  messageCount: number;
+  entries: HistoryMessageEntry[];
+}
+
 export function dayKey(value: number | string | Date): string {
   const date = new Date(value);
   return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-');
@@ -143,7 +163,7 @@ export function daySnippets(rows: PerfRow[], key: string, query: string): Snippe
     let current: PerfRow[] = [];
     for (const row of day) {
       const prev = current.at(-1);
-      if (prev && row.createdAt - prev.createdAt > 45 * 60000) {
+      if (prev && row.createdAt - prev.createdAt > SESSION_GAP_MS) {
         sessions.push(current);
         current = [];
       }
@@ -162,4 +182,55 @@ export function daySnippets(rows: PerfRow[], key: string, query: string): Snippe
         .filter((row): row is PerfRow & { main: boolean } => row !== null)
     };
   });
+}
+
+/** 将同一天内的句段合并为完整消息，并按时间间隔拆分为多个对话时段。 */
+export function daySessions(rows: PerfRow[], key: string): HistorySession[] {
+  const day = rows.filter(row => dayKey(row.createdAt) === key);
+  if (!day.length) return [];
+
+  const entries: HistoryMessageEntry[] = [];
+  for (const row of day) {
+    const messageId = row.messageId ?? String(row.id);
+    const last = entries.at(-1);
+    if (last && last.messageId === messageId) {
+      last.segments.push(row);
+      if (row.status === 'interrupted') last.status = 'interrupted';
+      else if (last.status !== 'interrupted') last.status = row.status;
+    } else {
+      entries.push({
+        messageId,
+        targetId: row.id,
+        role: row.role,
+        createdAt: row.createdAt,
+        status: row.status,
+        segments: [row],
+      });
+    }
+  }
+
+  const sessions: HistorySession[] = [];
+  let bucket: HistoryMessageEntry[] = [];
+  const flush = () => {
+    if (!bucket.length) return;
+    sessions.push({
+      id: `${key}-${bucket[0].targetId}`,
+      key,
+      startedAt: bucket[0].createdAt,
+      endedAt: bucket.at(-1)!.createdAt,
+      messageCount: bucket.length,
+      entries: bucket,
+    });
+    bucket = [];
+  };
+
+  for (const entry of entries) {
+    const prev = bucket.at(-1);
+    if (prev && entry.createdAt - prev.createdAt > SESSION_GAP_MS) {
+      flush();
+    }
+    bucket.push(entry);
+  }
+  flush();
+  return sessions;
 }

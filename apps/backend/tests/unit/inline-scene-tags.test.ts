@@ -95,6 +95,7 @@ test("断流时未闭合场景块不泄漏，普通前缀原样输出", () => {
   const tail = parser.flush();
   assert.equal(tail.text, "");
   assert.deepEqual(tail.patches, []);
+  assert.equal(tail.invalidCount, 1);
 
   assert.equal(parseInlineSceneTags("abc[[n").text, "abc[[n");
 });

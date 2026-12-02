@@ -912,10 +912,11 @@ export function ConversationPage({
                   onRegenerateScene={image => { setScenePreview(image); session.requestScene(image.messageId, image.mode); }}
                   onOpenScene={openScene} />}
           </div>
-          <HistoryPanel open={historyOpen} feedback={historyOpen ? feedback : null} messages={snapshot.historyMessages} scenes={snapshot.scenes}
+          <HistoryPanel open={historyOpen} feedback={historyOpen ? feedback : null} messages={snapshot.historyMessages}
+            roleName={roleName} story={snapshot.dialogueMode === 'story'}
             loading={snapshot.historyLoading} locating={locatingHistory} complete={snapshot.historyComplete} error={snapshot.historyError}
             openerRef={historyButton}
-            onRetry={() => void session.loadHistory()} onOpenScene={openScene} onLocate={id => void locate(id)}
+            onRetry={() => void session.loadHistory()} onLocate={id => void locate(id)}
             onClose={() => { historyLocationRequest.current += 1; setLocatingHistory(false); session.cancelHistory(); setHistoryOpen(false); }} />
         </section>
       </div>

@@ -108,6 +108,7 @@ export interface AgentInlineSceneOptions {
   maxBlockLength?: number;
   /** 每批成功解析的场景补丁回调。 */
   onPatches?: (patches: readonly SceneLedgerPatch[]) => void;
+  onInvalidPatch?: () => void;
 }
 
 export interface AgentGraphDeps {
@@ -471,6 +472,7 @@ export class AgentGraphRunner {
       if (sceneParser !== null) {
         const sceneTail = sceneParser.flush();
         deliverScenePatches(sceneTail.patches);
+        if (sceneParser.invalidCount > 0) inlineScene?.onInvalidPatch?.();
         tailText = sceneTail.text;
       }
       if (inlineParser === null) {

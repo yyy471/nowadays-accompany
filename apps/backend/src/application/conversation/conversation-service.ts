@@ -199,6 +199,7 @@ export interface WindowSceneStateView {
   updatedAt: string | null;
   /** 该窗口当前是否有生成中的执行；读取接口同样返回。 */
   busy: boolean;
+  lastScenePatchInvalid: boolean;
   state: WindowSceneState;
 }
 
@@ -207,6 +208,7 @@ function windowSceneStateView(
   window: WindowRecord,
   record: WindowSceneStateRecord,
   busy: boolean,
+  lastScenePatchInvalid = false,
 ): WindowSceneStateView {
   return {
     roleId,
@@ -221,6 +223,7 @@ function windowSceneStateView(
     lastMessageId: record.lastMessageId,
     updatedAt: record.updatedAt,
     busy,
+    lastScenePatchInvalid,
     state: record.state,
   };
 }
@@ -819,15 +822,14 @@ export class ConversationService {
     return this.roleAccess.withStore(roleId, (storage) => {
       const window = storage.business.getWindow(roleId, windowId);
       this.assertDirectWindow(window);
-      const record = new SceneLedgerStore(
-        storage.business.db,
-        roleId,
-      ).getWindowState(windowId, window.dialogueMode);
+      const ledger = new SceneLedgerStore(storage.business.db, roleId);
+      const record = ledger.getWindowState(windowId, window.dialogueMode);
       return windowSceneStateView(
         roleId,
         window,
         record,
         this.isWindowBusy(roleId, windowId, storage),
+        ledger.hasInvalidPatch(windowId, record.lastMessageId),
       );
     });
   }
@@ -852,10 +854,8 @@ export class ConversationService {
           { roleId, windowId },
         );
       }
-      const record = new SceneLedgerStore(
-        storage.business.db,
-        roleId,
-      ).saveWindowState({
+      const ledger = new SceneLedgerStore(storage.business.db, roleId);
+      const record = ledger.saveWindowState({
         windowId,
         state: input.state,
         ...(input.expectedVersion === undefined
@@ -863,7 +863,7 @@ export class ConversationService {
           : { expectedVersion: input.expectedVersion }),
         now: this.now().toISOString(),
       });
-      return windowSceneStateView(roleId, window, record, false);
+      return windowSceneStateView(roleId, window, record, false, ledger.hasInvalidPatch(windowId, record.lastMessageId));
     });
   }
 

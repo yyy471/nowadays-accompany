@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { listen } from "../../src/bootstrap/app.js";
 import type { OutfitRecord } from "../../src/domain/appearance.js";
+import { parseInlineSceneTags } from "../../src/domain/inline-scene-tags.js";
 import type { ModelEvent, ModelRequest } from "../../src/domain/model.js";
 import type { Worldbook } from "../../src/domain/worldbook.js";
 import { INTERNAL_WINDOW_SOURCE } from "../../src/storage/memory/evidence.js";
@@ -220,6 +221,7 @@ type SceneStateBody = {
   lastMessageId: string | null;
   updatedAt: string | null;
   busy: boolean;
+  lastScenePatchInvalid: boolean;
   state: {
     timeAndScene: { location: string };
     present: Array<{ name: string }>;
@@ -374,6 +376,12 @@ test("首轮全量写入与次轮增量合并：正文零残留、Layer 4 仅一
     assert.equal(secondRequest.system.includes("【当前场景账本"), false);
     // 空账本首轮提示初始化；次轮注入唯一一份最新快照。
     assert.match(firstRequest.turnContext ?? "", /尚未初始化/);
+    const promptExample = parseInlineSceneTags(firstRequest.turnContext ?? "");
+    assert.equal(promptExample.invalidCount, 0);
+    assert.equal(promptExample.patches.length, 1, "账本示例必须通过实际流式解析器");
+    assert.equal(promptExample.patches[0]?.timeAndScene?.location, "书房");
+    assert.equal(promptExample.patches[0]?.present?.[0]?.kind, "role");
+    assert.equal(promptExample.patches[0]?.changeFlags?.locationChanged, true);
     const secondTurn = secondRequest.turnContext ?? "";
     assert.equal(
       secondTurn.split("【当前场景账本（最新一份，仅此一份）】").length - 1,
@@ -404,6 +412,35 @@ test("首轮全量写入与次轮增量合并：正文零残留、Layer 4 仅一
       afterSecond.state.goals.map((goal) => [goal.title, goal.status]),
       [["找到旧信", "completed"]],
     );
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("真实格式错误只标记当前快照，合法补丁可建立账本并清除标记", async () => {
+  const wrongShape = sceneTag({ timeAndScene: "傍晚的书房", present: ["阿澄"], changeFlags: ["地点变化"] });
+  const fixture = createFixture([
+    reply(`第一轮正文。${wrongShape}`),
+    reply(`第二轮正文。${sceneTag(fullScenePatch("书房"))}`),
+    reply(`第三轮正文。${wrongShape}`),
+  ]);
+  try {
+    const base = await start(fixture);
+    await api(base, "PATCH", settingsRoute(fixture), { dialogueMode: "story" });
+    for (const [content, invalid, location] of [
+      ["先看看四周。", true, ""],
+      ["现在坐下来。", false, "书房"],
+      ["接着读信。", true, "书房"],
+    ] as const) {
+      await submitMessage(base, fixture, content);
+      await fixture.app.conversation.waitForIdle(fixture.roleId);
+      const view = await getSceneState(base, fixture);
+      assert.equal(view.lastScenePatchInvalid, invalid);
+      assert.equal(view.state.timeAndScene.location, location);
+      const messages = await listMessages(base, fixture);
+      const latest = messages.find(message => message.messageId === view.lastMessageId);
+      assert.match(latest?.content ?? "", /^第[一二三]轮正文。\n$/);
+    }
   } finally {
     await fixture.close();
   }

@@ -59,14 +59,17 @@ const server = http.createServer((req, res) => {
   if (p.endsWith('/voice')) return json(res, { voice: null });
   if (p.endsWith('/windows/w1/scene-state')) return json(res, {
     roleId: role.roleId, windowId: 'w1', dialogueMode: 'chat', explicitEnabled: true, enabled: true,
-    version: 1, lastMessageId: null, updatedAt: date, busy: false,
+    version: 1, lastMessageId: 'previous-reply', updatedAt: date, busy: false, lastScenePatchInvalid: true,
     state: {
       timeAndScene: { clockMode: 'realtime', storyTime: '', location: '书房', subLocation: '', fixedAppearance: '', weather: '', lightingAndEnv: '' },
       present: [], spatialRelations: '', characterProfiles: [], goals: [], relationshipAndTone: { tone: '', relationshipDynamics: '' },
       userLocked: { windowRules: [], protagonistAppearance: '' }, notes: [],
     },
   });
-  if (p.endsWith('/windows')) return json(res, { items: ['w1', 'w2'].map((windowId, i) => ({ windowId, roleId: role.roleId, kind: i ? 'custom' : 'main', source: 'nowadays', createdAt: date, updatedAt: date })) });
+  if (p.endsWith('/windows')) return json(res, { items: ['w1', 'w2'].map((windowId, i) => ({
+    windowId, roleId: role.roleId, kind: i ? 'custom' : 'main', source: 'nowadays', createdAt: date, updatedAt: date,
+    dialogueMode: role.roleId === 'a' && i === 0 ? 'story' : 'chat',
+  })) });
   if (p.endsWith('/events')) { res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', 'access-control-allow-origin': '*' }); res.write(': connected\n\n'); streams.add(res); res.on('close', () => streams.delete(res)); return; }
   if (p === '/v1/roles/b/windows/w2/segments/s1/speech') { speechResponse = res; return; }
   if (p === prefetchedSpeechPath) { prefetchedSpeechResponse = res; return; }
@@ -76,6 +79,31 @@ const server = http.createServer((req, res) => {
       segments: voiceLines.map((text, ordinal) => ({ messageId: 'r1', segmentId: `s${ordinal + 1}`, ordinal, kind: 'speech', text, createdAt: date })),
       sceneImages: [], nextAfter: null, nextBefore: null, activeReply: null, cursor: 0,
     });
+  }
+  if (p === '/v1/roles/a/windows/w1/messages') {
+    const replyDate = '2026-11-09T11:01:00.000Z';
+    const replyLines = [
+      '她把书放到窗边，顺着折角翻到上次停住的地方。想了一会儿，她轻声说：“我们明天从这一页继续读吧。”',
+      '她将书签轻轻夹回纸页。',
+    ];
+    const items = [
+      ['old-1', 'assistant', '前天留下的第一条笔记。', '2026-11-07T09:30:00.000Z'],
+      ['earlier', 'assistant', '上午先从书架找来那本旧书。', date],
+      ['m1', 'user', '一条历史消息', '2026-11-09T11:00:00.000Z'],
+      ['latest', 'assistant', replyLines.join('\n'), replyDate],
+    ].map(([messageId, sender, content, createdAt], index) => ({
+      messageId, windowId: 'w1', sender, content, sequence: index + 1, status: 'completed',
+      sourcePlatform: 'nowadays', submissionId: null, createdAt, updatedAt: createdAt,
+    }));
+    const segments = replyLines.map((text, ordinal) => ({
+      messageId: 'latest', segmentId: `history-${ordinal}`, ordinal, kind: 'speech', text, createdAt: replyDate,
+    }));
+    const sceneImages = [{
+      taskId: 'history-scene', messageId: 'latest', windowId: 'w1', status: 'succeeded', trigger: 'manual',
+      layerMode: 'full_scene', startSegmentId: 'history-0', endSegmentId: 'history-1',
+      result: { assetId: 'saved-scene' }, createdAt: replyDate, updatedAt: replyDate,
+    }];
+    return json(res, { items, segments, sceneImages, nextAfter: null, nextBefore: null, activeReply: null, cursor: 0 });
   }
   if (p.endsWith('/messages')) return json(res, { items: [{ messageId: 'm1', windowId: p.includes('/w2/') ? 'w2' : 'w1', sender: 'user', content: '一条历史消息', sequence: 1, status: 'completed', sourcePlatform: 'nowadays', submissionId: null, createdAt: date, updatedAt: date }], segments: [], sceneImages: [], nextAfter: null, nextBefore: null, activeReply: null, cursor: 0 });
   return json(res, { error: { message: '测试接口未配置' } }, 404);
@@ -193,14 +221,14 @@ async function layoutAt(width, height) {
 }
 async function locateHistoryMessage() {
   await ev("document.querySelector('.dialogue-history-button').click()");
-  await until(() => ev("!!document.querySelector('.dialogue-history[data-open] .dialogue-snippet-card.front')"));
+  await until(() => ev("!!document.querySelector('.dialogue-history[data-open] .dialogue-history-list')"));
   await ev(`(() => {
     const input = document.querySelector('#dialogue-history-search');
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '一条历史消息');
     input.dispatchEvent(new Event('input', { bubbles: true }));
   })()`);
-  await until(() => ev("!!document.querySelector('.dialogue-snippet-card.front mark')"));
-  await ev("document.querySelector('.dialogue-snippet-card.front').click()");
+  await until(() => ev("!!document.querySelector('.dialogue-history-hit mark')"));
+  await ev("document.querySelector('.dialogue-history-hit').click()");
   await until(() => ev("!document.querySelector('.dialogue-history')"));
   return until(() => ev(`(() => {
     const row = document.querySelector('.dialogue-message[data-message-id="m1"][data-located]');
@@ -234,7 +262,7 @@ async function verifyHistorySearchFocus() {
     if (forcedColors) assert.equal(ring.systemColor, true, '强制颜色模式下使用系统焦点色');
 
     await cmd('Input.insertText', { text: '一条历史消息' });
-    await until(() => ev("!!document.querySelector('.dialogue-snippet-card.front mark')"));
+    await until(() => ev("!!document.querySelector('.dialogue-history-hit mark')"));
     await pressKey('Tab', 9);
     assert.equal(await ev(`(() => {
       const clear = document.querySelector('.dialogue-search-clear');
@@ -245,6 +273,87 @@ async function verifyHistorySearchFocus() {
     await until(() => ev(`document.activeElement === ${search} && ${search}?.value === '' && !document.querySelector('.dialogue-search-clear')`));
   }
   await cmd('Emulation.setEmulatedMedia', { features: [] });
+}
+async function verifyHistoryStream() {
+  await until(() => ev("document.querySelector('.dialogue-history-stream')?.textContent.includes('明天从这一页')"));
+  for (const [width, height] of [[720, 540], [1280, 800]]) {
+    await layoutAt(width, height);
+    const streamInfo = await ev(`(() => {
+      const history = document.querySelector('.dialogue-history');
+      const stream = history.querySelector('.dialogue-history-stream');
+      const sessions = [...history.querySelectorAll('.dialogue-history-session')];
+      const entries = [...history.querySelectorAll('.dialogue-history-entry')];
+      const bodyStarts = entries.map(entry => entry.querySelector('.dialogue-history-entry-body').getBoundingClientRect().left);
+      const speakerStarts = entries.map(entry => entry.querySelector('.dialogue-history-who').getBoundingClientRect().left);
+      const text = stream.textContent;
+      return {
+        dates: history.querySelectorAll('.dialogue-timeline .dialogue-tl-day.has').length,
+        sessionCount: sessions.length,
+        sessionHeads: sessions.map(s => s.querySelector('.dialogue-history-session-head')?.textContent.trim()),
+        entryCount: entries.length,
+        hasAllMessages: text.includes('上午先从书架') && text.includes('一条历史消息') && text.includes('明天从这一页'),
+        visibleSceneLink: !!history.querySelector('.dialogue-scene-chip'),
+        sourceSceneLink: !!document.querySelector('.dialogue-message [aria-label="查看人物场景图"]'),
+        noCardControls: !history.querySelector('.dialogue-card-controls'),
+        aligned: bodyStarts.every(left => Math.abs(left - bodyStarts[0]) < 0.5)
+          && speakerStarts.every(left => Math.abs(left - speakerStarts[0]) < 0.5)
+          && stream.scrollWidth <= stream.clientWidth + 1,
+        speech: history.querySelector('.dialogue-story-speech')?.textContent,
+      };
+    })()`);
+    assert.equal(streamInfo.dates, 2, `时间轴应有 2 个有效日期 ${width}×${height}`);
+    assert.equal(streamInfo.sessionCount, 2, `当天应拆分为 2 个时段 ${width}×${height}`);
+    assert.match(streamInfo.sessionHeads[0], /· 1 条$/);
+    assert.match(streamInfo.sessionHeads[1], /· 2 条$/);
+    assert.equal(streamInfo.entryCount, 3, `当天 3 条消息应全部可见 ${width}×${height}`);
+    assert.equal(streamInfo.hasAllMessages, true);
+    assert.equal(streamInfo.visibleSceneLink, false);
+    assert.equal(streamInfo.sourceSceneLink, true);
+    assert.equal(streamInfo.noCardControls, true);
+    assert.equal(streamInfo.aligned, true, `历史消息流排版对齐 ${width}×${height}`);
+    assert.equal(streamInfo.speech, '“我们明天从这一页继续读吧。”');
+  }
+  await shot('history-stream.png');
+
+  // 验证时间轴悬停轻提示与「回到最近一天」
+  const olderBox = await ev(`(() => {
+    const dot = document.querySelector('.dialogue-timeline .dialogue-tl-day.has');
+    const r = dot.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()`);
+  await cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', x: olderBox.x, y: olderBox.y });
+  const tipText = await until(() => ev("document.querySelector('.dialogue-tl-tooltip')?.textContent || ''"));
+  assert.ok(tipText.includes('1 条'), `悬停提示应包含条数: ${tipText}`);
+
+  await ev("document.querySelector('.dialogue-timeline .dialogue-tl-day.has').click()");
+  await until(() => ev("document.querySelector('.dialogue-history-stream')?.textContent.includes('前天留下的第一条笔记')"));
+  assert.equal(await ev("!!document.querySelector('.dialogue-latest-day')"), true, '切到更早日期后应显示回到最近一天');
+  await ev("document.querySelector('.dialogue-latest-day').click()");
+  await until(() => ev("document.querySelector('.dialogue-history-stream')?.textContent.includes('明天从这一页')"));
+  assert.equal(await ev("!!document.querySelector('.dialogue-latest-day')"), false, '回到最近一天后应隐藏快捷按钮');
+
+  // 搜索命中清单：故事对白高亮与 ↑/↓ 切换命中项
+  await ev(`(() => {
+    const input = document.querySelector('#dialogue-history-search');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '说：“我们');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await until(() => ev("document.querySelector('.dialogue-history-hit .dialogue-story-speech mark')?.textContent === '“我们'"));
+  assert.equal(await ev("!!document.querySelector('.dialogue-card-controls')"), false);
+
+  await ev(`(() => {
+    const input = document.querySelector('#dialogue-history-search');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '条');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await until(() => ev("document.querySelector('.dialogue-hit-nav span')?.textContent === '2 / 2'"));
+  assert.equal(await ev("document.querySelectorAll('.dialogue-history-hit[data-active-hit]').length"), 1);
+  await ev("document.querySelector('.dialogue-hit[aria-label=\"上一处\"]').click()");
+  await until(() => ev("document.querySelector('.dialogue-hit-nav span')?.textContent === '1 / 2' && document.querySelector('.dialogue-history-hit[data-active-hit]')?.textContent.includes('前天留下的第一条笔记')"));
+  await ev("document.querySelector('.dialogue-search-clear').click()");
+  await until(() => ev("document.querySelector('.dialogue-history-stream')?.textContent.includes('前天留下的第一条笔记')"));
+  await ev("document.querySelector('.dialogue-latest-day').click()");
+  await until(() => ev("document.querySelector('.dialogue-history-stream')?.textContent.includes('明天从这一页')"));
 }
 async function verifyVoiceFeedback() {
   const speaker = segment => `document.querySelector('[data-segment-id="${segment}"] .dialogue-speaker')`;
@@ -357,7 +466,7 @@ async function run() {
   assert.equal(await ev("!!document.querySelector('.dialogue-topbar')"), false);
   await cmd('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
   await verifySettingsExit('演出设置', '.dialogue-settings-options');
-  await verifySettingsExit('场景与故事状态', '.dialogue-scene-state-body');
+  await verifySettingsExit('场景与故事状态', '.dialogue-scene-patch-warning');
   await ev("document.querySelector('[aria-label=演出设置]').click()");
   await until(() => ev("[...document.querySelectorAll('[role=dialog]')].some(x=>x.textContent.includes('演出设置'))"));
   await ev("[...document.querySelectorAll('.dialogue-option')].find(x=>x.textContent.includes('隐藏底部导航栏')).querySelector('input').click()");
@@ -385,6 +494,7 @@ async function run() {
   await ev("document.querySelector('.dialogue-history-button').focus();document.querySelector('.dialogue-history-button').click()");
   await until(() => ev("!!document.querySelector('.dialogue-history[data-open]')"));
   await verifyHistorySearchFocus();
+  await verifyHistoryStream();
   await ev("document.querySelector('.dialogue-history-close').click()");
   await until(() => ev("!document.querySelector('.dialogue-history')"));
   assert.equal(await ev("document.activeElement===document.querySelector('.dialogue-history-button')"), true, '关闭历史后焦点未恢复');

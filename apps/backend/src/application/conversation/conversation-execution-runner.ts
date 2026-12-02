@@ -294,6 +294,7 @@ export class ConversationExecutionRunner {
           : sceneLedgerStore.getWindowState(windowId, dialogueMode);
       /** 本轮流式入口剥离并收集的场景补丁；正式提交前只留在内存。 */
       const collectedScenePatches: SceneLedgerPatch[] = [];
+      let invalidScenePatch = false;
       const continuationResourceIds =
         input.taskId !== null &&
         input.taskId !== undefined
@@ -658,6 +659,7 @@ export class ConversationExecutionRunner {
                   onPatches: (patches: readonly SceneLedgerPatch[]) => {
                     collectedScenePatches.push(...patches);
                   },
+                  onInvalidPatch: () => { invalidScenePatch = true; },
                 },
               }),
           registerBackgroundTool: (settlement, backgroundRoleId) => {
@@ -851,6 +853,7 @@ export class ConversationExecutionRunner {
           sequence: committed.replyMessage.sequence,
           snapshot: nextState,
           changeFlags,
+          invalidScenePatch,
           now: sceneNow,
         });
       }

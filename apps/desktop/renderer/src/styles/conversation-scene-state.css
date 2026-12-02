@@ -56,6 +56,7 @@
   line-height: var(--nd-semantic-type-caption-line);
 }
 .dialogue-scene-readonly > svg { flex: none; margin-top: 2px; }
+.dialogue-scene-patch-warning { margin: 0; }
 .dialogue-scene-error {
   margin: 0;
   padding: var(--nd-semantic-space-label-field) var(--nd-semantic-space-field-group);

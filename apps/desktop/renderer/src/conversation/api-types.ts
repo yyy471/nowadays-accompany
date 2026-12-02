@@ -312,6 +312,7 @@ export interface WindowSceneStateView {
   updatedAt: string | null;
   /** 该窗口当前是否有生成中的执行。 */
   busy: boolean;
+  lastScenePatchInvalid?: boolean;
   state: WindowSceneState;
 }
 

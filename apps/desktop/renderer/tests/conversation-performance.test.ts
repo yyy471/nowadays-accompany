@@ -145,7 +145,7 @@ test("场景失败保持失败状态，不影响文字阅读", async () => {
 });
 
 test("历史检索：按日统计、命中与片段上下文", async () => {
-  const { buildDays, daySnippets, findHits, dotTier, rangesFor, termsFor } = await loadHistory();
+  const { buildDays, daySessions, daySnippets, findHits, dotTier, rangesFor, termsFor, SESSION_GAP_MS } = await loadHistory();
   const { seedMessages } = await loadFixtures();
   const rows = seedMessages(Date.now()).map((message, index) => ({
     id: index + 1,
@@ -178,4 +178,21 @@ test("历史检索：按日统计、命中与片段上下文", async () => {
   assert.ok(cards.length >= 1, "最近一天有可展示片段");
   assert.equal(cards[0].lines.some(line => line.main), true);
   assert.ok([1, 2, 3].includes(dotTier(5)));
+
+  const base = new Date(2026, 10, 9, 10, 0, 0, 0).getTime();
+  const dayKeyStr = "2026-11-09";
+  const sampleRows = [
+    { id: 1, messageId: "u1", segmentId: "u1-0", ordinal: 0, role: "user", text: "早安", action: "", actionVisible: false, sprite: null, status: "completed", createdAt: base },
+    { id: 2, messageId: "a1", segmentId: "a1-0", ordinal: 0, role: "assistant", text: "第一句", action: "抬头看你", actionVisible: true, sprite: null, status: "completed", createdAt: base + 60_000 },
+    { id: 3, messageId: "a1", segmentId: "a1-1", ordinal: 1, role: "assistant", text: "第二句", action: "", actionVisible: false, sprite: null, status: "interrupted", createdAt: base + 61_000 },
+    { id: 4, messageId: "u2", segmentId: "u2-0", ordinal: 0, role: "user", text: "继续聊", action: "", actionVisible: false, sprite: null, status: "completed", createdAt: base + 61_000 + SESSION_GAP_MS + 60_000 },
+    { id: 5, messageId: "a2", segmentId: "a2-0", ordinal: 0, role: "assistant", text: "好呀", action: "", actionVisible: false, sprite: null, status: "completed", createdAt: base + 61_000 + SESSION_GAP_MS + 120_000 },
+  ];
+  const sessions = daySessions(sampleRows, dayKeyStr);
+  assert.equal(sessions.length, 2, "超过 45 分钟拆分为两个时段");
+  assert.equal(sessions[0].messageCount, 2, "同 messageId 多句段合并为一条消息");
+  assert.equal(sessions[0].entries[1].targetId, 2, "targetId 取消息首段");
+  assert.equal(sessions[0].entries[1].segments.length, 2, "保留该消息全部句段");
+  assert.equal(sessions[0].entries[1].status, "interrupted", "任一句段中断则传递未说完状态");
+  assert.equal(sessions[1].entries.length, 2, "连续时段保留全部消息");
 });
