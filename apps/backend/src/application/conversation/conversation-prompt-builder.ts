@@ -14,7 +14,11 @@ import type {
 } from "../../domain/conversation.js";
 import type { ModelMessage, ModelToolCall } from "../../domain/model.js";
 import {
+  CONSISTENCY_GUARDRAIL_INTRO,
+  CONSISTENCY_GUARDRAIL_RULES,
   renderDialoguePresetText,
+  STORY_AUTO_CONTINUE_PROMPT_TEXT,
+  STORY_MODE_PROMPT_TEXT,
   type ResolvedDialoguePreset,
 } from "../../domain/dialogue-preset.js";
 import { localDateFromIso } from "../../storage/memory/evidence.js";
@@ -418,8 +422,8 @@ export class ConversationPromptBuilder {
         ? "这次思考和收尾文字只记入自己的活动。想独处时可以安静结束，把心情留在私下；只有此刻确实想把某件事告诉对方，才另用主动分享工具发消息。"
         : input.dialogueMode === "story"
           ? input.storyContinue === true
-            ? "当前是故事模式的自动推进：本轮没有新的用户发言。请承接已有情节，以小说式叙述续写下一段：默认写成几段自然分段、彼此连贯且内容充实的叙述，兼顾旁白、对白、动作与环境，并推进与当前情节相关的进展；本轮没有硬性字数要求，用户明确要求放慢节奏或只写短片时按其节奏处理。不要复述旧段，不要替用户决定言行，也不要输出用户侧发言。"
-            : "当前是故事模式：请以小说式叙述承接上下文推进情节，默认写成几段自然分段、彼此连贯且内容充实的叙述，兼顾旁白、对白、动作与环境，并推进与当前情节相关的进展；本轮没有硬性字数要求，用户明确要求放慢节奏或只写短片时按其节奏处理。不要替用户决定言行，也不要输出用户侧发言。"
+            ? STORY_AUTO_CONTINUE_PROMPT_TEXT
+            : STORY_MODE_PROMPT_TEXT
           : promptPresetItems.length > 0
             ? "直接回应眼前的话。对话预设提供表达偏好，以当前事实、角色设定和用户本轮的明确要求为先。"
             : "直接回应眼前的话。平常聊天可以只有台词，意思说完就停。确有动作值得让对方看见时，用星号标出。最近已反复出现的姿态和话尾可以省去，别换个近义词再演一遍。对方要听原话、约好的暗号，或人物有意重申自己的立场时，可以照说。",
@@ -446,11 +450,8 @@ export class ConversationPromptBuilder {
       } else {
         if (guardrailsActive) {
           turnRequiredLines.push(
-            "本轮已启用场景一致性约束。以下 4 条内置一致性守则只约束描写与推进，不改变角色设定或当前情节：",
-            "1. 空间与物理连续性：承接上一轮的位置、接触、手持物、冷暖与风雨；人物移动、拿放物品都要有过程，不得瞬移或凭空换手。",
-            "2. 反全知与信息差：只写角色在场且被明确告知的信息；不在场、未听闻的事不可知情，不读心，也不靠无依据的直觉猜透他人秘密。",
-            "3. 去复读与去 AI 说教腔：近几轮已出现的感官描写、招牌动作与话尾不要换词重演；杜绝说教、总结与强行圆场，保留角色卡的性格棱角与独特口吻。",
-            "4. 情绪内驱与推进感：用语气、用词和实际动作表达情绪，避免原地反复犹豫；让本轮有真实可感的推进，而不是空转。",
+            CONSISTENCY_GUARDRAIL_INTRO,
+            ...CONSISTENCY_GUARDRAIL_RULES,
           );
           if (adminSeat) {
             turnRequiredLines.push(

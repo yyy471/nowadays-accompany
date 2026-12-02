@@ -22,7 +22,6 @@ import type {
   BuiltinSceneGroupKey,
   CharacterProfileEntry,
   CustomSceneValue,
-  DialogueMode,
   PresentEntry,
   SceneGoalEntry,
   VisibleCaptureSceneBlockMeta,
@@ -66,7 +65,6 @@ export type SceneStateModalProps = {
   open: boolean;
   onClose: () => void;
   source?: HTMLElement | null;
-  dialogueMode: DialogueMode;
   generating: boolean;
   windowId: string | null;
   revision: number;
@@ -520,7 +518,6 @@ export function SceneStateModal({
   open,
   onClose,
   source,
-  dialogueMode,
   generating,
   windowId,
   revision,
@@ -748,13 +745,7 @@ export function SceneStateModal({
     });
   };
 
-  const effectiveMode = view?.dialogueMode ?? dialogueMode;
-  const presetLabel = view?.presetName ?? '系统原生预设';
   const showEditMode = mode === 'edit' && !busyGenerating;
-  const hiddenPresetSummary =
-    visibleBuiltinGroups.length === 0 &&
-    visibleCustomItems.length === 0 &&
-    visibleCaptureItems.length === 0;
 
   // 编辑态除预设声明的自定义/抓取项外，保留已有但未声明展示的旧键值，避免误丢。
   const extraCustomKeys = useMemo(() => {
@@ -783,49 +774,6 @@ export function SceneStateModal({
       onClose={onClose}
     >
       <div className="dialogue-scene-state">
-        <div className="dialogue-scene-state-top">
-          <div className="dialogue-scene-state-summary">
-            <div className="dialogue-scene-preset-row">
-              <strong>{presetLabel}</strong>
-              {view?.presetVersion ? (
-                <span className="dialogue-scene-chip">v{view.presetVersion}</span>
-              ) : null}
-              <span className="dialogue-scene-chip">
-                {effectiveMode === 'story' ? '故事模式' : '普通对话'}
-              </span>
-              {view ? (
-                <span className="dialogue-scene-chip" data-tone={view.guardrailsEnabled === false ? 'muted' : undefined}>
-                  {view.guardrailsEnabled === false ? '4 条守则关闭' : '4 条守则开启'}
-                </span>
-              ) : null}
-            </div>
-            <p className="dialogue-scene-state-hint">
-              {view
-                ? `窗口版本 v${view.version}${view.enabled ? ' · 场景注入已开启' : ' · 场景注入已全部关闭'}`
-                : '正在同步当前窗口场景账本…'}
-            </p>
-          </div>
-          <div className="dialogue-scene-state-controls">
-            {onConfigureDialoguePreset ? (
-              <Button size="sm" onClick={onConfigureDialoguePreset}>去配置预设</Button>
-            ) : null}
-            {!showEditMode ? (
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={!saved || loading || editLocked}
-                onClick={enterEdit}
-              >
-                编辑
-              </Button>
-            ) : (
-              <Button size="sm" disabled={busy} onClick={cancelEdit}>
-                返回查看
-              </Button>
-            )}
-          </div>
-        </div>
-
         {busyGenerating ? (
           <p className="dialogue-scene-state-banner" role="status">
             正在生成当前回复，场景状态暂时只读，完成后将自动同步本轮变更。
@@ -892,18 +840,11 @@ export function SceneStateModal({
                       <Button size="sm" onClick={onConfigureDialoguePreset}>去开启场景能力</Button>
                     ) : null}
                   </>
-                ) : hiddenPresetSummary ? (
-                  <>
-                    <p>当前预设已启用的项目均未勾选「对话情景展示」。</p>
-                    <p className="dialogue-scene-state-hint">
-                      这些项目仍会在对话提示词中正常工作；如希望在这里查看实时卡片，请在「对话预设」中勾选展示开关，或点击右上角「编辑」手动调整。
-                    </p>
-                  </>
                 ) : (
                   <>
                     <p>当前还没有记录到任何非空场景信息。</p>
                     <p className="dialogue-scene-state-hint">
-                      随着对话推进将自动更新；也可以点击右上角「编辑」预先填入初始场景、物品与锁定规则。
+                      随着对话推进将自动更新；也可以点击下方「编辑」预先填入初始场景、物品与锁定规则。
                     </p>
                   </>
                 )}
@@ -915,7 +856,7 @@ export function SceneStateModal({
             <Disclosure
               title={
                 BUILTIN_SCENE_GROUP_LABELS.time_and_scene +
-                (visibleBuiltinSet.has('time_and_scene') ? '' : '（未在情景页展示）')
+                (visibleBuiltinSet.has('time_and_scene') ? '' : '（未启用）')
               }
               defaultOpen={visibleBuiltinSet.has('time_and_scene')}
             >
@@ -983,7 +924,7 @@ export function SceneStateModal({
             <Disclosure
               title={
                 BUILTIN_SCENE_GROUP_LABELS.present_and_spatial +
-                (visibleBuiltinSet.has('present_and_spatial') ? '' : '（未在情景页展示）')
+                (visibleBuiltinSet.has('present_and_spatial') ? '' : '（未启用）')
               }
               defaultOpen={visibleBuiltinSet.has('present_and_spatial')}
             >
@@ -1058,7 +999,7 @@ export function SceneStateModal({
             <Disclosure
               title={
                 BUILTIN_SCENE_GROUP_LABELS.character_profiles +
-                (visibleBuiltinSet.has('character_profiles') ? '' : '（未在情景页展示）')
+                (visibleBuiltinSet.has('character_profiles') ? '' : '（未启用）')
               }
             >
               <div className="dialogue-scene-list-editor">
@@ -1111,7 +1052,7 @@ export function SceneStateModal({
             <Disclosure
               title={
                 BUILTIN_SCENE_GROUP_LABELS.goals +
-                (visibleBuiltinSet.has('goals') ? '' : '（未在情景页展示）')
+                (visibleBuiltinSet.has('goals') ? '' : '（未启用）')
               }
             >
               <div className="dialogue-scene-list-editor">
@@ -1152,7 +1093,7 @@ export function SceneStateModal({
             <Disclosure
               title={
                 BUILTIN_SCENE_GROUP_LABELS.relationship_and_tone +
-                (visibleBuiltinSet.has('relationship_and_tone') ? '' : '（未在情景页展示）')
+                (visibleBuiltinSet.has('relationship_and_tone') ? '' : '（未启用）')
               }
             >
               <div className="dialogue-scene-entry-grid">
@@ -1176,7 +1117,7 @@ export function SceneStateModal({
             <Disclosure
               title={
                 BUILTIN_SCENE_GROUP_LABELS.user_locked +
-                (visibleBuiltinSet.has('user_locked') ? '' : '（未在情景页展示）')
+                (visibleBuiltinSet.has('user_locked') ? '' : '（未启用）')
               }
             >
               <div className="dialogue-scene-entry-grid">
@@ -1208,7 +1149,7 @@ export function SceneStateModal({
             <Disclosure
               title={
                 BUILTIN_SCENE_GROUP_LABELS.notes +
-                (visibleBuiltinSet.has('notes') ? '' : '（未在情景页展示）')
+                (visibleBuiltinSet.has('notes') ? '' : '（未启用）')
               }
             >
               <TextField
@@ -1327,6 +1268,12 @@ export function SceneStateModal({
           </div>
         ) : null}
 
+        <p className="dialogue-scene-state-note">
+          用户锁定区对模型严格只读；场景变更在每轮回复完成时原子落库。
+        </p>
+      </div>
+
+      <footer className="dialogue-scene-state-footer">
         {resetPanelOpen ? (
           <div className="dialogue-scene-reset-panel" role="region" aria-label="确认清空场景">
             <p className="dialogue-scene-reset-title">确认清空当前窗口的场景状态吗？历史消息正文不会被删除。</p>
@@ -1347,11 +1294,11 @@ export function SceneStateModal({
           </div>
         ) : null}
 
-        <div className="dialogue-scene-state-footer">
-          <p className="dialogue-scene-state-note">
-            用户锁定区对模型严格只读；场景变更在每轮回复完成时原子落库。
-          </p>
-          <div className="dialogue-scene-state-actions">
+        <div className="dialogue-scene-state-actions">
+          <div className="dialogue-scene-state-actions-group">
+            {onConfigureDialoguePreset ? (
+              <Button size="sm" onClick={onConfigureDialoguePreset}>去配置预设</Button>
+            ) : null}
             {!resetPanelOpen ? (
               <Button
                 size="sm"
@@ -1375,11 +1322,19 @@ export function SceneStateModal({
                 </Button>
               </>
             ) : (
-              <Button size="sm" onClick={onClose}>关闭</Button>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={!saved || loading || editLocked}
+                onClick={enterEdit}
+              >
+                编辑
+              </Button>
             )}
           </div>
+          {!showEditMode ? <Button size="sm" onClick={onClose}>关闭</Button> : null}
         </div>
-      </div>
+      </footer>
     </Modal>
   );
 }

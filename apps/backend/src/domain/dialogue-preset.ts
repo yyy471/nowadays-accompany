@@ -42,6 +42,131 @@ export const BUILTIN_SCENE_GROUP_LABELS: Record<BuiltinSceneGroupKey, string> = 
   notes: "便签",
 };
 
+/** 故事模式注入 Layer 4 的真实叙述指令（与前端详情小窗共用唯一文案源）。 */
+export const STORY_MODE_PROMPT_TEXT =
+  "当前是故事模式：请以小说式叙述承接上下文推进情节，默认写成几段自然分段、彼此连贯且内容充实的叙述，兼顾旁白、对白、动作与环境，并推进与当前情节相关的进展；本轮没有硬性字数要求，用户明确要求放慢节奏或只写短片时按其节奏处理。不要替用户决定言行，也不要输出用户侧发言。";
+
+/** 故事模式空输入自动推进时注入 Layer 4 的真实叙述指令。 */
+export const STORY_AUTO_CONTINUE_PROMPT_TEXT =
+  "当前是故事模式的自动推进：本轮没有新的用户发言。请承接已有情节，以小说式叙述续写下一段：默认写成几段自然分段、彼此连贯且内容充实的叙述，兼顾旁白、对白、动作与环境，并推进与当前情节相关的进展；本轮没有硬性字数要求，用户明确要求放慢节奏或只写短片时按其节奏处理。不要复述旧段，不要替用户决定言行，也不要输出用户侧发言。";
+
+/** 防穿帮与防复读约束（仅在启用至少 1 项场景能力时生效）注入 Layer 4 的真实提示词原文。 */
+export const CONSISTENCY_GUARDRAIL_TITLE = "防穿帮与防复读约束";
+export const CONSISTENCY_GUARDRAIL_SUMMARY =
+  "当至少开启 1 项场景分组或扩展场景条目时注入，约束位置连贯、反全知、去复读与行动推进。";
+export const CONSISTENCY_GUARDRAIL_INTRO =
+  "本轮已启用场景一致性约束。以下 4 条内置一致性守则只约束描写与推进，不改变角色设定或当前情节：";
+export const CONSISTENCY_GUARDRAIL_RULES: readonly string[] = [
+  "1. 空间与物理连续性：承接上一轮的位置、接触、手持物、冷暖与风雨；人物移动、拿放物品都要有过程，不得瞬移或凭空换手。",
+  "2. 反全知与信息差：只写角色在场且被明确告知的信息；不在场、未听闻的事不可知情，不读心，也不靠无依据的直觉猜透他人秘密。",
+  "3. 去复读与去 AI 说教腔：近几轮已出现的感官描写、招牌动作与话尾不要换词重演；杜绝说教、总结与强行圆场，保留角色卡的性格棱角与独特口吻。",
+  "4. 情绪内驱与推进感：用语气、用词和实际动作表达情绪，避免原地反复犹豫；让本轮有真实可感的推进，而不是空转。",
+];
+
+export interface BuiltinSceneGroupDetail {
+  key: BuiltinSceneGroupKey;
+  label: string;
+  summary: string;
+  writable: boolean;
+  fields: readonly string[];
+  promptSample?: string;
+}
+
+export interface SystemDialoguePresetDetails {
+  storyMode: {
+    title: string;
+    summary: string;
+    promptText: string;
+    autoContinuePromptText: string;
+  };
+  guardrails: {
+    title: string;
+    summary: string;
+    intro: string;
+    rules: readonly string[];
+  };
+  builtinGroups: Record<BuiltinSceneGroupKey, BuiltinSceneGroupDetail>;
+}
+
+export const BUILTIN_SCENE_GROUP_DETAILS: Record<
+  BuiltinSceneGroupKey,
+  BuiltinSceneGroupDetail
+> = {
+  time_and_scene: {
+    key: "time_and_scene",
+    label: BUILTIN_SCENE_GROUP_LABELS.time_and_scene,
+    summary: "记录剧情/现实时间、地点与环境氛围，同时联动世界书与过场图构图。",
+    writable: true,
+    fields: ["clockMode（现实/剧情时钟）", "storyTime（剧情时间）", "location / subLocation（地点与分区）", "fixedAppearance（固定环境陈设）", "weather（天气）", "lightingAndEnv（光线氛围）"],
+    promptSample: "{\"timeAndScene\":{\"storyTime\":\"傍晚\",\"location\":\"书房\",\"fixedAppearance\":\"靠窗有一张桌子\"}}",
+  },
+  present_and_spatial: {
+    key: "present_and_spatial",
+    label: BUILTIN_SCENE_GROUP_LABELS.present_and_spatial,
+    summary: "实时追踪在场人物站位、动作、手持物、心情与空间相对位置，支持局部增量更新。",
+    writable: true,
+    fields: ["present / upsertPresent（姓名、身份、位置、动作、手持物品、即时外观变化、情绪神态、潜台词）", "removePresentNames（移除离场人）", "spatialRelations（人与物体的空间相对位置）"],
+    promptSample: "{\"upsertPresent\":[{\"name\":\"角色名\",\"kind\":\"role\",\"position\":\"窗边\",\"holding\":\"咖啡杯\"}],\"spatialRelations\":\"隔着书桌\"}",
+  },
+  character_profiles: {
+    key: "character_profiles",
+    label: BUILTIN_SCENE_GROUP_LABELS.character_profiles,
+    summary: "记录主要/在场与离场角色的长期外貌、当前穿着、离场去向与信息未知边界，联动世界书与过场图。",
+    writable: true,
+    fields: ["name（姓名）", "status（在场 present / 离场 offscreen）", "appearance（长期外貌）", "clothing（当下衣着）", "offscreenLocation / offscreenActivity（离场去向）", "knowledgeBoundary（信息未知边界）"],
+    promptSample: "{\"characterProfiles\":[{\"name\":\"配角名\",\"status\":\"offscreen\",\"offscreenLocation\":\"走廊\"}]}",
+  },
+  goals: {
+    key: "goals",
+    label: BUILTIN_SCENE_GROUP_LABELS.goals,
+    summary: "追踪当前剧情目标、未解悬念与推进状态，支持按标题增量更新或标记完成。",
+    writable: true,
+    fields: ["goals / upsertGoals（标题、进展摘要、状态 active/completed）", "removeGoalTitles（移除目标）"],
+    promptSample: "{\"upsertGoals\":[{\"title\":\"阅读来信\",\"status\":\"active\",\"progress\":\"刚拆开信封\"}]}",
+  },
+  relationship_and_tone: {
+    key: "relationship_and_tone",
+    label: BUILTIN_SCENE_GROUP_LABELS.relationship_and_tone,
+    summary: "维护当下对话氛围基调与双方互动张力变化。",
+    writable: true,
+    fields: ["tone（氛围基调）", "relationshipDynamics（关系与互动动态）"],
+    promptSample: "{\"relationshipAndTone\":{\"tone\":\"平静\"}}",
+  },
+  user_locked: {
+    key: "user_locked",
+    label: BUILTIN_SCENE_GROUP_LABELS.user_locked,
+    summary: "用户在「对话情景 → 编辑」中锁定的永久规则与主角外观；模型绝对只读，不可改写。",
+    writable: false,
+    fields: ["windowRules（本窗永久规则，最多 20 条）", "protagonistAppearance（主角固定外观，可触发双人镜头锚定）"],
+  },
+  notes: {
+    key: "notes",
+    label: BUILTIN_SCENE_GROUP_LABELS.notes,
+    summary: "记录不宜归入其他栏目的短期细节或物品备忘（最多保留最新 10 条）。",
+    writable: true,
+    fields: ["notes / appendNotes / removeNotes（便签列表，最多 10 条）"],
+    promptSample: "{\"appendNotes\":[\"桌上还有一封未拆的信\"]}",
+  },
+};
+
+export function buildSystemDialoguePresetDetails(): SystemDialoguePresetDetails {
+  return {
+    storyMode: {
+      title: "故事模式",
+      summary: "以小说式自然段落推进剧情，自动区隔旁白与引号对白，且与任意预设自由叠加；「空输入推进」可在不发送新台词时直接续写下一段。",
+      promptText: STORY_MODE_PROMPT_TEXT,
+      autoContinuePromptText: STORY_AUTO_CONTINUE_PROMPT_TEXT,
+    },
+    guardrails: {
+      title: CONSISTENCY_GUARDRAIL_TITLE,
+      summary: CONSISTENCY_GUARDRAIL_SUMMARY,
+      intro: CONSISTENCY_GUARDRAIL_INTRO,
+      rules: [...CONSISTENCY_GUARDRAIL_RULES],
+    },
+    builtinGroups: { ...BUILTIN_SCENE_GROUP_DETAILS },
+  };
+}
+
 /** 避免自定义结构化字段与 `[[nd:scene]]` 内置根键发生歧义。 */
 const RESERVED_CUSTOM_SCENE_KEYS = new Set([
   "timeAndScene",

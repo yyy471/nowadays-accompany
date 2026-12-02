@@ -1,11 +1,18 @@
 /* DL-210：场景与故事状态弹窗。仅用语义令牌，兼容白昼／夜澜与 720×540 小窗。 */
-.ui-modal-panel.dialogue-scene-state-modal { width: min(780px, 100%); }
+.ui-modal-panel.dialogue-scene-state-modal {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  width: min(780px, 100%);
+  overflow: hidden;
+}
 
 .dialogue-scene-state {
   display: flex;
   flex-direction: column;
   gap: var(--nd-semantic-space-field-group);
-  padding: 0 var(--nd-semantic-space-panel-inset) 0;
+  padding: 0 var(--nd-semantic-space-panel-inset) var(--nd-semantic-space-field-group);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 /* ---------- 顶部开关 ---------- */
@@ -35,12 +42,6 @@
   background: var(--nd-semantic-color-text-muted);
 }
 .dialogue-scene-state-dot[data-on="true"] { background: var(--nd-semantic-color-success); }
-.dialogue-scene-state-summary {
-  margin: 0;
-  color: var(--nd-semantic-color-text-muted);
-  font-size: var(--nd-semantic-type-caption-size);
-  line-height: var(--nd-semantic-type-caption-line);
-}
 .dialogue-scene-state-restore { align-self: flex-start; }
 
 /* ---------- 只读与错误提示 ---------- */
@@ -153,6 +154,12 @@
 .dialogue-scene-count[data-over="true"] { color: var(--nd-semantic-color-danger); }
 
 /* ---------- 底部操作 ---------- */
+.dialogue-scene-state-footer {
+  display: grid;
+  gap: var(--nd-semantic-space-icon-label);
+  padding: var(--nd-semantic-space-field-group) var(--nd-semantic-space-panel-inset);
+  border-top: 1px solid var(--nd-semantic-color-line-decorative);
+}
 .dialogue-scene-state-note {
   min-height: 18px;
   margin: 0;
@@ -160,29 +167,14 @@
   font-size: var(--nd-semantic-type-caption-size);
   line-height: var(--nd-semantic-type-caption-line);
 }
-.dialogue-scene-state-actions {
-  position: sticky;
-  bottom: 0;
-  z-index: var(--nd-semantic-layer-popover);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--nd-semantic-space-icon-label);
-  margin: 0 calc(-1 * var(--nd-semantic-space-panel-inset));
-  padding: var(--nd-semantic-space-field-group) var(--nd-semantic-space-panel-inset);
-  border-top: 1px solid var(--nd-semantic-color-line-decorative);
-  background: var(--nd-component-modal-background);
-}
+.dialogue-scene-state-actions,
 .dialogue-scene-state-actions-group {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--nd-semantic-space-icon-label);
 }
-@media (max-width: 600px) {
-  .dialogue-scene-state-actions-group { flex: 1 1 100%; }
-}
+.dialogue-scene-state-actions { justify-content: space-between; }
 
 /* ---------- 清空确认 ---------- */
 .dialogue-scene-confirm {
@@ -198,9 +190,6 @@
 }
 
 /* ---------- 2A 只读场景卡片视图与扩展字段编辑 ---------- */
-.dialogue-scene-state-summary { display: grid; gap: 4px; min-width: 0; }
-.dialogue-scene-preset-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--nd-semantic-space-icon-label); }
-.dialogue-scene-state-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--nd-semantic-space-icon-label); }
 .dialogue-scene-cards { display: grid; gap: var(--nd-semantic-space-field-group); }
 .dialogue-scene-card {
   display: grid;
@@ -315,4 +304,3 @@
 }
 .dialogue-scene-reset-title { margin: 0; font-weight: var(--nd-semantic-type-emphasis); }
 .dialogue-scene-reset-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--nd-semantic-space-icon-label); }
-.dialogue-scene-state-footer { display: grid; gap: var(--nd-semantic-space-icon-label); }

@@ -102,11 +102,24 @@ async function verifyDialoguePresets(roleId, otherRoleId) {
     await until(() => ev(`!!(${control})`));
     await ev(setValue(control, value));
   };
-  const switchFor = label => `[...document.querySelectorAll('${sheet} [role=switch]')].find(el=>el.textContent.includes(${JSON.stringify(label)}))`;
+  const switchFor = label => `[...document.querySelectorAll('${sheet} [role=switch]')].find(el=>(el.getAttribute('aria-label')||'').includes(${JSON.stringify(label)}))`;
+  const rowTrigger = label => `[...document.querySelectorAll('${sheet} button.config-preset-row-trigger')].find(el=>el.querySelector('strong')?.textContent.trim()===${JSON.stringify(label)})`;
   const save = () => click(element(`${sheet} .config-save-btn`));
   const closed = () => until(() => ev(`!${element(sheet)}`));
 
   await openPreset();
+  // 系统原生预设下隐藏不适用模板操作，列表用单开关且无冗余「已开启/已关闭」文字。
+  assert.equal(await ev(`!!${button('编辑模板', sheet)} || !!${button('删除模板', sheet)}`), false, '系统原生预设不应显示编辑/删除模板按钮');
+  const initialSheetText = await ev(`${element(sheet)}.innerText`);
+  assert.equal(initialSheetText.includes('对话页显示'), false, '内置场景分组不应拆分出对话页显示开关');
+  assert.equal(initialSheetText.includes('已开启') || initialSheetText.includes('已关闭'), false, '预设列表开关不应重复显示已开启/已关闭');
+
+  // 点击系统能力行可弹出查看实际内容的小窗。
+  await click(rowTrigger('防穿帮与防复读约束'));
+  await until(() => ev("document.querySelector('.ui-modal-panel[aria-modal=true]')?.innerText.includes('1. 空间与物理连续性')"));
+  await click(element('.ui-modal-panel [aria-label="关闭弹窗"]'));
+  await until(() => ev("!document.querySelector('.ui-modal-panel[aria-modal=true]')"));
+
   await click(button('新建模板', sheet));
   await until(() => ev(`!!(${field('模板名称')})`));
   await click(saveButtonSelector());
@@ -121,10 +134,16 @@ async function verifyDialoguePresets(roleId, otherRoleId) {
   await click(button('创建模板', sheet));
   await until(() => ev(`!!${button('删除模板', sheet)}`));
 
+  // 点击自定义预设条目也可弹出小窗查看键名与正文。
+  await click(rowTrigger('人物等级'));
+  await until(() => ev("document.querySelector('.ui-modal-panel[aria-modal=true]')?.innerText.includes('rpg_level') && document.querySelector('.ui-modal-panel[aria-modal=true]')?.innerText.includes('记录当前角色等级与属性变化。')"));
+  await click(element('.ui-modal-panel [aria-label="关闭弹窗"]'));
+  await until(() => ev("!document.querySelector('.ui-modal-panel[aria-modal=true]')"));
+
   await click(switchFor('故事模式'));
   await until(() => ev(`!!(${switchFor('输入为空时可推进故事')})`));
   await click(switchFor('输入为空时可推进故事'));
-  await click(switchFor('内置 4 条一致性守则'));
+  await click(switchFor('防穿帮与防复读约束'));
   await save();
   await closed();
 

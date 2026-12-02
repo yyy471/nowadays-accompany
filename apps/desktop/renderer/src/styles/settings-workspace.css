@@ -521,18 +521,31 @@ html[data-motion="reduced"] .studio-shell:is([data-page="role-config"],[data-pag
 .config-result-notice[data-tone="warning"]{background:var(--nd-semantic-color-warning-surface);color:var(--nd-semantic-color-warning)}
 .config-result-notice[data-tone="error"]{background:var(--nd-semantic-color-danger-surface);color:var(--nd-semantic-color-danger)}
 
-/* 角色级对话预设纸笺与 3A 模板编辑器（仅用语义令牌，适配白昼／夜澜与 720×540） */
+/* 角色级对话预设纸笺、单开关详情列表与 3A 模板编辑器（仅用语义令牌，适配白昼／夜澜与 720×540） */
 .config-preset-sync-banner{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--nd-semantic-space-icon-label);margin-top:var(--nd-semantic-space-field-hint);padding:var(--nd-semantic-space-label-field) var(--nd-semantic-space-field-group);border:1px solid var(--nd-semantic-color-line-decorative);border-radius:var(--nd-semantic-radius-action);background:var(--nd-semantic-color-warning-surface);color:var(--nd-semantic-color-warning);font-size:var(--nd-semantic-type-caption-size);line-height:var(--nd-semantic-type-caption-line)}
-.config-preset-group-list{display:flex;flex-direction:column;gap:var(--nd-semantic-space-icon-label);margin-top:var(--nd-semantic-space-field-hint)}
-.config-preset-group-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--nd-semantic-space-icon-label);padding:var(--nd-semantic-space-label-field) var(--nd-semantic-space-field-group);border:1px solid var(--nd-semantic-color-line-decorative);border-radius:var(--nd-semantic-radius-action);background:var(--nd-semantic-color-canvas)}
-.config-preset-group-info{min-width:0;flex:1 1 180px;display:flex;flex-direction:column;gap:2px}
-.config-preset-group-info strong{font-size:var(--nd-semantic-type-control-size);line-height:var(--nd-semantic-type-control-line);font-weight:var(--nd-semantic-type-emphasis)}
-.config-preset-group-info small{font-size:var(--nd-semantic-type-caption-size);line-height:var(--nd-semantic-type-caption-line);color:var(--cfg-muted)}
-.config-preset-group-switches{display:flex;flex-wrap:wrap;align-items:center;gap:var(--nd-semantic-space-field-group)}
+.config-workspace button.config-preset-row-trigger{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:4px 6px;margin:-4px -6px;border:0;border-radius:var(--nd-semantic-radius-action);background:transparent;text-align:left;cursor:pointer;transition:background var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out)}
+.config-workspace button.config-preset-row-trigger:hover{background:color-mix(in srgb,var(--cfg-ink) 5%,transparent)}
+.config-workspace button.config-preset-row-trigger small{display:block;width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .config-preset-items-editor{display:flex;flex-direction:column;gap:var(--nd-semantic-space-field-group)}
 .config-preset-item-fieldset{margin:0;padding:var(--nd-semantic-space-field-group);border:1px solid var(--nd-semantic-color-line-decorative);border-radius:var(--nd-semantic-radius-field);background:var(--nd-semantic-color-canvas);display:flex;flex-direction:column;gap:var(--nd-semantic-space-label-field)}
 .config-preset-item-fieldset legend{padding:0 6px;font-size:var(--nd-semantic-type-caption-size);line-height:var(--nd-semantic-type-caption-line);color:var(--cfg-muted);font-weight:var(--nd-semantic-type-emphasis)}
 .config-preset-item-head,.config-preset-item-subgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:var(--nd-semantic-space-label-field)}
 .config-preset-item-controls{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--nd-semantic-space-icon-label)}
+.config-preset-editor-switch{display:inline-flex;align-items:center;gap:var(--nd-semantic-space-icon-label);font-size:var(--nd-semantic-type-control-size);line-height:var(--nd-semantic-type-control-line)}
+[data-ui-theme="xiacheng"] .config-preset-editor-switch .ui-switch{width:auto;padding:0}
+.config-preset-editor-switch .ui-switch :is(.ui-switch-label,.ui-switch-value){display:none}
 .config-preset-item-order{display:flex;flex-wrap:wrap;align-items:center;gap:var(--nd-semantic-space-icon-label)}
-.config-preset-skip-list{margin:0;padding-left:18px;font-size:var(--nd-semantic-type-caption-size);line-height:var(--nd-semantic-type-caption-line);color:var(--cfg-muted)}
+.config-preset-skip-details{font-size:var(--nd-semantic-type-caption-size);line-height:var(--nd-semantic-type-caption-line);color:var(--cfg-muted)}
+.config-preset-skip-details summary{cursor:pointer;padding-block:4px}
+.config-preset-skip-list{margin:4px 0 0;padding-left:18px;font-size:var(--nd-semantic-type-caption-size);line-height:var(--nd-semantic-type-caption-line);color:var(--cfg-muted)}
+.config-preset-detail{display:grid;gap:var(--nd-semantic-space-field-group)}
+.config-preset-detail p{margin:0;line-height:var(--nd-semantic-type-body-line)}
+.config-preset-detail-section{display:grid;gap:var(--nd-semantic-space-icon-label)}
+.config-preset-detail-section h4{margin:0;font-size:var(--nd-semantic-type-caption-size);line-height:var(--nd-semantic-type-caption-line);color:var(--nd-semantic-color-text-muted);font-weight:var(--nd-semantic-type-emphasis)}
+.config-preset-detail-pre{margin:0;padding:var(--nd-semantic-space-label-field) var(--nd-semantic-space-field-group);border:1px solid var(--nd-semantic-color-line-decorative);border-radius:var(--nd-semantic-radius-action);background:var(--nd-semantic-color-canvas);font-family:inherit;font-size:var(--nd-semantic-type-body-size);line-height:var(--nd-semantic-type-body-line);white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto}
+.config-preset-detail-rules,.config-preset-detail-list{margin:0;padding-left:20px;display:grid;gap:var(--nd-semantic-space-icon-label);line-height:var(--nd-semantic-type-body-line)}
+.config-preset-detail-kv{margin:0;display:grid;gap:var(--nd-semantic-space-icon-label)}
+.config-preset-detail-kv>div{display:grid;grid-template-columns:minmax(72px,auto) minmax(0,1fr);gap:var(--nd-semantic-space-icon-label);align-items:baseline}
+.config-preset-detail-kv dt{font-size:var(--nd-semantic-type-caption-size);line-height:var(--nd-semantic-type-caption-line);color:var(--nd-semantic-color-text-muted)}
+.config-preset-detail-kv dd{margin:0;overflow-wrap:anywhere}
+.config-preset-detail-actions{display:flex;justify-content:flex-end;margin-top:var(--nd-semantic-space-field-group)}

@@ -651,6 +651,7 @@ async function run() {
   await verifySettingsExit('场景与故事状态', '.dialogue-scene-state-banner');
 
   // 2A：对话情景弹窗默认展示简洁只读卡片，支持一键切换编辑并保存。
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 720, height: 540, deviceScaleFactor: 1, mobile: false });
   await ev("document.querySelector('[aria-label=场景与故事状态]').click()");
   await until(() => ev("!!document.querySelector('.dialogue-scene-cards')"));
   const sceneCardText = await ev("document.querySelector('.dialogue-scene-cards').innerText");
@@ -659,7 +660,36 @@ async function run() {
   assert.ok(sceneCardText.includes('体能与随身状态') && sceneCardText.includes('85/100'), sceneCardText);
   assert.ok(sceneCardText.includes('此刻心声') && sceneCardText.includes('上次记录'), sceneCardText);
   assert.equal(sceneCardText.includes('叙事基调'), false, 'prompt 类条目不应在对话情景卡片中展示');
-  await ev("[...document.querySelectorAll('.dialogue-scene-state-controls button')].find(x=>x.textContent.trim()==='编辑').click()");
+  const sceneAction = label => `[...document.querySelectorAll('.dialogue-scene-state-actions button')].find(x => x.textContent.trim() === ${JSON.stringify(label)})`;
+  const sceneLayout = await ev(`(async () => {
+    const panel = document.querySelector('.dialogue-scene-state-modal');
+    await Promise.all(panel.getAnimations().map(animation => animation.finished));
+    const body = panel.querySelector('.dialogue-scene-state');
+    const actions = [...panel.querySelectorAll('.dialogue-scene-state-actions-group button')];
+    const boxes = () => actions.map(button => button.getBoundingClientRect().toJSON());
+    const starts = boxes();
+    body.scrollTop = body.scrollHeight;
+    const scrollTop = body.scrollTop;
+    const ends = boxes();
+    body.scrollTop = 0;
+    return {
+      text: panel.innerText,
+      labels: actions.map(button => button.textContent.trim()),
+      starts, ends, scrollTop, windowHeight: innerHeight,
+    };
+  })()`);
+  assert.ok(!sceneLayout.text.includes('雨夜探案预设') && !sceneLayout.text.includes('窗口版本'), '场景弹窗应隐藏预设与窗口版本摘要');
+  assert.deepEqual(sceneLayout.labels, ['去配置预设', '清空场景', '编辑']);
+  assert.ok(sceneLayout.scrollTop > 0, '窄窗内场景正文应可滚动');
+  assert.deepEqual(sceneLayout.ends, sceneLayout.starts, '正文滚动时操作按钮应保持原位');
+  assert.ok(sceneLayout.starts.every(box => box.top === sceneLayout.starts[0].top && box.top >= 0 && box.bottom <= sceneLayout.windowHeight), '三个按钮应同排显示在视口内');
+  await ev(`${sceneAction('清空场景')}.click()`);
+  assert.ok(await ev(`(() => {
+    const box = document.querySelector('[aria-label="确认清空场景"]').getBoundingClientRect();
+    return box.top >= 0 && box.bottom <= innerHeight;
+  })()`), '清空确认应直接显示在视口内');
+  await ev("document.querySelector('.dialogue-scene-reset-buttons button').click()");
+  await ev(`${sceneAction('编辑')}.click()`);
   await until(() => ev("!!document.querySelector('.dialogue-scene-state-form')"));
   await ev(`(() => {
     const label = [...document.querySelectorAll('.dialogue-scene-state-form label')].find(l => l.textContent.trim() === '主地点');
@@ -672,24 +702,27 @@ async function run() {
   await until(() => ev("!!document.querySelector('.dialogue-scene-cards') && document.querySelector('.dialogue-scene-cards').innerText.includes('雨夜书房')"));
   await ev("document.querySelector('[role=dialog] [aria-label=关闭弹窗]').click()");
   await until(() => ev("!document.querySelector('.ui-modal-panel[aria-modal=true]')"));
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
 
-  // 4B：演出设置仅展示当前角色预设摘要、去配置跳链与故事模式快捷开关。
+  // 4B：演出设置仅展示精简角色预设摘要、去配置跳链与纯滑块故事开关（无冗余「已开启/已关闭」）。
   await ev("document.querySelector('[aria-label=演出设置]').click()");
   await until(() => ev("!!document.querySelector('.dialogue-preset-summary') && document.querySelector('.dialogue-preset-summary').innerText.includes('雨夜探案预设')"));
   assert.equal(await ev("!!document.querySelector('.dialogue-preset-picker')"), false, '演出设置不应保留导入文件与预设下拉选择器');
   const summaryText = await ev("document.querySelector('.dialogue-preset-summary').innerText");
-  assert.ok(summaryText.includes('内置场景 7 / 7') && summaryText.includes('4 条守则开启') && summaryText.includes('去配置对话预设'), summaryText);
-  const presetRow = "document.querySelector('.dialogue-preset-rows .ui-disclosure')";
-  assert.equal(await ev(`${presetRow}.querySelector('.ui-disclosure-trigger').textContent`), '故事模式');
-  assert.equal(await ev(`${presetRow}.querySelector('[role=switch]').getAttribute('aria-checked')`), 'true');
-  await ev(`${presetRow}.querySelector('[role=switch]').click()`);
-  await until(() => ev(`${presetRow}.querySelector('[role=switch]').getAttribute('aria-checked') === 'false'`));
-  assert.equal(await ev(`${presetRow}.dataset.open`), 'false', '切换开关不会展开条目');
-  await ev(`${presetRow}.querySelector('.ui-disclosure-trigger').click()`);
-  assert.equal(await ev(`${presetRow}.dataset.open`), 'true');
-  await ev(`${presetRow}.querySelector('[role=switch]').click()`);
-  await until(() => ev(`${presetRow}.querySelector('[role=switch]').getAttribute('aria-checked') === 'true'`));
-  await until(() => ev(`${presetRow}.innerText.includes('输入为空时可推进故事')`));
+  assert.ok(summaryText.includes('去配置对话预设') && !summaryText.includes('4 条守则') && !summaryText.includes('内置场景'), summaryText);
+  const rowsSelector = "document.querySelector('.dialogue-preset-rows')";
+  const storySwitch = `${rowsSelector}.querySelector('[role=switch][aria-label="故事模式"]')`;
+  assert.equal(await ev(`${storySwitch}.getAttribute('aria-checked')`), 'true');
+  assert.equal(await ev(`(() => {
+    const t = ${rowsSelector}.innerText;
+    return !t.includes('已开启') && !t.includes('已关闭');
+  })()`), true, '演出设置开关旁不应重复显示已开启/已关闭文字');
+  await ev(`${storySwitch}.click()`);
+  await until(() => ev(`${storySwitch}.getAttribute('aria-checked') === 'false'`));
+  await until(() => ev(`!${rowsSelector}.innerText.includes('输入为空时可推进故事')`));
+  await ev(`${storySwitch}.click()`);
+  await until(() => ev(`${storySwitch}.getAttribute('aria-checked') === 'true'`));
+  await until(() => ev(`${rowsSelector}.innerText.includes('输入为空时可推进故事')`));
   await ev("[...document.querySelectorAll('.dialogue-option')].find(x=>x.textContent.includes('隐藏底部导航栏')).querySelector('input').click()");
   await until(() => ev("!document.querySelector('.ui-page-dock')"));
   assert.ok(await ev(`document.querySelector('.dialogue-pane').getBoundingClientRect().bottom >= ${layouts.get(1280).pane.bottom} + 68`), '隐藏导航后没有释放对话空间');

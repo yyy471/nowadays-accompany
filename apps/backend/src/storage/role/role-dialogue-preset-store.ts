@@ -4,6 +4,7 @@
 
 import type Database from "better-sqlite3";
 import {
+  buildSystemDialoguePresetDetails,
   BUILTIN_SCENE_GROUP_KEYS,
   createDefaultRoleDialoguePresetConfig,
   defaultBuiltinGroupsForMode,
@@ -16,6 +17,7 @@ import {
   type RoleBuiltinGroupsConfig,
   type RoleDialoguePresetConfig,
   type RolePresetItemOverride,
+  type SystemDialoguePresetDetails,
 } from "../../domain/dialogue-preset.js";
 import { AppError } from "../../domain/errors.js";
 import { loadDialoguePreset } from "../conversation/dialogue-preset-store.js";
@@ -46,6 +48,7 @@ export interface RoleDialoguePresetView extends RoleDialoguePresetConfig {
   templateUpdateAvailable: boolean;
   latestTemplateVersion: number | null;
   latestTemplateDeleted: boolean;
+  systemDetails: SystemDialoguePresetDetails;
 }
 
 export class RoleDialoguePresetStore {
@@ -124,12 +127,14 @@ export class RoleDialoguePresetStore {
 
   getView(appDb: Database.Database): RoleDialoguePresetView {
     const config = this.getConfig();
+    const systemDetails = buildSystemDialoguePresetDetails();
     if (config.presetId === SYSTEM_DIALOGUE_PRESET_ID) {
       return {
         ...config,
         templateUpdateAvailable: false,
         latestTemplateVersion: null,
         latestTemplateDeleted: false,
+        systemDetails,
       };
     }
     const tpl = loadDialoguePreset(appDb, config.presetId);
@@ -139,6 +144,7 @@ export class RoleDialoguePresetStore {
         templateUpdateAvailable: false,
         latestTemplateVersion: null,
         latestTemplateDeleted: true,
+        systemDetails,
       };
     }
     const snapshotChanged =
@@ -149,6 +155,7 @@ export class RoleDialoguePresetStore {
       templateUpdateAvailable: snapshotChanged,
       latestTemplateVersion: tpl.templateVersion,
       latestTemplateDeleted: false,
+      systemDetails,
     };
   }
 

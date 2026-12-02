@@ -315,6 +315,31 @@ export interface RolePresetItemOverride {
   showInDialogue?: boolean;
 }
 
+export interface BuiltinSceneGroupDetail {
+  key: BuiltinSceneGroupKey;
+  label: string;
+  summary: string;
+  writable: boolean;
+  fields: string[];
+  promptSample?: string;
+}
+
+export interface SystemDialoguePresetDetails {
+  storyMode: {
+    title: string;
+    summary: string;
+    promptText: string;
+    autoContinuePromptText: string;
+  };
+  guardrails: {
+    title: string;
+    summary: string;
+    intro: string;
+    rules: string[];
+  };
+  builtinGroups: Record<BuiltinSceneGroupKey, BuiltinSceneGroupDetail>;
+}
+
 export interface RoleDialoguePresetView {
   presetId: string;
   presetName: string;
@@ -333,6 +358,7 @@ export interface RoleDialoguePresetView {
   templateUpdateAvailable: boolean;
   latestTemplateVersion: number | null;
   latestTemplateDeleted: boolean;
+  systemDetails?: SystemDialoguePresetDetails;
 }
 
 export interface SaveRoleDialoguePresetInput {

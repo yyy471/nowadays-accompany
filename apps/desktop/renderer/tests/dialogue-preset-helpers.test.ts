@@ -9,6 +9,7 @@ import {
   createRolePresetDraft,
   createTemplateEditorDraft,
   effectivePresetItemFlags,
+  resolveSystemPresetDetails,
   setPresetItemFlags,
   templateDraftToInput,
   updateBuiltinGroupSetting,
@@ -108,22 +109,28 @@ describe('dialogue-preset-helpers', () => {
     let draft = createRolePresetDraft(saved);
     assert.equal(countRolePresetChanges(saved, draft), 0);
 
-    // Toggle builtin group and prompt item flag
+    // Single toggle syncs builtin group and non-prompt item visibility
     draft = updateBuiltinGroupSetting(draft, 'character_profiles', { enabled: true });
+    assert.deepEqual(draft.builtinGroups.character_profiles, { enabled: true, showInDialogue: true });
     const promptItem = saved.presetSnapshot!.items[0]!;
     draft = setPresetItemFlags(draft, promptItem, { showInDialogue: true, enabled: false });
     const customItem = saved.presetSnapshot!.items[1]!;
-    draft = setPresetItemFlags(draft, customItem, { showInDialogue: false });
+    draft = setPresetItemFlags(draft, customItem, { enabled: false });
 
-    // prompt items must never set showInDialogue=true
+    // prompt items must never set showInDialogue=true; scene items follow enabled
     assert.deepEqual(effectivePresetItemFlags(draft, promptItem), {
       enabled: false,
       showInDialogue: false,
     });
     assert.deepEqual(effectivePresetItemFlags(draft, customItem), {
-      enabled: true,
+      enabled: false,
       showInDialogue: false,
     });
+
+    const details = resolveSystemPresetDetails();
+    assert.equal(details.guardrails.title, '防穿帮与防复读约束');
+    assert.equal(details.guardrails.rules.length, 4);
+    assert.equal(details.builtinGroups.user_locked.writable, false);
 
     // Switching to chat clears storyAutoContinue in save payload
     draft = { ...draft, dialogueMode: 'chat', guardrailsEnabled: false };

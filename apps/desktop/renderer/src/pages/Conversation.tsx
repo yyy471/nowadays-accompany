@@ -967,7 +967,6 @@ export function ConversationPage({
       open={sceneStateOpen}
       onClose={() => setSceneStateOpen(false)}
       source={sceneStateButton.current}
-      dialogueMode={snapshot.dialogueMode}
       generating={snapshot.activeId !== null}
       windowId={session.windowId}
       revision={session.sceneStateRevision}
