@@ -28,6 +28,7 @@ import { engineeringWait } from "../../storage/conversation/engineering-jobs.js"
 import { splitRoleCardForDialogue } from "../role/role-card-dialogue.js";
 import type { AgentSystemPrompt } from "./agent-context.js";
 import type { ConversationContext } from "./conversation-internal-types.js";
+import { buildReflectionContextBlock } from "./autonomy-reflection.js";
 import { voiceEmotionEngineHint } from "./segment-annotation-service.js";
 import {
   formatWindowRollingSummary,
@@ -42,7 +43,24 @@ export const STORY_CONTINUE_INPUT =
  * 会话提示词与上下文组装：纯构造逻辑，只依赖注入的查询/时间配置，
  * 不保存任何跨轮可变业务状态。
  */
-export class ConversationPromptBuilder {  constructor(private readonly ctx: ConversationContext) {}
+export class ConversationPromptBuilder {
+  constructor(private readonly ctx: ConversationContext) {}
+
+  /**
+   * DL-225：组装自主反思 / 晚间回顾专用的 Layer 4 今日回顾材料，仅在非互聊自主唤醒中使用。
+   */
+  buildReflectionBrief(
+    storage: RoleStorage,
+    roleId: string,
+    roleName: string,
+  ): string {
+    return buildReflectionContextBlock(storage.business.db, {
+      roleId,
+      roleName,
+      timeZone: this.ctx.timeZone,
+      nowIso: this.ctx.now().toISOString(),
+    });
+  }
 
   async autoRecall(
     roleId: string,
@@ -285,6 +303,8 @@ export class ConversationPromptBuilder {  constructor(private readonly ctx: Conv
       enabled: boolean;
       state: WindowSceneState;
     } | null;
+    /** DL-225：自主反思与晚间回顾专用的 Layer 4 今日回顾材料（绝不进入直聊与 Layer 1/2）。 */
+    reflectionContext?: string | null;
   }): AgentSystemPrompt {
     const optional: Array<AgentSystemPrompt["optional"][number]> = [];
     const userMessages = input.pendingMessages.map((message) => message.content);
@@ -327,6 +347,9 @@ export class ConversationPromptBuilder {  constructor(private readonly ctx: Conv
       "可用工具规则：",
       ...(input.tools.some((tool) => tool.name === "history_lookup")
         ? ["- 旧消息和工具回执可用 history_lookup 搜索窗口或任务。新窗口核对用户说过什么、谁帮谁，或事件标题与经过不一致时，用 scope=user_quote 取用户原话，以具体人和动作核对，摘要不足时保留未知。"]
+        : []),
+      ...(input.tools.some((tool) => tool.name === "autonomy_schedule")
+        ? ["- 若对话或独处时自然想到稍后、改天想再回头查看的事或对用户的约定，可用 autonomy_schedule 安排自己届时醒来查看；没有真实需要时不必刻意安排。"]
         : []),
       "- 记忆检索成功但无结果与查询失败不同；未命中和失败都不等于事情没发生。",
       "- 外部 MCP 工具的实际调用会保存原始响应和结果；不要重复调用已经成功或结果未知的操作。",
@@ -489,6 +512,9 @@ export class ConversationPromptBuilder {  constructor(private readonly ctx: Conv
         turnRequiredLines.push(
           "这是额度恢复或中断后继续的自主任务；先结合最新情况与已有结果重新评估，不重复已完成操作。",
         );
+      }
+      if (!exchange && input.reflectionContext) {
+        turnRequiredLines.push(input.reflectionContext);
       }
     }
     if (input.outfitBrief !== null) {

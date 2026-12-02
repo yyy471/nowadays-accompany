@@ -603,6 +603,10 @@ export class MemorySummaryDiaryStore {
 
   updateDiarySnapshot(input: UpdateDiarySnapshotInput): DiaryRecord {
     const current = this.getDiaryRow(input.roleId, input.diaryId);
+    const eventIds = [...new Set(input.eventIds ?? [])];
+    for (const eventId of eventIds) {
+      this.events.getEvent(input.roleId, eventId);
+    }
     this.db
       .prepare(
         `UPDATE diaries SET content = ?, content_hash = ?, updated_at = ?
@@ -615,6 +619,14 @@ export class MemorySummaryDiaryStore {
         input.diaryId,
         input.roleId,
       );
+    for (const eventId of eventIds) {
+      this.db
+        .prepare(
+          `INSERT OR IGNORE INTO diary_events (diary_id, event_id, linked_at)
+           VALUES (?, ?, ?)`,
+        )
+        .run(input.diaryId, eventId, input.now);
+    }
     upsertSearchDocument(this.db, {
       roleId: input.roleId,
       recordType: "diary",

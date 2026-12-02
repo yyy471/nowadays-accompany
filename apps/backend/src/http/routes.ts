@@ -3,6 +3,7 @@ import type {
   CreateWindowBody,
   CreateRoleBody,
   DiaryCreateBody,
+  DiaryUpdateBody,
   EditLatestMessageBody,
   EventCorrectionBody,
   InputStateBody,
@@ -76,6 +77,7 @@ import {
   createRoleSchema,
   createWindowSchema,
   diaryCreateBodySchema,
+  diaryUpdateBodySchema,
   editLatestMessageSchema,
   eventCorrectionBodySchema,
   inputStateBodySchema,
@@ -1379,6 +1381,25 @@ export function registerApiRoutes(
         params.diaryId ?? "",
       ),
     }),
+  );
+
+  router.add(
+    "PATCH",
+    "/v1/roles/:roleId/diaries/:diaryId",
+    async ({ request, params }): Promise<JsonResponse> => {
+      const body = parseBody<DiaryUpdateBody>(
+        diaryUpdateBodySchema,
+        await readJsonBody(request),
+      );
+      return {
+        status: 200,
+        body: services.memory.updateDiary(
+          params.roleId ?? "",
+          params.diaryId ?? "",
+          body,
+        ),
+      };
+    },
   );
 
   router.add(

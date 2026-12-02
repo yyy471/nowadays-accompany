@@ -1430,3 +1430,116 @@ test("agent search candidates become delivered only after an accepted request, o
     await closeFixture(fixture);
   }
 });
+
+test("DL-225 diary update supports append (merging external edits), rewrite, HTTP PATCH, CLI and rollback", async () => {
+  const fixture = createFixture();
+  try {
+    const firstEvent = seedEvent(fixture, {
+      content: "上午在湖边散步，天气很清澈。",
+      title: "上午散步",
+      summary: "早晨在湖边散步。",
+      occurredAt: "2026-10-30T02:00:00.000Z",
+    });
+    const secondEvent = seedEvent(fixture, {
+      content: "晚饭后聊到明天要买的画具。",
+      title: "画具约定",
+      summary: "约定了明天去买画具。",
+      occurredAt: "2026-10-30T12:00:00.000Z",
+    });
+
+    const service = fixture.app.services.memory;
+    const created = service.createDiary(fixture.roleId, {
+      content: "# 2026-10-30\n上午在湖边走了走。",
+      occurredAt: "2026-10-30T03:00:00.000Z",
+      eventIds: [firstEvent.eventId],
+    });
+    const absPath = path.join(
+      fixture.dataRoot,
+      "roles",
+      fixture.roleId,
+      "workspace",
+      created.relativePath,
+    );
+    // 模拟用户在磁盘手工补充了一行后再由角色追加，应保留磁盘修订并追加到末尾。
+    fs.writeFileSync(absPath, `${created.content}\n中午喝了桂花乌龙。`, "utf8");
+
+    const appended = service.updateDiary(fixture.roleId, created.diaryId, {
+      mode: "append",
+      content: "晚上一起列了明天要买的水彩清单。",
+      eventIds: [secondEvent.eventId],
+    });
+    assert.match(appended.content, /中午喝了桂花乌龙。/);
+    assert.match(appended.content, /晚上一起列了明天要买的水彩清单。/);
+    assert.deepEqual(
+      new Set(appended.eventIds),
+      new Set([firstEvent.eventId, secondEvent.eventId]),
+    );
+    assert.equal(fs.readFileSync(absPath, "utf8"), appended.content);
+    assert.ok(
+      service
+        .search(fixture.roleId, { query: "水彩清单", types: ["diary"] })
+        .items.some((item) => item.id === created.diaryId),
+    );
+
+    // HTTP PATCH rewrite 与 CLI append 闭环
+    const port = await listen(fixture.app.server, 0, "127.0.0.1");
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const patched = await requestJson(
+      baseUrl,
+      "PATCH",
+      `/v1/roles/${fixture.roleId}/diaries/${created.diaryId}`,
+      {
+        mode: "rewrite",
+        content: "# 2026-10-30 小结\n把清晨的湖风和晚上的水彩清单收拢在一起。",
+      },
+    );
+    assert.equal(patched.status, 200);
+    assert.match(
+      (patched.body as { content: string }).content,
+      /把清晨的湖风和晚上的水彩清单收拢在一起/,
+    );
+    const cliAppended = (await runCli(baseUrl, [
+      "diary",
+      "append",
+      "--role",
+      fixture.roleId,
+      "--diary",
+      created.diaryId,
+      "--content",
+      "临睡前又想起来带上旧素描本。",
+    ])) as { content: string };
+    assert.match(cliAppended.content, /临睡前又想起来带上旧素描本/);
+
+    // 异常：关联不存在的事件时必须原子回滚磁盘文件，不破坏已有内容。
+    const beforeRollback = fs.readFileSync(absPath, "utf8");
+    assert.throws(() =>
+      service.updateDiary(fixture.roleId, created.diaryId, {
+        mode: "rewrite",
+        content: "不应落盘的失败重写",
+        eventIds: [randomUUID()],
+      }),
+    );
+    assert.equal(fs.readFileSync(absPath, "utf8"), beforeRollback);
+
+    // 异常：磁盘文件丢失时 append 报 DIARY_FILE_MISSING，不存在 ID 报 404。
+    assert.throws(
+      () =>
+        service.updateDiary(fixture.roleId, randomUUID(), {
+          mode: "append",
+          content: "不存在",
+        }),
+      (err: unknown) => (err as { status?: number }).status === 404,
+    );
+    fs.rmSync(absPath, { force: true });
+    assert.throws(
+      () =>
+        service.updateDiary(fixture.roleId, created.diaryId, {
+          mode: "append",
+          content: "文件已删",
+        }),
+      (err: unknown) => (err as { code?: string }).code === "DIARY_FILE_MISSING",
+    );
+  } finally {
+    await closeFixture(fixture);
+  }
+});

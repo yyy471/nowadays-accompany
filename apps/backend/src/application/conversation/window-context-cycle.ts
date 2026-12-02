@@ -1,8 +1,8 @@
 import type Database from "better-sqlite3";
 import type { ConversationMessageView } from "../../domain/conversation.js";
 
-/** 30+n 周期默认参数（410 R2-14 / DL-202）。 */
-export const DEFAULT_CYCLE_BASE_MESSAGES = 30;
+/** 60+n 周期默认参数（DL-223 / DL-202）。 */
+export const DEFAULT_CYCLE_BASE_MESSAGES = 60;
 export const DEFAULT_CYCLE_TRIGGER_NEW_MESSAGES = 20;
 export const DEFAULT_CYCLE_TOKEN_PRESSURE_RATIO = 0.78;
 
@@ -468,7 +468,7 @@ export function formatWindowRollingSummary(
     return "";
   }
   return [
-    `当前窗口早期历史滚动摘要（版本 v${state.summaryVersion}，覆盖至消息序号 #${state.coveredUntilSequence}；如需核对具体原话请用 history_lookup 回查）：`,
+    `当前窗口早期历史滚动摘要（版本 v${state.summaryVersion}，覆盖至消息序号 #${state.coveredUntilSequence}；仅作早先谈话脉络参考，若与近期原话或长期记忆中已纠偏的事实冲突，以近期原话和长期记忆中的纠偏事实为准；如需核对具体原话请用 history_lookup 回查）：`,
     state.summaryText.trim(),
   ].join("\n");
 }

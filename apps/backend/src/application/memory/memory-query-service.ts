@@ -16,6 +16,7 @@ import type {
   DiaryDetail,
   DiaryRecord,
   DiarySegmentView,
+  DiaryUpdateInput,
   EventCorrection,
   MemoryBatchRecord,
   MemoryClaimRecord,
@@ -853,10 +854,7 @@ export class MemoryQueryService {
       const target = safeWorkspacePath(storage.paths.workspaceDir, relativePath);
       const contentHash = sha256(input.content);
       const eventIds = [...new Set(input.eventIds ?? [])];
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      const tempPath = `${target}.tmp-${randomUUID()}`;
-      fs.writeFileSync(tempPath, input.content, "utf8");
-      fs.renameSync(tempPath, target);
+      this.writeDiaryFileAtomic(target, input.content);
       try {
         storage.business.db.transaction(() =>
           store.createDiary({
@@ -877,6 +875,67 @@ export class MemoryQueryService {
       }
       return store.getDiary(roleId, diaryId);
     });
+  }
+
+  /**
+   * DL-225：向已有日记末尾追加段落（append）或重写整篇日记（rewrite）。
+   * 同步更新工作空间 Markdown、diaries 内容与哈希、diary_events 关联与 FTS 检索索引。
+   */
+  updateDiary(
+    roleId: string,
+    diaryId: string,
+    input: DiaryUpdateInput,
+  ): DiaryDetail {
+    return this.access.withStore(roleId, (storage) => {
+      const store = new MemoryStore(storage.business.db);
+      const existing = store.getDiary(roleId, diaryId);
+      const target = safeWorkspacePath(storage.paths.workspaceDir, existing.relativePath);
+      let hadFile = true;
+      let previousContent: string;
+      try {
+        previousContent = fs.readFileSync(target, "utf8");
+      } catch {
+        if (input.mode === "append") {
+          throw new DiaryFileMissingError(diaryId);
+        }
+        hadFile = false;
+        previousContent = existing.content;
+      }
+      const nextContent =
+        input.mode === "rewrite"
+          ? input.content
+          : mergeDiaryAppendContent(previousContent, input.content);
+      const contentHash = sha256(nextContent);
+      const eventIds = [...new Set(input.eventIds ?? [])];
+      this.writeDiaryFileAtomic(target, nextContent);
+      try {
+        storage.business.db.transaction(() =>
+          store.updateDiarySnapshot({
+            roleId,
+            diaryId,
+            content: nextContent,
+            contentHash,
+            ...(eventIds.length === 0 ? {} : { eventIds }),
+            now: this.now().toISOString(),
+          }),
+        )();
+      } catch (error) {
+        if (hadFile) {
+          this.writeDiaryFileAtomic(target, previousContent);
+        } else {
+          fs.rmSync(target, { force: true });
+        }
+        throw error;
+      }
+      return store.getDiary(roleId, diaryId);
+    });
+  }
+
+  private writeDiaryFileAtomic(target: string, content: string): void {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const tempPath = `${target}.tmp-${randomUUID()}`;
+    fs.writeFileSync(tempPath, content, "utf8");
+    fs.renameSync(tempPath, target);
   }
 
   getDiary(roleId: string, diaryId: string): DiaryDetail {
@@ -1629,4 +1688,16 @@ function safeWorkspacePath(workspaceDir: string, relativePath: string): string {
     throw new Error("DIARY_PATH_INVALID");
   }
   return target;
+}
+
+function mergeDiaryAppendContent(existing: string, appended: string): string {
+  const base = existing.replace(/\s+$/u, "");
+  const addition = appended.replace(/^\s+/u, "");
+  if (base.length === 0) {
+    return appended;
+  }
+  if (addition.length === 0) {
+    return existing;
+  }
+  return `${base}\n\n${addition}`;
 }

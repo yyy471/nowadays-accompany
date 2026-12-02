@@ -112,9 +112,10 @@ export class ConversationScheduler {
     return null;
   }
 
-  schedule(roleId: string): boolean {
-    const started = this.scheduleInternal(roleId);
-    this.armWakeTimer(roleId);
+  schedule(roleId: string, options: { allowReflection?: boolean } = {}): boolean {
+    const allowReflection = options.allowReflection !== false;
+    const started = this.scheduleInternal(roleId, { allowReflection });
+    this.armWakeTimer(roleId, { allowReflection });
     return started;
   }
 
@@ -158,7 +159,10 @@ export class ConversationScheduler {
     }
   }
 
-  private scheduleInternal(roleId: string): boolean {
+  private scheduleInternal(
+    roleId: string,
+    options: { allowReflection?: boolean } = {},
+  ): boolean {
     if (this.state.closed || this.state.running.has(roleId)) {
       return false;
     }
@@ -248,7 +252,7 @@ export class ConversationScheduler {
       }
       return this.startStoryContinuation(roleId, story);
     }
-    return this.startDueAutonomy(roleId);
+    return this.startDueAutonomy(roleId, options);
   }
 
   /** 该窗口／任务实际使用的对话模型是否正在维护（283 R01、R04）。 */
@@ -267,7 +271,10 @@ export class ConversationScheduler {
     );
   }
 
-  armWakeTimer(roleId: string): void {
+  armWakeTimer(
+    roleId: string,
+    options: { allowReflection?: boolean } = {},
+  ): void {
     const autonomy = this.ctx.autonomy;
     const existing = this.state.wakeTimers.get(roleId);
     if (existing !== undefined) {
@@ -284,19 +291,30 @@ export class ConversationScheduler {
     } catch {
       return;
     }
-    if (next === null) {
+    let due: number;
+    let dueKey: string;
+    if (next !== null) {
+      if (!this.canStartAutonomyWake(roleId, next)) {
+        return;
+      }
+      due = Date.parse(next.scheduledAt);
+      if (Number.isNaN(due)) {
+        return;
+      }
+      dueKey = `${next.wakeId}\u0000${next.scheduledAt}`;
+    } else if (options.allowReflection !== false) {
+      const reflectionNext = this.ctx.reflection.nextCandidate(roleId);
+      if (reflectionNext === null) {
+        this.state.dueWakeChecks.delete(roleId);
+        return;
+      }
+      due = reflectionNext.wakeAtMs;
+      dueKey = reflectionNext.dueKey;
+    } else {
       this.state.dueWakeChecks.delete(roleId);
       return;
     }
-    if (!this.canStartAutonomyWake(roleId, next)) {
-      return;
-    }
-    const due = Date.parse(next.scheduledAt);
-    if (Number.isNaN(due)) {
-      return;
-    }
     const remaining = due - this.ctx.now().getTime();
-    const dueKey = `${next.wakeId}\u0000${next.scheduledAt}`;
     if (remaining <= 0) {
       if (this.state.dueWakeChecks.get(roleId) === dueKey) {
         return;
@@ -319,7 +337,7 @@ export class ConversationScheduler {
   }
 
   runDueAutonomy(roleId: string): boolean {
-    const started = this.schedule(roleId);
+    const started = this.schedule(roleId, { allowReflection: false });
     return started && this.state.running.get(roleId)?.autonomous === true;
   }
 
@@ -333,7 +351,12 @@ export class ConversationScheduler {
    */
   notifyExternalIdle(roleId: string, executionId: string | null = null): void {
     this.confirmStopIfIdle(roleId, executionId);
-    if (this.ctx.autonomy?.coplay.hasDue(roleId)) this.schedule(roleId);
+    if (
+      this.ctx.autonomy?.coplay.hasDue(roleId) ||
+      this.ctx.reflection.dueReflection(roleId) !== null
+    ) {
+      this.schedule(roleId);
+    }
   }
 
   /**
@@ -541,14 +564,26 @@ export class ConversationScheduler {
     return [...continuationIds];
   }
 
-  private startDueAutonomy(roleId: string): boolean {
+  private startDueAutonomy(
+    roleId: string,
+    options: { allowReflection?: boolean } = {},
+  ): boolean {
     const autonomy = this.ctx.autonomy;
     if (autonomy === null) {
       return false;
     }
     const due = autonomy.dueWake(roleId);
     const coplay = due === null ? autonomy.coplay.due(roleId) : undefined;
-    const next = due ?? coplay;
+    const reflection =
+      options.allowReflection !== false &&
+      due === null &&
+      coplay === undefined &&
+      this.isIdle(roleId) &&
+      !this.ctx.hasExternalWork(roleId)
+        ? (this.ctx.reflection.dueReflection(roleId) ?? undefined)
+        : undefined;
+    const virtualWake = coplay ?? reflection;
+    const next = due ?? virtualWake;
     if (!next || (coplay && (!this.isIdle(roleId) || this.ctx.hasExternalWork(roleId))) || !this.canStartAutonomyWake(roleId, next)) {
       return false;
     }
@@ -562,7 +597,11 @@ export class ConversationScheduler {
         kind: "custom",
         source: "nowadays-autonomy",
       });
-      const begun = autonomy.beginDueWake(roleId, window.windowId, coplay);
+      const begun = autonomy.beginDueWake(
+        roleId,
+        window.windowId,
+        virtualWake ? { wakeId: virtualWake.wakeId, intent: virtualWake.intent } : undefined,
+      );
       if (!begun) {
         lease.release();
         return false;
@@ -572,7 +611,7 @@ export class ConversationScheduler {
         roleId,
         this.ctx.timeZone,
       );
-      if (begun.wake.wakeId === coplay?.wakeId) coplay?.claimed();
+      if (virtualWake && begun.wake.wakeId === virtualWake.wakeId) virtualWake.claimed();
       const controller: RunningExecution = {
         roleId,
         windowId: window.windowId,

@@ -775,10 +775,19 @@ function diaryWriteTool(
     name: "diary_write",
     source: "memory",
     description:
-      "以角色口吻写一篇日记并保存为工作空间 Markdown。只在角色确实想记录时使用，不把每轮对话自动变成日记。",
+      "以角色口吻写日记或更新已有日记（支持 create 新写、append 追加段落、rewrite 重写全文），并保存为工作空间 Markdown。只在角色确实想记录时使用，不把每轮对话自动变成日记。",
     inputSchema: {
       type: "object",
       properties: {
+        mode: {
+          type: "string",
+          enum: ["create", "append", "rewrite"],
+          description: "操作模式：create（新写，默认）、append（追加段落）或 rewrite（重写全文）",
+        },
+        diaryId: {
+          type: "string",
+          description: "当 mode 为 append 或 rewrite 时必填的已有日记编号",
+        },
         content: { type: "string" },
         occurredAt: { type: "string" },
         eventIds: { type: "array", items: { type: "string" } },
@@ -794,12 +803,48 @@ function diaryWriteTool(
             "diary_write 需要 content",
           );
         }
+        const mode = args.mode === undefined ? "create" : stringArg(args, "mode");
+        if (mode !== "create" && mode !== "append" && mode !== "rewrite") {
+          return failedOutcome(
+            "INVALID_TOOL_ARGUMENTS",
+            "diary_write 的 mode 必须为 create、append 或 rewrite",
+          );
+        }
         const eventIds = Array.isArray(args.eventIds)
           ? args.eventIds.filter(
               (value): value is string => typeof value === "string",
             )
           : undefined;
         try {
+          if (mode === "append" || mode === "rewrite") {
+            const diaryId = stringArg(args, "diaryId");
+            if (!diaryId) {
+              return failedOutcome(
+                "INVALID_TOOL_ARGUMENTS",
+                "diary_write 在 append 或 rewrite 时需要 diaryId",
+              );
+            }
+            const diary = memory.updateDiary(roleId, diaryId, {
+              mode,
+              content,
+              ...(eventIds === undefined ? {} : { eventIds }),
+            });
+            return {
+              status: "success",
+              rawResponse: {
+                diaryId: diary.diaryId,
+                relativePath: diary.relativePath,
+                mode,
+              },
+              adaptedResult: {
+                diaryId: diary.diaryId,
+                relativePath: diary.relativePath,
+                experienceDate: diary.experienceDate,
+                mode,
+                updatedAt: diary.updatedAt,
+              },
+            };
+          }
           const diary = memory.createDiary(roleId, {
             content,
             ...(typeof args.occurredAt === "string"
@@ -812,11 +857,13 @@ function diaryWriteTool(
             rawResponse: {
               diaryId: diary.diaryId,
               relativePath: diary.relativePath,
+              mode,
             },
             adaptedResult: {
               diaryId: diary.diaryId,
               relativePath: diary.relativePath,
               experienceDate: diary.experienceDate,
+              mode,
             },
           };
         } catch (error) {

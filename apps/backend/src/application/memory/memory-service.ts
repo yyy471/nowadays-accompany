@@ -15,6 +15,7 @@ import {
   type MemoryModelInfo,
   type MemoryModelPort,
   type MemoryOperation,
+  type MemoryTriggerKind,
   type RefineCandidateBrief,
   type RelatedEventBrief,
 } from "../../domain/memory.js";
@@ -31,6 +32,15 @@ import type {
 import type { ModelUsage } from "../../domain/model.js";
 import type { TokenUsageCallEvent } from "../../domain/token-usage.js";
 
+export const DEFAULT_WINDOW_BASE_MESSAGES = 60;
+export const DEFAULT_TRIGGER_STEP_MESSAGES = 20;
+export const DEFAULT_MEMORY_IDLE_MS = 86_400_000;
+
+export interface OrganizedWindowProgress {
+  windowId: string;
+  maxMessageSeq: number;
+}
+
 export interface MemoryServiceOptions {
   modelInfo?: MemoryModelInfo;
   budgetChars?: number;
@@ -40,6 +50,9 @@ export interface MemoryServiceOptions {
   /** 请求组装的固定开销估算（系统提示与 JSON 骨架）。 */
   requestOverheadChars?: number;
   retryDelaysMs?: readonly number[];
+  windowBaseMessages?: number;
+  triggerStepMessages?: number;
+  retainWindowBaseMessages?: number;
   idleMs?: number;
   timeZone?: string;
   now?: () => Date;
@@ -62,6 +75,7 @@ export interface MemoryBatchRunResult {
   evidenceProcessed: number;
   errorCode: string | null;
   maintenance: boolean;
+  processedWindows?: OrganizedWindowProgress[];
 }
 
 export interface MemoryDrainResult {
@@ -69,6 +83,8 @@ export interface MemoryDrainResult {
   batches: MemoryBatchRunResult[];
   operations: number;
   evidenceProcessed: number;
+  triggerKinds: MemoryTriggerKind[];
+  organizedWindows: OrganizedWindowProgress[];
 }
 
 export class MemoryService {
@@ -80,6 +96,9 @@ export class MemoryService {
   private readonly capacity: MemoryModelCapacity | null;
   private readonly requestOverheadChars: number;
   private readonly retryDelaysMs: readonly number[];
+  private readonly windowBaseMessages: number;
+  private readonly triggerStepMessages: number;
+  private readonly retainWindowBaseMessages: number;
   private readonly idleMs: number;
   private readonly timeZone: string | undefined;
   private readonly now: () => Date;
@@ -105,7 +124,19 @@ export class MemoryService {
     this.requestOverheadChars = Math.max(0, options.requestOverheadChars ?? 2_000);
     this.retryDelaysMs =
       options.retryDelaysMs ?? DEFAULT_MEMORY_RETRY_DELAYS_MS;
-    this.idleMs = options.idleMs ?? 60_000;
+    this.windowBaseMessages = Math.max(
+      0,
+      options.windowBaseMessages ?? DEFAULT_WINDOW_BASE_MESSAGES,
+    );
+    this.triggerStepMessages = Math.max(
+      1,
+      options.triggerStepMessages ?? DEFAULT_TRIGGER_STEP_MESSAGES,
+    );
+    this.retainWindowBaseMessages = Math.max(
+      0,
+      options.retainWindowBaseMessages ?? 0,
+    );
+    this.idleMs = options.idleMs ?? DEFAULT_MEMORY_IDLE_MS;
     this.timeZone = options.timeZone;
     this.now = options.now ?? (() => new Date());
     this.onModelCallFinished = options.onModelCallFinished;
@@ -187,8 +218,9 @@ export class MemoryService {
 
   onEvidenceRegistered(roleId: string): void {
     const now = this.now();
+    const threshold = this.windowBaseMessages + this.triggerStepMessages;
     for (const stats of this.store.pendingMessageStats(roleId)) {
-      if (stats.count >= 50) {
+      if (stats.count >= threshold) {
         this.store.enqueueTrigger({
           roleId,
           kind: "message_threshold",
@@ -203,7 +235,8 @@ export class MemoryService {
   checkIdle(roleId: string, now = this.now()): void {
     const cutoff = new Date(now.getTime() - this.idleMs).toISOString();
     for (const stats of this.store.pendingMessageStats(roleId)) {
-      if (stats.count >= 30 && stats.lastOccurredAt <= cutoff) {
+      const lastActivityAt = stats.lastWindowActivityAt ?? stats.lastOccurredAt;
+      if (stats.count >= 1 && lastActivityAt <= cutoff) {
         this.store.enqueueTrigger({
           roleId,
           kind: "idle",
@@ -239,6 +272,8 @@ export class MemoryService {
       includeDeferred?: boolean;
       includeRefinement?: boolean;
       maintenanceOnly?: boolean;
+      includeAllPending?: boolean;
+      includeAllWindowIds?: ReadonlyArray<string | null>;
     } = {},
   ): Promise<MemoryBatchRunResult> {
     const startedAt = this.now().toISOString();
@@ -267,6 +302,9 @@ export class MemoryService {
         roleId,
         budgetChars: initialBudget,
         outputReserveChars: this.outputReserveChars,
+        ...(this.retainWindowBaseMessages > 0
+          ? { retainWindowBaseMessages: this.retainWindowBaseMessages }
+          : {}),
         ...(options.includeDeferred !== undefined
           ? { includeDeferred: options.includeDeferred }
           : {}),
@@ -275,6 +313,12 @@ export class MemoryService {
           : {}),
         ...(options.maintenanceOnly !== undefined
           ? { maintenanceOnly: options.maintenanceOnly }
+          : {}),
+        ...(options.includeAllPending !== undefined
+          ? { includeAllPending: options.includeAllPending }
+          : {}),
+        ...(options.includeAllWindowIds !== undefined
+          ? { includeAllWindowIds: options.includeAllWindowIds }
           : {}),
         now: startedAt,
       });
@@ -426,20 +470,24 @@ export class MemoryService {
       const batchEvidence = new Set(
         batch.evidence.map((item) => item.evidence.evidenceId),
       );
-      const processed = this.store
+      const processedEvidences = this.store
         .listEvidence(roleId)
         .filter(
           (item) =>
             batchEvidence.has(item.evidenceId) &&
             item.processingStatus === "processed",
-        ).length;
+        );
+      const processedWindows = batch.maintenance
+        ? []
+        : this.summarizeProcessedWindows(processedEvidences);
       return {
         batchId: batch.batch.batchId,
         status: "completed",
         operations,
-        evidenceProcessed: processed,
+        evidenceProcessed: processedEvidences.length,
         errorCode: null,
         maintenance: batch.maintenance,
+        processedWindows,
       };
     } catch (error) {
       const code =
@@ -474,18 +522,38 @@ export class MemoryService {
     options: { includeDeferred?: boolean; includeRefinement?: boolean } = {},
   ): Promise<MemoryDrainResult> {
     const batches: MemoryBatchRunResult[] = [];
+    const seenTriggerKinds = new Set<MemoryTriggerKind>();
+    let includeAllPending = false;
+    const exemptIdleWindows = new Set<string | null>();
+    const organizedByWindow = new Map<string, number>();
     let includeDeferred = options.includeDeferred === true;
     const includeRefinement = options.includeRefinement === true;
     while (true) {
+      for (const trigger of this.store.listPendingTriggers(roleId)) {
+        seenTriggerKinds.add(trigger.kind);
+        if (trigger.kind === "manual") {
+          includeAllPending = true;
+        } else if (trigger.kind === "idle") {
+          exemptIdleWindows.add(trigger.windowId);
+        }
+      }
       const result = await this.runBatch(roleId, {
         includeDeferred,
         includeRefinement,
+        includeAllPending,
+        includeAllWindowIds: [...exemptIdleWindows],
       });
       includeDeferred = false;
       if (result.status === "none") {
         break;
       }
       batches.push(result);
+      for (const item of result.processedWindows ?? []) {
+        const prev = organizedByWindow.get(item.windowId);
+        if (prev === undefined || item.maxMessageSeq > prev) {
+          organizedByWindow.set(item.windowId, item.maxMessageSeq);
+        }
+      }
       if (result.maintenance) {
         break;
       }
@@ -506,7 +574,40 @@ export class MemoryService {
         (sum, item) => sum + item.evidenceProcessed,
         0,
       ),
+      triggerKinds: [...seenTriggerKinds],
+      organizedWindows: [...organizedByWindow.entries()].map(
+        ([windowId, maxMessageSeq]) => ({ windowId, maxMessageSeq }),
+      ),
     };
+  }
+
+  private summarizeProcessedWindows(
+    processedEvidences: ReadonlyArray<{
+      sourceKind: string;
+      sourceId: string;
+      windowId: string | null;
+    }>,
+  ): OrganizedWindowProgress[] {
+    const messageIds = processedEvidences
+      .filter((item) => item.sourceKind === "message")
+      .map((item) => item.sourceId);
+    if (messageIds.length === 0) {
+      return [];
+    }
+    const placeholders = messageIds.map(() => "?").join(", ");
+    const rows = this.store
+      .getDatabase()
+      .prepare(
+        `SELECT window_id, MAX(sequence) AS max_seq
+           FROM messages
+          WHERE message_id IN (${placeholders}) AND window_id IS NOT NULL
+          GROUP BY window_id`,
+      )
+      .all(...messageIds) as Array<{ window_id: string; max_seq: number }>;
+    return rows.map((row) => ({
+      windowId: row.window_id,
+      maxMessageSeq: row.max_seq,
+    }));
   }
 
   private retryDelayForBatch(batch: StartedBatch): number {

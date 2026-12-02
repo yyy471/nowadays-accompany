@@ -14,6 +14,7 @@ import {
   type MemoryFormationInput,
   type MemoryModelCapacity,
   type MemoryModelPort,
+  type MemoryTriggerKind,
 } from "../../domain/memory.js";
 import { isIncompleteCompletion, type ModelPort, type ModelUsage } from "../../domain/model.js";
 import { mergeModelUsage, type TokenUsageCallEvent } from "../../domain/token-usage.js";
@@ -21,7 +22,14 @@ import { resolveCredential } from "../../model/credentials.js";
 import { HttpModelAdapter } from "../../model/protocols.js";
 import type { AppStore } from "../../storage/core/app-store.js";
 import { MemoryStore } from "../../storage/memory/memory-store.js";
-import { MemoryService } from "./memory-service.js";
+import {
+  DEFAULT_MEMORY_IDLE_MS,
+  DEFAULT_TRIGGER_STEP_MESSAGES,
+  DEFAULT_WINDOW_BASE_MESSAGES,
+  MemoryService,
+  type MemoryDrainResult,
+  type OrganizedWindowProgress,
+} from "./memory-service.js";
 import type { CredentialResolver } from "../resources/credential-resolver.js";
 import type { ModelBindingResolver, ResolvedModelBinding } from "../resources/model-binding-resolver.js";
 import type { RoleAccess } from "../role/role-access.js";
@@ -30,10 +38,19 @@ export type MemoryModelFactory = (
   binding: ResolvedModelBinding,
 ) => MemoryModelPort;
 
+export interface MemoryDrainCompletedEvent {
+  roleId: string;
+  triggerKinds: MemoryTriggerKind[];
+  organizedWindows: OrganizedWindowProgress[];
+  evidenceProcessed: number;
+}
+
 export interface MemoryRuntimeOptions {
   timeZone?: string;
   now?: () => Date;
   enabled?: boolean;
+  windowBaseMessages?: number;
+  triggerStepMessages?: number;
   idleMs?: number;
   credentialResolver?: CredentialResolver;
   /** 目标模型服务维护中：暂缓后台调用，等维护结束后重新唤醒（283 R01）。 */
@@ -46,6 +63,8 @@ export interface MemoryRuntimeOptions {
   onModelCallFinished?: (event: TokenUsageCallEvent) => void;
   /** 记忆整理批次开始或状态变化（完成／失败／部分完成）后广播。 */
   onFeedChange?: (roleId: string) => void;
+  /** 非维护整理消化了新证据后回调（用于后台观察推送与自主反思衔接）。 */
+  onDrainCompleted?: (event: MemoryDrainCompletedEvent) => void;
 }
 
 interface QueueState {
@@ -57,8 +76,8 @@ interface QueueState {
   promise: Promise<void> | null;
 }
 
-const IDLE_WAKE_MS = 60_000;
 const MAINTENANCE_RECHECK_MS = 3_600_000;
+const MAX_SETTIMEOUT_DELAY_MS = 2_147_483_647;
 const TIMER_RETRY_DELAYS_MS = [250, 1_000, 5_000, 30_000] as const;
 
 export class MemoryRuntime {
@@ -68,6 +87,8 @@ export class MemoryRuntime {
   private readonly timeZone: string | undefined;
   private readonly now: () => Date;
   private readonly enabled: boolean;
+  private readonly windowBaseMessages: number;
+  private readonly triggerStepMessages: number;
   private readonly idleWakeMs: number;
   private readonly modelFactory: MemoryModelFactory;
   private readonly customModelFactory: boolean;
@@ -78,6 +99,7 @@ export class MemoryRuntime {
   private readonly isRoleDeleting: (roleId: string) => boolean;
   private readonly onModelCallFinished: ((event: TokenUsageCallEvent) => void) | undefined;
   private readonly onFeedChange: ((roleId: string) => void) | undefined;
+  private readonly onDrainCompleted: ((event: MemoryDrainCompletedEvent) => void) | undefined;
   /** 角色当前正在整理的模型服务；维护等待按目标服务判断在途调用（283 §6 R01）。 */
   private readonly activeResources = new Map<string, string>();
   /** 删除保护期间或触发写入失败时暂存的任务结束通知，待后续对账／唤醒恢复（283 §18/§22）。 */
@@ -103,7 +125,15 @@ export class MemoryRuntime {
     this.timeZone = options.timeZone;
     this.now = options.now ?? (() => new Date());
     this.enabled = options.enabled ?? true;
-    this.idleWakeMs = options.idleMs ?? IDLE_WAKE_MS;
+    this.windowBaseMessages = Math.max(
+      0,
+      options.windowBaseMessages ?? DEFAULT_WINDOW_BASE_MESSAGES,
+    );
+    this.triggerStepMessages = Math.max(
+      1,
+      options.triggerStepMessages ?? DEFAULT_TRIGGER_STEP_MESSAGES,
+    );
+    this.idleWakeMs = options.idleMs ?? DEFAULT_MEMORY_IDLE_MS;
     this.appRoot = appRoot;
     this.credentials = options.credentialResolver ?? null;
     this.maintenance = options.maintenance ?? (() => false);
@@ -111,6 +141,7 @@ export class MemoryRuntime {
     this.isRoleDeleting = options.isRoleDeleting ?? (() => false);
     this.onModelCallFinished = options.onModelCallFinished;
     this.onFeedChange = options.onFeedChange;
+    this.onDrainCompleted = options.onDrainCompleted;
     this.customModelFactory = options.modelFactory !== undefined;
     this.modelFactory =
       options.modelFactory ??
@@ -468,10 +499,11 @@ export class MemoryRuntime {
           }
         }
         for (const stats of store.pendingMessageStats(roleId)) {
-          if (stats.count < 30) {
+          if (stats.count < 1) {
             continue;
           }
-          const idleAt = Date.parse(stats.lastOccurredAt) + this.idleWakeMs;
+          const lastAt = stats.lastWindowActivityAt ?? stats.lastOccurredAt;
+          const idleAt = Date.parse(lastAt) + this.idleWakeMs;
           if (wakeAt === null || idleAt < wakeAt) {
             wakeAt = idleAt;
           }
@@ -517,7 +549,10 @@ export class MemoryRuntime {
     if (wakeAt === null || Number.isNaN(wakeAt)) {
       return;
     }
-    this.scheduleWakeTimer(roleId, wakeAt - this.now().getTime());
+    this.scheduleWakeTimer(
+      roleId,
+      Math.min(Math.max(0, wakeAt - this.now().getTime()), MAX_SETTIMEOUT_DELAY_MS),
+    );
   }
 
   private maintenanceRetryAt(store: MemoryStore, roleId: string): string | null {
@@ -640,6 +675,7 @@ export class MemoryRuntime {
     this.activeResources.set(roleId, binding.resourceId);
     try {
       this.roleAccess.requireReady(roleId);
+      let completedDrainEvent: MemoryDrainCompletedEvent | null = null;
       const lease = this.roleAccess.borrow(roleId);
       const storage = lease.storage;
       try {
@@ -659,6 +695,9 @@ export class MemoryRuntime {
           },
           ...(capacity === null ? {} : { capacity }),
           requestOverheadChars: Array.from(MEMORY_SYSTEM_PROMPT).length + 1_000,
+          windowBaseMessages: this.windowBaseMessages,
+          triggerStepMessages: this.triggerStepMessages,
+          retainWindowBaseMessages: this.windowBaseMessages,
           idleMs: this.idleWakeMs,
           ...(this.timeZone === undefined ? {} : { timeZone: this.timeZone }),
           now: this.now,
@@ -756,14 +795,26 @@ export class MemoryRuntime {
           const pendingTriggers = store.listPendingTriggers(roleId);
           if (pendingTriggers.length > 0 || dueRetry) {
             this.notifyFeedChange(roleId);
+            let drainResult: MemoryDrainResult | null = null;
             try {
-              await service.runPending(roleId, {
+              drainResult = await service.runPending(roleId, {
                 includeRefinement: true,
                 includeDeferred: pendingTriggers.some((trigger) => trigger.kind === "manual" && trigger.batchId === null),
               });
             } finally {
               // 完成、失败或部分完成都会落库，统一在结束后再广播一次。
               this.notifyFeedChange(roleId);
+            }
+            const digestedEvidence = drainResult.batches
+              .filter((b) => !b.maintenance && b.status === "completed")
+              .reduce((sum, b) => sum + b.evidenceProcessed, 0);
+            if (digestedEvidence > 0 || drainResult.organizedWindows.length > 0) {
+              completedDrainEvent = {
+                roleId,
+                triggerKinds: drainResult.triggerKinds,
+                organizedWindows: drainResult.organizedWindows,
+                evidenceProcessed: digestedEvidence,
+              };
             }
           } else if (dueMaintenance || dueMaintenanceCheck) {
             this.notifyFeedChange(roleId);
@@ -810,6 +861,9 @@ export class MemoryRuntime {
         }
       } finally {
         lease.release();
+      }
+      if (completedDrainEvent !== null) {
+        this.onDrainCompleted?.(completedDrainEvent);
       }
     } finally {
       if (this.activeResources.get(roleId) === binding.resourceId) {

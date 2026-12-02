@@ -225,9 +225,14 @@ export class MemoryBatchStore {
            ORDER BY er.role_sequence ASC`,
         )
         .all(input.roleId, now, input.includeDeferred ? 1 : 0) as Array<
-        EvidenceRow & { attempt_count: number; exchange_session_id: string | null }
+        EvidenceRow & {
+          attempt_count: number;
+          exchange_session_id: string | null;
+          processing_status: string;
+        }
       >;
-      if (rows.length === 0) {
+      const eligibleRows = this.filterRetainedWindowMessages(input, rows);
+      if (eligibleRows.length === 0) {
         if (input.includeRefinement !== true) {
           return null;
         }
@@ -242,8 +247,8 @@ export class MemoryBatchStore {
         return maintenance;
       }
       // 互聊没有用户窗口，按会话归组，避免一次整理把不同往来的发言归给同一个人。
-      const first = rows[0]!;
-      const grouped = rows.filter(
+      const first = eligibleRows[0]!;
+      const grouped = eligibleRows.filter(
         (row) => row.window_id === first.window_id && row.exchange_session_id === first.exchange_session_id,
       );
       const selected: Array<{ row: EvidenceRow & { attempt_count: number }; content: string }> = [];
@@ -490,5 +495,67 @@ export class MemoryBatchStore {
       )
       .get(roleId) as BatchRow | undefined;
     return row === undefined ? null : mapBatch(row);
+  }
+
+  /**
+   * DL-223：对话阈值整理保留每个窗口最新 N 条未屏蔽消息继续留在滑窗待整理区，
+   * 仅溢出部分先进入记忆批次；manual 触发或 24h idle 触发的窗口全量放行。
+   */
+  private filterRetainedWindowMessages<
+    Row extends EvidenceRow & {
+      attempt_count: number;
+      exchange_session_id: string | null;
+      processing_status: string;
+    },
+  >(input: StartBatchInput, rows: readonly Row[]): Row[] {
+    const retain = Math.max(0, input.retainWindowBaseMessages ?? 0);
+    if (retain <= 0 || input.includeAllPending || input.includeDeferred) {
+      return [...rows];
+    }
+    const manualActive = this.db
+      .prepare(
+        `SELECT 1 FROM memory_triggers
+         WHERE role_id = ? AND kind = 'manual' AND consumed_at IS NULL LIMIT 1`,
+      )
+      .get(input.roleId);
+    if (manualActive !== undefined) {
+      return [...rows];
+    }
+    const idleWindowKeys = new Set<string>();
+    const windowKey = (windowId: string | null): string => windowId ?? "__NULL__";
+    const idleRows = this.db
+      .prepare(
+        `SELECT DISTINCT window_id FROM memory_triggers
+         WHERE role_id = ? AND kind = 'idle' AND consumed_at IS NULL`,
+      )
+      .all(input.roleId) as Array<{ window_id: string | null }>;
+    for (const row of idleRows) {
+      idleWindowKeys.add(windowKey(row.window_id));
+    }
+    for (const windowId of input.includeAllWindowIds ?? []) {
+      idleWindowKeys.add(windowKey(windowId));
+    }
+    const messageIndexesByWindow = new Map<string, number[]>();
+    rows.forEach((row, index) => {
+      // 仅对尚未进入过整理的 fresh pending 消息执行 60 条保留窗拦截；
+      // 曾因崩溃或失败进入 retry 的 failed / deferred 证据必须放行重试。
+      if (row.source_kind !== "message" || row.processing_status !== "pending") {
+        return;
+      }
+      const key = windowKey(row.window_id);
+      if (idleWindowKeys.has(key)) {
+        return;
+      }
+      const list = messageIndexesByWindow.get(key) ?? [];
+      list.push(index);
+      messageIndexesByWindow.set(key, list);
+    });
+    const skippedIndexes = new Set<number>();
+    for (const indexes of messageIndexesByWindow.values()) {
+      for (const index of indexes.slice(-retain)) {
+        skippedIndexes.add(index);
+      }
+    }
+    return rows.filter((_, index) => !skippedIndexes.has(index));
   }
 }

@@ -257,3 +257,122 @@ test("正式分享提交后可独立订阅和重放，只发送分享且保留�
     await f.close();
   }
 });
+
+test("DL-223 默认模式下仅在记忆整理成功后推送已整理前缀给管理员，失败时保留未投递批次", async () => {
+  let clock = Date.parse("2026-11-03T09:00:00.000Z");
+  let failMemory = true;
+  const chatModel = new ScriptedChatModel(
+    Array.from({ length: 41 }, (_, i) => reply(`第 ${i + 1} 轮回复`)),
+  );
+  const f = createFixtureWithModel(chatModel, {
+    now: () => new Date(clock),
+    disableMemoryRuntime: false,
+    disablePresetAssistant: true,
+    memoryWindowBaseMessages: 6,
+    memoryTriggerStepMessages: 2,
+    memoryIdleMs: 86_400_000,
+    memoryModelFactory: () => ({
+      async form(input) {
+        if (failMemory) {
+          throw new Error("SIMULATED_MEMORY_FAILURE");
+        }
+        const msgs = input.evidence.filter((e) => e.sourceKind === "message");
+        const first = msgs[0]!;
+        return {
+          operations: [
+            {
+              op: "create_event",
+              localKey: "mem-ev",
+              title: "整理批次",
+              summary: `整理了 ${msgs.length} 条对话`,
+              occurredAtStart: first.occurredAt,
+              experienceDate: first.localDate,
+              evidenceIds: msgs.map((m) => m.evidenceId),
+            },
+          ],
+        };
+      },
+    }),
+  });
+  const { app, roleId, windowId } = f;
+  try {
+    seedLegacyPresetAssistant(app.config);
+    const seatId = app.appStore.getRoleIndexByBuiltinKey("xiacheng")!.roleId;
+    app.services.roles.initializeRole(seatId);
+    const resourceId = app.services.resources.listBindings(roleId)[0]!.resourceId;
+    app.services.resources.replaceBindings(seatId, [
+      { resourceId, capability: "chat_model", enabled: true, modelName: "offline-chat" },
+    ]);
+    app.services.resources.replaceBindings(roleId, [
+      { resourceId, capability: "chat_model", enabled: true, modelName: "offline-chat" },
+      { resourceId, capability: "memory_model", enabled: true, modelName: "offline-memory" },
+    ]);
+
+    const sendRound = async (text: string) => {
+      app.conversation.submitMessage(roleId, windowId, {
+        content: text,
+        submissionId: randomUUID(),
+        sourcePlatform: "nowadays",
+      });
+      await app.conversation.waitForIdle(roleId);
+      clock += 1_000;
+    };
+
+    // 发送 3 轮（6 条消息 < 6+2 阈值），等待后管理员唤醒仍为 0（不再按 3s 定时器推送）。
+    for (let i = 1; i <= 3; i += 1) {
+      await sendRound(`问 ${i}`);
+    }
+    clock += 10_000;
+    await sleep(60);
+    const wakes = () =>
+      app.services.autonomy.listWakes(seatId).filter((w) => w.wakeId.startsWith("dialogue-"));
+    assert.equal(wakes().length, 0);
+
+    // 达到阈值 8 条 + 最新 2 条（第 5 轮）触发阈值：记忆模型失败时管理员仍不得收到推送，且源端保留未投递记录。
+    await sendRound("问 4");
+    await sendRound("问 5");
+    await until(() =>
+      app.roleAccess.withStore(roleId, (s) =>
+        new MemoryStore(s.business.db).listBatches(roleId, 10).some((b) => b.status === "failed"),
+      ),
+    );
+    assert.equal(wakes().length, 0);
+    const pendingBeforeSuccess = app.roleAccess.withStore(roleId, (s) =>
+      s.business.db
+        .prepare("SELECT COUNT(*) AS count FROM observed_dialogue_batches WHERE delivered_at IS NULL")
+        .get() as { count: number },
+    );
+    assert.equal(pendingBeforeSuccess.count, 1);
+
+    // 恢复记忆模型并通过新触发整理最早溢出的消息（1..4 轮的前序），应拆出 <= maxMessageSeq 为 1 条管理员唤醒。
+    failMemory = false;
+    await sendRound("问 6");
+    await until(() => wakes().length === 1);
+    const deliveredWake = wakes()[0]!;
+    const factsJson = JSON.parse(
+      deliveredWake.intent.match(/批次事实：(\{.*\})。可忽略/)?.[1] ?? "{}",
+    ) as { batchId?: string; upToSeq?: number; messageCount?: number };
+    assert.ok(factsJson.batchId);
+    assert.ok((factsJson.upToSeq ?? 0) > 0 && (factsJson.upToSeq ?? 999) < 12);
+
+    // 用夏澄查该批次：仅返回已整理进入记忆的消息前缀，不提前暴露仍留在保留窗内的消息。
+    const page = app.services.messages.records(roleId, windowId, {
+      limit: 50,
+      after: 0,
+      batchId: factsJson.batchId!,
+    });
+    assert.equal(page.items.length, factsJson.messageCount);
+    assert.ok(page.items.every((m) => m.sequence <= factsJson.upToSeq!));
+
+    const remainingBatches = app.roleAccess.withStore(roleId, (s) =>
+      s.business.db
+        .prepare("SELECT delivered_at, up_to_seq FROM observed_dialogue_batches ORDER BY up_to_seq ASC")
+        .all() as Array<{ delivered_at: string | null; up_to_seq: number }>,
+    );
+    assert.equal(remainingBatches.length, 2);
+    assert.ok(remainingBatches[0]!.delivered_at !== null);
+    assert.equal(remainingBatches[1]!.delivered_at, null);
+  } finally {
+    await f.close();
+  }
+});

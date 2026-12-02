@@ -33,6 +33,7 @@ import type { MemoryRuntime } from "../memory/memory-runtime.js";
 import type { RoleExchangeService } from "./role-exchanges.js";
 import type { SegmentAnnotationService } from "./segment-annotation-service.js";
 import type { SceneImageService } from "../media/scene-image-service.js";
+import type { AutonomyReflectionCoordinator } from "./autonomy-reflection.js";
 import type { StaticTokenCountCache } from "./context-budget.js";
 import type {
   ProposedWindowCompaction,
@@ -176,6 +177,7 @@ export interface ConversationContext {
   readonly inputStates: InputStateRegistry;
   readonly exchanges: RoleExchangeService;
   readonly batchDelivery: DialogueBatchDelivery;
+  readonly reflection: AutonomyReflectionCoordinator;
   readonly resolveModelCredential: (
     binding: ResolvedModelBinding,
   ) => string | undefined;

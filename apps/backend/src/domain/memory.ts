@@ -246,6 +246,15 @@ export const diaryCreateSchema = z
   .strict();
 export type DiaryCreateInput = z.infer<typeof diaryCreateSchema>;
 
+export const diaryUpdateSchema = z
+  .object({
+    mode: z.enum(["append", "rewrite"]),
+    content: z.string().trim().min(1).max(100_000),
+    eventIds: z.array(z.uuid()).max(50).optional(),
+  })
+  .strict();
+export type DiaryUpdateInput = z.infer<typeof diaryUpdateSchema>;
+
 export interface MemoryEventSourceRecord {
   sender?: EvidenceSender;
   consultedRoleId?: string;

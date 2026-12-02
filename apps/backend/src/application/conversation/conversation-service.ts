@@ -81,6 +81,10 @@ import { ConversationStreamHub } from "./conversation-stream-hub.js";
 import { ConversationRecovery } from "./conversation-recovery.js";
 import { ConversationExecutionRunner } from "./conversation-execution-runner.js";
 import { ConversationScheduler } from "./conversation-scheduler.js";
+import {
+  AutonomyReflectionCoordinator,
+  type AutonomyReflectionOptions,
+} from "./autonomy-reflection.js";
 import { StaticTokenCountCache } from "./context-budget.js";
 import {
   adjustWindowContextAfterMutation,
@@ -129,10 +133,12 @@ export interface ConversationServiceOptions {
   adminServices?: AdminToolServices | null;
   /** 模型调用结束时上报全局 Token 账本（DL-183）。 */
   onModelCallFinished?: (event: TokenUsageCallEvent) => void;
-  /** 主对话 30+n 窗口历史周期策略（DL-202）。 */
+  /** 主对话 60+n 窗口历史周期策略（DL-202 / DL-223）。 */
   windowCycle?: WindowCyclePolicy;
   /** 可选自定义窗口滚动摘要整理器（测试或扩展注入）。 */
   windowSummaryCompactor?: WindowSummaryCompactor;
+  /** DL-224 / DL-225：自主反思调度配置。 */
+  autonomyReflection?: AutonomyReflectionOptions;
 }
 
 export interface SubmitConversationResult extends SubmitMessageResult {
@@ -267,6 +273,7 @@ export class ConversationService {
   readonly inputStates: InputStateRegistry;
   readonly exchanges: RoleExchangeService;
   readonly batchDelivery: DialogueBatchDelivery;
+  readonly reflection: AutonomyReflectionCoordinator;
   private readonly now: () => Date;
   private readonly timeZone: string | undefined;
   private readonly state: ConversationState;
@@ -367,6 +374,19 @@ export class ConversationService {
         void this.scheduler.schedule(roleId);
       },
     });
+    this.reflection = new AutonomyReflectionCoordinator({
+      appStore,
+      roleAccess,
+      bindings,
+      activity,
+      inputStates: this.inputStates,
+      isResourceUnderMaintenance,
+      timeZone: this.timeZone,
+      now: this.now,
+      ...(options.autonomyReflection === undefined
+        ? {}
+        : { options: options.autonomyReflection }),
+    });
     const state: ConversationState = {
       running: new Map(),
       inflightResources: new Map(),
@@ -418,6 +438,7 @@ export class ConversationService {
       inputStates: this.inputStates,
       exchanges: this.exchanges,
       batchDelivery: this.batchDelivery,
+      reflection: this.reflection,
       resolveModelCredential,
       tokenCountCache: new StaticTokenCountCache(),
       windowCycle: options.windowCycle,
@@ -518,6 +539,7 @@ export class ConversationService {
       };
     }
     this.state.blockedWindows.delete(windowKey(roleId, windowId));
+    this.reflection.noteDirectChatActivity(roleId);
     this.scheduler.supersedeWindow(roleId, windowId);
     // 普通发送优先于尚未领取的故事自动推进；作废遗留意图，避免落后再写一轮。
     this.context.withConversationStore(roleId, (store) =>
@@ -1033,10 +1055,26 @@ export class ConversationService {
       storage.business.getWindow(input.roleId, input.windowId),
     );
     const state = this.inputStates.update(input);
-    if (!input.typing) {
+    if (input.typing) {
+      this.reflection.noteDirectChatActivity(input.roleId);
+      this.scheduler.armWakeTimer(input.roleId);
+    } else {
       this.context.schedule(input.roleId);
     }
     return { state: state === null ? null : { ...state } };
+  }
+
+  /** DL-224：记忆整理批次消化新证据后，通知自主反思调度并在需要时重挂计时器。 */
+  notifyMemoryFormed(roleId: string, input: { immediate: boolean }): void {
+    if (this.state.closed) {
+      return;
+    }
+    this.reflection.notifyMemoryFormed(roleId, input);
+    if (input.immediate) {
+      this.scheduler.schedule(roleId);
+    } else {
+      this.scheduler.armWakeTimer(roleId);
+    }
   }
 
   clearInputState(input: {
@@ -1149,6 +1187,7 @@ export class ConversationService {
       }
     }
     this.inputStates.clearRole(roleId);
+    this.reflection.clearRole(roleId);
     const compactions = [...this.state.windowCompactions.entries()].filter(
       ([, entry]) => entry.roleId === roleId,
     );
@@ -1262,7 +1301,7 @@ export class ConversationService {
       .join("\n");
     const promptLines = [
       "你是窗口历史滚动摘要整理器。请把较早的窗口对话压缩成客观、简洁、可继续衔接的中文摘要。",
-      "要求：保留关键事实、约定、任务进展、已做决定与未完成事项；区分用户所说与角色所说；不编造未出现的信息。",
+      "要求：整体控制在 800 字以内；保留仍在延续的关键事实、约定、任务进展、已做决定与未完成事项，主动剪除已结束、已被推翻或不再需要续接的临时过程细节；区分用户所说与角色所说；不编造未出现的信息。",
       ...(input.previousSummary.trim().length > 0
         ? [`已有历史摘要（覆盖至 #${input.previousCoveredUntilSequence}）：\n${input.previousSummary.trim()}`]
         : []),
@@ -1471,6 +1510,7 @@ export class ConversationService {
   async close(): Promise<void> {
     this.state.closed = true;
     this.batchDelivery.close();
+    this.reflection.close();
     for (const entry of this.state.windowCompactions.values()) {
       entry.controller.abort();
     }

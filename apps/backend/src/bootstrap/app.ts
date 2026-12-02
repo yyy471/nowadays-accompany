@@ -73,8 +73,12 @@ export interface BackendAppOptions {
   toolForegroundWaitMs?: number;
   modelPortFactory?: ChatModelPortFactory;
   memoryModelFactory?: MemoryModelFactory;
+  memoryWindowBaseMessages?: number;
+  memoryTriggerStepMessages?: number;
   memoryIdleMs?: number;
   disableMemoryRuntime?: boolean;
+  /** DL-224 / DL-225：被动自主反思触发周期与晚间回顾配置（测试可调）。 */
+  autonomyReflection?: import("../application/conversation/autonomy-reflection.js").AutonomyReflectionOptions;
   disablePresetAssistant?: boolean;
   sceneImagePlanner?: SceneImageServiceOptions["planner"];
   sceneImageGenerator?: SceneImageServiceOptions["generator"];
@@ -355,6 +359,12 @@ function assembleBackendApp(
           ...(options.memoryModelFactory === undefined
             ? {}
             : { modelFactory: options.memoryModelFactory }),
+          ...(options.memoryWindowBaseMessages === undefined
+            ? {}
+            : { windowBaseMessages: options.memoryWindowBaseMessages }),
+          ...(options.memoryTriggerStepMessages === undefined
+            ? {}
+            : { triggerStepMessages: options.memoryTriggerStepMessages }),
           ...(options.memoryIdleMs === undefined
             ? {}
             : { idleMs: options.memoryIdleMs }),
@@ -366,6 +376,20 @@ function assembleBackendApp(
           isRoleDeleting: (roleId) => isRoleDeleting(roleId),
           onModelCallFinished,
           onFeedChange: (roleId) => feedEvents.emit("memory", roleId),
+          onDrainCompleted: (event) => {
+            conversation.batchDelivery.deliverForOrganizedWindows(
+              event.roleId,
+              event.organizedWindows,
+            );
+            // 仅用户对话窗口实际形成新记忆时安排反思（排除互聊独有批次的合成 idle 触发）；
+            // 纯 24h 闲置兜底触发的记忆整理可立即反思，热聊整理则等待 10 分钟静默期。
+            if (event.organizedWindows.length > 0) {
+              const immediate =
+                event.triggerKinds.length > 0 &&
+                event.triggerKinds.every((kind) => kind === "idle");
+              conversation.notifyMemoryFormed(event.roleId, { immediate });
+            }
+          },
         },
       );
   // 管理工具需要反向引用对话服务（任务查询与记忆触发），构造完成后再补上。
@@ -432,6 +456,9 @@ function assembleBackendApp(
       ...(options.windowSummaryCompactor === undefined
         ? {}
         : { windowSummaryCompactor: options.windowSummaryCompactor }),
+      ...(options.autonomyReflection === undefined
+        ? {}
+        : { autonomyReflection: options.autonomyReflection }),
       memoryRuntime,
       autonomy,
       activity: activity.gate,

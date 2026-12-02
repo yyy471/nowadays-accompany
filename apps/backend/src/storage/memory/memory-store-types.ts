@@ -248,6 +248,7 @@ export interface PendingMessageStat {
   windowId: string | null;
   count: number;
   lastOccurredAt: string;
+  lastWindowActivityAt?: string;
 }
 
 export interface StartBatchInput {
@@ -257,6 +258,9 @@ export interface StartBatchInput {
   includeDeferred?: boolean;
   includeRefinement?: boolean;
   maintenanceOnly?: boolean;
+  retainWindowBaseMessages?: number;
+  includeAllPending?: boolean;
+  includeAllWindowIds?: ReadonlyArray<string | null>;
   now?: string;
 }
 
@@ -349,6 +353,7 @@ export interface UpdateDiarySnapshotInput {
   diaryId: string;
   content: string;
   contentHash: string;
+  eventIds?: readonly string[];
   now: string;
 }
 

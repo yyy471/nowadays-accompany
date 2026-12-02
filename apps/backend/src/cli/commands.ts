@@ -628,6 +628,27 @@ async function runDiary(
         },
       );
     }
+    case "append":
+    case "rewrite": {
+      const options = parseArgs(rest, ["role", "diary", "content", "events"]);
+      const events = options.get("events");
+      return client.request(
+        "PATCH",
+        `/v1/roles/${encodeURIComponent(required(options, "role"))}/diaries/${encodeURIComponent(required(options, "diary"))}`,
+        {
+          mode: action,
+          content: readText(required(options, "content")),
+          ...(events === undefined
+            ? {}
+            : {
+                eventIds: events
+                  .split(",")
+                  .map((item) => item.trim())
+                  .filter((item) => item.length > 0),
+              }),
+        },
+      );
+    }
     default:
       throw new CliError("UNKNOWN_COMMAND", `未知日记命令 ${action ?? ""}`);
   }

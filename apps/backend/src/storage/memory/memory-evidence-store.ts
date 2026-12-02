@@ -410,22 +410,39 @@ export class MemoryEvidenceStore {
   pendingMessageStats(roleId: string): PendingMessageStat[] {
     const rows = this.db
       .prepare(
-        `SELECT er.window_id, COUNT(*) AS count, MAX(er.occurred_at) AS last_occurred_at
+        `SELECT er.window_id,
+                COUNT(*) AS count,
+                MAX(er.occurred_at) AS last_occurred_at,
+                CASE
+                  WHEN er.window_id IS NULL THEN MAX(er.occurred_at)
+                  ELSE COALESCE(
+                    (SELECT MAX(m.created_at)
+                       FROM messages m
+                       JOIN windows w ON w.window_id = m.window_id
+                      WHERE w.role_id = ?
+                        AND m.window_id = er.window_id
+                        AND m.deleted_at IS NULL
+                        AND m.status <> 'generating'),
+                    MAX(er.occurred_at)
+                  )
+                END AS last_window_activity_at
          FROM evidence_records er
          JOIN evidence_processing ep ON ep.evidence_id = er.evidence_id
          WHERE er.role_id = ? AND er.source_kind = 'message' AND ep.status = 'pending'
            AND NOT ${evidenceRoundShieldSql("er")}
          GROUP BY er.window_id`,
       )
-      .all(roleId) as Array<{
+      .all(roleId, roleId) as Array<{
         window_id: string | null;
         count: number;
         last_occurred_at: string;
+        last_window_activity_at: string;
       }>;
     return rows.map((row) => ({
       windowId: row.window_id,
       count: row.count,
       lastOccurredAt: row.last_occurred_at,
+      lastWindowActivityAt: row.last_window_activity_at,
     }));
   }
 

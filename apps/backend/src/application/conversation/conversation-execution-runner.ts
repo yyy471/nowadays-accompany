@@ -25,7 +25,10 @@ import {
 } from "../../storage/conversation/conversation-store.js";
 import { VoiceStore } from "../../storage/media/voice-store.js";
 import type { InlinePerformanceDirective } from "../../domain/inline-performance-tags.js";
-import { AutonomyStore } from "../../storage/conversation/autonomy-store.js";
+import {
+  AutonomyStore,
+  isFirstActivationWake,
+} from "../../storage/conversation/autonomy-store.js";
 import {
   TASK_REPLY_USER_WAIT_REASONS,
   TaskReplyRequests,
@@ -462,6 +465,16 @@ export class ConversationExecutionRunner {
               text,
             }))),
       ]);
+      const reflectionContext =
+        autonomy !== null &&
+        exchangeContext === null &&
+        (autonomy.wakeId === null || !isFirstActivationWake(autonomy.wakeId))
+          ? this.ctx.prompt.buildReflectionBrief(
+              storage,
+              roleId,
+              store.getRoleContext().displayName,
+            )
+          : null;
       let previousStep: string | null = null;
       const systemPrompt = async (messages: readonly ModelMessage[], round: number): Promise<AgentSystemPrompt> => {
         const latest = round > 0 ? [...messages].reverse().find((message) => message.role === "assistant" && message.toolCalls?.length) : undefined;
@@ -496,6 +509,7 @@ export class ConversationExecutionRunner {
                   intent: autonomy.intent,
                   resumed: autonomy.resumed,
                 },
+          ...(reflectionContext === null ? {} : { reflectionContext }),
           outfitBrief,
           segmentHalt: haltKind,
           windowContextState: cycle.state,
@@ -811,7 +825,9 @@ export class ConversationExecutionRunner {
         });
         return reply;
       })(result.taskId) : commitReply();
-      if (committed.observedBatch) this.ctx.batchDelivery.notify(roleId);
+      if (committed.observedBatch && this.ctx.batchDelayMs !== undefined) {
+        this.ctx.batchDelivery.notify(roleId);
+      }
       // DL-210：回复正式提交后、自动过场图派发前，把本轮收集到的场景补丁
       // 合并进最新窗口账本并保存快照。重读最新状态以保留用户锁定区与并发编辑。
       if (sceneLedgerStore !== null && !completionOnly) {

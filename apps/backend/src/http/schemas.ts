@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   diaryCreateSchema,
+  diaryUpdateSchema,
   eventCorrectionSchema,
   memorySearchRequestSchema,
   summaryCorrectionSchema,
@@ -347,6 +348,7 @@ export const memorySearchBodySchema = memorySearchRequestSchema;
 export const eventCorrectionBodySchema = eventCorrectionSchema;
 export const summaryCorrectionBodySchema = summaryCorrectionSchema;
 export const diaryCreateBodySchema = diaryCreateSchema;
+export const diaryUpdateBodySchema = diaryUpdateSchema;
 export const modelServiceConfigBodySchema = modelServiceProbeSchema;
 export const modelServiceTestBodySchema = modelServiceTestSchema;
 
@@ -374,6 +376,7 @@ export type MemorySearchBody = z.infer<typeof memorySearchBodySchema>;
 export type EventCorrectionBody = z.infer<typeof eventCorrectionBodySchema>;
 export type SummaryCorrectionBody = z.infer<typeof summaryCorrectionBodySchema>;
 export type DiaryCreateBody = z.infer<typeof diaryCreateBodySchema>;
+export type DiaryUpdateBody = z.infer<typeof diaryUpdateBodySchema>;
 export type ModelServiceConfigBody = z.infer<typeof modelServiceConfigBodySchema>;
 export type ModelServiceTestBody = z.infer<typeof modelServiceTestBodySchema>;
 export type ResourceModelTestBody = z.infer<typeof resourceModelTestSchema>;

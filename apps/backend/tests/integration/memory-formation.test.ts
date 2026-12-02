@@ -1030,15 +1030,15 @@ test("a role only allows one running memory batch", async () => {
   }
 });
 
-test("message thresholds stay at 50 and idle stays at 60 seconds", () => {
+test("message thresholds stay at 80 and idle stays at 24 hours", () => {
   const first = createRole();
   const second = createRole();
   try {
     const thresholdTime = "2026-11-03T09:00:00.000Z";
-    const fortyNine = Array.from({ length: 49 }, (_, index) =>
+    const seventyNine = Array.from({ length: 79 }, (_, index) =>
       addMessage(first, `阈值消息 ${index + 1}`, thresholdTime),
     );
-    registerMessages(first, fortyNine);
+    registerMessages(first, seventyNine);
     const firstService = createService(first, [], {
       now: () => new Date("2026-11-03T09:00:59.000Z"),
     });
@@ -1048,12 +1048,12 @@ test("message thresholds stay at 50 and idle stays at 60 seconds", () => {
       0,
     );
 
-    const fiftieth = addMessage(
+    const eightieth = addMessage(
       first,
-      "阈值消息 50",
+      "阈值消息 80",
       "2026-11-03T09:00:59.000Z",
     );
-    registerMessages(first, [fiftieth]);
+    registerMessages(first, [eightieth]);
     firstService.service.onEvidenceRegistered(first.roleId);
     const triggers = firstService.memory.listPendingTriggers(first.roleId);
     assert.deepEqual(
@@ -1061,18 +1061,16 @@ test("message thresholds stay at 50 and idle stays at 60 seconds", () => {
       ["message_threshold"],
     );
 
-    const thirty = Array.from({ length: 30 }, (_, index) =>
-      addMessage(second, `空闲消息 ${index + 1}`, thresholdTime),
-    );
-    registerMessages(second, thirty);
+    const singleMessage = [addMessage(second, "空闲消息 1", thresholdTime)];
+    registerMessages(second, singleMessage);
     const secondService = createService(second, [], {
-      now: () => new Date("2026-11-03T09:00:59.000Z"),
+      now: () => new Date("2026-11-04T08:59:59.000Z"),
     });
     secondService.service.checkIdle(second.roleId);
     assert.equal(secondServiceCount(second), 0);
     secondService.service.checkIdle(
       second.roleId,
-      new Date("2026-11-03T09:01:00.000Z"),
+      new Date("2026-11-04T09:00:00.000Z"),
     );
     assert.deepEqual(
       secondService.memory
@@ -1093,18 +1091,20 @@ test("message thresholds stay at 50 and idle stays at 60 seconds", () => {
   }
 });
 
-test("message thresholds, idle trigger and task-end trigger are registered", () => {
+test("message thresholds (80), 24h idle trigger and task-end trigger are registered", () => {
   const fixture = createRole();
   try {
-    const messageIds = Array.from({ length: 50 }, (_, index) =>
+    const messageIds = Array.from({ length: 80 }, (_, index) =>
       addMessage(
         fixture,
         `第 ${index + 1} 条待整理消息`,
-        "2026-11-03T09:00:00.000Z",
+        "2026-11-02T09:00:00.000Z",
       ),
     );
     registerMessages(fixture, messageIds);
-    const { service, memory } = createService(fixture, []);
+    const { service, memory } = createService(fixture, [], {
+      now: () => new Date("2026-11-03T09:00:00.000Z"),
+    });
     service.onEvidenceRegistered(fixture.roleId);
     const triggers = memory.listPendingTriggers(fixture.roleId);
     assert.ok(triggers.some((trigger) => trigger.kind === "message_threshold"));
@@ -1157,10 +1157,10 @@ test("message thresholds, idle trigger and task-end trigger are registered", () 
   }
 });
 
-test("no threshold trigger below the 50-message boundary", () => {
+test("no threshold trigger below the 80-message / 24h-idle boundaries", () => {
   const fixture = createRole();
   try {
-    const messageIds = Array.from({ length: 29 }, (_, index) =>
+    const messageIds = Array.from({ length: 79 }, (_, index) =>
       addMessage(fixture, `边界消息 ${index + 1}`, "2026-11-03T09:30:00.000Z"),
     );
     registerMessages(fixture, messageIds);
@@ -1372,5 +1372,92 @@ test("shared details only record the delivered part of replies in user-visible w
       fixture.store.close();
       fs.rmSync(fixture.root, { recursive: true, force: true });
     }
+  }
+});
+
+test("DL-223 retainWindowBaseMessages=60 holds back newest 60 on threshold and releases remaining on 24h idle", async () => {
+  const fixture = createRole();
+  try {
+    const startMs = Date.parse("2026-11-03T08:00:00.000Z");
+    const ids = Array.from({ length: 80 }, (_, index) =>
+      addMessage(
+        fixture,
+        `长聊记录 ${index + 1}`,
+        new Date(startMs + index * 1000).toISOString(),
+      ),
+    );
+    registerMessages(fixture, ids);
+
+    let clockMs = startMs + 80 * 1000;
+    const formedInputs: MemoryFormationInput[] = [];
+    const memory = new MemoryStore(fixture.store.db);
+    const service = new MemoryService(
+      memory,
+      {
+        async form(input) {
+          formedInputs.push(input);
+          const first = input.evidence[0]!;
+          return {
+            operations: [
+              {
+                op: "create_event",
+                localKey: `ev-${formedInputs.length}`,
+                title: `阶段记录 ${formedInputs.length}`,
+                summary: `整理 ${input.evidence.length} 条记录`,
+                occurredAtStart: first.occurredAt,
+                experienceDate: first.localDate,
+                evidenceIds: input.evidence.map((item) => item.evidenceId),
+              },
+            ],
+          };
+        },
+      },
+      {
+        retainWindowBaseMessages: 60,
+        windowBaseMessages: 60,
+        triggerStepMessages: 20,
+        now: () => new Date(clockMs),
+      },
+    );
+
+    service.onEvidenceRegistered(fixture.roleId);
+    const firstDrain = await service.runPending(fixture.roleId);
+    assert.equal(firstDrain.status, "completed");
+    // 80 条消息仅整理最早溢出的 20 条，最新 60 条保留待整理状态。
+    assert.equal(formedInputs.length, 1);
+    assert.equal(formedInputs[0]!.evidence.length, 20);
+    assert.equal(
+      formedInputs[0]!.evidence[0]!.content,
+      "长聊记录 1",
+    );
+    assert.equal(
+      formedInputs[0]!.evidence[19]!.content,
+      "长聊记录 20",
+    );
+    const pendingAfterThreshold = memory
+      .listEvidence(fixture.roleId)
+      .filter((item) => item.processingStatus === "pending");
+    assert.equal(pendingAfterThreshold.length, 60);
+
+    // 跨日 24 小时无新消息触发 idle 兜底，清空剩余 60 条待整理证据并保留窗口原始消息。
+    clockMs = Date.parse(new Date(startMs + 79 * 1000).toISOString()) + 86_400_000;
+    service.checkIdle(fixture.roleId);
+    assert.deepEqual(
+      memory.listPendingTriggers(fixture.roleId).map((t) => t.kind),
+      ["idle"],
+    );
+    const secondDrain = await service.runPending(fixture.roleId);
+    assert.equal(secondDrain.status, "completed");
+    assert.equal(
+      memory.listEvidence(fixture.roleId).filter((i) => i.processingStatus === "pending").length,
+      0,
+    );
+    const msgCount = (
+      fixture.store.db.prepare("SELECT COUNT(*) AS count FROM messages WHERE window_id = ?").get(fixture.windowId) as { count: number }
+    ).count;
+    assert.equal(msgCount, 80);
+  } finally {
+    fixture.store.close();
+    fs.rmSync(fixture.root, { recursive: true, force: true });
   }
 });

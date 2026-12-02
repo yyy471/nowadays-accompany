@@ -2108,7 +2108,7 @@ export class ConversationStore {
           replyId: replyMessage.messageId, replySeq: replyMessage.sequence,
           firstSeq: userMessages[0]?.sequence ?? replyMessage.sequence,
           userCount: userMessages.length,
-          delayMs: input.batchDelayMs ?? 3000, now,
+          delayMs: input.batchDelayMs ?? null, now,
         });
       }
       const insertedSegments = this.insertMessageSegments(
