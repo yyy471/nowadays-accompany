@@ -4,7 +4,7 @@ import type { RoleListItem } from '../types';
 import { Button, BrandMark, UiThemeScope, readMotionTime, useMotionPolicy } from '../ui';
 import { useThemePreset } from '../ui/presets';
 import { RolePortrait } from '../components/RolePortrait';
-import { defaultEntryChoice, entryBadge, entryRoles, entrySubtitle, resolveEntryChoice } from '../entry/role-entry';
+import { entryBadge, entryRoles, entrySubtitle, initialEntryChoice, resolveEntryChoice } from '../entry/role-entry';
 
 type EntryActivity = 'active' | 'stopping' | 'stopped';
 
@@ -20,9 +20,10 @@ function ordinal(index: number): string {
 }
 
 /**
- * 冷启动选角页（DL-147）：进入工作区前先选一位角色。
- * C2 方向 A 的藏书票陈列：整页是一排立在书架上的票，选中那张原地放大并挂出「进入书房」吊牌。
- * 与关系页、对话页共享同一个「当前角色」，只在此处决定初始值。
+ * 冷启动与切换角色选角页（DL-147 / DL-219）：
+ * 整页是一排立在书架上的藏书票，选中那张原地放大并挂出「进入书房」吊牌。
+ * 从主页切换角色进入时传入 initialSelectedId / returnMode / onCancel，
+ * 默认聚焦当前角色并支持按 Esc 或「返回书房」平滑退回。
  */
 export function RoleEntry({
   roles,
@@ -35,6 +36,9 @@ export function RoleEntry({
   retrying,
   activities,
   primaryPortrait,
+  initialSelectedId,
+  returnMode = false,
+  onCancel,
 }: {
   roles: RoleListItem[];
   loading: boolean;
@@ -47,17 +51,22 @@ export function RoleEntry({
   /** 活动状态由 App 统一注入；本轮未接线时仅初始化状态可用。 */
   activities?: Record<string, EntryActivity>;
   primaryPortrait?: { roleId: string; assetId: string | null };
+  initialSelectedId?: string;
+  returnMode?: boolean;
+  onCancel?: () => void;
 }) {
   const { preset } = useThemePreset();
   const night = preset === 'nightwave';
   const motion = useMotionPolicy();
-  const [selected, setSelected] = useState(() => defaultEntryChoice(roles));
+  const [selected, setSelected] = useState(() => initialEntryChoice(roles, initialSelectedId));
   const [autoFocus, setAutoFocus] = useState(true);
   const [leaving, setLeaving] = useState(false);
   const firstCard = useRef<HTMLDivElement | null>(null);
   const root = useRef<HTMLDivElement | null>(null);
   const cardsById = useRef(new Map<string, HTMLDivElement>());
   const enterGuard = useRef(false);
+  const exitTimer = useRef<number | undefined>(undefined);
+  const fallbackTimer = useRef<number | undefined>(undefined);
   const cards = entryRoles(roles);
   const choice = resolveEntryChoice(roles, selected);
   const countTier = cards.length <= 1 ? 'one' : cards.length <= 3 ? 'few' : cards.length <= 6 ? 'mid' : 'many';
@@ -72,14 +81,34 @@ export function RoleEntry({
     : reason.length > 100 ? `${reason.slice(0, 100)}…` : reason;
   const stoppedOf = (role: RoleListItem) => activities?.[role.roleId] === 'stopped' || role.status === 'stopped';
 
+  const clearTimers = () => {
+    window.clearTimeout(exitTimer.current);
+    window.clearTimeout(fallbackTimer.current);
+    exitTimer.current = undefined;
+    fallbackTimer.current = undefined;
+  };
+
+  useEffect(() => clearTimers, []);
+
+  useEffect(() => {
+    if (!motion.reduced) return;
+    clearTimers();
+    enterGuard.current = false;
+    setLeaving(false);
+  }, [motion.reduced]);
+
   useEffect(() => {
     const next = resolveEntryChoice(roles, selected);
     if (next !== selected) setSelected(next);
   }, [roles, selected]);
 
   useEffect(() => {
-    if (!loading && !error && cards.length > 0) firstCard.current?.focus();
-    // 只在首次载入后聚焦一次，避免轮询刷新抢走键盘焦点。
+    if (loading || error || cards.length === 0) return;
+    const target = cardsById.current.get(choice) ?? firstCard.current;
+    if (!target) return;
+    target.focus();
+    target.scrollIntoView({ block: 'nearest', inline: 'center' });
+    // 只在首次载入后聚焦并居中一次，避免轮询刷新抢走键盘焦点。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading, cards.length === 0, Boolean(error)]);
 
@@ -95,17 +124,37 @@ export function RoleEntry({
     focusOption(roleId);
   };
 
-  // 进入书房前先放完示例的一段离场：其余票沉下去、吊牌退出、整页淡出。
-  const enter = (roleId: string) => {
+  // 进入或返回书房前先放完三段离场：其余票沉下去、吊牌退出、舞台淡出。
+  const leaveAnd = (action: () => void) => {
     if (enterGuard.current) return;
     const duration = readMotionTime(root.current, '--nd-semantic-motion-page-exit', 260);
-    if (motion.reduced || duration <= 0) { onEnter(roleId); return; }
+    if (motion.reduced || document.hidden || duration <= 0) { action(); return; }
     enterGuard.current = true;
     setLeaving(true);
-    window.setTimeout(() => onEnter(roleId), duration);
+    clearTimers();
+    exitTimer.current = window.setTimeout(() => {
+      clearTimers();
+      action();
+    }, duration);
     // 万一页面没有切走（父层拒绝或后端报错），别把选角页永久锁在离场态。
-    window.setTimeout(() => { enterGuard.current = false; setLeaving(false); }, duration + 1500);
+    fallbackTimer.current = window.setTimeout(() => {
+      enterGuard.current = false;
+      setLeaving(false);
+    }, duration + 1500);
   };
+
+  useEffect(() => {
+    if (!onCancel) return;
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      leaveAnd(onCancel);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+    // leaveAnd 只依赖当前最新的 onCancel 与 motion.reduced。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onCancel, motion.reduced]);
 
   const onListKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
@@ -122,7 +171,7 @@ export function RoleEntry({
       case 'Enter': {
         event.preventDefault();
         const target = choice || cards[index]?.roleId;
-        if (target) enter(target);
+        if (target) leaveAnd(() => onEnter(target));
         return;
       }
       case ' ': {
@@ -151,10 +200,15 @@ export function RoleEntry({
   };
 
   return <UiThemeScope theme="xiacheng" preset={preset} motion={motion.reduced ? 'reduced' : 'full'} className="role-entry-host">
-    <div className={'role-entry' + (leaving ? ' is-leaving' : '')} ref={root} data-ui-preset={preset} data-theme={night ? 'night' : 'day'} data-motion={motion.reduced ? 'reduced' : 'full'}
+    <div className={'role-entry' + (leaving ? ' is-leaving' : '')} ref={root}
+      data-ui-preset={preset} data-theme={night ? 'night' : 'day'} data-motion={motion.reduced ? 'reduced' : 'full'}
+      data-return={returnMode ? 'true' : undefined}
       onKeyDownCapture={() => setAutoFocus(false)}>
       <header className="role-entry-header">
         <span className="role-entry-brand"><BrandMark/><span>Nowadays<small>A NOTE FOR YOUR EVERYDAY.</small></span></span>
+        {onCancel ? (
+          <Button variant="ghost" size="sm" className="role-entry-back" onClick={() => leaveAnd(onCancel)}>返回书房</Button>
+        ) : null}
       </header>
       <main className="role-entry-stage" aria-labelledby="role-entry-title">
         <span className="role-entry-lamp" aria-hidden="true"/>
@@ -205,7 +259,7 @@ export function RoleEntry({
                       className="role-entry-card"
                       data-builtin={role.isBuiltin ? '' : undefined}
                       data-stopped={stopped ? '' : undefined}
-                      data-autofocus={autoFocus && index === 0 ? '' : undefined}
+                      data-autofocus={autoFocus && on ? '' : undefined}
                       ref={element => {
                         if (element) {
                           cardsById.current.set(role.roleId, element);
@@ -216,7 +270,7 @@ export function RoleEntry({
                       }}
                       onBlur={() => setAutoFocus(false)}
                       onClick={() => setSelected(role.roleId)}
-                      onDoubleClick={() => enter(role.roleId)}
+                      onDoubleClick={() => leaveAnd(() => onEnter(role.roleId))}
                     >
                       <span className="role-entry-corners" aria-hidden="true"><i/><i/><i/><i/></span>
                       <span className="role-entry-head" aria-hidden="true">
@@ -238,7 +292,7 @@ export function RoleEntry({
                     <span className="role-entry-contact" aria-hidden="true"/>
                     {on && <div className="role-entry-tag role-entry-actions">
                       <span className="role-entry-string" aria-hidden="true"/>
-                      <button type="button" className="role-entry-tag-btn" onClick={() => enter(role.roleId)}>
+                      <button type="button" className="role-entry-tag-btn" onClick={() => leaveAnd(() => onEnter(role.roleId))}>
                         <span className="role-entry-hole" aria-hidden="true"/>
                         <span>进入书房</span>
                         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h9M8.5 4.5 12 8l-3.5 3.5"/></svg>

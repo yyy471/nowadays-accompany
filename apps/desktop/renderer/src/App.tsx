@@ -1,11 +1,11 @@
 import { errorText } from './lib/error-text';
 import { displayOutfit, roleFaceImage } from './components/role-face-image';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { api } from './api';
 import type { Outfit, RoleListItem, RoleStateResponse } from './types';
 import { appearanceAssetUrl } from './types';
-import { BrandMark, ControlButton, Icon, UiThemeProvider, UiThemeScope, readMotionPx, readMotionTime, readMotionValue, useMotionPolicy } from './ui';
+import { BrandMark, ControlButton, UiThemeProvider, UiThemeScope, readMotionPx, readMotionTime, readMotionValue, useMotionPolicy } from './ui';
 import { useThemePreset } from './ui/presets';
 import { ThemeSwitcher } from './components/shell/ThemeSwitcher';
 import { EngineeringCapsule } from './components/shell/EngineeringCapsule';
@@ -68,6 +68,7 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
   const [configFooterRight, setConfigFooterRight] = useState<HTMLDivElement | null>(null);
   const configGuard = useRef<ConfigNavigationGuard | null>(null);
   const pageSwap = useRef({ generation: 0, skipEnter: false, animations: [] as Animation[] });
+  const entrySwap = useRef({ generation: 0, animations: [] as Animation[], entering: false });
   const feedTransition = useRef<{ transition: ViewTransition; release: () => void } | null>(null);
   const feedNavigationId = useRef(0);
   const feedOrigin = useRef<{ eventId: string; roleId: string; messageId?: string } | null>(null);
@@ -85,9 +86,16 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
     state.animations.forEach(animation => animation.cancel());
     state.animations = [];
   };
+  const cancelEntrySwap = () => {
+    const state = entrySwap.current;
+    state.generation += 1;
+    state.animations.forEach(animation => animation.cancel());
+    state.animations = [];
+  };
   const applyPage = (next: string, after?: () => void, feedRequest?: number) => {
     if (feedRequest === undefined) cancelFeedNavigation();
     else if (feedRequest !== feedNavigationId.current) return;
+    cancelEntrySwap();
     cancelPageSwap();
     if (next === page) return;
     const apply = () => {
@@ -213,6 +221,8 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
     if (motion.reduced) {
       pageSwap.current.skipEnter = true;
       pageSwap.current.animations.forEach(animation => animation.cancel());
+      entrySwap.current.entering = false;
+      cancelEntrySwap();
       feedTransition.current?.transition.skipTransition();
     }
   }, [motion.reduced]);
@@ -221,17 +231,21 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
       if (!document.hidden) return;
       pageSwap.current.skipEnter = true;
       pageSwap.current.animations.forEach(animation => animation.cancel());
+      entrySwap.current.entering = false;
+      cancelEntrySwap();
       feedTransition.current?.transition.skipTransition();
     };
     document.addEventListener('visibilitychange', finishHidden);
     return () => {
       document.removeEventListener('visibilitychange', finishHidden);
       cancelFeedNavigation();
+      cancelEntrySwap();
       cancelPageSwap();
     };
   }, []);
   // 冷启动先选角（DL-147）；自动化脚本可用 NOWADAYS_SKIP_ROLE_PICKER 直入工作区。
   const [entered, setEntered] = useState(false);
+  const [pickingRole, setPickingRole] = useState(false);
   const [workspaceRequest, setWorkspaceRequest] = useState<(WorkspaceRequest & { key: number }) | null>(null);
   const workspaceRequestSeq = useRef(0);
   const issueWorkspaceRequest = useCallback((req: WorkspaceRequest) => {
@@ -408,11 +422,98 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
       document.removeEventListener('visibilitychange', onReturn);
     };
   }, [currentId, applySnapshot]);
+  const showRoleEntry = pickingRole || (!skipEntry && needsEntryPick({ loading: !roles && !error, roles, entered, error }));
+  const openRoleEntry = () => {
+    if (showRoleEntry) return;
+    cancelFeedNavigation();
+    cancelPageSwap();
+    cancelEntrySwap();
+    const swap = entrySwap.current;
+    swap.entering = false;
+    const generation = swap.generation;
+    const root = document.documentElement;
+    if (motion.reduced || document.hidden || root.hasAttribute('data-theme-transition') || root.hasAttribute('data-switching')) {
+      setPickingRole(true);
+      return;
+    }
+    const body = pageBody.current;
+    const chrome = [...document.querySelectorAll<HTMLElement>('.studio-footer-scope, .studio-header .ui-theme-switcher')];
+    const animations: Animation[] = [];
+    if (body) {
+      const offset = readMotionPx(body, '--nd-semantic-motion-detail-page-offset', 4);
+      animations.push(body.animate([
+        { opacity: 1, transform: 'none' },
+        { opacity: 0, transform: `translateY(${offset}px)` },
+      ], {
+        duration: readMotionTime(body, '--nd-semantic-motion-component-exit', 160),
+        easing: readMotionValue(body, '--nd-semantic-motion-ease-in', 'ease-in'),
+        fill: 'forwards',
+      }));
+    }
+    for (const element of chrome) {
+      animations.push(element.animate([{ opacity: 1 }, { opacity: 0 }], {
+        duration: readMotionTime(element, '--nd-semantic-motion-micro-exit', 90),
+        easing: readMotionValue(element, '--nd-semantic-motion-ease-in', 'ease-in'),
+        fill: 'forwards',
+      }));
+    }
+    if (!animations.length) {
+      setPickingRole(true);
+      return;
+    }
+    swap.animations = animations;
+    void Promise.allSettled(animations.map(animation => animation.finished)).then(() => {
+      if (generation !== swap.generation) return;
+      flushSync(() => { setPickingRole(true); });
+      swap.animations.forEach(animation => animation.cancel());
+      swap.animations = [];
+    });
+  };
+  const enterFromRoleEntry = (roleId: string) => {
+    cancelEntrySwap();
+    entrySwap.current.entering = true;
+    setCurrentId(roleId);
+    setEntered(true);
+    setPickingRole(false);
+    setPage('home');
+  };
+  const cancelRoleEntry = () => {
+    cancelEntrySwap();
+    entrySwap.current.entering = true;
+    setPickingRole(false);
+    setPage('home');
+  };
+  useLayoutEffect(() => {
+    if (showRoleEntry || !entrySwap.current.entering) return;
+    entrySwap.current.entering = false;
+    if (motion.reduced || document.hidden) return;
+    const swap = entrySwap.current;
+    const generation = swap.generation;
+    const body = pageBody.current;
+    const chrome = [...document.querySelectorAll<HTMLElement>('.studio-footer-scope, .studio-header .ui-theme-switcher')];
+    const animations: Animation[] = [];
+    for (const element of chrome) {
+      animations.push(element.animate([{ opacity: 0 }, { opacity: 1 }], {
+        duration: readMotionTime(element, '--nd-semantic-motion-component', 220),
+        easing: readMotionValue(element, '--nd-semantic-motion-ease-out', 'ease-out'),
+      }));
+    }
+    if (body) {
+      animations.push(body.animate([{ opacity: 0 }, { opacity: 1 }], {
+        duration: readMotionTime(body, '--nd-semantic-motion-page', 360),
+        easing: readMotionValue(body, '--nd-semantic-motion-ease-out', 'ease-out'),
+      }));
+    }
+    swap.animations = animations;
+    void Promise.allSettled(animations.map(animation => animation.finished)).then(() => {
+      if (generation === swap.generation) swap.animations = [];
+    });
+  }, [showRoleEntry, motion.reduced]);
   // H2：前台订阅已有的 /v1/feed-events，全局事件或当前角色的主题命中时立即补读 /state 与外观；
   // 动态页自己维护同一条事件流，这里在动态页让路；回到前台重连（状态补读由上方 effect 负责）。
   const feedActive = page === 'feed';
   // 选角页尚未进入工作区时不建立事件流，避免后端离线时空转重连。
-  const eventStreamEnabled = !feedActive && (entered || skipEntry);
+  const eventStreamEnabled = !feedActive && !pickingRole && (entered || skipEntry);
   useEffect(() => {
     if (!eventStreamEnabled || typeof EventSource === 'undefined') return;
     let disposed = false;
@@ -512,35 +613,30 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
     setHideConversationDock(hidden);
     try { localStorage.setItem('nowadays-dialogue-hide-dock', hidden ? '1' : '0'); } catch { /* 本地偏好不可写时仅保留本次设置。 */ }
   };
-  if (!skipEntry && needsEntryPick({ loading: !roles && !error, roles, entered, error })) {
+  if (showRoleEntry) {
     return <RoleEntry
       roles={roles || []}
       loading={!roles && !error}
       error={error}
       errorSource={roleListError ? 'list' : 'details'}
       retrying={retryingRoles || retryingDetail} onRetry={() => void retryDetail()}
-      onEnter={roleId => { setCurrentId(roleId); setEntered(true); setPage('home'); }}
-      onCreate={() => { issueWorkspaceRequest({ kind: 'create' }); setEntered(true); setPage('role-config'); }}
+      onEnter={enterFromRoleEntry}
+      onCreate={() => { issueWorkspaceRequest({ kind: 'create' }); setEntered(true); setPickingRole(false); setPage('role-config'); }}
       activities={entryActivities}
       primaryPortrait={currentId && !detailError ? { roleId: currentId, assetId: faceImage ? currentOutfit?.home?.assetId ?? null : null } : undefined}
+      initialSelectedId={pickingRole ? currentId : undefined}
+      returnMode={pickingRole}
+      onCancel={pickingRole ? cancelRoleEntry : undefined}
     />;
   }
   return <div className="studio-shell" data-ui-palette="xiacheng" data-ui-preset={preset} data-page={page} data-dialogue-dock-hidden={dockHidden || undefined}>
     <UiThemeScope theme="xiacheng" className="studio-header-scope"><header className="studio-header">
       <ControlButton className="ui-studio-brand" aria-label="返回主页" onClick={() => navigate('home')}><BrandMark/><span>Nowadays<small>A NOTE FOR YOUR EVERYDAY.</small></span></ControlButton>
       <ThemeSwitcher/>
-      <div className="studio-header-actions">
-        <ControlButton className="config-motion-toggle" aria-pressed={motion.reduced} aria-label="减少动效" title={motion.preference === 'system' ? '减少动效（跟随系统）' : '减少动效'}
-          onClick={() => {
-            const nextReduced = !motion.reduced;
-            const systemReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-            motion.select(nextReduced === systemReduced ? 'system' : nextReduced ? 'reduced' : 'full');
-          }}><Icon name="tune" size={13}/><span>减少动效</span></ControlButton>
-      </div>
     </header></UiThemeScope>
     <main className="studio-content" tabIndex={-1} aria-label="当前页面内容"><UiThemeProvider theme="xiacheng">
       <div ref={pageBody} className={page === 'home' ? 'studio-home-content' : page === 'roles' ? 'studio-relations-content' : page === 'conversation' ? 'studio-conversation-content' : page === 'feed' ? 'studio-feed-content' : 'studio-legacy-page'}>
-        {page === 'home' && <UiThemeScope theme="xiacheng"><HomePage faceImage={faceImage} hasOutfits={outfits.length > 0} appearanceLoading={appearanceLoading} accounts={accounts} selectedAccountId={currentId} outfitHomeUrl={outfitHomeUrl} outfitName={currentOutfit?.name ?? null} loading={!roles && !error} error={error} retrying={retryingRoles || retryingDetail} onRetry={retryDetail} onGoWorkbench={() => navigate('roles')} onCreateRole={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'create' }))} onOpenModelSettings={() => navigate('settings', () => issueWorkspaceRequest({ kind: 'settings', section: 'model', modelKind: 'model' }))} onConfigureRoleModel={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', roleId: currentId, section: 'models' }))} onStartConversation={() => navigate('conversation')}/></UiThemeScope>}
+        {page === 'home' && <UiThemeScope theme="xiacheng"><HomePage faceImage={faceImage} hasOutfits={outfits.length > 0} appearanceLoading={appearanceLoading} accounts={accounts} selectedAccountId={currentId} outfitHomeUrl={outfitHomeUrl} loading={!roles && !error} error={error} retrying={retryingRoles || retryingDetail} onRetry={retryDetail} onGoWorkbench={() => navigate('roles')} onCreateRole={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'create' }))} onOpenModelSettings={() => navigate('settings', () => issueWorkspaceRequest({ kind: 'settings', section: 'model', modelKind: 'model' }))} onConfigureRoleModel={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', roleId: currentId, section: 'models' }))} onStartConversation={() => navigate('conversation')} onSwitchRole={openRoleEntry}/></UiThemeScope>}
         {page === 'extensions' && <ExtensionsPage state={extensions} roles={roles ?? []} seat={seat} image={faceImage}
           initial={returnPosition} onPosition={rememberDesk} onIdea={() => navigate('conversation')}
           onOpenEngineering={() => navigate('settings', () => issueWorkspaceRequest({ kind: 'settings', section: 'engineering' }))}

@@ -8,9 +8,6 @@
 .studio-header .ui-brand-mark { width:28px; height:30px; }
 .studio-header .ui-theme-switcher { gap:0; padding:3px; }
 .studio-header .ui-theme-switcher button { min-height:30px; padding:3px 14px; font-size:12.5px; }
-.studio-header-actions { display: flex; justify-content: flex-end; align-items: center; gap: 12px; }
-.studio-shell .config-motion-toggle{justify-self:end;display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border:1px dashed var(--nd-semantic-color-line-control);border-radius:var(--nd-semantic-radius-round);background:transparent;color:var(--nd-semantic-color-text-muted);font:var(--nd-semantic-type-caption-size) var(--nd-semantic-font-body);cursor:pointer}
-.studio-shell .config-motion-toggle[aria-pressed="true"]{border-style:solid;background:var(--nd-semantic-color-surface);color:var(--nd-semantic-color-text)}
 .studio-content { min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; outline: none; padding: 0 var(--studio-inset); scrollbar-gutter: stable; }
 .studio-content:focus-visible { outline: 2px solid var(--nd-semantic-color-focus); outline-offset: -2px; }
 .studio-shell[data-page="home"] .studio-content { scrollbar-gutter:auto; display:flex; flex-direction:column; }
@@ -41,11 +38,10 @@
   .studio-shell { --studio-inset: var(--nd-semantic-space-page-inset-compact); }
   .studio-header { gap: 16px; }
   .studio-edition { display: none; }
-  .studio-header-actions { gap: 8px; }
 }
 @media (max-width:959px) {
   .studio-header { gap: 12px; height: var(--nd-semantic-size-shell-header-narrow); margin-inline: 12px; }
-  .studio-header .config-motion-toggle span, .studio-header .ui-studio-brand > span, .studio-header .ui-theme-switcher button > span:last-child { display: none; }
+  .studio-header .ui-studio-brand > span, .studio-header .ui-theme-switcher button > span:last-child { display: none; }
   .studio-header .ui-brand-mark { width: 24px; height: 26px; }
   .studio-header .ui-theme-switcher button { min-height: 26px; padding: 2px 12px; }
   .studio-runtime { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

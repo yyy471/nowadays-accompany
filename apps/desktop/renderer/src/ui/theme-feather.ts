@@ -2,6 +2,7 @@ import type { ThemeTransitionStrategy } from './theme-transition';
 import { readMotionTime } from './motion';
 import { applySubtractMask, collectWellRects, CONFIG_WELL_SELECTORS } from './dom-mask';
 import { remainingThemeTime } from './theme-deadline';
+import { createThemeWeather } from './theme-weather';
 
 /** 只复制旧纸面的可见分支，活动微页留在真实页面。 */
 export const featherThemeTransition: ThemeTransitionStrategy = ({ startedAt, from, to, commit, finish }) => {
@@ -23,7 +24,7 @@ export const featherThemeTransition: ThemeTransitionStrategy = ({ startedAt, fro
   const feather = document.createElement('div');
   feather.className = 'theme-feather';
   feather.style.backgroundColor = canvas;
-  feather.dataset.direction = to === 'daylight' ? 'down' : 'up';
+  feather.dataset.sweep = to === 'nightwave' ? 'dusk' : 'dawn';
   const veil = shell.cloneNode(false) as HTMLElement;
   veil.classList.add('config-theme-veil');
   veil.dataset.uiPreset = from;
@@ -60,15 +61,19 @@ export const featherThemeTransition: ThemeTransitionStrategy = ({ startedAt, fro
   const wells = collectWellRects(shell, CONFIG_WELL_SELECTORS + ',iframe', undefined, true);
   layer.append(feather);
   feather.append(veil);
+  const weather = createThemeWeather(shell, to);
+  if (weather) layer.append(weather.element);
+  const animations: Animation[] = [];
 
   const cleanup = () => {
     window.clearTimeout(timer);
     window.removeEventListener('resize', finish);
+    for (const animation of animations) animation.cancel();
     layer.remove();
     delete root.dataset.configSwitching;
     delete root.dataset.switching;
   };
-  // 给事件循环留出收尾余量；正常动画在 400ms 终帧即移除。
+  // 给事件循环留出收尾余量。首页的风或晨光可在换景后短暂收尾。
   const timer = window.setTimeout(finish, remainingThemeTime(startedAt, cleanupDeadline));
   try {
     root.dataset.switching = '';
@@ -77,11 +82,14 @@ export const featherThemeTransition: ThemeTransitionStrategy = ({ startedAt, fro
     for (const { copy, top, left } of scrollPositions) copy.scrollTo(left, top);
     if (wells.length) applySubtractMask(layer, wells);
     commit(to);
-    const duration = Math.min(reveal, remainingThemeTime(startedAt, cleanupDeadline));
+    const timeLeft = remainingThemeTime(startedAt, cleanupDeadline);
+    const duration = Math.min(reveal, timeLeft);
     if (duration <= 0) { cleanup(); finish(); return cleanup; }
     const animation = feather.animate([{ '--theme-edge': '-8%' }, { '--theme-edge': '108%' }],
       { duration, easing: 'linear', fill: 'both' });
-    animation.onfinish = () => { if (layer.isConnected) finish(); };
+    animations.push(animation);
+    if (weather) animations.push(...weather.play(timeLeft));
+    else animation.onfinish = () => { if (layer.isConnected) finish(); };
     window.addEventListener('resize', finish);
     return cleanup;
   } catch (error) {

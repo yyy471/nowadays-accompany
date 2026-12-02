@@ -82,4 +82,6 @@ test("换名与普通角色重名后，入口仍默认选择唯一管理员席�
   assert.equal(roleEntryModule.defaultEntryChoice([ordinary, admin]), admin.roleId);
   assert.equal(roleEntryModule.entryBadge(ordinary), null);
   assert.equal(roleEntryModule.resolveEntryChoice([ordinary, admin], ordinary.roleId), ordinary.roleId);
+  assert.equal(roleEntryModule.initialEntryChoice([ordinary, admin], ordinary.roleId), ordinary.roleId);
+  assert.equal(roleEntryModule.initialEntryChoice([ordinary, admin], "missing"), admin.roleId);
 });

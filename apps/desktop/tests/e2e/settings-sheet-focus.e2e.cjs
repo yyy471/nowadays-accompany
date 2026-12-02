@@ -264,7 +264,7 @@ async function run() {
 
   // 无障碍与关闭窗口：系统减少动效时纸笺及压暗没有动画，Esc 从确认回到输入框，脏草稿触发 beforeunload。
   await cmd('Emulation.setEmulatedMedia', { features: [{ name:'prefers-reduced-motion', value:'reduce' }] });
-  await until(() => ev("matchMedia('(prefers-reduced-motion: reduce)').matches && !!document.querySelector('.config-motion-toggle[aria-pressed=true]')"), 'system reduced policy applied');
+  await until(() => ev("matchMedia('(prefers-reduced-motion: reduce)').matches && getComputedStyle(document.querySelector('.studio-header')).getPropertyValue('--nd-semantic-motion-page').trim() === '0ms'"), 'system reduced policy applied');
   await ev("document.querySelector('.config-return-link').click()");
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='role-config'"), 'return before reduced motion');
   await nav('模型');

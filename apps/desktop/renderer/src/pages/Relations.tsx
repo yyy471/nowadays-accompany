@@ -30,6 +30,7 @@ type Props = {
 const views = ['home', 'experiences', 'diary', 'profile'] as const;
 const viewTitle = { experiences: '经历', diary: '日记', profile: '角色介绍' } as const;
 const viewEyebrow = { experiences: '经历 · 回看', diary: '日记 · 随笔', profile: '眼前这个人' } as const;
+const creationDateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'long' });
 
 function Arrow() {
   return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg>;
@@ -269,7 +270,6 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
             <div className="letter-strip"><svg viewBox="0 0 450 70" preserveAspectRatio="none"><path d="M10 37h100l40-26 40 26 40-26 40 26h170M110 37l40 26 40-26 40 26 40-26" /></svg><span>留白，也是相处的一部分。</span><i>来信</i></div>
             <div className="glass"><div className="scale-caption"><span>晚风电台 · 日常藏本</span><span>书页刻度</span></div><div className="scale-ticks">{Array.from({ length: 41 }, (_, index) => <i key={index} />)}</div><span className="scale-needle" /></div>
           </div>
-          <span className="folio">{packet?.createdAt ? packet.createdAt.slice(0, 10) : '本页'} / {String(Math.max(1, roles.findIndex(role => role.roleId === currentId) + 1)).padStart(2, '0')}</span>
         </div>
         {ui.view === 'home' ? <div className={'page-home view' + (enter === 'home' ? ' home-enter' : '')}>
           <div className="bookplate-stage">
@@ -437,7 +437,14 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
                 <figure className="profile-image">{packet?.portraitUrl && !portraitFailed ? <img src={packet.portraitUrl} alt={`${profile.name}的主页立绘`} /> : <div className="portrait-empty">暂无立绘</div>}<span>{profile.name}</span></figure>
               </div>}
             </div>
-            <div className="reading-foot"><span>{ui.view === 'profile' ? '不是一份配置，是一个有自己节奏的人。' : ui.view === 'diary' ? '有些话，适合留在慢一点的地方。' : '不是所有日常都要有意义，留下就好。'}</span><FoldIcon /></div>
+            <div className="reading-foot">
+              <span>
+                {ui.view === 'profile' ? '不是一份配置，是一个有自己节奏的人。' : ui.view === 'diary' ? '有些话，适合留在慢一点的地方。' : '不是所有日常都要有意义，留下就好。'}
+                {ui.view === 'profile' && packet?.createdAt && Number.isFinite(Date.parse(packet.createdAt)) &&
+                  <span className="profile-created">创建于 <time dateTime={packet.createdAt}>{creationDateFormat.format(new Date(packet.createdAt))}</time></span>}
+              </span>
+              <FoldIcon />
+            </div>
           </div>
           <div className="unfold-trace" aria-hidden="true"><i /><i /><i /></div>
         </section>}

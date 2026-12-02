@@ -126,6 +126,8 @@ function observeSwitch(to, fold) {
   const result = { to, dpr: devicePixelRatio, visibility: document.visibilityState, frames: [], ripple: false };
   // 点击前记录当前可见 shell 的画布色；羽化快照必须从这块旧画布起飞。
   const shell = document.querySelector('.studio-shell');
+  const scene = shell?.querySelector('.home-scene-background');
+  const oldScene = scene?.currentSrc;
   result.shellCanvas = shell ? getComputedStyle(shell).backgroundColor : null;
   return new Promise((resolve, reject) => {
     let start, raf;
@@ -155,7 +157,7 @@ function observeSwitch(to, fold) {
         if (!result.bars) {
           const ticks = [...strip.querySelectorAll('.scale-ticks i')].map(i => i.getBoundingClientRect()).filter(r => r.width);
           const rect = strip.getBoundingClientRect(), parent = strip.parentElement;
-          result.stripVisible = rect.height > 0 && rect.width > 0 && parent.querySelector('.breadcrumb').getBoundingClientRect().right <= rect.left && rect.right <= parent.querySelector('.folio').getBoundingClientRect().left;
+          result.stripVisible = rect.height > 0 && rect.width > 0 && parent.querySelector('.breadcrumb').getBoundingClientRect().right <= rect.left && Math.abs(rect.right - parent.getBoundingClientRect().right) < 1;
           result.bars = bars.length;
           result.aligned = bars.length === ticks.length && bars.every((bar, i) => Math.abs(parseFloat(bar.style.getPropertyValue('--tick-x')) - ticks[i].left) < 1);
           result.lastTick = bars.at(-1).getAnimations()[0]?.effect.getComputedTiming().endTime;
@@ -168,11 +170,23 @@ function observeSwitch(to, fold) {
         const edge = parseFloat(style.getPropertyValue('--theme-edge'));
         if (edge > 0 && edge < 100) {
           result.frames.push(edge);
-          result.direction = style.getPropertyValue('--theme-direction').trim();
+          result.sweep = feather.dataset.sweep;
+          result.origin = style.getPropertyValue('--theme-origin').trim();
           result.mask = style.maskImage;
-          result.warm = getComputedStyle(feather, '::after').backgroundImage;
           result.historyDuring = !history || (history.isConnected && !!feather.querySelector('.dialogue-history[data-open]'));
           result.iframes = feather.querySelectorAll('iframe').length;
+          const weather = document.querySelector('.theme-weather');
+          const leaves = [...document.querySelectorAll('.theme-weather .theme-leaf')];
+          const dawn = weather?.querySelector('.theme-dawn');
+          result.leaves = leaves.length;
+          result.visibleLeaves = Math.max(result.visibleLeaves || 0, leaves.filter(leaf => Number(getComputedStyle(leaf).opacity) >= .65).length);
+          result.dawn ||= !!dawn && Number(getComputedStyle(dawn).opacity) >= .4;
+          if (scene && weather) {
+            const frame = weather.getBoundingClientRect();
+            const copy = shell.querySelector('.home-copy').getBoundingClientRect();
+            result.weatherInsideScene = frame.left >= scene.getBoundingClientRect().left - 1 && frame.right <= copy.left;
+            result.sceneDuring ||= scene.currentSrc !== oldScene && feather.querySelector('.home-scene-background')?.currentSrc === oldScene;
+          }
         }
       }
       raf = requestAnimationFrame(sample);
@@ -205,10 +219,19 @@ async function measure(page, to, count) {
     assert.ok(v.commit > 0 && v.commit < v.lastTick && v.lastTick >= 800 && v.lastTick <= v.elapsed, JSON.stringify(v));
   } else {
     assert.ok(v.elapsed <= 550 && v.frames.length > 1 && v.frames.at(-1) > v.frames[0], JSON.stringify(v));
-    assert.equal(v.direction, to === 'daylight' ? 'to bottom' : 'to top');
-    assert.match(v.mask, /linear-gradient/);
-    assert.match(v.warm, /linear-gradient/);
+    assert.equal(v.sweep, to === 'daylight' ? 'dawn' : 'dusk');
+    assert.equal(v.origin, to === 'daylight' ? '-35% 135%' : '135% -35%');
+    assert.match(v.mask, /radial-gradient/);
     assert.ok(v.historyDuring && v.iframes === 0, JSON.stringify(v));
+    if (page.startsWith('桌面') || page === 'Windows 原生窗口') {
+      assert.ok(v.sceneDuring && v.weatherInsideScene, JSON.stringify(v));
+      assert.equal(v.leaves, to === 'daylight' ? 0 : 3);
+      if (to === 'daylight') assert.ok(v.dawn, JSON.stringify(v));
+      else assert.ok(v.visibleLeaves === 3, JSON.stringify(v));
+    } else {
+      assert.equal(v.leaves, 0);
+      assert.equal(v.dawn, false);
+    }
   }
 }
 
@@ -221,15 +244,15 @@ async function measureFeed(page, to) {
   assert.ok(v.shellCanvas && v.canvasMatch, '羽毛起始画布应等于旧 shell 画布 ' + JSON.stringify(v));
   assert.ok(v.elapsed <= 550 && v.frames.length > 1, JSON.stringify(v));
   assert.ok(v.monotone, '羽毛遮罩边缘应单调推进 ' + JSON.stringify(v));
-  assert.equal(v.direction, to === 'daylight' ? 'to bottom' : 'to top');
-  assert.match(v.mask, /linear-gradient/);
+  assert.equal(v.sweep, to === 'daylight' ? 'dawn' : 'dusk');
+  assert.match(v.mask, /radial-gradient/);
   assert.equal(v.iframes, 0, JSON.stringify(v));
 }
 
 // 截图单独走一次切换，截图编码和 CDP 往返均不进入时限断言。
-async function pictureSwitch(to, name) {
+async function pictureSwitch(to, name, edge = 28) {
   await ev("document.querySelector('[data-theme-choice=" + to + "]').click()");
-  await ev("new Promise(resolve=>{const tick=()=>{const el=document.querySelector('.theme-feather');if(!el || parseFloat(getComputedStyle(el).getPropertyValue('--theme-edge'))>28)resolve();else requestAnimationFrame(tick)};tick()})");
+  await ev(`new Promise(resolve=>{const tick=()=>{const el=document.querySelector('.theme-feather');if(!el || parseFloat(getComputedStyle(el).getPropertyValue('--theme-edge'))>${edge})resolve();else requestAnimationFrame(tick)};tick()})`);
   await shot(name);
   await until(() => ev("!document.querySelector('.theme-snapshot')"));
 }
@@ -292,6 +315,14 @@ async function run() {
   await measure('桌面', 'nightwave');
   await shot('home-1280x800-nightwave.png');
   await measure('桌面', 'daylight');
+  await pictureSwitch('nightwave', 'home-1280x800-leaves.png', 57);
+  await pictureSwitch('daylight', 'home-1280x800-dawn.png', 57);
+  await ev(`${themeButton('晚风电台')}.click();${themeButton('白昼来信')}.click()`);
+  await until(() => ev("document.documentElement.dataset.uiPreset==='daylight' && !document.querySelector('.theme-snapshot,.theme-weather')"));
+  await resize(720, 540);
+  await measure('桌面窄窗', 'nightwave');
+  await measure('桌面窄窗', 'daylight');
+  await resize(1280, 800);
 
   await ev("document.querySelector('.ui-menu-trigger').click()");
   await ev("[...document.querySelectorAll('.ui-menu-item')].find(b=>b.textContent==='角色配置').click()");

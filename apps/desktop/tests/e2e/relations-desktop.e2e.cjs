@@ -89,10 +89,20 @@ async function verifyEntryRetry() {
   await ev(`${enter}.click()`);
 }
 async function checkStrip(mode) {
-  const value = await ev(`(()=>{const r=s=>{const v=document.querySelector(s).getBoundingClientRect();return {left:v.left,right:v.right,top:v.top,bottom:v.bottom,width:v.width}};const strip=document.querySelector('.edition-strip');const active=strip.querySelector(${JSON.stringify(mode === 'night' ? '.glass' : '.letter-strip')});return {book:r('.collection'),strip:r('.edition-strip'),crumb:r('.breadcrumb'),folio:r('.folio'),visible:getComputedStyle(strip).display!=='none'&&getComputedStyle(active).display!=='none'&&Number(getComputedStyle(active).opacity)>.99,pointer:getComputedStyle(strip).pointerEvents}})()`);
+  const value = await ev(`(() => {
+    const rect = selector => document.querySelector(selector).getBoundingClientRect().toJSON();
+    const strip = document.querySelector('.edition-strip');
+    const active = strip.querySelector(${JSON.stringify(mode === 'night' ? '.glass' : '.letter-strip')});
+    return {book:rect('.collection'), heading:rect('.plate-heading'), strip:rect('.edition-strip'),
+      crumb:rect('.breadcrumb'), ribbon:rect('.ribbon'), folio:!!document.querySelector('.folio'),
+      visible:getComputedStyle(strip).display!=='none' && getComputedStyle(active).display!=='none' && Number(getComputedStyle(active).opacity)>.99,
+      pointer:getComputedStyle(strip).pointerEvents};
+  })()`);
   assert.ok(value.visible && value.pointer === 'none', `装饰条不可见或阻挡操作: ${JSON.stringify(value)}`);
-  assert.ok(value.strip.left >= value.crumb.right && value.strip.right <= value.folio.left && value.strip.top >= value.book.top && value.strip.bottom <= value.book.bottom, `装饰条位置与导航或页码重叠: ${JSON.stringify(value)}`);
-  assert.ok(value.strip.left - value.crumb.right >= 4 && value.folio.left - value.strip.right >= 4 && value.strip.width > 24, `装饰条和相邻文字之间没有留白: ${JSON.stringify(value)}`);
+  assert.equal(value.folio, false, '页眉不应保留日期与角色序号');
+  assert.ok(value.strip.left - value.crumb.right >= 4 && value.strip.width > 24 && value.strip.top >= value.book.top && value.strip.bottom <= value.book.bottom, `装饰条位置与导航或书页重叠: ${JSON.stringify(value)}`);
+  assert.ok(Math.abs(value.strip.right - value.heading.right) < 1, `装饰条未沿页眉右侧对齐: ${JSON.stringify(value)}`);
+  if (mode === 'day') assert.ok(value.ribbon.left - value.strip.right >= 4, '来信装饰条应为红书签留出间距');
 }
 async function openEvidence() {
   await ev("document.querySelector('.moment-actions .evidence-button').focus(); document.querySelector('.moment-actions .evidence-button').click()");
@@ -206,6 +216,13 @@ async function verifyProfileFields() {
       return text.getBoundingClientRect().right < value.getBoundingClientRect().left && value.scrollWidth <= value.clientWidth + 1;
     });
   })()`), '介绍字段与日期应可完整阅读，长字段应在各自列内换行');
+  const created = await ev(`(() => {
+    const time = document.querySelector('.reading-foot .profile-created time');
+    const expected = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'long' }).format(new Date(${JSON.stringify(now)}));
+    return { date: time?.dateTime, label: time?.parentElement.textContent, expected: '创建于 ' + expected };
+  })()`);
+  assert.equal(created.date, now, '创建日期使用角色实际时间戳');
+  assert.equal(created.label, created.expected, '角色介绍页脚以本机日期显示创建时间');
 }
 async function run() {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -277,6 +294,8 @@ async function run() {
   await until(() => ev("document.querySelector('[data-testid=profile-definition]')?.textContent.includes('乙角色的介绍')"));
   await verifyProfileFields();
   await checkStrip('day');
+  await until(() => ev("!document.querySelector('.inner-view.enter-profile')"));
+  await screenshot('desktop-profile-creation.png');
   await ev("document.querySelector('.back-button').click()");
   await until(() => ev("!!document.querySelector('.tab-experiences')")); await delay(1000);
   assert.equal(await ev("document.activeElement?.classList.contains('tab-experiences')"), true, '返回时焦点回到最初的藏页');

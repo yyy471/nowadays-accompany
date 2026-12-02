@@ -10,17 +10,35 @@
 }
 .theme-snapshot { z-index: var(--nd-semantic-layer-theme-transition); }
 .theme-feather {
-  --theme-direction: to bottom;
-  mask-image: linear-gradient(var(--theme-direction), transparent calc(var(--theme-edge) - 8%), currentColor calc(var(--theme-edge) + 8%));
+  --theme-origin: -35% 135%;
+  --theme-mask-edge: calc(25% + var(--theme-edge) * .75);
+  mask-image: radial-gradient(ellipse 192% 192% at var(--theme-origin),
+    transparent calc(var(--theme-mask-edge) - 4%), currentColor calc(var(--theme-mask-edge) + 4%));
 }
-.theme-feather[data-direction="up"] { --theme-direction: to top; }
-.theme-feather::after {
-  content: '';
+.theme-feather[data-sweep="dusk"] { --theme-origin: 135% -35%; }
+.theme-weather {
   position: absolute;
+  overflow: clip;
+  pointer-events: none;
+}
+.theme-leaf {
+  position: absolute;
+  inset: 0 auto auto 0;
+  opacity: 0;
+  --theme-leaf-line: color-mix(in srgb, var(--nd-semantic-color-entry-depth) 75%, var(--nd-semantic-color-canvas));
+  color: color-mix(in srgb, var(--nd-semantic-color-entry) 78%, var(--nd-semantic-color-entry-depth));
+}
+.theme-leaf:nth-child(2) { color: var(--nd-semantic-color-entry-hover); }
+.theme-leaf path:first-child { fill: currentColor; stroke: var(--theme-leaf-line); stroke-width: 2; }
+.theme-leaf path:last-child { fill: none; stroke: var(--theme-leaf-line); stroke-width: 1.6; stroke-linecap: round; }
+.theme-dawn {
+  position: absolute;
+  opacity: 0;
   inset: 0;
-  background: linear-gradient(var(--theme-direction), transparent calc(var(--theme-edge) - 8%),
-    color-mix(in srgb, var(--nd-semantic-color-accent-decorative) 10%, transparent) var(--theme-edge),
-    transparent calc(var(--theme-edge) + 8%));
+  transform-origin: 0 100%;
+  background: radial-gradient(ellipse 28% 24% at 30% 70%,
+    color-mix(in srgb, var(--nd-semantic-color-surface) 68%, transparent),
+    color-mix(in srgb, var(--nd-semantic-color-accent-decorative) 24%, transparent) 40%, transparent 100%);
 }
 /* 旧页已处于展开态；复制历史层或纸笺时不重播入场。 */
 .config-theme-veil *, .config-theme-veil *::before, .config-theme-veil *::after { animation: none !important; }

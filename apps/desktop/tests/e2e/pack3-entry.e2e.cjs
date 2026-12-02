@@ -84,14 +84,13 @@ async function checkLayout(page) {
         if (r.right > card.right+1 || r.left < card.left-1 || r.bottom > card.bottom+1) issues.push(el.className || el.tagName);
       }
       const rect = selector => document.querySelector(selector)?.getBoundingClientRect();
-      const theme = rect('.studio-header .ui-theme-switcher'), motion = rect('.studio-header .config-motion-toggle');
-      if (theme && !motion?.width) issues.push('减少动效开关不可见');
+      const theme = rect('.studio-header .ui-theme-switcher');
+      if (document.querySelector('.studio-header button[aria-label="减少动效"]')) issues.push('顶栏不应展示减少动效入口');
       if (theme) {
         const heights = ['.studio-header', '.studio-footer', '.ui-page-dock'].map(selector => rect(selector)?.height);
         const expected = innerWidth <= 959 ? [44, 54, 48] : [58, 68, 60];
         if (heights.some((height, i) => height !== expected[i])) issues.push('壳层高度 ' + heights.join('/'));
       }
-      if (theme && motion && motion.width && motion.left < theme.right && motion.right > theme.left && motion.top < theme.bottom && motion.bottom > theme.top) issues.push('主题与动效控件重叠');
       const brand = rect('.studio-header .ui-studio-brand');
       if (innerWidth === 720 && brand && theme && (brand.bottom <= theme.top || theme.bottom <= brand.top || brand.right > theme.left + 1)) {
         issues.push('窄窗品牌与主题切换未在同一行分开排列');
@@ -103,7 +102,8 @@ async function checkLayout(page) {
       const enter = rect('.home-primary-actions button'), content = rect('.studio-content');
       if (enter && content && enter.bottom > content.bottom + 1) issues.push('主页按钮被裁切');
       const art = rect('.home-scene-art'), caption = rect('.home-scene-caption');
-      if (art && caption && (art.height === 0 || caption.top < art.bottom - 1)) issues.push('主页图注侵入绘图区');
+      if (art && art.height === 0) issues.push('主页绘图区高度为零');
+      if (caption) issues.push('主页不应保留左下角服饰图注');
       const plate = rect('.portrait-mat');
       if (plate && content && innerWidth === 720 && innerHeight === 540) {
         const visible = Math.min(plate.bottom, content.bottom) - Math.max(plate.top, content.top);
@@ -161,6 +161,7 @@ async function run() {
     }
   };
   await cmd('Runtime.enable');
+  await cmd('Emulation.setFocusEmulationEnabled', { enabled: true });
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
 
   // 1. 冷启动停在选角页，未进入工作区。
@@ -189,7 +190,9 @@ async function run() {
     await ev("document.querySelector('.ui-theme-switcher [data-theme-choice=\"nightwave\"]').click()");
     await until(() => ev("document.querySelector('.ui-theme-switcher [data-theme-choice=\"nightwave\"]')?.getAttribute('aria-pressed') === 'true'"), 'night-theme-selected');
     await until(() => ev("localStorage.getItem('nowadays.theme-preset.v1') === 'nightwave'"), 'night-theme-saved');
+    await until(() => ev("!document.documentElement.hasAttribute('data-theme-transition')"), 'night-theme-settled');
     await cmd('Page.reload');
+    await cmd('Emulation.setFocusEmulationEnabled', { enabled: true });
     await until(() => ev("!!document.querySelector('.role-entry-card[data-builtin]')"), 'night-role-entry');
   }
   await checkLayout('entry');
@@ -206,6 +209,50 @@ async function run() {
 
   const { click, tab, openSheet } = configControls(ev, until);
   await checkLayout('home');
+  assert.equal(await ev("!!document.querySelector('.home-scene-caption')"), false, '主页不应展示服饰名称卡片');
+  assert.equal(await ev("document.querySelector('.home-letter-primary')?.textContent?.trim()"), '开始对话', '主页主入口应为开始对话');
+  assert.deepEqual(
+    await ev("[...document.querySelectorAll('.home-link-row button')].map(b => b.textContent.trim())"),
+    ['查看关系', '切换角色'],
+    '主页次级入口应为查看关系与切换角色'
+  );
+  assert.equal(await ev("!!document.querySelector('.home-watermark-glyph, .home-headpiece, .home-colophon, .home-seal')"), false, '折角信笺首页去掉独立装饰');
+  assert.match(await ev("getComputedStyle(document.querySelector('.home-account h2')).fontFamily"), /WJ Title/, '角色名沿用首页书名体');
+  assert.match(await ev("getComputedStyle(document.querySelector('.home-letter-primary'), '::before').clipPath"), /^polygon/, '主页主入口呈现折角');
+  assert.equal(await ev("!!document.querySelector('.home-account-signature')"), false, '主页不应展示近况或签名文案');
+  assert.equal(await ev("getComputedStyle(document.querySelector('.home-letter')).backgroundColor"), 'rgba(0, 0, 0, 0)', '主页右侧文字区不应有背景框');
+  assert.equal(await ev("!!document.querySelector('.home-switch-role')"), true, '主页应提供切换角色入口');
+  const onboarding = element('.home-onboarding-head');
+  await until(() => ev(`!!${onboarding}`), 'home-onboarding-ready');
+  assert.equal(await ev(`${onboarding}.getAttribute('aria-expanded')`), 'false');
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 720, height: 540, deviceScaleFactor: 1, mobile: false });
+  await click(onboarding);
+  assert.deepEqual(await ev("[...document.querySelectorAll('#home-onboarding-steps:not([hidden]) button')].map(button => button.textContent.trim())"), ['去添加', '去配置', '去对话']);
+  assert.ok(await ev("document.querySelector('#home-onboarding-steps').getBoundingClientRect().bottom <= document.querySelector('.studio-content').getBoundingClientRect().bottom"), '窄窗展开引导后仍显示所有入口');
+  await click(onboarding);
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+
+  // 切换角色往返选角页：保持当前角色高亮，返回书房后不残留半透明样式。
+  await click(element('.home-switch-role'));
+  await until(() => ev("!!document.querySelector('.role-entry[data-return=\"true\"]')"), 'return-role-entry');
+  assert.equal(await ev("document.querySelector('.role-entry-col.on .role-entry-name')?.childNodes[0]?.textContent?.trim()"), '夏澄');
+  assert.equal(await ev("document.querySelector('.role-entry-back')?.textContent?.trim()"), '返回书房');
+  await click(element('.role-entry-back'));
+  await until(() => ev("document.querySelector('.studio-shell')?.dataset.page === 'home' && !document.querySelector('.role-entry')"), 'return-to-home');
+  await until(() => ev(`(() => {
+    const targets = ['.studio-home-content', '.studio-footer-scope', '.studio-header .ui-theme-switcher']
+      .map(s => document.querySelector(s)).filter(Boolean);
+    return targets.every(el => el.getAnimations().length === 0 && Number(getComputedStyle(el).opacity) > 0.99);
+  })()`), 'home-return-settled');
+
+  // 减少动效下往返切换应瞬时完成且无残影。
+  await cmd('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+  await click(element('.home-switch-role'));
+  await until(() => ev("!!document.querySelector('.role-entry[data-return=\"true\"][data-motion=\"reduced\"]')"), 'reduced-return-role-entry');
+  await ev("[...document.querySelectorAll('.role-entry-actions button')].find(b => b.textContent === '进入书房')?.click()");
+  await until(() => ev("document.querySelector('.studio-shell')?.dataset.page === 'home' && !document.querySelector('.role-entry')"), 'reduced-reenter-home');
+  await cmd('Emulation.setEmulatedMedia', { features: [] });
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   for (const [page, label, menu] of [['roles','关系'], ['conversation','对话'], ['feed','动态',true], ['extensions','扩展',true], ['settings','设置',true], ['role-config','角色配置',true]]) {
     if (menu) await click(element('.ui-page-dock .ui-menu-trigger'));
     await click(button(label, menu ? '.ui-menu-panel:not([inert])' : '.ui-page-dock'));
@@ -230,6 +277,16 @@ async function run() {
       await checkLayout(settings ? 'model-editor' : 'history');
       await click(element(settings ? '.config-sheet-x' : '.dialogue-history-close'));
       await until(() => ev(settings ? "!document.querySelector('.config-sheet')" : "!document.querySelector('.dialogue-history')"));
+      if (settings) {
+        await tab('本机');
+        const motionPreference = element('#config-local-appearance select');
+        await until(() => ev(`!!${motionPreference}`), 'settings-motion-preference');
+        assert.deepEqual(await ev(`[...${motionPreference}.options].map(option => option.value)`), ['system', 'reduced', 'full']);
+        await ev(setValue(motionPreference, 'reduced'));
+        await until(() => ev("document.documentElement.dataset.motion === 'reduced'"), 'settings-reduced-motion-applied');
+        await ev(setValue(motionPreference, 'system'));
+        await until(() => ev(`${motionPreference}.value === 'system'`), 'settings-motion-preference-restored');
+      }
     }
   }
   assert.deepEqual(layoutIssues, [], '各页面的内容应适应窗口宽度');

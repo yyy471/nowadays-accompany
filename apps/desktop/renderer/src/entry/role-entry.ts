@@ -58,3 +58,12 @@ export function defaultEntryChoice(roles: RoleListItem[] | undefined): string {
   const builtin = ordered.find(role => role.isBuiltin);
   return builtin ? builtin.roleId : ordered[0] ? ordered[0].roleId : '';
 }
+
+/** 选角初始高亮：若传入当前角色且仍在列表中则优先选中，否则回退默认选择。 */
+export function initialEntryChoice(roles: RoleListItem[] | undefined, preferredRoleId?: string): string {
+  if (preferredRoleId) {
+    const ordered = entryRoles(roles);
+    if (ordered.some(role => role.roleId === preferredRoleId)) return preferredRoleId;
+  }
+  return defaultEntryChoice(roles);
+}

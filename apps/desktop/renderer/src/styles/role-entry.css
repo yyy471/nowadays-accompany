@@ -5,6 +5,7 @@
 .role-entry-host { height: 100dvh; min-height: 0; }
 
 .role-entry {
+  --entry-lead: calc(var(--nd-semantic-motion-page) * .35);
   position: relative;
   display: grid;
   grid-template-rows: var(--nd-semantic-size-shell-header) minmax(0, 1fr);
@@ -18,8 +19,9 @@
   font-size: var(--nd-semantic-type-body-size);
   line-height: var(--nd-semantic-type-body-line);
 }
+.role-entry[data-return="true"] { --entry-lead: 0ms; }
 
-.role-entry-header { display: flex; align-items: center; border-bottom: 1px solid var(--nd-semantic-color-line-decorative); }
+.role-entry-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--nd-semantic-color-line-decorative); }
 .role-entry-brand { display: flex; align-items: center; gap: 10px; font-family: var(--nd-semantic-font-title); font-size: var(--nd-semantic-type-subtitle-size); }
 .role-entry-brand small { display: block; margin-top: 2px; font-family: var(--nd-semantic-font-body); font-size: var(--nd-semantic-type-caption-size); letter-spacing: .12em; color: var(--nd-semantic-color-text-muted); }
 .role-entry-header .role-entry-brand { font-size: 19px; }
@@ -50,7 +52,7 @@
     color-mix(in srgb, var(--nd-semantic-color-accent-decorative) 10%, transparent) 55%,
     transparent);
   animation: role-entry-lamp-settle var(--nd-semantic-motion-page) var(--nd-semantic-motion-ease-out) both;
-  animation-delay: calc(var(--nd-semantic-motion-page) * .35);
+  animation-delay: var(--entry-lead);
 }
 
 .role-entry-note { position: relative; display: flex; align-items: center; gap: 14px; font-size: 13px; color: var(--nd-semantic-color-text-muted); }
@@ -81,7 +83,7 @@
 .role-entry-shelf[data-count="few"] { --tw: 170px; --th: 255px; --tw-on: 222px; --th-on: 333px; --gap: 34px; --name: 18px; --name-on: 23px; }
 .role-entry-shelf[data-count="many"] { --tw: 124px; --th: 186px; --tw-on: 172px; --th-on: 258px; --gap: 18px; --name: 16px; --name-on: 20px; }
 
-.role-entry-ornament { display: flex; align-items: center; gap: 10px; color: var(--nd-semantic-color-entry); opacity: .7; animation: role-entry-fade var(--nd-semantic-motion-page) var(--nd-semantic-motion-ease-out) both; animation-delay: calc(var(--nd-semantic-motion-page) * .35); }
+.role-entry-ornament { display: flex; align-items: center; gap: 10px; color: var(--nd-semantic-color-entry); opacity: .7; animation: role-entry-fade var(--nd-semantic-motion-page) var(--nd-semantic-motion-ease-out) both; animation-delay: var(--entry-lead); }
 .role-entry-ornament i { width: 56px; height: 1px; background: linear-gradient(90deg, transparent, var(--nd-semantic-color-line-control)); }
 .role-entry-ornament i:last-child { transform: scaleX(-1); }
 .role-entry-ornament b { width: 6px; height: 6px; border: 1px solid currentColor; rotate: 45deg; }
@@ -122,7 +124,7 @@
   box-shadow: inset 0 1px color-mix(in srgb, var(--nd-semantic-color-on-solid) 55%, transparent), var(--nd-semantic-shadow-rest);
   transform-origin: 50% 50%;
   animation: role-entry-ledge var(--nd-semantic-motion-page) var(--nd-semantic-motion-ease-out) both;
-  animation-delay: calc(var(--nd-semantic-motion-page) * .35);
+  animation-delay: var(--entry-lead);
 }
 
 /* ---- 单张票 ---- */
@@ -132,7 +134,7 @@
   display: grid;
   justify-items: center;
   animation: role-entry-rise var(--nd-semantic-motion-component) var(--nd-semantic-motion-ease-out) both;
-  animation-delay: calc(var(--nd-semantic-motion-page) * .65 + var(--i) * var(--nd-semantic-motion-stagger));
+  animation-delay: calc(var(--entry-lead) * 1.85 + var(--i) * var(--nd-semantic-motion-stagger));
 }
 
 .role-entry-card {
@@ -353,7 +355,10 @@
   translate: -50% 0;
   transform-origin: 50% 0;
   animation: role-entry-swing var(--nd-semantic-motion-page) var(--nd-semantic-motion-ease-overshoot) both;
-  animation-delay: calc(var(--nd-semantic-motion-page) * .65 + 6 * var(--nd-semantic-motion-stagger) + var(--nd-semantic-motion-component));
+  animation-delay: calc(var(--entry-lead) * 1.85 + 6 * var(--nd-semantic-motion-stagger) + var(--nd-semantic-motion-component));
+}
+.role-entry[data-return="true"] .role-entry-tag {
+  animation-delay: var(--nd-semantic-motion-component);
 }
 .role-entry-string { width: 1px; height: 14px; background: var(--nd-semantic-color-line-control); }
 
@@ -409,6 +414,9 @@
 @keyframes role-entry-swing { from { opacity: 0; transform: rotate(-7deg) translateY(-6px); } 60% { opacity: 1; } }
 @keyframes role-entry-stamp { from { opacity: 0; transform: scale(1.5); rotate: var(--nd-semantic-motion-detail-stamp-start-tilt); } }
 
+@media (max-width: 959px) {
+  .role-entry { grid-template-rows: var(--nd-semantic-size-shell-header-narrow) minmax(0, 1fr); padding: 0 12px; }
+}
 @media (max-width: 900px) {
   .role-entry-header .role-entry-brand > span { display: none; }
   .role-entry-stage { gap: 10px; padding: 6px 0 10px; }
@@ -448,10 +456,19 @@
 .role-entry[data-motion="reduced"] .role-entry-col,
 .role-entry[data-motion="reduced"] .role-entry-tag,
 .role-entry[data-motion="reduced"] .role-entry-seal,
+.role-entry[data-motion="reduced"] .role-entry-stage { animation: none; }
+.role-entry[data-motion="reduced"] .role-entry-lamp,
+.role-entry[data-motion="reduced"] .role-entry-ornament,
+.role-entry[data-motion="reduced"] .role-entry-ledge,
+.role-entry[data-motion="reduced"] .role-entry-col,
+.role-entry[data-motion="reduced"] .role-entry-tag,
+.role-entry[data-motion="reduced"] .role-entry-seal,
 .role-entry[data-motion="reduced"] .role-entry-card,
 .role-entry[data-motion="reduced"] .role-entry-name,
 .role-entry[data-motion="reduced"] .role-entry-glyph,
-.role-entry[data-motion="reduced"] .role-entry-contact { transition: none; }
+.role-entry[data-motion="reduced"] .role-entry-contact,
+.role-entry[data-motion="reduced"] .role-entry-tag-btn,
+.role-entry[data-motion="reduced"] .role-entry-tag-btn svg { transition: none; }
 
 /* 进入书房：其余票沉下去、吊牌先退、整页随后淡出（示例的三段离场）。 */
 .role-entry.is-leaving .role-entry-col:not(.on) { animation: role-entry-sink var(--nd-semantic-motion-component-exit) var(--nd-semantic-motion-ease-in) forwards; }
