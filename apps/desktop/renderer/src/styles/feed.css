@@ -68,6 +68,7 @@
 .feed-slip-main { min-width:0; }
 .feed-slip p { margin:2px 0 0; font-size:13.5px; line-height:22px; overflow-wrap:anywhere; white-space:pre-wrap; }
 .feed-slip .feed-muted { color:var(--feed-muted); }
+.feed-slip .feed-action-note { margin-top:var(--nd-primitive-space-2); color:var(--feed-muted); font-size:var(--nd-semantic-type-caption-size); line-height:var(--nd-semantic-type-caption-line); }
 .feed-intent { min-width:0; }
 .feed-intent p { margin:2px 0 0; overflow:hidden; overflow-wrap:anywhere; white-space:pre-wrap; }
 .feed-intent p[data-collapsed] { display:-webkit-box; overflow:hidden; -webkit-box-orient:vertical; -webkit-line-clamp:3; }
@@ -142,6 +143,7 @@ html[data-feed-transition] .feed-return-ink { animation-play-state:paused; }
 .feed-detail-grid { display:grid; gap:10px; margin:0; padding:14px 22px 18px 26px; font-size:12.5px; line-height:20px; }
 .feed-detail-grid > div { display:grid; grid-template-columns:84px minmax(0,1fr); gap:16px; }
 .feed-detail-grid dt { color:var(--nd-semantic-color-text-muted); }.feed-detail-grid dd { min-width:0; margin:0; overflow-wrap:anywhere; white-space:pre-wrap; }
+.feed-action-list { margin:0; padding-inline-start:1.2em; display:grid; gap:var(--nd-primitive-space-1); }
 .feed-transcript {
   display: grid;
   list-style: none;

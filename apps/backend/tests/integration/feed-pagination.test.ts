@@ -103,3 +103,168 @@ test("分享投影只关联实际发送的主窗口分享，分页及时反映�
     assert.equal(byId(await read("?view=feed"), share)?.content, "更新后");
   } finally { storage.close(); await fixture.close(); }
 });
+
+test("反思活动与直接对话行动通过 HTTP 正确投影、解析跨角色姓名并分页", async () => {
+  const fixture = createFixtureWithModel(new ScriptedChatModel([]));
+  try {
+    const peer = fixture.app.services.roles.createRole({
+      displayName: "林汐",
+      definition: { text: "测试伙伴角色" },
+    });
+    const storage = RoleStorage.openExisting(rolePaths(fixture.app.config.dataRoot, fixture.roleId));
+    try {
+      const db = storage.business.db;
+      const autonomy = new AutonomyStore(db, fixture.roleId);
+      const conversation = new ConversationStore(db, fixture.roleId);
+      const autonomyWin = storage.business.getOrCreateWindow({
+        roleId: fixture.roleId,
+        kind: "custom",
+        source: "nowadays-autonomy",
+      });
+      const t1 = "2026-12-03T12:00:00.000Z";
+      autonomy.createWake({
+        wakeId: "reflection:idle:http-1",
+        kind: "scheduled",
+        scheduledAt: t1,
+        intent: "内部提示词不应该显示",
+        now: t1,
+      });
+      const refl = autonomy.beginDueWake({ windowId: autonomyWin.windowId, now: t1 });
+      assert.ok(refl);
+      db.prepare(
+        `INSERT INTO diaries (diary_id, role_id, relative_path, content, content_hash, occurred_at, experience_date, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run("diary-http-1", fixture.roleId, "2026-12-03/http.md", "# 午后整理\n记下几条待办。", "h1", t1, "2026-12-03", t1, t1);
+      conversation.saveInternalToolReceipt({
+        executionId: refl.execution.executionId,
+        windowId: autonomyWin.windowId,
+        taskId: refl.taskId,
+        stepKey: "s-diary",
+        toolName: "diary_write",
+        purpose: "autonomous",
+        counted: true,
+        outcome: { status: "success", adaptedResult: { diaryId: "diary-http-1", mode: "create" } },
+        now: t1,
+      });
+      conversation.saveInternalToolReceipt({
+        executionId: refl.execution.executionId,
+        windowId: autonomyWin.windowId,
+        taskId: refl.taskId,
+        stepKey: "s-state",
+        toolName: "state_update",
+        purpose: "autonomous",
+        counted: false,
+        outcome: { status: "success", statePatch: { mood: "踏实不少" }, adaptedResult: { ok: true } },
+        now: t1,
+      });
+      storage.business.commitExecution({
+        roleId: fixture.roleId,
+        executionId: refl.execution.executionId,
+        stateVersionCommitted: storage.business.getRole(fixture.roleId).stateVersion,
+      });
+      autonomy.updateActivity({ activityId: refl.activity.activityId, status: "completed", summary: "内部总结保密" });
+      autonomy.completeWake({ wakeId: refl.wake.wakeId, now: t1 });
+
+      // 纯排程反思应被去重
+      const t2 = "2026-12-03T12:10:00.000Z";
+      autonomy.createWake({ wakeId: "reflection:memory:http-2", kind: "scheduled", scheduledAt: t2, intent: "记忆触发", now: t2 });
+      const schedOnly = autonomy.beginDueWake({ windowId: autonomyWin.windowId, now: t2 });
+      assert.ok(schedOnly);
+      conversation.saveInternalToolReceipt({
+        executionId: schedOnly.execution.executionId,
+        windowId: autonomyWin.windowId,
+        taskId: schedOnly.taskId,
+        stepKey: "s-only-sched",
+        toolName: "autonomy_schedule",
+        purpose: "autonomous",
+        counted: true,
+        outcome: { status: "success", adaptedResult: { wakeId: "w-x" }, rawResponse: { intent: "稍后散步" } },
+        now: t2,
+      });
+      storage.business.commitExecution({
+        roleId: fixture.roleId,
+        executionId: schedOnly.execution.executionId,
+        stateVersionCommitted: storage.business.getRole(fixture.roleId).stateVersion,
+      });
+      autonomy.updateActivity({ activityId: schedOnly.activity.activityId, status: "completed", summary: "排程结束" });
+      autonomy.completeWake({ wakeId: schedOnly.wake.wakeId, now: t2 });
+
+      // 直接对话：1 条无工具普通聊天（应过滤），2 条包含跨角色记录读取与扩展工程（分页可见）
+      const makeDirect = (goal: string, createdAt: string) => {
+        const exec = storage.business.createExecution({ roleId: fixture.roleId, windowId: fixture.windowId, triggerType: "user_message" });
+        const task = storage.business.createTask({ roleId: fixture.roleId, goal, origin: "user", initiatorExecutionId: exec.executionId });
+        storage.business.linkExecutionTask({ roleId: fixture.roleId, executionId: exec.executionId, taskId: task.taskId, relation: "initiates" });
+        db.prepare("UPDATE executions SET created_at = ? WHERE execution_id = ?").run(createdAt, exec.executionId);
+        return { exec, task };
+      };
+      makeDirect("闲聊问好", "2026-12-03T12:20:00.000Z");
+
+      const d1 = makeDirect("帮我查查林汐的消息", "2026-12-03T12:25:00.000Z");
+      const tc1 = storage.business.beginToolCall({
+        roleId: fixture.roleId,
+        taskId: d1.task.taskId,
+        executionId: d1.exec.executionId,
+        stepKey: "q1",
+        toolName: "app_role_records_query",
+        args: { roleId: peer.roleId, kind: "messages" },
+      }).toolCall;
+      storage.business.markToolCallRunning(fixture.roleId, tc1.toolCallId);
+      storage.business.saveToolResult({ roleId: fixture.roleId, toolCallId: tc1.toolCallId, status: "success", adaptedResult: { items: [] } });
+      storage.business.commitExecution({
+        roleId: fixture.roleId,
+        executionId: d1.exec.executionId,
+        stateVersionCommitted: storage.business.getRole(fixture.roleId).stateVersion,
+      });
+
+      const d2 = makeDirect("发起扩展任务", "2026-12-03T12:30:00.000Z");
+      const tc2 = storage.business.beginToolCall({
+        roleId: fixture.roleId,
+        taskId: d2.task.taskId,
+        executionId: d2.exec.executionId,
+        stepKey: "p1",
+        toolName: "pi_task_start",
+        args: { extId: "sync-notes" },
+      }).toolCall;
+      storage.business.markToolCallRunning(fixture.roleId, tc2.toolCallId);
+      storage.business.saveToolResult({ roleId: fixture.roleId, toolCallId: tc2.toolCallId, status: "success", adaptedResult: { jobId: "j1" } });
+      storage.business.commitExecution({
+        roleId: fixture.roleId,
+        executionId: d2.exec.executionId,
+        stateVersionCommitted: storage.business.getRole(fixture.roleId).stateVersion,
+      });
+    } finally {
+      storage.close();
+    }
+
+    const port = await listen(fixture.app.server, 0, "127.0.0.1");
+    const base = `http://127.0.0.1:${port}/v1/roles/${fixture.roleId}`;
+
+    const actRes = await fetch(`${base}/autonomy/activities?view=feed`);
+    assert.equal(actRes.status, 200);
+    const { items: feedActivities } = (await actRes.json()) as {
+      items: Array<{ wakeId: string; origin: string; actions: Array<{ label: string }> }>;
+    };
+    assert.equal(feedActivities.length, 1);
+    assert.equal(feedActivities[0]?.wakeId, "reflection:idle:http-1");
+    assert.equal(feedActivities[0]?.origin, "reflection_idle");
+    assert.equal(Object.hasOwn(feedActivities[0]!, "summary"), false);
+    assert.deepEqual(
+      feedActivities[0]?.actions.map((a) => a.label),
+      ["写了日记《午后整理》", "更新了近况：「踏实不少」"],
+    );
+
+    const p0 = await (await fetch(`${base}/feed/actions?limit=1&offset=0`)).json() as {
+      items: Array<{ executionId: string; actions: Array<{ label: string }> }>;
+    };
+    const p1 = await (await fetch(`${base}/feed/actions?limit=1&offset=1`)).json() as {
+      items: Array<{ executionId: string; actions: Array<{ label: string }> }>;
+    };
+    assert.equal(p0.items.length, 1);
+    assert.equal(p1.items.length, 1);
+    assert.deepEqual(p0.items[0]?.actions.map((a) => a.label), ["发起了扩展工程「sync-notes」"]);
+    assert.deepEqual(p1.items[0]?.actions.map((a) => a.label), ["查阅了「林汐」的对话记录"]);
+    assert.equal((await fetch(`${base}/feed/actions?offset=-1`)).status, 400);
+  } finally {
+    await fixture.close();
+  }
+});

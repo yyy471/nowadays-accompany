@@ -67,15 +67,15 @@
 | `GET /v1/roles` · `POST /v1/roles` · `POST /v1/roles/:roleId/initialize` | `displayName`, `definition{text,payload?}`, `state?` | 列表含 `status`(`initializing`/`ready`/`failed`) 与 `defaultWindowId`；初始化幂等重试（`ROLE_INITIALIZATION_FAILED`、`ROLE_NOT_READY`） |
 | `GET /v1/roles/:roleId` · `PATCH /v1/roles/:roleId/definition` · `GET/PUT /v1/roles/:roleId/state` | `expectedRevision` / `expectedVersion` | 受活动守卫的写路径校验详见规范 #1；版本冲突返回 `409 REVISION_CONFLICT` / `STATE_VERSION_CONFLICT` |
 | `GET /v1/roles/:roleId/executions/:executionId` · `GET /v1/roles/:roleId/tasks` · `GET .../tasks/:taskId` · `POST .../tasks/:taskId/finish` | `finish` 传 `{status:"completed"|"failed", endReason}` | `finish` 幂等重放；已按另一终态结束返回 `409 TASK_STATE_CONFLICT` |
-| `GET /v1/roles/:roleId/autonomy` · `GET/PUT .../autonomy/budget` · `GET/POST .../wakes` · `DELETE .../wakes/:wakeId` · `GET .../activities` | `dailyLimit`（`1..1_000_000`）, `unlimited`, `wakeAt`, `intent`, `taskId?`；两个列表支持 `limit`（默认 `100`，最大 `500`）和 `offset`（默认 `0`） | 写预算受角色活动守卫；过去时间 `400 AUTONOMY_WAKE_TIME_PAST` |
+| `GET /v1/roles/:roleId/autonomy` · `GET/PUT .../autonomy/budget` · `GET/POST .../wakes` · `DELETE .../wakes/:wakeId` · `GET .../activities` · `GET /v1/roles/:roleId/feed/actions` | `dailyLimit`（`1..1_000_000`）, `unlimited`, `wakeAt`, `intent`, `taskId?`；各动态／自主列表支持 `limit`（默认 `100`，最大 `500`）和 `offset`（默认 `0`） | 写预算受角色活动守卫；过去时间 `400 AUTONOMY_WAKE_TIME_PAST` |
 | `POST /v1/roles/:roleId/memory/search` · `GET/PATCH .../events/:eventId` · `GET .../evidence/:evidenceId` · `GET/PATCH .../summaries/:summaryId` | `query`/`types`/标签/`dateFrom`/`dateTo`/`limit`; 纠错必带 `expectedVersion` | 手动查询不写 `memory_recalls`；版本过期返回 `409 MEMORY_VERSION_CONFLICT`；区分空列表与 `500 MEMORY_QUERY_FAILED` |
 | `GET/POST /v1/roles/:roleId/diaries` · `GET/PATCH /v1/roles/:roleId/diaries/:diaryId` | `content`, `eventIds?`, `occurredAt?`；`PATCH` 传 `mode`（`append`\|`rewrite`）, `content`, `eventIds?` | 创建或更新均写原子临时文件改名落盘并同步索引；读取 `:diaryId` 同步刷新 Markdown 哈希快照（文件缺失 `500 DIARY_FILE_MISSING`） |
 | `GET /v1/roles/:roleId/memory/status` · `GET/POST /v1/roles/:roleId/memory/batches` | `limit?`（默认 `50`，最大 `200`）、`offset?`（默认 `0`） | `GET` 查询状态与批次；`POST .../batches` 登记 `manual` 触发并做去重（角色删除中返回 `409 ROLE_DELETING`，否则异步返回 `202 { triggerId, duplicate }`；`MEMORY_BATCH_CONFLICT` 仅用于后台 `runBatch` 并发锁） |
 | `GET /v1/usage/tokens` | `range=today\|7d\|30d\|all`、`roleKey?`、`category?`、`modelKey?` | 全局只读 Token 消耗统计（7 类用途／角色／模型／本机自然日，计数以十进制整数字符串返回，未回报用量单独计数）；非法查询返回 `400 INVALID_QUERY` |
 
-三个列表的 `offset` 范围为 `0..1_000_000_000`，按既有创建时间倒序分页。各页是独立读取，分页期间记录变化可能使结果重叠或暂时遗漏；动态页按标识去重并在后续刷新时重新读取。
+上述分页列表的 `offset` 范围为 `0..1_000_000_000`，按既有创建时间倒序分页。各页是独立读取，分页期间记录变化可能使结果重叠或暂时遗漏；动态页按标识去重并在后续刷新时重新读取。
 
-动态页读取角色的 `autonomy/wakes`、`autonomy/activities` 和 `tasks` 时使用 `view=feed`。安排与活动在筛选可见记录后分页。响应仅包含展示所需字段，内部唤醒指令、活动摘要和任务目标由原业务接口保留。活动正文通过 `sharedMessage` 返回，校验主窗口、助手发送状态、主动分享事件及所属活动。已软删除的分享不返回正文，若该活动来自明确安排或额度续接，仍保留活动状态。角色导入与旧库回填沿用同一主动分享来源校验。普通活动列表可用 `includeSharedMessage=1` 附加已校验的分享原文，缺失时为 `null`。
+动态页读取角色的 `autonomy/wakes`、`autonomy/activities`、`tasks`（均带 `view=feed`）及 `feed/actions`。安排、活动与对话行动均在筛选可见记录后分页。`autonomy/activities?view=feed` 除已验证主动分享、明确安排与额度续接外，亦纳入包含具体有效行动的反思／共玩／观察等自主活动（`role-exchange:*` 除外），基于 `tool_calls`／`tool_results` 与内部工具回执投影结构化 `origin` 与 `actions` 列表（纯 `autonomy_schedule` 且无分享／无其他具体行动时不另建重复卡片）；内部唤醒指令、活动 `summary` 和任务 `goal` 由原业务接口保留。`GET /v1/roles/:roleId/feed/actions` 在非自主窗口且非 `autonomous` 执行上投影角色的具体可见行动（支持分页与跨角色姓名解析；忽略纯文本闲聊、纯内部只读查询与纯 `autonomy_schedule`）。活动正文通过 `sharedMessage` 返回，校验主窗口、助手发送状态、主动分享事件及所属活动；已软删除的分享不返回正文，若该活动来自明确安排、额度续接或包含具体行动，仍保留活动展示。角色导入与旧库回填沿用同一主动分享来源校验。普通活动列表可用 `includeSharedMessage=1` 附加已校验的分享原文，缺失时为 `null`。
 
 ### 2.3 本领域主要错误码（[errors.ts](../../apps/backend/src/domain/errors.ts#L17-L510)）
 

@@ -478,6 +478,7 @@ function assembleBackendApp(
       // 预置默认助手的内部管理工具直接复用应用服务（DL-159）。
       adminServices,
       onModelCallFinished,
+      onFeedChange: (topic, roleId) => feedEvents.emit(topic, roleId),
       resolveVoiceRuntime: (settings) => {
         if (!settings.serviceId) {
           return {

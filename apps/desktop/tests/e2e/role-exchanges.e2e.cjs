@@ -30,6 +30,12 @@ const internalIntent = '其他角色窗口已完成一批对话。批次事实�
 let exchangeStatus = 200;
 let holdExchange = false;
 let releaseExchange;
+let includeExtraActions = false;
+const shareActivity = {
+  activityId: 'share', roleId: 'a', wakeId: 'first-activation:a', taskId: 'task', windowId: 'wa', status: 'completed',
+  startedAt: sharedMessage.createdAt, finishedAt: sharedMessage.createdAt, sharedMessageId: sharedMessage.messageId, sharedMessage,
+  summary: internalIntent,
+};
 function route(path, req, res) {
   let body;
   if (path === '/v1/roles') body = {items: roles};
@@ -41,11 +47,20 @@ function route(path, req, res) {
     scheduledAt: sharedMessage.createdAt, createdAt: sharedMessage.createdAt, displayIntent: null,
   }]};
   else if (path === '/v1/roles/b/autonomy/wakes') body = {items: wakes.filter(wake => wake.roleId === 'b')};
-  else if (path === '/v1/roles/a/autonomy/activities') body = {items: [{
-    activityId: 'share', roleId: 'a', wakeId: 'first-activation:a', taskId: 'task', windowId: 'wa', status: 'completed',
-    startedAt: sharedMessage.createdAt, finishedAt: sharedMessage.createdAt, sharedMessageId: sharedMessage.messageId, sharedMessage,
-    summary: internalIntent,
-  }]};
+  else if (path === '/v1/roles/a/autonomy/activities') body = {items: includeExtraActions ? [shareActivity, {
+    activityId: 'refl-idle-1', roleId: 'a', wakeId: 'reflection:idle:1', taskId: 'task-refl', windowId: 'auto-a', status: 'completed',
+    startedAt: new Date(Date.now() - 120000).toISOString(), finishedAt: new Date(Date.now() - 60000).toISOString(),
+    sharedMessageId: null, sharedMessage: null, origin: 'reflection_idle',
+    actions: [
+      { kind: 'diary', label: '写了日记《雨夜手记》', status: 'completed', occurredAt: new Date(Date.now() - 90000).toISOString() },
+      { kind: 'state', label: '更新了近况：「雨夜独处很安静」', status: 'completed', occurredAt: new Date(Date.now() - 80000).toISOString() },
+    ],
+  }] : [shareActivity]};
+  else if (path === '/v1/roles/a/feed/actions') body = {items: includeExtraActions ? [{
+    executionId: 'exec-chat-1', roleId: 'a', windowId: 'wa', replyMessageId: sharedMessage.messageId,
+    status: 'completed', startedAt: new Date(Date.now() - 30000).toISOString(), finishedAt: new Date(Date.now() - 20000).toISOString(),
+    actions: [{ kind: 'workspace', label: '写入了工作空间文件「notes/todo.md」', status: 'completed', occurredAt: new Date(Date.now() - 25000).toISOString() }],
+  }] : []};
   else if (path.endsWith('/memory/batches')) {
     memoryReads += 1;
     body = {items: [{ batchId: 'private-memory', roleId: 'a', status: 'completed', inputFromSequence: 1, inputToSequence: 2, startedAt: sharedMessage.createdAt }]};
@@ -227,6 +242,7 @@ check(async ({cmd, ev, until, errors}) => {
   await until(() => ev("document.querySelector('.feed-scope')?.dataset.motion==='full' && !document.hidden"), '动态已恢复完整动效');
   await ev(`(() => {
     const start = document.startViewTransition.bind(document);
+    window.__origStartViewTransition = start;
     document.startViewTransition = update => start(() => new Promise(resolve => {
       window.releaseFeedNavigation = () => { update(); resolve(); };
     }));
@@ -239,5 +255,25 @@ check(async ({cmd, ev, until, errors}) => {
   await ev("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))");
   assert.equal(await ev("document.querySelector('.studio-shell').dataset.page"), 'home', '被取消的动态跳转不能覆盖新页面');
   assert.equal(await ev("document.documentElement.hasAttribute('data-feed-transition')"), false);
+
+  await ev("if (window.__origStartViewTransition) document.startViewTransition = window.__origStartViewTransition");
+  includeExtraActions = true;
+  await ev("document.querySelector('.ui-menu-trigger').click()");
+  await ev("[...document.querySelectorAll('.ui-menu-item')].find(b=>b.textContent.includes('动态')).click()");
+  await until(() => ev("document.querySelector('.studio-shell').dataset.page==='feed'"), '切回动态页');
+  await ev("[...document.querySelectorAll('[aria-label=类型筛选] button')].find(b=>b.textContent==='全部').click()");
+  await ev("document.querySelector('[aria-label=刷新动态]').click()");
+  await until(() => ev("document.querySelectorAll('.feed-slip').length >= 4 && document.querySelector('.feed-scope').textContent.includes('写了日记《雨夜手记》') && document.querySelector('.feed-scope').textContent.includes('对话行动')"), '非分享反思与对话行动上屏');
+
+  await ev(slips + ".find(b=>b.textContent.includes('写了日记《雨夜手记》')).click()");
+  await until(() => ev("document.querySelector('.feed-dialog')?.innerText.includes('独处思考')"), '反思详情展示来源与行动列表');
+  assert.equal(await ev("document.querySelectorAll('.feed-dialog .feed-action-list li').length"), 2);
+  await ev("document.querySelector('.feed-dialog button[aria-label=关闭弹窗]').click()");
+  await until(() => ev("!document.querySelector('.feed-dialog')"), '关闭反思详情');
+
+  await ev(slips + ".find(b=>b.querySelector('.feed-event-title')?.textContent.includes('对话行动')).click()");
+  await until(() => ev("document.querySelector('.feed-dialog')?.innerText.includes('直接对话') && document.querySelector('.feed-dialog .feed-action-list')?.textContent.includes('写入了工作空间文件')"), '对话行动详情展示列表');
+  await ev("document.querySelector('.feed-dialog .feed-dialog-actions button').click()");
+  await until(() => ev("!!document.querySelector('.dialogue-message[data-message-id=old-share][data-located]')"), '从对话行动详情跳转到对应对话消息');
   assert.deepEqual(errors, []);
 }, route);

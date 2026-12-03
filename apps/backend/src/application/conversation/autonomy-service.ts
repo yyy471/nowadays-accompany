@@ -8,6 +8,7 @@ import {
   type AutonomyWakeRecord,
   type BegunAutonomyWake,
 } from "../../storage/conversation/autonomy-store.js";
+import type { ResolveRoleName } from "../../storage/conversation/feed-actions.js";
 import { ConversationStore } from "../../storage/conversation/conversation-store.js";
 import { localDateFromIso } from "../../storage/memory/evidence.js";
 import type { RoleAccess } from "../role/role-access.js";
@@ -213,9 +214,14 @@ export class AutonomyService {
     );
   }
 
-  listFeedActivities(roleId: string, limit: number, offset: number) {
+  listFeedActivities(
+    roleId: string,
+    limit: number,
+    offset: number,
+    resolveRoleName?: ResolveRoleName,
+  ) {
     return this.access.withStore(roleId, (storage) =>
-      this.store(storage.business.db, roleId).listFeedActivities(limit, offset),
+      this.store(storage.business.db, roleId).listFeedActivities(limit, offset, resolveRoleName),
     );
   }
 

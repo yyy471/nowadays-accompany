@@ -200,6 +200,8 @@ export interface ConversationToolOutcome {
   error?: unknown;
   /** 状态工具校验后实际并入本轮提交的补丁。 */
   statePatch?: Record<string, unknown>;
+  /** 仅用于内部事件凭据向动态投影安全标识（不发给模型）。 */
+  feedMeta?: Record<string, string | number | boolean | null>;
 }
 
 export interface ConversationTool extends ModelToolSpec {

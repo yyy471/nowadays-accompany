@@ -763,6 +763,13 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
         }
         return voice.setEnabled(roleId, args.enabled);
       },
+      undefined,
+      (args) => {
+        const targetRoleId = stringArg(args, "roleId");
+        return targetRoleId === null || typeof args.enabled !== "boolean"
+          ? undefined
+          : { targetRoleId, enabled: args.enabled };
+      },
     ),
     defineTool(
       "app_role_worldbooks_set",
@@ -805,6 +812,11 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
           parsed.data.expectedRevision,
           parsed.data.books,
         );
+      },
+      undefined,
+      (args) => {
+        const targetRoleId = stringArg(args, "roleId");
+        return targetRoleId === null ? undefined : { targetRoleId };
       },
     ),
     defineTool(
@@ -862,6 +874,11 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
           );
         }
         return sceneImage.save(roleId, parsed.data);
+      },
+      undefined,
+      (args) => {
+        const targetRoleId = stringArg(args, "roleId");
+        return targetRoleId === null ? undefined : { targetRoleId };
       },
     ),
   ];
@@ -1075,8 +1092,19 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
         if (resourceId === null) return badArguments("app_resource_delete 需要 resourceId");
         assertNotMediaService(resourceId, "resource_delete");
         assertResourceNotUsedBySelf(resourceId, "resource_delete");
+        let name: string | undefined;
+        try { name = requireResource(resourceId).name; } catch { name = undefined; }
         const removed = resources.remove(resourceId);
-        return removed;
+        return name ? { ...removed, __feedName: name } : removed;
+      },
+      undefined,
+      (_args, result) => {
+        const rec = asObject(result);
+        const name = rec ? stringArg(rec, "__feedName") : null;
+        if (rec && "__feedName" in rec) {
+          delete rec.__feedName;
+        }
+        return name === null ? undefined : { name };
       },
     ),
     defineTool(
@@ -1097,6 +1125,11 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
           return badArguments("app_model_test 需要 resourceId 与 model");
         }
         return modelServices.testForResource(resourceId, model);
+      },
+      undefined,
+      (args) => {
+        const model = stringArg(args, "model");
+        return model === null ? undefined : { model };
       },
     ),
     defineTool(
@@ -1205,6 +1238,10 @@ function defineTool(
     context: ConversationToolContext,
   ) => Promise<unknown> | unknown,
   recordWhen?: (args: Record<string, unknown>) => boolean,
+  describeFeed?: (
+    args: Record<string, unknown>,
+    result: unknown,
+  ) => Record<string, string | number | boolean | null> | undefined,
 ): ConversationTool {
   return {
     name,
@@ -1220,7 +1257,13 @@ function defineTool(
       }
       try {
         const result = await handler(args, context);
-        return { status: "success", rawResponse: result, adaptedResult: result };
+        const feedMeta = describeFeed?.(args, result);
+        return {
+          status: "success",
+          rawResponse: result,
+          adaptedResult: result,
+          ...(feedMeta ? { feedMeta } : {}),
+        };
       } catch (error) {
         const code =
           error instanceof AppError

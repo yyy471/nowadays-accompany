@@ -12,6 +12,51 @@ export interface Wake {
   hasError: boolean;
   createdAt: string;
 }
+export type FeedActionKind =
+  | 'diary'
+  | 'outfit'
+  | 'state'
+  | 'schedule'
+  | 'workspace'
+  | 'tool'
+  | 'skill'
+  | 'extension'
+  | 'engineering'
+  | 'memory'
+  | 'admin'
+  | 'web';
+
+export type FeedActionStatus = 'running' | 'completed' | 'failed' | 'unknown';
+
+export interface FeedActionItem {
+  kind: FeedActionKind;
+  label: string;
+  status: FeedActionStatus;
+  occurredAt: string;
+}
+
+export type FeedActivityOrigin =
+  | 'schedule'
+  | 'first_activation'
+  | 'budget_resume'
+  | 'reflection_idle'
+  | 'reflection_memory'
+  | 'reflection_evening'
+  | 'coplay'
+  | 'dialogue_observation'
+  | 'autonomy';
+
+export interface DialogueAction {
+  executionId: string;
+  roleId: string;
+  windowId: string;
+  replyMessageId: string | null;
+  status: 'running' | 'completed' | 'failed' | 'paused' | 'superseded';
+  startedAt: string;
+  finishedAt: string | null;
+  actions: FeedActionItem[];
+}
+
 export interface Activity {
   activityId: string;
   roleId: string;
@@ -22,6 +67,8 @@ export interface Activity {
   startedAt: string;
   finishedAt: string | null;
   sharedMessage: SharedMessage | null;
+  origin?: FeedActivityOrigin;
+  actions?: FeedActionItem[];
 }
 export interface SharedMessage { messageId: string; windowId: string; content: string; createdAt: string }
 export interface AwaitingReply { windowId: string; messageId: string }
@@ -46,6 +93,7 @@ export interface FeedData {
   exchanges: Exchange[];
   wakes: Wake[];
   activities: Activity[];
+  dialogueActions: DialogueAction[];
   tasks: Task[];
   portraits: Record<string, RoleFaceImage | undefined>;
 }
@@ -120,22 +168,24 @@ export async function loadFeed(roles: RoleListItem[], signal: AbortSignal): Prom
     allPages<Exchange>('/v1/role-exchanges', 500, signal, s => s.sessionId),
     Promise.all(readyRoles(roles).map(async role => {
       const path = rolePath(role.roleId);
-      const [wakes, activities, tasks, image] = await Promise.all([
+      const [wakes, activities, dialogueActions, tasks, image] = await Promise.all([
         loadWakes(role.roleId, signal),
         allPages<Activity>(`${path}/autonomy/activities?view=feed`, 500, signal, item => item.activityId),
+        allPages<DialogueAction>(`${path}/feed/actions`, 500, signal, item => item.executionId),
         api<{ items: Task[] }>(`${path}/tasks?view=feed`, { signal }),
         portrait(role, signal).catch(error => {
           if (signal.aborted) throw error;
           return undefined;
         }),
       ]);
-      return { role, wakes, activities, tasks: tasks.items, image };
+      return { role, wakes, activities, dialogueActions, tasks: tasks.items, image };
     })),
   ]);
   return {
     exchanges,
     wakes: snapshots.flatMap(item => item.wakes),
     activities: snapshots.flatMap(item => item.activities),
+    dialogueActions: snapshots.flatMap(item => item.dialogueActions),
     tasks: snapshots.flatMap(item => item.tasks),
     portraits: Object.fromEntries(snapshots.map(item => [item.role.roleId, item.image])),
   };

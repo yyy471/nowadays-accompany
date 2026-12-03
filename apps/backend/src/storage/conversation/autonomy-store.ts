@@ -3,6 +3,12 @@ import type Database from "better-sqlite3";
 import { AppError, AutonomyBudgetExhaustedError } from "../../domain/errors.js";
 import { localDateFromIso } from "../memory/evidence.js";
 import type { ExecutionRecord } from "../role/role-store.js";
+import {
+  loadActionsByExecutionIds,
+  visibleActionExistsSql,
+  type FeedActionItem,
+  type ResolveRoleName,
+} from "./feed-actions.js";
 
 export const DEFAULT_AUTONOMY_DAILY_LIMIT = 200;
 
@@ -126,8 +132,22 @@ export type FeedWake = Pick<AutonomyWakeRecord, "wakeId" | "roleId" | "kind" | "
   displayIntent: string | null;
   hasError: boolean;
 };
+export type FeedActivityOrigin =
+  | "schedule"
+  | "first_activation"
+  | "budget_resume"
+  | "reflection_evening"
+  | "reflection_memory"
+  | "reflection_idle"
+  | "coplay"
+  | "dialogue_observation"
+  | "autonomy";
+
 export type FeedActivity = Pick<AutonomyActivityWithShare,
-  "activityId" | "roleId" | "wakeId" | "taskId" | "status" | "sharedMessageId" | "startedAt" | "finishedAt" | "sharedMessage">;
+  "activityId" | "roleId" | "wakeId" | "taskId" | "status" | "sharedMessageId" | "startedAt" | "finishedAt" | "sharedMessage"> & {
+  origin: FeedActivityOrigin;
+  actions: FeedActionItem[];
+};
 
 interface BudgetRow {
   role_id: string;
@@ -873,42 +893,80 @@ export class AutonomyStore {
   }
 
   listActivitiesWithShares(limit = 100, offset = 0): AutonomyActivityWithShare[] {
-    return this.readActivitiesWithShares(limit, offset, false);
+    return this.readActivitiesWithShares(limit, offset, false).map(({ origin: _origin, actions: _actions, ...rest }) => rest);
   }
 
-  listFeedActivities(limit = 100, offset = 0): FeedActivity[] {
-    return this.readActivitiesWithShares(limit, offset, true).map(activity => ({
+  listFeedActivities(limit = 100, offset = 0, resolveRoleName?: ResolveRoleName): FeedActivity[] {
+    return this.readActivitiesWithShares(limit, offset, true, resolveRoleName).map(activity => ({
       activityId: activity.activityId, roleId: activity.roleId, wakeId: activity.wakeId, taskId: activity.taskId,
       status: activity.status, startedAt: activity.startedAt, finishedAt: activity.finishedAt,
       sharedMessageId: activity.sharedMessageId, sharedMessage: activity.sharedMessage,
+      origin: activity.origin, actions: activity.actions,
     }));
   }
 
-  private readActivitiesWithShares(limit: number, offset: number, feed: boolean): AutonomyActivityWithShare[] {
+  private readActivitiesWithShares(
+    limit: number,
+    offset: number,
+    feed: boolean,
+    resolveRoleName?: ResolveRoleName,
+  ): Array<AutonomyActivityWithShare & { origin: FeedActivityOrigin; actions: FeedActionItem[] }> {
     const rows = this.db.prepare(
       `WITH shares AS MATERIALIZED (${verifiedAutonomyShares} AND s.role_id = @roleId),
         latest_shares AS (
           SELECT activity_id, message_id, row_number() OVER (PARTITION BY activity_id ORDER BY stream_event_id DESC) AS rank
           FROM shares WHERE activity_id IS NOT NULL
         )
-        SELECT a.*, COALESCE(linked.message_id, latest.message_id) AS verified_id,
+        SELECT act.*, w.kind AS wake_kind, COALESCE(linked.message_id, latest.message_id) AS verified_id,
               m.message_id AS share_message_id, m.window_id AS share_window_id,
               m.content AS share_content, m.created_at AS share_created_at
-         FROM autonomy_activities a
-         LEFT JOIN autonomy_wakes w ON w.wake_id = a.wake_id AND w.role_id = a.role_id
-         LEFT JOIN latest_shares latest ON latest.activity_id = a.activity_id AND latest.rank = 1
+         FROM autonomy_activities act
+         LEFT JOIN autonomy_wakes w ON w.wake_id = act.wake_id AND w.role_id = act.role_id
+         LEFT JOIN latest_shares latest ON latest.activity_id = act.activity_id AND latest.rank = 1
          LEFT JOIN (SELECT DISTINCT activity_id, message_id FROM shares) linked
-           ON linked.activity_id = a.activity_id AND linked.message_id = a.shared_message_id
+           ON linked.activity_id = act.activity_id AND linked.message_id = act.shared_message_id
          LEFT JOIN messages m ON m.message_id = COALESCE(linked.message_id, latest.message_id)
            AND m.deleted_at IS NULL AND trim(m.content) <> ''
-        WHERE a.role_id = @roleId
-          AND (@feed = 0 OR m.message_id IS NOT NULL OR (${explicitSchedule}) OR w.kind = 'budget_resume')
-        ORDER BY a.created_at DESC, a.rowid DESC LIMIT @limit OFFSET @offset`,
+        WHERE act.role_id = @roleId
+          AND (
+            @feed = 0
+            OR (
+              act.wake_id NOT LIKE 'role-exchange:%'
+              AND (
+                m.message_id IS NOT NULL
+                OR (${explicitSchedule})
+                OR w.kind = 'budget_resume'
+                OR EXISTS (
+                  SELECT 1 FROM executions x
+                   WHERE x.role_id = act.role_id
+                     AND (
+                       x.execution_id = act.execution_id
+                       OR (
+                         x.window_id = act.window_id
+                         AND EXISTS (
+                           SELECT 1 FROM execution_tasks et
+                            WHERE et.execution_id = x.execution_id
+                              AND et.task_id = act.task_id
+                              AND et.relation IN ('initiates', 'continues')
+                         )
+                         AND (${activityForExecution}) = act.activity_id
+                       )
+                     )
+                     AND ${visibleActionExistsSql("x")}
+                )
+              )
+            )
+          )
+        ORDER BY act.created_at DESC, act.rowid DESC LIMIT @limit OFFSET @offset`,
     ).all({ roleId: this.roleId, feed: Number(feed), limit, offset }) as Array<ActivityRow & {
+      wake_kind: AutonomyWakeKind | null;
       verified_id: string | null;
       share_message_id: string | null; share_window_id: string | null;
       share_content: string | null; share_created_at: string | null;
     }>;
+    const actionsByActivity = feed
+      ? this.loadActivityActions(rows.map((row) => row.activity_id), resolveRoleName)
+      : new Map<string, FeedActionItem[]>();
     return rows.map(row => ({
       ...mapActivity(row),
       sharedMessageId: row.verified_id ?? (feed ? null : row.shared_message_id),
@@ -916,7 +974,65 @@ export class AutonomyStore {
         messageId: row.share_message_id, windowId: row.share_window_id!,
         content: row.share_content!, createdAt: row.share_created_at!,
       },
+      origin: activityOriginOf(row.wake_id, row.wake_kind),
+      actions: actionsByActivity.get(row.activity_id) ?? [],
     }));
+  }
+
+  private loadActivityActions(
+    activityIds: readonly string[],
+    resolveRoleName?: ResolveRoleName,
+  ): Map<string, FeedActionItem[]> {
+    const result = new Map<string, FeedActionItem[]>();
+    if (activityIds.length === 0) return result;
+    const placeholders = activityIds.map(() => "?").join(", ");
+    const execLinks = this.db
+      .prepare(
+        `SELECT act.activity_id, x.execution_id
+           FROM autonomy_activities act
+           JOIN executions x ON x.role_id = act.role_id
+          WHERE act.role_id = ?
+            AND act.activity_id IN (${placeholders})
+            AND (
+              x.execution_id = act.execution_id
+              OR (
+                x.window_id = act.window_id
+                AND EXISTS (
+                  SELECT 1 FROM execution_tasks et
+                   WHERE et.execution_id = x.execution_id
+                     AND et.task_id = act.task_id
+                     AND et.relation IN ('initiates', 'continues')
+                )
+                AND (${activityForExecution}) = act.activity_id
+              )
+            )
+          ORDER BY x.rowid ASC`,
+      )
+      .all(this.roleId, ...activityIds) as Array<{
+      activity_id: string;
+      execution_id: string;
+    }>;
+    if (execLinks.length === 0) return result;
+    const actionsByExec = loadActionsByExecutionIds(
+      this.db,
+      this.roleId,
+      execLinks.map((link) => link.execution_id),
+      resolveRoleName,
+    );
+    for (const link of execLinks) {
+      const items = actionsByExec.get(link.execution_id);
+      if (!items || items.length === 0) continue;
+      const existing = result.get(link.activity_id);
+      if (existing) {
+        existing.push(...items);
+      } else {
+        result.set(link.activity_id, [...items]);
+      }
+    }
+    for (const items of result.values()) {
+      items.sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
+    }
+    return result;
   }
 
   hasPausedActivity(): boolean {
@@ -1382,4 +1498,22 @@ function truncateText(value: string | null, limit: number): string | null {
   return chars.length <= limit
     ? value
     : `${chars.slice(0, limit).join("")}…`;
+}
+
+const UUID_WAKE_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function activityOriginOf(
+  wakeId: string,
+  wakeKind: AutonomyWakeKind | null,
+): FeedActivityOrigin {
+  if (wakeKind === "budget_resume") return "budget_resume";
+  if (wakeId.startsWith(FIRST_ACTIVATION_WAKE_PREFIX)) return "first_activation";
+  if (wakeId.startsWith("reflection:evening:")) return "reflection_evening";
+  if (wakeId.startsWith("reflection:memory:")) return "reflection_memory";
+  if (wakeId.startsWith("reflection:idle:")) return "reflection_idle";
+  if (wakeId.startsWith("coplay/")) return "coplay";
+  if (wakeId.startsWith("dialogue-")) return "dialogue_observation";
+  if (UUID_WAKE_PATTERN.test(wakeId)) return "schedule";
+  return "autonomy";
 }

@@ -57,3 +57,45 @@ test('同一角色更换素材后只裁切标明预设的图片，未标记旧�
   assert.match(image({ assetId: 'old' }).url, /appearance\/assets\/old$/);
   assert.equal(image(null), undefined);
 });
+
+test('loadFeed 会拉取对话行动并保留活动结构化来源与动作清单', async () => {
+  const { loadFeed } = await import('../src/feed/data');
+  const originalFetch = globalThis.fetch;
+  const roles = [{
+    roleId: 'role-1', displayName: '夏澄', status: 'ready', initError: null, defaultWindowId: 'win-1',
+  }];
+  globalThis.fetch = async (input) => {
+    const url = new URL(String(input), 'http://test.local');
+    let body: unknown = { items: [] };
+    if (url.pathname.endsWith('/state')) body = { state: {}, stateVersion: 1, updatedAt: '' };
+    if (url.pathname.endsWith('/autonomy/activities')) {
+      body = {
+        items: [{
+          activityId: 'act-1', roleId: 'role-1', wakeId: 'reflection:idle:1', taskId: 'task-1',
+          status: 'completed', sharedMessageId: null, startedAt: '2026-12-03T10:00:00Z', finishedAt: '2026-12-03T10:01:00Z',
+          sharedMessage: null, origin: 'reflection_idle',
+          actions: [{ kind: 'diary', label: '写了日记《冬夜随笔》', status: 'completed', occurredAt: '2026-12-03T10:00:30Z' }],
+        }],
+      };
+    }
+    if (url.pathname.endsWith('/feed/actions')) {
+      body = {
+        items: [{
+          executionId: 'exec-1', roleId: 'role-1', windowId: 'win-1', replyMessageId: 'msg-1',
+          status: 'completed', startedAt: '2026-12-03T11:00:00Z', finishedAt: '2026-12-03T11:00:10Z',
+          actions: [{ kind: 'workspace', label: '写入了工作空间文件「todo.md」', status: 'completed', occurredAt: '2026-12-03T11:00:05Z' }],
+        }],
+      };
+    }
+    return new Response(JSON.stringify(body), { status: 200 });
+  };
+  try {
+    const data = await loadFeed(roles as never, new AbortController().signal);
+    assert.equal(data.activities[0]?.origin, 'reflection_idle');
+    assert.equal(data.activities[0]?.actions?.[0]?.label, '写了日记《冬夜随笔》');
+    assert.equal(data.dialogueActions.length, 1);
+    assert.equal(data.dialogueActions[0]?.actions[0]?.label, '写入了工作空间文件「todo.md」');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

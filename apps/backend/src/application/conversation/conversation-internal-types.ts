@@ -27,6 +27,7 @@ import type { ConversationRecovery } from "./conversation-recovery.js";
 import type { ConversationExecutionRunner } from "./conversation-execution-runner.js";
 import type { ConversationScheduler } from "./conversation-scheduler.js";
 import type { DialogueBatchDelivery } from "./dialogue-batch-delivery.js";
+import type { FeedTopic } from "./feed-events.js";
 import type { InputStateRegistry } from "./input-state.js";
 import type { MemoryQueryService } from "../memory/memory-query-service.js";
 import type { MemoryRuntime } from "../memory/memory-runtime.js";
@@ -174,6 +175,7 @@ export interface ConversationContext {
   readonly hasExternalWork: (roleId: string) => boolean;
   readonly adminServices: AdminToolServices | null;
   readonly onModelCallFinished: ((event: TokenUsageCallEvent) => void) | undefined;
+  readonly onFeedChange?: ((topic: FeedTopic, roleId: string) => void) | undefined;
   readonly inputStates: InputStateRegistry;
   readonly exchanges: RoleExchangeService;
   readonly batchDelivery: DialogueBatchDelivery;

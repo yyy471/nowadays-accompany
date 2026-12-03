@@ -38,6 +38,7 @@ import type { AppearanceService } from "../application/media/appearance-service.
 import type { ConversationService } from "../application/conversation/conversation-service.js";
 import type { AutonomyService } from "../application/conversation/autonomy-service.js";
 import type { FeedEventHub } from "../application/conversation/feed-events.js";
+import type { ResolveRoleName } from "../storage/conversation/feed-actions.js";
 import type { MemoryQueryService } from "../application/memory/memory-query-service.js";
 import type { MemoryEmbeddingSettingsService } from "../application/memory/memory-embedding-settings.js";
 import { memoryEmbeddingSettingsUpdateSchema, memoryEmbeddingTestSchema } from "../application/memory/memory-embedding-settings.js";
@@ -1063,6 +1064,23 @@ export function registerApiRoutes(
     }),
   );
 
+  const roleNameResolver = (): ResolveRoleName => {
+    const cache = new Map<string, string | null>();
+    return (targetRoleId) => {
+      if (cache.has(targetRoleId)) {
+        return cache.get(targetRoleId) ?? null;
+      }
+      let name: string | null = null;
+      try {
+        name = services.roles.getRole?.(targetRoleId)?.displayName ?? null;
+      } catch {
+        name = null;
+      }
+      cache.set(targetRoleId, name);
+      return name;
+    };
+  };
+
   router.add(
     "GET",
     "/v1/roles/:roleId/autonomy/activities",
@@ -1074,7 +1092,17 @@ export function registerApiRoutes(
       });
       const offset = queryInt(url, "offset", { min: 0, max: 1_000_000_000, defaultValue: 0 });
       if (url.searchParams.get("view") === "feed") {
-        return { status: 200, body: { items: services.autonomy.listFeedActivities(params.roleId ?? "", limit, offset) } };
+        return {
+          status: 200,
+          body: {
+            items: services.autonomy.listFeedActivities(
+              params.roleId ?? "",
+              limit,
+              offset,
+              roleNameResolver(),
+            ),
+          },
+        };
       }
       return {
         status: 200,
@@ -1082,6 +1110,30 @@ export function registerApiRoutes(
           items: url.searchParams.get("includeSharedMessage") === "1"
             ? services.autonomy.listActivitiesWithShares(params.roleId ?? "", limit, offset)
             : services.autonomy.listActivities(params.roleId ?? "", limit, offset),
+        },
+      };
+    },
+  );
+
+  router.add(
+    "GET",
+    "/v1/roles/:roleId/feed/actions",
+    ({ params, url }): JsonResponse => {
+      const limit = queryInt(url, "limit", {
+        min: 1,
+        max: 500,
+        defaultValue: 100,
+      });
+      const offset = queryInt(url, "offset", { min: 0, max: 1_000_000_000, defaultValue: 0 });
+      return {
+        status: 200,
+        body: {
+          items: services.conversation.listFeedActions(
+            params.roleId ?? "",
+            limit,
+            offset,
+            roleNameResolver(),
+          ),
         },
       };
     },

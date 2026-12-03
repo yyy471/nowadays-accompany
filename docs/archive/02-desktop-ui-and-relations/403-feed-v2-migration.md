@@ -57,3 +57,14 @@
 - 动态接口在可见性筛选后分页，桌面详情以状态、时间和明确安排来源展示进度，读取失败使用用户提示。已有往来保留原始发言及会话时姓名，卡片按当前角色名显示。
 - 修复后回放相同业务库，5 次自动反思的内部安排与活动均退出动态，真实主动分享和首次活动的系统提示仍保留。复核全程只读业务库。
 - 离线自验通过布局无关的动态数据隔离与分页、同任务后台续行及旧库回填、角色迁移、反思／晚间日记和 DL-208 待回复。Electron 定向通过 `role-exchanges` 和 `task-reply-dl208`，检查历史姓名、详情原文、错误栏和双入口回复。另完成渲染器单测、类型、样式和生产构建。
+
+### 2026-12-03 动态行为补全与直接对话行动投影（DL-231）
+
+- **问题根因**：前次修复（`bc4a8bd`）将 `autonomy_activities` 动态视图过滤为仅保留主动分享、明确安排和额度续接并隐藏 `summary`／`goal`，导致反思、共玩、跨角色观察及直接对话期间角色实际执行的行为全部无法在动态出现。
+- **结构化投影改造**：
+  - 后端新增 `apps/backend/src/storage/conversation/feed-actions.ts`（`visibleActionExistsSql`、`hasExecutionVisibleAction`、`loadActionsByExecutionIds`、`listFeedDialogueActions`），从 `tool_calls`／`tool_results`、`execution_stream_events` 内部工具回执以及关联业务表（日记标题、服饰名称、记忆事件与日摘要、日程意图、网页来源、`admin-tools` 的 `feedMeta` 与按需角色名解析）生成结构化中文行为描述；`state_update` 仅在执行处于 `completed` 后展示且忽略 `outfitReviewedOn`。
+  - `AutonomyStore.listFeedActivities` 与 `AutonomyService.listFeedActivities` 在既有条件下纳入存在有效具体行动的自主活动（继续排除 `role-exchange:*`，并对纯 `autonomy_schedule` 且无分享／无其他行动的内部唤醒去重），返回 `origin` 与 `actions`（不暴露 `summary`／内部提示词／`executionId`）；新增 `GET /v1/roles/:roleId/feed/actions` 与实时 `activity` 广播覆盖直接对话（非自主窗口、非 `autonomous` 执行）中的具体行动，过滤普通闲聊、纯只读查询与纯排程。
+  - 桌面端 `Feed` 新增「对话行动」事件类型、行动摘要展示（主动分享同时执行动作时以副注呈现）、来源回退文案、详情弹窗内语义化 `<ul>` 行为列表以及「对话行动 → 原对话」跳转。
+- **离线自验结果（`realServiceCalls=0`，未含独立复核与真实模型联调）**：
+  - 后端 `tsc --noEmit` 通过（既有 `outbound-fetch.ts` `review-typecheck` 报错与本轮无关）；专项单测与 HTTP 分页回归 `feed-actions.test.ts`（2/2）+ `feed-pagination.test.ts`（3/3）+ `autonomy-store.test.ts`（9/9）全通；`accept-offline.mjs` 全量后端测试 **952/953** 通过（余 1 项为 `STATUS.md` 已登记的 `workspace-and-transfer-http.test.ts:252` `stopping` 时序竞态，与本次改动无关）、`delivery-tests` **5/5**、进程冒烟与全部 16 项 `p2`–`p5` 离线场景通过。
+  - 桌面端 `renderer` `npm run check`（46 个 CSS / 0 违规）、`npm test`（**343/343**）与 `vite build` 通过；`feed-integration.test.ts`（4/4，含真实后端自主非分享与直接对话行动）与 `feed-paper.test.ts`（6/6）全通；Electron 定向回归 `role-exchanges.e2e.cjs`（含非分享反思与对话行动详情／跳回对话检查）与 `task-reply-dl208.e2e.cjs` 通过。

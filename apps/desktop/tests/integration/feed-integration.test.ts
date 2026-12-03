@@ -137,3 +137,74 @@ test("分享随活动分页更新，缺失不阻断其他动态且轮询无需�
     assert.equal(messageRequests, 0);
   } finally { globalThis.fetch = originalFetch; }
 });
+
+test("直接对话真实行动与非分享自主活动均可经 HTTP 接入 loadFeed", { timeout: 20_000 }, async () => {
+  const model = new ScriptedChatModel([
+    // 轮次1-2：非分享自主活动（写日记、未调用 autonomy_share）
+    [
+      { type: "tool_call", callId: "auto-d-1", name: "diary_write", arguments: { content: "# 独自喝茶\n整理了一下书签。" } },
+      { type: "completed", stopReason: "tool_calls" },
+    ],
+    [
+      { type: "text_delta", text: "记好了。" },
+      { type: "completed", stopReason: "stop" },
+    ],
+    // 轮次3-4：直接对话真实行动（写日记 + 调整近况）
+    [
+      { type: "tool_call", callId: "d-1", name: "diary_write", arguments: { content: "# 今晚微风\n出门走了一圈，心情放松。" } },
+      { type: "tool_call", callId: "s-1", name: "state_update", arguments: { patch: { mood: "充实的一天" } } },
+      { type: "completed", stopReason: "tool_calls" },
+    ],
+    [
+      { type: "text_delta", text: "已经记到日记和近况里了。" },
+      { type: "completed", stopReason: "stop" },
+    ],
+  ]);
+  const fixture = createFixtureWithModel(model);
+  const originalFetch = globalThis.fetch;
+  try {
+    fixture.app.services.autonomy.scheduleWake(fixture.roleId, {
+      wakeAt: new Date(Date.now() + 250).toISOString(),
+      intent: "整理书签",
+    });
+    const wakeDeadline = Date.now() + 10_000;
+    while (
+      Date.now() < wakeDeadline &&
+      !fixture.app.services.autonomy.listActivities(fixture.roleId).some(item => item.status === "completed")
+    ) {
+      await new Promise(resolve => setTimeout(resolve, 40));
+    }
+
+    const port = await listen(fixture.app.server, 0, "127.0.0.1");
+    const base = `http://127.0.0.1:${port}`;
+    const submitRes = await originalFetch(`${base}/v1/roles/${fixture.roleId}/windows/${fixture.windowId}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ content: "帮我写下今晚的感受。", submissionId: "feed-int-chat-1", source: "nowadays" }),
+    });
+    assert.equal(submitRes.status, 201);
+
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      const res = await originalFetch(`${base}/v1/roles/${fixture.roleId}/feed/actions`);
+      const body = (await res.json()) as { items: Array<{ status: string; actions: Array<{ label: string }> }> };
+      if (body.items.some(item => item.status === "completed")) break;
+      await new Promise(resolve => setTimeout(resolve, 40));
+    }
+
+    const roles = ((await (await originalFetch(`${base}/v1/roles`)).json()) as { items: RoleListItem[] }).items
+      .filter(role => role.roleId === fixture.roleId);
+    globalThis.fetch = (input, init) => originalFetch(new URL(String(input), base), init);
+    const feed = await loadFeed(roles, new AbortController().signal);
+    const nonShareAct = feed.activities.find(item => item.sharedMessageId === null);
+    assert.ok(nonShareAct);
+    assert.deepEqual(nonShareAct.actions?.map(item => item.label), ["写了日记《独自喝茶》"]);
+    assert.equal(feed.dialogueActions.length, 1);
+    const labels = feed.dialogueActions[0]!.actions.map(item => item.label);
+    assert.ok(labels.includes("写了日记《今晚微风》"));
+    assert.ok(labels.includes("更新了近况：「充实的一天」"));
+  } finally {
+    globalThis.fetch = originalFetch;
+    await fixture.close();
+  }
+});

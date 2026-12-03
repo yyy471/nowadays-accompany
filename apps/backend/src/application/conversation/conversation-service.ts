@@ -35,7 +35,13 @@ import {
   taskAwaitsUserReply,
 } from "../../storage/conversation/task-reply-requests.js";
 import type { AutonomyService } from "./autonomy-service.js";
+import type { FeedTopic } from "./feed-events.js";
 import type { CredentialResolver } from "../resources/credential-resolver.js";
+import {
+  listFeedDialogueActions,
+  type FeedDialogueAction,
+  type ResolveRoleName,
+} from "../../storage/conversation/feed-actions.js";
 import { InputStateRegistry } from "./input-state.js";
 import type { MemoryQueryService } from "../memory/memory-query-service.js";
 import type { MemoryRuntime } from "../memory/memory-runtime.js";
@@ -137,6 +143,8 @@ export interface ConversationServiceOptions {
   adminServices?: AdminToolServices | null;
   /** 模型调用结束时上报全局 Token 账本（DL-183）。 */
   onModelCallFinished?: (event: TokenUsageCallEvent) => void;
+  /** Feed 相关行动（含直接对话行动及后台工具变化）触发推送事件。 */
+  onFeedChange?: (topic: FeedTopic, roleId: string) => void;
   /** 主对话 60+n 窗口历史周期策略（DL-202 / DL-223）。 */
   windowCycle?: WindowCyclePolicy;
   /** 可选自定义窗口滚动摘要整理器（测试或扩展注入）。 */
@@ -375,6 +383,7 @@ export class ConversationService {
     const hasExternalWork = options.hasExternalWork ?? (() => false);
     const adminServices = options.adminServices ?? null;
     const onModelCallFinished = options.onModelCallFinished;
+    const onFeedChange = options.onFeedChange;
     const extensions = options.adminServices?.extensions;
     const resolveModelCredential = (
       binding: ResolvedModelBinding,
@@ -492,6 +501,7 @@ export class ConversationService {
       hasExternalWork,
       adminServices,
       onModelCallFinished,
+      onFeedChange,
       inputStates: this.inputStates,
       exchanges: this.exchanges,
       batchDelivery: this.batchDelivery,
@@ -1638,6 +1648,24 @@ export class ConversationService {
   /** 是否还有属于该角色的执行或后台工具在跑；停止确认据此判断是否要等边界。 */
   isRunning(roleId: string): boolean {
     return this.scheduler.isRunning(roleId);
+  }
+
+  /**
+   * 列出该角色在非自主窗口中发生过具体可见行动的执行记录，供 Feed「对话行动」卡片展示。
+   */
+  listFeedActions(
+    roleId: string,
+    limit = 100,
+    offset = 0,
+    resolveRoleName?: ResolveRoleName,
+  ): FeedDialogueAction[] {
+    return this.context.roleAccess.withStore(roleId, (storage) =>
+      listFeedDialogueActions(storage.business.db, roleId, {
+        limit,
+        offset,
+        ...(resolveRoleName ? { resolveRoleName } : {}),
+      }),
+    );
   }
 
   /** 正在使用目标模型服务的执行角色；不受当前绑定变化影响（283 §7 R01）。 */

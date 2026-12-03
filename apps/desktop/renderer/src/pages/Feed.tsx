@@ -15,7 +15,7 @@ import { useRoleActivity, type RoleActivityView } from '../activity/role-activit
 import type { RoleListItem } from '../types';
 import {
   loadFeed, loadUpcoming, loadTranscript, upcomingForRole, orderedExchangeTurns, awaitingReplyFor, type Exchange, type ExchangeTurn,
-  type Activity, type FeedData, type Task, type Wake,
+  type Activity, type DialogueAction, type FeedActionItem, type FeedActivityOrigin, type FeedData, type Task, type Wake,
 } from '../feed/data';
 
 type FeedType = 'exchange' | 'share' | 'activity' | 'wake' | 'system';
@@ -27,6 +27,7 @@ type FeedEvent = {
   exchange?: Exchange;
   wake?: Wake;
   activity?: Activity;
+  dialogueAction?: DialogueAction;
   roleActivity?: RoleActivityView;
 };
 type Range = 'today' | 'week' | 'all';
@@ -43,7 +44,35 @@ const types: Array<[FeedType | 'all', string]> = [
 const ranges: Array<[Range, string]> = [['today', '今天'], ['week', '7 天'], ['all', '全部']];
 const labels: Record<FeedType, string> = { exchange: '往来', share: '分享', activity: '活动', wake: '安排', system: '系统' };
 function eventLabel(event: FeedEvent) {
+  if (event.dialogueAction) return '对话行动';
   return event.wake && isFirstActivation(event.wake) ? '首次活动' : labels[event.type];
+}
+
+const activityOriginLabels: Record<FeedActivityOrigin, string> = {
+  reflection_evening: '晚间回顾',
+  reflection_memory: '记忆整理后反思',
+  reflection_idle: '独处思考',
+  coplay: '扩展共玩',
+  dialogue_observation: '跨角色观察',
+  first_activation: '首次活动',
+  budget_resume: '额度恢复',
+  schedule: '预定安排',
+  autonomy: '自主活动',
+};
+
+function activityOriginLabel(origin?: FeedActivityOrigin): string | null {
+  return origin ? activityOriginLabels[origin] : null;
+}
+
+function activityOriginFallback(origin?: FeedActivityOrigin): string | null {
+  if (origin === 'first_activation') return '首次进入自主活动';
+  if (origin === 'budget_resume') return '恢复并继续未完任务';
+  if (origin === 'schedule') return '完成了预定活动';
+  return null;
+}
+
+function actionsSummary(actions?: readonly FeedActionItem[]): string {
+  return (actions ?? []).map(item => item.label).join('；');
 }
 
 function feedErrorText(error: unknown, fallback: string) {
@@ -137,6 +166,13 @@ function eventList(data: FeedData, roleActivities: readonly RoleActivityView[]):
       at: activity.sharedMessage?.createdAt ?? activity.startedAt,
       type: activity.sharedMessageId ? 'share' as const : 'activity' as const, activity,
     })),
+    ...data.dialogueActions.map(dialogueAction => ({
+      id: JSON.stringify([dialogueAction.roleId, 'dialogue-action', dialogueAction.executionId]),
+      roleId: dialogueAction.roleId,
+      at: dialogueAction.startedAt,
+      type: 'activity' as const,
+      dialogueAction,
+    })),
     ...roleActivities.filter(role => role.state === 'stopped' && role.confirmedAt).map(role => ({
       id: JSON.stringify([role.roleId, 'stop', role.confirmedAt]), roleId: role.roleId,
       at: role.confirmedAt!, type: 'system' as const, roleActivity: role,
@@ -144,6 +180,15 @@ function eventList(data: FeedData, roleActivities: readonly RoleActivityView[]):
   ];
   return events.filter(event => Number.isFinite(Date.parse(event.at)) && Date.parse(event.at) <= Date.now())
     .sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || b.id.localeCompare(a.id));
+}
+
+function dialogueActionStatus(dialogueAction: DialogueAction): Status {
+  if (dialogueAction.status === 'failed') return { status: 'error', label: '失败' };
+  if (dialogueAction.status === 'running' || dialogueAction.actions.some(item => item.status === 'running')) {
+    return { status: 'off', label: '进行中', pulse: true };
+  }
+  if (dialogueAction.status === 'paused') return { status: 'off', label: '已暂停' };
+  return { status: 'ok', label: '已完成', bare: true, faint: true };
 }
 
 function activityStatus(activity: Activity, task?: Task, role?: RoleActivityView): Status {
@@ -257,9 +302,26 @@ function ExchangeTranscript({ exchange }: { exchange: Exchange }) {
 function EventContent({ event, activityWake }: { event: FeedEvent; activityWake?: Wake }) {
   if (event.exchange) return <p className="feed-exchange-topic">{event.exchange.topic}</p>;
   const message = event.activity?.sharedMessage;
-  if (message) return <p className="feed-letter-text">{message.content}</p>;
+  if (message) {
+    const actions = event.activity?.actions ?? [];
+    if (!actions.length) return <p className="feed-letter-text">{message.content}</p>;
+    return <>
+      <p className="feed-letter-text">{message.content}</p>
+      <p className="feed-action-note">同时{actionsSummary(actions)}</p>
+    </>;
+  }
   if (event.type === 'share') return <p className="feed-muted">分享原文不可用</p>;
-  if (event.activity) return activityWake?.displayIntent ? <p>{activityWake.displayIntent}</p> : null;
+  if (event.activity) {
+    const summary = actionsSummary(event.activity.actions);
+    if (summary) return <Intent>{summary}</Intent>;
+    if (activityWake?.displayIntent) return <p>{activityWake.displayIntent}</p>;
+    const fallback = activityOriginFallback(event.activity.origin);
+    return fallback ? <p className="feed-muted">{fallback}</p> : null;
+  }
+  if (event.dialogueAction) {
+    const summary = actionsSummary(event.dialogueAction.actions);
+    return summary ? <Intent>{summary}</Intent> : null;
+  }
   if (event.roleActivity) return <p>不再产生新的活动，已排的安排保留</p>;
   if (event.wake) {
     const time = scheduleTime(event.wake.scheduledAt, event.at);
@@ -593,12 +655,22 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
   const awaitingFor = (event: FeedEvent) => awaitingReplyFor(event.activity, event.activity ? taskFor(event.roleId, event.activity.taskId) : undefined);
   const showStatus = (event: FeedEvent): Status | null => {
     if (event.activity) return activityStatus(event.activity, taskFor(event.roleId, event.activity.taskId), stateFor(event.roleId));
+    if (event.dialogueAction) return dialogueActionStatus(event.dialogueAction);
     if (event.roleActivity) return { status: 'off', label: '已停止' };
     if (event.wake?.kind === 'budget_resume' && event.wake.status === 'pending') return { status: 'off', label: '额度用尽' };
     if (event.wake) return wakeStatus(event.wake, stateFor(event.roleId));
     return null;
   };
   const chatTarget = (event: FeedEvent): ChatTarget | null => {
+    if (event.dialogueAction) {
+      if (!event.dialogueAction.windowId) return null;
+      return {
+        roleId: event.roleId,
+        windowId: event.dialogueAction.windowId,
+        ...(event.dialogueAction.replyMessageId ? { messageId: event.dialogueAction.replyMessageId } : {}),
+        eventId: event.id,
+      };
+    }
     const role = roleFor(event.roleId);
     if (!event.activity) return null;
     // 待回复动态直达角色提问所在的直接会话消息，而不是自主活动窗口。
@@ -669,6 +741,11 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
   const selectedAwaiting = selected ? awaitingFor(selected) : null;
   if (selected) {
     const status = showStatus(selected);
+    const renderActionList = (actions: readonly FeedActionItem[]) => (
+      <ul className="feed-action-list">
+        {actions.map((item, idx) => <li key={`${item.occurredAt}-${idx}`}>{item.label}</li>)}
+      </ul>
+    );
     if (selected.exchange) {
       const exchange = selected.exchange;
       detailRows.push(['话题', exchange.topic], ['状态', {active: '进行中', completed: '已结束', failed: '未完成', cancelled: '已取消'}[exchange.status]]);
@@ -680,15 +757,32 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
     } else if (selected.activity) {
       const activity = selected.activity;
       const wake = wakeFor(selected.roleId, activity.wakeId);
+      const actions = activity.actions ?? [];
       detailRows.push(
         ['状态', status && <StatusView value={status} visible/>],
         ['开始', dateTime(activity.startedAt)], ['结束', dateTime(activity.finishedAt)],
       );
       if (activity.finishedAt) detailRows.push(['用时', duration(activity.startedAt, activity.finishedAt)]);
       if (selected.type === 'share') detailRows.push(['分享原文', activity.sharedMessage?.content ?? '不可用']);
-      if (wake) detailRows.push(isFirstActivation(wake)
-        ? ['来自', `首次活动 · ${dateTime(wake.scheduledAt)}`]
-        : [wake.kind === 'budget_resume' ? '来自' : '来自安排', `${dateTime(wake.scheduledAt)} · ${wakeText(wake)}`]);
+      if (actions.length > 0) detailRows.push(['本次行动', renderActionList(actions)]);
+      if (wake) {
+        detailRows.push(isFirstActivation(wake)
+          ? ['来自', `首次活动 · ${dateTime(wake.scheduledAt)}`]
+          : [wake.kind === 'budget_resume' ? '来自' : '来自安排', `${dateTime(wake.scheduledAt)} · ${wakeText(wake)}`]);
+      } else {
+        const originText = activityOriginLabel(activity.origin);
+        if (originText) detailRows.push(['来自', originText]);
+      }
+    } else if (selected.dialogueAction) {
+      const dialogue = selected.dialogueAction;
+      detailRows.push(
+        ['状态', status && <StatusView value={status} visible/>],
+        ['开始', dateTime(dialogue.startedAt)],
+        ['结束', dateTime(dialogue.finishedAt)],
+      );
+      if (dialogue.finishedAt) detailRows.push(['用时', duration(dialogue.startedAt, dialogue.finishedAt)]);
+      if (dialogue.actions.length > 0) detailRows.push(['本次行动', renderActionList(dialogue.actions)]);
+      detailRows.push(['来自', '直接对话']);
     } else if (selected.wake) {
       const wake = selected.wake;
       detailRows.push(
@@ -835,8 +929,8 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
           <Button variant="primary" size="sm" busy={replyBusy} disabled={!replyDraft.trim()} onClick={() => void submitReply()}>发送回复</Button>
         </div>
       </div>}
-      {selected?.activity && (selected.type === 'share' || selectedAwaiting) && <div className="feed-dialog-actions">
-        <Button variant="primary" size="sm" disabled={selected.type === 'share' && !chatTarget(selected)} onClick={() => goChat(selected, true)}>打开对话</Button>
+      {((selected?.activity && (selected.type === 'share' || selectedAwaiting)) || selected?.dialogueAction) && <div className="feed-dialog-actions">
+        <Button variant="primary" size="sm" disabled={!chatTarget(selected)} onClick={() => goChat(selected, true)}>打开对话</Button>
       </div>}
     </Modal>
     <ConfigNotice message={refreshNotice?.message ?? ''} tone={refreshNotice?.tone} onDismiss={() => setRefreshNotice(null)}/>

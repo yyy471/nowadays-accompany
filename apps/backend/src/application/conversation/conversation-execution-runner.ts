@@ -29,6 +29,7 @@ import {
   AutonomyStore,
   isFirstActivationWake,
 } from "../../storage/conversation/autonomy-store.js";
+import { hasExecutionVisibleAction } from "../../storage/conversation/feed-actions.js";
 import {
   TASK_REPLY_USER_WAIT_REASONS,
   TaskReplyRequests,
@@ -995,6 +996,11 @@ export class ConversationExecutionRunner {
         } catch {
           // 活动记录失败不覆盖已提交的回复。
         }
+      } else if (
+        autonomy === null &&
+        hasExecutionVisibleAction(storage.business.db, roleId, execution.executionId)
+      ) {
+        this.ctx.onFeedChange?.("activity", roleId);
       }
       this.ctx.memoryRuntime?.notifyEvidence(roleId);
       if (taskId !== null && taskDecision?.action.kind !== "pause") {
@@ -1031,6 +1037,9 @@ export class ConversationExecutionRunner {
             // 状态已由其他路径改变，保留已有事件。
           }
           backgroundedTool = true;
+          if (hasExecutionVisibleAction(storage.business.db, roleId, execution.executionId)) {
+            this.ctx.onFeedChange?.("activity", roleId);
+          }
         } else if (code === "ROLE_STOP_REQUESTED") {
           // 停在可保存节点：执行与任务链都记为 paused，不判失败、不拉黑窗口。
           // 用户消息保持领取状态，恢复后由原任务续行接手。
@@ -1066,6 +1075,12 @@ export class ConversationExecutionRunner {
             }
           } catch {
             // 确认失败时保持 stopping，避免误放行配置写入。
+          }
+          if (
+            autonomy === null &&
+            hasExecutionVisibleAction(storage.business.db, roleId, execution.executionId)
+          ) {
+            this.ctx.onFeedChange?.("activity", roleId);
           }
           this.ctx.memoryRuntime?.notifyEvidence(roleId);
         } else if (code === "AUTONOMY_BUDGET_EXHAUSTED" && autonomy !== null && !exchangeWake(autonomy.wakeId) && !autonomy.wakeId?.startsWith("coplay/")) {
@@ -1167,6 +1182,8 @@ export class ConversationExecutionRunner {
             } catch {
               // 活动记录失败不覆盖执行失败状态。
             }
+          } else if (hasExecutionVisibleAction(storage.business.db, roleId, execution.executionId)) {
+            this.ctx.onFeedChange?.("activity", roleId);
           }
           this.ctx.memoryRuntime?.notifyEvidence(roleId);
         }
@@ -1267,6 +1284,7 @@ export class ConversationExecutionRunner {
    * 任务仍活跃时把真实结果交回原任务续行。
    */
   private handleBackgroundToolSettled(settlement: BackgroundToolSettlement): void {
+    let shouldNotifyFeed = false;
     try {
       this.ctx.roleAccess.withStore(settlement.roleId, (storage) => {
         const business = storage.business;
@@ -1313,10 +1331,18 @@ export class ConversationExecutionRunner {
             now: this.ctx.now().toISOString(),
           });
         }
+        shouldNotifyFeed = hasExecutionVisibleAction(
+          storage.business.db,
+          settlement.roleId,
+          settlement.executionId,
+        );
       });
     } catch {
       // 后台结算失败时保留执行侧的恢复路径：重启后按中断调用补录 unknown。
       return;
+    }
+    if (shouldNotifyFeed) {
+      this.ctx.onFeedChange?.("activity", settlement.roleId);
     }
     if (this.state.closed || settlement.taskId === null || settlement.windowId === null) {
       return;
