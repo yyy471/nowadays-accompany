@@ -73,7 +73,10 @@ test("全链路 7 类调用记账、缓存字段保留、删角色与删服务�
         yield {
           type: "text_delta",
           text: JSON.stringify({
-            description: "窗外有细雨落在青石阶上",
+            scene: "窗外有细雨落在青石阶上",
+            characterActions: [],
+            composition: "平视窗外的青石阶。",
+            lighting: "阴天漫射光照亮石阶上的水珠。",
             layerMode: payload.requestedLayerMode ?? "background",
             startSegmentId: payload.segments[0]!.segmentId,
             endSegmentId: payload.segments.at(-1)!.segmentId,

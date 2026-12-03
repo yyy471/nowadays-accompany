@@ -27,6 +27,8 @@ interface TaskRow {
   idempotency_key: string | null;
   attempt_no: number;
   plan_json: string | null;
+  snapshot_negative_prompt: string | null;
+  role_negative_prompt: string | null;
   error_code: string | null;
   error_summary: string | null;
   created_at: string;
@@ -124,9 +126,12 @@ export interface SceneImageMessageCancellationPlan {
 const TASK_SELECT = `
   SELECT t.*, a.asset_id AS result_asset_id, a.media_type AS result_media_type,
          a.width AS result_width, a.height AS result_height,
-         a.byte_size AS result_byte_size, a.created_at AS result_created_at
+         a.byte_size AS result_byte_size, a.created_at AS result_created_at,
+         json_extract(CASE WHEN json_valid(t.config_json) THEN t.config_json END, '$.settings.negativePrompt') AS snapshot_negative_prompt,
+         settings.negative_prompt AS role_negative_prompt
     FROM scene_image_tasks t
-    LEFT JOIN scene_image_assets a ON a.task_id = t.task_id`;
+    LEFT JOIN scene_image_assets a ON a.task_id = t.task_id
+    LEFT JOIN role_scene_image_settings settings ON settings.role_id = t.role_id`;
 
 export class SceneImageStore {
   constructor(
@@ -217,7 +222,7 @@ export class SceneImageStore {
     const rows = this.db
       .prepare(
         `SELECT sender, content, sequence FROM messages
-          WHERE window_id = ? AND sequence < ? AND status <> 'generating'
+          WHERE window_id = ? AND sequence < ? AND status <> 'generating' AND deleted_at IS NULL
           ORDER BY sequence DESC LIMIT ?`,
       )
       .all(windowId, sequence, limit) as Array<{
@@ -691,6 +696,14 @@ export class SceneImageStore {
 }
 
 function mapTask(row: TaskRow): SceneImageTaskRecord {
+  const plan = parsePlan(row.plan_json);
+  if (plan && typeof row.snapshot_negative_prompt === "string") {
+    plan.negativePrompt = row.snapshot_negative_prompt;
+    plan.negativePromptSource = "snapshot";
+  } else if (plan && typeof row.role_negative_prompt === "string") {
+    plan.negativePrompt = row.role_negative_prompt;
+    plan.negativePromptSource = "role";
+  }
   return {
     taskId: row.task_id,
     roleId: row.role_id,
@@ -703,7 +716,7 @@ function mapTask(row: TaskRow): SceneImageTaskRecord {
     endSegmentId: row.end_segment_id,
     status: row.status,
     attempt: row.attempt_no,
-    plan: parsePlan(row.plan_json),
+    plan,
     errorCode: row.error_code,
     errorSummary: row.error_summary,
     result: mapResult(row),

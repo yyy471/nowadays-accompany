@@ -22,6 +22,8 @@ export interface PerfScene {
   taskStatus?: string;
   /** 实际送往生图服务的完整正向提示词（重生成弹窗预填使用）。 */
   prompt?: string | null;
+  negativePrompt?: string;
+  negativePromptSource?: 'snapshot' | 'role';
   planDescription?: string | null;
   rawPrompt?: boolean;
   errorCode?: string | null;

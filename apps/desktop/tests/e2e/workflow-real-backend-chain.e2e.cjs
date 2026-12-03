@@ -107,8 +107,12 @@ function startFakeOpenAi(name, modelIds) {
         const userJson = JSON.parse(String(body.messages?.[1]?.content || '{}'));
         const firstSeg = userJson.segments?.[0]?.segmentId;
         const lastSeg = userJson.segments?.at(-1)?.segmentId;
+        const subject = userJson.requestedLayerMode === 'background' ? null : userJson.textAnchors?.roleName;
         reply = JSON.stringify({
-          description: '午后书房窗边，柔和阳光洒在茶杯与人物肩头',
+          scene: '午后书房窗边，木桌上有一只茶杯。',
+          characterActions: subject ? [{ name: subject, position: '坐在窗边桌旁', action: '右手扶住茶杯' }] : [],
+          composition: '从桌对面平视取景，窗与茶杯同时入画。',
+          lighting: '柔和阳光洒在茶杯上。',
           layerMode: userJson.requestedLayerMode || 'full_scene',
           ...(userJson.textAnchors && userJson.requestedLayerMode !== 'background' ? { cast: [{
             name: userJson.textAnchors.roleName, appearance: userJson.textAnchors.appearance, clothing: userJson.textAnchors.clothing,
@@ -859,6 +863,15 @@ async function run() {
   assert.equal(comfyA.prompts.some(p => p.auth === 'Bearer img-secret-a'), true, '生图测试应使用已保存凭据访问真实本地 ComfyUI');
   const beforeSceneSave = await request(`/v1/roles/${roleA.roleId}/scene-image`);
   assert.equal(beforeSceneSave.configured, false, '测试生图不得修改已保存角色生图配置');
+  const roleNegative = `[...document.querySelectorAll('${image} .field')].find(f=>f.querySelector('label')?.textContent==='负向提示词')?.querySelector('textarea')`;
+  assert.equal(await ev(`${roleNegative}?.value`), beforeSceneSave.defaultNegativePrompt);
+  await setInput(roleNegative, 'extra fingers, motion blur');
+  await clickImageSave();
+  await imageSaved(roleA.roleId, img1.serviceId);
+  assert.equal((await request(`/v1/roles/${roleA.roleId}/scene-image`)).settings.negativePrompt, 'extra fingers, motion blur');
+  await openImage();
+  await clickWhen(imageButton('恢复默认负向提示词'));
+  await until(() => ev(`${roleNegative}?.value===${JSON.stringify(beforeSceneSave.defaultNegativePrompt)}`), 'negative-default-restored');
   await clickImageSave();
   await imageSaved(roleA.roleId, img1.serviceId);
   assert.equal((await request(`/v1/roles/${roleA.roleId}/activity`)).activity.state, 'active', '保存生图配置不暂停角色');
@@ -1272,8 +1285,13 @@ async function run() {
   await until(() => ev("!!document.querySelector('.dialogue-regenerate-modal textarea')"), 'regenerate-modal-open');
   const prefilledPrompt = await ev("document.querySelector('.dialogue-regenerate-modal textarea').value");
   assert.ok(prefilledPrompt.length > 0 && prefilledPrompt.includes('午后书房窗边'), '重生成弹窗应预填上次正向提示词');
+  const redrawNegative = "document.querySelectorAll('.dialogue-regenerate-modal textarea')[1]";
+  const configuredNegative = (await request(`/v1/roles/${roleA.roleId}/scene-image`)).settings.negativePrompt;
+  assert.match(configuredNegative, /^low quality, blurry, low resolution,/);
+  assert.equal(await ev(`${redrawNegative}.value`), configuredNegative, '重生成应预填任务的负向提示词');
   const editedPrompt = prefilledPrompt + '\n手改追加：微风拂动窗帘';
   await setInput("document.querySelector('.dialogue-regenerate-modal textarea')", editedPrompt);
+  await setInput(redrawNegative, '');
   await shot('dialogue-regenerate-modal.png');
   const redraw = comfyA.holdNextPrompt('dialogue-scene-redrawing');
   try {
@@ -1291,14 +1309,19 @@ async function run() {
   assert.equal(comfyA.prompts.length, promptsBeforeRedraw + 1);
   assert.equal(llmB.chatCalls.length, llmCallsBeforeCustomRedraw, '使用手工提示词重画不应再调用模型规划');
   assert.equal(comfyA.prompts.at(-1)?.workflow?.['4']?.inputs?.text, editedPrompt, 'ComfyUI 应直接收到手工编辑后的提示词');
+  assert.equal(comfyA.prompts.at(-1)?.workflow?.['5']?.inputs?.text, '', '负向提示词清空后需送入空字符串');
   // 再次点开重生成弹窗 -> 选择「重新调用模型生成」验证模型重规划分支。
   await clickWhen(regenerate);
   await until(() => ev("!!document.querySelector('.dialogue-regenerate-modal textarea')"), 'regenerate-modal-open-2');
   assert.equal(await ev("document.querySelector('.dialogue-regenerate-modal textarea').value"), editedPrompt, '再次重生成应预填上一次手改提示词');
+  assert.equal(await ev(`${redrawNegative}.value`), '', '重画后应保留该任务的空负向词');
+  await setInput(redrawNegative, 'motion blur, excessive grain');
   const llmCallsBeforeReplan = llmB.chatCalls.length;
   await clickWhen("[...document.querySelectorAll('.dialogue-regenerate-modal button')].find(b=>b.textContent==='重新调用模型生成')");
   await until(() => comfyA.prompts.length >= promptsBeforeRedraw + 2, 'replan-comfy-finished');
   assert.ok(llmB.chatCalls.length > llmCallsBeforeReplan, '重新调用模型生成应再次调用规划模型');
+  assert.equal(comfyA.prompts.at(-1)?.workflow?.['5']?.inputs?.text, 'motion blur, excessive grain');
+  assert.equal((await request(`/v1/roles/${roleA.roleId}/scene-image`)).settings.negativePrompt, configuredNegative);
   await until(() => ev(`!document.querySelector('.dialogue-round-tools .dialogue-scene-pending')`), 'replan-settled');
   // 已有多版人物图的旧回复又生成背景图时，聊天、历史和已经打开的舞台都要切换到同一张。
   const roundId = await ev("[...document.querySelectorAll('.dialogue-round-tools')].reverse().find(el => el.querySelector('button[aria-label^=\"收起\"]') || el.querySelector('button[aria-label^=\"查看\"]')).closest('article').dataset.messageId");

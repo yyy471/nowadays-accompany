@@ -4,6 +4,15 @@ export const SCENE_IMAGE_MODEL_TYPES = ["text2img", "img2img"] as const;
 export type SceneImageModelType = (typeof SCENE_IMAGE_MODEL_TYPES)[number];
 
 const promptSchema = z.string().trim().max(2000);
+export const sceneImageNegativePromptSchema = promptSchema;
+export const DEFAULT_SCENE_IMAGE_NEGATIVE_PROMPT = [
+  "low quality", "blurry", "low resolution", "bad anatomy", "extra fingers",
+  "missing fingers", "fused fingers", "extra arms", "extra legs", "duplicated character",
+  "deformed hands", "asymmetrical eyes", "distorted face", "unnatural body proportions",
+  "stiff pose", "poorly drawn clothes", "simple flat background", "messy composition",
+  "excessive bloom", "harsh shadows", "oversaturated colors", "plastic skin", "3d render",
+  "photorealism", "chibi proportions", "text", "watermark", "signature", "cropped head", "cropped feet",
+].join(", ");
 
 /** 草稿预览与正式保存共用的字段定义（无默认值，便于部分覆盖合并）。 */
 export const sceneImageSettingsCandidateShape = {
@@ -15,7 +24,7 @@ export const sceneImageSettingsCandidateShape = {
   modelPath: z.string().trim().min(1).max(2000),
   /** 角色基础锚点提示词：脸型、发型、发色、瞳色等跨场景特征。 */
   basePrompt: promptSchema,
-  negativePrompt: promptSchema,
+  negativePrompt: sceneImageNegativePromptSchema,
   /** 按服饰记录的锚点提示词，键为 outfitId。 */
   outfitPrompts: z.record(
     z.string().max(200),
@@ -63,7 +72,7 @@ export const sceneImageSettingsSchema = z
     autoCooldownMinutes:
       sceneImageSettingsCandidateShape.autoCooldownMinutes.default(30),
     basePrompt: promptSchema.default(""),
-    negativePrompt: promptSchema.default(""),
+    negativePrompt: sceneImageNegativePromptSchema.default(DEFAULT_SCENE_IMAGE_NEGATIVE_PROMPT),
     outfitPrompts: sceneImageSettingsCandidateShape.outfitPrompts.default({}),
     width: sceneImageSettingsCandidateShape.width.default(1024),
     height: sceneImageSettingsCandidateShape.height.default(1024),
@@ -90,6 +99,7 @@ export interface SceneImageSettingsRecord extends SceneImageSettingsInput {
 /** 角色生图配置的读视图：附带所绑定服务的展示信息，便于页面判断可用性。 */
 export interface SceneImageSettingsView {
   settings: SceneImageSettingsRecord | null;
+  defaultNegativePrompt: string;
   service: {
     serviceId: string;
     name: string;

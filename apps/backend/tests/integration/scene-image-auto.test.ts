@@ -24,7 +24,7 @@ class SceneDecisionModel implements ModelPort {
       const { segments } = JSON.parse(request.messages[0]!.content);
       answer = JSON.stringify(this.decisions === 1
         ? { draw: false, reason: "这轮只重复同一个站台的描述。" }
-        : { draw: true, description: "晨光照亮站台", layerMode: "background",
+        : { draw: true, scene: "晨光照亮站台", characterActions: [], composition: "沿站台望向海面。", lighting: "晨光映亮站台边缘。", layerMode: "background",
           startSegmentId: segments[0].segmentId, endSegmentId: segments.at(-1).segmentId });
     }
     yield {type: "text_delta", text: answer};

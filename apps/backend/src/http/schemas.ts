@@ -12,8 +12,10 @@ import {
 } from "../domain/model.js";
 import { resourceKindSchema } from "../domain/resource.js";
 import { imageServiceConfigSchema } from "../domain/image-service.js";
+import { MAX_SCENE_IMAGE_REDRAW_PROMPT_CHARS } from "../domain/scene-image.js";
 import {
   SCENE_IMAGE_CANDIDATE_KEYS,
+  sceneImageNegativePromptSchema,
   sceneImageSettingsCandidateShape,
   sceneImageSettingsSchema,
 } from "../domain/scene-image-settings.js";
@@ -264,7 +266,8 @@ export const sceneImageRequestSchema = z
   .object({
     idempotencyKey: z.string().trim().min(1).max(128),
     layerMode: z.enum(["background", "full_scene"]).optional(),
-    prompt: z.string().trim().min(1).max(8000).optional(),
+    prompt: z.string().trim().min(1).max(MAX_SCENE_IMAGE_REDRAW_PROMPT_CHARS).optional(),
+    negativePrompt: sceneImageNegativePromptSchema.optional(),
   })
   .strict();
 

@@ -131,7 +131,7 @@ export function ConversationPage({
   const sceneImageTransition = useRef<ViewTransition | null>(null);
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
   const [precheckingScenes, setPrecheckingScenes] = useState<ReadonlySet<string>>(() => new Set());
-  const [regenerateModal, setRegenerateModal] = useState<{ scene: PerfScene; prompt: string } | null>(null);
+  const [regenerateModal, setRegenerateModal] = useState<{ scene: PerfScene; prompt: string; negativePrompt: string | undefined } | null>(null);
   const [performanceOpen, setPerformanceOpen] = useState(false);
   const [sceneStateOpen, setSceneStateOpen] = useState(false);
   const [windowSettingsBusy, setWindowSettingsBusy] = useState(false);
@@ -950,7 +950,9 @@ export function ConversationPage({
                     else voice.play(row);
                   }} onGenerateScene={beginSceneGeneration}
                   onRetryScene={(messageId, mode) => session.requestScene(messageId, mode)}
-                  onRegenerateScene={image => { setRegenerateModal({ scene: image, prompt: image.prompt ?? image.planDescription ?? '' }); }}
+                  onRegenerateScene={image => setRegenerateModal({
+                    scene: image, prompt: image.prompt ?? image.planDescription ?? '', negativePrompt: image.negativePrompt,
+                  })}
                   onOpenScene={toggleScene}
                   activeSceneMessageId={visibleScene?.messageId ?? null}
                   precheckingSceneIds={precheckingScenes} />}
@@ -1026,15 +1028,24 @@ export function ConversationPage({
     />
 
     <Modal open={regenerateModal !== null} title="重新生成过场图" className="dialogue-regenerate-modal"
-      description="可使用或修改上次的正向提示词直接重画，或重新调用模型规划画面。"
+      description="可编辑正负向提示词直接重画，也可重新规划正向词。负向词用于本次重画。"
       onClose={() => setRegenerateModal(null)}>
       {regenerateModal ? <div className="ui-modal-content dialogue-regenerate-body">
         <Field label="上一次正向提示词" hint="支持直接增删改下方的完整提示词内容"
           error={!regenerateModal.prompt.trim() ? '请先输入正向提示词，或选择重新调用模型生成。' : undefined}>
-          <Textarea rows={6} maxLength={8000} value={regenerateModal.prompt}
+          <Textarea rows={6} maxLength={64_000} value={regenerateModal.prompt}
             onChange={event => {
               const nextPrompt = event.target.value;
               setRegenerateModal(current => current ? { ...current, prompt: nextPrompt } : null);
+            }} />
+        </Field>
+        <Field label="负向提示词" hint={regenerateModal.scene.negativePromptSource === 'snapshot'
+          ? '已载入上次生成使用的负向词，可以清空。'
+          : regenerateModal.scene.negativePromptSource === 'role' ? '已载入当前角色配置，可以清空。' : '填写后用于本次重画。'}>
+          <Textarea rows={3} maxLength={2000} value={regenerateModal.negativePrompt ?? ''}
+            onChange={event => {
+              const negativePrompt = event.target.value;
+              setRegenerateModal(current => current ? { ...current, negativePrompt } : null);
             }} />
         </Field>
         <div className="dialogue-regenerate-actions">
@@ -1048,7 +1059,7 @@ export function ConversationPage({
 
   function submitRegenerate(mode: 'prompt' | 'model') {
     if (!regenerateModal) return;
-    const { scene: target, prompt } = regenerateModal;
+    const { scene: target, prompt, negativePrompt } = regenerateModal;
     const trimmedPrompt = prompt.trim();
     if (mode === 'prompt' && !trimmedPrompt) return;
     setDismissed(current => {
@@ -1064,7 +1075,10 @@ export function ConversationPage({
     session.requestScene(
       target.messageId,
       target.mode,
-      mode === 'prompt' ? { prompt: trimmedPrompt } : undefined,
+      {
+        ...(mode === 'prompt' ? { prompt: trimmedPrompt } : {}),
+        ...(negativePrompt === undefined ? {} : { negativePrompt }),
+      },
     );
     setRegenerateModal(null);
   }

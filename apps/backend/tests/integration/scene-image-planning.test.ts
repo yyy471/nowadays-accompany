@@ -16,6 +16,7 @@ import type {
 } from "../../src/domain/scene-image.js";
 import { FakeSceneImageGenerator } from "../../src/scene/fake-generator.js";
 import { FixedSceneImagePlanner } from "../../src/scene/fixed-planner.js";
+import { parseSceneImagePlanOutput } from "../../src/scene/model-planner.js";
 import { sceneImageSettingsSchema } from "../../src/domain/scene-image-settings.js";
 import { SceneImageStore } from "../../src/storage/media/scene-image-store.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
@@ -82,6 +83,12 @@ function replyScript(text = REPLY_CONTENT): ModelEvent[] {
   ];
 }
 
+const shotFields = {
+  characterActions: [],
+  composition: "中远景，旧长椅沿河岸向远处排列。",
+  lighting: "暖色路灯从侧面照亮长椅边缘。",
+};
+
 function planScript(
   build: (payload: {
     segments: Array<{ segmentId: string; ordinal: number }>;
@@ -96,7 +103,7 @@ function planScript(
     return [
       {
         type: "text_delta",
-        text: JSON.stringify(build(payload)),
+        text: JSON.stringify({ ...shotFields, ...build(payload) }),
       },
       { type: "completed", stopReason: "stop" },
     ];
@@ -206,10 +213,12 @@ async function attachOutfit(fixture: Fixture, name: string): Promise<string> {
 
 test("the model planner reads the saved reply, outfit and nearby context", { timeout: 60_000 }, async () => {
   const model = new ScriptedChatModel([
+    replyScript("这段已删除的回复不应影响过场图。"),
     replyScript("早上好，今天风很轻。"),
     replyScript(),
     planScript((payload) => ({
-      description: "傍晚的河边，旧长椅沿着石岸排开，暖色路灯刚刚亮起。",
+      scene: "傍晚的河边，旧长椅沿着石岸排开，暖色路灯刚刚亮起。",
+      characterActions: [{ name: "阿澄", position: "站在旧长椅旁", action: "右手指向长椅", gaze: "视线落在长椅上" }],
       layerMode: "full_scene",
       startSegmentId: payload.segments[1]?.segmentId,
       endSegmentId: payload.segments[2]?.segmentId,
@@ -220,6 +229,11 @@ test("the model planner reads the saved reply, outfit and nearby context", { tim
   });
   try {
     await attachOutfit(fixture, "深色长外套");
+    const deleted = await send(fixture, "这条已删除的提问不应进入上下文");
+    withStorage(fixture, storage => {
+      storage.business.db.prepare("UPDATE messages SET deleted_at = ? WHERE message_id = ? OR content = ?")
+        .run(new Date().toISOString(), deleted.messageId, "这条已删除的提问不应进入上下文");
+    });
     await send(fixture, "早上好");
     const reply = await send(fixture, "去河边走走吧");
     const http = await httpContext(fixture);
@@ -239,13 +253,13 @@ test("the model planner reads the saved reply, outfit and nearby context", { tim
     assert.ok(task.plan);
     assert.equal(
       task.plan.description,
-      "傍晚的河边，旧长椅沿着石岸排开，暖色路灯刚刚亮起。",
+      ["傍晚的河边，旧长椅沿着石岸排开，暖色路灯刚刚亮起。", "阿澄，站在旧长椅旁，右手指向长椅，视线落在长椅上", shotFields.composition, shotFields.lighting].join("\n"),
     );
     assert.equal(task.plan.layerMode, "full_scene");
     assert.equal(task.plan.startSegmentId, reply.segmentIds[1]);
     assert.equal(task.plan.endSegmentId, reply.segmentIds[2]);
 
-    const plannerRequest = model.requests[2];
+    const plannerRequest = model.requests[3];
     assert.ok(plannerRequest);
     // 规划默认吃满 16000，不再按 900/1800 分支收窄。
     assert.equal(plannerRequest.maxOutputTokens, 16_000);
@@ -266,11 +280,34 @@ test("the model planner reads the saved reply, outfit and nearby context", { tim
     assert.match(payload.context[1]?.content ?? "", /早上好，今天风很轻/);
 
     const calls = modelCalls(fixture);
-    assert.equal(calls.length, 3);
+    assert.equal(calls.length, 4);
     assert.deepEqual(calls.at(-1), { purpose: "user_chat", status: "succeeded" });
   } finally {
     await fixture.close();
   }
+});
+
+test("the shot must include all fields and exactly one action per named cast member", () => {
+  const plan = {
+    scene: "傍晚河岸。",
+    composition: "竖版中景。",
+    lighting: "路灯的暖光落在外套肩部。",
+    layerMode: "full_scene",
+    characterActions: [{ name: "阿澄", position: "站在河岸", action: "左手扶栏杆" }],
+    cast: [{ name: "阿澄", appearance: "银灰长发", clothing: "深色长外套" }],
+  };
+  const parse = (value: object) => parseSceneImagePlanOutput(JSON.stringify(value));
+  assert.ok(parse(plan));
+  assert.equal(parse({ description: "傍晚河岸。" }), null);
+  assert.equal(parse({ ...plan, lighting: undefined }), null);
+  assert.equal(parse({ ...plan, composition: " " }), null);
+  assert.equal(parse({ ...plan, characterActions: undefined }), null);
+  assert.equal(parse({ ...plan, characterActions: [{ ...plan.characterActions[0], action: "" }] }), null);
+  assert.equal(parse({ ...plan, characterActions: [...plan.characterActions, ...plan.characterActions] }), null);
+  assert.equal(parse({ ...plan, cast: [{ ...plan.cast[0], name: "另一位角色" }] }), null);
+  assert.equal(parse({ ...plan, layerMode: "background", cast: undefined }), null);
+  assert.equal(parse({ ...plan, layerMode: "background", characterActions: [] }), null);
+  assert.ok(parse({ ...plan, layerMode: "background", cast: undefined, characterActions: [] }));
 });
 
 test("manual layer mode wins and only full scene carries the outfit reference", { timeout: 60_000 }, async () => {
@@ -279,13 +316,13 @@ test("manual layer mode wins and only full scene carries the outfit reference", 
     new ScriptedChatModel([
       replyScript(),
       planScript((payload) => ({
-        description: "河岸的傍晚。",
+        scene: "河岸的傍晚。",
         layerMode: "background",
         startSegmentId: payload.segments[0]?.segmentId,
         endSegmentId: payload.segments.at(-1)?.segmentId,
       })),
       planScript((payload) => ({
-        description: "她站在河岸的旧长椅旁。",
+        scene: "她站在河岸的旧长椅旁。",
         layerMode: "full_scene",
         startSegmentId: payload.segments[0]?.segmentId,
         endSegmentId: payload.segments.at(-1)?.segmentId,
@@ -354,7 +391,7 @@ test("an invalid plan range fails the task while the reply stays readable", { ti
     new ScriptedChatModel([
       replyScript(),
       planScript(() => ({
-        description: "不存在的区间。",
+        scene: "不存在的区间。",
         layerMode: "background",
         startSegmentId: "segment-from-another-message",
         endSegmentId: "segment-from-another-message",
@@ -582,7 +619,7 @@ test("a plan that contradicts the requested layer is rejected before generation"
   const model = new ScriptedChatModel([
     replyScript(),
     planScript((payload) => ({
-      description: "夏澄站在窗边向镜头挥手。",
+      scene: "夏澄站在窗边向镜头挥手。",
       layerMode: "full_scene",
       startSegmentId: payload.segments[0]?.segmentId,
       endSegmentId: payload.segments.at(-1)?.segmentId,
@@ -626,7 +663,7 @@ test("a historical reply without a saved outfit does not inherit the current out
   const model = new ScriptedChatModel([
     replyScript(),
     planScript((payload) => ({
-      description: "傍晚的河岸，旧长椅空着。",
+      scene: "傍晚的河岸，旧长椅空着。",
       layerMode: "full_scene",
       startSegmentId: payload.segments[0]?.segmentId,
       endSegmentId: payload.segments.at(-1)?.segmentId,
@@ -726,12 +763,12 @@ test("a plan without a valid layer is rejected when a layer was requested", { ti
   const model = new ScriptedChatModel([
     replyScript(),
     planScript((payload) => ({
-      description: "夏澄站在窗边，向镜头挥手。",
+      scene: "夏澄站在窗边，向镜头挥手。",
       startSegmentId: payload.segments[0]?.segmentId,
       endSegmentId: payload.segments.at(-1)?.segmentId,
     })),
     planScript((payload) => ({
-      description: "夏澄站在窗边，向镜头挥手。",
+      scene: "夏澄站在窗边，向镜头挥手。",
       layerMode: "portrait",
       startSegmentId: payload.segments[0]?.segmentId,
       endSegmentId: payload.segments.at(-1)?.segmentId,
@@ -1051,7 +1088,7 @@ test("scene planning waits for the model service maintenance window", { timeout:
   const model = new ScriptedChatModel([
     replyScript(),
     planScript((payload) => ({
-      description: "维护结束后的河边，路灯已经亮起。",
+      scene: "维护结束后的河边，路灯已经亮起。",
       layerMode: "full_scene",
       startSegmentId: payload.segments[0]?.segmentId,
       endSegmentId: payload.segments[payload.segments.length - 1]?.segmentId,
@@ -1173,7 +1210,8 @@ class HangingPlanModel implements ModelPort {
     yield {
       type: "text_delta",
       text: JSON.stringify({
-        description: "在途规划完成的画面。",
+        ...shotFields,
+        scene: "在途规划完成的画面。",
         layerMode: "full_scene",
         startSegmentId: payload.segments[0]?.segmentId,
         endSegmentId: payload.segments.at(-1)?.segmentId,
@@ -1330,7 +1368,7 @@ test("删除失败后角色仍可创建过场图任务", { timeout: 60_000 }, as
   const model = new ScriptedChatModel([
     replyScript(),
     planScript((payload) => ({
-      description: "删除失败后的画面。",
+      scene: "删除失败后的画面。",
       layerMode: "full_scene",
       startSegmentId: payload.segments[0]?.segmentId,
       endSegmentId: payload.segments[payload.segments.length - 1]?.segmentId,
@@ -1429,7 +1467,8 @@ class SlowCancelPlanModel implements ModelPort {
     yield {
       type: "text_delta",
       text: JSON.stringify({
-        description: "取消前完成的规划。",
+        ...shotFields,
+        scene: "取消前完成的规划。",
         layerMode: "full_scene",
         startSegmentId: "",
         endSegmentId: "",

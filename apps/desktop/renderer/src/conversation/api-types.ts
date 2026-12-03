@@ -55,6 +55,8 @@ export type SceneLayerMode = 'background' | 'full_scene';
 export interface ScenePlanView {
   description: string;
   finalPrompt?: string;
+  negativePrompt?: string;
+  negativePromptSource?: 'snapshot' | 'role';
   rawPrompt?: boolean;
   layerMode: SceneLayerMode;
   startSegmentId: string;

@@ -112,7 +112,8 @@ const model = { async *stream(req) {
       spriteAssetId: input.sprites[i % input.sprites.length].spriteAssetId, voiceEmotion: s.kind === "speech" ? "轻声聊天" : null })) });
   } else if (req.system.includes("过场图规划器")) {
     const input = JSON.parse(req.messages.at(-1).content);
-    reply = JSON.stringify({ description: "窗边的旧木桌上放着一只蓝色玻璃杯，窗外是雨中的山坡。", draw: true,
+    reply = JSON.stringify({ scene: "窗边的旧木桌上放着一只蓝色玻璃杯，窗外是雨中的山坡。", characterActions: [],
+      composition: "中景，玻璃杯在画面左侧，山坡延伸至右侧远景。", lighting: "雨中自然光照亮杯口与桌沿。", draw: true,
       layerMode: input.requestedLayerMode ?? "background", startSegmentId: input.segments[0].segmentId, endSegmentId: input.segments.at(-1).segmentId });
   }
   yield { type: "text_delta", text: reply }; yield { type: "completed", stopReason: "stop" };

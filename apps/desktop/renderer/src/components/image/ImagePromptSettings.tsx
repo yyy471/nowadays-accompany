@@ -9,6 +9,7 @@ type GuardDelete = <T>(action: () => Promise<T>, verb?: string) => Promise<T>;
 type Props = {
   roleId: string;
   form: ImageForm;
+  defaultNegativePrompt: string;
   outfits: Outfit[];
   busy: boolean;
   anchorBusyKey: string;
@@ -27,6 +28,7 @@ type Props = {
 export function ImagePromptSettings({
   roleId,
   form,
+  defaultNegativePrompt,
   outfits,
   busy,
   anchorBusyKey,
@@ -161,15 +163,16 @@ export function ImagePromptSettings({
       )}
     </section>}
 
-    <Field label="负向提示词" error={fieldError('negativePrompt')} hint={form.modelType === 'text2img'
-      ? '每次生图都会使用。适合填写水印、模糊等通用问题；发型和穿着留给剧情决定。'
-      : '可以留空，也可以写下希望画面避开的细节。'}>
-      <Input
+    <Field label="负向提示词" error={fieldError('negativePrompt')} hint="用于此角色的生图。清空后可按空值保存。">
+      <Textarea
         value={form.negativePrompt}
+        rows={3}
         maxLength={2000}
-        placeholder="nsfw, worst quality, bad anatomy, watermark, jpeg artifact"
         onChange={event => onPatch({ negativePrompt: event.target.value })}
       />
     </Field>
+    {defaultNegativePrompt && form.negativePrompt !== defaultNegativePrompt && <Button
+      size="sm" variant="ghost" disabled={busy}
+      onClick={() => onPatch({ negativePrompt: defaultNegativePrompt })}>恢复默认负向提示词</Button>}
   </>;
 }

@@ -33,6 +33,7 @@ export interface ImageServiceSummary {
 
 export interface ImageSettingsViewPayload {
   settings: ImageSettingsView | null;
+  defaultNegativePrompt?: string;
   service: ImageServiceSummary | null;
   configured: boolean;
 }
@@ -82,7 +83,7 @@ const MIN_SIZE = 256;
 const MAX_SIZE = 2048;
 const SIZE_STEP = 16;
 
-export function createImageForm(settings: ImageSettingsView | null | undefined): ImageForm {
+export function createImageForm(settings: ImageSettingsView | null | undefined, defaultNegativePrompt = ""): ImageForm {
   const source: Partial<ImageSettingsView> = settings ?? {};
   return {
     serviceId: source.serviceId ?? "",
@@ -91,7 +92,7 @@ export function createImageForm(settings: ImageSettingsView | null | undefined):
     autoCooldownMinutes: source.autoCooldownMinutes ?? 30,
     modelPath: source.modelPath ?? "",
     basePrompt: source.basePrompt ?? "",
-    negativePrompt: source.negativePrompt ?? "",
+    negativePrompt: source.negativePrompt ?? defaultNegativePrompt,
     outfitPrompts: { ...(source.outfitPrompts ?? {}) },
     width: source.width ?? 1024,
     height: source.height ?? 1024,

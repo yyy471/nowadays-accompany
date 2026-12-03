@@ -711,7 +711,7 @@ export function useWindowSession({
     return true;
   }, [emit, requestReveal]);
 
-  const requestScene = useCallback((messageId: string, mode: SceneLayerMode, options?: { prompt?: string }): void => {
+  const requestScene = useCallback((messageId: string, mode: SceneLayerMode, options?: { prompt?: string; negativePrompt?: string }): void => {
     const targetRole = roleRef.current;
     const targetWindow = state.current.windowId;
     if (!targetRole || !targetWindow || !state.current.sceneImagesAvailable) return;
@@ -729,6 +729,7 @@ export function useWindowSession({
         idempotencyKey: makeUuid(),
         layerMode: mode,
         ...(customPrompt ? { prompt: customPrompt } : {}),
+        ...(options?.negativePrompt === undefined ? {} : { negativePrompt: options.negativePrompt.trim() }),
       }
     }).then(result => {
       if (state.current.generation !== generation || roleRef.current !== targetRole || state.current.windowId !== targetWindow) return;

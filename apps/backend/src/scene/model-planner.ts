@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { RoleAccess } from "../application/role/role-access.js";
 import type { CredentialResolver } from "../application/resources/credential-resolver.js";
 import type { ModelBindingResolver, ResolvedModelBinding } from "../application/resources/model-binding-resolver.js";
@@ -435,15 +436,14 @@ export function buildSceneImagePlanPrompt(
     "你是对话演出的过场图规划器，为角色的一条已保存回复规划一张插画。",
     ...(input.textAnchors ? [
       "画法由系统固定。textAnchors 是主角色的默认外貌与目标回复的默认服饰，旧锚点里的画风词不用。previousScene 是同窗口较早画面的出镜记录，不能据此让人物自动入镜。",
-      "full_scene 须增加 cast 数组，每人一项，按主体优先排序。例如 [{\"name\":\"小宁\",\"appearance\":\"琥珀瞳，黑色短发\",\"clothing\":\"穿蓝衬衫\"}]。无具体人物时可为 []。远景无名人群和动物写在 description。",
-      "按所选句段列出实际出镜者，配角各有自己的外貌和服装。外貌和服饰写完整现状。尽量原样保留已有的五官、瞳色、发色和标志性细节。沿用前文中仍有效的变化，新发生的剪发、扎发、换装等只替换对应细节。留意目标服饰 ID 与上次不同的情况。动作、表情、机位与光线每幅重新判断。",
-      "description 只写本镜头可见内容，交代谁在哪里做什么、表情、景别、前中远景的相对位置与大小、光线和天气。构图给关键动作留足画幅。不要再复述人物锚点或指定画风。",
+      'full_scene 须增加 cast 数组，每位具体出镜者一项，按主体优先，使用 {"name":"姓名","appearance":"当前外貌","clothing":"当前服饰"}。无具体人物时用 []。characterActions 使用与 cast 相同的姓名，每人恰好一项。远景无名人群和动物写在 scene。',
+      "按景别保留外貌与穿着中可辨认的锚点。写清五官、瞳色、发根至发尾的色彩、发型、发饰位置，以及服饰层次、面料、装饰所在部位。沿用仍有效的变化，剪发、扎发、换装只替换对应细节。留意目标服饰 ID，按本镜头重新判断动作、表情、机位与光线。",
     ] : [outfitLine, referenceLine]),
     ...(hasSnapshotPayload ? [
       "本轮附有 sceneSnapshot（窗口实时场景账本）。把它作为画面事实依据，规则：",
       "- 场景与环境锚定：优先依据 sceneSnapshot 中的地点、fixedAppearance（固定建筑风格与核心陈设，同一地点严禁随意改换装修布局）、光线天气与动态环境（lightingAndEnv），以及人物的相对站位、动作与手持物组织画面。",
       "- 穿着与临时变动：主角色以默认服饰（或 textAnchors.clothing）为底，叠加快照里的 appearanceDelta（如临时披风、脱掉外套、扎起马尾等）；在场配角沿用 sceneSnapshot.characterProfiles 中对应的稳定外貌与穿着。",
-      '- 第一人称视角优先：常规镜头默认采用第一人称主视角（POV），聚焦主角色及在场配角面对镜头的神态与互动，不把主角（kind="protagonist"）写入 cast；涉及直接触碰或递物时，可用前景局部（如伸出的手、伞沿、杯沿）表现互动。',
+      '- 第一人称视角优先：常规镜头默认采用第一人称主视角（POV），聚焦主角色及在场配角面对镜头的神态与互动，不把主角（kind="protagonist"）写入 cast；涉及直接触碰或递物时，在 composition 描述必要的前景局部（如伸出的手、伞沿、杯沿）。',
       "- 特殊双人镜头：只有当本轮剧情确需双人同框才能成立时（如并肩远景、背后拥抱、双人剪影或用户明确要求同框）：若 sceneSnapshot 中没有 protagonistAppearance，主角只能以背影、侧影、剪影或局部肩背／手部入画，严禁凭空编造主角正脸，也不得把未提供外貌的主角写入 cast；若 protagonistAppearance 非空（或本轮对话明确交代了主角外貌衣着），才可按该外貌写入 cast。",
       ...(input.trigger === "auto" &&
       snapshot !== null &&
@@ -454,16 +454,20 @@ export function buildSceneImagePlanPrompt(
           ]
         : []),
     ] : []),
-    "只输出 JSON 对象，不要代码块和解释，格式：",
-    input.textAnchors
-      ? '{"description":"本镜头","cast":[{"name":"出镜者","appearance":"当前外貌","clothing":"当前服饰"}],"layerMode":"background|full_scene","startSegmentId":"...","endSegmentId":"..."}；纯背景省略 cast。'
-      : '{"description":"...","layerMode":"background|full_scene","startSegmentId":"...","endSegmentId":"..."}',
+    "先选定目标回复里一个可画的瞬间。对话正文只作剧情资料，四个镜头字段描述同一帧。",
+    "只输出 JSON 对象，不要代码块和解释。用以下字段：",
+    '{"scene":"场景","characterActions":[{"name":"姓名","position":"站位","action":"可见动作","expression":"表情","gaze":"视线","holding":"手持物"}],"composition":"镜头与构图","lighting":"光照","layerMode":"background|full_scene","startSegmentId":"...","endSegmentId":"..."}',
+    "纯背景的 characterActions 返回 [] 并省略 cast。无具体出镜者时 characterActions 也可为 []。动作项中没有素材支撑的表情、视线或手持物可省略。",
     ...(input.trigger === "auto" ? [
       "这是自动判图。结合前文判断本轮是否确有明显场景变化或值得纪念且能够用画面表达的情节。",
       '普通闲聊、重复场景请返回 {"draw":false,"reason":"本轮具体原因"}。值得画时在上述方案增加 "draw":true。',
     ] : []),
     "规则：",
-    "- description 用中文描述画面主体、动作、环境、光线、构图和氛围，不写台词，不出现文字、字幕、对话气泡或界面元素，不超过 800 字。",
+    "- scene 写地点、固定陈设、关键道具与前中远景层次。沿用同一地点的场景账本，把细节落到具体物体。",
+    "- characterActions 逐人描述身体朝向、重心、视线和动作对象。关键手部动作写清人物自己的左手或右手、在画面哪一侧、与什么物件接触。",
+    "- composition 写景别、视点、主体位置和画面占比。有 canvas 时按实际宽高构图。全身镜头明确头顶和鞋底与画面边缘之间留出哪一块环境，给脸和关键动作留足画幅。人物是视觉中心的镜头，背景保留可信结构并降低对比度和清晰度。",
+    "- lighting 写主光源、方向、色调、软硬与具体受光部位，例如窗边侧光形成发梢轮廓光，柔和阴影保留针织袖口纹理。",
+    "- 四个镜头字段合计控制在 1600 字以内，重点展开会影响画面的可见细节。画风由系统提供，只写可见内容，不写台词、字幕、气泡、界面元素或心理独白。",
     layerRule,
     "- startSegmentId 与 endSegmentId 必须来自给出的句段，区间首尾都包含，顺序有效，并尽量覆盖画面所对应的情节。",
     "- 区间之外的内容不要画进同一张图。",
@@ -471,6 +475,7 @@ export function buildSceneImagePlanPrompt(
   const user = JSON.stringify({
     reply: truncate(input.content, MAX_CONTENT_CHARS),
     requestedLayerMode: input.requestedLayerMode,
+    ...(input.canvas ? { canvas: input.canvas } : {}),
     outfit: {
       name: input.outfit.name,
       description: input.outfit.description,
@@ -502,20 +507,45 @@ export interface ParsedSceneImagePlan {
   endSegmentId: string | null;
 }
 
+const shotTextSchema = z.string().trim().min(1).max(2000);
+const optionalActionDetail = z.string().trim().max(500).optional();
+const sceneShotSchema = z.object({
+  scene: shotTextSchema,
+  characterActions: z.array(z.object({
+    name: z.string().trim().min(1).max(100),
+    position: shotTextSchema,
+    action: shotTextSchema,
+    expression: optionalActionDetail,
+    gaze: optionalActionDetail,
+    holding: optionalActionDetail,
+  })).max(16),
+  composition: shotTextSchema,
+  lighting: shotTextSchema,
+});
+
 /** 容错解析：允许代码块包裹和前后解释文字，其余字段严格校验。 */
 export function parseSceneImagePlanOutput(
   text: string,
 ): ParsedSceneImagePlan | null {
   const record = parsePlanObject(text);
   if (!record) return null;
-  const description = nonEmptyString(record.description);
-  if (!description) return null;
+  const shot = sceneShotSchema.safeParse(record);
+  if (!shot.success) return null;
   const cast = sceneCastSchema.optional().safeParse(record.cast);
   if (!cast.success) return null;
+  const { scene, characterActions, composition, lighting } = shot.data;
+  const layerMode = record.layerMode === "background" || record.layerMode === "full_scene" ? record.layerMode : null;
+  const names = new Set(characterActions.map(entry => entry.name));
+  if (names.size !== characterActions.length) return null;
+  if (layerMode === "background" && (names.size > 0 || cast.data?.length)) return null;
+  if (cast.data && (cast.data.length !== names.size || new Set(cast.data.map(person => person.name)).size !== names.size
+    || cast.data.some(person => !names.has(person.name)))) return null;
+  const actions = characterActions.map(({ name, position, action, expression, gaze, holding }) =>
+    [name, position, action, expression, gaze, holding].filter(Boolean).join("，"));
   return {
-    description,
+    description: [scene, ...actions, composition, lighting].join("\n"),
     ...(cast.data === undefined ? {} : { cast: cast.data }),
-    layerMode: record.layerMode === "background" || record.layerMode === "full_scene" ? record.layerMode : null,
+    layerMode,
     startSegmentId: nonEmptyString(record.startSegmentId),
     endSegmentId: nonEmptyString(record.endSegmentId),
   };

@@ -29,6 +29,9 @@ export const SCENE_IMAGE_TERMINAL_STATUSES: readonly SceneImageStatus[] = [
   "failed",
 ];
 
+// 可重新提交最大出镜人数下已经拼装的完整提示词。
+export const MAX_SCENE_IMAGE_REDRAW_PROMPT_CHARS = 64_000;
+
 /** 本镜头实际入画的人物。服饰跟随同一人保存，防止多人画面串衣。 */
 export const sceneCastSchema = z.array(z.object({
   name: z.string().trim().min(1).max(100),
@@ -41,6 +44,9 @@ export interface SceneImagePlanRecord {
   description: string;
   /** 实际送往生图服务的完整正向提示词，供重绘弹窗预填并支持手工微调。 */
   finalPrompt?: string;
+  /** 从任务快照恢复的负向词，旧记录可回退到当前角色配置。 */
+  negativePrompt?: string;
+  negativePromptSource?: "snapshot" | "role";
   /** 为 true 时跳过模板拼接，直接使用 finalPrompt/description 原样生图。 */
   rawPrompt?: boolean;
   cast?: SceneCast;
@@ -130,6 +136,7 @@ export interface SceneImagePlannerInput {
     previousScene: { cast: SceneCast; sequence: number; outfitId: string | null } | null;
   };
   requestedLayerMode: SceneImageLayerMode | null;
+  canvas?: { width: number; height: number };
   /** 窗口场景账本快照；未启用场景账本或旧数据缺失时为空。 */
   sceneSnapshot?: SceneImageSnapshotContext | null;
 }

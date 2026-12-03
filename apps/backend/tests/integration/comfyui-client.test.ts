@@ -939,9 +939,16 @@ test("文生图按出镜人替换外貌和服饰，历史重画与另一窗口�
   const comfy = await startFakeComfy();
   t.after(() => comfy.close());
   const cast = [
-    { name: "阿澄", appearance: "琥珀瞳，高马尾", clothing: "红雨衣" },
+    { name: "阿澄", appearance: "琥珀色虹膜带细密放射纹，高马尾由深棕过渡到铜色", clothing: "红色亚光雨衣，袖口有白色铃兰刺绣" },
     { name: "同行者", appearance: "黑色短发", clothing: "蓝外套" },
   ];
+  const scene = "热气球驶过雨后麦田，近处是吊篮藤条，远处的村庄笼着薄雾。";
+  const characterActions = [
+    { name: "阿澄", position: "坐在吊篮左侧", action: "右手举过肩膀，左手握住吊篮边缘", expression: "微笑", gaze: "望向远处村庄" },
+    { name: "同行者", position: "坐在吊篮右侧", action: "左手抬起挥手" },
+  ];
+  const composition = "竖幅双人中景，脸和双手最清楚，村庄细节保留、对比度略低。";
+  const lighting = "左侧薄云透过的暖光照亮发梢和袖口刺绣，篮内保留柔和阴影。";
   const previousScenes: unknown[] = [];
   const fixture = createFixtureWithModel({
     async *stream(request) {
@@ -949,8 +956,9 @@ test("文生图按出镜人替换外貌和服饰，历史重画与另一窗口�
       if (request.system.includes("过场图规划器")) {
         const data = JSON.parse(request.messages[0]!.content);
         assert.equal(data.textAnchors.appearance, "橘色披发，旧厚涂画风");
+        assert.deepEqual(data.canvas, { width: 768, height: 1024 });
         previousScenes.push(data.textAnchors.previousScene?.cast ?? null);
-        text = JSON.stringify({ description: "两人坐在热气球吊篮里举手，俯瞰麦田与村庄。", cast,
+        text = JSON.stringify({ scene, characterActions, composition, lighting, cast,
           layerMode: "full_scene", startSegmentId: data.segments[0].segmentId, endSegmentId: data.segments.at(-1).segmentId });
       }
       yield { type: "text_delta", text };
@@ -961,7 +969,7 @@ test("文生图按出镜人替换外貌和服饰，历史重画与另一窗口�
   const { app, roleId, windowId } = fixture;
   const service = app.services.imageServices.create({ name: "文生图测试", config: { protocol: "comfyui", baseUrl: comfy.baseUrl } });
   app.services.sceneImageSettings.save(roleId, sceneImageSettingsSchema.parse({
-    modelType: "text2img", modelPath: "moss", serviceId: service.serviceId, basePrompt: "橘色披发，旧厚涂画风",
+    modelType: "text2img", modelPath: "moss", serviceId: service.serviceId, basePrompt: "橘色披发，旧厚涂画风", width: 768, height: 1024,
   }));
   async function addReply(window: string) {
     app.conversation.submitMessage(roleId, window, { content: "出发吧", sourcePlatform: "nowadays", submissionId: randomUUID() });
@@ -979,8 +987,10 @@ test("文生图按出镜人替换外貌和服饰，历史重画与另一窗口�
   await draw(windowId, first);
   const submitted = comfy.workflows.at(-1) as Record<string, { inputs: { text: string } }>;
   assert.deepEqual(submitted["4"]!.inputs.text.split("\n"), [
-    SCENE_PAINTING_STYLE, "阿澄，琥珀瞳，高马尾；同行者，黑色短发。" + CHARACTER_PAINTING_STYLE,
-    "阿澄，红雨衣；同行者，蓝外套", "两人坐在热气球吊篮里举手，俯瞰麦田与村庄。",
+    SCENE_PAINTING_STYLE, `阿澄，${cast[0]!.appearance}；同行者，黑色短发。` + CHARACTER_PAINTING_STYLE,
+    `阿澄，${cast[0]!.clothing}；同行者，蓝外套`, scene,
+    "阿澄，坐在吊篮左侧，右手举过肩膀，左手握住吊篮边缘，微笑，望向远处村庄",
+    "同行者，坐在吊篮右侧，左手抬起挥手", composition, lighting,
   ]);
   await draw(windowId, await addReply(windowId));
   await draw(windowId, first);
@@ -2039,7 +2049,7 @@ test("JSON responses reject an oversized declared length before reading", { time
   }
 });
 
-test("scene image persists finalPrompt and rawPrompt override bypasses planning and templating", { timeout: 60_000 }, async () => {
+test("scene image persists both submitted prompts and keeps redraw overrides scoped to the task", { timeout: 60_000 }, async () => {
   let plannerCalls = 0;
   const fixed = new FixedSceneImagePlanner();
   const planner: SceneImagePlannerPort = {
@@ -2051,7 +2061,10 @@ test("scene image persists finalPrompt and rawPrompt override bypasses planning 
   const context = await setup({ sceneImagePlanner: planner });
   try {
     const roleBase = `/v1/roles/${context.fixture.roleId}/scene-image`;
-    await api(context.base, "PUT", roleBase, settingsBody(context));
+    const defaultNegativePrompt = "low quality, blurry, low resolution, bad anatomy, extra fingers, missing fingers, fused fingers, extra arms, extra legs, duplicated character, deformed hands, asymmetrical eyes, distorted face, unnatural body proportions, stiff pose, poorly drawn clothes, simple flat background, messy composition, excessive bloom, harsh shadows, oversaturated colors, plastic skin, 3d render, photorealism, chibi proportions, text, watermark, signature, cropped head, cropped feet";
+    await api(context.base, "PUT", roleBase, settingsBody(context, { negativePrompt: undefined }));
+    const config = await api(context.base, "GET", roleBase);
+    assert.equal(config.body.defaultNegativePrompt, defaultNegativePrompt);
     const replyId = await createReply(context);
 
     const first = await api(
@@ -2077,6 +2090,9 @@ test("scene image persists finalPrompt and rawPrompt override bypasses planning 
     assert.ok(firstSentPrompt.includes(SCENE_PAINTING_STYLE));
     assert.equal(finishedFirst.plan?.finalPrompt, firstSentPrompt);
     assert.equal(finishedFirst.plan?.rawPrompt, undefined);
+    assert.equal(firstSubmitted["5"]?.inputs.text, defaultNegativePrompt);
+    assert.equal(finishedFirst.plan?.negativePrompt, defaultNegativePrompt);
+    assert.equal(finishedFirst.plan?.negativePromptSource, "snapshot");
 
     const badBlank = await api(
       context.base,
@@ -2086,12 +2102,12 @@ test("scene image persists finalPrompt and rawPrompt override bypasses planning 
     );
     assert.equal(badBlank.status, 400);
 
-    const customPrompt = "用户手改正向提示词：黄昏书桌前，一盏琥珀台灯";
+    const customPrompt = "用户手改正向提示词：黄昏书桌前，一盏琥珀台灯\n" + "书架保留黄铜标签和木纹。".repeat(750);
     const second = await api(
       context.base,
       "POST",
       `/v1/roles/${context.fixture.roleId}/windows/${context.fixture.windowId}/messages/${replyId}/scene-images`,
-      { idempotencyKey: "custom-prompt-1", layerMode: "full_scene", prompt: customPrompt },
+      { idempotencyKey: "custom-prompt-1", layerMode: "full_scene", prompt: customPrompt, negativePrompt: "" },
     );
     assert.equal(second.status, 201);
     const secondTask = second.body.task as SceneImageTaskRecord;
@@ -2111,6 +2127,30 @@ test("scene image persists finalPrompt and rawPrompt override bypasses planning 
 
     const secondSubmitted = context.comfy.workflows.at(-1) as Record<string, { inputs: Record<string, unknown> }>;
     assert.equal(String(secondSubmitted["4"]?.inputs.text ?? ""), customPrompt, "手工提示词应原样送入 ComfyUI，不得二次拼接风格模板");
+    assert.equal(secondSubmitted["5"]?.inputs.text, "");
+    assert.equal(finishedSecond.plan?.negativePrompt, "");
+
+    const thirdNegative = "excessive grain, motion blur";
+    const third = await api(
+      context.base,
+      "POST",
+      `/v1/roles/${context.fixture.roleId}/windows/${context.fixture.windowId}/messages/${replyId}/scene-images`,
+      { idempotencyKey: "replan-prompt", layerMode: "full_scene", negativePrompt: thirdNegative },
+    );
+    assert.equal(third.status, 201);
+    await context.fixture.app.services.sceneImages.waitForIdle(context.fixture.roleId);
+    assert.equal(plannerCalls, 2);
+    const thirdSubmitted = context.comfy.workflows.at(-1) as Record<string, { inputs: Record<string, unknown> }>;
+    assert.equal(thirdSubmitted["5"]?.inputs.text, thirdNegative);
+    const { app, roleId, windowId } = context.fixture;
+    assert.equal(app.services.sceneImageSettings.get(roleId).settings?.negativePrompt, defaultNegativePrompt);
+    await api(context.base, "PUT", roleBase, settingsBody(context, { negativePrompt: "" }));
+    assert.equal(app.services.sceneImageSettings.get(roleId).settings?.negativePrompt, "");
+    assert.equal(app.services.sceneImages.getTask(roleId, windowId, firstTask.taskId).plan?.negativePrompt, defaultNegativePrompt);
+    withStorage(context.fixture, storage => storage.business.db.prepare("UPDATE scene_image_tasks SET config_json = NULL WHERE task_id = ?").run(firstTask.taskId));
+    const legacyPlan = app.services.sceneImages.getTask(roleId, windowId, firstTask.taskId).plan;
+    assert.equal(legacyPlan?.negativePromptSource, "role");
+    assert.equal(legacyPlan?.negativePrompt, "");
   } finally {
     await context.close();
   }

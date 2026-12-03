@@ -311,7 +311,7 @@ export function ImagePanel({
       if (!activeLoad || isStale(token)) return;
       setOutfits(wardrobe.items);
       setPreviewOutfitId(prev => prev && !wardrobe.items.some(item => item.outfitId === prev) ? '' : prev);
-      const baseForm = createImageForm(config.settings);
+      const baseForm = createImageForm(config.settings, config.defaultNegativePrompt);
       if (!config.settings) {
         for (const outfit of wardrobe.items) {
           if (outfit.imagePrompt) baseForm.outfitPrompts[outfit.outfitId] = outfit.imagePrompt;
@@ -376,7 +376,7 @@ export function ImagePanel({
         setForms(previous => {
           const { form: draft, savedForm: baseline } = previous;
           if (baseline === null) {
-            const initial = syncImageFormServices(createImageForm(config.settings), available.items);
+            const initial = syncImageFormServices(createImageForm(config.settings, config.defaultNegativePrompt), available.items);
             return { form: initial, savedForm: initial };
           }
           if (draft.serviceId !== baseline.serviceId) return previous;
@@ -602,7 +602,7 @@ export function ImagePanel({
       ), '保存生图配置', false);
       if (isStale(token)) return;
       setView(saved);
-      const persisted = createImageForm(saved.settings);
+      const persisted = createImageForm(saved.settings, saved.defaultNegativePrompt);
       setForms(previous => ({
         form: previous.form === submittedForm ? persisted : { ...previous.form, outfitPrompts: persisted.outfitPrompts },
         savedForm: persisted,
@@ -784,6 +784,7 @@ export function ImagePanel({
       <ImagePromptSettings
         roleId={roleId}
         form={form}
+        defaultNegativePrompt={view?.defaultNegativePrompt ?? ''}
         outfits={outfits}
         busy={busy}
         anchorBusyKey={anchorBusyKey}

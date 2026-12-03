@@ -229,6 +229,8 @@ export function sceneView(task: SceneTaskView, segmentsByMessage: Map<string, Se
     source: task.trigger,
     taskStatus: task.status,
     prompt: task.plan?.finalPrompt ?? task.plan?.description ?? null,
+    ...(task.plan?.negativePrompt !== undefined ? { negativePrompt: task.plan.negativePrompt } : {}),
+    ...(task.plan?.negativePromptSource ? { negativePromptSource: task.plan.negativePromptSource } : {}),
     planDescription: task.plan?.description ?? null,
     ...(task.plan?.rawPrompt ? { rawPrompt: true } : {}),
     errorCode: task.errorCode,

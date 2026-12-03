@@ -26,6 +26,7 @@ import {
 import { mergeModelUsage, type TokenUsageCallEvent } from "../../domain/token-usage.js";
 import {
   sceneImageSettingsSchema,
+  DEFAULT_SCENE_IMAGE_NEGATIVE_PROMPT,
   type AnchorPromptTarget,
   type SceneImageAnchorPromptResult,
   type SceneImagePreviewResult,
@@ -254,12 +255,13 @@ export class SceneImageSettingsService {
   get(roleId: string): SceneImageSettingsView {
     const settings = this.read(roleId);
     if (settings === null) {
-      return { settings: null, service: null, configured: false };
+      return { settings: null, service: null, configured: false, defaultNegativePrompt: DEFAULT_SCENE_IMAGE_NEGATIVE_PROMPT };
     }
     // 读取和修正配置不该依赖凭据可用；探测与生成再解析密钥。
     const service = this.imageServices.findRecord(settings.serviceId);
     return {
       settings,
+      defaultNegativePrompt: DEFAULT_SCENE_IMAGE_NEGATIVE_PROMPT,
       service:
         service === null
           ? null

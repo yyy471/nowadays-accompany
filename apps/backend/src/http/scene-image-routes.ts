@@ -22,6 +22,7 @@ export function registerSceneImageRoutes(
           idempotencyKey: body.idempotencyKey,
           ...(body.layerMode === undefined ? {} : { layerMode: body.layerMode }),
           ...(body.prompt === undefined ? {} : { prompt: body.prompt }),
+          ...(body.negativePrompt === undefined ? {} : { negativePrompt: body.negativePrompt }),
         },
       );
       return {

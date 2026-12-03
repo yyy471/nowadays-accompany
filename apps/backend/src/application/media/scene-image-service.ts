@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
-import { SceneImageNotSelected } from "../../domain/scene-image.js";
+import { MAX_SCENE_IMAGE_REDRAW_PROMPT_CHARS, SceneImageNotSelected } from "../../domain/scene-image.js";
 import { SceneImageSettingsStore } from "../../storage/media/scene-image-settings-store.js";
 import {
   AppError,
@@ -31,6 +31,7 @@ import type {
   SceneImageTaskRecord,
 } from "../../domain/scene-image.js";
 import { resolveEffectiveRolePreset } from "../../domain/dialogue-preset.js";
+import { sceneImageNegativePromptSchema } from "../../domain/scene-image-settings.js";
 import {
   filterSceneStateForSceneImage,
   isSceneLedgerEmpty,
@@ -58,7 +59,6 @@ import {
 const MAX_SCENE_IMAGE_BYTES = 32 * 1024 * 1024;
 const MAX_REFERENCE_BYTES = 8 * 1024 * 1024;
 const MAX_PROMPT_CHARS = 2000;
-const MAX_CUSTOM_PROMPT_CHARS = 8000;
 const MAX_ERROR_SUMMARY_CHARS = 500;
 const MAX_CONTEXT_MESSAGES = 4;
 const DEFAULT_GENERATION_TIMEOUT_MS = 180_000;
@@ -91,6 +91,7 @@ export interface RequestSceneImageInput {
   layerMode?: SceneImageLayerMode;
   /** 手工修改后的完整正向提示词；传入后跳过模型规划并原样送入生图。 */
   prompt?: string;
+  negativePrompt?: string;
 }
 
 export interface SceneImageRequestResult {
@@ -238,10 +239,12 @@ export class SceneImageService {
     }
     if (
       customPrompt !== undefined &&
-      customPrompt.length > MAX_CUSTOM_PROMPT_CHARS
+      customPrompt.length > MAX_SCENE_IMAGE_REDRAW_PROMPT_CHARS
     ) {
       throw new SceneImagePlanInvalidError("画面提示词过长");
     }
+    const negativePrompt = sceneImageNegativePromptSchema.optional().safeParse(input.negativePrompt);
+    if (!negativePrompt.success) throw new SceneImagePlanInvalidError("负向提示词过长或无效");
     // 重放已有幂等请求不启动新的调用，即使服务维护中也应返回原任务。
     // 此处只读；真正创建时仍由 createTask 的事务与唯一索引兜底。
     const existing = this.roleAccess.withStore(roleId, (storage) => {
@@ -250,7 +253,10 @@ export class SceneImageService {
     });
     if (existing !== null) return { task: existing, duplicate: true };
     // 接收任务时就固定当前生图配置，规划期间修改模型或锚点不影响本次任务。
-    const config = this.generator.lock?.(roleId) ?? null;
+    const savedConfig = this.generator.lock?.(roleId) ?? null;
+    const config = savedConfig?.settings && negativePrompt.data !== undefined
+      ? { ...savedConfig, settings: { ...savedConfig.settings, negativePrompt: negativePrompt.data } }
+      : savedConfig;
     const release = this.mediaMaintenance?.claim('image', config?.settings?.serviceId, roleId);
     let result: SceneImageRequestResult;
     try { result = this.roleAccess.withStore(roleId, (storage) => {
@@ -783,6 +789,10 @@ export class SceneImageService {
                 segments,
                 outfit: outfitInput,
                 ...(prepared.textAnchors ? { textAnchors: prepared.textAnchors } : {}),
+                 ...(prepared.config?.settings ? { canvas: {
+                   width: prepared.config.settings.width,
+                   height: prepared.config.settings.height,
+                 } } : {}),
                 context,
                 requestedLayerMode:
                   task.trigger === "manual" ? task.layerMode : null,

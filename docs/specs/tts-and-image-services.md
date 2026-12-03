@@ -130,7 +130,7 @@
 3. **对话模型视觉提炼基础与服饰锚点提示词**（[scene-image-settings.ts](../../apps/backend/src/application/media/scene-image-settings.ts) · [model.ts](../../apps/backend/src/domain/model.ts) · [protocols.ts](../../apps/backend/src/model/protocols.ts) · [google-gemini.ts](../../apps/backend/src/model/google-gemini.ts) · [ImagePanel.tsx](../../apps/desktop/renderer/src/components/image/ImagePanel.tsx)）：
    - `ModelMessage`（`role: "user"`）支持可选多模态附件 `images: ModelImageAttachment[]`，在 `openai-chat`（`image_url` Data URI）、`openai-responses`（`input_image`）、`anthropic-messages`（`base64` `image`）与 `google-gemini`（`inlineData`）协议适配层统一序列化。
    - `POST /v1/roles/:roleId/scene-image/anchor-prompts` 按角色绑定的活跃对话模型（通过 `ModelBindingResolver` + `claim` / 维护锁保护）读取角色外观立绘（`target: "base"` 优先当前服饰主页立绘，其次任一主页立绘或差分；`target: "outfit"` 读取对应 `outfitId` 主页立绘或首张差分）或用户上传的单张参考图（上限 32 MiB，支持 PNG/JPEG/WebP），生成并清洗一行中文全角逗号分隔提示词；支持传入草稿中已有的 `previousPrompt` 供用户多次点击重生成并立刻在同页配合「测试生图」验证效果，结果仅写入前端草稿直至点击保存。
-   - 角色配置「模型 -> 生图」面板直接展示「服饰锚点提示词」卡片区（含立绘缩略图与生成/重生成/传参考图按钮），并将负向提示词、尺寸、步数、CFG、采样器、调度器与种子收敛在「生成参数」折叠区中。
+   - 角色配置「模型 → 生图」面板的「提示词」组展示服饰锚点提示词卡片（含立绘缩略图与生成／重生成／传参考图按钮）及负向提示词。尺寸、步数、CFG、采样器、调度器与种子位于「参数」组。
 
 ### 3.3 ComfyUI 工作流按节点类型打补丁与运行时回退策略
 
@@ -139,8 +139,8 @@
    - `applyWorkflowParams` 深拷贝工作流后按 `class_type`（而非写死节点 id）匹配打补丁，且**只修改节点 `inputs` 中已存在的键**，防止把未知键塞给自定义工作流引起 ComfyUI 400 校验错误：加载器优先级 `MOSSImageHFLoader.model_path` > `MOSSImageUNETLoader.unet_name` > `CheckpointLoaderSimple.ckpt_name` > `UNETLoader.unet_name`；采样器兼容 `KSampler` / `KSamplerAdvanced`（`seed` / `noise_seed`），并沿 `positive` / `negative` 连线追踪写入对应 `CLIPTextEncode.text`；尺寸写入首个含 `width`、`height` 的 `Empty*` 潜空间节点；输出优先使用指定 `outputNodeId` 否则查找 `SaveImage`。
 2. **提示词拼装与快照隔离**（[comfyui-generator.ts](../../apps/backend/src/scene/comfyui-generator.ts#L49-L259)）：
    - 文生图按 DL-193 以换行拼接画风、出镜人物、当前服饰和本镜头。**固定**的是柔细线稿、渐层上色、材质和空间深度的画法，以及有人物时眼睛、头发、皮肤和衣褶的画法。
-   - **随剧情变化**的是出镜者及其可见外貌、穿着和镜头。规划器以 `basePrompt` 与目标回复的服饰锚点为默认，结合前文逐人输出 `cast`，每人记录姓名、当前外貌和穿着。结果完整替换默认锚点。镜头段交代动作、表情、景别、物体位置与大小、环境和光照。背景图只拼画风与镜头。
-   - 设置页试画共用上述拼装器，使用草稿锚点和手填镜头。缺少对话模型的手动任务沿用固定规划兜底。负向提示词和采样参数沿用角色配置。
+   - **随剧情变化**的是出镜者及其可见外貌、穿着和镜头。规划器以 `basePrompt` 与目标回复的服饰锚点为默认，结合前文逐人输出 `cast`，保留可见的五官、头发、服装层次及材质等细节，结果完整替换默认锚点。DL-229 将镜头拆为 `scene`、`characterActions`、`composition`、`lighting`，由画布宽高辅助构图。场景交代陈设和空间层次，动作交代人物站位及与物件的接触，光照交代光源方向与具体受光部位。画风、人物及服饰后依序接入场景、动作、构图和光照。文生图中 `cast` 与逐人动作按姓名一一对应。纯背景省略人物外貌、服饰和动作。
+   - 设置页试画共用上述拼装器，使用草稿锚点和手填镜头。缺少对话模型的手动任务沿用固定规划兜底。角色配置允许自定义、清空或恢复 [DL-229 默认负向提示词](../161-digital-life-direction-decisions.md#dl-229-过场图分项规划与可编辑负向提示词补充-dl-193dl-228)。已保存的值原样保留。对话重画提交的 `negativePrompt` 覆盖该任务快照中的负向词，显式空字符串表示清空。采样参数沿用角色配置。
    - `ConfiguredSceneImageGenerator` 在角色**未配置**生图数据时回退占位生成器，以保留离线原型能力；一旦存在 `role_scene_image_settings`（或任务快照中锁定了配置），若服务被删除（`409 SCENE_IMAGE_NOT_CONFIGURED`）、停用（`409 IMAGE_SERVICE_DISABLED`）或执行前站址发生跨站变更（`409 SCENE_IMAGE_SERVICE_CHANGED`），必须明确失败，不得静默退回占位图。
 
 ---
