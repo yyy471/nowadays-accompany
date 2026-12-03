@@ -19,6 +19,23 @@ function patch(raw: unknown): SceneLedgerPatch {
   return sceneLedgerPatchSchema.parse(raw);
 }
 
+test("在场名单重列和瞬时动作保留本人造型，恢复可分步进行", () => {
+  const role = { name: "阿澄", kind: "role" };
+  const npc = { name: "小乔", kind: "npc" };
+  let state = createEmptyWindowSceneState("story");
+  const apply = (raw: unknown) => { state = mergeSceneLedgerPatch(state, patch(raw)).state; };
+  apply({ present: [{ ...role, appearanceDelta: "高马尾，已脱下开衫" }, { ...npc, appearanceDelta: "戴帽" }] });
+  apply({ upsertPresent: [{ name: role.name, action: "拨发" }] });
+  apply({ present: [npc, role] });
+  assert.deepEqual(state.present.map(p => p.appearanceDelta), ["戴帽", "高马尾，已脱下开衫"]);
+  apply({ upsertPresent: [{ name: role.name, appearanceDelta: "高马尾" }] });
+  assert.equal(state.present[1]?.appearanceDelta, "高马尾");
+  apply({ present: [{ ...npc }, { ...role, appearanceDelta: "" }] });
+  assert.deepEqual(state.present.map(p => p.appearanceDelta), ["戴帽", ""]);
+  apply({ present: [{ ...npc, kind: "role" }] });
+  assert.equal(state.present[0]?.appearanceDelta, "");
+});
+
 test("空账本按对话模式选择时钟，且除时钟与锁定区外视为空", () => {
   const chat = createEmptyWindowSceneState("chat");
   const story = createEmptyWindowSceneState("story");

@@ -1674,6 +1674,10 @@
 - 角色生图设置缺少负向提示词时，默认使用 `low quality, blurry, low resolution, bad anatomy, extra fingers, missing fingers, fused fingers, extra arms, extra legs, duplicated character, deformed hands, asymmetrical eyes, distorted face, unnatural body proportions, stiff pose, poorly drawn clothes, simple flat background, messy composition, excessive bloom, harsh shadows, oversaturated colors, plastic skin, 3d render, photorealism, chibi proportions, text, watermark, signature, cropped head, cropped feet`。角色配置支持编辑、清空和恢复默认。
 - 对话重画弹窗预填任务完整正向提示词及当时使用的负向提示词。旧任务缺少负向快照时显示当前角色配置。直接生图可修改两项提示词，重新调用模型时由模型重新规划正向提示词，两种重画均使用弹窗里的负向词，修改只影响本次任务。
 
+### DL-230 按剧情更新过场图人物造型（补充 DL-229）
+
+角色外貌与服饰锚点提供默认造型。规划器按人物、定格时刻和受影响的部位叠加已发生且仍有效的变化，输出完整可见的外貌和穿着。在场人物的持续变化随场景快照保存，拨发等瞬时动作单列。历史重画读取目标轮快照。
+
 ## 确认与变更记录
 
 | 日期 | 范围 | 记录 |
@@ -1985,6 +1989,7 @@
 | 2026-12-02 | DL-227（补充／修订 DL-182） | 用户确认加入按角色隔离的世界书 JSON 导入与导出：纸笺采用「书本清单 + 轻量条目清单（含搜索筛选与单开关）+ 三段式编辑弹窗」（1A、4A）；主动导入常规关键词条目默认「角色知道」，常驻/正则/选择条件保留并默认停用（2B）；取消每本 64 条最大条目数上限，保留 16 本、1800 字正文、1–16 关键词及单轮 6 条/4000 字注入边界，超长正文或不合条件条目不截断、跳过并在明细列出（3A）。 |
 | 2026-12-03 | DL-228（修订 DL-189、DL-215） | 用户确认本轮体验与视觉修正：1) 全局下拉框统一基于 `base-select` 的纸墨设计语言；2) 删除关系页底栏「打开角色配置」；3) 扩大对话页点击推进区域覆盖左侧立绘与下方输入/推进区，并支持空格键推进；4) 初次生图默认直接请求人物+背景、按任务阶段展示真实生成进度、消息末尾查看图标支持再次点击收起、左图右上角仅保留展开按钮；5) 「重新生成过场图」弹窗提供「使用／修改上次完整提示词直接生成（5A）」与「重新调用模型生成」双分支。 |
 | 2026-12-03 | DL-229（补充 DL-193、DL-228） | 用户确认开始按严格标准验收结构化过场图提示词，指定默认负向词并要求允许用户修改。 |
+| 2026-12-03 | DL-230 | 用户确认实施默认锚点随剧情变化的规划规则，并同步预设中的场景快照。 |
 
 ## 用户提供的参考底稿（未整体采纳）
 

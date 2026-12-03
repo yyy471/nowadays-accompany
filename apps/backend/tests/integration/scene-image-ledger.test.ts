@@ -255,6 +255,8 @@ test("场景快照提示词：固定样貌、穿着增量与在场配角入提�
   // 动态环境统一由 lightingAndEnv 承载，账本没有 dynamicObjects 字段。
   assert.match(prompt.system, /光线天气与动态环境（lightingAndEnv）/);
   assert.match(prompt.system, /appearanceDelta/);
+  assert.match(prompt.system, /只叠加已经发生且尚未撤销的变化/);
+  assert.match(prompt.system, /使用新服饰锚点/);
   assert.match(prompt.system, /第一人称主视角（POV）/);
   assert.match(prompt.system, /不把主角（kind="protagonist"）写入 cast/);
   assert.match(prompt.system, /背影、侧影、剪影/);
@@ -476,6 +478,7 @@ test("历史旧助手轮：即使后续轮次更换地点，仍只读该轮保�
               status: "present",
             },
           ],
+          upsertPresent: [{ name: "阿澄", kind: "role", appearanceDelta: "高马尾，已脱下开衫" }],
           changeFlags: { locationChanged: true, summary: "进入书房" },
         })}`,
       ),
@@ -499,6 +502,7 @@ test("历史旧助手轮：即使后续轮次更换地点，仍只读该轮保�
             outfitChanged: true,
             summary: "移到庭院并换上深蓝外套",
           },
+          upsertPresent: [{ name: "阿澄", appearanceDelta: "高马尾" }],
         })}`,
       ),
     ]),
@@ -527,6 +531,7 @@ test("历史旧助手轮：即使后续轮次更换地点，仍只读该轮保�
       ),
     );
     assert.equal(current.state.timeAndScene.location, "庭院");
+    assert.equal(current.state.present.find(p => p.name === "阿澄")?.appearanceDelta, "高马尾");
 
     const task = fixture.app.services.sceneImages.requestManual(
       fixture.roleId,
@@ -546,6 +551,7 @@ test("历史旧助手轮：即使后续轮次更换地点，仍只读该轮保�
 
     const input = planner.inputs.at(-1);
     assert.ok(input?.sceneSnapshot, "历史轮应读取该消息保存的快照");
+    assert.equal(input.sceneSnapshot.state.present.find(p => p.name === "阿澄")?.appearanceDelta, "高马尾，已脱下开衫");
     assert.equal(
       input.sceneSnapshot.state.timeAndScene.location,
       "书房",

@@ -103,10 +103,10 @@ export const BUILTIN_SCENE_GROUP_DETAILS: Record<
   present_and_spatial: {
     key: "present_and_spatial",
     label: BUILTIN_SCENE_GROUP_LABELS.present_and_spatial,
-    summary: "实时追踪在场人物站位、动作、手持物、心情与空间相对位置，支持局部增量更新。",
+    summary: "按人物记录站位、动作、手持物和持续的造型变化，供后续对话与过场图沿用。",
     writable: true,
-    fields: ["present / upsertPresent（姓名、身份、位置、动作、手持物品、即时外观变化、情绪神态、潜台词）", "removePresentNames（移除离场人）", "spatialRelations（人与物体的空间相对位置）"],
-    promptSample: "{\"upsertPresent\":[{\"name\":\"角色名\",\"kind\":\"role\",\"position\":\"窗边\",\"holding\":\"咖啡杯\"}],\"spatialRelations\":\"隔着书桌\"}",
+    fields: ["present / upsertPresent（姓名、身份、位置、动作、手持物品、情绪神态、潜台词）", "appearanceDelta（仍有效的外貌与穿着变化，省略沿用，空串恢复默认）", "removePresentNames（移除离场人）", "spatialRelations（人与物体的空间相对位置）"],
+    promptSample: "{\"upsertPresent\":[{\"name\":\"角色名\",\"kind\":\"role\",\"position\":\"窗边\",\"holding\":\"咖啡杯\",\"appearanceDelta\":\"头发已扎成高马尾，已脱下开衫\"}],\"spatialRelations\":\"隔着书桌\"}",
   },
   character_profiles: {
     key: "character_profiles",

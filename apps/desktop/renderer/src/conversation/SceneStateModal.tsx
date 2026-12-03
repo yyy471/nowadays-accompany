@@ -970,7 +970,7 @@ export function SceneStateModal({
                     <TextField label="位置与朝向" value={entry.position} disabled={editLocked} onChange={value => updatePresent(index, { position: value })} />
                     <TextField label="当前动作" value={entry.action} disabled={editLocked} onChange={value => updatePresent(index, { action: value })} />
                     <TextField label="手持或随身物品" value={entry.holding} disabled={editLocked} onChange={value => updatePresent(index, { holding: value })} />
-                    <TextField label="即时外观变化" value={entry.appearanceDelta} disabled={editLocked} onChange={value => updatePresent(index, { appearanceDelta: value })} />
+                    <TextField label="当前外貌与穿着变化" value={entry.appearanceDelta} disabled={editLocked} onChange={value => updatePresent(index, { appearanceDelta: value })} />
                     <TextField label="情绪与神态" value={entry.mood} disabled={editLocked} onChange={value => updatePresent(index, { mood: value })} />
                     <TextField label="潜台词或当前状态" value={entry.subtext} disabled={editLocked} onChange={value => updatePresent(index, { subtext: value })} />
                   </EntryCard>

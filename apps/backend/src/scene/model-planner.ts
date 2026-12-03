@@ -424,7 +424,7 @@ export function buildSceneImagePlanPrompt(
       ? `角色当前服饰：${outfitName}。`
       : `角色当前服饰：${outfitName}（${input.outfit.description}）。`;
   const referenceLine = input.outfit.hasCharacterReference
-    ? "整幅图可以使用已保存的服饰参考图，人物外观应与该服饰一致。"
+    ? "整幅图使用已保存的服饰参考图作为基础造型。把剧情中已经发生的外观变化明确写进镜头描述。"
     : "没有可用的服饰参考图，人物外观按服饰名称与描述保持连贯。";
   const layerRule =
     input.requestedLayerMode === null
@@ -437,12 +437,13 @@ export function buildSceneImagePlanPrompt(
     ...(input.textAnchors ? [
       "画法由系统固定。textAnchors 是主角色的默认外貌与目标回复的默认服饰，旧锚点里的画风词不用。previousScene 是同窗口较早画面的出镜记录，不能据此让人物自动入镜。",
       'full_scene 须增加 cast 数组，每位具体出镜者一项，按主体优先，使用 {"name":"姓名","appearance":"当前外貌","clothing":"当前服饰"}。无具体人物时用 []。characterActions 使用与 cast 相同的姓名，每人恰好一项。远景无名人群和动物写在 scene。',
-      "按景别保留外貌与穿着中可辨认的锚点。写清五官、瞳色、发根至发尾的色彩、发型、发饰位置，以及服饰层次、面料、装饰所在部位。沿用仍有效的变化，剪发、扎发、换装只替换对应细节。留意目标服饰 ID，按本镜头重新判断动作、表情、机位与光线。",
+      "textAnchors.appearance 与 textAnchors.clothing 只属于 textAnchors.roleName。若 previousScene.outfitId 与本次 outfitId 不同，使用新服饰锚点，只沿用仍适用于新衣物的穿着变化。发型按本人剧情延续。旧图自行添加的物件不构成剧情事实。",
+      "cast 每人写定格时完整可见的外貌与穿着，保留可辨认的瞳色、发色渐变、发型、发饰位置、服饰层次、面料和装饰。直接写最终造型，删除已替换的旧特征。",
     ] : [outfitLine, referenceLine]),
     ...(hasSnapshotPayload ? [
       "本轮附有 sceneSnapshot（窗口实时场景账本）。把它作为画面事实依据，规则：",
       "- 场景与环境锚定：优先依据 sceneSnapshot 中的地点、fixedAppearance（固定建筑风格与核心陈设，同一地点严禁随意改换装修布局）、光线天气与动态环境（lightingAndEnv），以及人物的相对站位、动作与手持物组织画面。",
-      "- 穿着与临时变动：主角色以默认服饰（或 textAnchors.clothing）为底，叠加快照里的 appearanceDelta（如临时披风、脱掉外套、扎起马尾等）；在场配角沿用 sceneSnapshot.characterProfiles 中对应的稳定外貌与穿着。",
+      "- 按姓名读取人物的 appearanceDelta，在场配角以本人 characterProfiles 的外貌和服饰为底。快照记录轮末状态；若选中的句段早于本轮某项变化，按句段先后还原那个瞬间。",
       '- 第一人称视角优先：常规镜头默认采用第一人称主视角（POV），聚焦主角色及在场配角面对镜头的神态与互动，不把主角（kind="protagonist"）写入 cast；涉及直接触碰或递物时，在 composition 描述必要的前景局部（如伸出的手、伞沿、杯沿）。',
       "- 特殊双人镜头：只有当本轮剧情确需双人同框才能成立时（如并肩远景、背后拥抱、双人剪影或用户明确要求同框）：若 sceneSnapshot 中没有 protagonistAppearance，主角只能以背影、侧影、剪影或局部肩背／手部入画，严禁凭空编造主角正脸，也不得把未提供外貌的主角写入 cast；若 protagonistAppearance 非空（或本轮对话明确交代了主角外貌衣着），才可按该外貌写入 cast。",
       ...(input.trigger === "auto" &&
@@ -455,6 +456,8 @@ export function buildSceneImagePlanPrompt(
         : []),
     ] : []),
     "先选定目标回复里一个可画的瞬间。对话正文只作剧情资料，四个镜头字段描述同一帧。",
+    "逐人核对造型：从默认外貌、服饰和仍有效的在场状态出发，结合前文与所选句段，只叠加已经发生且尚未撤销的变化。愿望、假设和未来打算不改变此刻造型。",
+    "扎发只改发型，保留发色和长度；剪短保留瞳色和发色；换上衣保留下装。披上外套保留下面可见的衣层；脱下的衣物从穿着中移除，按实际可见的去向写入 holding 或 scene。拨发、系扣的动作写入 characterActions。遮挡或裁切只影响可见范围，不代表已脱下或摘除。",
     "只输出 JSON 对象，不要代码块和解释。用以下字段：",
     '{"scene":"场景","characterActions":[{"name":"姓名","position":"站位","action":"可见动作","expression":"表情","gaze":"视线","holding":"手持物"}],"composition":"镜头与构图","lighting":"光照","layerMode":"background|full_scene","startSegmentId":"...","endSegmentId":"..."}',
     "纯背景的 characterActions 返回 [] 并省略 cast。无具体出镜者时 characterActions 也可为 []。动作项中没有素材支撑的表情、视线或手持物可省略。",

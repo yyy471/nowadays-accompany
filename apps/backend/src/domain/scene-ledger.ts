@@ -250,7 +250,9 @@ const sceneChangeFlagsPatchSchema = z.object({
  */
 export const sceneLedgerPatchSchema = z.object({
   timeAndScene: timeAndScenePatchSchema.optional(),
-  present: z.array(presentEntrySchema).max(MAX_SCENE_PRESENT).optional(),
+  present: z.array(presentEntrySchema.extend({
+    appearanceDelta: text(TEXT_LIMITS.presentAppearanceDelta).optional(),
+  })).max(MAX_SCENE_PRESENT).optional(),
   upsertPresent: z.array(presentEntryPatchSchema).max(MAX_SCENE_PRESENT).optional(),
   spatialRelations: text(TEXT_LIMITS.spatialRelations).optional(),
   characterProfiles: z.array(characterProfilePatchSchema).max(MAX_SCENE_PROFILES).optional(),
@@ -683,7 +685,13 @@ export function mergeSceneLedgerPatch(
       next.spatialRelations = patch.spatialRelations;
     }
     if (patch.present !== undefined) {
-      next.present = patch.present.map((entry) => ({ ...entry }));
+      // 重列在场名单时，省略持续造型沿用同一人物的记录，显式空串表示恢复。
+      next.present = patch.present.map((entry) => ({
+        ...entry,
+        appearanceDelta: entry.appearanceDelta ?? previous.present.find(
+          person => person.name === entry.name && person.kind === entry.kind,
+        )?.appearanceDelta ?? "",
+      }));
     }
     if (patch.upsertPresent !== undefined && patch.upsertPresent.length > 0) {
       const byName = new Map(next.present.map((entry) => [entry.name, entry]));
@@ -1030,7 +1038,7 @@ function formatPresentEntry(entry: WindowSceneState["present"][number]): string 
     entry.position,
     entry.action,
     entry.holding.length > 0 ? `手持${entry.holding}` : "",
-    entry.appearanceDelta,
+    entry.appearanceDelta.length > 0 ? `当前造型变化：${entry.appearanceDelta}` : "",
     entry.mood.length > 0 ? `情绪：${entry.mood}` : "",
     entry.subtext.length > 0 ? `潜台词：${entry.subtext}` : "",
   ]);

@@ -846,8 +846,8 @@ function buildSceneOutputInstructions(
     sample.timeAndScene = { storyTime: "傍晚", location: "书房", fixedAppearance: "靠窗有一张桌子" };
   }
   if (allowBuiltin("present_and_spatial")) {
-    sample.present = [
-      { name: "角色名", kind: "role", position: "窗边" },
+    sample.upsertPresent = [
+      { name: "角色名", kind: "role", position: "窗边", appearanceDelta: "头发已扎成高马尾，已脱下开衫" },
       { name: "用户", kind: "protagonist" },
     ];
     sample.spatialRelations = "隔着书桌";
@@ -896,6 +896,8 @@ function buildSceneOutputInstructions(
   if (allowBuiltin("present_and_spatial")) {
     rules.push(
       "present / upsertPresent 必须是对象数组（每项带 name，present.kind 只用 role、protagonist 或 npc；upsertPresent 只修改或新增提及的人并保留其余人，可用 removePresentNames 移除离场人）",
+      "用 upsertPresent 按姓名更新。appearanceDelta 写轮末仍有效的发型及穿着变化，action 写拨发、系扣等这一刻的动作。愿望、假设、遮挡不改变造型。脱下衣物后，如有明确去向，将其写入 holding 或 spatialRelations",
+      '未变时省略 appearanceDelta。发生变化时写齐此人仍有效的全部差异，例如已扎高马尾且脱下开衫，穿回开衫后只保留高马尾。全部恢复默认才写空字符串 ""',
     );
   }
   if (allowBuiltin("character_profiles")) {

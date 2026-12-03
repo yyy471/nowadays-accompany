@@ -380,7 +380,9 @@ test("首轮全量写入与次轮增量合并：正文零残留、Layer 4 仅一
     assert.equal(promptExample.invalidCount, 0);
     assert.equal(promptExample.patches.length, 1, "账本示例必须通过实际流式解析器");
     assert.equal(promptExample.patches[0]?.timeAndScene?.location, "书房");
-    assert.equal(promptExample.patches[0]?.present?.[0]?.kind, "role");
+    assert.equal(promptExample.patches[0]?.upsertPresent?.[0]?.kind, "role");
+    assert.equal(promptExample.patches[0]?.upsertPresent?.[0]?.appearanceDelta, "头发已扎成高马尾，已脱下开衫");
+    assert.match(firstRequest.turnContext ?? "", /未变时省略 appearanceDelta/);
     assert.equal(promptExample.patches[0]?.changeFlags?.locationChanged, true);
     const secondTurn = secondRequest.turnContext ?? "";
     assert.equal(
