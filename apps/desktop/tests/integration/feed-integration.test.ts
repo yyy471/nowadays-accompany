@@ -140,16 +140,17 @@ test("分享随活动分页更新，缺失不阻断其他动态且轮询无需�
 
 test("直接对话真实行动与非分享自主活动均可经 HTTP 接入 loadFeed", { timeout: 20_000 }, async () => {
   const model = new ScriptedChatModel([
-    // 轮次1-2：非分享自主活动（写日记、未调用 autonomy_share）
+    // 轮次1-2：非分享自主活动（自由生活：写日记 + 更新状态，均进入动态）
     [
       { type: "tool_call", callId: "auto-d-1", name: "diary_write", arguments: { content: "# 独自喝茶\n整理了一下书签。" } },
+      { type: "tool_call", callId: "auto-s-1", name: "state_update", arguments: { patch: { mood: "独处很放松" } } },
       { type: "completed", stopReason: "tool_calls" },
     ],
     [
       { type: "text_delta", text: "记好了。" },
       { type: "completed", stopReason: "stop" },
     ],
-    // 轮次3-4：直接对话真实行动（写日记 + 调整近况）
+    // 轮次3-4：直接对话真实行动（写日记 + 调整近况：仅日记入动态，对话状态更新不入动态）
     [
       { type: "tool_call", callId: "d-1", name: "diary_write", arguments: { content: "# 今晚微风\n出门走了一圈，心情放松。" } },
       { type: "tool_call", callId: "s-1", name: "state_update", arguments: { patch: { mood: "充实的一天" } } },
@@ -157,6 +158,15 @@ test("直接对话真实行动与非分享自主活动均可经 HTTP 接入 load
     ],
     [
       { type: "text_delta", text: "已经记到日记和近况里了。" },
+      { type: "completed", stopReason: "stop" },
+    ],
+    // 轮次5-6：直接对话仅更新状态，不产生对话行动卡片
+    [
+      { type: "tool_call", callId: "s-only", name: "state_update", arguments: { patch: { note: "仅对话状态改变" } } },
+      { type: "completed", stopReason: "tool_calls" },
+    ],
+    [
+      { type: "text_delta", text: "嗯，记在心里了。" },
       { type: "completed", stopReason: "stop" },
     ],
   ]);
@@ -192,17 +202,35 @@ test("直接对话真实行动与非分享自主活动均可经 HTTP 接入 load
       await new Promise(resolve => setTimeout(resolve, 40));
     }
 
+    // 再发一轮仅执行 state_update 的对话，等待模型回复完成
+    const submitStateOnly = await originalFetch(`${base}/v1/roles/${fixture.roleId}/windows/${fixture.windowId}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ content: "状态同步一下就好。", submissionId: "feed-int-chat-2", source: "nowadays" }),
+    });
+    assert.equal(submitStateOnly.status, 201);
+    const stateOnlyDeadline = Date.now() + 10_000;
+    while (Date.now() < stateOnlyDeadline) {
+      const msgs = (await (await originalFetch(`${base}/v1/roles/${fixture.roleId}/windows/${fixture.windowId}/messages`)).json()) as {
+        items: Array<{ content: string }>;
+      };
+      if (msgs.items.some(m => m.content.includes("记在心里了"))) break;
+      await new Promise(resolve => setTimeout(resolve, 40));
+    }
+
     const roles = ((await (await originalFetch(`${base}/v1/roles`)).json()) as { items: RoleListItem[] }).items
       .filter(role => role.roleId === fixture.roleId);
     globalThis.fetch = (input, init) => originalFetch(new URL(String(input), base), init);
     const feed = await loadFeed(roles, new AbortController().signal);
     const nonShareAct = feed.activities.find(item => item.sharedMessageId === null);
     assert.ok(nonShareAct);
-    assert.deepEqual(nonShareAct.actions?.map(item => item.label), ["写了日记《独自喝茶》"]);
+    const actLabels = nonShareAct.actions?.map(item => item.label) ?? [];
+    assert.ok(actLabels.includes("写了日记《独自喝茶》"));
+    assert.ok(actLabels.includes("更新了近况：「独处很放松」"));
     assert.equal(feed.dialogueActions.length, 1);
     const labels = feed.dialogueActions[0]!.actions.map(item => item.label);
     assert.ok(labels.includes("写了日记《今晚微风》"));
-    assert.ok(labels.includes("更新了近况：「充实的一天」"));
+    assert.equal(labels.some(l => l.includes("充实的一天") || l.includes("仅对话状态改变")), false);
   } finally {
     globalThis.fetch = originalFetch;
     await fixture.close();

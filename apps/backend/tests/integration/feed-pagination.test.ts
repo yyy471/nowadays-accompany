@@ -199,6 +199,24 @@ test("反思活动与直接对话行动通过 HTTP 正确投影、解析跨角�
       };
       makeDirect("闲聊问好", "2026-12-03T12:20:00.000Z");
 
+      const chatStateOnly = makeDirect("仅在对话中调整心情", "2026-12-03T12:22:00.000Z");
+      conversation.saveInternalToolReceipt({
+        executionId: chatStateOnly.exec.executionId,
+        windowId: fixture.windowId,
+        taskId: chatStateOnly.task.taskId,
+        stepKey: "s-chat-state",
+        toolName: "state_update",
+        purpose: "user_chat",
+        counted: false,
+        outcome: { status: "success", statePatch: { mood: "对话状态不应入动态" }, adaptedResult: { ok: true } },
+        now: "2026-12-03T12:22:01.000Z",
+      });
+      storage.business.commitExecution({
+        roleId: fixture.roleId,
+        executionId: chatStateOnly.exec.executionId,
+        stateVersionCommitted: storage.business.getRole(fixture.roleId).stateVersion,
+      });
+
       const d1 = makeDirect("帮我查查林汐的消息", "2026-12-03T12:25:00.000Z");
       const tc1 = storage.business.beginToolCall({
         roleId: fixture.roleId,
@@ -259,8 +277,12 @@ test("反思活动与直接对话行动通过 HTTP 正确投影、解析跨角�
     const p1 = await (await fetch(`${base}/feed/actions?limit=1&offset=1`)).json() as {
       items: Array<{ executionId: string; actions: Array<{ label: string }> }>;
     };
+    const allActions = await (await fetch(`${base}/feed/actions?limit=10`)).json() as {
+      items: Array<{ executionId: string }>;
+    };
     assert.equal(p0.items.length, 1);
     assert.equal(p1.items.length, 1);
+    assert.equal(allActions.items.length, 2);
     assert.deepEqual(p0.items[0]?.actions.map((a) => a.label), ["发起了扩展工程「sync-notes」"]);
     assert.deepEqual(p1.items[0]?.actions.map((a) => a.label), ["查阅了「林汐」的对话记录"]);
     assert.equal((await fetch(`${base}/feed/actions?offset=-1`)).status, 400);

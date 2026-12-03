@@ -75,7 +75,7 @@
 
 上述分页列表的 `offset` 范围为 `0..1_000_000_000`，按既有创建时间倒序分页。各页是独立读取，分页期间记录变化可能使结果重叠或暂时遗漏；动态页按标识去重并在后续刷新时重新读取。
 
-动态页读取角色的 `autonomy/wakes`、`autonomy/activities`、`tasks`（均带 `view=feed`）及 `feed/actions`。安排、活动与对话行动均在筛选可见记录后分页。`autonomy/activities?view=feed` 除已验证主动分享、明确安排与额度续接外，亦纳入包含具体有效行动的反思／共玩／观察等自主活动（`role-exchange:*` 除外），基于 `tool_calls`／`tool_results` 与内部工具回执投影结构化 `origin` 与 `actions` 列表（纯 `autonomy_schedule` 且无分享／无其他具体行动时不另建重复卡片）；内部唤醒指令、活动 `summary` 和任务 `goal` 由原业务接口保留。`GET /v1/roles/:roleId/feed/actions` 在非自主窗口且非 `autonomous` 执行上投影角色的具体可见行动（支持分页与跨角色姓名解析；忽略纯文本闲聊、纯内部只读查询与纯 `autonomy_schedule`）。活动正文通过 `sharedMessage` 返回，校验主窗口、助手发送状态、主动分享事件及所属活动；已软删除的分享不返回正文，若该活动来自明确安排、额度续接或包含具体行动，仍保留活动展示。角色导入与旧库回填沿用同一主动分享来源校验。普通活动列表可用 `includeSharedMessage=1` 附加已校验的分享原文，缺失时为 `null`。
+动态页读取角色的 `autonomy/wakes`、`autonomy/activities`、`tasks`（均带 `view=feed`）及 `feed/actions`。安排、活动与对话行动均在筛选可见记录后分页。`autonomy/activities?view=feed` 除已验证主动分享、明确安排与额度续接外，亦纳入包含具体有效行动的反思／共玩／观察等自主活动（`role-exchange:*` 除外），基于 `tool_calls`／`tool_results` 与内部工具回执投影结构化 `origin` 与 `actions` 列表（纯 `autonomy_schedule` 且无分享／无其他具体行动时不另建重复卡片）；内部唤醒指令、活动 `summary` 和任务 `goal` 由原业务接口保留。`GET /v1/roles/:roleId/feed/actions` 在非自主窗口且非 `autonomous` 执行上投影角色的具体可见行动（支持分页与跨角色姓名解析；忽略纯文本闲聊、纯内部只读查询、纯 `autonomy_schedule` 及对话中产生的 `state_update` 状态／服饰更新，后者仅在自由生活自主活动中保留）。活动正文通过 `sharedMessage` 返回，校验主窗口、助手发送状态、主动分享事件及所属活动；已软删除的分享不返回正文，若该活动来自明确安排、额度续接或包含具体行动，仍保留活动展示。角色导入与旧库回填沿用同一主动分享来源校验。普通活动列表可用 `includeSharedMessage=1` 附加已校验的分享原文，缺失时为 `null`。
 
 ### 2.3 本领域主要错误码（[errors.ts](../../apps/backend/src/domain/errors.ts#L17-L510)）
 

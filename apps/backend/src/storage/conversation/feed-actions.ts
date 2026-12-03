@@ -70,6 +70,12 @@ const VISIBLE_INTERNAL_NON_SCHEDULE_SQL = VISIBLE_INTERNAL_NON_SCHEDULE_TOOLS.ma
   (name) => `'${name}'`,
 ).join(", ");
 
+const VISIBLE_INTERNAL_WITHOUT_STATE_SQL = VISIBLE_INTERNAL_NON_SCHEDULE_TOOLS.filter(
+  (name) => name !== "state_update",
+)
+  .map((name) => `'${name}'`)
+  .join(", ");
+
 const IGNORED_RECORDED_SQL = IGNORED_RECORDED_TOOLS.map(
   (name) => `'${name}'`,
 ).join(", ");
@@ -87,9 +93,30 @@ const STATE_KEY_LABELS: Record<string, string> = {
 
 /**
  * 判断单个执行记录别名 `execAlias` 是否包含至少一条对用户有意义且非纯日程排程的行为。
- * 该 SQL 谓词与 `loadActionsByExecutionIds` 的投影规则保持一致，确保分页精准。
+ * `includeStateUpdate` 为 false 时过滤 `state_update`（对话期间状态变更不入动态，仅自由生活保留）。
  */
-export function visibleActionExistsSql(execAlias: string): string {
+export function visibleActionExistsSql(
+  execAlias: string,
+  options: { includeStateUpdate?: boolean } = {},
+): string {
+  const includeStateUpdate = options.includeStateUpdate ?? true;
+  const internalToolsSql = includeStateUpdate
+    ? VISIBLE_INTERNAL_NON_SCHEDULE_SQL
+    : VISIBLE_INTERNAL_WITHOUT_STATE_SQL;
+  const stateUpdateClause = includeStateUpdate
+    ? `
+         AND (
+           json_extract(s.payload_json, '$.toolName') <> 'state_update'
+           OR (
+             ${execAlias}.status = 'completed'
+             AND json_type(s.payload_json, '$.outcome.statePatch') = 'object'
+             AND EXISTS (
+               SELECT 1 FROM json_each(s.payload_json, '$.outcome.statePatch') je
+                WHERE je.key <> 'outfitReviewedOn'
+             )
+           )
+         )`
+    : "";
   return `(
     EXISTS (
       SELECT 1 FROM tool_calls tc
@@ -105,7 +132,7 @@ export function visibleActionExistsSql(execAlias: string): string {
          AND s.event_type = 'tool_result_saved'
          AND json_extract(s.payload_json, '$.internalStepKey') IS NOT NULL
          AND json_extract(s.payload_json, '$.status') = 'success'
-         AND json_extract(s.payload_json, '$.toolName') IN (${VISIBLE_INTERNAL_NON_SCHEDULE_SQL})
+         AND json_extract(s.payload_json, '$.toolName') IN (${internalToolsSql})
          AND NOT EXISTS (
            SELECT 1 FROM execution_stream_events newer
             WHERE newer.role_id = s.role_id
@@ -113,18 +140,7 @@ export function visibleActionExistsSql(execAlias: string): string {
               AND newer.event_type IN ('tool_started', 'tool_result_saved')
               AND newer.stream_event_id > s.stream_event_id
               AND json_extract(newer.payload_json, '$.internalStepKey') = json_extract(s.payload_json, '$.internalStepKey')
-         )
-         AND (
-           json_extract(s.payload_json, '$.toolName') <> 'state_update'
-           OR (
-             ${execAlias}.status = 'completed'
-             AND json_type(s.payload_json, '$.outcome.statePatch') = 'object'
-             AND EXISTS (
-               SELECT 1 FROM json_each(s.payload_json, '$.outcome.statePatch') je
-                WHERE je.key <> 'outfitReviewedOn'
-             )
-           )
-         )
+         )${stateUpdateClause}
          AND (
            json_extract(s.payload_json, '$.toolName') <> 'web_reading'
            OR json_extract(s.payload_json, '$.outcome.adaptedResult.kind') = 'web_reading'
@@ -139,21 +155,63 @@ export function visibleActionExistsSql(execAlias: string): string {
 
 /**
  * 判断单次执行记录 `executionId` 是否包含至少一条对用户有意义且非纯日程排程的行为。
+ * 未显式指定 `includeStateUpdate` 时，仅自主执行（自由生活）计入 `state_update`，直接对话执行排除 `state_update`。
  */
 export function hasExecutionVisibleAction(
   db: Database.Database,
   roleId: string,
   executionId: string,
+  options: { includeStateUpdate?: boolean } = {},
 ): boolean {
+  if (options.includeStateUpdate !== undefined) {
+    const row = db
+      .prepare(
+        `SELECT 1 AS hit
+           FROM executions x
+          WHERE x.role_id = ? AND x.execution_id = ?
+            AND (${visibleActionExistsSql("x", { includeStateUpdate: options.includeStateUpdate })})
+          LIMIT 1`,
+      )
+      .get(roleId, executionId) as { hit: number } | undefined;
+    return row !== undefined;
+  }
   const row = db
     .prepare(
       `SELECT 1 AS hit
          FROM executions x
-        WHERE x.role_id = ? AND x.execution_id = ? AND (${visibleActionExistsSql("x")})
+         LEFT JOIN windows w ON w.window_id = x.window_id AND w.role_id = x.role_id
+        WHERE x.role_id = ? AND x.execution_id = ?
+          AND (
+            (
+              (
+                x.trigger_type = 'autonomous'
+                OR COALESCE(w.source, '') = 'nowadays-autonomy'
+                OR EXISTS (
+                  SELECT 1 FROM autonomy_activities a
+                   WHERE a.execution_id = x.execution_id AND a.role_id = x.role_id
+                )
+              )
+              AND (${visibleActionExistsSql("x", { includeStateUpdate: true })})
+            )
+            OR (
+              x.trigger_type <> 'autonomous'
+              AND COALESCE(w.source, '') <> 'nowadays-autonomy'
+              AND NOT EXISTS (
+                SELECT 1 FROM autonomy_activities a
+                 WHERE a.execution_id = x.execution_id AND a.role_id = x.role_id
+              )
+              AND (${visibleActionExistsSql("x", { includeStateUpdate: false })})
+            )
+          )
         LIMIT 1`,
     )
     .get(roleId, executionId) as { hit: number } | undefined;
   return row !== undefined;
+}
+
+export interface LoadActionsOptions {
+  resolveRoleName?: ResolveRoleName;
+  includeStateUpdate?: boolean;
 }
 
 /**
@@ -163,8 +221,16 @@ export function loadActionsByExecutionIds(
   db: Database.Database,
   roleId: string,
   executionIds: readonly string[],
-  resolveRoleName?: ResolveRoleName,
+  resolveRoleNameOrOptions?: ResolveRoleName | LoadActionsOptions,
 ): Map<string, FeedActionItem[]> {
+  const resolveRoleName =
+    typeof resolveRoleNameOrOptions === "function"
+      ? resolveRoleNameOrOptions
+      : resolveRoleNameOrOptions?.resolveRoleName;
+  const includeStateUpdate =
+    typeof resolveRoleNameOrOptions === "function" || resolveRoleNameOrOptions === undefined
+      ? true
+      : (resolveRoleNameOrOptions.includeStateUpdate ?? true);
   const result = new Map<string, FeedActionItem[]>();
   const uniqueIds = [...new Set(executionIds.filter((id) => id.length > 0))];
   if (uniqueIds.length === 0) {
@@ -251,7 +317,7 @@ export function loadActionsByExecutionIds(
     if (toolName === "diary_write") {
       const id = stringVal(adapted?.diaryId);
       if (id) diaryIds.add(id);
-    } else if (toolName === "state_update" && row.execution_status === "completed") {
+    } else if (includeStateUpdate && toolName === "state_update" && row.execution_status === "completed") {
       const patch = asObject(outcome.statePatch);
       const outfitId = stringVal(patch?.outfitId);
       if (outfitId) outfitIds.add(outfitId);
@@ -312,7 +378,7 @@ export function loadActionsByExecutionIds(
       stringVal(payload.dispatchedAt) ?? row.created_at;
 
     if (toolName === "state_update") {
-      if (row.execution_status !== "completed") continue;
+      if (!includeStateUpdate || row.execution_status !== "completed") continue;
       const patch = asObject(outcome.statePatch);
       if (!patch) continue;
       const existing = stateUpdatesByExec.get(row.execution_id);
@@ -393,7 +459,7 @@ export function listFeedDialogueActions(
             SELECT 1 FROM autonomy_activities a
              WHERE a.execution_id = e.execution_id AND a.role_id = e.role_id
           )
-          AND ${visibleActionExistsSql("e")}
+          AND ${visibleActionExistsSql("e", { includeStateUpdate: false })}
         ORDER BY e.created_at DESC, e.rowid DESC
         LIMIT @limit OFFSET @offset`,
     )
@@ -415,7 +481,10 @@ export function listFeedDialogueActions(
     db,
     roleId,
     rows.map((row) => row.execution_id),
-    options.resolveRoleName,
+    {
+      ...(options.resolveRoleName ? { resolveRoleName: options.resolveRoleName } : {}),
+      includeStateUpdate: false,
+    },
   );
 
   return rows.flatMap((row) => {

@@ -546,6 +546,45 @@ test("直接对话行动投影：过滤纯聊天/只读查询/纯排程，正确
     });
     assert.equal(hasExecutionVisibleAction(db, roleId, schedOnlyChat.executionId), false);
 
+    // 2b. 对话期间仅更新状态或「状态+排程」均不进入动态
+    const stateOnlyChat = createDirectExecution(storage, roleId, mainWindowId, "仅改状态");
+    conversation.saveInternalToolReceipt({
+      executionId: stateOnlyChat.executionId,
+      windowId: mainWindowId,
+      taskId: stateOnlyChat.taskId,
+      stepKey: "step-state-only",
+      toolName: "state_update",
+      purpose: "user_chat",
+      counted: false,
+      outcome: {
+        status: "success",
+        statePatch: { mood: "对话心情不应入动态", outfitId: "outfit-pajama" },
+        adaptedResult: { ok: true },
+      },
+      now: "2026-12-03T11:06:00.000Z",
+    });
+    conversation.saveInternalToolReceipt({
+      executionId: stateOnlyChat.executionId,
+      windowId: mainWindowId,
+      taskId: stateOnlyChat.taskId,
+      stepKey: "step-state-plus-sched",
+      toolName: "autonomy_schedule",
+      purpose: "user_chat",
+      counted: true,
+      outcome: {
+        status: "success",
+        adaptedResult: { wakeId: "wake-chat-state" },
+        rawResponse: { intent: "稍后再问" },
+      },
+      now: "2026-12-03T11:06:01.000Z",
+    });
+    storage.business.commitExecution({
+      roleId,
+      executionId: stateOnlyChat.executionId,
+      stateVersionCommitted: storage.business.getRole(roleId).stateVersion,
+    });
+    assert.equal(hasExecutionVisibleAction(db, roleId, stateOnlyChat.executionId), false);
+
     // 3. 自主窗口触发器（autonomous）不进 dialogueActions
     const autonomousExec = storage.business.createExecution({
       roleId,
@@ -668,6 +707,22 @@ test("直接对话行动投影：过滤纯聊天/只读查询/纯排程，正确
       },
       now: "2026-12-03T11:10:06.000Z",
     });
+    // 对话同轮附带的 state_update 应从对话行动中剔除
+    conversation.saveInternalToolReceipt({
+      executionId: activeChat.executionId,
+      windowId: mainWindowId,
+      taskId: activeChat.taskId,
+      stepKey: "step-chat-state-ignored",
+      toolName: "state_update",
+      purpose: "user_chat",
+      counted: false,
+      outcome: {
+        status: "success",
+        statePatch: { mood: "同轮状态变化不入动态" },
+        adaptedResult: { ok: true },
+      },
+      now: "2026-12-03T11:10:07.000Z",
+    });
     storage.business.commitExecution({
       roleId,
       executionId: activeChat.executionId,
@@ -737,6 +792,7 @@ test("直接对话行动投影：过滤纯聊天/只读查询/纯排程，正确
     assert.ok(completedLabels.includes("开启了「林汐」的语音功能"));
     assert.ok(completedLabels.includes("测试了模型连接（gpt-test-mini）"));
     assert.ok(!completedLabels.some((l) => l.includes("should-hide")));
+    assert.ok(!completedLabels.some((l) => l.includes("同轮状态变化不入动态")));
 
     // 后台工具完成后状态切为 completed
     storage.business.saveToolResult({
