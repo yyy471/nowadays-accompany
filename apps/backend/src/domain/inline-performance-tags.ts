@@ -36,6 +36,8 @@ export interface InlinePerformanceTagOptions {
    * 其余字段（如 `voice`）保留；未提供时不做资源校验，由接线方自行过滤。
    */
   spriteWhitelist?: ReadonlySet<string>;
+  /** 当前服饰白名单内可按名称引用的差分；重名登记为 null。 */
+  spriteAliases?: ReadonlyMap<string, string | null>;
   /** 单个标签候选的最大字符数；超过仍未见 `]]` 时按普通正文处理。 */
   maxTagLength?: number;
 }
@@ -53,12 +55,14 @@ export interface InlinePerformanceParseResult {
  */
 export class InlinePerformanceTagParser {
   private readonly spriteWhitelist: ReadonlySet<string> | undefined;
+  private readonly spriteAliases: ReadonlyMap<string, string | null> | undefined;
   private readonly maxTagLength: number;
   private buffer = "";
   private netOffset = 0;
 
   constructor(options: InlinePerformanceTagOptions = {}) {
     this.spriteWhitelist = options.spriteWhitelist;
+    this.spriteAliases = options.spriteAliases;
     this.maxTagLength = options.maxTagLength ?? DEFAULT_MAX_TAG_LENGTH;
   }
 
@@ -158,7 +162,8 @@ export class InlinePerformanceTagParser {
       this.spriteWhitelist !== undefined &&
       !this.spriteWhitelist.has(sprite)
     ) {
-      sprite = undefined;
+      const alias = this.spriteAliases?.get(sprite);
+      sprite = alias && this.spriteWhitelist.has(alias) ? alias : undefined;
     }
     if (sprite === undefined && voice === undefined) {
       return null;

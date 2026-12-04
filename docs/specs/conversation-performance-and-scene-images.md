@@ -120,6 +120,7 @@
   - 整行 `*...*`、`旁白：`、`【旁白】` 划为 `narration`；显式旁白内若出现引号台词或 `台词：` / `对白：` 再切出 `speech`；行内 `*动作*` 与台词拆分保留原文起止偏移；短句合并门槛为 `SHORT_SEGMENT_CHARS = 8`、`MAX_MERGED_CHARS = 30`。
   - 故事模式以执行开始时记录的模式切分，默认正文是旁白，成对的中文引号及显式台词标记用于识别对白。对话区试用强调色与较重字形标记引号对白，旁白使用正文色（DL-212）。
   - 流式增量期间 `insertMessageSegments` 为已稳定段落提前发出 `message_segments`（`partial: true`）并保持 `segmentId`；终态提交或打断时对齐／替换未稳定末段。前端 `reconcileFinalSegments` 同步修正 `shown` 进度：若被缩短或末尾段已露出，则立即恢复输入框（`FE-R01` 闭环）。
+- **直接对话的内联差分（DL-206）**：换装补丁经 `state_update` 接受后，工具续轮的模型提示与差分解析使用待提交服饰。流式句段按当次模型调用的服饰取图，正式保存时按提交的服饰复核差分归属。标记支持素材 ID 和当前服饰内唯一的完整差分名称，名称解析后仍以素材 ID 保存。重名或未知名称视为无效标记，沿用现有演出回退。
 - **异步表情与语音情绪标注与计量边界**（[segment-annotation-service.ts](../../apps/backend/src/application/conversation/segment-annotation-service.ts)）：
   - 回复正式提交（或主动分享写入）之后异步派发；不再以「存在服饰或 `sprites`」为前提，只要存在未标注句段且需立绘标注或存在 `speech` 台词段即启动标注：无当前服饰／无可用差分时仍基于角色人设、前置对话历史（`listRecentContextBefore` 包含 `sender = 'user'` 的已接收消息及已结束／被打断助手消息）、当前引擎提示（`ttsEngine`）与相邻 `narration`/`speech` 语境生成精炼语音情绪指令 `voiceEmotion`；存在有效差分时在同一调用中联合输出 `spriteAssetId` 与 `voiceEmotion`。
   - 经 `resolveClaimedModelBinding` 协调模型维护窗口与在途占用，并**在扣点与 `model_calls` 登记前先完成适配器及凭据初始化**；因此 `file:` 凭据缺失或格式错误时 `model_calls` 与自主点数均不递增（`216 R03` 终版闭环）。

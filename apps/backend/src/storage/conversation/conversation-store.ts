@@ -215,7 +215,7 @@ export interface InlinePerformanceDirectiveInput {
   voice?: string;
 }
 
-/** 主对话流内联演出标签落到句段的输入，服饰用于补齐主页立绘与归属。 */
+/** 主对话流内联演出标签落到句段的输入；流式句段采用当次模型调用的服饰。 */
 export interface InlinePerformanceInput {
   outfitId: string | null;
   directives: readonly InlinePerformanceDirectiveInput[];
@@ -1538,28 +1538,16 @@ export class ConversationStore {
     messageId: string,
     windowId: string,
     segments: readonly MessageSegmentRecord[],
-    input: InlinePerformanceInput,
+    input: readonly InlinePerformanceDirectiveInput[],
     now: string,
   ): MessageSegmentRecord[] {
-    if (segments.length === 0 || input.directives.length === 0) {
+    if (segments.length === 0 || input.length === 0) {
       return [...segments];
     }
-    const directives = [...input.directives].sort((a, b) => a.offset - b.offset);
+    const directives = [...input].sort((a, b) => a.offset - b.offset);
     const update = this.db.prepare(
       `UPDATE message_segments
-          SET outfit_id = COALESCE(outfit_id, ?),
-              sprite_asset_id = ?,
-              home_asset_id = COALESCE(
-                home_asset_id,
-                (SELECT a.asset_id
-                   FROM outfit_assets a
-                  WHERE a.outfit_id = COALESCE(message_segments.outfit_id, ?)
-                    AND a.role_id = ?
-                    AND a.usage = 'home'
-                    AND a.deleted_at IS NULL
-                  ORDER BY a.created_at DESC, a.rowid DESC
-                  LIMIT 1)
-              ),
+          SET sprite_asset_id = ?,
               voice_emotion = CASE
                 WHEN kind = 'speech' THEN COALESCE(voice_emotion, ?)
                 ELSE voice_emotion
@@ -1586,14 +1574,10 @@ export class ConversationStore {
       if (chosen === undefined) {
         continue;
       }
-      // 换装时本片段绑定的是提交后的新服饰：标签里的差分来自本轮开始时的旧服饰
-      // 白名单，必须重新核对归属，避免把旧服饰差分挂到新服饰上。
+      // 提交或中断后，句段服饰可能与生成标签时不同，须按句段快照核对归属。
       const sprite =
         chosen.sprite !== undefined &&
-        this.spriteBelongsToOutfit(
-          chosen.sprite,
-          segment.outfitId ?? input.outfitId,
-        )
+        this.spriteBelongsToOutfit(chosen.sprite, segment.outfitId)
           ? chosen.sprite
           : null;
       const voice = chosen.voice ?? null;
@@ -1601,10 +1585,7 @@ export class ConversationStore {
         continue;
       }
       const result = update.run(
-        input.outfitId,
         sprite,
-        input.outfitId,
-        this.roleId,
         voice,
         now,
         segment.segmentId,
@@ -1981,7 +1962,7 @@ export class ConversationStore {
           messageMeta.messageId,
           input.windowId,
           input.fullText,
-          null,
+          input.inlinePerformance?.outfitId ?? null,
           now,
           { mode: this.getExecutionStoryContext(input.executionId).dialogueMode, streaming: true },
         );
@@ -1991,7 +1972,7 @@ export class ConversationStore {
               messageMeta.messageId,
               input.windowId,
               inserted,
-              input.inlinePerformance,
+              input.inlinePerformance.directives,
               now,
             );
         if (segments.length > 0) {
@@ -2170,7 +2151,7 @@ export class ConversationStore {
             replyMessage.messageId,
             windowId,
             insertedSegments,
-            input.inlinePerformance,
+            input.inlinePerformance.directives,
             now,
           );
       if (segments.length > 0) {
@@ -2343,7 +2324,7 @@ export class ConversationStore {
                 replyMessage.messageId,
                 execution.windowId,
                 insertedSegments,
-                input.inlinePerformance,
+                input.inlinePerformance.directives,
                 now,
               );
           if (segments.length > 0) {

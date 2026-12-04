@@ -4,8 +4,9 @@ import test from "node:test";
 import { ConversationPromptBuilder } from "../../src/application/conversation/conversation-prompt-builder.js";
 import type { ConversationContext } from "../../src/application/conversation/conversation-internal-types.js";
 import type { OutfitRecord } from "../../src/domain/appearance.js";
-import type { ConversationTool } from "../../src/domain/conversation.js";
+import type { ConversationTool, MessageSegmentRecord } from "../../src/domain/conversation.js";
 import type { ModelEvent, ModelRequest } from "../../src/domain/model.js";
+import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
 import {
   createFixture,
   createFixtureWithModel,
@@ -189,12 +190,13 @@ test("内联能力启用但模型漏标或只有无效标记时仍走默认立�
   }
 });
 
-test("换装提交时旧服饰差分不会挂到新服饰句段", { timeout: 30_000 }, async () => {
-  const ids = { oldSprite: "", newOutfit: "" };
+test("换装当轮使用新服饰差分，下一轮按唯一名称绑定", { timeout: 30_000 }, async () => {
+  const ids = { oldSprite: "", newOutfit: "", newSprite: "" };
+  const before = "她听见你的提议，先放下手里的书，站在原地想了想，随后转头望向窗边。窗帘被风轻轻吹起来，她暂时还穿着原来的衣服。\n";
+  const after = "她换好衣服，从房间里走出来，朝你微微一笑。";
   const fixture = createFixture([
-    // 首轮：旧服饰差分 + 换装工具调用；工具执行成功后的状态补丁随本轮一起提交。
     (): ModelEvent[] => [
-      { type: "text_delta", text: `[[nd:sprite=${ids.oldSprite}]]第一句。` },
+      { type: "text_delta", text: `[[nd:sprite=${ids.oldSprite}]]${before}` },
       {
         type: "tool_call",
         callId: "switch-outfit",
@@ -203,37 +205,59 @@ test("换装提交时旧服饰差分不会挂到新服饰句段", { timeout: 30_
       },
       { type: "completed", stopReason: "tool_use" },
     ],
-    // 工具回执后的收尾轮。
-    (): ModelEvent[] => reply("第二句。"),
+    (request) => {
+      const turn = request.turnContext ?? "";
+      assert.match(turn, /当前穿着：新长裙/);
+      assert.ok(turn.includes(ids.newSprite));
+      assert.ok(!turn.includes(ids.oldSprite));
+      // 续轮复述的前缀被去重，新差分仍应绑定到第一个实际显示的句段。
+      return reply(`${before}[[nd:sprite=${ids.newSprite}]]${after}\n`);
+    },
+    reply("[[nd:sprite=smile]]她继续微笑。"),
+    reply("[[nd:sprite=listen]]她安静地听你说完。"),
   ]);
   try {
-    const oldOutfit = await importOutfit(fixture, "旧长裙", ["微笑"]);
-    const newOutfit = await importOutfit(fixture, "新长裙", ["侧目"]);
+    const oldOutfit = await importOutfit(fixture, "旧长裙", ["smile"]);
+    const newOutfit = await importOutfit(fixture, "新长裙", ["smile", "listen", "listen"]);
     ids.oldSprite = oldOutfit.sprites[0]!.assetId;
     ids.newOutfit = newOutfit.outfitId;
+    ids.newSprite = newOutfit.sprites.find((sprite) => sprite.displayName === "smile")!.assetId;
     fixture.app.services.roles.setState(fixture.roleId, {
       state: { outfitId: oldOutfit.outfitId },
     });
 
-    submit(fixture, "换一套看看");
-    await fixture.app.conversation.waitForIdle(fixture.roleId);
-
-    const assistant = fixture.app.services.messages
-      .list(fixture.roleId, fixture.windowId, 0, 50)
-      .items.filter((message) => message.sender === "assistant")
-      .at(-1);
-    assert.ok(assistant);
-    const detail = fixture.app.services.messages.get(
-      fixture.roleId,
-      fixture.windowId,
-      assistant.messageId,
-    );
-    assert.ok(detail.segments.length > 0);
-    for (const segment of detail.segments) {
-      // 新服饰下旧差分无效，回退新服饰主页立绘。
-      assert.equal(segment.outfitId, newOutfit.outfitId);
-      assert.equal(segment.spriteAssetId, null);
+    for (const message of ["换一套看看", "这套很适合你", "我还有话想说"]) {
+      submit(fixture, message);
+      await fixture.app.conversation.waitForIdle(fixture.roleId);
     }
+    const snapshot = fixture.app.services.messages.list(fixture.roleId, fixture.windowId, 0, 50);
+    const assistants = snapshot.items.filter((message) => message.sender === "assistant");
+    assert.deepEqual(assistants.map((message) => message.content), [
+      `${before}${after}\n`,
+      "她继续微笑。",
+      "她安静地听你说完。",
+    ]);
+    const [switchReply, nextReply, ambiguousReply] = assistants.map((message) =>
+      snapshot.segments.filter((segment) => segment.messageId === message.messageId),
+    );
+    assert.ok(switchReply!.length > 1);
+    assert.deepEqual(
+      switchReply!.map((segment) => [segment.outfitId, segment.homeAssetId, segment.spriteAssetId]),
+      switchReply!.map((segment) => [ids.newOutfit, newOutfit.home!.assetId, segment.text === after ? ids.newSprite : null]),
+    );
+    assert.deepEqual(nextReply!.map((segment) => segment.spriteAssetId), [ids.newSprite]);
+    assert.deepEqual(ambiguousReply!.map((segment) => segment.spriteAssetId), [null]);
+
+    const liveSegments = withStorage(fixture, (storage) =>
+      new ConversationStore(storage.business.db, fixture.roleId).listStreamEventsAfter(fixture.windowId, 0)
+        .filter((event) => event.type === "message_segments" && event.payload.partial === true)
+        .flatMap((event) => event.payload.segments as MessageSegmentRecord[]),
+    );
+    const live = liveSegments.find((segment) => segment.text === after);
+    assert.deepEqual(
+      [live?.outfitId, live?.homeAssetId, live?.spriteAssetId],
+      [ids.newOutfit, newOutfit.home!.assetId, ids.newSprite],
+    );
     assert.equal(annotationModelCalls(fixture), 0);
   } finally {
     await fixture.close();

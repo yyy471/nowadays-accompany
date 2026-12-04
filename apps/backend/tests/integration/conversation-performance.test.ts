@@ -725,11 +725,6 @@ test("自主分享的标注从已提交服饰选择差分并忽略未知标识",
 test("SSE replays segments before completion and late annotations after it", { timeout: 30_000 }, async () => {
   const ids = { outfit: "", sprite: "" };
   const fixture = createFixture([
-    () =>
-      toolCall("wire-sse-outfit", "state_update", {
-        patch: { outfitId: ids.outfit },
-      }),
-    reply("第一句话说得比较完整。第二句话也足够长，单独成为一段。"),
     (request) => {
       const payload = JSON.parse(userContent(request)) as {
         segments: Array<{ segmentId: string }>;
@@ -751,7 +746,20 @@ test("SSE replays segments before completion and late annotations after it", { t
     const outfit = await importOutfit(fixture, "测试长裙", ["微笑"]);
     ids.outfit = outfit.outfitId;
     ids.sprite = outfit.sprites[0]!.assetId;
-    submit(fixture, "开始");
+    fixture.app.services.roles.setState(fixture.roleId, {
+      state: { outfitId: ids.outfit },
+    });
+    const execution = withStorage(fixture, (storage) =>
+      storage.business.createExecution({
+        roleId: fixture.roleId,
+        windowId: fixture.windowId,
+        triggerType: "autonomous",
+      }),
+    );
+    fixture.app.services.autonomy.shareMessage(fixture.roleId, {
+      content: "第一句话说得比较完整。第二句话也足够长，单独成为一段。",
+      executionId: execution.executionId,
+    });
     await fixture.app.conversation.waitForIdle(fixture.roleId);
 
     const port = await listen(fixture.app.server, 0, "127.0.0.1");
@@ -768,12 +776,10 @@ test("SSE replays segments before completion and late annotations after it", { t
 
     const frames = parseFrames(text);
     const types = frames.map((frame) => String(frame.data.type));
-    const liveFrame = frames.find(({ data }) => data.type === "message_segments" && data.partial === true);
     const segmentsIndex = frames.findIndex(({ data }) => data.type === "message_segments" && data.partial !== true);
     const completedIndex = types.indexOf("message_completed");
     const annotationsIndex = types.indexOf("segment_annotations");
     assert.ok(segmentsIndex >= 0);
-    assert.ok(liveFrame);
     assert.ok(completedIndex > segmentsIndex);
     assert.ok(annotationsIndex > completedIndex);
 
@@ -784,8 +790,6 @@ test("SSE replays segments before completion and late annotations after it", { t
       segmentPayload.segments.map((segment) => segment.text),
       ["第一句话说得比较完整。", "第二句话也足够长，单独成为一段。"],
     );
-    const liveSegments = liveFrame.data.segments as Array<{ segmentId: string }>;
-    assert.deepEqual(liveSegments.map(({ segmentId }) => segmentId), [segmentPayload.segments[0]!.segmentId]);
     const annotationPayload = frames[annotationsIndex]!.data as {
       items: Array<{
         segmentId: string;
@@ -1690,7 +1694,7 @@ test("an autonomous annotation failure after dispatch keeps its failed call and 
   }
 });
 
-test("a failed annotation leaves the reply and segments intact and records the failure", { timeout: 30_000 }, async () => {
+test("首次选装后的直接对话漏标时保存新立绘并跳过独立标注", { timeout: 30_000 }, async () => {
   const ids = { outfit: "" };
   const fixture = createFixture([
     () =>
@@ -1698,9 +1702,6 @@ test("a failed annotation leaves the reply and segments intact and records the f
         patch: { outfitId: ids.outfit },
       }),
     reply("这条回复会保留。"),
-    () => {
-      throw new Error("offline annotation failed");
-    },
   ]);
   try {
     const outfit = await importOutfit(fixture, "失败长裙", ["微笑"]);
@@ -1718,27 +1719,11 @@ test("a failed annotation leaves the reply and segments intact and records the f
       assistant!.messageId,
     );
     assert.equal(detail.segments[0]!.outfitId, ids.outfit);
+    assert.equal(detail.segments[0]!.homeAssetId, outfit.home!.assetId);
     assert.equal(detail.segments[0]!.spriteAssetId, null);
     assert.equal(detail.segments[0]!.annotatedAt, null);
 
-    const calls = withStorage(fixture, (storage) =>
-      storage.business.db
-        .prepare(
-          `SELECT status, error_code, purpose FROM model_calls
-            WHERE role_id = ? ORDER BY started_at ASC, rowid ASC`,
-        )
-        .all(fixture.roleId) as Array<{
-        status: string;
-        error_code: string | null;
-        purpose: string;
-      }>,
-    );
-    assert.deepEqual(
-      calls.map((call) => call.status),
-      ["succeeded", "succeeded", "failed"],
-    );
-    assert.equal(calls[2]!.error_code, "MODEL_REQUEST_FAILED");
-    assert.equal(calls[2]!.purpose, "user_chat");
+    assert.equal((fixture.model as ScriptedChatModel).requests.length, 2);
   } finally {
     await fixture.close();
   }

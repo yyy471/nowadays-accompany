@@ -90,6 +90,7 @@ export interface AgentCallMeter {
 export interface AgentInlinePerformanceOptions {
   /** 当前服饰可用的差分标识白名单；用于过滤 `sprite` 字段，未提供则不校验。 */
   spriteWhitelist?: ReadonlySet<string>;
+  spriteAliases?: ReadonlyMap<string, string | null>;
   /** 单标签候选最大长度，超过仍未闭合时按普通正文处理。 */
   maxTagLength?: number;
   /**
@@ -101,6 +102,10 @@ export interface AgentInlinePerformanceOptions {
     baseOffset: number,
   ) => void;
 }
+
+export type AgentRoundPrompt = AgentSystemPrompt & {
+  inlinePerformanceTags?: AgentInlinePerformanceOptions;
+};
 
 /**
  * DL-210 主对话流内联场景账本标签解析（opt-in）。
@@ -137,7 +142,8 @@ export interface AgentGraphDeps {
   systemPrompt: (
     messages: readonly ModelMessage[],
     round: number,
-  ) => string | AgentSystemPrompt | Promise<string | AgentSystemPrompt>;
+    statePatch: Readonly<AgentExecutionState["statePatch"]>,
+  ) => string | AgentRoundPrompt | Promise<string | AgentRoundPrompt>;
   evidenceQuery?: (taskId: string | null) => string;
   selectEvidence?: (input: {
     roleId: string;
@@ -335,7 +341,7 @@ export class AgentGraphRunner {
     this.deps.checkRunning();
     this.checkTask(state.roleId, state.taskId);
     const current = this.deps.resolveModel();
-    const prompt = await this.deps.systemPrompt(state.messages, state.round);
+    const prompt = await this.deps.systemPrompt(state.messages, state.round, state.statePatch);
     const evidenceQuery = this.deps.evidenceQuery?.(state.taskId) ?? "";
     const evidence = this.deps.selectEvidence?.({
       roleId: state.roleId,
@@ -420,32 +426,49 @@ export class AgentGraphRunner {
     const previous = previousToolRoundText(state);
     let comparingPrefix = previous.length > 0;
     let echoChars = 0;
+    const inlinePerformance = (typeof prompt === "string" ? undefined : prompt.inlinePerformanceTags)
+      ?? this.deps.inlinePerformanceTags;
+    const inlineBaseOffset = state.text.length;
+    let pendingInlineDirectives: InlinePerformanceDirective[] = [];
+    const emitVisibleDelta = (chunk: string): void => {
+      // 工具续轮复述的正文会被扣除，差分偏移需随可见正文一起对齐。
+      if (pendingInlineDirectives.length > 0) {
+        inlinePerformance?.onDirectives?.(
+          pendingInlineDirectives.map((directive) => ({
+            ...directive,
+            offset: Math.max(0, directive.offset - echoChars),
+          })),
+          inlineBaseOffset,
+        );
+        pendingInlineDirectives = [];
+      }
+      this.deps.emitDelta(chunk);
+    };
     // 只暂存仍与上一轮相同的开头。第一次出现差异时，把暂存内容原样交付。
     const publish = (chunk: string): void => {
       const offset = roundText.length;
       roundText += chunk;
       if (!comparingPrefix) {
-        this.deps.emitDelta(chunk);
+        emitVisibleDelta(chunk);
         return;
       }
       const prefixLength = Math.min(previous.length - offset, chunk.length);
       if (!previous.startsWith(chunk.slice(0, prefixLength), offset)) {
         comparingPrefix = false;
-        this.deps.emitDelta(roundText);
+        emitVisibleDelta(roundText);
       } else if (roundText.length >= previous.length) {
         comparingPrefix = false;
         echoChars = previous.length;
         const remainder = chunk.slice(prefixLength);
-        if (remainder) this.deps.emitDelta(remainder);
+        if (remainder) emitVisibleDelta(remainder);
       }
     };
     const flushPartialPrefix = (): void => {
       if (!comparingPrefix || !roundText) return;
       comparingPrefix = false;
-      this.deps.emitDelta(roundText);
+      emitVisibleDelta(roundText);
     };
     // DL-206：显式 opt-in 时先剥离内联演出标签，净正文才进入发布、回显比较与落库。
-    const inlinePerformance = this.deps.inlinePerformanceTags;
     const inlineParser = inlinePerformance === undefined
       ? null
       : new InlinePerformanceTagParser(inlineTagParserOptions(inlinePerformance));
@@ -459,14 +482,7 @@ export class AgentGraphRunner {
       inlineCapture === undefined || inlineCapture.specs.length === 0
         ? null
         : new InlineCaptureTagParser(captureTagParserOptions(inlineCapture));
-    const inlineBaseOffset = state.text.length;
     let inlineFlushed = false;
-    const deliverInlineDirectives = (
-      directives: readonly InlinePerformanceDirective[],
-    ): void => {
-      if (directives.length === 0) return;
-      inlinePerformance?.onDirectives?.(directives, inlineBaseOffset);
-    };
     const deliverScenePatches = (patches: readonly SceneLedgerPatch[]): void => {
       if (patches.length === 0) return;
       inlineScene?.onPatches?.(patches);
@@ -494,7 +510,7 @@ export class AgentGraphRunner {
       }
       const chunk = inlineParser.push(remainder);
       // 先交付本分片内已完成的演出元数据，使接线在正文落段前就能按偏移绑定。
-      deliverInlineDirectives(chunk.directives);
+      pendingInlineDirectives.push(...chunk.directives);
       if (chunk.text.length > 0) publish(chunk.text);
     };
     const flushInlineTags = (): void => {
@@ -524,11 +540,11 @@ export class AgentGraphRunner {
       }
       if (tailText.length > 0) {
         const chunk = inlineParser.push(tailText);
-        deliverInlineDirectives(chunk.directives);
+        pendingInlineDirectives.push(...chunk.directives);
         if (chunk.text.length > 0) publish(chunk.text);
       }
       const tail = inlineParser.flush();
-      deliverInlineDirectives(tail.directives);
+      pendingInlineDirectives.push(...tail.directives);
       if (tail.text.length > 0) publish(tail.text);
     };
     let accepted = false;
@@ -1639,6 +1655,7 @@ function inlineTagParserOptions(
     ...(options.spriteWhitelist === undefined
       ? {}
       : { spriteWhitelist: options.spriteWhitelist }),
+    ...(options.spriteAliases === undefined ? {} : { spriteAliases: options.spriteAliases }),
     ...(options.maxTagLength === undefined
       ? {}
       : { maxTagLength: options.maxTagLength }),

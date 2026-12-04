@@ -24,7 +24,6 @@ import {
   type InlinePerformanceDirectiveInput,
 } from "../../storage/conversation/conversation-store.js";
 import { VoiceStore } from "../../storage/media/voice-store.js";
-import type { InlinePerformanceDirective } from "../../domain/inline-performance-tags.js";
 import {
   AutonomyStore,
   isFirstActivationWake,
@@ -58,8 +57,8 @@ import {
   AgentGraphRunner,
   CIRCUIT_FAILURE_THRESHOLD,
   type AgentModelHandle,
+  type AgentRoundPrompt,
 } from "./agent-graph.js";
-import type { AgentSystemPrompt } from "./agent-context.js";
 import { findAgentEvidence } from "./conversation-history.js";
 import {
   formatModelFailureReason,
@@ -264,7 +263,7 @@ export class ConversationExecutionRunner {
         }
       });
     };
-    // DL-206：主对话内联演出绑定。启动后按当前服饰差分／语音开关决定是否启用；
+    // DL-206：主对话按每次模型调用生效的服饰差分／语音开关启用内联演出；
     // 指令偏移由 agent-graph 的净正文累计偏移换算为最终正文绝对偏移。
     let inlinePerformance:
       | { outfitId: string | null; directives: InlinePerformanceDirectiveInput[] }
@@ -389,27 +388,21 @@ export class ConversationExecutionRunner {
           .filter((part): part is string => typeof part === "string" && part.length > 0)
           .join(" "),
       );
-      const outfitBrief = this.ctx.prompt.buildOutfitBrief(
+      const initialOutfitBrief = this.ctx.prompt.buildOutfitBrief(
         storage,
         roleId,
         store.getRoleContext().state,
         roundLocalDate,
       );
       // DL-206：仅直接对话启用内联演出；主动分享与自主执行保持既有独立标注。
-      const inlineSprites = outfitBrief?.current?.sprites ?? [];
       const inlineVoice = readInlineVoice(storage, roleId, (settings) =>
         this.ctx.segmentAnnotation.resolveEffectiveVoice(settings),
       );
       const inlineVoiceEmotion = inlineVoice.enabled;
-      const inlineEnabled =
-        purpose === "user_chat" &&
-        (inlineSprites.length > 0 || inlineVoiceEmotion);
-      const inlineSpriteWhitelist = new Set(
-        inlineSprites.map((sprite) => sprite.assetId),
-      );
-      if (inlineEnabled) {
+      if (purpose === "user_chat" &&
+          ((initialOutfitBrief?.current?.sprites.length ?? 0) > 0 || inlineVoiceEmotion)) {
         inlinePerformance = {
-          outfitId: outfitBrief?.current?.outfitId ?? null,
+          outfitId: initialOutfitBrief?.current?.outfitId ?? null,
           directives: [],
         };
       }
@@ -484,7 +477,11 @@ export class ConversationExecutionRunner {
             )
           : null;
       let previousStep: string | null = null;
-      const systemPrompt = async (messages: readonly ModelMessage[], round: number): Promise<AgentSystemPrompt> => {
+      const systemPrompt = async (
+        messages: readonly ModelMessage[],
+        round: number,
+        statePatch: Readonly<Record<string, unknown>>,
+      ): Promise<AgentRoundPrompt> => {
         const latest = round > 0 ? [...messages].reverse().find((message) => message.role === "assistant" && message.toolCalls?.length) : undefined;
         const calls = latest?.role === "assistant" ? latest.toolCalls ?? [] : [];
         const step = recallStepTopic(calls);
@@ -494,8 +491,19 @@ export class ConversationExecutionRunner {
           activeRecall = step ? await this.ctx.prompt.autoRecall(roleId, execution.executionId, [], [], step) : { briefs: [], warning: null };
           previousStep = step;
         }
-        const prompt = this.ctx.prompt.buildSystemPrompt({
-          roleContext: store.getRoleContext(),
+        const roleContext = store.getRoleContext();
+        // 工具节点只合入已接受的状态补丁。先用于本轮演出，穿着仍与正式回复一同提交。
+        const outfitPending = purpose === "user_chat" && typeof statePatch.outfitId === "string";
+        const outfitBrief = outfitPending
+          ? this.ctx.prompt.buildOutfitBrief(storage, roleId, { ...roleContext.state, ...statePatch }, roundLocalDate)
+          : initialOutfitBrief;
+        const inlineSprites = outfitBrief?.current?.sprites ?? [];
+        const inlineSettings = purpose === "user_chat" &&
+          (inlinePerformance !== null || inlineSprites.length > 0 || inlineVoiceEmotion)
+          ? { sprites: inlineSprites, voiceEmotion: inlineVoiceEmotion, ttsEngine: inlineVoice.ttsEngine }
+          : null;
+        const prompt: AgentRoundPrompt = this.ctx.prompt.buildSystemPrompt({
+          roleContext,
           recallBriefs: activeRecall.briefs,
           recallWarning: activeRecall.warning,
           skillBriefs: toolsCatalog?.skillBriefs ?? [],
@@ -524,13 +532,7 @@ export class ConversationExecutionRunner {
           dialogueMode,
           storyContinue,
           dialoguePreset: resolvedPreset,
-          inlinePerformance: inlinePerformance === null
-            ? null
-            : {
-                sprites: inlineSprites,
-                voiceEmotion: inlineVoiceEmotion,
-                ttsEngine: inlineVoice.ttsEngine,
-              },
+          inlinePerformance: inlineSettings,
           // 同一执行内工具续轮沿用本轮起始快照，保证可见状态一致；仅在预设启用场景特性时注入。
           sceneLedger:
             sceneStateRecord !== null &&
@@ -539,11 +541,32 @@ export class ConversationExecutionRunner {
               ? { enabled: true, state: sceneStateRecord.state }
               : null,
         });
+        if (inlineSettings !== null) {
+          const outfitId = outfitBrief?.current?.outfitId ?? null;
+          const performance = inlinePerformance ??= { outfitId, directives: [] };
+          performance.outfitId = outfitId;
+          const spriteAliases = new Map<string, string | null>();
+          for (const { assetId, displayName } of inlineSprites) {
+            spriteAliases.set(displayName, spriteAliases.has(displayName) ? null : assetId);
+          }
+          prompt.inlinePerformanceTags = {
+            spriteWhitelist: new Set(inlineSprites.map((sprite) => sprite.assetId)),
+            spriteAliases,
+            onDirectives: (directives, baseOffset) => {
+              for (const directive of directives) {
+                performance.directives.push({ ...directive, offset: baseOffset + directive.offset });
+              }
+            },
+          };
+        }
         const appendTurnRequired = (extra: string) => {
           prompt.turnRequired = prompt.turnRequired
             ? `${prompt.turnRequired}\n${extra}`
             : extra;
         };
+        if (outfitPending && outfitBrief?.current) {
+          appendTurnRequired("本轮穿搭已确认。对话演出以本轮穿搭和可用差分为准，已保存的角色状态随回复提交后更新。");
+        }
         if (receipts.length) appendTurnRequired("原任务的后台工程回执如下。依据实际结果完成原交办，发布对应草稿时同时传入 extId 和 jobId。interrupted_unknown 表示结果待核查，不得自动重跑工程。\n" + JSON.stringify(receipts));
         if (replyToolSource) appendTurnRequired("上次回答中断，本轮只补答原消息。已派发操作以保存的回执为据，结果未确认的如实说明。未提交的角色状态以当前状态为准。");
         if (exchangeContext?.spoken.length) {
@@ -654,29 +677,6 @@ export class ConversationExecutionRunner {
           onSegmentHalt: (kind) => {
             haltKind = kind;
           },
-          ...(inlinePerformance === null
-            ? {}
-            : {
-                inlinePerformanceTags: {
-                  spriteWhitelist: inlineSpriteWhitelist,
-                  onDirectives: (
-                    directives: readonly InlinePerformanceDirective[],
-                    baseOffset: number,
-                  ) => {
-                    for (const directive of directives) {
-                      inlinePerformance?.directives.push({
-                        offset: baseOffset + directive.offset,
-                        ...(directive.sprite === undefined
-                          ? {}
-                          : { sprite: directive.sprite }),
-                        ...(directive.voice === undefined
-                          ? {}
-                          : { voice: directive.voice }),
-                      });
-                    }
-                  },
-                },
-              }),
           // DL-210 / B3：场景标签与抓标签先于演出标签剥离；补丁在提交事务内按冻结预设白名单合并。
           ...(resolvedPreset === null || !resolvedPreset.hasAnyWritableSceneOutput
             ? {}

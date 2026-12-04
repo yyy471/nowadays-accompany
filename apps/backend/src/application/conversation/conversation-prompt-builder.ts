@@ -609,7 +609,7 @@ export class ConversationPromptBuilder {
             .join("、");
           turnRequiredLines.push(
             `当前服饰可用差分：${list}。`,
-            "差分标记只写在对应句段正文之前：[[nd:sprite=差分id]]。表情延续到下一个标记；不需要切换的句段不要重复标注。没有合适差分或不确定时不要输出 sprite，系统会回退默认立绘。",
+            "差分标记只写在对应句段正文之前：[[nd:sprite=差分id]]。也可以填写当前服饰内唯一的完整差分名称，重名时请用 id。表情延续到下一个标记；不需要切换的句段不要重复标注。没有合适差分或不确定时不要输出 sprite，系统会回退默认立绘。",
           );
         }
         if (voiceEmotion) {
