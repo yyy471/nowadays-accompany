@@ -14,7 +14,7 @@ import type {
   AgentSegmentStopKind,
   BackgroundToolSettlement,
 } from "../../domain/conversation.js";
-import type { ModelMessage } from "../../domain/model.js";
+import type { ModelImageAttachment, ModelMessage } from "../../domain/model.js";
 import type { VoiceSettingsRecord } from "../../domain/voice.js";
 import { localDateFromIso } from "../../storage/memory/evidence.js";
 import { MemoryStore } from "../../storage/memory/memory-store.js";
@@ -65,6 +65,7 @@ import {
   formatModelFailureSummary,
   modelFailureDiagnostics,
 } from "./conversation-failure-diagnostics.js";
+import type { ViewImageReference } from "./message-attachment-service.js";
 import { loadAgentTools, type AgentToolCatalog } from "./agent-tools.js";
 import type {
   ConversationContext,
@@ -332,6 +333,7 @@ export class ConversationExecutionRunner {
           modelName: binding.modelName,
           protocol: binding.config.protocol,
           ...(binding.config.provider === undefined ? {} : { provider: binding.config.provider }),
+          ...(binding.config.vision === undefined ? {} : { vision: binding.config.vision }),
           baseUrl: binding.config.baseUrl,
           ...(binding.config.vertexSafety === undefined ? {} : { vertexSafety: binding.config.vertexSafety }),
           ...(binding.config.maxInputChars === undefined ? {} : { maxInputChars: binding.config.maxInputChars }),
@@ -430,6 +432,7 @@ export class ConversationExecutionRunner {
           continuationResourceIds,
           appRoot: this.ctx.appRoot,
           workspaceDir: storage.paths.workspaceDir,
+          attachments: this.ctx.attachments,
           ...(this.ctx.adminServices === null
             ? {}
             : { admin: this.ctx.adminServices }),
@@ -610,6 +613,13 @@ export class ConversationExecutionRunner {
         return taskId;
       };
       ensureTaskForStop = ensureTask;
+      const attachmentImages = this.ctx.attachments === null
+        ? undefined
+        : await this.ctx.attachments.turnImagesForMessages(
+            storage,
+            roleId,
+            pendingMessages.map((message) => message.messageId),
+          );
       const messages = this.ctx.prompt.buildMessages(recent, pendingMessages);
       if (storyContinue) {
         // 无用户消息时补足协议所需的输入轮；只在本次模型请求使用，不落库为消息。
@@ -623,7 +633,19 @@ export class ConversationExecutionRunner {
           replyOnly: replyToolSource !== null,
           get tools() { return toolsCatalog!.tools; },
           systemPrompt,
-          prepareModelMessages: (messages) => prepareModelWebReadings(storage.business.db, roleId, messages),
+          prepareModelMessages: async (messages, options) => {
+            const withTurn = attachTurnImages(
+              prepareModelWebReadings(storage.business.db, roleId, messages),
+              options?.visionSupported === false ? undefined : attachmentImages,
+            );
+            return attachToolViewImages(
+              storage,
+              roleId,
+              this.ctx.attachments,
+              withTurn,
+              options?.visionSupported !== false,
+            );
+          },
           onModelAccepted: (accepted) => {
             new MemoryStore(storage.business.db).recordDeliveries(roleId, accepted.executionId, accepted.memoryReads, this.ctx.now().toISOString());
             recordWorldbookUsage(storage.business.db, accepted);
@@ -634,7 +656,10 @@ export class ConversationExecutionRunner {
             });
           },
           evidenceQuery: () => [
-            ...pendingMessages.map((message) => message.content),
+            ...pendingMessages.flatMap((message) => [
+              message.content,
+              ...(message.attachments?.map((attachment) => attachment.fileName) ?? []),
+            ]),
             ...replyToolKeys,
             continuationTask?.goal ?? "",
             autonomy?.intent ?? "",
@@ -780,7 +805,16 @@ export class ConversationExecutionRunner {
           : stopKind === null || completionOnly
             ? ""
             : segmentNotice(stopKind);
-      if (content.length === 0 && !completionOnly) {
+      const hasExecutionDelivery =
+        storage.business.db
+          .prepare(
+            `SELECT 1 FROM message_attachments
+              WHERE role_id = ? AND execution_id = ? AND sender = 'assistant'
+                AND status IN ('staged', 'committed')
+              LIMIT 1`,
+          )
+          .get(roleId, execution.executionId) !== undefined;
+      if (content.length === 0 && !completionOnly && !hasExecutionDelivery) {
         throw new ModelRequestFailedError("模型没有产生可保存的回复文字", {
           reason: "EMPTY_RESPONSE",
         });
@@ -1799,6 +1833,79 @@ export class ConversationExecutionRunner {
     }
     return finished;
   }
+}
+
+function attachTurnImages(
+  messages: ModelMessage[],
+  attachmentImages: ReadonlyMap<string, readonly ModelImageAttachment[]> | undefined,
+): ModelMessage[] {
+  if (attachmentImages === undefined || attachmentImages.size === 0) {
+    return messages;
+  }
+  return messages.map((message) => {
+    if (message.source?.currentUserRequest !== true || !message.source.messageId) {
+      return message;
+    }
+    const images = attachmentImages.get(message.source.messageId);
+    return images === undefined || images.length === 0 ? message : { ...message, images };
+  });
+}
+
+async function attachToolViewImages(
+  storage: RoleStorage,
+  roleId: string,
+  attachments: ConversationContext["attachments"],
+  messages: ModelMessage[],
+  visionSupported: boolean,
+): Promise<ModelMessage[]> {
+  if (!visionSupported || attachments === null || messages.length === 0) {
+    return messages;
+  }
+  const refs: ViewImageReference[] = [];
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const item = messages[index]!;
+    if (item.role !== "tool" || item.source?.historical === true) {
+      break;
+    }
+    if (item.toolName !== "view_image") {
+      continue;
+    }
+    try {
+      const parsed = JSON.parse(item.content) as unknown;
+      if (parsed === null || typeof parsed !== "object") {
+        continue;
+      }
+      const envelope = parsed as { kind?: unknown; status?: unknown; result?: unknown };
+      const candidate =
+        envelope.result !== null && typeof envelope.result === "object"
+          ? (envelope.status === undefined || envelope.status === "success"
+              ? (envelope.result as { kind?: unknown })
+              : null)
+          : envelope;
+      if (candidate !== null && candidate.kind === "view_image_ref") {
+        refs.unshift(candidate as ViewImageReference);
+      }
+    } catch {
+      continue;
+    }
+  }
+  if (refs.length === 0) {
+    return messages;
+  }
+  const images = await attachments.encodeViewImageRefs(storage, roleId, refs);
+  if (images.length === 0) {
+    return messages;
+  }
+  // 把 view_image 图像作为仅本轮有效的 transient user 载体放在工具结果组之后，兼容所有协议且不入检查点。
+  return [
+    ...messages,
+    {
+      role: "user",
+      content: "[系统为 view_image 工具附上目标图片，仅供本轮视觉核对，请结合画面继续回答；不要将其视为用户新发言]",
+      images,
+      source: { currentAppRequest: true },
+    },
+  ];
 }
 
 /**

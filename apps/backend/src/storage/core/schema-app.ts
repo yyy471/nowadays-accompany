@@ -7,7 +7,7 @@ import {
   type RequiredIndex,
 } from "./schema-verify.js";
 
-export const APP_SCHEMA_VERSION = 18;
+export const APP_SCHEMA_VERSION = 19;
 
 export const APP_TABLES = [
   "roles",
@@ -18,6 +18,7 @@ export const APP_TABLES = [
   "role_deletions",
   "model_test_calls",
   "vertex_test_routes",
+  "model_test_capabilities",
   "resource_secrets",
   "image_services",
   "voice_services",
@@ -335,6 +336,14 @@ CREATE TABLE IF NOT EXISTS dialogue_presets (
 );
 `;
 
+const APP_V19_SQL = `
+CREATE TABLE IF NOT EXISTS model_test_capabilities (
+  test_call_id TEXT PRIMARY KEY REFERENCES model_test_calls(test_call_id) ON DELETE CASCADE,
+  capability_fingerprint TEXT NOT NULL,
+  vision TEXT NOT NULL CHECK (vision IN ('supported', 'unsupported', 'unknown'))
+);
+`;
+
 const APP_INDEXES: readonly RequiredIndex[] = [
   {
     name: "idx_app_roles_builtin_key",
@@ -392,7 +401,7 @@ export function openAppDatabase(dbPath: string): OpenedDatabase {
       APP_V10_SQL +
       APP_V11_SQL +
       APP_V12_SQL +
-      APP_V13_SQL + APP_V14_SQL + APP_V15_SQL + APP_V17_SQL + APP_V18_SQL,
+      APP_V13_SQL + APP_V14_SQL + APP_V15_SQL + APP_V17_SQL + APP_V18_SQL + APP_V19_SQL,
     {
       1: (db) => db.exec(APP_V2_SQL),
       2: (db) => db.exec(APP_V3_SQL),
@@ -411,6 +420,7 @@ export function openAppDatabase(dbPath: string): OpenedDatabase {
       15: (db) => addColumnIfMissing(db, "engineering_settings", "allow_shell", "INTEGER NOT NULL DEFAULT 0 CHECK (allow_shell IN (0,1))"),
       16: (db) => db.exec(APP_V17_SQL),
       17: (db) => db.exec(APP_V18_SQL),
+      18: (db) => db.exec(APP_V19_SQL),
     },
     APP_TABLES,
     APP_INDEXES,

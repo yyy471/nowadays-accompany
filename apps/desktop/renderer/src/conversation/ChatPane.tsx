@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { Button, Icon, IconButton, useMotionPolicy } from '../ui';
+import { api, apiUpload, ApiError } from '../api';
 import { errorDescriptions } from '../lib/error-descriptions';
 import { VoiceWave } from '../ui/voice-wave';
 import { dayKey, dateLabel } from './history';
@@ -12,6 +13,24 @@ import type { SceneLayerMode } from './performance';
 import type { ConversationSnapshot } from './use-window-session';
 import { shouldAdvanceFromClick, shouldAdvanceFromKey } from './advance';
 import { canOfferStoryContinue, storyFailureText, storySubmissionText, storyWaitText } from './story-continue';
+import { ComposerAttachments } from './ComposerAttachments';
+import {
+  AttachmentViewerModal,
+  MessageAttachments,
+  type AttachmentPreviewTarget,
+} from './MessageAttachments';
+import {
+  formatReferenceLabel,
+  MAX_ATTACHMENT_BYTES,
+  MAX_DRAFT_ATTACHMENTS,
+  MAX_DRAFT_REFERENCES,
+  restoreSentAttachments,
+  restoreSentReferences,
+  shouldDeleteStagedOnScopeChange,
+  type DraftAttachment,
+  type DraftReference,
+} from './attachments';
+import type { MessageReferenceInput } from './api-types';
 import '../styles/conversation-feedback.css';
 import { PhotoDevelopment } from '../ui/photo-development';
 
@@ -44,10 +63,13 @@ export function ChatPane({
   onRecoveredDraftApplied,
   clearDraft,
   onClearDraftApplied,
+  settledAttachments = null,
+  onSettledAttachmentsApplied,
   onDraftFocusHandled,
   onScrollFollow,
   onLatest,
   onSend,
+  onLocateMessage,
   onStoryContinue,
   onTyping,
   onLoadOlder,
@@ -97,10 +119,14 @@ export function ChatPane({
   clearDraft: number | null;
   /** 清空信号已消费：父页面据此丢弃它，切回窗口时不重放（283 §10 R02）。 */
   onClearDraftApplied: () => void;
+  /** 发送提交已获后端确认，可安全释放暂存附件的本地预览缓冲。 */
+  settledAttachments?: number | null;
+  onSettledAttachmentsApplied?: () => void;
   onDraftFocusHandled: () => void;
   onScrollFollow: (follow: boolean) => void;
   onLatest: () => void;
-  onSend: (text: string) => boolean;
+  onSend: (text: string, attachmentIds: string[], references?: MessageReferenceInput[]) => boolean;
+  onLocateMessage?: (messageId: string) => void;
   /** 空输入时推进一次故事续写；不产生用户消息。 */
   onStoryContinue: () => boolean;
   onTyping: () => void;
@@ -151,6 +177,7 @@ export function ChatPane({
   const [draftValue, setDraftValue] = useState(initialDraft);
   const recoveredSequence = useRef(0);
   const confirmedSequence = useRef(0);
+  const settledAttachmentsSequence = useRef(0);
   const followRef = useRef(follow);
   followRef.current = follow;
   const advancing = snapshot.activeId !== null;
@@ -161,17 +188,268 @@ export function ChatPane({
   const [editing, setEditing] = useState<{ messageId: string; value: string; busy: boolean } | null>(null);
   const [operationBusy, setOperationBusy] = useState<string | null>(null);
   const editComposing = useRef(false);
+  // DL-232：附件先上传暂存，再与正文和普通引用一起发送；失败项可重试或移除。
+  const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
+  const [draftReferences, setDraftReferences] = useState<DraftReference[]>([]);
+  const [viewerTarget, setViewerTarget] = useState<AttachmentPreviewTarget | null>(null);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const [draggingFiles, setDraggingFiles] = useState(false);
+  const attachmentFiles = useRef(new Map<string, File>());
+  // 仍在输入区里的暂存项；上传回执晚于移除或切窗时，据此清理无人引用的暂存行。
+  const draftAttachmentIds = useRef(new Set<string>());
+  const filePicker = useRef<HTMLInputElement>(null);
+  const attachmentsRef = useRef(attachments);
+  attachmentsRef.current = attachments;
+  const attachmentsScope = useRef({ windowId: snapshot.windowId, roleId: snapshot.roleId });
+  // 发送后等待后端回执前保留附件、文件引用与消息引用；HTTP 提交失败时原样放回输入区。
+  const pendingSentAttachments = useRef<{ attachments: DraftAttachment[]; files: Map<string, File>; references: DraftReference[] } | null>(null);
+
+  const discardPendingSentAttachments = (): void => {
+    const sent = pendingSentAttachments.current;
+    if (sent === null) return;
+    pendingSentAttachments.current = null;
+    for (const item of sent.attachments) {
+      if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+    }
+  };
+
+  const addDraftReference = (input: MessageReferenceInput & { fileName?: string; kind?: DraftAttachment['kind'] }): void => {
+    setDraftReferences(current => {
+      if (current.length >= MAX_DRAFT_REFERENCES) {
+        setAttachmentError(`单条消息最多引用 ${MAX_DRAFT_REFERENCES} 项。`);
+        return current;
+      }
+      const duplicate = current.some(item =>
+        item.targetKind === input.targetKind &&
+        item.messageId === input.messageId &&
+        item.attachmentId === input.attachmentId &&
+        JSON.stringify(item.locator ?? null) === JSON.stringify(input.locator ?? null));
+      if (duplicate) return current;
+      return [...current, { ...input, localId: crypto.randomUUID() }];
+    });
+    window.requestAnimationFrame(() => draft.current?.focus({ preventScroll: true }));
+  };
+
+  useEffect(() => (): void => {
+    for (const item of attachmentsRef.current) {
+      if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+    }
+    discardPendingSentAttachments();
+    // 仅组件卸载时释放本地预览；依赖为空避免每次输入重新执行。
+  }, []);
+
+  /** 上传一批附件并把返回的暂存标识回填到对应条目。 */
+  const uploadAttachments = async (entries: Array<{ localId: string; file: File }>): Promise<void> => {
+    const form = new FormData();
+    for (const entry of entries) {
+      const name = entry.file.name || `剪贴板图片-${Date.now()}.png`;
+      form.append('files', entry.file, name);
+    }
+    const result = await apiUpload<{ items: Array<{ attachmentId: string; kind: DraftAttachment['kind']; fileName: string; mediaType: string; byteSize: number }> }>(
+      `/v1/roles/${encodeURIComponent(snapshot.roleId)}/attachments`,
+      form,
+    ).catch((error: unknown) => {
+      // 失败只影响这一批；其他批次继续各自回填。
+      const message = error instanceof ApiError ? error.message : '附件上传失败';
+      const ids = new Set(entries.map(entry => entry.localId));
+      setAttachments(current => current.map(item =>
+        ids.has(item.localId) ? { ...item, status: 'failed' as const, retryable: true, errorText: message } : item));
+      return null;
+    });
+    if (result === null) return;
+    // 回执到达前已被移除或随窗口切换清空的暂存行没有引用者，直接撤销。
+    for (const [index, entry] of entries.entries()) {
+      const view = result.items[index];
+      if (view && !draftAttachmentIds.current.has(entry.localId)) {
+        void api(`/v1/roles/${encodeURIComponent(snapshot.roleId)}/attachments/${encodeURIComponent(view.attachmentId)}`, { method: 'DELETE' }).catch(() => undefined);
+      }
+    }
+    setAttachments(current => current.map(item => {
+      const index = entries.findIndex(entry => entry.localId === item.localId);
+      if (index === -1) return item;
+      const view = result.items[index];
+      if (!view) {
+        return { ...item, status: 'failed' as const, retryable: true, errorText: '服务没有返回这份附件' };
+      }
+      return {
+        ...item,
+        status: 'ready' as const,
+        attachmentId: view.attachmentId,
+        fileName: view.fileName,
+        mediaType: view.mediaType,
+        byteSize: view.byteSize,
+        kind: view.kind,
+      };
+    }));
+    setAttachmentError(null);
+  };
+
+  /** 拖入、粘贴或选择文件：立即建立预览项并上传。 */
+  const addFiles = (incoming: File[]): void => {
+    const remaining = MAX_DRAFT_ATTACHMENTS - attachments.length;
+    if (remaining <= 0) {
+      setAttachmentError(`单条消息最多 ${MAX_DRAFT_ATTACHMENTS} 份附件。`);
+      return;
+    }
+    const accepted = incoming.slice(0, remaining);
+    if (incoming.length > remaining) {
+      setAttachmentError(`只加入前 ${remaining} 份附件；单条消息最多 ${MAX_DRAFT_ATTACHMENTS} 份。`);
+    } else {
+      setAttachmentError(null);
+    }
+    const entries: Array<{ localId: string; file: File }> = [];
+    const items: DraftAttachment[] = [];
+    for (const [index, file] of accepted.entries()) {
+      const localId = crypto.randomUUID();
+      const named = file.name ? file : new File([file], `剪贴板图片-${Date.now()}-${index}.png`, { type: file.type || 'image/png' });
+      if (named.size > MAX_ATTACHMENT_BYTES) {
+        items.push({
+          localId,
+          fileName: named.name,
+          mediaType: named.type || 'application/octet-stream',
+          byteSize: named.size,
+          kind: named.type.startsWith('image/') ? 'image' : 'other',
+          status: 'failed',
+          retryable: false,
+          errorText: '超过 32 MiB 上限',
+        });
+        continue;
+      }
+      const kind: DraftAttachment['kind'] = named.type.startsWith('image/')
+        ? 'image'
+        : /(\.txt|\.md|\.markdown|\.csv|\.pdf)$/iu.test(named.name) ? 'document' : 'other';
+      items.push({
+        localId,
+        fileName: named.name,
+        mediaType: named.type || 'application/octet-stream',
+        byteSize: named.size,
+        kind,
+        status: 'uploading',
+        ...(kind === 'image' ? { previewUrl: URL.createObjectURL(named) } : {}),
+      });
+      attachmentFiles.current.set(localId, named);
+      draftAttachmentIds.current.add(localId);
+      entries.push({ localId, file: named });
+    }
+    if (items.length === 0) return;
+    setAttachments(current => [...current, ...items]);
+    // 逐份上传，单个文件失败只影响自己，其余附件照常进入就绪状态。
+    if (entries.length > 0) void (async (): Promise<void> => {
+      for (const entry of entries) {
+        if (!draftAttachmentIds.current.has(entry.localId)) continue;
+        await uploadAttachments([entry]);
+      }
+    })();
+  };
+
+  const removeAttachment = (localId: string): void => {
+    const item = attachments.find(candidate => candidate.localId === localId);
+    if (!item) return;
+    draftAttachmentIds.current.delete(localId);
+    attachmentFiles.current.delete(localId);
+    if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+    if (item.attachmentId) {
+      void api(`/v1/roles/${encodeURIComponent(snapshot.roleId)}/attachments/${encodeURIComponent(item.attachmentId)}`, { method: 'DELETE' }).catch(() => undefined);
+    }
+    setAttachments(current => current.filter(candidate => candidate.localId !== localId));
+  };
+
+  const retryAttachment = (localId: string): void => {
+    const file = attachmentFiles.current.get(localId);
+    if (!file) return;
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      setAttachmentError('这份文件超过 32 MiB 上限，请移除后换一份。');
+      return;
+    }
+    setAttachments(current => current.map(item =>
+      item.localId === localId ? { ...item, status: 'uploading', errorText: undefined } : item));
+    void uploadAttachments([{ localId, file }]);
+  };
+
+  const moveAttachment = (localId: string, direction: -1 | 1): void => {
+    setAttachments(current => {
+      const index = current.findIndex(item => item.localId === localId);
+      const target = index + direction;
+      if (index < 0 || target < 0 || target >= current.length) return current;
+      const next = [...current];
+      const [item] = next.splice(index, 1);
+      next.splice(target, 0, item!);
+      return next;
+    });
+  };
+
+  const stashSentAttachments = (ready: DraftAttachment[], refs: DraftReference[]): void => {
+    discardPendingSentAttachments();
+    if (ready.length > 0 || refs.length > 0) {
+      const files = new Map<string, File>();
+      for (const item of ready) {
+        const file = attachmentFiles.current.get(item.localId);
+        if (file) files.set(item.localId, file);
+      }
+      pendingSentAttachments.current = { attachments: ready, files, references: refs };
+    }
+    draftAttachmentIds.current.clear();
+    attachmentFiles.current.clear();
+    setAttachments([]);
+    setDraftReferences([]);
+    setAttachmentError(null);
+  };
+
+  // 附件属于发送所在的对话窗口；切换角色或窗口时按原作用域丢弃尚未发送的暂存项。
+  useEffect(() => {
+    const previous = attachmentsScope.current;
+    const next = { windowId: snapshot.windowId, roleId: snapshot.roleId };
+    if (!shouldDeleteStagedOnScopeChange(previous, next)) return;
+    attachmentsScope.current = next;
+    const pending = [...attachmentsRef.current, ...(pendingSentAttachments.current?.attachments ?? [])];
+    for (const item of pending) {
+      if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+      if (item.attachmentId) {
+        void api(`/v1/roles/${encodeURIComponent(previous.roleId)}/attachments/${encodeURIComponent(item.attachmentId)}`, { method: 'DELETE' }).catch(() => undefined);
+      }
+    }
+    pendingSentAttachments.current = null;
+    draftAttachmentIds.current.clear();
+    attachmentFiles.current.clear();
+    setAttachments([]);
+    setDraftReferences([]);
+    setViewerTarget(null);
+    setAttachmentError(null);
+  }, [snapshot.windowId, snapshot.roleId]);
 
   useEffect(() => {
     if (!recoveredDraft || recoveredDraft.sequence <= recoveredSequence.current) return;
     recoveredSequence.current = recoveredDraft.sequence;
     setDraftValue(recoveredDraft.value);
+    const sent = pendingSentAttachments.current;
+    if (sent !== null) {
+      pendingSentAttachments.current = null;
+      for (const item of sent.attachments) {
+        draftAttachmentIds.current.add(item.localId);
+        const file = sent.files.get(item.localId);
+        if (file) attachmentFiles.current.set(item.localId, file);
+      }
+      if (sent.attachments.length > 0) {
+        setAttachments(current => restoreSentAttachments(current, sent.attachments));
+      }
+      if (sent.references.length > 0) {
+        setDraftReferences(current => restoreSentReferences(current, sent.references));
+      }
+    }
     onRecoveredDraftApplied();
   }, [recoveredDraft, onRecoveredDraftApplied]);
 
   useEffect(() => {
+    if (!settledAttachments || settledAttachments <= settledAttachmentsSequence.current) return;
+    settledAttachmentsSequence.current = settledAttachments;
+    discardPendingSentAttachments();
+    onSettledAttachmentsApplied?.();
+  }, [settledAttachments, onSettledAttachmentsApplied]);
+
+  useEffect(() => {
     if (!clearDraft || clearDraft <= confirmedSequence.current) return;
     confirmedSequence.current = clearDraft;
+    discardPendingSentAttachments();
     setDraftValue('');
     window.requestAnimationFrame(() => {
       if (draft.current) resizeDraft(draft.current);
@@ -244,10 +522,18 @@ export function ChatPane({
 
   const send = () => {
     const value = draftValue.trim();
-    if (!value || composing.current || advancing) return;
-    if (!onSend(value)) return;
+    const ready = attachments.filter(item => item.status === 'ready');
+    if (composing.current || advancing) return;
+    if (!value && ready.length === 0) return;
+    // 上传中或失败的附件不能悄悄丢掉；先重试或移除再发送。
+    if (attachments.some(item => item.status !== 'ready')) return;
+    const payloadRefs: MessageReferenceInput[] = draftReferences.map(
+      ({ localId: _id, fileName: _fn, kind: _k, ...rest }) => rest,
+    );
+    if (!onSend(value, ready.map(item => item.attachmentId!), payloadRefs)) return;
     setDraftValue('');
     onDraftChange('');
+    stashSentAttachments(ready, draftReferences);
     if (draft.current) resizeDraft(draft.current);
     focusAdvance.current = true;
   };
@@ -360,6 +646,7 @@ export function ChatPane({
     dialogueMode: snapshot.dialogueMode,
     storyAutoContinue: snapshot.storyAutoContinue,
     draft: draftValue,
+    hasAttachments: attachments.length > 0,
     busy: advancing || waitReason !== null || snapshot.roleRejected || replyingToTask || snapshot.storyRetry !== null
   });
   const replyError = snapshot.failedReply && errorDescriptions.get(snapshot.failedReply.errorCode);
@@ -449,7 +736,7 @@ export function ChatPane({
                   {editor.busy ? '保存中…' : '保存'}
                 </button>
               </div>
-            </form> : <div className="dialogue-bubble"><ReplyContent row={row} story={snapshot.dialogueMode === 'story'} /></div>}
+            </form> : row.text || row.action ? <div className="dialogue-bubble"><ReplyContent row={row} story={snapshot.dialogueMode === 'story'} /></div> : null}
             {row.role === 'assistant' && !row.format && row.segmentId && <button type="button" className="dialogue-speaker" aria-label={`${voiceAction}：${row.text.slice(0, 28)}`} title={voiceUnavailable ? '尚未配置音色' : voiceAction}
               aria-disabled={voiceUnavailable || undefined}
               aria-busy={voiceState === 'synthesizing' || undefined} data-playing={voiceState === 'playing' ? '' : undefined} data-voice={voiceState ?? undefined} onClick={() => onSpeaker(row)}>
@@ -470,7 +757,39 @@ export function ChatPane({
           aria-label={`${row.role === 'user' ? '你' : '角色'}，${dateCaption(key)} ${timeLabel(row.createdAt)}`}>
           {divider ? <div className="dialogue-date" aria-hidden="true">{dateCaption(key)}</div> : null}
           <div className="dialogue-message-content">
+            {row.references?.length ? <div className="dialogue-message-references" data-no-advance>
+              {row.references.map(ref => (
+                <button
+                  key={ref.referenceId}
+                  type="button"
+                  className="dialogue-message-reference-link"
+                  onClick={() => {
+                    if (ref.targetKind === 'attachment' && ref.attachmentId) {
+                      setViewerTarget({
+                        mode: ref.kind === 'image' ? 'image' : 'document',
+                        messageId: ref.messageId,
+                        attachmentId: ref.attachmentId,
+                        fileName: ref.fileName ?? '附件',
+                        ...(ref.locator ? { locator: ref.locator } : {}),
+                      });
+                    } else {
+                      onLocateMessage?.(ref.messageId);
+                    }
+                  }}
+                >
+                  <Icon name={ref.targetKind === 'attachment' ? (ref.kind === 'image' ? 'image' : 'notebook') : 'messages'} size={13} />
+                  <span>{formatReferenceLabel(ref)}</span>
+                </button>
+              ))}
+            </div> : null}
             {parts}
+            {row.attachments?.length ? <MessageAttachments
+              roleId={snapshot.roleId}
+              messageId={row.messageId}
+              attachments={row.attachments}
+              onOpenPreview={setViewerTarget}
+              onQuoteAttachment={addDraftReference}
+            /> : null}
             {row.deliveredReceipt && <div className="dialogue-status" role="status">系统回执 · {row.deliveredReceipt}</div>}
             {awaitingReply && <div className="dialogue-status dialogue-awaiting-reply" data-awaiting-reply={row.messageId}>
               <span>来自动态的提问，等你回复。</span>
@@ -481,12 +800,29 @@ export function ChatPane({
               </button>
             </div>}
             {userTools && <div className="dialogue-round-tools dialogue-message-tools" data-align="end" data-tools>
+              <button type="button" className="dialogue-scene-chip" onClick={() => addDraftReference({
+                targetKind: 'message',
+                messageId: row.messageId,
+                excerpt: row.text.slice(0, 120),
+              })}>引用</button>
               {userTools.canEdit && <IconButton className="dialogue-scene-tool" icon="edit" label="编辑消息" busy={operationBusy === row.messageId}
                 onClick={() => beginEdit(row.messageId, row.text)} />}
               {userTools.canDelete && <IconButton className="dialogue-scene-tool" icon="trash" label="删除消息" busy={operationBusy === row.messageId}
                 onClick={() => void runOperation(row.messageId, () => onDeleteMessage(row.messageId))} />}
             </div>}
-            {assistantTools !== null || sceneControl ? <div className="dialogue-round-tools" data-tools>
+            {!userTools && row.role === 'user' && <div className="dialogue-round-tools dialogue-message-tools" data-align="end" data-tools>
+              <button type="button" className="dialogue-scene-chip" onClick={() => addDraftReference({
+                targetKind: 'message',
+                messageId: row.messageId,
+                excerpt: row.text.slice(0, 120),
+              })}>引用</button>
+            </div>}
+            {(assistantTools !== null || sceneControl || (row.role === 'assistant' && lastOfRound.get(row.messageId) === row.id)) ? <div className="dialogue-round-tools" data-tools>
+              {row.role === 'assistant' && lastOfRound.get(row.messageId) === row.id && <button type="button" className="dialogue-scene-chip" onClick={() => addDraftReference({
+                targetKind: 'message',
+                messageId: row.messageId,
+                excerpt: row.text.slice(0, 120),
+              })}>引用</button>}
               {assistantTools?.canRegenerate && <IconButton className="dialogue-scene-tool" icon="refresh" label="重新生成回复" busy={operationBusy === row.messageId}
                 onClick={() => void runOperation(row.messageId, () => onRegenerateMessage(row.messageId))} />}
               {assistantTools?.canDelete && <IconButton className="dialogue-scene-tool" icon="trash" label="删除回复" busy={operationBusy === row.messageId}
@@ -560,11 +896,60 @@ export function ChatPane({
               <span>这条提问已在另一处回复，草稿已保留；再发送一次会作为普通消息。</span>
               <button type="button" onClick={onDismissReplySettled}>知道了</button>
             </div> : null}
-            <div className="dialogue-writing">
+            <div className="dialogue-writing" data-dragging={draggingFiles ? '' : undefined}
+              onDragOver={event => {
+                if (![...event.dataTransfer.types].includes('Files')) return;
+                event.preventDefault();
+                event.dataTransfer.dropEffect = 'copy';
+                setDraggingFiles(true);
+              }}
+              onDragLeave={event => {
+                if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+                setDraggingFiles(false);
+              }}
+              onDrop={(event: ReactDragEvent<HTMLDivElement>) => {
+                event.preventDefault();
+                setDraggingFiles(false);
+                const files = [...event.dataTransfer.files];
+                if (files.length > 0) addFiles(files);
+              }}>
+              {draftReferences.length > 0 ? <ul className="dialogue-composer-references" aria-label="已选引用">
+                {draftReferences.map(item => (
+                  <li key={item.localId} className="dialogue-reference-pill">
+                    <span className="dialogue-reference-pill-text">
+                      {formatReferenceLabel({
+                        targetKind: item.targetKind,
+                        fileName: item.fileName ?? null,
+                        locator: item.locator ?? null,
+                        excerpt: item.excerpt ?? null,
+                      })}
+                    </span>
+                    <button
+                      type="button"
+                      className="dialogue-composer-attachment-remove"
+                      aria-label="移除引用"
+                      onClick={() => setDraftReferences(current => current.filter(entry => entry.localId !== item.localId))}
+                    >
+                      <Icon name="close" size={14} />
+                    </button>
+                  </li>
+                ))}
+              </ul> : null}
+              <ComposerAttachments roleId={snapshot.roleId} items={attachments}
+                onRemove={removeAttachment} onRetry={retryAttachment} onMove={moveAttachment} />
               <label className="sr-only" htmlFor="dialogue-draft">输入消息</label>
-              <textarea ref={draft} id="dialogue-draft" rows={2} maxLength={2000} placeholder={replyingToTask ? '写下对这条提问的答复…' : '想说什么，就慢慢说。'}
+              <textarea ref={draft} id="dialogue-draft" rows={2} maxLength={2000} placeholder={replyingToTask ? '写下对这条提问的答复…' : attachments.length > 0 ? '为附件补充一句说明…' : '想说什么，就慢慢说。'}
                 aria-describedby="dialogue-composer-hint"
                 spellCheck={false} value={draftValue} onChange={event => { setDraftValue(event.target.value); onDraftChange(event.target.value); resizeDraft(event.target); onTyping(); }}
+                onPaste={(event: ReactClipboardEvent<HTMLTextAreaElement>) => {
+                  const files = [...event.clipboardData.items]
+                    .filter(item => item.kind === 'file')
+                    .map(item => item.getAsFile())
+                    .filter((file): file is File => file !== null);
+                  if (files.length === 0) return;
+                  event.preventDefault();
+                  addFiles(files);
+                }}
                 onInput={event => resizeDraft(event.currentTarget)}
                 onCompositionStart={() => { composing.current = true; }}
                 onCompositionEnd={event => { composing.current = false; resizeDraft(event.currentTarget); }}
@@ -572,16 +957,39 @@ export function ChatPane({
               <div className="dialogue-composer-row">
                 <span className="dialogue-composer-hint" id="dialogue-composer-hint">{storyContinueAvailable
                   ? '输入为空时可点「推进故事」继续情节'
-                  : 'Enter 发送 · Shift + Enter 换行'}</span>
-                {storyContinueAvailable ? <button type="button" className="dialogue-send dialogue-story-continue" onClick={() => onStoryContinue()}>
-                  <span>推进故事</span><Icon name="play" size={16} />
-                </button> : <button type="submit" className="dialogue-send" disabled={!draftValue.trim()} aria-disabled={!draftValue.trim()}>
-                  <span>发送</span><Icon name="send" size={16} />
-                </button>}
+                  : attachmentError
+                    ? attachmentError
+                    : 'Enter 发送 · Shift + Enter 换行'}</span>
+                <span className="dialogue-composer-actions">
+                  <input ref={filePicker} type="file" multiple hidden
+                    onChange={event => {
+                      const files = [...(event.currentTarget.files ?? [])];
+                      event.currentTarget.value = '';
+                      if (files.length > 0) addFiles(files);
+                    }} />
+                  <button type="button" className="dialogue-attach-button" aria-label="添加附件"
+                    title="添加图片或文件" onClick={() => filePicker.current?.click()}>
+                    <Icon name="upload" size={16} />
+                  </button>
+                  {storyContinueAvailable ? <button type="button" className="dialogue-send dialogue-story-continue" onClick={() => onStoryContinue()}>
+                    <span>推进故事</span><Icon name="play" size={16} />
+                  </button> : <button type="submit" className="dialogue-send"
+                    disabled={attachments.some(item => item.status !== 'ready') || (!draftValue.trim() && attachments.length === 0)}
+                    aria-disabled={attachments.some(item => item.status !== 'ready') || (!draftValue.trim() && attachments.length === 0)}>
+                    <span>发送</span><Icon name="send" size={16} />
+                  </button>}
+                </span>
               </div>
             </div>
             {snapshot.error && !snapshot.storyRetry ? <p className="dialogue-reply-error" role="status">{snapshot.error}</p> : null}
           </form>}
     </div>
+    <AttachmentViewerModal
+      roleId={snapshot.roleId}
+      target={viewerTarget}
+      onClose={() => setViewerTarget(null)}
+      onQuote={addDraftReference}
+      onChangeLocator={locator => setViewerTarget(current => current?.mode === 'document' ? { ...current, locator } : current)}
+    />
   </div>;
 }

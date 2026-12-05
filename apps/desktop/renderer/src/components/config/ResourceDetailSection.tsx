@@ -21,6 +21,7 @@ import {
   modelConnectionFields,
   modelCredentialScope,
   modelPresets,
+  modelVisionTag,
   nextSecretDraftOnInput,
   resolveModelBaseUrlOnProtocolChange,
   SECRET_MASK_SENTINEL,
@@ -310,11 +311,18 @@ function ResourceDetail({ resource, onConfigure, roles, activities, active, canW
   const discard = () => { const saved = savedRef.current; setDraftName(saved.name); setDraftSafety(vertexSafetyOf(saved.config.vertexSafety)); setDraftAdapter(modelAdapterOf(saved.config)); setDraftUrl(String(saved.config.baseUrl || ''), saved.config.vertexRouting); setModel(savedModelNameOf(saved)); setSecretDraft(createSecretDraft(saved.credential?.status)); setSecretVisible(false); setSecretError(''); setMessage(''); setShowErrors(false); probe.cancelPending(); };
   const secretStatus = !resource.credential?.status || resource.credential.status === 'missing' ? 'none' : resource.credential?.status === 'unavailable' ? 'error' : 'ok';
   const tested = testedOverride !== undefined ? testedOverride : resource.lastTest && !resource.lastTest.stale ? resource.lastTest.ok : null;
+  const visionKey = !resource.lastTest?.stale && resource.lastTest?.ok
+    ? modelVisionTag(resource.lastTest.vision)
+    : null;
+  const modelKeys = [
+    ...(sameConnection && probe.listLoaded ? [`${probe.models.length} 个可选`] : []),
+    ...(visionKey ? [visionKey] : []),
+  ];
   return <div hidden={!active} className="config-prose">
     <ServiceHeading title={resource.name} address={String(resource.config.baseUrl || '')} enabled={resource.enabled} tested={tested} onEdit={trigger => open(undefined, trigger)}/>
     <ServiceRow label="连接" value={modelAdapterLabel(savedAdapter)} keys={[String(resource.config.baseUrl || '')]} onOpen={trigger => open('连接', trigger)}/>
     <ServiceRow label="密钥" keys={secretUpdated ? ['刚刚更新'] : []} value={secretStatus === 'none' ? '未设置' : secretStatus === 'error' ? '不可用' : '已设置'} status={secretStatus} statusText={secretStatus === 'none' ? '未设置（选填）' : secretStatus === 'error' ? '密钥不可用' : '已设置'} onOpen={trigger => open('密钥', trigger)}/>
-    <ServiceRow label="模型" value={savedModelNameOf(resource) || '未选择'} keys={sameConnection && probe.listLoaded ? [`${probe.models.length} 个可选`] : []} status={tested === null ? 'off' : tested ? 'ok' : 'error'} statusText={tested === null ? '尚未测试' : tested ? '连接正常' : '连接失败'} onOpen={trigger => open('模型', trigger)}/>
+    <ServiceRow label="模型" value={savedModelNameOf(resource) || '未选择'} keys={modelKeys} status={tested === null ? 'off' : tested ? 'ok' : 'error'} statusText={tested === null ? '尚未测试' : tested ? '连接正常' : '连接失败'} onOpen={trigger => open('模型', trigger)}/>
     <ModelManagement resource={resource} roles={roles} activities={activities} impact={impact} active={active} canWrite={canWrite} onRemoved={onRemoved} onUpdated={onUpdated}/>
     <ServiceSheet id={sheetId} active={active} count={count} busy={busy} onDiscard={discard}
       footer={<ServiceSheetActions count={count} busy={busy} invalid={showErrors ? (nameInvalid ? T10.name : addressInvalid ? (draftAddress.error || T10.url) : staleSite ? credentialNotice : '') : ''} error={message} pauseNames={pauseNames} onInvalidSubmit={showErrors && fieldInvalid ? expandAndFocus : undefined} onSubmit={() => void save()}/>}>

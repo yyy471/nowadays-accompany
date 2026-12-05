@@ -150,6 +150,7 @@ export function publishRoleTransfer(
     appearanceDir: path.join(stagedDir, "appearance"),
     voiceDir: path.join(stagedDir, "voice"),
     sceneImageDir: path.join(stagedDir, "scene-images"),
+    attachmentsDir: path.join(stagedDir, "attachments"),
   };
   const hadLocal = checkTransferRoleDirectory(config, pkg.roleId);
   try {

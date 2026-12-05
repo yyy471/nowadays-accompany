@@ -4,7 +4,7 @@ import {
 } from "../../domain/errors.js";
 import { modelConfigSchema } from "../../domain/resource.js";
 import { autoVertexConnection } from "../../domain/model-providers.js";
-import { vertexRouteFingerprint } from "./model-service.js";
+import { fingerprintOf, vertexRouteFingerprint } from "./model-service.js";
 import type { CredentialResolver } from "./credential-resolver.js";
 import type { ModelServiceConfig } from "../../domain/model.js";
 import type { RoleAccess } from "../role/role-access.js";
@@ -261,7 +261,7 @@ export class ModelBindingResolver {
   }
 }
 
-/** 对话、记忆和工程代理共同使用当前凭据对应的已验证 Vertex 入口。 */
+/** 对话、记忆和工程代理共同使用当前凭据对应的已验证 Vertex 入口与识图能力。 */
 export function withVerifiedRoute(
   store: AppStore,
   credentials: CredentialResolver | undefined,
@@ -269,10 +269,21 @@ export function withVerifiedRoute(
   resourceId: string,
   model: string,
 ): ModelServiceConfig {
-  if (!autoVertexConnection(config)) return config;
   const salt = credentials?.fingerprintSalt(resourceId, config.credentialRef) ?? `reference:${config.credentialRef ?? "none"}`;
-  const baseUrl = store.verifiedVertexBase(resourceId, model, vertexRouteFingerprint(config, salt));
-  return baseUrl ? { ...config, baseUrl } : config;
+  let next = config;
+  if (autoVertexConnection(config)) {
+    const baseUrl = store.verifiedVertexBase(resourceId, model, vertexRouteFingerprint(config, salt));
+    if (baseUrl) {
+      next = { ...next, baseUrl };
+    }
+  }
+  if (next.vision === undefined || next.vision === "unknown") {
+    const vision = store.verifiedModelVision(resourceId, model, fingerprintOf(config, salt));
+    if (vision !== undefined) {
+      next = { ...next, vision };
+    }
+  }
+  return next;
 }
 
 function parseModelConfig(resource: ResourceRecord): ModelServiceConfig | null {

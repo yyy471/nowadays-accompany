@@ -745,3 +745,114 @@ test("导出采集按 stat 的 Base64 预估体积提前拒绝明显超限", asy
   // 未设置小上限时仍可正常采集，说明提前终止只针对明显超限输入。
   assert.ok(captureRoleTransfer(config, role.roleId).files.length > 0);
 });
+
+test("对话附件随角色包导出、导入还原并校验摘要与旧包兼容", async (t) => {
+  const source = installation();
+  const target = installation();
+  const legacyTarget = installation();
+  const app = createBackendApp(source, options);
+  t.after(async () => {
+    await app.close();
+    removeInstallation(source);
+    removeInstallation(target);
+    removeInstallation(legacyTarget);
+  });
+  const role = app.services.roles.createRole(roleInput);
+  const content = Buffer.from("# 行程\n第二天上午去美术馆\n");
+  const extraContent = Buffer.from("# 备忘\n临行前删除的消息附件\n");
+  const uploadedKeep = await app.services.attachments.upload(role.roleId, [{ fileName: "行程.md", data: content }]);
+  const uploadedDelete = await app.services.attachments.upload(role.roleId, [{ fileName: "临时.md", data: extraContent }]);
+  assert.equal(uploadedKeep.length, 1);
+  assert.equal(uploadedDelete.length, 1);
+
+  const submittedKeep = app.services.conversation.submitMessage(role.roleId, role.defaultWindowId, {
+    content: "看这份行程",
+    submissionId: randomUUID(),
+    sourcePlatform: "nowadays",
+    attachmentIds: [uploadedKeep[0]!.attachmentId],
+  });
+  const submittedRef = app.services.conversation.submitMessage(role.roleId, role.defaultWindowId, {
+    content: "参考这页修改",
+    submissionId: randomUUID(),
+    sourcePlatform: "nowadays",
+    references: [{
+      targetKind: "attachment",
+      messageId: submittedKeep.message.messageId,
+      attachmentId: uploadedKeep[0]!.attachmentId,
+      locator: { type: "page", page: 2 },
+      excerpt: "第二天上午去美术馆",
+    }],
+  });
+  const submittedDelete = app.services.conversation.submitMessage(role.roleId, role.defaultWindowId, {
+    content: "临时补充",
+    submissionId: randomUUID(),
+    sourcePlatform: "nowadays",
+    attachmentIds: [uploadedDelete[0]!.attachmentId],
+  });
+  const markDeleted = RoleStorage.openExisting(rolePaths(source.dataRoot, role.roleId));
+  try {
+    markDeleted.business.db
+      .prepare("UPDATE messages SET deleted_at = ? WHERE message_id = ?")
+      .run(NOW, submittedDelete.message.messageId);
+  } finally {
+    markDeleted.close();
+  }
+  assert.equal(submittedKeep.message.attachments?.[0]?.fileName, "行程.md");
+  assert.equal(submittedRef.message.references?.[0]?.locator?.type, "page");
+
+  const pkg = captureRoleTransfer(source, role.roleId);
+  const table = pkg.tables.message_attachments;
+  assert.ok(table !== undefined && table.length >= 1);
+  assert.equal(pkg.tables.message_references?.length, 1);
+  const keepRow = table.find((row) => row.message_id === submittedKeep.message.messageId);
+  assert.equal(keepRow?.status, "committed");
+  const relative = String(keepRow?.relative_path);
+  const file = pkg.files.find((entry) => entry.path === relative);
+  assert.ok(file !== undefined && file.kind === "file");
+  assert.equal(file.sha256, sha256(content));
+  assert.equal(file.byteSize, content.length);
+
+  // 完整往返导入：目标库与 attachments 目录完整还原且时间线指纹不变。
+  const targetPaths = rolePaths(target.dataRoot, role.roleId);
+  stageRoleTransfer(targetPaths, pkg, resolveRoleTransferBindings(target, pkg, {}));
+  assert.deepEqual(fs.readFileSync(path.join(targetPaths.attachmentsDir, relative.replace(/^attachments\//u, ""))), content);
+  const restored = RoleStorage.openExisting(targetPaths);
+  try {
+    const row = restored.business.db
+      .prepare("SELECT status, file_name FROM message_attachments WHERE attachment_id = ?")
+      .get(submittedKeep.message.attachments![0]!.attachmentId) as { status: string; file_name: string } | undefined;
+    assert.deepEqual(row, { status: "committed", file_name: "行程.md" });
+    assert.equal(restored.business.db.prepare("SELECT COUNT(*) FROM message_references").pluck().get(), 1);
+  } finally {
+    restored.close();
+  }
+  assert.equal(captureRoleTransfer(target, role.roleId).timelineFingerprint, pkg.timelineFingerprint);
+
+  // 篡改附件字节内容后导入必须因文件摘要失配失败。
+  const tampered = structuredClone(pkg);
+  const tamperedFile = tampered.files.find((entry) => entry.path === relative);
+  assert.ok(tamperedFile !== undefined && tamperedFile.kind === "file");
+  tamperedFile.data = Buffer.from(Buffer.alloc(content.length, 0x58)).toString("base64");
+  const { digest: _tamperedDigest, ...tamperedBody } = tampered;
+  const tamperedSigned = { ...tamperedBody, digest: sha256(canonicalJson(tamperedBody)) };
+  const tamperTarget = installation();
+  t.after(() => removeInstallation(tamperTarget));
+  assert.throws(
+    () => stageRoleTransfer(rolePaths(tamperTarget.dataRoot, role.roleId), tamperedSigned, resolveRoleTransferBindings(tamperTarget, tamperedSigned, {})),
+    /ROLE_TRANSFER_FILE_DIGEST_MISMATCH/,
+  );
+
+  // 缺少 message_attachments 与 message_references 表的旧迁移包仍可正常导入。
+  const legacy = structuredClone(pkg);
+  Reflect.deleteProperty(legacy.tables, "message_attachments");
+  Reflect.deleteProperty(legacy.tables, "message_references");
+  legacy.files = legacy.files.filter((entry) => !entry.path.startsWith("attachments/"));
+  legacy.timelineFingerprint = roleTransferTimelineFingerprint(legacy);
+  const { digest: _legacyDigest, ...legacyBody } = legacy;
+  const legacyPath = path.join(source.appRoot, "legacy-no-attachments.json");
+  fs.writeFileSync(legacyPath, canonicalJson({ ...legacyBody, digest: sha256(canonicalJson(legacyBody)) }));
+  const legacyRead = readRoleTransferPackage(legacyPath);
+  const legacyPaths = rolePaths(legacyTarget.dataRoot, role.roleId);
+  stageRoleTransfer(legacyPaths, legacyRead, resolveRoleTransferBindings(legacyTarget, legacyRead, {}));
+  assert.equal(captureRoleTransfer(legacyTarget, role.roleId).timelineFingerprint, legacyRead.timelineFingerprint);
+});

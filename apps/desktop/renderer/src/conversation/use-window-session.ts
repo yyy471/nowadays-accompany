@@ -6,6 +6,7 @@ import type {
   EditLatestMessageView,
   FailedReplyView,
   MessagePageView,
+  MessageReferenceInput,
   MessageView,
   RegenerateMessageView,
   RetryStoryContinueView,
@@ -231,11 +232,13 @@ export function useWindowSession({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roleId, windowId, reloadToken]);
 
-  const send = useCallback((text: string, failed?: FailedReplyView, replyToMessageId?: string | null): boolean => {
+  const send = useCallback((text: string, failed?: FailedReplyView, replyToMessageId?: string | null, attachmentIds: readonly string[] = [], references: readonly MessageReferenceInput[] = []): boolean => {
     const targetRole = roleRef.current;
     const targetWindow = state.current.windowId;
     const content = text.trim();
-    if (!targetRole || !targetWindow || (!content && !failed) || state.current.pending !== null) return false;
+    const attachments = [...attachmentIds];
+    const refs = [...references];
+    if (!targetRole || !targetWindow || (!content && !failed && attachments.length === 0) || state.current.pending !== null) return false;
     state.current.error = '';
     state.current.wait = null;
     state.current.storyRetry = null;
@@ -244,21 +247,29 @@ export function useWindowSession({
     emit({ reason: failed ? 'retryReply' : 'send' });
     const submissionKey = JSON.stringify([targetRole, targetWindow]);
     const previous = failed ? undefined : submissions.current.get(submissionKey);
-    // DL-208：答复与普通发送共用提交路径；原提问编号参与幂等身份，
-    // 同一段文字答复不同提问时不能复用提交标识。
+    // DL-208 / DL-232：原提问编号、附件顺序与引用列表共同参与幂等身份。
     const replyTarget = replyToMessageId ?? null;
     const sameIntent = previous !== undefined && previous.content === content
-      && (previous.replyToMessageId ?? null) === replyTarget;
+      && (previous.replyToMessageId ?? null) === replyTarget
+      && JSON.stringify(previous.attachmentIds ?? []) === JSON.stringify(attachments)
+      && JSON.stringify(previous.references ?? []) === JSON.stringify(refs);
     const submissionId = sameIntent && previous !== undefined ? previous.submissionId : makeUuid();
     const startCursor = sameIntent && previous !== undefined ? previous.startCursor : state.current.cursor;
-    if (!failed) submissions.current.set(submissionKey, { content, submissionId, startCursor, replyToMessageId: replyTarget });
+    if (!failed) submissions.current.set(submissionKey, {
+      content,
+      submissionId,
+      startCursor,
+      replyToMessageId: replyTarget,
+      ...(attachments.length ? { attachmentIds: attachments } : {}),
+      ...(refs.length ? { references: refs } : {})
+    });
     const generation = state.current.generation;
     const messagesUrl = `/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(targetWindow)}/messages`;
     void api<SubmitMessageView>(failed ? `${messagesUrl}/${encodeURIComponent(failed.messageId)}/retry` : messagesUrl, {
       method: 'POST',
       body: failed
         ? { executionId: failed.executionId }
-        : submitMessageBody({ content, submissionId, sourcePlatform: 'nowadays', replyToMessageId: replyTarget })
+        : submitMessageBody({ content, submissionId, sourcePlatform: 'nowadays', replyToMessageId: replyTarget, attachmentIds: attachments, references: refs })
     }).then(result => {
       if (state.current.windowId !== targetWindow || state.current.generation !== generation || roleRef.current !== targetRole) return;
       const waitReason = result.waitReason ?? null;
@@ -292,6 +303,7 @@ export function useWindowSession({
             content: message.content,
             messageId: message.messageId,
             ...(replyTarget ? { replyToMessageId: replyTarget } : {}),
+            ...(attachments.length ? { attachmentIds: attachments } : {}),
             ...(failed ? { failedReply: failed } : {})
           };
           state.current.pending = null;
@@ -311,7 +323,7 @@ export function useWindowSession({
         }
       }
       typing.current?.stop();
-      emit({ reason: 'ready' });
+      emit(failed ? { reason: 'ready' } : { reason: 'ready', submissionAccepted: true });
     }).catch(error => {
       if (state.current.generation !== generation || roleRef.current !== targetRole || state.current.windowId !== targetWindow) return;
       if (state.current.pending === pending) {
@@ -631,7 +643,7 @@ export function useWindowSession({
     if (wait === null) return false;
     state.current.wait = null;
     if (wait.kind === 'story') return storyContinue();
-    return send(wait.content, wait.failedReply, wait.replyToMessageId);
+    return send(wait.content, wait.failedReply, wait.replyToMessageId, wait.attachmentIds);
   }, [send, storyContinue]);
 
   const retryFailedReply = useCallback((): boolean => {

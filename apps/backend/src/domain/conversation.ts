@@ -1,4 +1,6 @@
 import type { MemoryDelivery, ModelMessage, ModelToolSpec } from "./model.js";
+import type { MessageAttachmentView } from "./message-attachment.js";
+import type { MessageReferenceView } from "./message-reference.js";
 import type {
   ExecutionRecord,
   MessageRecord,
@@ -70,6 +72,10 @@ export interface ClaimedMessage {
   content: string;
   sequence: number;
   createdAt: string;
+  /** DL-232：随消息保存的有序附件；纯文本旧消息为空。 */
+  attachments?: MessageAttachmentView[];
+  /** DL-232：用户附带的消息、附件或页码/行号引用。 */
+  references?: MessageReferenceView[];
 }
 
 export interface ConversationMessageView extends ClaimedMessage {
@@ -182,6 +188,8 @@ export interface ConversationToolContext {
   executionId: string;
   taskId: string | null;
   autonomous?: boolean;
+  /** 本轮模型是否仍支持接收图片载荷；明确不支持或本轮降级为纯文本时为 false。 */
+  visionSupported?: boolean;
   /** 本轮开始决策时的业务本地日期，用于每日穿搭登记。 */
   localDate?: string;
   signal: AbortSignal;

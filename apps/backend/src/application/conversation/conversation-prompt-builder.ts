@@ -13,6 +13,7 @@ import type {
   SkillBrief,
 } from "../../domain/conversation.js";
 import type { ModelMessage, ModelToolCall } from "../../domain/model.js";
+import { formatMessageWithAttachments } from "../../domain/message-attachment.js";
 import {
   CONSISTENCY_GUARDRAIL_INTRO,
   CONSISTENCY_GUARDRAIL_RULES,
@@ -77,14 +78,19 @@ export class ConversationPromptBuilder {
     recent: readonly ConversationMessageView[],
     extraQuery = "",
   ): Promise<{ briefs: RecallBrief[]; warning: string | null }> {
-    const parts = [...pendingMessages].reverse().map((message) => message.content);
+    const parts = [...pendingMessages].reverse().map((message) =>
+      [message.content, ...(message.attachments?.map((attachment) => attachment.fileName) ?? [])]
+        .join(" "),
+    );
     parts.push(extraQuery);
     // 只在用户简短承接前文时借用最近一轮，避免角色自己反复提的旧事持续占据召回。
     const followsPrevious = /^(?:那个呢|那件事呢|那后来呢|然后呢|后来呢|接着(?:说|讲)?|继续(?:说|讲)?|再说说|你刚(?:刚|才)说的(?:那个)?|what happened next|go on|tell me more)[啊呀吧吗呢？?！!。.…\s]*$/iu;
     if (!extraQuery && followsPrevious.test(pendingMessages.at(-1)?.content.trim() ?? "")) {
       const pendingIds = new Set(pendingMessages.map((message) => message.messageId));
       const previous = recent.filter((message) => !pendingIds.has(message.messageId) && message.status !== "generating");
-      parts.push(...previous.slice(-2).map((message) => message.content));
+      parts.push(...previous.slice(-2).map((message) =>
+        [message.content, ...(message.attachments?.map((attachment) => attachment.fileName) ?? [])].join(" "),
+      ));
     }
     const query = parts.map((part) => {
       const text = part.replace(/\s+/g, " ").trim();
@@ -133,13 +139,17 @@ export class ConversationPromptBuilder {
     const pendingIds = new Set(pendingMessages.map((message) => message.messageId));
     const history = recent.flatMap((message): Array<{ sequence: number; model: ModelMessage }> => {
       if (message.status === "generating" || pendingIds.has(message.messageId)) return [];
+      const text = formatMessageWithAttachments(
+        message.content,
+        message.attachments,
+        message.status === "interrupted" ? "[以上回复中断，未完成]" : null,
+        message.references,
+      );
       return [{
         sequence: message.sequence,
         model: {
           role: message.sender,
-          content: message.status === "interrupted"
-            ? `${message.content}\n[以上回复中断，未完成]`
-            : message.content,
+          content: text,
           source: { messageId: message.messageId, sentAt: message.createdAt },
         },
       }];
@@ -149,7 +159,12 @@ export class ConversationPromptBuilder {
         sequence: message.sequence,
         model: {
           role: "user",
-          content: message.content,
+          content: formatMessageWithAttachments(
+            message.content,
+            message.attachments,
+            null,
+            message.references,
+          ),
           source: { messageId: message.messageId, sentAt: message.createdAt, currentUserRequest: true },
         },
       });
@@ -358,6 +373,15 @@ export class ConversationPromptBuilder {
       "可用工具规则：",
       ...(input.tools.some((tool) => tool.name === "history_lookup")
         ? ["- 旧消息和工具回执可用 history_lookup 搜索窗口或任务。新窗口核对用户说过什么、谁帮谁，或事件标题与经过不一致时，用 scope=user_quote 取用户原话，以具体人和动作核对，摘要不足时保留未知。"]
+        : []),
+      ...(input.tools.some((tool) => tool.name === "view_image")
+        ? ["- 对话中的历史图片或自己的当前服饰立绘可用 view_image 按需查看；不要对未亲眼看到的图像细节作猜测。"]
+        : []),
+      ...(input.tools.some((tool) => tool.name === "attachment_read")
+        ? ["- 用户发送的文档附件（TXT/Markdown/CSV/PDF）可用 attachment_search 先检索关键词再用 attachment_read 按页或行段打开（仅限当前窗口附件；扫描版无文本页请如实说明无法识别文字）。"]
+        : []),
+      ...(input.tools.some((tool) => tool.name === "deliver_file")
+        ? ["- 需要在回复中正式交付工作空间生成的文件给用户时，先确保文件已保存完好，再调用 deliver_file 交付。"]
         : []),
       ...(input.tools.some((tool) => tool.name === "autonomy_schedule")
         ? ["- 若对话或独处时自然想到稍后、改天想再回头查看的事或对用户的约定，可用 autonomy_schedule 安排自己届时醒来查看；没有真实需要时不必刻意安排。"]

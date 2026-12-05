@@ -34,6 +34,7 @@ import type { MemoryRuntime } from "../memory/memory-runtime.js";
 import type { RoleExchangeService } from "./role-exchanges.js";
 import type { SegmentAnnotationService } from "./segment-annotation-service.js";
 import type { SceneImageService } from "../media/scene-image-service.js";
+import type { MessageAttachmentService } from "./message-attachment-service.js";
 import type { AutonomyReflectionCoordinator } from "./autonomy-reflection.js";
 import type { StaticTokenCountCache } from "./context-budget.js";
 import type {
@@ -187,6 +188,8 @@ export interface ConversationContext {
   readonly windowCycle: WindowCyclePolicy | undefined;
   readonly windowSummaryCompactor: WindowSummaryCompactor | undefined;
   autoScenes: SceneImageService | null;
+  /** DL-232：本轮用户消息附件的图片读取；未接入时只按文字事实处理。 */
+  attachments: MessageAttachmentService | null;
   prompt: ConversationPromptBuilder;
   streams: ConversationStreamHub;
   recovery: ConversationRecovery;

@@ -16,6 +16,9 @@ import {
   type StoryContinueIntentRecord,
 } from "../../storage/conversation/conversation-store.js";
 import { SceneImageStore } from "../../storage/media/scene-image-store.js";
+import { MessageAttachmentStore } from "../../storage/conversation/message-attachments.js";
+import { MessageReferenceStore } from "../../storage/conversation/message-references.js";
+import type { AttachmentHistoryFilter } from "../../domain/message-reference.js";
 import { AppError } from "../../domain/errors.js";
 import { RoleAccess } from "../role/role-access.js";
 import {
@@ -111,6 +114,7 @@ export class MessageService {
     after: number | null,
     limit: number,
     before: number | null = null,
+    attachmentFilter: AttachmentHistoryFilter = "all",
   ): MessagePageResult {
     return this.access.withStore(roleId, (storage) => {
       const db = storage.business.db;
@@ -121,6 +125,7 @@ export class MessageService {
           after,
           before,
           limit,
+          ...(attachmentFilter === "all" ? {} : { attachmentFilter }),
         });
         const store = new ConversationStore(db, roleId);
         const messageIds = page.items.map((message) => message.messageId);
@@ -153,15 +158,29 @@ export class MessageService {
   ): MessageDetailResult {
     return this.access.withStore(roleId, (storage) => {
       const db = storage.business.db;
-      return db.transaction(() => ({
-        ...new ConversationStore(db, roleId).getMessageDetail(
+      return db.transaction(() => {
+        const detail = new ConversationStore(db, roleId).getMessageDetail(
           windowId,
           messageId,
-        ),
-        sceneImages: new SceneImageStore(db, roleId).listForMessages(windowId, [
-          messageId,
-        ]),
-      }))();
+        );
+        const attachments = new MessageAttachmentStore(db, roleId)
+          .listViewsForMessages([messageId])
+          .get(messageId);
+        const references = new MessageReferenceStore(db, roleId)
+          .listViewsForMessages([messageId])
+          .get(messageId);
+        return {
+          ...detail,
+          message: {
+            ...detail.message,
+            ...(attachments === undefined ? {} : { attachments }),
+            ...(references === undefined ? {} : { references }),
+          },
+          sceneImages: new SceneImageStore(db, roleId).listForMessages(windowId, [
+            messageId,
+          ]),
+        };
+      })();
     });
   }
 }

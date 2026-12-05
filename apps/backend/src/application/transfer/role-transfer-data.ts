@@ -12,6 +12,9 @@ const PROJECTION = {
   roles: "role_id display_name definition_text definition_payload_json definition_revision state_json state_version created_at updated_at builtin_key bio_text first_activation_pending",
   windows: "window_id role_id kind source created_at updated_at dialogue_mode story_auto_continue scene_ledger_enabled dialogue_preset_json",
   messages: "message_id window_id sender content source_platform status sequence submission_id submission_hash created_at updated_at execution_id claimed_by_execution_id processed_by_execution_id deleted_at",
+  // DL-232：对话附件与普通消息引用。只导出已提交附件，暂存草稿留在源机。
+  message_attachments: "attachment_id role_id message_id window_id execution_id ordinal sender kind file_name media_type byte_size sha256 relative_path width height status created_at committed_at",
+  message_references: "reference_id role_id source_message_id window_id ordinal target_kind target_message_id target_attachment_id locator_json excerpt created_at",
   tasks: "task_id role_id goal status end_reason created_at updated_at origin initiator_execution_id continuable wait_reason consecutive_failures consecutive_no_progress",
   executions: "execution_id role_id window_id trigger_type trigger_message_id status state_version_loaded state_version_committed created_at updated_at decision_round superseded_by_execution_id task_decision_json dialogue_mode story_intent_id dialogue_preset_version",
   execution_tasks: "execution_id task_id relation created_at",
@@ -80,6 +83,7 @@ const TRANSFER_COLUMN_DEFAULTS: Partial<Record<TransferTable, Record<string, Tra
   executions: { dialogue_mode: "chat", story_intent_id: null, dialogue_preset_version: null },
   window_scene_states: { section_meta_json: null },
   messages: { deleted_at: null },
+  message_attachments: { execution_id: null },
   outfits: { pending_image_prompt: null },
 };
 

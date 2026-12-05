@@ -7,6 +7,8 @@ import type {
   DialogueMode,
   FailedReplyView,
   LatestTurnCapability,
+  MessageAttachmentView,
+  MessageReferenceInput,
   MessageView,
   SceneTaskView,
   SegmentView,
@@ -52,12 +54,23 @@ export function submitMessageBody(input: {
   submissionId: string;
   sourcePlatform?: string;
   replyToMessageId?: string | null;
-}): { content: string; submissionId: string; source: string; replyToMessageId?: string } {
+  attachmentIds?: readonly string[];
+  references?: readonly MessageReferenceInput[];
+}): {
+  content: string;
+  submissionId: string;
+  source: string;
+  replyToMessageId?: string;
+  attachmentIds?: string[];
+  references?: MessageReferenceInput[];
+} {
   return {
     content: input.content,
     submissionId: input.submissionId,
     source: input.sourcePlatform ?? 'nowadays',
-    ...(input.replyToMessageId ? { replyToMessageId: input.replyToMessageId } : {})
+    ...(input.replyToMessageId ? { replyToMessageId: input.replyToMessageId } : {}),
+    ...(input.attachmentIds?.length ? { attachmentIds: [...input.attachmentIds] } : {}),
+    ...(input.references?.length ? { references: [...input.references] } : {})
   };
 }
 
@@ -71,6 +84,8 @@ export interface SessionEvent {
   /** 需要提示的错误摘要（提交、过场图或连接）。 */
   message?: string;
   draft?: string;
+  /** POST 提交已被后端确认入库（区别于普通 ready），前端可安全释放待发附件缓冲。 */
+  submissionAccepted?: boolean;
   /** DL-204：另一处改写了这一轮消息；页面据此只失效该消息相关的音频、舞台与预览。 */
   messageId?: string;
   operation?: 'edit' | 'delete' | 'regenerate';
@@ -136,6 +151,8 @@ export interface PendingReply {
   replyCreatedAt: string | null;
   submittedMessageId: string | null;
   messageRecord: MessageView | null;
+  /** DL-232：助手回复完成时随终态事件送达的交付文件。 */
+  attachments?: MessageAttachmentView[];
   segments: SegmentView[];
   shown: number;
   terminal: string | null;
@@ -181,6 +198,8 @@ export interface SessionState {
     messageId?: string;
     /** DL-208：这次等待来自动态答复时，重试仍按原提问结算。 */
     replyToMessageId?: string;
+    /** DL-232：等待重试沿用原附件顺序。 */
+    attachmentIds?: string[];
     failedReply?: FailedReplyView;
   } | null;
   failedReply: FailedReplyView | null;
@@ -205,6 +224,9 @@ export interface SubmissionRecord {
   startCursor: number;
   /** DL-208：动态答复的原提问；普通发送为空。 */
   replyToMessageId?: string | null;
+  /** DL-232：同一提交标识的附件顺序与普通引用参与幂等身份。 */
+  attachmentIds?: string[];
+  references?: MessageReferenceInput[];
 }
 
 /** 拆出的模块共享同一份可变引用，调用时读取最新值。 */
@@ -283,7 +305,11 @@ export function rememberScene(current: SessionState, task: SceneTaskView): void 
 }
 
 export function syntheticReplyRecord(pending: PendingReply, fallbackSequence: number): MessageView {
-  if (pending.messageRecord) return pending.messageRecord;
+  if (pending.messageRecord) {
+    return pending.attachments?.length
+      ? { ...pending.messageRecord, attachments: pending.attachments }
+      : pending.messageRecord;
+  }
   const createdAt = pending.replyCreatedAt ?? new Date(pending.startedAt).toISOString();
   return {
     messageId: pending.replyMessageId ?? '',
@@ -294,6 +320,7 @@ export function syntheticReplyRecord(pending: PendingReply, fallbackSequence: nu
     status: 'generating',
     sequence: pending.replySequence ?? fallbackSequence,
     submissionId: null,
+    ...(pending.attachments?.length ? { attachments: pending.attachments } : {}),
     createdAt,
     updatedAt: createdAt
   };

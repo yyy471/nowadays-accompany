@@ -105,6 +105,8 @@ export function rowsForMessage(message: MessageView, segments: SegmentView[], id
       action: '',
       actionVisible: false,
       sprite: null,
+      ...(message.attachments?.length ? { attachments: message.attachments } : {}),
+      ...(message.references?.length ? { references: message.references } : {}),
       status: message.status === 'interrupted' ? 'interrupted' : 'completed',
       createdAt: parseTime(message.createdAt)
     }];
@@ -119,15 +121,20 @@ export function rowsForMessage(message: MessageView, segments: SegmentView[], id
     return [{ id: idFor(`message:${message.messageId}`), messageId: message.messageId,
       segmentId: last?.segmentId ?? '', ordinal: last?.ordinal ?? 0, role: 'assistant', text: original, format,
       action: '', actionVisible: false, sprite: last?.spriteAssetId ?? null, outfitId: last?.outfitId,
-      homeAssetId: last?.homeAssetId, status: message.status === 'interrupted' ? 'interrupted' : 'completed',
+      homeAssetId: last?.homeAssetId,
+      ...(message.attachments?.length ? { attachments: message.attachments } : {}),
+      ...(message.references?.length ? { references: message.references } : {}),
+      status: message.status === 'interrupted' ? 'interrupted' : 'completed',
       createdAt: parseTime(message.createdAt) }];
   }
-  // 早期保存的消息可能没有句段：保留原文，但不能伪造可供语音或生图使用的句段 ID。
-  if (ordered.length === 0 && message.status !== 'generating' && message.content) {
+  // 早期保存的消息可能没有句段或仅交付文件：保留原文与附件，不伪造可供语音/生图的句段 ID。
+  if (ordered.length === 0 && message.status !== 'generating' && (message.content || message.attachments?.length)) {
     return [{
       id: idFor(`message:${message.messageId}`), messageId: message.messageId,
       segmentId: '', ordinal: 0, role: 'assistant', text: message.content,
       action: '', actionVisible: false, sprite: null, outfitId: null,
+      ...(message.attachments?.length ? { attachments: message.attachments } : {}),
+      ...(message.references?.length ? { references: message.references } : {}),
       status: message.status === 'interrupted' ? 'interrupted' : 'completed',
       createdAt: parseTime(message.createdAt)
     }];
@@ -145,6 +152,8 @@ export function rowsForMessage(message: MessageView, segments: SegmentView[], id
     outfitId: segment.outfitId ?? null,
     homeAssetId: segment.homeAssetId ?? null,
     ...(segment.voiceEmotion ? { voiceEmotion: segment.voiceEmotion } : {}),
+    ...(index === ordered.length - 1 && message.attachments?.length ? { attachments: message.attachments } : {}),
+    ...(index === 0 && message.references?.length ? { references: message.references } : {}),
     status: message.status === 'interrupted' && index === ordered.length - 1 ? 'interrupted' : 'completed',
     createdAt: parseTime(message.createdAt)
   }));

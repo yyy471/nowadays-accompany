@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { deflateSync } from "node:zlib";
 import {
   AppError,
   InvalidResourceConfigError,
@@ -6,7 +7,10 @@ import {
   ResourceCredentialStaleError,
   ResourceKindMismatchError,
 } from "../../domain/errors.js";
-import { isIncompleteCompletion } from "../../domain/model.js";
+import {
+  isIncompleteCompletion,
+  isVisionUnsupportedError,
+} from "../../domain/model.js";
 import { modelConfigSchema } from "../../domain/resource.js";
 import { autoVertexConnection, vertexModelPresets } from "../../domain/model-providers.js";
 import { VertexEndpointNotFound } from "../../model/google-gemini.js";
@@ -18,6 +22,7 @@ import type {
   ModelServiceTest,
   ModelTestResult,
   ModelUsage,
+  ModelVisionSupport,
 } from "../../domain/model.js";
 import { mergeModelUsage, type TokenUsageCallEvent } from "../../domain/token-usage.js";
 import { resolveCredential } from "../../model/credentials.js";
@@ -42,6 +47,8 @@ export interface ModelTestSummary {
   errorCode: string | null;
   finishedAt: string;
   elapsedMs: number;
+  /** 自动探测到的识图能力；未探测或配置已变更时可能缺失。 */
+  vision?: ModelVisionSupport;
   /** 当前配置或密钥与这次测试不一致时为 true，界面应提示重新测试。 */
   stale: boolean;
 }
@@ -49,6 +56,9 @@ export interface ModelTestSummary {
 // 连接测试的内部输出预算；避免思考模型把 16 token 全部用在思考上而无正文。
 const CONNECTION_TEST_MAX_OUTPUT_TOKENS = 1024;
 const DEFAULT_TEST_TIMEOUT_MS = 60_000;
+
+/** 生成 32x32 单色 RGB PNG 作为连接测试的最小识图探针，满足严苛视觉模型的最小边长要求。 */
+const PROBE_VISION_PNG_BASE64 = createSolidProbePngBase64(32, 32);
 
 export class ModelService {
   private readonly now: () => Date;
@@ -148,10 +158,12 @@ export class ModelService {
     let errorCode: string | null = null;
     let errorMessage: string | null = null;
     let usage: ModelUsage | null = null;
+    let visionSupport: ModelVisionSupport = "unknown";
     const testTimeout = AbortSignal.timeout(this.testTimeoutMs);
     const automatic = autoVertexConnection(input.config);
     let baseUrl = input.config.baseUrl;
-    const probe = async () => {
+    const probe = async (withVisionImage: boolean) => {
+      usage = null;
       const adapter = input.createAdapter(baseUrl);
       let sawOutput = false;
       let completed = false;
@@ -159,7 +171,19 @@ export class ModelService {
       for await (const event of adapter.stream({
         modelName: input.model,
         system: "Reply with the single word pong.",
-        messages: [{ role: "user", content: "ping" }],
+        messages: [
+          {
+            role: "user",
+            content: "ping",
+            ...(withVisionImage
+              ? {
+                  images: [
+                    { mediaType: "image/png", dataBase64: PROBE_VISION_PNG_BASE64 },
+                  ],
+                }
+              : {}),
+          },
+        ],
         tools: [],
         maxOutputTokens: CONNECTION_TEST_MAX_OUTPUT_TOKENS,
         signal: testTimeout,
@@ -190,14 +214,27 @@ export class ModelService {
         });
       }
     };
+    const probeWithVisionFallback = async (): Promise<ModelVisionSupport> => {
+      try {
+        await probe(true);
+        return "supported";
+      } catch (error) {
+        if (error instanceof VertexEndpointNotFound || !isVisionUnsupportedError(error)) {
+          throw error;
+        }
+        // 上游明确拒收图片输入：立即退回纯文本连通测试，测通后标记为不支持识图。
+        await probe(false);
+        return "unsupported";
+      }
+    };
     try {
       try {
-        await probe();
+        visionSupport = await probeWithVisionFallback();
       } catch (error) {
         if (!automatic || !(error instanceof VertexEndpointNotFound)) throw error;
         if (!error.globalBase) throw new ModelRequestFailedError("Express 返回 404，无法识别项目。请在高级设置中选择 global 并填写 Google Cloud 项目 ID 或编号。");
         baseUrl = error.globalBase;
-        await probe();
+        visionSupport = await probeWithVisionFallback();
       }
       status = "succeeded";
     } catch (error) {
@@ -226,6 +263,9 @@ export class ModelService {
         finishedAt: finishedAt.toISOString(),
         usageJson,
       });
+      if (status === "succeeded") {
+        this.appStore.saveModelTestCapabilities(id, fingerprint, visionSupport);
+      }
       if (automatic && status === "succeeded") this.appStore.saveVertexTestRoute(id, vertexRouteFingerprint(input.config, input.salt), baseUrl);
       return id;
     })();
@@ -246,6 +286,7 @@ export class ModelService {
         ok: true,
         elapsedMs: finishedAt.getTime() - startedMs,
         fingerprint,
+        vision: visionSupport,
         ...(automatic ? { vertexRegion: baseUrl === input.config.baseUrl ? "Express" : "global" } : {}),
         testCallId,
       };
@@ -397,6 +438,8 @@ export function summarizeModelTest(
   config: ModelServiceConfig,
   salt: string,
 ): ModelTestSummary {
+  const stale = record.configFingerprint !== fingerprintOf(config, salt);
+  const sameModel = !config.modelName || record.modelName === config.modelName;
   return {
     ok: record.status === "succeeded",
     status: record.status,
@@ -408,8 +451,54 @@ export function summarizeModelTest(
       0,
       Date.parse(record.finishedAt) - Date.parse(record.startedAt),
     ),
-    stale: record.configFingerprint !== fingerprintOf(config, salt),
+    ...(!stale && sameModel && record.status === "succeeded" && record.visionSupport
+      ? { vision: record.visionSupport }
+      : {}),
+    stale,
   };
+}
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const typeBytes = Buffer.from(type, "ascii");
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const body = Buffer.concat([typeBytes, data]);
+  let crc = 0xffffffff;
+  for (const byte of body) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = (crc & 1) !== 0 ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1;
+    }
+  }
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE((crc ^ 0xffffffff) >>> 0, 0);
+  return Buffer.concat([len, body, crcBuf]);
+}
+
+function createSolidProbePngBase64(width: number, height: number): string {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // RGB color type
+  const rowBytes = 1 + width * 3;
+  const raw = Buffer.alloc(rowBytes * height, 0);
+  for (let y = 0; y < height; y += 1) {
+    const offset = y * rowBytes;
+    raw[offset] = 0; // filter none
+    for (let x = 0; x < width; x += 1) {
+      raw[offset + 1 + x * 3] = 200;
+      raw[offset + 1 + x * 3 + 1] = 200;
+      raw[offset + 1 + x * 3 + 2] = 200;
+    }
+  }
+  const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  return Buffer.concat([
+    signature,
+    pngChunk("IHDR", ihdr),
+    pngChunk("IDAT", deflateSync(raw)),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]).toString("base64");
 }
 
 export type { ModelEvent };

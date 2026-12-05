@@ -6,7 +6,7 @@
 
 **过场图服装与机位已补修，待独立复核及真实出图复验。** 结构化文生图采用定格时各出镜者的实际穿着；缺少模型规划的回退分支仅从目标回复摘取场景，不附加默认服装。自动规划统一为用户第一人称。三条本机历史规划回放及 84 项离线专项通过。见[过场图复核记录](./archive/03-appearance-and-performance/228-scene-image-review-fixes.md#2026-12-04-服装回填与镜头视角)。
 
-**DL-232 对话附件与 DL-233 手机聊天已进入开发设计，待实施。** 每个角色与用户只有一个直接对话窗口，现场与手机是同一窗口内的两个渠道。见[两阶段工作包与验收场景](./archive/05-model-settings-and-dialogue/conversation-attachments-and-phone.md)。
+**DL-232 第一阶段已完成离线自验与 DeepSeek / Gemini / opencode go 真实联调（待桌面界面 E2E），DL-233 第二阶段待开工。** 每个角色与用户只有一个直接对话窗口，现场与手机是同一窗口内的两个渠道。第一阶段（业务库 **V43**、应用库 **V19**）已完成：模型**连接时自动识图探测与按 `(resourceId, modelName, configFingerprint)` 持久化缓存**（无需用户手工选择；不支持图片时自动回退纯文本测试并记为 `unsupported`，换模型或换密钥自动失效；暂不探测视频）、`sharp` 按需缩放、`view_image`（历史附件与服饰立绘/差分，零 Base64 检查点及 Anthropic/Gemini 协议适配）、纯 Node TXT/MD/CSV/文本 PDF 搜索定位、与 `replyToMessageId` 解耦的 `message_references` 普通引用、角色工作区交付 `deliver_file` 及前端文档查看器/另存为/引用回滚/历史筛选与模型识图状态标签。真实联调中，DeepSeek（`deepseek-flash`）、Gemini Vertex（`gemini-4-hydrogen`）与 opencode go（`deepseek-v4.1-flash`）连接探测全部自动识别为 `vision: "supported"`，前两者完整多模态/工具/交付链路已实测跑通；末次代码修改后复验：后端 `typecheck` 与 7 组定向测试 **82/82** 全过（全量后端 **967/969**，余 2 项为既有 `stopping` 时间竞态），渲染器 `check`（46 CSS / 0 违规）+ **351/351** + 构建、桌面壳 **40/40** 全过。第一阶段桌面 Electron 界面 E2E 与第二阶段手机渠道尚待推进。见[两阶段工作包与实施记录](./archive/05-model-settings-and-dialogue/conversation-attachments-and-phone.md)。
 
 **DL-206 换装后的对话差分绑定已修复，待独立复核。** 换装工具续轮使用待提交服饰的差分，支持按当前服饰内唯一的差分名称解析至素材 ID。离线后端 61 项与舞台、窗口 42 项通过，涵盖实时句段、历史快照和首次选装漏标回退。见 [对话演出规范](./specs/conversation-performance-and-scene-images.md#32-句段切分异步标注与舞台立绘回退)。
 

@@ -3,10 +3,17 @@ import type { ModelProvider } from "./model-providers.js";
 import {
   modelBaseConfigSchema,
   modelProtocolSchema,
+  modelVisionSupportSchema,
   type ModelProtocol,
+  type ModelVisionSupport,
 } from "./resource.js";
 
-export { modelProtocolSchema, type ModelProtocol };
+export {
+  modelProtocolSchema,
+  modelVisionSupportSchema,
+  type ModelProtocol,
+  type ModelVisionSupport,
+};
 
 /** 仅用于要求至少一条输入的厂商协议，不写入窗口消息或记忆证据。 */
 export const APPLICATION_TRIGGER_INPUT = "〔应用触发，无用户新发言〕请按本次系统指令处理。";
@@ -196,5 +203,38 @@ export interface ModelTestResult {
   fingerprint: string;
   /** 本次测试落库的记录标识；草稿测试后直接保存服务时用于安全关联（308 §4.5）。 */
   testCallId?: string;
+  /** 自动探测到的模型识图能力（仅在连接测通或显式降级成功时返回）。 */
+  vision?: ModelVisionSupport;
   error?: { code: string; message: string };
+}
+
+/** 判断原始上游错误文本是否明确拒绝了图片/多模态输入（供响应读取层脱敏前标注）。 */
+export function isVisionUnsupportedText(text: string): boolean {
+  return /(?:image_url|input_image|inlineData|multimodal|vision|does not support image|cannot read "?image"?|image input|images? (?:is|are) not supported|unsupported.*image|unknown\s+variant.*image|invalid\s+content\s+type|expected\s+(?:a\s+)?string|content\s+must\s+be\s+(?:a\s+)?string|unsupported\s+content\s+type|MODEL_VISION_UNSUPPORTED|不支持.*(?:图片|视觉|识图))/i.test(
+    text,
+  );
+}
+
+/** 识别上游明确拒绝图片/多模态输入（避免将鉴权、限流或网络异常误判为不支持识图）。 */
+export function isVisionUnsupportedError(error: unknown): boolean {
+  const detailsObj =
+    error !== null && typeof error === "object" && "details" in error
+      ? (error as { details?: unknown }).details
+      : undefined;
+  if (detailsObj !== null && typeof detailsObj === "object") {
+    const record = detailsObj as { httpStatus?: unknown; status?: unknown; visionUnsupported?: unknown };
+    const status = Number(record.httpStatus ?? record.status);
+    if (status === 401 || status === 403 || status === 404 || status === 429 || status >= 500) {
+      return false;
+    }
+    if (record.visionUnsupported === true) {
+      return true;
+    }
+  }
+  const details = detailsObj !== undefined ? JSON.stringify(detailsObj) : "";
+  const haystack = `${error instanceof Error ? error.message : String(error)}\n${details}`;
+  if (/(?:status\D*(?:401|403|404|429|5\d{2})|unauthorized|forbidden|rate.?limit)/i.test(haystack)) {
+    return false;
+  }
+  return isVisionUnsupportedText(haystack);
 }

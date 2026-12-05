@@ -10,6 +10,18 @@ import {
 } from "../../domain/dialogue-preset.js";
 import { RoleDialoguePresetStore } from "./role-dialogue-preset-store.js";
 import {
+  MAX_ATTACHMENTS_PER_MESSAGE,
+  type MessageAttachmentView,
+} from "../../domain/message-attachment.js";
+import {
+  MAX_REFERENCES_PER_MESSAGE,
+  type AttachmentHistoryFilter,
+  type MessageReferenceInput,
+  type MessageReferenceView,
+} from "../../domain/message-reference.js";
+import { MessageAttachmentStore } from "../conversation/message-attachments.js";
+import { MessageReferenceStore } from "../conversation/message-references.js";
+import {
   AppError,
   BindingConflictError,
   ExecutionAlreadyCommittedError,
@@ -96,6 +108,10 @@ export interface MessageRecord {
   status: string;
   sequence: number;
   submissionId: string | null;
+  /** DL-232：随消息保存的附件摘要；由消息服务在读取时补充。 */
+  attachments?: MessageAttachmentView[];
+  /** DL-232：普通引用（消息、附件与文档定位），与 replyToMessageId 解耦。 */
+  references?: MessageReferenceView[];
   createdAt: string;
   updatedAt: string;
 }
@@ -104,6 +120,10 @@ export interface SubmitMessageInput {
   content: string;
   submissionId: string;
   sourcePlatform: string;
+  /** DL-232：上传暂存接口返回的附件标识，按提交顺序写入消息。 */
+  attachmentIds?: readonly string[];
+  /** DL-232：随消息附带的普通引用，按提交顺序入库。 */
+  references?: readonly MessageReferenceInput[];
   /** DL-208：答复动态「等你回复」时携带提问消息编号，在同一次提交内结算等待。 */
   replyToMessageId?: string;
 }
@@ -125,6 +145,7 @@ export interface MessagePageQuery {
   after?: number | null;
   before?: number | null;
   limit: number;
+  attachmentFilter?: AttachmentHistoryFilter;
 }
 
 export type BindingCapability = "chat_model" | "memory_model" | "mcp" | "skill";
@@ -783,8 +804,35 @@ export class RoleStore {
   ): SubmitMessageResult {
     return this.db.transaction(() => {
       this.getWindow(roleId, windowId);
+      const attachmentIds = input.attachmentIds ?? [];
+      const referenceInputs = input.references ?? [];
+      if (input.content.trim().length === 0 && attachmentIds.length === 0) {
+        throw new AppError(400, "CONTENT_REQUIRED", "消息正文或附件至少需要一项");
+      }
+      if (attachmentIds.length > MAX_ATTACHMENTS_PER_MESSAGE) {
+        throw new AppError(
+          400,
+          "ATTACHMENTS_TOO_MANY",
+          `单条消息最多携带 ${MAX_ATTACHMENTS_PER_MESSAGE} 份附件`,
+        );
+      }
+      if (referenceInputs.length > MAX_REFERENCES_PER_MESSAGE) {
+        throw new AppError(
+          400,
+          "REFERENCES_TOO_MANY",
+          `单条消息最多引用 ${MAX_REFERENCES_PER_MESSAGE} 项内容`,
+        );
+      }
+      // 无附件无引用时保持既有正文摘要，升级前保存的提交标识仍能按原哈希去重；
+      // 有附件或引用时把顺序与内容一并计入，避免换附件/换引用被当成重复提交。
+      const hashBase = attachmentIds.length === 0
+        ? input.content
+        : `${input.content}\u0000${attachmentIds.join("\u0000")}`;
+      const hashInput = referenceInputs.length === 0
+        ? hashBase
+        : `${hashBase}\u0001${JSON.stringify(referenceInputs)}`;
       const submissionHash = createHash("sha256")
-        .update(input.content, "utf8")
+        .update(hashInput, "utf8")
         .digest("hex");
       const existing = this.db
         .prepare(
@@ -795,7 +843,24 @@ export class RoleStore {
         if (existing.submission_hash !== submissionHash) {
           throw new SubmissionConflictError(windowId, input.submissionId);
         }
-        return { message: mapMessage(existing), duplicate: true };
+        const existingAttachments = new MessageAttachmentStore(this.db, roleId).listViewsForMessages([
+          existing.message_id,
+        ]).get(existing.message_id);
+        const existingReferences = new MessageReferenceStore(this.db, roleId).listViewsForMessages([
+          existing.message_id,
+        ]).get(existing.message_id);
+        return {
+          message: {
+            ...mapMessage(existing),
+            ...(existingAttachments === undefined || existingAttachments.length === 0
+              ? {}
+              : { attachments: existingAttachments }),
+            ...(existingReferences === undefined || existingReferences.length === 0
+              ? {}
+              : { references: existingReferences }),
+          },
+          duplicate: true,
+        };
       }
       const sequence = (
         this.db
@@ -822,12 +887,34 @@ export class RoleStore {
           now,
           now,
         );
+      const attachments = new MessageAttachmentStore(this.db, roleId).commitStaged({
+        roleId,
+        messageId,
+        windowId,
+        sender: "user",
+        attachmentIds,
+        now,
+      });
+      const references = new MessageReferenceStore(this.db, roleId).commitReferences({
+        roleId,
+        sourceMessageId: messageId,
+        windowId,
+        references: referenceInputs,
+        now,
+      });
       const inserted = this.db
         .prepare(
           "SELECT message_id, window_id, sender, content, source_platform, status, sequence, submission_id, submission_hash, created_at, updated_at FROM messages WHERE message_id = ?",
         )
         .get(messageId) as MessageRow;
-      return { message: mapMessage(inserted), duplicate: false };
+      return {
+        message: {
+          ...mapMessage(inserted),
+          ...(attachments.length === 0 ? {} : { attachments }),
+          ...(references.length === 0 ? {} : { references }),
+        },
+        duplicate: false,
+      };
     })();
   }
 
@@ -841,7 +928,27 @@ export class RoleStore {
         "SELECT message_id, window_id, sender, content, source_platform, status, sequence, submission_id, submission_hash, created_at, updated_at FROM messages WHERE window_id = ? AND submission_id = ?",
       )
       .get(windowId, submissionId) as MessageRow | undefined;
-    return row === undefined ? null : mapMessage(row);
+    if (row === undefined) {
+      return null;
+    }
+    const message = mapMessage(row);
+    const windowRow = this.db
+      .prepare("SELECT role_id FROM windows WHERE window_id = ?")
+      .get(windowId) as { role_id: string } | undefined;
+    if (windowRow === undefined) {
+      return message;
+    }
+    const attachments = new MessageAttachmentStore(this.db, windowRow.role_id)
+      .listViewsForMessages([message.messageId])
+      .get(message.messageId);
+    const references = new MessageReferenceStore(this.db, windowRow.role_id)
+      .listViewsForMessages([message.messageId])
+      .get(message.messageId);
+    return {
+      ...message,
+      ...(attachments === undefined || attachments.length === 0 ? {} : { attachments }),
+      ...(references === undefined || references.length === 0 ? {} : { references }),
+    };
   }
 
   listMessages(
@@ -866,12 +973,29 @@ export class RoleStore {
     const limit = query.limit;
     const columns =
       "m.*, " + deliveredReceiptColumn;
+    const filterSql = attachmentFilterClause(query.attachmentFilter);
+    const hydrate = (rows: MessageRow[]): MessageRecord[] => {
+      const items = rows.map(mapMessage);
+      const ids = items.map((item) => item.messageId);
+      const attachments = new MessageAttachmentStore(this.db, roleId).listViewsForMessages(ids);
+      const references = new MessageReferenceStore(this.db, roleId).listViewsForMessages(ids);
+      return items.map((item) => {
+        const msgAttachments = attachments.get(item.messageId);
+        const msgReferences = references.get(item.messageId);
+        return {
+          ...item,
+          ...(msgAttachments && msgAttachments.length > 0 ? { attachments: msgAttachments } : {}),
+          ...(msgReferences && msgReferences.length > 0 ? { references: msgReferences } : {}),
+        };
+      });
+    };
     if (query.after !== undefined && query.after !== null) {
       const rows = this.db
         .prepare(
           `SELECT ${columns} FROM messages m
             WHERE window_id = ? AND sequence > ? AND sequence <= ?
               AND m.deleted_at IS NULL
+           ${filterSql}
            ${query.batchId === undefined ? "" : "AND message_id IN (SELECT message_id FROM observed_dialogue_members WHERE batch_id = ?)"}
            ORDER BY sequence ASC LIMIT ?`,
         )
@@ -880,7 +1004,7 @@ export class RoleStore {
       const hasMore = rows.length > limit;
       const page = hasMore ? rows.slice(0, limit) : rows;
       return {
-        items: page.map(mapMessage),
+        items: hydrate(page),
         nextAfter: hasMore ? (page.at(-1)?.sequence ?? null) : null,
         nextBefore: null,
       };
@@ -893,13 +1017,14 @@ export class RoleStore {
       .prepare(
         `SELECT ${columns} FROM messages m
           WHERE window_id = ? AND sequence < ? AND m.deleted_at IS NULL
+          ${filterSql}
           ORDER BY sequence DESC LIMIT ?`,
       )
       .all(windowId, before, limit + 1) as MessageRow[];
     const hasMore = rows.length > limit;
     const page = (hasMore ? rows.slice(0, limit) : rows).reverse();
     return {
-      items: page.map(mapMessage),
+      items: hydrate(page),
       nextAfter: null,
       nextBefore: hasMore ? (page[0]?.sequence ?? null) : null,
     };
@@ -2450,4 +2575,20 @@ function canonicalJson(value: unknown): string {
     return `{${entries.join(",")}}`;
   }
   return JSON.stringify(value) ?? "null";
+}
+
+function attachmentFilterClause(filter: AttachmentHistoryFilter | undefined): string {
+  if (filter === undefined || filter === "all") {
+    return "";
+  }
+  const condition =
+    filter === "image"
+      ? "ma.kind = 'image'"
+      : filter === "document"
+        ? "ma.kind IN ('document', 'other')"
+        : "ma.sender = 'assistant'";
+  return `AND EXISTS (
+    SELECT 1 FROM message_attachments ma
+    WHERE ma.message_id = m.message_id AND ma.status = 'committed' AND ${condition}
+  )`;
 }

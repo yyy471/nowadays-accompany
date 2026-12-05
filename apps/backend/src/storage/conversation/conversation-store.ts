@@ -35,6 +35,8 @@ import {
 import { INTERNAL_WINDOW_SOURCE, registerMessageEvidence } from "../memory/evidence.js";
 import { RoleDialoguePresetStore } from "../role/role-dialogue-preset-store.js";
 import { readWebToolProjection } from "./web-reading.js";
+import { MessageAttachmentStore } from "./message-attachments.js";
+import { MessageReferenceStore } from "./message-references.js";
 import { deliveredReceiptColumn } from "../role/role-store.js";
 import type { ModelProtocol, ModelUsage } from "../../domain/model.js";
 import type {
@@ -989,13 +991,13 @@ export class ConversationStore {
       return {
         execution: this.getExecution(executionId),
         taskId,
-        messages: messages.map((row) => ({
+        messages: withAttachmentViews(this.db, this.roleId, messages.map((row) => ({
           messageId: row.message_id,
           windowId: row.window_id,
           content: row.content,
           sequence: row.sequence,
           createdAt: row.created_at,
-        })),
+        }))),
       };
     })();
   }
@@ -1211,7 +1213,7 @@ export class ConversationStore {
          ) ORDER BY sequence ASC`,
       )
       .all(windowId, limit) as MessageRow[];
-    return rows.map((row) => ({
+    return withAttachmentViews(this.db, this.roleId, rows.map((row) => ({
       messageId: row.message_id,
       windowId: row.window_id,
       sender: row.sender,
@@ -1219,7 +1221,7 @@ export class ConversationStore {
       status: row.status,
       sequence: row.sequence,
       createdAt: row.created_at,
-    }));
+    })));
   }
 
   getMessageDetail(windowId: string, messageId: string): MessageDetail {
@@ -2082,6 +2084,15 @@ export class ConversationStore {
       if (replyMessage === null || windowId === null) {
         throw new ExecutionNotRunningError(input.executionId, "window_missing");
       }
+      const deliveredAttachments = new MessageAttachmentStore(
+        this.db,
+        this.roleId,
+      ).commitExecutionDeliveries({
+        executionId: input.executionId,
+        messageId: replyMessage.messageId,
+        windowId,
+        now,
+      });
       const round =
         input.countsAsConversationRound === false || replacingRegeneration
           ? null
@@ -2191,7 +2202,7 @@ export class ConversationStore {
         roleId: this.roleId,
         messageIds: [
           ...userMessages.map((message) => message.message_id),
-          ...(input.content ? [replyMessage.messageId] : []),
+          ...(input.content || deliveredAttachments.length > 0 ? [replyMessage.messageId] : []),
         ],
         executionId: input.executionId,
         ...(this.timeZone === undefined ? {} : { timeZone: this.timeZone }),
@@ -2220,6 +2231,7 @@ export class ConversationStore {
           replyMessageId: replyMessage.messageId,
           replySequence: replyMessage.sequence,
           replyCreatedAt: replyMessage.createdAt,
+          ...(deliveredAttachments.length === 0 ? {} : { attachments: deliveredAttachments }),
           stateVersion: nextVersion,
           ...(round === null ? {} : { decisionRound: round }),
         },
@@ -3059,13 +3071,13 @@ export class ConversationStore {
       sequence: number;
       created_at: string;
     }>;
-    return rows.map((row) => ({
+    return withAttachmentViews(this.db, this.roleId, rows.map((row) => ({
       messageId: row.message_id,
       windowId: row.window_id,
       content: row.content,
       sequence: row.sequence,
       createdAt: row.created_at,
-    }));
+    })));
   }
 
   /** 附加模型调用按任务来源计量：自主任务扣点，其余走用户对话。 */
@@ -3482,4 +3494,30 @@ function parseJsonValue(value: string | null): unknown {
   } catch {
     return null;
   }
+}
+
+/** 给已读取的消息补上附件摘要与普通引用；没有附件/引用的旧消息保持原对象形状。 */
+function withAttachmentViews<T extends { messageId: string }>(
+  db: Database.Database,
+  roleId: string,
+  messages: T[],
+): T[] {
+  if (messages.length === 0) {
+    return messages;
+  }
+  const messageIds = messages.map((message) => message.messageId);
+  const groupedAttachments = new MessageAttachmentStore(db, roleId).listViewsForMessages(messageIds);
+  const groupedReferences = new MessageReferenceStore(db, roleId).listViewsForMessages(messageIds);
+  return messages.map((message) => {
+    const attachments = groupedAttachments.get(message.messageId);
+    const references = groupedReferences.get(message.messageId);
+    if (attachments === undefined && references === undefined) {
+      return message;
+    }
+    return {
+      ...message,
+      ...(attachments === undefined ? {} : { attachments }),
+      ...(references === undefined ? {} : { references }),
+    } as T;
+  });
 }

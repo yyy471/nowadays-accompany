@@ -1,5 +1,10 @@
 import { ModelRequestFailedError } from "../domain/errors.js";
-import type { ModelEvent, ModelRequest, ModelUsage } from "../domain/model.js";
+import {
+  isVisionUnsupportedText,
+  type ModelEvent,
+  type ModelRequest,
+  type ModelUsage,
+} from "../domain/model.js";
 import { endpoint, serializeModelRequest } from "./protocol-serializers.js";
 import {
   isRecord,
@@ -160,6 +165,7 @@ export async function* streamOpenAiResponses(
         usage = readUsage(body?.usage) ?? usage;
         throw new ModelRequestFailedError("模型请求失败", {
           reason: "RESPONSE_FAILED",
+          ...(isVisionUnsupportedText(JSON.stringify(data)) ? { visionUnsupported: true } : {}),
         });
       }
     }

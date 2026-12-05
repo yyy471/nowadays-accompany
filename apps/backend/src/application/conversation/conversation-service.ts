@@ -42,6 +42,7 @@ import {
   type FeedDialogueAction,
   type ResolveRoleName,
 } from "../../storage/conversation/feed-actions.js";
+import { formatMessageWithAttachments } from "../../domain/message-attachment.js";
 import { InputStateRegistry } from "./input-state.js";
 import type { MemoryQueryService } from "../memory/memory-query-service.js";
 import type { MemoryRuntime } from "../memory/memory-runtime.js";
@@ -511,6 +512,7 @@ export class ConversationService {
       windowCycle: options.windowCycle,
       windowSummaryCompactor: options.windowSummaryCompactor,
       autoScenes: null,
+      attachments: null,
     });
     this.state = state;
     this.context = context;
@@ -545,6 +547,13 @@ export class ConversationService {
 
   setSceneImageService(service: import("../media/scene-image-service.js").SceneImageService): void {
     this.context.autoScenes = service;
+  }
+
+  /** DL-232：在装配用户消息时读取本轮图片附件；未注入时只保留附件文字事实。 */
+  setAttachmentService(
+    service: import("./message-attachment-service.js").MessageAttachmentService,
+  ): void {
+    this.context.attachments = service;
   }
 
   submitMessage(
@@ -1381,7 +1390,7 @@ export class ConversationService {
       throw new Error("WINDOW_COMPACTION_RESOURCE_MAINTENANCE");
     }
     const transcript = input.evictedMessages
-      .map((msg) => `#${msg.sequence} [${msg.sender === "user" ? "用户" : "角色"}]: ${msg.content}`)
+      .map((msg) => `#${msg.sequence} [${msg.sender === "user" ? "用户" : "角色"}]: ${formatMessageWithAttachments(msg.content, msg.attachments, null, msg.references)}`)
       .join("\n");
     const promptLines = [
       "你是窗口历史滚动摘要整理器。请把较早的窗口对话压缩成客观、简洁、可继续衔接的中文摘要。",

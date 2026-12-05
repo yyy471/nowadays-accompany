@@ -145,13 +145,24 @@ export function filterModelNames(models: readonly string[] | undefined, query: s
   return result;
 }
 
+export type ModelVisionSupport = "supported" | "unsupported" | "unknown";
+
+export function modelVisionTag(
+  vision: ModelVisionSupport | undefined,
+): string | null {
+  if (vision === "supported") return "支持图片";
+  if (vision === "unsupported") return "不支持图片";
+  return null;
+}
+
 export function modelTestNote(
-  result: { ok?: boolean; elapsedMs?: number; error?: { message?: string } } | null | undefined,
+  result: { ok?: boolean; elapsedMs?: number; vision?: ModelVisionSupport; error?: { message?: string } } | null | undefined,
 ): string {
   if (result === null || result === undefined) return "";
   if (result.ok === true) {
     const ms = Math.max(0, Math.round(Number(result.elapsedMs ?? 0)));
-    return `测试通过 · ${ms} ms`;
+    const tag = modelVisionTag(result.vision);
+    return tag ? `测试通过 · ${ms} ms · ${tag}` : `测试通过 · ${ms} ms`;
   }
   return `测试失败：${errorText(result.error?.message || "模型请求失败")}`;
 }

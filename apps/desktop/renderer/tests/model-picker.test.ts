@@ -38,6 +38,14 @@ test("测试结果文案区分成功与失败", async () => {
   assert.equal(modelTestNote(null), "");
   assert.equal(modelTestNote({ ok: true, elapsedMs: 12.4 }), "测试通过 · 12 ms");
   assert.equal(
+    modelTestNote({ ok: true, elapsedMs: 12.4, vision: "supported" }),
+    "测试通过 · 12 ms · 支持图片",
+  );
+  assert.equal(
+    modelTestNote({ ok: true, elapsedMs: 12.4, vision: "unsupported" }),
+    "测试通过 · 12 ms · 不支持图片",
+  );
+  assert.equal(
     modelTestNote({ ok: false, error: { message: "模型返回 401" } }),
     "测试失败：模型返回 401"
   );

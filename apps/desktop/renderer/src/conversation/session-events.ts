@@ -252,6 +252,9 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
       const pending = bindPending(current, payload as Record<string, unknown>);
       if (pending !== null) {
         pending.terminal = 'completed';
+        if (Array.isArray(payload.attachments) && payload.attachments.length > 0) {
+          pending.attachments = payload.attachments as MessageView['attachments'];
+        }
         if (payload.receiptReply === true) {
           // 终态直接发布：先等目标差分有界就绪，再与全部文字同帧揭示。
           const target = pending.segments.length;

@@ -4,11 +4,12 @@ import {
   ModelRequestFailedError,
   ModelRequestTimeoutError,
 } from "../domain/errors.js";
-import type {
-  ModelEvent,
-  ModelPort,
-  ModelRequest,
-  ModelServiceConfig,
+import {
+  isVisionUnsupportedText,
+  type ModelEvent,
+  type ModelPort,
+  type ModelRequest,
+  type ModelServiceConfig,
 } from "../domain/model.js";
 import { streamAnthropic } from "./anthropic-stream.js";
 import {
@@ -297,12 +298,16 @@ export class HttpModelAdapter implements ModelPort {
           /^https:\/\/aiplatform\.googleapis\.com\/v1(?:beta1)?\/publishers\/google\/models\//.test(url)) {
         throw new VertexEndpointNotFound(vertexGlobalProbeBase(url, body));
       }
+      const visionUnsupported =
+        (response.status === 400 || response.status === 415 || response.status === 422) &&
+        isVisionUnsupportedText(body);
       throw new ModelRequestFailedError(
         `模型服务返回 HTTP ${response.status}`,
         {
           status: response.status,
           reason: safeUpstreamReason(response.status, body),
           phase: "headers",
+          ...(visionUnsupported ? { visionUnsupported: true } : {}),
         },
       );
     }

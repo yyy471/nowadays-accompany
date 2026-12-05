@@ -2,6 +2,9 @@ import type Database from "better-sqlite3";
 import { z } from "zod";
 import type { ConversationTool } from "../../domain/conversation.js";
 import type { MemoryDelivery, ModelMessage } from "../../domain/model.js";
+import { formatMessageWithAttachments } from "../../domain/message-attachment.js";
+import { MessageAttachmentStore } from "../../storage/conversation/message-attachments.js";
+import { MessageReferenceStore } from "../../storage/conversation/message-references.js";
 import { SPOKEN_REPLY_SQL } from "../../storage/memory/evidence.js";
 import { contextTerms } from "./agent-context.js";
 import { readsInExcerpt, savedMemoryReads } from "../memory/memory-read-projection.js";
@@ -44,7 +47,11 @@ const historyRowsSql = `
       FROM messages m JOIN windows w ON w.window_id = m.window_id
       LEFT JOIN evidence_records ev ON ev.role_id = w.role_id AND ev.source_kind = 'message'
         AND ev.source_id = m.message_id
-     WHERE w.role_id = @roleId AND m.status <> 'generating' AND m.content <> ''
+     WHERE w.role_id = @roleId AND m.status <> 'generating'
+       AND (m.content <> '' OR EXISTS (
+         SELECT 1 FROM message_attachments ma
+         WHERE ma.message_id = m.message_id AND ma.status = 'committed'
+       ))
        AND ((@scope = 'spoken' AND ${SPOKEN_REPLY_SQL})
          OR (@scope = 'user_quote' AND m.sender = 'user' AND m.source_platform = 'nowadays'
            AND m.processed_by_execution_id IS NOT NULL AND ev.evidence_id IS NOT NULL
@@ -260,6 +267,20 @@ export function findAgentEvidence(
 }
 
 function projectRow(db: Database.Database, roleId: string, row: HistoryRow, webProjection?: WebToolProjection): HistoryRow {
+  if (row.kind === "message") {
+    const attachments = new MessageAttachmentStore(db, roleId).listViewsForMessages([row.id]).get(row.id);
+    const references = new MessageReferenceStore(db, roleId).listViewsForMessages([row.id]).get(row.id);
+    if (
+      (attachments === undefined || attachments.length === 0) &&
+      (references === undefined || references.length === 0)
+    ) {
+      return row;
+    }
+    return {
+      ...row,
+      content: formatMessageWithAttachments(row.content, attachments, null, references),
+    };
+  }
   if (row.kind === "internal") {
     const outcome = JSON.parse(row.content);
     const reads = outcome.memoryReads ?? savedMemoryReads(row.label, outcome.rawResponse ?? outcome.adaptedResult);

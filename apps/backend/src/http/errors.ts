@@ -18,6 +18,8 @@ export interface BinaryResponse {
   contentType: string;
   body: Buffer;
   cacheControl?: string;
+  /** 下载/另存提示；缺省时浏览器按地址或媒体类型处理。 */
+  contentDisposition?: string;
 }
 
 export type RouteResponse = JsonResponse | BinaryResponse;
@@ -46,6 +48,9 @@ export function writeBinary(
     "content-type": result.contentType,
     "content-length": result.body.length,
     "cache-control": result.cacheControl ?? "no-store",
+    ...(result.contentDisposition === undefined
+      ? {}
+      : { "content-disposition": result.contentDisposition }),
   });
   response.end(result.body);
 }

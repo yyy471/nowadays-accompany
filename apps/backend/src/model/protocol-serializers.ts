@@ -415,10 +415,14 @@ function toAnthropicMessages(
       { type: "text", text: message.content },
     ];
     pendingTurnBlock = null;
-    items.push({
-      role: "user",
-      content: userContent,
-    });
+    if (message.source?.currentAppRequest === true && items.at(-1)?.role === "user") {
+      items.at(-1)!.content.push(...userContent);
+    } else {
+      items.push({
+        role: "user",
+        content: userContent,
+      });
+    }
   }
   if (turnBlock !== null && turnInsertAt >= messages.length) {
     if (promptCaching && !historyCacheMarked && items.length > 0) {

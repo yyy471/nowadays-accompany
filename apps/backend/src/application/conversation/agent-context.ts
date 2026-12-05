@@ -497,7 +497,21 @@ function groupMessages(
   },
 ): MessageGroup[] {
   const groups: MessageGroup[] = [];
-  const lastUser = messages.reduce((last, message, index) => message.role === "user" ? index : last, -1);
+  const lastUser = messages.reduce(
+    (last, message, index) =>
+      message.role === "user" &&
+      !(message.source?.currentAppRequest === true && index > 0 && messages[index - 1]?.role === "tool")
+        ? index
+        : last,
+    -1,
+  );
+  const trailingAppIndex =
+    messages.at(-1)?.role === "user" &&
+    messages.at(-1)?.source?.currentAppRequest === true &&
+    messages.length >= 2 &&
+    messages[messages.length - 2]?.role === "tool"
+      ? messages.length - 2
+      : messages.length - 1;
   for (let index = 0; index < messages.length; index += 1) {
     const message = messages[index]!;
     const continuation = message.role === "assistant" ? message.continuation : undefined;
@@ -538,7 +552,8 @@ function groupMessages(
     const providerChain = (input.provider !== undefined || input.protocol === "google-gemini") &&
       start > lastUser && original &&
       (input.request.resourceId === undefined || continuation?.resourceId === input.request.resourceId);
-    const latest = index === messages.length - 1 && (original || (!continuation && !input.resuming));
+    const latest = (index === messages.length - 1 || index === trailingAppIndex) &&
+      (original || (!continuation && !input.resuming));
     if (paired && sameResource && (providerChain || latest)) {
       groups.push({ index: start, messages: [message, ...results], required: true, active: true });
       continue;

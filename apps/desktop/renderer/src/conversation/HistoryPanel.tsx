@@ -1,8 +1,8 @@
 import { PaperSkeleton } from '../components/PaperSkeleton';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { Icon, readMotionTime, useMotionPolicy } from '../ui';
-import { buildDays, calendarDays, dateLabel, dayKey, daySessions, daySnippets, dotTier, findHits, keyToDate, rangesFor, snippet, termsFor, textFor } from './history';
-import type { DaySummary, HistoryMessageEntry, PerfRow, SnippetCard } from './history';
+import { buildDays, calendarDays, dateLabel, dayKey, daySessions, daySnippets, dotTier, filterHistoryRows, findHits, keyToDate, rangesFor, snippet, termsFor, textFor } from './history';
+import type { DaySummary, HistoryAttachmentFilter, HistoryMessageEntry, PerfRow, SnippetCard } from './history';
 import { StorySpeech } from './ReplyContent';
 
 const WEEK = '日一二三四五六';
@@ -88,6 +88,7 @@ export function HistoryPanel({
   const [present, setPresent] = useState(open);
   const [leaving, setLeaving] = useState(false);
   const [query, setQuery] = useState('');
+  const [attachmentFilter, setAttachmentFilter] = useState<HistoryAttachmentFilter>('all');
   const [selectedKey, setSelectedKey] = useState('');
   const [hitIndex, setHitIndex] = useState(-1);
   const [hoveredTip, setHoveredTip] = useState<{ key: string; left: number } | null>(null);
@@ -109,10 +110,11 @@ export function HistoryPanel({
     if (target?.isConnected) target.focus({ preventScroll: true });
   };
 
-  const days = useMemo(() => buildDays(messages), [messages]);
+  const filteredMessages = useMemo(() => filterHistoryRows(messages, attachmentFilter), [messages, attachmentFilter]);
+  const days = useMemo(() => buildDays(filteredMessages), [filteredMessages]);
   const dayMap = useMemo(() => new Map(days.map(day => [day.key, day])), [days]);
   const terms = termsFor(query);
-  const hits = useMemo(() => (terms.length ? findHits(messages, query) : []), [messages, query, terms]);
+  const hits = useMemo(() => (terms.length ? findHits(filteredMessages, query) : []), [filteredMessages, query, terms]);
   const hitCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const hit of hits) {
@@ -130,12 +132,12 @@ export function HistoryPanel({
   const canJumpLatest = Boolean(selectedKey && latestKey && selectedKey !== latestKey && !noHits);
 
   const hitCards = useMemo(
-    () => (selectedKey && showingHits ? daySnippets(messages, selectedKey, query) : []),
-    [messages, selectedKey, query, showingHits]
+    () => (selectedKey && showingHits ? daySnippets(filteredMessages, selectedKey, query) : []),
+    [filteredMessages, selectedKey, query, showingHits]
   );
   const sessions = useMemo(
-    () => (selectedKey && !showingHits && !noHits ? daySessions(messages, selectedKey) : []),
-    [messages, selectedKey, showingHits, noHits]
+    () => (selectedKey && !showingHits && !noHits ? daySessions(filteredMessages, selectedKey) : []),
+    [filteredMessages, selectedKey, showingHits, noHits]
   );
 
   // 打开：记录触发点、初始化到最近一天。关闭：动画结束后恢复焦点。
@@ -249,7 +251,7 @@ export function HistoryPanel({
       setSelectedKey(selectedDay?.key ?? latestKey);
       return;
     }
-    const nextHits = findHits(messages, value);
+    const nextHits = findHits(filteredMessages, value);
     if (!nextHits.length) {
       selectedHit.current = null;
       setHitIndex(-1);
@@ -285,10 +287,20 @@ export function HistoryPanel({
   const reset = () => {
     selectedHit.current = null;
     setQuery('');
+    setAttachmentFilter('all');
     setHitIndex(-1);
     setSelectedKey(latestKey);
     search.current?.focus({ preventScroll: true });
   };
+
+  useEffect(() => {
+    if (!open || days.length === 0) return;
+    if (!dayMap.has(selectedKey)) {
+      setSelectedKey(latestKey);
+      selectedHit.current = null;
+      setHitIndex(-1);
+    }
+  }, [open, attachmentFilter, days.length, dayMap, selectedKey, latestKey]);
 
   // 时间轴：让选中日保持可见。
   useLayoutEffect(() => {
@@ -395,6 +407,24 @@ export function HistoryPanel({
         <span aria-live="polite">{hits.length ? `${hitIndex + 1} / ${hits.length}` : '0 / 0'}</span>
         <button type="button" className="dialogue-hit" aria-label="下一处" disabled={hitIndex < 0 || hitIndex >= hits.length - 1} onClick={() => gotoHit(hitIndex + 1)}><Icon name="chev-down" size={17} /></button>
       </div>
+    </div>
+    <div className="dialogue-history-filters" role="group" aria-label="按附件与交付筛选">
+      {([
+        ['all', '全部'],
+        ['image', '图片'],
+        ['document', '文档与文件'],
+        ['delivery', '角色交付'],
+      ] as const).map(([key, label]) => (
+        <button
+          key={key}
+          type="button"
+          className="dialogue-scene-chip"
+          aria-pressed={attachmentFilter === key}
+          onClick={() => setAttachmentFilter(key)}
+        >
+          {label}
+        </button>
+      ))}
     </div>
     {days.length > 0 && <div className="dialogue-timeline" ref={timelineRef} onMouseLeave={() => setHoveredTip(null)}>
       {hoveredTip && hoveredDay && <div className="dialogue-tl-tooltip" aria-hidden="true" style={{ left: `${hoveredTip.left}px` }}>

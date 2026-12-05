@@ -28,7 +28,14 @@ import { isAdminSeat } from "../../domain/admin-seat.js";
 import type { AppStore } from "../../storage/core/app-store.js";
 import { AppearanceStore } from "../../storage/media/appearance-store.js";
 import type { RoleAccess } from "../role/role-access.js";
-import { historyLookupTool, type WebToolProjection } from "./conversation-history.js";
+import {
+  historyLookupTool,
+  type WebToolProjection,
+} from "./conversation-history.js";
+import type {
+  MessageAttachmentService,
+  ViewImageReference,
+} from "./message-attachment-service.js";
 import { DEFAULT_WEB_PAGE_CHARS, extractMcpWebFragments, webPageUrl, type WebReadingRequest } from "../../domain/web-reading.js";
 import { listWebReadingPositions, webSourceLocations } from "../../storage/conversation/web-reading.js";
 
@@ -53,6 +60,8 @@ export interface LoadAgentToolsInput {
   continuationResourceIds?: readonly string[];
   appRoot: string;
   workspaceDir: string;
+  /** DL-232：对话附件、通用看图与成品交付服务。 */
+  attachments?: MessageAttachmentService | null;
   /** 预置默认助手（夏澄）专用：内部管理工具依赖的应用服务。 */
   admin?: AdminToolServices | null;
   readWebToolProjection?: WebToolProjection;
@@ -83,6 +92,14 @@ export async function loadAgentTools(
     taskContinueTool(input.roleId, input.roleAccess),
     taskFinishTool(input.roleId, input.roleAccess),
     toolReconcileTool(input.roleId, input.roleAccess),
+    ...(input.attachments
+      ? [
+          viewImageTool(input.roleId, input.attachments),
+          attachmentSearchTool(input.roleId, input.attachments),
+          attachmentReadTool(input.roleId, input.attachments),
+          deliverFileTool(input.roleId, input.workspaceDir, input.attachments),
+        ]
+      : []),
   ];
   const exchanges = input.exchanges;
   const bound = input.exchangeTurn;
@@ -1923,4 +1940,217 @@ function dedupeSkills(items: SkillBrief[]): SkillBrief[] {
     result.push(item);
   }
   return result;
+}
+
+function viewImageTool(
+  roleId: string,
+  attachments: MessageAttachmentService,
+): ConversationTool {
+  return {
+    name: "view_image",
+    source: "memory",
+    description:
+      "按引用查看当前对话窗口里的历史图片附件，或查看自己服饰衣柜里的立绘/差分原图。结果只返回轻量引用，图片会在下一轮模型请求时注入。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        source: { type: "string", enum: ["attachment", "appearance"] },
+        attachmentId: { type: "string", description: "图片附件编号；查看历史消息图片时填写。" },
+        fileName: { type: "string", description: "未记 attachmentId 时按当前窗口文件名匹配。" },
+        outfitId: { type: "string", description: "服饰编号；查看自身立绘时选填，缺省取当前穿着。" },
+        assetId: { type: "string", description: "差分或立绘素材编号。" },
+        assetKind: { type: "string", enum: ["home", "sprite"] },
+      },
+      additionalProperties: false,
+    },
+    execute(args, context) {
+      return runTool(async () => {
+        if (context.visionSupported === false) {
+          return failedOutcome(
+            "MODEL_VISION_UNSUPPORTED",
+            "当前对话模型不支持视觉识图或本轮已降级为纯文本，无法查看图片。",
+          );
+        }
+        const source =
+          args.source === "attachment" || args.source === "appearance"
+            ? args.source
+            : undefined;
+        const attachmentId = stringArg(args, "attachmentId") ?? undefined;
+        const fileName = stringArg(args, "fileName") ?? undefined;
+        const outfitId = stringArg(args, "outfitId") ?? undefined;
+        const assetId = stringArg(args, "assetId") ?? undefined;
+        const assetKind =
+          args.assetKind === "home" || args.assetKind === "sprite"
+            ? args.assetKind
+            : undefined;
+        const ref: ViewImageReference = await attachments.resolveViewImage(
+          roleId,
+          context.windowId,
+          {
+            ...(source === undefined ? {} : { source }),
+            ...(attachmentId === undefined ? {} : { attachmentId }),
+            ...(fileName === undefined ? {} : { fileName }),
+            ...(outfitId === undefined ? {} : { outfitId }),
+            ...(assetId === undefined ? {} : { assetId }),
+            ...(assetKind === undefined ? {} : { assetKind }),
+          },
+        );
+        return {
+          status: "success",
+          rawResponse: ref,
+          adaptedResult: ref,
+        };
+      });
+    },
+  };
+}
+
+function attachmentSearchTool(
+  roleId: string,
+  attachments: MessageAttachmentService,
+): ConversationTool {
+  return {
+    name: "attachment_search",
+    source: "memory",
+    description:
+      "在当前对话窗口已发送的文档附件（TXT/Markdown/CSV/文本 PDF）内检索关键词，返回命中的页码、行号或表格行片段，便于长文档先检索再精读。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        attachmentId: { type: "string" },
+        fileName: { type: "string" },
+        query: { type: "string" },
+      },
+      required: ["query"],
+      additionalProperties: false,
+    },
+    execute(args, context) {
+      return runTool(async () => {
+        const query = stringArg(args, "query");
+        const attachmentId = stringArg(args, "attachmentId") ?? undefined;
+        const fileName = stringArg(args, "fileName") ?? undefined;
+        if (!query) {
+          return failedOutcome("INVALID_TOOL_ARGUMENTS", "请提供检索关键词 query");
+        }
+        const result = attachments.searchWindowAttachment(
+          roleId,
+          context.windowId,
+          {
+            ...(attachmentId === undefined ? {} : { attachmentId }),
+            ...(fileName === undefined ? {} : { fileName }),
+          },
+          query,
+        );
+        return {
+          status: "success",
+          rawResponse: result,
+          adaptedResult: result,
+        };
+      });
+    },
+  };
+}
+
+function attachmentReadTool(
+  roleId: string,
+  attachments: MessageAttachmentService,
+): ConversationTool {
+  return {
+    name: "attachment_read",
+    source: "memory",
+    description:
+      "按页（PDF page）、行段（startLine/endLine）或 CSV 表格行（startRow/endRow）读取当前窗口内的已发送文档附件。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        attachmentId: { type: "string" },
+        fileName: { type: "string" },
+        page: { type: "integer", minimum: 1 },
+        startLine: { type: "integer", minimum: 1 },
+        endLine: { type: "integer", minimum: 1 },
+        startRow: { type: "integer", minimum: 1 },
+        endRow: { type: "integer", minimum: 1 },
+      },
+      additionalProperties: false,
+    },
+    execute(args, context) {
+      return runTool(async () => {
+        const attachmentId = stringArg(args, "attachmentId") ?? undefined;
+        const fileName = stringArg(args, "fileName") ?? undefined;
+        const page = integerArg(args, "page") ?? undefined;
+        const startLine = integerArg(args, "startLine") ?? undefined;
+        const endLine = integerArg(args, "endLine") ?? undefined;
+        const startRow = integerArg(args, "startRow") ?? undefined;
+        const endRow = integerArg(args, "endRow") ?? undefined;
+        const result = attachments.readWindowAttachment(
+          roleId,
+          context.windowId,
+          {
+            ...(attachmentId === undefined ? {} : { attachmentId }),
+            ...(fileName === undefined ? {} : { fileName }),
+          },
+          {
+            ...(page === undefined ? {} : { page }),
+            ...(startLine === undefined ? {} : { startLine }),
+            ...(endLine === undefined ? {} : { endLine }),
+            ...(startRow === undefined ? {} : { startRow }),
+            ...(endRow === undefined ? {} : { endRow }),
+          },
+        );
+        return {
+          status: "success",
+          rawResponse: result,
+          adaptedResult: result,
+        };
+      });
+    },
+  };
+}
+
+function deliverFileTool(
+  roleId: string,
+  workspaceDir: string,
+  attachments: MessageAttachmentService,
+): ConversationTool {
+  return {
+    name: "deliver_file",
+    source: "memory",
+    description:
+      "将角色工作空间中已保存好的文件作为本轮回复附件交付给用户；文件会固化保存，只有最终回复成功后才展示在消息里。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        filePath: { type: "string", description: "工作空间内的相对或绝对文件路径。" },
+        fileName: { type: "string", description: "可选展示文件名，缺省取原文件名。" },
+      },
+      required: ["filePath"],
+      additionalProperties: false,
+    },
+    execute(args, context) {
+      return runTool(async () => {
+        const filePath = stringArg(args, "filePath");
+        const fileName = stringArg(args, "fileName") ?? undefined;
+        if (!filePath) {
+          return failedOutcome("DELIVERY_PATH_REQUIRED", "请提供工作空间内的文件路径 filePath");
+        }
+        const result = await attachments.stageWorkspaceDelivery({
+          roleId,
+          windowId: context.windowId,
+          executionId: context.executionId,
+          workspaceDir,
+          filePath,
+          ...(fileName === undefined ? {} : { fileName }),
+        });
+        return {
+          status: "success",
+          rawResponse: result,
+          adaptedResult: result.attachment,
+          feedMeta: {
+            attachmentId: result.attachment.attachmentId,
+            fileName: result.attachment.fileName,
+          },
+        };
+      });
+    },
+  };
 }

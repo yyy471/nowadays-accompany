@@ -18,6 +18,46 @@ export interface WindowView {
   updatedAt: string;
 }
 
+export type MessageAttachmentKind = 'image' | 'document' | 'other';
+export type AttachmentHistoryFilter = 'all' | 'image' | 'document' | 'delivery';
+
+export type MessageReferenceLocator =
+  | { type: 'page'; page: number; label?: string }
+  | { type: 'lines'; startLine: number; endLine: number; label?: string }
+  | { type: 'csv_rows'; startRow: number; endRow: number; label?: string };
+
+export interface MessageReferenceInput {
+  targetKind: 'message' | 'attachment';
+  messageId: string;
+  attachmentId?: string;
+  locator?: MessageReferenceLocator;
+  excerpt?: string;
+}
+
+export interface MessageReferenceView {
+  referenceId: string;
+  ordinal: number;
+  targetKind: 'message' | 'attachment';
+  messageId: string;
+  attachmentId: string | null;
+  fileName: string | null;
+  kind: MessageAttachmentKind | null;
+  locator: MessageReferenceLocator | null;
+  excerpt: string | null;
+}
+
+/** DL-232：随消息保存的附件摘要；不包含受管路径与文件摘要值。 */
+export interface MessageAttachmentView {
+  attachmentId: string;
+  ordinal: number;
+  kind: MessageAttachmentKind;
+  fileName: string;
+  mediaType: string;
+  byteSize: number;
+  width: number | null;
+  height: number | null;
+}
+
 export interface MessageView {
   deliveredReceipt?: string;
   messageId: string;
@@ -28,6 +68,10 @@ export interface MessageView {
   status: string;
   sequence: number;
   submissionId: string | null;
+  /** DL-232：用户发送或角色交付的附件，按发送顺序排列。 */
+  attachments?: MessageAttachmentView[];
+  /** DL-232：普通引用（消息、附件与文档页码/行号），与 replyToMessageId 解耦。 */
+  references?: MessageReferenceView[];
   createdAt: string;
   updatedAt: string;
 }

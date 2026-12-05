@@ -2,6 +2,13 @@
  * 对话历史纯逻辑：按日统计、字面关键词检索、命中片段与上下文。
  * 不读写 DOM，也不产生展示用之外的虚构内容。
  */
+import type {
+  AttachmentHistoryFilter,
+  MessageAttachmentView,
+  MessageReferenceView,
+} from './api-types';
+
+export type HistoryAttachmentFilter = AttachmentHistoryFilter;
 
 export interface PerfRow {
   deliveredReceipt?: string;
@@ -18,6 +25,10 @@ export interface PerfRow {
   outfitId?: string | null;
   homeAssetId?: string | null;
   voiceEmotion?: string | null;
+  /** DL-232：消息附件；用户消息取发送顺序，助手交付挂在回复末行。 */
+  attachments?: MessageAttachmentView[];
+  /** DL-232：消息附带的普通引用（消息、附件与页码/行号）。 */
+  references?: MessageReferenceView[];
   status: 'completed' | 'interrupted' | 'failed';
   createdAt: number;
 }
@@ -76,7 +87,21 @@ export function termsFor(query: string): string[] {
 }
 
 export function textFor(row: PerfRow): string {
-  return `${row.actionVisible && row.action ? `${row.action}\n` : ''}${row.text || ''}`;
+  const attachmentNames = row.attachments?.map(attachment => attachment.fileName).join('\n') ?? '';
+  const refNames = row.references?.map(ref => `${ref.fileName ?? ''}\n${ref.excerpt ?? ''}`).join('\n') ?? '';
+  return `${row.actionVisible && row.action ? `${row.action}\n` : ''}${row.text || ''}${attachmentNames ? `\n${attachmentNames}` : ''}${refNames ? `\n${refNames}` : ''}`;
+}
+
+/** DL-232：历史消息按全部／图片／文档与文件／角色交付筛选，不改动原消息顺序。 */
+export function filterHistoryRows(rows: readonly PerfRow[], filter: HistoryAttachmentFilter): PerfRow[] {
+  if (filter === 'all') return [...rows];
+  return rows.filter(row => {
+    const items = row.attachments ?? [];
+    if (items.length === 0) return false;
+    if (filter === 'image') return items.some(item => item.kind === 'image');
+    if (filter === 'document') return items.some(item => item.kind !== 'image');
+    return row.role === 'assistant';
+  });
 }
 
 function matches(row: PerfRow, terms: string[]): boolean {

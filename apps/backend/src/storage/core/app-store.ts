@@ -4,7 +4,7 @@ import {
   ResourceNotFoundError,
   RoleNotFoundError,
 } from "../../domain/errors.js";
-import type { ModelProtocol } from "../../domain/model.js";
+import type { ModelProtocol, ModelVisionSupport } from "../../domain/model.js";
 import type { ResourceKind } from "../../domain/resource.js";
 import type Database from "better-sqlite3";
 import { openAppDatabase } from "./schema.js";
@@ -73,6 +73,7 @@ export interface ModelTestCallRecord {
   status: "succeeded" | "failed";
   errorCode: string | null;
   configFingerprint: string | null;
+  visionSupport: ModelVisionSupport | null;
   startedAt: string;
   finishedAt: string;
 }
@@ -85,6 +86,7 @@ interface ModelTestCallRow {
   status: "succeeded" | "failed";
   error_code: string | null;
   config_fingerprint: string | null;
+  vision_support: ModelVisionSupport | null;
   started_at: string;
   finished_at: string;
 }
@@ -138,15 +140,66 @@ export class AppStore {
   latestModelTestCall(resourceId: string, model?: string): ModelTestCallRecord | null {
     const row = this.db
       .prepare(
-        `SELECT test_call_id, resource_id, model_name, protocol, status,
-                error_code, config_fingerprint, started_at, finished_at
-           FROM model_test_calls
-          WHERE resource_id = ? AND (? IS NULL OR model_name = ?)
-          ORDER BY finished_at DESC, rowid DESC
+        `SELECT t.test_call_id, t.resource_id, t.model_name, t.protocol, t.status,
+                t.error_code, t.config_fingerprint, c.vision AS vision_support,
+                t.started_at, t.finished_at
+           FROM model_test_calls t
+           LEFT JOIN model_test_capabilities c USING (test_call_id)
+          WHERE t.resource_id = ? AND (? IS NULL OR t.model_name = ?)
+          ORDER BY t.finished_at DESC, t.rowid DESC
           LIMIT 1`,
       )
       .get(resourceId, model ?? null, model ?? null) as ModelTestCallRow | undefined;
     return row === undefined ? null : mapModelTestCall(row);
+  }
+
+  saveModelTestCapabilities(
+    testCallId: string,
+    fingerprint: string,
+    vision: ModelVisionSupport,
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO model_test_capabilities (test_call_id, capability_fingerprint, vision)
+         VALUES (?, ?, ?)
+         ON CONFLICT(test_call_id) DO UPDATE SET
+           capability_fingerprint = excluded.capability_fingerprint,
+           vision = excluded.vision`,
+      )
+      .run(testCallId, fingerprint, vision);
+  }
+
+  verifiedModelVision(
+    resourceId: string,
+    model: string,
+    fingerprint: string,
+  ): ModelVisionSupport | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT t.status, c.capability_fingerprint, c.vision
+           FROM model_test_calls t
+           LEFT JOIN model_test_capabilities c USING (test_call_id)
+          WHERE t.resource_id = ? AND t.model_name = ?
+          ORDER BY t.finished_at DESC, t.rowid DESC
+          LIMIT 1`,
+      )
+      .get(resourceId, model) as
+      | {
+          status: string;
+          capability_fingerprint: string | null;
+          vision: ModelVisionSupport | null;
+        }
+      | undefined;
+    if (
+      row === undefined ||
+      row.status !== "succeeded" ||
+      row.capability_fingerprint !== fingerprint ||
+      row.vision === null ||
+      row.vision === "unknown"
+    ) {
+      return undefined;
+    }
+    return row.vision;
   }
 
   saveVertexTestRoute(testCallId: string, fingerprint: string, baseUrl: string): void {
@@ -164,10 +217,12 @@ export class AppStore {
   getModelTestCall(testCallId: string): ModelTestCallRecord | null {
     const row = this.db
       .prepare(
-        `SELECT test_call_id, resource_id, model_name, protocol, status,
-                error_code, config_fingerprint, started_at, finished_at
-           FROM model_test_calls
-          WHERE test_call_id = ?`,
+        `SELECT t.test_call_id, t.resource_id, t.model_name, t.protocol, t.status,
+                t.error_code, t.config_fingerprint, c.vision AS vision_support,
+                t.started_at, t.finished_at
+           FROM model_test_calls t
+           LEFT JOIN model_test_capabilities c USING (test_call_id)
+          WHERE t.test_call_id = ?`,
       )
       .get(testCallId) as ModelTestCallRow | undefined;
     return row === undefined ? null : mapModelTestCall(row);
@@ -187,9 +242,14 @@ export class AppStore {
           WHERE test_call_id = ? AND resource_id IS NULL`,
       )
       .run(input.resourceId, input.nextFingerprint, input.testCallId);
-    if (result.changes && input.routeFingerprint) {
-      this.db.prepare("UPDATE vertex_test_routes SET route_fingerprint = ? WHERE test_call_id = ?")
-        .run(input.routeFingerprint, input.testCallId);
+    if (result.changes) {
+      this.db
+        .prepare("UPDATE model_test_capabilities SET capability_fingerprint = ? WHERE test_call_id = ?")
+        .run(input.nextFingerprint, input.testCallId);
+      if (input.routeFingerprint) {
+        this.db.prepare("UPDATE vertex_test_routes SET route_fingerprint = ? WHERE test_call_id = ?")
+          .run(input.routeFingerprint, input.testCallId);
+      }
     }
     return result.changes > 0;
   }
@@ -561,6 +621,7 @@ function mapModelTestCall(row: ModelTestCallRow): ModelTestCallRecord {
     status: row.status,
     errorCode: row.error_code,
     configFingerprint: row.config_fingerprint,
+    visionSupport: row.vision_support ?? null,
     startedAt: row.started_at,
     finishedAt: row.finished_at,
   };

@@ -9,6 +9,8 @@ export interface StoryContinueOfferInput {
   storyAutoContinue: boolean;
   /** 输入区当前文本；有草稿时必须走普通发送。 */
   draft: string;
+  /** DL-232：有待发送附件时即使正文为空也走普通发送，不推进故事。 */
+  hasAttachments?: boolean;
   /** 当前已有在途回复或等待中的回合。 */
   busy: boolean;
 }
@@ -17,6 +19,7 @@ export function canOfferStoryContinue(input: StoryContinueOfferInput): boolean {
   return input.dialogueMode === 'story'
     && input.storyAutoContinue
     && input.draft.trim() === ''
+    && !input.hasAttachments
     && !input.busy;
 }
 

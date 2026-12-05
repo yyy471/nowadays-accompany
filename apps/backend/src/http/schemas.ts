@@ -10,6 +10,10 @@ import {
   modelServiceProbeSchema,
   modelServiceTestSchema,
 } from "../domain/model.js";
+import {
+  MAX_REFERENCES_PER_MESSAGE,
+  messageReferenceInputSchema,
+} from "../domain/message-reference.js";
 import { resourceKindSchema } from "../domain/resource.js";
 import { imageServiceConfigSchema } from "../domain/image-service.js";
 import { MAX_SCENE_IMAGE_REDRAW_PROMPT_CHARS } from "../domain/scene-image.js";
@@ -161,15 +165,25 @@ export const syncRoleDialoguePresetSchema = z
   })
   .strict();
 
+/** DL-232：正文与有序附件组合发送；纯附件消息允许正文为空。 */
 export const submitMessageSchema = z
   .object({
-    content: z.string().min(1).max(200_000),
+    content: z.string().max(200_000).optional(),
+    /** 上传暂存接口返回的附件标识，按数组顺序记入消息。 */
+    attachmentIds: z.array(z.uuid()).max(9).optional(),
+    /** DL-232：对消息、已发送附件或文档位置的普通引用，与 replyToMessageId 解耦。 */
+    references: z.array(messageReferenceInputSchema).max(MAX_REFERENCES_PER_MESSAGE).optional(),
     submissionId: z.string().min(1).max(128),
     source: z.string().trim().min(1).max(100).optional(),
     /** DL-208：答复动态「等你回复」时携带的提问消息编号。 */
     replyToMessageId: z.uuid().optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (value) =>
+      (value.content ?? "").trim().length > 0 || (value.attachmentIds?.length ?? 0) > 0,
+    { message: "正文或附件至少提供一项" },
+  );
 
 /** DL-203：故事自动推进没有用户消息，只需提交标识幂等去重。 */
 export const storyContinueSchema = z

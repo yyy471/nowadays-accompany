@@ -59,6 +59,9 @@ export function isModelBaseUrl(value: string): boolean {
   return url.hostname.length > 0;
 }
 
+export const modelVisionSupportSchema = z.enum(["supported", "unsupported", "unknown"]);
+export type ModelVisionSupport = z.infer<typeof modelVisionSupportSchema>;
+
 export const modelBaseConfigSchema = z
   .object({
     protocol: modelProtocolSchema,
@@ -66,6 +69,8 @@ export const modelBaseConfigSchema = z
     baseUrl: modelBaseUrlSchema,
     vertexSafety: z.enum(VERTEX_SAFETY_LEVELS).optional(),
     vertexRouting: z.literal("manual").optional(),
+    /** 对话模型视觉识图能力声明；未标明时按 unknown 处理并在遇拒图报错时降级。 */
+    vision: modelVisionSupportSchema.optional(),
     /** 默认模型名称（选填，供设置界面回显与角色默认预填）。 */
     modelName: z.string().trim().min(1).max(200).optional(),
     credentialRef: credentialRefSchema.optional(),

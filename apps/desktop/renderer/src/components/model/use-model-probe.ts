@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { api } from '../../api';
 import { errorText } from '../../lib/error-text';
-import { modelTestNote, type ProbeNotice, type VertexSafetyLevel } from './model-picker';
+import { modelTestNote, type ModelVisionSupport, type ProbeNotice, type VertexSafetyLevel } from './model-picker';
 import { T4 } from '../config/config-texts';
 import {
   getModelCacheEpoch,
@@ -51,6 +51,7 @@ interface ModelTestResult {
   ok?: boolean;
   elapsedMs?: number;
   testCallId?: string;
+  vision?: ModelVisionSupport;
   error?: { message?: string };
 }
 

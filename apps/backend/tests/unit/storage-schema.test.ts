@@ -89,6 +89,7 @@ test("app and role stores initialize, persist and reopen", async () => {
       "engineering_settings",
       "image_services",
       "model_test_calls",
+      "model_test_capabilities",
       "resource_deletions",
       "resource_secrets",
       "resources",

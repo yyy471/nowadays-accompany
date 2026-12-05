@@ -69,6 +69,7 @@ function materialPaths(tables: TransferTables): Set<string> {
   const paths = new Set<string>();
   for (const [table, root] of [
     ["outfit_assets", "appearance"], ["role_scene_references", "appearance"], ["voice_assets", "voice"], ["scene_image_assets", "scene-images"],
+    ["message_attachments", "attachments"],
   ] as const) {
     for (const row of tables[table] ?? []) {
       const relative = row.relative_path;
@@ -77,6 +78,11 @@ function materialPaths(tables: TransferTables): Set<string> {
         const extension = row.media_type === "image/png" ? "png" : row.media_type === "image/jpeg" ? "jpg" : row.media_type === "image/webp" ? "webp" : null;
         if (!extension || typeof row.asset_id !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(row.asset_id) ||
             relative !== `appearance/${row.asset_id}.${extension}`) badPath();
+      }
+      if (table === "message_attachments") {
+        if (row.status !== "committed" || typeof row.attachment_id !== "string" ||
+            !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(row.attachment_id) ||
+            !relative.startsWith(`attachments/${row.attachment_id}.`)) badPath();
       }
       if (paths.has(relative)) throw new Error("ROLE_TRANSFER_DUPLICATE_FILE");
       paths.add(relative);
@@ -134,6 +140,11 @@ function comparePath(a: string, b: string): number { return a < b ? -1 : a > b ?
 export function validateTransferFiles(files: TransferFile[], tables: TransferTables): void {
   const required = materialPaths(tables);
   const references = new Map((tables.role_scene_references ?? []).map(row => [row.relative_path, row.media_type]));
+  // 附件行保存发送时摘要与体积；包内文件必须仍是同一版本。
+  const attachments = new Map((tables.message_attachments ?? []).map(row => [row.relative_path, {
+    sha256: String(row.sha256),
+    byteSize: Number(row.byte_size),
+  }]));
   const registry = new Map<string, { path: string; kind: TransferFile["kind"]; seen: boolean }>();
   for (const entry of files) {
     const parts = components(entry.path);
@@ -158,6 +169,10 @@ export function validateTransferFiles(files: TransferFile[], tables: TransferTab
       }
       if (references.has(entry.path) && (data.length > MAX_SCENE_REFERENCE_BYTES || detectImageFormat(data)?.mediaType !== references.get(entry.path))) {
         throw new Error("ROLE_TRANSFER_REFERENCE_INVALID");
+      }
+      const attachment = attachments.get(entry.path);
+      if (attachment !== undefined && (attachment.sha256 !== entry.sha256 || attachment.byteSize !== entry.byteSize)) {
+        throw new Error("ROLE_TRANSFER_FILE_DIGEST_MISMATCH");
       }
     }
   }

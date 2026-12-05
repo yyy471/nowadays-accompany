@@ -201,10 +201,23 @@ export function backfillEvidence(
   if (!role) {
     return;
   }
+  const hasAttachments =
+    db
+      .prepare(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'message_attachments'",
+      )
+      .get() !== undefined;
+  const messageFilter = hasAttachments
+    ? `sender = 'user' OR content <> '' OR EXISTS (
+         SELECT 1 FROM message_attachments ma
+         WHERE ma.message_id = messages.message_id AND ma.status = 'committed'
+       )`
+    : "sender = 'user' OR content <> ''";
   const messages = db
     .prepare(
       `SELECT message_id, window_id, status, sequence, created_at
-       FROM messages WHERE sender = 'user' OR content <> ''
+       FROM messages
+       WHERE ${messageFilter}
        ORDER BY created_at ASC, window_id ASC, sequence ASC`,
     )
     .all() as MessageEvidenceRow[];

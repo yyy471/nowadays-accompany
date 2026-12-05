@@ -111,7 +111,9 @@ function captureTables(db: Database.Database): TransferTables {
       const existing = new Set((db.pragma(`table_info("${table}")`) as { name: string }[]).map((column) => column.name));
       columns = columns.filter(column => !optional.includes(column) || existing.has(column));
     }
-    const rows = db.prepare(`SELECT ${columns.map(column => `"${column}"`).join(", ")} FROM "${table}"`).all() as TransferRow[];
+    let rows = db.prepare(`SELECT ${columns.map(column => `"${column}"`).join(", ")} FROM "${table}"`).all() as TransferRow[];
+    // DL-232：暂存草稿不随角色包迁移，只导出已随消息提交的附件。
+    if (table === "message_attachments") rows = rows.filter(row => row.status === "committed");
     // 旧包没有 V34 列；默认值不写入投影，保持既有时间线指纹稳定。
     for (const row of rows) {
       for (const column of optional) {
@@ -324,14 +326,19 @@ function validateOwnership(roleId: string, builtinKey: unknown, tables: Transfer
   // 角色级对话预设与执行快照在旧包或未定制角色中允许缺失。
   const hasRolePresets = Object.hasOwn(tables, "role_dialogue_presets");
   const hasRolePresetVersions = Object.hasOwn(tables, "role_dialogue_preset_versions");
+  // DL-232：旧包没有对话附件与普通引用表，各自允许整表缺失。
+  const hasAttachments = Object.hasOwn(tables, "message_attachments");
+  const hasReferences = Object.hasOwn(tables, "message_references");
   const tableCount = TRANSFER_TABLES.length - (hasJobs ? 0 : 2) - (hasBooks ? 0 : 2) -
     (Object.hasOwn(tables, "role_scene_references") ? 0 : 1) - (hasStoryIntents ? 0 : 1) - (hasTaskReplies ? 0 : 1) -
-    (hasSceneStates ? 0 : 1) - (hasSceneSnapshots ? 0 : 1) - (hasRolePresets ? 0 : 1) - (hasRolePresetVersions ? 0 : 1);
+    (hasSceneStates ? 0 : 1) - (hasSceneSnapshots ? 0 : 1) - (hasRolePresets ? 0 : 1) - (hasRolePresetVersions ? 0 : 1) -
+    (hasAttachments ? 0 : 1) - (hasReferences ? 0 : 1);
   if (Object.keys(tables).length !== tableCount || Object.hasOwn(tables, "engineering_wakes") !== hasJobs || Object.hasOwn(tables, "worldbook_usage") !== hasBooks ||
       !TRANSFER_TABLES.every(table => Object.hasOwn(tables, table) || isWorldbookTable(table) || isEngineeringTable(table) ||
         table === "role_scene_references" || table === "story_continue_intents" || table === "task_reply_requests" ||
         table === "window_scene_states" || table === "message_scene_snapshots" ||
-        table === "role_dialogue_presets" || table === "role_dialogue_preset_versions")) {
+        table === "role_dialogue_presets" || table === "role_dialogue_preset_versions" ||
+        table === "message_attachments" || table === "message_references")) {
     throw new Error("ROLE_TRANSFER_TABLE_INVALID");
   }
   if (tables.roles.length !== 1 || tables.roles[0]?.role_id !== roleId ||
@@ -399,7 +406,8 @@ function timelineProjection(pkg: Pick<RoleTransferPackage, "roleId" | "tables" |
     (!(isEngineeringTable(table) || isWorldbookTable(table) || table === "role_scene_references" ||
       table === "story_continue_intents" || table === "task_reply_requests" ||
       table === "window_scene_states" || table === "message_scene_snapshots" ||
-      table === "role_dialogue_presets" || table === "role_dialogue_preset_versions") || pkg.tables[table]?.length)).map((table) => {
+      table === "role_dialogue_presets" || table === "role_dialogue_preset_versions" ||
+      table === "message_attachments" || table === "message_references") || pkg.tables[table]?.length)).map((table) => {
     const rows = pkg.tables[table].map((row) => Object.fromEntries(Object.entries(row).filter(([column, value]) =>
       !(table === "engineering_jobs" && value === null && (column === "model_resource_id" || column === "model_name")) &&
       column !== "updated_at" && !(table === "model_calls" && column === "resource_id") &&

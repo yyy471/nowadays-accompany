@@ -1382,14 +1382,18 @@ test("connection tests use an internal output budget and accept explicit truncat
     const requestBody = server.requests[0]?.body as {
       max_tokens?: number;
       system?: string;
-      messages?: Array<{ role?: string; content?: unknown }>;
+      messages?: Array<{ role?: string; content?: Array<{ type?: string; text?: string }> }>;
       tools?: unknown;
     };
     assert.ok((requestBody.max_tokens ?? 0) >= 256);
     assert.equal(requestBody.system, "Reply with the single word pong.");
-    assert.deepEqual(requestBody.messages, [
-      { role: "user", content: [{ type: "text", text: "ping" }] },
-    ]);
+    assert.equal(requestBody.messages?.length, 1);
+    assert.equal(requestBody.messages?.[0]?.role, "user");
+    assert.deepEqual(
+      requestBody.messages?.[0]?.content?.map((block) => block.type),
+      ["image", "text"],
+    );
+    assert.equal(requestBody.messages?.[0]?.content?.[1]?.text, "ping");
     assert.equal("tools" in requestBody, false);
 
     const rows = app.appStore.db
@@ -1804,3 +1808,132 @@ async function runCli(baseUrl: string, args: readonly string[]): Promise<unknown
     });
   });
 }
+
+test("connection test auto-detects vision support, falls back for text-only models, and binds resolved vision", async () => {
+  const seenRequests: Array<{ model: string; hasImage: boolean }> = [];
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+      model: string;
+      messages?: Array<{ role?: string; content?: unknown }>;
+    };
+    const hasImage = Boolean(
+      body.messages?.some(
+        (msg) =>
+          msg.role === "user" &&
+          Array.isArray(msg.content) &&
+          msg.content.some((part) => (part as { type?: unknown }).type === "image_url"),
+      ),
+    );
+    seenRequests.push({ model: body.model, hasImage });
+    if (body.model === "text-only-model" && hasImage) {
+      res.writeHead(400, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "unknown variant `image_url`, expected text" } }));
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "pong" } }] })}\n\n`);
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`);
+    res.end("data: [DONE]\n\n");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${address.port}/v1`;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "nowadays-auto-vision-"));
+  const app = createBackendApp(parseBackendConfig(["--app-root", root, "--port", "0"]));
+  try {
+    // 1. 草稿连接测试（仅文本模型）：首探带图被拒后自动回退纯文本通过，标记 vision="unsupported"。
+    const draftTextOnly = await app.services.modelServices.test({
+      protocol: "openai-chat",
+      baseUrl,
+      model: "text-only-model",
+      secret: "sk-key-1",
+    });
+    assert.equal(draftTextOnly.ok, true);
+    assert.equal(draftTextOnly.vision, "unsupported");
+    assert.deepEqual(seenRequests, [
+      { model: "text-only-model", hasImage: true },
+      { model: "text-only-model", hasImage: false },
+    ]);
+
+    // 2. 带 draftTestCallId 保存服务并绑定角色，运行时自动解析为 unsupported。
+    const saved = app.services.resources.create({
+      kind: "model",
+      name: "自动探测服务",
+      config: { protocol: "openai-chat", baseUrl, modelName: "text-only-model" },
+      secret: "sk-key-1",
+      draftTestCallId: draftTextOnly.testCallId,
+    });
+    assert.equal(saved.lastTest?.stale, false);
+    assert.equal(saved.lastTest?.vision, "unsupported");
+
+    const role = app.services.roles.createRole({
+      displayName: "测试角色",
+      definition: { text: "测试自动探测识图" },
+    });
+    app.services.resources.replaceBindings(role.roleId, [
+      { capability: "chat_model", resourceId: saved.resourceId, modelName: "text-only-model", enabled: true },
+    ]);
+    app.services.activity.resume(role.roleId);
+    await app.conversation.waitForIdle(role.roleId);
+    const tinyPng = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64",
+    );
+    const [staged1] = await app.services.attachments.upload(role.roleId, [
+      { fileName: "pic1.png", data: tinyPng },
+    ]);
+    seenRequests.length = 0;
+    app.conversation.submitMessage(role.roleId, role.defaultWindowId, {
+      content: "看看图",
+      sourcePlatform: "desktop",
+      attachmentIds: [staged1!.attachmentId],
+      submissionId: "auto-vision-1",
+    });
+    await app.conversation.waitForIdle(role.roleId);
+    // 已通过连接测试提前标为 unsupported，运行时直接跳过送图，零多余 400 试错。
+    assert.equal(seenRequests.some((item) => item.model === "text-only-model" && !item.hasImage), true, `seen1=${JSON.stringify(seenRequests)}`);
+    assert.equal(seenRequests.some((item) => item.model === "text-only-model" && item.hasImage), false, `seen1=${JSON.stringify(seenRequests)}`);
+
+    // 3. 在同一服务上测试另一个支持图片的模型：一次请求直接测通并标记 vision="supported"。
+    const visionTest = await app.services.modelServices.testForResource(
+      saved.resourceId,
+      "vision-model",
+    );
+    assert.equal(visionTest.ok, true);
+    assert.equal(visionTest.vision, "supported");
+    app.services.activity.requestStop(role.roleId);
+    app.services.resources.replaceBindings(role.roleId, [
+      { capability: "chat_model", resourceId: saved.resourceId, modelName: "vision-model", enabled: true },
+    ]);
+    app.services.activity.resume(role.roleId);
+    await app.conversation.waitForIdle(role.roleId);
+    const [staged2] = await app.services.attachments.upload(role.roleId, [
+      { fileName: "pic2.png", data: tinyPng },
+    ]);
+    seenRequests.length = 0;
+    app.conversation.submitMessage(role.roleId, role.defaultWindowId, {
+      content: "这张能看到吗",
+      sourcePlatform: "desktop",
+      attachmentIds: [staged2!.attachmentId],
+      submissionId: "auto-vision-2",
+    });
+    await app.conversation.waitForIdle(role.roleId);
+    assert.equal(seenRequests.some((item) => item.model === "vision-model" && item.hasImage), true, `seen2=${JSON.stringify(seenRequests)}`);
+
+    // 4. 更换密钥后旧探针缓存立即失效，lastTest.stale 置 true 且不再沿用旧识图标记。
+    app.services.activity.requestStop(role.roleId);
+    app.services.resources.update(saved.resourceId, { secret: "sk-key-2" });
+    const afterRotate = app.services.resources.getView(saved.resourceId);
+    assert.equal(afterRotate.lastTest?.stale, true);
+    assert.equal(afterRotate.lastTest?.vision, undefined);
+    assert.equal(app.appStore.verifiedModelVision(saved.resourceId, "vision-model", "old-fp"), undefined);
+  } finally {
+    await app.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

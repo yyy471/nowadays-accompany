@@ -804,6 +804,15 @@ function projectInternalToolEvent(input: {
         label: skillName ? `查阅了技能「${skillName}」` : "查阅了技能资料",
       };
     }
+    case "deliver_file": {
+      const fileName = stringVal(feedMeta?.fileName) ?? stringVal(adapted?.fileName);
+      return {
+        kind: "workspace",
+        status: "completed",
+        occurredAt,
+        label: fileName ? `交付了文件「${shortText(fileName, 32)}」` : "随回复交付了文件",
+      };
+    }
     case "web_reading": {
       if (adapted?.kind !== "web_reading") return null;
       const request = asObject(adapted.request);

@@ -13,7 +13,7 @@ import { dayKey, dateLabel } from '../conversation/history';
 import { useWindowSession, type ConversationSnapshot, type SessionEvent } from '../conversation/use-window-session';
 import { awaitingReplyIdsForWindow, type TaskReplyProjection } from '../conversation/session-types';
 import { replyTargetLoss } from '../conversation/latest-turn';
-import type { WindowSettingsInput } from '../conversation/api-types';
+import type { MessageReferenceInput, WindowSettingsInput } from '../conversation/api-types';
 import { useSegmentVoice } from '../conversation/use-segment-voice';
 import { sceneFeedback, sceneForEachReply, shouldClearRecoveredDraft } from '../conversation/window-model';
 import { chooseInitialSceneAction, type SceneImageOptionsView } from '../conversation/scene-options';
@@ -165,6 +165,8 @@ export function ConversationPage({
   const draftRecovery = useRef(new Map<string, { value: string; edited: boolean }>());
   const [clearDraft, setClearDraft] = useState<{ key: string; sequence: number } | null>(null);
   const clearDraftSequence = useRef(0);
+  const [settledAttachments, setSettledAttachments] = useState<{ key: string; sequence: number } | null>(null);
+  const settledAttachmentsSequence = useRef(0);
 
   const prevActive = useRef<string | null>(null);
   const followRef = useRef(follow); followRef.current = follow;
@@ -505,6 +507,12 @@ export function ConversationPage({
       setTaskRefreshToken(value => value + 1);
       setAnnounce('对话已在另一处更新。');
     }
+    if (event.reason === 'ready' && event.submissionAccepted && session.windowId) {
+      setSettledAttachments({
+        key: `${currentId}:${session.windowId}`,
+        sequence: ++settledAttachmentsSequence.current,
+      });
+    }
     if (event.reason === 'ready' && sentReplyTarget.current !== null) {
       sentReplyTarget.current = null;
       setTaskRefreshToken(value => value + 1);
@@ -588,7 +596,11 @@ export function ConversationPage({
     if (!waitingStageFrame && snapshot?.windowId) primedStage.current = stageWindow;
   }, [snapshot?.windowId, stageWindow, waitingStageFrame]);
 
-  const send = (text: string) => {
+  const send = (
+    text: string,
+    attachmentIds: readonly string[] = [],
+    references: readonly MessageReferenceInput[] = [],
+  ) => {
     // DL-208：锚点已被另一处结算时，先反馈并保留草稿；下一次发送才明确降级为普通消息。
     if (replySettled) {
       setReplySettled(false);
@@ -597,7 +609,7 @@ export function ConversationPage({
     }
     // DL-208：只有仍在本窗口等待的锚点才携带 replyToMessageId，普通发送保持无关联。
     const target = replyTarget && awaitingReplyIds.has(replyTarget) ? replyTarget : null;
-    if (!session.send(text, undefined, target)) return false;
+    if (!session.send(text, undefined, target, attachmentIds, references)) return false;
     sentReplyTarget.current = target;
     // 本次答复可能立即在服务端结算等待；记下来避免把锚点消失误判为另一处处理。
     if (target !== null) locallySettledReplies.current.add(target);
@@ -783,6 +795,16 @@ export function ConversationPage({
     noticeTimer.current = window.setTimeout(() => setDateNotice(null), 1650);
   };
 
+  const locateMessage = async (messageId: string) => {
+    const existing = snapshot?.messages.find(item => item.messageId === messageId)
+      ?? snapshot?.historyMessages.find(item => item.messageId === messageId);
+    if (existing) {
+      await locate(existing.id);
+      return;
+    }
+    showToast('暂未载入该引用所属消息，请打开历史消息查找。');
+  };
+
   const toggleHistory = () => {
     if (historyOpen) {
       historyLocationRequest.current += 1;
@@ -927,11 +949,13 @@ export function ConversationPage({
                   onRecoveredDraftApplied={() => setRecoveredDraft(null)}
                   clearDraft={clearDraft?.key === `${currentId}:${session.windowId}` ? clearDraft.sequence : null}
                   onClearDraftApplied={() => setClearDraft(null)}
+                  settledAttachments={settledAttachments?.key === `${currentId}:${session.windowId}` ? settledAttachments.sequence : null}
+                  onSettledAttachmentsApplied={() => setSettledAttachments(null)}
                   liveRowId={liveRowId} location={location} dateNotice={dateNotice} requestDraftFocus={requestDraftFocus}
                   awaitingReplyIds={awaitingReplyIds} replyTarget={replyTarget} onReplyTarget={chooseReplyTarget}
                   onDraftFocusHandled={() => setRequestDraftFocus(0)}
                   onScrollFollow={next => { setLocation(null); setFollow(next); if (next) { setHasNew(false); setHistoryLock(false); } }}
-                  onLatest={onLatest} onSend={send} onStoryContinue={() => session.storyContinue()} onTyping={session.noteTyping} onLoadOlder={() => void session.loadOlder()} onAdvance={advance} onAdvanceAll={advanceAll}
+                  onLatest={onLatest} onSend={send} onLocateMessage={messageId => void locateMessage(messageId)} onStoryContinue={() => session.storyContinue()} onTyping={session.noteTyping} onLoadOlder={() => void session.loadOlder()} onAdvance={advance} onAdvanceAll={advanceAll}
                   waitReason={snapshot.waitReason}
                   roleStopped={roleActivity?.state === 'stopped'}
                   resuming={resuming} onResumeRole={resumeRole} voiceUnavailable={voice.available === false}

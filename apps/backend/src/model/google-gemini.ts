@@ -6,9 +6,10 @@ import {
   ModelRequestFailedError,
   ModelToolArgumentsError,
 } from "../domain/errors.js";
-import type {
-  ModelContinuation,
-  ModelEvent,
+import {
+  isVisionUnsupportedText,
+  type ModelContinuation,
+  type ModelEvent,
   ModelMessage,
   ModelProtocol,
   ModelRequest,
@@ -377,6 +378,7 @@ export async function* streamGoogleGemini(input: {
       if (isPlainRecord(payload.error)) {
         throw new ModelRequestFailedError("模型请求失败", {
           reason: mapGoogleErrorReason(payload.error) ?? "MESSAGE_ERROR",
+          ...(isVisionUnsupportedText(frame.data) ? { visionUnsupported: true } : {}),
         });
       }
       const usage = readGeminiUsage(payload.usageMetadata);
@@ -576,12 +578,20 @@ function toGoogleGeminiContents(
   const trimmedTurn = turnContext.trim();
   const turnInsertAt = trimmedTurn.length > 0 ? findGeminiTurnContextInsertIndex(messages) : -1;
 
+  const hasFunctionResponsePart = (parts: readonly unknown[]): boolean =>
+    parts.some((part) => isPlainRecord(part) && "functionResponse" in part);
+
   const pushParts = (role: "user" | "model", parts: readonly unknown[]) => {
     if (parts.length === 0) {
       return;
     }
     const last = contents[contents.length - 1];
-    if (last?.role === role) {
+    // Vertex / Gemini 要求 functionResponse 单独成轮；不可把后续 inlineData / user text 并入同一 Content.parts。
+    if (
+      last?.role === role &&
+      !(role === "user" && hasFunctionResponsePart(last.parts) && !hasFunctionResponsePart(parts)) &&
+      !(role === "user" && !hasFunctionResponsePart(last.parts) && hasFunctionResponsePart(parts))
+    ) {
       last.parts.push(...parts);
       return;
     }

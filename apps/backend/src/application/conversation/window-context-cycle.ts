@@ -1,5 +1,7 @@
 import type Database from "better-sqlite3";
 import type { ConversationMessageView } from "../../domain/conversation.js";
+import { MessageAttachmentStore } from "../../storage/conversation/message-attachments.js";
+import { MessageReferenceStore } from "../../storage/conversation/message-references.js";
 
 /** 60+n 周期默认参数（DL-223 / DL-202）。 */
 export const DEFAULT_CYCLE_BASE_MESSAGES = 60;
@@ -181,6 +183,7 @@ export function adjustWindowContextAfterMutation(
 
 function listCommittedPublicMessages(
   db: Database.Database,
+  roleId: string,
   windowId: string,
   fromSequence: number,
   pendingIds: ReadonlySet<string>,
@@ -194,9 +197,17 @@ function listCommittedPublicMessages(
        ORDER BY sequence ASC`,
     )
     .all(windowId, fromSequence) as CommittedMessageRow[];
-  return rows
-    .filter((row) => !pendingIds.has(row.message_id))
-    .map((row) => ({
+  const filtered = rows.filter((row) => !pendingIds.has(row.message_id));
+  const attachmentsByMessage = new MessageAttachmentStore(db, roleId).listViewsForMessages(
+    filtered.map((row) => row.message_id),
+  );
+  const referencesByMessage = new MessageReferenceStore(db, roleId).listViewsForMessages(
+    filtered.map((row) => row.message_id),
+  );
+  return filtered.map((row) => {
+    const attachments = attachmentsByMessage.get(row.message_id);
+    const references = referencesByMessage.get(row.message_id);
+    return {
       messageId: row.message_id,
       windowId: row.window_id,
       sender: row.sender,
@@ -204,7 +215,10 @@ function listCommittedPublicMessages(
       status: row.status,
       sequence: row.sequence,
       createdAt: row.created_at,
-    }));
+      ...(attachments && attachments.length > 0 ? { attachments } : {}),
+      ...(references && references.length > 0 ? { references } : {}),
+    };
+  });
 }
 
 /**
@@ -286,7 +300,7 @@ export function selectCycleHistory(
 
   let state = getWindowContextState(db, windowId);
   if (state === null) {
-    const allCommitted = listCommittedPublicMessages(db, windowId, 1, pendingIds);
+    const allCommitted = listCommittedPublicMessages(db, roleId, windowId, 1, pendingIds);
     const keepIndex = alignKeepStartIndex(
       allCommitted,
       baseMessages,
@@ -318,6 +332,7 @@ export function selectCycleHistory(
 
   const messages = listCommittedPublicMessages(
     db,
+    roleId,
     windowId,
     Math.max(1, state.historyLeftSequence),
     pendingIds,

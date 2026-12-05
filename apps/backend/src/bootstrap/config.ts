@@ -33,6 +33,8 @@ export interface RolePaths {
   appearanceDir: string;
   voiceDir: string;
   sceneImageDir: string;
+  /** 对话附件与角色交付文件（DL-232）；按需创建，旧角色目录可以暂时没有。 */
+  attachmentsDir: string;
 }
 
 export function parseBackendConfig(
@@ -163,5 +165,6 @@ export function rolePaths(dataRoot: string, roleId: string): RolePaths {
     appearanceDir: path.join(roleDir, "appearance"),
     voiceDir: path.join(roleDir, "voice"),
     sceneImageDir: path.join(roleDir, "scene-images"),
+    attachmentsDir: path.join(roleDir, "attachments"),
   };
 }

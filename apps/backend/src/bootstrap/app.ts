@@ -19,6 +19,7 @@ import {
   type MemoryModelFactory,
 } from "../application/memory/memory-runtime.js";
 import { MessageService } from "../application/conversation/message-service.js";
+import { MessageAttachmentService } from "../application/conversation/message-attachment-service.js";
 import { PiToolProxy } from "../mcp/tool-proxy.js";
 import { ManagedPi } from "../mcp/managed-pi.js";
 import { EngineeringPool } from "../mcp/engineering-pool.js";
@@ -202,6 +203,7 @@ function assembleBackendApp(
     feedEvents.emit("role_activity", roleId),
   );
   const messageService = new MessageService(roleAccess, now);
+  const messageAttachments = new MessageAttachmentService(roleAccess, now);
   // 模型解析同时服务运行时、影响报告与维护校验（283 R04）。
   const bindings = new ModelBindingResolver(appStore, roleAccess, credentials);  // 资源服务先于对话服务创建；唤醒回调在对话服务就绪后接入（R02）。
   let wakePendingWork: (roleId?: string) => void = () => undefined;
@@ -504,6 +506,8 @@ function assembleBackendApp(
     },
   );
   adminServices.conversation = conversation;
+  // DL-232：执行装配用户消息时按附件标识读取本轮图片。
+  conversation.setAttachmentService(messageAttachments);
   // 互聊开始、每轮发言与收尾都广播 exchange 主题（会话服务内部构造，装配后注入）。
   conversation.exchanges.setFeedChangeListener((roleId) =>
     feedEvents.emit("exchange", roleId),
@@ -667,6 +671,7 @@ function assembleBackendApp(
     conversation,
     autonomy,
     appearance: appearanceService,
+    attachments: messageAttachments,
     voice: voiceService,
     voiceServices,
     sceneImages,

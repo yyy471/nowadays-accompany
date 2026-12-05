@@ -77,6 +77,7 @@ import {
   ROLE_CONFIG_WRITES,
 } from "./config-writes.js";
 import { InputStateInvalidError, SseCursorInvalidError, AppError } from "../domain/errors.js";
+import { attachmentHistoryFilterSchema } from "../domain/message-reference.js";
 import { resourceKindSchema } from "../domain/resource.js";
 import {
   createOrImportDialoguePresetBodySchema,
@@ -114,6 +115,7 @@ import {
 import { parseBody, queryInt } from "./validation.js";
 import { startSse } from "./sse.js";
 import { registerAppearanceRoutes } from "./appearance-routes.js";
+import { registerMessageAttachmentRoutes } from "./message-attachment-routes.js";
 import { registerSceneImageRoutes } from "./scene-image-routes.js";
 import { registerImageServiceRoutes } from "./image-service-routes.js";
 import { registerVoiceRoutes } from "./voice-routes.js";
@@ -144,6 +146,8 @@ export interface ApiServices {
   conversation: ConversationService;
   autonomy: AutonomyService;
   appearance: AppearanceService;
+  /** DL-232：对话附件上传、移除与读取。 */
+  attachments: import("../application/conversation/message-attachment-service.js").MessageAttachmentService;
   voice: VoiceService;
   voiceServices: GlobalVoiceService;
   sceneImages: SceneImageService;
@@ -694,9 +698,15 @@ export function registerApiRoutes(
         activity.assertCanStart(roleId);
       }
       const result = services.conversation.submitMessage(roleId, windowId, {
-        content: body.content,
+        content: body.content ?? "",
         submissionId: body.submissionId,
         sourcePlatform: body.source ?? "nowadays",
+        ...(body.attachmentIds === undefined
+          ? {}
+          : { attachmentIds: body.attachmentIds }),
+        ...(body.references === undefined
+          ? {}
+          : { references: body.references }),
         ...(body.replyToMessageId === undefined
           ? {}
           : { replyToMessageId: body.replyToMessageId }),
@@ -776,6 +786,11 @@ export function registerApiRoutes(
         max: 200,
         defaultValue: 50,
       });
+      const filterRaw = url.searchParams.get("attachmentFilter");
+      const attachmentFilter =
+        filterRaw === null
+          ? "all"
+          : attachmentHistoryFilterSchema.parse(filterRaw);
       return {
         status: 200,
         body: services.messages.list(
@@ -784,6 +799,7 @@ export function registerApiRoutes(
           after,
           limit,
           before,
+          attachmentFilter,
         ),
       };
     },
@@ -1670,6 +1686,7 @@ export function registerApiRoutes(
   );
 
   registerAppearanceRoutes(router, services);
+  registerMessageAttachmentRoutes(router, services);
   registerVoiceRoutes(router, services);
   registerVoiceServiceRoutes(router, services);
   registerSceneImageRoutes(router, services);

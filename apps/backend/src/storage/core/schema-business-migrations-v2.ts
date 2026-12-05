@@ -622,6 +622,111 @@ function migrateBusinessV40(db: Database.Database): void {
 
 const BUSINESS_V41_SQL = "ALTER TABLE outfits ADD COLUMN pending_image_prompt TEXT;";
 
+/**
+ * V42：对话附件（DL-232）。
+ *
+ * 上传先落 `staged` 行，用户正式发送时与消息同一事务提交并写入 ordinal；
+ * 助手交付沿用同一表，sender 区分方向。文件本体在角色受管目录
+ * `attachments/<attachmentId>.<扩展名>`，行内只保存相对路径与摘要。
+ */
+const BUSINESS_V42_SQL = `
+CREATE TABLE IF NOT EXISTS message_attachments (
+  attachment_id TEXT PRIMARY KEY,
+  role_id TEXT NOT NULL REFERENCES roles(role_id),
+  message_id TEXT REFERENCES messages(message_id),
+  window_id TEXT REFERENCES windows(window_id),
+  ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+  sender TEXT NOT NULL CHECK (sender IN ('user', 'assistant')),
+  kind TEXT NOT NULL CHECK (kind IN ('image', 'document', 'other')),
+  file_name TEXT NOT NULL,
+  media_type TEXT NOT NULL,
+  byte_size INTEGER NOT NULL CHECK (byte_size >= 0),
+  sha256 TEXT NOT NULL,
+  relative_path TEXT NOT NULL,
+  width INTEGER,
+  height INTEGER,
+  status TEXT NOT NULL CHECK (status IN ('staged', 'committed', 'deleted')),
+  created_at TEXT NOT NULL,
+  committed_at TEXT
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_message_attachments_message_ordinal
+  ON message_attachments (message_id, ordinal)
+  WHERE message_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_message_attachments_message
+  ON message_attachments (message_id)
+  WHERE message_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_message_attachments_role_status
+  ON message_attachments (role_id, status, created_at);
+`;
+
+/**
+ * V43：对话普通引用与助手交付执行关联（DL-232 第一阶段收尾）。
+ *
+ * - `message_attachments.execution_id` 关联执行中暂存交付的产物，待助手回复
+ *   成功保存后再同事务提交；重试或重生成按摘要防重复。
+ * - `message_references` 独立保存用户对消息、附件与文档页码/行号的引用，
+ *   与 DL-208 的 `replyToMessageId`（结算动态提问等待）完全解耦。
+ */
+const BUSINESS_V43_SQL = `
+ALTER TABLE message_attachments ADD COLUMN execution_id TEXT REFERENCES executions(execution_id);
+
+CREATE INDEX IF NOT EXISTS idx_message_attachments_execution_staged
+  ON message_attachments (execution_id, sender, status)
+  WHERE execution_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS message_references (
+  reference_id TEXT PRIMARY KEY,
+  role_id TEXT NOT NULL REFERENCES roles(role_id),
+  source_message_id TEXT NOT NULL REFERENCES messages(message_id),
+  window_id TEXT NOT NULL REFERENCES windows(window_id),
+  ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+  target_kind TEXT NOT NULL CHECK (target_kind IN ('message', 'attachment')),
+  target_message_id TEXT NOT NULL REFERENCES messages(message_id),
+  target_attachment_id TEXT REFERENCES message_attachments(attachment_id),
+  locator_json TEXT,
+  excerpt TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_message_references_source_ordinal
+  ON message_references (source_message_id, ordinal);
+
+CREATE INDEX IF NOT EXISTS idx_message_references_target_message
+  ON message_references (target_message_id);
+`;
+
+function migrateBusinessV43(db: Database.Database): void {
+  addColumnIfMissing(db, "message_attachments", "execution_id", "TEXT REFERENCES executions(execution_id)");
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_message_attachments_execution_staged
+      ON message_attachments (execution_id, sender, status)
+      WHERE execution_id IS NOT NULL;
+
+    CREATE TABLE IF NOT EXISTS message_references (
+      reference_id TEXT PRIMARY KEY,
+      role_id TEXT NOT NULL REFERENCES roles(role_id),
+      source_message_id TEXT NOT NULL REFERENCES messages(message_id),
+      window_id TEXT NOT NULL REFERENCES windows(window_id),
+      ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+      target_kind TEXT NOT NULL CHECK (target_kind IN ('message', 'attachment')),
+      target_message_id TEXT NOT NULL REFERENCES messages(message_id),
+      target_attachment_id TEXT REFERENCES message_attachments(attachment_id),
+      locator_json TEXT,
+      excerpt TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_message_references_source_ordinal
+      ON message_references (source_message_id, ordinal);
+
+    CREATE INDEX IF NOT EXISTS idx_message_references_target_message
+      ON message_references (target_message_id);
+  `);
+}
+
 export function openBusinessDatabase(
   dbPath: string,
   options: DatabaseOpenOptions = {},
@@ -629,7 +734,7 @@ export function openBusinessDatabase(
   return openVersionedDatabase(
     dbPath,
     BUSINESS_SCHEMA_VERSION,
-    BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL + BUSINESS_V34_SQL + BUSINESS_V35_SQL + BUSINESS_V36_SQL + BUSINESS_V37_STREAM_SQL + BUSINESS_V38_SQL + BUSINESS_V39_SQL + BUSINESS_V40_SQL + BUSINESS_V41_SQL,
+    BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL + BUSINESS_V34_SQL + BUSINESS_V35_SQL + BUSINESS_V36_SQL + BUSINESS_V37_STREAM_SQL + BUSINESS_V38_SQL + BUSINESS_V39_SQL + BUSINESS_V40_SQL + BUSINESS_V41_SQL + BUSINESS_V42_SQL + BUSINESS_V43_SQL,
     {
       1: (db) => {
         db.exec(BUSINESS_V2_SQL);
@@ -695,6 +800,8 @@ export function openBusinessDatabase(
       38: (db) => addColumnIfMissing(db, "windows", "dialogue_preset_json", "TEXT"),
       39: migrateBusinessV40,
       40: (db) => addColumnIfMissing(db, "outfits", "pending_image_prompt", "TEXT"),
+      41: (db) => db.exec(BUSINESS_V42_SQL),
+      42: migrateBusinessV43,
     },
     BUSINESS_TABLES,
     BUSINESS_INDEXES,

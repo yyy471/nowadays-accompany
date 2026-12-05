@@ -81,3 +81,8 @@ test("整页重载后快照恢复同一失败续写意图，新轮次投影清�
   hydratePage(ctx, page(null));
   assert.equal(state.storyRetry, null);
 });
+
+test("有附件时即使正文为空也走普通发送，不提供故事续写", () => {
+  assert.equal(target.canOfferStoryContinue({ ...base, hasAttachments: true }), false);
+  assert.equal(target.canOfferStoryContinue({ ...base, hasAttachments: false }), true);
+});

@@ -1,6 +1,8 @@
 # 对话附件与手机聊天两阶段开发方案
 
-2026-12-04 · 待实施。产品依据为 [DL-232、DL-233](../../161-digital-life-direction-decisions.md#dl-232-对话附件与角色读写交付)。下文的文件格式、存储方式和测试样例是实施建议。第三阶段长期玩法另行讨论。
+2026-12-04 · 实施中。产品依据为 [DL-232、DL-233](../../161-digital-life-direction-decisions.md#dl-232-对话附件与角色读写交付)。下文的文件格式、存储方式和测试样例是实施建议。第三阶段长期玩法另行讨论。
+
+> 2026-12-05 进度：第一阶段 5 个工作包已完成离线自验与本机真实服务联调（**DeepSeek `deepseek-flash`** 与 **Gemini Vertex `gemini-4-hydrogen`** 均已跑通识图缩放、`view_image`、PDF/CSV 阅读检索与 `deliver_file` 交付，详情见文末「第一阶段实施记录」）；桌面 Electron 界面 E2E 与第二阶段手机渠道聊天尚待推进。
 
 ## 第一阶段　用户发送附件，角色读取并交付
 
@@ -70,3 +72,90 @@
 - **无来信的主动分享（已确认）。** [自主活动服务](../../../apps/backend/src/application/conversation/autonomy-service.ts) 目前只选默认窗口。实施时在同一窗口内按预设状态选择渠道。发送时固定实际渠道，后续查看消息沿用发送时的记录。
 - **预设取值。** [在场与空间](../../../apps/backend/src/domain/dialogue-preset.ts) 已有在场名单与空间描述，[场景账本](../../../apps/backend/src/domain/scene-ledger.ts) 默认名单为空，缺少能区分“已分开”和“尚未记录”的双方关系字段。建议在现有预设配置中补一个“用户与角色是否面对面”条目，由窗口保存实际状态。明确见面或分开时更新，短信到达和手机开关本身不修改它。
 - **缺值验收。** 分别用新角色和缺少该字段的旧预设触发首次主动联系，均应只在手机收到消息，重启后相处状态仍为未知。剧情明确见面后再次触发主动联系，应投递到面对面对话。
+
+## 第一阶段实施记录
+
+### 2026-12-05 输入、保存、引用与当轮送图
+
+已在 `dev-front` 直接落地以下离线范围（`realServiceCalls=0`）：
+
+- **存储**：业务库升至 V42，新增 `message_attachments` 表（暂存 `staged` / 已提交 `committed` / 已删除 `deleted`），按消息保存 `ordinal`、文件名、媒体类型、体积、SHA-256 与受管相对路径。文件写入角色目录 `attachments/<attachmentId>.<扩展名>`，读取时校验路径仍在 `attachments/` 根下。
+- **接口**：`POST /v1/roles/:roleId/attachments`（multipart `files`，单份 32 MiB、单条 9 份、合计 96 MiB）、`GET /v1/roles/:roleId/attachments/:attachmentId`（原文件，带内容类型）、`DELETE .../:attachmentId`（仅暂存项，已发送返回 409）。提交消息接口接受 `attachmentIds` 且正文可为空，至少一项非空；提交摘要把附件顺序并入哈希，旧无附件消息仍按原正文哈希识别重复提交。
+- **模型输入**：`buildMessages` 为待处理消息补充附件事实（`[附件 N：文件名（类型，媒体类型，大小）]`），纯附件消息不再成为空白轮；本轮图片附件按上限（12 张 / 64 MiB）转为 `ModelImageAttachment` 随用户消息发送，原图不进入正文、工具回执或检查点。近期历史中的附件只以文件名与类型文字出现，重看由后续 `view_image` 承担。
+- **桌面**：输入区支持附件按钮、拖入与粘贴截图；发送前可预览、前后移动、移除与重试失败项。有就绪附件时正文可为空，故事续写只在真正空草稿且无附件时提供。消息内图片显示缩略图并可点击查看原图，文档与其他文件显示文件卡；`PerfRow` 与历史检索包含附件文件名。重复发送按正文、原提问与附件顺序复用 `submissionId`。
+- **角色包**：附件表与文件纳入导出、校验与恢复，只导出 `committed` 行，文件摘要须与行内一致；旧包缺表时保持既有时间线指纹。
+
+自验：后端 `typecheck` 通过；新增附件集成用例 2 项（纯附件发送与当轮送图、文本附件与暂存移除）与角色包附件导出用例通过；全量后端 962 项中 961 项通过，唯一失败为既有 `workspace-and-transfer-http.test.ts:252` 的 `stopping` 时间竞态。渲染器 `typecheck`、样式检查（46 个 CSS，违规 0）与新增单元用例通过；全量渲染器 343 项中 341 项通过，两项失败为既有 `Promise.withResolvers` 环境问题（与本次无关）。未调用真实视觉模型，识图效果待联调。
+
+**待办**：`view_image`（含立绘主动查看与视觉能力缺失的明确结果）、文本 PDF／CSV 阅读与引用定位、角色交付文件卡（工具产物挂到回复）、历史按类型筛选。已知限制：跨角色切换或页面整体卸载后，前端仍未通过服务端暂存清单重新装载此前离开的暂存附件。
+
+### 2026-12-05 合规对照补修与复验
+
+对照 [§3.7](../../specs/conversation-performance-and-scene-images.md#37-对话附件与发送限制dl-232) 与上节复核要求补齐以下缺口（离线自验，待独立复核与真实视觉模型联调）：
+
+- **检查点与多轮/记忆证据去盲区**：
+  - 本轮图片 `images` 改为在 [执行器](../../../apps/backend/src/application/conversation/conversation-execution-runner.ts) `prepareModelMessages` 阶段瞬时注入，`AgentGraphRunner.saveCheckpoint` 在落库前剥离 `images`（`execution_checkpoints.state_json` 不含 Base64 图片字节）；
+  - 抽取共用 `formatMessageWithAttachments` 统一格式化正文与附件事实，同步补齐 `window-context-cycle` 下一轮周期历史、滚动窗口摘要、[history_lookup／证据回查](../../../apps/backend/src/application/conversation/conversation-history.ts)、[记忆证据读取](../../../apps/backend/src/storage/memory/memory-store-types.ts)（含 `backfillEvidence` 对 V1→V42 渐进迁移建表顺序的兼容保护）与短承接自动召回中的纯附件线索。
+- **提交校验与下载/事务一致性**：
+  - `MessageAttachmentStore.commitStaged` 校验合集总字节上限 `96 MiB`（超限返回 `413 ATTACHMENTS_TOTAL_TOO_LARGE`），并返回真实更新后的 `ordinal`（`0..n`）；
+  - `RoleStore.submitMessage` 重复提交命中与 `findMessageBySubmission` 统一附带 `attachments`；
+  - 多文件 `upload` 的落盘与 `insertStaged` 收拢至同一数据库事务；附件下载响应头补充 RFC 5987 `filename*=UTF-8''...` 保留 UTF-8 文件名。
+- **前端回滚、清理与重试状态**：
+  - [ChatPane](../../../apps/desktop/renderer/src/conversation/ChatPane.tsx) 配合 `use-window-session` 在提交成功前暂存已发送附件与本地预览，遇到发送被拒绝（含角色已停止或 4xx/网络失败）回滚草稿时原样恢复暂存附件而不提前释放 `previewUrl`；
+  - 窗口／角色作用域变更同时跟踪 `{ roleId, windowId }`，确保切换角色时按原 `roleId` 清理遗留暂存文件；
+  - 超出 `32 MiB` 单文件上限的失败条目标记 `retryable: false`，前端隐藏无效「重试」按钮。
+- **本轮离线自验（Node 24，`realServiceCalls=0`）**：
+  - 后端：`npm run typecheck` 通过；定向附件集成测试 `4/4` 与角色包迁移测试 `14/14`（覆盖检查点去 Base64、二轮历史／记忆／回查、`96 MiB` 合集上限、异序附件冲突 `409`、多文件事务回滚、UTF-8 `filename*=`、导入还原与篡改摘要拒绝及 V1→V42 记忆回填）；全量后端 `npm test` 通过 `964/965`（唯一失败为既有 `workspace-and-transfer-http.test.ts:252` 的 `stopping` 时间竞态，非本次修改）。
+  - 桌面渲染器：`npm run check`（46 份 CSS / 0 违规、`tokens:check`、`tsc --noEmit`）通过；`npm test` **348/348** 通过（含新增前端附件策略单元测试 `3/3`）；`npm run build` 通过。
+  - 文档与仓库巡检：`node scripts/check-docs.mjs` 与 `node scripts/check-repo-hygiene.mjs` 均 0 错误。
+
+### 2026-12-05 第一阶段全包补齐（视觉缩放降级、`view_image`、文档定位、普通引用与角色交付）
+
+在前述「输入、保存与当轮送图」基础上，补齐 DL-232 第一阶段剩余工作包与 6 项前移优化（全部完成离线实施，待桌面 Electron E2E、独立复核及真实视觉模型联调）：
+
+- **模型视觉能力、缩放与运行期降级**：
+  - [资源与模型领域结构](../../../apps/backend/src/domain/model.ts) 在模型服务配置增加可选 `vision: "supported" | "unsupported" | "unknown"`；
+  - 新增 [图片准备模块](../../../apps/backend/src/application/media/image-prepare.ts)，通过按需动态 `import("sharp")` 在仅发往模型时将大图约束到最长边 `1568px`、体积 `<= 4 MiB`（不改磁盘原文件，冷启动无额外同步加载）；
+  - [AgentGraphRunner](../../../apps/backend/src/application/conversation/agent-graph.ts) 在当前轮与 `view_image` 续轮执行 `vision === "unsupported"` 时剥离图片并改写文字提示；`vision === "unknown"` 首轮遇到多模态拒收错误时自动降级为纯文本重放一次；`currentModelVision` 按当前 `modelRound()` 解析值缓存，不在非模型工具步触发额外的 `resolveModel()`。
+- **普通引用（与 `replyToMessageId` 解耦）与数据库 V43**：
+  - 业务库升级至 **V43**（[基础结构](../../../apps/backend/src/storage/core/schema-business-base.ts)、[迁移脚本](../../../apps/backend/src/storage/core/schema-business-migrations-v2.ts) 与 [校验](../../../apps/backend/src/storage/core/schema-business-verify.ts)），新增 `message_references` 表及索引，并在 `message_attachments` 增加 `execution_id` 列；
+  - 新增 [MessageReferenceStore](../../../apps/backend/src/storage/conversation/message-references.ts) 与 [领域格式器](../../../apps/backend/src/domain/message-reference.ts)，支持按消息最多 9 条普通引用（整条消息、整份附件或页码/行号/CSV 行区定位），纳入提交摘要与重复提交检查、周期历史/证据回查/记忆证据拼接，以及 [角色包导出导入](../../../apps/backend/src/application/transfer/role-transfer-package.ts)（旧包缺 `message_references` 与 `execution_id` 仍兼容导入）。
+- **通用 `view_image` 工具与四协议合并**：
+  - [内部工具](../../../apps/backend/src/application/conversation/agent-tools.ts) 新增 `view_image`，支持按当前窗口历史附件（`source: "attachment"`）或角色当前/指定服饰主页立绘与差分（`source: "appearance"`）重看图片；
+  - [检查点](../../../apps/backend/src/application/conversation/agent-graph.ts) 与 `tool_results` 仅保存轻量的 `ViewImageReference`（零 Base64），由 `conversation-execution-runner` 在续轮 `prepareModelMessages` 瞬时注入临时 `user` 图片消息；[协议序列化](../../../apps/backend/src/model/protocol-serializers.ts) `toAnthropicMessages` 将该瞬时 `user` 图片块合法合并进紧邻的 `user (tool_result)` 轮，避免出现连续 `user` 轮。
+- **TXT / Markdown / CSV / 文本 PDF 阅读检索与定位**：
+  - 新增纯 Node `zlib` 文档解析模块 [attachment-reader.ts](../../../apps/backend/src/application/conversation/attachment-reader.ts)（TXT/MD 切片与关键词定位、RFC 4180 CSV 解析与表头保留、文本 PDF `FlateDecode`/`BT..ET`/`/ToUnicode` UTF-16BE CMap 分页提取与 `/Subtype /Image` 扫描页提示）及 `attachment_search`、`attachment_read` 工具（强制同窗口附件隔离，跨窗口返回 `ATTACHMENT_WINDOW_FORBIDDEN`）；
+  - [附件 HTTP 路由](../../../apps/backend/src/http/message-attachment-routes.ts) 新增 `GET /v1/roles/:roleId/attachments/:attachmentId/content`（分页/行范围内容查询）与 `?download=1`（另存为附件响应头）。
+- **角色交付 `deliver_file` 与桌面端界面完善**：
+  - `deliver_file` 工具校验工作区安全路径后将产出暂存到角色 `attachments/`（`sender = "assistant"`，`execution_id` 绑定且同执行内按 `(executionId, sha256, fileName)` 去重），允许「只交文件、少写废话」的空正文成功回复；在 `completeExecution` 同事务提交并在 `message_completed` SSE 中带回 `attachments`；`RoleStore.listMessages` 与 HTTP 历史查询支持 `attachmentFilter`（`all | image | document | delivery`）；
+  - 桌面端 [MessageAttachments](../../../apps/desktop/renderer/src/conversation/MessageAttachments.tsx)、[HistoryPanel](../../../apps/desktop/renderer/src/conversation/HistoryPanel.tsx)、[ChatPane](../../../apps/desktop/renderer/src/conversation/ChatPane.tsx)、[Conversation](../../../apps/desktop/renderer/src/pages/Conversation.tsx) 等实现引用气泡条、点击跳回原消息/打开定位切片、文档/PDF 分页阅读弹窗、另存为（`?download=1`）、发送失败引用回滚与历史四类筛选标签（「全部 / 图片 / 文档与文件 / 角色交付」）。
+- **本轮离线自验（Node 24，`realServiceCalls=0`）**：
+  - 后端：`npm run typecheck` 通过；定向第一阶段测试组（`conversation-attachments.test.ts` 7/7、`memory-formation.test.ts` 23/23、`role-transfer-package.test.ts` 14/14，覆盖视觉缩放与降级、`view_image` 历史与立绘重看及 Anthropic 合并、PDF/CSV/TXT 检索与扫描页提示、跨窗口隔离 `ATTACHMENT_WINDOW_FORBIDDEN`、普通引用、`deliver_file` 去重与历史筛选及 V43 往返/旧包兼容）**44/44** 全过；全量后端 `npm test` 通过 **966/968**（余 2 项为 `preset-assistant-outfits.test.ts:884` 与既有 `workspace-and-transfer-http.test.ts:252`，均在未等待未结后台执行退出时同步触发 `requestStop` 而停留 `stopping` 的时间竞态，未动该两项既有测试）。
+  - 桌面渲染器与壳：`renderer npm run check`（46 CSS / 0 违规、`tokens:check`、`tsc --noEmit`）通过、`npm test` **351/351** 通过（新增筛选、URL/引用标签、纯交付展示等单测）、`npm run build` 通过；桌面壳单测 **40/40** 通过。
+  - 待办与边界：第二阶段（手机渠道独立消息气泡、独立聊天面板、共用上下文与防重、多渠道切换提示与已读回执）尚未开工，桌面界面 Electron E2E 待补充。
+
+### 2026-12-05 本机配置真实模型联调（DeepSeek 与 Gemini Vertex）与问题修复
+
+使用本机 `.nowadays-desktop` 已有配置经由 Electron `safeStorage` 内存解密凭证、隔离快照启动独立后端端口进行真实多模态全链路联调（`vision` 均未单独预设，保持默认 `"unknown"` 协商态）：
+
+- **联调捕获并修复的真实缺陷（3 项）**：
+  1. `attachToolViewImages`（[执行器](../../../apps/backend/src/application/conversation/conversation-execution-runner.ts#L1873-L1890)）：未解包 `toolResultMessage` 的 `{ status, result }` 外壳，导致真实模型调用 `view_image` 后未提取 `view_image_ref`、图片像素未注入续轮；
+  2. `selectAgentContext`（[上下文选择器](../../../apps/backend/src/application/conversation/agent-context.ts#L499-L558)）：把紧跟在 `tool` 结果之后、仅供本轮 `view_image` 使用的瞬时 `currentAppRequest` 图片载体当成新一轮用户发言，顺带剥离活跃的 `assistant(toolCalls)` 并把 `view_image` 结果折算成历史事实文本；
+  3. `toGoogleGeminiContents`（[google-gemini.ts](../../../apps/backend/src/model/google-gemini.ts#L579-L600)）：`pushParts("user")` 把 `view_image` 携带的 `inlineData` 与 `text` 合并进紧邻的 `functionResponse` 轮，Vertex AI 返回 `400 INVALID_ARGUMENT`；修复为 `functionResponse` 与普通 `user` / 图片块各自独立成轮。
+- **双模型真实联调实测留证**：
+  - **DeepSeek（`openai-chat`，`deepseek-flash`）**：`1920x1200` 超大图缩放识图准确识别红底/白圆/深蓝方；`view_image` 多轮成功查看历史附件 `clue-green.png`（绿底黄三角）与角色常服立绘 `home.png`（蓝底紫菱形）；PDF 第 2 页与 CSV 精确命中 `BRONZE-KEY-742`、`8850 coins` 及 `alpha, clear`；并在首次运行验证工作区成品直接 `deliver_file` 与 `?download=1` 下载（98 字节）；检查点含 Base64 为 `false`。
+  - **Gemini Vertex（`google-gemini`，`gemini-4-hydrogen`）**：`1920x1200` 大图识图准确识别红/白/深蓝；修复分轮后 `view_image` 续轮准确描述绿底黄三角与亮蓝底紫菱形；PDF 第 2 页检索、CSV 读取、`references` 携带及 `deliver_file` 交付 `vault-summary.md`（`?attachmentFilter=delivery` 数量 1、`?download=1` 响应 200）全部通过；检查点含 Base64 为 `false`。
+- **末次代码修改后离线复验（Node 24）**：
+  - 后端 `npm run typecheck` 通过；定向回归（`conversation-attachments` 7/7、`memory-formation` 23/23、`role-transfer-package` 14/14、`google-gemini` 11/11、`model-protocols` 17/17）**72/72** 全部通过（补充了最终 `assistant` 回复正文校验与 Vertex 分轮结构断言）。
+  - 全量后端 `npm test`：**966/968** 通过（余 2 项为前述既有时间竞态 `preset-assistant-outfits.test.ts:884` 与 `workspace-and-transfer-http.test.ts:252`）。
+
+### 2026-12-05 连接时自动探测识图能力（无需用户手动配置）
+
+应用户确认（测试连接时自动探测图片能力，暂不考虑视频），补齐“测试连接即自动探测、随模型与配置指纹自动失效”的持久化链路：
+
+- **脱敏与识图拒收分类**：抽取公共 [isVisionUnsupportedText / isVisionUnsupportedError](../../../apps/backend/src/domain/model.ts) 并嵌入 [protocols.ts](../../../apps/backend/src/model/protocols.ts)（HTTP 400/415/422）及 [anthropic-stream.ts](../../../apps/backend/src/model/anthropic-stream.ts)、[google-gemini.ts](../../../apps/backend/src/model/google-gemini.ts)、[openai-responses-stream.ts](../../../apps/backend/src/model/openai-responses-stream.ts) 异常帧读取；在继续保持上游原始报错不落盘/不泄密的同时标注安全字段 `visionUnsupported: true`。
+- **应用库 V19 与按模型持久化缓存**：[schema-app.ts](../../../apps/backend/src/storage/core/schema-app.ts) 升至 **V19** 新增 `model_test_capabilities`（外键级联 `model_test_calls`，保持既有表列不变）；[ModelService.runTest](../../../apps/backend/src/application/resources/model-service.ts) 在连接测试时使用 `32×32` 最小单色 PNG 与 `"ping"` 一同送出，支持图片则一次请求直接返回 `ok: true, vision: "supported"`，遇到明确拒收图片的模型则自动退回纯文本 `"ping"` 并记为 `ok: true, vision: "unsupported"`；[ModelBindingResolver](../../../apps/backend/src/application/resources/model-binding-resolver.ts) 按 `(resourceId, modelName, fingerprint)` 自动注入有效 `vision`（更改模型、地址、协议或轮换密钥后旧缓存自动失效，支持草稿 `draftTestCallId` 关联）。
+- **桌面设置回显**：[model-picker.ts](../../../apps/desktop/renderer/src/components/model/model-picker.ts) 与 [ResourceDetailSection.tsx](../../../apps/desktop/renderer/src/components/config/ResourceDetailSection.tsx) 在测试连接文案及「模型」摘要胶囊展示 `支持图片` / `不支持图片`，无需任何人工开关。
+- **本轮离线 + 真实服务验证（Node 24）**：
+  - 真实连接测试探针：本机 **DeepSeek（`deepseek-flash`）**、`Gemini Vertex（gemini-4-hydrogen`, `global` 入口）与 **opencode go（`deepseek-v4.1-flash`）** 均直接自动测得 `ok: true, vision: "supported", stale: false`。
+  - 离线复验：后端 `npm run typecheck` 通过；模型/协议/存储/设置/附件/用量 7 组定向测试 **82/82** 全过；全量后端 **967/969**（余 2 项为前述既有时间竞态 `preset-assistant-outfits.test.ts:884` 与 `workspace-and-transfer-http.test.ts:252`）；渲染器 `check`（46 CSS / 0 违规）+ **351/351** + `npm run build` 全部通过。

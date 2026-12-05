@@ -20,6 +20,7 @@ import type {
 } from "../../domain/conversation.js";
 import {
   isIncompleteCompletion,
+  isVisionUnsupportedError,
   type MemoryDelivery,
   type ModelContinuation,
   type ModelMessage,
@@ -29,6 +30,7 @@ import {
   type ModelToolCall,
   type ModelToolSpec,
   type ModelUsage,
+  type ModelVisionSupport,
 } from "../../domain/model.js";
 import {
   InlinePerformanceTagParser,
@@ -62,6 +64,7 @@ export interface AgentModelHandle {
   protocol: ModelProtocol;
   provider?: ModelProvider;
   vertexSafety?: VertexSafetyLevel;
+  vision?: ModelVisionSupport;
   baseUrl?: string;
   maxInputChars?: number;
   maxOutputChars?: number;
@@ -153,7 +156,10 @@ export interface AgentGraphDeps {
     messages: readonly ModelMessage[];
     initialRound: boolean;
   }) => ModelMessage[];
-  prepareModelMessages?: (messages: readonly ModelMessage[]) => ModelMessage[];
+  prepareModelMessages?: (
+    messages: readonly ModelMessage[],
+    options?: { visionSupported: boolean },
+  ) => ModelMessage[] | Promise<ModelMessage[]>;
   onModelAccepted?: (input: {
     worldbookSelection: WorldbookSelection[];
     memoryReads: MemoryDelivery[];
@@ -243,6 +249,8 @@ export class AgentGraphRunner {
   private readonly maxToolRounds: number;
   private resuming = false;
   private firstModelBoundary = true;
+  private visionUnsupportedInRun = false;
+  private currentModelVision: ModelVisionSupport = "unknown";
   /** 本次执行开始时的任务编号；用于判断轮次上限后能否续行。 */
   private initialTaskId: string | null = null;
 
@@ -264,6 +272,8 @@ export class AgentGraphRunner {
   }): Promise<AgentRunResult> {
     this.resuming = input.resume === true;
     this.firstModelBoundary = true;
+    this.visionUnsupportedInRun = false;
+    this.currentModelVision = "unknown";
     this.initialTaskId = input.taskId ?? null;
     const saved = this.resuming ? this.checkpoints.loadLatestCheckpoint(input.executionId) : null;
     if (this.resuming && !saved) throw new Error("EXECUTION_CHECKPOINT_MISSING");
@@ -307,7 +317,7 @@ export class AgentGraphRunner {
         nextNode = "done";
       }
       step += 1;
-      this.checkpoints.saveCheckpoint(step, nextNode, state, this.deps.now().toISOString());
+      this.checkpoints.saveCheckpoint(step, nextNode, checkpointState(state), this.deps.now().toISOString());
     }
     return {
       text: state.text,
@@ -341,6 +351,7 @@ export class AgentGraphRunner {
     this.deps.checkRunning();
     this.checkTask(state.roleId, state.taskId);
     const current = this.deps.resolveModel();
+    this.currentModelVision = current.vision ?? "unknown";
     const prompt = await this.deps.systemPrompt(state.messages, state.round, state.statePatch);
     const evidenceQuery = this.deps.evidenceQuery?.(state.taskId) ?? "";
     const evidence = this.deps.selectEvidence?.({
@@ -368,6 +379,20 @@ export class AgentGraphRunner {
           "SELECT 1 FROM model_calls WHERE model_call_id = ? AND role_id = ? AND resource_id = ?",
         ).get(state.modelCallId, state.roleId, current.resourceId) !== undefined
       : true;
+    const visionMode: ModelVisionSupport = this.visionUnsupportedInRun
+      ? "unsupported"
+      : (current.vision ?? "unknown");
+    const rawPrepared =
+      (await this.deps.prepareModelMessages?.(messages, {
+        visionSupported: visionMode !== "unsupported",
+      })) ?? messages;
+    const preparedMessages =
+      visionMode === "unsupported"
+        ? stripImagesWithNotice(
+            rawPrepared,
+            "[当前对话模型不支持视觉识图，无法直接查看图片内容，请勿编造画面]",
+          )
+        : rawPrepared;
     const {
       worldbookSelection,
       memoryReads,
@@ -381,7 +406,7 @@ export class AgentGraphRunner {
         resourceId: current.resourceId,
         sessionId: `${state.roleId}/${state.windowId}`,
         system: "",
-        messages: this.deps.prepareModelMessages?.(messages) ?? messages,
+        messages: preparedMessages,
         // 收尾仍提供工具定义；返回的调用一律不派发。
         tools: this.toolSpecs(),
         signal: this.deps.signal,
@@ -411,17 +436,7 @@ export class AgentGraphRunner {
     this.firstModelBoundary = false;
     this.deps.checkRunning();
     const counted = this.deps.meter?.consume("model") ?? false;
-    const callId = this.deps.store.startModelCall({
-      executionId: state.executionId,
-      resourceId: current.resourceId,
-      modelName: current.modelName,
-      protocol: current.protocol,
-      taskId: state.taskId,
-      callKind: "primary_decision",
-      purpose: this.deps.purpose ?? "user_chat",
-      counted,
-      now: this.deps.now().toISOString(),
-    });
+    let callId = "";
     let roundText = "";
     const previous = previousToolRoundText(state);
     let comparingPrefix = previous.length > 0;
@@ -444,7 +459,6 @@ export class AgentGraphRunner {
       }
       this.deps.emitDelta(chunk);
     };
-    // 只暂存仍与上一轮相同的开头。第一次出现差异时，把暂存内容原样交付。
     const publish = (chunk: string): void => {
       const offset = roundText.length;
       roundText += chunk;
@@ -468,11 +482,9 @@ export class AgentGraphRunner {
       comparingPrefix = false;
       emitVisibleDelta(roundText);
     };
-    // DL-206：显式 opt-in 时先剥离内联演出标签，净正文才进入发布、回显比较与落库。
     const inlineParser = inlinePerformance === undefined
       ? null
       : new InlinePerformanceTagParser(inlineTagParserOptions(inlinePerformance));
-    // DL-210：场景账本标签先于捕获与演出标签剥离，补丁只回调收集、不进入任何可见文本。
     const inlineScene = this.deps.inlineSceneTags;
     const sceneParser = inlineScene === undefined
       ? null
@@ -492,7 +504,6 @@ export class AgentGraphRunner {
       inlineCapture?.onCaptures?.(captures);
     };
     const publishModelText = (text: string): void => {
-      // 顺序固定：场景块 → B3 标签抓取 → 演出标签 → 可见正文。
       let remainder = text;
       if (sceneParser !== null) {
         const sceneChunk = sceneParser.push(remainder);
@@ -509,7 +520,6 @@ export class AgentGraphRunner {
         return;
       }
       const chunk = inlineParser.push(remainder);
-      // 先交付本分片内已完成的演出元数据，使接线在正文落段前就能按偏移绑定。
       pendingInlineDirectives.push(...chunk.directives);
       if (chunk.text.length > 0) publish(chunk.text);
     };
@@ -571,122 +581,166 @@ export class AgentGraphRunner {
       rawResponse?: unknown;
     } | null = null;
     let streamFailure: { error: unknown } | null = null;
-    try {
-      for await (const event of current.model.stream({ ...request, onAccepted })) {
-        // 注入适配器以第一个已产生的事件证明已实际消费请求。
-        if (!this.deps.signal.aborted) onAccepted();
-        if (event.type === "text_delta") {
-          publishModelText(event.text);
-          continue;
-        }
-        if (event.type === "tool_call") {
-          calls.push({
-            wireCallId: event.callId,
-            name: event.name,
-            arguments: event.arguments,
-          });
-          continue;
-        }
-        if (event.type === "usage") {
-          usage = mergeModelUsage(usage, event);
-          continue;
-        }
-        completed = {
-          stopReason: event.stopReason,
-          ...(event.incomplete === undefined
-            ? {}
-            : { incomplete: event.incomplete }),
-          ...(event.continuation === undefined
-            ? {}
-            : { continuation: { ...event.continuation, resourceId: current.resourceId } }),
-          ...(event.rawResponse === undefined
-            ? {}
-            : { rawResponse: event.rawResponse }),
-        };
-      }
-      flushInlineTags();
-      flushPartialPrefix();
-      if (completed === null) {
-        throw new ModelRequestFailedError("模型流未收到完整终态", {
-          reason: "STREAM_TRUNCATED",
-        });
-      }
-      if (isIncompleteCompletion(completed)) {
-        throw new ModelRequestFailedError("模型响应显式不完整", {
-          reason: "INCOMPLETE_RESPONSE",
-          stopReason: completed.stopReason,
-        });
-      }
-    } catch (error) {
-      streamFailure = { error };
-    }
-    // 续轮材料中的可见正文同样先剥标签，避免下一轮把标签回放给模型；
-    // 工具事实、思考内容与签名等非可见字段保持原样。
-    if (
-      streamFailure === null &&
-      completed !== null &&
-      (inlinePerformance !== undefined ||
-        inlineScene !== undefined ||
-        inlineCapture !== undefined) &&
-      completed.continuation !== undefined
-    ) {
-      const sanitized = stripInlineVisibleTagsFromContinuation(
-        completed.continuation,
-        {
-          ...(inlinePerformance === undefined
-            ? {}
-            : { performance: inlinePerformance }),
-          ...(inlineScene === undefined ? {} : { scene: inlineScene }),
-          ...(inlineCapture === undefined ? {} : { capture: inlineCapture }),
-        },
-      );
-      if (sanitized === undefined) {
-        const { continuation: _continuation, ...rest } = completed;
-        completed = rest;
-      } else {
-        completed = { ...completed, continuation: sanitized };
-      }
-    }
-    const finishedAt = this.deps.now().toISOString();
-    const callStatus: "succeeded" | "failed" =
-      streamFailure === null && completed !== null ? "succeeded" : "failed";
-    // 角色库 finishModelCall 与全局账本上报相互隔离：避免角色并发删除或写库异常吞掉已发生的消耗，也防止成功调用误报 failed。
-    try {
-      if (streamFailure === null && completed !== null) {
-        this.deps.store.finishModelCall({
-          modelCallId: callId,
-          status: "succeeded",
-          errorCode: null,
-          usage,
-          rawResponse: completed.rawResponse,
-          continuation: completed.continuation,
-          now: finishedAt,
-        });
-      } else {
-        const failureError = streamFailure?.error;
-        this.deps.store.finishModelCall({
-          modelCallId: callId,
-          status: "failed",
-          errorCode:
-            failureError instanceof Error && "code" in failureError
-              ? String((failureError as { code?: unknown }).code)
-              : "MODEL_REQUEST_FAILED",
-          ...(usage === null ? {} : { usage }),
-          now: finishedAt,
-        });
-      }
-    } finally {
-      this.deps.onModelCallFinished?.({
-        sourceCallId: `role:${state.roleId}:${callId}`,
-        roleId: state.roleId,
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const attemptMessages = attempt === 0
+        ? request.messages
+        : stripImagesWithNotice(
+            request.messages,
+            "[模型拒绝接收图片输入（可能不支持识图），已自动退回纯文本继续回答，请如实说明无法查看图片]",
+          );
+      callId = this.deps.store.startModelCall({
+        executionId: state.executionId,
         resourceId: current.resourceId,
         modelName: current.modelName,
         protocol: current.protocol,
-        category: this.deps.purpose === "autonomous" ? "autonomy" : "dialogue",
-        status: callStatus,
-        occurredAt: finishedAt,
-        usage,
+        taskId: state.taskId,
+        callKind: "primary_decision",
+        purpose: this.deps.purpose ?? "user_chat",
+        counted: attempt === 0 ? counted : false,
+        now: this.deps.now().toISOString(),
       });
+      roundText = "";
+      comparingPrefix = previous.length > 0;
+      echoChars = 0;
+      pendingInlineDirectives = [];
+      inlineFlushed = false;
+      accepted = false;
+      calls.length = 0;
+      usage = null;
+      completed = null;
+      streamFailure = null;
+      try {
+        for await (const event of current.model.stream({
+          ...request,
+          messages: attemptMessages,
+          onAccepted,
+        })) {
+          // 注入适配器以第一个已产生的事件证明已实际消费请求。
+          if (!this.deps.signal.aborted) onAccepted();
+          if (event.type === "text_delta") {
+            publishModelText(event.text);
+            continue;
+          }
+          if (event.type === "tool_call") {
+            calls.push({
+              wireCallId: event.callId,
+              name: event.name,
+              arguments: event.arguments,
+            });
+            continue;
+          }
+          if (event.type === "usage") {
+            usage = mergeModelUsage(usage, event);
+            continue;
+          }
+          completed = {
+            stopReason: event.stopReason,
+            ...(event.incomplete === undefined
+              ? {}
+              : { incomplete: event.incomplete }),
+            ...(event.continuation === undefined
+              ? {}
+              : { continuation: { ...event.continuation, resourceId: current.resourceId } }),
+            ...(event.rawResponse === undefined
+              ? {}
+              : { rawResponse: event.rawResponse }),
+          };
+        }
+        flushInlineTags();
+        flushPartialPrefix();
+        if (completed === null) {
+          throw new ModelRequestFailedError("模型流未收到完整终态", {
+            reason: "STREAM_TRUNCATED",
+          });
+        }
+        if (isIncompleteCompletion(completed)) {
+          throw new ModelRequestFailedError("模型响应显式不完整", {
+            reason: "INCOMPLETE_RESPONSE",
+            stopReason: completed.stopReason,
+          });
+        }
+      } catch (error) {
+        streamFailure = { error };
+      }
+      // 续轮材料中的可见正文同样先剥标签，避免下一轮把标签回放给模型；
+      // 工具事实、思考内容与签名等非可见字段保持原样。
+      if (
+        streamFailure === null &&
+        completed !== null &&
+        (inlinePerformance !== undefined ||
+          inlineScene !== undefined ||
+          inlineCapture !== undefined) &&
+        completed.continuation !== undefined
+      ) {
+        const sanitized = stripInlineVisibleTagsFromContinuation(
+          completed.continuation,
+          {
+            ...(inlinePerformance === undefined
+              ? {}
+              : { performance: inlinePerformance }),
+            ...(inlineScene === undefined ? {} : { scene: inlineScene }),
+            ...(inlineCapture === undefined ? {} : { capture: inlineCapture }),
+          },
+        );
+        if (sanitized === undefined) {
+          const { continuation: _continuation, ...rest } = completed;
+          completed = rest;
+        } else {
+          completed = { ...completed, continuation: sanitized };
+        }
+      }
+      const finishedAt = this.deps.now().toISOString();
+      const callStatus: "succeeded" | "failed" =
+        streamFailure === null && completed !== null ? "succeeded" : "failed";
+      try {
+        if (streamFailure === null && completed !== null) {
+          this.deps.store.finishModelCall({
+            modelCallId: callId,
+            status: "succeeded",
+            errorCode: null,
+            usage,
+            rawResponse: completed.rawResponse,
+            continuation: completed.continuation,
+            now: finishedAt,
+          });
+        } else {
+          const failureError = streamFailure?.error;
+          this.deps.store.finishModelCall({
+            modelCallId: callId,
+            status: "failed",
+            errorCode:
+              failureError instanceof Error && "code" in failureError
+                ? String((failureError as { code?: unknown }).code)
+                : "MODEL_REQUEST_FAILED",
+            ...(usage === null ? {} : { usage }),
+            now: finishedAt,
+          });
+        }
+      } finally {
+        this.deps.onModelCallFinished?.({
+          sourceCallId: `role:${state.roleId}:${callId}`,
+          roleId: state.roleId,
+          resourceId: current.resourceId,
+          modelName: current.modelName,
+          protocol: current.protocol,
+          category: this.deps.purpose === "autonomous" ? "autonomy" : "dialogue",
+          status: callStatus,
+          occurredAt: finishedAt,
+          usage,
+        });
+      }
+      const canFallbackVision =
+        attempt === 0 &&
+        !accepted &&
+        streamFailure !== null &&
+        visionMode === "unknown" &&
+        hasMessageImages(attemptMessages) &&
+        isVisionUnsupportedError(streamFailure.error);
+      if (canFallbackVision) {
+        this.visionUnsupportedInRun = true;
+        continue;
+      }
+      break;
     }
     if (streamFailure !== null) {
       // 未满整段即断流仍是部分有效正文。已被用户新消息打断时，旧执行禁止再吐字。
@@ -1106,6 +1160,11 @@ export class AgentGraphRunner {
     });
   }
 
+  private currentVisionSupported(_roleId: string): boolean {
+    if (this.visionUnsupportedInRun) return false;
+    return this.currentModelVision !== "unsupported";
+  }
+
   private externalContext(
     state: AgentExecutionState,
     taskId: string,
@@ -1120,6 +1179,7 @@ export class AgentGraphRunner {
       ...(this.deps.localDate === undefined
         ? {}
         : { localDate: this.deps.localDate }),
+      visionSupported: this.currentVisionSupported(state.roleId),
       signal: this.deps.signal,
       checkDispatch: () => {
         if (this.deps.checkDispatch !== undefined) {
@@ -1546,6 +1606,7 @@ export class AgentGraphRunner {
         ...(this.deps.localDate === undefined
           ? {}
           : { localDate: this.deps.localDate }),
+        visionSupported: this.currentVisionSupported(state.roleId),
         signal: this.deps.signal,
         checkDispatch,
       });
@@ -1906,6 +1967,21 @@ function checkpointToolOutcome(outcome: ConversationToolOutcome): ConversationTo
   return record;
 }
 
+function checkpointState(state: AgentExecutionState): AgentExecutionState {
+  if (!state.messages.some((message) => message.role === "user" && message.images !== undefined && message.images.length > 0)) {
+    return state;
+  }
+  // 图片二进制只保留在当轮模型请求，不进入 SQLite 图检查点。
+  return {
+    ...state,
+    messages: state.messages.map((message) => {
+      if (message.role !== "user" || message.images === undefined) return message;
+      const { images: _images, ...rest } = message;
+      return rest;
+    }),
+  };
+}
+
 function internalToolStepKey(state: AgentExecutionState, index: number, toolName: string): string {
   return `tool:${state.executionId}:${state.round}:${index}:${toolName}`;
 }
@@ -1986,4 +2062,32 @@ function asObject(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
+}
+
+function hasMessageImages(messages: readonly ModelMessage[]): boolean {
+  return messages.some(
+    (message) => message.role === "user" && (message.images?.length ?? 0) > 0,
+  );
+}
+
+function stripImagesWithNotice(
+  messages: readonly ModelMessage[],
+  notice: string,
+): ModelMessage[] {
+  let annotated = false;
+  const result = messages.map((message, index) => {
+    if (message.role !== "user") return message;
+    const isLastUser = !messages.slice(index + 1).some((item) => item.role === "user");
+    const { images, ...rest } = message;
+    const hadImages = (images?.length ?? 0) > 0;
+    if ((hadImages || isLastUser) && !annotated) {
+      annotated = true;
+      return {
+        ...rest,
+        content: rest.content.length > 0 ? `${rest.content}\n${notice}` : notice,
+      };
+    }
+    return hadImages ? rest : message;
+  });
+  return result;
 }

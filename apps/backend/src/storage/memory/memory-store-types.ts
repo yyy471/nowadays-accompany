@@ -18,6 +18,9 @@ import type {
   MemoryTagValues,
   MemoryTriggerKind,
 } from "../../domain/memory.js";
+import { formatMessageWithAttachments } from "../../domain/message-attachment.js";
+import { MessageAttachmentStore } from "../conversation/message-attachments.js";
+import { MessageReferenceStore } from "../conversation/message-references.js";
 import { readWebEvidenceProjection } from "../conversation/web-reading.js";
 import { SPOKEN_REPLY_SQL } from "./evidence.js";
 
@@ -645,7 +648,16 @@ export function loadEvidenceContent(
     const message = db
       .prepare("SELECT content FROM messages WHERE message_id = ?")
       .get(row.source_id) as { content: string } | undefined;
-    return message?.content ?? "";
+    if (message === undefined) {
+      return "";
+    }
+    const attachments = new MessageAttachmentStore(db, row.role_id)
+      .listViewsForMessages([row.source_id])
+      .get(row.source_id);
+    const references = new MessageReferenceStore(db, row.role_id)
+      .listViewsForMessages([row.source_id])
+      .get(row.source_id);
+    return formatMessageWithAttachments(message.content, attachments, null, references);
   }
   const web = readWebEvidenceProjection(db, row.role_id, row.source_id);
   if (web !== undefined) return web;

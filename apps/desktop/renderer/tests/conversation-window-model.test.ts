@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { syncMessageFeather } from '../src/conversation/message-scroll';
 import { errorDescriptions } from '../src/lib/error-descriptions';
 import * as targetModule from "../src/conversation/window-model.ts";
+import { textFor } from "../src/conversation/history.ts";
 
 const load = async () => targetModule;
 
@@ -415,4 +416,32 @@ test("羽化只跟随实际 scrollTop，回顶、负值和小数位移均立即�
     syncMessageFeather(host);
     assert.equal(flags.has('data-scrolled'), top > 0);
   }
+});
+
+test("附件随用户消息进入同一行，助手交付挂在回复末行，历史检索可命中文件名", () => {
+  const photo = { attachmentId: "a1", ordinal: 0, kind: "image", fileName: "photo.png", mediaType: "image/png", byteSize: 1024, width: 1, height: 1 };
+  const note = { attachmentId: "a2", ordinal: 1, kind: "document", fileName: "行程.md", mediaType: "text/markdown", byteSize: 2048, width: null, height: null };
+  const idFor = (anchor: string) => anchor.length;
+  const userRows = targetModule.rowsForMessage({
+    messageId: "u1", windowId: "w1", sender: "user", content: "", sourcePlatform: "nowadays", status: "received",
+    sequence: 1, submissionId: "s1", createdAt: "2026-12-05T00:00:00.000Z", updatedAt: "2026-12-05T00:00:00.000Z",
+    attachments: [photo, note]
+  }, [], idFor);
+  assert.equal(userRows.length, 1);
+  assert.deepEqual(userRows[0].attachments?.map((item) => item.fileName), ["photo.png", "行程.md"]);
+
+  const assistantRows = targetModule.rowsForMessage({
+    messageId: "a1", windowId: "w1", sender: "assistant", content: "给你行程单。", sourcePlatform: "nowadays", status: "completed",
+    sequence: 2, submissionId: null, createdAt: "2026-12-05T00:00:01.000Z", updatedAt: "2026-12-05T00:00:01.000Z",
+    attachments: [note]
+  }, [
+    { segmentId: "sg1", messageId: "a1", windowId: "w1", ordinal: 0, kind: "speech", text: "给你", startOffset: 0, endOffset: 2, outfitId: null, homeAssetId: null, spriteAssetId: null, annotatedAt: null, createdAt: "2026-12-05T00:00:01.000Z" },
+    { segmentId: "sg2", messageId: "a1", windowId: "w1", ordinal: 1, kind: "speech", text: "行程单。", startOffset: 2, endOffset: 6, outfitId: null, homeAssetId: null, spriteAssetId: null, annotatedAt: null, createdAt: "2026-12-05T00:00:01.000Z" }
+  ], idFor);
+  assert.equal(assistantRows.length, 2);
+  assert.equal(assistantRows[0].attachments, undefined);
+  assert.deepEqual(assistantRows[1].attachments?.map((item) => item.fileName), ["行程.md"]);
+
+  assert.match(textFor(userRows[0]), /行程\.md/u);
+  assert.match(textFor(userRows[0]), /photo\.png/u);
 });
