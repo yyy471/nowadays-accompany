@@ -40,10 +40,49 @@ export const sceneCastSchema = z.array(z.object({
 })).max(16);
 export type SceneCast = z.infer<typeof sceneCastSchema>;
 
+/**
+ * 镜头尺度档位：决定拼装模板与规划规则。
+ *
+ * - `daily`：日常／叙事镜头，保持第一人称演出视角，背景参与叙事；
+ * - `intimate`：亲密镜头，允许局部身体入画，并要求焦点不被遮挡；
+ * - `explicit`：露骨镜头，在亲密规则上再要求明确可见部位与解剖词。
+ */
+export type ShotTone = "daily" | "intimate" | "explicit";
+
+/** 焦点槽位：把「谁是主体、占多少画面、是否被遮挡」从散文变成可校验字段。 */
+export interface SceneFocus {
+  subject: string;
+  region?: string | undefined;
+  position?: string | undefined;
+  ratio?: string | undefined;
+  occlusion?: string | undefined;
+}
+
+export interface SceneCharacterAction {
+  name: string;
+  position: string;
+  action: string;
+  expression?: string | undefined;
+  gaze?: string | undefined;
+  holding?: string | undefined;
+}
+
+/** 规划模型的结构化镜头四字段；焦点为新增槽位。 */
+export interface SceneShot {
+  scene: string;
+  characterActions: SceneCharacterAction[];
+  composition: string;
+  lighting: string;
+  focus?: SceneFocus | undefined;
+}
+
 export interface SceneImagePlanRecord {
   description: string;
   /** 实际送往生图服务的完整正向提示词，供重绘弹窗预填并支持手工微调。 */
   finalPrompt?: string;
+  /** 结构化镜头与尺度；只有模型规划器产出，固定规划器与旧数据没有。 */
+  shot?: SceneShot;
+  shotTone?: ShotTone;
   /** 从任务快照恢复的负向词，旧记录可回退到当前角色配置。 */
   negativePrompt?: string;
   negativePromptSource?: "snapshot" | "role";
@@ -186,6 +225,11 @@ export interface SceneImageGenerationInput {
   rawPrompt?: boolean;
   cast?: SceneCast;
   layerMode: SceneImageLayerMode;
+  /** 结构化镜头与尺度；缺失时退回旧的四段拼装，保持旧行为。 */
+  shot?: SceneShot;
+  shotTone?: ShotTone;
+  /** 实际画布尺寸，用于构图节的固定句；缺省取设置里的宽高。 */
+  canvas?: { width: number; height: number };
   /** 目标回复实际使用的服饰；生成器据此取该服饰的锚点提示词。 */
   outfit: SceneImageOutfitRef;
   /** 任务接收时固定的配置；缺省时按当前配置解析。 */

@@ -14,14 +14,18 @@ import type { SceneChangeFlags } from "../domain/scene-ledger.js";
 import type { ModelPort, ModelRequest, ModelUsage } from "../domain/model.js";
 import { mergeModelUsage, type TokenUsageCallEvent } from "../domain/token-usage.js";
 import type {
+  SceneFocus,
   SceneImageLayerMode,
   SceneImagePlanRecord,
   SceneImagePlannerInput,
   SceneImagePlannerPort,
   SceneImageSnapshotContext,
+  SceneShot,
+  ShotTone,
 } from "../domain/scene-image.js";
 import { resolveCredential } from "../model/credentials.js";
 import { HttpModelAdapter } from "../model/protocols.js";
+import { classifyShotTone, strongerShotTone, VAGUE_ANATOMY_TERMS } from "./shot-tone.js";
 import { ConversationStore } from "../storage/conversation/conversation-store.js";
 import { resolveClaimedModelBinding } from "../application/resources/model-maintenance.js";
 import type { ModelCallClaim } from "../application/resources/model-maintenance.js";
@@ -174,7 +178,12 @@ export class ModelSceneImagePlanner implements SceneImagePlannerPort {
       throw new SceneImagePlanUnavailableError();
     }
 
-    const prompt = buildSceneImagePlanPrompt(input);
+    // 规划前先按句段与账本判定档位，让规则组与模板一致；规划后再用模型输出复核一次。
+    const preTone = classifyShotTone({
+      text: input.segments.map((segment) => segment.text),
+      extra: sceneSnapshotToneTexts(input.sceneSnapshot ?? null),
+    });
+    const prompt = buildSceneImagePlanPrompt(input, preTone);
     const request: ModelRequest = {
       modelName: binding.modelName,
       system: prompt.system,
@@ -281,9 +290,15 @@ export class ModelSceneImagePlanner implements SceneImagePlannerPort {
     if (input.textAnchors && layerMode === "full_scene" && parsed.cast === undefined) {
       throw new SceneImagePlanInvalidError("文生图整幅画面方案缺少出镜人物列表");
     }
+    const postTone = classifyShotTone({
+      text: [parsed.description],
+      extra: sceneSnapshotToneTexts(input.sceneSnapshot ?? null),
+    });
     return {
       description: parsed.description,
       ...(input.textAnchors && layerMode === "full_scene" && parsed.cast !== undefined ? { cast: parsed.cast } : {}),
+      ...(parsed.shot === undefined ? {} : { shot: parsed.shot }),
+      shotTone: strongerShotTone(preTone, postTone),
       layerMode,
       startSegmentId: parsed.startSegmentId ?? first?.segmentId ?? "",
       endSegmentId: parsed.endSegmentId ?? last?.segmentId ?? "",
@@ -332,6 +347,28 @@ function nonEmptyText(value: string): string | null {
  * 只保留有视觉意义的字段：隐藏的 `subtext`（心理独白）不会进入画面提示，
  * 离场配角档案不注入，体积随在场人数自然受控。
  */
+/**
+ * 从快照里抽出「对尺度判断有用的文字」：空间关系、语气、备注与在场人物的
+ * 站位/动作/情绪。心理独白（subtext）刻意不取，避免把不可见内容判成画面事实。
+ */
+function sceneSnapshotToneTexts(context: SceneImageSnapshotContext | null): string[] {
+  if (context === null) {
+    return [];
+  }
+  const state = context.state;
+  const texts: string[] = [
+    state.spatialRelations,
+    state.relationshipAndTone.tone,
+    state.relationshipAndTone.relationshipDynamics,
+    ...state.notes,
+    ...state.goals.map((goal) => `${goal.title}，${goal.progress}`),
+  ];
+  for (const entry of state.present) {
+    texts.push(entry.position, entry.action, entry.mood, entry.holding);
+  }
+  return texts.filter((value) => value.trim().length > 0);
+}
+
 function buildSceneSnapshotPromptPayload(
   context: SceneImageSnapshotContext,
 ): Record<string, unknown> {
@@ -409,6 +446,7 @@ function buildSceneSnapshotPromptPayload(
 
 export function buildSceneImagePlanPrompt(
   input: SceneImagePlannerInput,
+  tone: ShotTone = "daily",
 ): SceneImagePlanPrompt {
   const snapshot = input.sceneSnapshot ?? null;
   // 只有真正带视觉字段的快照才注入提示：窗口账本仅剩 windowRules／notes 等
@@ -432,8 +470,14 @@ export function buildSceneImagePlanPrompt(
       : input.requestedLayerMode === "background"
         ? '- 本次指定 layerMode="background"：只描述环境、光线与氛围，不要描述人物外貌、动作或表情，layerMode 必须输出 "background"。'
         : '- 本次指定 layerMode="full_scene"：描述角色与场景，人物外观与服饰保持一致，layerMode 必须输出 "full_scene"。';
+  const contactRules: string[] = tone === "daily" ? [] : [
+      "- 必须写清接触关系的可见位置：谁在谁的哪一侧、哪个部位落在画面什么位置、两具身体如何相接；禁止只写“正激烈地……”“一片湿润凌乱”这类氛围句。部位位置写不出来时，宁可缩小景别只画可见范围。",
+      "- 前景肢体（手、膝、肩、裙摆、被褥）一律只入画画面边缘，不得穿过或压住 focus 指定的焦点区域。",
+      `- 允许并鼓励使用明确解剖词（阴部、裂缝、乳尖、大腿内侧等）直述可见部位；禁止使用${VAGUE_ANATOMY_TERMS.join("、")}这类委婉词代替具体部位。`,
+    ];
   const system = [
     "你是对话演出的过场图规划器，为角色的一条已保存回复规划一张插画。",
+    "所有镜头固定为用户（主角）双眼所见的第一人称视角（POV），composition 写明此机位。禁止旁观者机位和拍摄主角自己的脸、背影或全身；仅按实际动作描写从本人视点可见的局部，不为表明视角强加前景手臂。纯背景沿用同一视点。",
     ...(input.textAnchors ? [
       "画法由系统固定。textAnchors 是主角色的默认外貌与目标回复的默认服饰，旧锚点里的画风词不用。previousScene 是同窗口较早画面的出镜记录，不能据此让人物自动入镜。",
       'full_scene 须增加 cast 数组，每位具体出镜者一项，按主体优先，使用 {"name":"姓名","appearance":"当前外貌","clothing":"当前服饰"}。无具体人物时用 []。characterActions 使用与 cast 相同的姓名，每人恰好一项。远景无名人群和动物写在 scene。',
@@ -444,8 +488,7 @@ export function buildSceneImagePlanPrompt(
       "本轮附有 sceneSnapshot（窗口实时场景账本）。把它作为画面事实依据，规则：",
       "- 场景与环境锚定：优先依据 sceneSnapshot 中的地点、fixedAppearance（固定建筑风格与核心陈设，同一地点严禁随意改换装修布局）、光线天气与动态环境（lightingAndEnv），以及人物的相对站位、动作与手持物组织画面。",
       "- 按姓名读取人物的 appearanceDelta，在场配角以本人 characterProfiles 的外貌和服饰为底。快照记录轮末状态；若选中的句段早于本轮某项变化，按句段先后还原那个瞬间。",
-      '- 第一人称视角优先：常规镜头默认采用第一人称主视角（POV），聚焦主角色及在场配角面对镜头的神态与互动，不把主角（kind="protagonist"）写入 cast；涉及直接触碰或递物时，在 composition 描述必要的前景局部（如伸出的手、伞沿、杯沿）。',
-      "- 特殊双人镜头：只有当本轮剧情确需双人同框才能成立时（如并肩远景、背后拥抱、双人剪影或用户明确要求同框）：若 sceneSnapshot 中没有 protagonistAppearance，主角只能以背影、侧影、剪影或局部肩背／手部入画，严禁凭空编造主角正脸，也不得把未提供外貌的主角写入 cast；若 protagonistAppearance 非空（或本轮对话明确交代了主角外貌衣着），才可按该外貌写入 cast。",
+      ...contactRules,
       ...(input.trigger === "auto" &&
       snapshot !== null &&
       snapshot.changeFlags !== null &&
@@ -459,7 +502,7 @@ export function buildSceneImagePlanPrompt(
     "逐人核对造型：从默认外貌、服饰和仍有效的在场状态出发，结合前文与所选句段，只叠加已经发生且尚未撤销的变化。愿望、假设和未来打算不改变此刻造型。",
     "扎发只改发型，保留发色和长度；剪短保留瞳色和发色；换上衣保留下装。披上外套保留下面可见的衣层；脱下的衣物从穿着中移除，按实际可见的去向写入 holding 或 scene。拨发、系扣的动作写入 characterActions。遮挡或裁切只影响可见范围，不代表已脱下或摘除。",
     "只输出 JSON 对象，不要代码块和解释。用以下字段：",
-    '{"scene":"场景","characterActions":[{"name":"姓名","position":"站位","action":"可见动作","expression":"表情","gaze":"视线","holding":"手持物"}],"composition":"镜头与构图","lighting":"光照","layerMode":"background|full_scene","startSegmentId":"...","endSegmentId":"..."}',
+    '{"scene":"场景","characterActions":[{"name":"姓名","position":"站位","action":"可见动作","expression":"表情","gaze":"视线","holding":"手持物"}],"composition":"镜头与构图","lighting":"光照","focus":{"subject":"视觉焦点主体","region":"焦点部位","position":"焦点在画面中的位置","ratio":"焦点占画面比例","occlusion":"遮挡状态"},"layerMode":"background|full_scene","startSegmentId":"...","endSegmentId":"..."}',
     "纯背景的 characterActions 返回 [] 并省略 cast。无具体出镜者时 characterActions 也可为 []。动作项中没有素材支撑的表情、视线或手持物可省略。",
     ...(input.trigger === "auto" ? [
       "这是自动判图。结合前文判断本轮是否确有明显场景变化或值得纪念且能够用画面表达的情节。",
@@ -469,7 +512,8 @@ export function buildSceneImagePlanPrompt(
     "- scene 写地点、固定陈设、关键道具与前中远景层次。沿用同一地点的场景账本，把细节落到具体物体。",
     "- characterActions 逐人描述身体朝向、重心、视线和动作对象。关键手部动作写清人物自己的左手或右手、在画面哪一侧、与什么物件接触。",
     "- composition 写景别、视点、主体位置和画面占比。有 canvas 时按实际宽高构图。全身镜头明确头顶和鞋底与画面边缘之间留出哪一块环境，给脸和关键动作留足画幅。人物是视觉中心的镜头，背景保留可信结构并降低对比度和清晰度。",
-    "- lighting 写主光源、方向、色调、软硬与具体受光部位，例如窗边侧光形成发梢轮廓光，柔和阴影保留针织袖口纹理。",
+    "- lighting 写主光源、方向、色调、软硬与具体受光部位，例如窗边侧光形成发梢轮廓光，柔和阴影勾勒可见物体的轮廓。",
+    "- focus 必填：subject 写视觉焦点落在谁身上，region 写焦点部位（如脸与上身、腿心、手部动作），position 写焦点在画面里的位置（如画面中央偏上、中下部），ratio 写焦点占画面比例（如约占画面三分之一），occlusion 明确写「未被遮挡」或具体写出遮挡物与遮挡范围。注意力焦点必须在画面内完整可见。",
     "- 四个镜头字段合计控制在 1600 字以内，重点展开会影响画面的可见细节。画风由系统提供，只写可见内容，不写台词、字幕、气泡、界面元素或心理独白。",
     layerRule,
     "- startSegmentId 与 endSegmentId 必须来自给出的句段，区间首尾都包含，顺序有效，并尽量覆盖画面所对应的情节。",
@@ -505,6 +549,8 @@ export function buildSceneImagePlanPrompt(
 export interface ParsedSceneImagePlan {
   description: string;
   cast?: SceneCast;
+  /** 结构化镜头，供八节模板拼装；旧格式规划结果没有。 */
+  shot?: SceneShot;
   layerMode: SceneImageLayerMode | null;
   startSegmentId: string | null;
   endSegmentId: string | null;
@@ -512,6 +558,13 @@ export interface ParsedSceneImagePlan {
 
 const shotTextSchema = z.string().trim().min(1).max(2000);
 const optionalActionDetail = z.string().trim().max(500).optional();
+const sceneFocusSchema = z.object({
+  subject: z.string().trim().min(1).max(120),
+  region: z.string().trim().max(120).optional(),
+  position: z.string().trim().max(200).optional(),
+  ratio: z.string().trim().max(60).optional(),
+  occlusion: z.string().trim().max(200).optional(),
+});
 const sceneShotSchema = z.object({
   scene: shotTextSchema,
   characterActions: z.array(z.object({
@@ -524,6 +577,7 @@ const sceneShotSchema = z.object({
   })).max(16),
   composition: shotTextSchema,
   lighting: shotTextSchema,
+  focus: sceneFocusSchema.optional(),
 });
 
 /** 容错解析：允许代码块包裹和前后解释文字，其余字段严格校验。 */
@@ -536,7 +590,7 @@ export function parseSceneImagePlanOutput(
   if (!shot.success) return null;
   const cast = sceneCastSchema.optional().safeParse(record.cast);
   if (!cast.success) return null;
-  const { scene, characterActions, composition, lighting } = shot.data;
+  const { scene, characterActions, composition, lighting, focus } = shot.data;
   const layerMode = record.layerMode === "background" || record.layerMode === "full_scene" ? record.layerMode : null;
   const names = new Set(characterActions.map(entry => entry.name));
   if (names.size !== characterActions.length) return null;
@@ -545,9 +599,22 @@ export function parseSceneImagePlanOutput(
     || cast.data.some(person => !names.has(person.name)))) return null;
   const actions = characterActions.map(({ name, position, action, expression, gaze, holding }) =>
     [name, position, action, expression, gaze, holding].filter(Boolean).join("，"));
+  // 相机约束进入实际生成文本；对于明确冲突的机位，舍弃该构图片段。
+  const conflictingCamera = /第三人称|上帝视角|旁观者(?:视角|机位)|鸟瞰|航拍|third[- ]person|bird.s.eye/iu;
+  const compatibleComposition = conflictingCamera.test(composition) ? composition.split(/[，,；;。]/u).map(part => part.trim())
+    .filter(part => part && !conflictingCamera.test(part)) : [composition];
+  const camera = ["用户第一人称视角（POV）", ...compatibleComposition].join("，");
+  const structured: SceneShot = {
+    scene,
+    characterActions,
+    composition: camera,
+    lighting,
+    ...(focus === undefined ? {} : { focus: focus as SceneFocus }),
+  };
   return {
-    description: [scene, ...actions, composition, lighting].join("\n"),
+    description: [scene, ...actions, camera, lighting].join("\n"),
     ...(cast.data === undefined ? {} : { cast: cast.data }),
+    shot: structured,
     layerMode,
     startSegmentId: nonEmptyString(record.startSegmentId),
     endSegmentId: nonEmptyString(record.endSegmentId),

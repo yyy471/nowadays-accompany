@@ -120,6 +120,8 @@ docs/
 
 ### 05 · 模型配置、首次启动与对话演出修复（`archive/05-model-settings-and-dialogue/`，`268`–`276`）
 
+[对话附件与手机聊天两阶段开发方案](./archive/05-model-settings-and-dialogue/conversation-attachments-and-phone.md) 收录 DL-232、DL-233 的工作包、待决事项与验收场景。
+
 近期排查与开发记录见 [Vertex 响应故障及过场图 16k 规划](./archive/05-model-settings-and-dialogue/vertex-scene-failure-investigation.md)、[DL-210 窗口级场景账本与对话稳定性方案](./archive/05-model-settings-and-dialogue/scene-ledger-and-dialogue-stability.md)及[角色级对话预设实现方案](./archive/05-model-settings-and-dialogue/scene-ledger-and-dialogue-stability.md#4-角色级对话预设实现方案)。
 
 <details>

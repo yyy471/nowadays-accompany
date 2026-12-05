@@ -7,7 +7,7 @@ import type {
 } from "../domain/scene-image.js";
 
 const EXCERPT_CHARS = 160;
-const BACKGROUND_DESCRIPTION = "与对话氛围相符的环境背景，不出现人物。";
+const BACKGROUND_DESCRIPTION = "用户第一人称视角（POV），与对话氛围相符的环境背景，不出现人物。";
 
 /**
  * 固定规划器：区间取目标回复的首段到末段，图层沿用请求或默认背景。
@@ -33,10 +33,9 @@ export class FixedSceneImagePlanner implements SceneImagePlannerPort {
       };
     }
     const excerpt = input.content.replace(/\s+/g, " ").trim().slice(0, EXCERPT_CHARS);
-    const subject =
-      input.outfit.name === null ? "" : `（${input.outfit.name}）`;
+    // 缺少模型规划时只采用该轮原文；衣柜名称不能证明此刻实际穿着。
     return {
-      description: `${subject}${excerpt}`,
+      description: `用户第一人称视角（POV），${excerpt}`,
       layerMode,
       startSegmentId: first.segmentId,
       endSegmentId: last.segmentId,

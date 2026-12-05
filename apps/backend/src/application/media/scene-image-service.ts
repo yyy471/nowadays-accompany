@@ -810,9 +810,13 @@ export class SceneImageService {
         const finalPrompt = resolveSceneImageGenerationPrompt({
           settings: prepared.config?.settings,
           layerMode: planned.layerMode,
-          outfitId: outfitInput.outfitId,
           prompt: planned.description,
           cast: planned.cast,
+          shot: planned.shot,
+          shotTone: planned.shotTone,
+          canvas: prepared.config?.settings
+            ? { width: prepared.config.settings.width, height: prepared.config.settings.height }
+            : undefined,
         });
         plan = { ...planned, finalPrompt };
       } catch (error) {
@@ -875,6 +879,11 @@ export class SceneImageService {
           prompt: plan.rawPrompt ? (plan.finalPrompt ?? plan.description) : plan.description,
           ...(plan.rawPrompt ? { rawPrompt: true } : {}),
           ...(plan.cast === undefined ? {} : { cast: plan.cast }),
+          ...(plan.shot === undefined ? {} : { shot: plan.shot }),
+          ...(plan.shotTone === undefined ? {} : { shotTone: plan.shotTone }),
+          ...(prepared.config?.settings
+            ? { canvas: { width: prepared.config.settings.width, height: prepared.config.settings.height } }
+            : {}),
           layerMode: plan.layerMode,
           outfit: {
             outfitId: outfitInput.outfitId,
@@ -1176,6 +1185,9 @@ function normalizePlan(
   return {
     description,
     ...(layerMode === "full_scene" && plan.cast !== undefined ? { cast: plan.cast } : {}),
+    // 结构化镜头与尺度必须一并保留：拼装层靠它们决定模板与服装版型来源。
+    ...(plan.shot === undefined ? {} : { shot: plan.shot }),
+    ...(plan.shotTone === undefined ? {} : { shotTone: plan.shotTone }),
     layerMode,
     startSegmentId: start.segmentId,
     endSegmentId: end.segmentId,

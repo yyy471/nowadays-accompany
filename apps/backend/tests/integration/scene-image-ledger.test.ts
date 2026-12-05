@@ -257,13 +257,10 @@ test("场景快照提示词：固定样貌、穿着增量与在场配角入提�
   assert.match(prompt.system, /appearanceDelta/);
   assert.match(prompt.system, /只叠加已经发生且尚未撤销的变化/);
   assert.match(prompt.system, /使用新服饰锚点/);
-  assert.match(prompt.system, /第一人称主视角（POV）/);
-  assert.match(prompt.system, /不把主角（kind="protagonist"）写入 cast/);
-  assert.match(prompt.system, /背影、侧影、剪影/);
-  assert.match(prompt.system, /严禁凭空编造主角正脸/);
+  assert.match(prompt.system, /第一人称视角（POV）/);
 });
 
-test("主角外观：填写后才传入规划器，特殊双人镜头按外貌写入 cast", () => {
+test("主角外观：填写后才传入规划器，已知外貌也遵循用户视点", () => {
   const state = snapshotState();
   state.userLocked.protagonistAppearance = "黑色短发，灰色风衣，清瘦";
   const prompt = buildSceneImagePlanPrompt(
@@ -276,18 +273,15 @@ test("主角外观：填写后才传入规划器，特殊双人镜头按外貌�
     payload.sceneSnapshot.protagonistAppearance,
     "黑色短发，灰色风衣，清瘦",
   );
-  assert.match(
-    prompt.system,
-    /若 protagonistAppearance 非空（或本轮对话明确交代了主角外貌衣着），才可按该外貌写入 cast/,
-  );
+  assert.match(prompt.system, /禁止旁观者机位/);
 });
 
-test("没有场景快照时提示词保持原样，不出现场景规则与 sceneSnapshot 字段", () => {
+test("没有场景快照时仍使用用户视点，不出现场景规则与 sceneSnapshot 字段", () => {
   const prompt = buildSceneImagePlanPrompt(plannerInput(null));
   const payload = JSON.parse(prompt.user) as Record<string, unknown>;
   assert.equal(payload.sceneSnapshot, undefined);
   assert.doesNotMatch(prompt.system, /sceneSnapshot/);
-  assert.doesNotMatch(prompt.system, /第一人称主视角/);
+  assert.match(prompt.system, /第一人称视角（POV）/);
 });
 
 test("账本只有窗口规则与便签时不注入空 sceneSnapshot", () => {
@@ -304,7 +298,7 @@ test("账本只有窗口规则与便签时不注入空 sceneSnapshot", () => {
     false,
   );
   assert.doesNotMatch(prompt.system, /sceneSnapshot/);
-  assert.doesNotMatch(prompt.system, /第一人称主视角/);
+  assert.match(prompt.system, /第一人称视角（POV）/);
 });
 
 test("自动判图联动：存在变化标记时提示结合 changeFlags 判断是否值得绘制", () => {

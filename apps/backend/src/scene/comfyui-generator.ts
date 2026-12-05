@@ -12,11 +12,14 @@ import {
 import type {
   GeneratedSceneImage,
   SceneCast,
+  SceneFocus,
   SceneImageConfigSnapshot,
   SceneImageGenerationInput,
   SceneImageGeneratorPort,
   SceneImageLayerMode,
   SceneImageReferenceImage,
+  SceneShot,
+  ShotTone,
 } from "../domain/scene-image.js";
 import type { SceneImageSettingsRecord } from "../domain/scene-image-settings.js";
 import { ComfyUiClient } from "./comfyui-client.js";
@@ -48,7 +51,129 @@ export interface SceneImageRuntimeSource {
 const DEFAULT_GENERATION_TIMEOUT_MS = 180_000;
 
 export const SCENE_PAINTING_STYLE = "精致唯美的日系动画电影插画，具有高完成度数字插画的细腻质感。线稿纤细柔和，边缘清晰，采用轻盈柔润的数字绘色，细致的色彩渐变与层叠的明暗自然交融，材质的细节丰富而干净。环境精致通透并保有自然的空间深度，前景与背景色调协调，绘制质感一致。";
-export const CHARACTER_PAINTING_STYLE = "人物的眼睫和眼角勾勒细致，眼睛有多层透明色泽与细小高光，发丝精细分层，皮肤明暗过渡柔和，衣物材质和褶皱细致。";
+export const CHARACTER_PAINTING_STYLE = "人物的眼睫和眼角勾勒细致，眼睛有多层透明色泽与细小高光，发丝精细分层，皮肤明暗过渡柔和。";
+
+/** ① 节：人物是绝对视觉中心，背景降权；两档共用同一画风，只差接触尺度一句。 */
+export const SCENE_SUBJECT_PRIORITY = "人物是整幅画面的绝对视觉中心，绘制精度明显高于背景；画面整体温柔、清新而富有生活气息。";
+export const SCENE_CONTACT_ALLOWANCE = "画面允许呈现明确的身体接触与裸露，不回避肌肤与潮湿细节。";
+/** ⑧ 节：固定收口句，避免每张图结尾措辞漂移。 */
+export const SCENE_CLOSING_DAILY = "最终效果是一幅精致、明亮、温柔、充满人物魅力的高品质日系二次元插画。";
+export const SCENE_CLOSING_INTIMATE = "最终效果是一幅精致、明亮、亲密而富有肌理的高品质日系二次元插画，肌肤质感与湿润细节清晰可辨。";
+
+/** 每节字数上限；超出即截断，保证总长可控、关键词不被稀释。 */
+const SECTION_LIMITS = {
+  persona: 420,
+  outfit: 420,
+  action: 420,
+  scene: 420,
+  lighting: 260,
+  composition: 260,
+} as const;
+
+function trimSection(text: string, limit: number): string {
+  const normalized = text.replace(/\s+/g, " ").trim();
+  return normalized.length <= limit ? normalized : `${normalized.slice(0, limit)}…`;
+}
+
+/** 相机模板：焦点区默认放在画面中下部，避免模型把主体顶到边缘。 */
+function focusSentence(focus: SceneFocus | undefined): string {
+  if (focus === undefined) {
+    return "";
+  }
+  const region = focus.region === undefined ? "" : `（${focus.region}）`;
+  const parts = [
+    focus.position === undefined ? "" : `位于${focus.position}`,
+    focus.ratio === undefined ? "" : `约占${focus.ratio}`,
+    focus.occlusion === undefined ? "" : focus.occlusion,
+  ].filter(Boolean);
+  return `焦点=${focus.subject}${region}${parts.length === 0 ? "" : "，" + parts.join("，")}。`;
+}
+
+function aspectWord(width: number, height: number): string {
+  if (height > width * 1.15) {
+    return `${width}×${height} 竖版构图`;
+  }
+  if (width > height * 1.15) {
+    return `${width}×${height} 横版构图`;
+  }
+  return `${width}×${height} 方图构图`;
+}
+
+export interface ShotPromptInput {
+  settings: Pick<SceneImageSettingsRecord, "basePrompt" | "modelType">;
+  layerMode: SceneImageLayerMode;
+  shot: SceneShot;
+  cast?: SceneCast | undefined;
+  tone: ShotTone;
+  width: number;
+  height: number;
+}
+
+/**
+ * 八节模板拼装：画风 → 人物设定 → 服装设计 → 人物动作 → 背景场景 → 光影 → 构图 → 收口。
+ *
+ * 与旧四段拼装的差别：
+ * - 每节带【】标题，模型能按段读取，不会把服装事实重复三次；
+ * - 逐人使用定格时可见的外观与服装，无人物规划时仅复用基础外貌；
+ * - 焦点（主体/占比/遮挡）从散文变成必有槽位，亲密档额外要求肢体只入画边缘；
+ * - 每节与整串都有字数上限，避免关键词被稀释。
+ */
+export function composeShotImagePrompt(input: ShotPromptInput): string {
+  const { shot, tone } = input;
+  const cast = input.cast ?? [];
+  const mainName = cast[0]?.name ?? "";
+  const mainAction = shot.characterActions.find((entry) => entry.name === mainName);
+  const appearance = input.cast === undefined ? input.settings.basePrompt.trim()
+    : cast.map(person => [person.name, person.appearance].filter(Boolean).join("，")).join("；");
+  const persona = [
+    stripTail(appearance),
+    mainAction?.expression === undefined ? "" : `此刻神情是${mainAction.expression}`,
+    CHARACTER_PAINTING_STYLE,
+  ].filter(Boolean).join("。");
+
+  const outfit = cast.filter(person => person.clothing.trim()).map(person => `${person.name}：${person.clothing.trim()}`).join("；");
+
+  const actionLines = shot.characterActions.map((entry) => {
+    const tail = [entry.expression, entry.gaze, entry.holding].filter(Boolean);
+    return `${entry.name}：${entry.position}，${entry.action}${tail.length === 0 ? "" : "；" + tail.join("，")}`;
+  });
+  const actionConstraint =
+    tone === "daily"
+      ? "画面中已经入画的手、肩、膝保持本来的自然位置，不要为了构图额外生成画面里不存在的手；这些肢体不得遮挡主体的五官、手部与重点动作。"
+      : "入画的肢体一律位于画面边缘，不得穿过焦点区域；任何手、膝、肩都不得遮挡或压住焦点部位；不要生成画面中不存在的额外肢体。";
+
+  const background = `${stripTail(shot.scene)}。背景结构可信，但对比度、饱和度与清晰度低于人物。`;
+  const lighting = `${stripTail(shot.lighting)}${lightingDetailSuffix(tone)}`;
+  const composition = [
+    aspectWord(input.width, input.height),
+    stripTail(shot.composition),
+    focusSentence(shot.focus),
+  ].filter(Boolean).join("；") + "。";
+
+  const sections = [
+    [SCENE_PAINTING_STYLE, SCENE_SUBJECT_PRIORITY, tone === "daily" ? "" : SCENE_CONTACT_ALLOWANCE].filter(Boolean).join(""),
+    `【人物设定】${trimSection(persona, SECTION_LIMITS.persona)}`,
+    outfit ? `【服装设计】${trimSection(outfit, SECTION_LIMITS.outfit)}` : "",
+    `【人物动作】${trimSection([...actionLines, actionConstraint].join("\n"), SECTION_LIMITS.action)}`,
+    `【背景场景】${trimSection(background, SECTION_LIMITS.scene)}`,
+    `【光影与画面】${trimSection(lighting, SECTION_LIMITS.lighting)}`,
+    `【构图要求】${trimSection(composition, SECTION_LIMITS.composition)}`,
+    tone === "daily" ? SCENE_CLOSING_DAILY : SCENE_CLOSING_INTIMATE,
+  ];
+  return sections.filter((section) => section.trim() !== "").join("\n\n");
+}
+
+/** 去掉句尾标点，避免拼装时出现「。。」「，。」这类重复。 */
+function stripTail(text: string): string {
+  return text.trim().replace(/[。．.!！，,；;、]+$/u, "");
+}
+
+function lightingDetailSuffix(tone: ShotTone): string {
+  return tone === "daily"
+    ? "发梢与眼睛保留细微高光，材质反射柔和，不过度锐化。"
+    : "发梢、眼睛与肌肤保留细微高光，湿润与汗意处有柔和反射，不过度锐化。";
+}
+
 
 /** 四段使用同一画法。已解析的出镜人物完整替换默认锚点。 */
 export function composeSceneImagePrompt(
@@ -77,28 +202,43 @@ export function composeSceneImagePrompt(
 export function resolveSceneImageGenerationPrompt(input: {
   settings: Pick<
     SceneImageSettingsRecord,
-    "basePrompt" | "modelType" | "outfitPrompts"
+    "basePrompt" | "modelType" | "width" | "height"
   > | null | undefined;
   layerMode: SceneImageLayerMode;
-  outfitId: string | null;
   prompt: string;
   cast?: SceneCast | undefined;
   rawPrompt?: boolean | undefined;
+  /** 结构化镜头；提供时走八节模板，缺省时保持旧四段拼装。 */
+  shot?: SceneShot | undefined;
+  shotTone?: ShotTone | undefined;
+  canvas?: { width: number; height: number } | undefined;
 }): string {
   const trimmed = input.prompt.trim();
   if (input.rawPrompt || !input.settings) {
     return trimmed;
   }
-  const outfitPrompt =
+  // 有结构化镜头时用八节模板：已规划的人物服饰完整替换默认锚点。
+  if (
     input.settings.modelType === "text2img" &&
     input.layerMode === "full_scene" &&
-    input.outfitId !== null
-      ? (input.settings.outfitPrompts[input.outfitId] ?? "")
-      : "";
+    input.shot !== undefined && input.cast?.length !== 0
+  ) {
+    const width = input.canvas?.width ?? input.settings.width;
+    const height = input.canvas?.height ?? input.settings.height;
+    return composeShotImagePrompt({
+      settings: input.settings,
+      layerMode: input.layerMode,
+      shot: input.shot,
+      cast: input.cast,
+      tone: input.shotTone ?? "daily",
+      width,
+      height,
+    });
+  }
   return composeSceneImagePrompt(
     input.settings,
     input.layerMode,
-    outfitPrompt,
+    "",
     trimmed,
     input.cast,
   );
@@ -362,10 +502,12 @@ export class ConfiguredSceneImageGenerator
     const prompt = resolveSceneImageGenerationPrompt({
       settings: runtime.settings,
       layerMode: input.layerMode,
-      outfitId: input.outfit.outfitId,
       prompt: input.prompt,
       cast: input.cast,
       rawPrompt: input.rawPrompt,
+      shot: input.shot,
+      shotTone: input.shotTone,
+      canvas: input.canvas,
     });
     return this.comfy.generate(runtime, prompt, input.signal, input.references?.[0], input.layerMode);
   }

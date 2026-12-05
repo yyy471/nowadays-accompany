@@ -927,7 +927,7 @@ test("a text-to-image background keeps the painting style and omits character de
       { inputs: Record<string, unknown> }
     >;
     const prompt = String(submitted["4"]?.inputs.text ?? "");
-    assert.equal(prompt, SCENE_PAINTING_STYLE + "\n与对话氛围相符的环境背景，不出现人物。");
+    assert.equal(prompt, SCENE_PAINTING_STYLE + "\n用户第一人称视角（POV），与对话氛围相符的环境背景，不出现人物。");
     assert.ok(!prompt.includes("银灰长发"));
     assert.ok(!prompt.includes("米色风衣"));
   } finally {
@@ -986,12 +986,18 @@ test("文生图按出镜人替换外貌和服饰，历史重画与另一窗口�
   const first = await addReply(windowId);
   await draw(windowId, first);
   const submitted = comfy.workflows.at(-1) as Record<string, { inputs: { text: string } }>;
-  assert.deepEqual(submitted["4"]!.inputs.text.split("\n"), [
-    SCENE_PAINTING_STYLE, `阿澄，${cast[0]!.appearance}；同行者，黑色短发。` + CHARACTER_PAINTING_STYLE,
-    `阿澄，${cast[0]!.clothing}；同行者，蓝外套`, scene,
-    "阿澄，坐在吊篮左侧，右手举过肩膀，左手握住吊篮边缘，微笑，望向远处村庄",
-    "同行者，坐在吊篮右侧，左手抬起挥手", composition, lighting,
-  ]);
+  const prompt = submitted["4"]!.inputs.text;
+  // 八节模板：画风段在前，逐人使用规划后的可见穿着，
+  // 其余出镜者服饰单独列出，场景/动作/构图/光照各自成节。
+  assert.equal(prompt.split("\n\n")[0]!.startsWith(SCENE_PAINTING_STYLE), true);
+  assert.equal(prompt.includes(cast[0]!.appearance), true);
+  assert.equal(prompt.includes(`【服装设计】阿澄：${cast[0]!.clothing}；同行者：蓝外套`), true);
+  assert.equal(prompt.includes(`【背景场景】${scene}`), true);
+  assert.equal(prompt.includes("阿澄：坐在吊篮左侧，右手举过肩膀，左手握住吊篮边缘；微笑，望向远处村庄"), true);
+  assert.equal(prompt.includes("同行者：坐在吊篮右侧，左手抬起挥手"), true);
+  assert.equal(prompt.includes(composition), true);
+  assert.equal(prompt.includes("左侧薄云透过的暖光照亮发梢和袖口刺绣"), true);
+  assert.equal(prompt.includes("【构图要求】768×1024 竖版构图"), true);
   await draw(windowId, await addReply(windowId));
   await draw(windowId, first);
   const other = app.services.roles.createWindow(roleId, { kind: "custom", source: "nowadays" });

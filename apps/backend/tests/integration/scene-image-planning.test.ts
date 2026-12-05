@@ -253,7 +253,7 @@ test("the model planner reads the saved reply, outfit and nearby context", { tim
     assert.ok(task.plan);
     assert.equal(
       task.plan.description,
-      ["傍晚的河边，旧长椅沿着石岸排开，暖色路灯刚刚亮起。", "阿澄，站在旧长椅旁，右手指向长椅，视线落在长椅上", shotFields.composition, shotFields.lighting].join("\n"),
+      ["傍晚的河边，旧长椅沿着石岸排开，暖色路灯刚刚亮起。", "阿澄，站在旧长椅旁，右手指向长椅，视线落在长椅上", `用户第一人称视角（POV），${shotFields.composition}`, shotFields.lighting].join("\n"),
     );
     assert.equal(task.plan.layerMode, "full_scene");
     assert.equal(task.plan.startSegmentId, reply.segmentIds[1]);
@@ -298,6 +298,9 @@ test("the shot must include all fields and exactly one action per named cast mem
   };
   const parse = (value: object) => parseSceneImagePlanOutput(JSON.stringify(value));
   assert.ok(parse(plan));
+  const pov = parse({ ...plan, composition: "第三人称机位，中景。" });
+  assert.match(pov!.shot!.composition, /第一人称视角.*中景/);
+  assert.doesNotMatch(pov!.description, /第三人称/);
   assert.equal(parse({ description: "傍晚河岸。" }), null);
   assert.equal(parse({ ...plan, lighting: undefined }), null);
   assert.equal(parse({ ...plan, composition: " " }), null);
