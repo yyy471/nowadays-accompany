@@ -177,6 +177,7 @@ export interface ConversationContext {
   readonly adminServices: AdminToolServices | null;
   readonly onModelCallFinished: ((event: TokenUsageCallEvent) => void) | undefined;
   readonly onFeedChange?: ((topic: FeedTopic, roleId: string) => void) | undefined;
+  readonly isPreparingOutfit?: (roleId: string) => boolean;
   readonly inputStates: InputStateRegistry;
   readonly exchanges: RoleExchangeService;
   readonly batchDelivery: DialogueBatchDelivery;

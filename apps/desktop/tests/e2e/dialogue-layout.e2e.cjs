@@ -16,7 +16,7 @@ const streams = new Set(), requests = [];
 let rolesOffline = true;
 let wardrobeWaiters = [];
 let resumeResponse;
-const voiceLines = ['这句可以播放。', '这句暂时无法播放。'];
+const voiceLines = ['这句**可以**播放。', '这句暂时无法播放。'];
 const prefetchedSpeechPath = '/v1/roles/b/windows/w2/segments/s2/speech';
 let speechResponse;
 let prefetchedSpeechResponse;
@@ -269,13 +269,14 @@ const server = http.createServer((req, res) => {
   }
   if (p === '/v1/roles/a/windows/w1/messages') {
     const replyDate = '2026-11-09T11:01:00.000Z';
+    const legacy = '她叉腰笑道：“上午先从书架找来那本**旧书**。”';
     const replyLines = [
       '她把书放到窗边，顺着折角翻到上次停住的地方。想了一会儿，她轻声说：“我们明天从这一页继续读吧。”',
-      '她将书签轻轻夹回纸页。',
+      '“记得「**带书签**」这三个字。”',
     ];
     const items = [
       ['old-1', 'assistant', '前天留下的第一条笔记。', '2026-11-07T09:30:00.000Z'],
-      ['earlier', 'assistant', '上午先从书架找来那本旧书。', date],
+      ['earlier', 'assistant', legacy, date],
       ['m1', 'user', '一条历史消息', '2026-11-09T11:00:00.000Z'],
       ['latest', 'assistant', replyLines.join('\n'), replyDate],
     ].map(([messageId, sender, content, createdAt], index) => ({
@@ -283,8 +284,14 @@ const server = http.createServer((req, res) => {
       sourcePlatform: 'nowadays', submissionId: null, createdAt, updatedAt: createdAt,
     }));
     const segments = replyLines.map((text, ordinal) => ({
-      messageId: 'latest', segmentId: `history-${ordinal}`, ordinal, kind: 'speech', text, createdAt: replyDate,
+      messageId: 'latest', segmentId: `history-${ordinal}`, ordinal, kind: 'speech',
+      text: ordinal === 0 ? text : text.slice(1, -1),
+      startOffset: ordinal === 0 ? 0 : replyLines[0].length + 2,
+      endOffset: ordinal === 0 ? text.length : replyLines.join('\n').length - 1,
+      createdAt: replyDate,
     }));
+    segments.push({ messageId: 'earlier', segmentId: 'legacy-inline', ordinal: 0, kind: 'speech', dialogueMode: 'story',
+      text: legacy, startOffset: 0, endOffset: legacy.length, createdAt: date });
     const sceneImages = [{
       taskId: 'history-scene', messageId: 'latest', windowId: 'w1', status: 'succeeded', trigger: 'manual',
       layerMode: 'full_scene', startSegmentId: 'history-0', endSegmentId: 'history-1',
@@ -479,13 +486,17 @@ async function verifyHistoryStream() {
         sessionHeads: sessions.map(s => s.querySelector('.dialogue-history-session-head')?.textContent.trim()),
         entryCount: entries.length,
         hasAllMessages: text.includes('上午先从书架') && text.includes('一条历史消息') && text.includes('明天从这一页'),
-        visibleSceneLink: !!history.querySelector('.dialogue-scene-chip'),
+        visibleSceneLink: !!history.querySelector('.dialogue-history-entry .dialogue-scene-chip, [aria-label^="查看"][aria-label$="场景图"]'),
         sourceSceneLink: !!document.querySelector('.dialogue-message [aria-label="查看人物场景图"]'),
         noCardControls: !history.querySelector('.dialogue-card-controls'),
         aligned: bodyStarts.every(left => Math.abs(left - bodyStarts[0]) < 0.5)
           && speakerStarts.every(left => Math.abs(left - speakerStarts[0]) < 0.5)
           && stream.scrollWidth <= stream.clientWidth + 1,
-        speech: history.querySelector('.dialogue-story-speech')?.textContent,
+        speech: [...history.querySelectorAll('.dialogue-story-speech')].map(node => node.textContent),
+        legacyAction: [...history.querySelectorAll('.dialogue-history-cue')].some(node => node.textContent.includes('她叉腰笑道：')),
+        legacySource: [...document.querySelectorAll('.dialogue-message[data-message-id="earlier"] .cue-text')].some(node => node.textContent === '她叉腰笑道：'),
+        legacySpeaker: !!document.querySelector('[data-segment-id="legacy-inline"] .dialogue-speaker'),
+        sourceSpeech: document.querySelector('[data-segment-id="history-1"] .dialogue-story-speech')?.textContent,
       };
     })()`);
     assert.equal(streamInfo.dates, 2, `时间轴应有 2 个有效日期 ${width}×${height}`);
@@ -498,7 +509,9 @@ async function verifyHistoryStream() {
     assert.equal(streamInfo.sourceSceneLink, true);
     assert.equal(streamInfo.noCardControls, true);
     assert.equal(streamInfo.aligned, true, `历史消息流排版对齐 ${width}×${height}`);
-    assert.equal(streamInfo.speech, '“我们明天从这一页继续读吧。”');
+    assert.deepEqual(streamInfo.speech, ['上午先从书架找来那本旧书。', '“我们明天从这一页继续读吧。”', '记得「带书签」这三个字。']);
+    assert.ok(streamInfo.legacyAction && streamInfo.legacySource && streamInfo.legacySpeaker, JSON.stringify(streamInfo));
+    assert.equal(streamInfo.sourceSpeech, '记得「带书签」这三个字。');
   }
   await shot('history-stream.png');
 
@@ -527,6 +540,14 @@ async function verifyHistoryStream() {
   })()`);
   await until(() => ev("document.querySelector('.dialogue-history-hit .dialogue-story-speech mark')?.textContent === '“我们'"));
   assert.equal(await ev("!!document.querySelector('.dialogue-card-controls')"), false);
+
+  await ev(`(() => {
+    const input = document.querySelector('#dialogue-history-search');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '记得');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await until(() => ev("document.querySelector('.dialogue-history-hit .dialogue-story-speech mark')?.textContent === '记得'"));
+  assert.equal(await ev("document.querySelector('.dialogue-history-hit .dialogue-story-speech mark')?.closest('.dialogue-story-speech')?.textContent"), '记得「带书签」这三个字。');
 
   await ev(`(() => {
     const input = document.querySelector('#dialogue-history-search');
@@ -582,6 +603,17 @@ async function verifyVoiceFeedback() {
   fs.mkdirSync(stageDir, {recursive:true});
   for (const [width,height] of [[1280,800],[720,540]]) {
     await cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor:1, mobile:false });
+    const dialogue = await ev(`(() => {
+      const rows = [...document.querySelectorAll('.dialogue-message[data-message-id="r1"]')];
+      const bubble = rows[0].querySelector('.dialogue-bubble');
+      return {
+        compact: bubble.clientWidth < rows[0].clientWidth * .8,
+        emphasis: bubble.querySelector('.dialogue-inline-emphasis')?.textContent,
+        times: rows.map(row => row.querySelectorAll('.dialogue-time').length),
+        grouped: rows[1].hasAttribute('data-same-turn'),
+      };
+    })()`);
+    assert.deepEqual(dialogue, { compact: true, emphasis: '可以', times: [0, 1], grouped: true });
     const info = await ev(`(() => {
       const toast = document.querySelector('.dialogue-toast'), pane = toast.closest('.dialogue-pane');
       const box = toast.getBoundingClientRect(), toolbar = pane.querySelector('.dialogue-pane-toolbar').getBoundingClientRect();

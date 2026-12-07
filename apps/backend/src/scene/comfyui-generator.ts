@@ -185,7 +185,8 @@ export function composeSceneImagePrompt(
 ): string {
   if (settings.modelType === "img2img") {
     return layerMode === "background" ? sceneText.trim()
-      : [settings.basePrompt.trim(), sceneText.trim()].filter(Boolean).join("，");
+      : [settings.basePrompt.trim(), sceneText.trim(), ...((cast ?? []).filter(person => person.clothing.trim())
+        .map(person => `${person.name}的当下服饰：${person.clothing.trim()}`))].filter(Boolean).join("，");
   }
   if (layerMode === "background" || cast?.length === 0) {
     return [SCENE_PAINTING_STYLE, sceneText.trim()].filter(Boolean).join("\n");

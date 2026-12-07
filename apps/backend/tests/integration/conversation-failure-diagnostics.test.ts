@@ -99,6 +99,20 @@ test("HTTP failure persists the HTTP status and safe reason", { timeout: 15_000 
   }
 });
 
+test("HTTP 404 is reported once without automatic retry", async () => {
+  const { fixture, payload } = await run(new ModelRequestFailedError("找不到模型", {
+    status: 404, reason: "not_found_error", phase: "headers",
+  }), "");
+  try {
+    assert.equal(payload.modelErrorReason, "http:not_found_error");
+    assert.equal(payload.autoRetryPending, undefined);
+    const calls = withStorage(fixture, ({business}) => business.db.prepare(
+      "SELECT count(*) AS count FROM model_calls WHERE call_kind='primary_decision'",
+    ).get()) as { count: number };
+    assert.equal(calls.count, 1);
+  } finally { await fixture.close(); }
+});
+
 test("stream failure before any text is persisted as a first-event failure", { timeout: 15_000 }, async () => {
   const { fixture, payload } = await run(
     new ModelRequestFailedError(

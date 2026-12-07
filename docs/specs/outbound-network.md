@@ -61,6 +61,8 @@ undici 传入 connector 的 `port` 是 WHATWG URL 的字符串端口，`443`/`80
 - 连接阶段失败写入 `MODEL_REQUEST_FAILED`，详情含 `phase: "headers"`、白名单 `causeCode`（如 `UND_ERR_CONNECT_TIMEOUT`）与 `route`/`routeSource`。
 - `modelErrorReason` 形如 `fetch:TypeError:UND_ERR_CONNECT_TIMEOUT:via=proxy:system`，第 3 段之后表示当时走的是直连还是代理，以及来源（`off`／`bypass`／`unresolved`／`manual`／`environment`／`system`）。
 - 代理地址、请求正文、凭据与完整 URL 一律不进持久字段。
+- 主对话 `model_call_status` 事件以调用编号关联等待、收到响应头、开始显示正文和结算。结算记录 Vertex 入口类型、实际代理路由、各阶段耗时、上游结束原因、HTTP 状态及上游报告的用量。Gemini 思考和正文用量分别保存，汇总输出沿用既有合计口径。缺少的阶段及用量保持缺省。
+- 等待响应头和读流空闲超时分别以 `timeout:headers` 与 `timeout:stream` 投影到失败消息。首字前等待只说明客户端尚未收到可见正文。
 
 ## 6. 验收
 

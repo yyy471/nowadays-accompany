@@ -133,7 +133,7 @@ export class MessageService {
           ...page,
           segments: store.listMessageSegmentsForMessages(windowId, messageIds),
           activeReply: store.getActiveReply(windowId),
-          failedReply: store.getFailedReply(windowId),
+          failedReply: store.getFailedReply(windowId, true),
           awaitingReply: store.getAwaitingReply(windowId),
           cursor: store.latestEventId(windowId),
           sceneImages: new SceneImageStore(db, roleId).listForMessages(

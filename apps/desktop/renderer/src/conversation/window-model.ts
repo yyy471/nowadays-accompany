@@ -6,6 +6,7 @@ import type { MessageView, SceneTaskView, SegmentView } from './api-types';
 import type { PerfRow } from './history';
 import type { PerfScene, SceneLayerMode } from './performance';
 import { replyFormat } from '../../../../backend/src/domain/reply-format';
+import { legacyInlineReplySegments, segmentMessage } from '../../../../backend/src/domain/message-segments';
 
 export interface RowIdRegistry {
   id(anchor: string): number;
@@ -139,22 +140,41 @@ export function rowsForMessage(message: MessageView, segments: SegmentView[], id
       createdAt: parseTime(message.createdAt)
     }];
   }
-  return ordered.map((segment, index) => ({
-    id: idFor(`segment:${segment.segmentId}`),
+  const saved = ordered[0];
+  // 旧整段仍由原句段播放，拆出的动作和后续台词仅用于展示。
+  const legacy = ordered.length === 1 && saved.kind === 'speech' && saved.text === original
+    ? legacyInlineReplySegments(original, saved.dialogueMode) : null;
+  const firstSpeech = legacy?.findIndex(piece => piece.kind === 'speech');
+  const projected = legacy?.map((piece, index) => ({
+    ...saved,
+    ...piece,
+    segmentId: index === (firstSpeech === -1 ? 0 : firstSpeech) ? saved.segmentId : '',
+  })) ?? ordered;
+  const quoted = /[“「『]/u;
+  // 原文范围可以区分台词内的引用与旧混合段里尚未剥离的对白。
+  const storySpeechRanges = projected.some(piece => piece.kind === 'speech' && quoted.test(piece.text))
+    ? segmentMessage(original, 'story').filter(piece => piece.kind === 'speech') : [];
+  return projected.map((segment, index) => ({
+    id: idFor(segment.segmentId ? `segment:${segment.segmentId}` : `legacy:${saved.segmentId}:${index}`),
     messageId: message.messageId,
     segmentId: segment.segmentId,
     ordinal: segment.ordinal,
     role: 'assistant',
     text: segment.kind === 'speech' ? segment.text : '',
+    wholeStorySpeech: segment.kind === 'speech' && (legacy !== null || !message.content || (
+      quoted.test(segment.text)
+        ? storySpeechRanges.some(piece => piece.startOffset === segment.startOffset && piece.endOffset === segment.endOffset && piece.text === segment.text)
+        : Boolean(segment.segmentId)
+    )),
     action: segment.kind === 'narration' ? segment.text : '',
     actionVisible: segment.kind === 'narration',
     sprite: segment.spriteAssetId ?? null,
     outfitId: segment.outfitId ?? null,
     homeAssetId: segment.homeAssetId ?? null,
     ...(segment.voiceEmotion ? { voiceEmotion: segment.voiceEmotion } : {}),
-    ...(index === ordered.length - 1 && message.attachments?.length ? { attachments: message.attachments } : {}),
+    ...(index === projected.length - 1 && message.attachments?.length ? { attachments: message.attachments } : {}),
     ...(index === 0 && message.references?.length ? { references: message.references } : {}),
-    status: message.status === 'interrupted' && index === ordered.length - 1 ? 'interrupted' : 'completed',
+    status: message.status === 'interrupted' && index === projected.length - 1 ? 'interrupted' : 'completed',
     createdAt: parseTime(message.createdAt)
   }));
 }
@@ -300,9 +320,13 @@ export function lastRowOf(rows: PerfRow[]): PerfRow | null {
 /** 差分仅从当前句段及其之前的同轮句段回退，不能提前采用后续句段的姿态。 */
 export function spriteForRow(rows: PerfRow[], current: PerfRow | null): string | null {
   if (!current) return null;
-  return [...rows].reverse().find(row =>
-    row.messageId === current.messageId && row.ordinal <= current.ordinal && row.outfitId === current.outfitId && row.sprite
-  )?.sprite ?? null;
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const row = rows[index];
+    if (row.messageId !== current.messageId || row.ordinal > current.ordinal) continue;
+    if (row.outfitId !== current.outfitId) break;
+    if (row.sprite) return row.sprite;
+  }
+  return null;
 }
 
 /** 计算下一条本地消息序号：取现有有限序号最大值加 1，避免 MAX_SAFE_INTEGER 导致后续真实消息倒序。 */

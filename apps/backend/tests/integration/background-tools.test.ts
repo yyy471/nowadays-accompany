@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
+import { ModelRequestFailedError, ModelRequestTimeoutError } from "../../src/domain/errors.js";
 import { rolePaths } from "../../src/bootstrap/config.js";
 import { DEFAULT_TOOL_FOREGROUND_WAIT_MS } from "../../src/application/conversation/conversation-service.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
@@ -119,11 +120,17 @@ test("收到工具回执后自动补答一次，模型持续断流则在原消�
       assert.ok(tool);
       return [{ type: "tool_call", callId: "check-once", name: tool.name, arguments: {} }, { type: "completed", stopReason: "tool_calls" }];
     },
-    () => { throw Error("connection interrupted after tool"); },
+    () => { throw new ModelRequestFailedError("模型流中断", { phase: "stream" }); },
     (request) => {
       assert.equal(request.tools.length, 0);
       assert.match(JSON.stringify(request.messages), /slow-result/);
       throw Error("second interruption");
+    },
+    (request) => {
+      assert.equal(request.tools.length, 0);
+      assert.equal(request.modelName, "offline-backup");
+      assert.match(JSON.stringify(request.messages), /slow-result/);
+      return [{ type: "text_delta", text: "回执已确认。" }, { type: "completed", stopReason: "stop" }];
     },
     [{ type: "text_delta", text: "新消息已收到。" }, { type: "completed", stopReason: "stop" }],
   ], { toolForegroundWaitMs: 10_000 });
@@ -135,15 +142,55 @@ test("收到工具回执后自动补答一次，模型持续断流则在原消�
     submit(fixture, "取一次结果给我。");
     const page = () => fixture.app.services.messages.list(roleId, windowId, null, 30);
     await fixture.app.conversation.waitForIdle(roleId);
-    assert.equal(page().failedReply, null);
+    const failed = page().failedReply;
+    assert.ok(failed);
+    assert.equal(failed.autoRetryPending, undefined);
     const origin = page().items.find(message => message.sender === "user")!;
     assert.match(origin.deliveredReceipt ?? "", /1 次工具调用成功/);
     assert.equal(fixture.app.services.messages.get(roleId,windowId,origin.messageId).message.deliveredReceipt, origin.deliveredReceipt);
+    const bindings = fixture.app.services.resources.listBindings(roleId);
+    fixture.app.services.resources.replaceBindings(roleId, bindings.map(binding => ({
+      capability: binding.capability,
+      resourceId: binding.resourceId,
+      enabled: binding.enabled,
+      ...(binding.capability === "chat_model" ? { modelName: "offline-backup" }
+        : binding.modelName === null ? {} : { modelName: binding.modelName }),
+    })));
+    fixture.app.conversation.retryFailedReply(roleId, windowId, origin.messageId, failed.executionId);
+    await fixture.app.conversation.waitForIdle(roleId);
+    assert.equal(page().items.at(-1)?.content, "回执已确认。");
+    assert.equal(page().failedReply, null);
     submit(fixture,"下一件事");
     await fixture.app.conversation.waitForIdle(roleId);
     assert.equal(page().items.at(-1)?.content, "新消息已收到。");
     assert.equal(page().items.find(m=>m.messageId===origin.messageId)?.deliveredReceipt,origin.deliveredReceipt);
     assert.equal(withStorage(fixture, ({business}) => business.db.prepare("SELECT tool_call_id FROM tool_calls").all().length), 1);
+  } finally { await fixture.close(); }
+});
+
+test("响应头超时只自动补答一次，读流超时保留阶段", async () => {
+  const fixture = createFixture([
+    () => { throw new ModelRequestTimeoutError(90_000, "headers"); },
+    (request) => {
+      request.onAccepted?.();
+      request.onStreamEvent?.();
+      throw new ModelRequestTimeoutError(90_000, "stream");
+    },
+  ]);
+  try {
+    submit(fixture, "请回复一次");
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+    const page = fixture.app.services.messages.list(fixture.roleId, fixture.windowId, null, 30);
+    assert.equal(page.failedReply?.modelErrorReason, "timeout:stream");
+    assert.equal(page.failedReply?.autoRetryPending, undefined);
+    const diagnostics = withStorage(fixture, ({business}) => business.db.prepare(
+      "SELECT payload_json FROM execution_stream_events WHERE event_type='model_call_status' AND json_extract(payload_json,'$.stage')='finished' ORDER BY stream_event_id",
+    ).all() as {payload_json:string}[]).map(row=>JSON.parse(row.payload_json));
+    assert.deepEqual(diagnostics.map(item=>item.failure.timeoutPhase), ["headers","stream"]);
+    assert.equal(diagnostics[0].headersMs, undefined);
+    assert.equal(typeof diagnostics[1].headersMs, "number");
+    assert.equal(typeof diagnostics[1].firstEventMs, "number");
+    assert.equal(diagnostics[1].firstTextMs, undefined);
   } finally { await fixture.close(); }
 });
 

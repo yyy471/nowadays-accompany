@@ -10,6 +10,7 @@ export type FeedTopic =
   | "wake"
   | "exchange"
   | "memory"
+  | "role_state"
   | "role_activity";
 
 export interface FeedChangeEvent {

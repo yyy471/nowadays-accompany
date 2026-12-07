@@ -36,7 +36,7 @@ export interface FeedDialogueAction {
 
 export type ResolveRoleName = (roleId: string) => string | null;
 
-const IGNORED_RECORDED_TOOLS = ["pi_task_status", "pi_task_result"] as const;
+const IGNORED_RECORDED_TOOLS = ["pi_task_status", "pi_task_result", "wardrobe_list"] as const;
 
 const VISIBLE_INTERNAL_NON_SCHEDULE_TOOLS = [
   "diary_write",

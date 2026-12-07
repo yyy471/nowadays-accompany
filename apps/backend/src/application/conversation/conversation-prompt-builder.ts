@@ -20,6 +20,7 @@ import {
   renderDialoguePresetText,
   STORY_AUTO_CONTINUE_PROMPT_TEXT,
   STORY_MODE_PROMPT_TEXT,
+  SCENE_REPLY_FORMAT_PROMPT_TEXT,
   type ResolvedDialoguePreset,
 } from "../../domain/dialogue-preset.js";
 import { localDateFromIso } from "../../storage/memory/evidence.js";
@@ -216,7 +217,6 @@ export class ConversationPromptBuilder {
     storage: RoleStorage,
     roleId: string,
     state: Record<string, unknown>,
-    localDate: string,
   ): OutfitBrief | null {
     const outfits = new AppearanceStore(
       storage.business.db,
@@ -232,17 +232,13 @@ export class ConversationPromptBuilder {
         ? null
         : (outfits.find((outfit) => outfit.outfitId === rawOutfitId) ?? null);
     return {
-      localDate,
-      reviewedToday:
-        current !== null &&
-        typeof state.outfitReviewedOn === "string" &&
-        state.outfitReviewedOn === localDate,
       current:
         current === null
           ? null
           : {
               outfitId: current.outfitId,
               name: current.name,
+              description: current.description || current.imagePrompt || null,
               sprites: current.sprites.map((sprite) => ({
                 assetId: sprite.assetId,
                 displayName: sprite.displayName,
@@ -251,7 +247,7 @@ export class ConversationPromptBuilder {
       items: outfits.map((outfit) => ({
         outfitId: outfit.outfitId,
         name: outfit.name,
-        description: outfit.description,
+        sprites: outfit.sprites,
       })),
     };
   }
@@ -306,6 +302,8 @@ export class ConversationPromptBuilder {
     windowContextState?: WindowContextStateRecord | null;
     /** 本执行开始时固化的对话模式快照（DL-203）。 */
     dialogueMode?: "chat" | "story";
+    /** 当前直聊回复渠道。DL-233 接入时由渠道路由显式传入。 */
+    replyChannel?: "scene" | "phone";
     dialoguePreset?: ResolvedDialoguePreset | null;
     /** 本次是否由无用户消息的故事自动推进触发（DL-203）。 */
     storyContinue?: boolean;
@@ -371,6 +369,9 @@ export class ConversationPromptBuilder {
       "按消息的说话人区分对方告知、自己观察和自己的猜测。对方纠正细节时沿用最新说法；要引用谁说过什么，先对得上那个人的原话。过去的回复只能证明自己说过；涉及第三方的细节，以用户原话或实际观察为依据。只听说过的事不要补成亲眼看见的细节。遇到已约定的线索，依约定中的分工和条件回应。",
       "想起的细节可以只影响今天的选择。要提旧事时，顾及眼前话题和已经讲过的部分；需要确认自己讲过什么时，用 history_lookup 的 spoken 范围按关键词查各窗口已发出的回复。区分事发时的感受与后来形成的理解，结合时间和后续经历判断此刻心情；已经放下的事，无须因场景相似再生气。",
       "可用工具规则：",
+      ...(input.tools.some(tool => tool.name === "wardrobe_list") && input.outfitBrief?.items.length
+        ? ["- 平时只读取当前在身着装。剧情换衣或用户询问衣柜时调用 wardrobe_list。"]
+        : []),
       ...(input.tools.some((tool) => tool.name === "history_lookup")
         ? ["- 旧消息和工具回执可用 history_lookup 搜索窗口或任务。新窗口核对用户说过什么、谁帮谁，或事件标题与经过不一致时，用 scope=user_quote 取用户原话，以具体人和动作核对，摘要不足时保留未知。"]
         : []),
@@ -419,17 +420,6 @@ export class ConversationPromptBuilder {
     if (rollingSummary.length > 0) {
       cycleLines.push(rollingSummary);
     }
-    if (input.outfitBrief !== null && input.outfitBrief.items.length > 0) {
-      const sortedOutfits = [...input.outfitBrief.items].sort((a, b) =>
-        a.outfitId < b.outfitId ? -1 : a.outfitId > b.outfitId ? 1 : 0,
-      );
-      cycleLines.push("角色衣柜可用服饰：");
-      for (const item of sortedOutfits) {
-        cycleLines.push(
-          `- 可用服饰 ${item.name}（id=${item.outfitId}）${item.description === null ? "" : `：${truncate(item.description, 200)}`}`,
-        );
-      }
-    }
     if (input.autonomy === null && promptPresetItems.length > 0) {
       for (const item of promptPresetItems) {
         cycleLines.push(
@@ -439,20 +429,30 @@ export class ConversationPromptBuilder {
     }
 
     // Layer 4：本轮必选可变材料（当前状态、业务精度时间、按需角色卡片段、本轮互动/任务/穿搭状态）。
+    const phoneReply = input.autonomy === null && input.replyChannel === "phone";
+    const sceneReply = input.autonomy === null && !phoneReply;
     const turnRequiredLines: string[] = [
-      `当前状态（版本 ${input.roleContext.stateVersion}）：${JSON.stringify(input.roleContext.state)}`,
+      `当前状态（版本 ${input.roleContext.stateVersion}）：${JSON.stringify(
+        Object.fromEntries(Object.entries(input.roleContext.state).filter(([key]) => key !== "outfitId" && key !== "outfitReviewedOn")),
+      )}`,
       `当前时间：${this.ctx.now().toISOString()}`,
       input.autonomy !== null
         ? "这次思考和收尾文字只记入自己的活动。想独处时可以安静结束，把心情留在私下；只有此刻确实想把某件事告诉对方，才另用主动分享工具发消息。"
-        : input.dialogueMode === "story"
+        : phoneReply
+          ? "使用纯口语短消息回应。不要输出动作、场景叙述、心理旁白、星号动作或舞台演出标记。"
+          : input.dialogueMode === "story"
           ? input.storyContinue === true
             ? STORY_AUTO_CONTINUE_PROMPT_TEXT
             : STORY_MODE_PROMPT_TEXT
           : promptPresetItems.length > 0
             ? "直接回应眼前的话。对话预设提供表达偏好，以当前事实、角色设定和用户本轮的明确要求为先。"
-            : "直接回应眼前的话。平常聊天可以只有台词，意思说完就停。确有动作值得让对方看见时，用星号标出。最近已反复出现的姿态和话尾可以省去，别换个近义词再演一遍。对方要听原话、约好的暗号，或人物有意重申自己的立场时，可以照说。",
+            : "直接回应眼前的话，意思说完就停。最近已反复出现的姿态和话尾可以省去，别换个近义词再演一遍。对方要听原话、约好的暗号，或人物有意重申自己的立场时，可以照说。",
     ];
-    if (input.autonomy === null) {
+    if (sceneReply) {
+      turnRequiredLines.push(SCENE_REPLY_FORMAT_PROMPT_TEXT);
+      if (input.dialogueMode === "story") {
+        turnRequiredLines.push("故事中引号外的客观叙述按旁白处理。书名用书名号，旁白中的普通词语无需加引号。");
+      }
       const sceneFeatureActive =
         resolvedPreset !== null
           ? resolvedPreset.hasAnySceneFeatureForGuardrails
@@ -515,6 +515,9 @@ export class ConversationPromptBuilder {
           }
         }
         if (writableSceneOutput) {
+          if (resolvedPreset === null || resolvedPreset.enabledBuiltinGroups.has("present_and_spatial")) {
+            turnRequiredLines.push("角色未说出口的真实想法只记入场景账本 present[].subtext。");
+          }
           turnRequiredLines.push(
             ...buildSceneOutputInstructions(
               resolvedPreset,
@@ -598,35 +601,39 @@ export class ConversationPromptBuilder {
         turnRequiredLines.push(input.reflectionContext);
       }
     }
-    if (input.outfitBrief !== null) {
-      const outfit = input.outfitBrief;
-      turnRequiredLines.push(`今日穿搭（业务本地日期 ${outfit.localDate}）：`);
-      if (outfit.current === null) {
-        turnRequiredLines.push("当前没有已选择的服饰，桌面使用角色默认呈现。");
-      } else {
-        turnRequiredLines.push(
-          `当前穿着：${outfit.current.name}（id=${outfit.current.outfitId}）。`,
-        );
-      }
-      if (outfit.reviewedToday) {
-        turnRequiredLines.push(
-          "今天已完成穿搭决定；如当前活动安排确有需要，可以换一套，仍通过 state_update 提交 outfitId。",
-        );
-      } else {
-        turnRequiredLines.push(
-          "今天还没有完成穿搭决定。请结合当天安排从衣柜选择一套，继续穿当前服饰也要提交当前 ID；调用 state_update，在 patch 中提供 outfitId，后端会写入今天日期。",
-        );
-      }
+    const attire = input.sceneLedger?.state.roleAttire;
+    const current = input.outfitBrief?.current;
+    const anchor = current ? `${current.name}：${current.description ?? current.name}` : null;
+    if (attire?.state === "nude") {
+      turnRequiredLines.push(`【当前在身着装】无衣物${attire.occlusionNote ? `，遮挡：${attire.occlusionNote}` : ""}`);
+    } else if (attire?.state === "modified" || attire?.state === "custom") {
+      turnRequiredLines.push(`【当前在身着装】${attire.effectiveClothing}`);
+    } else if (anchor) {
+      turnRequiredLines.push(`【当前在身着装】${anchor}`);
     }
-    if (input.dialogueMode === "story") {
-      turnRequiredLines.push("故事正文中，人物实际说出口的话用中文双引号“”括住；动作、环境和内心叙述用普通正文，书名用书名号。不要用引号装饰旁白中的普通词语。");
+    if (anchor && (attire?.state === "modified" || attire?.state === "nude")) {
+      turnRequiredLines.push(`【原套装部件备查（当前并未完整穿在身上）】${anchor}`);
     }
-    if (input.inlinePerformance !== undefined && input.inlinePerformance !== null) {
-      const { sprites, voiceEmotion, ttsEngine } = input.inlinePerformance;
+    if (attire?.hairAndBodyDelta) {
+      turnRequiredLines.push(`当前发型与体表变化：${attire.hairAndBodyDelta}`);
+    }
+    if (sceneReply && (resolvedPreset?.enabledBuiltinGroups.has("present_and_spatial") ?? input.sceneLedger?.enabled)) {
+      turnRequiredLines.push("主角色着装变化写入 roleAttire。完整穿着用 intact，局部穿脱用 modified，衣柜外临时装用 custom，全无衣物用 nude。modified 和 custom 的 effectiveClothing 只写此刻在身的最终状态。遮挡写 occlusionNote，持续发型和体表写 hairAndBodyDelta。");
+    }
+    const hasOutfitTag = sceneReply && (input.outfitBrief?.items.length ?? 0) > 0;
+    const inlinePerf = sceneReply ? (input.inlinePerformance ?? null) : null;
+    const hasSpriteOrVoiceTag = Boolean(inlinePerf && (inlinePerf.sprites.length > 0 || inlinePerf.voiceEmotion));
+    if (hasOutfitTag || hasSpriteOrVoiceTag) {
+      turnRequiredLines.push(
+        "本轮可在句段正文前输出演出标记；系统会在展示、保存和后续输入前剥离，用户看不到标记，也不要解释标记本身。",
+      );
+    }
+    if (hasOutfitTag) {
+      turnRequiredLines.push("换上衣柜套装时，在对应正文前使用 [[nd:outfit=服饰ID或唯一名称]]，可以同标记附加 sprite。");
+    }
+    if (inlinePerf !== null) {
+      const { sprites, voiceEmotion, ttsEngine } = inlinePerf;
       if (sprites.length > 0 || voiceEmotion) {
-        turnRequiredLines.push(
-          "本轮可在句段正文前输出演出标记；系统会在展示、保存和后续输入前剥离，用户看不到标记，也不要解释标记本身。",
-        );
         if (sprites.length > 0) {
           const list = sprites
             .map((sprite) => `${sprite.displayName}（id=${sprite.assetId}）`)
@@ -699,18 +706,17 @@ export class ConversationPromptBuilder {
 }
 
 interface OutfitBrief {
-  localDate: string;
-  reviewedToday: boolean;
   current: {
     outfitId: string;
     name: string;
+    description: string | null;
     /** DL-206：当前服饰可用差分，用于主对话内联演出提示。 */
     sprites: Array<{ assetId: string; displayName: string }>;
   } | null;
   items: Array<{
     outfitId: string;
     name: string;
-    description: string | null;
+    sprites: Array<{ assetId: string; displayName: string }>;
   }>;
 }
 
@@ -870,8 +876,9 @@ function buildSceneOutputInstructions(
     sample.timeAndScene = { storyTime: "傍晚", location: "书房", fixedAppearance: "靠窗有一张桌子" };
   }
   if (allowBuiltin("present_and_spatial")) {
+    sample.roleAttire = { state: "modified", effectiveClothing: "仍穿白衬衫", hairAndBodyDelta: "已扎高马尾" };
     sample.upsertPresent = [
-      { name: "角色名", kind: "role", position: "窗边", appearanceDelta: "头发已扎成高马尾，已脱下开衫" },
+      { name: "角色名", kind: "role", position: "窗边" },
       { name: "用户", kind: "protagonist" },
     ];
     sample.spatialRelations = "隔着书桌";
@@ -921,7 +928,7 @@ function buildSceneOutputInstructions(
     rules.push(
       "present / upsertPresent 必须是对象数组（每项带 name，present.kind 只用 role、protagonist 或 npc；upsertPresent 只修改或新增提及的人并保留其余人，可用 removePresentNames 移除离场人）",
       "用 upsertPresent 按姓名更新。appearanceDelta 写轮末仍有效的发型及穿着变化，action 写拨发、系扣等这一刻的动作。愿望、假设、遮挡不改变造型。脱下衣物后，如有明确去向，将其写入 holding 或 spatialRelations",
-      '未变时省略 appearanceDelta。发生变化时写齐此人仍有效的全部差异，例如已扎高马尾且脱下开衫，穿回开衫后只保留高马尾。全部恢复默认才写空字符串 ""',
+      '主角色的持续造型使用 roleAttire。其他人物未变时省略 appearanceDelta；发生变化时写齐仍有效的差异，全部恢复默认才写空字符串 ""',
     );
   }
   if (allowBuiltin("character_profiles")) {

@@ -10,6 +10,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { createBackendApp, listen } from "../../src/bootstrap/app.js";
 import { CoplayBatches } from "../../src/application/extensions/coplay-batches.js";
 import { ExtensionHost, type Notice } from "../../src/application/extensions/extension-host.js";
+import { ModelRequestFailedError } from "../../src/domain/errors.js";
 import type { ModelEvent } from "../../src/domain/model.js";
 import { createFixtureWithModel, GatedChatModel, ScriptedChatModel } from "../fixtures/conversation-fixture.js";
 import { seedLegacyPresetAssistant } from "../fixtures/legacy-role-fixture.js";
@@ -485,7 +486,7 @@ test("扩展已写入并调用后回复失败，原消息补答显示回执且�
   const model = new ScriptedChatModel([
     event("app_extension_upsert", source("receipt","v1")), event("ext_receipt__hello",{}),
     event("task_finish",{status:"completed",endReason:"验证完成"}),
-    () => { throw Error("model connection closed"); },
+    () => { throw new ModelRequestFailedError("模型流中断", { phase: "stream" }); },
     request => {
       assert.deepEqual(request.tools, []);
       const evidence = JSON.stringify(request.messages);

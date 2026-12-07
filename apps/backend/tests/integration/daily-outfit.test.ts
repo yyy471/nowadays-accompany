@@ -3,9 +3,14 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { createBackendApp } from "../../src/bootstrap/app.js";
 import type { ModelEvent } from "../../src/domain/model.js";
+import { SceneLedgerStore } from "../../src/storage/conversation/scene-ledger-store.js";
+import { createEmptyWindowSceneState, roleAttireSchema } from "../../src/domain/scene-ledger.js";
+import { DailyOutfitCoordinator, parseDailyOutfitSelection } from "../../src/application/conversation/daily-outfit-coordinator.js";
+import { ModelBindingResolver } from "../../src/application/resources/model-binding-resolver.js";
 import {
   createFixture,
   ScriptedChatModel,
+  withStorage,
   type Fixture,
 } from "../fixtures/conversation-fixture.js";
 
@@ -52,71 +57,193 @@ async function importOutfit(
   })).outfitId;
 }
 
-test("the first decision of the day sees the wardrobe and registers the date", { timeout: 60_000 }, async () => {
+test("cold start picks daily clothes before replying and preserves the story's outfit", { timeout: 60_000 }, async () => {
   const clock = { now: new Date("2026-11-08T01:00:00.000Z") };
-  let blackId = "";
-  let whiteId = "";
-  const fixture = createFixture(
-    [
-      (request) => {
-        const turn = request.turnContext ?? "";
-        assert.match(turn, /今日穿搭（业务本地日期 2026-11-08）/);
-        assert.match(request.system, /黑白长裙/);
-        assert.match(request.system, /白色针织裙/);
-        assert.match(request.system, /日常外出/);
-        assert.match(turn, /今天还没有完成穿搭决定/);
-        assert.match(turn, /当前没有已选择的服饰/);
-        return toolCall("wire-outfit-first", "state_update", {
-          patch: { outfitId: blackId, mood: "愉快" },
-        });
-      },
-      reply("今天穿黑白长裙。"),
-      (request) => {
-        const turn = request.turnContext ?? "";
-        assert.match(turn, /今天已完成穿搭决定/);
-        assert.match(turn, /当前穿着：黑白长裙/);
-        assert.match(turn, /业务本地日期 2026-11-08/);
-        return toolCall("wire-outfit-switch", "state_update", {
-          patch: { outfitId: whiteId },
-        });
-      },
-      reply("换上白色针织裙。"),
-      (request) => {
-        const turn = request.turnContext ?? "";
-        assert.match(turn, /业务本地日期 2026-11-09/);
-        assert.match(turn, /今天还没有完成穿搭决定/);
-        assert.match(turn, /当前穿着：白色针织裙/);
-        return reply("新的一天，先继续穿这一套。");
-      },
-    ],
-    { now: () => clock.now },
-  );
+  const fixture = createFixture([], { now: () => clock.now });
+  let restarted: ReturnType<typeof createBackendApp> | undefined;
   try {
-    blackId = await importOutfit(fixture, "黑白长裙", "日常外出");
-    whiteId = await importOutfit(fixture, "白色针织裙", "居家");
+    const raincoat = await importOutfit(fixture, "雨衣", "黄色防水外套");
+    const sweater = await importOutfit(fixture, "毛衣", "蓝色针织");
+    const coat = await importOutfit(fixture, "大衣");
+    await importOutfit(fixture, "睡衣");
+    fixture.app.services.roles.setState(fixture.roleId, {
+      state: { outfitId: raincoat, outfitReviewedOn: "2026-11-07" },
+    });
+    withStorage(fixture, storage => {
+      new SceneLedgerStore(storage.business.db, fixture.roleId).saveWindowState({
+        windowId: fixture.windowId,
+        now: clock.now.toISOString(),
+        state: {
+          ...createEmptyWindowSceneState("story"),
+          roleAttire: roleAttireSchema.parse({ baseOutfitId: raincoat }),
+        },
+      });
+    });
+    await fixture.app.close();
 
-    submit(fixture, "今天穿什么？");
-    await fixture.app.conversation.waitForIdle(fixture.roleId);
-    let state = fixture.app.services.roles.getState(fixture.roleId).state;
-    assert.equal(state.outfitId, blackId);
+    const model = new ScriptedChatModel([
+      (request) => {
+        assert.equal(request.maxOutputTokens, 256);
+        assert.deepEqual(request.tools, []);
+        assert.match(JSON.stringify(request.messages), /毛衣/);
+        return reply(JSON.stringify({ outfitId: sweater }));
+      },
+      (request) => {
+        assert.match(request.turnContext ?? "", /当前在身着装】雨衣/);
+        assert.doesNotMatch(`${request.system}\n${request.turnContext ?? ""}`, /毛衣|大衣|睡衣/);
+        return toolCall("wardrobe", "wardrobe_list", {});
+      },
+      (request) => {
+        const text = JSON.stringify(request.messages);
+        assert.match(text, /雨衣/);
+        assert.match(text, /毛衣/);
+        assert.ok(text.includes(coat));
+        assert.match(text, /睡衣/);
+        assert.match(text, /\\"sprites\\":\[/);
+        return reply("“我们接着走吧。”");
+      },
+    ]);
+    restarted = createBackendApp(fixture.app.config, {
+      disableMemoryRuntime: true, now: () => clock.now, modelPortFactory: () => model,
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    restarted.conversation.submitMessage(fixture.roleId, fixture.windowId, {
+      content: "继续刚才的剧情，衣柜里还有哪些衣服？", submissionId: randomUUID(), sourcePlatform: "nowadays",
+    });
+    for (let attempt = 0; model.requests.length < 3 && attempt < 200; attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    await restarted.conversation.waitForIdle(fixture.roleId);
+    const state = restarted.services.roles.getState(fixture.roleId).state;
+    assert.equal(state.outfitId, sweater);
     assert.equal(state.outfitReviewedOn, "2026-11-08");
-    assert.equal(state.mood, "愉快");
-
-    submit(fixture, "换一套吧。");
-    await fixture.app.conversation.waitForIdle(fixture.roleId);
-    state = fixture.app.services.roles.getState(fixture.roleId).state;
-    assert.equal(state.outfitId, whiteId);
-    assert.equal(state.outfitReviewedOn, "2026-11-08");
-
-    clock.now = new Date("2026-11-09T01:00:00.000Z");
-    submit(fixture, "早上好。");
-    await fixture.app.conversation.waitForIdle(fixture.roleId);
-    state = fixture.app.services.roles.getState(fixture.roleId).state;
-    assert.equal(state.outfitId, whiteId, "未提交新决定时保留原服饰");
-    assert.equal(state.outfitReviewedOn, "2026-11-08");
+    const list = restarted.services.messages.list(fixture.roleId, fixture.windowId, 0, 50);
+    assert.equal(list.segments[0]?.outfitId, raincoat);
+    assert.equal(model.requests.length, 3);
+    const calls = restarted.roleAccess.withStore(fixture.roleId, storage =>
+      storage.business.db.prepare("SELECT execution_id, purpose, status FROM model_calls WHERE purpose = 'autonomous'").all());
+    assert.deepEqual(calls, [{ execution_id: null, purpose: "autonomous", status: "succeeded" }]);
   } finally {
+    await restarted?.close();
     await fixture.close();
   }
+});
+
+test("morning checks after a clock jump claim one call and respect the lease", async () => {
+  const clock = { now: new Date("2026-11-08T22:30:00.000Z") };
+  const fixture = createFixture([], { now: () => clock.now });
+  let daily: DailyOutfitCoordinator | undefined;
+  try {
+    const next = await importOutfit(fixture, "晨间外套");
+    const prior = await importOutfit(fixture, "昨天的外套");
+    fixture.app.services.roles.setState(fixture.roleId, { state: { outfitId: prior, outfitReviewedOn: "2026-11-08" } });
+    const model = new ScriptedChatModel([reply(JSON.stringify({ outfitId: next }))]);
+    let admitted = false;
+    let releases = 0;
+    daily = new DailyOutfitCoordinator({
+      access: fixture.app.roleAccess,
+      bindings: new ModelBindingResolver(fixture.app.appStore, fixture.app.roleAccess),
+      model: () => model,
+      claim: () => ({ admitted, release: () => { releases += 1; } }),
+      candidates: () => [fixture.roleId],
+      canStart: () => true, isChatRunning: () => false, timeZone: "Asia/Shanghai", now: () => clock.now,
+      changed: () => undefined, idle: () => undefined, onModelCallFinished: () => undefined,
+    });
+    daily.checkMorning();
+    assert.equal(daily.isBusy(fixture.roleId), false);
+    clock.now = new Date("2026-11-08T23:20:00.000Z");
+    daily.checkMorning();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(model.requests.length, 0, "维护期租约拒绝时不消费模型调用");
+    admitted = true;
+    daily.checkMorning();
+    daily.checkMorning();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    daily.checkMorning();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(model.requests.length, 1);
+    assert.equal(releases, 1);
+    assert.equal(fixture.app.services.roles.getState(fixture.roleId).state.outfitId, next);
+  } finally {
+    await daily?.close();
+    await fixture.close();
+  }
+});
+
+test("选衣请求被取消后，同日恢复仍可重新完成选衣并去重", async () => {
+  const clock = { now: new Date("2026-11-08T23:20:00.000Z") };
+  const fixture = createFixture([], { now: () => clock.now });
+  let daily: DailyOutfitCoordinator | undefined;
+  try {
+    const prior = await importOutfit(fixture, "昨天的外套");
+    const next = await importOutfit(fixture, "今天的毛衣");
+    fixture.app.services.roles.setState(fixture.roleId, {
+      state: { outfitId: prior, outfitReviewedOn: "2026-11-08" },
+    });
+    let startedResolve: (() => void) | undefined;
+    const firstStarted = new Promise<void>(resolve => { startedResolve = resolve; });
+    let callCount = 0;
+    let releases = 0;
+    const model = {
+      async *stream(request: { signal?: AbortSignal }) {
+        callCount += 1;
+        if (callCount === 1) {
+          startedResolve?.();
+          await new Promise<void>((_resolve, reject) => {
+            request.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+          });
+          return;
+        }
+        yield { type: "text_delta" as const, text: JSON.stringify({ outfitId: next }) };
+        yield { type: "completed" as const, stopReason: "stop" as const };
+      },
+    };
+    daily = new DailyOutfitCoordinator({
+      access: fixture.app.roleAccess,
+      bindings: new ModelBindingResolver(fixture.app.appStore, fixture.app.roleAccess),
+      model: () => model,
+      claim: () => ({ admitted: true, release: () => { releases += 1; } }),
+      candidates: () => [fixture.roleId],
+      canStart: () => true, isChatRunning: () => false, timeZone: "Asia/Shanghai", now: () => clock.now,
+      changed: () => undefined, idle: () => undefined, onModelCallFinished: () => undefined,
+    });
+    daily.request(fixture.roleId);
+    await firstStarted;
+    await daily.cancel(fixture.roleId);
+    assert.equal(releases, 1);
+    assert.equal(callCount, 1);
+    assert.equal(fixture.app.services.roles.getState(fixture.roleId).state.outfitReviewedOn, "2026-11-08");
+
+    daily.request(fixture.roleId);
+    daily.checkMorning();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(callCount, 2);
+    assert.equal(releases, 2);
+    const state = fixture.app.services.roles.getState(fixture.roleId).state;
+    assert.equal(state.outfitId, next);
+    assert.equal(state.outfitReviewedOn, "2026-11-09");
+
+    daily.request(fixture.roleId);
+    daily.checkMorning();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(callCount, 2);
+  } finally {
+    await daily?.close();
+    await fixture.close();
+  }
+});
+
+test("parseDailyOutfitSelection 兼容代码块、附带说明及唯一服饰名回落", () => {
+  const outfits = [
+    { outfitId: "id-1", name: "毛衣" },
+    { outfitId: "id-2", name: "常服" },
+    { outfitId: "id-3", name: "常服" },
+  ];
+  assert.equal(parseDailyOutfitSelection('{"outfitId":"id-1"}', outfits), "id-1");
+  assert.equal(parseDailyOutfitSelection('```json\n{"outfitId":"id-2"}\n```', outfits), "id-2");
+  assert.equal(parseDailyOutfitSelection('我今天穿这身：\n{"outfitId":"毛衣"}\n好吗？', outfits), "id-1");
+  assert.equal(parseDailyOutfitSelection('{"outfitId":"常服"}', outfits), undefined);
+  assert.equal(parseDailyOutfitSelection("随便说说", outfits), undefined);
 });
 
 test("state_update rejects foreign or missing outfits and lets the model retry", { timeout: 60_000 }, async () => {
@@ -193,7 +320,7 @@ test("outfit date follows the round start across local midnight", { timeout: 60_
   const fixture = createFixture(
     [
       (request) => {
-        assert.match(request.turnContext ?? "", /业务本地日期 2026-11-08/);
+        assert.match(request.turnContext ?? "", /2026-11-08T15:59:58/);
         // 模拟模型决策期间跨过本地零点，登记仍使用本轮开始日期。
         clock.now = new Date("2026-11-08T16:00:02.000Z");
         return toolCall("wire-outfit-midnight", "state_update", {
@@ -203,8 +330,7 @@ test("outfit date follows the round start across local midnight", { timeout: 60_
       reply("跨零点前决定好了。"),
       (request) => {
         const turn = request.turnContext ?? "";
-        assert.match(turn, /业务本地日期 2026-11-09/);
-        assert.match(turn, /今天还没有完成穿搭决定/);
+        assert.match(turn, /当前在身着装】黑白长裙/);
         return reply("早上好。");
       },
     ],
@@ -272,8 +398,7 @@ test("submitting the current outfit again registers today's decision", { timeout
     [
       (request) => {
         const turn = request.turnContext ?? "";
-        assert.match(turn, /今天还没有完成穿搭决定/);
-        assert.match(turn, /当前穿着：黑白长裙/);
+        assert.match(turn, /当前在身着装】黑白长裙/);
         return toolCall("wire-outfit-continue", "state_update", {
           patch: { outfitId },
         });

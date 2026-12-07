@@ -140,6 +140,8 @@ export interface ModelRequest {
   signal?: AbortSignal;
   /** 生成请求被提供方接收。可流式离线适配器也可显式通知。 */
   onAccepted?: () => void;
+  onStreamEvent?: () => void;
+  onOutboundRoute?: (routing: { route: "proxy" | "direct"; routeSource?: string }) => void;
 }
 
 export interface ModelUsage {
@@ -147,6 +149,8 @@ export interface ModelUsage {
   cachedTokens?: number;
   outputTokens?: number;
   cacheCreationTokens?: number;
+  reasoningTokens?: number;
+  visibleOutputTokens?: number;
 }
 
 export type ModelEvent =

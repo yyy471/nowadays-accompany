@@ -41,6 +41,38 @@ export const BUILTIN_SCENE_GROUP_LABELS: Record<BuiltinSceneGroupKey, string> = 
 const MAX_WINDOW_RULES = 20;
 const MAX_NOTES = 10;
 
+function normalizeRoleAttire(
+  attire: WindowSceneState['roleAttire']
+): WindowSceneState['roleAttire'] {
+  if (!attire) return undefined;
+  const attireState =
+    attire.state === 'modified' || attire.state === 'custom' || attire.state === 'nude'
+      ? attire.state
+      : 'intact';
+  const baseOutfitId = attire.baseOutfitId ? trim(attire.baseOutfitId) || null : null;
+  const effectiveClothing =
+    attireState === 'intact' || attireState === 'nude' ? '' : trim(attire.effectiveClothing ?? '');
+  const occlusionNote =
+    attireState === 'intact' ? '' : trim(attire.occlusionNote ?? '');
+  const hairAndBodyDelta = trim(attire.hairAndBodyDelta ?? '');
+  if (
+    attireState === 'intact' &&
+    baseOutfitId === null &&
+    !effectiveClothing &&
+    !occlusionNote &&
+    !hairAndBodyDelta
+  ) {
+    return undefined;
+  }
+  return {
+    state: attireState,
+    baseOutfitId,
+    effectiveClothing,
+    occlusionNote,
+    hairAndBodyDelta,
+  };
+}
+
 const trim = (value: string): string => value.trim();
 
 /** 按对话模式创建空账本：故事模式默认剧情时钟，普通聊天默认实时时钟。 */
@@ -90,7 +122,9 @@ function cloneCustomMap(
 
 /** 逐层复制，避免草稿编辑改到已保存的账本对象。 */
 export function cloneWindowSceneState(state: WindowSceneState): WindowSceneState {
+  const roleAttire = normalizeRoleAttire(state.roleAttire);
   return {
+    ...(roleAttire ? { roleAttire } : {}),
     timeAndScene: { ...state.timeAndScene },
     present: state.present.map(entry => ({ ...entry })),
     spatialRelations: state.spatialRelations,
@@ -215,7 +249,9 @@ export function normalizeWindowSceneStateForSave(
     const val = trim(state.capturedBlocks![id] ?? '');
     if (val) capturedBlocks[id] = val;
   }
+  const roleAttire = normalizeRoleAttire(state.roleAttire);
   return {
+    ...(roleAttire ? { roleAttire } : {}),
     timeAndScene: {
       clockMode: clockModeOf(state.timeAndScene.clockMode),
       storyTime: trim(state.timeAndScene.storyTime),
@@ -254,7 +290,7 @@ export function hasBuiltinGroupContent(
       return Boolean(trim(t.storyTime) || trim(t.location) || trim(t.subLocation) || trim(t.weather) || trim(t.lightingAndEnv) || trim(t.fixedAppearance));
     }
     case 'present_and_spatial':
-      return state.present.length > 0 || Boolean(trim(state.spatialRelations));
+      return Boolean(normalizeRoleAttire(state.roleAttire)) || state.present.length > 0 || Boolean(trim(state.spatialRelations));
     case 'character_profiles':
       return state.characterProfiles.length > 0;
     case 'goals':

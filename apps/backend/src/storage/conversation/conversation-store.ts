@@ -92,6 +92,8 @@ interface MessageRow {
 }
 
 interface SegmentRow {
+  reply_dialogue_mode?: DialogueMode | null;
+  message_content?: string;
   segment_id: string;
   message_id: string;
   window_id: string;
@@ -185,6 +187,7 @@ export interface CommitConversationInput {
   executionId: string;
   content: string;
   statePatch: Record<string, unknown>;
+  sceneOutfitId?: string;
   countsAsConversationRound?: boolean;
   taskDecision?: CommitConversationTaskDecision | null;
   /** DL-206：主对话内联演出标签解析得到的差分／语音绑定。 */
@@ -214,6 +217,7 @@ export interface SegmentAnnotationInput {
 export interface InlinePerformanceDirectiveInput {
   offset: number;
   sprite?: string;
+  outfit?: string;
   voice?: string;
 }
 
@@ -234,7 +238,7 @@ export interface CommitConversationResult {
 }
 
 export interface InterruptExecutionInput {
-  reportReceiptsImmediately?: boolean;
+  autoRetryPending?: boolean;
   executionId: string;
   partialText: string;
   status: "superseded" | "failed" | "paused";
@@ -1244,8 +1248,9 @@ export class ConversationStore {
   listMessageSegments(messageId: string): MessageSegmentRecord[] {
     const rows = this.db
       .prepare(
-        `SELECT s.* FROM message_segments s
+        `SELECT s.*, e.dialogue_mode AS reply_dialogue_mode FROM message_segments s
            JOIN messages m ON m.message_id = s.message_id
+           LEFT JOIN executions e ON e.execution_id = m.execution_id
            JOIN windows w ON w.window_id = m.window_id
           WHERE s.message_id = ? AND w.role_id = ?
             AND m.deleted_at IS NULL
@@ -1255,11 +1260,12 @@ export class ConversationStore {
     return rows.map(mapSegment);
   }
 
-  getSegment(windowId: string, segmentId: string): MessageSegmentRecord {
+  getSegment(windowId: string, segmentId: string): MessageSegmentRecord & { coversMessage: boolean } {
     const row = this.db
       .prepare(
-        `SELECT s.* FROM message_segments s
+        `SELECT s.*, m.content AS message_content, e.dialogue_mode AS reply_dialogue_mode FROM message_segments s
            JOIN messages m ON m.message_id = s.message_id
+           LEFT JOIN executions e ON e.execution_id = m.execution_id
            JOIN windows w ON w.window_id = s.window_id
           WHERE s.segment_id = ? AND s.window_id = ? AND w.role_id = ?
             AND m.deleted_at IS NULL`,
@@ -1268,7 +1274,7 @@ export class ConversationStore {
     if (!row) {
       throw new MessageSegmentNotFoundError(windowId, segmentId);
     }
-    return mapSegment(row);
+    return { ...mapSegment(row), coversMessage: row.start_offset === 0 && row.text === row.message_content };
   }
 
   listMessageSegmentsForMessages(
@@ -1281,8 +1287,9 @@ export class ConversationStore {
     const placeholders = messageIds.map(() => "?").join(", ");
     const rows = this.db
       .prepare(
-        `SELECT s.* FROM message_segments s
+        `SELECT s.*, e.dialogue_mode AS reply_dialogue_mode FROM message_segments s
            JOIN messages m ON m.message_id = s.message_id
+           LEFT JOIN executions e ON e.execution_id = m.execution_id
            JOIN windows w ON w.window_id = m.window_id
           WHERE s.window_id = ? AND w.role_id = ?
             AND m.deleted_at IS NULL
@@ -1319,18 +1326,22 @@ export class ConversationStore {
   getAwaitingReply(windowId: string) {
     const row = this.db.prepare(`SELECT e.execution_id AS executionId, m.message_id AS messageId,
       (SELECT json_extract(s.payload_json,'$.receiptSummary') FROM execution_stream_events s
-        WHERE s.execution_id=e.execution_id AND s.event_type='execution_started' LIMIT 1) AS receipt
+        WHERE s.execution_id=e.execution_id AND s.event_type='execution_started' LIMIT 1) AS receipt,
+      (SELECT CASE WHEN s.event_type='tool_started' THEN 'tool'
+          ELSE json_extract(s.payload_json,'$.stage') END FROM execution_stream_events s
+        WHERE s.execution_id=e.execution_id AND s.event_type IN ('model_call_status','tool_started')
+        ORDER BY s.stream_event_id DESC LIMIT 1) AS stage
       FROM messages m JOIN executions e ON e.execution_id = m.claimed_by_execution_id
       WHERE e.role_id = ? AND e.window_id = ? AND m.window_id = e.window_id
         AND e.status = 'running' AND m.sender = 'user' AND m.processed_by_execution_id IS NULL
         AND m.deleted_at IS NULL
-      ORDER BY m.sequence DESC LIMIT 1`).get(this.roleId, windowId) as { executionId: string; messageId: string; receipt: string | null } | undefined;
-    return row ? {executionId:row.executionId, messageId:row.messageId, ...(row.receipt ? {receiptSummary:row.receipt} : {})} : null;
+      ORDER BY m.sequence DESC LIMIT 1`).get(this.roleId, windowId) as { executionId: string; messageId: string; receipt: string | null; stage: string | null } | undefined;
+    return row ? {executionId:row.executionId, messageId:row.messageId, ...(row.receipt ? {receiptSummary:row.receipt} : {}), ...(row.stage ? {stage:row.stage} : {})} : null;
   }
 
-  getFailedReply(windowId: string): FailedReply | null {
+  getFailedReply(windowId: string, includeDelivered = false): FailedReply | null {
     // 先选窗口最后一条用户消息，再检查领取状态。发了新话、已答或正在重试时旧按钮自然失效。
-    const row = this.db.prepare(`
+    const stored = this.db.prepare(`
       WITH latest AS (
         SELECT m.* FROM messages m JOIN windows w ON w.window_id = m.window_id
          WHERE m.window_id = ? AND w.role_id = ? AND m.sender = 'user'
@@ -1340,13 +1351,23 @@ export class ConversationStore {
       SELECT m.message_id AS messageId, e.execution_id AS executionId,
              COALESCE((SELECT json_extract(payload_json, '$.errorCode') FROM execution_stream_events
                WHERE execution_id = e.execution_id AND event_type = 'execution_failed'
-               ORDER BY stream_event_id DESC LIMIT 1), 'EXECUTION_FAILED') AS errorCode
+               ORDER BY stream_event_id DESC LIMIT 1), 'EXECUTION_FAILED') AS errorCode,
+             (SELECT json_extract(payload_json, '$.modelErrorReason') FROM execution_stream_events
+               WHERE execution_id=e.execution_id AND event_type='execution_failed'
+               ORDER BY stream_event_id DESC LIMIT 1) AS modelErrorReason,
+             (SELECT json_extract(payload_json, '$.autoRetryPending') FROM execution_stream_events
+               WHERE execution_id=e.execution_id AND event_type='execution_failed'
+               ORDER BY stream_event_id DESC LIMIT 1) AS autoRetryPending
         FROM latest m JOIN executions e ON e.execution_id = m.execution_id
        WHERE e.role_id = ? AND e.window_id = m.window_id AND e.status = 'failed'
-         AND m.processed_by_execution_id IS NULL AND m.claimed_by_execution_id IS NULL
+         AND (m.processed_by_execution_id IS NULL OR (? AND m.status='receipt_delivered'))
+         AND m.claimed_by_execution_id IS NULL
          AND m.status <> 'transfer_interrupted' AND m.submission_id IS NOT NULL
-    `).get(windowId, this.roleId, this.roleId) as FailedReply | undefined;
-    if (!row) return null;
+    `).get(windowId, this.roleId, this.roleId, includeDelivered ? 1 : 0) as (Omit<FailedReply, "autoRetryPending"> & { autoRetryPending?: number | null }) | undefined;
+    if (!stored) return null;
+    const { autoRetryPending, modelErrorReason, ...identity } = stored;
+    const row: FailedReply = { ...identity, ...(autoRetryPending ? { autoRetryPending: true } : {}),
+      ...(modelErrorReason ? { modelErrorReason } : {}) };
     // 多次补答失败仍显示原执行的回执。只读取已保存的事实，不把模型拟写的结束原因当作结果。
     const source = this.savedReplyToolSource(row.executionId) ?? row.executionId;
     const { count } = this.db.prepare(`SELECT count(*) AS count FROM tool_calls c
@@ -1378,6 +1399,21 @@ export class ConversationStore {
       if (last?.result) receiptSummary += `工具返回：${last.result}`;
     }
     return { ...row, receiptSummary };
+  }
+
+  wasReplyRetry(executionId: string): boolean {
+    return this.db.prepare(`SELECT 1 FROM execution_stream_events
+      WHERE execution_id=? AND role_id=? AND event_type='execution_started'
+        AND json_type(payload_json, '$.replyRetryOf')='text' LIMIT 1`).get(executionId, this.roleId) !== undefined;
+  }
+
+  reopenDeliveredReply(executionId: string, windowId: string): void {
+    // 已持久交付的事实仍然可见，明确重试只重新排入原轮用户输入。
+    this.db.prepare(`UPDATE messages SET processed_by_execution_id=NULL
+      WHERE window_id=? AND execution_id=? AND processed_by_execution_id=?
+        AND sender='user' AND deleted_at IS NULL
+        AND EXISTS (SELECT 1 FROM messages WHERE window_id=? AND execution_id=? AND status='receipt_delivered')`)
+      .run(windowId, executionId, executionId, windowId, executionId);
   }
 
   /** 一次补答可多次失败，始终沿用最早已派发工具的执行及其真实回执。 */
@@ -1542,6 +1578,7 @@ export class ConversationStore {
     segments: readonly MessageSegmentRecord[],
     input: readonly InlinePerformanceDirectiveInput[],
     now: string,
+    baseOutfitId?: string | null,
   ): MessageSegmentRecord[] {
     if (segments.length === 0 || input.length === 0) {
       return [...segments];
@@ -1549,57 +1586,37 @@ export class ConversationStore {
     const directives = [...input].sort((a, b) => a.offset - b.offset);
     const update = this.db.prepare(
       `UPDATE message_segments
-          SET sprite_asset_id = ?,
-              voice_emotion = CASE
-                WHEN kind = 'speech' THEN COALESCE(voice_emotion, ?)
-                ELSE voice_emotion
-              END,
-              annotated_at = ?
-        WHERE segment_id = ? AND message_id = ? AND window_id = ?
-          AND annotated_at IS NULL`,
+          SET outfit_id = ?, home_asset_id = ?, sprite_asset_id = ?,
+              voice_emotion = ?, annotated_at = ?
+        WHERE segment_id = ? AND message_id = ? AND window_id = ?`,
     );
-    const select = this.db.prepare(
-      "SELECT * FROM message_segments WHERE segment_id = ?",
-    );
+    let directiveIndex = 0;
+    let outfitId = baseOutfitId === undefined ? segments[0]!.outfitId : baseOutfitId;
+    let homeAssetId = baseOutfitId === undefined ? segments[0]!.homeAssetId : this.homeAssetIdOf(outfitId);
+    let sprite: string | null = null;
+    let voice: string | null = null;
     const updated = new Map<string, MessageSegmentRecord>();
     for (const segment of segments) {
-      if (segment.annotatedAt !== null) {
-        continue;
-      }
-      let chosen: InlinePerformanceDirectiveInput | undefined;
-      for (const directive of directives) {
-        if (directive.offset >= segment.endOffset) {
-          break;
+      while (directiveIndex < directives.length && directives[directiveIndex]!.offset < segment.endOffset) {
+        const directive = directives[directiveIndex++]!;
+        if (directive.outfit !== undefined && this.outfitIdOf({ outfitId: directive.outfit }) !== null) {
+          if (outfitId !== directive.outfit) {
+            outfitId = directive.outfit;
+            homeAssetId = this.homeAssetIdOf(outfitId);
+            sprite = null;
+          }
         }
-        chosen = directive;
+        if (directive.sprite !== undefined) {
+          sprite = this.spriteBelongsToOutfit(directive.sprite, outfitId) ? directive.sprite : null;
+        }
+        if (directive.voice !== undefined) voice = directive.voice;
       }
-      if (chosen === undefined) {
-        continue;
-      }
-      // 提交或中断后，句段服饰可能与生成标签时不同，须按句段快照核对归属。
-      const sprite =
-        chosen.sprite !== undefined &&
-        this.spriteBelongsToOutfit(chosen.sprite, segment.outfitId)
-          ? chosen.sprite
-          : null;
-      const voice = chosen.voice ?? null;
-      if (sprite === null && voice === null) {
-        continue;
-      }
-      const result = update.run(
-        sprite,
-        voice,
-        now,
-        segment.segmentId,
-        messageId,
-        windowId,
-      );
-      if (result.changes > 0) {
-        updated.set(
-          segment.segmentId,
-          mapSegment(select.get(segment.segmentId) as SegmentRow),
-        );
-      }
+      if (directiveIndex === 0 && segment.outfitId === outfitId) continue;
+      const emotion = segment.kind === "speech" ? voice : null;
+      if (outfitId === segment.outfitId && sprite === null && emotion === null && segment.annotatedAt === null) continue;
+      const annotatedAt = directiveIndex > 0 ? segment.annotatedAt ?? now : null;
+      update.run(outfitId, homeAssetId, sprite, emotion, annotatedAt, segment.segmentId, messageId, windowId);
+      updated.set(segment.segmentId, { ...segment, outfitId, homeAssetId, spriteAssetId: sprite, voiceEmotion: emotion, annotatedAt });
     }
     return segments.map((segment) => updated.get(segment.segmentId) ?? segment);
   }
@@ -1610,9 +1627,16 @@ export class ConversationStore {
     content: string,
     outfitId: string | null,
     now: string,
-    { mode = "chat", streaming = false }: { mode?: DialogueMode; streaming?: boolean } = {},
+    {
+      mode = "chat",
+      streaming = false,
+      preserveOutfit = false,
+      breakOffsets = [],
+    }: { mode?: DialogueMode; streaming?: boolean; preserveOutfit?: boolean; breakOffsets?: readonly number[] } = {},
   ): MessageSegmentRecord[] {
-    const drafts = streaming ? settledMessageSegments(content, mode) : segmentMessage(content, mode);
+    const drafts = streaming
+      ? settledMessageSegments(content, mode, breakOffsets)
+      : segmentMessage(content, mode, breakOffsets);
     if (streaming && drafts.length === 0) {
       return [];
     }
@@ -1631,7 +1655,7 @@ export class ConversationStore {
         this.db.prepare("DELETE FROM message_segments WHERE message_id = ? AND ordinal >= ?")
           .run(messageId, retained);
       }
-      this.db.prepare(
+      if (!preserveOutfit) this.db.prepare(
         `UPDATE message_segments
             SET outfit_id = ?, home_asset_id = ?,
                 sprite_asset_id = CASE
@@ -1677,6 +1701,19 @@ export class ConversationStore {
     }
     const segments = this.listMessageSegments(messageId);
     return streaming ? segments.slice(retained) : segments;
+  }
+
+  private outfitBreakOffsets(
+    directives?: readonly InlinePerformanceDirectiveInput[],
+  ): number[] {
+    if (!directives || directives.length === 0) return [];
+    const offsets: number[] = [];
+    for (const directive of directives) {
+      if (directive.outfit !== undefined && this.outfitIdOf({ outfitId: directive.outfit }) !== null) {
+        offsets.push(directive.offset);
+      }
+    }
+    return offsets;
   }
 
   /** 句段服饰在回复落库时确定；没有对应服饰时为空，差分仍可后补。 */
@@ -1966,7 +2003,11 @@ export class ConversationStore {
           input.fullText,
           input.inlinePerformance?.outfitId ?? null,
           now,
-          { mode: this.getExecutionStoryContext(input.executionId).dialogueMode, streaming: true },
+          {
+            mode: this.getExecutionStoryContext(input.executionId).dialogueMode,
+            streaming: true,
+            breakOffsets: this.outfitBreakOffsets(input.inlinePerformance?.directives),
+          },
         );
         const segments = input.inlinePerformance === undefined
           ? inserted
@@ -2148,13 +2189,18 @@ export class ConversationStore {
           delayMs: input.batchDelayMs ?? null, now,
         });
       }
+      const breakOffsets = this.outfitBreakOffsets(input.inlinePerformance?.directives);
+      const inlineSwitch = breakOffsets.length > 0;
       const insertedSegments = this.insertMessageSegments(
         replyMessage.messageId,
         windowId,
         input.content,
-        this.outfitIdOf(nextState),
+        inlineSwitch && input.inlinePerformance
+          ? input.inlinePerformance.outfitId
+          : typeof input.statePatch.outfitId === "string" ? this.outfitIdOf(nextState)
+            : input.sceneOutfitId ?? this.outfitIdOf(nextState),
         now,
-        { mode: this.getExecutionStoryContext(input.executionId).dialogueMode },
+        { mode: this.getExecutionStoryContext(input.executionId).dialogueMode, preserveOutfit: inlineSwitch, breakOffsets },
       );
       const segments = input.inlinePerformance === undefined
         ? insertedSegments
@@ -2164,6 +2210,7 @@ export class ConversationStore {
             insertedSegments,
             input.inlinePerformance.directives,
             now,
+            inlineSwitch ? input.inlinePerformance.outfitId : undefined,
           );
       if (segments.length > 0) {
         this.appendStreamEventInternal({
@@ -2322,13 +2369,19 @@ export class ConversationStore {
             ...(this.timeZone === undefined ? {} : { timeZone: this.timeZone }),
             now,
           });
+          const breakOffsets = this.outfitBreakOffsets(input.inlinePerformance?.directives);
+          const inlineSwitch = breakOffsets.length > 0;
           const insertedSegments = this.insertMessageSegments(
             replyMessage.messageId,
             execution.windowId,
             input.partialText,
-            this.readCurrentOutfitId(),
+            input.inlinePerformance === undefined ? this.readCurrentOutfitId() : input.inlinePerformance.outfitId,
             now,
-            { mode: this.getExecutionStoryContext(input.executionId).dialogueMode },
+            {
+              mode: this.getExecutionStoryContext(input.executionId).dialogueMode,
+              preserveOutfit: inlineSwitch,
+              breakOffsets,
+            },
           );
           const segments = input.inlinePerformance === undefined
             ? insertedSegments
@@ -2338,6 +2391,7 @@ export class ConversationStore {
                 insertedSegments,
                 input.inlinePerformance.directives,
                 now,
+                inlineSwitch ? input.inlinePerformance.outfitId : undefined,
               );
           if (segments.length > 0) {
             this.appendStreamEventInternal({
@@ -2428,7 +2482,9 @@ export class ConversationStore {
       const failedReply = input.status === "failed" && execution.windowId !== null ? this.getFailedReply(execution.windowId) : null;
       // 补答失败或遇到不能重试的错误时，保留模型失败与半句，系统回执附在用户原消息下。
       const deliveredReceipt = failedReply?.executionId === input.executionId &&
-        (input.reportReceiptsImmediately || this.savedReplyToolSource(input.executionId)) ? failedReply.receiptSummary : undefined;
+        (input.autoRetryPending === false ||
+          (input.autoRetryPending === undefined && this.savedReplyToolSource(input.executionId) !== null))
+        ? failedReply.receiptSummary : undefined;
       if (deliveredReceipt && failedReply) {
         const handled = this.db.prepare(`SELECT message_id FROM messages WHERE execution_id=? AND sender='user'
           AND processed_by_execution_id IS NULL`).all(input.executionId) as {message_id: string}[];
@@ -2465,6 +2521,7 @@ export class ConversationStore {
                     ? {}
                     : { storyIntentId, triggerKind: "story_continue" }),
                   errorCode: input.errorCode ?? "EXECUTION_FAILED",
+                  ...(input.autoRetryPending && failedReply?.executionId === input.executionId ? { autoRetryPending: true } : {}),
                   ...(input.modelErrorReason ? { modelErrorReason: input.modelErrorReason } : {}),
                   ...(input.modelHttpStatus ? { modelHttpStatus: input.modelHttpStatus } : {}),
                   ...(failedReply?.executionId === input.executionId ? {
@@ -2560,7 +2617,7 @@ export class ConversationStore {
   }
 
   startModelCall(input: {
-    executionId: string;
+    executionId: string | null;
     resourceId: string;
     modelName: string;
     protocol: ModelProtocol;
@@ -2979,7 +3036,8 @@ export class ConversationStore {
         `UPDATE model_calls
             SET status = 'failed', error_code = 'PROCESS_INTERRUPTED',
                 finished_at = ?
-          WHERE role_id = ? AND status = 'running' AND execution_id IS NOT NULL`,
+          WHERE role_id = ? AND status = 'running'
+            AND (execution_id IS NOT NULL OR (batch_id IS NULL AND purpose = 'autonomous' AND call_kind = 'other'))`,
       )
       .run(now, this.roleId).changes;
   }
@@ -3423,6 +3481,7 @@ function mapSegment(row: SegmentRow): MessageSegmentRecord {
     windowId: row.window_id,
     ordinal: row.ordinal,
     kind: row.kind,
+    ...(row.reply_dialogue_mode ? { dialogueMode: row.reply_dialogue_mode } : {}),
     text: row.text,
     startOffset: row.start_offset,
     endOffset: row.end_offset,

@@ -21,7 +21,7 @@ export function healthPollInterval(visible: boolean): number | null {
 }
 
 /** 只有这些主题会影响当前角色的 /state 与外观快照，才值得立即补读。 */
-const STATE_REFRESH_TOPICS = new Set(['activity', 'wake', 'exchange', 'memory', 'role_activity']);
+const STATE_REFRESH_TOPICS = new Set(['activity', 'wake', 'exchange', 'memory', 'role_activity', 'role_state']);
 
 export function isStateRefreshTopic(topic: string): boolean {
   return STATE_REFRESH_TOPICS.has(topic);

@@ -5,6 +5,7 @@ import { syncMessageFeather } from '../src/conversation/message-scroll';
 import { errorDescriptions } from '../src/lib/error-descriptions';
 import * as targetModule from "../src/conversation/window-model.ts";
 import { textFor } from "../src/conversation/history.ts";
+import { segmentMessage } from "../../../backend/src/domain/message-segments.ts";
 
 const load = async () => targetModule;
 
@@ -65,6 +66,59 @@ test("自动任务的排队与规划阶段进入所属回复加载态，并保�
   // 仍在生成时不覆盖旧图，重画图标按成功图出现。
   assert.equal(targetModule.sceneForEachReply([old, autoQueued]).get("m1"), old);
   assert.deepEqual(targetModule.sceneFeedback([old, autoQueued], new Set(), new Map(), "m1"), { pending: true, error: null });
+});
+
+test("历史整段演出恢复动作与台词，并沿用真实句段 ID 播放", () => {
+  const content = "*她叉腰笑道：*“这可是**头号机密**哦！”";
+  const rows = targetModule.rowsForMessage(message({ content }), [
+    { ...segment(0, "speech", content), startOffset: 0, endOffset: content.length },
+  ], targetModule.createRowIdRegistry().id);
+  assert.deepEqual(rows.map(row => [row.action, row.text, Boolean(row.segmentId)]), [
+    ["她叉腰笑道：", "", false], ["", "这可是**头号机密**哦！", true],
+  ]);
+});
+
+test("故事净台词内含引用时仍高亮全文，旧混合段保留局部高亮", () => {
+  const text = "请记住「明天见」这三个字。";
+  const content = `“${text}”`;
+  const registry = targetModule.createRowIdRegistry();
+  const [speech] = targetModule.rowsForMessage(message({ content }), [
+    { ...segment(0, "speech", text), startOffset: 1, endOffset: content.length - 1 },
+  ], registry.id);
+  const mixed = `她想了想，说：${content}`;
+  const [legacy] = targetModule.rowsForMessage(message({ content: mixed }), [
+    { ...segment(0, "speech", mixed), startOffset: 0, endOffset: mixed.length },
+  ], registry.id);
+  assert.equal(speech.wholeStorySpeech, true);
+  assert.equal(legacy.wholeStorySpeech, false);
+});
+
+test("旧整段纯动作投影为旁白，旧故事按生成时模式恢复净台词", () => {
+  const registry = targetModule.createRowIdRegistry();
+  const action = "*她把**旧书**合上。*";
+  const narrative = "她把**旧书**合上。“晚安。”";
+  for (const [content, dialogueMode, expected] of [
+    [action, "chat", [["她把**旧书**合上。", ""]]],
+    [narrative, "story", [["她把**旧书**合上。", ""], ["", "晚安。"]]],
+  ] as const) {
+    const rows = targetModule.rowsForMessage(message({ content }), [
+      { ...segment(0, "speech", content), dialogueMode, startOffset: 0, endOffset: content.length },
+    ], registry.id);
+    assert.deepEqual(rows.map(row => [row.action, row.text]), expected);
+    assert.equal(rows.filter(row => row.text && row.segmentId).length, dialogueMode === "story" ? 1 : 0);
+  }
+});
+
+test("带标题的交替对白保留两个独立播放句段", () => {
+  const content = "# 门口\n“等一下。”*我推开门。*“进来吧。”";
+  const segments = segmentMessage(content).map(piece => ({
+    ...segment(piece.ordinal, piece.kind, piece.text),
+    ...piece,
+  }));
+  const rows = targetModule.rowsForMessage(message({ content }), segments, targetModule.createRowIdRegistry().id);
+  assert.deepEqual(rows.filter(row => row.text && row.segmentId).map(row => row.text), ["等一下。", "进来吧。"]);
+  assert.deepEqual(rows.filter(row => row.actionVisible).map(row => row.action), ["门口", "我推开门。"]);
+  assert.equal(new Set(rows.filter(row => row.text).map(row => row.segmentId)).size, 2);
 });
 
 test("历史结构化消息按保存的原文重建，历史与实时的行标识相同", () => {
@@ -444,4 +498,35 @@ test("附件随用户消息进入同一行，助手交付挂在回复末行，�
 
   assert.match(textFor(userRows[0]), /行程\.md/u);
   assert.match(textFor(userRows[0]), /photo\.png/u);
+});
+
+test("行内对白与故事高亮组件支持自定义片段渲染且正确剥除重音星号", async () => {
+  const React = await import("react");
+  (globalThis as { React?: unknown }).React = React.default ?? React;
+  const { createElement } = React;
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { InlineDialogue, StorySpeech } = await import("../src/conversation/ReplyContent.tsx");
+  const markRange = (part: string, offset = 0) => {
+    const idx = part.indexOf("头号");
+    if (idx < 0) return part;
+    return [part.slice(0, idx), createElement("mark", { key: offset }, "头号"), part.slice(idx + 2)];
+  };
+  const chatHtml = renderToStaticMarkup(createElement(InlineDialogue, {
+    text: "这可是**头号机密**——记住 `foo` 和 [这里](https://example.com) 哦。",
+    renderPart: markRange
+  }));
+  assert.match(chatHtml, /class="dialogue-inline-emphasis"><mark>头号<\/mark>机密<\/strong>/);
+  assert.match(chatHtml, /class="dialogue-em-dash">——<\/span>/);
+  assert.match(chatHtml, /<code class="dialogue-inline-code">foo<\/code>/);
+  assert.match(chatHtml, /<span class="dialogue-inline-link">这里<\/span>/);
+  assert.equal(chatHtml.includes("https://example.com"), false);
+  assert.equal(chatHtml.includes("**"), false);
+
+  const storyHtml = renderToStaticMarkup(createElement(StorySpeech, {
+    text: "记住「**头号机密**」——",
+    speech: true,
+    renderPart: markRange
+  }));
+  assert.match(storyHtml, /class="dialogue-story-speech">记住「<strong class="dialogue-inline-emphasis"><mark>头号<\/mark>机密<\/strong>」<span class="dialogue-em-dash">——<\/span><\/strong>/);
+  assert.equal(storyHtml.includes("**"), false);
 });

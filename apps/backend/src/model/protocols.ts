@@ -151,10 +151,10 @@ export class HttpModelAdapter implements ModelPort {
 
   stream(request: ModelRequest): AsyncIterable<ModelEvent> {
     if (this.config.protocol === "openai-chat") {
-      return streamOpenAiChat(request, this.streamContext());
+      return streamOpenAiChat(request, this.streamContext(request.onOutboundRoute));
     }
     if (this.config.protocol === "openai-responses") {
-      return streamOpenAiResponses(request, this.streamContext());
+      return streamOpenAiResponses(request, this.streamContext(request.onOutboundRoute));
     }
     if (this.config.protocol === "google-gemini") {
       return streamGoogleGemini({
@@ -163,30 +163,30 @@ export class HttpModelAdapter implements ModelPort {
         credential: this.credential,
         cacheRef: this.googleTokenCache,
         request,
-        transport: this.googleTransport(),
+        transport: this.googleTransport(request.onOutboundRoute),
         serializedBody: serializeModelRequest("google-gemini", this.config.baseUrl, request, this.config.provider, this.config.vertexSafety),
         headerTimeoutMs: this.streamHeaderTimeoutMs,
         maxRawResponseBytes: this.maxRawResponseBytes,
         allowCustomTokenUri: this.allowCustomGoogleTokenUri,
       });
     }
-    return streamAnthropic(request, this.streamContext());
+    return streamAnthropic(request, this.streamContext(request.onOutboundRoute));
   }
 
-  private streamContext(): StreamTransportContext {
+  private streamContext(onOutboundRoute?: ModelRequest["onOutboundRoute"]): StreamTransportContext {
     return {
       config: this.config,
       streamHeaderTimeoutMs: this.streamHeaderTimeoutMs,
       streamIdleTimeoutMs: this.streamIdleTimeoutMs,
       maxRawResponseBytes: this.maxRawResponseBytes,
       baseHeaders: (accept) => this.baseHeaders(accept),
-      request: (url, init, options) => this.request(url, init, options),
+      request: (url, init, options) => this.request(url, init, options, onOutboundRoute),
     };
   }
 
-  private googleTransport(): GoogleGeminiTransport {
+  private googleTransport(onOutboundRoute?: ModelRequest["onOutboundRoute"]): GoogleGeminiTransport {
     return {
-      request: (url, init, options) => this.request(url, init, options),
+      request: (url, init, options) => this.request(url, init, options, onOutboundRoute),
       readSse: (response, options) =>
         readSse(response, undefined, {
           idleTimeoutMs: this.streamIdleTimeoutMs,
@@ -220,6 +220,7 @@ export class HttpModelAdapter implements ModelPort {
     url: string,
     init: RequestInit,
     options: { timeoutMs?: number; signal?: AbortSignal } = {},
+    onOutboundRoute?: ModelRequest["onOutboundRoute"],
   ): Promise<Response> {
     // 这里是“响应头/首字节”超时：一旦 fetch 解析出响应头就立即清除计时器，
     // 否则长时间持续输出的流会被总时长上限误杀。
@@ -252,7 +253,9 @@ export class HttpModelAdapter implements ModelPort {
       // 先算路由再发请求：失败时 catch 才能记下当时走的是直连还是代理。
       // 出站统一走唯一入口：连接阶段 30 秒上限由分派器保证
       //（undici 缺省 10 秒会把握手慢但可用的链路直接判死）。
-      routeDetail = outboundRouteDetail(await this.outbound.routeFor(url));
+      const route = await this.outbound.routeFor(url);
+      routeDetail = outboundRouteDetail(route);
+      onOutboundRoute?.({ route: route.kind, routeSource: route.kind === "proxy" ? route.source : route.reason });
       response = await outboundFetch(
         url,
         {

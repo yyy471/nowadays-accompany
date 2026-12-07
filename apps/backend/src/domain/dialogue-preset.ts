@@ -42,6 +42,9 @@ export const BUILTIN_SCENE_GROUP_LABELS: Record<BuiltinSceneGroupKey, string> = 
   notes: "便签",
 };
 
+export const SCENE_REPLY_FORMAT_PROMPT_TEXT =
+  "现场回复采用第一人称可见的客观白描。人物实际说出口的话用中文双引号“...”括住，可见动作和环境用单星号 *...* 标出。简短对话有台词即可。不要用括号夹带动作，也不要在公开正文展开角色内心独白。";
+
 /** 故事模式注入 Layer 4 的真实叙述指令（与前端详情小窗共用唯一文案源）。 */
 export const STORY_MODE_PROMPT_TEXT =
   "当前是故事模式：请以小说式叙述承接上下文推进情节，默认写成几段自然分段、彼此连贯且内容充实的叙述，兼顾旁白、对白、动作与环境，并推进与当前情节相关的进展；本轮没有硬性字数要求，用户明确要求放慢节奏或只写短片时按其节奏处理。不要替用户决定言行，也不要输出用户侧发言。";

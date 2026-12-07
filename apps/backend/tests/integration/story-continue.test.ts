@@ -374,7 +374,7 @@ test("故事自动推进成功：无用户气泡、模式快照与 SSE 意图关
     const segments = page.segments as Array<{ kind: string; text: string; segmentId: string }>;
     assert.deepEqual(segments.map(({ kind, text }) => [kind, text]), [
       ["narration", "雨停之后，她推开了窗。"],
-      ["speech", "“你听，雨停了。”"],
+      ["speech", "你听，雨停了。"],
       ["narration", "院子里传来鸟鸣。"],
     ]);
     const firstStreamed = withStorage(fixture, (storage) => storage.business.db.prepare(

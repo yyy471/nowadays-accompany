@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
+import { legacyInlineReplySegments } from "../../domain/message-segments.js";
 import {
   AppError,
   VoiceReferenceInUseError,
@@ -602,7 +603,12 @@ export class VoiceService {
           { segmentId },
         );
       }
-      const segmentText = segment.text.trim();
+      const legacySegments = segment.coversMessage ? legacyInlineReplySegments(segment.text, segment.dialogueMode) : null;
+      if (legacySegments?.every(piece => piece.kind === "narration")) {
+        throw new AppError(400, "VOICE_SEGMENT_NOT_SPEAKABLE", "旁白句段不参与语音合成", { segmentId });
+      }
+      const spoken = legacySegments?.filter(piece => piece.kind === "speech").map(piece => piece.text).join(" ");
+      const segmentText = cleanSpeechTextForTts(spoken ?? segment.text);
       if (segmentText.length === 0) {
         throw new AppError(400, "VOICE_SEGMENT_EMPTY", "句段没有可合成文字", {
           segmentId,
@@ -684,6 +690,15 @@ interface TemporaryAudioMeta {
   fileName: string;
   extension: string;
   mediaType: string;
+}
+
+export function cleanSpeechTextForTts(text: string): string {
+  return text.trim()
+    .replace(/^(?:“([^”]*)”|「([^」]*)」|『([^』]*)』|"([^"]*)")$/u, (_match, ...groups: unknown[]) =>
+      groups.slice(0, 4).find((value): value is string => typeof value === "string") ?? "")
+    .replace(/\*\*([^*\n]+)\*\*|__([^_\n]+)__|`([^`\n]+)`|\[([^\]\n]+)\]\([^\s)\n]+\)/gu, "$1$2$3$4")
+    .replace(/\s+/gu, " ")
+    .trim();
 }
 
 function validateUploadedAudio(audio: UploadedAudio): {

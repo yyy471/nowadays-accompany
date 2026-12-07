@@ -37,7 +37,8 @@ import {
   BUSINESS_V10_SQL,
   BUSINESS_V11_SQL,
   BUSINESS_V12_SQL,
-  BUSINESS_V13_SQL,
+  BUSINESS_V13_TABLES_SQL,
+  BUSINESS_V13_STREAM_SQL,
   BUSINESS_V14_SQL,
   BUSINESS_V15_SQL,
   BUSINESS_V16_SQL,
@@ -727,6 +728,17 @@ function migrateBusinessV43(db: Database.Database): void {
   `);
 }
 
+const BUSINESS_V44_SQL = BUSINESS_V40_STREAM_SQL.replace(
+  "'task_cancelled', 'turn_mutated'", "'task_cancelled', 'turn_mutated', 'model_call_status'",
+);
+
+function migrateBusinessV44(db: Database.Database): void {
+  if (eventTypeWhitelisted(db, "execution_stream_events", "model_call_status")) return;
+  const cursor = readAutoincrementCursor(db, "execution_stream_events");
+  db.exec(BUSINESS_V44_SQL);
+  restoreAutoincrementCursor(db, "execution_stream_events", cursor);
+}
+
 export function openBusinessDatabase(
   dbPath: string,
   options: DatabaseOpenOptions = {},
@@ -734,7 +746,7 @@ export function openBusinessDatabase(
   return openVersionedDatabase(
     dbPath,
     BUSINESS_SCHEMA_VERSION,
-    BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL + BUSINESS_V34_SQL + BUSINESS_V35_SQL + BUSINESS_V36_SQL + BUSINESS_V37_STREAM_SQL + BUSINESS_V38_SQL + BUSINESS_V39_SQL + BUSINESS_V40_SQL + BUSINESS_V41_SQL + BUSINESS_V42_SQL + BUSINESS_V43_SQL,
+    BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL + BUSINESS_V34_SQL + BUSINESS_V35_SQL + BUSINESS_V36_SQL + BUSINESS_V37_STREAM_SQL + BUSINESS_V38_SQL + BUSINESS_V39_SQL + BUSINESS_V40_SQL + BUSINESS_V41_SQL + BUSINESS_V42_SQL + BUSINESS_V43_SQL + BUSINESS_V44_SQL,
     {
       1: (db) => {
         db.exec(BUSINESS_V2_SQL);
@@ -750,7 +762,14 @@ export function openBusinessDatabase(
       9: (db) => db.exec(BUSINESS_V10_SQL),
       10: (db) => db.exec(BUSINESS_V11_SQL),
       11: (db) => db.exec(BUSINESS_V12_SQL),
-      12: (db) => db.exec(BUSINESS_V13_SQL),
+      12: (db) => {
+        db.exec(BUSINESS_V13_TABLES_SQL);
+        if (!eventTypeWhitelisted(db, "execution_stream_events", "scene_image_task")) {
+          const cursor = readAutoincrementCursor(db, "execution_stream_events");
+          db.exec(BUSINESS_V13_STREAM_SQL);
+          restoreAutoincrementCursor(db, "execution_stream_events", cursor);
+        }
+      },
       13: (db) => db.exec(BUSINESS_V14_SQL),
       14: (db) => db.exec(BUSINESS_V15_SQL),
       15: (db) => db.exec(BUSINESS_V16_SQL),
@@ -802,6 +821,7 @@ export function openBusinessDatabase(
       40: (db) => addColumnIfMissing(db, "outfits", "pending_image_prompt", "TEXT"),
       41: (db) => db.exec(BUSINESS_V42_SQL),
       42: migrateBusinessV43,
+      43: migrateBusinessV44,
     },
     BUSINESS_TABLES,
     BUSINESS_INDEXES,

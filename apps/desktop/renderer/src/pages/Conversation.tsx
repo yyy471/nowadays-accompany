@@ -13,7 +13,7 @@ import { dayKey, dateLabel } from '../conversation/history';
 import { useWindowSession, type ConversationSnapshot, type SessionEvent } from '../conversation/use-window-session';
 import { awaitingReplyIdsForWindow, type TaskReplyProjection } from '../conversation/session-types';
 import { replyTargetLoss } from '../conversation/latest-turn';
-import type { MessageReferenceInput, WindowSettingsInput } from '../conversation/api-types';
+import type { MessageReferenceInput, WindowSceneState, WindowSettingsInput } from '../conversation/api-types';
 import { useSegmentVoice } from '../conversation/use-segment-voice';
 import { sceneFeedback, sceneForEachReply, shouldClearRecoveredDraft } from '../conversation/window-model';
 import { chooseInitialSceneAction, type SceneImageOptionsView } from '../conversation/scene-options';
@@ -539,9 +539,30 @@ export function ConversationPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [confirmedDraftSequence, currentId, session.windowId]);
 
-  const visibleStageRow = stageRow
+  const attireScope = JSON.stringify([currentId, session.windowId]);
+  const [windowAttire, setWindowAttire] = useState<{
+    scope: string; attire: WindowSceneState['roleAttire']; lastMessageId: string | null;
+  } | null>(null);
+  const { loadSceneState, sceneStateRevision } = session;
+  useEffect(() => {
+    if (!session.windowId) return;
+    let cancelled = false;
+    void loadSceneState().then(view => {
+      if (!cancelled && view) setWindowAttire({ scope: attireScope, attire: view.state?.roleAttire, lastMessageId: view.lastMessageId });
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [attireScope, session.windowId, loadSceneState, sceneStateRevision, currentOutfit?.outfitId]);
+  const attire = windowAttire?.scope === attireScope ? windowAttire.attire : undefined;
+  const windowOutfit = outfits.find(outfit => outfit.outfitId === attire?.baseOutfitId);
+  const focusedStageRow = stageRow
     ? snapshot?.messages.find(row => row.id === stageRow.id) ?? stageRow
     : null;
+  const idleOutfit = stageLive && snapshot?.activeId == null && attire?.state === 'intact' &&
+    focusedStageRow?.messageId === windowAttire?.lastMessageId &&
+    focusedStageRow?.id === snapshot?.messages.at(-1)?.id ? windowOutfit : undefined;
+  const visibleStageRow = focusedStageRow && idleOutfit && idleOutfit.outfitId !== focusedStageRow.outfitId
+    ? { ...focusedStageRow, outfitId: idleOutfit.outfitId, homeAssetId: idleOutfit.home?.assetId ?? null, sprite: null }
+    : focusedStageRow;
   const replyScenes = useMemo(() => sceneForEachReply(snapshot?.scenes ?? []), [snapshot?.scenes]);
   const candidate = visibleStageRow && replyScenes.get(visibleStageRow.messageId);
   const liveScene = stageLive && sceneAuto && visibleStageRow && candidate?.status === 'succeeded'
@@ -558,28 +579,31 @@ export function ConversationPage({
     ? appearanceAssetUrl(currentId, visibleStageRow.homeAssetId)
     : null;
   const hasOutfits = outfits.length > 0;
-  const awaitingInitialOutfit = !appearanceLoading && hasOutfits && currentOutfit === null && !outfitHomeUrl;
+  const stageOutfit = (visibleStageRow?.outfitId
+    ? outfits.find(outfit => outfit.outfitId === visibleStageRow.outfitId)
+    : undefined) ?? windowOutfit ?? currentOutfit;
+  const awaitingInitialOutfit = !appearanceLoading && hasOutfits && stageOutfit === null && !outfitHomeUrl;
   // 外观缺项只贴在舞台上提示；真实换装等待仍由 awaitingInitialOutfit 驱动，两者互斥。
   const appearanceNotice = !appearanceLoading && !hasOutfits
     ? '还没有主页立绘，可在角色配置的「外观」中添加服饰。'
-    : currentOutfit && currentOutfit.sprites.length === 0
+    : stageOutfit && stageOutfit.sprites.length === 0
       ? '这套服饰还没有对话表情，可在「外观」中添加差分。'
       : null;
   const sources: StageSources = useMemo(() => ({
     backgroundUrl: night ? nightScene : scene,
     segmentHomeUrl,
-    outfitUrl: outfitHomeUrl,
+    outfitUrl: windowOutfit?.home ? appearanceAssetUrl(currentId, windowOutfit.home.assetId) : outfitHomeUrl,
     // 无立绘的角色保持空态：只用书房背景，不回退到内置主题人物（DL-153）。
     themeUrl: null,
     resolveSprite: (assetId: string) => appearanceAssetUrl(currentId, assetId)
-  }), [currentId, night, segmentHomeUrl, outfitHomeUrl, appearanceLoading, hasOutfits]);
+  }), [currentId, night, segmentHomeUrl, outfitHomeUrl, windowOutfit?.home?.assetId]);
   // DL-206：推进前预解码当前与后续可见句段的差分图；作用域变化后旧解码结果无权换图。
   const stageFramePlan = useMemo(
     () => stageFrameTargets(snapshot?.messages ?? [], visibleStageRow, snapshot?.upcoming ?? [],
       assetId => appearanceAssetUrl(currentId, assetId)),
     [currentId, snapshot?.messages, snapshot?.upcoming, visibleStageRow]
   );
-  const stageFrameScope = `${currentId}:${session.windowId ?? ''}:${currentOutfit?.outfitId ?? ''}`;
+  const stageFrameScope = `${currentId}:${session.windowId ?? ''}:${stageOutfit?.outfitId ?? ''}`;
   const stageCharacterFrame = useStageCharacterFrame({
     scope: stageFrameScope,
     live: stageLive,
@@ -1042,6 +1066,7 @@ export function ConversationPage({
       generating={snapshot.activeId !== null}
       windowId={session.windowId}
       revision={session.sceneStateRevision}
+      outfits={outfits}
       loadSceneState={session.loadSceneState}
       saveSceneState={session.saveSceneState}
       resetSceneState={session.resetSceneState}

@@ -6,6 +6,8 @@ import {
 } from "../application/conversation/conversation-service.js";
 import { AutonomyService } from "../application/conversation/autonomy-service.js";
 import { FeedEventHub } from "../application/conversation/feed-events.js";
+import { DailyOutfitCoordinator } from "../application/conversation/daily-outfit-coordinator.js";
+import { HttpModelAdapter } from "../model/protocols.js";
 import { AppearanceService } from "../application/media/appearance-service.js";
 import { GlobalVoiceService } from "../application/media/global-voice-service.js";
 import { VoiceService } from "../application/media/voice-service.js";
@@ -209,6 +211,7 @@ function assembleBackendApp(
   let wakePendingWork: (roleId?: string) => void = () => undefined;
   // 记忆整理收尾后通知对话层确认停止（283 §4 R01）。
   let externalIdle: (roleId: string) => void = () => undefined;
+  let isConversationRunning: (roleId: string) => boolean = () => false;
   // 记忆与对话执行的在途角色；资源服务再补上标注／规划已领取的调用（283 §13 R01）。
   let externalInflightRoleIds: (resourceId: string) => string[] = () => [];
   // 角色删除收尾期间拒绝该角色的新过场图任务（283 §14 R03）。
@@ -265,6 +268,22 @@ function assembleBackendApp(
   const onModelCallFinished = (event: import("../domain/token-usage.js").TokenUsageCallEvent) => {
     tokenUsage.recordCall(event);
   };
+  const dailyOutfit = new DailyOutfitCoordinator({
+    access: roleAccess, bindings, now, timeZone: options.timeZone,
+    model: options.modelPortFactory ?? (binding =>
+      new HttpModelAdapter(binding.config, credentials.resolve(binding.resourceId, binding.config.credentialRef))),
+    claim: (roleId, resourceId) => resourceService.claimModelCall(roleId, resourceId),
+    candidates: () => appStore.listRoleIndexes().filter(role => role.initStatus === "ready").map(role => role.roleId),
+    canStart: roleId => appStore.getRoleIndex(roleId)?.initStatus === "ready" &&
+      !isRoleDeleting(roleId) && activity.gate.canStart(roleId),
+    isChatRunning: roleId => isConversationRunning(roleId),
+    changed: roleId => feedEvents.emit("role_state", roleId),
+    idle: roleId => {
+      externalIdle(roleId);
+      wakePendingWork(roleId);
+    },
+    onModelCallFinished,
+  });
   // Embedding 配置依赖资源维护与账本；放在两者就绪后创建，避免前向引用。
   const memoryEmbeddingSettings = new MemoryEmbeddingSettingsService({
     appStore,
@@ -472,8 +491,10 @@ function assembleBackendApp(
         resourceService.waitForMaintenanceEnd(resourceId, signal),
       // 后台记忆整理与 Embedding 回填都在途时，对话节点暂停与收尾都不能先确认停止（283 §5 R01 / R3-11）。
       hasExternalWork: (roleId) =>
+        dailyOutfit.isBusy(roleId) ||
         (memoryRuntime?.isBusy(roleId) ?? false) ||
         memoryService.isBackfilling(roleId),
+      isPreparingOutfit: roleId => dailyOutfit.isPreparing(roleId),
       // 后台句段标注的调用领取（283 §13 R01）。
       claimModelCall: (roleId, resourceId) =>
         resourceService.claimModelCall(roleId, resourceId),
@@ -525,10 +546,12 @@ function assembleBackendApp(
       ...memoryService.inflightRoleIds(resourceId),
     ])].sort();
   externalIdle = (roleId) => conversation.notifyExternalIdle(roleId);
+  isConversationRunning = roleId => conversation.isRunning(roleId);
   activity.attachRuntime({
     // 后台记忆整理与 Embedding 回填也属于角色在途工作：停止确认与维护等待都要计入（283 §4 R01）。
     isRunning: (roleId) =>
       conversation.isRunning(roleId) ||
+      dailyOutfit.isBusy(roleId) ||
       (memoryRuntime?.isBusy(roleId) ?? false) ||
       memoryService.isBackfilling(roleId),
     // 恢复后把停止时暂停的原任务链与到期待办接回调度（RA-R02）。
@@ -538,8 +561,12 @@ function assembleBackendApp(
       conversation.exchanges.stop(roleId);
       // 礼貌停止后台回填：这里只中止，停止确认等任务结算后的 onBackfillIdle。
       memoryService.cancelBackgroundBackfill(roleId);
+      void dailyOutfit.cancel(roleId);
     },
-    resumeWork: (roleId) => conversation.rescheduleAfterStop(roleId),
+    resumeWork: (roleId) => {
+      dailyOutfit.request(roleId);
+      conversation.rescheduleAfterStop(roleId);
+    },
   });
   const configuredSceneGenerator = new ConfiguredSceneImageGenerator({
     source: sceneImageSettings.source,
@@ -612,6 +639,7 @@ function assembleBackendApp(
         try {
           // 先中止过场图任务，取消尚未领取的标注等待，再等待已发出的工作收尾。
           await pi.stop(roleId);
+          await dailyOutfit.cancel(roleId);
           await sceneImages.cancelRole(roleId);
           conversation.cancelQueuedAnnotations(roleId);
           // 后台 Embedding 回填先中止并等待结算，再进入存储驱逐（R3-11）。
@@ -699,7 +727,7 @@ function assembleBackendApp(
     try {
       // 先收干后台 Embedding 回填，再让上层关闭角色存储（避免写已关闭的库）。
       await memoryService.close();
-      const stopped = await Promise.allSettled([pi.close(), conversation.close()]);
+      const stopped = await Promise.allSettled([pi.close(), conversation.close(), dailyOutfit.close()]);
       await toolProxy.drain();
       if (server.listening) await closeServer(server);
       for (const result of stopped) if (result.status === "rejected") throw result.reason;
@@ -710,6 +738,7 @@ function assembleBackendApp(
     }
   })();
   registerStartupStop(closeRuntime);
+  dailyOutfit.start();
   memoryRuntime?.recoverOnStartup();
   conversation.recoverOnStartup();
   // 中断调用收敛后再一次性回填历史 Token 账本，避免重复统计或漏计已结算调用（DL-183）。

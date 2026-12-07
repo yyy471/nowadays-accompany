@@ -1,6 +1,7 @@
 /** 角色回复的自然句段：文字先独立可读，表情与语音按段关联。 */
 import { replyFormat } from "./reply-format.js";
-import type { DialogueMode } from "./scene-ledger.js";
+import { actionEndAt, ATX_HEADING, inlineLiteralEnd, quoteSpanAt, QUOTE_PAIRS } from "./dialogue-markup.js";
+type DialogueMode = "chat" | "story";
 export type MessageSegmentKind = "speech" | "narration";
 
 export interface MessageSegmentDraft {
@@ -16,12 +17,6 @@ const MAX_MERGED_CHARS = 30;
 const CLOSING_MARKS = new Set(["”", "’", "」", "』", "）", ")", "】", "]", '"', "'"]);
 const OPENING_BRACKETS = new Set(["（", "(", "【"]);
 const CLOSING_BRACKETS = new Set(["）", ")", "】"]);
-const QUOTE_PAIRS: Readonly<Record<string, string>> = {
-  "“": "”",
-  "「": "」",
-  "『": "』",
-};
-
 interface LineRange {
   start: number;
   end: number;
@@ -48,16 +43,21 @@ interface CollectedPiece extends TextPiece {
  * 先确定显式旁白、星号动作和同行台词的归属，再在范围内断句。
  * 片段范围始终满足 content.slice(startOffset, endOffset) === text。
  */
-export function segmentMessage(content: string, mode: DialogueMode = "chat"): MessageSegmentDraft[] {
+export function segmentMessage(
+  content: string,
+  mode: DialogueMode = "chat",
+  breakOffsets: readonly number[] = [],
+): MessageSegmentDraft[] {
   if (replyFormat(content)) return [{ ordinal: 0, kind: "speech", text: content, startOffset: 0, endOffset: content.length }];
+  const breaks = normalizeBreakOffsets(breakOffsets);
   const collected: CollectedPiece[] = [];
   let spanIndex = 0;
   for (const line of splitLines(content)) {
-    for (const span of classifyLine(content, line, mode)) {
+    for (const span of splitSpansAtBreaks(content, classifyLine(content, line, mode), breaks)) {
       for (const piece of splitSpan(content, span)) {
         collected.push({
           ...piece,
-          kind: pieceKind(span.kind, content.slice(piece.start, piece.end)),
+          kind: span.kind,
           span: spanIndex,
         });
       }
@@ -90,10 +90,21 @@ export function segmentMessage(content: string, mode: DialogueMode = "chat"): Me
   });
 }
 
+/** 旧文档判据曾把含行内格式的演出全文存为一个 speech。 */
+export function legacyInlineReplySegments(content: string, mode: DialogueMode = "chat"): MessageSegmentDraft[] | null {
+  if (!/\*\*[^*\n]+\*\*|__[^_\n]+__|\x60[^\x60\n]+\x60|\]\(/u.test(content)) return null;
+  const segments = segmentMessage(content, mode);
+  return segments.some(segment => segment.kind === "narration") ? segments : null;
+}
+
 /** 排除仍会被续写、短句合并或未闭合标记改变的尾部。 */
-export function settledMessageSegments(content: string, mode: DialogueMode = "chat"): MessageSegmentDraft[] {
+export function settledMessageSegments(
+  content: string,
+  mode: DialogueMode = "chat",
+  breakOffsets: readonly number[] = [],
+): MessageSegmentDraft[] {
   if (replyFormat(content)) return [];
-  const drafts = segmentMessage(content, mode);
+  const drafts = segmentMessage(content, mode, breakOffsets);
   const lineStart = Math.max(content.lastIndexOf("\n"), content.lastIndexOf("\r")) + 1;
   const last = drafts.at(-1);
   if (last === undefined || last.endOffset <= lineStart) {
@@ -101,7 +112,7 @@ export function settledMessageSegments(content: string, mode: DialogueMode = "ch
   }
   const line = content.slice(lineStart);
   // 动作和引号可能改变同行短段的类型与合并范围，等换行再发布。
-  const hasInlineFormatting = /[*（(【“「『]|^(?:旁白|台词|对白)\s*[:：]/.test(line.trimStart());
+  const hasInlineFormatting = /[*（(【“「『\x60\[]|__|^(?:旁白|台词|对白)\s*[:：]/.test(line.trimStart());
   const boundary = hasInlineFormatting ? lineStart : last.startOffset;
   return drafts.filter((draft) => draft.endOffset <= boundary);
 }
@@ -126,92 +137,60 @@ function classifyLine(content: string, line: LineRange, mode: DialogueMode): Kin
     return [];
   }
   const text = content.slice(trimmed.start, trimmed.end);
-  if (isWholeStarNarration(text)) {
-    const inner = trimRange(content, trimmed.start + 1, trimmed.end - 1);
-    return inner === null ? [] : [{ ...inner, kind: "narration" }];
+  const heading = ATX_HEADING.exec(content.slice(line.start, line.end));
+  if (heading !== null) {
+    const body = trimRange(content, line.start + heading[0].length, trimmed.end);
+    return body === null ? [] : [{ ...body, kind: "narration" }];
   }
-  const narrationMarker = /^(?:旁白\s*[：:]|【旁白】)\s*/.exec(text);
-  if (narrationMarker !== null) {
-    const body = skipWhitespace(
-      content,
-      trimmed.start + narrationMarker[0].length,
-      trimmed.end,
-    );
-    return narrationBodySpans(content, body, trimmed.end);
-  }
-  const speechMarker = /^(?:台词|对白)\s*[：:]\s*/.exec(text);
-  if (speechMarker !== null) {
-    const body = skipWhitespace(
-      content,
-      trimmed.start + speechMarker[0].length,
-      trimmed.end,
-    );
-    return body < trimmed.end
-      ? [{ start: body, end: trimmed.end, kind: "speech" }]
-      : [];
-  }
-  if (mode === "story") return narrationBodySpans(content, trimmed.start, trimmed.end);
-  return inlineStarSpans(content, trimmed.start, trimmed.end);
+  const marker = /^(?:(旁白|台词|对白)\s*[：:]|【旁白】)\s*/.exec(text);
+  const kind = marker !== null
+    ? marker[1] === "台词" || marker[1] === "对白" ? "speech" : "narration"
+    : mode === "story" ? "narration" : "speech";
+  return inlineSpans(content, trimmed.start + (marker?.[0].length ?? 0), trimmed.end, kind);
 }
 
-/** 显式旁白范围内，引号台词和「台词：」「对白：」另起为台词。 */
-function narrationBodySpans(
-  content: string,
-  start: number,
-  end: number,
-): KindSpan[] {
+/** 成对标记各占一个独立范围，句段之间不能跨标记合并。 */
+function inlineSpans(content: string, start: number, end: number, kind: MessageSegmentKind): KindSpan[] {
   const spans: KindSpan[] = [];
   let cursor = start;
   let index = start;
+  let plainKind = kind;
   while (index < end) {
-    const speechMarker = /^(?:台词|对白)\s*[：:]\s*/.exec(
-      content.slice(index, end),
-    );
+    const literalEnd = inlineLiteralEnd(content, index, end);
+    if (literalEnd !== null) {
+      index = literalEnd;
+      continue;
+    }
+    const speechMarker = plainKind === "narration"
+      ? /^(?:台词|对白)\s*[：:]\s*/.exec(content.slice(index, end))
+      : null;
     if (speechMarker !== null) {
-      pushSpan(spans, content, cursor, index, "narration");
-      const speechStart = skipWhitespace(
-        content,
-        index + speechMarker[0].length,
-        end,
-      );
-      pushSpan(spans, content, speechStart, end, "speech");
-      return spans;
+      pushSpan(spans, content, cursor, index, plainKind);
+      index += speechMarker[0].length;
+      cursor = index;
+      plainKind = "speech";
+      continue;
     }
     const quote = quoteSpanAt(content, index, end);
     if (quote !== null) {
-      pushSpan(spans, content, cursor, quote.start, "narration");
-      pushSpan(spans, content, quote.start, quote.end, "speech");
-      cursor = quote.end;
+      pushSpan(spans, content, cursor, index, plainKind);
+      pushSpan(spans, content, quote.start + 1, quote.end - 1, "speech");
       index = quote.end;
+      cursor = index;
+      continue;
+    }
+    const beforeBracket = /[（(【]/u.test(content[index] ?? "") ? content.slice(cursor, index).trimEnd() : "";
+    const actionEnd = actionEndAt(content, index, end, !beforeBracket || /[。！？!?…；;：:]$/u.test(beforeBracket));
+    if (actionEnd > index + 1) {
+      pushSpan(spans, content, cursor, index, plainKind);
+      pushSpan(spans, content, index + 1, actionEnd, "narration");
+      index = actionEnd + 1;
+      cursor = index;
       continue;
     }
     index += 1;
   }
-  pushSpan(spans, content, cursor, end, "narration");
-  return spans;
-}
-
-/** 行内 *动作* 标为旁白，其余台词正常断句。 */
-function inlineStarSpans(content: string, start: number, end: number): KindSpan[] {
-  const spans: KindSpan[] = [];
-  let cursor = start;
-  let index = start;
-  while (index < end) {
-    if (content[index] !== "*") {
-      index += 1;
-      continue;
-    }
-    const close = content.indexOf("*", index + 1);
-    if (close === -1 || close >= end) {
-      index += 1;
-      continue;
-    }
-    pushSpan(spans, content, cursor, index, "speech");
-    pushSpan(spans, content, index + 1, close, "narration");
-    index = close + 1;
-    cursor = index;
-  }
-  pushSpan(spans, content, cursor, end, "speech");
+  pushSpan(spans, content, cursor, end, plainKind);
   return spans;
 }
 
@@ -226,24 +205,6 @@ function pushSpan(
   if (range !== null) {
     spans.push({ ...range, kind });
   }
-}
-
-function quoteSpanAt(
-  content: string,
-  index: number,
-  end: number,
-): TextPiece | null {
-  const open = content[index] ?? "";
-  const close = QUOTE_PAIRS[open];
-  if (close === undefined) {
-    return null;
-  }
-  for (let next = index + 1; next < end; next += 1) {
-    if (content[next] === close) {
-      return { start: index, end: next + 1 };
-    }
-  }
-  return null;
 }
 
 function splitSpan(content: string, span: KindSpan): TextPiece[] {
@@ -272,6 +233,11 @@ function splitSpan(content: string, span: KindSpan): TextPiece[] {
       }
       start = index;
     }
+    const literalEnd = inlineLiteralEnd(content, index, span.end);
+    if (literalEnd !== null) {
+      index = literalEnd;
+      continue;
+    }
     if (OPENING_BRACKETS.has(char)) {
       depth += 1;
       index += 1;
@@ -280,15 +246,6 @@ function splitSpan(content: string, span: KindSpan): TextPiece[] {
     if (CLOSING_BRACKETS.has(char)) {
       depth = Math.max(0, depth - 1);
       index += 1;
-      // 行首括号动作段单独成段，后面紧跟的台词另起一段。
-      if (
-        span.kind === "speech" &&
-        depth === 0 &&
-        OPENING_BRACKETS.has(content[start] ?? "") &&
-        hasContentAfter(content, index, span.end)
-      ) {
-        closePiece(index);
-      }
       continue;
     }
     const quoteClose = QUOTE_PAIRS[char];
@@ -339,38 +296,6 @@ function isSentenceEnd(content: string, index: number, end: number): boolean {
   return false;
 }
 
-function hasContentAfter(content: string, index: number, end: number): boolean {
-  for (let next = index; next < end; next += 1) {
-    const char = content[next] ?? "";
-    if (char === "\n" || char === "\r") {
-      return false;
-    }
-    if (!isWhitespace(char)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function pieceKind(
-  spanKind: MessageSegmentKind,
-  text: string,
-): MessageSegmentKind {
-  if (spanKind === "narration") {
-    return "narration";
-  }
-  if (
-    isWrappedBy(text, "（", "）") ||
-    isWrappedBy(text, "(", ")") ||
-    isWrappedBy(text, "【", "】") ||
-    isWrappedBy(text, "*", "*") ||
-    /^旁白\s*[：:]/.test(text)
-  ) {
-    return "narration";
-  }
-  return "speech";
-}
-
 function shouldMerge(
   content: string,
   left: TextPiece,
@@ -382,32 +307,6 @@ function shouldMerge(
     (leftChars < SHORT_SEGMENT_CHARS || rightChars < SHORT_SEGMENT_CHARS) &&
     leftChars + rightChars <= MAX_MERGED_CHARS
   );
-}
-
-/** 整行旁白要求开星号后第一次闭合就在行尾，行内动作留给后面单独匹配。 */
-function isWholeStarNarration(text: string): boolean {
-  return (
-    text.length >= 3 &&
-    text.startsWith("*") &&
-    text.endsWith("*") &&
-    text.indexOf("*", 1) === text.length - 1
-  );
-}
-
-function isWrappedBy(text: string, open: string, close: string): boolean {
-  return (
-    text.length >= open.length + close.length + 1 &&
-    text.startsWith(open) &&
-    text.endsWith(close)
-  );
-}
-
-function skipWhitespace(content: string, start: number, end: number): number {
-  let index = start;
-  while (index < end && isWhitespace(content[index] ?? "")) {
-    index += 1;
-  }
-  return index;
 }
 
 function trimRange(
@@ -432,4 +331,31 @@ function isWhitespace(char: string): boolean {
 
 function countChars(value: string): number {
   return Array.from(value).length;
+}
+
+function normalizeBreakOffsets(offsets: readonly number[]): number[] {
+  if (offsets.length === 0) return [];
+  return [...new Set(offsets.filter((offset) => Number.isInteger(offset) && offset > 0))].sort((a, b) => a - b);
+}
+
+/** 在换装等显式边界处拆分同行片段，防止前后分句被短句合并到同一句段。 */
+function splitSpansAtBreaks(
+  content: string,
+  spans: readonly KindSpan[],
+  breaks: readonly number[],
+): KindSpan[] {
+  if (breaks.length === 0 || spans.length === 0) return [...spans];
+  const result: KindSpan[] = [];
+  for (const span of spans) {
+    let cursor = span.start;
+    for (const offset of breaks) {
+      if (offset <= cursor || offset >= span.end) continue;
+      const head = trimRange(content, cursor, offset);
+      if (head !== null) result.push({ ...head, kind: span.kind });
+      cursor = offset;
+    }
+    const tail = trimRange(content, cursor, span.end);
+    if (tail !== null) result.push({ ...tail, kind: span.kind });
+  }
+  return result;
 }

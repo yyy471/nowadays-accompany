@@ -8,6 +8,14 @@ import {
 import type { MessageSegmentRecord } from "../../src/domain/conversation.js";
 import type { OutfitRecord } from "../../src/domain/appearance.js";
 import { segmentMessage, settledMessageSegments } from "../../src/domain/message-segments.js";
+import { replyFormat } from "../../src/domain/reply-format.js";
+import { cleanSpeechTextForTts } from "../../src/application/media/voice-service.js";
+
+test("TTS cleans legacy quote shells and emphasis without losing spoken words", () => {
+  assert.equal(cleanSpeechTextForTts(" “这可是**头号机密**哦！  在车站（东门）说。” "), "这可是头号机密哦！ 在车站（东门）说。");
+  assert.equal(cleanSpeechTextForTts("「__好呀__。」"), "好呀。");
+  assert.equal(cleanSpeechTextForTts("“先打开 `config.json`，再点[使用指南](https://example.com/guide)。”"), "先打开 config.json，再点使用指南。");
+});
 
 test("结构化回复保留整条原文、缩进与星号，普通动作仍可单独演出", () => {
   for (const content of [
@@ -15,6 +23,7 @@ test("结构化回复保留整条原文、缩进与星号，普通动作仍可�
     '{\n  "text": "（不是旁白）",\n  "id": 9007199254740993\n}',
     "\x60\x60\x60sql\nSELECT * FROM records;\n\x60\x60\x60",
     "name: Alice\nitems:\n  - tea", "<note>\n（雨）\n</note>",
+    "| 项目 | 状态 |\n| --- | --- |\n| 测试 | 通过 |",
   ]) {
     assert.deepEqual(segmentMessage(content), [{ ordinal: 0, kind: "speech", text: content, startOffset: 0, endOffset: content.length }]);
     assert.deepEqual(settledMessageSegments(content), []);
@@ -182,6 +191,70 @@ async function readUntil(
   throw new Error(`SSE_MARKER_TIMEOUT:${marker}`);
 }
 
+test("quoted dialogue keeps emphasis, independent spans and exact source offsets", () => {
+  const line = "*我把杯子放下。*“外面风好大，窗户都在响呢。我们在车站（东门）见面吧！”“**好呀**。”（朝你挥手）";
+  for (const mode of ["chat", "story"] as const) {
+    const segments = segmentMessage(line, mode);
+    assert.deepEqual(segments.map(({ kind, text }) => [kind, text]), [
+      ["narration", "我把杯子放下。"],
+      ["speech", "外面风好大，窗户都在响呢。"],
+      ["speech", "我们在车站（东门）见面吧！"],
+      ["speech", "**好呀**。"],
+      ["narration", "朝你挥手"],
+    ]);
+    for (const segment of segments) {
+      assert.equal(line.slice(segment.startOffset, segment.endOffset), segment.text);
+    }
+    for (const partial of ["*我把杯子", "*我把杯子放下。*“外面", line.slice(0, -2), line]) {
+      assert.deepEqual(settledMessageSegments(partial, mode), []);
+    }
+    assert.deepEqual(settledMessageSegments(line + "\n", mode), segments);
+  }
+});
+
+test("keeps action-ending emphasis and unquoted semantic brackets in their own spans", () => {
+  const line = "*她点头并说**好呀***“走吧。”";
+  const parts = segmentMessage(line);
+  assert.deepEqual(parts.map(({ kind, text }) => [kind, text]), [
+    ["narration", "她点头并说**好呀**"], ["speech", "走吧。"],
+  ]);
+  for (const part of parts) assert.equal(line.slice(part.startOffset, part.endOffset), part.text);
+  assert.deepEqual(segmentMessage("我在车站（东门）等你。").map(part => part.text), ["我在车站（东门）等你。"]);
+  assert.deepEqual(segmentMessage("（挥手）我在车站（东门）等你。（指向出口）").map(part => part.kind), ["narration", "speech", "narration"]);
+  const document = "# 操作说明\n*请仔细阅读*\n以下说明分为三个部分。";
+  assert.deepEqual(segmentMessage(document).map(part => part.text), [document]);
+  assert.ok(segmentMessage("# 雨\n*她挥手*“快进来。”").some(part => part.kind === "narration"));
+  const openingEmphasis = "***轻轻**点头。*“走吧。”";
+  const openingParts = segmentMessage(openingEmphasis);
+  assert.deepEqual(openingParts.map(({ kind, text }) => [kind, text]), [
+    ["narration", "**轻轻**点头。"], ["speech", "走吧。"],
+  ]);
+  for (const part of openingParts) assert.equal(openingEmphasis.slice(part.startOffset, part.endOffset), part.text);
+  const quotedButton = "# 安装说明\n先打开设置页面。\n“立即安装”按钮位于窗口右侧。\n完成后重启应用。";
+  assert.equal(replyFormat(quotedButton), "markdown");
+  assert.deepEqual(segmentMessage(quotedButton).map(part => part.text), [quotedButton]);
+});
+
+test("标题下交替出现的台词和动作保留各自的句段与原文偏移", () => {
+  for (const [body, action] of [
+    ["“等一下。”*我推开门。*“进来吧。”", "我推开门。"],
+    ["“等一下。”***轻轻**推开门。*“进来吧。”", "**轻轻**推开门。"],
+    ["“等一下。”（我推开门。）“进来吧。”", "我推开门。"],
+  ]) {
+    const content = `# 门口\n${body}`;
+    assert.equal(replyFormat(content), null);
+    for (const mode of ["chat", "story"] as const) {
+      const segments = segmentMessage(content, mode);
+      assert.deepEqual(segments.map(({ kind, text }) => [kind, text]), [
+        ["narration", "门口"], ["speech", "等一下。"], ["narration", action], ["speech", "进来吧。"],
+      ]);
+      for (const segment of segments) {
+        assert.equal(content.slice(segment.startOffset, segment.endOffset), segment.text);
+      }
+    }
+  }
+});
+
 test("natural segmentation keeps source ranges, merges short clauses and marks narration", () => {
   const content =
     "早。今天去哪里？\n（她放下书，看向你）车站吧。\n\n旁白：窗外开始下雨。";
@@ -194,7 +267,7 @@ test("natural segmentation keeps source ranges, merges short clauses and marks n
     segments.map((segment) => segment.text),
     [
       "早。今天去哪里？",
-      "（她放下书，看向你）",
+      "她放下书，看向你",
       "车站吧。",
       "窗外开始下雨。",
     ],
@@ -247,7 +320,7 @@ test("natural segmentation keeps source ranges, merges short clauses and marks n
   );
   assert.deepEqual(
     quoted.map((segment) => segment.text),
-    ["她低下头。她说：", "“走吧。”"],
+    ["她低下头。她说：", "走吧。"],
   );
 
   const inline = segmentMessage("她笑了*转身离开。*");
@@ -343,7 +416,7 @@ test("one reply keeps one message with stable segments and replayable events", {
       [
         "第一句话说得比较完整。",
         "第二句话也足够长，单独成为一段。",
-        "（她轻轻点头）",
+        "她轻轻点头",
       ],
     );
     assertSegmentSlices(detail.segments, content);
@@ -569,7 +642,7 @@ test("自主分享的标注从已提交服饰选择差分并忽略未知标识",
       };
       assert.deepEqual(
         payload.segments.map((segment) => segment.text),
-        ["今天穿黑白长裙。", "（她理了理裙摆）", "环顾四周。"],
+        ["今天穿黑白长裙。", "她理了理裙摆", "环顾四周。"],
       );
       assert.deepEqual(
         payload.sprites.map((sprite) => sprite.displayName),

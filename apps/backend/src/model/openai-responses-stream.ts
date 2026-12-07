@@ -59,6 +59,7 @@ export async function* streamOpenAiResponses(
       idleTimeoutMs: context.streamIdleTimeoutMs,
       ...(request.signal ? { signal: request.signal } : {}),
     })) {
+      request.onStreamEvent?.();
       const data = parseStreamJson(payload.data);
       rawResponse.push(data, Buffer.byteLength(payload.data, "utf8"));
       const type = data.type as string | undefined;

@@ -17,6 +17,7 @@ import {
   mergeCapturedBlocksIntoState,
   mergeSceneLedgerPatch,
   normalizeWindowSceneState,
+  roleAttireSchema,
   sceneChangeFlagsSchema,
   type DialogueMode,
   type SceneChangeFlags,
@@ -131,7 +132,7 @@ function nonEmptySectionKeys(state: WindowSceneState): Set<string> {
   ) {
     keys.add("builtin:time_and_scene");
   }
-  if (state.present.length > 0 || state.spatialRelations.trim()) {
+  if (state.roleAttire || state.present.length > 0 || state.spatialRelations.trim()) {
     keys.add("builtin:present_and_spatial");
   }
   if (state.characterProfiles.length > 0) {
@@ -308,6 +309,9 @@ export class SceneLedgerStore {
    * 回合提交事务内原子合入 `[[nd:scene]]` 补丁与标签抓取区块，并保存窗口状态与消息快照。
    */
   commitTurnSceneState(input: {
+    outfitId?: string | null | undefined;
+    previousOutfitId?: string | null | undefined;
+    outfitChanged?: boolean;
     windowId: string;
     dialogueMode: DialogueMode;
     messageId: string;
@@ -324,7 +328,30 @@ export class SceneLedgerStore {
     return this.db.transaction(() => {
       const latest = this.getWindowState(input.windowId, input.dialogueMode);
       let nextState = latest.state;
+      if (input.outfitId !== undefined) {
+        if (input.outfitChanged || !latest.state.roleAttire) {
+          nextState = {
+            ...latest.state,
+            roleAttire: {
+              state: "intact",
+              baseOutfitId: input.outfitId,
+              effectiveClothing: "",
+              occlusionNote: "",
+              hairAndBodyDelta: latest.state.roleAttire?.hairAndBodyDelta ?? "",
+            },
+          };
+        } else if (!latest.state.roleAttire.baseOutfitId) {
+          nextState = {
+            ...latest.state,
+            roleAttire: {
+              ...latest.state.roleAttire,
+              baseOutfitId: input.outfitId,
+            },
+          };
+        }
+      }
       let changeFlags: SceneChangeFlags = { ...EMPTY_CHANGE_FLAGS };
+      changeFlags.outfitChanged = input.outfitChanged === true;
       const mergeOptions: ScenePatchMergeOptions = {
         ...(input.allowedBuiltinGroups === undefined
           ? {}
@@ -396,6 +423,8 @@ export class SceneLedgerStore {
         windowId: input.windowId,
         sequence: input.sequence,
         snapshot: nextState,
+        previousAttire: latest.state.roleAttire ?? (input.previousOutfitId === undefined
+          ? undefined : roleAttireSchema.parse({ baseOutfitId: input.previousOutfitId })),
         changeFlags,
         invalidScenePatch: input.invalidScenePatch,
         now: input.now,
@@ -450,6 +479,7 @@ export class SceneLedgerStore {
     windowId: string;
     sequence: number;
     snapshot: WindowSceneState;
+    previousAttire?: WindowSceneState["roleAttire"];
     changeFlags: SceneChangeFlags;
     invalidScenePatch?: boolean;
     now: string;
@@ -467,7 +497,7 @@ export class SceneLedgerStore {
         this.roleId,
         input.windowId,
         input.sequence,
-        JSON.stringify(snapshot),
+        JSON.stringify({ ...snapshot, previousAttire: input.previousAttire }),
         JSON.stringify({
           ...input.changeFlags,
           ...(input.invalidScenePatch ? { invalidScenePatch: true } : {}),
@@ -523,11 +553,11 @@ export class SceneLedgerStore {
     return this.db.transaction(() => {
       const current = this.db
         .prepare(
-          `SELECT version, state_json FROM window_scene_states
+          `SELECT version, state_json, last_message_id FROM window_scene_states
             WHERE window_id = ?`,
         )
         .get(windowId) as
-        | { version: number; state_json: string }
+        | { version: number; state_json: string; last_message_id: string | null }
         | undefined;
       const actualVersion = current?.version ?? 0;
       const userLocked =
@@ -556,6 +586,15 @@ export class SceneLedgerStore {
         row === undefined
           ? createEmptyWindowSceneState(dialogueMode)
           : decodeState(row.snapshot_json, dialogueMode);
+      if (!state.roleAttire && current?.last_message_id) {
+        const removed = this.db.prepare(
+          `SELECT json_extract(snapshot_json, '$.previousAttire') AS previous_attire
+             FROM message_scene_snapshots WHERE message_id = ? AND role_id = ? AND json_valid(snapshot_json)`,
+        ).get(current.last_message_id, this.roleId) as { previous_attire: string | null } | undefined;
+        const previous = removed?.previous_attire
+          ? roleAttireSchema.safeParse(JSON.parse(removed.previous_attire)) : null;
+        if (previous?.success) state.roleAttire = previous.data;
+      }
       // 用户锁定区始终以当前窗口为准，历史快照不得改写。
       state.userLocked = userLocked;
 

@@ -1339,7 +1339,7 @@ async function run() {
   assert.equal(await ev("getComputedStyle(document.querySelector('.dialogue-character')).visibility"), 'visible', '只换背景时角色立绘仍参与演出');
   await clickWhen("document.querySelector('.dialogue-history-button')");
   await until(() => ev("!!document.querySelector('.dialogue-history .dialogue-history-entry')"), 'history-entries-open');
-  assert.equal(await ev("document.querySelectorAll('.dialogue-history .dialogue-scene-chip').length"), 0, 'DL-217：历史面板不保留场景图入口');
+  assert.equal(await ev(`document.querySelectorAll('.dialogue-history-entry .dialogue-scene-chip, .dialogue-history [aria-label^="查看"][aria-label$="场景图"]').length`), 0, 'DL-217：历史面板不保留场景图入口');
   await clickWhen("document.querySelector('.dialogue-history-close')");
   for (const [prompt, selector] of [['请列出两项权限', '.dialogue-document h3'], ['请返回清单原文', 'pre.dialogue-document']]) {
     await setInput("document.querySelector('.dialogue-composer textarea')", prompt);

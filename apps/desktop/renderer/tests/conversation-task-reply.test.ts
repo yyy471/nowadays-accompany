@@ -2,6 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as target from "../src/conversation/session-types.ts";
+import { handleStreamEvent } from "../src/conversation/session-events.ts";
 
 function tasksOf(entries: Array<Record<string, unknown>>): target.TaskReplyProjection[] {
   return entries as unknown as target.TaskReplyProjection[];
@@ -44,4 +45,20 @@ test("普通发送不带原提问，答复同一路径只追加 replyToMessageId
 
   const emptyTarget = target.submitMessageBody({ content: "按这个来", submissionId: "submission-3", replyToMessageId: null });
   assert.equal("replyToMessageId" in emptyTarget, false);
+});
+
+test("调用阶段仅更新当前执行，后续执行的旧事件不覆盖等待状态", () => {
+  const current = target.createEmptyState();
+  const pending = { ...target.pendingSubmission(), awaitingSubmission: false, executionId: "active" };
+  current.pending = pending;
+  const updates: Array<string | undefined> = [];
+  const context = {
+    state: { current },
+    emit: () => updates.push(current.pending?.stage),
+  } as unknown as target.SessionContext;
+  handleStreamEvent(context, { type: "model_call_status", stage: "waiting", executionId: "active" });
+  handleStreamEvent(context, { type: "model_call_status", stage: "connected", executionId: "other" });
+  handleStreamEvent(context, { type: "model_call_status", stage: "connected", executionId: "active" });
+  handleStreamEvent(context, { type: "tool_started", executionId: "active" });
+  assert.deepEqual(updates, ["waiting", "connected", "tool"]);
 });

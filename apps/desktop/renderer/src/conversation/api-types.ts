@@ -82,6 +82,7 @@ export interface SegmentView {
   windowId: string;
   ordinal: number;
   kind: 'speech' | 'narration';
+  dialogueMode?: DialogueMode;
   text: string;
   startOffset: number;
   endOffset: number;
@@ -204,7 +205,7 @@ export interface MessagePageView {
   segments: SegmentView[];
   activeReply: { messageId: string; executionId: string; text: string } | null;
   failedReply?: FailedReplyView | null;
-  awaitingReply?: { executionId: string; messageId: string; receiptSummary?: string } | null;
+  awaitingReply?: { executionId: string; messageId: string; receiptSummary?: string; stage?: string } | null;
   cursor: number;
   sceneImages?: SceneTaskView[];
   /** DL-204：当前窗口最新轮能力；未接入时不提供。 */
@@ -218,6 +219,8 @@ export interface FailedReplyView {
   executionId: string;
   errorCode: string;
   receiptSummary?: string;
+  modelErrorReason?: string;
+  autoRetryPending?: boolean;
 }
 
 export interface MessageDetailView {
@@ -508,6 +511,13 @@ export interface SceneUserLocked {
 }
 
 export interface WindowSceneState {
+  roleAttire?: {
+    state: 'intact' | 'modified' | 'custom' | 'nude';
+    baseOutfitId: string | null;
+    effectiveClothing: string;
+    occlusionNote: string;
+    hairAndBodyDelta: string;
+  };
   timeAndScene: SceneTimeAndScene;
   present: PresentEntry[];
   spatialRelations: string;

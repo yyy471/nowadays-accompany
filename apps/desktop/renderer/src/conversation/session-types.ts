@@ -98,6 +98,7 @@ export interface StoryRetryState {
 }
 
 export interface ConversationSnapshot extends PerformanceSnapshot {
+  pendingStage?: string;
   pendingReceipt?: string;
   roleId: string;
   sceneImagesAvailable: boolean;
@@ -141,6 +142,7 @@ export interface ConversationSnapshot extends PerformanceSnapshot {
 export type SubmissionKind = 'send' | 'retry' | 'story';
 
 export interface PendingReply {
+  stage?: string;
   receiptSummary?: string;
   submissionKind: SubmissionKind | null;
   /** 故事续写的意图编号；用于在 SSE 中认领无用户消息的执行。 */

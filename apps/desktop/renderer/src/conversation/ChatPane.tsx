@@ -6,7 +6,7 @@ import { VoiceWave } from '../ui/voice-wave';
 import { dayKey, dateLabel } from './history';
 import type { PerfRow } from './history';
 import type { PerfScene } from './performance';
-import { ReplyContent } from './ReplyContent';
+import { InlineDialogue, ReplyContent } from './ReplyContent';
 import { sceneFeedback, sceneFeedbackPhase, sceneForEachReply, scenePendingLabel } from './window-model';
 import { syncMessageFeather } from './message-scroll';
 import type { SceneLayerMode } from './performance';
@@ -603,6 +603,16 @@ export function ChatPane({
   };
 
   const submission = snapshot.submission;
+  const modelStageText = snapshot.pendingStage === 'tool' ? '正在执行工具…'
+    : snapshot.pendingStage === 'connected' ? '已连接，等待模型回复…'
+    : snapshot.pendingStage === 'receiving' ? '正在接收回复…'
+    : snapshot.pendingStage === 'waiting' ? '等待模型响应…' : null;
+  const failedReason = snapshot.failedReply?.modelErrorReason;
+  const failureText = failedReason === 'timeout:headers' ? '等待服务响应超时。'
+    : failedReason === 'timeout:stream' ? '接收回复时超时。'
+    : failedReason?.startsWith('http:not_found_error') ? '模型或调用入口不可用（404）。'
+    : failedReason?.includes('stop=') ? `模型提前结束（${failedReason.split('stop=')[1]?.split(':')[0]}）。`
+    : '上一条消息已保存，回复中断了。';
   const firstReplyText = submission?.kind === 'retry'
     ? submission.awaitingReceipt ? '正在请求重新回复…' : '正在重新生成回复…'
     : submission?.kind === 'story'
@@ -614,7 +624,7 @@ export function ChatPane({
   const waitingText = !advancing
     ? null
     : snapshot.awaiting || !snapshot.current
-      ? snapshot.pendingReceipt ? `${snapshot.pendingReceipt} 正在整理回复…` : firstReplyText
+      ? snapshot.pendingReceipt ? `${snapshot.pendingReceipt} 正在整理回复…` : modelStageText ?? firstReplyText
       : !snapshot.canAdvance
         ? '下一句还在准备…'
         : null;
@@ -665,8 +675,9 @@ export function ChatPane({
       }}>{snapshot.loadingOlder ? '正在读取…' : '读取更早的消息'}</button>}
       {!snapshot.messages.length && !snapshot.loadingOlder && !waitingText &&
         <p className="dialogue-messages-empty">{stoppedNotice ? '恢复活动后，就能在这里聊聊天。' : '还没有对话，写一句开头慢慢说。'}</p>}
-      {snapshot.messages.map((row) => {
+      {snapshot.messages.map((row, index) => {
         const key = dayKey(row.createdAt);
+        const sameTurn = snapshot.messages[index - 1]?.messageId === row.messageId;
         const divider = key !== lastDay;
         lastDay = key;
         const isLive = liveRowId === row.id;
@@ -716,7 +727,7 @@ export function ChatPane({
         if (row.action) {
           parts.push(<div key={`action-${row.id}`} className="dialogue-direction" data-story={snapshot.dialogueMode === 'story' || undefined} data-reveal={isLive ? '' : undefined}>
             <span className="cue-line" aria-hidden="true" />
-            <span className="sr-only">{snapshot.dialogueMode === 'story' ? '旁白：' : '动作：'}</span><span className="cue-text">{row.action}</span>
+            <span className="sr-only">{snapshot.dialogueMode === 'story' ? '旁白：' : '动作：'}</span><span className="cue-text"><InlineDialogue text={row.action} /></span>
           </div>);
         } else {
           const voiceState = playingId === row.id ? 'playing' : pendingVoiceId === row.id ? 'synthesizing' : null;
@@ -751,6 +762,7 @@ export function ChatPane({
           parts.push(<div key={`status-${row.id}`} className="dialogue-status dialogue-interrupted"><Icon name="warning" size={13} />未说完</div>);
         }
         return <article key={row.id} className={`dialogue-message ${row.role}`} data-segment-id={row.segmentId} data-message-id={row.messageId}
+          data-same-turn={sameTurn ? '' : undefined}
           ref={element => { if (element) rows.current.set(row.id, element); else rows.current.delete(row.id); }}
           tabIndex={-1}
           data-live={isLive ? '' : undefined} data-located={located?.sequence}
@@ -799,37 +811,33 @@ export function ChatPane({
                 <span>{replying ? '取消回复' : '在这里回复'}</span>
               </button>
             </div>}
-            {userTools && <div className="dialogue-round-tools dialogue-message-tools" data-align="end" data-tools>
+            {row.role === 'user' && <div className="dialogue-round-tools dialogue-message-tools" data-align="end" data-tools>
+              <time className="dialogue-time" title={`${dateCaption(key)} ${timeLabel(row.createdAt)}`}>{timeLabel(row.createdAt)}</time>
               <button type="button" className="dialogue-scene-chip" onClick={() => addDraftReference({
                 targetKind: 'message',
                 messageId: row.messageId,
                 excerpt: row.text.slice(0, 120),
               })}>引用</button>
-              {userTools.canEdit && <IconButton className="dialogue-scene-tool" icon="edit" label="编辑消息" busy={operationBusy === row.messageId}
+              {userTools?.canEdit && <IconButton className="dialogue-scene-tool" icon="edit" label="编辑消息" busy={operationBusy === row.messageId}
                 onClick={() => beginEdit(row.messageId, row.text)} />}
-              {userTools.canDelete && <IconButton className="dialogue-scene-tool" icon="trash" label="删除消息" busy={operationBusy === row.messageId}
+              {userTools?.canDelete && <IconButton className="dialogue-scene-tool" icon="trash" label="删除消息" busy={operationBusy === row.messageId}
                 onClick={() => void runOperation(row.messageId, () => onDeleteMessage(row.messageId))} />}
             </div>}
-            {!userTools && row.role === 'user' && <div className="dialogue-round-tools dialogue-message-tools" data-align="end" data-tools>
-              <button type="button" className="dialogue-scene-chip" onClick={() => addDraftReference({
-                targetKind: 'message',
-                messageId: row.messageId,
-                excerpt: row.text.slice(0, 120),
-              })}>引用</button>
-            </div>}
             {(assistantTools !== null || sceneControl || (row.role === 'assistant' && lastOfRound.get(row.messageId) === row.id)) ? <div className="dialogue-round-tools" data-tools>
-              {row.role === 'assistant' && lastOfRound.get(row.messageId) === row.id && <button type="button" className="dialogue-scene-chip" onClick={() => addDraftReference({
-                targetKind: 'message',
-                messageId: row.messageId,
-                excerpt: row.text.slice(0, 120),
-              })}>引用</button>}
+              {row.role === 'assistant' && lastOfRound.get(row.messageId) === row.id && <>
+                <time className="dialogue-time" title={`${dateCaption(key)} ${timeLabel(row.createdAt)}`}>{timeLabel(row.createdAt)}</time>
+                <button type="button" className="dialogue-scene-chip" onClick={() => addDraftReference({
+                  targetKind: 'message',
+                  messageId: row.messageId,
+                  excerpt: row.text.slice(0, 120),
+                })}>引用</button>
+              </>}
               {assistantTools?.canRegenerate && <IconButton className="dialogue-scene-tool" icon="refresh" label="重新生成回复" busy={operationBusy === row.messageId}
                 onClick={() => void runOperation(row.messageId, () => onRegenerateMessage(row.messageId))} />}
               {assistantTools?.canDelete && <IconButton className="dialogue-scene-tool" icon="trash" label="删除回复" busy={operationBusy === row.messageId}
                 onClick={() => void runOperation(row.messageId, () => onDeleteMessage(row.messageId))} />}
               {sceneControl}
             </div> : null}
-            <time className="dialogue-time" title={`${dateCaption(key)} ${timeLabel(row.createdAt)}`}>{timeLabel(row.createdAt)}</time>
             {located && <span key={located.sequence} className="dialogue-location-ink" data-from-history={located.fromHistory || undefined} aria-hidden="true" />}
           </div>
         </article>;
@@ -847,10 +855,13 @@ export function ChatPane({
     </div>
     <div className="dialogue-zone">
       {snapshot.failedReply && !advancing && !waitReason && <div className="dialogue-wait-notice" role="status" data-failed-message-id={snapshot.failedReply.messageId}>
-        <span title={snapshot.failedReply.errorCode}>{snapshot.failedReply.receiptSummary
+        <span title={failedReason ?? snapshot.failedReply.errorCode}>{snapshot.failedReply.receiptSummary
           ? `${snapshot.failedReply.receiptSummary}角色的完整回复暂未送达。`
-          : '上一条消息已保存，回复中断了。'}{replyError && <small>（{replyError}）</small>}</span>
-        {!snapshot.failedReply.receiptSummary && <button type="button" onClick={onRetryFailedReply} disabled={stoppedNotice}>重新回复</button>}
+          : failureText}{replyError && <small>（{replyError}）</small>}</span>
+        {snapshot.failedReply.autoRetryPending ? <span>正在安排一次补答…</span> : <>
+          <button type="button" onClick={onRetryFailedReply} disabled={stoppedNotice}>重新回复</button>
+          <button type="button" onClick={onConfigureModel}>切换对话模型</button>
+        </>}
       </div>}
       {snapshot.storyRetry && !stoppedNotice && !snapshot.failedReply && !advancing && !waitReason ? <div className="dialogue-wait-notice" role="status" data-story-retry={snapshot.storyRetry.intentId}>
         <span title={snapshot.storyRetry.errorCode ?? undefined}>{storyFailureText(snapshot.storyRetry.errorCode)}</span>

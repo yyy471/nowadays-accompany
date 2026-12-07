@@ -582,6 +582,50 @@ test("dialogue-first inline voiceEmotion runs without outfits, injects persona a
     assert.ok(sseText.includes("message_segments"));
     assert.ok(sseText.includes("温柔轻声哄人"));
     assert.equal(sseText.includes("错误旁白情绪"), false);
+
+    // 升级前的文档判据会把含动作与重音的整条正文作为单一 speech 保存。
+    const legacy = "*她叉腰笑道：*“这可是**头号机密**哦！”";
+    withStorage(fixture, (storage) => {
+      const db = storage.business.db;
+      db.prepare("UPDATE messages SET content = ? WHERE message_id = ?").run(legacy, assistantTurn2.messageId);
+      db.prepare("DELETE FROM message_segments WHERE message_id = ? AND segment_id <> ?").run(assistantTurn2.messageId, speechSeg0.segmentId);
+      db.prepare("UPDATE message_segments SET text = ?, start_offset = 0, end_offset = ? WHERE segment_id = ?")
+        .run(legacy, legacy.length, speechSeg0.segmentId);
+    });
+    const legacySpeech = await configFetch(
+      `${base}/windows/${fixture.windowId}/segments/${speechSeg0.segmentId}/speech`,
+      { method: "POST" },
+    );
+    assert.equal(legacySpeech.status, 200);
+    assert.equal(fake.calls.at(-1)?.text, "这可是头号机密哦！");
+    for (const [mode, content, expected] of [
+      ["chat", "*她把**旧书**合上。*", null],
+      ["story", "她把**旧书**合上。“晚安。”", "晚安。"],
+    ] as const) {
+      withStorage(fixture, (storage) => {
+        const db = storage.business.db;
+        db.prepare("UPDATE messages SET content = ? WHERE message_id = ?").run(content, assistantTurn2.messageId);
+        db.prepare("UPDATE message_segments SET text = ?, end_offset = ? WHERE segment_id = ?")
+          .run(content, content.length, speechSeg0.segmentId);
+        db.prepare("UPDATE executions SET dialogue_mode = ? WHERE execution_id = (SELECT execution_id FROM messages WHERE message_id = ?)")
+          .run(mode, assistantTurn2.messageId);
+      });
+      const detail = fixture.app.services.messages.get(fixture.roleId, fixture.windowId, assistantTurn2.messageId);
+      assert.equal(detail.segments[0]?.dialogueMode, mode);
+      const previousCalls: number = fake.calls.length;
+      const response = await configFetch(
+        `${base}/windows/${fixture.windowId}/segments/${speechSeg0.segmentId}/speech`,
+        { method: "POST" },
+      );
+      if (expected === null) {
+        assert.equal(response.status, 400);
+        assert.match(await response.text(), /VOICE_SEGMENT_NOT_SPEAKABLE/);
+        assert.equal(fake.calls.length, previousCalls);
+      } else {
+        assert.equal(response.status, 200);
+        assert.equal(fake.calls.at(-1)?.text, expected);
+      }
+    }
   } finally {
     sseAbort.abort();
     await fixture.close();

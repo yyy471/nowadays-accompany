@@ -10,7 +10,7 @@ import {
 } from "../domain/errors.js";
 import { isIncompleteCompletion } from "../domain/model.js";
 import { SceneImageNotSelected, sceneCastSchema, type SceneCast } from "../domain/scene-image.js";
-import type { SceneChangeFlags } from "../domain/scene-ledger.js";
+import { attireClothingOverride, type SceneChangeFlags } from "../domain/scene-ledger.js";
 import type { ModelPort, ModelRequest, ModelUsage } from "../domain/model.js";
 import { mergeModelUsage, type TokenUsageCallEvent } from "../domain/token-usage.js";
 import type {
@@ -400,6 +400,8 @@ function buildSceneSnapshotPromptPayload(
       "appearanceDelta",
       "mood",
     ] as const) {
+      if (key === "appearanceDelta" && entry.kind === "role" && state.roleAttire &&
+          (state.roleAttire.state !== "intact" || state.roleAttire.hairAndBodyDelta)) continue;
       const value = nonEmptyText(entry[key]);
       if (value !== null) mapped[key] = value;
     }
@@ -426,6 +428,7 @@ function buildSceneSnapshotPromptPayload(
     });
   const payload: Record<string, unknown> = {};
   if (Object.keys(timeAndScene).length > 0) payload.timeAndScene = timeAndScene;
+  if (state.roleAttire) payload.roleAttire = state.roleAttire;
   if (present.length > 0) payload.present = present;
   const spatialRelations = nonEmptyText(state.spatialRelations);
   if (spatialRelations !== null) payload.spatialRelations = spatialRelations;
@@ -449,6 +452,7 @@ export function buildSceneImagePlanPrompt(
   tone: ShotTone = "daily",
 ): SceneImagePlanPrompt {
   const snapshot = input.sceneSnapshot ?? null;
+  const attireOverride = attireClothingOverride(snapshot?.state.roleAttire);
   // 只有真正带视觉字段的快照才注入提示：窗口账本仅剩 windowRules／notes 等
   // 非视觉内容时，快照载荷为空，绝不能向模型发出 `sceneSnapshot: {}`。
   const snapshotPayload = snapshot
@@ -500,6 +504,8 @@ export function buildSceneImagePlanPrompt(
     ] : []),
     "先选定目标回复里一个可画的瞬间。对话正文只作剧情资料，四个镜头字段描述同一帧。",
     "逐人核对造型：从默认外貌、服饰和仍有效的在场状态出发，结合前文与所选句段，只叠加已经发生且尚未撤销的变化。愿望、假设和未来打算不改变此刻造型。",
+    ...(input.segmentOutfits?.length ? ["同轮有换装，按定格句段的 outfitId 查 segmentOutfits，避免把换装后的服饰画进之前的瞬间。"] : []),
+    ...(snapshot?.state.roleAttire ? ["roleAttire 是主角色轮末实际着装。modified 或 custom 用 effectiveClothing，nude 表示无衣物并保留遮挡。hairAndBodyDelta 独立于服饰。按所选句段还原当时状态，禁止从参考图和历史补入当时已脱去的衣物。"] : []),
     "扎发只改发型，保留发色和长度；剪短保留瞳色和发色；换上衣保留下装。披上外套保留下面可见的衣层；脱下的衣物从穿着中移除，按实际可见的去向写入 holding 或 scene。拨发、系扣的动作写入 characterActions。遮挡或裁切只影响可见范围，不代表已脱下或摘除。",
     "只输出 JSON 对象，不要代码块和解释。用以下字段：",
     '{"scene":"场景","characterActions":[{"name":"姓名","position":"站位","action":"可见动作","expression":"表情","gaze":"视线","holding":"手持物"}],"composition":"镜头与构图","lighting":"光照","focus":{"subject":"视觉焦点主体","region":"焦点部位","position":"焦点在画面中的位置","ratio":"焦点占画面比例","occlusion":"遮挡状态"},"layerMode":"background|full_scene","startSegmentId":"...","endSegmentId":"..."}',
@@ -524,10 +530,14 @@ export function buildSceneImagePlanPrompt(
     requestedLayerMode: input.requestedLayerMode,
     ...(input.canvas ? { canvas: input.canvas } : {}),
     outfit: {
-      name: input.outfit.name,
-      description: input.outfit.description,
+      name: attireOverride === null ? input.outfit.name : null,
+      description: attireOverride ?? input.outfit.description,
     },
-    ...(input.textAnchors ? { textAnchors: input.textAnchors, outfitId: input.outfit.outfitId } : {}),
+    ...(input.segmentOutfits?.length ? { segmentOutfits: input.segmentOutfits } : {}),
+    ...(input.textAnchors ? {
+      textAnchors: { ...input.textAnchors, clothing: attireOverride ?? input.textAnchors.clothing },
+      outfitId: input.outfit.outfitId,
+    } : {}),
     ...(hasSnapshotPayload && snapshotPayload !== null
       ? { sceneSnapshot: snapshotPayload }
       : {}),
@@ -540,6 +550,7 @@ export function buildSceneImagePlanPrompt(
       segmentId: segment.segmentId,
       ordinal: segment.ordinal,
       kind: segment.kind,
+      ...(segment.outfitId ? { outfitId: segment.outfitId } : {}),
       text: truncate(segment.text, MAX_SEGMENT_TEXT_CHARS),
     })),
   });

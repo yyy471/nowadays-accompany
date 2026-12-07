@@ -141,30 +141,37 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
 .dialogue-date { display: flex; justify-content: center; align-items: center; gap: 12px; font-family: var(--nd-semantic-font-code); font-size: var(--nd-semantic-type-caption-size); line-height: 18px; color: var(--dlg-muted); margin: 13px 0 19px; user-select: none; }
 .dialogue-date::before, .dialogue-date::after { content: ''; width: 28px; height: 1px; background: var(--dlg-rule); }
 .dialogue-message { margin: 0 0 14px; padding: 0; overflow-wrap: anywhere; scroll-margin-top: 18px; }
+.dialogue-message[data-same-turn] { margin-top: -8px; }
 .dialogue-message-content { position: relative; min-width: 0; }
 .dialogue-message.user { margin-left: auto; max-width: 79%; width: fit-content; }
 .dialogue-message.assistant { width: 100%; }
-.dialogue-bubble { border: 1px solid color-mix(in srgb, var(--dlg-rule) 85%, var(--dlg-paper)); border-radius: var(--nd-semantic-radius-field); padding: 9px 13px; background: color-mix(in srgb, var(--dlg-paper) 98%, var(--dlg-selection)); width: 94%; white-space: pre-wrap; font-size: 15px; line-height: 25px; letter-spacing: 0.008em; min-height: 24px; }
-.dialogue-message.user .dialogue-bubble { width: 100%; background: var(--dlg-selection); border-color: color-mix(in srgb, var(--dlg-pink) var(--dlg-user-line, 55%), var(--dlg-rule)); }
+.dialogue-bubble { border: 1px solid color-mix(in srgb, var(--dlg-rule) 85%, var(--dlg-paper)); border-radius: var(--nd-semantic-radius-field); padding: 9px 13px; background: color-mix(in srgb, var(--dlg-paper) 98%, var(--dlg-selection)); box-sizing: border-box; width: fit-content; max-width: min(88%, 42em); white-space: pre-wrap; font-size: 15px; line-height: 25px; letter-spacing: 0.008em; min-height: 24px; }
+.dialogue-bubble:has(.dialogue-document) { max-width: 94%; }
+.dialogue-message.user .dialogue-bubble { width: fit-content; max-width: 100%; background: var(--dlg-selection); border-color: color-mix(in srgb, var(--dlg-pink) var(--dlg-user-line, 55%), var(--dlg-rule)); }
 .dialogue-page[data-theme="night"] { --dlg-user-line: 0%; }
 .dialogue-speech { display: flex; align-items: flex-start; gap: 4px; }
-.dialogue-message.assistant .dialogue-speech .dialogue-bubble { flex: 0 1 94%; min-width: 0; }
+.dialogue-message.assistant .dialogue-speech .dialogue-bubble { flex: 0 1 auto; min-width: 0; }
+.dialogue-speech:has(.dialogue-speaker) .dialogue-bubble { max-width: min(calc(100% - 40px), 42em); }
 .dialogue-speaker { flex: none; display: grid; place-items: center; width: 36px; min-width: 36px; height: 36px; border: 1px solid transparent; border-radius: var(--nd-semantic-radius-action); color: var(--dlg-muted); }
 .dialogue-speaker:hover, .dialogue-speaker[data-playing] { color: var(--dlg-ink); background: var(--dlg-selection); }
 .dialogue-speaker[aria-disabled="true"] { opacity: .5; }
 .dialogue-speaker svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-.dialogue-direction { position: relative; display: flex; align-items: center; width: 94%; min-height: 24px; margin: 11px 0 7px; padding-left: 38px; color: var(--dlg-cue-ink); }
+.dialogue-direction { position: relative; display: flex; align-items: center; width: 94%; min-height: 24px; margin: 2px 0; padding-left: 38px; color: var(--dlg-cue-ink); }
+.dialogue-message[data-same-turn] .dialogue-direction { margin-top: 0; }
 .dialogue-direction .cue-line { position: absolute; left: -22px; top: 50%; width: 54px; height: 1px; background: linear-gradient(90deg, transparent, var(--dlg-cue-line) 34%, var(--dlg-cue-line)); transform-origin: 0 50%; }
 .dialogue-direction .cue-line::after { content: ''; position: absolute; right: 0; top: -1px; width: 9px; height: 3px; border-radius: var(--nd-semantic-radius-tick); background: var(--dlg-cue-line); }
 .dialogue-direction .cue-text { font-size: 13px; line-height: 22px; font-style: italic; letter-spacing: 0.02em; color: var(--dlg-cue-ink); }
 .dialogue-direction[data-story] .cue-text { color: var(--dlg-ink); font-style: normal; }
 .dialogue-story-speech { color: color-mix(in srgb, var(--dlg-entry) 58%, var(--dlg-ink)); font-weight: var(--nd-semantic-type-emphasis); }
+.dialogue-inline-emphasis { font-weight: var(--nd-semantic-type-emphasis); color: var(--dlg-entry); }
+.dialogue-em-dash { white-space: nowrap; letter-spacing: 0; }
+.dialogue-inline-code { padding: 1px 5px; border-radius: var(--nd-semantic-radius-tick); background: var(--dlg-selection); font-family: var(--nd-semantic-font-code); font-size: 0.9em; }
+.dialogue-inline-link { color: var(--dlg-entry); text-decoration: underline; text-underline-offset: 3px; }
 .dialogue-direction[data-reveal] .cue-line { animation: dialogue-cue-draw var(--nd-semantic-motion-page) var(--nd-semantic-motion-ease-standard) both; }
 .dialogue-direction[data-reveal] .cue-text { animation: dialogue-cue-fade var(--nd-semantic-motion-page-exit) var(--nd-semantic-motion-ease-out) var(--nd-semantic-motion-page-exit) both; }
 .dialogue-status { font-size: var(--nd-semantic-type-caption-size); line-height: 18px; color: var(--dlg-entry); padding: 4px 7px 0; }
-.dialogue-time { position: absolute; right: calc(6% + 11px); bottom: 5px; font-family: var(--nd-semantic-font-code); font-size: var(--nd-semantic-type-caption-size); line-height: 16px; color: var(--dlg-muted); opacity: 0; pointer-events: none; transform: translateY(4px); transition: opacity var(--nd-semantic-motion-component-exit), transform var(--nd-semantic-motion-component-exit); background: var(--dlg-paper); padding: 0 3px; border-radius: var(--nd-semantic-radius-tick); }
-.dialogue-message:hover .dialogue-time, .dialogue-message:focus-within .dialogue-time { opacity: 0.8; transform: translateY(0); }
-.dialogue-message.user .dialogue-time { right: 10px; background: var(--dlg-selection); }
+.dialogue-time { font-family: var(--nd-semantic-font-code); font-size: var(--nd-semantic-type-caption-size); line-height: 16px; font-variant-numeric: tabular-nums; color: var(--dlg-muted); }
+
 .dialogue-message[data-live] .dialogue-bubble { animation: dialogue-first-ink var(--nd-semantic-motion-page-exit) var(--nd-semantic-motion-ease-out) both; }
 .dialogue-message.user[data-live] { animation: dialogue-send-land var(--nd-semantic-motion-page) var(--nd-semantic-motion-ease-out) both; transform-origin: 100% 100%; }
 .dialogue-location-ink { position: absolute; inset: -3px; pointer-events: none; border: 1px solid color-mix(in srgb, var(--dlg-entry) 42%, transparent); border-radius: var(--nd-semantic-radius-field); background: color-mix(in srgb, var(--dlg-entry) 11%, transparent); animation: dialogue-locate calc(2 * var(--nd-semantic-motion-linger)) var(--nd-semantic-motion-ease-standard) both; }
@@ -511,8 +518,6 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
 /* ---------- Responsive ---------- */
 @media (max-width: 1199px) {
   .dialogue-layout { grid-template-columns: minmax(0, 1.85fr) minmax(0, 3fr); gap: 12px; }
-  .dialogue-bubble { width: 97%; }
-  .dialogue-time { right: calc(3% + 10px); }
 }
 @media (max-width: 959px) {
   .dialogue-layout { grid-template-columns: minmax(0, 4fr) minmax(0, 9fr); gap: 8px; padding: 8px 0 10px; }
@@ -520,12 +525,10 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
   .dialogue-character .layer-image { padding-top: 2px; width: 100%; }
   .dialogue-background .layer-image { object-position: 50% 45%; }
   .dialogue-messages { padding: 8px 14px 12px; }
-  .dialogue-message { margin-bottom: 11px; }
-  .dialogue-bubble { width: 96%; padding: 8px 11px; font-size: 14px; line-height: 24px; min-height: 23px; }
+  .dialogue-bubble { padding: 8px 11px; font-size: 14px; line-height: 24px; min-height: 23px; }
   .dialogue-message.user { max-width: 86%; }
   .dialogue-date { font-size: var(--nd-semantic-type-caption-size); margin: 9px 0 14px; }
-  .dialogue-time { right: calc(4% + 9px); }
-  .dialogue-direction { padding-left: 30px; width: 96%; margin: 9px 0 6px; }
+  .dialogue-direction { padding-left: 30px; width: 96%; margin: 2px 0; }
   .dialogue-direction .cue-line { left: -14px; width: 40px; }
   .dialogue-direction .cue-text { font-size: 12.5px; line-height: 21px; }
   .dialogue-zone { padding: 7px 10px 10px; }

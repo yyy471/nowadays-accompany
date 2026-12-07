@@ -9,6 +9,7 @@ import type {
 } from "../storage/role/role-store.js";
 
 export type ConversationStreamType =
+  | "model_call_status"
   | "execution_started"
   | "message_delta"
   | "tool_started"
@@ -97,6 +98,7 @@ export interface MessageSegmentRecord {
   windowId: string;
   ordinal: number;
   kind: "speech" | "narration";
+  dialogueMode?: "chat" | "story";
   text: string;
   startOffset: number;
   endOffset: number;
@@ -127,6 +129,8 @@ export interface FailedReply {
   executionId: string;
   errorCode: string;
   receiptSummary?: string;
+  modelErrorReason?: string;
+  autoRetryPending?: boolean;
 }
 
 export interface ConversationExecutionDetail {

@@ -1139,6 +1139,8 @@ test("包1：四协议 cachedTokens/inputTokens/outputTokens 归一化与失败�
       inputTokens: 150,
       cachedTokens: 90,
       outputTokens: 30,
+      reasoningTokens: 10,
+      visibleOutputTokens: 20,
     });
   } finally {
     await Promise.all([

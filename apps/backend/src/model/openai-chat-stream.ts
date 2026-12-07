@@ -60,6 +60,7 @@ export async function* streamOpenAiChat(
       idleTimeoutMs: context.streamIdleTimeoutMs,
       ...(request.signal ? { signal: request.signal } : {}),
     })) {
+      request.onStreamEvent?.();
       const data = parseStreamJson(payload.data);
       rawResponse.push(data, Buffer.byteLength(payload.data, "utf8"));
       const choices = data.choices as

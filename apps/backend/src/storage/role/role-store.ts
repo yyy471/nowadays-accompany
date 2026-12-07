@@ -453,7 +453,9 @@ interface TaskResourceContinuationRow {
 // 系统回执独立于发言正文，两种读取入口都从原执行的终态事件恢复。
 export const deliveredReceiptColumn = `CASE WHEN m.status='receipt_delivered' THEN
   (SELECT json_extract(s.payload_json,'$.deliveredReceipt') FROM execution_stream_events s
-   WHERE s.execution_id=m.processed_by_execution_id AND s.event_type='execution_failed'
+   WHERE s.window_id=m.window_id AND s.event_type='execution_failed'
+     AND json_extract(s.payload_json,'$.failedMessageId')=m.message_id
+     AND json_type(s.payload_json,'$.deliveredReceipt')='text'
    ORDER BY s.stream_event_id DESC LIMIT 1) END AS delivered_receipt`;
 
 export class RoleStore {

@@ -36,6 +36,8 @@ export function mergeModelUsage(
     ...(incoming.outputTokens === undefined
       ? {}
       : { outputTokens: incoming.outputTokens }),
+    ...(incoming.reasoningTokens === undefined ? {} : { reasoningTokens: incoming.reasoningTokens }),
+    ...(incoming.visibleOutputTokens === undefined ? {} : { visibleOutputTokens: incoming.visibleOutputTokens }),
     ...(incoming.cacheCreationTokens === undefined
       ? {}
       : { cacheCreationTokens: incoming.cacheCreationTokens }),

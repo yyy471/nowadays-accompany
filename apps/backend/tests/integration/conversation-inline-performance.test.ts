@@ -6,7 +6,9 @@ import type { ConversationContext } from "../../src/application/conversation/con
 import type { OutfitRecord } from "../../src/domain/appearance.js";
 import type { ConversationTool, MessageSegmentRecord } from "../../src/domain/conversation.js";
 import type { ModelEvent, ModelRequest } from "../../src/domain/model.js";
+import { buildManualDialoguePreset, createDefaultRoleDialoguePresetConfig, resolveEffectiveRolePreset } from "../../src/domain/dialogue-preset.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
+import { SceneLedgerStore } from "../../src/storage/conversation/scene-ledger-store.js";
 import {
   createFixture,
   createFixtureWithModel,
@@ -20,6 +22,214 @@ const PNG_1X1 = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
   "base64",
 );
+
+test("纯立绘内联换装按句段保存，撤销首轮恢复原窗口着装", async () => {
+  const fixture = createFixture([
+    reply("“等我一下。”[[nd:outfit=睡衣]]“换好衣服啦。”"),
+    request => {
+      assert.match(request.turnContext ?? "", /当前在身着装】雨衣/);
+      assert.doesNotMatch(request.turnContext ?? "", /睡衣/);
+      return reply("“我还穿着雨衣。”");
+    },
+  ]);
+  try {
+    const raincoat = await importOutfit(fixture, "雨衣", []);
+    const pajamas = await importOutfit(fixture, "睡衣", []);
+    fixture.app.services.roles.setState(fixture.roleId, { state: { outfitId: raincoat.outfitId } });
+    submit(fixture, "换睡衣吧。");
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+    const page = fixture.app.services.messages.list(fixture.roleId, fixture.windowId, 0, 50);
+    const assistant = page.items.find(message => message.sender === "assistant");
+    assert.equal(assistant?.content, "“等我一下。”“换好衣服啦。”");
+    assert.deepEqual(page.segments.map(segment => [segment.outfitId, segment.homeAssetId]), [
+      [raincoat.outfitId, raincoat.home?.assetId],
+      [pajamas.outfitId, pajamas.home?.assetId],
+    ]);
+    assert.equal(fixture.app.services.roles.getState(fixture.roleId).state.outfitId, pajamas.outfitId);
+    fixture.app.conversation.softDeleteLatestMessage(fixture.roleId, fixture.windowId, assistant!.messageId);
+    withStorage(fixture, storage => {
+      const ledger = new SceneLedgerStore(storage.business.db, fixture.roleId);
+      assert.equal(ledger.getWindowState(fixture.windowId, "chat").state.roleAttire?.baseOutfitId, raincoat.outfitId);
+    });
+    submit(fixture, "接着聊吧。");
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+    const after = fixture.app.services.messages.list(fixture.roleId, fixture.windowId, 0, 50);
+    assert.equal(after.segments.at(-1)?.outfitId, raincoat.outfitId);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("半角引号与无引号内联换装不在换装边界处短句合并", async () => {
+  const fixture = createFixture([
+    reply('"等我一下。"[[nd:outfit=睡衣]]"换好衣服啦。"'),
+    reply("等我一下。[[nd:outfit=外套]]换回外套了。"),
+  ]);
+  try {
+    const coat = await importOutfit(fixture, "外套", []);
+    const pajamas = await importOutfit(fixture, "睡衣", []);
+    fixture.app.services.roles.setState(fixture.roleId, { state: { outfitId: coat.outfitId } });
+
+    submit(fixture, "换睡衣吧。");
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+    const first = fixture.app.services.messages.list(fixture.roleId, fixture.windowId, 0, 50);
+    const firstAssistant = first.items.filter(message => message.sender === "assistant").at(-1)!;
+    assert.equal(firstAssistant.content, '"等我一下。""换好衣服啦。"');
+    const firstSegments = first.segments.filter(segment => segment.messageId === firstAssistant.messageId);
+    assert.deepEqual(firstSegments.map(segment => segment.text), ['"等我一下。"', '"换好衣服啦。"']);
+    assert.deepEqual(firstSegments.map(segment => [segment.outfitId, segment.homeAssetId]), [
+      [coat.outfitId, coat.home?.assetId],
+      [pajamas.outfitId, pajamas.home?.assetId],
+    ]);
+
+    submit(fixture, "再换回外套吧。");
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+    const second = fixture.app.services.messages.list(fixture.roleId, fixture.windowId, 0, 50);
+    const secondAssistant = second.items.filter(message => message.sender === "assistant").at(-1)!;
+    const secondSegments = second.segments.filter(segment => segment.messageId === secondAssistant.messageId);
+    assert.deepEqual(secondSegments.map(segment => segment.text), ["等我一下。", "换回外套了。"]);
+    assert.deepEqual(secondSegments.map(segment => [segment.outfitId, segment.homeAssetId]), [
+      [pajamas.outfitId, pajamas.home?.assetId],
+      [coat.outfitId, coat.home?.assetId],
+    ]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("已有衣柜套装且缺少基准ID时，普通续聊与重载保留 custom 特殊着装，显式穿回才复原", async () => {
+  const { createEmptyWindowSceneState, roleAttireSchema } = await import("../../src/domain/scene-ledger.js");
+  const { createBackendApp } = await import("../../src/bootstrap/app.js");
+  const fixture = createFixture([
+    request => {
+      assert.match(request.turnContext ?? "", /当前在身着装】雨披/);
+      return reply("“外面风还挺大的。”");
+    },
+  ]);
+  let reloaded: ReturnType<typeof createBackendApp> | undefined;
+  try {
+    const coat = await importOutfit(fixture, "外套", []);
+    fixture.app.services.roles.setState(fixture.roleId, { state: { outfitId: coat.outfitId } });
+    withStorage(fixture, storage => {
+      const state = createEmptyWindowSceneState("chat");
+      state.roleAttire = roleAttireSchema.parse({
+        state: "custom",
+        baseOutfitId: null,
+        effectiveClothing: "雨披",
+      });
+      new SceneLedgerStore(storage.business.db, fixture.roleId).saveWindowState({
+        windowId: fixture.windowId,
+        state,
+        now: new Date().toISOString(),
+      });
+    });
+
+    submit(fixture, "冷不冷？");
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+    withStorage(fixture, storage => {
+      const attire = new SceneLedgerStore(storage.business.db, fixture.roleId)
+        .getWindowState(fixture.windowId, "chat").state.roleAttire;
+      assert.equal(attire?.state, "custom");
+      assert.equal(attire?.effectiveClothing, "雨披");
+      assert.equal(attire?.baseOutfitId, coat.outfitId);
+    });
+
+    await fixture.app.close();
+    const model = new ScriptedChatModel([
+      request => {
+        assert.match(request.turnContext ?? "", /当前在身着装】雨披/);
+        return reply("“还是先披着雨披。”");
+      },
+      reply("“回到屋里了。”[[nd:outfit=外套]]“穿回外套啦。”"),
+    ]);
+    reloaded = createBackendApp(fixture.app.config, {
+      disableMemoryRuntime: true,
+      modelPortFactory: () => model,
+    });
+    reloaded.conversation.submitMessage(fixture.roleId, fixture.windowId, {
+      content: "继续走吧。",
+      submissionId: randomUUID(),
+      sourcePlatform: "nowadays",
+    });
+    await reloaded.conversation.waitForIdle(fixture.roleId);
+    reloaded.roleAccess.withStore(fixture.roleId, storage => {
+      const attire = new SceneLedgerStore(storage.business.db, fixture.roleId)
+        .getWindowState(fixture.windowId, "chat").state.roleAttire;
+      assert.equal(attire?.state, "custom");
+      assert.equal(attire?.effectiveClothing, "雨披");
+      assert.equal(attire?.baseOutfitId, coat.outfitId);
+    });
+
+    reloaded.conversation.submitMessage(fixture.roleId, fixture.windowId, {
+      content: "进屋换回外套。",
+      submissionId: randomUUID(),
+      sourcePlatform: "nowadays",
+    });
+    await reloaded.conversation.waitForIdle(fixture.roleId);
+    reloaded.roleAccess.withStore(fixture.roleId, storage => {
+      const attire = new SceneLedgerStore(storage.business.db, fixture.roleId)
+        .getWindowState(fixture.windowId, "chat").state.roleAttire;
+      assert.equal(attire?.state, "intact");
+      assert.equal(attire?.effectiveClothing, "");
+      assert.equal(attire?.baseOutfitId, coat.outfitId);
+    });
+  } finally {
+    await reloaded?.close();
+    await fixture.close();
+  }
+});
+
+test("剧情连续穿脱以实际在身状态进入下一轮并随快照回退", async () => {
+  const turns = [
+    { state: "modified", effectiveClothing: "挽起袖口，仍穿白衬衫、裙子和棉袜" },
+    { state: "modified", effectiveClothing: "只穿棉袜" },
+    { state: "nude", occlusionNote: "浴水遮挡" },
+    { state: "custom", effectiveClothing: "裹着浴巾" },
+    { state: "modified", effectiveClothing: "只披着白衬衫", occlusionNote: "" },
+    { state: "intact" },
+  ] as const;
+  const anchors = [
+    "书房常服：白衬衫、裙子和棉袜",
+    "挽起袖口，仍穿白衬衫、裙子和棉袜",
+    "只穿棉袜", "无衣物，遮挡：浴水遮挡", "裹着浴巾", "只披着白衬衫",
+  ];
+  const fixture = createFixture(turns.map((roleAttire, index) => request => {
+    const anchor = (request.turnContext ?? "").split("\n").find(line => line.startsWith("【当前在身着装】"));
+    assert.equal(anchor, `【当前在身着装】${anchors[index]}`);
+    return reply(`“继续。”[[nd:scene]]${JSON.stringify({ roleAttire })}[[/nd:scene]]`);
+  }));
+  try {
+    const outfit = await fixture.app.services.appearance.importOutfit(fixture.roleId, {
+      name: "书房常服", description: "白衬衫、裙子和棉袜",
+      home: { fileName: "home.png", data: PNG_1X1 },
+    });
+    fixture.app.services.roles.setState(fixture.roleId, { state: { outfitId: outfit.outfitId } });
+    withStorage(fixture, storage => storage.business.updateWindowSettings({
+      roleId: fixture.roleId, windowId: fixture.windowId, dialogueMode: "story", sceneLedgerEnabled: true,
+    }));
+    let latestId = "";
+    for (const expected of turns) {
+      submit(fixture, "继续这一幕。");
+      await fixture.app.conversation.waitForIdle(fixture.roleId);
+      withStorage(fixture, storage => {
+        const ledger = new SceneLedgerStore(storage.business.db, fixture.roleId);
+        const record = ledger.getWindowState(fixture.windowId, "story");
+        latestId = record.lastMessageId!;
+        assert.equal(record.state.roleAttire?.state, expected.state);
+        assert.equal(record.state.roleAttire?.baseOutfitId, outfit.outfitId);
+        assert.equal(ledger.getMessageSnapshot(latestId)?.snapshot.roleAttire?.state, expected.state);
+      });
+    }
+    fixture.app.conversation.softDeleteLatestMessage(fixture.roleId, fixture.windowId, latestId);
+    withStorage(fixture, storage => {
+      const attire = new SceneLedgerStore(storage.business.db, fixture.roleId).getWindowState(fixture.windowId, "story").state.roleAttire;
+      assert.equal(attire?.state, "modified");
+      assert.equal(attire.effectiveClothing, "只披着白衬衫");
+    });
+  } finally {
+    await fixture.close();
+  }
+});
 
 function submit(fixture: Fixture, content: string): void {
   fixture.app.conversation.submitMessage(fixture.roleId, fixture.windowId, {
@@ -207,7 +417,7 @@ test("换装当轮使用新服饰差分，下一轮按唯一名称绑定", { tim
     ],
     (request) => {
       const turn = request.turnContext ?? "";
-      assert.match(turn, /当前穿着：新长裙/);
+      assert.match(turn, /当前在身着装】新长裙/);
       assert.ok(turn.includes(ids.newSprite));
       assert.ok(!turn.includes(ids.oldSprite));
       // 续轮复述的前缀被去重，新差分仍应绑定到第一个实际显示的句段。
@@ -376,6 +586,46 @@ test("提示词动态层只在语音开启时要求语音情绪，并仅列当�
     inlinePerformance: null,
   });
   assert.doesNotMatch(disabled.turnRequired ?? "", /当前服饰可用差分/);
+
+  const standeeOnly = builder.buildSystemPrompt({
+    ...base,
+    outfitBrief: {
+      current: { outfitId: "o1", name: "常服", description: "白衬衫", sprites: [] },
+      items: [{ outfitId: "o1", name: "常服", sprites: [] }, { outfitId: "o2", name: "睡衣", sprites: [] }],
+    },
+    inlinePerformance: { sprites: [], voiceEmotion: false },
+  });
+  assert.match(standeeOnly.turnRequired ?? "", /\[\[nd:outfit=/);
+  assert.match(standeeOnly.turnRequired ?? "", /用户看不到标记，也不要解释标记本身/);
+
+  const config = createDefaultRoleDialoguePresetConfig();
+  config.presetSnapshot = buildManualDialoguePreset({
+    name: "现场",
+    description: "",
+    items: [{ id: "style", title: "口吻", kind: "prompt", text: "措辞简洁。", enabled: true }],
+  });
+  config.presetId = config.presetSnapshot.id;
+  config.builtinGroups.present_and_spatial.enabled = true;
+  const dialoguePreset = resolveEffectiveRolePreset(config);
+  for (const prompt of [
+    withVoice,
+    builder.buildSystemPrompt({ ...base, dialogueMode: "chat", dialoguePreset }),
+    builder.buildSystemPrompt({ ...base, dialogueMode: "story", dialoguePreset }),
+  ]) {
+    assert.match(prompt.turnRequired ?? "", /中文双引号“\.\.\.”/);
+    assert.match(prompt.turnRequired ?? "", /单星号 \*\.\.\.\*/);
+    assert.match(prompt.turnRequired ?? "", /不要在公开正文展开角色内心独白/);
+  }
+  const phone = builder.buildSystemPrompt({
+    ...base, dialogueMode: "story", replyChannel: "phone", dialoguePreset,
+    inlinePerformance: { sprites, voiceEmotion: true },
+  });
+  assert.match(phone.turnRequired ?? "", /纯口语短消息/);
+  assert.doesNotMatch(phone.turnRequired ?? "", /客观白描|\[\[nd:|当前是故事模式/);
+  assert.match(
+    builder.buildSystemPrompt({ ...base, dialoguePreset }).turnRequired ?? "",
+    /只记入场景账本 present\[\]\.subtext/,
+  );
 });
 
 test("自主活动暂停收尾提示只在非互聊分支要求先主动分享问题", () => {

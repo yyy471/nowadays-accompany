@@ -349,6 +349,8 @@ export async function* streamGoogleGemini(input: {
   let inputTokens: number | undefined;
   let cachedTokens: number | undefined;
   let outputTokens: number | undefined;
+  let reasoningTokens: number | undefined;
+  let visibleOutputTokens: number | undefined;
   const buildGeminiUsage = (): ModelUsage | null => {
     if (
       inputTokens === undefined &&
@@ -365,6 +367,8 @@ export async function* streamGoogleGemini(input: {
       ...(inputTokens === undefined ? {} : { inputTokens }),
       ...(clampedCached === undefined ? {} : { cachedTokens: clampedCached }),
       ...(outputTokens === undefined ? {} : { outputTokens }),
+      ...(reasoningTokens === undefined ? {} : { reasoningTokens }),
+      ...(visibleOutputTokens === undefined ? {} : { visibleOutputTokens }),
     };
   };
 
@@ -373,6 +377,7 @@ export async function* streamGoogleGemini(input: {
       response,
       request.signal === undefined ? undefined : { signal: request.signal },
     )) {
+      request.onStreamEvent?.();
       const payload = transport.parseStreamJson(frame.data);
       pushRawResponse(payload, Buffer.byteLength(frame.data, "utf8"));
       if (isPlainRecord(payload.error)) {
@@ -388,6 +393,8 @@ export async function* streamGoogleGemini(input: {
       if (usage.cachedTokens !== undefined) {
         cachedTokens = usage.cachedTokens;
       }
+      reasoningTokens = usage.reasoningTokens ?? reasoningTokens;
+      visibleOutputTokens = usage.visibleOutputTokens ?? visibleOutputTokens;
       if (usage.outputTokens !== undefined) {
         outputTokens = usage.outputTokens;
       }
@@ -817,6 +824,8 @@ export function readGeminiUsage(raw: unknown): ModelUsage {
     ...(inputTokens === undefined ? {} : { inputTokens }),
     ...(cachedTokens === undefined ? {} : { cachedTokens }),
     ...(outputTokens === undefined ? {} : { outputTokens }),
+    ...(thoughtsTokens === undefined ? {} : { reasoningTokens: thoughtsTokens }),
+    ...(candidatesTokens === undefined ? {} : { visibleOutputTokens: candidatesTokens }),
   };
 }
 

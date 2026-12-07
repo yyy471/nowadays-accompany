@@ -19,6 +19,7 @@ export interface PerfRow {
   role: 'user' | 'assistant';
   text: string;
   format?: 'markdown' | 'literal';
+  wholeStorySpeech?: boolean;
   action: string;
   actionVisible: boolean;
   sprite: string | null;

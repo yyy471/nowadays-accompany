@@ -19,6 +19,28 @@ function patch(raw: unknown): SceneLedgerPatch {
   return sceneLedgerPatchSchema.parse(raw);
 }
 
+test("连续穿脱、临时衣物和完整复原保留当前在身与原套装基准", () => {
+  let state = createEmptyWindowSceneState("story");
+  const apply = (roleAttire: unknown) => {
+    const result = mergeSceneLedgerPatch(state, patch({ roleAttire }));
+    state = result.state;
+    return result.changeFlags.outfitChanged;
+  };
+  assert.equal(apply({ state: "intact", baseOutfitId: "wardrobe-a", hairAndBodyDelta: "高马尾" }), true);
+  assert.equal(apply({ state: "modified", effectiveClothing: "上衣上移，仍穿裙子与棉袜" }), true);
+  assert.equal(apply({ effectiveClothing: "只穿棉袜" }), true);
+  assert.equal(state.roleAttire?.state, "modified");
+  assert.equal(state.roleAttire?.baseOutfitId, "wardrobe-a");
+  assert.equal(apply({ state: "nude", occlusionNote: "浴水遮挡" }), true);
+  assert.equal(state.roleAttire?.effectiveClothing, "");
+  assert.equal(apply({ state: "custom", effectiveClothing: "裹着浴巾" }), true);
+  assert.equal(apply({ state: "modified", effectiveClothing: "只披着白衬衫", occlusionNote: "" }), true);
+  assert.equal(apply({ state: "intact" }), true);
+  assert.deepEqual(state.roleAttire, {
+    state: "intact", baseOutfitId: "wardrobe-a", effectiveClothing: "", occlusionNote: "", hairAndBodyDelta: "高马尾",
+  });
+});
+
 test("在场名单重列和瞬时动作保留本人造型，恢复可分步进行", () => {
   const role = { name: "阿澄", kind: "role" };
   const npc = { name: "小乔", kind: "npc" };
@@ -243,6 +265,16 @@ test("归一化补齐缺失板块、保留无效输入回退与故事时钟", ()
   });
   assert.equal(fromRawStory.timeAndScene.clockMode, "story");
   assert.equal(fromRawStory.timeAndScene.location, "船舱");
+
+  const tail = "外套已经脱下，只穿蓝衬衫";
+  const prefix = "微湿的高马尾搭在肩头，脸颊泛着薄红。".repeat(30);
+  const nearLimitAppearance = `${prefix.slice(0, 498 - tail.length)}${tail}`;
+  assert.equal(nearLimitAppearance.length, 498);
+  const legacy = normalizeWindowSceneState({
+    present: [{ name: "阿澄", kind: "role", appearanceDelta: nearLimitAppearance }],
+  }, "story");
+  assert.equal(legacy.roleAttire?.hairAndBodyDelta, nearLimitAppearance);
+  assert.ok(legacy.roleAttire?.hairAndBodyDelta.endsWith(tail));
 });
 
 test("场景账本开关：显式值优先，否则按故事模式默认", () => {

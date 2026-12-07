@@ -127,6 +127,16 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
     current.cursor = Math.max(current.cursor, payload.streamEventId);
   }
   switch (payload.type) {
+    case 'model_call_status':
+    case 'tool_started': {
+      const pending = bindPending(current, payload);
+      const stage = payload.type === 'tool_started' ? 'tool' : payload.stage;
+      if (pending && (stage === 'waiting' || stage === 'connected' || stage === 'receiving' || stage === 'tool')) {
+        pending.stage = stage;
+        ctx.emit({ reason: 'ready' });
+      }
+      break;
+    }
     case 'execution_started': {
       const messageIds = Array.isArray(payload.messageIds) ? payload.messageIds.filter(item => typeof item === 'string') as string[] : [];
       const triggerType = typeof payload.triggerType === 'string' ? payload.triggerType : '';
@@ -310,12 +320,14 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
         const origin = current.messages.get(payload.failedMessageId);
         if (origin) origin.record = { ...origin.record, status: 'receipt_delivered', deliveredReceipt: payload.deliveredReceipt };
         else void ingestExtraMessage(ctx, payload.failedMessageId, 'receipt_delivered');
-        current.failedReply = null;
         ctx.emit({ reason: 'ready' });
-      } else if (payload.type === 'execution_failed' && executionId && typeof payload.failedMessageId === 'string') {
+      }
+      if (payload.type === 'execution_failed' && executionId && typeof payload.failedMessageId === 'string') {
         current.failedReply = { executionId, messageId: payload.failedMessageId,
           errorCode: typeof payload.errorCode === 'string' ? payload.errorCode : 'EXECUTION_FAILED',
-          ...(typeof payload.receiptSummary === 'string' ? { receiptSummary: payload.receiptSummary } : {}) };
+          ...(typeof payload.receiptSummary === 'string' ? { receiptSummary: payload.receiptSummary } : {}),
+          ...(typeof payload.modelErrorReason === 'string' ? { modelErrorReason: payload.modelErrorReason } : {}),
+          ...(payload.autoRetryPending === true ? { autoRetryPending: true } : {}) };
         if (pending?.executionId !== executionId) ctx.emit({ reason: 'ready' });
       }
       if (pending === null) return;

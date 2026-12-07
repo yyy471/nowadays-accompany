@@ -164,3 +164,54 @@ test("场景错误文案识别生成中与版本冲突，其余回退通用提�
   assert.equal(target.sceneStateErrorText(new Error("boom")), "操作暂时未完成，请稍后重试");
   assert.equal(target.sceneStateErrorText("plain"), "操作暂时未完成，请稍后重试");
 });
+
+test("roleAttire 保存归一化、内容检测与脏检查一致", () => {
+  const saved = empty();
+  const untouchedDefault = target.cloneWindowSceneState(saved);
+  untouchedDefault.roleAttire = {
+    state: "intact",
+    baseOutfitId: null,
+    effectiveClothing: "  会被清空 ",
+    occlusionNote: "  也会被清空 ",
+    hairAndBodyDelta: "   "
+  };
+  const normalizedDefault = target.normalizeWindowSceneStateForSave(untouchedDefault);
+  assert.equal(normalizedDefault.roleAttire, undefined);
+  assert.equal(target.isSceneStateDirty(saved, untouchedDefault), false);
+  assert.equal(target.hasBuiltinGroupContent(untouchedDefault, "present_and_spatial"), false);
+
+  const modified = target.cloneWindowSceneState(saved);
+  modified.roleAttire = {
+    state: "modified",
+    baseOutfitId: " outfit-1 ",
+    effectiveClothing: " 只穿白衬衫 ",
+    occlusionNote: " 被单遮挡 ",
+    hairAndBodyDelta: " 高马尾 "
+  };
+  const normalizedModified = target.normalizeWindowSceneStateForSave(modified);
+  assert.deepEqual(normalizedModified.roleAttire, {
+    state: "modified",
+    baseOutfitId: "outfit-1",
+    effectiveClothing: "只穿白衬衫",
+    occlusionNote: "被单遮挡",
+    hairAndBodyDelta: "高马尾"
+  });
+  assert.equal(target.isSceneStateDirty(saved, modified), true);
+  assert.equal(target.hasBuiltinGroupContent(modified, "present_and_spatial"), true);
+
+  const nude = target.cloneWindowSceneState(saved);
+  nude.roleAttire = {
+    state: "nude",
+    baseOutfitId: null,
+    effectiveClothing: "不应保留",
+    occlusionNote: " 浴水遮挡 ",
+    hairAndBodyDelta: ""
+  };
+  assert.deepEqual(target.normalizeWindowSceneStateForSave(nude).roleAttire, {
+    state: "nude",
+    baseOutfitId: null,
+    effectiveClothing: "",
+    occlusionNote: "浴水遮挡",
+    hairAndBodyDelta: ""
+  });
+});

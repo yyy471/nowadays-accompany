@@ -168,15 +168,17 @@ export class SceneImageStore {
   outfitForMessage(
     windowId: string,
     messageId: string,
+    segmentId: string | null = null,
   ): SceneImageOutfitContext | null {
     const row = this.db
       .prepare(
         `SELECT o.outfit_id, o.name, o.description FROM message_segments s
            JOIN outfits o ON o.outfit_id = s.outfit_id
           WHERE s.message_id = ? AND s.window_id = ? AND s.outfit_id IS NOT NULL
-          ORDER BY s.ordinal ASC LIMIT 1`,
+            AND (? IS NULL OR s.segment_id = ?)
+          ORDER BY s.ordinal DESC LIMIT 1`,
       )
-      .get(messageId, windowId) as
+      .get(messageId, windowId, segmentId, segmentId) as
       | { outfit_id: string; name: string; description: string | null }
       | undefined;
     return row === undefined

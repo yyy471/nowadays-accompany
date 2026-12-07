@@ -209,6 +209,89 @@ const EMPTY_FLAGS: SceneChangeFlags = {
   summary: "",
 };
 
+test("目标轮实际着装取代过场图的原套装锚点", () => {
+  const state = snapshotState();
+  for (const [kind, clothing, expected] of [
+    ["modified", "只穿棉袜", "只穿棉袜"],
+    ["nude", "", "无衣物，浴水遮挡"],
+  ] as const) {
+    state.roleAttire = {
+      state: kind, baseOutfitId: "base-outfit", effectiveClothing: clothing,
+      occlusionNote: "浴水遮挡", hairAndBodyDelta: "高马尾",
+    };
+    const prompt = buildSceneImagePlanPrompt(plannerInput({ state, changeFlags: null }));
+    const payload = JSON.parse(prompt.user);
+    assert.equal(payload.textAnchors.clothing, expected);
+    assert.equal(payload.outfit.description, expected);
+    assert.equal(payload.sceneSnapshot.roleAttire.hairAndBodyDelta, "高马尾");
+    assert.doesNotMatch(prompt.user, /深色长外套/);
+  }
+});
+
+test("旧快照接近 500 字符的造型事实完整进入生图规划与后续对话上下文", async () => {
+  const { normalizeWindowSceneState } = await import("../../src/domain/scene-ledger.js");
+  const { ConversationPromptBuilder } = await import("../../src/application/conversation/conversation-prompt-builder.js");
+  const tail = "外套已经脱下，只穿蓝衬衫";
+  const body = "高马尾发梢微湿，领口松开了一颗扣子。".repeat(30);
+  for (const targetLength of [417, 495]) {
+    const legacyAppearance = `${body.slice(0, targetLength - tail.length)}${tail}`;
+    assert.equal(legacyAppearance.length, targetLength);
+    const normalized = normalizeWindowSceneState({
+      timeAndScene: { location: "书房" },
+      present: [{ name: "阿澄", kind: "role", appearanceDelta: legacyAppearance }],
+    }, "story");
+    const prompt = buildSceneImagePlanPrompt(plannerInput({ state: normalized, changeFlags: null }));
+    const payload = JSON.parse(prompt.user) as { sceneSnapshot: { roleAttire?: { hairAndBodyDelta?: string } } };
+    assert.equal(payload.sceneSnapshot.roleAttire?.hairAndBodyDelta, legacyAppearance);
+    assert.ok(prompt.user.includes(tail));
+
+    const builder = new ConversationPromptBuilder({
+      maxToolRounds: 5,
+      now: () => new Date("2026-11-10T00:00:00.000Z"),
+      timeZone: undefined,
+    } as never);
+    const dialoguePrompt = builder.buildSystemPrompt({
+      roleContext: {
+        builtinKey: null,
+        isBuiltin: false,
+        displayName: "阿澄",
+        bioText: "",
+        definitionText: "设定",
+        definitionPayload: {},
+        state: {},
+        stateVersion: 1,
+      },
+      recallBriefs: [],
+      recallWarning: null,
+      skillBriefs: [],
+      warnings: [],
+      tools: [],
+      pendingMessages: [],
+      taskBrief: null,
+      continuation: null,
+      autonomy: null,
+      outfitBrief: null,
+      segmentHalt: null,
+      sceneLedger: { enabled: true, state: normalized },
+    });
+    assert.ok((dialoguePrompt.turnRequired ?? "").includes(tail));
+    assert.ok((dialoguePrompt.turnRequired ?? "").includes(legacyAppearance));
+  }
+});
+
+test("img2img 非 intact 且已包含主角色 cast 时，最终正向词不重复拼接服饰覆盖描述", async () => {
+  const { resolveSceneImageGenerationPrompt } = await import("../../src/scene/comfyui-generator.js");
+  const baseText = "窗边站着";
+  const finalWithCast = resolveSceneImageGenerationPrompt({
+    settings: { basePrompt: "1girl", modelType: "img2img", width: 1024, height: 1024 },
+    layerMode: "full_scene",
+    prompt: `${baseText}。发型与体表：高马尾`,
+    cast: [{ name: "阿澄", appearance: "长发", clothing: "只穿棉袜" }],
+  });
+  assert.equal(finalWithCast.split("只穿棉袜").length - 1, 1);
+  assert.match(finalWithCast, /阿澄的当下服饰：只穿棉袜/);
+});
+
 test("场景快照提示词：固定样貌、穿着增量与在场配角入提示，subtext 不外泄", () => {
   const state = snapshotState();
   const prompt = buildSceneImagePlanPrompt(

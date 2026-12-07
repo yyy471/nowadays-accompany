@@ -9,7 +9,8 @@ import {
   BUSINESS_V10_SQL,
   BUSINESS_V11_SQL,
   BUSINESS_V12_SQL,
-  BUSINESS_V13_SQL,
+  BUSINESS_V13_TABLES_SQL,
+  BUSINESS_V13_STREAM_SQL,
   BUSINESS_V14_SQL,
   BUSINESS_V15_SQL,
   BUSINESS_V16_SQL,
@@ -21,7 +22,7 @@ import {
   BUSINESS_V22_SQL,
 } from "./schema-business-migrations.js";
 
-export const BUSINESS_SCHEMA_VERSION = 43;
+export const BUSINESS_SCHEMA_VERSION = 44;
 
 export const BUSINESS_TABLES = [
   "engineering_jobs", "engineering_wakes",
@@ -598,7 +599,7 @@ export const BUSINESS_SCHEMA_V22_SQL = BUSINESS_SCHEMA_SQL +
       BUSINESS_V10_SQL +
       BUSINESS_V11_SQL +
       BUSINESS_V12_SQL +
-      BUSINESS_V13_SQL +
+      BUSINESS_V13_TABLES_SQL + BUSINESS_V13_STREAM_SQL +
       BUSINESS_V14_SQL +
       BUSINESS_V15_SQL +
       BUSINESS_V16_SQL +

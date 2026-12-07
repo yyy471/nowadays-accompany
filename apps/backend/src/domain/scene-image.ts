@@ -167,6 +167,7 @@ export interface SceneImagePlannerInput {
   content: string;
   segments: readonly MessageSegmentRecord[];
   outfit: SceneImageOutfitInput;
+  segmentOutfits?: Array<{ outfitId: string; name: string; clothing: string }>;
   context: readonly SceneImageContextMessage[];
   textAnchors?: {
     roleName: string;

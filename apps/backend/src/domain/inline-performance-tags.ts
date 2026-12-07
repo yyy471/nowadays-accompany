@@ -26,6 +26,7 @@ export interface InlinePerformanceDirective {
   offset: number;
   /** 差分资源标识；已按 `spriteWhitelist` 过滤，缺失时由接线回退默认立绘。 */
   sprite?: string;
+  outfit?: string;
   /** 语音情绪短标签，用于 TTS。 */
   voice?: string;
 }
@@ -38,6 +39,12 @@ export interface InlinePerformanceTagOptions {
   spriteWhitelist?: ReadonlySet<string>;
   /** 当前服饰白名单内可按名称引用的差分；重名登记为 null。 */
   spriteAliases?: ReadonlyMap<string, string | null>;
+  wardrobeOutfits?: ReadonlyMap<string, {
+    sprites: ReadonlySet<string>;
+    spriteAliases: ReadonlyMap<string, string | null>;
+  }>;
+  outfitAliases?: ReadonlyMap<string, string | null>;
+  initialOutfitId?: string | null;
   /** 单个标签候选的最大字符数；超过仍未见 `]]` 时按普通正文处理。 */
   maxTagLength?: number;
 }
@@ -54,15 +61,16 @@ export interface InlinePerformanceParseResult {
  * 未闭合的有效标签前缀在 `flush` 时被丢弃，不会泄漏到正文。
  */
 export class InlinePerformanceTagParser {
-  private readonly spriteWhitelist: ReadonlySet<string> | undefined;
-  private readonly spriteAliases: ReadonlyMap<string, string | null> | undefined;
+  private spriteWhitelist: ReadonlySet<string> | undefined;
+  private spriteAliases: ReadonlyMap<string, string | null> | undefined;
   private readonly maxTagLength: number;
   private buffer = "";
   private netOffset = 0;
 
-  constructor(options: InlinePerformanceTagOptions = {}) {
-    this.spriteWhitelist = options.spriteWhitelist;
-    this.spriteAliases = options.spriteAliases;
+  constructor(private readonly options: InlinePerformanceTagOptions = {}) {
+    const initial = options.initialOutfitId ? options.wardrobeOutfits?.get(options.initialOutfitId) : undefined;
+    this.spriteWhitelist = initial?.sprites ?? options.spriteWhitelist;
+    this.spriteAliases = initial?.spriteAliases ?? options.spriteAliases;
     this.maxTagLength = options.maxTagLength ?? DEFAULT_MAX_TAG_LENGTH;
   }
 
@@ -134,9 +142,11 @@ export class InlinePerformanceTagParser {
   private parseTag(raw: string): {
     sprite?: string;
     voice?: string;
+    outfit?: string;
   } | null {
     let sprite: string | undefined;
     let voice: string | undefined;
+    let outfit: string | undefined;
     for (const part of raw.split(";")) {
       const piece = part.trim();
       if (piece.length === 0) {
@@ -155,6 +165,18 @@ export class InlinePerformanceTagParser {
         sprite = value;
       } else if (key === "voice") {
         voice = value;
+      } else if (key === "outfit") {
+        outfit = value;
+      }
+    }
+    if (outfit !== undefined) {
+      const candidate = this.options.wardrobeOutfits?.has(outfit)
+        ? outfit : this.options.outfitAliases?.get(outfit);
+      const target = candidate ? this.options.wardrobeOutfits?.get(candidate) : undefined;
+      outfit = target ? candidate ?? undefined : undefined;
+      if (target) {
+        this.spriteWhitelist = target.sprites;
+        this.spriteAliases = target.spriteAliases;
       }
     }
     if (
@@ -165,12 +187,13 @@ export class InlinePerformanceTagParser {
       const alias = this.spriteAliases?.get(sprite);
       sprite = alias && this.spriteWhitelist.has(alias) ? alias : undefined;
     }
-    if (sprite === undefined && voice === undefined) {
+    if (sprite === undefined && voice === undefined && outfit === undefined) {
       return null;
     }
     return {
       ...(sprite === undefined ? {} : { sprite }),
       ...(voice === undefined ? {} : { voice }),
+      ...(outfit === undefined ? {} : { outfit }),
     };
   }
 }

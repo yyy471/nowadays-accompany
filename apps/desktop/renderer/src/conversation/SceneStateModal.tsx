@@ -68,6 +68,7 @@ export type SceneStateModalProps = {
   generating: boolean;
   windowId: string | null;
   revision: number;
+  outfits?: ReadonlyArray<{ outfitId: string; name: string }>;
   loadSceneState: () => Promise<WindowSceneStateView | null>;
   saveSceneState: (next: WindowSceneState, expectedVersion: number) => Promise<WindowSceneStateView | null>;
   resetSceneState: (preserveUserLocked: boolean) => Promise<WindowSceneStateView | null>;
@@ -209,11 +210,13 @@ function KvRows({ items }: { items: Array<{ label: string; value: string }> }) {
 function BuiltinSceneCard({
   groupKey,
   state,
+  outfits,
   updatedSet,
   staleSet,
 }: {
   groupKey: BuiltinSceneGroupKey;
   state: WindowSceneState;
+  outfits: ReadonlyArray<{ outfitId: string; name: string }>;
   updatedSet: ReadonlySet<string>;
   staleSet: ReadonlySet<string>;
 }) {
@@ -248,8 +251,23 @@ function BuiltinSceneCard({
 
     case 'present_and_spatial': {
       const spatial = state.spatialRelations.trim();
+      const attire = state.roleAttire;
+      const attireLabel = attire && {
+        intact: '完整套装', modified: '局部穿脱', custom: '临时着装', nude: '无衣物',
+      }[attire.state];
+      const baseOutfitName = attire?.baseOutfitId
+        ? outfits.find(item => item.outfitId === attire.baseOutfitId)?.name ?? null
+        : null;
+      const attireStateText = attire && attireLabel
+        ? (baseOutfitName
+          ? (attire.state === 'intact' ? `${attireLabel}（${baseOutfitName}）` : `${attireLabel}（原套装：${baseOutfitName}）`)
+          : attireLabel)
+        : '';
       return (
         <SceneCard title={title} badges={badges}>
+          {attire && <p className="dialogue-scene-person-meta">
+            {['主角色着装', attireStateText, attire.effectiveClothing, attire.occlusionNote, attire.hairAndBodyDelta].filter(Boolean).join(' ｜ ')}
+          </p>}
           {state.present.length > 0 ? (
             <ul className="dialogue-scene-people">
               {state.present.map((entry, idx) => {
@@ -521,6 +539,7 @@ export function SceneStateModal({
   generating,
   windowId,
   revision,
+  outfits = [],
   loadSceneState,
   saveSceneState,
   resetSceneState,
@@ -721,6 +740,28 @@ export function SceneStateModal({
     });
   };
 
+  const updateRoleAttire = (
+    patch: Partial<NonNullable<WindowSceneState['roleAttire']>>
+  ) => {
+    editDraft(next => {
+      const current = next.roleAttire ?? {
+        state: 'intact' as const,
+        baseOutfitId: null,
+        effectiveClothing: '',
+        occlusionNote: '',
+        hairAndBodyDelta: '',
+      };
+      const updated = { ...current, ...patch };
+      if (updated.state === 'intact') {
+        updated.effectiveClothing = '';
+        updated.occlusionNote = '';
+      } else if (updated.state === 'nude') {
+        updated.effectiveClothing = '';
+      }
+      next.roleAttire = updated;
+    });
+  };
+
   const updateProfile = (index: number, patch: Partial<CharacterProfileEntry>) => {
     editDraft(next => {
       if (next.characterProfiles[index]) Object.assign(next.characterProfiles[index], patch);
@@ -805,6 +846,7 @@ export function SceneStateModal({
                     key={groupKey}
                     groupKey={groupKey}
                     state={saved}
+                    outfits={outfits}
                     updatedSet={updatedSet}
                     staleSet={staleSet}
                   />
@@ -929,6 +971,98 @@ export function SceneStateModal({
               defaultOpen={visibleBuiltinSet.has('present_and_spatial')}
             >
               <div className="dialogue-scene-list-editor">
+                {(() => {
+                  const attire = draft.roleAttire ?? {
+                    state: 'intact' as const,
+                    baseOutfitId: null,
+                    effectiveClothing: '',
+                    occlusionNote: '',
+                    hairAndBodyDelta: '',
+                  };
+                  const hasUnknownBase = Boolean(
+                    attire.baseOutfitId && !outfits.some(item => item.outfitId === attire.baseOutfitId)
+                  );
+                  return (
+                    <div className="dialogue-scene-entry">
+                      <div className="dialogue-scene-entry-head">
+                        <strong>主角色着装</strong>
+                      </div>
+                      <div className="dialogue-scene-entry-grid">
+                        <Field label="着装状态">
+                          <Select
+                            value={attire.state}
+                            disabled={editLocked}
+                            onChange={event => {
+                              const v = event.target.value;
+                              const nextState =
+                                v === 'modified' || v === 'custom' || v === 'nude' ? v : 'intact';
+                              updateRoleAttire({ state: nextState });
+                            }}
+                          >
+                            <option value="intact">完整套装</option>
+                            <option value="modified">局部穿脱</option>
+                            <option value="custom">临时着装</option>
+                            <option value="nude">无衣物</option>
+                          </Select>
+                        </Field>
+                        {(outfits.length > 0 || attire.baseOutfitId) ? (
+                          <Field label="基准衣柜套装">
+                            <Select
+                              value={attire.baseOutfitId ?? ''}
+                              disabled={editLocked}
+                              onChange={event => {
+                                const value = event.target.value;
+                                updateRoleAttire({ baseOutfitId: value || null });
+                              }}
+                            >
+                              <option value="">未指定 / 跟随角色当前套装</option>
+                              {outfits.map(outfit => (
+                                <option key={outfit.outfitId} value={outfit.outfitId}>
+                                  {outfit.name}
+                                </option>
+                              ))}
+                              {hasUnknownBase && attire.baseOutfitId ? (
+                                <option value={attire.baseOutfitId}>
+                                  已移除套装（{attire.baseOutfitId}）
+                                </option>
+                              ) : null}
+                            </Select>
+                          </Field>
+                        ) : null}
+                        {(attire.state === 'modified' || attire.state === 'custom') ? (
+                          <TextField
+                            label="当前在身着装"
+                            hint="写此刻实际在身的衣物与暴露状态（最多 800 字）"
+                            multiline
+                            rows={2}
+                            disabled={editLocked}
+                            placeholder="例如：只穿白衬衫与黑色长袜"
+                            value={attire.effectiveClothing}
+                            onChange={value => updateRoleAttire({ effectiveClothing: value })}
+                          />
+                        ) : null}
+                        {attire.state !== 'intact' ? (
+                          <TextField
+                            label="环境遮挡"
+                            hint="如被褥、浴水或阴影遮挡（最多 300 字）"
+                            disabled={editLocked}
+                            placeholder="例如：浴水遮挡腰部以下"
+                            value={attire.occlusionNote}
+                            onChange={value => updateRoleAttire({ occlusionNote: value })}
+                          />
+                        ) : null}
+                        <TextField
+                          label="发型与体表变化"
+                          hint="独立于衣物的持续变化（最多 500 字）"
+                          disabled={editLocked}
+                          placeholder="例如：扎起高马尾，发梢微湿"
+                          value={attire.hairAndBodyDelta}
+                          onChange={value => updateRoleAttire({ hairAndBodyDelta: value })}
+                        />
+                      </div>
+                    </div>
+                  );
+                })()}
                 <TextField
                   label="空间布局与相对位置"
                   value={draft.spatialRelations}
@@ -938,7 +1072,11 @@ export function SceneStateModal({
                   placeholder="例如：窗边与门廊之间相隔三步，桌面上放着咖啡杯"
                   onChange={value => editDraft(next => { next.spatialRelations = value; })}
                 />
-                {draft.present.map((entry, index) => (
+                {draft.present.map((entry, index) => {
+                  const attireControlled = entry.kind === 'role' && Boolean(
+                    draft.roleAttire && (draft.roleAttire.state !== 'intact' || draft.roleAttire.hairAndBodyDelta.trim())
+                  );
+                  return (
                   <EntryCard
                     key={index}
                     title={entry.name.trim() || `在场人物 ${index + 1}`}
@@ -970,11 +1108,18 @@ export function SceneStateModal({
                     <TextField label="位置与朝向" value={entry.position} disabled={editLocked} onChange={value => updatePresent(index, { position: value })} />
                     <TextField label="当前动作" value={entry.action} disabled={editLocked} onChange={value => updatePresent(index, { action: value })} />
                     <TextField label="手持或随身物品" value={entry.holding} disabled={editLocked} onChange={value => updatePresent(index, { holding: value })} />
-                    <TextField label="当前外貌与穿着变化" value={entry.appearanceDelta} disabled={editLocked} onChange={value => updatePresent(index, { appearanceDelta: value })} />
+                    <TextField
+                      label="当前外貌与穿着变化"
+                      hint={attireControlled ? '主角色着装已由上方「主角色着装」接管，此处旧字段不再覆盖对话与生图。' : undefined}
+                      value={entry.appearanceDelta}
+                      disabled={editLocked}
+                      onChange={value => updatePresent(index, { appearanceDelta: value })}
+                    />
                     <TextField label="情绪与神态" value={entry.mood} disabled={editLocked} onChange={value => updatePresent(index, { mood: value })} />
                     <TextField label="潜台词或当前状态" value={entry.subtext} disabled={editLocked} onChange={value => updatePresent(index, { subtext: value })} />
                   </EntryCard>
-                ))}
+                  );
+                })}
                 <Button
                   size="sm"
                   disabled={editLocked}

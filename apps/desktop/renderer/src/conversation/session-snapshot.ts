@@ -154,6 +154,7 @@ export function buildSnapshot(
     failedReply: current.failedReply,
     storyRetry: current.storyRetry,
     pendingReceipt: current.pending?.receiptSummary,
+    pendingStage: current.pending?.stage,
     roleRejected: current.roleRejected,
     confirmedDraft: current.confirmedDraft,
     // DL-204：服务端能力优先；发送新消息后尚未刷新时按本地消息保守推导。
@@ -220,6 +221,7 @@ export function hydratePage(ctx: SessionContext, page: MessagePageView): void {
   // DL-204：最新轮能力随页面快照更新；旧服务端缺省时保留 null 并走本地推导。
   current.latestTurn = page.latestTurn ?? null;
   if (current.pending && page.awaitingReply?.receiptSummary) current.pending.receiptSummary = page.awaitingReply.receiptSummary;
+  if (current.pending && page.awaitingReply?.stage) current.pending.stage = page.awaitingReply.stage;
   for (const task of page.sceneImages ?? []) rememberScene(current, task);
   if (current.pending === null) {
     const entries = [...current.messages.values()].sort((left, right) => left.record.sequence - right.record.sequence);

@@ -24,6 +24,7 @@ import {
   type InlinePerformanceDirectiveInput,
 } from "../../storage/conversation/conversation-store.js";
 import { VoiceStore } from "../../storage/media/voice-store.js";
+import { AppearanceStore } from "../../storage/media/appearance-store.js";
 import {
   AutonomyStore,
   isFirstActivationWake,
@@ -393,8 +394,11 @@ export class ConversationExecutionRunner {
       const initialOutfitBrief = this.ctx.prompt.buildOutfitBrief(
         storage,
         roleId,
-        store.getRoleContext().state,
-        roundLocalDate,
+        {
+          ...store.getRoleContext().state,
+          ...(sceneStateRecord?.state.roleAttire?.baseOutfitId
+            ? { outfitId: sceneStateRecord.state.roleAttire.baseOutfitId } : {}),
+        },
       );
       // DL-206：仅直接对话启用内联演出；主动分享与自主执行保持既有独立标注。
       const inlineVoice = readInlineVoice(storage, roleId, (settings) =>
@@ -402,7 +406,8 @@ export class ConversationExecutionRunner {
       );
       const inlineVoiceEmotion = inlineVoice.enabled;
       if (purpose === "user_chat" &&
-          ((initialOutfitBrief?.current?.sprites.length ?? 0) > 0 || inlineVoiceEmotion)) {
+          ((initialOutfitBrief?.items.length ?? 0) >= 1 ||
+            (initialOutfitBrief?.current?.sprites.length ?? 0) > 0 || inlineVoiceEmotion)) {
         inlinePerformance = {
           outfitId: initialOutfitBrief?.current?.outfitId ?? null,
           directives: [],
@@ -496,9 +501,12 @@ export class ConversationExecutionRunner {
         }
         const roleContext = store.getRoleContext();
         // 工具节点只合入已接受的状态补丁。先用于本轮演出，穿着仍与正式回复一同提交。
-        const outfitPending = purpose === "user_chat" && typeof statePatch.outfitId === "string";
+        const inlineTarget = inlinePerformance?.directives.reduce<string | undefined>((id, directive) => directive.outfit ?? id, undefined);
+        const outfitPending = purpose === "user_chat" && (typeof statePatch.outfitId === "string" || inlineTarget !== undefined);
         const outfitBrief = outfitPending
-          ? this.ctx.prompt.buildOutfitBrief(storage, roleId, { ...roleContext.state, ...statePatch }, roundLocalDate)
+          ? this.ctx.prompt.buildOutfitBrief(storage, roleId, {
+              ...roleContext.state, ...statePatch, ...(inlineTarget ? { outfitId: inlineTarget } : {}),
+            })
           : initialOutfitBrief;
         const inlineSprites = outfitBrief?.current?.sprites ?? [];
         const inlineSettings = purpose === "user_chat" &&
@@ -539,28 +547,41 @@ export class ConversationExecutionRunner {
           // 同一执行内工具续轮沿用本轮起始快照，保证可见状态一致；仅在预设启用场景特性时注入。
           sceneLedger:
             sceneStateRecord !== null &&
-            resolvedPreset !== null &&
-            resolvedPreset.hasAnySceneFeatureForGuardrails
-              ? { enabled: true, state: sceneStateRecord.state }
+            resolvedPreset !== null
+              ? { enabled: resolvedPreset.hasAnySceneFeatureForGuardrails, state: sceneStateRecord.state }
               : null,
         });
         if (inlineSettings !== null) {
           const outfitId = outfitBrief?.current?.outfitId ?? null;
           const performance = inlinePerformance ??= { outfitId, directives: [] };
-          performance.outfitId = outfitId;
+          if (inlineTarget === undefined) performance.outfitId = outfitId;
           const spriteAliases = new Map<string, string | null>();
           for (const { assetId, displayName } of inlineSprites) {
             spriteAliases.set(displayName, spriteAliases.has(displayName) ? null : assetId);
           }
+          const outfitAliases = new Map<string, string | null>();
+          const wardrobeOutfits = new Map((outfitBrief?.items ?? []).map(item => {
+            outfitAliases.set(item.name, outfitAliases.has(item.name) ? null : item.outfitId);
+            const aliases = new Map<string, string | null>();
+            for (const sprite of item.sprites) {
+              aliases.set(sprite.displayName, aliases.has(sprite.displayName) ? null : sprite.assetId);
+            }
+            return [item.outfitId, { sprites: new Set(item.sprites.map(sprite => sprite.assetId)), spriteAliases: aliases }] as const;
+          }));
           prompt.inlinePerformanceTags = {
             spriteWhitelist: new Set(inlineSprites.map((sprite) => sprite.assetId)),
             spriteAliases,
+            outfitAliases,
+            wardrobeOutfits,
+            initialOutfitId: outfitId,
             onDirectives: (directives, baseOffset) => {
               for (const directive of directives) {
                 performance.directives.push({ ...directive, offset: baseOffset + directive.offset });
               }
             },
           };
+        } else if (purpose === "user_chat") {
+          prompt.inlinePerformanceTags = { spriteWhitelist: new Set() };
         }
         const appendTurnRequired = (extra: string) => {
           prompt.turnRequired = prompt.turnRequired
@@ -708,7 +729,13 @@ export class ConversationExecutionRunner {
             : {
                 inlineSceneTags: {
                   onPatches: (patches: readonly SceneLedgerPatch[]) => {
-                    collectedScenePatches.push(...patches);
+                    for (const patch of patches) {
+                      const base = patch.roleAttire?.baseOutfitId;
+                      if (base && !initialOutfitBrief?.items.some(item => item.outfitId === base)) {
+                        const { baseOutfitId: _invalidOutfit, ...roleAttire } = patch.roleAttire!;
+                        collectedScenePatches.push({ ...patch, roleAttire });
+                      } else collectedScenePatches.push(patch);
+                    }
                   },
                   onInvalidPatch: () => { invalidScenePatch = true; },
                 },
@@ -857,6 +884,9 @@ export class ConversationExecutionRunner {
         inlinePerformance !== null && inlinePerformance.directives.length > 0
           ? inlinePerformance
           : null;
+      const appearance = new AppearanceStore(storage.business.db, roleId);
+      const inlineOutfitId = inlineBinding?.directives.reduce<string | undefined>((latest, directive) =>
+        directive.outfit && appearance.getOutfit(directive.outfit) !== null ? directive.outfit : latest, undefined);
       const commitReply = () => store.commitConversation({
         automaticScene,
         executionId: execution.executionId,
@@ -864,11 +894,14 @@ export class ConversationExecutionRunner {
         statePatch: this.ctx.prompt.validateOutfitStatePatch(
           storage,
           roleId,
-          result.statePatch,
+          inlineOutfitId === undefined ? result.statePatch : {
+            ...result.statePatch, outfitId: inlineOutfitId, outfitReviewedOn: roundLocalDate,
+          },
         ),
         countsAsConversationRound: autonomy === null,
         ...(this.ctx.batchDelayMs === undefined ? {} : { batchDelayMs: this.ctx.batchDelayMs }),
         ...(inlineBinding === null ? {} : { inlinePerformance: inlineBinding }),
+        ...(initialOutfitBrief?.current ? { sceneOutfitId: initialOutfitBrief.current.outfitId } : {}),
         onBeforeComplete: ({ replyMessage, now }) => {
           if (sceneLedgerStore === null || resolvedPreset === null || completionOnly) {
             return;
@@ -879,7 +912,7 @@ export class ConversationExecutionRunner {
             resolvedPreset.captureSpecs.length === 0 &&
             collectedScenePatches.length === 0 &&
             collectedCapturedBlocks.length === 0 &&
-            !hasStoredLedger
+            !hasStoredLedger && inlineOutfitId === undefined && initialOutfitBrief?.current == null
           ) {
             return;
           }
@@ -894,6 +927,9 @@ export class ConversationExecutionRunner {
             enabledSectionKeys.add(`capture:${item.id}`);
           }
           const updated = sceneLedgerStore.commitTurnSceneState({
+            outfitId: inlineOutfitId ?? (typeof result.statePatch.outfitId === "string" ? result.statePatch.outfitId : initialOutfitBrief?.current?.outfitId),
+            previousOutfitId: initialOutfitBrief?.current?.outfitId,
+            outfitChanged: inlineOutfitId !== undefined || typeof result.statePatch.outfitId === "string",
             windowId,
             dialogueMode,
             messageId: replyMessage.messageId,
@@ -929,6 +965,9 @@ export class ConversationExecutionRunner {
         });
         return reply;
       })(result.taskId) : commitReply();
+      if (inlineOutfitId !== undefined || typeof result.statePatch.outfitId === "string") {
+        this.ctx.onFeedChange?.("role_state", roleId);
+      }
       if (committed.observedBatch && this.ctx.batchDelayMs !== undefined) {
         this.ctx.batchDelivery.notify(roleId);
       }
@@ -1151,7 +1190,7 @@ export class ConversationExecutionRunner {
           // 白名单 cause code）补进 execution_failed 可观察字段；沿用 runner 原有
           // modelErrorReason / modelHttpStatus，不写入凭据、正文、URL 或原始异常文本。
           const diagnostics =
-            code === "MODEL_REQUEST_FAILED"
+            code === "MODEL_REQUEST_FAILED" || code === "MODEL_REQUEST_TIMEOUT"
               ? modelFailureDiagnostics(error, running.partialText)
               : null;
           try {
@@ -1160,13 +1199,18 @@ export class ConversationExecutionRunner {
               diagnostics === null
                 ? undefined
                 : formatModelFailureReason(diagnostics);
-            const retryableModelError = (code === "MODEL_REQUEST_FAILED" || code === "EXECUTION_FAILED") &&
-              !(upstreamStatus !== undefined && upstreamStatus >= 400 && upstreamStatus < 500 && upstreamStatus !== 408);
+            const transientFailure = code === "MODEL_REQUEST_TIMEOUT" ||
+              (code === "MODEL_REQUEST_FAILED" &&
+                (upstreamStatus === 408 || upstreamStatus === 429 || (upstreamStatus ?? 0) >= 500 ||
+                  diagnostics?.stage === "fetch" && diagnostics.reason !== "ABORTED" ||
+                  diagnostics?.reason === "STREAM_INTERRUPTED" || diagnostics?.reason === "STREAM_TRUNCATED"));
+            const autoRetryPending = execution.triggerType === "user_message" && pendingMessages.length > 0 && !running.partialText &&
+              transientFailure && !store.wasReplyRetry(execution.executionId);
             store.interruptExecution({
               executionId: execution.executionId,
               partialText: running.partialText,
               status: "failed",
-              reportReceiptsImmediately: !retryableModelError,
+              autoRetryPending,
               reason: code,
               errorCode: code,
               ...(inlinePerformance !== null && inlinePerformance.directives.length > 0
@@ -1182,7 +1226,7 @@ export class ConversationExecutionRunner {
           }
           // 原消息仍有已确认结果时，交给现有窗口调度自动补答。补答再失败会在事务内交付系统回执。
           const pendingReply = store.getFailedReply(windowId);
-          if (code !== "AUTONOMY_BUDGET_EXHAUSTED" && !exchangeWake(autonomy?.wakeId) && !pendingReply?.receiptSummary) this.state.blockedWindows.add(windowKey(roleId, windowId));
+          if (code !== "AUTONOMY_BUDGET_EXHAUSTED" && !exchangeWake(autonomy?.wakeId) && !pendingReply?.autoRetryPending) this.state.blockedWindows.add(windowKey(roleId, windowId));
           if (taskId !== null && code !== "TASK_ENDED") {
             const saved = store.savedTaskFinish(execution.executionId);
             const finish = saved?.taskId === taskId ? saved : undefined;

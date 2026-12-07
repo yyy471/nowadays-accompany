@@ -300,7 +300,7 @@ WHERE protocol = 'nowadays-tts-v1'
   AND reference_mode IS NULL;
 `;
 
-export const BUSINESS_V13_SQL = `
+export const BUSINESS_V13_TABLES_SQL = `
 -- V13：生成过场图任务。任务锚定一条已保存的角色回复和同轮句段区间，
 -- 结果素材与任务同事务提交，状态更新写入既有窗口流事件供重连补齐。
 CREATE TABLE IF NOT EXISTS scene_image_tasks (
@@ -359,6 +359,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_scene_image_assets_task
 CREATE INDEX IF NOT EXISTS idx_scene_image_assets_role
   ON scene_image_assets (role_id, created_at);
 
+`;
+
+export const BUSINESS_V13_STREAM_SQL = `
 ALTER TABLE execution_stream_events RENAME TO execution_stream_events_v13_old;
 DROP INDEX IF EXISTS idx_execution_stream_window;
 DROP INDEX IF EXISTS idx_execution_stream_execution;

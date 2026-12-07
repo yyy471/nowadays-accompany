@@ -22,6 +22,8 @@ export interface ModelFailureDiagnostics {
   reason: string | undefined;
   /** 已收到响应头时的 HTTP 状态。 */
   httpStatus: number | undefined;
+  stopReason: string | undefined;
+  timeoutPhase: "headers" | "stream" | undefined;
   /** 白名单内的底层网络 `cause.code`。 */
   causeCode: string | undefined;
   /** 失败前是否已经产生正文。 */
@@ -67,6 +69,18 @@ const SAFE_MODEL_FAILURE_REASONS = new Set([
   "AbortError",
   "TimeoutError",
 ]);
+
+const SAFE_STOP_REASONS = new Set([
+  "stop", "end_turn", "stop_sequence", "tool_calls", "tool_use", "function_call",
+  "length", "max_tokens", "max_output_tokens", "incomplete", "response.incomplete",
+  "completed", "response.completed", "response.failed", "content_filter", "refusal",
+  "safety", "recitation", "blocklist", "prohibited_content", "spii", "other",
+  "malformed_function_call", "unexpected_tool_call", "model_armor", "continuation",
+]);
+
+export function safeModelStopReason(value: unknown): string | undefined {
+  return typeof value === "string" && SAFE_STOP_REASONS.has(value.toLowerCase()) ? value : undefined;
+}
 
 const STAGE_LABELS: Record<ModelFailureStage, string> = {
   fetch: "响应头前",
@@ -150,7 +164,9 @@ export function modelFailureDiagnostics(
   } else {
     stage = "unknown";
   }
-  return { stage, reason, httpStatus, causeCode, partialOutput, truncated, route, routeSource };
+  const timeoutPhase = error instanceof AppError && error.code === "MODEL_REQUEST_TIMEOUT" ? phase : undefined;
+  const stopReason = safeModelStopReason(details?.stopReason);
+  return { stage, reason, httpStatus, stopReason, timeoutPhase, causeCode, partialOutput, truncated, route, routeSource };
 }
 
 /**
@@ -164,11 +180,12 @@ export function modelFailureDiagnostics(
 export function formatModelFailureReason(
   diagnostics: ModelFailureDiagnostics,
 ): string | undefined {
-  const { stage, reason, causeCode, httpStatus, route, routeSource } = diagnostics;
+  const { stage, reason, causeCode, httpStatus, stopReason, timeoutPhase, route, routeSource } = diagnostics;
   const base =
     reason ??
     causeCode ??
     (httpStatus === undefined ? undefined : `http_${httpStatus}`);
+  if (timeoutPhase !== undefined) return `timeout:${timeoutPhase}`;
   if (stage === "unknown") {
     return base;
   }
@@ -179,6 +196,7 @@ export function formatModelFailureReason(
   if (causeCode !== undefined && causeCode !== base) {
     tokens.push(causeCode);
   }
+  if (stopReason !== undefined) tokens.push(`stop=${stopReason}`);
   // DL-209：记录当时走的是直连还是代理，事后才能判断到底是链路问题还是配置问题。
   if (route !== undefined) {
     tokens.push(

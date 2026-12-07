@@ -1,3 +1,4 @@
+import { modelFailureDiagnostics, safeModelStopReason } from "./conversation-failure-diagnostics.js";
 import type { CheckpointStore, ExecutionNode } from "../../storage/conversation/checkpoint-store.js";
 import {
   AutonomyBudgetExhaustedError,
@@ -90,12 +91,7 @@ export interface AgentCallMeter {
  * 缺省时不解析，正文与续轮材料原样透传；显式提供时，`text_delta` 在交给
  * publish／roundText／助手消息／续轮材料前先剥离标签，只保留净正文。
  */
-export interface AgentInlinePerformanceOptions {
-  /** 当前服饰可用的差分标识白名单；用于过滤 `sprite` 字段，未提供则不校验。 */
-  spriteWhitelist?: ReadonlySet<string>;
-  spriteAliases?: ReadonlyMap<string, string | null>;
-  /** 单标签候选最大长度，超过仍未闭合时按普通正文处理。 */
-  maxTagLength?: number;
+export interface AgentInlinePerformanceOptions extends InlinePerformanceTagOptions {
   /**
    * 每批成功解析的标签回调。`offset` 基于本轮净正文字符偏移；
    * `baseOffset` 为本轮开始时所在执行已累计的净正文偏移，便于接线到句段绝对位置。
@@ -457,6 +453,10 @@ export class AgentGraphRunner {
         );
         pendingInlineDirectives = [];
       }
+      if (chunk.length > 0 && firstTextMs === undefined) {
+        firstTextMs = elapsed();
+        reportModelStatus("receiving", { firstTextMs });
+      }
       this.deps.emitDelta(chunk);
     };
     const publish = (chunk: string): void => {
@@ -558,6 +558,27 @@ export class AgentGraphRunner {
       if (tail.text.length > 0) publish(tail.text);
     };
     let accepted = false;
+    let started = 0;
+    let headersMs: number | undefined;
+    let firstEventMs: number | undefined;
+    let firstTextMs: number | undefined;
+    let routing: { route: "proxy" | "direct"; routeSource?: string } | undefined;
+    const vertex = current.protocol === "google-gemini" && /^https:\/\/(?:[\w-]+-)?aiplatform\.googleapis\.com\//u.test(current.baseUrl ?? "");
+    const endpoint = !vertex ? undefined : current.baseUrl?.includes("/locations/global/")
+      ? "global" : current.baseUrl?.includes("/locations/") ? "regional" : "express";
+    const elapsed = (): number => Math.round(performance.now() - started);
+    const reportModelStatus = (stage: string, diagnostics: Record<string, unknown> = {}): void => {
+      try {
+        this.deps.store.appendStreamEvent({
+          windowId: state.windowId, executionId: state.executionId, type: "model_call_status",
+          payload: { stage, modelCallId: callId, modelName: current.modelName, protocol: current.protocol,
+            endpoint, ...routing, ...diagnostics },
+          now: this.deps.now().toISOString(),
+        });
+      } catch {
+        // 可观察性故障不得打断已经发出的请求。
+      }
+    };
     const onAccepted = (): void => {
       if (accepted) return;
       accepted = true;
@@ -605,6 +626,10 @@ export class AgentGraphRunner {
       pendingInlineDirectives = [];
       inlineFlushed = false;
       accepted = false;
+      started = performance.now();
+      headersMs = firstEventMs = firstTextMs = undefined;
+      routing = undefined;
+      reportModelStatus("waiting");
       calls.length = 0;
       usage = null;
       completed = null;
@@ -613,7 +638,13 @@ export class AgentGraphRunner {
         for await (const event of current.model.stream({
           ...request,
           messages: attemptMessages,
-          onAccepted,
+          onAccepted: () => {
+            headersMs ??= elapsed();
+            reportModelStatus("connected", { headersMs });
+            onAccepted();
+          },
+          onStreamEvent: () => { firstEventMs ??= elapsed(); },
+          onOutboundRoute: (route) => { routing = route; },
         })) {
           // 注入适配器以第一个已产生的事件证明已实际消费请求。
           if (!this.deps.signal.aborted) onAccepted();
@@ -689,6 +720,14 @@ export class AgentGraphRunner {
           completed = { ...completed, continuation: sanitized };
         }
       }
+      const failure = streamFailure === null ? undefined : modelFailureDiagnostics(streamFailure.error, roundText);
+      const stopReason = safeModelStopReason(completed?.stopReason);
+      reportModelStatus("finished", {
+        status: streamFailure === null ? "succeeded" : "failed",
+        elapsedMs: elapsed(), headersMs, firstEventMs, firstTextMs, usage,
+        ...(stopReason === undefined ? {} : { stopReason }),
+        ...(failure === undefined ? {} : { failure }),
+      });
       const finishedAt = this.deps.now().toISOString();
       const callStatus: "succeeded" | "failed" =
         streamFailure === null && completed !== null ? "succeeded" : "failed";
@@ -1717,6 +1756,9 @@ function inlineTagParserOptions(
       ? {}
       : { spriteWhitelist: options.spriteWhitelist }),
     ...(options.spriteAliases === undefined ? {} : { spriteAliases: options.spriteAliases }),
+    ...(options.wardrobeOutfits === undefined ? {} : { wardrobeOutfits: options.wardrobeOutfits }),
+    ...(options.outfitAliases === undefined ? {} : { outfitAliases: options.outfitAliases }),
+    ...(options.initialOutfitId === undefined ? {} : { initialOutfitId: options.initialOutfitId }),
     ...(options.maxTagLength === undefined
       ? {}
       : { maxTagLength: options.maxTagLength }),

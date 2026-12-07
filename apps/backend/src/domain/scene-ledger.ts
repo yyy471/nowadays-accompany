@@ -160,7 +160,28 @@ const customPatchRawValueSchema = z.union([
 ]);
 
 /** 窗口级场景账本完整状态；缺失板块自动归一化为空值。 */
+export const roleAttireSchema = z.object({
+  state: z.enum(["intact", "modified", "custom", "nude"]).default("intact"),
+  baseOutfitId: z.string().max(128).nullable().default(null),
+  effectiveClothing: textField(800),
+  occlusionNote: textField(300),
+  hairAndBodyDelta: textField(TEXT_LIMITS.presentAppearanceDelta),
+});
+
+export type RoleAttire = z.infer<typeof roleAttireSchema>;
+
+export function attireClothingOverride(attire: RoleAttire | undefined): string | null {
+  if (attire === undefined || attire.state === "intact") return null;
+  if (attire.state === "nude") return `无衣物${attire.occlusionNote ? `，${attire.occlusionNote}` : ""}`;
+  return attire.effectiveClothing;
+}
+
+function hasExplicitAttire(attire: RoleAttire | undefined): boolean {
+  return attire !== undefined && (attire.state !== "intact" || !!attire.hairAndBodyDelta);
+}
+
 export const windowSceneStateSchema = z.object({
+  roleAttire: roleAttireSchema.optional(),
   timeAndScene: timeAndSceneSchema.prefault({}),
   present: z.array(presentEntrySchema).max(MAX_SCENE_PRESENT).default([]),
   spatialRelations: textField(TEXT_LIMITS.spatialRelations),
@@ -249,6 +270,13 @@ const sceneChangeFlagsPatchSchema = z.object({
  * 不包含 `userLocked`；即使模型误传，也会被 Zod 默认剥离而非写入。
  */
 export const sceneLedgerPatchSchema = z.object({
+  roleAttire: z.object({
+    state: roleAttireSchema.shape.state.unwrap().optional(),
+    baseOutfitId: z.string().max(128).nullable().optional(),
+    effectiveClothing: text(800).optional(),
+    occlusionNote: text(300).optional(),
+    hairAndBodyDelta: text(TEXT_LIMITS.presentAppearanceDelta).optional(),
+  }).optional(),
   timeAndScene: timeAndScenePatchSchema.optional(),
   present: z.array(presentEntrySchema.extend({
     appearanceDelta: text(TEXT_LIMITS.presentAppearanceDelta).optional(),
@@ -338,6 +366,11 @@ export function normalizeWindowSceneState(
     return createEmptyWindowSceneState(fallbackMode);
   }
   const state = parsed.data;
+  const legacyAppearance = state.present.find(entry => entry.kind === "role")?.appearanceDelta;
+  if (!state.roleAttire && legacyAppearance) {
+    // 旧字段可能同时包含发型和服饰，完整保留至 hairAndBodyDelta，不截断也不臆断切换状态。
+    state.roleAttire = roleAttireSchema.parse({ hairAndBodyDelta: legacyAppearance });
+  }
   state.timeAndScene.clockMode =
     rawClockMode(raw) ??
     (fallbackMode === "story" ? "story" : "realtime");
@@ -432,6 +465,7 @@ function outfitChangedBetween(
   previous: WindowSceneState,
   next: WindowSceneState,
 ): boolean {
+  if (JSON.stringify(previous.roleAttire) !== JSON.stringify(next.roleAttire)) return true;
   const previousPresent = new Map(previous.present.map((entry) => [entry.name, entry]));
   for (const entry of next.present) {
     const before = previousPresent.get(entry.name);
@@ -661,6 +695,7 @@ export function mergeSceneLedgerPatch(
     options.allowedBuiltinGroups.has(key);
 
   const next: WindowSceneState = {
+    ...(previous.roleAttire === undefined ? {} : { roleAttire: { ...previous.roleAttire } }),
     timeAndScene: { ...previous.timeAndScene },
     present: previous.present.map((entry) => ({ ...entry })),
     spatialRelations: previous.spatialRelations,
@@ -681,6 +716,16 @@ export function mergeSceneLedgerPatch(
     mergeDefined(next.timeAndScene, patch.timeAndScene);
   }
   if (allowGroup("present_and_spatial")) {
+    if (patch.roleAttire !== undefined) {
+      const attire = roleAttireSchema.parse({ ...next.roleAttire, ...patch.roleAttire });
+      if (attire.state !== next.roleAttire?.state) {
+        if (patch.roleAttire.occlusionNote === undefined) attire.occlusionNote = "";
+        if (patch.roleAttire.effectiveClothing === undefined) attire.effectiveClothing = "";
+      }
+      if (attire.state === "intact" || attire.state === "nude") attire.effectiveClothing = "";
+      if (attire.state === "intact") attire.occlusionNote = "";
+      if (attire.state === "intact" || attire.state === "nude" || attire.effectiveClothing) next.roleAttire = attire;
+    }
     if (patch.spatialRelations !== undefined) {
       next.spatialRelations = patch.spatialRelations;
     }
@@ -873,7 +918,8 @@ export function extractChangedSectionKeys(
   }
   if (
     JSON.stringify(previous.present) !== JSON.stringify(next.present) ||
-    previous.spatialRelations !== next.spatialRelations
+    previous.spatialRelations !== next.spatialRelations ||
+    JSON.stringify(previous.roleAttire) !== JSON.stringify(next.roleAttire)
   ) {
     changed.push("builtin:present_and_spatial");
   }
@@ -930,6 +976,7 @@ export function filterSceneStateForSceneImage(
   const notesEnabled = enabledBuiltinGroups.has("notes");
   return {
     timeAndScene: timeEnabled ? { ...state.timeAndScene } : empty.timeAndScene,
+    ...(state.roleAttire ? { roleAttire: { ...state.roleAttire } } : {}),
     present: presentEnabled ? state.present.map((entry) => ({ ...entry })) : [],
     spatialRelations: presentEnabled ? state.spatialRelations : "",
     characterProfiles: profileEnabled
@@ -959,6 +1006,7 @@ function hasCustomContent(value: CustomSceneValue): boolean {
 
 /** 除时钟模式与用户锁定区外，其余板块及扩展字段均无实质内容即视为空账本。 */
 export function isSceneLedgerEmpty(state: WindowSceneState): boolean {
+  if (hasExplicitAttire(state.roleAttire)) return false;
   const scene = state.timeAndScene;
   const hasCustom = Object.values(state.custom).some(hasCustomContent);
   const hasCapture = Object.values(state.capturedBlocks).some(hasContent);
@@ -1110,7 +1158,9 @@ export function formatSceneStateForPrompt(
   }
   if (allowGroup("present_and_spatial")) {
     if (state.present.length > 0) {
-      lines.push(`【在场人物】${state.present.map(formatPresentEntry).join("；")}`);
+      lines.push(`【在场人物】${state.present.map(entry => formatPresentEntry(
+        entry.kind === "role" && hasExplicitAttire(state.roleAttire) ? { ...entry, appearanceDelta: "" } : entry,
+      )).join("；")}`);
     }
     if (hasContent(state.spatialRelations)) {
       lines.push(`【空间关系】${state.spatialRelations}`);

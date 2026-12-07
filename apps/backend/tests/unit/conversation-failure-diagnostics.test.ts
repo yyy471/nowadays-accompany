@@ -25,6 +25,8 @@ test("header-phase network failure keeps cause code and hides raw details", () =
     stage: "fetch",
     reason: "TypeError",
     httpStatus: undefined,
+    stopReason: undefined,
+    timeoutPhase: undefined,
     causeCode: "UND_ERR_CONNECT_TIMEOUT",
     partialOutput: false,
     truncated: false,
@@ -124,7 +126,7 @@ test("explicitly incomplete response is classified as truncation", () => {
   assert.equal(diagnostics.truncated, true);
   assert.equal(
     formatModelFailureReason(diagnostics),
-    "truncated:INCOMPLETE_RESPONSE",
+    "truncated:INCOMPLETE_RESPONSE:stop=MAX_TOKENS",
   );
 });
 

@@ -34,6 +34,7 @@ import { resolveEffectiveRolePreset } from "../../domain/dialogue-preset.js";
 import { sceneImageNegativePromptSchema } from "../../domain/scene-image-settings.js";
 import {
   filterSceneStateForSceneImage,
+  attireClothingOverride,
   isSceneLedgerEmpty,
   type DialogueMode,
 } from "../../domain/scene-ledger.js";
@@ -672,6 +673,13 @@ export class SceneImageService {
         return null;
       }
       const outfit = store.outfitForMessage(windowId, task.messageId);
+      const segments = new ConversationStore(db, roleId).listMessageSegments(task.messageId);
+      const earlierOutfits = new Map<string, NonNullable<typeof outfit>>();
+      for (const segment of segments) {
+        if (!segment.outfitId || segment.outfitId === outfit?.outfitId || earlierOutfits.has(segment.outfitId)) continue;
+        const earlier = store.outfitForMessage(windowId, task.messageId, segment.segmentId);
+        if (earlier) earlierOutfits.set(earlier.outfitId, earlier);
+      }
       // DL-210 阶段 3：规划前固定场景快照。最新轮用窗口当前账本（含用户手改），
       // 历史轮只读该消息保存的快照，绝不把后来的地点／服装倒灌进旧画面。
       const sceneSnapshot = loadSceneSnapshot(
@@ -684,10 +692,13 @@ export class SceneImageService {
       );
       const img2img = config?.settings?.modelType === "img2img";
       const settings = config?.settings;
+      const attire = sceneSnapshot?.state.roleAttire;
+      const attireOverride = attireClothingOverride(attire);
+      const roleName = storage.business.getRole(roleId).displayName;
       const textAnchors = settings?.modelType === "text2img" ? {
-        roleName: storage.business.getRole(roleId).displayName,
+        roleName,
         appearance: settings.basePrompt,
-        clothing: outfit ? settings.outfitPrompts[outfit.outfitId] ?? outfit.description ?? outfit.name : "",
+        clothing: attireOverride ?? (outfit ? settings.outfitPrompts[outfit.outfitId] ?? outfit.description ?? outfit.name : ""),
         previousScene: store.previousCharacterScene(windowId, anchor.sequence),
       } : undefined;
       let pinnedReference: SceneImageReferenceImage | undefined;
@@ -706,9 +717,8 @@ export class SceneImageService {
       return {
         task,
         content: anchor.content,
-        segments: new ConversationStore(db, roleId).listMessageSegments(
-          task.messageId,
-        ),
+        segments,
+        earlierOutfits,
         outfit,
         textAnchors,
         pinnedReference, referenceError,
@@ -724,6 +734,8 @@ export class SceneImageService {
         config,
         appearanceDir: storage.paths.appearanceDir,
         sceneSnapshot,
+        attireOverride,
+        roleName,
       };
     });
     if (prepared === null) {
@@ -744,13 +756,13 @@ export class SceneImageService {
         ? {
             outfitId: null,
             name: null,
-            description: null,
+            description: prepared.attireOverride,
             hasCharacterReference: false,
           }
         : {
             outfitId: prepared.outfit.outfitId,
-            name: prepared.outfit.name,
-            description: prepared.outfit.description,
+            name: prepared.attireOverride ? null : prepared.outfit.name,
+            description: prepared.attireOverride ?? prepared.outfit.description,
             hasCharacterReference: !!prepared.pinnedReference || prepared.reference !== null,
           };
     const context: SceneImageContextMessage[] = prepared.context;
@@ -788,6 +800,10 @@ export class SceneImageService {
                 content: prepared.content,
                 segments,
                 outfit: outfitInput,
+                segmentOutfits: [...prepared.earlierOutfits.values()].map(item => ({
+                  outfitId: item.outfitId, name: item.name,
+                  clothing: prepared.config?.settings?.outfitPrompts[item.outfitId] ?? item.description ?? item.name,
+                })),
                 ...(prepared.textAnchors ? { textAnchors: prepared.textAnchors } : {}),
                  ...(prepared.config?.settings ? { canvas: {
                    width: prepared.config.settings.width,
@@ -807,18 +823,37 @@ export class SceneImageService {
           task,
           segments,
         );
+        const end = segments.find(segment => segment.segmentId === planned.endSegmentId);
+        const last = segments.at(-1);
+        const actualClothing = planned.layerMode === "full_scene" &&
+          (end?.segmentId === last?.segmentId || (prepared.sceneSnapshot?.changeFlags?.outfitChanged === false &&
+            end?.outfitId === last?.outfitId)) ? prepared.attireOverride : null;
+        const cast = actualClothing && planned.cast
+          ? planned.cast.map(person => person.name === prepared.roleName
+            ? { ...person, clothing: actualClothing } : person)
+          : planned.cast;
+        const physicalChange = prepared.sceneSnapshot?.state.roleAttire?.hairAndBodyDelta;
+        const roleInCast = cast?.some(person => person.name === prepared.roleName) ?? false;
+        const description = actualClothing
+          ? prepared.config?.settings?.modelType === "img2img"
+            ? roleInCast
+              ? `${planned.description}${physicalChange ? `。发型与体表：${physicalChange}` : ""}`
+              : `${planned.description}。以当前着装覆盖参考图衣着：${actualClothing}${physicalChange ? `。发型与体表：${physicalChange}` : ""}`
+            : roleInCast ? planned.description
+              : `${planned.description}。主角色当前着装：${actualClothing}`
+          : planned.description;
         const finalPrompt = resolveSceneImageGenerationPrompt({
           settings: prepared.config?.settings,
           layerMode: planned.layerMode,
-          prompt: planned.description,
-          cast: planned.cast,
+          prompt: description,
+          cast,
           shot: planned.shot,
           shotTone: planned.shotTone,
           canvas: prepared.config?.settings
             ? { width: prepared.config.settings.width, height: prepared.config.settings.height }
             : undefined,
         });
-        plan = { ...planned, finalPrompt };
+        plan = { ...planned, description, ...(cast === undefined ? {} : { cast }), finalPrompt };
       } catch (error) {
         if (task.trigger === "auto" && error instanceof SceneImageNotSelected) {
           this.roleAccess.withStore(roleId, storage => new SceneImageStore(storage.business.db, roleId).failTask(
@@ -848,7 +883,7 @@ export class SceneImageService {
     }
 
     // 纯背景图不带角色参考；整幅图在服饰素材可读时才附带，缺失时降级为无参考。
-    const references: SceneImageReferenceImage[] =
+    let references: SceneImageReferenceImage[] =
       plan.layerMode === "full_scene"
         ? (prepared.pinnedReference ? [prepared.pinnedReference] : this.loadReferenceImages(prepared.reference, prepared.appearanceDir))
         : [];
@@ -873,7 +908,25 @@ export class SceneImageService {
     try {
       // 服务侧竞速：生成器不理会 AbortSignal 时，超时或关闭也能立即结算，
       // 生成器之后返回的结果不再写盘或改变任务状态。
-      if (plan.layerMode === "full_scene" && prepared.referenceError) throw prepared.referenceError;
+      const frameOutfitId = segments.find(segment => segment.segmentId === plan.endSegmentId)?.outfitId;
+      const earlier = frameOutfitId ? prepared.earlierOutfits.get(frameOutfitId) : undefined;
+      const frameOutfit = earlier ?? outfitInput;
+      if (plan.layerMode === "full_scene") {
+        if (!earlier && prepared.referenceError) throw prepared.referenceError;
+        if (earlier) {
+          references = this.roleAccess.withStore(roleId, storage => {
+            const pinned = prepared.config?.pinnedReferences?.[earlier.outfitId];
+            if (prepared.config?.settings?.modelType === "img2img") {
+              return [pinned ? readSceneReferenceByRecord(storage, { outfitId: earlier.outfitId, ...pinned })
+                : readSceneReference(storage, roleId, earlier.outfitId)];
+            }
+            if (prepared.config?.settings?.modelType === "text2img") return [];
+            return this.loadReferenceImages(
+              new SceneImageStore(storage.business.db, roleId).characterReferenceForOutfit(earlier.outfitId), prepared.appearanceDir,
+            );
+          });
+        }
+      }
       const generatingCall = this.generator.generate({
           roleId,
           prompt: plan.rawPrompt ? (plan.finalPrompt ?? plan.description) : plan.description,
@@ -886,9 +939,9 @@ export class SceneImageService {
             : {}),
           layerMode: plan.layerMode,
           outfit: {
-            outfitId: outfitInput.outfitId,
-            name: outfitInput.name,
-            description: outfitInput.description,
+            outfitId: frameOutfit.outfitId,
+            name: frameOutfit.name,
+            description: frameOutfit.description,
           },
           ...(references.length === 0 ? {} : { references }),
           ...(prepared.config === null ? {} : { config: prepared.config }),

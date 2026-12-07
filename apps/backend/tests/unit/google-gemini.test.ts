@@ -317,6 +317,8 @@ test("google-gemini 适配 Vertex Express 路径、x-goog-api-key、思考过滤
       type: "usage",
       inputTokens: 15,
       outputTokens: 13,
+      reasoningTokens: 9,
+      visibleOutputTokens: 4,
     });
 
     const completed = events.find((event) => event.type === "completed");

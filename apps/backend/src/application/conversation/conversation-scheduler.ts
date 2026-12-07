@@ -163,7 +163,7 @@ export class ConversationScheduler {
     roleId: string,
     options: { allowReflection?: boolean } = {},
   ): boolean {
-    if (this.state.closed || this.state.running.has(roleId)) {
+    if (this.state.closed || this.state.running.has(roleId) || this.ctx.isPreparingOutfit?.(roleId)) {
       return false;
     }
     // 已停止或正在停止的角色不再启动任何新步骤（DL-148）。
@@ -281,7 +281,7 @@ export class ConversationScheduler {
       clearTimeout(existing);
       this.state.wakeTimers.delete(roleId);
     }
-    if (this.state.closed || autonomy === null || this.state.running.has(roleId) ||
+    if (this.state.closed || autonomy === null || this.state.running.has(roleId) || this.ctx.isPreparingOutfit?.(roleId) ||
         this.ctx.activity?.canStart(roleId) === false) {
       return;
     }
@@ -986,6 +986,7 @@ export class ConversationScheduler {
           windowId,
           triggerType: begun.execution.triggerType,
           messageIds: begun.messages.map((message) => message.messageId),
+          ...(failed ? { replyRetryOf: failed.executionId } : {}),
           ...(replyToolSource ? { replyToolSource, receiptSummary: failed?.receiptSummary } : {}),
         },
         now: this.ctx.now().toISOString(),

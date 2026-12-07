@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEve
 import { Icon, readMotionTime, useMotionPolicy } from '../ui';
 import { buildDays, calendarDays, dateLabel, dayKey, daySessions, daySnippets, dotTier, filterHistoryRows, findHits, keyToDate, rangesFor, snippet, termsFor, textFor } from './history';
 import type { DaySummary, HistoryAttachmentFilter, HistoryMessageEntry, PerfRow, SnippetCard } from './history';
-import { StorySpeech } from './ReplyContent';
+import { InlineDialogue, StorySpeech } from './ReplyContent';
 
 const WEEK = '日一二三四五六';
 const weekday = (key: string) => `周${WEEK[keyToDate(key).getDay()]}`;
@@ -24,7 +24,19 @@ function hasTextSelection(): boolean {
   return Boolean(selection && !selection.isCollapsed && selection.toString().trim().length > 0);
 }
 
-function MarkedText({ text, query, story = false }: { text: string; query: string; story?: boolean }) {
+function MarkedText({
+  text,
+  query,
+  story = false,
+  speech = false,
+  inline = false,
+}: {
+  text: string;
+  query: string;
+  story?: boolean;
+  speech?: boolean;
+  inline?: boolean;
+}) {
   const ranges = rangesFor(text, query);
   const renderPart = (part: string, offset = 0) => {
     if (!ranges.length) return part;
@@ -41,7 +53,8 @@ function MarkedText({ text, query, story = false }: { text: string; query: strin
     if (from < part.length) nodes.push(part.slice(from));
     return nodes;
   };
-  return story ? <StorySpeech text={text} renderPart={renderPart} /> : <>{renderPart(text)}</>;
+  if (story) return <StorySpeech text={text} renderPart={renderPart} speech={speech} />;
+  return inline ? <InlineDialogue text={text} renderPart={renderPart} /> : <>{renderPart(text)}</>;
 }
 
 function hitJumpLabel(card: SnippetCard, query: string, roleName: string): string {
@@ -527,9 +540,9 @@ export function HistoryPanel({
                           {card.lines.map((line, index) => <div key={line.id} className={`dialogue-snippet-line${line.main ? ' main' : ''}`}>
                             <span className="dialogue-snippet-who">{line.messageId !== card.lines[index - 1]?.messageId ? (line.role === 'user' ? '你' : roleName) : null}</span>
                             <span className="dialogue-snippet-body">
-                              {line.actionVisible && line.action ? <span className="dialogue-snippet-cue"><span className="sr-only">动作：</span><MarkedText text={snippet(line.action, query, line.main ? 220 : 100)} query={query} /></span> : null}
+                              {line.actionVisible && line.action ? <span className="dialogue-snippet-cue"><span className="sr-only">动作：</span><MarkedText text={snippet(line.action, query, line.main ? 220 : 100)} query={query} inline={line.role === 'assistant'} /></span> : null}
                               {line.text || !line.actionVisible ? <span className="dialogue-snippet-text">
-                                <MarkedText text={line.text ? snippet(line.text, query, line.main ? 220 : 100) : '还没来得及写下。'} query={query} story={story && line.role === 'assistant' && !line.format} />
+                                <MarkedText text={line.text ? snippet(line.text, query, line.main ? 220 : 100) : '还没来得及写下。'} query={query} story={story && line.role === 'assistant' && !line.format} speech={line.wholeStorySpeech} inline={Boolean(line.text) && line.role === 'assistant' && !line.format} />
                               </span> : null}
                             </span>
                           </div>)}
@@ -557,13 +570,15 @@ export function HistoryPanel({
                               const showFallback = !segment.text && !segment.actionVisible;
                               return <div key={segment.id} className="dialogue-history-segment">
                                 {segment.actionVisible && segment.action
-                                  ? <p className="dialogue-history-cue"><span className="sr-only">动作：</span>{segment.action}</p>
+                                  ? <p className="dialogue-history-cue"><span className="sr-only">动作：</span>{entry.role === 'assistant' ? <InlineDialogue text={segment.action} /> : segment.action}</p>
                                   : null}
                                 {(segment.text || showFallback)
                                   ? <p className="dialogue-history-text">
                                       {segment.text
-                                        ? (story && entry.role === 'assistant' && !segment.format
-                                          ? <StorySpeech text={segment.text} />
+                                        ? (entry.role === 'assistant' && !segment.format
+                                          ? (story
+                                            ? <StorySpeech text={segment.text} speech={segment.wholeStorySpeech} />
+                                            : <InlineDialogue text={segment.text} />)
                                           : segment.text)
                                         : '还没来得及写下。'}
                                       {showIncomplete ? <span className="dialogue-history-state">未说完</span> : null}

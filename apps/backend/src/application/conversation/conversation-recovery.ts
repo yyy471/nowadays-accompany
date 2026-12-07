@@ -130,7 +130,7 @@ export class ConversationRecovery {
           for (const { windowId } of store.listPendingWindows()) {
             const failed = store.getFailedReply(windowId);
             if (failed && failed.errorCode !== "PROCESS_INTERRUPTED") {
-              if (failed.receiptSummary) pendingUserRecovery = true;
+              if (failed.autoRetryPending) pendingUserRecovery = true;
               else this.ctx.state.blockedWindows.add(windowKey(index.roleId, windowId));
             }
             if (store.findInterruptedUserTask(windowId) !== null) pendingUserRecovery = true;

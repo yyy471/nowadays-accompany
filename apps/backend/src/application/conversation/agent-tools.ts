@@ -27,6 +27,7 @@ import { createAdminTools, type AdminToolServices } from "../role/admin-tools.js
 import { isAdminSeat } from "../../domain/admin-seat.js";
 import type { AppStore } from "../../storage/core/app-store.js";
 import { AppearanceStore } from "../../storage/media/appearance-store.js";
+import { SceneLedgerStore } from "../../storage/conversation/scene-ledger-store.js";
 import type { RoleAccess } from "../role/role-access.js";
 import {
   historyLookupTool,
@@ -87,6 +88,7 @@ export async function loadAgentTools(
     diaryWriteTool(input.roleId, input.memory),
     memoryDiaryTool(input.roleId, input.memory),
     stateUpdateTool(input.roleId, input.roleAccess),
+    wardrobeListTool(input.roleId, input.roleAccess),
     taskProgressTool(input.roleId, input.roleAccess),
     taskPauseTool(input.roleId, input.roleAccess),
     taskContinueTool(input.roleId, input.roleAccess),
@@ -1009,6 +1011,37 @@ function autonomyShareTool(
         } catch (error) {
           return failedOutcome(errorCode(error), safeMessage(error));
         }
+      });
+    },
+  };
+}
+
+function wardrobeListTool(roleId: string, roleAccess: RoleAccess): ConversationTool {
+  return {
+    name: "wardrobe_list",
+    source: "state",
+    description: "查看当前衣柜。换衣或用户询问服饰时使用。",
+    inputSchema: { type: "object", properties: { query: { type: "string" } } },
+    async execute(args, context) {
+      const query = stringArg(args, "query")?.trim().toLowerCase() ?? "";
+      return roleAccess.withStore(roleId, (storage) => {
+        const outfits = new AppearanceStore(storage.business.db, roleId).listOutfits();
+        const window = storage.business.getWindow(roleId, context.windowId);
+        const current = new SceneLedgerStore(storage.business.db, roleId)
+          .getWindowState(window.windowId, window.dialogueMode).state.roleAttire?.baseOutfitId
+          ?? storage.business.getRole(roleId).state.outfitId;
+        const items = outfits.map(outfit => ({
+          outfitId: outfit.outfitId,
+          name: outfit.name,
+          description: outfit.description || outfit.imagePrompt || null,
+          hasStandee: outfit.home !== null,
+          spriteNames: outfit.sprites.map(sprite => sprite.displayName),
+          sprites: outfit.sprites.map(sprite => ({ assetId: sprite.assetId, name: sprite.displayName })),
+        })).filter(item => `${item.name}\n${item.description ?? ""}`.toLowerCase().includes(query));
+        return {
+          status: "success",
+          adaptedResult: { currentBaseOutfitId: outfits.some(outfit => outfit.outfitId === current) ? current : null, items },
+        };
       });
     },
   };
