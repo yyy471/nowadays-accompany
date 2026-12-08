@@ -43,6 +43,7 @@ const SUITE = [
   "settings-media-sheet.e2e.cjs",
   "settings-sheet-focus.e2e.cjs",
   "workflow-real-backend-chain.e2e.cjs",
+  "staged-card-flow.e2e.cjs",
   "settings-v6-behavior.e2e.cjs",
 ];
 

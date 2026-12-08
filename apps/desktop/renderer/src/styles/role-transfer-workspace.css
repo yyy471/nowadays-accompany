@@ -311,3 +311,117 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* DL-235：多阶段角色卡导入弹窗与角色设定页阶段编辑区（严格使用语义令牌）。 */
+.role-card-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.role-card-preview-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nd-semantic-space-icon-label);
+}
+
+.role-card-stage-preview-list {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: var(--nd-semantic-space-field-hint);
+  font-size: var(--nd-semantic-type-caption-size);
+  line-height: var(--nd-semantic-type-caption-line);
+}
+
+.role-card-portrait-row {
+  display: flex;
+  align-items: center;
+  gap: var(--nd-semantic-space-field-group);
+}
+
+.role-card-portrait-thumb {
+  width: 64px;
+  height: 64px;
+  object-fit: cover;
+  border-radius: var(--nd-semantic-radius-action);
+  border: 1px solid var(--nd-semantic-color-line-decorative);
+}
+
+.role-card-checkbox-row {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nd-semantic-space-icon-label);
+  cursor: pointer;
+}
+
+.config-stage-card-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nd-semantic-space-field-group);
+  margin-top: var(--nd-semantic-space-field-group);
+  padding: var(--nd-semantic-space-field-group);
+  border: 1px solid var(--nd-semantic-color-line-decorative);
+  border-radius: var(--nd-semantic-radius-field);
+  background: var(--nd-semantic-color-surface);
+}
+
+.config-stage-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--nd-semantic-space-icon-label);
+}
+
+.config-stage-card-actions,
+.config-stage-btn-pair {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nd-semantic-space-icon-label);
+}
+
+.config-stage-controls,
+.config-stage-fields,
+.config-stage-sublist {
+  display: grid;
+  gap: var(--nd-semantic-space-label-field);
+}
+
+.config-stage-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nd-semantic-space-icon-label);
+}
+
+.config-stage-subitem {
+  display: grid;
+  gap: var(--nd-semantic-space-field-hint);
+  padding: var(--nd-semantic-space-label-field);
+  border: 1px solid var(--nd-semantic-color-line-decorative);
+  border-radius: var(--nd-semantic-radius-action);
+}
+
+.role-card-assist-diff {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nd-semantic-space-field-hint);
+  padding: var(--nd-semantic-space-label-field);
+  border: 1px dashed var(--nd-semantic-color-line-decorative);
+  border-radius: var(--nd-semantic-radius-action);
+}
+
+.role-card-assist-diff-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nd-semantic-space-icon-label);
+  font-size: var(--nd-semantic-type-caption-size);
+}

@@ -346,7 +346,7 @@ test("自主工程在前台提交前结束，只在自主窗口领取一次并�
 
 for (const reason of ["AWAITING_USER_INPUT", "CIRCUIT_BREAKER"]) {
   test("工程回执等候明确恢复：" + reason, async () => {
-    const pause = reason === "AWAITING_USER_INPUT" ? event("task_pause", { reason: "等待确认" })
+    const pause = reason === "AWAITING_USER_INPUT" ? event("task_control", { action: "pause", reason: "等待确认" })
       : [...Array.from({ length: 3 }, () => event("pi_task_status", { jobId: randomUUID() })[0]!), { type: "completed" as const, stopReason: "stop" as const }];
     const model = new ScriptedChatModel([say("就绪"), event("pi_task_start", { extId: "sample", prompt: "准备工程" }),
       pause, say("等你确认"), say("工程回执已收到")]);

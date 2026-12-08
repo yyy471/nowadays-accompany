@@ -36,6 +36,7 @@ import type { SegmentAnnotationService } from "./segment-annotation-service.js";
 import type { SceneImageService } from "../media/scene-image-service.js";
 import type { MessageAttachmentService } from "./message-attachment-service.js";
 import type { AutonomyReflectionCoordinator } from "./autonomy-reflection.js";
+import type { StageProgressionVerifier } from "./stage-progression-verifier.js";
 import type { StaticTokenCountCache } from "./context-budget.js";
 import type {
   ProposedWindowCompaction,
@@ -97,6 +98,7 @@ export interface RunExecutionInput {
   running: RunningExecution;
   execution: ExecutionRecord;
   pendingMessages: ClaimedMessage[];
+  replyChannel?: "scene" | "phone" | undefined;
   taskId?: string | null;
   autonomy?: AutonomyExecutionContext | null;
   resume?: boolean;
@@ -186,6 +188,7 @@ export interface ConversationContext {
     binding: ResolvedModelBinding,
   ) => string | undefined;
   readonly tokenCountCache: StaticTokenCountCache;
+  readonly stageVerifier?: StageProgressionVerifier | null;
   readonly windowCycle: WindowCyclePolicy | undefined;
   readonly windowSummaryCompactor: WindowSummaryCompactor | undefined;
   autoScenes: SceneImageService | null;

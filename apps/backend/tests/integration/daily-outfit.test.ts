@@ -69,6 +69,24 @@ test("cold start picks daily clothes before replying and preserves the story's o
     fixture.app.services.roles.setState(fixture.roleId, {
       state: { outfitId: raincoat, outfitReviewedOn: "2026-11-07" },
     });
+    fixture.app.services.roles.updateDefinition(fixture.roleId, {
+      definition: {
+        text: "未来身份：密信接收人",
+        payload: {
+          userCallName: "石榴",
+          stageCardSet: {
+            spec: "nowadays.stage-card-bundle/v1",
+            name: "阿澄",
+            defaultStageId: "before",
+            stages: [
+              { stageId: "before", title: "初来", order: 1, profile: "旧设定：访客" },
+              { stageId: "current", title: "看店", order: 2, profile: "独自看店，等{{user}}来帮忙。" },
+              { stageId: "future", title: "密信接收人", order: 3, profile: "未来身份：密信接收人" },
+            ],
+          },
+        },
+      },
+    });
     withStorage(fixture, storage => {
       new SceneLedgerStore(storage.business.db, fixture.roleId).saveWindowState({
         windowId: fixture.windowId,
@@ -79,6 +97,7 @@ test("cold start picks daily clothes before replying and preserves the story's o
         },
       });
     });
+    fixture.app.conversation.setWindowStage(fixture.roleId, fixture.windowId, { stageId: "current" });
     await fixture.app.close();
 
     const model = new ScriptedChatModel([
@@ -114,6 +133,9 @@ test("cold start picks daily clothes before replying and preserves the story's o
       await new Promise(resolve => setTimeout(resolve, 10));
     }
     await restarted.conversation.waitForIdle(fixture.roleId);
+    const outfitPrompt = JSON.stringify(model.requests[0]?.messages);
+    assert.match(outfitPrompt, /独自看店，等石榴来帮忙/u);
+    assert.doesNotMatch(outfitPrompt, /访客|密信接收人/u);
     const state = restarted.services.roles.getState(fixture.roleId).state;
     assert.equal(state.outfitId, sweater);
     assert.equal(state.outfitReviewedOn, "2026-11-08");
@@ -320,7 +342,8 @@ test("outfit date follows the round start across local midnight", { timeout: 60_
   const fixture = createFixture(
     [
       (request) => {
-        assert.match(request.turnContext ?? "", /2026-11-08T15:59:58/);
+        // B-08：Layer 4 注入本地可读时间（2026-11-08T15:59:58Z -> 上海 2026-11-08 周日 23:59），不暴露 UTC ISO。
+        assert.match(request.turnContext ?? "", /当前时间：2026-11-08 周日 23:59/);
         // 模拟模型决策期间跨过本地零点，登记仍使用本轮开始日期。
         clock.now = new Date("2026-11-08T16:00:02.000Z");
         return toolCall("wire-outfit-midnight", "state_update", {

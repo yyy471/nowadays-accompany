@@ -129,7 +129,7 @@ describe('dialogue-preset-helpers', () => {
 
     const details = resolveSystemPresetDetails();
     assert.equal(details.guardrails.title, '防穿帮与防复读约束');
-    assert.equal(details.guardrails.rules.length, 4);
+    assert.equal(details.guardrails.rules.length, 5);
     assert.equal(details.builtinGroups.user_locked.writable, false);
 
     // Switching to chat clears storyAutoContinue in save payload

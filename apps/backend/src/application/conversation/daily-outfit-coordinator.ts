@@ -5,8 +5,9 @@ import { AutonomyStore } from "../../storage/conversation/autonomy-store.js";
 import { ConversationStore } from "../../storage/conversation/conversation-store.js";
 import { SceneLedgerStore } from "../../storage/conversation/scene-ledger-store.js";
 import { AppearanceStore } from "../../storage/media/appearance-store.js";
-import { localDateFromIso } from "../../storage/memory/evidence.js";
+import { localDateFromIso, localDateTimeLabelFromIso } from "../../storage/memory/evidence.js";
 import type { RoleAccess } from "../role/role-access.js";
+import { resolveActiveRoleCardProjection } from "../role/role-card-compiler.js";
 import type { ModelBindingResolver, ResolvedModelBinding } from "../resources/model-binding-resolver.js";
 import type { ModelCallClaim } from "../resources/model-maintenance.js";
 
@@ -126,10 +127,19 @@ export class DailyOutfitCoordinator {
     if (signal.aborted || !this.deps.canStart(roleId) || this.deps.isChatRunning(roleId)) return;
     const now = this.deps.now().toISOString();
     const localDate = localDateFromIso(now, this.deps.timeZone);
-    const { role, outfits } = this.deps.access.withStore(roleId, storage => ({
-      role: storage.business.getRole(roleId),
-      outfits: new AppearanceStore(storage.business.db, roleId).listOutfits(),
-    }));
+    const { role, outfits, persona } = this.deps.access.withStore(roleId, storage => {
+      const db = storage.business.db;
+      const role = storage.business.getRole(roleId);
+      const window = storage.business.getDefaultWindow(roleId);
+      const { state } = new SceneLedgerStore(db, roleId).getWindowState(window.windowId, window.dialogueMode);
+      const projection = resolveActiveRoleCardProjection({
+        definition: role.definition,
+        displayName: role.displayName,
+        progression: state.progression,
+        ...localDateTimeLabelFromIso(now, this.deps.timeZone),
+      });
+      return { role, outfits: new AppearanceStore(db, roleId).listOutfits(), persona: projection.persona };
+    });
     if (role.state.outfitReviewedOn === localDate || this.attempted.get(roleId) === localDate || !outfits.length) return;
     if (outfits.length === 1) {
       if (role.state.outfitId !== outfits[0]!.outfitId) this.commit(roleId, role.stateVersion, outfits[0]!.outfitId, localDate);
@@ -163,7 +173,7 @@ export class DailyOutfitCoordinator {
           resourceId: binding.resourceId,
           system: '为角色选今日衣服。只输出 JSON {"outfitId":"衣柜中的编号"}。',
           messages: [{ role: "user", content: JSON.stringify({
-            name: role.displayName, persona: role.definition.text.slice(0, 400), date: localDate,
+            name: role.displayName, persona: persona.slice(0, 400), date: localDate,
             weekday: new Intl.DateTimeFormat("zh-CN", { weekday: "long", timeZone: this.deps.timeZone }).format(new Date(now)),
             state: role.state,
             outfits: outfits.map(({ outfitId, name, description }) => ({ outfitId, name, description })),

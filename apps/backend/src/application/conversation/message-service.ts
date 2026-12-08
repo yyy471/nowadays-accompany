@@ -39,6 +39,8 @@ export interface MessagePageResult extends ListMessagesResult {
   latestTurn: LatestTurnCapability | null;
   /** DL-203：整页重载后仍可原位重试的最新失败故事续写；不可重试时为 null。 */
   storyRetry: StoryContinueIntentRecord | null;
+  /** DL-235：窗口是否已锁定开场白切换（含软删用户消息与故事续写墓碑）。 */
+  openingLocked: boolean;
 }
 
 export interface MessageDetailResult extends MessageDetail {
@@ -115,6 +117,7 @@ export class MessageService {
     limit: number,
     before: number | null = null,
     attachmentFilter: AttachmentHistoryFilter = "all",
+    channel?: MessagePageQuery["channel"],
   ): MessagePageResult {
     return this.access.withStore(roleId, (storage) => {
       const db = storage.business.db;
@@ -126,13 +129,14 @@ export class MessageService {
           before,
           limit,
           ...(attachmentFilter === "all" ? {} : { attachmentFilter }),
+          ...(channel === undefined ? {} : { channel }),
         });
         const store = new ConversationStore(db, roleId);
         const messageIds = page.items.map((message) => message.messageId);
         return {
           ...page,
           segments: store.listMessageSegmentsForMessages(windowId, messageIds),
-          activeReply: store.getActiveReply(windowId),
+          activeReply: store.getActiveReply(windowId, channel),
           failedReply: store.getFailedReply(windowId, true),
           awaitingReply: store.getAwaitingReply(windowId),
           cursor: store.latestEventId(windowId),
@@ -142,6 +146,7 @@ export class MessageService {
           ),
           latestTurn: projectLatestTurn(db, roleId, windowId),
           storyRetry: store.latestRetryableFailedStoryContinue(windowId),
+          openingLocked: store.isOpeningLocked(windowId),
         };
       })();
     });

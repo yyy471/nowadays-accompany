@@ -309,9 +309,12 @@ async function run() {
   assert.deepEqual(layoutIssues, []);
   for (const target of [
     element(sheet + ' [data-sheet-focus]'), button('上传差分', sheet),
-    button('替换主页立绘', sheet), element(sheet + ' [data-delete-trigger="outfit"]'),
+    button('替换主页立绘', sheet),
     element(sheet + ' .config-sprite-list [data-delete-trigger]'),
   ]) assert.equal(await ev(`${target}?.disabled`), false);
+  const deleteOutfit = element(sheet + ' [data-delete-trigger="outfit"]');
+  assert.equal(await ev(`${deleteOutfit}?.disabled`), true, '仅剩一套服饰时仍可编辑素材，但不可删除整套');
+  assert.equal(await ev(`${deleteOutfit}?.getAttribute('aria-describedby')`), 'outfit-last');
 
   const assetName = element(sheet + ' input[aria-label="素材显示名"]');
   await ev(setValue(assetName, '雨后立绘'));
@@ -342,17 +345,35 @@ async function run() {
     const current = await readOutfit();
     return current.sprites.length === outfit.sprites.length && !current.sprites.some(item => item.assetId === sprite.assetId);
   }, 'sprite-replaced');
-  await click(button('删除服饰…', sheet));
-  await click(button('删除', sheet + ' .config-sheet-actions'));
-  await until(async () => !(await readOutfit()), 'preset-outfit-removed');
+  const stateUrl = `${base}/v1/roles/${roleId}/state`;
+  const roleState = async () => (await fetch(stateUrl, { headers: hostHeaders })).json();
+  const wearing = await roleState();
+  assert.equal(wearing.state.outfitId, outfit.outfitId);
+  const form = new FormData();
+  form.append('name', '明日备用衫');
+  form.append('home', new Blob([fs.readFileSync(xiachengPortraitFixture)], { type: 'image/png' }), 'home.png');
+  const backupResponse = await fetch(`${base}/v1/roles/${roleId}/appearance/outfits`, { method: 'POST', body: form, headers: hostHeaders });
+  assert.equal(backupResponse.status, 201);
+  const backup = await backupResponse.json();
   await cmd('Page.reload');
   await until(() => ev("document.querySelector('.role-entry-card[data-builtin] .role-entry-name')?.firstChild?.textContent === '岚'"), 'entry-renamed');
   assert.equal(await ev("document.querySelector('.role-entry-card[data-builtin] .role-entry-bio').textContent"), '暂未写下介绍');
   await click(button('进入书房', '.role-entry-actions'));
+  await click(element('.ui-page-dock .ui-menu-trigger'));
+  await click(button('角色配置', '.ui-menu-panel:not([inert])'));
+  await tab('外观');
+  const spareCard = `[...document.querySelectorAll('${editor} .config-outfit-card')].find(card => card.textContent.includes('明日备用衫'))`;
+  await openSheet(spareCard, '编辑服饰');
+  assert.equal(await ev(`${deleteOutfit}?.disabled`), false, '备用服饰可删除');
+  await click(button('删除服饰…', sheet));
+  await click(button('删除', sheet + ' .config-sheet-actions'));
+  await until(async () => !(await outfits()).some(item => item.outfitId === backup.outfitId), 'backup-outfit-removed');
+  await until(() => ev(`!${element(sheet)}`), 'backup-outfit-editor-closed');
+  assert.ok(await readOutfit(), '删除备用套装后保留当前服饰及其编辑后的素材');
+  assert.equal((await roleState()).state.outfitId, wearing.state.outfitId);
 
   // 关系页也读取用户保存的名字。
-  await until(() => ev("[...document.querySelectorAll('.ui-dock-item')].some(x=>x.textContent.includes('关系'))"), 'dock-relations');
-  await ev("[...document.querySelectorAll('.ui-dock-item')].find(x=>x.textContent.includes('关系')).click()");
+  await click(button('关系', '.ui-page-dock'));
   await until(() => ev("!!document.querySelector('.exlibris') && !!document.querySelector('[data-testid=\"plate-name\"]')"), 'relations-loaded');
   const plateName = await ev("document.querySelector('[data-testid=\"plate-name\"]').textContent.trim()");
   assert.equal(plateName, '岚', '关系页应停在选角页选定的角色上');

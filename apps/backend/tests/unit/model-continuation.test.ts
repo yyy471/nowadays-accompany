@@ -107,7 +107,11 @@ test("Anthropic autonomous entry and persisted multi-tool rounds keep valid Mess
   const wire = JSON.parse(serializeModelRequest(protocol, baseUrl, resumed)).messages;
   const activeIndex = wire.findIndex((item: { role: string }) => item.role === "assistant");
   assert.equal(wire[activeIndex - 1].role, "user");
-  assert.match(wire[activeIndex - 1].content[0].text, /已保存的工具事实/);
+  assert.ok(
+    wire[activeIndex - 1].content.some((block: { text?: string }) =>
+      /已保存的工具事实/.test(block.text ?? ""),
+    ),
+  );
   assert.deepEqual(wire[activeIndex].content, output("second"));
   assert.equal(wire[activeIndex + 1].content[0].tool_use_id, "second");
   assert.doesNotMatch(JSON.stringify(wire), /opaque-first/);

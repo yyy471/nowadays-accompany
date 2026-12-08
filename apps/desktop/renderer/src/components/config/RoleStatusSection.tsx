@@ -7,6 +7,7 @@ import { useSheet } from './sheet/sheet-context';
 import { useWrite } from './write-runner';
 import { Sheet } from './sheet/Sheet';
 import { RoleExportModal, RoleTransferModal, exportRolePackage } from './RoleTransferModal';
+import { RoleCardImportModal } from './RoleCardImportModal';
 import { SettingsRefresh, roleDisplayName, type Activity, type Resource } from './settings-shared';
 import { T8, T19, T20, T21, T29, T32, T37 } from './config-texts';
 import type { RoleDetail, RoleListItem } from '../../types';
@@ -118,6 +119,7 @@ function RoleStatusCards({ roles, activities, resources, voiceServices, imageSer
   const [pending, setPending] = useState<Record<string, 'stop' | 'resume'>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [importOpen, setImportOpen] = useState(false);
+  const [cardImportOpen, setCardImportOpen] = useState(false);
   const [exportRole, setExportRole] = useState<RoleListItem | null>(null);
   const [exporting, setExporting] = useState('');
   const refreshActivities = () => { void onRefresh(new AbortController().signal); };
@@ -167,7 +169,7 @@ function RoleStatusCards({ roles, activities, resources, voiceServices, imageSer
       finish();
     }
   };
-  return <div className="config-prose config-status-page"><header className="config-sec-head"><h2 tabIndex={-1}>角色状态</h2><Button size="sm" disabled={write.busy || write.resuming} onClick={() => setImportOpen(true)}>导入角色包</Button><Button size="sm" disabled={write.busy || write.resuming} onClick={onCreate}>新建角色</Button><SettingsRefresh label="刷新状态" success="状态已刷新" disabled={write.busy || write.resuming} onRefresh={onRefresh}/></header>
+  return <div className="config-prose config-status-page"><header className="config-sec-head"><h2 tabIndex={-1}>角色状态</h2><Button size="sm" disabled={write.busy || write.resuming} onClick={() => setCardImportOpen(true)}>导入角色卡</Button><Button size="sm" disabled={write.busy || write.resuming} onClick={() => setImportOpen(true)}>导入角色包</Button><Button size="sm" disabled={write.busy || write.resuming} onClick={onCreate}>新建角色</Button><SettingsRefresh label="刷新状态" success="状态已刷新" disabled={write.busy || write.resuming} onRefresh={onRefresh}/></header>
     {error && <p role="alert">状态获取失败：{error}</p>}
     <div className="config-status-wall">{roles.map(role => {
       const activity = activities.find(item => item.roleId === role.roleId);
@@ -193,6 +195,8 @@ function RoleStatusCards({ roles, activities, resources, voiceServices, imageSer
     })}</div>
     <RoleTransferModal open={importOpen} onClose={() => setImportOpen(false)} resources={resources} voiceServices={voiceServices} imageServices={imageServices}
       onImported={() => { void onRolesChanged(); refreshActivities(); }} onActivityChanged={refreshActivities}/>
+    <RoleCardImportModal open={cardImportOpen} mode="create" resources={resources} onClose={() => setCardImportOpen(false)}
+      onSuccess={() => { void onRolesChanged(); refreshActivities(); }}/>
     <RoleExportModal open={Boolean(exportRole)} role={exportRole} onClose={() => setExportRole(null)}/>
   </div>;
 }

@@ -1,3 +1,4 @@
+import { phoneSpeech } from "../../domain/phone-speech.js";
 import { EngineeringJobs, engineeringWait } from "../../storage/conversation/engineering-jobs.js";
 import { exchangeWake } from "./role-exchanges.js";
 import {
@@ -46,6 +47,9 @@ import {
 } from "../../domain/dialogue-preset.js";
 import type { CapturedTagBlock } from "../../domain/inline-capture-tags.js";
 import { RoleDialoguePresetStore } from "../../storage/role/role-dialogue-preset-store.js";
+import { isAdminSeat } from "../../domain/admin-seat.js";
+import { isMultiStageCardSet, readStageCardSetFromPayload, resolveActiveStage } from "../../domain/stage-card.js";
+import type { StageProposalCandidate } from "./stage-progression-verifier.js";
 import {
   extractWorldbookCluesFromScene,
   type SceneLedgerPatch,
@@ -75,7 +79,7 @@ import type {
 } from "./conversation-internal-types.js";
 import {
   errorCodeOf,
-  memoryDetailTools,
+  isMemoryDetailCall,
   recallStepTopic,
   segmentNotice,
   STORY_CONTINUE_INPUT,
@@ -105,13 +109,12 @@ export class ConversationExecutionRunner {
     const autonomy = input.autonomy ?? null;
     // DL-203：执行开始时固化的对话模式与故事续写意图；恢复执行同样据此重建。
     const storyContext = store.getExecutionStoryContext(execution.executionId);
-    const dialogueMode = storyContext.dialogueMode;
+    const replyChannel = input.replyChannel ?? store.getExecutionChannel(execution.executionId);
+    const dialogueMode = replyChannel === "phone" ? "chat" : storyContext.dialogueMode;
     const storyContinue = storyContext.storyIntentId !== null;
-    // 每日穿搭按本轮开始决策的业务本地日期登记，跨零点不改变本轮日期。
-    const roundLocalDate = localDateFromIso(
-      this.ctx.now().toISOString(),
-      this.ctx.timeZone,
-    );
+    // 每日穿搭与提示词时间快照按本轮开始决策时冻结，跨零点或工具续轮不改变本轮本地日期（B-08）。
+    const roundNowIso = this.ctx.now().toISOString();
+    const roundLocalDate = localDateFromIso(roundNowIso, this.ctx.timeZone);
     // 续行计量按原任务来源（DL-110）：唤醒接回的用户任务仍是用户任务，
     // 不消耗自主点数；只有自主任务继续受自主额度控制。
     const taskOrigin =
@@ -285,6 +288,14 @@ export class ConversationExecutionRunner {
     try {
       // 仅直接对话冻结本轮角色预设版本并准备场景账本；执行过程不受并发配置修改干扰。
       const directDialogue = purpose === "user_chat" && autonomy === null;
+      if (directDialogue && replyChannel === "scene" && this.ctx.stageVerifier) {
+        await this.ctx.stageVerifier.awaitWindowVerification(
+          roleId,
+          windowId,
+          running.controller.signal,
+        );
+        checkRunning();
+      }
       const resolvedPreset: ResolvedDialoguePreset | null = directDialogue
         ? resolveEffectiveRolePreset(
             new RoleDialoguePresetStore(storage.business.db, roleId).getVersionConfig(
@@ -292,6 +303,11 @@ export class ConversationExecutionRunner {
             ),
           )
         : null;
+      const initialRoleMeta = store.getRoleContext();
+      const stageCardSet = isAdminSeat(initialRoleMeta.builtinKey)
+        ? null
+        : readStageCardSetFromPayload(initialRoleMeta.definitionPayload);
+      const hasMultiStageCard = isMultiStageCardSet(stageCardSet);
       const sceneLedgerStore = directDialogue
         ? new SceneLedgerStore(storage.business.db, roleId)
         : null;
@@ -299,9 +315,30 @@ export class ConversationExecutionRunner {
         sceneLedgerStore === null
           ? null
           : sceneLedgerStore.getWindowState(windowId, dialogueMode);
+      // 自主活动/角色互聊在 nowadays-autonomy 窗口运行（sceneStateRecord === null），从主直接窗口读取真实阶段（DL-235 §3.3.3）。
+      const autonomyStageId =
+        !directDialogue && stageCardSet !== null
+          ? (() => {
+              const mainWin = storage.business.db
+                .prepare(
+                  `SELECT window_id, dialogue_mode FROM windows
+                    WHERE role_id = ? AND kind = 'main' AND source = 'nowadays'
+                    LIMIT 1`,
+                )
+                .get(roleId) as { window_id: string; dialogue_mode: "chat" | "story" } | undefined;
+              if (!mainWin) return null;
+              return (
+                new SceneLedgerStore(storage.business.db, roleId).getWindowState(
+                  mainWin.window_id,
+                  mainWin.dialogue_mode,
+                ).state.progression?.currentStageId ?? null
+              );
+            })()
+          : null;
       /** 本轮流式入口剥离并收集的场景补丁与标签抓取区块；正式提交前只留在内存。 */
       const collectedScenePatches: SceneLedgerPatch[] = [];
       const collectedCapturedBlocks: CapturedTagBlock[] = [];
+      let latestStageProposal: StageProposalCandidate | null = null;
       let invalidScenePatch = false;
       const continuationResourceIds =
         input.taskId !== null &&
@@ -382,12 +419,9 @@ export class ConversationExecutionRunner {
         execution.executionId,
         pendingMessages,
         recent,
-        [
-          exchangeContext?.query,
-          autonomy?.intent,
-          continuationTask?.goal,
-          storyQuery,
-        ]
+        // 互聊意图含带 UTC 时间戳的逐轮 JSON，只用对方、话题与发言文本做记忆检索。
+        // 这样内部时间戳不会被识别成角色提到的日期，误筛跨本地午夜的经历。
+        exchangeContext?.query ?? [autonomy?.intent, continuationTask?.goal, storyQuery]
           .filter((part): part is string => typeof part === "string" && part.length > 0)
           .join(" "),
       );
@@ -405,7 +439,7 @@ export class ConversationExecutionRunner {
         this.ctx.segmentAnnotation.resolveEffectiveVoice(settings),
       );
       const inlineVoiceEmotion = inlineVoice.enabled;
-      if (purpose === "user_chat" &&
+      if (replyChannel === "scene" && purpose === "user_chat" &&
           ((initialOutfitBrief?.items.length ?? 0) >= 1 ||
             (initialOutfitBrief?.current?.sprites.length ?? 0) > 0 || inlineVoiceEmotion)) {
         inlinePerformance = {
@@ -463,7 +497,7 @@ export class ConversationExecutionRunner {
         { text: autonomy?.intent ?? "" },
         { text: storyQuery },
         // DL-210：仅从已启用系统分组的场景账本提取世界书线索；未启用分组不触发世界书。
-        ...(sceneStateRecord === null ||
+        ...(replyChannel === "phone" || sceneStateRecord === null ||
         resolvedPreset === null ||
         !resolvedPreset.hasAnyEnabledBuiltinGroup
           ? []
@@ -484,7 +518,7 @@ export class ConversationExecutionRunner {
               store.getRoleContext().displayName,
             )
           : null;
-      let previousStep: string | null = null;
+      let previousStep = "";
       const systemPrompt = async (
         messages: readonly ModelMessage[],
         round: number,
@@ -493,10 +527,10 @@ export class ConversationExecutionRunner {
         const latest = round > 0 ? [...messages].reverse().find((message) => message.role === "assistant" && message.toolCalls?.length) : undefined;
         const calls = latest?.role === "assistant" ? latest.toolCalls ?? [] : [];
         const step = recallStepTopic(calls);
-        // 从已命中的事件下钻到原文是同一步骤。保留这批线索，不另做检索或增加召回计数。
-        const readingEvidence = calls.length > 0 && calls.every(call => memoryDetailTools.has(call.name));
-        if (latest && !readingEvidence && step !== previousStep) {
-          activeRecall = step ? await this.ctx.prompt.autoRecall(roleId, execution.executionId, [], [], step) : { briefs: [], warning: null };
+        // 从已命中的事件下钻到原文或非主题检索类工具均保留既有 activeRecall，不误清空或重算（B-02）。
+        const readingEvidence = calls.length > 0 && calls.every(isMemoryDetailCall);
+        if (latest && !readingEvidence && step.length > 0 && step !== previousStep) {
+          activeRecall = await this.ctx.prompt.autoRecall(roleId, execution.executionId, [], [], step);
           previousStep = step;
         }
         const roleContext = store.getRoleContext();
@@ -509,7 +543,7 @@ export class ConversationExecutionRunner {
             })
           : initialOutfitBrief;
         const inlineSprites = outfitBrief?.current?.sprites ?? [];
-        const inlineSettings = purpose === "user_chat" &&
+        const inlineSettings = replyChannel === "scene" && purpose === "user_chat" &&
           (inlinePerformance !== null || inlineSprites.length > 0 || inlineVoiceEmotion)
           ? { sprites: inlineSprites, voiceEmotion: inlineVoiceEmotion, ttsEngine: inlineVoice.ttsEngine }
           : null;
@@ -537,13 +571,16 @@ export class ConversationExecutionRunner {
                   resumed: autonomy.resumed,
                 },
           ...(reflectionContext === null ? {} : { reflectionContext }),
-          outfitBrief,
+          outfitBrief: replyChannel === "phone" ? null : outfitBrief,
           segmentHalt: haltKind,
           windowContextState: cycle.state,
           dialogueMode,
           storyContinue,
           dialoguePreset: resolvedPreset,
+          replyChannel,
           inlinePerformance: inlineSettings,
+          nowIso: roundNowIso,
+          ...(autonomyStageId === null ? {} : { activeStageId: autonomyStageId }),
           // 同一执行内工具续轮沿用本轮起始快照，保证可见状态一致；仅在预设启用场景特性时注入。
           sceneLedger:
             sceneStateRecord !== null &&
@@ -646,6 +683,7 @@ export class ConversationExecutionRunner {
         // 无用户消息时补足协议所需的输入轮；只在本次模型请求使用，不落库为消息。
         messages.push({ role: "user", content: STORY_CONTINUE_INPUT, source: { currentAppRequest: true } });
       }
+      const recordedWorldbookKeys = new Set<string>();
       const runner = new AgentGraphRunner(
         {
           store,
@@ -669,7 +707,13 @@ export class ConversationExecutionRunner {
           },
           onModelAccepted: (accepted) => {
             new MemoryStore(storage.business.db).recordDeliveries(roleId, accepted.executionId, accepted.memoryReads, this.ctx.now().toISOString());
-            recordWorldbookUsage(storage.business.db, accepted);
+            const freshWorldbook = accepted.worldbookSelection.filter((item) => {
+              const key = `${item.revision}\u0000${item.bookId}\u0000${item.entryId}\u0000${item.status}`;
+              if (recordedWorldbookKeys.has(key)) return false;
+              recordedWorldbookKeys.add(key);
+              return true;
+            });
+            recordWorldbookUsage(storage.business.db, { ...accepted, worldbookSelection: freshWorldbook });
             recordAcceptedWebReadings(storage.business.db, {
               ...accepted,
               now: this.ctx.now().toISOString(),
@@ -698,12 +742,13 @@ export class ConversationExecutionRunner {
           checkRunning,
           checkStopBoundary,
           checkDispatch,
-          emitDelta,
+          emitDelta: replyChannel === "phone" ? checkRunning : emitDelta,
           ensureTask,
           now: this.ctx.now,
           localDate: roundLocalDate,
           maxToolRounds: this.ctx.maxToolRounds,
           purpose,
+          ...(resolvedPreset?.sampling === undefined ? {} : { sampling: resolvedPreset.sampling }),
           meter,
           ...(this.ctx.onModelCallFinished === undefined
             ? {}
@@ -723,13 +768,20 @@ export class ConversationExecutionRunner {
           onSegmentHalt: (kind) => {
             haltKind = kind;
           },
-          // DL-210 / B3：场景标签与抓标签先于演出标签剥离；补丁在提交事务内按冻结预设白名单合并。
-          ...(resolvedPreset === null || !resolvedPreset.hasAnyWritableSceneOutput
+          // DL-210 / B3 / DL-235：场景标签与抓标签先于演出标签剥离；多阶段卡即使关闭视觉分组也放行 stageProposal 提名。
+          ...((replyChannel !== "phone" && (resolvedPreset === null || (!resolvedPreset.hasAnyWritableSceneOutput && !hasMultiStageCard)))
             ? {}
             : {
                 inlineSceneTags: {
                   onPatches: (patches: readonly SceneLedgerPatch[]) => {
+                    if (replyChannel === "phone" || resolvedPreset === null) return;
                     for (const patch of patches) {
+                      if (patch.stageProposal !== undefined) {
+                        latestStageProposal = patch.stageProposal;
+                      }
+                      if (!resolvedPreset.hasAnyWritableSceneOutput) {
+                        continue;
+                      }
                       const base = patch.roleAttire?.baseOutfitId;
                       if (base && !initialOutfitBrief?.items.some(item => item.outfitId === base)) {
                         const { baseOutfitId: _invalidOutfit, ...roleAttire } = patch.roleAttire!;
@@ -737,7 +789,7 @@ export class ConversationExecutionRunner {
                       } else collectedScenePatches.push(patch);
                     }
                   },
-                  onInvalidPatch: () => { invalidScenePatch = true; },
+                  onInvalidPatch: () => { if (replyChannel === "scene") invalidScenePatch = true; },
                 },
               }),
           ...(resolvedPreset === null || resolvedPreset.captureSpecs.length === 0
@@ -746,7 +798,7 @@ export class ConversationExecutionRunner {
                 inlineCaptureTags: {
                   specs: resolvedPreset.captureSpecs,
                   onCaptures: (captures: readonly CapturedTagBlock[]) => {
-                    collectedCapturedBlocks.push(...captures);
+                    if (replyChannel === "scene") collectedCapturedBlocks.push(...captures);
                   },
                 },
               }),
@@ -823,7 +875,8 @@ export class ConversationExecutionRunner {
       // 不把「本段已推进」误判成空回复失败（DL-154 / DL-158）。
       // checkpoint 保留整条执行的工具和正文；已经独立交付的中断回复有自己的消息边界。
       const resumedAfterDelivery = input.resume && store.hasInterruptedOutput(execution.executionId);
-      const replyText = resumedAfterDelivery ? running.partialText : result.text;
+      const rawReplyText = resumedAfterDelivery ? running.partialText : result.text;
+      const replyText = replyChannel === "phone" ? phoneSpeech(rawReplyText) : rawReplyText;
       // 此轮已成功结束，所有字在中断前均已交付。只保存完成回执，保留原中断消息及其证据。
       const completionOnly = resumedAfterDelivery && result.lastRoundEchoOnly && replyText.length === 0;
       const content =
@@ -874,7 +927,8 @@ export class ConversationExecutionRunner {
           };
         }
       }
-      const automaticScene = !completionOnly && autonomy === null && content.trim()
+      if (replyChannel === "phone" && content) emitDelta(content);
+      const automaticScene = replyChannel === "scene" && !completionOnly && autonomy === null && content.trim()
         ? this.ctx.autoScenes?.captureAutomaticConfig(roleId, storage.business.db) ?? null : null;
       const waiting = taskDecision?.action.kind === "pause" && taskDecision.action.waitReason === engineeringWait;
       // DL-206：直接对话启用内联演出后，即使模型漏标或只有无效标记也走默认立绘链，
@@ -887,6 +941,11 @@ export class ConversationExecutionRunner {
       const appearance = new AppearanceStore(storage.business.db, roleId);
       const inlineOutfitId = inlineBinding?.directives.reduce<string | undefined>((latest, directive) =>
         directive.outfit && appearance.getOutfit(directive.outfit) !== null ? directive.outfit : latest, undefined);
+      const replyStatePatch = { ...result.statePatch };
+      if (replyChannel === "phone") {
+        delete replyStatePatch.outfitId;
+        delete replyStatePatch.outfitReviewedOn;
+      }
       const commitReply = () => store.commitConversation({
         automaticScene,
         executionId: execution.executionId,
@@ -894,8 +953,8 @@ export class ConversationExecutionRunner {
         statePatch: this.ctx.prompt.validateOutfitStatePatch(
           storage,
           roleId,
-          inlineOutfitId === undefined ? result.statePatch : {
-            ...result.statePatch, outfitId: inlineOutfitId, outfitReviewedOn: roundLocalDate,
+          inlineOutfitId === undefined ? replyStatePatch : {
+            ...replyStatePatch, outfitId: inlineOutfitId, outfitReviewedOn: roundLocalDate,
           },
         ),
         countsAsConversationRound: autonomy === null,
@@ -903,12 +962,13 @@ export class ConversationExecutionRunner {
         ...(inlineBinding === null ? {} : { inlinePerformance: inlineBinding }),
         ...(initialOutfitBrief?.current ? { sceneOutfitId: initialOutfitBrief.current.outfitId } : {}),
         onBeforeComplete: ({ replyMessage, now }) => {
-          if (sceneLedgerStore === null || resolvedPreset === null || completionOnly) {
+          if (replyChannel === "phone" || sceneLedgerStore === null || resolvedPreset === null || completionOnly) {
             return;
           }
           const hasStoredLedger = (sceneStateRecord?.version ?? 0) > 0;
           if (
             !resolvedPreset.hasAnyWritableSceneOutput &&
+            !hasMultiStageCard &&
             resolvedPreset.captureSpecs.length === 0 &&
             collectedScenePatches.length === 0 &&
             collectedCapturedBlocks.length === 0 &&
@@ -919,6 +979,9 @@ export class ConversationExecutionRunner {
           const enabledSectionKeys = new Set<string>();
           for (const key of resolvedPreset.enabledBuiltinGroups) {
             enabledSectionKeys.add(`builtin:${key}`);
+          }
+          if (stageCardSet !== null) {
+            enabledSectionKeys.add("builtin:progression");
           }
           for (const item of resolvedPreset.customSceneItems) {
             enabledSectionKeys.add(`custom:${item.customSchema.key}`);
@@ -972,6 +1035,33 @@ export class ConversationExecutionRunner {
         this.ctx.batchDelivery.notify(roleId);
       }
       if (automaticScene) this.ctx.autoScenes?.dispatchAutomatic(roleId, windowId);
+      if (
+        directDialogue &&
+        replyChannel !== "phone" &&
+        !completionOnly &&
+        stageCardSet !== null &&
+        hasMultiStageCard &&
+        latestStageProposal !== null &&
+        sceneStateRecord?.state.progression?.stageLocked !== true &&
+        this.ctx.stageVerifier
+      ) {
+        const currentStage = resolveActiveStage(stageCardSet, sceneStateRecord?.state.progression);
+        const proposal: StageProposalCandidate = latestStageProposal;
+        if (
+          proposal.to !== currentStage.stageId &&
+          currentStage.transitions.some((t) => t.toStageId === proposal.to)
+        ) {
+          this.ctx.stageVerifier.scheduleVerification({
+            roleId,
+            windowId,
+            dialogueMode,
+            anchorMessageId: committed.replyMessage.messageId,
+            executionId: execution.executionId,
+            fromStageId: currentStage.stageId,
+            proposal,
+          });
+        }
+      }
       // 30+n 周期评估：本轮消息与回复提交后检查是否达到整理阈值或 token 压力；
       // 整理在后台异步执行，完成并核对覆盖范围后才原子切换下一周期左边界。
       const postCommitCycle = selectCycleHistory(
@@ -986,7 +1076,7 @@ export class ConversationExecutionRunner {
       if (postCommitCycle.compaction !== null) {
         this.ctx.scheduleWindowCompaction(postCommitCycle.compaction);
       }
-      if (!completionOnly && !inlineApplied) this.ctx.queueSegmentAnnotation({
+      if (replyChannel === "scene" && !completionOnly && !inlineApplied) this.ctx.queueSegmentAnnotation({
         roleId,
         windowId,
         executionId: execution.executionId,

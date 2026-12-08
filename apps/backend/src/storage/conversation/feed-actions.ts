@@ -43,6 +43,7 @@ const VISIBLE_INTERNAL_NON_SCHEDULE_TOOLS = [
   "state_update",
   "memory_correct_event",
   "memory_correct_summary",
+  "memory_write",
   "skill_read",
   "web_reading",
   "app_role_create",
@@ -317,6 +318,18 @@ export function loadActionsByExecutionIds(
     if (toolName === "diary_write") {
       const id = stringVal(adapted?.diaryId);
       if (id) diaryIds.add(id);
+    } else if (toolName === "memory_write") {
+      const action = stringVal(adapted?.action) ?? stringVal(raw?.action);
+      if (action === "diary" || (!action && typeof adapted?.diaryId === "string")) {
+        const id = stringVal(adapted?.diaryId);
+        if (id) diaryIds.add(id);
+      } else if (action === "correct_event" || (!action && typeof adapted?.eventId === "string")) {
+        const id = stringVal(adapted?.eventId);
+        if (id) eventIds.add(id);
+      } else if (action === "correct_summary" || (!action && typeof adapted?.summaryId === "string")) {
+        const id = stringVal(adapted?.summaryId);
+        if (id) summaryIds.add(id);
+      }
     } else if (includeStateUpdate && toolName === "state_update" && row.execution_status === "completed") {
       const patch = asObject(outcome.statePatch);
       const outfitId = stringVal(patch?.outfitId);
@@ -762,6 +775,39 @@ function projectInternalToolEvent(input: {
       const verb =
         mode === "append" ? "补充了日记" : mode === "rewrite" ? "重写了日记" : "写了日记";
       return { kind: "diary", status: "completed", occurredAt, label: `${verb}${quoted}` };
+    }
+    case "memory_write": {
+      const action = stringVal(adapted?.action) ?? stringVal(raw?.action);
+      if (action === "diary" || (!action && typeof adapted?.diaryId === "string")) {
+        const diaryId = stringVal(adapted?.diaryId);
+        const mode = stringVal(adapted?.mode) ?? "create";
+        const title = diaryId ? input.diaryMap.get(diaryId) : undefined;
+        const quoted = title ? `《${title}》` : "";
+        const verb =
+          mode === "append" ? "补充了日记" : mode === "rewrite" ? "重写了日记" : "写了日记";
+        return { kind: "diary", status: "completed", occurredAt, label: `${verb}${quoted}` };
+      }
+      if (action === "correct_event" || (!action && typeof adapted?.eventId === "string")) {
+        const eventId = stringVal(adapted?.eventId);
+        const title = eventId ? input.eventMap.get(eventId) : undefined;
+        return {
+          kind: "memory",
+          status: "completed",
+          occurredAt,
+          label: title ? `修正了记忆事件「${shortText(title, 28)}」` : "修正了一条记忆事件",
+        };
+      }
+      if (action === "correct_summary" || (!action && typeof adapted?.summaryId === "string")) {
+        const summaryId = stringVal(adapted?.summaryId);
+        const label = summaryId ? input.summaryMap.get(summaryId) : undefined;
+        return {
+          kind: "memory",
+          status: "completed",
+          occurredAt,
+          label: label ? `修正了 ${label} 的日常摘要` : "修正了一篇日常摘要",
+        };
+      }
+      return null;
     }
     case "autonomy_schedule": {
       const wakeId = stringVal(adapted?.wakeId) ?? stringVal(raw?.wakeId);

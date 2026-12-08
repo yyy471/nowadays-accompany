@@ -499,13 +499,13 @@ export class TaskReplyRequests {
    * 用于重启后仍按等待关联的 taskId 接回：内存里的调度提示会丢，
    * 但「答复消息 ↔ 原任务」的关联已经持久化。
    */
-  resumableTaskForWindow(windowId: string): string | null {
+  resumableTaskForWindow(windowId: string, through = Number.MAX_SAFE_INTEGER): string | null {
     const row = this.db
       .prepare(
         `SELECT r.task_id AS task_id
            FROM task_reply_requests r
            JOIN messages m ON m.message_id = r.reply_message_id
-          WHERE r.role_id = ? AND r.window_id = ? AND r.status = 'settled'
+          WHERE r.role_id = ? AND r.window_id = ? AND r.status = 'settled' AND m.sequence <= ?
             AND m.sender = 'user' AND m.deleted_at IS NULL
             AND m.processed_by_execution_id IS NULL
             AND m.claimed_by_execution_id IS NULL
@@ -513,7 +513,7 @@ export class TaskReplyRequests {
           ORDER BY m.sequence ASC
           LIMIT 1`,
       )
-      .get(this.roleId, windowId) as { task_id: string } | undefined;
+      .get(this.roleId, windowId, through) as { task_id: string } | undefined;
     return row?.task_id ?? null;
   }
 

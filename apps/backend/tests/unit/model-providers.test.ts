@@ -183,7 +183,7 @@ for (const provider of ["deepseek", "mimo", "openrouter"] as const) {
     assert.equal(sent.length, 4);
     if (provider !== "openrouter") {
       assert.ok(sent[3]!.some(m => m.role === "user" && m.content?.includes("[角色先前的回复]") && m.content.includes("核对完毕")));
-      assert.ok(sent[3]!.some(m => m.content === '[用户先前的发言]\n{"sender":"user","text":"请连续核对两次。"}'));
+      assert.ok(sent[3]!.some(m => m.role === "user" && m.content?.includes("[用户先前的发言]") && m.content.includes('"text":"[消息发送日') && m.content.includes('请连续核对两次。')));
       assert.equal(sent[3]!.at(-1)?.content, '[本轮用户消息]\n{"sender":"user","text":"收到。"}');
     }
   });

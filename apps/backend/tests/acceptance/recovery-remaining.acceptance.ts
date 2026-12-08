@@ -54,7 +54,7 @@ async function crashWorker(mode: string, directory: string) {
       const name = request.tools.find((t) => t.name.includes("append_once"))?.name;
       if (!name) throw new Error("P4_APPEND_TOOL_MISSING");
       if (["internal-diary", "internal-intent", "internal-intent-crossday", "internal-receipt-db-failure"].includes(mode)) {
-        yield { type: "tool_call", callId: "diary-before-mcp", name: "diary_write", arguments: { content: "只应保存一次的检查点日记" } };
+        yield { type: "tool_call", callId: "diary-before-mcp", name: "memory_write", arguments: { action: "diary", content: "只应保存一次的检查点日记" } };
       }
       yield* tool(name, {});
     } else if (calls === 2 && mode === "partial-after-tool") {

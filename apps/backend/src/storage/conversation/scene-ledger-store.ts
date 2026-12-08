@@ -46,6 +46,8 @@ export interface MessageSceneSnapshotRecord {
   windowId: string;
   sequence: number;
   snapshot: WindowSceneState;
+  /** 自动流转发生后，保留落笔时的角色阶段供该条消息的语音演出使用。 */
+  replyStageId: string | null;
   changeFlags: SceneChangeFlags;
   createdAt: string;
 }
@@ -132,8 +134,11 @@ function nonEmptySectionKeys(state: WindowSceneState): Set<string> {
   ) {
     keys.add("builtin:time_and_scene");
   }
-  if (state.roleAttire || state.present.length > 0 || state.spatialRelations.trim()) {
+  if (state.roleAttire || state.present.length > 0 || state.spatialRelations.trim() || state.contactPresence === "apart" || state.contactPresence === "face_to_face") {
     keys.add("builtin:present_and_spatial");
+  }
+  if (state.progression !== undefined) {
+    keys.add("builtin:progression");
   }
   if (state.characterProfiles.length > 0) {
     keys.add("builtin:character_profiles");
@@ -274,15 +279,21 @@ export class SceneLedgerStore {
           },
         );
       }
+      const fallbackClock: DialogueMode =
+        state.timeAndScene.clockMode === "story" ? "story" : "chat";
+      const prevState = row ? decodeState(row.state_json, fallbackClock) : undefined;
+      if (prevState?.progression !== undefined) {
+        state.progression = { ...prevState.progression };
+      } else {
+        delete state.progression;
+      }
       let nextMeta: SceneLedgerSectionMeta;
       if (input.sectionMeta !== undefined) {
         nextMeta = input.sectionMeta;
       } else {
-        const fallbackClock: DialogueMode =
-          state.timeAndScene.clockMode === "story" ? "story" : "chat";
-        const prevState = row ? decodeState(row.state_json, fallbackClock) : createEmptyWindowSceneState(fallbackClock);
+        const resolvedPrevState = prevState ?? createEmptyWindowSceneState(fallbackClock);
         const prevMeta = decodeSectionMeta(row?.section_meta_json);
-        const manualChanged = new Set(extractChangedSectionKeys(prevState, state));
+        const manualChanged = new Set(extractChangedSectionKeys(resolvedPrevState, state));
         nextMeta = {
           updatedKeys: prevMeta.updatedKeys.filter((k) => !manualChanged.has(k)),
           staleKeys: prevMeta.staleKeys.filter((k) => !manualChanged.has(k)),
@@ -442,6 +453,7 @@ export class SceneLedgerStore {
     windowId: string;
     dialogueMode: DialogueMode;
     preserveUserLocked: boolean;
+    defaultStageId?: string | null | undefined;
     now: string;
   }): WindowSceneStateRecord {
     return this.db.transaction(() => {
@@ -455,10 +467,18 @@ export class SceneLedgerStore {
         | undefined;
       const actualVersion = row?.version ?? 0;
       const state = createEmptyWindowSceneState(input.dialogueMode);
-      if (input.preserveUserLocked && row !== undefined) {
-        state.userLocked = cloneUserLocked(
-          decodeState(row.state_json, input.dialogueMode),
-        );
+      const prevDecoded = row !== undefined ? decodeState(row.state_json, input.dialogueMode) : null;
+      if (input.preserveUserLocked && prevDecoded !== null) {
+        state.userLocked = cloneUserLocked(prevDecoded);
+      }
+      const prevStageLocked = input.preserveUserLocked && prevDecoded?.progression?.stageLocked === true;
+      const targetStageId = input.defaultStageId ?? prevDecoded?.progression?.currentStageId;
+      if (targetStageId) {
+        state.progression = {
+          currentStageId: targetStageId,
+          ...(prevStageLocked ? { stageLocked: true } : {}),
+          lastTransitionMessageId: null,
+        };
       }
       const nextVersion = actualVersion + 1;
       const resetMeta = emptySectionMeta();
@@ -469,6 +489,176 @@ export class SceneLedgerStore {
         lastMessageId: null,
         sectionMeta: resetMeta,
         updatedAt: input.now,
+      };
+    })();
+  }
+
+  /**
+   * 专用入口：手动切换/锁定阶段，或随开场白初始化/重置阶段。
+   */
+  setWindowStage(input: {
+    windowId: string;
+    dialogueMode: DialogueMode;
+    currentStageId: string;
+    stageLocked?: boolean | undefined;
+    lastTransitionMessageId?: string | null | undefined;
+    lastMessageId?: string | null | undefined;
+    expectedVersion?: number | undefined;
+    now: string;
+  }): WindowSceneStateRecord {
+    return this.db.transaction(() => {
+      const row = this.db
+        .prepare(
+          `SELECT version, state_json, last_message_id, section_meta_json
+             FROM window_scene_states WHERE window_id = ?`,
+        )
+        .get(input.windowId) as
+        | {
+            version: number;
+            state_json: string;
+            last_message_id: string | null;
+            section_meta_json: string | null;
+          }
+        | undefined;
+      const actualVersion = row?.version ?? 0;
+      if (
+        input.expectedVersion !== undefined &&
+        input.expectedVersion !== actualVersion
+      ) {
+        throw new AppError(
+          409,
+          "SCENE_STATE_VERSION_CONFLICT",
+          "窗口场景账本版本已变化，请刷新后重试",
+          {
+            windowId: input.windowId,
+            expectedVersion: input.expectedVersion,
+            actualVersion,
+          },
+        );
+      }
+      const state = row
+        ? decodeState(row.state_json, input.dialogueMode)
+        : createEmptyWindowSceneState(input.dialogueMode);
+      const nextLocked =
+        input.stageLocked !== undefined
+          ? input.stageLocked
+          : state.progression?.stageLocked;
+      const nextTransitionMsg =
+        input.lastTransitionMessageId !== undefined
+          ? input.lastTransitionMessageId
+          : (state.progression?.lastTransitionMessageId ?? null);
+      state.progression = {
+        currentStageId: input.currentStageId,
+        ...(nextLocked ? { stageLocked: true } : {}),
+        lastTransitionMessageId: nextTransitionMsg,
+      };
+      const prevMeta = decodeSectionMeta(row?.section_meta_json);
+      const nextMeta: SceneLedgerSectionMeta = {
+        updatedKeys: [...new Set([...prevMeta.updatedKeys, "builtin:progression"])],
+        staleKeys: prevMeta.staleKeys.filter((k) => k !== "builtin:progression"),
+        lastUpdatedSeq: { ...prevMeta.lastUpdatedSeq },
+      };
+      const nextVersion = actualVersion + 1;
+      const lastMessageId =
+        input.lastMessageId === undefined
+          ? (row?.last_message_id ?? null)
+          : input.lastMessageId;
+      this.upsertWindowState(input.windowId, nextVersion, state, lastMessageId, nextMeta, input.now);
+      return {
+        version: nextVersion,
+        state,
+        lastMessageId,
+        sectionMeta: nextMeta,
+        updatedAt: input.now,
+      };
+    })();
+  }
+
+  /**
+   * 1.B 复核通过后原子落库：同事务校验锚点与锁定/原阶段，并以 `json_set` 原地更新
+   * `message_scene_snapshots.snapshot_json` 中的 `$.progression`，绝不丢失 `$.previousAttire`（DL-237）。
+   */
+  applyStageProgression(input: {
+    windowId: string;
+    dialogueMode: DialogueMode;
+    anchorMessageId: string;
+    fromStageId: string;
+    toStageId: string;
+    now: string;
+  }): { applied: boolean; record?: WindowSceneStateRecord; reason?: string } {
+    return this.db.transaction(() => {
+      const row = this.db
+        .prepare(
+          `SELECT version, state_json, last_message_id, section_meta_json
+             FROM window_scene_states WHERE window_id = ?`,
+        )
+        .get(input.windowId) as
+        | {
+            version: number;
+            state_json: string;
+            last_message_id: string | null;
+            section_meta_json: string | null;
+          }
+        | undefined;
+      if (row === undefined) {
+        return { applied: false, reason: "WINDOW_STATE_MISSING" };
+      }
+      if (row.last_message_id !== input.anchorMessageId) {
+        return { applied: false, reason: "WINDOW_ADVANCED" };
+      }
+      const activeAnchor = this.db.prepare(
+        `SELECT 1 FROM message_scene_snapshots s JOIN messages m USING (message_id)
+          WHERE s.message_id = ? AND s.window_id = ? AND s.role_id = ?
+            AND m.deleted_at IS NULL AND m.is_opening = 0 AND m.sender = 'assistant'
+            AND m.status IN ('completed', 'interrupted')`,
+      ).get(input.anchorMessageId, input.windowId, this.roleId);
+      if (!activeAnchor) return { applied: false, reason: "ANCHOR_MISSING" };
+      const state = decodeState(row.state_json, input.dialogueMode);
+      if (state.progression?.stageLocked === true) {
+        return { applied: false, reason: "STAGE_LOCKED" };
+      }
+      const actualFrom = state.progression?.currentStageId;
+      if (actualFrom !== undefined && actualFrom !== input.fromStageId) {
+        return { applied: false, reason: "STAGE_ALREADY_CHANGED" };
+      }
+      const nextProgression = {
+        currentStageId: input.toStageId,
+        lastTransitionMessageId: input.anchorMessageId,
+      };
+      state.progression = nextProgression;
+      const prevMeta = decodeSectionMeta(row.section_meta_json);
+      const nextMeta: SceneLedgerSectionMeta = {
+        updatedKeys: [...new Set([...prevMeta.updatedKeys, "builtin:progression"])],
+        staleKeys: prevMeta.staleKeys.filter((k) => k !== "builtin:progression"),
+        lastUpdatedSeq: { ...prevMeta.lastUpdatedSeq },
+      };
+      const nextVersion = row.version + 1;
+      this.upsertWindowState(input.windowId, nextVersion, state, row.last_message_id, nextMeta, input.now);
+      this.db
+        .prepare(
+          `UPDATE message_scene_snapshots
+              SET snapshot_json = json_set(
+                snapshot_json, '$.progression', json(?),
+                '$.replyStageId', COALESCE(json_extract(snapshot_json, '$.replyStageId'), ?)
+              )
+            WHERE message_id = ? AND window_id = ? AND role_id = ?`,
+        )
+        .run(
+          JSON.stringify(nextProgression),
+          input.fromStageId,
+          input.anchorMessageId,
+          input.windowId,
+          this.roleId,
+        );
+      return {
+        applied: true,
+        record: {
+          version: nextVersion,
+          state,
+          lastMessageId: row.last_message_id,
+          sectionMeta: nextMeta,
+          updatedAt: input.now,
+        },
       };
     })();
   }
@@ -522,10 +712,11 @@ export class SceneLedgerStore {
     const row = this.db
       .prepare(
         `SELECT message_id, window_id, sequence, snapshot_json,
+                CASE WHEN json_valid(snapshot_json) THEN json_extract(snapshot_json, '$.replyStageId') END AS reply_stage_id,
                 change_flags_json, created_at
            FROM message_scene_snapshots WHERE message_id = ?`,
       )
-      .get(messageId) as SnapshotRow | undefined;
+      .get(messageId) as (SnapshotRow & { reply_stage_id: unknown }) | undefined;
     if (row === undefined) {
       return null;
     }
@@ -534,6 +725,7 @@ export class SceneLedgerStore {
       windowId: row.window_id,
       sequence: row.sequence,
       snapshot: decodeState(row.snapshot_json, "chat"),
+      replyStageId: typeof row.reply_stage_id === "string" ? row.reply_stage_id : null,
       changeFlags: decodeChangeFlags(row.change_flags_json),
       createdAt: row.created_at,
     };
@@ -549,6 +741,7 @@ export class SceneLedgerStore {
     windowId: string,
     dialogueMode: DialogueMode,
     now: string,
+    defaultStageId?: string | null,
   ): WindowSceneStateRecord {
     return this.db.transaction(() => {
       const current = this.db
@@ -560,10 +753,12 @@ export class SceneLedgerStore {
         | { version: number; state_json: string; last_message_id: string | null }
         | undefined;
       const actualVersion = current?.version ?? 0;
+      const prevDecoded = current === undefined ? null : decodeState(current.state_json, dialogueMode);
       const userLocked =
-        current === undefined
+        prevDecoded === null
           ? createEmptyWindowSceneState(dialogueMode).userLocked
-          : cloneUserLocked(decodeState(current.state_json, dialogueMode));
+          : cloneUserLocked(prevDecoded);
+      const currentStageLocked = prevDecoded?.progression?.stageLocked === true;
 
       const row = this.db
         .prepare(
@@ -597,6 +792,17 @@ export class SceneLedgerStore {
       }
       // 用户锁定区始终以当前窗口为准，历史快照不得改写。
       state.userLocked = userLocked;
+      if (state.progression) {
+        if (currentStageLocked) {
+          state.progression = { ...state.progression, stageLocked: true };
+        }
+      } else if (defaultStageId) {
+        state.progression = {
+          currentStageId: defaultStageId,
+          ...(currentStageLocked ? { stageLocked: true } : {}),
+          lastTransitionMessageId: null,
+        };
+      }
 
       // 回退后的锚点必须指向实际回退到的那条助手消息；无有效快照时才清空。
       const lastMessageId = row?.message_id ?? null;

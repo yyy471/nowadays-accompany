@@ -175,7 +175,7 @@ for (const stopReason of ["length", "max_tokens", "response.incomplete"]) {
         ]),
         [
           ["user", "不完整的请求"],
-          ["assistant", "尚未完成的半句话\n[以上回复中断，未完成]"],
+          ["assistant", `[消息发送日 ${model.requests[1]?.messages[1]?.content.match(/^\[消息发送日 (\d{4}-\d{2}-\d{2})\]/)?.[1] ?? ""}]\n尚未完成的半句话\n[以上回复中断，未完成]`],
           ["user", "再试一次"],
         ],
       );
@@ -334,7 +334,7 @@ test("model failure keeps partial text, does not auto retry, and a new message r
       model.requests[1]?.messages.map((message) => [message.role, message.content]),
       [
         ["user", "会失败的请求"],
-        ["assistant", "先说一半\n[以上回复中断，未完成]"],
+        ["assistant", `[消息发送日 ${model.requests[1]?.messages[1]?.content.match(/^\[消息发送日 (\d{4}-\d{2}-\d{2})\]/)?.[1] ?? ""}]\n先说一半\n[以上回复中断，未完成]`],
         ["user", "再试一次"],
       ],
     );

@@ -17,9 +17,13 @@ import type {
   BuiltinSceneGroupKey,
   DialoguePresetItem,
   DialoguePresetItemKind,
+  DialogueSampling,
+  GuardrailRules,
+  PresetPromptChannelScope,
   DialoguePresetSummary,
   DialoguePresetsListResponse,
   ImportedDialoguePreset,
+  ReplyPacing,
   RoleDialoguePresetView,
 } from '../../../conversation/api-types';
 import { BUILTIN_SCENE_GROUP_KEYS, BUILTIN_SCENE_GROUP_LABELS, sceneStateErrorText } from '../../../conversation/scene-state';
@@ -33,6 +37,8 @@ import {
   createEmptyTemplateItem,
   createRolePresetDraft,
   createTemplateEditorDraft,
+  DEFAULT_GUARDRAIL_RULES,
+  isScenePresetItem,
   effectivePresetItemFlags,
   resolveSystemPresetDetails,
   setPresetItemFlags,
@@ -61,6 +67,7 @@ type InspectTarget =
 
 const ITEM_KIND_LABEL: Record<DialoguePresetItemKind, string> = {
   prompt: '普通提示词',
+  recency: '临场提醒',
   custom_scene: '自定义场景字段',
   tag_capture: '起止标签抓取',
 };
@@ -70,6 +77,48 @@ const CUSTOM_VALUE_KIND_LABEL: Record<'text' | 'kv' | 'list', string> = {
   kv: '键值对（kv）',
   list: '列表（list）',
 };
+
+const GUARDRAIL_LABELS: Record<keyof GuardrailRules, string> = {
+  spatialContinuity: '空间与物理连续性',
+  antiOmniscience: '反全知与信息差',
+  antiRepetition: '鲜活表达与口吻保持',
+  emotionalDrive: '情绪内驱与推进感',
+  attireAndStageBoundary: '着装与阶段边界连续性',
+};
+const SAMPLING_NUMBERS = [
+  { key: 'temperature', label: '温度', min: 0, max: 2 },
+  { key: 'topP', label: 'Top P', min: 0, max: 1 },
+  { key: 'frequencyPenalty', label: '频率惩罚', min: -2, max: 2 },
+  { key: 'presencePenalty', label: '存在惩罚', min: -2, max: 2 },
+] as const;
+
+function SamplingFields({ value, disabled, onChange }: {
+  value?: DialogueSampling;
+  disabled: boolean;
+  onChange: (sampling: DialogueSampling | undefined) => void;
+}) {
+  const patch = (key: keyof DialogueSampling, next: string) => {
+    const sampling = { ...value };
+    if (key === 'reasoningEffort') {
+      if (next) sampling.reasoningEffort = next as DialogueSampling['reasoningEffort'];
+      else delete sampling.reasoningEffort;
+    } else if (next) sampling[key] = Number(next);
+    else delete sampling[key];
+    onChange(Object.keys(sampling).length ? sampling : undefined);
+  };
+  return <div className="config-preset-item-subgrid">
+    {SAMPLING_NUMBERS.map(field => <Field key={field.key} label={field.label}>
+      <Input type="number" min={field.min} max={field.max} step="any" placeholder="服务默认"
+        disabled={disabled} value={value?.[field.key] ?? ''} onChange={event => patch(field.key, event.target.value)} />
+    </Field>)}
+    <Field label="推理深度">
+      <Select value={value?.reasoningEffort ?? ''} disabled={disabled} onChange={event => patch('reasoningEffort', event.target.value)}>
+        <option value="">沿用服务</option><option value="default">默认</option><option value="off">关闭</option>
+        <option value="low">低</option><option value="medium">中</option><option value="high">高</option>
+      </Select>
+    </Field>
+  </div>;
+}
 
 function previewSnippet(text: string): string {
   const compacted = text.replace(/\s+/gu, ' ').trim();
@@ -135,6 +184,7 @@ export function DialoguePresetPanel({ roleId, active, guardWrite, onDraftChange 
   const [conflict, setConflict] = useState(false);
   const [busy, setBusy] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [importedWarnings, setImportedWarnings] = useState<Array<{ title: string; reason: string }>>([]);
   const [importedSkipped, setImportedSkipped] = useState<Array<{ title: string; reason: string }>>([]);
   const [templateEditor, setTemplateEditor] = useState<TemplateEditorDraft | null>(null);
   const [showTplErrors, setShowTplErrors] = useState(false);
@@ -214,6 +264,7 @@ export function DialoguePresetPanel({ roleId, active, guardWrite, onDraftChange 
       setDraft(prev => prev ? {
         ...prev,
         presetId: SYSTEM_DIALOGUE_PRESET_ID,
+        applyTemplateDefaults: false,
         presetName: '系统原生预设',
         presetSnapshot: null,
       } : prev);
@@ -227,6 +278,7 @@ export function DialoguePresetPanel({ roleId, active, guardWrite, onDraftChange 
         presetId: tpl.id,
         presetName: tpl.name,
         presetSnapshot: tpl,
+        applyTemplateDefaults: false,
       } : prev);
     } catch (error) {
       setWriteError(sceneStateErrorText(error));
@@ -244,6 +296,7 @@ export function DialoguePresetPanel({ roleId, active, guardWrite, onDraftChange 
     setWriteError('');
     setNotice('');
     setImportedSkipped([]);
+    setImportedWarnings([]);
     try {
       const data: unknown = JSON.parse((await file.text()).replace(/^\uFEFF/u, ''));
       const imported = await api<ImportedDialoguePreset>('/v1/dialogue-presets', {
@@ -258,12 +311,13 @@ export function DialoguePresetPanel({ roleId, active, guardWrite, onDraftChange 
           sourceKind: imported.sourceKind,
           isBuiltin: false,
           itemCount: imported.items.length,
-          sceneItemCount: imported.items.filter(item => item.kind !== 'prompt').length,
+          sceneItemCount: imported.items.filter(item => isScenePresetItem(item.kind)).length,
           templateVersion: imported.templateVersion,
           updatedAt: imported.updatedAt,
         },
         ...prev.filter(item => item.id !== imported.id),
       ]);
+      setImportedWarnings(imported.warnings ?? []);
       setImportedSkipped(
         imported.skippedDetails?.length
           ? imported.skippedDetails
@@ -325,7 +379,7 @@ export function DialoguePresetPanel({ roleId, active, guardWrite, onDraftChange 
         sourceKind: copy.sourceKind,
         isBuiltin: false,
         itemCount: copy.items.length,
-        sceneItemCount: copy.items.filter(item => item.kind !== 'prompt').length,
+        sceneItemCount: copy.items.filter(item => isScenePresetItem(item.kind)).length,
         templateVersion: copy.templateVersion,
         updatedAt: copy.updatedAt,
       }, ...prev]);
@@ -364,6 +418,7 @@ export function DialoguePresetPanel({ roleId, active, guardWrite, onDraftChange 
       setDraft(prev => prev ? {
         ...prev,
         presetId: SYSTEM_DIALOGUE_PRESET_ID,
+        applyTemplateDefaults: false,
         presetName: '系统原生预设',
         presetSnapshot: null,
       } : prev);
@@ -405,7 +460,7 @@ export function DialoguePresetPanel({ roleId, active, guardWrite, onDraftChange 
           sourceKind: savedTpl.sourceKind,
           isBuiltin: false,
           itemCount: savedTpl.items.length,
-          sceneItemCount: savedTpl.items.filter(item => item.kind !== 'prompt').length,
+          sceneItemCount: savedTpl.items.filter(item => isScenePresetItem(item.kind)).length,
           templateVersion: savedTpl.templateVersion,
           updatedAt: savedTpl.updatedAt,
         },
@@ -491,11 +546,11 @@ export function DialoguePresetPanel({ roleId, active, guardWrite, onDraftChange 
   const systemDetails = resolveSystemPresetDetails(saved.systemDetails);
   const enabledBuiltinCount = BUILTIN_SCENE_GROUP_KEYS.filter(key => saved.builtinGroups[key].enabled).length;
   const totalCustomSceneCount = saved.presetSnapshot
-    ? saved.presetSnapshot.items.filter(item => item.kind !== 'prompt').length
+    ? saved.presetSnapshot.items.filter(item => isScenePresetItem(item.kind)).length
     : 0;
   const enabledCustomSceneCount = saved.presetSnapshot
     ? saved.presetSnapshot.items.filter(item => {
-        if (item.kind === 'prompt') return false;
+        if (!isScenePresetItem(item.kind)) return false;
         const ov = saved.itemOverrides.find(o => o.presetId === saved.presetId && o.itemId === item.id);
         return ov?.enabled ?? item.enabled;
       }).length
@@ -504,7 +559,32 @@ export function DialoguePresetPanel({ roleId, active, guardWrite, onDraftChange 
     draft.presetId !== SYSTEM_DIALOGUE_PRESET_ID && !templates.some(item => item.id === draft.presetId)
       ? [{ id: draft.presetId, name: `${draft.presetName}（当前副本）` }, ...templates]
       : templates;
-  const isCustomTemplate = draft.presetId !== SYSTEM_DIALOGUE_PRESET_ID;
+  const isCustomTemplate = draft.presetId !== SYSTEM_DIALOGUE_PRESET_ID
+    && !templates.some(template => template.id === draft.presetId && template.isBuiltin === true);
+  const hasTemplateDefaults = draft.presetSnapshot && (
+    draft.presetSnapshot.defaultDialogueMode !== undefined || draft.presetSnapshot.defaultGuardrailsEnabled !== undefined
+    || draft.presetSnapshot.defaultStoryAutoContinue !== undefined || draft.presetSnapshot.defaultBuiltinGroups !== undefined
+    || draft.presetSnapshot.defaultSampling !== undefined
+  );
+  const applyDefaults = () => {
+    setDraft(previous => {
+      const source = previous?.presetSnapshot;
+      if (!previous || !source) return previous;
+      const dialogueMode = source.defaultDialogueMode ?? previous.dialogueMode;
+      return {
+        ...previous,
+        applyTemplateDefaults: true,
+        samplingEdited: false,
+        dialogueMode,
+        storyAutoContinue: dialogueMode === 'story' && (source.defaultStoryAutoContinue ?? previous.storyAutoContinue),
+        guardrailsEnabled: source.defaultGuardrailsEnabled ?? previous.guardrailsEnabled,
+        builtinGroupsFollowMode: source.defaultBuiltinGroups ? false : previous.builtinGroupsFollowMode,
+        builtinGroups: { ...previous.builtinGroups, ...source.defaultBuiltinGroups },
+        sampling: source.defaultSampling ?? previous.sampling,
+      };
+    });
+    setNotice('已将模板默认值载入草稿，保存后生效。');
+  };
 
   const updateTemplateItem = (id: string, patch: Partial<TemplateItemDraft>) => {
     setTemplateEditor(prev => prev ? {
@@ -701,6 +781,44 @@ export function DialoguePresetPanel({ roleId, active, guardWrite, onDraftChange 
               />
             </Field>
           </MediaGroup>
+          <MediaGroup title="模板默认值">
+            <div className="config-preset-item-subgrid">
+              <Field label="对话模式"><Select disabled={busy} value={templateEditor.defaultDialogueMode ?? ''}
+                onChange={event => setTemplateEditor(previous => previous ? { ...previous,
+                  defaultDialogueMode: (event.target.value || undefined) as TemplateEditorDraft['defaultDialogueMode'],
+                } : previous)}>
+                <option value="">沿用角色</option><option value="chat">对话</option><option value="story">故事</option>
+              </Select></Field>
+              {([
+                ['defaultGuardrailsEnabled', '防穿帮与防复读约束'],
+                ['defaultStoryAutoContinue', '空输入推进故事'],
+              ] as const).map(([key, label]) => <Field label={label} key={key}><Select disabled={busy}
+                  value={templateEditor[key] === undefined ? '' : String(templateEditor[key])}
+                  onChange={event => setTemplateEditor(previous => previous ? { ...previous,
+                    [key]: event.target.value === '' ? undefined : event.target.value === 'true',
+                  } : previous)}>
+                  <option value="">沿用角色</option><option value="true">开启</option><option value="false">关闭</option>
+                </Select></Field>)}
+              {BUILTIN_SCENE_GROUP_KEYS.map(key => {
+                const group = templateEditor.defaultBuiltinGroups?.[key];
+                return <Field label={BUILTIN_SCENE_GROUP_LABELS[key]} key={key}><Select disabled={busy}
+                  value={group ? String(group.enabled) : ''} onChange={event => {
+                    const next = event.target.value;
+                    setTemplateEditor(previous => {
+                      if (!previous) return previous;
+                      const groups = { ...previous.defaultBuiltinGroups };
+                      if (next === '') delete groups[key];
+                      else groups[key] = { enabled: next === 'true', showInDialogue: next === 'true' };
+                      return { ...previous, defaultBuiltinGroups: Object.keys(groups).length ? groups : undefined };
+                    });
+                  }}>
+                  <option value="">沿用角色</option><option value="true">开启</option><option value="false">关闭</option>
+                </Select></Field>;
+              })}
+            </div>
+            <SamplingFields value={templateEditor.defaultSampling} disabled={busy}
+              onChange={defaultSampling => setTemplateEditor(previous => previous ? { ...previous, defaultSampling } : previous)} />
+          </MediaGroup>
           <MediaGroup title="模板条目">
             <div className="config-preset-items-editor">
               {templateEditor.items.map((item, index) => (
@@ -724,16 +842,23 @@ export function DialoguePresetPanel({ roleId, active, guardWrite, onDraftChange 
                           const nextKind = event.target.value as DialoguePresetItemKind;
                           updateTemplateItem(item.id, {
                             kind: nextKind,
-                            showInDialogue: nextKind !== 'prompt',
+                            showInDialogue: isScenePresetItem(nextKind),
                           });
                         }}
                       >
-                        <option value="prompt">普通提示词（直聊注入 Layer 2）</option>
+                        <option value="prompt">普通提示词</option>
+                        <option value="recency">临场提醒</option>
                         <option value="custom_scene">自定义场景字段（经场景账本回填）</option>
                         <option value="tag_capture">起止标签抓取（流式隐藏抓取）</option>
                       </Select>
                     </Field>
                   </div>
+                  {(item.kind === 'prompt' || item.kind === 'recency') && <Field label="适用渠道"><Select disabled={busy}
+                    value={item.channelScope ?? 'scene'} onChange={event => updateTemplateItem(item.id, {
+                      channelScope: event.target.value as PresetPromptChannelScope,
+                    })}>
+                    <option value="scene">现场</option><option value="phone">手机</option><option value="all">全部</option>
+                  </Select></Field>}
                   {item.kind === 'custom_scene' && (
                     <div className="config-preset-item-subgrid">
                       <Field label="字段键名" hint="英文标识，如 level、hp、inventory" error={tplFieldError(`item:${item.id}:customKey`)}>
@@ -807,7 +932,7 @@ export function DialoguePresetPanel({ roleId, active, guardWrite, onDraftChange 
                         hideValue
                         checked={item.enabled}
                         disabled={busy}
-                        onCheckedChange={enabled => updateTemplateItem(item.id, { enabled, showInDialogue: item.kind !== 'prompt' })}
+                        onCheckedChange={enabled => updateTemplateItem(item.id, { enabled, showInDialogue: isScenePresetItem(item.kind) })}
                       />
                     </div>
                     <div className="config-preset-item-order">
@@ -868,7 +993,7 @@ export function DialoguePresetPanel({ roleId, active, guardWrite, onDraftChange 
               >
                 <option value={SYSTEM_DIALOGUE_PRESET_ID}>系统原生预设（内置）</option>
                 {availableTemplates.map(tpl => (
-                  <option key={tpl.id} value={tpl.id}>{tpl.name}</option>
+                  <option key={tpl.id} value={tpl.id}>{tpl.name}{tpl.isBuiltin ? '（推荐）' : null}</option>
                 ))}
               </Select>
             </Field>
@@ -883,7 +1008,8 @@ export function DialoguePresetPanel({ roleId, active, guardWrite, onDraftChange 
                 <Button size="sm" variant="danger" disabled={busy} onClick={() => void deleteSelectedTemplate()}>删除模板</Button>
               )}
             </div>
-            <p className="config-sheet-note">对当前角色全部直接对话窗口生效；点击下方任一条目可查看实际内容与规则。</p>
+            {hasTemplateDefaults && <Button size="sm" disabled={busy} onClick={applyDefaults}>应用模板默认值</Button>}
+            <p className="config-sheet-note">对当前角色的直接对话生效。点击条目可查看内容与规则。</p>
             <input
               ref={fileInput}
               hidden
@@ -897,7 +1023,7 @@ export function DialoguePresetPanel({ roleId, active, guardWrite, onDraftChange 
             />
             {importedSkipped.length > 0 && (
               <details className="config-preset-skip-details">
-                <summary>导入时跳过了 {importedSkipped.length} 条仅酒馆适用项</summary>
+                <summary>导入时跳过了 {importedSkipped.length} 条</summary>
                 <ul className="config-preset-skip-list">
                   {importedSkipped.map((item, idx) => (
                     <li key={`${idx}:${item.title}`}>{item.title}：{item.reason}</li>
@@ -907,6 +1033,10 @@ export function DialoguePresetPanel({ roleId, active, guardWrite, onDraftChange 
             )}
           </MediaGroup>
 
+          {importedWarnings.length > 0 && <details className="config-preset-skip-details">
+            <summary>导入调整 {importedWarnings.length} 条</summary>
+            <ul className="config-preset-skip-list">{importedWarnings.map((item, idx) => <li key={`${idx}:${item.title}`}>{item.title}：{item.reason}</li>)}</ul>
+          </details>}
           <MediaGroup title="系统能力">
             <div className="config-toggle-list">
               <PresetToggleRow
@@ -945,16 +1075,39 @@ export function DialoguePresetPanel({ roleId, active, guardWrite, onDraftChange 
               )}
               <PresetToggleRow
                 title={systemDetails.guardrails.title}
-                subtitle="开启场景后生效；点击查看 4 条规则原文"
+                subtitle="开启场景后生效；点击查看 5 条规则原文"
                 switchLabel={systemDetails.guardrails.title}
                 checked={draft.guardrailsEnabled}
                 disabled={busy}
                 onInspect={trigger => openInspect({ kind: 'guardrails' }, trigger)}
                 onToggle={guardrailsEnabled => setDraft(prev => prev ? { ...prev, guardrailsEnabled } : prev)}
               />
+              {(Object.keys(GUARDRAIL_LABELS) as Array<keyof GuardrailRules>).map(key => (
+                <div className="config-toggle-row" key={key}>
+                  <span>{GUARDRAIL_LABELS[key]}</span>
+                  <Switch label={GUARDRAIL_LABELS[key]} checked={(draft.guardrailRules ?? DEFAULT_GUARDRAIL_RULES)[key]}
+                    disabled={busy || !draft.guardrailsEnabled} onCheckedChange={next => setDraft(previous => previous ? {
+                      ...previous, guardrailRules: { ...(previous.guardrailRules ?? DEFAULT_GUARDRAIL_RULES), [key]: next },
+                    } : previous)} />
+                </div>
+              ))}
             </div>
           </MediaGroup>
 
+          <MediaGroup title="回复节奏与模型参数">
+            <Field label="回复节奏">
+              <Select value={draft.replyPacing ?? 'auto'} disabled={busy}
+                onChange={event => {
+                  const replyPacing = event.target.value as ReplyPacing;
+                  setDraft(previous => previous ? { ...previous, replyPacing } : previous);
+                }}>
+                <option value="auto">跟随角色卡</option><option value="concise">简短</option>
+                <option value="balanced">适中</option><option value="rich">丰富</option>
+              </Select>
+            </Field>
+            <SamplingFields value={draft.sampling} disabled={busy}
+              onChange={sampling => setDraft(previous => previous ? { ...previous, sampling, samplingEdited: true } : previous)} />
+          </MediaGroup>
           <MediaGroup title="内置场景分组">
             <div className="config-toggle-list">
               {BUILTIN_SCENE_GROUP_KEYS.map(key => {
@@ -996,7 +1149,7 @@ export function DialoguePresetPanel({ roleId, active, guardWrite, onDraftChange 
                       disabled={busy}
                       onInspect={trigger => openInspect({ kind: 'preset_item', item }, trigger)}
                       onToggle={enabled => setDraft(prev => prev
-                        ? setPresetItemFlags(prev, item, { enabled, showInDialogue: item.kind !== 'prompt' ? enabled : false })
+                        ? setPresetItemFlags(prev, item, { enabled, showInDialogue: isScenePresetItem(item.kind) ? enabled : false })
                         : prev)}
                     />
                   );

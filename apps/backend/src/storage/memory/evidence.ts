@@ -95,6 +95,49 @@ export function localDateFromIso(iso: string, timeZone?: string): string {
   return createLocalDateFormatter(timeZone)(iso);
 }
 
+const WEEKDAY_ZH: Record<string, string> = {
+  Sun: "周日",
+  Mon: "周一",
+  Tue: "周二",
+  Wed: "周三",
+  Thu: "周四",
+  Fri: "周五",
+  Sat: "周六",
+};
+
+/** 冻结可读本地日期时间（例如 `2026-12-07 周一 20:34`），避免 Layer 4 出现 UTC 时间与本地日期跨日矛盾。 */
+export function localDateTimeLabelFromIso(
+  iso: string,
+  timeZone?: string,
+): { localDate: string; localTime: string; weekday: string; label: string } {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) throw new Error(`INVALID_TIMESTAMP:${iso}`);
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    ...(timeZone ? { timeZone } : {}),
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+  const parts = formatter.formatToParts(date);
+  const value = (type: Intl.DateTimeFormatPartTypes): string =>
+    parts.find((part) => part.type === type)?.value ?? "";
+  const localDate = `${value("year")}-${value("month")}-${value("day")}`;
+  const rawHour = value("hour");
+  const hour = rawHour === "24" ? "00" : rawHour;
+  const localTime = `${hour}:${value("minute")}`;
+  const weekday = WEEKDAY_ZH[value("weekday")] ?? value("weekday");
+  return {
+    localDate,
+    localTime,
+    weekday,
+    label: weekday ? `${localDate} ${weekday} ${localTime}` : `${localDate} ${localTime}`,
+  };
+}
+
 export function createLocalDateFormatter(timeZone?: string): (iso: string) => string {
   const formatter = new Intl.DateTimeFormat("en-US", {
     ...(timeZone ? { timeZone } : {}),

@@ -9,6 +9,7 @@ import {
   type BegunAutonomyWake,
 } from "../../storage/conversation/autonomy-store.js";
 import type { ResolveRoleName } from "../../storage/conversation/feed-actions.js";
+import { SceneLedgerStore } from "../../storage/conversation/scene-ledger-store.js";
 import { ConversationStore } from "../../storage/conversation/conversation-store.js";
 import { localDateFromIso } from "../../storage/memory/evidence.js";
 import type { RoleAccess } from "../role/role-access.js";
@@ -31,6 +32,7 @@ export interface AutonomyStatus {
 }
 
 export interface ProactiveMessageNotice {
+  channel: "scene" | "phone";
   coplayShare?: { summary: string; streamEventId: number };
   roleId: string;
   windowId: string;
@@ -350,8 +352,10 @@ export class AutonomyService {
         const autonomy = this.store(storage.business.db, roleId);
         const activity = autonomy.getActivityByExecution(input.executionId);
         const coplay = activity?.wakeId?.startsWith("coplay/") === true;
+        const presence = new SceneLedgerStore(storage.business.db, roleId)
+          .getWindowState(window.windowId, window.dialogueMode).state.contactPresence;
         const message = store.appendProactiveMessage({
-          source: "autonomy_share", coplay, windowId: window.windowId, content, executionId: input.executionId, now,
+          source: "autonomy_share", coplay, channel: presence === "face_to_face" ? "scene" : "phone", windowId: window.windowId, content, executionId: input.executionId, now,
         });
         if (activity) autonomy.updateActivity({
           activityId: activity.activityId, status: activity.status, sharedMessageId: message.messageId, now,
@@ -362,6 +366,7 @@ export class AutonomyService {
       })();
       this.proactiveMessageListener?.({
         ...(coplayShare && { coplayShare }),
+        channel: message.channel,
         roleId,
         windowId: window.windowId,
         messageId: message.messageId,

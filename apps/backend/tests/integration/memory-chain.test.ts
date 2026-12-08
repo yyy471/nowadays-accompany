@@ -34,7 +34,7 @@ class TwoTurnChatModel implements ModelPort {
     );
     // 深入回查按当前工具回执继续，不要求每一轮重复注入首次召回。
     if (!recalled && toolMessages.length === 0) {
-      assert.match(turn, /自动召回没有命中/);
+      assert.doesNotMatch(turn, /自动召回的相关长期记忆概况/);
       yield { type: "text_delta", text: "我记住了，我们一起去了杭州旧书店。" };
       yield { type: "completed", stopReason: "stop" };
       return;
@@ -45,8 +45,8 @@ class TwoTurnChatModel implements ModelPort {
       yield {
         type: "tool_call",
         callId: "wire-event",
-        name: "memory_event",
-        arguments: { eventId },
+        name: "memory_query",
+        arguments: { action: "event", eventId },
       };
       yield { type: "completed", stopReason: "tool_calls" };
       return;
@@ -59,8 +59,8 @@ class TwoTurnChatModel implements ModelPort {
       yield {
         type: "tool_call",
         callId: "wire-evidence",
-        name: "memory_evidence",
-        arguments: { evidenceId },
+        name: "memory_query",
+        arguments: { action: "evidence", evidenceId },
       };
       yield { type: "completed", stopReason: "tool_calls" };
       return;

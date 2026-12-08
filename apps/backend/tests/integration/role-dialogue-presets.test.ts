@@ -339,3 +339,95 @@ test("V38/V39 升级迁移回填（含多窗分叉标志）与角色预设迁移
     fs.rmSync(targetCfg.appRoot, { recursive: true, force: true });
   }
 });
+
+
+test("DL-240 推荐模板、采样持久化、角色覆盖与临场尾锚按渠道叠加", async () => {
+  const model = new ScriptedChatModel([reply("现场。"), reply("手机。"), reply("再见。"), reply("我还不知道。")]);
+  const fixture = createFixtureWithModel(model, { now: () => new Date("2026-12-08T12:05:00Z") });
+  try {
+    const base = await start(fixture);
+    const listed = await api(base, "GET", "/v1/dialogue-presets");
+    const templates = listed.body.items as Array<{ id: string; name: string; sourceKind: string; isBuiltin: boolean }>;
+    assert.deepEqual(templates.filter((item) => item.isBuiltin).map((item) => item.name), ["日常陪伴", "沉浸故事", "冒险与跑团"]);
+    const recommended = templates.find((item) => item.name === "冒险与跑团")!;
+    assert.equal(recommended.sourceKind, "recommended");
+    assert.equal((await api(base, "DELETE", `/v1/dialogue-presets/${recommended.id}`)).status, 400);
+    const copied = await api(base, "POST", `/v1/dialogue-presets/${recommended.id}/duplicate`);
+    assert.equal(copied.status, 201);
+    assert.equal(copied.body.sourceKind, "manual");
+    const templateRoute = `/v1/dialogue-presets/${copied.body.id}`;
+    const presetRoute = `/v1/roles/${fixture.roleId}/dialogue-preset`;
+    const messagesRoute = `/v1/roles/${fixture.roleId}/windows/${fixture.windowId}/messages`;
+    const data = {
+      name: "渠道尾锚",
+      defaultDialogueMode: "story",
+      defaultStoryAutoContinue: true,
+      defaultGuardrailsEnabled: false,
+      defaultSampling: { temperature: 0.62, reasoningEffort: "low" },
+      items: [
+        { id: "static", title: "静态", kind: "prompt", channelScope: "all", text: "旧地图是诱饵线索。", enabled: true },
+        { id: "all", title: "公用", kind: "recency", channelScope: "all", text: "甲尾锚 {{time}}", enabled: true },
+        { id: "scene", title: "现场", kind: "recency", text: "乙现场尾锚", enabled: true },
+        { id: "phone", title: "手机", kind: "recency", channelScope: "phone", text: "丙手机尾锚", enabled: true },
+        { id: "extra", title: "超限", kind: "recency", text: "长".repeat(400), enabled: false },
+      ],
+    };
+    assert.equal((await api(base, "PATCH", templateRoute, data)).status, 200);
+    const applied = await api(base, "PUT", presetRoute, {
+      presetId: copied.body.id, applyTemplateDefaults: true, storyAutoContinue: false,
+      replyPacing: "concise", guardrailRules: { spatialContinuity: false },
+    });
+    assert.equal(applied.body.dialogueMode, "story");
+    assert.equal(applied.body.storyAutoContinue, false);
+    assert.equal(applied.body.guardrailsEnabled, false);
+    assert.deepEqual(applied.body.sampling, data.defaultSampling);
+    const patched = await api(base, "PUT", presetRoute, { guardrailRules: { antiRepetition: false } });
+    assert.equal((patched.body.guardrailRules as { spatialContinuity: boolean }).spatialContinuity, false);
+    const exceeded = await api(base, "PUT", presetRoute, {
+      toggleItem: { presetId: copied.body.id, itemId: "extra", enabled: true },
+    });
+    assert.equal(exceeded.status, 400);
+    assert.equal((await api(base, "GET", presetRoute)).body.version, patched.body.version);
+    const worldbook = await api(base, "PUT", `/v1/roles/${fixture.roleId}/worldbooks`, {
+      expectedRevision: 0,
+      books: [{ id: "book", name: "雾港", enabled: true, entries: [
+        { id: "known", title: "渡船", keywords: ["雾港"], content: "只认青陶牌。", enabled: true, visibility: "known" },
+        { id: "secret", title: "作者信息", keywords: ["雾港"], content: "作者密钥。", enabled: true, visibility: "author_only" },
+        { id: "decoy", title: "预设线索", keywords: ["旧地图"], content: "预设不得触发这条。", enabled: true, visibility: "known" },
+      ] }],
+    });
+    assert.equal(worldbook.status, 200);
+    const send = async (channel: "scene" | "phone", content: string) => {
+      assert.equal((await api(base, "POST", messagesRoute, { content, channel, submissionId: randomUUID() })).status, 201);
+      await fixture.app.conversation.waitForIdle(fixture.roleId);
+    };
+    await send("scene", "去雾港。");
+    const scene = model.requests[0]!;
+    assert.deepEqual(scene.sampling, data.defaultSampling);
+    assert.match(scene.system, /旧地图.*诱饵线索/);
+    assert.match(scene.system, /一个紧凑短段/);
+    assert.doesNotMatch(scene.system, /尾锚|防穿帮|招牌动作|鲜活表达|青陶牌|作者密钥/);
+    assert.match(scene.turnContext ?? "", /青陶牌[\s\S]*甲尾锚 20:05\n乙现场尾锚\n【本轮提醒】/u);
+    assert.doesNotMatch(scene.turnContext ?? "", /预设不得触发|作者密钥|手机尾锚/);
+    await send("phone", "雾港的船呢？");
+    const phone = model.requests[1]!;
+    assert.deepEqual(phone.sampling, data.defaultSampling);
+    assert.match(phone.turnContext ?? "", /青陶牌[\s\S]*甲尾锚 20:05\n丙手机尾锚\n【本轮提醒】/u);
+    assert.doesNotMatch(phone.turnContext ?? "", /现场尾锚|作者密钥/);
+    assert.equal((await api(base, "PATCH", templateRoute, { ...data, defaultSampling: { temperature: 0.99 } })).status, 200);
+    assert.deepEqual((await api(base, "POST", `${presetRoute}/sync`, {})).body.sampling, data.defaultSampling);
+    assert.equal((await api(base, "PUT", presetRoute, { sampling: null })).status, 200);
+    await send("scene", "明白了。");
+    assert.equal(model.requests[2]?.sampling, undefined);
+    assert.doesNotMatch(model.requests[2]?.turnContext ?? "", /青陶牌|旧地图|作者密钥/);
+    assert.doesNotMatch(model.requests[2]?.turnContext ?? "", /额外世界设定/u);
+    assert.equal((await api(base, "PUT", presetRoute, { guardrailsEnabled: true })).status, 200);
+    await send("phone", "它原来有什么规则？");
+    const unknownPhone = model.requests[3]!;
+    assert.match(unknownPhone.turnContext ?? "", /本轮没有可引用的额外世界设定.*亲历/u);
+    assert.match(unknownPhone.turnContext ?? "", /丙手机尾锚\n【本轮提醒】仅用纯口语短消息/u);
+    assert.doesNotMatch(unknownPhone.turnContext ?? "", /已知世界设定|乙现场尾锚/u);
+  } finally {
+    await fixture.close();
+  }
+});

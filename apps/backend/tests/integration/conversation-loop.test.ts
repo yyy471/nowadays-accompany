@@ -222,7 +222,7 @@ test("跨越业务本地午夜时为出站旧消息标记发送日，保留数�
       const label = "[消息发送日 2026-11-20]\n";
       assert.equal((request.turnContext ?? "").split("本轮当地日期 2026-11-21").length - 1, 1);
       assert.ok(request.messages.some(m => m.role === "user" && m.content === label + "今天我按约来了。"));
-      assert.ok(request.messages.some(m => m.role === "assistant" && m.content === label + "今天确实见到了。"));
+      assert.ok(request.messages.some(m => m.role === "assistant" && m.content === "今天确实见到了。"));
       assert.equal(request.messages.at(-1)?.content, "那是今天的事吗？");
       return answer("昨天。");
     },
@@ -309,9 +309,9 @@ test("ordinary role output rules follow a long card and preserve an explicitly r
     assert.ok(prompt.includes("每次展示卡片状态面板。"));
     assert.match(prompt, /向往海岛/);
     assert.doesNotMatch(prompt, /码头/);
-    assert.ok(prompt.indexOf("普通角色对话的可见回复") > prompt.indexOf("每次展示卡片状态面板。"));
-    assert.match(prompt, /示例用户的动作、台词、物品归属和约定，只有在实际对话发生过才算双方经历/);
-    assert.match(prompt, /本轮明确索要 JSON/);
+    assert.ok(prompt.indexOf("开场白、示例对话和后续剧情") > prompt.indexOf("每次展示卡片状态面板。"));
+    assert.match(prompt, /示例中的动作、台词、物品归属和约定，只有在本会话真实发生过才算经历/);
+    assert.match(prompt, /用户本轮明确索要代码、JSON/);
     assert.equal(fixture.app.services.messages.list(fixture.roleId, fixture.windowId, 0, 20).items.at(-1)?.content, body);
   } finally {
     await fixture.close();
@@ -490,7 +490,7 @@ test("a real new message supersedes the running reply and preserves its partial 
       model.requests[1]?.messages.map((message) => [message.role, message.content]),
       [
         ["user", "旧问题"],
-        ["assistant", "旧\n[以上回复中断，未完成]"],
+        ["assistant", `[消息发送日 ${model.requests[1]?.messages[1]?.content.match(/^\[消息发送日 (\d{4}-\d{2}-\d{2})\]/)?.[1] ?? ""}]\n旧\n[以上回复中断，未完成]`],
         ["user", "换个问题"],
       ],
     );
@@ -521,8 +521,8 @@ test("each model round resolves the same resource's latest config", { timeout: 1
               yield {
                 type: "tool_call",
                 callId: "wire-refresh",
-                name: "memory_search",
-                arguments: { query: "无匹配" },
+                name: "memory_query",
+                arguments: { action: "search", query: "无匹配" },
               };
               yield { type: "completed", stopReason: "tool_calls" };
               return;
@@ -768,7 +768,7 @@ test("a two-character cue in a fresh window retrieves the agreed roles without o
     });
     await fixture.app.conversation.waitForIdle(fixture.roleId);
     assert.match(prompt, /用户报乌桕，角色把讲稿递给用户/);
-    assert.match(prompt, /先对得上那个人的原话/);
+    assert.match(prompt, /引用他人发言先对得上原话/);
   } finally {
     await fixture.close();
   }
@@ -780,7 +780,7 @@ test("a newly declared task step brings relevant dated experience into its next 
     (request) => {
       prompts.push(request.turnContext ?? "");
       return [
-        { type: "tool_call", callId: "declare-step", name: "task_progress", arguments: { note: "检查版权页版次" } },
+        { type: "tool_call", callId: "declare-step", name: "task_control", arguments: { action: "progress", note: "检查版权页版次" } },
         { type: "completed", stopReason: "tool_calls" },
       ];
     },
@@ -806,7 +806,8 @@ test("a newly declared task step brings relevant dated experience into its next 
     assert.equal(prompts.length, 3);
     assert.doesNotMatch(prompts[0]!, /版权页版次/);
     assert.match(prompts[1]!, /版权页版次〔经历日期 2026-11-04〕/);
-    assert.doesNotMatch(prompts[2]!, /版权页版次〔经历日期/);
+    // B-02：非检索/非步骤类工具（state_update）不清空上一轮有效 activeRecall。
+    assert.match(prompts[2]!, /版权页版次〔经历日期 2026-11-04〕/);
   } finally {
     await fixture.close();
   }
@@ -825,8 +826,8 @@ test("automatic recall and agent deep search use real events and original eviden
         yield {
           type: "tool_call",
           callId: "wire-memory-event",
-          name: "memory_event",
-          arguments: { eventId: match[1] },
+          name: "memory_query",
+          arguments: { action: "event", eventId: match[1] },
         };
         yield { type: "completed", stopReason: "tool_calls" };
         return;
@@ -840,8 +841,8 @@ test("automatic recall and agent deep search use real events and original eviden
         yield {
           type: "tool_call",
           callId: "wire-memory-evidence",
-          name: "memory_evidence",
-          arguments: { evidenceId },
+          name: "memory_query",
+          arguments: { action: "evidence", evidenceId },
         };
         yield { type: "completed", stopReason: "tool_calls" };
         return;

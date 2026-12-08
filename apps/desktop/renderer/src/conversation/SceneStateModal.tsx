@@ -72,6 +72,7 @@ export type SceneStateModalProps = {
   loadSceneState: () => Promise<WindowSceneStateView | null>;
   saveSceneState: (next: WindowSceneState, expectedVersion: number) => Promise<WindowSceneStateView | null>;
   resetSceneState: (preserveUserLocked: boolean) => Promise<WindowSceneStateView | null>;
+  saveWindowStage?: (stageId: string, stageLocked: boolean, expectedVersion?: number) => Promise<WindowSceneStateView | null>;
   onConfigureDialoguePreset?: () => void;
 };
 
@@ -265,6 +266,8 @@ function BuiltinSceneCard({
         : '';
       return (
         <SceneCard title={title} badges={badges}>
+          {state.contactPresence === 'face_to_face' && <p>与角色面对面</p>}
+          {state.contactPresence === 'apart' && <p>与角色已分开</p>}
           {attire && <p className="dialogue-scene-person-meta">
             {['主角色着装', attireStateText, attire.effectiveClothing, attire.occlusionNote, attire.hairAndBodyDelta].filter(Boolean).join(' ｜ ')}
           </p>}
@@ -543,6 +546,7 @@ export function SceneStateModal({
   loadSceneState,
   saveSceneState,
   resetSceneState,
+  saveWindowStage,
   onConfigureDialoguePreset,
 }: SceneStateModalProps) {
   const [view, setView] = useState<WindowSceneStateView | null>(null);
@@ -839,6 +843,93 @@ export function SceneStateModal({
           <p className="dialogue-scene-state-loading">正在读取窗口场景状态…</p>
         ) : !showEditMode && saved ? (
           <div className="dialogue-scene-cards">
+            {view?.stageCard ? (
+              <SceneCard
+                title="角色卡阶段进度"
+                subtitle={
+                  saved.progression?.stageLocked
+                    ? '已人工锁定当前阶段，不触发自动阶段切换'
+                    : saved.progression?.lastTransitionMessageId
+                      ? '已由剧情进展自动推入'
+                      : '随剧情与对话进展自动评估切换'
+                }
+                extraTag={
+                  saved.progression?.stageLocked ? (
+                    <span className="dialogue-scene-chip">已锁定</span>
+                  ) : undefined
+                }
+                badges={
+                  <SectionBadges
+                    sectionKey="builtin:progression"
+                    updatedSet={updatedSet}
+                    staleSet={staleSet}
+                  />
+                }
+              >
+                <div className="dialogue-stage-controls">
+                  <Field label="当前激活阶段">
+                    <Select
+                      aria-label="当前激活阶段"
+                      value={saved.progression?.currentStageId ?? view.stageCard.defaultStageId}
+                      disabled={editLocked || !saveWindowStage}
+                      onChange={event => {
+                        const nextStageId = event.target.value;
+                        if (!saveWindowStage || !view) return;
+                        setBusy(true);
+                        setError('');
+                        void saveWindowStage(
+                          nextStageId,
+                          Boolean(saved.progression?.stageLocked),
+                          view.version,
+                        )
+                          .then(next => {
+                            if (next) applyView(next);
+                          })
+                          .catch(failure => {
+                            if (failure instanceof ApiError && failure.code === 'SCENE_STATE_VERSION_CONFLICT') {
+                              setConflict(true);
+                            }
+                            setError(sceneStateErrorText(failure));
+                          })
+                          .finally(() => setBusy(false));
+                      }}
+                    >
+                      {view.stageCard.stages.map(stage => (
+                        <option key={stage.stageId} value={stage.stageId}>
+                          {stage.order}. {stage.title}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                  <label className="dialogue-option">
+                    <Checkbox
+                      checked={Boolean(saved.progression?.stageLocked)}
+                      disabled={editLocked || !saveWindowStage}
+                      onChange={event => {
+                        const nextLocked = event.target.checked;
+                        if (!saveWindowStage || !view) return;
+                        const activeId =
+                          saved.progression?.currentStageId ?? view.stageCard!.defaultStageId;
+                        setBusy(true);
+                        setError('');
+                        void saveWindowStage(activeId, nextLocked, view.version)
+                          .then(next => {
+                            if (next) applyView(next);
+                          })
+                          .catch(failure => {
+                            if (failure instanceof ApiError && failure.code === 'SCENE_STATE_VERSION_CONFLICT') {
+                              setConflict(true);
+                            }
+                            setError(sceneStateErrorText(failure));
+                          })
+                          .finally(() => setBusy(false));
+                      }}
+                    />
+                    <span>锁定阶段（暂停自动流转）</span>
+                  </label>
+                </div>
+              </SceneCard>
+            ) : null}
             {visibleCardCount > 0 ? (
               <>
                 {nonEmptyBuiltinCards.map(groupKey => (
@@ -870,7 +961,7 @@ export function SceneStateModal({
                   />
                 ))}
               </>
-            ) : (
+            ) : !view?.stageCard ? (
               <div className="dialogue-scene-empty">
                 {!view?.enabled ? (
                   <>
@@ -891,7 +982,7 @@ export function SceneStateModal({
                   </>
                 )}
               </div>
-            )}
+            ) : null}
           </div>
         ) : showEditMode && draft ? (
           <div className="dialogue-scene-state-form">
@@ -1063,6 +1154,14 @@ export function SceneStateModal({
                     </div>
                   );
                 })()}
+                <Field label="与角色的相处状态" hint="主动联系按此状态发送，相处状态未知时使用手机。">
+                  <Select value={draft.contactPresence ?? 'unknown'} disabled={editLocked} onChange={event => {
+                    const value = event.target.value as 'face_to_face' | 'apart' | 'unknown';
+                    editDraft(next => { next.contactPresence = value; });
+                  }}>
+                    <option value="unknown">未知</option><option value="face_to_face">面对面</option><option value="apart">已分开</option>
+                  </Select>
+                </Field>
                 <TextField
                   label="空间布局与相对位置"
                   value={draft.spatialRelations}

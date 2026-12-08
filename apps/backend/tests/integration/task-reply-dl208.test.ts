@@ -79,7 +79,7 @@ function createAutonomyShareWaitModel(): ModelPort {
     async *stream(request: ModelRequest): AsyncIterable<ModelEvent> {
       const search = request.tools.find((tool) => tool.name.endsWith("_search_web"));
       const share = request.tools.find((tool) => tool.name === "autonomy_share");
-      const pause = request.tools.find((tool) => tool.name === "task_pause");
+      const pause = request.tools.find((tool) => tool.name === "task_control");
       if (stage === "search") {
         assert.ok(search);
         assert.ok(share);
@@ -108,7 +108,7 @@ function createAutonomyShareWaitModel(): ModelPort {
           type: "tool_call",
           callId: "dl208-pause",
           name: pause.name,
-          arguments: { reason: "等待用户确认行程" },
+          arguments: { action: "pause", reason: "等待用户确认行程" },
         };
         yield { type: "completed", stopReason: "tool_calls" };
         return;
@@ -117,7 +117,7 @@ function createAutonomyShareWaitModel(): ModelPort {
         // 暂停后的收尾轮只能产出说明，不得再派发工具。
         assert.ok(
           request.messages.some(
-            (message) => message.role === "tool" && message.toolName === "task_pause",
+            (message) => message.role === "tool" && message.toolName === "task_control",
           ),
         );
         stage = "user_finish";
@@ -141,7 +141,7 @@ function createAutonomyPauseWithoutShareModel(): ModelPort {
   return {
     async *stream(request: ModelRequest): AsyncIterable<ModelEvent> {
       const search = request.tools.find((tool) => tool.name.endsWith("_search_web"));
-      const pause = request.tools.find((tool) => tool.name === "task_pause");
+      const pause = request.tools.find((tool) => tool.name === "task_control");
       assert.ok(search);
       assert.ok(pause);
       if (stage === "search") {
@@ -156,7 +156,7 @@ function createAutonomyPauseWithoutShareModel(): ModelPort {
           type: "tool_call",
           callId: "dl208-pause",
           name: pause.name,
-          arguments: { reason: "等待用户确认行程" },
+          arguments: { action: "pause", reason: "等待用户确认行程" },
         };
         yield { type: "completed", stopReason: "tool_calls" };
         return;
@@ -210,7 +210,7 @@ function createUserPauseModel(): ModelPort {
   return {
     async *stream(request: ModelRequest): AsyncIterable<ModelEvent> {
       const search = request.tools.find((tool) => tool.name.endsWith("_search_web"));
-      const pause = request.tools.find((tool) => tool.name === "task_pause");
+      const pause = request.tools.find((tool) => tool.name === "task_control");
       assert.ok(search);
       assert.ok(pause);
       if (stage === "search") {
@@ -225,7 +225,7 @@ function createUserPauseModel(): ModelPort {
           type: "tool_call",
           callId: "dl208-pause",
           name: pause.name,
-          arguments: { reason: "等待用户确认行程" },
+          arguments: { action: "pause", reason: "等待用户确认行程" },
         };
         yield { type: "completed", stopReason: "tool_calls" };
         return;

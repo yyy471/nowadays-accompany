@@ -2,13 +2,20 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { createPortal } from 'react-dom';
 import { api, ApiError } from '../../../api';
 import { errorText } from '../../../lib/error-text';
-import type { Outfit, RoleDetail } from '../../../types';
+import type { NowadaysStageCardSet, Outfit, RoleDetail } from '../../../types';
 import { Button, Field, Icon, Input, Select, StatusDot, Switch, Textarea, announceLive, readMotionPx, readMotionTime, readMotionValue } from '../../../ui';
 import { AppearancePanel } from '../../appearance/AppearancePanel';
+import { RoleCardImportModal } from '../RoleCardImportModal';
 import { useSheet } from '../sheet/sheet-context';
 import { useWrite } from '../write-runner';
 import { RoleSheetHost } from './RoleSheetHost';
 import { DialoguePresetPanel } from './DialoguePresetPanel';
+import {
+  normalizeStageCardSetForSave,
+  readStageCardSetClient,
+  StageCardEditorSection,
+  validateStageCardSetClient,
+} from './StageCardEditorSection';
 import { WorldbooksPanel } from './WorldbooksPanel';
 import { WorkspaceNotesPanel } from './WorkspaceNotesPanel';
 import { ProbeFeedback } from '../ProbeFeedback';
@@ -69,6 +76,7 @@ export function RoleEditor({ roleId, roleCount, active, activity, activityLoadin
   }, [sheetApi.discardToken]);
   const [detailError, setDetailError] = useState('');
   const [detailRead, setDetailRead] = useState(0);
+  const [reimportOpen, setReimportOpen] = useState(false);
   const [budgetRead, setBudgetRead] = useState(0);
   const [savedProfile, setSavedProfile] = useState<Draft | undefined>(draft);
   const [saveBusy, setSaveBusy] = useState(false);
@@ -198,27 +206,53 @@ export function RoleEditor({ roleId, roleCount, active, activity, activityLoadin
   }, [roleId, bindingLoaded, bindingBusy, removedResources]);
   useEffect(() => { if (!active) return; if (section === 'look') setLoaded(v => ({ ...v, look: true })); if (section === 'models' || section === 'done') setLoaded(v => ({ ...v, voice: true, image: true })); }, [active, section]);
   // 校验不进入写入流程，因此不会触发「暂停并保存」；焦点落到第一个失效字段。
+  const [stageValidationError, setStageValidationError] = useState('');
   const validateProfile = (value: Draft) => {
     const next: { name?: string; definition?: string } = {};
     if (!value.name.trim()) next.name = '请填写显示名';
     if (!value.definition.trim()) next.definition = '请填写角色设定';
     setProfileErrors(next);
-    if (next.name) nameRef.current?.focus({ preventScroll: true });
-    else if (next.definition) definitionRef.current?.focus({ preventScroll: true });
-    return !next.name && !next.definition;
+    if (next.name) {
+      setStageValidationError('');
+      nameRef.current?.focus({ preventScroll: true });
+      return false;
+    }
+    if (next.definition) {
+      setStageValidationError('');
+      definitionRef.current?.focus({ preventScroll: true });
+      return false;
+    }
+    const cardSet = readStageCardSetClient(value.payload);
+    if (cardSet) {
+      const stageErr = validateStageCardSetClient(cardSet);
+      if (stageErr) {
+        setStageValidationError(stageErr);
+        setDetailError(stageErr);
+        return false;
+      }
+    }
+    setStageValidationError('');
+    return true;
   };
   const saveProfile = async () => {
     if (!draft || saveBusy) return;
     setDetailError('');
     if (!validateProfile(draft)) return;
+    const rawCardSet = readStageCardSetClient(draft.payload);
+    const normalizedPayload = rawCardSet
+      ? {
+          ...draft.payload,
+          stageCardSet: normalizeStageCardSetForSave(rawCardSet, draft.name),
+        }
+      : draft.payload;
     setSaveBusy(true); setProfileErrors({});
     try {
       const result = await write.runWrite({
         roleIds: [roleId],
         verb: '保存设定',
         commit: async () => {
-          const saved = await api<{ definitionRevision: number; updatedAt: string }>(`/v1/roles/${encodeURIComponent(roleId)}/definition`, { method: 'PATCH', body: { displayName: draft.name.trim(), ...(draft.isBuiltin ? { bio: draft.bio } : {}), definition: { text: draft.definition.trim(), payload: draft.payload }, expectedRevision: draft.revision } });
-          const next = { ...draft, name: draft.name.trim(), definition: draft.definition.trim(), payload: draft.payload, revision: saved.definitionRevision };
+          const saved = await api<{ definitionRevision: number; updatedAt: string }>(`/v1/roles/${encodeURIComponent(roleId)}/definition`, { method: 'PATCH', body: { displayName: draft.name.trim(), ...(draft.isBuiltin ? { bio: draft.bio } : {}), definition: { text: draft.definition.trim(), payload: normalizedPayload }, expectedRevision: draft.revision } });
+          const next = { ...draft, name: draft.name.trim(), definition: draft.definition.trim(), payload: normalizedPayload, revision: saved.definitionRevision };
           await onRefresh().catch(() => { /* 保存已完成，列表同步提示由工作区显示。 */ });
           setSavedProfile(next); setDraft(next);
         },
@@ -321,7 +355,11 @@ export function RoleEditor({ roleId, roleCount, active, activity, activityLoadin
   const nameDirty = !!draft && !!savedProfile && draft.name !== savedProfile.name;
   const definitionDirty = !!draft && !!savedProfile && draft.definition !== savedProfile.definition;
   const bioDirty = !!draft && !!savedProfile && draft.bio !== savedProfile.bio;
-  const profileCount = Number(nameDirty) + Number(definitionDirty) + Number(bioDirty);
+  const payloadDirty =
+    !!draft &&
+    !!savedProfile &&
+    JSON.stringify(draft.payload ?? {}) !== JSON.stringify(savedProfile.payload ?? {});
+  const profileCount = Number(nameDirty) + Number(definitionDirty) + Number(bioDirty) + Number(payloadDirty);
   const dirtyProfile = profileCount > 0;
   // 人设自动增高（§5）：最小 136，上限 max(140, 窗口高×0.4 与正文可视高−120 的较小者)。
   const growDefinition = useCallback(() => {
@@ -399,9 +437,72 @@ export function RoleEditor({ roleId, roleCount, active, activity, activityLoadin
     <div hidden={!active || section !== 'profile'} className="config-prose">
       <header className="config-sec-head"><h2 tabIndex={-1}>设定</h2></header>
       {!draft && <MediaStateRow label="设定" loading={!detailError} error={detailError} onRetry={() => setDetailRead(previous => previous + 1)}/>}
-      {draft && <><Field label="显示名" error={profileErrors.name}><div className="config-ctl" data-dirty={nameDirty || undefined}><Input ref={nameRef} aria-label="显示名" aria-describedby={draft.isBuiltin ? `config-builtin-name-${roleId}` : undefined} disabled={saveBusy} value={draft.name} maxLength={200} onChange={event => { const name = event.target.value; setDraft({ ...draft, name }); if (profileErrors.name && name.trim()) setProfileErrors(previous => ({ ...previous, name: undefined })); }}/></div>{draft.isBuiltin && <small className="config-inline-hint" id={`config-builtin-name-${roleId}`}>常驻主角色 · 默认保留</small>}</Field>
+      {draft && <><Field label="显示名" error={profileErrors.name}><div className="config-ctl" data-dirty={nameDirty || undefined}><Input ref={nameRef} aria-label="显示名" aria-describedby={draft.isBuiltin ? `config-builtin-name-${roleId}` : undefined} disabled={saveBusy} value={draft.name} maxLength={200} onChange={event => {
+        const name = event.target.value;
+        const currentSet = readStageCardSetClient(draft.payload);
+        const nextPayload = currentSet
+          ? { ...draft.payload, stageCardSet: { ...currentSet, name: name.trim() || currentSet.name } }
+          : draft.payload;
+        setDraft({ ...draft, name, payload: nextPayload });
+        if (profileErrors.name && name.trim()) setProfileErrors(previous => ({ ...previous, name: undefined }));
+      }}/></div>{draft.isBuiltin && <small className="config-inline-hint" id={`config-builtin-name-${roleId}`}>常驻主角色 · 默认保留</small>}</Field>
       {draft.isBuiltin && <div className="config-ledger"><div className="config-ledger-label"><b>人物介绍</b></div><div className="config-ctl" data-dirty={bioDirty || undefined}><Textarea aria-label="人物介绍" disabled={saveBusy} rows={3} value={draft.bio} onChange={event => setDraft({ ...draft, bio: event.target.value })}/></div></div>}
       <Field label="人设" error={profileErrors.definition}><div className="config-ctl" data-dirty={definitionDirty || undefined}><Textarea ref={definitionRef} aria-label="角色设定" aria-describedby="config-definition-count" className="config-ruled" disabled={saveBusy} rows={4} value={draft.definition} onChange={event => { const definition = event.target.value; setDraft({ ...draft, definition }); if (profileErrors.definition && definition.trim()) setProfileErrors(previous => ({ ...previous, definition: undefined })); }}/></div><div className="config-field-foot"><span/><span className="config-count" id="config-definition-count"><b>{draft.definition.length}</b> 字</span></div></Field>
+      {!draft.isBuiltin && (
+        <StageCardEditorSection
+          roleName={draft.name}
+          definitionText={draft.definition}
+          payload={draft.payload}
+          disabled={saveBusy || write.busy}
+          validationError={stageValidationError}
+          onChange={(nextPayload, syncedSummaryText) => {
+            setStageValidationError('');
+            setDraft({
+              ...draft,
+              payload: nextPayload,
+              definition: syncedSummaryText || draft.definition,
+            });
+          }}
+          onOpenReimport={() => setReimportOpen(true)}
+          onExportJson={(cardSet: NowadaysStageCardSet) => {
+            const normalized = normalizeStageCardSetForSave(cardSet, draft.name);
+            const blob = new Blob([JSON.stringify(normalized, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = `${(draft.name || roleId).replace(/[\\/:*?"<>|]/g, '_')}.nowadays-card.json`;
+            link.click();
+            URL.revokeObjectURL(url);
+          }}
+        />
+      )}
+      {!draft.isBuiltin && (
+        <RoleCardImportModal
+          open={reimportOpen}
+          mode="reimport"
+          roleId={roleId}
+          expectedRevision={draft.revision}
+          defaultResourceId={savedChat?.resourceId}
+          defaultModelName={savedChat?.modelName ?? undefined}
+          resources={resources}
+          onClose={() => setReimportOpen(false)}
+          onSuccess={result => {
+            const nextDraft: Draft = {
+              name: result.role.displayName,
+              definition: result.role.definition.text,
+              revision: result.role.definitionRevision,
+              payload: result.role.definition.payload,
+              isBuiltin: result.role.isBuiltin === true,
+              bio: result.role.bio ?? '',
+            };
+            setSavedProfile(nextDraft);
+            setDraft(nextDraft);
+            setProfileErrors({});
+            setLookVersion(v => v + 1);
+            void onRefresh();
+          }}
+        />
+      )}
       <RoleDeleteEntry roleCount={roleCount} isBuiltin={draft.isBuiltin}/>
       <RoleSheetHost active={active} roleId={roleId} roleName={draft.name} roleCount={roleCount} needsPause={activity?.state !== 'stopped'} onDeleted={onDeleted}/></>}
     </div>

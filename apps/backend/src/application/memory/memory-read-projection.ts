@@ -6,7 +6,8 @@ export function readsInExcerpt(content: string, name: string, reads: readonly Me
   if (from === 0 && to >= content.length) return [...reads];
   const result = JSON.parse(content).result;
   if (!result || result.truncated || name === "history_lookup") return [];
-  const parts = name === "memory_search" ? result.items : [result];
+  const isSearch = name === "memory_search" || (name === "memory_query" && result.action === "search");
+  const parts = isSearch ? result.items : [result];
   if (!Array.isArray(parts) || parts.length !== reads.length) return [];
   let next = 0;
   return reads.filter((_read, index) => {
@@ -22,18 +23,42 @@ export function readsInExcerpt(content: string, name: string, reads: readonly Me
   });
 }
 
-/** 老库回执只有业务结果，通过正式工具的返回字段恢复记录标识。 */
+/** 老库回执只有业务结果，通过正式工具的返回字段恢复记录标识（兼容旧名与合并后的 memory_query）。 */
 export function savedMemoryReads(name: string, result: Record<string, unknown> | undefined): MemoryDelivery[] {
   if (!result) return [];
-  if (name === "memory_search" && Array.isArray(result.items)) {
+  const action = typeof result.action === "string" ? result.action : undefined;
+  if (
+    (name === "memory_search" ||
+      (name === "memory_query" && (action === "search" || (!action && typeof result.retrievalId === "string")))) &&
+    Array.isArray(result.items)
+  ) {
     return result.items.flatMap(item => {
       if (!item || !["event","daily_summary","diary"].includes(item.type) || typeof item.id !== "string") return [];
       return [{ type: item.type, id: item.id, ...(typeof result.retrievalId === "string" && { retrievalId: result.retrievalId }) }];
     });
   }
-  if (name === "memory_event" && typeof result.eventId === "string") return [{ type: "event", id: result.eventId }];
-  if ((name === "memory_summary" || (name === "memory_summary_evidence" && Array.isArray(result.items) && result.items.length > 0))
-    && typeof result.summaryId === "string") return [{ type: "daily_summary", id: result.summaryId }];
-  if (name === "memory_diary" && typeof result.diaryId === "string" && result.content) return [{ type: "diary", id: result.diaryId }];
+  if (
+    (name === "memory_event" || (name === "memory_query" && (action === "event" || !action))) &&
+    typeof result.eventId === "string"
+  ) {
+    return [{ type: "event", id: result.eventId }];
+  }
+  if (
+    (name === "memory_summary" ||
+      (name === "memory_summary_evidence" && Array.isArray(result.items) && result.items.length > 0) ||
+      (name === "memory_query" &&
+        (action === "summary" ||
+          (action === "summary_evidence" && Array.isArray(result.items) && result.items.length > 0)))) &&
+    typeof result.summaryId === "string"
+  ) {
+    return [{ type: "daily_summary", id: result.summaryId }];
+  }
+  if (
+    (name === "memory_diary" || (name === "memory_query" && (action === "diary" || !action))) &&
+    typeof result.diaryId === "string" &&
+    result.content
+  ) {
+    return [{ type: "diary", id: result.diaryId }];
+  }
   return [];
 }

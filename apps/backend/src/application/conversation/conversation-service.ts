@@ -15,7 +15,7 @@ import type { RoleActivityGate } from "../../domain/role-activity.js";
 import { resolveCredential } from "../../model/credentials.js";
 import { HttpModelAdapter } from "../../model/protocols.js";
 import type { AppStore } from "../../storage/core/app-store.js";
-import { INTERNAL_WINDOW_SOURCE } from "../../storage/memory/evidence.js";
+import { INTERNAL_WINDOW_SOURCE, localDateTimeLabelFromIso } from "../../storage/memory/evidence.js";
 import {
   ConversationStore,
   type StoryContinueIntentRecord,
@@ -106,6 +106,15 @@ import {
 } from "./window-context-cycle.js";
 import { mergeModelUsage } from "../../domain/token-usage.js";
 import type { ModelUsage } from "../../domain/model.js";
+import { resolveActiveRoleCardProjection } from "../role/role-card-compiler.js";
+import {
+  readStageCardSetFromPayload,
+  resolveActiveStage,
+  summarizeStageCardCatalog,
+  type NowadaysStageCardSet,
+  type StageProgressSummary,
+} from "../../domain/stage-card.js";
+import { StageProgressionVerifier } from "./stage-progression-verifier.js";
 
 export type { ChatModelPortFactory } from "./conversation-internal-types.js";
 
@@ -246,6 +255,10 @@ export interface WindowSceneStateView {
   /** 该窗口当前是否有生成中的执行；读取接口同样返回。 */
   busy: boolean;
   lastScenePatchInvalid: boolean;
+  stageCard: {
+    defaultStageId: string;
+    stages: StageProgressSummary[];
+  } | null;
   state: WindowSceneState;
 }
 
@@ -256,7 +269,18 @@ function windowSceneStateView(
   busy: boolean,
   resolved: ResolvedDialoguePreset,
   lastScenePatchInvalid = false,
+  stageCardSet: NowadaysStageCardSet | null = null,
 ): WindowSceneStateView {
+  const effectiveState =
+    stageCardSet !== null && record.state.progression === undefined
+      ? {
+          ...record.state,
+          progression: {
+            currentStageId: stageCardSet.defaultStageId,
+            lastTransitionMessageId: null,
+          },
+        }
+      : record.state;
   return {
     roleId,
     windowId: window.windowId,
@@ -297,7 +321,8 @@ function windowSceneStateView(
     updatedAt: record.updatedAt,
     busy,
     lastScenePatchInvalid,
-    state: record.state,
+    stageCard: summarizeStageCardCatalog(stageCardSet),
+    state: effectiveState,
   };
 }
 
@@ -350,6 +375,7 @@ export class ConversationService {
   private readonly recovery: ConversationRecovery;
   private readonly runner: ConversationExecutionRunner;
   private readonly scheduler: ConversationScheduler;
+  readonly stageVerifier: StageProgressionVerifier;
   // 供既有白盒恢复与续行测试直接观察任务目录与待续行队列，指向共享状态实例。
   private get taskCatalogs() {
     return this.state.taskCatalogs;
@@ -478,6 +504,18 @@ export class ConversationService {
       windowCompactions: new Map(),
       closed: false,
     };
+    const stageVerifier = new StageProgressionVerifier({
+      roleAccess,
+      bindings,
+      modelFactory,
+      claimModelCall:
+        options.claimModelCall ??
+        ((_roleId, _resourceId) => ({ admitted: true, release: () => undefined })),
+      now: this.now,
+      ...(onModelCallFinished === undefined ? {} : { onModelCallFinished }),
+      onExternalIdle: (roleId) => this.scheduler.notifyExternalIdle(roleId),
+    });
+    this.stageVerifier = stageVerifier;
     const context = { state } as unknown as ConversationContext;
     Object.assign(context, {
       appStore,
@@ -515,6 +553,7 @@ export class ConversationService {
       windowSummaryCompactor: options.windowSummaryCompactor,
       autoScenes: null,
       attachments: null,
+      stageVerifier,
     });
     this.state = state;
     this.context = context;
@@ -711,10 +750,13 @@ export class ConversationService {
               | { sender: string }
               | undefined;
             if (target?.sender === "assistant") {
+              const role = storage.business.getRole(roleId);
+              const stageCardSet = readStageCardSetFromPayload(role.definition.payload);
               new SceneLedgerStore(db, roleId).rollbackToLatestActiveMessage(
                 windowId,
                 window.dialogueMode,
                 now,
+                stageCardSet?.defaultStageId,
               );
             }
           },
@@ -759,10 +801,13 @@ export class ConversationService {
           // DL-210/DL-204：原回复进入重新生成后，账本先回退到上一轮有效快照，
           // 保证重新生成时模型看到的是被作废回复之前的状态；userLocked 保留。
           if (signal.operation === "regenerate") {
+            const role = storage.business.getRole(roleId);
+            const stageCardSet = readStageCardSetFromPayload(role.definition.payload);
             new SceneLedgerStore(db, roleId).rollbackToLatestActiveMessage(
               windowId,
               window.dialogueMode,
               now,
+              stageCardSet?.defaultStageId,
             );
           }
         },
@@ -928,6 +973,9 @@ export class ConversationService {
       const resolved = resolveEffectiveRolePreset(
         new RoleDialoguePresetStore(storage.business.db, roleId).getConfig(),
       );
+      const stageCardSet = readStageCardSetFromPayload(
+        storage.business.getRole(roleId).definition.payload,
+      );
       return windowSceneStateView(
         roleId,
         window,
@@ -935,6 +983,7 @@ export class ConversationService {
         this.isWindowBusy(roleId, windowId, storage),
         resolved,
         ledger.hasInvalidPatch(windowId, record.lastMessageId),
+        stageCardSet,
       );
     });
   }
@@ -971,6 +1020,9 @@ export class ConversationService {
       const resolved = resolveEffectiveRolePreset(
         new RoleDialoguePresetStore(storage.business.db, roleId).getConfig(),
       );
+      const stageCardSet = readStageCardSetFromPayload(
+        storage.business.getRole(roleId).definition.payload,
+      );
       return windowSceneStateView(
         roleId,
         window,
@@ -978,6 +1030,7 @@ export class ConversationService {
         false,
         resolved,
         ledger.hasInvalidPatch(windowId, record.lastMessageId),
+        stageCardSet,
       );
     });
   }
@@ -999,6 +1052,10 @@ export class ConversationService {
           { roleId, windowId },
         );
       }
+      this.stageVerifier.cancelWindow(roleId, windowId);
+      const stageCardSet = readStageCardSetFromPayload(
+        storage.business.getRole(roleId).definition.payload,
+      );
       const record = new SceneLedgerStore(
         storage.business.db,
         roleId,
@@ -1006,13 +1063,228 @@ export class ConversationService {
         windowId,
         dialogueMode: window.dialogueMode,
         preserveUserLocked: input?.preserveUserLocked ?? true,
+        defaultStageId: stageCardSet?.defaultStageId ?? null,
         now: this.now().toISOString(),
       });
       const resolved = resolveEffectiveRolePreset(
         new RoleDialoguePresetStore(storage.business.db, roleId).getConfig(),
       );
-      return windowSceneStateView(roleId, window, record, false, resolved);
+      return windowSceneStateView(
+        roleId,
+        window,
+        record,
+        false,
+        resolved,
+        false,
+        stageCardSet,
+      );
     });
+  }
+
+  /**
+   * 手动切换/锁定当前直接窗口的角色卡阶段；先取消在途 1.B 复核，避免异步结果覆盖手动设置。
+   */
+  setWindowStage(
+    roleId: string,
+    windowId: string,
+    input: { stageId: string; stageLocked?: boolean; expectedVersion?: number },
+  ): WindowSceneStateView {
+    return this.roleAccess.withStore(roleId, (storage) => {
+      const window = storage.business.getWindow(roleId, windowId);
+      this.assertDirectWindow(window);
+      if (this.isWindowBusy(roleId, windowId, storage)) {
+        throw new AppError(
+          409,
+          "WINDOW_GENERATING",
+          "当前窗口正在生成回复，请稍后再切换阶段",
+          { roleId, windowId },
+        );
+      }
+      const role = storage.business.getRole(roleId);
+      const stageCardSet = readStageCardSetFromPayload(role.definition.payload);
+      if (stageCardSet === null) {
+        throw new AppError(
+          400,
+          "STAGE_CARD_NOT_CONFIGURED",
+          "当前角色未配置多阶段角色卡",
+          { roleId, windowId },
+        );
+      }
+      if (!stageCardSet.stages.some((stage) => stage.stageId === input.stageId)) {
+        throw new AppError(
+          400,
+          "INVALID_STAGE_ID",
+          `阶段不存在：${input.stageId}`,
+          { roleId, windowId, stageId: input.stageId },
+        );
+      }
+      this.stageVerifier.cancelWindow(roleId, windowId);
+      const ledger = new SceneLedgerStore(storage.business.db, roleId);
+      const record = ledger.setWindowStage({
+        windowId,
+        dialogueMode: window.dialogueMode,
+        currentStageId: input.stageId,
+        ...(input.stageLocked === undefined ? {} : { stageLocked: input.stageLocked }),
+        lastTransitionMessageId: null,
+        ...(input.expectedVersion === undefined ? {} : { expectedVersion: input.expectedVersion }),
+        now: this.now().toISOString(),
+      });
+      const resolved = resolveEffectiveRolePreset(
+        new RoleDialoguePresetStore(storage.business.db, roleId).getConfig(),
+      );
+      return windowSceneStateView(
+        roleId,
+        window,
+        record,
+        false,
+        resolved,
+        ledger.hasInvalidPatch(windowId, record.lastMessageId),
+        stageCardSet,
+      );
+    });
+  }
+
+  /**
+   * 在首条真实用户消息或故事自动推进前，设置/切换当前直接窗口的开场白；
+   * 写入 `is_opening=1` 助手消息与句段，但不登记 `evidence_records`。
+   */
+  putWindowOpeningGreeting(
+    roleId: string,
+    windowId: string,
+    input: { greetingId?: string; content?: string; stageId?: string },
+  ): {
+    message: MessageRecord;
+    segments: ReturnType<ConversationStore["replaceOpeningGreeting"]>["segments"];
+    sceneState: WindowSceneStateView;
+  } {
+    const out = this.roleAccess.withStore(roleId, (storage) => {
+      const window = storage.business.getWindow(roleId, windowId);
+      this.assertDirectWindow(window);
+      const role = storage.business.getRole(roleId);
+      const stageCardSet = readStageCardSetFromPayload(role.definition.payload);
+      let rawContent: string | undefined;
+      let targetStageId: string | undefined = input.stageId;
+      const db = storage.business.db;
+      const now = this.now().toISOString();
+      const activeProgression = new SceneLedgerStore(db, roleId).getWindowState(windowId, window.dialogueMode).state.progression;
+      if (input.greetingId !== undefined) {
+        const matched = stageCardSet?.greetings.find((g) => g.id === input.greetingId);
+        if (!matched) {
+          throw new AppError(
+            404,
+            "OPENING_GREETING_NOT_FOUND",
+            `未找到开场白：${input.greetingId}`,
+            { roleId, windowId, greetingId: input.greetingId },
+          );
+        }
+        rawContent = input.content ?? matched.content;
+        targetStageId ??= matched.stageId ?? stageCardSet?.defaultStageId;
+        if (matched.stageId !== undefined && targetStageId !== matched.stageId) {
+          throw new AppError(400, "OPENING_GREETING_STAGE_MISMATCH", "所选开场白属于其他阶段，请选择对应的阶段。");
+        }
+      } else if (input.content !== undefined && input.content.trim().length > 0) {
+        rawContent = input.content;
+        targetStageId ??= stageCardSet ? resolveActiveStage(stageCardSet, activeProgression).stageId : undefined;
+      } else {
+        throw new AppError(
+          400,
+          "OPENING_CONTENT_REQUIRED",
+          "请提供开场白内容或选择预设开场白",
+          { roleId, windowId },
+        );
+      }
+
+      if (targetStageId !== undefined) {
+        if (
+          stageCardSet === null ||
+          !stageCardSet.stages.some((stage) => stage.stageId === targetStageId)
+        ) {
+          throw new AppError(
+            400,
+            "INVALID_STAGE_ID",
+            `阶段不存在：${targetStageId}`,
+            { roleId, windowId, stageId: targetStageId },
+          );
+        }
+      }
+
+      const renderedContent = resolveActiveRoleCardProjection({
+        definition: role.definition,
+        displayName: role.displayName,
+        ...localDateTimeLabelFromIso(now, this.timeZone),
+      }).renderText(rawContent);
+      if (renderedContent.trim().length === 0) {
+        throw new AppError(
+          400,
+          "OPENING_CONTENT_REQUIRED",
+          "开场白渲染后内容不能为空",
+          { roleId, windowId },
+        );
+      }
+
+      const store = new ConversationStore(db, roleId, this.timeZone);
+      const replaced = store.replaceOpeningGreeting({
+        windowId,
+        content: renderedContent,
+        dialogueMode: window.dialogueMode,
+        ...(targetStageId === undefined ? {} : { stageId: targetStageId }),
+        now,
+        onDeletedOpening: (signal) => {
+          this.applyTurnMutation(
+            db,
+            store,
+            windowId,
+            {
+              operation: "delete",
+              messageId: signal.messageId,
+              executionId: signal.executionId,
+              sequence: signal.sequence,
+            },
+            now,
+          );
+        },
+      });
+      const resolved = resolveEffectiveRolePreset(
+        new RoleDialoguePresetStore(db, roleId).getConfig(),
+      );
+      const sceneState = windowSceneStateView(
+        roleId,
+        window,
+        replaced.sceneRecord,
+        false,
+        resolved,
+        false,
+        stageCardSet,
+      );
+      return {
+        message: replaced.message,
+        segments: replaced.segments,
+        sceneState,
+        deletedOpeningIds: replaced.deletedOpeningIds,
+      };
+    });
+
+    this.stageVerifier.cancelWindow(roleId, windowId);
+    this.stopWindowCompaction(roleId, windowId);
+    const scenes = this.context.autoScenes;
+    if (scenes !== null && out.deletedOpeningIds.length > 0) {
+      for (const messageId of out.deletedOpeningIds) {
+        void scenes.cancelForMessage(roleId, windowId, messageId).catch(() => undefined);
+      }
+    }
+    return { message: out.message, segments: out.segments, sceneState: out.sceneState };
+  }
+
+  isStageVerificationBusy(roleId: string): boolean {
+    return this.stageVerifier.isBusy(roleId);
+  }
+
+  cancelRoleStageVerifications(roleId: string): void {
+    this.stageVerifier.cancelRole(roleId);
+  }
+
+  async disposeRoleStageVerifications(roleId: string): Promise<void> {
+    await this.stageVerifier.disposeRole(roleId);
   }
 
   private assertDirectWindow(window: WindowRecord): void {
@@ -1284,6 +1556,7 @@ export class ConversationService {
     }
     this.inputStates.clearRole(roleId);
     this.reflection.clearRole(roleId);
+    await this.stageVerifier.disposeRole(roleId);
     const compactions = [...this.state.windowCompactions.entries()].filter(
       ([, entry]) => entry.roleId === roleId,
     );
@@ -1392,12 +1665,14 @@ export class ConversationService {
     if (this.context.isResourceUnderMaintenance?.(binding.resourceId) === true) {
       throw new Error("WINDOW_COMPACTION_RESOURCE_MAINTENANCE");
     }
+    const hasPhoneMessages = input.evictedMessages.some(message => message.channel === "phone") || input.previousSummary.includes("短信");
     const transcript = input.evictedMessages
-      .map((msg) => `#${msg.sequence} [${msg.sender === "user" ? "用户" : "角色"}]: ${formatMessageWithAttachments(msg.content, msg.attachments, null, msg.references)}`)
+      .map((msg) => `#${msg.sequence} [${msg.sender === "user" ? "用户" : "角色"}${msg.channel === "phone" ? "·短信" : ""}]: ${formatMessageWithAttachments(msg.content, msg.attachments, null, msg.references)}`)
       .join("\n");
     const promptLines = [
       "你是窗口历史滚动摘要整理器。请把较早的窗口对话压缩成客观、简洁、可继续衔接的中文摘要。",
       "要求：整体控制在 800 字以内；保留仍在延续的关键事实、约定、任务进展、已做决定与未完成事项，主动剪除已结束、已被推翻或不再需要续接的临时过程细节；区分用户所说与角色所说；不编造未出现的信息。",
+      ...(hasPhoneMessages ? ["区分短信与现场中尚需续接的事实，保留已有摘要里的渠道出处；不要把短信中转述的现场经历当作在短信中发生。"] : []),
       ...(input.previousSummary.trim().length > 0
         ? [`已有历史摘要（覆盖至 #${input.previousCoveredUntilSequence}）：\n${input.previousSummary.trim()}`]
         : []),
@@ -1462,6 +1737,7 @@ export class ConversationService {
     messageIds: readonly string[];
     sceneMessageIds: readonly string[];
   }): void {
+    this.stageVerifier.cancelWindow(input.roleId, input.windowId);
     this.stopWindowCompaction(input.roleId, input.windowId);
     this.roleAccess.withStore(input.roleId, (storage) => {
       discardUndeliveredDialogueBatchesForMessages(
@@ -1634,7 +1910,11 @@ export class ConversationService {
       running.superseded = true;
       running.controller.abort();
     }
-    await Promise.allSettled(active.map((running) => running.promise));
+    const stageVerifierClosing = this.stageVerifier.close();
+    await Promise.allSettled([
+      ...active.map((running) => running.promise),
+      stageVerifierClosing,
+    ]);
     const backgroundSettles = [...this.state.backgroundToolSettles];
     if (backgroundSettles.length > 0) {
       await Promise.allSettled(backgroundSettles);

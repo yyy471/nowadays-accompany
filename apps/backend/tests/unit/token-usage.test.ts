@@ -21,6 +21,7 @@ import { TokenUsageStore } from "../../src/storage/core/token-usage-store.js";
 import type { ModelEvent, ModelPort, ModelRequest } from "../../src/domain/model.js";
 import type { TokenUsageCallEvent, TokenUsageSummaryView } from "../../src/domain/token-usage.js";
 import { FakeSceneImageGenerator } from "../../src/scene/fake-generator.js";
+import { setFaceToFace } from "../fixtures/conversation-fixture.js";
 
 function tempRoot(prefix = "nowadays-p26-usage-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -293,6 +294,7 @@ test("全链路 7 类调用记账、缓存字段保留、删角色与删服务�
 
   // 6.5) DL-206：直接对话改为内联标注后不再产生独立标注调用。这里走受支持的自主分享通道
   // 触发一次真实异步句段标注，继续覆盖 annotation 用途并保持 8 次已上报调用的账本口径。
+  setFaceToFace({ app, roleId: roleA.roleId, windowId: roleA.defaultWindowId });
   const shareExecutionId = (() => {
     const shareStorage = RoleStorage.openExisting(rolePaths(config.dataRoot, roleA.roleId));
     try {

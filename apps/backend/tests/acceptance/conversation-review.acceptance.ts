@@ -79,7 +79,7 @@ await probe("R02-model-config-refresh", async () => {
       rounds += 1;
       if (rounds === 1) {
         fixture.app.services.resources.update(binding.resourceId, { config: { ...binding.config, baseUrl: "http://new-config.invalid/v1" } });
-        yield { type: "tool_call", callId: "refresh", name: "memory_search", arguments: { query: "无匹配" } };
+        yield { type: "tool_call", callId: "refresh", name: "memory_query", arguments: { action: "search", query: "无匹配" } };
         yield { type: "completed", stopReason: "tool_calls" };
       } else { yield { type: "text_delta", text: "完成" }; yield { type: "completed", stopReason: "stop" }; }
     } };

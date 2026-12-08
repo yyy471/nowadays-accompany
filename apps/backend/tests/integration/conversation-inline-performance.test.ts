@@ -281,7 +281,7 @@ test("内联演出标记按净正文偏移落到后续句段，前后边界与�
       const turn = request.turnContext ?? "";
       assert.match(turn, /当前服饰可用差分/);
       assert.match(turn, /微笑/);
-      assert.match(turn, new RegExp(ids.spriteA));
+      assert.doesNotMatch(turn, new RegExp(ids.spriteA), "唯一差分名称不再冗余附加 id=");
       return reply(
         [
           "第一句话说得比较完整。",
@@ -418,7 +418,8 @@ test("换装当轮使用新服饰差分，下一轮按唯一名称绑定", { tim
     (request) => {
       const turn = request.turnContext ?? "";
       assert.match(turn, /当前在身着装】新长裙/);
-      assert.ok(turn.includes(ids.newSprite));
+      assert.ok(turn.includes("smile") && !turn.includes(ids.newSprite), "唯一差分名 smile 不带 id=");
+      assert.ok(turn.includes(`listen（id=`), "重名差分 listen 仍附带 id=");
       assert.ok(!turn.includes(ids.oldSprite));
       // 续轮复述的前缀被去重，新差分仍应绑定到第一个实际显示的句段。
       return reply(`${before}[[nd:sprite=${ids.newSprite}]]${after}\n`);
@@ -570,16 +571,16 @@ test("提示词动态层只在语音开启时要求语音情绪，并仅列当�
     ...base,
     inlinePerformance: { sprites, voiceEmotion: true },
   });
-  assert.match(withVoice.turnRequired ?? "", /当前服饰可用差分/);
-  assert.match(withVoice.turnRequired ?? "", /sprite-a/);
-  assert.match(withVoice.turnRequired ?? "", /voice=/);
+  assert.match(withVoice.turnRequired ?? "", /当前服饰可用差分：微笑。/);
+  assert.doesNotMatch(withVoice.turnRequired ?? "", /sprite-a/);
+  assert.match(withVoice.sessionStable ?? "", /voice=/);
 
   const withoutVoice = builder.buildSystemPrompt({
     ...base,
     inlinePerformance: { sprites, voiceEmotion: false },
   });
   assert.match(withoutVoice.turnRequired ?? "", /当前服饰可用差分/);
-  assert.doesNotMatch(withoutVoice.turnRequired ?? "", /voice=/);
+  assert.doesNotMatch(withoutVoice.sessionStable ?? "", /voice=/);
 
   const disabled = builder.buildSystemPrompt({
     ...base,
@@ -595,8 +596,8 @@ test("提示词动态层只在语音开启时要求语音情绪，并仅列当�
     },
     inlinePerformance: { sprites: [], voiceEmotion: false },
   });
-  assert.match(standeeOnly.turnRequired ?? "", /\[\[nd:outfit=/);
-  assert.match(standeeOnly.turnRequired ?? "", /用户看不到标记，也不要解释标记本身/);
+  assert.match(standeeOnly.sessionStable ?? "", /\[\[nd:outfit=/);
+  assert.match(standeeOnly.sessionStable ?? "", /用户看不到标记，也不要解释标记本身/);
 
   const config = createDefaultRoleDialoguePresetConfig();
   config.presetSnapshot = buildManualDialoguePreset({
@@ -612,18 +613,18 @@ test("提示词动态层只在语音开启时要求语音情绪，并仅列当�
     builder.buildSystemPrompt({ ...base, dialogueMode: "chat", dialoguePreset }),
     builder.buildSystemPrompt({ ...base, dialogueMode: "story", dialoguePreset }),
   ]) {
-    assert.match(prompt.turnRequired ?? "", /中文双引号“\.\.\.”/);
-    assert.match(prompt.turnRequired ?? "", /单星号 \*\.\.\.\*/);
-    assert.match(prompt.turnRequired ?? "", /不要在公开正文展开角色内心独白/);
+    assert.match(prompt.sessionStable ?? "", /中文双引号“\.\.\.”/);
+    assert.match(prompt.sessionStable ?? "", /单星号 \*\.\.\.\*/);
+    assert.match(prompt.sessionStable ?? "", /不要在公开正文展开角色内心独白/);
   }
   const phone = builder.buildSystemPrompt({
     ...base, dialogueMode: "story", replyChannel: "phone", dialoguePreset,
     inlinePerformance: { sprites, voiceEmotion: true },
   });
-  assert.match(phone.turnRequired ?? "", /纯口语短消息/);
-  assert.doesNotMatch(phone.turnRequired ?? "", /客观白描|\[\[nd:|当前是故事模式/);
+  assert.match(phone.sessionStable ?? "", /纯口语短消息/);
+  assert.doesNotMatch(phone.sessionStable ?? "", /客观白描|\[\[nd:|当前是故事模式/);
   assert.match(
-    builder.buildSystemPrompt({ ...base, dialoguePreset }).turnRequired ?? "",
+    builder.buildSystemPrompt({ ...base, dialoguePreset }).sessionStable ?? "",
     /只记入场景账本 present\[\]\.subtext/,
   );
 });
@@ -659,18 +660,18 @@ test("自主活动暂停收尾提示只在非互聊分支要求先主动分享�
 
   const autonomous = builder.buildSystemPrompt({
     ...base,
-    tools: [tool("autonomy_share"), tool("task_pause")],
+    tools: [tool("autonomy_share"), tool("task_control")],
     autonomy: { intent: "整理书架", resumed: false },
     segmentHalt: "pause_requested",
   });
-  assert.match(autonomous.turnRequired ?? "", /task_pause 之前用 autonomy_share/);
+  assert.match(autonomous.turnRequired ?? "", /暂停之前用 autonomy_share|task_control\(action="pause"\) 之前用 autonomy_share/);
   assert.match(autonomous.turnRequired ?? "", /内部进度记录/);
   assert.doesNotMatch(autonomous.turnRequired ?? "", /面向用户的澄清提问/);
 
   const direct = builder.buildSystemPrompt({
     ...base,
     // 与自主活动使用同一工具清单，仅切换 autonomy，验证稳定前缀不变。
-    tools: [tool("autonomy_share"), tool("task_pause")],
+    tools: [tool("autonomy_share"), tool("task_control")],
     autonomy: null,
     segmentHalt: "pause_requested",
   });
@@ -679,7 +680,7 @@ test("自主活动暂停收尾提示只在非互聊分支要求先主动分享�
 
   const exchange = builder.buildSystemPrompt({
     ...base,
-    tools: [tool("role_chat_reply"), tool("task_pause")],
+    tools: [tool("role_chat_reply"), tool("task_control")],
     autonomy: { intent: "回另一角色", resumed: false },
     segmentHalt: "pause_requested",
   });

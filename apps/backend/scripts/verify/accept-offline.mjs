@@ -302,7 +302,7 @@ async function runStepById(id) {
   } else if (id === "review-typecheck") {
     await runStep(id, [
       "node_modules/typescript/bin/tsc", "--noEmit", "--target", "ES2022", "--module", "NodeNext",
-      "--moduleResolution", "NodeNext", "--esModuleInterop", "--skipLibCheck", "--strict",
+      "--moduleResolution", "NodeNext", "--lib", "ES2022", "--esModuleInterop", "--skipLibCheck", "--strict",
       "--exactOptionalPropertyTypes", "--noUncheckedIndexedAccess", "--types", "node",
       "scripts/verify/process-smoke.ts", ...matrices.map((matrix) => `tests/acceptance/${matrix[1]}`),
     ]);

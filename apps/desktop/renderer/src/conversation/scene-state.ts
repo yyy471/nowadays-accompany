@@ -124,10 +124,12 @@ function cloneCustomMap(
 export function cloneWindowSceneState(state: WindowSceneState): WindowSceneState {
   const roleAttire = normalizeRoleAttire(state.roleAttire);
   return {
+    ...(state.progression ? { progression: { ...state.progression } } : {}),
     ...(roleAttire ? { roleAttire } : {}),
     timeAndScene: { ...state.timeAndScene },
     present: state.present.map(entry => ({ ...entry })),
     spatialRelations: state.spatialRelations,
+    ...(state.contactPresence ? { contactPresence: state.contactPresence } : {}),
     characterProfiles: state.characterProfiles.map(profile => ({ ...profile })),
     goals: state.goals.map(goal => ({ ...goal })),
     relationshipAndTone: { ...state.relationshipAndTone },
@@ -250,7 +252,15 @@ export function normalizeWindowSceneStateForSave(
     if (val) capturedBlocks[id] = val;
   }
   const roleAttire = normalizeRoleAttire(state.roleAttire);
+  const progression = state.progression && trim(state.progression.currentStageId)
+    ? {
+        currentStageId: trim(state.progression.currentStageId),
+        ...(state.progression.stageLocked ? { stageLocked: true } : {}),
+        lastTransitionMessageId: state.progression.lastTransitionMessageId ?? null,
+      }
+    : undefined;
   return {
+    ...(progression ? { progression } : {}),
     ...(roleAttire ? { roleAttire } : {}),
     timeAndScene: {
       clockMode: clockModeOf(state.timeAndScene.clockMode),
@@ -263,6 +273,7 @@ export function normalizeWindowSceneStateForSave(
     },
     present,
     spatialRelations: trim(state.spatialRelations),
+    ...(state.contactPresence ? { contactPresence: state.contactPresence } : {}),
     characterProfiles,
     goals,
     relationshipAndTone: {
@@ -290,7 +301,7 @@ export function hasBuiltinGroupContent(
       return Boolean(trim(t.storyTime) || trim(t.location) || trim(t.subLocation) || trim(t.weather) || trim(t.lightingAndEnv) || trim(t.fixedAppearance));
     }
     case 'present_and_spatial':
-      return Boolean(normalizeRoleAttire(state.roleAttire)) || state.present.length > 0 || Boolean(trim(state.spatialRelations));
+      return state.contactPresence === 'apart' || state.contactPresence === 'face_to_face' || Boolean(normalizeRoleAttire(state.roleAttire)) || state.present.length > 0 || Boolean(trim(state.spatialRelations));
     case 'character_profiles':
       return state.characterProfiles.length > 0;
     case 'goals':
@@ -331,6 +342,12 @@ export function sceneStateErrorText(error: unknown): string {
     }
     if (error.code === 'ROLE_DIALOGUE_PRESET_VERSION_CONFLICT') {
       return '角色对话预设已在别处更新，请重新载入最新配置。';
+    }
+    if (error.code === 'OPENING_LOCKED_AFTER_USER_MESSAGE') {
+      return '当前窗口已有真实对话或续写记录，无法再切换开场白。';
+    }
+    if (error.code === 'STAGE_CARD_NOT_CONFIGURED' || error.code === 'INVALID_STAGE_ID') {
+      return errorText(error);
     }
   }
   return errorText(error);

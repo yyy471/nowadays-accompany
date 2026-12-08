@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { flushSync } from 'react-dom';
 import { api } from '../api';
 import { errorText } from '../lib/error-text';
-import type { Outfit, RoleListItem } from '../types';
+import type { NowadaysStageCardSet, Outfit, RoleDetail, RoleListItem } from '../types';
 import { appearanceAssetUrl } from '../types';
 import { Button, CancelButton, ControlButton, DropdownMenu, Field, Icon, IconButton, Modal, Textarea, UiThemeScope, readMotionTime, readMotionValue, useMotionPolicy } from '../ui';
 import { useThemePreset } from '../ui/presets';
@@ -23,6 +23,7 @@ import { SceneStateModal } from '../conversation/SceneStateModal';
 import { pickCancelableTask, taskCancelLabel, taskCancelNotice, taskCancelTitle, type CancelableTask } from '../conversation/task-actions';
 import { ConversationStage, type StageSources } from '../conversation/ConversationStage';
 import { StageFrameGate, stageFrameTargets, useStageCharacterFrame } from '../conversation/stage-frame';
+import { PhoneChat } from '../conversation/PhoneChat';
 import { ChatPane, type DialogueLocation } from '../conversation/ChatPane';
 import { HistoryPanel } from '../conversation/HistoryPanel';
 import scene from '../assets/themes/study/dialogue-day.webp';
@@ -104,6 +105,7 @@ export function ConversationPage({
   const roleName = role?.displayName?.trim() || '角色';
 
   const [roleActivity, setRoleActivity] = useState<{ state: string } | null>(null);
+  const [roleStageCard, setRoleStageCard] = useState<NowadaysStageCardSet | null>(null);
   const [resuming, setResuming] = useState(false);
   const currentRole = useRef<{ id: string; resuming: boolean } | null>(null);
   useLayoutEffect(() => {
@@ -111,12 +113,23 @@ export function ConversationPage({
     currentRole.current = scope;
     setResuming(false);
     setRoleActivity(null);
+    setRoleStageCard(null);
     if (currentId) void api<{ activity: { state: string } }>(`/v1/roles/${encodeURIComponent(currentId)}/activity`)
       .then(result => {
         if (currentRole.current === scope) setRoleActivity(previous => previous ?? result.activity);
       }).catch(() => { /* 读取失败时可由发送回执识别停止态。 */ });
+    if (currentId) void api<RoleDetail>(`/v1/roles/${encodeURIComponent(currentId)}`)
+      .then(detail => {
+        if (currentRole.current !== scope) return;
+        const raw = detail.definition?.payload?.stageCardSet;
+        if (raw && typeof raw === 'object' && !Array.isArray(raw) && (raw as Partial<NowadaysStageCardSet>).spec === 'nowadays.stage-card-bundle/v1') {
+          setRoleStageCard(raw as NowadaysStageCardSet);
+        } else {
+          setRoleStageCard(null);
+        }
+      }).catch(() => { /* 读取失败时保留空阶段卡视图。 */ });
     return () => { currentRole.current = null; };
-  }, [currentId]);
+  }, [currentId, role?.definitionRevision]);
 
   const [liveRowId, setLiveRowId] = useState<number | null>(null);
   const [follow, setFollow] = useState(true);
@@ -222,6 +235,32 @@ export function ConversationPage({
     resolveSprite: assetId => appearanceAssetUrl(currentId, assetId)
   });
   const snapshot = session.snapshot;
+  const [phoneOpen, setPhoneOpen] = useState(false);
+  const [phoneTarget, setPhoneTarget] = useState<string | null>(null);
+  const phoneRows = snapshot?.phoneMessages ?? [];
+  const phoneReadKey = `nowadays-phone-read:${currentId}:${session.windowId ?? ''}`;
+  const phoneRead = useRef<{ key: string; sequence: number } | null>(null);
+  const [phoneBadge, setPhoneBadge] = useState({ key: '', count: 0 });
+  const phoneUnread = phoneBadge.key === phoneReadKey ? phoneBadge.count : 0;
+  useEffect(() => {
+    if (!snapshot || snapshot.loading || snapshot.roleId !== currentId || snapshot.windowId !== session.windowId || !session.windowId) return;
+    const assistantMessages = phoneRows.filter(row => row.role === 'assistant');
+    const newest = assistantMessages.at(-1)?.sequence ?? 0;
+    if (phoneRead.current?.key !== phoneReadKey) {
+      let saved: string | null = null;
+      try { saved = localStorage.getItem(phoneReadKey); } catch { /* 本地偏好不可用 */ }
+      phoneRead.current = { key: phoneReadKey, sequence: saved && /^\d+$/.test(saved) ? Number(saved) : newest };
+      if (newest && !saved) {
+        try { localStorage.setItem(phoneReadKey, String(newest)); } catch { /* 本地偏好不可用 */ }
+      }
+    }
+    if (phoneOpen && newest) {
+      phoneRead.current.sequence = newest;
+      try { localStorage.setItem(phoneReadKey, String(newest)); } catch { /* 本地偏好不可用 */ }
+    }
+    const count = phoneOpen ? 0 : assistantMessages.filter(row => (row.sequence ?? 0) > (phoneRead.current?.sequence ?? 0)).length;
+    setPhoneBadge(previous => previous.key === phoneReadKey && previous.count === count ? previous : { key: phoneReadKey, count });
+  }, [currentId, phoneOpen, phoneReadKey, phoneRows, session.windowId, snapshot]);
   const readWindows = useRef(new Set<string>());
   const readRoles = useRef(new Set<string>());
   const readKey = JSON.stringify([currentId, session.windowId]);
@@ -267,13 +306,12 @@ export function ConversationPage({
     }
     if (!initialTarget.messageId) { onTargetHandled?.(); return; }
     targetRequest.current = true;
-    setFollow(false);
-    setHistoryLock(true);
     let active = true;
     void session.locateMessage(initialTarget.messageId).then(row => {
       if (!active) return;
       if (row === null) showToast('暂时找不到这条分享，请在对话中再试一次。');
-      else placeLocation(row);
+      else if (row.channel === 'phone') { setPhoneTarget(row.messageId); setPhoneOpen(true); void session.loadPhoneHistory(); }
+      else { setFollow(false); setHistoryLock(true); placeLocation(row.id); }
       targetRequest.current = false;
       onTargetHandled?.();
     });
@@ -378,6 +416,8 @@ export function ConversationPage({
     setHasNew(false);
     setHistoryLock(false);
     setHistoryOpen(false);
+    setPhoneOpen(false);
+    setPhoneTarget(null);
     historyLocationRequest.current += 1;
     setLocatingHistory(false);
     setLocation(null);
@@ -401,7 +441,7 @@ export function ConversationPage({
   }, [currentId, session.windowId]);
 
   // 舞台只跟随实时演出；回看或历史定位期间冻结在离开实时位置时的句段。
-  const stageLive = follow && !historyLock && !historyOpen;
+  const stageLive = follow && !historyLock && !historyOpen && !phoneOpen;
   useLayoutEffect(() => {
     if (stageLive) frozenStageRow.current = snapshot?.current ?? null;
   }, [stageLive, snapshot?.current]);
@@ -422,6 +462,7 @@ export function ConversationPage({
   }, [motion.reduced]);
 
   function handleEvent(next: ConversationSnapshot, event: SessionEvent): void {
+    if (event.channel === "phone") return;
     const wasAdvancing = prevActive.current !== null;
     prevActive.current = next.activeId;
     if (event.reason === 'load') {
@@ -821,12 +862,16 @@ export function ConversationPage({
 
   const locateMessage = async (messageId: string) => {
     const existing = snapshot?.messages.find(item => item.messageId === messageId)
-      ?? snapshot?.historyMessages.find(item => item.messageId === messageId);
-    if (existing) {
+      ?? snapshot?.historyMessages.find(item => item.messageId === messageId)
+      ?? await session.locateMessage(messageId);
+    if (existing?.channel === 'phone') {
+      setPhoneTarget(existing.messageId);
+      setPhoneOpen(true);
+      void session.loadPhoneHistory();
+    } else if (existing) {
+      setPhoneOpen(false);
       await locate(existing.id);
-      return;
-    }
-    showToast('暂未载入该引用所属消息，请打开历史消息查找。');
+    } else showToast('暂未载入该引用所属消息，请打开历史消息查找。');
   };
 
   const toggleHistory = () => {
@@ -953,6 +998,11 @@ export function ConversationPage({
             <span className="dialogue-connection" data-state={snapshot.loading ? 'loading' : snapshot.connection} role="status" aria-label={snapshot.loading ? '读取中' : connectionText} title={snapshot.loading ? '读取中' : connectionText}><span className="sr-only">{snapshot.loading ? '读取中' : connectionText}</span></span>
             <IconButton ref={sceneStateButton} className="dialogue-pane-icon" icon="notebook" label="场景与故事状态" onClick={() => setSceneStateOpen(true)} />
             <IconButton className="dialogue-pane-icon" icon="tune" label="演出设置" onClick={() => { setSettingsError(''); setPerformanceOpen(true); }} />
+            <span className="dialogue-phone-trigger">
+              <IconButton className="dialogue-pane-icon" icon="phone" label={phoneUnread ? `手机（${phoneUnread} 条未读）` : '手机'}
+                onClick={event => { event.currentTarget.focus(); setPhoneOpen(true); void session.loadPhoneHistory(); }} aria-haspopup="dialog" aria-expanded={phoneOpen} />
+              {phoneUnread > 0 && <span className="dialogue-phone-unread" aria-hidden="true">{Math.min(phoneUnread, 99)}</span>}
+            </span>
             <IconButton ref={historyButton} className="dialogue-pane-icon dialogue-history-button" icon="history" label="历史消息" aria-expanded={historyOpen} onClick={toggleHistory} />
           </div>
         </div>
@@ -992,6 +1042,10 @@ export function ConversationPage({
                   onRegenerateMessage={regenerateMessage}
                   replySettled={replySettled}
                   onDismissReplySettled={() => setReplySettled(false)}
+                  openingGreetings={roleStageCard?.greetings ?? []}
+                  openingStages={roleStageCard?.stages ?? []}
+                  roleName={roleName}
+                  onSwitchOpeningGreeting={session.putOpeningGreeting}
                   onSpeaker={row => {
                     if (voice.playingId === row.id) voice.stop();
                     else if (voice.pendingId === row.id) voice.cancelPending();
@@ -1016,6 +1070,12 @@ export function ConversationPage({
       <div className="sr-only" aria-live="polite" aria-atomic="true">{announce}</div>
     </div>
 
+    <PhoneChat key={`${currentId}:${session.windowId}`} open={phoneOpen} roleId={currentId} roleName={roleName}
+      rows={phoneRows} pending={snapshot.phonePending === true} failed={snapshot.phoneFailed === true} liveText={snapshot.phoneLiveText}
+      hasOlder={snapshot.phoneHasOlder === true} loadingOlder={snapshot.phoneLoadingOlder === true} errorText={snapshot.phoneError ?? undefined}
+      targetMessageId={phoneTarget} onTargetHandled={() => setPhoneTarget(null)} onLocate={messageId => void locateMessage(messageId)}
+      onTyping={session.noteTyping} onClose={() => { setPhoneTarget(null); setPhoneOpen(false); }} onOlder={() => void session.loadPhoneHistory()} onRetry={() => { session.retryFailedReply(); }}
+      onSend={(text, attachments, references) => session.send(text, undefined, null, attachments, references, 'phone')} />
     <Modal open={expanded !== null} animate={false} title={<span className="sr-only">过场图</span>}
       className="dialogue-scene-expanded" backdropClassName="dialogue-scene-overlay"
       onClose={() => resizeScene(null)}>
@@ -1070,6 +1130,7 @@ export function ConversationPage({
       loadSceneState={session.loadSceneState}
       saveSceneState={session.saveSceneState}
       resetSceneState={session.resetSceneState}
+      saveWindowStage={session.saveWindowStage}
       onConfigureDialoguePreset={onConfigureDialoguePreset ? () => {
         setSceneStateOpen(false);
         onConfigureDialoguePreset();

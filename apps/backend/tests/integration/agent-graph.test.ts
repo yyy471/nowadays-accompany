@@ -176,8 +176,9 @@ test("agent tools correct events by version and read summary evidence within the
       {
         type: "tool_call",
         callId: "wire-summary-evidence",
-        name: "memory_summary_evidence",
+        name: "memory_query",
         arguments: {
+          action: "summary_evidence",
           summaryId: refs.summaryId,
           fromSequence: 1,
           toSequence: 1,
@@ -189,24 +190,26 @@ test("agent tools correct events by version and read summary evidence within the
       {
         type: "tool_call",
         callId: "wire-correct",
-        name: "memory_correct_event",
+        name: "memory_write",
         arguments: {
+          action: "correct_event",
           eventId: refs.eventId,
           expectedVersion: 2,
           patch: { summary: "修正后的经过" },
           reason: "角色核对旧消息",
         },
       },
-      {type:"tool_call",callId:"wire-summary-correct",name:"memory_correct_summary",
-        arguments:{summaryId:refs.summaryId,expectedVersion:1,summary:"一起去过旧书店。",reason:"角色重新概括"}},
+      {type:"tool_call",callId:"wire-summary-correct",name:"memory_write",
+        arguments:{action:"correct_summary",summaryId:refs.summaryId,expectedVersion:1,summary:"一起去过旧书店。",reason:"角色重新概括"}},
       { type: "completed", stopReason: "tool_calls" },
     ],
     (): ModelEvent[] => [
       {
         type: "tool_call",
         callId: "wire-conflict",
-        name: "memory_correct_event",
+        name: "memory_write",
         arguments: {
+          action: "correct_event",
           eventId: refs.eventId,
           expectedVersion: 2,
           patch: { summary: "不应生效的旧版本" },
@@ -218,8 +221,9 @@ test("agent tools correct events by version and read summary evidence within the
       {
         type: "tool_call",
         callId: "wire-isolation",
-        name: "memory_correct_event",
+        name: "memory_write",
         arguments: {
+          action: "correct_event",
           eventId: refs.otherEventId,
           expectedVersion: 1,
           patch: { summary: "跨角色修改" },

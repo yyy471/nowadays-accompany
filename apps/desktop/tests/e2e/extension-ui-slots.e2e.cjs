@@ -117,6 +117,7 @@ async function run() {
       assert.equal(await ev("window.nowadaysDesk?.hostHeaders"), undefined);
       assert.equal(await ev("fetch('/v1/extensions').then(r => r.status)"), 200);
       assert.equal((await fetch(base + '/v1/extensions')).status, 401);
+      await cmd('Emulation.setFocusEmulationEnabled', { enabled: true });
       await cmd('Emulation.setDeviceMetricsOverride', { width: 1440, height: 840, deviceScaleFactor: 1, mobile: false });
       await wait('innerWidth === 1440', '扩展页面宽屏尺寸');
       await ev(`window.slotReports = []; window.actionResults = []; window.addEventListener('message', e => {
@@ -256,11 +257,17 @@ async function run() {
       await ev(`document.querySelector('${play}').click(); document.querySelector('${select}').focus()`);
       const firstRole = await ev(`document.querySelector('${select}').options[0].value`);
       async function key(key, code) {
-        for (const type of ['keyDown','keyUp']) await cmd('Input.dispatchKeyEvent', {type, key, code:key,
-          windowsVirtualKeyCode:code, ...(key === 'Enter' && type === 'keyDown' ? {text:'\r'} : {})});
+        for (const type of ['keyDown','keyUp']) await cmd('Input.dispatchKeyEvent', {
+          type, key, code: key === ' ' ? 'Space' : key, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code,
+          ...(type === 'keyDown' && (key === 'Enter' || key === ' ') ? { text: key === 'Enter' ? '\r' : ' ' } : {}),
+        });
       }
-      if (firstRole === f.roleId) await key('Home',36); else await key('End',35);
-      await wait(`document.querySelector('${play}').textContent === '掷骰 · 让阿澄回应'`, '真实键盘切换陪玩角色');
+      assert.ok(await ev(`document.activeElement === document.querySelector('${select}')`), '角色选择器应获焦');
+      await key(' ', 32);
+      await wait(`document.querySelector('${select}').matches(':open')`, '键盘打开原生陪玩选择器');
+      if (firstRole === f.roleId) await key('ArrowUp', 38); else await key('ArrowDown', 40);
+      await key('Enter', 13);
+      await wait(`!document.querySelector('${select}').matches(':open') && document.querySelector('${play}').textContent === '掷骰 · 让阿澄回应'`, '真实键盘切换陪玩角色');
       await ev(`document.querySelector('${play}').focus()`);
       await key('Enter',13);
       await wait("window.diceDisplay === '骰点 1'", '当前微页显示宿主动作结果');
@@ -274,7 +281,11 @@ async function run() {
       await ev("document.querySelector('.share-slip aside > button:last-child').click()");
       const back = "[...document.querySelectorAll('.dialogue-role-button')].find(b=>b.textContent==='回到刚才的台面')";
       await wait('!!(' + back + ')','对话页台面书签');
-      await ev(back + '.click()');
+      await wait("document.querySelector('.dialogue-phone-log')?.textContent.includes('我看见这次的骰点了。')", '桌面通知打开对应手机消息');
+      await key('Escape', 27);
+      await wait("!document.querySelector('.dialogue-phone')", '关闭手机回到对话');
+      assert.ok(await ev(`(() => { const button = ${back}; button.focus(); return document.activeElement === button; })()`));
+      await key('Enter', 13);
       await wait("document.activeElement?.dataset.deskFile==='ui/page.html'", '回访之前的微页');
       console.log('默认主角色、合成点击零派发、真实点名普通角色、画面同步、单次共玩唤醒与默认窗口分享纸签通过');
       await clickAction('page','v1','increment',{ok:true,data:1});

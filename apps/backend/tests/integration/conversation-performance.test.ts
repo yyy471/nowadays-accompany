@@ -39,6 +39,7 @@ import {
   deferred,
   GatedChatModel,
   ScriptedChatModel,
+  setFaceToFace,
   withStorage,
   type Fixture,
 } from "../fixtures/conversation-fixture.js";
@@ -593,6 +594,7 @@ test("an interrupted reply finalizes its partial text into segments before the i
 test("a proactive share also stores segments and publishes them before completion", { timeout: 30_000 }, async () => {
   const fixture = createFixture([]);
   try {
+    setFaceToFace(fixture);
     const execution = withStorage(fixture, (storage) =>
       storage.business.createExecution({
         roleId: fixture.roleId,
@@ -624,6 +626,35 @@ test("a proactive share also stores segments and publishes them before completio
       ),
       ["message_segments", "message_completed"],
     );
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("未知相处状态下主动联系以手机消息送达，有可用差分也不标注或扣点", async () => {
+  const fixture = createFixture([]);
+  try {
+    const outfit = await importOutfit(fixture, "手机联系测试服饰", ["微笑"]);
+    fixture.app.services.roles.setState(fixture.roleId, { state: { outfitId: outfit.outfitId } });
+    fixture.app.services.autonomy.setBudget(fixture.roleId, { dailyLimit: 5, unlimited: false });
+    assert.equal(fixture.app.conversation.getWindowSceneState(fixture.roleId, fixture.windowId).state.contactPresence, undefined);
+    const before = fixture.app.services.autonomy.getBudget(fixture.roleId).usedPoints;
+    const execution = withStorage(fixture, (storage) => storage.business.createExecution({
+      roleId: fixture.roleId, windowId: fixture.windowId, triggerType: "autonomous",
+    }));
+    const shared = fixture.app.services.autonomy.shareMessage(fixture.roleId, {
+      content: "到家以后给我发条消息。",
+      executionId: execution.executionId,
+    });
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+    const detail = fixture.app.services.messages.get(fixture.roleId, shared.windowId, shared.messageId);
+    assert.equal(detail.message.channel, "phone");
+    assert.equal(detail.message.content, "到家以后给我发条消息。");
+    assert.deepEqual(detail.segments, []);
+    assert.deepEqual(executionEvents(fixture, execution.executionId).map((event) => event.event_type), ["message_completed"]);
+    assert.equal((fixture.model as ScriptedChatModel).requests.length, 0);
+    assert.equal(countTableRows(fixture, "model_calls"), 0);
+    assert.equal(fixture.app.services.autonomy.getBudget(fixture.roleId).usedPoints, before);
   } finally {
     await fixture.close();
   }
@@ -700,6 +731,7 @@ test("自主分享的标注从已提交服饰选择差分并忽略未知标识",
     });
   };
   try {
+    setFaceToFace(fixture);
     const black = await importOutfit(fixture, "黑白长裙", ["微笑", "侧目"]);
     ids.black = black.outfitId;
     ids.blackSprite = black.sprites[0]!.assetId;
@@ -816,6 +848,7 @@ test("SSE replays segments before completion and late annotations after it", { t
   ]);
   const controller = new AbortController();
   try {
+    setFaceToFace(fixture);
     const outfit = await importOutfit(fixture, "测试长裙", ["微笑"]);
     ids.outfit = outfit.outfitId;
     ids.sprite = outfit.sprites[0]!.assetId;
@@ -967,6 +1000,7 @@ test("自主分享的异步标注为推理和完整 JSON 保留有限输出空�
     });
   };
   try {
+    setFaceToFace(fixture);
     const outfit = await importOutfit(fixture, "日常", ["微笑"]);
     fixture.app.services.roles.setState(fixture.roleId, { state: { outfitId: outfit.outfitId } });
     fixture.app.services.autonomy.setBudget(fixture.roleId, { dailyLimit: 5, unlimited: false });
@@ -1265,6 +1299,7 @@ test("自主分享的句段保留提交时服饰，即使标注省略", { timeou
     });
   };
   try {
+    setFaceToFace(fixture);
     const black = await importOutfit(fixture, "黑白长裙", ["微笑"]);
     const white = await importOutfit(fixture, "白色针织裙", ["浅笑"]);
     ids.black = black.outfitId;
@@ -1389,6 +1424,7 @@ test("autonomous annotation respects the budget and records its model call", { t
     },
   ]);
   try {
+    setFaceToFace(fixture);
     const outfit = await importOutfit(fixture, "自主长裙", ["微笑"]);
     ids.outfit = outfit.outfitId;
     ids.sprite = outfit.sprites[0]!.assetId;
@@ -1529,6 +1565,7 @@ test("a failed annotation registration rolls back the autonomy point", { timeout
   const modelCallCount = (): number => countTableRows(fixture, "model_calls");
   const meteringCount = (): number => countTableRows(fixture, "call_metering");
   try {
+    setFaceToFace(fixture);
     const outfit = await importOutfit(fixture, "登记故障长裙", ["微笑"]);
     ids.outfit = outfit.outfitId;
     ids.sprite = outfit.sprites[0]!.assetId;
@@ -1635,6 +1672,7 @@ test("annotation with a missing model credential keeps points and call records u
   });
   appRoot = fixture.root;
   try {
+    setFaceToFace(fixture);
     const outfit = await importOutfit(fixture, "凭据缺失长裙", ["微笑"]);
     fixture.app.services.roles.setState(fixture.roleId, {
       state: { outfitId: outfit.outfitId },
@@ -1705,6 +1743,7 @@ test("an autonomous annotation failure after dispatch keeps its failed call and 
     },
   ]);
   try {
+    setFaceToFace(fixture);
     const outfit = await importOutfit(fixture, "派发失败长裙", ["微笑"]);
     fixture.app.services.roles.setState(fixture.roleId, {
       state: { outfitId: outfit.outfitId },

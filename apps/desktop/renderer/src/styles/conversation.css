@@ -1,7 +1,7 @@
 /* ds-allow-file: ds/color=5 — 对话提示线沿用已校准的昼夜印色 */
 /* 桌面对话演出页：左舞台、右对话栏，历史与设置以面板覆盖。 */
 .dialogue-host { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; }
-.dialogue-page {
+.dialogue-page, .dialogue-phone {
   --dlg-ink: var(--nd-semantic-color-text);
   --dlg-muted: var(--nd-semantic-color-text-muted);
   --dlg-canvas: var(--nd-semantic-color-canvas);
@@ -12,6 +12,8 @@
   --dlg-entry: var(--nd-semantic-color-entry);
   --dlg-pink: var(--nd-semantic-color-accent-decorative);
   --dlg-selection: var(--nd-semantic-color-selection);
+}
+.dialogue-page {
   --dlg-pane-inset: clamp(14px, 1.7vw, 24px);
   --dlg-cue-ink: #6A627B;
   --dlg-cue-line: rgba(106, 98, 123, 0.55);
@@ -639,3 +641,71 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
 .dialogue-message-reference-link:hover { color: var(--dlg-ink); border-color: var(--dlg-entry); }
 .dialogue-history-filters { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 2px 8px; }
 .dialogue-history-filters .dialogue-scene-chip[aria-pressed="true"] { border-color: var(--dlg-entry); color: var(--dlg-entry); }
+
+[data-ui-theme="xiacheng"].ui-modal-backdrop.dialogue-phone-backdrop { backdrop-filter: blur(9px); }
+[data-ui-theme="xiacheng"] .ui-modal-panel.dialogue-phone {
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 25rem);
+  height: min(44rem, 100dvh - 32px);
+  max-height: none;
+  overflow: hidden;
+  border: 3px solid color-mix(in srgb, var(--dlg-outline) 82%, var(--dlg-paper));
+  border-radius: var(--nd-semantic-radius-navigation);
+}
+[data-ui-theme="xiacheng"] .dialogue-phone .ui-modal-header {
+  align-items: center;
+  padding: var(--nd-primitive-space-4) var(--nd-primitive-space-5) var(--nd-primitive-space-2);
+}
+.dialogue-phone-title { display: flex; align-items: center; gap: var(--nd-primitive-space-2); }
+.dialogue-phone-title svg { flex: none; color: var(--dlg-entry); }
+.dialogue-phone-trigger { position: relative; display: inline-flex; }
+.dialogue-phone-unread {
+  position: absolute; inset: auto 0 0 auto; min-width: 15px; padding-inline: 3px;
+  border-radius: var(--nd-semantic-radius-round); background: var(--dlg-commit); color: var(--nd-semantic-color-on-solid);
+  font-size: var(--nd-semantic-type-caption-size); text-align: center; pointer-events: none;
+}
+[data-ui-theme="xiacheng"] .dialogue-phone .dialogue-phone-search {
+  min-height: var(--nd-semantic-size-control); width: auto; min-width: 0; flex-shrink: 0;
+  margin: 0 var(--nd-primitive-space-5) var(--nd-primitive-space-3);
+  border-radius: var(--nd-semantic-radius-round);
+}
+.dialogue-phone-log {
+  display: flex; flex-direction: column; gap: var(--nd-primitive-space-3); min-height: 0; flex: 1 1 auto;
+  overflow-y: auto; overscroll-behavior: contain; padding: var(--nd-primitive-space-3) var(--nd-primitive-space-5);
+  background: color-mix(in srgb, var(--dlg-canvas) 45%, var(--dlg-paper));
+  border-block: 1px solid var(--dlg-rule);
+}
+.dialogue-phone-older { align-self: center; }
+.dialogue-phone-note { margin: auto; align-self: center; color: var(--dlg-muted); font-size: var(--nd-semantic-type-caption-size); }
+.dialogue-phone-message {
+  align-self: flex-start; max-width: 92%; min-width: 0; padding: var(--nd-primitive-space-3);
+  border: 1px solid var(--dlg-rule); border-radius: var(--nd-semantic-radius-field);
+  border-end-start-radius: var(--nd-semantic-radius-tick); background: var(--dlg-paper);
+}
+.dialogue-phone-message[data-sender="user"] {
+  align-self: flex-end;
+  border-end-start-radius: var(--nd-semantic-radius-field);
+  border-end-end-radius: var(--nd-semantic-radius-tick);
+  background: color-mix(in srgb, var(--dlg-paper) 66%, var(--dlg-selection));
+}
+.dialogue-phone-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.dialogue-phone-message-meta {
+  display: flex; justify-content: space-between; align-items: center; gap: var(--nd-primitive-space-3);
+  color: var(--dlg-muted); font-size: var(--nd-semantic-type-caption-size);
+}
+.dialogue-phone-message blockquote { margin: 0 0 var(--nd-primitive-space-2); padding-inline-start: var(--nd-primitive-space-2); border-inline-start: 2px solid var(--dlg-entry); color: var(--dlg-muted); }
+.dialogue-phone-compose {
+  display: grid; gap: var(--nd-primitive-space-2); padding: var(--nd-primitive-space-3) var(--nd-primitive-space-5);
+  max-height: 48%; overflow-y: auto; flex: none;
+}
+[data-ui-theme="xiacheng"] .dialogue-phone .ui-textarea { min-height: 3.4rem; max-height: 7rem; }
+.dialogue-phone-actions, .dialogue-phone-quote { display: flex; align-items: center; justify-content: space-between; gap: var(--nd-primitive-space-2); }
+.dialogue-phone-quote span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.dialogue-phone-compose ul { display: grid; gap: var(--nd-primitive-space-1); padding: 0; margin: 0; list-style: none; }
+.dialogue-phone-compose li { display: flex; align-items: center; justify-content: space-between; gap: var(--nd-primitive-space-2); overflow-wrap: anywhere; }
+@media (max-height: 520px) {
+  [data-ui-theme="xiacheng"] .dialogue-phone .ui-modal-header { padding-block-start: var(--nd-primitive-space-2); }
+  [data-ui-theme="xiacheng"] .dialogue-phone .dialogue-phone-search { margin-block-end: var(--nd-primitive-space-2); }
+  .dialogue-phone-compose { max-height: 57%; padding-block: var(--nd-primitive-space-2); }
+}

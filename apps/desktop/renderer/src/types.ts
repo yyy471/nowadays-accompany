@@ -7,6 +7,7 @@ export interface RoleListItem {
   status: string;
   initError: string | null;
   defaultWindowId?: string | null;
+  definitionRevision?: number | null;
   /** 后端标记的主角色席位；普通角色为 false。 */
   isBuiltin?: boolean;
   builtinKey?: string | null;
@@ -24,6 +25,88 @@ export interface RoleDetail {
   bio?: string;
 }
 export interface RoleStateResponse { state: Record<string, unknown>; stateVersion: number; updatedAt: string }
+
+export type StageNarrationPov = 'auto' | 'first_person' | 'third_person';
+
+export interface StageTransitionRule {
+  toStageId: string;
+  trigger: string;
+  exclude?: string;
+}
+
+export interface StageExampleItem {
+  turns?: Array<{ speaker: 'user' | 'assistant'; content: string }>;
+  title?: string;
+  category?: string;
+  user: string;
+  assistant: string;
+}
+
+export interface StageExtraSection {
+  title: string;
+  content: string;
+}
+
+export interface StageCardItem {
+  stageId: string;
+  order: number;
+  title: string;
+  pov?: StageNarrationPov;
+  profile: string;
+  appearance?: string;
+  behavior?: string;
+  boundary?: string;
+  extraSections?: StageExtraSection[];
+  style?: string;
+  phoneVoiceHint?: string;
+  examples: StageExampleItem[];
+  transitions: StageTransitionRule[];
+  terminalNote?: string;
+  authorNotes?: string;
+}
+
+export interface StageCardGreeting {
+  id: string;
+  title: string;
+  content: string;
+  stageId?: string;
+}
+
+export interface NowadaysStageCardSet {
+  spec: 'nowadays.stage-card-bundle/v1';
+  name: string;
+  englishName?: string;
+  bio?: string;
+  defaultStageId: string;
+  defaultPov?: StageNarrationPov;
+  stages: StageCardItem[];
+  greetings: StageCardGreeting[];
+}
+
+export interface RoleCardPortraitPreview {
+  fileName: string;
+  mediaType: string;
+  width: number;
+  height: number;
+  dataBase64: string;
+}
+
+export interface RoleCardParsePreview {
+  detectedFormat: 'nowadays_json' | 'structured_markdown' | 'sillytavern_v2_v3' | 'sillytavern_png' | 'plain_markdown';
+  stageCardSet: NowadaysStageCardSet;
+  summaryText: string;
+  worldbooks: Array<Record<string, unknown>>;
+  worldbookPreview: { worldbook: { name: string; entries: Array<Record<string, unknown>> }; importedEntries: number } | null;
+  portrait: RoleCardPortraitPreview | null;
+  warnings: string[];
+}
+
+export interface RoleCardCommitResult {
+  role: RoleDetail;
+  warnings: string[];
+  importedWorldbookCount: number;
+  portraitOutfitId: string | null;
+}
 export interface OutfitAsset { assetId: string; outfitId: string; usage: 'home' | 'sprite'; fileName: string; displayName: string; mediaType: string; relativePath: string; createdAt: string; isPreset?: boolean }
 export interface Outfit { outfitId: string; roleId: string; name: string; description: string | null; imagePrompt?: string | null; home: OutfitAsset | null; sprites: OutfitAsset[]; createdAt: string; updatedAt: string; isPreset?: boolean; presetKey?: string | null }
 export function appearanceAssetUrl(roleId: string, assetId: string): string {

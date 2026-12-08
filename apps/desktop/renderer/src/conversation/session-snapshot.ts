@@ -100,7 +100,12 @@ export function buildSnapshot(
       upcoming = all.slice(pending.shown);
     }
   }
-  const currentRow = current.current ?? lastRowOf(rows);
+  const sceneRows = rows.filter(row => row.channel !== 'phone');
+  const phoneMessages = historyMessages.filter(row => row.channel === 'phone');
+  const pendingChannel = current.pending?.channel ?? current.pending?.messageRecord?.channel
+    ?? current.messages.get(current.pending?.submittedMessageId ?? '')?.record.channel;
+  const phoneFailed = current.failedReply !== null && current.messages.get(current.failedReply.messageId)?.record.channel === 'phone';
+  const currentRow = current.current?.channel !== 'phone' ? current.current ?? lastRowOf(sceneRows) : lastRowOf(sceneRows);
   // 历史分页可能在实时事件之后返回，按任务创建时间决定哪张属于最新版本。
   const scenes = [...current.scenes.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
     .map(task => sceneView(task, segmentsByMessage, roleId))
@@ -119,8 +124,15 @@ export function buildSnapshot(
   const currentWindow = current.windows.find(item => item.windowId === current.windowId);
   return {
     latestSceneTarget: current.sceneImagesAvailable ? latestSceneTarget(visibleEntries, excluded) : null,
-    messages: rows,
-    activeId: current.pending === null ? null : (current.pending.replyMessageId ?? '__reply__'),
+    messages: sceneRows,
+    phoneMessages,
+    phonePending: pendingChannel === "phone",
+    phoneHasOlder: current.phoneBefore !== null,
+    phoneLoadingOlder: current.phoneLoading,
+    phoneError: current.phoneError,
+    phoneLiveText: pendingChannel === "phone" ? current.pending?.phoneText : undefined,
+    phoneFailed,
+    activeId: current.pending === null || pendingChannel === "phone" ? null : (current.pending.replyMessageId ?? '__reply__'),
     canAdvance: current.pending !== null && current.pending.shown < current.pending.segments.length,
     current: currentRow,
     error: current.pending?.error || current.error,
@@ -130,7 +142,7 @@ export function buildSnapshot(
     sceneRequestErrors: new Map(current.sceneRequestErrors),
     availableRounds,
     upcoming,
-    awaiting: current.pending !== null && current.pending.segments.length === 0,
+    awaiting: pendingChannel !== "phone" && current.pending !== null && current.pending.segments.length === 0,
     roleId,
     connection: current.connection,
     loading: current.loading,
@@ -139,7 +151,7 @@ export function buildSnapshot(
     windows: current.windows,
     hasOlder: current.nextBefore !== null,
     loadingOlder: current.loadingOlder,
-    historyMessages,
+    historyMessages: historyMessages.filter(row => row.channel !== "phone"),
     historyLoading: current.historyLoading,
     historyComplete: current.historyBefore === null,
     historyError: current.historyError,
@@ -147,11 +159,11 @@ export function buildSnapshot(
     waitKind: current.wait?.kind ?? null,
     dialogueMode: currentWindow?.dialogueMode ?? 'chat',
     storyAutoContinue: currentWindow?.storyAutoContinue ?? false,
-    submission: current.pending?.submissionKind ? {
+    submission: current.pending?.submissionKind && pendingChannel !== "phone" ? {
       kind: current.pending.submissionKind,
       awaitingReceipt: current.pending.awaitingSubmission,
     } : null,
-    failedReply: current.failedReply,
+    failedReply: phoneFailed ? null : current.failedReply,
     storyRetry: current.storyRetry,
     pendingReceipt: current.pending?.receiptSummary,
     pendingStage: current.pending?.stage,
@@ -163,7 +175,22 @@ export function buildSnapshot(
       visibleEntries.map(entry => entry.record),
       current.pending !== null || regenerating
     ),
-    sceneStateRevision: current.sceneStateRevision
+    sceneStateRevision: current.sceneStateRevision,
+    canSwitchOpening:
+      current.pending === null &&
+      current.wait === null &&
+      current.storyRetry === null &&
+      current.openingLocked !== true &&
+      current.nextBefore === null &&
+      !visibleEntries.some(
+        entry =>
+          entry.record.sender === 'user' ||
+          (entry.record.sender === 'assistant' && entry.record.isOpening !== true),
+      ),
+    activeOpeningContent:
+      visibleEntries.find(
+        entry => entry.record.sender === 'assistant' && entry.record.isOpening === true,
+      )?.record.content ?? null,
   };
 }
 
@@ -179,7 +206,7 @@ export function hydratePage(ctx: SessionContext, page: MessagePageView): void {
   const submissionRecord = ctx.submissions.current.get(submissionKey);
   if (submissionRecord !== undefined && isSubmissionConfirmed(submissionRecord, page.items)) {
     ctx.submissions.current.delete(submissionKey);
-    current.confirmedDraft = {
+    if (submissionRecord.channel !== "phone") current.confirmedDraft = {
       content: submissionRecord.content,
       sequence: ++ctx.draftConfirmationSequence.current
     };
@@ -198,6 +225,7 @@ export function hydratePage(ctx: SessionContext, page: MessagePageView): void {
         replyCreatedAt: message.createdAt,
         submittedMessageId: page.awaitingReply?.messageId ?? null,
         messageRecord: message,
+        ...(message.channel === "phone" ? { channel: "phone" as const, phoneText: activeReply.text } : {}),
         segments,
         shown: segments.length,
         terminal: null,
@@ -218,6 +246,7 @@ export function hydratePage(ctx: SessionContext, page: MessagePageView): void {
       submittedMessageId: page.awaitingReply.messageId, awaitingSubmission: false, awaitingExecution: false };
   }
   current.sceneImagesAvailable = Array.isArray(page.sceneImages);
+  current.openingLocked = Boolean(page.openingLocked);
   // DL-204：最新轮能力随页面快照更新；旧服务端缺省时保留 null 并走本地推导。
   current.latestTurn = page.latestTurn ?? null;
   if (current.pending && page.awaitingReply?.receiptSummary) current.pending.receiptSummary = page.awaitingReply.receiptSummary;
@@ -248,7 +277,10 @@ export function mergeTerminalReply(ctx: SessionContext): void {
   const pending = current.pending;
   if (pending === null) return;
   current.pending = null;
-  if (pending.error) current.error = pending.error;
+  if (pending.error) {
+    if (pending.channel === "phone") current.phoneError = pending.error;
+    else current.error = pending.error;
+  }
   if (pending.replyMessageId === null) return;
   const record = syntheticReplyRecord(pending, nextMessageSequence([...current.messages.values()].map(item => item.record)));
   current.messages.set(pending.replyMessageId, {

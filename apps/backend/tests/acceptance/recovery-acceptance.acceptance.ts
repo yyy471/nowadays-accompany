@@ -145,7 +145,7 @@ if (process.argv[2] === "--worker") {
 
   await probe("A02-budget-pause-restart-disabled-original-chain", async () => {
     const clock = { value: new Date(clockStart) };
-    const first = new ScriptedChatModel([tool("diary_write", { content: "额度暂停后继续原任务" })]);
+    const first = new ScriptedChatModel([tool("memory_write", { action: "diary", content: "额度暂停后继续原任务" })]);
     const fixture = createFixtureWithModel(first, { now: () => clock.value });
     let restored: BackendApp | undefined;
     try {
@@ -160,7 +160,7 @@ if (process.argv[2] === "--worker") {
       fixture.app.services.autonomy.setBudget(fixture.roleId, { dailyLimit: 8, unlimited: false });
       await fixture.app.close();
       clock.value = new Date("2026-11-05T00:00:01.000Z");
-      const model = new ScriptedChatModel([tool("diary_write", { content: "原任务恢复后只写一次" }), done()]);
+      const model = new ScriptedChatModel([tool("memory_write", { action: "diary", content: "原任务恢复后只写一次" }), done()]);
       restored = reopen(fixture, model, () => clock.value);
       await waitUntil(() => model.requests.length > 0);
       await restored.conversation.waitForIdle(fixture.roleId);
@@ -256,7 +256,7 @@ if (process.argv[2] === "--worker") {
 
   await probe("A07-ended-budget-paused-task-stays-ended-after-restart", async () => {
     const clock = { value: new Date(clockStart) };
-    const fixture = createFixtureWithModel(new ScriptedChatModel([tool("diary_write", { content: "不应写出的日记" })]), { now: () => clock.value });
+    const fixture = createFixtureWithModel(new ScriptedChatModel([tool("memory_write", { action: "diary", content: "不应写出的日记" })]), { now: () => clock.value });
     let restored: BackendApp | undefined;
     try {
       fixture.app.services.autonomy.setBudget(fixture.roleId, { dailyLimit: 1, unlimited: false });

@@ -106,6 +106,7 @@ interface WindowContextStateRow {
 }
 
 interface CommittedMessageRow {
+  channel: "scene" | "phone";
   message_id: string;
   window_id: string;
   sender: "user" | "assistant";
@@ -188,15 +189,19 @@ function listCommittedPublicMessages(
   fromSequence: number,
   pendingIds: ReadonlySet<string>,
 ): ConversationMessageView[] {
+  const firstPending = pendingIds.size === 0 ? null : db.prepare(
+    "SELECT MIN(sequence) AS sequence FROM messages WHERE window_id = ? AND message_id IN (SELECT value FROM json_each(?))",
+  ).get(windowId, JSON.stringify([...pendingIds])) as { sequence: number | null };
   const rows = db
     .prepare(
-      `SELECT message_id, window_id, sender, content, status, sequence, created_at
+      `SELECT message_id, window_id, sender, content, status, sequence, created_at, channel
        FROM messages
        WHERE window_id = ? AND status != 'generating' AND deleted_at IS NULL
          AND sequence >= ?
+         AND (sender <> 'user' OR processed_by_execution_id IS NOT NULL OR sequence < ?)
        ORDER BY sequence ASC`,
     )
-    .all(windowId, fromSequence) as CommittedMessageRow[];
+    .all(windowId, fromSequence, firstPending?.sequence ?? Number.MAX_SAFE_INTEGER) as CommittedMessageRow[];
   const filtered = rows.filter((row) => !pendingIds.has(row.message_id));
   const attachmentsByMessage = new MessageAttachmentStore(db, roleId).listViewsForMessages(
     filtered.map((row) => row.message_id),
@@ -211,6 +216,7 @@ function listCommittedPublicMessages(
       messageId: row.message_id,
       windowId: row.window_id,
       sender: row.sender,
+      channel: row.channel,
       content: row.content,
       status: row.status,
       sequence: row.sequence,
@@ -262,8 +268,8 @@ export function alignKeepStartIndex(
   const isTurnStart = (message: ConversationMessageView | undefined): boolean =>
     message !== undefined &&
     (message.sender === "user" || continuationMessageIds?.has(message.messageId) === true);
-  // 优先向前微调到当前交互起点，仅在最近 targetKeep 条范围内回溯。
-  const lowerBound = Math.max(0, index - targetKeep);
+  // 优先向前微调到当前交互起点，仅在最近 targetKeep 条范围内回溯；下界 >= 1 确保前向压缩不会退回 index=0（B-03）。
+  const lowerBound = Math.max(1, index - targetKeep);
   for (let cursor = index; cursor >= lowerBound; cursor -= 1) {
     if (isTurnStart(messages[cursor])) return cursor;
   }
@@ -344,15 +350,20 @@ export function selectCycleHistory(
       ? messages.filter((item) => item.sequence > state!.cycleStartSequence).length
       : Math.max(0, messages.length - baseMessages);
 
+  // token 压力提前整理且消息数未超 baseMessages 时，缩减保留上限以保证 > 6 条历史可被腾挪（B-03）。
+  const effectiveKeep =
+    forceEarlyCompaction && messages.length <= baseMessages
+      ? Math.max(6, Math.floor(messages.length / 2))
+      : baseMessages;
   const shouldCompact =
     (newMessagesCount >= triggerNewMessages || forceEarlyCompaction) &&
-    messages.length > baseMessages;
+    messages.length > effectiveKeep;
 
   let compaction: ProposedWindowCompaction | null = null;
   if (shouldCompact) {
     const keepIndex = alignKeepStartIndex(
       messages,
-      baseMessages,
+      effectiveKeep,
       continuationMessageIds,
     );
     if (keepIndex > 0) {

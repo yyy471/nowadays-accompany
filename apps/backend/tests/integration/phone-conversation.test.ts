@@ -1,0 +1,271 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import { findAgentEvidence } from "../../src/application/conversation/conversation-history.js";
+import { serializeModelRequest } from "../../src/model/protocol-serializers.js";
+import { listen } from "../../src/bootstrap/app.js";
+import { ModelRequestFailedError } from "../../src/domain/errors.js";
+import { SceneLedgerStore } from "../../src/storage/conversation/scene-ledger-store.js";
+import { phoneSpeech } from "../../src/domain/phone-speech.js";
+import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
+import { createFixtureWithModel, deferred, ScriptedChatModel, withStorage } from "../fixtures/conversation-fixture.js";
+import type { ModelEvent, ModelPort, ModelRequest } from "../../src/domain/model.js";
+
+const serialize = (request: ModelRequest) => serializeModelRequest("openai-chat", "https://offline.invalid/v1", request);
+
+const reply = (text: string): ModelEvent[] => [
+  { type: "text_delta", text },
+  { type: "completed", stopReason: "stop" },
+];
+
+test("手机与现场同窗存储，历史先按渠道分页，手机不会发布舞台内容", async () => {
+  let phoneQuestionId = "";
+  const model = new ScriptedChatModel([
+    request => {
+      assert.doesNotMatch(serialize(request), /\[短信\]/u);
+      assert.ok(request.messages.some(message => message.source?.currentUserRequest && message.source.messageChannel === "scene"));
+      return reply("稍后我把地址发你的手机。");
+    },
+    request => {
+      const wire = serialize(request);
+      assert.match(wire, /\[短信\]\\n你到哪了？/u);
+      assert.match(wire, /区分当面说过与短信写过/u);
+      assert.doesNotMatch(wire, /\[短信\]\\n稍后我把地址/u);
+      assert.ok(request.messages.some(message => message.source?.currentUserRequest && message.source.messageChannel === "phone"));
+      assert.ok(request.messages.some(message => message.content.includes("稍后我把地址发你的手机。")));
+      return reply("（她低头打字）我刚到车站（东门）。 *抬头* <think>检查位置</think> [[nd:outfit=便服]]");
+    },
+    request => {
+      assert.ok(request.messages.some(message => message.content.includes("我刚到车站（东门）。")));
+      assert.match(serialize(request), /\[短信\]\\n我刚到车站（东门）。/u);
+      assert.doesNotMatch(serialize(request), /\[短信\]\\n又见面了/u);
+      return [
+        { type: "tool_call", callId: "find-phone", name: "history_lookup", arguments: { kind: "message", query: "你到哪了", scope: "user_quote" } },
+        { type: "completed", stopReason: "tool_calls" },
+      ];
+    },
+    request => {
+      const result = request.messages.at(-1);
+      assert.equal(result?.role, "tool");
+      assert.match(result.content, /"channel":"phone"/u);
+      assert.match(result.content, /"snippet":"你到哪了？"/u);
+      return [
+        { type: "tool_call", callId: "read-phone", name: "history_lookup", arguments: { kind: "message", id: phoneQuestionId, offset: 1 } },
+        { type: "completed", stopReason: "tool_calls" },
+      ];
+    },
+    request => {
+      const result = request.messages.at(-1);
+      assert.equal(result?.role, "tool");
+      assert.match(result.content, /"channel":"phone"/u);
+      assert.match(result.content, /"content":"到哪了？","offset":1/u);
+      return reply("收到，我们在东门见。");
+    },
+  ]);
+  const fixture = createFixtureWithModel(model);
+  try {
+    const port = await listen(fixture.app.server, 0, "127.0.0.1");
+    const url = `http://127.0.0.1:${port}/v1/roles/${fixture.roleId}/windows/${fixture.windowId}/messages`;
+    const send = (content: string, channel: "scene" | "phone", submissionId = randomUUID()) => fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ content, channel, submissionId }),
+    });
+    assert.equal((await send("在现场约好稍后发地址。", "scene")).status, 201);
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+    const submission = randomUUID();
+    const firstPhone = await send("你到哪了？", "phone", submission);
+    assert.equal(firstPhone.status, 201);
+    const firstPhoneItem = await firstPhone.json() as { message: { messageId: string; channel: string; windowId: string } };
+    phoneQuestionId = firstPhoneItem.message.messageId;
+    assert.equal(firstPhoneItem.message.channel, "phone");
+    assert.equal(firstPhoneItem.message.windowId, fixture.windowId);
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+    assert.equal((await send("你到哪了？", "phone", submission)).status, 200);
+    assert.equal((await send("你到哪了？", "scene", submission)).status, 409);
+    assert.equal((await send("又见面了，收到短信了吗？", "scene")).status, 201);
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+    const response = await fetch(`${url}?channel=phone&limit=1`);
+    assert.equal(response.status, 200);
+    const parsed = await response.json() as { items: Array<{ channel: string; content: string; sender: string }>; nextBefore: number; segments: unknown[] };
+    assert.deepEqual(parsed.items.map(item => [item.channel, item.sender, item.content]), [["phone", "assistant", "我刚到车站（东门）。"]]);
+    assert.deepEqual(parsed.segments, []);
+    const older = await fetch(`${url}?channel=phone&limit=1&before=${parsed.nextBefore}`);
+    const before = await older.json() as { items: Array<{ channel: string; content: string }> };
+    assert.deepEqual(before.items.map(item => [item.channel, item.content]), [["phone", "你到哪了？"]]);
+    const scene = await fetch(`${url}?channel=scene&limit=20`);
+    const sceneBody = await scene.json() as { items: Array<{ channel: string; content: string }> };
+    assert.ok(sceneBody.items.every(item => item.channel === "scene"));
+    assert.ok(sceneBody.items.some(item => item.content.includes("收到，我们在东门见。")));
+    const rebuilt = withStorage(fixture, ({ business }) => findAgentEvidence(business.db, {
+      roleId: fixture.roleId, windowId: fixture.windowId, taskId: null, scope: "window",
+    }, phoneQuestionId, [], false));
+    assert.deepEqual(rebuilt.map(message => [message.content, message.source?.messageChannel]), [["你到哪了？", "phone"]]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("同窗待办只领取连续同渠道消息，切换频道不会并进同一轮", async () => {
+  const fixture = createFixtureWithModel(new ScriptedChatModel([]));
+  try {
+    withStorage(fixture, storage => {
+      for (const [content, channel] of [["A", "scene"], ["B", "phone"], ["C", "phone"], ["D", "scene"]] as const) {
+        storage.business.submitMessage(fixture.roleId, fixture.windowId, { content, channel, sourcePlatform: "nowadays", submissionId: randomUUID() });
+      }
+      const store = new ConversationStore(storage.business.db, fixture.roleId);
+      const begun = store.beginExecution({ windowId: fixture.windowId });
+      assert.deepEqual(begun?.messages.map(row => row.content), ["A"]);
+      assert.ok(begun);
+      store.commitConversation({ executionId: begun.execution.executionId, content: "A 回信", statePatch: {}, countsAsConversationRound: false });
+      const phone = store.beginExecution({ windowId: fixture.windowId });
+      assert.deepEqual(phone?.messages.map(row => row.content), ["B", "C"]);
+      assert.ok(phone);
+      assert.equal(store.getExecutionChannel(phone.execution.executionId), "phone");
+      assert.equal(store.getExecutionStoryContext(phone.execution.executionId).dialogueMode, "chat");
+      store.commitConversation({ executionId: phone.execution.executionId, content: "BC 回信", statePatch: {}, countsAsConversationRound: false });
+      assert.deepEqual(store.beginExecution({ windowId: fixture.windowId })?.messages.map(row => row.content), ["D"]);
+    });
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("未完成的短信可由实际发送的新短信中断，半截舞台标记没有入库", async () => {
+  const started = deferred<void>();
+  const finishOld = deferred<void>();
+  let calls = 0;
+  const model: ModelPort = {
+    async *stream(_request: ModelRequest): AsyncIterable<ModelEvent> {
+      if (++calls === 1) {
+        yield { type: "text_delta", text: "（她低头打字" };
+        started.resolve();
+        await finishOld.promise;
+        yield { type: "text_delta", text: "）旧消息。" };
+      } else {
+        yield { type: "text_delta", text: "收到第二条。" };
+      }
+      yield { type: "completed", stopReason: "stop" };
+    },
+  };
+  const fixture = createFixtureWithModel(model);
+  try {
+    const submit = (content: string) => fixture.app.conversation.submitMessage(fixture.roleId, fixture.windowId, {
+      content, channel: "phone", sourcePlatform: "nowadays", submissionId: randomUUID(),
+    });
+    submit("第一条");
+    await started.promise;
+    submit("第二条");
+    finishOld.resolve();
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+    const page = fixture.app.services.messages.list(fixture.roleId, fixture.windowId, 0, 20, null, "all", "phone");
+    assert.deepEqual(page.items.map(item => item.content), ["第一条", "第二条", "收到第二条。"]);
+  } finally {
+    finishOld.resolve();
+    await fixture.close();
+  }
+});
+
+test("短信验收保留自然括号与口语间距", () => {
+  assert.equal(phoneSpeech("（她低头打字）我刚到车站（东门）。"), "我刚到车站（东门）。");
+  assert.equal(phoneSpeech("Good. See you at 7 (east entrance)!"), "Good. See you at 7 (east entrance)!");
+});
+
+test("短信失败原位补答沿用角色、窗口、原提交和渠道", async () => {
+  const fixture = createFixtureWithModel(new ScriptedChatModel([
+    () => { throw new ModelRequestFailedError("离线测试：模型请求无效", { reason: "request_rejected", httpStatus: 400 }); },
+    reply("短信重试已送达。"),
+  ]));
+  try {
+    const result = fixture.app.conversation.submitMessage(fixture.roleId, fixture.windowId, {
+      content: "等你短信回复", channel: "phone", sourcePlatform: "nowadays", submissionId: randomUUID(),
+    });
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+    const failed = fixture.app.services.messages.list(fixture.roleId, fixture.windowId, 0, 20).failedReply;
+    assert.ok(failed);
+    fixture.app.conversation.retryFailedReply(fixture.roleId, fixture.windowId, result.message.messageId, failed.executionId);
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+    const recovered = fixture.app.services.messages.list(fixture.roleId, fixture.windowId, 0, 20, null, "all", "phone");
+    assert.deepEqual(recovered.items.map(item => [item.sender, item.channel, item.content]), [
+      ["user", "phone", "等你短信回复"], ["assistant", "phone", "短信重试已送达。"],
+    ]);
+    assert.equal(recovered.items[0]?.messageId, result.message.messageId);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("主动联系遵循相处状态，旧账本与明确分开走短信，面对面沿用现场", async () => {
+  const fixture = createFixtureWithModel(new ScriptedChatModel([]));
+  try {
+    const executionId = withStorage(fixture, (storage) => {
+      storage.business.submitMessage(fixture.roleId, fixture.windowId, {
+        content: "准备主动联系", sourcePlatform: "nowadays", submissionId: randomUUID(),
+      });
+      const store = new ConversationStore(storage.business.db, fixture.roleId);
+      const begun = store.beginExecution({ windowId: fixture.windowId });
+      assert.ok(begun);
+      store.commitConversation({ executionId: begun.execution.executionId, content: "约定完成。", statePatch: {}, countsAsConversationRound: false });
+      return begun.execution.executionId;
+    });
+    const share = (content: string) => {
+      const result = fixture.app.services.autonomy.shareMessage(fixture.roleId, { content, executionId });
+      assert.equal(result.windowId, fixture.windowId);
+      return withStorage(fixture, ({ business }) =>
+        new ConversationStore(business.db, fixture.roleId).getMessageDetail(fixture.windowId, result.messageId)
+      );
+    };
+    const updatePresence = (contactPresence: "apart" | "face_to_face") => withStorage(fixture, ({ business }) => {
+      const ledger = new SceneLedgerStore(business.db, fixture.roleId);
+      const current = ledger.getWindowState(fixture.windowId, "chat");
+      ledger.saveWindowState({
+        windowId: fixture.windowId, state: { ...current.state, contactPresence }, expectedVersion: current.version, now: new Date().toISOString(),
+      });
+    });
+    const unknown = share("（她从窗边退开）我晚些就到。");
+    assert.equal(unknown.message.channel, "phone");
+    assert.equal(unknown.message.content, "我晚些就到。");
+    assert.deepEqual(unknown.segments, []);
+    assert.equal(withStorage(fixture, ({ business }) =>
+      new SceneLedgerStore(business.db, fixture.roleId).getWindowState(fixture.windowId, "chat").state.contactPresence
+    ), undefined);
+
+    updatePresence("apart");
+    assert.equal(share("我到了，来东门吧。").message.channel, "phone");
+    updatePresence("face_to_face");
+    const faceToFace = share("“你好。”");
+    assert.equal(faceToFace.message.channel, "scene");
+    assert.ok(faceToFace.segments.length);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("窗口历史压缩时保留被移出近期区间的短信来源", async () => {
+  const compacting: ModelRequest[] = [];
+  const model: ModelPort = {
+    async *stream(request): AsyncIterable<ModelEvent> {
+      if (request.system.includes("输出纯文本中文滚动摘要")) {
+        compacting.push(request);
+        yield* reply("用户通过短信约定在东门碰面。");
+      } else {
+        yield* reply("好，我记住了。");
+      }
+    },
+  };
+  const fixture = createFixtureWithModel(model, { windowCycle: { baseMessages: 4, triggerNewMessages: 2 } });
+  try {
+    for (const [content, channel] of [["在东门碰面", "phone"], ["先去书店", "scene"], ["现场再说", "scene"]] as const) {
+      fixture.app.conversation.submitMessage(fixture.roleId, fixture.windowId, {
+        content, channel, sourcePlatform: "nowadays", submissionId: randomUUID(),
+      });
+      await fixture.app.conversation.waitForIdle(fixture.roleId);
+      await fixture.app.conversation.waitForWindowCompactions(fixture.roleId);
+    }
+    assert.equal(compacting.length, 1);
+    assert.match(compacting[0]?.messages[0]?.content ?? "", /用户·短信\]: 在东门碰面/u);
+    assert.match(compacting[0]?.messages[0]?.content ?? "", /角色·短信\]: 好，我记住了。/u);
+  } finally {
+    await fixture.close();
+  }
+});

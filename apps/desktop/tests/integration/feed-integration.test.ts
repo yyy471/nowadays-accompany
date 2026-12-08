@@ -142,7 +142,7 @@ test("直接对话真实行动与非分享自主活动均可经 HTTP 接入 load
   const model = new ScriptedChatModel([
     // 轮次1-2：非分享自主活动（自由生活：写日记 + 更新状态，均进入动态）
     [
-      { type: "tool_call", callId: "auto-d-1", name: "diary_write", arguments: { content: "# 独自喝茶\n整理了一下书签。" } },
+      { type: "tool_call", callId: "auto-d-1", name: "memory_write", arguments: { action: "diary", content: "# 独自喝茶\n整理了一下书签。" } },
       { type: "tool_call", callId: "auto-s-1", name: "state_update", arguments: { patch: { mood: "独处很放松" } } },
       { type: "completed", stopReason: "tool_calls" },
     ],
@@ -152,7 +152,7 @@ test("直接对话真实行动与非分享自主活动均可经 HTTP 接入 load
     ],
     // 轮次3-4：直接对话真实行动（写日记 + 调整近况：仅日记入动态，对话状态更新不入动态）
     [
-      { type: "tool_call", callId: "d-1", name: "diary_write", arguments: { content: "# 今晚微风\n出门走了一圈，心情放松。" } },
+      { type: "tool_call", callId: "d-1", name: "memory_write", arguments: { action: "diary", content: "# 今晚微风\n出门走了一圈，心情放松。" } },
       { type: "tool_call", callId: "s-1", name: "state_update", arguments: { patch: { mood: "充实的一天" } } },
       { type: "completed", stopReason: "tool_calls" },
     ],

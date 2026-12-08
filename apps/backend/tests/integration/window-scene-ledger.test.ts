@@ -370,13 +370,13 @@ test("首轮全量写入与次轮增量合并：正文零残留、Layer 4 仅一
     const firstRequest = requests[0]!;
     const secondRequest = requests[1]!;
 
-    // Layer 1 长期稳定前缀跨轮逐字节一致，场景材料只在 Layer 4。
+    // Layer 1/2 稳定系统块跨轮逐字节一致，账本实时快照仅在 Layer 4。
     assert.equal(secondRequest.system, firstRequest.system);
     assert.equal(firstRequest.system.includes("【当前场景账本"), false);
     assert.equal(secondRequest.system.includes("【当前场景账本"), false);
-    // 空账本首轮提示初始化；次轮注入唯一一份最新快照。
+    // 空账本首轮在 turnContext 提示初始化；静态 [[nd:scene]] 示例位于 sessionStable（request.system）。
     assert.match(firstRequest.turnContext ?? "", /尚未初始化/);
-    const promptExample = parseInlineSceneTags(firstRequest.turnContext ?? "");
+    const promptExample = parseInlineSceneTags(firstRequest.system);
     assert.equal(promptExample.invalidCount, 0);
     assert.equal(promptExample.patches.length, 1, "账本示例必须通过实际流式解析器");
     assert.equal(promptExample.patches[0]?.timeAndScene?.location, "书房");
@@ -384,8 +384,8 @@ test("首轮全量写入与次轮增量合并：正文零残留、Layer 4 仅一
     assert.deepEqual(promptExample.patches[0]?.roleAttire, {
       state: "modified", effectiveClothing: "仍穿白衬衫", hairAndBodyDelta: "已扎高马尾",
     });
-    assert.match(firstRequest.turnContext ?? "", /未变时省略 appearanceDelta/);
-    assert.equal(promptExample.patches[0]?.changeFlags?.locationChanged, true);
+    assert.match(firstRequest.system, /未变时省略 appearanceDelta/);
+    assert.equal(promptExample.patches[0]?.changeFlags, undefined, "B-05 示例不再教模型手动输出 changeFlags");
     const secondTurn = secondRequest.turnContext ?? "";
     assert.equal(
       secondTurn.split("【当前场景账本（最新一份，仅此一份）】").length - 1,

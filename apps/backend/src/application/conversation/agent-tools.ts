@@ -77,28 +77,16 @@ export async function loadAgentTools(
   const mcpPools: McpConnectionPool[] = [];
   const tools: ConversationTool[] = [
     historyLookupTool(input.roleId, input.roleAccess, input.readWebToolProjection),
-    webReadingTool(input.roleId, input.roleAccess),
-    memorySearchTool(input.roleId, input.memory),
-    memoryEventTool(input.roleId, input.memory),
-    memoryEvidenceTool(input.roleId, input.memory),
-    memorySummaryTool(input.roleId, input.memory),
-    memoryCorrectEventTool(input.roleId, input.memory),
-    memoryCorrectSummaryTool(input.roleId, input.memory),
-    memorySummaryEvidenceTool(input.roleId, input.memory),
-    diaryWriteTool(input.roleId, input.memory),
-    memoryDiaryTool(input.roleId, input.memory),
+    memoryQueryTool(input.roleId, input.memory),
+    memoryWriteTool(input.roleId, input.memory),
     stateUpdateTool(input.roleId, input.roleAccess),
     wardrobeListTool(input.roleId, input.roleAccess),
-    taskProgressTool(input.roleId, input.roleAccess),
-    taskPauseTool(input.roleId, input.roleAccess),
-    taskContinueTool(input.roleId, input.roleAccess),
-    taskFinishTool(input.roleId, input.roleAccess),
+    taskControlTool(input.roleId, input.roleAccess),
     toolReconcileTool(input.roleId, input.roleAccess),
     ...(input.attachments
       ? [
           viewImageTool(input.roleId, input.attachments),
-          attachmentSearchTool(input.roleId, input.attachments),
-          attachmentReadTool(input.roleId, input.attachments),
+          attachmentInspectTool(input.roleId, input.attachments),
           deliverFileTool(input.roleId, input.workspaceDir, input.attachments),
         ]
       : []),
@@ -117,7 +105,7 @@ export async function loadAgentTools(
         return { status: "success", adaptedResult: result };
       }),
     };
-    return { tools: [reply, memorySearchTool(input.roleId, input.memory), memoryEventTool(input.roleId, input.memory), memoryEvidenceTool(input.roleId, input.memory)], skillBriefs: [], warnings: [], close: async () => {} };
+    return { tools: [reply, memoryQueryTool(input.roleId, input.memory, ["search", "event", "evidence"])], skillBriefs: [], warnings: [], close: async () => {} };
   }
   let adminSeat = false;
   const extensions = input.admin?.extensions;
@@ -173,6 +161,7 @@ export async function loadAgentTools(
   await readEngineering(input.taskId);
   const resources = input.roleAccess.withStore(input.roleId, ({ business }) =>
     taskToolResources(input.appStore, business.listRoleBindings(input.roleId), input.continuationResourceIds ?? []));
+  const mcpTools: ConversationTool[] = [];
   for (const resource of resources) {
     if (resource.kind === "skill") {
       const library = skillLibraryFor(
@@ -216,7 +205,7 @@ export async function loadAgentTools(
           input.workspaceDir,
         );
         mcpPools.push(pool);
-        tools.push(
+        mcpTools.push(
           ...serverTools.map((tool, index) =>
             mcpTool(
               input.roleId,
@@ -236,6 +225,12 @@ export async function loadAgentTools(
       }
     }
   }
+  const hasExternalMcp = mcpTools.length > 0;
+  // 纯伴侣日常对话且无外部 MCP 时冷门不挂载 web_reading（解析 adminSeat 与外部资源后再决策，保证前缀稳定）。
+  if (adminSeat || hasExternalMcp) {
+    tools.push(webReadingTool(input.roleId, input.roleAccess));
+  }
+  tools.push(...mcpTools);
   if (skillResourceIds.length > 0) {
     tools.push(
       skillReadTool(input.appStore, input.appRoot, skillResourceIds),
@@ -346,25 +341,37 @@ function withWorkspaceEnv(
   };
 }
 
-function memorySearchTool(
+const ALL_MEMORY_QUERY_ACTIONS = [
+  "search",
+  "event",
+  "evidence",
+  "summary",
+  "summary_evidence",
+  "diary",
+] as const;
+
+type MemoryQueryAction = (typeof ALL_MEMORY_QUERY_ACTIONS)[number];
+
+function memoryQueryTool(
   roleId: string,
   memory: MemoryQueryService,
+  allowedActions: readonly MemoryQueryAction[] = ALL_MEMORY_QUERY_ACTIONS,
 ): ConversationTool {
+  const allowsAll = allowedActions.length === ALL_MEMORY_QUERY_ACTIONS.length;
   return {
-    name: "memory_search",
+    name: "memory_query",
     source: "memory",
-    description:
-      "检索角色的长期记忆，同时返回事件、日常摘要和日记。成功但无命中时返回空列表；查询失败会返回错误，不能用未命中推断事情从未发生。",
+    description: allowsAll
+      ? "查记忆/日记(search/event/evidence/summary/summary_evidence/diary)。"
+      : "查记忆(search/event/evidence)。",
     inputSchema: {
       type: "object",
       properties: {
+        action: { type: "string", enum: [...allowedActions] },
         query: { type: "string" },
         types: {
           type: "array",
-          items: {
-            type: "string",
-            enum: ["event", "daily_summary", "diary"],
-          },
+          items: { type: "string", enum: ["event", "daily_summary", "diary"] },
         },
         people: { type: "array", items: { type: "string" } },
         topics: { type: "array", items: { type: "string" } },
@@ -373,36 +380,171 @@ function memorySearchTool(
         sources: { type: "array", items: { type: "string" } },
         dateFrom: { type: "string" },
         dateTo: { type: "string" },
-        limit: { type: "integer", minimum: 1, maximum: 20 },
+        limit: { type: "integer" },
+        eventId: { type: "string" },
+        evidenceId: { type: "string" },
+        ...(allowsAll
+          ? {
+              summaryId: { type: "string" },
+              windowId: { type: "string" },
+              fromSequence: { type: "integer" },
+              toSequence: { type: "integer" },
+              diaryId: { type: "string" },
+              fromChar: { type: "integer" },
+              maxChars: { type: "integer" },
+            }
+          : {}),
       },
+      required: ["action"],
     },
     async execute(args, context) {
       return runTool(async () => {
-        const parsed = memorySearchRequestSchema.safeParse(args);
-        if (!parsed.success) {
+        const action = stringArg(args, "action") as MemoryQueryAction | null;
+        if (!action || !allowedActions.includes(action)) {
           return failedOutcome(
             "INVALID_TOOL_ARGUMENTS",
-            "memory_search 参数不符合检索契约",
+            `memory_query 不支持的 action：${String(args.action ?? "")}`,
           );
         }
-        try {
-          const result = await memory.searchHybrid(roleId, parsed.data, {
-            mode: "agent",
-            executionId: context.executionId,
-          });
-          return {
-            status: "success",
-            rawResponse: result,
-            memoryReads: result.items.map(({ type, id }) => ({ type, id, retrievalId: result.retrievalId })),
-            adaptedResult: {
-              status: result.items.length === 0 ? "no_match" : "succeeded",
-              retrievalId: result.retrievalId,
-              items: result.items,
-            },
-          };
-        } catch (error) {
-          return failedOutcome(errorCode(error), safeMessage(error));
+        if (action === "search") {
+          const { action: _action, ...rest } = args;
+          const parsed = memorySearchRequestSchema.safeParse(rest);
+          if (!parsed.success) {
+            return failedOutcome(
+              "INVALID_TOOL_ARGUMENTS",
+              "memory_query(search) 参数不符合检索契约",
+            );
+          }
+          try {
+            const result = await memory.searchHybrid(roleId, parsed.data, {
+              mode: "agent",
+              executionId: context.executionId,
+            });
+            return {
+              status: "success",
+              rawResponse: { action: "search", ...result },
+              memoryReads: result.items.map(({ type, id }) => ({
+                type,
+                id,
+                retrievalId: result.retrievalId,
+              })),
+              adaptedResult: {
+                action: "search",
+                status: result.items.length === 0 ? "no_match" : "succeeded",
+                retrievalId: result.retrievalId,
+                items: result.items,
+              },
+            };
+          } catch (error) {
+            return failedOutcome(errorCode(error), safeMessage(error));
+          }
         }
+        if (action === "event") {
+          const eventId = stringArg(args, "eventId");
+          if (!eventId) {
+            return failedOutcome("INVALID_TOOL_ARGUMENTS", "memory_query(event) 需要 eventId");
+          }
+          try {
+            const event = memory.getEvent(roleId, eventId);
+            return {
+              status: "success",
+              rawResponse: { action: "event", ...event },
+              memoryReads: [{ type: "event", id: eventId }],
+              adaptedResult: truncateValue({ action: "event", ...event }, TOOL_RESULT_LIMIT),
+            };
+          } catch (error) {
+            return failedOutcome(errorCode(error), safeMessage(error));
+          }
+        }
+        if (action === "evidence") {
+          const evidenceId = stringArg(args, "evidenceId");
+          if (!evidenceId) {
+            return failedOutcome("INVALID_TOOL_ARGUMENTS", "memory_query(evidence) 需要 evidenceId");
+          }
+          try {
+            const evidence = memory.getEvidence(roleId, evidenceId);
+            return {
+              status: "success",
+              rawResponse: { action: "evidence", ...evidence },
+              adaptedResult: truncateValue({ action: "evidence", ...evidence }, TOOL_RESULT_LIMIT),
+            };
+          } catch (error) {
+            return failedOutcome(errorCode(error), safeMessage(error));
+          }
+        }
+        if (action === "summary") {
+          const summaryId = stringArg(args, "summaryId");
+          if (!summaryId) {
+            return failedOutcome("INVALID_TOOL_ARGUMENTS", "memory_query(summary) 需要 summaryId");
+          }
+          try {
+            const summary = memory.getSummary(roleId, summaryId);
+            return {
+              status: "success",
+              rawResponse: { action: "summary", ...summary },
+              memoryReads: [{ type: "daily_summary", id: summaryId }],
+              adaptedResult: truncateValue({ action: "summary", ...summary }, TOOL_RESULT_LIMIT),
+            };
+          } catch (error) {
+            return failedOutcome(errorCode(error), safeMessage(error));
+          }
+        }
+        if (action === "summary_evidence") {
+          const summaryId = stringArg(args, "summaryId");
+          if (!summaryId) {
+            return failedOutcome(
+              "INVALID_TOOL_ARGUMENTS",
+              "memory_query(summary_evidence) 需要 summaryId",
+            );
+          }
+          const windowId = stringArg(args, "windowId");
+          const fromSequence = integerArg(args, "fromSequence");
+          const toSequence = integerArg(args, "toSequence");
+          const limit = integerArg(args, "limit");
+          try {
+            const items = memory.getSummaryEvidence(roleId, summaryId, {
+              ...(windowId === null ? {} : { windowId }),
+              ...(fromSequence === null ? {} : { fromSequence }),
+              ...(toSequence === null ? {} : { toSequence }),
+              ...(limit === null ? {} : { limit }),
+            });
+            return {
+              status: "success",
+              rawResponse: { action: "summary_evidence", summaryId, items },
+              memoryReads: items.length ? [{ type: "daily_summary", id: summaryId }] : [],
+              adaptedResult: truncateValue(
+                {
+                  action: "summary_evidence",
+                  summaryId,
+                  noMatch: items.length === 0,
+                  items,
+                },
+                TOOL_RESULT_LIMIT,
+              ),
+            };
+          } catch (error) {
+            return failedOutcome(errorCode(error), safeMessage(error));
+          }
+        }
+        const diaryId = stringArg(args, "diaryId");
+        if (diaryId === null) {
+          return failedOutcome("INVALID_TOOL_ARGUMENTS", "memory_query(diary) 需要 diaryId");
+        }
+        const fromChar = integerArg(args, "fromChar") ?? 0;
+        const maxChars = integerArg(args, "maxChars") ?? 4000;
+        if (fromChar < 0 || maxChars < 1 || maxChars > 20000) {
+          return failedOutcome(
+            "INVALID_TOOL_ARGUMENTS",
+            "fromChar 需不小于 0，maxChars 需在 1 到 20000 之间",
+          );
+        }
+        const segment = memory.getDiarySegment(roleId, diaryId, { fromChar, maxChars });
+        return {
+          status: "success",
+          rawResponse: { action: "diary", ...segment },
+          memoryReads: segment.content ? [{ type: "diary", id: diaryId }] : [],
+          adaptedResult: truncateValue({ action: "diary", ...segment }, TOOL_RESULT_LIMIT),
+        };
       });
     },
   };
@@ -483,411 +625,184 @@ function webReadingTool(roleId: string, access: RoleAccess): ConversationTool {
   };
 }
 
-function memoryEventTool(
+function memoryWriteTool(
   roleId: string,
   memory: MemoryQueryService,
 ): ConversationTool {
   return {
-    name: "memory_event",
+    name: "memory_write",
     source: "memory",
     description:
-      "读取一条记忆事件的详情、标签和原始来源。需要核对具体经历时使用。",
-    inputSchema: {
-      type: "object",
-      properties: { eventId: { type: "string" } },
-      required: ["eventId"],
-    },
-    async execute(args, context) {
-      return runTool(async () => {
-        const eventId = stringArg(args, "eventId");
-        if (!eventId) {
-          return failedOutcome(
-            "INVALID_TOOL_ARGUMENTS",
-            "memory_event 需要 eventId",
-          );
-        }
-        try {
-          const event = memory.getEvent(roleId, eventId);
-          return {
-            status: "success",
-            rawResponse: event,
-            memoryReads: [{ type: "event", id: eventId }],
-            adaptedResult: truncateValue(event, TOOL_RESULT_LIMIT),
-          };
-        } catch (error) {
-          return failedOutcome(errorCode(error), safeMessage(error));
-        }
-      });
-    },
-  };
-}
-
-function memoryEvidenceTool(
-  roleId: string,
-  memory: MemoryQueryService,
-): ConversationTool {
-  return {
-    name: "memory_evidence",
-    source: "memory",
-    description:
-      "读取原始消息或工具结果证据。事件来源中的证据编号可直接读取；原始对话和实际观测不可被纠错改写。",
-    inputSchema: {
-      type: "object",
-      properties: { evidenceId: { type: "string" } },
-      required: ["evidenceId"],
-    },
-    async execute(args) {
-      return runTool(async () => {
-        const evidenceId = stringArg(args, "evidenceId");
-        if (!evidenceId) {
-          return failedOutcome(
-            "INVALID_TOOL_ARGUMENTS",
-            "memory_evidence 需要 evidenceId",
-          );
-        }
-        try {
-          const evidence = memory.getEvidence(roleId, evidenceId);
-          return {
-            status: "success",
-            rawResponse: evidence,
-            adaptedResult: truncateValue(evidence, TOOL_RESULT_LIMIT),
-          };
-        } catch (error) {
-          return failedOutcome(errorCode(error), safeMessage(error));
-        }
-      });
-    },
-  };
-}
-
-function memorySummaryTool(
-  roleId: string,
-  memory: MemoryQueryService,
-): ConversationTool {
-  return {
-    name: "memory_summary",
-    source: "memory",
-    description:
-      "读取一篇日常摘要及其来源范围。摘要只提供概况，需要原文时继续读取来源证据。",
-    inputSchema: {
-      type: "object",
-      properties: { summaryId: { type: "string" } },
-      required: ["summaryId"],
-    },
-    async execute(args, context) {
-      return runTool(async () => {
-        const summaryId = stringArg(args, "summaryId");
-        if (!summaryId) {
-          return failedOutcome(
-            "INVALID_TOOL_ARGUMENTS",
-            "memory_summary 需要 summaryId",
-          );
-        }
-        try {
-          const summary = memory.getSummary(roleId, summaryId);
-          return {
-            status: "success",
-            rawResponse: summary,
-            memoryReads: [{ type: "daily_summary", id: summaryId }],
-            adaptedResult: truncateValue(summary, TOOL_RESULT_LIMIT),
-          };
-        } catch (error) {
-          return failedOutcome(errorCode(error), safeMessage(error));
-        }
-      });
-    },
-  };
-}
-
-function memoryCorrectEventTool(
-  roleId: string,
-  memory: MemoryQueryService,
-): ConversationTool {
-  return {
-    name: "memory_correct_event",
-    source: "memory",
-    description:
-      "按当前版本纠错一条记忆事件。只修改整理后的事件，不改原始对话；版本冲突时不覆盖新内容。",
+      "写日记(diary:create/append/rewrite)或按expectedVersion纠错事件/日摘要。",
     inputSchema: {
       type: "object",
       properties: {
-        eventId: { type: "string" },
-        expectedVersion: { type: "integer", minimum: 1 },
-        patch: {
-          type: "object",
-          properties: {
-            title: { type: "string" },
-            summary: { type: "string" },
-            subjectiveExperience: { type: "string" },
-            occurredAtStart: { type: "string" },
-            occurredAtEnd: { type: ["string", "null"] },
-            tags: { type: "object" },
-          },
+        action: {
+          type: "string",
+          enum: ["diary", "correct_event", "correct_summary"],
         },
-        addEvidenceIds: { type: "array", items: { type: "string" } },
-        supersedeClaimIds: { type: "array", items: { type: "string" }, description: "本次纠正涉及的已有线索编号，其他线索继续保留" },
-        claimReplacements: { type: "object", additionalProperties: { type: "string" }, description: "按上述线索编号提供替代文字；仅撤下时省略" },
-        reason: { type: "string" },
-      },
-      required: ["eventId", "expectedVersion", "patch"],
-    },
-    async execute(args) {
-      return runTool(async () => {
-        const eventId = stringArg(args, "eventId");
-        if (!eventId) {
-          return failedOutcome(
-            "INVALID_TOOL_ARGUMENTS",
-            "memory_correct_event 需要 eventId",
-          );
-        }
-        const parsed = eventCorrectionSchema.safeParse({
-          expectedVersion: args.expectedVersion,
-          patch: args.patch ?? {},
-          ...(Array.isArray(args.addEvidenceIds)
-            ? { addEvidenceIds: args.addEvidenceIds }
-            : {}),
-          ...(args.supersedeClaimIds === undefined ? {} : { supersedeClaimIds: args.supersedeClaimIds }),
-          ...(args.claimReplacements === undefined ? {} : { claimReplacements: args.claimReplacements }),
-          ...(typeof args.reason === "string" ? { reason: args.reason } : {}),
-        });
-        if (!parsed.success) {
-          return failedOutcome(
-            "INVALID_TOOL_ARGUMENTS",
-            "memory_correct_event 参数不符合纠错契约",
-          );
-        }
-        try {
-          const updated = memory.correctEvent(roleId, eventId, parsed.data);
-          return {
-            status: "success",
-            rawResponse: updated,
-            adaptedResult: updated,
-          };
-        } catch (error) {
-          return failedOutcome(errorCode(error), safeMessage(error));
-        }
-      });
-    },
-  };
-}
-
-function memoryCorrectSummaryTool(
-  roleId: string,
-  memory: MemoryQueryService,
-): ConversationTool {
-  return {
-    name: "memory_correct_summary",
-    source: "memory",
-    description:
-      "按当前版本纠错一篇日常摘要。摘要纠错不修改原始消息与证据，版本冲突时不覆盖新内容。",
-    inputSchema: {
-      type: "object",
-      properties: {
-        summaryId: { type: "string" },
-        expectedVersion: { type: "integer", minimum: 1 },
-        summary: { type: "string" },
-        reason: { type: "string" },
-      },
-      required: ["summaryId", "expectedVersion", "summary"],
-    },
-    async execute(args) {
-      return runTool(async () => {
-        const summaryId = stringArg(args, "summaryId");
-        if (!summaryId) {
-          return failedOutcome(
-            "INVALID_TOOL_ARGUMENTS",
-            "memory_correct_summary 需要 summaryId",
-          );
-        }
-        const parsed = summaryCorrectionSchema.safeParse({
-          expectedVersion: args.expectedVersion,
-          summary: args.summary,
-          ...(typeof args.reason === "string" ? { reason: args.reason } : {}),
-        });
-        if (!parsed.success) {
-          return failedOutcome(
-            "INVALID_TOOL_ARGUMENTS",
-            "memory_correct_summary 参数不符合纠错契约",
-          );
-        }
-        try {
-          const updated = memory.correctSummary(roleId, summaryId, parsed.data);
-          return {
-            status: "success",
-            rawResponse: updated,
-            adaptedResult: updated,
-          };
-        } catch (error) {
-          return failedOutcome(errorCode(error), safeMessage(error));
-        }
-      });
-    },
-  };
-}
-
-function memorySummaryEvidenceTool(
-  roleId: string,
-  memory: MemoryQueryService,
-): ConversationTool {
-  return {
-    name: "memory_summary_evidence",
-    source: "memory",
-    description:
-      "按摘要来源范围读取原始消息和工具证据，可按窗口与消息序号 fromSequence／toSequence 收窄。原文只读，不受纠错改写。",
-    inputSchema: {
-      type: "object",
-      properties: {
-        summaryId: { type: "string" },
-        windowId: { type: "string" },
-        fromSequence: { type: "integer", minimum: 1 },
-        toSequence: { type: "integer", minimum: 1 },
-        limit: { type: "integer", minimum: 1, maximum: 100 },
-      },
-      required: ["summaryId"],
-    },
-    async execute(args, context) {
-      return runTool(async () => {
-        const summaryId = stringArg(args, "summaryId");
-        if (!summaryId) {
-          return failedOutcome(
-            "INVALID_TOOL_ARGUMENTS",
-            "memory_summary_evidence 需要 summaryId",
-          );
-        }
-        const windowId = stringArg(args, "windowId");
-        const fromSequence = integerArg(args, "fromSequence");
-        const toSequence = integerArg(args, "toSequence");
-        const limit = integerArg(args, "limit");
-        try {
-          const items = memory.getSummaryEvidence(roleId, summaryId, {
-            ...(windowId === null ? {} : { windowId }),
-            ...(fromSequence === null ? {} : { fromSequence }),
-            ...(toSequence === null ? {} : { toSequence }),
-            ...(limit === null ? {} : { limit }),
-          });
-          return {
-            status: "success",
-            rawResponse: { summaryId, items },
-            memoryReads: items.length ? [{ type: "daily_summary", id: summaryId }] : [],
-            adaptedResult: truncateValue(
-              {
-                summaryId,
-                noMatch: items.length === 0,
-                items,
-              },
-              TOOL_RESULT_LIMIT,
-            ),
-          };
-        } catch (error) {
-          return failedOutcome(errorCode(error), safeMessage(error));
-        }
-      });
-    },
-  };
-}
-
-function diaryWriteTool(
-  roleId: string,
-  memory: MemoryQueryService,
-): ConversationTool {
-  return {
-    name: "diary_write",
-    source: "memory",
-    description:
-      "以角色口吻写日记或更新已有日记（支持 create 新写、append 追加段落、rewrite 重写全文），并保存为工作空间 Markdown。只在角色确实想记录时使用，不把每轮对话自动变成日记。",
-    inputSchema: {
-      type: "object",
-      properties: {
         mode: {
           type: "string",
           enum: ["create", "append", "rewrite"],
-          description: "操作模式：create（新写，默认）、append（追加段落）或 rewrite（重写全文）",
         },
-        diaryId: {
-          type: "string",
-          description: "当 mode 为 append 或 rewrite 时必填的已有日记编号",
-        },
+        diaryId: { type: "string" },
         content: { type: "string" },
         occurredAt: { type: "string" },
         eventIds: { type: "array", items: { type: "string" } },
+        eventId: { type: "string" },
+        summaryId: { type: "string" },
+        expectedVersion: { type: "integer" },
+        patch: { type: "object" },
+        addEvidenceIds: { type: "array", items: { type: "string" } },
+        supersedeClaimIds: { type: "array", items: { type: "string" } },
+        claimReplacements: { type: "object" },
+        summary: { type: "string" },
+        reason: { type: "string" },
       },
-      required: ["content"],
+      required: ["action"],
     },
     async execute(args) {
       return runTool(async () => {
-        const content = stringArg(args, "content");
-        if (!content) {
-          return failedOutcome(
-            "INVALID_TOOL_ARGUMENTS",
-            "diary_write 需要 content",
-          );
-        }
-        const mode = args.mode === undefined ? "create" : stringArg(args, "mode");
-        if (mode !== "create" && mode !== "append" && mode !== "rewrite") {
-          return failedOutcome(
-            "INVALID_TOOL_ARGUMENTS",
-            "diary_write 的 mode 必须为 create、append 或 rewrite",
-          );
-        }
-        const eventIds = Array.isArray(args.eventIds)
-          ? args.eventIds.filter(
-              (value): value is string => typeof value === "string",
-            )
-          : undefined;
-        try {
-          if (mode === "append" || mode === "rewrite") {
-            const diaryId = stringArg(args, "diaryId");
-            if (!diaryId) {
-              return failedOutcome(
-                "INVALID_TOOL_ARGUMENTS",
-                "diary_write 在 append 或 rewrite 时需要 diaryId",
-              );
+        const action = stringArg(args, "action");
+        if (action === "diary") {
+          const content = stringArg(args, "content");
+          if (!content) {
+            return failedOutcome("INVALID_TOOL_ARGUMENTS", "memory_write(diary) 需要 content");
+          }
+          const mode = args.mode === undefined ? "create" : stringArg(args, "mode");
+          if (mode !== "create" && mode !== "append" && mode !== "rewrite") {
+            return failedOutcome(
+              "INVALID_TOOL_ARGUMENTS",
+              "memory_write(diary) 的 mode 必须为 create、append 或 rewrite",
+            );
+          }
+          const eventIds = Array.isArray(args.eventIds)
+            ? args.eventIds.filter((value): value is string => typeof value === "string")
+            : undefined;
+          try {
+            if (mode === "append" || mode === "rewrite") {
+              const diaryId = stringArg(args, "diaryId");
+              if (!diaryId) {
+                return failedOutcome(
+                  "INVALID_TOOL_ARGUMENTS",
+                  "memory_write(diary) 在 append 或 rewrite 时需要 diaryId",
+                );
+              }
+              const diary = memory.updateDiary(roleId, diaryId, {
+                mode,
+                content,
+                ...(eventIds === undefined ? {} : { eventIds }),
+              });
+              return {
+                status: "success",
+                rawResponse: {
+                  action: "diary",
+                  diaryId: diary.diaryId,
+                  relativePath: diary.relativePath,
+                  mode,
+                },
+                adaptedResult: {
+                  action: "diary",
+                  diaryId: diary.diaryId,
+                  relativePath: diary.relativePath,
+                  experienceDate: diary.experienceDate,
+                  mode,
+                  updatedAt: diary.updatedAt,
+                },
+              };
             }
-            const diary = memory.updateDiary(roleId, diaryId, {
-              mode,
+            const diary = memory.createDiary(roleId, {
               content,
+              ...(typeof args.occurredAt === "string" ? { occurredAt: args.occurredAt } : {}),
               ...(eventIds === undefined ? {} : { eventIds }),
             });
             return {
               status: "success",
               rawResponse: {
+                action: "diary",
                 diaryId: diary.diaryId,
                 relativePath: diary.relativePath,
                 mode,
               },
               adaptedResult: {
+                action: "diary",
                 diaryId: diary.diaryId,
                 relativePath: diary.relativePath,
                 experienceDate: diary.experienceDate,
                 mode,
-                updatedAt: diary.updatedAt,
               },
             };
+          } catch (error) {
+            return failedOutcome(errorCode(error), safeMessage(error));
           }
-          const diary = memory.createDiary(roleId, {
-            content,
-            ...(typeof args.occurredAt === "string"
-              ? { occurredAt: args.occurredAt }
-              : {}),
-            ...(eventIds === undefined ? {} : { eventIds }),
-          });
-          return {
-            status: "success",
-            rawResponse: {
-              diaryId: diary.diaryId,
-              relativePath: diary.relativePath,
-              mode,
-            },
-            adaptedResult: {
-              diaryId: diary.diaryId,
-              relativePath: diary.relativePath,
-              experienceDate: diary.experienceDate,
-              mode,
-            },
-          };
-        } catch (error) {
-          return failedOutcome(errorCode(error), safeMessage(error));
         }
+        if (action === "correct_event") {
+          const eventId = stringArg(args, "eventId");
+          if (!eventId) {
+            return failedOutcome(
+              "INVALID_TOOL_ARGUMENTS",
+              "memory_write(correct_event) 需要 eventId",
+            );
+          }
+          const parsed = eventCorrectionSchema.safeParse({
+            expectedVersion: args.expectedVersion,
+            patch: args.patch ?? {},
+            ...(Array.isArray(args.addEvidenceIds) ? { addEvidenceIds: args.addEvidenceIds } : {}),
+            ...(args.supersedeClaimIds === undefined ? {} : { supersedeClaimIds: args.supersedeClaimIds }),
+            ...(args.claimReplacements === undefined ? {} : { claimReplacements: args.claimReplacements }),
+            ...(typeof args.reason === "string" ? { reason: args.reason } : {}),
+          });
+          if (!parsed.success) {
+            return failedOutcome(
+              "INVALID_TOOL_ARGUMENTS",
+              "memory_write(correct_event) 参数不符合纠错契约",
+            );
+          }
+          try {
+            const updated = memory.correctEvent(roleId, eventId, parsed.data);
+            return {
+              status: "success",
+              rawResponse: { action: "correct_event", ...updated },
+              adaptedResult: { action: "correct_event", ...updated },
+            };
+          } catch (error) {
+            return failedOutcome(errorCode(error), safeMessage(error));
+          }
+        }
+        if (action === "correct_summary") {
+          const summaryId = stringArg(args, "summaryId");
+          if (!summaryId) {
+            return failedOutcome(
+              "INVALID_TOOL_ARGUMENTS",
+              "memory_write(correct_summary) 需要 summaryId",
+            );
+          }
+          const parsed = summaryCorrectionSchema.safeParse({
+            expectedVersion: args.expectedVersion,
+            summary: args.summary,
+            ...(typeof args.reason === "string" ? { reason: args.reason } : {}),
+          });
+          if (!parsed.success) {
+            return failedOutcome(
+              "INVALID_TOOL_ARGUMENTS",
+              "memory_write(correct_summary) 参数不符合纠错契约",
+            );
+          }
+          try {
+            const updated = memory.correctSummary(roleId, summaryId, parsed.data);
+            return {
+              status: "success",
+              rawResponse: { action: "correct_summary", ...updated },
+              adaptedResult: { action: "correct_summary", ...updated },
+            };
+          } catch (error) {
+            return failedOutcome(errorCode(error), safeMessage(error));
+          }
+        }
+        return failedOutcome(
+          "INVALID_TOOL_ARGUMENTS",
+          `memory_write 不支持的 action：${String(args.action ?? "")}`,
+        );
       });
     },
   };
@@ -901,16 +816,13 @@ function autonomyScheduleTool(
     name: "autonomy_schedule",
     source: "autonomy",
     description:
-      "安排自己在未来某个时间自主做一件事。安排会持久保存，到点且没有用户消息或任务续行时执行；只能安排未来时间。携带 taskId 时唤醒会接回同一任务继续（用于暂停后的延后处理）。",
+      "安排未来时间自主执行 intent；传 taskId 可续接暂停任务。",
     inputSchema: {
       type: "object",
       properties: {
         wakeAt: { type: "string" },
         intent: { type: "string" },
-        taskId: {
-          type: "string",
-          description: "可选：接回的任务编号，只能省略或等于当前任务编号",
-        },
+        taskId: { type: "string" },
       },
       required: ["wakeAt", "intent"],
     },
@@ -1020,7 +932,7 @@ function wardrobeListTool(roleId: string, roleAccess: RoleAccess): ConversationT
   return {
     name: "wardrobe_list",
     source: "state",
-    description: "查看当前衣柜。换衣或用户询问服饰时使用。",
+    description: "查看衣柜与可用差分。",
     inputSchema: { type: "object", properties: { query: { type: "string" } } },
     async execute(args, context) {
       const query = stringArg(args, "query")?.trim().toLowerCase() ?? "";
@@ -1055,7 +967,7 @@ function stateUpdateTool(
     name: "state_update",
     source: "state",
     description:
-      "提出本轮角色当前状态的局部补丁。补丁会与回复、执行完成在同一事务提交，不会立即生效；版本冲突时整轮回滚。提供 outfitId 时后端会校验衣柜归属并写入本轮穿搭日期。",
+      "更新角色持久状态局部补丁（patch）。",
     inputSchema: {
       type: "object",
       properties: { patch: { type: "object" } },
@@ -1343,217 +1255,112 @@ export function runSkillScriptProcess(
   });
 }
 
-function memoryDiaryTool(
-  roleId: string,
-  memory: MemoryQueryService,
-): ConversationTool {
-  return {
-    name: "memory_diary",
-    source: "memory",
-    description:
-      "按日记编号读取正文及关联事件。长日记分段读取：返回 fromChar 到 toChar 的内容与 hasMore；hasMore 为 true 时用更大的 fromChar 继续读取。",
-    inputSchema: {
-      type: "object",
-      properties: {
-        diaryId: { type: "string" },
-        fromChar: { type: "integer", minimum: 0 },
-        maxChars: { type: "integer", minimum: 1, maximum: 20000 },
-      },
-      required: ["diaryId"],
-    },
-    async execute(args, context) {
-      return runTool(async () => {
-        const diaryId = stringArg(args, "diaryId");
-        if (diaryId === null) {
-          return failedOutcome(
-            "INVALID_TOOL_ARGUMENTS",
-            "memory_diary 需要 diaryId",
-          );
-        }
-        const fromChar = integerArg(args, "fromChar") ?? 0;
-        const maxChars = integerArg(args, "maxChars") ?? 4000;
-        if (fromChar < 0 || maxChars < 1 || maxChars > 20000) {
-          return failedOutcome(
-            "INVALID_TOOL_ARGUMENTS",
-            "fromChar 需不小于 0，maxChars 需在 1 到 20000 之间",
-          );
-        }
-        const segment = memory.getDiarySegment(roleId, diaryId, {
-          fromChar,
-          maxChars,
-        });
-        return {
-          status: "success",
-          rawResponse: segment,
-          memoryReads: segment.content ? [{ type: "diary", id: diaryId }] : [],
-          adaptedResult: truncateValue(segment, TOOL_RESULT_LIMIT),
-        };
-      });
-    },
-  };
-}
-
-function taskProgressTool(
+function appendOptionalTaskNote(
   roleId: string,
   roleAccess: RoleAccess,
-): ConversationTool {
-  return {
-    name: "task_progress",
-    source: "task",
-    description:
-      "为当前任务保存一条进度笔记。笔记跨轮次保留，暂停后接续时随任务上下文一起出现；用于记录阶段成果和已读位置。",
-    inputSchema: {
-      type: "object",
-      properties: { note: { type: "string" } },
-      required: ["note"],
-    },
-    async execute(args, context) {
-      return runTool(async () => {
-        const note = stringArg(args, "note");
-        if (note === null) {
-          return failedOutcome(
-            "INVALID_TOOL_ARGUMENTS",
-            "task_progress 需要 note",
-          );
-        }
-        if (note.length > 2000) {
-          return failedOutcome(
-            "INVALID_TOOL_ARGUMENTS",
-            "进度笔记不能超过 2000 字",
-          );
-        }
-        if (context.taskId === null) {
-          return failedOutcome("TASK_REQUIRED", "当前没有活动任务，无法保存进度");
-        }
-        const taskId = context.taskId;
-        const saved = roleAccess.withStore(roleId, (storage) =>
-          storage.business.appendTaskNote({ roleId, taskId, note }),
-        );
-        return {
-          status: "success",
-          rawResponse: saved,
-          adaptedResult: { noteId: saved.noteId, taskId: saved.taskId },
-        };
-      });
-    },
-  };
-}
-
-function taskPauseTool(
-  roleId: string,
-  roleAccess: RoleAccess,
-): ConversationTool {
-  return {
-    name: "task_pause",
-    source: "task",
-    description:
-      "声明本轮先暂停当前任务：需先有活动任务（当前执行已关联任务编号）才能暂停，否则返回 TASK_REQUIRED、暂停不生效，同批后续调用照常派发。目标尚未完成时保留任务编号、进度笔记与资源延续，稍后由携带任务编号的唤醒或新消息接回。回复本身仍会正常保存。",
-    inputSchema: {
-      type: "object",
-      properties: {
-        reason: { type: "string", description: "暂停原因" },
-        note: { type: "string", description: "可选：同时保存一条进度笔记" },
-      },
-      required: ["reason"],
-    },
-    async execute(args, context) {
-      return runTool(async () => {
-        const reason = stringArg(args, "reason");
-        if (reason === null) {
-          return failedOutcome("INVALID_TOOL_ARGUMENTS", "task_pause 需要 reason");
-        }
-        if (context.taskId === null) {
-          return failedOutcome("TASK_REQUIRED", "当前没有活动任务，无法暂停");
-        }
-        const taskId = context.taskId;
-        const note = stringArg(args, "note");
-        if (note !== null && note.length <= 2000) {
-          try {
-            roleAccess.withStore(roleId, (storage) =>
-              storage.business.appendTaskNote({ roleId, taskId, note }),
-            );
-          } catch {
-            // 笔记保存失败不改变暂停意图。
-          }
-        }
-        return {
-          status: "success",
-          rawResponse: { taskId, kind: "pause", reason },
-          adaptedResult: { taskId, kind: "pause", reason },
-        };
-      });
-    },
-  };
+  taskId: string,
+  note: string | null,
+): void {
+  if (note !== null && note.length <= 2000) {
+    try {
+      roleAccess.withStore(roleId, (storage) =>
+        storage.business.appendTaskNote({ roleId, taskId, note }),
+      );
+    } catch {
+      // 笔记保存失败不改变控制意图。
+    }
+  }
 }
 
 /**
- * 显式续行声明（DL-154）：本段先提交进度回复，任务保持 active，
- * 后端沿原 taskId 自动排入下一执行段继续推进。
+ * 统一任务控制工具：progress / pause / continue / finish（DL-154）。
  */
-function taskContinueTool(
+function taskControlTool(
   roleId: string,
   roleAccess: RoleAccess,
 ): ConversationTool {
   return {
-    name: "task_continue",
+    name: "task_control",
     source: "task",
     description:
-      "声明本段先收尾、任务尚未完成并需要继续推进：后端会在提交本轮进度说明后沿同一任务自动排入下一执行段。适合步骤很多、本轮只想推进一段的情况；任务确实完成或失败时改用 task_finish。",
+      "管理活动任务：progress(note)/pause(reason)/continue/finish(status,endReason)。",
     inputSchema: {
       type: "object",
       properties: {
-        note: { type: "string", description: "可选：同时保存一条进度笔记" },
-      },
-    },
-    async execute(args, context) {
-      return runTool(async () => {
-        if (context.taskId === null) {
-          return failedOutcome(
-            "TASK_REQUIRED",
-            "当前没有活动任务，无法声明续行",
-          );
-        }
-        const taskId = context.taskId;
-        const note = stringArg(args, "note");
-        if (note !== null && note.length <= 2000) {
-          try {
-            roleAccess.withStore(roleId, (storage) =>
-              storage.business.appendTaskNote({ roleId, taskId, note }),
-            );
-          } catch {
-            // 笔记保存失败不改变续行意图。
-          }
-        }
-        return {
-          status: "success",
-          rawResponse: { taskId, kind: "continue" },
-          adaptedResult: { taskId, kind: "continue" },
-        };
-      });
-    },
-  };
-}
-
-function taskFinishTool(
-  roleId: string,
-  roleAccess: RoleAccess,
-): ConversationTool {
-  return {
-    name: "task_finish",
-    source: "task",
-    description:
-      "声明当前任务按真实结果结束：completed 或 failed 及结束原因。结束会触发经历整理并释放任务资源延续。",
-    inputSchema: {
-      type: "object",
-      properties: {
+        action: {
+          type: "string",
+          enum: ["progress", "pause", "continue", "finish"],
+        },
+        note: { type: "string" },
+        reason: { type: "string" },
         status: { type: "string", enum: ["completed", "failed"] },
         endReason: { type: "string" },
-        note: { type: "string", description: "可选：同时保存一条进度笔记" },
       },
-      required: ["status", "endReason"],
+      required: ["action"],
     },
     async execute(args, context) {
       return runTool(async () => {
+        const action = stringArg(args, "action");
+        if (
+          action !== "progress" &&
+          action !== "pause" &&
+          action !== "continue" &&
+          action !== "finish"
+        ) {
+          return failedOutcome(
+            "INVALID_TOOL_ARGUMENTS",
+            `task_control 不支持的 action：${String(args.action ?? "")}`,
+          );
+        }
+        if (action === "progress") {
+          const note = stringArg(args, "note");
+          if (note === null) {
+            return failedOutcome("INVALID_TOOL_ARGUMENTS", "task_control(progress) 需要 note");
+          }
+          if (note.length > 2000) {
+            return failedOutcome("INVALID_TOOL_ARGUMENTS", "进度笔记不能超过 2000 字");
+          }
+          if (context.taskId === null) {
+            return failedOutcome("TASK_REQUIRED", "当前没有活动任务，无法保存进度");
+          }
+          const taskId = context.taskId;
+          const saved = roleAccess.withStore(roleId, (storage) =>
+            storage.business.appendTaskNote({ roleId, taskId, note }),
+          );
+          return {
+            status: "success",
+            rawResponse: { action: "progress", ...saved },
+            adaptedResult: { action: "progress", noteId: saved.noteId, taskId: saved.taskId },
+          };
+        }
+        if (action === "pause") {
+          const reason = stringArg(args, "reason");
+          if (reason === null) {
+            return failedOutcome("INVALID_TOOL_ARGUMENTS", "task_control(pause) 需要 reason");
+          }
+          if (context.taskId === null) {
+            return failedOutcome("TASK_REQUIRED", "当前没有活动任务，无法暂停");
+          }
+          const taskId = context.taskId;
+          appendOptionalTaskNote(roleId, roleAccess, taskId, stringArg(args, "note"));
+          return {
+            status: "success",
+            rawResponse: { action: "pause", taskId, kind: "pause", reason },
+            adaptedResult: { action: "pause", taskId, kind: "pause", reason },
+          };
+        }
+        if (action === "continue") {
+          if (context.taskId === null) {
+            return failedOutcome("TASK_REQUIRED", "当前没有活动任务，无法声明续行");
+          }
+          const taskId = context.taskId;
+          appendOptionalTaskNote(roleId, roleAccess, taskId, stringArg(args, "note"));
+          return {
+            status: "success",
+            rawResponse: { action: "continue", taskId, kind: "continue" },
+            adaptedResult: { action: "continue", taskId, kind: "continue" },
+          };
+        }
         const status =
           args.status === "completed" || args.status === "failed"
             ? args.status
@@ -1562,27 +1369,18 @@ function taskFinishTool(
         if (status === null || endReason === null) {
           return failedOutcome(
             "INVALID_TOOL_ARGUMENTS",
-            "task_finish 需要 status（completed 或 failed）和 endReason",
+            "task_control(finish) 需要 status（completed 或 failed）和 endReason",
           );
         }
         if (context.taskId === null) {
           return failedOutcome("TASK_REQUIRED", "当前没有活动任务，无法结束");
         }
         const taskId = context.taskId;
-        const note = stringArg(args, "note");
-        if (note !== null && note.length <= 2000) {
-          try {
-            roleAccess.withStore(roleId, (storage) =>
-              storage.business.appendTaskNote({ roleId, taskId, note }),
-            );
-          } catch {
-            // 笔记保存失败不改变结束意图。
-          }
-        }
+        appendOptionalTaskNote(roleId, roleAccess, taskId, stringArg(args, "note"));
         return {
           status: "success",
-          rawResponse: { taskId, kind: "finish", status, endReason },
-          adaptedResult: { taskId, kind: "finish", status, endReason },
+          rawResponse: { action: "finish", taskId, kind: "finish", status, endReason },
+          adaptedResult: { action: "finish", taskId, kind: "finish", status, endReason },
         };
       });
     },
@@ -1597,18 +1395,15 @@ function toolReconcileTool(
     name: "tool_reconcile",
     source: "memory",
     description:
-      "对结果未知的工具调用补录核查结论：按原 toolCallId 保存明确结果与证据关联，保留之前的未知记录。只在取得明确证据后调用；证据仍不足时保持未知，不要调用。",
+      "按 toolCallId 补录未知工具调用的核查结果（仅取得明确证据时调用）。",
     inputSchema: {
       type: "object",
       properties: {
-        toolCallId: { type: "string", description: "要补录的原调用编号" },
+        toolCallId: { type: "string" },
         status: { type: "string", enum: ["success", "failed"] },
-        observation: { type: "string", description: "核查结论说明" },
-        verifiedByToolCallId: {
-          type: "string",
-          description: "可选：用于核查的那次调用编号",
-        },
-        result: { description: "可选：核查得到的结构化结果" },
+        observation: { type: "string" },
+        verifiedByToolCallId: { type: "string" },
+        result: {},
       },
       required: ["toolCallId", "status", "observation"],
     },
@@ -1983,15 +1778,15 @@ function viewImageTool(
     name: "view_image",
     source: "memory",
     description:
-      "按引用查看当前对话窗口里的历史图片附件，或查看自己服饰衣柜里的立绘/差分原图。结果只返回轻量引用，图片会在下一轮模型请求时注入。",
+      "按引用查看本窗口图片附件(attachment)或服饰立绘/差分(appearance)，下轮注入画面。",
     inputSchema: {
       type: "object",
       properties: {
         source: { type: "string", enum: ["attachment", "appearance"] },
-        attachmentId: { type: "string", description: "图片附件编号；查看历史消息图片时填写。" },
-        fileName: { type: "string", description: "未记 attachmentId 时按当前窗口文件名匹配。" },
-        outfitId: { type: "string", description: "服饰编号；查看自身立绘时选填，缺省取当前穿着。" },
-        assetId: { type: "string", description: "差分或立绘素材编号。" },
+        attachmentId: { type: "string" },
+        fileName: { type: "string" },
+        outfitId: { type: "string" },
+        assetId: { type: "string" },
         assetKind: { type: "string", enum: ["home", "sprite"] },
       },
       additionalProperties: false,
@@ -2038,103 +1833,87 @@ function viewImageTool(
   };
 }
 
-function attachmentSearchTool(
+function attachmentInspectTool(
   roleId: string,
   attachments: MessageAttachmentService,
 ): ConversationTool {
   return {
-    name: "attachment_search",
+    name: "attachment_inspect",
     source: "memory",
     description:
-      "在当前对话窗口已发送的文档附件（TXT/Markdown/CSV/文本 PDF）内检索关键词，返回命中的页码、行号或表格行片段，便于长文档先检索再精读。",
+      "检索(search:query)或分段精读(read:page/startLine..endLine/startRow..endRow)文档附件。",
     inputSchema: {
       type: "object",
       properties: {
+        action: { type: "string", enum: ["search", "read"] },
         attachmentId: { type: "string" },
         fileName: { type: "string" },
         query: { type: "string" },
+        page: { type: "integer" },
+        startLine: { type: "integer" },
+        endLine: { type: "integer" },
+        startRow: { type: "integer" },
+        endRow: { type: "integer" },
       },
-      required: ["query"],
+      required: ["action"],
       additionalProperties: false,
     },
     execute(args, context) {
       return runTool(async () => {
-        const query = stringArg(args, "query");
+        const action = stringArg(args, "action");
         const attachmentId = stringArg(args, "attachmentId") ?? undefined;
         const fileName = stringArg(args, "fileName") ?? undefined;
-        if (!query) {
-          return failedOutcome("INVALID_TOOL_ARGUMENTS", "请提供检索关键词 query");
+        if (action === "search") {
+          const query = stringArg(args, "query");
+          if (!query) {
+            return failedOutcome("INVALID_TOOL_ARGUMENTS", "请提供检索关键词 query");
+          }
+          const result = attachments.searchWindowAttachment(
+            roleId,
+            context.windowId,
+            {
+              ...(attachmentId === undefined ? {} : { attachmentId }),
+              ...(fileName === undefined ? {} : { fileName }),
+            },
+            query,
+          );
+          return {
+            status: "success",
+            rawResponse: { action: "search", ...result },
+            adaptedResult: { action: "search", ...result },
+          };
         }
-        const result = attachments.searchWindowAttachment(
-          roleId,
-          context.windowId,
-          {
-            ...(attachmentId === undefined ? {} : { attachmentId }),
-            ...(fileName === undefined ? {} : { fileName }),
-          },
-          query,
+        if (action === "read") {
+          const page = integerArg(args, "page") ?? undefined;
+          const startLine = integerArg(args, "startLine") ?? undefined;
+          const endLine = integerArg(args, "endLine") ?? undefined;
+          const startRow = integerArg(args, "startRow") ?? undefined;
+          const endRow = integerArg(args, "endRow") ?? undefined;
+          const result = attachments.readWindowAttachment(
+            roleId,
+            context.windowId,
+            {
+              ...(attachmentId === undefined ? {} : { attachmentId }),
+              ...(fileName === undefined ? {} : { fileName }),
+            },
+            {
+              ...(page === undefined ? {} : { page }),
+              ...(startLine === undefined ? {} : { startLine }),
+              ...(endLine === undefined ? {} : { endLine }),
+              ...(startRow === undefined ? {} : { startRow }),
+              ...(endRow === undefined ? {} : { endRow }),
+            },
+          );
+          return {
+            status: "success",
+            rawResponse: { action: "read", ...result },
+            adaptedResult: { action: "read", ...result },
+          };
+        }
+        return failedOutcome(
+          "INVALID_TOOL_ARGUMENTS",
+          `attachment_inspect 不支持的 action：${String(args.action ?? "")}`,
         );
-        return {
-          status: "success",
-          rawResponse: result,
-          adaptedResult: result,
-        };
-      });
-    },
-  };
-}
-
-function attachmentReadTool(
-  roleId: string,
-  attachments: MessageAttachmentService,
-): ConversationTool {
-  return {
-    name: "attachment_read",
-    source: "memory",
-    description:
-      "按页（PDF page）、行段（startLine/endLine）或 CSV 表格行（startRow/endRow）读取当前窗口内的已发送文档附件。",
-    inputSchema: {
-      type: "object",
-      properties: {
-        attachmentId: { type: "string" },
-        fileName: { type: "string" },
-        page: { type: "integer", minimum: 1 },
-        startLine: { type: "integer", minimum: 1 },
-        endLine: { type: "integer", minimum: 1 },
-        startRow: { type: "integer", minimum: 1 },
-        endRow: { type: "integer", minimum: 1 },
-      },
-      additionalProperties: false,
-    },
-    execute(args, context) {
-      return runTool(async () => {
-        const attachmentId = stringArg(args, "attachmentId") ?? undefined;
-        const fileName = stringArg(args, "fileName") ?? undefined;
-        const page = integerArg(args, "page") ?? undefined;
-        const startLine = integerArg(args, "startLine") ?? undefined;
-        const endLine = integerArg(args, "endLine") ?? undefined;
-        const startRow = integerArg(args, "startRow") ?? undefined;
-        const endRow = integerArg(args, "endRow") ?? undefined;
-        const result = attachments.readWindowAttachment(
-          roleId,
-          context.windowId,
-          {
-            ...(attachmentId === undefined ? {} : { attachmentId }),
-            ...(fileName === undefined ? {} : { fileName }),
-          },
-          {
-            ...(page === undefined ? {} : { page }),
-            ...(startLine === undefined ? {} : { startLine }),
-            ...(endLine === undefined ? {} : { endLine }),
-            ...(startRow === undefined ? {} : { startRow }),
-            ...(endRow === undefined ? {} : { endRow }),
-          },
-        );
-        return {
-          status: "success",
-          rawResponse: result,
-          adaptedResult: result,
-        };
       });
     },
   };
@@ -2148,13 +1927,12 @@ function deliverFileTool(
   return {
     name: "deliver_file",
     source: "memory",
-    description:
-      "将角色工作空间中已保存好的文件作为本轮回复附件交付给用户；文件会固化保存，只有最终回复成功后才展示在消息里。",
+    description: "将工作空间已保存文件作为本轮回复附件交付用户。",
     inputSchema: {
       type: "object",
       properties: {
-        filePath: { type: "string", description: "工作空间内的相对或绝对文件路径。" },
-        fileName: { type: "string", description: "可选展示文件名，缺省取原文件名。" },
+        filePath: { type: "string" },
+        fileName: { type: "string" },
       },
       required: ["filePath"],
       additionalProperties: false,

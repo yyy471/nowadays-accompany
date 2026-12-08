@@ -25,12 +25,15 @@ import { createBackendApp, type BackendAppOptions } from "../../src/bootstrap/ap
 import { parseBackendConfig } from "../../src/bootstrap/config.js";
 import type { ConversationMessageView } from "../../src/domain/conversation.js";
 import type { ModelProtocol, ModelRequest } from "../../src/domain/model.js";
+import { replyFormat } from "../../src/domain/reply-format.js";
 import { serializeModelRequest } from "../../src/model/protocols.js";
+import { SceneLedgerStore } from "../../src/storage/conversation/scene-ledger-store.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
 import { BUSINESS_SCHEMA_VERSION } from "../../src/storage/core/schema.js";
 import {
   createFixtureWithModel,
   ScriptedChatModel,
+  seedEvent,
   withStorage,
   type Fixture,
 } from "../fixtures/conversation-fixture.js";
@@ -239,8 +242,9 @@ test("DL-202 长卡（>10,000 汉字与 ~12k token）完整常驻稳定前缀、
       prompt: {
         required: normalSplit.coreText,
         stablePrefix: normalSplit.coreText,
+        sessionStable: "现场回复采用外部可见的客观白描。人物实际说出口的话用中文双引号“...”括住。",
         cycleStable: "当前窗口早期历史滚动摘要（版本 v1，覆盖至消息序号 #20）：\n讨论了旧书修复。",
-        turnRequired: "当前状态（版本 1）：{}\n当前时间：2026-11-28T10:00:00.000Z",
+        turnRequired: "当前状态（版本 1）：{}\n当前时间：2026-11-28 18:00 (Sat)",
         optional: [],
       },
       request: {
@@ -264,14 +268,15 @@ test("DL-202 长卡（>10,000 汉字与 ~12k token）完整常驻稳定前缀、
         tools: Array<{ cache_control?: { type: string } }>;
         messages: Array<{ role: string; content: Array<{ type: string; text?: string; cache_control?: { type: string } }> }>;
       };
-      assert.equal(parsed.system.length, 2);
+      assert.equal(parsed.system.length, 3);
       assert.equal(parsed.system[0]?.cache_control?.type, "ephemeral");
       assert.equal(parsed.system[1]?.cache_control?.type, "ephemeral");
-      assert.equal(parsed.tools.at(-1)?.cache_control?.type, "ephemeral");
+      assert.equal(parsed.system[2]?.cache_control?.type, "ephemeral");
+      assert.equal(parsed.tools.at(-1)?.cache_control, undefined, "tools 与 systemBlocks[0] 共享 BP1，不单独挂断点");
       // 已提交历史末尾落位第 4 个缓存断点，总数 <= 4
       assert.equal(parsed.messages[1]?.content.at(-1)?.cache_control?.type, "ephemeral");
       const totalBreakpoints = (wire.match(/"cache_control":\{"type":"ephemeral"\}/g) ?? []).length;
-      assert.ok(totalBreakpoints <= 4 && totalBreakpoints >= 3, `Anthropic 断点总数应受限 <=4，实际 ${totalBreakpoints}`);
+      assert.equal(totalBreakpoints, 4, `Anthropic 3 块 + 历史尾部共计 4 断点，实际 ${totalBreakpoints}`);
     }
   }
 });
@@ -493,7 +498,7 @@ test("DL-202 30+n 历史周期：延迟/失败/覆盖不足保持旧窗口，达
     });
     await fixture.app.conversation.waitForIdle(fixture.roleId);
     const turn6 = model.requests[5]!;
-    assert.ok(turn6.messages.some((m) => m.content === "春季樱花赏花路线"), "等待整理期间沿用旧窗口");
+    assert.ok(turn6.messages.some((m) => m.content.endsWith("春季樱花赏花路线")), "等待整理期间沿用旧窗口");
     assert.ok(turn6.messages.some((m) => m.content === "港口灯塔写生选址" && m.source?.currentUserRequest));
     assert.ok(turn6.messages.some((m) => m.content === "顺便带上水彩速写本" && m.source?.currentUserRequest));
 
@@ -757,7 +762,129 @@ test("DL-203 连续故事续写以真实续写起点压缩，不退到很早的�
         .map((message) => message.messageId),
     );
     assert.equal(alignKeepStartIndex(second.messages, 30, continuationIds), 20);
-    assert.equal(alignKeepStartIndex(second.messages, 30), 0);
+    // B-03：lowerBound >= 1，即使无续写标记也不退回到索引 0，防止 30+n 压缩死锁。
+    assert.equal(alignKeepStartIndex(second.messages, 30), 20);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("§8.2 #2 B-02 工具续轮保留首轮 activeRecall 且同执行跨轮次 worldbook_usage 不重复记账", async () => {
+  const model = new ScriptedChatModel([
+    () => [
+      { type: "tool_call", callId: "tc-wardrobe", name: "wardrobe_list", arguments: {} },
+      { type: "completed", stopReason: "tool_calls" },
+    ],
+    (request) => {
+      assert.match(request.turnContext ?? "", /东京铁塔回忆/);
+      return [
+        { type: "text_delta", text: "记得我们约在东京铁塔看樱花。" },
+        { type: "completed", stopReason: "stop" },
+      ];
+    },
+  ]);
+  const fixture = createCustomFixture(model);
+  try {
+    fixture.app.services.roles.putWorldbooks(fixture.roleId, 0, [
+      {
+        id: "wb-1",
+        name: "约定",
+        enabled: true,
+        entries: [
+          {
+            id: "e-sakura",
+            title: "樱花约定",
+            keywords: ["樱花"],
+            content: "春天一起去看夜樱。",
+            enabled: true,
+            visibility: "known",
+          },
+        ],
+      },
+    ]);
+    seedEvent(fixture, {
+      content: "上个月去过东京铁塔",
+      title: "东京铁塔回忆",
+      summary: "一起登上观景台看夜景。",
+      occurredAt: "2026-12-01T12:00:00.000Z",
+      tags: { topic: ["东京铁塔", "樱花"] },
+    });
+
+    submitMessage(fixture, fixture.windowId, "东京铁塔 樱花");
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+
+    assert.equal(model.requests.length, 2);
+    assert.match(model.requests[0]!.turnContext ?? "", /东京铁塔回忆/);
+    assert.match(model.requests[1]!.turnContext ?? "", /东京铁塔回忆/);
+
+    const executionId = withStorage(fixture, ({ business }) => {
+      const row = business.db
+        .prepare("SELECT execution_id AS id FROM executions WHERE role_id = ? ORDER BY rowid DESC LIMIT 1")
+        .get(fixture.roleId) as { id: string };
+      return row.id;
+    });
+    const usage = fixture.app.services.roles.getWorldbookUsage(fixture.roleId, executionId);
+    assert.equal(usage.length, 1);
+    assert.equal(usage[0]?.entryId, "e-sakura");
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("§8.2 #4 B-11 流式分片思考标签剥离先于场景与演出标签，且不影响 replyFormat/TTS/账本", async () => {
+  const png1x1 = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  const model = new ScriptedChatModel([
+    [
+      { type: "text_delta", text: "<thinking>先构思场景 [[nd:sce" },
+      { type: "text_delta", text: "ne]]{\"timeAndScene\":{\"location\":\"假地点\"}}[[/nd:scene]]</thin" },
+      { type: "text_delta", text: "king>\n[[nd:sprite=微笑;voice=温柔]]*抬头看你*" },
+      { type: "text_delta", text: "“晚安。”[[nd:scene]]{\"timeAndScene\":{\"location\":\"客厅\"}}[[/nd:scene]]" },
+      { type: "completed", stopReason: "stop" },
+    ],
+  ]);
+  const fixture = createCustomFixture(model);
+  try {
+    const outfit = await fixture.app.services.appearance.importOutfit(fixture.roleId, {
+      name: "日常便服",
+      description: "米色针织衫",
+      home: { fileName: "home.png", data: png1x1 },
+      sprites: [{ fileName: "微笑.png", data: png1x1 }],
+    });
+    fixture.app.services.roles.setState(fixture.roleId, { state: { outfitId: outfit.outfitId } });
+    fixture.app.services.roles.saveRoleDialoguePreset(fixture.roleId, {
+      presetId: "system",
+      dialogueMode: "chat",
+      legacySceneLedgerEnabled: true,
+      stripThinkingTags: true,
+    });
+    fixture.app.services.voice.saveVoice(fixture.roleId, {
+      protocol: "nowadays-tts-v1",
+      baseUrl: "http://127.0.0.1:1",
+      ttsEngine: "indextts",
+      voiceSource: { kind: "preset", voiceId: "zh_female_gentle" },
+    });
+
+    submitMessage(fixture, fixture.windowId, "晚安呀。");
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+
+    const page = fixture.app.services.messages.list(fixture.roleId, fixture.windowId, 0, 50);
+    const assistant = page.items.filter((m) => m.sender === "assistant").at(-1);
+    assert.ok(assistant);
+    assert.equal(assistant.content, "*抬头看你*“晚安。”");
+    assert.equal(replyFormat(assistant.content), null);
+    const segments = page.segments.filter((s) => s.messageId === assistant.messageId);
+    assert.ok(segments.length >= 2);
+    const smileId = outfit.sprites[0]?.assetId;
+    assert.ok(segments.some((s) => s.spriteAssetId === smileId && s.voiceEmotion === "温柔"));
+
+    withStorage(fixture, ({ business }) => {
+      const ledger = new SceneLedgerStore(business.db, fixture.roleId);
+      const state = ledger.getWindowState(fixture.windowId, "chat").state;
+      assert.equal(state.timeAndScene.location, "客厅");
+    });
   } finally {
     await fixture.close();
   }

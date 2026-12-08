@@ -147,7 +147,8 @@ class SupersedeModel implements ModelPort {
       return;
     }
     if (this.requests.length === 2) {
-      assert.match(request.turnContext ?? "", /本轮用户已发送的消息/);
+      assert.doesNotMatch(request.turnContext ?? "", /这是一次自主活动/);
+      assert.ok(request.messages.some((message) => message.role === "user" && message.source?.currentUserRequest));
       yield { type: "text_delta", text: "先回你：我在。" };
       yield { type: "completed", stopReason: "stop" };
       return;

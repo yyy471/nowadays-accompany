@@ -43,7 +43,7 @@ test("importDialoguePreset 兼容 v1、v2 与 SillyTavern 格式并记录跳过�
   assert.equal(v2.items[0]?.showInDialogue, false);
   assert.equal(v2.items[1]?.customSchema?.key, "hp");
   assert.equal(v2.items[2]?.captureTags?.open, "<status>");
-  assert.equal(renderDialoguePresetText(v2.items[0]!.text, "阿尔"), "阿尔 身处浮空城，向 用户 报到。");
+  assert.equal(renderDialoguePresetText(v2.items[0]!.text, "阿尔"), "阿尔 身处浮空城，向 你 报到。");
 
   const tavern = importDialoguePreset("酒馆.json", {
     prompts: [

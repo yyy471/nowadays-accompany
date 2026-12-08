@@ -1,3 +1,4 @@
+import { PHONE_MESSAGE_PREFIX } from "../../domain/model.js";
 import { AppError } from "../../domain/errors.js";
 import type {
   MemoryDelivery,
@@ -17,6 +18,7 @@ import {
   DEFAULT_AGENT_OUTPUT_RESERVE_CHARS,
   DEFAULT_DIALOGUE_INPUT_TOKENS,
   DEFAULT_DIALOGUE_OUTPUT_TOKENS,
+  ESTIMATED_TOKENS_PER_IMAGE,
   estimateTextTokens,
   estimateWireRequestTokens,
   getTokenEstimationMeta,
@@ -34,16 +36,22 @@ export {
 export interface AgentSystemPrompt {
   /** 兼容旧调用方；若同时提供 stablePrefix，则按 DL-202 分层拼装。 */
   required: string;
-  /** DL-202 Layer 1：长期稳定前缀（固定指令、完整核心设定、工具规则与技能清单）。 */
+  /** DL-239 Layer 1：跨会话长期稳定前缀（固定指令、完整核心设定、工具规则与技能清单，BP1 与 tools 共享）。 */
   stablePrefix?: string;
-  /** DL-202 Layer 2：周期内稳定材料（窗口滚动摘要、持久场景/衣柜清单）。 */
+  /** DL-239 Layer 2：会话稳定态（渠道 × 模式 × 预设，BP2）。 */
+  sessionStable?: string;
+  /** DL-239 Layer 3：周期稳定态（仅窗口滚动摘要，BP3，空时省略）。 */
   cycleStable?: string;
-  /** DL-202 Layer 4：本轮必选可变材料（当前状态、业务精度时间、任务/自主/穿搭决定、按需角色卡片段）。 */
+  /** DL-239 Layer 4：本轮必选可变材料（当前状态、业务精度时间、场景最新账本、任务/自主/穿搭、尾锚提醒）。 */
   turnRequired?: string;
   optional: readonly (string | { text: string; recall: MemoryDelivery })[];
   worldbook?: readonly WorldbookMatch[];
   requiredFooter?: string;
+  /** 仅在直聊启用反全知时，由预算后的世界书准入结果决定是否提醒。 */
+  remindWhenWorldbookAbsent?: boolean;
   dialogueClock?: { today: string; timeZone: string | undefined };
+  /** 是否在流式输出与 continuation 清理中剥离模型思考标签（DL-240 / B-11）。 */
+  stripThinkingTags?: boolean;
 }
 
 interface MessageGroup {
@@ -94,6 +102,10 @@ export function selectAgentContext(input: {
     if (stableText.length > 0) {
       systemBlocks.push({ text: stableText, cacheControl: "ephemeral" });
     }
+    const sessionText = input.prompt.sessionStable?.trim() ?? "";
+    if (sessionText.length > 0) {
+      systemBlocks.push({ text: sessionText, cacheControl: "ephemeral" });
+    }
     const cycleText = input.prompt.cycleStable?.trim() ?? "";
     if (cycleText.length > 0) {
       systemBlocks.push({ text: cycleText, cacheControl: "ephemeral" });
@@ -116,25 +128,18 @@ export function selectAgentContext(input: {
   const turnRequiredBase = layered ? (input.prompt.turnRequired?.trim() ?? "") : "";
   const turnWorldbookLines: string[] = [];
   const turnOptionalLines: string[] = [];
+  let worldbookAbsenceReminder = "";
+  const hasWebReadingTool = input.request.tools.some((tool) => tool.name === "web_reading");
 
   const groups = groupMessages(input.request.messages, input);
-  // 原文里的“今天”指说话当天。将日期附到相应的出站消息，同时纳入各协议的容量计算。
   const clock = input.prompt.dialogueClock;
-  const dateLabels = new Map<string, string>();
-  if (clock) {
-    const formatDate = createLocalDateFormatter(clock.timeZone);
-    for (const { source } of input.request.messages) {
-      if (!source?.messageId || !source.sentAt) continue;
-      const date = formatDate(source.sentAt);
-      if (date !== clock.today) dateLabels.set(source.messageId, `[消息发送日 ${date}]`);
-    }
-  }
+  const formatDate = clock ? createLocalDateFormatter(clock.timeZone) : null;
 
   const selected = new Map<number, ModelMessage[]>();
   for (const group of groups) {
     if (group.active) {
       selected.set(group.index, group.messages.map((message) =>
-        message.role === "tool" ? referenceMessage(message) : message,
+        message.role === "tool" ? referenceMessage(message, hasWebReadingTool) : message,
       ));
     } else if (group.required) {
       selected.set(group.index, group.messages);
@@ -142,26 +147,49 @@ export function selectAgentContext(input: {
   }
 
   const withSelection = (): ModelRequest => {
-    let hasDates = false;
-    const messages = [...selected.entries()]
+    let hasCrossDay = false;
+    let lastCommittedDate = "";
+    const ordered = [...selected.entries()]
       .sort(([a], [b]) => a - b)
-      .flatMap(([, group]) => group)
-      .map((message) => {
-        const label = message.source?.messageId && dateLabels.get(message.source.messageId);
-        if (!label) return message;
-        hasDates = true;
-        return { ...message, content: `${label}\n${message.content}` };
-      });
+      .flatMap(([, group]) => group);
+    // Layer 3 日期切换标从首条带 sentAt 的已提交历史起标（含当天），游标跳过 ephemeralEvidence（B-08）。
+    const messages = ordered.map((message) => {
+      const source = message.source;
+      if (!clock || !formatDate || !source?.sentAt || source.currentUserRequest || source.currentAppRequest) {
+        return message;
+      }
+      const date = formatDate(source.sentAt);
+      if (date !== clock.today) {
+        hasCrossDay = true;
+      }
+      if (source.ephemeralEvidence === true) {
+        return date !== clock.today
+          ? { ...message, content: `[消息发送日 ${date}]\n${message.content}` }
+          : message;
+      }
+      if (lastCommittedDate !== date) {
+        lastCommittedDate = date;
+        return { ...message, content: `[消息发送日 ${date}]\n${message.content}` };
+      }
+      return message;
+    });
     const dateNote =
-      hasDates && clock
+      hasCrossDay && clock
         ? `本轮当地日期 ${clock.today}。旧消息中相对日期以其发送日为准。`
         : "";
+    const channelNote = messages.some(message => message.source?.messageChannel === "phone")
+      ? "历史或来信中的 [短信] 只标记手机渠道，其他用户/角色消息来自现场。区分当面说过与短信写过的内容；不要把渠道标记写进回复。"
+      : "";
+    const footer = input.prompt.requiredFooter?.trim() ?? "";
     if (layered) {
       const turnParts = [
         turnRequiredBase,
         dateNote,
+        channelNote,
         turnWorldbookLines.join("\n"),
         turnOptionalLines.join("\n"),
+        worldbookAbsenceReminder,
+        footer,
       ].filter((part) => part.length > 0);
       const turnContext = turnParts.join("\n");
       return {
@@ -173,14 +201,67 @@ export function selectAgentContext(input: {
     const system = [
       request.system + legacySystemExtra,
       dateNote,
-      input.prompt.requiredFooter,
+      channelNote,
+      worldbookAbsenceReminder,
+      footer,
     ]
       .filter(Boolean)
       .join("\n");
     return { ...request, system, messages };
   };
 
-  const measure = (candidate: ModelRequest): number => {
+  const countStaticBlock = (kind: string, text: string): number => {
+    if (text.length === 0) return 0;
+    return input.tokenCountCache
+      ? input.tokenCountCache.count(kind, text, input.protocol, request.modelName, input.provider)
+      : estimateTextTokens(text, input.protocol, request.modelName, input.provider);
+  };
+  const toolsJsonText = request.tools.length > 0 ? JSON.stringify(request.tools) : "";
+  const staticSystemTokens = budget.mode === "tokens" ? countStaticBlock("system_base", baseSystem) : 0;
+  const staticToolsTokens = budget.mode === "tokens" ? countStaticBlock("tools", toolsJsonText) : 0;
+  const messageTokenCache = new WeakMap<ModelMessage, number>();
+  const estimateMessageTokens = (message: ModelMessage): number => {
+    const cached = messageTokenCache.get(message);
+    if (cached !== undefined) return cached;
+    const toolText = message.role === "assistant" && message.toolCalls?.length
+      ? JSON.stringify(message.toolCalls)
+      : "";
+    const continuationText =
+      message.role === "assistant" && message.continuation
+        ? JSON.stringify(message.continuation.items)
+        : "";
+    const historicalToolOverhead =
+      message.role === "tool" && message.source?.historical === true ? 24 : 0;
+    const tokens =
+      estimateTextTokens(
+        message.source?.messageChannel === "phone" ? PHONE_MESSAGE_PREFIX + message.content : message.content,
+        input.protocol, request.modelName, input.provider,
+      ) +
+      (toolText.length > 0 ? estimateTextTokens(toolText, input.protocol, request.modelName, input.provider) : 0) +
+      (continuationText.length > 0
+        ? estimateTextTokens(continuationText, input.protocol, request.modelName, input.provider)
+        : 0) +
+      (message.role === "user" ? message.images?.length ?? 0 : 0) * ESTIMATED_TOKENS_PER_IMAGE +
+      historicalToolOverhead +
+      24;
+    messageTokenCache.set(message, tokens);
+    return tokens;
+  };
+  const fastEstimateTokens = (candidate: ModelRequest): number => {
+    let total = staticSystemTokens + staticToolsTokens + 32;
+    if (layered) {
+      if (candidate.turnContext) {
+        total += estimateTextTokens(candidate.turnContext, input.protocol, request.modelName, input.provider);
+      }
+    } else if (candidate.system.length > baseSystem.length) {
+      total += estimateTextTokens(candidate.system.slice(baseSystem.length), input.protocol, request.modelName, input.provider);
+    }
+    for (const msg of candidate.messages) {
+      total += estimateMessageTokens(msg);
+    }
+    return total;
+  };
+  const measureExact = (candidate: ModelRequest): number => {
     const serialized = serializeModelRequest(
       input.protocol,
       input.baseUrl,
@@ -198,15 +279,22 @@ export function selectAgentContext(input: {
       input.provider,
     );
   };
+  const fastMargin = Math.max(512, Math.ceil(budget.effectiveInputLimit * 0.1));
   const fits = (): boolean => {
-    const used = measure(withSelection());
-    return budget.mode === "chars"
-      ? used + budget.effectiveOutputLimit <= budget.effectiveInputLimit
-      : used <= budget.effectiveInputLimit;
+    const candidate = withSelection();
+    if (budget.mode === "chars") {
+      return measureExact(candidate) + budget.effectiveOutputLimit <= budget.effectiveInputLimit;
+    }
+    // 两级估算（B-04）：远低于上限时走缓存/局部累加，临近上限边界时改为完整序列化精算，确保严格不超限。
+    const fast = fastEstimateTokens(candidate);
+    if (fast < budget.effectiveInputLimit - fastMargin) {
+      return true;
+    }
+    return measureExact(candidate) <= budget.effectiveInputLimit;
   };
 
   const minimumRequest = withSelection();
-  const minimumUsed = measure(minimumRequest);
+  const minimumUsed = measureExact(minimumRequest);
   const minimumExceeds =
     budget.mode === "chars"
       ? minimumUsed + budget.effectiveOutputLimit > budget.effectiveInputLimit
@@ -215,13 +303,12 @@ export function selectAgentContext(input: {
   if (minimumExceeds) {
     const countBlock = (kind: string, text: string): number => {
       if (budget.mode === "chars") return text.length;
-      return input.tokenCountCache
-        ? input.tokenCountCache.count(kind, text, input.protocol, request.modelName, input.provider)
-        : estimateTextTokens(text, input.protocol, request.modelName, input.provider);
+      return countStaticBlock(kind, text);
     };
     const stableText = layered ? (input.prompt.stablePrefix ?? "") : input.prompt.required;
+    const sessionText = layered ? (input.prompt.sessionStable ?? "") : "";
     const cycleText = layered ? (input.prompt.cycleStable ?? "") : "";
-    const toolsText = request.tools.length > 0 ? JSON.stringify(request.tools) : "";
+    const toolsText = toolsJsonText;
     const turnText = minimumRequest.turnContext ?? "";
     const currentInputText = minimumRequest.messages.map((m) => m.content).join("\n");
     const overflow =
@@ -250,6 +337,7 @@ export function selectAgentContext(input: {
           }),
       breakdown: {
         stablePrefix: countBlock("stable_prefix", stableText),
+        sessionStable: countBlock("session_stable", sessionText),
         tools: countBlock("tools", toolsText),
         cycleStable: countBlock("cycle_stable", cycleText),
         turnDynamic: countBlock("turn_dynamic", turnText),
@@ -271,33 +359,24 @@ export function selectAgentContext(input: {
     return false;
   };
 
+  // B-01 + B-04：拆分已提交历史与临时检索证据；先锁定最近 min(4, length) 组已提交近史，再分配 worldbook/optional/relevant/其余历史。
   const optionalGroups = groups.filter((group) => !group.required && !group.active);
-  const relevant = groups.flatMap((group) => {
-    if (group.active) return group.messages.flatMap((message, index) =>
-      message.role === "tool" ? [{ group, index, rank: rank(message) + 0.5 }] : [],
-    );
-    if (group.required) return [];
-    const score = Math.max(...group.messages.map((message) => rank(message) + (message.source?.webPrefetch ? 0.5 : 0)));
-    return score > 0 ? [{ group, index: -1, rank: score }] : [];
-  });
-  // 优先装入当前步骤的原文，显式引用的旧事实优先于无关的新回执。
-  relevant.sort((a, b) => b.rank - a.rank || b.group.index - a.group.index);
-  for (const { group, index } of relevant) {
-    if (index < 0) {
-      const message = group.messages[0]!;
-      if (!addGroup(group, group.messages)) {
-        fitRelevantPartial(message, terms, message.source?.webPrefetch === true,
-          (replacement) => addGroup(group, [replacement]));
-      }
-      continue;
+  const committedHistoryGroups = optionalGroups.filter(
+    (group) => !group.messages.some((message) => message.source?.ephemeralEvidence === true),
+  );
+  const ephemeralEvidenceGroups = optionalGroups.filter((group) =>
+    group.messages.some((message) => message.source?.ephemeralEvidence === true),
+  );
+  const recentReserveCount = Math.min(4, committedHistoryGroups.length);
+  const reservedRecentGroups = committedHistoryGroups.slice(-recentReserveCount).reverse();
+  const olderCommittedGroups = committedHistoryGroups
+    .slice(0, committedHistoryGroups.length - recentReserveCount)
+    .reverse();
+
+  for (const group of reservedRecentGroups) {
+    if (!addGroup(group, group.messages)) {
+      addGroup(group, group.messages.map((message) => referenceMessage(message, hasWebReadingTool)));
     }
-    const message = group.messages[index]!;
-    const replace = (replacement: ModelMessage) => {
-      const next = [...selected.get(group.index)!];
-      next[index] = replacement;
-      return addGroup(group, next);
-    };
-    if (!replace(message)) fitRelevantPartial(message, terms, true, replace);
   }
 
   // 设定按整条取舍，同一次调用同时受设定上限和真实协议请求上限约束。
@@ -342,33 +421,145 @@ export function selectAgentContext(input: {
     });
   }
 
-  const memoryReads: MemoryDelivery[] = [];
-  for (const part of input.prompt.optional) {
-    const line = typeof part === "string" ? part : part.text;
-    if (layered) {
-      turnOptionalLines.push(line);
-      if (!fits()) {
-        turnOptionalLines.pop();
-      } else if (typeof part !== "string") {
-        memoryReads.push(part.recall);
-      }
-    } else {
-      const previous = legacySystemExtra;
-      legacySystemExtra = `${previous}\n${line}`;
-      if (!fits()) legacySystemExtra = previous;
-      else if (typeof part !== "string") memoryReads.push(part.recall);
+  if (input.prompt.remindWhenWorldbookAbsent && includedEntries === 0) {
+    // 最近历史与本轮输入已优先保留；根据实际装入结果补充近端状态。
+    worldbookAbsenceReminder =
+      "本轮没有可引用的额外世界设定。角色卡、上文和确实取回的经历才可支撑已有事实；名字的字面联想或临时编出的回忆都不是角色亲历。用角色自己的话说出知道多少，仍可即兴演绎当下。";
+    if (!fits()) {
+      worldbookAbsenceReminder = "本轮无额外世界设定。已有事实看卡内、上文或确凿经历；勿以名字联想或现编回忆充当亲历。";
+      if (!fits()) worldbookAbsenceReminder = "";
     }
   }
 
-  // 按交互倒序装入已提交历史（最新优先；超限时最早的历史按完整交互收缩并保留 history_lookup 回查）。
-  for (const group of optionalGroups.slice().reverse()) {
+  // 召回标题/条目/尾注原子准入：若没有任何召回条目能装入，回滚标题与尾注避免空壳残留（B-04）。
+  const memoryReads: MemoryDelivery[] = [];
+  const recallParts = input.prompt.optional.filter((part) => typeof part !== "string");
+  if (recallParts.length === 0) {
+    for (const part of input.prompt.optional) {
+      const line = typeof part === "string" ? part : part.text;
+      if (layered) {
+        turnOptionalLines.push(line);
+        if (!fits()) turnOptionalLines.pop();
+      } else {
+        const previous = legacySystemExtra;
+        legacySystemExtra = `${previous}\n${line}`;
+        if (!fits()) legacySystemExtra = previous;
+      }
+    }
+  } else {
+    const firstRecallIdx = input.prompt.optional.findIndex((part) => typeof part !== "string");
+    const lastRecallIdx =
+      input.prompt.optional.length -
+      1 -
+      [...input.prompt.optional].reverse().findIndex((part) => typeof part !== "string");
+    const hasRecallHeading = firstRecallIdx > 0 && typeof input.prompt.optional[firstRecallIdx - 1] === "string";
+    const hasRecallFooter =
+      lastRecallIdx + 1 < input.prompt.optional.length &&
+      typeof input.prompt.optional[lastRecallIdx + 1] === "string" &&
+      String(input.prompt.optional[lastRecallIdx + 1]).includes("不要仅凭概况编造原文");
+    const recallBlockStart = hasRecallHeading ? firstRecallIdx - 1 : firstRecallIdx;
+    const recallBlockEnd = hasRecallFooter ? lastRecallIdx + 1 : lastRecallIdx;
+
+    const pushStandalone = (line: string): boolean => {
+      if (layered) {
+        turnOptionalLines.push(line);
+        if (fits()) return true;
+        turnOptionalLines.pop();
+        return false;
+      }
+      const previous = legacySystemExtra;
+      legacySystemExtra = `${previous}\n${line}`;
+      if (fits()) return true;
+      legacySystemExtra = previous;
+      return false;
+    };
+
+    for (let i = 0; i < recallBlockStart; i += 1) {
+      const part = input.prompt.optional[i]!;
+      pushStandalone(typeof part === "string" ? part : part.text);
+    }
+
+    const savedLinesLen = turnOptionalLines.length;
+    const savedLegacy = legacySystemExtra;
+    const savedReadsLen = memoryReads.length;
+    if (hasRecallHeading) {
+      const heading = input.prompt.optional[recallBlockStart] as string;
+      if (layered) turnOptionalLines.push(heading);
+      else legacySystemExtra = `${legacySystemExtra}\n${heading}`;
+    }
+    let fittedRecallCount = 0;
+    for (let i = firstRecallIdx; i <= lastRecallIdx; i += 1) {
+      const part = input.prompt.optional[i]!;
+      if (typeof part === "string") {
+        if (pushStandalone(part)) continue;
+        break;
+      }
+      if (pushStandalone(part.text)) {
+        memoryReads.push(part.recall);
+        fittedRecallCount += 1;
+      }
+    }
+    if (fittedRecallCount === 0) {
+      turnOptionalLines.length = savedLinesLen;
+      legacySystemExtra = savedLegacy;
+      memoryReads.length = savedReadsLen;
+    } else if (hasRecallFooter) {
+      const footerLine = input.prompt.optional[recallBlockEnd] as string;
+      pushStandalone(footerLine);
+    }
+
+    for (let i = recallBlockEnd + 1; i < input.prompt.optional.length; i += 1) {
+      const part = input.prompt.optional[i]!;
+      pushStandalone(typeof part === "string" ? part : part.text);
+    }
+  }
+
+  const relevant = groups.flatMap((group) => {
+    if (group.active) return group.messages.flatMap((message, index) =>
+      message.role === "tool" ? [{ group, index, rank: rank(message) + 0.5 }] : [],
+    );
+    if (group.required) return [];
+    const score = Math.max(...group.messages.map((message) => rank(message) + (message.source?.webPrefetch ? 0.5 : 0)));
+    return score > 0 ? [{ group, index: -1, rank: score }] : [];
+  });
+  // 优先装入当前步骤的原文，显式引用的旧事实优先于无关的新回执（不降低已全量锁定的近期对话）。
+  relevant.sort((a, b) => b.rank - a.rank || b.group.index - a.group.index);
+  for (const { group, index } of relevant) {
+    if (index < 0) {
+      const existing = selected.get(group.index);
+      if (existing && existing.every((message) => message.source?.summary !== true)) {
+        continue;
+      }
+      const message = group.messages[0]!;
+      if (!addGroup(group, group.messages)) {
+        fitRelevantPartial(message, terms, message.source?.webPrefetch === true,
+          (replacement) => addGroup(group, [replacement]));
+      }
+      continue;
+    }
+    const message = group.messages[index]!;
+    const replace = (replacement: ModelMessage) => {
+      const next = [...selected.get(group.index)!];
+      next[index] = replacement;
+      return addGroup(group, next);
+    };
+    if (!replace(message)) fitRelevantPartial(message, terms, true, replace);
+  }
+
+  // 按交互倒序装入其余已提交历史，最后再装入临时证据（最新优先；超限时按摘要+回查保留）。
+  for (const group of olderCommittedGroups) {
     if (!selected.has(group.index) && !addGroup(group, group.messages)) {
-      addGroup(group, group.messages.map(referenceMessage));
+      addGroup(group, group.messages.map((message) => referenceMessage(message, hasWebReadingTool)));
+    }
+  }
+  for (const group of ephemeralEvidenceGroups.slice().reverse()) {
+    if (!selected.has(group.index) && !addGroup(group, group.messages)) {
+      addGroup(group, group.messages.map((message) => referenceMessage(message, hasWebReadingTool)));
     }
   }
 
   const final = withSelection();
-  const finalUsed = measure(final);
+  const finalUsed = measureExact(final);
   for (const message of final.messages) {
     if (message.source?.memoryReads) memoryReads.push(...message.source.memoryReads);
   }
@@ -394,25 +585,35 @@ function fitRelevantPartial(
   }
   if (!historyReference(message)) return;
   const reads = message.source?.memoryReads;
-  if (message.role === "tool" && reads?.length && message.toolName === "memory_search") {
-    // 按完整搜索结果缩减，避免把被截掉的后排记录也计入召回。
-    const body = JSON.parse(message.content) as { result: { items: Array<{ title: string; snippet: string }> } };
-    for (let count = reads.length - 1; count > 0; count--) {
-      const content = JSON.stringify({ ...body, result: { ...body.result, items: body.result.items.slice(0, count) } });
-      if (replace({ ...message, content, source: { ...message.source, memoryReads: reads.slice(0, count) } })) return;
+  if (
+    message.role === "tool" &&
+    reads?.length &&
+    (message.toolName === "memory_search" || message.toolName === "memory_query")
+  ) {
+    const body = JSON.parse(message.content) as { result: { action?: string; items?: Array<{ title?: string; snippet?: string }> } };
+    if (
+      (message.toolName === "memory_search" || body.result?.action === "search") &&
+      Array.isArray(body.result?.items)
+    ) {
+      const items = body.result.items;
+      // 按完整搜索结果缩减，避免把被截掉的后排记录也计入召回。
+      for (let count = reads.length - 1; count > 0; count--) {
+        const content = JSON.stringify({ ...body, result: { ...body.result, items: items.slice(0, count) } });
+        if (replace({ ...message, content, source: { ...message.source, memoryReads: reads.slice(0, count) } })) return;
+      }
+      const first = items[0];
+      if (!first) return;
+      const detail = first.snippet || first.title || "";
+      let low = 1, high = detail.length;
+      while (low <= high) {
+        const size = Math.floor((low + high) / 2);
+        const snippet = detail.slice(0, beforeSurrogatePair(detail, size));
+        const content = JSON.stringify({ ...body, result: { ...body.result, items: [{ type: reads[0]!.type, id: reads[0]!.id, snippet }] } });
+        if (snippet && replace({ ...message, content, source: { ...message.source, memoryReads: reads.slice(0, 1) } })) low = size + 1;
+        else high = size - 1;
+      }
+      return;
     }
-    const first = body.result.items[0];
-    if (!first) return;
-    const detail = first.snippet || first.title;
-    let low = 1, high = detail.length;
-    while (low <= high) {
-      const size = Math.floor((low + high) / 2);
-      const snippet = detail.slice(0, beforeSurrogatePair(detail, size));
-      const content = JSON.stringify({ ...body, result: { ...body.result, items: [{ type: reads[0]!.type, id: reads[0]!.id, snippet }] } });
-      if (snippet && replace({ ...message, content, source: { ...message.source, memoryReads: reads.slice(0, 1) } })) low = size + 1;
-      else high = size - 1;
-    }
-    return;
   }
   const matches = terms.flatMap((term) => {
     const pattern = new RegExp(term, "giu");
@@ -585,14 +786,14 @@ function historyReference(message: ModelMessage, offset?: number): string | unde
   return id ? `history_lookup(kind="${kind}", id="${id}", scope="${source?.scope ?? "window"}"${page})` : undefined;
 }
 
-function referenceMessage(message: ModelMessage): ModelMessage {
+function referenceMessage(message: ModelMessage, hasWebReadingTool = true): ModelMessage {
   const source = message.source;
   const reference = historyReference(message) ?? "请核对最近的已保存操作";
   const web = message.role === "tool" ? webReadingCandidates(message.content) : undefined;
   const webCallId = web?.sourceToolCallId ?? source?.toolCallId;
   const outcome = message.role === "tool" ? /"status":"(success|failed|unknown)"/.exec(message.content)?.[1] : undefined;
   const summary = message.role === "tool"
-    ? web && webCallId
+    ? hasWebReadingTool && web && webCallId
       ? `网页原文未装入上下文，可用 web_reading(mode="read", toolCallId="${webCallId}", offset=${web.fragments[0]?.startOffset ?? web.next?.offset ?? 0}) 分段读取`
       : `工具 ${message.toolName ?? "调用"}${outcome === undefined ? "" : ` 的记录状态为 ${outcome}`}`
     : `${Array.from(message.content.replace(/\s+/g, " ")).slice(0, 65).join("")}…`;

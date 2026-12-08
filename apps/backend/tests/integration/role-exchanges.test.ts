@@ -185,6 +185,7 @@ test("真实工具链按轮次唤醒，提前结束与硬上限均封口，双�
   let target = "";
   let topic = "旧书店";
   let early = false;
+  let now = "2026-12-08T16:09:00.000Z";
   const requests: ModelRequest[] = [];
   const model: ModelPort = {async *stream(req) {
     requests.push(req);
@@ -200,7 +201,12 @@ test("真实工具链按轮次唤醒，提前结束与硬上限均封口，双�
     }
     yield {type: "completed", stopReason: "stop"};
   }};
-  const f = createFixtureWithModel(model, {disableMemoryRuntime: false, memoryModelFactory: () => ({async form(input) {return form(input);}})});
+  const f = createFixtureWithModel(model, {
+    disableMemoryRuntime: false,
+    now: () => new Date(now),
+    timeZone: "Asia/Shanghai",
+    memoryModelFactory: () => ({ async form(input) { return form(input); } }),
+  });
   const {app, roleId} = f;
   target = roleId;
   const access = app.roleAccess;
@@ -221,12 +227,14 @@ test("真实工具链按轮次唤醒，提前结束与硬上限均封口，双�
       const rows = access.withStore(id, s => s.business.db.prepare(`SELECT t.* FROM role_exchange_turns t JOIN evidence_records e ON e.source_kind='role_exchange'
         AND e.source_id=t.exchangeId WHERE e.role_id=? AND e.window_id IS NULL ORDER BY turnIndex`).all(id));
       assert.deepEqual(rows, history.turns);
-      await until(() => app.services.memory.search(id, {query: peerName, types: ["event"]}).items.some(e => e.title.includes(peerName)), "后台独立形成对 "+peerName+" 的记忆");
+      await until(() => app.services.memory.search(id, {query: peerName, types: ["event"], dateFrom: "2026-12-09", dateTo: "2026-12-09"}).items
+        .some(e => e.title === `和${peerName}谈旧书店`), "后台独立形成对 "+peerName+" 的本地次日记忆");
       assert.equal(access.withStore(id, s => s.business.db.prepare("SELECT 1 FROM observed_dialogue_batches").get()), undefined);
     }
     assert.equal(app.services.messages.list(roleId, f.windowId, null, 10).items.length, 0);
     assert.deepEqual(app.services.messages.list(seat.id, seat.windowId, null, 10).items.map(m => m.content), ["找阿澄聊一次","已发起会话。"]);
     early = true;
+    now = "2026-12-08T16:09:01.000Z";
     topic = "旧书店重访";
     const second = service.start(seat.id, roleId, topic, "又发现了一本书。");
     assert.notEqual(second.sessionId, first.sessionId);
@@ -237,8 +245,11 @@ test("真实工具链按轮次唤醒，提前结束与硬上限均封口，双�
     assert.equal(service.detail(second.sessionId).turnCount, 2);
     assert.equal(wakes(seat.id).length + wakes(roleId).length, 4);
     assert.throws(() => service.reply(roleId, second.sessionId, 1, "重复", false), /轮次已结束/);
-    const lastRequest = requests.filter(req => req.tools.some(t => t.name === "role_chat_reply")).at(-1)!;
-    assert.match(JSON.stringify(lastRequest), new RegExp("和" + first.initiatorName + "谈旧书店"));
+    const followup = requests.find((req) => req.tools.some((tool) => tool.name === "role_chat_reply") &&
+      req.turnContext?.includes(second.sessionId));
+    assert.ok(followup, "第二段互聊已实际请求模型");
+    assert.match(followup.turnContext ?? "", /自动召回的相关长期记忆概况/u);
+    assert.ok(followup.turnContext?.includes(`和${first.initiatorName}谈旧书店〔经历日期 2026-12-09〕`));
     const port = await listen(app.server, 0, "127.0.0.1");
     const url = `http://127.0.0.1:${port}/v1/role-exchanges`;
     const get = async (suffix: string) => { const res = await fetch(url + suffix); assert.equal(res.status, 200); return await res.json() as {items: typeof first[]; turns: typeof history.turns}; };

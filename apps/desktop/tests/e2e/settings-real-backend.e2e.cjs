@@ -283,6 +283,112 @@ async function verifyDialoguePresets(roleId, otherRoleId) {
   await closed();
   assert.equal((await request(`/v1/roles/${roleId}/dialogue-preset`)).presetId, 'system');
 
+  // DL-240：从三个官方推荐出发，验证应用、复制、自定义和再次打开同一角色的实际写入。
+  const rolePresetRoute = `/v1/roles/${roleId}/dialogue-preset`;
+  const picker = field('当前角色使用预设');
+  const recommendationNames = ['日常陪伴', '沉浸故事', '冒险与跑团'];
+  const selectRecommendation = async (name) => {
+    const id = await ev(`[...(${picker}).options].find(option => option.textContent.trim() === ${JSON.stringify(`${name}（推荐）`)})?.value`);
+    assert.ok(id, `缺少推荐「${name}」`);
+    await ev(setValue(picker, id));
+    await until(() => ev(`(${picker})?.value === ${JSON.stringify(id)} && !(${picker})?.disabled`));
+    return id;
+  };
+  const applyDefaults = () => click(button('应用模板默认值', sheet));
+  const checked = label => ev(`(${switchFor(label)})?.getAttribute('aria-checked')`);
+  await openPreset();
+  await until(() => ev(`(${picker})?.options.length >= 4`));
+  assert.deepEqual(
+    (await ev(`[...(${picker}).options].map(option => option.textContent.trim()).filter(label => label.endsWith('（推荐）'))`)).sort(),
+    recommendationNames.map(name => `${name}（推荐）`).sort(),
+  );
+  await selectRecommendation('沉浸故事');
+  await applyDefaults();
+  assert.equal(await checked('故事模式'), 'true');
+  assert.equal(await checked('输入为空时可推进故事'), 'true');
+  await selectRecommendation('日常陪伴');
+  await applyDefaults();
+  assert.equal(await checked('故事模式'), 'false');
+  const recommendedId = await selectRecommendation('冒险与跑团');
+  await applyDefaults();
+  assert.equal(await checked('故事模式'), 'true');
+  assert.equal(await checked('输入为空时可推进故事'), 'false');
+  assert.equal(await checked('防穿帮与防复读约束'), 'true');
+  assert.equal(await ev(`!!${button('编辑模板', sheet)} || !!${button('删除模板', sheet)}`), false);
+  await save();
+  await closed();
+  assert.equal((await request(rolePresetRoute)).presetId, recommendedId);
+
+  await openPreset();
+  await until(() => ev(`(${picker})?.value === ${JSON.stringify(recommendedId)}`));
+  await click(button('复制模板', sheet));
+  await until(() => ev(`!!${button('编辑模板', sheet)} && (${picker})?.value !== ${JSON.stringify(recommendedId)}`));
+  const copyId = await ev(`(${picker}).value`);
+  await click(button('编辑模板', sheet));
+  await fill('模板名称', '跑团手机分支与采样');
+  await fill('温度', '0.4');
+  const recencyField = (label) => `(() => {
+    const item = [...document.querySelectorAll('${sheet} fieldset')]
+      .find(node => node.querySelector('legend')?.textContent.includes('临场提醒'));
+    return [...item?.querySelectorAll('.field-label') ?? []]
+      .find(node => node.textContent === ${JSON.stringify(label)})?.control;
+  })()`;
+  await until(() => ev(`!!(${recencyField('适用渠道')})`));
+  await ev(setValue(recencyField('适用渠道'), 'phone'));
+  await ev(setValue(recencyField('条目指令 / 提示正文'), '等对方回信后，再报下一条线索。'));
+  await click(button('保存模板', sheet));
+  await until(() => ev(`!!${button('编辑模板', sheet)}`));
+  const editedTemplate = await request(`/v1/dialogue-presets/${copyId}`);
+  assert.deepEqual(editedTemplate.defaultSampling, { temperature: 0.4 });
+  assert.ok(editedTemplate.items.some(item =>
+    item.kind === 'recency' && item.channelScope === 'phone' && item.text === '等对方回信后，再报下一条线索。'));
+  assert.ok((await request(`/v1/dialogue-presets/${recommendedId}`)).items.some(item => item.kind === 'recency' && item.channelScope === 'scene'));
+
+  await applyDefaults();
+  await until(() => ev(`Number((${field('温度')})?.value) === 0.4`));
+  const ruleLabels = [
+    '空间与物理连续性', '反全知与信息差', '鲜活表达与口吻保持', '情绪内驱与推进感', '着装与阶段边界连续性',
+  ];
+  for (const label of ruleLabels) {
+    assert.equal(await checked(label), 'true', label);
+    await click(switchFor(label));
+    assert.equal(await checked(label), 'false', label);
+  }
+  await click(switchFor(ruleLabels[1]));
+  await click(switchFor(ruleLabels[3]));
+  await fill('回复节奏', 'rich');
+  await fill('温度', '0.7');
+  await fill('Top P', '0.85');
+  await fill('频率惩罚', '0.2');
+  await fill('存在惩罚', '-0.1');
+  await fill('推理深度', 'high');
+  await save();
+  await closed();
+  const customSaved = await request(rolePresetRoute);
+  assert.equal(customSaved.presetId, copyId);
+  assert.equal(customSaved.replyPacing, 'rich');
+  assert.equal(customSaved.guardrailsEnabled, true);
+  assert.deepEqual(customSaved.guardrailRules, {
+    spatialContinuity: false, antiOmniscience: true, antiRepetition: false, emotionalDrive: true, attireAndStageBoundary: false,
+  });
+  assert.deepEqual(customSaved.sampling, { temperature: 0.7, topP: 0.85, frequencyPenalty: 0.2, presencePenalty: -0.1, reasoningEffort: 'high' });
+  assert.ok(customSaved.presetSnapshot.items.some(item => item.kind === 'recency' && item.channelScope === 'phone'));
+  assert.equal((await request(`/v1/roles/${otherRoleId}/dialogue-preset`)).presetId, 'system');
+
+  await openPreset();
+  await until(() => ev(`(${picker})?.value === ${JSON.stringify(copyId)}`));
+  assert.equal(await ev(`(${field('回复节奏')})?.value`), 'rich');
+  assert.equal(await ev(`(${field('温度')})?.value`), '0.7');
+  assert.equal(await ev(`(${field('推理深度')})?.value`), 'high');
+  for (const [index, label] of ruleLabels.entries()) {
+    assert.equal(await checked(label), String(index === 1 || index === 3), label);
+  }
+  await click(button('编辑模板', sheet));
+  await until(() => ev(`(${recencyField('适用渠道')})?.value === 'phone'`));
+  await click(button('返回角色配置', sheet));
+  await click(element(`${sheet} button[aria-label="关闭"]`));
+  await closed();
+
   function saveButtonSelector() {
     return element(`${sheet} .config-save-btn`);
   }

@@ -6,6 +6,7 @@ export type IconName =
   | 'accounts'
   | 'artifacts'
   | 'messages'
+  | 'phone'
   | 'activity'
   | 'settings'
   | 'play'
@@ -78,6 +79,12 @@ const ICONS: Record<IconName, ReactNode> = {
       <path d="M12 3 3.5 7.5v9L12 21l8.5-4.5v-9L12 3Z" />
       <path d="m3.8 7.6 8.2 4.3 8.2-4.3" />
       <path d="M12 12v9" />
+    </>
+  ),
+  phone: (
+    <>
+      <rect x="6" y="2.5" width="12" height="19" rx="3" />
+      <path d="M10 5.5h4m-3 13h2" />
     </>
   ),
   messages: (

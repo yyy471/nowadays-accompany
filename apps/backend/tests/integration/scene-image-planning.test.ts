@@ -26,6 +26,7 @@ import {
   createFixtureWithModel,
   deferred,
   ScriptedChatModel,
+  setFaceToFace,
   withStorage,
   type Fixture,
 } from "../fixtures/conversation-fixture.js";
@@ -1241,10 +1242,11 @@ class HangingAnnotationModel implements ModelPort {
  * DL-206：直接对话改为内联差分后不再产生独立标注调用。异步标注（含预算扣点
  * 与在途占用）仍由自主分享等无内联能力的特殊通道承担，这里用其构造在途调用。
  */
-function shareAutonomously(
+function shareFaceToFace(
   fixture: Fixture,
   content: string,
 ): { messageId: string; windowId: string } {
+  setFaceToFace(fixture);
   fixture.app.services.autonomy.setBudget(fixture.roleId, {
     dailyLimit: 5,
     unlimited: false,
@@ -1301,7 +1303,7 @@ test("删除收尾期间拒绝该角色的新过场图任务", { timeout: 60_000
     const port = await listen(fixture.app.server, 0, "127.0.0.1");
     const base = resourceBase(port);
     // DL-206：改用自主分享构造在途异步标注，直接对话已不再产生独立标注调用。
-    const shared = shareAutonomously(fixture, "删除前主动分享的一句话。");
+    const shared = shareFaceToFace(fixture, "删除前主动分享的一句话。");
     await model.annotationStarted.promise;
     const reply = shared;
     assert.ok(reply);
@@ -1634,7 +1636,7 @@ test("句段标注在途时计入占用并阻挡服务修改", { timeout: 60_000
     assert.ok(resource);
     const port = await listen(fixture.app.server, 0, "127.0.0.1");
     // DL-206：自主分享等特殊通道仍走异步标注，用于验证在途占用与预算语义。
-    shareAutonomously(fixture, "今天风很轻，主动分享。");
+    shareFaceToFace(fixture, "今天风很轻，主动分享。");
     await model.annotationStarted.promise;
 
     const busy = fixture.app.services.resources.references(resource.resourceId);

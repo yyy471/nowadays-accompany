@@ -36,6 +36,7 @@ interface HistoryRow {
   content: string;
   occurredAt: string;
   background: 0 | 1;
+  channel: "scene" | "phone" | null;
   memoryReads?: MemoryDelivery[];
 }
 
@@ -43,7 +44,7 @@ interface HistoryRow {
 const historyRowsSql = `
   WITH matches AS (
     SELECT 'message' AS kind, m.message_id AS id, ev.evidence_id AS evidenceId,
-           m.sender AS label, m.status, m.content, m.created_at AS occurredAt, 0 AS background
+           m.sender AS label, m.status, m.content, m.created_at AS occurredAt, 0 AS background, m.channel AS channel
       FROM messages m JOIN windows w ON w.window_id = m.window_id
       LEFT JOIN evidence_records ev ON ev.role_id = w.role_id AND ev.source_kind = 'message'
         AND ev.source_id = m.message_id
@@ -68,7 +69,7 @@ const historyRowsSql = `
            json_object('status',r.status, 'diagnosticCode',r.diagnostic_code,
              'result',json(r.adapted_result_json)), r.saved_at,
            EXISTS(SELECT 1 FROM tool_call_mode_events mode
-             WHERE mode.tool_call_id = t.tool_call_id AND mode.mode = 'background')
+             WHERE mode.tool_call_id = t.tool_call_id AND mode.mode = 'background'), NULL
       FROM tool_calls t JOIN executions x USING (execution_id) JOIN tool_results r USING (tool_call_id)
       LEFT JOIN evidence_records ev ON ev.role_id = x.role_id AND ev.source_kind = 'tool_result'
         AND ev.source_id = t.tool_call_id
@@ -77,7 +78,7 @@ const historyRowsSql = `
          OR (@scope = 'task' AND t.task_id = @taskId))
     UNION ALL
     SELECT 'evidence', ev.source_id, ev.evidence_id, '网页已读原文',
-           ev.source_status, '', ev.occurred_at, 0
+           ev.source_status, '', ev.occurred_at, 0, NULL
       FROM evidence_records ev
      WHERE ev.role_id = @roleId AND ev.source_kind = 'tool_result'
        AND ev.source_id LIKE 'web-reading:%'
@@ -87,7 +88,7 @@ const historyRowsSql = `
     SELECT 'internal', json_extract(s.payload_json, '$.internalStepKey'), NULL,
            json_extract(s.payload_json, '$.toolName'),
            json_extract(s.payload_json, '$.outcome.status'),
-           json_extract(s.payload_json, '$.outcome'), s.created_at, 0
+           json_extract(s.payload_json, '$.outcome'), s.created_at, 0, NULL
       FROM execution_stream_events s
      WHERE s.role_id = @roleId AND s.event_type = 'tool_result_saved'
        AND json_type(s.payload_json, '$.internalStepKey') = 'text'
@@ -107,15 +108,15 @@ export function historyLookupTool(roleId: string, access: RoleAccess, webProject
   return {
     name: "history_lookup",
     source: "memory",
-    description: "回查历史。跨直接对话窗口核对用户原话用 user_quote，核对角色实际讲过什么用 spoken。支持关键词和原文编号。",
+    description: "回查窗口/任务历史或原文：spoken 查角色曾言，user_quote 查用户原话，支持 id/query。",
     inputSchema: {
       type: "object",
       properties: {
         kind: { enum: ["message", "tool", "internal", "evidence"] },
-        id: { type: "string", description: "原消息、工具回执、内部操作或证据编号。省略则列举或搜索。" },
-        query: { type: "string", description: "搜索词。省略则按时间逆序列举。" },
-        scope: { enum: ["window", "task", "spoken", "user_quote"], description: "window 查本窗口，task 查当前任务。spoken 查角色实际发给用户的内容。user_quote 仅在本机直接对话按关键词或编号核对用户亲口说过的原文，可查尚未整理的发言。" },
-        offset: { type: "integer", minimum: 0, description: "使用上次返回的 nextOffset。" },
+        id: { type: "string" },
+        query: { type: "string" },
+        scope: { enum: ["window", "task", "spoken", "user_quote"] },
+        offset: { type: "integer", minimum: 0 },
       },
       additionalProperties: false,
     },
@@ -143,13 +144,13 @@ export function historyLookupTool(roleId: string, access: RoleAccess, webProject
               AND (@kind IS NULL OR @kind = 'evidence' AND evidenceId = @id OR kind = @kind)
             LIMIT 1`).get({ ...params, id, kind: kind ?? null }) as HistoryRow | undefined;
           if (row === undefined) return { entry: null, nextOffset: null };
-          const { content, background: _background, memoryReads: reads, ...entry } = projectRow(business.db, roleId, row, webProjection);
+          const { content, channel, background: _background, memoryReads: reads, ...entry } = projectRow(business.db, roleId, row, webProjection);
           let end = Math.min(offset + 2_000, content.length);
           const finalUnit = content.charCodeAt(end - 1);
           if (end < content.length && finalUnit >= 0xd800 && finalUnit <= 0xdbff) end -= 1;
           if (reads) memoryReads.push(...readsInExcerpt(content, entry.label, reads, offset, end));
           return {
-            entry: { ...entry, content: content.slice(offset, end), offset },
+            entry: { ...entry, ...(channel === null ? {} : { channel }), content: content.slice(offset, end), offset },
             nextOffset: end < content.length ? end : null,
           };
         }
@@ -163,13 +164,13 @@ export function historyLookupTool(roleId: string, access: RoleAccess, webProject
         const search = query?.toLowerCase() ?? "";
         let matched = 0;
         for (const candidate of rows) {
-          const { content, background: _background, memoryReads: reads, ...row } = projectRow(business.db, roleId, candidate as HistoryRow, webProjection);
+          const { content, channel, background: _background, memoryReads: reads, ...row } = projectRow(business.db, roleId, candidate as HistoryRow, webProjection);
           if (search && !row.label.toLowerCase().includes(search) && !content.toLowerCase().includes(search)) continue;
           if (matched++ < offset) continue;
           const hit = search ? content.toLowerCase().indexOf(search) : -1;
           const start = Math.max(0, hit - 32);
           if (reads && entries.length < pageSize) memoryReads.push(...readsInExcerpt(content, row.label, reads, start, start + 120));
-          entries.push({ ...row, snippet: (start ? "…" : "") + content.slice(start, start + 120) });
+          entries.push({ ...row, ...(channel === null ? {} : { channel }), snippet: (start ? "…" : "") + content.slice(start, start + 120) });
           if (entries.length > pageSize) break;
         }
         return {
@@ -263,7 +264,7 @@ export function findAgentEvidence(
   }
   return [...selected.values()]
     .sort((a, b) => a.row.occurredAt.localeCompare(b.row.occurredAt))
-    .map(({ row, scope }) => historyMessage(row, scope, seedTaskHistory && scope === "task"));
+    .map(({ row, scope }) => historyMessage(row, scope, seedTaskHistory && scope === "task", true));
 }
 
 function projectRow(db: Database.Database, roleId: string, row: HistoryRow, webProjection?: WebToolProjection): HistoryRow {
@@ -293,13 +294,22 @@ function projectRow(db: Database.Database, roleId: string, row: HistoryRow, webP
   return content === undefined ? row : { ...row, content };
 }
 
-function historyMessage(row: HistoryRow, scope: HistoryScope["scope"], continuing: boolean): ModelMessage {
-  const source = { scope, ...(row.evidenceId === null ? {} : { evidenceId: row.evidenceId }) };
+function historyMessage(
+  row: HistoryRow,
+  scope: HistoryScope["scope"],
+  continuing: boolean,
+  ephemeralEvidence = false,
+): ModelMessage {
+  const source = {
+    scope,
+    ...(row.evidenceId === null ? {} : { evidenceId: row.evidenceId }),
+    ...(ephemeralEvidence ? { ephemeralEvidence: true } : {}),
+  };
   if (row.kind === "message") {
     return {
       role: row.label === "user" ? "user" : "assistant",
       content: row.status === "interrupted" ? `${row.content}\n[以上回复中断，未完成]` : row.content,
-      source: { ...source, messageId: row.id, sentAt: row.occurredAt },
+      source: { ...source, messageId: row.id, sentAt: row.occurredAt, messageChannel: row.channel ?? "scene" },
     };
   }
   return {

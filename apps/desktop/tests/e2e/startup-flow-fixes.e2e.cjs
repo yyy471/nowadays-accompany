@@ -308,6 +308,23 @@ async function run() {
   outfitForm.append('home', new Blob([pngBytes], { type: 'image/png' }), 'home.png');
   const imported = await request(`/v1/roles/${roleId}/appearance/outfits`, { method: 'POST', body: outfitForm });
   springOutfitId = imported.outfitId;
+  const stateRoute = `/v1/roles/${roleId}/state`;
+  const uploadedUrl = `/v1/roles/${roleId}/appearance/assets/${imported.home.assetId}`;
+  const openLinWuConversation = async () => {
+    await ev("[...document.querySelectorAll('.ui-dock-item')].find(x=>x.textContent.includes('对话')).click()");
+    await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='conversation' && !!document.querySelector('.dialogue-role-switch button')"), 'conversation-role-switch');
+    if (!await ev("document.querySelector('.dialogue-role-switch button')?.getAttribute('aria-label')?.includes('林雾')")) {
+      await ev("document.querySelector('.dialogue-role-switch button').click()");
+      await ev("[...document.querySelectorAll('.dialogue-role-switch [role=menuitemradio]')].find(x=>x.textContent.includes('林雾')).click()");
+    }
+    await until(() => ev("document.querySelector('.dialogue-role-switch button')?.getAttribute('aria-label')?.includes('林雾')"), 'conversation-selected-role');
+  };
+  const stageShowsImportedPortrait = () => ev(`document.querySelector('.dialogue-character img.active')?.getAttribute('src') === ${JSON.stringify(uploadedUrl)}`);
+  const stoppedOutfitBeforePreview = await request(stateRoute);
+  assert.equal(stoppedOutfitBeforePreview.state.outfitId ?? null, null);
+  await openLinWuConversation();
+  await until(stageShowsImportedPortrait, 'stopped-fallback-wardrobe-preview');
+  assert.deepEqual(await request(stateRoute), stoppedOutfitBeforePreview, '未选装时展示衣柜预览，角色状态和版本保持不变');
   // 外部 API 导入不触发已挂载衣柜刷新；重新进入页面后再打开外观。
   await openMenuPage('设置');
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='settings'"), 'settings-after-outfit-import');
@@ -403,20 +420,19 @@ async function run() {
   await until(async () => (await request(`/v1/roles/${roleId}/bindings`)).items?.some(x => x.capability === 'chat_model' && x.resourceId === savedModelId && x.modelName === 'custom-chat'), 'chat-binding-saved');
   await ev("document.querySelector('.config-sheet-x')?.click()");
   await until(() => ev("!document.querySelector('.config-sheet')"), 'chat-sheet-closed');
-  await cmd('Emulation.setEmulatedMedia', { features: [{ name:'prefers-reduced-motion', value:'no-preference' }] });
-  await ev("[...document.querySelectorAll('.ui-dock-item')].find(x=>x.textContent.includes('对话')).click()");
-  await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='conversation' && !!document.querySelector('.dialogue-role-switch button')"), 'conversation-role-switch');
-  await ev("document.querySelector('.dialogue-role-switch button').click()");
-  await ev("[...document.querySelectorAll('.dialogue-role-switch [role=menuitemradio]')].find(x=>x.textContent.includes('林雾')).click()");
-  await until(() => ev("document.querySelector('.dialogue-role-switch button')?.getAttribute('aria-label')?.includes('林雾')"), 'conversation-selected-role');
-  // DL-148 方案 A：停机角色首次绑定对话模型默认勾选「保存并立即启用角色」，进对话页已处于活动态。
+  // DL-148 首次绑定会启用角色；DL-237 的后台单套选衣此时已可独立落库。
   await until(async () => (await request(`/v1/roles/${roleId}/activity`)).activity.state === 'active', 'conversation-role-active');
+  await until(async () => {
+    const { state } = await request(stateRoute);
+    return state.outfitId === springOutfitId && typeof state.outfitReviewedOn === 'string';
+  }, 'first-activation-daily-outfit-committed');
+  const activeOutfitBeforePreview = await request(stateRoute);
+  await cmd('Emulation.setEmulatedMedia', { features: [{ name:'prefers-reduced-motion', value:'no-preference' }] });
+  await openLinWuConversation();
 
-  // 已导入服饰而角色尚未选装时，舞台预览导入的主页立绘。
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='conversation' && document.querySelector('.dialogue-connection')?.dataset.state==='open'"), 'conversation-ready');
-  const uploadedUrl = `/v1/roles/${roleId}/appearance/assets/${imported.home.assetId}`;
-  await until(() => ev(`document.querySelector('.dialogue-character img.active')?.getAttribute('src') === ${JSON.stringify(uploadedUrl)}`), 'initial-wardrobe-preview');
-  assert.equal((await request(`/v1/roles/${roleId}/state`)).state.outfitId ?? null, null, '展示预览不写入角色的穿搭决定');
+  await until(stageShowsImportedPortrait, 'initial-wardrobe-preview');
+  assert.deepEqual(await request(stateRoute), activeOutfitBeforePreview, '打开舞台不重写已经提交的每日穿搭或状态版本');
   const initialStage = await ev(`({
     arriving: document.querySelector('.dialogue-stage-arriving')?.innerText || '',
     charImgs: [...document.querySelectorAll('.dialogue-character img')].map(i=>i.getAttribute('src')||''),

@@ -24,6 +24,7 @@ import {
   type MessageSegmentDraft,
 } from "../../domain/message-segments.js";
 import {
+  AppError,
   ExecutionNotFoundError,
   ExecutionNotRunningError,
   MessageNotFoundError,
@@ -32,6 +33,8 @@ import {
   StateVersionConflictError,
   WindowNotFoundError,
 } from "../../domain/errors.js";
+import { phoneSpeech } from "../../domain/phone-speech.js";
+import { SceneLedgerStore, type WindowSceneStateRecord } from "./scene-ledger-store.js";
 import { INTERNAL_WINDOW_SOURCE, registerMessageEvidence } from "../memory/evidence.js";
 import { RoleDialoguePresetStore } from "../role/role-dialogue-preset-store.js";
 import { readWebToolProjection } from "./web-reading.js";
@@ -45,6 +48,7 @@ import type {
   ExecutionStatus,
   ExecutionTriggerType,
   MessageRecord,
+  MessageChannel,
   ModelCallKind,
   TaskOrigin,
   ToolCallRecord,
@@ -84,6 +88,7 @@ interface MessageRow {
   sender: "user" | "assistant";
   content: string;
   source_platform: string;
+  channel: MessageChannel;
   status: string;
   sequence: number;
   submission_id: string | null;
@@ -367,7 +372,7 @@ export class ConversationStore {
     return row ? mapExecution(row) : null;
   }
 
-  findInterruptedUserTask(windowId: string): string | null {
+  findInterruptedUserTask(windowId: string, through = Number.MAX_SAFE_INTEGER): string | null {
     // 待回复消息仍指向原中断执行；在改写消息归属前找回独立任务。
     const row = this.db.prepare(
       `SELECT t.task_id
@@ -375,7 +380,7 @@ export class ConversationStore {
          JOIN executions e ON e.execution_id = m.execution_id
          JOIN execution_tasks et ON et.execution_id = e.execution_id
          JOIN tasks t ON t.task_id = et.task_id
-        WHERE m.window_id = ? AND e.role_id = ? AND m.sender = 'user'
+        WHERE m.window_id = ? AND e.role_id = ? AND m.sender = 'user' AND m.sequence <= ?
           AND m.status <> 'transfer_interrupted'
           AND m.deleted_at IS NULL
           AND m.processed_by_execution_id IS NULL
@@ -388,7 +393,7 @@ export class ConversationStore {
                AND json_extract(se.payload_json, '$.errorCode') = 'PROCESS_INTERRUPTED'
           )
         ORDER BY m.sequence ASC LIMIT 1`,
-    ).get(windowId, this.roleId) as { task_id: string } | undefined;
+    ).get(windowId, this.roleId, through) as { task_id: string } | undefined;
     return row?.task_id ?? null;
   }
 
@@ -803,12 +808,14 @@ export class ConversationStore {
   findResumablePausedTask(
     windowId: string,
     preferredTaskId?: string,
+    channel?: MessageChannel,
+    through = Number.MAX_SAFE_INTEGER,
   ): string | null {
     // 带答复的提交优先接回该等待关联的原任务；重启后仍可由此持久关联恢复。
     const preferred =
       preferredTaskId ??
       new TaskReplyRequests(this.db, this.roleId).resumableTaskForWindow(
-        windowId,
+        windowId, through,
       ) ??
       undefined;
     if (preferred !== undefined) {
@@ -855,13 +862,15 @@ export class ConversationStore {
            FROM tasks t
            JOIN execution_tasks et ON et.task_id = t.task_id
            JOIN executions e ON e.execution_id = et.execution_id
+           LEFT JOIN messages trigger ON trigger.message_id = e.trigger_message_id
           WHERE e.window_id = ? AND e.role_id = ?
+            AND (? IS NULL OR COALESCE(trigger.channel, 'scene') = ?)
             AND t.status = 'paused' AND t.origin = 'user' AND t.continuable = 1
             AND t.wait_reason IN ('AWAITING_USER_INPUT', 'CIRCUIT_BREAKER')
           ORDER BY e.created_at DESC, e.rowid DESC
           LIMIT 1`,
       )
-      .get(windowId, this.roleId) as { task_id: string } | undefined;
+      .get(windowId, this.roleId, channel ?? null, channel ?? null) as { task_id: string } | undefined;
     return row?.task_id ?? null;
   }
 
@@ -878,13 +887,39 @@ export class ConversationStore {
       if (running) {
         return null;
       }
+      const pending = this.db
+        .prepare(
+          `SELECT m.message_id, m.window_id, m.content, m.sequence, m.created_at, m.channel
+             FROM messages m JOIN windows w ON w.window_id = m.window_id
+            WHERE m.window_id = ? AND w.role_id = ? AND m.sender = 'user'
+              AND m.status <> 'transfer_interrupted'
+              AND m.deleted_at IS NULL
+              AND m.processed_by_execution_id IS NULL
+              AND m.claimed_by_execution_id IS NULL
+            ORDER BY m.sequence ASC`,
+        )
+        .all(input.windowId, this.roleId) as Array<{
+        message_id: string;
+        window_id: string;
+        content: string;
+        sequence: number;
+        created_at: string;
+        channel: MessageChannel;
+      }>;
+      const first = pending[0];
+      if (first === undefined) return null;
+      const boundary = pending.findIndex((row) => row.channel !== first.channel);
+      const messages = boundary < 0 ? pending : pending.slice(0, boundary);
+      const through = messages.at(-1)!.sequence;
       // 暂停等待用户澄清／熔断的任务优先接回；其次才是中断执行的原任务。
       const pausedTaskId = this.findResumablePausedTask(
         input.windowId,
-        input.preferredTaskId,
+        undefined,
+        first.channel,
+        through,
       );
       const taskId =
-        pausedTaskId ?? this.findInterruptedUserTask(input.windowId);
+        pausedTaskId ?? this.findInterruptedUserTask(input.windowId, through);
       if (pausedTaskId !== null) {
         // 用户回复即是接回信号：与原任务续行同一语义，保留进度与资源延续。
         this.db
@@ -900,27 +935,6 @@ export class ConversationStore {
           pausedTaskId,
           now,
         );
-      }
-      const messages = this.db
-        .prepare(
-          `SELECT m.message_id, m.window_id, m.content, m.sequence, m.created_at
-             FROM messages m JOIN windows w ON w.window_id = m.window_id
-            WHERE m.window_id = ? AND w.role_id = ? AND m.sender = 'user'
-              AND m.status <> 'transfer_interrupted'
-              AND m.deleted_at IS NULL
-              AND m.processed_by_execution_id IS NULL
-              AND m.claimed_by_execution_id IS NULL
-            ORDER BY m.sequence ASC`,
-        )
-        .all(input.windowId, this.roleId) as Array<{
-        message_id: string;
-        window_id: string;
-        content: string;
-        sequence: number;
-        created_at: string;
-      }>;
-      if (messages.length === 0) {
-        return null;
       }
       const window = this.db
         .prepare(
@@ -970,7 +984,7 @@ export class ConversationStore {
           input.triggerType ?? "user_message",
           triggerMessageId,
           role.state_version,
-          window.dialogue_mode,
+          first.channel === "phone" ? "chat" : window.dialogue_mode,
           presetVersion,
           now,
           now,
@@ -985,19 +999,20 @@ export class ConversationStore {
         .prepare(
           `UPDATE messages
               SET execution_id = ?, claimed_by_execution_id = ?
-            WHERE window_id = ? AND sender = 'user'
+            WHERE window_id = ? AND sender = 'user' AND sequence <= ?
               AND status <> 'transfer_interrupted'
               AND deleted_at IS NULL
               AND processed_by_execution_id IS NULL
               AND claimed_by_execution_id IS NULL`,
         )
-        .run(executionId, executionId, input.windowId);
+        .run(executionId, executionId, input.windowId, through);
       return {
         execution: this.getExecution(executionId),
         taskId,
         messages: withAttachmentViews(this.db, this.roleId, messages.map((row) => ({
           messageId: row.message_id,
           windowId: row.window_id,
+          channel: row.channel,
           content: row.content,
           sequence: row.sequence,
           createdAt: row.created_at,
@@ -1221,6 +1236,7 @@ export class ConversationStore {
       messageId: row.message_id,
       windowId: row.window_id,
       sender: row.sender,
+      channel: row.channel,
       content: row.content,
       status: row.status,
       sequence: row.sequence,
@@ -1300,18 +1316,18 @@ export class ConversationStore {
     return rows.map(mapSegment);
   }
 
-  getActiveReply(windowId: string): ConversationActiveReply | null {
+  getActiveReply(windowId: string, channel?: MessageChannel): ConversationActiveReply | null {
     const row = this.db
       .prepare(
-        `SELECT m.message_id, m.execution_id FROM messages m
+        `SELECT m.message_id, m.execution_id, m.channel FROM messages m
            JOIN windows w ON w.window_id = m.window_id
           WHERE m.window_id = ? AND w.role_id = ?
             AND m.sender = 'assistant' AND m.status = 'generating'
-            AND m.deleted_at IS NULL
+            AND m.deleted_at IS NULL AND (? IS NULL OR m.channel = ?)
           ORDER BY m.sequence DESC LIMIT 1`,
       )
-      .get(windowId, this.roleId) as
-      | { message_id: string; execution_id: string | null }
+      .get(windowId, this.roleId, channel ?? null, channel ?? null) as
+      | { message_id: string; execution_id: string | null; channel: MessageChannel }
       | undefined;
     if (row === undefined || row.execution_id === null) {
       return null;
@@ -1320,6 +1336,7 @@ export class ConversationStore {
       messageId: row.message_id,
       executionId: row.execution_id,
       text: this.partialText(row.execution_id),
+      channel: row.channel,
     };
   }
 
@@ -1450,7 +1467,9 @@ export class ConversationStore {
       json_extract(payload_json,'$.outcome.adaptedResult.status') AS status,
       json_extract(payload_json,'$.outcome.adaptedResult.endReason') AS reason
       FROM execution_stream_events WHERE execution_id=? AND event_type='tool_result_saved'
-      AND json_extract(payload_json,'$.toolName')='task_finish' AND json_extract(payload_json,'$.status')='success'
+      AND (json_extract(payload_json,'$.toolName')='task_finish'
+        OR (json_extract(payload_json,'$.toolName')='task_control' AND json_extract(payload_json,'$.outcome.adaptedResult.kind')='finish'))
+      AND json_extract(payload_json,'$.status')='success'
       AND json_extract(payload_json,'$.outcome.adaptedResult.status') IN ('completed','failed')
       ORDER BY stream_event_id DESC LIMIT 1`).get(executionId) as {taskId:string;status:"completed"|"failed";reason:string} | undefined;
   }
@@ -1634,6 +1653,9 @@ export class ConversationStore {
       breakOffsets = [],
     }: { mode?: DialogueMode; streaming?: boolean; preserveOutfit?: boolean; breakOffsets?: readonly number[] } = {},
   ): MessageSegmentRecord[] {
+    const channel = this.db.prepare("SELECT channel FROM messages WHERE message_id = ?")
+      .get(messageId) as { channel: MessageChannel } | undefined;
+    if (channel?.channel === "phone") return [];
     const drafts = streaming
       ? settledMessageSegments(content, mode, breakOffsets)
       : segmentMessage(content, mode, breakOffsets);
@@ -1817,7 +1839,26 @@ export class ConversationStore {
     };
   }
 
+  getExecutionChannel(executionId: string): MessageChannel {
+    const row = this.db.prepare(
+      `SELECT COALESCE(m.channel, (
+          SELECT origin.channel
+            FROM execution_tasks current
+            JOIN execution_tasks related ON related.task_id = current.task_id
+            JOIN executions previous ON previous.execution_id = related.execution_id
+            JOIN messages origin ON origin.message_id = previous.trigger_message_id
+           WHERE current.execution_id = e.execution_id AND previous.role_id = e.role_id
+           ORDER BY previous.created_at DESC, previous.rowid DESC
+           LIMIT 1
+        )) AS channel FROM executions e
+         LEFT JOIN messages m ON m.message_id = e.trigger_message_id
+         WHERE e.execution_id = ? AND e.role_id = ?`,
+    ).get(executionId, this.roleId) as { channel: MessageChannel } | undefined;
+    return row?.channel ?? "scene";
+  }
+
   insertAssistantMessage(input: {
+    channel?: MessageChannel;
     windowId: string;
     content: string;
     status: "generating" | "completed" | "interrupted";
@@ -1841,8 +1882,8 @@ export class ConversationStore {
         `INSERT INTO messages
            (message_id, window_id, sender, content, source_platform, status,
             sequence, submission_id, submission_hash, created_at, updated_at,
-            execution_id)
-         VALUES (?, ?, 'assistant', ?, 'nowadays', ?, ?, NULL, NULL, ?, ?, ?)`,
+            execution_id, channel)
+         VALUES (?, ?, 'assistant', ?, 'nowadays', ?, ?, NULL, NULL, ?, ?, ?, ?)`,
       )
       .run(
         messageId,
@@ -1853,6 +1894,7 @@ export class ConversationStore {
         now,
         now,
         input.executionId,
+        input.channel ?? this.getExecutionChannel(input.executionId),
       );
     return this.getMessage(messageId);
   }
@@ -1860,6 +1902,7 @@ export class ConversationStore {
   appendProactiveMessage(input: {
     source?: "autonomy_share" | "task_circuit_breaker";
     coplay?: boolean;
+    channel?: MessageChannel;
     windowId: string;
     content: string;
     executionId: string;
@@ -1875,9 +1918,13 @@ export class ConversationStore {
       if (!window) {
         throw new WindowNotFoundError(input.windowId);
       }
+      const channel = input.channel ?? this.getExecutionChannel(input.executionId);
+      const content = channel === "phone" ? phoneSpeech(input.content) : input.content;
+      if (!content.trim()) throw new AppError(400, "PROACTIVE_EMPTY_SPEECH", "主动联系没有可发送的短信正文");
       const message = this.insertAssistantMessage({
+        channel,
         windowId: input.windowId,
-        content: input.content,
+        content,
         status: "completed",
         executionId: input.executionId,
         now,
@@ -1892,7 +1939,7 @@ export class ConversationStore {
       const segments = this.insertMessageSegments(
         message.messageId,
         input.windowId,
-        input.content,
+        content,
         this.readCurrentOutfitId(),
         now,
       );
@@ -1928,15 +1975,240 @@ export class ConversationStore {
           replyCreatedAt: message.createdAt,
           proactive: true,
           source: input.source ?? "system",
+          ...(message.channel === "phone" ? { phoneMessage: message } : {}),
           ...(input.coplay ? { coplay: true } : {}),
           ...(input.source === "autonomy_share" ? {
-            summary: Array.from(input.content).slice(0, 140).join(""),
+            summary: Array.from(content).slice(0, 140).join(""),
             homeAssetId: segments[0]?.homeAssetId ?? null,
           } : {}),
         },
         now,
       });
       return message;
+    })();
+  }
+
+  /** 判断窗口是否已被锁定，不再允许切换或自定义开场白（含软删墓碑及故事续写/活动执行）。 */
+  isOpeningLocked(windowId: string): boolean {
+    const hasDialogue =
+      this.db
+        .prepare(
+          `SELECT 1 AS hit FROM messages
+            WHERE window_id = ?
+              AND (sender = 'user' OR (sender = 'assistant' AND is_opening = 0))
+            LIMIT 1`,
+        )
+        .get(windowId) !== undefined;
+    if (hasDialogue) return true;
+    const hasStoryIntent =
+      this.db
+        .prepare(
+          "SELECT 1 AS hit FROM story_continue_intents WHERE window_id = ? LIMIT 1",
+        )
+        .get(windowId) !== undefined;
+    if (hasStoryIntent) return true;
+    return (
+      this.db
+        .prepare(
+          "SELECT 1 AS hit FROM executions WHERE window_id = ? AND status IN ('running', 'paused') LIMIT 1",
+        )
+        .get(windowId) !== undefined
+    );
+  }
+
+  /**
+   * 仅在窗口尚无任何真实用户发言（含墓碑）、普通助手回复（含墓碑）、续写意图或进行中执行时，
+   * 写入/切换该窗口的 `is_opening=1` 开场白；不写入 `evidence_records`。
+   */
+  replaceOpeningGreeting(input: {
+    windowId: string;
+    content: string;
+    dialogueMode: DialogueMode;
+    stageId?: string | undefined;
+    now?: string;
+    onDeletedOpening?: (signal: {
+      messageId: string;
+      executionId: string | null;
+      sequence: number;
+    }) => void;
+  }): {
+    message: MessageRecord;
+    segments: MessageSegmentRecord[];
+    deletedOpeningIds: string[];
+    sceneRecord: WindowSceneStateRecord;
+  } {
+    const now = input.now ?? new Date().toISOString();
+    return this.db.transaction(() => {
+      const windowRow = this.db
+        .prepare(
+          "SELECT window_id FROM windows WHERE window_id = ? AND role_id = ?",
+        )
+        .get(input.windowId, this.roleId) as { window_id: string } | undefined;
+      if (!windowRow) {
+        throw new WindowNotFoundError(input.windowId);
+      }
+
+      if (this.isOpeningLocked(input.windowId)) {
+        throw new AppError(
+          409,
+          "OPENING_LOCKED_AFTER_USER_MESSAGE",
+          "窗口已有真实对话或续写记录，无法切换或覆盖开场白",
+          { roleId: this.roleId, windowId: input.windowId },
+        );
+      }
+
+      const existingOpenings = this.db
+        .prepare(
+          `SELECT message_id, execution_id, sequence
+             FROM messages
+            WHERE window_id = ? AND deleted_at IS NULL AND is_opening = 1
+            ORDER BY sequence ASC, rowid ASC`,
+        )
+        .all(input.windowId) as Array<{
+          message_id: string;
+          execution_id: string | null;
+          sequence: number;
+        }>;
+      const deletedOpeningIds = existingOpenings.map((row) => row.message_id);
+      if (existingOpenings.length > 0) {
+        this.db
+          .prepare(
+            `UPDATE messages
+                SET deleted_at = ?, updated_at = ?
+              WHERE window_id = ? AND deleted_at IS NULL AND is_opening = 1`,
+          )
+          .run(now, now, input.windowId);
+        for (const oldOpening of existingOpenings) {
+          input.onDeletedOpening?.({
+            messageId: oldOpening.message_id,
+            executionId: oldOpening.execution_id,
+            sequence: oldOpening.sequence,
+          });
+        }
+      }
+
+      const executionId = randomUUID();
+      this.db
+        .prepare(
+          `INSERT INTO executions
+             (execution_id, role_id, window_id, trigger_type, trigger_message_id,
+              status, state_version_loaded, state_version_committed, decision_round,
+              created_at, updated_at)
+           VALUES (?, ?, ?, 'recovery', NULL, 'completed', NULL, NULL, NULL, ?, ?)`,
+        )
+        .run(executionId, this.roleId, input.windowId, now, now);
+
+      const sequence =
+        (
+          this.db
+            .prepare(
+              "SELECT COALESCE(MAX(sequence), 0) + 1 AS next_sequence FROM messages WHERE window_id = ?",
+            )
+            .get(input.windowId) as { next_sequence: number }
+        ).next_sequence;
+      const messageId = randomUUID();
+      this.db
+        .prepare(
+          `INSERT INTO messages
+             (message_id, window_id, sender, content, source_platform, status,
+              sequence, submission_id, submission_hash, created_at, updated_at,
+              execution_id, is_opening)
+           VALUES (?, ?, 'assistant', ?, 'nowadays', 'completed', ?, NULL, NULL, ?, ?, ?, 1)`,
+        )
+        .run(messageId, input.windowId, input.content, sequence, now, now, executionId);
+      const message = this.getMessage(messageId);
+
+      const segments = this.insertMessageSegments(
+        message.messageId,
+        input.windowId,
+        input.content,
+        this.readCurrentOutfitId(),
+        now,
+        { mode: input.dialogueMode },
+      );
+
+      const ledger = new SceneLedgerStore(this.db, this.roleId);
+      let sceneRecord: WindowSceneStateRecord;
+      if (input.stageId !== undefined) {
+        sceneRecord = ledger.setWindowStage({
+          windowId: input.windowId,
+          dialogueMode: input.dialogueMode,
+          currentStageId: input.stageId,
+          lastTransitionMessageId: null,
+          lastMessageId: message.messageId,
+          now,
+        });
+      } else {
+        sceneRecord = ledger.getWindowState(input.windowId, input.dialogueMode);
+      }
+      ledger.saveMessageSnapshot({
+        messageId: message.messageId,
+        windowId: input.windowId,
+        sequence: message.sequence,
+        snapshot: sceneRecord.state,
+        changeFlags: {
+          locationChanged: false,
+          charactersChanged: false,
+          outfitChanged: false,
+          lightingChanged: false,
+          majorBeat: input.stageId !== undefined,
+          summary: input.stageId !== undefined ? `切换开场白阶段：${input.stageId}` : "设置开场白",
+        },
+        now,
+      });
+
+      this.db
+        .prepare(
+          "UPDATE windows SET updated_at = ? WHERE window_id = ? AND role_id = ?",
+        )
+        .run(now, input.windowId, this.roleId);
+
+      if (input.stageId !== undefined) {
+        this.appendStreamEventInternal({
+          windowId: input.windowId,
+          executionId,
+          type: "scene_state_updated",
+          payload: {
+            executionId,
+            replyMessageId: message.messageId,
+            windowId: input.windowId,
+            version: sceneRecord.version,
+            updatedKeys: sceneRecord.sectionMeta.updatedKeys,
+          },
+          now,
+        });
+      }
+      if (segments.length > 0) {
+        this.appendStreamEventInternal({
+          windowId: input.windowId,
+          executionId,
+          type: "message_segments",
+          payload: {
+            executionId,
+            replyMessageId: message.messageId,
+            replySequence: message.sequence,
+            replyCreatedAt: message.createdAt,
+            isOpening: true,
+            segments,
+          },
+          now,
+        });
+      }
+      this.appendStreamEventInternal({
+        windowId: input.windowId,
+        executionId,
+        type: "message_completed",
+        payload: {
+          executionId,
+          replyMessageId: message.messageId,
+          replySequence: message.sequence,
+          replyCreatedAt: message.createdAt,
+          isOpening: true,
+        },
+        now,
+      });
+
+      return { message, segments, deletedOpeningIds, sceneRecord };
     })();
   }
 
@@ -1993,10 +2265,10 @@ export class ConversationStore {
         windowId: input.windowId,
         executionId: input.executionId,
         type: "message_delta",
-        payload: { executionId: input.executionId, delta: input.text },
+        payload: { executionId: input.executionId, delta: input.text, channel: this.getExecutionChannel(input.executionId) },
         now,
       });
-      if (messageMeta !== null && input.fullText !== undefined) {
+      if (messageMeta !== null && input.fullText !== undefined && this.getExecutionChannel(input.executionId) === "scene") {
         const inserted = this.insertMessageSegments(
           messageMeta.messageId,
           input.windowId,
@@ -2279,6 +2551,7 @@ export class ConversationStore {
           replySequence: replyMessage.sequence,
           replyCreatedAt: replyMessage.createdAt,
           ...(deliveredAttachments.length === 0 ? {} : { attachments: deliveredAttachments }),
+          ...(replyMessage.channel === "phone" ? { phoneMessage: hydratedReply } : {}),
           stateVersion: nextVersion,
           ...(round === null ? {} : { decisionRound: round }),
         },
@@ -2420,6 +2693,7 @@ export class ConversationStore {
                 replySequence: replyMessage.sequence,
                 replyCreatedAt: replyMessage.createdAt,
                 reason: input.reason,
+                ...(replyMessage.channel === "phone" ? { phoneMessage: replyMessage } : {}),
               },
               now,
             }),
@@ -3037,7 +3311,7 @@ export class ConversationStore {
             SET status = 'failed', error_code = 'PROCESS_INTERRUPTED',
                 finished_at = ?
           WHERE role_id = ? AND status = 'running'
-            AND (execution_id IS NOT NULL OR (batch_id IS NULL AND purpose = 'autonomous' AND call_kind = 'other'))`,
+            AND (execution_id IS NOT NULL OR (batch_id IS NULL AND purpose IN ('autonomous', 'user_chat') AND call_kind = 'other'))`,
       )
       .run(now, this.roleId).changes;
   }
@@ -3103,6 +3377,7 @@ export class ConversationStore {
               replySequence: recoveredReply.sequence,
               replyCreatedAt: recoveredReply.createdAt,
               reason: errorCode,
+              ...(recoveredReply.channel === "phone" ? { phoneMessage: recoveredReply } : {}),
             },
             now,
           });
@@ -3115,7 +3390,7 @@ export class ConversationStore {
   listClaimedMessages(executionId: string): ClaimedMessage[] {
     const rows = this.db
       .prepare(
-        `SELECT m.message_id, m.window_id, m.content, m.sequence, m.created_at
+        `SELECT m.message_id, m.window_id, m.content, m.sequence, m.created_at, m.channel
            FROM messages m JOIN windows w ON w.window_id = m.window_id
           WHERE m.claimed_by_execution_id = ? AND w.role_id = ?
             AND m.sender = 'user' AND m.processed_by_execution_id IS NULL
@@ -3128,10 +3403,12 @@ export class ConversationStore {
       content: string;
       sequence: number;
       created_at: string;
+      channel: MessageChannel;
     }>;
     return withAttachmentViews(this.db, this.roleId, rows.map((row) => ({
       messageId: row.message_id,
       windowId: row.window_id,
+      channel: row.channel,
       content: row.content,
       sequence: row.sequence,
       createdAt: row.created_at,
@@ -3440,6 +3717,7 @@ function mapMessage(row: MessageRow): MessageRecord {
     sender: row.sender,
     content: row.content,
     sourcePlatform: row.source_platform,
+    channel: row.channel,
     status: row.status,
     sequence: row.sequence,
     submissionId: row.submission_id,

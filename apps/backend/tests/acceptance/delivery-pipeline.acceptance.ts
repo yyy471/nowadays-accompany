@@ -74,19 +74,19 @@ await probe("A01-skill-mcp-memory-cross-window-diary", async () => {
         events = [{ type: "text_delta", text: "星河计划笔记已实际保存。" }, { type: "completed", stopReason: "stop" }];
       }
     } else {
-      if (round === 1) events = tool("search", "memory_search", { query: "星河计划", types: ["event"] });
+      if (round === 1) events = tool("search", "memory_query", { action: "search", query: "星河计划", types: ["event"] });
       else if (round === 2) {
         const found = JSON.parse(replies.at(-1)?.content ?? "{}").result;
         assert.ok(found.items.some((item: { id: string }) => item.id === eventId));
-        events = tool("event", "memory_event", { eventId });
+        events = tool("event", "memory_query", { action: "event", eventId });
       } else if (round === 3) {
         const detail = JSON.parse(replies.at(-1)?.content ?? "{}").result;
         assert.ok(detail.sources?.[0]?.evidenceId);
-        events = tool("evidence", "memory_evidence", { evidenceId: detail.sources[0].evidenceId });
+        events = tool("evidence", "memory_query", { action: "evidence", evidenceId: detail.sources[0].evidenceId });
       } else if (round === 4) {
         assert.match(replies.at(-1)?.content ?? "", /星河计划/);
         events = [
-          { type: "tool_call", callId: "diary", name: "diary_write", arguments: { content: "我很期待星河计划的观测讨论。", eventIds: [eventId] } },
+          { type: "tool_call", callId: "diary", name: "memory_write", arguments: { action: "diary", content: "我很期待星河计划的观测讨论。", eventIds: [eventId] } },
           { type: "tool_call", callId: "state", name: "state_update", arguments: { patch: { mood: "期待" } } },
           { type: "completed", stopReason: "tool_calls" },
         ];

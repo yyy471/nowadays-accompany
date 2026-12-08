@@ -65,7 +65,11 @@ export interface ModelImageAttachment {
   dataBase64: string;
 }
 
+export const PHONE_MESSAGE_PREFIX = "[短信]\n";
+
 export interface ModelMessageSource {
+  /** 对话渠道独立于正文，供出站标注、摘要与历史重建使用。 */
+  messageChannel?: "scene" | "phone";
   /** 本条实际包含的记忆，供出站确认记账，不进入厂商协议。 */
   memoryReads?: MemoryDelivery[];
   messageId?: string;
@@ -83,6 +87,8 @@ export interface ModelMessageSource {
   currentUserRequest?: boolean;
   /** 应用触发的无用户发言推进，作为本轮输入锚点。 */
   currentAppRequest?: boolean;
+  /** 本轮动态插入的历史证据/任务证据，序列化时放到 BP4 turnInsertAt 之后以保前缀缓存（DL-239）。 */
+  ephemeralEvidence?: boolean;
 }
 
 export interface MemoryDelivery {
@@ -122,7 +128,16 @@ export interface ModelSystemBlock {
   cacheControl?: "ephemeral";
 }
 
+export interface ModelSamplingParams {
+  temperature?: number | undefined;
+  topP?: number | undefined;
+  frequencyPenalty?: number | undefined;
+  presencePenalty?: number | undefined;
+  reasoningEffort?: "default" | "off" | "low" | "medium" | "high" | undefined;
+}
+
 export interface ModelRequest {
+  sampling?: ModelSamplingParams;
   modelName: string;
   resourceId?: string;
   /** 一段对话的稳定标识，仅供要求会话请求头的网关使用。 */

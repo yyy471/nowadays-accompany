@@ -304,3 +304,50 @@
 }
 .dialogue-scene-reset-title { margin: 0; font-weight: var(--nd-semantic-type-emphasis); }
 .dialogue-scene-reset-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--nd-semantic-space-icon-label); }
+
+/* DL-235：窗口阶段进度控制与对话前开场白切换条（仅使用语义令牌）。 */
+.dialogue-stage-controls {
+  display: grid;
+  gap: var(--nd-semantic-space-label-field);
+}
+
+.dialogue-opening-switcher {
+  display: grid;
+  gap: var(--nd-semantic-space-label-field);
+  margin-bottom: var(--nd-semantic-space-field-group);
+  padding: var(--nd-semantic-space-field-group);
+  border: 1px solid var(--nd-semantic-color-line-decorative);
+  border-radius: var(--nd-semantic-radius-field);
+  background: var(--nd-semantic-color-surface);
+}
+
+.dialogue-opening-switcher-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nd-semantic-space-icon-label);
+}
+
+.dialogue-opening-switcher-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nd-semantic-space-icon-label);
+}
+
+.dialogue-opening-switcher-row select {
+  flex: 1 1 220px;
+}
+
+.dialogue-opening-custom {
+  display: grid;
+  gap: var(--nd-semantic-space-label-field);
+}
+
+.dialogue-opening-error {
+  margin: 0;
+  color: var(--nd-semantic-color-danger);
+  font-size: var(--nd-semantic-type-caption-size);
+  line-height: var(--nd-semantic-type-caption-line);
+}

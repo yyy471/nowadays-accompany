@@ -11,7 +11,7 @@ export const DEFAULT_AGENT_INPUT_CHARS = 128_000;
 export const DEFAULT_AGENT_OUTPUT_RESERVE_CHARS = 4_096;
 
 /** 单张多模态图片的保守 token 占位（避免把 base64 文本按字符计成数万 token）。 */
-const ESTIMATED_TOKENS_PER_IMAGE = 1_024;
+export const ESTIMATED_TOKENS_PER_IMAGE = 1_024;
 const BASE64_IMAGE_PATTERN = /"(?:url|data|image_url)"\s*:\s*"(?:data:image\/[^";]+;base64,)?[A-Za-z0-9+/=]{128,}"/g;
 
 export interface DialogueCapacityConfig {

@@ -10,6 +10,7 @@ import {
   type ImportedDialoguePreset,
   type ManualDialoguePresetInput,
 } from "../../domain/dialogue-preset.js";
+import { listRecommendedDialoguePresets, loadRecommendedDialoguePreset } from "../../domain/recommended-dialogue-presets.js";
 import { AppError } from "../../domain/errors.js";
 
 export function listDialoguePresets(
@@ -24,13 +25,18 @@ export function listDialoguePresets(
     name: string;
     definition_json: string;
   }>;
-  return rows.map((row) => summarizeDialoguePreset(readDialoguePreset(row.definition_json)));
+  return [
+    ...listRecommendedDialoguePresets().map(summarizeDialoguePreset),
+    ...rows.map((row) => summarizeDialoguePreset(readDialoguePreset(row.definition_json))),
+  ];
 }
 
 export function loadDialoguePreset(
   db: Database.Database,
   id: string,
 ): ImportedDialoguePreset | null {
+  const recommended = loadRecommendedDialoguePreset(id);
+  if (recommended) return recommended;
   const row = db
     .prepare("SELECT definition_json FROM dialogue_presets WHERE preset_id = ?")
     .get(id) as { definition_json: string } | undefined;
@@ -71,11 +77,11 @@ export function updateDialoguePreset(
   input: ManualDialoguePresetInput,
   now = new Date().toISOString(),
 ): ImportedDialoguePreset {
-  if (id === SYSTEM_DIALOGUE_PRESET_ID) {
+  if (id === SYSTEM_DIALOGUE_PRESET_ID || loadRecommendedDialoguePreset(id) !== null) {
     throw new AppError(
       400,
       "SYSTEM_PRESET_IMMUTABLE",
-      "系统原生预设不可直接修改或删除。",
+      "系统内置预设不可直接修改或删除，可先复制成自定义模板。",
     );
   }
   const existing = loadDialoguePreset(db, id);
@@ -136,6 +142,7 @@ export function duplicateDialoguePreset(
     updatedAt: now,
     skipped: [],
     skippedDetails: [],
+    warnings: undefined,
   };
   db.prepare(
     "INSERT INTO dialogue_presets (preset_id, name, definition_json) VALUES (?, ?, ?)",
@@ -147,11 +154,11 @@ export function deleteDialoguePreset(
   db: Database.Database,
   id: string,
 ): void {
-  if (id === SYSTEM_DIALOGUE_PRESET_ID) {
+  if (id === SYSTEM_DIALOGUE_PRESET_ID || loadRecommendedDialoguePreset(id) !== null) {
     throw new AppError(
       400,
       "SYSTEM_PRESET_IMMUTABLE",
-      "系统原生预设不可删除。",
+      "系统内置预设不可删除。",
     );
   }
   const result = db

@@ -186,8 +186,8 @@ test("the last model point pauses before diary and sharing tools execute", { tim
       {
         type: "tool_call",
         callId: "wire-diary",
-        name: "diary_write",
-        arguments: { content: "额度耗尽后仍然写出了这篇日记。" },
+        name: "memory_write",
+        arguments: { action: "diary", content: "额度耗尽后仍然写出了这篇日记。" },
       },
       {
         type: "tool_call",
@@ -258,8 +258,8 @@ test("a multi-tool request keeps executed results and pauses before the next too
       {
         type: "tool_call",
         callId: "wire-diary",
-        name: "diary_write",
-        arguments: { content: "用最后一个点写下的日记。" },
+        name: "memory_write",
+        arguments: { action: "diary", content: "用最后一个点写下的日记。" },
       },
       {
         type: "tool_call",
@@ -428,8 +428,8 @@ for (const disabled of ["model", "mcp"] as const) {
 test("ending a paused autonomous task cancels its resume wake without replacement work", { timeout: 20_000 }, async () => {
   const clock: Clock = { value: new Date("2026-11-04T02:00:00.000Z") };
   const model = new ScriptedChatModel([
-    toolCall("memory_search", { query: "原任务目标" }),
-    toolCall("diary_write", { content: "已结束任务不应继续写日记。" }),
+    toolCall("memory_query", { action: "search", query: "原任务目标" }),
+    toolCall("memory_write", { action: "diary", content: "已结束任务不应继续写日记。" }),
     done("不应执行到这里"),
   ]);
   const fixture = createAutonomyFixture(model, clock);
@@ -556,7 +556,7 @@ test("autonomous completion keeps the conversation round unchanged until a user 
 test("status clears paused after a resumed task and its latest activity complete", { timeout: 20_000 }, async () => {
   const clock: Clock = { value: new Date("2026-11-04T02:00:00.000Z") };
   const model = new ScriptedChatModel([
-    toolCall("memory_search", { query: "待续目标" }),
+    toolCall("memory_query", { action: "search", query: "待续目标" }),
     done("恢复后任务完成"),
   ]);
   const fixture = createAutonomyFixture(model, clock);

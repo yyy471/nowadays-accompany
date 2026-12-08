@@ -58,7 +58,10 @@ export interface MessageAttachmentView {
   height: number | null;
 }
 
+export type MessageChannel = "scene" | "phone";
+
 export interface MessageView {
+  channel?: MessageChannel;
   deliveredReceipt?: string;
   messageId: string;
   windowId: string;
@@ -68,6 +71,7 @@ export interface MessageView {
   status: string;
   sequence: number;
   submissionId: string | null;
+  isOpening?: boolean;
   /** DL-232：用户发送或角色交付的附件，按发送顺序排列。 */
   attachments?: MessageAttachmentView[];
   /** DL-232：普通引用（消息、附件与文档页码/行号），与 replyToMessageId 解耦。 */
@@ -212,6 +216,8 @@ export interface MessagePageView {
   latestTurn?: LatestTurnCapability | null;
   /** DL-203：整页重载后仍可原位重试的最新失败故事续写；不可重试时为 null。 */
   storyRetry?: StoryContinueIntentView | null;
+  /** DL-235：窗口是否已锁定开场白切换（含软删用户消息与故事续写墓碑）。 */
+  openingLocked?: boolean;
 }
 
 export interface FailedReplyView {
@@ -299,8 +305,8 @@ export type CustomSceneValue =
   | { kind: 'kv'; entries: Record<string, string> }
   | { kind: 'list'; items: string[] };
 
-export type DialoguePresetItemKind = 'prompt' | 'custom_scene' | 'tag_capture';
-export type DialoguePresetSourceKind = 'system' | 'native_json' | 'sillytavern' | 'manual';
+export type DialoguePresetItemKind = 'prompt' | 'recency' | 'custom_scene' | 'tag_capture';
+export type DialoguePresetSourceKind = 'system' | 'native_json' | 'sillytavern' | 'manual' | 'recommended';
 
 export interface CustomSceneFieldSchema {
   key: string;
@@ -313,7 +319,9 @@ export interface CaptureTagPair {
   close: string;
 }
 
+export type PresetPromptChannelScope = "scene" | "all" | "phone";
 export interface DialoguePresetItem {
+  channelScope?: PresetPromptChannelScope;
   id: string;
   title: string;
   kind: DialoguePresetItemKind;
@@ -348,6 +356,8 @@ export interface ImportedDialoguePreset extends DialoguePresetSummary {
   items: DialoguePresetItem[];
   skipped: string[];
   skippedDetails?: Array<{ title: string; reason: string }>;
+  warnings?: Array<{ title: string; reason: string }>;
+  defaultSampling?: DialogueSampling;
   defaultDialogueMode?: DialogueMode;
   defaultStoryAutoContinue?: boolean;
   defaultGuardrailsEnabled?: boolean;
@@ -391,7 +401,21 @@ export interface SystemDialoguePresetDetails {
   builtinGroups: Record<BuiltinSceneGroupKey, BuiltinSceneGroupDetail>;
 }
 
+export interface DialogueSampling {
+  temperature?: number;
+  topP?: number;
+  frequencyPenalty?: number;
+  presencePenalty?: number;
+  reasoningEffort?: 'default' | 'off' | 'low' | 'medium' | 'high';
+}
+export type GuardrailRules = Record<'spatialContinuity' | 'antiOmniscience' | 'antiRepetition' | 'emotionalDrive' | 'attireAndStageBoundary', boolean>;
+
+export type ReplyPacing = "auto" | "concise" | "balanced" | "rich";
+
 export interface RoleDialoguePresetView {
+  replyPacing?: ReplyPacing;
+  sampling?: DialogueSampling;
+  guardrailRules?: GuardrailRules;
   presetId: string;
   presetName: string;
   sourceKind: DialoguePresetSourceKind;
@@ -413,8 +437,11 @@ export interface RoleDialoguePresetView {
 }
 
 export interface SaveRoleDialoguePresetInput {
+  replyPacing?: ReplyPacing;
   presetId?: string;
   applyTemplateDefaults?: boolean;
+  sampling?: DialogueSampling | null;
+  guardrailRules?: GuardrailRules;
   dialogueMode?: DialogueMode;
   storyAutoContinue?: boolean;
   guardrailsEnabled?: boolean;
@@ -433,6 +460,7 @@ export interface ManualDialoguePresetInput {
   name: string;
   description: string;
   items: DialoguePresetItem[];
+  defaultSampling?: DialogueSampling;
   defaultDialogueMode?: DialogueMode;
   defaultStoryAutoContinue?: boolean;
   defaultGuardrailsEnabled?: boolean;
@@ -510,7 +538,20 @@ export interface SceneUserLocked {
   protagonistAppearance: string;
 }
 
+export interface StageProgressSummary {
+  stageId: string;
+  order: number;
+  title: string;
+}
+
+export interface SceneProgression {
+  currentStageId: string;
+  stageLocked?: boolean;
+  lastTransitionMessageId: string | null;
+}
+
 export interface WindowSceneState {
+  progression?: SceneProgression;
   roleAttire?: {
     state: 'intact' | 'modified' | 'custom' | 'nude';
     baseOutfitId: string | null;
@@ -521,6 +562,7 @@ export interface WindowSceneState {
   timeAndScene: SceneTimeAndScene;
   present: PresentEntry[];
   spatialRelations: string;
+  contactPresence?: "face_to_face" | "apart" | "unknown";
   characterProfiles: CharacterProfileEntry[];
   goals: SceneGoalEntry[];
   relationshipAndTone: SceneRelationshipAndTone;
@@ -558,6 +600,10 @@ export interface WindowSceneStateView {
   /** 该窗口当前是否有生成中的执行。 */
   busy: boolean;
   lastScenePatchInvalid?: boolean;
+  stageCard?: {
+    defaultStageId: string;
+    stages: StageProgressSummary[];
+  } | null;
   state: WindowSceneState;
 }
 

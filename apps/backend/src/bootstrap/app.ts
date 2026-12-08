@@ -33,6 +33,7 @@ import { CredentialResolver } from "../application/resources/credential-resolver
 import { ResourceService } from "../application/resources/resource-service.js";
 import { RoleAccess } from "../application/role/role-access.js";
 import { RoleService } from "../application/role/role-service.js";
+import { RoleCardService } from "../application/role/role-card-service.js";
 import { RoleActivityService } from "../application/role/role-activity-service.js";
 import { RoleDeletionService } from "../application/role/role-deletion-service.js";
 import { RoleWorkspaceService } from "../application/role/role-workspace-service.js";
@@ -551,11 +552,13 @@ function assembleBackendApp(
     // 后台记忆整理与 Embedding 回填也属于角色在途工作：停止确认与维护等待都要计入（283 §4 R01）。
     isRunning: (roleId) =>
       conversation.isRunning(roleId) ||
+      conversation.isStageVerificationBusy(roleId) ||
       dailyOutfit.isBusy(roleId) ||
       (memoryRuntime?.isBusy(roleId) ?? false) ||
       memoryService.isBackfilling(roleId),
     // 恢复后把停止时暂停的原任务链与到期待办接回调度（RA-R02）。
     stopExchanges: (roleId) => {
+      conversation.cancelRoleStageVerifications(roleId);
       autonomy.coplay.discard(batch => batch.roleId === roleId);
       void pi.stop(roleId).catch(error => console.warn("PI_STOP_FAILED", roleId, error));
       conversation.exchanges.stop(roleId);
@@ -642,6 +645,7 @@ function assembleBackendApp(
           await dailyOutfit.cancel(roleId);
           await sceneImages.cancelRole(roleId);
           conversation.cancelQueuedAnnotations(roleId);
+          await conversation.disposeRoleStageVerifications(roleId);
           // 后台 Embedding 回填先中止并等待结算，再进入存储驱逐（R3-11）。
           await memoryService.disposeRole(roleId);
           // 领取表与记忆队列共用一个删除期限；超时保留角色和队列（283 §15/§16）。
@@ -684,12 +688,27 @@ function assembleBackendApp(
     const { coplayShare, roleId, windowId, messageId } = notice;
     if (coplayShare && !isAdminSeat(appStore.getRoleIndex(roleId)?.builtinKey ?? null))
       extensions.publishCoplayShare({ roleId, windowId, messageId, ...coplayShare });
-    conversation.queueSegmentAnnotation(notice);
+    if (notice.channel === "scene") conversation.queueSegmentAnnotation(notice);
   });
   const roleWorkspace = new RoleWorkspaceService({ dataRoot: config.dataRoot, roleAccess });
   const roleTransfer = new RoleTransferHttpService({ config, appStore, roleAccess, activity, feedEvents });
+  const roleCards = new RoleCardService({
+    appStore,
+    appRoot: config.appRoot,
+    roles: roleService,
+    appearance: appearanceService,
+    conversation,
+    credentials,
+    ...(options.modelPortFactory === undefined ? {} : { modelPortFactory: options.modelPortFactory }),
+    isUnderMaintenance: (resourceId) => resourceService.isUnderMaintenance(resourceId),
+    claimModelCall: (roleId, resourceId) => resourceService.claimModelCall(roleId, resourceId),
+    now,
+    onModelCallFinished,
+    onFeedChange: (topic, roleId) => feedEvents.emit(topic, roleId),
+  });
   const services: ApiServices = {
     roles: roleService,
+    roleCards,
     messages: messageService,
     resources: resourceService,
     memory: memoryService,
@@ -727,7 +746,12 @@ function assembleBackendApp(
     try {
       // 先收干后台 Embedding 回填，再让上层关闭角色存储（避免写已关闭的库）。
       await memoryService.close();
-      const stopped = await Promise.allSettled([pi.close(), conversation.close(), dailyOutfit.close()]);
+      const stopped = await Promise.allSettled([
+        pi.close(),
+        conversation.close(),
+        dailyOutfit.close(),
+        roleCards.close(),
+      ]);
       await toolProxy.drain();
       if (server.listening) await closeServer(server);
       for (const result of stopped) if (result.status === "rejected") throw result.reason;

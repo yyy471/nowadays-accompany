@@ -5,12 +5,14 @@ import type {
   DeleteLatestMessageView,
   EditLatestMessageView,
   FailedReplyView,
+  MessageDetailView,
   MessagePageView,
   MessageReferenceInput,
   MessageView,
   RegenerateMessageView,
   RetryStoryContinueView,
   SceneTaskView,
+  SegmentView,
   SubmitMessageView,
   SubmitStoryContinueView,
   ConversationWaitReason,
@@ -23,6 +25,7 @@ import { createRowIdRegistry, groupSegments, lastRowOf, nextMessageSequence, row
 import { createTypingState } from './typing-state';
 import { storyFailureText } from './story-continue';
 import type { SceneLayerMode } from './performance';
+import type { PerfRow } from './history';
 import type { ConversationSnapshot, PendingReply, SessionContext, SessionEvent, SessionState, SubmissionRecord } from './session-types';
 import { createEmptyState, LIMIT, makeUuid, pendingSubmission, rememberScene, submitMessageBody, syntheticReplyRecord } from './session-types';
 import { applyStoryRetryProjection, buildSnapshot, hydratePage, mergeMessageIntoState, mergeTerminalReply } from './session-snapshot';
@@ -232,24 +235,29 @@ export function useWindowSession({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roleId, windowId, reloadToken]);
 
-  const send = useCallback((text: string, failed?: FailedReplyView, replyToMessageId?: string | null, attachmentIds: readonly string[] = [], references: readonly MessageReferenceInput[] = []): boolean => {
+  const send = useCallback((text: string, failed?: FailedReplyView, replyToMessageId?: string | null, attachmentIds: readonly string[] = [], references: readonly MessageReferenceInput[] = [], channel: 'scene' | 'phone' = 'scene'): boolean => {
     const targetRole = roleRef.current;
     const targetWindow = state.current.windowId;
     const content = text.trim();
     const attachments = [...attachmentIds];
     const refs = [...references];
-    if (!targetRole || !targetWindow || (!content && !failed && attachments.length === 0) || state.current.pending !== null) return false;
+    const previousReply = state.current.pending;
+    if (!targetRole || !targetWindow || (!content && !failed && attachments.length === 0)
+      || previousReply?.awaitingSubmission || (previousReply && failed)) return false;
+    if (previousReply?.terminal) mergeTerminalReply(ctx);
     state.current.error = '';
     state.current.wait = null;
     state.current.storyRetry = null;
     const pending = pendingSubmission(failed ? 'retry' : 'send');
+    pending.channel = failed ? state.current.messages.get(failed.messageId)?.record.channel ?? channel : channel;
     state.current.pending = pending;
-    emit({ reason: failed ? 'retryReply' : 'send' });
+    state.current.phoneError = null;
+    emit({ reason: failed ? 'retryReply' : 'send', channel: pending.channel });
     const submissionKey = JSON.stringify([targetRole, targetWindow]);
     const previous = failed ? undefined : submissions.current.get(submissionKey);
     // DL-208 / DL-232：原提问编号、附件顺序与引用列表共同参与幂等身份。
     const replyTarget = replyToMessageId ?? null;
-    const sameIntent = previous !== undefined && previous.content === content
+    const sameIntent = previous !== undefined && (previous.channel ?? 'scene') === channel && previous.content === content
       && (previous.replyToMessageId ?? null) === replyTarget
       && JSON.stringify(previous.attachmentIds ?? []) === JSON.stringify(attachments)
       && JSON.stringify(previous.references ?? []) === JSON.stringify(refs);
@@ -257,6 +265,7 @@ export function useWindowSession({
     const startCursor = sameIntent && previous !== undefined ? previous.startCursor : state.current.cursor;
     if (!failed) submissions.current.set(submissionKey, {
       content,
+      channel,
       submissionId,
       startCursor,
       replyToMessageId: replyTarget,
@@ -269,7 +278,7 @@ export function useWindowSession({
       method: 'POST',
       body: failed
         ? { executionId: failed.executionId }
-        : submitMessageBody({ content, submissionId, sourcePlatform: 'nowadays', replyToMessageId: replyTarget, attachmentIds: attachments, references: refs })
+        : submitMessageBody({ content, submissionId, sourcePlatform: 'nowadays', replyToMessageId: replyTarget, attachmentIds: attachments, references: refs, channel })
     }).then(result => {
       if (state.current.windowId !== targetWindow || state.current.generation !== generation || roleRef.current !== targetRole) return;
       const waitReason = result.waitReason ?? null;
@@ -277,6 +286,7 @@ export function useWindowSession({
         waitReason === 'ROLE_STOPPED' || waitReason === 'MODEL_MISSING' || waitReason === 'WINDOW_BLOCKED'
       );
       const message = result.message;
+      pending.channel = message.channel ?? pending.channel;
       if (!state.current.messages.has(message.messageId)) {
         state.current.messages.set(message.messageId, { record: message, segments: [] });
       }
@@ -323,12 +333,17 @@ export function useWindowSession({
         }
       }
       typing.current?.stop();
-      emit(failed ? { reason: 'ready' } : { reason: 'ready', submissionAccepted: true });
+      emit(failed ? { reason: 'ready', channel: pending.channel } : { reason: 'ready', channel: pending.channel, submissionAccepted: true });
     }).catch(error => {
       if (state.current.generation !== generation || roleRef.current !== targetRole || state.current.windowId !== targetWindow) return;
       if (state.current.pending === pending) {
-        state.current.pending = null;
+        state.current.pending = previousReply ?? null;
         for (const event of pending.bufferedEvents) handleStreamEvent(ctx, event);
+      }
+      if (pending.channel === 'phone') {
+        state.current.phoneError = errorText(error);
+        emit({ reason: 'error', channel: 'phone' });
+        return;
       }
       if (failed) {
         // 另一处已经领取或应答，以及已提交但回执丢失时，以窗口快照和其游标重新接续。
@@ -643,7 +658,7 @@ export function useWindowSession({
     if (wait === null) return false;
     state.current.wait = null;
     if (wait.kind === 'story') return storyContinue();
-    return send(wait.content, wait.failedReply, wait.replyToMessageId, wait.attachmentIds);
+    return send(wait.content, wait.failedReply, wait.replyToMessageId, wait.attachmentIds, [], state.current.messages.get(wait.messageId ?? "")?.record.channel);
   }, [send, storyContinue]);
 
   const retryFailedReply = useCallback((): boolean => {
@@ -796,6 +811,33 @@ export function useWindowSession({
     }
   }, [emit]);
 
+  const loadPhoneHistory = useCallback(async (): Promise<void> => {
+    const current = state.current;
+    const role = roleRef.current;
+    const windowId = current.windowId;
+    const before = current.phoneBefore;
+    if (!role || !windowId || current.phoneLoading || before === null) return;
+    current.phoneLoading = true;
+    emit({ reason: 'history', channel: 'phone' });
+    try {
+      const page = await api<MessagePageView>(`/v1/roles/${encodeURIComponent(role)}/windows/${encodeURIComponent(windowId)}/messages?channel=phone&limit=${LIMIT}${before === undefined ? '' : `&before=${before}`}`);
+      if (state.current !== current) return;
+      for (const message of page.items) {
+        if (!current.locallyDeletedMessageIds.has(message.messageId) && message.status !== 'generating') {
+          current.historyEntries.set(message.messageId, { record: message, segments: [] });
+        }
+      }
+      current.phoneBefore = page.nextBefore;
+    } catch (error) {
+      if (state.current === current) current.phoneError = errorText(error);
+    } finally {
+      if (state.current === current) {
+        current.phoneLoading = false;
+        emit({ reason: 'history', channel: 'phone' });
+      }
+    }
+  }, [emit]);
+
   const loadHistory = useCallback(async () => {
     const current = state.current;
     const targetRole = roleRef.current;
@@ -810,7 +852,7 @@ export function useWindowSession({
     try {
       while (current.historyBefore !== null) {
         const before: number = current.historyBefore;
-        const page: MessagePageView = await api<MessagePageView>(`/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(targetWindow)}/messages?before=${before}&limit=${LIMIT}`, { signal: controller.signal });
+        const page: MessagePageView = await api<MessagePageView>(`/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(targetWindow)}/messages?channel=scene&before=${before}&limit=${LIMIT}`, { signal: controller.signal });
         if (controller.signal.aborted || state.current.generation !== generation || roleRef.current !== targetRole) return;
         if (page.nextBefore !== null && page.nextBefore >= before) throw new Error('历史分页游标没有向前推进');
         const grouped = groupSegments(page.segments);
@@ -860,7 +902,11 @@ export function useWindowSession({
       const serverDeleted = new Set(page.latestTurn?.deletedMessageIds ?? []);
       let changed = false;
       for (const message of page.items) {
-        if (state.current.messages.has(message.messageId)) continue;
+        const existing = state.current.messages.get(message.messageId);
+        if (existing && (message.channel !== 'phone' || existing.record.status === message.status)) continue;
+        if (state.current.pending?.replyMessageId === message.messageId && message.channel === 'phone' && message.status !== 'generating') {
+          state.current.pending = null;
+        }
         if (state.current.locallyDeletedMessageIds.has(message.messageId) || serverDeleted.has(message.messageId)) continue;
         state.current.messages.set(message.messageId, { record: message, segments: grouped.get(message.messageId) ?? [] });
         changed = true;
@@ -969,6 +1015,84 @@ export function useWindowSession({
     }
   }, [emit]);
 
+  /** DL-235：手动切换或锁定当前窗口的角色卡阶段。 */
+  const saveWindowStage = useCallback(async (
+    stageId: string,
+    stageLocked: boolean,
+    expectedVersion?: number
+  ): Promise<WindowSceneStateView | null> => {
+    const targetRole = roleRef.current;
+    const targetWindow = state.current.windowId;
+    if (!targetRole || !targetWindow) return null;
+    const generation = state.current.generation;
+    const result = await api<WindowSceneStateView>(
+      `/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(targetWindow)}/stage`,
+      {
+        method: 'PUT',
+        body: {
+          stageId,
+          stageLocked,
+          ...(expectedVersion === undefined ? {} : { expectedVersion }),
+        },
+      }
+    );
+    if (state.current.generation !== generation || roleRef.current !== targetRole
+      || state.current.windowId !== targetWindow) return null;
+    state.current.sceneStateRevision += 1;
+    emit({ reason: 'ready' });
+    return result;
+  }, [emit]);
+
+  /** DL-235：在首条真实用户消息前设置或切换当前窗口开场白（原地替换，不清空消息也不重连 SSE）。 */
+  const putOpeningGreeting = useCallback(async (input: {
+    greetingId?: string;
+    content?: string;
+    stageId?: string;
+  }): Promise<boolean> => {
+    const targetRole = roleRef.current;
+    const targetWindow = state.current.windowId;
+    if (!targetRole || !targetWindow) return false;
+    const generation = state.current.generation;
+    const result = await api<{
+      message: MessageView;
+      segments?: SegmentView[];
+      sceneState: WindowSceneStateView;
+    }>(
+      `/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(targetWindow)}/opening-greeting`,
+      { method: 'PUT', body: input }
+    );
+    if (state.current.generation !== generation || roleRef.current !== targetRole
+      || state.current.windowId !== targetWindow) return false;
+
+    for (const [id, entry] of [...state.current.messages.entries()]) {
+      if (entry.record.sender === 'assistant' && entry.record.isOpening === true) {
+        state.current.messages.delete(id);
+        state.current.locallyDeletedMessageIds.add(id);
+      }
+    }
+    for (const [id, entry] of [...state.current.historyEntries.entries()]) {
+      if (entry.record.sender === 'assistant' && entry.record.isOpening === true) {
+        state.current.historyEntries.delete(id);
+      }
+    }
+    if (result.message) {
+      const openingRecord: MessageView = { ...result.message, isOpening: true };
+      const openingSegments = Array.isArray(result.segments) ? result.segments : [];
+      state.current.locallyDeletedMessageIds.delete(result.message.messageId);
+      state.current.messages.set(result.message.messageId, {
+        record: openingRecord,
+        segments: openingSegments,
+      });
+      state.current.historyEntries.set(result.message.messageId, {
+        record: openingRecord,
+        segments: openingSegments,
+      });
+    }
+    state.current.sceneStateRevision += 1;
+    emit({ reason: 'ready' });
+    return Boolean(result.message);
+  }, [emit]);
+
 
   const ensureVisible = useCallback(async (rowId: number): Promise<boolean> => {
     const generation = state.current.generation;
@@ -982,16 +1106,33 @@ export function useWindowSession({
     return true;
   }, [build, loadOlder]);
 
-  const locateMessage = useCallback(async (messageId: string): Promise<number | null> => {
-    const generation = state.current.generation;
+  const locateMessage = useCallback(async (messageId: string): Promise<PerfRow | null> => {
+    const current = state.current;
     const targetRole = roleRef.current;
-    while (!state.current.messages.has(messageId)) {
-      if (state.current.generation !== generation || roleRef.current !== targetRole) return null;
+    const loaded = current.messages.get(messageId) ?? current.historyEntries.get(messageId);
+    if (loaded?.record.channel === 'phone') {
+      return build().phoneMessages?.find(row => row.messageId === messageId) ?? null;
+    }
+    if (!loaded && targetRole && current.windowId) {
+      try {
+        const detail = await api<MessageDetailView>(`/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(current.windowId)}/messages/${encodeURIComponent(messageId)}`);
+        if (state.current !== current) return null;
+        if (detail.message.channel === 'phone') {
+          current.historyEntries.set(messageId, { record: detail.message, segments: [] });
+          emit({ reason: 'history', channel: 'phone' });
+          return build().phoneMessages?.find(row => row.messageId === messageId) ?? null;
+        }
+      } catch {
+        // 旧服务端的单条接口不可用时仍可按历史分页定位。
+      }
+    }
+    while (!current.messages.has(messageId)) {
+      if (state.current !== current || roleRef.current !== targetRole) return null;
       if (!await loadOlder()) return null;
     }
-    if (state.current.generation !== generation || roleRef.current !== targetRole) return null;
-    return build().messages.find(row => row.messageId === messageId)?.id ?? null;
-  }, [build, loadOlder]);
+    if (state.current !== current || roleRef.current !== targetRole) return null;
+    return build().messages.find(row => row.messageId === messageId) ?? null;
+  }, [build, emit, loadOlder]);
 
   const retry = useCallback(() => {
     if (windows.length === 0) setWindowsToken(value => value + 1);
@@ -999,5 +1140,5 @@ export function useWindowSession({
   }, [windows.length]);
 
   const noteTyping = useCallback(() => typing.current?.input(), []);
-  return { snapshot, windows, windowId, selectWindow, retry, send, storyContinue, retryStoryContinue, updateWindowSettings, retryWaiting, retryFailedReply, clearRejection, advance, advanceAll, requestScene, noteTyping, loadOlder, loadHistory, cancelHistory, ensureVisible, locateMessage, refreshMessages, editMessage, deleteMessage, regenerateMessage, sceneStateRevision: snapshot?.sceneStateRevision ?? 0, loadSceneState, saveSceneState, resetSceneState };
+  return { snapshot, windows, windowId, selectWindow, retry, send, storyContinue, retryStoryContinue, updateWindowSettings, retryWaiting, retryFailedReply, clearRejection, advance, advanceAll, requestScene, noteTyping, loadOlder, loadPhoneHistory, loadHistory, cancelHistory, ensureVisible, locateMessage, refreshMessages, editMessage, deleteMessage, regenerateMessage, sceneStateRevision: snapshot?.sceneStateRevision ?? 0, loadSceneState, saveSceneState, resetSceneState, saveWindowStage, putOpeningGreeting };
 }

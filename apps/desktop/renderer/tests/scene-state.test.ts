@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import { ApiError } from "../src/api.ts";
 import type { WindowSceneState } from "../src/conversation/api-types.ts";
 import * as target from "../src/conversation/scene-state.ts";
+import { buildSnapshot } from "../src/conversation/session-snapshot.ts";
+import { createEmptyState } from "../src/conversation/session-types.ts";
 
 const empty = () => target.createEmptyWindowSceneState();
 
@@ -214,4 +216,66 @@ test("roleAttire 保存归一化、内容检测与脏检查一致", () => {
     occlusionNote: "浴水遮挡",
     hairAndBodyDelta: ""
   });
+});
+
+test("DL-235：cloneWindowSceneState 与 normalizeWindowSceneStateForSave 保留 progression 阶段进度", () => {
+  const saved = empty();
+  saved.progression = {
+    currentStageId: "stage_2",
+    stageLocked: true,
+    lastTransitionMessageId: "msg-22"
+  };
+  const cloned = target.cloneWindowSceneState(saved);
+  assert.deepEqual(cloned.progression, saved.progression);
+  cloned.progression!.currentStageId = "stage_3";
+  assert.equal(saved.progression.currentStageId, "stage_2");
+
+  const dirtyDraft = target.cloneWindowSceneState(saved);
+  dirtyDraft.progression = {
+    currentStageId: " stage_2 ",
+    stageLocked: true,
+    lastTransitionMessageId: "msg-22"
+  };
+  const normalized = target.normalizeWindowSceneStateForSave(dirtyDraft);
+  assert.deepEqual(normalized.progression, {
+    currentStageId: "stage_2",
+    stageLocked: true,
+    lastTransitionMessageId: "msg-22"
+  });
+  assert.equal(target.isSceneStateDirty(saved, dirtyDraft), false);
+  assert.match(
+    target.sceneStateErrorText(new ApiError("locked", 409, "OPENING_LOCKED_AFTER_USER_MESSAGE")),
+    /真实对话/,
+  );
+});
+
+test("DL-235 P2R-02：canSwitchOpening 在等待态与权威 openingLocked 下严格关闭", () => {
+  const state = createEmptyState();
+  state.windowId = "win-1";
+  state.windows = [
+    { windowId: "win-1", roleId: "role-1", source: "nowadays", kind: "main", dialogueMode: "chat", storyAutoContinue: false, createdAt: "2026-12-08T00:00:00Z", updatedAt: "2026-12-08T00:00:00Z" },
+  ];
+  state.messages.set("m-open", {
+    record: {
+      messageId: "m-open",
+      windowId: "win-1",
+      sender: "assistant",
+      content: "开场白内容",
+      status: "completed",
+      sequence: 1,
+      isOpening: true,
+      createdAt: "2026-12-08T00:00:00Z",
+    },
+    segments: [],
+  });
+  const baseSnap = buildSnapshot(state, () => 1, "role-1");
+  assert.equal(baseSnap.canSwitchOpening, true);
+  assert.equal(baseSnap.activeOpeningContent, "开场白内容");
+
+  state.wait = { kind: "message", reason: "ROLE_STOPPED", submissionId: "sub-1", content: "hi" };
+  assert.equal(buildSnapshot(state, () => 1, "role-1").canSwitchOpening, false);
+
+  state.wait = null;
+  state.openingLocked = true;
+  assert.equal(buildSnapshot(state, () => 1, "role-1").canSwitchOpening, false);
 });

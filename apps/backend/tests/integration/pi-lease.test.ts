@@ -89,7 +89,7 @@ for (const mode of ["pi_task_cancel", "role_stop", "task_cancel", "task_finish"]
     const model = new ScriptedChatModel([
       [{ type: "text_delta", text: "先等待用户。" }, { type: "completed", stopReason: "stop" }],
       [{ type: "tool_call", callId: "start", name: "pi_task_start", arguments: { extId: "cancel", prompt: "等待离线端点" } }, { type: "completed", stopReason: "stop" }],
-      ...(mode === "task_finish" ? [[{ type: "tool_call" as const, callId: "finish", name: "task_finish", arguments: { status: "completed", endReason: "委派后结束父任务" } }, { type: "completed" as const, stopReason: "stop" }]] : []),
+      ...(mode === "task_finish" ? [[{ type: "tool_call" as const, callId: "finish", name: "task_control", arguments: { action: "finish", status: "completed", endReason: "委派后结束父任务" } }, { type: "completed" as const, stopReason: "stop" }]] : []),
       [{ type: "text_delta", text: "后台已开始。" }, { type: "completed", stopReason: "stop" }],
       ...(mode === "pi_task_cancel" ? [() => [{ type: "tool_call" as const, callId: "cancel", name: "pi_task_cancel", arguments: { jobId } }, { type: "completed" as const, stopReason: "stop" }]] : []),
       [{ type: "text_delta", text: "已取消。" }, { type: "completed", stopReason: "stop" }],

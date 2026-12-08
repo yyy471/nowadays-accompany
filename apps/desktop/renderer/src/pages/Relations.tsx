@@ -414,7 +414,7 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
                     if (!['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
                     event.preventDefault();
                     const last = packet.diaries.length - 1;
-                    const next = event.key === 'Home' ? 0 : event.key === 'End' ? last : Math.min(last, Math.max(0, ui.diaryIndex + (event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : -1)));
+                    const next = event.key === 'Home' ? 0 : event.key === 'End' ? last : Math.min(last, Math.max(0, index + (event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : -1)));
                     dispatch({ type: 'diary', index: next });
                     event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
                   }}><span>{item.date}</span></button>)}</nav>

@@ -485,7 +485,7 @@ test("主角色在对话中创建并验收定向工具，名单内角色调用�
 test("扩展已写入并调用后回复失败，原消息补答显示回执且不重派模型再次提出的工具", async () => {
   const model = new ScriptedChatModel([
     event("app_extension_upsert", source("receipt","v1")), event("ext_receipt__hello",{}),
-    event("task_finish",{status:"completed",endReason:"验证完成"}),
+    event("task_control",{action:"finish",status:"completed",endReason:"验证完成"}),
     () => { throw new ModelRequestFailedError("模型流中断", { phase: "stream" }); },
     request => {
       assert.deepEqual(request.tools, []);

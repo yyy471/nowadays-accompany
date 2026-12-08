@@ -12,7 +12,7 @@ import { ConversationStore } from "../../src/storage/conversation/conversation-s
 import { MemoryStore } from "../../src/storage/memory/memory-store.js";
 import { RoleAccess } from "../../src/application/role/role-access.js";
 import { createAdminTools } from "../../src/application/role/admin-tools.js";
-import { createFixtureWithModel, ScriptedChatModel } from "../fixtures/conversation-fixture.js";
+import { createFixtureWithModel, ScriptedChatModel, setFaceToFace } from "../fixtures/conversation-fixture.js";
 import { seedLegacyPresetAssistant } from "../fixtures/legacy-role-fixture.js";
 
 const reply = (text: string): ModelEvent[] => [
@@ -225,6 +225,7 @@ test("正式分享提交后可独立订阅和重放，只发送分享且保留�
   try {
     const seat = app.services.roles.getRole(app.appStore.getRoleIndexByBuiltinKey("xiacheng")!.roleId);
     const roleId = seat.roleId, windowId = seat.defaultWindowId;
+    setFaceToFace({ app, roleId, windowId });
     const access = app.roleAccess;
     const executionId = access.withStore(roleId, s => s.business.createExecution({roleId, windowId, triggerType: "autonomous"}).executionId);
     const annotation = t.mock.method(app.conversation, "queueSegmentAnnotation");

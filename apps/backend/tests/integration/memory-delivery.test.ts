@@ -11,7 +11,7 @@ import { createFixture, createFixtureWithModel, seedEvent, updateResourceConfigD
 test("旧查询回执在后续执行首次送达时补记原命中，只传模型可见的正文", async () => {
   let step = "";
   const fixture = createFixture([
-    [{ type: "tool_call", name: "memory_search", callId: "old-search", arguments: { query: "AZURITE" } },
+    [{ type: "tool_call", name: "memory_query", callId: "old-search", arguments: { action: "search", query: "AZURITE" } },
       { type: "completed", stopReason: "tool_calls" }],
     () => { throw Error("REJECTED_BEFORE_RESULT"); },
     request => {
@@ -35,7 +35,7 @@ test("旧查询回执在后续执行首次送达时补记原命中，只传模�
     const receipt = withStorage(fixture, ({business:{db}}) => {
       const saved = db.prepare(`SELECT stream_event_id AS id,
         json_extract(payload_json,'$.internalStepKey') AS step, json_extract(payload_json,'$.outcome.adaptedResult.retrievalId') AS retrieval
-        FROM execution_stream_events WHERE event_type='tool_result_saved' AND json_extract(payload_json,'$.toolName')='memory_search'`).get() as {id:number;step:string;retrieval:string};
+        FROM execution_stream_events WHERE event_type='tool_result_saved' AND json_extract(payload_json,'$.toolName')='memory_query'`).get() as {id:number;step:string;retrieval:string};
       // 模拟升级前已保存、尚未被模型接收的工具结果。
       db.prepare("UPDATE execution_stream_events SET payload_json=json_remove(payload_json,'$.outcome.memoryReads') WHERE stream_event_id=?").run(saved.id);
       assert.deepEqual(db.prepare("SELECT delivered FROM retrieval_results WHERE retrieval_id=?").get(saved.retrieval), {delivered:0});
@@ -53,18 +53,18 @@ test("旧查询回执在后续执行首次送达时补记原命中，只传模�
 });
 
 test("主动工具检索与深查在同一决策内只计一次，拒收工具结果的下一轮保持未送达", async () => {
-  const search = (): ModelEvent[] => [{type:"tool_call",name:"memory_search",callId:"wire",arguments:{query:"SAPPHIRE"}},
+  const search = (): ModelEvent[] => [{type:"tool_call",name:"memory_query",callId:"wire",arguments:{action:"search",query:"SAPPHIRE"}},
     {type:"completed",stopReason:"tool_calls"}];
   let target = "";
   const fixture = createFixture([
     search,()=>{throw Error("REJECTED_BEFORE_ACCEPT");},search,
     request=>{
       assert.ok(request.messages.some(m=>m.role==="tool" && m.content.includes(target)));
-      return [{type:"tool_call",name:"memory_event",callId:"details",arguments:{eventId:target}},
+      return [{type:"tool_call",name:"memory_query",callId:"details",arguments:{action:"event",eventId:target}},
         {type:"completed",stopReason:"tool_calls"}];
     },
     request=>{
-      assert.ok(request.messages.some(m=>m.role==="tool" && m.toolName==="memory_event" && m.content.includes("详细记录")));
+      assert.ok(request.messages.some(m=>m.role==="tool" && m.toolName==="memory_query" && m.content.includes("详细记录")));
       return [{type:"text_delta",text:"核对完了。"},{type:"completed",stopReason:"stop"}];
     },
   ]);

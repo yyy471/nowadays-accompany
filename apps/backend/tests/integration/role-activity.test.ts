@@ -323,8 +323,8 @@ class StopBoundaryModel implements ModelPort {
     return {
       type: "tool_call",
       callId,
-      name: "memory_search",
-      arguments: { query: "无匹配" },
+      name: "memory_query",
+      arguments: { action: "search", query: "无匹配" },
     };
   }
 

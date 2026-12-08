@@ -287,14 +287,14 @@ test("unlimited autonomy records calls without counting points and never pauses"
   const model = new ScriptedChatModel([
     (request): ModelEvent[] => {
       assert.ok(
-        request.tools.some((tool) => tool.name === "memory_search"),
+        request.tools.some((tool) => tool.name === "memory_query"),
       );
       return [
         {
           type: "tool_call",
           callId: "wire-memory",
-          name: "memory_search",
-          arguments: { query: "旧地图", limit: 3 },
+          name: "memory_query",
+          arguments: { action: "search", query: "旧地图", limit: 3 },
         },
         { type: "completed", stopReason: "tool_calls" },
       ];

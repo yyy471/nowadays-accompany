@@ -68,6 +68,7 @@ export interface PendingWindow {
 }
 
 export interface ClaimedMessage {
+  channel?: "scene" | "phone";
   messageId: string;
   windowId: string;
   content: string;
@@ -118,6 +119,7 @@ export interface MessageDetail {
 
 /** 打开窗口时读取的未完成回复快照；正文文字仍以流事件为增量。 */
 export interface ConversationActiveReply {
+  channel?: "scene" | "phone";
   messageId: string;
   executionId: string;
   text: string;

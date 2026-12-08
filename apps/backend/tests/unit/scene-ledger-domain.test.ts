@@ -236,7 +236,7 @@ test("提示词格式化跳过空区块并覆盖主要板块", () => {
   assert.match(text, /【时空与场景】/);
   assert.match(text, /庭院/);
   assert.match(text, /固定样貌：青石地面与六角亭/);
-  assert.match(text, /【在场人物】沈砚（AI 角色）：亭下，合上折扇/);
+  assert.match(text, /【在场人物】沈砚（角色）：亭下，合上折扇/);
   assert.match(text, /【空间关系】两人相距三步/);
   assert.match(text, /【人物档案】管家（离场，位于厨房）/);
   assert.match(text, /【目标账本】找出密室钥匙（进行中：已找到线索一）/);

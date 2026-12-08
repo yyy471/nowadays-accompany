@@ -25,6 +25,8 @@ export const BUSINESS_COLUMNS: readonly RequiredColumns[] = [
       "execution_id",
       "claimed_by_execution_id",
       "processed_by_execution_id",
+      "is_opening",
+      "channel",
     ],
   },
   {

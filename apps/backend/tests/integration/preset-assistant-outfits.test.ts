@@ -159,7 +159,7 @@ test("包2：单段默认 15 轮，达到上限提交进度并自动续行，任
         yield { type: "completed", stopReason: "stop" };
         return;
       }
-      const finish = request.tools.find((tool) => tool.name === "task_finish");
+      const finish = request.tools.find((tool) => tool.name === "task_control");
       const ping = request.tools.find((tool) => tool.name.endsWith("_search_web"));
       assert.ok(finish && ping);
       const last = request.messages.at(-1);
@@ -169,7 +169,7 @@ test("包2：单段默认 15 轮，达到上限提交进度并自动续行，任
         yield { type: "completed", stopReason: "tool_calls" };
         return;
       }
-      if (lastToolName(request) === "task_finish") {
+      if (lastToolName(request) === "task_control") {
         yield { type: "text_delta", text: "全部步骤已完成。" };
         yield { type: "completed", stopReason: "stop" };
         return;
@@ -185,7 +185,7 @@ test("包2：单段默认 15 轮，达到上限提交进度并自动续行，任
           type: "tool_call",
           callId: "wire-finish",
           name: finish.name,
-          arguments: { status: "completed", endReason: "两步都已完成" },
+          arguments: { action: "finish", status: "completed", endReason: "两步都已完成" },
         };
         yield { type: "completed", stopReason: "tool_calls" };
         return;
@@ -251,11 +251,9 @@ test("包2：task_pause 立即停止同批派发，用户同窗回复自动接�
         return;
       }
       const ping = request.tools.find((tool) => tool.name.endsWith("_search_web"));
-      const pause = request.tools.find((tool) => tool.name === "task_pause");
-      const progress = request.tools.find((tool) => tool.name === "task_progress");
-      const finish = request.tools.find((tool) => tool.name === "task_finish");
-      assert.ok(ping && pause && progress && finish);
-      if (lastToolName(request) === "task_finish") {
+      const taskControl = request.tools.find((tool) => tool.name === "task_control");
+      assert.ok(ping && taskControl);
+      if (lastToolName(request) === "task_control") {
         yield { type: "text_delta", text: "按你说的继续，已经收尾。" };
         yield { type: "completed", stopReason: "stop" };
         return;
@@ -275,8 +273,8 @@ test("包2：task_pause 立即停止同批派发，用户同窗回复自动接�
         yield {
           type: "tool_call",
           callId: "wire-finish",
-          name: finish.name,
-          arguments: { status: "completed", endReason: "用户答复后收尾" },
+          name: taskControl.name,
+          arguments: { action: "finish", status: "completed", endReason: "用户答复后收尾" },
         };
         yield { type: "completed", stopReason: "tool_calls" };
         return;
@@ -292,14 +290,14 @@ test("包2：task_pause 立即停止同批派发，用户同窗回复自动接�
         yield {
           type: "tool_call",
           callId: "wire-pause",
-          name: pause.name,
-          arguments: { reason: "需要用户确认", note: "已读完上面材料" },
+          name: taskControl.name,
+          arguments: { action: "pause", reason: "需要用户确认", note: "已读完上面材料" },
         };
         yield {
           type: "tool_call",
           callId: "wire-note",
-          name: progress.name,
-          arguments: { note: "这条笔记不应被写入" },
+          name: taskControl.name,
+          arguments: { action: "progress", note: "这条笔记不应被写入" },
         };
         yield { type: "completed", stopReason: "tool_calls" };
         return;
@@ -418,7 +416,7 @@ test("包2：连续 3 段续行没有新工具结果与进度笔记时熔断暂�
         return;
       }
       const ping = request.tools.find((tool) => tool.name.endsWith("_search_web"));
-      const cont = request.tools.find((tool) => tool.name === "task_continue");
+      const cont = request.tools.find((tool) => tool.name === "task_control");
       assert.ok(ping && cont);
       const last = request.messages.at(-1);
       if (last?.role === "user" && !greetingSent) {
@@ -433,7 +431,7 @@ test("包2：连续 3 段续行没有新工具结果与进度笔记时熔断暂�
         type: "tool_call",
         callId: `wire-cont-${round}`,
         name: cont.name,
-        arguments: {},
+        arguments: { action: "continue" },
       };
       yield { type: "completed", stopReason: "tool_calls" };
     },
@@ -870,6 +868,7 @@ test("包2 R04：管理工具写入失败后恢复角色活动态并在错误回
     }
 
     ensureActive();
+    await app.conversation.waitForIdle(ordinary.roleId);
     const originalPause = resourcesService.pauseRoles;
     Object.defineProperty(resourcesService, "pauseRoles", { configurable: true, value: async () => {
       app.services.activity.requestStop(ordinary.roleId);

@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
-import { Button, Icon, IconButton, useMotionPolicy } from '../ui';
+import { Button, Field, Icon, IconButton, Select, Textarea, useMotionPolicy } from '../ui';
+import type { StageCardGreeting, StageCardItem } from '../types';
+import { errorText } from '../lib/error-text';
 import { api, apiUpload, ApiError } from '../api';
 import { errorDescriptions } from '../lib/error-descriptions';
 import { VoiceWave } from '../ui/voice-wave';
@@ -96,6 +98,10 @@ export function ChatPane({
   onRegenerateMessage,
   replySettled,
   onDismissReplySettled,
+  openingGreetings = [],
+  openingStages = [],
+  roleName = '',
+  onSwitchOpeningGreeting,
 }: {
   snapshot: ConversationSnapshot;
   pendingVoiceId: number | null;
@@ -164,6 +170,11 @@ export function ChatPane({
   /** DL-208：另一处已结算当前提问；保留草稿并提示，下一次发送才作为普通消息。 */
   replySettled: boolean;
   onDismissReplySettled: () => void;
+  /** DL-235：多阶段/单阶段角色卡开场白列表（首条真实用户消息/续写前可切换或覆盖）。 */
+  openingGreetings?: ReadonlyArray<StageCardGreeting>;
+  openingStages?: ReadonlyArray<StageCardItem>;
+  roleName?: string;
+  onSwitchOpeningGreeting?: (input: { greetingId?: string; content?: string; stageId?: string }) => Promise<boolean>;
 }) {
   const policy = useMotionPolicy();
   const scroller = useRef<HTMLDivElement>(null);
@@ -188,6 +199,41 @@ export function ChatPane({
   const [editing, setEditing] = useState<{ messageId: string; value: string; busy: boolean } | null>(null);
   const [operationBusy, setOperationBusy] = useState<string | null>(null);
   const editComposing = useRef(false);
+  // DL-235：首条真实对话前的开场白切换与自定义态。
+  const [selectedGreetingId, setSelectedGreetingId] = useState('');
+  const [customOpeningOpen, setCustomOpeningOpen] = useState(false);
+  const [customOpeningText, setCustomOpeningText] = useState('');
+  const [customOpeningStageId, setCustomOpeningStageId] = useState('');
+  const [openingBusy, setOpeningBusy] = useState(false);
+  const [openingError, setOpeningError] = useState('');
+  useEffect(() => {
+    setCustomOpeningText('');
+    setCustomOpeningOpen(false);
+    setOpeningError('');
+  }, [snapshot.roleId, snapshot.windowId]);
+  useEffect(() => {
+    const activeText = snapshot.activeOpeningContent?.trim() ?? '';
+    const renderChar = (raw: string) =>
+      roleName ? raw.replace(/\{\{\s*char\s*\}\}/gi, roleName).trim() : raw.trim();
+    const matched = activeText
+      ? openingGreetings.find(
+          g => g.content.trim() === activeText || renderChar(g.content) === activeText,
+        )
+      : undefined;
+    if (matched) {
+      setSelectedGreetingId(matched.id);
+      if (matched.stageId) setCustomOpeningStageId(matched.stageId);
+    } else {
+      setSelectedGreetingId(prev =>
+        openingGreetings.some(g => g.id === prev) ? prev : (openingGreetings[0]?.id ?? ''),
+      );
+      setCustomOpeningStageId(prev =>
+        openingStages.some(s => s.stageId === prev)
+          ? prev
+          : (openingGreetings[0]?.stageId ?? openingStages[0]?.stageId ?? ''),
+      );
+    }
+  }, [snapshot.roleId, snapshot.windowId, snapshot.activeOpeningContent, openingGreetings, openingStages, roleName]);
   // DL-232：附件先上传暂存，再与正文和普通引用一起发送；失败项可重试或移除。
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
   const [draftReferences, setDraftReferences] = useState<DraftReference[]>([]);
@@ -842,6 +888,109 @@ export function ChatPane({
           </div>
         </article>;
       })}
+      {snapshot.canSwitchOpening && !stoppedNotice && onSwitchOpeningGreeting && (
+        <section className="dialogue-opening-switcher" aria-label="开场白选择">
+          <div className="dialogue-opening-switcher-head">
+            <strong>{openingGreetings.length > 0 ? '选择开场白（发送首条消息后锁定）' : '设置开场白（发送首条消息后锁定）'}</strong>
+            {openingGreetings.length > 0 && (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={openingBusy}
+                onClick={() => {
+                  setCustomOpeningOpen(v => !v);
+                  if (!customOpeningOpen && snapshot.activeOpeningContent && !customOpeningText) {
+                    setCustomOpeningText(snapshot.activeOpeningContent);
+                  }
+                }}
+              >
+                {customOpeningOpen ? '收起自定义' : '自定义开场白'}
+              </Button>
+            )}
+          </div>
+          {openingGreetings.length > 0 && (
+            <div className="dialogue-opening-switcher-row">
+              <Select
+                aria-label="预设开场白"
+                value={selectedGreetingId}
+                disabled={openingBusy}
+                onChange={event => setSelectedGreetingId(event.target.value)}
+              >
+                {openingGreetings.map(item => (
+                  <option key={item.id} value={item.id}>
+                    {item.title}{item.stageId ? `（${openingStages.find(s => s.stageId === item.stageId)?.title ?? item.stageId}）` : ''}
+                  </option>
+                ))}
+              </Select>
+              <Button
+                size="sm"
+                variant="primary"
+                busy={openingBusy}
+                disabled={openingBusy || !selectedGreetingId}
+                onClick={() => {
+                  if (!selectedGreetingId || openingBusy) return;
+                  setOpeningBusy(true);
+                  setOpeningError('');
+                  void onSwitchOpeningGreeting({ greetingId: selectedGreetingId })
+                    .catch(err => setOpeningError(errorText(err)))
+                    .finally(() => setOpeningBusy(false));
+                }}
+              >
+                应用开场白
+              </Button>
+            </div>
+          )}
+          {(customOpeningOpen || openingGreetings.length === 0) && (
+            <div className="dialogue-opening-custom">
+              {openingStages.length > 1 && (
+                <Field label="开场阶段">
+                  <Select
+                    aria-label="开场阶段"
+                    value={customOpeningStageId}
+                    disabled={openingBusy}
+                    onChange={event => setCustomOpeningStageId(event.target.value)}
+                  >
+                    {openingStages.map(stage => (
+                      <option key={stage.stageId} value={stage.stageId}>
+                        {stage.order}. {stage.title}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+              )}
+              <Field label="自定义开场白正文">
+                <Textarea
+                  rows={3}
+                  disabled={openingBusy}
+                  placeholder="输入开场白文字（发送首条用户消息前可随时修改）"
+                  value={customOpeningText}
+                  onChange={event => setCustomOpeningText(event.target.value)}
+                />
+              </Field>
+              <Button
+                size="sm"
+                busy={openingBusy}
+                disabled={openingBusy || !customOpeningText.trim()}
+                onClick={() => {
+                  if (!customOpeningText.trim() || openingBusy) return;
+                  setOpeningBusy(true);
+                  setOpeningError('');
+                  void onSwitchOpeningGreeting({
+                    content: customOpeningText.trim(),
+                    ...(customOpeningStageId ? { stageId: customOpeningStageId } : {}),
+                  })
+                    .then(ok => { if (ok) setCustomOpeningOpen(false); })
+                    .catch(err => setOpeningError(errorText(err)))
+                    .finally(() => setOpeningBusy(false));
+                }}
+              >
+                写入自定义开场白
+              </Button>
+            </div>
+          )}
+          {openingError && <p className="dialogue-opening-error" role="alert">{openingError}</p>}
+        </section>
+      )}
       {waitingText ? <div className="dialogue-waiting" data-submitting={submission?.awaitingReceipt || undefined}
         role={submission?.awaitingReceipt ? undefined : 'status'}>
         <span>{waitingText}</span>

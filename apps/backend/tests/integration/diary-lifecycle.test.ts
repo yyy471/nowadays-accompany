@@ -117,13 +117,13 @@ test("getDiarySegment isolates roles and reports missing files", { timeout: 30_0
   }
 });
 
-test("the agent reads the tail of a long diary through memory_diary after a search hit", { timeout: 30_000 }, async () => {
+test("the agent reads the tail of a long diary through memory_query after a search hit", { timeout: 30_000 }, async () => {
   const tail = "尾部分析结论：第二把钥匙在花园石凳下。";
   let diaryId = "";
   const fixture = createFixture([
     (request) => {
       const search = request.tools.find(
-        (candidate) => candidate.name === "memory_search",
+        (candidate) => candidate.name === "memory_query",
       );
       assert.ok(search);
       return [
@@ -131,14 +131,14 @@ test("the agent reads the tail of a long diary through memory_diary after a sear
           type: "tool_call",
           callId: "wire-search",
           name: search.name,
-          arguments: { query: "钥匙" },
+          arguments: { action: "search", query: "钥匙" },
         },
         { type: "completed", stopReason: "tool_calls" },
       ];
     },
     (request) => {
       const searchMessages = request.messages.filter(
-        (message) => message.role === "tool" && message.toolName === "memory_search",
+        (message) => message.role === "tool" && message.toolName === "memory_query",
       );
       assert.ok(searchMessages.length > 0);
       const outcome = JSON.parse(String(searchMessages[0]?.content)) as {
@@ -147,10 +147,10 @@ test("the agent reads the tail of a long diary through memory_diary after a sear
       const hit = outcome.result?.items?.find(
         (item) => item.type === "diary",
       );
-      assert.ok(hit, "memory_search 应命中日记");
+      assert.ok(hit, "memory_query(search) 应命中日记");
       assert.equal(hit.id, diaryId);
       const diaryTool = request.tools.find(
-        (candidate) => candidate.name === "memory_diary",
+        (candidate) => candidate.name === "memory_query",
       );
       assert.ok(diaryTool);
       return [
@@ -158,7 +158,7 @@ test("the agent reads the tail of a long diary through memory_diary after a sear
           type: "tool_call",
           callId: "wire-diary-tail",
           name: diaryTool.name,
-          arguments: { diaryId: hit.id, fromChar: 4000, maxChars: 20000 },
+          arguments: { action: "diary", diaryId: hit.id, fromChar: 4000, maxChars: 20000 },
         },
         { type: "completed", stopReason: "tool_calls" },
       ];

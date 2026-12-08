@@ -2,6 +2,8 @@
 
 2026-12-07 · 本文档为 **DL-235（修订）、DL-236（修订）、DL-238（修订）、DL-239、DL-240** 的唯一权威工程开发计划。已完成的 `DL-238`（台本展现）与 `DL-237`（四态着装）实施及复核记录归档于 [attire-and-dialogue-format-record.md](./attire-and-dialogue-format-record.md)；原单卡 YAML 三槽旧方案已作废删除。
 
+最近一次验收同时覆盖千叶诗织、温言、三套推荐预设、世界书及现场和手机的真实 Vertex 对话。结果集中在[第 11 节](#11-rp-组合与桌面独立验收)。
+
 ---
 
 ## 1. 总体目标与三阶段路线
@@ -214,6 +216,7 @@ export interface NowadaysStageCardSet {
      </example>
      </scene_examples>
      ```
+     - 每次现场回复都按 `activeStage.examples` 的原顺序写入全部示例。`category` 保留作者分类，同一阶段内的日常和亲密等示例同时可见。
      - **防回声铁律**：`<example>` 内部绝不用 XML 标签包裹台词，保持纯 `用户：...` / `${roleName}：...` 文本行，并在 Block 1 附一句「正文直接输出台词与动作，不要用 XML 标签包裹回复」，避免触发 `replyFormat.ts:9` `'literal'` 降级。
    - **手机渠道轻量片段**：仅注入可选 `phoneVoiceHint`（或称呼/口吻短边界），绝不注入 `<scene_examples>`。
 3. **兼容传统旧角色、自主活动与 `adminSeat`（`夏澄`）**：
@@ -310,10 +313,10 @@ export interface ModelSamplingParams {
 
 | 参数 | `openai-chat`（覆盖 `MODEL_PROVIDERS`） | `openai-responses` | `anthropic-messages` | `google-gemini`（Vertex v1 + AI Studio） |
 | --- | --- | --- | --- | --- |
-| `temperature` | 透传；对 `o1/o3/o4/gpt-5/deepseek-reasoner` 及思考启用态自动跳过；`zai` 钳位 `(0, 1]`、`mimo` 钳位 `[0, 1.5]` | 透传；推理启用且模型禁采样时跳过 | 透传；**启用 `thinking` 时跳过** | 合并入 `generationConfig.temperature` |
-| `topP` | 透传；**推理禁采样模型同步跳过 `top_p`** | 透传；**推理禁采样模型同步跳过 `top_p`** | **启用 `thinking` 时跳过**；未启 thinking 且同时设了 `temperature` 时**始终省略 `top_p`**（防 Claude 4.x 报 400） | 合并入 `generationConfig.topP` |
+| `temperature` | 透传；对 `o1/o3/o4/gpt-5/deepseek-reasoner` 及思考启用态自动跳过；`zai` 钳位 `(0, 1]`、`mimo` 钳位 `[0, 1.5]` | 透传；推理启用且模型禁采样时跳过 | 透传；**启用 `thinking` 时跳过** | 可调采样型号写入 `generationConfig.temperature`。3.8 Flash 等固定采样型号省略 |
+| `topP` | 透传；**推理禁采样模型同步跳过 `top_p`** | 透传；**推理禁采样模型同步跳过 `top_p`** | **启用 `thinking` 时跳过**；未启 thinking 且同时设了 `temperature` 时**始终省略 `top_p`**（防 Claude 4.x 报 400） | 可调采样型号写入 `generationConfig.topP`。固定采样型号省略 |
 | `frequencyPenalty` / `presencePenalty` | 透传；**`zai` 静默忽略** | **静默忽略**（Responses API 不支持，传即 400） | **静默忽略**（Anthropic 不支持） | **静默忽略**（Vertex v1 严格 protobuf 易 400） |
-| `reasoningEffort` | OpenAI `o1/o3/o4/gpt-5` → `reasoning_effort`；`deepseek`/`mimo`/`zai` → `thinking: { type: "enabled" \| "disabled" }`；`openrouter` → `reasoning: { effort }`；未知兼容网关非推理模型静默省略 | OpenAI → `reasoning: { effort }`；`xai` 仅 `grok-3-mini` 映 `low`/`high`（`grok-4*` 省略防 400） | 仅对支持思考的 Claude 家族（3.7/4.x）输出 `thinking: { type: "enabled", budget_tokens }`，**严格钳位 `1024 <= budget_tokens <= maxTokens - 1024`**（`maxTokens <= 1024` 或 `off` 则省略） | `gemini-2.5-flash*` → `thinkingBudget`（`0/1024/4096/8192`）；`gemini-2.5-pro*` → `thinkingBudget`（**绝不传 `0`**，`off` 省略或 `128`）；`gemini-3*`/`4*` → `thinkingLevel`（`low`/`medium`/`high`，`off` 仅 flash 映 `MINIMAL`、pro 省略）；其余模型省略 |
+| `reasoningEffort` | OpenAI / DeepSeek / MiMo / 智谱 / OpenRouter 按服务商与型号映射受支持的档位，未知能力沿用服务默认 | 按型号写入 `reasoning.effort`。GPT-5 Pro 显式推理使用 `high`，xAI 仅特定型号支持 | 手动思考至少给输出留 1,024 tokens。只有总输出额度达到 2,048 才能分配有效的手动思考预算。自适应型号按能力发送 `adaptive` | 2.5 使用 `thinkingBudget`，Pro 不发送零。已确认的 3/4 系型号使用 `thinkingLevel`。3.8 Flash 支持 `LOW`、`MEDIUM`、`HIGH`，只有明确支持的型号才映射 `MINIMAL` |
 
 - **作用域与默认值零破坏**：`sampling` 仅由 `AgentGraphDeps` 透传给主对话（`user_chat`/`story_continue`），不作用于复核器/记忆/摘要/标注调用；未配置或全留空时出站请求体与现行代码 100% 字节级一致；`role-dialogue-preset-store.ts:411-430` 与 `http/schemas.ts` 同步持久化并透传所有新增字段（Zod 均带 `.optional()`/`.default(...)` 保持 V40 与迁移包 100% 兼容）。
 
@@ -340,7 +343,7 @@ export interface ModelSamplingParams {
 
 ## 5. 分阶段验收标准与回归门禁
 
-每一阶段完成编码后，必须依次通过：**① 实施方离线自验（`realServiceCalls = 0`）→ ② 独立子代理复核 → ③ 具备本机配置时的真实模型抽检留证**。
+每一阶段完成编码后，实施方先做离线自验（`realServiceCalls = 0`），由独立于实施者的复核方检查代码与实际入口，再用已配置的真实模型抽检。本轮由 Sol 开发，主进程执行复核与验收。
 
 ### 5.1 第一阶段验收标准（上下文与缓存底座）
 1. **缓存与协议契约单测**：
@@ -415,3 +418,193 @@ export interface ModelSamplingParams {
 | **P1-1～P1-11** | 开场白切换锁补齐故事续写/非开场助手消息；`autonomy-reflection.ts` 与 `role-exchanges.ts` 过滤未互动开场白；`failOrphanedModelCalls` 放宽至 `user_chat`；`StageProgressionVerifier` 停机/删除在 `waitForRoleInflightIdle` 前中止防 15s `ROLE_BUSY`；`enabledSectionKeys` 加入 `"builtin:progression"`；`SceneStateModal` 独立于 `visibleCardCount` 展示阶段卡；`import-card` 支持 `multipart` 传 32 MiB PNG；`assist-normalize` 显式模型契约；V45 补 `BUSINESS_V45_SQL` 建库链 | 全部合入 **§3.2 / §3.4 / §3.5** |
 
 - **同步复核零副作用确认**：`trigger_type = 'recovery'` 已完成种子执行在 `conversation-recovery.ts`、`latest-turn-capability.ts`、`feed-actions.ts`、`conversation-store.ts` 与 `role-transfer` 时间线指纹上均已实锤零副作用。
+
+---
+
+## 7. 第一阶段实施与离线自验记录（2026-12-08）
+
+- **状态**：§2（`DL-239` + `DL-238` 修订 + `DL-240` 底座项）已完成全部源码改动与既有测试契约迁移，通过实施方全量离线自验（`realServiceCalls = 0`），**待独立复核通过后再启动第二阶段（§3）**。
+- **核心改动模块**：
+  - 领域与公共工具：`domain/inline-think-tags.ts`、`domain/prompt-macros.ts`、`domain/dialogue-preset.ts`、`domain/scene-ledger.ts`、`domain/model.ts`、`http/schemas.ts`、`storage/role/role-dialogue-preset-store.ts`、`storage/memory/evidence.ts`、`application/role/role-card-dialogue.ts`；
+  - 对话提示词、上下文与缓存：`application/conversation/conversation-prompt-builder.ts`、`application/conversation/agent-context.ts`、`application/conversation/window-context-cycle.ts`、`application/conversation/conversation-history.ts`、`application/conversation/conversation-execution-runner.ts`、`application/conversation/agent-graph.ts`、`application/conversation/segment-annotation-service.ts`、`model/protocol-serializers.ts`、`model/google-gemini.ts`；
+  - 工具合并与历史投影：`application/conversation/agent-tools.ts`、`application/conversation/autonomy-reflection.ts`、`application/memory/memory-read-projection.ts`、`storage/conversation/conversation-store.ts`、`storage/conversation/feed-actions.ts`；
+  - 桌面端守则基线同步：`apps/desktop/renderer/src/components/config/role/dialogue-preset-helpers.ts`。
+- **实测结果（Node v24.22.2，2026-12-08）**：
+  - 后端 `npm run typecheck`：0 错误；
+  - 后端 `npm test`：**993/993** 通过（129 个测试文件，含新增 `tests/unit/dialogue-phase1-refactor.test.ts` **7/7**）；
+  - 后端 `accept-offline.mjs`：**20/21** 通过（`typecheck`、`delivery-tests` 5/5、`tests` 993/993、`process-smoke` 与 p2～p5 全 16 组验收矩阵全部通过，`realServiceCalls = 0`；`review-typecheck` 失败项为既有 `dd6c27bd` `src/model/outbound-fetch.ts` 在 `--types node` 下的 `RequestInit["dispatcher"]` 报错，非本轮引入）；
+  - 桌面渲染器 `npm run check`（tokens 校验通过，`46` 个 CSS 文件 `0` 违规，`tsc --noEmit` 0 错误）、`npm test`（**358/358**）与 `npm run build` 通过；
+  - 桌面壳 `tests/unit/*.test.cjs` **40/40** 与 `tests/integration/feed-integration.test.ts` **4/4** 通过。
+- **未执行范围**：未调用真实云端模型（无真机 prompt cache 命中率实测）、未跑 Electron UI E2E（第一阶段未新增阶段卡 UI 流程，UI E2E 纳入第二/三阶段与后续门禁）。
+
+---
+
+## 8. 第一阶段独立复核发现与待修复清单（2026-12-08）
+
+- **复核结论**：**有条件未通过（暂不进入第二阶段）**。第一阶段主干架构与既有回归基本稳健，但独立复核实锤发现 **1 项 P0 阻断缺陷、6 项 P1 问题、4 项 P2 轻度偏差** 及 **5 项 §5.1 回归测试覆盖缺口**，须收口补修并复验通过后再启动 §3。
+- **独立复核实跑基线（Node `v24.22.2`，`realServiceCalls = 0`）**：后端 `npm run typecheck`（0 错误）、14 组核心单测/集成测试 **105/105**、桌面渲染器 `npm run check`（46 CSS / 0 违规）+ `dialogue-preset-helpers.test.ts` **3/3**、桌面 `feed-integration.test.ts` **4/4**、`node scripts/check-docs.mjs`（0 错误 0 警告）与 `node scripts/check-repo-hygiene.mjs`（0 错误，2 项既有大文件警告）均通过；真实云端模型缓存命中与 Electron UI E2E 未执行。
+
+### 8.1 待修复问题清单
+
+| 编号 | 级别 | 关联项 | 源码位置 | 实锤问题描述 | 修复要求 | 状态 |
+| :-: | :-: | --- | --- | --- | --- | :-: |
+| **P1R-01** | **P0** | B-01 / 缓存 | [protocol-serializers.ts](../../../apps/backend/src/model/protocol-serializers.ts#L49-L64)、[conversation-history.ts](../../../apps/backend/src/application/conversation/conversation-history.ts#L314-L326) | `serializeModelRequest()` 在计算 `findTurnContextInsertIndex()` 与调用 `buildGeminiGenerateBody()` 前，将历史 `tool`/`internal`/`evidence` 消息重建为 `{ role, content }` 并**剥除了整个 `source`（含 `ephemeralEvidence: true`）**。实测复现：历史工具型 `ephemeralEvidence` 落到 `turnContext` 之前，且 Anthropic 将 BP4 挂在动态证据块而非 `H_{N-1}`，Layer 3 缓存仍被击穿。 | 重建历史工具消息时显式保留 `ephemeralEvidence` 标记（`...(message.source.ephemeralEvidence ? { source: { ephemeralEvidence: true } } : {})`），确保 Anthropic 与 Gemini 均将历史工具证据稳定置于 `turnContext` / BP4 之后。 | 复核通过 |
+| **P1R-02** | **P1** | §2.2 / 缓存 | [conversation-prompt-builder.ts](../../../apps/backend/src/application/conversation/conversation-prompt-builder.ts#L471-L476) | `input.storyContinue === true ? STORY_AUTO_CONTINUE_PROMPT_TEXT : STORY_MODE_PROMPT_TEXT` 被放入 `sessionLines`（Block 1 / BP2），违背 §2.2 将 `storyContinue` 归入 Layer 4 动态条件项的约定，导致故事模式下每次在「正常消息 / 空输入推进」间切换都会击穿 BP2–BP4 缓存。 | 让 `STORY_MODE_PROMPT_TEXT` 固定常驻 Block 1（`sessionStable`），仅将 `storyContinue === true` 对应的续写提示放入 Layer 4（`turnRequiredLines`）。 | 复核通过 |
+| **P1R-03** | **P1** | B-04 / 预算 | [agent-context.ts](../../../apps/backend/src/application/conversation/agent-context.ts#L212-L280)、[context-budget.ts](../../../apps/backend/src/application/conversation/context-budget.ts#L14) | `fastEstimateTokens()` 漏算 `message.continuation`（如 Anthropic `thinking`、OpenAI 加密推理、Gemini 签名块），单图按 `512` 估算仅为 `ESTIMATED_TOKENS_PER_IMAGE = 1024` 的一半，且非分层模式 `legacySystemExtra === ""` 时漏算 `dateNote`/`footer`；`fits()` 在 `fast < effectiveInputLimit - 256` 时直接放行且最终无超限回退，存在静默超过 `effectiveInputLimit` 的风险。 | `estimateMessageTokens()` 补计 `continuation` 体积与 `1024` 单图口径、补齐非分层 `dateNote`/`footer` 估算；确保在临近上限或最终复核时严格满足 `finalUsed <= effectiveInputLimit`。 | 复核通过 |
+| **P1R-04** | **P1** | B-11 / 流式清洗 | [inline-think-tags.ts](../../../apps/backend/src/domain/inline-think-tags.ts#L119-L132) | 处于 `activeTag !== null` 时每次 `push()` 均将 `this.buffer` 截断至尾部 32 字符但未累计已消费长度，导致 `this.buffer.length > this.maxBlockLength` 在正常流式分片下永远不触发（实测 `maxBlockLength: 100` 灌入 200+ 字符后 `truncatedCount` 仍为 `0`）。 | 新增 `activeBlockLength` 字段在流式 `push()` 期间累计当前思考块总长度，超过 `maxBlockLength` 时触发截断复位并计入 `truncatedCount`，闭合或截断时清零。 | 复核通过 |
+| **P1R-05** | **P1** | §2.3 第 4 条 | [agent-tools.ts](../../../apps/backend/src/application/conversation/agent-tools.ts#L969-L970)、[conversation-prompt-builder.ts](../../../apps/backend/src/application/conversation/conversation-prompt-builder.ts#L413) | `state_update` 工具描述仍写「（提供 outfitId 时同步写入今日穿搭）」，`stableLines` 第 413 行仍写「（含今日换装 outfitId）」，未按 §2.3 第 4 条消除与 `[[nd:outfit=...]]` 的双通道引导冲突。 | 移除两处 `outfitId` 换装引导文案（保留后端执行分支对 `outfitId` 的兼容校验供自主活动使用），明确直接对话换装统一走 `[[nd:outfit=...]]`、局部穿脱走 `[[nd:scene]].roleAttire`。 | 复核通过 |
+| **P1R-06** | **P1** | §2.4 / `interiority` | [conversation-prompt-builder.ts](../../../apps/backend/src/application/conversation/conversation-prompt-builder.ts#L489-L500)、[#L524-L529](../../../apps/backend/src/application/conversation/conversation-prompt-builder.ts#L524-L529) | 当 `interiority === "allow_inline"` 且启用 `present_and_spatial` 时，第 489 行允许「适量自然的内心感受穿插」，第 524 行却仍无条件注入「角色未说出口的真实想法**只**记入场景账本 `present[].subtext`」，指令自相矛盾。 | 第 524 行按 `resolvedPreset?.interiority` 分流：`subtext_only` 时保留强约束，`allow_inline` 时改为「未说出口的潜台词可记入 `present[].subtext`」，不与正文心理描写冲突。 | 复核通过 |
+| **P1R-07** | **P1** | §5.1 第 3 条 | [agent-tools.ts](../../../apps/backend/src/application/conversation/agent-tools.ts#L73-L93) | 普通非管理员直聊角色（含 `attachments` + `autonomy`）共 11 个工具（数量达标），但工具序列化总长度为 **6,227 字符**，较基线 `9,262` 字仅下降 **32.8%**，未达到 §5.1 要求的 `>= 50%`（`<= 4,631` 字；其中 `memory_write` 1,204 字、`memory_query` 1,167 字、`task_control` 612 字、`attachment_inspect` 605 字、`history_lookup` 604 字）。 | 精简核心 11 个工具的 `description` 与 `inputSchema` 字段说明，使序列化体积降至 `<= 4,631` 字（降幅 `>= 50%`），同时保持参数枚举与语义清晰无歧义。 | 复核通过 |
+| **P1R-08** | **P2** | B-10 / 卡载荷 | [role-card-dialogue.ts](../../../apps/backend/src/application/role/role-card-dialogue.ts#L28-L65) | `roleCardPayloadForDialogue()` 在 `!preserveExamples && !readCard` 下未直接剔除 `extensions`（仅在 `deduplicatePayloadFields()` 中剔除），与 §2.1 B-10 描述存在小偏差。 | 将 `"extensions"` 纳入 `!preserveExamples && !readCard` 时的直接清理范围，同时保留 `readCard === true` 展示原卡兼容。 | 复核通过 |
+| **P1R-09** | **P2** | §2.2 / Layer 4 尾锚 | [conversation-prompt-builder.ts](../../../apps/backend/src/application/conversation/conversation-prompt-builder.ts#L774-L799)、[agent-context.ts](../../../apps/backend/src/application/conversation/agent-context.ts#L176-L185) | `【本轮提醒】` 写入 `turnRequiredLines`，在 `turnContext` 中排在最多 4,000 字的世界书与自动召回之前，并非 Layer 4 真正末尾；且未在开启演出标记时附带 `sprite/voice` 极短提醒。 | 改为置于 `turnContext` 末尾（可合入 `requiredFooter` 或独立 `turnTailReminder` 槽位），并在启用 `sprite`/`voice` 时按 §2.2 附带一行极短演出提醒。 | 复核通过 |
+| **P1R-10** | **P2** | 桌面兜底同步 | [dialogue-preset-helpers.ts](../../../apps/desktop/renderer/src/components/config/role/dialogue-preset-helpers.ts#L22-L25) | `FALLBACK_SYSTEM_PRESET_DETAILS.storyMode.promptText` 与 `autoContinuePromptText` 仍为旧文案，未与后端 `STORY_MODE_PROMPT_TEXT` / `STORY_AUTO_CONTINUE_PROMPT_TEXT` 同步。 | 同步更新桌面端兜底故事模式文案，与后端保持唯一措辞一致。 | 复核通过 |
+| **P1R-11** | **P2** | §2.4 / 宏边界 | [conversation-prompt-builder.ts](../../../apps/backend/src/application/conversation/conversation-prompt-builder.ts#L533)、[#L548](../../../apps/backend/src/application/conversation/conversation-prompt-builder.ts#L548)、[#L590](../../../apps/backend/src/application/conversation/conversation-prompt-builder.ts#L590) | 为防每分钟击穿 BP2 缓存，Block 1 渲染 `renderDialoguePresetText` 时刻意未传 `localTime`，导致静态预设中的 `{{time}}` 宏原样保留未展开。 | 在文档与注释中明确 `{{time}}` 仅面向 Layer 4 动态槽位（如第三阶段 `recency` 尾锚）生效，静态 Block 1 预设仅展开 `{{char}}`/`{{user}}`/`{{date}}`/`{{weekday}}` 以守护 BP2 缓存。 | 复核通过 |
+
+### 8.2 §5.1 缺失回归测试补齐清单
+
+1. **B-01 历史工具证据回归**：覆盖 `findAgentEvidence()` 返回 `role: "tool"` 历史回执时，Anthropic 与 Gemini 下该证据均落在 `turnInsertAt` / BP4 之后，且切换不同工具证据时 BP1–BP4 前缀字节级 100% 稳定。
+2. **B-02 工具续轮与世界书去重回归**：覆盖工具续轮调用 `wardrobe_list` / `state_update` / `memory_query` / `history_lookup` 后保留首轮 `activeRecall` 不清空，且同执行跨轮次 `worldbookSelection` 不重复记账。
+3. **BP3 刷新隔离与 `storyContinue` 隔离回归**：验证 `rollingSummary`（Block 2）刷新以及故事模式切换 `storyContinue` 时，Block 0 与 Block 1（BP1/BP2）字节级不变。
+4. **B-11 端到端集成回归**：验证模型流式分片输出 `<thinking>...</thinking>\n*动作*“台词”` 经 `AgentGraphRunner` 落库后思考块剥离、`replyFormat === null`、句段/演出与 TTS 正常，且补充流式分片超过 `maxBlockLength` 的单测。
+5. **工具数量与体积门禁回归**：在传入 `attachments` + `autonomy` 的完整直聊配置下，断言非管理员无 MCP 为 11 个工具、有 MCP 为 12 个工具，且工具序列化字符数较 `9,262` 基线下降 `>= 50%`。
+
+### 8.3 首轮复核清单补修与全量离线复验（2026-12-08）
+
+- **补修内容**：按 §8.1 完成 `P1R-01`～`P1R-11` 全部补修（`protocol-serializers.ts` 保留历史工具消息 `ephemeralEvidence`、`conversation-prompt-builder.ts` 将 `storyContinue` 移入 Layer 4 / `【本轮提醒】` 移入 `requiredFooter` 末尾并按需附 `sprite/voice` / `allow_inline` 放宽 `subtext` / 去除 `outfitId` 双通道引导 / 注释明确 `{{time}}` 静态 BP2 边界、`agent-context.ts` + `context-budget.ts` 补齐 `continuation` / `ESTIMATED_TOKENS_PER_IMAGE=1024` / 非分层 `dateNote`+`footer` 与动态安全边界、`inline-think-tags.ts` 新增 `droppedBlockLength` 累计流式长度、`agent-tools.ts` + `conversation-history.ts` 精简工具序列化至 **4,562 字符**［较 `9,262` 下降 **50.7%**］并移除 `state_update` 换装文案、`role-card-dialogue.ts` 将 `"extensions"` 纳入普通对话清理并保 `readCard === true` 兼容、桌面端 `dialogue-preset-helpers.ts` 同步故事模式兜底文案）；同步补齐 §8.2 全部 5 项单测与端到端集成回归（注：绑定 1 个本地 Skill 时同时加载 `skill_read` 与 `skill_run`，工具数为 13）。
+- **实施方离线自验结果（Node v24.22.2，`realServiceCalls = 0`）**：
+  - 后端 `npm run typecheck`：0 错误；
+  - 后端 `npm test`：**999/999** 通过（129 文件，含 `dialogue-phase1-refactor.test.ts` **11/11**、`dialogue-context-cache.test.ts` **9/9**、`role-card-dialogue.test.ts` **7/7**、`story-continue.test.ts` **13/13**）；
+  - 后端 `accept-offline.mjs`：**20/21** 通过（`typecheck`、`delivery-tests` 5/5、`tests` 999/999、`process-smoke` 与 p2～p5 全 16 组矩阵全过；`review-typecheck` 仍报既有 `dd6c27bd` `outbound-fetch.ts` 在 `--types node` 下的既有错误）；
+  - 桌面渲染器 `npm run check`（46 CSS / 0 违规、`tsc --noEmit` 0 错误）、`npm test`（**358/358**）与 `npm run build` 通过；
+  - 桌面壳 `tests/unit/*.test.cjs` **40/40** 与 `feed-integration.test.ts` **4/4** 通过。
+
+### 8.4 二次独立复核闭合记录（2026-12-08）
+
+- **复核结论**：**离线独立复核通过**。`P1R-01`～`P1R-11` 与 §8.2 全部 5 项回归测试均已逐条核实闭合，**可进入第二阶段（§3）编码**。
+- **独立复验实测（Node `v24.22.2`，`realServiceCalls = 0`）**：
+  - 复跑首轮实证探针：Anthropic 与 Gemini 下历史工具型 `ephemeralEvidence` 均稳定落于 `turnContext` / BP4 之后；`InlineThinkTagParser` 流式超限（`maxBlockLength: 100` 灌入 200+ 字符）准确触发 `truncatedCount: 1` 并恢复输出；完整直聊 11 个工具按 Anthropic 线格式序列化为 **4,573 字符**（较 `9,262` 下降 **50.6%**，按 `inputSchema` 为 **4,562 字符** / **50.7%**），均满足 `>= 50%` 门禁；
+  - 后端 `npm run typecheck`（0 错误）、9 组核心单测/集成回归 **72/72**、桌面渲染器 `npm run check`（46 CSS / 0 违规 / `tsc` 0 错误）、`node scripts/check-docs.mjs`（0 错误 0 警告）与 `node scripts/check-repo-hygiene.mjs`（0 错误，2 项既有大文件警告）均通过；
+  - **未执行范围**：真实云端模型 prompt cache 命中率抽检与 Electron UI E2E 尚未运行（按规划纳入后续联调与门禁）。
+
+---
+
+## 9. 第二阶段实施与离线自验记录（2026-12-08）
+
+- **状态**：§3（`DL-235` + `DL-236` 修订：统一规范多阶段角色卡、四格式导入、无损浅层 XML 编译、通用 1.B 独立复核与业务库 V45 开场白切换）已完成全部前后端源码改动与 §5.2 核心回归测试，通过实施方离线自验（`realServiceCalls = 0`），**待独立复核、完整非过滤 Electron E2E 门禁与真实云端模型联调后进入第三阶段（§4）**。
+- **核心改动模块**：
+  - **领域与数据库**：[stage-card.ts](../../../apps/backend/src/domain/stage-card.ts)、[scene-ledger.ts](../../../apps/backend/src/domain/scene-ledger.ts)、[role-transfer-data.ts](../../../apps/backend/src/application/transfer/role-transfer-data.ts)、[schema-business-base.ts](../../../apps/backend/src/storage/core/schema-business-base.ts)、[schema-business-migrations-v2.ts](../../../apps/backend/src/storage/core/schema-business-migrations-v2.ts)、[schema-business-verify.ts](../../../apps/backend/src/storage/core/schema-business-verify.ts)（业务库 **V45** `messages.is_opening`）；
+  - **角色卡导入、编译与服务**：[role-card-importer.ts](../../../apps/backend/src/application/role/role-card-importer.ts)、[role-card-compiler.ts](../../../apps/backend/src/application/role/role-card-compiler.ts)、[role-card-service.ts](../../../apps/backend/src/application/role/role-card-service.ts)、[role-service.ts](../../../apps/backend/src/application/role/role-service.ts)、[role-card-dialogue.ts](../../../apps/backend/src/application/role/role-card-dialogue.ts)、[autonomy-reflection.ts](../../../apps/backend/src/application/conversation/autonomy-reflection.ts)、[role-exchanges.ts](../../../apps/backend/src/application/conversation/role-exchanges.ts)；
+  - **运行时 1.B 复核、存储与 HTTP 接口**：[stage-progression-verifier.ts](../../../apps/backend/src/application/conversation/stage-progression-verifier.ts)、[conversation-prompt-builder.ts](../../../apps/backend/src/application/conversation/conversation-prompt-builder.ts)、[conversation-execution-runner.ts](../../../apps/backend/src/application/conversation/conversation-execution-runner.ts)、[conversation-service.ts](../../../apps/backend/src/application/conversation/conversation-service.ts)、[conversation-store.ts](../../../apps/backend/src/storage/conversation/conversation-store.ts)、[scene-ledger-store.ts](../../../apps/backend/src/storage/conversation/scene-ledger-store.ts)、[schemas.ts](../../../apps/backend/src/http/schemas.ts)、[config-writes.ts](../../../apps/backend/src/http/config-writes.ts)、[routes.ts](../../../apps/backend/src/http/routes.ts)、[app.ts](../../../apps/backend/src/bootstrap/app.ts)；
+  - **桌面渲染器与测试**：[RoleCardImportModal.tsx](../../../apps/desktop/renderer/src/components/config/RoleCardImportModal.tsx)、[StageCardEditorSection.tsx](../../../apps/desktop/renderer/src/components/config/role/StageCardEditorSection.tsx)、[RoleStatusSection.tsx](../../../apps/desktop/renderer/src/components/config/RoleStatusSection.tsx)、[RoleEditor.tsx](../../../apps/desktop/renderer/src/components/config/role/RoleEditor.tsx)、[ChatPane.tsx](../../../apps/desktop/renderer/src/conversation/ChatPane.tsx)、[SceneStateModal.tsx](../../../apps/desktop/renderer/src/conversation/SceneStateModal.tsx)、[scene-state.ts](../../../apps/desktop/renderer/src/conversation/scene-state.ts)、[session-events.ts](../../../apps/desktop/renderer/src/conversation/session-events.ts)、[session-snapshot.ts](../../../apps/desktop/renderer/src/conversation/session-snapshot.ts)、[use-window-session.ts](../../../apps/desktop/renderer/src/conversation/use-window-session.ts)、[Conversation.tsx](../../../apps/desktop/renderer/src/pages/Conversation.tsx)、[staged-card-and-progression.test.ts](../../../apps/backend/tests/integration/staged-card-and-progression.test.ts)、[staged-card-flow.e2e.cjs](../../../apps/desktop/tests/e2e/staged-card-flow.e2e.cjs)。
+- **修复的实施/实测关键点**：
+  - `ConversationService.close()` 中同步中止运行中执行前误先 `await this.stageVerifier.close()` 引发微任务让权，已将 `this.stageVerifier.close()` 调整至同步中止循环后与 `Promise.allSettled` 并行等待，修复 `conversation-recovery.test.ts` 时序回归；
+  - `RoleCardImportModal.tsx` 在未手动修改显示名时允许 AI 辅助整理更新提取出的角色显示名。
+- **实测结果（Node `v24.22.2`，`realServiceCalls = 0`，2026-12-08）**：
+  - 后端 `npm run typecheck`：0 错误；
+  - 后端 `npm test`：**1003/1003** 通过（含 `staged-card-and-progression.test.ts` 等新增集成回归）；
+  - 后端 `accept-offline.mjs`：**20/21** 通过（`typecheck`、`delivery-tests`、`tests`、`process-smoke` 与 p2～p5 全 16 组验收矩阵全部通过，`realServiceCalls = 0`；`review-typecheck` 报既有 `dd6c27bd` `src/model/outbound-fetch.ts` 在 `--types node` 下的既有报错，非本轮引入）；
+  - 桌面渲染器 `npm run check`（`tokens:check`、`46` 个 CSS `0` 违规、`tsc --noEmit` 0 错误）、`npm test`（**359/359**，含 `scene-state.test.ts` 新增 `DL-235` 断言）与 `npm run build` 通过；
+  - 桌面壳 `tests/unit/*.test.cjs` **40/40** 与 `tests/integration/feed-integration.test.ts` **4/4** 通过；
+  - 定向 Electron E2E **3/3** 通过：`staged-card-flow.e2e.cjs`、`dialogue-layout.e2e.cjs`、`settings-real-backend.e2e.cjs`；
+  - 文档与仓库巡检：`node scripts/check-docs.mjs` 与 `node scripts/check-repo-hygiene.mjs` 通过。
+- **未执行范围**：真实云端模型调用（AI 整理与 1.B 复核真实模型准确率 / 缓存命中率抽检）、全套非过滤 33 项并发 Electron E2E（仅跑定向 3 项）与第二阶段独立复核尚未执行；第三阶段（§4）尚未开工。
+
+---
+
+## 10. 第二阶段独立复核发现与待修复清单（2026-12-08）
+
+- **复核结论**：**有条件未通过（暂不进入第三阶段）**。第二阶段核心主干（V45 全部 5 处升级、9 份真实样本解析与渠道隔离编译、`SceneLedgerStore` 9 处 `progression` 同步与 `json_set` 原地更新、`chat` 模式 3 处放行、`DL-148` 停机保护、自主/互聊同步主窗口阶段、`SceneStateModal` 独立展示阶段卡与 `session-events.ts` 刷新）落地完整；但独立复核实锤发现 **3 项 P0 阻断缺陷、7 项 P1 问题、5 项 P2 轻度偏差/测试缺口**，须按清单收口补修并二次独立复验通过后再启动 §4。
+- **独立复核实跑基线（Node `v24.22.2`，`realServiceCalls = 0`）**：
+  - 本机 9 份真实样本实测（`千叶诗织/stage1~4.md`、`温言/stage1~5.md`）：全部 0 错解析、`extraSections = []`、终局无出边、`hasItalicHeadingResidue = false`，其中 `千叶诗织` 去壳净省 **10.2%–11.5%**，`温言` 净省 **8.5%–11.2%**；
+  - 后端 `npm run typecheck`（0 错误）+ 5 组核心回归（`staged-card-and-progression`、`window-scene-ledger`、`dialogue-phase1-refactor`、`scene-ledger-domain`、`role-card-dialogue`）**43/43** 通过；
+  - 桌面渲染器 `npm run check`（46 CSS / 0 违规 / `tsc` 0 错误）+ `scene-state.test.ts` & `dialogue-preset-helpers.test.ts` **14/14** 通过；
+  - `node scripts/check-docs.mjs`（0 错误 0 警告）与 `node scripts/check-repo-hygiene.mjs`（0 错误，2 项既有大文件警告）通过；
+  - **未测范围**：未运行真实云端模型抽检与全套 33 项并发 Electron E2E。
+
+### 10.1 待修复问题清单
+
+| 编号 | 级别 | 关联项 | 源码位置 | 实锤问题描述 | 修复要求 | 状态 |
+| :-: | :-: | --- | --- | --- | --- | :-: |
+| **P2R-01** | **P0** | §3.5.3 / 手切阶段 | [schemas.ts](../../../apps/backend/src/http/schemas.ts#L418-L424)、[SceneStateModal.tsx](../../../apps/desktop/renderer/src/conversation/SceneStateModal.tsx#L878-L915) | `putWindowStageBodySchema` 将 `expectedVersion` 设为 `z.number().int().min(1).optional()`（对照 `updateWindowSceneStateSchema` 为 `.min(0)`）。新窗口或无开场白窗口首次 `GET .../scene-state` 返回 `version: 0`，`SceneStateModal` 携带 `view.version = 0` 提交手动切阶段或锁定时直接报 HTTP 400 `INVALID_REQUEST_BODY`（探针实测复现）。 | `schemas.ts:422` 改为 `z.number().int().min(0).optional()`，并补充 `version === 0` 新窗口切阶段/锁定回归。 | 已补修待复验 |
+| **P2R-02** | **P0** | §3.5.2 / 开场白锁 | [conversation-store.ts](../../../apps/backend/src/storage/conversation/conversation-store.ts#L1978-L2004)、[session-snapshot.ts](../../../apps/desktop/renderer/src/conversation/session-snapshot.ts#L167-L175) | `replaceOpeningGreeting` 的锁定 SQL 加了 `AND deleted_at IS NULL`，违背 §3.5.2「存在任意 `sender = 'user'` 消息（含墓碑）或 `is_opening = 0` 助手消息（含墓碑）即返回 `409 OPENING_LOCKED_AFTER_USER_MESSAGE`」；前端 `canSwitchOpening` 也未拦截 `current.wait !== null` 与软删墓碑态。 | 后端锁定校验去掉 `AND deleted_at IS NULL`；前端 `canSwitchOpening` 增加 `current.wait === null` 并建议由后端消息快照透传权威 `openingLocked` 字段。 | 已补修待复验 |
+| **P2R-03** | **P0** | §3.2 / AI 整理停机排空 | [role-card-service.ts](../../../apps/backend/src/application/role/role-card-service.ts#L138-L145)、[app.ts](../../../apps/backend/src/bootstrap/app.ts#L745-L758) | `assistNormalize` 用 `if (input.roleId)` 包裹 `claimModelCall`，新建角色场景（`roleId === undefined`）完全绕过模型维护占座（违背 §3.2「以 `roleId ?? "__role_card_import__"` 复用 `ResourceService.claimModelCall`」）；且 `RoleCardService` 无活跃控制器登记与 `close()`，`app.close()` 未主动中止并排空在途 AI 整理流。 | 始终调用 `claimModelCall(input.roleId ?? "__role_card_import__", input.resourceId)`；在 `RoleCardService` 维护活跃 `AbortController` / Promise 集合并在 `app.ts` 停机链调用 `roleCards.close()`。 | 已补修待复验 |
+| **P2R-04** | **P1** | §3.2 / MD 导入 | [role-card-importer.ts](../../../apps/backend/src/application/role/role-card-importer.ts#L550-L623)、[#L500-L541](../../../apps/backend/src/application/role/role-card-importer.ts#L500-L541) | `splitProfileAndAppearance` 与 `splitStyleBoundaryAndTrigger` 未判列表缩进层级，实测复现 `- **外貌参数**：\n  - **五官**：...` 子项被踢回 `profile`，`- **阶段权限门控**：\n  - **禁止越界**：...` 子项被踢回 `style`（导致手机/自主渠道丢失阶段护栏）；另 `【阶段升级触发器】` 位于独立 H2 或 `behavior` 下不会被抽取，且未预处理全文件外层大纲缩进壳。 | 按缩进深度仅在同级或更外层列表项处切换 `inAppearanceSub` / `mode`；支持跨 H2 与独立触发器小节抽取 `【阶段升级触发器】`；预处理统一外层大纲缩进壳。 | 已补修待复验 |
+| **P2R-05** | **P1** | §3.5.3 / Multipart 契约 | [routes.ts](../../../apps/backend/src/http/routes.ts#L1941-L1976)、[role-card-service.ts](../../../apps/backend/src/application/role/role-card-service.ts#L342-L382)、[RoleCardImportModal.tsx](../../../apps/desktop/renderer/src/components/config/RoleCardImportModal.tsx#L190-L197) | `readRoleCardCommitRequest` 未认 §3.5.3 约定的 `payload` JSON 与 `portrait` PNG 字段；`prepareBundle` 在已提供 `stageCardSet` 时仍对 `input.files` 执行 `parseRoleCardFiles`（重复解压并 Base64 编码 32 MiB PNG，且普通无 `ccv3` 立绘 PNG 会误抛 `ROLE_CARD_PNG_NO_METADATA`）；前端取消勾选立绘时仍重复上传原始文件。 | `readRoleCardCommitRequest` 兼容 `payload` 与 `portrait` 字段；`prepareBundle` 在已有 `stageCardSet`（且无需从文件解世界书）时跳过 `parseRoleCardFiles` 仅用 `inspectImage` 校验立绘；前端仅在启用立绘导入时上传 PNG。 | 已补修待复验 |
+| **P2R-06** | **P1** | §3.2 / 导入弹窗状态 | [RoleCardImportModal.tsx](../../../apps/desktop/renderer/src/components/config/RoleCardImportModal.tsx#L57-L89)、[RoleEditor.tsx](../../../apps/desktop/renderer/src/components/config/role/RoleEditor.tsx#L438-L460) | `useEffect(..., [open, modelResources])` 在设置页后台刷新 `resources` 时重置弹窗全部状态，清空用户已选文件与 AI 整理结果；且 `RoleEditor` 未向 `RoleCardImportModal` 传入角色当前 `savedChat` 绑定，重导入始终默认选 `modelResources[0]`。 | 将弹窗打开重置（仅依赖 `[open]`）与默认模型初始化拆开；从 `RoleEditor` 传入当前角色 `defaultResourceId` / `defaultModelName` 优先预选。 | 已补修待复验 |
+| **P2R-07** | **P1** | 桌面样式规范 | [RoleCardImportModal.tsx](../../../apps/desktop/renderer/src/components/config/RoleCardImportModal.tsx#L1-L12)、[#L228](../../../apps/desktop/renderer/src/components/config/RoleCardImportModal.tsx#L228)、[#L395](../../../apps/desktop/renderer/src/components/config/RoleCardImportModal.tsx#L395) | 未显式导入 `role-transfer-workspace.css`；弹窗未使用 `.role-transfer-import` 固定头尾滚动布局；底栏使用全仓未定义的 `.role-transfer-actions` 且放在 `.role-transfer-body` 内，长预览下按钮滚出视口且无间距对齐。 | 显式导入 `../../styles/role-transfer-workspace.css`，复用 `.role-transfer-import` 弹窗布局并将底栏改为 `.role-transfer-body` 外的 `.ui-dialog-actions`。 | 已补修待复验 |
+| **P2R-08** | **P1** | §3.2 / AI 整理对比 | [RoleCardImportModal.tsx](../../../apps/desktop/renderer/src/components/config/RoleCardImportModal.tsx#L157-L160)、[#L263-L313](../../../apps/desktop/renderer/src/components/config/RoleCardImportModal.tsx#L263-L313) | `runAssistNormalize` 直接覆盖 `cardSet`，未按 §3.2 要求提供整理前后（`preview.stageCardSet` vs 整理结果）对比预览、槽位/流转核对与一键撤销回原解析结果。 | 保留整理前基线并在弹窗中展示前后对比摘要（阶段数、槽位字数、出边条件、开场白变化）及可展开核对与「撤销 AI 整理」按钮。 | 已补修待复验 |
+| **P2R-09** | **P1** | 桌面表单校验 | [StageCardEditorSection.tsx](../../../apps/desktop/renderer/src/components/config/role/StageCardEditorSection.tsx#L186-L198)、[#L321](../../../apps/desktop/renderer/src/components/config/role/StageCardEditorSection.tsx#L321)、[#L373](../../../apps/desktop/renderer/src/components/config/role/StageCardEditorSection.tsx#L373)、[RoleEditor.tsx](../../../apps/desktop/renderer/src/components/config/role/RoleEditor.tsx#L204-L231) | `addGreeting` 初始 `content: ''`、`phoneVoiceHint`/`exclude` 填纯空格不被转为 `undefined`，且 `RoleEditor.validateProfile` 未校验 `stageCardSet`，导致保存前先触发 `DL-148` 停机再被后端 `400 STAGE_CARD_INVALID` 拒绝。 | 在 `StageCardEditorSection` / `RoleEditor.saveProfile` 规范裁剪可选空白字段，并在 `validateProfile` 内前置校验阶段标题、流转触发条件与开场白非空。 | 已补修待复验 |
+| **P2R-10** | **P1** | §3.4 / 1.B 生命周期与渠道 | [stage-progression-verifier.ts](../../../apps/backend/src/application/conversation/stage-progression-verifier.ts#L255-L265)、[conversation-execution-runner.ts](../../../apps/backend/src/application/conversation/conversation-execution-runner.ts#L1026-L1035) | `disposeRole` 先调 `cancelRole` 清空 `inflightByWindow`，导致紧随其后收集的 `pending` 恒为空数组、只能靠 25ms 轮询等待；另 `conversation-execution-runner.ts:1026` 调度复核仅判断 `directDialogue` 未显式排除 `replyChannel === "phone"`（违背 §3.4.2 手机渠道首版不触发阶段提名）。 | `disposeRole` 先收集匹配角色的 `entry.promise` 再中止并删除条目；`conversation-execution-runner.ts` 调度复核增加 `replyChannel !== "phone"` 守卫。 | 已补修待复验 |
+| **P2R-11** | **P2** | 字段长度与改名同步 | [RoleCardImportModal.tsx](../../../apps/desktop/renderer/src/components/config/RoleCardImportModal.tsx#L194)、[RoleEditor.tsx](../../../apps/desktop/renderer/src/components/config/role/RoleEditor.tsx#L409)、[stage-card.ts](../../../apps/backend/src/domain/stage-card.ts#L165) | 显示名输入框允许 200 字，但 `stageCardSet.name` Zod 上限为 120 字（填 121–200 字报 400）；且 `RoleEditor` 修改角色名时未同步更新 `stageCardSet.name`。 | 统一 `stageCardSet.name` 上限或保存时对齐长度，并在 `RoleEditor` 修改角色名时同步刷新 `draft.payload.stageCardSet.name`。 | 已补修待复验 |
+| **P2R-12** | **P2** | §3.5.4 / 开场白切换条 UX | [ChatPane.tsx](../../../apps/desktop/renderer/src/conversation/ChatPane.tsx#L207-L213)、[#L701](../../../apps/desktop/renderer/src/conversation/ChatPane.tsx#L701)、[use-window-session.ts](../../../apps/desktop/renderer/src/conversation/use-window-session.ts#L1001-L1024) | 开场白切换条渲染在消息上方（§3.5.4 要求在开场白下方）；预设开场白为 0 条时隐藏了自定义开场白入口；切换时清空消息 + 重复调用 `refreshMessages()` 与 `setReloadToken` 导致白屏闪烁与重连 SSE，且重入窗口未同步当前激活开场白选项。 | 将切换条移至开场白下方；无预设时仍允许输入自定义开场白；直接用接口返回的 `{ message, sceneState }` 原地更新会话快照避免重连闪烁，并按当前开场白正文同步下拉选中态。 | 已补修待复验 |
+| **P2R-13** | **P2** | 设计规范 §8 | [RoleCardImportModal.tsx](../../../apps/desktop/renderer/src/components/config/RoleCardImportModal.tsx#L359-L380) | AI 整理模型 `<Select>` 与 `<Input>` 未包裹 `<Field>`，偏离 `frontend-design-system.md` §8「表单一律 `Field + Input/Select/Textarea`」。 | 为 AI 整理模型服务与模型 ID 补齐 `<Field>` 包裹。 | 已补修待复验 |
+| **P2R-14** | **P2** | 编译器 / 孤儿角色边界 | [role-card-compiler.ts](../../../apps/backend/src/application/role/role-card-compiler.ts#L212-L226)、[role-card-service.ts](../../../apps/backend/src/application/role/role-card-service.ts#L213-L251) | `compileStageCardForChannel` 的 `readCard` 临时参考漏含 `extraSections`；`importNewRole` 对纯注释渲染为空的开场白或空主干 PNG 文件名（如 `.png`）会在 `createRole` 落库后抛 400 留孤儿角色。 | `readCard` 补充 `extraSections`；`prepareBundle` 前置校验首条开场白宏渲染非空与立绘文件名规范，避免半初始化孤儿角色。 | 已补修待复验 |
+| **P2R-15** | **P2** | §5.2 测试与 E2E 覆盖 | [staged-card-and-progression.test.ts](../../../apps/backend/tests/integration/staged-card-and-progression.test.ts)、[staged-card-flow.e2e.cjs](../../../apps/desktop/tests/e2e/staged-card-flow.e2e.cjs) | 后端缺少 1.B 复核 8s 有界等待、迟到重判（`WINDOW_ADVANCED`）、末轮删改取消在途复核、`autonomy`/`role-exchanges` 读取主窗口非 Stage 1 阶段、软删首条用户消息仍 409 锁定、Anthropic 开场白首轮不报 400、旧 V44 迁移包导入且无开场白角色时间线指纹不变的专门断言；桌面 E2E 缺少 `version === 0` 新窗口手切/锁定阶段、活跃角色重导入（DL-148 停机恢复）、流转条件/排除项编辑与 JSON 导出、PNG 卡面/世界书导入及故事推进后开场白自动收起。 | 补齐上述 §5.2 后端集成回归与桌面 E2E 关键场景。 | 已补修待复验 |
+
+### 10.2 复核问题补修与末次改动后全量离线自验（2026-12-08）
+
+- **本轮已完成补修（`P2R-01`～`P2R-15` 全项收口，待独立复核方二次复验）**：
+  - `P2R-01`：[schemas.ts](../../../apps/backend/src/http/schemas.ts) `putWindowStageBodySchema.expectedVersion` 放宽至 `.min(0).optional()`；
+  - `P2R-02`：[conversation-store.ts](../../../apps/backend/src/storage/conversation/conversation-store.ts)、[message-service.ts](../../../apps/backend/src/application/conversation/message-service.ts)、[conversation-service.ts](../../../apps/backend/src/application/conversation/conversation-service.ts) 抽取 `isOpeningLocked(windowId)`（含已软删用户消息 / 非开场助手消息墓碑与 `story_continue_intents` / 活跃执行）并在消息列表快照返回 `openingLocked`；`replaceOpeningGreeting` 同时返回分段；前端 [session-snapshot.ts](../../../apps/desktop/renderer/src/conversation/session-snapshot.ts) 联合校验 `current.wait === null && current.openingLocked !== true`；
+  - `P2R-03`：[role-card-service.ts](../../../apps/backend/src/application/role/role-card-service.ts) 与 [app.ts](../../../apps/backend/src/bootstrap/app.ts) 在 `assistNormalize` 始终执行 `claimModelCall(input.roleId ?? "__role_card_import__", input.resourceId)`、登记活跃 `AbortController`/Promise 并在 `app.close()` 调用 `roleCards.close()`；
+  - `P2R-04`：[role-card-importer.ts](../../../apps/backend/src/application/role/role-card-importer.ts) 新增 `stripOuterIndentationShell`、跨 H2 的 `extractStageTriggers`，并在 `splitProfileAndAppearance` / `splitStyleBoundaryAndTrigger` 内按列表缩进深度切换块，保住嵌套外貌参数与阶段权限门控；
+  - `P2R-05`：[routes.ts](../../../apps/backend/src/http/routes.ts)、`role-card-service.ts`、`RoleCardImportModal.tsx` 兼容 `payload`/`portrait` Multipart 字段，跳过已传 `stageCardSet` 时的冗余 `parseRoleCardFiles`，仅校验并按勾选项上传 `portrait`；
+  - `P2R-06`/`07`/`08`/`13`：[RoleCardImportModal.tsx](../../../apps/desktop/renderer/src/components/config/RoleCardImportModal.tsx) 引入 `role-transfer-workspace.css`、切换 `.role-transfer-import` + `.ui-dialog-actions` 布局、拆分 `[open]` 重置与模型初始化、优先预选当前角色聊天模型、包齐 `<Field>` 并提供 `.role-card-assist-diff` 前后对比与「撤销 AI 整理」；
+  - `P2R-09`/`11`：[stage-card.ts](../../../apps/backend/src/domain/stage-card.ts) 将 `stageCardSet.name` 上限提升至 200；[StageCardEditorSection.tsx](../../../apps/desktop/renderer/src/components/config/role/StageCardEditorSection.tsx) 与 [RoleEditor.tsx](../../../apps/desktop/renderer/src/components/config/role/RoleEditor.tsx) 在 `validateProfile` 前置校验并裁剪空白可选字段、改名时同步 `stageCardSet.name`；
+  - `P2R-10`：[stage-progression-verifier.ts](../../../apps/backend/src/application/conversation/stage-progression-verifier.ts) `disposeRole` 先收集 Promise 再中止；[conversation-execution-runner.ts](../../../apps/backend/src/application/conversation/conversation-execution-runner.ts) `replyChannel` 传入提示词生成并显式拦截 `replyChannel === "phone"` 触发 1.B 复核；
+  - `P2R-12`：[ChatPane.tsx](../../../apps/desktop/renderer/src/conversation/ChatPane.tsx) 与 [use-window-session.ts](../../../apps/desktop/renderer/src/conversation/use-window-session.ts) 将切换栏移至开场白消息下方、无预设时展开自定义输入框、同步下拉态并以接口 `{ message, segments, sceneState }` 原地更新状态避免闪白与断线重连；
+  - `P2R-14`：[role-card-compiler.ts](../../../apps/backend/src/application/role/role-card-compiler.ts) `readCard` 补入 `extraSections`；`role-card-service.ts` 在 `createRole` 之前前置校验空主干 PNG 文件名与首条开场白宏渲染非空；
+  - `P2R-15`：补齐 [staged-card-and-progression.test.ts](../../../apps/backend/tests/integration/staged-card-and-progression.test.ts)（新增 Test #5 与 Test #6，共 6 项全通）、[scene-state.test.ts](../../../apps/desktop/renderer/tests/scene-state.test.ts) 及 [staged-card-flow.e2e.cjs](../../../apps/desktop/tests/e2e/staged-card-flow.e2e.cjs) 扩展 E2E 全场景。
+- **末次代码改动后离线实跑基线（Node `v24.22.2`，`realServiceCalls = 0`）**：
+  - 后端 `npm run typecheck`（0 错误）、`npm test` **1005/1005** 通过（其中 `staged-card-and-progression.test.ts` **6/6** 通过，`role-settings.test.ts` 单跑 **17/17**，`managed-pi.test.ts` 单跑 **10/10**）；
+  - `accept-offline.mjs` 全量离线验收 **19/21** 通过（`typecheck`、`delivery-tests`、`process-smoke` 与 p2～p5 全 16 组矩阵通过；`review-typecheck` 在 `--types node` 下报既有未改动文件 `src/model/outbound-fetch.ts(24,5)` 缺 `undici-types`，高并发 `tests` 步骤仅 `role-settings` #296 偶发超时 `MODEL_REQUEST_TIMEOUT`）；
+  - 桌面端渲染器 `npm run check`（`tokens:check` + 46 个 CSS 零违规 + `tsc --noEmit` 0 错误）、`npm test` **360/360** 通过、`npm run build` 成功（3.98s）；
+  - 桌面壳层 `tests/unit/*.test.cjs` **40/40** 与 `tests/integration/feed-integration.test.ts` **4/4** 通过；
+  - 定向 Electron E2E **3/3** 通过：`staged-card-flow.e2e.cjs`（7537 ms）、`dialogue-layout.e2e.cjs`（9336 ms）、`settings-real-backend.e2e.cjs`（14981 ms）。
+- 本节记录第二阶段补修当时的自验结果。第三阶段、全量门禁与真实模型抽检的后续进展见下节。
+
+## 11. RP 组合与桌面独立验收
+
+### 11.1 当前阶段给模型看什么
+
+采用温言与千叶诗织的原稿逐行核对。共 9 个正式阶段，另有千叶第四阶段的一份替换稿。两份第四阶段文件分别含 7 个和 6 个示例。一次导入同时选中时，预览指出冲突的文件名，可移除其一重新预览。作者显式写出的流转图按原样保留。某阶段从默认阶段无法自动抵达时，预览列出其标题和 ID，角色仍可从对话情景手动进入。两张实卡分别代入任一第四阶段版本时，所有阶段均可沿原图抵达。
+
+主进程从原 Markdown 独立提取示例分类、标题、说话人及正文，在正常发送消息后比对实际模型请求。10 份原稿共 51 个示例，每份均覆盖两种不同问法和现场聊天、故事两种模式，40/40 组保留了当前阶段的全部示例与原序。角色与用户占位符在发送前展开。这样任何现场用词都能得到同一套示范，角色如何在本轮运用示范仍由模型决定。手机仅携带卡核与口吻。酒馆多轮示例导入时保留用户与角色交替顺序。
+
+新建多阶段卡默认启用「时空与场景」「在场与空间」「关系与语气」及五项守则。重导入沿用角色已有的预设。换阶段的当条回复，其句段、表情和服装以生成该回复的阶段为准。作者的后续阶段正文在推进后才装入主对话。
+
+可选 AI 整理预览也用 Vertex 单独抽检。早期示范只列一个阶段却引用第二个，模型还曾把完整条件缩成短语。示范现能通过同一份领域校验，能在原稿单句唯一定位的条件片段会还原为完整原句。图书角两阶段复测保留了全部五句原文，把「只有读者把借阅票当面放入木盒，才进入已归还阶段。」与「若只是转述交票的计划，不算归还。」分别放入成立和排除条件。有歧义的整理结果仍供用户预览确认。
+
+### 11.2 什么条件让剧情推进
+
+每次只给主模型当前阶段可达的流转条件。主模型提出候选后，独立复核再检查触发事实是否发生、知情范围是否相符，以及是否命中排除条件。复核按轮号与发言人核实最近六轮，可再从此前记录中补取最多三轮相关证据。预算不足时优先保住当前事实和相邻的否定、更正。用户手切或锁定阶段后，旧提名不能覆盖新状态。
+
+主进程在「冒险与跑团」预设下做了两组真实对照。第一组里，用户先假设明天交票并说明票还在手里，角色停在 `waiting`。随后当面交回两张票并分别报号，复核通过后进入 `received`。第二组改用 `MEDIUM` 和另一种说法，先交一张并报甲十七，等待九秒后仍是 `waiting`。下一轮只说把「另一张」投进「刚才那个盒子」并报乙十九，系统结合两轮事实进入 `received`。两组各有一次独立复核请求，都采用复核器自己的配置并省去对话工具。不同措辞下的语义提名仍取决于模型。
+
+现场提名等候复核时，已结束的新短信轮进入重判证据。无关短信后仍可推进，后来撤回的事实会影响判断。通过后的阶段归入现场回复的快照，删除现场锚可回退。该正反例由离线回归覆盖。[复核器渠道回归](../../../apps/backend/tests/integration/stage-verifier-channels.test.ts)
+
+### 11.3 预设、世界书与真实回复
+
+离线使用同一问题分别验证仅角色卡、加预设、加世界书、两者合用，再用第二个角色、未命中条目和手机追问作对照。核对出站正文、临场提醒、示例作用域和世界书命中记录。角色已知条目进入命中轮次，作者专用、停用及无关条目的标记均未进入请求。
+
+主进程通过本机已配置的 Vertex Express 与 `gemini-3.8-flash`，在隔离角色上实测三套推荐预设及自定义预设。两张真实角色卡回答同一书屋问题时，温言继续称「夫君」，千叶保留较克制的口吻。世界书与自定义预设一起工作时，角色答出了周三休息、周四营业及青瓷鱼灯，并让用户决定是否改期。
+
+无相关资料是质量边界。相同问题在服务默认推理的两组样本中，角色均承认不了解营业时间和招牌。显式 `LOW` 的一组却肯定给出周三开门、门口有铁皮纸鹤，另一次跨渠道追问自行多报了周五。已给当轮无可用世界设定的情况补充知情提醒，同时允许无关紧要的环境与动作即兴。上述实测区分了资料是否送达与模型是否据实作答，不据此估计整体正确率。
+
+三次参数复测的真实出站请求均获 HTTP 200。3.8 Flash 省略固定的温度与 `topP`，两次使用服务默认推理，一次显式发送 `MEDIUM`。其余协议以离线序列化验证。酒馆预设按条目角色、相对深度与作用域导入，三套内置模板均可应用和复制。[Gemini 3.8 Flash 模型说明](https://docs.cloud.google.com/gemini/platform/models/guides/gemini-3-8-flash) · [GPT-5 Pro 支持的参数](https://developers.openai.com/api/docs/models/gpt-5-pro) · [SillyTavern Prompt Manager](https://github.com/SillyTavern/SillyTavern-Docs/blob/main/Usage/Prompts/prompt-manager.md)
+
+### 11.4 立绘、对话与手机实景
+
+主进程从 Electron 输入框实际发消息，核对每次点击后屏幕上的台词、句段 ID、可见立绘资产与数据库快照。温言的两轮现场故事产生 12 个可核对的句段，出现担心、微笑、倾听三种立绘。此次使用项目内置的夏澄差分作为测试素材。切出手机、返回现场和刷新窗口后，仍停在同一句和同一张立绘。检查了 1280×800、750×520、390×700 三种窗口下的搜索、消息和发送入口。
+
+旧实现曾在手机里答对钥匙的位置，却将现场发现误记成短信。复核追溯到共享窗口的历史消息在发给模型时丢失渠道。修正覆盖模型历史、原话检索和滚动摘要，按消息保存的渠道标记短信，纯现场原话保持原样。修正后两项真实对照中，温言在手机里记得用户进门时当面说钥匙在伞带褶子里，回到现场也记得蓝色邮筒是从手机消息里得知的。后一个样本经历了一次服务超时后重试成功。三种窗口下，修正后的搜索框右侧均留有约 23 像素，发送按钮处于可点击区域。桌面按照消息归属展示各渠道的文字与附件。
+
+桌面验收还实际点击三套推荐预设、复制并修改其中一套，将其临场提醒从现场改到手机，逐项切换五项守则，并重开角色核对回复节奏、采样和推理设置。复制保留了原模板，另一角色仍按自己的配置运行。[真实后端预设编辑用例](../../../apps/desktop/tests/e2e/settings-real-backend.e2e.cjs)
+
+全仓回归在上海本地午夜后发现角色互聊的一项记忆缺失。原先内部回执的 UTC 日期进入语义检索，排除了按本地日期保存的昨天或今天的经历。互聊改用对方、话题与发言正文找记忆。固定跨日样本中，双方都形成了当日事件，下一段互聊的实际模型请求也带上了上一段记忆。[跨日互聊回归](../../../apps/backend/tests/integration/role-exchanges.test.ts)
+
+### 11.5 最终门禁与证据范围
+
+主进程在最终源码上运行 `node scripts/verify.mjs gate`，11/11 项通过，耗时 238 秒。后端离线验收 21/21，测试 1028/1028，前后源码清单一致，`realServiceCalls = 0`。渲染器检查、360 项单测与构建通过，桌面壳 40 项、事件订阅集成 4 项及整套 Electron 33/33 通过。文档巡检零错误、零警告，仓库卫生巡检保留两项既有的大文件提醒。
+
+本地后端报告编号为 `p5-2026-12-08T16-19-56-412Z-5910da94`，桌面报告编号为 `e2e-2026-12-08T16-22-13-138Z-6c4f1dd8`。独立实卡与实服对照保存在 `test-results/rp-independent-1208/`，包括出站核对、角色回复、逐句立绘截图和无资料时的反例。云端抽检使用隔离的临时角色，单独于离线门禁计数。离线协议测试验证前缀稳定性。Vertex 在两次成功的实测请求中分别回报 6,195 个输入 token 中有 3,596 个命中缓存，6,427 个中有 3,633 个命中。长期命中率需按实际使用量统计。

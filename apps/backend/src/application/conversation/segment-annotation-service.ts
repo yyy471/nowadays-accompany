@@ -9,6 +9,9 @@ import { AppearanceStore } from "../../storage/media/appearance-store.js";
 import { VoiceStore } from "../../storage/media/voice-store.js";
 import { AutonomyStore } from "../../storage/conversation/autonomy-store.js";
 import { ConversationStore } from "../../storage/conversation/conversation-store.js";
+import { SceneLedgerStore } from "../../storage/conversation/scene-ledger-store.js";
+import { localDateTimeLabelFromIso } from "../../storage/memory/evidence.js";
+import { resolveActiveRoleCardProjection } from "../role/role-card-compiler.js";
 import type { AutonomyService } from "./autonomy-service.js";
 import type { RoleAccess } from "../role/role-access.js";
 import type {
@@ -463,6 +466,25 @@ export class SegmentAnnotationService {
             content: truncateText(turn.content, 240),
           }))
         : [];
+      let rolePersona = "";
+      if (hasVoiceEmotion) {
+        const ledger = new SceneLedgerStore(storage.business.db, input.roleId);
+        const messageScene = ledger.getMessageSnapshot(input.messageId);
+        const window = storage.business.getWindow(input.roleId, input.windowId);
+        // 旧消息以其场景快照为准，重放时仍保留生成当时的阶段口吻。
+        const progression = messageScene
+          ? messageScene.replyStageId
+            ? { currentStageId: messageScene.replyStageId }
+            : messageScene.snapshot.progression
+          : ledger.getWindowState(window.windowId, window.dialogueMode).state.progression;
+        const projection = resolveActiveRoleCardProjection({
+          displayName: role.displayName,
+          definition: { text: role.definitionText, payload: role.definitionPayload },
+          progression,
+          ...localDateTimeLabelFromIso(detail.message.createdAt, this.timeZone),
+        });
+        rolePersona = [projection.voiceHint, truncateText(projection.persona, 300)].filter(Boolean).join("\n");
+      }
       return {
         displayName: role.displayName,
         outfit,
@@ -470,7 +492,7 @@ export class SegmentAnnotationService {
         purpose: store.getExecutionPurpose(input.executionId),
         hasVoiceEmotion,
         ttsEngine: effectiveVoice?.ttsEngine ?? null,
-        rolePersona: hasVoiceEmotion ? truncateText(role.definitionText, 300) : "",
+        rolePersona,
         recentTurns,
       };
     });
@@ -485,8 +507,8 @@ export function voiceEmotionEngineHint(
   ttsEngine: string | null | undefined,
 ): string {
   return ttsEngine === "indextts"
-    ? "面向 IndexTTS 情感合成，优先使用凝练明确的中文情绪/神态词（如：温柔、开心、傲娇、撒娇、俏皮、委屈、难过、哭泣、紧张、害怕、兴奋、激动、惊喜、生气、愤怒、嫌弃、无奈、平静）或 2～6 字情绪短语。"
-    : "面向自然语言语音指令（如 CosyVoice3），请结合说话动机输出 4～16 字中文语气与神态指示（如「温柔轻声哄人」「嘴硬傲娇带点羞涩」「轻快含笑打趣」「委屈低声强装平静」「惊喜扬眉」），兼顾音调轻重与气息感。";
+    ? "面向情感标签合成，优先使用凝练明确的中文情绪／神态词（如：温柔、开心、傲娇、撒娇、俏皮、委屈、难过、哭泣、紧张、害怕、兴奋、激动、惊喜、生气、愤怒、嫌弃、无奈、平静）或 2～6 字情绪短语。"
+    : "结合说话动机输出 4～16 字中文语气与神态指示（如：温柔轻声哄人、嘴硬傲娇带点羞涩、轻快含笑打趣、委屈低声强装平静、惊喜扬眉），兼顾音调轻重与气息感。";
 }
 
 export function buildSegmentAnnotationPrompt(input: AnnotationModelInput): {

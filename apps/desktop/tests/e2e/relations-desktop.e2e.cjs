@@ -237,6 +237,7 @@ async function run() {
   ws = new WebSocket(target.webSocketDebuggerUrl); await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
   ws.onmessage = ({ data }) => { const message = JSON.parse(data); if (message.id) { const job = waiting.get(message.id); waiting.delete(message.id); message.error ? job?.reject(message.error) : job?.resolve(message.result); } else if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails.text); };
   await cmd('Runtime.enable');
+  await cmd('Emulation.setFocusEmulationEnabled', { enabled: true });
   await verifyEntryRetry();
   await until(() => ev("document.querySelector('.ui-page-dock') && document.querySelector('.studio-runtime')?.textContent.includes('2 位角色')"));
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -288,9 +289,26 @@ async function run() {
   await until(() => ev("document.querySelectorAll('.date-index button').length===9 && document.querySelector('.status-line.error')?.textContent.includes('1 篇日记')"));
   assert.equal(await ev("document.querySelector('#inner-eyebrow')?.textContent"), '日记 · 随笔');
   assert.equal(await ev("document.querySelector('#inner-title')?.textContent"), '留在纸上');
-  await ev("document.querySelector('.date-index button').focus();document.querySelector('.date-index button').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}))");
-  assert.equal(await ev("document.activeElement===document.querySelectorAll('.date-index button')[1]"), true);
-  assert.equal(await ev("document.querySelectorAll('.date-index button')[1].getAttribute('aria-selected')"), 'true');
+  const diaryKey = async (key, windowsVirtualKeyCode) => {
+    for (const type of ['keyDown', 'keyUp']) await cmd('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode });
+  };
+  await ev("document.querySelector('.date-index [tabindex=\"0\"]').focus()");
+  await diaryKey('End', 35);
+  const beforeDiaryKey = await ev(`(() => {
+    const tabs = [...document.querySelectorAll('.date-index button')];
+    tabs[0].focus();
+    return { selected: tabs.findIndex(tab => tab.getAttribute('aria-selected') === 'true'),
+      focused: tabs.indexOf(document.activeElement), focusTag: document.activeElement.tagName };
+  })()`);
+  assert.equal(beforeDiaryKey.focused, 0, JSON.stringify(beforeDiaryKey));
+  assert.equal(beforeDiaryKey.selected, 8, JSON.stringify(beforeDiaryKey));
+  await diaryKey('ArrowDown', 40);
+  const afterDiaryKey = await ev(`(() => {
+    const tabs = [...document.querySelectorAll('.date-index button')];
+    return { focused: tabs.indexOf(document.activeElement), selected: tabs.findIndex(tab => tab.getAttribute('aria-selected') === 'true'),
+      tabStop: tabs.findIndex(tab => tab.tabIndex === 0) };
+  })()`);
+  assert.deepEqual(afterDiaryKey, { focused: 1, selected: 1, tabStop: 1 }, JSON.stringify(beforeDiaryKey));
   await ev("[...document.querySelectorAll('.inner-nav button')].find(x=>x.textContent.includes('角色介绍')).click()");
   await until(() => ev("document.querySelector('[data-testid=profile-definition]')?.textContent.includes('乙角色的介绍')"));
   await verifyProfileFields();

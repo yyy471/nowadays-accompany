@@ -94,13 +94,15 @@ export function messageStatusOf(terminal: string | null): 'completed' | 'interru
  * 中断消息只把最后一段标为「未说完」。
  */
 export function rowsForMessage(message: MessageView, segments: SegmentView[], idFor: (anchor: string) => number): PerfRow[] {
-  if (message.sender === 'user') {
+  if (message.sender === 'user' || message.channel === 'phone') {
     return [{
       id: idFor(`message:${message.messageId}`),
       messageId: message.messageId,
       segmentId: message.messageId,
       ordinal: 0,
-      role: 'user',
+      role: message.sender,
+      channel: message.channel,
+      ...(message.channel === "phone" ? { sequence: message.sequence } : {}),
       deliveredReceipt: message.deliveredReceipt,
       text: message.content,
       action: '',

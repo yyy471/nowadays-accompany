@@ -43,6 +43,54 @@ test("中文、全角英文及词边界匹配，整条可知内容受实际序�
   assert.equal(empty.system, request.system);
 });
 
+test("证据状态按实际世界书准入选择，预算不足时保留最近原文", () => {
+  const request: ModelRequest = {
+    modelName: "offline-chat", system: "", tools: [],
+    messages: [
+      { role: "user", content: "近一轮用户原文" },
+      { role: "assistant", content: "近一轮角色原文" },
+      { role: "user", content: "实际规则是什么？", source: { currentUserRequest: true } },
+    ],
+  };
+  const [matched] = matchWorldbooks({ revision: 3, books }, [{ text: "Art" }]);
+  assert.ok(matched);
+  const base: Parameters<typeof selectAgentContext>[0] = {
+    protocol: "openai-chat", baseUrl: "http://offline.invalid", request,
+    prompt: {
+      required: "规则", stablePrefix: "规则", requiredFooter: "【本轮提醒】按实际情况回答。",
+      optional: [], remindWhenWorldbookAbsent: true,
+    },
+    evidenceQuery: "", resuming: false, maxOutputChars: 100,
+  };
+  const missed = selectAgentContext(base);
+  assert.deepEqual(missed.worldbookSelection, []);
+  assert.match(missed.turnContext ?? "", /没有可引用的额外世界设定.*临时编出的回忆.*亲历.*即兴演绎当下/u);
+  assert.match(missed.turnContext ?? "", /即兴演绎当下。\n【本轮提醒】/u);
+  const available = { ...base, prompt: { ...base.prompt, worldbook: [matched] } };
+  const included = selectAgentContext(available);
+  assert.equal(included.worldbookSelection[0]?.status, "included");
+  assert.match(included.turnContext ?? "", /已知世界设定.*未交代的具体规则/u);
+  assert.doesNotMatch(included.turnContext ?? "", /本轮.*额外世界设定/u);
+
+  const closest = { ...available, prompt: { ...available.prompt, worldbook: [{ ...matched, content: "文".repeat(1500) }] } };
+  const maxInputChars = serializeModelRequest(base.protocol, base.baseUrl, missed).length + 100;
+  const budgetLimited = selectAgentContext({ ...closest, maxInputChars });
+  assert.equal(budgetLimited.worldbookSelection[0]?.status, "budget_omitted");
+  assert.match(budgetLimited.turnContext ?? "", /本轮.*额外世界设定/u);
+  assert.deepEqual(budgetLimited.messages, request.messages);
+  assert.ok(budgetLimited.budgetUsed <= budgetLimited.budgetLimit);
+
+  const off = selectAgentContext({ ...base, prompt: { ...base.prompt, remindWhenWorldbookAbsent: false } });
+  assert.doesNotMatch(off.turnContext ?? "", /本轮.*额外世界设定/u);
+  const noRoom = selectAgentContext({
+    ...closest,
+    maxInputChars: serializeModelRequest(base.protocol, base.baseUrl, off).length + 100,
+  });
+  assert.equal(noRoom.worldbookSelection[0]?.status, "budget_omitted");
+  assert.doesNotMatch(noRoom.turnContext ?? "", /本轮.*额外世界设定/u);
+  assert.deepEqual(noRoom.messages, request.messages);
+});
+
 test("正式消息接口只登记模型收到的条目；记忆关联按证据，修订、删除与跨角色读取不改历史", async () => {
   const reply = [{ type: "text_delta" as const, text: "带上牌子吧。" }, { type: "completed" as const, stopReason: "stop" }];
   const fixture = createFixture([reply, reply, () => { throw new Error("offline rejected before acceptance"); }]);

@@ -15,6 +15,7 @@
 export const ROLE_CONFIG_WRITES: ReadonlySet<string> = new Set([
   "DELETE /v1/roles/:roleId",
   "PATCH /v1/roles/:roleId/definition",
+  "POST /v1/roles/:roleId/import-card",
   "PUT /v1/roles/:roleId/bindings",
   "DELETE /v1/roles/:roleId/voice/references/:assetId",
   "DELETE /v1/roles/:roleId/appearance/outfits/:outfitId",
@@ -33,6 +34,8 @@ export const ROLE_HOT_CONFIG_WRITES: ReadonlySet<string> = new Set([
   "PUT /v1/roles/:roleId/worldbooks",
   "PUT /v1/roles/:roleId/dialogue-preset",
   "POST /v1/roles/:roleId/dialogue-preset/sync",
+  "PUT /v1/roles/:roleId/windows/:windowId/stage",
+  "PUT /v1/roles/:roleId/windows/:windowId/opening-greeting",
   "PUT /v1/roles/:roleId/voice",
   "PUT /v1/roles/:roleId/voice/enabled",
   "POST /v1/roles/:roleId/voice/reference",

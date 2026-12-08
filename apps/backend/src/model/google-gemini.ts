@@ -1,3 +1,4 @@
+import { geminiSamplingFields } from "./sampling-compat.js";
 import { APPLICATION_TRIGGER_INPUT } from "../domain/model.js";
 import { createHash, createSign, randomUUID } from "node:crypto";
 import { isVertexPublisherBaseUrl, vertexModelPresets, type VertexSafetyLevel, type ModelProvider } from "../domain/model-providers.js";
@@ -527,6 +528,10 @@ export function buildGeminiGenerateBody(
   continuationItems: GoogleGeminiTransport["continuationItems"],
   vertexSafety?: VertexSafetyLevel,
 ): Record<string, unknown> {
+  const generationConfig = {
+    ...(request.maxOutputTokens === undefined ? {} : { maxOutputTokens: request.maxOutputTokens }),
+    ...geminiSamplingFields(modelName, request.sampling),
+  };
   return {
     ...(vertexSafety === undefined ? {} : { safetySettings: vertexSafetySettings(vertexSafety) }),
     ...(request.system.length > 0
@@ -552,23 +557,25 @@ export function buildGeminiGenerateBody(
             },
           ],
         }),
-    ...(request.maxOutputTokens === undefined
-      ? {}
-      : { generationConfig: { maxOutputTokens: request.maxOutputTokens } }),
+    ...(Object.keys(generationConfig).length === 0 ? {} : { generationConfig }),
   };
 }
 
 function findGeminiTurnContextInsertIndex(
   messages: readonly ModelMessage[],
 ): number {
-  const firstCurrent = messages.findIndex(
-    (message) => message.role === "user" && (message.source?.currentUserRequest === true || message.source?.currentAppRequest === true),
-  );
-  if (firstCurrent >= 0) return firstCurrent;
-  const firstActiveTool = messages.findIndex(
-    (message) => message.role === "assistant" && (message.toolCalls?.length ?? 0) > 0,
-  );
-  return firstActiveTool >= 0 ? firstActiveTool : messages.length;
+  const candidates = [
+    messages.findIndex(
+      (message) =>
+        message.role === "user" &&
+        (message.source?.currentUserRequest === true || message.source?.currentAppRequest === true),
+    ),
+    messages.findIndex(
+      (message) => message.role === "assistant" && (message.toolCalls?.length ?? 0) > 0,
+    ),
+    messages.findIndex((message) => message.source?.ephemeralEvidence === true),
+  ].filter((index) => index >= 0);
+  return candidates.length === 0 ? messages.length : Math.min(...candidates);
 }
 
 function toGoogleGeminiContents(

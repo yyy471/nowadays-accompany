@@ -180,11 +180,21 @@ function hasExplicitAttire(attire: RoleAttire | undefined): boolean {
   return attire !== undefined && (attire.state !== "intact" || !!attire.hairAndBodyDelta);
 }
 
+export const sceneProgressionSchema = z.object({
+  currentStageId: z.string().trim().min(1).max(64),
+  stageLocked: z.boolean().optional(),
+  lastTransitionMessageId: z.string().nullable().optional(),
+});
+
+export type SceneProgressionState = z.infer<typeof sceneProgressionSchema>;
+
 export const windowSceneStateSchema = z.object({
   roleAttire: roleAttireSchema.optional(),
+  progression: sceneProgressionSchema.optional(),
   timeAndScene: timeAndSceneSchema.prefault({}),
   present: z.array(presentEntrySchema).max(MAX_SCENE_PRESENT).default([]),
   spatialRelations: textField(TEXT_LIMITS.spatialRelations),
+  contactPresence: z.enum(["face_to_face", "apart", "unknown"]).optional(),
   characterProfiles: z.array(characterProfileSchema).max(MAX_SCENE_PROFILES).default([]),
   goals: z.array(goalSchema).max(MAX_SCENE_GOALS * 2).default([]),
   relationshipAndTone: relationshipAndToneSchema.prefault({}),
@@ -283,6 +293,7 @@ export const sceneLedgerPatchSchema = z.object({
   })).max(MAX_SCENE_PRESENT).optional(),
   upsertPresent: z.array(presentEntryPatchSchema).max(MAX_SCENE_PRESENT).optional(),
   spatialRelations: text(TEXT_LIMITS.spatialRelations).optional(),
+  contactPresence: z.enum(["face_to_face", "apart", "unknown"]).optional(),
   characterProfiles: z.array(characterProfilePatchSchema).max(MAX_SCENE_PROFILES).optional(),
   goals: z.array(goalPatchSchema).max(MAX_SCENE_GOALS * 2).optional(),
   upsertGoals: z.array(goalPatchSchema).max(MAX_SCENE_GOALS).optional(),
@@ -295,6 +306,14 @@ export const sceneLedgerPatchSchema = z.object({
   custom: z.record(customKeySchema, customPatchRawValueSchema).optional(),
   removeCustomKeys: z.array(customKeySchema).max(MAX_CUSTOM_SCENE_FIELDS).optional(),
   changeFlags: sceneChangeFlagsPatchSchema.optional(),
+  /** DL-235/236：多阶段卡流转提名（提取后送交后台 1.B 复核，不直接落库覆盖 progression）。 */
+  stageProposal: z
+    .object({
+      to: z.string().trim().min(1).max(64),
+      evidence: text(1_000),
+      confidence: z.enum(["high", "medium"]).optional(),
+    })
+    .optional(),
 });
 
 export type SceneLedgerPatch = z.infer<typeof sceneLedgerPatchSchema>;
@@ -696,9 +715,11 @@ export function mergeSceneLedgerPatch(
 
   const next: WindowSceneState = {
     ...(previous.roleAttire === undefined ? {} : { roleAttire: { ...previous.roleAttire } }),
+    ...(previous.progression === undefined ? {} : { progression: { ...previous.progression } }),
     timeAndScene: { ...previous.timeAndScene },
     present: previous.present.map((entry) => ({ ...entry })),
     spatialRelations: previous.spatialRelations,
+    ...(previous.contactPresence === undefined ? {} : { contactPresence: previous.contactPresence }),
     characterProfiles: previous.characterProfiles.map((profile) => ({ ...profile })),
     goals: previous.goals.map((goal) => ({ ...goal })),
     relationshipAndTone: { ...previous.relationshipAndTone },
@@ -716,6 +737,7 @@ export function mergeSceneLedgerPatch(
     mergeDefined(next.timeAndScene, patch.timeAndScene);
   }
   if (allowGroup("present_and_spatial")) {
+    if (patch.contactPresence !== undefined) next.contactPresence = patch.contactPresence;
     if (patch.roleAttire !== undefined) {
       const attire = roleAttireSchema.parse({ ...next.roleAttire, ...patch.roleAttire });
       if (attire.state !== next.roleAttire?.state) {
@@ -919,6 +941,7 @@ export function extractChangedSectionKeys(
   if (
     JSON.stringify(previous.present) !== JSON.stringify(next.present) ||
     previous.spatialRelations !== next.spatialRelations ||
+    previous.contactPresence !== next.contactPresence ||
     JSON.stringify(previous.roleAttire) !== JSON.stringify(next.roleAttire)
   ) {
     changed.push("builtin:present_and_spatial");
@@ -937,6 +960,9 @@ export function extractChangedSectionKeys(
   }
   if (JSON.stringify(previous.notes) !== JSON.stringify(next.notes)) {
     changed.push("builtin:notes");
+  }
+  if (JSON.stringify(previous.progression) !== JSON.stringify(next.progression)) {
+    changed.push("builtin:progression");
   }
   const customKeys = new Set([
     ...Object.keys(previous.custom),
@@ -979,6 +1005,7 @@ export function filterSceneStateForSceneImage(
     ...(state.roleAttire ? { roleAttire: { ...state.roleAttire } } : {}),
     present: presentEnabled ? state.present.map((entry) => ({ ...entry })) : [],
     spatialRelations: presentEnabled ? state.spatialRelations : "",
+    ...(presentEnabled && state.contactPresence ? { contactPresence: state.contactPresence } : {}),
     characterProfiles: profileEnabled
       ? state.characterProfiles.map((profile) => ({ ...profile }))
       : [],
@@ -1018,6 +1045,7 @@ export function isSceneLedgerEmpty(state: WindowSceneState): boolean {
     !hasCustom &&
     !hasCapture &&
     !hasContent(state.spatialRelations) &&
+    (state.contactPresence === undefined || state.contactPresence === "unknown") &&
     !hasContent(state.relationshipAndTone.tone) &&
     !hasContent(state.relationshipAndTone.relationshipDynamics) &&
     !hasContent(scene.storyTime) &&
@@ -1072,7 +1100,7 @@ export function extractWorldbookCluesFromScene(
 }
 
 const PRESENT_KIND_LABEL: Record<ScenePresentKind, string> = {
-  role: "AI 角色",
+  role: "角色",
   protagonist: "主角",
   npc: "配角",
 };
@@ -1157,6 +1185,9 @@ export function formatSceneStateForPrompt(
     if (sceneParts.length > 0) lines.push(`【时空与场景】${sceneParts}`);
   }
   if (allowGroup("present_and_spatial")) {
+    if (state.contactPresence && state.contactPresence !== "unknown") {
+      lines.push(state.contactPresence === "face_to_face" ? "【相处状态】用户与角色面对面" : "【相处状态】用户与角色已分开");
+    }
     if (state.present.length > 0) {
       lines.push(`【在场人物】${state.present.map(entry => formatPresentEntry(
         entry.kind === "role" && hasExplicitAttire(state.roleAttire) ? { ...entry, appearanceDelta: "" } : entry,

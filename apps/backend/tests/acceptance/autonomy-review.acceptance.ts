@@ -44,7 +44,7 @@ function addLocal(fixture: Fixture) {
 
 await probe("R01-diary-and-sharing-after-last-model-point", async () => {
   const { fixture, clock, model } = setup([[
-    { type: "tool_call", callId: "diary", name: "diary_write", arguments: { content: "自主活动额度已经耗尽，但仍然写出了这篇日记。" } },
+    { type: "tool_call", callId: "diary", name: "memory_write", arguments: { action: "diary", content: "自主活动额度已经耗尽，但仍然写出了这篇日记。" } },
     { type: "tool_call", callId: "share", name: "autonomy_share", arguments: { content: "额度耗尽后仍向主窗口分享。" } },
     { type: "completed", stopReason: "tool_calls" },
   ]]);
@@ -107,8 +107,8 @@ for (const resourceType of ["model", "mcp"] as const) {
 
 await probe("R04-ended-task-budget-wake-must-not-create-replacement-task", async () => {
   const { fixture, clock, model } = setup([
-    requestTool("memory_search", { query: "原任务目标" }),
-    requestTool("diary_write", { content: "原任务已被用户结束，预算恢复却重新启动并写了日记。" }),
+    requestTool("memory_query", { action: "search", query: "原任务目标" }),
+    requestTool("memory_write", { action: "diary", content: "原任务已被用户结束，预算恢复却重新启动并写了日记。" }),
     done("重新执行了已结束任务"),
   ]);
   try {
@@ -140,7 +140,7 @@ await probe("R05-autonomous-completion-must-not-age-conversation-memory", async 
 });
 
 await probe("R06-status-must-clear-pause-after-resumed-task-completes", async () => {
-  const { fixture, clock } = setup([requestTool("memory_search", { query: "待续目标" }), done("恢复后任务完成")]);
+  const { fixture, clock } = setup([requestTool("memory_query", { action: "search", query: "待续目标" }), done("恢复后任务完成")]);
   try {
     fixture.app.services.autonomy.setBudget(fixture.roleId, { dailyLimit: 1, unlimited: false });
     await start(fixture, clock);

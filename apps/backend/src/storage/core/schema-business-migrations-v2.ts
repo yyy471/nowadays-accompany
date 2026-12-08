@@ -732,6 +732,13 @@ const BUSINESS_V44_SQL = BUSINESS_V40_STREAM_SQL.replace(
   "'task_cancelled', 'turn_mutated'", "'task_cancelled', 'turn_mutated', 'model_call_status'",
 );
 
+/** V45：消息表补充开场白标记（仅用于首聊前种子开场白，不写入记忆证据与反思）。 */
+const MESSAGE_CHANNEL_COLUMN = "TEXT NOT NULL DEFAULT 'scene' CHECK (channel IN ('scene', 'phone'))";
+const BUSINESS_V46_SQL = `ALTER TABLE messages ADD COLUMN channel ${MESSAGE_CHANNEL_COLUMN};`;
+
+const BUSINESS_V45_SQL =
+  "ALTER TABLE messages ADD COLUMN is_opening INTEGER NOT NULL DEFAULT 0 CHECK (is_opening IN (0, 1));";
+
 function migrateBusinessV44(db: Database.Database): void {
   if (eventTypeWhitelisted(db, "execution_stream_events", "model_call_status")) return;
   const cursor = readAutoincrementCursor(db, "execution_stream_events");
@@ -746,7 +753,7 @@ export function openBusinessDatabase(
   return openVersionedDatabase(
     dbPath,
     BUSINESS_SCHEMA_VERSION,
-    BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL + BUSINESS_V34_SQL + BUSINESS_V35_SQL + BUSINESS_V36_SQL + BUSINESS_V37_STREAM_SQL + BUSINESS_V38_SQL + BUSINESS_V39_SQL + BUSINESS_V40_SQL + BUSINESS_V41_SQL + BUSINESS_V42_SQL + BUSINESS_V43_SQL + BUSINESS_V44_SQL,
+    BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL + BUSINESS_V34_SQL + BUSINESS_V35_SQL + BUSINESS_V36_SQL + BUSINESS_V37_STREAM_SQL + BUSINESS_V38_SQL + BUSINESS_V39_SQL + BUSINESS_V40_SQL + BUSINESS_V41_SQL + BUSINESS_V42_SQL + BUSINESS_V43_SQL + BUSINESS_V44_SQL + BUSINESS_V45_SQL + BUSINESS_V46_SQL,
     {
       1: (db) => {
         db.exec(BUSINESS_V2_SQL);
@@ -822,6 +829,14 @@ export function openBusinessDatabase(
       41: (db) => db.exec(BUSINESS_V42_SQL),
       42: migrateBusinessV43,
       43: migrateBusinessV44,
+      44: (db) =>
+        addColumnIfMissing(
+          db,
+          "messages",
+          "is_opening",
+          "INTEGER NOT NULL DEFAULT 0 CHECK (is_opening IN (0, 1))",
+        ),
+      45: (db) => addColumnIfMissing(db, "messages", "channel", MESSAGE_CHANNEL_COLUMN),
     },
     BUSINESS_TABLES,
     BUSINESS_INDEXES,

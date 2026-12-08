@@ -248,6 +248,7 @@ test("HTTP 迁移：运行中导出 409，停机导出后新机预检映射并�
     assert.equal(fs.existsSync(packet), false);
 
     assert.equal((await api(sourceBase, "POST", `/v1/roles/${role.roleId}/activity/stop`)).status, 200);
+    await sourceApp.conversation.waitForIdle(role.roleId);
     const exported = await api(sourceBase, "POST", `/v1/roles/${role.roleId}/transfer/export`, { file: packet });
     assert.equal(exported.status, 200, JSON.stringify(exported.body));
     const result = exported.body.result as { file: string; digest: string; bindings: Array<{ key: string }> };

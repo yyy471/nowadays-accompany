@@ -192,7 +192,12 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
       return;
     }
     case 'message_delta': {
-      bindPending(current, payload as Record<string, unknown>);
+      const pending = bindPending(current, payload as Record<string, unknown>);
+      if (pending !== null && payload.channel === 'phone' && typeof payload.delta === 'string') {
+        pending.channel = 'phone';
+        pending.phoneText = (pending.phoneText ?? '') + payload.delta;
+        ctx.emit({ reason: 'ready' });
+      }
       // 增量文字只用于恢复生成中内容；逐句展示使用 message_segments。
       return;
     }
@@ -253,9 +258,11 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
     }
     case 'scene_state_updated': {
       current.sceneStateRevision += 1;
+      ctx.emit({ reason: 'ready' });
       return;
     }
     case 'message_completed': {
+      if (ingestPhoneReply(ctx, current, payload, 'completed')) return;
       // DL-210：本轮收尾后场景账本可能已被补丁合并，递增读取代际让弹窗重读。
       current.sceneStateRevision += 1;
       clearStorySubmission(ctx, payload);
@@ -284,6 +291,7 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
       return;
     }
     case 'message_interrupted': {
+      if (ingestPhoneReply(ctx, current, payload, 'interrupted')) return;
       // DL-210：中断后不再生成，弹窗可恢复编辑并重读最新账本。
       current.sceneStateRevision += 1;
       clearStorySubmission(ctx, payload);
@@ -485,15 +493,35 @@ function restoreRegeneratingReplies(current: SessionState): void {
   ctx.storySubmissions.current.delete(key);
 }
 
+function ingestPhoneReply(
+  ctx: SessionContext,
+  current: SessionState,
+  payload: Record<string, unknown>,
+  terminal: 'completed' | 'interrupted',
+): boolean {
+  if (!payload.phoneMessage || typeof payload.phoneMessage !== 'object') return false;
+  const message = payload.phoneMessage as MessageView;
+  if (message.channel !== 'phone') return false;
+  const pending = bindPending(current, payload);
+  current.messages.set(message.messageId, { record: message, segments: [] });
+  if (pending) {
+    pending.channel = 'phone';
+    pending.replyMessageId = null;
+    pending.terminal = terminal;
+    settlePending(ctx);
+  } else ctx.emit({ reason: 'ready', channel: 'phone' });
+  return true;
+}
+
 function settlePending(ctx: SessionContext): void {
   const pending = ctx.state.current.pending;
   if (pending === null) return;
   if (pending.terminal !== null && pending.shown >= pending.segments.length) {
     mergeTerminalReply(ctx);
-    ctx.emit({ reason: 'terminal' });
+    ctx.emit({ reason: 'terminal', channel: pending.channel });
     return;
   }
-  ctx.emit({ reason: 'ready' });
+  ctx.emit({ reason: 'ready', channel: pending.channel });
 }
 
 async function ingestExtraMessage(ctx: SessionContext, messageId: string, status: string): Promise<void> {

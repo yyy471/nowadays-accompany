@@ -7,7 +7,7 @@ function scriptSection(title: string): ScriptSection | undefined {
   return undefined;
 }
 
-function requestedSections(userMessages: readonly string[]) {
+export function requestedSections(userMessages: readonly string[]) {
   // 同批输入允许用户改主意，也可能否定一种材料、转而要求另一种。
   const clauses = userMessages.flatMap(message => message.split(/[，,。.!！?？;；\n]|但是|不过|而是|\b(?:but|instead)\b/iu));
   const negated = /(?:不要|不用|不想|不必|不需要|无需|不|别|没(?:要求|让)|不是(?:要|让)|\b(?:do not|don't|don’t|never)\b)(?:你|再|来|去|把|拿|直接|每次|一直|总是|刻意|刻意地|逐字|照着|按照|给我|帮我|\s)*$/iu;
@@ -25,14 +25,39 @@ function requestedSections(userMessages: readonly string[]) {
   return { readCard, readExamples, readOpening };
 }
 
+const NOISE_PAYLOAD_KEYS = new Set([
+  "stageCardSet",
+  "greetings",
+  "alternate_greetings",
+  "group_only_greetings",
+  "system_prompt",
+  "post_history_instructions",
+  "creator_notes",
+  "extensions",
+]);
+
+const PROMPT_ONLY_STRIP_KEYS = new Set([
+  "spec",
+  "spec_version",
+  "character_version",
+  "creator",
+  "tags",
+]);
+
 /** 只识别角色卡顶层与 V2/V3 data 的明确字段，保留扩展对象的原意。 */
 export function roleCardPayloadForDialogue(payload: Record<string, unknown>, userMessages: readonly string[], preserveExamples = false): Record<string, unknown> {
   const { readCard, readExamples, readOpening } = requestedSections(userMessages);
   const project = (fields: Record<string, unknown>) => {
     const selected = { ...fields };
     delete selected.character_book;
-    if (!preserveExamples && !readCard && typeof selected.description === "string") {
-      selected.description = roleCardForDialogue(selected.description, userMessages);
+    delete selected.stageCardSet;
+    if (!preserveExamples && !readCard) {
+      if (typeof selected.description === "string") {
+        selected.description = roleCardForDialogue(selected.description, userMessages);
+      }
+      for (const noisy of NOISE_PAYLOAD_KEYS) {
+        delete selected[noisy];
+      }
     }
     if (!preserveExamples && !readCard && !readOpening) delete selected.first_mes;
     if (!preserveExamples && !readCard && !readExamples) delete selected.mes_example;
@@ -164,18 +189,31 @@ function stableJsonStringify(value: unknown): string {
 function deduplicatePayloadFields(
   fields: Record<string, unknown>,
   seenTexts: Set<string>,
+  seenNamedStrings = new Map<string, Set<string>>(),
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(fields)) {
-    if (key === "description" && typeof value === "string") {
+    if (NOISE_PAYLOAD_KEYS.has(key) || PROMPT_ONLY_STRIP_KEYS.has(key)) {
+      continue;
+    }
+    if (typeof value === "string") {
       const normalized = value.trim();
-      if (normalized.length === 0 || seenTexts.has(normalized)) {
-        continue;
+      if (normalized.length === 0) continue;
+      if (key === "description") {
+        if (seenTexts.has(normalized)) continue;
+        seenTexts.add(normalized);
+      } else {
+        let seen = seenNamedStrings.get(key);
+        if (seen?.has(normalized)) continue;
+        if (!seen) {
+          seen = new Set<string>();
+          seenNamedStrings.set(key, seen);
+        }
+        seen.add(normalized);
       }
-      seenTexts.add(normalized);
     }
     if (key === "data" && value !== null && typeof value === "object" && !Array.isArray(value)) {
-      const nested = deduplicatePayloadFields(value as Record<string, unknown>, seenTexts);
+      const nested = deduplicatePayloadFields(value as Record<string, unknown>, seenTexts, seenNamedStrings);
       if (Object.keys(nested).length > 0) {
         out.data = nested;
       }

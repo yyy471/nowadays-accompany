@@ -45,13 +45,13 @@ async function caseTailAfterSearch(): Promise<CaseResult> {
   let diaryId = "";
   const fixture = createFixture([
     (request: ModelRequest) => {
-      const search = request.tools.find((t) => t.name === "memory_search");
+      const search = request.tools.find((t) => t.name === "memory_query");
       if (!search) throw new Error("P5_SEARCH_MISSING");
-      return callTool(search.name, "wire-search", { query: "钥匙" });
+      return callTool(search.name, "wire-search", { action: "search", query: "钥匙" });
     },
     (request: ModelRequest) => {
       const searchMessage = request.messages.find(
-        (message) => message.role === "tool" && message.toolName === "memory_search",
+        (message) => message.role === "tool" && message.toolName === "memory_query",
       );
       if (!searchMessage) throw new Error("P5_SEARCH_RESULT_MISSING");
       const outcome = JSON.parse(String(searchMessage.content)) as {
@@ -59,18 +59,19 @@ async function caseTailAfterSearch(): Promise<CaseResult> {
       };
       const hit = outcome.result?.items?.find((item) => item.type === "diary");
       if (!hit) throw new Error("P5_DIARY_HIT_MISSING");
-      const diaryTool = request.tools.find((t) => t.name === "memory_diary");
+      const diaryTool = request.tools.find((t) => t.name === "memory_query");
       if (!diaryTool) throw new Error("P5_DIARY_TOOL_MISSING");
       return callTool(diaryTool.name, "wire-diary-tail", {
+        action: "diary",
         diaryId: hit.id,
         fromChar: 4000,
         maxChars: 20000,
       });
     },
     (request: ModelRequest) => {
-      const diaryMessage = request.messages.find(
-        (message) => message.role === "tool" && message.toolName === "memory_diary",
-      );
+      const diaryMessage = request.messages.filter(
+        (message) => message.role === "tool" && message.toolName === "memory_query",
+      ).at(-1);
       if (!diaryMessage) throw new Error("P5_DIARY_RESULT_MISSING");
       if (!String(diaryMessage.content).includes(tail)) {
         throw new Error("P5_DIARY_TAIL_MISSING");

@@ -116,9 +116,10 @@ function twoPhaseModel(): ModelPort & { requests: ModelRequest[] } {
         return;
       }
       if (round === 3) {
-        const pauseTool = request.tools.find((t) => t.name === "task_pause");
+        const pauseTool = request.tools.find((t) => t.name === "task_control");
         if (!pauseTool) throw new Error("P5_PAUSE_TOOL_MISSING");
         yield* callTool(pauseTool.name, "wire-pause", {
+          action: "pause",
           reason: "分两次阅读",
           note: "已读完前半部分",
         });
@@ -133,10 +134,11 @@ function twoPhaseModel(): ModelPort & { requests: ModelRequest[] } {
       );
       if (!replayed) throw new Error("P5_REPLAY_MISSING");
       if (!/已读完前半部分/.test(request.turnContext ?? "")) throw new Error("P5_NOTE_REPLAY_MISSING");
-      const finish = request.tools.find((t) => t.name === "task_finish");
+      const finish = request.tools.find((t) => t.name === "task_control");
       if (!finish) throw new Error("P5_FINISH_TOOL_MISSING");
       if (round === 5) {
         yield* callTool(finish.name, "wire-finish", {
+          action: "finish",
           status: "completed",
           endReason: "阅读完成",
           note: "已读完后半部分",
@@ -234,11 +236,12 @@ async function caseRestartContinuesPausedTask(): Promise<CaseResult> {
           yield* done("重启后先看情况");
           return;
         }
-        const finish = request.tools.find((t) => t.name === "task_finish");
+        const finish = request.tools.find((t) => t.name === "task_control");
         if (!finish) throw new Error("P5_FINISH_TOOL_MISSING");
         if (!restartedFinished) {
           restartedFinished = true;
           yield* callTool(finish.name, "wire-finish-restart", {
+            action: "finish",
             status: "completed",
             endReason: "重启后完成",
           });
@@ -306,9 +309,10 @@ async function caseNewGoalNewChain(): Promise<CaseResult> {
         return;
       }
       if (phase === "finish-old") {
-        const finish = request.tools.find((t) => t.name === "task_finish");
+        const finish = request.tools.find((t) => t.name === "task_control");
         if (!finish) throw new Error("P5_FINISH_TOOL_MISSING");
         yield* callTool(finish.name, "wire-finish-old", {
+          action: "finish",
           status: "completed",
           endReason: "资料阅读结束",
         });

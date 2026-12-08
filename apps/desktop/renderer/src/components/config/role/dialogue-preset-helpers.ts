@@ -3,8 +3,12 @@ import type {
   CustomSceneValueKind,
   DialoguePresetItem,
   DialoguePresetItemKind,
+  DialogueSampling,
+  GuardrailRules,
+  PresetPromptChannelScope,
   ImportedDialoguePreset,
   ManualDialoguePresetInput,
+  ReplyPacing,
   RoleBuiltinGroupsConfig,
   RoleDialoguePresetView,
   RolePresetItemOverride,
@@ -20,19 +24,20 @@ export const FALLBACK_SYSTEM_PRESET_DETAILS: SystemDialoguePresetDetails = {
     title: '故事模式',
     summary: '以小说式自然段落推进剧情，自动区隔旁白与引号对白，且与任意预设自由叠加；「空输入推进」可在不发送新台词时直接续写下一段。',
     promptText:
-      '当前是故事模式：请以小说式叙述承接上下文推进情节，默认写成几段自然分段、彼此连贯且内容充实的叙述，兼顾旁白、对白、动作与环境，并推进与当前情节相关的进展；本轮没有硬性字数要求，用户明确要求放慢节奏或只写短片时按其节奏处理。不要替用户决定言行，也不要输出用户侧发言。',
+      '当前是故事模式：请以小说式叙述承接上下文推进情节，按本轮篇幅与节奏要求组织旁白、对白、动作与环境。用户本轮有明确节奏或篇幅要求时优先遵循。',
     autoContinuePromptText:
-      '当前是故事模式的自动推进：本轮没有新的用户发言。请承接已有情节，以小说式叙述续写下一段：默认写成几段自然分段、彼此连贯且内容充实的叙述，兼顾旁白、对白、动作与环境，并推进与当前情节相关的进展；本轮没有硬性字数要求，用户明确要求放慢节奏或只写短片时按其节奏处理。不要复述旧段，不要替用户决定言行，也不要输出用户侧发言。',
+      '当前是故事模式自动推进：本轮没有新的用户发言，请承接已有情节继续写，沿用本轮篇幅与节奏指令。',
   },
   guardrails: {
     title: '防穿帮与防复读约束',
-    summary: '当至少开启 1 项场景分组或扩展场景条目时注入，约束位置连贯、反全知、去复读与行动推进。',
-    intro: '本轮已启用场景一致性约束。以下 4 条内置一致性守则只约束描写与推进，不改变角色设定或当前情节：',
+    summary: '按启用的子守则维持剧情一致性。反全知和防复读也适用于未开启场景分组的普通对话。',
+    intro: '本轮已启用场景一致性约束。以角色卡明确设定、当前情节和作者明确要求的文风、动作格式为准，其余写法遵循已开启的守则：',
     rules: [
       '1. 空间与物理连续性：承接上一轮的位置、接触、手持物、冷暖与风雨；人物移动、拿放物品都要有过程，不得瞬移或凭空换手。',
-      '2. 反全知与信息差：只写角色在场且被明确告知的信息；不在场、未听闻的事不可知情，不读心，也不靠无依据的直觉猜透他人秘密。',
-      '3. 去复读与去 AI 说教腔：近几轮已出现的感官描写、招牌动作与话尾不要换词重演；杜绝说教、总结与强行圆场，保留角色卡的性格棱角与独特口吻。',
-      '4. 情绪内驱与推进感：用语气、用词和实际动作表达情绪，避免原地反复犹豫；让本轮有真实可感的推进，而不是空转。',
+      '2. 反全知与信息差：用户在问一个已经存在、可核实的名称、营业安排、标识、规则或旧事时，依据当前角色实际见闻、明确设定或可获证据回答；缺依据就让角色自然地承认不清楚、问在场的人，或提议一起看告示和核实。可以即兴描写此刻发生的新动作或用户明确让你创作的新环境，却不要把未建立的具体事实、熟悉路线或个人回忆写成早已知道。角色只可表达自己的想法；他人内心由本人表达，观察只写可见行为，推测保持为推测。',
+      '3. 鲜活表达与口吻保持：用角色自己的口吻直接接住新话题。已有的位置、接触或姿态可自然持续，有真实变化时才特意写动作或切换差分；同一动作、身体细节与话尾不用反复描写，也别换近义词再演一遍。日常问答和小决定可以只写台词；按作者明确要求安排文风和动作节拍。',
+      '4. 情绪内驱与推进感：用角色自己的语气、用词或确有变化的动作表达情绪；情绪与推进也可以体现在一句回应或一个决定里。',
+      '5. 着装暴露与阶段边界连续性：严格延续当前在身着装、掀开位移或裸露状态，未经明确穿回整理不得自行恢复整齐衣着；严格贴合当前阶段定位与权限边界回应。',
     ],
   },
   builtinGroups: {
@@ -109,7 +114,20 @@ const RESERVED_CUSTOM_KEYS = new Set([
 
 const CUSTOM_KEY_RE = /^[a-zA-Z][a-zA-Z0-9_.-]{0,79}$/u;
 
+export const DEFAULT_GUARDRAIL_RULES: GuardrailRules = {
+  spatialContinuity: true, antiOmniscience: true, antiRepetition: true, emotionalDrive: true, attireAndStageBoundary: true,
+};
+
+export function isScenePresetItem(kind: DialoguePresetItemKind): boolean {
+  return kind === 'custom_scene' || kind === 'tag_capture';
+}
+
 export interface RolePresetDraft {
+  replyPacing?: ReplyPacing;
+  sampling?: DialogueSampling;
+  guardrailRules?: GuardrailRules;
+  applyTemplateDefaults?: boolean;
+  samplingEdited?: boolean;
   presetId: string;
   presetName: string;
   dialogueMode: 'chat' | 'story';
@@ -135,6 +153,9 @@ export function cloneBuiltinGroups(groups: RoleBuiltinGroupsConfig): RoleBuiltin
 
 export function createRolePresetDraft(saved: RoleDialoguePresetView): RolePresetDraft {
   return {
+    replyPacing: saved.replyPacing ?? "auto",
+    sampling: saved.sampling,
+    guardrailRules: saved.guardrailRules,
     presetId: saved.presetId,
     presetName: saved.presetName,
     dialogueMode: saved.dialogueMode,
@@ -151,7 +172,10 @@ export function createRolePresetDraft(saved: RoleDialoguePresetView): RolePreset
 
 export function countRolePresetChanges(saved: RoleDialoguePresetView | null, draft: RolePresetDraft | null): number {
   if (!saved || !draft) return 0;
-  let changes = 0;
+  let changes = Number(draft.applyTemplateDefaults === true);
+  if ((saved.replyPacing ?? "auto") !== (draft.replyPacing ?? "auto")) changes += 1;
+  if (JSON.stringify(saved.sampling) !== JSON.stringify(draft.sampling)) changes += 1;
+  if (JSON.stringify(saved.guardrailRules ?? DEFAULT_GUARDRAIL_RULES) !== JSON.stringify(draft.guardrailRules ?? DEFAULT_GUARDRAIL_RULES)) changes += 1;
   if (saved.presetId !== draft.presetId) changes += 1;
   if (saved.dialogueMode !== draft.dialogueMode) changes += 1;
   if (saved.storyAutoContinue !== draft.storyAutoContinue) changes += 1;
@@ -194,6 +218,14 @@ export function buildSaveRolePresetPayload(
     guardrailsEnabled: draft.guardrailsEnabled,
     expectedVersion: saved.version,
   };
+  if (draft.applyTemplateDefaults) payload.applyTemplateDefaults = true;
+  if ((saved.replyPacing ?? "auto") !== (draft.replyPacing ?? "auto")) payload.replyPacing = draft.replyPacing ?? "auto";
+  if ((draft.applyTemplateDefaults && draft.samplingEdited) || JSON.stringify(saved.sampling) !== JSON.stringify(draft.sampling)) {
+    payload.sampling = draft.sampling ?? null;
+  }
+  if (JSON.stringify(saved.guardrailRules ?? DEFAULT_GUARDRAIL_RULES) !== JSON.stringify(draft.guardrailRules ?? DEFAULT_GUARDRAIL_RULES)) {
+    payload.guardrailRules = draft.guardrailRules;
+  }
   let groupsDirty = false;
   for (const key of BUILTIN_SCENE_GROUP_KEYS) {
     if (
@@ -204,7 +236,7 @@ export function buildSaveRolePresetPayload(
       break;
     }
   }
-  if (groupsDirty || !saved.builtinGroupsFollowMode) {
+  if (groupsDirty || !saved.builtinGroupsFollowMode || (draft.applyTemplateDefaults && !draft.builtinGroupsFollowMode)) {
     payload.builtinGroups = cloneBuiltinGroups(draft.builtinGroups);
   }
   payload.itemOverrides = draft.itemOverrides.map(ov => ({ ...ov }));
@@ -220,7 +252,7 @@ export function effectivePresetItemFlags(
   );
   return {
     enabled: ov?.enabled ?? item.enabled,
-    showInDialogue: item.kind === 'prompt' ? false : (ov?.showInDialogue ?? item.showInDialogue),
+    showInDialogue: isScenePresetItem(item.kind) && (ov?.showInDialogue ?? item.showInDialogue),
   };
 }
 
@@ -233,7 +265,7 @@ export function setPresetItemFlags(
   const nextEnabled = patch.enabled ?? current.enabled;
   // 场景型条目遵循单开关约定：启用即在对话情景展示，停用即隐藏。
   const nextShow =
-    item.kind === 'prompt'
+    !isScenePresetItem(item.kind)
       ? false
       : (patch.showInDialogue ?? (patch.enabled !== undefined ? nextEnabled : current.showInDialogue));
   const filtered = draft.itemOverrides.filter(
@@ -263,6 +295,7 @@ export function updateBuiltinGroupSetting(
 }
 
 export interface TemplateItemDraft {
+  channelScope?: PresetPromptChannelScope;
   id: string;
   title: string;
   kind: DialoguePresetItemKind;
@@ -277,6 +310,11 @@ export interface TemplateItemDraft {
 }
 
 export interface TemplateEditorDraft {
+  defaultSampling?: DialogueSampling;
+  defaultDialogueMode?: ManualDialoguePresetInput['defaultDialogueMode'];
+  defaultStoryAutoContinue?: boolean;
+  defaultGuardrailsEnabled?: boolean;
+  defaultBuiltinGroups?: ManualDialoguePresetInput['defaultBuiltinGroups'];
   editingId: string | null;
   name: string;
   description: string;
@@ -295,7 +333,7 @@ export function createEmptyTemplateItem(kind: DialoguePresetItemKind = 'prompt')
     kind,
     text: '',
     enabled: true,
-    showInDialogue: kind !== 'prompt',
+    showInDialogue: isScenePresetItem(kind),
     customKey: '',
     customValueKind: 'text',
     customDescription: '',
@@ -315,12 +353,18 @@ export function createTemplateEditorDraft(source?: ImportedDialoguePreset | null
   }
   return {
     editingId: source.id,
+    defaultSampling: source.defaultSampling,
+    defaultDialogueMode: source.defaultDialogueMode,
+    defaultStoryAutoContinue: source.defaultStoryAutoContinue,
+    defaultGuardrailsEnabled: source.defaultGuardrailsEnabled,
+    defaultBuiltinGroups: source.defaultBuiltinGroups,
     name: source.name,
     description: source.description ?? '',
     items: source.items.map(item => ({
       id: item.id,
       title: item.title,
       kind: item.kind,
+      ...(item.channelScope ? { channelScope: item.channelScope } : {}),
       text: item.text,
       enabled: item.enabled,
       showInDialogue: item.showInDialogue,
@@ -337,6 +381,10 @@ export function validateTemplateEditorDraft(draft: TemplateEditorDraft): Templat
   const issues: TemplateEditorIssue[] = [];
   if (!draft.name.trim()) {
     issues.push({ field: 'name', message: '请填写预设模板名称。' });
+  }
+  const enabledRecency = draft.items.filter(item => item.kind === 'recency' && item.enabled);
+  if (enabledRecency.map(item => item.text.trim()).join('\n').length > 400 && enabledRecency[0]) {
+    issues.push({ field: `item:${enabledRecency[0].id}:text`, message: '启用的临场提醒合计最多 400 字。' });
   }
   const seenKeys = new Set<string>();
   const seenOpenTags = new Set<string>();
@@ -396,13 +444,19 @@ export function templateDraftToInput(draft: TemplateEditorDraft): ManualDialogue
   return {
     name: draft.name.trim(),
     description: draft.description.trim(),
+    ...(draft.defaultSampling ? { defaultSampling: draft.defaultSampling } : {}),
+    ...(draft.defaultDialogueMode ? { defaultDialogueMode: draft.defaultDialogueMode } : {}),
+    ...(draft.defaultStoryAutoContinue === undefined ? {} : { defaultStoryAutoContinue: draft.defaultStoryAutoContinue }),
+    ...(draft.defaultGuardrailsEnabled === undefined ? {} : { defaultGuardrailsEnabled: draft.defaultGuardrailsEnabled }),
+    ...(draft.defaultBuiltinGroups ? { defaultBuiltinGroups: draft.defaultBuiltinGroups } : {}),
     items: draft.items.map(item => ({
       id: item.id,
       title: item.title.trim(),
       kind: item.kind,
+      ...(item.channelScope ? { channelScope: item.channelScope } : {}),
       text: item.text.trim(),
       enabled: item.enabled,
-      showInDialogue: item.kind !== 'prompt',
+      showInDialogue: isScenePresetItem(item.kind) && item.showInDialogue,
       ...(item.kind === 'custom_scene'
         ? {
             customSchema: {

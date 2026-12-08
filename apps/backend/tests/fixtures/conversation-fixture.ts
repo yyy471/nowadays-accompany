@@ -145,6 +145,15 @@ export function createFixture(
   return createFixtureWithModel(new ScriptedChatModel(scripts), options);
 }
 
+/** 显式进入现场，供需要异步画面演出的主动分享用例。 */
+export function setFaceToFace({ app, roleId, windowId }: Pick<Fixture, "app" | "roleId" | "windowId">): void {
+  const { state, version } = app.conversation.getWindowSceneState(roleId, windowId);
+  app.conversation.updateWindowSceneState(roleId, windowId, {
+    state: { ...state, contactPresence: "face_to_face" },
+    expectedVersion: version,
+  });
+}
+
 export function addBinding(
   fixture: Fixture,
   capability: BindingCapability,

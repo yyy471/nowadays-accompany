@@ -8,6 +8,7 @@ import type {
   FailedReplyView,
   LatestTurnCapability,
   MessageAttachmentView,
+  MessageChannel,
   MessageReferenceInput,
   MessageView,
   SceneTaskView,
@@ -53,6 +54,7 @@ export function submitMessageBody(input: {
   content: string;
   submissionId: string;
   sourcePlatform?: string;
+  channel?: MessageChannel;
   replyToMessageId?: string | null;
   attachmentIds?: readonly string[];
   references?: readonly MessageReferenceInput[];
@@ -60,6 +62,7 @@ export function submitMessageBody(input: {
   content: string;
   submissionId: string;
   source: string;
+  channel?: MessageChannel;
   replyToMessageId?: string;
   attachmentIds?: string[];
   references?: MessageReferenceInput[];
@@ -68,6 +71,7 @@ export function submitMessageBody(input: {
     content: input.content,
     submissionId: input.submissionId,
     source: input.sourcePlatform ?? 'nowadays',
+    ...(input.channel === 'phone' ? { channel: input.channel } : {}),
     ...(input.replyToMessageId ? { replyToMessageId: input.replyToMessageId } : {}),
     ...(input.attachmentIds?.length ? { attachmentIds: [...input.attachmentIds] } : {}),
     ...(input.references?.length ? { references: [...input.references] } : {})
@@ -79,6 +83,7 @@ export type SessionEventReason = 'load' | 'send' | 'retryReply' | 'storyContinue
 
 export interface SessionEvent {
   reason: SessionEventReason;
+  channel?: MessageChannel;
   /** 本次事件新增或推进到的演出行。 */
   row?: PerfRow;
   /** 需要提示的错误摘要（提交、过场图或连接）。 */
@@ -99,6 +104,13 @@ export interface StoryRetryState {
 
 export interface ConversationSnapshot extends PerformanceSnapshot {
   pendingStage?: string;
+  phoneMessages?: PerfRow[];
+  phonePending?: boolean;
+  phoneLiveText?: string;
+  phoneHasOlder?: boolean;
+  phoneLoadingOlder?: boolean;
+  phoneError?: string | null;
+  phoneFailed?: boolean;
   pendingReceipt?: string;
   roleId: string;
   sceneImagesAvailable: boolean;
@@ -137,11 +149,17 @@ export interface ConversationSnapshot extends PerformanceSnapshot {
   latestTurn: LatestTurnView | null;
   /** DL-210：场景账本读取代际；窗口切换与回复收尾后递增。 */
   sceneStateRevision: number;
+  /** DL-235：窗口内尚无真实用户消息、非开场白助手回复及在途执行时允许切换开场白。 */
+  canSwitchOpening: boolean;
+  /** 当前窗口激活的开场白正文（仅当窗口仅有开场白时非空）。 */
+  activeOpeningContent: string | null;
 }
 
 export type SubmissionKind = 'send' | 'retry' | 'story';
 
 export interface PendingReply {
+  phoneText?: string;
+  channel?: MessageChannel;
   stage?: string;
   receiptSummary?: string;
   submissionKind: SubmissionKind | null;
@@ -166,6 +184,9 @@ export interface PendingReply {
 }
 
 export interface SessionState {
+  phoneBefore?: number | null;
+  phoneLoading?: boolean;
+  phoneError?: string | null;
   windows: WindowView[];
   windowId: string | null;
   loading: boolean;
@@ -217,10 +238,13 @@ export interface SessionState {
   locallyDeletedMessageIds: Set<string>;
   /** DL-210：场景账本读取代际；窗口切换与回复收尾后递增，弹窗据此重读。 */
   sceneStateRevision: number;
+  /** DL-235：权威服务端开场白锁定状态（含软删墓碑与故事续写记录）。 */
+  openingLocked: boolean;
 }
 
 /** 同一窗口的原提交记录，用于去重与快照确认。 */
 export interface SubmissionRecord {
+  channel?: MessageChannel;
   content: string;
   submissionId: string;
   startCursor: number;
@@ -288,7 +312,8 @@ export function createEmptyState(): SessionState {
     confirmedDraft: null,
     latestTurn: null,
     locallyDeletedMessageIds: new Set(),
-    sceneStateRevision: 0
+    sceneStateRevision: 0,
+    openingLocked: false
   };
 }
 

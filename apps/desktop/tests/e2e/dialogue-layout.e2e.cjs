@@ -13,6 +13,21 @@ const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'dialogue-layout-'));
 const date = '2026-11-09T10:00:00.000Z';
 const roles = [{ roleId: 'a', displayName: '甲角色', status: 'ready', defaultWindowId: 'w1' }, { roleId: 'b', displayName: '乙角色', status: 'ready', defaultWindowId: 'w1' }];
 const streams = new Set(), requests = [];
+const phonePosts = [];
+let phoneStreamId = 100;
+const phoneRecord = (id, sender, content, sequence, submissionId = null) => ({
+  messageId: id, windowId: 'w1', sender, content, sequence, channel: 'phone', status: 'completed',
+  sourcePlatform: 'nowadays', submissionId, createdAt: date, updatedAt: date,
+});
+const phoneRows = [phoneRecord('phone-history', 'assistant', '已有的短信历史。', 5)];
+function phoneEvent(payload) {
+  const streamEventId = ++phoneStreamId;
+  for (const stream of streams) stream.write(`id: ${streamEventId}
+event: execution
+data: ${JSON.stringify({ ...payload, streamEventId })}
+
+`);
+}
 let rolesOffline = true;
 let wardrobeWaiters = [];
 let resumeResponse;
@@ -191,7 +206,18 @@ const server = http.createServer((req, res) => {
   if (p.endsWith('/state')) return json(res, { state: {}, stateVersion: 1, updatedAt: date });
   if (p === '/v1/roles/a/activity/resume') { resumeResponse = res; return; }
   if (p.endsWith('/messages') && req.method === 'POST') {
-    return json(res, { error: { code: 'ROLE_ACTIVITY_STOPPED', message: '角色活动已停止，请先恢复活动' } }, 409);
+    return withJsonBody(req, body => {
+      if (p === '/v1/roles/a/windows/w1/messages' && body.channel === 'phone') {
+        const sequence = phoneRows.at(-1).sequence + 1;
+        const message = phoneRecord(`phone-user-${sequence}`, 'user', body.content, sequence, body.submissionId);
+        phoneRows.push(message);
+        phonePosts.push(message);
+        json(res, { message, duplicate: false, decisionScheduled: true }, 201);
+        phoneEvent({ type: 'execution_started', executionId: `phone-execution-${sequence}`, triggerType: 'user_message', messageIds: [message.messageId] });
+        return;
+      }
+      return json(res, { error: { code: 'ROLE_ACTIVITY_STOPPED', message: '角色活动已停止，请先恢复活动' } }, 409);
+    });
   }
   if (p.endsWith('/voice')) return json(res, { voice: null });
   if (p.endsWith('/windows/w1/scene-state')) {
@@ -268,6 +294,8 @@ const server = http.createServer((req, res) => {
     });
   }
   if (p === '/v1/roles/a/windows/w1/messages') {
+    const channel = new URL(req.url, 'http://127.0.0.1').searchParams.get('channel');
+    if (channel === 'phone') return json(res, { items: phoneRows, segments: [], sceneImages: [], nextAfter: null, nextBefore: null, activeReply: null, cursor: phoneStreamId });
     const replyDate = '2026-11-09T11:01:00.000Z';
     const legacy = '她叉腰笑道：“上午先从书架找来那本**旧书**。”';
     const replyLines = [
@@ -297,7 +325,7 @@ const server = http.createServer((req, res) => {
       layerMode: 'full_scene', startSegmentId: 'history-0', endSegmentId: 'history-1',
       result: { assetId: 'saved-scene' }, createdAt: replyDate, updatedAt: replyDate,
     }];
-    return json(res, { items, segments, sceneImages, nextAfter: null, nextBefore: null, activeReply: null, cursor: 0 });
+    return json(res, { items: channel === 'scene' ? items : [...items, ...phoneRows], segments, sceneImages, nextAfter: null, nextBefore: null, activeReply: null, cursor: 0 });
   }
   if (p.endsWith('/messages')) return json(res, { items: [{ messageId: 'm1', windowId: p.includes('/w2/') ? 'w2' : 'w1', sender: 'user', content: '一条历史消息', sequence: 1, status: 'completed', sourcePlatform: 'nowadays', submissionId: null, createdAt: date, updatedAt: date }], segments: [], sceneImages: [], nextAfter: null, nextBefore: null, activeReply: null, cursor: 0 });
   return json(res, { error: { message: '测试接口未配置' } }, 404);
@@ -630,6 +658,68 @@ async function verifyVoiceFeedback() {
   }
   assert.equal(requests.filter(p => p === prefetchedSpeechPath).length, 1, '手动点播应合并尚未完成的预取');
 }
+async function verifyPhoneChannel() {
+  const opener = '.dialogue-phone-trigger button';
+  const panel = '.dialogue-phone';
+  const editor = `${panel} textarea`;
+  const write = text => ev(`(() => {
+    const input = document.querySelector(${JSON.stringify(editor)});
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, ${JSON.stringify(text)});
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  const open = () => ev(`document.querySelector('${opener}').click()`);
+  const send = () => ev(`document.querySelector('${panel} button[type=submit]').click()`);
+  assert.equal(await ev(`document.querySelector('${opener}').getAttribute('aria-label')`), '手机');
+  assert.equal(await ev("document.querySelector('.dialogue-chat').textContent.includes('已有的短信历史')"), false);
+  await open();
+  await until(() => ev("document.querySelector('.dialogue-phone-log')?.textContent.includes('已有的短信历史')"));
+  await write('保留的手机草稿');
+  await pressKey('Escape', 27);
+  await until(() => ev(`!document.querySelector('${panel}')`));
+  assert.equal(await ev(`document.activeElement === document.querySelector('${opener}')`), true, '关闭手机应恢复入口焦点');
+  await open();
+  await until(() => ev(`document.querySelector('${editor}')?.value === '保留的手机草稿'`));
+  const portrait = await ev(`(() => {
+    const panel = document.querySelector('.dialogue-phone');
+    const style = getComputedStyle(panel.parentElement);
+    return { width: panel.offsetWidth, height: panel.offsetHeight, blur: style.backdropFilter,
+      search: Boolean(panel.querySelector('.ui-input[type=search]')),
+      symmetricSearch: (() => {
+        const area = panel.getBoundingClientRect();
+        const search = panel.querySelector('.dialogue-phone-search').getBoundingClientRect();
+        return search.left > area.left && search.right < area.right && Math.abs((search.left - area.left) - (area.right - search.right)) < 2;
+      })(), quote: Boolean(panel.querySelector('.btn[aria-label="引用此短信"]')) };
+  })()`);
+  assert.ok(portrait.width <= 400 && portrait.height > portrait.width, JSON.stringify(portrait));
+  assert.match(portrait.blur, /blur\(9px\)/);
+  assert.ok(portrait.search && portrait.quote && portrait.symmetricSearch);
+  await until(() => ev(`Number(getComputedStyle(document.querySelector('${panel}')).opacity) >= .99`));
+  await shot('phone.png');
+  await write('第一条手机消息');
+  await send();
+  await until(() => phonePosts.length === 1);
+  await until(() => ev(`document.querySelector('${editor}')?.value === '' && document.querySelector('.dialogue-phone-log').textContent.includes('正在等待短信回复')`));
+  await write('生成中仍可发送的第二条');
+  await send();
+  await until(() => phonePosts.length === 2);
+  assert.equal(phonePosts[1].content, '生成中仍可发送的第二条');
+  const first = phonePosts[0], second = phonePosts[1];
+  phoneEvent({ type: 'execution_superseded', executionId: `phone-execution-${first.sequence}` });
+  await pressKey('Escape', 27);
+  await until(() => ev(`!document.querySelector('${panel}')`));
+  const reply = phoneRecord('phone-new-reply', 'assistant', '只在手机中的回复。', second.sequence + 1);
+  phoneRows.push(reply);
+  phoneEvent({ type: 'message_delta', executionId: `phone-execution-${second.sequence}`, channel: 'phone', delta: reply.content });
+  phoneEvent({ type: 'message_completed', executionId: `phone-execution-${second.sequence}`, replyMessageId: reply.messageId, phoneMessage: reply });
+  await until(() => ev(`document.querySelector('${opener}').getAttribute('aria-label').includes('1 条未读')`));
+  assert.equal(await ev("document.querySelector('.dialogue-chat').textContent.includes('只在手机中的回复')"), false);
+  await open();
+  await until(() => ev("document.querySelector('.dialogue-phone-log')?.textContent.includes('只在手机中的回复')"));
+  await pressKey('Escape', 27);
+  await until(() => ev(`!document.querySelector('${panel}')`));
+  assert.equal(await ev(`document.querySelector('${opener}').getAttribute('aria-label')`), '手机');
+}
+
 async function run() {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const env = { ...process.env, NOWADAYS_BACKEND_URL: `http://127.0.0.1:${server.address().port}`, NOWADAYS_APP_ROOT: path.join(temp, 'data'), NOWADAYS_SKIP_ROLE_PICKER: '1' }; delete env.ELECTRON_RUN_AS_NODE;
@@ -795,6 +885,7 @@ async function run() {
   assert.ok(repeatLocation.sequence > firstLocation.sequence, '再次定位同一条消息应重新反馈');
   await cmd('Emulation.setEmulatedMedia', { features: [] });
   const stoppedMessageHeight = await verifyResumeActivity();
+  await verifyPhoneChannel();
   await ev("document.querySelector('.dialogue-role-switch button').focus()");
   await pressKey('Enter', 13);
   await until(() => ev("document.activeElement.matches('.dialogue-role-switch [role=menuitemradio][aria-checked=true]')"));
@@ -820,7 +911,7 @@ async function run() {
   await until(() => ev("[...document.querySelectorAll('.ui-menu-item')].some(x=>x.textContent.includes('设置'))"));
   await ev("[...document.querySelectorAll('.ui-menu-item')].find(x=>x.textContent.includes('设置')).click()");
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='settings'"));
-  assert.deepEqual(errors, []); console.log(JSON.stringify({ stoppedMessageHeight, windowSizes: [...layouts.keys()], dockPreference: true, otherPagesKeepDock: true, historyFocus: true, historyLocation: true, voiceFeedback: true, roleSwitch: true, windowSwitch: true, mobile: true, settingsMenu: true, errors }, null, 2));
+  assert.deepEqual(errors, []); console.log(JSON.stringify({ stoppedMessageHeight, windowSizes: [...layouts.keys()], dockPreference: true, otherPagesKeepDock: true, historyFocus: true, historyLocation: true, voiceFeedback: true, phoneChannel: true, roleSwitch: true, windowSwitch: true, mobile: true, settingsMenu: true, errors }, null, 2));
 }
 run().catch(error => { console.error(error, logs.slice(-1000)); process.exitCode = 1; }).finally(async () => {
   try { if (ws?.readyState === 1) { ws.send(JSON.stringify({ id: 99999, method: 'Browser.close' })); ws.close(); } } catch {}

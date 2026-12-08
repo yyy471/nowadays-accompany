@@ -13,6 +13,8 @@ import type {
   ResourceModelTestBody,
   PutBindingsBody,
   PutStateBody,
+  PutWindowOpeningGreetingBody,
+  PutWindowStageBody,
   SubmitMessageBody,
   StoryContinueBody,
   StoryContinueRetryBody,
@@ -31,7 +33,7 @@ import type {
   UpdateWindowSceneStateBody,
 } from "./schemas.js";
 import { systemDialoguePresetSummary } from "../domain/dialogue-preset.js";
-import { readJsonBody, readOptionalJsonBody } from "./body.js";
+import { readJsonBody, readMultipartForm, readOptionalJsonBody } from "./body.js";
 import { HttpError, type JsonResponse } from "./errors.js";
 import type { Router } from "./router.js";
 import type { AppearanceService } from "../application/media/appearance-service.js";
@@ -48,6 +50,11 @@ import type { MessageService } from "../application/conversation/message-service
 import type { ModelService } from "../application/resources/model-service.js";
 import type { ResourceService } from "../application/resources/resource-service.js";
 import type { RoleService } from "../application/role/role-service.js";
+import type {
+  RoleCardCommitInput,
+  RoleCardService,
+} from "../application/role/role-card-service.js";
+import type { RoleCardUploadFile } from "../application/role/role-card-importer.js";
 import type { SceneImageService } from "../application/media/scene-image-service.js";
 import type { ImageServiceService } from "../application/media/image-service.js";
 import type { SceneImageSettingsService } from "../application/media/scene-image-settings.js";
@@ -94,6 +101,8 @@ import {
   modelServiceTestBodySchema,
   putBindingsSchema,
   putStateSchema,
+  putWindowOpeningGreetingBodySchema,
+  putWindowStageBodySchema,
   resourceModelTestSchema,
   retryReplySchema,
   submitMessageSchema,
@@ -143,6 +152,7 @@ export interface ApiServices {
   /** DL-209：出站代理策略（auto／manual／off）。 */
   networkProxySettings: NetworkProxySettingsService;
   modelServices: ModelService;
+  roleCards: RoleCardService;
   conversation: ConversationService;
   autonomy: AutonomyService;
   appearance: AppearanceService;
@@ -334,6 +344,44 @@ export function registerApiRoutes(
     body: { status: "ok", version },
   }));
 
+  router.add("POST", "/v1/role-cards/parse", async ({ request }): Promise<JsonResponse> => {
+    const files = await readRoleCardParseFiles(request);
+    return { status: 200, body: await services.roleCards.parseFiles(files) };
+  });
+
+  router.add("POST", "/v1/role-cards/assist-normalize", async ({ request, response }): Promise<JsonResponse> => {
+    const body = await readJsonBody(request, 4 * 1024 * 1024);
+    const controller = new AbortController();
+    const onAbort = (): void => {
+      if (!response.writableEnded) controller.abort();
+    };
+    response.once("close", onAbort);
+    try {
+      return {
+        status: 200,
+        body: await services.roleCards.assistNormalize(body, controller.signal),
+      };
+    } finally {
+      response.off("close", onAbort);
+    }
+  });
+
+  router.add("POST", "/v1/roles/import-card", async ({ request }): Promise<JsonResponse> => {
+    const commitInput = await readRoleCardCommitRequest(request);
+    return {
+      status: 201,
+      body: await services.roleCards.importNewRole(commitInput),
+    };
+  });
+
+  router.add("POST", "/v1/roles/:roleId/import-card", async ({ request, params }): Promise<JsonResponse> => {
+    const commitInput = await readRoleCardCommitRequest(request);
+    return {
+      status: 200,
+      body: await services.roleCards.reimportExistingRole(params.roleId ?? "", commitInput),
+    };
+  });
+
   router.add("GET", "/v1/roles", (): JsonResponse => ({
     status: 200,
     body: { items: services.roles.listRoles() },
@@ -342,7 +390,7 @@ export function registerApiRoutes(
   router.add("POST", "/v1/roles", async ({ request }): Promise<JsonResponse> => {
     const body = parseBody<CreateRoleBody>(
       createRoleSchema,
-      await readJsonBody(request),
+      await readJsonBody(request, 24 * 1024 * 1024),
     );
     return {
       status: 201,
@@ -407,7 +455,7 @@ export function registerApiRoutes(
     async ({ request, params }): Promise<JsonResponse> => {
       const body = parseBody<UpdateDefinitionBody>(
         updateDefinitionSchema,
-        await readJsonBody(request),
+        await readJsonBody(request, 24 * 1024 * 1024),
       );
       return {
         status: 200,
@@ -623,6 +671,52 @@ export function registerApiRoutes(
   );
 
   router.add(
+    "PUT",
+    "/v1/roles/:roleId/windows/:windowId/stage",
+    async ({ request, params }): Promise<JsonResponse> => {
+      const body = parseBody<PutWindowStageBody>(
+        putWindowStageBodySchema,
+        await readJsonBody(request),
+      );
+      return {
+        status: 200,
+        body: services.conversation.setWindowStage(
+          params.roleId ?? "",
+          params.windowId ?? "",
+          {
+            stageId: body.stageId,
+            ...(body.stageLocked === undefined ? {} : { stageLocked: body.stageLocked }),
+            ...(body.expectedVersion === undefined ? {} : { expectedVersion: body.expectedVersion }),
+          },
+        ),
+      };
+    },
+  );
+
+  router.add(
+    "PUT",
+    "/v1/roles/:roleId/windows/:windowId/opening-greeting",
+    async ({ request, params }): Promise<JsonResponse> => {
+      const body = parseBody<PutWindowOpeningGreetingBody>(
+        putWindowOpeningGreetingBodySchema,
+        await readJsonBody(request),
+      );
+      return {
+        status: 200,
+        body: services.conversation.putWindowOpeningGreeting(
+          params.roleId ?? "",
+          params.windowId ?? "",
+          {
+            ...(body.greetingId === undefined ? {} : { greetingId: body.greetingId }),
+            ...(body.content === undefined ? {} : { content: body.content }),
+            ...(body.stageId === undefined ? {} : { stageId: body.stageId }),
+          },
+        ),
+      };
+    },
+  );
+
+  router.add(
     "POST",
     "/v1/roles/:roleId/windows/:windowId/story-continue",
     async ({ request, params }): Promise<JsonResponse> => {
@@ -701,6 +795,7 @@ export function registerApiRoutes(
         content: body.content ?? "",
         submissionId: body.submissionId,
         sourcePlatform: body.source ?? "nowadays",
+        ...(body.channel === undefined ? {} : { channel: body.channel }),
         ...(body.attachmentIds === undefined
           ? {}
           : { attachmentIds: body.attachmentIds }),
@@ -786,6 +881,10 @@ export function registerApiRoutes(
         max: 200,
         defaultValue: 50,
       });
+      const channel = url.searchParams.get("channel");
+      if (channel !== null && channel !== "scene" && channel !== "phone") {
+        throw new AppError(400, "MESSAGE_CHANNEL_INVALID", "消息渠道无效");
+      }
       const filterRaw = url.searchParams.get("attachmentFilter");
       const attachmentFilter =
         filterRaw === null
@@ -800,6 +899,7 @@ export function registerApiRoutes(
           limit,
           before,
           attachmentFilter,
+          channel ?? undefined,
         ),
       };
     },
@@ -1756,4 +1856,195 @@ function pausedRoleIdsFromError(error: unknown): string[] {
   return Array.isArray(ids)
     ? ids.filter((id): id is string => typeof id === "string")
     : [];
+}
+
+const MAX_CARD_TEXT_FILE_BYTES = 24 * 1024 * 1024;
+const MAX_CARD_PNG_FILE_BYTES = 32 * 1024 * 1024;
+
+function validateRoleCardUploadSizes(files: readonly RoleCardUploadFile[]): void {
+  for (const file of files) {
+    const isPng =
+      file.fileName.toLowerCase().endsWith(".png") ||
+      (file.data.length >= 8 &&
+        file.data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])));
+    const limit = isPng ? MAX_CARD_PNG_FILE_BYTES : MAX_CARD_TEXT_FILE_BYTES;
+    if (file.data.length > limit) {
+      throw new HttpError(
+        413,
+        "PAYLOAD_TOO_LARGE",
+        `角色卡文件「${file.fileName}」超过体积上限`,
+      );
+    }
+  }
+}
+
+async function readRoleCardParseFiles(
+  request: import("node:http").IncomingMessage,
+): Promise<RoleCardUploadFile[]> {
+  const contentType = String(request.headers["content-type"] ?? "").toLowerCase();
+  if (contentType.startsWith("multipart/form-data")) {
+    const form = await readMultipartForm(request);
+    const collected = [
+      ...(form.files.get("files") ?? []),
+      ...(form.files.get("file") ?? []),
+    ];
+    const files: RoleCardUploadFile[] = collected.map((f) => ({
+      fileName: f.fileName,
+      data: f.data,
+    }));
+    validateRoleCardUploadSizes(files);
+    return files;
+  }
+
+  const body = await readJsonBody(request, MAX_CARD_TEXT_FILE_BYTES);
+  if (body && typeof body === "object" && !Array.isArray(body)) {
+    const obj = body as Record<string, unknown>;
+    if (Array.isArray(obj.files)) {
+      const files: RoleCardUploadFile[] = [];
+      for (const item of obj.files) {
+        if (
+          item &&
+          typeof item === "object" &&
+          typeof (item as { fileName?: unknown }).fileName === "string" &&
+          typeof (item as { content?: unknown }).content === "string"
+        ) {
+          files.push({
+            fileName: (item as { fileName: string }).fileName,
+            data: Buffer.from((item as { content: string }).content, "utf8"),
+          });
+        }
+      }
+      validateRoleCardUploadSizes(files);
+      return files;
+    }
+    if (typeof obj.fileName === "string" && typeof obj.content === "string") {
+      const files = [{ fileName: obj.fileName, data: Buffer.from(obj.content, "utf8") }];
+      validateRoleCardUploadSizes(files);
+      return files;
+    }
+    return [{ fileName: "card.json", data: Buffer.from(JSON.stringify(obj), "utf8") }];
+  }
+  throw new HttpError(400, "INVALID_REQUEST_BODY", "请上传角色卡文件或提交合法 JSON");
+}
+
+function parseOptionalJsonField(raw: string | undefined, fieldName: string): unknown {
+  if (raw === undefined || raw.trim() === "") return undefined;
+  try {
+    return JSON.parse(raw) as unknown;
+  } catch {
+    throw new HttpError(400, "INVALID_REQUEST_BODY", `字段 ${fieldName} 不是合法 JSON`);
+  }
+}
+
+function parseOptionalBoolField(raw: string | undefined): boolean | undefined {
+  if (raw === undefined || raw.trim() === "") return undefined;
+  const lowered = raw.trim().toLowerCase();
+  if (lowered === "true" || lowered === "1") return true;
+  if (lowered === "false" || lowered === "0") return false;
+  return undefined;
+}
+
+async function readRoleCardCommitRequest(
+  request: import("node:http").IncomingMessage,
+): Promise<RoleCardCommitInput> {
+  const contentType = String(request.headers["content-type"] ?? "").toLowerCase();
+  if (contentType.startsWith("multipart/form-data")) {
+    const form = await readMultipartForm(request);
+    const collected = [
+      ...(form.files.get("files") ?? []),
+      ...(form.files.get("file") ?? []),
+    ];
+    const files: RoleCardUploadFile[] = collected.map((f) => ({
+      fileName: f.fileName,
+      data: f.data,
+    }));
+    const portraitParts = form.files.get("portrait") ?? [];
+    const portraitFile = portraitParts[0]
+      ? { fileName: portraitParts[0].fileName, data: portraitParts[0].data }
+      : undefined;
+    validateRoleCardUploadSizes(portraitFile ? [...files, portraitFile] : files);
+
+    const rawPayload = parseOptionalJsonField(form.fields.get("payload"), "payload");
+    const payloadObj =
+      rawPayload && typeof rawPayload === "object" && !Array.isArray(rawPayload)
+        ? (rawPayload as Record<string, unknown>)
+        : undefined;
+    const rawStageCardSet =
+      parseOptionalJsonField(form.fields.get("stageCardSet"), "stageCardSet") ??
+      (payloadObj && "stageCardSet" in payloadObj ? payloadObj.stageCardSet : payloadObj);
+    const rawWorldbooks =
+      parseOptionalJsonField(form.fields.get("worldbooks"), "worldbooks") ??
+      (payloadObj && "worldbooks" in payloadObj ? payloadObj.worldbooks : undefined);
+    const displayNameField =
+      form.fields.get("displayName") ??
+      (typeof payloadObj?.displayName === "string" ? payloadObj.displayName : undefined);
+    const bioField =
+      form.fields.get("bio") ??
+      (typeof payloadObj?.bio === "string" ? payloadObj.bio : undefined);
+    const importWorldbook =
+      parseOptionalBoolField(form.fields.get("importWorldbook")) ??
+      (typeof payloadObj?.importWorldbook === "boolean" ? payloadObj.importWorldbook : undefined);
+    const usePngPortrait =
+      parseOptionalBoolField(form.fields.get("usePngPortrait")) ??
+      (typeof payloadObj?.usePngPortrait === "boolean" ? payloadObj.usePngPortrait : undefined);
+    const revRaw = form.fields.get("expectedRevision");
+    const revNum =
+      revRaw !== undefined && revRaw.trim() !== ""
+        ? Number(revRaw)
+        : typeof payloadObj?.expectedRevision === "number"
+          ? payloadObj.expectedRevision
+          : undefined;
+    return {
+      ...(files.length > 0 ? { files } : {}),
+      ...(portraitFile ? { portrait: portraitFile } : {}),
+      ...(rawStageCardSet === undefined ? {} : { stageCardSet: rawStageCardSet }),
+      ...(rawWorldbooks === undefined ? {} : { worldbooks: rawWorldbooks }),
+      ...(displayNameField !== undefined ? { displayName: displayNameField } : {}),
+      ...(bioField !== undefined ? { bio: bioField } : {}),
+      ...(importWorldbook !== undefined ? { importWorldbook } : {}),
+      ...(usePngPortrait !== undefined ? { usePngPortrait } : {}),
+      ...(revNum !== undefined && Number.isInteger(revNum) && revNum >= 1
+        ? { expectedRevision: revNum }
+        : {}),
+    };
+  }
+
+  const body = await readJsonBody(request, MAX_CARD_TEXT_FILE_BYTES);
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new HttpError(400, "INVALID_REQUEST_BODY", "角色卡导入请求体须为 JSON 对象");
+  }
+  const obj = body as Record<string, unknown>;
+  const files: RoleCardUploadFile[] = [];
+  if (Array.isArray(obj.files)) {
+    for (const item of obj.files) {
+      if (
+        item &&
+        typeof item === "object" &&
+        typeof (item as { fileName?: unknown }).fileName === "string" &&
+        typeof (item as { content?: unknown }).content === "string"
+      ) {
+        files.push({
+          fileName: (item as { fileName: string }).fileName,
+          data: Buffer.from((item as { content: string }).content, "utf8"),
+        });
+      }
+    }
+  } else if (typeof obj.fileName === "string" && typeof obj.content === "string") {
+    files.push({ fileName: obj.fileName, data: Buffer.from(obj.content, "utf8") });
+  } else if (obj.stageCardSet === undefined) {
+    files.push({ fileName: "card.json", data: Buffer.from(JSON.stringify(obj), "utf8") });
+  }
+  validateRoleCardUploadSizes(files);
+  return {
+    ...(files.length > 0 ? { files } : {}),
+    ...(obj.stageCardSet === undefined ? {} : { stageCardSet: obj.stageCardSet }),
+    ...(obj.worldbooks === undefined ? {} : { worldbooks: obj.worldbooks }),
+    ...(typeof obj.displayName === "string" ? { displayName: obj.displayName } : {}),
+    ...(typeof obj.bio === "string" ? { bio: obj.bio } : {}),
+    ...(typeof obj.importWorldbook === "boolean" ? { importWorldbook: obj.importWorldbook } : {}),
+    ...(typeof obj.usePngPortrait === "boolean" ? { usePngPortrait: obj.usePngPortrait } : {}),
+    ...(typeof obj.expectedRevision === "number" && Number.isInteger(obj.expectedRevision)
+      ? { expectedRevision: obj.expectedRevision }
+      : {}),
+  };
 }

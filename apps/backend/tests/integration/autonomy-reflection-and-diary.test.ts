@@ -231,8 +231,9 @@ test("DL-225 晚间回顾、Layer 4 材料边界及日记 append/rewrite 全链�
             yield {
               type: "tool_call",
               callId: "call-diary-append",
-              name: "diary_write",
+              name: "memory_write",
               arguments: {
+                action: "diary",
                 mode: "append",
                 diaryId: match![1],
                 content: "夜里安静下来，把白天没来得及写完的事补进同一篇日记。",
@@ -361,8 +362,9 @@ test("DL-225 晚间回顾注入今日事件且支持 diary_write(rewrite)，并�
           yield {
             type: "tool_call",
             callId: "call-diary-rewrite",
-            name: "diary_write",
+            name: "memory_write",
             arguments: {
+              action: "diary",
               mode: "rewrite",
               diaryId: match![1],
               content: "# 2026-11-08 晚间整理稿\n今天重写了全天的心情记录，只留下最重要的片段。",

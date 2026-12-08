@@ -10,15 +10,22 @@ import {
   defaultBuiltinGroupsForMode,
   readRoleDialoguePresetConfig,
   readWindowDialoguePreset,
+  resolveEffectiveRolePreset,
+  validateRecencyBudget,
   SYSTEM_DIALOGUE_PRESET_ID,
   SYSTEM_DIALOGUE_PRESET_NAME,
   type BuiltinSceneGroupKey,
+  type GuardrailRulesConfig,
   type ImportedDialoguePreset,
+  type InteriorityMode,
+  type NarrationPov,
+  type ReplyPacing,
   type RoleBuiltinGroupsConfig,
   type RoleDialoguePresetConfig,
   type RolePresetItemOverride,
   type SystemDialoguePresetDetails,
 } from "../../domain/dialogue-preset.js";
+import type { ModelSamplingParams } from "../../domain/model.js";
 import { AppError } from "../../domain/errors.js";
 import { loadDialoguePreset } from "../conversation/dialogue-preset-store.js";
 
@@ -30,6 +37,20 @@ export interface SaveRoleDialoguePresetInput {
   dialogueMode?: "chat" | "story" | undefined;
   storyAutoContinue?: boolean | undefined;
   guardrailsEnabled?: boolean | undefined;
+  narrationPov?: NarrationPov | undefined;
+  interiority?: InteriorityMode | undefined;
+  replyPacing?: ReplyPacing | undefined;
+  stripThinkingTags?: boolean | undefined;
+  sampling?: ModelSamplingParams | null | undefined;
+  guardrailRules?:
+    | {
+        spatialContinuity?: boolean | undefined;
+        antiOmniscience?: boolean | undefined;
+        antiRepetition?: boolean | undefined;
+        emotionalDrive?: boolean | undefined;
+        attireAndStageBoundary?: boolean | undefined;
+      }
+    | undefined;
   /** 若由老式窗口设置映射传入，布尔值直接设置 7 个内置分组启用态；null 恢复跟随对话模式。 */
   legacySceneLedgerEnabled?: boolean | null | undefined;
   builtinGroups?: RoleBuiltinGroupsConfig | undefined;
@@ -249,7 +270,6 @@ export class RoleDialoguePresetStore {
       let nextTemplateVersion = current.templateVersion;
       let nextSnapshot = current.presetSnapshot;
       let nextOverrides = current.itemOverrides.map((entry) => ({ ...entry }));
-      let templateForDefaults: ImportedDialoguePreset | null = null;
 
       if (input.presetSnapshotOverride !== undefined) {
         if (input.presetSnapshotOverride === null) {
@@ -259,7 +279,6 @@ export class RoleDialoguePresetStore {
           nextTemplateVersion = 1;
           nextSnapshot = null;
         } else {
-          templateForDefaults = input.presetSnapshotOverride;
           nextPresetId = input.presetSnapshotOverride.id;
           nextPresetName = input.presetSnapshotOverride.name;
           nextSourceKind = input.presetSnapshotOverride.sourceKind;
@@ -281,7 +300,6 @@ export class RoleDialoguePresetStore {
           if (loaded === null) {
             throw new AppError(404, "DIALOGUE_PRESET_NOT_FOUND", "所选对话预设模板不存在。");
           }
-          templateForDefaults = loaded;
           nextPresetId = loaded.id;
           nextPresetName = loaded.name;
           nextSourceKind = loaded.sourceKind;
@@ -319,7 +337,7 @@ export class RoleDialoguePresetStore {
             ),
         );
         const showInDialogue =
-          matchedItem.kind === "prompt"
+          matchedItem.kind === "prompt" || matchedItem.kind === "recency"
             ? false
             : (input.toggleItem.showInDialogue ?? matchedItem.showInDialogue);
         if (
@@ -340,32 +358,52 @@ export class RoleDialoguePresetStore {
         nextDialogueMode === "story"
           ? (input.storyAutoContinue ?? current.storyAutoContinue)
           : false;
-      let nextGuardrailsEnabled =
+      const nextGuardrailsEnabled =
         input.guardrailsEnabled ?? current.guardrailsEnabled;
+      const nextNarrationPov = input.narrationPov ?? current.narrationPov;
+      const nextInteriority = input.interiority ?? current.interiority;
+      const nextReplyPacing = input.replyPacing ?? current.replyPacing;
+      const nextStripThinkingTags = input.stripThinkingTags ?? current.stripThinkingTags;
+      const nextGuardrailRules: GuardrailRulesConfig = {
+        spatialContinuity:
+          input.guardrailRules?.spatialContinuity ?? current.guardrailRules.spatialContinuity,
+        antiOmniscience:
+          input.guardrailRules?.antiOmniscience ?? current.guardrailRules.antiOmniscience,
+        antiRepetition:
+          input.guardrailRules?.antiRepetition ?? current.guardrailRules.antiRepetition,
+        emotionalDrive:
+          input.guardrailRules?.emotionalDrive ?? current.guardrailRules.emotionalDrive,
+        attireAndStageBoundary:
+          input.guardrailRules?.attireAndStageBoundary ?? current.guardrailRules.attireAndStageBoundary,
+      };
+      let nextSampling = input.sampling === undefined ? current.sampling : input.sampling ?? undefined;
       let nextFollowMode = current.builtinGroupsFollowMode;
       let nextGroups = cloneGroups(current.builtinGroups);
 
-      if (input.applyTemplateDefaults && templateForDefaults !== null) {
-        if (templateForDefaults.defaultDialogueMode !== undefined && input.dialogueMode === undefined) {
-          nextDialogueMode = templateForDefaults.defaultDialogueMode;
-          nextStoryAutoContinue =
-            nextDialogueMode === "story"
-              ? (templateForDefaults.defaultStoryAutoContinue ?? nextStoryAutoContinue)
-              : false;
+      let appliedTemplateGuardrails: boolean | undefined;
+      if (input.applyTemplateDefaults && nextSnapshot !== null) {
+        if (nextSnapshot.defaultDialogueMode !== undefined && input.dialogueMode === undefined) {
+          nextDialogueMode = nextSnapshot.defaultDialogueMode;
+        }
+        nextStoryAutoContinue = nextDialogueMode === "story" &&
+          (input.storyAutoContinue ?? nextSnapshot.defaultStoryAutoContinue ?? current.storyAutoContinue);
+        if (input.sampling === undefined && nextSnapshot.defaultSampling !== undefined) {
+          nextSampling = nextSnapshot.defaultSampling;
         }
         if (
-          templateForDefaults.defaultGuardrailsEnabled !== undefined &&
+          nextSnapshot.defaultGuardrailsEnabled !== undefined &&
           input.guardrailsEnabled === undefined
         ) {
-          nextGuardrailsEnabled = templateForDefaults.defaultGuardrailsEnabled;
+          // handled below before saving; keep variable update consistent
+          appliedTemplateGuardrails = nextSnapshot.defaultGuardrailsEnabled;
         }
         if (
-          templateForDefaults.defaultBuiltinGroups !== undefined &&
+          nextSnapshot.defaultBuiltinGroups !== undefined &&
           input.builtinGroups === undefined
         ) {
           nextFollowMode = false;
           for (const key of BUILTIN_SCENE_GROUP_KEYS) {
-            const def = templateForDefaults.defaultBuiltinGroups[key];
+            const def = nextSnapshot.defaultBuiltinGroups[key];
             if (def) nextGroups[key] = { ...def };
           }
         }
@@ -393,7 +431,7 @@ export class RoleDialoguePresetStore {
             };
           }
         }
-      } else if (nextFollowMode && input.dialogueMode !== undefined) {
+      } else if (nextFollowMode && nextDialogueMode !== current.dialogueMode) {
         const defaults = defaultBuiltinGroupsForMode(nextDialogueMode);
         for (const key of BUILTIN_SCENE_GROUP_KEYS) {
           nextGroups[key] = {
@@ -403,6 +441,15 @@ export class RoleDialoguePresetStore {
         }
       }
 
+      const promptOnlyItems = new Set(nextSnapshot?.items
+        .filter((item) => item.kind === "prompt" || item.kind === "recency")
+        .map((item) => item.id));
+      nextOverrides = nextOverrides.map((item) =>
+        item.presetId === nextPresetId && item.showInDialogue && promptOnlyItems.has(item.itemId)
+          ? { ...item, showInDialogue: false }
+          : item,
+      );
+      const resolvedGuardrailsEnabled = appliedTemplateGuardrails ?? nextGuardrailsEnabled;
       const nextVersion = existingRow
         ? actualVersion + 1
         : this.hasAnyExecution()
@@ -416,7 +463,13 @@ export class RoleDialoguePresetStore {
         version: nextVersion,
         dialogueMode: nextDialogueMode,
         storyAutoContinue: nextStoryAutoContinue,
-        guardrailsEnabled: nextGuardrailsEnabled,
+        guardrailsEnabled: resolvedGuardrailsEnabled,
+        narrationPov: nextNarrationPov,
+        interiority: nextInteriority,
+        replyPacing: nextReplyPacing,
+        stripThinkingTags: nextStripThinkingTags,
+        ...(nextSampling === undefined ? {} : { sampling: nextSampling }),
+        guardrailRules: nextGuardrailRules,
         builtinGroupsFollowMode: nextFollowMode,
         builtinGroups: nextGroups,
         presetSnapshot: nextSnapshot,
@@ -491,6 +544,7 @@ export class RoleDialoguePresetStore {
   }
 
   private persist(config: RoleDialoguePresetConfig, now: string): void {
+    validateRecencyBudget(resolveEffectiveRolePreset(config).effectiveItems);
     const encoded = JSON.stringify(config);
     this.db
       .prepare(

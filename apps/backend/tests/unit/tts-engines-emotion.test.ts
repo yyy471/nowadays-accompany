@@ -535,9 +535,9 @@ test("dialogue-first inline voiceEmotion runs without outfits, injects persona a
     assert.ok(serializedPrompt.includes("其实我今天加班好累"), `missing current turn in: ${serializedPrompt}`);
     assert.ok(serializedPrompt.includes("今晚要不要一起吃火锅"), `missing history in: ${serializedPrompt}`);
     assert.ok(serializedPrompt.includes("[[nd:voice="), `missing inline voice guidance in: ${serializedPrompt}`);
-    // 引擎跟随已配置的 CosyVoice3：内联指引延续独立标注的自然语言指令措辞。
-    assert.ok(serializedPrompt.includes("CosyVoice3"), `missing cosyvoice engine hint in: ${serializedPrompt}`);
-    assert.ok(serializedPrompt.includes("4～16 字"), `missing cosyvoice wording in: ${serializedPrompt}`);
+    // 引擎跟随自然语言语音指令：隐藏商品名，保留 4～16 字语气与神态指示措辞。
+    assert.ok(serializedPrompt.includes("4～16 字"), `missing natural voice wording in: ${serializedPrompt}`);
+    assert.ok(!serializedPrompt.includes("CosyVoice3"), `unexpected engine brand in: ${serializedPrompt}`);
 
     // Segment-0 语音立即合成：情绪已内联落库，无独立标注等待。
     assert.equal(fake.calls.length, 0);
@@ -638,9 +638,10 @@ test("Segment-0 speech respects bounded annotation timeout and degrades graceful
   let callIndex = 0;
   const hangGate = deferred<void>();
   const annotationStarted = deferred<void>();
+  let annotationMaterial = "";
 
   const slowModel: ModelPort = {
-    async *stream(_request: ModelRequest): AsyncIterable<ModelEvent> {
+    async *stream(request: ModelRequest): AsyncIterable<ModelEvent> {
       callIndex += 1;
       if (callIndex === 1) {
         yield { type: "text_delta", text: "这是一句不等待太久的台词。" };
@@ -648,6 +649,7 @@ test("Segment-0 speech respects bounded annotation timeout and degrades graceful
         return;
       }
       // 第二次调用是测试显式排队的句段标注：一直挂起，直到语音等待有界超时后再释放。
+      annotationMaterial = JSON.stringify(request.messages);
       annotationStarted.resolve();
       await hangGate.promise;
     },
@@ -655,6 +657,21 @@ test("Segment-0 speech respects bounded annotation timeout and degrades graceful
 
   const fixture = createFixtureWithModel(slowModel);
   try {
+    fixture.app.services.roles.updateDefinition(fixture.roleId, {
+      definition: {
+        text: "旧人设摘要：未来身份是密信接收人。",
+        payload: {
+          userCallName: "石榴",
+          stageCardSet: {
+            spec: "nowadays.stage-card-bundle/v1", name: "阿澄", defaultStageId: "current",
+            stages: [
+              { stageId: "current", order: 1, title: "看店", profile: "在看店。", phoneVoiceHint: "对{{user}}压低音量。" },
+              { stageId: "future", order: 2, title: "密信接收人", profile: "未来身份是密信接收人。" },
+            ],
+          },
+        },
+      },
+    });
     const port = await listen(fixture.app.server, 0, "127.0.0.1");
     const base = roleBase(fixture, port);
     const saved = await configFetch(`${base}/voice`, {
@@ -710,6 +727,7 @@ test("Segment-0 speech respects bounded annotation timeout and degrades graceful
         ).id,
     );
     assert.ok(executionId);
+    fixture.app.conversation.setWindowStage(fixture.roleId, fixture.windowId, { stageId: "future" });
     fixture.app.conversation.queueSegmentAnnotation({
       roleId: fixture.roleId,
       windowId: fixture.windowId,
@@ -717,6 +735,8 @@ test("Segment-0 speech respects bounded annotation timeout and degrades graceful
       executionId,
     });
     await annotationStarted.promise;
+    assert.match(annotationMaterial, /对石榴压低音量。/u);
+    assert.doesNotMatch(annotationMaterial, /密信接收人/u);
 
     const startedAt = Date.now();
     const res = await configFetch(
@@ -855,9 +875,9 @@ test("global voice services support CRUD, probe, global write guard, role bindin
     // 内联情绪直接进入 TTS，主回复提示词带有内联语音指引（引擎跟随全局默认 indextts）。
     assert.equal(fake.calls.at(-1)!.emotion, "柔和开心");
     assert.ok((capturedSystemPrompts[0] ?? "").includes("[[nd:voice="));
-    // 引擎跟随全局服务默认 indextts：内联指引应带 IndexTTS 情绪词措辞。
-    assert.ok((capturedSystemPrompts[0] ?? "").includes("IndexTTS"), `missing indextts engine hint in: ${capturedSystemPrompts[0] ?? ""}`);
+    // 引擎跟随全局服务默认 indextts：隐藏商品名，保留 2～6 字情绪短语措辞。
     assert.ok((capturedSystemPrompts[0] ?? "").includes("2～6 字"), `missing indextts wording in: ${capturedSystemPrompts[0] ?? ""}`);
+    assert.ok(!(capturedSystemPrompts[0] ?? "").includes("IndexTTS"), `unexpected engine brand in: ${capturedSystemPrompts[0] ?? ""}`);
 
     // 4. 停用全局语音服务只暂停依赖角色，响应回带本次暂停名单。
     const disabledPatch = await fetch(`${rootUrl}/voice-services/${svc.serviceId}`, {

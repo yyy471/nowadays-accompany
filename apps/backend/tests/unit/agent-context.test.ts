@@ -232,7 +232,7 @@ test("DL-164 正常角色图查得近期窗口以外的原消息和工具回执�
     (request) => {
       assert.equal(request.messages.filter((message) => message.source?.currentUserRequest).length, 2);
       assert.ok(request.messages.some((message) =>
-        message.source?.messageId === historicalIds.messageId && message.content === "老凭条编号 ABC-sentinel-499" ));
+        message.source?.messageId === historicalIds.messageId && message.content.endsWith("老凭条编号 ABC-sentinel-499")));
       assert.ok(request.messages.some((message) =>
         message.source?.toolCallId === historicalIds.callId && message.content.includes(receipt)));
       assert.ok(request.tools.some((tool) => tool.name === "history_lookup"));

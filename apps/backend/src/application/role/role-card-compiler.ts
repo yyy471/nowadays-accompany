@@ -1,0 +1,307 @@
+import { renderPromptMacros, type PromptMacroContext } from "../../domain/prompt-macros.js";
+import {
+  readStageCardSetFromPayload,
+  resolveActiveStage,
+  type NowadaysStageCardSet,
+  type StageCardItem,
+  type StageExampleItem,
+} from "../../domain/stage-card.js";
+import { requestedSections } from "./role-card-dialogue.js";
+
+export type StageCompileChannel = "scene" | "phone" | "autonomy" | "exchange";
+
+interface StageMacroInput {
+  displayName: string;
+  userCallName?: string | undefined;
+  localDate?: string | undefined;
+  localTime?: string | undefined;
+  weekday?: string | undefined;
+}
+
+export interface CompileStageCardInput extends StageMacroInput {
+  cardSet: NowadaysStageCardSet;
+  activeStage: StageCardItem;
+  channel: StageCompileChannel;
+  userMessages?: readonly string[] | undefined;
+}
+
+interface ActiveRoleCardProjectionInput extends StageMacroInput {
+  definition: { text: string; payload: Record<string, unknown> };
+  progression?: { currentStageId?: string | null } | null | undefined;
+}
+
+function makeMacroContext(input: StageMacroInput, cardSet: NowadaysStageCardSet | null): PromptMacroContext {
+  return {
+    roleName: input.displayName.trim() || cardSet?.name || input.displayName,
+    ...(input.userCallName === undefined ? {} : { userName: input.userCallName }),
+    ...(input.localDate === undefined ? {} : { localDate: input.localDate }),
+    ...(input.localTime === undefined ? {} : { localTime: input.localTime }),
+    ...(input.weekday === undefined ? {} : { weekday: input.weekday }),
+  };
+}
+
+function activeGreetings(cardSet: NowadaysStageCardSet, stage: StageCardItem) {
+  return cardSet.greetings.filter((greeting) => (greeting.stageId ?? cardSet.defaultStageId) === stage.stageId);
+}
+
+export function resolveActiveRoleCardProjection(input: ActiveRoleCardProjectionInput) {
+  const cardSet = readStageCardSetFromPayload(input.definition.payload);
+  const activeStage = cardSet ? resolveActiveStage(cardSet, input.progression) : null;
+  const configuredUserName = input.definition.payload.userCallName;
+  const macros = makeMacroContext({
+    ...input,
+    userCallName: input.userCallName ?? (typeof configuredUserName === "string" ? configuredUserName : undefined),
+  }, cardSet);
+  const renderText = (text: string) => renderPromptMacros(text, macros);
+  return {
+    cardSet,
+    activeStage,
+    persona: renderText(activeStage?.profile ?? input.definition.text).trim(),
+    voiceHint: activeStage?.phoneVoiceHint ? renderText(activeStage.phoneVoiceHint).trim() : null,
+    greetings: cardSet && activeStage ? activeGreetings(cardSet, activeStage).map((greeting) => ({
+      ...greeting,
+      title: renderText(greeting.title),
+      content: renderText(greeting.content),
+    })) : [],
+    renderText,
+  };
+}
+
+export interface CompiledStageCardResult {
+  /** Block 0（coreStable / BP1）渠道中立卡核 XML，不含示例对话与未来阶段正文。 */
+  coreXml: string;
+  /** Block 1（sessionStable / BP2）现场演出层 XML；非 scene 渠道或空时为 null。 */
+  sceneXml: string | null;
+  /** 手机渠道轻量口吻与称呼短提示（不含任何动作描写或示例）。 */
+  phoneVoiceHint: string | null;
+  /** 当轮用户明确索要查看开场白/示例原文时按需提取的 Layer 4 临时参考。 */
+  onDemandReference: string | null;
+}
+
+const RESERVED_XML_TAG_CLOSE =
+  /<\/(role_card|persona|appearance|behavior|stage_bounds|extra|scene_style|scene_examples|example)>/giu;
+
+function escapeReservedClosingTags(text: string): string {
+  return text.replace(RESERVED_XML_TAG_CLOSE, "&lt;/$1&gt;");
+}
+
+function escapeXmlAttr(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+/**
+ * 纯机械无损去壳：只移除 Markdown 排版壳与小标题星号，完整保留作者每一个实意字词与规则条款。
+ * 绝不执行内容审查、敏感词过滤或语义柔和化。
+ */
+export function stripMarkdownShellLosslessly(raw: string): string {
+  const normalized = raw.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  const lines = normalized.split("\n");
+  const out: string[] = [];
+  let inFence = false;
+
+  for (const line of lines) {
+    if (/^\s{0,3}(?:```|~~~)/.test(line)) {
+      inFence = !inFence;
+      out.push(line);
+      continue;
+    }
+    if (inFence) {
+      out.push(line);
+      continue;
+    }
+
+    let cleaned = line;
+    // 去行首缩进（仅作为 Markdown 层级列表的纯壳缩进）与无序列表符号 "- " / "* " / "+ "
+    cleaned = cleaned.replace(/^ {1,8}(?=[-*+] |\d+\. )/, "");
+    cleaned = cleaned.replace(/^[-*+]\s+/, "");
+    // 去 Markdown H1..H6 井号壳
+    cleaned = cleaned.replace(/^#{1,6}\s+/, "");
+    // 去行内粗体包装 "**...**"（仅移除成对 ** 符号）
+    cleaned = cleaned.replace(/\*\*([^*\n]+)\*\*/g, "$1");
+    // 去小标题或步骤名外包的斜体星号，如 "*五官与眼神*：" 或 "1. *起手响应*："，避免与正文 *动作* 冲突
+    cleaned = cleaned.replace(/^(\d+\.\s+)?\*([^*\n]{1,36})\*([：:])/u, "$1$2$3");
+    out.push(cleaned);
+  }
+
+  return out
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function prepareSlotText(
+  raw: string | undefined,
+  macros: PromptMacroContext,
+): string {
+  if (!raw || raw.trim().length === 0) return "";
+  const stripped = stripMarkdownShellLosslessly(raw);
+  const macroExpanded = renderPromptMacros(stripped, macros);
+  return escapeReservedClosingTags(macroExpanded).trim();
+}
+
+function formatExampleUtterance(
+  raw: string,
+  macros: PromptMacroContext,
+): string {
+  const normalized = raw.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  // 移除示例块内一致的列表/引号前导缩进，保留对话行本身（如 "    “相公...”"）与 *动作* 原样。
+  const lines = normalized
+    .split("\n")
+    .map((line) => line.replace(/^ {1,6}/, ""))
+    .join("\n");
+  const macroExpanded = renderPromptMacros(lines, macros);
+  return escapeReservedClosingTags(macroExpanded).trim();
+}
+
+function formatExampleLines(example: StageExampleItem, macros: PromptMacroContext): string[] {
+  const turns = example.turns ?? [
+    { speaker: "user", content: example.user },
+    { speaker: "assistant", content: example.assistant },
+  ];
+  return turns.flatMap((turn) => {
+    const content = formatExampleUtterance(turn.content, macros);
+    if (!content) return [];
+    const label = turn.speaker === "user" ? "用户" : macros.roleName;
+    return [`${label}：${content}`];
+  });
+}
+
+/**
+ * 将规范阶段卡编译为渠道分流 XML（DL-235 / DL-236）：
+ * - Block 0 (`coreXml`)：渠道中立核（profile / appearance / behavior / boundary / extraSections），全渠道共享 BP1；
+ * - Block 1 (`sceneXml`)：仅 scene 渠道注入 style 与 `<scene_examples>`（`<example>` 内部绝不包裹 XML，防 `'literal'` 降级）；
+ * - phone / autonomy / exchange 渠道严格不含 `<scene_examples>` 与星号示范。
+ */
+export function compileStageCardForChannel(
+  input: CompileStageCardInput,
+): CompiledStageCardResult {
+  const macros = makeMacroContext(input, input.cardSet);
+  const charName = macros.roleName;
+  const stage = input.activeStage;
+
+  const coreBlocks: string[] = [];
+  const profile = prepareSlotText(stage.profile, macros);
+  if (profile.length > 0) {
+    coreBlocks.push(`<persona>\n${profile}\n</persona>`);
+  }
+  const appearance = prepareSlotText(stage.appearance, macros);
+  if (appearance.length > 0) {
+    coreBlocks.push(`<appearance>\n${appearance}\n</appearance>`);
+  }
+  const behavior = prepareSlotText(stage.behavior, macros);
+  if (behavior.length > 0) {
+    coreBlocks.push(`<behavior>\n${behavior}\n</behavior>`);
+  }
+  const boundary = prepareSlotText(stage.boundary, macros);
+  if (boundary.length > 0) {
+    coreBlocks.push(`<stage_bounds>\n${boundary}\n</stage_bounds>`);
+  }
+  for (const extra of stage.extraSections ?? []) {
+    const content = prepareSlotText(extra.content, macros);
+    if (content.length > 0) {
+      coreBlocks.push(
+        `<extra title="${escapeXmlAttr(extra.title)}">\n${content}\n</extra>`,
+      );
+    }
+  }
+
+  const coreXml = [
+    `<role_card name="${escapeXmlAttr(charName)}" stage="${escapeXmlAttr(stage.title)}">`,
+    ...coreBlocks,
+    "</role_card>",
+  ].join("\n");
+
+  let sceneXml: string | null = null;
+  if (input.channel === "scene") {
+    const sceneBlocks: string[] = [];
+    const style = prepareSlotText(stage.style, macros);
+    if (style.length > 0) {
+      sceneBlocks.push(`<scene_style>\n${style}\n</scene_style>`);
+    }
+    if (stage.examples.length > 0) {
+      const exampleXmlList: string[] = [];
+      for (const ex of stage.examples) {
+        const lines = formatExampleLines(ex, macros);
+        if (!lines.length) continue;
+        const attrs = [
+          ex.title ? ` title="${escapeXmlAttr(ex.title)}"` : "",
+          ex.category ? ` category="${escapeXmlAttr(ex.category)}"` : "",
+        ].join("");
+        exampleXmlList.push(`<example${attrs}>\n${lines.join("\n")}\n</example>`);
+      }
+      if (exampleXmlList.length > 0) {
+        sceneBlocks.push(
+          [
+            '<scene_examples note="以下仅示范当前阶段的口吻与动作台词节奏，不是已发生的真实经历">',
+            ...exampleXmlList,
+            "</scene_examples>",
+          ].join("\n"),
+        );
+      }
+    }
+    if (sceneBlocks.length > 0) {
+      sceneBlocks.push("正文直接输出台词与动作，不要用 XML 标签包裹回复。");
+      sceneXml = sceneBlocks.join("\n");
+    }
+  }
+
+  let phoneVoiceHint: string | null = null;
+  if (input.channel === "phone" && stage.phoneVoiceHint?.trim()) {
+    const hint = prepareSlotText(stage.phoneVoiceHint, macros);
+    if (hint.length > 0) {
+      phoneVoiceHint = `当前阶段手机口吻边界：${hint}`;
+    }
+  }
+
+  let onDemandReference: string | null = null;
+  if (input.userMessages && input.userMessages.length > 0) {
+    const wanted = requestedSections(input.userMessages);
+    const extras: string[] = [];
+    if (wanted.readCard) {
+      const cardOverview = [
+        `角色：${input.cardSet.name}`,
+        `当前阶段：${stage.title}（${stage.stageId}）`,
+        ...(input.cardSet.bio ? [`简介：${input.cardSet.bio}`] : []),
+        stage.profile,
+        stage.appearance ?? "",
+        stage.behavior ?? "",
+        stage.style ?? "",
+        stage.boundary ?? "",
+        ...(stage.extraSections ?? []).map((sec) => `【${sec.title}】\n${sec.content}`),
+      ]
+        .filter((s) => s.trim().length > 0)
+        .join("\n\n");
+      extras.push(`角色卡当前阶段原文（按本轮用户要求临时提供）：\n${renderPromptMacros(cardOverview, macros)}`);
+    }
+    if (input.channel === "scene" && (wanted.readExamples || wanted.readCard) && stage.examples.length > 0) {
+      const renderedExamples = stage.examples
+        .map((ex) => {
+          const head = [ex.category, ex.title].filter(Boolean).join(" / ") || "示例";
+          return [`[${renderPromptMacros(head, macros)}]`, ...formatExampleLines(ex, macros)].join("\n");
+        })
+        .join("\n\n");
+      extras.push(`当前阶段对话示例（仅本轮参考，非已发生经历）：\n${renderedExamples}`);
+    }
+    const greetings = activeGreetings(input.cardSet, stage);
+    if (wanted.readOpening && greetings.length > 0) {
+      const greetingsText = greetings
+        .map((g) => renderPromptMacros(`- ${g.title}：${g.content}`, macros))
+        .join("\n\n");
+      extras.push(`角色卡开场白列表（仅本轮参考）：\n${greetingsText}`);
+    }
+    if (extras.length > 0) {
+      onDemandReference = extras.join("\n\n");
+    }
+  }
+
+  return {
+    coreXml,
+    sceneXml,
+    phoneVoiceHint,
+    onDemandReference,
+  };
+}

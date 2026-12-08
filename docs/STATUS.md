@@ -1,12 +1,24 @@
-# 项目当前状态与基线（2026-12-07）
+# 项目当前状态与基线（2026-12-09）
 
 本文件集中维护当前开发状态、待办事项与最新验收基线，替代过去堆在 `AGENTS.md` 顶部的历史流水账。历史过程细节请直接查看 `archive/` 下各专项复核与实施记录。
 
 ## 1. 当前结论概览
 
-**DL-238（台本展现）与 DL-237（四态着装换装）已归档；DL-235/DL-236（修订）与新增 DL-239/DL-240 三阶段开发计划已定稿、删除旧版过时计划，并完成两路独立子代理全仓源码深度复核与补正（18 项 P0、18 项 P1 均已闭环入计划 §6），待启动第一阶段实施。**
-- 已完成部分（归档于 [DL-238/DL-237 实施与复核记录](./archive/05-model-settings-and-dialogue/attire-and-dialogue-format-record.md)）：`DL-238` 已通过独立离线复验（R1～R5 关闭，真实模型与语音待抽检）；`DL-237` 独立复核发现的 S2-R1～S2-R4 及 10 项体验细节已于 2026-12-07 补修并通过实施方离线自验（提交 `3e5cc5a`，待独立复验与真实出图抽检）。
-- 新三阶段计划（见 [对话上下文底座、统一规范多阶段角色卡与系统级预设开发计划](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md)）：① 第一阶段 `DL-239` + `DL-238`（修订）+ `DL-240` 底座项（11 项实锤硬缺陷闭环、3 块 4 断点前缀缓存、缓存安全工具合并 23 → 12、视角/节奏/守则/渠道/宏/流式 CoT 清洗转正）；② 第二阶段 `DL-235`/`DL-236`（修订）（统一规范多阶段整卡替换、四格式导入与无损浅层 XML 编译［严守绝不删改原意与敏感段落红线］、Block 0 卡核 + Block 1 现场演出层分流、通用 `transitions[]` 与 1.B 复核、V45 开场白与桌面 UI）；③ 第三阶段 `DL-240` 进阶项（采样参数、推理深度档位、受控尾锚槽与酒馆导入升级、5 条子守则 UI 与模板联动）。
+**三阶段对话方案已通过主进程独立验收。** 10 份原稿的 51 个示例在 40 组现场请求中保持作者原序。已用 Vertex Gemini 3.8 Flash 实测预设与世界书组合、阶段推进、立绘及现场与手机之间的记忆来源。冻结源码后全仓门禁 11/11、后端测试 1028/1028、完整 Electron 33/33 通过。低推理档在世界书没有提供资料时仍有编造事实的样本。[对话上下文、角色卡与预设验收](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#11-rp-组合与桌面独立验收)
+
+以下两条保留第二阶段交付时的历史基线，当前结果见上方专项验收。
+
+- 第二阶段核心交付（见 [三阶段开发计划 §3 / §9 / §10.2](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#102-复核问题补修与末次改动后全量离线自验2026-12-08)）：
+  - 后端：`domain/stage-card.ts`（`NowadaysStageCardSet` 规范 schema、200 字角色名校验与悬空回退）、`application/role/role-card-importer.ts`（缩进敏感四格式解析与跨 H2 触发器抽取 + `assist-normalize` 全生命周期维护占座与停机排空）、`application/role/role-card-compiler.ts`（无损浅层 XML 编译器与 `extraSections` 参考，Block 0 全渠道复用 + Block 1 仅现场演出层）、`application/conversation/stage-progression-verifier.ts`（前置门控 + 1.B 轻量模型独立复核，`phone` 通道排除、先收 Promise 后中止、`json_set` 原地更新 `$.progression` 保留 `DL-237` `previousAttire`）、业务库 **V45** `messages.is_opening`（墓碑态校验 + `openingLocked` 快照透传、发信/故事续写后 409 锁定、归档恢复执行零 `evidence_records` 污染）、Multipart `payload`/`portrait` 契约与孤儿防御；
+  - 桌面端：`RoleCardImportModal`（复用 `.role-transfer-import` + `.ui-dialog-actions` + `<Field>`、AI 整理前后对比与撤销、PNG 立绘与世界书导入）、`StageCardEditorSection`（多阶段设定编辑、空白裁剪校验与改名同步、流转规则、JSON 导出与重导入预选聊天模型）、`ChatPane`（位于开场白下方的预设切换与无预设常显自定义输入框、原地无闪烁刷新、首条消息/故事续写后锁定隐藏）、`SceneStateModal`（`version === 0` 新窗口手切/锁定阶段）。
+- 第二阶段补修时的离线自验基线（Node `v24.22.2`，`realServiceCalls = 0`）：
+  - 后端：`npm run typecheck`（0 错误）、`npm test` **1005/1005** 通过（含 `staged-card-and-progression.test.ts` **6/6**，单跑 `role-settings.test.ts` **17/17**、单跑 `managed-pi.test.ts` **10/10**）；`accept-offline.mjs` **19/21**（`typecheck`、`delivery-tests`、`process-smoke` 与 p2～p5 全 16 组矩阵通过；`review-typecheck` 报既有未改动文件 `src/model/outbound-fetch.ts` 缺 `undici-types`，高并发 `tests` 偶发 1 例 `role-settings` #296 超时）。
+  - 当时的桌面自验涵盖渲染器 `check`、360/360 项单测和构建，桌面壳 40/40、事件订阅集成 4/4，以及 `staged-card-flow`、`dialogue-layout`、`settings-real-backend` 三项定向 Electron 用例。
+
+**三阶段计划的第一阶段（`DL-239` + `DL-238` 修订 + `DL-240` 底座项：主对话上下文与缓存底座重构）已通过离线独立复核（`P1R-01`～`P1R-11` 与 §8.2 全部闭合，`realServiceCalls = 0`）；真实云端模型缓存抽检仍单独留证。**
+- 首轮复核补修与二次独立复核闭合（见 [复核清单与闭合记录](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#84-二次独立复核闭合记录2026-12-08)）：已全部复核通过 `P1R-01`～`P1R-11`（含 `P0` 历史工具 `ephemeralEvidence` 跨协议保标、`storyContinue` 移入 Layer 4、两级 token 估算补齐 `continuation`/`1024` 图片权重与边界精算、`InlineThinkTagParser` 累计流式块长截断、工具序列化精简至 **4,573 字**［Anthropic 线格式，较 `9,262` 下降 **50.6%**；`inputSchema` 为 4,562 字 / 50.7%］并消除 `state_update` 换装引导冲突、`allow_inline` 与账本 `subtext` 去冲突、`extensions` 卡载荷直接剥离、`【本轮提醒】` 移入 `requiredFooter` 真正末尾、桌面故事模式兜底文案同步、`{{time}}` 静态 BP2 边界注释）及 §8.2 全部 5 项单测与集成回归。
+- 第一阶段离线验证基线（Node v24.22.2，`realServiceCalls = 0`）：实施方全量自验后端 `npm run typecheck`（0 错误）、`npm test` **999/999**（129 文件）、`accept-offline.mjs` **20/21**（`typecheck`、`delivery-tests` 5/5、`tests` 999/999、`process-smoke` 与 p2～p5 全 16 组矩阵全过；`review-typecheck` 报既有 `dd6c27bd` `outbound-fetch.ts`）、桌面渲染器 `check` + **358/358** + `vite build`、桌面壳 **40/40** + `feed-integration` **4/4**；独立复核二次复验复跑首轮实证探针全部转绿、后端 `typecheck` + 9 组核心回归 **72/72**、渲染器 `check`（46 CSS / 0 违规）、文档与仓库巡检均通过（真实模型缓存命中与 Electron UI E2E 尚未执行）。
+- 已归档部分与其余三阶段规划：见 [DL-238/DL-237 实施与复核记录](./archive/05-model-settings-and-dialogue/attire-and-dialogue-format-record.md) 与 [三阶段开发计划](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md)。
 
 **DL-234 主对话诊断与补答上限已实施，待独立复核。** 业务库 V44 保存模型调用阶段。桌面展示等待服务、接收正文与工具执行状态。无可见正文的瞬时模型失败至多自动补答一次，手动切换模型后可按原消息继续并复用已交付回执。见 [Vertex 排查与补答验证](./archive/05-model-settings-and-dialogue/vertex-scene-failure-investigation.md#dl-234-主对话分阶段诊断与补答控制)。
 

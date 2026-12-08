@@ -214,7 +214,7 @@ test("同一任务两次唤醒在后台读完后，各自关联真实分享，�
   ];
   const excerpts = ["第一段提到了旧船票。", "第二段写的是返航的日期。"];
   const fixture = createFixture([
-    slowRead, reportReading(excerpts[0]!), call("task_pause", { reason: "等第二段解封" }), reply("第一段已经读完。"),
+    slowRead, reportReading(excerpts[0]!), call("task_control", { action: "pause", reason: "等第二段解封" }), reply("第一段已经读完。"),
     slowRead, reportReading(excerpts[1]!), reply("两段都看完了。"),
   ], { toolForegroundWaitMs: 100, now: () => now });
   const role = fixture.roleId;

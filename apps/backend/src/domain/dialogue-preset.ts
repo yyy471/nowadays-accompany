@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AppError } from "./errors.js";
+import { renderPromptMacros, stripPromptComments, type PromptMacroContext } from "./prompt-macros.js";
 
 /** 系统原生内置预设标识；不可删除，可与角色级开关和系统能力自由组合。 */
 export const SYSTEM_DIALOGUE_PRESET_ID = "system";
@@ -43,28 +44,152 @@ export const BUILTIN_SCENE_GROUP_LABELS: Record<BuiltinSceneGroupKey, string> = 
 };
 
 export const SCENE_REPLY_FORMAT_PROMPT_TEXT =
-  "现场回复采用第一人称可见的客观白描。人物实际说出口的话用中文双引号“...”括住，可见动作和环境用单星号 *...* 标出。简短对话有台词即可。不要用括号夹带动作，也不要在公开正文展开角色内心独白。";
+  "现场回复采用外部可见的客观白描。人物实际说出口的话用中文双引号“...”括住，可见动作和环境用单星号 *...* 标出，旁白人称与角色卡设定或示例保持一致。不要用括号夹带动作，也不要在公开正文展开角色内心独白。";
 
-/** 故事模式注入 Layer 4 的真实叙述指令（与前端详情小窗共用唯一文案源）。 */
+/** 故事模式叙述指令（与前端详情小窗共用唯一文案源）。 */
 export const STORY_MODE_PROMPT_TEXT =
-  "当前是故事模式：请以小说式叙述承接上下文推进情节，默认写成几段自然分段、彼此连贯且内容充实的叙述，兼顾旁白、对白、动作与环境，并推进与当前情节相关的进展；本轮没有硬性字数要求，用户明确要求放慢节奏或只写短片时按其节奏处理。不要替用户决定言行，也不要输出用户侧发言。";
+  "当前是故事模式：请以小说式叙述承接上下文推进情节，按本轮篇幅与节奏要求组织旁白、对白、动作与环境。用户本轮有明确节奏或篇幅要求时优先遵循。";
 
-/** 故事模式空输入自动推进时注入 Layer 4 的真实叙述指令。 */
+/** 故事模式空输入自动推进叙述指令。 */
 export const STORY_AUTO_CONTINUE_PROMPT_TEXT =
-  "当前是故事模式的自动推进：本轮没有新的用户发言。请承接已有情节，以小说式叙述续写下一段：默认写成几段自然分段、彼此连贯且内容充实的叙述，兼顾旁白、对白、动作与环境，并推进与当前情节相关的进展；本轮没有硬性字数要求，用户明确要求放慢节奏或只写短片时按其节奏处理。不要复述旧段，不要替用户决定言行，也不要输出用户侧发言。";
+  "当前是故事模式自动推进：本轮没有新的用户发言，请承接已有情节继续写，沿用本轮篇幅与节奏指令。";
 
-/** 防穿帮与防复读约束（仅在启用至少 1 项场景能力时生效）注入 Layer 4 的真实提示词原文。 */
+/** 防穿帮与防复读约束（正向措辞，共 5 条可组合子守则）。 */
 export const CONSISTENCY_GUARDRAIL_TITLE = "防穿帮与防复读约束";
 export const CONSISTENCY_GUARDRAIL_SUMMARY =
-  "当至少开启 1 项场景分组或扩展场景条目时注入，约束位置连贯、反全知、去复读与行动推进。";
+  "按启用的子守则维持剧情一致性。反全知和防复读也适用于未开启场景分组的普通对话。";
 export const CONSISTENCY_GUARDRAIL_INTRO =
-  "本轮已启用场景一致性约束。以下 4 条内置一致性守则只约束描写与推进，不改变角色设定或当前情节：";
+  "本轮已启用场景一致性约束。以角色卡明确设定、当前情节和作者明确要求的文风、动作格式为准，其余写法遵循已开启的守则：";
 export const CONSISTENCY_GUARDRAIL_RULES: readonly string[] = [
   "1. 空间与物理连续性：承接上一轮的位置、接触、手持物、冷暖与风雨；人物移动、拿放物品都要有过程，不得瞬移或凭空换手。",
-  "2. 反全知与信息差：只写角色在场且被明确告知的信息；不在场、未听闻的事不可知情，不读心，也不靠无依据的直觉猜透他人秘密。",
-  "3. 去复读与去 AI 说教腔：近几轮已出现的感官描写、招牌动作与话尾不要换词重演；杜绝说教、总结与强行圆场，保留角色卡的性格棱角与独特口吻。",
-  "4. 情绪内驱与推进感：用语气、用词和实际动作表达情绪，避免原地反复犹豫；让本轮有真实可感的推进，而不是空转。",
+  "2. 反全知与信息差：用户在问一个已经存在、可核实的名称、营业安排、标识、规则或旧事时，依据当前角色实际见闻、明确设定或可获证据回答；缺依据就让角色自然地承认不清楚、问在场的人，或提议一起看告示和核实。可以即兴描写此刻发生的新动作或用户明确让你创作的新环境，却不要把未建立的具体事实、熟悉路线或个人回忆写成早已知道。角色只可表达自己的想法；他人内心由本人表达，观察只写可见行为，推测保持为推测。",
+  "3. 鲜活表达与口吻保持：用角色自己的口吻直接接住新话题。已有的位置、接触或姿态可自然持续，有真实变化时才特意写动作或切换差分；同一动作、身体细节与话尾不用反复描写，也别换近义词再演一遍。日常问答和小决定可以只写台词；按作者明确要求安排文风和动作节拍。",
+  "4. 情绪内驱与推进感：用角色自己的语气、用词或确有变化的动作表达情绪；情绪与推进也可以体现在一句回应或一个决定里。",
+  "5. 着装暴露与阶段边界连续性：严格延续当前在身着装、掀开位移或裸露状态，未经明确穿回整理不得自行恢复整齐衣着；严格贴合当前阶段定位与权限边界回应。",
 ];
+
+export const presetPromptChannelScopeSchema = z.enum(["scene", "all", "phone"]);
+export type PresetPromptChannelScope = z.infer<typeof presetPromptChannelScopeSchema>;
+
+export const narrationPovSchema = z.enum(["auto", "first_person", "third_person"]);
+export type NarrationPov = z.infer<typeof narrationPovSchema>;
+
+export const interiorityModeSchema = z.enum(["subtext_only", "allow_inline"]);
+export type InteriorityMode = z.infer<typeof interiorityModeSchema>;
+
+export const modelSamplingParamsSchema = z.object({
+  temperature: z.number().min(0).max(2).optional(),
+  topP: z.number().min(0).max(1).optional(),
+  frequencyPenalty: z.number().min(-2).max(2).optional(),
+  presencePenalty: z.number().min(-2).max(2).optional(),
+  reasoningEffort: z.enum(["default", "off", "low", "medium", "high"]).optional(),
+}).strict();
+
+export const replyPacingSchema = z.enum(["auto", "concise", "balanced", "rich"]);
+export type ReplyPacing = z.infer<typeof replyPacingSchema>;
+
+export function buildReplyPacingInstruction(
+  mode: "chat" | "story", pacing: ReplyPacing, hasAuthorStyle: boolean,
+): string {
+  if (pacing === "auto" && hasAuthorStyle) return "依照当前角色卡作者的叙事风格与示例节拍安排篇幅和段落。";
+  if (pacing === "concise") {
+    return mode === "story"
+      ? "用一个紧凑短段完成当前情节节拍，集中写必要的对白或动作。"
+      : "直接回应眼前的话，一两句自然表达即可，意思说完就停。";
+  }
+  if (pacing === "rich") {
+    return mode === "story"
+      ? "用数段连贯叙述展开当前情节，铺开对白、动作与可感的环境细节，推进一个完整情节节拍。"
+      : "围绕眼前情境写出多拍互动，充分展开神态、动作细节与对话层次。";
+  }
+  if (pacing === "balanced") {
+    return mode === "story"
+      ? "用两三个紧凑段落推进一个情节变化，让对白和必要的动作相互承接。"
+      : "用一个自然短段回应，加入贴合情境的一两处动作或语气细节。";
+  }
+  return mode === "story"
+    ? "根据当前情节写成几段自然连贯的小说式叙述。"
+    : "按日常交流的自然篇幅直接回应眼前的话。";
+}
+
+export const guardrailRulesPatchSchema = z.object({
+  spatialContinuity: z.boolean().optional(),
+  antiOmniscience: z.boolean().optional(),
+  antiRepetition: z.boolean().optional(),
+  emotionalDrive: z.boolean().optional(),
+  attireAndStageBoundary: z.boolean().optional(),
+}).strict();
+
+export const guardrailRulesConfigSchema = guardrailRulesPatchSchema.extend({
+  spatialContinuity: z.boolean().default(true),
+  antiOmniscience: z.boolean().default(true),
+  antiRepetition: z.boolean().default(true),
+  emotionalDrive: z.boolean().default(true),
+  attireAndStageBoundary: z.boolean().default(true),
+});
+export type GuardrailRulesConfig = z.infer<typeof guardrailRulesConfigSchema>;
+
+export function defaultGuardrailRulesConfig(): GuardrailRulesConfig {
+  return {
+    spatialContinuity: true,
+    antiOmniscience: true,
+    antiRepetition: true,
+    emotionalDrive: true,
+    attireAndStageBoundary: true,
+  };
+}
+
+/** 根据启用的子守则开关拼装正文一致性约束。 */
+export function selectGuardrailRules(
+  rules: GuardrailRulesConfig = defaultGuardrailRulesConfig(),
+  scope: "scene" | "conversation" = "scene",
+): string[] {
+  const scene = scope === "scene";
+  const active: string[] = [];
+  if (scene && rules.spatialContinuity) active.push(CONSISTENCY_GUARDRAIL_RULES[0]!);
+  if (rules.antiOmniscience) active.push(CONSISTENCY_GUARDRAIL_RULES[1]!);
+  if (rules.antiRepetition) active.push(CONSISTENCY_GUARDRAIL_RULES[2]!);
+  if (scene && rules.emotionalDrive) active.push(CONSISTENCY_GUARDRAIL_RULES[3]!);
+  if (scene && rules.attireAndStageBoundary) active.push(CONSISTENCY_GUARDRAIL_RULES[4]!);
+  return active;
+}
+
+/** 按渠道过滤静态提示条目（B-09）："scene" 仅面对面，"phone" 仅手机，"all" 全渠道生效；缺省视为 "scene"。 */
+export function filterPresetItemsByChannel<T extends { channelScope?: PresetPromptChannelScope | undefined }>(
+  items: readonly T[],
+  channel: "scene" | "phone",
+): T[] {
+  return items.filter((item) => {
+    const scope = item.channelScope ?? "scene";
+    return scope === "all" || scope === channel;
+  });
+}
+
+/** 按视角与内心描写策略拼装现场客观白描指令，消除对第三人称角色卡的冲突。 */
+export function buildSceneReplyFormatInstruction(options: {
+  narrationPov?: NarrationPov;
+  interiority?: InteriorityMode;
+  replyPacing?: ReplyPacing;
+  dialogueMode?: "chat" | "story";
+} = {}): string {
+  const pov = options.narrationPov ?? "auto";
+  const interiority = options.interiority ?? "subtext_only";
+  const povClause =
+    pov === "first_person"
+      ? "采用第一人称（我）视角进行外部可见的客观白描"
+      : pov === "third_person"
+        ? "采用第三人称旁白视角进行外部可见的客观白描"
+        : "采用外部可见的客观白描，旁白人称与角色卡设定或示例保持一致";
+  const shortClause =
+    options.dialogueMode === "chat" && (options.replyPacing === "concise" || (options.replyPacing ?? "auto") === "auto")
+      ? "若角色卡未规定动作拆拍节奏，简短对话可只保留台词。"
+      : "";
+  const interiorClause =
+    interiority === "allow_inline"
+      ? "不要用括号夹带动作，允许适量自然的内心感受穿插。"
+      : "不要用括号夹带动作，也不要在公开正文展开角色内心独白。";
+  return `现场回复${povClause}。人物实际说出口的话用中文双引号“...”括住，可见动作和环境用单星号 *...* 标出。${shortClause}${interiorClause}`;
+}
 
 export interface BuiltinSceneGroupDetail {
   key: BuiltinSceneGroupKey;
@@ -108,7 +233,7 @@ export const BUILTIN_SCENE_GROUP_DETAILS: Record<
     label: BUILTIN_SCENE_GROUP_LABELS.present_and_spatial,
     summary: "按人物记录站位、动作、手持物和持续的造型变化，供后续对话与过场图沿用。",
     writable: true,
-    fields: ["present / upsertPresent（姓名、身份、位置、动作、手持物品、情绪神态、潜台词）", "appearanceDelta（仍有效的外貌与穿着变化，省略沿用，空串恢复默认）", "removePresentNames（移除离场人）", "spatialRelations（人与物体的空间相对位置）"],
+    fields: ["present / upsertPresent（姓名、身份、位置、动作、手持物品、情绪神态、潜台词）", "appearanceDelta（仍有效的外貌与穿着变化，省略沿用，空串恢复默认）", "removePresentNames（移除离场人）", "spatialRelations（人与物体的空间相对位置）", "contactPresence（face_to_face 面对面 / apart 分开 / unknown 未知，仅明确见面或分开时更新）"],
     promptSample: "{\"upsertPresent\":[{\"name\":\"角色名\",\"kind\":\"role\",\"position\":\"窗边\",\"holding\":\"咖啡杯\",\"appearanceDelta\":\"头发已扎成高马尾，已脱下开衫\"}],\"spatialRelations\":\"隔着书桌\"}",
   },
   character_profiles: {
@@ -173,9 +298,11 @@ export function buildSystemDialoguePresetDetails(): SystemDialoguePresetDetails 
 /** 避免自定义结构化字段与 `[[nd:scene]]` 内置根键发生歧义。 */
 const RESERVED_CUSTOM_SCENE_KEYS = new Set([
   "timeAndScene",
+  "roleAttire",
   "present",
   "upsertPresent",
   "spatialRelations",
+  "contactPresence",
   "characterProfiles",
   "goals",
   "upsertGoals",
@@ -190,6 +317,8 @@ const RESERVED_CUSTOM_SCENE_KEYS = new Set([
   "removeNotes",
   "changeFlags",
   "capturedBlocks",
+  "progression",
+  "stageProposal",
 ]);
 
 const CUSTOM_KEY_PATTERN = /^[a-zA-Z][a-zA-Z0-9_.-]{0,79}$/u;
@@ -202,6 +331,7 @@ export type CustomSceneValueKind = z.infer<typeof customValueKindSchema>;
 
 export const dialoguePresetItemKindSchema = z.enum([
   "prompt",
+  "recency",
   "custom_scene",
   "tag_capture",
 ]);
@@ -227,6 +357,7 @@ const rawPresetItemSchema = z.object({
   text: textSchema,
   enabled: z.boolean(),
   showInDialogue: z.boolean().optional(),
+  channelScope: presetPromptChannelScopeSchema.optional(),
   customSchema: customSceneSchemaDef.optional(),
   captureTags: captureTagsSchema.optional(),
 });
@@ -238,6 +369,7 @@ export type DialoguePresetItem = {
   text: string;
   enabled: boolean;
   showInDialogue: boolean;
+  channelScope?: PresetPromptChannelScope;
   customSchema?: CustomSceneFieldSchema;
   captureTags?: CaptureTagPair;
 };
@@ -291,6 +423,7 @@ export const dialoguePresetSourceKindSchema = z.enum([
   "native_json",
   "sillytavern",
   "manual",
+  "recommended",
 ]);
 export type DialoguePresetSourceKind = z.infer<typeof dialoguePresetSourceKindSchema>;
 
@@ -344,7 +477,7 @@ export function normalizeDialoguePresetItem(
   const parsed = rawPresetItemSchema.parse(raw);
   const kind = parsed.kind;
   const showInDialogue =
-    kind === "prompt" ? false : (parsed.showInDialogue ?? true);
+    (kind === "prompt" || kind === "recency") ? false : (parsed.showInDialogue ?? true);
   if (kind === "custom_scene") {
     if (!parsed.customSchema) {
       throw new AppError(
@@ -391,10 +524,11 @@ export function normalizeDialoguePresetItem(
   return {
     id: parsed.id,
     title: parsed.title,
-    kind: "prompt",
+    kind,
     text: parsed.text,
     enabled: parsed.enabled,
     showInDialogue: false,
+    ...(parsed.channelScope === undefined ? {} : { channelScope: parsed.channelScope }),
   };
 }
 
@@ -442,7 +576,17 @@ export function validateDialoguePresetItems(
       seenOpenTags.add(item.captureTags.open);
     }
   }
+  validateRecencyBudget(normalized);
   return normalized;
+}
+
+export const RECENCY_REMINDER_LIMIT = 400;
+
+export function validateRecencyBudget(items: readonly DialoguePresetItem[]): void {
+  const reminders = items.filter((item) => item.kind === "recency" && item.enabled);
+  if (reminders.map((item) => stripPromptComments(item.text).trim()).filter(Boolean).join("\n").length > RECENCY_REMINDER_LIMIT) {
+    throw new AppError(400, "DIALOGUE_PRESET_RECENCY_TOO_LONG", "已启用的临场提醒合计不能超过 400 字。");
+  }
 }
 
 const storedPresetItemSchema = rawPresetItemSchema.transform((item) =>
@@ -460,10 +604,12 @@ export const importedPresetSchema = z.object({
   items: z.array(storedPresetItemSchema).min(1).max(200),
   skipped: z.array(titleSchema).max(200).default([]),
   skippedDetails: z.array(skippedDetailSchema).max(200).default([]),
+  warnings: z.array(skippedDetailSchema).max(400).optional(),
   defaultDialogueMode: z.enum(["chat", "story"]).optional(),
   defaultStoryAutoContinue: z.boolean().optional(),
   defaultGuardrailsEnabled: z.boolean().optional(),
   defaultBuiltinGroups: defaultBuiltinGroupsOverrideSchema,
+  defaultSampling: modelSamplingParamsSchema.optional(),
 });
 
 export type ImportedDialoguePreset = z.infer<typeof importedPresetSchema>;
@@ -489,9 +635,9 @@ export function summarizeDialoguePreset(
     name: preset.name,
     description: preset.description,
     sourceKind: preset.sourceKind,
-    isBuiltin: false,
+    isBuiltin: preset.sourceKind === "recommended",
     itemCount: preset.items.length,
-    sceneItemCount: preset.items.filter((item) => item.kind !== "prompt").length,
+    sceneItemCount: preset.items.filter((item) => item.kind === "custom_scene" || item.kind === "tag_capture").length,
     templateVersion: preset.templateVersion,
     updatedAt: preset.updatedAt,
   };
@@ -590,6 +736,12 @@ export const roleDialoguePresetConfigSchema = z.object({
   dialogueMode: z.enum(["chat", "story"]).default("chat"),
   storyAutoContinue: z.boolean().default(false),
   guardrailsEnabled: z.boolean().default(true),
+  narrationPov: narrationPovSchema.default("auto"),
+  interiority: interiorityModeSchema.default("subtext_only"),
+  replyPacing: replyPacingSchema.default("auto"),
+  stripThinkingTags: z.boolean().default(true),
+  sampling: modelSamplingParamsSchema.optional(),
+  guardrailRules: guardrailRulesConfigSchema.default(() => defaultGuardrailRulesConfig()),
   builtinGroupsFollowMode: z.boolean().default(true),
   builtinGroups: roleBuiltinGroupsSchema,
   presetSnapshot: importedPresetSchema.nullable().default(null),
@@ -609,6 +761,11 @@ export function createDefaultRoleDialoguePresetConfig(
     storyAutoContinue?: boolean;
     explicitSceneLedgerEnabled?: boolean | null;
     guardrailsEnabled?: boolean;
+    narrationPov?: NarrationPov;
+    interiority?: InteriorityMode;
+    replyPacing?: ReplyPacing;
+    stripThinkingTags?: boolean;
+    guardrailRules?: GuardrailRulesConfig;
   },
 ): RoleDialoguePresetConfig {
   const dialogueMode = overrides?.dialogueMode ?? "chat";
@@ -625,6 +782,11 @@ export function createDefaultRoleDialoguePresetConfig(
     dialogueMode,
     storyAutoContinue: overrides?.storyAutoContinue ?? false,
     guardrailsEnabled: overrides?.guardrailsEnabled ?? true,
+    narrationPov: overrides?.narrationPov ?? "auto",
+    interiority: overrides?.interiority ?? "subtext_only",
+    replyPacing: overrides?.replyPacing ?? "auto",
+    stripThinkingTags: overrides?.stripThinkingTags ?? true,
+    guardrailRules: overrides?.guardrailRules ? { ...overrides.guardrailRules } : defaultGuardrailRulesConfig(),
     builtinGroupsFollowMode: followMode,
     builtinGroups: groups,
     presetSnapshot: null,
@@ -632,6 +794,15 @@ export function createDefaultRoleDialoguePresetConfig(
     migratedFromMixedWindows: false,
     updatedAt: now,
   };
+}
+
+export function defaultStageCardDialoguePresetConfig(now = ""): RoleDialoguePresetConfig {
+  const config = createDefaultRoleDialoguePresetConfig(now);
+  config.builtinGroupsFollowMode = false;
+  for (const key of ["time_and_scene", "present_and_spatial", "character_profiles", "goals", "relationship_and_tone"] as const) {
+    config.builtinGroups[key].enabled = true;
+  }
+  return config;
 }
 
 export function readRoleDialoguePresetConfig(
@@ -648,6 +819,7 @@ export interface ResolvedPromptPresetItem {
   id: string;
   title: string;
   text: string;
+  channelScope: PresetPromptChannelScope;
 }
 
 export interface ResolvedCustomSceneItem {
@@ -673,12 +845,19 @@ export interface ResolvedDialoguePreset {
   dialogueMode: "chat" | "story";
   storyAutoContinue: boolean;
   guardrailsEnabled: boolean;
+  narrationPov: NarrationPov;
+  interiority: InteriorityMode;
+  replyPacing: ReplyPacing;
+  stripThinkingTags: boolean;
+  guardrailRules: GuardrailRulesConfig;
   builtinGroups: RoleBuiltinGroupsConfig;
   enabledBuiltinGroups: ReadonlySet<BuiltinSceneGroupKey>;
   visibleBuiltinGroups: ReadonlySet<BuiltinSceneGroupKey>;
   hasAnyEnabledBuiltinGroup: boolean;
   hasAnyWritableBuiltinGroup: boolean;
   promptItems: readonly ResolvedPromptPresetItem[];
+  recencyItems: readonly ResolvedPromptPresetItem[];
+  sampling?: z.infer<typeof modelSamplingParamsSchema>;
   customSceneItems: readonly ResolvedCustomSceneItem[];
   tagCaptureItems: readonly ResolvedTagCaptureItem[];
   hasAnyWritableSceneOutput: boolean;
@@ -734,7 +913,7 @@ export function resolveEffectiveRolePreset(
           const ov = overrides.get(item.id);
           const enabled = ov?.enabled ?? item.enabled;
           const showInDialogue =
-            item.kind === "prompt"
+            item.kind === "prompt" || item.kind === "recency"
               ? false
               : (ov?.showInDialogue ?? item.showInDialogue);
           return {
@@ -745,6 +924,7 @@ export function resolveEffectiveRolePreset(
         });
 
   const promptItems: ResolvedPromptPresetItem[] = [];
+  const recencyItems: ResolvedPromptPresetItem[] = [];
   const customSceneItems: ResolvedCustomSceneItem[] = [];
   const tagCaptureItems: ResolvedTagCaptureItem[] = [];
   const allowedCustomSchemas = new Map<string, CustomSceneFieldSchema>();
@@ -754,8 +934,13 @@ export function resolveEffectiveRolePreset(
 
   for (const item of effectiveItems) {
     if (!item.enabled) continue;
-    if (item.kind === "prompt") {
-      promptItems.push({ id: item.id, title: item.title, text: item.text });
+    if (item.kind === "prompt" || item.kind === "recency") {
+      (item.kind === "recency" ? recencyItems : promptItems).push({
+        id: item.id,
+        title: item.title,
+        text: item.text,
+        channelScope: item.channelScope ?? "scene",
+      });
     } else if (item.kind === "custom_scene" && item.customSchema) {
       customSceneItems.push({
         id: item.id,
@@ -797,12 +982,19 @@ export function resolveEffectiveRolePreset(
     dialogueMode: config.dialogueMode,
     storyAutoContinue: config.storyAutoContinue,
     guardrailsEnabled: config.guardrailsEnabled,
+    narrationPov: config.narrationPov,
+    interiority: config.interiority,
+    replyPacing: config.replyPacing,
+    stripThinkingTags: config.stripThinkingTags,
+    guardrailRules: { ...config.guardrailRules },
     builtinGroups: effectiveBuiltinGroups,
     enabledBuiltinGroups,
     visibleBuiltinGroups,
     hasAnyEnabledBuiltinGroup,
     hasAnyWritableBuiltinGroup,
     promptItems,
+    recencyItems,
+    ...(config.sampling === undefined ? {} : { sampling: config.sampling }),
     customSceneItems,
     tagCaptureItems,
     hasAnyWritableSceneOutput,
@@ -824,6 +1016,7 @@ export const manualDialoguePresetInputSchema = z.object({
   defaultStoryAutoContinue: z.boolean().optional(),
   defaultGuardrailsEnabled: z.boolean().optional(),
   defaultBuiltinGroups: defaultBuiltinGroupsOverrideSchema,
+  defaultSampling: modelSamplingParamsSchema.optional(),
 });
 export type ManualDialoguePresetInput = z.infer<
   typeof manualDialoguePresetInputSchema
@@ -846,6 +1039,7 @@ export function buildManualDialoguePreset(
     items,
     skipped: [],
     skippedDetails: [],
+    ...(parsed.defaultSampling === undefined ? {} : { defaultSampling: parsed.defaultSampling }),
     ...(parsed.defaultDialogueMode === undefined
       ? {}
       : { defaultDialogueMode: parsed.defaultDialogueMode }),
@@ -876,10 +1070,15 @@ const nativePresetV2 = z.object({
   defaultStoryAutoContinue: z.boolean().optional(),
   defaultGuardrailsEnabled: z.boolean().optional(),
   defaultBuiltinGroups: defaultBuiltinGroupsOverrideSchema,
+  defaultSampling: modelSamplingParamsSchema.optional(),
 });
 
 const orderEntry = z.object({ identifier: itemIdSchema, enabled: z.boolean() });
 const tavernPreset = z.object({
+  temperature: z.unknown().optional(),
+  top_p: z.unknown().optional(),
+  frequency_penalty: z.unknown().optional(),
+  presence_penalty: z.unknown().optional(),
   prompts: z
     .array(
       z.object({
@@ -889,6 +1088,7 @@ const tavernPreset = z.object({
         marker: z.boolean().optional(),
         role: z.string().optional(),
         injection_position: z.number().optional(),
+        injection_depth: z.number().optional(),
         injection_trigger: z.array(z.unknown()).optional(),
       }),
     )
@@ -932,6 +1132,7 @@ export function importDialoguePreset(
       items,
       skipped: [],
       skippedDetails: [],
+      ...(nativeV2.data.defaultSampling === undefined ? {} : { defaultSampling: nativeV2.data.defaultSampling }),
       ...(nativeV2.data.defaultDialogueMode === undefined
         ? {}
         : { defaultDialogueMode: nativeV2.data.defaultDialogueMode }),
@@ -997,42 +1198,74 @@ export function importDialoguePreset(
   const importedItems: DialoguePresetItem[] = [];
   const skipped: string[] = [];
   const skippedDetails: Array<{ title: string; reason: string }> = [];
+  const warnings: Array<{ title: string; reason: string }> = [];
+  let recencyLength = 0;
   for (const [id, enabled] of ordered) {
     const prompt = byId.get(id);
     if (!prompt) continue;
     const label = prompt.name ?? id;
-    const content = prompt.content?.trim();
+    const content = stripPromptComments(prompt.content ?? "").trim();
+    const position = prompt.injection_position ?? 0;
+    const depth = prompt.injection_depth;
+    const recency = position === 1 && depth !== undefined && Number.isInteger(depth) && depth >= 0 && depth <= 4;
     const unsupportedMacro = /\{\{/u.test(
-      (content ?? "").replace(/\{\{\s*(?:char|user)\s*\}\}/giu, ""),
+      (content ?? "").replace(/\{\{\s*(?:char|user|date|today|time|weekday)\s*\}\}/giu, ""),
     );
     let skipReason: string | null = null;
     if (prompt.marker) skipReason = "酒馆占位标记条目";
     else if (prompt.role !== undefined && prompt.role !== "system") {
       skipReason = `非 system 角色类型（${prompt.role}）`;
-    } else if ((prompt.injection_position ?? 0) !== 0) {
-      skipReason = "使用了非默认深度注入位置";
+    } else if (position !== 0 && !recency) {
+      skipReason = "深度注入超出受支持的 @D0～@D4 范围";
+    } else if (recency && content.length > RECENCY_REMINDER_LIMIT) {
+      skipReason = "深度条目超过 400 字临场提醒上限";
     } else if ((prompt.injection_trigger?.length ?? 0) > 0) {
       skipReason = "包含条件触发器";
     } else if (unsupportedMacro) {
-      skipReason = "包含除 {{char}} / {{user}} 外的模板宏";
+      skipReason = "包含不受支持的模板宏";
     }
 
     if (skipReason !== null) {
       skipped.push(label);
       skippedDetails.push({ title: label, reason: skipReason });
     } else if (content) {
+      let enabledOnImport = enabled;
+      if (recency) {
+        const nextLength = recencyLength + content.length + Number(recencyLength > 0);
+        const exceedsBudget = enabled && nextLength > RECENCY_REMINDER_LIMIT;
+        const reason = `@D${depth} 已近似映射到统一临场尾锚，原历史插入位置不保留。`;
+        warnings.push({
+          title: label,
+          reason: exceedsBudget ? `${reason} 已超合计 400 字上限，导入后默认停用。` : reason,
+        });
+        enabledOnImport = enabled && !exceedsBudget;
+        if (enabledOnImport) recencyLength = nextLength;
+      }
+      if (/<\/?(?:think|thinking|thought)\b/iu.test(content)) {
+        warnings.push({ title: label, reason: "检测到思考标签指令，建议保持思考标签清洗开启。" });
+      }
       importedItems.push({
         id,
         title: label,
-        kind: "prompt",
+        kind: recency ? "recency" : "prompt",
         text: content,
-        enabled,
+        enabled: enabledOnImport,
         showInDialogue: false,
       });
     }
   }
   if (importedItems.length === 0) throw invalid();
   validateDialoguePresetItems(importedItems);
+  const sampling: z.infer<typeof modelSamplingParamsSchema> = {};
+  for (const [wire, key] of [
+    ["temperature", "temperature"], ["top_p", "topP"], ["frequency_penalty", "frequencyPenalty"], ["presence_penalty", "presencePenalty"],
+  ] as const) {
+    const value = tavern.data[wire];
+    if (value === undefined) continue;
+    const parsed = modelSamplingParamsSchema.shape[key].safeParse(value);
+    if (parsed.success) sampling[key] = parsed.data;
+    else warnings.push({ title: wire, reason: "采样值超出支持范围，未写入模板。" });
+  }
   return {
     version: 2,
     id: randomUUID(),
@@ -1044,11 +1277,15 @@ export function importDialoguePreset(
     items: importedItems,
     skipped,
     skippedDetails,
+    ...(warnings.length === 0 ? {} : { warnings: warnings.slice(0, 400) }),
+    ...(Object.keys(sampling).length === 0 ? {} : { defaultSampling: sampling }),
   };
 }
 
-export function renderDialoguePresetText(text: string, roleName: string): string {
-  return text.replace(/\{\{\s*(char|user)\s*\}\}/giu, (_match, macro: string) =>
-    macro.toLowerCase() === "char" ? roleName : "用户",
-  );
+export function renderDialoguePresetText(
+  text: string,
+  roleName: string,
+  extra?: Omit<PromptMacroContext, "roleName">,
+): string {
+  return renderPromptMacros(text, { roleName, ...extra });
 }

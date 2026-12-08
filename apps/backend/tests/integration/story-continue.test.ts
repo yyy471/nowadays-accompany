@@ -81,7 +81,7 @@ test("对话预设支持导入、模板库列出，并按角色绑定与故事�
     const base = await start(fixture);
     const rolePresetRoute = `/v1/roles/${fixture.roleId}/dialogue-preset`;
     const initialPresets = await api(base, "GET", "/v1/dialogue-presets");
-    assert.deepEqual(initialPresets.body.items, []);
+    assert.equal((initialPresets.body.items as unknown[]).length, 3);
     assert.equal((initialPresets.body.systemPreset as { id: string }).id, "system");
 
     const result = await api(base, "POST", "/v1/dialogue-presets", {
@@ -103,9 +103,7 @@ test("对话预设支持导入、模板库列出，并按角色绑定与故事�
     const presetId = String(result.body.id);
     assert.deepEqual(result.body.skipped, ["历史"]);
     const listed = (await api(base, "GET", "/v1/dialogue-presets")).body.items as Array<{ id: string; name: string }>;
-    assert.equal(listed.length, 1);
-    assert.equal(listed[0]?.id, presetId);
-    assert.equal(listed[0]?.name, "雨夜");
+    assert.equal(listed.find((item) => item.id === presetId)?.name, "雨夜");
 
     const disabledImport = await api(base, "POST", "/v1/dialogue-presets", {
       fileName: "全部关闭.json",
@@ -130,13 +128,13 @@ test("对话预设支持导入、模板库列出，并按角色绑定与故事�
     };
     await submit(fixture.windowId, "你好");
     const requests = (fixture.model as ScriptedChatModel).requests;
-    assert.match(requests[0]?.system ?? "", /让 阿澄 低声回答 用户/u);
+    assert.match(requests[0]?.system ?? "", /让 阿澄 低声回答 你/u);
     assert.doesNotMatch(requests[0]?.system ?? "", /用一句话/u);
-    assert.doesNotMatch(requests[0]?.turnContext ?? "", /让 阿澄 低声回答 用户/u);
+    assert.doesNotMatch(requests[0]?.turnContext ?? "", /让 阿澄 低声回答/u);
 
     // 另一扇直聊窗口同样自动继承角色预设。
     await submit(second.windowId, "另一个窗口");
-    assert.match(requests[1]?.system ?? "", /让 阿澄 低声回答 用户/u);
+    assert.match(requests[1]?.system ?? "", /让 阿澄 低声回答 你/u);
 
     assert.equal((await api(base, "PATCH", settingsRoute(fixture), { dialoguePresetToggle: { presetId, itemId: "length", enabled: true } })).status, 200);
     await api(base, "PUT", rolePresetRoute, { presetId: "system" });
@@ -413,6 +411,7 @@ test("故事自动推进成功：无用户气泡、模式快照与 SSE 意图关
     // 模型输入补足了内部续写提示，而非伪造用户消息。
     const request = (fixture.model as unknown as {
       requests: Array<{
+        system: string;
         messages: Array<{ role: string; content: string }>;
         turnContext?: string;
       }>;
@@ -420,12 +419,11 @@ test("故事自动推进成功：无用户气泡、模式快照与 SSE 意图关
     assert.ok(request);
     assert.equal(request!.messages.at(-1)?.role, "user");
     assert.equal(request!.messages.at(-1)?.content, STORY_CONTINUE_INPUT);
+    assert.doesNotMatch(request!.system, /自动推进/);
     assert.match(request!.turnContext ?? "", /自动推进/);
-    // 自动推进默认写成多段充实叙述，但不设硬性字数门槛。
-    assert.match(request!.turnContext ?? "", /几段自然分段、彼此连贯且内容充实/);
-    assert.match(request!.turnContext ?? "", /旁白、对白、动作与环境/);
-    assert.match(request!.turnContext ?? "", /没有硬性字数要求/);
-    assert.match(request!.turnContext ?? "", /不要替用户决定言行/);
+    assert.match(request!.turnContext ?? "", /承接已有情节继续写/);
+    assert.match(request!.turnContext ?? "", /避免复述旧段/);
+    assert.match(request!.turnContext ?? "", /沿用本轮篇幅与节奏指令/);
   } finally {
     await fixture.close();
   }
@@ -449,15 +447,12 @@ test("故事模式普通续写使用多段叙述提示，与自动推进区别",
     await fixture.app.conversation.waitForIdle(fixture.roleId);
 
     const request = (fixture.model as unknown as {
-      requests: Array<{ turnContext?: string }>;
+      requests: Array<{ system: string; turnContext?: string }>;
     }).requests[0];
     assert.ok(request);
-    assert.match(request!.turnContext ?? "", /当前是故事模式：/);
-    assert.match(request!.turnContext ?? "", /几段自然分段、彼此连贯且内容充实/);
-    assert.match(request!.turnContext ?? "", /旁白、对白、动作与环境/);
-    assert.match(request!.turnContext ?? "", /没有硬性字数要求/);
-    assert.match(request!.turnContext ?? "", /不要替用户决定言行/);
-    assert.doesNotMatch(request!.turnContext ?? "", /自动推进/);
+    assert.match(request!.system, /当前是故事模式：/);
+    assert.match(request!.system, /几段自然连贯的小说式叙述/);
+    assert.doesNotMatch(request!.system, /自动推进/);
   } finally {
     await fixture.close();
   }
@@ -619,6 +614,7 @@ test("执行使用开始时的故事模式快照，运行中切回普通不影�
     assert.equal(facts.userMessageCount, 0);
     assert.equal(facts.dialogueMode, "story");
     assert.equal(facts.replyContent, "旧回复");
+    assert.doesNotMatch(model.requests[0]?.system ?? "", /自动推进/);
     assert.match(
       model.requests[0]?.turnContext ?? "",
       /自动推进/,

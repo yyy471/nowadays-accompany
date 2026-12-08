@@ -121,7 +121,7 @@ class TwoPhaseReadingModel implements ModelPort {
     }
     if (round === 3) {
       const pause = request.tools.find(
-        (candidate) => candidate.name === "task_pause",
+        (candidate) => candidate.name === "task_control",
       );
       assert.ok(pause);
       yield {
@@ -129,6 +129,7 @@ class TwoPhaseReadingModel implements ModelPort {
         callId: "wire-pause",
         name: pause.name,
         arguments: {
+          action: "pause",
           reason: "分两次阅读",
           note: "已读完前半部分",
         },
@@ -154,7 +155,7 @@ class TwoPhaseReadingModel implements ModelPort {
       );
       assert.match(request.turnContext ?? "", /已读完前半部分/);
       const finish = request.tools.find(
-        (candidate) => candidate.name === "task_finish",
+        (candidate) => candidate.name === "task_control",
       );
       assert.ok(finish);
       yield {
@@ -162,6 +163,7 @@ class TwoPhaseReadingModel implements ModelPort {
         callId: "wire-finish",
         name: finish.name,
         arguments: {
+          action: "finish",
           status: "completed",
           endReason: "阅读完成",
           note: "已读完后半部分",
@@ -311,7 +313,7 @@ test("task_finish ends the task with the declared status and reason", { timeout:
     },
     (request) => {
       const finish = request.tools.find(
-        (candidate) => candidate.name === "task_finish",
+        (candidate) => candidate.name === "task_control",
       );
       assert.ok(finish);
       return [
@@ -320,6 +322,7 @@ test("task_finish ends the task with the declared status and reason", { timeout:
           callId: "wire-finish",
           name: finish.name,
           arguments: {
+            action: "finish",
             status: "failed",
             endReason: "资料缺失无法完成",
           },
@@ -350,7 +353,7 @@ test("task tools require an active task and reject a mismatched taskId on schedu
   const fixture = createFixture([
     (request) => {
       const pause = request.tools.find(
-        (candidate) => candidate.name === "task_pause",
+        (candidate) => candidate.name === "task_control",
       );
       assert.ok(pause);
       return [
@@ -358,7 +361,7 @@ test("task tools require an active task and reject a mismatched taskId on schedu
           type: "tool_call",
           callId: "wire-pause-no-task",
           name: pause.name,
-          arguments: { reason: "没有任务" },
+          arguments: { action: "pause", reason: "没有任务" },
         },
         { type: "completed", stopReason: "tool_calls" },
       ];
@@ -405,7 +408,7 @@ test("a pause decision survives a failed post-commit write and resumes the same 
       },
       (request) => {
         const pause = request.tools.find(
-          (candidate) => candidate.name === "task_pause",
+          (candidate) => candidate.name === "task_control",
         );
         assert.ok(pause);
         return [
@@ -413,7 +416,7 @@ test("a pause decision survives a failed post-commit write and resumes the same 
             type: "tool_call",
             callId: "wire-pause-crash",
             name: pause.name,
-            arguments: { reason: "等下一次继续", note: "已完成一半" },
+            arguments: { action: "pause", reason: "等下一次继续", note: "已完成一半" },
           },
           { type: "completed", stopReason: "tool_calls" },
         ];
@@ -568,9 +571,10 @@ test("restart applies the latest unapplied task decision after a pause and conti
   ];
   const fixture = createFixture(
     [
-      tool("task_pause", "wire-first-pause", { reason: "第一轮暂缓" }),
+      tool("task_control", "wire-first-pause", { action: "pause", reason: "第一轮暂缓" }),
       reply("稍后接回原任务"),
-      tool("task_finish", "wire-second-finish", {
+      tool("task_control", "wire-second-finish", {
+        action: "finish",
         status: "failed",
         endReason: "第二轮确认无法完成",
       }),
@@ -714,7 +718,7 @@ test("an interrupted continuation before commit keeps the task active and resume
   ];
   const fixture = createFixture(
     [
-      tool("task_pause", "wire-pause-before-crash", { reason: "第一轮暂缓" }),
+      tool("task_control", "wire-pause-before-crash", { action: "pause", reason: "第一轮暂缓" }),
       reply("先暂停，之后继续。"),
     ],
     { now: () => clock.now },

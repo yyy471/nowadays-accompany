@@ -38,6 +38,7 @@ import {
   type InlinePerformanceDirective,
   type InlinePerformanceTagOptions,
 } from "../../domain/inline-performance-tags.js";
+import { InlineThinkTagParser } from "../../domain/inline-think-tags.js";
 import {
   InlineSceneTagParser,
   type InlineSceneTagOptions,
@@ -54,6 +55,7 @@ import { webReadingReference } from "../../domain/web-reading.js";
 import type { ModelProvider, VertexSafetyLevel } from "../../domain/model-providers.js";
 import type { WorldbookSelection } from "../../domain/worldbook.js";
 import type { ConversationStore } from "../../storage/conversation/conversation-store.js";
+import type { ModelSamplingParams } from "../../domain/model.js";
 import type { RoleStore } from "../../storage/role/role-store.js";
 import { decisionQuery, selectAgentContext, type AgentSystemPrompt } from "./agent-context.js";
 import type { StaticTokenCountCache } from "./context-budget.js";
@@ -133,6 +135,7 @@ export interface AgentInlineCaptureOptions {
 }
 
 export interface AgentGraphDeps {
+  sampling?: ModelSamplingParams;
   store: ConversationStore;
   roleStore: RoleStore;
   resolveModel: () => AgentModelHandle;
@@ -401,6 +404,7 @@ export class AgentGraphRunner {
         modelName: current.modelName,
         resourceId: current.resourceId,
         sessionId: `${state.roleId}/${state.windowId}`,
+        ...(this.deps.sampling === undefined ? {} : { sampling: this.deps.sampling }),
         system: "",
         messages: preparedMessages,
         // 收尾仍提供工具定义；返回的调用一律不派发。
@@ -439,6 +443,7 @@ export class AgentGraphRunner {
     let echoChars = 0;
     const inlinePerformance = (typeof prompt === "string" ? undefined : prompt.inlinePerformanceTags)
       ?? this.deps.inlinePerformanceTags;
+    const stripThinkingTags = typeof prompt === "string" ? true : (prompt.stripThinkingTags ?? true);
     const inlineBaseOffset = state.text.length;
     let pendingInlineDirectives: InlinePerformanceDirective[] = [];
     const emitVisibleDelta = (chunk: string): void => {
@@ -482,18 +487,25 @@ export class AgentGraphRunner {
       comparingPrefix = false;
       emitVisibleDelta(roundText);
     };
-    const inlineParser = inlinePerformance === undefined
-      ? null
-      : new InlinePerformanceTagParser(inlineTagParserOptions(inlinePerformance));
+    let thinkParser: InlineThinkTagParser | null = null;
+    let sceneParser: InlineSceneTagParser | null = null;
+    let captureParser: InlineCaptureTagParser | null = null;
+    let inlineParser: InlinePerformanceTagParser | null = null;
     const inlineScene = this.deps.inlineSceneTags;
-    const sceneParser = inlineScene === undefined
-      ? null
-      : new InlineSceneTagParser(sceneTagParserOptions(inlineScene));
     const inlineCapture = this.deps.inlineCaptureTags;
-    const captureParser =
-      inlineCapture === undefined || inlineCapture.specs.length === 0
+    const resetInlineParsers = (): void => {
+      thinkParser = stripThinkingTags ? new InlineThinkTagParser() : null;
+      sceneParser = inlineScene === undefined
+        ? null
+        : new InlineSceneTagParser(sceneTagParserOptions(inlineScene));
+      captureParser = inlineCapture === undefined || inlineCapture.specs.length === 0
         ? null
         : new InlineCaptureTagParser(captureTagParserOptions(inlineCapture));
+      inlineParser = inlinePerformance === undefined
+        ? null
+        : new InlinePerformanceTagParser(inlineTagParserOptions(inlinePerformance));
+    };
+    resetInlineParsers();
     let inlineFlushed = false;
     const deliverScenePatches = (patches: readonly SceneLedgerPatch[]): void => {
       if (patches.length === 0) return;
@@ -503,7 +515,8 @@ export class AgentGraphRunner {
       if (captures.length === 0) return;
       inlineCapture?.onCaptures?.(captures);
     };
-    const publishModelText = (text: string): void => {
+    // 严格流水线顺序：InlineThinkTagParser -> InlineSceneTagParser -> InlineCaptureTagParser -> InlinePerformanceTagParser（B-11）。
+    const pushDownstreamTags = (text: string): void => {
       let remainder = text;
       if (sceneParser !== null) {
         const sceneChunk = sceneParser.push(remainder);
@@ -516,22 +529,40 @@ export class AgentGraphRunner {
         remainder = captureChunk.text;
       }
       if (inlineParser === null) {
-        publish(remainder);
+        if (remainder.length > 0) publish(remainder);
         return;
       }
       const chunk = inlineParser.push(remainder);
       pendingInlineDirectives.push(...chunk.directives);
       if (chunk.text.length > 0) publish(chunk.text);
     };
+    const publishModelText = (text: string): void => {
+      const cleaned = thinkParser === null ? text : thinkParser.push(text).text;
+      if (cleaned.length > 0) {
+        pushDownstreamTags(cleaned);
+      }
+    };
     const flushInlineTags = (): void => {
       if (inlineFlushed) return;
       inlineFlushed = true;
       let tailText = "";
+      if (thinkParser !== null) {
+        const thinkTail = thinkParser.flush().text;
+        if (thinkTail.length > 0) {
+          if (sceneParser !== null) {
+            const sHead = sceneParser.push(thinkTail);
+            deliverScenePatches(sHead.patches);
+            tailText = sHead.text;
+          } else {
+            tailText = thinkTail;
+          }
+        }
+      }
       if (sceneParser !== null) {
         const sceneTail = sceneParser.flush();
         deliverScenePatches(sceneTail.patches);
         if (sceneParser.invalidCount > 0) inlineScene?.onInvalidPatch?.();
-        tailText = sceneTail.text;
+        tailText = `${tailText}${sceneTail.text}`;
       }
       if (captureParser !== null) {
         if (tailText.length > 0) {
@@ -624,6 +655,7 @@ export class AgentGraphRunner {
       comparingPrefix = previous.length > 0;
       echoChars = 0;
       pendingInlineDirectives = [];
+      resetInlineParsers();
       inlineFlushed = false;
       accepted = false;
       started = performance.now();
@@ -698,7 +730,8 @@ export class AgentGraphRunner {
       if (
         streamFailure === null &&
         completed !== null &&
-        (inlinePerformance !== undefined ||
+        (stripThinkingTags ||
+          inlinePerformance !== undefined ||
           inlineScene !== undefined ||
           inlineCapture !== undefined) &&
         completed.continuation !== undefined
@@ -706,6 +739,7 @@ export class AgentGraphRunner {
         const sanitized = stripInlineVisibleTagsFromContinuation(
           completed.continuation,
           {
+            stripThinkingTags,
             ...(inlinePerformance === undefined
               ? {}
               : { performance: inlinePerformance }),
@@ -965,24 +999,31 @@ export class AgentGraphRunner {
         }
         if (tool.source === "task" && outcome.status === "success") {
           taskAction = taskActionFromArgs(call.name, call.arguments) ?? taskAction;
-          if (call.name === "task_progress") {
+          const controlAction =
+            call.name === "task_control" && typeof asObject(call.arguments)?.action === "string"
+              ? (asObject(call.arguments)!.action as string)
+              : null;
+          if (call.name === "task_progress" || controlAction === "progress") {
             progressNotes += 1;
           }
           if (
             call.name === "task_pause" ||
             call.name === "task_continue" ||
-            call.name === "task_finish"
+            call.name === "task_finish" ||
+            controlAction === "pause" ||
+            controlAction === "continue" ||
+            controlAction === "finish"
           ) {
             const note = asObject(call.arguments)?.note;
             if (typeof note === "string" && note.trim().length > 0) {
               progressNotes += 1;
             }
           }
-          if (call.name === "task_pause") {
+          if (call.name === "task_pause" || controlAction === "pause") {
             // 立即停止派发同批后续工具，下一节点只允许产出澄清说明（DL-158）。
             stopKind = "pause_requested";
             this.deps.onSegmentHalt?.("pause_requested");
-          } else if (call.name === "task_continue") {
+          } else if (call.name === "task_continue" || controlAction === "continue") {
             // 模型显式声明分段续行：本段收尾后由服务排队下一执行段（DL-154）。
             stopKind = "continue_requested";
             this.deps.onSegmentHalt?.("continue_requested");
@@ -1663,8 +1704,9 @@ export class AgentGraphRunner {
   }
 }
 
-/** 续轮材料可见正文需要剥离的标签来源（DL-206 / DL-210）。 */
+/** 续轮材料可见正文需要剥离的标签来源（DL-206 / DL-210 / B-11）。 */
 export interface ContinuationVisibleTagOptions {
+  stripThinkingTags?: boolean;
   performance?: AgentInlinePerformanceOptions;
   scene?: AgentInlineSceneOptions;
   capture?: AgentInlineCaptureOptions;
@@ -1704,6 +1746,7 @@ export function stripInlineVisibleTagsFromContinuation(
     options.capture === undefined || options.capture.specs.length === 0
       ? undefined
       : captureTagParserOptions(options.capture);
+  const stripThinkingTags = options.stripThinkingTags ?? true;
   switch (continuation.protocol) {
     case "anthropic-messages":
       return finishContinuation(
@@ -1713,6 +1756,7 @@ export function stripInlineVisibleTagsFromContinuation(
           performanceOptions,
           sceneOptions,
           captureOptions,
+          stripThinkingTags,
         ),
       );
     case "openai-responses":
@@ -1723,6 +1767,7 @@ export function stripInlineVisibleTagsFromContinuation(
           performanceOptions,
           sceneOptions,
           captureOptions,
+          stripThinkingTags,
         ),
       );
     case "google-gemini":
@@ -1733,6 +1778,7 @@ export function stripInlineVisibleTagsFromContinuation(
           performanceOptions,
           sceneOptions,
           captureOptions,
+          stripThinkingTags,
         ),
       );
     default:
@@ -1801,17 +1847,21 @@ function streamCleanTexts<P extends { push(text: string): { text: string }; flus
 }
 
 /**
- * 先按出现顺序剥离场景账本标签与 B3 抓取标签，再过演出标签解析器；
- * 解析器均跨块保持状态，避免分片切开的标签残留。
+ * 先按出现顺序剥离思考标签、场景账本标签与 B3 抓取标签，再过演出标签解析器；
+ * 解析器均跨块保持状态，避免分片切开的标签残留（B-11）。
  */
 function cleanContinuationTexts(
   texts: readonly string[],
   performanceOptions: InlinePerformanceTagOptions | undefined,
   sceneOptions?: InlineSceneTagOptions,
   captureOptions?: InlineCaptureTagOptions,
+  stripThinkingTags = true,
 ): string[] {
   if (texts.length === 0) return [];
   let cleaned: readonly string[] = texts;
+  if (stripThinkingTags) {
+    cleaned = streamCleanTexts(cleaned, new InlineThinkTagParser());
+  }
   if (sceneOptions !== undefined) {
     cleaned = streamCleanTexts(cleaned, new InlineSceneTagParser(sceneOptions));
   }
@@ -1836,6 +1886,7 @@ function cleanAnthropicContinuationItems(
   performanceOptions: InlinePerformanceTagOptions | undefined,
   sceneOptions?: InlineSceneTagOptions,
   captureOptions?: InlineCaptureTagOptions,
+  stripThinkingTags = true,
 ): Record<string, unknown>[] {
   const texts: string[] = [];
   for (const item of items) {
@@ -1846,6 +1897,7 @@ function cleanAnthropicContinuationItems(
     performanceOptions,
     sceneOptions,
     captureOptions,
+    stripThinkingTags,
   );
   let cursor = 0;
   const out: Record<string, unknown>[] = [];
@@ -1867,6 +1919,7 @@ function cleanOpenAiResponsesContinuationItems(
   performanceOptions: InlinePerformanceTagOptions | undefined,
   sceneOptions?: InlineSceneTagOptions,
   captureOptions?: InlineCaptureTagOptions,
+  stripThinkingTags = true,
 ): Record<string, unknown>[] {
   const texts: string[] = [];
   for (const item of items) {
@@ -1883,6 +1936,7 @@ function cleanOpenAiResponsesContinuationItems(
     performanceOptions,
     sceneOptions,
     captureOptions,
+    stripThinkingTags,
   );
   let cursor = 0;
   const out: Record<string, unknown>[] = [];
@@ -1913,6 +1967,7 @@ function cleanGeminiContinuationItems(
   performanceOptions: InlinePerformanceTagOptions | undefined,
   sceneOptions?: InlineSceneTagOptions,
   captureOptions?: InlineCaptureTagOptions,
+  stripThinkingTags = true,
 ): Record<string, unknown>[] {
   const isVisibleText = (item: Record<string, unknown>): boolean =>
     typeof item.text === "string" && item.thought !== true;
@@ -1925,6 +1980,7 @@ function cleanGeminiContinuationItems(
     performanceOptions,
     sceneOptions,
     captureOptions,
+    stripThinkingTags,
   );
   let cursor = 0;
   const out: Record<string, unknown>[] = [];
@@ -2053,7 +2109,7 @@ function patchOf(args: unknown): Record<string, unknown> | null {
 }
 
 /**
- * 从 task_pause／task_finish 的调用参数推导任务决策。
+ * 从 task_control（或历史 task_pause／task_finish）的调用参数推导任务决策。
  * 工具执行成功后才生效；崩溃重放时由参数重新推导，天然幂等。
  */
 function taskActionFromArgs(
@@ -2064,7 +2120,11 @@ function taskActionFromArgs(
     return null;
   }
   const record = args as Record<string, unknown>;
-  if (toolName === "task_pause") {
+  const controlAction =
+    toolName === "task_control" && typeof record.action === "string"
+      ? record.action
+      : null;
+  if (toolName === "task_pause" || controlAction === "pause") {
     const reason =
       typeof record.reason === "string" ? record.reason.trim() : "";
     if (reason.length === 0) {
@@ -2078,7 +2138,7 @@ function taskActionFromArgs(
         : {}),
     };
   }
-  if (toolName === "task_finish") {
+  if (toolName === "task_finish" || controlAction === "finish") {
     const status =
       record.status === "completed" || record.status === "failed"
         ? record.status

@@ -17,6 +17,7 @@ import {
   appendRoundBoundary,
   createFixtureWithModel,
   deferred,
+  setFaceToFace,
   withStorage,
 } from "../fixtures/conversation-fixture.js";
 import { createBackendApp, listen, type BackendApp } from "../../src/bootstrap/app.js";
@@ -678,8 +679,8 @@ test("包1：POST /v1/roles/:roleId/tasks/:taskId/cancel 可显式取消运行�
         yield {
           type: "tool_call",
           callId: "call-1b",
-          name: "task_pause",
-          arguments: { reason: "等待用户确认" },
+          name: "task_control",
+          arguments: { action: "pause", reason: "等待用户确认" },
         };
         yield { type: "completed", stopReason: "tool_use" };
         return;
@@ -1211,8 +1212,8 @@ test("包1：任务用量汇总跨轮累计、保留失败前 usage、严格排�
         yield {
           type: "tool_call",
           callId: "c2",
-          name: "task_pause",
-          arguments: { reason: "等待复核" },
+          name: "task_control",
+          arguments: { action: "pause", reason: "等待复核" },
         };
         yield { type: "completed", stopReason: "tool_use" };
         return;
@@ -1356,6 +1357,7 @@ test("包1：任务用量汇总跨轮累计、保留失败前 usage、严格排�
     );
     // DL-206：直接对话改为内联差分后不再产生独立标注调用。异步句段标注仅保留在
     // 自主分享等无内联能力的特殊通道，用其真实调用验证巨大 token 仍被任务用量排除。
+    setFaceToFace({ app, roleId: role.roleId, windowId: role.defaultWindowId });
     app.services.autonomy.setBudget(role.roleId, {
       dailyLimit: 5,
       unlimited: false,

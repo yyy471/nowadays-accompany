@@ -126,6 +126,7 @@ export class ConversationScheduler {
     for (const detached of this.state.detached) {
       if (detached.roleId === roleId) return true;
     }
+    if (this.ctx.stageVerifier?.isBusy(roleId)) return true;
     return false;
   }
 
@@ -1129,6 +1130,9 @@ export class ConversationScheduler {
     if ((this.state.pendingContinuations.get(roleId)?.length ?? 0) > 0) {
       return false;
     }
+    if (this.ctx.stageVerifier?.isBusy(roleId)) {
+      return false;
+    }
     try {
       const hasStory = this.ctx.withConversationStore(roleId, (store) =>
         store.hasPendingStoryContinue(),
@@ -1149,6 +1153,9 @@ export class ConversationScheduler {
 
   private isQuiescent(roleId: string): boolean {
     if ((this.state.segmentAnnotations.get(roleId)?.size ?? 0) > 0) {
+      return false;
+    }
+    if (this.ctx.stageVerifier?.isBusy(roleId)) {
       return false;
     }
     // 已停止角色不会再启动续行；队列里的搁置续行由删除流程丢弃（283 §12 R03）。

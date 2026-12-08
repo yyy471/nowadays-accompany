@@ -1,11 +1,14 @@
 import {
   APPLICATION_TRIGGER_INPUT,
+  PHONE_MESSAGE_PREFIX,
   type ModelMessage,
   type ModelRequest,
   type ModelServiceConfig,
 } from "../domain/model.js";
 import { isVertexPublisherBaseUrl, type ModelProvider } from "../domain/model-providers.js";
 import { buildGeminiGenerateBody } from "./google-gemini.js";
+
+import { samplingFields } from "./sampling-compat.js";
 
 export function endpoint(baseUrl: string, path: string): string {
   return `${baseUrl.replace(/\/+$/, "")}${path}`;
@@ -22,14 +25,19 @@ const TURN_CONTEXT_HEADER = "[系统本轮上下文（非用户发言）]";
 export function findTurnContextInsertIndex(
   messages: readonly ModelMessage[],
 ): number {
-  const firstCurrent = messages.findIndex(
-    (message) => message.role === "user" && (message.source?.currentUserRequest === true || message.source?.currentAppRequest === true),
-  );
-  if (firstCurrent >= 0) return firstCurrent;
-  const firstActiveTool = messages.findIndex(
-    (message) => message.role === "assistant" && (message.toolCalls?.length ?? 0) > 0,
-  );
-  return firstActiveTool >= 0 ? firstActiveTool : messages.length;
+  const candidates = [
+    messages.findIndex(
+      (message) =>
+        message.role === "user" &&
+        (message.source?.currentUserRequest === true || message.source?.currentAppRequest === true),
+    ),
+    messages.findIndex(
+      (message) => message.role === "assistant" && (message.toolCalls?.length ?? 0) > 0,
+    ),
+    // 动态历史证据放在 turnContext 与 BP4 之后，避免击穿 Layer 3 前缀缓存（B-01）。
+    messages.findIndex((message) => message.source?.ephemeralEvidence === true),
+  ].filter((index) => index >= 0);
+  return candidates.length === 0 ? messages.length : Math.min(...candidates);
 }
 
 /** 与生成请求共用同一序列化路径，覆盖协议开销、显式缓存断点、本轮可变上下文和合法续轮块。 */
@@ -42,6 +50,9 @@ export function serializeModelRequest(
 ): string {
   const requiresChatReasoning = request.tools.length > 0 && (provider === "deepseek" || provider === "mimo");
   const messages = request.messages.map((message): ModelMessage => {
+    if (message.role !== "tool" && message.source?.messageChannel === "phone") {
+      return { ...message, content: PHONE_MESSAGE_PREFIX + message.content };
+    }
     if (message.role === "assistant" && message.continuation?.resourceId !== undefined &&
         message.continuation.resourceId !== request.resourceId) {
       const { continuation: _previous, ...text } = message;
@@ -53,6 +64,7 @@ export function serializeModelRequest(
       // 会把无签名文本拼到 thinking 块之前；回执属于应用交给模型的数据。
       role: protocol === "anthropic-messages" || protocol === "google-gemini" || requiresChatReasoning ? "user" : "assistant",
       content: `已保存的工具事实 [${message.source.toolCallId ?? message.source.internalStepKey ?? message.toolCallId}]（${message.toolName ?? "工具"}）：${message.content}`,
+      ...(message.source.ephemeralEvidence === true ? { source: { ephemeralEvidence: true } } : {}),
     };
   });
   const turnContext = request.turnContext?.trim() ?? "";
@@ -98,6 +110,7 @@ export function serializeModelRequest(
         ...(request.maxOutputTokens === undefined
           ? {}
           : { max_tokens: request.maxOutputTokens }),
+        ...samplingFields(protocol, request, provider),
         stream: true,
         ...(provider === "zai" ? {} : { stream_options: { include_usage: true } }),
       });
@@ -112,14 +125,25 @@ export function serializeModelRequest(
               role: "developer",
               content: [{ type: "input_text", text: turnContext }],
             };
-      messages.forEach((message, index) => {
-        if (turnResponsesItem !== null && index === turnInsertAt) {
+      if (messages.length === 0) {
+        if (turnResponsesItem !== null) {
           wireInput.push(turnResponsesItem);
         }
-        wireInput.push(...toOpenAiResponsesInput(message, request.modelName, baseUrl, provider));
-      });
-      if (turnResponsesItem !== null && turnInsertAt >= messages.length) {
-        wireInput.push(turnResponsesItem);
+        wireInput.push({
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: APPLICATION_TRIGGER_INPUT }],
+        });
+      } else {
+        messages.forEach((message, index) => {
+          if (turnResponsesItem !== null && index === turnInsertAt) {
+            wireInput.push(turnResponsesItem);
+          }
+          wireInput.push(...toOpenAiResponsesInput(message, request.modelName, baseUrl, provider));
+        });
+        if (turnResponsesItem !== null && turnInsertAt >= messages.length) {
+          wireInput.push(turnResponsesItem);
+        }
       }
       return JSON.stringify({
         model: request.modelName,
@@ -140,6 +164,7 @@ export function serializeModelRequest(
         ...(request.maxOutputTokens === undefined
           ? {}
           : { max_output_tokens: request.maxOutputTokens }),
+        ...samplingFields(protocol, request, provider),
         stream: true,
       });
     }
@@ -155,16 +180,14 @@ export function serializeModelRequest(
                 : {}),
             }))
           : request.system;
+      // tools 不单独挂 cache_control，与 systemBlocks[0] 共享 BP1，严守 4 断点上限（DL-239）。
       const toolsField =
         request.tools.length === 0
           ? undefined
-          : request.tools.map((tool, index) => ({
+          : request.tools.map((tool) => ({
               name: tool.name,
               description: tool.description,
               input_schema: tool.inputSchema,
-              ...(promptCaching && index === request.tools.length - 1
-                ? { cache_control: { type: "ephemeral" } }
-                : {}),
             }));
       return JSON.stringify({
         model: request.modelName,
@@ -179,7 +202,8 @@ export function serializeModelRequest(
           promptCaching,
         ),
         ...(toolsField === undefined ? {} : { tools: toolsField }),
-        max_tokens: request.maxOutputTokens ?? 1024,
+        max_tokens: request.maxOutputTokens ?? 4096,
+        ...samplingFields(protocol, request, provider),
         stream: true,
       });
     }
@@ -320,6 +344,48 @@ function attachAnthropicCacheControl(
   }
 }
 
+function isAnthropicBlockType(block: unknown, ...types: string[]): boolean {
+  return (
+    block !== null &&
+    typeof block === "object" &&
+    !Array.isArray(block) &&
+    types.includes(String((block as { type?: unknown }).type ?? ""))
+  );
+}
+
+function normalizeAnthropicMessages(
+  rawItems: readonly { role: "user" | "assistant"; content: unknown[] }[],
+): Array<{ role: "user" | "assistant"; content: unknown[] }> {
+  const normalized: Array<{ role: "user" | "assistant"; content: unknown[] }> = [];
+  for (const item of rawItems) {
+    const prev = normalized.at(-1);
+    if (prev && prev.role === item.role) {
+      if (item.role === "user") {
+        // 跨 BP4 合并 user+user 时，已有 cache_control 保留在 H_{N-1} 末块不动（B-07）。
+        prev.content.push(...item.content);
+        continue;
+      }
+      const prevHasToolUse = prev.content.some((block) => isAnthropicBlockType(block, "tool_use"));
+      const nextHasThinking = item.content.some((block) =>
+        isAnthropicBlockType(block, "thinking", "redacted_thinking"),
+      );
+      if (!prevHasToolUse && !nextHasThinking) {
+        prev.content.push(...item.content);
+        continue;
+      }
+      normalized.push({ role: "user", content: [{ type: "text", text: APPLICATION_TRIGGER_INPUT }] });
+    }
+    normalized.push({ role: item.role, content: [...item.content] });
+  }
+  if (normalized[0]?.role === "assistant") {
+    normalized.unshift({ role: "user", content: [{ type: "text", text: APPLICATION_TRIGGER_INPUT }] });
+  }
+  if (normalized.at(-1)?.role === "assistant") {
+    normalized.push({ role: "user", content: [{ type: "text", text: APPLICATION_TRIGGER_INPUT }] });
+  }
+  return normalized;
+}
+
 function toAnthropicMessages(
   messages: readonly ModelMessage[],
   modelName: string,
@@ -344,18 +410,21 @@ function toAnthropicMessages(
       ],
     }];
   }
+  const cacheInsertAt = turnInsertAt >= 0 ? turnInsertAt : findTurnContextInsertIndex(messages);
   let lastWasToolResult = false;
   let pendingTurnBlock: Record<string, unknown> | null = null;
   let historyCacheMarked = false;
   for (let index = 0; index < messages.length; index += 1) {
     const message = messages[index]!;
-    if (turnBlock !== null && index === turnInsertAt) {
+    if (index === cacheInsertAt) {
       // 已提交历史正好在此结束：在历史尾部落第 4 个缓存断点，确保不把本轮动态内容卷入历史缓存。
       if (promptCaching && !historyCacheMarked && items.length > 0) {
         attachAnthropicCacheControl(items);
         historyCacheMarked = true;
       }
-      pendingTurnBlock = turnBlock;
+      if (turnBlock !== null) {
+        pendingTurnBlock = turnBlock;
+      }
     }
     if (message.role === "tool") {
       const block = {
@@ -424,17 +493,20 @@ function toAnthropicMessages(
       });
     }
   }
-  if (turnBlock !== null && turnInsertAt >= messages.length) {
+  if (cacheInsertAt >= messages.length) {
     if (promptCaching && !historyCacheMarked && items.length > 0) {
       attachAnthropicCacheControl(items);
+      historyCacheMarked = true;
     }
-    if (items.at(-1)?.role === "user") {
-      items.at(-1)!.content.push(turnBlock);
-    } else {
-      items.push({ role: "user", content: [turnBlock] });
+    if (turnBlock !== null) {
+      if (items.at(-1)?.role === "user") {
+        items.at(-1)!.content.push(turnBlock);
+      } else {
+        items.push({ role: "user", content: [turnBlock] });
+      }
     }
   }
-  return items;
+  return normalizeAnthropicMessages(items);
 }
 
 export function continuationItems(

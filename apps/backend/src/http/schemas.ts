@@ -25,6 +25,11 @@ import {
 } from "../domain/scene-image-settings.js";
 import {
   manualDialoguePresetInputSchema,
+  modelSamplingParamsSchema,
+  narrationPovSchema,
+  interiorityModeSchema,
+  replyPacingSchema,
+  guardrailRulesPatchSchema,
   roleBuiltinGroupsSchema,
   rolePresetItemOverrideSchema,
 } from "../domain/dialogue-preset.js";
@@ -34,7 +39,7 @@ const recordSchema = z.record(z.string(), z.unknown());
 
 const definitionSchema = z
   .object({
-    text: z.string().min(1).max(200_000),
+    text: z.string().min(1).max(800_000),
     payload: recordSchema.optional(),
   })
   .strict();
@@ -144,6 +149,12 @@ export const updateRoleDialoguePresetSchema = z
     dialogueMode: z.enum(["chat", "story"]).optional(),
     storyAutoContinue: z.boolean().optional(),
     guardrailsEnabled: z.boolean().optional(),
+    narrationPov: narrationPovSchema.optional(),
+    interiority: interiorityModeSchema.optional(),
+    replyPacing: replyPacingSchema.optional(),
+    stripThinkingTags: z.boolean().optional(),
+    sampling: modelSamplingParamsSchema.nullable().optional(),
+    guardrailRules: guardrailRulesPatchSchema.optional(),
     builtinGroups: roleBuiltinGroupsSchema.optional(),
     itemOverrides: z.array(rolePresetItemOverrideSchema).max(400).optional(),
     toggleItem: z
@@ -169,6 +180,7 @@ export const syncRoleDialoguePresetSchema = z
 export const submitMessageSchema = z
   .object({
     content: z.string().max(200_000).optional(),
+    channel: z.enum(["scene", "phone"]).optional(),
     /** 上传暂存接口返回的附件标识，按数组顺序记入消息。 */
     attachmentIds: z.array(z.uuid()).max(9).optional(),
     /** DL-232：对消息、已发送附件或文档位置的普通引用，与 replyToMessageId 解耦。 */
@@ -406,6 +418,28 @@ export const taskCancelBodySchema = z
   })
   .strict();
 
+export const putWindowStageBodySchema = z
+  .object({
+    stageId: z.string().trim().min(1).max(64),
+    stageLocked: z.boolean().optional(),
+    expectedVersion: z.number().int().min(0).optional(),
+  })
+  .strict();
+
+export const putWindowOpeningGreetingBodySchema = z
+  .object({
+    greetingId: z.string().trim().min(1).max(120).optional(),
+    content: z.string().min(1).max(100_000).optional(),
+    stageId: z.string().trim().min(1).max(64).optional(),
+  })
+  .strict()
+  .refine(
+    (value) =>
+      value.greetingId !== undefined ||
+      (value.content !== undefined && value.content.trim().length > 0),
+    { message: "greetingId 或 content 至少提供一项" },
+  );
+
 export const autonomyBudgetBodySchema = z
   .object({
     dailyLimit: z.number().int().min(1).max(1_000_000).optional(),
@@ -466,3 +500,5 @@ export type TaskFinishBody = z.infer<typeof taskFinishBodySchema>;
 export type TaskCancelBody = z.infer<typeof taskCancelBodySchema>;
 export type AutonomyBudgetBody = z.infer<typeof autonomyBudgetBodySchema>;
 export type AutonomyWakeBody = z.infer<typeof autonomyWakeBodySchema>;
+export type PutWindowStageBody = z.infer<typeof putWindowStageBodySchema>;
+export type PutWindowOpeningGreetingBody = z.infer<typeof putWindowOpeningGreetingBodySchema>;

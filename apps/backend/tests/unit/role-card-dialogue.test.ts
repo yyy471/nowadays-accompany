@@ -52,7 +52,7 @@ test("structured cards share explicit read modes without changing stored or unre
   const original = structuredClone(payload);
   const normal = roleCardPayloadForDialogue(payload, ["今天好吗"]);
   assert.deepEqual(normal, {
-    description: "冷静", extensions: fields.extensions, data: { description: "冷静", extensions: fields.extensions }, vendor: payload.vendor,
+    description: "冷静", data: { description: "冷静" }, vendor: payload.vendor,
   });
   for (const [question, present, absent] of [["给我看看对话示例", "mes_example", "first_mes"], ["请按开场白开始", "first_mes", "mes_example"]]) {
     const view = roleCardPayloadForDialogue(payload, [question!]);
@@ -82,7 +82,7 @@ test("engine-only JSON templates stay out of dialogue while ordinary prose, publ
   assert.equal(roleCardForDialogue(engine, ["请展示角色卡原文"]), engine);
   const structured = {description:engine, data:{description:engine}, extensions:{description:engine}};
   assert.deepEqual(roleCardPayloadForDialogue(structured, ["今天吃什么？"]), {
-    description:dialogue, data:{description:dialogue}, extensions:{description:engine},
+    description:dialogue, data:{description:dialogue},
   });
   assert.deepEqual(roleCardPayloadForDialogue(structured, ["请展示角色卡原文"]), structured);
   const publicCard = "每次回复附上一句公开状态。用户要求 JSON 时按其格式回答。";

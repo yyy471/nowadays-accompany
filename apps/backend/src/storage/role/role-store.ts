@@ -98,7 +98,10 @@ export interface WindowSettingsInput {
   dialoguePresetToggle?: { presetId: string; itemId: string; enabled: boolean } | undefined;
 }
 
+export type MessageChannel = "scene" | "phone";
+
 export interface MessageRecord {
+  channel: MessageChannel;
   deliveredReceipt?: string;
   messageId: string;
   windowId: string;
@@ -108,6 +111,8 @@ export interface MessageRecord {
   status: string;
   sequence: number;
   submissionId: string | null;
+  /** V45：是否为角色卡首聊开场白种子消息。 */
+  isOpening?: boolean;
   /** DL-232：随消息保存的附件摘要；由消息服务在读取时补充。 */
   attachments?: MessageAttachmentView[];
   /** DL-232：普通引用（消息、附件与文档定位），与 replyToMessageId 解耦。 */
@@ -117,6 +122,7 @@ export interface MessageRecord {
 }
 
 export interface SubmitMessageInput {
+  channel?: MessageChannel;
   content: string;
   submissionId: string;
   sourcePlatform: string;
@@ -140,6 +146,7 @@ export interface ListMessagesResult {
 }
 
 export interface MessagePageQuery {
+  channel?: MessageChannel;
   upToSeq?: number;
   batchId?: string;
   after?: number | null;
@@ -350,10 +357,12 @@ interface MessageRow {
   sender: "user" | "assistant";
   content: string;
   source_platform: string;
+  channel: MessageChannel;
   status: string;
   sequence: number;
   submission_id: string | null;
   submission_hash: string | null;
+  is_opening?: number;
   created_at: string;
   updated_at: string;
 }
@@ -806,6 +815,7 @@ export class RoleStore {
   ): SubmitMessageResult {
     return this.db.transaction(() => {
       this.getWindow(roleId, windowId);
+      const channel = input.channel ?? "scene";
       const attachmentIds = input.attachmentIds ?? [];
       const referenceInputs = input.references ?? [];
       if (input.content.trim().length === 0 && attachmentIds.length === 0) {
@@ -838,11 +848,11 @@ export class RoleStore {
         .digest("hex");
       const existing = this.db
         .prepare(
-          "SELECT message_id, window_id, sender, content, source_platform, status, sequence, submission_id, submission_hash, created_at, updated_at FROM messages WHERE window_id = ? AND submission_id = ?",
+          "SELECT message_id, window_id, sender, content, source_platform, channel, status, sequence, submission_id, submission_hash, created_at, updated_at FROM messages WHERE window_id = ? AND submission_id = ?",
         )
         .get(windowId, input.submissionId) as MessageRow | undefined;
       if (existing) {
-        if (existing.submission_hash !== submissionHash) {
+        if (existing.submission_hash !== submissionHash || existing.channel !== channel) {
           throw new SubmissionConflictError(windowId, input.submissionId);
         }
         const existingAttachments = new MessageAttachmentStore(this.db, roleId).listViewsForMessages([
@@ -874,7 +884,7 @@ export class RoleStore {
       const messageId = randomUUID();
       this.db
         .prepare(
-          "INSERT INTO messages (message_id, window_id, sender, content, source_platform, status, sequence, submission_id, submission_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO messages (message_id, window_id, sender, content, source_platform, channel, status, sequence, submission_id, submission_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .run(
           messageId,
@@ -882,6 +892,7 @@ export class RoleStore {
           "user",
           input.content,
           input.sourcePlatform,
+          channel,
           "received",
           sequence,
           input.submissionId,
@@ -906,7 +917,7 @@ export class RoleStore {
       });
       const inserted = this.db
         .prepare(
-          "SELECT message_id, window_id, sender, content, source_platform, status, sequence, submission_id, submission_hash, created_at, updated_at FROM messages WHERE message_id = ?",
+          "SELECT message_id, window_id, sender, content, source_platform, channel, status, sequence, submission_id, submission_hash, created_at, updated_at FROM messages WHERE message_id = ?",
         )
         .get(messageId) as MessageRow;
       return {
@@ -927,7 +938,7 @@ export class RoleStore {
   ): MessageRecord | null {
     const row = this.db
       .prepare(
-        "SELECT message_id, window_id, sender, content, source_platform, status, sequence, submission_id, submission_hash, created_at, updated_at FROM messages WHERE window_id = ? AND submission_id = ?",
+        "SELECT message_id, window_id, sender, content, source_platform, channel, status, sequence, submission_id, submission_hash, created_at, updated_at FROM messages WHERE window_id = ? AND submission_id = ?",
       )
       .get(windowId, submissionId) as MessageRow | undefined;
     if (row === undefined) {
@@ -976,6 +987,8 @@ export class RoleStore {
     const columns =
       "m.*, " + deliveredReceiptColumn;
     const filterSql = attachmentFilterClause(query.attachmentFilter);
+    const channelSql = query.channel === undefined ? "" : "AND m.channel = ?";
+    const channelParams = query.channel === undefined ? [] : [query.channel];
     const hydrate = (rows: MessageRow[]): MessageRecord[] => {
       const items = rows.map(mapMessage);
       const ids = items.map((item) => item.messageId);
@@ -998,11 +1011,12 @@ export class RoleStore {
             WHERE window_id = ? AND sequence > ? AND sequence <= ?
               AND m.deleted_at IS NULL
            ${filterSql}
+           ${channelSql}
            ${query.batchId === undefined ? "" : "AND message_id IN (SELECT message_id FROM observed_dialogue_members WHERE batch_id = ?)"}
            ORDER BY sequence ASC LIMIT ?`,
         )
         .all(windowId, query.after, query.upToSeq ?? Number.MAX_SAFE_INTEGER,
-          ...(query.batchId === undefined ? [] : [query.batchId]), limit + 1) as MessageRow[];
+          ...channelParams, ...(query.batchId === undefined ? [] : [query.batchId]), limit + 1) as MessageRow[];
       const hasMore = rows.length > limit;
       const page = hasMore ? rows.slice(0, limit) : rows;
       return {
@@ -1020,9 +1034,10 @@ export class RoleStore {
         `SELECT ${columns} FROM messages m
           WHERE window_id = ? AND sequence < ? AND m.deleted_at IS NULL
           ${filterSql}
+          ${channelSql}
           ORDER BY sequence DESC LIMIT ?`,
       )
-      .all(windowId, before, limit + 1) as MessageRow[];
+      .all(windowId, before, ...channelParams, limit + 1) as MessageRow[];
     const hasMore = rows.length > limit;
     const page = (hasMore ? rows.slice(0, limit) : rows).reverse();
     return {
@@ -2360,9 +2375,11 @@ function mapMessage(row: MessageRow): MessageRecord {
     sender: row.sender,
     content: row.content,
     sourcePlatform: row.source_platform,
+    channel: row.channel,
     status: row.status,
     sequence: row.sequence,
     submissionId: row.submission_id,
+    ...(row.is_opening === 1 ? { isOpening: true } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

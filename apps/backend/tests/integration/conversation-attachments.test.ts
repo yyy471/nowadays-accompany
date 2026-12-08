@@ -700,10 +700,10 @@ test("reads/searches PDF, CSV & TXT with scanned-page detection, window boundary
   const model = new ScriptedChatModel([
     // Turn 1: 先搜后读 PDF 第 2 页和第 3 页（扫描页），再读 CSV，并在工作空间写文件后 deliver_file 交付两次相同文件验证去重。
     [
-      { type: "tool_call", callId: "s-pdf", name: "attachment_search", arguments: { fileName: "行程.pdf", query: "美术馆" } },
-      { type: "tool_call", callId: "r-pdf2", name: "attachment_read", arguments: { fileName: "行程.pdf", page: 2 } },
-      { type: "tool_call", callId: "r-pdf3", name: "attachment_read", arguments: { fileName: "行程.pdf", page: 3 } },
-      { type: "tool_call", callId: "r-csv", name: "attachment_read", arguments: { fileName: "预算.csv", startRow: 1, endRow: 5 } },
+      { type: "tool_call", callId: "s-pdf", name: "attachment_inspect", arguments: { action: "search", fileName: "行程.pdf", query: "美术馆" } },
+      { type: "tool_call", callId: "r-pdf2", name: "attachment_inspect", arguments: { action: "read", fileName: "行程.pdf", page: 2 } },
+      { type: "tool_call", callId: "r-pdf3", name: "attachment_inspect", arguments: { action: "read", fileName: "行程.pdf", page: 3 } },
+      { type: "tool_call", callId: "r-csv", name: "attachment_inspect", arguments: { action: "read", fileName: "预算.csv", startRow: 1, endRow: 5 } },
       { type: "completed", stopReason: "tool_calls" },
     ],
     (request) => {

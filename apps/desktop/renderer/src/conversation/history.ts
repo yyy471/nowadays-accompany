@@ -11,6 +11,8 @@ import type {
 export type HistoryAttachmentFilter = AttachmentHistoryFilter;
 
 export interface PerfRow {
+  channel?: "scene" | "phone";
+  sequence?: number;
   deliveredReceipt?: string;
   id: number;
   messageId: string;

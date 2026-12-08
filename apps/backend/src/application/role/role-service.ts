@@ -11,10 +11,18 @@ import { RoleStorage } from "../../storage/core/role-storage.js";
 import { RoleActivityStore } from "../../storage/role/role-activity-store.js";
 import type { RoleRecord, WindowRecord, WindowSettingsInput } from "../../storage/role/role-store.js";
 import { RoleAccess } from "./role-access.js";
+import { isAdminSeat } from "../../domain/admin-seat.js";
+import {
+  buildStageCardSummaryText,
+  parseNowadaysStageCardSet,
+  readStageCardSetFromPayload,
+} from "../../domain/stage-card.js";
+import { SceneLedgerStore } from "../../storage/conversation/scene-ledger-store.js";
 import type { Worldbook } from "../../domain/worldbook.js";
 import { readWorldbooks, replaceWorldbooks, readWorldbookUsage } from "../../storage/role/worldbook-store.js";
 import {
   SYSTEM_DIALOGUE_PRESET_ID,
+  defaultStageCardDialoguePresetConfig,
   systemDialoguePresetSummary,
   type ImportedDialoguePreset,
   type ManualDialoguePresetInput,
@@ -119,12 +127,35 @@ export class RoleService {
     input: CreateRoleInput,
     internal?: CreateRoleInternalOptions,
   ): RoleView {
+    const rawPayload = input.definition.payload ?? {};
+    let definitionText = input.definition.text;
+    let cleanedPayload = { ...rawPayload };
+    if (cleanedPayload.stageCardSet !== undefined) {
+      if (isAdminSeat(internal?.builtinKey ?? null)) {
+        throw new AppError(
+          400,
+          "ADMIN_SEAT_STAGE_CARD_FORBIDDEN",
+          "管理员席位不支持配置多阶段角色卡",
+        );
+      }
+      const parsed = parseNowadaysStageCardSet(cleanedPayload.stageCardSet);
+      cleanedPayload = { ...cleanedPayload, stageCardSet: parsed };
+      delete (cleanedPayload as Record<string, unknown>).character_book;
+      if (typeof cleanedPayload.data === "object" && cleanedPayload.data !== null) {
+        const nextData = { ...(cleanedPayload.data as Record<string, unknown>) };
+        delete nextData.character_book;
+        cleanedPayload.data = nextData;
+      }
+      if (!definitionText.trim()) {
+        definitionText = buildStageCardSummaryText(parsed);
+      }
+    }
     const roleId = randomUUID();
     const initPayload: RoleInitPayload = {
       displayName: input.displayName,
       definition: {
-        text: input.definition.text,
-        payload: input.definition.payload ?? {},
+        text: definitionText,
+        payload: cleanedPayload,
       },
       state: input.state ?? {},
       ...(internal?.builtinKey === undefined
@@ -147,7 +178,7 @@ export class RoleService {
     try {
       this.markCreatedStopped(roleId);
       storage = new RoleStorage(rolePaths(this.dataRoot, roleId));
-      const created = storage.business.createRoleRecord({
+      const created = this.createRoleWithInitialPreset(storage, {
         roleId,
         ...(initPayload.builtinKey === undefined
           ? {}
@@ -201,20 +232,21 @@ export class RoleService {
           });
         }
       } else {
-        const created = storage.business.createRoleRecord({
+        const initPayload = index.initPayload;
+        const created = this.createRoleWithInitialPreset(storage, {
           roleId,
           ...(index.builtinKey !== null
             ? { builtinKey: index.builtinKey }
-            : index.initPayload.builtinKey === undefined
+            : initPayload.builtinKey === undefined
               ? {}
-              : { builtinKey: index.initPayload.builtinKey }),
-          displayName: index.initPayload.displayName,
-          ...(index.initPayload.bioText === undefined
+              : { builtinKey: initPayload.builtinKey }),
+          displayName: initPayload.displayName,
+          ...(initPayload.bioText === undefined
             ? {}
-            : { bioText: index.initPayload.bioText }),
-          definitionText: index.initPayload.definition.text,
-          definitionPayload: index.initPayload.definition.payload,
-          initialState: index.initPayload.state,
+            : { bioText: initPayload.bioText }),
+          definitionText: initPayload.definition.text,
+          definitionPayload: initPayload.definition.payload,
+          initialState: initPayload.state,
         });
         role = created.role;
         window = created.window;
@@ -229,6 +261,26 @@ export class RoleService {
       this.markFailed(roleId, error);
       throw new RoleInitializationError(roleId, "failed");
     }
+  }
+
+  private createRoleWithInitialPreset(
+    storage: RoleStorage,
+    input: Parameters<RoleStorage["business"]["createRoleRecord"]>[0],
+  ): { role: RoleRecord; window: WindowRecord } {
+    const db = storage.business.db;
+    return db.transaction(() => {
+      const created = storage.business.createRoleRecord(input);
+      const { role } = created;
+      if (readStageCardSetFromPayload(role.definition.payload)) {
+        const defaults = defaultStageCardDialoguePresetConfig(role.createdAt);
+        new RoleDialoguePresetStore(db, role.roleId).saveConfig({
+          builtinGroups: defaults.builtinGroups,
+          guardrailsEnabled: defaults.guardrailsEnabled,
+          guardrailRules: defaults.guardrailRules,
+        }, null, defaults.updatedAt);
+      }
+      return created;
+    })();
   }
 
   listRoles(): RoleListItemView[] {
@@ -310,22 +362,72 @@ export class RoleService {
     },
   ): { definitionRevision: number; updatedAt: string } {
     return this.access.withStore(roleId, (storage) => {
+      const currentRole = storage.business.getRole(roleId);
+      let nextDefinitionText = input.definition?.text;
+      let nextPayload = input.definition?.payload;
+      let parsedStageCardSet: ReturnType<typeof parseNowadaysStageCardSet> | null = null;
+      if (nextPayload?.stageCardSet !== undefined) {
+        if (isAdminSeat(currentRole.builtinKey)) {
+          throw new AppError(
+            400,
+            "ADMIN_SEAT_STAGE_CARD_FORBIDDEN",
+            "管理员席位不支持配置多阶段角色卡",
+            { roleId },
+          );
+        }
+        parsedStageCardSet = parseNowadaysStageCardSet(nextPayload.stageCardSet);
+        const sanitizedPayload: Record<string, unknown> = {
+          ...nextPayload,
+          stageCardSet: parsedStageCardSet,
+        };
+        delete sanitizedPayload.character_book;
+        if (typeof sanitizedPayload.data === "object" && sanitizedPayload.data !== null) {
+          const nextData = { ...(sanitizedPayload.data as Record<string, unknown>) };
+          delete nextData.character_book;
+          sanitizedPayload.data = nextData;
+        }
+        nextPayload = sanitizedPayload;
+        if (nextDefinitionText !== undefined && !nextDefinitionText.trim()) {
+          nextDefinitionText = buildStageCardSummaryText(parsedStageCardSet);
+        }
+      }
       const updated = storage.business.updateDefinition({
         roleId,
         ...(input.bio === undefined ? {} : { bioText: input.bio }),
         ...(input.displayName === undefined
           ? {}
           : { displayName: input.displayName }),
-        ...(input.definition === undefined
+        ...(nextDefinitionText === undefined
           ? {}
-          : { definitionText: input.definition.text }),
-        ...(input.definition?.payload === undefined
+          : { definitionText: nextDefinitionText }),
+        ...(nextPayload === undefined
           ? {}
-          : { definitionPayload: input.definition.payload }),
+          : { definitionPayload: nextPayload }),
         ...(input.expectedRevision === undefined
           ? {}
           : { expectedRevision: input.expectedRevision }),
       });
+      if (parsedStageCardSet !== null) {
+        // §6.2 P0-10：角色重导入/编辑后若窗口停留在已移除的 stageId 上，自动重置回新 defaultStageId。
+        const validIds = new Set(parsedStageCardSet.stages.map((stage) => stage.stageId));
+        const ledger = new SceneLedgerStore(storage.business.db, roleId);
+        for (const window of storage.business.listWindows(roleId)) {
+          const current = ledger.getWindowState(window.windowId, window.dialogueMode);
+          if (
+            current.state.progression &&
+            !validIds.has(current.state.progression.currentStageId)
+          ) {
+            ledger.setWindowStage({
+              windowId: window.windowId,
+              dialogueMode: window.dialogueMode,
+              currentStageId: parsedStageCardSet.defaultStageId,
+              stageLocked: false,
+              lastTransitionMessageId: null,
+              now: updated.updatedAt,
+            });
+          }
+        }
+      }
       return {
         definitionRevision: updated.definitionRevision,
         updatedAt: updated.updatedAt,
