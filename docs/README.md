@@ -23,7 +23,7 @@
 docs/
   README.md                               # 本文件：三类入口导航、常用专项与归档索引
   STATUS.md                               # 当前状态看板、待办事项（Backlog）与验收基线
-  161-digital-life-direction-decisions.md # 产品方向与持续决策记录（DL-01 ~ DL-151）
+  161-digital-life-direction-decisions.md # 产品方向与持续决策记录（DL-01 ~ DL-240）
   specs/                                  # 现行长期开发规范与契约入口
   design/                                 # 设计令牌源文件（tokens.json）与原始参考底稿
   archive/                                # 历史阶段与专项记录（01～06 业务专项，07 文档治理）
@@ -120,7 +120,7 @@ docs/
 
 ### 05 · 模型配置、首次启动与对话演出修复（`archive/05-model-settings-and-dialogue/`，`268`–`276`）
 
-[对话附件与手机聊天两阶段开发方案](./archive/05-model-settings-and-dialogue/conversation-attachments-and-phone.md) 收录 DL-232、DL-233 的工作包、待决事项与验收场景；[角色卡专属规范、动态阶段、四态着装与对话展现开发方案](./archive/05-model-settings-and-dialogue/role-card-attire-and-dialogue-format-plan.md) 收录 DL-235～DL-238 的三阶段工程设计、独立复核补正与验收标准。
+[对话附件与手机聊天两阶段开发方案](./archive/05-model-settings-and-dialogue/conversation-attachments-and-phone.md) 收录 DL-232、DL-233 的工作包、待决事项与验收场景；[对话上下文底座、统一规范多阶段角色卡与系统级预设开发计划](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md) 收录 DL-235（修订）、DL-236（修订）、DL-238（修订）、DL-239、DL-240 的三阶段完整开发计划与验收标准；已完成的 DL-238（台本展现）与 DL-237（四态着装）实施及复核记录归档于 [对话白描台本与四态着装实施复核记录](./archive/05-model-settings-and-dialogue/attire-and-dialogue-format-record.md)。
 
 近期排查与开发记录见 [Vertex 响应故障及过场图 16k 规划](./archive/05-model-settings-and-dialogue/vertex-scene-failure-investigation.md)、[DL-210 窗口级场景账本与对话稳定性方案](./archive/05-model-settings-and-dialogue/scene-ledger-and-dialogue-stability.md)及[角色级对话预设实现方案](./archive/05-model-settings-and-dialogue/scene-ledger-and-dialogue-stability.md#4-角色级对话预设实现方案)。
 
