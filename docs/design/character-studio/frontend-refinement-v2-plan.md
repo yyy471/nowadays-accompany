@@ -2,7 +2,7 @@
 
 > **定位**：由 **Gemini（审美与设计工程师）** 与 **GPT-6.2-Astra** 两轮联合共创并完成源码级契约压测后的定稿规范；**GPT-6.2-Astra** 主导分阶段实施与自验，每阶段完成后交回 **Gemini** 逐项复核，全部通过后再推进下一阶段。
 > **基线**：`dev-front` 分支 `c575959`（已落地 `DL-194`～`DL-199`；**本轮严禁擅自改动 `apps/backend/`**）。
-> **关联文档**：[前端设计规范](../../specs/frontend-design-system.md) · [设计令牌源](./tokens.json) · [首轮前端精修规范](./frontend-polish-plan.md) · [161 决策记录](../../161-digital-life-direction-decisions.md) · [当前状态看板](../../STATUS.md) · [协作指南](../../../AGENTS.md)
+> **关联文档**：[前端设计规范](../../specs/frontend-design-system.md) · [设计令牌源](./tokens.json) · [首轮前端精修规范](./frontend-polish-plan.md) · [161 决策记录](../../digital-life-direction-decisions.md) · [当前状态看板](../../STATUS.md) · [协作指南](../../../AGENTS.md)
 
 ---
 

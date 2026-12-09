@@ -14,7 +14,7 @@
 | 模型出站网络与代理 | [模型出站网络与代理规范](./outbound-network.md)（`DL-209`） | 三档代理策略（跟随/手动/直连）、绕过列表、30 秒连接上限（含代理隧道三段超时）、设置入口与失败诊断字段 |
 | 角色与美术资产生成 | [美术资产生成指南](../../apps/desktop/ART-GENERATION-GUIDE.md) | 角色与书房背景生图基准、工作流与风格约束 |
 | 后端运行、API 与数据布局 | [后端使用与运行说明](../../apps/backend/README.md) | Node 24 环境、CLI/HTTP/SSE 入口、语音/生图接口概要与 `accept:offline` 验收 |
-| 产品方向与持续决策 | [持续决策记录](../161-digital-life-direction-decisions.md) | 已确认的产品需求与边界，按稳定的 `DL` 编号查阅 |
+| 产品方向与持续决策 | [持续决策记录](../digital-life-direction-decisions.md) | 已确认的产品需求与边界，按稳定的 `DL` 编号查阅 |
 
 ## 提炼完成说明
 

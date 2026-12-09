@@ -61,7 +61,7 @@ Express 对 Carbon 和 Hydrogen 分别发生 10 次和 9 次 404，涵盖代理�
 
 ### 过场图规划输出预算 16k
 
-用户确认将过场图模型的输出上限提高到 16k。按项目现有十进制 Token 口径，`16k` 落为 `maxOutputTokens: 16_000`。调整在 [ModelSceneImagePlanner](../../../apps/backend/src/scene/model-planner.ts) 的文本规划请求生效，覆盖手动与自动、纯背景和人物场景。使用现有模型能力约束判断实际可用额度。原有明确传入的覆盖值用于定向测试或调用者显式配置。ComfyUI 继续接收经校验的画面规划与既有生图配置。产品决定见 [DL-207](../../161-digital-life-direction-decisions.md#dl-207-过场图模型规划的输出上限提高到-16k)。
+用户确认将过场图模型的输出上限提高到 16k。按项目现有十进制 Token 口径，`16k` 落为 `maxOutputTokens: 16_000`。调整在 [ModelSceneImagePlanner](../../../apps/backend/src/scene/model-planner.ts) 的文本规划请求生效，覆盖手动与自动、纯背景和人物场景。使用现有模型能力约束判断实际可用额度。原有明确传入的覆盖值用于定向测试或调用者显式配置。ComfyUI 继续接收经校验的画面规划与既有生图配置。产品决定见 [DL-207](../../digital-life-direction-decisions.md#dl-207-过场图模型规划的输出上限提高到-16k)。
 
 1. 离线回归验证默认值在场景分支及协议序列化中正确到达上游。保留对 `MAX_TOKENS`、不完整 JSON、取消及维护状态的结算。
 2. 真实 Vertex 对照使用同模型和相同场景规划输入，分别记录思考与候选输出用量、终止原因和 JSON 校验结果。只有规划完成后才检查 ComfyUI 任务提交、图片返回和舞台显示。

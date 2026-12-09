@@ -2,7 +2,7 @@
 
 内置 Pi 工程助手随桌面分发，首次引入时自动为主角色启用。开发、工程集成测试与桌面构建前，在仓库根目录用 Node 24 执行 `.tools/node-v24/npm.cmd ci --prefix apps/pi-mcp`，独立安装 Pi SDK 子包。宿主默认使用同级 `pi-mcp`，可用 `NOWADAYS_PI_MCP_ROOT` 指定包含 `src/server.mjs` 和其运行依赖的子包根目录。在「设置 → 工程」配置独立模型池，或通过 GET、PUT `/v1/engineering/settings` 查看和保存。空池时主角色不加载工程工具。工程模型支持 OpenAI Chat Completions、Responses、Anthropic Messages、Gemini 及 Vertex。运行中可通过 `GET /v1/engineering/jobs` 查询，独立 SSE 入口为 `GET /v1/engineering/events`。`POST /v1/engineering/jobs/:jobId/cancel` 取消单项工程。[工程 MCP 接入与扩展点](../../docs/specs/role-config-and-activity.md#36-受托管工程-mcpdl-195)
 
-这是新主线的 TypeScript 后端源码，对话与自主活动共用 Nowadays 节点执行循环，使用独立的 `backend` 依赖、CLI 和本机 HTTP／SSE API。最新功能进展与待办见 [当前状态看板](../../docs/STATUS.md)，首轮后端原型阶段收口记录见 [193 开发文档](../../docs/archive/01-backend-prototype/193-p5-prototype-delivery-guide.md)、[194 交付记录](../../docs/archive/01-backend-prototype/194-p5-prototype-delivery-record.md) 与 [195 整体独立复核](../../docs/archive/01-backend-prototype/195-p5-independent-review.md)。
+这是新主线的 TypeScript 后端源码，对话与自主活动共用 Nowadays 节点执行循环，使用独立的 `backend` 依赖、CLI 和本机 HTTP／SSE API。最新功能进展与待办见 [当前状态看板](../../docs/STATUS.md)，首轮后端原型阶段收口记录见 [193 开发文档](../../docs/archive/01-backend-prototype/p5-prototype-delivery-guide.md)、[194 交付记录](../../docs/archive/01-backend-prototype/p5-prototype-delivery-record.md) 与 [195 整体独立复核](../../docs/archive/01-backend-prototype/p5-independent-review.md)。
 
 在首轮 P5 原型之后，后端已补充角色活动状态控制（新建默认 `stopped`、同页停用与恢复）、模型／MCP／Skill 影响扫描与维护窗口协调、角色外观衣柜、对话自然句段与表情标注、语音统一协议及启停（`DL-149`）、ComfyUI 生图适配（`DL-150`）、消息接收与等待原因等能力；远程 MCP（`DL-115`）、真实外部模型／语音／生图服务联调与干净安装验证仍按记录单列。
 
@@ -137,18 +137,18 @@ send 只登记输入并返回执行关联，不等待完整答复；稍后查询
 
 - 消息列表默认返回窗口最近一页，`before` 向历史翻页，`after` 保持向前续读；响应同时返回本页句段、未完成回复快照和与读取同一快照边界的 `cursor`，进入窗口后用 `after=cursor` 建立 SSE 即可续接终态与晚到媒体。断线重连同时带 `after` 与 `Last-Event-ID` 时从较新的游标继续，不重放已收到的事件。
 - `segments` 为 `message_segments` 表中的自然段（含稳定 `segmentId`、原文范围、台词／旁白类型、回复时服饰及已标注差分），`activeReply` 在回复生成中给出 `messageId`、`executionId` 与已产生的文字；生成期间句段不提前发布，桌面先显示一个进行中的气泡。单条消息及句段可用 `GET /v1/roles/:roleId/windows/:windowId/messages/:messageId` 读取；流事件新增 `message_segments`（正文句段确定）与 `segment_annotations`（表情差分晚到），两者均按游标重放。
-- 角色当前服饰有差分时，回复提交后会异步调用同一对话模型为句段选择差分；调用计入 `model_calls`／`call_metering`，用户对话不扣自主点数，自主任务先过额度，适配器与凭据初始化在扣点之前，初始化失败不计调用；扣点与调用登记在同一事务内完成，登记失败不消耗额度。没有服饰、没有差分、额度不足或标注失败时只保留文字和句段。[213 方案](../../docs/archive/03-appearance-and-performance/213-conversation-performance-backend-plan.md) · [217 复核修复](../../docs/archive/03-appearance-and-performance/217-conversation-performance-review-fixes.md)
+- 角色当前服饰有差分时，回复提交后会异步调用同一对话模型为句段选择差分；调用计入 `model_calls`／`call_metering`，用户对话不扣自主点数，自主任务先过额度，适配器与凭据初始化在扣点之前，初始化失败不计调用；扣点与调用登记在同一事务内完成，登记失败不消耗额度。没有服饰、没有差分、额度不足或标注失败时只保留文字和句段。[213 方案](../../docs/archive/03-appearance-and-performance/conversation-performance-backend-plan.md) · [217 复核修复](../../docs/archive/03-appearance-and-performance/conversation-performance-review-fixes.md)
 
 ### 音色与语音合成
 
 - **配置与开关**：音色服务支持旧 IndexTTS 路径协议和 `nowadays-tts-v1` 统一协议。`GET/PUT /v1/roles/:roleId/voice` 读取或保存 `enabled`、`baseUrl`、`protocol`、`voiceSource`（`reference` 参考音频或 `preset` 预置音色）、`capabilities`、`language`、`speed`、`emoAlpha`；`PUT /v1/roles/:roleId/voice/enabled` 单独切换角色语音启停（停用保留现有配置，`DL-149`）；旧请求的 `referenceAssetId` 保持原含义。`POST /v1/roles/:roleId/voice/probe` 读取 `{baseUrl}/health` 的能力与就绪状态，就绪且声明预置音色时返回 `{baseUrl}/voices` 列表。
 - **参考音频与试听／合成**：`POST /v1/roles/:roleId/voice/reference` 用 `multipart/form-data` 的 `file` 字段导入 WAV／MP3／FLAC／OGG 参考音频（≤32 MiB），返回受管 `assetId`；`GET /v1/roles/:roleId/voice/references` 列出已导入音频并标记当前引用，`DELETE /v1/roles/:roleId/voice/references/:assetId` 删除未使用的音频（正在使用时返回 409 `VOICE_REFERENCE_IN_USE`，文件清理失败返回 `fileRemoved=false` 供重试）。`POST /voice/preview` 用 `text` 和可选候选 `config`（或兼容平铺字段）试听且不落库；`POST /windows/:windowId/segments/:segmentId/speech` 为台词句段返回音频，旁白返回 400 `VOICE_SEGMENT_NOT_SPEAKABLE`（语音已停用时返回 `VOICE_DISABLED`）。
 - **统一协议与旧协议边界**：统一协议调用 multipart `/tts`（克隆上传受管参考音频与可选原文，预置传 `voice_id`），语言按服务声明传递，语速在 0.1–10 内按声明收敛且声明须包含 1.0；统一协议请求不跟随重定向，3xx 返回 502。上游返回 404 且带 `code: VOICE_NOT_FOUND`／`PRESET_VOICE_NOT_FOUND` 时映射为 409 `TTS_VOICE_UNAVAILABLE`，单纯 404 按通用失败处理；切服务后参考模式未确认前试听和合成返回 `VOICE_REFERENCE_MODE_REQUIRED`。旧协议调用 `POST {baseUrl}/tts` JSON（`lang` 限 `zh`／`en`／`ja`／`es`／`ar`，语速 `duration_factor` 限 0.5–2）。
-- **校验与错误映射**：`baseUrl` 允许路径前缀，拒绝查询串、片段和账号信息。响应须为完整 PCM WAV（校验 RIFF 块边界、格式字段与数据帧对齐），单次响应上限 16 MiB，拒绝非 WAV 时关闭上游连接；服务错误映射 502，连不上 503，超时 504，调用取消 499。[218 记录](../../docs/archive/03-appearance-and-performance/218-tts-implementation-record.md) · [221 统一接入记录](../../docs/archive/03-appearance-and-performance/221-tts-unified-implementation.md) · [246 语音启停](../../docs/archive/04-role-settings-and-media/246-role-voice-toggle.md)
+- **校验与错误映射**：`baseUrl` 允许路径前缀，拒绝查询串、片段和账号信息。响应须为完整 PCM WAV（校验 RIFF 块边界、格式字段与数据帧对齐），单次响应上限 16 MiB，拒绝非 WAV 时关闭上游连接；服务错误映射 502，连不上 503，超时 504，调用取消 499。[218 记录](../../docs/archive/03-appearance-and-performance/tts-implementation-record.md) · [221 统一接入记录](../../docs/archive/03-appearance-and-performance/tts-unified-implementation.md) · [246 语音启停](../../docs/archive/04-role-settings-and-media/role-voice-toggle.md)
 
 ### 生成过场图
 
-- **服务与任务接口**：生图服务配置与角色生图参数分别由 `/v1/image-services`（列表/创建/修改/`probe`）与 `/v1/roles/:roleId/scene-image`（读取/保存/`probe`/`preview`）管理，首版支持 ComfyUI 适配（[248 适配记录](../../docs/archive/04-role-settings-and-media/248-comfyui-adaptation.md)）。过场图任务从已保存回复发起，`POST /v1/roles/:roleId/windows/:windowId/messages/:messageId/scene-images` 接受 `idempotencyKey` 与可选 `layerMode`（`background`／`full_scene`），同幂等键复用返回 200、新建返回 201。状态流为 `queued → planning → generating → succeeded`（失败为 `failed`），`GET .../scene-images/:taskId` 与 `GET .../scene-images/assets/:assetId` 校验角色/窗口/文件归属；消息分页与详情返回 `sceneImages`，状态变化通过 `scene_image_task` 流事件按游标重放，重启会把未完成任务结算为 `SCENE_IMAGE_INTERRUPTED`。
+- **服务与任务接口**：生图服务配置与角色生图参数分别由 `/v1/image-services`（列表/创建/修改/`probe`）与 `/v1/roles/:roleId/scene-image`（读取/保存/`probe`/`preview`）管理，首版支持 ComfyUI 适配（[248 适配记录](../../docs/archive/04-role-settings-and-media/comfyui-adaptation.md)）。过场图任务从已保存回复发起，`POST /v1/roles/:roleId/windows/:windowId/messages/:messageId/scene-images` 接受 `idempotencyKey` 与可选 `layerMode`（`background`／`full_scene`），同幂等键复用返回 200、新建返回 201。状态流为 `queued → planning → generating → succeeded`（失败为 `failed`），`GET .../scene-images/:taskId` 与 `GET .../scene-images/assets/:assetId` 校验角色/窗口/文件归属；消息分页与详情返回 `sceneImages`，状态变化通过 `scene_image_task` 流事件按游标重放，重启会把未完成任务结算为 `SCENE_IMAGE_INTERRUPTED`。
 - **规划、锚点与安全落盘**：规划默认用角色对话模型（无绑定或初始化失败回退固定规划器，非法句段区间或冲突图层直接拒绝 `SCENE_IMAGE_PLAN_INVALID`）。接收任务时锁定服务快照、超时与锚点，站点变更时以 `SCENE_IMAGE_SERVICE_CHANGED` 失败；`full_scene` 拼接服饰 `home` 参考图与基础/服饰锚点，`background` 不传参考图。生成上限取服务 `timeoutMs`（默认 180 秒，超时记 `SCENE_IMAGE_GENERATION_TIMEOUT`），写盘排他创建、失败清理并复查取消；未配生图服务走本地假生成器，配置 ComfyUI 时走真实适配器，真实联调与自动触发规则仍待验证。
 
 ## 6. 数据布局与验收
@@ -171,7 +171,7 @@ npx -y node@24 scripts/verify/accept-offline.mjs
 
 统一离线入口在 Node 24 下运行，也可执行 `npm run accept:offline`。测试按 `tests/{unit,integration,acceptance,fixtures}/` 分层组织，工程脚本按 `scripts/{verify,eval}/` 分类；入口依次运行类型检查、交付回归、当前正式测试（递归收集并校验最低文件与用例数）、真实进程／CLI 重启冒烟，以及 P2～P5 定向场景。每次运行在仓库根目录 `test-results/backend-acceptance/p5-.../` 下保存 summary.json、源码哈希、逐步日志和业务报告。失败、报告缺失或用例数量不完整均返回非零退出码。
 
-命令使用本机回环 HTTP、子进程和临时数据。最新报告见[当前状态看板](../../docs/STATUS.md)，首轮交付与既往复验见 [194](../../docs/archive/01-backend-prototype/194-p5-prototype-delivery-record.md) 和 [283 第 26 节](../../docs/archive/06-workflow-simplification/283-278-workflow-simplification-independent-review.md#26-306-补修独立复验)。
+命令使用本机回环 HTTP、子进程和临时数据。最新报告见[当前状态看板](../../docs/STATUS.md)，首轮交付与既往复验见 [194](../../docs/archive/01-backend-prototype/p5-prototype-delivery-record.md) 和 [283 第 26 节](../../docs/archive/06-workflow-simplification/workflow-simplification-independent-review.md#26-306-补修独立复验)。
 
 ## 7. 单角色迁移
 
@@ -199,4 +199,4 @@ npm --silent run role:transfer -- apply --app-root $targetRoot --in $packageFile
 
 `new` 表示目标没有该角色，`same` 表示经历相同，`package-ahead`、`local-ahead` 表示可核验的单向发展。分化为 `diverged`，无法证明关系为 `unknown`。当 `requiresChoice` 为真时，阅读预检后在最后一条命令末尾加 `--choice local` 以沿用本机，或加 `--choice package` 以采用包中整条时间线。若不使用映射文件，预检和应用都省略 `--map`。
 
-预检后包、角色数据或映射服务发生变化会返回 `ROLE_TRANSFER_PREFLIGHT_STALE`，重新预检即可获得对应版本的确认令牌。`INSTALLATION_BUSY` 表示该安装的后端或另一条维护命令持有锁。导入角色保留原身份、窗口历史、笔记和受管素材，初始状态为停止。恢复活动后使用目标端绑定。已执行的调用和任务用量可查，在途执行按中断归档。发布意外中断后，下次启动或维护命令会按日志完成恢复。[设计与独立复核](../../docs/archive/09-role-runtime-and-transfer/401-role-runtime-and-transfer.md)
+预检后包、角色数据或映射服务发生变化会返回 `ROLE_TRANSFER_PREFLIGHT_STALE`，重新预检即可获得对应版本的确认令牌。`INSTALLATION_BUSY` 表示该安装的后端或另一条维护命令持有锁。导入角色保留原身份、窗口历史、笔记和受管素材，初始状态为停止。恢复活动后使用目标端绑定。已执行的调用和任务用量可查，在途执行按中断归档。发布意外中断后，下次启动或维护命令会按日志完成恢复。[设计与独立复核](../../docs/archive/09-role-runtime-and-transfer/role-runtime-and-transfer.md)

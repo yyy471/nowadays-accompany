@@ -1,7 +1,7 @@
 # 存储、记忆与自主执行规范
 
 > **状态**：现行规范 · **适用范围**：`apps/backend/src/{bootstrap,security,storage,domain,application,mcp,skills,http,cli}` 与 `apps/desktop/renderer/src/{App.tsx,pages/{Home,Conversation,Settings}.tsx,conversation/{ChatPane,use-window-session}.ts}`  
-> **覆盖关系**：整合 [170](../archive/01-backend-prototype/170-p1-01-contract.md)（角色与存储）、[174 §1～§7 与 §9～§14](../archive/01-backend-prototype/174-p2-01-memory-agent-contract.md)（记忆、Agent 与本地 MCP／Skill）、[186](../archive/01-backend-prototype/186-p3-autonomy-development-guide.md)（自主执行）、[190](../archive/01-backend-prototype/190-p4-recovery-acceptance-report.md)（启动崩溃恢复）、[196](../archive/01-backend-prototype/196-backend-capability-gap-plan.md)～[199](../archive/01-backend-prototype/199-p5-gaps-review-fix-record.md)（`GAP-01`～`GAP-06`）、[278 §4](../archive/06-workflow-simplification/278-project-workflow-simplification-fix-plan.md#4-第一次配置与对话恢复)（首次配置与对话恢复）及 [306 记忆恢复修复](../archive/06-workflow-simplification/283-278-workflow-simplification-independent-review.md#26-306-补修独立复验) 的现行规则。
+> **覆盖关系**：整合 [170](../archive/01-backend-prototype/p1-01-contract.md)（角色与存储）、[174 §1～§7 与 §9～§14](../archive/01-backend-prototype/p2-01-memory-agent-contract.md)（记忆、Agent 与本地 MCP／Skill）、[186](../archive/01-backend-prototype/p3-autonomy-development-guide.md)（自主执行）、[190](../archive/01-backend-prototype/p4-recovery-acceptance-report.md)（启动崩溃恢复）、[196](../archive/01-backend-prototype/backend-capability-gap-plan.md)～[199](../archive/01-backend-prototype/p5-gaps-review-fix-record.md)（`GAP-01`～`GAP-06`）、[278 §4](../archive/06-workflow-simplification/project-workflow-simplification-fix-plan.md#4-第一次配置与对话恢复)（首次配置与对话恢复）及 [306 记忆恢复修复](../archive/06-workflow-simplification/workflow-simplification-independent-review.md#26-306-补修独立复验) 的现行规则。
 
 ---
 
@@ -23,17 +23,17 @@
 - **TTS 桥接、ComfyUI 文生图与服务凭据细则**：见 [TTS 与生图服务接入规范](./tts-and-image-services.md)。
 - **桌面设计令牌与 CLI 逐条用法**：见 [前端设计规范](./frontend-design-system.md) 与 [后端 README](../../apps/backend/README.md)。
 
-### 1.3 上游产品决定（[161 持续决策记录](../161-digital-life-direction-decisions.md)）
+### 1.3 上游产品决定（[161 持续决策记录](../digital-life-direction-decisions.md)）
 
 | 决定编号 | 核心约束 | 工程落点与当前边界 |
 | --- | --- | --- |
-| [DL-01](../161-digital-life-direction-decisions.md#dl-01-产品中心nowadays-是数字生命的载体)～[DL-06](../161-digital-life-direction-decisions.md#dl-06-agent-核心采用-nowadays-自有-typescript-节点循环) · [DL-47](../161-digital-life-direction-decisions.md#dl-47-数据隔离每个角色独立-sqlite-数据库) | Nowadays 为中心、单角色独立分库＋工作空间、多窗口独立上下文、全角色共享长期记忆、自有 TypeScript 节点循环 | `<app-root>/data/roles/<roleId>/`＋`execution.sqlite`；无分枝回档（`DL-54`） |
-| [DL-07](../161-digital-life-direction-decisions.md#dl-07-自主活动属于核心设计目标)～[DL-14](../161-digital-life-direction-decisions.md#dl-14-角色工作空间独立持久保存默认位于-nowadays-所在目录) · [DL-35](../161-digital-life-direction-decisions.md#dl-35-mcp支持外部工具接入)～[DL-39](../161-digital-life-direction-decisions.md#dl-39-扩展分工外部工具统一-mcp方法知识采用通用-skill) | 自主活动为核心目标；外部工具统一 MCP、方法知识用通用 Agent Skills；仅启停开关，不加权限审批 | 本地 stdio MCP 随库提供；远程 MCP（`DL-115`）后置 |
-| [DL-48](../161-digital-life-direction-decisions.md#dl-48-状态更新角色自主提出局部变化核心校验保存)～[DL-53](../161-digital-life-direction-decisions.md#dl-53-工具异常明确失败自主处理结果未知先核查) · [DL-58](../161-digital-life-direction-decisions.md#dl-58-skill-脚本第一版支持执行内容与环境由用户负责) | 状态局部浅合并并程序校验；新用户消息优先进入下轮决策；工具未知先核查补录；Skill 内容／环境用户自担 | 内部 `state_update`、`tool_reconcile`、`skill_run` |
-| [DL-16](../161-digital-life-direction-decisions.md#dl-16-记忆基础以经历事件组织记忆关联原始证据)～[DL-30](../161-digital-life-direction-decisions.md#dl-30-重启恢复结合当前情况重新评估安排) · [DL-100](../161-digital-life-direction-decisions.md#dl-100-记忆并发修改旧结果不覆盖新版本受影响内容重新处理) | 证据→事件→100 轮低召回日摘要＋工作空间 Markdown 日记；模型判语义、程序校验版本号并保存，保留全部原始证据 | 纠错只改事件／摘要并写修订；不改原始对话与工具观测（`DL-57`） |
-| [DL-101](../161-digital-life-direction-decisions.md#dl-101-新消息替代旧回复新决策重新组织回答原任务与工具独立延续)～[DL-111](../161-digital-life-direction-decisions.md#dl-111-混合模型调用按发起目的计一次后续工具分别归属) | 插话替代前台回复但不中断原任务／已派发工具；自主任务每次模型与外部工具调用各扣 1 点（每日 200／不限，本地零点重置），用户任务与记忆维护豁免 | `autonomy_budget` ＋ `autonomy_tool_reservations` |
-| [DL-116](../161-digital-life-direction-decisions.md#dl-116-真实模型首轮联调p2-完整链路具备后单独验证) · [DL-124](../161-digital-life-direction-decisions.md#dl-124-记忆整理模型默认继承对话模型支持角色单独绑定)～[DL-127](../161-digital-life-direction-decisions.md#dl-127-整理容量按可用上下文分批超长记录分段且原文完整保留) | 记忆继承对话模型或独立绑定；失败后台退避重试且**不自动换模型**；按模型可用容量分批分段 | `ModelBindingResolver.resolveMemory` ＋ `MemoryService` 序列化预算校验 |
-| [DL-183](../161-digital-life-direction-decisions.md#dl-183-全局设置页提供持久-token-消耗统计) | 全局持久 Token 消耗台账按 7 类模型请求累计；删角色与删模型服务保留历史；一次性回填本机历史且单角色导入不叠入本机账单；采用大整数防溢出与只读展示 | `app.sqlite` V12（`token_usage_records`、`token_usage_meta`）＋ `TokenUsageService` ＋ `GET /v1/usage/tokens` |
+| [DL-01](../digital-life-direction-decisions.md#dl-01-产品中心nowadays-是数字生命的载体)～[DL-06](../digital-life-direction-decisions.md#dl-06-agent-核心采用-nowadays-自有-typescript-节点循环) · [DL-47](../digital-life-direction-decisions.md#dl-47-数据隔离每个角色独立-sqlite-数据库) | Nowadays 为中心、单角色独立分库＋工作空间、多窗口独立上下文、全角色共享长期记忆、自有 TypeScript 节点循环 | `<app-root>/data/roles/<roleId>/`＋`execution.sqlite`；无分枝回档（`DL-54`） |
+| [DL-07](../digital-life-direction-decisions.md#dl-07-自主活动属于核心设计目标)～[DL-14](../digital-life-direction-decisions.md#dl-14-角色工作空间独立持久保存默认位于-nowadays-所在目录) · [DL-35](../digital-life-direction-decisions.md#dl-35-mcp支持外部工具接入)～[DL-39](../digital-life-direction-decisions.md#dl-39-扩展分工外部工具统一-mcp方法知识采用通用-skill) | 自主活动为核心目标；外部工具统一 MCP、方法知识用通用 Agent Skills；仅启停开关，不加权限审批 | 本地 stdio MCP 随库提供；远程 MCP（`DL-115`）后置 |
+| [DL-48](../digital-life-direction-decisions.md#dl-48-状态更新角色自主提出局部变化核心校验保存)～[DL-53](../digital-life-direction-decisions.md#dl-53-工具异常明确失败自主处理结果未知先核查) · [DL-58](../digital-life-direction-decisions.md#dl-58-skill-脚本第一版支持执行内容与环境由用户负责) | 状态局部浅合并并程序校验；新用户消息优先进入下轮决策；工具未知先核查补录；Skill 内容／环境用户自担 | 内部 `state_update`、`tool_reconcile`、`skill_run` |
+| [DL-16](../digital-life-direction-decisions.md#dl-16-记忆基础以经历事件组织记忆关联原始证据)～[DL-30](../digital-life-direction-decisions.md#dl-30-重启恢复结合当前情况重新评估安排) · [DL-100](../digital-life-direction-decisions.md#dl-100-记忆并发修改旧结果不覆盖新版本受影响内容重新处理) | 证据→事件→100 轮低召回日摘要＋工作空间 Markdown 日记；模型判语义、程序校验版本号并保存，保留全部原始证据 | 纠错只改事件／摘要并写修订；不改原始对话与工具观测（`DL-57`） |
+| [DL-101](../digital-life-direction-decisions.md#dl-101-新消息替代旧回复新决策重新组织回答原任务与工具独立延续)～[DL-111](../digital-life-direction-decisions.md#dl-111-混合模型调用按发起目的计一次后续工具分别归属) | 插话替代前台回复但不中断原任务／已派发工具；自主任务每次模型与外部工具调用各扣 1 点（每日 200／不限，本地零点重置），用户任务与记忆维护豁免 | `autonomy_budget` ＋ `autonomy_tool_reservations` |
+| [DL-116](../digital-life-direction-decisions.md#dl-116-真实模型首轮联调p2-完整链路具备后单独验证) · [DL-124](../digital-life-direction-decisions.md#dl-124-记忆整理模型默认继承对话模型支持角色单独绑定)～[DL-127](../digital-life-direction-decisions.md#dl-127-整理容量按可用上下文分批超长记录分段且原文完整保留) | 记忆继承对话模型或独立绑定；失败后台退避重试且**不自动换模型**；按模型可用容量分批分段 | `ModelBindingResolver.resolveMemory` ＋ `MemoryService` 序列化预算校验 |
+| [DL-183](../digital-life-direction-decisions.md#dl-183-全局设置页提供持久-token-消耗统计) | 全局持久 Token 消耗台账按 7 类模型请求累计；删角色与删模型服务保留历史；一次性回填本机历史且单角色导入不叠入本机账单；采用大整数防溢出与只读展示 | `app.sqlite` V12（`token_usage_records`、`token_usage_meta`）＋ `TokenUsageService` ＋ `GET /v1/usage/tokens` |
 
 ---
 
@@ -98,7 +98,10 @@
 
 - **节点执行与恢复**。模型节点有待调工具时进入工具节点，否则结束。工具节点完成后通常回到模型，触发切段、暂停或熔断时转入收尾。角色互聊已交付则直接结束。任务单段默认最多 15 轮，收尾轮只交付文字。每个完成节点原子写入一个检查点，第一步为 1。恢复时读取原执行的最新步，若下一节点为 `done`，用已保存的结果完成业务提交，模型调用次数为零。[执行循环](../../apps/backend/src/application/conversation/agent-graph.ts)
 - **旧库升级**。打开 V1 执行库时在原文件内创建 V2 表，保留原表及其记录。旧执行没有 V2 节点检查点时，按已有中断恢复流程重新评估，已登记的工具回执继续作为业务事实。[检查点存储](../../apps/backend/src/storage/conversation/checkpoint-store.ts)
-- **模型续轮与主对话上下文前缀缓存（`DL-202`、`DL-223`）**。[ModelPort](../../apps/backend/src/model/protocols.ts) 统一适配 `openai-chat`、`openai-responses`、`anthropic-messages` 与 `google-gemini`；同一模型绑定中保留可合法续传的厂商 `continuation` 块，配置变更则切回归一化历史；上游请求异常或提前 EOF 直接报错并保留已收到增量，**不自动切换其他模型**。主对话与工具续轮默认采用 `128,000` 输入 / `10,000` 输出 token 预算（显式透传有效输出上限；旧 `maxInputChars`/`maxOutputChars` 配置保留字符单位），通过 [context-budget.ts](../../apps/backend/src/application/conversation/context-budget.ts)、[agent-context.ts](../../apps/backend/src/application/conversation/agent-context.ts) 与 [window-context-cycle.ts](../../apps/backend/src/application/conversation/window-context-cycle.ts) 按「长期稳定前缀（固定指令 + 完整核心角色设定 + 确定性工具定义与技能）→ 周期稳定材料（窗口滚动摘要约 800 字软上限 + 衣柜目录）→ `60+20` 固定左边界已提交历史 → 本轮可变宿主上下文（状态、时间、触发世界书、自动召回、按需角色卡片段）→ 当前输入」分层组装，并在 Anthropic 协议自动落位 ≤4 个 `ephemeral` 缓存断点；窗口摘要仅在覆盖全部待移出历史时原子切换版本与左边界，且明确以已纠错长期事件与原始消息为更高优先级。
+- **模型续轮与主对话上下文前缀缓存（`DL-202`、`DL-223`）**。[ModelPort](../../apps/backend/src/model/protocols.ts) 统一适配 `openai-chat`、`openai-responses`、`anthropic-messages` 与 `google-gemini`；同一模型绑定中保留可合法续传的厂商 `continuation` 块，配置变更则切回归一化历史；上游请求异常或提前 EOF 直接报错并保留已收到增量，**不自动切换其他模型**。主对话与工具续轮默认采用 `128,000` 输入 / `10,000` 输出 token 预算（显式透传有效输出上限；旧 `maxInputChars`/`maxOutputChars` 配置保留字符单位），通过 [context-budget.ts](../../apps/backend/src/application/conversation/context-budget.ts)、[agent-context.ts](../../apps/backend/src/application/conversation/agent-context.ts) 与 [window-context-cycle.ts](../../apps/backend/src/application/conversation/window-context-cycle.ts) 装配上下文。
+  - **缓存（DL-239）**：BP1 对应工具定义与渠道共用的核心设定，BP2 对应当前渠道的静态预设和演出规则，BP3 仅放窗口滚动摘要（约 800 字，空则省略），BP4 位于已提交公开历史尾部。Anthropic 最多使用四个断点。当轮状态、世界书与召回证据在历史之后注入。
+  - **服饰（DL-237）**：当轮提供当前服饰锚点，角色需要其他服饰时调用 `wardrobe_list`。
+  - **历史周期（DL-223）**：保留 60 条，按 20 条步长滚动。新摘要覆盖全部待移出历史后，原子切换版本与左边界；与摘要冲突时以已纠错的长期事件和原始消息为准。
 - **工具目录与本地 MCP 隔离**（[agent-tools.ts](../../apps/backend/src/application/conversation/agent-tools.ts#L48-L1552)）：
   - **内部工具**：`memory_{search,event,evidence,summary,summary_evidence,correct_event,correct_summary,diary}`、`diary_write`、`state_update`、`autonomy_{schedule,share}`、`skill_{read,run}`、`task_{progress,pause,finish}`、`tool_reconcile`。
   - **本地 stdio MCP** 使用同一入口与握手名 `nowadays-local-tools`。默认或 `--mode workspace` 仅注册 `workspace_read`、`workspace_write`、`workspace_search`，沿用实际路径与最近存在祖先的工作空间边界检查。独立资源显式传入 `--mode command` 时仅注册 `command_run`。它从工作空间内的目录直接启动命令（`shell: false`），以当前用户权限运行，可访问工作空间外文件。两个资源分别遵循 DL-59／DL-71 的开关语义。[本地 MCP 服务](../../apps/backend/src/mcp/local-server.ts)
@@ -114,7 +117,7 @@ Skill 包目录与可写工作空间须位于互不包含的目录中。两者�
 ### 3.3 记忆形成、容量预算、检索与主客观演化（`GAP-04`、`GAP-06`、`306`）
 
 - **直接对话末轮（DL-204，待落地）**。最新可操作轮暂缓整理，同一窗口接受新一轮后放行转为只读的上一轮。已有触发方式都按已放行的范围执行；已放行轮继续只读。见 [开发方案](../archive/02-desktop-ui-and-relations/demo-dialogue-settings-development-plan.md)。
-- **触发、串行与模型继承（`DL-223`）**：证据在消息入库与工具结算时写入 `evidence_records` 并按当时配置时区固定 `experience_date`。同一角色经 `idx_memory_batch_single_running` 与 [MemoryRuntime](../../apps/backend/src/application/memory/memory-runtime.ts#L60-L413) 双重约束保持单批串行且不阻塞聊天。单窗口热聊保留最新 `60` 条消息底数暂不提前整理，待处理消息达 `80` 条（`60 + 20`）时触发 `message_threshold` 仅整理滑出底数的最早部分（默认 `20` 条）；单窗口距最后一条消息停歇满 `24` 小时且存在未整理消息时触发 `idle` 整理该窗口全部未整理消息并重新计数（不清空窗口最近原文）；任务进入 `completed`/`failed` 或晚到工具结果补记触发 `task_end`，另支持 `manual`。非主角色完成长期记忆整理后，将其已整理且未投递的直接对话按窗口合并为 1 批推送给主角色观察（替代原 3 秒静默推送）。模型通过 `resolveMemory` 取启用的 `memory_model`，未单独绑定则继承 `chat_model`；缺绑定、角色删除中或模型维护时保留触发与进度、暂不调度；失败按 `[30s, 2m, 10m, 1h]` 退避（之后维持 1 小时），**不自动换模型**；角色目录暂时缺失或 `SQLITE_BUSY` 时暂停轮询并保留启动恢复标记（[283 §26](../archive/06-workflow-simplification/283-278-workflow-simplification-independent-review.md#26-306-补修独立复验)）。
+- **触发、串行与模型继承（`DL-223`）**：证据在消息入库与工具结算时写入 `evidence_records` 并按当时配置时区固定 `experience_date`。同一角色经 `idx_memory_batch_single_running` 与 [MemoryRuntime](../../apps/backend/src/application/memory/memory-runtime.ts#L60-L413) 双重约束保持单批串行且不阻塞聊天。单窗口热聊保留最新 `60` 条消息底数暂不提前整理，待处理消息达 `80` 条（`60 + 20`）时触发 `message_threshold` 仅整理滑出底数的最早部分（默认 `20` 条）；单窗口距最后一条消息停歇满 `24` 小时且存在未整理消息时触发 `idle` 整理该窗口全部未整理消息并重新计数（不清空窗口最近原文）；任务进入 `completed`/`failed` 或晚到工具结果补记触发 `task_end`，另支持 `manual`。非主角色完成长期记忆整理后，将其已整理且未投递的直接对话按窗口合并为 1 批推送给主角色观察（替代原 3 秒静默推送）。模型通过 `resolveMemory` 取启用的 `memory_model`，未单独绑定则继承 `chat_model`；缺绑定、角色删除中或模型维护时保留触发与进度、暂不调度；失败按 `[30s, 2m, 10m, 1h]` 退避（之后维持 1 小时），**不自动换模型**；角色目录暂时缺失或 `SQLITE_BUSY` 时暂停轮询并保留启动恢复标记（[283 §26](../archive/06-workflow-simplification/workflow-simplification-independent-review.md#26-306-补修独立复验)）。
 - **容量分批与严谨 JSON 校验（`GAP-04`／`R06`）**：[MemoryService](../../apps/backend/src/application/memory/memory-service.ts#L112-L345) 在绑定模型声明 `maxInputChars`／`maxOutputChars` 时，按完整请求（系统提示 ＋ `1000` 骨架冗余 ＋ 候选元数据 ＋ JSON 转义后证据分段 `memory_evidence_segments` ＋ 输出预留）核算预算并在发送前复检 `assertRequestCapacity`；未声明时使用保守默认（`DEFAULT_MEMORY_BUDGET_CHARS = 24_000`、`DEFAULT_OUTPUT_RESERVE_CHARS = 4_000`、`requestOverheadChars = 2_000`）。每子批校验严格 JSON schema 后原子提交并推进证据状态，任一操作失败整批回滚（已提交前序子批保留）。
 - **混合检索与实际召回**。角色可按关键词、日期、人物和地点取回经历、日常摘要与日记。检索先登记候选，模型接受请求后按实际出站内容更新送达状态。自动概况、工具结果与原任务续行共用这套规则。同一次执行读同一条只计一次，容量裁掉的正文、仅供回查的编号及人工查找均不增加计数。[检索服务](../../apps/backend/src/application/memory/memory-query-service.ts) · [上下文裁选](../../apps/backend/src/application/conversation/agent-context.ts)
 - **可选 Embedding 检索与回填**。向量缓存按所选资源、端点、协议、服务商和模型区分，切换配置或维度失配时可按新向量空间重算。后台回填仅在活动角色上运行，停机、删除和关机中止批次并等待结算。服务维护时检索可回退 FTS5，删除所选服务时同步清除选择。[Embedding 设置](../../apps/backend/src/application/memory/memory-embedding-settings.ts)
@@ -146,7 +149,7 @@ Skill 包目录与可写工作空间须位于互不包含的目录中。两者�
 
 ### 3.7 首次自主思考与模型上下文（DL-161、DL-164）
 
-**已确认的下一版主对话契约**见 [DL-202](../161-digital-life-direction-decisions.md#dl-202-主对话-token-预算完整角色设定与按整理周期追加历史)。下文字符预算描述当前实现；切换为 token 预算、稳定前缀及分周期历史的实施状态见 [410 R2-14](../archive/07-documentation/410-second-round-strict-audit-backlog.md#r2-14-主对话上下文与前缀缓存)。
+**已确认的下一版主对话契约**见 [DL-202](../digital-life-direction-decisions.md#dl-202-主对话-token-预算完整角色设定与按整理周期追加历史)。下文字符预算描述当前实现；切换为 token 预算、稳定前缀及分周期历史的实施状态见 [410 R2-14](../archive/07-documentation/second-round-strict-audit-backlog.md#r2-14-主对话上下文与前缀缓存)。
 
 新建角色在自己的业务库登记一次首次思考资格。首次显式启用且对话模型就绪后，调度器在同一事务登记唤醒并消费资格。角色可选择行动、安排以后再做或继续等待。用户消息优先，额度与分享入口沿用 §3.4。凭据稍后就绪和进程重启都可补办资格。V22 及更早库中的已有角色升级后沿用原来的生活进度。
 
@@ -172,7 +175,7 @@ Skill 包目录与可写工作空间须位于互不包含的目录中。两者�
 
 实践经验记录适用情境和实际结果，同一方法按来源时间选择当前可检索的版本，旧版本仍可回查。相关经历可以在事件详情中双向追溯。值得珍惜的细节及搁置中的兴趣能在低频精炼中保留。角色怎样行动和是否开口，由当下对话或自主活动决定。
 
-自动召回从当前用户消息、明确承接的前文或当前任务步骤取得查询词，命中时带经历日期与相关片段。仅为核对已讲范围时，`history_lookup(scope="spoken")` 可查同角色其他用户可见窗口的回复；中断只计确实发出的部分，独处窗口的想法留在原处。[实现与验证](../archive/09-role-runtime-and-transfer/402-long-dialogue-quality.md)
+自动召回从当前用户消息、明确承接的前文或当前任务步骤取得查询词，命中时带经历日期与相关片段。仅为核对已讲范围时，`history_lookup(scope="spoken")` 可查同角色其他用户可见窗口的回复；中断只计确实发出的部分，独处窗口的想法留在原处。[实现与验证](../archive/09-role-runtime-and-transfer/long-dialogue-quality.md)
 
 经历详情的原始证据包含成功的跨角色记录查询时，从本角色保存的工具调用投影 `consultedRoleId`。经历页用该字段标示「查询所得」，并优先打开对应回执。证据归属仍是实际调用角色，存量经历直接从原始证据识别（DL-214）。
 
@@ -192,7 +195,7 @@ Skill 包目录与可写工作空间须位于互不包含的目录中。两者�
 
 ### 3.12 普通角色对话批次与查阅来源（DL-186）
 
-普通角色完成一轮用户来信时，回复、已处理来信和批次锚点在源角色库同一事务提交。同一窗口在最后一轮完成后静默 3 秒再投递。条数包含实际处理的来信与对应回复。启动时重读待投递批次，主角色库用 `batchId` 作 `wake_id`，登记后确认源端。唤醒目标携带源角色、窗口、批次编号、序号范围、条数和完成时间。调度、活动态和额度沿用自主唤醒规则。
+普通角色完成一轮用户来信时，回复、已处理来信和批次锚点在源角色库同一事务提交。按 DL-223，普通角色的长期记忆整理完成后，按窗口合并并投递本批已整理、尚未投递的直接对话。条数包含实际处理的来信与对应回复。启动时重读待投递批次，主角色库用 `batchId` 作 `wake_id`，登记后确认源端。唤醒目标携带源角色、窗口、批次编号、序号范围、条数和完成时间。调度、活动态和额度沿用自主唤醒规则。
 
 主角色可忽略批次，也可调用 `app_role_records_query` 的 `messages` 分支，按 `roleId`、`windowId`、`batchId` 读取批次成员。序号区间为 `(afterSeq, upToSeq]`，分页沿用同一批次或上界，并以 `nextAfter` 继续。跨角色查阅回执进入主角色的工具结果证据，保留源角色、窗口、原消息编号、发言时间与查阅时间。引述中的发言只有原窗口内的身份。
 
@@ -216,9 +219,9 @@ Skill 包目录与可写工作空间须位于互不包含的目录中。两者�
 
 | 类别 | 范围与依据 |
 | --- | --- |
-| **已通过离线／本机假端点独立复验** | • P0～P5 全部后端链路（[184](../archive/01-backend-prototype/184-p2-06-acceptance-report.md)、[188](../archive/01-backend-prototype/188-p3-independent-review.md)、[190](../archive/01-backend-prototype/190-p4-recovery-acceptance-report.md)、[195](../archive/01-backend-prototype/195-p5-independent-review.md)）<br>• `GAP-01`～`GAP-06` 离线能力补齐（[198 第三轮复验](../archive/01-backend-prototype/198-p5-capability-gaps-independent-review.md#r01-第三次补修的独立复验) 关闭 `R01`～`R06`）<br>• 任务结束记忆整理与存储／目录异常恢复（[283 §26](../archive/06-workflow-simplification/283-278-workflow-simplification-independent-review.md#26-306-补修独立复验)）<br>• 首次自主思考、网页送达证据、单次上下文与角色迁移见 [401](../archive/09-role-runtime-and-transfer/401-role-runtime-and-transfer.md)，当前全量计数见[验收基线](../STATUS.md#3-验收基线与命令) |
-| **后续决定与候选** | • `DL-115` 远程 Streamable HTTP MCP（排期于桌面端收口后）<br>• [196 管理与体验候选](../archive/01-backend-prototype/196-backend-capability-gap-plan.md#管理与体验候选)的其余候选（取消待处理消息、资源归档、MCP 测试连接、全局端口／目录 GUI 设置、诊断导出包、离开期间未读摘要、消息附件／图片理解、定时一致性备份与恢复）<br>• [196 `OPS-01`～`OPS-04`](../archive/01-backend-prototype/196-backend-capability-gap-plan.md#同类功能排查)（失败执行主动重试入口、窗口当前执行聚合快照、按角色独立暂停自主活动开关、任务／活动／日记游标分页与筛选） |
-| **已实现但待真实服务／端到端独立验收** | • `278 §4` 首次配置完整链路、自定义子窗口返回、重连恢复等待状态与模型失效重验（见 [279 §3](../archive/06-workflow-simplification/279-workflow-simplification-two-pass-review.md#3-第三轮端到端复核) 与 [283 §27](../archive/06-workflow-simplification/283-278-workflow-simplification-independent-review.md#27-文档迁移与-292-第-67-节独立复核)）<br>• 非历史 DeepSeek Anthropic Messages 之外的真实模型服务兼容、真实上游流式中断＋续传恢复、真实第三方 Skill 环境依赖<br>• `toolForegroundWaitMs`（原型默认 `2000ms`）按真实工具延时校准、多后端并发与更广泛 SQLite 损坏场景 |
+| **已通过离线／本机假端点独立复验** | • P0～P5 全部后端链路（[184](../archive/01-backend-prototype/p2-06-acceptance-report.md)、[188](../archive/01-backend-prototype/p3-independent-review.md)、[190](../archive/01-backend-prototype/p4-recovery-acceptance-report.md)、[195](../archive/01-backend-prototype/p5-independent-review.md)）<br>• `GAP-01`～`GAP-06` 离线能力补齐（[198 第三轮复验](../archive/01-backend-prototype/p5-capability-gaps-independent-review.md#r01-第三次补修的独立复验) 关闭 `R01`～`R06`）<br>• 任务结束记忆整理与存储／目录异常恢复（[283 §26](../archive/06-workflow-simplification/workflow-simplification-independent-review.md#26-306-补修独立复验)）<br>• 首次自主思考、网页送达证据、单次上下文与角色迁移见 [401](../archive/09-role-runtime-and-transfer/role-runtime-and-transfer.md)，当前全量计数见[验收基线](../STATUS.md#验收基线与命令) |
+| **后续决定与候选** | • `DL-115` 远程 Streamable HTTP MCP（排期于桌面端收口后）<br>• [196 管理与体验候选](../archive/01-backend-prototype/backend-capability-gap-plan.md#管理与体验候选)的其余候选（取消待处理消息、资源归档、MCP 测试连接、全局端口／目录 GUI 设置、诊断导出包、离开期间未读摘要、消息附件／图片理解、定时一致性备份与恢复）<br>• [196 `OPS-01`～`OPS-04`](../archive/01-backend-prototype/backend-capability-gap-plan.md#同类功能排查)（失败执行主动重试入口、窗口当前执行聚合快照、按角色独立暂停自主活动开关、任务／活动／日记游标分页与筛选） |
+| **已实现但待真实服务／端到端独立验收** | • `278 §4` 首次配置完整链路、自定义子窗口返回、重连恢复等待状态与模型失效重验（见 [279 §3](../archive/06-workflow-simplification/workflow-simplification-two-pass-review.md#3-第三轮端到端复核) 与 [283 §27](../archive/06-workflow-simplification/workflow-simplification-independent-review.md#27-文档迁移与-292-第-67-节独立复核)）<br>• 非历史 DeepSeek Anthropic Messages 之外的真实模型服务兼容、真实上游流式中断＋续传恢复、真实第三方 Skill 环境依赖<br>• `toolForegroundWaitMs`（原型默认 `2000ms`）按真实工具延时校准、多后端并发与更广泛 SQLite 损坏场景 |
 
 ### 4.2 可运行验证命令
 
@@ -252,8 +255,8 @@ node scripts/check-repo-hygiene.mjs
 
 ### 5.1 遗留问题与后续入口
 
-- `278 §4` 首次配置、返回来源窗口与断线等待原因尚未经过端到端独立复验（参见 [STATUS.md](../STATUS.md#2-当前待推进事项backlog) 与 [283 §3／§27](../archive/06-workflow-simplification/283-278-workflow-simplification-independent-review.md#27-文档迁移与-292-第-67-节独立复核)）。
-- E2E 启动依赖隔离（`292-R08`）已切到优先解析 `apps/desktop/node_modules/electron` 并保留环境变量与开发机根目录兜底，已在无根目录 `node_modules` 的干净隔离目录实测通过（见 [292 §8～§9](../archive/06-workflow-simplification/292-278-remaining-deletion-maintenance.md#8-292-r05292-r08-补修与自验生图停用拦停跨页探测样图失效预览服饰归属与-e2e-依赖解析)），独立复验及真包交付进度见 [状态页](../STATUS.md)。
+- `278 §4` 首次配置、返回来源窗口与断线等待原因尚未经过端到端独立复验（参见 [STATUS.md](../STATUS.md#当前待办) 与 [283 §3／§27](../archive/06-workflow-simplification/workflow-simplification-independent-review.md#27-文档迁移与-292-第-67-节独立复核)）。
+- E2E 启动依赖隔离（`292-R08`）已切到优先解析 `apps/desktop/node_modules/electron` 并保留环境变量与开发机根目录兜底，已在无根目录 `node_modules` 的干净隔离目录实测通过（见 [292 §8～§9](../archive/06-workflow-simplification/remaining-deletion-maintenance.md#8-292-r05292-r08-补修与自验生图停用拦停跨页探测样图失效预览服饰归属与-e2e-依赖解析)），独立复验及真包交付进度见 [状态页](../STATUS.md)。
 - 远程 MCP（`DL-115`）、备份／恢复／诊断／失败主动重试（`196` 候选与 `OPS`）按 [STATUS.md](../STATUS.md) 优先级推进前逐项确认产品决定。
 
 ### 5.2 主要源码索引
@@ -268,9 +271,9 @@ node scripts/check-repo-hygiene.mjs
 
 ### 5.3 归档与独立复核溯源
 
-- **P1 角色与存储**：[169 P1 开发文档](../archive/01-backend-prototype/169-p1-role-storage-development-guide.md) · [170 P1 契约](../archive/01-backend-prototype/170-p1-01-contract.md) · [171 实现记录](../archive/01-backend-prototype/171-p1-implementation-record.md) · [172 独立复验](../archive/01-backend-prototype/172-p1-independent-review.md)
-- **P2 记忆、Agent 与本地 MCP／Skill**：[173 开发文档](../archive/01-backend-prototype/173-p2-memory-agent-development-guide.md) · [174 P2 契约](../archive/01-backend-prototype/174-p2-01-memory-agent-contract.md) · [180 回复链记录](../archive/01-backend-prototype/180-p2-05-agent-conversation-record.md) · [184 整体验收](../archive/01-backend-prototype/184-p2-06-acceptance-report.md)
-- **P3 自主推进**：[186 开发文档](../archive/01-backend-prototype/186-p3-autonomy-development-guide.md) · [187 实施记录](../archive/01-backend-prototype/187-p3-autonomy-implementation-record.md) · [188 独立复验](../archive/01-backend-prototype/188-p3-independent-review.md)
-- **P4 崩溃恢复**：[190 验收报告](../archive/01-backend-prototype/190-p4-recovery-acceptance-report.md) · [191 修复记录](../archive/01-backend-prototype/191-p4-recovery-fix-record.md)
-- **P5 交付与 GAP-01～06 能力补齐**：[193 交付指南](../archive/01-backend-prototype/193-p5-prototype-delivery-guide.md) · [195 整体复核](../archive/01-backend-prototype/195-p5-independent-review.md) · [196 缺口计划](../archive/01-backend-prototype/196-backend-capability-gap-plan.md) · [197 实施记录](../archive/01-backend-prototype/197-p5-capability-gaps-implementation-record.md) · [198 独立复核](../archive/01-backend-prototype/198-p5-capability-gaps-independent-review.md) · [199 修复记录](../archive/01-backend-prototype/199-p5-gaps-review-fix-record.md)
-- **操作链路简化与记忆收口**：[278 §4 首次配置](../archive/06-workflow-simplification/278-project-workflow-simplification-fix-plan.md#4-第一次配置与对话恢复) · [279 端到端场景](../archive/06-workflow-simplification/279-workflow-simplification-two-pass-review.md#3-第三轮端到端复核) · [283 §26 记忆复验／§27 文档与待测](../archive/06-workflow-simplification/283-278-workflow-simplification-independent-review.md#26-306-补修独立复验)
+- **P1 角色与存储**：[169 P1 开发文档](../archive/01-backend-prototype/p1-role-storage-development-guide.md) · [170 P1 契约](../archive/01-backend-prototype/p1-01-contract.md) · [171 实现记录](../archive/01-backend-prototype/p1-implementation-record.md) · [172 独立复验](../archive/01-backend-prototype/p1-independent-review.md)
+- **P2 记忆、Agent 与本地 MCP／Skill**：[173 开发文档](../archive/01-backend-prototype/p2-memory-agent-development-guide.md) · [174 P2 契约](../archive/01-backend-prototype/p2-01-memory-agent-contract.md) · [180 回复链记录](../archive/01-backend-prototype/p2-05-agent-conversation-record.md) · [184 整体验收](../archive/01-backend-prototype/p2-06-acceptance-report.md)
+- **P3 自主推进**：[186 开发文档](../archive/01-backend-prototype/p3-autonomy-development-guide.md) · [187 实施记录](../archive/01-backend-prototype/p3-autonomy-implementation-record.md) · [188 独立复验](../archive/01-backend-prototype/p3-independent-review.md)
+- **P4 崩溃恢复**：[190 验收报告](../archive/01-backend-prototype/p4-recovery-acceptance-report.md) · [191 修复记录](../archive/01-backend-prototype/p4-recovery-fix-record.md)
+- **P5 交付与 GAP-01～06 能力补齐**：[193 交付指南](../archive/01-backend-prototype/p5-prototype-delivery-guide.md) · [195 整体复核](../archive/01-backend-prototype/p5-independent-review.md) · [196 缺口计划](../archive/01-backend-prototype/backend-capability-gap-plan.md) · [197 实施记录](../archive/01-backend-prototype/p5-capability-gaps-implementation-record.md) · [198 独立复核](../archive/01-backend-prototype/p5-capability-gaps-independent-review.md) · [199 修复记录](../archive/01-backend-prototype/p5-gaps-review-fix-record.md)
+- **操作链路简化与记忆收口**：[278 §4 首次配置](../archive/06-workflow-simplification/project-workflow-simplification-fix-plan.md#4-第一次配置与对话恢复) · [279 端到端场景](../archive/06-workflow-simplification/workflow-simplification-two-pass-review.md#3-第三轮端到端复核) · [283 §26 记忆复验／§27 文档与待测](../archive/06-workflow-simplification/workflow-simplification-independent-review.md#26-306-补修独立复验)

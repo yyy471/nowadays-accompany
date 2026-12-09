@@ -1,7 +1,7 @@
 # 前端设计规范
 
 > **状态**：现行规范 · **适用范围**：`apps/desktop/renderer/src` · **原编号**：307（2026-11-12）  
-> **覆盖关系**：视觉样式、设计令牌、`ui/` 组件与动效约束统一以本文为准，取代 [278 §6](../archive/06-workflow-simplification/278-project-workflow-simplification-fix-plan.md#6-前端设计约束)（含原 `--cfg-*` 建议）以及 [200](../archive/02-desktop-ui-and-relations/200-desktop-frontend-development-plan.md)、[205](../archive/02-desktop-ui-and-relations/205-luminary-study-theater-frontend-plan.md)、[206](../archive/02-desktop-ui-and-relations/206-desktop-home-scene-and-role-visual-plan.md)、[207](../archive/02-desktop-ui-and-relations/207-desktop-four-page-rebuild.md)、[225](../archive/03-appearance-and-performance/225-conversation-desktop-development-guide.md)、[253](../archive/04-role-settings-and-media/253-role-config-settings-frontend-plan.md) 中的旧版界面样式描述。
+> **覆盖关系**：视觉样式、设计令牌、`ui/` 组件与动效约束统一以本文为准，取代 [278 §6](../archive/06-workflow-simplification/project-workflow-simplification-fix-plan.md#6-前端设计约束)（含原 `--cfg-*` 建议）以及 [200](../archive/02-desktop-ui-and-relations/desktop-frontend-development-plan.md)、[205](../archive/02-desktop-ui-and-relations/luminary-study-theater-frontend-plan.md)、[206](../archive/02-desktop-ui-and-relations/desktop-home-scene-and-role-visual-plan.md)、[207](../archive/02-desktop-ui-and-relations/desktop-four-page-rebuild.md)、[225](../archive/03-appearance-and-performance/conversation-desktop-development-guide.md)、[253](../archive/04-role-settings-and-media/role-config-settings-frontend-plan.md) 中的旧版界面样式描述。
 
 本文是桌面渲染层（`apps/desktop/renderer/src`）的统一设计规范，把已有的 `--nd-*` 设计令牌、`ui/` 组件和动效细节规范（已并入第 6 节；原外部演示稿 `motion-detail-spec.md` 不在本仓库内）合在一处，并说明由 `npm run lint:styles` 强制的检查规则。
 

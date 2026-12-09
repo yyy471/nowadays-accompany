@@ -1,6 +1,6 @@
 # 对话附件与手机聊天两阶段开发方案
 
-2026-12-04 · 实施中。产品依据为 [DL-232、DL-233](../../161-digital-life-direction-decisions.md#dl-232-对话附件与角色读写交付)。下文的文件格式、存储方式和测试样例是实施建议。第三阶段长期玩法另行讨论。
+2026-12-04 · 实施中。产品依据为 [DL-232、DL-233](../../digital-life-direction-decisions.md#dl-232-对话附件与角色读写交付)。下文的文件格式、存储方式和测试样例是实施建议。第三阶段长期玩法另行讨论。
 
 > 2026-12-05 第一阶段的 5 个工作包完成离线自验与本机真实服务联调。DeepSeek `deepseek-flash` 与 Gemini Vertex `gemini-4-hydrogen` 均跑通识图缩放、`view_image`、PDF/CSV 阅读检索与 `deliver_file` 交付，详情见文末第一阶段实施记录。
 >

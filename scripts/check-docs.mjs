@@ -3,7 +3,7 @@
  * 仓库文档结构与链接巡检脚本：
  *   1. 体积与单行守卫：防止 AGENTS.md 超限截断，防止 STATUS.md / README.md 再现万字单行
  *   2. 目录纯净与分层检查：禁止在 docs/ 下存放 .log；禁止在 docs/ 根目录继续平铺 NNN-*.md
- *   3. 索引与编号检查：docs/ 全部 .md 文档均需在 docs/README.md 登记、specs/ 文档需在 specs/README.md 登记、全局无重复编号
+ *   3. 索引与编号检查：开发与历史文档分别在 docs/README.md 和 archive/README.md 登记、specs/ 文档需在 specs/README.md 登记、开发与归档文档以主题命名
  *   4. 链接完整性检查：核心文档与归档文档的本地相对链接有效性验证（核心文档额外检查标题锚点）
  *
  * 用法：node scripts/check-docs.mjs [--json]
@@ -18,11 +18,12 @@ const specsDir = path.join(docsDir, 'specs');
 const archiveDir = path.join(docsDir, 'archive');
 
 const MAX_AGENTS_BYTES = 12 * 1024;
+const ENTRY_SIZE_WARNING_BYTES = 12 * 1024;
 const MAX_LINE_CHARS = 1000;
 const ALLOWED_DEVDOC_ROOT_MD = new Set([
   'README.md',
   'STATUS.md',
-  '161-digital-life-direction-decisions.md',
+  'digital-life-direction-decisions.md',
 ]);
 // 201–204 保留 205 重构前已移除的 Blender / 早期静态书桌历史引用
 const LEGACY_REMOVED_TARGETS = new Set([
@@ -45,14 +46,13 @@ const LEGACY_REMOVED_TARGETS = new Set([
 // 归档记录保留当时路径：退役目录不在现行结构中出现，但历史链接不要求复活目标。
 const LEGACY_REMOVED_PREFIXES = ['prototypes/'];
 // 410 之前的历史归档文档记录重构前快照行号，豁免源码 #L 行号越界巡检；现行核心文档及 410+ 审计/修订文档须校验行号范围。
-const MIN_LINE_RANGE_CHECKED_ARCHIVE_ID = 410;
+const lineRangeCheckedArchives = new Set(['second-round-strict-audit-backlog.md', 'post-remediation-targeted-review.md']);
 const isLegacyRemoved = target => {
   const normalized = rel(target);
   return LEGACY_REMOVED_TARGETS.has(normalized) || LEGACY_REMOVED_PREFIXES.some(prefix => normalized.startsWith(prefix));
 };
 const shouldCheckArchiveLineRanges = filePath => {
-  const match = /^(\d+)-/.exec(path.basename(filePath));
-  return match !== null && Number(match[1]) >= MIN_LINE_RANGE_CHECKED_ARCHIVE_ID;
+  return lineRangeCheckedArchives.has(path.basename(filePath));
 };
 
 const errors = [];
@@ -110,7 +110,7 @@ function getHeadingSlugs(filePath) {
   return slugs;
 }
 
-function checkSizeAndLines(filePath, { maxBytes = Infinity, maxLineChars = MAX_LINE_CHARS } = {}) {
+function checkSizeAndLines(filePath, { maxBytes = Infinity, warnBytes = Infinity, maxLineChars = MAX_LINE_CHARS } = {}) {
   if (!fs.existsSync(filePath)) {
     addError('docs/missing', rel(filePath), '缺少必需文档');
     return;
@@ -118,6 +118,9 @@ function checkSizeAndLines(filePath, { maxBytes = Infinity, maxLineChars = MAX_L
   const stat = fs.statSync(filePath);
   if (stat.size > maxBytes) {
     addError('docs/size-limit', rel(filePath), `文件大小 ${stat.size} 字节超过上限 ${maxBytes} 字节`);
+  }
+  if (stat.size > warnBytes) {
+    addWarn('docs/entry-size', rel(filePath), `入口已达 ${stat.size} 字节（预警值 ${warnBytes}），请检查是否积累了历史记录`);
   }
   const lines = fs.readFileSync(filePath, 'utf8').split(/\r?\n/);
   lines.forEach((line, idx) => {
@@ -157,9 +160,9 @@ function checkLineRangeAnchor(sourceFile, lineIdx, targetFile, anchor) {
   return true;
 }
 
-function checkLinks(filePath, { checkAnchors = false, checkLineRanges = false, allowLegacy = false } = {}) {
+function checkLinks(filePath, { checkAnchors = false, checkLineRanges = false, allowLegacy = false, indexTargets } = {}) {
   if (!fs.existsSync(filePath)) return;
-  const text = fs.readFileSync(filePath, 'utf8');
+  const text = fs.readFileSync(filePath, 'utf8').replace(/<!--[\s\S]*?-->/g, comment => comment.replace(/[^\n]/g, ' '));
   const dir = path.dirname(filePath);
   let inFence = false;
   const lines = text.split(/\r?\n/);
@@ -173,8 +176,7 @@ function checkLinks(filePath, { checkAnchors = false, checkLineRanges = false, a
     const cleaned = line.replace(/`[^`]*`/g, '');
     for (const match of cleaned.matchAll(/!?\[[^\]\n]*\]\(([^)\n]+)\)/g)) {
       const inner = match[1].trim();
-      if (inner.startsWith('<')) continue;
-      const rawTarget = inner.replace(/\s+"[^"]*"$/, '').trim();
+      const rawTarget = inner.replace(/\s+"[^"]*"$/, '').trim().replace(/^<([^>]+)>$/, '$1');
       if (!rawTarget || /^(https?:|mailto:)/i.test(rawTarget)) continue;
       if (rawTarget.startsWith('#')) {
         const anchor = decodeURIComponent(rawTarget.slice(1));
@@ -203,6 +205,7 @@ function checkLinks(filePath, { checkAnchors = false, checkLineRanges = false, a
         addError('docs/broken-link', rel(filePath), `第 ${idx + 1} 行目标不存在：${rawTarget}`);
         continue;
       }
+      if (!match[0].startsWith('!')) indexTargets?.add(resolved);
       if (anchor && /^L\d+(-L?\d+)?$/i.test(anchor)) {
         if (checkLineRanges) checkLineRangeAnchor(filePath, idx, resolved, anchor);
       } else if (checkAnchors && anchor && resolved.endsWith('.md')) {
@@ -219,8 +222,8 @@ function checkLinks(filePath, { checkAnchors = false, checkLineRanges = false, a
 checkSizeAndLines(path.join(root, 'AGENTS.md'), { maxBytes: MAX_AGENTS_BYTES, maxLineChars: 600 });
 checkSizeAndLines(path.join(root, 'README.md'));
 checkSizeAndLines(path.join(root, 'apps', 'backend', 'README.md'));
-checkSizeAndLines(path.join(docsDir, 'STATUS.md'));
-checkSizeAndLines(path.join(docsDir, 'README.md'));
+checkSizeAndLines(path.join(docsDir, 'STATUS.md'), { warnBytes: ENTRY_SIZE_WARNING_BYTES });
+checkSizeAndLines(path.join(docsDir, 'README.md'), { warnBytes: ENTRY_SIZE_WARNING_BYTES });
 
 // 2. 禁止运行日志混入 docs/，禁止在 docs/ 根目录继续平铺编号文档
 for (const file of walk(docsDir)) {
@@ -232,49 +235,11 @@ for (const file of walk(docsDir)) {
 for (const entry of fs.readdirSync(docsDir, { withFileTypes: true })) {
   if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
   if (!ALLOWED_DEVDOC_ROOT_MD.has(entry.name)) {
-    addError('docs/flat-root', `docs/${entry.name}`, 'docs/ 根目录仅保留 README.md、STATUS.md 与 161；长期规范请放入 specs/，阶段记录请放入 archive/');
+    addError('docs/flat-root', `docs/${entry.name}`, 'docs/ 根目录仅保留 README.md、STATUS.md 与产品决策；长期规范请放入 specs/，阶段记录请放入 archive/');
   }
 }
 
-// 3. docs/ 全树索引与全局编号唯一性
-const docsReadme = fs.readFileSync(path.join(docsDir, 'README.md'), 'utf8');
-const seenNumbers = new Map();
-for (const file of walk(docsDir).filter(f => f.endsWith('.md'))) {
-  const r = relDocs(file);
-  if (r === 'README.md') continue;
-  if (!docsReadme.includes(r)) {
-    addError('docs/unindexed', rel(file), `未在 docs/README.md 中以路径 ${r} 登记`);
-  }
-  const base = path.basename(file);
-  const numMatch = /^(\d+)-/.exec(base);
-  if (numMatch) {
-    const num = numMatch[1];
-    if (seenNumbers.has(num)) {
-      addError('docs/duplicate-id', rel(file), `与 ${seenNumbers.get(num)} 编号 ${num} 冲突`);
-    } else {
-      seenNumbers.set(num, rel(file));
-    }
-  }
-}
-
-// 4. specs/ 索引检查
-if (fs.existsSync(specsDir)) {
-  const specsReadmePath = path.join(specsDir, 'README.md');
-  if (!fs.existsSync(specsReadmePath)) {
-    addError('docs/missing', 'docs/specs/README.md', '缺少规范总览索引');
-  } else {
-    const specsReadme = fs.readFileSync(specsReadmePath, 'utf8');
-    for (const entry of fs.readdirSync(specsDir, { withFileTypes: true })) {
-      if (entry.isFile() && entry.name.endsWith('.md') && entry.name !== 'README.md') {
-        if (!specsReadme.includes(entry.name)) {
-          addError('docs/unindexed', `docs/specs/${entry.name}`, '未在 docs/specs/README.md 中登记');
-        }
-      }
-    }
-  }
-}
-
-// 5. 核心文档与归档文档链接检查
+// 3. 核心文档与归档文档链接检查
 const coreDocs = [
   path.join(root, 'AGENTS.md'),
   path.join(root, 'README.md'),
@@ -282,20 +247,46 @@ const coreDocs = [
   path.join(root, 'apps', 'desktop', 'ART-GENERATION-GUIDE.md'),
   path.join(docsDir, 'README.md'),
   path.join(docsDir, 'STATUS.md'),
-  path.join(docsDir, '161-digital-life-direction-decisions.md'),
+  path.join(docsDir, 'digital-life-direction-decisions.md'),
   ...(fs.existsSync(specsDir) ? walk(specsDir).filter(f => f.endsWith('.md')) : []),
 ];
 const coreSet = new Set(coreDocs.map(p => path.resolve(p)));
 const archiveDocs = fs.existsSync(archiveDir) ? walk(archiveDir).filter(f => f.endsWith('.md')) : [];
 
-for (const doc of coreDocs) checkLinks(doc, { checkAnchors: true, checkLineRanges: true });
+const docsIndex = path.join(docsDir, 'README.md');
+const archiveIndex = path.join(archiveDir, 'README.md');
+const specsIndex = path.join(specsDir, 'README.md');
+const indexTargets = new Map([docsIndex, archiveIndex, specsIndex].map(file => [file, new Set()]));
+for (const doc of coreDocs) {
+  checkLinks(doc, { checkAnchors: true, checkLineRanges: true, indexTargets: indexTargets.get(doc) });
+}
 for (const doc of archiveDocs) {
   if (coreSet.has(path.resolve(doc))) continue;
   checkLinks(doc, {
     checkAnchors: false,
     checkLineRanges: shouldCheckArchiveLineRanges(doc),
     allowLegacy: true,
+    indexTargets: indexTargets.get(doc),
   });
+}
+
+// 4. 只接受索引中实际指向该文件的链接，含标题锚点的链接同样可用于登记。
+for (const file of walk(docsDir).filter(f => f.endsWith('.md'))) {
+  if (file === docsIndex) continue;
+  const relative = relDocs(file);
+  const owner = relative.startsWith('archive/') && file !== archiveIndex ? archiveIndex : docsIndex;
+  const required = relative.startsWith('specs/') && file !== specsIndex ? [owner, specsIndex] : [owner];
+  for (const index of required) {
+    if (!indexTargets.get(index).has(file)) {
+      addError('docs/unindexed', rel(file), `请在 ${rel(index)} 添加指向本文件的链接`);
+    }
+  }
+  if (/^\d+-/.test(path.basename(file))) {
+    addError('docs/numbered-filename', rel(file), '请用主题命名文档，历史档号可在归档索引中登记');
+  }
+}
+for (const index of indexTargets.keys()) {
+  if (!fs.existsSync(index)) addError('docs/missing', rel(index), '缺少文档索引');
 }
 
 if (process.argv.includes('--json')) {

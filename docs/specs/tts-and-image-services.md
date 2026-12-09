@@ -1,7 +1,7 @@
 # TTS 与生图服务接入规范
 
 > **状态**：现行规范 · **适用范围**：`apps/backend/src/{tts,scene,model,http,application,domain,storage}` 与 `apps/desktop/renderer/src/{components/voice,components/image,voice-config.js,image-config.js,pages/Settings.tsx}`  
-> **覆盖关系**：整合 [218](../archive/03-appearance-and-performance/218-tts-implementation-record.md)～[222](../archive/03-appearance-and-performance/222-tts-unified-independent-review.md)、[243](../archive/04-role-settings-and-media/243-voice-settings-desktop.md)、[246](../archive/04-role-settings-and-media/246-role-voice-toggle.md)、[247](../archive/04-role-settings-and-media/247-role-voice-toggle-independent-review.md)、[248](../archive/04-role-settings-and-media/248-comfyui-adaptation.md)、[250](../archive/04-role-settings-and-media/250-comfyui-independent-review.md)、[251](../archive/04-role-settings-and-media/251-comfyui-review-fixes.md) 与 [292 §6～§7](../archive/06-workflow-simplification/292-278-remaining-deletion-maintenance.md#6-生图草稿探测语音暂存试听与设置导航收敛) 的语音与生图接入现行规则。角色活动写锁见 [角色配置与活动守卫规范](./role-config-and-activity.md)，过场图任务与按句播报消费见 [对话演出、输入状态、SSE 与过场图规范](./conversation-performance-and-scene-images.md)，待办与复核总表见 [STATUS.md](../STATUS.md)。
+> **覆盖关系**：整合 [218](../archive/03-appearance-and-performance/tts-implementation-record.md)～[222](../archive/03-appearance-and-performance/tts-unified-independent-review.md)、[243](../archive/04-role-settings-and-media/voice-settings-desktop.md)、[246](../archive/04-role-settings-and-media/role-voice-toggle.md)、[247](../archive/04-role-settings-and-media/role-voice-toggle-independent-review.md)、[248](../archive/04-role-settings-and-media/comfyui-adaptation.md)、[250](../archive/04-role-settings-and-media/comfyui-independent-review.md)、[251](../archive/04-role-settings-and-media/comfyui-review-fixes.md) 与 [292 §6～§7](../archive/06-workflow-simplification/remaining-deletion-maintenance.md#6-生图草稿探测语音暂存试听与设置导航收敛) 的语音与生图接入现行规则。角色活动写锁见 [角色配置与活动守卫规范](./role-config-and-activity.md)，过场图任务与按句播报消费见 [对话演出、输入状态、SSE 与过场图规范](./conversation-performance-and-scene-images.md)，待办与复核总表见 [STATUS.md](../STATUS.md)。
 
 ---
 
@@ -19,16 +19,16 @@
 - **对话句段消费与过场图任务调度**：按句切分、对话页 `POST /speech` 防抖与缓存、旁白跳过、`scene_image_tasks` 创建、历史服饰与图层消费边界，统一见 [对话演出、输入状态、SSE 与过场图规范](./conversation-performance-and-scene-images.md)。
 - **桌面视觉令牌与组件样式约束**：见 [前端设计规范](./frontend-design-system.md)。
 
-### 1.3 上游产品决定（[161 持续决策记录](../161-digital-life-direction-decisions.md)）
+### 1.3 上游产品决定（[161 持续决策记录](../digital-life-direction-decisions.md)）
 
 | 决定编号 | 核心约束 | 当前实现边界 |
 | --- | --- | --- |
-| [DL-139](../161-digital-life-direction-decisions.md#dl-139-首版-tts-采用-indextts) | 首版 TTS 引擎为 IndexTTS 本机 HTTP 桥接 | 保留 `protocol: "indextts"` 向后兼容 |
-| [DL-140](../161-digital-life-direction-decisions.md#dl-140-tts-统一接入音色克隆与预置音色) | 同一套界面随服务能力切换参考克隆与预置音色；试听与配置不写多余历史 | `nowadays-tts-v1` 协议按 `/health` 声明动态渲染与校验 |
-| [DL-143](../161-digital-life-direction-decisions.md#dl-143-统一语音桥接支持可选情绪指令) | 统一语音桥接支持可选情绪指令（`emotion` 不自动映射立绘差分名） | 句段标注写入 `message_segments.voice_emotion`（仅 `speech`）；`/speech` 自动消费并等待标注障栅，`/preview` 与 `/speech` 均支持可选 `emotion` |
-| [DL-149](../161-digital-life-direction-decisions.md#dl-149-角色语音只保留当前一份配置) | 每个角色只保留当前一份语音配置；停用保留原配置，新配置直接覆盖 | `role_voice_settings` 主键 `role_id`；`PUT /voice` 不改 `enabled` |
-| [DL-150](../161-digital-life-direction-decisions.md#dl-150-生图首版适配-comfyui先测-moss-image) | 生图首版适配 ComfyUI，先测 MOSS-Image；按节点类型打参数补丁 | 已支持 `modelType: "text2img" | "img2img"` 与自定义工作流 `LoadImage` 服饰参考图上传；`CG-04` 按 [223](../archive/03-appearance-and-performance/223-conversation-performance-development-guide.md) 指过场图增量独立复核与真实生图适配 |
-| [DL-152](../161-digital-life-direction-decisions.md#dl-152-全局管理语音服务角色从设置中选择服务并配置专属音色与试听) | 设置「模型 -> 语音」全局管理语音服务；角色选择全局服务并配音色 | `app.sqlite`（APP V9）维护全局 `voice_services`；`role_voice_settings`（V20）增 `service_id` 且启动自动回填已有角色地址；保留直连 HTTP API 向后兼容 |
+| [DL-139](../digital-life-direction-decisions.md#dl-139-首版-tts-采用-indextts) | 首版 TTS 引擎为 IndexTTS 本机 HTTP 桥接 | 保留 `protocol: "indextts"` 向后兼容 |
+| [DL-140](../digital-life-direction-decisions.md#dl-140-tts-统一接入音色克隆与预置音色) | 同一套界面随服务能力切换参考克隆与预置音色；试听与配置不写多余历史 | `nowadays-tts-v1` 协议按 `/health` 声明动态渲染与校验 |
+| [DL-143](../digital-life-direction-decisions.md#dl-143-统一语音桥接支持可选情绪指令) | 统一语音桥接支持可选情绪指令（`emotion` 不自动映射立绘差分名） | 句段标注写入 `message_segments.voice_emotion`（仅 `speech`）；`/speech` 自动消费并等待标注障栅，`/preview` 与 `/speech` 均支持可选 `emotion` |
+| [DL-149](../digital-life-direction-decisions.md#dl-149-角色语音只保留当前一份配置) | 每个角色只保留当前一份语音配置；停用保留原配置，新配置直接覆盖 | `role_voice_settings` 主键 `role_id`；`PUT /voice` 不改 `enabled` |
+| [DL-150](../digital-life-direction-decisions.md#dl-150-生图首版适配-comfyui先测-moss-image) | 生图首版适配 ComfyUI，先测 MOSS-Image；按节点类型打参数补丁 | 已支持 `modelType: "text2img" | "img2img"` 与自定义工作流 `LoadImage` 服饰参考图上传；`CG-04` 按 [223](../archive/03-appearance-and-performance/conversation-performance-development-guide.md) 指过场图增量独立复核与真实生图适配 |
+| [DL-152](../digital-life-direction-decisions.md#dl-152-全局管理语音服务角色从设置中选择服务并配置专属音色与试听) | 设置「模型 -> 语音」全局管理语音服务；角色选择全局服务并配音色 | `app.sqlite`（APP V9）维护全局 `voice_services`；`role_voice_settings`（V20）增 `service_id` 且启动自动回填已有角色地址；保留直连 HTTP API 向后兼容 |
 
 ---
 
@@ -125,7 +125,7 @@
 2. **先校验后停机的前端顺序与统一模型选取**（[Settings.tsx](../../apps/desktop/renderer/src/pages/Settings.tsx) · [ResourceDetailSection.tsx](../../apps/desktop/renderer/src/components/config/ResourceDetailSection.tsx) · [ImageModelPicker.tsx](../../apps/desktop/renderer/src/components/image/ImageModelPicker.tsx) · [use-image-probe.ts](../../apps/desktop/renderer/src/components/image/use-image-probe.ts) · [image-cache.ts](../../apps/desktop/renderer/src/components/image/image-cache.ts) · `292 §7.1`）：
    - 提交前校验地址格式（`http:`/`https:`）及跨站点换密确认。后端也在暂停前校验密钥冲突和换站重验，详见 [语音／生图服务维护窗口](./role-config-and-activity.md#321-语音生图服务维护窗口)。
    - 全局设置页（创建/详情）与角色配置页共用 `ImageModelPicker`、`useImageProbe` 与按服务密钥代次隔离的 `image-cache.ts` 缓存（与文本模型 `ModelNamePicker` / `useModelProbe` 对齐）：`读取模型列表` 与 `测试连接` 的状态日志在当前页相互覆盖、切页或切换服务即清零；在全局生图服务可选保存 `config.modelName` 后，角色配置切换或初选该服务时自动带入默认模型，同时允许从已探测候选下拉选择或手填覆盖。
-   - 全局探测与角色草稿探测／测试出图均只读不写库；`ImagePanel` 不保留重复的内联「新建生图服务」表单，新建／修改统一跳设置页并在返回时经 `serviceRefreshVersion` 与 `serviceEpochs` 同步服务列表与失效缓存（`292-R05` 已通过独立复核；`292-R06` 原跨页场景通过后已于 [292 §9](../archive/06-workflow-simplification/292-278-remaining-deletion-maintenance.md#9-283-28-补修复核跟进与文档勘误自验292-r06-在途编辑292-r08-干净隔离环境与-doc-r01r04) 补修在途编辑阻塞，复核结论见第 5.1 节）。
+   - 全局探测与角色草稿探测／测试出图均只读不写库；`ImagePanel` 不保留重复的内联「新建生图服务」表单，新建／修改统一跳设置页并在返回时经 `serviceRefreshVersion` 与 `serviceEpochs` 同步服务列表与失效缓存（`292-R05` 已通过独立复核；`292-R06` 原跨页场景通过后已于 [292 §9](../archive/06-workflow-simplification/remaining-deletion-maintenance.md#9-283-28-补修复核跟进与文档勘误自验292-r06-在途编辑292-r08-干净隔离环境与-doc-r01r04) 补修在途编辑阻塞，复核结论见第 5.1 节）。
 
 3. **对话模型视觉提炼基础与服饰锚点提示词**（[scene-image-settings.ts](../../apps/backend/src/application/media/scene-image-settings.ts) · [model.ts](../../apps/backend/src/domain/model.ts) · [protocols.ts](../../apps/backend/src/model/protocols.ts) · [google-gemini.ts](../../apps/backend/src/model/google-gemini.ts) · [ImagePanel.tsx](../../apps/desktop/renderer/src/components/image/ImagePanel.tsx)）：
    - `ModelMessage`（`role: "user"`）支持可选多模态附件 `images: ModelImageAttachment[]`，在 `openai-chat`（`image_url` Data URI）、`openai-responses`（`input_image`）、`anthropic-messages`（`base64` `image`）与 `google-gemini`（`inlineData`）协议适配层统一序列化。
@@ -141,7 +141,7 @@
    - DL-230 按定格时刻逐人合并造型。主角色使用目标服饰与外貌锚点，配角使用本人的档案。场景快照记录轮末仍有效的差异；若定格在换装过程中，根据句段恢复当时的动作阶段。愿望、假设、遮挡及旧图自行添加的细节不更新造型。
    - 文生图按 DL-193 以换行拼接画风、出镜人物、当前服饰和本镜头。**固定**的是柔细线稿、渐层上色、材质和空间深度的画法，以及有人物时眼睛、头发、皮肤和衣褶的画法。
    - **随剧情变化**的是出镜者及其可见外貌、穿着和镜头。规划器以 `basePrompt` 与目标回复的服饰锚点为默认，结合前文逐人输出 `cast`，保留可见的五官、头发、服装层次及材质等细节，结果完整替换默认锚点。DL-229 将镜头拆为 `scene`、`characterActions`、`composition`、`lighting`，由画布宽高辅助构图。自动规划的镜头统一从用户双眼观察，手改直出保留原文。结构化镜头的服装段逐人使用规划后的可见穿着，禁止在拼装阶段再次附加整套默认衣柜提示词。场景交代陈设和空间层次，动作交代人物站位及与物件的接触，光照交代光源方向与具体受光部位。画风、人物及服饰后依序接入场景、动作、构图和光照。文生图中 `cast` 与逐人动作按姓名一一对应。纯背景省略人物外貌、服饰和动作。
-   - 设置页试画共用上述拼装器，使用草稿锚点和手填镜头。缺少对话模型的手动任务沿用固定规划兜底。角色配置允许自定义、清空或恢复 [DL-229 默认负向提示词](../161-digital-life-direction-decisions.md#dl-229-过场图分项规划与可编辑负向提示词补充-dl-193dl-228)。已保存的值原样保留。对话重画提交的 `negativePrompt` 覆盖该任务快照中的负向词，显式空字符串表示清空。采样参数沿用角色配置。
+   - 设置页试画共用上述拼装器，使用草稿锚点和手填镜头。缺少对话模型的手动任务沿用固定规划兜底。角色配置允许自定义、清空或恢复 [DL-229 默认负向提示词](../digital-life-direction-decisions.md#dl-229-过场图分项规划与可编辑负向提示词补充-dl-193dl-228)。已保存的值原样保留。对话重画提交的 `negativePrompt` 覆盖该任务快照中的负向词，显式空字符串表示清空。采样参数沿用角色配置。
    - `ConfiguredSceneImageGenerator` 在角色**未配置**生图数据时回退占位生成器，以保留离线原型能力；一旦存在 `role_scene_image_settings`（或任务快照中锁定了配置），若服务被删除（`409 SCENE_IMAGE_NOT_CONFIGURED`）、停用（`409 IMAGE_SERVICE_DISABLED`）或执行前站址发生跨站变更（`409 SCENE_IMAGE_SERVICE_CHANGED`），必须明确失败，不得静默退回占位图。
 
 ---
@@ -150,13 +150,13 @@
 
 ### 4.1 已验证范围与限制（离线／本地假端点）
 
-- **后端单元测试与离线验收**：[222](../archive/03-appearance-and-performance/222-tts-unified-independent-review.md)（`v10→v12` 迁移回填、重定向拦截、双形状试听与语速 `0.1..10` 范围）、[247](../archive/04-role-settings-and-media/247-role-voice-toggle-independent-review.md)／[249](../archive/04-role-settings-and-media/249-role-voice-toggle-review-fixes.md)（语音启停保留配置、切换防误报）、[250](../archive/04-role-settings-and-media/250-comfyui-independent-review.md)／[251](../archive/04-role-settings-and-media/251-comfyui-review-fixes.md)（ComfyUI 探测、超时队列清理、凭据换站拦截、任务配置快照）及 [292 §6～§7](../archive/06-workflow-simplification/292-278-remaining-deletion-maintenance.md#6-生图草稿探测语音暂存试听与设置导航收敛) 均在本机假 HTTP 端点与 `accept-offline.mjs`（`realServiceCalls: 0`）下通过验证。
+- **后端单元测试与离线验收**：[222](../archive/03-appearance-and-performance/tts-unified-independent-review.md)（`v10→v12` 迁移回填、重定向拦截、双形状试听与语速 `0.1..10` 范围）、[247](../archive/04-role-settings-and-media/role-voice-toggle-independent-review.md)／[249](../archive/04-role-settings-and-media/role-voice-toggle-review-fixes.md)（语音启停保留配置、切换防误报）、[250](../archive/04-role-settings-and-media/comfyui-independent-review.md)／[251](../archive/04-role-settings-and-media/comfyui-review-fixes.md)（ComfyUI 探测、超时队列清理、凭据换站拦截、任务配置快照）及 [292 §6～§7](../archive/06-workflow-simplification/remaining-deletion-maintenance.md#6-生图草稿探测语音暂存试听与设置导航收敛) 均在本机假 HTTP 端点与 `accept-offline.mjs`（`realServiceCalls: 0`）下通过验证。
 - **桌面端全链路检查**：[workflow-real-backend-chain.e2e.cjs](../../apps/desktop/tests/e2e/workflow-real-backend-chain.e2e.cjs) 与 [settings-workspace.e2e.cjs](../../apps/desktop/tests/e2e/settings-workspace.e2e.cjs) 通过真实 Electron + 真实本机后端验证了草稿探测、测试生图、语音暂存试听与原子 multipart 保存、停用保留与对话按句播报／手动过场图联调（外部模型、TTS 与 ComfyUI 为本地假服务端点）。
 
 ### 4.2 未实现或待设计功能（来自 `246 §6` 与 `248 §10`）
 
-1. **对话页语音停用状态同步**（[246 §6](../archive/04-role-settings-and-media/246-role-voice-toggle.md#6-未完成与后续)）：对话页顶栏／菜单目前不展示「语音已停用」常驻标识；在设置页重新启用语音后，已打开的对话窗口需通过手动点播、切角色或刷新清除 `voiceDisabled` 缓存，尚未按实时配置版本号自动刷新并发起预取。
-2. **未配置真实生图服务失败策略**（[248 §10](../archive/04-role-settings-and-media/248-comfyui-adaptation.md#10-未完成与后续)）：正式发布前需按产品开关将 `ConfiguredSceneImageGenerator` 在无配置时的默认行为从「回退占位图」切换或可选切换为「提示先配置生图服务」。
+1. **对话页语音停用状态同步**（[246 §6](../archive/04-role-settings-and-media/role-voice-toggle.md#6-未完成与后续)）：对话页顶栏／菜单目前不展示「语音已停用」常驻标识；在设置页重新启用语音后，已打开的对话窗口需通过手动点播、切角色或刷新清除 `voiceDisabled` 缓存，尚未按实时配置版本号自动刷新并发起预取。
+2. **未配置真实生图服务失败策略**（[248 §10](../archive/04-role-settings-and-media/comfyui-adaptation.md#10-未完成与后续)）：正式发布前需按产品开关将 `ConfiguredSceneImageGenerator` 在无配置时的默认行为从「回退占位图」切换或可选切换为「提示先配置生图服务」。
 3. **多模型扩展工作流模板**：Flux / SDXL 等模型虽可通过自定义工作流 API JSON 接入，但尚无内置模板选择器。
 
 ### 4.3 已实机联调与尚未实机验证项
@@ -193,9 +193,9 @@ npx -y node@24 apps/desktop/tests/e2e/workflow-real-backend-chain.e2e.cjs
 
 | 编号 / 来源 | 问题位置与处理摘要 | 当前状态 |
 | --- | --- | --- |
-| `292-R05`（[283 §27](../archive/06-workflow-simplification/283-278-workflow-simplification-independent-review.md#271-待修复项)） | v6 保留新绑定或改选停用服务的预校验。同一角色可以保留已停用的原服务并保存其他字段，探测和生成继续受守卫约束。现行口径见[服务维护窗口](./role-config-and-activity.md#321-语音生图服务维护窗口)。 | 原场景的[独立复验](../archive/06-workflow-simplification/283-278-workflow-simplification-independent-review.md#28-292-第-8-节独立复验)；v6 后续见 [400](../archive/08-config-pages-v6/400-config-pages-v6-migration-progress.md) |
-| `292-R06`（[283 §27](../archive/06-workflow-simplification/283-278-workflow-simplification-independent-review.md#271-待修复项) · [§28](../archive/06-workflow-simplification/283-278-workflow-simplification-independent-review.md#28-292-第-8-节独立复验)） | [ImagePanel.tsx](../../apps/desktop/renderer/src/components/image/ImagePanel.tsx#L149-L505) 与 [imageServiceSnapshotKey](../../apps/desktop/renderer/src/image-config.ts#L195-L210) 为探测／样图绑定快照键并在 [292 §9](../archive/06-workflow-simplification/292-278-remaining-deletion-maintenance.md#9-283-28-补修复核跟进与文档勘误自验292-r06-在途编辑292-r08-干净隔离环境与-doc-r01r04) 新增 `invalidateProbe`／`invalidatePreview`（`#L149-L165`、`#L295-L306`、`#L606-L618`），跨页失效或在途修改测试描述／服饰／草稿时同步释放忙态按钮并拒收晚到响应 | 原跨页失效场景已通过 [283 §28](../archive/06-workflow-simplification/283-278-workflow-simplification-independent-review.md#28-292-第-8-节独立复验)；在途编辑按钮恢复通过 [283 §29](../archive/06-workflow-simplification/283-278-workflow-simplification-independent-review.md#29-292-第-9-节独立复验) |
-| `292-R07`（[283 §27](../archive/06-workflow-simplification/283-278-workflow-simplification-independent-review.md#271-待修复项)） | [scene-image-settings.ts](../../apps/backend/src/application/media/scene-image-settings.ts#L155-L195) 的 `preview()` 对非空 `outfitId` 调用 `AppearanceStore.getOutfit(outfitId)` 核验当前角色下未删除服饰，否则生图前拒绝并返回 `404 OUTFIT_NOT_FOUND` | **已独立复核通过**（[283 §28](../archive/06-workflow-simplification/283-278-workflow-simplification-independent-review.md#28-292-第-8-节独立复验)） |
+| `292-R05`（[283 §27](../archive/06-workflow-simplification/workflow-simplification-independent-review.md#271-待修复项)） | v6 保留新绑定或改选停用服务的预校验。同一角色可以保留已停用的原服务并保存其他字段，探测和生成继续受守卫约束。现行口径见[服务维护窗口](./role-config-and-activity.md#321-语音生图服务维护窗口)。 | 原场景的[独立复验](../archive/06-workflow-simplification/workflow-simplification-independent-review.md#28-292-第-8-节独立复验)；v6 后续见 [400](../archive/08-config-pages-v6/config-pages-v6-migration-progress.md) |
+| `292-R06`（[283 §27](../archive/06-workflow-simplification/workflow-simplification-independent-review.md#271-待修复项) · [§28](../archive/06-workflow-simplification/workflow-simplification-independent-review.md#28-292-第-8-节独立复验)） | [ImagePanel.tsx](../../apps/desktop/renderer/src/components/image/ImagePanel.tsx#L149-L505) 与 [imageServiceSnapshotKey](../../apps/desktop/renderer/src/image-config.ts#L195-L210) 为探测／样图绑定快照键并在 [292 §9](../archive/06-workflow-simplification/remaining-deletion-maintenance.md#9-283-28-补修复核跟进与文档勘误自验292-r06-在途编辑292-r08-干净隔离环境与-doc-r01r04) 新增 `invalidateProbe`／`invalidatePreview`（`#L149-L165`、`#L295-L306`、`#L606-L618`），跨页失效或在途修改测试描述／服饰／草稿时同步释放忙态按钮并拒收晚到响应 | 原跨页失效场景已通过 [283 §28](../archive/06-workflow-simplification/workflow-simplification-independent-review.md#28-292-第-8-节独立复验)；在途编辑按钮恢复通过 [283 §29](../archive/06-workflow-simplification/workflow-simplification-independent-review.md#29-292-第-9-节独立复验) |
+| `292-R07`（[283 §27](../archive/06-workflow-simplification/workflow-simplification-independent-review.md#271-待修复项)） | [scene-image-settings.ts](../../apps/backend/src/application/media/scene-image-settings.ts#L155-L195) 的 `preview()` 对非空 `outfitId` 调用 `AppearanceStore.getOutfit(outfitId)` 核验当前角色下未删除服饰，否则生图前拒绝并返回 `404 OUTFIT_NOT_FOUND` | **已独立复核通过**（[283 §28](../archive/06-workflow-simplification/workflow-simplification-independent-review.md#28-292-第-8-节独立复验)） |
 
 ### 5.2 核心实现文件清单
 
@@ -213,6 +213,6 @@ npx -y node@24 apps/desktop/tests/e2e/workflow-real-backend-chain.e2e.cjs
 
 ### 5.3 归档与复核文档追溯
 
-- 语音接入方案、实现与复核：[218 首轮实施](../archive/03-appearance-and-performance/218-tts-implementation-record.md) · [219 IndexTTS 规范](../archive/03-appearance-and-performance/219-indextts-integration-spec.md) · [220 TTS 统一规范](../archive/03-appearance-and-performance/220-tts-unified-integration.md) · [221 统一接入实施](../archive/03-appearance-and-performance/221-tts-unified-implementation.md) · [222 独立复核（v12 回填关闭 R01～R04）](../archive/03-appearance-and-performance/222-tts-unified-independent-review.md#221-第-11-节-v12-回填独立复验)
-- 角色语音设置、启停与复核：[243 语音设置](../archive/04-role-settings-and-media/243-voice-settings-desktop.md) · [246 语音启停](../archive/04-role-settings-and-media/246-role-voice-toggle.md) · [247 独立复核](../archive/04-role-settings-and-media/247-role-voice-toggle-independent-review.md) · [249 补修](../archive/04-role-settings-and-media/249-role-voice-toggle-review-fixes.md)
-- 生图 ComfyUI 适配、草稿试听与复核：[248 ComfyUI 适配](../archive/04-role-settings-and-media/248-comfyui-adaptation.md) · [250 独立复核](../archive/04-role-settings-and-media/250-comfyui-independent-review.md#251-第-5-节补修独立复验) · [251 补修](../archive/04-role-settings-and-media/251-comfyui-review-fixes.md) · [292 §6～§7](../archive/06-workflow-simplification/292-278-remaining-deletion-maintenance.md#6-生图草稿探测语音暂存试听与设置导航收敛) · [283 §27](../archive/06-workflow-simplification/283-278-workflow-simplification-independent-review.md#27-文档迁移与-292-第-67-节独立复核)
+- 语音接入方案、实现与复核：[218 首轮实施](../archive/03-appearance-and-performance/tts-implementation-record.md) · [219 IndexTTS 规范](../archive/03-appearance-and-performance/indextts-integration-spec.md) · [220 TTS 统一规范](../archive/03-appearance-and-performance/tts-unified-integration.md) · [221 统一接入实施](../archive/03-appearance-and-performance/tts-unified-implementation.md) · [222 独立复核（v12 回填关闭 R01～R04）](../archive/03-appearance-and-performance/tts-unified-independent-review.md#221-第-11-节-v12-回填独立复验)
+- 角色语音设置、启停与复核：[243 语音设置](../archive/04-role-settings-and-media/voice-settings-desktop.md) · [246 语音启停](../archive/04-role-settings-and-media/role-voice-toggle.md) · [247 独立复核](../archive/04-role-settings-and-media/role-voice-toggle-independent-review.md) · [249 补修](../archive/04-role-settings-and-media/role-voice-toggle-review-fixes.md)
+- 生图 ComfyUI 适配、草稿试听与复核：[248 ComfyUI 适配](../archive/04-role-settings-and-media/comfyui-adaptation.md) · [250 独立复核](../archive/04-role-settings-and-media/comfyui-independent-review.md#251-第-5-节补修独立复验) · [251 补修](../archive/04-role-settings-and-media/comfyui-review-fixes.md) · [292 §6～§7](../archive/06-workflow-simplification/remaining-deletion-maintenance.md#6-生图草稿探测语音暂存试听与设置导航收敛) · [283 §27](../archive/06-workflow-simplification/workflow-simplification-independent-review.md#27-文档迁移与-292-第-67-节独立复核)

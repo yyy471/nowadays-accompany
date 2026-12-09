@@ -1,7 +1,7 @@
 # Nowadays 仓库治理与架构优化锚点方案（P0 → P1 → P2 + P3）
 
 > **定位**：本项目目录结构重组、命名标准化、磁盘清理与测试提速专项的**唯一根锚点文件**（v2 复核定稿）。  
-> **当前状态**：**已全量实施完成（P0 → P1 → P2 Wave 1～6 + P3）并归档**至 [docs/archive/07-documentation/repo-optimization-plan.md](./repo-optimization-plan.md)，各波次与冷热终验实测见 [405 执行记录](./405-repo-optimization-execution-record.md)。
+> **当前状态**：**已全量实施完成（P0 → P1 → P2 Wave 1～6 + P3）并归档**至 [docs/archive/07-documentation/repo-optimization-plan.md](./repo-optimization-plan.md)，各波次与冷热终验实测见 [405 执行记录](./repo-optimization-execution-record.md)。
 
 ---
 

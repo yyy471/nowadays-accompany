@@ -4,7 +4,7 @@
 
 ## 1. 要解决的问题
 
-现在已有 `STATUS.md`、`specs/`、`design/` 和六个专项归档目录。总索引同时承担日常导航和 145 份历史文档的查询，接手一个任务时仍需要从长表里分辨哪份是现行规范、哪份是旧方案、哪份是独立结论。部分现行后端和联调契约还位于编号方案中，包括角色与存储、对话与记忆、对话演出、TTS 和设置。修复专项已有连续复核记录，但历史编号、自验与独立复核容易被当作当前状态的多个来源。 [现行规范总览](../../specs/README.md) · [操作链路简化独立复核](../06-workflow-simplification/283-278-workflow-simplification-independent-review.md)
+现在已有 `STATUS.md`、`specs/`、`design/` 和六个专项归档目录。总索引同时承担日常导航和 145 份历史文档的查询，接手一个任务时仍需要从长表里分辨哪份是现行规范、哪份是旧方案、哪份是独立结论。部分现行后端和联调契约还位于编号方案中，包括角色与存储、对话与记忆、对话演出、TTS 和设置。修复专项已有连续复核记录，但历史编号、自验与独立复核容易被当作当前状态的多个来源。 [现行规范总览](../../specs/README.md) · [操作链路简化独立复核](../06-workflow-simplification/workflow-simplification-independent-review.md)
 
 优化目标是让使用者先选阅读目的，再按模块进入正确文档。产品规则在决策记录维护，工程契约在现行规范维护，当前任务和验收结论从状态页进入。按专项保留方案、实施和复核的完整过程，原文档路径、编号和已有标题锚点继续用于回查。
 
@@ -12,9 +12,9 @@
 
 | 阅读入口 | 用户要找的内容 | 权威位置 | 更新时机 |
 | --- | --- | --- | --- |
-| 项目 | 产品方向、已确认规则、路线与当前进度 | [161 持续决策](../../161-digital-life-direction-decisions.md)记录 `DL-xx`；[状态页](../../STATUS.md)记录当前状态、待办和验证范围 | 有新确认决定时更新 161；任务状态或验收范围变化时更新状态页 |
+| 项目 | 产品方向、已确认规则、路线与当前进度 | [161 持续决策](../../digital-life-direction-decisions.md)记录 `DL-xx`；[状态页](../../STATUS.md)记录当前状态、待办和验证范围 | 有新确认决定时更新 161；任务状态或验收范围变化时更新状态页 |
 | 开发 | 环境、运行命令、接口、状态机、错误与交互、设计规范 | [现行规范总览](../../specs/README.md)进入各模块契约；启动与接口使用说明链接至[后端 README](../../../apps/backend/README.md)等随模块维护的原文 | 已确认契约或实际支持范围变化时更新对应规范 |
-| 修复与验收 | 问题如何复现、实际影响、实施方修了什么、独立复验覆盖哪些边界 | [状态页待办](../../STATUS.md#2-当前待推进事项backlog)连接当前专项复核；[归档专项索引](../../README.md)用于找历史记录 | 发现、实施、自验和独立复验分别在对应专项内追加；当前状态变化时同步状态页 |
+| 修复与验收 | 问题如何复现、实际影响、实施方修了什么、独立复验覆盖哪些边界 | [状态页待办](../../STATUS.md#当前待办)连接当前专项复核；[归档专项索引](../../README.md)用于找历史记录 | 发现、实施、自验和独立复验分别在对应专项内追加；当前状态变化时同步状态页 |
 
 `docs/README.md` 同时作为三个入口的总导航和完整归档索引。`design/` 内的原始参考底稿和工程资产维持现有位置，设计令牌继续以 [tokens.json](../../design/character-studio/tokens.json) 为源文件。`AGENTS.md` 继续维护长期协作规则、环境命令和入口链接。
 
@@ -29,10 +29,10 @@
 
 | 专项 | 当前开发入口 | 主要实施与复核入口 |
 | --- | --- | --- |
-| 角色配置、设置与活动保护 | [252 后端计划](../04-role-settings-and-media/252-role-config-settings-development-plan.md) · [253 前端接入](../04-role-settings-and-media/253-role-config-settings-frontend-plan.md) · [278 操作链路](../06-workflow-simplification/278-project-workflow-simplification-fix-plan.md) | [266 桌面独立复核](../04-role-settings-and-media/266-role-settings-frontend-independent-review.md) · [283 操作链路复核](../06-workflow-simplification/283-278-workflow-simplification-independent-review.md) |
-| 对话演出与过场图 | [223 过场图工作包](../03-appearance-and-performance/223-conversation-performance-development-guide.md) · [ComfyUI 文生图](../04-role-settings-and-media/248-comfyui-adaptation.md) | [226 手动过场图实施](../03-appearance-and-performance/226-scene-image-cg-02-record.md) · [227 过场图复核](../03-appearance-and-performance/227-scene-image-independent-review.md) · [231 桌面对话复核](../03-appearance-and-performance/231-conversation-desktop-independent-review.md) |
-| TTS 与角色语音 | [220 统一接入](../03-appearance-and-performance/220-tts-unified-integration.md) · [292 草稿语音与设置](../06-workflow-simplification/292-278-remaining-deletion-maintenance.md#6-生图草稿探测语音暂存试听与设置导航收敛) | [222 接入复核](../03-appearance-and-performance/222-tts-unified-independent-review.md) · [247 启停复核](../04-role-settings-and-media/247-role-voice-toggle-independent-review.md) |
-| 角色存储、记忆与回复执行 | [170 角色存储](../01-backend-prototype/170-p1-01-contract.md) · [174 记忆与对话](../01-backend-prototype/174-p2-01-memory-agent-contract.md) | [195 P5 复核](../01-backend-prototype/195-p5-independent-review.md) · [283 第 26 节记忆整理复验](../06-workflow-simplification/283-278-workflow-simplification-independent-review.md#26-306-补修独立复验) |
+| 角色配置、设置与活动保护 | [252 后端计划](../04-role-settings-and-media/role-config-settings-development-plan.md) · [253 前端接入](../04-role-settings-and-media/role-config-settings-frontend-plan.md) · [278 操作链路](../06-workflow-simplification/project-workflow-simplification-fix-plan.md) | [266 桌面独立复核](../04-role-settings-and-media/role-settings-frontend-independent-review.md) · [283 操作链路复核](../06-workflow-simplification/workflow-simplification-independent-review.md) |
+| 对话演出与过场图 | [223 过场图工作包](../03-appearance-and-performance/conversation-performance-development-guide.md) · [ComfyUI 文生图](../04-role-settings-and-media/comfyui-adaptation.md) | [226 手动过场图实施](../03-appearance-and-performance/scene-image-cg-02-record.md) · [227 过场图复核](../03-appearance-and-performance/scene-image-independent-review.md) · [231 桌面对话复核](../03-appearance-and-performance/conversation-desktop-independent-review.md) |
+| TTS 与角色语音 | [220 统一接入](../03-appearance-and-performance/tts-unified-integration.md) · [292 草稿语音与设置](../06-workflow-simplification/remaining-deletion-maintenance.md#6-生图草稿探测语音暂存试听与设置导航收敛) | [222 接入复核](../03-appearance-and-performance/tts-unified-independent-review.md) · [247 启停复核](../04-role-settings-and-media/role-voice-toggle-independent-review.md) |
+| 角色存储、记忆与回复执行 | [170 角色存储](../01-backend-prototype/p1-01-contract.md) · [174 记忆与对话](../01-backend-prototype/p2-01-memory-agent-contract.md) | [195 P5 复核](../01-backend-prototype/p5-independent-review.md) · [283 第 26 节记忆整理复验](../06-workflow-simplification/workflow-simplification-independent-review.md#26-306-补修独立复验) |
 
 ## 4. 现行开发契约的提炼方法
 
@@ -58,7 +58,7 @@
 | 已补修待独立复验 | 追加实现与自验证据 | 更新该专项的待推进动作 |
 | 已通过独立复验 | 记录通过的范围、边界和证据位置 | 在对应范围标记通过，仍待真实联调的部分保留在待办 |
 
-脚本随项目代码维护，报告、运行日志和截图记录到对应 `test-results/` 路径。文档保留必要的命令、证据路径和结果摘要。现有 292-R05～R08 的发现和验收条件沿用 [283 第 27 节](../06-workflow-simplification/283-278-workflow-simplification-independent-review.md#27-文档迁移与-292-第-67-节独立复核)。
+脚本随项目代码维护，报告、运行日志和截图记录到对应 `test-results/` 路径。文档保留必要的命令、证据路径和结果摘要。现有 292-R05～R08 的发现和验收条件沿用 [283 第 27 节](../06-workflow-simplification/workflow-simplification-independent-review.md#27-文档迁移与-292-第-67-节独立复核)。
 
 ## 6. 实施顺序与验收
 
@@ -85,11 +85,11 @@
 | 编号 | 复核发现 | 修订与复验条件 |
 | --- | --- | --- |
 | DOC-R01 · P2 | 对话现行规范把 `DELETE …/input-state` 的成功响应写为 `204`，缺 `clientId` 写成 `INVALID_QUERY`。HTTP 路由实际返回 `200 { cleared: true }`，缺参数时报 `400 INPUT_STATE_INVALID`。另有手动记忆整理接口将内部 `MEMORY_BATCH_CONFLICT` 当成同步 HTTP 结果，路由实际登记触发后返回 `202`，删除期间拒绝为 `409 ROLE_DELETING`。 [对话契约](../../specs/conversation-performance-and-scene-images.md#21-对话输入状态sse-与语音消费接口) · [后端路由](../../../apps/backend/src/http/routes.ts#L358-L375) · [输入态测试](../../../apps/backend/tests/integration/conversation-api-cli.test.ts#L155-L160) · [手动整理路由](../../../apps/backend/src/http/routes.ts#L914-L932) | 对照入口分别列出 HTTP 返回与后台处理结果。输入态 HTTP／CLI 测试本轮重跑通过。 |
-| DOC-R02 · P2 | 对话与媒体两份现行规范把 `CG-04` 定义为图生图与锚点上传。223 将 `CG-04` 用于独立复核与真实适配，状态页也将真实适配和图生图分别列出。 [对话规范](../../specs/conversation-performance-and-scene-images.md#43-未实现能力与真实联调缺口) · [223 工作包](../03-appearance-and-performance/223-conversation-performance-development-guide.md) · [状态页](../../STATUS.md#2-当前待推进事项backlog) | 按 223 保留工作包含义。图生图与锚点上传单独列为后续能力。 |
+| DOC-R02 · P2 | 对话与媒体两份现行规范把 `CG-04` 定义为图生图与锚点上传。223 将 `CG-04` 用于独立复核与真实适配，状态页也将真实适配和图生图分别列出。 [对话规范](../../specs/conversation-performance-and-scene-images.md#43-未实现能力与真实联调缺口) · [223 工作包](../03-appearance-and-performance/conversation-performance-development-guide.md) · [状态页](../../STATUS.md#当前待办) | 按 223 保留工作包含义。图生图与锚点上传单独列为后续能力。 |
 | DOC-R03 · P2 | 媒体规范用 `app.db` 和 `business.db` 指代物理库，实际文件是 `app.sqlite` 和 `business.sqlite`。按媒体表查库会用错路径。 [媒体规范](../../specs/tts-and-image-services.md#23-数据存储与受管文件) · [路径定义](../../../apps/backend/src/bootstrap/config.ts#L68-L84) | 媒体规范使用实际文件名或指向存储规范的路径定义。 |
-| DOC-R04 · P3 | 总索引常用专项表把 292-R05～R08 标为「待修」，状态页与 292 §8 已记录实现方补修，当前处于独立复核阶段。 [常用专项](../../README.md#常用专项) · [状态页](../../STATUS.md#2-当前待推进事项backlog) | 用稳定的证据链接描述专项，当前状态引用状态页。 |
+| DOC-R04 · P3 | 总索引常用专项表把 292-R05～R08 标为「待修」，状态页与 292 §8 已记录实现方补修，当前处于独立复核阶段。 [常用专项](../../README.md#常用专项) · [状态页](../../STATUS.md#当前待办) | 用稳定的证据链接描述专项，当前状态引用状态页。 |
 
-三类导航与归档结构通过。现行规范仍需核对以上契约与状态差异。生图与 E2E 补修的独立复核见 [283 第 28 节](../06-workflow-simplification/283-278-workflow-simplification-independent-review.md#28-292-第-8-节独立复验)。
+三类导航与归档结构通过。现行规范仍需核对以上契约与状态差异。生图与 E2E 补修的独立复核见 [283 第 28 节](../06-workflow-simplification/workflow-simplification-independent-review.md#28-292-第-8-节独立复验)。
 
 ### 7.1 现行规范勘误独立复验
 

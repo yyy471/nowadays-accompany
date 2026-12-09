@@ -1,6 +1,6 @@
 # 模型出站网络与代理规范（DL-209）
 
-本文是模型侧出站请求（连哪条路、等多久、失败怎么记）的唯一现行规范。产品决定见 [DL-209](../161-digital-life-direction-decisions.md#dl-209-模型出站代理策略与-30-秒连接上限)，排查背景见 [Vertex 连接与过场图失败排查记录](../archive/05-model-settings-and-dialogue/vertex-scene-failure-investigation.md)。
+本文是模型侧出站请求（连哪条路、等多久、失败怎么记）的唯一现行规范。产品决定见 [DL-209](../digital-life-direction-decisions.md#dl-209-模型出站代理策略与-30-秒连接上限)，排查背景见 [Vertex 连接与过场图失败排查记录](../archive/05-model-settings-and-dialogue/vertex-scene-failure-investigation.md)。
 
 ## 1. 适用范围
 

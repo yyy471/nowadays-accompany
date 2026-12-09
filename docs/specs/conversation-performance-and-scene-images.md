@@ -22,7 +22,7 @@
 - **TTS 服务协议、IndexTTS 桥接、ComfyUI workflow 节点打补丁、凭据与生图参数校验**：见 [TTS 与生图服务接入规范](./tts-and-image-services.md)。
 - **首次配置引导（`278 §4`）、分库存储、记忆整理与自主活动调度主体**：见 [存储、记忆与自主执行规范](./storage-memory-and-autonomy.md)。
 
-### 1.3 上游决策依据（[161 持续决策记录](../161-digital-life-direction-decisions.md)）
+### 1.3 上游决策依据（[161 持续决策记录](../digital-life-direction-decisions.md)）
 
 | 决策编号 | 约束要点 |
 | --- | --- |
@@ -103,7 +103,7 @@
 
 - **输入态保活与 1 秒退出**（[typing-state.ts](../../apps/desktop/renderer/src/conversation/typing-state.ts#L2-L51)、[input-state.ts](../../apps/backend/src/application/conversation/input-state.ts#L10-L96)）：
   - 前端 `createTypingState` 串行泵送更新并维护 `delay = 1000` ms 定时器；持续键入只刷新过期时间，停输 1 秒后发送 `typing: false`；切换窗口／卸载调用 `close()` 在最后一次请求完成后调用 `DELETE .../input-state?clientId=`；打字本身**不会**中断正在生成的回复（`DL-81`）。
-- **提交与活动停止态的判定先后**（[280 §2](../archive/06-workflow-simplification/280-278-progress-role-workspace-dialogue-receipt.md#L15-L45)、[routes.ts](../../apps/backend/src/http/routes.ts#L251-L280)、[conversation-service.ts](../../apps/backend/src/application/conversation/conversation-service.ts#L264-L296)）：
+- **提交与活动停止态的判定先后**（[280 §2](../archive/06-workflow-simplification/progress-role-workspace-dialogue-receipt.md#L15-L45)、[routes.ts](../../apps/backend/src/http/routes.ts#L251-L280)、[conversation-service.ts](../../apps/backend/src/application/conversation/conversation-service.ts#L264-L296)）：
   - `POST .../messages` 先查 `findSubmittedMessage`：已存在的 `submissionId` 跳过「禁止新建」门槛，重新清理 `blockedWindows` 并重新评估调度与 `waitReason` 返回 `200`；真正的新提交才触发 `activity.assertCanStart(roleId)`，角色停止时拒绝入库并返回 `409 ROLE_ACTIVITY_STOPPED`。
   - 当返回 `decisionScheduled: false` 且 `waitReason` 为 `ROLE_STOPPED`、`MODEL_MISSING` 或 `WINDOW_BLOCKED` 时，桌面端释放待机输入区并保留原 `submissionId`，显示对应的就地动作（「恢复活动」／「配置对话模型」／「重试」）。
   - 并发竞争保护（`283 §5 R02`）：若 POST 响应尚未返回时 SSE `execution_started` 已经到达并点名 `messageIds` 包含刚入库的用户消息，前端先在 `awaitingSubmission` 期将事件缓存在 `bufferedEvents`，拿到响应后优先以 SSE 为准进入正常演出，避免误跌入 `wait` 提示。
@@ -129,7 +129,7 @@
   - 回复正式提交（或主动分享写入）之后异步派发；不再以「存在服饰或 `sprites`」为前提，只要存在未标注句段且需立绘标注或存在 `speech` 台词段即启动标注：无当前服饰／无可用差分时仍基于角色人设、前置对话历史（`listRecentContextBefore` 包含 `sender = 'user'` 的已接收消息及已结束／被打断助手消息）、当前引擎提示（`ttsEngine`）与相邻 `narration`/`speech` 语境生成精炼语音情绪指令 `voiceEmotion`；存在有效差分时在同一调用中联合输出 `spriteAssetId` 与 `voiceEmotion`。
   - 经 `resolveClaimedModelBinding` 协调模型维护窗口与在途占用，并**在扣点与 `model_calls` 登记前先完成适配器及凭据初始化**；因此 `file:` 凭据缺失或格式错误时 `model_calls` 与自主点数均不递增（`216 R03` 终版闭环）。
   - 仅在模型调用返回合法 JSON 后按白名单校验 `spriteAssetId` 并清洗 `voiceEmotion`（非 `speech` 句段强制置 `null`）写回 `message_segments`，同时推送包含 `items[].voiceEmotion` 的 `segment_annotations` SSE 事件；任何解析异常或调用失败都只记录调用结局，**不影响已保存正文与句段展示**。
-- **立绘渲染与跨服饰回退链**（[ConversationStage.tsx](../../apps/desktop/renderer/src/conversation/ConversationStage.tsx#L88-L115) 与 [270 §1](../archive/05-model-settings-and-dialogue/270-268-progress-dialogue-model-picker.md#L5-L12)）：
+- **立绘渲染与跨服饰回退链**（[ConversationStage.tsx](../../apps/desktop/renderer/src/conversation/ConversationStage.tsx#L88-L115) 与 [270 §1](../archive/05-model-settings-and-dialogue/progress-dialogue-model-picker.md#L5-L12)）：
   - 对话首帧等待窗口快照与已有差分的有界解码结果。选定完整过场图后从加载阶段接管基础立绘与背景，读取失败时回到基础舞台。
   - 「人物与背景」成图就绪后覆盖基础背景与角色立绘，图片透明部分使用舞台底色。「只换背景」保留角色层。展开期间固定正在查看的过场图，收回后继续在舞台查看（DL-215）。
   - 首次选装前，舞台的基础角色图预览衣柜中第一套可用主页立绘。预览不提交服饰状态，实际服饰与句段演出由角色选装和后端落库确定（DL-213）。
@@ -211,7 +211,7 @@
 
 ## 4. 验证范围与可执行命令
 
-前两阶段新增的目标契约见 [DL-232 与 DL-233 决策记录](../161-digital-life-direction-decisions.md#dl-232-对话附件与角色读写交付) 和[对话附件与手机聊天开发方案](../archive/05-model-settings-and-dialogue/conversation-attachments-and-phone.md)。以下既有验证范围按各自条目认定。
+前两阶段新增的目标契约见 [DL-232 与 DL-233 决策记录](../digital-life-direction-decisions.md#dl-232-对话附件与角色读写交付) 和[对话附件与手机聊天开发方案](../archive/05-model-settings-and-dialogue/conversation-attachments-and-phone.md)。以下既有验证范围按各自条目认定。
 
 > 严格区分验证范围与真实服务边界：除显式标注为「待真实联调」的项外，当前全部自动化与独立复核均运行于本地 SQLite、离线脚本模型与本机模拟 HTTP 替身（`realServiceCalls=0`）。
 
@@ -219,16 +219,16 @@
 
 | 范围 | 测试与验证证据 |
 | --- | --- |
-| 句段切分、流式部分段、异步表情标注与计量、SSE 重连与快照游标 | [conversation-performance.test.ts](../../apps/backend/tests/integration/conversation-performance.test.ts) · [216 独立复核](../archive/03-appearance-and-performance/216-conversation-performance-independent-review.md#6-217-第-7-节补修独立复验) |
-| 手动过场图任务幂等、模型／固定规划、`background` vs `full_scene`、历史服饰、故障写盘与启动恢复 | [scene-image-core.test.ts](../../apps/backend/tests/integration/scene-image-core.test.ts) · [scene-image-planning.test.ts](../../apps/backend/tests/integration/scene-image-planning.test.ts) · [227 独立复核](../archive/03-appearance-and-performance/227-scene-image-independent-review.md#7-228-第-10-节-r06-独立复验) |
-| ComfyUI 过场图适配器、配置锁定、跨站点变更拒绝（`CG-R01～R05`） | [comfyui-client.test.ts](../../apps/backend/tests/integration/comfyui-client.test.ts) · [250 独立复核](../archive/04-role-settings-and-media/250-comfyui-independent-review.md#251-第-5-节补修独立复验) |
-| 消息接收去重、`waitReason` 回执、乱序 SSE 缓冲与恢复确认 | [message-receipt.test.ts](../../apps/backend/tests/integration/message-receipt.test.ts) · [workflow-simplification-fixes.test.ts](../../apps/backend/tests/integration/workflow-simplification-fixes.test.ts) · [workflow-recovery-fixes.test.ts](../../apps/backend/tests/integration/workflow-recovery-fixes.test.ts) · [283 §4～§9](../archive/06-workflow-simplification/283-278-workflow-simplification-independent-review.md#4-284-修复独立复验) |
-| 桌面对话演化、输入状态 1 秒防抖／清理、窗口会话、立绘降级链、逐句点击与 `FE-R01～R04` / `MR-04～05` | [conversation-advance.test.ts](../../apps/desktop/renderer/tests/conversation-advance.test.ts) · [conversation-typing.test.ts](../../apps/desktop/renderer/tests/conversation-typing.test.ts) · [conversation-window-model.test.ts](../../apps/desktop/renderer/tests/conversation-window-model.test.ts) · [conversation-performance.test.ts](../../apps/desktop/renderer/tests/conversation-performance.test.ts) · [conversation-review-regression.py](../../apps/desktop/tests/live/conversation-review-regression.py) · [231 独立复核](../archive/03-appearance-and-performance/231-conversation-desktop-independent-review.md#4-232-修复独立复验) · [271 §8](../archive/05-model-settings-and-dialogue/271-model-settings-and-dialogue-independent-review.md#8-276-补修独立复验) |
+| 句段切分、流式部分段、异步表情标注与计量、SSE 重连与快照游标 | [conversation-performance.test.ts](../../apps/backend/tests/integration/conversation-performance.test.ts) · [216 独立复核](../archive/03-appearance-and-performance/conversation-performance-independent-review.md#6-217-第-7-节补修独立复验) |
+| 手动过场图任务幂等、模型／固定规划、`background` vs `full_scene`、历史服饰、故障写盘与启动恢复 | [scene-image-core.test.ts](../../apps/backend/tests/integration/scene-image-core.test.ts) · [scene-image-planning.test.ts](../../apps/backend/tests/integration/scene-image-planning.test.ts) · [227 独立复核](../archive/03-appearance-and-performance/scene-image-independent-review.md#7-228-第-10-节-r06-独立复验) |
+| ComfyUI 过场图适配器、配置锁定、跨站点变更拒绝（`CG-R01～R05`） | [comfyui-client.test.ts](../../apps/backend/tests/integration/comfyui-client.test.ts) · [250 独立复核](../archive/04-role-settings-and-media/comfyui-independent-review.md#251-第-5-节补修独立复验) |
+| 消息接收去重、`waitReason` 回执、乱序 SSE 缓冲与恢复确认 | [message-receipt.test.ts](../../apps/backend/tests/integration/message-receipt.test.ts) · [workflow-simplification-fixes.test.ts](../../apps/backend/tests/integration/workflow-simplification-fixes.test.ts) · [workflow-recovery-fixes.test.ts](../../apps/backend/tests/integration/workflow-recovery-fixes.test.ts) · [283 §4～§9](../archive/06-workflow-simplification/workflow-simplification-independent-review.md#4-284-修复独立复验) |
+| 桌面对话演化、输入状态 1 秒防抖／清理、窗口会话、立绘降级链、逐句点击与 `FE-R01～R04` / `MR-04～05` | [conversation-advance.test.ts](../../apps/desktop/renderer/tests/conversation-advance.test.ts) · [conversation-typing.test.ts](../../apps/desktop/renderer/tests/conversation-typing.test.ts) · [conversation-window-model.test.ts](../../apps/desktop/renderer/tests/conversation-window-model.test.ts) · [conversation-performance.test.ts](../../apps/desktop/renderer/tests/conversation-performance.test.ts) · [conversation-review-regression.py](../../apps/desktop/tests/live/conversation-review-regression.py) · [231 独立复核](../archive/03-appearance-and-performance/conversation-desktop-independent-review.md#4-232-修复独立复验) · [271 §8](../archive/05-model-settings-and-dialogue/model-settings-and-dialogue-independent-review.md#8-276-补修独立复验) |
 
 ### 4.2 实现方自验、待独立复核范围
 
-- 对话与历史面板共用全站羽化遮罩，保持已打开的历史面板与滚动位置，减少动效时直接提交最终主题。[阶段二记录](../archive/02-desktop-ui-and-relations/408-frontend-refinement-v2.md#阶段二跨页壳层与主题切屏) · [主题门禁](../../apps/desktop/tests/e2e/theme-transition.e2e.cjs)
-- [238 对话页顶部精简与布局调整](../archive/02-desktop-ui-and-relations/238-dialogue-layout-refinement.md) 与 [239 隐藏底部导航栏偏好](../archive/02-desktop-ui-and-relations/239-dialogue-dock-visibility.md)（对应脚本 [dialogue-layout.e2e.cjs](../../apps/desktop/tests/e2e/dialogue-layout.e2e.cjs)）：右上角图标收纳、窄屏适配与 Dock 持久化偏好。
+- 对话与历史面板共用全站羽化遮罩，保持已打开的历史面板与滚动位置，减少动效时直接提交最终主题。[阶段二记录](../archive/02-desktop-ui-and-relations/frontend-refinement-v2.md#阶段二跨页壳层与主题切屏) · [主题门禁](../../apps/desktop/tests/e2e/theme-transition.e2e.cjs)
+- [238 对话页顶部精简与布局调整](../archive/02-desktop-ui-and-relations/dialogue-layout-refinement.md) 与 [239 隐藏底部导航栏偏好](../archive/02-desktop-ui-and-relations/dialogue-dock-visibility.md)（对应脚本 [dialogue-layout.e2e.cjs](../../apps/desktop/tests/e2e/dialogue-layout.e2e.cjs)）：右上角图标收纳、窄屏适配与 Dock 持久化偏好。
 
 ### 4.3 未实现能力与真实联调缺口
 
@@ -240,7 +240,7 @@
 - **服务端历史按日期统计与关键词检索接口**：当前桌面 `HistoryPanel` 通过循环 `before` 分页拉取全部历史并在前端 [history.ts](../../apps/desktop/renderer/src/conversation/history.ts) 建立索引（`231 §1`）。
 - **半写入残留自动清扫任务**：当前依赖单次失败删除及管理员／日志定位，`227 §7` 遗留后台清扫尚未实施。
 - 指定句段范围出图仍待确认。历史与舞台查看同一张最近成功图，重画期间及失败时保留上一张图，新图成功后替换。
-- **尚未真实联调的能力**：真实模型长时间流式断开恢复、真实 TTS / IndexTTS 中文听感与设备输出、真实 ComfyUI + MOSS-Image 显存与耗时（[STATUS.md §2](../STATUS.md#2-当前待推进事项backlog)）、Windows 打包后整包运行。
+- **尚未真实联调的能力**：真实模型长时间流式断开恢复、真实 TTS / IndexTTS 中文听感与设备输出、真实 ComfyUI + MOSS-Image 显存与耗时（[STATUS.md §2](../STATUS.md#当前待办)）、Windows 打包后整包运行。
 
 ### 4.4 可执行验证命令
 
@@ -277,10 +277,10 @@ npx -y node@24 apps/desktop/tests/e2e/theme-transition.e2e.cjs
 
 | 编号 / 来源 | 问题摘要 | 当前状态 |
 | --- | --- | --- |
-| `292-R07`（[283 §28](../archive/06-workflow-simplification/283-278-workflow-simplification-independent-review.md#28-292-第-8-节独立复验)） | `POST /v1/roles/:roleId/scene-image/preview` 通过 `AppearanceStore.getOutfit(outfitId)` 核验当前角色未删除服饰归属，异常或不存在返回 `404 OUTFIT_NOT_FOUND` | **已独立复核通过**（[283 §28](../archive/06-workflow-simplification/283-278-workflow-simplification-independent-review.md#28-292-第-8-节独立复验)） |
-| `237～239`（[STATUS.md](../STATUS.md#1-当前结论概览)） | 对话页日落换光、右上角图标收纳及隐藏 Dock 开关已完成实现方自验 | 待独立复核 |
+| `292-R07`（[283 §28](../archive/06-workflow-simplification/workflow-simplification-independent-review.md#28-292-第-8-节独立复验)） | `POST /v1/roles/:roleId/scene-image/preview` 通过 `AppearanceStore.getOutfit(outfitId)` 核验当前角色未删除服饰归属，异常或不存在返回 `404 OUTFIT_NOT_FOUND` | **已独立复核通过**（[283 §28](../archive/06-workflow-simplification/workflow-simplification-independent-review.md#28-292-第-8-节独立复验)） |
+| `237～239`（[STATUS.md](../STATUS.md#当前待办)） | 对话页日落换光、右上角图标收纳及隐藏 Dock 开关已完成实现方自验 | 待独立复核 |
 | `223 §2` / `223 §4` / `248 §10` / `231 §1` | `CG-03` 自动触发过场图、`CG-04` 独立复核与真实生图适配、ComfyUI 图生图与服饰锚点图上传（后续能力）、未配置占位图回退策略、服务端历史检索、残留文件清扫 | 待设计／待实施／待复核联调 |
-| [STATUS.md §2](../STATUS.md#2-当前待推进事项backlog) | `278 §4` 首次配置与对话恢复完整联调、真实 TTS／ComfyUI／多模型服务联调 | 待联调 |
+| [STATUS.md §2](../STATUS.md#当前待办) | `278 §4` 首次配置与对话恢复完整联调、真实 TTS／ComfyUI／多模型服务联调 | 待联调 |
 
 ### 5.2 核心实现文件清单
 
@@ -299,6 +299,6 @@ npx -y node@24 apps/desktop/tests/e2e/theme-transition.e2e.cjs
 
 ### 5.3 归档与复核文档追溯
 
-- 契约与方案来源：[174 P2-01 契约 §8](../archive/01-backend-prototype/174-p2-01-memory-agent-contract.md#8-对话执行输入状态与中断) · [213 对话演出方案](../archive/03-appearance-and-performance/213-conversation-performance-backend-plan.md) · [223 对话演出开发文档](../archive/03-appearance-and-performance/223-conversation-performance-development-guide.md) · [225 桌面对话开发文档](../archive/03-appearance-and-performance/225-conversation-desktop-development-guide.md) · [248 ComfyUI 适配](../archive/04-role-settings-and-media/248-comfyui-adaptation.md) · [270 §1～§2](../archive/05-model-settings-and-dialogue/270-268-progress-dialogue-model-picker.md) · [280 §2](../archive/06-workflow-simplification/280-278-progress-role-workspace-dialogue-receipt.md#2-消息接收结果与等待原因)
-- 实施与自验记录：[215 句段与标注](../archive/03-appearance-and-performance/215-conversation-segments-implementation.md) · [224 CG-01](../archive/03-appearance-and-performance/224-scene-image-cg-01-record.md) · [226 CG-02](../archive/03-appearance-and-performance/226-scene-image-cg-02-record.md) · [229 FE-01](../archive/03-appearance-and-performance/229-conversation-desktop-fe-01-record.md) · [230 FE-02](../archive/03-appearance-and-performance/230-conversation-desktop-fe-02-progress.md) · [237 换光](../archive/02-desktop-ui-and-relations/237-dialogue-theme-transition.md) · [238 布局](../archive/02-desktop-ui-and-relations/238-dialogue-layout-refinement.md) · [239 Dock](../archive/02-desktop-ui-and-relations/239-dialogue-dock-visibility.md)
-- 独立复核记录：[216 第一包复核](../archive/03-appearance-and-performance/216-conversation-performance-independent-review.md#6-217-第-7-节补修独立复验) · [227 过场图复核](../archive/03-appearance-and-performance/227-scene-image-independent-review.md#7-228-第-10-节-r06-独立复验) · [231 桌面对话复核](../archive/03-appearance-and-performance/231-conversation-desktop-independent-review.md#4-232-修复独立复验) · [250 ComfyUI 复核](../archive/04-role-settings-and-media/250-comfyui-independent-review.md#251-第-5-节补修独立复验) · [271 §8](../archive/05-model-settings-and-dialogue/271-model-settings-and-dialogue-independent-review.md#8-276-补修独立复验) · [283 复核](../archive/06-workflow-simplification/283-278-workflow-simplification-independent-review.md)
+- 契约与方案来源：[174 P2-01 契约 §8](../archive/01-backend-prototype/p2-01-memory-agent-contract.md#8-对话执行输入状态与中断) · [213 对话演出方案](../archive/03-appearance-and-performance/conversation-performance-backend-plan.md) · [223 对话演出开发文档](../archive/03-appearance-and-performance/conversation-performance-development-guide.md) · [225 桌面对话开发文档](../archive/03-appearance-and-performance/conversation-desktop-development-guide.md) · [248 ComfyUI 适配](../archive/04-role-settings-and-media/comfyui-adaptation.md) · [270 §1～§2](../archive/05-model-settings-and-dialogue/progress-dialogue-model-picker.md) · [280 §2](../archive/06-workflow-simplification/progress-role-workspace-dialogue-receipt.md#2-消息接收结果与等待原因)
+- 实施与自验记录：[215 句段与标注](../archive/03-appearance-and-performance/conversation-segments-implementation.md) · [224 CG-01](../archive/03-appearance-and-performance/scene-image-cg-01-record.md) · [226 CG-02](../archive/03-appearance-and-performance/scene-image-cg-02-record.md) · [229 FE-01](../archive/03-appearance-and-performance/conversation-desktop-fe-01-record.md) · [230 FE-02](../archive/03-appearance-and-performance/conversation-desktop-fe-02-progress.md) · [237 换光](../archive/02-desktop-ui-and-relations/dialogue-theme-transition.md) · [238 布局](../archive/02-desktop-ui-and-relations/dialogue-layout-refinement.md) · [239 Dock](../archive/02-desktop-ui-and-relations/dialogue-dock-visibility.md)
+- 独立复核记录：[216 第一包复核](../archive/03-appearance-and-performance/conversation-performance-independent-review.md#6-217-第-7-节补修独立复验) · [227 过场图复核](../archive/03-appearance-and-performance/scene-image-independent-review.md#7-228-第-10-节-r06-独立复验) · [231 桌面对话复核](../archive/03-appearance-and-performance/conversation-desktop-independent-review.md#4-232-修复独立复验) · [250 ComfyUI 复核](../archive/04-role-settings-and-media/comfyui-independent-review.md#251-第-5-节补修独立复验) · [271 §8](../archive/05-model-settings-and-dialogue/model-settings-and-dialogue-independent-review.md#8-276-补修独立复验) · [283 复核](../archive/06-workflow-simplification/workflow-simplification-independent-review.md)

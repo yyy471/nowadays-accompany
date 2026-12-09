@@ -1,7 +1,7 @@
 # DL-210 窗口级实时场景与故事账本、对话稳定性与过场图联动方案及实施记录
 
 > **创建日期**：2026-12-01  
-> **关联决策**：[DL-210](../../161-digital-life-direction-decisions.md#dl-210-窗口级实时场景与故事账本对话一致性护栏与过场图联动) · [DL-202](../../161-digital-life-direction-decisions.md#dl-202-主对话-token-预算完整角色设定与按整理周期追加历史) · [DL-203](../../161-digital-life-direction-decisions.md#dl-203-对话可切换到故事模式并主动续写) · [DL-204](../../161-digital-life-direction-decisions.md#dl-204-消息操作按对话整轮) · [DL-206](../../161-digital-life-direction-decisions.md#dl-206-差分与下一句同帧切换) · [DL-193](../../161-digital-life-direction-decisions.md#dl-193-文生图固定画风人物和镜头随剧情变化)  
+> **关联决策**：[DL-210](../../digital-life-direction-decisions.md#dl-210-窗口级实时场景与故事账本对话一致性护栏与过场图联动) · [DL-202](../../digital-life-direction-decisions.md#dl-202-主对话-token-预算完整角色设定与按整理周期追加历史) · [DL-203](../../digital-life-direction-decisions.md#dl-203-对话可切换到故事模式并主动续写) · [DL-204](../../digital-life-direction-decisions.md#dl-204-消息操作按对话整轮) · [DL-206](../../digital-life-direction-decisions.md#dl-206-差分与下一句同帧切换) · [DL-193](../../digital-life-direction-decisions.md#dl-193-文生图固定画风人物和镜头随剧情变化)
 > **前端规范**：[前端设计规范](../../specs/frontend-design-system.md)
 > **后续开发方案**见 [第 4 节 角色级对话预设实现方案](#4-角色级对话预设实现方案)。
 
@@ -113,7 +113,7 @@
 
 ## 4. 角色级对话预设实现方案
 
-> 2026-12-02 · 方案已与用户逐项对齐（待同步修订 [161 持续决策记录](../../161-digital-life-direction-decisions.md) 中的 `DL-226` / `DL-210` 后实施）。当前已实现的窗口级预设以 [DL-226 现行契约](../../specs/conversation-performance-and-scene-images.md#35-窗口对话预设dl-226) 为准。
+> 2026-12-02 · 方案已与用户逐项对齐（待同步修订 [161 持续决策记录](../../digital-life-direction-decisions.md) 中的 `DL-226` / `DL-210` 后实施）。当前已实现的窗口级预设以 [DL-226 现行契约](../../specs/conversation-performance-and-scene-images.md#35-窗口对话预设dl-226) 为准。
 >
 > **系统原生兼容红线（本版必保）**：本版实施必须完整做好系统原生能力的向下兼容——内置「系统预设」、现有内置场景账本字段、过场图规划器与世界书联动、既有窗口场景状态与逐轮 `message_scene_snapshots`、以及已有角色迁移包与原 `DL-226` 窗口预设配置均须平滑升级与无损读取。
 

@@ -1,6 +1,6 @@
 # 全页示例对齐、对话与设置开发方案
 
-> 2026-11-30（已按源码核查与用户确认修订）。开发基线为 `dev-front @ 53093ef` 及当前工作区。产品需求见 [DL-04～DL-05](../../161-digital-life-direction-decisions.md#dl-04-对话组织多个独立窗口主界面只展示用户与角色的直接对话)、[DL-189](../../161-digital-life-direction-decisions.md#dl-189-结构化回复阅读与过场图重画)、[DL-203～DL-206](../../161-digital-life-direction-decisions.md#dl-203-对话可切换到故事模式并主动续写) 与 [DL-208](../../161-digital-life-direction-decisions.md#dl-208-待回复动态以已发送对话消息为锚点)。本文记录已确认实施范围、源码约束、数据迁移与验收口径。Vertex 连接和过场图 16k 规划各按 [专项记录](../05-model-settings-and-dialogue/vertex-scene-failure-investigation.md) 排期。
+> 2026-11-30（已按源码核查与用户确认修订）。开发基线为 `dev-front @ 53093ef` 及当前工作区。产品需求见 [DL-04～DL-05](../../digital-life-direction-decisions.md#dl-04-对话组织多个独立窗口主界面只展示用户与角色的直接对话)、[DL-189](../../digital-life-direction-decisions.md#dl-189-结构化回复阅读与过场图重画)、[DL-203～DL-206](../../digital-life-direction-decisions.md#dl-203-对话可切换到故事模式并主动续写) 与 [DL-208](../../digital-life-direction-decisions.md#dl-208-待回复动态以已发送对话消息为锚点)。本文记录已确认实施范围、源码约束、数据迁移与验收口径。Vertex 连接和过场图 16k 规划各按 [专项记录](../05-model-settings-and-dialogue/vertex-scene-failure-investigation.md) 排期。
 
 ## 1. 任务与依赖
 
