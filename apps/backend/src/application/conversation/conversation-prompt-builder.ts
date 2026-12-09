@@ -52,6 +52,7 @@ import { splitRoleCardForDialogue } from "../role/role-card-dialogue.js";
 import type { AgentSystemPrompt } from "./agent-context.js";
 import type { ConversationContext } from "./conversation-internal-types.js";
 import { buildReflectionContextBlock } from "./autonomy-reflection.js";
+import { isUserSelfCorrection } from "./conversation-history.js";
 import { voiceEmotionEngineHint } from "./segment-annotation-service.js";
 import {
   formatWindowRollingSummary,
@@ -61,6 +62,16 @@ import {
 /** DL-203：故事自动推进没有用户发言时补足协议输入的门控文案，不写入消息或记忆证据。 */
 export const STORY_CONTINUE_INPUT =
   "〔应用触发：故事自动推进〕没有新的用户发言。请承接既有故事，自然续写下一段。";
+
+interface TaskPromptBrief {
+  taskId: string;
+  goal: string;
+  status: string;
+  origin: string;
+  toolCalls: Array<{ name: string; status: string }>;
+  notes: string[];
+  settledForegroundRead?: boolean;
+}
 
 /**
  * 会话提示词与上下文组装：纯构造逻辑，只依赖注入的查询/时间配置，
@@ -191,34 +202,46 @@ export class ConversationPromptBuilder {
     storage: RoleStorage,
     roleId: string,
     taskId: string | null,
-  ): {
-    taskId: string;
-    goal: string;
-    status: string;
-    origin: string;
-    toolCalls: Array<{ name: string; status: string }>;
-    notes: string[];
-  } | null {
+    currentExecutionId: string | null = null,
+  ): TaskPromptBrief | null {
     if (taskId === null) {
       return null;
     }
     try {
       const task = storage.business.getTask(roleId, taskId);
-      const calls = storage.business
-        .listTaskToolCalls(roleId, taskId)
-        .slice(-10)
-        .map((call) => ({ name: call.toolName, status: call.status }));
+      const calls = storage.business.listTaskToolCalls(roleId, taskId);
       const notes = storage.business
         .listTaskNotes(roleId, taskId)
         .slice(-5)
         .map((note) => note.note);
+      // 外部工具需要任务行记录回执；只读查证在正式回复提交时沿用默认收口。
+      const settledForegroundRead = currentExecutionId !== null && task.initiatorExecutionId === currentExecutionId &&
+        task.origin === "user" && task.status === "active" && task.waitReason === null && !task.continuable &&
+        notes.length === 0 && calls.length > 0 && calls.every((call) => call.executionId === currentExecutionId &&
+          call.mode === "foreground" && call.finishedAt !== null && (call.status === "success" || call.status === "failed")) &&
+        !storage.business.db.prepare(`
+          SELECT 1 FROM tool_calls c WHERE c.task_id = @taskId AND (
+            c.effect <> 'read' OR EXISTS (SELECT 1 FROM tool_call_mode_events mode
+              WHERE mode.tool_call_id = c.tool_call_id AND mode.mode = 'background')
+          )
+          UNION ALL SELECT 1 FROM engineering_jobs WHERE task_id = @taskId
+          UNION ALL SELECT 1 FROM autonomy_wakes WHERE task_id = @taskId
+          UNION ALL SELECT 1 FROM execution_stream_events s
+            WHERE s.execution_id = @executionId AND s.event_type = 'tool_result_saved'
+              AND json_type(s.payload_json, '$.internalStepKey') = 'text'
+              AND COALESCE(json_extract(s.payload_json, '$.toolName'), '') NOT IN (
+                'history_lookup', 'memory_query', 'worldbook_lookup', 'skill_read', 'attachment_inspect', 'view_image', 'wardrobe_list', 'web_reading'
+              )
+          LIMIT 1
+        `).get({ taskId, executionId: currentExecutionId });
       return {
         taskId: task.taskId,
         goal: task.goal,
         status: task.status,
         origin: task.origin,
-        toolCalls: calls,
+        toolCalls: calls.slice(-10).map((call) => ({ name: call.toolName, status: call.status })),
         notes,
+        ...(settledForegroundRead ? { settledForegroundRead: true } : {}),
       };
     } catch {
       return null;
@@ -298,14 +321,7 @@ export class ConversationPromptBuilder {
     warnings: readonly string[];
     tools: readonly ConversationTool[];
     pendingMessages: readonly ClaimedMessage[];
-    taskBrief: {
-      taskId: string;
-      goal: string;
-      status: string;
-      origin: string;
-      toolCalls: Array<{ name: string; status: string }>;
-      notes: string[];
-    } | null;
+    taskBrief: TaskPromptBrief | null;
     continuation: { taskId: string; goal: string } | null;
     autonomy: { intent: string; resumed: boolean } | null;
     outfitBrief: OutfitBrief | null;
@@ -355,6 +371,9 @@ export class ConversationPromptBuilder {
     const exchange = input.tools.some((tool) => tool.name === "role_chat_reply");
     const phoneReply = input.autonomy === null && input.replyChannel === "phone";
     const sceneReply = input.autonomy === null && !phoneReply;
+    const directCharacterReply = !adminSeat && input.autonomy === null && !exchange;
+    const shortForegroundTask = directCharacterReply && input.continuation === null && input.taskBrief?.settledForegroundRead
+      ? input.taskBrief : null;
     const channelScope = phoneReply ? "phone" : "scene";
     const promptPresetItems =
       input.autonomy === null
@@ -452,10 +471,13 @@ export class ConversationPromptBuilder {
         ? ["- 平时只读取当前在身着装；剧情换衣或询问衣柜细节时调用 wardrobe_list。"]
         : []),
       ...(input.tools.some((tool) => tool.name === "history_lookup")
-        ? ["- 核对窗口或任务历史原话及旧工具回执时，调用 history_lookup（核对用户原话用 scope=user_quote，核对己方曾言用 scope=spoken）。"]
+        ? ["- 核对窗口或任务历史用 history_lookup。用户原话用 scope=user_quote，自己的公开回复用 scope=spoken；可用命中消息的 id 加 nearby 和 includeCorrections 核对上下句与后来可能的更正，依原发言人、渠道和顺序确认它们是否相关。"]
         : []),
       ...(input.tools.some((tool) => tool.name === "memory_query")
-        ? ["- 查阅长期记忆事件、证据、摘要或日记正文时调用 memory_query；检索无命中或失败均不代表事情未发生。"]
+        ? ["- 需要核对旧经历时可用 memory_query。概况仍欠具体时间、分工或原话时，按已有 id 查 event、summary 和相关 evidence；没有 id 再 search。确认是亲历、当时听说，还是事后整理，并核对后来更正。没有找到记忆时保留不确定。"]
+        : []),
+      ...(input.tools.some((tool) => tool.name === "worldbook_lookup")
+        ? ["- 旧经历只查到名称或别称、还缺设定时，用该名称调用 worldbook_lookup 核对角色已知的资料。世界书能证明规定或地点等设定，实际交接和约定是否已履行要看本次发生的事实。"]
         : []),
       ...(input.tools.some((tool) => tool.name === "view_image")
         ? ["- 查看对话历史图片或当前服饰立绘时调用 view_image，未查看勿猜测画面细节。"]
@@ -651,6 +673,15 @@ export class ConversationPromptBuilder {
         }
       }
     }
+    if (directCharacterReply) {
+      sessionLines.push(
+        "眼前信息已足就直接接话；旧约、别称、冲突说法或陌生细节先取证再开口，仍有歧义就问清。",
+        "本次说定的事到时照约做；对象或时机有疑先问，旧经历不能代替本次约定。只有真实成功的回执才能支持写已做完，失败、未知或只查到资料时照实回应。",
+        phoneReply
+          ? "查到资料后仍用自己的短信口吻接话，接上已发的话。自然带出事实，省去工具口吻、清单和内部字段。"
+          : "查完回到眼前的人和情绪，接上已说的台词，按当前阶段示例、视角与节奏写动作和对白。自然带出事实，省去工具口吻、清单和内部字段。",
+      );
+    }
     const dynamicPresetLines: string[] = [];
     for (const item of promptPresetItems) {
       const isDynamic = /\{\{\s*time\s*\}\}/iu.test(stripPromptComments(item.text));
@@ -739,11 +770,7 @@ export class ConversationPromptBuilder {
       );
     }
     // 只给明确的第一人称自纠标注来源。询问、假设及引用他人的更正不在这里推断。
-    const selfCorrection = input.pendingMessages.some(({ content }) => {
-      const opening = content.trim().split(/[。！!；;\n]/u, 1)[0] ?? "";
-      return !/[？?]|吗|么[，,]?$|的话|才怪/u.test(opening) &&
-        /^(?:(?:啊|对了|不好意思|抱歉|等等)[，,\s]+)?(?:我(?:刚才|刚刚|之前|上次|前面)?(?:说|讲|写|记|打)错(?:了|啦|[，,])|我(?:来)?更正一下|I (?:misspoke|meant to say)\b)/iu.test(opening);
-    });
+    const selfCorrection = input.pendingMessages.some(({ content }) => isUserSelfCorrection(content));
     if (selfCorrection) {
       turnRequiredLines.push("本轮来源提示：用户明确更正自己的前述说法。更正前后都是用户提供的信息；若需要回应，直接接住更正后的内容。角色只有确实另有自己的错误时才为那个错误负责。");
     }
@@ -753,7 +780,11 @@ export class ConversationPromptBuilder {
         "可按需调用 history_lookup 查找原任务已保存的工具结果；不要重做已成功步骤，不要续写被中断的回复，按最新上下文继续推进原目标。",
       );
     }
-    if (input.taskBrief !== null && input.taskBrief.status === "active") {
+    if (shortForegroundTask !== null) {
+      if (input.segmentHalt === null) {
+        turnRequiredLines.push(`前台查阅已有结果（taskId=${shortForegroundTask.taskId}）。证据够用时直接接着对话，正常答完会自动收口，无需另行结算。还缺关键事实时可继续核对或自然问清。`);
+      }
+    } else if (input.taskBrief !== null && input.taskBrief.status === "active") {
       turnRequiredLines.push(
         `当前任务（taskId=${input.taskBrief.taskId}）：目标「${input.taskBrief.goal}」，状态 ${input.taskBrief.status}，来源 ${input.taskBrief.origin}。`,
       );
@@ -864,6 +895,7 @@ export class ConversationPromptBuilder {
         `本段收尾（${input.segmentHalt}）：${segmentHaltInstruction(input.segmentHalt, {
           autonomous: input.autonomy !== null,
           exchange,
+          characterConversation: directCharacterReply && input.continuation === null && (input.taskBrief === null || shortForegroundTask !== null),
         })}`,
       );
     }
@@ -1067,11 +1099,11 @@ export function truncate(value: string, limit: number): string {
 /** 收尾轮的系统指令：只产出面向用户的说明，不再派发工具。 */
 function segmentHaltInstruction(
   kind: AgentSegmentStopKind,
-  scope: { autonomous: boolean; exchange: boolean } = {
-    autonomous: false,
-    exchange: false,
-  },
+  scope: { autonomous: boolean; exchange: boolean; characterConversation: boolean },
 ): string {
+  if (scope.characterConversation && (kind === "round_limit" || kind === "circuit_breaker")) {
+    return "本段不能再查阅或调用工具。接着眼前的对话，用角色口吻回应已经核实的内容；还不足以回答时，自然说到不确定之处或问清楚。用户没有要求汇报时，别逐条讲查阅步骤。如果有已说出的台词，从下一句接续。";
+  }
   switch (kind) {
     case "round_limit":
       return "已达到单段执行轮次上限，本轮不得再调用任何工具。请用简短文字说明已完成的步骤、当前真实结果与接下来会继续推进的部分，任务会自动接着执行。";

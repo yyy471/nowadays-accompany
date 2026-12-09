@@ -1,0 +1,265 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import type { ModelEvent, ModelRequest } from "../../src/domain/model.js";
+import type { Worldbook } from "../../src/domain/worldbook.js";
+import { listen } from "../../src/bootstrap/app.js";
+import { createFixture, createFixtureWithModel, type Fixture, withStorage } from "../fixtures/conversation-fixture.js";
+
+function entry(id: string, keywords: string[], content: string, changes: Partial<Worldbook["entries"][number]> = {}) {
+  return { id, title: id, keywords, content, enabled: true, visibility: "known" as const, ...changes };
+}
+
+function book(entries: Worldbook["entries"], changes: Partial<Worldbook> = {}): Worldbook {
+  return { id: "book", name: "地点设定", enabled: true, entries, ...changes };
+}
+
+function send(fixture: Fixture, content: string, channel: "scene" | "phone" = "scene") {
+  return fixture.app.conversation.submitMessage(fixture.roleId, fixture.windowId, {
+    content, channel, sourcePlatform: "nowadays", submissionId: randomUUID(),
+  });
+}
+
+function answer(text: string): ModelEvent[] {
+  return [{ type: "text_delta", text }, { type: "completed", stopReason: "stop" }];
+}
+
+function useTool(name: string, callId: string, arguments_: Record<string, unknown>): ModelEvent {
+  return { type: "tool_call", name, callId, arguments: arguments_ };
+}
+
+function lookup(callId: string, query: string): ModelEvent {
+  return useTool("worldbook_lookup", callId, { query });
+}
+
+function worldbookResults(request: ModelRequest): Map<string, {
+  status: string;
+  result: { entries: { entryId: string; revision: number; content: string; title: string; bookId: string }[];
+    budgetLimited?: boolean; alreadyAvailable?: boolean };
+}> {
+  return new Map(request.messages.flatMap((message) =>
+    message.role === "tool" && message.toolName === "worldbook_lookup"
+      ? [[message.toolCallId, JSON.parse(message.content)]] : [],
+  ));
+}
+
+function worldbookUsage(fixture: Fixture) {
+  return withStorage(fixture, ({ business }) => business.db.prepare(`SELECT entry_id AS entryId, revision, status
+    FROM worldbook_usage GROUP BY execution_id, revision, book_id, entry_id, status ORDER BY MIN(rowid)`).all());
+}
+
+test("worldbook_lookup 由原话别称查回短信所需规则，重复查阅只投递一次", async () => {
+  let oldLookupStep = "";
+  const fixture = createFixture([
+    answer("“我把店名记住了。”"),
+    (request) => {
+      assert.ok(request.tools.some((tool) => tool.name === "worldbook_lookup"));
+      assert.match(request.turnContext ?? "", /桥边红砖铺常识/);
+      assert.doesNotMatch(request.turnContext ?? "", /取号规程|作者禁读/u);
+      return [useTool("history_lookup", "old-word", { kind: "message", scope: "user_quote", query: "其实名叫" }),
+        { type: "completed", stopReason: "tool_calls" }];
+    },
+    (request) => {
+      const original = request.messages.find((message) => message.role === "tool" && message.toolName === "history_lookup");
+      assert.ok(original);
+      assert.match(original.content, /其实名叫青苔书屋/u);
+      return [lookup("book-first", "青苔书屋"), { type: "completed", stopReason: "tool_calls" }];
+    },
+    (request) => {
+      const result = worldbookResults(request).get("book-first");
+      assert.deepEqual(result?.result.entries, [{
+        revision: 1, bookId: "book", entryId: "rules", title: "青苔书屋取号规程", content: "黄铜铃响两下才取号。",
+      }]);
+      assert.doesNotMatch(JSON.stringify(request), /作者禁读|已停用条目正文|停用书正文/u);
+      return [lookup("book-again", "青苔书屋"), { type: "completed", stopReason: "tool_calls" }];
+    },
+    (request) => {
+      const results = worldbookResults(request);
+      assert.equal(results.get("book-again")?.result.alreadyAvailable, true);
+      assert.deepEqual(results.get("book-again")?.result.entries, []);
+      assert.equal(JSON.stringify(request).match(/黄铜铃响两下才取号/g)?.length, 1);
+      return answer("等黄铜铃响两下再取号。");
+    },
+    () => [useTool("history_lookup", "read-old", { kind: "internal", id: oldLookupStep }),
+      { type: "completed", stopReason: "tool_calls" }],
+    (request) => {
+      const history = request.messages.find((message) => message.role === "tool" && message.toolName === "history_lookup");
+      assert.ok(history);
+      assert.match(history.content, /"entry":null/u);
+      assert.doesNotMatch(JSON.stringify(request), /青苔书屋取号规程|作者禁读/u);
+      return answer("这次没有查到可以引用的资料。");
+    },
+  ]);
+  try {
+    const { app, roleId } = fixture;
+    send(fixture, "桥边那家红砖铺，其实名叫青苔书屋。");
+    await app.conversation.waitForIdle(roleId);
+    app.services.roles.putWorldbooks(roleId, 0, [
+      book([
+        entry("initial", ["桥边红砖铺"], "临桥门朝南。", { title: "桥边红砖铺常识" }),
+        entry("rules", ["取号表"], "黄铜铃响两下才取号。", { title: "青苔书屋取号规程" }),
+        entry("hidden", ["青苔书屋"], "作者禁读", { title: "作者禁读标题", visibility: "author_only" }),
+        entry("off", ["青苔书屋"], "已停用条目正文", { enabled: false }),
+      ]),
+      book([entry("off-book-entry", ["青苔书屋"], "停用书正文")], { id: "off-book", enabled: false }),
+    ]);
+    send(fixture, "那家桥边红砖铺怎么排号？", "phone");
+    await app.conversation.waitForIdle(roleId);
+    assert.deepEqual(worldbookUsage(fixture), [
+      { entryId: "initial", revision: 1, status: "included" },
+      { entryId: "rules", revision: 1, status: "included" },
+    ]);
+    const deliveries = withStorage(fixture, ({ business }) => business.db.prepare(`SELECT
+      execution_id AS executionId, model_call_id AS modelCallId
+      FROM worldbook_usage WHERE entry_id = 'rules' AND status = 'included' ORDER BY rowid`).all() as
+      Array<{ executionId: string; modelCallId: string }>);
+    assert.equal(deliveries.length, 2);
+    assert.notEqual(deliveries[0]?.modelCallId, deliveries[1]?.modelCallId);
+    const { executionId, modelCallId } = deliveries[1]!;
+    assert.equal(app.services.roles.getWorldbookUsage(roleId, executionId).length, 2);
+    const port = await listen(app.server, 0, "127.0.0.1");
+    const usageResponse = await fetch(`http://127.0.0.1:${port}/v1/roles/${roleId}/worldbooks/usage?executionId=${executionId}&modelCallId=${modelCallId}`);
+    assert.equal(usageResponse.status, 200);
+    const usageBody = await usageResponse.json() as { items: { entryId: string; modelCallId: string }[] };
+    assert.ok(usageBody.items.some((item) => item.entryId === "rules" && item.modelCallId === modelCallId));
+    oldLookupStep = withStorage(fixture, ({ business }) => {
+      const stored = business.db.prepare(`SELECT json_extract(payload_json, '$.internalStepKey') AS step_key,
+        json_extract(payload_json, '$.outcome') AS outcome_json
+        FROM execution_stream_events WHERE event_type = 'tool_result_saved'
+          AND json_extract(payload_json, '$.toolName') = 'worldbook_lookup' LIMIT 1`)
+        .get() as { step_key: string; outcome_json: string } | undefined;
+      assert.ok(stored);
+      assert.doesNotMatch(stored.outcome_json, /青苔书屋|黄铜铃/u);
+      return stored.step_key;
+    });
+    app.services.roles.putWorldbooks(roleId, 1, [
+      book([entry("rules", ["青苔书屋"], "作者禁读的新资料", { title: "青苔书屋取号规程", visibility: "author_only" })]),
+    ]);
+    send(fixture, "查一下上次工具记录。");
+    await app.conversation.waitForIdle(roleId);
+    assert.equal(worldbookUsage(fixture).length, 2);
+    const messages = app.services.messages.list(roleId, fixture.windowId, 0, 30).items;
+    assert.equal(messages.filter(({ sender }) => sender === "assistant").at(-1)?.content, "这次没有查到可以引用的资料。");
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("worldbook_lookup 与自动匹配跨多个模型请求共享 4,000 字预算", async () => {
+  const fixture = createFixture([
+    () => [lookup("limit-ask", "青苔书屋"), { type: "completed", stopReason: "tool_calls" }],
+    (request) => {
+      const result = worldbookResults(request).get("limit-ask");
+      assert.equal(result?.result.budgetLimited, true);
+      assert.deepEqual(result?.result.entries.map(({ entryId }) => entryId), ["short"]);
+      assert.doesNotMatch(JSON.stringify(request), /此项排在预算外/u);
+      return answer("看到了短规则。");
+    },
+  ]);
+  try {
+    const { app, roleId } = fixture;
+    app.services.roles.putWorldbooks(roleId, 0, [book([
+      entry("initial-a", ["庄重"], "甲".repeat(1700)),
+      entry("initial-b", ["庄重"], "乙".repeat(1700)),
+      entry("short", ["青苔书屋"], "早上开门。"),
+      entry("long", ["青苔书屋"], "此项排在预算外".repeat(100)),
+    ])]);
+    send(fixture, "说说庄重的旧店规矩。");
+    await app.conversation.waitForIdle(roleId);
+    assert.deepEqual(worldbookUsage(fixture), [
+      { entryId: "initial-a", revision: 1, status: "included" },
+      { entryId: "initial-b", revision: 1, status: "included" },
+      { entryId: "short", revision: 1, status: "included" },
+      { entryId: "long", revision: 1, status: "budget_omitted" },
+    ]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("worldbook_lookup 多次工具回合累计最多六条，单独查询不绕过上限", async () => {
+  const fixture = createFixture([
+    () => [lookup("first-batch", "一批资料"), { type: "completed", stopReason: "tool_calls" }],
+    (request) => {
+      assert.equal(worldbookResults(request).get("first-batch")?.result.entries.length, 3);
+      return [lookup("one-more", "二批资料"), { type: "completed", stopReason: "tool_calls" }];
+    },
+    (request) => {
+      const second = worldbookResults(request).get("one-more")?.result;
+      assert.deepEqual(second?.entries, []);
+      assert.equal(second?.budgetLimited, true);
+      return answer("六条背景足以回答。");
+    },
+  ]);
+  try {
+    const { app, roleId } = fixture;
+    app.services.roles.putWorldbooks(roleId, 0, [book([
+      ...Array.from({ length: 3 }, (_, i) => entry(`auto-${i}`, ["现场查询"], "受作者维护的已知背景。")),
+      ...Array.from({ length: 3 }, (_, i) => entry(`first-${i}`, ["一批资料"], "主动查阅资料。")),
+      entry("too-many", ["二批资料"], "已有六条。"),
+    ])]);
+    send(fixture, "现场查询");
+    await app.conversation.waitForIdle(roleId);
+    assert.equal(worldbookUsage(fixture).filter((item) => (item as { status: string }).status === "included").length, 6);
+    const result = app.services.messages.list(roleId, fixture.windowId, 0, 30).items;
+    assert.equal(result.filter(({ sender }) => sender === "assistant").at(-1)?.content, "六条背景足以回答。");
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("worldbook_lookup 一轮内权限修订后不会继续投递旧版本", async () => {
+  const fixture = createFixture([
+    () => {
+      const { app, roleId } = fixture;
+      app.services.roles.putWorldbooks(roleId, 1, [book([
+        entry("removed", ["旧店"], "新作者资料", { title: "新作者标题", visibility: "author_only" }),
+      ])]);
+      return [lookup("old-revision", "旧店"), { type: "completed", stopReason: "tool_calls" }];
+    },
+    (request) => {
+      assert.equal(worldbookResults(request).get("old-revision")?.status, "failed");
+      assert.doesNotMatch(JSON.stringify(request), /旧版规则|新作者标题|新作者资料/u);
+      return answer("现场没有额外资料。");
+    },
+  ]);
+  try {
+    const { app, roleId } = fixture;
+    app.services.roles.putWorldbooks(roleId, 0, [book([
+      entry("removed", ["旧店"], "旧版规则", { title: "可读旧标题" }),
+    ])]);
+    send(fixture, "帮我查一下相关背景。");
+    await app.conversation.waitForIdle(roleId);
+    assert.deepEqual(worldbookUsage(fixture), []);
+    const messages = app.services.messages.list(roleId, fixture.windowId, 0, 30).items;
+    assert.equal(messages.filter(({ sender }) => sender === "assistant").at(-1)?.content, "现场没有额外资料。");
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("worldbook_lookup 仅在模型实际消费时计入已投递，即使 HTTP 已返回头部", async () => {
+  let secondCall: ModelRequest | undefined;
+  const fixture = createFixtureWithModel({
+    async *stream(request) {
+      if (request.messages.some((message) => message.role === "tool" && message.toolName === "worldbook_lookup")) {
+        secondCall = request;
+        request.onAccepted?.();
+        throw new Error("离线测试：未得到模型事件");
+      }
+      yield lookup("not-delivered", "青苔书屋");
+      yield { type: "completed", stopReason: "tool_calls" };
+    },
+  });
+  try {
+    fixture.app.services.roles.putWorldbooks(fixture.roleId, 0, [
+      book([entry("not-delivered", ["青苔书屋"], "此资料尚未被模型消费。")]),
+    ]);
+    send(fixture, "帮我核对旧店规矩。");
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+    assert.equal(worldbookResults(secondCall!).get("not-delivered")?.result.entries[0]?.entryId, "not-delivered");
+    assert.deepEqual(worldbookUsage(fixture), []);
+  } finally {
+    await fixture.close();
+  }
+});

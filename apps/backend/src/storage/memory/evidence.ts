@@ -9,6 +9,12 @@ export const INTERNAL_WINDOW_SOURCE = "nowadays-autonomy";
 export const SPOKEN_REPLY_SQL = `w.source <> '${INTERNAL_WINDOW_SOURCE}' AND m.sender = 'assistant'
   AND m.status IN ('completed', 'interrupted') AND length(trim(m.content)) > 0`;
 
+/** 范围调用方另行校验角色和窗口；此处只判断可回查的消息生命状态。 */
+export const VISIBLE_HISTORY_MESSAGE_SQL = `m.deleted_at IS NULL AND (
+  (m.sender = 'user' AND m.processed_by_execution_id IS NOT NULL)
+  OR (m.sender = 'assistant' AND m.status IN ('completed', 'interrupted'))
+)`;
+
 /** 消息所属轮次：用户消息按处理执行归属，未处理时回退实际领取执行；助手消息按自身执行归属。 */
 function messageOwnerExecutionSql(alias: string): string {
   return `(CASE WHEN ${alias}.sender = 'user'

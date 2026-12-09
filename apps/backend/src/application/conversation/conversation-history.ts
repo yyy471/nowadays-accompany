@@ -3,9 +3,10 @@ import { z } from "zod";
 import type { ConversationTool } from "../../domain/conversation.js";
 import type { MemoryDelivery, ModelMessage } from "../../domain/model.js";
 import { formatMessageWithAttachments } from "../../domain/message-attachment.js";
+import { memoryQueryTokens } from "../../domain/memory-query-tokens.js";
 import { MessageAttachmentStore } from "../../storage/conversation/message-attachments.js";
 import { MessageReferenceStore } from "../../storage/conversation/message-references.js";
-import { SPOKEN_REPLY_SQL } from "../../storage/memory/evidence.js";
+import { SPOKEN_REPLY_SQL, VISIBLE_HISTORY_MESSAGE_SQL } from "../../storage/memory/evidence.js";
 import { contextTerms } from "./agent-context.js";
 import { readsInExcerpt, savedMemoryReads } from "../memory/memory-read-projection.js";
 import type { RoleAccess } from "../role/role-access.js";
@@ -16,6 +17,8 @@ const lookupSchema = z.object({
   query: z.string().trim().max(500).optional(),
   scope: z.enum(["window", "task", "spoken", "user_quote"]).default("window"),
   offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).default(0),
+  nearby: z.number().int().min(0).max(3).default(0),
+  includeCorrections: z.boolean().default(false),
 });
 
 interface HistoryScope {
@@ -41,6 +44,7 @@ interface HistoryRow {
 }
 
 // 可直接追溯业务主键；窗口与任务范围均以执行／消息归属关联表验证。
+// 原话和世界书按当前可见内容读取，旧内部回执保留于执行记录，不作为引文来源。
 const historyRowsSql = `
   WITH matches AS (
     SELECT 'message' AS kind, m.message_id AS id, ev.evidence_id AS evidenceId,
@@ -48,12 +52,12 @@ const historyRowsSql = `
       FROM messages m JOIN windows w ON w.window_id = m.window_id
       LEFT JOIN evidence_records ev ON ev.role_id = w.role_id AND ev.source_kind = 'message'
         AND ev.source_id = m.message_id
-     WHERE w.role_id = @roleId AND m.status <> 'generating'
+     WHERE w.role_id = @roleId AND ${VISIBLE_HISTORY_MESSAGE_SQL}
        AND (m.content <> '' OR EXISTS (
          SELECT 1 FROM message_attachments ma
          WHERE ma.message_id = m.message_id AND ma.status = 'committed'
        ))
-       AND ((@scope = 'spoken' AND ${SPOKEN_REPLY_SQL})
+       AND ((@scope = 'spoken' AND m.is_opening = 0 AND ${SPOKEN_REPLY_SQL})
          OR (@scope = 'user_quote' AND m.sender = 'user' AND m.source_platform = 'nowadays'
            AND m.processed_by_execution_id IS NOT NULL AND ev.evidence_id IS NOT NULL
            AND w.source = 'nowadays' AND EXISTS (SELECT 1 FROM windows cw
@@ -74,6 +78,7 @@ const historyRowsSql = `
       LEFT JOIN evidence_records ev ON ev.role_id = x.role_id AND ev.source_kind = 'tool_result'
         AND ev.source_id = t.tool_call_id
      WHERE x.role_id = @roleId
+       AND t.tool_name <> 'worldbook_lookup'
        AND ((@scope = 'window' AND x.window_id = @windowId)
          OR (@scope = 'task' AND t.task_id = @taskId))
     UNION ALL
@@ -91,6 +96,10 @@ const historyRowsSql = `
            json_extract(s.payload_json, '$.outcome'), s.created_at, 0, NULL
       FROM execution_stream_events s
      WHERE s.role_id = @roleId AND s.event_type = 'tool_result_saved'
+       AND json_extract(s.payload_json, '$.toolName') NOT IN ('worldbook_lookup', 'history_lookup')
+       AND NOT (json_extract(s.payload_json, '$.toolName') = 'memory_query'
+         AND COALESCE(json_extract(s.payload_json, '$.outcome.adaptedResult.action'),
+                      json_extract(s.payload_json, '$.outcome.rawResponse.action'), '') IN ('evidence', 'summary_evidence'))
        AND json_type(s.payload_json, '$.internalStepKey') = 'text'
        AND json_type(s.payload_json, '$.outcome') = 'object'
        AND ((@scope = 'window' AND s.window_id = @windowId)
@@ -104,11 +113,101 @@ const historyRowsSql = `
   )
 `;
 
+interface DirectHistoryMessage {
+  id: string;
+  windowId: string;
+  sequence: number;
+  sender: "user" | "assistant";
+  channel: "scene" | "phone";
+  occurredAt: string;
+  content: string;
+  status: string;
+}
+
+const directHistorySql = `
+  SELECT m.message_id AS id, m.window_id AS windowId, m.sequence, m.sender,
+         m.channel, m.created_at AS occurredAt, substr(m.content, 1, 4000) AS content, m.status
+    FROM messages m JOIN windows w USING (window_id)
+   WHERE w.role_id = @roleId AND w.source = 'nowadays' AND m.source_platform = 'nowadays'
+     AND ${VISIBLE_HISTORY_MESSAGE_SQL} AND m.is_opening = 0 AND length(trim(m.content)) > 0
+     AND (m.sender = 'assistant' OR EXISTS (SELECT 1 FROM evidence_records er
+       WHERE er.role_id = @roleId AND er.source_kind = 'message' AND er.source_id = m.message_id))
+`;
+
+const HISTORY_CONTEXT_CHARS = 500;
+
+function directExcerpt({ windowId: _windowId, content, ...original }: DirectHistoryMessage) {
+  const end = excerptEnd(content, 0, HISTORY_CONTEXT_CHARS);
+  return { ...original, content: content.slice(0, end), ...(end < content.length ? { truncated: true } : {}) };
+}
+
+function excerptEnd(content: string, start: number, maxChars: number): number {
+  const end = Math.min(start + maxChars, content.length);
+  const finalUnit = content.charCodeAt(end - 1);
+  return end < content.length && finalUnit >= 0xd800 && finalUnit <= 0xdbff ? end - 1 : end;
+}
+
+/** 只将明确的第一人称自纠当作可确认的来源提示。 */
+export function isUserSelfCorrection(content: string): boolean {
+  const opening = content.trim().split(/[。！!；;\n]/u, 1)[0] ?? "";
+  return !/[？?]|吗|么[，,]?$|的话|才怪/u.test(opening) &&
+    /^(?:(?:啊|对了|不好意思|抱歉|等等)[，,\s]+)?(?:我(?:刚才|刚刚|之前|上次|前面)?(?:说|讲|写|记|打)错(?:了|啦|[，,])|我(?:来)?更正一下|I (?:misspoke|meant to say)\b)/iu.test(opening);
+}
+
+function inspectDirectContext(
+  db: Database.Database,
+  roleId: string,
+  anchor: DirectHistoryMessage,
+  nearby: number,
+  includeCorrections: boolean,
+) {
+  const params = { roleId, windowId: anchor.windowId, sequence: anchor.sequence, id: anchor.id };
+  const neighbors: DirectHistoryMessage[] = [];
+  if (nearby > 0) {
+    const before = db.prepare(`${directHistorySql}
+      AND m.window_id = @windowId AND m.sequence < @sequence ORDER BY m.sequence DESC LIMIT @limit`
+    ).all({ ...params, limit: nearby }) as DirectHistoryMessage[];
+    const after = db.prepare(`${directHistorySql}
+      AND m.window_id = @windowId AND m.sequence > @sequence ORDER BY m.sequence ASC LIMIT @limit`
+    ).all({ ...params, limit: nearby }) as DirectHistoryMessage[];
+    neighbors.push(...before.reverse(), ...after);
+  }
+  const corrections: Array<ReturnType<typeof directExcerpt> & { match: "reference" | "nearby" | "shared_terms" }> = [];
+  if (includeCorrections) {
+    // 显式引用可跨较长时间；无引用的措辞线索只比较有限的较近新发言。
+    const fromReference = db.prepare(`${directHistorySql}
+      AND m.window_id = @windowId AND m.sequence > @sequence AND m.sender = 'user'
+      AND EXISTS (SELECT 1 FROM message_references r WHERE r.role_id = @roleId
+        AND r.source_message_id = m.message_id AND r.target_message_id = @id)
+      ORDER BY m.sequence DESC LIMIT 12`).all(params) as DirectHistoryMessage[];
+    const recent = db.prepare(`${directHistorySql}
+      AND m.window_id = @windowId AND m.sequence > @sequence AND m.sender = 'user'
+      ORDER BY m.sequence DESC LIMIT 60`).all(params) as DirectHistoryMessage[];
+    const linked = new Set(fromReference.map(({ id }) => id));
+    const candidates = new Map([...fromReference, ...recent].map((row) => [row.id, row]));
+    const anchorTokens = new Set(memoryQueryTokens(anchor.content, "auto"));
+    for (const row of candidates.values()) {
+      if (linked.has(row.id)) {
+        corrections.push({ ...directExcerpt(row), match: "reference" });
+      } else if (isUserSelfCorrection(row.content) || /^(?:更正|修正|改口)(?:一下)?[：:,，]/u.test(row.content.trim())) {
+        const matched = memoryQueryTokens(row.content, "auto").filter((token) => anchorTokens.has(token));
+        if (row.sequence - anchor.sequence <= 3) corrections.push({ ...directExcerpt(row), match: "nearby" });
+        else if (matched.some((token) => token.length >= 3) || matched.length >= 2) corrections.push({ ...directExcerpt(row), match: "shared_terms" });
+      }
+      if (corrections.length === 3) break;
+    }
+  }
+  return {
+    ...(nearby > 0 ? { nearby: neighbors.map(directExcerpt) } : {}),
+    ...(includeCorrections ? { possibleCorrections: corrections.sort((left, right) => left.sequence - right.sequence) } : {}),
+  };
+}
+
 export function historyLookupTool(roleId: string, access: RoleAccess, webProjection?: WebToolProjection): ConversationTool {
   return {
     name: "history_lookup",
     source: "memory",
-    description: "回查窗口/任务历史或原文：spoken 查角色曾言，user_quote 查用户原话，支持 id/query。",
+    description: "查窗口/任务历史，按 id 回查原话、邻近消息和更正。",
     inputSchema: {
       type: "object",
       properties: {
@@ -117,6 +216,8 @@ export function historyLookupTool(roleId: string, access: RoleAccess, webProject
         query: { type: "string" },
         scope: { enum: ["window", "task", "spoken", "user_quote"] },
         offset: { type: "integer", minimum: 0 },
+        nearby: { type: "integer", minimum: 0, maximum: 3 },
+        includeCorrections: { type: "boolean" },
       },
       additionalProperties: false,
     },
@@ -125,7 +226,11 @@ export function historyLookupTool(roleId: string, access: RoleAccess, webProject
       if (!parsed.success) {
         return { status: "failed", diagnosticCode: "HISTORY_LOOKUP_INVALID" };
       }
-      const { scope, kind, id, query, offset } = parsed.data;
+      const { scope, kind, id, query, offset, nearby, includeCorrections } = parsed.data;
+      const expanded = nearby > 0 || includeCorrections;
+      if (expanded && (id === undefined || (kind !== undefined && kind !== "message" && kind !== "evidence"))) {
+        return { status: "failed", diagnosticCode: "HISTORY_CONTEXT_REQUIRES_MESSAGE" };
+      }
       if (scope === "user_quote" && !id && !query) {
         return { status: "failed", diagnosticCode: "HISTORY_QUERY_REQUIRED" };
       }
@@ -135,7 +240,7 @@ export function historyLookupTool(roleId: string, access: RoleAccess, webProject
       const memoryReads: MemoryDelivery[] = [];
       const result = access.withStore(roleId, ({ business }) => {
         const params = { roleId, windowId: context.windowId, taskId: context.taskId, scope };
-        if (scope === "user_quote" && !canReadUserQuotes(business.db, roleId, context.windowId, context.executionId)) {
+        if ((expanded || scope === "user_quote") && !canReadUserQuotes(business.db, roleId, context.windowId, context.executionId)) {
           return id ? { entry: null, nextOffset: null } : { entries: [], nextOffset: null };
         }
         if (id !== undefined) {
@@ -144,21 +249,23 @@ export function historyLookupTool(roleId: string, access: RoleAccess, webProject
               AND (@kind IS NULL OR @kind = 'evidence' AND evidenceId = @id OR kind = @kind)
             LIMIT 1`).get({ ...params, id, kind: kind ?? null }) as HistoryRow | undefined;
           if (row === undefined) return { entry: null, nextOffset: null };
-          const { content, channel, background: _background, memoryReads: reads, ...entry } = projectRow(business.db, roleId, row, webProjection);
-          let end = Math.min(offset + 2_000, content.length);
-          const finalUnit = content.charCodeAt(end - 1);
-          if (end < content.length && finalUnit >= 0xd800 && finalUnit <= 0xdbff) end -= 1;
+          const anchor = expanded ? business.db.prepare(`${directHistorySql} AND m.message_id = @id`)
+            .get({ roleId, id: row.id }) as DirectHistoryMessage | undefined : undefined;
+          if (expanded && !anchor) return { entry: null, nextOffset: null };
+          const { content, channel, background: _background, memoryReads: reads, ...entry } = anchor
+            ? row : projectRow(business.db, roleId, row, webProjection);
+          const end = excerptEnd(content, offset, 2_000);
           if (reads) memoryReads.push(...readsInExcerpt(content, entry.label, reads, offset, end));
           return {
-            entry: { ...entry, ...(channel === null ? {} : { channel }), content: content.slice(offset, end), offset },
+            entry: { ...entry, ...(channel === null ? {} : { channel }), ...(anchor ? { sequence: anchor.sequence } : {}), content: content.slice(offset, end), offset },
             nextOffset: end < content.length ? end : null,
+            ...(anchor ? inspectDirectContext(business.db, roleId, anchor, nearby, includeCorrections) : {}),
           };
         }
         const pageSize = 10;
         const rows = business.db.prepare(`${historyRowsSql}
           SELECT * FROM matches
            WHERE (@kind IS NULL OR kind = @kind OR @kind = 'evidence' AND evidenceId IS NOT NULL)
-             AND (kind <> 'internal' OR label <> 'history_lookup')
            ORDER BY occurredAt DESC, id DESC`).iterate({ ...params, kind: kind ?? null });
         const entries = [];
         const search = query?.toLowerCase() ?? "";
@@ -207,7 +314,7 @@ function canReadUserQuotes(db: Database.Database, roleId: string, windowId: stri
   SELECT COUNT(*) AS total, COUNT(CASE WHEN m.source_platform='nowadays' AND w.source='nowadays' THEN 1 END) AS direct
     FROM origin JOIN executions x USING (execution_id)
     JOIN messages m ON m.message_id=x.trigger_message_id OR m.claimed_by_execution_id=x.execution_id OR m.processed_by_execution_id=x.execution_id
-    JOIN windows w ON w.window_id=m.window_id WHERE m.sender='user'`).get(
+    JOIN windows w ON w.window_id=m.window_id WHERE m.sender='user' AND m.deleted_at IS NULL`).get(
     executionId, roleId, windowId, roleId, roleId, roleId,
   ) as {total:number; direct:number};
   return row.total > 0 && row.direct === row.total;
@@ -239,14 +346,12 @@ export function findAgentEvidence(
     for (const candidate of rows) {
       const raw = candidate as HistoryRow;
       if (ids.has(raw.id)) continue;
-      const isSeed = isContinuation && (
-        raw.kind === "tool" || (raw.kind === "internal" && raw.label !== "history_lookup")
-      ) && taskFacts++ < 40;
+      const isSeed = isContinuation && (raw.kind === "tool" || raw.kind === "internal") && taskFacts++ < 40;
       // 后台完成的调用在原任务第一次带回模型时可送达候选片段；一般回查以已读范围为准。
       const mayDeliver = isContinuation && raw.background === 1 && raw.status === "success";
       const row = mayDeliver ? raw : projectRow(db, scope.roleId, raw, webProjection);
       const exact = identifiers.has(row.id) || (row.evidenceId !== null && identifiers.has(row.evidenceId));
-      if (!exact && (row.kind === "evidence" || (row.kind === "internal" && row.label === "history_lookup"))) continue;
+      if (!exact && row.kind === "evidence") continue;
       // 当前经历由记忆索引召回。旧工具回执只在续原任务或明确回查时使用，避免已纠正的快照再次混入日常对话。
       if (!isSeed && !exact && row.kind === "internal" && row.memoryReads?.length) continue;
       const haystack = `${row.label}\n${row.content}`.toLowerCase();
@@ -270,7 +375,7 @@ export function findAgentEvidence(
 function projectRow(db: Database.Database, roleId: string, row: HistoryRow, webProjection?: WebToolProjection): HistoryRow {
   if (row.kind === "message") {
     const attachments = new MessageAttachmentStore(db, roleId).listViewsForMessages([row.id]).get(row.id);
-    const references = new MessageReferenceStore(db, roleId).listViewsForMessages([row.id]).get(row.id);
+    const references = new MessageReferenceStore(db, roleId).listViewsForMessages([row.id], { activeTargetsOnly: true }).get(row.id);
     if (
       (attachments === undefined || attachments.length === 0) &&
       (references === undefined || references.length === 0)

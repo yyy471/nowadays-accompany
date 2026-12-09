@@ -337,7 +337,9 @@ export function registerApiRoutes(
   router.add("GET", "/v1/roles/:roleId/worldbooks/usage", ({ params, url }) => {
     const executionId = url.searchParams.get("executionId")?.trim();
     if (!executionId) throw new HttpError(400, "INVALID_QUERY", "请指定 executionId");
-    return { status: 200, body: { items: services.roles.getWorldbookUsage(params.roleId ?? "", executionId) } };
+    const modelCallId = url.searchParams.get("modelCallId")?.trim();
+    if (modelCallId === "") throw new HttpError(400, "INVALID_QUERY", "modelCallId 不能为空");
+    return { status: 200, body: { items: services.roles.getWorldbookUsage(params.roleId ?? "", executionId, modelCallId) } };
   });
   router.add("GET", "/v1/health", (): JsonResponse => ({
     status: 200,

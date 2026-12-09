@@ -11,6 +11,7 @@
 
 import type Database from "better-sqlite3";
 import { AppError } from "../../domain/errors.js";
+import { StageVerificationStore, type StageEntry, type StageEvidenceVersion, type StageVerificationCandidate } from "./stage-verification-store.js";
 import {
   createEmptyWindowSceneState,
   extractChangedSectionKeys,
@@ -33,7 +34,7 @@ export interface SceneLedgerSectionMeta {
   lastUpdatedSeq: Record<string, number>;
 }
 
-export interface WindowSceneStateRecord {
+export interface WindowSceneStateRecord extends StageEntry {
   version: number;
   state: WindowSceneState;
   lastMessageId: string | null;
@@ -46,7 +47,7 @@ export interface MessageSceneSnapshotRecord {
   windowId: string;
   sequence: number;
   snapshot: WindowSceneState;
-  /** 自动流转发生后，保留落笔时的角色阶段供该条消息的语音演出使用。 */
+  /** 保存落笔时的角色阶段，供该条消息的重放与语音演出使用。 */
   replyStageId: string | null;
   changeFlags: SceneChangeFlags;
   createdAt: string;
@@ -203,10 +204,14 @@ function cloneUserLocked(state: WindowSceneState): SceneUserLocked {
 }
 
 export class SceneLedgerStore {
+  private readonly stageVerification: StageVerificationStore;
+
   constructor(
     private readonly db: Database.Database,
     private readonly roleId: string,
-  ) {}
+  ) {
+    this.stageVerification = new StageVerificationStore(db, roleId);
+  }
 
   /** 读取窗口最新账本；尚无记录时返回对应模式的空状态与版本 0。 */
   getWindowState(
@@ -221,6 +226,7 @@ export class SceneLedgerStore {
       .get(windowId) as WindowStateRow | undefined;
     if (row === undefined) {
       return {
+        ...this.stageVerification.getStageEntry(windowId),
         version: 0,
         state: createEmptyWindowSceneState(dialogueMode),
         lastMessageId: null,
@@ -228,9 +234,11 @@ export class SceneLedgerStore {
         updatedAt: null,
       };
     }
+    const state = decodeState(row.state_json, dialogueMode);
     return {
+      ...this.stageVerification.getStageEntry(windowId, state.progression?.lastTransitionMessageId),
       version: row.version,
-      state: decodeState(row.state_json, dialogueMode),
+      state,
       lastMessageId: row.last_message_id,
       sectionMeta: decodeSectionMeta(row.section_meta_json),
       updatedAt: row.updated_at,
@@ -307,6 +315,7 @@ export class SceneLedgerStore {
           : input.lastMessageId;
       this.upsertWindowState(input.windowId, nextVersion, state, lastMessageId, nextMeta, input.now);
       return {
+        ...this.stageVerification.getStageEntry(input.windowId, state.progression?.lastTransitionMessageId),
         version: nextVersion,
         state,
         lastMessageId,
@@ -327,6 +336,7 @@ export class SceneLedgerStore {
     dialogueMode: DialogueMode;
     messageId: string;
     sequence: number;
+    replyStageId?: string | null;
     patches: readonly SceneLedgerPatch[];
     capturedBlocks: readonly { itemId: string; content: string }[];
     allowedBuiltinGroups?: ScenePatchMergeOptions["allowedBuiltinGroups"];
@@ -434,6 +444,7 @@ export class SceneLedgerStore {
         windowId: input.windowId,
         sequence: input.sequence,
         snapshot: nextState,
+        replyStageId: input.replyStageId ?? null,
         previousAttire: latest.state.roleAttire ?? (input.previousOutfitId === undefined
           ? undefined : roleAttireSchema.parse({ baseOutfitId: input.previousOutfitId })),
         changeFlags,
@@ -483,7 +494,11 @@ export class SceneLedgerStore {
       const nextVersion = actualVersion + 1;
       const resetMeta = emptySectionMeta();
       this.upsertWindowState(input.windowId, nextVersion, state, null, resetMeta, input.now);
+      const stageEntry = this.stageVerification.enterStage(input.windowId,
+        this.stageVerification.readEvidence(input.windowId).throughSequence);
+      this.stageVerification.invalidateWindow(input.windowId, input.now);
       return {
+        ...stageEntry,
         version: nextVersion,
         state,
         lastMessageId: null,
@@ -539,6 +554,7 @@ export class SceneLedgerStore {
       const state = row
         ? decodeState(row.state_json, input.dialogueMode)
         : createEmptyWindowSceneState(input.dialogueMode);
+      const previousStage = state.progression;
       const nextLocked =
         input.stageLocked !== undefined
           ? input.stageLocked
@@ -564,7 +580,13 @@ export class SceneLedgerStore {
           ? (row?.last_message_id ?? null)
           : input.lastMessageId;
       this.upsertWindowState(input.windowId, nextVersion, state, lastMessageId, nextMeta, input.now);
+      const stageEntry = previousStage?.currentStageId === input.currentStageId
+        ? this.stageVerification.getStageEntry(input.windowId, previousStage.lastTransitionMessageId)
+        : this.stageVerification.enterStage(input.windowId,
+          this.stageVerification.readEvidence(input.windowId).throughSequence);
+      this.stageVerification.invalidateWindow(input.windowId, input.now);
       return {
+        ...stageEntry,
         version: nextVersion,
         state,
         lastMessageId,
@@ -575,8 +597,7 @@ export class SceneLedgerStore {
   }
 
   /**
-   * 1.B 复核通过后原子落库：同事务校验锚点与锁定/原阶段，并以 `json_set` 原地更新
-   * `message_scene_snapshots.snapshot_json` 中的 `$.progression`，绝不丢失 `$.previousAttire`（DL-237）。
+   * 1.B 复核通过后原子落库，重核卡、入阶段、锚点与当次证据；保留落笔阶段与着装快照。
    */
   applyStageProgression(input: {
     windowId: string;
@@ -584,6 +605,10 @@ export class SceneLedgerStore {
     anchorMessageId: string;
     fromStageId: string;
     toStageId: string;
+    candidate: StageVerificationCandidate;
+    evidence: StageEvidenceVersion;
+    ruleId: string;
+    evidenceMessageIds: readonly string[];
     now: string;
   }): { applied: boolean; record?: WindowSceneStateRecord; reason?: string } {
     return this.db.transaction(() => {
@@ -609,9 +634,10 @@ export class SceneLedgerStore {
       const activeAnchor = this.db.prepare(
         `SELECT 1 FROM message_scene_snapshots s JOIN messages m USING (message_id)
           WHERE s.message_id = ? AND s.window_id = ? AND s.role_id = ?
+            AND m.execution_id = ? AND m.channel = 'scene'
             AND m.deleted_at IS NULL AND m.is_opening = 0 AND m.sender = 'assistant'
             AND m.status IN ('completed', 'interrupted')`,
-      ).get(input.anchorMessageId, input.windowId, this.roleId);
+      ).get(input.anchorMessageId, input.windowId, this.roleId, input.candidate.executionId);
       if (!activeAnchor) return { applied: false, reason: "ANCHOR_MISSING" };
       const state = decodeState(row.state_json, input.dialogueMode);
       if (state.progression?.stageLocked === true) {
@@ -620,6 +646,27 @@ export class SceneLedgerStore {
       const actualFrom = state.progression?.currentStageId;
       if (actualFrom !== undefined && actualFrom !== input.fromStageId) {
         return { applied: false, reason: "STAGE_ALREADY_CHANGED" };
+      }
+      const currentCard = this.db.prepare("SELECT definition_revision FROM roles WHERE role_id = ?")
+        .get(this.roleId) as { definition_revision: number } | undefined;
+      if (currentCard?.definition_revision !== input.candidate.cardRevision) {
+        return { applied: false, reason: "CARD_CHANGED" };
+      }
+      const stageEntry = this.stageVerification.getStageEntry(input.windowId, state.progression?.lastTransitionMessageId);
+      if (stageEntry.stageEntryId !== input.candidate.stageEntryId) {
+        return { applied: false, reason: "STAGE_ENTRY_CHANGED" };
+      }
+      const evidence = this.stageVerification.readEvidence(input.windowId);
+      if (evidence.version !== input.evidence.version || evidence.throughSequence !== input.evidence.throughSequence ||
+        evidence.latestUserSequence !== input.evidence.latestUserSequence) {
+        return { applied: false, reason: "EVIDENCE_CHANGED" };
+      }
+      const candidate = this.stageVerification.get(input.anchorMessageId);
+      if (candidate?.status !== "running" || candidate.evidenceVersion !== evidence.version ||
+        candidate.cardRevision !== input.candidate.cardRevision || candidate.stageEntryId !== stageEntry.stageEntryId ||
+        candidate.windowId !== input.windowId || candidate.executionId !== input.candidate.executionId ||
+        candidate.fromStageId !== input.fromStageId || !candidate.ruleIds.includes(input.ruleId)) {
+        return { applied: false, reason: "CANDIDATE_INACTIVE" };
       }
       const nextProgression = {
         currentStageId: input.toStageId,
@@ -650,9 +697,13 @@ export class SceneLedgerStore {
           input.windowId,
           this.roleId,
         );
+      const nextEntry = this.stageVerification.enterStage(input.windowId, evidence.throughSequence);
+      this.stageVerification.markApplied(input.anchorMessageId, input.ruleId, input.evidenceMessageIds, input.now);
+      this.stageVerification.invalidateWindow(input.windowId, input.now);
       return {
         applied: true,
         record: {
+          ...nextEntry,
           version: nextVersion,
           state,
           lastMessageId: row.last_message_id,
@@ -669,8 +720,10 @@ export class SceneLedgerStore {
     windowId: string;
     sequence: number;
     snapshot: WindowSceneState;
+    replyStageId?: string | null | undefined;
+    replyStageOnly?: boolean;
     previousAttire?: WindowSceneState["roleAttire"];
-    changeFlags: SceneChangeFlags;
+    changeFlags?: SceneChangeFlags;
     invalidScenePatch?: boolean;
     now: string;
   }): void {
@@ -687,9 +740,10 @@ export class SceneLedgerStore {
         this.roleId,
         input.windowId,
         input.sequence,
-        JSON.stringify({ ...snapshot, previousAttire: input.previousAttire }),
+        JSON.stringify({ ...snapshot, previousAttire: input.previousAttire, replyStageId: input.replyStageId,
+          ...(input.replyStageOnly === true ? { replyStageOnly: true } : {}) }),
         JSON.stringify({
-          ...input.changeFlags,
+          ...(input.changeFlags ?? EMPTY_CHANGE_FLAGS),
           ...(input.invalidScenePatch ? { invalidScenePatch: true } : {}),
         }),
         input.now,
@@ -767,9 +821,11 @@ export class SceneLedgerStore {
              JOIN message_scene_snapshots s ON s.message_id = m.message_id
             WHERE m.window_id = ?
               AND m.sender = 'assistant'
+              AND m.channel = 'scene'
               AND m.deleted_at IS NULL
               AND m.status IN ('completed', 'interrupted')
               AND s.role_id = ?
+              AND json_extract(s.snapshot_json, '$.replyStageOnly') IS NOT 1
             ORDER BY m.sequence DESC, m.rowid DESC
             LIMIT 1`,
         )
@@ -809,7 +865,13 @@ export class SceneLedgerStore {
       const nextVersion = actualVersion + 1;
       const rollbackMeta = emptySectionMeta();
       this.upsertWindowState(windowId, nextVersion, state, lastMessageId, rollbackMeta, now);
+      const previousStageId = prevDecoded?.progression?.currentStageId ?? defaultStageId;
+      const stageEntry = previousStageId === state.progression?.currentStageId
+        ? this.stageVerification.getStageEntry(windowId, state.progression?.lastTransitionMessageId)
+        : this.stageVerification.enterStage(windowId, this.stageVerification.readEvidence(windowId).throughSequence);
+      this.stageVerification.invalidateWindow(windowId, now);
       return {
+        ...stageEntry,
         version: nextVersion,
         state,
         lastMessageId,

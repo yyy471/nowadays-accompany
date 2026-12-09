@@ -1687,9 +1687,11 @@ export class RoleStore {
     stepKey: string;
     toolName: string;
     args: Record<string, unknown>;
+    effect?: "read" | "action";
+    dialogueAction?: { occurrence: number; agreementSequences: readonly number[] };
   }): { toolCall: ToolCallRecord; duplicate: boolean } {
     return this.db.transaction(() => {
-      this.getExecution(input.roleId, input.executionId);
+      const execution = this.getExecution(input.roleId, input.executionId);
       this.getTask(input.roleId, input.taskId);
       const linked = this.db
         .prepare(
@@ -1722,11 +1724,27 @@ export class RoleStore {
         }
         return { toolCall: mapToolCall(existing), duplicate: true };
       }
+      const trigger = input.dialogueAction && execution.windowId
+        ? this.findDialogueActionTrigger(execution, input.taskId) : null;
+      const occurrence = input.dialogueAction?.occurrence ?? 1;
+      if (trigger !== null) {
+        const original = this.db.prepare(`SELECT tool_call_id FROM tool_calls
+          WHERE dialogue_scope_id = ? AND tool_name = ? AND dialogue_occurrence = ? AND args_json = ?`
+        ).get(trigger.messageId, input.toolName, occurrence, argsJson) as { tool_call_id: string } | undefined;
+        if (original) {
+          return { toolCall: this.getToolCall(input.roleId, original.tool_call_id), duplicate: true };
+        }
+      }
       const toolCallId = randomUUID();
       const now = new Date().toISOString();
+      const dialogueSource = trigger !== null
+        ? this.dialogueActionSource(trigger.windowId, trigger.sequence, input.dialogueAction!.agreementSequences)
+        : null;
       this.db
         .prepare(
-          "INSERT INTO tool_calls (tool_call_id, task_id, execution_id, step_key, tool_name, args_json, status, created_at, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          `INSERT INTO tool_calls (tool_call_id, task_id, execution_id, step_key, tool_name, args_json,
+             status, created_at, effect, dialogue_scope_id, dialogue_occurrence, dialogue_source_json)
+           VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)`,
         )
         .run(
           toolCallId,
@@ -1735,10 +1753,11 @@ export class RoleStore {
           input.stepKey,
           input.toolName,
           argsJson,
-          "pending",
           now,
-          null,
-          null,
+          input.effect ?? "unknown",
+          trigger?.messageId ?? null,
+          occurrence,
+          dialogueSource,
         );
       this.db
         .prepare(
@@ -1750,6 +1769,58 @@ export class RoleStore {
         duplicate: false,
       };
     })();
+  }
+
+  private findDialogueActionTrigger(execution: ExecutionRecord, taskId: string): { messageId: string; sequence: number; windowId: string } | null {
+    type Trigger = { messageId: string; sequence: number; windowId: string };
+    const activeTurn = this.db.prepare(`SELECT message_id AS messageId, sequence, window_id AS windowId FROM messages
+      WHERE window_id = ? AND sender = 'user' AND is_opening = 0
+        AND (claimed_by_execution_id = ? OR message_id = ?) ORDER BY sequence DESC LIMIT 1`
+    ).get(execution.windowId, execution.executionId, execution.triggerMessageId) as Trigger | undefined;
+    if (activeTurn) return activeTurn;
+    // 慢工具续行没有新消息，沿用原任务最近实际领到的用户原话。
+    return (this.db.prepare(`SELECT m.message_id AS messageId, m.sequence, m.window_id AS windowId
+      FROM execution_tasks et JOIN executions e ON e.execution_id = et.execution_id
+      JOIN messages m ON m.window_id = e.window_id AND m.sender = 'user'
+        AND (m.message_id = e.trigger_message_id OR m.claimed_by_execution_id = e.execution_id
+          OR m.processed_by_execution_id = e.execution_id)
+      WHERE et.task_id = ? AND e.role_id = ? ORDER BY e.created_at DESC, e.rowid DESC, m.sequence DESC LIMIT 1`
+    ).get(taskId, execution.roleId) as Trigger | undefined) ?? null;
+  }
+
+  private dialogueActionSource(windowId: string, throughSequence: number, agreementSequences: readonly number[]): string {
+    // 续行选择动作前已有的新消息已进入决策上下文，只拦住登记后又到达的来句。
+    const { latestUserSequence } = this.db.prepare(`SELECT COALESCE(MAX(sequence), 0) AS latestUserSequence
+      FROM messages WHERE window_id = ? AND sender = 'user' AND deleted_at IS NULL`).get(windowId) as { latestUserSequence: number };
+    const rows = this.db.prepare(`SELECT message_id AS messageId, sequence, sender, channel, created_at AS occurredAt,
+      CASE WHEN sequence = @throughSequence THEN content ELSE substr(content, 1, 1500) END AS content
+      FROM messages WHERE window_id = @windowId AND deleted_at IS NULL
+        AND sequence <= @throughSequence AND is_opening = 0 AND (sender = 'user' OR status IN ('completed', 'interrupted'))
+        AND (sequence >= @recentFrom OR sequence IN (SELECT value FROM json_each(@agreement)))
+      ORDER BY sequence DESC LIMIT 12`
+    ).all({ windowId, throughSequence, recentFrom: throughSequence - 6, agreement: JSON.stringify(agreementSequences) }) as
+      Array<{ sequence: number; content: string }>;
+    return JSON.stringify(rows.reverse().map((row) => row.sequence === throughSequence ? {
+      ...row, content: row.content.slice(0, 1500), contentHash: createHash("sha256").update(row.content).digest("hex"),
+      guardAfterSequence: latestUserSequence,
+    } : row));
+  }
+
+  /** 派发前核对对话仍停在本轮原话，避免连接准备期间有更正到达。 */
+  isDialogueActionCurrent(roleId: string, toolCallId: string): boolean {
+    const row = this.db.prepare(`SELECT CASE WHEN tc.dialogue_scope_id IS NULL THEN 1
+      WHEN origin.message_id IS NULL OR origin.deleted_at IS NOT NULL THEN 0
+      ELSE NOT EXISTS (SELECT 1 FROM messages newer WHERE newer.window_id = origin.window_id
+        AND newer.sender = 'user' AND newer.deleted_at IS NULL
+        AND newer.sequence > COALESCE(json_extract(originRecord.value, '$.guardAfterSequence'), origin.sequence))
+      END AS current, origin.content, json_extract(originRecord.value, '$.contentHash') AS contentHash
+      FROM tool_calls tc JOIN executions e ON e.execution_id = tc.execution_id
+      LEFT JOIN messages origin ON origin.message_id = tc.dialogue_scope_id
+      LEFT JOIN json_each(tc.dialogue_source_json) originRecord ON json_extract(originRecord.value, '$.messageId') = origin.message_id
+      WHERE e.role_id = ? AND tc.tool_call_id = ?`).get(roleId, toolCallId) as
+      { current: number; content: string | null; contentHash: string | null } | undefined;
+    return row?.current === 1 && (row.contentHash === null || (row.content !== null &&
+      createHash("sha256").update(row.content).digest("hex") === row.contentHash));
   }
 
   getToolCall(roleId: string, toolCallId: string): ToolCallRecord {
@@ -1825,6 +1896,64 @@ export class RoleStore {
       }
     }
     return null;
+  }
+
+  /** 核查时接受业务编号，或本次执行／同一原任务内能唯一定位的调用引用。 */
+  resolveToolReconciliationReference(input: {
+    roleId: string;
+    executionId: string;
+    taskId: string | null;
+    reference: string;
+    purpose: "target" | "verification";
+  }): string | null {
+    const { roleId, executionId, taskId, reference, purpose } = input;
+    const params = { roleId, executionId, taskId, reference, purpose };
+    const direct = this.db.prepare(`SELECT t.tool_call_id AS id FROM tool_calls t
+      JOIN executions owner ON owner.execution_id = t.execution_id
+      JOIN executions current ON current.execution_id = @executionId AND current.role_id = @roleId
+      WHERE t.tool_call_id = @reference AND owner.role_id = @roleId
+        AND (owner.window_id IS current.window_id OR t.task_id = @taskId)`
+    ).get(params) as { id: string } | undefined;
+    if (direct !== undefined) return direct.id;
+
+    const aliases = this.db.prepare(`SELECT DISTINCT t.tool_call_id AS id FROM model_calls c
+      JOIN json_each(CASE WHEN json_valid(c.raw_response_json) THEN json_extract(c.raw_response_json, '$.wireCallIds') END) wire
+      JOIN tool_calls t ON t.tool_call_id = wire.value JOIN executions e ON e.execution_id = t.execution_id
+      WHERE c.role_id = @roleId AND e.role_id = @roleId AND wire.key = @reference
+        AND (c.execution_id = @executionId OR EXISTS (SELECT 1 FROM execution_tasks et
+          WHERE et.execution_id = c.execution_id AND et.task_id = @taskId))
+        AND (t.execution_id = @executionId OR t.task_id = @taskId)
+      LIMIT 2`).all(params) as { id: string }[];
+    if (aliases.length > 0) return aliases.length === 1 ? aliases[0]!.id : null;
+
+    const named = this.db.prepare(`SELECT t.tool_call_id AS id FROM tool_calls t
+      JOIN executions e ON e.execution_id = t.execution_id
+      LEFT JOIN tool_results r ON r.tool_call_id = t.tool_call_id
+      WHERE e.role_id = @roleId AND t.tool_name = @reference AND (t.execution_id = @executionId OR t.task_id = @taskId)
+        AND ((@purpose = 'target' AND (t.status = 'unknown' OR r.previous_status = 'unknown'))
+          OR (@purpose = 'verification' AND t.effect = 'read' AND t.status = 'success' AND r.status = 'success'))
+      LIMIT 2`).all(params) as { id: string }[];
+    return named.length === 1 ? named[0]!.id : null;
+  }
+
+  getToolReconciliationSource(roleId: string, toolCallId: string): {
+    taskId: string;
+    order: number;
+    effect: "read" | "unknown" | "action";
+    tracked: boolean;
+  } | null {
+    const row = this.db.prepare(`SELECT t.task_id AS taskId, t.rowid AS "order", t.effect,
+      (t.effect = 'action' OR t.dialogue_scope_id IS NOT NULL) AS tracked
+      FROM tool_calls t JOIN executions e ON e.execution_id = t.execution_id
+      WHERE e.role_id = ? AND t.tool_call_id = ?`).get(roleId, toolCallId) as
+      { taskId: string; order: number; effect: "read" | "unknown" | "action"; tracked: 0 | 1 } | undefined;
+    return row ? { ...row, tracked: row.tracked === 1 } : null;
+  }
+
+  hasUnsettledDialogueAction(roleId: string, taskId: string): boolean {
+    return this.db.prepare(`SELECT 1 FROM tool_calls t JOIN executions e ON e.execution_id = t.execution_id
+      WHERE e.role_id = ? AND t.task_id = ? AND t.status = 'unknown'
+      AND (t.effect = 'action' OR t.dialogue_scope_id IS NOT NULL) LIMIT 1`).get(roleId, taskId) !== undefined;
   }
 
   listToolCalls(roleId: string, executionId: string): ToolCallRecord[] {    this.getExecution(roleId, executionId);

@@ -35,6 +35,7 @@ import {
 } from "../../domain/errors.js";
 import { phoneSpeech } from "../../domain/phone-speech.js";
 import { SceneLedgerStore, type WindowSceneStateRecord } from "./scene-ledger-store.js";
+import type { WindowSceneState } from "../../domain/scene-ledger.js";
 import { INTERNAL_WINDOW_SOURCE, registerMessageEvidence } from "../memory/evidence.js";
 import { RoleDialoguePresetStore } from "../role/role-dialogue-preset-store.js";
 import { readWebToolProjection } from "./web-reading.js";
@@ -2242,6 +2243,7 @@ export class ConversationStore {
     fullText?: string;
     /** DL-206：仅主对话内联演出时提供，用于给新结算句段绑定差分／语音。 */
     inlinePerformance?: InlinePerformanceInput;
+    replyStage?: { stageId: string; snapshot: WindowSceneState };
     now?: string;
   }): ConversationStreamEvent {
     const now = input.now ?? new Date().toISOString();
@@ -2260,6 +2262,18 @@ export class ConversationStore {
           sequence: inserted.sequence,
           createdAt: inserted.createdAt,
         };
+        if (input.replyStage) {
+          // 有可见输出即保存落笔阶段，遇到中断或进程恢复仍可按这条消息重放。
+          new SceneLedgerStore(this.db, this.roleId).saveMessageSnapshot({
+            messageId: inserted.messageId,
+            windowId: input.windowId,
+            sequence: inserted.sequence,
+            snapshot: input.replyStage.snapshot,
+            replyStageId: input.replyStage.stageId,
+            replyStageOnly: true,
+            now,
+          });
+        }
       }
       const event = this.appendStreamEventInternal({
         windowId: input.windowId,

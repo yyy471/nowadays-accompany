@@ -1,6 +1,7 @@
 import type { MemoryDelivery, ModelMessage, ModelToolSpec } from "./model.js";
 import type { MessageAttachmentView } from "./message-attachment.js";
 import type { MessageReferenceView } from "./message-reference.js";
+import type { WindowSceneState } from "./scene-ledger.js";
 import type {
   ExecutionRecord,
   MessageRecord,
@@ -220,6 +221,8 @@ export interface ConversationToolOutcome {
 
 export interface ConversationTool extends ModelToolSpec {
   source: ConversationToolSource;
+  /** 外部服务声明或本地实现确认的副作用；缺省时不假定只读。 */
+  effect?: "read" | "action";
   /**
    * 为 true 或本次参数匹配时按工具记录管道落库（tool_calls／tool_results／计量），
    * 但执行体仍由运行时提供，例如 skill_run。
@@ -245,6 +248,13 @@ export interface PendingToolCall {
   arguments: unknown;
 }
 
+export interface AgentReplyStageContext {
+  stageId: string;
+  cardRevision: number;
+  stageEntryId: string | null;
+  sceneState: WindowSceneState | null;
+}
+
 export interface AgentExecutionState {
   executionId: string;
   roleId: string;
@@ -263,6 +273,7 @@ export interface AgentExecutionState {
   stopKind: AgentSegmentStopKind | null;
   successfulToolCalls: number;
   progressNotes: number;
+  replyStage?: AgentReplyStageContext;
 }
 
 export interface AgentRound {

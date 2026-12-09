@@ -34,6 +34,7 @@ if (mode === "workspace") {
     {
       description:
         "Read a UTF-8 text file inside the role workspace. Paths are relative to the workspace root.",
+      annotations: { readOnlyHint: true },
       inputSchema: {
         path: z.string().min(1),
       },
@@ -56,6 +57,7 @@ if (mode === "workspace") {
     {
       description:
         "Write or append UTF-8 text to a file inside the role workspace. Missing parent directories are created.",
+      annotations: { readOnlyHint: false },
       inputSchema: {
         path: z.string().min(1),
         content: z.string(),
@@ -86,6 +88,7 @@ if (mode === "workspace") {
     {
       description:
         "Search file names and UTF-8 text contents under a workspace directory. Returns matching paths and lines.",
+      annotations: { readOnlyHint: true },
       inputSchema: {
         query: z.string().min(1),
         path: z.string().optional(),

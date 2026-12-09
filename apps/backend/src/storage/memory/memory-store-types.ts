@@ -291,6 +291,7 @@ export interface ListSummaryEvidenceInput {
   fromSequence?: number;
   toSequence?: number;
   limit?: number;
+  visibleMessagesOnly?: boolean;
 }
 
 export interface RefineEventInput {
@@ -637,6 +638,7 @@ export function readEvidenceMessageContext(
 export function loadEvidenceContent(
   db: Database.Database,
   row: EvidenceContentSource,
+  options?: { activeReferencesOnly?: boolean },
 ): string {
   if (row.source_kind === "role_exchange") {
     const turn = db.prepare(`SELECT t.sessionId, t.turnIndex, t.speakerRoleId, t.speakerName, t.createdAt, t.content,
@@ -655,7 +657,7 @@ export function loadEvidenceContent(
       .listViewsForMessages([row.source_id])
       .get(row.source_id);
     const references = new MessageReferenceStore(db, row.role_id)
-      .listViewsForMessages([row.source_id])
+      .listViewsForMessages([row.source_id], { activeTargetsOnly: options?.activeReferencesOnly === true })
       .get(row.source_id);
     return formatMessageWithAttachments(message.content, attachments, null, references);
   }

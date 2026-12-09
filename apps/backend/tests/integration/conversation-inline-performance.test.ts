@@ -483,8 +483,9 @@ test("流式 partial 句段在揭示时即带差分，最终提交保持同一�
     async *stream() {
       yield {
         type: "text_delta",
-        text: `[[nd:sprite=${ids.sprite}]]我在这里。\n`,
+        text: `[[nd:sprite=${ids.sprite}]][现`,
       };
+      yield { type: "text_delta", text: "场]\n我在这里。\n" };
       started.resolve();
       await release.promise;
       yield { type: "text_delta", text: "然后继续。" };

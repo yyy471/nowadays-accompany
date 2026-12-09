@@ -723,6 +723,7 @@ export class MemoryQueryService {
       fromSequence?: number;
       toSequence?: number;
       limit?: number;
+      visibleMessagesOnly?: boolean;
     } = {},
   ): SummaryEvidenceItem[] {
     return this.access.withStore(roleId, (storage) =>
@@ -734,9 +735,9 @@ export class MemoryQueryService {
     );
   }
 
-  getEvidence(roleId: string, evidenceId: string): MemoryEvidenceDetail {
+  getEvidence(roleId: string, evidenceId: string, options?: { visibleMessagesOnly: boolean }): MemoryEvidenceDetail {
     return this.access.withStore(roleId, (storage) =>
-      new MemoryStore(storage.business.db).getEvidenceDetail(roleId, evidenceId),
+      new MemoryStore(storage.business.db).getEvidenceDetail(roleId, evidenceId, options?.visibleMessagesOnly),
     );
   }
 

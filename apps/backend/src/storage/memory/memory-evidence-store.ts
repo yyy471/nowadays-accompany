@@ -8,7 +8,7 @@ import type {
   MemorySourceKind,
 } from "../../domain/memory.js";
 import { readWebEvidenceProjection } from "../conversation/web-reading.js";
-import { evidenceRoundShieldSql } from "./evidence.js";
+import { evidenceRoundShieldSql, VISIBLE_HISTORY_MESSAGE_SQL } from "./evidence.js";
 import {
   loadEvidenceContent,
   mapBatch,
@@ -488,7 +488,7 @@ export class MemoryEvidenceStore {
     return row !== undefined;
   }
 
-  getEvidenceDetail(roleId: string, evidenceId: string): MemoryEvidenceDetail {
+  getEvidenceDetail(roleId: string, evidenceId: string, visibleMessagesOnly = false): MemoryEvidenceDetail {
     const row = this.db
       .prepare(
         `SELECT er.*, ep.status AS processing_status, ep.attempt_count
@@ -502,12 +502,18 @@ export class MemoryEvidenceStore {
     if (!row) {
       throw new MemoryOperationInvalidError("证据不存在", { evidenceId });
     }
+    if (visibleMessagesOnly && row.source_kind === "message" && !this.db.prepare(`
+      SELECT 1 FROM messages m JOIN windows w USING (window_id)
+       WHERE m.message_id = ? AND w.role_id = ? AND m.is_opening = 0 AND ${VISIBLE_HISTORY_MESSAGE_SQL}
+    `).get(row.source_id, roleId)) {
+      throw new AppError(404, "MEMORY_EVIDENCE_NOT_VISIBLE", "原消息已撤回或不在可回查范围", { evidenceId });
+    }
     const detail: MemoryEvidenceDetail = {
       ...mapEvidence(row),
       sender: readEvidenceMessageContext(this.db, row.source_kind, row.source_id).sender,
       processingStatus: row.processing_status,
       attemptCount: row.attempt_count,
-      content: loadEvidenceContent(this.db, row),
+      content: loadEvidenceContent(this.db, row, { activeReferencesOnly: visibleMessagesOnly }),
     };
     if (row.source_kind === "tool_result") {
       const web = readWebEvidenceProjection(this.db, roleId, row.source_id);

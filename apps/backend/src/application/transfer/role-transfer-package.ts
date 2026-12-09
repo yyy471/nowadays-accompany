@@ -496,6 +496,10 @@ function assertTransferRelations(db: Database.Database): void {
     SELECT 1 FROM worldbook_usage u JOIN model_calls c ON c.model_call_id = u.model_call_id
       WHERE c.execution_id IS NOT u.execution_id OR c.role_id <> u.role_id OR c.call_kind <> 'primary_decision'
     UNION ALL
+    SELECT 1 FROM tool_calls tc JOIN executions e ON e.execution_id = tc.execution_id
+      JOIN messages origin ON origin.message_id = tc.dialogue_scope_id JOIN windows w ON w.window_id = origin.window_id
+      WHERE w.role_id <> e.role_id OR origin.sender <> 'user' OR origin.is_opening <> 0
+    UNION ALL
     SELECT 1 FROM worldbook_usage u JOIN executions x ON x.execution_id = u.execution_id,
       json_each(u.matched_message_ids_json) j
       WHERE j.type <> 'text' OR NOT EXISTS

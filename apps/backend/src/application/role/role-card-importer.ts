@@ -60,8 +60,11 @@ const MAX_PNG_UPLOAD_BYTES = 32 * 1024 * 1024;
 const ATTIRE_HINT_PATTERN =
   /(?:连衣裙|长裙|短裙|百褶裙|裙子|制服|校服|外套|大衣|毛衣|风衣|衬衫|西装|旗袍|和服|睡衣|内衣|文胸|胸罩|丝袜|长筒袜|裤袜|短裤|牛仔裤|长裤|高跟鞋|皮鞋|运动鞋)/u;
 
-const TERMINAL_STAGE_PATTERN =
-  /(?:已达最高阶段|已达最终(?:常驻)?阶段|终局阶段|最终阶段[（(]?无(?:后续|出边))/u;
+const TERMINAL_STAGE_DECLARATIONS = [
+  /^(?:(?:本|当前)阶段\s*(?:即为|就是|为|是|[：:])\s*|已(?:经)?达到?)(?:最高阶段|最终(?:常驻)?阶段|终局(?:阶段)?)(?=$|[^\p{Letter}\p{Number}])/u,
+  /^(?:终局|最终)阶段\s*[（(]?\s*无(?:后续|出边)/u,
+  /^终局阶段(?:\*\*)?(?=$|[\n：:])/u,
+];
 
 const CHINESE_ORDINAL_MAP: Readonly<Record<string, number>> = {
   一: 1,
@@ -588,6 +591,9 @@ const STAGE_TRIGGER_LINE_REGEX =
 const STAGE_TRIGGER_HEADING_REGEX =
   /^\s*#{2,3}\s*(?:【?(?:阶段升级触发器|阶段转换(?:触发条件)?|流转触发)】?)\s*$/u;
 
+const STAGE_TRIGGER_SECTION_LABEL =
+  /^(?:\*\*)?【?(?:(?:阶段)?升级触发器|阶段转换(?:触发条件|规则)?|流转触发|stage transitions?|transition triggers?)】?(?:\*\*)?[：:]?(?:\s+#+)?$/iu;
+
 function lineLeadingSpaces(line: string): number {
   const match = /^( *)/.exec(line);
   return match ? match[1]!.length : 0;
@@ -642,6 +648,16 @@ function extractStageTriggers(content: string): { cleanedContent: string; trigge
     cleanedContent: keptLines.join("\n").trim(),
     triggerText: triggerParts.join("\n").trim(),
   };
+}
+
+function readDedicatedStageTriggerSection(content: string): string {
+  const { triggerText, cleanedContent } = extractStageTriggers(content);
+  return triggerText && !cleanedContent ? triggerText : content.trim();
+}
+
+function declaresCurrentStageTerminal(triggerText: string): boolean {
+  const opening = triggerText.replace(/^(?:[-*+]\s+|\d+[.)、]\s*)?(?:\*\*)?/u, "");
+  return TERMINAL_STAGE_DECLARATIONS.some((pattern) => pattern.test(opening));
 }
 
 function splitProfileAndAppearance(content: string): { profile: string; appearance: string } {
@@ -865,12 +881,13 @@ function parseMarkdownUnits(
     );
 
     if (!hasRecognizedStructuredH2) {
-      // 普通自由 .md/.txt：无损兜底进 single-stage profile（只显式提取 ## 对话示例 / ## 开场白）
+      // 普通自由 .md/.txt 仍保留原章节，仅提取明确标记的示例、开场白和流转条件。
       const extraProfile: string[] = [];
       if (h1Title) extraProfile.push(`# ${h1Title}`);
       if (preamble) extraProfile.push(preamble);
       const examples: StageExampleItem[] = [];
       const greetings: StageCardGreeting[] = [];
+      const triggers: string[] = [];
 
       for (const sec of h2Sections) {
         const label = normalizeH2Label(sec.title);
@@ -878,6 +895,8 @@ function parseMarkdownUnits(
           examples.push(...parseDialogueExampleBlocks(sec.content));
         } else if (/^(?:开场白|首条消息|opening|first message)/iu.test(label)) {
           greetings.push(...parseGreetingsSection(sec.content, meta.stageId));
+        } else if (sec.content && fm.transitions === undefined && STAGE_TRIGGER_SECTION_LABEL.test(label)) {
+          triggers.push(readDedicatedStageTriggerSection(sec.content));
         } else {
           extraProfile.push(`## ${sec.title}\n${sec.content}`);
         }
@@ -887,14 +906,14 @@ function parseMarkdownUnits(
         fm,
         rawFileName: unit.fileName,
         isStructured: false,
-        triggerText: "",
+        triggerText: triggers.join("\n"),
         greetings,
         stage: {
           stageId: meta.stageId,
           order: meta.order,
           title: meta.stageTitle,
           ...(fm.pov ? { pov: fm.pov } : {}),
-          profile: extraProfile.join("\n\n").trim() || fm.body.trim(),
+          profile: extraProfile.join("\n\n").trim() || (triggers.length ? meta.stageTitle : fm.body.trim()),
           examples,
           transitions: fm.transitions ?? [],
         },
@@ -914,9 +933,9 @@ function parseMarkdownUnits(
 
     for (const sec of h2Sections) {
       const label = normalizeH2Label(sec.title);
-      if (/(?:阶段升级触发器|阶段转换|流转触发|stage transition|transition trigger)/iu.test(label)) {
-        const extracted = extractStageTriggers(sec.content);
-        const trigText = extracted.triggerText || sec.content.trim();
+      if (STAGE_TRIGGER_SECTION_LABEL.test(label) ||
+          /(?:阶段升级触发器|阶段转换|流转触发|stage transition|transition trigger)/iu.test(label)) {
+        const trigText = readDedicatedStageTriggerSection(sec.content);
         if (trigText) triggers.push(trigText);
       } else if (/(?:参数|锚点|身份|设定|profile|identity|anchor)/iu.test(label)) {
         const extracted = extractStageTriggers(sec.content);
@@ -1011,7 +1030,7 @@ function parseMarkdownUnits(
     if (d.fm.transitions !== undefined) continue;
     const trig = d.triggerText;
     if (!trig) continue;
-    if (TERMINAL_STAGE_PATTERN.test(trig) || i === drafts.length - 1) {
+    if (i === drafts.length - 1 || declaresCurrentStageTerminal(trig)) {
       d.stage.terminalNote = trig;
     } else {
       d.stage.transitions = [

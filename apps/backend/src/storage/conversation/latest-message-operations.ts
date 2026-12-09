@@ -433,8 +433,7 @@ export class LatestMessageOperations {
    * `execution_id` 以便仍在原轮展示；`processed_by_execution_id` 与
    * `claimed_by_execution_id` 清空后，既有调度会按普通用户消息重新领取。
    *
-   * 主动分享（`autonomous`）、工具/工程续行（`tool_result`）、故事自动续写
-   * 以及存在外部工具或工程副作用的轮次不提供重新生成。
+   * 已结算的直接回复重写时沿用原回执；自主分享、故事续写、后台交付及在途操作不可重写。
    */
   prepareRegenerateLatestRound(
     input: PrepareRegenerateInput,
@@ -462,74 +461,13 @@ export class LatestMessageOperations {
           { messageId: target.message_id },
         );
       }
-      const execution = this.db
-        .prepare(
-          "SELECT trigger_type, status, story_intent_id FROM executions WHERE execution_id = ? AND role_id = ?",
-        )
-        .get(executionId, this.roleId) as RegenerateExecutionRow | undefined;
-      if (
-        execution === undefined ||
-        execution.trigger_type !== "user_message" ||
-        execution.story_intent_id !== null
-      ) {
+      const blocked = this.regenerationBlock(executionId);
+      if (blocked !== null) {
         throw failure(
           409,
           LATEST_MESSAGE_ERROR_CODES.REGENERATE_UNSUPPORTED,
-          "主动分享、故事续写或工具/工程续行回复不提供重新生成",
-          {
-            messageId: target.message_id,
-            executionId,
-            triggerType: execution?.trigger_type ?? null,
-            storyContinue:
-              execution !== undefined && execution.story_intent_id !== null,
-          },
-        );
-      }
-      if (execution.status !== "completed") {
-        // 失败或中断的轮次使用「重新回复」原位恢复，不另起重新生成。
-        throw failure(
-          409,
-          LATEST_MESSAGE_ERROR_CODES.REGENERATE_UNSUPPORTED,
-          "本轮尚未成功完成，请使用重新回复",
-          { messageId: target.message_id, executionId, status: execution.status },
-        );
-      }
-      const dispatchedTool = this.db
-        .prepare("SELECT 1 FROM tool_calls WHERE execution_id = ? LIMIT 1")
-        .get(executionId) as { 1: number } | undefined;
-      if (dispatchedTool !== undefined) {
-        throw failure(
-          409,
-          LATEST_MESSAGE_ERROR_CODES.REGENERATE_UNSUPPORTED,
-          "本轮包含已执行的外部工具，不提供重新生成",
-          { messageId: target.message_id, executionId },
-        );
-      }
-      const engineering = this.db
-        .prepare(
-          `SELECT 1 FROM engineering_jobs j
-             JOIN execution_tasks et ON et.task_id = j.task_id
-            WHERE et.execution_id = ? LIMIT 1`,
-        )
-        .get(executionId) as { 1: number } | undefined;
-      if (engineering !== undefined) {
-        throw failure(
-          409,
-          LATEST_MESSAGE_ERROR_CODES.REGENERATE_UNSUPPORTED,
-          "本轮关联了工程任务，不提供重新生成",
-          { messageId: target.message_id, executionId },
-        );
-      }
-      // 关联任务的轮次可能触发工具续行或角色写入；重新生成仅保留纯对话文字。
-      const linkedTask = this.db
-        .prepare("SELECT 1 FROM execution_tasks WHERE execution_id = ? LIMIT 1")
-        .get(executionId) as { 1: number } | undefined;
-      if (linkedTask !== undefined) {
-        throw failure(
-          409,
-          LATEST_MESSAGE_ERROR_CODES.REGENERATE_UNSUPPORTED,
-          "本轮关联了任务，不提供重新生成",
-          { messageId: target.message_id, executionId },
+          blocked.message,
+          { messageId: target.message_id, executionId, ...blocked.details },
         );
       }
       // 保留本轮真实用户消息（含编辑后的正文）；删光用户消息时不允许重新生成。
@@ -599,6 +537,30 @@ export class LatestMessageOperations {
         round,
       };
     })();
+  }
+
+  /** 写保护和桌面按钮共用同一份执行资格。 */
+  regenerationBlock(executionId: string): { message: string; details?: Record<string, unknown> } | null {
+    const execution = this.db.prepare(`SELECT trigger_type, status, story_intent_id FROM executions
+      WHERE execution_id = ? AND role_id = ?`).get(executionId, this.roleId) as RegenerateExecutionRow | undefined;
+    if (!execution || execution.trigger_type !== "user_message" || execution.story_intent_id !== null) {
+      return { message: "主动分享、故事续写或工具/工程续行回复不提供重新生成",
+        details: { triggerType: execution?.trigger_type ?? null, storyContinue: execution?.story_intent_id != null } };
+    }
+    if (execution.status !== "completed") {
+      return { message: "本轮尚未成功完成，请使用重新回复", details: { status: execution.status } };
+    }
+    if (this.db.prepare(`SELECT 1 FROM engineering_jobs j JOIN execution_tasks et USING (task_id)
+      WHERE et.execution_id = ? LIMIT 1`).get(executionId)) {
+      return { message: "本轮关联了工程任务，不提供重新生成" };
+    }
+    if (this.db.prepare(`SELECT 1 FROM execution_tasks et JOIN tasks t USING (task_id)
+      WHERE et.execution_id = ? AND (t.status IN ('active', 'paused') OR EXISTS (
+        SELECT 1 FROM tool_calls tc WHERE tc.task_id = t.task_id AND tc.status IN ('pending', 'running')
+      )) LIMIT 1`).get(executionId)) {
+      return { message: "本轮的工具或任务尚未结算，不提供重新生成" };
+    }
+    return null;
   }
 
   /** 窗口内是否有等待重新生成的原回复；调度据此识别重新生成执行。 */

@@ -19,6 +19,7 @@ import type {
   SummaryEvidenceItem,
 } from "../../domain/memory.js";
 import type { MemoryEventStore } from "./memory-event-store.js";
+import { VISIBLE_HISTORY_MESSAGE_SQL } from "./evidence.js";
 import { indexRetainedDetails, upsertSearchDocument } from "./memory-search-store.js";
 import {
   diaryTitle,
@@ -106,6 +107,7 @@ export class MemorySummaryDiaryStore {
                  ON er.source_kind = 'message' AND m.message_id = er.source_id
               WHERE er.role_id = ? AND m.window_id = ?
                 AND m.sequence >= ? AND m.sequence <= ?
+                ${input.visibleMessagesOnly ? `AND m.is_opening = 0 AND ${VISIBLE_HISTORY_MESSAGE_SQL}` : ""}
               ORDER BY er.role_sequence ASC`,
           )
           .all(

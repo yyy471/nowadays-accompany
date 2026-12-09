@@ -138,6 +138,7 @@ export class ConversationRecovery {
         } finally {
           lease.release();
         }
+        this.ctx.stageVerifier?.recoverRole(index.roleId);
         let continuationQueued = false;
         const resumableTaskIds = new Set(
           resumable

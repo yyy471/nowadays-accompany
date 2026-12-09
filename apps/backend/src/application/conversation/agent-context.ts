@@ -1,4 +1,4 @@
-import { PHONE_MESSAGE_PREFIX } from "../../domain/model.js";
+import { modelMessageChannelPrefix } from "../../domain/model.js";
 import { AppError } from "../../domain/errors.js";
 import type {
   MemoryDelivery,
@@ -8,7 +8,19 @@ import type {
   ModelSystemBlock,
 } from "../../domain/model.js";
 import type { ModelProvider, VertexSafetyLevel } from "../../domain/model-providers.js";
-import type { WorldbookMatch, WorldbookSelection } from "../../domain/worldbook.js";
+import {
+  lookupWorldbooks,
+  WORLDBOOK_CONTEXT_HEADING,
+  WORLDBOOK_LOOKUP_TOOL,
+  WORLDBOOK_TURN_CHAR_LIMIT,
+  WORLDBOOK_TURN_ENTRY_LIMIT,
+  worldbookEntryCost,
+  worldbookEntryKey,
+  worldbookResultEntry,
+  type WorldbookMatch,
+  type WorldbookSelection,
+  type WorldbookSnapshot,
+} from "../../domain/worldbook.js";
 import { renderWebReadingPrefix, webReadingCandidates, webReadingRequest } from "../../domain/web-reading.js";
 import { serializeModelRequest } from "../../model/protocols.js";
 import { createLocalDateFormatter } from "../../storage/memory/evidence.js";
@@ -46,6 +58,13 @@ export interface AgentSystemPrompt {
   turnRequired?: string;
   optional: readonly (string | { text: string; recall: MemoryDelivery })[];
   worldbook?: readonly WorldbookMatch[];
+  worldbookAccess?: {
+    executionId: string;
+    snapshot: WorldbookSnapshot;
+    deliveredKeys: ReadonlySet<string>;
+    deliveredChars: number;
+    isCurrent(): boolean;
+  };
   requiredFooter?: string;
   /** 仅在直聊启用反全知时，由预算后的世界书准入结果决定是否提醒。 */
   remindWhenWorldbookAbsent?: boolean;
@@ -131,7 +150,38 @@ export function selectAgentContext(input: {
   let worldbookAbsenceReminder = "";
   const hasWebReadingTool = input.request.tools.some((tool) => tool.name === "web_reading");
 
-  const groups = groupMessages(input.request.messages, input);
+  const configuredWorldbookAccess = input.prompt.worldbookAccess;
+  const worldbookAccess = configuredWorldbookAccess?.isCurrent() ? configuredWorldbookAccess : undefined;
+  const lookupRequests = new Map<string, WorldbookMatch[]>();
+  const matchesByQuery = new Map<string, WorldbookMatch[]>();
+  const lookupQueries = new Map(input.request.messages.flatMap((message) =>
+    message.role === "assistant" ? (message.toolCalls ?? []).flatMap((call) => {
+      const args = call.arguments;
+      return call.name === WORLDBOOK_LOOKUP_TOOL && args && typeof args === "object" &&
+        "query" in args && typeof args.query === "string" ? [[call.callId, args.query] as const] : [];
+    }) : [],
+  ));
+  const projectedMessages = input.request.messages.map((message) => {
+    if (message.role !== "tool" || message.toolName !== WORLDBOOK_LOOKUP_TOOL) return message;
+    const step = message.source?.internalStepKey;
+    const query = lookupQueries.get(message.toolCallId);
+    if (worldbookAccess && step?.startsWith(`tool:${worldbookAccess.executionId}:`) && query !== undefined) {
+      try {
+        const result = JSON.parse(message.content) as { status?: string; result?: { kind?: string; revision?: number } };
+        if (result?.status === "success" && result.result?.kind === WORLDBOOK_LOOKUP_TOOL &&
+            result.result.revision === worldbookAccess.snapshot.revision) {
+          const matches = matchesByQuery.get(query) ?? lookupWorldbooks(worldbookAccess.snapshot, query);
+          matchesByQuery.set(query, matches);
+          lookupRequests.set(step, matches);
+          return { ...message, content: worldbookLookupBody([], "empty") };
+        }
+      } catch {
+        // 损坏或旧修订的内部回执不提供任何世界设定。
+      }
+    }
+    return { ...message, content: worldbookLookupBody([], "unavailable") };
+  });
+  const groups = groupMessages(projectedMessages, input);
   const clock = input.prompt.dialogueClock;
   const formatDate = clock ? createLocalDateFormatter(clock.timeZone) : null;
 
@@ -139,7 +189,8 @@ export function selectAgentContext(input: {
   for (const group of groups) {
     if (group.active) {
       selected.set(group.index, group.messages.map((message) =>
-        message.role === "tool" ? referenceMessage(message, hasWebReadingTool) : message,
+        message.role === "tool" && message.toolName !== WORLDBOOK_LOOKUP_TOOL
+          ? referenceMessage(message, hasWebReadingTool) : message,
       ));
     } else if (group.required) {
       selected.set(group.index, group.messages);
@@ -177,8 +228,9 @@ export function selectAgentContext(input: {
       hasCrossDay && clock
         ? `本轮当地日期 ${clock.today}。旧消息中相对日期以其发送日为准。`
         : "";
+    const currentChannel = messages.find((message) => message.source?.currentUserRequest)?.source?.messageChannel;
     const channelNote = messages.some(message => message.source?.messageChannel === "phone")
-      ? "历史或来信中的 [短信] 只标记手机渠道，其他用户/角色消息来自现场。区分当面说过与短信写过的内容；不要把渠道标记写进回复。"
+      ? `${currentChannel === undefined ? "" : `本轮来句的渠道是${currentChannel === "phone" ? "短信" : "现场"}。`}历史里的 [现场] 和 [短信] 是对应消息的来源信息。区分当面说过与短信写过的内容。被问及某句话的出处，先找真正说出那句话的用户原话或自己的原回复，只看那条旧消息的标记；不要用本轮提问渠道、转述或无标记历史判断出处。必要时用 history_lookup 核对原话和渠道，回复时自然说清。渠道标记由系统记录，正文不要添加渠道行；用户明确要求引用字面标记时，按原样写。`
       : "";
     const footer = input.prompt.requiredFooter?.trim() ?? "";
     if (layered) {
@@ -234,7 +286,7 @@ export function selectAgentContext(input: {
       message.role === "tool" && message.source?.historical === true ? 24 : 0;
     const tokens =
       estimateTextTokens(
-        message.source?.messageChannel === "phone" ? PHONE_MESSAGE_PREFIX + message.content : message.content,
+        modelMessageChannelPrefix(message) + message.content,
         input.protocol, request.modelName, input.provider,
       ) +
       (toolText.length > 0 ? estimateTextTokens(toolText, input.protocol, request.modelName, input.provider) : 0) +
@@ -299,7 +351,6 @@ export function selectAgentContext(input: {
     budget.mode === "chars"
       ? minimumUsed + budget.effectiveOutputLimit > budget.effectiveInputLimit
       : minimumUsed > budget.effectiveInputLimit;
-
   if (minimumExceeds) {
     const countBlock = (kind: string, text: string): number => {
       if (budget.mode === "chars") return text.length;
@@ -380,48 +431,85 @@ export function selectAgentContext(input: {
   }
 
   // 设定按整条取舍，同一次调用同时受设定上限和真实协议请求上限约束。
-  const worldbookSelection: WorldbookSelection[] = [];
-  let worldbookChars = 0;
-  let includedEntries = 0;
-  for (const match of input.prompt.worldbook ?? []) {
-    const heading = includedEntries === 0
-      ? "已知世界设定，只在合适时自然使用。原文明确的事实可以肯定地说，亲历需有经历作依据。未交代的具体规则、物件状态和他人经历保持未知，有理由推测时说出不确定。可以运用日常常识、演绎自己此刻的言行。"
-      : "";
+  const worldbookSelection = new Map<string, WorldbookSelection>();
+  const delivered = new Set(worldbookAccess?.deliveredKeys);
+  const projected = new Set<string>();
+  let worldbookChars = WORLDBOOK_CONTEXT_HEADING.length + 1 + (worldbookAccess?.deliveredChars ?? 0);
+  const mayFitWorldbook = (match: WorldbookMatch, key: string): boolean =>
+    delivered.has(key) || (delivered.size < WORLDBOOK_TURN_ENTRY_LIMIT &&
+      worldbookChars + worldbookEntryCost(match) <= WORLDBOOK_TURN_CHAR_LIMIT);
+  const selectWorldbook = (match: WorldbookMatch, included: boolean): void => {
+    const key = worldbookEntryKey(match);
+    if (!included && worldbookSelection.get(key)?.status === "included") return;
+    const { revision, bookId, entryId, messageIds } = match;
+    const entryChars = included ? worldbookEntryCost(match) : 0;
+    worldbookSelection.set(key, { revision, bookId, entryId, messageIds,
+      status: included ? "included" : "budget_omitted", ...(included ? { entryChars } : {}) });
+    if (!included) return;
+    projected.add(key);
+    if (delivered.has(key)) return;
+    delivered.add(key);
+    worldbookChars += entryChars;
+  };
+  const automaticWorldbooks = configuredWorldbookAccess && !worldbookAccess ? [] : input.prompt.worldbook ?? [];
+  for (const match of automaticWorldbooks) {
+    const key = worldbookEntryKey(match);
+    if (projected.has(key)) continue;
+    const heading = projected.size === 0 ? WORLDBOOK_CONTEXT_HEADING : "";
     const entryLine = JSON.stringify({ 条目: match.title, 设定: match.content });
     const line = heading ? `${heading}\n${entryLine}` : entryLine;
     let included = false;
-    if (includedEntries < 6 && worldbookChars + line.length + 1 <= 4000) {
+    if (mayFitWorldbook(match, key)) {
       if (layered) {
         turnWorldbookLines.push(line);
         included = fits();
-        if (included) {
-          includedEntries += 1;
-          worldbookChars += line.length + 1;
-        } else {
-          turnWorldbookLines.pop();
-        }
+        if (!included) turnWorldbookLines.pop();
       } else {
         const previous = legacySystemExtra;
         legacySystemExtra += `\n${line}`;
         included = fits();
-        if (included) {
-          includedEntries += 1;
-          worldbookChars += line.length + 1;
-        } else {
-          legacySystemExtra = previous;
-        }
+        if (!included) legacySystemExtra = previous;
       }
     }
-    worldbookSelection.push({
-      revision: match.revision,
-      bookId: match.bookId,
-      entryId: match.entryId,
-      messageIds: match.messageIds,
-      status: included ? "included" : "budget_omitted",
+    selectWorldbook(match, included);
+  }
+
+  for (const group of groups) {
+    group.messages.forEach((message, index) => {
+      if (message.role !== "tool" || message.toolName !== WORLDBOOK_LOOKUP_TOOL ||
+          !message.source?.internalStepKey) return;
+      const matches = lookupRequests.get(message.source.internalStepKey);
+      if (!matches?.length) return;
+      const entries: ReturnType<typeof worldbookResultEntry>[] = [];
+      let omitted = false;
+      let alreadyAvailable = false;
+      const replace = () => {
+        const messages = [...(selected.get(group.index) ?? group.messages)];
+        messages[index] = { ...message, content: worldbookLookupBody(entries, "available", omitted, alreadyAvailable) };
+        return addGroup(group, messages);
+      };
+      for (const match of matches) {
+        const key = worldbookEntryKey(match);
+        if (projected.has(key)) {
+          alreadyAvailable = true;
+          continue;
+        }
+        if (mayFitWorldbook(match, key)) {
+          entries.push(worldbookResultEntry(match));
+          if (replace()) {
+            selectWorldbook(match, true);
+            continue;
+          }
+          entries.pop();
+        }
+        omitted = true;
+        selectWorldbook(match, false);
+      }
+      replace();
     });
   }
 
-  if (input.prompt.remindWhenWorldbookAbsent && includedEntries === 0) {
+  if (input.prompt.remindWhenWorldbookAbsent && projected.size === 0) {
     // 最近历史与本轮输入已优先保留；根据实际装入结果补充近端状态。
     worldbookAbsenceReminder =
       "本轮没有可引用的额外世界设定。角色卡、上文和确实取回的经历才可支撑已有事实；名字的字面联想或临时编出的回忆都不是角色亲历。用角色自己的话说出知道多少，仍可即兴演绎当下。";
@@ -516,7 +604,7 @@ export function selectAgentContext(input: {
 
   const relevant = groups.flatMap((group) => {
     if (group.active) return group.messages.flatMap((message, index) =>
-      message.role === "tool" ? [{ group, index, rank: rank(message) + 0.5 }] : [],
+      message.role === "tool" && message.toolName !== WORLDBOOK_LOOKUP_TOOL ? [{ group, index, rank: rank(message) + 0.5 }] : [],
     );
     if (group.required) return [];
     const score = Math.max(...group.messages.map((message) => rank(message) + (message.source?.webPrefetch ? 0.5 : 0)));
@@ -565,12 +653,25 @@ export function selectAgentContext(input: {
   }
   return {
     ...final,
-    worldbookSelection,
+    worldbookSelection: [...worldbookSelection.values()],
     memoryReads,
     budgetMode: budget.mode,
     budgetUsed: finalUsed,
     budgetLimit: budget.effectiveInputLimit,
   };
+}
+
+function worldbookLookupBody(
+  entries: ReturnType<typeof worldbookResultEntry>[],
+  status: "empty" | "unavailable" | "available",
+  omitted = false,
+  alreadyAvailable = false,
+): string {
+  return JSON.stringify({ status: status === "unavailable" ? "failed" : "success", result: {
+    entries,
+    ...(omitted ? { budgetLimited: true } : {}),
+    ...(alreadyAvailable ? { alreadyAvailable: true } : {}),
+  } });
 }
 
 function fitRelevantPartial(

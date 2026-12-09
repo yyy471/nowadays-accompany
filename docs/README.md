@@ -8,6 +8,7 @@
 | 入口分类 | 关心的问题 | 先看哪里 | 说明 |
 | --- | --- | --- | --- |
 | **工具与技能** | 如何导入本地 MCP、测试连接和选择技能包 | [MCP 与 Skill 导入](./specs/role-config-and-activity.md#本地-mcp-与-skill-导入) | 全局添加后按角色启用 |
+| **RP 对话** | 角色何时主动查证、履约、切换阶段，怎样验收工具调用后的文风 | [阶段补判与角色主动行动开发方案](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#12-阶段补判与角色主动行动开发方案) | DL-236、DL-241 |
 | **聊天文生图** | 哪些提示词固定，换装、同框和场景如何随剧情变化 | [文生图提示词与配置](./specs/tts-and-image-services.md#33-comfyui-工作流按节点类型打补丁与运行时回退策略) | 包含设置页试画与正式出图 |
 | **受托管工程 MCP** | 如何启用 Pi、定制工程扩展和发布草稿 | [角色开关、Pi 租约与发布契约](./specs/role-config-and-activity.md#36-受托管工程-mcpdl-195) |
 | **后端热扩展** | 主角色如何写入、升级与停用扩展 | [后端热扩展契约](./specs/role-config-and-activity.md#35-后端热扩展dl-184dl-188) | 工具、事件、KV、进程生命周期与[桌面沙箱槽位](./specs/frontend-design-system.md#扩展槽位dl-188) |
@@ -23,7 +24,7 @@
 docs/
   README.md                               # 本文件：三类入口导航、领域与归档入口
   STATUS.md                               # 当前状态看板、待办事项（Backlog）与验收基线
-  digital-life-direction-decisions.md # 产品方向与持续决策记录（DL-01 ~ DL-240）
+  digital-life-direction-decisions.md # 产品方向与持续决策记录（DL-01 ~ DL-241）
   specs/                                  # 现行长期开发规范与契约入口
   design/                                 # 设计令牌源文件（tokens.json）与原始参考底稿
   archive/                                # 历史阶段与专项记录（按领域登记至 archive/README.md）

@@ -47,7 +47,7 @@
 | --- | --- | --- |
 | `<app-root>/data/app.sqlite` | 全局索引库（V15） | `engineering_settings` 单行存储调度模式和有序成员，默认优先级与空列表。总开关复用内置 Pi 资源的 enabled。存角色索引、活动状态、预置身份、资源与加密凭据、内置资源首次绑定进度（`builtin_resource_seeds` 记录待写入的资源 ID，角色分库写入后清空该字段并保留播种记录）、删除队列、单角色迁移的基线／选择记录／发布日志，以及全局持久 Token 用量台账（`token_usage_records`、`token_usage_meta`，含本机历史一次性回填；删除角色或模型服务保留名称快照，不随单角色迁移导入外部历史，`DL-183`） |
 | `<app-root>/secrets/master.key` | 本地主密钥盒（AES-256-GCM `v1`） | [secret-cipher.ts](../../apps/backend/src/security/secret-cipher.ts#L20-L100) `0o700` 目录／`0o600` 密钥文件，竞争写使用 `flag: "wx"` |
-| `.../roles/<roleId>/business.sqlite` | 角色业务库（V33） | 保存身份与首次启用资格、窗口消息、任务、执行与计量、记忆证据、自主安排、外观与媒体、普通角色对话批次及消息归属，以及本机派生缓存表 `memory_search_embeddings`（V32）与主对话窗口滚动摘要周期状态表 `window_context_states`（V33）。网页原文的实际送达区间由 `web_reading_deliveries` 保存 |
+| `.../roles/<roleId>/business.sqlite` | 角色业务库（V48） | 保存身份与首次启用资格、窗口消息、任务、执行与计量、记忆证据、自主安排、外观与媒体、普通角色对话批次及消息归属。阶段候选与入场标识见 V47，工具的作用类型、触发原话与明确次数见 V48。检索派生缓存、滚动摘要状态和网页原文送达区间分别由 `memory_search_embeddings`、`window_context_states`、`web_reading_deliveries` 保存。 |
 | `.../roles/<roleId>/execution.sqlite` | 节点检查点库（`EXECUTION_SCHEMA_VERSION = 2`） | `execution_checkpoints` 按执行编号与步号保存完整状态、下一节点与保存时间 |
 | `.../roles/<roleId>/workspace/` | 角色独立工作空间 | 本地 MCP 根目录；日记落盘 `diaries/YYYY-MM-DD/<diaryId>.md`；外观／语音／过场图分置同级 `appearance/`、`voice/`、`scene-images/` |
 
@@ -96,6 +96,10 @@
 
 ### 3.2 Agent 节点执行、慢工具转后台与任务链决策（`GAP-01`～`GAP-03`、`GAP-05`）
 
+直接对话按 DL-241 由角色判断何时接话、查自己的经历、回看原话或检索已知世界书。按消息编号回读时，可同时查看同一窗口的邻近发言和可能相关的更正，并核对说话人、渠道和先后。双方为本次事务约好动作且时机已到时，角色可以通过绑定能力直接执行。意图有疑时向用户问清。操作记录关联原消息、执行及真实结果。重新生成已结算的直接回复时沿用原回执。结果未知时可用同一任务内随后成功的只读回执核查，通过稳定的调用编号或唯一匹配的引用补录。补录保留原状态、原操作与核查回执的关联，阶段复核据此读取实际结果。[开发与验收](../archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#128-主动查阅履约与桌面验收2026-12-09)
+
+角色库保存后台阶段候选和该次入阶段的标识。模型节点检查点记录起笔时的阶段与卡修订。恢复同一执行时，续写沿用其演出阶段。现场或短信回复的历史快照保存 `replyStageId`，供演出回放和语音标注读取。[执行入口](../../apps/backend/src/application/conversation/conversation-execution-runner.ts) · [场景快照](../../apps/backend/src/storage/conversation/scene-ledger-store.ts)
+
 - **节点执行与恢复**。模型节点有待调工具时进入工具节点，否则结束。工具节点完成后通常回到模型，触发切段、暂停或熔断时转入收尾。角色互聊已交付则直接结束。任务单段默认最多 15 轮，收尾轮只交付文字。每个完成节点原子写入一个检查点，第一步为 1。恢复时读取原执行的最新步，若下一节点为 `done`，用已保存的结果完成业务提交，模型调用次数为零。[执行循环](../../apps/backend/src/application/conversation/agent-graph.ts)
 - **旧库升级**。打开 V1 执行库时在原文件内创建 V2 表，保留原表及其记录。旧执行没有 V2 节点检查点时，按已有中断恢复流程重新评估，已登记的工具回执继续作为业务事实。[检查点存储](../../apps/backend/src/storage/conversation/checkpoint-store.ts)
 - **模型续轮与主对话上下文前缀缓存（`DL-202`、`DL-223`）**。[ModelPort](../../apps/backend/src/model/protocols.ts) 统一适配 `openai-chat`、`openai-responses`、`anthropic-messages` 与 `google-gemini`；同一模型绑定中保留可合法续传的厂商 `continuation` 块，配置变更则切回归一化历史；上游请求异常或提前 EOF 直接报错并保留已收到增量，**不自动切换其他模型**。主对话与工具续轮默认采用 `128,000` 输入 / `10,000` 输出 token 预算（显式透传有效输出上限；旧 `maxInputChars`/`maxOutputChars` 配置保留字符单位），通过 [context-budget.ts](../../apps/backend/src/application/conversation/context-budget.ts)、[agent-context.ts](../../apps/backend/src/application/conversation/agent-context.ts) 与 [window-context-cycle.ts](../../apps/backend/src/application/conversation/window-context-cycle.ts) 装配上下文。
@@ -137,6 +141,8 @@ Skill 包目录与可写工作空间须位于互不包含的目录中。两者�
 1. `memoryRuntime.recoverOnStartup()` 将 `running` 批次标记 `failed (PROCESS_INTERRUPTED)`，回退未提交 `processing` 证据保留已提交子批与待处理触发（目录暂不可用则登记 `pendingStartupRecoveryRoles` 待就绪后先补救）；
 2. `conversation.recoverOnStartup()` 逐角色检查 `execution.sqlite` 可续跑检查点生成 `resumableIds` → 清理中断 `model_calls` → `reconcileInterruptedInternalTools()` 将 started-only 内部操作归档 `unknown` 并按原日期补账 → `reconcileToolReservations()` 结算工具预留 → `recoverInterruptedExecutions()` 把非续跑执行转为失败／中断并按最新流标记分段保存半截输出为 `interrupted` 消息 → 将遗留外部工具标为 `unknown` → `reconcileCommittedGaps()` 应用尚未落实的 `task_decision_json`（按同任务最新执行择一且排除已有更晚主执行或续行记录的历史旧暂停，`198 R01`）→ 将仍为 `active` 的自主／用户任务重新入队恢复；进程启动恢复 `blockedWindows` 时排除以 `PROCESS_INTERRUPTED` 结算的异常，避免重启后锁死窗口；
 3. `activity.reconcileStartup()` 收敛无在途工作的 `stopping` 记录 → `resourceService.reconcilePendingDeletions()` → `sceneImages.recoverOnStartup()`（保留 `auto`+`queued` 恢复调度、将 `auto`+`generating` 结算为 `SCENE_IMAGE_GENERATION_OUTCOME_UNKNOWN`，其余未结束任务结算为 `SCENE_IMAGE_INTERRUPTED`）→ `roleDeletion.reconcilePendingDeletions()`。
+
+对话启动恢复还会检查角色库中未完成的阶段候选。可重试的技术失败有次数上限。恢复的裁决在同一事务内重核当前卡修订、入阶段标识、消息锚、阶段锁及最新有效证据。期间收到更正时读取更新后的原话。[阶段复核](../../apps/backend/src/application/conversation/stage-progression-verifier.ts)
 
 ### 3.6 首次配置引导与对话恢复流（`278 §4`）
 
@@ -185,13 +191,15 @@ Skill 包目录与可写工作空间须位于互不包含的目录中。两者�
 
 构造文本模型请求时，来自其他业务本地日期的聊天消息带上发送日。选中跨日消息时，系统另给出一次本轮当地日期，供角色理解原话中的“今天”“昨晚”。日期说明随被选中的消息一起计算上下文容量。业务消息、展示文字和原文回查保留当时的内容。发送日只标明说话的时间，事件发生时间仍看当时所说的内容及其证据。
 
-### 3.11 世界书与个人经历（DL-182、DL-227）
+### 3.11 世界书与个人经历（DL-182、DL-227、DL-241）
 
 世界书归属角色实例（按 `role_id` 隔离保存在独立 `role_worldbooks`）。作者可按书、条目分别启停，并标记“角色已知”或“仅作者可见”。匹配本次收到的新消息或当前任务目标，关键词支持别名。对话历史、角色刚生成的答复、另一条世界书的正文都不会自行触发下次匹配。命中条目进入当次可选上下文，各轮共用同一角色的数据。未命中时无世界书常驻段落。
 
+角色主动查询时可以使用从经历或原话中找到的实体名或别称。`worldbook_lookup` 只投影本角色当前修订中启用且标为 `known` 的书与条目，提供条目来源、修订及正文。主动与自动命中共享一次执行最多 6 个不同条目、4,000 字符的预算，每次实际模型请求还受其上下文余量约束。读到过的同一条目只占一份额度。历史工具记录保存查阅引用，正文在有效范围内按实际请求投递。[世界书匹配](../../apps/backend/src/domain/worldbook.ts) · [模型上下文](../../apps/backend/src/application/conversation/agent-context.ts)
+
 桌面入口为「角色配置 → 扩展 → 世界书」（采用「书本清单 + 轻量条目清单 + 三段式编辑弹窗」交互，支持热生效写入与单本 JSON 导入/导出）。通过世界书页面主动导入 JSON（支持 SillyTavern 独立世界书字典或数组格式、含 `character_book` 角色卡 JSON 及 Nowadays 世界书导出 JSON）只写入当前角色草稿；未明确标注知情范围的常规关键词条目默认归为“角色知道”，依赖正则、常驻或选择条件的条目保留导入但默认停用并说明原因，缺关键词、正文为空或正文超 1800 字条目跳过并在导入明细中列出。仅在尚无独立记录时，带 `character_book` 的旧角色卡兜底解析未标注条目先放作者区（`author_only`），原始卡片保留。单本世界书不设最大条目数上限（保留每角色最多 16 本、单条关键词 1–16 个且单个 ≤ 64 字、书名/标题 ≤ 80 字、正文 ≤ 1800 字），支持搜索筛选、别名、条目启停与保存冲突提示。
 
-一次主模型调用的条目使用记录带书、条目、版本、调用及触发消息标识，区分实际提供与因预算省略。对应的消息证据可以从个人记忆事件回查。条目提供给角色只说明设定可用，角色是否亲历、曾向谁讲过、某条传闻是否获证实，仍需按消息和事件证据判断。
+一次主模型调用的条目使用记录带书、条目、版本、调用及触发消息标识，区分实际提供与因预算省略。世界书使用记录接口以 `executionId` 查本次执行的去重条目，追加 `modelCallId` 可核对某次模型请求实际收到的设定。对应的消息证据可以从个人记忆事件回查。条目提供给角色只说明设定可用，角色是否亲历、曾向谁讲过、某条传闻是否获证实，仍需按消息和事件证据判断。
 
 ### 3.12 普通角色对话批次与查阅来源（DL-186）
 

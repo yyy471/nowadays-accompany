@@ -1,5 +1,9 @@
 # 当前状态与待办（2026-12-09）
 
+## 最近完成
+
+阶段补判（DL-236）与主动查证、按本次约定行动（DL-241）已通过主进程独立验收。两张原卡用配置的 Vertex Gemini 3.8 Flash 重做两次阶段情景，共 22 轮，另测了跨检索查证、按约行动、回执丢失后查证和重生成防重。桌面核对了短信与现场互认来源、立绘逐句切换和点读台词。文风记录包含 37 篇正式回复盲读、4 篇同事实回执措辞对照及冻结版本 12 篇复测。[阶段验收](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#127-阶段切换的实现与独立验收2026-12-09) · [文风实测](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#129-正式回复的文风盲读与耗时2026-12-09)
+
 ## 当前待办
 
 ### 可离线复核或核查记录
@@ -40,7 +44,7 @@
 
 三阶段对话方案已通过独立验收。上下文周期按 DL-223，缓存与工具布局按 DL-239。Vertex 实测范围包括预设、世界书、阶段推进、立绘及双渠道记忆来源。真实云端缓存命中仍需单独留证。[验收范围](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#11-rp-组合与桌面独立验收)
 
-该次冻结源码的验证结果为全仓门禁 11/11、后端 1028/1028、Electron 33/33。运行命令见[仓库协作指南](../AGENTS.md)。离线、自验、独立复核与真实服务的结论按各专项记录使用。
+最新冻结源码的验证结果为全仓门禁 11/11、后端 1,061/1,061、Electron 33/33。运行命令见[仓库协作指南](../AGENTS.md)，本次报告见[最终版本复验](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#1210-最终版本复测与门禁2026-12-09)。离线、自验、独立复核与真实服务的结论按各专项记录使用。
 
 ## 历史交接
 

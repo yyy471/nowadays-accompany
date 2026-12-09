@@ -13,6 +13,7 @@ import { createBackendApp } from "../../src/bootstrap/app.js";
 import { parseBackendConfig, rolePaths, type BackendConfig } from "../../src/bootstrap/config.js";
 
 import { EngineeringJobs } from "../../src/storage/conversation/engineering-jobs.js";
+import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
 import { RoleStorage } from "../../src/storage/core/role-storage.js";
 
 const options = { disableMemoryRuntime: true, disablePresetAssistant: true };
@@ -57,6 +58,41 @@ function cli(config: BackendConfig, command: string, ...args: string[]) {
   return spawnSync(process.execPath, ["--import", "tsx", "src/cli/role-transfer.ts",
     command, "--app-root", config.appRoot, ...args], { cwd: backend, encoding: "utf8" });
 }
+
+test("迁移保留已履约动作的原话编号、已知副作用、执行次数和真实回执", async (t) => {
+  const source = installation(t), target = installation(t);
+  const { roleId, defaultWindowId: windowId } = await createRole(source);
+  const original = RoleStorage.openExisting(rolePaths(source.dataRoot, roleId));
+  const line = "帘子拉上了，请奏第二声铃。";
+  try {
+    const business = original.business;
+    business.submitMessage(roleId, windowId, { content: line, sourcePlatform: "nowadays", submissionId: randomUUID() });
+    const conversation = new ConversationStore(business.db, roleId);
+    const started = conversation.beginExecution({ windowId })!;
+    const { executionId } = started.execution;
+    const task = business.createTask({ roleId, goal: "奏铃", initiatorExecutionId: executionId });
+    business.linkExecutionTask({ roleId, taskId: task.taskId, executionId, relation: "initiates" });
+    const { toolCall } = business.beginToolCall({ roleId, taskId: task.taskId, executionId, stepKey: "play-second",
+      toolName: "mcp_chime", args: { tone: "clear" }, effect: "action", dialogueAction: { occurrence: 2, agreementSequences: [] } });
+    business.markToolCallRunning(roleId, toolCall.toolCallId);
+    business.saveToolResult({ roleId, toolCallId: toolCall.toolCallId, status: "success", adaptedResult: "第二声铃已经响过。" });
+    conversation.commitConversation({ executionId, content: "“听见了吗？”", statePatch: {} });
+  } finally { original.close(); }
+
+  const packet = path.join(exportDir(t), "dialogue-action.json");
+  exportRoleTransfer(source, roleId, packet);
+  transfer(target, packet);
+  const imported = RoleStorage.openExisting(rolePaths(target.dataRoot, roleId));
+  try {
+    const row = imported.business.db.prepare(`SELECT tc.effect, tc.dialogue_occurrence, origin.content,
+      json_extract(tc.dialogue_source_json, '$[0].content') AS recorded, r.status, r.adapted_result_json
+      FROM tool_calls tc JOIN tool_results r USING (tool_call_id) JOIN messages origin ON origin.message_id = tc.dialogue_scope_id`
+    ).get();
+    assert.deepEqual(row, { effect: "action", dialogue_occurrence: 2, content: line, recorded: line,
+      status: "success", adapted_result_json: JSON.stringify("第二声铃已经响过。") });
+    assert.deepEqual(imported.business.db.pragma("foreign_key_check"), []);
+  } finally { imported.close(); }
+});
 
 test("本地 CLI 与正常后端争用安装锁，异常启动后释放，进程退出后可重用", async (t) => {
   const source = installation(t);

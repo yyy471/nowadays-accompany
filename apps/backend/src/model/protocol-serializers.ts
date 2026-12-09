@@ -1,6 +1,6 @@
 import {
   APPLICATION_TRIGGER_INPUT,
-  PHONE_MESSAGE_PREFIX,
+  modelMessageChannelPrefix,
   type ModelMessage,
   type ModelRequest,
   type ModelServiceConfig,
@@ -49,10 +49,13 @@ export function serializeModelRequest(
   vertexSafety?: ModelServiceConfig["vertexSafety"],
 ): string {
   const requiresChatReasoning = request.tools.length > 0 && (provider === "deepseek" || provider === "mimo");
-  const messages = request.messages.map((message): ModelMessage => {
-    if (message.role !== "tool" && message.source?.messageChannel === "phone") {
-      return { ...message, content: PHONE_MESSAGE_PREFIX + message.content };
-    }
+  const messages = request.messages.map((original): ModelMessage => {
+    const channelPrefix = modelMessageChannelPrefix(original);
+    const datePrefix = channelPrefix && original.source?.sentAt && !original.source.currentUserRequest
+      ? /^\[消息发送日 \d{4}-\d{2}-\d{2}\]\n/u.exec(original.content)?.[0] ?? "" : "";
+    const message = channelPrefix
+      ? { ...original, content: datePrefix + channelPrefix + original.content.slice(datePrefix.length) }
+      : original;
     if (message.role === "assistant" && message.continuation?.resourceId !== undefined &&
         message.continuation.resourceId !== request.resourceId) {
       const { continuation: _previous, ...text } = message;

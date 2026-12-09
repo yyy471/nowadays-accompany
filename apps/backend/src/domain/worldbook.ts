@@ -7,6 +7,10 @@ export const WORLDBOOK_TITLE_MAX = 80;
 export const WORLDBOOK_KEYWORDS_MAX = 16;
 export const WORLDBOOK_KEYWORD_MAX = 64;
 export const WORLDBOOK_CONTENT_MAX = 1800;
+export const WORLDBOOK_TURN_ENTRY_LIMIT = 6;
+export const WORLDBOOK_TURN_CHAR_LIMIT = 4000;
+export const WORLDBOOK_LOOKUP_QUERY_LIMIT = 240;
+export const WORLDBOOK_LOOKUP_TOOL = "worldbook_lookup";
 
 const text = (limit: number) => z.string().trim().min(1).max(limit);
 const entrySchema = z.object({
@@ -49,7 +53,36 @@ export interface WorldbookMatch {
 }
 export type WorldbookSelection = Omit<WorldbookMatch, "content" | "title"> & {
   status: "included" | "budget_omitted";
+  /** 在当前执行内计入预算的字符数，不写入历史使用记录。 */
+  entryChars?: number;
 };
+export const WORLDBOOK_CONTEXT_HEADING = "已知世界设定，只在合适时自然使用。原文明确的事实可以肯定地说，亲历需有经历作依据。未交代的具体规则、物件状态和他人经历保持未知，有理由推测时说出不确定。可以运用日常常识、演绎自己此刻的言行。";
+
+export function worldbookEntryKey(entry: Pick<WorldbookMatch, "revision" | "bookId" | "entryId">): string {
+  return JSON.stringify([entry.revision, entry.bookId, entry.entryId]);
+}
+
+export function worldbookResultEntry({ revision, bookId, entryId, title, content }: WorldbookMatch) {
+  return { revision, bookId, entryId, title, content };
+}
+
+export function worldbookEntryCost(match: WorldbookMatch): number {
+  return JSON.stringify(worldbookResultEntry(match)).length + 1;
+}
+
+export function* matchableWorldbookEntries(snapshot: WorldbookSnapshot): IterableIterator<WorldbookMatch & { keywords: string[] }> {
+  for (const book of snapshot.books) {
+    if (!book.enabled) continue;
+    for (const entry of book.entries) {
+      if (!entry.enabled || entry.visibility !== "known") continue;
+      yield {
+        revision: snapshot.revision, bookId: book.id, entryId: entry.id,
+        title: entry.title, content: entry.content, messageIds: [],
+        keywords: entry.keywords,
+      };
+    }
+  }
+}
 export interface WorldbookImportNoticeItem {
   title: string;
   reason: string;
@@ -426,26 +459,39 @@ function containsKeyword(value: string, keyword: string): boolean {
 
 /** 仅本次真实输入或正在执行的目标能触发设定。过去的回复和条目正文均不参与递归匹配。 */
 export function matchWorldbooks(snapshot: WorldbookSnapshot, sources: { id?: string; text: string }[]): WorldbookMatch[] {
+  return findWorldbookMatches(snapshot, sources, false);
+}
+
+/** 主动查阅使用关键词别称，也可用原话中找到的实体名匹配条目标题。 */
+export function lookupWorldbooks(snapshot: WorldbookSnapshot, query: string): WorldbookMatch[] {
+  const text = query.trim();
+  if (text.length === 0 || text.length > WORLDBOOK_LOOKUP_QUERY_LIMIT) return [];
+  return findWorldbookMatches(snapshot, [{ text }], true);
+}
+
+function findWorldbookMatches(
+  snapshot: WorldbookSnapshot,
+  sources: { id?: string; text: string }[],
+  includeTitle: boolean,
+): WorldbookMatch[] {
   const inputs = sources.filter(source => source.text).map(source => ({ ...source, text: normalize(source.text) }));
   const matches: { match: WorldbookMatch; specificity: number }[] = [];
-  for (const book of snapshot.books) {
-    if (!book.enabled) continue;
-    for (const entry of book.entries) {
-      if (!entry.enabled || entry.visibility !== "known") continue;
-      let specificity = 0;
-      const messageIds = new Set<string>();
-      for (const keyword of new Set(entry.keywords.map(normalize))) {
-        for (const source of inputs) {
-          if (!containsKeyword(source.text, keyword)) continue;
-          specificity = Math.max(specificity, keyword.length);
-          if (source.id !== undefined) messageIds.add(source.id);
-        }
+  for (const { keywords, ...entry } of matchableWorldbookEntries(snapshot)) {
+    let specificity = 0;
+    const messageIds = new Set<string>();
+    const title = includeTitle ? normalize(entry.title) : "";
+    for (const keyword of new Set((title ? [...keywords, title] : keywords).map(normalize))) {
+      for (const source of inputs) {
+        if (!containsKeyword(source.text, keyword)) continue;
+        specificity = Math.max(specificity, keyword.length);
+        if (source.id !== undefined) messageIds.add(source.id);
       }
-      if (specificity > 0) matches.push({ specificity, match: {
-        revision: snapshot.revision, bookId: book.id, entryId: entry.id, title: entry.title,
-        content: entry.content, messageIds: [...messageIds],
-      } });
     }
+    if (title && specificity === 0) {
+      const query = inputs[0]?.text ?? "";
+      if (query.length >= (/\p{Script=Han}/u.test(query) ? 2 : 3) && containsKeyword(title, query)) specificity = query.length;
+    }
+    if (specificity > 0) matches.push({ specificity, match: { ...entry, messageIds: [...messageIds] } });
   }
   return matches.sort((a, b) => b.specificity - a.specificity).map(item => item.match);
 }

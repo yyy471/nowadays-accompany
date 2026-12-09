@@ -66,6 +66,16 @@ export const BUSINESS_COLUMNS: readonly RequiredColumns[] = [
     ],
   },
   {
+    table: "window_stage_verification_scopes",
+    columns: ["window_id", "evidence_version", "stage_entry_id", "stage_entered_after_sequence"],
+  },
+  {
+    table: "stage_verification_candidates",
+    columns: ["anchor_message_id", "window_id", "execution_id", "role_id", "dialogue_mode", "from_stage_id",
+      "card_revision", "stage_entry_id", "proposal_json", "status", "evidence_version", "attempt_count",
+      "rule_ids_json", "applied_rule_id", "evidence_message_ids_json", "updated_at"],
+  },
+  {
     table: "executions",
     columns: ["decision_round", "superseded_by_execution_id", "task_decision_json", "dialogue_mode", "story_intent_id", "dialogue_preset_version"],
   },
@@ -190,6 +200,10 @@ export const BUSINESS_COLUMNS: readonly RequiredColumns[] = [
   {
     table: "memory_recalls",
     columns: ["execution_id", "record_type", "record_id"],
+  },
+  {
+    table: "tool_calls",
+    columns: ["effect", "dialogue_scope_id", "dialogue_occurrence", "dialogue_source_json"],
   },
   {
     table: "tool_results",
@@ -342,6 +356,14 @@ export const BUSINESS_COLUMNS: readonly RequiredColumns[] = [
 ];
 
 export const BUSINESS_INDEXES: readonly RequiredIndex[] = [
+  {
+    name: "idx_tool_calls_dialogue_action",
+    table: "tool_calls",
+    columns: ["dialogue_scope_id", "tool_name", "dialogue_occurrence", "args_json"],
+    unique: true,
+    partial: true,
+    predicate: "dialogue_scope_id IS NOT NULL",
+  },
   { name: "engineering_jobs_task", table: "engineering_jobs", columns: ["task_id","status"], unique: false, partial: false },
   { name: "idx_worldbook_usage_execution", table: "worldbook_usage",
     columns: ["role_id", "execution_id"], unique: false, partial: false },
@@ -601,6 +623,14 @@ export const BUSINESS_INDEXES: readonly RequiredIndex[] = [
     columns: ["window_id", "sequence"],
     unique: false,
     partial: false,
+  },
+  {
+    name: "idx_stage_verification_pending",
+    table: "stage_verification_candidates",
+    columns: ["role_id", "window_id"],
+    unique: false,
+    partial: true,
+    predicate: "status IN ('pending', 'running', 'retry')",
   },
   {
     name: "idx_message_references_source_ordinal",

@@ -1,6 +1,6 @@
 import type Database from "better-sqlite3";
 import { AppError } from "../../domain/errors.js";
-import { embeddedWorldbook, type Worldbook, type WorldbookSelection, type WorldbookSnapshot } from "../../domain/worldbook.js";
+import { embeddedWorldbook, worldbookEntryKey, type Worldbook, type WorldbookSelection, type WorldbookSnapshot } from "../../domain/worldbook.js";
 
 export function readWorldbooks(db: Database.Database, roleId: string): WorldbookSnapshot {
   const row = db.prepare("SELECT revision, books_json FROM role_worldbooks WHERE role_id = ?").get(roleId) as
@@ -18,6 +18,14 @@ export function readWorldbooks(db: Database.Database, roleId: string): Worldbook
     if (book) return { revision: card.revision, books: [book] };
   }
   return { revision: 0, books: [] };
+}
+
+/** 用于一轮内核对授权修订，不必重复解析正文。 */
+export function isWorldbookRevisionCurrent(db: Database.Database, roleId: string, revision: number): boolean {
+  const row = db.prepare(`SELECT role_worldbooks.revision AS revision, roles.definition_revision AS definitionRevision
+    FROM roles LEFT JOIN role_worldbooks USING (role_id) WHERE roles.role_id = ?`).get(roleId) as
+    { revision: number | null; definitionRevision: number } | undefined;
+  return row !== undefined && (row.revision ?? row.definitionRevision) === revision;
 }
 
 export function replaceWorldbooks(db: Database.Database, roleId: string, expectedRevision: number, books: Worldbook[]): WorldbookSnapshot {
@@ -49,12 +57,20 @@ export function recordWorldbookUsage(db: Database.Database, input: {
   })();
 }
 
-export function readWorldbookUsage(db: Database.Database, roleId: string, executionId: string) {
+export function readWorldbookUsage(db: Database.Database, roleId: string, executionId: string, modelCallId?: string) {
   const rows = db.prepare(`SELECT model_call_id AS modelCallId, execution_id AS executionId, revision,
     book_id AS bookId, entry_id AS entryId, status, matched_message_ids_json AS messageIdsJson
-    FROM worldbook_usage WHERE role_id = ? AND execution_id = ? ORDER BY rowid`).all(roleId, executionId) as
-    (Omit<WorldbookSelection, "messageIds"> & { executionId: string; modelCallId: string; messageIdsJson: string })[];
-  return rows.map(({ messageIdsJson, ...row }) => ({ ...row, messageIds: JSON.parse(messageIdsJson) as string[] }));
+    FROM worldbook_usage WHERE role_id = @roleId AND execution_id = @executionId
+      AND (@modelCallId IS NULL OR model_call_id = @modelCallId) ORDER BY rowid`).all({
+    roleId, executionId, modelCallId: modelCallId ?? null,
+  }) as (Omit<WorldbookSelection, "messageIds" | "entryChars"> & { executionId: string; modelCallId: string; messageIdsJson: string })[];
+  const seen = new Set<string>();
+  return rows.flatMap(({ messageIdsJson, ...row }) => {
+    const key = `${worldbookEntryKey(row)}:${row.status}`;
+    if (modelCallId === undefined && seen.has(key)) return [];
+    seen.add(key);
+    return [{ ...row, messageIds: JSON.parse(messageIdsJson) as string[] }];
+  });
 }
 
 export interface EventWorldbookReference { bookId: string; entryId: string; revision: number; evidenceId: string }

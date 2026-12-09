@@ -39,6 +39,7 @@ import type {
 } from "./message-attachment-service.js";
 import { DEFAULT_WEB_PAGE_CHARS, extractMcpWebFragments, webPageUrl, type WebReadingRequest } from "../../domain/web-reading.js";
 import { listWebReadingPositions, webSourceLocations } from "../../storage/conversation/web-reading.js";
+import { WORLDBOOK_LOOKUP_QUERY_LIMIT, WORLDBOOK_LOOKUP_TOOL } from "../../domain/worldbook.js";
 
 export interface AgentToolCatalog {
   tools: ConversationTool[];
@@ -69,6 +70,34 @@ export interface LoadAgentToolsInput {
 }
 
 const TOOL_RESULT_LIMIT = 8000;
+
+export function worldbookLookupTool(binding: {
+  roleId: string;
+  executionId: string;
+  revision: number;
+}): ConversationTool {
+  return {
+    name: WORLDBOOK_LOOKUP_TOOL,
+    source: "memory",
+    effect: "read",
+    description: "按实体名或别称查角色知道的世界设定。可使用原话和记忆中找到的名称。返回来源与正文；没有结果时按未知处理。",
+    inputSchema: {
+      type: "object", additionalProperties: false, required: ["query"],
+      properties: { query: { type: "string", minLength: 1, maxLength: WORLDBOOK_LOOKUP_QUERY_LIMIT } },
+    },
+    execute(args, context) {
+      return runTool(async () => {
+        context.checkDispatch?.();
+        if (context.roleId !== binding.roleId || context.executionId !== binding.executionId ||
+            typeof args.query !== "string" || !args.query.trim() || args.query.trim().length > WORLDBOOK_LOOKUP_QUERY_LIMIT) {
+          return failedOutcome("INVALID_TOOL_ARGUMENTS", "请提供本轮要查阅的实体名或别称");
+        }
+        // 图检查点与历史回执只留引用。正文随当前调用按知情范围和真实出站预算投影。
+        return { status: "success", adaptedResult: { kind: WORLDBOOK_LOOKUP_TOOL, revision: binding.revision } };
+      });
+    },
+  };
+}
 
 export async function loadAgentTools(
   input: LoadAgentToolsInput,
@@ -361,9 +390,7 @@ function memoryQueryTool(
   return {
     name: "memory_query",
     source: "memory",
-    description: allowsAll
-      ? "查记忆/日记(search/event/evidence/summary/summary_evidence/diary)。"
-      : "查记忆(search/event/evidence)。",
+    description: allowsAll ? "检索记忆，查阅事件、证据、日摘要和日记。" : "检索并查阅事件与证据。",
     inputSchema: {
       type: "object",
       properties: {
@@ -462,7 +489,7 @@ function memoryQueryTool(
             return failedOutcome("INVALID_TOOL_ARGUMENTS", "memory_query(evidence) 需要 evidenceId");
           }
           try {
-            const evidence = memory.getEvidence(roleId, evidenceId);
+            const evidence = memory.getEvidence(roleId, evidenceId, { visibleMessagesOnly: true });
             return {
               status: "success",
               rawResponse: { action: "evidence", ...evidence },
@@ -503,6 +530,7 @@ function memoryQueryTool(
           const limit = integerArg(args, "limit");
           try {
             const items = memory.getSummaryEvidence(roleId, summaryId, {
+              visibleMessagesOnly: true,
               ...(windowId === null ? {} : { windowId }),
               ...(fromSequence === null ? {} : { fromSequence }),
               ...(toSequence === null ? {} : { toSequence }),
@@ -632,8 +660,7 @@ function memoryWriteTool(
   return {
     name: "memory_write",
     source: "memory",
-    description:
-      "写日记(diary:create/append/rewrite)或按expectedVersion纠错事件/日摘要。",
+    description: "写日记，或按 expectedVersion 纠正事件和日摘要。",
     inputSchema: {
       type: "object",
       properties: {
@@ -1090,6 +1117,7 @@ function skillRunTool(
   return {
     name: "skill_run",
     source: "skill",
+    effect: "action",
     recorded: true,
     description:
       "运行已启用 Skill 包内的脚本。脚本以 Skill 目录为工作目录（可用相对路径访问随包资源），NOWADAYS_WORKSPACE 指向角色工作空间；实际输出与失败状态会进入工具调用记录。读取脚本正文请用 skill_read。",
@@ -1395,7 +1423,7 @@ function toolReconcileTool(
     name: "tool_reconcile",
     source: "memory",
     description:
-      "按 toolCallId 补录未知工具调用的核查结果（仅取得明确证据时调用）。",
+      "补录未知操作。toolCallId 填原回执或调用编号，或本任务唯一完整工具名。履约须填同任务后续成功只读核查编号（verifiedByToolCallId）。回执编号见 receipt.toolCallId，observation 写核查事实。",
     inputSchema: {
       type: "object",
       properties: {
@@ -1409,13 +1437,13 @@ function toolReconcileTool(
     },
     async execute(args, context) {
       return runTool(async () => {
-        const toolCallId = stringArg(args, "toolCallId");
+        const target = stringArg(args, "toolCallId");
         const status =
           args.status === "success" || args.status === "failed"
             ? args.status
             : null;
         const observation = stringArg(args, "observation");
-        if (toolCallId === null || status === null || observation === null) {
+        if (target === null || status === null || observation === null) {
           return failedOutcome(
             "INVALID_TOOL_ARGUMENTS",
             "tool_reconcile 需要 toolCallId、status 和 observation",
@@ -1428,50 +1456,51 @@ function toolReconcileTool(
           );
         }
         const verifiedBy = stringArg(args, "verifiedByToolCallId");
-        let resolvedVerifiedBy: string | null = null;
-        if (verifiedBy !== null) {
-          // 模型看到的是提供方 wire id，核查关联需要同一执行内的业务调用编号。
-          resolvedVerifiedBy = roleAccess.withStore(roleId, (storage) =>
-            storage.business.resolveToolCallReference({
-              roleId,
-              executionId: context.executionId,
-              reference: verifiedBy,
-            }),
-          );
-          if (resolvedVerifiedBy === null) {
-            return failedOutcome(
-              "VERIFIED_BY_CALL_NOT_FOUND",
-              `用于核查的调用 ${verifiedBy} 不存在`,
-            );
+        return roleAccess.withStore(roleId, ({ business }) => business.db.transaction(() => {
+          const scope = { roleId, executionId: context.executionId, taskId: context.taskId };
+          const toolCallId = business.resolveToolReconciliationReference({ ...scope, reference: target, purpose: "target" });
+          const original = toolCallId === null ? null : business.getToolReconciliationSource(roleId, toolCallId);
+          if (toolCallId === null || original === null) {
+            return failedOutcome("TOOL_CALL_NOT_FOUND", "无法唯一定位要核查的原调用，请使用原回执编号。");
           }
-        }
-        const adaptedResult = {
-          observation,
-          ...(resolvedVerifiedBy === null
-            ? {}
-            : { verifiedByToolCallId: resolvedVerifiedBy }),
-          ...(args.result === undefined ? {} : { result: args.result }),
-        };
-        const saved = roleAccess.withStore(roleId, (storage) =>
-          storage.business.saveToolResult({
+          const resolvedVerifiedBy = verifiedBy === null ? null : business.resolveToolReconciliationReference({
+            ...scope, reference: verifiedBy, purpose: "verification",
+          });
+          if (verifiedBy !== null && resolvedVerifiedBy === null) {
+            return failedOutcome("VERIFIED_BY_CALL_NOT_FOUND", "无法唯一定位核查调用，请使用核查回执编号。");
+          }
+          const checker = resolvedVerifiedBy === null ? null : business.getToolReconciliationSource(roleId, resolvedVerifiedBy);
+          const verification = checker && resolvedVerifiedBy ? business.getToolResult(roleId, resolvedVerifiedBy) : null;
+          if ((resolvedVerifiedBy !== null && (checker === null || checker.taskId !== original.taskId ||
+              checker.order <= original.order || verification?.status !== "success")) ||
+              (original.tracked && (checker?.effect !== "read" || verification?.adaptedResult == null))) {
+            return failedOutcome("VERIFIED_RECEIPT_REQUIRED", "请引用原任务中后续成功取得的只读核查回执，原调用结果仍待确认。");
+          }
+          const adaptedResult = {
+            observation,
+            ...(verification === null ? {} : { verifiedByToolCallId: resolvedVerifiedBy,
+              verificationReceipt: verification.adaptedResult }),
+            ...(args.result === undefined ? {} : { result: args.result }),
+          };
+          const saved = business.saveToolResult({
             roleId,
             toolCallId,
             status,
             adaptedResult,
             reconciledByCallId: resolvedVerifiedBy,
             requireReconciledFromUnknown: true,
-          }),
-        );
-        return {
-          status: "success",
-          rawResponse: saved,
-          adaptedResult: {
-            toolCallId,
-            status: saved.result.status,
-            reconciled: !saved.duplicate,
-            reconciledAt: saved.result.reconciledAt,
-          },
-        };
+          });
+          return {
+            status: "success" as const,
+            rawResponse: saved,
+            adaptedResult: {
+              toolCallId,
+              status: saved.result.status,
+              reconciled: !saved.duplicate,
+              reconciledAt: saved.result.reconciledAt,
+            },
+          };
+        })());
       });
     },
   };
@@ -1520,7 +1549,7 @@ class McpConnectionPool {
     const fingerprint = mcpConfigFingerprint(config);
     let entry =
       this.entries.find((candidate) => !candidate.retired) ?? null;
-    if (entry === null || entry.fingerprint !== fingerprint) {
+    if (entry === null || entry.fingerprint !== fingerprint || !entry.client.connected) {
       if (entry !== null) {
         this.retire(entry);
       }
@@ -1534,6 +1563,10 @@ class McpConnectionPool {
         retired: false,
         closing: null,
       };
+      if (this.closed) {
+        await this.closeEntry(entry);
+        throw new AppError(409, "MCP_CHAIN_CLOSED", "MCP 连接已随任务链释放");
+      }
       this.entries.push(entry);
     }
     const acquired = entry;
@@ -1547,7 +1580,9 @@ class McpConnectionPool {
         }
         released = true;
         acquired.active -= 1;
-        if (acquired.retired && acquired.active === 0) {
+        if (!acquired.client.connected) {
+          this.retire(acquired);
+        } else if (acquired.retired && acquired.active === 0) {
           void this.closeEntry(acquired);
         }
       },
@@ -1592,6 +1627,7 @@ function mcpTool(
   return {
     name: exposedName,
     source: "mcp",
+    ...(info.readOnlyHint === undefined ? {} : { effect: info.readOnlyHint ? "read" as const : "action" as const }),
     description:
       info.description.length > 0
         ? `[${resourceName}] ${info.description}`
@@ -1644,6 +1680,7 @@ function mcpTool(
           (error.code === "MCP_CONFIG_INVALID" ||
             error.code === "MCP_CHAIN_CLOSED")
         ) {
+          if (error.code === "MCP_CHAIN_CLOSED") context.checkDispatch?.();
           return failedOutcome(error.code, error.message);
         }
         const code =
@@ -1840,8 +1877,7 @@ function attachmentInspectTool(
   return {
     name: "attachment_inspect",
     source: "memory",
-    description:
-      "检索(search:query)或分段精读(read:page/startLine..endLine/startRow..endRow)文档附件。",
+    description: "查文档附件：search 用 query，read 按页、文本行或表格行读取。",
     inputSchema: {
       type: "object",
       properties: {
@@ -1927,6 +1963,7 @@ function deliverFileTool(
   return {
     name: "deliver_file",
     source: "memory",
+    effect: "action",
     description: "将工作空间已保存文件作为本轮回复附件交付用户。",
     inputSchema: {
       type: "object",

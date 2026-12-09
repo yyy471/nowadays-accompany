@@ -119,8 +119,8 @@ export class RoleService {
     return this.access.withStore(roleId, storage => replaceWorldbooks(storage.business.db, roleId, expectedRevision, books));
   }
 
-  getWorldbookUsage(roleId: string, executionId: string) {
-    return this.access.withStore(roleId, storage => readWorldbookUsage(storage.business.db, roleId, executionId));
+  getWorldbookUsage(roleId: string, executionId: string, modelCallId?: string) {
+    return this.access.withStore(roleId, storage => readWorldbookUsage(storage.business.db, roleId, executionId, modelCallId));
   }
 
   createRole(

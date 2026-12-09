@@ -1,8 +1,38 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
+import Database from "better-sqlite3";
+import { createBackendApp, type BackendApp } from "../../src/bootstrap/app.js";
+import { isRelevantStageEvidence, readConfirmedReceipts } from "../../src/application/conversation/stage-verification-evidence.js";
+import type { ModelPort } from "../../src/domain/model.js";
+import type { StageTransitionRule } from "../../src/domain/stage-card.js";
+import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
 import { SceneLedgerStore } from "../../src/storage/conversation/scene-ledger-store.js";
-import { createFixtureWithModel, deferred, withStorage } from "../fixtures/conversation-fixture.js";
+import { StageVerificationStore } from "../../src/storage/conversation/stage-verification-store.js";
+import { addBinding, createFixtureWithModel, deferred, type Fixture, withStorage } from "../fixtures/conversation-fixture.js";
+
+function verdict(prompt: string, approved: boolean, ruleId = "rule-1"): string {
+  const sequence = Number(prompt.match(/#(\d+) 用户："/u)?.[1]);
+  return JSON.stringify(approved ? { approved, ruleId, evidenceSequences: [sequence] } : { approved });
+}
+
+function configureStageCard({ app, roleId, windowId }: Fixture, transitions: StageTransitionRule[]): void {
+  app.services.roles.updateDefinition(roleId, {
+    definition: { text: "书店角色", payload: {
+      stageCardSet: {
+        spec: "nowadays.stage-card-bundle/v1", name: "书店角色", defaultStageId: "closed",
+        stages: [
+          { stageId: "closed", title: "等待", order: 1, profile: "站在柜台前。", transitions },
+          { stageId: "open", title: "完成", order: 2, profile: "继续当前活动。" },
+        ],
+      },
+    } },
+  });
+  app.conversation.setWindowStage(roleId, windowId, { stageId: "closed" });
+}
 
 for (const phoneConfirms of [false, true]) {
   test(`1.B 在同窗短信后重判现场流转${phoneConfirms ? "并保留现场锚" : "且识别短信撤回"}`, { timeout: 15_000 }, async () => {
@@ -18,7 +48,7 @@ for (const phoneConfirms of [false, true]) {
             await release.promise;
           }
           const hasWithdrawal = evidenceRequests.at(-1)?.includes("并没有当面交出");
-          yield { type: "text_delta", text: JSON.stringify({ approved: !hasWithdrawal, reason: hasWithdrawal ? "短信撤回现场提名" : "现场证据满足条件" }) };
+          yield { type: "text_delta", text: verdict(evidenceRequests.at(-1)!, !hasWithdrawal) };
         } else {
           yield { type: "text_delta", text: '“收到了，我在这里把信封打开。”\n[[nd:scene]]{"stageProposal":{"to":"open","evidence":"用户在柜台当面递出了纸质信封"}}[[/nd:scene]]' };
         }
@@ -27,23 +57,9 @@ for (const phoneConfirms of [false, true]) {
     });
     try {
       const { app, roleId, windowId } = fixture;
-      app.services.roles.updateDefinition(roleId, {
-        definition: {
-          text: "书店角色",
-          payload: {
-            stageCardSet: {
-              spec: "nowadays.stage-card-bundle/v1", name: "书店角色", defaultStageId: "closed",
-              stages: [
-                { stageId: "closed", title: "未开封", order: 1, profile: "站在柜台前。", transitions: [
-                  { toStageId: "open", trigger: "用户已当面在柜台递出纸质信封。", exclude: "仅在短信转述或撤回。"},
-                ] },
-                { stageId: "open", title: "已开封", order: 2, profile: "拿着已打开的信封。" },
-              ],
-            },
-          },
-        },
-      });
-      app.conversation.setWindowStage(roleId, windowId, { stageId: "closed" });
+      configureStageCard(fixture, [
+        { toStageId: "open", trigger: "用户已当面在柜台递出纸质信封。", exclude: "仅在短信转述或撤回。" },
+      ]);
       app.conversation.submitMessage(roleId, windowId, {
         content: "我在柜台当面递出纸质信封。", channel: "scene", sourcePlatform: "nowadays", submissionId: randomUUID(),
       });
@@ -86,3 +102,378 @@ for (const phoneConfirms of [false, true]) {
     }
   });
 }
+
+test("1.B 原裁决通过前重新读取尚未得到回复的用户更正", { timeout: 15_000 }, async () => {
+  const entered = deferred<void>();
+  const releaseVerifier = deferred<void>();
+  const phoneEntered = deferred<void>();
+  const releasePhone = deferred<void>();
+  const rechecked = deferred<void>();
+  const reviews: string[] = [];
+  let dialogueCalls = 0;
+  const fixture = createFixtureWithModel({
+    async *stream(request) {
+      if (request.system.includes("严格复核器（Verifier）")) {
+        const prompt = String(request.messages[0]?.content);
+        reviews.push(prompt);
+        if (reviews.length === 1) {
+          entered.resolve();
+          await releaseVerifier.promise;
+        } else {
+          assert.match(prompt, /用户\[短信\]："刚才我没把信封给你。"/u);
+          assert.doesNotMatch(prompt, /角色\[短信\]/u);
+          rechecked.resolve();
+        }
+        yield { type: "text_delta", text: verdict(prompt, reviews.length === 1) };
+      } else {
+        if (++dialogueCalls === 2) {
+          phoneEntered.resolve();
+          await releasePhone.promise;
+        }
+        yield { type: "text_delta", text: "“听到了。”" };
+      }
+      yield { type: "completed", stopReason: "stop" };
+    },
+  });
+  try {
+    configureStageCard(fixture, [{ toStageId: "open", trigger: "当面交出信封" }]);
+    const { app, roleId, windowId } = fixture;
+    app.conversation.submitMessage(roleId, windowId, {
+      content: "我把牛皮纸袋放进了你手里。", channel: "scene", sourcePlatform: "nowadays", submissionId: randomUUID(),
+    });
+    await entered.promise;
+    app.conversation.submitMessage(roleId, windowId, {
+      content: "刚才我没把信封给你。", channel: "phone", sourcePlatform: "nowadays", submissionId: randomUUID(),
+    });
+    await phoneEntered.promise;
+    releaseVerifier.resolve();
+    await rechecked.promise;
+    assert.equal(app.conversation.getWindowSceneState(roleId, windowId).state.progression?.currentStageId, "closed");
+    releasePhone.resolve();
+    await app.conversation.waitForQuiescent(roleId);
+    assert.equal(app.conversation.getWindowSceneState(roleId, windowId).state.progression?.currentStageId, "closed");
+  } finally {
+    releaseVerifier.resolve();
+    releasePhone.resolve();
+    await fixture.close();
+  }
+});
+
+test("1.B 保留同目标独立排除条件，技术重试拒绝越界证据并保存具体规则", { timeout: 15_000 }, async () => {
+  const requests: string[] = [];
+  const fixture = createFixtureWithModel({
+    async *stream(request) {
+      if (request.system.includes("严格复核器（Verifier）")) {
+        const prompt = String(request.messages[0]?.content);
+        requests.push(prompt);
+        const text = requests.length === 1
+          ? JSON.stringify({ approved: true, ruleId: "rule-2", evidenceSequences: [999_999] })
+          : verdict(prompt, true, "rule-2");
+        yield { type: "text_delta", text };
+      } else {
+        yield { type: "text_delta", text: "“我在这里等你。”" };
+      }
+      yield { type: "completed", stopReason: "stop" };
+    },
+  });
+  try {
+    configureStageCard(fixture, [
+      { toStageId: "open", trigger: "交出红色信封", exclude: "蓝色信封" },
+      { toStageId: "open", trigger: "交出蓝色信封", exclude: "仅口头答应" },
+    ]);
+    const { app, roleId, windowId } = fixture;
+    const { message } = app.conversation.submitMessage(roleId, windowId, {
+      content: "我把蓝色信封塞进你手里。", channel: "scene", sourcePlatform: "nowadays", submissionId: randomUUID(),
+    });
+    await app.conversation.waitForQuiescent(roleId);
+    assert.equal(requests.length, 2);
+    const rules = requests[0]!.split("\n").filter((line) => line.startsWith("{")).map((line) => JSON.parse(line));
+    assert.equal(rules.find((rule) => rule.ruleId === "rule-1")?.exclude, "蓝色信封");
+    assert.equal(rules.find((rule) => rule.ruleId === "rule-2")?.exclude, "仅口头答应");
+    const scene = app.conversation.getWindowSceneState(roleId, windowId);
+    assert.equal(scene.state.progression?.currentStageId, "open");
+    assert.ok(scene.lastMessageId);
+    withStorage(fixture, ({ business }) => {
+      const row = business.db.prepare(`SELECT applied_rule_id, evidence_message_ids_json
+        FROM stage_verification_candidates WHERE anchor_message_id = ?`).get(scene.lastMessageId) as
+        { applied_rule_id: string; evidence_message_ids_json: string };
+      assert.equal(row.applied_rule_id, "rule-2");
+      assert.deepEqual(JSON.parse(row.evidence_message_ids_json), [message.messageId]);
+    });
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("1.B 无提名时按不同的照拂经历补判，闲聊期间不发请求", { timeout: 15_000 }, async () => {
+  const reviews: string[] = [];
+  const fixture = createFixtureWithModel({
+    async *stream(request) {
+      if (request.system.includes("严格复核器（Verifier）")) {
+        const prompt = String(request.messages[0]?.content);
+        reviews.push(prompt);
+        const separateMoments = [
+          /#(\d+) 用户："我给你留了一盏灯。"/u,
+          /#(\d+) 用户："我把大衣轻轻盖到你膝上。"/u,
+        ].map((pattern) => Number(prompt.match(pattern)?.[1]));
+        const approved = separateMoments.every(Number.isSafeInteger);
+        yield { type: "text_delta", text: JSON.stringify(approved
+          ? { approved, ruleId: "rule-1", evidenceSequences: separateMoments } : { approved }) };
+      } else {
+        yield { type: "text_delta", text: "“我记住了。”" };
+      }
+      yield { type: "completed", stopReason: "stop" };
+    },
+  });
+  try {
+    configureStageCard(fixture, [{
+      toStageId: "open", trigger: "用户多次照拂角色，角色已知情并接受。", exclude: "转述同一次互动。",
+    }]);
+    const { app, roleId, windowId } = fixture;
+    const say = async (content: string) => {
+      app.conversation.submitMessage(roleId, windowId, {
+        content, sourcePlatform: "nowadays", submissionId: randomUUID(),
+      });
+      await app.conversation.waitForQuiescent(roleId);
+    };
+    await say("我给你留了一盏灯。");
+    assert.equal(reviews.length, 1);
+    assert.equal(app.conversation.getWindowSceneState(roleId, windowId).state.progression?.currentStageId, "closed");
+    await say("我说过的是同一件事，就是那次留灯。");
+    assert.equal(app.conversation.getWindowSceneState(roleId, windowId).state.progression?.currentStageId, "closed");
+    const countAfterRetelling = reviews.length;
+    for (let i = 0; i < 6; i += 1) await say("今天的天色很好。");
+    assert.equal(reviews.length, countAfterRetelling);
+    await say("我把大衣轻轻盖到你膝上。");
+    assert.equal(reviews.length, countAfterRetelling + 1);
+    assert.match(reviews.at(-1)!, /\[较早回溯\]\n#\d+ 用户："我给你留了一盏灯。"/u);
+    assert.equal(app.conversation.getWindowSceneState(roleId, windowId).state.progression?.currentStageId, "open");
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("1.B 启动恢复已提交的现场候选且下次启动不会重复复核", { timeout: 15_000 }, async () => {
+  const entered = deferred<void>();
+  const reviews: string[] = [];
+  const model: ModelPort = {
+    async *stream(request) {
+      if (request.system.includes("严格复核器（Verifier）")) {
+        const prompt = String(request.messages[0]?.content);
+        reviews.push(prompt);
+        if (reviews.length === 1) {
+          entered.resolve();
+          await new Promise<void>((resolve) => {
+            if (request.signal?.aborted) resolve();
+            else request.signal?.addEventListener("abort", () => resolve(), { once: true });
+          });
+          return;
+        }
+        yield { type: "text_delta", text: verdict(prompt, true) };
+      } else {
+        yield { type: "text_delta", text: "“这里已经看不到山脚了。”" };
+      }
+      yield { type: "completed", stopReason: "stop" };
+    },
+  };
+  const fixture = createFixtureWithModel(model);
+  let restarted: BackendApp | undefined;
+  try {
+    configureStageCard(fixture, [{ toStageId: "open", trigger: "等到用户登顶" }]);
+    const { app, roleId, windowId } = fixture;
+    app.conversation.submitMessage(roleId, windowId, {
+      content: "我已经登顶了。", sourcePlatform: "nowadays", submissionId: randomUUID(),
+    });
+    await entered.promise;
+    const { lastMessageId } = app.conversation.getWindowSceneState(roleId, windowId);
+    assert.ok(lastMessageId);
+    await app.close();
+
+    const reopen = () => createBackendApp(app.config, {
+      modelPortFactory: () => model, disableMemoryRuntime: true, disablePresetAssistant: true,
+    });
+    restarted = reopen();
+    await restarted.conversation.waitForQuiescent(roleId);
+    assert.equal(restarted.conversation.getWindowSceneState(roleId, windowId).state.progression?.currentStageId, "open");
+    assert.equal(reviews.length, 2);
+    await restarted.close();
+
+    restarted = reopen();
+    await restarted.conversation.waitForQuiescent(roleId);
+    assert.equal(reviews.length, 2);
+    withStorage({ ...fixture, app: restarted }, ({ business }) => {
+      assert.equal(new StageVerificationStore(business.db, roleId).get(lastMessageId)?.status, "applied");
+    });
+  } finally {
+    await restarted?.close();
+    await fixture.close();
+  }
+});
+
+test("恢复同一轮工具续写时沿用实际用卡，快照保留当前账本阶段", { timeout: 15_000 }, async () => {
+  const seen: string[] = [];
+  const model: ModelPort = {
+    async *stream(request) {
+      seen.push(request.system);
+      yield { type: "text_delta", text: "“工具结果已收到，我还在柜台。”" };
+      yield { type: "completed", stopReason: "stop" };
+    },
+  };
+  const fixture = createFixtureWithModel(model);
+  let restarted: BackendApp | undefined;
+  try {
+    configureStageCard(fixture, [{ toStageId: "open", trigger: "正式完成交接。" }]);
+    const { app, roleId, windowId } = fixture;
+    const executionId = withStorage(fixture, (storage) => {
+      const ledger = new SceneLedgerStore(storage.business.db, roleId);
+      const before = ledger.getWindowState(windowId, "chat");
+      const cardRevision = storage.business.getRole(roleId).definitionRevision;
+      const now = new Date().toISOString();
+      storage.business.submitMessage(roleId, windowId, {
+        content: "帮我核对一下。", sourcePlatform: "nowadays", submissionId: randomUUID(),
+      }, now);
+      const begun = new ConversationStore(storage.business.db, roleId).beginExecution({ windowId, now });
+      assert.ok(begun);
+      const executionId = begun.execution.executionId;
+      storage.checkpoint.saveCheckpoint(2, "model", {
+        executionId, roleId, windowId, round: 1,
+        messages: [
+          { role: "user", content: "帮我核对一下。", source: { currentUserRequest: true } },
+          { role: "assistant", content: "", toolCalls: [{ callId: "old-read", name: "wardrobe_list", arguments: {} }] },
+          { role: "tool", toolCallId: "old-read", toolName: "wardrobe_list", content: '{"status":"success","result":{"items":[]}}' },
+        ],
+        text: "", lastRoundEchoOnly: false, pendingCalls: [], statePatch: {}, rounds: [],
+        taskAction: null, taskId: null, modelCallId: null, wireMapping: {}, stopKind: null,
+        successfulToolCalls: 0, progressNotes: 0,
+        replyStage: { stageId: "closed", stageEntryId: before.stageEntryId, cardRevision, sceneState: before.state },
+      }, now);
+      ledger.setWindowStage({ windowId, dialogueMode: "chat", currentStageId: "open", lastTransitionMessageId: null, now });
+      return executionId;
+    });
+    await app.close();
+    restarted = createBackendApp(app.config, {
+      modelPortFactory: () => model, disableMemoryRuntime: true, disablePresetAssistant: true,
+    });
+    await restarted.conversation.waitForQuiescent(roleId);
+    assert.equal(seen.length, 1);
+    assert.match(seen[0]!, /站在柜台前/u);
+    assert.doesNotMatch(seen[0]!, /继续当前活动/u);
+    const scene = restarted.conversation.getWindowSceneState(roleId, windowId);
+    assert.equal(scene.state.progression?.currentStageId, "open");
+    assert.ok(scene.lastMessageId);
+    withStorage({ ...fixture, app: restarted }, ({ business }) => {
+      const snapshot = new SceneLedgerStore(business.db, roleId).getMessageSnapshot(scene.lastMessageId!);
+      assert.equal(snapshot?.replyStageId, "closed");
+      assert.equal(snapshot?.snapshot.progression?.currentStageId, "open");
+      assert.equal(new StageVerificationStore(business.db, roleId).get(scene.lastMessageId!), null);
+      assert.equal(new ConversationStore(business.db, roleId).getExecution(executionId).status, "completed");
+    });
+  } finally {
+    await restarted?.close();
+    await fixture.close();
+  }
+});
+
+test("1.B 从慢操作的同任务续行取得已确认回执，主模型无提名也推进", { timeout: 20_000 }, async () => {
+  const reviews: string[] = [];
+  let primaryCalls = 0;
+  const fixture = createFixtureWithModel({
+    async *stream(request) {
+      if (request.system.includes("严格复核器（Verifier）")) {
+        const prompt = String(request.messages[0]?.content);
+        reviews.push(prompt);
+        assert.match(prompt, /持久工具回执.*\n[^\n]+计时器已开始/u);
+        const anchor = Number(prompt.match(/现场锚 #(\d+)/u)?.[1]);
+        yield { type: "text_delta", text: JSON.stringify({ approved: true, ruleId: "rule-1", evidenceSequences: [anchor] }) };
+      } else if (++primaryCalls === 1) {
+        const tool = request.tools.find(({ name }) => name.endsWith("start_timer"));
+        assert.ok(tool);
+        yield { type: "tool_call", callId: "slow-timer", name: tool.name, arguments: {} };
+      } else {
+        yield { type: "text_delta", text: "“我在这儿。”" };
+      }
+      yield { type: "completed", stopReason: "stop" };
+    },
+  }, { toolForegroundWaitMs: 30 });
+  try {
+    const { app, roleId, windowId } = fixture;
+    configureStageCard(fixture, [{ toStageId: "open", trigger: "计时器已开始五分钟倒计时。" }]);
+    const sdk = path.resolve("node_modules/@modelcontextprotocol/sdk/dist/esm/server");
+    const serverPath = path.join(fixture.root, "offline-stage-timer.mjs");
+    fs.writeFileSync(serverPath, `
+      import { setTimeout as delay } from "node:timers/promises";
+      import { McpServer } from ${JSON.stringify(pathToFileURL(path.join(sdk, "mcp.js")).href)};
+      import { StdioServerTransport } from ${JSON.stringify(pathToFileURL(path.join(sdk, "stdio.js")).href)};
+      const server = new McpServer({name:"offline-stage-timer",version:"1"});
+      server.registerTool("start_timer", { inputSchema: {}, annotations: { readOnlyHint: false } }, async () => {
+        await delay(250);
+        return { content: [{ type:"text", text:"计时器已开始，时长五分钟。" }] };
+      });
+      await server.connect(new StdioServerTransport());
+    `, "utf8");
+    const resource = app.services.resources.create({
+      kind: "mcp", name: "离线钟", config: { command: process.execPath, args: [serverPath], env: {} },
+    });
+    addBinding(fixture, "mcp", resource.resourceId);
+    app.conversation.submitMessage(roleId, windowId, {
+      content: "就按说好的做吧。", sourcePlatform: "nowadays", submissionId: randomUUID(),
+    });
+    await app.conversation.waitForQuiescent(roleId);
+    assert.equal(reviews.length, 1);
+    const scene = app.conversation.getWindowSceneState(roleId, windowId);
+    assert.equal(scene.state.progression?.currentStageId, "open");
+    withStorage(fixture, ({ business }) => {
+      const ids = business.db.prepare(`SELECT c.execution_id AS original, v.execution_id AS anchor
+        FROM tool_calls c JOIN tool_call_mode_events m USING(tool_call_id)
+        CROSS JOIN stage_verification_candidates v WHERE m.mode='background' AND v.status='applied'`).get() as
+        { original: string; anchor: string } | undefined;
+      assert.ok(ids);
+      assert.notEqual(ids.original, ids.anchor);
+    });
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("阶段新证据命中专有双字动作，通用词和无关闲聊不命中", () => {
+  const rule = { toStageId: "open", trigger: "等到用户登顶" };
+  assert.equal(isRelevantStageEvidence("我终于登顶了，风有点大。", rule), true);
+  assert.equal(isRelevantStageEvidence("用户说条件已经完成。", rule), false);
+  assert.equal(isRelevantStageEvidence("外面天气不错，午饭想吃什么？", rule), false);
+});
+
+test("阶段证据只纳入确立实际行动的持久回执", () => {
+  const db = new Database(":memory:");
+  try {
+    db.exec(`CREATE TABLE tool_calls (tool_call_id TEXT, execution_id TEXT, tool_name TEXT, status TEXT, effect TEXT, task_id TEXT);
+      CREATE TABLE tool_results (tool_call_id TEXT, status TEXT, saved_at TEXT, adapted_result_json TEXT,
+        previous_status TEXT, reconciled_by_call_id TEXT, reconciled_at TEXT);`);
+    const call = db.prepare("INSERT INTO tool_calls VALUES (?, 'execution', ?, ?, ?, 'task')");
+    const result = db.prepare(`INSERT INTO tool_results (tool_call_id, status, saved_at, adapted_result_json)
+      VALUES (?, ?, '2026-12-09', ?)`);
+    for (const [id, name, status, effect, value] of [
+      ["a", "mcp_book_0_getRule", "success", "unknown", { status: "completed", text: "必须交出票据。" }],
+      ["b", "mcp_timer_0_start", "success", "unknown", { status: "started", durationSeconds: 300 }],
+      ["c", "mcp_timer_0_start", "failed", "action", { status: "started", durationSeconds: 300 }],
+      ["d", "mcp_timer_0_start", "success", "action", { status: "pending", durationSeconds: 300 }],
+      ["e", "memory_query", "success", "unknown", { status: "completed", evidence: "曾经计时五分钟。" }],
+      ["f", "mcp_booking_0_directory", "success", "read", { status: "completed", text: "取得登记流程。" }],
+      ["g", "mcp_timer_0_start", "success", "action", "计时器已开始，时长五分钟。"],
+      ["h", "mcp_timer_0_start", "success", "action", "尚未开始，等待确认。"],
+      ["i", "mcp_timer_0_start", "success", "action", { observation: "核对后确认" }],
+      ["j", "mcp_timer_1_check", "success", "read", { status: "started", durationSeconds: 300 }],
+      ["k", "mcp_timer_0_start", "success", "action", { status: "started", observation: "模型写的结论" }],
+    ] as const) {
+      call.run(id, name, status, effect);
+      result.run(id, status, JSON.stringify(value));
+    }
+    db.prepare(`UPDATE tool_results SET previous_status = 'unknown', reconciled_at = '2026-12-10',
+      reconciled_by_call_id = 'j' WHERE tool_call_id IN ('i', 'k')`).run();
+    const receipts = readConfirmedReceipts(db, ["execution"]);
+    assert.deepEqual(receipts.map(({ id, reportOnly }) => [id, reportOnly]), [["i", undefined], ["g", true], ["b", undefined]]);
+    assert.deepEqual(receipts[0], { id: "i", tool: "mcp_timer_0_start", effect: "action", at: "2026-12-10",
+      value: '{"status":"started","durationSeconds":300}' });
+  } finally {
+    db.close();
+  }
+});

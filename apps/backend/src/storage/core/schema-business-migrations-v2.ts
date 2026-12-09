@@ -736,6 +736,109 @@ const BUSINESS_V44_SQL = BUSINESS_V40_STREAM_SQL.replace(
 const MESSAGE_CHANNEL_COLUMN = "TEXT NOT NULL DEFAULT 'scene' CHECK (channel IN ('scene', 'phone'))";
 const BUSINESS_V46_SQL = `ALTER TABLE messages ADD COLUMN channel ${MESSAGE_CHANNEL_COLUMN};`;
 
+function activeStageEvidence(row: "OLD" | "NEW"): string {
+  return `(${row}.deleted_at IS NULL AND ${row}.is_opening = 0
+    AND (${row}.sender = 'user' OR ${row}.status IN ('completed', 'interrupted', 'receipt_delivered')))`;
+}
+
+function advanceStageEvidence(row: "OLD" | "NEW"): string {
+  return `INSERT INTO window_stage_verification_scopes (window_id, evidence_version)
+    SELECT window_id, 1 FROM windows WHERE window_id = ${row}.window_id
+    ON CONFLICT(window_id) DO UPDATE SET evidence_version = evidence_version + 1;`;
+}
+
+const BUSINESS_V47_SQL = `
+CREATE TABLE IF NOT EXISTS window_stage_verification_scopes (
+  window_id TEXT PRIMARY KEY REFERENCES windows(window_id) ON DELETE CASCADE,
+  evidence_version INTEGER NOT NULL DEFAULT 0,
+  stage_entry_id TEXT NOT NULL DEFAULT 'initial',
+  stage_entered_after_sequence INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS stage_verification_candidates (
+  anchor_message_id TEXT PRIMARY KEY REFERENCES messages(message_id) ON DELETE CASCADE,
+  window_id TEXT NOT NULL REFERENCES windows(window_id) ON DELETE CASCADE,
+  execution_id TEXT NOT NULL REFERENCES executions(execution_id) ON DELETE CASCADE,
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  dialogue_mode TEXT NOT NULL CHECK (dialogue_mode IN ('chat', 'story')),
+  from_stage_id TEXT NOT NULL,
+  card_revision INTEGER NOT NULL,
+  stage_entry_id TEXT NOT NULL,
+  proposal_json TEXT CHECK (json_valid(proposal_json)),
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'running', 'retry', 'insufficient', 'invalidated', 'applied', 'failed')),
+  evidence_version INTEGER NOT NULL,
+  attempt_count INTEGER NOT NULL DEFAULT 0,
+  rule_ids_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(rule_ids_json)),
+  applied_rule_id TEXT,
+  evidence_message_ids_json TEXT CHECK (json_valid(evidence_message_ids_json)),
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_stage_verification_pending
+  ON stage_verification_candidates(role_id, window_id)
+  WHERE status IN ('pending', 'running', 'retry');
+
+CREATE TRIGGER IF NOT EXISTS messages_stage_evidence_insert AFTER INSERT ON messages
+WHEN ${activeStageEvidence("NEW")}
+BEGIN
+  ${advanceStageEvidence("NEW")}
+END;
+
+CREATE TRIGGER IF NOT EXISTS messages_stage_evidence_update
+AFTER UPDATE OF content, status, deleted_at, channel, sequence, is_opening ON messages
+WHEN (${activeStageEvidence("OLD")} != ${activeStageEvidence("NEW")})
+  OR (${activeStageEvidence("NEW")} AND (
+    OLD.content IS NOT NEW.content OR OLD.channel IS NOT NEW.channel OR OLD.sequence IS NOT NEW.sequence
+  ))
+BEGIN
+  ${advanceStageEvidence("NEW")}
+  UPDATE stage_verification_candidates SET status = 'invalidated', updated_at = NEW.updated_at
+   WHERE window_id = NEW.window_id AND status IN ('pending', 'running', 'retry')
+     AND ${activeStageEvidence("OLD")} AND NOT ${activeStageEvidence("NEW")};
+END;
+
+CREATE TRIGGER IF NOT EXISTS messages_stage_evidence_delete AFTER DELETE ON messages
+WHEN ${activeStageEvidence("OLD")}
+BEGIN
+  ${advanceStageEvidence("OLD")}
+  UPDATE stage_verification_candidates SET status = 'invalidated', updated_at = OLD.updated_at
+   WHERE window_id = OLD.window_id AND status IN ('pending', 'running', 'retry');
+END;
+
+CREATE TRIGGER IF NOT EXISTS roles_invalidate_stage_verification AFTER UPDATE OF definition_revision ON roles
+WHEN OLD.definition_revision IS NOT NEW.definition_revision
+BEGIN
+  UPDATE stage_verification_candidates SET status = 'invalidated', updated_at = NEW.updated_at
+   WHERE role_id = NEW.role_id AND status IN ('pending', 'running', 'retry');
+  UPDATE window_stage_verification_scopes
+     SET stage_entry_id = lower(hex(randomblob(16))),
+         stage_entered_after_sequence = COALESCE((SELECT MAX(sequence) FROM messages m
+           WHERE m.window_id = window_stage_verification_scopes.window_id AND m.deleted_at IS NULL
+             AND m.is_opening = 0 AND (m.sender = 'user' OR m.status IN ('completed', 'interrupted', 'receipt_delivered'))), 0)
+   WHERE window_id IN (SELECT window_id FROM windows WHERE role_id = NEW.role_id);
+END;
+`;
+
+const ACTION_TOOL_COLUMNS = {
+  effect: "TEXT NOT NULL DEFAULT 'unknown' CHECK (effect IN ('unknown', 'read', 'action'))",
+  dialogue_scope_id: "TEXT REFERENCES messages(message_id)",
+  dialogue_occurrence: "INTEGER NOT NULL DEFAULT 1 CHECK (dialogue_occurrence > 0)",
+  dialogue_source_json: "TEXT CHECK (json_valid(dialogue_source_json))",
+};
+const ACTION_TOOL_INDEX = `CREATE UNIQUE INDEX IF NOT EXISTS idx_tool_calls_dialogue_action
+  ON tool_calls(dialogue_scope_id, tool_name, dialogue_occurrence, args_json)
+  WHERE dialogue_scope_id IS NOT NULL;`;
+const BUSINESS_V48_SQL = Object.entries(ACTION_TOOL_COLUMNS)
+  .map(([name, definition]) => `ALTER TABLE tool_calls ADD COLUMN ${name} ${definition};`).join("\n") + ACTION_TOOL_INDEX;
+
+function migrateBusinessV48(db: Database.Database): void {
+  for (const [name, definition] of Object.entries(ACTION_TOOL_COLUMNS)) {
+    addColumnIfMissing(db, "tool_calls", name, definition);
+  }
+  db.exec(ACTION_TOOL_INDEX);
+}
+
 const BUSINESS_V45_SQL =
   "ALTER TABLE messages ADD COLUMN is_opening INTEGER NOT NULL DEFAULT 0 CHECK (is_opening IN (0, 1));";
 
@@ -753,7 +856,7 @@ export function openBusinessDatabase(
   return openVersionedDatabase(
     dbPath,
     BUSINESS_SCHEMA_VERSION,
-    BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL + BUSINESS_V34_SQL + BUSINESS_V35_SQL + BUSINESS_V36_SQL + BUSINESS_V37_STREAM_SQL + BUSINESS_V38_SQL + BUSINESS_V39_SQL + BUSINESS_V40_SQL + BUSINESS_V41_SQL + BUSINESS_V42_SQL + BUSINESS_V43_SQL + BUSINESS_V44_SQL + BUSINESS_V45_SQL + BUSINESS_V46_SQL,
+    BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL + BUSINESS_V34_SQL + BUSINESS_V35_SQL + BUSINESS_V36_SQL + BUSINESS_V37_STREAM_SQL + BUSINESS_V38_SQL + BUSINESS_V39_SQL + BUSINESS_V40_SQL + BUSINESS_V41_SQL + BUSINESS_V42_SQL + BUSINESS_V43_SQL + BUSINESS_V44_SQL + BUSINESS_V45_SQL + BUSINESS_V46_SQL + BUSINESS_V47_SQL + BUSINESS_V48_SQL,
     {
       1: (db) => {
         db.exec(BUSINESS_V2_SQL);
@@ -837,6 +940,8 @@ export function openBusinessDatabase(
           "INTEGER NOT NULL DEFAULT 0 CHECK (is_opening IN (0, 1))",
         ),
       45: (db) => addColumnIfMissing(db, "messages", "channel", MESSAGE_CHANNEL_COLUMN),
+      46: (db) => db.exec(BUSINESS_V47_SQL),
+      47: migrateBusinessV48,
     },
     BUSINESS_TABLES,
     BUSINESS_INDEXES,

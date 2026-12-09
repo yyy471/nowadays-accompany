@@ -65,7 +65,13 @@ export interface ModelImageAttachment {
   dataBase64: string;
 }
 
-export const PHONE_MESSAGE_PREFIX = "[短信]\n";
+export const MESSAGE_CHANNEL_LABELS = { scene: "[现场]", phone: "[短信]" } as const;
+
+export function modelMessageChannelPrefix(message: ModelMessage): string {
+  const channel = message.source?.messageChannel;
+  if (message.role === "tool" || channel === undefined) return "";
+  return channel === "scene" && message.source?.currentUserRequest ? "" : `${MESSAGE_CHANNEL_LABELS[channel]}\n`;
+}
 
 export interface ModelMessageSource {
   /** 对话渠道独立于正文，供出站标注、摘要与历史重建使用。 */

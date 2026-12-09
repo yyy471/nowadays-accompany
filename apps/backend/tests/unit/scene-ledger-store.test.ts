@@ -14,6 +14,7 @@ import {
 } from "../../src/domain/scene-ledger.js";
 import { BUSINESS_SCHEMA_VERSION, openBusinessDatabase } from "../../src/storage/core/schema.js";
 import { SceneLedgerStore } from "../../src/storage/conversation/scene-ledger-store.js";
+import { MAX_STAGE_VERIFICATION_ATTEMPTS, StageVerificationStore } from "../../src/storage/conversation/stage-verification-store.js";
 
 const NOW = "2026-12-01T00:00:00.000Z";
 
@@ -77,6 +78,108 @@ const FLAGS: SceneChangeFlags = {
   majorBeat: false,
   summary: "地点变化",
 };
+
+function recordedStageReply(db: Database.Database, roleId: string, windowId: string, sequence: number) {
+  const ledger = new SceneLedgerStore(db, roleId);
+  const verification = new StageVerificationStore(db, roleId);
+  const executionId = randomUUID();
+  const anchorMessageId = db.transaction(() => {
+    db.prepare(`INSERT INTO executions (execution_id, role_id, window_id, trigger_type, status,
+      created_at, updated_at) VALUES (?, ?, ?, 'user_message', 'completed', ?, ?)`
+    ).run(executionId, roleId, windowId, NOW, NOW);
+    const anchorId = insertMessage(db, windowId, sequence);
+    db.prepare("UPDATE messages SET execution_id = ? WHERE message_id = ?").run(executionId, anchorId);
+    const record = ledger.commitTurnSceneState({ windowId, dialogueMode: "story", now: NOW,
+      messageId: anchorId, sequence, replyStageId: "first", patches: [], capturedBlocks: [],
+      enabledSectionKeys: new Set(), invalidScenePatch: false });
+    const candidate = { windowId, dialogueMode: "story" as const, fromStageId: "first", cardRevision: 1,
+      stageEntryId: record.stageEntryId, anchorMessageId: anchorId, executionId, proposal: null, now: NOW };
+    assert.equal(verification.enqueue(candidate), true);
+    assert.equal(verification.enqueue({ ...candidate, proposal: { to: "next", evidence: "提名" } }), false);
+    return anchorId;
+  })();
+  return { ledger, verification, anchorMessageId };
+}
+
+test("复核落盘与重启去重，新短信更正使旧证据不可提交，回复保留实际落笔阶段", (t) => {
+  const { db, dbPath, roleId, windowId } = tempDatabase(t);
+  const { anchorMessageId, ledger, verification } = recordedStageReply(db, roleId, windowId, 1);
+  const evidence = verification.readEvidence(windowId);
+  assert.equal(verification.beginAttempt(anchorMessageId, evidence.version, ["rule"], NOW), true);
+  assert.equal(verification.beginAttempt(anchorMessageId, evidence.version, ["rule"], NOW), false);
+  const resumed = openBusinessDatabase(dbPath).db;
+  const candidate = (() => {
+    try {
+      const recovered = new StageVerificationStore(resumed, roleId);
+      recovered.recoverInterrupted();
+      assert.equal(recovered.listPending()[0]?.status, "retry");
+      assert.equal(recovered.beginAttempt(anchorMessageId, evidence.version, ["rule"], NOW), true);
+      return recovered.get(anchorMessageId)!;
+    } finally {
+      resumed.close();
+    }
+  })();
+  assert.equal(candidate.attemptCount, 2);
+  const apply = { windowId, dialogueMode: "story" as const, anchorMessageId, fromStageId: "first",
+    toStageId: "next", now: NOW, candidate, evidence, ruleId: "rule", evidenceMessageIds: [anchorMessageId] };
+
+  const correction = randomUUID();
+  db.prepare(`INSERT INTO messages (message_id, window_id, sender, content, source_platform, status,
+    sequence, channel, created_at, updated_at) VALUES (?, ?, 'user', '刚才并未交付', 'nowadays', 'pending',
+    2, 'phone', ?, ?)`
+  ).run(correction, windowId, NOW, NOW);
+  const nextEvidence = verification.readEvidence(windowId);
+  assert.equal(nextEvidence.latestUserSequence, 2);
+  assert.equal(ledger.applyStageProgression(apply).reason, "EVIDENCE_CHANGED");
+  db.prepare("UPDATE messages SET claimed_by_execution_id = ? WHERE message_id = ?")
+    .run(candidate.executionId, correction);
+  assert.deepEqual(verification.readEvidence(windowId), nextEvidence);
+  assert.equal(verification.beginAttempt(anchorMessageId, nextEvidence.version, ["rule"], NOW), true);
+  assert.equal(verification.get(anchorMessageId)?.attemptCount, 1);
+  const applied = ledger.applyStageProgression({ ...apply, evidence: nextEvidence, evidenceMessageIds: [correction] });
+  assert.equal(applied.applied, true);
+  assert.equal(applied.record?.stageEnteredAfterSequence, 2);
+  assert.equal(verification.get(anchorMessageId)?.status, "applied");
+  assert.equal(ledger.getMessageSnapshot(anchorMessageId)?.replyStageId, "first");
+  assert.equal(ledger.getMessageSnapshot(anchorMessageId)?.snapshot.progression?.currentStageId, "next");
+
+  // 等待复核超时后按旧卡起笔的回复可以在升阶段之后提交。
+  const lateReply = insertMessage(db, windowId, 3);
+  ledger.commitTurnSceneState({ windowId, dialogueMode: "story", sequence: 3, messageId: lateReply,
+    replyStageId: "first", patches: [], capturedBlocks: [], enabledSectionKeys: new Set(), invalidScenePatch: false, now: NOW });
+  const snapshot = ledger.getMessageSnapshot(lateReply)!;
+  assert.equal(snapshot.replyStageId, "first");
+  assert.equal(snapshot.snapshot.progression?.currentStageId, "next");
+});
+
+test("复核技术失败重试有界，锁定、重新入阶段、撤回和换卡清除旧候选", (t) => {
+  const { db, roleId, windowId } = tempDatabase(t);
+  const first = recordedStageReply(db, roleId, windowId, 1);
+  const evidence = first.verification.readEvidence(windowId);
+  for (let attempt = 0; attempt < MAX_STAGE_VERIFICATION_ATTEMPTS; attempt += 1) {
+    assert.equal(first.verification.beginAttempt(first.anchorMessageId, evidence.version, ["rule"], NOW), true);
+    first.verification.finishAttempt(first.anchorMessageId, evidence.version, "retry", NOW);
+  }
+  assert.equal(first.verification.beginAttempt(first.anchorMessageId, evidence.version, ["rule"], NOW), false);
+  const locked = first.ledger.setWindowStage({ windowId, dialogueMode: "story", currentStageId: "first", stageLocked: true, now: NOW });
+  assert.equal(first.verification.get(first.anchorMessageId)?.status, "invalidated");
+  const other = first.ledger.setWindowStage({ windowId, dialogueMode: "story", currentStageId: "other", now: NOW });
+  const reentry = first.ledger.setWindowStage({ windowId, dialogueMode: "story", currentStageId: "first", stageLocked: false, now: NOW });
+  assert.notEqual(reentry.stageEntryId, locked.stageEntryId);
+  assert.notEqual(reentry.stageEntryId, other.stageEntryId);
+  assert.equal(reentry.stageEnteredAfterSequence, 1);
+
+  const removed = recordedStageReply(db, roleId, windowId, 2);
+  db.prepare("UPDATE messages SET status = 'regenerating' WHERE message_id = ?").run(removed.anchorMessageId);
+  assert.equal(removed.verification.get(removed.anchorMessageId)?.status, "invalidated");
+  const withdrawn = recordedStageReply(db, roleId, windowId, 3);
+  db.prepare("UPDATE messages SET deleted_at = ? WHERE message_id = ?").run(NOW, withdrawn.anchorMessageId);
+  assert.equal(withdrawn.verification.get(withdrawn.anchorMessageId)?.status, "invalidated");
+  const replaced = recordedStageReply(db, roleId, windowId, 4);
+  db.prepare("UPDATE roles SET definition_revision = 2 WHERE role_id = ?").run(roleId);
+  assert.equal(replaced.verification.get(replaced.anchorMessageId)?.status, "invalidated");
+  assert.notEqual(first.ledger.getWindowState(windowId, "story").stageEntryId, reentry.stageEntryId);
+});
 
 test("无记录时返回空状态与版本 0", (t) => {
   const { db, roleId, windowId } = tempDatabase(t);

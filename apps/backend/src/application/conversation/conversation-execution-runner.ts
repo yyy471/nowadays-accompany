@@ -1,4 +1,5 @@
 import { phoneSpeech } from "../../domain/phone-speech.js";
+import { mentionsReplyChannelLabel } from "../../domain/reply-channel-header.js";
 import { EngineeringJobs, engineeringWait } from "../../storage/conversation/engineering-jobs.js";
 import { exchangeWake } from "./role-exchanges.js";
 import {
@@ -11,6 +12,7 @@ import {
   TaskStateConflictError,
 } from "../../domain/errors.js";
 import type {
+  AgentReplyStageContext,
   AgentRunResult,
   AgentSegmentStopKind,
   BackgroundToolSettlement,
@@ -39,8 +41,8 @@ import {
 import type { ExecutionRecord, TaskRecord } from "../../storage/role/role-store.js";
 import type { RoleStorage } from "../../storage/core/role-storage.js";
 import { prepareModelWebReadings, readWebHistoryProjection, recordAcceptedWebReadings } from "../../storage/conversation/web-reading.js";
-import { matchWorldbooks } from "../../domain/worldbook.js";
-import { readWorldbooks, recordWorldbookUsage } from "../../storage/role/worldbook-store.js";
+import { matchableWorldbookEntries, matchWorldbooks, worldbookEntryCost, worldbookEntryKey } from "../../domain/worldbook.js";
+import { isWorldbookRevisionCurrent, readWorldbooks, readWorldbookUsage, recordWorldbookUsage } from "../../storage/role/worldbook-store.js";
 import {
   resolveEffectiveRolePreset,
   type ResolvedDialoguePreset,
@@ -49,10 +51,12 @@ import type { CapturedTagBlock } from "../../domain/inline-capture-tags.js";
 import { RoleDialoguePresetStore } from "../../storage/role/role-dialogue-preset-store.js";
 import { isAdminSeat } from "../../domain/admin-seat.js";
 import { isMultiStageCardSet, readStageCardSetFromPayload, resolveActiveStage } from "../../domain/stage-card.js";
-import type { StageProposalCandidate } from "./stage-progression-verifier.js";
+import { StageVerificationStore, type StageProposalCandidate } from "../../storage/conversation/stage-verification-store.js";
 import {
+  createEmptyWindowSceneState,
   extractWorldbookCluesFromScene,
   type SceneLedgerPatch,
+  type WindowSceneState,
 } from "../../domain/scene-ledger.js";
 import {
   SceneLedgerStore,
@@ -71,7 +75,7 @@ import {
   modelFailureDiagnostics,
 } from "./conversation-failure-diagnostics.js";
 import type { ViewImageReference } from "./message-attachment-service.js";
-import { loadAgentTools, type AgentToolCatalog } from "./agent-tools.js";
+import { loadAgentTools, worldbookLookupTool, type AgentToolCatalog } from "./agent-tools.js";
 import type {
   ConversationContext,
   RunExecutionInput,
@@ -229,7 +233,7 @@ export class ConversationExecutionRunner {
         throw new RoleStopRequestedError(roleId);
       }
     };
-    const checkDispatch = (): void => {
+    const checkDispatch = (toolCallId?: string): void => {
       if (
         !backgroundedTool ||
         running.superseded ||
@@ -247,6 +251,9 @@ export class ConversationExecutionRunner {
           if (status !== "active") {
             throw new TaskEndedError(currentTaskId, status);
           }
+        }
+        if (toolCallId !== undefined && !storage.business.isDialogueActionCurrent(roleId, toolCallId)) {
+          throw new ExecutionSupersededError(execution.executionId);
         }
         return;
       }
@@ -266,6 +273,9 @@ export class ConversationExecutionRunner {
         if (status !== "active") {
           throw new TaskEndedError(backgroundTaskId, status);
         }
+        if (toolCallId !== undefined && !fresh.business.isDialogueActionCurrent(roleId, toolCallId)) {
+          throw new ExecutionSupersededError(execution.executionId);
+        }
       });
     };
     // DL-206：主对话按每次模型调用生效的服饰差分／语音开关启用内联演出；
@@ -273,6 +283,7 @@ export class ConversationExecutionRunner {
     let inlinePerformance:
       | { outfitId: string | null; directives: InlinePerformanceDirectiveInput[] }
       | null = null;
+    let replyStageSnapshot: { stageId: string; snapshot: WindowSceneState } | undefined;
     const emitDelta = (text: string): void => {
       checkRunning();
       running.partialText += text;
@@ -282,13 +293,16 @@ export class ConversationExecutionRunner {
         text,
         fullText: running.partialText,
         ...(inlinePerformance === null ? {} : { inlinePerformance }),
+        ...(replyStageSnapshot === undefined ? {} : { replyStage: replyStageSnapshot }),
         now: this.ctx.now().toISOString(),
       });
     };
     try {
       // 仅直接对话冻结本轮角色预设版本并准备场景账本；执行过程不受并发配置修改干扰。
       const directDialogue = purpose === "user_chat" && autonomy === null;
-      if (directDialogue && replyChannel === "scene" && this.ctx.stageVerifier) {
+      const resumedStage = input.resume
+        ? storage.checkpoint.loadLatestCheckpoint(execution.executionId)?.state.replyStage : undefined;
+      if (directDialogue && replyChannel === "scene" && this.ctx.stageVerifier && resumedStage === undefined) {
         await this.ctx.stageVerifier.awaitWindowVerification(
           roleId,
           windowId,
@@ -308,6 +322,15 @@ export class ConversationExecutionRunner {
         ? null
         : readStageCardSetFromPayload(initialRoleMeta.definitionPayload);
       const hasMultiStageCard = isMultiStageCardSet(stageCardSet);
+      const cardRevision = stageCardSet !== null ? (storage.business.db.prepare(
+        "SELECT definition_revision FROM roles WHERE role_id = ?",
+      ).get(roleId) as { definition_revision: number }).definition_revision : null;
+      if (resumedStage && (resumedStage.cardRevision !== cardRevision ||
+          !stageCardSet?.stages.some((stage) => stage.stageId === resumedStage.stageId))) {
+        throw new AppError(409, "STAGE_CARD_REVISION_CHANGED", "已中断回复所用的阶段卡版本已更换");
+      }
+      const stageVerificationStore = hasMultiStageCard && directDialogue && replyChannel === "scene"
+        ? new StageVerificationStore(storage.business.db, roleId) : null;
       const sceneLedgerStore = directDialogue
         ? new SceneLedgerStore(storage.business.db, roleId)
         : null;
@@ -335,6 +358,24 @@ export class ConversationExecutionRunner {
               );
             })()
           : null;
+      const frozenSceneState = resumedStage ? resumedStage.sceneState : sceneStateRecord?.state ?? null;
+      const replyStage = stageCardSet === null ? null : resolveActiveStage(
+        stageCardSet,
+        { currentStageId: resumedStage?.stageId ?? frozenSceneState?.progression?.currentStageId ?? autonomyStageId },
+      );
+      const frozenReplyStage: AgentReplyStageContext | undefined = resumedStage ??
+        (replyStage !== null && cardRevision !== null ? {
+          stageId: replyStage.stageId,
+          cardRevision,
+          stageEntryId: sceneStateRecord?.stageEntryId ?? null,
+          sceneState: frozenSceneState,
+        } : undefined);
+      if (replyStage !== null) {
+        replyStageSnapshot = {
+          stageId: replyStage.stageId,
+          snapshot: frozenSceneState ?? createEmptyWindowSceneState(dialogueMode),
+        };
+      }
       /** 本轮流式入口剥离并收集的场景补丁与标签抓取区块；正式提交前只留在内存。 */
       const collectedScenePatches: SceneLedgerPatch[] = [];
       const collectedCapturedBlocks: CapturedTagBlock[] = [];
@@ -430,8 +471,8 @@ export class ConversationExecutionRunner {
         roleId,
         {
           ...store.getRoleContext().state,
-          ...(sceneStateRecord?.state.roleAttire?.baseOutfitId
-            ? { outfitId: sceneStateRecord.state.roleAttire.baseOutfitId } : {}),
+          ...(frozenSceneState?.roleAttire?.baseOutfitId
+            ? { outfitId: frozenSceneState.roleAttire.baseOutfitId } : {}),
         },
       );
       // DL-206：仅直接对话启用内联演出；主动分享与自主执行保持既有独立标注。
@@ -486,28 +527,47 @@ export class ConversationExecutionRunner {
       }
       // 本轮所有阶段的工具合同（系统提示与图派发）统一读取同一投影；
       // 非自主执行时过滤缓存目录里的 autonomy_share，但不改写缓存本身。
-      const toolsCatalog = catalog === null ? null : perRunCatalog(catalog);
+      const worldbookSnapshot = readWorldbooks(storage.business.db, roleId);
+      const baseCatalog = catalog === null ? null : perRunCatalog(catalog);
+      const hasKnownWorldbook = !matchableWorldbookEntries(worldbookSnapshot).next().done;
+      const worldbookLookup = directDialogue && !replyToolSource && hasKnownWorldbook
+        ? worldbookLookupTool({ roleId, executionId: execution.executionId, revision: worldbookSnapshot.revision })
+        : null;
+      const toolsCatalog = baseCatalog && worldbookLookup ? {
+        ...baseCatalog,
+        get tools() { return [...baseCatalog.tools, worldbookLookup]; },
+      } : baseCatalog;
       const engineering = new EngineeringJobs(storage.business.db);
       if (taskId && !running.superseded && continuationTask?.status === "active") engineering.claim(taskId, execution.executionId);
       const receipts = taskId ? engineering.receipts(taskId, execution.executionId) : [];
       let activeRecall = recall;
-      const worldbook = matchWorldbooks(readWorldbooks(storage.business.db, roleId), [
+      const automaticWorldbook = matchWorldbooks(worldbookSnapshot, [
         ...pendingMessages.map(message => ({ id: message.messageId, text: message.content })),
         { text: continuationTask?.goal ?? "" },
         { text: autonomy?.intent ?? "" },
         { text: storyQuery },
         // DL-210：仅从已启用系统分组的场景账本提取世界书线索；未启用分组不触发世界书。
-        ...(replyChannel === "phone" || sceneStateRecord === null ||
+        ...(replyChannel === "phone" || frozenSceneState === null ||
         resolvedPreset === null ||
         !resolvedPreset.hasAnyEnabledBuiltinGroup
           ? []
           : extractWorldbookCluesFromScene(
-              sceneStateRecord.state,
+              frozenSceneState,
               resolvedPreset.enabledBuiltinGroups,
             ).map((text) => ({
               text,
             }))),
       ]);
+      const previousWorldbookUsage = input.resume ? readWorldbookUsage(storage.business.db, roleId, execution.executionId) : [];
+      const deliveredWorldbookKeys = new Set(previousWorldbookUsage.filter((item) => item.status === "included").map(worldbookEntryKey));
+      const worldbookEnabled = hasKnownWorldbook &&
+        previousWorldbookUsage.every((item) => item.revision === worldbookSnapshot.revision);
+      let deliveredWorldbookChars = 0;
+      if (worldbookEnabled && deliveredWorldbookKeys.size > 0) {
+        for (const entry of matchableWorldbookEntries(worldbookSnapshot)) {
+          if (deliveredWorldbookKeys.has(worldbookEntryKey(entry))) deliveredWorldbookChars += worldbookEntryCost(entry);
+        }
+      }
       const reflectionContext =
         autonomy !== null &&
         exchangeContext === null &&
@@ -533,7 +593,8 @@ export class ConversationExecutionRunner {
           activeRecall = await this.ctx.prompt.autoRecall(roleId, execution.executionId, [], [], step);
           previousStep = step;
         }
-        const roleContext = store.getRoleContext();
+        const currentRoleContext = store.getRoleContext();
+        const roleContext = { ...initialRoleMeta, state: currentRoleContext.state, stateVersion: currentRoleContext.stateVersion };
         // 工具节点只合入已接受的状态补丁。先用于本轮演出，穿着仍与正式回复一同提交。
         const inlineTarget = inlinePerformance?.directives.reduce<string | undefined>((id, directive) => directive.outfit ?? id, undefined);
         const outfitPending = purpose === "user_chat" && (typeof statePatch.outfitId === "string" || inlineTarget !== undefined);
@@ -555,7 +616,9 @@ export class ConversationExecutionRunner {
           warnings: toolsCatalog?.warnings ?? [],
           tools: toolsCatalog?.tools ?? [],
           pendingMessages,
-          taskBrief: this.ctx.prompt.buildTaskBrief(storage, roleId, taskId),
+          taskBrief: this.ctx.prompt.buildTaskBrief(storage, roleId, taskId,
+            purpose === "user_chat" && !input.resume && continuationTask === null && replyToolSource === null
+              ? execution.executionId : null),
           continuation:
             continuationTask === null
               ? null
@@ -580,12 +643,12 @@ export class ConversationExecutionRunner {
           replyChannel,
           inlinePerformance: inlineSettings,
           nowIso: roundNowIso,
-          ...(autonomyStageId === null ? {} : { activeStageId: autonomyStageId }),
+          ...(replyStage === null ? {} : { activeStageId: replyStage.stageId }),
           // 同一执行内工具续轮沿用本轮起始快照，保证可见状态一致；仅在预设启用场景特性时注入。
           sceneLedger:
-            sceneStateRecord !== null &&
+            frozenSceneState !== null &&
             resolvedPreset !== null
-              ? { enabled: resolvedPreset.hasAnySceneFeatureForGuardrails, state: sceneStateRecord.state }
+              ? { enabled: resolvedPreset.hasAnySceneFeatureForGuardrails, state: frozenSceneState }
               : null,
         });
         if (inlineSettings !== null) {
@@ -629,14 +692,23 @@ export class ConversationExecutionRunner {
           appendTurnRequired("本轮穿搭已确认。对话演出以本轮穿搭和可用差分为准，已保存的角色状态随回复提交后更新。");
         }
         if (receipts.length) appendTurnRequired("原任务的后台工程回执如下。依据实际结果完成原交办，发布对应草稿时同时传入 extId 和 jobId。interrupted_unknown 表示结果待核查，不得自动重跑工程。\n" + JSON.stringify(receipts));
-        if (replyToolSource) appendTurnRequired("上次回答中断，本轮只补答原消息。已派发操作以保存的回执为据，结果未确认的如实说明。未提交的角色状态以当前状态为准。");
+        if (replyToolSource) appendTurnRequired("接着原消息重新回答。已派发操作以保存的回执为据；仍在处理、失败和结果未知都按实际状态说。未提交的角色状态以当前状态为准。");
+        const worldbook = worldbookEnabled ? automaticWorldbook : [];
+        const worldbookAccess = worldbookEnabled ? {
+          snapshot: worldbookSnapshot,
+          executionId: execution.executionId,
+          deliveredKeys: deliveredWorldbookKeys,
+          deliveredChars: deliveredWorldbookChars,
+          isCurrent: () => isWorldbookRevisionCurrent(storage.business.db, roleId, worldbookSnapshot.revision),
+        } : undefined;
+        const worldbookContext = { worldbook, ...(worldbookAccess ? { worldbookAccess } : {}) };
         if (exchangeContext?.spoken.length) {
-          return { ...prompt, worldbook, optional: [
+          return { ...prompt, ...worldbookContext, optional: [
             "与本次互聊有关、你曾向用户发表的回复摘录（按发言时间核对更正；只证明你当时这样说过）：" + JSON.stringify(exchangeContext.spoken),
             ...prompt.optional,
           ] };
         }
-        return { ...prompt, worldbook };
+        return { ...prompt, ...worldbookContext };
       };
       const ensureTask = (): string => {
         if (taskId !== null) {
@@ -683,7 +755,6 @@ export class ConversationExecutionRunner {
         // 无用户消息时补足协议所需的输入轮；只在本次模型请求使用，不落库为消息。
         messages.push({ role: "user", content: STORY_CONTINUE_INPUT, source: { currentAppRequest: true } });
       }
-      const recordedWorldbookKeys = new Set<string>();
       const runner = new AgentGraphRunner(
         {
           store,
@@ -707,18 +778,21 @@ export class ConversationExecutionRunner {
           },
           onModelAccepted: (accepted) => {
             new MemoryStore(storage.business.db).recordDeliveries(roleId, accepted.executionId, accepted.memoryReads, this.ctx.now().toISOString());
-            const freshWorldbook = accepted.worldbookSelection.filter((item) => {
-              const key = `${item.revision}\u0000${item.bookId}\u0000${item.entryId}\u0000${item.status}`;
-              if (recordedWorldbookKeys.has(key)) return false;
-              recordedWorldbookKeys.add(key);
-              return true;
-            });
-            recordWorldbookUsage(storage.business.db, { ...accepted, worldbookSelection: freshWorldbook });
             recordAcceptedWebReadings(storage.business.db, {
               ...accepted,
               now: this.ctx.now().toISOString(),
               ...(this.ctx.timeZone ? { timeZone: this.ctx.timeZone } : {}),
             });
+          },
+          onWorldbookConsumed: (accepted) => {
+            recordWorldbookUsage(storage.business.db, accepted);
+            for (const item of accepted.worldbookSelection) {
+              const key = worldbookEntryKey(item);
+              if (item.status === "included" && !deliveredWorldbookKeys.has(key)) {
+                deliveredWorldbookKeys.add(key);
+                deliveredWorldbookChars += item.entryChars ?? 0;
+              }
+            }
           },
           evidenceQuery: () => [
             ...pendingMessages.flatMap((message) => [
@@ -743,6 +817,8 @@ export class ConversationExecutionRunner {
           checkStopBoundary,
           checkDispatch,
           emitDelta: replyChannel === "phone" ? checkRunning : emitDelta,
+          stripReplyChannelHeader: directDialogue &&
+            !pendingMessages.some(({ content }) => mentionsReplyChannelLabel(content)),
           ensureTask,
           now: this.ctx.now,
           localDate: roundLocalDate,
@@ -862,6 +938,7 @@ export class ConversationExecutionRunner {
         messages,
         taskId,
         resume: input.resume === true,
+        ...(frozenReplyStage ? { replyStage: frozenReplyStage } : {}),
       });
       checkRunning();
       if (autonomy?.wakeId && this.ctx.exchanges.finishUnanswered(roleId, autonomy.wakeId, "ROLE_EXCHANGE_NO_REPLY")) {
@@ -876,7 +953,7 @@ export class ConversationExecutionRunner {
       // checkpoint 保留整条执行的工具和正文；已经独立交付的中断回复有自己的消息边界。
       const resumedAfterDelivery = input.resume && store.hasInterruptedOutput(execution.executionId);
       const rawReplyText = resumedAfterDelivery ? running.partialText : result.text;
-      const replyText = replyChannel === "phone" ? phoneSpeech(rawReplyText) : rawReplyText;
+      const replyText = replyChannel === "phone" ? phoneSpeech(rawReplyText, { preserveChannelLabels: directDialogue }) : rawReplyText;
       // 此轮已成功结束，所有字在中断前均已交付。只保存完成回执，保留原中断消息及其证据。
       const completionOnly = resumedAfterDelivery && result.lastRoundEchoOnly && replyText.length === 0;
       const content =
@@ -962,13 +1039,28 @@ export class ConversationExecutionRunner {
         ...(inlineBinding === null ? {} : { inlinePerformance: inlineBinding }),
         ...(initialOutfitBrief?.current ? { sceneOutfitId: initialOutfitBrief.current.outfitId } : {}),
         onBeforeComplete: ({ replyMessage, now }) => {
-          if (replyChannel === "phone" || sceneLedgerStore === null || resolvedPreset === null || completionOnly) {
+          if (completionOnly) {
+            return;
+          }
+          // 手机和后台回复保留实际用卡；它们不推进现场账本的锚点。
+          if (replyChannel === "phone" || sceneLedgerStore === null || resolvedPreset === null) {
+            if (replyStageSnapshot !== undefined) {
+              (sceneLedgerStore ?? new SceneLedgerStore(storage.business.db, roleId)).saveMessageSnapshot({
+                messageId: replyMessage.messageId,
+                windowId,
+                sequence: replyMessage.sequence,
+                snapshot: replyStageSnapshot.snapshot,
+                replyStageId: replyStageSnapshot.stageId,
+                replyStageOnly: true,
+                now,
+              });
+            }
             return;
           }
           const hasStoredLedger = (sceneStateRecord?.version ?? 0) > 0;
           if (
             !resolvedPreset.hasAnyWritableSceneOutput &&
-            !hasMultiStageCard &&
+            replyStage === null &&
             resolvedPreset.captureSpecs.length === 0 &&
             collectedScenePatches.length === 0 &&
             collectedCapturedBlocks.length === 0 &&
@@ -997,6 +1089,7 @@ export class ConversationExecutionRunner {
             dialogueMode,
             messageId: replyMessage.messageId,
             sequence: replyMessage.sequence,
+            replyStageId: replyStage?.stageId ?? null,
             patches: collectedScenePatches,
             capturedBlocks: collectedCapturedBlocks,
             allowedBuiltinGroups: resolvedPreset.enabledBuiltinGroups,
@@ -1008,6 +1101,23 @@ export class ConversationExecutionRunner {
             invalidScenePatch,
             now,
           });
+          if (stageVerificationStore !== null && cardRevision !== null && replyStage !== null &&
+            replyStage.transitions.length > 0 && frozenReplyStage?.stageEntryId === updated.stageEntryId &&
+            frozenSceneState?.progression?.stageLocked !== true && updated.state.progression?.stageLocked !== true
+          ) {
+            const proposal = latestStageProposal;
+            stageVerificationStore.enqueue({
+              windowId,
+              dialogueMode,
+              anchorMessageId: replyMessage.messageId,
+              executionId: execution.executionId,
+              fromStageId: replyStage.stageId,
+              cardRevision,
+              stageEntryId: updated.stageEntryId,
+              proposal: proposal !== null && replyStage.transitions.some(rule => rule.toStageId === proposal.to) ? proposal : null,
+              now,
+            });
+          }
           return {
             sceneStateUpdated: {
               windowId,
@@ -1028,6 +1138,18 @@ export class ConversationExecutionRunner {
         });
         return reply;
       })(result.taskId) : commitReply();
+      const stageCandidate = stageVerificationStore?.get(committed.replyMessage.messageId);
+      if (stageCandidate?.status === "pending") {
+        this.ctx.stageVerifier?.scheduleVerification({
+          roleId,
+          windowId,
+          dialogueMode,
+          anchorMessageId: stageCandidate.anchorMessageId,
+          executionId: stageCandidate.executionId,
+          fromStageId: stageCandidate.fromStageId,
+          ...(stageCandidate.proposal === null ? {} : { proposal: stageCandidate.proposal }),
+        });
+      }
       if (inlineOutfitId !== undefined || typeof result.statePatch.outfitId === "string") {
         this.ctx.onFeedChange?.("role_state", roleId);
       }
@@ -1035,33 +1157,6 @@ export class ConversationExecutionRunner {
         this.ctx.batchDelivery.notify(roleId);
       }
       if (automaticScene) this.ctx.autoScenes?.dispatchAutomatic(roleId, windowId);
-      if (
-        directDialogue &&
-        replyChannel !== "phone" &&
-        !completionOnly &&
-        stageCardSet !== null &&
-        hasMultiStageCard &&
-        latestStageProposal !== null &&
-        sceneStateRecord?.state.progression?.stageLocked !== true &&
-        this.ctx.stageVerifier
-      ) {
-        const currentStage = resolveActiveStage(stageCardSet, sceneStateRecord?.state.progression);
-        const proposal: StageProposalCandidate = latestStageProposal;
-        if (
-          proposal.to !== currentStage.stageId &&
-          currentStage.transitions.some((t) => t.toStageId === proposal.to)
-        ) {
-          this.ctx.stageVerifier.scheduleVerification({
-            roleId,
-            windowId,
-            dialogueMode,
-            anchorMessageId: committed.replyMessage.messageId,
-            executionId: execution.executionId,
-            fromStageId: currentStage.stageId,
-            proposal,
-          });
-        }
-      }
       // 30+n 周期评估：本轮消息与回复提交后检查是否达到整理阈值或 token 压力；
       // 整理在后台异步执行，完成并核对覆盖范围后才原子切换下一周期左边界。
       const postCommitCycle = selectCycleHistory(

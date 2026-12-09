@@ -20,7 +20,7 @@ const PROJECTION = {
   execution_tasks: "execution_id task_id relation created_at",
   engineering_jobs: "job_id role_id task_id window_id origin ext_id title started_at finished_at status summary model_resource_id model_name",
   engineering_wakes: "wake_id job_id execution_id",
-  tool_calls: "tool_call_id task_id execution_id step_key tool_name args_json status created_at started_at finished_at",
+  tool_calls: "tool_call_id task_id execution_id step_key tool_name args_json status created_at started_at finished_at effect dialogue_scope_id dialogue_occurrence dialogue_source_json",
   tool_call_mode_events: "event_id tool_call_id mode changed_at",
   tool_results: "tool_call_id status raw_response_json adapted_result_json diagnostic_code error_json saved_at previous_status previous_diagnostic_code previous_raw_response_json previous_adapted_result_json previous_error_json reconciled_at reconciled_by_call_id",
   memory_batches: "batch_id role_id status input_from_sequence input_to_sequence context_budget_chars output_reserve_chars attempt_count last_error_code started_at finished_at created_at",
@@ -84,6 +84,7 @@ const TRANSFER_COLUMN_DEFAULTS: Partial<Record<TransferTable, Record<string, Tra
   window_scene_states: { section_meta_json: null },
   messages: { deleted_at: null, is_opening: 0 },
   message_attachments: { execution_id: null },
+  tool_calls: { effect: "unknown", dialogue_scope_id: null, dialogue_occurrence: 1, dialogue_source_json: null },
   outfits: { pending_image_prompt: null },
 };
 

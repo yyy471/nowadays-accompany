@@ -6,9 +6,11 @@ import {
   ModelRequestFailedError,
   TaskEndedError,
   ToolBackgroundedError,
+  ToolResultNotFoundError,
 } from "../../domain/errors.js";
 import type {
   AgentExecutionState,
+  AgentReplyStageContext,
   AgentRunResult,
   AgentSegmentStopKind,
   AgentTaskAction,
@@ -39,6 +41,7 @@ import {
   type InlinePerformanceTagOptions,
 } from "../../domain/inline-performance-tags.js";
 import { InlineThinkTagParser } from "../../domain/inline-think-tags.js";
+import { ReplyChannelHeaderParser } from "../../domain/reply-channel-header.js";
 import {
   InlineSceneTagParser,
   type InlineSceneTagOptions,
@@ -160,7 +163,6 @@ export interface AgentGraphDeps {
     options?: { visionSupported: boolean },
   ) => ModelMessage[] | Promise<ModelMessage[]>;
   onModelAccepted?: (input: {
-    worldbookSelection: WorldbookSelection[];
     memoryReads: MemoryDelivery[];
     roleId: string;
     windowId: string;
@@ -169,13 +171,20 @@ export interface AgentGraphDeps {
     modelCallId: string;
     messages: readonly ModelMessage[];
   }) => void;
+  onWorldbookConsumed?: (input: {
+    roleId: string;
+    executionId: string;
+    modelCallId: string;
+    worldbookSelection: WorldbookSelection[];
+  }) => void;
   signal: AbortSignal;
   checkRunning: () => void;
   /** 可保存节点入口的停止检查；中途吐字不检查，避免半句落库。 */
   checkStopBoundary?: () => void;
   /** 外部工具派发前的检查；转后台后由服务改用新的存储句柄核对任务。 */
-  checkDispatch?: () => void;
+  checkDispatch?: (toolCallId?: string) => void;
   emitDelta: (text: string) => void;
+  stripReplyChannelHeader?: boolean;
   ensureTask: () => string;
   now: () => Date;
   /** 本轮开始决策时的业务本地日期。 */
@@ -225,8 +234,10 @@ function previousToolRoundText(state: AgentExecutionState): string {
   for (let i = state.messages.length - 1; i >= 0; i--) {
     const message = state.messages[i]!;
     if (message.role === "tool") continue;
+    const minimum = message.role === "assistant" && message.toolCalls?.some((call) =>
+      isDirectReadingTool(call.name) || call.name.startsWith("mcp_") || call.name === "skill_run") ? 8 : MIN_TOOL_ROUND_ECHO_CHARS;
     if (message.role === "assistant" && message.toolCalls?.length &&
-        state.text.endsWith(message.content) && Array.from(message.content.trim()).length >= MIN_TOOL_ROUND_ECHO_CHARS) {
+        state.text.endsWith(message.content) && Array.from(message.content.trim()).length >= minimum) {
       return message.content;
     }
     break;
@@ -268,6 +279,7 @@ export class AgentGraphRunner {
     messages: ModelMessage[];
     taskId?: string | null;
     resume?: boolean;
+    replyStage?: AgentReplyStageContext;
   }): Promise<AgentRunResult> {
     this.resuming = input.resume === true;
     this.firstModelBoundary = true;
@@ -295,6 +307,9 @@ export class AgentGraphRunner {
       successfulToolCalls: 0,
       progressNotes: 0,
     };
+    if (state.replyStage === undefined && input.replyStage !== undefined) {
+      state = { ...state, replyStage: input.replyStage };
+    }
     let step = saved?.step ?? 0;
     let nextNode: ExecutionNode = saved?.nextNode ?? "model";
     if (saved?.state.stopKind && nextNode !== "done") this.deps.onSegmentHalt?.(saved.state.stopKind);
@@ -445,15 +460,17 @@ export class AgentGraphRunner {
       ?? this.deps.inlinePerformanceTags;
     const stripThinkingTags = typeof prompt === "string" ? true : (prompt.stripThinkingTags ?? true);
     const inlineBaseOffset = state.text.length;
+    let channelHeaderParser: ReplyChannelHeaderParser | null = null;
     let pendingInlineDirectives: InlinePerformanceDirective[] = [];
     const emitVisibleDelta = (chunk: string): void => {
-      // 工具续轮复述的正文会被扣除，差分偏移需随可见正文一起对齐。
+      // 渠道头和续轮复述会被扣除，差分偏移以真正显示的正文为准。
       if (pendingInlineDirectives.length > 0) {
+        const headerChars = channelHeaderParser?.strippedChars ?? 0;
         inlinePerformance?.onDirectives?.(
-          pendingInlineDirectives.map((directive) => ({
-            ...directive,
-            offset: Math.max(0, directive.offset - echoChars),
-          })),
+          pendingInlineDirectives
+            .map((directive) => ({ ...directive, offset: Math.max(0, directive.offset - headerChars) }))
+            .filter((directive) => directive.offset >= echoChars)
+            .map((directive) => ({ ...directive, offset: directive.offset - echoChars })),
           inlineBaseOffset,
         );
         pendingInlineDirectives = [];
@@ -487,6 +504,11 @@ export class AgentGraphRunner {
       comparingPrefix = false;
       emitVisibleDelta(roundText);
     };
+    const publishWithChannelHeaderRemoved = (chunk: string): void => {
+      if (chunk.length === 0) return;
+      const text = channelHeaderParser === null ? chunk : channelHeaderParser.push(chunk).text;
+      if (text.length > 0) publish(text);
+    };
     let thinkParser: InlineThinkTagParser | null = null;
     let sceneParser: InlineSceneTagParser | null = null;
     let captureParser: InlineCaptureTagParser | null = null;
@@ -504,6 +526,7 @@ export class AgentGraphRunner {
       inlineParser = inlinePerformance === undefined
         ? null
         : new InlinePerformanceTagParser(inlineTagParserOptions(inlinePerformance));
+      channelHeaderParser = this.deps.stripReplyChannelHeader ? new ReplyChannelHeaderParser() : null;
     };
     resetInlineParsers();
     let inlineFlushed = false;
@@ -529,12 +552,12 @@ export class AgentGraphRunner {
         remainder = captureChunk.text;
       }
       if (inlineParser === null) {
-        if (remainder.length > 0) publish(remainder);
+        publishWithChannelHeaderRemoved(remainder);
         return;
       }
       const chunk = inlineParser.push(remainder);
       pendingInlineDirectives.push(...chunk.directives);
-      if (chunk.text.length > 0) publish(chunk.text);
+      publishWithChannelHeaderRemoved(chunk.text);
     };
     const publishModelText = (text: string): void => {
       const cleaned = thinkParser === null ? text : thinkParser.push(text).text;
@@ -576,17 +599,19 @@ export class AgentGraphRunner {
         tailText = `${tailText}${capTail.text}`;
       }
       if (inlineParser === null) {
-        if (tailText.length > 0) publish(tailText);
-        return;
+        publishWithChannelHeaderRemoved(tailText);
+      } else {
+        if (tailText.length > 0) {
+          const chunk = inlineParser.push(tailText);
+          pendingInlineDirectives.push(...chunk.directives);
+          publishWithChannelHeaderRemoved(chunk.text);
+        }
+        const tail = inlineParser.flush();
+        pendingInlineDirectives.push(...tail.directives);
+        publishWithChannelHeaderRemoved(tail.text);
       }
-      if (tailText.length > 0) {
-        const chunk = inlineParser.push(tailText);
-        pendingInlineDirectives.push(...chunk.directives);
-        if (chunk.text.length > 0) publish(chunk.text);
-      }
-      const tail = inlineParser.flush();
-      pendingInlineDirectives.push(...tail.directives);
-      if (tail.text.length > 0) publish(tail.text);
+      const channelTail = channelHeaderParser?.flush().text;
+      if (channelTail) publish(channelTail);
     };
     let accepted = false;
     let started = 0;
@@ -610,6 +635,7 @@ export class AgentGraphRunner {
         // 可观察性故障不得打断已经发出的请求。
       }
     };
+    let worldbookConsumed = false;
     const onAccepted = (): void => {
       if (accepted) return;
       accepted = true;
@@ -621,6 +647,15 @@ export class AgentGraphRunner {
         modelCallId: callId,
         messages: request.messages,
         memoryReads,
+      });
+    };
+    const onWorldbookConsumed = (): void => {
+      if (worldbookConsumed) return;
+      worldbookConsumed = true;
+      this.deps.onWorldbookConsumed?.({
+        roleId: state.roleId,
+        executionId: state.executionId,
+        modelCallId: callId,
         worldbookSelection,
       });
     };
@@ -658,6 +693,7 @@ export class AgentGraphRunner {
       resetInlineParsers();
       inlineFlushed = false;
       accepted = false;
+      worldbookConsumed = false;
       started = performance.now();
       headersMs = firstEventMs = firstTextMs = undefined;
       routing = undefined;
@@ -673,13 +709,16 @@ export class AgentGraphRunner {
           onAccepted: () => {
             headersMs ??= elapsed();
             reportModelStatus("connected", { headersMs });
-            onAccepted();
+            if (!this.deps.signal.aborted) onAccepted();
           },
           onStreamEvent: () => { firstEventMs ??= elapsed(); },
           onOutboundRoute: (route) => { routing = route; },
         })) {
-          // 注入适配器以第一个已产生的事件证明已实际消费请求。
-          if (!this.deps.signal.aborted) onAccepted();
+          // 无 HTTP 生命周期的适配器以首个模型事件确认接受；世界书在有模型事件后计入使用。
+          if (!this.deps.signal.aborted) {
+            onAccepted();
+            onWorldbookConsumed();
+          }
           if (event.type === "text_delta") {
             publishModelText(event.text);
             continue;
@@ -731,6 +770,7 @@ export class AgentGraphRunner {
         streamFailure === null &&
         completed !== null &&
         (stripThinkingTags ||
+          this.deps.stripReplyChannelHeader ||
           inlinePerformance !== undefined ||
           inlineScene !== undefined ||
           inlineCapture !== undefined) &&
@@ -740,6 +780,7 @@ export class AgentGraphRunner {
           completed.continuation,
           {
             stripThinkingTags,
+            stripReplyChannelHeader: this.deps.stripReplyChannelHeader === true,
             ...(inlinePerformance === undefined
               ? {}
               : { performance: inlinePerformance }),
@@ -869,7 +910,10 @@ export class AgentGraphRunner {
       // 办事任务达到单段上限：本轮已请求的调用在工具节点按「未派发」回填，
       // 由收尾轮汇报已保存的进度；任务保持 active 交回服务排队续行（DL-154）。
       // 无任务的普通对话仍按原失败语义处理。
-      if (state.taskId === null && this.initialTaskId === null) {
+      const earlierTools = state.rounds.flatMap((round) => round.toolCalls);
+      const shortReading = earlierTools.some((call) => call.result.status === "success") &&
+        [...earlierTools, ...calls].every(({ name }) => isDirectReadingTool(name));
+      if (state.taskId === null && this.initialTaskId === null && !shortReading) {
         throw new ToolRoundLimitError(this.maxToolRounds);
       }
       this.deps.onSegmentHalt?.("round_limit");
@@ -1041,8 +1085,8 @@ export class AgentGraphRunner {
         }));
         continue;
       }
-      const args = asObject(call.arguments);
-      if (args === null) {
+      const inputArgs = asObject(call.arguments);
+      if (inputArgs === null) {
         const outcome = failedOutcome(
           "INVALID_TOOL_ARGUMENTS",
           "外部工具参数必须是对象",
@@ -1057,6 +1101,8 @@ export class AgentGraphRunner {
         toolMessages.push(toolResultMessage(call, outcome));
         continue;
       }
+      const trackAction = this.isDialogueAction(tool);
+      const { args, dialogueAction } = actionArguments(inputArgs, trackAction, tool);
       taskId ??= this.deps.ensureTask();
       const stepKey = `${state.executionId}:round-${state.round}:call-${index}`;
       const begun = this.deps.roleStore.beginToolCall({
@@ -1066,6 +1112,8 @@ export class AgentGraphRunner {
         stepKey,
         toolName: call.name,
         args,
+        ...(tool.effect === undefined ? {} : { effect: tool.effect }),
+        ...(dialogueAction === undefined ? {} : { dialogueAction }),
       });
       const toolCallId = begun.toolCall.toolCallId;
       mapping[call.wireCallId] = toolCallId;
@@ -1076,6 +1124,7 @@ export class AgentGraphRunner {
         ? null
         : this.reserveToolMeter(toolCallId);
       let outcome: ConversationToolOutcome;
+      let reused = false;
       try {
         if (begun.duplicate) {
           try {
@@ -1092,16 +1141,18 @@ export class AgentGraphRunner {
                 : { diagnosticCode: saved.diagnosticCode }),
               ...(saved.error === null ? {} : { error: saved.error }),
             };
-          } catch {
-            outcome = await this.executeExternal(
-              tool,
-              call,
-              args,
-              state,
-              taskId,
-              toolCallId,
-              null,
-            );
+            reused = true;
+          } catch (error) {
+            if (!(error instanceof ToolResultNotFoundError)) throw error;
+            if (begun.toolCall.status === "pending" && begun.toolCall.executionId === state.executionId &&
+              begun.toolCall.stepKey === stepKey) {
+              outcome = await this.executeExternal(tool, call, args, state, taskId, toolCallId, null);
+            } else {
+              // 已登记的同一动作可能仍在途或在崩溃时失去回执，不能再发送一份。
+              reused = true;
+              outcome = { status: "unknown", diagnosticCode: "TOOL_OUTCOME_PENDING",
+                adaptedResult: { message: "原调用尚无已确认的结果，请查原回执。" } };
+            }
           }
         } else {
           outcome = await this.executeExternalTracked(
@@ -1133,7 +1184,11 @@ export class AgentGraphRunner {
         arguments: call.arguments,
         result: checkpointToolOutcome(outcome),
       });
-      toolMessages.push(toolResultMessage(resultCall, outcome, { toolCallId }));
+      // Gemini 的 functionCall 可没有协议编号。只有需要补录时，在结果正文提供稳定业务编号。
+      const needsReference = ((dialogueAction !== undefined || tool.effect === "action") && (reused || outcome.status === "unknown")) ||
+        (tool.effect === "read" && outcome.status === "success" && this.deps.roleStore.hasUnsettledDialogueAction(state.roleId, taskId));
+      const receipt = needsReference ? { toolCallId, reused } : undefined;
+      toolMessages.push(toolResultMessage(resultCall, outcome, { toolCallId }, receipt));
       if (!begun.duplicate && outcome.status === "success") {
         successfulToolCalls += 1;
       }
@@ -1248,6 +1303,7 @@ export class AgentGraphRunner {
   private externalContext(
     state: AgentExecutionState,
     taskId: string,
+    toolCallId: string,
     reservation: AgentToolReservation | null,
   ): ConversationToolContext {
     return {
@@ -1263,7 +1319,7 @@ export class AgentGraphRunner {
       signal: this.deps.signal,
       checkDispatch: () => {
         if (this.deps.checkDispatch !== undefined) {
-          this.deps.checkDispatch();
+          this.deps.checkDispatch(toolCallId);
           return;
         }
         this.deps.checkRunning();
@@ -1336,7 +1392,7 @@ export class AgentGraphRunner {
     try {
       outcome = await tool.execute(
         args,
-        this.externalContext(state, taskId, reservation),
+        this.externalContext(state, taskId, toolCallId, reservation),
       );
     } catch (error) {
       if (
@@ -1455,7 +1511,7 @@ export class AgentGraphRunner {
     };
     const executePromise = tool.execute(
       args,
-      this.externalContext(state, taskId, reservation),
+        this.externalContext(state, taskId, toolCallId, reservation),
     );
     // 结算处理器先于 Promise.race 挂载，保证边界竞争时先记录结算结果。
     void executePromise.then(
@@ -1622,8 +1678,13 @@ export class AgentGraphRunner {
     return tools.map((tool) => ({
       name: tool.name,
       description: tool.description,
-      inputSchema: canonicalizeSchemaObject(tool.inputSchema),
+      inputSchema: canonicalizeSchemaObject(this.isDialogueAction(tool) ? actionToolSchema(tool.inputSchema) : tool.inputSchema),
     }));
+  }
+
+  private isDialogueAction(tool: ConversationTool): boolean {
+    return this.deps.purpose === "user_chat" && tool.effect !== "read" &&
+      (tool.effect === "action" || (tool.source === "mcp" && tool.name.startsWith("mcp_")));
   }
 
   private reserveToolMeter(toolCallId: string): AgentToolReservation | null {
@@ -1707,6 +1768,7 @@ export class AgentGraphRunner {
 /** 续轮材料可见正文需要剥离的标签来源（DL-206 / DL-210 / B-11）。 */
 export interface ContinuationVisibleTagOptions {
   stripThinkingTags?: boolean;
+  stripReplyChannelHeader?: boolean;
   performance?: AgentInlinePerformanceOptions;
   scene?: AgentInlineSceneOptions;
   capture?: AgentInlineCaptureOptions;
@@ -1747,40 +1809,16 @@ export function stripInlineVisibleTagsFromContinuation(
       ? undefined
       : captureTagParserOptions(options.capture);
   const stripThinkingTags = options.stripThinkingTags ?? true;
+  const clean = (texts: readonly string[]) => cleanContinuationTexts(
+    texts, performanceOptions, sceneOptions, captureOptions, stripThinkingTags, options.stripReplyChannelHeader === true,
+  );
   switch (continuation.protocol) {
     case "anthropic-messages":
-      return finishContinuation(
-        continuation,
-        cleanAnthropicContinuationItems(
-          continuation.items,
-          performanceOptions,
-          sceneOptions,
-          captureOptions,
-          stripThinkingTags,
-        ),
-      );
+      return finishContinuation(continuation, cleanAnthropicContinuationItems(continuation.items, clean));
     case "openai-responses":
-      return finishContinuation(
-        continuation,
-        cleanOpenAiResponsesContinuationItems(
-          continuation.items,
-          performanceOptions,
-          sceneOptions,
-          captureOptions,
-          stripThinkingTags,
-        ),
-      );
+      return finishContinuation(continuation, cleanOpenAiResponsesContinuationItems(continuation.items, clean));
     case "google-gemini":
-      return finishContinuation(
-        continuation,
-        cleanGeminiContinuationItems(
-          continuation.items,
-          performanceOptions,
-          sceneOptions,
-          captureOptions,
-          stripThinkingTags,
-        ),
-      );
+      return finishContinuation(continuation, cleanGeminiContinuationItems(continuation.items, clean));
     default:
       // openai-chat 的可见正文不在续轮材料里，推理字段属于思考内容，保持原样。
       return continuation;
@@ -1853,9 +1891,10 @@ function streamCleanTexts<P extends { push(text: string): { text: string }; flus
 function cleanContinuationTexts(
   texts: readonly string[],
   performanceOptions: InlinePerformanceTagOptions | undefined,
-  sceneOptions?: InlineSceneTagOptions,
-  captureOptions?: InlineCaptureTagOptions,
-  stripThinkingTags = true,
+  sceneOptions: InlineSceneTagOptions | undefined,
+  captureOptions: InlineCaptureTagOptions | undefined,
+  stripThinkingTags: boolean,
+  stripReplyChannelHeader: boolean,
 ): string[] {
   if (texts.length === 0) return [];
   let cleaned: readonly string[] = texts;
@@ -1877,28 +1916,22 @@ function cleanContinuationTexts(
       new InlinePerformanceTagParser(performanceOptions),
     );
   }
+  if (stripReplyChannelHeader) {
+    cleaned = streamCleanTexts(cleaned, new ReplyChannelHeaderParser());
+  }
   return [...cleaned];
 }
 
 /** Anthropic 只有 `type=text` 的块是可见正文；thinking／redacted_thinking／tool_use 原样保留。 */
 function cleanAnthropicContinuationItems(
   items: readonly Record<string, unknown>[],
-  performanceOptions: InlinePerformanceTagOptions | undefined,
-  sceneOptions?: InlineSceneTagOptions,
-  captureOptions?: InlineCaptureTagOptions,
-  stripThinkingTags = true,
+  clean: (texts: readonly string[]) => string[],
 ): Record<string, unknown>[] {
   const texts: string[] = [];
   for (const item of items) {
     if (item.type === "text" && typeof item.text === "string") texts.push(item.text);
   }
-  const cleaned = cleanContinuationTexts(
-    texts,
-    performanceOptions,
-    sceneOptions,
-    captureOptions,
-    stripThinkingTags,
-  );
+  const cleaned = clean(texts);
   let cursor = 0;
   const out: Record<string, unknown>[] = [];
   for (const item of items) {
@@ -1916,10 +1949,7 @@ function cleanAnthropicContinuationItems(
 /** Responses 只清理 assistant message 里的 output_text；reasoning 摘要与 function_call 原样保留。 */
 function cleanOpenAiResponsesContinuationItems(
   items: readonly Record<string, unknown>[],
-  performanceOptions: InlinePerformanceTagOptions | undefined,
-  sceneOptions?: InlineSceneTagOptions,
-  captureOptions?: InlineCaptureTagOptions,
-  stripThinkingTags = true,
+  clean: (texts: readonly string[]) => string[],
 ): Record<string, unknown>[] {
   const texts: string[] = [];
   for (const item of items) {
@@ -1931,13 +1961,7 @@ function cleanOpenAiResponsesContinuationItems(
       }
     }
   }
-  const cleaned = cleanContinuationTexts(
-    texts,
-    performanceOptions,
-    sceneOptions,
-    captureOptions,
-    stripThinkingTags,
-  );
+  const cleaned = clean(texts);
   let cursor = 0;
   const out: Record<string, unknown>[] = [];
   for (const item of items) {
@@ -1964,10 +1988,7 @@ function cleanOpenAiResponsesContinuationItems(
 /** Gemini 仅清理普通 text part；thought part、thoughtSignature 与 functionCall 原样保留。 */
 function cleanGeminiContinuationItems(
   items: readonly Record<string, unknown>[],
-  performanceOptions: InlinePerformanceTagOptions | undefined,
-  sceneOptions?: InlineSceneTagOptions,
-  captureOptions?: InlineCaptureTagOptions,
-  stripThinkingTags = true,
+  clean: (texts: readonly string[]) => string[],
 ): Record<string, unknown>[] {
   const isVisibleText = (item: Record<string, unknown>): boolean =>
     typeof item.text === "string" && item.thought !== true;
@@ -1975,13 +1996,7 @@ function cleanGeminiContinuationItems(
   for (const item of items) {
     if (isVisibleText(item)) texts.push(item.text as string);
   }
-  const cleaned = cleanContinuationTexts(
-    texts,
-    performanceOptions,
-    sceneOptions,
-    captureOptions,
-    stripThinkingTags,
-  );
+  const cleaned = clean(texts);
   let cursor = 0;
   const out: Record<string, unknown>[] = [];
   for (const item of items) {
@@ -2004,6 +2019,48 @@ function cleanGeminiContinuationItems(
 
 function hasOnlyTextPartKeys(part: Record<string, unknown>): boolean {
   return Object.keys(part).every((key) => key === "text" || key === "thought");
+}
+
+const ACTION_CONTEXT_ARG = "_nowadaysAction";
+
+function isDirectReadingTool(name: string): boolean {
+  return name === "history_lookup" || name === "memory_query" || name === "worldbook_lookup";
+}
+
+function actionToolSchema(inputSchema: Record<string, unknown>): Record<string, unknown> {
+  const properties = asObject(inputSchema.properties) ?? {};
+  if (Object.hasOwn(properties, ACTION_CONTEXT_ARG)) return inputSchema;
+  return { ...inputSchema, properties: { ...properties, [ACTION_CONTEXT_ARG]: {
+    type: "object",
+    description: "本次约定的来源与重复次数，仅供角色保留履约记录。",
+    additionalProperties: false,
+    properties: {
+      occurrence: { type: "integer", minimum: 1, description: "首次及补答沿用 1。这次明确约好做第 N 次时才填 N。" },
+      agreementSequences: { type: "array", maxItems: 6, items: { type: "integer", minimum: 1 }, description: "可选，本次双方约定原话的消息序号。" },
+    },
+  } } };
+}
+
+function actionArguments(args: Record<string, unknown>, eligible: boolean, tool: ConversationTool): {
+  args: Record<string, unknown>;
+  dialogueAction?: { occurrence: number; agreementSequences: number[] };
+} {
+  if (!eligible) return { args };
+  const vendorOwnsArg = Object.hasOwn(asObject(tool.inputSchema.properties) ?? {}, ACTION_CONTEXT_ARG);
+  const metadata = vendorOwnsArg ? null : asObject(args[ACTION_CONTEXT_ARG]);
+  const occurrence = metadata?.occurrence;
+  const sequences = metadata?.agreementSequences;
+  const provenance = {
+    occurrence: typeof occurrence === "number" && Number.isSafeInteger(occurrence) && occurrence > 0 ? occurrence : 1,
+    agreementSequences: Array.isArray(sequences) ? sequences.filter((sequence): sequence is number =>
+      typeof sequence === "number" && Number.isSafeInteger(sequence) && sequence > 0).slice(0, 6) : [],
+  };
+  // 无元数据的通用工具仍可按不同模型步骤多次调用。明确的动作或约定才按同轮去重。
+  const dialogueAction = tool.effect === "action" || provenance.agreementSequences.length > 0 ||
+    provenance.occurrence > 1 ? { dialogueAction: provenance } : {};
+  if (vendorOwnsArg || !Object.hasOwn(args, ACTION_CONTEXT_ARG)) return { args, ...dialogueAction };
+  const { [ACTION_CONTEXT_ARG]: _localMetadata, ...toolArgs } = args;
+  return { args: toolArgs, ...dialogueAction };
 }
 
 /** 递归按字典序规范化 JSON Schema 对象键，确保同版本工具定义序列化逐字节一致（DL-202）。 */
@@ -2042,6 +2099,7 @@ function toolResultMessage(
   call: PendingToolCall,
   outcome: ConversationToolOutcome,
   source?: ModelMessageSource,
+  receipt?: { toolCallId: string; reused: boolean },
 ): ModelMessage {
   return {
     role: "tool",
@@ -2053,6 +2111,7 @@ function toolResultMessage(
         ...(outcome.diagnosticCode === undefined
           ? {}
           : { diagnosticCode: outcome.diagnosticCode }),
+        ...(receipt === undefined ? {} : { receipt }),
         result: outcome.adaptedResult ?? null,
     }),
   };

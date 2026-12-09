@@ -140,7 +140,7 @@ export class MessageReferenceStore {
     return committed;
   }
 
-  listViewsForMessages(messageIds: readonly string[]): Map<string, MessageReferenceView[]> {
+  listViewsForMessages(messageIds: readonly string[], options?: { activeTargetsOnly?: boolean }): Map<string, MessageReferenceView[]> {
     const grouped = new Map<string, MessageReferenceView[]>();
     if (messageIds.length === 0) {
       return grouped;
@@ -156,6 +156,8 @@ export class MessageReferenceStore {
            LEFT JOIN message_attachments a
              ON a.attachment_id = r.target_attachment_id AND a.role_id = r.role_id
           WHERE r.role_id = ? AND r.source_message_id IN (${placeholders})
+            ${options?.activeTargetsOnly ? `AND EXISTS (SELECT 1 FROM messages m
+              WHERE m.message_id = r.target_message_id AND m.window_id = r.window_id AND m.deleted_at IS NULL)` : ""}
           ORDER BY r.source_message_id ASC, r.ordinal ASC`,
       )
       .all(this.roleId, ...messageIds) as Array<ReferenceRow & { source_message_id: string }>;

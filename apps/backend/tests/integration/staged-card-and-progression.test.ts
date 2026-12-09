@@ -16,6 +16,7 @@ import {
 import { serializeModelRequest } from "../../src/model/protocol-serializers.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
 import { SceneLedgerStore } from "../../src/storage/conversation/scene-ledger-store.js";
+import { StageVerificationStore } from "../../src/storage/conversation/stage-verification-store.js";
 import { estimateWireRequestTokens } from "../../src/application/conversation/context-budget.js";
 import { compileStageCardForChannel, resolveActiveRoleCardProjection } from "../../src/application/role/role-card-compiler.js";
 import { buildAssistNormalizeModelRequest, parseAssistNormalizeOutput, parseRoleCardFiles } from "../../src/application/role/role-card-importer.js";
@@ -26,6 +27,7 @@ import {
   transferColumns,
 } from "../../src/application/transfer/role-transfer-data.js";
 import { BUSINESS_SCHEMA_VERSION, openBusinessDatabase } from "../../src/storage/core/schema.js";
+import { deferred } from "../fixtures/conversation-fixture.js";
 
 test("AI 整理提示的双阶段 JSON 示例可通过阶段卡领域校验", () => {
   const request = buildAssistNormalizeModelRequest({ modelName: "offline", rawText: "角色原稿" });
@@ -103,6 +105,60 @@ test("导入预览只提示默认阶段不可达的手动分支，保留显式�
   assert.deepEqual(md.stageCardSet.stages.map((item) => item.transitions), [[], []]);
 });
 
+test("普通 Markdown 的独立流转标题保留正文，进入终局的条件与本阶段终局说明分开", async () => {
+  const rule = "交接必须在见证人在场时进行。\n\n【阶段转换】：当来客当面交出信封后进入终局阶段。";
+  const terminalNote = "本阶段为终局，可以留下继续交谈。";
+  const body = "她把信封放在柜台边。\n\n## 余话\n屋里一直亮着灯。\n\n```md\n## 阶段转换\n这是墙上张贴的格式示例。\n```";
+  const source = [
+    `# 林栖 —— 阶段一：到访\n\n${body}\n\n## 阶段转换\n\n${rule}`,
+    `# 林栖 —— 阶段二：收档\n\n屋里的灯暗下去一些。\n\n## 升级触发器\n\n- ${terminalNote}`,
+    "# 林栖 —— 阶段三：另一种收档\n\n这是须手动选择的番外。",
+  ].join("\n\n");
+  const preview = await parseRoleCardFiles([{ fileName: "林栖.md", data: Buffer.from(source) }]);
+  assert.equal(preview.detectedFormat, "plain_markdown");
+  const [arrival, terminal, alternative] = preview.stageCardSet.stages;
+  assert.equal(arrival?.profile, `# 林栖 —— 阶段一：到访\n\n${body}`);
+  assert.deepEqual(arrival?.transitions, [{ toStageId: "stage_2", trigger: rule }]);
+  assert.equal(arrival?.terminalNote, undefined);
+  assert.equal(terminal?.terminalNote, `- ${terminalNote}`);
+  assert.deepEqual(terminal?.transitions, []);
+  assert.deepEqual(alternative?.transitions, []);
+  assert.ok(preview.warnings.some((warning) => warning.includes("stage_3")));
+});
+
+test("Markdown 的显式流转保留同目标的成对正反条件，原有对话示例保持原文与顺序", async () => {
+  const frontmatter = [
+    "---",
+    "stageId: arrival",
+    "order: 1",
+    "transitions:",
+    "  - toStageId: archive",
+    "    trigger: 来客当面签收回执。",
+    "    exclude: 代签不算。",
+    "  - toStageId: archive",
+    "    trigger: 来客当面交出信封。",
+    "    exclude: 转述不算。",
+    "---",
+  ].join("\n");
+  const examples = [
+    { user: "你手里拿着什么？", assistant: "*她把手举了举。*“旧信。”" },
+    { user: "你想再坐一会儿吗？", assistant: "*她推开半扇窗。*“等风小一点。”" },
+  ];
+  const source = `${frontmatter}\n# 到访\n\n刚开门有人到了。\n\n## 阶段转换\n\n本阶段为终局。\n\n## 对话示例\n\n${examples.map(({ user, assistant }) => `<START>\n{{user}}：${user}\n{{char}}：${assistant}`).join("\n\n")}`;
+  const preview = await parseRoleCardFiles([
+    { fileName: "stage1.md", data: Buffer.from(source) },
+    { fileName: "stage2.md", data: Buffer.from("---\nstageId: archive\norder: 2\n---\n# 归档\n给来客留了张凳子。") },
+  ]);
+  const [arrival] = preview.stageCardSet.stages;
+  assert.equal(arrival?.profile, "刚开门有人到了。");
+  assert.equal(arrival?.terminalNote, undefined);
+  assert.deepEqual(arrival?.examples, examples);
+  assert.deepEqual(arrival?.transitions, [
+    { toStageId: "archive", trigger: "来客当面签收回执。", exclude: "代签不算。" },
+    { toStageId: "archive", trigger: "来客当面交出信封。", exclude: "转述不算。" },
+  ]);
+});
+
 async function httpJson(
   baseUrl: string,
   pathname: string,
@@ -121,6 +177,13 @@ async function httpJson(
 
 function makeTempRoot(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function verifierApproval(request: ModelRequest, ruleId: string, reason: string): string {
+  const material = String(request.messages[0]?.content);
+  const latestSceneUser = [...material.matchAll(/^#(\d+) 用户：/gmu)].at(-1);
+  assert.ok(latestSceneUser, "通过复核须引用请求中的现场用户消息");
+  return JSON.stringify({ approved: true, ruleId, evidenceSequences: [Number(latestSceneUser[1])], reason });
 }
 
 function createFakePngWithTextChunks(chunks: Array<{ type: "tEXt" | "zTXt"; keyword: string; text: string }>): Buffer {
@@ -264,6 +327,19 @@ test("9 张真实分阶段角色卡可零失真解析、浅层 XML 编译去壳 
       for (let i = 0; i < files.length; i += 1) {
         const rawText = files[i]!.data.toString("utf8");
         const stage = preview.stageCardSet.stages[i]!;
+        const originalTrigger = /^[ \t]*-[ \t]*\*\*【阶段升级触发器】\*\*[：:][ \t]*(.+)$/mu.exec(rawText)?.[1]?.trim();
+        assert.ok(originalTrigger, `${roleFolder}/${files[i]!.fileName} 缺少原稿流转条件`);
+        const nextStage = preview.stageCardSet.stages[i + 1];
+        if (nextStage) {
+          assert.deepEqual(stage.transitions, [{ toStageId: nextStage.stageId, trigger: originalTrigger }]);
+        } else {
+          assert.equal(stage.terminalNote, originalTrigger);
+          assert.deepEqual(stage.transitions, []);
+        }
+        const originalExampleTitles = [...rawText.matchAll(/^[ \t]*-[ \t]*\*\*\[([^\]\r\n]+)\]\*\*[ \t]*$/gmu)]
+          .map((match) => match[1]);
+        assert.ok(originalExampleTitles.length > 0);
+        assert.deepEqual(stage.examples.map((item) => item.title), originalExampleTitles);
         assert.equal(stage.extraSections?.length ?? 0, 0, `${roleFolder}/${files[i]!.fileName} 不应遗漏未归类小节`);
         const compiled = compileStageCardForChannel({
           cardSet: preview.stageCardSet,
@@ -604,10 +680,9 @@ test("1.B 通用复核器：拒绝后维持原阶段、通过后原子推进且 
           }
           yield {
             type: "text_delta",
-            text: JSON.stringify({
-              approved: verifierApprove,
-              reason: verifierApprove ? "敌军斥候已突破北坡防线并实际交火" : "只是战前假设讨论，尚未交火",
-            }),
+            text: verifierApprove
+              ? verifierApproval(request, turnIndex === 4 ? "rule-2" : "rule-1", "已按近期现场消息核对")
+              : JSON.stringify({ approved: false, reason: "只是战前假设讨论，尚未交火" }),
           };
           yield { type: "completed", stopReason: "stop" };
           return;
@@ -793,29 +868,177 @@ test("1.B 通用复核器：拒绝后维持原阶段、通过后原子推进且 
   }
 });
 
+test("DL-236 正式现场入口：漏提名、同目标规则、假设与转述、阶段锁定及重复提交", async () => {
+  const encounter = "她在临河的老柜台接待来客。";
+  const archived = "她去里间打开翡翠色档案柜。";
+  const rules = [
+    { toStageId: "archived", trigger: "来客当面签完签收回执。", exclude: "旁人代签的签收回执不算。" },
+    { toStageId: "archived", trigger: "来客当面交出纸质信封。", exclude: "假设或转述交出纸质信封不算。" },
+  ];
+  const card = parseNowadaysStageCardSet({
+    spec: STAGE_CARD_BUNDLE_SPEC,
+    name: "林栖",
+    defaultStageId: "encounter",
+    stages: [
+      {
+        stageId: "encounter", order: 1, title: "来客", profile: encounter,
+        examples: [
+          { user: "屋里冷吗？", assistant: "她拢起帘子。“进来就暖了。”" },
+          { user: "外面又下雨了。", assistant: "她倒了一杯茶。“先歇歇。”" },
+        ],
+        transitions: rules,
+      },
+      { stageId: "archived", order: 2, title: "归档", profile: archived, examples: [], transitions: [] },
+    ],
+  });
+  const genuineEvidence = "我把手里这封纸质信封递给你，已经放在你掌心了。";
+  const normalReply = "她把门留出一道缝。“慢慢来。”";
+  const verifierMaterials: string[] = [];
+  const sceneRequests: string[] = [];
+  const appRoot = makeTempRoot("nowadays-stage-http-");
+  const app = createBackendApp(parseBackendConfig(["--app-root", appRoot, "--port", "0"]), {
+    disableMemoryRuntime: true,
+    disablePresetAssistant: true,
+    modelPortFactory: () => ({
+      async *stream(request) {
+        if (request.system.includes("严格复核器（Verifier）")) {
+          const material = String(request.messages[0]?.content);
+          verifierMaterials.push(material);
+          const latestOriginal = [...material.matchAll(/^#\d+ 用户：(.+)$/gmu)].at(-1)?.[1];
+          yield {
+            type: "text_delta",
+            text: latestOriginal === JSON.stringify(genuineEvidence)
+              ? verifierApproval(request, "rule-2", "来客已把纸质信封亲手递给接待员。")
+              : JSON.stringify({ approved: false, reason: "目前只有假设或转述。" }),
+          };
+        } else if (request.system.includes("立绘标注器") || request.system.includes("segmentId")) {
+          yield { type: "text_delta", text: '{"annotations":[]}' };
+        } else {
+          sceneRequests.push(JSON.stringify(request));
+          yield { type: "text_delta", text: normalReply };
+        }
+        yield { type: "completed", stopReason: "stop" };
+      },
+    }),
+  });
+
+  try {
+    const baseUrl = `http://127.0.0.1:${await listen(app.server, 0, "127.0.0.1")}`;
+    const resource = app.services.resources.create({
+      name: "阶段 HTTP 离线模型", kind: "model",
+      config: { protocol: "openai-chat", baseUrl: "http://offline.invalid/v1" },
+    });
+    const role = app.services.roles.createRole({ displayName: card.name, definition: { text: encounter, payload: { stageCardSet: card } } });
+    const { roleId, defaultWindowId: windowId } = role;
+    const windowPath = `/v1/roles/${roleId}/windows/${windowId}`;
+    const stage = () => app.services.conversation.getWindowSceneState(roleId, windowId).state.progression;
+    const postScene = async (content: string, submissionId = randomUUID()) => {
+      const response = await httpJson(baseUrl, `${windowPath}/messages`, "POST", { content, submissionId, channel: "scene" });
+      await app.services.conversation.waitForQuiescent(roleId);
+      return response;
+    };
+    app.services.resources.replaceBindings(roleId, [
+      { capability: "chat_model", resourceId: resource.resourceId, modelName: "m1", enabled: true },
+    ]);
+    assert.equal((await httpJson(baseUrl, `/v1/roles/${roleId}/activity/resume`, "POST")).status, 200);
+
+    assert.equal((await postScene("廊下的雨声轻了一点。")).status, 201);
+    assert.equal(verifierMaterials.length, 0, "无关来句不必发起补判");
+
+    const hypotheticalSubmission = randomUUID();
+    const hypothetical = "假如我当面交出纸质信封，可以在这里等一会儿吗？";
+    const first = await postScene(hypothetical, hypotheticalSubmission);
+    assert.equal(first.status, 201);
+    assert.equal(verifierMaterials.length, 1);
+    assert.equal(stage()?.currentStageId ?? card.defaultStageId, "encounter");
+    const replay = await postScene(hypothetical, hypotheticalSubmission);
+    assert.equal(replay.status, 200);
+    assert.equal(verifierMaterials.length, 1, "正式入口重投同一消息不得重复复核");
+    const hypotheticalAnchor = app.services.conversation.getWindowSceneState(roleId, windowId).lastMessageId;
+    assert.ok(hypotheticalAnchor);
+    const settledCandidate = app.roleAccess.withStore(roleId, (storage) => (
+      new StageVerificationStore(storage.business.db, roleId).get(hypotheticalAnchor)
+    ));
+    assert.equal(settledCandidate?.status, "insufficient");
+    app.services.conversation.stageVerifier.scheduleVerification({
+      roleId, windowId,
+      dialogueMode: settledCandidate.dialogueMode,
+      anchorMessageId: hypotheticalAnchor,
+      executionId: settledCandidate.executionId,
+      fromStageId: settledCandidate.fromStageId,
+      proposal: { to: "archived", evidence: hypothetical },
+    });
+    await app.services.conversation.waitForQuiescent(roleId);
+    assert.equal(verifierMaterials.length, 1, "同一锚和证据再收到提名时复用补判结果");
+
+    const retelling = "同事说他曾经当面交出纸质信封。我自己还没交。";
+    assert.equal((await postScene(retelling)).status, 201);
+    assert.equal(verifierMaterials.length, 2);
+    assert.equal(stage()?.currentStageId ?? card.defaultStageId, "encounter");
+
+    assert.equal((await httpJson(baseUrl, `${windowPath}/stage`, "PUT", { stageId: "encounter", stageLocked: true })).status, 200);
+    assert.equal((await postScene("我已当面交出纸质信封。你收好。")).status, 201);
+    assert.equal(verifierMaterials.length, 2, "锁定阶段不得发起补判");
+    assert.equal(stage()?.stageLocked, true);
+
+    assert.equal((await httpJson(baseUrl, `${windowPath}/stage`, "PUT", { stageId: "encounter", stageLocked: false })).status, 200);
+    const delivered = await postScene(genuineEvidence);
+    assert.equal(delivered.status, 201);
+    const { message: { messageId: evidenceMessageId } } = delivered.body as { message: { messageId: string } };
+    assert.equal(verifierMaterials.length, 3, "一次证据应同时复核同目标的两条规则");
+    const bothRules = verifierMaterials[2]!;
+    for (const [index, rule] of rules.entries()) {
+      const row = bothRules.split("\n").find((line) => new RegExp(`"ruleId"\\s*:\\s*"rule-${index + 1}"`, "u").test(line));
+      assert.ok(row?.includes(rule.trigger) && row.includes(rule.exclude), "成对提交每条规则的触发条件和排除条件");
+    }
+    assert.equal(stage()?.currentStageId, "archived");
+    const transitionId = stage()?.lastTransitionMessageId;
+    assert.ok(transitionId);
+    const snapshot = app.roleAccess.withStore(roleId, (storage) => (
+      new SceneLedgerStore(storage.business.db, roleId).getMessageSnapshot(transitionId)
+    ));
+    assert.equal(snapshot?.replyStageId, "encounter");
+    assert.equal(snapshot?.snapshot.progression?.currentStageId, "archived");
+    const savedDecision = app.roleAccess.withStore(roleId, (storage) => storage.business.db.prepare(`
+      SELECT applied_rule_id, evidence_message_ids_json FROM stage_verification_candidates WHERE anchor_message_id = ?
+    `).get(transitionId));
+    assert.deepEqual(savedDecision, { applied_rule_id: "rule-2", evidence_message_ids_json: JSON.stringify([evidenceMessageId]) });
+    assert.ok(sceneRequests.at(-1)?.includes(encounter));
+    assert.ok(!sceneRequests.at(-1)?.includes(archived));
+    const latestSceneRequest = sceneRequests.at(-1)!;
+    const firstExample = latestSceneRequest.indexOf("屋里冷吗？");
+    const secondExample = latestSceneRequest.indexOf("外面又下雨了。");
+    assert.ok(firstExample >= 0 && firstExample < secondExample, "现场请求中的示例保留作者顺序");
+
+    assert.equal((await postScene("接下来如何归档纸质信封？")).status, 201);
+    assert.ok(sceneRequests.at(-1)?.includes(archived));
+    assert.equal(verifierMaterials.length, 3, "无出边的终局不发起补判");
+  } finally {
+    await app.close();
+  }
+});
+
 test("V44 -> V45 迁移、is_opening=1 隔离反思/交换/证据与发送后 409 锁定、V44 导出兼容", async () => {
   // 1. V44 -> V45 数据库在线迁移校验
   const dbPath = path.join(makeTempRoot("nowadays-v45-"), "business.sqlite");
   const initialOpened = openBusinessDatabase(dbPath);
   assert.equal(initialOpened.schemaVersion, BUSINESS_SCHEMA_VERSION);
-  // 降级模拟 V44 旧库：提取 messages 索引、重建无 is_opening 列的 messages 表并把 user_version 设为 44，再走 openBusinessDatabase 在线迁移
-  const msgIndexes = (
-    initialOpened.db
-      .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'messages' AND sql IS NOT NULL")
-      .all() as Array<{ sql: string }>
-  ).map((row) => row.sql);
+  // 移除 V44 后新增的表、触发器和列，保留旧库已有的消息主键、索引与外键。
   initialOpened.db.exec(`
-    PRAGMA foreign_keys = OFF;
-    CREATE TABLE messages_v44 AS
-      SELECT message_id, window_id, sender, content, source_platform, status, sequence,
-             submission_id, submission_hash, created_at, updated_at, execution_id,
-             claimed_by_execution_id, processed_by_execution_id, deleted_at
-        FROM messages;
-    DROP TABLE messages;
-    ALTER TABLE messages_v44 RENAME TO messages;
-    ${msgIndexes.join(";\n")};
+    DROP INDEX idx_tool_calls_dialogue_action;
+    ALTER TABLE tool_calls DROP COLUMN dialogue_source_json;
+    ALTER TABLE tool_calls DROP COLUMN dialogue_occurrence;
+    ALTER TABLE tool_calls DROP COLUMN dialogue_scope_id;
+    ALTER TABLE tool_calls DROP COLUMN effect;
+    DROP TRIGGER messages_stage_evidence_insert;
+    DROP TRIGGER messages_stage_evidence_update;
+    DROP TRIGGER messages_stage_evidence_delete;
+    DROP TRIGGER roles_invalidate_stage_verification;
+    DROP TABLE stage_verification_candidates;
+    DROP TABLE window_stage_verification_scopes;
+    ALTER TABLE messages DROP COLUMN channel;
+    ALTER TABLE messages DROP COLUMN is_opening;
     PRAGMA user_version = 44;
-    PRAGMA foreign_keys = ON;
   `);
   initialOpened.db.close();
 
@@ -1207,19 +1430,33 @@ test("DL-235 P2R-10 / P2R-15：8s 有界等待、迟到重判、删改取消、�
       verifierEnteredResolve = resolve;
     });
   let verifierEntered = resetVerifierGate();
+  const reportToCheck = "营门外传来几声响动。传令先查证北坡是否真有夜袭。";
+
+  const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+  let nextWindowWait: ReturnType<typeof deferred<AbortController>> | undefined;
+  t.mock.method(AbortSignal, "timeout", (milliseconds: number) => {
+    if (milliseconds !== 8_000 || !nextWindowWait) return realTimeout(milliseconds);
+    const deadline = new AbortController();
+    nextWindowWait.resolve(deadline);
+    nextWindowWait = undefined;
+    return deadline.signal;
+  });
 
   const seenChatPrompts: string[] = [];
   const seenAutonomyPrompts: string[] = [];
+  let clockMs = Date.now();
   const config = parseBackendConfig(["--app-root", appRoot, "--port", "0"]);
   const app = createBackendApp(config, {
     disableMemoryRuntime: true,
     disablePresetAssistant: true,
+    now: () => new Date(clockMs),
     modelPortFactory: () => ({
       async *stream(req: ModelRequest) {
         if (req.system.includes("严格复核器（Verifier）")) {
           verifierRequests.push(req);
           verifierCalls += 1;
-          verifierEnteredResolve?.();
+          const ruleId = String(req.messages[0]?.content).includes("【当前阶段】truce_negotiation")
+            ? "rule-1" : "rule-2";
           if (verifierMode === "slow_then_approve") {
             let aborted = false;
             await new Promise<void>((resolve) => {
@@ -1233,11 +1470,12 @@ test("DL-235 P2R-10 / P2R-15：8s 有界等待、迟到重判、删改取消、�
                 },
                 { once: true },
               );
+              verifierEnteredResolve?.();
             });
             if (aborted) return;
             yield {
               type: "text_delta",
-              text: JSON.stringify({ approved: true, reason: "迟到慢复核确认通过" }),
+              text: verifierApproval(req, ruleId, "迟到慢复核确认通过"),
             };
             yield { type: "completed", stopReason: "stop" };
             return;
@@ -1245,7 +1483,7 @@ test("DL-235 P2R-10 / P2R-15：8s 有界等待、迟到重判、删改取消、�
           const approved = verifierMode === "approve";
           yield {
             type: "text_delta",
-            text: JSON.stringify({ approved, reason: approved ? "已确认推进" : "条件不足" }),
+            text: approved ? verifierApproval(req, ruleId, "已确认推进") : JSON.stringify({ approved, reason: "条件不足" }),
           };
           yield { type: "completed", stopReason: "stop" };
           return;
@@ -1257,10 +1495,13 @@ test("DL-235 P2R-10 / P2R-15：8s 有界等待、迟到重判、删改取消、�
           return;
         }
         seenChatPrompts.push(req.system);
+        const latestUserMessage = req.messages.filter((message) => message.role === "user").at(-1);
+        const checkNightAttack = String(latestUserMessage?.content).includes(reportToCheck);
         yield {
           type: "text_delta",
-          text:
-            '*望向帐门*“先核对停火条款。”[[nd:scene]]{"stageProposal":{"to":"truce_negotiation","evidence":"敌方特使持白旗走进营门。"}}[[/nd:scene]]',
+          text: checkNightAttack
+            ? '*抬手传令*“再派人查一遍北坡。”[[nd:scene]]{"stageProposal":{"to":"ambush_battle","evidence":"据报敌方可能已经发动夜袭。"}}[[/nd:scene]]'
+            : '*望向帐门*“先核对停火条款。”[[nd:scene]]{"stageProposal":{"to":"truce_negotiation","evidence":"敌方特使持白旗走进营门。"}}[[/nd:scene]]',
         };
         yield { type: "completed", stopReason: "stop" };
       },
@@ -1293,8 +1534,21 @@ test("DL-235 P2R-10 / P2R-15：8s 有界等待、迟到重判、删改取消、�
     ]);
     await httpJson(`http://127.0.0.1:${port}`, `/v1/roles/${roleA.roleId}/activity/resume`, "POST");
     await httpJson(`http://127.0.0.1:${port}`, `/v1/roles/${adminSeat.roleId}/activity/resume`, "POST");
+    await app.services.conversation.waitForQuiescent(roleA.roleId);
 
     const winA = roleA.defaultWindowId;
+    const waitForVerifier = (step: string) => Promise.race([
+      verifierEntered,
+      app.services.conversation.waitForQuiescent(roleA.roleId).then(() => {
+        const verification = app.roleAccess.withStore(roleA.roleId, ({ business }) => ({
+          candidates: business.db.prepare("SELECT status FROM stage_verification_candidates").all(),
+          executions: business.db.prepare("SELECT trigger_type, status FROM executions").all(),
+          failureCodes: business.db.prepare(`SELECT json_extract(payload_json, '$.errorCode') AS errorCode
+            FROM execution_stream_events WHERE event_type = 'execution_failed'`).all(),
+        }));
+        assert.fail(`${step}：窗口空闲前未进入复核（现场请求 ${seenChatPrompts.length} 次，复核请求 ${verifierCalls} 次）。候选：${JSON.stringify(verification)}`);
+      }),
+    ]);
 
     // 1. P2R-15：末轮删除取消在途 1.B 复核 + disposeRole 先收集 Promise 再 cancelRole
     verifierMode = "slow_then_approve";
@@ -1303,8 +1557,18 @@ test("DL-235 P2R-10 / P2R-15：8s 有界等待、迟到重判、删改取消、�
       submissionId: randomUUID(),
       sourcePlatform: "nowadays",
     });
-    await verifierEntered;
+    await waitForVerifier("删除前");
     assert.equal(app.services.conversation.isStageVerificationBusy(roleA.roleId), true);
+    const expiry = nextWindowWait = deferred<AbortController>();
+    let waiting = true;
+    const boundedWait = app.services.conversation.stageVerifier.awaitWindowVerification(
+      roleA.roleId, winA, new AbortController().signal,
+    ).then(() => { waiting = false; });
+    const deadline = await expiry.promise;
+    assert.equal(waiting, true);
+    deadline.abort();
+    await boundedWait;
+    assert.equal(app.services.conversation.isStageVerificationBusy(roleA.roleId), true, "等待满 8 秒只放行当前等待");
 
     const latestAssistant = app.roleAccess.withStore(roleA.roleId, (storage) => {
       return storage.business.db
@@ -1331,21 +1595,20 @@ test("DL-235 P2R-10 / P2R-15：8s 有界等待、迟到重判、删改取消、�
       submissionId: randomUUID(),
       sourcePlatform: "nowadays",
     });
-    await verifierEntered;
+    await waitForVerifier("有界等待前");
 
     // 在 1.B 复核尚未结束时发送新一轮用户消息，runner 必须在构建提示词前有限等待它落地
     seenChatPrompts.length = 0;
-    const nextSubmit = Promise.resolve().then(() => {
-      app.services.conversation.submitMessage(roleA.roleId, winA, {
-        content: "请对方坐下谈条件。",
-        submissionId: randomUUID(),
-        sourcePlatform: "nowadays",
-      });
+    const nextWait = nextWindowWait = deferred<AbortController>();
+    app.services.conversation.submitMessage(roleA.roleId, winA, {
+      content: "请对方坐下谈条件。",
+      submissionId: randomUUID(),
+      sourcePlatform: "nowadays",
     });
-    await new Promise((r) => setTimeout(r, 80));
+    await nextWait.promise;
+    assert.equal(seenChatPrompts.length, 0, "阶段复核尚未结算时，下一轮不能先发主模型请求");
     verifierMode = "approve";
     verifierGate.release?.();
-    await nextSubmit;
     await app.services.conversation.waitForQuiescent(roleA.roleId);
     assert.ok(
       seenChatPrompts.at(-1)?.includes("在篝火帐篷内与敌方特使核对停火条款"),
@@ -1357,31 +1620,22 @@ test("DL-235 P2R-10 / P2R-15：8s 有界等待、迟到重判、删改取消、�
     );
 
     // 3. P2R-15：WINDOW_ADVANCED 迟到重判（在途复核期间窗口写入新消息，重判触发并把 stage 推进到 ambush_battle）
-    const anchorRow = app.roleAccess.withStore(roleA.roleId, (storage) => {
-      return storage.business.db
-        .prepare("SELECT message_id, execution_id FROM messages WHERE window_id = ? AND sender = 'assistant' AND deleted_at IS NULL ORDER BY sequence DESC LIMIT 1")
-        .get(winA) as { message_id: string; execution_id: string };
-    });
     verifierMode = "slow_then_approve";
     verifierEntered = resetVerifierGate();
     const callsBeforeReeval = verifierCalls;
-    app.services.conversation.stageVerifier.scheduleVerification({
-      roleId: roleA.roleId,
-      windowId: winA,
-      dialogueMode: "story",
-      anchorMessageId: anchorRow.message_id,
-      executionId: anchorRow.execution_id,
-      fromStageId: "truce_negotiation",
-      proposal: { to: "ambush_battle", evidence: "敌方突然撕毁停火协议并发动夜袭。" },
+    app.services.conversation.submitMessage(roleA.roleId, winA, {
+      content: reportToCheck,
+      submissionId: randomUUID(),
+      sourcePlatform: "nowadays",
     });
-    await verifierEntered;
+    await waitForVerifier("迟到重判前");
 
     // 复核期间向同一窗口写入新一轮（用户消息 + 助手完成消息并推进 last_message_id，触发 WINDOW_ADVANCED）
+    const nextAssistantId = randomUUID();
     app.roleAccess.withStore(roleA.roleId, (storage) => {
       const db = storage.business.db;
       const maxSeq = (db.prepare("SELECT COALESCE(MAX(sequence),0) AS s FROM messages WHERE window_id = ?").get(winA) as { s: number }).s;
-      const now = new Date().toISOString();
-      const nextAssistantId = randomUUID();
+      const now = new Date(clockMs).toISOString();
       const nextUserId = randomUUID();
       const nextExecutionId = randomUUID();
       db.prepare(
@@ -1403,12 +1657,25 @@ test("DL-235 P2R-10 / P2R-15：8s 有界等待、迟到重判、删改取消、�
          VALUES (?, ?, 'assistant', ?, 'nowadays', 'completed', ?, ?, ?, 0, ?)`,
       ).run(nextAssistantId, winA, "传令全线开火，按伏击方案反制！", maxSeq + 2, now, now, nextExecutionId);
       const ledger = new SceneLedgerStore(db, roleA.roleId);
+      const record = ledger.getWindowState(winA, "story");
       ledger.saveMessageSnapshot({
         messageId: nextAssistantId,
         windowId: winA,
         sequence: maxSeq + 2,
-        snapshot: ledger.getWindowState(winA, "story").state,
+        snapshot: record.state,
+        replyStageId: "truce_negotiation",
         changeFlags: { locationChanged: false, charactersChanged: false, outfitChanged: false, lightingChanged: false, majorBeat: false, summary: "" },
+        now,
+      });
+      new StageVerificationStore(db, roleA.roleId).enqueue({
+        windowId: winA,
+        dialogueMode: "story",
+        anchorMessageId: nextAssistantId,
+        executionId: nextExecutionId,
+        fromStageId: "truce_negotiation",
+        cardRevision: storage.business.getRole(roleA.roleId).definitionRevision,
+        stageEntryId: record.stageEntryId,
+        proposal: null,
         now,
       });
       db.prepare(
@@ -1431,6 +1698,10 @@ test("DL-235 P2R-10 / P2R-15：8s 有界等待、迟到重判、删改取消、�
     assert.equal(
       app.services.conversation.getWindowSceneState(roleA.roleId, winA).state.progression?.currentStageId,
       "ambush_battle",
+    );
+    assert.equal(
+      app.services.conversation.getWindowSceneState(roleA.roleId, winA).state.progression?.lastTransitionMessageId,
+      nextAssistantId,
     );
 
     // 4. P2R-10 / P2R-15：手机渠道提示词隔离 + 自主活动/互聊读取主窗口非 Stage 1 阶段 (ambush_battle) & 互聊召回排除开场白
@@ -1466,10 +1737,11 @@ test("DL-235 P2R-10 / P2R-15：8s 有界等待、迟到重判、删改取消、�
 
     // 触发一次自主唤醒，断言主提示词注入 ambush_battle（Stage 2）而非 Stage 1（camp_prep）
     app.services.autonomy.scheduleWake(roleA.roleId, {
-      wakeAt: new Date(Date.now() + 40).toISOString(),
+      wakeAt: new Date(clockMs + 1).toISOString(),
       intent: "清点守军人数并整理战局日记。",
     });
-    await new Promise((r) => setTimeout(r, 80));
+    clockMs += 1;
+    assert.equal(app.services.conversation.runDueAutonomy(roleA.roleId), true, "到期的自主安排应由统一调度领取");
     await app.services.conversation.waitForQuiescent(roleA.roleId);
     assert.ok(
       seenAutonomyPrompts.some((s) => s.includes("北坡伏击战") || s.includes("夜袭反击阶段")),

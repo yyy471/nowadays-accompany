@@ -19,6 +19,7 @@ export interface McpToolInfo {
   name: string;
   description: string;
   inputSchema: unknown;
+  readOnlyHint?: boolean;
 }
 
 export interface McpToolCallResult {
@@ -82,6 +83,10 @@ export class McpToolClient {
 
   get serverName() { return this.client.getServerVersion()?.name; }
 
+  get connected(): boolean {
+    return !this.closed && this.client.transport !== undefined;
+  }
+
   async listTools(): Promise<McpToolInfo[]> {
     const tools: McpToolInfo[] = [];
     const cursors = new Set<string>();
@@ -89,7 +94,10 @@ export class McpToolClient {
     const deadline = Date.now() + 30_000;
     do {
       const result = await withTimeout(this.client.listTools(cursor ? { cursor } : {}), Math.max(1, deadline - Date.now()), "MCP_LIST_TIMEOUT");
-      tools.push(...result.tools.map(tool => ({ name: tool.name, description: tool.description ?? "", inputSchema: tool.inputSchema })));
+      tools.push(...result.tools.map(tool => ({
+        name: tool.name, description: tool.description ?? "", inputSchema: tool.inputSchema,
+        ...(tool.annotations?.readOnlyHint === undefined ? {} : { readOnlyHint: tool.annotations.readOnlyHint }),
+      })));
       cursor = result.nextCursor;
       if (cursor) {
         if (cursors.has(cursor) || Date.now() >= deadline) throw new Error("MCP_LIST_INCOMPLETE");

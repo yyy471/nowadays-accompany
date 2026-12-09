@@ -943,10 +943,11 @@ export class ConversationScheduler {
       const regeneration = latestMessages.findPendingRegeneration(windowId);
       const failed = store.getFailedReply(windowId);
       const replyToolSource = regeneration !== null
-        ? regeneration.previousExecutionId
+        ? (store.replyToolSource(regeneration.previousExecutionId) ?? regeneration.previousExecutionId)
         : failed && (failed.receiptSummary || failed.errorCode !== "PROCESS_INTERRUPTED")
           ? store.replyToolSource(failed.executionId)
-          : null;
+          // 进程中断后结果仍未知时，原任务需要读取实际状态；已经进入补答的执行仍沿用其回执来源。
+          : failed ? store.savedReplyToolSource(failed.executionId) : null;
       const resumeKey = windowKey(roleId, windowId);
       const preferredTaskId = this.state.resumeTasksByWindow.get(resumeKey);
       const begun = store.beginExecution({

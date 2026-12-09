@@ -1,15 +1,15 @@
 import { segmentMessage } from "./message-segments.js";
 
 /** 短信在整条文案验收通过后才发布，避免半截演出标签进入气泡。 */
-export function phoneSpeech(reply: string): string {
+export function phoneSpeech(reply: string, options: { preserveChannelLabels?: boolean } = {}): string {
   const lines = reply
     .replace(/<(?:think|analysis|reasoning|narration|action|thought|subtext|stage)\b[^>]*>[\s\S]*?(?:<\/(?:think|analysis|reasoning|narration|action|thought|subtext|stage)\s*>|$)/giu, "")
     .replace(/<(?:sprite|outfit|emotion|voice|expression|performance)\b[^>]*(?:>|$)/giu, "")
     .replace(/\[\[\/?nd:[^\n]*?(?:\]\]|$)/giu, "")
     .split(/\r?\n/u);
   return lines.flatMap((line) => {
-    const plain = line
-      .replace(/^\s*(?:\[短信\]|【短信】)\s*/u, "")
+    const sourceText = options.preserveChannelLabels ? line : line.replace(/^\s*(?:\[短信\]|【短信】)\s*/u, "");
+    const plain = sourceText
       .replace(/^(?:[（(][^）)\n]*[）)]\s*)+/u, "")
       .replace(/^(?:【(?:旁白|心理|动作)】|(?:旁白|心理|动作)[：:]).*$/u, "")
       .replace(/^(?:[（(][^）)\n]*$|\*[^*\n]+$)/u, "")
