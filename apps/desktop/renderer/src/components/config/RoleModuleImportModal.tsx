@@ -5,6 +5,7 @@ import { Button, Checkbox, Field, Input, Modal, Select, Textarea } from '../../u
 import { roleImportDefinition, type RoleImportDefinition as Definition } from './role-module-import';
 import type { NowadaysStageCardSet } from '../../types';
 import { StageCardPreview } from './StageCardPreview';
+import type { WorldbookBook } from './role/worldbook-validation';
 import '../../styles/role-transfer-workspace.css';
 
 type Role = { roleId: string; displayName: string };
@@ -23,7 +24,10 @@ type Preview = {
   targetDisplayName?: string;
   targetActivityState?: string;
   items: SelectedItem[];
+  draftBookEdits?: WorldbookBook[];
+  draftBookDisabledRules?: { bookName: string; entryIndex: number; reasons: string[] }[];
 };
+export type WorldbookImportPreview = Pick<Preview, 'draftBookEdits' | 'draftBookDisabledRules' | 'items'>;
 
 type Props = {
   entry: Entry;
@@ -33,7 +37,9 @@ type Props = {
   onAppearanceFolder?: (files: File[]) => void | Promise<void>;
   onClose: () => void;
   onLegacy?: (file: string) => void;
-  onImported: (roleId: string) => void | Promise<void>;
+  onImported: (roleId: string, preview: Preview) => void | Promise<void>;
+  draftBookIndex?: Pick<WorldbookBook, 'id' | 'name'>[];
+  onAddToDraft?: (preview: Preview) => void;
   confirmWrite?: <T,>(action: () => Promise<T>) => Promise<T>;
   confirmRoleCardWrite?: <T,>(roleId: string, action: () => Promise<T>) => Promise<T>;
 };
@@ -47,7 +53,7 @@ function itemKey(module: string, id: string) {
   return JSON.stringify([module, id]);
 }
 
-export function RoleModuleImportModal({ entry, role, roles = [], initialDefinition, onAppearanceFolder, onClose, onLegacy, onImported, confirmWrite, confirmRoleCardWrite }: Props) {
+export function RoleModuleImportModal({ entry, role, roles = [], initialDefinition, onAppearanceFolder, onClose, onLegacy, onImported, confirmWrite, confirmRoleCardWrite, draftBookIndex, onAddToDraft }: Props) {
   const [path, setPath] = useState('');
   const [source, setSource] = useState<Extract<Source, { kind: 'modules' }> | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -162,6 +168,7 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
         method: 'POST', signal,
         body: {
           source: path, ...sourceDetails, target, selection,
+          ...(draftBookIndex && { draftBookIndex }),
           options: {
             ...(target.kind === 'new' ? { createDefinition: definition } : {}),
             bookConflicts: resolutions,
@@ -197,7 +204,7 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
       return;
     }
     if (!signal.aborted) {
-      await onImported(response.result.roleId);
+      await onImported(response.result.roleId, preview);
       onClose();
     }
   }
@@ -226,6 +233,7 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
 
   const needsDefinition = target.kind === 'new' && (!definition.displayName.trim() || !definition.profile?.trim());
   const conflictsReady = preview?.bookConflicts.every(item => Boolean(bookConflicts[item.id]));
+  const canAddToDraft = Boolean(onAddToDraft && preview?.draftBookEdits && !preview.bookConflicts.length);
 
   const titles: Record<Entry, string> = { create: '从材料创建角色', status: '导入角色包', worldbooks: '导入世界书', presets: '导入预设', outfits: '导入服饰' };
   return <Modal open title={titles[entry]}
@@ -236,6 +244,7 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
       {preview ? <section className="role-transfer-section">
         <h3 ref={previewHeading} tabIndex={-1}>导入预览</h3>
         <strong>{target.kind === 'new' ? `新角色 · ${preview.createDefinition?.displayName ?? definition.displayName}` : preview.targetDisplayName || role?.displayName}</strong>
+        {draftBookIndex && <p>当前有未保存的编辑。加入草稿后，可在编辑页一起保存。</p>}
         {rewritesRoleCard &&
           <p>角色卡将更新目标角色的名字和角色设定。{preview.targetActivityState === 'stopped' ?
             '目标角色已停止活动。' : '确认时会先停止该角色的活动。'}导入后可在角色状态页恢复活动。</p>}
@@ -244,7 +253,7 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
             {modules.find(module => module.key === item.module)?.label ?? item.module} · {item.label}
             {item.module === 'presets' && item.id === presetBindId ? '（当前角色使用）' : item.module === 'presets' ? '（加入模板库）' : ''}
             {item.module === 'outfits' && item.id === outfitBindId && '（设为当前服装）'}
-            {preview.previewId && item.module === 'worldbooks' && bookConflicts[item.id] && `（${bookChoiceLabel[bookConflicts[item.id]]}）`}
+            {(preview.previewId || canAddToDraft) && item.module === 'worldbooks' && bookConflicts[item.id] && `（${bookChoiceLabel[bookConflicts[item.id]]}）`}
             {item.warnings && item.warnings.length > 0 && <details>
               <summary>查看导入处理明细（{item.warnings.length} 项）</summary>
               <ul>{item.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>
@@ -343,9 +352,13 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
     <footer className="ui-dialog-actions">
       {preview && <Button variant="ghost" disabled={busy} onClick={() => { setPreview(null); setError(''); }}>返回</Button>}
       <Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button>
-      {preview?.previewId ? <Button variant="primary" busy={busy} disabled={busy} onClick={() => void run(confirm)}>
+      {preview && canAddToDraft && <Button variant={draftBookIndex ? 'primary' : 'ghost'} disabled={busy} onClick={() => {
+        onAddToDraft?.(preview);
+        onClose();
+      }}>加入草稿</Button>}
+      {preview?.previewId && !draftBookIndex ? <Button variant="primary" busy={busy} disabled={busy} onClick={() => void run(confirm)}>
         {target.kind === 'new' ? '确认创建' : '确认导入'}
-      </Button> : source && <Button variant="primary" busy={busy}
+      </Button> : !canAddToDraft && source && <Button variant="primary" busy={busy}
         disabled={busy || !selection.length || needsDefinition || Boolean(preview && !conflictsReady)}
         onClick={() => void run(preflight)}>{preview ? '更新预览' : '预览导入'}</Button>}
     </footer>

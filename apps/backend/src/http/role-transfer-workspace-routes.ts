@@ -56,6 +56,10 @@ const previewModuleImportBodySchema = z.strictObject({
     z.strictObject({ kind: z.literal("existing"), roleId: z.string().uuid() }),
   ]),
   selection: z.array(z.strictObject({ module: z.enum(ROLE_EXPORT_MODULE_KEYS), id: materialId })).min(1),
+  draftBookIndex: z.array(z.strictObject({
+    id: z.string().min(1).max(96).refine(id => id === id.trim()),
+    name: z.string(),
+  })).refine(books => new Set(books.map(({ id }) => id)).size === books.length, "世界书 ID 须唯一").optional(),
   options: z.strictObject({
     createDefinition: z.strictObject({
       displayName: z.string().trim().max(200),

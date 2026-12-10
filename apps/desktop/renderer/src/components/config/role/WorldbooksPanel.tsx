@@ -4,7 +4,7 @@ import { errorText } from '../../../lib/error-text';
 import { Button, Field, Input, Modal, SearchInput, Select, Switch, Textarea } from '../../../ui';
 import type { ConfigDraftState } from '../../config-draft';
 import { MediaGroup, MediaStateRow, RoleSaveActions, SheetHost } from '../MediaSheet';
-import { RoleModuleImportModal } from '../RoleModuleImportModal';
+import { RoleModuleImportModal, type WorldbookImportPreview } from '../RoleModuleImportModal';
 import { ServiceRow } from '../ServiceParts';
 import { useSheet } from '../sheet/sheet-context';
 import {
@@ -33,21 +33,6 @@ import {
 } from './worldbook-validation';
 
 type Collection = { revision: number; books: Book[] };
-type ImportNoticeItem = { title: string; reason: string };
-type DisabledByRuleItem = { entryId: string; title: string; reasons: string[] };
-type ParseWorldbookImportResponse = {
-  book: Book | null;
-  importedCount: number;
-  disabledByRuleCount: number;
-  disabledByRuleDetails: DisabledByRuleItem[];
-  adjustedDetails: ImportNoticeItem[];
-  skippedDetails: ImportNoticeItem[];
-};
-type ImportReport = {
-  skippedDetails: ImportNoticeItem[];
-  adjustedDetails: ImportNoticeItem[];
-  disabledByRuleDetails: DisabledByRuleItem[];
-};
 type EntryModalState = {
   bookId: string;
   draft: Entry;
@@ -69,7 +54,6 @@ type Props = {
 };
 
 const VISIBLE_ENTRY_BATCH = 80;
-const MAX_IMPORT_FILE_BYTES = 10 * 1024 * 1024;
 
 function focusFirstInvalid(selector: string): void {
   requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -81,7 +65,6 @@ function focusFirstInvalid(selector: string): void {
 
 export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWrite, onDraftChange }: Props) {
   const sheet = useSheet();
-  const fileInput = useRef<HTMLInputElement>(null);
   const placeImageInput = useRef<HTMLInputElement>(null);
   const [saved, setSaved] = useState<Collection | null>(null);
   const [draft, setDraft] = useState<Book[]>([]);
@@ -90,15 +73,14 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
   const [readError, setReadError] = useState('');
   const [writeError, setWriteError] = useState('');
   const [notice, setNotice] = useState('');
-  const [importReport, setImportReport] = useState<ImportReport | null>(null);
-  const [disabledReasonsByEntry, setDisabledReasonsByEntry] = useState<Record<string, string[]>>({});
+  const [importWarnings, setImportWarnings] = useState<string[]>([]);
+  const [disabledReasonsByEntry, setDisabledReasonsByEntry] = useState<Map<string, Map<string, string[]>>>(new Map());
   const [entryQuery, setEntryQuery] = useState('');
   const [entryFilter, setEntryFilter] = useState<WorldbookEntryFilter>('all');
   const [visibleLimit, setVisibleLimit] = useState(VISIBLE_ENTRY_BATCH);
   const [entryModal, setEntryModal] = useState<EntryModalState | null>(null);
   const [conflict, setConflict] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [importing, setImporting] = useState(false);
   const [moduleImport, setModuleImport] = useState(false);
   // DL-205：显式提交后才在具体字段内标错；底栏只留通用汇总。
   const [showErrors, setShowErrors] = useState(false);
@@ -109,8 +91,8 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
   const resetLocalViewState = useCallback(() => {
     setWriteError('');
     setNotice('');
-    setImportReport(null);
-    setDisabledReasonsByEntry({});
+    setImportWarnings([]);
+    setDisabledReasonsByEntry(new Map());
     setEntryQuery('');
     setEntryFilter('all');
     setVisibleLimit(VISIBLE_ENTRY_BATCH);
@@ -302,60 +284,26 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
     focusFirstInvalid('.config-sheet [aria-invalid="true"]');
   };
 
-  const importJsonFile = async (file: File) => {
-    if (draft.length >= WORLDBOOK_BOOKS_MAX) {
-      setWriteError(`每位角色最多保留 ${WORLDBOOK_BOOKS_MAX} 本世界书，请先移除不需要的世界书。`);
-      return;
-    }
-    if (file.size > MAX_IMPORT_FILE_BYTES) {
-      setWriteError('世界书 JSON 文件体积须小于 10 MB。');
-      return;
-    }
-    setImporting(true);
+  const showImportResult = (preview: WorldbookImportPreview, books: Book[], toDraft: boolean) => {
+    const edits = preview.draftBookEdits ?? [];
+    const byName = new Map(books.map(item => [item.name, item]));
+    const imported = edits.map(edit => byName.get(edit.name)).filter((item): item is Book => !!item);
+    if (imported[0]) selectCurrentBook(imported[0].id);
+    setDisabledReasonsByEntry(previous => {
+      const next = new Map(previous);
+      for (const item of imported) next.set(item.id, new Map());
+      for (const { bookName, entryIndex, reasons } of preview.draftBookDisabledRules ?? []) {
+        const item = byName.get(bookName);
+        const entry = item?.entries[entryIndex];
+        if (item && entry) next.get(item.id)?.set(entry.id, reasons);
+      }
+      return next;
+    });
+    setImportWarnings(preview.items.flatMap(item => item.warnings ?? []));
+    setNotice(!imported.length ? '已跳过所选世界书' : toDraft
+      ? `已将 ${imported.length} 本世界书加入草稿，保存后生效。`
+      : `已导入 ${imported.length} 本世界书`);
     setWriteError('');
-    setNotice('');
-    setImportReport(null);
-    try {
-      const data: unknown = JSON.parse((await file.text()).replace(/^\uFEFF/u, ''));
-      const result = await api<ParseWorldbookImportResponse>('/v1/worldbooks/parse', {
-        method: 'POST',
-        body: { fileName: file.name, data },
-      });
-      const hasDetails =
-        result.skippedDetails.length > 0 ||
-        result.adjustedDetails.length > 0 ||
-        result.disabledByRuleDetails.length > 0;
-      if (hasDetails) {
-        setImportReport({
-          skippedDetails: result.skippedDetails,
-          adjustedDetails: result.adjustedDetails,
-          disabledByRuleDetails: result.disabledByRuleDetails,
-        });
-      }
-      if (!result.book) {
-        setNotice(`未能导入有效条目（来源文件中 ${result.skippedDetails.length} 条全部被跳过，请展开下方明细查看原因）。`);
-        return;
-      }
-      const nextBook = draft.some(item => item.id === result.book!.id)
-        ? { ...result.book, id: `wb-book-${crypto.randomUUID()}` }
-        : result.book;
-      setDraft(books => [...books, nextBook]);
-      selectCurrentBook(nextBook.id);
-      if (result.disabledByRuleDetails.length > 0) {
-        setDisabledReasonsByEntry(prev => ({
-          ...prev,
-          ...Object.fromEntries(result.disabledByRuleDetails.map(item => [item.entryId, item.reasons])),
-        }));
-      }
-      const parts = [`共 ${result.importedCount} 条`];
-      if (result.skippedDetails.length > 0) parts.push(`跳过 ${result.skippedDetails.length} 条`);
-      if (result.disabledByRuleCount > 0) parts.push(`${result.disabledByRuleCount} 条含常驻/正则/选择条件已默认停用`);
-      setNotice(`已导入「${nextBook.name}」并载入当前角色草稿（${parts.join('，')}），保存后生效。`);
-    } catch (error) {
-      setWriteError(error instanceof SyntaxError ? '所选文件不是合法的 JSON 格式。' : errorText(error));
-    } finally {
-      setImporting(false);
-    }
   };
 
   const save = async () => {
@@ -429,7 +377,7 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
     if (!entryModal) return null;
     const modalBook = draft.find(item => item.id === entryModal.bookId);
     const modalBookName = modalBook?.name.trim() || '未命名世界书';
-    const disabledReasons = disabledReasonsByEntry[entryModal.draft.id] ?? [];
+    const disabledReasons = disabledReasonsByEntry.get(entryModal.bookId)?.get(entryModal.draft.id) ?? [];
     const modalTitle = entryModal.isNew
       ? '新增世界书条目'
       : entryModal.draft.title.trim() || '编辑世界书条目';
@@ -600,55 +548,24 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
       {() => <>
         <MediaGroup title="角色世界书">
           <div className="config-actions">
-            <Button size="sm" disabled={busy || importing || count > 0} onClick={() => setModuleImport(true)}>
+            <Button size="sm" disabled={busy || !saved || conflict} onClick={() => setModuleImport(true)}>
               导入世界书
-            </Button>
-            <Button size="sm" busy={importing} disabled={busy || draft.length >= WORLDBOOK_BOOKS_MAX} onClick={() => fileInput.current?.click()}>
-              载入 JSON 到草稿
             </Button>
             <Button size="sm" disabled={busy || draft.length >= WORLDBOOK_BOOKS_MAX} onClick={addBook}>
               新建世界书
             </Button>
           </div>
-          {count > 0 && <p className="config-sheet-note">请先保存或放弃草稿，再导入世界书。</p>}
           <p className="config-sheet-note">仅对当前角色生效；点击下方条目行可弹出查看并编辑正文详情。</p>
-          <input
-            ref={fileInput}
-            hidden
-            type="file"
-            accept=".json,application/json"
-            onChange={event => {
-              const file = event.target.files?.[0];
-              event.target.value = '';
-              if (file) void importJsonFile(file);
-            }}
-          />
           {draft.length >= WORLDBOOK_BOOKS_MAX && (
             <p className="config-sheet-note" data-warning="true">
               当前角色已达 {WORLDBOOK_BOOKS_MAX} 本世界书上限，如需继续导入请先移除不需要的世界书。
             </p>
           )}
           {notice && <p className="config-sheet-note" role="status">{notice}</p>}
-          {importReport && (
-            <details className="config-preset-skip-details">
-              <summary>
-                查看导入处理明细（跳过 {importReport.skippedDetails.length} 条
-                {importReport.disabledByRuleDetails.length > 0 ? ` · 规则停用 ${importReport.disabledByRuleDetails.length} 条` : ''}
-                {importReport.adjustedDetails.length > 0 ? ` · 关键词精简 ${importReport.adjustedDetails.length} 条` : ''}）
-              </summary>
-              <ul className="config-preset-skip-list">
-                {importReport.skippedDetails.map((item, idx) => (
-                  <li key={`skip:${idx}:${item.title}`}>跳过「{item.title}」：{item.reason}</li>
-                ))}
-                {importReport.disabledByRuleDetails.map(item => (
-                  <li key={`rule:${item.entryId}`}>默认停用「{item.title}」：含 {item.reasons.join('、')}</li>
-                ))}
-                {importReport.adjustedDetails.map((item, idx) => (
-                  <li key={`adj:${idx}:${item.title}`}>调整「{item.title}」：{item.reason}</li>
-                ))}
-              </ul>
-            </details>
-          )}
+          {importWarnings.length > 0 && <details className="config-preset-skip-details">
+            <summary>查看导入处理明细（{importWarnings.length} 项）</summary>
+            <ul>{importWarnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>
+          </details>}
 
           {draft.length === 0 ? (
             <p className="config-sheet-note">尚未添加世界书，点击「导入世界书」或「新建世界书」开始。</p>
@@ -746,7 +663,7 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
                 <div className="config-toggle-list config-worldbook-entries">
                   {visibleEntries.map((item, idx) => {
                     const displayTitle = item.title.trim() || `未命名条目 ${idx + 1}`;
-                    const ruleDisabledReasons = disabledReasonsByEntry[item.id];
+                    const ruleDisabledReasons = disabledReasonsByEntry.get(book.id)?.get(item.id);
                     const snippet = previewEntryContent(item.content);
                     const subtitle = snippet
                       ? `${entryKeywordsSummary(item.keywords)} · ${snippet}`
@@ -802,15 +719,23 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
     {moduleImport && sheet.sheet?.id === 'worldbooks' && <RoleModuleImportModal key={roleId} entry="worldbooks"
       role={{ roleId, displayName: roleName ?? '' }} onClose={() => setModuleImport(false)}
       confirmWrite={action => guardWrite(action, '导入世界书', false)}
-      onImported={async () => {
+      draftBookIndex={count ? draft.map(({ id, name }) => ({ id, name })) : undefined}
+      onAddToDraft={preview => {
+        const edits = preview.draftBookEdits ?? [];
+        const replacements = new Map(edits.map(item => [item.id, item]));
+        const existingIds = new Set(draft.map(item => item.id));
+        const next = [...draft.map(item => replacements.get(item.id) ?? item), ...edits.filter(item => !existingIds.has(item.id))];
+        setDraft(next);
+        showImportResult(preview, next, true);
+      }}
+      onImported={async (_roleId, preview) => {
         try {
           const latest = await api<Collection>(path);
           resetLocalViewState();
           setSaved(latest);
           setDraft(latest.books);
-          selectBook(latest.books.find(item => item.id === bookId)?.id ?? latest.books[0]?.id ?? '');
           setConflict(false);
-          setNotice('已导入世界书');
+          showImportResult(preview, latest.books, false);
         } catch (error) {
           setConflict(true);
           setWriteError(errorText(error));

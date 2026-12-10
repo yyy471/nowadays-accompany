@@ -119,6 +119,7 @@ async function verifyModuleImports(ev) {
   assert.match(JSON.stringify(library), /短篇乙/);
   assert.doesNotMatch(JSON.stringify(library), /短篇甲/);
   assert.deepEqual(await read('/v1/roles/' + roleId + '/dialogue-preset'), previous);
+  await closeSheet();
 }
 
 module.exports = { verifyModuleImports };

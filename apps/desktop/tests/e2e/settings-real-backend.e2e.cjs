@@ -20,6 +20,7 @@ const imagePath = xiachengPortraitFixture;
 const invalidImagePath = path.join(temp, 'bad.png');
 fs.writeFileSync(invalidImagePath, 'invalid image');
 const worldbookImportPath = path.join(temp, 'island-lore.json');
+const worldbookDraftPath = path.join(temp, 'harbor-lore.json');
 fs.writeFileSync(worldbookImportPath, JSON.stringify({
   name: '导入海岛录',
   entries: {
@@ -28,6 +29,10 @@ fs.writeFileSync(worldbookImportPath, JSON.stringify({
     '2': { key: [], comment: '无词常驻', content: '没有关键词。', constant: true, disable: false },
     '3': { key: ['超长'], comment: '超长设定', content: '长'.repeat(1805), disable: false },
   },
+}));
+fs.writeFileSync(worldbookDraftPath, JSON.stringify({
+  name: '港口手册',
+  entries: [{ keys: ['码头'], name: '夜间渡船', content: '最后一班渡船在午夜出发。' }],
 }));
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(fn) { let last; for (const start = Date.now(); Date.now() - start < 25000;) { try { const value = await fn(); if (value) return value; } catch (error) { last = error; } await delay(100); } throw Error(`等待超时: ${last || ''}`); }
@@ -161,23 +166,52 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   await closed();
   assert.deepEqual((await request(route)).books, []);
 
-  // 真文件上传导入 JSON：默认角色知道、常驻/正则停用、缺词与超长跳过明细与角色隔离。
+  // 同一个导入入口读取独立文件；预览展示解析明细，确认后直接写入当前角色。
   await openBooks();
-  const doc = await cmd('DOM.getDocument');
-  const fileInputNode = await cmd('DOM.querySelector', { nodeId: doc.root.nodeId, selector: `${sheet} input[type=file]` });
-  assert.ok(fileInputNode.nodeId, '世界书导入文件控件');
-  await cmd('DOM.setFileInputFiles', { nodeId: fileInputNode.nodeId, files: [worldbookImportPath] });
-  await until(() => ev(`${element(sheet)}?.innerText.includes('已导入「导入海岛录」')`));
-  await click(element(`${sheet} .config-preset-skip-details summary`));
-  const importText = await ev(`${element(sheet)}.innerText`);
-  assert.ok(importText.includes('跳过 2 条'), importText);
-  assert.ok(importText.includes('1 条含常驻/正则/选择条件已默认停用'), importText);
-  assert.ok(importText.includes('规则默认停用'), importText);
-  assert.ok(importText.includes('超过 1800 字上限'), importText);
-  assert.equal(await ev(`!!${button('导出 JSON', sheet)}`), false);
-  await save();
-  await closed();
-  const importedSaved = await request(route);
+  assert.equal(await ev(`!!${button('载入 JSON 到草稿', sheet)}`), false);
+  assert.equal(await ev(`!!${element(`${sheet} input[type=file]`)}`), false);
+  const importDialog = '.ui-modal-panel[aria-modal="true"]:not([inert])';
+  const previewItems = `${importDialog} [aria-label="待导入内容"]`;
+  const importPreview = async (file, bookName) => {
+    await click(button('导入世界书', sheet));
+    const source = element(`${importDialog} input:not([type=checkbox])`);
+    await until(() => ev(`!!${source}`));
+    await ev(setValue(source, file));
+    await click(button('读取来源', importDialog));
+    await click(button('预览导入', importDialog));
+    await until(() => ev(`${element(previewItems)}?.innerText.includes(${JSON.stringify(bookName)})`));
+  };
+  const importClosed = () => until(() => ev(`!${element(importDialog)}`));
+  const discardWorldbookDraft = async () => {
+    await click(element(`${sheet} button[aria-label="关闭"]`));
+    await click(element('.config-sheet-confirm .danger'));
+    await closed();
+  };
+  const beforeImport = await request(route);
+  await importPreview(worldbookImportPath, '导入海岛录');
+  await click(element(`${previewItems} summary`));
+  const importText = await ev(`${element(previewItems)}.innerText`);
+  assert.match(importText, /停用「灯塔禁区」.*常驻/);
+  assert.match(importText, /跳过「无词常驻」/);
+  assert.match(importText, /跳过「超长设定」.*超过 1800 字上限/);
+  assert.deepEqual(await request(route), beforeImport, '预览不得写入角色世界书');
+  assert.ok(await ev(`!!${button('确认导入', importDialog)}`));
+  await click(button('加入草稿', importDialog));
+  await importClosed();
+  await until(() => ev(`!!${bookSwitch('导入海岛录')}`));
+  assert.deepEqual(await request(route), beforeImport, '干净页面选择加入草稿也不得写入');
+  await discardWorldbookDraft();
+  assert.deepEqual(await request(route), beforeImport);
+  await openBooks();
+  assert.equal(await ev(`!!${bookSwitch('导入海岛录')}`), false);
+
+  await importPreview(worldbookImportPath, '导入海岛录');
+  await click(button('确认导入', importDialog));
+  await importClosed();
+  const importedSaved = await until(async () => {
+    const current = await request(route);
+    return current.books.length === 1 && current;
+  });
   assert.equal(importedSaved.books.length, 1);
   assert.equal(importedSaved.books[0].name, '导入海岛录');
   assert.deepEqual(
@@ -187,6 +221,11 @@ async function verifyWorldbooks(roleId, otherRoleId) {
       { title: '灯塔禁区', visibility: 'known', enabled: false },
     ],
   );
+  await until(() => ev(`(${entryTrigger('灯塔禁区')})?.innerText.includes('规则默认停用')`));
+  await click(entryTrigger('灯塔禁区'));
+  await until(() => ev(`/原条目含 常驻.*已默认停用/.test(${element(modal)}?.innerText)`));
+  await click(button('取消', modal));
+  await until(() => ev(`!${element(modal)}`));
   assert.deepEqual((await request(`/v1/roles/${otherRoleId}/worldbooks`)).books, [], '导入世界书必须按角色严格隔离');
 
   const exportRoute = `/v1/roles/${roleId}/transfer/export`;
@@ -200,11 +239,61 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   assert.equal(parsed.book.name, '导入海岛录');
   assert.deepEqual(parsed.book.entries.map(item => item.title), ['潮汐时刻', '灯塔禁区']);
 
-  // 清理导入测试书以便后续测试不受影响。
+  // 同名书必须在预览明确处理；替换应保留原书标识且不追加副本。
+  const revisedSource = JSON.parse(fs.readFileSync(worldbookImportPath, 'utf8'));
+  revisedSource.entries['0'].content = '更新后的潮汐记录。';
+  fs.writeFileSync(worldbookImportPath, JSON.stringify(revisedSource));
+  await importPreview(worldbookImportPath, '导入海岛录');
+  const conflictChoice = element(`${importDialog} select`);
+  await until(() => ev(`!!${conflictChoice}`));
+  assert.equal(await ev(`!!${button('确认导入', importDialog)}`), false);
+  await ev(setValue(conflictChoice, 'replace'));
+  await click(button('更新预览', importDialog));
+  await until(() => ev(`${element(previewItems)}?.innerText.includes('替换同名世界书')`));
+  await click(button('确认导入', importDialog));
+  await importClosed();
+  const replaced = await until(async () => {
+    const current = await request(route);
+    return current.revision !== importedSaved.revision && current;
+  });
+  assert.deepEqual(replaced.books.map(book => book.id), [importedSaved.books[0].id]);
+  assert.equal(replaced.books[0].entries[0].content, '更新后的潮汐记录。');
+
+  // 有未保存编辑时取消预览保留编辑，加入草稿不写入，放弃纸笺后两项改动一起撤回。
+  await fillSheet('书名', '未保存的海岛录');
+  await importPreview(worldbookDraftPath, '港口手册');
+  assert.equal(await ev(`!!${button('确认导入', importDialog)}`), false);
+  await click(button('取消', importDialog));
+  await importClosed();
+  assert.equal(await ev(`(${sheetField('书名')}).value`), '未保存的海岛录');
+  assert.deepEqual(await request(route), replaced);
+
+  const addToDraft = async () => {
+    await importPreview(worldbookDraftPath, '港口手册');
+    assert.equal(await ev(`!!${button('确认导入', importDialog)}`), false);
+    await click(button('加入草稿', importDialog));
+    await importClosed();
+    await until(() => ev(`!!${bookSwitch('港口手册')}`));
+    assert.ok(await ev(`!!${bookSwitch('未保存的海岛录')}`), '加入草稿应保留先前编辑');
+    assert.deepEqual(await request(route), replaced, '底栏保存前导入只存在于草稿');
+  };
+  await addToDraft();
+  await discardWorldbookDraft();
+  assert.deepEqual(await request(route), replaced);
+
   await openBooks();
-  await click(button('移除这本书', sheet));
+  assert.equal(await ev(`!!${bookSwitch('港口手册')}`), false);
+  await fillSheet('书名', '未保存的海岛录');
+  await addToDraft();
   await save();
   await closed();
+  const savedDraft = await request(route);
+  assert.deepEqual(savedDraft.books.map(book => book.name).sort(), ['未保存的海岛录', '港口手册']);
+  assert.equal(savedDraft.books.find(book => book.name === '港口手册').entries[0].title, '夜间渡船');
+  assert.deepEqual((await request(`/v1/roles/${otherRoleId}/worldbooks`)).books, []);
+
+  // 清理导入测试书以便后续测试不受影响。
+  await request(route, { ...json({ expectedRevision: savedDraft.revision, books: [] }), method: 'PUT' });
   assert.deepEqual((await request(route)).books, []);
 }
 async function verifyDialoguePresets(roleId, otherRoleId) {

@@ -2,6 +2,8 @@
 
 ## 最近完成
 
+世界书编辑页已合并为一个导入入口。预览后默认直接新增到角色书库；也可先加入编辑草稿。主进程离线复核了未保存改名与导入一起保存或放弃、同名书替换、规则停用提示与角色隔离。[操作手册](./handbook/role-import-export.md#选择导入目标和材料) · [验收记录](./archive/09-role-runtime-and-transfer/role-runtime-and-transfer.md#91-世界书编辑页统一导入)
+
 DL-244 已接入按用途导入材料。阶段页可从整卡或阶段目录选取阶段追加；世界书和预设可从同一散件目录分别挑选，外观页可读取标准包、独立服饰和立绘素材目录。主进程离线复核了温言 5 个阶段与补入第六阶段，并用真实 Electron 核对局部导入和原整卡流程。[操作手册](./handbook/role-import-export.md#选择导入目标和材料) · [专项验收](./archive/09-role-runtime-and-transfer/role-runtime-and-transfer.md#9-dl-244-按用途导入)
 
 角色卡与角色包导入已共用阶段预览。两个入口均可按阶段查看设定、对白、流转条件与开场白，已通过两个入口的 Electron 离线专项。[操作手册](./handbook/role-import-export.md#选择导入目标和材料)

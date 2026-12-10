@@ -7,7 +7,7 @@ import { importDialoguePreset } from "../../domain/dialogue-preset.js";
 import { isAdminSeat } from "../../domain/admin-seat.js";
 import { AppError } from "../../domain/errors.js";
 import { buildStageCardSummaryText, parseNowadaysStageCardSet, type NowadaysStageCardSet } from "../../domain/stage-card.js";
-import { parseImportedWorldbook, worldbooksSchema, WORLDBOOK_TITLE_MAX, type Worldbook } from "../../domain/worldbook.js";
+import { parseImportedWorldbook, worldbooksSchema, WORLDBOOK_BOOKS_MAX, WORLDBOOK_TITLE_MAX, type Worldbook } from "../../domain/worldbook.js";
 import { saveImportedDialoguePreset } from "../../storage/conversation/dialogue-preset-store.js";
 import { ConversationStore } from "../../storage/conversation/conversation-store.js";
 import type { RoleStorage } from "../../storage/core/role-storage.js";
@@ -39,7 +39,12 @@ export interface RoleModuleImportOptions {
   presetBindId?: string | undefined;
   outfitBindId?: string | undefined;
 }
-interface BookImport { id: string; book: Worldbook }
+type BookIndexItem = Pick<Worldbook, "id" | "name">;
+interface BookImport {
+  id: string;
+  book: Worldbook;
+  disabledRules: NonNullable<RoleModuleImportMaterial["bookDisabledRules"]>;
+}
 interface ImportPlan {
   card?: NowadaysStageCardSet;
   standaloneCard?: boolean;
@@ -75,15 +80,21 @@ function revisionConflict(): never {
   throw new AppError(409, "ROLE_MODULE_IMPORT_PREFLIGHT_STALE", "目标角色资料已更新，请重新预检后确认导入");
 }
 
-function planBooks(existing: Worldbook[], incoming: BookImport[], decisions: RoleModuleImportOptions["bookConflicts"]) {
-  const books = [...existing];
+function planBooks<T extends BookIndexItem>(
+  existing: readonly T[], incoming: BookImport[], decisions: RoleModuleImportOptions["bookConflicts"],
+  draft = false,
+) {
+  const books: Array<T | Worldbook> = [...existing];
   const bookConflicts: Array<{ id: string; name: string }> = [];
   const bookActions: BookAction[] = [];
   const conflictsFound = new Set<string>();
-  for (const { id, book } of incoming) {
-    const matches = books.filter(value => value.name === book.name);
+  const edits = new Map<string, BookImport>();
+  for (const item of incoming) {
+    const { id, book } = item;
+    const matches = books.filter(value => value.name.trim() === book.name);
     if (matches.length === 0) {
       books.push(book);
+      edits.set(book.id, item);
       bookActions.push({ id, name: book.name, action: "append" });
       continue;
     }
@@ -92,12 +103,16 @@ function planBooks(existing: Worldbook[], incoming: BookImport[], decisions: Rol
     if (decision === "skip") {
       bookActions.push({ id, name: book.name, action: decision });
     } else if (decision === "rename") {
-      const name = uniqueImportName(book.name, value => books.some(item => item.name === value), WORLDBOOK_TITLE_MAX);
-      books.push({ ...book, name });
+      const name = uniqueImportName(book.name, value => books.some(item => item.name.trim() === value), WORLDBOOK_TITLE_MAX);
+      const renamed = { ...book, name };
+      books.push(renamed);
+      edits.set(renamed.id, { ...item, book: renamed });
       bookActions.push({ id, name, action: decision });
     } else if (decision === "replace" && matches.length === 1) {
       const prior = matches[0]!;
-      books[books.indexOf(prior)] = { ...book, id: prior.id };
+      const replacement = { ...book, id: prior.id };
+      books[books.indexOf(prior)] = replacement;
+      edits.set(replacement.id, { ...item, book: replacement });
       bookActions.push({ id, name: book.name, action: decision });
     } else {
       bookConflicts.push({ id, name: book.name });
@@ -106,10 +121,18 @@ function planBooks(existing: Worldbook[], incoming: BookImport[], decisions: Rol
   if (Object.keys(decisions ?? {}).some(id => !conflictsFound.has(id))) {
     throw new AppError(409, "ROLE_MODULE_IMPORT_BOOK_CHOICE_STALE", "重名世界书已变化，请重新选择导入方式");
   }
-  if (!bookConflicts.length && !worldbooksSchema.safeParse(books).success) {
+  const changed = [...edits.values()];
+  const draftBookEdits = changed.map(({ book }) => book);
+  // 草稿索引不含正文或配图。保存时再按完整草稿校验全部内容和总配图量。
+  if (!bookConflicts.length && (books.length > WORLDBOOK_BOOKS_MAX ||
+      !worldbooksSchema.safeParse(draft ? draftBookEdits : books).success)) {
     throw new AppError(400, "ROLE_MODULE_IMPORT_BOOK_LIMIT", "导入后世界书数量或配图总量超过上限");
   }
-  return { books, bookConflicts, bookActions };
+  return {
+    books, bookConflicts, bookActions, draftBookEdits,
+    draftBookDisabledRules: changed.flatMap(({ book, disabledRules }) =>
+      disabledRules.map(rule => ({ bookName: book.name, ...rule }))),
+  };
 }
 
 async function prepare(
@@ -134,7 +157,7 @@ async function prepare(
           throw new AppError(400, "ROLE_MODULE_IMPORT_BOOK_INVALID", "世界书无有效条目或超出配图上限", { id: material.id });
         }
         await validateWorldbookImages([book]);
-        plan.books.push({ id: material.id, book });
+        plan.books.push({ id: material.id, book, disabledRules: material.bookDisabledRules ?? [] });
         break;
       }
       case "presets":
@@ -224,6 +247,7 @@ export class RoleModuleImportApply {
 
   async preview(
     materials: readonly RoleModuleImportMaterial[], target: RoleModuleImportTarget, options: RoleModuleImportOptions,
+    draftBookIndex?: readonly BookIndexItem[],
   ) {
     const plan = await prepare(materials, target, options);
     if (target.kind === "new") {
@@ -232,18 +256,21 @@ export class RoleModuleImportApply {
       return {
         revision: "new", targetDisplayName: createDefinition.displayName, createDefinition,
         requiresDefinition: !createDefinition.displayName || !createDefinition.profile.trim(),
-        bookConflicts, bookActions,
+        bookConflicts, bookActions, draftBookEdits: undefined, draftBookDisabledRules: undefined,
       };
     }
     return this.withTarget(target.roleId, storage => {
-      const { role, worldbooks, revision } = readTarget(storage, target.roleId);
+      const current = draftBookIndex === undefined ? readTarget(storage, target.roleId) : undefined;
+      const role = current?.role ?? storage.business.getRole(target.roleId);
       if (plan.card && isAdminSeat(role.builtinKey)) {
         throw new AppError(400, "ADMIN_SEAT_STAGE_CARD_FORBIDDEN", "管理员席位不支持配置多阶段角色卡");
       }
-      const { bookConflicts, bookActions } = planBooks(worldbooks.books, plan.books, options.bookConflicts);
+      const { bookConflicts, bookActions, draftBookEdits, draftBookDisabledRules } = planBooks(
+        draftBookIndex ?? current!.worldbooks.books, plan.books, options.bookConflicts, draftBookIndex !== undefined,
+      );
       return {
-        revision, targetDisplayName: role.displayName, requiresDefinition: false,
-        bookConflicts, bookActions,
+        revision: current?.revision ?? "draft", targetDisplayName: role.displayName, requiresDefinition: false,
+        bookConflicts, bookActions, draftBookEdits, draftBookDisabledRules,
       };
     });
   }

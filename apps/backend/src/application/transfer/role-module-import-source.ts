@@ -33,6 +33,7 @@ export type RoleModuleImportMaterial = {
   files: ReadonlyMap<string, Buffer>;
   fileName?: string;
   warnings?: string[];
+  bookDisabledRules?: { entryIndex: number; reasons: string[] }[];
   cardPreview?: RoleCardParsePreview;
   parentCardId?: string;
   sourceError?: AppError;
@@ -349,7 +350,18 @@ async function worldbookMaterial(fileName: string, data: unknown, id: string) {
   const warnings = bookWarnings(parsed);
   if (!parsed.book) throw invalid("文件没有可导入的世界书条目", { file: fileName, warnings });
   await validateWorldbookImages([parsed.book]);
-  return { ...material("worldbooks", id, parsed.book.name, authorBookData(parsed.book)), fileName, warnings };
+  return {
+    ...material("worldbooks", id, parsed.book.name, authorBookData(parsed.book)), fileName, warnings,
+    bookDisabledRules: bookDisabledRules(parsed.book, parsed),
+  };
+}
+
+function bookDisabledRules(book: Worldbook, parsed: WorldbookImportResult | null) {
+  const reasonsById = new Map(parsed?.disabledByRuleDetails.map(({ entryId, reasons }) => [entryId, reasons]));
+  return book.entries.flatMap(({ id }, entryIndex) => {
+    const reasons = reasonsById.get(id);
+    return reasons ? [{ entryIndex, reasons }] : [];
+  });
 }
 
 async function cardMaterials(files: RoleCardUploadFile[], fileName: string, id: string, loose: boolean, forStageAppend = false) {
@@ -371,6 +383,7 @@ async function cardMaterials(files: RoleCardUploadFile[], fileName: string, id: 
         loose ? `${book.name} · ${fileName}` : book.name, authorBookData(book)),
       parentCardId: id,
       warnings: parsed.worldbookPreview ? bookWarnings(parsed.worldbookPreview) : [],
+      bookDisabledRules: bookDisabledRules(book, parsed.worldbookPreview),
     })),
   ];
 }

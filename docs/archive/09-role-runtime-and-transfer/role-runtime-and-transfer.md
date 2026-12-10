@@ -107,3 +107,7 @@ Electron 专项使用生产窗口、预加载 IPC 和本地后端，用自动应
 2026-12-10，主进程从温言原目录只读识别出一张卡、5 个阶段及 26 条对白示例。用单独构造的第六阶段追加后，前五个阶段与默认起点逐项相同；重复追加识别为已存在。后端专项覆盖流转指向已有阶段、目标缺失、同标识异稿、修订冲突及当前阶段与对话窗口的保留。只取阶段时，标准包内未选世界书的文件缺失仍可预览。三个后端专项文件共 37 项通过。[阶段读写专项](../../../apps/backend/tests/integration/staged-card-and-progression.test.ts) · [材料读取专项](../../../apps/backend/tests/integration/workspace-and-transfer-http.test.ts)
 
 主进程用两个 Electron 专项确认，酒馆 PNG 可创建带头像和内嵌书的角色，也可给已有角色只追加阶段；取消后修订号相同，重复选择已添加的阶段时禁止重复提交。混合目录里的两张整卡分别可选；世界书和预设窗口各挑一项写入，预设库更新后当前绑定保持原值。衣柜覆盖标准包、独立服饰目录、旧素材目录和向指定服饰追加单张差分。测试使用临时角色和本机离线服务。[角色卡窗口](../../../apps/desktop/tests/e2e/staged-card-flow.e2e.cjs) · [模块窗口](../../../apps/desktop/tests/e2e/module-export.e2e.cjs)
+
+### 9.1 世界书编辑页统一导入
+
+2026-12-10，主进程在真实 Electron 世界书窗口核对了两条路径。预览后点「确认导入」，独立 JSON 直接加入当前角色书库，回读保留条目、知情范围和启用状态；同名替换保留原书 ID。「加入草稿」允许先改再存，已有未保存书名时，取消导入、放弃草稿和底栏保存分别按预期保留或提交改动。另一角色的书库维持原值。标准包和散件目录的逐本选择也通过复验。[编辑页专项](../../../apps/desktop/tests/e2e/settings-real-backend.e2e.cjs) · [目录与单本选择](../../../apps/desktop/tests/helpers/module-import-checks.cjs)

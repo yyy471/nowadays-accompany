@@ -13,6 +13,7 @@ import { RoleTransferHttpService } from "../../src/application/transfer/role-tra
 import { readRoleTransferPackageAsync } from "../../src/application/transfer/role-transfer-package.js";
 import { RoleWorkspaceService } from "../../src/application/role/role-workspace-service.js";
 import { AppError } from "../../src/domain/errors.js";
+import { WORLDBOOK_BOOKS_MAX, type Worldbook } from "../../src/domain/worldbook.js";
 import { RoleStorage } from "../../src/storage/core/role-storage.js";
 
 /**
@@ -218,6 +219,90 @@ test("DL-243 两个窗口选同一目标的局部导入只提交已确认的书�
   assert.ok(foreignTarget.status >= 400);
   const foreignModule = await request("preflight", { ...bookRequest, selection: presetRequest.selection });
   assert.ok(foreignModule.status >= 400);
+});
+
+test("世界书模块预检以草稿索引处理重名，保留配图和停用原因且不提交", async t => {
+  const ok = (response: ApiResult) => {
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    return response.body;
+  };
+  const config = installation(t, "module-import-draft-books");
+  const app = createBackendApp(config, options);
+  await using cleanup = { [Symbol.asyncDispose]: () => app.close() };
+  const base = await start(app);
+  const source = exportDir(t);
+  const image = { mediaType: "image/webp", data: fs.readFileSync(
+    path.join(backend, "examples/role-materials/nowadays-files/outfits/everyday/home.webp"), "base64",
+  ) };
+  const name = "旧城";
+  const entry = { title: "地图", keywords: ["地图"], content: "旧城地图", constant: true, place: { image } };
+  fs.writeFileSync(path.join(source, "a.json"), JSON.stringify({ name, entries: [{ ...entry, title: "第一版" }] }));
+  fs.writeFileSync(path.join(source, "b.json"), JSON.stringify({ name, entries: [{ ...entry, title: "第二版" }] }));
+  const { roleId } = app.services.roles.createRole({ displayName: "甲", definition: { text: "甲的设定" } });
+  const other = app.services.roles.createRole({ displayName: "乙", definition: { text: "乙的设定" } });
+  const worldbookRoute = `/v1/roles/${roleId}/worldbooks`;
+  const initial = ok(await api(base, "GET", worldbookRoute));
+  const importRoute = "/v1/role-module-imports/";
+  const post = (action: string, body: unknown) => api(base, "POST", importRoute + action, body);
+  const request = { source, entry: "worldbooks", roleId, target: { kind: "existing", roleId } };
+  const inspected = ok(await post("inspect", { source, entry: request.entry, roleId })).source as {
+    modules: { items: { id: string }[] }[];
+  };
+  const [first, second] = inspected.modules[0]!.items.map(({ id }) => id);
+  assert.ok(first && second);
+  const selection = [first, second].map(id => ({ module: "worldbooks", id }));
+  const draftBookIndex = [{ id: "draft", name: " 旧城 " }, { id: "empty", name: "" }, { id: "long", name: "字".repeat(90) }];
+  const preview = async (body: unknown) => ok(await post("preflight", body)).preview as {
+    previewId: string | null;
+    bookConflicts: { id: string }[];
+    draftBookEdits?: Worldbook[];
+    draftBookDisabledRules?: { bookName: string; entryIndex: number; reasons: string[] }[];
+    items: { warnings?: string[] }[];
+  };
+
+  const draftRequest = { ...request, draftBookIndex, selection };
+  const conflicts = await preview(draftRequest);
+  assert.equal(conflicts.previewId, null);
+  assert.deepEqual(conflicts.bookConflicts.map(({ id }) => id), [first, second]);
+  assert.equal(conflicts.draftBookEdits, undefined);
+  const replaced = await preview({ ...draftRequest, options: { bookConflicts: { [first]: "replace", [second]: "replace" } } });
+  assert.equal(replaced.previewId, null);
+  assert.deepEqual(replaced.draftBookEdits?.map(book => ({ id: book.id, name: book.name })), [{ id: "draft", name }]);
+  assert.equal(replaced.draftBookEdits?.[0]?.entries[0]?.title, "第二版");
+  assert.equal(replaced.draftBookEdits?.[0]?.entries[0]?.enabled, false);
+  assert.deepEqual(replaced.draftBookEdits?.[0]?.entries[0]?.place?.image, image);
+  assert.deepEqual(replaced.draftBookDisabledRules, [{ bookName: name, entryIndex: 0, reasons: ["常驻(constant)"] }]);
+  assert.match(replaced.items[1]?.warnings?.[0] ?? "", /停用「第二版」/);
+
+  const renamed = await preview({ ...draftRequest, options: { bookConflicts: { [first]: "rename", [second]: "skip" } } });
+  assert.equal(renamed.draftBookEdits?.length, 1);
+  assert.notEqual(renamed.draftBookEdits?.[0]?.name, name);
+  assert.equal(renamed.draftBookDisabledRules?.[0]?.bookName, renamed.draftBookEdits?.[0]?.name);
+  const skipped = await preview({ ...draftRequest, options: { bookConflicts: { [first]: "skip", [second]: "skip" } } });
+  assert.deepEqual(skipped.draftBookEdits, []);
+  assert.deepEqual(skipped.draftBookDisabledRules, []);
+  assert.equal((await post("confirm", { previewId: replaced.previewId })).status, 400);
+  const fullIndex = Array.from({ length: WORLDBOOK_BOOKS_MAX }, (_, index) => ({ id: `book-${index}`, name: "" }));
+  const limit = await post("preflight", { ...draftRequest, selection: [selection[0]], draftBookIndex: fullIndex });
+  assert.equal(errorOf(limit).code, "ROLE_MODULE_IMPORT_BOOK_LIMIT");
+  assert.equal((await post("preflight", { ...draftRequest, entry: "status" })).status, 400);
+  assert.equal((await post("preflight", { ...draftRequest, target: { kind: "existing", roleId: other.roleId } })).status, 400);
+  assert.deepEqual(ok(await api(base, "GET", worldbookRoute)), initial);
+
+  const direct = await preview({ ...request, selection, options: { bookConflicts: { [second]: "replace" } } });
+  assert.ok(direct.previewId);
+  assert.equal(direct.draftBookEdits?.length, 1);
+  assert.equal(direct.draftBookEdits?.[0]?.entries[0]?.title, "第二版");
+  const result = ok(await post("confirm", { previewId: direct.previewId }));
+  assert.deepEqual(ok(await post("confirm", { previewId: direct.previewId })), result);
+  const saved = ok(await api(base, "GET", worldbookRoute)).books as Worldbook[];
+  assert.deepEqual(saved.map(book => book.name), [name]);
+  assert.deepEqual(saved[0]?.entries[0]?.place?.image, image);
+
+  const emptyDraft = await preview({ ...request, selection: [selection[0]], draftBookIndex: [] });
+  assert.equal(emptyDraft.previewId, null);
+  assert.deepEqual(emptyDraft.bookConflicts, []);
+  assert.equal(emptyDraft.draftBookEdits?.[0]?.name, name);
 });
 
 test("DL-243 模块导入验证清单，并限制读取到声明的安全路径", async t => {

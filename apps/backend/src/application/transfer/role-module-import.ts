@@ -21,6 +21,7 @@ interface PreviewInput extends InspectInput {
   target: RoleModuleImportTarget;
   selection: { module: RoleExportModuleKey; id: string }[];
   options?: RoleModuleImportOptions | undefined;
+  draftBookIndex?: { id: string; name: string }[] | undefined;
 }
 
 interface PendingPreview {
@@ -143,6 +144,9 @@ export class RoleModuleImporter {
 
   async preflight(input: PreviewInput) {
     if (input.entry === "card") throw invalidSelection("请从角色卡窗口预览材料");
+    if (input.draftBookIndex !== undefined && input.entry !== "worldbooks") {
+      throw invalidSelection("仅世界书入口可预检编辑中的世界书草稿");
+    }
     this.validateEntry(input, input.target);
     if (input.target.kind === "existing" && input.selection.some(item => EXPERIENCE_MODULES.has(item.module))) {
       throw invalidSelection("已有角色的经历请通过完整迁移的时间线预检导入");
@@ -153,12 +157,15 @@ export class RoleModuleImporter {
     if (!materials.length) throw invalidSelection("请至少选择一项材料");
     const options = input.options ?? {};
     assertOptions(materials, input.target, options);
-    const { revision, ...preview } = await this.applier.preview(materials, input.target, options);
+    const { revision, bookConflicts, bookActions, ...preview } = await this.applier.preview(
+      materials, input.target, options, input.draftBookIndex,
+    );
+    const { draftBookEdits, draftBookDisabledRules, ...targetPreview } = preview;
     const protectedRoleId = input.target.kind === "existing" && materials.some(item => item.module === "card")
       ? input.target.roleId : undefined;
-    const unresolved = preview.bookConflicts.length > 0;
+    const unresolved = bookConflicts.length > 0;
     let previewId: string | null = null;
-    if (!unresolved && !preview.requiresDefinition) {
+    if (!unresolved && !targetPreview.requiresDefinition && input.draftBookIndex === undefined) {
       const now = Date.now();
       for (const [id, saved] of this.pending) {
         if (saved.expires <= now || this.pending.size >= MAX_PREVIEWS) this.pending.delete(id);
@@ -170,7 +177,8 @@ export class RoleModuleImporter {
       });
     }
     return {
-      ...preview, previewId, target: input.target,
+      ...targetPreview, bookConflicts, bookActions, previewId, target: input.target,
+      ...(input.entry === "worldbooks" && !unresolved && { draftBookEdits, draftBookDisabledRules }),
       ...(source.stageCardSet && materials.some(item => item.module === "card") && { stageCardSet: source.stageCardSet }),
       ...(protectedRoleId && { requiresStopped: true, targetActivityState: this.deps.activity.view(protectedRoleId).state }),
       items: materials.map(({ module, id, label, warnings }) => ({ module, id, label, ...(warnings?.length && { warnings }) })),
