@@ -103,7 +103,7 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
   const handledWorkspaceKey = useRef<number | null>(null);
   // 「去角色配置启用」需等目标角色与扩展分区提交、资源目录就绪后再开纸笺：
   // 同一副作用里 setEditId/setRoleSection 尚未提交或 resources 还没加载时直接 open 会落空。
-  const [pendingExt, setPendingExt] = useState<{ key: number; roleId: string; resourceId?: string; sheet?: 'dialogue-preset' } | null>(null);
+  const [pendingExt, setPendingExt] = useState<{ key: number; roleId: string; resourceId?: string } | null>(null);
   const switchRef = useRef<HTMLButtonElement | HTMLSelectElement>(null);
   const roleFocus = useRef<string | null>(null);
   // 新建角色纸笺的入口：设置页创建后留在列表，页脚入口创建后切到角色配置（DL-205）。
@@ -259,7 +259,7 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
     setProfileCounts(previous => previous[roleId] === value.profileCount ? previous : { ...previous, [roleId]: value.profileCount });
     setRoleDirty(previous => {
       const current = previous[roleId];
-      return current && current.profile === value.dirty.profile && current.models === value.dirty.models && current.voice === value.dirty.voice && current.image === value.dirty.image && current.ext === value.dirty.ext && current.quota === value.dirty.quota ? previous : { ...previous, [roleId]: value.dirty };
+      return current && current.profile === value.dirty.profile && current.models === value.dirty.models && current.voice === value.dirty.voice && current.image === value.dirty.image && current.worldbooks === value.dirty.worldbooks && current.presets === value.dirty.presets && current.ext === value.dirty.ext && current.quota === value.dirty.quota ? previous : { ...previous, [roleId]: value.dirty };
     });
   }, []);
   viewRef.current = { roleActive, settingsActive, settingsSection, newModel, newExtension, editId };
@@ -295,24 +295,19 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
     setEditId(workspaceRequest.roleId);
     setRoleSection(workspaceRequest.section);
     if (workspaceRequest.section === 'ext') {
-      // 等到角色/分区提交且资源或预设面板就绪后再开纸笺并聚焦；此处不标记已处理，避免静默丢弃。
-      const { key, roleId, resourceId, sheet } = workspaceRequest;
-      setPendingExt(previous => previous?.key === key ? previous : { key, roleId, resourceId, sheet });
+      // 等到角色、分区和资源目录就绪后再打开资源绑定纸笺。
+      const { key, roleId, resourceId } = workspaceRequest;
+      setPendingExt(previous => previous?.key === key ? previous : { key, roleId, resourceId });
       return;
     }
+    if (contentRef.current) contentRef.current.scrollTop = 0;
+    focusSectionHeadingSoon();
     handledWorkspaceKey.current = workspaceRequest.key;
     onWorkspaceRequestHandled?.(workspaceRequest.key);
   }, [workspaceRequest, page, roles, onWorkspaceRequestHandled]);
   useEffect(() => {
     if (!pendingExt) return;
     if (page !== 'role-config' || editId !== pendingExt.roleId || roleSection !== 'ext') return;
-    if (pendingExt.sheet === 'dialogue-preset') {
-      sheetController.current?.open({ id: 'dialogue-preset', title: '配置对话预设', shape: 'full' });
-      handledWorkspaceKey.current = pendingExt.key;
-      onWorkspaceRequestHandled?.(pendingExt.key);
-      setPendingExt(null);
-      return;
-    }
     const resource = resources.find(item => item.resourceId === pendingExt.resourceId);
     if (!resource) return;
     if (resource.kind !== 'model') sheetController.current?.open({
@@ -645,6 +640,7 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
   };
   const sectionTitle = (roleActive ? roleSections : settingSections).find(item => item[0] === (roleActive ? roleSection : settingsSection))?.[1];
   const dirtyScopes = roleDirty[editId];
+  const materialActions = roleActive && ((roleSection === 'worldbooks' && dirtyScopes?.worldbooks) || (roleSection === 'presets' && dirtyScopes?.presets));
   return <WriteProvider roleName={id => roleDisplayName(roles, id)} onActivityChanged={() => setRefreshVersion(v => v + 1)}><SheetProvider controller={sheetController}><div className="config-workspace" data-ui-theme="xiacheng" data-ui-preset={preset} hidden={!roleActive && !settingsActive}>
     <h1 className="sr-only">{roleActive ? '角色配置' : '设置'}</h1>
     <LiveAnnouncer/>
@@ -666,7 +662,7 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
         {settingsSection === 'local' ? <div className="config-index-list">{([['appearance','外观与动效'], ['network','网络代理'], ['connection','版本与连接']] as const).map(([id, label], index) => <button key={id} type="button" className="config-index-item config-local-anchor" data-selected={localAnchor === id} aria-current={localAnchor === id ? 'true' : undefined} onClick={() => { setLocalAnchor(id); document.getElementById(`config-local-${id}`)?.scrollIntoView({ block: 'start' }); }}><small>{String(index + 1).padStart(2, '0')}</small><strong>{label}</strong></button>)}</div>
           : catalogKind && <ServiceIndex kind={catalogKind} entries={indexEntries} selected={selectedResource} loading={catalogLoading} onSelect={id => { if (id !== selectedResource) afterSheetClose(() => setSelectedResource(id)); }} onAdd={addCatalogItem}/>}
       </aside>}
-      <nav className="config-tabs" aria-label={roleActive ? '角色配置分区' : '设置分区'} onKeyDown={event => {
+      <nav className="config-tabs" data-role-tabs={roleActive || undefined} aria-label={roleActive ? '角色配置分区' : '设置分区'} onKeyDown={event => {
         if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
         const tabs = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button')];
         const current = tabs.indexOf(document.activeElement as HTMLButtonElement);
@@ -761,7 +757,7 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
             </div></div></div>}
 
         </div>
-        <footer className="config-leaf-foot" id="config-leaf-actions" data-empty={!roleActive || !dirtyScopes?.profile ? 'true' : undefined}><span className="config-leaf-foot-label">{roleActive && dirtyScopes?.profile ? roleSection === 'profile' ? T6.state(profileCounts[editId] ?? 0) : T7(['设定']) : ''}</span>{roleActive && dirtyScopes?.profile && roleSection !== 'profile' && <button type="button" className="config-sheet-link" onClick={() => changeSection('profile')}>回去保存</button>}</footer>
+        <footer className="config-leaf-foot" id="config-leaf-actions" data-empty={!materialActions && (!roleActive || !dirtyScopes?.profile) ? 'true' : undefined}><span className="config-leaf-foot-label" hidden={!!materialActions}>{roleActive && dirtyScopes?.profile ? roleSection === 'profile' ? T6.state(profileCounts[editId] ?? 0) : T7(['设定']) : ''}</span>{roleActive && dirtyScopes?.profile && roleSection !== 'profile' && !materialActions && <button type="button" className="config-sheet-link" onClick={() => changeSection('profile')}>回去保存</button>}</footer>
         {/* 工作区级纸笺（T37／新建角色）挂在右页内：与分区纸笺共用双层压暗、右页承载与外部点击关闭（R11-3）。 */}
         <WorkspaceSheets pendingSwitch={pendingSwitch} clearPendingSwitch={() => setPendingSwitch(null)} onSwitch={roleId => { editorActions.current.get(editId)?.discardProfile(); applyRoleAndFocus(roleId); }} onCreated={createFromSheet}/>
       </section>

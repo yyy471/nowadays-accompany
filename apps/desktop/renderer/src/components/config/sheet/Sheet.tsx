@@ -99,7 +99,7 @@ export function Sheet({ children, footer, idPrefix, enabled = true, confirmation
     const duration = readMotionTime(frame, '--nd-semantic-motion-page', 360);
     if (duration <= 0) return;
     const animation = entryMotion.run(frame, [
-      sheetKeyframe(),
+      sheetKeyframe(frame),
       { transform: 'none' },
     ], {
       duration,
@@ -119,7 +119,9 @@ export function Sheet({ children, footer, idPrefix, enabled = true, confirmation
     const position = () => {
       const leafBox = host.getBoundingClientRect();
       const row = active.anchor?.getBoundingClientRect();
-      const desired = row ? row.top - leafBox.top - 10 : 6;
+      const desired = active.placement === 'right-center'
+        ? (leafBox.height - frame.offsetHeight) / 2
+        : row ? row.top - leafBox.top - 10 : 6;
       const top = Math.round(Math.max(6, Math.min(desired, leafBox.height - frame.offsetHeight - 8)));
       setCompactTop(top);
     };
@@ -128,7 +130,7 @@ export function Sheet({ children, footer, idPrefix, enabled = true, confirmation
     observer.observe(frame); observer.observe(host);
     window.addEventListener('resize', position);
     return () => { observer.disconnect(); window.removeEventListener('resize', position); };
-  }, [active?.id, active?.shape, active?.group, active?.anchor, host]);
+  }, [active?.id, active?.shape, active?.group, active?.anchor, active?.placement, host]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (exiting) return;
@@ -171,6 +173,7 @@ export function Sheet({ children, footer, idPrefix, enabled = true, confirmation
       aria-hidden={exiting || undefined}
       inert={exiting || undefined}
       data-shape={active?.shape}
+      data-placement={active?.placement}
       data-exiting={exiting || undefined}
       style={compactTop === undefined ? undefined : { top: `${compactTop}px` }}
       onKeyDown={onKeyDown}

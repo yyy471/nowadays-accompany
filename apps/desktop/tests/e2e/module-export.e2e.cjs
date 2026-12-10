@@ -16,10 +16,16 @@ const { resolveElectronExecutable } = require('../helpers/electron-executable.cj
 async function desktopSession() {
   const { app, BrowserWindow, dialog } = require('electron');
   const destination = process.env.MODULE_EXPORT_DESTINATION;
+  const directoryChoices = [];
   let picks = 0;
   dialog.showOpenDialog = async (_window, options) => {
     if (!options.properties.includes('createDirectory')) {
       const sample = path.join(backendDir, 'examples/role-materials/nowadays-files');
+      if (directoryChoices.length) {
+        assert.deepEqual(options.properties, ['openDirectory']);
+        const selected = await directoryChoices.shift();
+        return selected === null ? { canceled: true, filePaths: [] } : { canceled: false, filePaths: [selected] };
+      }
       return { canceled: false, filePaths: [options.properties.includes('openDirectory')
         ? sample : path.join(sample, 'presets', 'quiet-scene.json')] };
     }
@@ -64,7 +70,7 @@ async function desktopSession() {
     assert.deepEqual(JSON.parse(fs.readFileSync(manifest, 'utf8')).modules, { memory: null });
     assert.deepEqual(fs.readdirSync(path.dirname(manifest)), ['manifest.json']);
     assert.equal(picks, 2);
-    await require('../helpers/module-import-checks.cjs').verifyModuleImports(ev);
+    await require('../helpers/module-import-checks.cjs').verifyModuleImports(ev, { directoryChoices });
     await require('../helpers/outfit-import-checks.cjs').verifyOutfitImports(window, ev);
     console.log('DL243_ELECTRON_VERIFIED');
   } catch (error) {

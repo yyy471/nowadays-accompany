@@ -831,7 +831,7 @@ async function run() {
   await until(() => ev("!!document.querySelector('.dialogue-preset-summary') && document.querySelector('.dialogue-preset-summary').innerText.includes('雨夜探案预设')"));
   assert.equal(await ev("!!document.querySelector('.dialogue-preset-picker')"), false, '演出设置不应保留导入文件与预设下拉选择器');
   const summaryText = await ev("document.querySelector('.dialogue-preset-summary').innerText");
-  assert.ok(summaryText.includes('去配置对话预设') && !summaryText.includes('4 条守则') && !summaryText.includes('内置场景'), summaryText);
+  assert.ok(summaryText.includes('去配置预设') && !summaryText.includes('4 条守则') && !summaryText.includes('内置场景'), summaryText);
   const rowsSelector = "document.querySelector('.dialogue-preset-rows')";
   const storySwitch = `${rowsSelector}.querySelector('[role=switch][aria-label="故事模式"]')`;
   assert.equal(await ev(`${storySwitch}.getAttribute('aria-checked')`), 'true');

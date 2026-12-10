@@ -398,7 +398,7 @@ export function RoleEditor({ roleId, roleCount, active, activity, activityLoadin
       voiceDraft?.discard(); imageDraft?.discard(); worldbookDraft?.discard(); presetDraft?.discard();
       if (bindingRevision) setBindingError(''); setBudgetError('');
     };
-    onEditorState(roleId, { dirty: { profile: dirtyProfile, models: dirtyModels, voice: !!voiceDraft?.dirty, image: !!imageDraft?.dirty, ext: dirtyExt || !!worldbookDraft?.dirty || !!presetDraft?.dirty, quota: dirtyQuota }, busy: saveBusy || bindingBusy || budgetBusy || !!voiceDraft?.busy || !!imageDraft?.busy || !!worldbookDraft?.busy || !!presetDraft?.busy, profileCount, discardProfile, discard });
+    onEditorState(roleId, { dirty: { profile: dirtyProfile, models: dirtyModels, voice: !!voiceDraft?.dirty, image: !!imageDraft?.dirty, worldbooks: !!worldbookDraft?.dirty, presets: !!presetDraft?.dirty, ext: dirtyExt, quota: dirtyQuota }, busy: saveBusy || bindingBusy || budgetBusy || !!voiceDraft?.busy || !!imageDraft?.busy || !!worldbookDraft?.busy || !!presetDraft?.busy, profileCount, discardProfile, discard });
   }, [roleId, onEditorState, dirtyProfile, dirtyModels, dirtyExt, dirtyQuota, saveBusy, bindingBusy, bindingRevision, budgetBusy, savedProfile, bindings, budget, voiceDraft, imageDraft, worldbookDraft, presetDraft]);
   useEffect(() => () => onEditorState(roleId, null), [roleId, onEditorState]);
   const footer = document.getElementById('config-leaf-actions');
@@ -512,9 +512,13 @@ export function RoleEditor({ roleId, roleCount, active, activity, activityLoadin
       {loaded.image && <ImagePanel roleId={roleId} active={active && section === 'models'} serviceRefreshVersion={imageServiceVersion} serviceEpochs={imageServiceEpochs} outfitRefreshVersion={lookVersion} onOpenImageSettings={target => sheetApi.requestClose(() => onOpenSettings('model', { modelKind: 'image', ...(target?.serviceId ? { resourceId: target.serviceId } : {}), ...(target?.createNew ? { newImageService: true } : {}) }))} guardWrite={async action => action()} guardDelete={guardAction} pausedWrite={false} onSummaryStatus={setImageSummary} onDraftStateChange={setImageDraft} onChanged={() => { void onRefresh(); }}/>}
       {loaded.voice && <VoicePanel roleId={roleId} active={active && section === 'models'} serviceRefreshVersion={voiceServiceVersion} serviceEpochs={voiceServiceEpochs} onOpenVoiceSettings={target => sheetApi.requestClose(() => onOpenSettings('model', { modelKind: 'voice', ...(target?.serviceId ? { resourceId: target.serviceId } : {}), ...(target?.createNew ? { newVoiceService: true } : {}) }))} guardWrite={guardAction} pausedWrite={activity?.state !== 'stopped'} onSummaryStatus={setVoiceSummary} onDraftStateChange={setVoiceDraft} onChanged={() => { void onRefresh(); }}/>}
     </div>
+    <div hidden={!active || section !== 'worldbooks'} className="config-prose">
+      <WorldbooksPanel roleId={roleId} roleName={draft?.name} active={active && section === 'worldbooks'} pausedWrite={false} guardWrite={async action => action()} onDraftChange={setWorldbookDraft}/>
+    </div>
+    <div hidden={!active || section !== 'presets'} className="config-prose">
+      <DialoguePresetPanel roleId={roleId} roleName={draft?.name} active={active && section === 'presets'} guardWrite={async action => action()} onDraftChange={setPresetDraft}/>
+    </div>
     <div hidden={!active || section !== 'ext'} className="config-prose"><header className="config-sec-head"><h2 tabIndex={-1}>扩展</h2></header>
-      <DialoguePresetPanel roleId={roleId} roleName={draft?.name} active={active && section === 'ext'} guardWrite={async action => action()} onDraftChange={setPresetDraft}/>
-      <WorldbooksPanel roleId={roleId} roleName={draft?.name} active={active && section === 'ext'} pausedWrite={false} guardWrite={async action => action()} onDraftChange={setWorldbookDraft}/>
       {bindingAlert}
       {!firstReadError && (['mcp','skill'] as const).map(kind => <ExtensionRow key={kind} kind={kind} resources={resources.filter(item => item.kind === kind)} draft={extensionDraft} bindings={bindings} loaded={bindingLoaded} busy={bindingBusy || !bindingRevision || !!resourceError} onOpen={trigger => openExtension(kind, trigger)}/>)}
       {bindingNotice && <p role="status">{bindingNotice}</p>}

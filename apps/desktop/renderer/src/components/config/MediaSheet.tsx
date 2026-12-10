@@ -63,8 +63,9 @@ export function MediaSheet({ id, active, state, children, footer }: { id: string
 /** DL-205 底栏只给一条通用汇总，具体原因由各字段就地显示。 */
 export const FORM_INVALID_HINT = '有内容错误或遗漏';
 
-export function RoleSaveActions({ count, pause, busy, invalid = false, error, onSave, onInvalidSubmit }: {
+export function RoleSaveActions({ count, pause, busy, invalid = false, error, onSave, onCancel, onInvalidSubmit }: {
   count: number; pause: boolean; busy: boolean; invalid?: boolean; error?: string; onSave: () => void;
+  onCancel?: () => void;
   /** 传入后，有改动但校验失败时保存仍可点击，交由调用方就地标错并聚焦首错。 */
   onInvalidSubmit?: () => void;
 }) {
@@ -79,7 +80,7 @@ export function RoleSaveActions({ count, pause, busy, invalid = false, error, on
   };
   return <div className="config-sheet-actions config-role-save-actions">
     <div className="config-sheet-spacer" role={error ? 'alert' : undefined}>{error || (pausing ? write.pauseNotice || status : busy ? status : count > 0 ? invalid && onInvalidSubmit ? FORM_INVALID_HINT : T8.dirty(count) : '')}</div>
-    <button className="config-sheet-cancel" type="button" disabled={busy || write.busy} onClick={() => requestClose()}>取消</button>
+    <button className="config-sheet-cancel" type="button" disabled={busy || write.busy} onClick={onCancel ?? (() => requestClose())}>取消</button>
     <ControlButton className="config-save-btn" type="button" data-on={enabled || undefined} busy={busy} disabled={!enabled || write.busy || write.resuming} onClick={submit}
       aria-label={busy || error ? undefined : count === 0 ? ARIA.saveIdle : invalid ? ARIA.saveInvalid : pause ? T29.pauseAndSave(count) : ARIA.saveCount(count)}>
       {busy && <span className="spinner" aria-hidden="true"/>}{status}<span className="config-save-n" data-count-hidden={busy || undefined} aria-hidden="true">{!busy && !error && enabled ? count : ''}</span>

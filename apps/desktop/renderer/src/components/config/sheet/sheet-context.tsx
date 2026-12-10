@@ -19,6 +19,8 @@ export interface SheetState {
   group?: string;
   /** 紧凑形态对齐的触发元素。 */
   anchor?: HTMLElement | null;
+  /** 只读详情可在右页垂直居中。 */
+  placement?: 'right-center';
   /** 显式焦点返回控件，允许锚定整行与触发按钮分开。 */
   focusReturn?: HTMLElement | null;
 }

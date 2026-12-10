@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { api, ApiError } from '../../api';
 import { errorText } from '../../lib/error-text';
 import { Button, Checkbox, Field, Input, Modal, Select, Textarea } from '../../ui';
@@ -34,6 +34,7 @@ type Props = {
   role?: Role;
   roles?: Role[];
   initialDefinition?: Definition;
+  initialSource?: string;
   onAppearanceFolder?: (files: File[]) => void | Promise<void>;
   onClose: () => void;
   onLegacy?: (file: string) => void;
@@ -53,8 +54,36 @@ function itemKey(module: string, id: string) {
   return JSON.stringify([module, id]);
 }
 
-export function RoleModuleImportModal({ entry, role, roles = [], initialDefinition, onAppearanceFolder, onClose, onLegacy, onImported, confirmWrite, confirmRoleCardWrite, draftBookIndex, onAddToDraft }: Props) {
-  const [path, setPath] = useState('');
+export function useMaterialImportDirectory(active: boolean, setError: (error: string) => void) {
+  const [importSource, setImportSource] = useState<string | null>(null);
+  const [choosingDirectory, setChoosingDirectory] = useState(false);
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), [active]);
+
+  const chooseDirectory = async () => {
+    if (!active || pending.current) return;
+    setError('');
+    const picker = window.nowadaysDesk?.chooseRoleImportDirectory;
+    if (!picker) { setImportSource(''); return; }
+    const request = new AbortController();
+    pending.current = request;
+    setChoosingDirectory(true);
+    try {
+      const directory = await picker();
+      if (directory && !request.signal.aborted) setImportSource(directory);
+    } catch (error) {
+      if (!request.signal.aborted) setError(errorText(error));
+    } finally {
+      pending.current = null;
+      setChoosingDirectory(false);
+    }
+  };
+
+  return { importSource, choosingDirectory, chooseDirectory, closeImport: () => setImportSource(null) };
+}
+
+export function RoleModuleImportModal({ entry, role, roles = [], initialDefinition, initialSource, onAppearanceFolder, onClose, onLegacy, onImported, confirmWrite, confirmRoleCardWrite, draftBookIndex, onAddToDraft }: Props) {
+  const [path, setPath] = useState(initialSource ?? '');
   const [source, setSource] = useState<Extract<Source, { kind: 'modules' }> | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [roleId, setRoleId] = useState(role?.roleId ?? '');
@@ -71,12 +100,24 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
   const previewHeading = useRef<HTMLHeadingElement>(null);
   const appearanceFolder = useRef<HTMLInputElement>(null);
 
-  useEffect(() => () => operation.current?.abort(), []);
+  useEffect(() => () => {
+    const current = operation.current;
+    operation.current = null;
+    current?.abort();
+  }, []);
+  const inspectInitialSource = useEffectEvent((picked: string) => {
+    void run(signal => inspect(picked, signal));
+  });
+  useEffect(() => {
+    if (initialSource) inspectInitialSource(initialSource);
+  }, [initialSource]);
   useEffect(() => {
     if (preview) previewHeading.current?.focus();
   }, [preview]);
 
   const lockedModule = entry === 'worldbooks' || entry === 'presets' || entry === 'outfits' ? entry : undefined;
+  const directoryEntry = entry === 'presets' || entry === 'worldbooks';
+  const directoryPicker = directoryEntry && Boolean(window.nowadaysDesk?.chooseRoleImportDirectory);
   const modules = (source?.modules ?? []).filter(module => !lockedModule || module.key === lockedModule);
   const target: Target = roleId ? { kind: 'existing', roleId } : { kind: 'new' };
   const selection = modules.filter(module => !roleId || !experiences.has(module.key))
@@ -110,8 +151,10 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
         }
       }
     } finally {
-      operation.current = null;
-      if (!controller.signal.aborted) setBusy(false);
+      if (operation.current === controller) {
+        operation.current = null;
+        setBusy(false);
+      }
     }
   }
 
@@ -146,7 +189,7 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
   async function pick(kind: 'directory' | 'file', signal: AbortSignal) {
     const picker = kind === 'directory' ? window.nowadaysDesk?.chooseRoleImportDirectory : window.nowadaysDesk?.chooseRoleImportFile;
     if (!picker) throw new Error('当前环境无法打开选择窗口。');
-    const picked = await picker(entry === 'worldbooks' ? 'worldbooks' : entry === 'create' || entry === 'status');
+    const picked = await picker(entry === 'create' || entry === 'status');
     if (picked && !signal.aborted) await inspect(picked, signal);
   }
 
@@ -272,7 +315,7 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
         </Field>)}
       </section> : <>
         <section className="role-transfer-section">
-          <Field label="来源路径">
+          {!directoryPicker && <Field label="来源路径">
             <Input value={path} disabled={busy} onChange={event => {
               setPath(event.target.value);
               setSource(null);
@@ -283,7 +326,8 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
               event.preventDefault();
               void run(signal => inspect(path.trim(), signal));
             }}/>
-          </Field>
+          </Field>}
+          {directoryPicker && busy && !source && <p role="status">正在读取材料…</p>}
           <div className="role-transfer-file-actions">
             {onAppearanceFolder ? <>
               <input ref={appearanceFolder} type="file" multiple {...{ webkitdirectory: '' }} className="nd-visually-hidden"
@@ -294,10 +338,10 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
                 }}/>
               <Button size="sm" disabled={busy} onClick={() => appearanceFolder.current?.click()}>选择目录</Button>
             </> : window.nowadaysDesk?.chooseRoleImportDirectory && <Button size="sm" disabled={busy}
-              onClick={() => void run(signal => pick('directory', signal))}>选择目录</Button>}
-            {entry !== 'outfits' && window.nowadaysDesk?.chooseRoleImportFile && <Button size="sm" disabled={busy}
+              onClick={() => void run(signal => pick('directory', signal))}>{directoryPicker && path ? '更换目录' : '选择目录'}</Button>}
+            {entry !== 'outfits' && !directoryEntry && window.nowadaysDesk?.chooseRoleImportFile && <Button size="sm" disabled={busy}
               onClick={() => void run(signal => pick('file', signal))}>选择文件</Button>}
-            {path.trim() && !source && <Button size="sm" disabled={busy}
+            {!directoryPicker && path.trim() && !source && <Button size="sm" disabled={busy}
               onClick={() => void run(signal => inspect(path.trim(), signal))}>读取来源</Button>}
           </div>
         </section>

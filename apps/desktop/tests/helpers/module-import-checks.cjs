@@ -1,12 +1,15 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const path = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
 const { until } = require('./live-desktop.cjs');
-const { button, element, editor, setValue, sheet, configControls } = require('./config-page-controls.cjs');
+const { button, element, setValue, sheet, configControls } = require('./config-page-controls.cjs');
+const { backendDir } = require('./paths.cjs');
 
 // 在同一安装中打开同一份样包，检查各入口传递的角色与模块范围。
-async function verifyModuleImports(ev) {
-  const { click, pickRole, tab, openSheet } = configControls(ev, until);
+async function verifyModuleImports(ev, { directoryChoices }) {
+  const { click, pickRole, tab } = configControls(ev, until);
   const dialog = '.ui-modal-panel[aria-modal="true"]:not([inert])';
   const roleId = process.env.MODULE_EXPORT_ROLE;
   const read = async route => {
@@ -28,10 +31,8 @@ async function verifyModuleImports(ev) {
     await click(element(`${sheet} button[aria-label="关闭"]`));
     await until(() => ev(`!${element(sheet)}`), '纸笺已关闭');
   };
-  const readLooseDirectory = async (openLabel, keepLabel, otherLabel) => {
-    await click(button(openLabel, sheet));
-    await ev(setValue(element(dialog + ' input'), process.env.MODULE_IMPORT_LOOSE));
-    await click(button('读取来源', dialog));
+  const readLooseDirectory = async (open, keepLabel, otherLabel) => {
+    await open();
     const choices = dialog + ' fieldset label';
     await until(() => ev(`document.querySelectorAll('${choices}').length === 2`), '按入口筛选散件');
     assert.deepEqual(await ev(`[...document.querySelectorAll('${choices}')].map(n=>n.textContent.trim().includes('${keepLabel}')?'保留':n.textContent.trim().includes('${otherLabel}')?'跳过':'未知').sort()`), ['保留', '跳过']);
@@ -43,6 +44,42 @@ async function verifyModuleImports(ev) {
     assert.ok(!listed.includes(otherLabel));
     await click(button('确认导入', dialog));
     await until(() => ev(`!${button('确认导入', dialog)}`), '所选散件已导入');
+  };
+  const verifyDirectoryButtonLayout = async (page, importLabel, createLabel) => {
+    const importButton = button(importLabel, page);
+    const createButton = button(createLabel, page);
+    const appearance = () => ev(`(() => {
+      const controls = [${importButton}, ${createButton}];
+      if (controls.some(control => !control)) return null;
+      if (document.querySelector('.config-leaf-body')?.getAnimations().some(animation => animation.playState === 'running')) return null;
+      return controls.map(control => {
+        const style = getComputedStyle(control);
+        const rect = control.getBoundingClientRect();
+        return {
+          disabled: control.disabled, busy: control.getAttribute('aria-busy'), color: style.color, background: style.backgroundColor,
+          border: style.borderColor, opacity: style.opacity, x: rect.x, y: rect.y, width: rect.width, height: rect.height,
+        };
+      });
+    })()`);
+    const normal = await until(appearance, '导入和新建按钮已就绪');
+    const pendingDirectory = Promise.withResolvers();
+    directoryChoices.push(pendingDirectory.promise);
+    try {
+      await click(importButton);
+      await until(() => !directoryChoices.length, '直接请求原生目录选择器');
+      // 共享按钮的等待动画在 300ms 后才出现，必须覆盖用户停留在选择器中的情况。
+      await delay(450);
+      assert.deepEqual(await appearance(), normal, `${importLabel}打开目录选择时，两个按钮的样式和位置应保持稳定`);
+      directoryChoices.push(null);
+      await ev(`(${importButton}).click()`);
+      await delay(100);
+      assert.equal(directoryChoices.shift(), null, '选择器打开时重复点击不能打开第二次');
+    } finally {
+      pendingDirectory.resolve(null);
+    }
+    await delay(60);
+    assert.equal(await ev(`!!${element(dialog)}`), false, '取消选目录不打开导入弹窗');
+    assert.deepEqual(await appearance(), normal, '取消选择后按钮应保持原样');
   };
 
   const rolesBefore = await read('/v1/roles');
@@ -91,35 +128,44 @@ async function verifyModuleImports(ev) {
   await until(() => ev(`!!document.querySelector('.config-status-poster[data-role="${created.roleId}"]')`), '状态列表已刷新');
   await click(button('角色配置', `.config-status-poster[data-role="${roleId}"]`));
   await pickRole(roleId);
-  await tab('扩展');
-  await openSheet(element(`${editor} button[aria-label="编辑世界书"]`), '编辑世界书');
-  await click(button('导入世界书', sheet));
-  await choose();
+  await tab('世界书');
+  const openWorldbookImport = () => click(button('导入世界书', '.config-worldbook-page'));
+  await verifyDirectoryButtonLayout('.config-worldbook-page', '导入世界书', '新建世界书');
+  await openWorldbookImport();
+  await until(() => ev(`!!${button('预览导入', dialog)}`), '选中目录后自动读取世界书');
+  assert.equal(await ev(`!!${button('选择文件', dialog)} || !!${button('读取来源', dialog)}`), false);
   const onlyBook = await preview();
   assert.equal(await ev(`document.querySelector('${stageContent}') === null`), true);
   assert.match(onlyBook, /街区手册/);
   assert.doesNotMatch(onlyBook, /书房对话|书房主人/);
   await click(button('确认导入', dialog));
   await until(async () => (await read('/v1/roles/' + roleId + '/worldbooks')).books.length === 1, '当前角色获得一本书');
-  await readLooseDirectory('导入世界书', '新书乙', '新书甲');
+  directoryChoices.push(process.env.MODULE_IMPORT_LOOSE);
+  await readLooseDirectory(openWorldbookImport, '新书乙', '新书甲');
   assert.deepEqual((await read('/v1/roles/' + roleId + '/worldbooks')).books.map(book => book.name).sort(), ['新书乙', '街区手册']);
-  await closeSheet();
 
   const previous = await read('/v1/roles/' + roleId + '/dialogue-preset');
-  await openSheet(element(`${editor} button[aria-label="编辑对话预设"]`), '配置对话预设');
-  await click(button('导入预设', sheet));
-  await choose('选择文件');
+  await tab('预设');
+  const presetImport = button('导入预设', '.config-preset-page');
+  const openPresetImport = () => click(presetImport);
+  await verifyDirectoryButtonLayout('.config-preset-page', '导入预设', '新建预设');
+
+  directoryChoices.push(path.join(backendDir, 'examples/role-materials/nowadays-files/presets'));
+  await openPresetImport();
+  await until(() => ev(`!!${button('预览导入', dialog)}`), '自动读取选中的单文件目录');
+  assert.equal(await ev(`!!${button('选择文件', dialog)} || !!${button('读取来源', dialog)}`), false);
+  assert.ok(await ev(`!!${button('更换目录', dialog)}`));
   const onlyPreset = await preview();
   assert.match(onlyPreset, /书房对话/);
   assert.doesNotMatch(onlyPreset, /街区手册/);
   await click(button('确认导入', dialog));
   await until(() => ev(`!${button('确认导入', dialog)}`), '预设已入库');
-  await readLooseDirectory('导入预设', '短篇乙', '短篇甲');
+  directoryChoices.push(process.env.MODULE_IMPORT_LOOSE);
+  await readLooseDirectory(openPresetImport, '短篇乙', '短篇甲');
   const library = await read('/v1/dialogue-presets');
   assert.match(JSON.stringify(library), /短篇乙/);
   assert.doesNotMatch(JSON.stringify(library), /短篇甲/);
   assert.deepEqual(await read('/v1/roles/' + roleId + '/dialogue-preset'), previous);
-  await closeSheet();
 }
 
 module.exports = { verifyModuleImports };

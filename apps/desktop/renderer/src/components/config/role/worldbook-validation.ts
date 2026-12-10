@@ -22,7 +22,7 @@ export type WorldbookEntry = {
 };
 
 export type WorldbookBook = { id: string; name: string; enabled: boolean; entries: WorldbookEntry[] };
-export type WorldbookEntryFilter = 'all' | 'known' | 'author_only' | 'disabled';
+export type WorldbookEntryFilter = 'all' | 'places' | 'known' | 'author_only' | 'disabled';
 
 /** 与后端 `domain/worldbook.ts` 的边界保持一致（取消每本条目数上限）。 */
 export const WORLDBOOK_BOOKS_MAX = 16;
@@ -158,6 +158,7 @@ export function filterWorldbookEntries(
 ): WorldbookEntry[] {
   const needle = query.trim().toLowerCase();
   return entries.filter(entry => {
+    if (filter === 'places' && !entry.place) return false;
     if (filter === 'known' && entry.visibility !== 'known') return false;
     if (filter === 'author_only' && entry.visibility !== 'author_only') return false;
     if (filter === 'disabled' && entry.enabled) return false;
@@ -165,6 +166,7 @@ export function filterWorldbookEntries(
     return (
       entry.title.toLowerCase().includes(needle) ||
       entry.keywords.some(key => key.toLowerCase().includes(needle)) ||
+      entry.place?.aliases?.some(alias => alias.toLowerCase().includes(needle)) ||
       entry.content.toLowerCase().includes(needle)
     );
   });

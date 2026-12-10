@@ -255,10 +255,16 @@ html[data-config-switching] .studio-shell *,html[data-config-switching] .studio-
   .config-sheet .config-grp{padding-block:10px}
   .config-sheet-actions{flex-wrap:wrap;justify-content:flex-end}
   .config-sheet-actions>.config-sheet-error{flex-basis:100%;overflow-wrap:anywhere}
-  .config-sheet.compact{top:auto!important;bottom:0;left:0;right:0;width:auto;max-height:calc(100% - 52px)}
+  .config-sheet.compact:not([data-placement="right-center"]){top:auto!important;bottom:0;left:0;right:0;width:auto;max-height:calc(100% - 52px)}
   .config-sheet.compact .config-sheet-grip{align-self:center}
   /* 任一底角有浮层时，为底栏和纸笺操作各留一行。 */
   .studio-shell:has(.studio-floating-column > *, .share-slip) .config-sheet{bottom:54px;max-height:calc(100dvh - 106px)}
+  .config-sheet.compact[data-placement="right-center"]{
+    position:absolute;inset-inline:auto var(--nd-primitive-space-2);bottom:auto;
+    width:min(600px,calc(100% - 2 * var(--nd-primitive-space-2)));max-height:calc(100% - 14px);
+    border-radius:var(--nd-component-sheet-radius,var(--nd-semantic-radius-field));border-bottom:1px solid var(--cfg-line);
+  }
+  .config-sheet[data-placement="right-center"] .config-sheet-grip{display:none}
 }
 .config-book:has(.config-sheet:not([hidden])){z-index:calc(var(--nd-semantic-layer-shell) + 1)}
 /* 720 紧凑纸笺贴底后的书本抬层与页脚遮挡关系见上；减少动效全部瞬时。 */
@@ -280,8 +286,8 @@ html[data-config-switching] .studio-shell *,html[data-config-switching] .studio-
 .config-sheet-actions>button{flex:none}
 .config-sheet-spacer{flex:1;min-width:0;overflow-wrap:anywhere}
 .config-sheet-error{margin:0;flex:1;font-size:12px;line-height:19px;color:var(--nd-semantic-color-danger)}
-.config-workspace .config-sheet-foot :is(.config-sheet-cancel,.config-sheet-actions>button:not(.ui-button,.config-save-btn)){height:32px;border-color:transparent;background:transparent;color:var(--cfg-muted);font:12.5px var(--nd-semantic-font-body);white-space:nowrap}
-.config-workspace .config-sheet-foot :is(.config-sheet-cancel,.config-sheet-actions>button:not(.ui-button,.config-save-btn)):hover:not(:disabled){border-color:var(--cfg-line);color:var(--cfg-ink)}
+.config-workspace :is(.config-sheet-foot,.config-leaf-foot) :is(.config-sheet-cancel,.config-sheet-actions>button:not(.ui-button,.config-save-btn)){height:32px;border-color:transparent;background:transparent;color:var(--cfg-muted);font:12.5px var(--nd-semantic-font-body);white-space:nowrap}
+.config-workspace :is(.config-sheet-foot,.config-leaf-foot) :is(.config-sheet-cancel,.config-sheet-actions>button:not(.ui-button,.config-save-btn)):hover:not(:disabled){border-color:var(--cfg-line);color:var(--cfg-ink)}
 .config-workspace :is(.config-sheet-cancel,.config-sheet-x){transition:background-color var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out),border-color var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out),color var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out)}
 .config-workspace .config-save-btn:not(.ui-button){display:inline-flex;flex:none;align-items:center;justify-content:center;gap:6px;height:32px;min-width:76px;padding:0 14px;background:transparent;border-color:var(--cfg-line);color:var(--cfg-muted);font:12.5px var(--nd-semantic-font-body);white-space:nowrap}
 .config-workspace .config-save-btn[data-on]:not(.ui-button):not(:disabled){background:var(--nd-semantic-color-commit);border-color:var(--nd-semantic-color-commit);color:var(--nd-semantic-color-on-solid)}
@@ -301,6 +307,11 @@ html[data-config-switching] .studio-shell *,html[data-config-switching] .studio-
 .config-leaf-foot[data-empty="true"]{min-height:0;height:0;margin:0;padding:0;border-top:0;overflow:hidden}
 /* 书脊草稿点：7px 实心 warning，右上角，2px 标签底色环。 */
 .config-tabs button{position:relative}
+.config-book[data-layout="role"]{--cfg-tw:68px}
+@media(max-width:900px){.config-book[data-layout="role"]{--cfg-tw:60px}}
+.config-tabs[data-role-tabs]{padding-block:clamp(var(--nd-primitive-space-2),3vh,var(--nd-primitive-space-6));gap:var(--nd-primitive-space-1)}
+.config-tabs[data-role-tabs] button{height:clamp(var(--nd-semantic-size-compact),7.5vh,62px)}
+.config-tabs[data-role-tabs] strong{white-space:nowrap}
 .tab-dot{position:absolute;top:8px;right:7px;width:7px;height:7px;border-radius:var(--nd-semantic-radius-round);background:var(--nd-semantic-color-warning);box-shadow:0 0 0 2px var(--cfg-paper)}
 
 /* 衣柜（规范 §二.1／§二.4）：服饰卡网格 + 编辑服饰纸笺。 */
@@ -537,18 +548,14 @@ html[data-motion="reduced"] .studio-shell:is([data-page="role-config"],[data-pag
 .config-preset-skip-details{font-size:var(--nd-semantic-type-caption-size);line-height:var(--nd-semantic-type-caption-line);color:var(--cfg-muted)}
 .config-preset-skip-details summary{cursor:pointer;padding-block:4px}
 .config-preset-skip-list{margin:4px 0 0;padding-left:18px;font-size:var(--nd-semantic-type-caption-size);line-height:var(--nd-semantic-type-caption-line);color:var(--cfg-muted)}
-.ui-modal-panel:is(.config-preset-detail-modal,.config-worldbook-modal){display:grid;grid-template-rows:auto minmax(0,1fr) auto;width:min(640px,100%);overflow:hidden}
-[data-ui-theme="xiacheng"] .ui-modal-panel:is(.config-preset-detail-modal,.config-worldbook-modal) .ui-modal-header{padding:var(--nd-semantic-space-field-group) var(--nd-component-modal-padding);border-bottom:1px solid var(--nd-semantic-color-line-decorative);align-items:flex-start}
-[data-ui-theme="xiacheng"] .ui-modal-panel:is(.config-preset-detail-modal,.config-worldbook-modal) .ui-modal-header p{margin:4px 0 0}
-[data-ui-theme="xiacheng"] .ui-modal-panel:is(.config-preset-detail-modal,.config-worldbook-modal) .ui-modal-content{display:grid;align-content:start;gap:var(--nd-semantic-space-field-group);min-block-size:0;padding:var(--nd-semantic-space-field-group) var(--nd-component-modal-padding);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
-[data-ui-theme="xiacheng"] .ui-modal-panel:is(.config-preset-detail-modal,.config-worldbook-modal) .ui-dialog-actions{padding:var(--nd-semantic-space-label-field) var(--nd-component-modal-padding);border-top:1px solid var(--nd-semantic-color-line-decorative);margin:0}
+.ui-modal-panel.config-worldbook-modal{display:grid;grid-template-rows:auto minmax(0,1fr) auto;width:min(640px,100%);overflow:hidden}
+[data-ui-theme="xiacheng"] .ui-modal-panel.config-worldbook-modal .ui-modal-header{padding:var(--nd-semantic-space-field-group) var(--nd-component-modal-padding);border-bottom:1px solid var(--nd-semantic-color-line-decorative);align-items:flex-start}
+[data-ui-theme="xiacheng"] .ui-modal-panel.config-worldbook-modal .ui-modal-header p{margin:4px 0 0}
+[data-ui-theme="xiacheng"] .ui-modal-panel.config-worldbook-modal .ui-modal-content{display:grid;align-content:start;gap:var(--nd-semantic-space-field-group);min-block-size:0;padding:var(--nd-semantic-space-field-group) var(--nd-component-modal-padding);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+[data-ui-theme="xiacheng"] .ui-modal-panel.config-worldbook-modal .ui-dialog-actions{padding:var(--nd-semantic-space-label-field) var(--nd-component-modal-padding);border-top:1px solid var(--nd-semantic-color-line-decorative);margin:0}
 .config-preset-detail p{margin:0;line-height:var(--nd-semantic-type-body-line)}
-.config-preset-detail-section{display:grid;gap:var(--nd-semantic-space-icon-label)}
-.config-preset-detail-section h4{margin:0;font-size:var(--nd-semantic-type-caption-size);line-height:var(--nd-semantic-type-caption-line);color:var(--nd-semantic-color-text-muted);font-weight:var(--nd-semantic-type-emphasis)}
 .config-preset-detail-pre{margin:0;padding:var(--nd-semantic-space-label-field) var(--nd-semantic-space-field-group);border:1px solid var(--nd-semantic-color-line-decorative);border-radius:var(--nd-semantic-radius-action);background:var(--nd-semantic-color-canvas);font-family:inherit;font-size:var(--nd-semantic-type-body-size);line-height:var(--nd-semantic-type-body-line);white-space:pre-wrap;overflow-wrap:anywhere}
 .config-preset-detail-pre[data-code="true"]{font-family:var(--nd-semantic-font-code);font-size:var(--nd-semantic-type-caption-size);line-height:var(--nd-semantic-type-caption-line)}
-.config-preset-detail-rules{margin:0;padding:0;list-style:none;display:grid;gap:var(--nd-semantic-space-icon-label);line-height:var(--nd-semantic-type-body-line)}
-.config-preset-detail-rules li{padding:var(--nd-semantic-space-icon-label) var(--nd-semantic-space-field-group);border:1px solid var(--nd-semantic-color-line-decorative);border-radius:var(--nd-semantic-radius-action);background:var(--nd-semantic-color-canvas)}
 .config-preset-detail-list{margin:0;padding-left:20px;display:grid;gap:var(--nd-semantic-space-icon-label);line-height:var(--nd-semantic-type-body-line)}
 .config-preset-detail-kv{margin:0;padding:var(--nd-semantic-space-label-field) var(--nd-semantic-space-field-group);border:1px solid var(--nd-semantic-color-line-decorative);border-radius:var(--nd-semantic-radius-action);background:var(--nd-semantic-color-canvas);display:grid;gap:var(--nd-semantic-space-icon-label)}
 .config-preset-detail-kv>div{display:grid;grid-template-columns:minmax(72px,auto) minmax(0,1fr);gap:var(--nd-semantic-space-icon-label);align-items:baseline}
@@ -556,18 +563,11 @@ html[data-motion="reduced"] .studio-shell:is([data-page="role-config"],[data-pag
 .config-preset-detail-kv dd{margin:0;overflow-wrap:anywhere}
 .config-preset-detail-kv code{font-family:var(--nd-semantic-font-code);font-size:var(--nd-semantic-type-caption-size)}
 /* 角色级世界书清单、筛选与编辑弹窗（复用语义令牌与三段式弹窗框架） */
-.config-worldbook-book-row{padding:var(--nd-semantic-space-icon-label) var(--nd-semantic-space-label-field);border-radius:var(--nd-semantic-radius-action)}
-.config-worldbook-book-row:first-child{padding-top:var(--nd-semantic-space-icon-label)}
-.config-worldbook-book-row[data-selected="true"]{background:var(--nd-semantic-color-selection)}
-.config-worldbook-selected-bar{display:grid;gap:var(--nd-semantic-space-label-field);padding-top:var(--nd-semantic-space-label-field);border-top:1px solid var(--nd-semantic-color-line-decorative)}
-.config-worldbook-toolbar{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:var(--nd-semantic-space-icon-label)}
-.config-worldbook-toolbar .ui-select{width:148px;max-width:100%}
+.config-worldbook-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--nd-semantic-space-icon-label);margin-bottom:var(--nd-semantic-space-field-group)}
+.config-worldbook-toolbar .ui-search{flex:1 1 10rem}
+.config-worldbook-toolbar .ui-select{width:auto;max-width:100%}
 .config-worldbook-toolbar .ui-search{min-height:var(--nd-semantic-size-compact);height:var(--nd-semantic-size-compact);box-sizing:border-box}
 .config-worldbook-toolbar .ui-search>.ui-input{height:auto;min-height:0;padding-block:0;border:0;box-shadow:none}
-@media (max-width:760px){.config-worldbook-toolbar{grid-template-columns:minmax(0,1fr) auto}}
-.config-worldbook-entry-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px;max-width:100%}
-.config-worldbook-badge{display:inline-flex;align-items:center;padding:1px 6px;border:1px solid var(--nd-semantic-color-line-decorative);border-radius:var(--nd-semantic-radius-chip);background:var(--nd-semantic-color-canvas);color:var(--nd-semantic-color-text-muted);font-size:var(--nd-semantic-type-caption-size);line-height:var(--nd-semantic-type-caption-line);white-space:nowrap}
-.config-worldbook-badge[data-tone="warning"]{background:var(--nd-semantic-color-warning-surface);color:var(--nd-semantic-color-warning);border-color:color-mix(in srgb,var(--nd-semantic-color-warning) 35%,transparent)}
 .config-worldbook-modal-body .field{display:grid;gap:var(--nd-semantic-space-field-hint);margin:0}
 .config-worldbook-modal-body .field-label{font-size:var(--nd-semantic-type-caption-size);line-height:var(--nd-semantic-type-caption-line);color:var(--nd-semantic-color-text-muted)}
 .config-worldbook-modal-body .ui-select{min-height:var(--nd-semantic-size-compact);height:var(--nd-semantic-size-compact)}
@@ -579,7 +579,53 @@ html[data-motion="reduced"] .studio-shell:is([data-page="role-config"],[data-pag
   display: block;
   width: min(100%, 20rem);
   aspect-ratio: 16 / 9;
-  object-fit: cover;
+  object-fit: contain;
   margin-block-end: var(--nd-semantic-space-label-field);
   border-radius: var(--nd-semantic-radius-action);
+}
+
+/* 角色材料共用配置书的列表、纸笺与页脚。 */
+.config-leaf-foot>.config-role-save-actions{margin:0}
+.config-material-list{margin:0;padding:0;list-style:none;border-top:1px solid var(--cfg-line)}
+.config-material-list>li{border-bottom:1px solid var(--cfg-line)}
+.config-workspace button.config-material-row-trigger{
+  display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:var(--nd-semantic-space-icon-label);
+  width:100%;min-width:0;min-height:var(--nd-semantic-size-compact);padding:var(--nd-primitive-space-2);
+  margin:0;border:0;border-radius:var(--nd-semantic-radius-action);background:transparent;text-align:left;overflow-wrap:anywhere;
+}
+.config-workspace button.config-material-row-trigger:hover:not(:disabled){background:var(--nd-semantic-color-canvas)}
+.config-workspace button.config-material-row-trigger[aria-current="true"]{background:var(--cfg-selection)}
+.config-material-row-trigger>svg{flex:none;color:var(--cfg-muted)}
+.config-material-header{align-items:center;gap:var(--nd-semantic-space-icon-label)}
+.config-material-header h3{flex:1;min-width:0;margin:0;font-size:var(--nd-semantic-type-subtitle-size);line-height:var(--nd-semantic-type-subtitle-line);overflow-wrap:anywhere}
+.config-material-group{margin-block:var(--nd-semantic-space-field-group)}
+.config-material-group h4{margin:0;color:var(--cfg-muted);font-size:var(--nd-semantic-type-control-size);line-height:var(--nd-semantic-type-control-line)}
+.config-preset-items .config-toggle-row{padding-block:var(--nd-primitive-space-1)}
+.config-preset-detail-content .config-preset-detail{display:grid;gap:var(--nd-semantic-space-field-group)}
+.config-sheet:has(.config-preset-detail-content)>.config-sheet-foot:empty{display:none}
+.config-worldbook-page{container-type:inline-size}
+.config-worldbook-book-tools{display:flex;flex-wrap:wrap;align-items:end;gap:var(--nd-semantic-space-field-group);margin-bottom:var(--nd-semantic-space-field-group)}
+.config-worldbook-book-tools>.field{flex:1 1 10rem;min-width:0;margin:0}
+.config-worldbook-book-tools .config-worldbook-book-row{border:0;padding:0;justify-content:flex-start;min-height:var(--nd-semantic-size-compact)}
+.config-worldbook-browser{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.45fr);gap:var(--nd-semantic-space-field-group);border-top:1px solid var(--cfg-line);padding-top:var(--nd-semantic-space-field-group)}
+.config-worldbook-list,.config-worldbook-detail{min-width:0}
+.config-worldbook-detail{border-left:1px solid var(--cfg-line);padding-left:var(--nd-semantic-space-field-group)}
+.config-worldbook-detail .config-material-header{border:0;padding:0}
+.config-worldbook-detail .config-worldbook-detail-back{display:none}
+.config-worldbook-entry-meta{display:flex;flex-wrap:wrap;gap:var(--nd-semantic-space-icon-label);color:var(--cfg-muted)}
+.config-worldbook-thumbnail{width:var(--nd-primitive-space-16);aspect-ratio:16/10;object-fit:cover;border-radius:var(--nd-semantic-radius-action)}
+.config-worldbook-figure{margin:var(--nd-semantic-space-label-field) 0;color:var(--cfg-muted);font-size:var(--nd-semantic-type-caption-size)}
+.config-workspace button.config-worldbook-picture{display:block;width:100%;padding:0;margin:0 0 var(--nd-primitive-space-1);border:0;background:var(--nd-semantic-color-canvas);border-radius:var(--nd-semantic-radius-action)}
+.config-worldbook-picture .config-worldbook-place-preview{width:100%;max-height:14rem;margin:0}
+.config-worldbook-original{display:block;width:100%;max-height:65vh;object-fit:contain}
+.config-worldbook-detail .config-worldbook-content{color:var(--cfg-ink);white-space:pre-wrap;overflow-wrap:anywhere}
+.config-worldbook-fields{display:grid;gap:var(--nd-primitive-space-1);margin:var(--nd-semantic-space-label-field) 0 0;padding-top:var(--nd-semantic-space-label-field);border-top:1px solid var(--cfg-line)}
+.config-worldbook-fields div{display:grid;grid-template-columns:5em minmax(0,1fr);gap:var(--nd-semantic-space-icon-label)}
+.config-worldbook-fields dt{color:var(--cfg-muted)}
+.config-worldbook-fields dd{margin:0;overflow-wrap:anywhere}
+@container (max-width: 38rem){
+  .config-worldbook-browser{--config-worldbook-compact:1;grid-template-columns:minmax(0,1fr)}
+  .config-worldbook-detail,.config-worldbook-browser[data-show-entry] .config-worldbook-list{display:none}
+  .config-worldbook-browser[data-show-entry] .config-worldbook-detail{display:block;border:0;padding:0}
+  .config-worldbook-detail .config-worldbook-detail-back{display:inline-flex;margin-bottom:var(--nd-semantic-space-icon-label)}
 }

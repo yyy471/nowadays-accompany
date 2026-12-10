@@ -9,7 +9,24 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 const { resolveElectronExecutable } = require('../helpers/electron-executable.cjs');
 const { button, configControls, editor, element, setValue, sheet } = require('../helpers/config-page-controls.cjs');
-const { repoRoot: root, desktopDir, backendDir, xiachengPortraitFixture } = require('../helpers/paths.cjs');
+const { repoRoot: root, backendDir, xiachengPortraitFixture } = require('../helpers/paths.cjs');
+
+if (process.versions.electron) {
+  const { dialog } = require('electron');
+  const nativeOpen = dialog.showOpenDialog.bind(dialog);
+  const choiceFile = process.env.NOWADAYS_TEST_WORLDBOOK_DIRECTORY;
+  dialog.showOpenDialog = async (window, options) => {
+    if (options.properties?.includes('openDirectory') && choiceFile && fs.existsSync(choiceFile)) {
+      const directory = fs.readFileSync(choiceFile, 'utf8');
+      fs.unlinkSync(choiceFile);
+      return { canceled: false, filePaths: [directory] };
+    }
+    return nativeOpen(window, options);
+  };
+  require('../../electron/main.cjs');
+  return;
+}
+
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'nowadays-ui-real-'));
 const hostToken = require('node:crypto').randomBytes(32).toString('hex');
 const hostHeaders = { 'X-Nowadays-Host-Token': hostToken };
@@ -19,8 +36,11 @@ const node = process.execPath;
 const imagePath = xiachengPortraitFixture;
 const invalidImagePath = path.join(temp, 'bad.png');
 fs.writeFileSync(invalidImagePath, 'invalid image');
-const worldbookImportPath = path.join(temp, 'island-lore.json');
-const worldbookDraftPath = path.join(temp, 'harbor-lore.json');
+const worldbookDirectoryChoice = path.join(temp, 'worldbook-directory-choice.txt');
+const worldbookImportPath = path.join(temp, 'island-lore', 'island-lore.json');
+const worldbookDraftPath = path.join(temp, 'harbor-lore', 'harbor-lore.json');
+fs.mkdirSync(path.dirname(worldbookImportPath));
+fs.mkdirSync(path.dirname(worldbookDraftPath));
 fs.writeFileSync(worldbookImportPath, JSON.stringify({
   name: '导入海岛录',
   entries: {
@@ -43,11 +63,38 @@ async function ev(expression) { const result = await cmd('Runtime.evaluate', { e
 const { click, pickRole, tab, openSheet } = configControls(ev, until);
 async function request(route, options = {}) { const response = await fetch(base + route, { ...options, headers: { ...hostHeaders, ...options.headers } }); const body = await response.json(); if (!response.ok) throw Error(`${response.status}: ${JSON.stringify(body)}`); return body; }
 const json = body => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+async function verifyMaterialLayout() {
+  for (const theme of ['nightwave', 'daylight']) {
+    await click(element('.ui-theme-switcher [data-theme-choice="' + theme + '"]'));
+    await until(() => ev('document.querySelector(".config-workspace")?.dataset.uiPreset===' + JSON.stringify(theme) + ' && !document.querySelector(".config-theme-veil")'));
+    for (const [width, height] of [[1440, 840], [720, 540], [1280, 800]]) {
+      await cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+      await until(() => ev('innerWidth === ' + width));
+      const fits = await ev(`(() => {
+        const book = document.querySelector('.config-book').getBoundingClientRect();
+        const body = document.querySelector('.config-leaf-body');
+        return body.scrollWidth <= body.clientWidth + 1 &&
+          [...document.querySelectorAll('.config-tabs button strong')].every(text => {
+            const bounds = text.getBoundingClientRect();
+            const tab = text.closest('button').getBoundingClientRect();
+            return bounds.left >= tab.left - 1 && bounds.right <= tab.right + 1 && tab.bottom <= book.bottom + 1;
+          });
+      })()`);
+      assert.equal(fits, true, `角色材料版面应完整显示：${theme} ${width}×${height}`);
+    }
+  }
+}
+
 async function verifyWorldbooks(roleId, otherRoleId) {
   const route = `/v1/roles/${roleId}/worldbooks`;
-  const openBooks = () => openSheet(element(`${editor} button[aria-label="编辑世界书"]`), '编辑世界书');
+  const page = '.config-worldbook-page';
+  const openBooks = async () => {
+    await tab('世界书');
+    await until(() => ev(`!!${button('新建世界书', page)}`));
+  };
   const modal = '.ui-modal-panel.config-worldbook-modal';
-  const sheetField = label => `[...document.querySelectorAll('.config-sheet .field-label')].find(node=>node.textContent===${JSON.stringify(label)})?.control`;
+  const sheetField = label => `[...document.querySelectorAll('.config-worldbook-page .field-label')].find(node=>node.textContent===${JSON.stringify(label)})?.control`;
   const modalField = label => `[...document.querySelectorAll('${modal} .field-label')].find(node=>node.textContent===${JSON.stringify(label)})?.control`;
   const fillSheet = async (label, value) => {
     const control = sheetField(label);
@@ -59,18 +106,24 @@ async function verifyWorldbooks(roleId, otherRoleId) {
     await until(() => ev(`!!(${control})`));
     await ev(setValue(control, value));
   };
-  const bookSwitch = label => `[...document.querySelectorAll('${sheet} .config-worldbook-book-row [role=switch]')].find(el=>(el.getAttribute('aria-label')||'').includes(${JSON.stringify(label)}))`;
-  const entryTrigger = label => `[...document.querySelectorAll('${sheet} .config-worldbook-entry-row button.config-preset-row-trigger')].find(el=>el.querySelector('strong')?.textContent.trim()===${JSON.stringify(label)})`;
-  const save = () => click(element(`${sheet} .config-save-btn`));
-  const closed = () => until(() => ev(`!${element(sheet)}`));
+  const bookOption = label => `[...document.querySelectorAll('${page} select[aria-label="世界书"] option, ${page} .config-worldbook-book-tools select option')].find(el=>el.textContent.trim()===${JSON.stringify(label)})`;
+  const bookSwitch = label => `[...document.querySelectorAll('${page} .config-worldbook-book-row [role=switch]')].find(el=>(el.getAttribute('aria-label')||'').includes(${JSON.stringify(label)}))`;
+  const entryTrigger = label => `[...document.querySelectorAll('${page} .config-worldbook-entry-row button.config-material-row-trigger')].find(el=>el.querySelector('strong')?.textContent.trim()===${JSON.stringify(label)})`;
+  const save = () => click(element('#config-leaf-actions .config-save-btn'));
+  const saved = () => until(() => ev(`!${element('#config-leaf-actions .config-save-btn')}`));
+  const editEntry = async label => {
+    await click(entryTrigger(label));
+    await click(button('编辑条目', page));
+  };
 
-  await tab('扩展');
   await openBooks();
-  await click(button('新建世界书', sheet));
+  assert.deepEqual(await ev("[...document.querySelectorAll('.config-tabs button strong')].map(node=>node.textContent)"),
+    ['设定', '外观', '模型', '世界书', '预设', '扩展', '额度', '完成']);
+  await click(button('新建世界书', page));
   await fillSheet('书名', '海岸记录');
 
   // 点击「新增条目」弹出三段式编辑器；校验通过才写入当前草稿。
-  await click(button('新增条目', sheet));
+  await click(button('新增条目', page));
   await until(() => ev(`!!document.querySelector('${modal}')`));
   await fillModal('条目标题', '海港');
   await fillModal('关键词', '海港\n灯塔');
@@ -86,9 +139,18 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   await click(button('确定', modal));
   await until(() => ev(`!document.querySelector('${modal}')`));
 
-  // 第二条空标题点击「确定」：在弹窗内就地标错并聚焦，不得污染草稿或后端。
+  await click(button('新增条目', page));
+  await fillModal('条目标题', '返航步道');
+  await fillModal('关键词', '步道');
+  await fillModal('设定正文', '步道入口在旧码头旁。');
+  await click(element(`${modal} [aria-label="设为地点条目"]`));
+  await fillModal('通用背景类别', 'outdoor');
+  await click(button('确定', modal));
+  await until(() => ev(`!document.querySelector('${modal}')`));
+
+  // 空标题点击「确定」：在弹窗内就地标错并聚焦，不得污染草稿或后端。
   const booksBeforeInvalidSubmit = (await request(route)).books;
-  await click(button('新增条目', sheet));
+  await click(button('新增条目', page));
   await until(() => ev(`!!document.querySelector('${modal}')`));
   await click(button('确定', modal));
   await until(() => ev(`document.querySelector('${modal}')?.innerText.includes('请填写条目标题。')`), 'worldbook-inline-error');
@@ -104,15 +166,15 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   await until(() => ev(`!document.querySelector('${modal}')`));
 
   // 列表使用纯滑块，不重复展示「已开启/已关闭」。
-  const sheetText = await ev(`${element(sheet)}.innerText`);
+  const sheetText = await ev(`${element(page)}.innerText`);
   assert.equal(sheetText.includes('已开启') || sheetText.includes('已关闭'), false, '世界书列表开关不应重复显示已开启/已关闭');
   assert.ok(sheetText.includes('仅作者可见'), '仅作者可见条目应保留区分标记');
 
   await save();
-  await closed();
+  await saved();
   const first = await request(route);
   assert.equal(first.books[0].name, '海岸记录');
-  const [known, secret] = first.books[0].entries;
+  const [known, pathEntry, secret] = first.books[0].entries;
   assert.deepEqual(known.keywords, ['海港', '灯塔']);
   assert.deepEqual(known.place.aliases, ['旧港']);
   assert.equal(known.place.category, 'outdoor');
@@ -120,15 +182,38 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   assert.ok(Buffer.from(known.place.image.data, 'base64').equals(fs.readFileSync(backgroundFile)), '桌面保存的地点图可逐字节恢复');
   assert.deepEqual([known.visibility, secret.visibility, secret.enabled], ['known', 'author_only', false]);
   assert.deepEqual((await request(`/v1/roles/${otherRoleId}/worldbooks`)).books, []);
+  await click(entryTrigger('海港'));
+  await until(() => ev(`document.querySelector('${page} .config-worldbook-thumbnail')?.naturalWidth > 0`));
+  await click(element(`${page} button[aria-label="查看海港背景原图"]`));
+  await until(() => ev("document.querySelector('.config-worldbook-original')?.naturalWidth > 0"));
+  await click(element('.ui-modal-panel [aria-label="关闭弹窗"]'));
+  await until(() => ev("!document.querySelector('.config-worldbook-original')"));
+  await click(entryTrigger('返航步道'));
+  await until(() => ev("document.querySelector('.config-worldbook-detail')?.innerText.includes('使用户外类别背景')"));
+  assert.equal(await ev("!!document.querySelector('.config-worldbook-detail .config-worldbook-picture')"), false);
+  await click(entryTrigger('暗号'));
+  assert.equal(await ev("!!document.querySelector('.config-worldbook-detail .config-worldbook-figure')"), false);
+  await verifyMaterialLayout();
 
   // 筛选搜索、三段式弹窗几何、整本开关与从弹窗内移除条目。
   await openBooks();
   await click(bookSwitch('海岸记录'));
-  await ev(setValue(element(`${sheet} .config-worldbook-toolbar input[type=search]`), '暗号'));
-  await until(() => ev(`document.querySelectorAll('${sheet} .config-worldbook-entry-row').length === 1`));
-  await click(entryTrigger('暗号'));
-  await until(() => ev(`!!document.querySelector('${modal}')`));
+  await ev(setValue(element(`${page} .config-worldbook-toolbar input[type=search]`), '暗号'));
+  await until(() => ev(`document.querySelectorAll('${page} .config-worldbook-entry-row').length === 1`));
   await cmd('Emulation.setDeviceMetricsOverride', { width: 720, height: 540, deviceScaleFactor: 1, mobile: false });
+  assert.equal(await ev(`(() => {
+    const book = document.querySelector('.config-book').getBoundingClientRect();
+    return [...document.querySelectorAll('.config-tabs button strong')].every(text => {
+      const bounds = text.getBoundingClientRect();
+      const tab = text.closest('button').getBoundingClientRect();
+      return bounds.right <= tab.right + 1 && tab.bottom <= book.bottom + 1;
+    });
+  })()`), true, '最小窗口下八个标签应完整显示');
+  await click(entryTrigger('暗号'));
+  await click(button('返回条目', page));
+  assert.equal(await ev(`${element(`${page} input[type=search]`)}.value`), '暗号', '窄窗返回应保留搜索');
+  await editEntry('暗号');
+  await until(() => ev(`!!document.querySelector('${modal}')`));
   await delay(120);
   const compactModalBox = await ev(`(() => {
     const panel = document.querySelector('${modal}');
@@ -144,48 +229,46 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   await click(button('移除条目', modal));
   await until(() => ev(`!document.querySelector('${modal}')`));
   await save();
-  await closed();
+  await saved();
   const second = await request(route);
   assert.equal(second.books[0].enabled, false);
-  assert.deepEqual(second.books[0].entries, [known]);
+  assert.deepEqual(second.books[0].entries, [known, pathEntry]);
 
   // 版本冲突保留未保存草稿，再读取最新版本；然后移除此书。
   await openBooks();
   await fillSheet('书名', '未保存的书名');
   await request(route, { ...json({ expectedRevision: second.revision, books: [{ ...second.books[0], name: '另一窗口的书名' }] }), method: 'PUT' });
   await save();
-  await until(() => ev(`!!${button('读取最新版本', sheet)}`));
+  await until(() => ev(`!!${button('读取最新版本', page)}`));
   assert.equal(await ev(`(${sheetField('书名')}).value`), '未保存的书名');
-  await click(button('读取最新版本', sheet));
-  await click(element('.config-sheet-confirm .danger'));
-  await closed();
+  await click(button('读取最新版本', page));
+  await click(button('放弃修改', '.ui-modal-panel'));
+  await saved();
   await openBooks();
   await until(() => ev(`(${sheetField('书名')})?.value==='另一窗口的书名'`));
-  await click(button('移除这本书', sheet));
+  await click(button('移除这本书', page));
   await save();
-  await closed();
+  await saved();
   assert.deepEqual((await request(route)).books, []);
 
-  // 同一个导入入口读取独立文件；预览展示解析明细，确认后直接写入当前角色。
+  // 从原生入口读取含单本世界书的目录，确认前可核对预览。
   await openBooks();
-  assert.equal(await ev(`!!${button('载入 JSON 到草稿', sheet)}`), false);
-  assert.equal(await ev(`!!${element(`${sheet} input[type=file]`)}`), false);
+  assert.equal(await ev(`!!${button('载入 JSON 到草稿', page)}`), false);
+  assert.equal(await ev(`!!${element(`${page} input[type=file]`)}`), false);
   const importDialog = '.ui-modal-panel[aria-modal="true"]:not([inert])';
   const previewItems = `${importDialog} [aria-label="待导入内容"]`;
   const importPreview = async (file, bookName) => {
-    await click(button('导入世界书', sheet));
-    const source = element(`${importDialog} input:not([type=checkbox])`);
-    await until(() => ev(`!!${source}`));
-    await ev(setValue(source, file));
-    await click(button('读取来源', importDialog));
+    fs.writeFileSync(worldbookDirectoryChoice, path.dirname(file));
+    await click(button('导入世界书', page));
+    await until(() => !fs.existsSync(worldbookDirectoryChoice));
     await click(button('预览导入', importDialog));
     await until(() => ev(`${element(previewItems)}?.innerText.includes(${JSON.stringify(bookName)})`));
   };
   const importClosed = () => until(() => ev(`!${element(importDialog)}`));
   const discardWorldbookDraft = async () => {
-    await click(element(`${sheet} button[aria-label="关闭"]`));
-    await click(element('.config-sheet-confirm .danger'));
-    await closed();
+    await click(button('取消', '#config-leaf-actions'));
+    await click(button('放弃修改', '.ui-modal-panel'));
+    await saved();
   };
   const beforeImport = await request(route);
   await importPreview(worldbookImportPath, '导入海岛录');
@@ -198,12 +281,12 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   assert.ok(await ev(`!!${button('确认导入', importDialog)}`));
   await click(button('加入草稿', importDialog));
   await importClosed();
-  await until(() => ev(`!!${bookSwitch('导入海岛录')}`));
+  await until(() => ev(`!!${bookOption('导入海岛录')}`));
   assert.deepEqual(await request(route), beforeImport, '干净页面选择加入草稿也不得写入');
   await discardWorldbookDraft();
   assert.deepEqual(await request(route), beforeImport);
   await openBooks();
-  assert.equal(await ev(`!!${bookSwitch('导入海岛录')}`), false);
+  assert.equal(await ev(`!!${bookOption('导入海岛录')}`), false);
 
   await importPreview(worldbookImportPath, '导入海岛录');
   await click(button('确认导入', importDialog));
@@ -222,7 +305,7 @@ async function verifyWorldbooks(roleId, otherRoleId) {
     ],
   );
   await until(() => ev(`(${entryTrigger('灯塔禁区')})?.innerText.includes('规则默认停用')`));
-  await click(entryTrigger('灯塔禁区'));
+  await editEntry('灯塔禁区');
   await until(() => ev(`/原条目含 常驻.*已默认停用/.test(${element(modal)}?.innerText)`));
   await click(button('取消', modal));
   await until(() => ev(`!${element(modal)}`));
@@ -273,8 +356,8 @@ async function verifyWorldbooks(roleId, otherRoleId) {
     assert.equal(await ev(`!!${button('确认导入', importDialog)}`), false);
     await click(button('加入草稿', importDialog));
     await importClosed();
-    await until(() => ev(`!!${bookSwitch('港口手册')}`));
-    assert.ok(await ev(`!!${bookSwitch('未保存的海岛录')}`), '加入草稿应保留先前编辑');
+    await until(() => ev(`!!${bookOption('港口手册')}`));
+    assert.ok(await ev(`!!${bookOption('未保存的海岛录')}`), '加入草稿应保留先前编辑');
     assert.deepEqual(await request(route), replaced, '底栏保存前导入只存在于草稿');
   };
   await addToDraft();
@@ -282,11 +365,11 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   assert.deepEqual(await request(route), replaced);
 
   await openBooks();
-  assert.equal(await ev(`!!${bookSwitch('港口手册')}`), false);
+  assert.equal(await ev(`!!${bookOption('港口手册')}`), false);
   await fillSheet('书名', '未保存的海岛录');
   await addToDraft();
   await save();
-  await closed();
+  await saved();
   const savedDraft = await request(route);
   assert.deepEqual(savedDraft.books.map(book => book.name).sort(), ['未保存的海岛录', '港口手册']);
   assert.equal(savedDraft.books.find(book => book.name === '港口手册').entries[0].title, '夜间渡船');
@@ -297,165 +380,166 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   assert.deepEqual((await request(route)).books, []);
 }
 async function verifyDialoguePresets(roleId, otherRoleId) {
-  const openPreset = () => openSheet(element(`${editor} button[aria-label="编辑对话预设"]`), '配置对话预设');
-  const field = label => `[...document.querySelectorAll('.config-sheet .field-label')].find(node=>node.textContent===${JSON.stringify(label)})?.control`;
+  const page = '.config-preset-page';
+  const footer = '#config-leaf-actions';
+  const details = '.config-sheet:has(.config-preset-detail-content)';
+  const route = '/v1/roles/' + roleId + '/dialogue-preset';
+  const catalog = '/v1/dialogue-presets';
+  const names = () => ev("[...document.querySelectorAll('.config-preset-page .config-material-list strong')].map(node=>node.textContent)");
+  const exists = locator => ev('!!(' + locator + ')');
+  const enterList = async () => {
+    await tab('预设');
+    const top = button('新建预设', page);
+    const back = button('返回预设列表', page);
+    await until(() => exists('(' + top + ') || (' + back + ')'));
+    if (await exists(back)) await click(back);
+    await until(() => exists(top));
+  };
+  const findInPage = (selector, predicate) =>
+    '[...document.querySelectorAll(' + JSON.stringify(page + ' ' + selector) + ')].find(node=>' + predicate + ')';
+  const byText = (selector, name) => findInPage(selector, 'node.textContent.trim()===' + JSON.stringify(name));
+  const preset = name => findInPage('.config-material-list button', 'node.querySelector("strong")?.textContent===' + JSON.stringify(name));
+  const heading = element(page + ' .config-material-header h3');
+  const openPreset = async name => {
+    await enterList();
+    await click(preset(name));
+    await until(() => ev(heading + '?.textContent===' + JSON.stringify(name)));
+  };
+  const field = label => byText('.field-label', label) + '?.control';
   const fill = async (label, value) => {
     const control = field(label);
-    await until(() => ev(`!!(${control})`));
+    await until(() => exists(control));
     await ev(setValue(control, value));
   };
-  const switchFor = label => `[...document.querySelectorAll('${sheet} [role=switch]')].find(el=>(el.getAttribute('aria-label')||'').includes(${JSON.stringify(label)}))`;
-  const rowTrigger = label => `[...document.querySelectorAll('${sheet} button.config-preset-row-trigger')].find(el=>el.querySelector('strong')?.textContent.trim()===${JSON.stringify(label)})`;
-  const save = () => click(element(`${sheet} .config-save-btn`));
-  const closed = () => until(() => ev(`!${element(sheet)}`));
+  const switchFor = label => findInPage('[role=switch]', 'node.getAttribute("aria-label")===' + JSON.stringify(label));
+  const rowTrigger = label => findInPage('.config-preset-row-trigger', 'node.querySelector("strong")?.textContent===' + JSON.stringify(label));
+  const menuItem = label => byText('[role=menuitem]', label);
+  const menuAction = async label => {
+    await click(button('管理模板', page));
+    await click(menuItem(label));
+  };
+  const save = async () => {
+    const locator = element(footer + ' .config-save-btn');
+    await click(locator);
+    await until(async () => !await exists(locator));
+  };
+  const inspect = async (label, text) => {
+    const trigger = rowTrigger(label);
+    await click(trigger);
+    await until(() => ev(element(details) + '?.innerText.includes(' + JSON.stringify(text) + ')'));
+    await until(() => ev(`(() => {
+      const detail = ${element(details)};
+      if (detail.getAnimations().some(animation => animation.playState === 'running')) return false;
+      const frame = detail.getBoundingClientRect();
+      const leaf = detail.closest('.config-leaf').getBoundingClientRect();
+      return Math.abs(frame.top - leaf.top - (leaf.height - frame.height) / 2) <= 1 &&
+        frame.right <= leaf.right && leaf.right - frame.right < 16;
+    })()`));
+    await click(element(details + ' [aria-label="关闭"]'));
+    await until(() => ev('!' + element(details) + ' && document.activeElement === (' + trigger + ')'));
+  };
+  const expandSampling = async () => {
+    const trigger = element(page + ' .ui-disclosure-trigger');
+    if (await ev(trigger + '.getAttribute("aria-expanded") === "false"')) await click(trigger);
+  };
+  const checked = label => ev('(' + switchFor(label) + ')?.getAttribute("aria-checked")');
 
-  await openPreset();
-  // 系统原生预设下隐藏不适用模板操作，列表用单开关且无冗余「已开启/已关闭」文字。
-  assert.equal(await ev(`!!${button('编辑模板', sheet)} || !!${button('删除模板', sheet)}`), false, '系统原生预设不应显示编辑/删除模板按钮');
-  const initialSheetText = await ev(`${element(sheet)}.innerText`);
-  assert.equal(initialSheetText.includes('对话页显示'), false, '内置场景分组不应拆分出对话页显示开关');
-  assert.equal(initialSheetText.includes('已开启') || initialSheetText.includes('已关闭'), false, '预设列表开关不应重复显示已开启/已关闭');
-
-  // 点击系统能力行可弹出查看实际内容的小窗（含对齐留白、头部/底部边界与无重复序号）。
-  await click(rowTrigger('防穿帮与防复读约束'));
-  await until(() => ev("document.querySelector('.ui-modal-panel.config-preset-detail-modal')?.innerText.includes('1. 空间与物理连续性')"));
-  const readModalBox = () => ev(`(() => {
-    const panel = document.querySelector('.ui-modal-panel.config-preset-detail-modal');
-    const header = panel.querySelector('.ui-modal-header').getBoundingClientRect();
-    const content = panel.querySelector('.ui-modal-content');
-    const contentStyle = getComputedStyle(content);
-    const footer = panel.querySelector('.ui-dialog-actions').getBoundingClientRect();
-    const p = panel.getBoundingClientRect();
-    return {
-      text: panel.innerText,
-      padLeft: parseFloat(contentStyle.paddingLeft),
-      padRight: parseFloat(contentStyle.paddingRight),
-      headerBottom: header.bottom,
-      footerBottom: footer.bottom,
-      panelBottom: p.bottom,
-    };
-  })()`);
-  const modalBox = await readModalBox();
-  assert.ok(modalBox.padLeft >= 20 && modalBox.padRight >= 20, JSON.stringify(modalBox));
-  assert.ok(modalBox.headerBottom < modalBox.footerBottom && modalBox.footerBottom <= modalBox.panelBottom + 1, JSON.stringify(modalBox));
-  assert.equal(modalBox.text.includes('1. 1.'), false, modalBox.text);
+  await enterList();
+  assert.deepEqual(await names(), ['系统原生预设']);
+  await click(preset('系统原生预设'));
+  await until(() => ev("document.querySelectorAll('.config-preset-page .config-preset-row').length === 15"));
+  await verifyMaterialLayout();
+  assert.doesNotMatch(await ev(element(page) + '.innerText'), /已开启|已关闭|瞬移/);
+  await click(button('管理模板', page));
+  await until(() => exists(menuItem('复制模板')));
+  assert.equal(await exists('(' + menuItem('编辑模板') + ') || (' + menuItem('删除模板') + ')'), false);
+  await click(button('管理模板', page));
+  await inspect('空间与物理连续性', '不得瞬移或凭空换手');
+  await inspect('留空发送时续写', '本轮没有新的用户发言');
   await cmd('Emulation.setDeviceMetricsOverride', { width: 720, height: 540, deviceScaleFactor: 1, mobile: false });
-  await delay(120);
-  const compactModalBox = await readModalBox();
-  assert.ok(compactModalBox.headerBottom < compactModalBox.footerBottom && compactModalBox.footerBottom <= compactModalBox.panelBottom + 1, JSON.stringify(compactModalBox));
+  await cmd('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+  await click(rowTrigger('故事模式'));
+  await until(() => exists(element(details)));
+  assert.equal(await ev(element(details) + '.getAnimations().length'), 0, '减少动效时纸笺直接出现');
+  await click(element(details + ' [aria-label="关闭"]'));
+  await until(async () => !await exists(element(details)));
+  await cmd('Emulation.setEmulatedMedia', { features: [] });
+  await inspect('反全知与信息差', '推测保持为推测');
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
-  await click(element('.ui-modal-panel [aria-label="关闭弹窗"]'));
-  await until(() => ev("!document.querySelector('.ui-modal-panel[aria-modal=true]')"));
 
-  await click(button('新建模板', sheet));
-  await until(() => ev(`!!(${field('模板名称')})`));
-  await click(saveButtonSelector());
-  await until(() => ev(`${element(sheet)}?.innerText.includes('请填写预设模板名称。')`));
-  assert.equal(await ev(`${field('模板名称')}?.getAttribute('aria-invalid')`), 'true');
+  await enterList();
+  await click(button('新建预设', page));
+  await until(() => exists(field('模板名称')));
+  await click(button('创建预设', footer));
+  await until(() => ev(element(page) + '?.innerText.includes("请填写预设模板名称。")'));
+  assert.equal(await ev('(' + field('模板名称') + ')?.getAttribute("aria-invalid")'), 'true');
 
   await fill('模板名称', '地下城测试预设');
   await fill('条目标题', '人物等级');
   await fill('条目类型', 'custom_scene');
   await fill('字段键名', 'rpg_level');
   await fill('条目指令 / 提示正文', '记录当前角色等级与属性变化。');
-  await click(button('创建模板', sheet));
-  await until(() => ev(`!!${button('删除模板', sheet)}`));
-
-  // 点击自定义预设条目也可弹出小窗查看键名与正文。
-  await click(rowTrigger('人物等级'));
-  await until(() => ev("document.querySelector('.ui-modal-panel[aria-modal=true]')?.innerText.includes('rpg_level') && document.querySelector('.ui-modal-panel[aria-modal=true]')?.innerText.includes('记录当前角色等级与属性变化。')"));
-  await click(element('.ui-modal-panel [aria-label="关闭弹窗"]'));
-  await until(() => ev("!document.querySelector('.ui-modal-panel[aria-modal=true]')"));
+  await click(button('创建预设', footer));
+  await inspect('人物等级', 'rpg_level');
 
   await click(switchFor('故事模式'));
-  await until(() => ev(`!!(${switchFor('输入为空时可推进故事')})`));
-  await click(switchFor('输入为空时可推进故事'));
+  await click(switchFor('留空发送时续写'));
   await click(switchFor('防穿帮与防复读约束'));
+  await tab('世界书');
+  await tab('预设');
+  assert.equal(await checked('留空发送时续写'), 'true', '页签往返保留预设草稿');
   await save();
-  await closed();
-
-  const savedA = await request(`/v1/roles/${roleId}/dialogue-preset`);
-  assert.equal(savedA.presetName, '地下城测试预设');
-  assert.equal(savedA.dialogueMode, 'story');
-  assert.equal(savedA.storyAutoContinue, true);
-  assert.equal(savedA.guardrailsEnabled, false);
-  const savedB = await request(`/v1/roles/${otherRoleId}/dialogue-preset`);
+  const savedA = await request(route);
+  assert.deepEqual([savedA.presetName, savedA.dialogueMode, savedA.storyAutoContinue, savedA.guardrailsEnabled],
+    ['地下城测试预设', 'story', true, false]);
+  const otherRoute = '/v1/roles/' + otherRoleId + '/dialogue-preset';
+  const savedB = await request(otherRoute);
   assert.equal(savedB.presetId, 'system');
   assert.equal(savedB.dialogueMode, 'chat');
 
-  // 删除全局模板后，验证全局列表移除而另一角色依然隔离。
-  await openPreset();
-  await click(button('删除模板', sheet));
+  await menuAction('删除模板');
   await click(button('删除模板', '.ui-modal-panel'));
-  await until(() => ev(`(${field('当前角色使用预设')})?.value === 'system'`));
-  assert.equal((await request('/v1/dialogue-presets')).items.some(item => item.name === '地下城测试预设'), false);
+  await until(() => ev(heading + "?.textContent==='系统原生预设'"));
   await save();
-  await closed();
-  assert.equal((await request(`/v1/roles/${roleId}/dialogue-preset`)).presetId, 'system');
+  const native = await request(route);
+  assert.equal(native.presetId, 'system');
+  const templates = (await request(catalog)).items;
+  assert.equal(templates.some(item => item.name === '地下城测试预设'), false);
+  await enterList();
+  assert.deepEqual(await names(), ['系统原生预设']);
 
-  // DL-240：从三个官方推荐出发，验证应用、复制、自定义和再次打开同一角色的实际写入。
-  const rolePresetRoute = `/v1/roles/${roleId}/dialogue-preset`;
-  const picker = field('当前角色使用预设');
-  const recommendationNames = ['日常陪伴', '沉浸故事', '冒险与跑团'];
-  const selectRecommendation = async (name) => {
-    const id = await ev(`[...(${picker}).options].find(option => option.textContent.trim() === ${JSON.stringify(`${name}（推荐）`)})?.value`);
-    assert.ok(id, `缺少推荐「${name}」`);
-    await ev(setValue(picker, id));
-    await until(() => ev(`(${picker})?.value === ${JSON.stringify(id)} && !(${picker})?.disabled`));
-    return id;
-  };
-  const applyDefaults = () => click(button('应用模板默认值', sheet));
-  const checked = label => ev(`(${switchFor(label)})?.getAttribute('aria-checked')`);
-  await openPreset();
-  await until(() => ev(`(${picker})?.options.length >= 4`));
-  assert.deepEqual(
-    (await ev(`[...(${picker}).options].map(option => option.textContent.trim()).filter(label => label.endsWith('（推荐）'))`)).sort(),
-    recommendationNames.map(name => `${name}（推荐）`).sort(),
-  );
-  await selectRecommendation('沉浸故事');
-  await applyDefaults();
+  // 旧推荐退出新选择列表，已有角色仍可查看并复制其绑定。
+  const recommendedId = templates.find(item => item.name === '冒险与跑团').id;
+  await request(route, { ...json({ expectedVersion: native.version, presetId: recommendedId, applyTemplateDefaults: true }), method: 'PUT' });
+  await tab('模型');
+  await openPreset('冒险与跑团');
   assert.equal(await checked('故事模式'), 'true');
-  assert.equal(await checked('输入为空时可推进故事'), 'true');
-  await selectRecommendation('日常陪伴');
-  await applyDefaults();
-  assert.equal(await checked('故事模式'), 'false');
-  const recommendedId = await selectRecommendation('冒险与跑团');
-  await applyDefaults();
-  assert.equal(await checked('故事模式'), 'true');
-  assert.equal(await checked('输入为空时可推进故事'), 'false');
-  assert.equal(await checked('防穿帮与防复读约束'), 'true');
-  assert.equal(await ev(`!!${button('编辑模板', sheet)} || !!${button('删除模板', sheet)}`), false);
-  await save();
-  await closed();
-  assert.equal((await request(rolePresetRoute)).presetId, recommendedId);
-
-  await openPreset();
-  await until(() => ev(`(${picker})?.value === ${JSON.stringify(recommendedId)}`));
-  await click(button('复制模板', sheet));
-  await until(() => ev(`!!${button('编辑模板', sheet)} && (${picker})?.value !== ${JSON.stringify(recommendedId)}`));
-  const copyId = await ev(`(${picker}).value`);
-  await click(button('编辑模板', sheet));
+  assert.equal(await checked('留空发送时续写'), 'false');
+  await inspect('当前选择', '让眼前可见的机会与风险落到具体事物上');
+  await menuAction('复制模板');
+  await until(() => ev(heading + '?.textContent.includes("副本")'));
+  await menuAction('编辑模板');
   await fill('模板名称', '跑团手机分支与采样');
   await fill('温度', '0.4');
-  const recencyField = (label) => `(() => {
-    const item = [...document.querySelectorAll('${sheet} fieldset')]
-      .find(node => node.querySelector('legend')?.textContent.includes('临场提醒'));
-    return [...item?.querySelectorAll('.field-label') ?? []]
-      .find(node => node.textContent === ${JSON.stringify(label)})?.control;
-  })()`;
-  await until(() => ev(`!!(${recencyField('适用渠道')})`));
+  const recencyField = label => '(() => {' +
+    'const item = [...document.querySelectorAll(' + JSON.stringify(page + ' fieldset') + ')].find(node => node.querySelector("legend")?.textContent.includes("临场提醒"));' +
+    'return [...item?.querySelectorAll(".field-label") ?? []].find(node => node.textContent === ' + JSON.stringify(label) + ')?.control;' +
+  '})()';
+  await until(() => exists(recencyField('适用渠道')));
   await ev(setValue(recencyField('适用渠道'), 'phone'));
   await ev(setValue(recencyField('条目指令 / 提示正文'), '等对方回信后，再报下一条线索。'));
-  await click(button('保存模板', sheet));
-  await until(() => ev(`!!${button('编辑模板', sheet)}`));
-  const editedTemplate = await request(`/v1/dialogue-presets/${copyId}`);
+  await click(button('保存模板', footer));
+  await until(() => ev(heading + "?.textContent==='跑团手机分支与采样'"));
+  const editedTemplateId = (await request(catalog)).items.find(item => item.name === '跑团手机分支与采样').id;
+  const editedTemplate = await request(catalog + '/' + editedTemplateId);
   assert.deepEqual(editedTemplate.defaultSampling, { temperature: 0.4 });
   assert.ok(editedTemplate.items.some(item =>
     item.kind === 'recency' && item.channelScope === 'phone' && item.text === '等对方回信后，再报下一条线索。'));
-  assert.ok((await request(`/v1/dialogue-presets/${recommendedId}`)).items.some(item => item.kind === 'recency' && item.channelScope === 'scene'));
+  assert.ok((await request(catalog + '/' + recommendedId)).items.some(item => item.kind === 'recency' && item.channelScope === 'scene'));
 
-  await applyDefaults();
-  await until(() => ev(`Number((${field('温度')})?.value) === 0.4`));
+  await click(button('应用模板默认值', page));
+  await expandSampling();
+  await until(() => ev('Number((' + field('温度') + ')?.value)===0.4'));
   const ruleLabels = [
     '空间与物理连续性', '反全知与信息差', '鲜活表达与口吻保持', '情绪内驱与推进感', '着装与阶段边界连续性',
   ];
@@ -473,9 +557,8 @@ async function verifyDialoguePresets(roleId, otherRoleId) {
   await fill('存在惩罚', '-0.1');
   await fill('推理深度', 'high');
   await save();
-  await closed();
-  const customSaved = await request(rolePresetRoute);
-  assert.equal(customSaved.presetId, copyId);
+  const customSaved = await request(route);
+  assert.equal(customSaved.presetId, editedTemplateId);
   assert.equal(customSaved.replyPacing, 'rich');
   assert.equal(customSaved.guardrailsEnabled, true);
   assert.deepEqual(customSaved.guardrailRules, {
@@ -483,25 +566,24 @@ async function verifyDialoguePresets(roleId, otherRoleId) {
   });
   assert.deepEqual(customSaved.sampling, { temperature: 0.7, topP: 0.85, frequencyPenalty: 0.2, presencePenalty: -0.1, reasoningEffort: 'high' });
   assert.ok(customSaved.presetSnapshot.items.some(item => item.kind === 'recency' && item.channelScope === 'phone'));
-  assert.equal((await request(`/v1/roles/${otherRoleId}/dialogue-preset`)).presetId, 'system');
+  assert.equal((await request(otherRoute)).presetId, 'system');
 
-  await openPreset();
-  await until(() => ev(`(${picker})?.value === ${JSON.stringify(copyId)}`));
-  assert.equal(await ev(`(${field('回复节奏')})?.value`), 'rich');
-  assert.equal(await ev(`(${field('温度')})?.value`), '0.7');
-  assert.equal(await ev(`(${field('推理深度')})?.value`), 'high');
+  await openPreset('跑团手机分支与采样');
+  await expandSampling();
+  for (const [label, value] of [['回复节奏', 'rich'], ['温度', '0.7'], ['推理深度', 'high']]) {
+    assert.equal(await ev('(' + field(label) + ')?.value'), value);
+  }
   for (const [index, label] of ruleLabels.entries()) {
     assert.equal(await checked(label), String(index === 1 || index === 3), label);
   }
-  await click(button('编辑模板', sheet));
-  await until(() => ev(`(${recencyField('适用渠道')})?.value === 'phone'`));
-  await click(button('返回角色配置', sheet));
-  await click(element(`${sheet} button[aria-label="关闭"]`));
-  await closed();
-
-  function saveButtonSelector() {
-    return element(`${sheet} .config-save-btn`);
-  }
+  await menuAction('编辑模板');
+  await until(() => ev('(' + recencyField('适用渠道') + ')?.value==="phone"'));
+  await fill('模板说明', '保留角色副本，等待明确同步');
+  await click(button('保存模板', footer));
+  await until(() => exists(button('同步模板更新', page)));
+  assert.equal((await request(route)).templateVersion, customSaved.templateVersion);
+  await click(button('同步模板更新', page));
+  await until(async () => (await request(route)).templateVersion > customSaved.templateVersion);
 }
 async function verifyModelProviders(roleId) {
   let reads = 0;
@@ -605,8 +687,8 @@ async function run() {
     if (name === '春装') form.append('sprites', new Blob([bytes], { type: 'image/png' }), '微笑.png');
     await request(`/v1/roles/${a.roleId}/appearance/outfits`, { method: 'POST', body: form });
   }
-  const env = { ...process.env, NOWADAYS_BACKEND_URL: base, NOWADAYS_APP_ROOT: path.join(temp, 'desktop'), NOWADAYS_HOST_TOKEN: hostToken, NOWADAYS_SKIP_ROLE_PICKER: '1' }; delete env.ELECTRON_RUN_AS_NODE;
-  electron = spawn(resolveElectronExecutable({ repoRoot: root }), ['--no-sandbox', '--remote-debugging-port=0', `--user-data-dir=${path.join(temp, 'profile')}`, desktopDir], { env, windowsHide: true });
+  const env = { ...process.env, NOWADAYS_BACKEND_URL: base, NOWADAYS_APP_ROOT: path.join(temp, 'desktop'), NOWADAYS_HOST_TOKEN: hostToken, NOWADAYS_SKIP_ROLE_PICKER: '1', NOWADAYS_TEST_WORLDBOOK_DIRECTORY: worldbookDirectoryChoice }; delete env.ELECTRON_RUN_AS_NODE;
+  electron = spawn(resolveElectronExecutable({ repoRoot: root }), ['--no-sandbox', '--remote-debugging-port=0', `--user-data-dir=${path.join(temp, 'profile')}`, __filename], { env, windowsHide: true });
   electron.stdout.on('data', data => electronLog += data); electron.stderr.on('data', data => electronLog += data);
   const debugPort = await until(() => /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)/.exec(electronLog)?.[1]);
   const target = await until(async () => (await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json()).find(item => item.url.startsWith('desk://bundle/')));

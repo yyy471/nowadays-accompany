@@ -22,6 +22,7 @@ DL-243 已接入统一导出及多入口导入。新建角色、角色状态、�
 
 | 专项 | 下一步与验收边界 |
 | --- | --- |
+| 世界书与预设标签 | DL-245 已接入角色配置并通过实施方 Electron 自验。预设详情在右页居中，世界书和预设均直接选择目录并自动读取，原生选择期间页头按钮保持稳定。待独立复核三级路径、目录导入、草稿与同步，以及世界书的宽窄布局。[实施与自验](./archive/09-role-runtime-and-transfer/role-runtime-and-transfer.md#10-dl-245-世界书与对话预设标签) |
 | 桌面附件 | 第一阶段附件链路已有真实模型样本，补桌面附件操作 E2E。[工作包第一阶段](./archive/05-model-settings-and-dialogue/conversation-attachments-and-phone.md) |
 | 手机渠道 | 对照第二阶段逐项核查短信、通知与照片；三阶段卡已验过双渠道记忆来源。[工作包](./archive/05-model-settings-and-dialogue/conversation-attachments-and-phone.md) |
 | 对话诊断与补答 | DL-234 分阶段诊断和单次补答待独立复核。[诊断](./archive/05-model-settings-and-dialogue/vertex-scene-failure-investigation.md) |

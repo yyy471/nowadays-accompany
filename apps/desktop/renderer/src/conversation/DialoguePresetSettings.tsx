@@ -62,7 +62,7 @@ export function DialoguePresetSettings({
             ) : null}
           </div>
           <Button size="sm" onClick={onConfigureDialoguePreset}>
-            去配置对话预设
+            去配置预设
           </Button>
         </div>
         {error ? <p className="dialogue-reply-error" role="alert">{error}</p> : null}

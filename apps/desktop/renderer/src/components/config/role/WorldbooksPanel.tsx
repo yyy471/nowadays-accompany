@@ -1,16 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { api, ApiError } from '../../../api';
 import { errorText } from '../../../lib/error-text';
-import { Button, Field, Input, Modal, SearchInput, Select, Switch, Textarea } from '../../../ui';
+import { announceLive, Button, ControlButton, Field, Icon, Input, Modal, SearchInput, Select, Switch, Textarea, useConfirm } from '../../../ui';
 import type { ConfigDraftState } from '../../config-draft';
-import { MediaGroup, MediaStateRow, RoleSaveActions, SheetHost } from '../MediaSheet';
-import { RoleModuleImportModal, type WorldbookImportPreview } from '../RoleModuleImportModal';
-import { ServiceRow } from '../ServiceParts';
-import { useSheet } from '../sheet/sheet-context';
+import { MediaStateRow, RoleSaveActions } from '../MediaSheet';
+import { RoleModuleImportModal, useMaterialImportDirectory, type WorldbookImportPreview } from '../RoleModuleImportModal';
 import {
-  entryKeywordsSummary,
   filterWorldbookEntries,
-  previewEntryContent,
   PLACE_CATEGORY_LABELS,
   PLACE_IMAGE_BYTES_MAX,
   PLACE_IMAGE_TYPES,
@@ -25,6 +22,7 @@ import {
   worldbookIssues,
   worldbookImageLimitError,
   type PlaceCategory,
+  type PlaceImage,
   type WorldbookPlace,
   type WorldbookBook as Book,
   type WorldbookEntry as Entry,
@@ -55,6 +53,20 @@ type Props = {
 
 const VISIBLE_ENTRY_BATCH = 80;
 
+function WorldbookPlaceImage({ image, title, onOpen }: {
+  image: PlaceImage; title: string; onOpen?: (src: string, trigger: HTMLElement) => void;
+}) {
+  const src = `data:${image.mediaType};base64,${image.data}`;
+  const [failed, setFailed] = useState('');
+  if (failed === src) return onOpen ? <p className="config-sheet-note">地点图片无法显示</p> : null;
+  const picture = <img className={onOpen ? 'config-worldbook-place-preview' : 'config-worldbook-thumbnail'}
+    src={src} alt={onOpen ? `${title}背景图` : ''} loading={onOpen ? undefined : 'lazy'} onError={() => setFailed(src)} />;
+  return onOpen
+    ? <ControlButton className="config-worldbook-picture" aria-label={`查看${title}背景原图`} aria-haspopup="dialog"
+      onClick={event => onOpen(src, event.currentTarget)}>{picture}</ControlButton>
+    : picture;
+}
+
 function focusFirstInvalid(selector: string): void {
   requestAnimationFrame(() => requestAnimationFrame(() => {
     const target = document.querySelector<HTMLElement>(selector);
@@ -64,8 +76,12 @@ function focusFirstInvalid(selector: string): void {
 }
 
 export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWrite, onDraftChange }: Props) {
-  const sheet = useSheet();
   const placeImageInput = useRef<HTMLInputElement>(null);
+  const entryDetailHeading = useRef<HTMLHeadingElement>(null);
+  const backToEntries = useRef<HTMLDivElement>(null);
+  const confirm = useConfirm();
+  const entryReturn = useRef<{ trigger: HTMLElement; scrollTop: number } | null>(null);
+  const preserveDraft = useRef(false);
   const [saved, setSaved] = useState<Collection | null>(null);
   const [draft, setDraft] = useState<Book[]>([]);
   const [bookId, selectBook] = useState('');
@@ -78,10 +94,13 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
   const [entryQuery, setEntryQuery] = useState('');
   const [entryFilter, setEntryFilter] = useState<WorldbookEntryFilter>('all');
   const [visibleLimit, setVisibleLimit] = useState(VISIBLE_ENTRY_BATCH);
+  const [entryId, setEntryId] = useState('');
+  const [showEntry, setShowEntry] = useState(false);
+  const [imageView, setImageView] = useState<{ title: string; src: string; source: HTMLElement } | null>(null);
   const [entryModal, setEntryModal] = useState<EntryModalState | null>(null);
   const [conflict, setConflict] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [moduleImport, setModuleImport] = useState(false);
+  const { importSource, choosingDirectory, chooseDirectory, closeImport } = useMaterialImportDirectory(active, setWriteError);
   // DL-205：显式提交后才在具体字段内标错；底栏只留通用汇总。
   const [showErrors, setShowErrors] = useState(false);
   const saving = useRef(false);
@@ -96,12 +115,15 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
     setEntryQuery('');
     setEntryFilter('all');
     setVisibleLimit(VISIBLE_ENTRY_BATCH);
+    setEntryId('');
+    setShowEntry(false);
+    setImageView(null);
     setEntryModal(null);
     setShowErrors(false);
   }, []);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || preserveDraft.current) return;
     const request = new AbortController();
     setSaved(null);
     setReadError('');
@@ -135,8 +157,18 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
     }
     return changed + previous.size;
   }, [draft, saved]);
+  preserveDraft.current = count > 0 || busy || choosingDirectory;
 
-  useEffect(() => { onDraftChange({ dirty: count > 0, count, busy, discard }); }, [count, busy, discard, onDraftChange]);
+  const cancelDraft = async () => {
+    if (!count || await confirm({
+      title: '放弃世界书改动？', description: '未保存的世界书改动将被放弃。',
+      confirmLabel: '放弃修改', tone: 'danger',
+    })) discard();
+  };
+
+  useEffect(() => {
+    onDraftChange({ dirty: count > 0, count, busy: busy || choosingDirectory, discard });
+  }, [count, busy, choosingDirectory, discard, onDraftChange]);
 
   const issues = useMemo(() => worldbookIssues(draft), [draft]);
   const fieldError = (targetBookId: string, targetEntryId: string | null, field: WorldbookField) =>
@@ -161,6 +193,8 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
     setEntryQuery('');
     setEntryFilter('all');
     setVisibleLimit(VISIBLE_ENTRY_BATCH);
+    setEntryId('');
+    setShowEntry(false);
   };
 
   const addBook = () => {
@@ -171,7 +205,7 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
     setWriteError('');
     setNotice('');
     requestAnimationFrame(() => {
-      document.querySelector<HTMLInputElement>('.config-sheet [data-worldbook-name-input="true"]')?.focus();
+      document.querySelector<HTMLInputElement>('.config-worldbook-page [data-worldbook-name-input="true"]')?.focus();
     });
   };
 
@@ -281,7 +315,7 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
       }
     }
     setEntryModal(null);
-    focusFirstInvalid('.config-sheet [aria-invalid="true"]');
+    focusFirstInvalid('.config-worldbook-page [aria-invalid="true"]');
   };
 
   const showImportResult = (preview: WorldbookImportPreview, books: Book[], toDraft: boolean) => {
@@ -330,7 +364,8 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
       }, '保存世界书', false);
       setSaved(result);
       setDraft(result.books);
-      sheet.closeNow(undefined, '已保存世界书');
+      setNotice('已保存世界书');
+      announceLive('已保存世界书');
     } catch (error) { setWriteError(errorText(error)); }
     finally { saving.current = false; setBusy(false); }
   };
@@ -344,6 +379,33 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
     [book, entryQuery, entryFilter],
   );
   const visibleEntries = filteredEntries.slice(0, visibleLimit);
+  const selectedEntry = visibleEntries.find(entry => entry.id === entryId) ?? visibleEntries[0];
+
+  const selectEntry = (entry: Entry, trigger: HTMLElement) => {
+    const body = trigger.closest('.config-leaf-body');
+    const browser = trigger.closest('.config-worldbook-browser');
+    const compact = !!browser && getComputedStyle(browser).getPropertyValue('--config-worldbook-compact').trim() === '1';
+    entryReturn.current = { trigger, scrollTop: body?.scrollTop ?? 0 };
+    setEntryId(entry.id);
+    setShowEntry(compact);
+    if (!compact) return;
+    requestAnimationFrame(() => {
+      if (!backToEntries.current?.getClientRects().length) return;
+      if (body) body.scrollTop = 0;
+      entryDetailHeading.current?.focus({ preventScroll: true });
+    });
+  };
+
+  const returnToEntries = () => {
+    setShowEntry(false);
+    requestAnimationFrame(() => {
+      const restore = entryReturn.current;
+      if (!restore) return;
+      const body = restore.trigger.closest('.config-leaf-body');
+      if (body) body.scrollTop = restore.scrollTop;
+      restore.trigger.focus({ preventScroll: true });
+    });
+  };
 
   const readPlaceImage = (file: File) => {
     if (!PLACE_IMAGE_TYPES.split(',').includes(file.type) || file.size === 0 || file.size > PLACE_IMAGE_BYTES_MAX) {
@@ -395,7 +457,7 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
         title={modalTitle}
         description={`所属世界书：${modalBookName}`}
         source={entryModal.source}
-        className="config-preset-detail-modal config-worldbook-modal"
+        className="config-worldbook-modal"
         onClose={() => setEntryModal(null)}
       >
         <div className="ui-modal-content config-preset-detail config-worldbook-modal-body">
@@ -518,206 +580,137 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
   };
 
   if (!active) return null;
-  if (!saved) return <MediaStateRow label="世界书" loading={!readError} error={readError} onRetry={() => setReadAttempt(attempt => attempt + 1)} />;
+  const footer = document.getElementById('config-leaf-actions');
 
-  const enabledCount = saved.books.filter(item => item.enabled).length;
-  const totalSavedEntries = saved.books.reduce((sum, item) => sum + item.entries.length, 0);
-
-  return <>
-    <ServiceRow
-      label="世界书"
-      value={saved.books.length ? `已启用 ${enabledCount} / ${saved.books.length} 本（${totalSavedEntries} 条）` : '尚未添加'}
-      keys={['按角色独立保存 · 关键词触发']}
-      status={count ? 'dirty' : enabledCount ? 'ok' : 'none'}
-      statusText={count ? '有改动未保存' : enabledCount ? '已启用' : '未启用'}
-      onOpen={anchor => sheet.open({
-        id: 'worldbooks',
-        title: '编辑世界书',
-        shape: 'full',
-        anchor: anchor.closest<HTMLElement>('.config-sum'),
-        focusReturn: anchor.matches('button') ? anchor : anchor.querySelector('button'),
-      })}
-    />
-    <SheetHost
-      id="worldbooks"
-      active={active}
-      state={{ dirty: count > 0, count, busy, discard }}
-      footer={<RoleSaveActions count={count} pause={pausedWrite} busy={busy} invalid={issues.length > 0 || conflict} error={writeError}
-        onInvalidSubmit={conflict ? undefined : revealFirstIssue} onSave={() => void save()} />}
-    >
-      {() => <>
-        <MediaGroup title="角色世界书">
-          <div className="config-actions">
-            <Button size="sm" disabled={busy || !saved || conflict} onClick={() => setModuleImport(true)}>
-              导入世界书
-            </Button>
-            <Button size="sm" disabled={busy || draft.length >= WORLDBOOK_BOOKS_MAX} onClick={addBook}>
-              新建世界书
-            </Button>
-          </div>
-          <p className="config-sheet-note">仅对当前角色生效；点击下方条目行可弹出查看并编辑正文详情。</p>
-          {draft.length >= WORLDBOOK_BOOKS_MAX && (
-            <p className="config-sheet-note" data-warning="true">
-              当前角色已达 {WORLDBOOK_BOOKS_MAX} 本世界书上限，如需继续导入请先移除不需要的世界书。
-            </p>
-          )}
-          {notice && <p className="config-sheet-note" role="status">{notice}</p>}
-          {importWarnings.length > 0 && <details className="config-preset-skip-details">
-            <summary>查看导入处理明细（{importWarnings.length} 项）</summary>
-            <ul>{importWarnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>
-          </details>}
-
-          {draft.length === 0 ? (
-            <p className="config-sheet-note">尚未添加世界书，点击「导入世界书」或「新建世界书」开始。</p>
-          ) : (
-            <div className="config-toggle-list config-worldbook-books">
-              {draft.map((item, index) => {
-                const stats = summarizeWorldbook(item);
-                const selected = item.id === book?.id;
-                const displayName = item.name.trim() || `未命名世界书 ${index + 1}`;
-                return (
-                  <div
-                    key={item.id}
-                    className="config-toggle-row config-worldbook-book-row"
-                    data-selected={selected ? 'true' : undefined}
-                  >
-                    <button
-                      type="button"
-                      className="config-preset-row-trigger"
-                      aria-current={selected ? 'true' : undefined}
-                      onClick={() => selectCurrentBook(item.id)}
-                    >
-                      <strong>{displayName}</strong>
-                      <small>共 {stats.total} 条 · {stats.known} 条角色知道</small>
-                    </button>
-                    <Switch
-                      label={`启用世界书 ${displayName}`}
-                      checked={item.enabled}
-                      disabled={busy}
-                      onCheckedChange={enabled => editBookById(item.id, { enabled })}
-                    />
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {book && (
-            <div className="config-worldbook-selected-bar">
-              <Field label="书名" error={fieldError(book.id, null, 'name')}>
-                <Input
-                  data-worldbook-name-input="true"
-                  value={book.name}
-                  maxLength={WORLDBOOK_TITLE_MAX}
-                  disabled={busy}
-                  onChange={event => editBookById(book.id, { name: event.target.value })}
-                />
-              </Field>
-              <div className="config-actions">
-                <Button size="sm" variant="danger" disabled={busy} onClick={() => removeBook(book.id)}>
-                  移除这本书
-                </Button>
-              </div>
-            </div>
-          )}
-        </MediaGroup>
-
-        {book && (
-          <MediaGroup title="设定条目">
-            <div className="config-worldbook-toolbar">
-              <SearchInput
-                label="筛选条目"
-                placeholder="搜索标题、关键词或正文…"
-                value={entryQuery}
-                disabled={busy}
-                onChange={event => {
-                  setEntryQuery(event.target.value);
-                  setVisibleLimit(VISIBLE_ENTRY_BATCH);
-                }}
-              />
-              <Select
-                aria-label="按知情或启用状态筛选"
-                value={entryFilter}
-                disabled={busy}
-                onChange={event => {
-                  setEntryFilter(event.target.value as WorldbookEntryFilter);
-                  setVisibleLimit(VISIBLE_ENTRY_BATCH);
-                }}
-              >
-                <option value="all">全部 ({currentStats.total})</option>
-                <option value="known">角色知道 ({currentStats.known})</option>
-                <option value="author_only">仅作者可见 ({currentStats.authorOnly})</option>
-                <option value="disabled">已停用 ({currentStats.disabled})</option>
-              </Select>
-              <Button size="sm" disabled={busy} onClick={event => openNewEntryModal(event.currentTarget)}>
-                新增条目
-              </Button>
-            </div>
-
-            {book.entries.length === 0 ? (
-              <p className="config-sheet-note">当前世界书还没有条目，点击「新增条目」添加设定。</p>
-            ) : filteredEntries.length === 0 ? (
-              <p className="config-sheet-note">没有符合当前搜索或筛选条件的条目。</p>
-            ) : (
-              <>
-                <div className="config-toggle-list config-worldbook-entries">
-                  {visibleEntries.map((item, idx) => {
-                    const displayTitle = item.title.trim() || `未命名条目 ${idx + 1}`;
-                    const ruleDisabledReasons = disabledReasonsByEntry.get(book.id)?.get(item.id);
-                    const snippet = previewEntryContent(item.content);
-                    const subtitle = snippet
-                      ? `${entryKeywordsSummary(item.keywords)} · ${snippet}`
-                      : entryKeywordsSummary(item.keywords);
-                    return (
-                      <div key={item.id} className="config-toggle-row config-worldbook-entry-row">
-                        <button
-                          type="button"
-                          className="config-preset-row-trigger"
-                          onClick={event => openEditEntryModal(book.id, item, event.currentTarget)}
-                        >
-                          <span className="config-worldbook-entry-head">
-                            <strong>{displayTitle}</strong>
-                            {item.visibility === 'author_only' && (
-                              <span className="config-worldbook-badge">仅作者可见</span>
-                            )}
-                            {ruleDisabledReasons && !item.enabled && (
-                              <span className="config-worldbook-badge" data-tone="warning">规则默认停用</span>
-                            )}
-                          </span>
-                          <small>{subtitle}</small>
-                        </button>
-                        <Switch
-                          label={`启用条目 ${displayTitle}`}
-                          checked={item.enabled}
-                          disabled={busy}
-                          onCheckedChange={enabled => editEntryById(book.id, item.id, { enabled })}
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
-                {filteredEntries.length > visibleLimit && (
-                  <div className="config-actions">
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => setVisibleLimit(limit => limit + 100)}
-                    >
-                      展开其余 {filteredEntries.length - visibleLimit} 条
-                    </Button>
-                  </div>
-                )}
-              </>
-            )}
-          </MediaGroup>
-        )}
-
-        {conflict && <Button size="sm" disabled={busy} onClick={() => sheet.requestClose()}>读取最新版本</Button>}
-        {renderEntryModal()}
+  return <div className="config-worldbook-page">
+    <header className="config-sec-head">
+      <h2 tabIndex={-1}>世界书</h2>
+      {saved && <>
+        <Button size="sm" disabled={busy || conflict} onClick={() => void chooseDirectory()}>导入世界书</Button>
+        <Button size="sm" disabled={busy || draft.length >= WORLDBOOK_BOOKS_MAX} onClick={addBook}>新建世界书</Button>
       </>}
-    </SheetHost>
-    {moduleImport && sheet.sheet?.id === 'worldbooks' && <RoleModuleImportModal key={roleId} entry="worldbooks"
-      role={{ roleId, displayName: roleName ?? '' }} onClose={() => setModuleImport(false)}
+    </header>
+    {!saved && <MediaStateRow label="世界书" loading={!readError} error={readError} onRetry={() => setReadAttempt(attempt => attempt + 1)} />}
+    {notice && <p className="config-sheet-note" role={notice === '已保存世界书' ? undefined : 'status'}>{notice}</p>}
+    {writeError && !count && <p className="config-sheet-note" role="alert">{writeError}</p>}
+    {conflict && <Button size="sm" disabled={busy} onClick={() => void cancelDraft()}>读取最新版本</Button>}
+    {importWarnings.length > 0 && <details className="config-preset-skip-details">
+      <summary>查看导入处理明细（{importWarnings.length} 项）</summary>
+      <ul>{importWarnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>
+    </details>}
+    {draft.length >= WORLDBOOK_BOOKS_MAX && <p className="config-sheet-note" data-warning="true">
+      当前角色已达 {WORLDBOOK_BOOKS_MAX} 本世界书上限。
+    </p>}
+    {saved && !book && <p className="config-sheet-note">尚未添加世界书，点击「导入世界书」或「新建世界书」开始。</p>}
+    {saved && book && <>
+      <div className="config-worldbook-book-tools">
+        <Field label="世界书">
+          <Select value={book.id} disabled={busy} onChange={event => selectCurrentBook(event.target.value)}>
+            {draft.map((item, index) => <option key={item.id} value={item.id}>{item.name.trim() || '未命名世界书 ' + (index + 1)}</option>)}
+          </Select>
+        </Field>
+        <Field label="书名" error={fieldError(book.id, null, 'name')}>
+          <Input data-worldbook-name-input="true" value={book.name} maxLength={WORLDBOOK_TITLE_MAX}
+            disabled={busy} onChange={event => editBookById(book.id, { name: event.target.value })} />
+        </Field>
+        <div className="config-actions config-toggle-row config-worldbook-book-row">
+          <span>启用此书</span>
+          <Switch label={'启用世界书 ' + (book.name.trim() || '未命名世界书')} hideValue checked={book.enabled}
+            disabled={busy} onCheckedChange={enabled => editBookById(book.id, { enabled })} />
+          <Button size="sm" variant="danger" disabled={busy} onClick={() => removeBook(book.id)}>移除这本书</Button>
+        </div>
+      </div>
+      <div className="config-worldbook-browser" data-show-entry={(showEntry && !!selectedEntry) || undefined}>
+        <section className="config-worldbook-list" aria-label="设定条目">
+          <div className="config-worldbook-toolbar">
+            <SearchInput label="筛选条目" placeholder="搜索标题、关键词或正文…" value={entryQuery}
+              disabled={busy} onChange={event => {
+                setEntryQuery(event.target.value);
+                setVisibleLimit(VISIBLE_ENTRY_BATCH);
+              }} />
+            <Select aria-label="按条目类型、知情或启用状态筛选" value={entryFilter} disabled={busy}
+              onChange={event => {
+                setEntryFilter(event.target.value as WorldbookEntryFilter);
+                setVisibleLimit(VISIBLE_ENTRY_BATCH);
+              }}>
+              <option value="all">全部 ({currentStats.total})</option>
+              <option value="places">地点</option>
+              <option value="known">角色知道 ({currentStats.known})</option>
+              <option value="author_only">仅作者可见 ({currentStats.authorOnly})</option>
+              <option value="disabled">已停用 ({currentStats.disabled})</option>
+            </Select>
+            <Button size="sm" disabled={busy} onClick={event => openNewEntryModal(event.currentTarget)}>新增条目</Button>
+          </div>
+          {book.entries.length === 0 ? <p className="config-sheet-note">当前世界书还没有条目。</p>
+            : filteredEntries.length === 0 ? <p className="config-sheet-note">没有符合当前搜索或筛选条件的条目。</p>
+            : <ul className="config-material-list config-worldbook-entries">
+              {visibleEntries.map((item, index) => {
+                const title = item.title.trim() || '未命名条目 ' + (index + 1);
+                const ruleDisabled = disabledReasonsByEntry.get(book.id)?.get(item.id);
+                return <li key={item.id} className="config-worldbook-entry-row">
+                  <ControlButton className="config-material-row-trigger" aria-current={item.id === selectedEntry?.id || undefined}
+                    onClick={event => selectEntry(item, event.currentTarget)}>
+                    <span>
+                      <strong>{title}</strong>
+                      <span className="config-worldbook-entry-meta">
+                        {item.place && <small>地点</small>}
+                        {item.visibility === 'author_only' && <small>仅作者可见</small>}
+                        {!item.enabled && <small>{ruleDisabled ? '规则默认停用' : '已停用'}</small>}
+                      </span>
+                    </span>
+                    {item.place?.image ? <WorldbookPlaceImage image={item.place.image} title={title} />
+                      : <Icon name="chev-right" size={16} />}
+                  </ControlButton>
+                </li>;
+              })}
+            </ul>}
+          {filteredEntries.length > visibleLimit && <Button size="sm" variant="ghost"
+            onClick={() => setVisibleLimit(limit => limit + 100)}>展开其余 {filteredEntries.length - visibleLimit} 条</Button>}
+        </section>
+        {selectedEntry && <section className="config-worldbook-detail" aria-label="条目详情">
+          <div ref={backToEntries} className="config-worldbook-detail-back">
+            <Button size="sm" variant="ghost" onClick={returnToEntries}><Icon name="chev-left" size={14} /> 返回条目</Button>
+          </div>
+          <header className="config-actions config-toggle-row config-material-header">
+            <h3 ref={entryDetailHeading} tabIndex={-1}>{selectedEntry.title.trim() || '未命名条目'}</h3>
+            <Switch label={'启用条目 ' + selectedEntry.title} hideValue checked={selectedEntry.enabled}
+              disabled={busy} onCheckedChange={enabled => {
+                editEntryById(book.id, selectedEntry.id, { enabled });
+                if (entryFilter === 'disabled' && enabled) setShowEntry(false);
+              }} />
+            <Button size="sm" disabled={busy}
+              onClick={event => openEditEntryModal(book.id, selectedEntry, event.currentTarget)}>编辑条目</Button>
+          </header>
+          <p className="config-worldbook-entry-meta">
+            <small>{selectedEntry.place ? '地点' : '普通条目'}</small>
+            <small>{selectedEntry.visibility === 'known' ? '角色知道' : '仅作者可见'}</small>
+            {!book.enabled && <small>整本书已停用</small>}
+          </p>
+          {selectedEntry.place?.image ? <figure className="config-worldbook-figure">
+            <WorldbookPlaceImage image={selectedEntry.place.image} title={selectedEntry.title}
+              onOpen={(src, source) => setImageView({ title: selectedEntry.title, src, source })} />
+            <figcaption>现场背景图 · 抵达该地点时切换</figcaption>
+          </figure> : selectedEntry.place && <p className="config-sheet-note">
+            使用{PLACE_CATEGORY_LABELS[selectedEntry.place.category ?? 'neutral']}类别背景
+          </p>}
+          <p className="config-worldbook-content">{selectedEntry.content}</p>
+          <dl className="config-worldbook-fields">
+            <div><dt>关键词</dt><dd>{selectedEntry.keywords.join('、')}</dd></div>
+            {selectedEntry.place?.aliases?.length ? <div><dt>地点别名</dt><dd>{selectedEntry.place.aliases.join('、')}</dd></div> : null}
+            {selectedEntry.place?.category && <div><dt>地点类别</dt><dd>{PLACE_CATEGORY_LABELS[selectedEntry.place.category]}</dd></div>}
+          </dl>
+        </section>}
+      </div>
+    </>}
+    {footer && count > 0 && createPortal(<RoleSaveActions count={count} pause={pausedWrite} busy={busy}
+      invalid={issues.length > 0 || conflict} error={writeError} onCancel={() => void cancelDraft()}
+      onInvalidSubmit={conflict ? undefined : revealFirstIssue} onSave={() => void save()} />, footer)}
+    {renderEntryModal()}
+    {imageView && <Modal open title={imageView.title} source={imageView.source} onClose={() => setImageView(null)}>
+      <img className="config-worldbook-original" src={imageView.src} alt={imageView.title + '背景原图'} />
+    </Modal>}
+    {importSource !== null && <RoleModuleImportModal key={roleId} entry="worldbooks" initialSource={importSource}
+      role={{ roleId, displayName: roleName ?? '' }} onClose={closeImport}
       confirmWrite={action => guardWrite(action, '导入世界书', false)}
       draftBookIndex={count ? draft.map(({ id, name }) => ({ id, name })) : undefined}
       onAddToDraft={preview => {
@@ -741,5 +734,5 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
           setWriteError(errorText(error));
         }
       }}/>}
-  </>;
+  </div>;
 }
