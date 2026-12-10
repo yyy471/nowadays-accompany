@@ -1,0 +1,11 @@
+{
+  "spec": "nowadays.files/v2",
+  "id": "study-host",
+  "revision": 1,
+  "modules": {
+    "card": "card/card.json",
+    "worldbooks": ["district"],
+    "presets": { "items": ["quiet-scene"], "default": "quiet-scene" },
+    "outfits": { "items": ["everyday"], "default": "everyday" }
+  }
+}

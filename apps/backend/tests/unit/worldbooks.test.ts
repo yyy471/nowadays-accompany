@@ -4,13 +4,16 @@ import path from "node:path";
 import test from "node:test";
 import { selectAgentContext } from "../../src/application/conversation/agent-context.js";
 import { listen } from "../../src/bootstrap/app.js";
+import { rolePaths } from "../../src/bootstrap/config.js";
 import { matchWorldbooks, type Worldbook } from "../../src/domain/worldbook.js";
 import { type ModelRequest } from "../../src/domain/model.js";
 import { serializeModelRequest } from "../../src/model/protocols.js";
 import { MemoryStore } from "../../src/storage/memory/memory-store.js";
 import { createFixture, ScriptedChatModel, withStorage } from "../fixtures/conversation-fixture.js";
 import { captureRoleTransfer, roleTransferTimelineFingerprint, roleTransferWithAncestors,
-  writeRoleTransferPackage } from "../../src/application/transfer/role-transfer-package.js";
+  resolveRoleTransferBindings, stageRoleTransfer, writeRoleTransferPackage } from "../../src/application/transfer/role-transfer-package.js";
+import { openBusinessDatabase } from "../../src/storage/core/schema.js";
+import { readWorldbookImage, readWorldbooks } from "../../src/storage/role/worldbook-store.js";
 
 const entry = (id: string, keyword: string, content: string): Worldbook["entries"][number] => ({
   id, title: id, keywords: [keyword], content, enabled: true, visibility: "known",
@@ -204,6 +207,82 @@ test("旧角色卡内嵌条目在单独维护后可清空，展示人物卡原�
     await submit();
     assert.doesNotMatch(`${requests[1]!.system}\n${requests[1]!.turnContext ?? ""}`, /浅读到的公开设定|隐藏身份|character_book/);
     assert.deepEqual(app.services.roles.getRole(roleId).definition.payload, payload);
+  } finally { await fixture.close(); }
+});
+
+test("地点配图单书往返、热保存、历史保留与角色迁移均以角色和内容哈希隔离", async () => {
+  const { default: sharp } = await import("sharp");
+  const image = async (background: string) => ({ mediaType: "image/png" as const,
+    data: (await sharp({ create: { width: 2, height: 2, channels: 3, background } }).png().toBuffer()).toString("base64") });
+  const first = await image("blue");
+  const second = await image("red");
+  const reply = [{ type: "text_delta" as const, text: "我们到灯塔了。" }, { type: "completed" as const, stopReason: "stop" }];
+  const fixture = createFixture([reply]);
+  const { app, roleId, windowId } = fixture;
+  try {
+    const port = await listen(app.server, 0, "127.0.0.1");
+    const base = `http://127.0.0.1:${port}/v1`;
+    const send = (route: string, method: string, body: unknown) => fetch(base + route, {
+      method, headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    const save = (expectedRevision: number, books: Worldbook[]) => send(`/roles/${roleId}/worldbooks`, "PUT", { expectedRevision, books });
+    const roleImage = (owner: string, id: string) => fetch(`${base}/roles/${owner}/worldbook-images/${id}`);
+    const place = { aliases: [" 雾港灯塔 "], category: "indoor", image: first };
+    const parsed = await send("/worldbooks/parse", "POST", { data: { format: "nowadays-worldbook", version: 2,
+      name: "雾港", entries: [{ ...entry("灯塔", "灯塔", "航标。"), place }] } });
+    assert.equal(parsed.status, 200);
+    const { book } = await parsed.json() as { book: Worldbook };
+    const original = book.entries[0]!;
+    assert.deepEqual(original.place, { ...place, aliases: ["雾港灯塔"] });
+    assert.equal((await save(0, [book])).status, 200);
+    const read = app.services.roles.getWorldbooks(roleId).books[0]!;
+    assert.deepEqual(read, book);
+    const current = () => app.services.roles.getWorldbookRuntime(roleId).books[0]!.entries[0]!.place!;
+    const firstId = current().image!.imageId;
+    assert.equal(JSON.stringify(current()).includes(first.data), false);
+    const response = await roleImage(roleId, firstId);
+    assert.equal(response.headers.get("content-type"), "image/png");
+    assert.equal(Buffer.from(await response.arrayBuffer()).toString("base64"), first.data);
+    const other = app.services.roles.createRole({ displayName: "对照角色", definition: { text: "独立" } });
+    assert.equal((await roleImage(other.roleId, firstId)).status, 404);
+
+    const { place: _ignored, ...textEntry } = original;
+    app.services.roles.putWorldbooks(roleId, 1, [{ ...book, entries: [{ ...textEntry, content: "改了正文。" }] }], { preservePlaces: true });
+    assert.equal(current().image!.imageId, firstId);
+    assert.deepEqual(current().aliases, ["雾港灯塔"]);
+    assert.equal((await send(`/roles/${roleId}/windows/${windowId}/messages`, "POST", { content: "去灯塔。", submissionId: randomUUID() })).status, 201);
+    await app.conversation.waitForIdle(roleId);
+    assert.equal(JSON.stringify((fixture.model as ScriptedChatModel).requests).includes(first.data), false);
+    withStorage(fixture, ({ business }) => {
+      const assigned = business.db.prepare("UPDATE message_segments SET background_json = ? WHERE ordinal = 0")
+        .run(JSON.stringify({ location: "灯塔", subLocation: "入口", category: "indoor", assetId: firstId }));
+      assert.ok(assigned.changes > 0);
+    });
+
+    const changed = [{ ...book, entries: [{ ...original, place: { ...original.place, image: second } }] }];
+    assert.equal((await save(1, changed)).status, 409);
+    assert.equal(current().image!.imageId, firstId);
+    assert.equal((await save(2, changed)).status, 200);
+    const secondId = current().image!.imageId;
+    assert.notEqual(firstId, secondId);
+    assert.equal((await roleImage(roleId, firstId)).status, 200);
+    const broken = [{ ...book, entries: [{ ...original, place: { image: { ...first, data: "iVBORw0KGgo=" } } }] }];
+    assert.equal((await save(3, broken)).status, 400);
+    assert.equal(current().image!.imageId, secondId);
+
+    const pkg = captureRoleTransfer(app.config, roleId);
+    assert.deepEqual(new Set(pkg.tables.worldbook_images.map(row => row.image_id)), new Set([firstId, secondId]));
+    const target = rolePaths(path.join(fixture.root, "transferred", "data"), roleId);
+    stageRoleTransfer(target, pkg, resolveRoleTransferBindings(app.config, pkg));
+    const moved = openBusinessDatabase(target.businessDatabasePath, { create: false });
+    try {
+      assert.deepEqual(readWorldbookImage(moved.db, roleId, firstId), first);
+      assert.deepEqual(readWorldbooks(moved.db, roleId).books, changed);
+    } finally { moved.db.close(); }
+    const forged = structuredClone(pkg);
+    forged.tables.worldbook_images = forged.tables.worldbook_images.filter(row => row.image_id !== firstId);
+    const missing = roleTransferWithAncestors({ ...forged, timelineFingerprint: roleTransferTimelineFingerprint(forged) }, []);
+    assert.throws(() => writeRoleTransferPackage(path.join(fixture.root, "missing-image.json"), missing), /WORLDBOOK_INVALID/u);
   } finally { await fixture.close(); }
 });
 

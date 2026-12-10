@@ -627,16 +627,28 @@ test("包2：夏澄内部管理工具只挂载到内置助手，读写边界与�
     });
     assert.equal(savedBooks.status, "success");
     assert.equal(app.services.activity.view(builtinId).state, "active");
+    const { default: sharp } = await import("sharp");
+    const image = { mediaType: "image/png" as const,
+      data: (await sharp({ create: { width: 2, height: 2, channels: 3, background: "blue" } }).png().toBuffer()).toString("base64") };
+    const currentBooks = app.services.roles.getWorldbooks(builtinId);
+    currentBooks.books[0]!.entries[0]!.place = { aliases: ["别称"], category: "indoor", image };
+    app.services.roles.putWorldbooks(builtinId, currentBooks.revision, currentBooks.books);
     const worldbooksQuery = await callAdminTool(tools, "app_role_records_query", {
       roleId: builtinId,
       kind: "worldbooks",
     });
     assert.equal(worldbooksQuery.status, "success");
-    const bookSnapshot = worldbooksQuery.adaptedResult as {
-      revision: number;
-      books: Array<{ id: string }>;
-    };
+    const bookSnapshot = worldbooksQuery.adaptedResult as typeof currentBooks;
     assert.ok(bookSnapshot.books.some((book) => book.id === "wb-self"));
+    const editableEntry = bookSnapshot.books[0]!.entries[0]!;
+    assert.deepEqual(editableEntry.place, { aliases: ["别称"], category: "indoor" });
+    editableEntry.content = "已改设定。";
+    const resavedBooks = await callAdminTool(tools, "app_role_worldbooks_set", { roleId: builtinId,
+      expectedRevision: String(bookSnapshot.revision), books: bookSnapshot.books });
+    assert.equal(resavedBooks.status, "success");
+    const resavedEntry = app.services.roles.getWorldbooks(builtinId).books[0]!.entries[0]!;
+    assert.equal(resavedEntry.content, "已改设定。");
+    assert.deepEqual(resavedEntry.place?.image, image);
     assert.equal(app.services.activity.view(builtinId).state, "active");
 
     app.services.voice.saveVoice(builtinId, { baseUrl: "http://127.0.0.1:1" });

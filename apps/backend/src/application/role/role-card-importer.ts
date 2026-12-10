@@ -1,4 +1,5 @@
 import zlib from "node:zlib";
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { AppError } from "../../domain/errors.js";
 import type { ModelRequest } from "../../domain/model.js";
@@ -130,8 +131,9 @@ function collectAppearanceWarnings(stages: readonly StageCardItem[]): string[] {
   return warnings;
 }
 
-function collectPreviewWarnings(card: NowadaysStageCardSet): string[] {
+function collectPreviewWarnings(card: NowadaysStageCardSet, forStageAppend = false): string[] {
   const warnings = collectAppearanceWarnings(card.stages);
+  if (forStageAppend) return warnings;
   const stagesById = new Map(card.stages.map((stage) => [stage.stageId, stage]));
   const reachable = new Set([card.defaultStageId]);
   for (const stageId of reachable) {
@@ -840,7 +842,7 @@ function inferCharacterAndStageMeta(
   const finalOrder = order ?? fallbackOrder;
   const stageId = fm.stageId ?? `stage_${finalOrder}`;
   if (!charName) {
-    charName = fileName.replace(/\.(?:md|txt)$/iu, "").replace(/[_-]?stage[_-]?\d+$/iu, "").trim() || "角色";
+    charName = fileName.replace(/\.(?:md|markdown|txt)$/iu, "").replace(/[_-]?stage[_-]?\d+$/iu, "").trim() || "角色";
   }
   if (!stageTitle) stageTitle = `阶段 ${finalOrder}`;
   return { charName, stageTitle, order: finalOrder, stageId };
@@ -848,6 +850,7 @@ function inferCharacterAndStageMeta(
 
 function parseMarkdownUnits(
   units: Array<{ fileName: string; text: string }>,
+  forStageAppend: boolean,
 ): RoleCardParsePreview {
   const expanded: Array<{ fileName: string; text: string }> = [];
   for (const unit of units) {
@@ -1030,8 +1033,10 @@ function parseMarkdownUnits(
     if (d.fm.transitions !== undefined) continue;
     const trig = d.triggerText;
     if (!trig) continue;
-    if (i === drafts.length - 1 || declaresCurrentStageTerminal(trig)) {
+    if (declaresCurrentStageTerminal(trig) || (!forStageAppend && i === drafts.length - 1)) {
       d.stage.terminalNote = trig;
+    } else if (forStageAppend) {
+      d.stage.extraSections = [...(d.stage.extraSections ?? []), { title: "流转原文", content: trig }];
     } else {
       d.stage.transitions = [
         {
@@ -1044,7 +1049,9 @@ function parseMarkdownUnits(
 
   const isAnyStructured = drafts.some((d) => d.isStructured);
   const allGreetings = drafts.flatMap((d, idx) =>
-    d.greetings.map((g, gi) => ({ ...g, id: `greet_${idx + 1}_${gi + 1}` })),
+    d.greetings.map((g, gi) => ({
+      ...g, id: forStageAppend ? `md_${stageSourceHash(d.stage.stageId)}_g${gi + 1}` : `greet_${idx + 1}_${gi + 1}`,
+    })),
   );
   const firstMeta = drafts[0]!.meta;
 
@@ -1054,7 +1061,7 @@ function parseMarkdownUnits(
     defaultStageId: drafts[0]!.stage.stageId,
     stages: drafts.map((d) => d.stage),
     greetings: allGreetings,
-  });
+  }, { allowExternalTransitions: forStageAppend });
 
   return {
     detectedFormat: isAnyStructured ? "structured_markdown" : "plain_markdown",
@@ -1063,7 +1070,30 @@ function parseMarkdownUnits(
     worldbooks: [],
     worldbookPreview: null,
     portrait: null,
-    warnings: collectPreviewWarnings(stageCardSet),
+    warnings: collectPreviewWarnings(stageCardSet, forStageAppend),
+  };
+}
+
+function stageSourceHash(value: string): string {
+  return createHash("sha256").update(value).digest("hex").slice(0, 32);
+}
+
+/** 酒馆协议无阶段标识；按保留的阶段内容生成标识，整卡开场白不参与阶段追加。 */
+function prepareTavernStageAppend(preview: RoleCardParsePreview, forStageAppend: boolean): RoleCardParsePreview {
+  if (!forStageAppend) return preview;
+  const card = preview.stageCardSet;
+  const stage = { ...card.stages[0]!, title: card.name };
+  const stageId = `tavern_${stageSourceHash(JSON.stringify(stage))}`;
+  const stageCardSet: NowadaysStageCardSet = {
+    ...card,
+    defaultStageId: stageId,
+    stages: [{ ...stage, stageId }],
+    greetings: [],
+  };
+  return {
+    ...preview, stageCardSet, summaryText: buildStageCardSummaryText(stageCardSet),
+    worldbooks: [], worldbookPreview: null, portrait: null,
+    warnings: collectPreviewWarnings(stageCardSet, true),
   };
 }
 
@@ -1076,6 +1106,7 @@ function parseMarkdownUnits(
  */
 export async function parseRoleCardFiles(
   files: readonly RoleCardUploadFile[],
+  { forStageAppend = false }: { forStageAppend?: boolean } = {},
 ): Promise<RoleCardParsePreview> {
   if (files.length === 0) {
     throw new AppError(400, "ROLE_CARD_EMPTY", "请至少选择一份角色卡文件");
@@ -1099,7 +1130,7 @@ export async function parseRoleCardFiles(
         height: inspected.height,
         dataBase64: file.data.toString("base64"),
       };
-      return parseSillyTavernJsonPayload(rawCard, file.fileName, portrait);
+      return prepareTavernStageAppend(parseSillyTavernJsonPayload(rawCard, file.fileName, portrait), forStageAppend);
     }
 
     const text = normalizeTextInput(file.data.toString("utf8"));
@@ -1116,9 +1147,9 @@ export async function parseRoleCardFiles(
       }
       const record = json as Record<string, unknown>;
       if (record.spec === STAGE_CARD_BUNDLE_SPEC) {
-        const stageCardSet = parseNowadaysStageCardSet(record);
+        const stageCardSet = parseNowadaysStageCardSet(record, { allowExternalTransitions: forStageAppend });
         const worldbooks: Worldbook[] = [];
-        if (record.worldbooks !== undefined) {
+        if (!forStageAppend && record.worldbooks !== undefined) {
           const wbParsed = worldbooksSchema.safeParse(record.worldbooks);
           if (!wbParsed.success) {
             throw new AppError(400, "STAGE_CARD_WORLDBOOK_INVALID", "阶段包附带的世界书格式无效");
@@ -1132,13 +1163,13 @@ export async function parseRoleCardFiles(
           worldbooks,
           worldbookPreview: null,
           portrait: null,
-          warnings: collectPreviewWarnings(stageCardSet),
+          warnings: collectPreviewWarnings(stageCardSet, forStageAppend),
         };
       }
-      return parseSillyTavernJsonPayload(record, file.fileName, null);
+      return prepareTavernStageAppend(parseSillyTavernJsonPayload(record, file.fileName, null), forStageAppend);
     }
 
-    return parseMarkdownUnits([{ fileName: file.fileName, text }]);
+    return parseMarkdownUnits([{ fileName: file.fileName, text }], forStageAppend);
   }
 
   // 多文件批量上传仅支持 Markdown/TXT 阶段组
@@ -1153,7 +1184,7 @@ export async function parseRoleCardFiles(
     }
     return { fileName: file.fileName, text: file.data.toString("utf8") };
   });
-  return parseMarkdownUnits(mdUnits);
+  return parseMarkdownUnits(mdUnits, forStageAppend);
 }
 
 /**

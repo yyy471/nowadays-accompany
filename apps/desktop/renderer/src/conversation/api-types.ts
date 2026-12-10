@@ -80,6 +80,11 @@ export interface MessageView {
   updatedAt: string;
 }
 
+export interface SegmentBackground {
+  category: 'indoor' | 'street' | 'outdoor' | 'cafe' | 'neutral';
+  assetId?: string;
+}
+
 export interface SegmentView {
   segmentId: string;
   messageId: string;
@@ -94,6 +99,7 @@ export interface SegmentView {
   homeAssetId: string | null;
   spriteAssetId: string | null;
   voiceEmotion?: string | null;
+  background?: SegmentBackground;
   annotatedAt: string | null;
   createdAt: string;
 }

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { createPortal } from 'react-dom';
 import { api, ApiError } from '../../../api';
 import { errorText } from '../../../lib/error-text';
-import type { NowadaysStageCardSet, Outfit, RoleDetail } from '../../../types';
+import type { Outfit, RoleDetail } from '../../../types';
 import { Button, Field, Icon, Input, Select, StatusDot, Switch, Textarea, announceLive, readMotionPx, readMotionTime, readMotionValue } from '../../../ui';
 import { AppearancePanel } from '../../appearance/AppearancePanel';
 import { RoleCardImportModal } from '../RoleCardImportModal';
@@ -76,7 +76,8 @@ export function RoleEditor({ roleId, roleCount, active, activity, activityLoadin
   }, [sheetApi.discardToken]);
   const [detailError, setDetailError] = useState('');
   const [detailRead, setDetailRead] = useState(0);
-  const [reimportOpen, setReimportOpen] = useState(false);
+  const [cardImportMode, setCardImportMode] = useState<'reimport' | 'append' | null>(null);
+  const [appendedStageIds, setAppendedStageIds] = useState<string[]>([]);
   const [budgetRead, setBudgetRead] = useState(0);
   const [savedProfile, setSavedProfile] = useState<Draft | undefined>(draft);
   const [saveBusy, setSaveBusy] = useState(false);
@@ -455,6 +456,8 @@ export function RoleEditor({ roleId, roleCount, active, activity, activityLoadin
           payload={draft.payload}
           disabled={saveBusy || write.busy}
           validationError={stageValidationError}
+          needsSavedProfile={dirtyProfile}
+          pendingStageIds={appendedStageIds}
           onChange={(nextPayload, syncedSummaryText) => {
             setStageValidationError('');
             setDraft({
@@ -463,29 +466,22 @@ export function RoleEditor({ roleId, roleCount, active, activity, activityLoadin
               definition: syncedSummaryText || draft.definition,
             });
           }}
-          onOpenReimport={() => setReimportOpen(true)}
-          onExportJson={(cardSet: NowadaysStageCardSet) => {
-            const normalized = normalizeStageCardSetForSave(cardSet, draft.name);
-            const blob = new Blob([JSON.stringify(normalized, null, 2)], { type: 'application/json' });
-            const url = URL.createObjectURL(blob);
-            const link = document.createElement('a');
-            link.href = url;
-            link.download = `${(draft.name || roleId).replace(/[\\/:*?"<>|]/g, '_')}.nowadays-card.json`;
-            link.click();
-            URL.revokeObjectURL(url);
-          }}
+          onOpenReimport={() => setCardImportMode('reimport')}
+          onOpenAppend={() => setCardImportMode('append')}
         />
       )}
       {!draft.isBuiltin && (
         <RoleCardImportModal
-          open={reimportOpen}
-          mode="reimport"
+          open={cardImportMode !== null}
+          mode={cardImportMode ?? 'reimport'}
+          existingCard={readStageCardSetClient(draft.payload)}
+          targetName={draft.name}
           roleId={roleId}
           expectedRevision={draft.revision}
           defaultResourceId={savedChat?.resourceId}
           defaultModelName={savedChat?.modelName ?? undefined}
           resources={resources}
-          onClose={() => setReimportOpen(false)}
+          onClose={() => setCardImportMode(null)}
           onSuccess={result => {
             const nextDraft: Draft = {
               name: result.role.displayName,
@@ -498,6 +494,7 @@ export function RoleEditor({ roleId, roleCount, active, activity, activityLoadin
             setSavedProfile(nextDraft);
             setDraft(nextDraft);
             setProfileErrors({});
+            setAppendedStageIds(ids => result.addedStageIds ? [...new Set([...ids, ...result.addedStageIds])] : []);
             setLookVersion(v => v + 1);
             void onRefresh();
           }}
@@ -516,8 +513,8 @@ export function RoleEditor({ roleId, roleCount, active, activity, activityLoadin
       {loaded.voice && <VoicePanel roleId={roleId} active={active && section === 'models'} serviceRefreshVersion={voiceServiceVersion} serviceEpochs={voiceServiceEpochs} onOpenVoiceSettings={target => sheetApi.requestClose(() => onOpenSettings('model', { modelKind: 'voice', ...(target?.serviceId ? { resourceId: target.serviceId } : {}), ...(target?.createNew ? { newVoiceService: true } : {}) }))} guardWrite={guardAction} pausedWrite={activity?.state !== 'stopped'} onSummaryStatus={setVoiceSummary} onDraftStateChange={setVoiceDraft} onChanged={() => { void onRefresh(); }}/>}
     </div>
     <div hidden={!active || section !== 'ext'} className="config-prose"><header className="config-sec-head"><h2 tabIndex={-1}>扩展</h2></header>
-      <DialoguePresetPanel roleId={roleId} active={active && section === 'ext'} guardWrite={async action => action()} onDraftChange={setPresetDraft}/>
-      <WorldbooksPanel roleId={roleId} active={active && section === 'ext'} pausedWrite={false} guardWrite={async action => action()} onDraftChange={setWorldbookDraft}/>
+      <DialoguePresetPanel roleId={roleId} roleName={draft?.name} active={active && section === 'ext'} guardWrite={async action => action()} onDraftChange={setPresetDraft}/>
+      <WorldbooksPanel roleId={roleId} roleName={draft?.name} active={active && section === 'ext'} pausedWrite={false} guardWrite={async action => action()} onDraftChange={setWorldbookDraft}/>
       {bindingAlert}
       {!firstReadError && (['mcp','skill'] as const).map(kind => <ExtensionRow key={kind} kind={kind} resources={resources.filter(item => item.kind === kind)} draft={extensionDraft} bindings={bindings} loaded={bindingLoaded} busy={bindingBusy || !bindingRevision || !!resourceError} onOpen={trigger => openExtension(kind, trigger)}/>)}
       {bindingNotice && <p role="status">{bindingNotice}</p>}

@@ -649,6 +649,101 @@ test("PNG zTXt/tEXt 角色卡解析、防压缩炸弹、import-card 落库与重
   }
 });
 
+test("追加阶段校验选后图，保留目标角色和现有进度，重复上载与冲突均不改修订", async () => {
+  const appRoot = makeTempRoot("nowadays-append-stage-");
+  const app = createBackendApp(parseBackendConfig(["--app-root", appRoot, "--port", "0"]), {
+    disableMemoryRuntime: true,
+    disablePresetAssistant: true,
+  });
+  const port = await listen(app.server, 0, "127.0.0.1");
+  try {
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const existing = parseNowadaysStageCardSet({
+      spec: STAGE_CARD_BUNDLE_SPEC, name: "林栖", defaultStageId: "stage_1",
+      stages: [
+        { stageId: "stage_1", order: 1, title: "原阶段", profile: "原背景。" },
+        { stageId: "stage_5", order: 5, title: "当前阶段", profile: "已进展。" },
+      ],
+      greetings: [{ id: "greet_1", title: "原开场", content: "欢迎回来。" }],
+    });
+    const { role } = await app.services.roleCards.importNewRole({ stageCardSet: existing });
+    const roleUrl = `/v1/roles/${role.roleId}`;
+    const progression = await httpJson(baseUrl, `${roleUrl}/windows/${role.defaultWindowId}/stage`, "PUT", { stageId: "stage_5" });
+    assert.equal(progression.status, 200);
+    const sceneBefore = app.services.conversation.getWindowSceneState(role.roleId, role.defaultWindowId);
+    const worldbooksBefore = app.services.roles.getWorldbooks(role.roleId);
+    const outfitsBefore = app.services.appearance.list(role.roleId);
+    const markdown = [
+      "---", "stageId: stage_6", "order: 6", "title: 归来", "transitions:",
+      "  - toStageId: stage_5", "    trigger: 来客回到柜台。", "---", "# 林栖", "", "来客带来了寄存的物件。",
+    ].join("\n");
+    const file = { fileName: "stage6.md", data: Buffer.from(markdown) };
+    await assert.rejects(parseRoleCardFiles([file]), /流转目标 stage_5 不存在/u);
+    const form = new FormData();
+    form.append("files", new Blob([markdown]), file.fileName);
+    const parsed = await fetch(`${baseUrl}/v1/role-cards/parse?append=1`, { method: "POST", body: form });
+    assert.equal(parsed.status, 200);
+    const { stageCardSet } = await parsed.json() as { stageCardSet: NowadaysStageCardSet };
+    const append = (source: NowadaysStageCardSet, selectedStageIds: string[], expectedRevision = role.definitionRevision) =>
+      httpJson(baseUrl, `${roleUrl}/stage-card/stages`, "POST", { stageCardSet: source, selectedStageIds, expectedRevision });
+    const missingTarget = {
+      ...stageCardSet,
+      stages: [{ ...stageCardSet.stages[0]!, transitions: [{ toStageId: "stage_7", trigger: "到站。" }] }],
+    };
+    const invalid = await append(missingTarget, ["stage_6"]);
+    assert.equal(invalid.status, 400);
+    assert.match(JSON.stringify(invalid.body), /ROLE_STAGE_TARGET_MISSING/u);
+    assert.equal(app.services.roles.getRole(role.roleId).definitionRevision, role.definitionRevision);
+
+    const added = await append(stageCardSet, ["stage_6"]);
+    assert.equal(added.status, 200, JSON.stringify(added.body));
+    assert.deepEqual((added.body as { stagesWithoutIncoming: string[] }).stagesWithoutIncoming, ["stage_6"]);
+    const updated = app.services.roles.getRole(role.roleId);
+    assert.equal(updated.displayName, role.displayName);
+    const updatedCard = parseNowadaysStageCardSet(updated.definition.payload.stageCardSet);
+    assert.equal(updatedCard.defaultStageId, "stage_1");
+    assert.deepEqual(updatedCard.stages.slice(0, 2), existing.stages);
+    assert.deepEqual(updatedCard.stages[2]?.transitions, [{ toStageId: "stage_5", trigger: "来客回到柜台。" }]);
+    assert.deepEqual(updatedCard.greetings, existing.greetings);
+    const sceneAfter = app.services.conversation.getWindowSceneState(role.roleId, role.defaultWindowId);
+    assert.deepEqual(sceneAfter.state, sceneBefore.state);
+    assert.equal(sceneAfter.version, sceneBefore.version);
+    assert.equal(sceneAfter.lastMessageId, sceneBefore.lastMessageId);
+    assert.deepEqual(sceneAfter.stageCard?.stages.map(stage => stage.stageId), ["stage_1", "stage_5", "stage_6"]);
+    assert.deepEqual(app.services.roles.getWorldbooks(role.roleId), worldbooksBefore);
+    assert.deepEqual(app.services.appearance.list(role.roleId), outfitsBefore);
+
+    const repeated = await append(stageCardSet, ["stage_6"], updated.definitionRevision);
+    assert.equal(repeated.status, 200);
+    assert.deepEqual((repeated.body as { skippedStageIds: string[] }).skippedStageIds, ["stage_6"]);
+    const conflict = await append({ ...stageCardSet, stages: [{ ...stageCardSet.stages[0]!, profile: "其他内容。" }] },
+      ["stage_6"], updated.definitionRevision);
+    assert.equal(conflict.status, 409);
+    assert.match(JSON.stringify(conflict.body), /ROLE_STAGE_ID_CONFLICT/u);
+    const stale = await append(stageCardSet, ["stage_6"]);
+    assert.equal(stale.status, 409);
+    assert.match(JSON.stringify(stale.body), /REVISION_CONFLICT/u);
+    assert.equal(app.services.roles.getRole(role.roleId).definitionRevision, updated.definitionRevision);
+
+    const tavern = (first_mes: string) => parseRoleCardFiles([{
+      fileName: "tavern.json",
+      data: Buffer.from(JSON.stringify({ name: "陌生来客", description: "一位携带信笺的来客。", first_mes })),
+    }], { forStageAppend: true });
+    const tavernCard = (await tavern("外来角色卡的开场白。")).stageCardSet;
+    assert.match(tavernCard.defaultStageId, /^tavern_[a-f0-9]{32}$/u);
+    assert.equal(tavernCard.stages[0]?.title, "陌生来客");
+    assert.deepEqual(tavernCard.greetings, []);
+    assert.deepEqual((await tavern("改动的开场白。")).stageCardSet, tavernCard);
+    const addedTavern = await append(tavernCard, [tavernCard.defaultStageId], updated.definitionRevision);
+    assert.equal(addedTavern.status, 200, JSON.stringify(addedTavern.body));
+    const finalCard = parseNowadaysStageCardSet(app.services.roles.getRole(role.roleId).definition.payload.stageCardSet);
+    assert.deepEqual(finalCard.greetings, existing.greetings);
+    assert.equal(finalCard.stages.at(-1)?.stageId, tavernCard.defaultStageId);
+  } finally {
+    await app.close();
+  }
+});
+
 test("1.B 通用复核器：拒绝后维持原阶段、通过后原子推进且 json_set 保留 previousAttire、支持 chat 模式流转与手动锁定", async () => {
   const appRoot = makeTempRoot("nowadays-phase2-verifier-");
   const warCard = buildWarAdventureCardSet();

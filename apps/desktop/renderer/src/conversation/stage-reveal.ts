@@ -1,12 +1,13 @@
 /**
- * DL-206 揭示闸：把「首句 / 终态直出 / 手动下一句」的文字揭示与差分解码
+ * DL-206 / DL-242 揭示闸：把「首句 / 终态直出 / 手动下一句」的文字揭示与舞台帧解码
  * 绑定到同一次 React 视图提交。
  *
  * 只有目标帧尚未就绪时才短暂等待；超时、坏图或无差分立即放行，由舞台走默认
- * 立绘回退链，并让解码账本记住失败，旧纪元 Promise 无权再补播晚到切换。
+ * 立绘和背景的回退链，并让解码账本记住失败，旧纪元 Promise 无权再补播晚到切换。
  * 闸按会话实例隔离，切角色/窗口/换装时 {@link StageRevealBridge.cancel} 丢弃在途。
  */
 import type { PerfRow } from './history';
+import type { SegmentBackground } from './api-types';
 import type { SessionContext } from './session-types';
 import { spriteForRow } from './window-model';
 import { STAGE_FRAME_DECODE_TIMEOUT_MS, StageFrameGate, loadStageFrame } from './stage-frame';
@@ -49,6 +50,7 @@ export function stageRevealFor(ctx: SessionContext): StageRevealBridge | undefin
 export function createStageRevealBridge(options: {
   gate: StageFrameGate;
   resolveSprite: (assetId: string) => string;
+  resolveBackground?: (background: SegmentBackground) => readonly string[];
   timeoutMs?: number;
   /** 测试注入；缺省使用真实有界解码。 */
   decode?: (gate: StageFrameGate, url: string, timeoutMs: number) => Promise<boolean>;
@@ -59,10 +61,14 @@ export function createStageRevealBridge(options: {
   let activeKey: string | null = null;
   let activeToken = 0;
 
-  const frameUrl = (input: StageRevealRequest): string | null => {
-    if (input.row === null) return null;
+  const frameUrls = (input: StageRevealRequest): string[] => {
+    if (input.row === null) return [];
     const assetId = spriteForRow([...input.rows], input.row);
-    return assetId !== null ? options.resolveSprite(assetId) || null : null;
+    const sprite = assetId === null ? '' : options.resolveSprite(assetId);
+    const background = input.row.channel !== 'phone' && input.row.background
+      ? options.resolveBackground?.(input.row.background) ?? []
+      : [];
+    return [...new Set([sprite, ...background].filter(Boolean))];
   };
 
   return {
@@ -72,17 +78,19 @@ export function createStageRevealBridge(options: {
       const token = ++sequence;
       activeKey = input.key;
       activeToken = token;
-      const url = frameUrl(input);
-      if (url === null || options.gate.isReady(url) || options.gate.hasFailed(url)) {
+      const urls = frameUrls(input).filter(url => !options.gate.isReady(url) && !options.gate.hasFailed(url));
+      if (urls.length === 0) {
         activeKey = null;
         input.run();
         return;
       }
       const epoch = options.gate.currentEpoch();
-      void decode(options.gate, url, timeoutMs).then(ok => {
-        if (token !== activeToken) return;
+      void Promise.all(urls.map(async url => {
+        const ok = await decode(options.gate, url, timeoutMs);
         // 门由别处持有在途解码时，超时/坏图要显式落账，避免其迟到成功在揭示后补播切换。
         if (!ok && options.gate.currentEpoch() === epoch) options.gate.settle(epoch, url, false);
+      })).then(() => {
+        if (token !== activeToken) return;
         activeKey = null;
         input.run();
       });

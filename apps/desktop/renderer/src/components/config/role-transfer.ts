@@ -59,7 +59,7 @@ export function transferRelationMeta(relation: TransferRelation): TransferRelati
     case 'package-ahead':
       return { label: '角色包较新', detail: '角色包里有更新的时间线进度，导入后会补齐这些内容。', tone: 'dirty' };
     case 'local-ahead':
-      return { label: '本机较新', detail: '本机时间线比角色包更新；导入前需要选择保留哪一份进度。', tone: 'dirty' };
+      return { label: '本机较新', detail: '本机时间线比角色包更新，确认后会保留本机进度。', tone: 'dirty' };
     case 'diverged':
       return { label: '时间线已分化', detail: '本机和角色包各自记录了不同的进度，导入前需要选择保留哪一份。', tone: 'error' };
     case 'unknown':

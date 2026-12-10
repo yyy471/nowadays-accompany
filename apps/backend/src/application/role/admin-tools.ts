@@ -2,7 +2,7 @@ import { AppError } from "../../domain/errors.js";
 import type { ExtensionHost } from "../extensions/extension-host.js";
 import { upsertSchema } from "../extensions/extension-files.js";
 import { sceneImageSettingsSchema } from "../../domain/scene-image-settings.js";
-import { putWorldbooksSchema } from "../../domain/worldbook.js";
+import { putWorldbooksSchema, type WorldbookRuntimeSnapshot } from "../../domain/worldbook.js";
 import { z } from "zod";
 import type {
   ConversationTool,
@@ -64,6 +64,14 @@ export interface AdminToolServices {
 }
 
 export const SELF_MODIFICATION_CODE = "SELF_MODIFICATION_VIA_SETTINGS_ONLY";
+
+function editableWorldbooks({ revision, books }: WorldbookRuntimeSnapshot) {
+  return { revision, books: books.map(book => ({ ...book, entries: book.entries.map(({ place, ...entry }) => {
+    if (!place) return entry;
+    const { image: _image, ...metadata } = place;
+    return { ...entry, place: metadata };
+  }) })) };
+}
 
 const STOP_TIMEOUT_MS = 15_000;
 const toolScopeContract = '主角色可先用 app_roles_list 查询普通角色的 roleId，再在工具注册中声明 scope: "selected_roles", roleIds: ["<roleId>"]。名单内普通角色与主角色可用，空名单仅主角色可用，主角色验收使用自己的 roleId。';
@@ -374,7 +382,7 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
           case "wakes":
             return autonomy.listWakes(roleId, limit);
           case "worldbooks":
-            return roles.getWorldbooks(roleId);
+            return editableWorldbooks(roles.getWorldbookRuntime(roleId));
           case "voice": {
             const voice = input.voice;
             if (voice === undefined) {
@@ -773,7 +781,7 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
     ),
     defineTool(
       "app_role_worldbooks_set",
-      "整体替换角色（含主角色自己）的世界书列表，需提供 expectedRevision 防止并发覆盖，热生效无需停机。",
+      "整体替换角色（含主角色自己）的世界书列表，需提供 expectedRevision 防止并发覆盖。同一条目的地点配图由桌面维护，提交条目时可省去 image。",
       {
         type: "object",
         properties: {
@@ -807,11 +815,16 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
               .join("；")}`,
           );
         }
-        return roles.putWorldbooks(
+        if (parsed.data.books.some(book => book.entries.some(entry => entry.place?.image !== undefined))) {
+          return badArguments("地点配图由桌面维护，请省略 image 字段");
+        }
+        roles.putWorldbooks(
           roleId,
           parsed.data.expectedRevision,
           parsed.data.books,
+          { preservePlaces: true },
         );
+        return editableWorldbooks(roles.getWorldbookRuntime(roleId));
       },
       undefined,
       (args) => {

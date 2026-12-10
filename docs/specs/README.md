@@ -16,6 +16,10 @@
 | 后端运行、API 与数据布局 | [后端使用与运行说明](../../apps/backend/README.md) | Node 24 环境、CLI/HTTP/SSE 入口、语音/生图接口概要与 `accept:offline` 验收 |
 | 产品方向与持续决策 | [持续决策记录](../digital-life-direction-decisions.md) | 已确认的产品需求与边界，按稳定的 `DL` 编号查阅 |
 
+## 角色文件导入与导出
+
+角色模块导出、多入口导入、预检与确认的接口和验收见[开发接入说明](./role-materials.md)。用户操作和文件契约见[项目手册](../handbook/README.md)。
+
 ## 提炼完成说明
 
 原按 [文档组织优化方案](../archive/07-documentation/documentation-optimization-plan.md#4-现行开发契约的提炼方法) 规划的四个领域专项均已提炼为本目录独立 Living Spec（角色配置与活动守卫 · 对话演出与过场图 · TTS 与生图服务接入 · 存储、记忆与自主执行）。`archive/` 中保留原文的历史契约文件已补充顶部「现行规范入口」指针，后续工程变更优先同步对应 Living Spec 与 [当前状态看板](../STATUS.md)。

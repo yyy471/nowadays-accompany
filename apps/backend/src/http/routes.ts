@@ -55,6 +55,7 @@ import type {
   RoleCardService,
 } from "../application/role/role-card-service.js";
 import type { RoleCardUploadFile } from "../application/role/role-card-importer.js";
+import { appendRoleStagesSchema } from "../application/role/role-stage-append.js";
 import type { SceneImageService } from "../application/media/scene-image-service.js";
 import type { ImageServiceService } from "../application/media/image-service.js";
 import type { SceneImageSettingsService } from "../application/media/scene-image-settings.js";
@@ -133,7 +134,9 @@ import {
   parseImportedWorldbook,
   parseWorldbookImportBodySchema,
   putWorldbooksSchema,
+  worldbookImageIdSchema,
 } from "../domain/worldbook.js";
+import { validateWorldbookImages } from "../application/media/worldbook-images.js";
 import { engineeringSettingsUpdate, type EngineeringPool } from "../mcp/engineering-pool.js";
 
 import type { MediaMaintenance } from '../application/media/media-maintenance.js';
@@ -324,7 +327,9 @@ export function registerApiRoutes(
       parseWorldbookImportBodySchema,
       await readJsonBody(request, 24 * 1024 * 1024),
     );
-    return { status: 200, body: parseImportedWorldbook(body) };
+    const parsed = parseImportedWorldbook(body);
+    if (parsed.book) await validateWorldbookImages([parsed.book]);
+    return { status: 200, body: parsed };
   });
   router.add("GET", "/v1/roles/:roleId/worldbooks", ({ params }) => ({
     status: 200, body: services.roles.getWorldbooks(params.roleId ?? ""),
@@ -332,7 +337,16 @@ export function registerApiRoutes(
   router.add("PUT", "/v1/roles/:roleId/worldbooks", async ({ params, request }) => {
     // 放开每本条目数限制后继续沿用 24 MiB 请求上限，避免大书保存被截断。
     const { expectedRevision, books } = parseBody(putWorldbooksSchema, await readJsonBody(request, 24 * 1024 * 1024));
+    await validateWorldbookImages(books);
     return { status: 200, body: services.roles.putWorldbooks(params.roleId ?? "", expectedRevision, books) };
+  });
+  router.add("GET", "/v1/roles/:roleId/worldbook-images/:imageId", ({ params, response }) => {
+    const id = worldbookImageIdSchema.safeParse(params.imageId);
+    if (!id.success) throw new HttpError(404, "WORLDBOOK_IMAGE_NOT_FOUND", "世界书配图不存在");
+    const image = services.roles.getWorldbookImage(params.roleId ?? "", id.data);
+    response.setHeader("x-content-type-options", "nosniff");
+    return { status: 200, contentType: image.mediaType, cacheControl: "private, max-age=31536000, immutable",
+      body: Buffer.from(image.data, "base64") };
   });
   router.add("GET", "/v1/roles/:roleId/worldbooks/usage", ({ params, url }) => {
     const executionId = url.searchParams.get("executionId")?.trim();
@@ -346,9 +360,9 @@ export function registerApiRoutes(
     body: { status: "ok", version },
   }));
 
-  router.add("POST", "/v1/role-cards/parse", async ({ request }): Promise<JsonResponse> => {
+  router.add("POST", "/v1/role-cards/parse", async ({ request, url }): Promise<JsonResponse> => {
     const files = await readRoleCardParseFiles(request);
-    return { status: 200, body: await services.roleCards.parseFiles(files) };
+    return { status: 200, body: await services.roleCards.parseFiles(files, { forStageAppend: url.searchParams.get("append") === "1" }) };
   });
 
   router.add("POST", "/v1/role-cards/assist-normalize", async ({ request, response }): Promise<JsonResponse> => {
@@ -382,6 +396,11 @@ export function registerApiRoutes(
       status: 200,
       body: await services.roleCards.reimportExistingRole(params.roleId ?? "", commitInput),
     };
+  });
+
+  router.add("POST", "/v1/roles/:roleId/stage-card/stages", async ({ request, params }): Promise<JsonResponse> => {
+    const body = parseBody(appendRoleStagesSchema, await readJsonBody(request, 4 * 1024 * 1024));
+    return { status: 200, body: services.roleCards.appendExistingRoleStages(params.roleId ?? "", body) };
   });
 
   router.add("GET", "/v1/roles", (): JsonResponse => ({

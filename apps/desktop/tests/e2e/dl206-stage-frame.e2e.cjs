@@ -26,8 +26,8 @@ const date = "2026-11-30T10:00:00.000Z";
 
 const SEGMENTS = [
   { segmentId: "seg-1", ordinal: 0, text: "“你听，雨停了。”", kind: "speech", spriteAssetId: "sprite-one", homeAssetId: null, startOffset: 0 },
-  { segmentId: "seg-2", ordinal: 1, text: "她推开窗，院子里传来鸟鸣。", kind: "narration", spriteAssetId: "sprite-two", homeAssetId: null, startOffset: 20 },
-  { segmentId: "seg-3", ordinal: 2, text: "“等天亮，我们一起出去走走吧。”", kind: "speech", spriteAssetId: "sprite-three", homeAssetId: "home-fallback", startOffset: 40 },
+  { segmentId: "seg-2", ordinal: 1, text: "她走上街道，沿街传来鸟鸣。", kind: "narration", spriteAssetId: "sprite-two", homeAssetId: null, startOffset: 20, background: { category: "street" } },
+  { segmentId: "seg-3", ordinal: 2, text: "“我们到咖啡馆了，进来坐吧。”", kind: "speech", spriteAssetId: "sprite-three", homeAssetId: "home-fallback", startOffset: 40, background: { category: "cafe", assetId: "place-cafe" } },
 ].map((segment) => ({
   ...segment,
   messageId: REPLY_ID,
@@ -86,6 +86,7 @@ const windowView = {
   createdAt: date,
   updatedAt: date,
 };
+const otherWindow = { ...windowView, windowId: "other-window", kind: "custom" };
 
 // 首次 HTTP 响应需要测试放行的差分素材；后续同址请求（<img> 元素）立即返回。
 // sprite-two 由夹具在短窗口内自动放行（100ms < 200ms 门限），让“已就绪但尚未推进”
@@ -224,6 +225,8 @@ async function handlePost(req, res, pathname) {
 
 async function route(req, res) {
   const pathname = new URL(req.url, "http://127.0.0.1").pathname;
+  if (pathname === `/v1/roles/${ROLE_ID}/worldbook-images/place-cafe`) return servePng(res);
+  if (pathname === `/v1/roles/${ROLE_ID}/worldbook-images/missing-place`) return json(res, { error: "not-found" }, 404);
   if (req.method === "POST") return handlePost(req, res, pathname);
   if (pathname === "/v1/health") return json(res, { status: "ok" });
   if (pathname === "/v1/roles") return json(res, { items: [role] });
@@ -237,7 +240,7 @@ async function route(req, res) {
   if (pathname === `/v1/roles/${ROLE_ID}/state`) return json(res, { state: { outfitId: OUTFIT_ID }, stateVersion: 1, updatedAt: date });
   if (pathname === `/v1/roles/${ROLE_ID}/appearance/outfits`) return json(res, { items: [outfit] });
   if (pathname === `/v1/roles/${ROLE_ID}/voice`) return json(res, { voice: null });
-  if (pathname === `/v1/roles/${ROLE_ID}/windows`) return json(res, { items: [windowView] });
+  if (pathname === `/v1/roles/${ROLE_ID}/windows`) return json(res, { items: [windowView, otherWindow] });
   if (pathname === `/v1/roles/${ROLE_ID}/tasks`) return json(res, { items: [] });
   if (pathname === `/v1/roles/${ROLE_ID}/autonomy/wakes`) return json(res, { items: [] });
   if (pathname === `/v1/roles/${ROLE_ID}/autonomy/activities`) return json(res, { items: [] });
@@ -246,6 +249,17 @@ async function route(req, res) {
   if (pathname === `/v1/roles/${ROLE_ID}/windows/${WINDOW_ID}/messages`) {
     if (holdInitialSnapshot) { initialSnapshotResponse = res; return; }
     return json(res, messagePage());
+  }
+  if (pathname === `/v1/roles/${ROLE_ID}/windows/${otherWindow.windowId}/messages`) {
+    const messageId = "other-reply";
+    const text = "这里是户外的另一段对话。";
+    return json(res, {
+      ...messagePage(),
+      items: [{ messageId, windowId: otherWindow.windowId, sender: "assistant", content: text,
+        status: "completed", sourcePlatform: "nowadays", sequence: 1, createdAt: date, updatedAt: date }],
+      segments: [{ ...SEGMENTS[1], messageId, segmentId: "other-segment", ordinal: 0, startOffset: 0,
+        spriteAssetId: null, text, background: { category: "outdoor", assetId: "missing-place" } }],
+    });
   }
   const asset = new RegExp(`^/v1/roles/${ROLE_ID}/appearance/assets/([^/]+)$`).exec(pathname);
   if (asset) return handleImage(decodeURIComponent(asset[1]), res);
@@ -307,6 +321,9 @@ const RECORDER = `(() => {
     const image = document.querySelector('.dialogue-character img.active')
       ?? document.querySelector('.dialogue-character img');
     const src = image?.getAttribute('src') || '';
+    const background = document.querySelector('.dialogue-background')?.dataset.backgroundCategory || '';
+    const plate = [...document.querySelectorAll('[data-location-background] img.active')].at(-1);
+    const plateSrc = plate?.complete && plate.naturalWidth > 0 ? plate.getAttribute('src') : '';
     const complete = image ? image.complete : false;
     const naturalWidth = image ? image.naturalWidth : 0;
     const signature = JSON.stringify([
@@ -314,10 +331,12 @@ const RECORDER = `(() => {
       src,
       complete,
       naturalWidth,
+      background,
+      plateSrc,
     ]);
     if (signature !== lastSignature) {
       lastSignature = signature;
-      state.frames.push({ at: performance.now(), texts, src, complete, naturalWidth });
+      state.frames.push({ at: performance.now(), texts, src, complete, naturalWidth, background, plateSrc });
     }
   };
   snapshot();
@@ -424,7 +443,7 @@ async function main() {
       await requireImageRequest("sprite-three", "第三句差分");
       emit({
         type: "scene_image_task", taskId: "scene-1", messageId: REPLY_ID, status: "succeeded", trigger: "auto",
-        layerMode: "full_scene", startSegmentId: SEGMENTS[0].segmentId, endSegmentId: SEGMENTS[2].segmentId,
+        layerMode: "full_scene", startSegmentId: SEGMENTS[0].segmentId, endSegmentId: SEGMENTS[1].segmentId,
         result: { assetId: "scene-preview" },
       });
       const expand = "document.querySelector('.dialogue-scene-actions button[aria-label=\"展开画面\"]')";
@@ -587,6 +606,14 @@ async function main() {
       const third = firstFrameWith(SEGMENTS[2].text);
       assert.ok(third, "应记录到第三句出现的第一帧");
       assert.match(String(third.src), /home-fallback/, "第三句超时后应使用默认立绘");
+      assert.deepEqual([first.background, second.background, third.background], ['', 'street', 'cafe'],
+        "三句首次揭示时应依次显示默认、街道和咖啡馆背景");
+      assert.match(second.plateSrc, /street/i, "读到街道首句时实际背景图片已加载");
+      assert.match(third.plateSrc, /worldbook-images\/place-cafe/,
+        `读到咖啡馆首句时实际显示专属背景：${JSON.stringify(frames.filter(frame => frame.background === 'cafe').slice(0, 5))}`);
+      assert.equal(frames.some(frame => frame.background === 'street' &&
+        !frame.texts.some(row => row.text.includes(SEGMENTS[1].text))), false, "停留在首句期间不能提前换到街道");
+      await wait("Array.from(document.querySelectorAll('.dialogue-background img')).some(img => img.src.includes('place-cafe') && img.complete && img.naturalWidth > 0)", "离开过场图区间后显示咖啡馆专属图片");
       const leakedNext = frames.filter((frame) => String(frame.src).includes("sprite-two")
         && !(frame.texts ?? []).some((row) => String(row.text).includes(SEGMENTS[1].text)));
       assert.equal(leakedNext.length, 0, "预热帧不得被当作当前帧提前展示");
@@ -609,6 +636,19 @@ async function main() {
       const screenshot = await cmd("Page.captureScreenshot", { format: "png" });
       fs.mkdirSync(testResultsDir, { recursive: true });
       fs.writeFileSync(path.join(testResultsDir, "story-dialogue-preview.png"), Buffer.from(screenshot.data, "base64"));
+
+      const cafeRemains = "[...document.querySelectorAll('[data-location-background] img.active')].at(-1)?.getAttribute('src')?.endsWith('/place-cafe') === true";
+      await ev("document.querySelector('.dialogue-phone-trigger button').click()");
+      await wait("!!document.querySelector('.dialogue-phone[role=dialog]')", "打开手机");
+      assert.equal(await ev(cafeRemains), true, "手机打开期间冻结咖啡馆专属背景");
+      await cmd("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape" });
+      await cmd("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape" });
+      await wait("!document.querySelector('.dialogue-phone[role=dialog]')", "关闭手机");
+      await ev("document.querySelector('.dialogue-history-button').click()");
+      await wait("!!document.querySelector('.dialogue-history-close')?.closest('[data-open]')", "打开历史回看");
+      assert.equal(await ev(cafeRemains), true, "回看期间冻结咖啡馆专属背景");
+      await ev("document.querySelector('.dialogue-history-close').click()");
+      await wait("!document.querySelector('.dialogue-history-close')?.closest('[data-open]')", "关闭历史回看");
 
       await ev("[...document.querySelectorAll('.ui-dock-item')].find(item => item.textContent.includes('桌面')).click()");
       await wait("document.querySelector('.studio-shell')?.dataset.page === 'home'", "离开对话");
@@ -633,6 +673,13 @@ async function main() {
       initialSceneResponse.writeHead(200, { 'content-type': 'image/png' });
       initialSceneResponse.end(scenePng);
       await wait("!!document.querySelector('.dialogue-stage[data-full-scene-ready] img[src$=cold-scene]')", "首屏显示已有成图");
+
+      await ev("document.querySelector('.dialogue-window-switch button').click()");
+      await wait("!![...document.querySelectorAll('[role=menuitemradio]')].find(item => item.textContent.includes('页面窗口 2'))", "找到另一个现场窗口");
+      await ev("[...document.querySelectorAll('[role=menuitemradio]')].find(item => item.textContent.includes('页面窗口 2')).click()");
+      await wait(visibleExpression("这里是户外的另一段对话。"), "打开另一窗口");
+      await wait("[...document.querySelectorAll('[data-location-background][data-background-category=outdoor] img.active')].some(img => img.src.includes('/outdoor-') && img.complete && img.naturalWidth > 0)", "专属图损坏时使用户外通用背景");
+      assert.equal(await ev(cafeRemains), false, "另一个窗口不会沿用咖啡馆背景");
 
       console.log(JSON.stringify({
         segments: SEGMENTS.length,

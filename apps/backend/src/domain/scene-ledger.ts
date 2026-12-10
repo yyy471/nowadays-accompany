@@ -8,6 +8,7 @@
  */
 
 import { z } from "zod";
+import { sceneBackgroundCategorySchema } from "./scene-background.js";
 import {
   BUILTIN_SCENE_GROUP_KEYS,
   type BuiltinSceneGroupKey,
@@ -73,6 +74,7 @@ const timeAndSceneSchema = z.object({
   storyTime: textField(TEXT_LIMITS.storyTime),
   location: textField(TEXT_LIMITS.location),
   subLocation: textField(TEXT_LIMITS.subLocation),
+  backgroundCategory: sceneBackgroundCategorySchema.optional(),
   fixedAppearance: textField(TEXT_LIMITS.fixedAppearance),
   weather: textField(TEXT_LIMITS.weather),
   lightingAndEnv: textField(TEXT_LIMITS.lightingAndEnv),
@@ -228,6 +230,7 @@ const timeAndScenePatchSchema = z.object({
   storyTime: text(TEXT_LIMITS.storyTime).optional(),
   location: text(TEXT_LIMITS.location).optional(),
   subLocation: text(TEXT_LIMITS.subLocation).optional(),
+  backgroundCategory: sceneBackgroundCategorySchema.optional(),
   fixedAppearance: text(TEXT_LIMITS.fixedAppearance).optional(),
   weather: text(TEXT_LIMITS.weather).optional(),
   lightingAndEnv: text(TEXT_LIMITS.lightingAndEnv).optional(),
@@ -734,7 +737,13 @@ export function mergeSceneLedgerPatch(
   };
 
   if (allowGroup("time_and_scene") && patch.timeAndScene !== undefined) {
-    mergeDefined(next.timeAndScene, patch.timeAndScene);
+    const scene = next.timeAndScene;
+    const { location, subLocation, backgroundCategory } = patch.timeAndScene;
+    if (backgroundCategory === undefined && ((location !== undefined && location !== scene.location) ||
+        (subLocation !== undefined && subLocation !== scene.subLocation))) {
+      delete scene.backgroundCategory;
+    }
+    mergeDefined(scene, patch.timeAndScene);
   }
   if (allowGroup("present_and_spatial")) {
     if (patch.contactPresence !== undefined) next.contactPresence = patch.contactPresence;

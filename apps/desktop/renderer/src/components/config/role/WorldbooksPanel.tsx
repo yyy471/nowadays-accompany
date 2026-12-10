@@ -4,23 +4,28 @@ import { errorText } from '../../../lib/error-text';
 import { Button, Field, Input, Modal, SearchInput, Select, Switch, Textarea } from '../../../ui';
 import type { ConfigDraftState } from '../../config-draft';
 import { MediaGroup, MediaStateRow, RoleSaveActions, SheetHost } from '../MediaSheet';
+import { RoleModuleImportModal } from '../RoleModuleImportModal';
 import { ServiceRow } from '../ServiceParts';
 import { useSheet } from '../sheet/sheet-context';
 import {
   entryKeywordsSummary,
   filterWorldbookEntries,
   previewEntryContent,
+  PLACE_CATEGORY_LABELS,
+  PLACE_IMAGE_BYTES_MAX,
+  PLACE_IMAGE_TYPES,
   sanitizeWorldbookDraftForSave,
   sanitizeWorldbookEntry,
-  serializeWorldbookExport,
   summarizeWorldbook,
   WORLDBOOK_BOOKS_MAX,
   WORLDBOOK_CONTENT_MAX,
   WORLDBOOK_TITLE_MAX,
   worldbookEntryIssues,
-  worldbookExportFileName,
   worldbookFieldError,
   worldbookIssues,
+  worldbookImageLimitError,
+  type PlaceCategory,
+  type WorldbookPlace,
   type WorldbookBook as Book,
   type WorldbookEntry as Entry,
   type WorldbookEntryFilter,
@@ -47,6 +52,8 @@ type EntryModalState = {
   bookId: string;
   draft: Entry;
   keywordsText: string;
+  imageRequest?: symbol;
+  imageError?: string;
   isNew: boolean;
   showErrors: boolean;
   source: HTMLElement | null;
@@ -54,6 +61,7 @@ type EntryModalState = {
 
 type Props = {
   roleId: string;
+  roleName?: string;
   active: boolean;
   pausedWrite: boolean;
   guardWrite: <T,>(action: () => Promise<T>, verb: string, announceSuccess?: boolean) => Promise<T>;
@@ -71,9 +79,10 @@ function focusFirstInvalid(selector: string): void {
   }));
 }
 
-export function WorldbooksPanel({ roleId, active, pausedWrite, guardWrite, onDraftChange }: Props) {
+export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWrite, onDraftChange }: Props) {
   const sheet = useSheet();
   const fileInput = useRef<HTMLInputElement>(null);
+  const placeImageInput = useRef<HTMLInputElement>(null);
   const [saved, setSaved] = useState<Collection | null>(null);
   const [draft, setDraft] = useState<Book[]>([]);
   const [bookId, selectBook] = useState('');
@@ -90,6 +99,7 @@ export function WorldbooksPanel({ roleId, active, pausedWrite, guardWrite, onDra
   const [conflict, setConflict] = useState(false);
   const [busy, setBusy] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [moduleImport, setModuleImport] = useState(false);
   // DL-205：显式提交后才在具体字段内标错；底栏只留通用汇总。
   const [showErrors, setShowErrors] = useState(false);
   const saving = useRef(false);
@@ -230,7 +240,7 @@ export function WorldbooksPanel({ roleId, active, pausedWrite, guardWrite, onDra
     entryModal?.showErrors ? worldbookFieldError(modalIssues, entryModal.bookId, entryModal.draft.id, field) : undefined;
 
   const commitEntryModal = () => {
-    if (!entryModal || busy) return;
+    if (!entryModal || busy || entryModal.imageRequest) return;
     const candidate: Entry = {
       ...entryModal.draft,
       keywords: entryModal.keywordsText.split('\n'),
@@ -348,25 +358,14 @@ export function WorldbooksPanel({ roleId, active, pausedWrite, guardWrite, onDra
     }
   };
 
-  const exportBookJson = (targetBook: Book) => {
-    const fileName = worldbookExportFileName(targetBook.name);
-    const jsonText = serializeWorldbookExport(targetBook);
-    const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = fileName;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
-    setWriteError('');
-    setNotice(`已导出「${fileName}」（${targetBook.entries.length} 条）。`);
-  };
-
   const save = async () => {
     if (!saved || !count || conflict || saving.current) return;
     if (issues.length > 0) { revealFirstIssue(); return; }
+    const imageLimitError = worldbookImageLimitError(draft);
+    if (imageLimitError) {
+      setWriteError(imageLimitError);
+      return;
+    }
     saving.current = true;
     setBusy(true);
     setWriteError('');
@@ -398,6 +397,34 @@ export function WorldbooksPanel({ roleId, active, pausedWrite, guardWrite, onDra
   );
   const visibleEntries = filteredEntries.slice(0, visibleLimit);
 
+  const readPlaceImage = (file: File) => {
+    if (!PLACE_IMAGE_TYPES.split(',').includes(file.type) || file.size === 0 || file.size > PLACE_IMAGE_BYTES_MAX) {
+      setEntryModal(prev => prev ? { ...prev, imageRequest: undefined, imageError: '请选择不超过 2 MiB 的 PNG、JPEG 或 WebP 图片。' } : prev);
+      return;
+    }
+    const request = Symbol();
+    setEntryModal(prev => prev ? { ...prev, imageRequest: request, imageError: undefined } : prev);
+    const reader = new FileReader();
+    const finish = (data?: string) => setEntryModal(prev => {
+      if (!prev || prev.imageRequest !== request || !prev.draft.place) return prev;
+      if (data === undefined) return { ...prev, imageRequest: undefined, imageError: '无法读取图片，请重新选择。' };
+      return {
+        ...prev,
+        imageRequest: undefined,
+        draft: { ...prev.draft, place: { ...prev.draft.place, image: { mediaType: file.type, data } } },
+      };
+    });
+    reader.onerror = () => finish();
+    reader.onload = () => {
+      const url = String(reader.result);
+      const image = new Image();
+      image.onload = () => finish(url.slice(url.indexOf(',') + 1));
+      image.onerror = () => finish();
+      image.src = url;
+    };
+    reader.readAsDataURL(file);
+  };
+
   const renderEntryModal = () => {
     if (!entryModal) return null;
     const modalBook = draft.find(item => item.id === entryModal.bookId);
@@ -408,6 +435,11 @@ export function WorldbooksPanel({ roleId, active, pausedWrite, guardWrite, onDra
       : entryModal.draft.title.trim() || '编辑世界书条目';
     const updateModalDraft = (update: Partial<Entry>) =>
       setEntryModal(prev => prev ? { ...prev, draft: { ...prev.draft, ...update } } : prev);
+    const place = entryModal.draft.place;
+    const updatePlace = (update: Partial<WorldbookPlace>) =>
+      setEntryModal(prev => prev?.draft.place ? {
+        ...prev, draft: { ...prev.draft, place: { ...prev.draft.place, ...update } },
+      } : prev);
 
     return (
       <Modal
@@ -480,6 +512,43 @@ export function WorldbooksPanel({ roleId, active, pausedWrite, guardWrite, onDra
               />
             </div>
           </div>
+          <div className="config-worldbook-modal-switch">
+            <span>设为地点条目</span>
+            <Switch label="设为地点条目" checked={Boolean(place)} disabled={busy}
+              onCheckedChange={checked => setEntryModal(prev => prev ? {
+                ...prev, imageRequest: undefined, imageError: undefined,
+                draft: { ...prev.draft, place: checked ? {} : undefined },
+              } : prev)} />
+          </div>
+          {place && <>
+            <Field label="地点别名" error={modalFieldError('aliases')}
+              hint="每行一个，填写与条目标题指向同一处的名称。">
+              <Textarea rows={2} value={place.aliases?.join('\n') ?? ''} disabled={busy}
+                onChange={event => updatePlace({ aliases: event.target.value.split('\n') })} />
+            </Field>
+            <Field label="通用背景类别">
+              <Select value={place.category ?? ''} disabled={busy}
+                onChange={event => updatePlace({ category: (event.target.value || undefined) as PlaceCategory | undefined })}>
+                <option value="">按场景类别</option>
+                {Object.entries(PLACE_CATEGORY_LABELS).map(([category, label]) => <option key={category} value={category}>{label}</option>)}
+              </Select>
+            </Field>
+            <Field label="地点背景图" hint="PNG、JPEG 或 WebP，单张最多 2 MiB。" error={entryModal.imageError}>
+              {place.image && <img className="config-worldbook-place-preview" alt="地点背景图预览"
+                src={`data:${place.image.mediaType};base64,${place.image.data}`} />}
+              <div className="config-actions">
+                <input ref={placeImageInput} hidden type="file" accept={PLACE_IMAGE_TYPES} onChange={event => {
+                  const file = event.target.files?.[0];
+                  event.target.value = '';
+                  if (file) readPlaceImage(file);
+                }} />
+                <Button size="sm" busy={Boolean(entryModal.imageRequest)} disabled={busy}
+                  onClick={() => placeImageInput.current?.click()}>{place.image ? '更换图片' : '选择图片'}</Button>
+                {place.image && <Button size="sm" variant="ghost" disabled={busy || Boolean(entryModal.imageRequest)}
+                  onClick={() => updatePlace({ image: undefined })}>移除图片</Button>}
+              </div>
+            </Field>
+          </>}
         </div>
         <footer className="ui-dialog-actions config-worldbook-modal-actions">
           {!entryModal.isNew && (
@@ -491,7 +560,7 @@ export function WorldbooksPanel({ roleId, active, pausedWrite, guardWrite, onDra
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEntryModal(null)}>
               取消
             </Button>
-            <Button size="sm" variant="primary" disabled={busy} onClick={commitEntryModal}>
+            <Button size="sm" variant="primary" disabled={busy || Boolean(entryModal.imageRequest)} onClick={commitEntryModal}>
               确定
             </Button>
           </div>
@@ -531,13 +600,17 @@ export function WorldbooksPanel({ roleId, active, pausedWrite, guardWrite, onDra
       {() => <>
         <MediaGroup title="角色世界书">
           <div className="config-actions">
+            <Button size="sm" disabled={busy || importing || count > 0} onClick={() => setModuleImport(true)}>
+              导入世界书
+            </Button>
             <Button size="sm" busy={importing} disabled={busy || draft.length >= WORLDBOOK_BOOKS_MAX} onClick={() => fileInput.current?.click()}>
-              导入 JSON
+              载入 JSON 到草稿
             </Button>
             <Button size="sm" disabled={busy || draft.length >= WORLDBOOK_BOOKS_MAX} onClick={addBook}>
               新建世界书
             </Button>
           </div>
+          {count > 0 && <p className="config-sheet-note">请先保存或放弃草稿，再导入世界书。</p>}
           <p className="config-sheet-note">仅对当前角色生效；点击下方条目行可弹出查看并编辑正文详情。</p>
           <input
             ref={fileInput}
@@ -578,7 +651,7 @@ export function WorldbooksPanel({ roleId, active, pausedWrite, guardWrite, onDra
           )}
 
           {draft.length === 0 ? (
-            <p className="config-sheet-note">尚未添加世界书，点击「导入 JSON」或「新建世界书」开始。</p>
+            <p className="config-sheet-note">尚未添加世界书，点击「导入世界书」或「新建世界书」开始。</p>
           ) : (
             <div className="config-toggle-list config-worldbook-books">
               {draft.map((item, index) => {
@@ -624,9 +697,6 @@ export function WorldbooksPanel({ roleId, active, pausedWrite, guardWrite, onDra
                 />
               </Field>
               <div className="config-actions">
-                <Button size="sm" disabled={busy} onClick={() => exportBookJson(book)}>
-                  导出 JSON
-                </Button>
                 <Button size="sm" variant="danger" disabled={busy} onClick={() => removeBook(book.id)}>
                   移除这本书
                 </Button>
@@ -729,5 +799,22 @@ export function WorldbooksPanel({ roleId, active, pausedWrite, guardWrite, onDra
         {renderEntryModal()}
       </>}
     </SheetHost>
+    {moduleImport && sheet.sheet?.id === 'worldbooks' && <RoleModuleImportModal key={roleId} entry="worldbooks"
+      role={{ roleId, displayName: roleName ?? '' }} onClose={() => setModuleImport(false)}
+      confirmWrite={action => guardWrite(action, '导入世界书', false)}
+      onImported={async () => {
+        try {
+          const latest = await api<Collection>(path);
+          resetLocalViewState();
+          setSaved(latest);
+          setDraft(latest.books);
+          selectBook(latest.books.find(item => item.id === bookId)?.id ?? latest.books[0]?.id ?? '');
+          setConflict(false);
+          setNotice('已导入世界书');
+        } catch (error) {
+          setConflict(true);
+          setWriteError(errorText(error));
+        }
+      }}/>}
   </>;
 }

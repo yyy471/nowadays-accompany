@@ -243,6 +243,14 @@ async function run() {
   await until(() => ev("document.querySelector('.role-card-import-modal [role=alert]')?.innerText.includes('stage2_fix.md')"), 'duplicate-stage-id-error');
   await click("document.querySelector('.role-card-import-modal button[aria-label=\"移除 stage2_fix.md\"]')");
   await until(() => ev("document.querySelector('.role-card-import-modal')?.innerText.includes('共 2 个阶段')"), 'preview-2-stages');
+  const previewPane = '.role-card-import-modal .stage-card-preview';
+  await click(`[...document.querySelectorAll('${previewPane} summary')].find(node => node.textContent.includes('示范对白'))`);
+  assert.match(await ev(`${element(previewPane)}.innerText`), /这本书借我看看/);
+  await click(`document.querySelectorAll('${previewPane} [aria-label="查看阶段"] button')[1]`);
+  await until(() => ev(`document.querySelectorAll('${previewPane} [aria-label="查看阶段"] button')[1].getAttribute('aria-pressed') === 'true'`), '切换预览阶段');
+  await click(`[...document.querySelectorAll('${previewPane} summary')].find(node => node.textContent.includes('开场白'))`);
+  assert.match(await ev(`${element(previewPane)}.innerText`), /门锁咔哒一声落定/);
+  assert.doesNotMatch(await ev(`${element(previewPane)}.innerText`), /这本书借我看看/);
 
   // 点击 AI 辅助结构化整理 -> 验证整理前后对比与「初见（AI整理）」-> 撤销 AI 整理 -> 再次整理后创建角色
   await click(button('使用 AI 辅助结构化整理', '.role-card-import-modal'));
@@ -271,7 +279,7 @@ async function run() {
   const detectiveBooks = await request(`/v1/roles/${detectiveRole.roleId}/worldbooks`);
   assert.equal(detectiveBooks.books.reduce((n, b) => n + b.entries.length, 0), 2, 'PNG 内嵌世界书 2 条条目须同步落库');
 
-  // 2. 切到角色配置 -> 验证 StageCardEditorSection、流转 trigger/exclude 编辑、JSON 导出与保存
+  // 2. 切到角色配置 -> 验证 StageCardEditorSection、流转 trigger/exclude 编辑、保存与统一导出
   await ev("document.querySelector('.ui-menu-trigger').click()");
   await until(() => ev("[...document.querySelectorAll('.ui-menu-item')].some(x=>x.textContent.includes('角色配置'))"), 'menu-role-config');
   await ev("[...document.querySelectorAll('.ui-menu-item')].find(x=>x.textContent.includes('角色配置')).click()");
@@ -282,34 +290,18 @@ async function run() {
   await ev(setValue(element(`${editor} .config-stage-subitem textarea`), '在雨夜归还失踪的蓝皮手抄本并说出暗语'));
   await ev(setValue(element(`${editor} .config-stage-subitem input`), '仅嘴上提及手抄本或拒不出示实物'));
 
-  await ev(`(() => {
-    window.__exportedCardTexts = [];
-    window.__origCreateObjectURL = URL.createObjectURL;
-    window.__origRevokeObjectURL = URL.revokeObjectURL;
-    window.__origAnchorClick = HTMLAnchorElement.prototype.click;
-    URL.createObjectURL = (blob) => {
-      blob.text().then(t => window.__exportedCardTexts.push(t));
-      return 'blob:e2e-export-mock';
-    };
-    URL.revokeObjectURL = () => {};
-    HTMLAnchorElement.prototype.click = function () { window.__lastExportName = this.download; };
-  })()`);
-  await click(button('导出 Nowadays JSON', editor));
-  const exportedJson = await until(() => ev(`(async () => {
-    const raw = window.__exportedCardTexts?.[0];
-    if (!raw) return null;
-    URL.createObjectURL = window.__origCreateObjectURL;
-    URL.revokeObjectURL = window.__origRevokeObjectURL;
-    HTMLAnchorElement.prototype.click = window.__origAnchorClick;
-    return raw;
-  })()`), 'stage-card-json-exported');
-  const parsedExport = JSON.parse(exportedJson);
-  assert.equal(parsedExport.stages[0].transitions[0].trigger, '在雨夜归还失踪的蓝皮手抄本并说出暗语');
-  assert.equal(parsedExport.stages[0].transitions[0].exclude, '仅嘴上提及手抄本或拒不出示实物');
+  assert.equal(await ev(`!!${button('导出 Nowadays JSON', editor)}`), false);
 
   await until(() => ev("!!document.querySelector('.config-profile-actions')"), 'profile-dirty-actions');
   await ev("document.querySelector('.config-profile-actions button:last-child').click()");
   await until(() => ev("!document.querySelector('.config-profile-actions')"), 'profile-saved');
+
+  const exportRoute = `/v1/roles/${createdRole.roleId}/transfer/export`;
+  const { preview: cardPreview } = await request(exportRoute, jsonReq({ action: 'preview', modules: ['card'] }));
+  const { result: cardExport } = await request(exportRoute, jsonReq({ action: 'confirm', previewId: cardPreview.previewId, destination: temp }));
+  const exportedCard = JSON.parse(fs.readFileSync(path.join(cardExport.directory, 'card', 'card.json'), 'utf8'));
+  assert.equal(exportedCard.stages[0].transitions[0].trigger, '在雨夜归还失踪的蓝皮手抄本并说出暗语');
+  assert.equal(exportedCard.stages[0].transitions[0].exclude, '仅嘴上提及手抄本或拒不出示实物');
 
   // 为林栖绑定模型并恢复活动；同时准备无预设开场白的故事模式角色「雪夜守林人」（version === 0）
   await request(`/v1/roles/${createdRole.roleId}/bindings`, jsonReq({
@@ -427,6 +419,43 @@ async function run() {
     return res.activity?.state === 'stopped';
   }, 'dl148-paused-after-reimport');
   await until(() => ev(`document.querySelector('${editor} .config-stage-card-box')?.innerText.includes('1 阶段')`), 'reimport-1-stage-reflected');
+
+  // 给含 stage_1 的已有角色添一张酒馆 PNG，仅取阶段内容。
+  const roleRoute = '/v1/roles/' + createdRole.roleId;
+  const beforeAppend = await request(roleRoute);
+  const priorCard = beforeAppend.definition.payload.stageCardSet;
+  const beforeBooks = await request(roleRoute + '/worldbooks');
+  const beforeOutfits = await request(roleRoute + '/appearance/outfits');
+  const appendModal = '.role-card-import-modal';
+  const chooseDetective = async () => {
+    await click(button('添加阶段', editor));
+    await until(() => ev(`!!document.querySelector('${appendModal} input[type=file]')`), '打开阶段追加');
+    const { root } = await cmd('DOM.getDocument');
+    const { nodeId } = await cmd('DOM.querySelector', { nodeId: root.nodeId, selector: appendModal + ' input[type=file]' });
+    await cmd('DOM.setFileInputFiles', { nodeId, files: [detectivePngPath] });
+    await until(() => ev(`!!document.querySelector('${appendModal} fieldset input[type=checkbox]')`), '单张酒馆卡的阶段候选');
+  };
+  await chooseDetective();
+  await click(button('取消', appendModal));
+  assert.equal((await request(roleRoute)).definitionRevision, beforeAppend.definitionRevision);
+  await chooseDetective();
+  const stageChoice = `document.querySelector('${appendModal} fieldset input[type=checkbox]')`;
+  if (!await ev(`(${stageChoice}).checked`)) await click(stageChoice);
+  await click(button('确认添加阶段', appendModal));
+  await until(() => ev(`!document.querySelector('${appendModal}')`), '确认追加');
+  const afterAppend = await request(roleRoute);
+  const appended = afterAppend.definition.payload.stageCardSet;
+  assert.equal(afterAppend.displayName, beforeAppend.displayName);
+  assert.equal(appended.defaultStageId, priorCard.defaultStageId);
+  assert.deepEqual(appended.stages.slice(0, -1), priorCard.stages);
+  assert.match(appended.stages.at(-1).profile, /失踪案/);
+  assert.deepEqual(appended.greetings, priorCard.greetings);
+  assert.deepEqual(await request(roleRoute + '/worldbooks'), beforeBooks);
+  assert.deepEqual(await request(roleRoute + '/appearance/outfits'), beforeOutfits);
+  await chooseDetective();
+  assert.equal(await ev(`(${stageChoice}).disabled`), true);
+  assert.equal(await ev(`(${button('确认添加阶段', appendModal)}).disabled`), true);
+  await click(button('取消', appendModal));
 
   assert.deepEqual(errors, [], `不应有前端未捕获异常: ${JSON.stringify(errors)}`);
   console.log(JSON.stringify({ e2eStagedCardFlow: true, roleId: createdRole.roleId }, null, 2));

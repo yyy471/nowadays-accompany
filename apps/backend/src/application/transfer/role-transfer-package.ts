@@ -1,12 +1,13 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import { z } from "zod";
 import { rolePaths, type BackendConfig, type RolePaths } from "../../bootstrap/config.js";
-import { BUSINESS_SCHEMA_VERSION, openBusinessDatabase } from "../../storage/core/schema.js";
-import { worldbooksSchema } from "../../domain/worldbook.js";
+import { openBusinessDatabase } from "../../storage/core/schema.js";
+import { sceneBackgroundSchema } from "../../domain/scene-background.js";
+import { worldbookImageIdSchema, worldbookImageSchema, worldbookRuntimeSchema, worldbooksSchema } from "../../domain/worldbook.js";
+import { worldbookImageId } from "../../storage/role/worldbook-store.js";
 import { readRoleDialoguePresetConfig, readWindowDialoguePreset } from "../../domain/dialogue-preset.js";
 import { RoleStorage } from "../../storage/core/role-storage.js";
 import { XIA_CHENG_BUILTIN_KEY } from "../role/preset-assistant.js";
@@ -21,6 +22,7 @@ import {
   transferColumns, type TransferRow, type TransferTables,
 } from "./role-transfer-data.js";
 import { assertRegularPath, captureTransferFiles, readBoundedFile, stageTransferFiles, validateTransferFiles } from "./role-transfer-files.js";
+import { withReadableTransferSource } from "./role-transfer-source.js";
 
 export type { RoleTransferBinding, RoleTransferBindings } from "./role-transfer-bindings.js";
 
@@ -60,41 +62,26 @@ export function captureRoleTransfer(
   options?: ReadRoleTransferPackageOptions,
 ): RoleTransferPackage {
   const paths = rolePaths(config.dataRoot, roleId);
-  const sourcePath = assertRegularPath(config.appRoot, `data/roles/${roleId}/business.sqlite`, false);
-  const source = new Database(sourcePath, { readonly: true, fileMustExist: true });
-  let app: Database.Database | null = null;
-  let working = source;
-  let tempDir: string | undefined;
-  try {
-    app = openAppReadOnly(config);
-    const version = Number(source.pragma("user_version", { simple: true }));
-    if (version < 1 || version > BUSINESS_SCHEMA_VERSION) throw new Error("ROLE_TRANSFER_SOURCE_VERSION_UNSUPPORTED");
-    if (version < BUSINESS_SCHEMA_VERSION) {
-      // 旧版先迁移隔离副本，保证导出与预检只读取原安装。
-      tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "nowadays-transfer-"));
-      const copy = path.join(tempDir, "business.sqlite");
-      source.prepare("VACUUM INTO ?").run(copy);
-      working = openBusinessDatabase(copy, { create: false }).db;
+  return withReadableTransferSource(config, roleId, (working) => {
+    const app = openAppReadOnly(config);
+    try {
+      const tables = working.transaction(() => captureTables(working))();
+      const role = tables.roles[0];
+      const builtinKey = role?.builtin_key;
+      validateOwnership(roleId, builtinKey, tables);
+      const credentials = new RoleTransferCredentialFilter(app ? installCredentialValues(config, app) : new Set(), tables);
+      credentials.sanitizeTables(tables);
+      normalizeExecutionFacts(tables);
+      const bindings = captureTransferBindings(working, roleId, credentials);
+      for (const table of TRANSFER_TABLES) tables[table] = sortedRows(tables[table]);
+      const files = captureTransferFiles(paths.roleDir, tables, credentials, options?.maxBytes);
+      const body = { version: 1 as const, roleId, builtinKey: builtinKey as RoleTransferPackage["builtinKey"], bindings, tables, files };
+      const fingerprint = timelineFingerprint(body);
+      return validateRoleTransfer(roleTransferWithAncestors({ ...body, timelineFingerprint: fingerprint }, ancestors));
+    } finally {
+      app?.close();
     }
-    const tables = captureTables(working);
-    const role = tables.roles[0];
-    const builtinKey = role?.builtin_key;
-    validateOwnership(roleId, builtinKey, tables);
-    const credentials = new RoleTransferCredentialFilter(app ? installCredentialValues(config, app) : new Set(), tables);
-    credentials.sanitizeTables(tables);
-    normalizeExecutionFacts(tables);
-    const bindings = captureTransferBindings(working, roleId, credentials);
-    for (const table of TRANSFER_TABLES) tables[table] = sortedRows(tables[table]);
-    const files = captureTransferFiles(paths.roleDir, tables, credentials, options?.maxBytes);
-    const body = { version: 1 as const, roleId, builtinKey: builtinKey as RoleTransferPackage["builtinKey"], bindings, tables, files };
-    const fingerprint = timelineFingerprint(body);
-    return validateRoleTransfer(roleTransferWithAncestors({ ...body, timelineFingerprint: fingerprint }, ancestors));
-  } finally {
-    if (working !== source) working.close();
-    source.close();
-    app?.close();
-    if (tempDir !== undefined) fs.rmSync(tempDir, { recursive: true, force: true });
-  }
+  });
 }
 
 function captureTables(db: Database.Database): TransferTables {
@@ -330,11 +317,12 @@ function validateOwnership(roleId: string, builtinKey: unknown, tables: Transfer
   const hasAttachments = Object.hasOwn(tables, "message_attachments");
   const hasReferences = Object.hasOwn(tables, "message_references");
   const tableCount = TRANSFER_TABLES.length - (hasJobs ? 0 : 2) - (hasBooks ? 0 : 2) -
+    (Object.hasOwn(tables, "worldbook_images") ? 0 : 1) -
     (Object.hasOwn(tables, "role_scene_references") ? 0 : 1) - (hasStoryIntents ? 0 : 1) - (hasTaskReplies ? 0 : 1) -
     (hasSceneStates ? 0 : 1) - (hasSceneSnapshots ? 0 : 1) - (hasRolePresets ? 0 : 1) - (hasRolePresetVersions ? 0 : 1) -
     (hasAttachments ? 0 : 1) - (hasReferences ? 0 : 1);
   if (Object.keys(tables).length !== tableCount || Object.hasOwn(tables, "engineering_wakes") !== hasJobs || Object.hasOwn(tables, "worldbook_usage") !== hasBooks ||
-      !TRANSFER_TABLES.every(table => Object.hasOwn(tables, table) || isWorldbookTable(table) || isEngineeringTable(table) ||
+      !TRANSFER_TABLES.every(table => Object.hasOwn(tables, table) || isWorldbookTable(table) || isEngineeringTable(table) || table === "worldbook_images" ||
         table === "role_scene_references" || table === "story_continue_intents" || table === "task_reply_requests" ||
         table === "window_scene_states" || table === "message_scene_snapshots" ||
         table === "role_dialogue_presets" || table === "role_dialogue_preset_versions" ||
@@ -358,10 +346,6 @@ function validateOwnership(roleId: string, builtinKey: unknown, tables: Transfer
         throw new Error(`ROLE_TRANSFER_COLUMNS_INVALID:${table}`);
       }
       if (Object.hasOwn(row, "role_id") && row.role_id !== roleId) throw new Error("ROLE_TRANSFER_ROLE_OWNERSHIP_MISMATCH");
-      if (table === "role_worldbooks") {
-        try { worldbooksSchema.parse(JSON.parse(String(row.books_json))); }
-        catch { throw new Error("ROLE_TRANSFER_WORLDBOOK_INVALID"); }
-      }
       if (table === "windows" && typeof row.dialogue_preset_json === "string") {
         try { readWindowDialoguePreset(row.dialogue_preset_json); }
         catch { throw new Error("ROLE_TRANSFER_DIALOGUE_PRESET_INVALID"); }
@@ -375,8 +359,38 @@ function validateOwnership(roleId: string, builtinKey: unknown, tables: Transfer
       }
     }
   }
+  validateWorldbookAssets(tables);
   if (builtinKey === null && [...tables.outfits, ...tables.outfit_assets].some((row) => row.is_preset !== 0)) {
     throw new Error("ROLE_TRANSFER_PRESET_OWNERSHIP_MISMATCH");
+  }
+}
+
+function validateWorldbookAssets(tables: TransferTables): void {
+  try {
+    const images = new Map<string, z.infer<typeof worldbookImageSchema>>();
+    for (const row of tables.worldbook_images ?? []) {
+      const image = worldbookImageSchema.parse({ mediaType: row.media_type, data: row.data_base64 });
+      const id = worldbookImageIdSchema.parse(row.image_id);
+      if (images.has(id) || worldbookImageId(image) !== id) throw new Error("图片指纹错误");
+      images.set(id, image);
+    }
+    for (const row of tables.role_worldbooks ?? []) {
+      const books = worldbookRuntimeSchema.parse(JSON.parse(String(row.books_json)));
+      worldbooksSchema.parse(books.map(book => ({ ...book, entries: book.entries.map(entry => {
+        const reference = entry.place?.image;
+        if (!reference) return entry;
+        const image = images.get(reference.imageId);
+        if (!image || image.mediaType !== reference.mediaType) throw new Error("缺少当前世界书配图");
+        return { ...entry, place: { ...entry.place, image } };
+      }) })));
+    }
+    for (const row of tables.message_segments ?? []) {
+      if (row.background_json == null) continue;
+      const background = sceneBackgroundSchema.strict().parse(JSON.parse(String(row.background_json)));
+      if (background.assetId && !images.has(background.assetId)) throw new Error("缺少历史世界书配图");
+    }
+  } catch {
+    throw new Error("ROLE_TRANSFER_WORLDBOOK_INVALID");
   }
 }
 
@@ -404,6 +418,7 @@ export function roleTransferWithAncestors(
 function timelineProjection(pkg: Pick<RoleTransferPackage, "roleId" | "tables" | "files">) {
   const tables = Object.fromEntries(TRANSFER_TABLES.filter((table) => table !== "execution_stream_events" &&
     (!(isEngineeringTable(table) || isWorldbookTable(table) || table === "role_scene_references" ||
+      table === "worldbook_images" ||
       table === "story_continue_intents" || table === "task_reply_requests" ||
       table === "window_scene_states" || table === "message_scene_snapshots" ||
       table === "role_dialogue_presets" || table === "role_dialogue_preset_versions" ||

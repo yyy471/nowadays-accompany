@@ -1,0 +1,25 @@
+{
+  "format": "nowadays-worldbook-v2",
+  "book": {
+    "name": "街区手册",
+    "enabled": true,
+    "entries": [
+      {
+        "title": "白鹭咖啡馆",
+        "keywords": [
+          "白鹭",
+          "咖啡馆"
+        ],
+        "content": "白鹭咖啡馆在借书室对面，周一店休。",
+        "enabled": true,
+        "visibility": "known",
+        "place": {
+          "aliases": [
+            "白鹭"
+          ],
+          "category": "cafe"
+        }
+      }
+    ]
+  }
+}

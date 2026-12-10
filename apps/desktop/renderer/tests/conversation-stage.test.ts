@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { setImmediate } from 'node:timers/promises';
 import { after } from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -14,6 +15,8 @@ const { ConversationStage, characterFallbackChain, firstUsableCharacter } =
 const { stageFrameTargets, StageFrameGate, loadStageFrame, resolveStageFrame } =
   await vite.ssrLoadModule('/src/conversation/stage-frame.ts');
 const { createStageRevealBridge } = await vite.ssrLoadModule('/src/conversation/stage-reveal.ts');
+const { backgroundForRow, selectStageBackground, stageBackgroundTargets } =
+  await vite.ssrLoadModule('/src/conversation/stage-background.ts');
 
 const snapshot = {
   messages: [],
@@ -323,7 +326,7 @@ test('揭示闸：冷缓存有界解码完成才提交，就绪后同帧揭示',
 
   gate.settle(gate.currentEpoch(), '/sprite/a.png', true);
   decoded.resolve(true);
-  await decoded.promise;
+  await setImmediate();
   assert.equal(committed, true, '差分解码就绪后与文字同帧提交');
 });
 
@@ -341,7 +344,7 @@ test('揭示闸：坏图/超时也提交并标记失败，之后不再补播晚�
   bridge.request({ key: 'first:1', row: current, rows: [current], run: () => { committed += 1; } });
   gate.settle(gate.currentEpoch(), '/sprite/a.png', false);
   decoded.resolve(false);
-  await decoded.promise;
+  await setImmediate();
   assert.equal(committed, 1, '失败仍提交文字，舞台走默认立绘');
   assert.equal(gate.hasFailed('/sprite/a.png'), true, '解码账本记住失败');
 
@@ -374,11 +377,11 @@ test('揭示闸：同一目标在途不重启，新目标覆盖旧目标，旧 P
   assert.equal(starts, 2, '新目标启动新的等待');
 
   firstDecode.resolve(true);
-  await firstDecode.promise;
+  await setImmediate();
   assert.deepEqual(commits, [], '旧目标迟到不再提交');
 
   secondDecode.resolve(true);
-  await secondDecode.promise;
+  await setImmediate();
   assert.deepEqual(commits, ['b'], '只提交最新目标');
 });
 
@@ -396,6 +399,71 @@ test('揭示闸：作用域纠正后旧 Promise 无权提交', async () => {
   bridge.request({ key: 'target', row: current, rows: [current], run: () => { committed += 1; } });
   bridge.cancel();
   decoded.resolve(true);
-  await decoded.promise;
+  await setImmediate();
   assert.equal(committed, 0, '切角色/窗口/换装后旧揭示被丢弃');
+});
+
+const street = { category: 'street' };
+const cafe = { category: 'cafe', assetId: 'place-cafe' };
+const backgroundUrls = (background: { category: string; assetId?: string }) =>
+  [...(background.assetId ? [`/places/${background.assetId}.webp`] : []), `/generic/${background.category}.webp`];
+
+test('现场底图随当前句落定，用户发言继承，旧助手消息使用默认舞台', () => {
+  const scene = row({ id: 1, channel: 'scene', background: street });
+  const phone = row({ id: 2, channel: 'phone', background: cafe });
+  const user = row({ id: 3, role: 'user', channel: 'scene' });
+  const legacy = row({ id: 4 });
+  const rows = [scene, phone, user, legacy];
+  assert.deepEqual(backgroundForRow(rows, user), street);
+  assert.equal(backgroundForRow(rows, legacy), undefined);
+  assert.equal(backgroundForRow(rows, phone), undefined);
+  assert.match(render(), /src="\/theme-bg\.png"/);
+});
+
+test('回看与手机保留当前窗口底图，切换窗口即丢弃冻结底图', () => {
+  const liveRow = row({ background: cafe });
+  const frozen = { scope: 'role:window-a', value: street };
+  assert.deepEqual(selectStageBackground('role:window-a', true, [liveRow], liveRow, frozen), cafe);
+  assert.deepEqual(selectStageBackground('role:window-a', false, [liveRow], liveRow, frozen), street);
+  assert.equal(selectStageBackground('role:window-b', false, [liveRow], liveRow, frozen), undefined);
+  assert.deepEqual(selectStageBackground('role:window-b', true, [liveRow], liveRow, frozen), cafe);
+});
+
+test('下一地点仅预解码，手机背景不加入舞台缓存', () => {
+  const [preview, fallback] = backgroundUrls(cafe);
+  const targets = stageBackgroundTargets(street, [
+    row({ background: cafe }),
+    row({ channel: 'phone', background: { category: 'outdoor' } }),
+  ], backgroundUrls);
+  assert.deepEqual(targets.map(({ url, current }: { url: string; current: boolean }) => [url, current]),
+    [['/generic/street.webp', true], [preview, false], [fallback, false]]);
+});
+
+test('地点专属图解码延迟时保持上一句，失败后同帧使用通用图', async () => {
+  const gate = new StageFrameGate('role:window-a');
+  const [custom, generic] = backgroundUrls(cafe);
+  const customDecode = deferred();
+  const genericDecode = deferred();
+  const decisions = new Map([[custom, customDecode], [generic, genericDecode]]);
+  const bridge = createStageRevealBridge({
+    gate, resolveSprite: () => '', resolveBackground: backgroundUrls,
+    decode: (_gate: unknown, url: string) => decisions.get(url)!.promise,
+  });
+  const current = row({ background: cafe });
+  let commits = 0;
+  bridge.request({ key: 'cafe', row: current, rows: [current], run: () => { commits += 1; } });
+  gate.settle(gate.currentEpoch(), generic, true);
+  genericDecode.resolve(true);
+  await setImmediate();
+  assert.equal(commits, 0, '专属图仍在解码时不揭示新句');
+
+  customDecode.resolve(false);
+  await setImmediate();
+  assert.equal(commits, 1, '专属图失败时放行新句');
+  assert.equal(gate.hasFailed(custom), true);
+  gate.settle(gate.currentEpoch(), custom, true);
+  assert.equal(gate.isReady(custom), false, '超时或失败的专属图不能迟到切换');
+  const html = render({ locationBackground: { category: cafe.category, genericUrl: generic } });
+  assert.ok(html.includes(`src="${generic}"`));
+  assert.ok(!html.includes(custom));
 });

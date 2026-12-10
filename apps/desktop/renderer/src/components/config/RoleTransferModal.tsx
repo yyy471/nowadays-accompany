@@ -20,21 +20,6 @@ type TransferCatalogs = {
   imageServices: Array<{ serviceId: string; name: string }>;
 };
 
-export type TransferExportResult = {
-  roleId: string;
-  digest: string;
-  timelineFingerprint: string;
-  file: string;
-};
-
-export async function exportRolePackage(roleId: string, file: string): Promise<TransferExportResult> {
-  const response = await api<{ result: TransferExportResult }>(
-    `/v1/roles/${encodeURIComponent(roleId)}/transfer/export`,
-    { method: 'POST', body: { file } }
-  );
-  return response.result;
-}
-
 const OUTCOME_LABELS: Record<TransferApplyResult['outcome'], string> = {
   published: '已导入角色包',
   'kept-local': '已保留本机时间线',
@@ -51,13 +36,14 @@ function resourceLabel(name: string | null | undefined, fallbackId: string): str
 
 type RoleTransferModalProps = TransferCatalogs & {
   open: boolean;
+  initialFile?: string;
   onClose: () => void;
   onImported?: () => void | Promise<void>;
   onActivityChanged?: () => void;
 };
 
 /** 「导入角色包」向导：选择文件 → 预检 → 停止角色 / 绑定映射 / 时间线选择 → 应用。 */
-export function RoleTransferModal({ open, onClose, onImported, onActivityChanged, resources, voiceServices, imageServices }: RoleTransferModalProps) {
+export function RoleTransferModal({ open, initialFile, onClose, onImported, onActivityChanged, resources, voiceServices, imageServices }: RoleTransferModalProps) {
   const [file, setFile] = useState('');
   const [preview, setPreview] = useState<TransferPreview | null>(null);
   const [choice, setChoice] = useState<TransferChoice | null>(null);
@@ -71,14 +57,15 @@ export function RoleTransferModal({ open, onClose, onImported, onActivityChanged
   useEffect(() => {
     if (!open) return;
     sequence.current += 1;
-    setFile('');
+    setFile(initialFile ?? '');
     setPreview(null);
     setChoice(null);
     setMapping({});
     setPhase('idle');
     setError('');
     setResult(null);
-  }, [open]);
+    if (initialFile) void runPreflight({}, initialFile);
+  }, [open, initialFile]);
 
   const pickImportFile = async () => {
     const picker = window.nowadaysDesk?.chooseRoleImportFile;
@@ -262,80 +249,6 @@ export function RoleTransferModal({ open, onClose, onImported, onActivityChanged
         <Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button>
         <Button variant="primary" busy={phase === 'apply'} disabled={!gate.allowed} onClick={() => void apply()}>确认导入</Button>
       </>}
-    </footer>
-  </Modal>;
-}
-
-export type RoleExportTarget = { roleId: string; displayName?: string | null };
-
-/** 无桌面文件选择器时的回退：直接输入保存路径后调用导出接口。 */
-export function RoleExportModal({ open, role, onClose }: { open: boolean; role: RoleExportTarget | null; onClose: () => void }) {
-  const write = useWrite();
-  const [file, setFile] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    if (!open) return;
-    setFile('');
-    setBusy(false);
-    setError('');
-  }, [open]);
-
-  if (!role) return null;
-  const targetRole = role;
-  const roleName = targetRole.displayName || targetRole.roleId;
-  const picker = window.nowadaysDesk?.chooseRoleExportFile;
-
-  const pickFile = async () => {
-    if (!picker) return;
-    try {
-      const picked = await picker(`${roleName}.json`);
-      if (picked) setFile(picked);
-    } catch {
-      setError('无法打开文件选择窗口。');
-    }
-  };
-
-  const save = async () => {
-    const target = file.trim();
-    if (!target) {
-      setError('请填写角色包保存路径。');
-      return;
-    }
-    setBusy(true);
-    setError('');
-    try {
-      await exportRolePackage(targetRole.roleId, target);
-      write.reportResult('已导出角色包');
-      onClose();
-    } catch (reason) {
-      setError(errorText(reason));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return <Modal open={open} title="导出角色包" description={`为「${roleName}」选择保存位置。`}
-    className="role-transfer-modal" closeDisabled={busy} onClose={onClose}>
-    <div className="role-transfer-body">
-      <section className="role-transfer-section">
-        <h3>保存位置</h3>
-        <div className="role-transfer-file">
-          <Field label="文件路径"><Input value={file} disabled={busy} placeholder="填写角色包要保存到的 .json 路径"
-            onChange={event => setFile(event.target.value)} /></Field>
-          {!file.trim() && <p className="role-transfer-notice" role="status">保存路径为空，请选择或填写 .json 角色包路径后再导出。</p>}
-          <div className="role-transfer-file-actions">
-            {picker && <Button size="sm" variant="ghost" icon="folder" disabled={busy} onClick={() => void pickFile()}>选择文件</Button>}
-            {!picker && <p className="role-transfer-notice">当前环境没有桌面文件选择器，请直接填写保存路径。</p>}
-          </div>
-        </div>
-      </section>
-      {error && <p className="role-transfer-error" role="alert">{error}</p>}
-    </div>
-    <footer className="ui-dialog-actions">
-      <Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button>
-      <Button variant="primary" busy={busy} disabled={!file.trim()} onClick={() => void save()}>导出</Button>
     </footer>
   </Modal>;
 }

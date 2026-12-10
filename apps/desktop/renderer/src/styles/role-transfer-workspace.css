@@ -154,21 +154,19 @@
   width: min(720px, 100%);
 }
 
-.ui-modal-panel.role-transfer-import {
+.ui-modal-panel:is(.role-transfer-import, .role-module-export) {
   display: flex;
   flex-direction: column;
   width: min(720px, 100%);
   overflow: hidden;
 }
 
-/* 固定导入弹窗头尾，仅中间内容滚动，避免长映射列表把底栏顶出视口。 */
-.role-transfer-import > .ui-modal-header,
-.role-transfer-import > .ui-dialog-actions {
+/* 固定头尾，让长映射列表与较大的导出目录在内容区滚动。 */
+:is(.role-transfer-import, .role-module-export) > :is(.ui-modal-header, .ui-dialog-actions) {
   flex: none;
 }
 
-.role-transfer-import > .role-transfer-body,
-.role-transfer-import > .role-transfer-receipt {
+:is(.role-transfer-import, .role-module-export) > :is(.role-transfer-body, .role-transfer-receipt) {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
@@ -176,9 +174,31 @@
   scrollbar-width: thin;
 }
 
-.role-transfer-import > .ui-dialog-actions {
+:is(.role-transfer-import, .role-module-export) > .ui-dialog-actions {
   border-top: 1px solid var(--nd-semantic-color-line-decorative);
   padding-top: var(--nd-semantic-space-panel-inset);
+}
+
+.role-export-modules label {
+  display: flex;
+  align-items: center;
+  gap: var(--nd-semantic-space-panel-inset);
+  min-height: 28px;
+}
+
+.role-export-tree,
+.role-export-tree ul {
+  margin: 0;
+  padding-inline-start: 1.25em;
+  overflow-wrap: anywhere;
+}
+
+.role-export-tree {
+  font-family: var(--nd-semantic-font-code);
+}
+
+.role-export-empty {
+  color: var(--nd-semantic-color-text-muted);
 }
 
 .role-transfer-body {
@@ -327,6 +347,59 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--nd-semantic-space-icon-label);
+}
+
+.stage-card-preview {
+  display: grid;
+  min-width: 0;
+  gap: var(--nd-semantic-space-field-group);
+  padding-block-start: var(--nd-semantic-space-field-group);
+  border-block-start: 1px solid var(--nd-semantic-color-line-decorative);
+  overflow-wrap: anywhere;
+}
+
+.stage-card-preview small,
+.stage-preview-passage > strong {
+  color: var(--nd-semantic-color-text-muted);
+  font-size: var(--nd-semantic-type-caption-size);
+}
+
+.stage-preview-body,
+.stage-preview-passage,
+.stage-preview-item {
+  display: grid;
+  gap: var(--nd-semantic-space-field-hint);
+}
+
+.stage-preview-stages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nd-semantic-space-icon-label);
+}
+
+.stage-preview-stages button {
+  max-inline-size: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.stage-card-preview p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.stage-preview-body details {
+  border-block-start: 1px solid var(--nd-semantic-color-line-decorative);
+}
+
+.stage-preview-body summary {
+  padding-block: var(--nd-semantic-space-icon-label);
+  cursor: pointer;
+}
+
+.stage-preview-body details > div {
+  margin-block-end: var(--nd-semantic-space-field-group);
+  padding-inline-start: var(--nd-semantic-space-field-group);
 }
 
 .role-card-stage-preview-list {

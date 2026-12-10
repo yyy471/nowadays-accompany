@@ -127,6 +127,8 @@
 
 ## 05-model-settings-and-dialogue
 
+- [世界书地点与句段换场开发计划及复核记录](./05-model-settings-and-dialogue/worldbook-location-backgrounds.md)
+
 - 原 268 · [模型配置、首次启动与对话演出修复计划](./05-model-settings-and-dialogue/model-settings-and-dialogue-fix-plan.md)
 - 原 269 · [进展一：首次活动状态与外观预览修复](./05-model-settings-and-dialogue/progress-first-launch-import-preview.md)
 - 原 270 · [进展二：对话演出、模型草稿探测与统一选择](./05-model-settings-and-dialogue/progress-dialogue-model-picker.md)
@@ -197,5 +199,5 @@
 
 ## 09-role-runtime-and-transfer
 
-- 原 401 · [· 新角色首次思考、网页阅读与单角色迁移](./09-role-runtime-and-transfer/role-runtime-and-transfer.md)
+- 原 401 · [新角色首次思考、网页阅读与单角色迁移，含 DL-243 模块交换与 DL-244 局部导入专项](./09-role-runtime-and-transfer/role-runtime-and-transfer.md)
 - 原 402 · [长期对话、世界书与角色表现联调](./09-role-runtime-and-transfer/long-dialogue-quality.md)

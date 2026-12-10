@@ -29,6 +29,7 @@ import type {
 import { BUILTIN_SCENE_GROUP_KEYS, BUILTIN_SCENE_GROUP_LABELS, sceneStateErrorText } from '../../../conversation/scene-state';
 import type { ConfigDraftState } from '../../config-draft';
 import { FORM_INVALID_HINT, MediaGroup, MediaStateRow, RoleSaveActions, SheetHost } from '../MediaSheet';
+import { RoleModuleImportModal } from '../RoleModuleImportModal';
 import { ServiceRow } from '../ServiceParts';
 import { useSheet } from '../sheet/sheet-context';
 import {
@@ -53,6 +54,7 @@ import {
 } from './dialogue-preset-helpers';
 
 type Props = {
+  roleName?: string;
   roleId: string;
   active: boolean;
   guardWrite: <T,>(action: () => Promise<T>, verb: string, announceSuccess?: boolean) => Promise<T>;
@@ -170,10 +172,9 @@ function PresetToggleRow({
   );
 }
 
-export function DialoguePresetPanel({ roleId, active, guardWrite, onDraftChange }: Props) {
+export function DialoguePresetPanel({ roleId, roleName, active, guardWrite, onDraftChange }: Props) {
   const sheet = useSheet();
   const confirm = useConfirm();
-  const fileInput = useRef<HTMLInputElement>(null);
   const [saved, setSaved] = useState<RoleDialoguePresetView | null>(null);
   const [draft, setDraft] = useState<RolePresetDraft | null>(null);
   const [templates, setTemplates] = useState<DialoguePresetSummary[]>([]);
@@ -183,9 +184,7 @@ export function DialoguePresetPanel({ roleId, active, guardWrite, onDraftChange 
   const [notice, setNotice] = useState('');
   const [conflict, setConflict] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [importing, setImporting] = useState(false);
-  const [importedWarnings, setImportedWarnings] = useState<Array<{ title: string; reason: string }>>([]);
-  const [importedSkipped, setImportedSkipped] = useState<Array<{ title: string; reason: string }>>([]);
+  const [moduleImport, setModuleImport] = useState(false);
   const [templateEditor, setTemplateEditor] = useState<TemplateEditorDraft | null>(null);
   const [showTplErrors, setShowTplErrors] = useState(false);
   const [tplTouched, setTplTouched] = useState<Set<string>>(() => new Set());
@@ -284,61 +283,6 @@ export function DialoguePresetPanel({ roleId, active, guardWrite, onDraftChange 
       setWriteError(sceneStateErrorText(error));
     } finally {
       setBusy(false);
-    }
-  };
-
-  const importJsonFile = async (file: File) => {
-    if (file.size > 1024 * 1024) {
-      setWriteError('预设文件体积须小于 1 MB。');
-      return;
-    }
-    setImporting(true);
-    setWriteError('');
-    setNotice('');
-    setImportedSkipped([]);
-    setImportedWarnings([]);
-    try {
-      const data: unknown = JSON.parse((await file.text()).replace(/^\uFEFF/u, ''));
-      const imported = await api<ImportedDialoguePreset>('/v1/dialogue-presets', {
-        method: 'POST',
-        body: { fileName: file.name, data },
-      });
-      setTemplates(prev => [
-        {
-          id: imported.id,
-          name: imported.name,
-          description: imported.description,
-          sourceKind: imported.sourceKind,
-          isBuiltin: false,
-          itemCount: imported.items.length,
-          sceneItemCount: imported.items.filter(item => isScenePresetItem(item.kind)).length,
-          templateVersion: imported.templateVersion,
-          updatedAt: imported.updatedAt,
-        },
-        ...prev.filter(item => item.id !== imported.id),
-      ]);
-      setImportedWarnings(imported.warnings ?? []);
-      setImportedSkipped(
-        imported.skippedDetails?.length
-          ? imported.skippedDetails
-          : imported.skipped.map(title => ({ title, reason: '酒馆专用标记或不支持的宏' })),
-      );
-      setDraft(prev => prev ? {
-        ...prev,
-        presetId: imported.id,
-        presetName: imported.name,
-        presetSnapshot: imported,
-      } : prev);
-      const skipCount = imported.skipped.length;
-      setNotice(`已导入「${imported.name}」并载入草稿（${imported.items.length} 条${skipCount > 0 ? `，跳过 ${skipCount} 条` : ''}），保存后生效。`);
-    } catch (error) {
-      setWriteError(
-        error instanceof SyntaxError
-          ? '所选文件不是合法的 JSON 格式。'
-          : sceneStateErrorText(error),
-      );
-    } finally {
-      setImporting(false);
     }
   };
 
@@ -998,7 +942,7 @@ export function DialoguePresetPanel({ roleId, active, guardWrite, onDraftChange 
               </Select>
             </Field>
             <div className="config-actions">
-              <Button size="sm" busy={importing} disabled={busy} onClick={() => fileInput.current?.click()}>导入 JSON</Button>
+              <Button size="sm" disabled={busy || dirtyCount > 0} onClick={() => setModuleImport(true)}>导入预设</Button>
               <Button size="sm" disabled={busy} onClick={() => { setTplError(''); setShowTplErrors(false); setTplTouched(new Set()); setTemplateEditor(createTemplateEditorDraft(null)); }}>新建模板</Button>
               {isCustomTemplate && (
                 <Button size="sm" disabled={busy} onClick={() => void openEditTemplate()}>编辑模板</Button>
@@ -1010,33 +954,8 @@ export function DialoguePresetPanel({ roleId, active, guardWrite, onDraftChange 
             </div>
             {hasTemplateDefaults && <Button size="sm" disabled={busy} onClick={applyDefaults}>应用模板默认值</Button>}
             <p className="config-sheet-note">对当前角色的直接对话生效。点击条目可查看内容与规则。</p>
-            <input
-              ref={fileInput}
-              hidden
-              type="file"
-              accept=".json,application/json"
-              onChange={event => {
-                const file = event.target.files?.[0];
-                event.target.value = '';
-                if (file) void importJsonFile(file);
-              }}
-            />
-            {importedSkipped.length > 0 && (
-              <details className="config-preset-skip-details">
-                <summary>导入时跳过了 {importedSkipped.length} 条</summary>
-                <ul className="config-preset-skip-list">
-                  {importedSkipped.map((item, idx) => (
-                    <li key={`${idx}:${item.title}`}>{item.title}：{item.reason}</li>
-                  ))}
-                </ul>
-              </details>
-            )}
+            {dirtyCount > 0 && <p className="config-sheet-note">请先保存当前草稿，再导入预设。</p>}
           </MediaGroup>
-
-          {importedWarnings.length > 0 && <details className="config-preset-skip-details">
-            <summary>导入调整 {importedWarnings.length} 条</summary>
-            <ul className="config-preset-skip-list">{importedWarnings.map((item, idx) => <li key={`${idx}:${item.title}`}>{item.title}：{item.reason}</li>)}</ul>
-          </details>}
           <MediaGroup title="系统能力">
             <div className="config-toggle-list">
               <PresetToggleRow
@@ -1161,5 +1080,9 @@ export function DialoguePresetPanel({ roleId, active, guardWrite, onDraftChange 
       )}
     </SheetHost>
     {renderInspectModal()}
+    {moduleImport && sheet.sheet?.id === 'dialogue-preset' && <RoleModuleImportModal key={roleId} entry="presets"
+      role={{ roleId, displayName: roleName ?? '' }} onClose={() => setModuleImport(false)}
+      confirmWrite={action => guardWrite(action, '导入预设', false)}
+      onImported={async () => { await loadAll(); setNotice('已导入预设'); }}/>}
   </>;
 }

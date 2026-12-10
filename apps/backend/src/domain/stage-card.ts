@@ -168,7 +168,7 @@ export function measureStageCardTotalChars(set: {
   return total;
 }
 
-export const nowadaysStageCardSetSchema = z
+const buildStageCardSetSchema = (allowExternalTransitions: boolean) => z
   .object({
     spec: z.literal(STAGE_CARD_BUNDLE_SPEC),
     name: z.string().trim().min(1).max(200),
@@ -209,7 +209,7 @@ export const nowadaysStageCardSetSchema = z
             path: ["stages", i, "transitions", j, "toStageId"],
             message: `阶段 ${stage.stageId} 的流转目标禁止指向自身`,
           });
-        } else if (!idSet.has(rule.toStageId)) {
+        } else if (!allowExternalTransitions && !idSet.has(rule.toStageId)) {
           ctx.addIssue({
             code: "custom",
             path: ["stages", i, "transitions", j, "toStageId"],
@@ -238,11 +238,14 @@ export const nowadaysStageCardSetSchema = z
     }
   });
 
+export const nowadaysStageCardSetSchema = buildStageCardSetSchema(false);
+const stageAppendSourceSchema = buildStageCardSetSchema(true);
+
 /**
  * 校验并解析规范多阶段角色卡，不合法时抛出带明确中文原因的 `STAGE_CARD_INVALID`。
  */
-export function parseNowadaysStageCardSet(raw: unknown): NowadaysStageCardSet {
-  const parsed = nowadaysStageCardSetSchema.safeParse(raw);
+export function parseNowadaysStageCardSet(raw: unknown, options: { allowExternalTransitions?: boolean } = {}): NowadaysStageCardSet {
+  const parsed = (options.allowExternalTransitions ? stageAppendSourceSchema : nowadaysStageCardSetSchema).safeParse(raw);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
     const where = issue?.path?.length ? `（${issue.path.join(".")}）` : "";

@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const docsDir = path.join(root, 'docs');
 const specsDir = path.join(docsDir, 'specs');
+const handbookDir = path.join(docsDir, 'handbook');
 const archiveDir = path.join(docsDir, 'archive');
 
 const MAX_AGENTS_BYTES = 12 * 1024;
@@ -249,6 +250,7 @@ const coreDocs = [
   path.join(docsDir, 'STATUS.md'),
   path.join(docsDir, 'digital-life-direction-decisions.md'),
   ...(fs.existsSync(specsDir) ? walk(specsDir).filter(f => f.endsWith('.md')) : []),
+  ...walk(handbookDir).filter(f => f.endsWith('.md')),
 ];
 const coreSet = new Set(coreDocs.map(p => path.resolve(p)));
 const archiveDocs = fs.existsSync(archiveDir) ? walk(archiveDir).filter(f => f.endsWith('.md')) : [];
@@ -256,7 +258,8 @@ const archiveDocs = fs.existsSync(archiveDir) ? walk(archiveDir).filter(f => f.e
 const docsIndex = path.join(docsDir, 'README.md');
 const archiveIndex = path.join(archiveDir, 'README.md');
 const specsIndex = path.join(specsDir, 'README.md');
-const indexTargets = new Map([docsIndex, archiveIndex, specsIndex].map(file => [file, new Set()]));
+const handbookIndex = path.join(handbookDir, 'README.md');
+const indexTargets = new Map([docsIndex, archiveIndex, specsIndex, handbookIndex].map(file => [file, new Set()]));
 for (const doc of coreDocs) {
   checkLinks(doc, { checkAnchors: true, checkLineRanges: true, indexTargets: indexTargets.get(doc) });
 }
@@ -274,7 +277,8 @@ for (const doc of archiveDocs) {
 for (const file of walk(docsDir).filter(f => f.endsWith('.md'))) {
   if (file === docsIndex) continue;
   const relative = relDocs(file);
-  const owner = relative.startsWith('archive/') && file !== archiveIndex ? archiveIndex : docsIndex;
+  const owner = relative.startsWith('archive/') && file !== archiveIndex ? archiveIndex
+    : relative.startsWith('handbook/') && file !== handbookIndex ? handbookIndex : docsIndex;
   const required = relative.startsWith('specs/') && file !== specsIndex ? [owner, specsIndex] : [owner];
   for (const index of required) {
     if (!indexTargets.get(index).has(file)) {

@@ -19,7 +19,7 @@ import {
 } from "../../domain/stage-card.js";
 import { SceneLedgerStore } from "../../storage/conversation/scene-ledger-store.js";
 import type { Worldbook } from "../../domain/worldbook.js";
-import { readWorldbooks, replaceWorldbooks, readWorldbookUsage } from "../../storage/role/worldbook-store.js";
+import { readWorldbookImage, readWorldbookRuntime, readWorldbooks, replaceWorldbooks, readWorldbookUsage } from "../../storage/role/worldbook-store.js";
 import {
   SYSTEM_DIALOGUE_PRESET_ID,
   defaultStageCardDialoguePresetConfig,
@@ -86,6 +86,8 @@ export interface CreateRoleInput {
 export interface CreateRoleInternalOptions {
   builtinKey?: string;
   bioText?: string;
+  roleId?: string;
+  beforeReady?: (storage: RoleStorage, role: RoleView) => void;
 }
 
 /** 自主活动窗口由调度器直接经存储层惰性创建，不属于用户可操作的对话窗口。 */
@@ -115,8 +117,18 @@ export class RoleService {
     return this.access.withStore(roleId, storage => readWorldbooks(storage.business.db, roleId));
   }
 
-  putWorldbooks(roleId: string, expectedRevision: number, books: Worldbook[]) {
-    return this.access.withStore(roleId, storage => replaceWorldbooks(storage.business.db, roleId, expectedRevision, books));
+  getWorldbookRuntime(roleId: string) {
+    return this.access.withStore(roleId, storage => readWorldbookRuntime(storage.business.db, roleId));
+  }
+
+  getWorldbookImage(roleId: string, imageId: string) {
+    const image = this.access.withStore(roleId, storage => readWorldbookImage(storage.business.db, roleId, imageId));
+    if (!image) throw new AppError(404, "WORLDBOOK_IMAGE_NOT_FOUND", "世界书配图不存在");
+    return image;
+  }
+
+  putWorldbooks(roleId: string, expectedRevision: number, books: Worldbook[], options?: { preservePlaces?: boolean }) {
+    return this.access.withStore(roleId, storage => replaceWorldbooks(storage.business.db, roleId, expectedRevision, books, options));
   }
 
   getWorldbookUsage(roleId: string, executionId: string, modelCallId?: string) {
@@ -150,7 +162,7 @@ export class RoleService {
         definitionText = buildStageCardSummaryText(parsed);
       }
     }
-    const roleId = randomUUID();
+    const roleId = internal?.roleId ?? randomUUID();
     const initPayload: RoleInitPayload = {
       displayName: input.displayName,
       definition: {
@@ -191,13 +203,16 @@ export class RoleService {
         definitionPayload: initPayload.definition.payload,
         initialState: initPayload.state,
       });
+      const view = toRoleView(created.role, created.window);
+      internal?.beforeReady?.(storage, view);
       storage.close();
       storage = undefined;
       this.appStore.markRoleReady(roleId);
-      return toRoleView(created.role, created.window);
+      return view;
     } catch (error) {
       storage?.close();
       this.markFailed(roleId, error);
+      if (internal?.beforeReady) throw error;
       throw new RoleInitializationError(roleId, "failed");
     }
   }

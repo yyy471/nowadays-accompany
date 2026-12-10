@@ -1,0 +1,15 @@
+{
+  "version": 2,
+  "name": "书房对话",
+  "defaultDialogueMode": "story",
+  "items": [
+    {
+      "id": "scene-prose",
+      "title": "叙述",
+      "kind": "prompt",
+      "enabled": true,
+      "channelScope": "scene",
+      "text": "以简短的动作交代人物和书桌的位置。"
+    }
+  ]
+}

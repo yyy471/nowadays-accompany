@@ -321,6 +321,7 @@ export class ConversationPromptBuilder {
     warnings: readonly string[];
     tools: readonly ConversationTool[];
     pendingMessages: readonly ClaimedMessage[];
+    dialogueRecallEnabled?: boolean;
     taskBrief: TaskPromptBrief | null;
     continuation: { taskId: string; goal: string } | null;
     autonomy: { intent: string; resumed: boolean } | null;
@@ -471,13 +472,17 @@ export class ConversationPromptBuilder {
         ? ["- 平时只读取当前在身着装；剧情换衣或询问衣柜细节时调用 wardrobe_list。"]
         : []),
       ...(input.tools.some((tool) => tool.name === "history_lookup")
-        ? ["- 核对窗口或任务历史用 history_lookup。用户原话用 scope=user_quote，自己的公开回复用 scope=spoken；可用命中消息的 id 加 nearby 和 includeCorrections 核对上下句与后来可能的更正，依原发言人、渠道和顺序确认它们是否相关。"]
+        ? [input.dialogueRecallEnabled
+          ? "- 需要核对才查。用 history_lookup 查原话（用户用 user_quote，自己用 spoken），用 memory_query 查旧经历；先看同次结果里的原话、更正和已知设定，再决定是否补查。"
+          : "- 核对窗口或任务历史用 history_lookup。用户原话用 scope=user_quote，自己的公开回复用 scope=spoken；可用命中消息的 id 加 nearby 和 includeCorrections 核对上下句与后来可能的更正，依原发言人、渠道和顺序确认它们是否相关。"]
         : []),
       ...(input.tools.some((tool) => tool.name === "memory_query")
-        ? ["- 需要核对旧经历时可用 memory_query。概况仍欠具体时间、分工或原话时，按已有 id 查 event、summary 和相关 evidence；没有 id 再 search。确认是亲历、当时听说，还是事后整理，并核对后来更正。没有找到记忆时保留不确定。"]
+        ? [input.dialogueRecallEnabled
+          ? "- 依原发言人、渠道和顺序核对更正。线索可能指不同对象，设定依条目归属，未确认的关联保留不确定；需要更多原文时按已有 id 查。"
+          : "- 需要核对旧经历时可用 memory_query。概况仍欠具体时间、分工或原话时，按已有 id 查 event、summary 和相关 evidence；没有 id 再 search。确认是亲历、当时听说，还是事后整理，并核对后来更正。没有找到记忆时保留不确定。"]
         : []),
       ...(input.tools.some((tool) => tool.name === "worldbook_lookup")
-        ? ["- 旧经历只查到名称或别称、还缺设定时，用该名称调用 worldbook_lookup 核对角色已知的资料。世界书能证明规定或地点等设定，实际交接和约定是否已履行要看本次发生的事实。"]
+        ? ["- 缺具体设定时可用名称或别称查 worldbook_lookup。设定依实际所指的实体，交接和约定是否履行看本次发生的事实。"]
         : []),
       ...(input.tools.some((tool) => tool.name === "view_image")
         ? ["- 查看对话历史图片或当前服饰立绘时调用 view_image，未查看勿猜测画面细节。"]

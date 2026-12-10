@@ -1,0 +1,9 @@
+{
+  "spec": "nowadays.files/v2",
+  "id": "study-host",
+  "revision": 1,
+  "modules": {
+    "memory": "memory/records.json",
+    "voice": null
+  }
+}

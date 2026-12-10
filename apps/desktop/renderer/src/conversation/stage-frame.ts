@@ -249,7 +249,7 @@ export function resolveStageFrame(options: {
  *
  * 纪元只在 effect 中推进，render 期间不修改；解码账本阻止重复解码。
  */
-export function useStageCharacterFrame(options: {
+export function useStageFrame(options: {
   /** 角色、窗口与服饰的组合作用域；变化时清空预解码缓存并纠正作用域。 */
   scope: string;
   live: boolean;

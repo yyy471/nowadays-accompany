@@ -1,20 +1,201 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import sharp from "sharp";
 import { listen } from "../../src/bootstrap/app.js";
 import type { OutfitRecord } from "../../src/domain/appearance.js";
 import { parseInlineSceneTags } from "../../src/domain/inline-scene-tags.js";
 import type { ModelEvent, ModelRequest } from "../../src/domain/model.js";
 import type { Worldbook } from "../../src/domain/worldbook.js";
 import { INTERNAL_WINDOW_SOURCE } from "../../src/storage/memory/evidence.js";
+import type { MessageSegmentRecord } from "../../src/domain/conversation.js";
+import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
 import {
   createFixture,
   createFixtureWithModel,
+  deferred,
   GatedChatModel,
   ScriptedChatModel,
   withStorage,
   type Fixture,
 } from "../fixtures/conversation-fixture.js";
+
+function placeSegments(fixture: Fixture, messageId: string): MessageSegmentRecord[] {
+  return withStorage(fixture, ({ business }) =>
+    new ConversationStore(business.db, fixture.roleId).listMessageSegments(messageId));
+}
+
+test("DL-242 流式地点连续切换，恢复快照、重生成与删除使用有效场景", { timeout: 30_000 }, async () => {
+  const fixture = createFixture([
+    reply("[[nd:place=书房;category=indoor]]我把书合上。"),
+    [
+      { type: "text_delta", text: "明天也去白鹭吗？[[nd:pla" },
+      { type: "text_delta", text: "ce=长街;category=street]]我们踏上长街。[[nd:place=白鹭;area=吧台;category=cafe]]" },
+      { type: "text_delta", text: "我们推开白鹭的门。[[nd:place=陌生店;area=咖啡台;category=outdoor]]我们到了陌生店。" },
+      { type: "completed", stopReason: "stop" },
+    ],
+    reply("我们点头。[[nd:place=厨房;category=indoor]]我们走进厨房。"),
+  ]);
+  try {
+    const base = await start(fixture);
+    assert.equal((await api(base, "PATCH", settingsRoute(fixture), { dialogueMode: "story" })).status, 200);
+    const image = { mediaType: "image/png", data: (await sharp({ create: {
+      width: 2, height: 2, channels: 3, background: "blue",
+    } }).png().toBuffer()).toString("base64") };
+    const books = [{ id: "places", name: "现场地点", enabled: true, entries: [
+      { id: "egret", title: "白鹭", keywords: ["探店"], content: "街角小店", enabled: true, visibility: "known",
+        place: { aliases: ["吧台", "咖啡台"], category: "cafe", image } },
+      { id: "egret-lobby", title: "白鹭旅社", keywords: ["旅社"], content: "路口旅社", enabled: true, visibility: "known",
+        place: { aliases: ["白鹭"], category: "indoor" } },
+      { id: "tern", title: "燕鸥", keywords: ["燕鸥"], content: "河边小店", enabled: true, visibility: "known",
+        place: { aliases: ["吧台"], category: "indoor" } },
+    ] }];
+    const saved = await api(base, "PUT", `/v1/roles/${fixture.roleId}/worldbooks`, { expectedRevision: 0, books });
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    const imageId = fixture.app.services.roles.getWorldbookRuntime(fixture.roleId).books[0]!.entries[0]!.place!.image!.imageId;
+    for (const message of ["我们在书房。", "出门吧。"]) {
+      await submitMessage(base, fixture, message);
+      await fixture.app.conversation.waitForIdle(fixture.roleId);
+    }
+    const latest = (await listMessages(base, fixture)).filter(item => item.sender === "assistant").at(-1)!;
+    assert.equal(latest.content, "明天也去白鹭吗？我们踏上长街。我们推开白鹭的门。我们到了陌生店。");
+    const expected = [
+      ["明天也去白鹭吗？", "书房", "indoor", undefined],
+      ["我们踏上长街。", "长街", "street", undefined],
+      ["我们推开白鹭的门。", "白鹭", "cafe", imageId],
+      ["我们到了陌生店。", "陌生店", "outdoor", undefined],
+    ];
+    const segmentFields = (segment: MessageSegmentRecord) =>
+      [segment.text, segment.background?.location, segment.background?.category, segment.background?.assetId];
+    const stored = placeSegments(fixture, latest.messageId);
+    assert.deepEqual(stored.map(segmentFields), expected);
+    const live = withStorage(fixture, ({ business }) =>
+      new ConversationStore(business.db, fixture.roleId).listStreamEventsAfter(fixture.windowId, 0)
+        .filter(event => event.type === "message_segments" && event.payload.partial === true)
+        .flatMap(event => event.payload.segments as MessageSegmentRecord[])
+        .filter(segment => segment.messageId === latest.messageId));
+    assert.deepEqual(live.map(segmentFields), expected.slice(0, live.length));
+    assert.ok(live.length >= 3);
+    assert.equal((await getSceneState(base, fixture)).state.timeAndScene.location, "陌生店");
+
+    assert.equal((await api(base, "POST", `${messageRoute(fixture, latest.messageId)}/regenerate`)).status, 200);
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+    const regenerated = (await listMessages(base, fixture)).filter(item => item.sender === "assistant").at(-1)!;
+    assert.notEqual(regenerated.messageId, latest.messageId);
+    assert.deepEqual(placeSegments(fixture, regenerated.messageId).map(segment => segment.background?.location), ["书房", "厨房"]);
+    assert.equal((await getSceneState(base, fixture)).state.timeAndScene.location, "厨房");
+    assert.equal((await api(base, "DELETE", messageRoute(fixture, regenerated.messageId))).status, 200);
+    assert.equal((await getSceneState(base, fixture)).state.timeAndScene.location, "书房");
+    assert.equal((await listMessages(base, fixture)).filter(item => item.sender === "assistant").at(-1)?.content, "我把书合上。");
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("DL-242 关闭账本后不记录地点且仍剥离换场标记", { timeout: 15_000 }, async () => {
+  const fixture = createFixture([reply("[[nd:place=白鹭;category=cafe]]我们推开门。")]);
+  try {
+    const base = await start(fixture);
+    assert.equal((await api(base, "PATCH", settingsRoute(fixture), { dialogueMode: "story", sceneLedgerEnabled: false })).status, 200);
+    await submitMessage(base, fixture, "走吧。");
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+    const latest = (await listMessages(base, fixture)).find(item => item.sender === "assistant")!;
+    assert.equal(latest.content, "我们推开门。");
+    assert.equal(placeSegments(fixture, latest.messageId)[0]?.background, undefined);
+    assert.equal((await getSceneState(base, fixture)).state.timeAndScene.location, "");
+    assert.doesNotMatch(modelRequests(fixture)[0]?.turnContext ?? "", /nd:place/u);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("DL-242 新消息中断保留已到地点，下一轮尾部补丁仍可更新账本", { timeout: 15_000 }, async () => {
+  const delivered = deferred<void>();
+  const release = deferred<void>();
+  let calls = 0;
+  const fixture = createFixtureWithModel({
+    async *stream(): AsyncIterable<ModelEvent> {
+      if (calls++ === 0) {
+        yield { type: "text_delta", text: "[[nd:place=街道;category=street]]我们来到街口" };
+        yield { type: "text_delta", text: "[[nd:place=白鹭;category=cafe]]" };
+        delivered.resolve();
+        await release.promise;
+        yield { type: "text_delta", text: "我们进了白鹭。" };
+      } else {
+        yield { type: "text_delta", text: "等我一下。" + sceneTag({ timeAndScene: { location: "广场", backgroundCategory: "outdoor" } }) };
+      }
+      yield { type: "completed", stopReason: "stop" };
+    },
+  });
+  try {
+    const base = await start(fixture);
+    assert.equal((await api(base, "PATCH", settingsRoute(fixture), { dialogueMode: "story" })).status, 200);
+    await submitMessage(base, fixture, "去街上。");
+    await delivered.promise;
+    await submitMessage(base, fixture, "先等一下。");
+    release.resolve();
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+    const [interrupted, completed] = (await listMessages(base, fixture)).filter(item => item.sender === "assistant");
+    assert.equal(interrupted?.status, "interrupted");
+    assert.equal(interrupted.content, "我们来到街口");
+    assert.equal(placeSegments(fixture, interrupted.messageId).at(-1)?.background?.location, "街道");
+    assert.equal(completed?.status, "completed");
+    assert.equal(placeSegments(fixture, completed.messageId)[0]?.background?.location, "街道");
+    assert.equal((await getSceneState(base, fixture)).state.timeAndScene.location, "广场");
+  } finally {
+    release.resolve();
+    await fixture.close();
+  }
+});
+
+test("DL-242 恢复未结算句段后，同一时刻的手动账本更新优先", { timeout: 15_000 }, async () => {
+  const delivered = deferred<void>();
+  const release = deferred<void>();
+  const now = "2026-12-09T04:30:00.000Z";
+  let calls = 0;
+  const fixture = createFixtureWithModel({
+    async *stream(): AsyncIterable<ModelEvent> {
+      if (calls++ === 0) {
+        yield { type: "text_delta", text: "[[nd:place=街道;category=street]]我们来到街口" };
+        delivered.resolve();
+        await release.promise;
+        throw new Error("模拟模型进程中止");
+      }
+      yield { type: "text_delta", text: "我们再等一会儿。" };
+      yield { type: "completed", stopReason: "stop" };
+    },
+  }, { now: () => new Date(now) });
+  try {
+    const base = await start(fixture);
+    assert.equal((await api(base, "PATCH", settingsRoute(fixture), { dialogueMode: "story" })).status, 200);
+    await submitMessage(base, fixture, "走到街口。");
+    await delivered.promise;
+    const recovered = withStorage(fixture, ({ business }) =>
+      new ConversationStore(business.db, fixture.roleId).recoverInterruptedExecutions(now));
+    assert.equal(recovered.length, 1);
+    release.resolve();
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+    const recoveredReply = (await listMessages(base, fixture)).find(item => item.sender === "assistant")!;
+    assert.equal(recoveredReply.status, "interrupted");
+    assert.equal(recoveredReply.content, "我们来到街口");
+    assert.equal(placeSegments(fixture, recoveredReply.messageId).at(-1)?.background?.location, "街道");
+
+    const { version } = await getSceneState(base, fixture);
+    const corrected = await api(base, "PUT", sceneStateRoute(fixture), {
+      state: { timeAndScene: { location: "站厅", backgroundCategory: "indoor" } }, expectedVersion: version,
+    });
+    assert.equal(corrected.status, 200);
+    await submitMessage(base, fixture, "再等一会儿吧。");
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+    const latest = (await listMessages(base, fixture)).filter(item => item.sender === "assistant").at(-1)!;
+    assert.equal(latest.status, "completed");
+    assert.equal(placeSegments(fixture, latest.messageId)[0]?.background?.location, "站厅");
+    assert.equal((await getSceneState(base, fixture)).state.timeAndScene.location, "站厅");
+  } finally {
+    release.resolve();
+    await fixture.close();
+  }
+});
 
 /**
  * DL-210 阶段 2：对话执行链路接入场景账本。

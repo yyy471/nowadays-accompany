@@ -9,7 +9,9 @@ interface Window {
     waiting(id: number): void;
     reply(id: number, accepted: boolean): void;
     chooseSkillDirectory: () => Promise<string | null>;
-    chooseRoleExportFile?: (defaultName?: string) => Promise<string | null>;
-    chooseRoleImportFile?: () => Promise<string | null>;
+    chooseRoleExportDirectory?: () => Promise<string | null>;
+    chooseRoleImportFile?: (formats?: boolean | "worldbooks") => Promise<string | null>;
+    chooseRoleImportDirectory?: () => Promise<string | null>;
+    outfitImportDirectory?: (file: File, relativePath: string) => string | null;
     openRoleWorkspace?: (roleId: string) => Promise<{ ok: true } | { ok: false; message: string }> };
 }

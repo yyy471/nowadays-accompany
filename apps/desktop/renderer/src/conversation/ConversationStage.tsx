@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PerformanceSnapshot, PerfScene } from './performance';
 import type { PerfRow } from './history';
+import type { SegmentBackground } from './api-types';
 import { spriteForRow } from './window-model';
 import { shouldAdvanceFromClick } from './advance';
 import { IconButton, useMotionPolicy } from '../ui';
@@ -114,6 +115,8 @@ export function ConversationStage({
   regenerating,
   sceneFailure,
   characterFrame,
+  locationBackground,
+  backgroundPreloads,
   canAdvance = false,
   onAdvance,
 }: {
@@ -138,6 +141,8 @@ export function ConversationStage({
   regenerating: boolean;
   sceneFailure?: string | null;
   characterFrame?: StageCharacterFrame | null;
+  locationBackground?: { category: SegmentBackground['category']; genericUrl: string; customUrl?: string };
+  backgroundPreloads?: readonly string[];
   canAdvance?: boolean;
   onAdvance?: () => void;
 }) {
@@ -168,7 +173,15 @@ export function ConversationStage({
   const sceneAsset = visible?.assetUrl ?? null;
   const showFullScene = full && sceneAsset !== null && failedFullSceneAsset !== sceneAsset;
   const fullSceneReady = showFullScene && readySceneAsset === sceneAsset;
-  const backgroundSrc = visible && !full ? (sceneAsset ?? sources.backgroundUrl) : sources.backgroundUrl;
+  const backgroundSrc = visible && !full ? sceneAsset : null;
+  const [failedLocations, setFailedLocations] = useState<ReadonlySet<string>>(() => new Set());
+  const handleLocationError = (url: string) => setFailedLocations(previous =>
+    previous.has(url) ? previous : new Set([...previous, url]));
+  const genericUrl = locationBackground?.genericUrl;
+  const customUrl = locationBackground?.customUrl;
+  // 保留预热的图片元素，切换时直接显影已解码的元素。
+  const locationImages = [...new Set([genericUrl, customUrl, ...(backgroundPreloads ?? [])])]
+    .filter((url): url is string => !!url && !failedLocations.has(url));
   const showCue = !policy.reduced && current?.action && live && cue;
   // 任一层图片读取失败时标记该地址，下一次渲染继续尝试后面的回退图。
   const handleCharacterError = (src: string) => {
@@ -191,7 +204,14 @@ export function ConversationStage({
     data-full-scene={showFullScene || undefined} data-full-scene-ready={fullSceneReady || undefined}
     data-stage-loading={frameLoading || undefined} data-can-advance={canAdvance ? 'true' : undefined}
     onClick={advanceFromStageClick} aria-label="背景与角色独立的演出画布">
-    <CrossfadeLayer className="dialogue-background" src={backgroundSrc} sceneAsset={full ? null : sceneAsset} alt="" onReady={src => { if (!full && src === sceneAsset) setReadySceneAsset(src); }} />
+    <div className="dialogue-background" aria-hidden="true" data-location-background=""
+      data-background-category={locationBackground?.category}>
+      <img className="layer-image active" src={sources.backgroundUrl} alt="" />
+      {locationImages.map(url => <img key={url} className={url === genericUrl || url === customUrl ? 'layer-image active' : 'layer-image'}
+        src={url} alt="" decoding="sync" onError={() => handleLocationError(url)} />)}
+    </div>
+    {backgroundSrc ? <CrossfadeLayer className="dialogue-background" src={backgroundSrc} sceneAsset={backgroundSrc} alt=""
+      onReady={src => { if (src === backgroundSrc) setReadySceneAsset(src); }} /> : null}
     {directUrl
       ? <div className="dialogue-character" aria-hidden="true">
         <img key={characterFrame?.key ?? directUrl} className="layer-image active" src={directUrl} alt="角色立绘"

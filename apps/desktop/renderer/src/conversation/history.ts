@@ -6,6 +6,7 @@ import type {
   AttachmentHistoryFilter,
   MessageAttachmentView,
   MessageReferenceView,
+  SegmentBackground,
 } from './api-types';
 
 export type HistoryAttachmentFilter = AttachmentHistoryFilter;
@@ -28,6 +29,7 @@ export interface PerfRow {
   outfitId?: string | null;
   homeAssetId?: string | null;
   voiceEmotion?: string | null;
+  background?: SegmentBackground;
   /** DL-232：消息附件；用户消息取发送顺序，助手交付挂在回复末行。 */
   attachments?: MessageAttachmentView[];
   /** DL-232：消息附带的普通引用（消息、附件与页码/行号）。 */

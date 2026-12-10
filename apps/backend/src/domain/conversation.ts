@@ -1,6 +1,7 @@
 import type { MemoryDelivery, ModelMessage, ModelToolSpec } from "./model.js";
 import type { MessageAttachmentView } from "./message-attachment.js";
 import type { MessageReferenceView } from "./message-reference.js";
+import type { SceneBackground } from "./scene-background.js";
 import type { WindowSceneState } from "./scene-ledger.js";
 import type {
   ExecutionRecord,
@@ -109,6 +110,7 @@ export interface MessageSegmentRecord {
   /** 回复落库时确定的服饰主页立绘（standee）素材；历史按素材标识读取。 */
   homeAssetId: string | null;
   voiceEmotion: string | null;
+  background?: SceneBackground;
   annotatedAt: string | null;
   createdAt: string;
 }
@@ -124,6 +126,7 @@ export interface ConversationActiveReply {
   messageId: string;
   executionId: string;
   text: string;
+  segments?: MessageSegmentRecord[];
 }
 
 /** 原消息仍待处理，指向最近一次失败尝试。 */
@@ -208,6 +211,8 @@ export type ToolOutcomeStatus = "success" | "failed" | "unknown";
 
 export interface ConversationToolOutcome {
   memoryReads?: MemoryDelivery[];
+  /** 只保存主动查证时的世界书版本。补充原话与设定按实际出站重新读取。 */
+  dialogueRecallRevision?: number;
   status: ToolOutcomeStatus;
   rawResponse?: unknown;
   adaptedResult?: unknown;

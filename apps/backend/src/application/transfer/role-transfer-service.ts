@@ -5,6 +5,9 @@ import type { AppStore } from "../../storage/core/app-store.js";
 import type { FeedEventHub } from "../conversation/feed-events.js";
 import type { RoleAccess } from "../role/role-access.js";
 import type { RoleActivityService } from "../role/role-activity-service.js";
+import { ROLE_EXPORT_MODULES, type RoleExportModuleKey } from "./role-module-export-catalog.js";
+import { RoleModuleExporter } from "./role-module-export.js";
+import { RoleModuleImporter } from "./role-module-import.js";
 import { readRoleTransferPackageAsync, MAX_ROLE_TRANSFER_PACKAGE_BYTES,
   type ReadRoleTransferPackageOptions, type RoleTransferPackage } from "./role-transfer-package.js";
 import { checkTransferRoleDirectory } from "./role-transfer-publication.js";
@@ -93,8 +96,48 @@ function mapTransferError(error: unknown): never {
 export class RoleTransferHttpService {
   /** 串行尾结点：导出与导入依次执行，一次失败不会卡住后续请求。 */
   private queue: Promise<void> = Promise.resolve();
+  private readonly moduleExporter: RoleModuleExporter;
+  private readonly moduleImporter: RoleModuleImporter;
 
-  constructor(private readonly deps: RoleTransferHttpServiceDeps) {}
+  constructor(private readonly deps: RoleTransferHttpServiceDeps) {
+    this.moduleExporter = new RoleModuleExporter(deps.config);
+    this.moduleImporter = new RoleModuleImporter(deps);
+  }
+
+  inspectModuleImport(input: Parameters<RoleModuleImporter["inspect"]>[0]) {
+    return this.moduleImporter.inspect(input);
+  }
+
+  previewModuleCard(source: string, id: string, forStageAppend?: boolean) {
+    return this.moduleImporter.cardPreview(source, id, forStageAppend);
+  }
+
+  previewModuleImport(input: Parameters<RoleModuleImporter["preflight"]>[0]) {
+    return this.enqueue(() => this.moduleImporter.preflight(input));
+  }
+
+  confirmModuleImport(previewId: string) {
+    return this.enqueue(() => this.moduleImporter.confirm(previewId));
+  }
+
+  exportModuleCatalog(roleId: string) {
+    this.deps.roleAccess.requireReady(roleId);
+    return ROLE_EXPORT_MODULES;
+  }
+
+  previewModuleExport(roleId: string, modules: readonly RoleExportModuleKey[]) {
+    return this.enqueue(() => {
+      this.deps.roleAccess.requireReady(roleId);
+      return this.moduleExporter.preview(roleId, modules);
+    });
+  }
+
+  confirmModuleExport(roleId: string, previewId: string, destination: string) {
+    return this.enqueue(() => {
+      this.deps.roleAccess.requireReady(roleId);
+      return this.moduleExporter.confirm(roleId, previewId, destination);
+    });
+  }
 
   private get maxBytes(): number {
     return this.deps.maxPackageBytes ?? MAX_ROLE_TRANSFER_PACKAGE_BYTES;

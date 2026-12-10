@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test, { type TestContext } from "node:test";
 import Database from "better-sqlite3";
+import sharp from "sharp";
 import { applyRoleTransfer, exportRoleTransfer, preflightRoleTransfer } from "../../src/application/transfer/role-transfer.js";
 import { readRoleTransferPackage, roleTransferTimelineFingerprint, roleTransferWithAncestors, writeRoleTransferPackage } from "../../src/application/transfer/role-transfer-package.js";
 import { createBackendApp } from "../../src/bootstrap/app.js";
@@ -15,6 +16,8 @@ import { parseBackendConfig, rolePaths, type BackendConfig } from "../../src/boo
 import { EngineeringJobs } from "../../src/storage/conversation/engineering-jobs.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
 import { RoleStorage } from "../../src/storage/core/role-storage.js";
+import { resolveSceneBackground } from "../../src/domain/scene-background.js";
+import { readWorldbookImage, readWorldbookRuntime, replaceWorldbooks } from "../../src/storage/role/worldbook-store.js";
 
 const options = { disableMemoryRuntime: true, disablePresetAssistant: true };
 const backend = fileURLToPath(new URL("../../", import.meta.url));
@@ -58,6 +61,67 @@ function cli(config: BackendConfig, command: string, ...args: string[]) {
   return spawnSync(process.execPath, ["--import", "tsx", "src/cli/role-transfer.ts",
     command, "--app-root", config.appRoot, ...args], { cwd: backend, encoding: "utf8" });
 }
+
+test("DL-242 正式角色迁移保留当前配图和换场历史，旧包缺表和背景列仍可应用", async (t) => {
+  const source = installation(t), target = installation(t), legacyTarget = installation(t);
+  const { roleId, defaultWindowId: windowId } = await createRole(source);
+  const packetDir = exportDir(t);
+  const baseline = path.join(packetDir, "before-backgrounds.json");
+  const original = RoleStorage.openExisting(rolePaths(source.dataRoot, roleId));
+  const image = async (background: string) => ({ mediaType: "image/png" as const,
+    data: (await sharp({ create: { width: 2, height: 2, channels: 3, background } }).png().toBuffer()).toString("base64") });
+  const first = await image("red"), replacement = await image("blue");
+  const business = original.business;
+  const conversation = new ConversationStore(business.db, roleId);
+  const submit = (content: string) => {
+    business.submitMessage(roleId, windowId, { content, sourcePlatform: "nowadays", submissionId: randomUUID() });
+    return conversation.beginExecution({ windowId })!.execution.executionId;
+  };
+  let historicId: string;
+  let currentId: string;
+  try {
+    conversation.commitConversation({ executionId: submit("你好。"), content: "“你好。”", statePatch: {} });
+    exportRoleTransfer(source, roleId, baseline);
+    const legacy = readRoleTransferPackage(baseline);
+    Reflect.deleteProperty(legacy.tables, "worldbook_images");
+    for (const row of legacy.tables.message_segments) delete row.background_json;
+    assert.ok(legacy.tables.message_segments.length > 0);
+    assert.equal(roleTransferTimelineFingerprint(legacy), legacy.timelineFingerprint);
+    const oldPacket = path.join(packetDir, "old-package.json");
+    writeRoleTransferPackage(oldPacket, roleTransferWithAncestors(legacy, []));
+    transfer(legacyTarget, oldPacket);
+
+    const book = { id: "book", name: "雾港", enabled: true, entries: [{ id: "tower", title: "灯塔",
+      keywords: ["灯塔"], content: "航标。", enabled: true, visibility: "known" as const,
+      place: { aliases: ["雾港灯塔"], category: "indoor" as const, image: first } }] };
+    replaceWorldbooks(business.db, roleId, 0, [book]);
+    const background = resolveSceneBackground(readWorldbookRuntime(business.db, roleId).books,
+      { location: "雾港灯塔", subLocation: "入口", category: "outdoor" });
+    assert.ok(background.assetId);
+    historicId = background.assetId;
+    conversation.commitConversation({ executionId: submit("到了。"), content: "“里面亮着灯。”", statePatch: {},
+      sceneBackgrounds: [{ offset: 0, background }] });
+    book.entries[0]!.place.image = replacement;
+    replaceWorldbooks(business.db, roleId, 1, [book]);
+    currentId = readWorldbookRuntime(business.db, roleId).books[0]!.entries[0]!.place!.image!.imageId;
+  } finally { original.close(); }
+
+  const packet = path.join(packetDir, "backgrounds.json");
+  exportRoleTransfer(source, roleId, packet);
+  transfer(target, packet);
+  const restored = RoleStorage.openExisting(rolePaths(target.dataRoot, roleId));
+  try {
+    const db = restored.business.db;
+    assert.deepEqual(readWorldbookImage(db, roleId, historicId), first);
+    assert.deepEqual(readWorldbookImage(db, roleId, currentId), replacement);
+    assert.equal(readWorldbookImage(db, randomUUID(), historicId), undefined);
+    const rows = db.prepare("SELECT DISTINCT background_json FROM message_segments WHERE background_json IS NOT NULL").all() as
+      Array<{ background_json: string }>;
+    assert.deepEqual(rows.map(row => JSON.parse(row.background_json)),
+      [{ location: "雾港灯塔", subLocation: "入口", category: "indoor", fallbackCategory: "outdoor", assetId: historicId }]);
+    assert.deepEqual(db.pragma("foreign_key_check"), []);
+  } finally { restored.close(); }
+});
 
 test("迁移保留已履约动作的原话编号、已知副作用、执行次数和真实回执", async (t) => {
   const source = installation(t), target = installation(t);

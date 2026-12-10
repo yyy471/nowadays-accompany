@@ -106,6 +106,8 @@ export interface RoleCardCommitResult {
   warnings: string[];
   importedWorldbookCount: number;
   portraitOutfitId: string | null;
+  addedStageIds?: string[];
+  stagesWithoutIncoming?: string[];
 }
 export interface OutfitAsset { assetId: string; outfitId: string; usage: 'home' | 'sprite'; fileName: string; displayName: string; mediaType: string; relativePath: string; createdAt: string; isPreset?: boolean }
 export interface Outfit { outfitId: string; roleId: string; name: string; description: string | null; imagePrompt?: string | null; home: OutfitAsset | null; sprites: OutfitAsset[]; createdAt: string; updatedAt: string; isPreset?: boolean; presetKey?: string | null }

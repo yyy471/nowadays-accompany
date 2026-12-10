@@ -17,7 +17,7 @@ import type {
   AgentSegmentStopKind,
   BackgroundToolSettlement,
 } from "../../domain/conversation.js";
-import type { ModelImageAttachment, ModelMessage } from "../../domain/model.js";
+import type { ModelImageAttachment, ModelMessage, ModelToolCall } from "../../domain/model.js";
 import type { VoiceSettingsRecord } from "../../domain/voice.js";
 import { localDateFromIso } from "../../storage/memory/evidence.js";
 import { MemoryStore } from "../../storage/memory/memory-store.js";
@@ -42,7 +42,8 @@ import type { ExecutionRecord, TaskRecord } from "../../storage/role/role-store.
 import type { RoleStorage } from "../../storage/core/role-storage.js";
 import { prepareModelWebReadings, readWebHistoryProjection, recordAcceptedWebReadings } from "../../storage/conversation/web-reading.js";
 import { matchableWorldbookEntries, matchWorldbooks, worldbookEntryCost, worldbookEntryKey } from "../../domain/worldbook.js";
-import { isWorldbookRevisionCurrent, readWorldbooks, readWorldbookUsage, recordWorldbookUsage } from "../../storage/role/worldbook-store.js";
+import { resolveSceneBackground, type SceneBackground } from "../../domain/scene-background.js";
+import { isWorldbookRevisionCurrent, readWorldbookRuntime, readWorldbookUsage, recordWorldbookUsage } from "../../storage/role/worldbook-store.js";
 import {
   resolveEffectiveRolePreset,
   type ResolvedDialoguePreset,
@@ -69,6 +70,7 @@ import {
   type AgentRoundPrompt,
 } from "./agent-graph.js";
 import { findAgentEvidence } from "./conversation-history.js";
+import { bindDialogueRecallTools, projectDialogueRecall, refreshDialogueRecallMessages } from "./dialogue-recall-projection.js";
 import {
   formatModelFailureReason,
   formatModelFailureSummary,
@@ -283,6 +285,8 @@ export class ConversationExecutionRunner {
     let inlinePerformance:
       | { outfitId: string | null; directives: InlinePerformanceDirectiveInput[] }
       | null = null;
+    const sceneBackgrounds: { offset: number; background: SceneBackground }[] = [];
+    let publishedBackgrounds = 0;
     let replyStageSnapshot: { stageId: string; snapshot: WindowSceneState } | undefined;
     const emitDelta = (text: string): void => {
       checkRunning();
@@ -292,16 +296,22 @@ export class ConversationExecutionRunner {
         executionId: execution.executionId,
         text,
         fullText: running.partialText,
+        ...(sceneBackgrounds.length === 0 ? {} : {
+          sceneBackgrounds,
+          newSceneBackgrounds: sceneBackgrounds.slice(publishedBackgrounds),
+        }),
         ...(inlinePerformance === null ? {} : { inlinePerformance }),
         ...(replyStageSnapshot === undefined ? {} : { replyStage: replyStageSnapshot }),
         now: this.ctx.now().toISOString(),
       });
+      publishedBackgrounds = sceneBackgrounds.length;
     };
     try {
       // 仅直接对话冻结本轮角色预设版本并准备场景账本；执行过程不受并发配置修改干扰。
       const directDialogue = purpose === "user_chat" && autonomy === null;
-      const resumedStage = input.resume
-        ? storage.checkpoint.loadLatestCheckpoint(execution.executionId)?.state.replyStage : undefined;
+      const resumedState = input.resume
+        ? storage.checkpoint.loadLatestCheckpoint(execution.executionId)?.state : undefined;
+      const resumedStage = resumedState?.replyStage;
       if (directDialogue && replyChannel === "scene" && this.ctx.stageVerifier && resumedStage === undefined) {
         await this.ctx.stageVerifier.awaitWindowVerification(
           roleId,
@@ -527,16 +537,43 @@ export class ConversationExecutionRunner {
       }
       // 本轮所有阶段的工具合同（系统提示与图派发）统一读取同一投影；
       // 非自主执行时过滤缓存目录里的 autonomy_share，但不改写缓存本身。
-      const worldbookSnapshot = readWorldbooks(storage.business.db, roleId);
+      const worldbookSnapshot = readWorldbookRuntime(storage.business.db, roleId);
+      const locationTracking = replyChannel === "scene" && resolvedPreset?.enabledBuiltinGroups.has("time_and_scene") === true;
+      const interruptedBackground = locationTracking
+        ? store.getInterruptedSceneBackground(windowId, dialogueMode, sceneStateRecord?.updatedAt ?? null)
+        : undefined;
+      if (locationTracking) {
+        const ledger = frozenSceneState?.timeAndScene;
+        if (interruptedBackground !== undefined) {
+          sceneBackgrounds.push({ offset: 0, background: resolveSceneBackground(worldbookSnapshot.books, interruptedBackground) });
+        } else if (ledger && (ledger.location || ledger.subLocation)) {
+          sceneBackgrounds.push({ offset: 0, background: resolveSceneBackground(worldbookSnapshot.books, {
+            location: ledger.location || ledger.subLocation,
+            subLocation: ledger.location ? ledger.subLocation : "",
+            ...(ledger.backgroundCategory === undefined ? {} : { category: ledger.backgroundCategory }),
+          }) });
+        }
+      }
+      const inheritedBackgroundCount = sceneBackgrounds.length;
       const baseCatalog = catalog === null ? null : perRunCatalog(catalog);
       const hasKnownWorldbook = !matchableWorldbookEntries(worldbookSnapshot).next().done;
-      const worldbookLookup = directDialogue && !replyToolSource && hasKnownWorldbook
+      const dialogueRecallEnabled = directDialogue && !replyToolSource;
+      const worldbookLookup = dialogueRecallEnabled && hasKnownWorldbook
         ? worldbookLookupTool({ roleId, executionId: execution.executionId, revision: worldbookSnapshot.revision })
         : null;
-      const toolsCatalog = baseCatalog && worldbookLookup ? {
+      const toolsCatalog = baseCatalog && dialogueRecallEnabled ? {
         ...baseCatalog,
-        get tools() { return [...baseCatalog.tools, worldbookLookup]; },
+        get tools() {
+          const tools = bindDialogueRecallTools(baseCatalog.tools, { roleId, executionId: execution.executionId, revision: worldbookSnapshot.revision });
+          return worldbookLookup ? [...tools, worldbookLookup] : tools;
+        },
       } : baseCatalog;
+      const dialogueRecall = dialogueRecallEnabled ? {
+        executionId: execution.executionId,
+        project: (call: ModelToolCall, result: Record<string, unknown>) => projectDialogueRecall({
+          access: this.ctx.roleAccess, executionId: execution.executionId, roleId, windowId, call, result,
+        }),
+      } : undefined;
       const engineering = new EngineeringJobs(storage.business.db);
       if (taskId && !running.superseded && continuationTask?.status === "active") engineering.claim(taskId, execution.executionId);
       const receipts = taskId ? engineering.receipts(taskId, execution.executionId) : [];
@@ -616,6 +653,7 @@ export class ConversationExecutionRunner {
           warnings: toolsCatalog?.warnings ?? [],
           tools: toolsCatalog?.tools ?? [],
           pendingMessages,
+          dialogueRecallEnabled,
           taskBrief: this.ctx.prompt.buildTaskBrief(storage, roleId, taskId,
             purpose === "user_chat" && !input.resume && continuationTask === null && replyToolSource === null
               ? execution.executionId : null),
@@ -688,6 +726,27 @@ export class ConversationExecutionRunner {
             ? `${prompt.turnRequired}\n${extra}`
             : extra;
         };
+        if (locationTracking) {
+          const performanceTags = prompt.inlinePerformanceTags;
+          prompt.inlinePerformanceTags = {
+            ...performanceTags,
+            scenePlaces: true,
+            onDirectives: (directives, baseOffset) => {
+              performanceTags?.onDirectives?.(directives, baseOffset);
+              for (const directive of directives) {
+                if (directive.place === undefined) continue;
+                const offset = baseOffset + directive.offset - (resumedState?.text.length ?? 0);
+                if (offset < 0) continue;
+                sceneBackgrounds.push({ offset, background: resolveSceneBackground(worldbookSnapshot.books, directive.place) });
+              }
+            },
+          };
+          const background = sceneBackgrounds.at(-1)?.background;
+          appendTurnRequired([
+            "每次实际抵达时，在该句前写 [[nd:place=标准地点名;area=细部;category=cafe]]。初始地点已知也可标记。仅提及或在路上不标记。area 可省；category 取 indoor/street/outdoor/cafe/neutral。",
+            ...(interruptedBackground && background ? [`上次中断时已到${background.location}${background.subLocation ? `·${background.subLocation}` : ""}。`] : []),
+          ].join("\n"));
+        }
         if (outfitPending && outfitBrief?.current) {
           appendTurnRequired("本轮穿搭已确认。对话演出以本轮穿搭和可用差分为准，已保存的角色状态随回复提交后更新。");
         }
@@ -701,7 +760,7 @@ export class ConversationExecutionRunner {
           deliveredChars: deliveredWorldbookChars,
           isCurrent: () => isWorldbookRevisionCurrent(storage.business.db, roleId, worldbookSnapshot.revision),
         } : undefined;
-        const worldbookContext = { worldbook, ...(worldbookAccess ? { worldbookAccess } : {}) };
+        const worldbookContext = { worldbook, ...(worldbookAccess ? { worldbookAccess } : {}), ...(dialogueRecall ? { dialogueRecall } : {}) };
         if (exchangeContext?.spoken.length) {
           return { ...prompt, ...worldbookContext, optional: [
             "与本次互聊有关、你曾向用户发表的回复摘录（按发言时间核对更正；只证明你当时这样说过）：" + JSON.stringify(exchangeContext.spoken),
@@ -764,8 +823,11 @@ export class ConversationExecutionRunner {
           get tools() { return toolsCatalog!.tools; },
           systemPrompt,
           prepareModelMessages: async (messages, options) => {
+            const refreshed = dialogueRecallEnabled && baseCatalog ? await refreshDialogueRecallMessages(messages, baseCatalog.tools, {
+              roleId, windowId, executionId: execution.executionId, taskId, signal: running.controller.signal,
+            }) : messages;
             const withTurn = attachTurnImages(
-              prepareModelWebReadings(storage.business.db, roleId, messages),
+              prepareModelWebReadings(storage.business.db, roleId, refreshed),
               options?.visionSupported === false ? undefined : attachmentImages,
             );
             return attachToolViewImages(
@@ -1037,6 +1099,7 @@ export class ConversationExecutionRunner {
         countsAsConversationRound: autonomy === null,
         ...(this.ctx.batchDelayMs === undefined ? {} : { batchDelayMs: this.ctx.batchDelayMs }),
         ...(inlineBinding === null ? {} : { inlinePerformance: inlineBinding }),
+        ...(sceneBackgrounds.length === 0 ? {} : { sceneBackgrounds }),
         ...(initialOutfitBrief?.current ? { sceneOutfitId: initialOutfitBrief.current.outfitId } : {}),
         onBeforeComplete: ({ replyMessage, now }) => {
           if (completionOnly) {
@@ -1081,6 +1144,23 @@ export class ConversationExecutionRunner {
           for (const item of resolvedPreset.tagCaptureItems) {
             enabledSectionKeys.add(`capture:${item.id}`);
           }
+          const lastSegment = sceneBackgrounds.length > inheritedBackgroundCount
+            ? store.listMessageSegments(replyMessage.messageId).at(-1) : undefined;
+          const lastArrival = lastSegment === undefined ? undefined : sceneBackgrounds
+            .slice(inheritedBackgroundCount).reverse().find(point => point.offset <= lastSegment.startOffset)?.background;
+          const locationPatch = (background: SceneBackground): SceneLedgerPatch => ({
+            timeAndScene: {
+              location: background.location,
+              subLocation: background.subLocation,
+              backgroundCategory: background.fallbackCategory ?? "neutral",
+            },
+          });
+          // 中断正文的地点只补足账本起点。只有这一轮实际抵达的句段才能覆盖尾部地点。
+          const patches = [
+            ...(interruptedBackground === undefined ? [] : [locationPatch(interruptedBackground)]),
+            ...collectedScenePatches,
+            ...(lastArrival === undefined ? [] : [locationPatch(lastArrival)]),
+          ];
           const updated = sceneLedgerStore.commitTurnSceneState({
             outfitId: inlineOutfitId ?? (typeof result.statePatch.outfitId === "string" ? result.statePatch.outfitId : initialOutfitBrief?.current?.outfitId),
             previousOutfitId: initialOutfitBrief?.current?.outfitId,
@@ -1090,7 +1170,7 @@ export class ConversationExecutionRunner {
             messageId: replyMessage.messageId,
             sequence: replyMessage.sequence,
             replyStageId: replyStage?.stageId ?? null,
-            patches: collectedScenePatches,
+            patches,
             capturedBlocks: collectedCapturedBlocks,
             allowedBuiltinGroups: resolvedPreset.enabledBuiltinGroups,
             allowedCustomSchemas: resolvedPreset.allowedCustomSchemas,
@@ -1282,6 +1362,7 @@ export class ConversationExecutionRunner {
             store.interruptExecution({
               executionId: execution.executionId,
               partialText: running.partialText,
+              ...(sceneBackgrounds.length === 0 ? {} : { sceneBackgrounds }),
               status: "superseded",
               reason: code,
               errorCode: code,
@@ -1306,6 +1387,7 @@ export class ConversationExecutionRunner {
             store.interruptExecution({
               executionId: execution.executionId,
               partialText: running.partialText,
+              ...(sceneBackgrounds.length === 0 ? {} : { sceneBackgrounds }),
               status: "paused",
               reason: code,
               errorCode: code,
@@ -1347,6 +1429,7 @@ export class ConversationExecutionRunner {
             store.interruptExecution({
               executionId: execution.executionId,
               partialText: running.partialText,
+              ...(sceneBackgrounds.length === 0 ? {} : { sceneBackgrounds }),
               status: "paused",
               reason: code,
               errorCode: code,
@@ -1394,6 +1477,7 @@ export class ConversationExecutionRunner {
             store.interruptExecution({
               executionId: execution.executionId,
               partialText: running.partialText,
+              ...(sceneBackgrounds.length === 0 ? {} : { sceneBackgrounds }),
               status: "failed",
               autoRetryPending,
               reason: code,

@@ -16,6 +16,7 @@ export const ROLE_CONFIG_WRITES: ReadonlySet<string> = new Set([
   "DELETE /v1/roles/:roleId",
   "PATCH /v1/roles/:roleId/definition",
   "POST /v1/roles/:roleId/import-card",
+  "POST /v1/roles/:roleId/stage-card/stages",
   "PUT /v1/roles/:roleId/bindings",
   "DELETE /v1/roles/:roleId/voice/references/:assetId",
   "DELETE /v1/roles/:roleId/appearance/outfits/:outfitId",

@@ -78,6 +78,8 @@ export interface ModelMessageSource {
   messageChannel?: "scene" | "phone";
   /** 本条实际包含的记忆，供出站确认记账，不进入厂商协议。 */
   memoryReads?: MemoryDelivery[];
+  /** 当前内部查证的世界书引用版本，不随厂商请求正文送出。 */
+  dialogueRecallRevision?: number;
   messageId?: string;
   /** 原消息发送时间。跨日时用于本次出站投影，原文及回查引用保持独立。 */
   sentAt?: string;

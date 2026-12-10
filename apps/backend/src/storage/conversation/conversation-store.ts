@@ -3,6 +3,7 @@ import { TaskReplyRequests } from "./task-reply-requests.js";
 import { isAdminSeat } from "../../domain/admin-seat.js";
 import { randomUUID } from "node:crypto";
 import { observeDialogue } from "./dialogue-batches.js";
+import { sceneBackgroundSchema, type SceneBackground } from "../../domain/scene-background.js";
 import type Database from "better-sqlite3";
 import { SceneImageStore } from "../media/scene-image-store.js";
 import type {
@@ -97,7 +98,10 @@ interface MessageRow {
   updated_at: string;
 }
 
+type SceneBackgroundPoint = { offset: number; background: SceneBackground };
+
 interface SegmentRow {
+  background_json: string | null;
   reply_dialogue_mode?: DialogueMode | null;
   message_content?: string;
   segment_id: string;
@@ -198,6 +202,7 @@ export interface CommitConversationInput {
   taskDecision?: CommitConversationTaskDecision | null;
   /** DL-206：主对话内联演出标签解析得到的差分／语音绑定。 */
   inlinePerformance?: InlinePerformanceInput;
+  sceneBackgrounds?: readonly SceneBackgroundPoint[];
   /** 同事务内提交衍生场景状态，保证在 message_completed 发出前完成落库。 */
   onBeforeComplete?: (context: {
     replyMessage: MessageRecord;
@@ -260,6 +265,7 @@ export interface InterruptExecutionInput {
   keepClaimedMessages?: boolean;
   /** DL-206：已产出的内联演出绑定随中断段落一并保存。 */
   inlinePerformance?: InlinePerformanceInput;
+  sceneBackgrounds?: readonly SceneBackgroundPoint[];
   now?: string;
 }
 
@@ -594,6 +600,7 @@ export class ConversationStore {
       .prepare(
         `SELECT 1 FROM messages
           WHERE window_id = ? AND sender = 'user' AND deleted_at IS NULL
+            AND status <> 'transfer_interrupted'
             AND processed_by_execution_id IS NULL AND claimed_by_execution_id IS NULL
           LIMIT 1`,
       )
@@ -1337,8 +1344,23 @@ export class ConversationStore {
       messageId: row.message_id,
       executionId: row.execution_id,
       text: this.partialText(row.execution_id),
+      ...(row.channel === "scene" ? { segments: this.listMessageSegments(row.message_id) } : {}),
       channel: row.channel,
     };
+  }
+
+  /** 账本未提交时，用之后实际交付的中断正文继续现场。 */
+  getInterruptedSceneBackground(windowId: string, mode: DialogueMode, ledgerUpdatedAt: string | null): SceneBackground | undefined {
+    const row = this.db.prepare(
+      "SELECT s.background_json, m.status, m.updated_at FROM message_segments s JOIN messages m USING (message_id) " +
+      "JOIN windows w ON w.window_id = m.window_id LEFT JOIN executions e ON e.execution_id = m.execution_id " +
+      "WHERE w.role_id = ? AND m.window_id = ? AND m.sender = 'assistant' AND m.channel = 'scene' " +
+      "AND m.status IN ('completed', 'interrupted') " +
+      "AND m.deleted_at IS NULL AND COALESCE(e.dialogue_mode, 'chat') = ? " +
+      "ORDER BY m.sequence DESC, s.ordinal DESC LIMIT 1",
+    ).get(this.roleId, windowId, mode) as { background_json: string | null; status: string; updated_at: string } | undefined;
+    if (row?.status !== "interrupted" || (ledgerUpdatedAt !== null && row.updated_at <= ledgerUpdatedAt)) return undefined;
+    return readSceneBackground(row.background_json);
   }
 
   getAwaitingReply(windowId: string) {
@@ -1652,14 +1674,22 @@ export class ConversationStore {
       streaming = false,
       preserveOutfit = false,
       breakOffsets = [],
-    }: { mode?: DialogueMode; streaming?: boolean; preserveOutfit?: boolean; breakOffsets?: readonly number[] } = {},
+      sceneBackgrounds = [],
+    }: {
+      mode?: DialogueMode;
+      streaming?: boolean;
+      preserveOutfit?: boolean;
+      breakOffsets?: readonly number[];
+      sceneBackgrounds?: readonly SceneBackgroundPoint[];
+    } = {},
   ): MessageSegmentRecord[] {
     const channel = this.db.prepare("SELECT channel FROM messages WHERE message_id = ?")
       .get(messageId) as { channel: MessageChannel } | undefined;
     if (channel?.channel === "phone") return [];
+    const boundaries = [...breakOffsets, ...sceneBackgrounds.map(point => point.offset)];
     const drafts = streaming
-      ? settledMessageSegments(content, mode, breakOffsets)
-      : segmentMessage(content, mode, breakOffsets);
+      ? settledMessageSegments(content, mode, boundaries)
+      : segmentMessage(content, mode, boundaries);
     if (streaming && drafts.length === 0) {
       return [];
     }
@@ -1704,10 +1734,17 @@ export class ConversationStore {
       `INSERT INTO message_segments
          (segment_id, message_id, window_id, ordinal, kind, text, start_offset,
           end_offset, outfit_id, sprite_asset_id, home_asset_id, annotated_at,
-          created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?)`,
+          created_at, background_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?)`,
     );
+    const timeline = [...sceneBackgrounds].sort((a, b) => a.offset - b.offset);
+    let background = existing[retained - 1]?.background;
+    let change = 0;
     for (const draft of pending) {
+      while (timeline[change] !== undefined && timeline[change]!.offset <= draft.startOffset) {
+        background = timeline[change]!.background;
+        change += 1;
+      }
       insert.run(
         randomUUID(),
         messageId,
@@ -1720,6 +1757,7 @@ export class ConversationStore {
         outfitId,
         homeAssetId,
         now,
+        background === undefined ? null : JSON.stringify(background),
       );
     }
     const segments = this.listMessageSegments(messageId);
@@ -2243,6 +2281,8 @@ export class ConversationStore {
     fullText?: string;
     /** DL-206：仅主对话内联演出时提供，用于给新结算句段绑定差分／语音。 */
     inlinePerformance?: InlinePerformanceInput;
+    sceneBackgrounds?: readonly SceneBackgroundPoint[];
+    newSceneBackgrounds?: readonly SceneBackgroundPoint[];
     replyStage?: { stageId: string; snapshot: WindowSceneState };
     now?: string;
   }): ConversationStreamEvent {
@@ -2279,7 +2319,15 @@ export class ConversationStore {
         windowId: input.windowId,
         executionId: input.executionId,
         type: "message_delta",
-        payload: { executionId: input.executionId, delta: input.text, channel: this.getExecutionChannel(input.executionId) },
+        payload: {
+          executionId: input.executionId,
+          delta: input.text,
+          channel: this.getExecutionChannel(input.executionId),
+          ...(input.newSceneBackgrounds?.length && messageMeta ? {
+            sceneBackgroundChanges: input.newSceneBackgrounds,
+            sceneBackgroundMessageId: messageMeta.messageId,
+          } : {}),
+        },
         now,
       });
       if (messageMeta !== null && input.fullText !== undefined && this.getExecutionChannel(input.executionId) === "scene") {
@@ -2293,6 +2341,7 @@ export class ConversationStore {
             mode: this.getExecutionStoryContext(input.executionId).dialogueMode,
             streaming: true,
             breakOffsets: this.outfitBreakOffsets(input.inlinePerformance?.directives),
+            ...(input.sceneBackgrounds === undefined ? {} : { sceneBackgrounds: input.sceneBackgrounds }),
           },
         );
         const segments = input.inlinePerformance === undefined
@@ -2486,7 +2535,8 @@ export class ConversationStore {
           : typeof input.statePatch.outfitId === "string" ? this.outfitIdOf(nextState)
             : input.sceneOutfitId ?? this.outfitIdOf(nextState),
         now,
-        { mode: this.getExecutionStoryContext(input.executionId).dialogueMode, preserveOutfit: inlineSwitch, breakOffsets },
+        { mode: this.getExecutionStoryContext(input.executionId).dialogueMode, preserveOutfit: inlineSwitch, breakOffsets,
+          ...(input.sceneBackgrounds === undefined ? {} : { sceneBackgrounds: input.sceneBackgrounds }) },
       );
       const segments = input.inlinePerformance === undefined
         ? insertedSegments
@@ -2602,6 +2652,15 @@ export class ConversationStore {
     })();
   }
 
+  private readPublishedSceneBackgrounds(executionId: string, messageId: string): SceneBackgroundPoint[] {
+    const rows = this.db.prepare(
+      "SELECT json_extract(payload_json, '$.sceneBackgroundChanges') AS changes FROM execution_stream_events " +
+      "WHERE execution_id = ? AND event_type = 'message_delta' " +
+      "AND json_extract(payload_json, '$.sceneBackgroundMessageId') = ? ORDER BY stream_event_id",
+    ).all(executionId, messageId) as { changes: string }[];
+    return rows.flatMap(row => JSON.parse(row.changes) as SceneBackgroundPoint[]);
+  }
+
   interruptExecution(input: InterruptExecutionInput): InterruptExecutionResult {
     const now = input.now ?? new Date().toISOString();
     return this.db.transaction(() => {
@@ -2658,6 +2717,7 @@ export class ConversationStore {
           });
           const breakOffsets = this.outfitBreakOffsets(input.inlinePerformance?.directives);
           const inlineSwitch = breakOffsets.length > 0;
+          const sceneBackgrounds = input.sceneBackgrounds ?? this.readPublishedSceneBackgrounds(input.executionId, replyMessage.messageId);
           const insertedSegments = this.insertMessageSegments(
             replyMessage.messageId,
             execution.windowId,
@@ -2668,6 +2728,7 @@ export class ConversationStore {
               mode: this.getExecutionStoryContext(input.executionId).dialogueMode,
               preserveOutfit: inlineSwitch,
               breakOffsets,
+              sceneBackgrounds,
             },
           );
           const segments = input.inlinePerformance === undefined
@@ -3353,6 +3414,7 @@ export class ConversationStore {
             roleId: this.roleId, messageIds: [messageId], executionId,
             ...(this.timeZone === undefined ? {} : { timeZone: this.timeZone }), now,
           });
+          const sceneBackgrounds = this.readPublishedSceneBackgrounds(executionId, messageId);
           const recoveredReply = this.getMessage(messageId);
           const windowId = this.getExecution(executionId).windowId;
           if (windowId !== null) {
@@ -3362,7 +3424,7 @@ export class ConversationStore {
               text,
               this.readCurrentOutfitId(),
               now,
-              { mode: this.getExecutionStoryContext(executionId).dialogueMode },
+              { mode: this.getExecutionStoryContext(executionId).dialogueMode, sceneBackgrounds },
             );
             if (segments.length > 0) {
               this.appendStreamEventInternal({
@@ -3766,8 +3828,15 @@ function mapStoryIntent(row: StoryIntentRow): StoryContinueIntentRecord {
   };
 }
 
+function readSceneBackground(json: string | null | undefined): SceneBackground | undefined {
+  if (json == null) return undefined;
+  return sceneBackgroundSchema.safeParse(JSON.parse(json)).data;
+}
+
 function mapSegment(row: SegmentRow): MessageSegmentRecord {
+  const background = readSceneBackground(row.background_json);
   return {
+    ...(background === undefined ? {} : { background }),
     segmentId: row.segment_id,
     messageId: row.message_id,
     windowId: row.window_id,

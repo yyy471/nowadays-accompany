@@ -9,6 +9,8 @@
  * 不会泄漏到净文本、历史上下文或后续模型输入。
  */
 
+import { sceneBackgroundCategorySchema, type ScenePlace } from "./scene-background.js";
+
 const TAG_OPEN = "[[nd:";
 const TAG_CLOSE = "]]";
 const DEFAULT_MAX_TAG_LENGTH = 256;
@@ -27,6 +29,7 @@ export interface InlinePerformanceDirective {
   /** 差分资源标识；已按 `spriteWhitelist` 过滤，缺失时由接线回退默认立绘。 */
   sprite?: string;
   outfit?: string;
+  place?: ScenePlace;
   /** 语音情绪短标签，用于 TTS。 */
   voice?: string;
 }
@@ -45,6 +48,7 @@ export interface InlinePerformanceTagOptions {
   }>;
   outfitAliases?: ReadonlyMap<string, string | null>;
   initialOutfitId?: string | null;
+  scenePlaces?: boolean;
   /** 单个标签候选的最大字符数；超过仍未见 `]]` 时按普通正文处理。 */
   maxTagLength?: number;
 }
@@ -143,10 +147,14 @@ export class InlinePerformanceTagParser {
     sprite?: string;
     voice?: string;
     outfit?: string;
+    place?: ScenePlace;
   } | null {
     let sprite: string | undefined;
     let voice: string | undefined;
     let outfit: string | undefined;
+    let location = "";
+    let subLocation = "";
+    let category: ScenePlace["category"];
     for (const part of raw.split(";")) {
       const piece = part.trim();
       if (piece.length === 0) {
@@ -167,6 +175,10 @@ export class InlinePerformanceTagParser {
         voice = value;
       } else if (key === "outfit") {
         outfit = value;
+      } else if (this.options.scenePlaces) {
+        if (key === "place" && value.length <= 200) location = value;
+        if (key === "area" && value.length <= 160) subLocation = value;
+        if (key === "category") category = sceneBackgroundCategorySchema.safeParse(value).data;
       }
     }
     if (outfit !== undefined) {
@@ -187,13 +199,14 @@ export class InlinePerformanceTagParser {
       const alias = this.spriteAliases?.get(sprite);
       sprite = alias && this.spriteWhitelist.has(alias) ? alias : undefined;
     }
-    if (sprite === undefined && voice === undefined && outfit === undefined) {
+    if (sprite === undefined && voice === undefined && outfit === undefined && location === "") {
       return null;
     }
     return {
       ...(sprite === undefined ? {} : { sprite }),
       ...(voice === undefined ? {} : { voice }),
       ...(outfit === undefined ? {} : { outfit }),
+      ...(location ? { place: { location, subLocation, ...(category === undefined ? {} : { category }) } } : {}),
     };
   }
 }

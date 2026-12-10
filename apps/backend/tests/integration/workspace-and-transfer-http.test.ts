@@ -1,15 +1,19 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test, { type TestContext } from "node:test";
+import { crc32 } from "node:zlib";
+import sharp from "sharp";
 import { createBackendApp, listen } from "../../src/bootstrap/app.js";
 import { parseBackendConfig, rolePaths, type BackendConfig } from "../../src/bootstrap/config.js";
 import { RoleTransferHttpService } from "../../src/application/transfer/role-transfer-service.js";
 import { readRoleTransferPackageAsync } from "../../src/application/transfer/role-transfer-package.js";
 import { RoleWorkspaceService } from "../../src/application/role/role-workspace-service.js";
 import { AppError } from "../../src/domain/errors.js";
+import { RoleStorage } from "../../src/storage/core/role-storage.js";
 
 /**
  * 409 UX-05：角色工作空间 Markdown 笔记只读浏览与运行态单角色迁移接口。
@@ -62,6 +66,407 @@ function start(app: ReturnType<typeof createBackendApp>): Promise<string> {
   return listen(app.server, 0, "127.0.0.1").then((port) => `http://127.0.0.1:${port}`);
 }
 
+test("DL-243 同包按项导入、新建时恢复经历、确认去重与再次导出", async t => {
+  const config = installation(t, "module-import");
+  const app = createBackendApp(config, options);
+  await using cleanup = { [Symbol.asyncDispose]: () => app.close() };
+  const base = await start(app);
+  const source = path.join(exportDir(t), "nowadays-files");
+  fs.cpSync(path.join(backend, "examples/role-materials/nowadays-files"), source, { recursive: true });
+  const json = (dir: string, file: string) => JSON.parse(fs.readFileSync(path.join(dir, file), "utf8"));
+  const manifest = json(source, "manifest.json");
+  const voice = Buffer.from("524946462800000057415645666d74201000000001000100c05d000080bb000002001000646174610400000001000200", "hex");
+  fs.mkdirSync(path.join(source, "voice"));
+  fs.writeFileSync(path.join(source, "voice/reference.wav"), voice);
+  manifest.modules.voice = "voice/reference.wav";
+  const histories = {
+    memory: [{ id: "first", title: "借书", summary: "一起借书", date: "2026-12-01" }],
+    diaries: [{ id: "diary", content: "今天借书。", date: "2026-12-01" }],
+    conversations: [{ id: "msg", windowId: "original", sequence: 1, sender: "user", channel: "phone",
+      content: "能帮我留一本吗？", createdAt: "2026-12-01T10:00:00+08:00" }],
+  };
+  for (const [key, records] of Object.entries(histories)) {
+    fs.mkdirSync(path.join(source, key));
+    manifest.modules[key] = key + "/records.json";
+    fs.writeFileSync(path.join(source, manifest.modules[key]), JSON.stringify(records));
+  }
+  fs.writeFileSync(path.join(source, "manifest.json"), JSON.stringify(manifest));
+  const endpoint = (action: string, body: unknown) => api(base, "POST", "/v1/role-module-imports/" + action, body);
+  const ok = (r: ApiResult) => {
+    assert.ok(r.status >= 200 && r.status < 300, JSON.stringify(r.body));
+    return r.body;
+  };
+  const context = { source, entry: "create" };
+  const inspect = ok(await endpoint("inspect", context)).source as {
+    modules: Array<{ key: string; items: Array<{ id: string; defaultSelected: boolean }> }>;
+  };
+  const selection = inspect.modules.flatMap(m => m.items.map(i => ({ module: m.key, id: i.id })));
+  assert.equal(new Set(selection.map(i => i.module)).size, 8);
+  for (const m of inspect.modules.filter(m => m.key in histories)) {
+    assert.ok(m.items.every(i => !i.defaultSelected));
+  }
+  const rolesBefore = (await api(base, "GET", "/v1/roles")).body;
+  const templatesBefore = (await api(base, "GET", "/v1/dialogue-presets")).body;
+  const input = { ...context, target: { kind: "new" }, selection,
+    options: { presetBindId: "quiet-scene", outfitBindId: "everyday" } };
+  const { previewId, stageCardSet } = ok(await endpoint("preflight", input)).preview as {
+    previewId: string; stageCardSet: { stages: unknown[]; greetings: unknown[] };
+  };
+  assert.ok(previewId);
+  const sourceCard = json(source, "card/card.json");
+  assert.deepEqual(stageCardSet.stages, sourceCard.stages);
+  assert.deepEqual(stageCardSet.greetings, sourceCard.greetings);
+  assert.deepEqual((await api(base, "GET", "/v1/roles")).body, rolesBefore);
+  assert.deepEqual((await api(base, "GET", "/v1/dialogue-presets")).body, templatesBefore);
+  const confirmed = await Promise.all([endpoint("confirm", { previewId }), endpoint("confirm", { previewId })]);
+  const result = ok(confirmed[0]).result as { roleId: string; created: boolean };
+  assert.deepEqual(ok(confirmed[1]).result, result);
+  assert.equal(result.created, true);
+  const route = "/v1/roles/" + result.roleId + "/transfer/export";
+  const exported = ok(await api(base, "POST", route, { action: "preview", modules: Object.keys(manifest.modules) }));
+  const preview = exported.preview as { previewId: string; emptyModules: string[] };
+  assert.deepEqual(preview.emptyModules, []);
+  const destination = exportDir(t);
+  ok(await api(base, "POST", route, { action: "confirm", previewId: preview.previewId, destination }));
+  const output = path.join(destination, "nowadays-files");
+  const { modules } = json(output, "manifest.json");
+  assert.equal(json(output, modules.card).stages[0].profile, json(source, manifest.modules.card).stages[0].profile);
+  assert.equal(json(output, "worldbooks/" + modules.worldbooks[0] + ".json").book.name, "街区手册");
+  assert.equal(json(output, "presets/" + modules.presets.default + ".json").items[0].text,
+    json(source, "presets/quiet-scene.json").items[0].text);
+  const costume = "outfits/" + modules.outfits.default + "/";
+  assert.deepEqual(fs.readFileSync(path.join(output, costume, json(output, costume + "outfit.json").home)),
+    fs.readFileSync(path.join(source, "outfits/everyday/home.webp")));
+  assert.deepEqual(fs.readFileSync(path.join(output, modules.voice)), voice);
+  assert.equal(json(output, modules.memory)[0].summary, "一起借书");
+  assert.equal(json(output, modules.diaries)[0].content, "今天借书。");
+  const [message] = json(output, modules.conversations);
+  assert.equal(message.content, "能帮我留一本吗？");
+  assert.equal(message.channel, "phone");
+  const roleRoute = "/v1/roles/" + result.roleId;
+  const search = ok(await api(base, "POST", roleRoute + "/memory/search", { query: "借书" }));
+  const hits = search.items as Array<{ id: string; type: string }>;
+  assert.deepEqual(hits.map(item => item.type).sort(), ["diary", "event"]);
+  const event = hits.find(item => item.type === "event")!;
+  assert.equal(ok(await api(base, "GET", roleRoute + "/memory/events/" + event.id)).summary, "一起借书");
+  const diaries = ok(await api(base, "GET", roleRoute + "/diaries")).items as Array<{ diaryId: string }>;
+  assert.equal(diaries.length, 1);
+  assert.equal(ok(await api(base, "GET", roleRoute + "/diaries/" + diaries[0]!.diaryId)).content, "今天借书。");
+  const messages = ok(await api(base, "GET", roleRoute + "/windows/" + message.windowId + "/messages"));
+  assert.match(JSON.stringify(messages), /能帮我留一本吗？/);
+});
+
+test("DL-243 两个窗口选同一目标的局部导入只提交已确认的书与模板", async t => {
+  const config = installation(t, "module-import-windows");
+  const app = createBackendApp(config, options);
+  await using cleanup = { [Symbol.asyncDispose]: () => app.close() };
+  const base = await start(app);
+  const source = path.join(exportDir(t), "nowadays-files");
+  fs.cpSync(path.join(backend, "examples/role-materials/nowadays-files"), source, { recursive: true });
+  const manifestFile = path.join(source, "manifest.json");
+  const manifest = JSON.parse(fs.readFileSync(manifestFile, "utf8"));
+  const extra = JSON.parse(fs.readFileSync(path.join(source, "worldbooks/district.json"), "utf8"));
+  extra.book.name = "支线设定";
+  manifest.modules.worldbooks.push("annex");
+  fs.writeFileSync(path.join(source, "worldbooks/annex.json"), JSON.stringify(extra));
+  fs.writeFileSync(manifestFile, JSON.stringify(manifest));
+  const role = app.services.roles.createRole({ displayName: "甲", definition: { text: "甲原有的设定" } });
+  const other = app.services.roles.createRole({ displayName: "乙", definition: { text: "乙原有的设定" } });
+  const roleRoute = "/v1/roles/" + role.roleId;
+  const target = { kind: "existing", roleId: role.roleId };
+  const request = (action: string, body: unknown) => api(base, "POST", "/v1/role-module-imports/" + action, body);
+  const books = async (id: string) => (await api(base, "GET", "/v1/roles/" + id + "/worldbooks")).body.books as Array<{ name: string }>;
+  const preflight = async (body: unknown) => {
+    const response = await request("preflight", body);
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    return response.body.preview as { previewId: string | null; bookConflicts: Array<{ id: string }> };
+  };
+  const confirm = async (previewId: string | null) => {
+    assert.ok(previewId);
+    return request("confirm", { previewId });
+  };
+  const bookRequest = { source, roleId: role.roleId, entry: "worldbooks", target,
+    selection: [{ module: "worldbooks", id: "annex" }] };
+  const before = await preflight(bookRequest);
+  assert.ok(!("stageCardSet" in before));
+  const concurrent = await preflight(bookRequest);
+  assert.deepEqual(await books(role.roleId), []);
+  assert.equal((await confirm(before.previewId)).status, 200);
+  assert.equal((await confirm(concurrent.previewId)).status, 409);
+  assert.deepEqual((await books(role.roleId)).map(b => b.name), ["支线设定"]);
+  assert.deepEqual(await books(other.roleId), []);
+  const conflict = await preflight(bookRequest);
+  assert.equal(conflict.previewId, null);
+  assert.deepEqual(conflict.bookConflicts.map(c => c.id), ["annex"]);
+  const renamed = await preflight({ ...bookRequest, options: { bookConflicts: { annex: "rename" } } });
+  assert.equal((await confirm(renamed.previewId)).status, 200);
+  assert.equal(new Set((await books(role.roleId)).map(b => b.name)).size, 2);
+  const originalPreset = (await api(base, "GET", roleRoute + "/dialogue-preset")).body;
+  const presetRequest = { source, roleId: role.roleId, target, entry: "presets",
+    selection: [{ module: "presets", id: "quiet-scene" }] };
+  const presetPreview = await preflight(presetRequest);
+  const presetFile = path.join(source, "presets/quiet-scene.json");
+  const changed = JSON.parse(fs.readFileSync(presetFile, "utf8"));
+  changed.name = "改过的预设";
+  fs.writeFileSync(presetFile, JSON.stringify(changed));
+  assert.equal((await confirm(presetPreview.previewId)).status, 409);
+  const libraryOnly = await preflight(presetRequest);
+  assert.equal((await confirm(libraryOnly.previewId)).status, 200);
+  assert.deepEqual((await api(base, "GET", roleRoute + "/dialogue-preset")).body, originalPreset);
+  assert.match(JSON.stringify((await api(base, "GET", "/v1/dialogue-presets")).body), /改过的预设/);
+  const foreignTarget = await request("preflight", { ...bookRequest, target: { kind: "existing", roleId: other.roleId } });
+  assert.ok(foreignTarget.status >= 400);
+  const foreignModule = await request("preflight", { ...bookRequest, selection: presetRequest.selection });
+  assert.ok(foreignModule.status >= 400);
+});
+
+test("DL-243 模块导入验证清单，并限制读取到声明的安全路径", async t => {
+  const config = installation(t, "module-import-paths");
+  const app = createBackendApp(config, options);
+  await using cleanup = { [Symbol.asyncDispose]: () => app.close() };
+  const base = await start(app);
+  const source = path.join(exportDir(t), "nowadays-files");
+  fs.cpSync(path.join(backend, "examples/role-materials/nowadays-files"), source, { recursive: true });
+  fs.writeFileSync(path.join(source, "undeclared.json"), "无须读取");
+  const manifestFile = path.join(source, "manifest.json");
+  const original = JSON.parse(fs.readFileSync(manifestFile, "utf8"));
+  const route = "/v1/role-module-imports/";
+  const input = { source, entry: "create" };
+  const inspect = (modules: unknown) => {
+    fs.writeFileSync(manifestFile, JSON.stringify({ ...original, modules }));
+    return api(base, "POST", route + "inspect", input);
+  };
+  assert.equal((await inspect({ ...original.modules, unknown: null })).status, 400);
+  assert.equal((await inspect({ ...original.modules, card: "../card.json" })).status, 400);
+  assert.equal((await inspect(original.modules)).status, 200);
+
+  const externalOutfits = path.join(exportDir(t), "outfits");
+  fs.renameSync(path.join(source, "outfits"), externalOutfits);
+  fs.symlinkSync(externalOutfits, path.join(source, "outfits"), process.platform === "win32" ? "junction" : "dir");
+  const preview = (selection: Array<{ module: string; id: string }>) =>
+    api(base, "POST", route + "preflight", { ...input, target: { kind: "new" }, selection });
+  const linked = await preview([{ module: "outfits", id: "everyday" }]);
+  assert.equal(linked.status, 400);
+  assert.equal(errorOf(linked).code, "ROLE_MODULE_IMPORT_INVALID_SOURCE");
+  const partial = await preview([{ module: "card", id: "card" }]);
+  assert.equal(partial.status, 200, JSON.stringify(partial.body));
+  assert.ok((partial.body.preview as { previewId: string }).previewId);
+});
+
+test("普通目录按入口区分阶段卡、酒馆内嵌书、散装世界书与预设", async t => {
+  const app = createBackendApp(installation(t, "loose-role-materials"), options);
+  await using cleanup = { [Symbol.asyncDispose]: () => app.close() };
+  const base = await start(app);
+  const source = exportDir(t);
+  const route = (action: string, body: unknown) => api(base, "POST", "/v1/role-module-imports/" + action, body);
+  const write = (file: string, text: string) => fs.writeFileSync(path.join(source, file), text);
+  const docs = path.join(backend, "examples/role-materials/nowadays-files");
+  for (const name of ["云岚", "林雪"]) {
+    fs.mkdirSync(path.join(source, name));
+    for (const number of [2, 1]) {
+      const extension = number === 1 ? "md" : "markdown";
+      write(`${name}/stage${number}.${extension}`, `# 角色指令集：${name} —— 阶段${number}：第${number}幕\n\n## 设定\n这段属于${name}的第${number}幕。\n`);
+    }
+    write(`${name}/README.md`, "# 编辑说明\n\n无关文档。");
+  }
+  const tavern = {
+    spec: "chara_card_v2",
+    data: {
+      name: "晴雨", description: "记录天气。", first_mes: "今天会下雨。",
+      character_book: { name: "晴雨的世界书", entries: [{ id: 0, keys: ["雨"], content: "雨落在瓦上。", enabled: true }] },
+    },
+  };
+  write("17.json", JSON.stringify(tavern));
+  const noBook = { ...tavern, data: { name: "晴空", description: tavern.data.description } };
+  write("18.json", JSON.stringify(noBook));
+  const basePng = await sharp({ create: { width: 1, height: 1, channels: 3, background: "#abcdef" } }).png().toBuffer();
+  for (const [file, value] of [["book.png", tavern], ["no-book.png", noBook]] as const) {
+    const metadata = Buffer.from("chara\0" + Buffer.from(JSON.stringify(value)).toString("base64"));
+    const chunk = Buffer.alloc(metadata.length + 12);
+    chunk.writeUInt32BE(metadata.length);
+    chunk.write("tEXt", 4);
+    metadata.copy(chunk, 8);
+    chunk.writeUInt32BE(crc32(chunk.subarray(4, -4)), chunk.length - 4);
+    fs.writeFileSync(path.join(source, file), Buffer.concat([basePng.subarray(0, -12), chunk, basePng.subarray(-12)]));
+  }
+  write("unrelated.json", "[]");
+  write("package.json", JSON.stringify({ name: "example", description: "项目说明" }));
+  write("prompt-config.json", JSON.stringify({ prompts: ["本文档只是配置"] }));
+  fs.copyFileSync(path.join(docs, "worldbooks/district.json"), path.join(source, "district.json"));
+  fs.copyFileSync(path.join(docs, "worldbooks/district.json"), path.join(source, "district-copy.json"));
+  fs.copyFileSync(path.join(docs, "presets/quiet-scene.json"), path.join(source, "quiet.json"));
+  fs.copyFileSync(path.join(docs, "presets/quiet-scene.json"), path.join(source, "quiet-copy.json"));
+
+  type Item = { id: string; label: string; parentCardId?: string; defaultSelected: boolean; createDefinition?: { displayName: string } };
+  const catalog = (result: ApiResult) => {
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    return result.body.source as { modules: { key: string; items: Item[] }[]; createDefinition?: unknown };
+  };
+  const input = { source, entry: "create" };
+  const inspected = catalog(await route("inspect", input));
+  assert.equal(inspected.createDefinition, undefined);
+  const cards = inspected.modules.find(module => module.key === "card")!.items;
+  assert.equal(cards.length, 6);
+  const card = cards.find(item => item.createDefinition?.displayName === "云岚")!;
+  const embedded = inspected.modules.find(module => module.key === "worldbooks")!.items.find(item => item.parentCardId);
+  assert.equal(embedded?.defaultSelected, false);
+  assert.ok(cards.every(item => item.defaultSelected === false));
+
+  const inspectPreview = await route("card-preview", { source, id: card.id });
+  assert.equal(inspectPreview.status, 200, JSON.stringify(inspectPreview.body));
+  const parsed = inspectPreview.body.preview as { stageCardSet: { name: string; stages: { profile: string }[] }; worldbooks: unknown[] };
+  assert.equal(parsed.stageCardSet.name, "云岚");
+  assert.equal(parsed.stageCardSet.stages.length, 2);
+  assert.deepEqual(parsed.stageCardSet.stages.map(stage => stage.profile), ["这段属于云岚的第1幕。", "这段属于云岚的第2幕。"]);
+  assert.deepEqual(parsed.worldbooks, []);
+
+  const preflight = (selection: { module: string; id: string }[]) =>
+    route("preflight", { ...input, target: { kind: "new" }, selection });
+  assert.equal(errorOf(await preflight(cards.map(({ id }) => ({ module: "card", id })))).code, "ROLE_MODULE_IMPORT_INVALID_SELECTION");
+  assert.equal(errorOf(await preflight([{ module: "card", id: card.id }, { module: "worldbooks", id: embedded!.id }])).code,
+    "ROLE_MODULE_IMPORT_INVALID_SELECTION");
+  const result = await preflight([{ module: "card", id: card.id }]);
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  const { previewId } = result.body.preview as { previewId: string };
+  const confirm = await route("confirm", { previewId });
+  assert.equal(confirm.status, 200, JSON.stringify(confirm.body));
+  const { roleId } = confirm.body.result as { roleId: string };
+  for (const [entry, count] of [["worldbooks", 4], ["presets", 2]] as const) {
+    const focused = catalog(await route("inspect", { source, entry, roleId }));
+    assert.deepEqual(focused.modules.map(module => module.key), [entry]);
+    assert.equal(focused.modules[0]?.items.length, count);
+  }
+
+  // 清单一出现即按标准包读取，损坏时不能悄悄改走普通目录识别。
+  write("manifest.json", "broken");
+  assert.equal(errorOf(await route("inspect", input)).code, "ROLE_MODULE_IMPORT_INVALID_SOURCE");
+  fs.rmSync(path.join(source, "manifest.json"));
+  fs.cpSync(docs, source, { recursive: true });
+  const standard = catalog(await route("inspect", { source, entry: "card" }));
+  assert.deepEqual(standard.modules[0]?.items.map(item => item.id), ["card"]);
+  const standardPreview = await route("card-preview", { source, id: "card" });
+  assert.equal(standardPreview.status, 200, JSON.stringify(standardPreview.body));
+  assert.equal((standardPreview.body.preview as { worldbooks: unknown[] }).worldbooks.length, 1);
+  // 追加阶段只需要角色卡，未选的世界书文件缺失也不阻断阶段预览。
+  fs.unlinkSync(path.join(source, "worldbooks/district.json"));
+  const stagesOnly = await route("card-preview", { source, id: "card", forStageAppend: true });
+  assert.equal(stagesOnly.status, 200, JSON.stringify(stagesOnly.body));
+  assert.deepEqual((stagesOnly.body.preview as { worldbooks: unknown[] }).worldbooks, []);
+
+  const freeText = exportDir(t);
+  const freeFile = path.join(freeText, "随笔.markdown");
+  fs.writeFileSync(freeFile, "独立角色设定正文。");
+  const empty = await route("inspect", { source: freeText, entry: "card" });
+  assert.match(JSON.stringify(empty.body), /自由文本角色卡请单独选择/);
+  const separate = catalog(await route("inspect", { source: freeFile, entry: "card" }));
+  assert.equal(separate.modules[0]?.items[0]?.createDefinition?.displayName, "随笔");
+});
+
+test("DL-243 现有活动角色可导入世界书，导入角色卡须先停机", async t => {
+  const config = installation(t, "module-import-activity");
+  const app = createBackendApp(config, options);
+  await using cleanup = { [Symbol.asyncDispose]: () => app.close() };
+  const base = await start(app);
+  const source = path.join(backend, "examples/role-materials/nowadays-files");
+  const role = app.services.roles.createRole({ displayName: "原角色", definition: { text: "原设定" } });
+  app.services.activity.resume(role.roleId);
+  const route = "/v1/role-module-imports/";
+  const preview = async (module: string, id: string) => {
+    const result = await api(base, "POST", route + "preflight", {
+      source, entry: "status", target: { kind: "existing", roleId: role.roleId }, selection: [{ module, id }],
+    });
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    return result.body.preview as { previewId: string; requiresStopped?: boolean; targetActivityState?: string };
+  };
+  const confirm = (previewId: string) => api(base, "POST", route + "confirm", { previewId });
+  const books = await preview("worldbooks", "district");
+  assert.equal(books.requiresStopped, undefined);
+  assert.equal((await confirm(books.previewId)).status, 200);
+  const card = await preview("card", "card");
+  assert.equal(card.requiresStopped, true);
+  assert.equal(card.targetActivityState, "active");
+  const blocked = await confirm(card.previewId);
+  assert.equal(blocked.status, 409);
+  assert.equal(errorOf(blocked).code, "ROLE_NOT_STOPPED");
+  assert.equal((await api(base, "POST", "/v1/roles/" + role.roleId + "/activity/stop")).status, 200);
+  assert.equal((await confirm(card.previewId)).status, 200);
+});
+
+test("DL-243 模块预览、选择隔离、过期检测与确认写出的真实文件", async t => {
+  const config = installation(t, "module-export");
+  const app = createBackendApp(config, options);
+  await using cleanup = { [Symbol.asyncDispose]: () => app.close() };
+  const base = await start(app);
+  const { roleId, defaultWindowId } = app.services.roles.createRole({
+    displayName: "书房管理员", definition: { text: "在书房整理图鉴。" },
+  });
+  const route = `/v1/roles/${roleId}/transfer/export`;
+  const moduleList = (await api(base, "GET", route)).body.modules as Array<{ key: string; defaultSelected: boolean }>;
+  assert.deepEqual(moduleList.filter(item => item.defaultSelected).map(item => item.key).sort(),
+    ["card", "outfits", "presets", "worldbooks"]);
+  const preview = async (modules: string[]) => {
+    const response = await api(base, "POST", route, { action: "preview", modules });
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    return response.body.preview as { previewId: string; paths: string[]; emptyModules: string[] };
+  };
+  const confirm = (previewId: string, destination: string) =>
+    api(base, "POST", route, { action: "confirm", previewId, destination });
+  const destination = exportDir(t);
+  const packet = path.join(destination, "nowadays-files");
+  const time = "2026-12-10T08:30:00Z";
+  const storage = RoleStorage.openExisting(rolePaths(config.dataRoot, roleId));
+  try {
+    storage.business.submitMessage(roleId, defaultWindowId, {
+      content: "单独保存的聊天原话", sourcePlatform: "nowadays", submissionId: randomUUID(),
+    });
+    storage.business.db.prepare(`INSERT INTO memory_events(event_id,role_id,title,summary,occurred_at_start,
+      experience_date,lifecycle_status,version,created_at,updated_at) VALUES (?,?,?,?,?,?,'active',1,?,?)`)
+      .run(randomUUID(), roleId, "借书", "只在记忆里出现", time, "2026-12-10", time, time);
+    storage.business.db.prepare(`INSERT INTO diaries(diary_id,role_id,relative_path,content,content_hash,occurred_at,
+      experience_date,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)`)
+      .run(randomUUID(), roleId, "diaries/one.md", "只在日记里出现", "fixture", time, "2026-12-10", time, time);
+
+    for (const bad of [[], ["mystery"], ["memory", "memory"]]) {
+      const response = await api(base, "POST", route, { action: "preview", modules: bad });
+      assert.equal(response.status, 400, JSON.stringify(response.body));
+    }
+    const selection = await preview(["memory", "voice"]);
+    assert.deepEqual(selection.emptyModules, ["voice"]);
+    assert.deepEqual(selection.paths.filter(p => p.endsWith(".json")).sort(),
+      ["nowadays-files/manifest.json", "nowadays-files/memory/records.json"]);
+    assert.deepEqual(fs.readdirSync(destination), []);
+    storage.business.db.prepare("UPDATE memory_events SET summary=? WHERE role_id=?").run("修正后的借书记忆", roleId);
+    const expired = await confirm(selection.previewId, destination);
+    assert.equal(expired.status, 409);
+    assert.equal(errorOf(expired).code, "ROLE_MODULE_EXPORT_PREVIEW_EXPIRED");
+    assert.deepEqual(fs.readdirSync(destination), []);
+    const fresh = await preview(["memory", "voice"]);
+    const published = await confirm(fresh.previewId, destination);
+    assert.equal(published.status, 200, JSON.stringify(published.body));
+    assert.deepEqual(fs.readdirSync(packet).sort(), ["manifest.json", "memory"]);
+    const manifest = JSON.parse(fs.readFileSync(path.join(packet, "manifest.json"), "utf8"));
+    assert.deepEqual(manifest.modules, { memory: "memory/records.json", voice: null });
+    const memory = fs.readFileSync(path.join(packet, "memory/records.json"), "utf8");
+    assert.match(memory, /修正后的借书记忆/);
+    assert.doesNotMatch(memory, /单独保存的聊天原话|只在日记里出现/);
+    const check = spawnSync(process.execPath, ["--import", "tsx", "scripts/verify/check-role-materials.mjs", packet],
+      { cwd: backend, encoding: "utf8" });
+    assert.equal(check.status, 0, check.stderr);
+    const other = await preview(["conversations", "diaries"]);
+    const conflict = await confirm(other.previewId, destination);
+    assert.equal(conflict.status, 409);
+    assert.equal(fs.readFileSync(path.join(packet, "memory/records.json"), "utf8"), memory);
+    const next = exportDir(t);
+    const saved = await confirm(other.previewId, next);
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    assert.deepEqual(fs.readdirSync(path.join(next, "nowadays-files")).sort(), ["conversations", "diaries", "manifest.json"]);
+    assert.match(fs.readFileSync(path.join(next, "nowadays-files/conversations/records.json"), "utf8"), /单独保存的聊天原话/);
+    assert.match(fs.readFileSync(path.join(next, "nowadays-files/diaries/records.json"), "utf8"), /只在日记里出现/);
+  } finally {
+    storage.close();
+  }
+});
+
 /** 复用运行态组件的迁移服务；测试可注入读包实现统计读取次数。 */
 function transferService(
   app: ReturnType<typeof createBackendApp>,
@@ -81,6 +486,120 @@ function transferService(
     ...extra,
   });
 }
+
+test("DL-243 实际角色的四类默认材料与当前语音经 HTTP 导出后可独立校验", async t => {
+  const config = installation(t, "module-assets");
+  const app = createBackendApp(config, options);
+  await using cleanup = { [Symbol.asyncDispose]: () => app.close() };
+  const base = await start(app);
+  const { roleId } = app.services.roles.createRole({ displayName: "书房管理员", definition: { text: "守着一座图书馆。" } });
+  const role = `/v1/roles/${roleId}`;
+  const imageBytes = fs.readFileSync(path.join(backend, "examples/role-materials/nowadays-files/outfits/everyday/home.webp"));
+  const image = new Blob([imageBytes], { type: "image/webp" });
+  const form = new FormData();
+  form.set("name", "读书会常服"); form.set("home", image, "home.webp"); form.set("sprites", image, "微笑.webp");
+  const outfit = await fetch(base + role + "/appearance/outfits", { method: "POST", body: form });
+  assert.equal(outfit.status, 201, await outfit.text());
+  const world = await api(base, "GET", role + "/worldbooks");
+  const book = JSON.parse(fs.readFileSync(path.join(backend, "examples/role-materials/nowadays-files/worldbooks/district.json"), "utf8")).book;
+  book.entries[0].id = "cafe";
+  book.entries[0].place.image = { mediaType: "image/webp", data: imageBytes.toString("base64") };
+  const put = await api(base, "PUT", role + "/worldbooks", { expectedRevision: world.body.revision, books: [{ id: "district", ...book }] });
+  assert.equal(put.status, 200, JSON.stringify(put.body));
+  const preset = await api(base, "POST", "/v1/dialogue-presets", { name: "读书", items: [
+    { id: "voice", title: "文风", kind: "prompt", enabled: true, text: "简短回应借书请求。" },
+  ] });
+  assert.equal(preset.status, 201);
+  assert.equal((await api(base, "PUT", role + "/dialogue-preset", { presetId: preset.body.id })).status, 200);
+  // 两份可识别的 PCM WAV 使用相同头和不同样本值，显式绑定第一份。
+  const bytes = Buffer.from("524946462800000057415645666d74201000000001000100c05d000080bb000002001000646174610400000001000200", "hex");
+  async function uploadVoice(data: Buffer) {
+    const audio = new FormData();
+    audio.set("file", new Blob([new Uint8Array(data)], { type: "audio/wav" }), "音色.wav");
+    const uploaded = await fetch(base + role + "/voice/reference", { method: "POST", body: audio });
+    const response = await uploaded.json() as { reference: { assetId: string } };
+    assert.equal(uploaded.status, 201, JSON.stringify(response));
+    return response.reference.assetId;
+  }
+  const first = await uploadVoice(bytes);
+  const second = Buffer.from(bytes); second.writeUInt16LE(3, 44);
+  await uploadVoice(second);
+  const binding = await api(base, "PUT", role + "/voice", { baseUrl: "http://127.0.0.1:1", referenceAssetId: first });
+  assert.equal(binding.status, 200, JSON.stringify(binding.body));
+  const route = role + "/transfer/export";
+  const requested = ["card", "worldbooks", "presets", "outfits", "voice"];
+  const response = await api(base, "POST", route, { action: "preview", modules: requested });
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  const preview = response.body.preview as { previewId: string; paths: string[]; emptyModules: string[] };
+  assert.deepEqual(preview.emptyModules, []);
+  const destination = exportDir(t);
+  const saved = await api(base, "POST", route, { action: "confirm", destination, previewId: preview.previewId });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  const packet = path.join(destination, "nowadays-files");
+  const read = (file: string) => JSON.parse(fs.readFileSync(path.join(packet, file), "utf8"));
+  const { modules } = read("manifest.json");
+  assert.deepEqual(Object.keys(modules).sort(), requested.sort());
+  assert.equal(read(modules.card).stages[0].profile, "守着一座图书馆。");
+  assert.equal(read("worldbooks/" + modules.worldbooks[0] + ".json").book.entries[0].place.image.data, imageBytes.toString("base64"));
+  assert.equal(read("presets/" + modules.presets.default + ".json").items[0].text, "简短回应借书请求。");
+  const outfitDir = "outfits/" + modules.outfits.items[0] + "/";
+  const savedOutfit = read(outfitDir + "outfit.json");
+  assert.equal(savedOutfit.name, "读书会常服");
+  assert.equal(savedOutfit.sprites.length, 1);
+  assert.deepEqual(fs.readFileSync(path.join(packet, outfitDir + savedOutfit.home)), imageBytes);
+  assert.deepEqual(fs.readFileSync(path.join(packet, modules.voice)), bytes);
+  const check = spawnSync(process.execPath, ["--import", "tsx", "scripts/verify/check-role-materials.mjs", packet],
+    { cwd: backend, encoding: "utf8" });
+  assert.equal(check.status, 0, check.stderr);
+});
+
+test("角色模块导出：预览绑定角色，拒绝应用目录，重复确认只发布一次", async (t) => {
+  const config = installation(t, "module-export");
+  const destination = exportDir(t);
+  const otherDestination = exportDir(t);
+  const app = createBackendApp(config, options);
+  try {
+    const base = await start(app);
+    const role = app.services.roles.createRole({ displayName: "导出角色", definition: { text: "整理资料。" } });
+    const route = `/v1/roles/${role.roleId}/transfer/export`;
+    const response = await api(base, "POST", route, { action: "preview", modules: ["card", "voice"] });
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    const { previewId } = response.body.preview as { previewId: string };
+    function confirm(previewId: string, parent: string) {
+      return api(base, "POST", route, { action: "confirm", previewId, destination: parent });
+    }
+
+    const otherRole = app.services.roles.createRole({ displayName: "其他角色", definition: { text: "新的资料。" } });
+    const mismatched = await api(base, "POST", `/v1/roles/${otherRole.roleId}/transfer/export`,
+      { action: "confirm", previewId, destination });
+    assert.equal(errorOf(mismatched).code, "ROLE_MODULE_EXPORT_PREVIEW_EXPIRED");
+    assert.deepEqual(fs.readdirSync(destination), []);
+
+    const managed = await confirm(previewId, config.dataRoot);
+    assert.equal(errorOf(managed).code, "ROLE_MODULE_EXPORT_DESTINATION_INVALID");
+    fs.mkdirSync(path.join(otherDestination, "nowadays-files"));
+    const collision = await confirm(previewId, otherDestination);
+    assert.equal(collision.status, 409);
+    assert.equal(errorOf(collision).code, "ROLE_MODULE_EXPORT_DESTINATION_EXISTS");
+
+    const [confirmed, repeated] = await Promise.all([
+      confirm(previewId, destination),
+      confirm(previewId, destination),
+    ]);
+    assert.equal(confirmed.status, 200, JSON.stringify(confirmed.body));
+    assert.deepEqual(repeated, confirmed);
+    const directory = path.join(fs.realpathSync(destination), "nowadays-files");
+    assert.deepEqual(confirmed.body.result, { directory });
+    assert.deepEqual(fs.readdirSync(destination), ["nowadays-files"]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory, "manifest.json"), "utf8")).modules, {
+      card: "card/card.json", voice: null,
+    });
+    const duplicate = await confirm(previewId, otherDestination);
+    assert.equal(errorOf(duplicate).code, "ROLE_MODULE_EXPORT_ALREADY_PUBLISHED");
+  } finally {
+    await app.close();
+  }
+});
 
 test("工作空间笔记只读浏览：过滤扩展名、递归排序、越界与大文件限制", async (t) => {
   const config = installation(t, "workspace");
@@ -255,6 +774,9 @@ test("HTTP 迁移：运行中导出 409，停机导出后新机预检映射并�
     assert.equal(result.file, path.resolve(packet));
     assert.equal(fs.existsSync(packet), true);
     assert.equal(result.bindings.length, 1);
+    const inspected = await api(targetBase, "POST", "/v1/role-module-imports/inspect", { source: packet, entry: "status" });
+    assert.equal(inspected.status, 200, JSON.stringify(inspected.body));
+    assert.deepEqual(inspected.body.source, { kind: "legacy-transfer", file: path.resolve(packet) });
 
     const targetModel = targetApp.services.resources.create({ kind: "model", name: "目标模型",
       config: { protocol: "openai-chat", baseUrl: "http://127.0.0.1:3", modelName: "target" } });

@@ -1,0 +1,77 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { backendDir } = require('./paths.cjs');
+const { until } = require('./live-desktop.cjs');
+const { button, element, sheet, configControls } = require('./config-page-controls.cjs');
+
+async function verifyOutfitImports(window, ev) {
+  const { click, tab } = configControls(ev, until);
+  const dialog = '.ui-modal-panel[aria-modal="true"]:not([inert])';
+  const roleId = process.env.MODULE_EXPORT_ROLE;
+  const sample = path.join(backendDir, 'examples/role-materials/nowadays-files');
+  const image = path.join(sample, 'outfits/everyday/home.webp');
+  const fixtureRoot = path.dirname(process.env.MODULE_EXPORT_DESTINATION);
+  const independent = path.join(fixtureRoot, 'independent');
+  const legacy = path.join(fixtureRoot, 'legacy');
+  fs.mkdirSync(independent);
+  fs.copyFileSync(image, path.join(independent, 'home.webp'));
+  fs.writeFileSync(path.join(independent, 'outfit.json'), JSON.stringify({
+    name: '独立服饰', home: 'home.webp', sprites: [],
+  }));
+  fs.mkdirSync(path.join(legacy, 'standees', '旧素材服饰'), { recursive: true });
+  fs.copyFileSync(image, path.join(legacy, 'standees', '旧素材服饰', 'home.webp'));
+
+  async function read() {
+    const response = await fetch(process.env.NOWADAYS_BACKEND_URL + '/v1/roles/' + roleId + '/appearance/outfits', {
+      headers: { 'X-Nowadays-Host-Token': process.env.NOWADAYS_HOST_TOKEN },
+    });
+    assert.equal(response.status, 200);
+    return (await response.json()).items;
+  }
+
+  window.webContents.debugger.attach('1.3');
+  try {
+    const cmd = (method, params) => window.webContents.debugger.sendCommand(method, params);
+    const setFiles = async (selector, files) => {
+      const { root } = await cmd('DOM.getDocument');
+      const { nodeId } = await cmd('DOM.querySelector', { nodeId: root.nodeId, selector });
+      assert.ok(nodeId, selector);
+      await cmd('DOM.setFileInputFiles', { nodeId, files });
+    };
+    const add = async directory => {
+      await click(element('.nd-appearance .config-outfit-new'));
+      const folderInput = dialog + ' input[webkitdirectory]';
+      await until(() => ev(`!!${element(folderInput)}`), '服饰目录选择器');
+      await setFiles(folderInput, [directory]);
+    };
+
+    await tab('外观');
+    for (const [directory, name] of [[sample, '日常常服'], [independent, '独立服饰']]) {
+      await add(directory);
+      await click(button('预览导入', dialog));
+      const preview = await until(() => ev(`document.querySelector('${dialog} [aria-label="待导入内容"]')?.innerText`), '服饰导入预览');
+      assert.ok(preview.includes(name));
+      assert.doesNotMatch(preview, /街区手册|书房对话|书房主人/);
+      assert.ok(!(await read()).some(outfit => outfit.name === name));
+      await click(button('确认导入', dialog));
+      await until(() => ev(`!document.querySelector('${dialog}')`), '服饰导入已确认');
+      assert.ok((await read()).find(outfit => outfit.name === name)?.home);
+    }
+
+    await add(legacy);
+    await click(button('确认导入 1 套', '.nd-import'));
+    const imported = await until(async () => (await read()).find(outfit => outfit.name === '旧素材服饰'), '旧目录服饰已写入');
+    await click(element(`.nd-appearance button[data-edit="${imported.outfitId}"]`));
+    await click(button('上传差分', sheet));
+    await setFiles(sheet + ' input[type=file]:first-of-type', [image]);
+    const withSprite = await until(async () => (await read()).find(outfit => outfit.outfitId === imported.outfitId && outfit.sprites.length === 1), '单张差分归入当前服饰');
+    assert.equal(withSprite.home.assetId, imported.home.assetId);
+  } finally {
+    window.webContents.debugger.detach();
+  }
+}
+
+module.exports = { verifyOutfitImports };

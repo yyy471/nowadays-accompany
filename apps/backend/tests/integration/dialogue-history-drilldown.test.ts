@@ -9,9 +9,11 @@ import { historyLookupTool } from "../../src/application/conversation/conversati
 import type { ModelEvent, ModelRequest } from "../../src/domain/model.js";
 import { ReplyChannelHeaderParser } from "../../src/domain/reply-channel-header.js";
 import { STAGE_CARD_BUNDLE_SPEC, type NowadaysStageCardSet } from "../../src/domain/stage-card.js";
+import type { Worldbook } from "../../src/domain/worldbook.js";
 import { serializeModelRequest } from "../../src/model/protocol-serializers.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
 import { ScriptedChatModel, addBinding, createFixtureWithModel, deferred, seedEvent, withStorage, type Fixture } from "../fixtures/conversation-fixture.js";
+import { createLegacyRole } from "../fixtures/legacy-role-fixture.js";
 
 function reply(text: string): ModelEvent[] {
   return [{ type: "text_delta", text }, { type: "completed", stopReason: "stop" }];
@@ -78,6 +80,397 @@ function toolText(request: ModelRequest): string {
   assert.ok(message);
   return message.content;
 }
+
+interface RecallQuote {
+  id: string;
+  sender: "user" | "assistant";
+  channel: "scene" | "phone";
+  content: string;
+  sequence: number;
+}
+
+function recallReceipt(request: ModelRequest, callId: string) {
+  const message = request.messages.find((item) => item.role === "tool" && item.toolCallId === callId);
+  assert.ok(message);
+  const body = JSON.parse(message.content) as {
+    status: string;
+    result?: { recall?: {
+      messages: RecallQuote[];
+      corrections: RecallQuote[];
+      worldbook?: {
+        entries: Array<{
+          entryId: string;
+          revision: number;
+          content: string;
+          matchedFrom: Array<{ source: string; messageId?: string }>;
+        }>;
+        budgetLimited?: boolean;
+      };
+    } };
+  };
+  assert.equal(body.status, "success");
+  assert.ok(body.result?.recall, message.content);
+  return body.result.recall;
+}
+
+function recallBook(entries: Worldbook["entries"], options: Partial<Worldbook> = {}): Worldbook {
+  return { id: "recall-book", name: "地方手册", enabled: true, entries, ...options };
+}
+
+function recallEntry(id: string, place: string, content: string, options: Partial<Worldbook["entries"][number]> = {}) {
+  return { id, title: place, keywords: [place], content, enabled: true, visibility: "known" as const, ...options };
+}
+
+function savedRecallStep(fixture: Fixture, tool: "history_lookup" | "memory_query", transientContent: RegExp) {
+  return withStorage(fixture, ({ business: { db } }) => {
+    const saved = db.prepare(`SELECT json_extract(payload_json, '$.internalStepKey') AS id, payload_json AS payload
+      FROM execution_stream_events WHERE event_type = 'tool_result_saved'
+        AND json_extract(payload_json, '$.toolName') = ?`).get(tool) as { id: string; payload: string };
+    assert.ok(saved.id);
+    assert.doesNotMatch(saved.payload, transientContent);
+    return saved.id;
+  });
+}
+
+test("连续改口保留原话，同一主体的同一字段以较新的明确更正取设定", async () => {
+  let anchorId = "";
+  const old = "南墙收图的老铺叫纸舟馆，明早带布袋过去。";
+  const updates = [
+    "更正，南墙收图的老铺其实叫云墨斋，明早带布袋过去。",
+    "更正，南墙收图的老铺的店名应为桐溪所，明早带布袋过去。",
+    "更正，南墙收图的老铺的交付点改为水影楼，明早带布袋过去。",
+    "更正，南墙收图的老铺隔壁那家其实叫柳河馆。",
+  ];
+  const model = new CheckedChatModel([
+    () => lookup("same-field", { scope: "user_quote", id: anchorId }),
+    (request) => {
+      const recall = recallReceipt(request, "same-field");
+      assert.equal(recall.messages.find(({ id }) => id === anchorId)?.content, old);
+      assert.deepEqual(new Set(recall.corrections.map(({ content }) => content)), new Set(updates));
+      assert.deepEqual(new Set(recall.worldbook?.entries.map(({ entryId }) => entryId)), new Set(["current", "handoff", "neighbor"]));
+      return reply("“知道了。”");
+    },
+  ]);
+  const fixture = createFixtureWithModel(model);
+  try {
+    const { app, roleId } = fixture;
+    for (const [index, content] of [old, ...updates].entries()) {
+      const { messageId } = seedEvent(fixture, {
+        content, title: "收图约定", summary: "收图的地方和布袋。", occurredAt: `2026-10-${11 + index}T06:00:00Z`,
+      });
+      if (index === 0) anchorId = messageId;
+    }
+    app.services.roles.putWorldbooks(roleId, 0, [recallBook([
+      recallEntry("old", "纸舟馆", "纸舟馆的章刻水纹。"),
+      recallEntry("previous", "云墨斋", "云墨斋的章刻鱼纹。"),
+      recallEntry("current", "桐溪所", "桐溪所的章刻云纹。"),
+      recallEntry("handoff", "水影楼", "水影楼的画件从二楼收。"),
+      recallEntry("neighbor", "柳河馆", "柳河馆每周三开一次门。"),
+    ])]);
+    const dialogue = await openDialogue(fixture);
+    await dialogue.send("南墙收图的老铺现在叫什么，画怎么交？");
+    model.check();
+    assert.equal(model.requests.length, 2);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("直聊可零调用，一次回查原话便能在续答核对短信更正和更新后地点的设定", async () => {
+  const original = "石桥口那家红砖铺叫「青苔书屋」，钥匙你带。";
+  const originalReply = "“好，钥匙我来带。”";
+  const correction = "我说错了，那家其实叫「灯汐书房」，钥匙由我带。";
+  const unrelated = "我说错了，东渠巷的红砖铺叫「北渡纸坊」。";
+  const withdrawn = "我说错了，石桥口那家红砖铺换成「折桨商号」。";
+  const currentRule = "听见门旁的瓷铃响三声才进门。";
+  const casualReply = "“过来坐，我刚沏了一壶茶。”";
+  const checkedReply = "*我把走到门边的脚收回来。*“听瓷铃响三声再进去。钥匙就放你那儿。”";
+  const interveningTurns = 64;
+  let anchorId = "";
+  let correctionId = "";
+  let unrelatedId = "";
+  let withdrawnId = "";
+  let savedStepId = "";
+  const forbidden = /作者夹页暗号|停用条目暗号|停用书暗号|别的角色暗号|旧地点规定|另一个铺子的规定|折桨商号/u;
+
+  const model = new CheckedChatModel([
+    (request) => {
+      assert.equal(request.messages.some(({ role }) => role === "tool"), false);
+      return reply(casualReply);
+    },
+    reply("“我听到了。”"),
+    reply(originalReply),
+    reply("“好，我记着。”"),
+    reply("“东渠巷那家我另记。”"),
+    ...Array.from({ length: interveningTurns }, () => reply("“好。”")),
+    (request) => {
+      assert.ok(request.tools.some(({ name }) => name === "history_lookup"));
+      assert.ok(request.tools.some(({ name }) => name === "worldbook_lookup"));
+      assert.equal(request.messages.some(({ source }) => source?.messageId === anchorId && !source.ephemeralEvidence), false);
+      assert.doesNotMatch(JSON.stringify(request), new RegExp(currentRule, "u"));
+      return lookup("one-recall", { scope: "user_quote", id: anchorId, nearby: 1 });
+    },
+    (request) => {
+      const recall = recallReceipt(request, "one-recall");
+      const anchor = recall.messages.find(({ id }) => id === anchorId);
+      const nearby = JSON.parse(toolText(request)).result.nearby as RecallQuote[];
+      const neighbor = nearby.find(({ content }) => content === originalReply);
+      const corrected = recall.corrections.find(({ id }) => id === correctionId);
+      assert.deepEqual([anchor?.sender, anchor?.channel, anchor?.content], ["user", "scene", original]);
+      assert.deepEqual([neighbor?.sender, neighbor?.channel], ["assistant", "scene"]);
+      assert.deepEqual([corrected?.sender, corrected?.channel, corrected?.content], ["user", "phone", correction]);
+      assert.ok(anchor && neighbor && corrected && anchor.sequence < neighbor.sequence && neighbor.sequence < corrected.sequence);
+      assert.equal(recall.corrections.some(({ id }) => id === unrelatedId || id === withdrawnId), false);
+      assert.deepEqual(recall.worldbook?.entries.map(({ entryId, revision, content }) => [entryId, revision, content]),
+        [["current-place", 1, currentRule]], toolText(request));
+      assert.deepEqual(recall.worldbook?.entries[0]?.matchedFrom, [{ source: "correction", messageId: correctionId }]);
+      const wire = serializeModelRequest("openai-chat", "http://offline.invalid/v1", request);
+      assert.match(wire, /瓷铃响三声/u);
+      assert.doesNotMatch(wire, forbidden);
+      return reply(checkedReply);
+    },
+    () => lookup("old-receipt", { kind: "internal", id: savedStepId }),
+    (request) => {
+      assert.deepEqual(JSON.parse(toolText(request)).result, { entry: null, nextOffset: null });
+      return lookup("withdrawn-raw", { kind: "message", id: withdrawnId });
+    },
+    (request) => {
+      assert.deepEqual(JSON.parse(toolText(request)).result, { entry: null, nextOffset: null });
+      fixture.app.services.roles.putWorldbooks(fixture.roleId, 1, [
+        recallBook([recallEntry("current-place", "灯汐书房", "修订后作者暗号", { visibility: "author_only" })]),
+      ]);
+      return lookup("after-revision", { scope: "user_quote", id: anchorId, nearby: 1 });
+    },
+    (request) => {
+      const recall = recallReceipt(request, "after-revision");
+      assert.equal(recall.corrections.some(({ id }) => id === correctionId), true);
+      assert.equal(recall.worldbook?.entries.length ?? 0, 0);
+      assert.doesNotMatch(toolText(request), /瓷铃响三声|修订后作者暗号|折桨商号/u);
+      return reply("“钥匙还按你发短信说的来。进门的规矩，我这边没看到。”");
+    },
+  ]);
+  const fixture = createFixtureWithModel(model, {
+    windowSummaryCompactor: async ({ targetCoveredUntilSequence }) => ({
+      summaryText: "先前说过一处地点，后来贴了便签。",
+      coveredUntilSequence: targetCoveredUntilSequence,
+    }),
+  });
+  try {
+    const { app, roleId } = fixture;
+    const dialogue = await openDialogue(fixture);
+    await dialogue.send("晚点儿走行吗？我还想坐一会儿。");
+    model.check();
+    assert.equal(model.requests.length, 1);
+    assert.equal(await dialogue.lastAssistantContent("scene"), casualReply);
+
+    withdrawnId = (await dialogue.send(withdrawn)).messageId;
+    anchorId = (await dialogue.send(original)).messageId;
+    correctionId = (await dialogue.send(correction, "phone", [{ targetKind: "message", messageId: anchorId }])).messageId;
+    unrelatedId = (await dialogue.send(unrelated)).messageId;
+    for (let index = 0; index < interveningTurns; index++) {
+      await dialogue.send(`第 ${index + 1} 张便签贴好了。`);
+    }
+    await app.conversation.waitForWindowCompactions(roleId);
+    withStorage(fixture, ({ business: { db } }) =>
+      db.prepare("UPDATE messages SET deleted_at = updated_at WHERE message_id = ?").run(withdrawnId));
+
+    app.services.roles.putWorldbooks(roleId, 0, [
+      recallBook([
+        recallEntry("current-place", "灯汐书房", currentRule),
+        recallEntry("old-place", "青苔书屋", "旧地点规定"),
+        recallEntry("unrelated-place", "北渡纸坊", "另一个铺子的规定"),
+        recallEntry("withdrawn-place", "折桨商号", "已撤地点资料"),
+        recallEntry("author", "灯汐书房", "作者夹页暗号", { visibility: "author_only" }),
+        recallEntry("disabled", "灯汐书房", "停用条目暗号", { enabled: false }),
+      ]),
+      recallBook([recallEntry("disabled-book-entry", "灯汐书房", "停用书暗号")], { id: "off-book", enabled: false }),
+    ]);
+    const other = createLegacyRole(app, { displayName: "小祝", definition: { text: "另一位角色" } });
+    app.services.roles.putWorldbooks(other.roleId, 0, [recallBook([recallEntry("other-role", "灯汐书房", "别的角色暗号")])]);
+
+    const before = model.requests.length;
+    await dialogue.send("到石桥口啦，你还记得那家红砖铺的事怎么说的吗？", "scene",
+      [{ targetKind: "message", messageId: anchorId }]);
+    model.check();
+    assert.equal(model.requests.length - before, 2);
+    assert.equal(await dialogue.lastAssistantContent("scene"), checkedReply);
+    assert.deepEqual(withStorage(fixture, ({ business: { db } }) =>
+      db.prepare("SELECT DISTINCT entry_id AS id, status FROM worldbook_usage").all()),
+      [{ id: "current-place", status: "included" }]);
+    savedStepId = savedRecallStep(fixture, "history_lookup", /瓷铃响三声/u);
+
+    await dialogue.send("刚才查到的资料，我还能这么用吗？");
+    model.check();
+    assert.equal(model.requests.length - before, 6);
+    assert.match(await dialogue.lastAssistantContent("scene") ?? "", /我这边没看到/u);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("经历查询随原话带回现行世界书，和自动注入、后续明查共用四千字符预算", async () => {
+  const raw = "水闸边紫柱亭的正式名字是「云锦票亭」。";
+  const shortRule = "验票人佩六角徽章。";
+  const omittedRule = "备用案卷的核对步骤";
+  let event: ReturnType<typeof seedEvent>;
+  let savedSearchStep = "";
+  const model = new CheckedChatModel([
+    (request) => {
+      assert.match(request.turnContext ?? "", /照明处甲|甲甲甲/u);
+      assert.doesNotMatch(JSON.stringify(request), /验票人佩六角徽章|备用案卷的核对步骤/u);
+      return lookup("memory-recall", {
+        action: "search", query: "水闸边紫柱亭那次，我们说的是什么地方？",
+      }, "memory_query");
+    },
+    (request) => {
+      assert.match(toolText(request), new RegExp(event.eventId, "u"));
+      const recall = recallReceipt(request, "memory-recall");
+      assert.equal(recall.messages.find(({ id }) => id === event.messageId)?.content, raw);
+      assert.equal(recall.worldbook?.budgetLimited, true);
+      assert.deepEqual(recall.worldbook?.entries.map(({ entryId, content }) => [entryId, content]), [["short", shortRule]]);
+      assert.deepEqual(recall.worldbook?.entries[0]?.matchedFrom, [{ source: "original", messageId: event.messageId }]);
+      const wire = serializeModelRequest("openai-chat", "http://offline.invalid/v1", request);
+      assert.match(wire, /验票人佩六角徽章/u);
+      assert.doesNotMatch(wire, new RegExp(omittedRule, "u"));
+      return lookup("read-again", { query: "云锦票亭" }, "worldbook_lookup");
+    },
+    (request) => {
+      assert.deepEqual(JSON.parse(toolText(request)).result, { entries: [], budgetLimited: true, alreadyAvailable: true });
+      assert.equal(JSON.stringify(request).match(/验票人佩六角徽章/g)?.length, 1);
+      assert.doesNotMatch(JSON.stringify(request), new RegExp(omittedRule, "u"));
+      return reply("“是云锦票亭，验票的人戴六角徽章。”");
+    },
+    () => lookup("read-saved-search", { kind: "internal", id: savedSearchStep }),
+    (request) => {
+      const material = toolText(request);
+      assert.match(material, new RegExp(event.eventId, "u"));
+      assert.doesNotMatch(material, /验票人佩六角徽章|正式名字是/u);
+      return reply("“原查询还在。我记得咱们一起经过那里。”");
+    },
+  ]);
+  const fixture = createFixtureWithModel(model);
+  try {
+    event = seedEvent(fixture, {
+      content: raw, title: "水闸边紫柱亭", summary: "一起经过水闸边紫柱亭。",
+      occurredAt: "2026-11-01T03:00:00.000Z",
+    });
+    fixture.app.services.roles.putWorldbooks(fixture.roleId, 0, [recallBook([
+      recallEntry("auto-a", "照明处甲", "甲".repeat(1700), { keywords: ["铜灯章"] }),
+      recallEntry("auto-b", "照明处乙", "乙".repeat(1700), { keywords: ["铜灯章"] }),
+      recallEntry("short", "云锦票亭验票", shortRule, { keywords: ["云锦票亭"] }),
+      recallEntry("long", "云锦票亭案卷", omittedRule.repeat(100), { keywords: ["云锦票亭"] }),
+    ])]);
+    const dialogue = await openDialogue(fixture);
+    await dialogue.send("说说铜灯章的安排。", "phone");
+    model.check();
+    assert.equal(model.requests.length, 3);
+    assert.match(await dialogue.lastAssistantContent("phone") ?? "", /六角徽章/u);
+    assert.deepEqual(withStorage(fixture, ({ business: { db } }) =>
+      db.prepare("SELECT DISTINCT entry_id AS id, status FROM worldbook_usage ORDER BY id").all()), [
+      { id: "auto-a", status: "included" },
+      { id: "auto-b", status: "included" },
+      { id: "long", status: "budget_omitted" },
+      { id: "short", status: "included" },
+    ]);
+    savedSearchStep = savedRecallStep(fixture, "memory_query", /验票人佩六角徽章|正式名字是/u);
+    await dialogue.send("再看看刚才的经历索引。", "phone");
+    model.check();
+    assert.equal(model.requests.length, 5);
+    assert.match(await dialogue.lastAssistantContent("phone") ?? "", /原查询还在/u);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("带日期、记忆类型及窗口或任务范围的未命中查询仍遵守原范围", async () => {
+  const steps = [
+    { name: "memory_query", args: { action: "search", query: "水闸边紫柱亭", dateFrom: "2026-12-01" }, status: "success" },
+    { name: "memory_query", args: { action: "search", query: "水闸边紫柱亭", types: ["diary"] }, status: "success" },
+    { name: "history_lookup", args: { kind: "message", scope: "window", query: "东塔铭牌" }, status: "success" },
+    { name: "history_lookup", args: { kind: "message", scope: "task", query: "水闸边紫柱亭" }, status: "failed" },
+  ];
+  const model = new CheckedChatModel(steps.flatMap(({ name, args, status }, index) => [
+    lookup(`restricted-${index}`, args, name),
+    (request: ModelRequest) => {
+      const material = toolText(request);
+      const body = JSON.parse(material);
+      assert.equal(body.status, status);
+      assert.doesNotMatch(material, /云锦票亭|白雁徽记|铜制清查章|护栏采用斜纹/u);
+      if (name === "memory_query") {
+        assert.equal(body.result.status, "no_match");
+        assert.deepEqual(body.result.items, []);
+      } else if (status === "success") {
+        assert.deepEqual(body.result.entries, []);
+      } else {
+        assert.equal(body.diagnosticCode, "HISTORY_TASK_REQUIRED");
+      }
+      return reply("没有查到这次范围内的记录。");
+    },
+  ]));
+  const fixture = createFixtureWithModel(model);
+  try {
+    seedEvent(fixture, {
+      content: "水闸边紫柱亭叫云锦票亭。", title: "水闸边紫柱亭", summary: "票亭旁的白雁徽记。",
+      occurredAt: "2026-11-01T03:00:00.000Z",
+    });
+    const otherWindow = fixture.app.services.roles.createWindow(fixture.roleId, { kind: "custom", source: "nowadays" });
+    seedEvent({ ...fixture, windowId: otherWindow.windowId }, {
+      content: "东塔铭牌上的铜制清查章是星期三换的。", title: "东塔铭牌", summary: "另一个窗口的谈话。",
+      occurredAt: "2026-11-01T03:00:00.000Z",
+    });
+    fixture.app.services.roles.putWorldbooks(fixture.roleId, 0, [recallBook([
+      recallEntry("out-of-scope-book", "云锦票亭", "护栏采用斜纹。"),
+    ])]);
+    const dialogue = await openDialogue(fixture);
+    for (const _ of steps) {
+      await dialogue.send("按指定范围查一下旧资料。");
+      model.check();
+      assert.equal(await dialogue.lastAssistantContent("scene"), "没有查到这次范围内的记录。");
+    }
+    assert.equal(model.requests.length, 8);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("合查用户原话沿用证据登记条件，普通窗口仍能读缺登记的旧消息", async () => {
+  const registered = "水纹扣放在抽屉里。";
+  const legacy = "水纹扣还有一枚放在蓝盒里。";
+  const model = new CheckedChatModel([
+    reply("好。"),
+    reply("记着了。"),
+    lookup("registered-quotes", { scope: "user_quote", query: "水纹扣" }),
+    (request) => {
+      const recall = recallReceipt(request, "registered-quotes");
+      assert.deepEqual(recall.messages.map(({ content }) => content), [registered]);
+      assert.doesNotMatch(toolText(request), /蓝盒/u);
+      return lookup("window-quotes", { scope: "window", query: "水纹扣" });
+    },
+    (request) => {
+      const recall = recallReceipt(request, "window-quotes");
+      assert.ok(recall.messages.some(({ content }) => content === legacy));
+      return reply("两条旧消息都在窗口里。");
+    },
+  ]);
+  const fixture = createFixtureWithModel(model);
+  try {
+    const dialogue = await openDialogue(fixture);
+    await dialogue.send(registered);
+    const { messageId } = await dialogue.send(legacy);
+    withStorage(fixture, ({ business: { db } }) => {
+      const recorded = db.prepare("SELECT evidence_id FROM evidence_records WHERE source_kind = 'message' AND source_id = ?")
+        .get(messageId) as { evidence_id: string };
+      db.prepare("DELETE FROM evidence_processing WHERE evidence_id = ?").run(recorded.evidence_id);
+      assert.equal(db.prepare("DELETE FROM evidence_records WHERE evidence_id = ?").run(recorded.evidence_id).changes, 1);
+    });
+    await dialogue.send("帮我回看那两条消息。");
+    model.check();
+    assert.equal(model.requests.length, 5);
+    assert.equal(await dialogue.lastAssistantContent("scene"), "两条旧消息都在窗口里。");
+  } finally {
+    await fixture.close();
+  }
+});
 
 test("DL-241 现场从命中下钻原话和短信更正，隐去已撤原文、缓存引用与未处理稿", async () => {
   const oldAgreement = "去青苔书屋时，我记门牌，你带钥匙。";

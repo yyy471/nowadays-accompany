@@ -839,6 +839,22 @@ function migrateBusinessV48(db: Database.Database): void {
   db.exec(ACTION_TOOL_INDEX);
 }
 
+const SEGMENT_BACKGROUND_COLUMN = "TEXT CHECK (background_json IS NULL OR json_valid(background_json))";
+const WORLDBOOK_IMAGES_SQL = `
+CREATE TABLE IF NOT EXISTS worldbook_images (
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  image_id TEXT NOT NULL CHECK (length(image_id) = 64),
+  media_type TEXT NOT NULL CHECK (media_type IN ('image/png', 'image/jpeg', 'image/webp')),
+  data_base64 TEXT NOT NULL CHECK (length(data_base64) BETWEEN 1 AND 2796204),
+  PRIMARY KEY (role_id, image_id)
+);`;
+const BUSINESS_V49_SQL = WORLDBOOK_IMAGES_SQL + `ALTER TABLE message_segments ADD COLUMN background_json ${SEGMENT_BACKGROUND_COLUMN};`;
+
+function migrateBusinessV49(db: Database.Database): void {
+  db.exec(WORLDBOOK_IMAGES_SQL);
+  addColumnIfMissing(db, "message_segments", "background_json", SEGMENT_BACKGROUND_COLUMN);
+}
+
 const BUSINESS_V45_SQL =
   "ALTER TABLE messages ADD COLUMN is_opening INTEGER NOT NULL DEFAULT 0 CHECK (is_opening IN (0, 1));";
 
@@ -856,7 +872,7 @@ export function openBusinessDatabase(
   return openVersionedDatabase(
     dbPath,
     BUSINESS_SCHEMA_VERSION,
-    BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL + BUSINESS_V34_SQL + BUSINESS_V35_SQL + BUSINESS_V36_SQL + BUSINESS_V37_STREAM_SQL + BUSINESS_V38_SQL + BUSINESS_V39_SQL + BUSINESS_V40_SQL + BUSINESS_V41_SQL + BUSINESS_V42_SQL + BUSINESS_V43_SQL + BUSINESS_V44_SQL + BUSINESS_V45_SQL + BUSINESS_V46_SQL + BUSINESS_V47_SQL + BUSINESS_V48_SQL,
+    BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL + BUSINESS_V34_SQL + BUSINESS_V35_SQL + BUSINESS_V36_SQL + BUSINESS_V37_STREAM_SQL + BUSINESS_V38_SQL + BUSINESS_V39_SQL + BUSINESS_V40_SQL + BUSINESS_V41_SQL + BUSINESS_V42_SQL + BUSINESS_V43_SQL + BUSINESS_V44_SQL + BUSINESS_V45_SQL + BUSINESS_V46_SQL + BUSINESS_V47_SQL + BUSINESS_V48_SQL + BUSINESS_V49_SQL,
     {
       1: (db) => {
         db.exec(BUSINESS_V2_SQL);
@@ -942,6 +958,7 @@ export function openBusinessDatabase(
       45: (db) => addColumnIfMissing(db, "messages", "channel", MESSAGE_CHANNEL_COLUMN),
       46: (db) => db.exec(BUSINESS_V47_SQL),
       47: migrateBusinessV48,
+      48: migrateBusinessV49,
     },
     BUSINESS_TABLES,
     BUSINESS_INDEXES,

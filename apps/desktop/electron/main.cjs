@@ -387,32 +387,38 @@ function startDesk() {
     const result = await dialog.showOpenDialog(window, { properties: ["openDirectory"] });
     return result.canceled ? null : result.filePaths[0] ?? null;
   });
-  ipcMain.handle("settings:choose-transfer-export-file", async (event, defaultName) => {
+  ipcMain.handle("settings:choose-transfer-export-directory", async (event) => {
     if (!trusted(event)) {
       throw new Error("SETTINGS_TRANSFER_EXPORT_DENIED");
     }
-    const requested = typeof defaultName === "string" ? defaultName : "";
-    // 只保留文件名，去掉路径分隔符、控制字符与 Windows 保留字符，避免借默认名跳到任意位置。
-    const base = requested.trim()
-      .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "-")
-      .replace(/[. ]+$/g, "")
-      .slice(0, 80) || "role-transfer";
-    const fileName = base.toLowerCase().endsWith(".json") ? base : `${base}.json`;
-    const result = await dialog.showSaveDialog(window, {
-      title: "导出角色包",
-      defaultPath: join(app.getPath("documents"), fileName),
-      filters: [{ name: "Nowadays 角色包", extensions: ["json"] }]
+    const result = await dialog.showOpenDialog(window, {
+      title: "选择角色包保存位置",
+      properties: ["openDirectory", "createDirectory"]
     });
-    return result.canceled ? null : result.filePath ?? null;
+    return result.canceled ? null : result.filePaths[0] ?? null;
   });
-  ipcMain.handle("settings:choose-transfer-import-file", async (event) => {
+  ipcMain.handle("settings:choose-transfer-import-directory", async (event) => {
     if (!trusted(event)) {
       throw new Error("SETTINGS_TRANSFER_IMPORT_DENIED");
     }
     const result = await dialog.showOpenDialog(window, {
-      title: "选择角色包",
+      title: "选择材料目录",
+      properties: ["openDirectory"]
+    });
+    return result.canceled ? null : result.filePaths[0] ?? null;
+  });
+  ipcMain.handle("settings:choose-transfer-import-file", async (event, includeCards) => {
+    if (!trusted(event)) {
+      throw new Error("SETTINGS_TRANSFER_IMPORT_DENIED");
+    }
+    const result = await dialog.showOpenDialog(window, {
+      title: "选择角色包或材料文件",
       properties: ["openFile"],
-      filters: [{ name: "Nowadays 角色包", extensions: ["json"] }]
+      filters: includeCards === "worldbooks"
+        ? [{ name: "世界书或内嵌世界书的角色卡", extensions: ["json", "png"] }]
+        : includeCards === true
+        ? [{ name: "角色材料", extensions: ["json", "png", "md", "markdown", "txt"] }]
+        : [{ name: "角色包或材料 JSON", extensions: ["json"] }]
     });
     return result.canceled ? null : result.filePaths[0] ?? null;
   });

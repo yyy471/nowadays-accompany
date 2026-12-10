@@ -183,7 +183,11 @@ function assertPackageFileOutsideManagedDirs(config: BackendConfig, file: string
   // 迁移包必须是 JSON：先按扩展名拒绝明显不是迁移包的目标，避免误写到数据库等文件。
   if (path.extname(target).toLowerCase() !== ".json") throw new Error("ROLE_TRANSFER_PACKAGE_EXTENSION_INVALID");
   const parent = fs.realpathSync(path.dirname(target));
-  const resolvedTarget = path.join(parent, path.basename(target));
+  assertRoleTransferDestinationOutsideManagedDirs(config, path.join(parent, path.basename(target)));
+}
+
+/** 调用方先解析目标父目录的真实路径，再核对安装数据边界。 */
+export function assertRoleTransferDestinationOutsideManagedDirs(config: BackendConfig, resolvedTarget: string): void {
   // 应用根目录与数据目录都禁止写入迁移包，防止覆盖安装数据或角色库。
   if (isInsideDirectory(fs.realpathSync(config.appRoot), resolvedTarget) ||
       isInsideDirectory(fs.realpathSync(config.dataRoot), resolvedTarget)) {

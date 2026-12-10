@@ -168,6 +168,11 @@ export class RoleTransferCredentialFilter {
       for (const [index, row] of (tables[table] ?? []).entries()) {
         for (const [column, value] of Object.entries(row)) {
           if (typeof value !== "string") continue;
+          if (table === "worldbook_images" && column === "data_base64") {
+            this.assertSafeData(Buffer.from(value, "base64"), "worldbook_images");
+            if (this.text(value) !== value) throw new Error("ROLE_TRANSFER_CREDENTIAL_IN_FILE:worldbook_images");
+            continue;
+          }
           const sanitized = column.endsWith("_json") ? this.json(value) : this.text(value);
           if (sanitized === value) continue;
           if (table === "web_reading_deliveries" && (column === "original_text" || column === "url" || column === "page_version")) {

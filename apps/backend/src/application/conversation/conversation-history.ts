@@ -10,6 +10,9 @@ import { SPOKEN_REPLY_SQL, VISIBLE_HISTORY_MESSAGE_SQL } from "../../storage/mem
 import { contextTerms } from "./agent-context.js";
 import { readsInExcerpt, savedMemoryReads } from "../memory/memory-read-projection.js";
 import type { RoleAccess } from "../role/role-access.js";
+import { isUserSelfCorrection, rankRecallHistory, type RecallHistoryInput, type RecallHistoryResult, type RecallHistoryRow } from "./recall-history-retrieval.js";
+
+export { isUserSelfCorrection } from "./recall-history-retrieval.js";
 
 const lookupSchema = z.object({
   kind: z.enum(["message", "tool", "internal", "evidence"]).optional(),
@@ -145,13 +148,6 @@ function excerptEnd(content: string, start: number, maxChars: number): number {
   const end = Math.min(start + maxChars, content.length);
   const finalUnit = content.charCodeAt(end - 1);
   return end < content.length && finalUnit >= 0xd800 && finalUnit <= 0xdbff ? end - 1 : end;
-}
-
-/** 只将明确的第一人称自纠当作可确认的来源提示。 */
-export function isUserSelfCorrection(content: string): boolean {
-  const opening = content.trim().split(/[。！!；;\n]/u, 1)[0] ?? "";
-  return !/[？?]|吗|么[，,]?$|的话|才怪/u.test(opening) &&
-    /^(?:(?:啊|对了|不好意思|抱歉|等等)[，,\s]+)?(?:我(?:刚才|刚刚|之前|上次|前面)?(?:说|讲|写|记|打)错(?:了|啦|[，,])|我(?:来)?更正一下|I (?:misspoke|meant to say)\b)/iu.test(opening);
 }
 
 function inspectDirectContext(
@@ -318,6 +314,111 @@ function canReadUserQuotes(db: Database.Database, roleId: string, windowId: stri
     executionId, roleId, windowId, roleId, roleId, roleId,
   ) as {total:number; direct:number};
   return row.total > 0 && row.direct === row.total;
+}
+
+/** 主动查阅每次从现有可见消息取原文，执行事件里保存的旧回执不参与搜索。 */
+export function lookupRecallHistory(
+  roleId: string,
+  access: RoleAccess,
+  context: { windowId: string; executionId: string },
+  input: RecallHistoryInput,
+): RecallHistoryResult {
+  return access.withStore(roleId, ({ business: { db } }) => {
+    const { windowId, executionId } = context;
+    if (!canReadUserQuotes(db, roleId, windowId, executionId)) {
+      return { available: false, messages: [], corrections: [], worldbookClues: [] };
+    }
+    const current = db.prepare(`
+      SELECT x.created_at AS occurredAt, x.trigger_message_id AS triggerId
+        FROM executions x WHERE x.role_id = @roleId AND x.window_id = @windowId AND x.execution_id = @executionId
+    `).get({ roleId, windowId, executionId }) as { occurredAt: string; triggerId: string | null } | undefined;
+    if (!current) return { available: false, messages: [], corrections: [], worldbookClues: [] };
+    const params = { roleId, windowId, executionId, ...current };
+    const requests = db.prepare(`
+      SELECT m.message_id AS id, m.sequence, m.content, m.deleted_at AS deletedAt
+        FROM messages m WHERE m.window_id = @windowId AND m.sender = 'user'
+          AND (m.message_id = @triggerId OR m.claimed_by_execution_id = @executionId OR m.processed_by_execution_id = @executionId)
+        ORDER BY m.sequence ASC
+    `).all(params) as { id: string; sequence: number; content: string; deletedAt: string | null }[];
+    const activeRequests = requests.filter(({ deletedAt }) => deletedAt === null);
+    const currentReferences = readRecallReferences(db, roleId, activeRequests.map(({ id }) => id));
+    const historySql = `
+      SELECT m.message_id AS id, e.evidence_id AS evidenceId, m.window_id AS windowId, m.sequence, m.sender,
+             m.channel, m.created_at AS occurredAt, m.content, m.status
+        FROM messages m JOIN windows w USING (window_id)
+        LEFT JOIN evidence_records e ON e.role_id = w.role_id AND e.source_kind = 'message' AND e.source_id = m.message_id
+       WHERE w.role_id = @roleId AND w.source = 'nowadays' AND m.source_platform = 'nowadays'
+         AND ${VISIBLE_HISTORY_MESSAGE_SQL} AND m.is_opening = 0 AND length(trim(m.content)) > 0
+         AND (m.sender = 'user' OR ${SPOKEN_REPLY_SQL})
+         AND (@windowOnly = 0 OR m.window_id = @windowId)
+         AND (@registeredUserQuotesOnly = 0 OR m.sender <> 'user' OR e.evidence_id IS NOT NULL)
+         AND (m.window_id = @windowId AND @beforeSequence IS NOT NULL AND m.sequence < @beforeSequence
+           OR (m.window_id <> @windowId OR @beforeSequence IS NULL) AND m.created_at < @occurredAt)
+    `;
+    const scope = {
+      ...params,
+      beforeSequence: requests[0]?.sequence ?? null,
+      windowOnly: Number(input.windowOnly === true),
+      registeredUserQuotesOnly: Number(input.registeredUserQuotesOnly === true),
+    };
+    const queryTermsSql = `EXISTS (SELECT 1 FROM json_each(@terms) WHERE instr(lower(m.content), value) > 0)`;
+    const byRecency = `ORDER BY m.created_at DESC, m.sequence DESC, m.message_id`;
+    return rankRecallHistory({
+      input,
+      currentTexts: activeRequests.slice(-4).map(({ content }) => content),
+      currentReferences: currentReferences.map(({ targetId }) => targetId),
+      reader: {
+        byIds(messageIds, evidenceIds) {
+          if (!messageIds.length && !evidenceIds.length) return [];
+          // 两条索引路径分别用消息主键与证据主键，避免因日期或候选数量挡住远处的明确引用。
+          const directIds = db.prepare(`
+            SELECT source_id AS id FROM evidence_records WHERE role_id = @roleId AND source_kind = 'message'
+              AND evidence_id IN (SELECT value FROM json_each(@ids))
+          `).all({ roleId, ids: JSON.stringify(evidenceIds) }) as { id: string }[];
+          return db.prepare(`${historySql} AND m.message_id IN (SELECT value FROM json_each(@ids))`)
+            .all({ ...scope, ids: JSON.stringify([...new Set([...messageIds, ...directIds.map(({ id }) => id)])]) }) as RecallHistoryRow[];
+        },
+        byTerms(terms) {
+          if (!terms.length) return [];
+          return db.prepare(`${historySql} AND (@sender IS NULL OR m.sender = @sender)
+            AND ${queryTermsSql} ${byRecency} LIMIT 320`)
+            .iterate({ ...scope, sender: input.sender ?? null, terms: JSON.stringify(terms) }) as IterableIterator<RecallHistoryRow>;
+        },
+        linked(anchorIds) {
+          if (!anchorIds.length) return [];
+          const ids = JSON.stringify([...new Set(anchorIds)]);
+          const directLinks = (column: "target_message_id" | "source_message_id") => db.prepare(`
+            SELECT r.source_message_id AS sourceId, r.target_message_id AS targetId
+              FROM message_references r JOIN messages m ON m.message_id = r.source_message_id
+             WHERE r.${column} IN (SELECT value FROM json_each(@ids))
+               AND r.role_id = @roleId AND r.target_kind = 'message' AND m.sender = 'user' AND m.deleted_at IS NULL
+             ORDER BY m.sequence DESC LIMIT 48
+          `).all({ roleId, ids }) as { sourceId: string; targetId: string }[];
+          return [...directLinks("target_message_id"), ...directLinks("source_message_id")];
+        },
+        later(anchor, terms) {
+          if (!terms.length) return [];
+          return db.prepare(`${historySql} AND m.window_id = @anchorWindow AND m.sequence > @anchorSequence
+            AND m.sender = 'user' AND ${queryTermsSql} ORDER BY m.sequence DESC LIMIT 60`)
+            .iterate({ ...scope, anchorWindow: anchor.windowId, anchorSequence: anchor.sequence, terms: JSON.stringify(terms) }) as IterableIterator<RecallHistoryRow>;
+        },
+        nextUser(anchor) {
+          return db.prepare(`${historySql} AND m.window_id = @anchorWindow AND m.sender = 'user'
+            AND m.sequence = (SELECT min(u.sequence) FROM messages u WHERE u.window_id = @anchorWindow
+              AND u.sender = 'user' AND u.sequence > @anchorSequence AND u.sequence <= @anchorSequence + 3)`)
+            .get({ ...scope, anchorWindow: anchor.windowId, anchorSequence: anchor.sequence }) as RecallHistoryRow | undefined;
+        },
+      },
+    });
+  });
+}
+
+function readRecallReferences(db: Database.Database, roleId: string, messageIds: readonly string[]) {
+  if (!messageIds.length) return [];
+  return db.prepare(`
+    SELECT r.target_message_id AS targetId FROM message_references r JOIN json_each(@ids) i ON i.value = r.source_message_id
+     WHERE r.role_id = @roleId AND r.target_kind = 'message'
+  `).all({ roleId, ids: JSON.stringify(messageIds) }) as { targetId: string }[];
 }
 
 /** 取回显式引用与匹配的原文，即使原文已早于运行时的近期窗口。 */

@@ -1,11 +1,32 @@
+import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import { AppError } from "../../domain/errors.js";
-import { embeddedWorldbook, worldbookEntryKey, type Worldbook, type WorldbookSelection, type WorldbookSnapshot } from "../../domain/worldbook.js";
+import { embeddedWorldbook, worldbookEntryKey, worldbooksSchema, type Worldbook, type WorldbookImage,
+  type WorldbookRuntimeSnapshot, type WorldbookSelection, type WorldbookSnapshot } from "../../domain/worldbook.js";
+
+export function readWorldbookImage(db: Database.Database, roleId: string, imageId: string): WorldbookImage | undefined {
+  return db.prepare(`SELECT media_type AS mediaType, data_base64 AS data FROM worldbook_images
+    WHERE role_id = ? AND image_id = ?`).get(roleId, imageId) as WorldbookImage | undefined;
+}
+
+export function worldbookImageId(image: WorldbookImage): string {
+  return createHash("sha256").update(Buffer.from(image.data, "base64")).digest("hex");
+}
 
 export function readWorldbooks(db: Database.Database, roleId: string): WorldbookSnapshot {
+  const snapshot = readWorldbookRuntime(db, roleId);
+  return { revision: snapshot.revision, books: snapshot.books.map(book => ({ ...book, entries: book.entries.map(({ place, ...entry }) => {
+    if (!place) return entry;
+    const { image, ...location } = place;
+    const portableImage = image && readWorldbookImage(db, roleId, image.imageId);
+    return { ...entry, place: { ...location, ...(portableImage && { image: portableImage }) } };
+  }) })) };
+}
+
+export function readWorldbookRuntime(db: Database.Database, roleId: string): WorldbookRuntimeSnapshot {
   const row = db.prepare("SELECT revision, books_json FROM role_worldbooks WHERE role_id = ?").get(roleId) as
     { revision: number; books_json: string } | undefined;
-  if (row) return { revision: row.revision, books: JSON.parse(row.books_json) as Worldbook[] };
+  if (row) return { revision: row.revision, books: JSON.parse(row.books_json) as WorldbookRuntimeSnapshot["books"] };
   const card = db.prepare(`SELECT definition_revision AS revision,
     COALESCE(json_extract(definition_payload_json, '$.data.character_book'),
       json_extract(definition_payload_json, '$.character_book')) AS embedded
@@ -15,9 +36,15 @@ export function readWorldbooks(db: Database.Database, roleId: string): Worldbook
     let raw: unknown;
     try { raw = JSON.parse(card.embedded); } catch { /* 非结构化扩展字段不作为设定 */ }
     const book = embeddedWorldbook(raw);
-    if (book) return { revision: card.revision, books: [book] };
+    if (book) return { revision: card.revision, books: [stripInlineImages(book)] };
   }
   return { revision: 0, books: [] };
+}
+
+function stripInlineImages(book: Worldbook): WorldbookRuntimeSnapshot["books"][number] {
+  return { ...book, entries: book.entries.map(({ place, ...entry }) => ({ ...entry, ...(place && {
+    place: { ...(place.aliases !== undefined && { aliases: place.aliases }), ...(place.category && { category: place.category }) },
+  }) })) };
 }
 
 /** 用于一轮内核对授权修订，不必重复解析正文。 */
@@ -28,18 +55,55 @@ export function isWorldbookRevisionCurrent(db: Database.Database, roleId: string
   return row !== undefined && (row.revision ?? row.definitionRevision) === revision;
 }
 
-export function replaceWorldbooks(db: Database.Database, roleId: string, expectedRevision: number, books: Worldbook[]): WorldbookSnapshot {
+export function replaceWorldbooks(db: Database.Database, roleId: string, expectedRevision: number, books: Worldbook[],
+  options: { preservePlaces?: boolean } = {}): WorldbookSnapshot {
   return db.transaction(() => {
-    const current = readWorldbooks(db, roleId);
+    const current = readWorldbookRuntime(db, roleId);
     if (current.revision !== expectedRevision) {
       throw new AppError(409, "WORLDBOOK_REVISION_CONFLICT", "世界书已被修改，请重新读取后合并更改", { revision: current.revision });
     }
     const revision = current.revision + 1;
+    const findPriorBook = new Map(current.books.map(book => [book.id, book]));
+    const insertImage = db.prepare(`INSERT OR IGNORE INTO worldbook_images (role_id, image_id, media_type, data_base64)
+      VALUES (?, ?, ?, ?)`);
+    const storedBooks = books.map(book => {
+      const priorEntries = options.preservePlaces ? new Map(findPriorBook.get(book.id)?.entries.map(entry => [entry.id, entry])) : undefined;
+      return { ...book, entries: book.entries.map(({ place, ...entry }) => {
+        const prior = priorEntries?.get(entry.id)?.place;
+        if (!place && !prior) return entry;
+        const aliases = place?.aliases ?? prior?.aliases;
+        const category = place?.category ?? prior?.category;
+        const metadata = { ...(aliases !== undefined && { aliases }), ...(category !== undefined && { category }) };
+        if (place?.image !== undefined) {
+          const { mediaType } = place.image;
+          const imageId = worldbookImageId(place.image);
+          insertImage.run(roleId, imageId, mediaType, place.image.data);
+          return { ...entry, place: { ...metadata, image: { mediaType, imageId } } };
+        }
+        const reference = prior?.image;
+        return { ...entry, place: { ...metadata, ...(reference && { image: reference }) } };
+      }) };
+    });
     db.prepare(`INSERT INTO role_worldbooks (role_id, revision, books_json) VALUES (?, ?, ?)
       ON CONFLICT(role_id) DO UPDATE SET revision = excluded.revision, books_json = excluded.books_json`)
-      .run(roleId, revision, JSON.stringify(books));
-    return { revision, books };
+      .run(roleId, revision, JSON.stringify(storedBooks));
+    // 正在执行的回复可能已取旧图但尚未落句段，待角色空闲再按引用清理。
+    collectUnusedWorldbookImages(db, roleId);
+    const saved = readWorldbooks(db, roleId);
+    if (!worldbooksSchema.safeParse(saved.books).success) {
+      throw new AppError(400, "WORLDBOOK_IMAGE_LIMIT", "世界书配图或条目不符合格式约束");
+    }
+    return saved;
   }).immediate();
+}
+
+function collectUnusedWorldbookImages(db: Database.Database, roleId: string): void {
+  db.prepare(`DELETE FROM worldbook_images AS i WHERE i.role_id = ?
+    AND NOT EXISTS (SELECT 1 FROM executions WHERE role_id = i.role_id AND status IN ('queued', 'running'))
+    AND NOT EXISTS (SELECT 1 FROM role_worldbooks w, json_each(w.books_json) b, json_each(b.value, '$.entries') e
+      WHERE w.role_id = i.role_id AND json_extract(e.value, '$.place.image.imageId') = i.image_id)
+    AND NOT EXISTS (SELECT 1 FROM message_segments s JOIN windows w USING (window_id)
+      WHERE w.role_id = i.role_id AND json_extract(s.background_json, '$.assetId') = i.image_id)`).run(roleId);
 }
 
 export function recordWorldbookUsage(db: Database.Database, input: {
@@ -84,6 +148,7 @@ export function eventWorldbookReferences(db: Database.Database, roleId: string, 
     JOIN worldbook_usage u ON u.role_id = x.role_id AND u.execution_id = x.execution_id AND u.status = 'included'
     WHERE s.event_id = ? AND e.role_id = ? AND (
       (m.sender = 'assistant' AND m.execution_id = u.execution_id) OR
-      (m.sender = 'user' AND m.message_id IN (SELECT value FROM json_each(u.matched_message_ids_json))))
+      (m.sender = 'user' AND u.execution_id IN (m.execution_id, m.processed_by_execution_id, m.claimed_by_execution_id)
+        AND m.message_id IN (SELECT value FROM json_each(u.matched_message_ids_json))))
     ORDER BY e.evidence_id, u.revision, u.book_id, u.entry_id`).all(eventId, roleId) as EventWorldbookReference[];
 }

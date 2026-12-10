@@ -13,7 +13,7 @@ import { dayKey, dateLabel } from '../conversation/history';
 import { useWindowSession, type ConversationSnapshot, type SessionEvent } from '../conversation/use-window-session';
 import { awaitingReplyIdsForWindow, type TaskReplyProjection } from '../conversation/session-types';
 import { replyTargetLoss } from '../conversation/latest-turn';
-import type { MessageReferenceInput, WindowSceneState, WindowSettingsInput } from '../conversation/api-types';
+import type { MessageReferenceInput, SegmentBackground, WindowSceneState, WindowSettingsInput } from '../conversation/api-types';
 import { useSegmentVoice } from '../conversation/use-segment-voice';
 import { sceneFeedback, sceneForEachReply, shouldClearRecoveredDraft } from '../conversation/window-model';
 import { chooseInitialSceneAction, type SceneImageOptionsView } from '../conversation/scene-options';
@@ -22,12 +22,22 @@ import { DialoguePresetSettings } from '../conversation/DialoguePresetSettings';
 import { SceneStateModal } from '../conversation/SceneStateModal';
 import { pickCancelableTask, taskCancelLabel, taskCancelNotice, taskCancelTitle, type CancelableTask } from '../conversation/task-actions';
 import { ConversationStage, type StageSources } from '../conversation/ConversationStage';
-import { StageFrameGate, stageFrameTargets, useStageCharacterFrame } from '../conversation/stage-frame';
+import { StageFrameGate, stageFrameTargets, useStageFrame } from '../conversation/stage-frame';
+import { selectStageBackground, stageBackgroundTargets, type FrozenStageBackground } from '../conversation/stage-background';
 import { PhoneChat } from '../conversation/PhoneChat';
 import { ChatPane, type DialogueLocation } from '../conversation/ChatPane';
 import { HistoryPanel } from '../conversation/HistoryPanel';
 import scene from '../assets/themes/study/dialogue-day.webp';
 import nightScene from '../assets/themes/study/dialogue-night.webp';
+import indoorScene from '../assets/scene-backgrounds/indoor.webp';
+import streetScene from '../assets/scene-backgrounds/street.webp';
+import outdoorScene from '../assets/scene-backgrounds/outdoor.webp';
+import cafeScene from '../assets/scene-backgrounds/cafe.webp';
+import neutralScene from '../assets/scene-backgrounds/neutral.webp';
+
+const categoryScenes: Record<SegmentBackground['category'], string> = {
+  indoor: indoorScene, street: streetScene, outdoor: outdoorScene, cafe: cafeScene, neutral: neutralScene,
+};
 
 function readPreference(name: string): boolean {
   try { return localStorage.getItem(`nowadays-dialogue-${name}`) === '1'; } catch { return false; }
@@ -227,12 +237,20 @@ export function ConversationPage({
   const stageGateRef = useRef<StageFrameGate | null>(null);
   if (stageGateRef.current === null) stageGateRef.current = new StageFrameGate();
   const stageGate = stageGateRef.current ?? new StageFrameGate();
+  const resolveBackground = useCallback((background: SegmentBackground): string[] => {
+    const generic = categoryScenes[background.category] ?? neutralScene;
+    if (!background.assetId) return [generic];
+    const role = encodeURIComponent(currentId);
+    const image = encodeURIComponent(background.assetId);
+    return [`/v1/roles/${role}/worldbook-images/${image}`, generic];
+  }, [currentId]);
   const session = useWindowSession({
     roleId: currentId,
     preferredWindowId: initialTarget?.roleId === currentId ? initialTarget.windowId : rememberedWindowId ?? role?.defaultWindowId ?? null,
     onEvent: (snapshot, event) => handleEventRef.current(snapshot, event),
     stageFrameGate: stageGate,
-    resolveSprite: assetId => appearanceAssetUrl(currentId, assetId)
+    resolveSprite: assetId => appearanceAssetUrl(currentId, assetId),
+    resolveBackground
   });
   const snapshot = session.snapshot;
   const [phoneOpen, setPhoneOpen] = useState(false);
@@ -645,18 +663,37 @@ export function ConversationPage({
     [currentId, snapshot?.messages, snapshot?.upcoming, visibleStageRow]
   );
   const stageFrameScope = `${currentId}:${session.windowId ?? ''}:${stageOutfit?.outfitId ?? ''}`;
-  const stageCharacterFrame = useStageCharacterFrame({
+  const stageCharacterFrame = useStageFrame({
     scope: stageFrameScope,
     live: stageLive,
     targets: stageFramePlan,
     gate: stageGate
   });
   const stageWindow = JSON.stringify([currentId, session.windowId]);
+  const frozenBackground = useRef<FrozenStageBackground | null>(null);
+  const snapshotMatchesWindow = snapshot?.roleId === currentId && snapshot.windowId === session.windowId;
+  const windowSettings = snapshot?.windows.find(item => item.windowId === session.windowId);
+  const ledgerEnabled = windowSettings?.sceneLedgerEnabled ?? windowSettings?.dialogueMode === 'story';
+  const stageBackground = selectStageBackground(stageWindow, stageLive, snapshot?.messages ?? [],
+    snapshotMatchesWindow && ledgerEnabled ? visibleStageRow : null, frozenBackground.current);
+  useLayoutEffect(() => {
+    if (stageLive) frozenBackground.current = { scope: stageWindow, value: stageBackground };
+  }, [stageLive, stageWindow, stageBackground]);
+  const backgroundTargets = stageBackgroundTargets(stageBackground,
+    snapshotMatchesWindow && ledgerEnabled ? snapshot.upcoming ?? [] : [], resolveBackground);
+  const backgroundFrame = useStageFrame({
+    scope: stageFrameScope,
+    live: stageLive,
+    targets: backgroundTargets,
+    gate: stageGate,
+  });
   const primedStage = useRef('');
   const initialPoseUrl = stageFramePlan.find(target => target.current)?.url;
   const waitingInitialPose = primedStage.current !== stageWindow && stageLive && !!initialPoseUrl && !stageCharacterFrame
     && (!stageGate.matchesScope(stageFrameScope) || !stageGate.hasFailed(initialPoseUrl));
-  const waitingStageFrame = !snapshot || snapshot.loading || waitingInitialPose;
+  const waitingInitialBackground = primedStage.current !== stageWindow && stageLive && !!stageBackground?.assetId
+    && !backgroundFrame && (!stageGate.matchesScope(stageFrameScope) || !stageGate.hasFailed(resolveBackground(stageBackground)[0]));
+  const waitingStageFrame = !snapshot || snapshot.loading || waitingInitialPose || waitingInitialBackground;
   useLayoutEffect(() => {
     if (!waitingStageFrame && snapshot?.windowId) primedStage.current = stageWindow;
   }, [snapshot?.windowId, stageWindow, waitingStageFrame]);
@@ -964,6 +1001,12 @@ export function ConversationPage({
       <div className="dialogue-layout">
         <ConversationStage snapshot={snapshot} current={visibleStageRow} sources={sources}
           visibleScene={visibleScene} live={stageLive} cue={cue} characterFrame={stageCharacterFrame}
+          locationBackground={stageBackground ? {
+            category: stageBackground.category,
+            genericUrl: categoryScenes[stageBackground.category] ?? neutralScene,
+            customUrl: stageBackground.assetId ? backgroundFrame?.url : undefined,
+          } : undefined}
+          backgroundPreloads={backgroundTargets.map(target => target.url)}
           frameLoading={waitingStageFrame}
           waitingOutfit={appearanceLoading || awaitingInitialOutfit}
           waitingText={appearanceLoading ? '正在读取外观…' : `${roleName} 正在换装，即将赶来…`}

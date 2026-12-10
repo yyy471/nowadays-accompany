@@ -6,13 +6,11 @@ import {
   filterWorldbookEntries,
   previewEntryContent,
   sanitizeWorldbookDraftForSave,
-  serializeWorldbookExport,
   summarizeWorldbook,
   WORLDBOOK_CONTENT_MAX,
   WORLDBOOK_KEYWORD_MAX,
   WORLDBOOK_KEYWORDS_MAX,
   worldbookEntryIssues,
-  worldbookExportFileName,
   worldbookFieldError,
   worldbookIssues,
   type WorldbookBook,
@@ -94,7 +92,7 @@ test('worldbookFieldError 只返回匹配书 / 条目 / 字段的原因', () => 
   assert.equal(worldbookFieldError([], 'book-1', null, 'name'), undefined);
 });
 
-test('DL-227 不设每本条目数上限，支持筛选汇总、单条弹窗校验与导出序列化', () => {
+test('DL-227 不设每本条目数上限，支持筛选汇总与单条弹窗校验', () => {
   const manyEntries = Array.from({ length: 75 }, (_, i) => entry({
     id: `entry-${i}`,
     title: `条目-${i}`,
@@ -118,13 +116,6 @@ test('DL-227 不设每本条目数上限，支持筛选汇总、单条弹窗校�
   const longContentEntry = entry({ content: '字'.repeat(WORLDBOOK_CONTENT_MAX + 1) });
   assert.match(worldbookEntryIssues('book-1', longContentEntry)[0]?.message ?? '', /最多 1800 个字符/);
 
-  assert.equal(worldbookExportFileName('大百科: / 副本'), '大百科_ _ 副本.json');
-  const exported = JSON.parse(serializeWorldbookExport({
-    ...largeBook,
-    entries: [entry({ title: ' 茶馆 ', keywords: ['茶', '茶', ' 红茶 '], content: ' 靠窗位置 ' })],
-  })) as { format: string; book: { name: string; entries: Array<{ title: string; keywords: string[]; content: string }> } };
-  assert.equal(exported.format, 'nowadays-worldbook-v1');
-  assert.deepEqual(exported.book.entries[0]?.keywords, ['茶', '红茶']);
   assert.equal(sanitizeWorldbookDraftForSave([largeBook])[0]?.entries.length, 75);
   assert.equal(entryKeywordsSummary(['甲', '乙', '丙', '丁']), '甲、乙、丙 等 4 个');
   assert.equal(previewEntryContent('第一行\n  第二行', 20), '第一行 第二行');

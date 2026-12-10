@@ -8,12 +8,16 @@ import type {
   RoleCardParsePreview,
 } from '../../types';
 import { Button, Checkbox, Field, Input, Modal, Select } from '../../ui';
+import { StageCardPreview } from './StageCardPreview';
+import { stageImportChoices, stageImportSelection } from './role-stage-append';
 import { savedModelNameOf, type Resource } from './settings-shared';
 import { useWrite } from './write-runner';
 
 export type RoleCardImportModalProps = {
   open: boolean;
-  mode: 'create' | 'reimport';
+  mode: 'create' | 'reimport' | 'append';
+  existingCard?: NowadaysStageCardSet | null;
+  targetName?: string;
   roleId?: string;
   expectedRevision?: number;
   defaultResourceId?: string;
@@ -22,6 +26,9 @@ export type RoleCardImportModalProps = {
   onClose: () => void;
   onSuccess: (result: RoleCardCommitResult) => void | Promise<void>;
 };
+
+type CardSourceItem = { id: string; label: string; defaultSelected: boolean };
+const moduleImportsEndpoint = '/v1/role-module-imports';
 
 const FORMAT_LABELS: Record<RoleCardParsePreview['detectedFormat'], string> = {
   nowadays_json: 'Nowadays 多阶段 JSON',
@@ -34,6 +41,8 @@ const FORMAT_LABELS: Record<RoleCardParsePreview['detectedFormat'], string> = {
 export function RoleCardImportModal({
   open,
   mode,
+  existingCard,
+  targetName,
   roleId,
   expectedRevision,
   defaultResourceId,
@@ -48,6 +57,10 @@ export function RoleCardImportModal({
   const assistAbortRef = useRef<AbortController | null>(null);
 
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  const [sourcePath, setSourcePath] = useState('');
+  const [sourceCards, setSourceCards] = useState<CardSourceItem[]>([]);
+  const [sourceCardId, setSourceCardId] = useState('');
+  const [selectedStageIds, setSelectedStageIds] = useState<string[]>([]);
   const [preview, setPreview] = useState<RoleCardParsePreview | null>(null);
   const [cardSet, setCardSet] = useState<NowadaysStageCardSet | null>(null);
   const [preAssistSet, setPreAssistSet] = useState<NowadaysStageCardSet | null>(null);
@@ -75,6 +88,10 @@ export function RoleCardImportModal({
     }
     parseSeqRef.current += 1;
     setSelectedFiles([]);
+    setSourcePath('');
+    setSourceCards([]);
+    setSourceCardId('');
+    setSelectedStageIds([]);
     setPreview(null);
     setCardSet(null);
     setPreAssistSet(null);
@@ -123,14 +140,39 @@ export function RoleCardImportModal({
   }, [open, modelResources, assistResourceId, defaultResourceId, defaultModelName]);
 
   const busy = parsing || assisting || submitting;
+  const appending = mode === 'append';
+  const title = appending ? '添加阶段' : mode === 'reimport' ? '导入替换角色卡' : '导入角色卡';
+  const stageChoices = cardSet && appending && existingCard ? stageImportChoices(existingCard, cardSet) : [];
+  const stageSelection = cardSet && appending && existingCard
+    ? stageImportSelection(existingCard, cardSet, selectedStageIds)
+    : null;
+
+  const showPreview = (res: RoleCardParsePreview, seq: number) => {
+    if (parseSeqRef.current !== seq) return;
+    setPreview(res);
+    setCardSet(res.stageCardSet);
+    setDisplayName(res.stageCardSet.name);
+    setDisplayNameEdited(false);
+    setImportWorldbook(res.worldbooks.length > 0);
+    setUsePngPortrait(res.portrait !== null);
+    setSelectedStageIds([]);
+  };
+
+  const clearPreview = () => {
+    setPreview(null);
+    setCardSet(null);
+    setSelectedStageIds([]);
+    setPreAssistSet(null);
+    setError('');
+  };
 
   const previewFiles = async (files: File[]) => {
     const seq = ++parseSeqRef.current;
     setSelectedFiles(files);
-    setPreview(null);
-    setCardSet(null);
-    setPreAssistSet(null);
-    setError('');
+    setSourcePath('');
+    setSourceCards([]);
+    setSourceCardId('');
+    clearPreview();
     if (!files.length) {
       setParsing(false);
       return;
@@ -141,17 +183,68 @@ export function RoleCardImportModal({
       for (const file of files) {
         form.append('files', file, file.name);
       }
-      const res = await apiUpload<RoleCardParsePreview>('/v1/role-cards/parse', form);
+      const res = await apiUpload<RoleCardParsePreview>(`/v1/role-cards/parse${appending ? '?append=1' : ''}`, form);
       if (parseSeqRef.current !== seq) return;
-      setPreview(res);
-      setCardSet(res.stageCardSet);
-      setDisplayName(res.stageCardSet.name);
-      setDisplayNameEdited(false);
-      setImportWorldbook(res.worldbooks.length > 0);
-      setUsePngPortrait(res.portrait !== null);
+      showPreview(res, seq);
     } catch (reason) {
       if (parseSeqRef.current !== seq) return;
       setError(errorText(reason));
+    } finally {
+      if (parseSeqRef.current === seq) setParsing(false);
+    }
+  };
+
+  const previewSource = async (source: string, id: string, seq: number) => {
+    const { preview: result } = await api<{ preview: RoleCardParsePreview }>(`${moduleImportsEndpoint}/card-preview`, {
+      method: 'POST', body: { source, id, ...(appending ? { forStageAppend: true } : {}) },
+    });
+    showPreview(result, seq);
+  };
+
+  const pickSource = async () => {
+    const picker = window.nowadaysDesk?.chooseRoleImportDirectory;
+    if (!picker || busy) return;
+    const seq = ++parseSeqRef.current;
+    setParsing(true);
+    try {
+      const source = await picker();
+      if (!source || parseSeqRef.current !== seq) return;
+      clearPreview();
+      setSelectedFiles([]);
+      setSourcePath(source);
+      setSourceCards([]);
+      setSourceCardId('');
+      const { source: inspected } = await api<{
+        source: { kind: 'modules'; modules: { key: string; items: CardSourceItem[] }[] } | { kind: 'legacy-transfer' };
+      }>(`${moduleImportsEndpoint}/inspect`, {
+        method: 'POST', body: { source, entry: 'card', ...(appending ? { forStageAppend: true } : {}) },
+      });
+      if (parseSeqRef.current !== seq) return;
+      const items = inspected.kind === 'modules' ? inspected.modules.find(item => item.key === 'card')?.items ?? [] : [];
+      if (!items.length) throw new Error('此来源没有可导入的角色卡。');
+      setSourceCards(items);
+      if (items.length === 1) {
+        const id = items[0]!.id;
+        setSourceCardId(id);
+        await previewSource(source, id, seq);
+      }
+    } catch (reason) {
+      if (parseSeqRef.current === seq) setError(errorText(reason));
+    } finally {
+      if (parseSeqRef.current === seq) setParsing(false);
+    }
+  };
+
+  const chooseSourceCard = async (id: string) => {
+    const seq = ++parseSeqRef.current;
+    setSourceCardId(id);
+    clearPreview();
+    if (!id) return;
+    setParsing(true);
+    try {
+      await previewSource(sourcePath, id, seq);
+    } catch (reason) {
+      if (parseSeqRef.current === seq) setError(errorText(reason));
     } finally {
       if (parseSeqRef.current === seq) setParsing(false);
     }
@@ -208,7 +301,8 @@ export function RoleCardImportModal({
 
   const handleCommit = async () => {
     if (!preview || !cardSet || busy) return;
-    if (!displayName.trim()) {
+    if (appending && (!roleId || expectedRevision === undefined || !selectedStageIds.length || stageSelection?.messages.length)) return;
+    if (!appending && !displayName.trim()) {
       setError('请填写角色显示名。');
       return;
     }
@@ -221,10 +315,16 @@ export function RoleCardImportModal({
           ? `/v1/roles/${encodeURIComponent(roleId)}/import-card`
           : '/v1/roles/import-card';
       const run = await write.runWrite({
-        ...(mode === 'reimport' && roleId ? { roleIds: [roleId] } : {}),
-        verb: mode === 'reimport' ? '导入替换角色卡' : '导入角色卡',
+        ...(mode !== 'create' && roleId ? { roleIds: [roleId] } : {}),
+        verb: title,
         announceSuccess: false,
         commit: async () => {
+          if (appending) {
+            commitResult = await api<RoleCardCommitResult>(`/v1/roles/${encodeURIComponent(roleId!)}/stage-card/stages`, {
+              method: 'POST', body: { stageCardSet: cardSet, expectedRevision, selectedStageIds },
+            });
+            return;
+          }
           const form = new FormData();
           if (preview.portrait && usePngPortrait) {
             const portraitFile =
@@ -232,6 +332,9 @@ export function RoleCardImportModal({
               selectedFiles.find(file => file.name.toLowerCase().endsWith('.png'));
             if (portraitFile) {
               form.append('portrait', portraitFile, portraitFile.name);
+            } else {
+              const bytes = Uint8Array.from(atob(preview.portrait.dataBase64), char => char.charCodeAt(0));
+              form.append('portrait', new Blob([bytes], { type: preview.portrait.mediaType }), preview.portrait.fileName);
             }
           }
           form.append('stageCardSet', JSON.stringify({ ...cardSet, name: displayName.trim() }));
@@ -252,7 +355,8 @@ export function RoleCardImportModal({
         return;
       }
       if (commitResult) {
-        write.reportResult(mode === 'reimport' ? '已替换角色卡并同步阶段设定' : `已导入角色「${commitResult.role.displayName}」`);
+        write.reportResult(appending ? `已添加 ${commitResult.addedStageIds?.length ?? 0} 个阶段` : mode === 'reimport'
+          ? '已替换角色卡并同步阶段设定' : `已导入角色「${commitResult.role.displayName}」`);
         onClose();
         await onSuccess(commitResult);
       }
@@ -266,8 +370,8 @@ export function RoleCardImportModal({
   return (
     <Modal
       open={open}
-      title={mode === 'reimport' ? '导入替换角色卡' : '导入角色卡'}
-      description="支持 Nowadays JSON、单/多选 Markdown 阶段卡、SillyTavern V2/V3 JSON 与 PNG（含内嵌世界书与立绘）。"
+      title={title}
+      description={appending && targetName ? `为「${targetName}」添加阶段` : '支持角色包、阶段卡目录、Nowadays JSON、Markdown 和酒馆角色卡。阶段 Markdown 可多选。'}
       className="role-transfer-modal role-transfer-import role-card-import-modal"
       closeDisabled={busy}
       onClose={onClose}
@@ -294,14 +398,26 @@ export function RoleCardImportModal({
               disabled={busy}
               onClick={() => fileInputRef.current?.click()}
             >
-              {selectedFiles.length > 0 ? '重新选择文件…' : '选择文件（支持多选阶段 .md / .json / .png）'}
+              {selectedFiles.length > 0 ? '重新选择文件…' : '选择文件…'}
             </Button>
+            {window.nowadaysDesk?.chooseRoleImportDirectory && (
+              <Button size="sm" disabled={busy} onClick={() => void pickSource()}>选择文件夹…</Button>
+            )}
             {selectedFiles.length > 0 && (
               <span className="role-transfer-notice">
                 已选 {selectedFiles.length} 个文件：{selectedFiles.map(f => f.name).join('、')}
               </span>
             )}
           </div>
+          {sourcePath && <p className="role-transfer-notice">{sourcePath}</p>}
+          {sourceCards.length > 1 && (
+            <Field label="来源角色卡">
+              <Select value={sourceCardId} disabled={busy} onChange={event => void chooseSourceCard(event.target.value)}>
+                <option value="">请选择角色卡</option>
+                {sourceCards.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+              </Select>
+            </Field>
+          )}
           {error && !preview && selectedFiles.length > 1 && (
             <ul aria-label="可移除的角色卡文件">
               {selectedFiles.map((file, index) => (
@@ -327,11 +443,32 @@ export function RoleCardImportModal({
         {preview && cardSet && (
           <>
             <section className="role-transfer-section">
-              <div className="role-card-preview-head">
-                <strong>识别格式：{FORMAT_LABELS[preview.detectedFormat]}</strong>
-                <span>共 {cardSet.stages.length} 个阶段 · {cardSet.greetings.length} 条开场白</span>
-              </div>
-              <Field label="角色显示名">
+              <strong>识别格式：{FORMAT_LABELS[preview.detectedFormat]}</strong>
+              {appending && stageSelection && (
+                <>
+                  <fieldset disabled={busy}>
+                    <legend>要添加的阶段（已选 {selectedStageIds.length}）</legend>
+                    {stageChoices.map(({ stage, status }) => (
+                      <label className="role-card-checkbox-row" key={stage.stageId}>
+                        <Checkbox
+                          checked={selectedStageIds.includes(stage.stageId)}
+                          disabled={status !== 'new' || busy}
+                          onChange={event => {
+                            const checked = event.target.checked;
+                            setSelectedStageIds(ids => checked ? [...ids, stage.stageId] : ids.filter(id => id !== stage.stageId));
+                          }}
+                        />
+                        <span>{stage.title}（{stage.stageId}）{status === 'same' && ' · 相同，已跳过'}{status === 'conflict' && ' · 同标识内容不同，无法添加'}</span>
+                      </label>
+                    ))}
+                  </fieldset>
+                  {stageSelection.messages.map(message => <p key={message} className="role-transfer-error" role="alert">{message}</p>)}
+                  {stageSelection.withoutIncoming.length > 0 && (
+                    <p className="role-transfer-notice">这些阶段还没有入口，添加后可设置流转条件：{stageSelection.withoutIncoming.join('、')}</p>
+                  )}
+                </>
+              )}
+              {!appending && <><Field label="角色显示名">
                 <Input
                   value={displayName}
                   maxLength={200}
@@ -354,19 +491,8 @@ export function RoleCardImportModal({
                     </option>
                   ))}
                 </Select>
-              </Field>
-              <ul className="role-card-stage-preview-list">
-                {cardSet.stages.map(stage => (
-                  <li key={stage.stageId}>
-                    <strong>{stage.order}. {stage.title}</strong>
-                    <span>
-                      {' '}· 设定 {(stage.profile.length + (stage.appearance?.length ?? 0) + (stage.behavior?.length ?? 0)).toLocaleString()} 字
-                      · 示范 {stage.examples.length} 组
-                      · 出边 {stage.transitions.length} 条
-                    </span>
-                  </li>
-                ))}
-              </ul>
+              </Field></>}
+              <StageCardPreview card={cardSet}/>
               {preview.warnings.length > 0 && (
                 <div className="role-card-warnings">
                   {preview.warnings.map((warning, idx) => (
@@ -376,7 +502,7 @@ export function RoleCardImportModal({
               )}
             </section>
 
-            {preview.portrait && (
+            {!appending && preview.portrait && (
               <section className="role-transfer-section">
                 <div className="role-card-portrait-row">
                   <img
@@ -399,7 +525,7 @@ export function RoleCardImportModal({
               </section>
             )}
 
-            {preview.worldbooks.length > 0 && (
+            {!appending && preview.worldbooks.length > 0 && (
               <section className="role-transfer-section">
                 <label className="role-card-checkbox-row">
                   <Checkbox
@@ -414,7 +540,7 @@ export function RoleCardImportModal({
               </section>
             )}
 
-            {modelResources.length > 0 && (
+            {!appending && modelResources.length > 0 && (
               <section className="role-transfer-section">
                 <p className="role-transfer-notice">
                   可选：若自由文本未能自动切分阶段或触发条件，可由已启用的模型辅助归类到规范槽位（原文完整保留不删改）。
@@ -485,7 +611,7 @@ export function RoleCardImportModal({
                             <strong>{stage.order}. {before ? `${before.title} → ${stage.title}` : stage.title}</strong>
                             <span>
                               {' '}· 设定 {(before ? before.profile.length : 0)}→{stage.profile.length} 字
-                              · 出边 {(before ? before.transitions.length : 0)}→{stage.transitions.length} 条
+                              · 阶段流转 {(before ? before.transitions.length : 0)}→{stage.transitions.length} 条
                             </span>
                           </li>
                         );
@@ -504,10 +630,10 @@ export function RoleCardImportModal({
           size="sm"
           variant="primary"
           busy={submitting}
-          disabled={busy || !preview || !cardSet}
+          disabled={busy || !preview || !cardSet || (appending && (!selectedStageIds.length || !!stageSelection?.messages.length))}
           onClick={() => void handleCommit()}
         >
-          {mode === 'reimport' ? '确认替换角色卡' : '确认创建角色'}
+          {appending ? '确认添加阶段' : mode === 'reimport' ? '确认替换角色卡' : '确认创建角色'}
         </Button>
       </footer>
     </Modal>

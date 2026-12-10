@@ -19,6 +19,39 @@ import {
   type TransferPreview,
   type TransferRelation
 } from "../src/components/config/role-transfer.ts";
+import { exportDirectoryTree } from "../src/components/config/role-module-export.ts";
+import { roleImportDefinition } from "../src/components/config/role-module-import.ts";
+
+test("取消角色卡时仅提交手填草稿，重新选中卡恢复该卡的编辑", () => {
+  const manual = { displayName: "我的名字", profile: "手填设定" };
+  const card = { displayName: "作者角色", profile: "作者设定", bio: "作者简介" };
+  const cardEdits = { profile: "作者设定加补充" };
+  assert.deepEqual(roleImportDefinition(manual, card, cardEdits), { ...manual, ...cardEdits, bio: card.bio });
+  assert.deepEqual(roleImportDefinition(manual, undefined, cardEdits), manual);
+  assert.deepEqual(roleImportDefinition(manual, card, cardEdits), { ...manual, ...cardEdits, bio: card.bio });
+});
+
+test("只选择配套材料时空草稿不会采用角色卡的默认定义", () => {
+  const manual = { displayName: "", profile: "" };
+  const card = { displayName: "作者角色", profile: "作者设定", bio: "作者简介" };
+  assert.deepEqual(roleImportDefinition(manual, card), card);
+  assert.deepEqual(roleImportDefinition(manual), manual);
+});
+
+test("预览复用共同父目录，并保留全部相对文件路径", () => {
+  const tree = exportDirectoryTree([
+    "nowadays-files/manifest.json",
+    "nowadays-files/outfits/weekend/outfit.json",
+    "nowadays-files/outfits/weekend/portrait.webp",
+    "nowadays-files/memory/records.json"
+  ]);
+  assert.deepEqual([...tree.keys()], ["nowadays-files"]);
+  const root = tree.get("nowadays-files");
+  assert.deepEqual([...root!.keys()], ["manifest.json", "outfits", "memory"]);
+  assert.equal(root!.get("manifest.json"), null);
+  assert.deepEqual([...root!.get("outfits")!.get("weekend")!.entries()], [["outfit.json", null], ["portrait.webp", null]]);
+  assert.equal(root!.get("memory")!.get("records.json"), null);
+});
 
 const note = (relativePath: string): WorkspaceNoteSummary => ({
   relativePath,

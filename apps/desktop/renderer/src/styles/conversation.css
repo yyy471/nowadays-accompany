@@ -71,6 +71,7 @@
 .dialogue-stage .layer-image.active { opacity: 1; }
 /* DL-206：角色层不参与共享渐变，预解码就绪的差分随句段首帧直出；背景与过场图继续各自渐变。 */
 .dialogue-stage .dialogue-character .layer-image { transition: none; }
+.dialogue-stage .dialogue-background[data-location-background] .layer-image { transition: none; }
 .dialogue-scene-full { position: absolute; inset: 0; z-index: 3; pointer-events: none; }
 .dialogue-scene-full img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .dialogue-stage[data-full-scene] :is(.dialogue-background, .dialogue-character, .dialogue-stage-cue),

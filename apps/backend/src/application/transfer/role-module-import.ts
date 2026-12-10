@@ -1,0 +1,197 @@
+import { randomUUID } from "node:crypto";
+import path from "node:path";
+import { AppError } from "../../domain/errors.js";
+import type { RoleTransferHttpServiceDeps } from "./role-transfer-service.js";
+import { ROLE_EXPORT_MODULES, type RoleExportModuleKey } from "./role-module-export-catalog.js";
+import { createDefinition, isModuleSpecificEntry, previewRoleModuleCard, readRoleModuleImportSource, type RoleModuleImportEntry, type RoleModuleImportMaterial } from "./role-module-import-source.js";
+import { RoleModuleImportApply, type RoleModuleImportOptions, type RoleModuleImportTarget } from "./role-module-import-apply.js";
+
+const PREVIEW_TTL_MS = 10 * 60_000;
+const MAX_PREVIEWS = 128;
+const EXPERIENCE_MODULES = new Set<RoleExportModuleKey>(["memory", "conversations", "diaries"]);
+
+interface InspectInput {
+  source: string;
+  entry: RoleModuleImportEntry;
+  roleId?: string | undefined;
+  forStageAppend?: boolean | undefined;
+}
+
+interface PreviewInput extends InspectInput {
+  target: RoleModuleImportTarget;
+  selection: { module: RoleExportModuleKey; id: string }[];
+  options?: RoleModuleImportOptions | undefined;
+}
+
+interface PendingPreview {
+  input: PreviewInput;
+  digest: string;
+  revision: string;
+  expires: number;
+  result?: Awaited<ReturnType<RoleModuleImportApply["apply"]>>;
+}
+
+function stale(): AppError {
+  return new AppError(409, "ROLE_MODULE_IMPORT_PREFLIGHT_STALE", "来源材料或目标角色已变化，请重新预检");
+}
+
+function invalidSelection(message: string) {
+  return new AppError(400, "ROLE_MODULE_IMPORT_INVALID_SELECTION", message);
+}
+
+function pickMaterials(materials: RoleModuleImportMaterial[], selection: PreviewInput["selection"]) {
+  const ids = new Set(selection.map(({ module, id }) => `${module}:${id}`));
+  const selected = materials.filter(({ module, id }) => ids.has(`${module}:${id}`));
+  if (selected.length !== selection.length) throw invalidSelection("选中的材料不存在或重复");
+  const cards = selected.filter(item => item.module === "card");
+  if (cards.length > 1) throw invalidSelection("每次只能选择一张角色卡");
+  for (const item of selected) {
+    if (item.sourceError) throw item.sourceError;
+    if (cards[0] && item.parentCardId && item.parentCardId !== cards[0].id) {
+      throw invalidSelection("请单独导入其他角色卡附带的世界书");
+    }
+  }
+  // 以清单顺序提交，避免调用方打乱世界书的优先顺序或经历顺序。
+  return selected;
+}
+
+function assertOptions(materials: RoleModuleImportMaterial[], target: RoleModuleImportTarget, options: RoleModuleImportOptions) {
+  if (target.kind === "existing" && options.createDefinition !== undefined) throw invalidSelection("已有角色不能携带新角色设定草稿");
+  for (const [module, id] of [["presets", options.presetBindId], ["outfits", options.outfitBindId]] as const) {
+    if (id !== undefined && !materials.some(item => item.module === module && item.id === id)) {
+      throw invalidSelection("要绑定的材料必须在本次选择中");
+    }
+  }
+  for (const id of Object.keys(options.bookConflicts ?? {})) {
+    if (!materials.some(item => item.module === "worldbooks" && item.id === id)) throw invalidSelection("重名选择对应的世界书未被选中");
+  }
+}
+
+export class RoleModuleImporter {
+  private readonly applier: RoleModuleImportApply;
+  private readonly pending = new Map<string, PendingPreview>();
+
+  constructor(private readonly deps: RoleTransferHttpServiceDeps) {
+    this.applier = new RoleModuleImportApply(deps);
+  }
+
+  private validateEntry(input: InspectInput, target?: RoleModuleImportTarget) {
+    if (isModuleSpecificEntry(input.entry) && input.entry !== "card") {
+      if (!input.roleId || (target && (target.kind !== "existing" || target.roleId !== input.roleId))) {
+        throw invalidSelection("请使用当前编辑的角色作为导入目标");
+      }
+      this.deps.roleAccess.requireReady(input.roleId);
+    }
+    if (input.entry === "create" && target?.kind === "existing") throw invalidSelection("创建角色入口只接受新角色草稿");
+  }
+
+  private async read(input: InspectInput, selection?: PreviewInput["selection"]) {
+    const source = await readRoleModuleImportSource(
+      this.deps.config, input.source, input.entry, this.deps.maxPackageBytes, selection,
+      input.entry === "card" && input.forStageAppend,
+    );
+    if (source.kind === "legacy-transfer") {
+      if (isModuleSpecificEntry(input.entry)) {
+        throw invalidSelection("完整迁移包请从角色状态入口导入");
+      }
+      return source;
+    }
+    if (isModuleSpecificEntry(input.entry)) {
+      source.materials = source.materials.filter(item => item.module === input.entry);
+    }
+    if (!source.materials.length) {
+      const message = source.loose && (input.entry === "card" || input.entry === "create" || input.entry === "status")
+        ? "目录中没有识别到可导入的材料。自由文本角色卡请单独选择 Markdown 或 TXT 文件。"
+        : "来源中没有此入口可导入的材料";
+      throw new AppError(400, "ROLE_MODULE_IMPORT_NO_MATERIALS", message);
+    }
+    return source;
+  }
+
+  async inspect(input: InspectInput) {
+    this.validateEntry(input);
+    const source = await this.read(input);
+    if (source.kind === "legacy-transfer") return source;
+    const multipleCards = source.materials.filter(item => item.module === "card").length > 1;
+    const hasLooseCard = source.loose && source.materials.some(item => item.module === "card");
+    const modules = ROLE_EXPORT_MODULES.flatMap(({ key, label, defaultSelected }) => {
+      const items = source.materials.filter(item => item.module === key)
+        .map(({ id, label: itemLabel, cardPreview, parentCardId, sourceError }) => ({
+          id, label: EXPERIENCE_MODULES.has(key) ? label : itemLabel,
+          defaultSelected: defaultSelected && !sourceError &&
+            !(multipleCards && (key === "card" || parentCardId)) &&
+            !(hasLooseCard && (key === "presets" || (key === "worldbooks" && !parentCardId))),
+          ...(key === "card" && (cardPreview || source.createDefinition) && {
+            createDefinition: cardPreview ? createDefinition(cardPreview.stageCardSet) : source.createDefinition,
+          }),
+          ...(parentCardId && { parentCardId }),
+        }));
+      if (!items.length) return [];
+      const defaultItemId = source.defaults[key];
+      return [{ key, label, defaultSelected: items.some(item => item.defaultSelected), items, ...(defaultItemId && { defaultItemId }) }];
+    });
+    return {
+      kind: "modules" as const, modules,
+      ...(source.createDefinition && (input.entry === "create" || input.entry === "status") &&
+        { createDefinition: source.createDefinition }),
+    };
+  }
+
+  cardPreview(source: string, id: string, forStageAppend?: boolean) {
+    return previewRoleModuleCard(this.deps.config, source, id, this.deps.maxPackageBytes, forStageAppend);
+  }
+
+  async preflight(input: PreviewInput) {
+    if (input.entry === "card") throw invalidSelection("请从角色卡窗口预览材料");
+    this.validateEntry(input, input.target);
+    if (input.target.kind === "existing" && input.selection.some(item => EXPERIENCE_MODULES.has(item.module))) {
+      throw invalidSelection("已有角色的经历请通过完整迁移的时间线预检导入");
+    }
+    const source = await this.read(input, input.selection);
+    if (source.kind === "legacy-transfer") throw invalidSelection("请通过完整迁移预检导入该角色包");
+    const materials = pickMaterials(source.materials, input.selection);
+    if (!materials.length) throw invalidSelection("请至少选择一项材料");
+    const options = input.options ?? {};
+    assertOptions(materials, input.target, options);
+    const { revision, ...preview } = await this.applier.preview(materials, input.target, options);
+    const protectedRoleId = input.target.kind === "existing" && materials.some(item => item.module === "card")
+      ? input.target.roleId : undefined;
+    const unresolved = preview.bookConflicts.length > 0;
+    let previewId: string | null = null;
+    if (!unresolved && !preview.requiresDefinition) {
+      const now = Date.now();
+      for (const [id, saved] of this.pending) {
+        if (saved.expires <= now || this.pending.size >= MAX_PREVIEWS) this.pending.delete(id);
+      }
+      previewId = randomUUID();
+      this.pending.set(previewId, {
+        input: { ...input, source: path.resolve(input.source) }, digest: source.digest,
+        revision, expires: now + PREVIEW_TTL_MS,
+      });
+    }
+    return {
+      ...preview, previewId, target: input.target,
+      ...(source.stageCardSet && materials.some(item => item.module === "card") && { stageCardSet: source.stageCardSet }),
+      ...(protectedRoleId && { requiresStopped: true, targetActivityState: this.deps.activity.view(protectedRoleId).state }),
+      items: materials.map(({ module, id, label, warnings }) => ({ module, id, label, ...(warnings?.length && { warnings }) })),
+    };
+  }
+
+  /** 由角色迁移服务的实例队列串行调用，成功后同一预检只能返回原来的结果。 */
+  async confirm(previewId: string) {
+    const saved = this.pending.get(previewId);
+    if (!saved || saved.expires <= Date.now()) throw stale();
+    if (saved.result) return saved.result;
+    this.validateEntry(saved.input, saved.input.target);
+    const source = await this.read(saved.input, saved.input.selection).catch(() => { throw stale(); });
+    if (source.kind !== "modules" || source.digest !== saved.digest) throw stale();
+    const materials = pickMaterials(source.materials, saved.input.selection);
+    const { target, options } = saved.input;
+    const apply = () => this.applier.apply(materials, target, options ?? {}, saved.revision);
+    // 更新已有角色定义沿用 DL-148 的停机写入租约，单独追加书或预设仍可热生效。
+    const result = target.kind === "existing" && materials.some(item => item.module === "card")
+      ? await this.deps.activity.guardRole(target.roleId, apply) : await apply();
+    saved.result = result;
+    return result;
+  }
+}

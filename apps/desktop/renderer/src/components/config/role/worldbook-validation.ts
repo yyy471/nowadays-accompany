@@ -1,6 +1,15 @@
 /** 世界书草稿的提交前校验与纯列表逻辑（DL-182、DL-205、DL-227）。 */
 
 export type WorldbookVisibility = 'known' | 'author_only';
+export type PlaceCategory = 'indoor' | 'street' | 'outdoor' | 'cafe' | 'neutral';
+export type PlaceImage = { mediaType: string; data: string };
+export type WorldbookPlace = { aliases?: string[]; category?: PlaceCategory; image?: PlaceImage };
+
+export const PLACE_CATEGORY_LABELS: Record<PlaceCategory, string> = {
+  indoor: '室内', street: '街道', outdoor: '户外', cafe: '咖啡馆', neutral: '中性',
+};
+export const PLACE_IMAGE_TYPES = 'image/png,image/jpeg,image/webp';
+export const PLACE_IMAGE_BYTES_MAX = 2 * 1024 * 1024;
 
 export type WorldbookEntry = {
   id: string;
@@ -9,6 +18,7 @@ export type WorldbookEntry = {
   content: string;
   enabled: boolean;
   visibility: WorldbookVisibility;
+  place?: WorldbookPlace;
 };
 
 export type WorldbookBook = { id: string; name: string; enabled: boolean; entries: WorldbookEntry[] };
@@ -21,7 +31,7 @@ export const WORLDBOOK_KEYWORDS_MAX = 16;
 export const WORLDBOOK_KEYWORD_MAX = 64;
 export const WORLDBOOK_CONTENT_MAX = 1800;
 
-export type WorldbookField = 'name' | 'title' | 'keywords' | 'content';
+export type WorldbookField = 'name' | 'title' | 'keywords' | 'content' | 'aliases';
 
 /**
  * 单条字段原因；`entryId` 为 null 表示书名这类书本级字段。
@@ -76,6 +86,10 @@ export function worldbookEntryIssues(bookId: string, entry: WorldbookEntry): Wor
       field: 'content',
       message: `设定正文最多 ${WORLDBOOK_CONTENT_MAX} 个字符，当前 ${content.length} 个。`,
     });
+  }
+  const aliases = [...new Set(entry.place?.aliases?.map(alias => alias.trim()).filter(Boolean))];
+  if (aliases.length > 16 || aliases.some(alias => alias.length > 64)) {
+    issues.push({ bookId, entryId: entry.id, field: 'aliases', message: '最多填写 16 个别名，每个不超过 64 字。' });
   }
   return issues;
 }
@@ -158,8 +172,11 @@ export function filterWorldbookEntries(
 
 /** 规范化单条数据（裁剪首尾空白并去重关键词）。 */
 export function sanitizeWorldbookEntry(entry: WorldbookEntry): WorldbookEntry {
+  const { place, ...text } = entry;
+  const aliases = [...new Set(place?.aliases?.map(alias => alias.trim()).filter(Boolean))];
   return {
-    ...entry,
+    ...text,
+    ...(place ? { place: { ...place, aliases: aliases.length ? aliases : undefined } } : {}),
     title: entry.title.trim(),
     content: entry.content.trim(),
     keywords: [...new Set(entry.keywords.map(key => key.trim()).filter(Boolean))],
@@ -175,36 +192,14 @@ export function sanitizeWorldbookDraftForSave(books: readonly WorldbookBook[]): 
   }));
 }
 
-/** 序列化单本世界书为标准导出 JSON（可无损再次导入）。 */
-export function serializeWorldbookExport(book: WorldbookBook): string {
-  const normalizedName = book.name.trim() || '未命名世界书';
-  return JSON.stringify(
-    {
-      format: 'nowadays-worldbook-v1',
-      book: {
-        name: normalizedName,
-        enabled: book.enabled,
-        entries: book.entries.map(item => {
-          const entry = sanitizeWorldbookEntry(item);
-          return {
-            title: entry.title,
-            keywords: entry.keywords,
-            content: entry.content,
-            enabled: entry.enabled,
-            visibility: entry.visibility,
-          };
-        }),
-      },
-    },
-    null,
-    2,
-  );
-}
-
-/** 生成跨平台安全的文件名。 */
-export function worldbookExportFileName(name: string): string {
-  const cleaned = name.trim().replace(/[\\/:*?"<>|]/gu, '_').slice(0, WORLDBOOK_TITLE_MAX).trim();
-  return `${cleaned || '世界书'}.json`;
+export function worldbookImageLimitError(books: readonly WorldbookBook[]): string | undefined {
+  let roleTotal = 0;
+  for (const book of books) {
+    const bookTotal = book.entries.reduce((sum, entry) => sum + (entry.place?.image?.data.length ?? 0), 0);
+    if (bookTotal > 8 * 1024 * 1024) return `「${book.name || '未命名世界书'}」的背景图编码总量超过 8 MiB，请移除图片后重试。`;
+    roleTotal += bookTotal;
+  }
+  if (roleTotal > 16 * 1024 * 1024) return '该角色的背景图编码总量超过 16 MiB，请移除图片后重试。';
 }
 
 export function entryKeywordsSummary(keywords: readonly string[], limit = 3): string {

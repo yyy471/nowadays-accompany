@@ -6,7 +6,9 @@ import { Button, Field, Input, StatusDot, Textarea } from '../../ui';
 import { useSheet } from './sheet/sheet-context';
 import { useWrite } from './write-runner';
 import { Sheet } from './sheet/Sheet';
-import { RoleExportModal, RoleTransferModal, exportRolePackage } from './RoleTransferModal';
+import { RoleTransferModal } from './RoleTransferModal';
+import { RoleModuleImportModal } from './RoleModuleImportModal';
+import { RoleExportModal } from './RoleExportModal';
 import { RoleCardImportModal } from './RoleCardImportModal';
 import { SettingsRefresh, roleDisplayName, type Activity, type Resource } from './settings-shared';
 import { T8, T19, T20, T21, T29, T32, T37 } from './config-texts';
@@ -33,6 +35,7 @@ function WorkspaceSheets({ pendingSwitch, clearPendingSwitch, onSwitch, onCreate
   const write = useWrite();
   const [name, setName] = useState('');
   const [definition, setDefinition] = useState('');
+  const [importOpen, setImportOpen] = useState(false);
   const [busy, setLocalBusy] = useState(false);
   const [error, setError] = useState('');
   const [fieldErrors, setFieldErrors] = useState<{ name?: string; definition?: string }>({});
@@ -50,6 +53,7 @@ function WorkspaceSheets({ pendingSwitch, clearPendingSwitch, onSwitch, onCreate
     if (!discardToken || closedId !== 'create-role') return;
     setName('');
     setDefinition('');
+    setImportOpen(false);
     setError('');
     setFieldErrors({});
   }, [discardToken, closedId]);
@@ -102,10 +106,18 @@ function WorkspaceSheets({ pendingSwitch, clearPendingSwitch, onSwitch, onCreate
           <div className="config-grp-fields">
             <Field label="名字" error={fieldErrors.name}><Input ref={nameRef} data-sheet-focus value={name} maxLength={200} disabled={busy} onChange={event => { setName(event.target.value); if (fieldErrors.name && event.target.value.trim()) setFieldErrors(previous => ({ ...previous, name: undefined })); }}/></Field>
             <Field label="角色设定" error={fieldErrors.definition}><Textarea ref={definitionRef} rows={6} value={definition} disabled={busy} onChange={event => { setDefinition(event.target.value); if (fieldErrors.definition && event.target.value.trim()) setFieldErrors(previous => ({ ...previous, definition: undefined })); }}/></Field>
+            <Button size="sm" disabled={busy} onClick={() => setImportOpen(true)}>从文件或目录导入</Button>
           </div>
         </div>
       </div>}
     </Sheet>
+    {openCreate && importOpen && <RoleModuleImportModal entry="create" initialDefinition={{ displayName: name, profile: definition }}
+      onClose={() => setImportOpen(false)} onImported={async roleId => {
+        try {
+          const role = await api<RoleDetail>(`/v1/roles/${encodeURIComponent(roleId)}`);
+          closeNow(() => { void onCreated(role); }, '已创建角色');
+        } catch (reason) { setError(errorText(reason)); }
+      }}/>}
   </>;
 }
 
@@ -119,32 +131,23 @@ function RoleStatusCards({ roles, activities, resources, voiceServices, imageSer
   const [pending, setPending] = useState<Record<string, 'stop' | 'resume'>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [importOpen, setImportOpen] = useState(false);
+  const [legacyFile, setLegacyFile] = useState('');
   const [cardImportOpen, setCardImportOpen] = useState(false);
   const [exportRole, setExportRole] = useState<RoleListItem | null>(null);
-  const [exporting, setExporting] = useState('');
   const refreshActivities = () => { void onRefresh(new AbortController().signal); };
-  const exportPackage = async (role: RoleListItem, state: string | undefined) => {
-    if (state !== 'stopped') {
-      write.reportResult('请先停止角色活动再导出角色包', 'warning');
-      return;
-    }
-    if (exporting) return;
-    const chooser = window.nowadaysDesk?.chooseRoleExportFile;
-    if (!chooser) {
-      setExportRole(role);
-      return;
-    }
-    setExporting(role.roleId);
-    try {
-      const file = await chooser(`${role.displayName || role.roleId}.json`);
-      if (!file) return;
-      await exportRolePackage(role.roleId, file);
-      write.reportResult('已导出角色包');
-    } catch (reason) {
-      write.reportResult(`导出角色包未完成：${errorText(reason)}`, 'error');
-    } finally {
-      setExporting('');
-    }
+  const confirmRoleCardWrite = async <T,>(roleId: string, action: () => Promise<T>): Promise<T> => {
+    let response: { value: T } | undefined;
+    let commitError: unknown;
+    const result = await write.runWrite({
+      roleIds: [roleId], verb: '导入角色卡', announceSuccess: false,
+      commit: async () => {
+        try { response = { value: await action() }; }
+        catch (reason) { commitError = reason; throw reason; }
+      },
+    });
+    if (result.ok && response) return response.value;
+    if (commitError) throw commitError;
+    throw new Error(result.ok ? '角色卡导入未返回结果。' : result.failure.message || '请等待当前操作完成。');
   };
   const change = async (roleId: string, operation: 'stop' | 'resume') => {
     const finish = write.beginWrite();
@@ -187,17 +190,20 @@ function RoleStatusCards({ roles, activities, resources, voiceServices, imageSer
         <span className="config-status-state"><StatusDot status={status} label={label}/></span>
         {failed && <small className="config-status-error">{T21(role.initError || '初始化失败')}</small>}
         <div className="config-status-actions">{(activity || failed) && <Button size="sm" busy={moving} disabled={!moving && (write.busy || write.resuming)} onClick={() => void change(role.roleId, state === 'stopped' ? 'resume' : 'stop')}>{activityLabel}</Button>}
-          <Button size="sm" variant="ghost" busy={exporting === role.roleId} disabled={write.busy || write.resuming || state !== 'stopped' || (!!exporting && exporting !== role.roleId)} onClick={() => void exportPackage(role, state)}>导出</Button>
+          <Button size="sm" variant="ghost" disabled={write.busy || write.resuming} onClick={() => setExportRole(role)}>导出</Button>
           <button type="button" className="config-status-link" aria-label={`${role.displayName}的角色配置`} onClick={() => onConfigure(role.roleId)}>{T20.configure}</button></div>
-        {state && state !== 'stopped' && <small className="config-status-hint">停止活动后可导出</small>}
         {errors[role.roleId] && <small className="config-status-error" role="alert">{errors[role.roleId]}</small>}
       </article>;
     })}</div>
-    <RoleTransferModal open={importOpen} onClose={() => setImportOpen(false)} resources={resources} voiceServices={voiceServices} imageServices={imageServices}
+    {importOpen && <RoleModuleImportModal entry="status" roles={roles} onClose={() => setImportOpen(false)}
+      onLegacy={file => { setImportOpen(false); setLegacyFile(file); }}
+      confirmRoleCardWrite={confirmRoleCardWrite}
+      onImported={() => { write.reportResult('已导入角色包'); void onRolesChanged(); refreshActivities(); }}/>}
+    <RoleTransferModal open={Boolean(legacyFile)} initialFile={legacyFile} onClose={() => setLegacyFile('')} resources={resources} voiceServices={voiceServices} imageServices={imageServices}
       onImported={() => { void onRolesChanged(); refreshActivities(); }} onActivityChanged={refreshActivities}/>
     <RoleCardImportModal open={cardImportOpen} mode="create" resources={resources} onClose={() => setCardImportOpen(false)}
       onSuccess={() => { void onRolesChanged(); refreshActivities(); }}/>
-    <RoleExportModal open={Boolean(exportRole)} role={exportRole} onClose={() => setExportRole(null)}/>
+    {exportRole && <RoleExportModal key={exportRole.roleId} role={exportRole} onClose={() => setExportRole(null)}/>}
   </div>;
 }
 

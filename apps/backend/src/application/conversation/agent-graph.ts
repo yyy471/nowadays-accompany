@@ -1843,6 +1843,7 @@ function inlineTagParserOptions(
     ...(options.wardrobeOutfits === undefined ? {} : { wardrobeOutfits: options.wardrobeOutfits }),
     ...(options.outfitAliases === undefined ? {} : { outfitAliases: options.outfitAliases }),
     ...(options.initialOutfitId === undefined ? {} : { initialOutfitId: options.initialOutfitId }),
+    ...(options.scenePlaces === undefined ? {} : { scenePlaces: options.scenePlaces }),
     ...(options.maxTagLength === undefined
       ? {}
       : { maxTagLength: options.maxTagLength }),
@@ -2105,7 +2106,11 @@ function toolResultMessage(
     role: "tool",
     toolCallId: call.wireCallId,
     toolName: call.name,
-    ...(source === undefined ? {} : { source: { ...source, ...(outcome.memoryReads ? { memoryReads: outcome.memoryReads } : {}) } }),
+    ...(source === undefined ? {} : { source: {
+      ...source,
+      ...(outcome.memoryReads ? { memoryReads: outcome.memoryReads } : {}),
+      ...(outcome.dialogueRecallRevision === undefined ? {} : { dialogueRecallRevision: outcome.dialogueRecallRevision }),
+    } }),
     content: JSON.stringify({
         status: outcome.status,
         ...(outcome.diagnosticCode === undefined

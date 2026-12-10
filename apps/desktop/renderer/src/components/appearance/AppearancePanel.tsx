@@ -11,6 +11,7 @@ import { animateSheetExit } from '../config/sheet/sheet-motion';
 import { useSheet } from '../config/sheet/sheet-context';
 import { MediaStateRow, RoleSaveActions } from '../config/MediaSheet';
 import { ConfigNotice } from '../config/ConfigNotice';
+import { RoleModuleImportModal } from '../config/RoleModuleImportModal';
 import { useWrite } from '../config/write-runner';
 import { T22, T25, T27, T29, T31, T36 } from '../config/config-texts';
 import { announceLive } from '../../ui/live-announcer';
@@ -41,12 +42,6 @@ type Props = {
   /** 「去生图设置 →」跳转设置页的生图服务。 */
   onOpenImageSettings?: () => void;
 };
-
-const folderAttributes = {
-  webdirectory: '',
-  webkitdirectory: '',
-  directory: '',
-} as unknown as Record<string, string>;
 
 const SKIP_REASON_LABELS: Record<string, string> = {
   DOCUMENT: '说明文件',
@@ -106,6 +101,7 @@ export function AppearancePanel({
   const [showErrors, setShowErrors] = useState(false);
   const [assetUpload, setAssetUpload] = useState<{ input: OutfitUpload; pending: boolean; error: string } | null>(null);
   const [importing, setImporting] = useState(false);
+  const [moduleImport, setModuleImport] = useState(false);
   const replacingSprite = useRef<string | null>(null);
   const [confirmationMotion] = useState(createMotionScope);
   const closingConfirmation = useRef<Animation | null>(null);
@@ -142,7 +138,6 @@ export function AppearancePanel({
   const [importFailures, setImportFailures] = useState<Record<string, string>>({});
   /** 本轮已确认上传成功的套；列表刷新失败时仍据此只重试未成功的套（283 §5 R09）。 */
   const [importedIds, setImportedIds] = useState<Record<string, true>>({});
-  const folderInput = useRef<HTMLInputElement>(null);
   const spriteInput = useRef<HTMLInputElement>(null);
   const homeInput = useRef<HTMLInputElement>(null);
   const renameInput = useRef<HTMLInputElement>(null);
@@ -175,6 +170,7 @@ export function AppearancePanel({
 
   useEffect(() => {
     let active = true;
+    setModuleImport(false);
     setItems([]); setError(''); setReadError(''); setLoading(true);
     setScan(null); setMerges({}); setRenames({}); setHomePicks({}); setImportFailures({}); setImportedIds({});
     setPromptTexts(new Map()); setPromptReplacements({});
@@ -231,15 +227,14 @@ export function AppearancePanel({
     for (const url of thumbs.values()) URL.revokeObjectURL(url);
   }, [thumbs]);
 
-  const scanFolder = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
+  const scanFolder = async (files: File[]) => {
+    setModuleImport(false);
     const sequence = ++scanSequence.current;
     const token = roleToken.current;
     const entries = [...files].map(file => ({
       relativePath: (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name,
       file,
     }));
-    if (folderInput.current) folderInput.current.value = '';
     const presetNames = new Map(items.flatMap(item =>
       item.isPreset && item.presetKey ? [[item.presetKey, item.name] as const] : []));
     const result = await applyOutfitImportMetadata(scanAppearanceFolder(entries), presetNames);
@@ -523,6 +518,29 @@ export function AppearancePanel({
     if (!isStale(token)) onChanged?.();
   };
 
+  const confirmModuleImport = async <T,>(commit: () => Promise<T>): Promise<T> => {
+    if (!canWrite) throw new Error('当前角色暂不可写入。');
+    const finish = write.beginWrite();
+    if (!finish) throw new Error('有操作正在写入，请稍后再试。');
+    try {
+      return await commit();
+    } finally {
+      finish();
+    }
+  };
+
+  const refreshImportedOutfits = async () => {
+    const token = roleToken.current;
+    const [, state] = await Promise.all([
+      load(token),
+      api<{ state: Record<string, unknown> }>(`/v1/roles/${encodeURIComponent(roleId)}/state`).catch(() => null),
+    ]);
+    if (isStale(token)) return;
+    if (state) setCurrentOutfitId(typeof state.state.outfitId === 'string' ? state.state.outfitId : null);
+    write.reportResult('已导入服饰');
+    onChanged?.();
+  };
+
   const removeAsset = async ({ assetId, displayName, usage }: OutfitAsset) => {
     const label = usage === 'home' ? '主页立绘' : '差分';
     if (!activeOutfit || write.busy || closingConfirmation.current || !canWrite) return;
@@ -569,7 +587,6 @@ export function AppearancePanel({
 
   return <div className="nd-appearance">
     <ConfigNotice message={deleteNotice} noticeKey={deleteNoticeKey} tone="success" onDismiss={() => setDeleteNotice('')}/>
-    <input ref={folderInput} type="file" multiple {...folderAttributes} className="nd-visually-hidden" onChange={event => void scanFolder(event.target.files)} />
 
     {loading ? <div className="config-outfit-grid" aria-busy="true" aria-label="正在读取衣柜">{[0, 1, 2].map(item => <div className="config-outfit-card config-skel" key={item} aria-hidden="true"><div className="config-outfit-thumb"/><i/><i className="short"/></div>)}</div>
       : readError ? <MediaStateRow label="衣柜" loading={false} error={readError} onRetry={() => setReadAttempt(value => value + 1)}/> : <>
@@ -597,7 +614,7 @@ export function AppearancePanel({
             <span className="config-outfit-edit" aria-hidden="true">编辑</span>
           </button>;
         })}
-        <button type="button" className="config-outfit-card config-outfit-new" disabled={!canWrite || write.busy} onClick={() => folderInput.current?.click()}>
+        <button type="button" className="config-outfit-card config-outfit-new" disabled={!canWrite || write.busy || importing} onClick={() => setModuleImport(true)}>
           <span className="config-outfit-thumb"><i>＋</i></span>
           <strong>新服饰</strong>
         </button>
@@ -676,6 +693,10 @@ export function AppearancePanel({
     </section> : null}
 
     {error && scan === null ? <p className="config-sheet-error" role="alert">{error}</p> : null}
+
+    {moduleImport && active && <RoleModuleImportModal key={roleId} entry="outfits" role={{ roleId, displayName: '' }}
+      onAppearanceFolder={scanFolder} onClose={() => setModuleImport(false)}
+      confirmWrite={confirmModuleImport} onImported={refreshImportedOutfits}/>}
 
     <Sheet idPrefix="outfit:" enabled={active} footer={sheetFooter} confirmationTitle={confirmationTitle} onCancelConfirmation={confirmationTitle ? cancelConfirmation : undefined}>
       {activeOutfit && draft ? (confirmationTitle

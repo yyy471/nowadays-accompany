@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ROLE_EXPORT_MODULE_KEYS } from "../application/transfer/role-module-export-catalog.js";
 import type { RoleTransferHttpService } from "../application/transfer/role-transfer-service.js";
 import type { RoleWorkspaceService } from "../application/role/role-workspace-service.js";
 import { readJsonBody } from "./body.js";
@@ -11,9 +12,22 @@ export interface RoleTransferWorkspaceServices {
   roleTransfer: RoleTransferHttpService;
 }
 
-const exportBodySchema = z.object({
+const legacyExportBodySchema = z.object({
   file: z.string().trim().min(1),
 });
+
+const moduleExportBodySchema = z.discriminatedUnion("action", [
+  z.strictObject({
+    action: z.literal("preview"),
+    modules: z.array(z.enum(ROLE_EXPORT_MODULE_KEYS)).min(1).max(ROLE_EXPORT_MODULE_KEYS.length)
+      .refine((modules) => new Set(modules).size === modules.length, "模块不可重复"),
+  }),
+  z.strictObject({
+    action: z.literal("confirm"),
+    previewId: z.string().uuid(),
+    destination: z.string().min(1),
+  }),
+]);
 
 const preflightBodySchema = z.object({
   file: z.string().trim().min(1),
@@ -27,11 +41,40 @@ const applyBodySchema = z.object({
   choice: z.enum(["local", "package"]).optional(),
 });
 
+const importSourceFields = {
+  source: z.string().trim().min(1).max(32_767),
+  entry: z.enum(["create", "status", "worldbooks", "presets", "card", "outfits"]),
+  roleId: z.string().uuid().optional(),
+};
+const inspectModuleImportBodySchema = z.strictObject({ ...importSourceFields, forStageAppend: z.boolean().optional() });
+const materialId = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/);
+const previewModuleCardBodySchema = z.strictObject({ source: importSourceFields.source, id: materialId, forStageAppend: z.boolean().optional() });
+const previewModuleImportBodySchema = z.strictObject({
+  ...importSourceFields,
+  target: z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("new") }),
+    z.strictObject({ kind: z.literal("existing"), roleId: z.string().uuid() }),
+  ]),
+  selection: z.array(z.strictObject({ module: z.enum(ROLE_EXPORT_MODULE_KEYS), id: materialId })).min(1),
+  options: z.strictObject({
+    createDefinition: z.strictObject({
+      displayName: z.string().trim().max(200),
+      bio: z.string().max(800_000).optional(),
+      profile: z.string().max(800_000).optional(),
+    }).optional(),
+    bookConflicts: z.record(materialId, z.enum(["replace", "rename", "skip"])).optional(),
+    presetBindId: materialId.optional(),
+    outfitBindId: materialId.optional(),
+  }).optional(),
+});
+const confirmModuleImportBodySchema = z.strictObject({ previewId: z.string().uuid() });
+
 /**
  * 角色工作空间笔记浏览与单角色迁移接口（409 UX-05）。
  *
  * 迁移的导出／导入会先经服务层 `activity.guardRole` 持有停机租约，
  * 因此这里不把路由登记进 `ROLE_CONFIG_WRITES`，避免守卫重复加锁。
+ * 模块导出只读取角色材料，可在角色活动时预览和确认。
  */
 export function registerRoleTransferWorkspaceRoutes(
   router: Router,
@@ -71,14 +114,71 @@ export function registerRoleTransferWorkspaceRoutes(
   );
 
   router.add(
+    "GET",
+    "/v1/roles/:roleId/transfer/export",
+    ({ params }): JsonResponse => ({
+      status: 200,
+      body: { modules: services.roleTransfer.exportModuleCatalog(params.roleId ?? "") },
+    }),
+  );
+
+  router.add(
     "POST",
     "/v1/roles/:roleId/transfer/export",
     async ({ request, params }): Promise<JsonResponse> => {
-      const body = parseBody(exportBodySchema, await readJsonBody(request));
+      const input = await readJsonBody(request);
+      const roleId = params.roleId ?? "";
+      if (input && typeof input === "object" && "action" in input) {
+        const body = parseBody(moduleExportBodySchema, input);
+        if (body.action === "preview") {
+          return { status: 200, body: { preview: await services.roleTransfer.previewModuleExport(roleId, body.modules) } };
+        }
+        return {
+          status: 200,
+          body: { result: await services.roleTransfer.confirmModuleExport(roleId, body.previewId, body.destination) },
+        };
+      }
+      const body = parseBody(legacyExportBodySchema, input);
       return {
         status: 200,
-        body: { result: await services.roleTransfer.exportRole(params.roleId ?? "", body.file) },
+        body: { result: await services.roleTransfer.exportRole(roleId, body.file) },
       };
+    },
+  );
+
+  router.add(
+    "POST",
+    "/v1/role-module-imports/inspect",
+    async ({ request }): Promise<JsonResponse> => {
+      const body = parseBody(inspectModuleImportBodySchema, await readJsonBody(request));
+      return { status: 200, body: { source: await services.roleTransfer.inspectModuleImport(body) } };
+    },
+  );
+
+  router.add(
+    "POST",
+    "/v1/role-module-imports/card-preview",
+    async ({ request }): Promise<JsonResponse> => {
+      const body = parseBody(previewModuleCardBodySchema, await readJsonBody(request));
+      return { status: 200, body: { preview: await services.roleTransfer.previewModuleCard(body.source, body.id, body.forStageAppend) } };
+    },
+  );
+
+  router.add(
+    "POST",
+    "/v1/role-module-imports/preflight",
+    async ({ request }): Promise<JsonResponse> => {
+      const body = parseBody(previewModuleImportBodySchema, await readJsonBody(request));
+      return { status: 200, body: { preview: await services.roleTransfer.previewModuleImport(body) } };
+    },
+  );
+
+  router.add(
+    "POST",
+    "/v1/role-module-imports/confirm",
+    async ({ request }): Promise<JsonResponse> => {
+      const body = parseBody(confirmModuleImportBodySchema, await readJsonBody(request));
+      return { status: 200, body: { result: await services.roleTransfer.confirmModuleImport(body.previewId) } };
     },
   );
 

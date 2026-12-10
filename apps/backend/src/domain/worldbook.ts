@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { sceneBackgroundCategorySchema } from "./scene-background.js";
 import { z } from "zod";
 import { AppError } from "./errors.js";
 
@@ -11,9 +12,32 @@ export const WORLDBOOK_TURN_ENTRY_LIMIT = 6;
 export const WORLDBOOK_TURN_CHAR_LIMIT = 4000;
 export const WORLDBOOK_LOOKUP_QUERY_LIMIT = 240;
 export const WORLDBOOK_LOOKUP_TOOL = "worldbook_lookup";
+export const WORLDBOOK_IMAGE_MAX_BYTES = 2 * 1024 * 1024;
+const WORLDBOOK_BOOK_IMAGE_MAX_CHARS = 8 * 1024 * 1024;
+const WORLDBOOK_ROLE_IMAGE_MAX_CHARS = 16 * 1024 * 1024;
 
 const text = (limit: number) => z.string().trim().min(1).max(limit);
-const entrySchema = z.object({
+const imageMediaType = z.enum(["image/png", "image/jpeg", "image/webp"]);
+export const worldbookImageIdSchema = z.string().regex(/^[0-9a-f]{64}$/u);
+export const worldbookImageSchema = z.object({
+  mediaType: imageMediaType,
+  data: z.string().min(1).max(4 * Math.ceil(WORLDBOOK_IMAGE_MAX_BYTES / 3)),
+}).strict().refine(({ mediaType, data }) => {
+  const bytes = Buffer.from(data, "base64");
+  if (!bytes.length || bytes.length > WORLDBOOK_IMAGE_MAX_BYTES || bytes.toString("base64") !== data) return false;
+  if (mediaType === "image/png") return bytes.subarray(0, 8).toString("hex") === "89504e470d0a1a0a";
+  if (mediaType === "image/jpeg") return bytes.subarray(0, 2).toString("hex") === "ffd8";
+  return bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP";
+}, "图片格式或大小不符合要求");
+export type WorldbookImage = z.infer<typeof worldbookImageSchema>;
+export const worldbookImageReferenceSchema = z.object({ mediaType: imageMediaType, imageId: worldbookImageIdSchema }).strict();
+const placeSchema = z.object({
+  aliases: z.array(text(WORLDBOOK_KEYWORD_MAX)).max(WORLDBOOK_KEYWORDS_MAX).optional(),
+  category: sceneBackgroundCategorySchema.optional(),
+  image: worldbookImageSchema.optional(),
+}).strict();
+const runtimePlaceSchema = placeSchema.extend({ image: worldbookImageReferenceSchema.optional() });
+const entryFields = z.object({
   id: text(96),
   title: text(WORLDBOOK_TITLE_MAX),
   keywords: z.array(text(WORLDBOOK_KEYWORD_MAX)).min(1).max(WORLDBOOK_KEYWORDS_MAX),
@@ -21,18 +45,29 @@ const entrySchema = z.object({
   enabled: z.boolean(),
   visibility: z.enum(["known", "author_only"]),
 }).strict();
-const bookSchema = z.object({
+const entrySchema = entryFields.extend({ place: placeSchema.optional() });
+const runtimeEntrySchema = entryFields.extend({ place: runtimePlaceSchema.optional() });
+const bookFields = z.object({
   id: text(96),
   name: text(WORLDBOOK_TITLE_MAX),
   enabled: z.boolean(),
-  entries: z.array(entrySchema),
-}).strict().refine(book => new Set(book.entries.map(entry => entry.id)).size === book.entries.length,
-  { message: "同一本世界书内的条目 ID 须唯一" });
+}).strict();
+const uniqueEntries = (book: { entries: { id: string }[] }) => new Set(book.entries.map(entry => entry.id)).size === book.entries.length;
+const uniqueBooks = (books: { id: string }[]) => new Set(books.map(book => book.id)).size === books.length;
+const bookImageChars = (book: { entries: z.infer<typeof entrySchema>[] }) =>
+  book.entries.reduce((total, entry) => total + (entry.place?.image?.data.length ?? 0), 0);
+const bookSchema = bookFields.extend({ entries: z.array(entrySchema) })
+  .refine(uniqueEntries, "同一本世界书内的条目 ID 须唯一")
+  .refine(book => bookImageChars(book) <= WORLDBOOK_BOOK_IMAGE_MAX_CHARS, "单本世界书配图总量超限");
+const runtimeBookSchema = bookFields.extend({ entries: z.array(runtimeEntrySchema) })
+  .refine(uniqueEntries, "同一本世界书内的条目 ID 须唯一");
 
-export const worldbooksSchema = z.array(bookSchema).max(WORLDBOOK_BOOKS_MAX).refine(
-  books => new Set(books.map(book => book.id)).size === books.length,
-  { message: "世界书 ID 须唯一" },
-);
+export const worldbooksSchema = z.array(bookSchema).max(WORLDBOOK_BOOKS_MAX)
+  .refine(uniqueBooks, "世界书 ID 须唯一")
+  .refine(books => books.reduce((total, book) => total + bookImageChars(book), 0) <= WORLDBOOK_ROLE_IMAGE_MAX_CHARS,
+    "角色世界书配图总量超限");
+export const worldbookRuntimeSchema = z.array(runtimeBookSchema).max(WORLDBOOK_BOOKS_MAX)
+  .refine(uniqueBooks, "世界书 ID 须唯一");
 export const putWorldbooksSchema = z.object({
   expectedRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   books: worldbooksSchema,
@@ -43,6 +78,11 @@ export const parseWorldbookImportBodySchema = z.object({
 }).strict();
 export type Worldbook = z.infer<typeof bookSchema>;
 export interface WorldbookSnapshot { revision: number; books: Worldbook[] }
+export type WorldbookRuntime = z.infer<typeof runtimeBookSchema>;
+export interface WorldbookRuntimeSnapshot { revision: number; books: WorldbookRuntime[] }
+type MatchableWorldbookSnapshot = Pick<WorldbookSnapshot, "revision"> & {
+  books: Array<Pick<Worldbook, "id" | "name" | "enabled"> & { entries: z.infer<typeof entryFields>[] }>;
+};
 export interface WorldbookMatch {
   revision: number;
   bookId: string;
@@ -70,7 +110,7 @@ export function worldbookEntryCost(match: WorldbookMatch): number {
   return JSON.stringify(worldbookResultEntry(match)).length + 1;
 }
 
-export function* matchableWorldbookEntries(snapshot: WorldbookSnapshot): IterableIterator<WorldbookMatch & { keywords: string[] }> {
+export function* matchableWorldbookEntries(snapshot: MatchableWorldbookSnapshot): IterableIterator<WorldbookMatch & { keywords: string[] }> {
   for (const book of snapshot.books) {
     if (!book.enabled) continue;
     for (const entry of book.entries) {
@@ -158,6 +198,7 @@ function normalizeBookEntries(
   const adjustedDetails: WorldbookImportNoticeItem[] = [];
   const skippedDetails: WorldbookImportNoticeItem[] = [];
   const seen = new Set<string>();
+  let imageChars = 0;
 
   for (const [index, item] of rawEntries.entries()) {
     const entry = asRecord(item);
@@ -235,7 +276,7 @@ function normalizeBookEntries(
       baseId = rawId && rawId.length <= 96 ? rawId : `wb-entry-${randomUUID()}`;
     }
 
-    const candidate = entrySchema.safeParse({
+    const candidate = entryFields.safeParse({
       id: baseId,
       title: displayTitle,
       keywords,
@@ -259,7 +300,17 @@ function normalizeBookEntries(
       }
     }
     seen.add(uniqueId);
-    entries.push({ ...candidate.data, id: uniqueId });
+    const place = placeSchema.safeParse(entry.place);
+    if (entry.place !== undefined && !place.success && !options.requireKeysArray) {
+      adjustedDetails.push({ title: displayTitle, reason: "地点信息不符合格式约束，已保留文字设定" });
+    }
+    if (place.success && place.data.image) {
+      imageChars += place.data.image.data.length;
+      if (imageChars > WORLDBOOK_BOOK_IMAGE_MAX_CHARS) {
+        throw new AppError(400, "WORLDBOOK_IMAGE_LIMIT", "单本世界书配图总量超限");
+      }
+    }
+    entries.push({ ...candidate.data, id: uniqueId, ...(place.success ? { place: place.data } : {}) });
     if (rawEnabled && ruleReasons.length > 0) {
       disabledByRuleDetails.push({ entryId: uniqueId, title: displayTitle, reasons: ruleReasons });
     }
@@ -458,38 +509,84 @@ function containsKeyword(value: string, keyword: string): boolean {
 }
 
 /** 仅本次真实输入或正在执行的目标能触发设定。过去的回复和条目正文均不参与递归匹配。 */
-export function matchWorldbooks(snapshot: WorldbookSnapshot, sources: { id?: string; text: string }[]): WorldbookMatch[] {
+export function matchWorldbooks(snapshot: MatchableWorldbookSnapshot, sources: { id?: string; text: string }[]): WorldbookMatch[] {
   return findWorldbookMatches(snapshot, sources, false);
 }
 
 /** 主动查阅使用关键词别称，也可用原话中找到的实体名匹配条目标题。 */
-export function lookupWorldbooks(snapshot: WorldbookSnapshot, query: string): WorldbookMatch[] {
+export function lookupWorldbooks(snapshot: MatchableWorldbookSnapshot, query: string): WorldbookMatch[] {
   const text = query.trim();
   if (text.length === 0 || text.length > WORLDBOOK_LOOKUP_QUERY_LIMIT) return [];
   return findWorldbookMatches(snapshot, [{ text }], true);
 }
 
-function findWorldbookMatches(
-  snapshot: WorldbookSnapshot,
-  sources: { id?: string; text: string }[],
+export type WorldbookRecallClue = {
+  id?: string;
+  text: string;
+  source: "query" | "original" | "earlier" | "correction" | "possible_correction";
+};
+
+export function lookupRecallWorldbooks(snapshot: MatchableWorldbookSnapshot, clues: WorldbookRecallClue[]) {
+  const sources = new Map<string, Set<WorldbookRecallClue>>();
+  const matches = findWorldbookMatches(snapshot, clues, true, (entry, source) => {
+    const key = worldbookEntryKey(entry);
+    const existing = sources.get(key) ?? new Set<WorldbookRecallClue>();
+    existing.add(source);
+    sources.set(key, existing);
+  });
+  const priorities = { correction: 4, original: 3, possible_correction: 2, query: 1, earlier: 0 };
+  const bookNames = new Map(snapshot.books.map(book => [book.id, book.name]));
+  const grounded = matches.flatMap(match => {
+    const linked = [...(sources.get(worldbookEntryKey(match)) ?? [])];
+    if (linked.length === 0) return [];
+    const matchedFrom = linked.filter(({ id, source }) => id !== undefined || source === "query")
+      .map(({ id, source }) => ({ source, ...(id === undefined ? {} : { messageId: id }) }));
+    const onlyEarlierOrQuery = linked.every(({ source }) => source === "earlier" || source === "query");
+    return [{
+      match,
+      bookName: bookNames.get(match.bookId),
+      matchedFrom,
+      priority: onlyEarlierOrQuery && linked.some(({ source }) => source === "earlier") ? 0 :
+        Math.max(...linked.map(({ source }) => priorities[source])),
+    }];
+  }).sort((left, right) => right.priority - left.priority);
+  const titleCounts = new Map<string, number>();
+  for (const { match, priority } of grounded) {
+    if (priority === 0) continue;
+    const title = normalize(match.title);
+    titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1);
+  }
+  return grounded.map(item => ({ ...item, ...((titleCounts.get(normalize(item.match.title)) ?? 0) > 1 ? { ambiguous: true } : {}) }));
+}
+
+function findWorldbookMatches<T extends { id?: string; text: string }>(
+  snapshot: MatchableWorldbookSnapshot,
+  sources: T[],
   includeTitle: boolean,
+  onMatch?: (entry: WorldbookMatch, source: T) => void,
 ): WorldbookMatch[] {
-  const inputs = sources.filter(source => source.text).map(source => ({ ...source, text: normalize(source.text) }));
+  const inputs = sources.filter(source => source.text).map(source => ({ source, text: normalize(source.text) }));
   const matches: { match: WorldbookMatch; specificity: number }[] = [];
   for (const { keywords, ...entry } of matchableWorldbookEntries(snapshot)) {
     let specificity = 0;
     const messageIds = new Set<string>();
     const title = includeTitle ? normalize(entry.title) : "";
     for (const keyword of new Set((title ? [...keywords, title] : keywords).map(normalize))) {
-      for (const source of inputs) {
-        if (!containsKeyword(source.text, keyword)) continue;
+      for (const { source, text } of inputs) {
+        if (!containsKeyword(text, keyword)) continue;
         specificity = Math.max(specificity, keyword.length);
         if (source.id !== undefined) messageIds.add(source.id);
+        onMatch?.(entry, source);
       }
     }
     if (title && specificity === 0) {
-      const query = inputs[0]?.text ?? "";
-      if (query.length >= (/\p{Script=Han}/u.test(query) ? 2 : 3) && containsKeyword(title, query)) specificity = query.length;
+      const first = inputs[0];
+      const query = first?.text ?? "";
+      if (first && query.length >= (/\p{Script=Han}/u.test(query) ? 2 : 3) && containsKeyword(title, query)) {
+        specificity = query.length;
+        if (first.source.id !== undefined) messageIds.add(first.source.id);
+        onMatch?.(entry, first.source);
+      }
     }
     if (specificity > 0) matches.push({ specificity, match: { ...entry, messageIds: [...messageIds] } });
   }

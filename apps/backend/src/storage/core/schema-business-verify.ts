@@ -9,6 +9,8 @@ export const BUSINESS_COLUMNS: readonly RequiredColumns[] = [
   { table: "observed_dialogue_members", columns: ["message_id", "batch_id"] },
   { table: "memory_search_documents", columns: ["related_text"] },
   { table: "role_worldbooks", columns: ["role_id", "revision", "books_json"] },
+  { table: "worldbook_images", columns: ["role_id", "image_id", "media_type", "data_base64"] },
+  { table: "message_segments", columns: ["background_json"] },
   { table: "worldbook_usage", columns: ["role_id", "execution_id", "model_call_id", "revision", "book_id", "entry_id", "status", "matched_message_ids_json"] },
   {
     table: "web_reading_deliveries",

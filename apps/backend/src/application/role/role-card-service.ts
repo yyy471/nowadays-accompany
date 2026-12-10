@@ -6,16 +6,19 @@ import {
   InvalidResourceConfigError,
   ResourceKindMismatchError,
   ResourceMaintenanceError,
+  RevisionConflictError,
 } from "../../domain/errors.js";
 import type { ModelEvent, ModelUsage } from "../../domain/model.js";
 import { modelConfigSchema } from "../../domain/resource.js";
 import {
   buildStageCardSummaryText,
   parseNowadaysStageCardSet,
+  readStageCardSetFromPayload,
   type NowadaysStageCardSet,
 } from "../../domain/stage-card.js";
 import { type TokenUsageCallEvent } from "../../domain/token-usage.js";
 import { worldbooksSchema, type Worldbook } from "../../domain/worldbook.js";
+import { validateWorldbookImages } from "../media/worldbook-images.js";
 import { resolveCredential } from "../../model/credentials.js";
 import { HttpModelAdapter } from "../../model/protocols.js";
 import type { AppStore } from "../../storage/core/app-store.js";
@@ -36,6 +39,7 @@ import {
 } from "./role-card-importer.js";
 import type { RoleService, RoleView } from "./role-service.js";
 import { resolveActiveRoleCardProjection } from "./role-card-compiler.js";
+import { appendRoleStages } from "./role-stage-append.js";
 
 export interface RoleCardCommitInput {
   files?: readonly RoleCardUploadFile[] | undefined;
@@ -117,8 +121,8 @@ export class RoleCardService {
     }
   }
 
-  async parseFiles(files: readonly RoleCardUploadFile[]): Promise<RoleCardParsePreview> {
-    return parseRoleCardFiles(files);
+  async parseFiles(files: readonly RoleCardUploadFile[], options?: { forStageAppend?: boolean }): Promise<RoleCardParsePreview> {
+    return parseRoleCardFiles(files, options);
   }
 
   async assistNormalize(
@@ -374,6 +378,46 @@ export class RoleCardService {
     };
   }
 
+  appendExistingRoleStages(roleId: string, input: {
+    expectedRevision: number;
+    stageCardSet: unknown;
+    selectedStageIds: string[];
+  }): RoleCardCommitResult & { addedStageIds: string[]; skippedStageIds: string[]; stagesWithoutIncoming: string[] } {
+    const existing = this.deps.roles.getRole(roleId);
+    if (isAdminSeat(existing.builtinKey)) {
+      throw new AppError(400, "ADMIN_SEAT_STAGE_CARD_FORBIDDEN", "管理员席位不支持添加阶段", { roleId });
+    }
+    if (existing.definitionRevision !== input.expectedRevision) {
+      throw new RevisionConflictError(input.expectedRevision, existing.definitionRevision);
+    }
+    const existingCard = readStageCardSetFromPayload(existing.definition.payload);
+    if (!existingCard) {
+      throw new AppError(409, "ROLE_STAGE_CARD_REQUIRED", "请先将现有设定转为多阶段角色卡并保存");
+    }
+    const { stageCardSet, ...result } = appendRoleStages(
+      existingCard,
+      parseNowadaysStageCardSet(input.stageCardSet, { allowExternalTransitions: true }),
+      input.selectedStageIds,
+    );
+    if (result.addedStageIds.length) {
+      this.deps.roles.updateDefinition(roleId, {
+        definition: {
+          text: buildStageCardSummaryText(stageCardSet),
+          payload: { ...existing.definition.payload, stageCardSet },
+        },
+        expectedRevision: input.expectedRevision,
+      });
+      this.deps.onFeedChange?.("role_state", roleId);
+    }
+    return {
+      role: this.deps.roles.getRole(roleId),
+      warnings: [],
+      importedWorldbookCount: 0,
+      portraitOutfitId: null,
+      ...result,
+    };
+  }
+
   private async prepareBundle(input: RoleCardCommitInput): Promise<{
     stageCardSet: NowadaysStageCardSet;
     worldbooks: Worldbook[];
@@ -411,6 +455,7 @@ export class RoleCardService {
       } else if (preview) {
         worldbooks = preview.worldbooks;
       }
+      await validateWorldbookImages(worldbooks);
     }
 
     let portraitFile: { fileName: string; data: Buffer } | null = null;

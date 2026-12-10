@@ -12,6 +12,7 @@ import type {
   RegenerateMessageView,
   RetryStoryContinueView,
   SceneTaskView,
+  SegmentBackground,
   SegmentView,
   SubmitMessageView,
   SubmitStoryContinueView,
@@ -46,7 +47,8 @@ export function useWindowSession({
   preferredWindowId,
   onEvent,
   stageFrameGate,
-  resolveSprite
+  resolveSprite,
+  resolveBackground
 }: {
   roleId: string;
   preferredWindowId?: string | null;
@@ -55,6 +57,7 @@ export function useWindowSession({
   stageFrameGate?: StageFrameGate;
   /** 差分素材编号解析为图片地址；与舞台立绘使用同一解析。 */
   resolveSprite?: (assetId: string) => string;
+  resolveBackground?: (background: SegmentBackground) => readonly string[];
 }) {
   const state = useRef(createEmptyState());
   const generationCounter = useRef(0);
@@ -81,6 +84,8 @@ export function useWindowSession({
   // DL-206：揭示闸与舞台共享同一解码门/缓存；在首句、终态直出与手动推进前短暂等待。
   const resolveSpriteRef = useRef(resolveSprite);
   resolveSpriteRef.current = resolveSprite;
+  const resolveBackgroundRef = useRef(resolveBackground);
+  resolveBackgroundRef.current = resolveBackground;
   const stageGateRef = useRef<StageFrameGate | null>(null);
   let stageGate = stageGateRef.current;
   if (stageGate === null) {
@@ -92,7 +97,8 @@ export function useWindowSession({
   if (revealBridge === null) {
     revealBridge = createStageRevealBridge({
       gate: stageGate,
-      resolveSprite: assetId => resolveSpriteRef.current?.(assetId) ?? ''
+      resolveSprite: assetId => resolveSpriteRef.current?.(assetId) ?? '',
+      resolveBackground: background => resolveBackgroundRef.current?.(background) ?? []
     });
     revealRef.current = revealBridge;
   }

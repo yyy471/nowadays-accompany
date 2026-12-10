@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type {
   NowadaysStageCardSet,
   StageCardGreeting,
@@ -120,7 +120,9 @@ export function StageCardEditorSection({
   validationError,
   onChange,
   onOpenReimport,
-  onExportJson,
+  onOpenAppend,
+  needsSavedProfile,
+  pendingStageIds,
 }: {
   roleName: string;
   definitionText: string;
@@ -129,10 +131,13 @@ export function StageCardEditorSection({
   validationError?: string;
   onChange: (nextPayload: Record<string, unknown>, syncedSummaryText: string) => void;
   onOpenReimport: () => void;
-  onExportJson: (cardSet: NowadaysStageCardSet) => void;
+  onOpenAppend: () => void;
+  needsSavedProfile: boolean;
+  pendingStageIds: readonly string[];
 }) {
   const cardSet = readStageCardSetClient(payload);
   const [selectedStageId, setSelectedStageId] = useState<string>('');
+  const transitionsRef = useRef<HTMLDivElement>(null);
 
   const updateCardSet = (nextSet: NowadaysStageCardSet) => {
     const nextPayload: Record<string, unknown> = { ...payload };
@@ -147,7 +152,7 @@ export function StageCardEditorSection({
         <header className="config-stage-card-head">
           <div>
             <strong>多阶段角色卡</strong>
-            <p className="config-inline-hint">当前使用单段纯文本人设；可导入角色卡文件或一键转为阶段卡以分阶段管理。</p>
+            <p className="config-inline-hint">添加阶段前，先将现有设定转为初始阶段并保存。</p>
           </div>
           <div className="config-stage-card-actions">
             <Button size="sm" disabled={disabled} onClick={onOpenReimport}>导入替换角色卡</Button>
@@ -177,7 +182,7 @@ export function StageCardEditorSection({
                 setSelectedStageId('stage_1');
               }}
             >
-              转为多阶段角色卡
+              添加阶段 · 转为多阶段角色卡
             </Button>
           </div>
         </header>
@@ -265,6 +270,8 @@ export function StageCardEditorSection({
   };
 
   const otherStages = cardSet.stages.filter(s => s.stageId !== activeStage.stageId);
+  const incoming = new Set(cardSet.stages.flatMap(stage => stage.transitions.map(rule => rule.toStageId)));
+  const stagesWithoutIncoming = cardSet.stages.filter(stage => pendingStageIds.includes(stage.stageId) && !incoming.has(stage.stageId));
 
   return (
     <section className="config-stage-card-box">
@@ -274,13 +281,23 @@ export function StageCardEditorSection({
           <p className="config-inline-hint">核心身份在全渠道共享，演出风格与示例仅在现场对话加载，流转条件由复核器核验。</p>
         </div>
         <div className="config-stage-card-actions">
+          <Button size="sm" disabled={disabled || needsSavedProfile || cardSet.stages.length >= 20} onClick={onOpenAppend}>添加阶段</Button>
           <Button size="sm" disabled={disabled} onClick={onOpenReimport}>导入替换角色卡</Button>
-          <Button size="sm" variant="ghost" disabled={disabled} onClick={() => onExportJson(cardSet)}>
-            导出 Nowadays JSON
-          </Button>
         </div>
       </header>
+      {needsSavedProfile && <p className="config-inline-hint">保存当前设定后可从文件添加阶段。</p>}
       {validationError && <p className="role-transfer-error" role="alert">{validationError}</p>}
+      {stagesWithoutIncoming.length > 0 && (
+        <div className="config-stage-card-actions">
+          <p className="config-inline-hint" role="status">以下阶段尚未设置入口：{stagesWithoutIncoming.map(stage => stage.title).join('、')}</p>
+          <Button size="sm" variant="ghost" onClick={() => {
+            if (stagesWithoutIncoming.some(stage => stage.stageId === activeStage.stageId)) {
+              setSelectedStageId(cardSet.defaultStageId);
+            }
+            transitionsRef.current?.focus();
+          }}>设置流转</Button>
+        </div>
+      )}
 
       <div className="config-stage-controls">
         <Field label="默认起始阶段">
@@ -313,7 +330,7 @@ export function StageCardEditorSection({
         </Field>
         <div className="config-stage-btn-pair">
           <Button size="sm" variant="ghost" disabled={disabled || cardSet.stages.length >= 20} onClick={addStage}>
-            ＋ 新增阶段
+            手动新建阶段
           </Button>
           <Button size="sm" variant="ghost" disabled={disabled || cardSet.stages.length <= 1} onClick={removeActiveStage}>
             删除阶段
@@ -330,7 +347,7 @@ export function StageCardEditorSection({
             onChange={event => updateStage({ title: event.target.value })}
           />
         </Field>
-        <Field label="阶段人称策略">
+        <Field label="叙事人称">
           <Select
             value={activeStage.pov ?? 'auto'}
             disabled={disabled}
@@ -341,7 +358,7 @@ export function StageCardEditorSection({
             <option value="third_person">第三人称</option>
           </Select>
         </Field>
-        <Field label="核心设定与关系定位（全渠道 Block 0）">
+        <Field label="核心设定与关系定位">
           <Textarea
             rows={5}
             value={activeStage.profile}
@@ -365,7 +382,7 @@ export function StageCardEditorSection({
             onChange={event => updateStage({ behavior: event.target.value || undefined })}
           />
         </Field>
-        <Field label="互动边界与门控规则">
+        <Field label="互动边界">
           <Textarea
             rows={3}
             value={activeStage.boundary ?? ''}
@@ -373,7 +390,7 @@ export function StageCardEditorSection({
             onChange={event => updateStage({ boundary: event.target.value || undefined })}
           />
         </Field>
-        <Field label="现场文风与演出要求（仅现场对话注入）">
+        <Field label="现场文风与演出要求">
           <Textarea
             rows={3}
             value={activeStage.style ?? ''}
@@ -381,7 +398,7 @@ export function StageCardEditorSection({
             onChange={event => updateStage({ style: event.target.value || undefined })}
           />
         </Field>
-        <Field label="电话 / 自主通道口吻提示">
+        <Field label="电话与自主通道口吻">
           <Input
             value={activeStage.phoneVoiceHint ?? ''}
             maxLength={2000}
@@ -391,9 +408,9 @@ export function StageCardEditorSection({
         </Field>
       </div>
 
-      <div className="config-stage-sublist">
+      <div className="config-stage-sublist" tabIndex={-1} ref={transitionsRef} aria-label="阶段流转">
         <div className="config-stage-subhead">
-          <strong>阶段流转规则（1.B 复核条件）</strong>
+          <strong>阶段流转</strong>
           <Button size="sm" variant="ghost" disabled={disabled || otherStages.length === 0} onClick={addTransition}>
             ＋ 添加流转
           </Button>
@@ -418,7 +435,7 @@ export function StageCardEditorSection({
                 ))}
               </Select>
             </Field>
-            <Field label="触发条件（trigger）">
+            <Field label="触发条件">
               <Textarea
                 rows={2}
                 value={rule.trigger}
@@ -431,7 +448,7 @@ export function StageCardEditorSection({
                 }}
               />
             </Field>
-            <Field label="排除情形（exclude，可选）">
+            <Field label="排除条件（可选）">
               <Input
                 value={rule.exclude ?? ''}
                 disabled={disabled}

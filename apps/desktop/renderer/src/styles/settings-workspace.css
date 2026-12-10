@@ -575,3 +575,11 @@ html[data-motion="reduced"] .studio-shell:is([data-page="role-config"],[data-pag
 .config-worldbook-modal-switch{min-height:var(--nd-semantic-size-compact)}
 .config-worldbook-modal-actions{justify-content:space-between;flex-wrap:wrap;gap:var(--nd-semantic-space-icon-label)}
 .config-worldbook-modal-end{display:inline-flex;align-items:center;gap:var(--nd-semantic-space-icon-label);margin-left:auto}
+.config-worldbook-place-preview {
+  display: block;
+  width: min(100%, 20rem);
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  margin-block-end: var(--nd-semantic-space-label-field);
+  border-radius: var(--nd-semantic-radius-action);
+}

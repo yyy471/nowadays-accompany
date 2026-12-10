@@ -1,6 +1,6 @@
 "use strict";
 
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
 if (process.isMainFrame && location.href === "desk://bundle/index.html") {
   let listener;
   ipcRenderer.on("desk:intent-request", (_event, request) => {
@@ -24,8 +24,18 @@ if (process.isMainFrame && location.href === "desk://bundle/index.html") {
     waiting: id => ipcRenderer.send("desk:intent-waiting", id),
     reply: (id, accepted) => ipcRenderer.send("desk:intent-reply", id, accepted),
     chooseSkillDirectory: () => ipcRenderer.invoke("settings:choose-skill-directory"),
-    chooseRoleExportFile: defaultName => ipcRenderer.invoke("settings:choose-transfer-export-file", defaultName),
-    chooseRoleImportFile: () => ipcRenderer.invoke("settings:choose-transfer-import-file"),
+    chooseRoleExportDirectory: () => ipcRenderer.invoke("settings:choose-transfer-export-directory"),
+    chooseRoleImportFile: formats => ipcRenderer.invoke("settings:choose-transfer-import-file", formats === "worldbooks" ? formats : formats === true),
+    chooseRoleImportDirectory: () => ipcRenderer.invoke("settings:choose-transfer-import-directory"),
+    outfitImportDirectory: (file, relativePath) => {
+      const relative = typeof relativePath === "string" ? relativePath.split("/") : [];
+      if (relative.length !== 2 || !["manifest.json", "outfit.json"].includes(relative[1])) return null;
+      const source = webUtils.getPathForFile(file);
+      const separator = process.platform === "win32" ? /[\\/]/ : /\//;
+      const pathParts = source.split(separator);
+      if (pathParts.at(-2) !== relative[0] || pathParts.at(-1) !== relative[1]) return null;
+      return source.slice(0, -relative[1].length - 1);
+    },
     openRoleWorkspace: roleId => ipcRenderer.invoke("desk:open-role-workspace", roleId)
   });
 }

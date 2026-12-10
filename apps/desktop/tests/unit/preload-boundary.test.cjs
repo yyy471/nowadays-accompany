@@ -23,6 +23,17 @@ test("主进程不再提供 desk:config 同步通道", () => {
   assert.doesNotMatch(read("main.cjs"), /desk:config/);
 });
 
+test("角色模块导出仅提供受信主帧目录选择，旧角色包仍可按文件导入", () => {
+  const preload = read("settings-preload.cjs");
+  const main = read("main.cjs");
+  assert.match(preload, /chooseRoleExportDirectory: \(\) => ipcRenderer\.invoke\("settings:choose-transfer-export-directory"\)/);
+  assert.doesNotMatch(preload, /chooseRoleExportFile/);
+  assert.match(preload, /chooseRoleImportDirectory: \(\) => ipcRenderer\.invoke\("settings:choose-transfer-import-directory"\)/);
+  assert.match(main, /ipcMain\.handle\("settings:choose-transfer-import-directory", async \(event\) => \{\s*if \(!trusted\(event\)\)[\s\S]*?dialog\.showOpenDialog\(window, \{[^}]+properties: \["openDirectory"\]/);
+  assert.match(main, /ipcMain\.handle\("settings:choose-transfer-export-directory", async \(event\) => \{\s*if \(!trusted\(event\)\)[\s\S]*?dialog\.showOpenDialog\(window, \{[^}]+properties: \["openDirectory", "createDirectory"\]/);
+  assert.match(preload, /chooseRoleImportFile: formats => ipcRenderer\.invoke\("settings:choose-transfer-import-file", formats === "worldbooks" \? formats : formats === true\)/);
+});
+
 test("主进程代理补签宿主令牌并透传中止信号，不再注册 onBeforeSendHeaders", () => {
   const main = read("main.cjs");
   assert.doesNotMatch(main, /onBeforeSendHeaders/);

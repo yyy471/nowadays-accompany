@@ -1,6 +1,16 @@
-# 当前状态与待办（2026-12-09）
+# 当前状态与待办（2026-12-10）
 
 ## 最近完成
+
+DL-244 已接入按用途导入材料。阶段页可从整卡或阶段目录选取阶段追加；世界书和预设可从同一散件目录分别挑选，外观页可读取标准包、独立服饰和立绘素材目录。主进程离线复核了温言 5 个阶段与补入第六阶段，并用真实 Electron 核对局部导入和原整卡流程。[操作手册](./handbook/role-import-export.md#选择导入目标和材料) · [专项验收](./archive/09-role-runtime-and-transfer/role-runtime-and-transfer.md#9-dl-244-按用途导入)
+
+角色卡与角色包导入已共用阶段预览。两个入口均可按阶段查看设定、对白、流转条件与开场白，已通过两个入口的 Electron 离线专项。[操作手册](./handbook/role-import-export.md#选择导入目标和材料)
+
+DL-243 已接入统一导出及多入口导入。新建角色、角色状态、世界书和预设窗口可读取同一材料包。主进程通过真实 HTTP 复核八个模块导入后再导出、并发冲突与失败回滚，通过 Electron 核对各入口、取消及单文件预设入库。项目 Skill 待接入。[操作手册](./handbook/role-import-export.md) · [专项验收](./archive/09-role-runtime-and-transfer/role-runtime-and-transfer.md#8-dl-243-多入口导入专项)
+
+现场对话已接入世界书地点背景（DL-242）。主进程用本地 HTTP 验证提及、抵达、多次换场及专属图回读，Electron 验证图片与句段首帧同步、手机和回看冻结、切窗及坏图回退。冻结源码后端离线验收 21/21，测试 1,077/1,077；本次按用户选择仅做离线复核。[实施与验收](./archive/05-model-settings-and-dialogue/worldbook-location-backgrounds.md#五2026-12-09-实施与离线复核)
+
+只读查证已合并到角色现有的记忆与历史查询。主进程离线复核了原话、后续更正及当前已知世界书在一次回执内的归属，也核对了千叶诗织与温言 9 个阶段、45 条现场示例的完整内容和顺序。[只读查证合并](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#1211-只读查证合并)
 
 阶段补判（DL-236）与主动查证、按本次约定行动（DL-241）已通过主进程独立验收。两张原卡用配置的 Vertex Gemini 3.8 Flash 重做两次阶段情景，共 22 轮，另测了跨检索查证、按约行动、回执丢失后查证和重生成防重。桌面核对了短信与现场互认来源、立绘逐句切换和点读台词。文风记录包含 37 篇正式回复盲读、4 篇同事实回执措辞对照及冻结版本 12 篇复测。[阶段验收](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#127-阶段切换的实现与独立验收2026-12-09) · [文风实测](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#129-正式回复的文风盲读与耗时2026-12-09)
 
@@ -27,6 +37,7 @@
 | 专项 | 下一步与验收边界 |
 | --- | --- |
 | Windows 交付 | 已通过 Windows 离线脱仓独立复验；在无 Node 的干净 Windows 上实测便携 EXE 首启、核对 <2 秒目标及数据目录迁移策略。夏澄三个开发包已独立复核，交付依赖本项。[脱仓独立复验](./archive/07-documentation/project-audit-and-remediation-backlog.md#deliv-01-实施与离线验证2026-11-27) |
+| RP 调用质量 | 后续功能优化齐备后，用两张原卡和已配置的 Vertex Gemini 3.8 Flash 统一对照首句等待、事实准确性和角色表现。[只读查证合并](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#1211-只读查证合并) |
 | 记忆与日记 | DL-223～225 的长期记忆、反思和日记需按专项核对真实模型范围。低推理档在世界书缺资料时仍有编造；继续比较跨角色成长、重复动作与时间错位。[长期对话样本](./archive/09-role-runtime-and-transfer/long-dialogue-quality.md) |
 | 语音 | 补真实多语种长句及多模态串联。[语音接入规范](./specs/tts-and-image-services.md) |
 | 场景账本 | 用真实模型复验账本格式反馈和下一轮纠正，记录回复与快照。[账本实施与复核记录](./archive/05-model-settings-and-dialogue/scene-ledger-and-dialogue-stability.md) |
@@ -44,7 +55,7 @@
 
 三阶段对话方案已通过独立验收。上下文周期按 DL-223，缓存与工具布局按 DL-239。Vertex 实测范围包括预设、世界书、阶段推进、立绘及双渠道记忆来源。真实云端缓存命中仍需单独留证。[验收范围](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#11-rp-组合与桌面独立验收)
 
-最新冻结源码的验证结果为全仓门禁 11/11、后端 1,061/1,061、Electron 33/33。运行命令见[仓库协作指南](../AGENTS.md)，本次报告见[最终版本复验](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#1210-最终版本复测与门禁2026-12-09)。离线、自验、独立复核与真实服务的结论按各专项记录使用。
+只读查证合并后的冻结源码通过后端离线验收 21/21 项、测试 1,071/1,071。全仓门禁并行与串行各跑一次，均为 10/11，Electron 均为 29/33，失败用例见[本次记录](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#1211-只读查证合并)。上次全绿为合并前的[第 12 节基线](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#1210-最终版本复测与门禁2026-12-09)。运行命令见[仓库协作指南](../AGENTS.md)。
 
 ## 历史交接
 

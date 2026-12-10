@@ -6,9 +6,11 @@ import type {
   ModelProtocol,
   ModelRequest,
   ModelSystemBlock,
+  ModelToolCall,
 } from "../../domain/model.js";
 import type { ModelProvider, VertexSafetyLevel } from "../../domain/model-providers.js";
 import {
+  lookupRecallWorldbooks,
   lookupWorldbooks,
   WORLDBOOK_CONTEXT_HEADING,
   WORLDBOOK_LOOKUP_TOOL,
@@ -18,8 +20,9 @@ import {
   worldbookEntryKey,
   worldbookResultEntry,
   type WorldbookMatch,
+  type WorldbookRecallClue,
   type WorldbookSelection,
-  type WorldbookSnapshot,
+  type WorldbookRuntimeSnapshot,
 } from "../../domain/worldbook.js";
 import { renderWebReadingPrefix, webReadingCandidates, webReadingRequest } from "../../domain/web-reading.js";
 import { serializeModelRequest } from "../../model/protocols.js";
@@ -37,6 +40,7 @@ import {
   resolveDialogueBudget,
   type StaticTokenCountCache,
 } from "./context-budget.js";
+import type { DialogueRecall } from "./dialogue-recall-projection.js";
 
 export {
   DEFAULT_AGENT_INPUT_CHARS,
@@ -60,10 +64,14 @@ export interface AgentSystemPrompt {
   worldbook?: readonly WorldbookMatch[];
   worldbookAccess?: {
     executionId: string;
-    snapshot: WorldbookSnapshot;
+    snapshot: WorldbookRuntimeSnapshot;
     deliveredKeys: ReadonlySet<string>;
     deliveredChars: number;
     isCurrent(): boolean;
+  };
+  dialogueRecall?: {
+    executionId: string;
+    project(call: ModelToolCall, result: Record<string, unknown>): DialogueRecall | undefined;
   };
   requiredFooter?: string;
   /** 仅在直聊启用反全知时，由预算后的世界书准入结果决定是否提醒。 */
@@ -154,17 +162,17 @@ export function selectAgentContext(input: {
   const worldbookAccess = configuredWorldbookAccess?.isCurrent() ? configuredWorldbookAccess : undefined;
   const lookupRequests = new Map<string, WorldbookMatch[]>();
   const matchesByQuery = new Map<string, WorldbookMatch[]>();
-  const lookupQueries = new Map(input.request.messages.flatMap((message) =>
-    message.role === "assistant" ? (message.toolCalls ?? []).flatMap((call) => {
-      const args = call.arguments;
-      return call.name === WORLDBOOK_LOOKUP_TOOL && args && typeof args === "object" &&
-        "query" in args && typeof args.query === "string" ? [[call.callId, args.query] as const] : [];
-    }) : [],
-  ));
+  const callsByStep = new Map<string, ModelToolCall>();
+  let lastCalls = new Map<string, ModelToolCall>();
   const projectedMessages = input.request.messages.map((message) => {
-    if (message.role !== "tool" || message.toolName !== WORLDBOOK_LOOKUP_TOOL) return message;
+    if (message.role === "assistant") lastCalls = new Map((message.toolCalls ?? []).map(call => [call.callId, call]));
+    if (message.role !== "tool") return message;
     const step = message.source?.internalStepKey;
-    const query = lookupQueries.get(message.toolCallId);
+    const call = message.source?.historical === true ? undefined : lastCalls.get(message.toolCallId);
+    if (step && call && call.name === message.toolName) callsByStep.set(step, call);
+    if (message.toolName !== WORLDBOOK_LOOKUP_TOOL) return message;
+    const args = call?.arguments;
+    const query = args && typeof args === "object" && "query" in args && typeof args.query === "string" ? args.query : undefined;
     if (worldbookAccess && step?.startsWith(`tool:${worldbookAccess.executionId}:`) && query !== undefined) {
       try {
         const result = JSON.parse(message.content) as { status?: string; result?: { kind?: string; revision?: number } };
@@ -440,8 +448,10 @@ export function selectAgentContext(input: {
       worldbookChars + worldbookEntryCost(match) <= WORLDBOOK_TURN_CHAR_LIMIT);
   const selectWorldbook = (match: WorldbookMatch, included: boolean): void => {
     const key = worldbookEntryKey(match);
-    if (!included && worldbookSelection.get(key)?.status === "included") return;
-    const { revision, bookId, entryId, messageIds } = match;
+    const existing = worldbookSelection.get(key);
+    if (!included && existing?.status === "included") return;
+    const { revision, bookId, entryId } = match;
+    const messageIds = [...new Set([...(existing?.messageIds ?? []), ...match.messageIds])];
     const entryChars = included ? worldbookEntryCost(match) : 0;
     worldbookSelection.set(key, { revision, bookId, entryId, messageIds,
       status: included ? "included" : "budget_omitted", ...(included ? { entryChars } : {}) });
@@ -474,10 +484,41 @@ export function selectAgentContext(input: {
     selectWorldbook(match, included);
   }
 
+  const combined = new Set<ModelMessage>();
   for (const group of groups) {
     group.messages.forEach((message, index) => {
-      if (message.role !== "tool" || message.toolName !== WORLDBOOK_LOOKUP_TOOL ||
-          !message.source?.internalStepKey) return;
+      if (message.role !== "tool" || !message.source?.internalStepKey) return;
+      if (message.toolName !== WORLDBOOK_LOOKUP_TOOL) {
+        const binding = input.prompt.dialogueRecall;
+        const revision = message.source.dialogueRecallRevision;
+        if (!binding || revision === undefined ||
+            !message.source.internalStepKey.startsWith(`tool:${binding.executionId}:`)) return;
+        const call = callsByStep.get(message.source.internalStepKey);
+        if (!call) return;
+        const body = JSON.parse(message.content) as { status?: string; result?: Record<string, unknown> | null };
+        if (body.status !== "success" || !body.result || Array.isArray(body.result) || typeof body.result !== "object") return;
+        const recalled = binding.project(call, body.result);
+        if (!recalled) return;
+        const previous = selected.get(group.index);
+        const outcome = fitDialogueRecall({
+          message,
+          body: { ...body, result: body.result },
+          recalled,
+          snapshot: revision === worldbookAccess?.snapshot.revision ? worldbookAccess.snapshot : undefined,
+          alreadyProjected: projected,
+          mayFitWorldbook,
+          selectWorldbook,
+          replace: (replacement) => {
+            const messages = [...(selected.get(group.index) ?? group.messages)];
+            messages[index] = replacement;
+            return addGroup(group, messages);
+          },
+        });
+        if (outcome) combined.add(message);
+        else if (previous) selected.set(group.index, previous);
+        else selected.delete(group.index);
+        return;
+      }
       const matches = lookupRequests.get(message.source.internalStepKey);
       if (!matches?.length) return;
       const entries: ReturnType<typeof worldbookResultEntry>[] = [];
@@ -604,9 +645,9 @@ export function selectAgentContext(input: {
 
   const relevant = groups.flatMap((group) => {
     if (group.active) return group.messages.flatMap((message, index) =>
-      message.role === "tool" && message.toolName !== WORLDBOOK_LOOKUP_TOOL ? [{ group, index, rank: rank(message) + 0.5 }] : [],
+      message.role === "tool" && message.toolName !== WORLDBOOK_LOOKUP_TOOL && !combined.has(message) ? [{ group, index, rank: rank(message) + 0.5 }] : [],
     );
-    if (group.required) return [];
+    if (group.required || group.messages.some((message) => combined.has(message))) return [];
     const score = Math.max(...group.messages.map((message) => rank(message) + (message.source?.webPrefetch ? 0.5 : 0)));
     return score > 0 ? [{ group, index: -1, rank: score }] : [];
   });
@@ -672,6 +713,153 @@ function worldbookLookupBody(
     ...(omitted ? { budgetLimited: true } : {}),
     ...(alreadyAvailable ? { alreadyAvailable: true } : {}),
   } });
+}
+
+function fitDialogueRecall(input: {
+  message: Extract<ModelMessage, { role: "tool" }>;
+  body: { status?: string; result: Record<string, unknown> };
+  recalled: DialogueRecall;
+  snapshot: WorldbookRuntimeSnapshot | undefined;
+  alreadyProjected: ReadonlySet<string>;
+  mayFitWorldbook(match: WorldbookMatch, key: string): boolean;
+  selectWorldbook(match: WorldbookMatch, included: boolean): void;
+  replace(message: ModelMessage): boolean;
+}): boolean {
+  const { message, body, recalled, snapshot, alreadyProjected, mayFitWorldbook, selectWorldbook, replace } = input;
+  const corrections: DialogueRecall["corrections"] = [];
+  const messages: DialogueRecall["messages"] = [];
+  const entries: Array<ReturnType<typeof worldbookResultEntry> & RecallWorldbookAttribution> = [];
+  const references: Array<{ bookId: string; entryId: string; earlierEntity?: true } & RecallWorldbookAttribution> = [];
+  const searchItems = body.result.action === "search" && Array.isArray(body.result.items) ? body.result.items : undefined;
+  const originalReads = message.source?.memoryReads;
+  let result = body.result;
+  let reads = originalReads;
+  let budgetLimited = false;
+  let booksLimited = false;
+  let showWorldbook = false;
+  const render = () => replace({ ...message,
+    content: JSON.stringify({ ...body, result: { ...result, recall: {
+      status: messages.length || corrections.length || entries.length || references.length ? "found" : "limited",
+      messages, corrections: corrections.map(({ replacementField: _replacementField, ...correction }) => correction),
+      ...(budgetLimited ? { budgetLimited: true } : {}),
+      ...(showWorldbook ? { worldbook: {
+        entries,
+        ...(references.length ? { alreadyAvailable: true, references } : {}),
+        ...(booksLimited ? { budgetLimited: true } : {}),
+      } } : {}),
+    } } }),
+    source: { ...message.source, ...(reads ? { memoryReads: reads } : {}) },
+  });
+  const reduce = () => {
+    if (result !== body.result) return;
+    result = searchItems ? { ...body.result, items: [] } : Object.fromEntries(
+      Object.entries(body.result).filter(([key]) => key === "action" || key === "nextOffset" || key === "summaryId"));
+    if (originalReads) reads = [];
+    budgetLimited = true;
+  };
+  const renderWithReduction = (): boolean => {
+    if (render()) return true;
+    if (result !== body.result) return false;
+    reduce();
+    return render();
+  };
+  const candidates = snapshot ? lookupRecallWorldbooks(snapshot, recallWorldbookClues(recalled, recalled.messages, recalled.corrections)) : [];
+  if (!recalled.messages.length && !recalled.corrections.length &&
+      !candidates.some(({ match, priority }) => priority > 0 || alreadyProjected.has(worldbookEntryKey(match)))) return false;
+  if (!renderWithReduction()) return false;
+  // 原话和更正逐条准入。无预算回退到有明确来源的条目或原工具回查提示。
+  for (const correction of recalled.corrections) {
+    corrections.push(correction);
+    if (renderWithReduction()) continue;
+    corrections.pop();
+    budgetLimited = true;
+  }
+  for (const original of recalled.messages) {
+    messages.push(original);
+    if (renderWithReduction()) continue;
+    messages.pop();
+    budgetLimited = true;
+  }
+
+  if (snapshot) {
+    const completeEvidence = messages.length === recalled.messages.length && corrections.length === recalled.corrections.length;
+    const matches = completeEvidence ? candidates : lookupRecallWorldbooks(snapshot, recallWorldbookClues(recalled, messages, corrections));
+    showWorldbook = matches.some(({ match, priority }) => priority > 0 || alreadyProjected.has(worldbookEntryKey(match)));
+    for (const { match, bookName, matchedFrom, ambiguous, priority } of matches) {
+      const attribution = { bookName, matchedFrom, ...(ambiguous ? { ambiguous } : {}) };
+      const key = worldbookEntryKey(match);
+      if (alreadyProjected.has(key)) {
+        references.push({ bookId: match.bookId, entryId: match.entryId, ...attribution, ...(priority === 0 ? { earlierEntity: true } : {}) });
+        if (render()) selectWorldbook(match, true);
+        else references.pop();
+        continue;
+      }
+      if (priority === 0) continue;
+      if (mayFitWorldbook(match, key)) {
+        entries.push({ ...worldbookResultEntry(match), ...attribution });
+        if (renderWithReduction()) {
+          selectWorldbook(match, true);
+          continue;
+        }
+        entries.pop();
+      }
+      booksLimited = true;
+      selectWorldbook(match, false);
+    }
+  }
+  if (!messages.length && !corrections.length && !entries.length && !references.length) {
+    if (!budgetLimited && booksLimited) return render();
+    return false;
+  }
+  if (result !== body.result && searchItems && originalReads) {
+    let count = Math.min(searchItems.length, originalReads.length);
+    const reduced = result;
+    while (count > 0) {
+      result = { ...reduced, items: searchItems.slice(0, count) };
+      reads = originalReads.slice(0, count);
+      if (render()) return true;
+      count -= 1;
+    }
+    result = reduced;
+    reads = [];
+  }
+  render();
+  return true;
+}
+
+type RecallWorldbookAttribution = Pick<ReturnType<typeof lookupRecallWorldbooks>[number], "bookName" | "matchedFrom" | "ambiguous">;
+
+function recallWorldbookClues(
+  recalled: DialogueRecall,
+  messages: DialogueRecall["messages"],
+  corrections: DialogueRecall["corrections"],
+): WorldbookRecallClue[] {
+  const replacements = recalled.corrections.filter(item => item.entityReplacement);
+  const earlier = new Set(replacements.flatMap(({ anchors }) => anchors));
+  // 两次无引用改口必须明确指向同一原话、同一主体和同一字段，才沿发言先后选择当前线索。
+  for (const replacement of replacements) {
+    const field = replacement.replacementField;
+    if (!field) continue;
+    const superseded = replacements.some(later => later.windowId === replacement.windowId &&
+      later.sequence > replacement.sequence && later.replacementField?.subject === field.subject &&
+      later.replacementField.field === field.field && later.anchors.some(id => replacement.anchors.includes(id)));
+    if (superseded) earlier.add(replacement.id);
+  }
+  const visible = new Set([...messages, ...corrections].map(({ id }) => id));
+  const clues: WorldbookRecallClue[] = [{ text: recalled.query, source: "query" }];
+  // 只用已装入的原话查设定。被更正的实体还用于拦截同一句查询里的旧别称。
+  for (const { id, content } of recalled.messages) {
+    if (visible.has(id) || earlier.has(id)) clues.push({
+      ...(visible.has(id) ? { id } : {}), text: content, source: earlier.has(id) ? "earlier" : "original",
+    });
+  }
+  for (const { id, relation, replacedText, worldbookClue } of replacements) {
+    if (replacedText) clues.push({ text: replacedText, source: "earlier" });
+    if (!worldbookClue) continue;
+    if (earlier.has(id)) clues.push({ ...(visible.has(id) ? { id } : {}), text: worldbookClue, source: "earlier" });
+    else if (visible.has(id)) clues.push({ id, text: worldbookClue, source: relation === "reference" ? "correction" : "possible_correction" });
+  }
+  return clues;
 }
 
 function fitRelevantPartial(

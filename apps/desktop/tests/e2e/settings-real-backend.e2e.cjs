@@ -70,6 +70,14 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   await fillModal('条目标题', '海港');
   await fillModal('关键词', '海港\n灯塔');
   await fillModal('设定正文', '潮汐表贴在门边');
+  await click(element(`${modal} [aria-label="设为地点条目"]`));
+  await fillModal('地点别名', '旧港');
+  await fillModal('通用背景类别', 'outdoor');
+  const backgroundFile = path.resolve(__dirname, '../../renderer/src/assets/scene-backgrounds/outdoor.webp');
+  const placeDoc = await cmd('DOM.getDocument');
+  const imageInput = await cmd('DOM.querySelector', { nodeId: placeDoc.root.nodeId, selector: `${modal} input[type=file]` });
+  await cmd('DOM.setFileInputFiles', { nodeId: imageInput.nodeId, files: [backgroundFile] });
+  await until(() => ev(`document.querySelector('${modal} img[alt="地点背景图预览"]')?.naturalWidth > 0`));
   await click(button('确定', modal));
   await until(() => ev(`!document.querySelector('${modal}')`));
 
@@ -101,6 +109,10 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   assert.equal(first.books[0].name, '海岸记录');
   const [known, secret] = first.books[0].entries;
   assert.deepEqual(known.keywords, ['海港', '灯塔']);
+  assert.deepEqual(known.place.aliases, ['旧港']);
+  assert.equal(known.place.category, 'outdoor');
+  assert.equal(known.place.image.mediaType, 'image/webp');
+  assert.ok(Buffer.from(known.place.image.data, 'base64').equals(fs.readFileSync(backgroundFile)), '桌面保存的地点图可逐字节恢复');
   assert.deepEqual([known.visibility, secret.visibility, secret.enabled], ['known', 'author_only', false]);
   assert.deepEqual((await request(`/v1/roles/${otherRoleId}/worldbooks`)).books, []);
 
@@ -149,9 +161,8 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   await closed();
   assert.deepEqual((await request(route)).books, []);
 
-  // 真文件上传导入 JSON：默认角色知道、常驻/正则停用、缺词与超长跳过明细，导出与角色隔离。
+  // 真文件上传导入 JSON：默认角色知道、常驻/正则停用、缺词与超长跳过明细与角色隔离。
   await openBooks();
-  await cmd('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: temp }).catch(() => {});
   const doc = await cmd('DOM.getDocument');
   const fileInputNode = await cmd('DOM.querySelector', { nodeId: doc.root.nodeId, selector: `${sheet} input[type=file]` });
   assert.ok(fileInputNode.nodeId, '世界书导入文件控件');
@@ -163,8 +174,7 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   assert.ok(importText.includes('1 条含常驻/正则/选择条件已默认停用'), importText);
   assert.ok(importText.includes('规则默认停用'), importText);
   assert.ok(importText.includes('超过 1800 字上限'), importText);
-  await click(button('导出 JSON', sheet));
-  await until(() => ev(`${element(sheet)}?.innerText.includes('已导出「导入海岛录.json」')`));
+  assert.equal(await ev(`!!${button('导出 JSON', sheet)}`), false);
   await save();
   await closed();
   const importedSaved = await request(route);
@@ -178,6 +188,17 @@ async function verifyWorldbooks(roleId, otherRoleId) {
     ],
   );
   assert.deepEqual((await request(`/v1/roles/${otherRoleId}/worldbooks`)).books, [], '导入世界书必须按角色严格隔离');
+
+  const exportRoute = `/v1/roles/${roleId}/transfer/export`;
+  const { preview } = await request(exportRoute, json({ action: 'preview', modules: ['worldbooks'] }));
+  const { result } = await request(exportRoute, json({ action: 'confirm', previewId: preview.previewId, destination: temp }));
+  const manifest = JSON.parse(fs.readFileSync(path.join(result.directory, 'manifest.json'), 'utf8'));
+  assert.deepEqual(Object.keys(manifest.modules), ['worldbooks']);
+  const fileName = manifest.modules.worldbooks[0] + '.json';
+  const data = JSON.parse(fs.readFileSync(path.join(result.directory, 'worldbooks', fileName), 'utf8'));
+  const parsed = await request('/v1/worldbooks/parse', json({ fileName, data }));
+  assert.equal(parsed.book.name, '导入海岛录');
+  assert.deepEqual(parsed.book.entries.map(item => item.title), ['潮汐时刻', '灯塔禁区']);
 
   // 清理导入测试书以便后续测试不受影响。
   await openBooks();
@@ -513,6 +534,11 @@ async function run() {
   await pickRole(a.roleId);
   await until(() => ev("document.querySelector('.config-role-switch')?.selectedOptions[0]?.textContent.includes('联调甲')"));
   await verifyWorldbooks(a.roleId, b.roleId);
+  if (process.argv.includes('--worldbooks-only')) {
+    assert.deepEqual(errors, []);
+    console.log('WORLDBOOK_FILE_ROUNDTRIP_VERIFIED');
+    return;
+  }
   await verifyDialoguePresets(a.roleId, b.roleId);
   await tab('外观');
   const outfitCard = (name) => element(`${editor} .config-outfit-card[aria-label="编辑服饰：${name}"]`);
