@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import path from "node:path";
+import Database from "better-sqlite3";
+import { openBusinessDatabase } from "../../src/storage/core/schema.js";
 import test from "node:test";
 import { listen } from "../../src/bootstrap/app.js";
 import {
@@ -210,6 +213,75 @@ test("quoted dialogue keeps emphasis, independent spans and exact source offsets
       assert.deepEqual(settledMessageSegments(partial, mode), []);
     }
     assert.deepEqual(settledMessageSegments(line + "\n", mode), segments);
+  }
+});
+
+test("纸面文字保留完整旁白，具名配角与本角在流式和终态使用相同归属", () => {
+  const content = [
+    "她把写着“明天见”的便条压在杯底。",
+    "纸条上写着：「明天见。」",
+    "店员：「两位里面请。」「靠窗还有空位。」",
+    "**阿澄**：“明天见。”",
+    "她说：“这次是真的。”",
+  ].join("\n");
+  const drafts = segmentMessage(content, "story", [], "阿澄");
+  assert.deepEqual(drafts.map(s => [s.otherSpeaker ?? s.kind, s.text]), [
+    ["narration", "她把写着“明天见”的便条压在杯底。"],
+    ["narration", "纸条上写着：「明天见。」"],
+    ["店员", "两位里面请。"], ["店员", "靠窗还有空位。"],
+    ["speech", "明天见。"], ["narration", "她说："], ["speech", "这次是真的。"],
+  ]);
+  assert.deepEqual(settledMessageSegments(content + "\n", "story", [], "阿澄"), drafts);
+  assert.deepEqual(settledMessageSegments("店员：「两位", "story"), []);
+  for (const s of drafts) assert.equal(content.slice(s.startOffset, s.endOffset), s.text);
+  assert.deepEqual(segmentMessage("店员：“一二三四”", "chat", [6]).map(s => s.otherSpeaker), ["店员", "店员"]);
+  assert.equal(segmentMessage("她想起他说过：“早些回来。”", "story")[0]?.kind, "narration");
+  assert.deepEqual(segmentMessage("她别过脸去：“明天见。”她把便条递过来。", "story")
+    .map(s => [s.otherSpeaker ?? s.kind, s.text]), [
+      ["narration", "她别过脸去："], ["speech", "明天见。"], ["narration", "她把便条递过来。"],
+    ]);
+  assert.equal(segmentMessage("招牌上是“暂停营业”。")[0]?.kind, "narration");
+  assert.deepEqual(segmentMessage("纸上写着“明天见”。", "chat", [4, 7]).map(s => s.kind),
+    ["narration", "narration", "narration"]);
+  assert.deepEqual(segmentMessage("等一等。纸上写着“别迟到”。走吧。").map(s => [s.kind, s.text]), [
+    ["speech", "等一等。"], ["narration", "纸上写着“别迟到”。"], ["speech", "走吧。"],
+  ]);
+});
+
+test("旧库升级按原文范围校正纸面文字与配角，保留句段编号和阅读锚点", async () => {
+  const text = "纸条上写着：「明天见。」\n店员：「请进。」\n“走吧。”";
+  const fixture = createFixture([reply(text)]);
+  try {
+    submit(fixture, "进店吧");
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+    const copy = path.join(fixture.root, "legacy-v50.sqlite");
+    withStorage(fixture, s => s.business.db.prepare("VACUUM INTO ?").run(copy));
+    const legacy = new Database(copy);
+    const readAnchors = "SELECT segment_id, start_offset, end_offset FROM message_segments ORDER BY ordinal";
+    let anchors;
+    try {
+      legacy.exec("ALTER TABLE message_segments DROP COLUMN other_speaker; PRAGMA user_version=50;");
+      const start = text.indexOf("明天见。");
+      legacy.prepare("UPDATE message_segments SET kind='speech', text=?, start_offset=?, end_offset=? WHERE ordinal=0")
+        .run("明天见。", start, start + "明天见。".length);
+      anchors = legacy.prepare(readAnchors).all();
+      assert.equal(anchors.length, 3);
+    } finally {
+      legacy.close();
+    }
+    const upgraded = openBusinessDatabase(copy);
+    try {
+      assert.deepEqual(upgraded.db.prepare(readAnchors).all(), anchors);
+      assert.deepEqual(upgraded.db.prepare("SELECT kind, other_speaker FROM message_segments ORDER BY ordinal").all(), [
+        {kind: "narration", other_speaker: null},
+        {kind: "speech", other_speaker: "店员"},
+        {kind: "speech", other_speaker: null},
+      ]);
+    } finally {
+      upgraded.db.close();
+    }
+  } finally {
+    await fixture.close();
   }
 });
 

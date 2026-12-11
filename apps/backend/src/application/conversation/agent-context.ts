@@ -728,6 +728,7 @@ function fitDialogueRecall(input: {
   const { message, body, recalled, snapshot, alreadyProjected, mayFitWorldbook, selectWorldbook, replace } = input;
   const corrections: DialogueRecall["corrections"] = [];
   const messages: DialogueRecall["messages"] = [];
+  const groupTurns:NonNullable<DialogueRecall["groupTurns"]>=[];
   const entries: Array<ReturnType<typeof worldbookResultEntry> & RecallWorldbookAttribution> = [];
   const references: Array<{ bookId: string; entryId: string; earlierEntity?: true } & RecallWorldbookAttribution> = [];
   const searchItems = body.result.action === "search" && Array.isArray(body.result.items) ? body.result.items : undefined;
@@ -739,7 +740,8 @@ function fitDialogueRecall(input: {
   let showWorldbook = false;
   const render = () => replace({ ...message,
     content: JSON.stringify({ ...body, result: { ...result, recall: {
-      status: messages.length || corrections.length || entries.length || references.length ? "found" : "limited",
+      status: messages.length || corrections.length || entries.length || references.length || groupTurns.length ? "found" : "limited",
+      ...(groupTurns.length?{groupTurns}:{}),
       messages, corrections: corrections.map(({ replacementField: _replacementField, ...correction }) => correction),
       ...(budgetLimited ? { budgetLimited: true } : {}),
       ...(showWorldbook ? { worldbook: {
@@ -763,6 +765,10 @@ function fitDialogueRecall(input: {
     reduce();
     return render();
   };
+  for(const turn of recalled.groupTurns??[]){
+    groupTurns.push(turn);
+    if(!renderWithReduction()){groupTurns.pop();budgetLimited=true;break;}
+  }
   const candidates = snapshot ? lookupRecallWorldbooks(snapshot, recallWorldbookClues(recalled, recalled.messages, recalled.corrections)) : [];
   if (!recalled.messages.length && !recalled.corrections.length &&
       !candidates.some(({ match, priority }) => priority > 0 || alreadyProjected.has(worldbookEntryKey(match)))) return false;

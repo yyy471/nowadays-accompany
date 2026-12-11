@@ -68,6 +68,7 @@
 
 ## 03-appearance-and-performance
 
+- [传统 AVG 剧场与双布局切换开发方案（DL-247）](./03-appearance-and-performance/avg-dual-layout-development-plan.md)
 - 原 208 · [角色外观导入与对话立绘接入](./03-appearance-and-performance/character-appearance-import-and-dialogue.md)
 - 原 209 · [Agent 每日穿搭开发文档](./03-appearance-and-performance/agent-daily-outfit-development-guide.md)
 - 原 210 · [角色外观导入与每日穿搭首轮实施记录](./03-appearance-and-performance/appearance-implementation-record.md)
@@ -127,6 +128,8 @@
 
 ## 05-model-settings-and-dialogue
 
+- [群聊、导演调度与记忆回流开发方案（DL-246）](./05-model-settings-and-dialogue/group-chat-director-development-plan.md)
+  - [受话人与接续原话](./05-model-settings-and-dialogue/group-chat-director-development-plan.md#七受话人与接续原话)
 - [世界书地点与句段换场开发计划及复核记录](./05-model-settings-and-dialogue/worldbook-location-backgrounds.md)
 
 - 原 268 · [模型配置、首次启动与对话演出修复计划](./05-model-settings-and-dialogue/model-settings-and-dialogue-fix-plan.md)

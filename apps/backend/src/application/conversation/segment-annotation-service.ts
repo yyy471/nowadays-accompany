@@ -424,7 +424,7 @@ export class SegmentAnnotationService {
         return null;
       }
       const pending = detail.segments.filter(
-        (segment) => segment.annotatedAt === null,
+        (segment) => segment.annotatedAt === null && !segment.otherSpeaker,
       );
       if (pending.length === 0) {
         return null;

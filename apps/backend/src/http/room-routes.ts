@@ -1,0 +1,82 @@
+import { z } from "zod";
+import { AppError } from "../domain/errors.js";
+import type { ApiServices } from "./routes.js";
+import type { Router } from "./router.js";
+import { parseBody } from "./validation.js";
+import { readJsonBody } from "./body.js";
+import { startSse } from "./sse.js";
+const id = z.string().min(1).max(160);
+const key = z.object({ idempotencyKey: id });
+export function registerRoomRoutes(router: Router, { rooms, voice }: Pick<ApiServices, "rooms" | "voice">) {
+  const path = "/v1/rooms/:roomId";
+  router.add("GET", "/v1/rooms", () => ({ status: 200, body: { items: rooms.list() } }));
+  router.add("POST", "/v1/rooms", async ({ request }) => {
+    const body = parseBody(z.object({ name: z.string().trim().min(1).max(100), roleIds: z.array(id).min(1).max(32), directorModelBinding: z.object({ resourceId: id, modelName: id }).optional() }), await readJsonBody(request));
+    return { status: 201, body: rooms.create(body.name, body.roleIds, body.directorModelBinding ?? null) };
+  });
+  router.add("GET", path, ({ params }) => ({ status: 200, body: rooms.view(params.roomId!) }));
+  router.add("GET", path + "/events", ({ params, response }) => {
+    const roomId = params.roomId!;
+    rooms.view(roomId);
+    response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
+    const sse = startSse(response);
+    const send = () => { const state = rooms.view(roomId); sse.write("id: " + state.version + "\nevent: snapshot\ndata: " + JSON.stringify(state) + "\n\n"); };
+    sse.disposeWith(rooms.subscribe(roomId, send));
+    send();
+    return undefined;
+  });
+  router.add("POST", path + "/messages", async ({ params, request }) => {
+    const body = parseBody(z.object({ submissionId: id, text: z.string().trim().min(1).max(32000) }), await readJsonBody(request));
+    return { status: 200, body: rooms.submit(params.roomId!, body.submissionId, body.text) };
+  });
+  router.add("POST", path + "/nominate", async ({ params, request }) => {
+    const b = parseBody(key.extend({ roleId: id, basedOnTurnId: id.nullable(), basedOnRevision: z.number().int().positive().nullable() }), await readJsonBody(request));
+    return { status: 200, body: rooms.nominate(params.roomId!, b.idempotencyKey, b.roleId, b.basedOnTurnId, b.basedOnRevision) };
+  });
+  router.add("POST", path + "/presented", async ({ params, request }) => {
+    const b = parseBody(z.object({ turnId: id, revision: z.number().int().positive(), segmentId: id }), await readJsonBody(request));
+    return { status: 200, body: rooms.presented(params.roomId!, b.turnId, b.revision, b.segmentId) };
+  });
+  router.add("POST", path + "/end", async ({ params, request }) => {
+    const b = parseBody(key, await readJsonBody(request));
+    return { status: 200, body: rooms.end(params.roomId!, b.idempotencyKey) };
+  });
+  router.add("POST", path + "/continue", async ({ params, request }) => {
+    const b = parseBody(key, await readJsonBody(request));
+    return { status: 200, body: rooms.resume(params.roomId!, b.idempotencyKey) };
+  });
+  for (const op of ["retract", "regenerate"] as const)
+    router.add("POST", path + "/" + op, async ({ params, request }) => {
+      const b = parseBody(key.extend({ turnId: id, revision: z.number().int().positive() }), await readJsonBody(request));
+      return { status: 200, body: rooms.revise(params.roomId!, b.idempotencyKey, b.turnId, b.revision, op) };
+    });
+  router.add("POST", path + "/presence", async ({ params, request }) => {
+    const b = parseBody(key.extend({ roleId: id, present: z.boolean() }), await readJsonBody(request));
+    return { status: 200, body: rooms.presence(params.roomId!, b.idempotencyKey, b.roleId, b.present) };
+  });
+  router.add("POST", path + "/input-state", async ({ params, request }) => {
+    const b = parseBody(z.object({ clientId: id, active: z.boolean() }), await readJsonBody(request));
+    rooms.input(params.roomId!, b.clientId, b.active);
+    return { status: 200, body: { ok: true } };
+  });
+  router.add("GET", path + "/turns/:turnId/scene-options", ({ params, url }) => ({ status: 200, body: rooms.sceneOptions(params.roomId!, params.turnId!, Number(url.searchParams.get("revision"))) }));
+  router.add("POST", path + "/scene", async ({ params, request }) => {
+    const b = parseBody(z.object({ turnId: id, revision: z.number().int().positive(), layer: z.enum(["full_scene", "background"]) }), await readJsonBody(request));
+    return { status: 200, body: await rooms.generateScene(params.roomId!, b.turnId, b.revision, b.layer) };
+  });
+  router.add("GET", path + "/images/:assetId", ({ params }) => {
+    const asset = rooms.sceneAsset(params.roomId!, params.assetId!);
+    return { status: 200, contentType: asset.mediaType, body: asset.data };
+  });
+  router.add("POST", path + "/speech", async ({ params, request }) => {
+    const b = parseBody(z.object({ turnId: id, revision: z.number().int().positive(), segmentId: id }), await readJsonBody(request));
+    const turn = rooms.view(params.roomId!).turns.find(t => t.turnId === b.turnId && t.revision === b.revision && t.status === "completed");
+    const segment = turn?.segments.find(s => s.segmentId === b.segmentId);
+    if (!turn?.speakerRoleId || !segment || segment.kind === 'narration' || segment.otherSpeaker)
+      throw new AppError(404, "ROOM_SPEECH_NOT_FOUND", "未找到这段台词");
+    if (!voice.getVoice(turn.speakerRoleId).voice?.enabled)
+      throw new AppError(409, "VOICE_DISABLED", "角色语音未启用");
+    const audio = await voice.preview(turn.speakerRoleId, { text: segment.text, ...(segment.voice ? { emotion: segment.voice } : {}) });
+    return { status: 200, contentType: audio.mediaType, body: audio.data, cacheControl: "no-store" };
+  });
+}

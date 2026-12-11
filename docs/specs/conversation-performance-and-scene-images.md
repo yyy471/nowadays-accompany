@@ -57,7 +57,7 @@
 | `GET /v1/roles/:roleId/windows/:windowId/events` | `?after=` 与／或 Header `Last-Event-ID`，可选 `?clientId=` | `200 text/event-stream` | 游标非法或非本窗口有效事件编号返回 `400 SSE_CURSOR_INVALID`；见 §2.4 重放与心跳 |
 | `GET /v1/roles/:roleId/share-events` | `?after=` 或 `Last-Event-ID` | 主角色分享 SSE，`ready` 给出起始游标，`share` 携带消息编号、来源、窗口、摘要与可用立绘编号 | 独立订阅正式 `autonomy_share` 完成事件。首次连接从当前游标起，重连按游标重放，断开仅释放订阅资源。普通角色返回 `404 ADMIN_SEAT_REQUIRED` |
 | `GET /v1/roles/:roleId/executions/:executionId` | — | `200` 执行详情 | 不存在返回 `404 EXECUTION_NOT_FOUND` |
-| `POST /v1/roles/:roleId/windows/:windowId/segments/:segmentId/speech` | 可选 JSON：`{ emotion? }` | `200` 音频字节流（`cache-control: no-store`） | 空文本 `400 VOICE_SEGMENT_EMPTY`；角色语音停用 `409 VOICE_DISABLED`；未找到句段 `404 MESSAGE_SEGMENT_NOT_FOUND`；缺省 `emotion` 时等待并消费 `segment.voice_emotion`（至多 `1800ms`）；上游异常 `409 TTS_VOICE_UNAVAILABLE` / `502 TTS_SYNTHESIS_FAILED` / `503 TTS_SERVICE_UNAVAILABLE` / `504 TTS_TIMEOUT` |
+| `POST /v1/roles/:roleId/windows/:windowId/segments/:segmentId/speech` | 可选 JSON：`{ emotion? }` | `200` 音频字节流（`cache-control: no-store`） | 旁白及配角台词 `400 VOICE_SEGMENT_NOT_SPEAKABLE`，空文本 `400 VOICE_SEGMENT_EMPTY`；角色语音停用 `409 VOICE_DISABLED`；未找到句段 `404 MESSAGE_SEGMENT_NOT_FOUND`；缺省 `emotion` 时等待并消费 `segment.voice_emotion`（至多 `1800ms`）；上游异常 `409 TTS_VOICE_UNAVAILABLE` / `502 TTS_SYNTHESIS_FAILED` / `503 TTS_SERVICE_UNAVAILABLE` / `504 TTS_TIMEOUT` |
 
 ### 2.2 过场图任务与受管素材接口
 
@@ -123,6 +123,7 @@
 - **句段切分规则**（[message-segments.ts](../../apps/backend/src/domain/message-segments.ts)）：
   - 整行 `*...*`、`旁白：`、`【旁白】` 划为 `narration`；显式旁白内若出现引号台词或 `台词：` / `对白：` 再切出 `speech`；行内 `*动作*` 与台词拆分保留原文起止偏移；短句合并门槛为 `SHORT_SEGMENT_CHARS = 8`、`MAX_MERGED_CHARS = 30`。
   - 故事模式以执行开始时记录的模式切分，默认正文是旁白，成对的中文引号及显式台词标记用于识别对白。对话区试用强调色与较重字形标记引号对白，旁白使用正文色（DL-212）。
+  - 现场正文里的纸面文字、招牌等带明确引用线索的内容连同引号保留在原句旁白中。同一行前后的普通口语按各自句子处理。明确署名的台词如 `店员：「请进。」` 保留为 `speech`，以 `otherSpeaker` 标记配角。与当前角色同名的署名沿用本角色。相邻引号和句中换装沿用该段归属。书页、剧场与回看展示署名，配角台词跳过本角色的语音标注、预取、播放和手动合成。旧记录按原文范围校正归属，保留句段编号和偏移。
   - 流式增量期间 `insertMessageSegments` 为已稳定段落提前发出 `message_segments`（`partial: true`）并保持 `segmentId`；终态提交或打断时对齐／替换未稳定末段。前端 `reconcileFinalSegments` 同步修正 `shown` 进度：若被缩短或末尾段已露出，则立即恢复输入框（`FE-R01` 闭环）。
 - **直接对话的内联差分（DL-206）**：换装补丁经 `state_update` 接受后，工具续轮的模型提示与差分解析使用待提交服饰。流式句段按当次模型调用的服饰取图，正式保存时按提交的服饰复核差分归属。标记支持素材 ID 和当前服饰内唯一的完整差分名称，名称解析后仍以素材 ID 保存。重名或未知名称视为无效标记，沿用现有演出回退。
 - **异步表情与语音情绪标注与计量边界**（[segment-annotation-service.ts](../../apps/backend/src/application/conversation/segment-annotation-service.ts)）：

@@ -83,7 +83,7 @@ interface ToolEvidenceRow {
 
 interface EvidenceInput {
   roleId: string;
-  sourceKind: "message" | "tool_result" | "role_exchange";
+  sourceKind: "message" | "tool_result" | "role_exchange" | "group_turn";
   sourceId: string;
   windowId: string | null;
   taskId: string | null;

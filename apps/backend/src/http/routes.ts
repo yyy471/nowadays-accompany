@@ -141,7 +141,9 @@ import { engineeringSettingsUpdate, type EngineeringPool } from "../mcp/engineer
 
 import type { MediaMaintenance } from '../application/media/media-maintenance.js';
 
+import {registerRoomRoutes} from "./room-routes.js";
 export interface ApiServices {
+  rooms: import("../application/conversation/group-rooms.js").GroupRooms;
   engineeringPool: EngineeringPool;
   pi: import("../mcp/managed-pi.js").ManagedPi;
   toolProxy: import("../mcp/tool-proxy.js").PiToolProxy;
@@ -180,6 +182,7 @@ export function registerApiRoutes(
   services: ApiServices,
   version: string,
 ): Router {
+  registerRoomRoutes(router, services);
   for (const route of ["list", "call", "skill/read", "skill/run"]) {
     router.add("POST", "/v1/internal/tool-proxy/" + route, async ({ request }) => ({
       status: 200, body: await services.toolProxy.forward(request, route),

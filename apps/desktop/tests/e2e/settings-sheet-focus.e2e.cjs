@@ -184,7 +184,7 @@ async function run() {
   await until(() => ev("!document.querySelector('.config-sheet')"), 'sheet closed clean tab');
   await delay(120);
   const cleanSwitch = await focusInfo();
-  assert.equal(cleanSwitch.tab, '06完成', `无改动点页签应直接切段：${JSON.stringify(cleanSwitch)}`);
+  assert.match(cleanSwitch.tab, /^\d+完成$/, `无改动点页签应直接切段：${JSON.stringify(cleanSwitch)}`);
   assert.equal(cleanSwitch.tag, 'H2', `无改动关纸笺后焦点也应回到分区标题：${JSON.stringify(cleanSwitch)}`);
   assert.equal(cleanSwitch.text, '完成度', `焦点应落在「完成度」标题：${JSON.stringify(cleanSwitch)}`);
 

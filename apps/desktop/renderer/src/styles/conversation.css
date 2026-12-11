@@ -710,3 +710,43 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
   [data-ui-theme="xiacheng"] .dialogue-phone .dialogue-phone-search { margin-block-end: var(--nd-primitive-space-2); }
   .dialogue-phone-compose { max-height: 57%; padding-block: var(--nd-primitive-space-2); }
 }
+
+/* 单人剧场共用书页的消息、输入和工具，只重排舞台与对白。 */
+.dialogue-layout[data-layout="avg"] { position: relative; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.dialogue-layout[data-layout="avg"] > :is(.dialogue-stage, .dialogue-pane) { grid-area: 1 / 1; }
+.dialogue-layout[data-layout="avg"] .dialogue-pane { pointer-events: none; background: transparent; border: 0; }
+.dialogue-layout[data-layout="avg"] :is(.dialogue-pane-toolbar, .dialogue-messages-wrap, .dialogue-zone, .dialogue-history, .dialogue-toast) { pointer-events: auto; }
+.dialogue-layout[data-layout="avg"] .dialogue-chat { display: flex; flex-direction: column; justify-content: flex-end; }
+.dialogue-layout[data-layout="avg"] .dialogue-messages-wrap { max-height: 48%; overflow: auto; margin-inline: var(--theater-inset); color: var(--theater-text); }
+.dialogue-layout[data-layout="avg"] .dialogue-messages { height: auto; min-height: clamp(4rem, 15vh, 9rem); padding: var(--nd-primitive-space-2) 0; mask-image: none; }
+.dialogue-layout[data-layout="avg"] :is(.dialogue-date,.cue-line,.dialogue-advance-meta small) { display: none; }
+.dialogue-layout[data-layout="avg"] :is(.dialogue-message,.dialogue-bubble,.cue-text) { animation: none; }
+.dialogue-layout[data-layout="avg"] .dialogue-message { width: 100%; max-width: none; margin: 0; }
+.dialogue-layout[data-layout="avg"] .dialogue-message .dialogue-bubble,
+.dialogue-layout[data-layout="avg"] .dialogue-direction { width: 100%; max-width: none; border: 0; background: none; padding: 0; color: inherit; }
+.dialogue-layout[data-layout="avg"] :is(.dialogue-story-speech,.dialogue-inline-emphasis,.cue-text,.dialogue-speaker) { color: inherit; }
+.dialogue-layout[data-layout="avg"] .dialogue-story-speech { font-weight: inherit; }
+.dialogue-layout[data-layout="avg"] .dialogue-direction .cue-text { width: 100%; font-style: normal; }
+.dialogue-layout[data-layout="avg"] .dialogue-speech { align-items: flex-end; }
+.dialogue-layout[data-layout="avg"] .dialogue-round-tools { width: fit-content; margin-left: auto; }
+.dialogue-layout[data-layout="avg"] .dialogue-messages-empty { color: var(--theater-text); }
+.dialogue-layout[data-layout="avg"] .dialogue-speaker { flex: none; }
+.dialogue-layout[data-layout="avg"] .dialogue-advance-bar { min-height: 32px; border: 0; padding: 0; color: var(--theater-text); background: transparent; }
+.dialogue-layout[data-layout="avg"] .dialogue-advance-meta { color: inherit; }
+.dialogue-layout[data-layout="avg"] .dialogue-advance-actions button { background: transparent; border-color: transparent; color: inherit; }
+.dialogue-layout[data-layout="avg"] .dialogue-chat-wrap { overflow: hidden; }
+.dialogue-layout[data-layout="avg"] .dialogue-zone { max-height: 48%; overflow: auto; padding: var(--nd-primitive-space-2) var(--theater-inset); background: transparent; border: 0; text-align: center; }
+.dialogue-layout[data-layout="avg"] .dialogue-composer { text-align: start; }
+.dialogue-layout[data-layout="avg"] .dialogue-writing { background: var(--dlg-paper); }
+.dialogue-theater-portrait { position: absolute; inset: max(7%, var(--theater-top, 3rem)) 0 0; overflow: hidden; pointer-events: none; }
+.dialogue-theater-portrait img { position: absolute; max-width: none; }
+.dialogue-stage[data-full-scene] .dialogue-theater-portrait { visibility: hidden; }
+.dialogue-document-reader { max-height: 65dvh; overflow: auto; }
+
+.dialogue-layout[data-layout="avg"] .dialogue-pane-toolbar { pointer-events: none; border: 0; background: transparent; }
+.dialogue-layout[data-layout="avg"] :is(.dialogue-pane-actions,.dialogue-pane-switches) { pointer-events: auto; color: var(--theater-text); background: var(--theater-glass); border-radius: var(--nd-semantic-radius-action); padding-inline: var(--nd-primitive-space-1); }
+.dialogue-layout[data-layout="avg"] .dialogue-pane-toolbar :is(.dialogue-pane-icon,.dialogue-role-button,.ui-control-button) { color: var(--theater-text); background: transparent; border-color: transparent; }
+.dialogue-layout[data-layout="avg"] .dialogue-pane-toolbar .ui-menu-item { color: var(--dlg-ink); }
+.dialogue-layout[data-layout="avg"] .dialogue-scene-actions { top: calc(var(--theater-top, 3rem) + var(--nd-primitive-space-2)); }
+[data-ui-theme="xiacheng"].dialogue-theater-pure { background: var(--nd-primitive-color-ink); }
+.dialogue-layout[data-layout="avg"] .dialogue-latest { pointer-events: auto; }

@@ -101,6 +101,7 @@ export interface MessageSegmentRecord {
   windowId: string;
   ordinal: number;
   kind: "speech" | "narration";
+  otherSpeaker?: string;
   dialogueMode?: "chat" | "story";
   text: string;
   startOffset: number;

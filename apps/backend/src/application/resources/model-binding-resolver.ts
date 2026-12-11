@@ -24,6 +24,13 @@ export class ModelBindingResolver {
     private readonly credentials?: CredentialResolver,
   ) {}
 
+  resolveDirector(resourceId:string,modelName:string):ResolvedModelBinding {
+    const resource=this.appStore.getResource(resourceId);
+    const config=resource.enabled && resource.kind==='model' && parseModelConfig(resource);
+    if(!config)throw new ModelBindingMissingError(resourceId,'chat_model');
+    return {capability:'chat_model',resourceId,modelName,config:this.withVerifiedRoute(config,resourceId,modelName)};
+  }
+
   resolveChat(roleId: string): ResolvedModelBinding {
     return this.resolve(roleId, "chat_model");
   }

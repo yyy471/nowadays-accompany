@@ -4,6 +4,7 @@ import type { PerfRow } from './history';
 import type { SegmentBackground } from './api-types';
 import { spriteForRow } from './window-model';
 import { shouldAdvanceFromClick } from './advance';
+import { BustImage, useFrameSize } from '../components/BustPortrait';
 import { IconButton, useMotionPolicy } from '../ui';
 import { PhotoDevelopment } from '../ui/photo-development';
 
@@ -99,6 +100,7 @@ function CrossfadeLayer({ src, alt, className, sceneAsset, onDecodeError, onRead
 
 
 export function ConversationStage({
+  theater = false,
   snapshot,
   current,
   sources,
@@ -120,6 +122,7 @@ export function ConversationStage({
   canAdvance = false,
   onAdvance,
 }: {
+  theater?: boolean;
   snapshot: PerformanceSnapshot;
   current: PerfRow | null;
   sources: StageSources;
@@ -146,6 +149,7 @@ export function ConversationStage({
   canAdvance?: boolean;
   onAdvance?: () => void;
 }) {
+  const [portraitBox, portraitSize] = useFrameSize<HTMLDivElement>(theater);
   const policy = useMotionPolicy();
   const visible = visibleScene;
   const full = visible?.mode === 'full_scene';
@@ -212,7 +216,8 @@ export function ConversationStage({
     </div>
     {backgroundSrc ? <CrossfadeLayer className="dialogue-background" src={backgroundSrc} sceneAsset={backgroundSrc} alt=""
       onReady={src => { if (src === backgroundSrc) setReadySceneAsset(src); }} /> : null}
-    {directUrl
+    {theater ? <div className="dialogue-theater-portrait" ref={portraitBox}>{characterUrl &&
+      <BustImage mode="theater" src={characterUrl} size={portraitSize} alt="角色立绘" onError={() => handleCharacterError(characterUrl)} />}</div> : directUrl
       ? <div className="dialogue-character" aria-hidden="true">
         <img key={characterFrame?.key ?? directUrl} className="layer-image active" src={directUrl} alt="角色立绘"
           decoding="sync" onError={() => handleCharacterError(directUrl)} />

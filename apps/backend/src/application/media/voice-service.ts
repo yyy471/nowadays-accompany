@@ -595,19 +595,19 @@ export class VoiceService {
         storage.business.db,
         roleId,
       ).getSegment(windowId, segmentId);
-      if (segment.kind !== "speech") {
+      if (segment.kind !== "speech" || segment.otherSpeaker) {
         throw new AppError(
           400,
           "VOICE_SEGMENT_NOT_SPEAKABLE",
-          "旁白句段不参与语音合成",
+          "仅合成本角色说出口的台词",
           { segmentId },
         );
       }
       const legacySegments = segment.coversMessage ? legacyInlineReplySegments(segment.text, segment.dialogueMode) : null;
-      if (legacySegments?.every(piece => piece.kind === "narration")) {
+      if (legacySegments?.every(piece => piece.kind === "narration" || piece.otherSpeaker)) {
         throw new AppError(400, "VOICE_SEGMENT_NOT_SPEAKABLE", "旁白句段不参与语音合成", { segmentId });
       }
-      const spoken = legacySegments?.filter(piece => piece.kind === "speech").map(piece => piece.text).join(" ");
+      const spoken = legacySegments?.filter(piece => piece.kind === "speech" && !piece.otherSpeaker).map(piece => piece.text).join(" ");
       const segmentText = cleanSpeechTextForTts(spoken ?? segment.text);
       if (segmentText.length === 0) {
         throw new AppError(400, "VOICE_SEGMENT_EMPTY", "句段没有可合成文字", {

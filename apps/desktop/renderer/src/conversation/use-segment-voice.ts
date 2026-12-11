@@ -176,7 +176,7 @@ export function useSegmentVoice({ roleId, windowId, onToast }: { roleId: string;
 
   const prefetch = useCallback((rows: PerfRow[]) => {
     for (const row of rows) {
-      if (row.role !== 'assistant' || row.format || !row.segmentId || row.action || !row.text) continue;
+      if (row.role !== 'assistant' || row.otherSpeaker || row.format || !row.segmentId || row.action || !row.text) continue;
       void ensureAudio(row);
     }
   }, [ensureAudio]);
@@ -200,7 +200,7 @@ export function useSegmentVoice({ roleId, windowId, onToast }: { roleId: string;
   }, [cancelPending]);
 
   const play = useCallback((row: PerfRow, automatic = false) => {
-    if (row.role !== 'assistant' || row.format || !row.segmentId || row.action || !row.text) return;
+    if (row.role !== 'assistant' || row.otherSpeaker || row.format || !row.segmentId || row.action || !row.text) return;
     cancelPending();
     const token = playToken.current;
     const notifyCurrent = (message: string) => { if (playToken.current === token) notify(message); };

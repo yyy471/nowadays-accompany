@@ -376,7 +376,7 @@ test("segment speech synthesizes speech and rejects narration", async () => {
   const fake = await startFakeTts();
   const fixture = createFixture([
     [
-      { type: "text_delta", text: "你好呀。\n（她挥手）" },
+      { type: "text_delta", text: "阿澄：“你好呀。”\n（她挥手）\n店员：「两位里面请。」\n她把写着“明天见”的便条压在杯底。" },
       { type: "completed", stopReason: "stop" },
     ],
   ]);
@@ -432,6 +432,17 @@ test("segment speech synthesizes speech and rejects narration", async () => {
       error: { code: string };
     };
     assert.equal(narrationError.error.code, "VOICE_SEGMENT_NOT_SPEAKABLE");
+    const other = detail.segments.find(s => s.otherSpeaker === "店员");
+    const paper = detail.segments.find(s => s.text.includes("便条"));
+    assert.equal(other?.text, "两位里面请。");
+    assert.equal(paper?.kind, "narration");
+    for (const part of [other, paper]) {
+      const response = await configFetch(
+        `${base}/windows/${fixture.windowId}/segments/${part!.segmentId}/speech`, { method: "POST" },
+      );
+      assert.equal(response.status, 400);
+      assert.equal(((await response.json()) as { error: {code: string} }).error.code, "VOICE_SEGMENT_NOT_SPEAKABLE");
+    }
     assert.equal(fake.requests.length, 1);
 
     const missing = await configFetch(

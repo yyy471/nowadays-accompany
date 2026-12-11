@@ -23,6 +23,7 @@ export interface PerfRow {
   text: string;
   format?: 'markdown' | 'literal';
   wholeStorySpeech?: boolean;
+  otherSpeaker?: string;
   action: string;
   actionVisible: boolean;
   sprite: string | null;

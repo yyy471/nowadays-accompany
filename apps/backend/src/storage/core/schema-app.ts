@@ -7,11 +7,13 @@ import {
   type RequiredIndex,
 } from "./schema-verify.js";
 
-export const APP_SCHEMA_VERSION = 19;
+export const APP_SCHEMA_VERSION = 20;
+const APP_V20_SQL = `CREATE TABLE IF NOT EXISTS group_rooms (roomId TEXT PRIMARY KEY, name TEXT NOT NULL, createdAt TEXT NOT NULL, directorResourceId TEXT REFERENCES resources(resource_id) ON DELETE SET NULL, directorModelName TEXT)`;
 
 export const APP_TABLES = [
   "roles",
   "resources",
+  "group_rooms",
   "builtin_resource_seeds",
   "engineering_settings",
   "resource_deletions",
@@ -401,7 +403,7 @@ export function openAppDatabase(dbPath: string): OpenedDatabase {
       APP_V10_SQL +
       APP_V11_SQL +
       APP_V12_SQL +
-      APP_V13_SQL + APP_V14_SQL + APP_V15_SQL + APP_V17_SQL + APP_V18_SQL + APP_V19_SQL,
+      APP_V13_SQL + APP_V14_SQL + APP_V15_SQL + APP_V17_SQL + APP_V18_SQL + APP_V19_SQL + ';' + APP_V20_SQL,
     {
       1: (db) => db.exec(APP_V2_SQL),
       2: (db) => db.exec(APP_V3_SQL),
@@ -421,6 +423,7 @@ export function openAppDatabase(dbPath: string): OpenedDatabase {
       16: (db) => db.exec(APP_V17_SQL),
       17: (db) => db.exec(APP_V18_SQL),
       18: (db) => db.exec(APP_V19_SQL),
+      19: (db) => db.exec(APP_V20_SQL),
     },
     APP_TABLES,
     APP_INDEXES,

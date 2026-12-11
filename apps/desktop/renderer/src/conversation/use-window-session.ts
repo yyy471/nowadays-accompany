@@ -48,6 +48,7 @@ export function useWindowSession({
   onEvent,
   stageFrameGate,
   resolveSprite,
+  preparePortrait,
   resolveBackground
 }: {
   roleId: string;
@@ -56,6 +57,7 @@ export function useWindowSession({
   /** DL-206：与舞台预览共享的解码门；首句/推进前用它做短时有界等待。 */
   stageFrameGate?: StageFrameGate;
   /** 差分素材编号解析为图片地址；与舞台立绘使用同一解析。 */
+  preparePortrait?: (assetId: string) => Promise<unknown> | undefined;
   resolveSprite?: (assetId: string) => string;
   resolveBackground?: (background: SegmentBackground) => readonly string[];
 }) {
@@ -82,6 +84,8 @@ export function useWindowSession({
   roleRef.current = roleId;
 
   // DL-206：揭示闸与舞台共享同一解码门/缓存；在首句、终态直出与手动推进前短暂等待。
+  const preparePortraitRef = useRef(preparePortrait);
+  preparePortraitRef.current = preparePortrait;
   const resolveSpriteRef = useRef(resolveSprite);
   resolveSpriteRef.current = resolveSprite;
   const resolveBackgroundRef = useRef(resolveBackground);
@@ -97,6 +101,7 @@ export function useWindowSession({
   if (revealBridge === null) {
     revealBridge = createStageRevealBridge({
       gate: stageGate,
+      preparePortrait: asset => preparePortraitRef.current?.(asset),
       resolveSprite: assetId => resolveSpriteRef.current?.(assetId) ?? '',
       resolveBackground: background => resolveBackgroundRef.current?.(background) ?? []
     });

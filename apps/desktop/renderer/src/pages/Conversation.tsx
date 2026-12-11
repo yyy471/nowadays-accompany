@@ -1,9 +1,11 @@
+import { portraitMetrics } from '../components/BustPortrait';
 import { PaperSkeleton } from '../components/PaperSkeleton';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { api } from '../api';
 import { errorText } from '../lib/error-text';
 import type { NowadaysStageCardSet, Outfit, RoleDetail, RoleListItem } from '../types';
+import { RoomPage } from '../conversation/RoomPage';
 import { appearanceAssetUrl } from '../types';
 import { Button, CancelButton, ControlButton, DropdownMenu, Field, Icon, IconButton, Modal, Textarea, UiThemeScope, readMotionTime, readMotionValue, useMotionPolicy } from '../ui';
 import { useThemePreset } from '../ui/presets';
@@ -24,6 +26,7 @@ import { pickCancelableTask, taskCancelLabel, taskCancelNotice, taskCancelTitle,
 import { ConversationStage, type StageSources } from '../conversation/ConversationStage';
 import { StageFrameGate, stageFrameTargets, useStageFrame } from '../conversation/stage-frame';
 import { selectStageBackground, stageBackgroundTargets, type FrozenStageBackground } from '../conversation/stage-background';
+import { ReplyContent } from '../conversation/ReplyContent';
 import { PhoneChat } from '../conversation/PhoneChat';
 import { ChatPane, type DialogueLocation } from '../conversation/ChatPane';
 import { HistoryPanel } from '../conversation/HistoryPanel';
@@ -39,12 +42,7 @@ const categoryScenes: Record<SegmentBackground['category'], string> = {
   indoor: indoorScene, street: streetScene, outdoor: outdoorScene, cafe: cafeScene, neutral: neutralScene,
 };
 
-function readPreference(name: string): boolean {
-  try { return localStorage.getItem(`nowadays-dialogue-${name}`) === '1'; } catch { return false; }
-}
-function savePreference(name: string, value: boolean): void {
-  try { localStorage.setItem(`nowadays-dialogue-${name}`, value ? '1' : '0'); } catch { /* 本地偏好失效时忽略 */ }
-}
+import {readPreference, savePreference} from '../conversation/dialogue-preference';
 
 function windowLabel(windowItem: { kind: string; source: string }, index: number): string {
   if (windowItem.kind === 'main') return '主对话';
@@ -54,7 +52,15 @@ function windowLabel(windowItem: { kind: string; source: string }, index: number
 
 type RoleTaskItem = CancelableTask & TaskReplyProjection;
 
-export function ConversationPage({
+export function ConversationPage(props: Omit<React.ComponentProps<typeof DirectConversation>, 'onOpenRooms'>) {
+  const [inRooms,setInRooms]=useState(false);
+  useEffect(()=>{ if(props.initialTarget) setInRooms(false); },[props.initialTarget]);
+  if(inRooms) return <RoomPage roles={props.roles} onBack={()=>setInRooms(false)}/>;
+  return <DirectConversation {...props} onOpenRooms={()=>setInRooms(true)}/>;
+}
+
+function DirectConversation({
+  onOpenRooms,
   roles,
   currentId,
   currentOutfit,
@@ -82,6 +88,7 @@ export function ConversationPage({
   onReturnDesk,
 }: {
   roles: RoleListItem[];
+  onOpenRooms: () => void;
   currentId: string;
   currentOutfit: Outfit | null;
   outfits: Outfit[];
@@ -159,6 +166,9 @@ export function ConversationPage({
   const [sceneStateOpen, setSceneStateOpen] = useState(false);
   const [windowSettingsBusy, setWindowSettingsBusy] = useState(false);
   const [settingsError, setSettingsError] = useState('');
+  const [theater, setTheater] = useState(() => readPreference('avg'));
+  const [documentRow, setDocumentRow] = useState<PerfRow | null>(null);
+  const [reading, setReading] = useState<{ id: number; content: string; offset: number } | null>(null);
   const [voiceAuto, setVoiceAuto] = useState(() => readPreference('voice'));
   const [sceneAuto, setSceneAuto] = useState(() => readPreference('scene'));
   const [task, setTask] = useState<CancelableTask | null>(null);
@@ -249,6 +259,7 @@ export function ConversationPage({
     preferredWindowId: initialTarget?.roleId === currentId ? initialTarget.windowId : rememberedWindowId ?? role?.defaultWindowId ?? null,
     onEvent: (snapshot, event) => handleEventRef.current(snapshot, event),
     stageFrameGate: stageGate,
+    preparePortrait: asset => theater ? portraitMetrics(appearanceAssetUrl(currentId, asset)) : undefined,
     resolveSprite: assetId => appearanceAssetUrl(currentId, assetId),
     resolveBackground
   });
@@ -434,6 +445,8 @@ export function ConversationPage({
     setHasNew(false);
     setHistoryLock(false);
     setHistoryOpen(false);
+    setDocumentRow(null);
+    setReading(null);
     setPhoneOpen(false);
     setPhoneTarget(null);
     historyLocationRequest.current += 1;
@@ -459,7 +472,7 @@ export function ConversationPage({
   }, [currentId, session.windowId]);
 
   // 舞台只跟随实时演出；回看或历史定位期间冻结在离开实时位置时的句段。
-  const stageLive = follow && !historyLock && !historyOpen && !phoneOpen;
+  const stageLive = follow && !historyLock && !historyOpen && !phoneOpen && !expandedScene && !documentRow;
   useLayoutEffect(() => {
     if (stageLive) frozenStageRow.current = snapshot?.current ?? null;
   }, [stageLive, snapshot?.current]);
@@ -508,14 +521,19 @@ export function ConversationPage({
     } else if (event.reason === 'segment') {
       const row = event.row;
       setLiveRowId(row?.id ?? null);
-      if (row?.action) {
+      const content = row?.text || row?.action || '';
+      setReading(theater && row && !row.format && content && !reducedRef.current
+        ? { id: row.id, content, offset: 0 } : null);
+      if (row?.otherSpeaker) {
+        voice.cancelPending();
+      } else if (row?.action) {
         voice.cancelPending();
         if (!reducedRef.current) {
           setCue(true);
           if (cueTimer.current) window.clearTimeout(cueTimer.current);
           cueTimer.current = window.setTimeout(() => setCue(false), readMotionTime(pageRef.current, '--nd-semantic-motion-scene', 900));
         }
-      } else if (row?.text && voiceAutoRef.current && followRef.current && !historyOpenRef.current) {
+      } else if (row?.text && voiceAutoRef.current && followRef.current && stageLive) {
         voice.play(row, true);
       }
       if (!followRef.current) setHasNew(true);
@@ -554,6 +572,7 @@ export function ConversationPage({
           .filter(row => row.messageId === touched).map(row => row.id));
         if ((voice.playingId !== null && rowIds.has(voice.playingId))
           || (voice.pendingId !== null && rowIds.has(voice.pendingId))) voice.stop();
+        setDocumentRow(row => row?.messageId === touched ? null : row);
         if (liveRowId !== null && rowIds.has(liveRowId)) {
           setLiveRowId(null);
           setCue(false);
@@ -613,9 +632,9 @@ export function ConversationPage({
   }, [attireScope, session.windowId, loadSceneState, sceneStateRevision, currentOutfit?.outfitId]);
   const attire = windowAttire?.scope === attireScope ? windowAttire.attire : undefined;
   const windowOutfit = outfits.find(outfit => outfit.outfitId === attire?.baseOutfitId);
-  const focusedStageRow = stageRow
+  const focusedStageRow = stageLive && stageRow
     ? snapshot?.messages.find(row => row.id === stageRow.id) ?? stageRow
-    : null;
+    : stageRow;
   const idleOutfit = stageLive && snapshot?.activeId == null && attire?.state === 'intact' &&
     focusedStageRow?.messageId === windowAttire?.lastMessageId &&
     focusedStageRow?.id === snapshot?.messages.at(-1)?.id ? windowOutfit : undefined;
@@ -662,7 +681,7 @@ export function ConversationPage({
       assetId => appearanceAssetUrl(currentId, assetId)),
     [currentId, snapshot?.messages, snapshot?.upcoming, visibleStageRow]
   );
-  const stageFrameScope = `${currentId}:${session.windowId ?? ''}:${stageOutfit?.outfitId ?? ''}`;
+  const stageFrameScope = JSON.stringify([currentId, session.windowId]);
   const stageCharacterFrame = useStageFrame({
     scope: stageFrameScope,
     live: stageLive,
@@ -697,6 +716,22 @@ export function ConversationPage({
   useLayoutEffect(() => {
     if (!waitingStageFrame && snapshot?.windowId) primedStage.current = stageWindow;
   }, [snapshot?.windowId, stageWindow, waitingStageFrame]);
+
+  useLayoutEffect(() => {
+    const layout = pageRef.current?.querySelector<HTMLElement>('.dialogue-layout');
+    if (!theater || !layout) return;
+    const toolbar = layout.querySelector<HTMLElement>('.dialogue-pane-toolbar');
+    const stage = layout.querySelector<HTMLElement>('.dialogue-stage');
+    if (!stage || !toolbar) return;
+    const measure = () => {
+      const bounds = stage.getBoundingClientRect();
+      layout.style.setProperty('--theater-top', Math.max(0, toolbar.getBoundingClientRect().bottom - bounds.top) + 'px');
+    };
+    const observer = new ResizeObserver(measure);
+    for (const node of [toolbar, stage]) observer.observe(node);
+    measure();
+    return () => observer.disconnect();
+  }, [theater, snapshot?.loading, snapshot?.windowId, currentId, snapshot?.loadError]);
 
   const send = (
     text: string,
@@ -783,10 +818,49 @@ export function ConversationPage({
     setWindowSettingsBusy(false);
   };
 
+  const readingText = snapshot?.current?.text || snapshot?.current?.action || '';
+  const revealing = !!reading && reading.id === snapshot?.current?.id && reading.content === readingText
+    && reading.offset < readingText.length && !motion.reduced;
+  useEffect(() => {
+    if (motion.reduced) setReading(null);
+    if (!revealing || !stageLive || performanceOpen) return;
+    const timer = window.setInterval(() => setReading(value => {
+      if (!value || value.offset >= value.content.length) return null;
+      const next = value.content.codePointAt(value.offset) ?? 0;
+      return { ...value, offset: value.offset + (next > 0xffff ? 2 : 1) };
+    }), 24);
+    return () => window.clearInterval(timer);
+  }, [revealing, stageLive, performanceOpen, motion.reduced]);
+  const readRows = useRef(new Map<number, string>());
+  useLayoutEffect(() => { readRows.current.clear(); }, [currentId, session.windowId]);
+  const readingIndex = theater && location && !follow
+    ? snapshot?.messages.findIndex(row => row.id === location.rowId) ?? -1 : -1;
+  const readingRow = readingIndex >= 0 ? snapshot?.messages[readingIndex] : snapshot?.current;
+  const rowContent = (row: PerfRow) => JSON.stringify([row.messageId, row.segmentId, row.text, row.action, row.attachments?.map(item => item.attachmentId)]);
+  useEffect(() => {
+    if (readingRow && !historyOpen && !phoneOpen && !expanded && !documentRow &&
+      (!revealing || readingRow.id !== reading?.id)) readRows.current.set(readingRow.id, rowContent(readingRow));
+  }, [readingRow, revealing, reading?.id, historyOpen, phoneOpen, expanded, documentRow]);
+  const nextReadRow = readingIndex >= 0 ? snapshot?.messages[readingIndex + 1] : undefined;
+  const moveReading = (row: PerfRow) => setLocation({ rowId: row.id, sequence: ++locationSequence.current, fromHistory: false });
+  const skipRead = () => {
+    if (!snapshot || readingIndex < 0) return;
+    let target = readingIndex;
+    for (let i = target + 1; i < snapshot.messages.length; i++) {
+      const row = snapshot.messages[i];
+      if (readRows.current.get(row.id) !== rowContent(row)) break;
+      target = i;
+    }
+    if (target > readingIndex) moveReading(snapshot.messages[target]);
+  };
   const advance = () => {
+    if (historyOpen || phoneOpen || expandedScene || documentRow) return;
+    if (theater && nextReadRow) { moveReading(nextReadRow); return; }
+    if (revealing) { setReading(null); return; }
     setHistoryLock(false);
     setFollow(true);
     setHasNew(false);
+    setLocation(null);
     setScenePreview(null);
     session.advance();
   };
@@ -796,6 +870,7 @@ export function ConversationPage({
     setFollow(true);
     setHasNew(false);
     setScenePreview(null);
+    setReading(null);
     session.advanceAll();
   };
 
@@ -931,7 +1006,7 @@ export function ConversationPage({
     advance: () => {},
   });
   keyAdvanceState.current = {
-    canAdvance: Boolean(snapshot?.canAdvance && !snapshot?.awaiting),
+    canAdvance: !!nextReadRow || revealing || Boolean(snapshot?.canAdvance && !snapshot?.awaiting),
     blocked: historyOpen || expanded !== null || cancelOpen || performanceOpen || sceneStateOpen || regenerateModal !== null,
     advance,
   };
@@ -998,8 +1073,8 @@ export function ConversationPage({
   return <UiThemeScope theme="xiacheng" motion={motion.reduced ? 'reduced' : 'full'} className="dialogue-host">
     <div ref={pageRef} className="dialogue-page" data-theme={night ? 'night' : 'day'} data-motion={motion.reduced ? 'reduced' : 'full'}>
       {heading}
-      <div className="dialogue-layout">
-        <ConversationStage snapshot={snapshot} current={visibleStageRow} sources={sources}
+      <div className="dialogue-layout" data-layout={theater ? 'avg' : 'split'}>
+        <ConversationStage theater={theater} snapshot={snapshot} current={visibleStageRow} sources={sources}
           visibleScene={visibleScene} live={stageLive} cue={cue} characterFrame={stageCharacterFrame}
           locationBackground={stageBackground ? {
             category: stageBackground.category,
@@ -1012,7 +1087,7 @@ export function ConversationPage({
           waitingText={appearanceLoading ? '正在读取外观…' : `${roleName} 正在换装，即将赶来…`}
           notice={appearanceNotice}
           onDismiss={dismissScene} onExpand={resizeScene} sceneExpanded={expanded !== null}
-          canAdvance={Boolean(snapshot.canAdvance && !snapshot.awaiting)} onAdvance={advance}
+          canAdvance={!historyOpen && !phoneOpen && !expanded && !documentRow && (!!nextReadRow || revealing || Boolean(snapshot.canAdvance && !snapshot.awaiting))} onAdvance={advance}
           regenerating={!!visibleScene && (!!snapshot?.sceneRequests.has(visibleScene.messageId)
             || !!snapshot?.scenes.some(s => s.messageId === visibleScene.messageId && s.status === 'generating'))}
           sceneFailure={sceneState?.error?.reason} />
@@ -1021,6 +1096,7 @@ export function ConversationPage({
           <div className="dialogue-pane-switches">
           {onReturnDesk && <ControlButton className="dialogue-role-button" onClick={onReturnDesk}><Icon name="chev-left" size={15}/><span>回到刚才的台面</span></ControlButton>}
           {onReturnFeed && <ControlButton className="dialogue-role-button" onClick={onReturnFeed}><Icon name="chev-left" size={15}/><span>返回动态</span></ControlButton>}
+          <ControlButton onClick={onOpenRooms}>群聊房间</ControlButton>
           {roles.length > 1 ? <div className="dialogue-role-switch">
             <DropdownMenu label="换一位" triggerAriaLabel={`换一位，当前${roleName}`} selectedPage={currentId}
               triggerIcon="person" triggerClassName="dialogue-role-button" boundaryRef={paneRef}
@@ -1054,7 +1130,8 @@ export function ConversationPage({
             {snapshot.loading && snapshot.messages.length === 0
               ? <div className="dialogue-chat-loading">{readWindows.current.has(readKey)
                   ? <span role="status">正在读取消息…</span> : <PaperSkeleton label="正在读取消息…"/>}</div>
-              : <ChatPane key={`${currentId}:${session.windowId}`} snapshot={snapshot} pendingVoiceId={voice.pendingId} playingId={voice.playingId} follow={follow} hasNew={hasNew}
+              : <ChatPane key={`${currentId}:${session.windowId}`} snapshot={snapshot} theater={theater} theaterRowId={readingRow?.id} onReplayNext={nextReadRow ? advance : undefined}
+                  onSkipRead={nextReadRow && readRows.current.get(nextReadRow.id) === rowContent(nextReadRow) ? skipRead : undefined} reveal={revealing ? reading : null} onDocument={row => { voice.cancelPending(); setDocumentRow(row); }} pendingVoiceId={voice.pendingId} playingId={voice.playingId} follow={follow} hasNew={hasNew}
                   initialDraft={drafts.current.get(`${currentId}:${session.windowId}`) ?? ''}
                   onDraftChange={value => {
                     const key = `${currentId}:${session.windowId}`;
@@ -1071,7 +1148,7 @@ export function ConversationPage({
                   liveRowId={liveRowId} location={location} dateNotice={dateNotice} requestDraftFocus={requestDraftFocus}
                   awaitingReplyIds={awaitingReplyIds} replyTarget={replyTarget} onReplyTarget={chooseReplyTarget}
                   onDraftFocusHandled={() => setRequestDraftFocus(0)}
-                  onScrollFollow={next => { setLocation(null); setFollow(next); if (next) { setHasNew(false); setHistoryLock(false); } }}
+                  onScrollFollow={(next, rowId) => { setLocation(!next && rowId != null ? { rowId, sequence: ++locationSequence.current, fromHistory: false, scrollAnchor: true } : null); setFollow(next); if (next) { setHasNew(false); setHistoryLock(false); } }}
                   onLatest={onLatest} onSend={send} onLocateMessage={messageId => void locateMessage(messageId)} onStoryContinue={() => session.storyContinue()} onTyping={session.noteTyping} onLoadOlder={() => void session.loadOlder()} onAdvance={advance} onAdvanceAll={advanceAll}
                   waitReason={snapshot.waitReason}
                   roleStopped={roleActivity?.state === 'stopped'}
@@ -1102,7 +1179,7 @@ export function ConversationPage({
                   activeSceneMessageId={visibleScene?.messageId ?? null}
                   precheckingSceneIds={precheckingScenes} />}
           </div>
-          <HistoryPanel open={historyOpen} feedback={historyOpen ? feedback : null} messages={snapshot.historyMessages}
+          <HistoryPanel onSpeaker={theater ? row => voice.play(row) : undefined} open={historyOpen} feedback={historyOpen ? feedback : null} messages={snapshot.historyMessages}
             roleName={roleName} story={snapshot.dialogueMode === 'story'}
             loading={snapshot.historyLoading} locating={locatingHistory} complete={snapshot.historyComplete} error={snapshot.historyError}
             openerRef={historyButton}
@@ -1120,11 +1197,14 @@ export function ConversationPage({
       onTyping={session.noteTyping} onClose={() => { setPhoneTarget(null); setPhoneOpen(false); }} onOlder={() => void session.loadPhoneHistory()} onRetry={() => { session.retryFailedReply(); }}
       onSend={(text, attachments, references) => session.send(text, undefined, null, attachments, references, 'phone')} />
     <Modal open={expanded !== null} animate={false} title={<span className="sr-only">过场图</span>}
-      className="dialogue-scene-expanded" backdropClassName="dialogue-scene-overlay"
+      className="dialogue-scene-expanded" backdropClassName={theater ? "dialogue-scene-overlay dialogue-theater-pure" : "dialogue-scene-overlay"}
       onClose={() => resizeScene(null)}>
-      {expanded?.image.assetUrl && <img className="dialogue-scene-expanded-art" src={expanded.image.assetUrl} alt="过场图原画" />}
+      {expanded?.image.assetUrl && <img className="dialogue-scene-expanded-art" onClick={theater ? () => resizeScene(null) : undefined} src={expanded.image.assetUrl} alt="过场图原画" />}
     </Modal>
 
+    <Modal open={documentRow !== null} title="阅读文档" onClose={() => setDocumentRow(null)}>
+      {documentRow && <div className="dialogue-document-reader"><ReplyContent row={documentRow} /></div>}
+    </Modal>
     <Modal open={cancelOpen} title={taskCancelLabel(task) || '取消任务'} onClose={() => setCancelOpen(false)} description={task ? taskCancelTitle(task) : ''}>
       <div className="dialogue-cancel-task">
         <p>取消会结束当前任务并保留已保存的进度笔记和工具结果，如需继续请重新提出请求。</p>
@@ -1137,6 +1217,10 @@ export function ConversationPage({
 
     <Modal open={performanceOpen} title="演出设置" onClose={() => setPerformanceOpen(false)}>
       <div className="dialogue-settings-options">
+        <label className="dialogue-option"><span>现场布局</span><select aria-label="现场布局" value={theater ? 'avg' : 'split'}
+          onChange={event => { const next = event.target.value === 'avg'; setTheater(next); savePreference('avg', next); }}>
+          <option value="split">书页对白</option><option value="avg">传统 AVG 剧场</option>
+        </select></label>
         <DialoguePresetSettings
           open={performanceOpen}
           roleId={currentId}

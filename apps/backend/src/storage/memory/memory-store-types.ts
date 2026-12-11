@@ -40,7 +40,7 @@ export function claimSearchText(claim: MemoryClaimRecord): string {
   const origin = claim.sourceSender === "assistant" ? "，据角色当时的发言" :
     claim.sourceSender === "user" ? "，据用户当时的发言" :
     claim.sourceKind === "tool_result" ? "，据工具回执" :
-    claim.sourceKind === "role_exchange" ? "，据角色间发言" : "";
+    claim.sourceKind === "role_exchange" ? "，据角色间发言" : claim.sourceKind === "group_turn" ? "，据本人在群聊现场听到的发言" : "";
   return `${claimLabels[claim.kind]}（${claim.sourceAt}${origin}） ${claim.quoteContext ?? claim.text}${scope}`;
 }
 
@@ -640,6 +640,11 @@ export function loadEvidenceContent(
   row: EvidenceContentSource,
   options?: { activeReferencesOnly?: boolean },
 ): string {
+  if (row.source_kind === "group_turn") {
+    const turn = db.prepare("SELECT roomName,speakerName,content FROM group_turn_mirrors WHERE turnId=?").get(row.source_id) as
+      { roomName: string; speakerName: string; content: string } | undefined;
+    return turn ? `[群聊·${turn.roomName}] ${turn.speakerName}：${turn.content}` : "";
+  }
   if (row.source_kind === "role_exchange") {
     const turn = db.prepare(`SELECT t.sessionId, t.turnIndex, t.speakerRoleId, t.speakerName, t.createdAt, t.content,
         s.topic, s.initiatorName, s.targetName, s.initiatorRoleId, s.targetRoleId

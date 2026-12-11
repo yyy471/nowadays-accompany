@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import { legacySpeakerCorrections } from "../../domain/message-segments.js";
 import {
   createDefaultRoleDialoguePresetConfig,
   readWindowDialoguePreset,
@@ -152,6 +153,20 @@ const BUSINESS_V29_SQL = `DROP INDEX idx_evidence_source;
     ALTER TABLE evidence_records DROP COLUMN previous_kind;
     CREATE UNIQUE INDEX idx_evidence_source ON evidence_records(role_id, source_kind, source_id);
     ${EXCHANGE_SOURCE_SQL}`;
+
+const BUSINESS_V50_SQL = `DROP INDEX idx_evidence_source;
+  ALTER TABLE evidence_records RENAME COLUMN source_kind TO previous_kind;
+  ALTER TABLE evidence_records ADD COLUMN source_kind TEXT NOT NULL DEFAULT 'message'
+    CHECK(source_kind IN ('message','tool_result','role_exchange','group_turn'));
+  UPDATE evidence_records SET source_kind=previous_kind;
+  ALTER TABLE evidence_records DROP COLUMN previous_kind;
+  CREATE UNIQUE INDEX idx_evidence_source ON evidence_records(role_id, source_kind, source_id);
+  CREATE TABLE IF NOT EXISTS group_turn_mirrors(turnId TEXT PRIMARY KEY, roomId TEXT NOT NULL, roomName TEXT NOT NULL,
+    revision INTEGER NOT NULL, seq INTEGER NOT NULL, speakerRoleId TEXT, speakerName TEXT NOT NULL, content TEXT NOT NULL, occurredAt TEXT NOT NULL);
+  ALTER TABLE executions ADD COLUMN room_id TEXT;
+  ALTER TABLE executions ADD COLUMN room_turn_id TEXT;
+  ALTER TABLE executions ADD COLUMN room_turn_revision INTEGER;
+  ALTER TABLE executions ADD COLUMN room_result_json TEXT;`;
 
 const BUSINESS_V30_SQL = `
 CREATE TABLE IF NOT EXISTS engineering_jobs (
@@ -855,6 +870,37 @@ function migrateBusinessV49(db: Database.Database): void {
   addColumnIfMissing(db, "message_segments", "background_json", SEGMENT_BACKGROUND_COLUMN);
 }
 
+const BUSINESS_V51_SQL = "ALTER TABLE message_segments ADD COLUMN other_speaker TEXT;";
+
+function migrateBusinessV51(db: Database.Database): void {
+  addColumnIfMissing(db, "message_segments", "other_speaker", "TEXT");
+  const messages = db.prepare(`
+    SELECT m.rowid AS id, m.message_id, m.content, r.display_name, COALESCE(e.dialogue_mode, 'chat') AS mode
+    FROM messages m JOIN windows w USING (window_id) JOIN roles r ON r.role_id=w.role_id
+    LEFT JOIN executions e ON e.execution_id=m.execution_id
+    WHERE m.rowid>? AND m.sender='assistant' AND m.channel='scene' AND m.content GLOB '*[“「『]*'
+    ORDER BY m.rowid LIMIT 100`);
+  const segments = db.prepare(`SELECT segment_id, kind, start_offset AS startOffset, end_offset AS endOffset
+    FROM message_segments WHERE message_id=? ORDER BY ordinal`);
+  const update = db.prepare("UPDATE message_segments SET kind=?, other_speaker=?, voice_emotion=NULL WHERE segment_id=?");
+  let position = 0;
+  for (;;) {
+    const batch = messages.all(position) as Array<{
+      id: number; message_id: string; content: string; display_name: string; mode: "story" | "chat";
+    }>;
+    if (!batch.length) break;
+    for (const message of batch) {
+      const rows = segments.all(message.message_id) as Array<{
+        segment_id: string; kind: "speech" | "narration"; startOffset: number; endOffset: number;
+      }>;
+      for (const change of legacySpeakerCorrections(message.content, message.mode, message.display_name, rows)) {
+        update.run(change.kind, change.otherSpeaker ?? null, rows[change.index]!.segment_id);
+      }
+      position = message.id;
+    }
+  }
+}
+
 const BUSINESS_V45_SQL =
   "ALTER TABLE messages ADD COLUMN is_opening INTEGER NOT NULL DEFAULT 0 CHECK (is_opening IN (0, 1));";
 
@@ -872,7 +918,7 @@ export function openBusinessDatabase(
   return openVersionedDatabase(
     dbPath,
     BUSINESS_SCHEMA_VERSION,
-    BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL + BUSINESS_V34_SQL + BUSINESS_V35_SQL + BUSINESS_V36_SQL + BUSINESS_V37_STREAM_SQL + BUSINESS_V38_SQL + BUSINESS_V39_SQL + BUSINESS_V40_SQL + BUSINESS_V41_SQL + BUSINESS_V42_SQL + BUSINESS_V43_SQL + BUSINESS_V44_SQL + BUSINESS_V45_SQL + BUSINESS_V46_SQL + BUSINESS_V47_SQL + BUSINESS_V48_SQL + BUSINESS_V49_SQL,
+    BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL + BUSINESS_V34_SQL + BUSINESS_V35_SQL + BUSINESS_V36_SQL + BUSINESS_V37_STREAM_SQL + BUSINESS_V38_SQL + BUSINESS_V39_SQL + BUSINESS_V40_SQL + BUSINESS_V41_SQL + BUSINESS_V42_SQL + BUSINESS_V43_SQL + BUSINESS_V44_SQL + BUSINESS_V45_SQL + BUSINESS_V46_SQL + BUSINESS_V47_SQL + BUSINESS_V48_SQL + BUSINESS_V49_SQL + BUSINESS_V50_SQL + BUSINESS_V51_SQL,
     {
       1: (db) => {
         db.exec(BUSINESS_V2_SQL);
@@ -959,6 +1005,8 @@ export function openBusinessDatabase(
       46: (db) => db.exec(BUSINESS_V47_SQL),
       47: migrateBusinessV48,
       48: migrateBusinessV49,
+      49: (db) => { if (!db.prepare("SELECT 1 FROM pragma_table_info('executions') WHERE name='room_turn_id'").get()) db.exec(BUSINESS_V50_SQL); },
+      50: migrateBusinessV51,
     },
     BUSINESS_TABLES,
     BUSINESS_INDEXES,

@@ -51,6 +51,7 @@ export function createStageRevealBridge(options: {
   gate: StageFrameGate;
   resolveSprite: (assetId: string) => string;
   resolveBackground?: (background: SegmentBackground) => readonly string[];
+  preparePortrait?: (assetId: string) => Promise<unknown> | undefined;
   timeoutMs?: number;
   /** 测试注入；缺省使用真实有界解码。 */
   decode?: (gate: StageFrameGate, url: string, timeoutMs: number) => Promise<boolean>;
@@ -73,23 +74,38 @@ export function createStageRevealBridge(options: {
 
   return {
     request(input) {
-      if (activeKey === input.key) return;
+      const targets = frameUrls(input);
+      const key = JSON.stringify([input.key, input.row?.segmentId, input.row?.outfitId, targets]);
+      if (activeKey === key) return;
       // 新请求先作废任何在途目标；同步放行时旧 Promise 也不能再提交。
       const token = ++sequence;
-      activeKey = input.key;
+      activeKey = key;
       activeToken = token;
-      const urls = frameUrls(input).filter(url => !options.gate.isReady(url) && !options.gate.hasFailed(url));
-      if (urls.length === 0) {
+      const urls = targets.filter(url => !options.gate.isReady(url) && !options.gate.hasFailed(url));
+      const portraits = new Set([input.row?.homeAssetId, spriteForRow([...input.rows], input.row)]);
+      const measurements = [...portraits].flatMap(asset => {
+        const job = asset && options.preparePortrait?.(asset);
+        return job ? [job.catch(() => undefined)] : [];
+      });
+      if (urls.length === 0 && !measurements.length) {
         activeKey = null;
         input.run();
         return;
       }
       const epoch = options.gate.currentEpoch();
-      void Promise.all(urls.map(async url => {
+      const frames = urls.map(async url => {
         const ok = await decode(options.gate, url, timeoutMs);
         // 门由别处持有在途解码时，超时/坏图要显式落账，避免其迟到成功在揭示后补播切换。
         if (!ok && options.gate.currentEpoch() === epoch) options.gate.settle(epoch, url, false);
-      })).then(() => {
+      });
+      // 解码与轮廓测量同时启动，共享当前句的截止时间。
+      let deadline: ReturnType<typeof setTimeout> | undefined;
+      const framing = measurements.length ? Promise.race([
+        Promise.all(measurements),
+        new Promise<void>(resolve => { deadline = setTimeout(resolve, timeoutMs); })
+      ]) : undefined;
+      void Promise.all([...frames, framing]).then(() => {
+        clearTimeout(deadline);
         if (token !== activeToken) return;
         activeKey = null;
         input.run();

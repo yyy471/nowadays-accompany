@@ -101,6 +101,7 @@ interface MessageRow {
 type SceneBackgroundPoint = { offset: number; background: SceneBackground };
 
 interface SegmentRow {
+  other_speaker: string | null;
   background_json: string | null;
   reply_dialogue_mode?: DialogueMode | null;
   message_content?: string;
@@ -1557,7 +1558,7 @@ export class ConversationStore {
                     ORDER BY a.created_at DESC, a.rowid DESC
                     LIMIT 1)
                 ),
-                voice_emotion = COALESCE(voice_emotion, ?),
+                voice_emotion = CASE WHEN kind='speech' AND other_speaker IS NULL THEN COALESCE(voice_emotion, ?) END,
                 annotated_at = ?
           WHERE segment_id = ? AND message_id = ? AND window_id = ?
             AND annotated_at IS NULL`,
@@ -1654,7 +1655,7 @@ export class ConversationStore {
         if (directive.voice !== undefined) voice = directive.voice;
       }
       if (directiveIndex === 0 && segment.outfitId === outfitId) continue;
-      const emotion = segment.kind === "speech" ? voice : null;
+      const emotion = segment.kind === "speech" && !segment.otherSpeaker ? voice : null;
       if (outfitId === segment.outfitId && sprite === null && emotion === null && segment.annotatedAt === null) continue;
       const annotatedAt = directiveIndex > 0 ? segment.annotatedAt ?? now : null;
       update.run(outfitId, homeAssetId, sprite, emotion, annotatedAt, segment.segmentId, messageId, windowId);
@@ -1683,13 +1684,14 @@ export class ConversationStore {
       sceneBackgrounds?: readonly SceneBackgroundPoint[];
     } = {},
   ): MessageSegmentRecord[] {
-    const channel = this.db.prepare("SELECT channel FROM messages WHERE message_id = ?")
-      .get(messageId) as { channel: MessageChannel } | undefined;
-    if (channel?.channel === "phone") return [];
+    const message = this.db.prepare(
+      "SELECT m.channel, r.display_name FROM messages m JOIN windows w USING(window_id) JOIN roles r ON r.role_id=w.role_id WHERE m.message_id=?",
+    ).get(messageId) as { channel: MessageChannel; display_name: string } | undefined;
+    if (message?.channel === "phone") return [];
     const boundaries = [...breakOffsets, ...sceneBackgrounds.map(point => point.offset)];
     const drafts = streaming
-      ? settledMessageSegments(content, mode, boundaries)
-      : segmentMessage(content, mode, boundaries);
+      ? settledMessageSegments(content, mode, boundaries, message?.display_name)
+      : segmentMessage(content, mode, boundaries, message?.display_name);
     if (streaming && drafts.length === 0) {
       return [];
     }
@@ -1734,8 +1736,8 @@ export class ConversationStore {
       `INSERT INTO message_segments
          (segment_id, message_id, window_id, ordinal, kind, text, start_offset,
           end_offset, outfit_id, sprite_asset_id, home_asset_id, annotated_at,
-          created_at, background_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?)`,
+          created_at, background_json, other_speaker)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?)`,
     );
     const timeline = [...sceneBackgrounds].sort((a, b) => a.offset - b.offset);
     let background = existing[retained - 1]?.background;
@@ -1758,6 +1760,7 @@ export class ConversationStore {
         homeAssetId,
         now,
         background === undefined ? null : JSON.stringify(background),
+        draft.otherSpeaker ?? null,
       );
     }
     const segments = this.listMessageSegments(messageId);
@@ -3808,6 +3811,7 @@ function sameSegment(
 ): boolean {
   return draft !== undefined &&
     segment.kind === draft.kind &&
+    segment.otherSpeaker === draft.otherSpeaker &&
     segment.text === draft.text &&
     segment.startOffset === draft.startOffset &&
     segment.endOffset === draft.endOffset;
@@ -3843,6 +3847,7 @@ function mapSegment(row: SegmentRow): MessageSegmentRecord {
     ordinal: row.ordinal,
     kind: row.kind,
     ...(row.reply_dialogue_mode ? { dialogueMode: row.reply_dialogue_mode } : {}),
+    ...(row.other_speaker && { otherSpeaker: row.other_speaker }),
     text: row.text,
     startOffset: row.start_offset,
     endOffset: row.end_offset,

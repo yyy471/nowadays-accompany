@@ -198,10 +198,11 @@ export class MemoryBatchStore {
       }
       const rows = this.db
         .prepare(
-          `SELECT er.*, turn.sessionId AS exchange_session_id, ep.status AS processing_status, ep.next_retry_at,
+          `SELECT er.*, COALESCE(turn.sessionId, 'room:' || mirror.roomId) AS exchange_session_id, ep.status AS processing_status, ep.next_retry_at,
                   ep.deferred_after_sequence, ep.attempt_count
            FROM evidence_records er
            JOIN evidence_processing ep ON ep.evidence_id = er.evidence_id
+           LEFT JOIN group_turn_mirrors mirror ON er.source_kind='group_turn' AND mirror.turnId=er.source_id
            LEFT JOIN role_exchange_turns turn ON er.source_kind='role_exchange' AND turn.exchangeId=er.source_id
            WHERE er.role_id = ?
              AND (er.source_kind <> 'role_exchange' OR EXISTS (

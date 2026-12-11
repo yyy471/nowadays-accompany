@@ -8,6 +8,7 @@ import { VoiceWave } from '../ui/voice-wave';
 import { dayKey, dateLabel } from './history';
 import type { PerfRow } from './history';
 import type { PerfScene } from './performance';
+import { TheaterLine, TheaterInputToggle, TurnActions } from './TheaterLine';
 import { InlineDialogue, ReplyContent } from './ReplyContent';
 import { sceneFeedback, sceneFeedbackPhase, sceneForEachReply, scenePendingLabel } from './window-model';
 import { syncMessageFeather } from './message-scroll';
@@ -44,7 +45,7 @@ function dateCaption(key: string): string {
   return `${key === dayKey(Date.now()) ? '今天 · ' : ''}${dateLabel(key)}`;
 }
 
-export type DialogueLocation = { rowId: number; sequence: number; fromHistory: boolean };
+export type DialogueLocation = { rowId: number; sequence: number; fromHistory: boolean; scrollAnchor?: boolean };
 
 export function ChatPane({
   snapshot,
@@ -53,6 +54,7 @@ export function ChatPane({
   follow,
   hasNew,
   liveRowId,
+  theater, theaterRowId, reveal, onDocument, onReplayNext, onSkipRead,
   location,
   dateNotice,
   requestDraftFocus,
@@ -109,6 +111,9 @@ export function ChatPane({
   follow: boolean;
   hasNew: boolean;
   liveRowId: number | null;
+  onReplayNext?: () => void;
+  onSkipRead?: () => void;
+  theater: boolean; theaterRowId?: number; reveal: { id: number; offset: number } | null; onDocument: (row: PerfRow) => void;
   location: DialogueLocation | null;
   dateNotice: string | null;
   requestDraftFocus: number;
@@ -129,7 +134,7 @@ export function ChatPane({
   settledAttachments?: number | null;
   onSettledAttachmentsApplied?: () => void;
   onDraftFocusHandled: () => void;
-  onScrollFollow: (follow: boolean) => void;
+  onScrollFollow: (follow: boolean, rowId?: number) => void;
   onLatest: () => void;
   onSend: (text: string, attachmentIds: string[], references?: MessageReferenceInput[]) => boolean;
   onLocateMessage?: (messageId: string) => void;
@@ -186,12 +191,17 @@ export function ChatPane({
   const placedLocation = useRef<DialogueLocation | null>(null);
   const locationScroll = useRef<number | null>(null);
   const [draftValue, setDraftValue] = useState(initialDraft);
+  const [inputOpen, setInputOpen] = useState(false);
+  function openInput() {
+    setInputOpen(true);
+    requestAnimationFrame(() => draft.current?.focus({ preventScroll: true }));
+  }
   const recoveredSequence = useRef(0);
   const confirmedSequence = useRef(0);
   const settledAttachmentsSequence = useRef(0);
   const followRef = useRef(follow);
   followRef.current = follow;
-  const advancing = snapshot.activeId !== null;
+  const advancing = snapshot.activeId !== null || reveal !== null;
   // 选中的动态提问仍须属于当前窗口；父层已按窗口投影，这里只做发送前一致性检查。
   const replyingToTask = replyTarget !== null && awaitingReplyIds.has(replyTarget);
   const latestTurn = snapshot.latestTurn;
@@ -273,7 +283,7 @@ export function ChatPane({
       if (duplicate) return current;
       return [...current, { ...input, localId: crypto.randomUUID() }];
     });
-    window.requestAnimationFrame(() => draft.current?.focus({ preventScroll: true }));
+    openInput();
   };
 
   useEffect(() => (): void => {
@@ -467,6 +477,7 @@ export function ChatPane({
     if (!recoveredDraft || recoveredDraft.sequence <= recoveredSequence.current) return;
     recoveredSequence.current = recoveredDraft.sequence;
     setDraftValue(recoveredDraft.value);
+    setInputOpen(true);
     const sent = pendingSentAttachments.current;
     if (sent !== null) {
       pendingSentAttachments.current = null;
@@ -524,7 +535,7 @@ export function ChatPane({
   });
 
   useLayoutEffect(() => {
-    if (!location || placedLocation.current === location) return;
+    if (!location || location.scrollAnchor || placedLocation.current === location) return;
     const element = rows.current.get(location.rowId);
     const host = scroller.current;
     if (!element || !host) return;
@@ -540,7 +551,7 @@ export function ChatPane({
 
   useEffect(() => {
     if (requestDraftFocus <= 0) return;
-    draft.current?.focus({ preventScroll: true });
+    openInput();
     onDraftFocusHandled();
   }, [requestDraftFocus, onDraftFocusHandled]);
 
@@ -556,7 +567,11 @@ export function ChatPane({
     locationScroll.current = null;
     if (placedTop !== null && element.scrollTop === placedTop) return;
     const next = element.scrollHeight - element.scrollTop - element.clientHeight < 48;
-    onScrollFollow(next);
+    if (!theater) {
+      const top = element.getBoundingClientRect().top;
+      const first = !next ? [...rows.current].find(([, node]) => node.getBoundingClientRect().bottom > top) : undefined;
+      onScrollFollow(next, first?.[0]);
+    }
   };
 
   const resizeDraft = (element: HTMLTextAreaElement) => {
@@ -579,6 +594,7 @@ export function ChatPane({
     if (!onSend(value, ready.map(item => item.attachmentId!), payloadRefs)) return;
     setDraftValue('');
     onDraftChange('');
+    setInputOpen(false);
     stashSentAttachments(ready, draftReferences);
     if (draft.current) resizeDraft(draft.current);
     focusAdvance.current = true;
@@ -677,7 +693,7 @@ export function ChatPane({
 
   /** 点击对话栏（消息区或底部推进区）推进下一段；不吞掉按钮、链接、输入与选中文字的操作。 */
   const advanceFromClick = (event: ReactMouseEvent<HTMLDivElement>) => {
-    if (!snapshot.canAdvance) return;
+    if (!snapshot.canAdvance && !reveal && !onReplayNext) return;
     const selection = window.getSelection();
     const hasSelection = selection !== null && !selection.isCollapsed;
     if (!shouldAdvanceFromClick(event.target, hasSelection)) return;
@@ -686,7 +702,7 @@ export function ChatPane({
 
   /** 焦点在消息区时，Enter 或空格推进下一段。 */
   const advanceFromKey = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (!snapshot.canAdvance) return;
+    if (!snapshot.canAdvance && !reveal && !onReplayNext) return;
     if (!shouldAdvanceFromKey(event.key, event.target, event.currentTarget)) return;
     event.preventDefault();
     event.stopPropagation();
@@ -714,7 +730,7 @@ export function ChatPane({
       data-can-advance={snapshot.canAdvance ? 'true' : undefined}
       aria-keyshortcuts={snapshot.canAdvance ? 'Enter Space' : undefined}
       aria-label={snapshot.canAdvance ? '对话记录，可上下滚动；点击消息、立绘或按空格 / Enter 继续下一句' : '对话记录，可上下滚动'}>
-      {snapshot.hasOlder && <button type="button" className="dialogue-scene-chip" disabled={snapshot.loadingOlder} onClick={() => {
+      {!theater && snapshot.hasOlder && <button type="button" className="dialogue-scene-chip" disabled={snapshot.loadingOlder} onClick={() => {
         if (scroller.current) olderAnchor.current = { height: scroller.current.scrollHeight, top: scroller.current.scrollTop };
         onScrollFollow(false);
         onLoadOlder();
@@ -722,14 +738,19 @@ export function ChatPane({
       {!snapshot.messages.length && !snapshot.loadingOlder && !waitingText &&
         <p className="dialogue-messages-empty">{stoppedNotice ? '恢复活动后，就能在这里聊聊天。' : '还没有对话，写一句开头慢慢说。'}</p>}
       {snapshot.messages.map((row, index) => {
+        if (theater && row.id !== theaterRowId) return null;
+        const visibleText = (value: string) => reveal?.id === row.id ? value.slice(0, reveal.offset) : value;
         const key = dayKey(row.createdAt);
-        const sameTurn = snapshot.messages[index - 1]?.messageId === row.messageId;
+        const speaker = row.role === 'user' ? '你' : row.otherSpeaker ?? roleName;
+        const previous = snapshot.messages[index - 1];
+        const sameTurn = previous?.messageId === row.messageId && previous.otherSpeaker === row.otherSpeaker;
         const divider = key !== lastDay;
         lastDay = key;
         const isLive = liveRowId === row.id;
         const awaitingReply = row.role === 'assistant' && lastOfRound.get(row.messageId) === row.id
           && awaitingReplyIds.has(row.messageId);
         const replying = awaitingReply && replyTarget === row.messageId;
+        const showNext = !reveal && (!!onReplayNext || snapshot.canAdvance && !snapshot.awaiting);
         const atEnd = row.role === 'assistant' && lastOfRound.get(row.messageId) === row.id && snapshot.activeId !== row.messageId && snapshot.availableRounds.has(row.messageId);
         const scene = atEnd ? scenesByReply.get(row.messageId) : undefined;
         const feedback = sceneFeedback(snapshot.scenes, snapshot.sceneRequests, snapshot.sceneRequestErrors, row.messageId);
@@ -768,12 +789,12 @@ export function ChatPane({
             : !succeeded && !pending && canDraw ? <IconButton className="dialogue-scene-tool" icon="image" label="生成过场图"
               data-history-generate={row.messageId !== snapshot.latestSceneTarget || undefined} onClick={() => onGenerateScene(row.messageId)} /> : null}
         </>;
-        const located = location?.rowId === row.id ? location : null;
+        const located = !location?.scrollAnchor && location?.rowId === row.id ? location : null;
         const parts: ReactNode[] = [];
         if (row.action) {
           parts.push(<div key={`action-${row.id}`} className="dialogue-direction" data-story={snapshot.dialogueMode === 'story' || undefined} data-reveal={isLive ? '' : undefined}>
             <span className="cue-line" aria-hidden="true" />
-            <span className="sr-only">{snapshot.dialogueMode === 'story' ? '旁白：' : '动作：'}</span><span className="cue-text"><InlineDialogue text={row.action} /></span>
+            <span className="sr-only">{snapshot.dialogueMode === 'story' ? '旁白：' : '动作：'}</span><span className="cue-text">{theater ? <TheaterLine text={row.action} visible={visibleText(row.action)} render={text => <InlineDialogue text={text}/>} next={showNext}/> : <InlineDialogue text={row.action}/>}</span>
           </div>);
         } else {
           const voiceState = playingId === row.id ? 'playing' : pendingVoiceId === row.id ? 'synthesizing' : null;
@@ -793,8 +814,9 @@ export function ChatPane({
                   {editor.busy ? '保存中…' : '保存'}
                 </button>
               </div>
-            </form> : row.text || row.action ? <div className="dialogue-bubble"><ReplyContent row={row} story={snapshot.dialogueMode === 'story'} /></div> : null}
-            {row.role === 'assistant' && !row.format && row.segmentId && <button type="button" className="dialogue-speaker" aria-label={`${voiceAction}：${row.text.slice(0, 28)}`} title={voiceUnavailable ? '尚未配置音色' : voiceAction}
+            </form> : row.text || row.action ? <div className="dialogue-bubble">{theater && row.format ? <button type="button" className="dialogue-scene-chip" onClick={() => onDocument(row)}>{row.text.split('\n')[0].replace(/^#+\s*/, '').slice(0, 36) || '文档'} · 展开阅读</button> : theater ? <TheaterLine speaker={speaker} text={row.text} visible={visibleText(row.text)} next={showNext}
+                  render={text => <ReplyContent row={{ ...row, text }} story={snapshot.dialogueMode === 'story'}/>} /> : <>{row.otherSpeaker && <strong>{row.otherSpeaker}：</strong>}<ReplyContent row={row} story={snapshot.dialogueMode === 'story'} /></>}</div> : null}
+            {row.role === 'assistant' && !row.otherSpeaker && !row.format && row.segmentId && <button type="button" className="dialogue-speaker" aria-label={`${voiceAction}：${row.text.slice(0, 28)}`} title={voiceUnavailable ? '尚未配置音色' : voiceAction}
               aria-disabled={voiceUnavailable || undefined}
               aria-busy={voiceState === 'synthesizing' || undefined} data-playing={voiceState === 'playing' ? '' : undefined} data-voice={voiceState ?? undefined} onClick={() => onSpeaker(row)}>
               {voiceState ? <>
@@ -808,11 +830,12 @@ export function ChatPane({
           parts.push(<div key={`status-${row.id}`} className="dialogue-status dialogue-interrupted"><Icon name="warning" size={13} />未说完</div>);
         }
         return <article key={row.id} className={`dialogue-message ${row.role}`} data-segment-id={row.segmentId} data-message-id={row.messageId}
+          data-speaker={speaker}
           data-same-turn={sameTurn ? '' : undefined}
           ref={element => { if (element) rows.current.set(row.id, element); else rows.current.delete(row.id); }}
           tabIndex={-1}
           data-live={isLive ? '' : undefined} data-located={located?.sequence}
-          aria-label={`${row.role === 'user' ? '你' : '角色'}，${dateCaption(key)} ${timeLabel(row.createdAt)}`}>
+          aria-label={`${speaker || '角色'}，${dateCaption(key)} ${timeLabel(row.createdAt)}`}>
           {divider ? <div className="dialogue-date" aria-hidden="true">{dateCaption(key)}</div> : null}
           <div className="dialogue-message-content">
             {row.references?.length ? <div className="dialogue-message-references" data-no-advance>
@@ -857,7 +880,7 @@ export function ChatPane({
                 <span>{replying ? '取消回复' : '在这里回复'}</span>
               </button>
             </div>}
-            {row.role === 'user' && <div className="dialogue-round-tools dialogue-message-tools" data-align="end" data-tools>
+            {row.role === 'user' && <TurnActions theater={theater}><div className="dialogue-round-tools dialogue-message-tools" data-align="end" data-tools>
               <time className="dialogue-time" title={`${dateCaption(key)} ${timeLabel(row.createdAt)}`}>{timeLabel(row.createdAt)}</time>
               <button type="button" className="dialogue-scene-chip" onClick={() => addDraftReference({
                 targetKind: 'message',
@@ -868,8 +891,8 @@ export function ChatPane({
                 onClick={() => beginEdit(row.messageId, row.text)} />}
               {userTools?.canDelete && <IconButton className="dialogue-scene-tool" icon="trash" label="删除消息" busy={operationBusy === row.messageId}
                 onClick={() => void runOperation(row.messageId, () => onDeleteMessage(row.messageId))} />}
-            </div>}
-            {(assistantTools !== null || sceneControl || (row.role === 'assistant' && lastOfRound.get(row.messageId) === row.id)) ? <div className="dialogue-round-tools" data-tools>
+            </div></TurnActions>}
+            {(assistantTools !== null || sceneControl || (row.role === 'assistant' && lastOfRound.get(row.messageId) === row.id)) ? <TurnActions theater={theater}><div className="dialogue-round-tools" data-tools>
               {row.role === 'assistant' && lastOfRound.get(row.messageId) === row.id && <>
                 <time className="dialogue-time" title={`${dateCaption(key)} ${timeLabel(row.createdAt)}`}>{timeLabel(row.createdAt)}</time>
                 <button type="button" className="dialogue-scene-chip" onClick={() => addDraftReference({
@@ -883,7 +906,7 @@ export function ChatPane({
               {assistantTools?.canDelete && <IconButton className="dialogue-scene-tool" icon="trash" label="删除回复" busy={operationBusy === row.messageId}
                 onClick={() => void runOperation(row.messageId, () => onDeleteMessage(row.messageId))} />}
               {sceneControl}
-            </div> : null}
+            </div></TurnActions> : null}
             {located && <span key={located.sequence} className="dialogue-location-ink" data-from-history={located.fromHistory || undefined} aria-hidden="true" />}
           </div>
         </article>;
@@ -991,7 +1014,7 @@ export function ChatPane({
           {openingError && <p className="dialogue-opening-error" role="alert">{openingError}</p>}
         </section>
       )}
-      {waitingText ? <div className="dialogue-waiting" data-submitting={submission?.awaitingReceipt || undefined}
+      {waitingText && !(theater && advancing && !snapshot.canAdvance && !reveal) ? <div className="dialogue-waiting" data-submitting={submission?.awaitingReceipt || undefined}
         role={submission?.awaitingReceipt ? undefined : 'status'}>
         <span>{waitingText}</span>
         {!policy.reduced ? <span className="dialogue-waiting-dots" aria-hidden="true"><i /><i /><i /></span> : null}
@@ -1003,6 +1026,8 @@ export function ChatPane({
     </button>
     </div>
     <div className="dialogue-zone">
+      {onReplayNext && <button type="button" className="dialogue-scene-chip" onClick={onReplayNext}>阅读下一句</button>}
+      {onSkipRead && <button type="button" className="dialogue-scene-chip" onClick={onSkipRead}>跳过已读</button>}
       {snapshot.failedReply && !advancing && !waitReason && <div className="dialogue-wait-notice" role="status" data-failed-message-id={snapshot.failedReply.messageId}>
         <span title={failedReason ?? snapshot.failedReply.errorCode}>{snapshot.failedReply.receiptSummary
           ? `${snapshot.failedReply.receiptSummary}角色的完整回复暂未送达。`
@@ -1035,19 +1060,21 @@ export function ChatPane({
         {waitReason ? <button type="button" onClick={onRetryWaiting}>重试</button> : null}
       </div> : null}
       {advancing ? <div className="dialogue-advance-bar">
-        {snapshot.canAdvance && !snapshot.awaiting ? <>
+        {(reveal || snapshot.canAdvance && !snapshot.awaiting) ? <>
           <span className="dialogue-advance-meta">
             <span>还有 {snapshot.upcoming?.length ?? 0} 句</span>
             <small>点对话区、下方输入区、左侧立绘或按空格 / Enter 继续</small>
           </span>
           <div className="dialogue-advance-actions">
             {onAdvanceAll && (snapshot.upcoming?.length ?? 0) > 1 ? <button type="button" className="dialogue-advance-secondary" onClick={onAdvanceAll}>全部展开</button> : null}
-            <button type="button" className="dialogue-advance-primary" onClick={onAdvance}>继续下一句</button>
+            <button type="button" className="dialogue-advance-primary" onClick={onAdvance}>{reveal ? '显全本句' : '继续下一句'}</button>
           </div>
         </> : <span className="dialogue-advance-meta">
           <span>{waitingText || '正在组织回复…'}</span>
         </span>}
-      </div> : <form className="dialogue-composer" onSubmit={submit}>
+      </div> : <>
+        {theater && <TheaterInputToggle open={inputOpen} draft={draftValue} onToggle={() => inputOpen ? setInputOpen(false) : openInput()}/>}
+        <form className="dialogue-composer" hidden={theater && !inputOpen} onSubmit={submit}>
             {replyingToTask ? <div className="dialogue-wait-notice" role="status">
               <span>正在回复动态里的提问，发送后会结束这次等待。</span>
               <button type="button" onClick={() => onReplyTarget(null)}>取消回复</button>
@@ -1142,7 +1169,8 @@ export function ChatPane({
               </div>
             </div>
             {snapshot.error && !snapshot.storyRetry ? <p className="dialogue-reply-error" role="status">{snapshot.error}</p> : null}
-          </form>}
+          </form>
+        </>}
     </div>
     <AttachmentViewerModal
       roleId={snapshot.roleId}

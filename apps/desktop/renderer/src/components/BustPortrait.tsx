@@ -40,7 +40,7 @@ export interface BustBox {
   top: number;
 }
 
-export type BustMode = 'full' | 'bust' | 'head';
+export type BustMode = 'theater' | 'full' | 'bust' | 'head';
 
 /** 各取景模式：头部占画框高度的比例，以及头顶上方的留白。 */
 const FRAMING = { bust: { fill: 0.4, pad: 0.07 }, head: { fill: 0.74, pad: 0.08 } } as const;
@@ -60,6 +60,7 @@ export function headRatioFor(aspect: number): number {
   return 0.42;
 }
 
+const measured = new Map<string, BustMetrics>();
 const cache = new Map<string, Promise<BustMetrics>>();
 
 /** 量不出透明边界时，用原图尺寸走等比放大。 */
@@ -191,7 +192,7 @@ async function measure(src: string): Promise<BustMetrics> {
 export function portraitMetrics(src: string): Promise<BustMetrics> {
   const cached = cache.get(src);
   if (cached) return cached;
-  const job = measure(src);
+  const job = measure(src).then(metrics => { measured.set(src, metrics); return metrics; });
   cache.set(src, job);
   job.catch(() => cache.delete(src));
   return job;
@@ -222,10 +223,11 @@ export function bustFrame(
       top: frameHeight * 0.98 - y1 * scale,
     };
   }
-  const { fill, pad } = FRAMING[mode];
+  const { fill, pad } = mode === 'theater' ? { fill: 0.29, pad: 0.04 } : FRAMING[mode];
   const headHeight = Math.max(1, headRatio * figureHeight);
   // 头部在画框里占固定高度；人物比画框窄时再放大到铺满，避免两侧透空。
-  const scale = Math.max(frameHeight * fill / headHeight, frameWidth / figureWidth);
+  const scale = mode === 'theater' ? Math.min(frameHeight * fill / headHeight, frameWidth / figureWidth)
+    : Math.max(frameHeight * fill / headHeight, frameWidth / figureWidth);
   const headCenter = x0 + headCenterX * figureWidth;
   return {
     width: width * scale,
@@ -263,7 +265,7 @@ function useBustMetrics(src: string | null): BustMetrics | null | undefined {
     portraitMetrics(src).then(metrics => { if (live) setResult({ src, metrics }); }, () => { if (live) setResult({ src, metrics: null }); });
     return () => { live = false; };
   }, [src]);
-  return result?.src === src ? result.metrics : undefined;
+  return result?.src === src ? result.metrics : src ? measured.get(src) : undefined;
 }
 
 type BustImageProps = Omit<ImgHTMLAttributes<HTMLImageElement>, 'src'> & {

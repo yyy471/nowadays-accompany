@@ -147,7 +147,7 @@ export function rowsForMessage(message: MessageView, segments: SegmentView[], id
   // 旧整段仍由原句段播放，拆出的动作和后续台词仅用于展示。
   const legacy = ordered.length === 1 && saved.kind === 'speech' && saved.text === original
     ? legacyInlineReplySegments(original, saved.dialogueMode) : null;
-  const firstSpeech = legacy?.findIndex(piece => piece.kind === 'speech');
+  const firstSpeech = legacy?.findIndex(piece => piece.kind === 'speech' && !piece.otherSpeaker);
   const projected = legacy?.map((piece, index) => ({
     ...saved,
     ...piece,
@@ -164,6 +164,7 @@ export function rowsForMessage(message: MessageView, segments: SegmentView[], id
     ordinal: segment.ordinal,
     role: 'assistant',
     text: segment.kind === 'speech' ? segment.text : '',
+    ...(segment.otherSpeaker && { otherSpeaker: segment.otherSpeaker }),
     wholeStorySpeech: segment.kind === 'speech' && (legacy !== null || !message.content || (
       quoted.test(segment.text)
         ? storySpeechRanges.some(piece => piece.startOffset === segment.startOffset && piece.endOffset === segment.endOffset && piece.text === segment.text)

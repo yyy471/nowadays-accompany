@@ -22,7 +22,7 @@ import {
   BUSINESS_V22_SQL,
 } from "./schema-business-migrations.js";
 
-export const BUSINESS_SCHEMA_VERSION = 49;
+export const BUSINESS_SCHEMA_VERSION = 51;
 
 export const BUSINESS_TABLES = [
   "engineering_jobs", "engineering_wakes",
@@ -50,6 +50,7 @@ export const BUSINESS_TABLES = [
   "task_resource_continuations",
   "memory_batches",
   "memory_triggers",
+  "group_turn_mirrors",
   "evidence_records",
   "evidence_processing",
   "memory_evidence_segments",

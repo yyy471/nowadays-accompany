@@ -14,7 +14,7 @@ export function phoneSpeech(reply: string, options: { preserveChannelLabels?: bo
       .replace(/^(?:【(?:旁白|心理|动作)】|(?:旁白|心理|动作)[：:]).*$/u, "")
       .replace(/^(?:[（(][^）)\n]*$|\*[^*\n]+$)/u, "")
       .replace(/\s+\*[^*\n]*$/u, "");
-    const segments = segmentMessage(plain);
+    const segments = segmentMessage(plain, "phone");
     const speech = segments.filter((segment) => segment.kind === "speech");
     const visible = speech.map((segment, index) => {
       const previous = speech[index - 1];

@@ -68,6 +68,19 @@ test("自动任务的排队与规划阶段进入所属回复加载态，并保�
   assert.deepEqual(targetModule.sceneFeedback([old, autoQueued], new Set(), new Map(), "m1"), { pending: true, error: null });
 });
 
+test("配角、纸面引用和本角台词在流式与历史行使用同一署名", () => {
+  const content = "店员：「请进。」\n纸上写着“打烊”。\n阿澄：“走吧。”";
+  const segments = segmentMessage(content, "story", [], "阿澄")
+    .map(draft => ({ ...segment(draft.ordinal, draft.kind, draft.text), ...draft }));
+  const registry = targetModule.createRowIdRegistry();
+  for (const source of [message({ content: "", status: "generating" }), message({ content })]) {
+    const rows = targetModule.rowsForMessage(source, segments, registry.id);
+    assert.deepEqual(rows.map(row => [row.otherSpeaker, row.action, row.text]), [
+      ["店员", "", "请进。"], [undefined, "纸上写着“打烊”。", ""], [undefined, "", "走吧。"],
+    ]);
+  }
+});
+
 test("历史整段演出恢复动作与台词，并沿用真实句段 ID 播放", () => {
   const content = "*她叉腰笑道：*“这可是**头号机密**哦！”";
   const rows = targetModule.rowsForMessage(message({ content }), [

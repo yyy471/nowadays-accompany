@@ -87,6 +87,7 @@ test("app and role stores initialize, persist and reopen", async () => {
       "builtin_resource_seeds",
       "dialogue_presets",
       "engineering_settings",
+      "group_rooms",
       "image_services",
       "model_test_calls",
       "model_test_capabilities",

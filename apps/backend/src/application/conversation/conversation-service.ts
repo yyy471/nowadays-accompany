@@ -116,6 +116,7 @@ import {
 } from "../../domain/stage-card.js";
 import { StageProgressionVerifier } from "./stage-progression-verifier.js";
 
+import {runRoomActor} from "./room-actor.js";
 export type { ChatModelPortFactory } from "./conversation-internal-types.js";
 
 /** 外部工具前台等待窗口原型默认值；越过后自动转后台，等待时长仍待真实工具联调校准。 */
@@ -585,6 +586,8 @@ export class ConversationService {
     context.queueSegmentAnnotation = (input) => this.queueSegmentAnnotation(input);
     context.scheduleWindowCompaction = (plan) => this.scheduleWindowCompaction(plan);
   }
+
+  runRoomActor(input: import("./room-actor.js").RoomActorInput) { return runRoomActor(this.context,input); }
 
   setSceneImageService(service: import("../media/scene-image-service.js").SceneImageService): void {
     this.context.autoScenes = service;

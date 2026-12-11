@@ -218,7 +218,7 @@ function buildSceneDiffSummary(
   return lines.join("\n");
 }
 
-function parseVerifierDecision(
+export function parseVerifierDecision(
   rawText: string,
   rules: readonly StageEvidenceRule[],
   messages: ReadonlyMap<number, string>,

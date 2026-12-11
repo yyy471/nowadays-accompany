@@ -60,7 +60,7 @@ function MarkedText({
 function hitJumpLabel(card: SnippetCard, query: string, roleName: string): string {
   const target = card.lines.find(line => line.main) ?? card.lines[0];
   if (!target) return '回到这句';
-  return `${dateLabel(card.key)} ${time(target.createdAt)}，${target.role === 'user' ? '你' : roleName}：${snippet(textFor(target) || '还没来得及写下。', query, 90)}。回到这句`;
+  return `${dateLabel(card.key)} ${time(target.createdAt)}，${target.role === 'user' ? '你' : target.otherSpeaker ?? roleName}：${snippet(textFor(target) || '还没来得及写下。', query, 90)}。回到这句`;
 }
 
 function entryJumpLabel(entry: HistoryMessageEntry, roleName: string): string {
@@ -81,6 +81,7 @@ export function HistoryPanel({
   onRetry,
   onLocate,
   onClose,
+  onSpeaker,
   openerRef,
 }: {
   open: boolean;
@@ -95,6 +96,7 @@ export function HistoryPanel({
   onRetry: () => void;
   onLocate: (targetId: number) => void;
   onClose: () => void;
+  onSpeaker?: (row: PerfRow) => void;
   openerRef?: RefObject<HTMLButtonElement | null>;
 }) {
   const policy = useMotionPolicy();
@@ -538,7 +540,7 @@ export function HistoryPanel({
                         </div>
                         <div className="dialogue-history-hit-lines">
                           {card.lines.map((line, index) => <div key={line.id} className={`dialogue-snippet-line${line.main ? ' main' : ''}`}>
-                            <span className="dialogue-snippet-who">{line.messageId !== card.lines[index - 1]?.messageId ? (line.role === 'user' ? '你' : roleName) : null}</span>
+                            <span className="dialogue-snippet-who">{line.messageId !== card.lines[index - 1]?.messageId || line.otherSpeaker !== card.lines[index - 1]?.otherSpeaker ? (line.role === 'user' ? '你' : line.otherSpeaker ?? roleName) : null}</span>
                             <span className="dialogue-snippet-body">
                               {line.actionVisible && line.action ? <span className="dialogue-snippet-cue"><span className="sr-only">动作：</span><MarkedText text={snippet(line.action, query, line.main ? 220 : 100)} query={query} inline={line.role === 'assistant'} /></span> : null}
                               {line.text || !line.actionVisible ? <span className="dialogue-snippet-text">
@@ -569,11 +571,14 @@ export function HistoryPanel({
                               const showIncomplete = isLast && entry.status === 'interrupted';
                               const showFallback = !segment.text && !segment.actionVisible;
                               return <div key={segment.id} className="dialogue-history-segment">
+                                {onSpeaker && entry.role === 'assistant' && !segment.otherSpeaker && segment.segmentId && segment.text && !segment.format &&
+                                  <button type="button" className="dialogue-scene-chip" onClick={event => { event.stopPropagation(); onSpeaker(segment); }}>播放这句</button>}
                                 {segment.actionVisible && segment.action
                                   ? <p className="dialogue-history-cue"><span className="sr-only">动作：</span>{entry.role === 'assistant' ? <InlineDialogue text={segment.action} /> : segment.action}</p>
                                   : null}
                                 {(segment.text || showFallback)
                                   ? <p className="dialogue-history-text">
+                                      {segment.otherSpeaker && <strong>{segment.otherSpeaker}：</strong>}
                                       {segment.text
                                         ? (entry.role === 'assistant' && !segment.format
                                           ? (story

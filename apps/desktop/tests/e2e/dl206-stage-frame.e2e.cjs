@@ -201,11 +201,11 @@ async function handlePost(req, res, pathname) {
   const raw = await readBody(req);
   let body = {};
   try { body = raw ? JSON.parse(raw) : {}; } catch { body = {}; }
-  if (pathname === `/v1/roles/${ROLE_ID}/windows/${WINDOW_ID}/messages`) {
+  if ([WINDOW_ID, otherWindow.windowId].some(id => pathname === `/v1/roles/${ROLE_ID}/windows/${id}/messages`)) {
     submission = body;
     const message = {
       messageId: USER_ID,
-      windowId: WINDOW_ID,
+      windowId: pathname.includes(otherWindow.windowId) ? otherWindow.windowId : WINDOW_ID,
       sender: "user",
       content: typeof body.content === "string" ? body.content : "",
       sourcePlatform: body.source ?? "nowadays",
@@ -225,7 +225,10 @@ async function handlePost(req, res, pathname) {
 
 async function route(req, res) {
   const pathname = new URL(req.url, "http://127.0.0.1").pathname;
-  if (pathname === `/v1/roles/${ROLE_ID}/worldbook-images/place-cafe`) return servePng(res);
+  if (pathname === `/v1/roles/${ROLE_ID}/worldbook-images/place-cafe`) {
+    res.writeHead(200, {'content-type':'image/webp'});
+    return res.end(fs.readFileSync(path.join(rendererDir,'src/assets/scene-backgrounds/cafe.webp')));
+  }
   if (pathname === `/v1/roles/${ROLE_ID}/worldbook-images/missing-place`) return json(res, { error: "not-found" }, 404);
   if (req.method === "POST") return handlePost(req, res, pathname);
   if (pathname === "/v1/health") return json(res, { status: "ok" });
@@ -271,7 +274,7 @@ async function route(req, res) {
     initialSceneResponse = res;
     return;
   }
-  if (pathname === `/v1/roles/${ROLE_ID}/windows/${WINDOW_ID}/events`) {
+  if ([WINDOW_ID, otherWindow.windowId].some(id => pathname === `/v1/roles/${ROLE_ID}/windows/${id}/events`)) {
     chatStream = eventStream(res);
     res.on("close", () => { if (chatStream === res) chatStream = null; });
     return undefined;
@@ -637,6 +640,11 @@ async function main() {
       fs.mkdirSync(testResultsDir, { recursive: true });
       fs.writeFileSync(path.join(testResultsDir, "story-dialogue-preview.png"), Buffer.from(screenshot.data, "base64"));
 
+      await setLayout('avg');
+      await cmd('Emulation.setDeviceMetricsOverride',{width:1440,height:840,deviceScaleFactor:1,mobile:false});
+      await wait("document.querySelector('.theater-visible')?.textContent.includes('咖啡馆') && document.querySelector('.dialogue-theater-portrait img')?.naturalWidth > 0", "宽屏剧场单句与立绘");
+      fs.writeFileSync(path.join(testResultsDir,'avg-solo-1440.png'),Buffer.from((await cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+      await setLayout('split');
       const cafeRemains = "[...document.querySelectorAll('[data-location-background] img.active')].at(-1)?.getAttribute('src')?.endsWith('/place-cafe') === true";
       await ev("document.querySelector('.dialogue-phone-trigger button').click()");
       await wait("!!document.querySelector('.dialogue-phone[role=dialog]')", "打开手机");
@@ -681,6 +689,55 @@ async function main() {
       await wait("[...document.querySelectorAll('[data-location-background][data-background-category=outdoor] img.active')].some(img => img.src.includes('/outdoor-') && img.complete && img.naturalWidth > 0)", "专属图损坏时使用户外通用背景");
       assert.equal(await ev(cafeRemains), false, "另一个窗口不会沿用咖啡馆背景");
 
+      async function setLayout(mode) {
+        await ev("document.querySelector('[aria-label=演出设置]').click()");
+        await wait("!!document.querySelector('select[aria-label=现场布局]')", "布局选项");
+        await ev(`(() => { const select = document.querySelector('select[aria-label=现场布局]');
+          select.value = '${mode}'; select.dispatchEvent(new Event('change', {bubbles:true})); })()`);
+        await ev("document.querySelector('.dialogue-settings-options').closest('[role=dialog]').querySelector('[aria-label=关闭弹窗]').click()");
+        await wait(`!!document.querySelector('.dialogue-layout[data-layout=${mode}]') && !document.querySelector('.dialogue-settings-options')`, "布局切换完成");
+      }
+      await ev(setInputExpression("#dialogue-draft", "待发送的草稿"));
+      await setLayout('avg');
+      assert.equal(await ev("document.querySelector('.theater-input-toggle').textContent"),"继续草稿");
+      await ev("document.querySelector('.theater-input-toggle').click()");
+      for (const [width,height] of [[1440,840],[1280,800],[720,540]]) {
+        await cmd("Emulation.setDeviceMetricsOverride", {width,height,deviceScaleFactor:1,mobile:false});
+        await wait(`(() => { const portrait=document.querySelector('.dialogue-theater-portrait').getBoundingClientRect();
+          const send=document.querySelector('.dialogue-send').getBoundingClientRect();
+          return portrait.height>0 && send.bottom<=innerHeight && send.right<=innerWidth; })()`, "剧场取景与发送按钮");
+      }
+      await setLayout('split');
+      assert.equal(await ev("document.querySelector('#dialogue-draft').value"), "待发送的草稿");
+      await setLayout('avg');
+      await cmd("Emulation.setEmulatedMedia", {features:[{name:"prefers-reduced-motion", value:"no-preference"}]});
+      await wait("document.querySelector('.dialogue-page').dataset.motion === 'full'", "启用逐字演出");
+      const sameStream = chatStream;
+      submission = null;
+      await ev("document.querySelector('.dialogue-send').click()");
+      await until(() => submission, "剧场发送");
+      emit({type:"execution_started",executionId:"avg-exec",messageIds:[USER_ID],triggerType:"user_message"});
+      const longText = "半句切换后继续阅读。".repeat(30);
+      emit({type:"message_segments",executionId:"avg-exec",replyMessageId:"avg-reply",partial:false,
+        segments:[{...SEGMENTS[0],messageId:"avg-reply",segmentId:"avg-line",spriteAssetId:null,text:longText,endOffset:longText.length}]});
+      emit({type:"message_completed",executionId:"avg-exec",replyMessageId:"avg-reply"});
+      const shown = "document.querySelector('[data-segment-id=avg-line] .theater-visible')?.textContent.length";
+      await wait(`${shown} > 1`, "末句正在逐字揭示");
+      const count = await ev(shown);
+      const lineBox = "document.querySelector('[data-segment-id=avg-line] .theater-type').getBoundingClientRect()";
+      const before = await ev("(()=>{const r="+lineBox+";return [r.top,r.height]})()");
+      await wait(shown+" > "+(count+8), "跨过多个字仍保留整句排版");
+      const during = await ev("(()=>{const r="+lineBox+";return [r.top,r.height]})()");
+      assert.ok(during.every((value,i)=>Math.abs(value-before[i])<0.5),"打字期间正文基线与排版高度保持在同一个像素内");
+      await setLayout('split');
+      await setLayout('avg');
+      const after = await ev(shown);
+      assert.ok(after >= count && after < longText.length, "切换保持段内阅读位置");
+      assert.equal(chatStream, sameStream, "沿用原事件流");
+      assert.equal(await ev("!!document.querySelector('#dialogue-draft')"), false, "末字前保持输入关闭");
+      await ev("document.querySelector('.dialogue-advance-primary').click()");
+      await wait("!!document.querySelector('#dialogue-draft')", "显全末句后恢复输入");
+      assert.equal(await ev(shown), longText.length);
       console.log(JSON.stringify({
         segments: SEGMENTS.length,
         frames: frames.length,

@@ -86,7 +86,9 @@ interface RecallToolInput {
   result: Record<string, unknown>;
 }
 
+type RoomQuote={roomId:string;roomName:string;turnId:string;speakerName:string;content:string;occurredAt:string};
 export interface DialogueRecall extends RecallHistoryResult {
+  groupTurns?:RoomQuote[];
   query: string;
 }
 
@@ -97,6 +99,7 @@ export function projectDialogueRecall(input: RecallToolInput): DialogueRecall | 
   if (!args || !recallArguments(call.name, args)) return undefined;
   let query = typeof args.query === "string" ? args.query.trim() : "";
   let history: RecallHistoryInput;
+  let groupTurns:RoomQuote[]=[];
   if (call.name === "history_lookup") {
     const entry = record(result.entry);
     // 按 id 查询时只补对应条目；空回执不借合并能力扩大 scope。
@@ -124,9 +127,9 @@ export function projectDialogueRecall(input: RecallToolInput): DialogueRecall | 
       const linked = records.flatMap(({ type, id }) => {
         try {
           if (type === "event") return store.listEventSources(roleId, id)
-            .filter(source => source.sourceKind === "message").slice(0, 12).map(({ evidenceId }) => ({ evidenceId }));
+            .filter(source => source.sourceKind === "message" || source.sourceKind === "group_turn").slice(0, 12).map(({ evidenceId }) => ({ evidenceId }));
           if (type === "daily_summary") return store.listSummaryEvidence({ roleId, summaryId: id, visibleMessagesOnly: true, limit: 12 })
-            .filter(source => source.sourceKind === "message").map(({ evidenceId }) => ({ evidenceId }));
+            .filter(source => source.sourceKind === "message" || source.sourceKind === "group_turn").map(({ evidenceId }) => ({ evidenceId }));
         } catch (error) {
           if (!(error instanceof MemoryEventNotFoundError || error instanceof MemorySummaryNotFoundError)) throw error;
         }
@@ -136,9 +139,13 @@ export function projectDialogueRecall(input: RecallToolInput): DialogueRecall | 
       if (evidenceId) linked.push({ evidenceId });
       if (action === "summary_evidence" && Array.isArray(result.items)) {
         for (const item of result.items) {
-          if (item?.sourceKind === "message" && typeof item.evidenceId === "string") linked.push({ evidenceId: item.evidenceId });
+          if ((item?.sourceKind === "message" || item?.sourceKind === "group_turn") && typeof item.evidenceId === "string") linked.push({ evidenceId: item.evidenceId });
         }
       }
+      if(linked.length)groupTurns=business.db.prepare(`SELECT m.roomId,m.roomName,m.turnId,m.speakerName,m.content,m.occurredAt
+        FROM group_turn_mirrors m JOIN evidence_records e ON e.source_id=m.turnId AND e.source_kind='group_turn'
+        WHERE e.role_id=? AND e.evidence_id IN (SELECT value FROM json_each(?)) ORDER BY m.occurredAt DESC LIMIT 4`)
+        .all(roleId,JSON.stringify(linked.map(s=>s.evidenceId))) as RoomQuote[];
       return linked;
     });
     const terms = sourceOnly ? [] : matchedItems.flatMap(({ title, snippet }) => [title, snippet]);
@@ -146,6 +153,6 @@ export function projectDialogueRecall(input: RecallToolInput): DialogueRecall | 
     if (sourceOnly) query = "";
   }
   const recalled = lookupRecallHistory(roleId, access, input, history);
-  if (!recalled.available) return undefined;
-  return { ...recalled, query };
+  if (!recalled.available&&!groupTurns.length) return undefined;
+  return { ...recalled, query,...(groupTurns.length?{groupTurns,available:true}:{}) };
 }

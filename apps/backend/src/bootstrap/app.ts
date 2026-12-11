@@ -1,4 +1,9 @@
 import type http from "node:http";
+import {enrichRoomActor} from '../application/conversation/room-actor.js';
+import { GroupRooms } from "../application/conversation/group-rooms.js";
+import { RoomSceneGenerator } from "../application/media/room-scenes.js";
+import { createRoomModel } from "../application/conversation/room-model.js";
+import { localDateFromIso, upsertEvidence } from "../storage/memory/evidence.js";
 import { ExtensionHost } from "../application/extensions/extension-host.js";
 import {
   ConversationService,
@@ -216,6 +221,9 @@ function assembleBackendApp(
   // 记忆与对话执行的在途角色；资源服务再补上标注／规划已领取的调用（283 §13 R01）。
   let externalInflightRoleIds: (resourceId: string) => string[] = () => [];
   // 角色删除收尾期间拒绝该角色的新过场图任务（283 §14 R03）。
+  let stopRoomRole: (id:string)=>void = () => {};
+  let roomWork: (id:string)=>boolean = () => false;
+  let roomBusy: (id:string)=>boolean = () => false;
   let isRoleDeleting: (roleId: string) => boolean = () => false;
   // 全局 Embedding 选择在资源服务之后装配；资源影响与删除经闭包读取。
   let selectedEmbeddingResourceId: () => string | null = () => null;
@@ -492,10 +500,10 @@ function assembleBackendApp(
         resourceService.waitForMaintenanceEnd(resourceId, signal),
       // 后台记忆整理与 Embedding 回填都在途时，对话节点暂停与收尾都不能先确认停止（283 §5 R01 / R3-11）。
       hasExternalWork: (roleId) =>
-        dailyOutfit.isBusy(roleId) ||
+        roomWork(roleId) || dailyOutfit.isBusy(roleId) ||
         (memoryRuntime?.isBusy(roleId) ?? false) ||
         memoryService.isBackfilling(roleId),
-      isPreparingOutfit: roleId => dailyOutfit.isPreparing(roleId),
+      isPreparingOutfit: roleId => dailyOutfit.isPreparing(roleId) || roomBusy(roleId),
       // 后台句段标注的调用领取（283 §13 R01）。
       claimModelCall: (roleId, resourceId) =>
         resourceService.claimModelCall(roleId, resourceId),
@@ -547,17 +555,18 @@ function assembleBackendApp(
       ...memoryService.inflightRoleIds(resourceId),
     ])].sort();
   externalIdle = (roleId) => conversation.notifyExternalIdle(roleId);
-  isConversationRunning = roleId => conversation.isRunning(roleId);
+  isConversationRunning = roleId => conversation.isRunning(roleId) || roomBusy(roleId);
   activity.attachRuntime({
     // 后台记忆整理与 Embedding 回填也属于角色在途工作：停止确认与维护等待都要计入（283 §4 R01）。
     isRunning: (roleId) =>
-      conversation.isRunning(roleId) ||
+      roomWork(roleId) || conversation.isRunning(roleId) ||
       conversation.isStageVerificationBusy(roleId) ||
       dailyOutfit.isBusy(roleId) ||
       (memoryRuntime?.isBusy(roleId) ?? false) ||
       memoryService.isBackfilling(roleId),
     // 恢复后把停止时暂停的原任务链与到期待办接回调度（RA-R02）。
     stopExchanges: (roleId) => {
+      stopRoomRole(roleId);
       conversation.cancelRoleStageVerifications(roleId);
       autonomy.coplay.discard(batch => batch.roleId === roleId);
       void pi.stop(roleId).catch(error => console.warn("PI_STOP_FAILED", roleId, error));
@@ -706,7 +715,96 @@ function assembleBackendApp(
     onModelCallFinished,
     onFeedChange: (topic, roleId) => feedEvents.emit(topic, roleId),
   });
+  const roomModel = createRoomModel({ access:roleAccess, bindings, model:options.modelPortFactory ?? (binding =>
+    new HttpModelAdapter(binding.config,credentials.resolve(binding.resourceId,binding.config.credentialRef))),
+    claim:(id,resource)=>resourceService.claimModelCall(id,resource), record:event=>tokenUsage.recordCall(event) });
+  const rooms = new GroupRooms({
+    index:appStore.db, root:config.dataRoot,
+    scenes:new RoomSceneGenerator({access:roleAccess,maintenance:mediaMaintenance,generator:options.sceneImageGenerator??configuredSceneGenerator,
+      capture:id=>{const snapshot=configuredSceneGenerator.lock(id);return snapshot?.settings&&sceneImageSettings.source.findServiceRecord(snapshot.settings.serviceId)?.enabled?snapshot:null;}}),
+    seat(id) {
+      const role=roleService.getRole(id);
+      const outfitId=roleService.getState(id).state.outfitId;
+      const outfits=appearanceService.list(id).items;
+      const outfit=outfits.find(item=>item.outfitId===outfitId)??outfits[0];
+      const {progression,roleAttire}=conversation.getWindowSceneState(id,role.defaultWindowId).state;
+      const stageId=progression?.currentStageId??null;
+      return {roleId:id,name:role.displayName,present:true,attire:roleAttire,stageId,homeAssetId:outfit?.home?.assetId??null,stageLocked:progression?.stageLocked??false,outfitId:outfit?.outfitId??null,assetId:outfit?.sprites[0]?.assetId??outfit?.home?.assetId??null};
+    },
+    exists:id=>appStore.getRoleIndex(id)?.initStatus==="ready"&&!isRoleDeleting(id),
+    available:id=>appStore.getRoleIndex(id)?.initStatus==="ready"&&!isRoleDeleting(id)&&activity.gate.canStart(id),
+    busy:id=>conversation.isRunning(id)||dailyOutfit.isPreparing(id),
+    idle:id=>{externalIdle(id);wakePendingWork(id);},
+    enrich(input){return enrichRoomActor(input,roleAccess,(system,content)=>roomModel(input.seat.roleId,system,content,512,input.signal));},
+    async actor(input){
+      const binding=bindings.resolveChat(input.seat.roleId);
+      const claim=resourceService.claimModelCall(input.seat.roleId,binding.resourceId);
+      if(!claim.admitted)throw new AppError(409,"ROOM_MODEL_BUSY","模型正在维护");
+      try{return await conversation.runRoomActor(input);}finally{claim.release();}
+    },
+    recovered(turn){
+      const id=turn.speakerRoleId;
+      if(!id||appStore.getRoleIndex(id)?.initStatus!=="ready")return null;
+      return roleAccess.withStore(id,s=>{
+        s.business.db.prepare("UPDATE executions SET status='failed',updated_at=? WHERE room_turn_id=? AND room_turn_revision=? AND status IN ('running','paused')")
+          .run(now().toISOString(),turn.turnId,turn.revision);
+        const row=s.business.db.prepare("SELECT room_result_json AS result FROM executions WHERE room_turn_id=? AND room_turn_revision=? AND status='completed'")
+          .get(turn.turnId,turn.revision) as {result:string}|undefined;
+        return row?.result?JSON.parse(row.result):null;
+      });
+    },
+    validateDirector:binding=>{bindings.resolveDirector(binding.resourceId,binding.modelName);},
+    async direct(director,seats,present,history,remaining,signal){
+      const modelOwner=director?seats[0]?.roleId:appStore.listRoleIndexes().find(r=>r.initStatus==="ready"&&!isRoleDeleting(r.roleId)&&bindings.hasChatBinding(r.roleId))?.roleId;
+      if(!modelOwner)return {roleId:seats[0]!.roleId};
+      const instruction = [
+        '你是群聊导演。只返回一个 JSON 对象，从发言、环境旁白和交还玩家中选一项。',
+        '发言：{"nextSpeakerRoleId":"候选编号","addressedTo":["受话人编号"],"replyToTurnId":"接续的发言编号","beatIntent":"一句简短意图"}。',
+        '发言人从 seats 选。优先让被问到的人接话。受话人从 present 选，可含上一位发言人，玩家用 player，面向全场用 []。',
+        '接续 history 中实际回应的那一棒。只描述场控意图，台词与动作留给角色自己决定。',
+        '环境旁白：{"publicCue":"简短环境旁白"}。轮到玩家回应或需要留白时：{"yieldToPlayer":true}。',
+      ].join("\n");
+      const output = await roomModel(modelOwner, instruction, JSON.stringify({
+        seats: seats.map(({roleId,name}) => ({roleId,name})),
+        present: present.map(({roleId,name}) => ({roleId,name})),
+        remaining, scene:history.at(-1)?.afterLedger??history.at(-1)?.before?.ledger,
+        history: history.map(t => ({
+          turnId: t.turnId, speaker: t.name, speakerRoleId: t.kind === "user" ? "player" : t.speakerRoleId,
+          addressedTo: t.addressedTo, replyToTurnId: t.replyToTurnId, content: t.content,
+        })),
+      }), 256, signal, director ?? undefined);
+      const result=JSON.parse(output);
+      if(result.yieldToPlayer===true)return {yield:true};
+      if(typeof result.publicCue==="string"&&result.publicCue.trim())return {cue:result.publicCue.trim().slice(0,500)};
+      const speaker = seats.find(s => s.roleId === result.nextSpeakerRoleId);
+      if (!speaker) return {roleId:seats[0]!.roleId};
+      return {
+        roleId: speaker.roleId,
+        ...(typeof result.beatIntent === "string" && {beatIntent: result.beatIntent.slice(0,240)}),
+        ...(typeof result.replyToTurnId === "string" && {replyToTurnId: result.replyToTurnId}),
+        ...(Array.isArray(result.addressedTo) && {
+          addressedTo: result.addressedTo.filter((id:unknown) => typeof id === "string"),
+        }),
+      };
+    },
+    remember(id,room,turn){
+      roleAccess.withStore(id,storage=>{
+        const db=storage.business.db;
+        db.transaction(()=>{
+          db.prepare("INSERT INTO group_turn_mirrors VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(turnId) DO NOTHING")
+            .run(turn.turnId,room.roomId,room.name,turn.revision,turn.seq,turn.speakerRoleId,turn.name,turn.content,turn.createdAt);
+          upsertEvidence(db,{roleId:id,sourceKind:"group_turn",sourceId:turn.turnId,windowId:null,taskId:null,executionId:null,
+            sourceStatus:"completed",occurredAt:turn.createdAt,localDate:localDateFromIso(turn.createdAt,options.timeZone)});
+        })();
+      });
+      memoryRuntime?.kick(id);
+    },
+  });
+  roomWork=id=>rooms.hasWork(id);
+  roomBusy=id=>rooms.isRunning(id);
+  stopRoomRole=id=>rooms.stopRole(id);
   const services: ApiServices = {
+    rooms,
     roles: roleService,
     roleCards,
     messages: messageService,
@@ -745,8 +843,10 @@ function assembleBackendApp(
   const closeRuntime = (): Promise<void> => closing ??= (async () => {
     try {
       // 先收干后台 Embedding 回填，再让上层关闭角色存储（避免写已关闭的库）。
+      const roomsStopped=rooms.close();
       await memoryService.close();
       const stopped = await Promise.allSettled([
+        roomsStopped,
         pi.close(),
         conversation.close(),
         dailyOutfit.close(),
@@ -765,6 +865,7 @@ function assembleBackendApp(
   dailyOutfit.start();
   memoryRuntime?.recoverOnStartup();
   conversation.recoverOnStartup();
+  rooms.recover();
   // 中断调用收敛后再一次性回填历史 Token 账本，避免重复统计或漏计已结算调用（DL-183）。
   tokenUsage.backfillOnce();
   // 执行记录恢复后再核对持久化的停止请求：已无在途执行或后台工具的

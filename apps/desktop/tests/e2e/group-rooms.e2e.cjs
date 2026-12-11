@@ -1,0 +1,113 @@
+'use strict';
+const assert=require('node:assert/strict');
+const {fork}=require('node:child_process');
+const {once}=require('node:events');
+const path=require('node:path');
+const fs=require('node:fs');
+const {backendDir,testResultsDir}=require('../helpers/paths.cjs');
+const {withDesktop,until}=require('../helpers/live-desktop.cjs');
+
+async function run(){
+  const child=fork(path.join(backendDir,'tests/fixtures/room-desktop-server.ts'),[],{
+    cwd:backendDir,execArgv:['--import','tsx'],stdio:['ignore','inherit','inherit','ipc'],windowsHide:true,
+  });
+  const exited=once(child,'exit');
+  try {
+    const [{base,roleId,secondId,delayedSprite,coatHome}]=await Promise.race([once(child,'message'),exited.then(()=>{throw Error('房间后端提前退出');})]);
+    await withDesktop(base,async({cmd,ev,wait})=>{
+      const click=async label=>{const button=`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(label)})`;
+        await wait(button+" && !("+button+").disabled",label);await ev("("+button+").click()");};
+      const input=async(selector,value)=>ev(`(()=>{const el=document.querySelector(${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value').set.call(el,${JSON.stringify(value)});el.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+      await wait("!!document.querySelector('.ui-dock-item')","桌面");
+      await ev("[...document.querySelectorAll('.ui-dock-item')].find(b=>b.textContent.includes('对话')).click()");
+      await click("群聊房间"); await input('[aria-label="房间名称"]','离线候车室');
+      for(const person of ['阿澄','晓枫','小雨','远山'])await ev(`[...document.querySelectorAll('.room-library label')].find(l=>l.textContent===${JSON.stringify(person)}).querySelector('input').click()`);
+      await click('创建房间');await wait("!!document.querySelector('.room-line')","房间舞台");
+      await wait("document.querySelectorAll('.room-portrait').length===2 && document.querySelectorAll('.room-seats button').length===4","四人场景保留两位半身与四个席签");
+      await ev(`window.roomAudioEvents=[]; const NativeAudio=window.Audio; let serial=0;
+        window.Audio=class extends NativeAudio {constructor(url){super(url);this.testId=++serial;this.addEventListener('playing',()=>roomAudioEvents.push(['playing',this.testId]));}
+        pause(){roomAudioEvents.push(['pause',this.testId]);super.pause();}};`);
+      await ev(`const RealImage=window.Image;
+        window.Image=class extends RealImage{set src(url){if(String(url).includes(${JSON.stringify(delayedSprite)})){window.delayedRoomImageAt??=performance.now();setTimeout(()=>{super.src=url;window.roomImageDelivered=true;},850);}else super.src=url;}get src(){return super.src;}};`);
+      await click('语音');
+      await input('[aria-label="房间消息"]','下一班车到了吗？');await click('发送');
+      await wait("document.querySelector('.room-line strong')?.textContent==='阿澄'","第一位演员");
+      await wait("roomAudioEvents.some(e=>e[0]==='playing')","第一位演员实际开始播放");
+      await click('传统 AVG 剧场');
+      await cmd('Emulation.setDeviceMetricsOverride',{width:720,height:540,deviceScaleFactor:1,mobile:false});
+      await wait("document.querySelectorAll('.room-portrait img').length===2 && document.querySelector('.theater-visible')?.textContent.includes('听见了')","窄窗两位立绘与当前对白");
+      assert.deepEqual(await ev("[...document.querySelectorAll('.room-portrait')].map(p=>p.getAttribute('aria-label'))"),
+        ['点名阿澄','点名远山'], '窄窗同时显示发言人和导演指定的第四席受话人');
+      assert.equal(await ev("document.querySelector('.room-dialogue textarea').getClientRects().length"),0);
+      fs.writeFileSync(path.join(testResultsDir,'avg-room-720.png'),Buffer.from((await cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+      await click('说点什么');
+      await input('[aria-label="房间消息"]','保留这句草稿');
+      await click('收起输入');
+      await click('继续草稿');
+      assert.equal(await ev("document.querySelector('[aria-label=房间消息]').value"),'保留这句草稿');
+      await click('收起输入');
+      await click('本句操作');
+      await click('过场图');
+      await click('只换背景');
+      await wait("!document.querySelector('[role=dialog]')","背景已生成");
+      await click('本句操作');
+      await click('欣赏画面');
+      await wait("document.querySelector('.room-dialogue').inert && document.querySelector('.room-stage').inert","纯享画面冻结命中");
+      await ev("document.querySelector('.room-expanded').click()");
+      await wait("!document.querySelector('.room-expanded') && document.querySelector('.room-line strong').textContent==='阿澄'","首次点击留在原句");
+      await ev("document.querySelector('[aria-label=回看]').click()");
+      const info=await (await fetch(base+'/v1/rooms')).json();
+      const url=base+'/v1/rooms/'+info.items[0].roomId;
+      const snapshot=async()=>await (await fetch(url)).json();
+      assert.equal((await snapshot()).turns.length,2);
+      await ev("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
+      await wait("!document.querySelector('[role=dialog]')","退出回看");
+      await ev("[...document.querySelectorAll('.room-seats button')].find(b=>b.textContent==='晓枫').click()");
+      await until(async()=>(await snapshot()).pending===secondId,"点名已预约");
+      assert.equal((await snapshot()).turns.length,2);
+      await ev("document.querySelector('[aria-label=演出设置]').click()");
+      await click('书页对白');
+      await ev("document.querySelector('.room-stage-advance').click()");
+      await wait("document.querySelector('.room-line span')?.textContent.includes('换好雨衣')","同棒内换装后的对白");
+      const actorImage="document.querySelector('.room-portrait[data-speaker=true] img')?.src";
+      assert.ok(await ev(actorImage+"?.includes("+JSON.stringify(coatHome)+")"),"超时后使用新服饰主页图");
+      await wait("window.roomImageDelivered","慢差分在截止时间后到达");
+      assert.ok(await ev(actorImage+"?.includes("+JSON.stringify(coatHome)+")"),"本段迟到的差分不补切");
+      await ev("document.querySelector('.room-line').click()");
+      await until(async()=>{const state=await snapshot();return state.turns.length===3&&state.turns[2].status==='completed';},"末段确认并领取下一棒");
+      const state=await snapshot();
+      for(const [i,speaker] of [[1,roleId],[2,secondId]]){
+        const turn=state.turns[i];assert.equal(turn.speakerRoleId,speaker);
+        const response=await fetch(url+'/speech',{method:'POST',headers:{'content-type':'application/json'},
+          body:JSON.stringify({turnId:turn.turnId,revision:turn.revision,segmentId:turn.segments[0].segmentId})});
+        assert.equal(response.status,200);assert.equal(new Uint8Array(await response.arrayBuffer())[44],i);
+      }
+      await wait("roomAudioEvents.filter(e=>e[0]==='playing').length>=2","新段开始播放");
+      const events=await ev("roomAudioEvents");
+      const first=events.find(e=>e[0]==='playing')[1];
+      const next=events.findIndex(e=>e[0]==='playing'&&e[1]!==first);
+      assert.ok(next>=0&&events.findIndex(e=>e[0]==='pause'&&e[1]===first)>next,JSON.stringify(events));
+      const second = state.turns[2];
+      assert.equal(second.speakerRoleId,secondId);assert.equal(state.used,1);
+      assert.equal(second.segments[1].otherSpeaker,'店员');
+      assert.equal(second.segments[2].kind,'narration');
+      for(const segment of second.segments.slice(1,3)){
+        const response=await fetch(url+'/speech',{method:'POST',headers:{'content-type':'application/json'},
+          body:JSON.stringify({turnId:second.turnId,revision:second.revision,segmentId:segment.segmentId})});
+        assert.equal(response.status,404);
+      }
+      await wait("document.querySelector('.room-line strong')?.textContent==='晓枫' && document.querySelector('.room-line span')?.textContent==='听见了。'","晓枫接话");
+      await ev("document.querySelector('.room-line').click()");
+      await wait("document.querySelector('.room-line strong')?.textContent==='店员' && document.querySelector('.room-line span')?.textContent==='车到了。'","书页呈现临时说话人");
+      await click('传统 AVG 剧场');
+      await wait("document.querySelector('.room-line strong')?.textContent==='店员' && document.querySelector('.theater-visible')?.textContent.includes('车到了')","剧场保留同一配角的台词");
+      await ev("document.querySelector('.room-line').click()");
+      await wait("document.querySelector('.theater-visible')?.textContent.includes('写着“打烊”的招牌。') && !document.querySelector('.room-line strong')","招牌文字连同引号留在旁白");
+      await ev("document.querySelector('[aria-label=演出设置]').click()");
+      await click('书页对白');
+      await wait("document.querySelector('.room-line strong')?.textContent==='旁白' && document.querySelector('.room-line span')?.textContent.includes('写着“打烊”的招牌。')","书页在同一段显示旁白署名");
+    });
+    console.log('群聊真实后端 Electron 验收通过');
+  } finally {if(child.connected)child.send('close');await exited;}
+}
+run().catch(e=>{console.error(e);process.exitCode=1;});

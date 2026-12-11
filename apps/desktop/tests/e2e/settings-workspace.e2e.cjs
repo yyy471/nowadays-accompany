@@ -475,9 +475,11 @@ async function run() {
     return selected.current === 'page' && selected.hovered && selected.transform === 'none';
   });
   await cmd('Emulation.setEmulatedMedia', { features: [{ name:'prefers-reduced-motion', value:'reduce' }] });
-  await until(() => ev("!!document.querySelector('.nd-appearance input[webkitdirectory]')"));
-  const scanOutfitPrompt = text => ev(`(() => {
-    const input = document.querySelector('.nd-appearance input[webkitdirectory]');
+  const scanOutfitPrompt = async text => {
+    await ev("document.querySelector('.config-outfit-new').click()");
+    await until(() => ev("!!document.querySelector('[role=dialog] input[webkitdirectory]')"), '服饰导入目录选择');
+    return ev(`(() => {
+    const input = document.querySelector('[role=dialog] input[webkitdirectory]');
     const transfer = new DataTransfer();
     for (const [relativePath, content] of [
       ['角色/standees/source-outfit/home.png', 'fixture'],
@@ -493,6 +495,7 @@ async function run() {
     input.files = transfer.files;
     input.dispatchEvent(new Event('change', { bubbles: true }));
   })()`);
+  };
   const confirmPrompt = "document.querySelector('.nd-import .nd-appearance-actions button')";
   await scanOutfitPrompt('白色针织衫');
   await until(() => ev("document.querySelector('.nd-import-prompt')?.textContent.includes('白色针织衫')"));

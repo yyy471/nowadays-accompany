@@ -778,3 +778,39 @@ test("a task ended during a slow MCP handshake stays undispatched", { timeout: 6
     await fixture.close();
   }
 });
+
+test("群聊慢工具释放角色槽供私聊使用，回执到达后沿原检查点完成且只扣一次额度", async () => {
+  const fixture = createFixtureWithModel(new BackgroundToolModel(), { toolForegroundWaitMs: 120 });
+  const workspace = rolePaths(fixture.app.config.dataRoot, fixture.roleId).workspaceDir;
+  const rooms = fixture.app.services.rooms;
+  try {
+    addSlowOpMcp(fixture, workspace);
+    const id = rooms.create("现场工具", [fixture.roleId]).roomId;
+    rooms.submit(id, randomUUID(), "帮我执行慢操作");
+    await waitUntil(() => rooms.view(id).waitReason === "TOOL_BACKGROUND");
+    assert.equal(rooms.isRunning(fixture.roleId), false);
+    const anchor = rooms.view(id).turns.at(-1)!;
+    submit(fixture, "先回答这条消息");
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+    assert.equal(rooms.view(id).turns.at(-1)?.status, "generating");
+    fs.writeFileSync(path.join(workspace, "bg-release"), "");
+    await waitUntil(() => {
+      const turn=rooms.view(id).turns.at(-1)!;
+      assert.notEqual(turn.status,"failed",JSON.stringify(withStorage(fixture,s=>({
+        calls:s.business.db.prepare("SELECT status,error_code FROM model_calls").all(),
+        tools:s.business.db.prepare("SELECT status FROM tool_calls").all(),
+        tasks:s.business.db.prepare("SELECT status,end_reason FROM tasks").all()
+      }))));
+      return turn.status === "completed";
+    });
+    const view = rooms.view(id);
+    assert.equal(view.turns.at(-1)?.turnId, anchor.turnId);
+    assert.equal(view.used, 1);
+    assert.equal(withStorage(fixture, storage => storage.business.db.prepare(
+      "SELECT count(*) FROM tool_calls tc JOIN executions e USING(execution_id) WHERE e.room_id=?"
+    ).pluck().get(id)), 1);
+  } finally {
+    fs.writeFileSync(path.join(workspace, "bg-release"), "");
+    await fixture.close();
+  }
+});

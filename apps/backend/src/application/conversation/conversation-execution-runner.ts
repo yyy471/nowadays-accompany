@@ -1630,7 +1630,7 @@ export class ConversationExecutionRunner {
    * 用独立存储句柄保存结果、结算计量并追加流事件，
    * 任务仍活跃时把真实结果交回原任务续行。
    */
-  private handleBackgroundToolSettled(settlement: BackgroundToolSettlement): void {
+  handleBackgroundToolSettled(settlement: BackgroundToolSettlement): void {
     let shouldNotifyFeed = false;
     try {
       this.ctx.roleAccess.withStore(settlement.roleId, (storage) => {

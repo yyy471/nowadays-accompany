@@ -91,6 +91,7 @@ export interface SegmentView {
   windowId: string;
   ordinal: number;
   kind: 'speech' | 'narration';
+  otherSpeaker?: string;
   dialogueMode?: DialogueMode;
   text: string;
   startOffset: number;
