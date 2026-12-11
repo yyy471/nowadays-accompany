@@ -3,14 +3,15 @@
 > **状态**：现行规范 · **适用范围**：`apps/desktop/renderer/src` · **原编号**：307（2026-11-12）  
 > **覆盖关系**：视觉样式、设计令牌、`ui/` 组件与动效约束统一以本文为准，取代 [278 §6](../archive/06-workflow-simplification/project-workflow-simplification-fix-plan.md#6-前端设计约束)（含原 `--cfg-*` 建议）以及 [200](../archive/02-desktop-ui-and-relations/desktop-frontend-development-plan.md)、[205](../archive/02-desktop-ui-and-relations/luminary-study-theater-frontend-plan.md)、[206](../archive/02-desktop-ui-and-relations/desktop-home-scene-and-role-visual-plan.md)、[207](../archive/02-desktop-ui-and-relations/desktop-four-page-rebuild.md)、[225](../archive/03-appearance-and-performance/conversation-desktop-development-guide.md)、[253](../archive/04-role-settings-and-media/role-config-settings-frontend-plan.md) 中的旧版界面样式描述。
 
-本文是桌面渲染层（`apps/desktop/renderer/src`）的统一设计规范，把已有的 `--nd-*` 设计令牌、`ui/` 组件和动效细节规范（已并入第 6 节；原外部演示稿 `motion-detail-spec.md` 不在本仓库内）合在一处，并说明由 `npm run lint:styles` 强制的检查规则。
+本文是桌面渲染层（`apps/desktop/renderer/src`）的统一设计规范。按 [DL-249](../digital-life-direction-decisions.md#dl-249-桌面前端共用组件布局样板与动效) 维护令牌、共享组件、布局和动效。第 11 节说明 `lint:styles` 和 `lint:ui` 各自检查的范围。
 
 ## 0. 先读这里
 
 - **先用令牌，再用组件，最后才写样式。** 字体、间距、圆角、阴影、时长、曲线、颜色都有令牌；按钮、输入框、菜单、弹窗、开关、折叠区都有现成组件（第 8 节）。页面可以排布组件，不重写组件外观。
 - **令牌的唯一来源是 [`design/character-studio/tokens.json`](../design/character-studio/tokens.json)**。`ui/character-tokens.css` 由 `npm run tokens`（`apps/desktop/scripts/generate-character-theme.mjs`）生成，不手改；`npm run tokens:check` 检查二者是否同步。
 - **样式里禁止直接写**字体栈、`cubic-bezier()`、`ms`/`s` 时长、十六进制与 `rgb()`/`hsl()` 颜色、带模糊的 `box-shadow`、`border-radius` 的 px 字面量（第 11 节）。确需例外，写带原因的豁免注释。
-- 自检：在 `apps/desktop/renderer` 运行 `npm run check`（令牌同步 + 样式检查 + 类型检查），`apps/desktop` 的 `npm test` 也包含样式检查。
+- 先写清主操作、字段类型、最接近的样板和窄窗变化。在 `apps/desktop/renderer/` 运行 `npm run ui:lab`，对照[可运行样例](../../apps/desktop/renderer/src/ui-lab/samples.tsx)选组件。样例只用内存数据，支持昼夜、完整或减少动效、宽窄容器。它有单独的 Vite 开发入口，生产入口不加载它。
+- 在同一目录运行 `npm run check`，检查令牌同步、样式、UI 增量和类型。交付时列出实际验证的窗口尺寸、昼夜、键盘操作、未覆盖项和例外。
 
 ## 设置页的工程分区
 
@@ -218,7 +219,12 @@ iframe 使用 `sandbox="allow-scripts"`。宿主按当前元素的 `contentWindo
 
 ### 6.4 JS 动画
 
-通过 `ui/motion.tsx` 的 `readMotionTime / readMotionValue / readMotionPx` 读取令牌，`createMotionScope()` 持有并统一取消动画；不要在组件里写死 `duration: 220`、`easing: 'cubic-bezier(…)'`。
+普通悬停、按下等状态变化优先使用 CSS 令牌。需要按当前画面中断、反向或等待退出时，使用 [ui/motion.tsx](../../apps/desktop/renderer/src/ui/motion.tsx)。菜单和弹窗用 `component`，配置纸笺用 `page`。纸笺的两层遮罩按 `component` 淡入，随纸笺按 `page` 淡出。微交互用 `micro`。进入和退出分别取各档的时长和曲线。
+
+1. 组件实例用 `useState(createMotionScope)` 持有作用域。用 `readMotionTiming(element, tier, 'enter' | 'exit')` 读时长和曲线。菜单、弹窗位移用 `readMotionOffset`，其他参数按需用 `readMotionValue / readMotionPx`。
+2. 调用 `scope.transition(element, frames, { ...timing, slot, reduced })`。同一元素同一用途复用同一个 `slot`。反向时先读当前绘制帧，再替换旧动画。旧回调不得关闭重新打开的浮层。
+3. 减少动效、文档已隐藏或时长为零时返回 `null`，调用方立即执行终态。播放途中偏好改变或窗口隐藏，也要取消进入或完成退出，保留焦点、回执和业务状态。卸载时 `scope.cancelAll()`。有正向填充的动画保留到替换或清理。
+4. 新增单个效果时先写出触发、终态、打断和无动效表现。页面专属构图只在本场景定义关键帧。可复用的交互放入共享组件，补样例及正常、快速反向、减少动效和卸载的专项测试。缺少通用参数时才按第 10 节加令牌。
 
 浮层关闭时保留表单内容和退出动画的透明终帧，等浮层卸载后再清理动画；依赖退出完成的表单重置使用 `onExited`。
 
@@ -285,6 +291,8 @@ iframe 使用 `sandbox="allow-scripts"`。宿主按当前元素的 `contentWindo
 | `ControlButton` | `controls.tsx` | 无外观的按钮原语（`type="button"`），用于导航/折叠触发；业务动作不用它 |
 | `Input` / `Checkbox` / `Select` / `Textarea` | `controls.tsx` | 在 `Field` 内自动取得 `id`、`aria-describedby`、`aria-invalid` |
 | `Field` | `controls.tsx` | `label`（必填）、`hint`、`error`、`id`；错误态自动加 `field-invalid` 并置 `aria-invalid` |
+| `SettingRow` | `controls.tsx` | 适合标签和单个控件横排的设置项，沿用 `Field` 的标签、提示和错误关联 |
+| `EditableCombobox` | `editable-combobox.tsx` | 接受任意输入及候选。传 `value`、`onChange`、`options`、`listLabel`，有专属筛选规则时传 `filterOptions` |
 | `SearchInput` | `controls.tsx` | 必填 `label`（`aria-label`），内置搜索图标 |
 | `Switch` | `switch.tsx` | 受控开关（`role="switch"`）；`busy` 时显示「更新中…」并拦截重复触发 |
 | `Disclosure` | `disclosure.tsx` | 折叠区；折叠时内容保持挂载但 `inert`，焦点回到触发器 |
@@ -302,26 +310,46 @@ iframe 使用 `sandbox="allow-scripts"`。宿主按当前元素的 `contentWindo
 | `motion.tsx` / `focus.ts` | `motion.tsx` / `focus.ts` | 动效令牌读取（`readMotionTime` 等）、`createMotionScope()` 与焦点陷阱辅助 |
 | 壳层组件 | `components/shell/` | `PageDock`、`MoreMenu`、`ThemeSwitcher` |
 
-**用法原则**
+### 8.1 按用户动作选组件
 
-1. 需要按钮就用 `Button`，不要给 `<button>` 起新类名重画一遍；页面只通过 `className` 做**布局**（宽度、对齐、间距），不改颜色、圆角、阴影、字体。
-2. 表单一律 `Field` + `Input/Select/Textarea`，不要手写 `<label>` 和提示的 `aria-describedby`。
-3. 浮层只有两种：`DropdownMenu`（轻量操作菜单）和 `Modal`（需要隔离背景的对话）。确认类提示走 `useConfirm()`。
-4. 新页面需要的组件在 `ui/` 中找不到时，先扩 `ui/`（并补本表概要），再在页面里用；不要在页面里复制一份。
-5. 组件外观由 `character-theme.css` 的 `[data-ui-theme="xiacheng"]` 选择器统一定义，组件令牌在 `tokens.json` 的 `component.*`（button、entryButton、input、focus、dock、menu、modal、switch、disclosure、notice、brand、motion）。
+| 用户动作 | 默认组合 | 边界 |
+| --- | --- | --- |
+| 从固定值中选一个 | `Field` 或 `SettingRow` + `Select` | 保留原生键盘和高对比模式。DL-228 已有角色切换框继续沿用原生实现 |
+| 可以手填，也可选候选 | `Field` + `EditableCombobox` | 外层负责数据源、刷新和校验。组件负责聚焦、筛选、方向键、确认、失焦和候选定位 |
+| 输入或筛选 | `Field` + `Input` / `Textarea`，检索用 `SearchInput` | 每个字段容器只关联一个控件，提交错误时展示说明并聚焦第一个错误字段 |
+| 勾选随表单提交的值 | `Checkbox` | 即时生效的开关用 `Switch`。已有演出设置的勾选语义沿用 `SettingRow` + `Checkbox` |
+| 执行动作 | `Button` / `IconButton`，一组就地操作用 `DropdownMenu` | 菜单动作与字段选值分开，忙碌时防止重复执行 |
+| 查看详情、要求决策、编辑配置书 | `Modal`、`useConfirm()`、配置书已有的 `Sheet` | 复用宿主的焦点管理。输入法、展开的候选、操作菜单或原生下拉框优先处理 Esc，下一次才能关闭外层 |
+
+### 8.2 新组件和变体
+
+先在[公开导出](../../apps/desktop/renderer/src/ui/index.ts)和样例中找同一行为。只差排版就组合现有组件，页面只设宽度、对齐和间距。相同行为需要另一种密度或强调级别时，在原组件增加有明确用途的具名变体。颜色、字体、圆角、阴影和交互状态由 `ui/` 的主题样式和令牌提供。
+
+通用行为缺失时，在 `ui/` 定义最小接口并从公开入口导出，同步补选用说明、可操作样例和专项测试。验证默认、空态、错误、忙碌或禁用、键盘和焦点恢复等适用状态。只有特定业务才懂的数据映射与校验留在业务组件，例如文本和图像型号选择器各自准备候选，共用同一个输入与选取过程。
 
 ## 9. 页面布局原则
 
 - **一级页面（主页、关系、对话等）以留白为主，适度装饰。** 一个视口里只有一个视觉重心；装饰（纸感、胶带、手写字、淡色渐变）服务于重心，不堆叠。装饰元件放在页面自己的样式里，用令牌取色，不引入新色板。
 - **窗口尺寸**：桌面程序默认 1440×840，最小 720×540，常用验收尺寸 **1440×840 / 1280×800 / 720×540**，新页面三种尺寸都要看过（昼夜各一遍）。窄屏断点沿用 `styles/shell.css` 的 1199 / 959 / 599 / 高度 600。
 - **外壳结构**：`.studio-shell` 三行网格（页头 / 内容 / 底部 Dock）。内容区左右留白用 `space-page-inset`（≥1200 常规 32px，窄屏用 `-compact`/`-narrow`），首页最大宽度 1560px，其他页面内容容器自己限制最大宽度。
-- **Dock 与浮层**：Dock 高度 `size-dock`（72px，紧凑 64px），底部区域预留 `size-dock-zone`（104px）；菜单 `layer-popover`，弹窗 `layer-modal`。
+- **Dock 与浮层**按第 2.1 节的 `size-shell-*` 计算。常规底栏与 Dock 高度分别为 68px、60px，窄窗为 54px、48px。旧 `size-dock`（72px、64px）与 `size-dock-zone` 不用于主壳层预留。菜单用 `layer-popover`，弹窗用 `layer-modal`。
 - **文字区**：正文行宽约 36–42 个汉字，长文本不满铺容器；标题 `page` 档，正文 `body` 档，辅助 `caption` 档。
 - **不发明内容**：角色台词、旁白、占位文案都不得自行编写，缺内容用 `Empty` 的真实空态文案。
 - **图片**：立绘与场景图保持原色和比例（`object-fit`），不随主题改色；只给图片外的容器换纸与边框。
 - **留余量**：三种尺寸下文字不得被截断到不可读，必要时折行或换成两行布局，而不是缩小到小于 `caption`（12px）。
 
-### 核心页面的首屏与选择状态
+### 9.1 先判断内容结构
+
+| 内容结构 | 共享样板 | 页面负责 |
+| --- | --- | --- |
+| 多组字段共用一个保存动作 | `GroupedEditorLayout` + `EditorGroup` | 提供标题、分组、页头操作、页脚、草稿和校验。给外层明确的可用高度，让正文独立滚动 |
+| 从清单选择，再查看或编辑 | `ListDetailLayout` | 持有选中项和稳定的 `detail.key`。点击条目时一并调用 `openDetail(event.currentTarget)`。传入清单工具、详情、空态和操作 |
+| 阅读原文、历史和静态说明 | `ReadingArea` | 传入标题、来源和正文。语义元素为 `article`，正文最大行宽 40em，可嵌入详情 |
+| 首页、藏书票、剧场 | 保留专属构图 | 单独说明画面重心、素材比例和窄窗取舍，仍复用控件、焦点规则和动效偏好 |
+
+清单详情按**容器**可用宽度切换，至少 640px 双栏，更窄时从清单进入详情。窄版进入时聚焦详情标题，返回时恢复原条目和清单滚动位置，条目已移除则回到清单标题。切换详情时正文从顶部读起。样板只处理排版与导航，数据、保存、错误恢复由业务层掌管。
+
+### 9.2 核心页面的首屏与选择状态
 
 - 对话窗口列表与消息、动态、关系藏页、扩展目录在首次读取期间显示静态纸纹骨架。已有数据继续留在原位。空态、读取错误和断线重连各自使用对应的状态文本。
 - 关系藏页的白昼来信和晚风刻度共用页眉右对齐线，白昼装饰条与外侧红书签留出间距。角色创建日期在「角色介绍」页脚以本机日期显示（DL-222）。
@@ -365,9 +393,11 @@ iframe 使用 `sandbox="allow-scripts"`。宿主按当前元素的 `contentWindo
 ```bash
 cd apps/desktop/renderer
 npm run lint:styles                 # 只跑样式检查
-npm run check                       # tokens:check + lint:styles + typecheck
-node ../../scripts/check-design-tokens.mjs --list-allow   # 列出所有豁免及命中数
-node ../../scripts/check-design-tokens.mjs --json         # 机器可读输出
+npm run lint:ui                     # 增量检查业务控件和视觉样式
+npm run check                       # tokens:check + lint:styles + lint:ui + typecheck
+node ../scripts/check-design-tokens.mjs --list-allow
+node ../scripts/check-design-tokens.mjs --json
+npm run lint:ui -- --json --list-baseline
 ```
 
 `apps/desktop` 的 `npm test` 里的 `tests/unit/design-tokens.test.cjs` 同样会跑（含规则单元测试与仓库当前状态）。
@@ -386,11 +416,19 @@ node ../../scripts/check-design-tokens.mjs --json         # 机器可读输出
 | `ds/radius` | `border-radius` 及单角圆角里的非 0 的 px 字面量 | `0`、百分比、`var()`、`calc()` |
 | `ds/font-size` | `font-size` 与 `font` 简写里低于 12px 的 `px`/`rem` 字面量 | `var(--nd-semantic-type-*)`、≥12px、单位无关的 `0`；装饰性小字写带原因的块级豁免 |
 
-范围：`renderer/src` 下所有 `.css`；`ui/character-tokens.css`（生成物）整体跳过。检查针对 CSS 声明，不检查 TSX 内联样式（见第 12 节）。
+`lint:styles` 扫描 `renderer/src` 下所有 `.css`，跳过生成物 `ui/character-tokens.css`。TSX 内联样式由下述增量检查负责。
 
 `ds/font-size` 只判断可静态折算的 `px` 与 `rem`（`rem` 按 16px 根字号估算）；`em`/`%` 依赖上下文，不作静态判定。`font` 简写只读取第一个 `/` 之前的字号，行高不参与下限判断。
 
-### 11.3 豁免
+### 11.3 UI 增量检查
+
+[`check-ui.mjs`](../../apps/desktop/scripts/check-ui.mjs) 使用 TypeScript 语法树和 PostCSS 扫描 `src/ui/` 以外的 TSX 和 CSS，包含开发样例。
+
+- **阻断新增**普通原生 `input`、`select`、`textarea`，可静态识别的内联颜色、字体、时长、阴影和圆角，以及页面选择器直接命中共享控件类的换肤声明。文件、隐藏、范围、单选和颜色输入保留专用语义。
+- **提示复核**原生按钮、自建 `listbox`、`combobox` 或 `menu`、部分动态内联样式、页面关键帧。说明共享组件为何不适用、交互和减少动效如何验证。提示不自动阻断。
+- 历史记录按文件、规则、代码位置特征和次数匹配，移动行号无需更新。删除旧用法后在渲染器目录执行 `npm run lint:ui -- --prune-baseline` 并审阅差异。该命令只能移除失效记录。新增违规须修改实现，禁止扩大基线或整页跳过。CSS 令牌豁免独立管理。
+
+### 11.4 样式令牌豁免
 
 两种写法，**都必须写原因**（`—` 之后，至少 4 个字符），未知规则名也会报错：
 
@@ -404,7 +442,7 @@ a { /* ds-allow: ds/color — 品牌色与主题无关 */ color: #fff; }
 
 文件级的数量上限是「棘轮」：收敛后应同步调低数字；新增的字面量会让检查失败，从而避免历史豁免继续膨胀。新增豁免需要在 PR 说明里写原因。
 
-### 11.4 历史豁免分类（实时清单以脚本为准）
+### 11.5 历史豁免分类（实时清单以脚本为准）
 
 **不要在文档中手抄逐文件豁免计数**（避免样式收敛后文档数字过期）。执行以下命令获取实时豁免汇总与文件级棘轮上限：
 
@@ -424,5 +462,5 @@ node apps/desktop/scripts/check-design-tokens.mjs --list-allow
 - **颜色未收敛**：旧版琥珀调板与配置书/藏书票/对话页的昼夜艺术色，建议后续逐页建「页面级语义令牌」（如 `--nd-component-config-book-cover`）再替换。
 - **纸感阴影未收敛**：手账、配置书、藏书票等逐件调校的阴影，待设计确认是否并入 `rest/hover/raised/overlay`。
 - **间距与 `z-index`**暂无检查规则；`font-size` 已由 `ds/font-size` 守住 12px 可见下限，但尚未强制使用字号档位令牌；历史样式里仍有大量 px 字面量，后续可按本文第 1、2、4 节增加规则。
-- **TSX 内联样式**不在检查范围内。
+- **静态检查的边界**包括跨文件计算值、运行时拼接的样式和任意自定义类名。布局重心、可读性、焦点与动画中断仍需在真实界面复核。第五阶段逐页确认视觉基准。
 - 焦点光晕 `shadow-focus-halo` 已作为令牌提供，尚未在全部控件上启用。

@@ -434,7 +434,7 @@ async function clickWhen(expression, label = '') {
  */
 async function untilModelOptions(scope, count, label = '') {
   const input = `${scope} input[role=combobox]`;
-  const options = `${scope} .nd-model-options [role=option]`;
+  const options = `${scope} .ui-combobox-options [role=option]`;
   await until(() => ev(`(()=>{
     const input=document.querySelector(${JSON.stringify(input)});
     if(!input) return false;
@@ -444,18 +444,17 @@ async function untilModelOptions(scope, count, label = '') {
 }
 
 /**
- * 选中下拉候选：同一次求值内「缺则唤出 → 出现即按下」。
- * 候选按钮只用 onMouseDown（preventDefault 保留焦点），所以必须派发 mousedown 而不是 click()。
+ * 选中下拉候选：同一次求值内「缺则唤出 → 出现即点击」。
  */
 async function pickModelOption(scope, text, label = '') {
   const input = `${scope} input[role=combobox]`;
-  const option = `${scope} .nd-model-options [role=option] button`;
+  const option = `${scope} .ui-combobox-options [role=option]`;
   await until(() => ev(`(()=>{
     const input=document.querySelector(${JSON.stringify(input)});
     if(!input) return false;
     const option=[...document.querySelectorAll(${JSON.stringify(option)})].find(x=>x.textContent.trim()===${JSON.stringify(text)});
     if(!option){ input.focus(); input.click(); return false; }
-    option.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,cancelable:true}));
+    option.click();
     return true;
   })()`), label);
 }
@@ -978,7 +977,7 @@ async function run() {
   await returnRole();
   await openImage();
   await imageNotice('所选服务已全局停用');
-  assert.equal(await ev(`document.querySelectorAll('${image} .nd-model-options [role=option]').length`), 0);
+  assert.equal(await ev(`document.querySelectorAll('${image} .ui-combobox-options [role=option]').length`), 0);
   assert.equal(await ev(`!!${field('.nd-image-figure')}`), false);
   assert.equal(await ev(`${field('textarea[aria-label="基础锚点提示词"]')}?.value`), '银灰挑染，冷静眼神');
   const option = field(`option[value="${img2.serviceId}"]`);
@@ -1018,7 +1017,7 @@ async function run() {
   await until(bothActive);
   await returnRole();
   await openImage();
-  assert.equal(await ev(`document.querySelectorAll('${image} .nd-model-options [role=option]').length`), 0);
+  assert.equal(await ev(`document.querySelectorAll('${image} .ui-combobox-options [role=option]').length`), 0);
   assert.equal(await ev(`!!${field('.nd-image-figure')}`), false, '修改连接后，旧试生图不得写回');
   assert.equal(await ev(`${field('textarea[aria-label="基础锚点提示词"]')}?.value`), '银灰挑染，冷静眼神');
 
@@ -1049,7 +1048,7 @@ async function run() {
   await returnRole();
   await openImage();
   await imageNotice('当前所选生图服务已不存在');
-  assert.equal(await ev(`document.querySelectorAll('${image} .nd-model-options [role=option]').length`), 0);
+  assert.equal(await ev(`document.querySelectorAll('${image} .ui-combobox-options [role=option]').length`), 0);
   assert.equal(await ev(`!!${field('.nd-image-figure')}`), false);
   assert.equal(await ev(`${field('textarea[aria-label="基础锚点提示词"]')}?.value`), '银灰挑染，冷静眼神');
   assert.equal(await ev(`${field('.nd-image-service-row select')}?.value`), img2.serviceId, '保留失效服务标识');

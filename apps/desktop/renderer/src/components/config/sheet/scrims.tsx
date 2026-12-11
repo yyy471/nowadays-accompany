@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CONFIG_WELL_SELECTORS, applySubtractMask, collectWellRects } from '../../../ui/dom-mask';
-import { createMotionScope, readMotionTime, readMotionValue, useMotionPolicy } from '../../../ui';
+import { readMotionTiming, useMotionPolicy } from '../../../ui';
 import { useSheet } from './sheet-context';
 
 /**
@@ -10,9 +10,8 @@ import { useSheet } from './sheet-context';
  * 淡出（M6）与纸笺退场共用 Provider 的完成信号。
  */
 export function SheetScrims({ idPrefix, enabled = true }: { idPrefix?: string; enabled?: boolean }) {
-  const { sheet, closing, requestClose } = useSheet();
+  const { sheet, closing, motionScope, requestClose } = useSheet();
   const { reduced } = useMotionPolicy();
-  const [entryMotion] = useState(createMotionScope);
   // 与 Sheet 同一归属规则：只压暗自己负责的纸笺，避免多分区各挂一层导致双重压暗；
   // 非激活角色（`enabled=false`）同样不认领，否则访问过多个角色时压暗层会叠加多层（R11-1）。
   const owned = enabled && sheet !== null && (idPrefix === undefined || sheet.id.startsWith(idPrefix)) ? sheet : null;
@@ -27,17 +26,17 @@ export function SheetScrims({ idPrefix, enabled = true }: { idPrefix?: string; e
   }, [owned]);
 
   useLayoutEffect(() => {
-    if (!owned || !leaf || reduced) return;
+    if (!owned || !leaf || closing) return;
+    const animations: Animation[] = [];
     for (const node of [leafScrim.current, bookScrim.current]) {
       if (!node) continue;
-      const duration = readMotionTime(node, '--nd-semantic-motion-component', 220);
-      if (duration <= 0) continue;
-      entryMotion.run(node, [{ opacity: 0 }, { opacity: 1 }], {
-        duration, easing: readMotionValue(node, '--nd-semantic-motion-ease-out', 'ease-out'), fill: 'both',
+      const animation = motionScope.transition(node, [{ opacity: 0 }, { opacity: 1 }], {
+        ...readMotionTiming(node, 'component', 'enter'), slot: 'sheet-scrim', fill: 'both', reduced,
       });
+      if (animation) animations.push(animation);
     }
-    return () => entryMotion.cancelAll();
-  }, [owned, leaf, reduced, entryMotion]);
+    return () => { for (const animation of animations) motionScope.cancel(animation); };
+  }, [owned, leaf, closing, reduced, motionScope]);
 
   useEffect(() => {
     if (!owned || !book || closing) return;
@@ -66,8 +65,8 @@ export function SheetScrims({ idPrefix, enabled = true }: { idPrefix?: string; e
     // 页面进场的 transform 会移动图框但不触发 ResizeObserver；入场期间随帧追踪位置。
     let frame = 0;
     if (!reduced) {
-      const end = performance.now() + readMotionTime(book, '--nd-semantic-motion-page', 360)
-        + readMotionTime(book, '--nd-semantic-motion-page-exit', 260);
+      const end = performance.now() + readMotionTiming(book, 'page', 'enter').duration
+        + readMotionTiming(book, 'page', 'exit').duration;
       const followEntrance = () => {
         paint();
         if (performance.now() < end) frame = requestAnimationFrame(followEntrance);

@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-import { createMotionScope, readMotionTime, readMotionValue, useMotionPolicy } from '../../../ui';
+import { createMotionScope, readMotionTiming, skipsMotion, useMotionPolicy, type MotionScope } from '../../../ui';
 import { focusableControls } from '../../../ui/focus';
 import { useWrite } from '../write-runner';
 import { captureSavedSummary, finishSavedFeedback } from './save-feedback';
@@ -33,6 +33,7 @@ export interface SheetContextValue {
   busy: boolean;
   confirming: boolean;
   closing: boolean;
+  motionScope: MotionScope;
   /** 每次纸笺关闭后递增（含「放弃修改」与保存后关闭）；宿主据此把草稿回滚到已保存值（R11-2）。 */
   discardToken: number;
   closedId: string | null;
@@ -75,7 +76,7 @@ export function SheetProvider({ children, controller }: { children: ReactNode; c
   const leaving = useRef(false);
   const busyRef = useRef(false);
   const pendingFinalization = useRef<(() => void) | null>(null);
-  const [exitMotion] = useState(createMotionScope);
+  const [motionScope] = useState(createMotionScope);
   // 新纸笺可在卸载后立刻打开，旧焦点回调须识别这次打开。
   const closeSeq = useRef(0);
 
@@ -132,7 +133,7 @@ export function SheetProvider({ children, controller }: { children: ReactNode; c
         setClosedSaved(saved);
         setDiscardToken(token => token + 1);
       });
-      exitMotion.cancelAll();
+      motionScope.cancelAll();
       if (saved) savedFeedback.current?.();
       savedFeedback.current = null;
       if (receipt) reportResult(receipt);
@@ -143,16 +144,15 @@ export function SheetProvider({ children, controller }: { children: ReactNode; c
     };
     pendingFinalization.current = finalize;
     const frame = document.querySelector<HTMLElement>('.config-sheet');
-    const panelExit = !reduced && frame ? animateSheetExit(frame, exitMotion) : null;
+    const panelExit = frame ? animateSheetExit(frame, motionScope, reduced) : null;
     if (!panelExit) { finalize(); return; }
 
     const exits = [panelExit];
     for (const node of document.querySelectorAll<HTMLElement>('.config-scrim, .config-book-scrim')) {
-      const duration = readMotionTime(node, '--nd-semantic-motion-page-exit', 260);
-      if (duration <= 0) continue;
-      exits.push(exitMotion.run(node, [{ opacity: getComputedStyle(node).opacity }, { opacity: 0 }], {
-        duration, easing: readMotionValue(node, '--nd-semantic-motion-ease-in', 'ease-in'), fill: 'both',
-      }));
+      const exit = motionScope.transition(node, [{ opacity: getComputedStyle(node).opacity }, { opacity: 0 }], {
+        ...readMotionTiming(node, 'page', 'exit'), slot: 'sheet-scrim', fill: 'both',
+      });
+      if (exit) exits.push(exit);
     }
     if (saved) requestAnimationFrame(() => {
       if (leaving.current && closeSeq.current === seq) savedFeedback.current?.hold();
@@ -164,7 +164,7 @@ export function SheetProvider({ children, controller }: { children: ReactNode; c
       window.clearTimeout(deadline);
       finalize();
     });
-  }, [exitMotion, focusAfterClose, reduced, reportResult, setBusy]);
+  }, [motionScope, focusAfterClose, reduced, reportResult, setBusy]);
 
   const closeNow = useCallback((then?: () => void, receipt?: string) => close(true, then, receipt), [close]);
   const discardNow = useCallback((then?: () => void) => close(false, then), [close]);
@@ -208,13 +208,24 @@ export function SheetProvider({ children, controller }: { children: ReactNode; c
     finishSavedFeedback(document.querySelector<HTMLElement>('.config-workspace'));
     const finalize = pendingFinalization.current;
     if (finalize) queueMicrotask(finalize);
-  }, [reduced]);
+    else motionScope.cancelAll();
+  }, [reduced, motionScope]);
 
-  useEffect(() => () => {
-    pendingFinalization.current = null;
-    leaving.current = false;
-    exitMotion.cancelAll();
-  }, [exitMotion]);
+  useEffect(() => {
+    const visibility = () => {
+      if (!skipsMotion(false)) return;
+      const finalize = pendingFinalization.current;
+      if (finalize) finalize();
+      else motionScope.cancelAll();
+    };
+    document.addEventListener('visibilitychange', visibility);
+    return () => {
+      document.removeEventListener('visibilitychange', visibility);
+      pendingFinalization.current = null;
+      leaving.current = false;
+      motionScope.cancelAll();
+    };
+  }, [motionScope]);
 
   const resolveConfirm = useCallback((keepEditing: boolean) => {
     if (keepEditing) {
@@ -241,6 +252,7 @@ export function SheetProvider({ children, controller }: { children: ReactNode; c
     busy,
     confirming,
     closing,
+    motionScope,
     discardToken,
     closedId,
     closedSaved,
@@ -251,7 +263,7 @@ export function SheetProvider({ children, controller }: { children: ReactNode; c
     setDirty,
     setBusy,
     resolveConfirm,
-  }), [sheet, dirty, dirtyCount, busy, confirming, closing, discardToken, closedId, closedSaved, open, requestClose, closeNow, discardNow, resolveConfirm, setBusy, setDirty]);
+  }), [sheet, dirty, dirtyCount, busy, confirming, closing, motionScope, discardToken, closedId, closedSaved, open, requestClose, closeNow, discardNow, resolveConfirm, setBusy, setDirty]);
 
   useEffect(() => {
     if (!controller) return;

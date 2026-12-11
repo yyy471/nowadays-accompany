@@ -75,44 +75,95 @@ export function readMotionPx(element: Element | null | undefined, variable: stri
   return Number.isFinite(amount) ? amount : fallback;
 }
 
+const motionDurations = { micro: [120, 90], component: [220, 160], page: [360, 260] } as const;
+export type MotionTier = keyof typeof motionDurations;
+export type MotionPhase = 'enter' | 'exit';
+export type MotionTiming = { duration: number; easing: string };
+
+/** 同一档位的进入和退出分别读取语义令牌；令牌缺失时仍沿用档位的默认值。 */
+export function readMotionTiming(element: Element, tier: MotionTier, phase: MotionPhase): MotionTiming {
+  const exiting = phase === 'exit';
+  const ease = exiting ? 'in' : 'out';
+  return {
+    duration: readMotionTime(element, `--nd-semantic-motion-${tier}${exiting ? '-exit' : ''}`, motionDurations[tier][exiting ? 1 : 0]),
+    easing: readMotionValue(element, `--nd-semantic-motion-ease-${ease}`, `ease-${ease}`)
+  };
+}
+
+const motionOffsets = {
+  menu: ['--nd-semantic-motion-detail-page-offset', 4],
+  modalX: ['--nd-component-motion-modal-offset-x', 18],
+  modalY: ['--nd-component-motion-modal-offset-y', 12],
+} as const;
+
+export function readMotionOffset(element: Element, name: keyof typeof motionOffsets): number {
+  const [variable, fallback] = motionOffsets[name];
+  return readMotionPx(element, variable, fallback);
+}
+
+export function skipsMotion(reduced: boolean, hidden = typeof document !== 'undefined' && document.hidden): boolean {
+  return reduced || hidden;
+}
+
 /**
  * 组件实例持有的动画集合：完成、取消或卸载时统一收束。
  * 不保存到模块顶层；调用方负责把返回值限制在自己的生命周期内。
  */
 export function createMotionScope() {
-  const running = new Set<Animation>();
+  const ownedAnimations = new Map<Animation, { element: Element; slot?: string }>();
   const slots = new Map<Element, Map<string, Animation>>();
+  function release(animation: Animation): void {
+    const owned = ownedAnimations.get(animation);
+    if (!owned) return;
+    ownedAnimations.delete(animation);
+    const elementSlots = slots.get(owned.element);
+    if (owned.slot && elementSlots?.get(owned.slot) === animation) elementSlots.delete(owned.slot);
+    if (elementSlots?.size === 0) slots.delete(owned.element);
+  }
+  function cancel(animation: Animation): void {
+    if (!ownedAnimations.has(animation)) return;
+    release(animation);
+    animation.cancel();
+  }
+  function cancelSlot(element: Element, slot: string): void {
+    const previous = slots.get(element)?.get(slot);
+    if (previous) cancel(previous);
+  }
+  function run(element: Element, frames: Keyframe[] | PropertyIndexedKeyframes, options: MotionRunOptions): Animation {
+    const { slot, duration, delay = 0, easing, fill } = options;
+    if (slot) cancelSlot(element, slot);
+    const animation = element.animate(frames, { duration, delay, easing, fill });
+    ownedAnimations.set(animation, { element, slot });
+    if (slot) {
+      let elementSlots = slots.get(element);
+      if (!elementSlots) {
+        elementSlots = new Map();
+        slots.set(element, elementSlots);
+      }
+      elementSlots.set(slot, animation);
+    }
+    void animation.finished.then(() => {
+      // 正向填充需要保留到宿主切换终态，直到同槽替换或实例清理才会取消。
+      if (fill !== 'both' && fill !== 'forwards') release(animation);
+    }, () => release(animation));
+    return animation;
+  }
   return {
-    run(element: Element, frames: Keyframe[] | PropertyIndexedKeyframes, options: MotionRunOptions): Animation {
-      const { slot, duration, delay = 0, easing, fill } = options;
-      if (slot) {
-        const owned = slots.get(element);
-        const previous = owned?.get(slot);
-        if (previous) {
-          previous.cancel();
-          running.delete(previous);
-          owned?.delete(slot);
-        }
+    run,
+    transition(element: Element, frames: Keyframe[] | PropertyIndexedKeyframes, options: MotionTiming & {
+      slot: string; fill?: FillMode; reduced?: boolean;
+    }): Animation | null {
+      if (skipsMotion(options.reduced ?? false) || options.duration <= 0) {
+        cancelSlot(element, options.slot);
+        return null;
       }
-      const animation = element.animate(frames, { duration, delay, easing, fill });
-      running.add(animation);
-      if (slot) {
-        let owned = slots.get(element);
-        if (!owned) { owned = new Map(); slots.set(element, owned); }
-        owned.set(slot, animation);
-      }
-      void animation.finished.catch(() => undefined).finally(() => {
-        running.delete(animation);
-        if (slot && slots.get(element)?.get(slot) === animation) slots.get(element)?.delete(slot);
-      });
-      return animation;
+      return run(element, frames, options);
     },
+    cancel,
     cancelAll(): void {
-      for (const animation of running) animation.cancel();
-      running.clear();
-      slots.clear();
+      for (const animation of ownedAnimations.keys()) cancel(animation);
     },
-    get size(): number { return running.size; }
+    get size(): number { return ownedAnimations.size; }
   };
 }
 

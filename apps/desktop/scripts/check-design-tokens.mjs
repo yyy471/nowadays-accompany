@@ -66,7 +66,7 @@ const smallFont = value => {
   return null;
 };
 
-function checkDeclaration(decl) {
+export function checkDeclaration(decl) {
   const prop = decl.prop.toLowerCase();
   const raw = decl.value;
   const value = scrub(raw);

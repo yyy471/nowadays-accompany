@@ -5,6 +5,7 @@
 @import './navigation-appearance.css';
 @import './dock-notebook.css';
 @import './studio-appearance.css';
+@import './layouts/layouts.css';
 [data-ui-theme="xiacheng"] {
   --text: var(--nd-semantic-color-text);
   --muted: var(--nd-semantic-color-text-muted);
@@ -172,7 +173,7 @@ html[data-motion="reduced"] [data-ui-theme="xiacheng"] .ui-button-end::after,
   html:not([data-motion="full"]) [data-ui-theme="xiacheng"] .ui-button-end::after { display: none; }
 }
 
-[data-ui-theme="xiacheng"] .field { display: flex; flex-direction: column; gap: var(--nd-semantic-space-label-field); min-width: 0; }
+[data-ui-theme="xiacheng"] .field:where(:not(.ui-setting-row)) { display: flex; flex-direction: column; gap: var(--nd-semantic-space-label-field); min-width: 0; }
 [data-ui-theme="xiacheng"] .field-label { font-size: var(--nd-semantic-type-control-size); line-height: var(--nd-semantic-type-control-line); font-weight: var(--nd-semantic-type-emphasis); color: var(--nd-semantic-color-text); letter-spacing: 0; }
 [data-ui-theme="xiacheng"] :is(.field-hint,.field-error) { font-size: var(--nd-semantic-type-caption-size); line-height: var(--nd-semantic-type-caption-line); margin-top: -4px; color: var(--nd-semantic-color-text-muted); }
 [data-ui-theme="xiacheng"] .field-error { color: var(--nd-semantic-color-danger); }

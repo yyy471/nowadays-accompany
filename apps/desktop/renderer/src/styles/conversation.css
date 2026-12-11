@@ -418,8 +418,8 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
 
 /* ---------- Dialogs & toast ---------- */
 .dialogue-settings-options { display: flex; flex-direction: column; gap: 2px; padding: 0 24px 22px; }
-.dialogue-option { display: flex; align-items: center; gap: 9px; min-height: 44px; font-size: 14px; cursor: pointer; }
-.dialogue-option input { width: 17px; height: 17px; accent-color: var(--dlg-commit); }
+label.dialogue-option { display: flex; align-items: center; gap: 9px; min-height: 44px; font-size: 14px; cursor: pointer; }
+label.dialogue-option input { width: 17px; height: 17px; accent-color: var(--dlg-commit); }
 .dialogue-preset-settings { display: grid; gap: var(--nd-primitive-space-3); min-width: 0; }
 .dialogue-preset-summary {
   display: grid;

@@ -1,9 +1,9 @@
 import { createPortal } from 'react-dom';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { IconButton } from './actions';
-import { canReceiveFocus, focusableControls, hasOpenSelectPicker } from './focus';
+import { canReceiveFocus, focusableControls, isInnerEscape } from './focus';
 import { useUiAppearance } from './appearance';
-import { createMotionScope, readMotionPx, readMotionTime, readMotionValue, useMotionPolicy, type MotionScope } from './motion';
+import { createMotionScope, readMotionOffset, readMotionTiming, readMotionValue, skipsMotion, useMotionPolicy, type MotionScope } from './motion';
 import { createModalLayerManager, useModalLayerManager, type ModalLayer } from './modal-layers';
 
 /**
@@ -62,7 +62,7 @@ export function Modal({ open, title, description, children, onClose, closeDisabl
       return;
     }
     if (!present) return;
-    if (policy.reduced) {
+    if (skipsMotion(policy.reduced)) {
       generation.current += 1;
       setPresent(false);
       setClosing(false);
@@ -81,38 +81,44 @@ export function Modal({ open, title, description, children, onClose, closeDisabl
     const drawn = getComputedStyle(panelElement);
     const startTransform = continuing && drawn.transform !== 'none' ? drawn.transform : null;
     const startOpacity = continuing ? Number.parseFloat(drawn.opacity) : 0;
+    const backdropStart = continuing ? Number.parseFloat(getComputedStyle(backdropElement).opacity) : 0;
     generation.current += 1;
     scope.cancelAll();
-    if (reduced.current || document.hidden) return;
+    if (skipsMotion(reduced.current)) return;
     const bounds = panelElement.getBoundingClientRect();
     const anchor = sourceRef.current ?? (typeof HTMLElement !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : null);
     let dx = 0;
     let dy = 0;
     if (anchor && anchor !== document.body && anchor.isConnected) {
       const box = anchor.getBoundingClientRect();
-      const maxX = readMotionPx(panelElement, '--nd-component-motion-modal-offset-x', 18);
-      const maxY = readMotionPx(panelElement, '--nd-component-motion-modal-offset-y', 12);
+      const maxX = readMotionOffset(panelElement, 'modalX');
+      const maxY = readMotionOffset(panelElement, 'modalY');
       dx = Math.max(-maxX, Math.min(maxX, (box.left + box.width / 2) - (bounds.left + bounds.width / 2)));
       dy = Math.max(-maxY, Math.min(maxY, (box.top + box.height / 2) - (bounds.top + bounds.height / 2)));
     }
     origin.current = { x: dx, y: dy };
     const scale = readMotionValue(panelElement, '--nd-component-motion-modal-scale', '0.97');
-    const duration = readMotionTime(panelElement, '--nd-semantic-motion-component', 220);
-    const ease = readMotionValue(panelElement, '--nd-semantic-motion-ease-out', 'ease-out');
-    scope.run(panelElement, [
+    const timing = readMotionTiming(panelElement, 'component', 'enter');
+    scope.transition(panelElement, [
       { opacity: startTransform ? (Number.isFinite(startOpacity) ? startOpacity : 1) : 0, transform: startTransform ?? `translate(${dx}px, ${dy}px) scale(${scale})` },
       { opacity: 1, transform: 'translate(0px, 0px) scale(1)' }
-    ], { duration, easing: ease, slot: 'visibility', fill: 'backwards' });
-    const backdropStart = Number.parseFloat(getComputedStyle(backdropElement).opacity);
-    scope.run(backdropElement, [
+    ], { ...timing, slot: 'visibility', fill: 'backwards' });
+    scope.transition(backdropElement, [
       { opacity: continuing && Number.isFinite(backdropStart) ? backdropStart : 0 },
       { opacity: 1 }
-    ], { duration, easing: ease, slot: 'backdrop', fill: 'backwards' });
+    ], { ...timing, slot: 'backdrop', fill: 'backwards' });
   }, [animate, present, open, scope]);
 
   useLayoutEffect(() => {
     if (present && open && policy.reduced) scope.cancelAll();
   }, [present, open, policy.reduced, scope]);
+
+  useEffect(() => {
+    if (!present || !open) return;
+    const visibility = () => { if (document.hidden) scope.cancelAll(); };
+    document.addEventListener('visibilitychange', visibility);
+    return () => document.removeEventListener('visibilitychange', visibility);
+  }, [present, open, scope]);
 
   useLayoutEffect(() => {
     if (!animate || !present || open || !closing) return;
@@ -127,24 +133,23 @@ export function Modal({ open, title, description, children, onClose, closeDisabl
       notifyExited();
     };
     if (!panelElement || !backdropElement) { finish(); return; }
-    if (policy.reduced || document.hidden) { finish(); return; }
+    if (skipsMotion(policy.reduced)) { finish(); return; }
     const drawn = getComputedStyle(panelElement);
     const fromTransform = drawn.transform === 'none' ? 'translate(0px, 0px) scale(1)' : drawn.transform;
     const fromOpacity = Number.parseFloat(drawn.opacity);
     const backdropOpacity = Number.parseFloat(getComputedStyle(backdropElement).opacity);
-    scope.cancelAll();
-    const duration = readMotionTime(panelElement, '--nd-semantic-motion-component-exit', 160);
-    const ease = readMotionValue(panelElement, '--nd-semantic-motion-ease-in', 'ease-in');
+    const timing = readMotionTiming(panelElement, 'component', 'exit');
     const closeScale = readMotionValue(panelElement, '--nd-component-motion-modal-close-scale', '0.985');
     const { x, y } = origin.current;
-    const animation = scope.run(panelElement, [
+    const animation = scope.transition(panelElement, [
       { opacity: Number.isFinite(fromOpacity) ? fromOpacity : 1, transform: fromTransform },
       { opacity: 0, transform: `translate(${x * 0.35}px, ${y * 0.35}px) scale(${closeScale})` }
-    ], { duration, easing: ease, slot: 'visibility', fill: 'both' });
-    scope.run(backdropElement, [
+    ], { ...timing, slot: 'visibility', fill: 'both' });
+    if (!animation) { finish(); return; }
+    scope.transition(backdropElement, [
       { opacity: Number.isFinite(backdropOpacity) ? backdropOpacity : 1 },
       { opacity: 0 }
-    ], { duration, easing: ease, slot: 'backdrop', fill: 'both' });
+    ], { ...timing, slot: 'backdrop', fill: 'both' });
     void animation.finished.then(finish).catch(() => undefined);
     const visibility = () => { if (document.hidden) finish(); };
     document.addEventListener('visibilitychange', visibility);
@@ -171,7 +176,7 @@ export function Modal({ open, title, description, children, onClose, closeDisabl
     const keydown = (event: KeyboardEvent) => {
       if (!manager.isTop(layer)) return;
       if (event.key === 'Escape') {
-        if (hasOpenSelectPicker()) return;
+        if (isInnerEscape(event)) return;
         event.preventDefault(); event.stopPropagation();
         if (!closeState.current.closeDisabled && !closeState.current.closing) closeState.current.onClose();
       } else if (event.key === 'Tab') {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type Ref, type RefObject } from 'react';
 import { ControlButton } from './controls';
 import { Icon, type IconName } from './icons';
-import { createMotionScope, readMotionPx, readMotionTime, readMotionValue, useMotionPolicy } from './motion';
+import { createMotionScope, readMotionOffset, readMotionTiming, skipsMotion, useMotionPolicy } from './motion';
 
 export type MenuItem = { id: string; label: string; icon?: IconName; disabled?: boolean; onSelect: () => void };
 
@@ -68,7 +68,7 @@ export function DropdownMenu({ label, items, currentLabel, selectedPage, trigger
     setOpen(false);
     if (restore) trigger.current?.focus({ preventScroll: true });
     if (!presentRef.current) return;
-    if (selectedPage || reduced.current || document.hidden || !panel.current) { finishClose(); return; }
+    if (selectedPage || skipsMotion(reduced.current) || !panel.current) { finishClose(); return; }
     setClosing(true);
   }, [finishClose, selectedPage]);
   const requestOpen = useCallback((focus: 'first' | 'last' | 'selected') => {
@@ -118,12 +118,12 @@ export function DropdownMenu({ label, items, currentLabel, selectedPage, trigger
     const snapshot = resume.current;
     resume.current = null;
     scope.cancelAll();
-    if (reduced.current || document.hidden) return;
-    const offset = readMotionPx(element, '--nd-semantic-motion-detail-page-offset', 4);
+    if (skipsMotion(reduced.current)) return;
+    const offset = readMotionOffset(element, 'menu');
     const start = snapshot ?? { opacity: 0, transform: `translateY(${opensUp.current ? offset : -offset}px)` };
-    const duration = readMotionTime(element, '--nd-semantic-motion-component', 220);
-    const ease = readMotionValue(element, '--nd-semantic-motion-ease-out', 'ease-out');
-    scope.run(element, [start, { opacity: 1, transform: 'translateY(0)' }], { duration, easing: ease, slot: 'menu', fill: 'backwards' });
+    scope.transition(element, [start, { opacity: 1, transform: 'translateY(0)' }], {
+      ...readMotionTiming(element, 'component', 'enter'), slot: 'menu', fill: 'backwards'
+    });
   }, [present, open, scope, selectedPage]);
 
   useLayoutEffect(() => {
@@ -131,14 +131,14 @@ export function DropdownMenu({ label, items, currentLabel, selectedPage, trigger
     const element = panel.current;
     const current = ++generation.current;
     if (!element) { finishClose(); return; }
-    if (reduced.current || document.hidden) { finishClose(); return; }
+    if (skipsMotion(reduced.current)) { finishClose(); return; }
     const drawn = getComputedStyle(element);
     const from = { opacity: Number.parseFloat(drawn.opacity), transform: drawn.transform === 'none' ? 'translateY(0)' : drawn.transform };
-    scope.cancelAll();
-    const duration = readMotionTime(element, '--nd-semantic-motion-component-exit', 160);
-    const ease = readMotionValue(element, '--nd-semantic-motion-ease-in', 'ease-in');
-    const offset = readMotionPx(element, '--nd-semantic-motion-detail-page-offset', 4);
-    const animation = scope.run(element, [from, { opacity: 0, transform: `translateY(${opensUp.current ? offset : -offset}px)` }], { duration, easing: ease, slot: 'menu', fill: 'both' });
+    const offset = readMotionOffset(element, 'menu');
+    const animation = scope.transition(element, [from, { opacity: 0, transform: `translateY(${opensUp.current ? offset : -offset}px)` }], {
+      ...readMotionTiming(element, 'component', 'exit'), slot: 'menu', fill: 'both'
+    });
+    if (!animation) { finishClose(); return; }
     void animation.finished.then(() => { if (generation.current === current) finishClose(); }).catch(() => undefined);
   }, [closing, finishClose, scope]);
 

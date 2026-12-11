@@ -15,3 +15,7 @@ export * from './brand-mark';
 export * from './status-dot';
 export * from './live-announcer';
 export * from './dom-mask';
+export * from './editable-combobox';
+export * from './layouts/grouped-editor-layout';
+export * from './layouts/list-detail-layout';
+export { ReadingArea } from './layouts/reading-area';

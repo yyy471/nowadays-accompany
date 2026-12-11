@@ -829,6 +829,33 @@ async function run() {
   // 4B：演出设置仅展示精简角色预设摘要、去配置跳链与纯滑块故事开关（无冗余「已开启/已关闭」）。
   await ev("document.querySelector('[aria-label=演出设置]').click()");
   await until(() => ev("!!document.querySelector('.dialogue-preset-summary') && document.querySelector('.dialogue-preset-summary').innerText.includes('雨夜探案预设')"));
+  const layoutSelect = "document.querySelector('.dialogue-settings-options select.ui-select')";
+  const layoutPanel = "document.querySelector('.dialogue-settings-options').closest('[role=dialog]')";
+  assert.deepEqual(await ev(`(() => {
+    const select = ${layoutSelect};
+    return { appearance: getComputedStyle(select).appearance, label: select.labels[0]?.textContent, value: select.value };
+  })()`), { appearance: 'base-select', label: '现场布局', value: 'split' });
+  await until(() => ev(`${layoutPanel}.getAnimations().length === 0`));
+  const layoutSelectPoint = await ev(`(() => {
+    const box = ${layoutSelect}.getBoundingClientRect();
+    return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) };
+  })()`);
+  await cmd('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...layoutSelectPoint });
+  await cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...layoutSelectPoint });
+  await until(() => ev(`${layoutSelect}?.matches(':open')`));
+  await pressKey('Escape', 27);
+  await until(() => ev(`${layoutSelect} && !${layoutSelect}.matches(':open')`));
+  assert.equal(await ev(`${layoutPanel}.parentElement.hasAttribute('data-closing')`), false, '第一次 Escape 仅收起原生下拉框');
+  for (const [mode, preference] of [['avg', '1'], ['split', '0']]) {
+    await ev(`(() => {
+      const select = ${layoutSelect};
+      select.value = '${mode}';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await until(() => ev(`${layoutSelect}.selectedOptions[0]?.value === '${mode}'
+      && document.querySelector('.dialogue-layout')?.dataset.layout === '${mode}'`));
+    assert.equal(await ev("localStorage.getItem('nowadays-dialogue-avg')"), preference, '现场布局切换持久化');
+  }
   assert.equal(await ev("!!document.querySelector('.dialogue-preset-picker')"), false, '演出设置不应保留导入文件与预设下拉选择器');
   const summaryText = await ev("document.querySelector('.dialogue-preset-summary').innerText");
   assert.ok(summaryText.includes('去配置预设') && !summaryText.includes('4 条守则') && !summaryText.includes('内置场景'), summaryText);
@@ -845,7 +872,9 @@ async function run() {
   await ev(`${storySwitch}.click()`);
   await until(() => ev(`${storySwitch}.getAttribute('aria-checked') === 'true'`));
   await until(() => ev(`${rowsSelector}.innerText.includes('输入为空时可推进故事')`));
-  await ev("[...document.querySelectorAll('.dialogue-option')].find(x=>x.textContent.includes('隐藏底部导航栏')).querySelector('input').click()");
+  const dockLabel = "[...document.querySelectorAll('.dialogue-settings-options .dialogue-option label')].find(label=>label.textContent==='隐藏底部导航栏')";
+  assert.equal(await ev(`${dockLabel}.control?.matches('input[type=checkbox].ui-input-checkbox')`), true, '导航复选框由可点击标签关联');
+  await ev(`${dockLabel}.click()`);
   await until(() => ev("!document.querySelector('.ui-page-dock')"));
   assert.ok(await ev(`document.querySelector('.dialogue-pane').getBoundingClientRect().bottom >= ${layouts.get(1280).pane.bottom} + 68`), '隐藏导航后没有释放对话空间');
   await ev("document.querySelector('[role=dialog] [aria-label=关闭弹窗]').click()"); await delay(300);
@@ -863,8 +892,9 @@ async function run() {
   await until(() => ev("document.querySelector('.dialogue-connection')?.dataset.state==='open' && !document.querySelector('.ui-page-dock')"));
   await ev("document.querySelector('[aria-label=演出设置]').click()");
   await until(() => ev("!!document.querySelector('.dialogue-option input')"));
-  assert.equal(await ev("[...document.querySelectorAll('.dialogue-option')].find(x=>x.textContent.includes('隐藏底部导航栏')).querySelector('input').checked"), true, '重启后未保留对话页导航偏好');
-  await ev("[...document.querySelectorAll('.dialogue-option')].find(x=>x.textContent.includes('隐藏底部导航栏')).querySelector('input').click()");
+  assert.equal(await ev(`${layoutSelect}.value`), 'split', '重载后应保留切回的书页对白布局');
+  assert.equal(await ev(`${dockLabel}.control.checked`), true, '重启后未保留对话页导航偏好');
+  await ev(`${dockLabel}.click()`);
   await until(() => ev("!!document.querySelector('.ui-page-dock')"));
   await ev("document.querySelector('[role=dialog] [aria-label=关闭弹窗]').click()"); await delay(300);
   await ev("document.querySelector('.dialogue-history-button').focus();document.querySelector('.dialogue-history-button').click()");

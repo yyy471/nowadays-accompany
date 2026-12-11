@@ -581,11 +581,11 @@ async function run() {
   };
   async function openModelOptions(count) {
     await ev(`${field(modelName)}.focus();${field(modelName)}.click()`);
-    await until(() => ev(`document.querySelectorAll('${sheet} .nd-model-options [role=option]').length===${count}`));
+    await until(() => ev(`document.querySelectorAll('${sheet} .ui-combobox-options [role=option]').length===${count}`));
   }
   async function chooseModel(model, count) {
     await openModelOptions(count);
-    await ev(`[...document.querySelectorAll('${sheet} .nd-model-options [role=option] button')].find(option=>option.textContent===${JSON.stringify(model)}).dispatchEvent(new MouseEvent('mousedown',{bubbles:true,cancelable:true}))`);
+    await ev(`[...document.querySelectorAll('${sheet} .ui-combobox-options [role=option]')].find(option=>option.textContent===${JSON.stringify(model)}).click()`);
     await until(() => ev(`${field(modelName)}?.value===${JSON.stringify(model)}`));
   }
   const image = sheet + ' .nd-image';
@@ -933,6 +933,36 @@ async function run() {
   await value('input[aria-label="生图密钥"]', 'secret-img');
   await click(sheetButton('读取模型列表'));
   await sheetText('已读取 2 个模型');
+  await openModelOptions(2);
+  const modelKey = (key, options = {}) => ev(`${field(modelName)}.dispatchEvent(new KeyboardEvent('keydown', ${JSON.stringify({ key, bubbles: true, cancelable: true, ...options })}))`);
+  const activeModel = () => ev(`document.getElementById(${field(modelName)}.getAttribute('aria-activedescendant'))?.textContent ?? null`);
+  await modelKey('ArrowDown', { isComposing: true });
+  assert.equal(await activeModel(), null, '中文输入法方向键优先用于输入法候选');
+  await modelKey('Escape', { isComposing: true });
+  assert.equal(await ev(`${field(modelName)}.getAttribute('aria-expanded')`), 'true', '输入法 Escape 保留模型候选');
+  await modelKey('ArrowDown');
+  const firstModel = await activeModel();
+  assert.ok(firstModel);
+  await modelKey('ArrowDown');
+  const secondModel = await activeModel();
+  assert.ok(secondModel && secondModel !== firstModel);
+  await modelKey('ArrowUp');
+  assert.equal(await activeModel(), firstModel);
+  await modelKey('Enter');
+  assert.equal(await ev(`${field(modelName)}.value`), firstModel);
+  assert.equal(await ev(`document.activeElement === ${field(modelName)}`), true, '选中候选后焦点保留在输入框');
+  await openModelOptions(2);
+  await modelKey('Escape');
+  assert.equal(await ev(`${field(modelName)}.getAttribute('aria-expanded')`), 'false');
+  assert.equal(await ev("!!document.querySelector('.config-sheet-confirm')"), false, 'Escape 优先关闭候选列表');
+  await openModelOptions(2);
+  await cmd('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+  await cmd('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+  assert.equal(await ev(`document.activeElement !== ${field(modelName)} && ${field(modelName)}.getAttribute('aria-expanded') === 'false'`), true, 'Tab 移动焦点并关闭候选列表');
+  await openModelOptions(2);
+  await cmd('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', modifiers: 8, windowsVirtualKeyCode: 9 });
+  await cmd('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', modifiers: 8, windowsVirtualKeyCode: 9 });
+  assert.equal(await ev(`document.activeElement !== ${field(modelName)} && ${field(modelName)}.getAttribute('aria-expanded') === 'false'`), true, 'Shift+Tab 反向移动焦点并关闭候选列表');
   await chooseModel('moss-v1.safetensors', 2);
   await assertSingleProbe();
   await click(sheetButton('测试连接'));
@@ -986,7 +1016,7 @@ async function run() {
   await until(() => imageServices[0].enabled === false);
   await edit();
   await ev(`${field(modelName)}.focus()`);
-  assert.equal(await ev(`document.querySelectorAll('${sheet} .nd-model-options [role=option]').length`), 0, '停用生图服务要清空候选');
+  assert.equal(await ev(`document.querySelectorAll('${sheet} .ui-combobox-options [role=option]').length`), 0, '停用生图服务要清空候选');
   await close();
   await click(imageSwitch);
   await until(() => imageServices[0].enabled === true);
@@ -1099,6 +1129,20 @@ async function run() {
   await until(() => ev(`!document.querySelector('${image} .nd-image-service-row select').matches(':open')`), 'nightwave-select-closed');
   await cmd('Emulation.setDeviceMetricsOverride', { width: 720, height: 540, deviceScaleFactor: 1, mobile: false });
   await shot('image-night-720.png');
+  await ev(`${field(modelName)}.scrollIntoView({ block: 'end' })`);
+  await openModelOptions(2);
+  const candidatePoint = await ev(`(() => {
+    const option = document.querySelector('${sheet} .ui-combobox-options [aria-selected=true]');
+    const box = option.getBoundingClientRect();
+    const x = Math.round((box.left + box.right) / 2);
+    const y = Math.round((box.top + box.bottom) / 2);
+    return { x, y, visible: option.contains(document.elementFromPoint(x, y)) };
+  })()`);
+  assert.equal(candidatePoint.visible, true, '窄窗纸笺内已选项可见且能命中');
+  const { x, y } = candidatePoint;
+  await cmd('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, x, y });
+  await cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, x, y });
+  assert.equal(await ev(`document.activeElement === ${field(modelName)} && ${field(modelName)}.getAttribute('aria-expanded') === 'false'`), true, '指针选中后保留输入焦点并收起列表');
   await save();
   await until(() => !!sceneImages.b);
   await closed();

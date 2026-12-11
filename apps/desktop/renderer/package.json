@@ -4,12 +4,14 @@
   "type": "module",
   "scripts": {
     "build": "vite build",
+    "ui:lab": "vite --host 127.0.0.1 --open /ui-lab.html",
     "test": "node --import ../node_modules/tsx/dist/loader.mjs --test tests/*.test.ts",
     "typecheck": "node ../../../scripts/ensure-tools.mjs && tsc --noEmit",
     "tokens": "node ../scripts/generate-character-theme.mjs",
     "tokens:check": "node ../scripts/generate-character-theme.mjs --check",
     "lint:styles": "node ../scripts/check-design-tokens.mjs",
-    "check": "npm run tokens:check && npm run lint:styles && npm run typecheck"
+    "lint:ui": "node ../scripts/check-ui.mjs",
+    "check": "npm run tokens:check && npm run lint:styles && npm run lint:ui && npm run typecheck"
   },
   "dependencies": {
     "react": "19.3.1",

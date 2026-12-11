@@ -2,6 +2,8 @@
 
 ## 最近完成
 
+桌面设计系统前四阶段（DL-249）已接入增量检查、共享选值和候选输入、可运行布局样例与基础动效。主进程独立复核 50 项定向单测、8 个 Electron 专项及样例三种尺寸的昼夜表现。第五阶段保留逐页优化与视觉基准。[现行规范](./specs/frontend-design-system.md) · [专项记录](./archive/02-desktop-ui-and-relations/desktop-design-system-rollout.md)
+
 世界书编辑页已合并为一个导入入口。预览后默认直接新增到角色书库；也可先加入编辑草稿。主进程离线复核了未保存改名与导入一起保存或放弃、同名书替换、规则停用提示与角色隔离。[操作手册](./handbook/role-import-export.md#选择导入目标和材料) · [验收记录](./archive/09-role-runtime-and-transfer/role-runtime-and-transfer.md#91-世界书编辑页统一导入)
 
 DL-244 已接入按用途导入材料。阶段页可从整卡或阶段目录选取阶段追加；世界书和预设可从同一散件目录分别挑选，外观页可读取标准包、独立服饰和立绘素材目录。主进程离线复核了温言 5 个阶段与补入第六阶段，并用真实 Electron 核对局部导入和原整卡流程。[操作手册](./handbook/role-import-export.md#选择导入目标和材料) · [专项验收](./archive/09-role-runtime-and-transfer/role-runtime-and-transfer.md#9-dl-244-按用途导入)

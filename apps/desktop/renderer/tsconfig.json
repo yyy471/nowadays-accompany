@@ -12,5 +12,5 @@
     "incremental": true,
     "tsBuildInfoFile": "../../../.tools/tsbuildinfo/renderer.tsbuildinfo"
   },
-  "files": ["src/main.tsx", "src/bridge.d.ts"]
+  "files": ["src/main.tsx", "src/ui-lab/main.tsx", "src/bridge.d.ts"]
 }

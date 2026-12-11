@@ -1,5 +1,5 @@
-import { useId, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { Button, Field, Input } from '../../ui';
+import { useMemo, type ReactNode } from 'react';
+import { Button, EditableCombobox, Field } from '../../ui';
 import { ProbeFeedback } from '../config/ProbeFeedback';
 import { filterModelNames, visibleProbeNotice, type ProbeNotice } from '../model/model-picker';
 
@@ -45,118 +45,24 @@ export function ImageModelPicker({
   placeholder = 'moss_image_sft_int8_convrot.safetensors',
   error,
 }: ImageModelPickerProps) {
-  const listId = `image-model-options-${useId()}`;
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState('');
-  const [active, setActive] = useState(-1);
-
-  const filtered = useMemo(
-    () => filterModelNames(models, open ? query : value),
-    [models, open, query, value],
-  );
   const activeNotice = useMemo(
     () => visibleProbeNotice(notice ?? null, value),
     [notice, value],
   );
 
-  const choose = (name: string) => {
-    onChange(name);
-    setOpen(false);
-    setQuery('');
-    setActive(-1);
-  };
-
-  const openList = () => {
-    setOpen(true);
-    setQuery('');
-    setActive(-1);
-  };
-
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      if (!open) {
-        openList();
-        setActive(0);
-      } else {
-        setActive(previous => Math.min(filtered.length - 1, previous + 1));
-      }
-      return;
-    }
-    if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      if (open) setActive(previous => Math.max(0, previous - 1));
-      else openList();
-      return;
-    }
-    if (
-      event.key === 'Enter' &&
-      open &&
-      active >= 0 &&
-      filtered[active] !== undefined
-    ) {
-      event.preventDefault();
-      choose(filtered[active]!);
-      return;
-    }
-    if (event.key === 'Escape') {
-      if (open && filtered.length > 0) event.stopPropagation();
-      setOpen(false);
-      setActive(-1);
-    }
-  };
-
   return (
     <Field label={label} hint={settings ? undefined : hint} error={error}>
-      <div className="nd-model-picker">
-        <Input
-          value={value}
-          disabled={disabled}
-          maxLength={2000}
-          placeholder={placeholder}
-          autoComplete="off"
-          spellCheck={false}
-          role="combobox"
-          aria-expanded={open && filtered.length > 0}
-          aria-controls={listId}
-          aria-autocomplete="list"
-          aria-activedescendant={open && active >= 0 ? `${listId}-${active}` : undefined}
-          onFocus={openList}
-          onClick={() => { if (!open) openList(); }}
-          onChange={event => {
-            onChange(event.target.value);
-            setQuery(event.target.value);
-            setOpen(true);
-            setActive(-1);
-          }}
-          onKeyDown={onKeyDown}
-          onBlur={() => { window.setTimeout(() => setOpen(false), 120); }}
-        />
-        {open && filtered.length > 0 ? (
-          <ul className="nd-model-options" id={listId} role="listbox" aria-label="生图模型候选">
-            {filtered.map((name, index) => (
-              <li
-                key={name}
-                id={`${listId}-${index}`}
-                role="option"
-                aria-selected={value === name}
-                data-active={index === active ? '' : undefined}
-              >
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  onMouseDown={event => {
-                    event.preventDefault();
-                    choose(name);
-                  }}
-                >
-                  {name}
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : null}
-      </div>
+      <EditableCombobox
+        className="nd-model-picker"
+        value={value}
+        onChange={onChange}
+        disabled={disabled}
+        filterOptions={filterModelNames}
+        listLabel="生图模型候选"
+        options={models}
+        maxLength={2000}
+        placeholder={placeholder}
+      />
       <div className="config-actions">
         <Button size="sm" disabled={disabled || probeDisabled || listBusy || (settings && testBusy)} onClick={onRefresh}>
           {listBusy ? '正在读取…' : '读取模型列表'}

@@ -1824,6 +1824,10 @@
 
 本阶段在现场对话中让角色表情与说话语气联动，为立绘加入微动作。音乐暂缓。实施与验证见[演出记录](./archive/03-appearance-and-performance/avg-dual-layout-development-plan.md#九表情语气与立绘微动作)。
 
+### DL-249 桌面前端共用组件、布局样板与动效
+
+沿用 Nowadays 现有视觉语言，统一普通表单、选值、候选输入、浮层和基础交互。按用户动作选用组件，配套开发样例、布局模板与增量检查。首页、藏书票和剧场保留专属构图与场景演出。实施前四阶段，逐页优化与全站视觉基准留到第五阶段。现行用法见[前端设计规范](./specs/frontend-design-system.md)。
+
 ## 确认与变更记录
 
 [确认时间、修订缘由与原始参考](./archive/07-documentation/decision-history.md)

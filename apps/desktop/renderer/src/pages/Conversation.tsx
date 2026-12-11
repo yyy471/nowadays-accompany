@@ -7,7 +7,7 @@ import { errorText } from '../lib/error-text';
 import type { NowadaysStageCardSet, Outfit, RoleDetail, RoleListItem } from '../types';
 import { RoomPage } from '../conversation/RoomPage';
 import { appearanceAssetUrl } from '../types';
-import { Button, CancelButton, ControlButton, DropdownMenu, Field, Icon, IconButton, Modal, Textarea, UiThemeScope, readMotionTime, readMotionValue, useMotionPolicy } from '../ui';
+import { Button, CancelButton, Checkbox, ControlButton, DropdownMenu, Field, Icon, IconButton, Modal, Select, SettingRow, Textarea, UiThemeScope, readMotionTime, readMotionValue, useMotionPolicy } from '../ui';
 import { useThemePreset } from '../ui/presets';
 import type { PerfScene } from '../conversation/performance';
 import type { PerfRow } from '../conversation/history';
@@ -1221,10 +1221,10 @@ function DirectConversation({
 
     <Modal open={performanceOpen} title="演出设置" onClose={() => setPerformanceOpen(false)}>
       <div className="dialogue-settings-options">
-        <label className="dialogue-option"><span>现场布局</span><select aria-label="现场布局" value={theater ? 'avg' : 'split'}
+        <SettingRow label="现场布局"><Select aria-label="现场布局" value={theater ? 'avg' : 'split'}
           onChange={event => { const next = event.target.value === 'avg'; setTheater(next); savePreference('avg', next); }}>
           <option value="split">书页对白</option><option value="avg">传统 AVG 剧场</option>
-        </select></label>
+        </Select></SettingRow>
         <DialoguePresetSettings
           open={performanceOpen}
           roleId={currentId}
@@ -1237,16 +1237,16 @@ function DirectConversation({
           }}
         />
         {settingsError ? <p className="dialogue-reply-error" role="status">{settingsError}</p> : null}
-        <label className="dialogue-option"><input type="checkbox" checked={hideDock} onChange={event => onHideDockChange(event.target.checked)} /><span>隐藏底部导航栏</span></label>
-        <label className="dialogue-option"><input type="checkbox" checked={voiceAuto} onChange={event => {
+        <SettingRow className="dialogue-option" label="隐藏底部导航栏"><Checkbox checked={hideDock} onChange={event => onHideDockChange(event.target.checked)} /></SettingRow>
+        <SettingRow className="dialogue-option" label="自动播放新台词"><Checkbox checked={voiceAuto} onChange={event => {
           const next = event.target.checked;
           setVoiceAuto(next); savePreference('voice', next);
           if (!next) voice.cancelPending();
-        }} /><span>自动播放新台词</span></label>
-        {snapshot?.sceneImagesAvailable && <label className="dialogue-option"><input type="checkbox" checked={sceneAuto} onChange={event => {
+        }} /></SettingRow>
+        {snapshot?.sceneImagesAvailable && <SettingRow className="dialogue-option" label="自动展示过场图"><Checkbox checked={sceneAuto} onChange={event => {
           const next = event.target.checked;
           setSceneAuto(next); savePreference('scene', next);
-        }} /><span>自动展示过场图</span></label>}
+        }} /></SettingRow>}
       </div>
     </Modal>
 

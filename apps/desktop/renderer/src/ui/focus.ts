@@ -21,3 +21,11 @@ export function hasOpenSelectPicker(): boolean {
     return false;
   }
 }
+
+/** 浮层捕获键盘事件时，让输入法、候选列表、操作菜单和原生下拉框先处理 Escape。 */
+export function isInnerEscape(event: KeyboardEvent): boolean {
+  if (event.isComposing || event.keyCode === 229 || hasOpenSelectPicker()) return true;
+  return event.target instanceof Element && Boolean(event.target.closest(
+    'input[role="combobox"][aria-expanded="true"], .ui-menu-panel:not([data-closing]), .ui-menu-trigger[aria-expanded="true"]'
+  ));
+}

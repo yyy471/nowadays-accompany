@@ -63,19 +63,32 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<H
 );
 Textarea.displayName = 'Textarea';
 
-export function Field({ label, hint, error, children, id }: { label: string; hint?: ReactNode; error?: ReactNode; children: ReactNode; id?: string }) {
+export interface FieldProps {
+  label: string;
+  hint?: ReactNode;
+  error?: ReactNode;
+  children: ReactNode;
+  id?: string;
+  className?: string;
+}
+
+export function Field({ label, hint, error, children, id, className }: FieldProps) {
   const generated = useId();
   const fieldId = id ?? `field-${generated}`;
   const hintId = hint ? `${fieldId}-hint` : undefined;
   const errorId = error ? `${fieldId}-error` : undefined;
   return <FieldContext.Provider value={{ id: fieldId, hintId, errorId, invalid: errorId ? true : undefined }}>
-    <div className={`field${errorId ? ' field-invalid' : ''}`}>
+    <div className={classes('field', errorId ? 'field-invalid' : undefined, className)}>
       <label className="field-label" htmlFor={fieldId}>{label}</label>
       {children}
       {hint ? <span className="field-hint" id={hintId}>{hint}</span> : null}
       {error ? <span className="field-error" id={errorId}>{error}</span> : null}
     </div>
   </FieldContext.Provider>;
+}
+
+export function SettingRow({ className, ...props }: FieldProps) {
+  return <Field {...props} className={classes('ui-setting-row', className)} />;
 }
 
 export const SearchInput = forwardRef<HTMLInputElement, Omit<InputHTMLAttributes<HTMLInputElement>, 'type'> & { label: string }>(

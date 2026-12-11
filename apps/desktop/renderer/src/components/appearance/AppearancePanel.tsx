@@ -166,17 +166,24 @@ export function AppearancePanel({
       }));
     };
     const frame = document.querySelector<HTMLElement>('.config-sheet[data-shape="confirm"]');
-    const animation = frame && !reduced ? animateSheetExit(frame, confirmationMotion) : null;
+    const animation = frame ? animateSheetExit(frame, confirmationMotion, reduced) : null;
     if (!animation) { restore(); return; }
     closingConfirmation.current = animation;
     setBusy(true);
     void animation.finished.then(() => {
       closingConfirmation.current = null;
       restore();
-      animation.cancel();
+      confirmationMotion.cancel(animation);
     }, () => {});
   };
-  useEffect(() => () => confirmationMotion.cancelAll(), [confirmationMotion]);
+  useEffect(() => {
+    const onVisibility = () => { if (document.hidden) closingConfirmation.current?.finish(); };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      confirmationMotion.cancelAll();
+    };
+  }, [confirmationMotion]);
   useEffect(() => { if (reduced) closingConfirmation.current?.finish(); }, [reduced]);
   const [scan, setScan] = useState<AppearanceScanResult | null>(null);
   const [merges, setMerges] = useState<Record<string, string>>({});

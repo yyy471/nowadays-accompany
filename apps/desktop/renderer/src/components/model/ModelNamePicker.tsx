@@ -1,5 +1,5 @@
-import { useId, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { Button, Field, Input } from '../../ui';
+import { useMemo, type ReactNode } from 'react';
+import { Button, EditableCombobox, Field } from '../../ui';
 import { ProbeFeedback } from '../config/ProbeFeedback';
 import { filterModelNames, visibleProbeNotice, type ProbeNotice } from './model-picker';
 
@@ -55,15 +55,6 @@ export function ModelNamePicker({
   hint,
   error,
 }: ModelNamePickerProps) {
-  const listId = `model-options-${useId()}`;
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState('');
-  const [active, setActive] = useState(-1);
-  // 打开时用搜索词筛选；关闭时保留已选/已填值。
-  const filtered = useMemo(
-    () => filterModelNames(presets ?? models, open ? query : value),
-    [models, presets, open, query, value],
-  );
   const activeNotice = useMemo<ProbeNotice | null>(() => {
     if (notice !== undefined) {
       return visibleProbeNotice(notice, value);
@@ -88,95 +79,23 @@ export function ModelNamePicker({
     return null;
   }, [notice, value, listError, testNote, listLoaded, models.length]);
 
-  const choose = (name: string) => {
-    onChange(name);
-    setOpen(false);
-    setQuery('');
-    setActive(-1);
-  };
-
-  const openList = () => {
-    setOpen(true);
-    setQuery('');
-    setActive(-1);
-  };
-
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      if (!open) {
-        openList();
-        setActive(0);
-      } else {
-        setActive(previous => Math.min(filtered.length - 1, previous + 1));
-      }
-      return;
-    }
-    if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      if (open) setActive(previous => Math.max(0, previous - 1));
-      else openList();
-      return;
-    }
-    if (
-      event.key === 'Enter' &&
-      open &&
-      active >= 0 &&
-      filtered[active] !== undefined
-    ) {
-      event.preventDefault();
-      choose(filtered[active]!);
-      return;
-    }
-    if (event.key === 'Escape') {
-      if (open && filtered.length > 0) event.stopPropagation();
-      setOpen(false);
-      setActive(-1);
-    }
-  };
-
   return <Field label={label} error={error} hint={settings || roleLayout ? undefined : hint ?? '没有候选时，也可以手动输入模型名称后测试和保存。'}>
     <div className={roleLayout ? 'config-role-model-picker' : settings ? 'config-service-model-picker' : undefined}>
-    <div className="nd-model-picker">
-      <Input
+      <EditableCombobox
+        className="nd-model-picker"
         value={value}
+        onChange={onChange}
         disabled={disabled}
+        filterOptions={filterModelNames}
+        listLabel="模型候选"
+        options={presets ?? models}
         placeholder={presets ? '选择预置模型，或直接手填' : roleLayout ? '从列表选择或手填' : settings ? '读取列表后选择，或直接手填' : '选择或输入模型名称'}
-        autoComplete="off"
-        spellCheck={false}
-        role="combobox"
-        aria-expanded={open && filtered.length > 0}
-        aria-controls={listId}
-        aria-autocomplete="list"
-        aria-activedescendant={open && active >= 0 ? `${listId}-${active}` : undefined}
-        onFocus={openList}
-        onClick={() => { if (!open) openList(); }}
-        onChange={event => {
-          onChange(event.target.value);
-          setQuery(event.target.value);
-          setOpen(true);
-          setActive(-1);
-        }}
-        onKeyDown={onKeyDown}
-        onBlur={event => {
-          const input = event.currentTarget;
-          window.setTimeout(() => { if (document.activeElement !== input) setOpen(false); }, 120);
-        }}
       />
-      {open && filtered.length > 0 ? <ul className="nd-model-options" id={listId} role="listbox" aria-label="模型候选">
-        {filtered.map((name, index) => <li key={name} id={`${listId}-${index}`} role="option" aria-selected={value === name} data-active={index === active ? '' : undefined}>
-          <button type="button" tabIndex={-1}
-            onMouseDown={event => { event.preventDefault(); choose(name); }}>
-            {name}
-          </button>
-        </li>)}
-      </ul> : null}
-    </div>
-    <div className="config-actions">
-      {presets ? <span className="config-muted">预置模型</span> :
-        <Button size="sm" disabled={disabled || listBusy || testBusy} onClick={onRefresh}>{listBusy ? '正在读取…' : settings || roleLayout ? '读取列表' : '读取模型列表'}</Button>}
-      {roleLayout !== 'service' && <Button size="sm" busy={testBusy} disabled={disabled || testDisabled || listBusy} onClick={onTest}>{testBusy ? '正在测试…' : roleLayout ? '测试' : '测试连接'}</Button>}
-    </div>
+      <div className="config-actions">
+        {presets ? <span className="config-muted">预置模型</span> :
+          <Button size="sm" disabled={disabled || listBusy || testBusy} onClick={onRefresh}>{listBusy ? '正在读取…' : settings || roleLayout ? '读取列表' : '读取模型列表'}</Button>}
+        {roleLayout !== 'service' && <Button size="sm" busy={testBusy} disabled={disabled || testDisabled || listBusy} onClick={onTest}>{testBusy ? '正在测试…' : roleLayout ? '测试' : '测试连接'}</Button>}
+      </div>
     </div>
     <ProbeFeedback busy={roleLayout !== 'service' && testBusy} notice={activeNotice} className="config-role-model-note"
       reserveSpace={!!roleLayout} testAnnouncedExternally={!!roleLayout}/>

@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { T9 } from '../config-texts';
-import { focusableControls, hasOpenSelectPicker } from '../../../ui/focus';
-import { createMotionScope, readMotionTime, readMotionValue, useMotionPolicy } from '../../../ui';
+import { focusableControls, isInnerEscape } from '../../../ui/focus';
+import { useMotionPolicy } from '../../../ui';
 import { SheetScrims } from './scrims';
-import { sheetKeyframe } from './sheet-motion';
+import { animateSheetEnter } from './sheet-motion';
 import { useSheet, type SheetState } from './sheet-context';
 
 /**
@@ -16,9 +16,8 @@ export function Sheet({ children, footer, idPrefix, enabled = true, confirmation
   children: ReactNode; footer: ReactNode; idPrefix?: string; enabled?: boolean;
   confirmationTitle?: string; onCancelConfirmation?: () => void;
 }) {
-  const { sheet, dirtyCount, busy, confirming, closing, requestClose, resolveConfirm } = useSheet();
+  const { sheet, dirtyCount, busy, confirming, closing, motionScope, requestClose, resolveConfirm } = useSheet();
   const { reduced } = useMotionPolicy();
-  const [entryMotion] = useState(createMotionScope);
   // 多个分区各挂一张 Sheet：只有自己负责的纸笺编号才渲染，避免同时弹出空纸笺。
   // `enabled` 用于「常驻但非激活」的角色编辑器：访问过的角色会保留组件以保住草稿，
   // 但只有激活角色才能认领纸笺，否则同一张纸笺会被多个角色实例各渲染一份（R11-1）。
@@ -93,21 +92,12 @@ export function Sheet({ children, footer, idPrefix, enabled = true, confirmation
 
   // M1 / M3 / M4：进入动画。令牌为 0（减少动效）时不建动画对象，满足「16ms 内 getAnimations() 为 0」。
   useLayoutEffect(() => {
-    if (!owned || reduced) return;
+    if (!owned || closing) return;
     const frame = panel.current;
     if (!frame) return;
-    const duration = readMotionTime(frame, '--nd-semantic-motion-page', 360);
-    if (duration <= 0) return;
-    const animation = entryMotion.run(frame, [
-      sheetKeyframe(frame),
-      { transform: 'none' },
-    ], {
-      duration,
-      easing: readMotionValue(frame, '--nd-semantic-motion-ease-out', 'ease-out'),
-      fill: 'both',
-    });
-    return () => animation.cancel();
-  }, [owned, host, entryMotion, reduced]);
+    const animation = animateSheetEnter(frame, motionScope, reduced);
+    if (animation) return () => motionScope.cancel(animation);
+  }, [owned, host, closing, motionScope, reduced]);
 
   const active = owned;
   const exiting = closing && Boolean(owned);
@@ -137,7 +127,7 @@ export function Sheet({ children, footer, idPrefix, enabled = true, confirmation
     const frame = panel.current;
     if (!frame) return;
     if (event.key === 'Escape') {
-      if (hasOpenSelectPicker()) return;
+      if (isInnerEscape(event.nativeEvent)) return;
       event.stopPropagation();
       if (busy) return;
       if (confirming) {
