@@ -99,6 +99,7 @@ export interface SegmentView {
   outfitId: string | null;
   homeAssetId: string | null;
   spriteAssetId: string | null;
+  spriteMotion?: import('../types').SpriteMotion | null;
   voiceEmotion?: string | null;
   background?: SegmentBackground;
   annotatedAt: string | null;

@@ -84,6 +84,8 @@ export type SessionEventReason = 'load' | 'send' | 'retryReply' | 'storyContinue
 export interface SessionEvent {
   reason: SessionEventReason;
   channel?: MessageChannel;
+  /** 一次略过剩余句段时不触发落点表情的动作。 */
+  skipped?: boolean;
   /** 本次事件新增或推进到的演出行。 */
   row?: PerfRow;
   /** 需要提示的错误摘要（提交、过场图或连接）。 */
@@ -275,6 +277,7 @@ export type SegmentAnnotationItem = {
   outfitId?: string | null;
   homeAssetId?: string | null;
   spriteAssetId?: string | null;
+  spriteMotion?: import('../types').SpriteMotion | null;
   voiceEmotion?: string | null;
 };
 

@@ -149,6 +149,7 @@ function DirectConversation({
   }, [currentId, role?.definitionRevision]);
 
   const [liveRowId, setLiveRowId] = useState<number | null>(null);
+  const motionSegment = useRef<string | undefined>(undefined);
   const [follow, setFollow] = useState(true);
   const [hasNew, setHasNew] = useState(false);
   const [historyLock, setHistoryLock] = useState(false);
@@ -521,6 +522,7 @@ function DirectConversation({
     } else if (event.reason === 'segment') {
       const row = event.row;
       setLiveRowId(row?.id ?? null);
+      motionSegment.current = stageLive && !event.skipped ? row?.segmentId : undefined;
       const content = row?.text || row?.action || '';
       setReading(theater && row && !row.format && content && !reducedRef.current
         ? { id: row.id, content, offset: 0 } : null);
@@ -1076,6 +1078,8 @@ function DirectConversation({
       <div className="dialogue-layout" data-layout={theater ? 'avg' : 'split'}>
         <ConversationStage theater={theater} snapshot={snapshot} current={visibleStageRow} sources={sources}
           visibleScene={visibleScene} live={stageLive} cue={cue} characterFrame={stageCharacterFrame}
+          actorKey={stageFrameScope} animateSprite={liveRowId === visibleStageRow?.id &&
+            motionSegment.current === visibleStageRow?.segmentId && !performanceOpen}
           locationBackground={stageBackground ? {
             category: stageBackground.category,
             genericUrl: categoryScenes[stageBackground.category] ?? neutralScene,

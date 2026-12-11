@@ -2,7 +2,8 @@ import { errorText } from '../../lib/error-text';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { api, apiUpload, ApiError } from '../../api';
-import type { Outfit, OutfitAsset, RoleStateResponse } from '../../types';
+import type { Outfit, OutfitAsset, RoleStateResponse, SpriteMotion, SpritePerformance } from '../../types';
+import { playSpriteMotion, spriteMotionLabels } from '../../conversation/sprite-motion';
 import { appearanceAssetUrl } from '../../types';
 import { Button, Checkbox, createMotionScope, Field, Input, Select, useMotionPolicy } from '../../ui';
 import { PhotoDevelopment, PhotoImage } from '../../ui/photo-development';
@@ -53,12 +54,17 @@ const SKIP_REASON_LABELS: Record<string, string> = {
   OUTFIT_IMPORT_DISABLED: '源配置排除的服饰',
 };
 
-/** 纸笺内的编辑草稿：服饰名称、说明与素材显示名走草稿，其余素材操作即时写入。 */
-type OutfitDraft = { name: string; description: string; assetNames: Record<string, string> };
+/** 服饰文字、素材名和差分演出一起保存，上传和删除图片即时生效。 */
+type OutfitDraft = {
+  name: string;
+  description: string;
+  assetNames: Record<string, string>;
+  performances: Record<string, SpritePerformance>;
+};
 type OutfitUpload = { file: File; kind: 'home' | 'sprite'; replaceAssetId?: string | null };
 
 function draftOf(outfit: Outfit): OutfitDraft {
-  return { name: outfit.name, description: outfit.description ?? '', assetNames: {} };
+  return { name: outfit.name, description: outfit.description ?? '', assetNames: {}, performances: {} };
 }
 
 function changedAssetNames(outfit: Outfit, draft: OutfitDraft): Record<string, string> {
@@ -69,6 +75,51 @@ function changedAssetNames(outfit: Outfit, draft: OutfitDraft): Record<string, s
     if (name !== undefined && name !== asset.displayName) changes[asset.assetId] = name;
   }
   return changes;
+}
+
+function changedPerformances(outfit: Outfit, draft: OutfitDraft) {
+  const changes: Record<string, SpritePerformance> = {};
+  for (const sprite of outfit.sprites) {
+    const value = draft.performances[sprite.assetId];
+    if (!value) continue;
+    const voice = value.voice?.trim() || undefined;
+    if (voice === sprite.performance?.voice && value.motion === sprite.performance?.motion) continue;
+    changes[sprite.assetId] = { ...(voice && { voice }), ...(value.motion && { motion: value.motion }) };
+  }
+  return changes;
+}
+
+function SpritePerformanceFields({ src, value, disabled, onChange }: {
+  src: string;
+  value: SpritePerformance;
+  disabled: boolean;
+  onChange: (value: SpritePerformance) => void;
+}) {
+  const image = useRef<HTMLImageElement>(null);
+  const { reduced } = useMotionPolicy();
+  const [preview] = useState(createMotionScope);
+  useEffect(() => () => preview.cancelAll(), [preview, reduced, src, value.motion]);
+  return <div className="config-outfit-hero">
+    <span className="config-outfit-hero-thumb"><img ref={image} src={src} alt="动作预览"/></span>
+    <div className="config-grp-fields">
+      <Field label="表情语气">
+        <Input aria-label="表情语气" disabled={disabled} value={value.voice ?? ''} maxLength={100}
+          placeholder="留空时沿用台词语气" onChange={event => onChange({ ...value, voice: event.target.value })}/>
+      </Field>
+      <Field label="立绘微动作">
+        <Select aria-label="立绘微动作" disabled={disabled} value={value.motion ?? ''}
+          onChange={event => onChange({ ...value, motion: (event.target.value || undefined) as SpriteMotion | undefined })}>
+          <option value="">无动作</option>
+          {Object.entries(spriteMotionLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+        </Select>
+      </Field>
+      {value.motion && <div className="config-sheet-row">
+        <Button disabled={reduced} onClick={() => {
+          if (image.current && value.motion) playSpriteMotion(preview, image.current, value.motion);
+        }}>{reduced ? '已减少动效' : '预览动作'}</Button>
+      </div>}
+    </div>
+  </div>;
 }
 
 export function AppearancePanel({
@@ -367,8 +418,10 @@ export function AppearancePanel({
   const previewAsset = assets.find(asset => asset.assetId === previewAssetId) ?? activeOutfit?.home;
   const selectedAsset = assets.find(asset => asset.assetId === selectedAssetId) ?? assets[0];
   const assetNames = activeOutfit && draft ? changedAssetNames(activeOutfit, draft) : {};
+  const spritePerformances = activeOutfit && draft ? changedPerformances(activeOutfit, draft) : {};
   const dirtyCount = activeOutfit && draft
     ? Number(draft.name.trim() !== activeOutfit.name) + Number(draft.description.trim() !== (activeOutfit.description ?? '')) + Object.keys(assetNames).length
+      + Object.keys(spritePerformances).length
     : 0;
   const issues = activeOutfit && draft ? outfitIssues(draft.name, assetNames) : [];
   const nameError = showErrors ? issues.find(issue => issue.field === 'name')?.message : undefined;
@@ -407,6 +460,7 @@ export function AppearancePanel({
   };
 
   const locateAsset = (assetId: string) => {
+    setSelectedAssetId(assetId);
     setPreviewAssetId(assetId);
     onPreviewAsset?.(assetId);
   };
@@ -432,7 +486,11 @@ export function AppearancePanel({
       commit: async () => {
         const saved = await api<Outfit>(`/v1/roles/${encodeURIComponent(roleId)}/appearance/outfits/${encodeURIComponent(activeOutfit.outfitId)}`, {
           method: 'PATCH',
-          body: { name, description: description.length === 0 ? null : description, ...(Object.keys(assetNames).length ? { assetNames } : {}) },
+          body: {
+            name, description: description.length === 0 ? null : description,
+            ...(Object.keys(assetNames).length ? { assetNames } : {}),
+            ...(Object.keys(spritePerformances).length ? { spritePerformances } : {}),
+          },
         });
         if (isStale(token)) return;
         setItems(previous => previous.map(outfit => outfit.outfitId === saved.outfitId
@@ -510,6 +568,14 @@ export function AppearancePanel({
       setItems(previous => previous.map(outfit => outfit.outfitId !== outfitId ? outfit : home
         ? { ...outfit, home: asset }
         : { ...outfit, sprites: [...outfit.sprites.filter(sprite => sprite.assetId !== replaceAssetId), asset] }));
+      if (replaceAssetId) {
+        setDraft(current => {
+          const pending = current?.performances[replaceAssetId];
+          if (!current || !pending) return current;
+          return { ...current, performances: { ...current.performances, [asset.assetId]: pending } };
+        });
+      }
+      setSelectedAssetId(asset.assetId);
       setPreviewAssetId(asset.assetId);
     }
     setAssetUpload(null);
@@ -755,7 +821,7 @@ export function AppearancePanel({
               </div>}
               {selectedAsset && <div className="config-grp-fields">
                 <Field label="编辑素材">
-                  <Select aria-label="编辑素材" value={selectedAsset.assetId} onChange={event => setSelectedAssetId(event.target.value)}>
+                  <Select aria-label="编辑素材" value={selectedAsset.assetId} onChange={event => locateAsset(event.target.value)}>
                     {assets.map(asset => <option key={asset.assetId} value={asset.assetId}>{asset.usage === 'home' ? '立绘' : '差分'} · {asset.displayName}</option>)}
                   </Select>
                 </Field>
@@ -763,6 +829,11 @@ export function AppearancePanel({
                   <Input aria-label="素材显示名" maxLength={100} disabled={write.busy || !canWrite} value={draft.assetNames[selectedAsset.assetId] ?? selectedAsset.displayName}
                     onChange={event => setDraft({ ...draft, assetNames: { ...draft.assetNames, [selectedAsset.assetId]: event.target.value } })}/>
                 </Field>
+                {selectedAsset.usage === 'sprite' && <SpritePerformanceFields
+                  src={appearanceAssetUrl(roleId, selectedAsset.assetId)}
+                  disabled={write.busy || !canWrite}
+                  value={draft.performances[selectedAsset.assetId] ?? selectedAsset.performance ?? {}}
+                  onChange={value => setDraft({ ...draft, performances: { ...draft.performances, [selectedAsset.assetId]: value } })}/>}
                 <div className="config-sheet-row">{selectedAsset.usage === 'home'
                   ? <Button data-delete-trigger={selectedAsset.assetId} disabled={write.busy || !canWrite} onClick={() => { deleteTrigger.current = selectedAsset.assetId; setAssetDelete(selectedAsset); setError(''); }}>删除主页立绘</Button>
                   : <Button disabled={write.busy || !canWrite} onClick={() => { replacingSprite.current = selectedAsset.assetId; spriteInput.current?.click(); }}>替换此差分</Button>}</div>

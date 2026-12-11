@@ -475,6 +475,35 @@ test("换装当轮使用新服饰差分，下一轮按唯一名称绑定", { tim
   }
 });
 
+test("连续短句分别落表情与语气，未绑定差分继续遵循模型，旁白和配角不借声", async () => {
+  const fixture = createFixture([reply(
+    "[[nd:voice=平声]]好。[[nd:sprite=微笑]]嗯。[[nd:sprite=侧目]]咦？[[nd:voice=轻声]]听。\n店员：「欢迎。」\n（她摆了摆手）",
+  )]);
+  try {
+    const outfit = await importOutfit(fixture, "日常", ["微笑", "侧目"]);
+    const smile = outfit.sprites.find(s => s.displayName === "微笑")!;
+    const glance = outfit.sprites.find(s => s.displayName === "侧目")!;
+    await fixture.app.services.appearance.renameOutfit(fixture.roleId, outfit.outfitId, {
+      spritePerformances: { [smile.assetId]: { voice: "带笑", motion: "lean" }, [glance.assetId]: { motion: "back" } },
+    });
+    fixture.app.services.roles.setState(fixture.roleId, { state: { outfitId: outfit.outfitId } });
+    submit(fixture, "在吗？");
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+    const { segments } = fixture.app.services.messages.list(fixture.roleId, fixture.windowId, null, 50);
+    assert.deepEqual(segments.slice(0, 4).map(s => [s.text, s.voiceEmotion, s.spriteMotion]), [
+      ["好。", "平声", undefined], ["嗯。", "带笑", "lean"], ["咦？", "平声", "back"], ["听。", "轻声", "back"],
+    ]);
+    const guest = segments.find(s => s.otherSpeaker === "店员");
+    assert.ok(guest);
+    assert.equal(guest.voiceEmotion, null);
+    assert.equal(guest.spriteMotion, undefined);
+    assert.equal(segments.at(-1)?.voiceEmotion, null);
+    assert.equal(annotationModelCalls(fixture), 0);
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("流式 partial 句段在揭示时即带差分，最终提交保持同一绑定", { timeout: 30_000 }, async () => {
   const started = deferred<void>();
   const release = deferred<void>();
@@ -483,7 +512,7 @@ test("流式 partial 句段在揭示时即带差分，最终提交保持同一�
     async *stream() {
       yield {
         type: "text_delta",
-        text: `[[nd:sprite=${ids.sprite}]][现`,
+        text: `[[nd:sprite=${ids.sprite};voice=严肃]][现`,
       };
       yield { type: "text_delta", text: "场]\n我在这里。\n" };
       started.resolve();
@@ -495,6 +524,9 @@ test("流式 partial 句段在揭示时即带差分，最终提交保持同一�
   try {
     const outfit = await importOutfit(fixture, "流式长裙", ["微笑"]);
     ids.sprite = outfit.sprites[0]!.assetId;
+    await fixture.app.services.appearance.renameOutfit(fixture.roleId, outfit.outfitId, {
+      spritePerformances: { [ids.sprite]: { voice: "带笑", motion: "nod" } },
+    });
     fixture.app.services.roles.setState(fixture.roleId, {
       state: { outfitId: outfit.outfitId },
     });
@@ -514,6 +546,8 @@ test("流式 partial 句段在揭示时即带差分，最终提交保持同一�
       ["我在这里。"],
     );
     assert.equal(live.segments[0]!.spriteAssetId, ids.sprite);
+    assert.equal(live.segments[0]!.voiceEmotion, "带笑");
+    assert.equal(live.segments[0]!.spriteMotion, "nod");
 
     release.resolve();
     await fixture.app.conversation.waitForIdle(fixture.roleId);
@@ -530,6 +564,7 @@ test("流式 partial 句段在揭示时即带差分，最终提交保持同一�
       detail.segments.map((segment) => segment.spriteAssetId),
       [ids.sprite, ids.sprite],
     );
+    assert.deepEqual(detail.segments.map(s => [s.voiceEmotion, s.spriteMotion]), [["带笑", "nod"], ["带笑", "nod"]]);
     assert.equal(annotationModelCalls(fixture), 0);
   } finally {
     release.resolve();

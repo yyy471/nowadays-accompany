@@ -660,6 +660,45 @@ test("voice can be disabled and enabled without losing the saved config", async 
   }
 });
 
+test("按表情绑定语气，已落盘的对白在改绑后仍用当时的语气合成", async () => {
+  const fake = await startFakeUnifiedTts();
+  const fixture = createFixture([[
+    { type: "text_delta", text: "[[nd:sprite=微笑;voice=严肃]]“你好呀。”\n（她挥手）" },
+    { type: "completed", stopReason: "stop" },
+  ]]);
+  try {
+    const { app, roleId } = fixture;
+    const port = await listen(app.server, 0, "127.0.0.1");
+    const base = roleBase(fixture, port);
+    const data = fs.readFileSync(new URL("../../examples/role-materials/nowadays-files/outfits/everyday/home.webp", import.meta.url));
+    const outfit = await app.services.appearance.importOutfit(roleId, {
+      name: "日常", home: { fileName: "主页.webp", data }, sprites: [{ fileName: "微笑.webp", data }],
+    });
+    const bind = (voice: string) => app.services.appearance.renameOutfit(roleId, outfit.outfitId, {
+      spritePerformances: { [outfit.sprites[0]!.assetId]: { voice, motion: "lean" } },
+    });
+    await bind("带着笑意，温柔地说");
+    app.services.roles.setState(roleId, { state: { outfitId: outfit.outfitId } });
+    const saved = await saveVoice(base, {
+      baseUrl: fake.baseUrl, protocol: "nowadays-tts-v1",
+      voiceSource: { kind: "preset", voiceId: "speaker-01" }, capabilities: CAPABILITIES,
+    });
+    assert.equal(saved.status, 200);
+    const { speech } = await createSpeechSegments(fixture);
+    await bind("压低声音");
+    const spoken = await configFetch(
+      `${base}/windows/${fixture.windowId}/segments/${speech.segmentId}/speech`, { method: "POST" },
+    );
+    assert.equal(spoken.status, 200);
+    assert.equal(fake.requests.length, 1);
+    assert.equal(fake.requests[0]!.emotion, "带着笑意，温柔地说");
+    assert.equal(fake.requests[0]!.text, "你好呀。");
+  } finally {
+    await fixture.close();
+    await fake.close();
+  }
+});
+
 test("unified preset voice previews and synthesizes without reference audio", async () => {
   const fake = await startFakeUnifiedTts();
   const fixture = createFixture([

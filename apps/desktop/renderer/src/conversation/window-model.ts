@@ -173,6 +173,7 @@ export function rowsForMessage(message: MessageView, segments: SegmentView[], id
     action: segment.kind === 'narration' ? segment.text : '',
     actionVisible: segment.kind === 'narration',
     sprite: segment.spriteAssetId ?? null,
+    ...(segment.spriteMotion && { spriteMotion: segment.spriteMotion }),
     outfitId: segment.outfitId ?? null,
     homeAssetId: segment.homeAssetId ?? null,
     ...(segment.background ? { background: segment.background } : {}),
@@ -219,6 +220,7 @@ export function applySegmentAnnotations(
     outfitId?: string | null;
     homeAssetId?: string | null;
     spriteAssetId?: string | null;
+    spriteMotion?: SegmentView['spriteMotion'];
     voiceEmotion?: string | null;
   }>,
   now = new Date().toISOString()
@@ -233,6 +235,7 @@ export function applySegmentAnnotations(
       outfitId: item.outfitId ?? segment.outfitId,
       homeAssetId: item.homeAssetId ?? segment.homeAssetId,
       spriteAssetId: item.spriteAssetId ?? segment.spriteAssetId,
+      ...(item.spriteMotion !== undefined && { spriteMotion: item.spriteMotion }),
       ...(item.voiceEmotion !== undefined || segment.voiceEmotion !== undefined
         ? { voiceEmotion: item.voiceEmotion !== undefined ? item.voiceEmotion : segment.voiceEmotion }
         : {}),

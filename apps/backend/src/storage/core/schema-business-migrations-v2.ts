@@ -870,6 +870,16 @@ function migrateBusinessV49(db: Database.Database): void {
   addColumnIfMissing(db, "message_segments", "background_json", SEGMENT_BACKGROUND_COLUMN);
 }
 
+const SPRITE_PERFORMANCE_COLUMN = "TEXT CHECK (performance_json IS NULL OR (usage = 'sprite' AND json_valid(performance_json)))";
+const BUSINESS_V52_SQL = `
+ALTER TABLE outfit_assets ADD COLUMN performance_json ${SPRITE_PERFORMANCE_COLUMN};
+ALTER TABLE message_segments ADD COLUMN sprite_motion TEXT;`;
+
+function migrateBusinessV52(db: Database.Database): void {
+  addColumnIfMissing(db, "outfit_assets", "performance_json", SPRITE_PERFORMANCE_COLUMN);
+  addColumnIfMissing(db, "message_segments", "sprite_motion", "TEXT");
+}
+
 const BUSINESS_V51_SQL = "ALTER TABLE message_segments ADD COLUMN other_speaker TEXT;";
 
 function migrateBusinessV51(db: Database.Database): void {
@@ -918,7 +928,7 @@ export function openBusinessDatabase(
   return openVersionedDatabase(
     dbPath,
     BUSINESS_SCHEMA_VERSION,
-    BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL + BUSINESS_V34_SQL + BUSINESS_V35_SQL + BUSINESS_V36_SQL + BUSINESS_V37_STREAM_SQL + BUSINESS_V38_SQL + BUSINESS_V39_SQL + BUSINESS_V40_SQL + BUSINESS_V41_SQL + BUSINESS_V42_SQL + BUSINESS_V43_SQL + BUSINESS_V44_SQL + BUSINESS_V45_SQL + BUSINESS_V46_SQL + BUSINESS_V47_SQL + BUSINESS_V48_SQL + BUSINESS_V49_SQL + BUSINESS_V50_SQL + BUSINESS_V51_SQL,
+    BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL + BUSINESS_V34_SQL + BUSINESS_V35_SQL + BUSINESS_V36_SQL + BUSINESS_V37_STREAM_SQL + BUSINESS_V38_SQL + BUSINESS_V39_SQL + BUSINESS_V40_SQL + BUSINESS_V41_SQL + BUSINESS_V42_SQL + BUSINESS_V43_SQL + BUSINESS_V44_SQL + BUSINESS_V45_SQL + BUSINESS_V46_SQL + BUSINESS_V47_SQL + BUSINESS_V48_SQL + BUSINESS_V49_SQL + BUSINESS_V50_SQL + BUSINESS_V51_SQL + BUSINESS_V52_SQL,
     {
       1: (db) => {
         db.exec(BUSINESS_V2_SQL);
@@ -1007,6 +1017,7 @@ export function openBusinessDatabase(
       48: migrateBusinessV49,
       49: (db) => { if (!db.prepare("SELECT 1 FROM pragma_table_info('executions') WHERE name='room_turn_id'").get()) db.exec(BUSINESS_V50_SQL); },
       50: migrateBusinessV51,
+      51: migrateBusinessV52,
     },
     BUSINESS_TABLES,
     BUSINESS_INDEXES,

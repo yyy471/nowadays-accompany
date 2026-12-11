@@ -795,6 +795,42 @@ function stripVoiceV19(db: Database.Database): void {
   db.exec("ALTER TABLE message_segments DROP COLUMN voice_emotion");
 }
 
+test("差分演出项按素材保存，跨服饰和主页写入回滚，替换继承且可清空", async () => {
+  const fixture = createFixtureWithModel(new ScriptedChatModel([]));
+  try {
+    const { app, roleId } = fixture;
+    const port = await listen(app.server, 0, "127.0.0.1");
+    const sprite = { fileName: "微笑.png", data: PNG_SAMPLE };
+    const add = (name: string) => app.services.appearance.importOutfit(roleId, {
+      name, home: { fileName: "主页.png", data: PNG_SAMPLE }, sprites: [sprite],
+    });
+    const day = await add("日常"), coat = await add("雨衣");
+    const key = day.sprites[0]!.assetId;
+    const save = (spritePerformances: Record<string, unknown>) => configFetch(
+      `http://127.0.0.1:${port}/v1/roles/${roleId}/appearance/outfits/${day.outfitId}`,
+      { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ spritePerformances }) },
+    );
+    const pair = { voice: "笑着轻声说", motion: "lean" };
+    const response = await save({ [key]: pair });
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json() as OutfitRecord).sprites[0]!.performance, pair);
+    assert.equal((await save({ [key]: { motion: "dance" } })).status, 400);
+    assert.equal((await save({ [key]: { voice: "第一行\n第二行" } })).status, 400);
+    assert.equal((await save({ [day.home!.assetId]: pair })).status, 409);
+    assert.equal((await save({ [key]: {}, [coat.sprites[0]!.assetId]: pair })).status, 404);
+    const replacement = await app.services.appearance.addSprite(roleId, day.outfitId, sprite, key);
+    assert.deepEqual(replacement.performance, pair);
+    assert.notEqual(replacement.assetId, key);
+    assert.equal((await save({ [key]: pair })).status, 404);
+    const cleared = await save({ [replacement.assetId]: {} });
+    assert.deepEqual((await cleared.json() as OutfitRecord).sprites[0]!.performance, {});
+    const unchanged = app.services.appearance.list(roleId).items.find(item => item.outfitId === coat.outfitId);
+    assert.equal(unchanged!.sprites[0]!.performance, undefined);
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("服饰改名与立绘替换保留旧句段的立绘指向", { timeout: 60_000 }, async () => {
   const model = new ScriptedChatModel([
     replyScript("今天穿这件。\n（她理了理裙摆）"),

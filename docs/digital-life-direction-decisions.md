@@ -1820,6 +1820,10 @@
   - 纯享 CG 隐藏界面期间同时停用并隐藏席签与人物热区，首次点击或 `Esc` 只恢复界面；配合 Backlog 回看浮层（冻结舞台并按棒署名）、DL-189 长文档阅读层与 DL-204 末轮操作入口。
 - 详细开发方案见[传统 AVG 剧场与双布局切换开发方案](./archive/03-appearance-and-performance/avg-dual-layout-development-plan.md)。
 
+### DL-248 角色表情与语气联动、立绘微动作
+
+本阶段在现场对话中让角色表情与说话语气联动，为立绘加入微动作。音乐暂缓。实施与验证见[演出记录](./archive/03-appearance-and-performance/avg-dual-layout-development-plan.md#九表情语气与立绘微动作)。
+
 ## 确认与变更记录
 
 [确认时间、修订缘由与原始参考](./archive/07-documentation/decision-history.md)

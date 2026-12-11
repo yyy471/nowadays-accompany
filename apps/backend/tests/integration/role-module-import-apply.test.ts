@@ -10,7 +10,7 @@ import { ConversationStore } from "../../src/storage/conversation/conversation-s
 const backend = fileURLToPath(new URL("../../", import.meta.url));
 
 function setup(t: TestContext) {
-  const results = path.resolve(backend, "../../test-results/backend-acceptance");
+  const results = process.env.P1_REVIEW_TMP_ROOT ?? path.resolve(backend, "../../test-results/backend-acceptance");
   fs.mkdirSync(results, { recursive: true });
   const root = fs.mkdtempSync(path.join(results, "module-apply-"));
   const config = parseBackendConfig(["--app-root", path.join(root, "install"), "--port", "0"]);
@@ -70,6 +70,10 @@ test("外观入口按套选择标准服饰并可确认导入独立服饰目录",
   fs.cpSync(path.join(source, "outfits", "everyday"), second, { recursive: true });
   const secondManifest = path.join(second, "outfit.json");
   const outfit = JSON.parse(fs.readFileSync(secondManifest, "utf8"));
+  fs.mkdirSync(path.join(second, "sprites"), { recursive: true });
+  fs.copyFileSync(path.join(second, "home.webp"), path.join(second, "sprites", "smile.webp"));
+  const performance = { voice: "轻声回应", motion: "nod" };
+  outfit.sprites = [{ id: "smile", name: "微笑", ext: "webp", performance }];
   fs.writeFileSync(secondManifest, JSON.stringify({ ...outfit, name: "午后便装" }));
 
   const current = { entry: "outfits" as const, roleId: role.roleId };
@@ -102,6 +106,7 @@ test("外观入口按套选择标准服饰并可确认导入独立服饰目录",
   const imported = app.services.appearance.list(role.roleId).items.find(item => item.name === "午后便装");
   assert.ok(imported?.home);
   assert.equal(imported.description, "预检后编辑");
+  assert.deepEqual(imported.sprites[0]?.performance, performance);
 });
 
 test("模块导入在素材写入后遇到数据库错误时回收文件、模板和角色数据，可重试同一确认", async t => {

@@ -717,6 +717,27 @@ async function run() {
   const nameInput = element(`${sheet} input[data-sheet-focus]`);
   await until(() => ev(`${nameInput}?.value==='春装'`));
   await ev(setValue(nameInput, '春日'));
+  const face = element(`${sheet} .config-face`);
+  const toneField = element(`${sheet} input[aria-label="表情语气"]`);
+  const motionField = element(`${sheet} select[aria-label="立绘微动作"]`);
+  await cmd('Emulation.setEmulatedMedia', { features: [{ name:'prefers-reduced-motion', value:'no-preference' }] });
+  await require('../helpers/sprite-motion.cjs').observeSpriteMotion(ev);
+  await click(face);
+  await until(() => ev(`!!${toneField} && ${motionField}?.value===''`));
+  await ev(setValue(toneField, '略带笑意'));
+  const motions = ['lean', 'back', 'hop', 'shiver', 'nod'];
+  for (const motion of motions) {
+    await ev(setValue(motionField, motion));
+    await until(() => ev(`${motionField}.value===${JSON.stringify(motion)}`));
+    await click(button('预览动作', sheet));
+  }
+  assert.deepEqual(await ev('spriteRuns'), motions.map(motion => ({motion:'sprite-' + motion,speaker:null,target:'IMG'})));
+  await ev(`${motionField}.closest('.config-outfit-hero').scrollIntoView({ block:'center', behavior:'instant' })`);
+  const shot = await cmd('Page.captureScreenshot', { format: 'png' });
+  fs.writeFileSync(path.join(root, 'test-results', 'sprite-performance-editor.png'), Buffer.from(shot.data, 'base64'));
+  await cmd('Emulation.setEmulatedMedia', { features: [{name:'prefers-reduced-motion',value:'reduce'}] });
+  await until(() => ev(`${button('已减少动效', sheet)}?.disabled`));
+  await cmd('Emulation.setEmulatedMedia', { features: [] });
   // 在真实写入期间暂停 Chromium 动画时间线，关闭纸笺不能依赖窗口恢复绘制。
   await cmd('Animation.enable');
   await cmd('Animation.setPlaybackRate', { playbackRate: 0 });
@@ -726,6 +747,10 @@ async function run() {
   await cmd('Animation.setPlaybackRate', { playbackRate: 1 });
   await cmd('Animation.disable');
   await openSheet(outfitCard('春日'), '编辑服饰');
+  const updatedOutfit = (await request(`/v1/roles/${a.roleId}/appearance/outfits`)).items.find(item => item.name === '春日');
+  assert.deepEqual(updatedOutfit.sprites[0].performance, { voice: '略带笑意', motion: 'nod' });
+  await click(face);
+  await until(() => ev(`${toneField}?.value==='略带笑意' && ${motionField}?.value==='nod'`));
   await until(() => ev(`!!${button('替换主页立绘', sheet)} && !${button('替换主页立绘', sheet)}.disabled`));
   await until(() => ev("document.querySelector('.config-sheet .config-outfit-hero-thumb[data-photo-state=developed] img')?.naturalWidth > 0"));
   const previousImage = await ev("document.querySelector('.config-sheet .config-outfit-hero-thumb img')?.getAttribute('src')");

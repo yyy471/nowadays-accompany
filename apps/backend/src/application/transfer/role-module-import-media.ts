@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import type { InspectedImage, UploadedImage } from "../../domain/appearance.js";
+import type { InspectedImage, SpritePerformance, UploadedImage } from "../../domain/appearance.js";
 import { AppError } from "../../domain/errors.js";
 import type { RoleStorage } from "../../storage/core/role-storage.js";
 import { AppearanceStore, type NewAssetInput } from "../../storage/media/appearance-store.js";
@@ -15,7 +15,7 @@ import type { RoleModuleImportMaterial } from "./role-module-import-source.js";
 
 const MIB = 1024 * 1024;
 
-type ImportPicture = UploadedImage & { info: InspectedImage; displayName: string };
+type ImportPicture = UploadedImage & { info: InspectedImage; displayName: string; performance?: SpritePerformance };
 export type ImportVoice = { data: Buffer; fileName: string; extension: string; mediaType: string };
 export interface ImportOutfit {
   id: string;
@@ -48,7 +48,9 @@ export async function prepareOutfit(material: RoleModuleImportMaterial): Promise
     home: await picture(material.files, home, "主页"), sprites: [],
   };
   for (const sprite of sprites) {
-    result.sprites.push(await picture(material.files, `sprites/${sprite.id}.${sprite.ext}`, sprite.name));
+    const image = await picture(material.files, `sprites/${sprite.id}.${sprite.ext}`, sprite.name);
+    if (sprite.performance) image.performance = sprite.performance;
+    result.sprites.push(image);
   }
   if (reference) result.reference = await picture(material.files, reference, "参考图", MAX_SCENE_REFERENCE_BYTES);
   if (prompt) {
@@ -94,6 +96,7 @@ function writePicture(storage: RoleStorage, picture: ImportPicture, usage: "home
   writeMaterial(path.join(storage.paths.appearanceDir, file), picture.data, written);
   return {
     assetId, usage, fileName: picture.fileName, displayName: picture.displayName,
+    ...(picture.performance && { performance: picture.performance }),
     mediaType: picture.info.mediaType, relativePath, createdAt: now,
   };
 }

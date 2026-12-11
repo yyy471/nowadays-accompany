@@ -19,6 +19,8 @@ async function run(){
         await wait(button+" && !("+button+").disabled",label);await ev("("+button+").click()");};
       const input=async(selector,value)=>ev(`(()=>{const el=document.querySelector(${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value').set.call(el,${JSON.stringify(value)});el.dispatchEvent(new Event('input',{bubbles:true}));})()`);
       await wait("!!document.querySelector('.ui-dock-item')","桌面");
+      await cmd('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
+      await require('../helpers/sprite-motion.cjs').observeSpriteMotion(ev);
       await ev("[...document.querySelectorAll('.ui-dock-item')].find(b=>b.textContent.includes('对话')).click()");
       await click("群聊房间"); await input('[aria-label="房间名称"]','离线候车室');
       for(const person of ['阿澄','晓枫','小雨','远山'])await ev(`[...document.querySelectorAll('.room-library label')].find(l=>l.textContent===${JSON.stringify(person)}).querySelector('input').click()`);
@@ -33,6 +35,7 @@ async function run(){
       await input('[aria-label="房间消息"]','下一班车到了吗？');await click('发送');
       await wait("document.querySelector('.room-line strong')?.textContent==='阿澄'","第一位演员");
       await wait("roomAudioEvents.some(e=>e[0]==='playing')","第一位演员实际开始播放");
+      assert.deepEqual(await ev("spriteRuns"), [{motion:'sprite-lean', speaker:'点名阿澄', target:'IMG'}]);
       await click('传统 AVG 剧场');
       await cmd('Emulation.setDeviceMetricsOverride',{width:720,height:540,deviceScaleFactor:1,mobile:false});
       await wait("document.querySelectorAll('.room-portrait img').length===2 && document.querySelector('.theater-visible')?.textContent.includes('听见了')","窄窗两位立绘与当前对白");
@@ -89,6 +92,11 @@ async function run(){
       assert.ok(next>=0&&events.findIndex(e=>e[0]==='pause'&&e[1]===first)>next,JSON.stringify(events));
       const second = state.turns[2];
       assert.equal(second.speakerRoleId,secondId);assert.equal(state.used,1);
+      assert.deepEqual(state.turns[1].segments.slice(0,2).map(s=>[s.voice,s.spriteMotion]),[['带笑轻声','lean'],['欢快','hop']]);
+      assert.equal(second.segments[0].voice,'小声回应');
+      assert.equal(second.segments[0].spriteMotion,'back');
+      assert.equal(second.segments[1].voice,undefined);
+      assert.equal(second.segments[1].spriteMotion,undefined);
       assert.equal(second.segments[1].otherSpeaker,'店员');
       assert.equal(second.segments[2].kind,'narration');
       for(const segment of second.segments.slice(1,3)){
@@ -106,6 +114,10 @@ async function run(){
       await ev("document.querySelector('[aria-label=演出设置]').click()");
       await click('书页对白');
       await wait("document.querySelector('.room-line strong')?.textContent==='旁白' && document.querySelector('.room-line span')?.textContent.includes('写着“打烊”的招牌。')","书页在同一段显示旁白署名");
+      assert.deepEqual(await ev('spriteRuns'), [
+        {motion:'sprite-lean',speaker:'点名阿澄',target:'IMG'},
+        {motion:'sprite-back',speaker:'点名晓枫',target:'IMG'},
+      ], '仅当前演员换到及时就绪的表情时做动作，迟到、重排、配角与同图旁白不补播');
     });
     console.log('群聊真实后端 Electron 验收通过');
   } finally {if(child.connected)child.send('close');await exited;}

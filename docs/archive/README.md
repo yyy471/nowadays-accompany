@@ -68,7 +68,7 @@
 
 ## 03-appearance-and-performance
 
-- [传统 AVG 剧场与双布局切换开发方案（DL-247）](./03-appearance-and-performance/avg-dual-layout-development-plan.md)
+- [传统 AVG 剧场与双布局切换开发方案（DL-247）](./03-appearance-and-performance/avg-dual-layout-development-plan.md) · [表情语气与立绘微动作（DL-248）](./03-appearance-and-performance/avg-dual-layout-development-plan.md#九表情语气与立绘微动作)
 - 原 208 · [角色外观导入与对话立绘接入](./03-appearance-and-performance/character-appearance-import-and-dialogue.md)
 - 原 209 · [Agent 每日穿搭开发文档](./03-appearance-and-performance/agent-daily-outfit-development-guide.md)
 - 原 210 · [角色外观导入与每日穿搭首轮实施记录](./03-appearance-and-performance/appearance-implementation-record.md)

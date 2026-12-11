@@ -8,8 +8,8 @@ let actors=0;
 let direction = "{}";
 const f=createRoomFixture({async *stream(req){
   const text=req.system.includes("你是群聊导演")?direction:actors++===0
-    ?'“听见了。”[[nd:outfit=雨衣]][[nd:sprite=微笑]]“换好雨衣。'+ "我们在这里等下一班车".repeat(12)+'”'
-    :'“听见了。”\n店员：「车到了。」\n她看着写着“打烊”的招牌。\n“我们在这里等下一班车。”';
+    ?'[[nd:sprite=微笑;voice=严肃]]“听见了。”[[nd:outfit=雨衣]][[nd:sprite=微笑]]“换好雨衣。'+ "我们在这里等下一班车".repeat(12)+'”'
+    :'[[nd:sprite=微笑;voice=严肃]]“听见了。”\n店员：「车到了。」\n她看着写着“打烊”的招牌。\n“我们在这里等下一班车。”';
   yield {type:"text_delta",text};yield {type:"completed",stopReason:"stop"};
 }},true);
 let delayedSprite="",coatHome="";
@@ -47,11 +47,17 @@ try {
     const pose=["speaking","listen","wave","thinking"][i];
     const art=new URL("../../assets/presets/xiacheng/outfits/default/sprites/"+pose+".png",import.meta.url);
     const png=await sharp(fileURLToPath(art)).resize({height:640}).png().toBuffer();
-    const day=await f.app.services.appearance.importOutfit(id, { name: "日常", home: { fileName: "主页.png", data: png }, sprites: [{ fileName: "微笑.png", data: png }] });
+    const day=await f.app.services.appearance.importOutfit(id, { name: "日常", home: { fileName: "主页.png", data: png }, sprites: [{ fileName: "平静.png", data: png }, { fileName: "微笑.png", data: png }] });
+    await f.app.services.appearance.renameOutfit(id, day.outfitId, { spritePerformances: {
+      [day.sprites[1]!.assetId]: i === 0 ? { voice: "带笑轻声", motion: "lean" } : { voice: "小声回应", motion: "back" },
+    }});
     f.app.services.roles.setState(id,{state:{outfitId:day.outfitId}});
     if(i===0){
       const coat=await f.app.services.appearance.importOutfit(id,{name:"雨衣",home:{fileName:"雨衣.png",data:png},sprites:[{fileName:"微笑.png",data:png}]});
       delayedSprite=coat.sprites[0]!.assetId;coatHome=coat.home!.assetId;
+      await f.app.services.appearance.renameOutfit(id, coat.outfitId, {
+        spritePerformances: { [delayedSprite]: { voice: "欢快", motion: "hop" } },
+      });
     }
     if (i < 2) {
       f.app.services.voice.saveVoice(id, { baseUrl: "http://127.0.0.1:" + ttsPort + "/" + id, referenceFile: { fileName: "声音.wav", data: wave }, language: "zh" });

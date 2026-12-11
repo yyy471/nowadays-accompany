@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { spritePerformanceSchema } from "../../domain/appearance.js";
 
 const key = z.string().max(64).regex(/^(?!(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/);
 const ids = z.array(key).refine(values => new Set(values).size === values.length, "材料键重复").meta({ uniqueItems: true });
@@ -42,6 +43,7 @@ export const roleModuleOutfitSchema = z.strictObject({
   home: z.string().regex(/^home\.(png|jpg|webp)$/),
   sprites: z.array(z.strictObject({
     id: key, name: z.string().trim().min(1).max(100), ext: z.enum(["png", "jpg", "webp"]),
+    performance: spritePerformanceSchema.optional(),
   })).refine(sprites => new Set(sprites.map(sprite => sprite.id)).size === sprites.length, "立绘键重复"),
   reference: z.string().regex(/^reference\.(png|jpg|webp)$/).optional(),
   prompt: z.literal("prompt.txt").optional(),

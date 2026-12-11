@@ -83,10 +83,8 @@ const clickTab = async (label) => {
   const ok = await ev(`(()=>{const b=[...document.querySelectorAll('.config-tabs button')].find(x=>x.textContent.includes(${JSON.stringify(label)}));if(!b)return false;b.click();return true;})()`);
   if (!ok) throw Error('no tab ' + label);
 };
-async function nav(label) {
-  await clickTab(label);
-  await until(() => ev(`document.querySelector('.config-tabs button[aria-current=page]')?.textContent.includes(${JSON.stringify(label)})`), 'tab ' + label);
-}
+// 与其他设置页用例共用分区切换等待，避开创建角色后的过渡帧。
+const { tab: nav } = require('../helpers/config-page-controls.cjs').configControls(ev, until);
 async function pickRole(value) {
   // 真机里用户先聚焦选择器再选值；补上 focus 后，纸笺记录的触发元素才是这个选择器。
   await ev(`(()=>{const s=document.querySelector('.config-role-switch');s.focus();Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(s,${JSON.stringify(value)});s.dispatchEvent(new Event('change',{bubbles:true}));return true;})()`);
@@ -160,7 +158,8 @@ async function run() {
   await until(() => ev("!!document.querySelector('.config-sheet-confirm')"), 'T9');
   await clickSheetButton('放弃修改');
   await until(() => ev("!document.querySelector('.config-sheet')"), 'sheet closed');
-  await delay(120);
+  // 纸笺卸载、切换分区和交还焦点分帧提交，先等目标标题获得焦点再核对落点。
+  await until(async () => (await focusInfo()).tag === 'H2', 'discard focuses heading', 2000);
   const afterDiscard = await focusInfo();
   assert.equal(afterDiscard.tab, '02外观', `放弃修改后应切到目标分区：${JSON.stringify(afterDiscard)}`);
   assert.equal(afterDiscard.tag, 'H2', `页签关纸笺后焦点应回到分区标题，而不是 body：${JSON.stringify(afterDiscard)}`);
@@ -182,7 +181,7 @@ async function run() {
   await openChatSheet('clean');
   await nav('完成');
   await until(() => ev("!document.querySelector('.config-sheet')"), 'sheet closed clean tab');
-  await delay(120);
+  await until(async () => (await focusInfo()).tag === 'H2', 'clean switch focuses heading', 2000);
   const cleanSwitch = await focusInfo();
   assert.match(cleanSwitch.tab, /^\d+完成$/, `无改动点页签应直接切段：${JSON.stringify(cleanSwitch)}`);
   assert.equal(cleanSwitch.tag, 'H2', `无改动关纸笺后焦点也应回到分区标题：${JSON.stringify(cleanSwitch)}`);
@@ -243,7 +242,7 @@ async function run() {
   await clickSheetButton('创建角色');
   await until(async () => (await roleName()) === '丙角色', 'role c created');
   await until(() => ev("!document.querySelector('.config-sheet')"), 'create sheet closed');
-  await delay(200);
+  await until(() => ev("document.activeElement?.matches('.config-role-switch')"), 'creation restores role selector', 2000);
   const afterCreate = await focusInfo();
   assert.equal(afterCreate.sheets, 0, `创建成功后纸笺不应残留：${JSON.stringify(afterCreate)}`);
   assert.equal(afterCreate.scrims + afterCreate.books, 0, '创建成功后压暗层不应残留');

@@ -585,6 +585,11 @@ test("DL-243 实际角色的四类默认材料与当前语音经 HTTP 导出后�
   form.set("name", "读书会常服"); form.set("home", image, "home.webp"); form.set("sprites", image, "微笑.webp");
   const outfit = await fetch(base + role + "/appearance/outfits", { method: "POST", body: form });
   assert.equal(outfit.status, 201, await outfit.text());
+  const costume = app.services.appearance.list(roleId).items.find(item => item.name === "读书会常服")!;
+  const performance = { voice: "压低声音", motion: "back" as const };
+  await app.services.appearance.renameOutfit(roleId, costume.outfitId, {
+    spritePerformances: { [costume.sprites[0]!.assetId]: performance },
+  });
   const world = await api(base, "GET", role + "/worldbooks");
   const book = JSON.parse(fs.readFileSync(path.join(backend, "examples/role-materials/nowadays-files/worldbooks/district.json"), "utf8")).book;
   book.entries[0].id = "cafe";
@@ -631,6 +636,7 @@ test("DL-243 实际角色的四类默认材料与当前语音经 HTTP 导出后�
   const savedOutfit = read(outfitDir + "outfit.json");
   assert.equal(savedOutfit.name, "读书会常服");
   assert.equal(savedOutfit.sprites.length, 1);
+  assert.deepEqual(savedOutfit.sprites[0].performance, performance);
   assert.deepEqual(fs.readFileSync(path.join(packet, outfitDir + savedOutfit.home)), imageBytes);
   assert.deepEqual(fs.readFileSync(path.join(packet, modules.voice)), bytes);
   const check = spawnSync(process.execPath, ["--import", "tsx", "scripts/verify/check-role-materials.mjs", packet],

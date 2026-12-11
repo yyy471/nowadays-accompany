@@ -3,6 +3,7 @@ import test from "node:test";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import Database from "better-sqlite3";
 import { createBackendApp, listen } from "../../src/bootstrap/app.js";
 import { segmentMessage } from "../../src/domain/message-segments.js";
@@ -47,6 +48,41 @@ test("重开旧房间修正店员和纸面文字的归属，保留段号与本�
     assert.equal(saved.at(-1)?.voice, "旧语气");
   } finally {
     await app.close();
+    await f.close();
+  }
+});
+
+test("房间沿用在场表情的语气，同一角色只在换到另一张差分时起动作", async () => {
+  let speaker = "";
+  const f = createRoomFixture({ async *stream(req) {
+    const text = req.system.includes("你是群聊导演")
+      ? JSON.stringify({ nextSpeakerRoleId: speaker })
+      : "“没事。”[[nd:sprite=欣喜;voice=严肃]]“真的？”\n“太好了。”";
+    yield { type: "text_delta", text };
+    yield { type: "completed", stopReason: "stop" };
+  } });
+  try {
+    speaker = f.roleId;
+    const data = readFileSync(new URL("../../examples/role-materials/nowadays-files/outfits/everyday/home.webp", import.meta.url));
+    const { appearance, roles, rooms } = f.app.services;
+    const outfit = await appearance.importOutfit(speaker, {
+      name: "日常", home: { fileName: "主页.webp", data },
+      sprites: [{ fileName: "平静.webp", data }, { fileName: "欣喜.webp", data }],
+    });
+    await appearance.renameOutfit(speaker, outfit.outfitId, { spritePerformances: {
+      [outfit.sprites[0]!.assetId]: { voice: "平和", motion: "nod" },
+      [outfit.sprites[1]!.assetId]: { voice: "轻快", motion: "hop" },
+    }});
+    roles.setState(speaker, { state: { outfitId: outfit.outfitId } });
+    const { roomId } = rooms.create("雨后", [speaker, f.secondId]);
+    rooms.submit(roomId, randomUUID(), "花开了。");
+    for (let n = 0; n < 120 && rooms.view(roomId).turns[1]?.status !== "completed"; n++) await delay(30);
+    const turn = rooms.view(roomId).turns[1]!;
+    assert.equal(turn.status, "completed");
+    assert.deepEqual(turn.segments.map(s => [s.text, s.voice, s.spriteMotion]), [
+      ["没事。", "平和", undefined], ["真的？", "轻快", "hop"], ["太好了。", "轻快", undefined],
+    ]);
+  } finally {
     await f.close();
   }
 });

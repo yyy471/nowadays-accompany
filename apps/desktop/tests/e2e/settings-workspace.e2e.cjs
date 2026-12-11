@@ -802,7 +802,10 @@ async function run() {
       await click(toolSwitch);
       await until(() => ev(`${element(noticeSelector)}?.textContent.includes(${JSON.stringify(`${temporaryTool} ${enabled ? '已全局启用' : '已全局停用'}`)})`));
       const label = `${preset} ${width}×${height}`;
-      await noticeGeometry([...themeControls, '.config-return-link'], `${label} 设置列表`);
+      const { notice: initialNotice } = await noticeGeometry([...themeControls, '.config-return-link'], `${label} 设置列表`);
+      // 用真实悬停保留这条限时回执，避免测量和纸笺过渡耗尽 2.6 秒。点击关闭按钮前指针会移开。
+      await mouse('mouseMoved', { x: initialNotice.left + initialNotice.width / 2, y: initialNotice.top + initialNotice.height / 2 });
+      await until(() => ev(`${element(noticeSelector)}?.matches(':hover')`));
       await edit();
       await until(() => ev(`(() => {
         const panel = ${element(activeSheet)};

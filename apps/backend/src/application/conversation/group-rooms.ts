@@ -7,6 +7,7 @@ import { EventEmitter } from "node:events";
 import { AppError } from "../../domain/errors.js";
 import { storeRoomScene, type RoomSceneGenerator } from "../media/room-scenes.js";
 import type { SceneImageLayerMode } from "../../domain/scene-image.js";
+import { resolveSpritePerformance, type SpriteMotion } from "../../domain/appearance.js";
 import { legacySpeakerCorrections, segmentMessage } from "../../domain/message-segments.js";
 import type { RoomActorInput, RoomActorResult } from "./room-actor.js";
 import type { RoomLedger } from "./room-ledger.js";
@@ -60,6 +61,7 @@ export interface RoomTurn {
     homeAssetId?: string;
     assetId?: string;
     voice?: string;
+    spriteMotion?: SpriteMotion;
     background?: RoomBackground;
   }[];
   assetId: string | null;
@@ -361,6 +363,7 @@ export class GroupRooms {
     this.finish(turn, result.text, result.directives.map(d => d.offset));
     if(result.ledger)turn.afterLedger=result.ledger;
     const initialAsset = turn.preSeat?.assetId ?? turn.assetId;
+    let previousAsset = initialAsset;
     if (result.seat)
       turn.seatSnapshot = { ...result.seat };
     let background: NonNullable<RoomTurn["segments"][number]["background"]> | undefined;
@@ -387,7 +390,12 @@ export class GroupRooms {
         segment.background = background;
       if (sprite || initialAsset)
         segment.assetId = sprite || initialAsset!;
-      if (voice && segment.kind === "speech" && !segment.otherSpeaker) segment.voice = voice;
+      const performance = segment.assetId ? result.spritePerformances?.[segment.assetId] : undefined;
+      const { voiceEmotion, spriteMotion } = resolveSpritePerformance(performance, segment, voice);
+      if (voiceEmotion) segment.voice = voiceEmotion;
+      // 入场时已经显示的表情沿用语气，只有换图才起动作。
+      if (spriteMotion && segment.assetId !== previousAsset) segment.spriteMotion = spriteMotion;
+      previousAsset = segment.assetId ?? null;
       offset = start + segment.text.length;
     }
     turn.assetId = sprite ?? turn.assetId;

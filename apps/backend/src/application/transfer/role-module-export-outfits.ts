@@ -1,4 +1,4 @@
-import type { OutfitRecord } from "../../domain/appearance.js";
+import type { OutfitRecord, SpritePerformance } from "../../domain/appearance.js";
 import { AppError } from "../../domain/errors.js";
 import { AppearanceStore } from "../../storage/media/appearance-store.js";
 import { MAX_SCENE_REFERENCE_BYTES } from "../../storage/media/scene-reference.js";
@@ -11,7 +11,7 @@ import {
 
 const MAX_OUTFIT_IMAGE_BYTES = 32 * 1024 * 1024;
 type Picture = { data: Buffer; ext: "png" | "jpg" | "webp" };
-type Sprite = { id: string; name: string; ext: Picture["ext"]; data: Buffer };
+type Sprite = Picture & { id: string; name: string; performance?: SpritePerformance };
 
 interface Candidate {
   outfitId: string;
@@ -44,7 +44,10 @@ function captureOutfit(
   for (const asset of outfit.sprites) {
     const image = capturePicture(roleDir, asset.relativePath, MAX_OUTFIT_IMAGE_BYTES);
     if (!image || !asset.displayName.trim() || asset.displayName.length > 100) return null;
-    sprites.push({ ...image, id: materialKey(asset.assetId, "sprite"), name: asset.displayName });
+    sprites.push({
+      ...image, id: materialKey(asset.assetId, "sprite"), name: asset.displayName,
+      ...(asset.performance && { performance: asset.performance }),
+    });
   }
   // 提示词与生图参考是独立的可选字段，失效时可省略。
   const prompt = rawPrompt?.trim() && rawPrompt.length <= 1000 && !rawPrompt.includes("\0")
@@ -88,7 +91,7 @@ function outfitFiles(outfit: Candidate): ExportModuleContent["files"] {
   if (outfit.reference && reference) files.push([dir + reference, outfit.reference.data]);
   files.push([dir + "outfit.json", exportJson({
     name: outfit.name, description: outfit.description ?? undefined, home,
-    sprites: outfit.sprites.map(({ id, name, ext }) => ({ id, name, ext })), prompt, reference,
+    sprites: outfit.sprites.map(({ id, name, ext, performance }) => ({ id, name, ext, performance })), prompt, reference,
   })]);
   return files;
 }
@@ -106,7 +109,7 @@ export function captureModuleOutfits({ db, roleId, roleDir }: ModuleSource): Cap
   ));
   return {
     version: [active.id, outfits.map(({ outfitId, home, sprites }) =>
-      [outfitId, home?.assetId ?? null, sprites.map(sprite => sprite.assetId), references.get(outfitId)?.asset_id ?? null])],
+      [outfitId, home?.assetId ?? null, sprites.map(sprite => [sprite.assetId, sprite.performance]), references.get(outfitId)?.asset_id ?? null])],
     finish: async () => {
       const complete: Candidate[] = [];
       for (const draft of drafts) {

@@ -4,6 +4,7 @@ import { AppError } from "../../domain/errors.js";
 import type {
   OutfitAssetRecord,
   OutfitAssetUsage,
+  SpritePerformance,
   OutfitRecord,
 } from "../../domain/appearance.js";
 
@@ -26,6 +27,7 @@ interface AssetRow {
   usage: OutfitAssetUsage;
   file_name: string;
   display_name: string;
+  performance_json: string | null;
   media_type: string;
   relative_path: string;
   is_preset: number;
@@ -39,6 +41,7 @@ export interface NewAssetInput {
   usage: OutfitAssetUsage;
   fileName: string;
   displayName: string;
+  performance?: SpritePerformance;
   mediaType: string;
   relativePath: string;
   isPreset?: boolean;
@@ -375,6 +378,13 @@ export class AppearanceStore {
       .run(displayName, assetId, this.roleId);
   }
 
+  setSpritePerformance(assetId: string, performance: SpritePerformance): void {
+    const result = this.db.prepare(
+      "UPDATE outfit_assets SET performance_json=? WHERE asset_id=? AND role_id=? AND usage='sprite' AND deleted_at IS NULL",
+    ).run(JSON.stringify(performance), assetId, this.roleId);
+    if (!result.changes) throw new AppError(404, "OUTFIT_ASSET_NOT_FOUND", "差分素材不存在", { assetId });
+  }
+
   deleteAssetRow(assetId: string): void {
     this.db
       .prepare("DELETE FROM outfit_assets WHERE asset_id = ? AND role_id = ?")
@@ -406,8 +416,8 @@ export class AppearanceStore {
       .prepare(
         `INSERT INTO outfit_assets
            (asset_id, outfit_id, role_id, usage, file_name, display_name,
-            media_type, relative_path, is_preset, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            media_type, relative_path, is_preset, created_at, performance_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.assetId ?? randomUUID(),
@@ -420,6 +430,7 @@ export class AppearanceStore {
         input.relativePath,
         input.isPreset === true ? 1 : 0,
         now,
+        input.performance ? JSON.stringify(input.performance) : null,
       );
   }
 }
@@ -445,6 +456,7 @@ function mapAsset(row: AssetRow): OutfitAssetRecord {
     usage: row.usage,
     fileName: row.file_name,
     displayName: row.display_name,
+    ...(row.performance_json && { performance: JSON.parse(row.performance_json) as SpritePerformance }),
     mediaType: row.media_type,
     relativePath: row.relative_path,
     isPreset: row.is_preset === 1,

@@ -55,6 +55,14 @@ test("包3：按隔离构建产物的预置素材目录初始化夏澄外观并�
     assert.ok(daily, "应存在 default 预置服饰");
     assert.ok(daily.home, "预置服饰应带主页立绘");
     assert.ok(daily.sprites.length > 0, "预置服饰应带对话差分");
+    assert.equal(daily.sprites.filter(asset => asset.performance).length, 7);
+    const happy = daily.sprites.find(asset => asset.fileName === "happy.png")!;
+    const shy = daily.sprites.find(asset => asset.fileName === "shy.png")!;
+    assert.equal(happy.performance?.motion, "hop");
+    assert.ok(happy.performance?.voice);
+    await first.services.appearance.renameOutfit(builtin.roleId, daily.outfitId, {
+      spritePerformances: { [happy.assetId]: {}, [shy.assetId]: { voice: "我的语气" } },
+    });
     const homeFile = first.services.appearance.readAsset(builtin.roleId, daily.home.assetId);
     assert.ok(homeFile.data.length > 0);
     assert.match(homeFile.mediaType, /^image\//);
@@ -83,6 +91,9 @@ test("包3：按隔离构建产物的预置素材目录初始化夏澄外观并�
     try {
       const after = second.services.appearance.list(builtin.roleId).items;
       assert.deepEqual(after.map((item) => item.outfitId).sort(), idsBefore);
+      const saved = after.find(item => item.outfitId === daily.outfitId)!.sprites;
+      assert.deepEqual(saved.find(asset => asset.assetId === happy.assetId)?.performance, {});
+      assert.deepEqual(saved.find(asset => asset.assetId === shy.assetId)?.performance, { voice: "我的语气" });
       assert.equal(second.services.roles.getState(builtin.roleId).state.outfitId, daily.outfitId);
     } finally {
       await second.close();

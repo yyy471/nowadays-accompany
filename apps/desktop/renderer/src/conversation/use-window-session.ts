@@ -744,7 +744,7 @@ export function useWindowSession({
       const row = lastRowOf(rowsForMessage(effective, pending.segments.slice(0, shown), rowIds.current!.id));
       if (row) state.current.current = row;
       if (pending.terminal !== null && shown >= pending.segments.length) mergeTerminalReply(ctx);
-      emit({ reason: 'segment', row: row ?? undefined });
+      emit({ reason: 'segment', row: row ?? undefined, skipped: true });
     });
     return true;
   }, [emit, requestReveal]);

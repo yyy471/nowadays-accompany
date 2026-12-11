@@ -6,6 +6,7 @@ import { Button, Checkbox, ControlButton, Input, Modal, Textarea, UiThemeScope,u
 import { TheaterLine, TheaterInputToggle } from './TheaterLine';
 import { IconButton } from '../ui';
 import { decodeStageFrame } from './stage-frame';
+import { useSpriteMotion } from './sprite-motion';
 import background from '../assets/themes/study/dialogue-day.webp';
 import indoor from '../assets/scene-backgrounds/indoor.webp';
 import street from '../assets/scene-backgrounds/street.webp';
@@ -18,7 +19,7 @@ type Place={roleId:string;assetId?:string;category:keyof typeof sceneCategories}
 
 type Seat = {roleId:string; name:string; present:boolean; available:boolean; homeAssetId?:string|null; assetId:string|null};
 type Turn = {turnId:string; revision:number; addressedTo?:string[]; speakerRoleId:string|null; name:string; content:string; seatSnapshot?:Seat; before?:{background?:Place|null}; scene?:{assetId:string;layer:'background'|'full_scene'}|null; assetId:string|null;
-  kind:'role'|'user'|'narrator'; status:string; segments:{segmentId:string;text:string;kind?:string;otherSpeaker?:string;assetId?:string;homeAssetId?:string;background?:Place}[]; sealed:boolean; deleted?:boolean};
+  kind:'role'|'user'|'narrator'; status:string; segments:{segmentId:string;text:string;kind?:string;otherSpeaker?:string;spriteMotion?:import('../types').SpriteMotion;assetId?:string;homeAssetId?:string;background?:Place}[]; sealed:boolean; deleted?:boolean};
 type Index = {roomId:string; name:string};
 type Snapshot = Index & {version:number; seats:Seat[]; turns:Turn[]; used:number; pending:string|null; presented:string|null; waitReason:string|null};
 const roomsPath='/v1/rooms';
@@ -71,6 +72,8 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
   const [sceneOptions,setSceneOptions]=useState<{layers:('background'|'full_scene')[];reason?:string}|null>(null);
   const autoScene=useRef(''),autoSceneEnabled=pref('scene');
   const [frame,size]=useFrameSize<HTMLDivElement>();
+  const leadPortrait = useRef<HTMLButtonElement>(null);
+  const restored = useRef<string | null>(null);
   const [readyImages,setReadyImages]=useState<Set<string>>(new Set());
   const [frameKey,setFrameKey]=useState(''), [read,setRead]=useState({key:'',index:0,chars:0});
   const ack=useRef(''),[retry,setRetry]=useState(0);
@@ -123,6 +126,14 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
   },[key,path,autoSceneEnabled]);
   const signature=JSON.stringify(sources);
   const visualKey=key+'/'+index+'/'+signature;
+  const poseUrl = lead && segment?.assetId ? appearanceAssetUrl(lead, segment.assetId) : null;
+  useSpriteMotion({
+    host: leadPortrait, actor: lead ?? '', segmentId: segment?.segmentId,
+    sprite: poseUrl && readyImages.has(poseUrl) ? segment?.assetId : null,
+    motion: segment?.spriteMotion, ready: frameKey === visualKey,
+    live: current === display && !paused && !fullScene && !segment?.otherSpeaker &&
+      display?.kind === 'role' && segment?.segmentId !== restored.current,
+  });
   useEffect(()=>{
     if(!imageMenu||!display)return;
     let active=true;setSceneOptions(null);
@@ -140,6 +151,11 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
     const stream=new EventSource(path+'/events');
     function accept(snapshot:Snapshot){
       if (!live) return;
+      if (restored.current === null) {
+        const last = snapshot.turns.at(-1);
+        const shown = last && snapshot.presented === last.turnId + '/' + last.revision;
+        restored.current = (shown ? last.segments.at(-1) : last?.segments[0])?.segmentId ?? '';
+      }
       setRoom(r=>!r||snapshot.version>=r.version?snapshot:r);
     }
     stream.addEventListener('snapshot',e=>{accept(JSON.parse((e as MessageEvent).data));setError('');});
@@ -242,6 +258,7 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
     <section className="room-stage" aria-label="房间舞台" inert={expanded} style={{backgroundImage:'url('+(visibleScene||backdrop)+')'}}>
       <button type="button" className="room-stage-advance" aria-label="从舞台推进对白" onClick={advance}/>
       {!fullScene&&visible.map(s=>{const target=imageFor(s);const url=target&&readyImages.has(target)?target:homeFor(s);return <button type="button" key={s.roleId} className="room-portrait" data-no-advance
+        ref={s.roleId === lead ? leadPortrait : undefined}
         data-speaker={s.roleId===lead} aria-label={'点名'+s.name} disabled={!s.available} onClick={()=>nominate(s.roleId)}>
         {url&&readyImages.has(url)&&<BustPicture src={url} mode={avg?"theater":"bust"} className="room-bust"/>}<span className="room-face-target" aria-hidden="true"/><span>{s.name}</span></button>;})}
     </section>

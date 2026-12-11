@@ -1,3 +1,6 @@
+import type { SpritePerformance } from "./sprite-performance.js";
+export { resolveSpritePerformance, spritePerformanceSchema, type SpritePerformance, type SpriteMotion } from "./sprite-performance.js";
+
 export type OutfitAssetUsage = "home" | "sprite";
 
 export interface OutfitAssetRecord {
@@ -7,6 +10,8 @@ export interface OutfitAssetRecord {
   usage: OutfitAssetUsage;
   fileName: string;
   displayName: string;
+  /** 空对象表示主动取消绑定，未设置时允许补入系统预置。 */
+  performance?: SpritePerformance;
   mediaType: string;
   relativePath: string;
   /** 是否为系统随应用预置的外观素材，仅标记来源。 */

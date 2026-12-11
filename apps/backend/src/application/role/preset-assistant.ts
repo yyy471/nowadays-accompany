@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { XIA_CHENG_BUILTIN_KEY } from "../../domain/admin-seat.js";
 import type { RolePaths } from "../../bootstrap/config.js";
-import type { OutfitAssetRecord, OutfitRecord } from "../../domain/appearance.js";
+import { spritePerformanceSchema, type OutfitAssetRecord, type OutfitRecord, type SpritePerformance } from "../../domain/appearance.js";
 import type { AppStore, RoleIndexRecord } from "../../storage/core/app-store.js";
 import {
   AppearanceStore,
@@ -78,8 +78,14 @@ export function ensurePresetAssistant(deps: EnsurePresetAssistantDeps): RoleInde
 
 function reconcilePresetOutfitCatalog(deps: EnsurePresetAssistantDeps, roleId: string): void {
   try {
-    const catalog = readPresetOutfitCatalog(presetOutfitsRoot(deps.presetAssetsDir));
-    if (catalog) deps.appearance.retireUnlistedPresetOutfits(roleId, catalog);
+    const root = presetOutfitsRoot(deps.presetAssetsDir);
+    const catalog = readPresetOutfitCatalog(root);
+    if (!catalog) return;
+    deps.appearance.retireUnlistedPresetOutfits(roleId, catalog);
+    for (const key of catalog) {
+      const { spritePerformances } = readPresetOutfitManifest(path.join(root, key), key);
+      if (Object.keys(spritePerformances).length) deps.appearance.seedPresetPerformances(roleId, key, spritePerformances);
+    }
   } catch (error) {
     // 退役是可重试的维护动作，主角色库异常时仍允许其他角色启动。
     console.warn("PRESET_OUTFIT_RETIRE_DEFERRED", roleId, error);
@@ -408,8 +414,9 @@ function readPresetOutfitManifest(
   name: string;
   description: string | null;
   spriteNames: Record<string, string>;
+  spritePerformances: Record<string, SpritePerformance>;
 } {
-  const fallback = { name: slug, description: null, spriteNames: {} };
+  const fallback = { name: slug, description: null, spriteNames: {}, spritePerformances: {} };
   const manifestPath = path.join(dir, "manifest.json");
   if (!fs.existsSync(manifestPath)) {
     return fallback;
@@ -419,6 +426,7 @@ function readPresetOutfitManifest(
       name?: unknown;
       description?: unknown;
       spriteNames?: unknown;
+      spritePerformances?: unknown;
     };
     const name =
       typeof parsed.name === "string" && parsed.name.trim().length > 0
@@ -447,7 +455,14 @@ function readPresetOutfitManifest(
         }
       }
     }
-    return { name, description, spriteNames };
+    const spritePerformances: Record<string, SpritePerformance> = {};
+    if (parsed.spritePerformances && typeof parsed.spritePerformances === "object") {
+      for (const [fileName, value] of Object.entries(parsed.spritePerformances)) {
+        const binding = spritePerformanceSchema.safeParse(value);
+        if (binding.success) spritePerformances[fileName] = binding.data;
+      }
+    }
+    return { name, description, spriteNames, spritePerformances };
   } catch {
     return fallback;
   }

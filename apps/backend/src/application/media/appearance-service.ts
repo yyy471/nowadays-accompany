@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { AppError } from "../../domain/errors.js";
 import type {
   OutfitAssetRecord,
+  SpritePerformance,
   OutfitRecord,
   UploadedImage,
 } from "../../domain/appearance.js";
@@ -42,6 +43,7 @@ export interface AppearanceAssetFile {
 }
 
 export interface AppearanceRenameInput {
+  spritePerformances?: Record<string, SpritePerformance> | undefined;
   assetNames?: Record<string, string> | undefined;
   name?: string | undefined;
   description?: string | null | undefined;
@@ -176,7 +178,10 @@ export class AppearanceService {
         const { previous, added } = storage.business.db.transaction(() => {
           const previous = replaceAssetId === undefined ? null : requireAsset(store, outfitId, replaceAssetId, "sprite");
           if (previous) store.softDeleteAsset(previous.assetId, now);
-          const added = store.addAsset({ ...asset, outfitId, createdAt: now });
+          const added = store.addAsset({
+            ...asset, outfitId, createdAt: now,
+            ...(previous?.performance && { performance: previous.performance }),
+          });
           return { previous, added };
         })();
         if (previous) releaseUnreferencedAsset(storage, store, previous);
@@ -209,6 +214,10 @@ export class AppearanceService {
         for (const [assetId, displayName] of Object.entries(input.assetNames ?? {})) {
           requireAsset(store, outfitId, assetId);
           store.updateAssetDisplayName(assetId, displayName);
+        }
+        for (const [assetId, performance] of Object.entries(input.spritePerformances ?? {})) {
+          requireAsset(store, outfitId, assetId, "sprite");
+          store.setSpritePerformance(assetId, performance);
         }
         return store.renameOutfit(outfitId, {
           ...(name === undefined ? {} : { name }),
@@ -297,6 +306,23 @@ export class AppearanceService {
         }
       }
       return { outfitId, removedAssets, retainedAssets };
+    });
+  }
+
+  /** 用清单给预置差分补一次初值。用户保存过的配置（含清空）优先。 */
+  seedPresetPerformances(roleId: string, key: string, defaults: Record<string, SpritePerformance>): void {
+    this.roleAccess.withStore(roleId, storage => {
+      const store = new AppearanceStore(storage.business.db, roleId);
+      storage.business.db.transaction(() => {
+        const outfit = store.findByPresetKey(key);
+        if (!outfit?.isPreset) return;
+        for (const sprite of outfit.sprites) {
+          const performance = defaults[sprite.fileName];
+          if (performance && sprite.isPreset && sprite.performance === undefined) {
+            store.setSpritePerformance(sprite.assetId, performance);
+          }
+        }
+      })();
     });
   }
 

@@ -1,3 +1,5 @@
+import { resolveSpritePerformance, type OutfitAssetRecord, type SpriteMotion } from "../../domain/appearance.js";
+import { AppearanceStore } from "../media/appearance-store.js";
 import { EngineeringJobs } from "./engineering-jobs.js";
 import { TaskReplyRequests } from "./task-reply-requests.js";
 import { isAdminSeat } from "../../domain/admin-seat.js";
@@ -115,6 +117,7 @@ interface SegmentRow {
   end_offset: number;
   outfit_id: string | null;
   sprite_asset_id: string | null;
+  sprite_motion: SpriteMotion | null;
   home_asset_id: string | null;
   voice_emotion: string | null;
   annotated_at: string | null;
@@ -1559,6 +1562,7 @@ export class ConversationStore {
                     LIMIT 1)
                 ),
                 voice_emotion = CASE WHEN kind='speech' AND other_speaker IS NULL THEN COALESCE(voice_emotion, ?) END,
+                sprite_motion = CASE WHEN other_speaker IS NULL THEN ? END,
                 annotated_at = ?
           WHERE segment_id = ? AND message_id = ? AND window_id = ?
             AND annotated_at IS NULL`,
@@ -1567,12 +1571,15 @@ export class ConversationStore {
         "SELECT * FROM message_segments WHERE segment_id = ?",
       );
       for (const annotation of input.annotations) {
+        const performance = annotation.spriteAssetId
+          ? this.activeSprite(annotation.spriteAssetId, annotation.outfitId)?.performance : undefined;
         const result = update.run(
           annotation.outfitId,
           annotation.spriteAssetId,
           annotation.outfitId,
           this.roleId,
-          annotation.voiceEmotion ?? null,
+          performance?.voice ?? annotation.voiceEmotion ?? null,
+          performance?.motion ?? null,
           now,
           annotation.segmentId,
           input.messageId,
@@ -1594,6 +1601,7 @@ export class ConversationStore {
               segmentId: segment.segmentId,
               outfitId: segment.outfitId,
               spriteAssetId: segment.spriteAssetId,
+              ...(segment.spriteMotion && { spriteMotion: segment.spriteMotion }),
               homeAssetId: segment.homeAssetId,
               ...(segment.voiceEmotion === null
                 ? {}
@@ -1630,13 +1638,13 @@ export class ConversationStore {
     const update = this.db.prepare(
       `UPDATE message_segments
           SET outfit_id = ?, home_asset_id = ?, sprite_asset_id = ?,
-              voice_emotion = ?, annotated_at = ?
+              voice_emotion = ?, sprite_motion = ?, annotated_at = ?
         WHERE segment_id = ? AND message_id = ? AND window_id = ?`,
     );
     let directiveIndex = 0;
     let outfitId = baseOutfitId === undefined ? segments[0]!.outfitId : baseOutfitId;
     let homeAssetId = baseOutfitId === undefined ? segments[0]!.homeAssetId : this.homeAssetIdOf(outfitId);
-    let sprite: string | null = null;
+    let sprite: OutfitAssetRecord | null = null;
     let voice: string | null = null;
     const updated = new Map<string, MessageSegmentRecord>();
     for (const segment of segments) {
@@ -1650,16 +1658,20 @@ export class ConversationStore {
           }
         }
         if (directive.sprite !== undefined) {
-          sprite = this.spriteBelongsToOutfit(directive.sprite, outfitId) ? directive.sprite : null;
+          sprite = this.activeSprite(directive.sprite, outfitId);
         }
         if (directive.voice !== undefined) voice = directive.voice;
       }
       if (directiveIndex === 0 && segment.outfitId === outfitId) continue;
-      const emotion = segment.kind === "speech" && !segment.otherSpeaker ? voice : null;
-      if (outfitId === segment.outfitId && sprite === null && emotion === null && segment.annotatedAt === null) continue;
+      const spriteAssetId = sprite?.assetId ?? null;
+      const { voiceEmotion, spriteMotion } = resolveSpritePerformance(sprite?.performance, segment, voice);
+      if (outfitId === segment.outfitId && sprite === null && voiceEmotion === null && segment.annotatedAt === null) continue;
       const annotatedAt = directiveIndex > 0 ? segment.annotatedAt ?? now : null;
-      update.run(outfitId, homeAssetId, sprite, emotion, annotatedAt, segment.segmentId, messageId, windowId);
-      updated.set(segment.segmentId, { ...segment, outfitId, homeAssetId, spriteAssetId: sprite, voiceEmotion: emotion, annotatedAt });
+      update.run(outfitId, homeAssetId, spriteAssetId, voiceEmotion, spriteMotion, annotatedAt, segment.segmentId, messageId, windowId);
+      updated.set(segment.segmentId, {
+        ...segment, outfitId, homeAssetId, spriteAssetId, voiceEmotion, annotatedAt,
+        ...(spriteMotion || segment.spriteMotion ? { spriteMotion } : {}),
+      });
     }
     return segments.map((segment) => updated.get(segment.segmentId) ?? segment);
   }
@@ -1767,17 +1779,16 @@ export class ConversationStore {
     return streaming ? segments.slice(retained) : segments;
   }
 
-  private outfitBreakOffsets(
-    directives?: readonly InlinePerformanceDirectiveInput[],
-  ): number[] {
-    if (!directives || directives.length === 0) return [];
-    const offsets: number[] = [];
+  private performanceBoundaries(directives: readonly InlinePerformanceDirectiveInput[] = []) {
+    // 两个短句即使会自然合并，也不能跨过中间的换装、表情或语气标记。
+    const breakOffsets: number[] = [];
+    let inlineSwitch = false;
     for (const directive of directives) {
-      if (directive.outfit !== undefined && this.outfitIdOf({ outfitId: directive.outfit }) !== null) {
-        offsets.push(directive.offset);
-      }
+      const switchOutfit = directive.outfit !== undefined && this.outfitIdOf({ outfitId: directive.outfit }) !== null;
+      if (switchOutfit) inlineSwitch = true;
+      if (switchOutfit || directive.sprite || directive.voice) breakOffsets.push(directive.offset);
     }
-    return offsets;
+    return { breakOffsets, inlineSwitch };
   }
 
   /** 句段服饰在回复落库时确定；没有对应服饰时为空，差分仍可后补。 */
@@ -1800,22 +1811,10 @@ export class ConversationStore {
   }
 
   /** 校验差分资源确实属于指定服饰；换装后旧服饰的差分不能沿用到新片段。 */
-  private spriteBelongsToOutfit(
-    sprite: string,
-    outfitId: string | null,
-  ): boolean {
-    if (outfitId === null) {
-      return false;
-    }
-    return (
-      this.db
-        .prepare(
-          `SELECT 1 FROM outfit_assets
-            WHERE asset_id = ? AND outfit_id = ? AND role_id = ?
-              AND usage = 'sprite' AND deleted_at IS NULL`,
-        )
-        .get(sprite, outfitId, this.roleId) !== undefined
-    );
+  private activeSprite(assetId: string, outfitId: string | null): OutfitAssetRecord | null {
+    if (!outfitId) return null;
+    const asset = new AppearanceStore(this.db, this.roleId).getAsset(assetId);
+    return asset?.usage === "sprite" && asset.outfitId === outfitId && !asset.deletedAt ? asset : null;
   }
 
   /** 句段落库时快照服饰当前的主页立绘，之后替换或删除不影响旧回放。 */
@@ -2343,7 +2342,7 @@ export class ConversationStore {
           {
             mode: this.getExecutionStoryContext(input.executionId).dialogueMode,
             streaming: true,
-            breakOffsets: this.outfitBreakOffsets(input.inlinePerformance?.directives),
+            breakOffsets: this.performanceBoundaries(input.inlinePerformance?.directives).breakOffsets,
             ...(input.sceneBackgrounds === undefined ? {} : { sceneBackgrounds: input.sceneBackgrounds }),
           },
         );
@@ -2527,8 +2526,7 @@ export class ConversationStore {
           delayMs: input.batchDelayMs ?? null, now,
         });
       }
-      const breakOffsets = this.outfitBreakOffsets(input.inlinePerformance?.directives);
-      const inlineSwitch = breakOffsets.length > 0;
+      const { breakOffsets, inlineSwitch } = this.performanceBoundaries(input.inlinePerformance?.directives);
       const insertedSegments = this.insertMessageSegments(
         replyMessage.messageId,
         windowId,
@@ -2718,8 +2716,7 @@ export class ConversationStore {
             ...(this.timeZone === undefined ? {} : { timeZone: this.timeZone }),
             now,
           });
-          const breakOffsets = this.outfitBreakOffsets(input.inlinePerformance?.directives);
-          const inlineSwitch = breakOffsets.length > 0;
+          const { breakOffsets, inlineSwitch } = this.performanceBoundaries(input.inlinePerformance?.directives);
           const sceneBackgrounds = input.sceneBackgrounds ?? this.readPublishedSceneBackgrounds(input.executionId, replyMessage.messageId);
           const insertedSegments = this.insertMessageSegments(
             replyMessage.messageId,
@@ -3853,6 +3850,7 @@ function mapSegment(row: SegmentRow): MessageSegmentRecord {
     endOffset: row.end_offset,
     outfitId: row.outfit_id,
     spriteAssetId: row.sprite_asset_id,
+    ...(row.sprite_motion && { spriteMotion: row.sprite_motion }),
     homeAssetId: row.home_asset_id,
     voiceEmotion: row.voice_emotion,
     annotatedAt: row.annotated_at,

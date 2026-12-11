@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { spritePerformanceSchema } from "../domain/appearance.js";
 import {
   diaryCreateSchema,
   diaryUpdateSchema,
@@ -67,14 +68,16 @@ export const updateDefinitionSchema = z
 
 export const renameOutfitBodySchema = z
   .object({
+    spritePerformances: z.record(z.string().uuid(), spritePerformanceSchema).optional(),
     assetNames: z.record(z.string().uuid(), z.string().trim().min(1).max(100)).optional(),
     name: z.string().trim().min(1).max(100).optional(),
     description: z.string().max(500).nullable().optional(),
   })
   .strict()
   .refine(
-    (value) => value.name !== undefined || value.description !== undefined || Object.keys(value.assetNames ?? {}).length > 0,
-    { message: "name、description 或 assetNames 至少提供一项" },
+    (value) => value.name !== undefined || value.description !== undefined || Object.keys(value.assetNames ?? {}).length > 0 ||
+      Object.keys(value.spritePerformances ?? {}).length > 0,
+    { message: "请提供服饰、素材名称或差分演出设置" },
   );
 
 export const putStateSchema = z

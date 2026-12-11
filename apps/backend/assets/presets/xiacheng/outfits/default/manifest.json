@@ -21,5 +21,14 @@
     "advise": "提出建议",
     "sigh": "轻叹扶额",
     "whisper": "低语"
+  },
+  "spritePerformances": {
+    "smile.png": { "voice": "带着浅浅的笑意，语气温和" },
+    "happy.png": { "voice": "轻快明亮，尾音微微扬起", "motion": "hop" },
+    "curious.png": { "voice": "带着好奇，轻轻上扬", "motion": "lean" },
+    "shy.png": { "voice": "声音放轻，开头略有迟疑", "motion": "back" },
+    "tearful.png": { "voice": "带一点哽咽，尽量稳住声音", "motion": "shiver" },
+    "listen.png": { "motion": "nod" },
+    "whisper.png": { "voice": "压低声音，贴近耳语", "motion": "lean" }
   }
 }

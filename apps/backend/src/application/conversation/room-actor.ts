@@ -1,3 +1,4 @@
+import type { SpritePerformance } from "../../domain/appearance.js";
 import { ToolBackgroundedError } from "../../domain/errors.js";
 import { randomUUID } from "node:crypto";
 import { AgentGraphRunner } from "./agent-graph.js";
@@ -29,6 +30,7 @@ export interface RoomActorResult {
   ledger?: RoomLedger;
   text: string;
   directives: RoomDirective[];
+  spritePerformances?: Record<string, SpritePerformance>;
   seat?: RoomSeat;
 }
 export interface RoomActorInput {
@@ -215,7 +217,16 @@ export async function runRoomActor(ctx: ConversationContext, input: RoomActorInp
     check();
     if (!result.text.trim())
       throw Error("ROOM_EMPTY_REPLY");
-    const reply = { text: result.text, directives, seat, ledger:publicRoomLedger(scene) };
+    // 只快照本棒用到的绑定，后台工具恢复或重启补交时仍使用同一份演出。
+    const usedSprites = new Set(directives.map(d => d.sprite));
+    if (seat.assetId) usedSprites.add(seat.assetId);
+    const spritePerformances: Record<string, SpritePerformance> = {};
+    for (const item of outfits) {
+      for (const sprite of item.sprites) {
+        if (sprite.performance && usedSprites.has(sprite.assetId)) spritePerformances[sprite.assetId] = sprite.performance;
+      }
+    }
+    const reply = { text: result.text, directives, seat, spritePerformances, ledger:publicRoomLedger(scene) };
     db.prepare("UPDATE executions SET status='completed',updated_at=?,room_result_json=? WHERE execution_id=?").run(now(), JSON.stringify(reply), executionId);
     success = true;
     return reply;

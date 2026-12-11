@@ -260,7 +260,12 @@ test("旧库升级按原文范围校正纸面文字与配角，保留句段编�
     const readAnchors = "SELECT segment_id, start_offset, end_offset FROM message_segments ORDER BY ordinal";
     let anchors;
     try {
-      legacy.exec("ALTER TABLE message_segments DROP COLUMN other_speaker; PRAGMA user_version=50;");
+      legacy.exec(`
+        ALTER TABLE message_segments DROP COLUMN sprite_motion;
+        ALTER TABLE outfit_assets DROP COLUMN performance_json;
+        ALTER TABLE message_segments DROP COLUMN other_speaker;
+        PRAGMA user_version=50;
+      `);
       const start = text.indexOf("明天见。");
       legacy.prepare("UPDATE message_segments SET kind='speech', text=?, start_offset=?, end_offset=? WHERE ordinal=0")
         .run("明天见。", start, start + "明天见。".length);
@@ -272,6 +277,8 @@ test("旧库升级按原文范围校正纸面文字与配角，保留句段编�
     const upgraded = openBusinessDatabase(copy);
     try {
       assert.deepEqual(upgraded.db.prepare(readAnchors).all(), anchors);
+      assert.equal(upgraded.db.prepare("SELECT sprite_motion FROM message_segments LIMIT 1").pluck().get(), null);
+      assert.doesNotThrow(() => upgraded.db.prepare("SELECT performance_json FROM outfit_assets"));
       assert.deepEqual(upgraded.db.prepare("SELECT kind, other_speaker FROM message_segments ORDER BY ordinal").all(), [
         {kind: "narration", other_speaker: null},
         {kind: "speech", other_speaker: "店员"},
@@ -924,6 +931,9 @@ test("SSE replays segments before completion and late annotations after it", { t
     const outfit = await importOutfit(fixture, "测试长裙", ["微笑"]);
     ids.outfit = outfit.outfitId;
     ids.sprite = outfit.sprites[0]!.assetId;
+    await fixture.app.services.appearance.renameOutfit(fixture.roleId, outfit.outfitId, {
+      spritePerformances: { [ids.sprite]: { motion: "lean", voice: "温柔地笑" } },
+    });
     fixture.app.services.roles.setState(fixture.roleId, {
       state: { outfitId: ids.outfit },
     });
@@ -982,6 +992,8 @@ test("SSE replays segments before completion and late annotations after it", { t
         outfitId: ids.outfit,
         spriteAssetId: ids.sprite,
         homeAssetId: outfit.home!.assetId,
+        spriteMotion: "lean",
+        voiceEmotion: "温柔地笑",
       },
     ]);
   } finally {

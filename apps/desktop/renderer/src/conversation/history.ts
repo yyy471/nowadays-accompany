@@ -30,6 +30,7 @@ export interface PerfRow {
   outfitId?: string | null;
   homeAssetId?: string | null;
   voiceEmotion?: string | null;
+  spriteMotion?: import('../types').SpriteMotion | null;
   background?: SegmentBackground;
   /** DL-232：消息附件；用户消息取发送顺序，助手交付挂在回复末行。 */
   attachments?: MessageAttachmentView[];

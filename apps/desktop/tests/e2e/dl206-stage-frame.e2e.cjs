@@ -25,9 +25,9 @@ const HOME_ASSET_ID = "outfit-home";
 const date = "2026-11-30T10:00:00.000Z";
 
 const SEGMENTS = [
-  { segmentId: "seg-1", ordinal: 0, text: "“你听，雨停了。”", kind: "speech", spriteAssetId: "sprite-one", homeAssetId: null, startOffset: 0 },
-  { segmentId: "seg-2", ordinal: 1, text: "她走上街道，沿街传来鸟鸣。", kind: "narration", spriteAssetId: "sprite-two", homeAssetId: null, startOffset: 20, background: { category: "street" } },
-  { segmentId: "seg-3", ordinal: 2, text: "“我们到咖啡馆了，进来坐吧。”", kind: "speech", spriteAssetId: "sprite-three", homeAssetId: "home-fallback", startOffset: 40, background: { category: "cafe", assetId: "place-cafe" } },
+  { segmentId: "seg-1", ordinal: 0, text: "“你听，雨停了。”", kind: "speech", spriteAssetId: "sprite-one", spriteMotion: "hop", homeAssetId: null, startOffset: 0 },
+  { segmentId: "seg-2", ordinal: 1, text: "她走上街道，沿街传来鸟鸣。", kind: "narration", spriteAssetId: "sprite-two", spriteMotion: "nod", homeAssetId: null, startOffset: 20, background: { category: "street" } },
+  { segmentId: "seg-3", ordinal: 2, text: "“我们到咖啡馆了，进来坐吧。”", kind: "speech", spriteAssetId: "sprite-three", spriteMotion: "shiver", homeAssetId: "home-fallback", startOffset: 40, background: { category: "cafe", assetId: "place-cafe" } },
 ].map((segment) => ({
   ...segment,
   messageId: REPLY_ID,
@@ -370,6 +370,7 @@ async function main() {
       await cmd("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
       await cmd("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
       await wait("!!document.querySelector('.ui-dock-item')", "桌面壳");
+      await require("../helpers/sprite-motion.cjs").observeSpriteMotion(ev);
       await ev("localStorage.setItem('nowadays-dialogue-scene', '1')");
       await ev("[...document.querySelectorAll('.ui-dock-item')].find(item => item.textContent.includes('对话')).click()");
       await wait("document.querySelector('.studio-shell')?.dataset.page==='conversation'", "对话页");
@@ -712,6 +713,7 @@ async function main() {
       await setLayout('avg');
       await cmd("Emulation.setEmulatedMedia", {features:[{name:"prefers-reduced-motion", value:"no-preference"}]});
       await wait("document.querySelector('.dialogue-page').dataset.motion === 'full'", "启用逐字演出");
+      assert.deepEqual(await ev("spriteRuns"), [], "减少动效、回看、迟到与恢复时均不补播");
       const sameStream = chatStream;
       submission = null;
       await ev("document.querySelector('.dialogue-send').click()");
@@ -719,7 +721,7 @@ async function main() {
       emit({type:"execution_started",executionId:"avg-exec",messageIds:[USER_ID],triggerType:"user_message"});
       const longText = "半句切换后继续阅读。".repeat(30);
       emit({type:"message_segments",executionId:"avg-exec",replyMessageId:"avg-reply",partial:false,
-        segments:[{...SEGMENTS[0],messageId:"avg-reply",segmentId:"avg-line",spriteAssetId:null,text:longText,endOffset:longText.length}]});
+        segments:[{...SEGMENTS[0],messageId:"avg-reply",segmentId:"avg-line",spriteAssetId:"sprite-one",spriteMotion:"lean",text:longText,endOffset:longText.length}]});
       emit({type:"message_completed",executionId:"avg-exec",replyMessageId:"avg-reply"});
       const shown = "document.querySelector('[data-segment-id=avg-line] .theater-visible')?.textContent.length";
       await wait(`${shown} > 1`, "末句正在逐字揭示");
@@ -738,6 +740,7 @@ async function main() {
       await ev("document.querySelector('.dialogue-advance-primary').click()");
       await wait("!!document.querySelector('#dialogue-draft')", "显全末句后恢复输入");
       assert.equal(await ev(shown), longText.length);
+      assert.deepEqual(await ev("spriteRuns"), [{motion:'sprite-lean',speaker:null,target:'IMG'}], "剧场换表情只动一次，跨布局、补全台词不重播");
       console.log(JSON.stringify({
         segments: SEGMENTS.length,
         frames: frames.length,

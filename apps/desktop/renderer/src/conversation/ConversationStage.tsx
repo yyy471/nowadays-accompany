@@ -3,6 +3,7 @@ import type { PerformanceSnapshot, PerfScene } from './performance';
 import type { PerfRow } from './history';
 import type { SegmentBackground } from './api-types';
 import { spriteForRow } from './window-model';
+import { useSpriteMotion } from './sprite-motion';
 import { shouldAdvanceFromClick } from './advance';
 import { BustImage, useFrameSize } from '../components/BustPortrait';
 import { IconButton, useMotionPolicy } from '../ui';
@@ -101,6 +102,8 @@ function CrossfadeLayer({ src, alt, className, sceneAsset, onDecodeError, onRead
 
 export function ConversationStage({
   theater = false,
+  actorKey,
+  animateSprite,
   snapshot,
   current,
   sources,
@@ -123,6 +126,8 @@ export function ConversationStage({
   onAdvance,
 }: {
   theater?: boolean;
+  actorKey: string;
+  animateSprite: boolean;
   snapshot: PerformanceSnapshot;
   current: PerfRow | null;
   sources: StageSources;
@@ -177,6 +182,13 @@ export function ConversationStage({
   const sceneAsset = visible?.assetUrl ?? null;
   const showFullScene = full && sceneAsset !== null && failedFullSceneAsset !== sceneAsset;
   const fullSceneReady = showFullScene && readySceneAsset === sceneAsset;
+  useSpriteMotion({
+    host: portraitBox, actor: actorKey, segmentId: current?.segmentId,
+    sprite: directUrl === poseUrl ? poseId : null, motion: current?.spriteMotion,
+    ready: !frameLoading,
+    live: live && animateSprite && !!directUrl && !showFullScene && !sceneExpanded &&
+      current?.role === 'assistant' && !current.otherSpeaker && !current.format,
+  });
   const backgroundSrc = visible && !full ? sceneAsset : null;
   const [failedLocations, setFailedLocations] = useState<ReadonlySet<string>>(() => new Set());
   const handleLocationError = (url: string) => setFailedLocations(previous =>
@@ -218,7 +230,7 @@ export function ConversationStage({
       onReady={src => { if (src === backgroundSrc) setReadySceneAsset(src); }} /> : null}
     {theater ? <div className="dialogue-theater-portrait" ref={portraitBox}>{characterUrl &&
       <BustImage mode="theater" src={characterUrl} size={portraitSize} alt="角色立绘" onError={() => handleCharacterError(characterUrl)} />}</div> : directUrl
-      ? <div className="dialogue-character" aria-hidden="true">
+      ? <div className="dialogue-character" ref={portraitBox} aria-hidden="true">
         <img key={characterFrame?.key ?? directUrl} className="layer-image active" src={directUrl} alt="角色立绘"
           decoding="sync" onError={() => handleCharacterError(directUrl)} />
       </div>
