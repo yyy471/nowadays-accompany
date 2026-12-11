@@ -2,7 +2,7 @@
 
 ## 最近完成
 
-桌面设计系统前四阶段（DL-249）已接入增量检查、共享选值和候选输入、可运行布局样例与基础动效。主进程独立复核 50 项定向单测、8 个 Electron 专项及样例三种尺寸的昼夜表现。第五阶段保留逐页优化与视觉基准。[现行规范](./specs/frontend-design-system.md) · [专项记录](./archive/02-desktop-ui-and-relations/desktop-design-system-rollout.md)
+桌面设计系统前四阶段（DL-249）已接入增量检查、共享选值和候选输入、可运行布局样例与基础动效。主进程独立复核 50 项定向单测、8 个 Electron 专项及样例三种尺寸的昼夜表现。第五阶段从首页开始逐页优化。[现行规范](./specs/frontend-design-system.md) · [专项记录](./archive/02-desktop-ui-and-relations/desktop-design-system-rollout.md)
 
 世界书编辑页已合并为一个导入入口。预览后默认直接新增到角色书库；也可先加入编辑草稿。主进程离线复核了未保存改名与导入一起保存或放弃、同名书替换、规则停用提示与角色隔离。[操作手册](./handbook/role-import-export.md#选择导入目标和材料) · [验收记录](./archive/09-role-runtime-and-transfer/role-runtime-and-transfer.md#91-世界书编辑页统一导入)
 
@@ -24,6 +24,7 @@ DL-243 已接入统一导出及多入口导入。新建角色、角色状态、�
 
 | 专项 | 下一步与验收边界 |
 | --- | --- |
+| 第五阶段首页（DL-220、DL-249） | 已优化引导开合、对话入口、角色名和立绘异常、选角返回与动效。实施方离线自验 34 项单测、4 个 Electron 专项及 5 档窗口昼夜布局，用户已完成人工复核。待独立技术复核。[首页记录](./archive/02-desktop-ui-and-relations/desktop-design-system-rollout.md#四第五阶段首页) |
 | 表情与语气、立绘微动作 | 已接入单人和群聊现场。五种动作、减少动效、服饰保存、旧台词合成和预置升级已通过实施方离线专项。完整门禁复跑 11/11，后端 1,107/1,107，Electron 35/35。待独立复核与真实音色试听。[演出记录](./archive/03-appearance-and-performance/avg-dual-layout-development-plan.md#九表情语气与立绘微动作) |
 | 群聊房间与多人 AVG | 导演、演员和窄窗舞台已接通受话人及接续原话。实施方完整离线门禁 11/11、后端 21/21（1,103 个测试）、Electron 35/35，待独立复核。[房间基础验收](./archive/05-model-settings-and-dialogue/group-chat-director-development-plan.md#六实施与离线验收) · [受话人与接话](./archive/05-model-settings-and-dialogue/group-chat-director-development-plan.md#七受话人与接续原话) |
 | AVG 剧场画面 | 单人和群聊已共用底部字幕、收起式输入与全幅舞台。宽屏单人和窄窗四人截图、离线验证见[剧场修复记录](./archive/03-appearance-and-performance/avg-dual-layout-development-plan.md#八剧场构图修复)。待独立复核。 |

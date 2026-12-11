@@ -5,6 +5,7 @@
 export interface OnboardingSnapshot {
   hasRole: boolean;
   roleId: string;
+  hasModelService?: boolean;
   hasEnabledModelService: boolean;
   hasChatBinding: boolean;
   roleActive: boolean;
@@ -29,6 +30,9 @@ export interface OnboardingStep {
 
 export interface OnboardingState {
   visible: boolean;
+  conversationLabel: '开始对话' | '进入对话';
+  configurationHint: string;
+  nextStep: string;
   completedCount: number;
   /** 卡片固定三步；进度分母与展示的步骤数一致。 */
   totalCount: number;
@@ -38,35 +42,41 @@ export interface OnboardingState {
 /** 配齐模型服务 + 当前角色绑定对话模型且启用后，引导自动收起。 */
 export function deriveOnboardingState(snapshot: OnboardingSnapshot): OnboardingState {
   const step1Done = snapshot.hasEnabledModelService;
-  const step2Done = snapshot.hasRole && snapshot.hasChatBinding && snapshot.roleActive;
-  const canRecover = snapshot.hasRole && snapshot.hasChatBinding && snapshot.roleStopped && !snapshot.roleActive;
-  const visible = !(step1Done && step2Done);
+  const disabledService = snapshot.hasModelService && !step1Done;
+  const bound = step1Done && snapshot.hasRole && snapshot.hasChatBinding;
+  const step2Done = bound && snapshot.roleActive;
+  const canRecover = bound && snapshot.roleStopped && !snapshot.roleActive;
   const completedCount = (step1Done ? 1 : 0) + (step2Done ? 1 : 0);
   return {
-    visible,
+    visible: !step2Done,
+    conversationLabel: step2Done ? '开始对话' : '进入对话',
+    configurationHint: !step1Done ? (disabledService ? '模型服务未启用' : '尚未添加模型服务')
+      : !bound ? '尚未绑定可用的对话模型' : '',
+    nextStep: !step1Done ? (disabledService ? '启用服务' : '添加服务')
+      : !snapshot.hasRole ? '创建角色' : !bound ? '绑定模型' : canRecover ? '恢复活动' : '查看配置',
     completedCount,
     totalCount: 3,
     steps: [
       {
         id: 'model-service',
         index: 1,
-        title: '添加模型服务',
-        detail: step1Done ? '已连接可用模型服务' : '先添加一个可用的对话模型服务',
+        title: disabledService ? '启用模型服务' : '添加模型服务',
+        detail: step1Done ? '已启用模型服务' : disabledService ? '在设置中启用模型服务' : '在设置中填写服务连接信息',
         done: step1Done,
         current: !step1Done,
-        actionLabel: step1Done ? '查看服务' : '去添加',
+        actionLabel: step1Done ? '查看服务' : disabledService ? '去启用' : '去添加',
         disabled: false,
         recovery: false,
       },
       {
         id: 'role-binding',
         index: 2,
-        title: '为角色绑定对话模型并启用',
+        title: !snapshot.hasRole ? '创建角色' : canRecover ? '恢复角色活动' : '为角色绑定对话模型并启用',
         detail: !snapshot.hasRole ? '先创建一位角色'
-          : canRecover ? '角色已停止，恢复活动后即可对话'
+          : canRecover ? '对话模型已绑定，角色已停止'
           : step2Done ? '已绑定对话模型并启用'
-          : snapshot.hasChatBinding ? '已绑定模型，启用角色后即可对话'
-          : '选择对话模型并启用当前角色',
+          : bound ? '已绑定模型，请检查角色状态'
+          : '选择这位角色使用的服务和型号',
         done: step2Done,
         current: step1Done && !step2Done,
         actionLabel: !snapshot.hasRole ? '去创建' : canRecover ? '恢复活动' : step2Done ? '去调整' : '去配置',
@@ -76,8 +86,8 @@ export function deriveOnboardingState(snapshot: OnboardingSnapshot): OnboardingS
       {
         id: 'conversation',
         index: 3,
-        title: '开始对话',
-        detail: snapshot.hasRole ? '随时可以进入对话页开聊' : '创建角色后即可开始对话',
+        title: '查看对话',
+        detail: snapshot.hasRole ? '可先查看历史记录' : '创建角色后可进入对话',
         done: false,
         current: false,
         actionLabel: '去对话',
@@ -88,11 +98,25 @@ export function deriveOnboardingState(snapshot: OnboardingSnapshot): OnboardingS
   };
 }
 
+export type OnboardingResource = { resourceId: string; kind: string; enabled: boolean };
+export type OnboardingBinding = { capability?: string; resourceId?: string; modelName?: string | null; enabled?: boolean };
+
+/** 只核对本地配置，另一项已启用的服务不能替代当前绑定所指的服务。 */
+export function modelSetup(resources: OnboardingResource[], bindings: OnboardingBinding[]) {
+  const models = resources.filter(resource => resource.kind === 'model');
+  const enabled = new Set(models.filter(model => model.enabled).map(model => model.resourceId));
+  return {
+    hasModelService: models.length > 0,
+    hasEnabledModelService: enabled.size > 0,
+    hasChatBinding: hasUsableChatBinding(bindings.filter(binding => enabled.has(binding.resourceId ?? ''))),
+  };
+}
+
 /**
  * 是否存在可用的对话模型绑定。
  * 后端的绑定记录既有 `chat_model`（角色绑定接口），也兼容更短的 `chat`。
  */
-export function hasUsableChatBinding(items: Array<{ capability?: string; resourceId?: string; modelName?: string | null; enabled?: boolean }>): boolean {
+export function hasUsableChatBinding(items: OnboardingBinding[]): boolean {
   return items.some(item => (item.capability === 'chat' || item.capability === 'chat_model')
     && item.enabled !== false
     && Boolean(item.resourceId?.trim())

@@ -55,7 +55,7 @@
   --ui-touch-ease: var(--nd-semantic-motion-ease-out);
 }
 @media (hover: hover) {
-  [data-ui-theme="xiacheng"] :is(.ui-icon-button, .ui-disclosure-trigger, .ui-switch, .ui-menu-trigger:not(.ui-page-dock *), .ui-studio-brand, .ui-settings-launcher, .ui-account-choice, .ui-binding-shortcut, .ui-account-tabs button, .ui-segmented-controls button):hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"], [aria-pressed="true"]) {
+  [data-ui-theme="xiacheng"] :is(.ui-icon-button, .ui-disclosure-trigger, .ui-switch, .ui-menu-trigger:not(.ui-page-dock *), button.ui-studio-brand, .ui-settings-launcher, .ui-account-choice, .ui-binding-shortcut, .ui-account-tabs button, .ui-segmented-controls button):hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"], [aria-pressed="true"]) {
     background-color: var(--nd-semantic-color-selection);
   }
   [data-ui-theme="xiacheng"] .ui-menu-item:hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"]) {
@@ -312,6 +312,7 @@ html[data-motion="reduced"] [data-ui-theme="xiacheng"] .ui-button-end::after,
 [data-ui-theme="xiacheng"] .ui-menu-item { display: flex; align-items: center; gap: var(--nd-semantic-space-icon-label); width: 100%; min-height: var(--nd-semantic-size-hit); padding: 8px 12px; text-align: left; border: 0; border-radius: var(--nd-semantic-radius-action); color: var(--nd-semantic-color-text); background: var(--nd-semantic-color-transparent); font-size: var(--nd-semantic-type-control-size); cursor: pointer; }
 [data-ui-theme="xiacheng"] .ui-menu-item:is(:active, :focus-visible, [aria-checked="true"]):not(:disabled, [aria-disabled="true"], [aria-busy="true"]) { background: var(--nd-component-menu-selected-background); }
 [data-ui-theme="xiacheng"] .ui-disclosure { border-block: 1px solid var(--nd-semantic-color-line-decorative); }
+[data-ui-theme="xiacheng"] .ui-disclosure[data-reserve-space][data-open="false"] { border-block-end-color: var(--nd-semantic-color-transparent); }
 [data-ui-theme="xiacheng"] .ui-disclosure h3 { margin: 0; }
 [data-ui-theme="xiacheng"] .ui-disclosure-trigger { display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; min-height: 48px; padding: 12px 16px; text-align: left; border: 0; color: var(--nd-component-disclosure-foreground); background: var(--nd-semantic-color-transparent); font-size: var(--nd-semantic-type-subtitle-size); line-height: var(--nd-semantic-type-subtitle-line); font-weight: var(--nd-semantic-type-emphasis); cursor: pointer; }
 [data-ui-theme="xiacheng"] .ui-disclosure-trigger[aria-expanded="true"] { background: var(--nd-component-disclosure-selected-background); }

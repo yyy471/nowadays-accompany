@@ -3,9 +3,9 @@
 .studio-shell[data-page="conversation"][data-dialogue-dock-hidden] { grid-template-rows: auto minmax(0,1fr); }
 .studio-header-scope { z-index: var(--nd-semantic-layer-shell); min-width: 0; }
 .studio-header { display: grid; grid-template-columns: minmax(0,1fr) auto minmax(0,1fr); align-items: center; gap: 24px; height: var(--nd-semantic-size-shell-header); margin-inline: 24px; border-bottom: 1px solid var(--nd-semantic-color-line-decorative); }
-.studio-header .ui-studio-brand { gap:10px; font-size:19px; line-height:20px; letter-spacing:-.01em; }
-.studio-header .ui-studio-brand small { margin-top:2px; font-size:var(--nd-semantic-type-caption-size); line-height:14px; letter-spacing:.06em; }
-.studio-header .ui-brand-mark { width:28px; height:30px; }
+:is(.studio-header,.role-entry-header) .ui-studio-brand { gap:10px; font-size:19px; line-height:20px; letter-spacing:-.01em; }
+:is(.studio-header,.role-entry-header) .ui-studio-brand small { margin-top:2px; font-size:var(--nd-semantic-type-caption-size); line-height:14px; letter-spacing:.06em; }
+:is(.studio-header,.role-entry-header) .ui-brand-mark { width:28px; height:30px; }
 .studio-header .ui-theme-switcher { gap:0; padding:3px; }
 .studio-header .ui-theme-switcher button { min-height:30px; padding:3px 14px; font-size:12.5px; }
 .studio-content { min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; outline: none; padding: 0 var(--studio-inset); scrollbar-gutter: stable; }
@@ -41,8 +41,8 @@
 }
 @media (max-width:959px) {
   .studio-header { gap: 12px; height: var(--nd-semantic-size-shell-header-narrow); margin-inline: 12px; }
-  .studio-header .ui-studio-brand > span, .studio-header .ui-theme-switcher button > span:last-child { display: none; }
-  .studio-header .ui-brand-mark { width: 24px; height: 26px; }
+  :is(.studio-header,.role-entry-header) .ui-studio-brand > span, .studio-header .ui-theme-switcher button > span:last-child { display: none; }
+  :is(.studio-header,.role-entry-header) .ui-brand-mark { width: 24px; height: 26px; }
   .studio-header .ui-theme-switcher button { min-height: 26px; padding: 2px 12px; }
   .studio-runtime { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .studio-footer { height: var(--nd-semantic-size-shell-footer-narrow); padding-inline: 12px; gap: 8px; }

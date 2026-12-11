@@ -110,10 +110,16 @@ input.ui-input-checkbox:focus-visible,input.ui-input-radio:focus-visible { outli
 /* 折叠结构必须独立于主题作用域；未迁移页面也需真实隐藏内容。 */
 .ui-disclosure-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: stretch; }
 .ui-disclosure-body { display: none; }
-.ui-disclosure[data-open="true"] .ui-disclosure-body { display: block; }
+.ui-disclosure:is([data-open="true"], [data-reserve-space]) > .ui-disclosure-body { display: block; }
+.ui-disclosure[data-reserve-space] > .ui-disclosure-body[inert] { visibility: hidden; }
+.ui-disclosure[data-reserve-space] > .ui-disclosure-body[inert] > .ui-disclosure-inner {
+  opacity: 0;
+  transform: translateY(calc(-1 * var(--nd-semantic-motion-detail-page-offset)));
+  transition: none;
+}
 .ui-disclosure-inner { overflow: hidden; opacity: 1; transform: none; transition: opacity var(--nd-semantic-motion-component) var(--nd-semantic-motion-ease-out), transform var(--nd-semantic-motion-component) var(--nd-semantic-motion-ease-out); }
 @starting-style {
-  .ui-disclosure[data-open="true"] .ui-disclosure-inner { opacity: 0; transform: translateY(calc(-1 * var(--nd-semantic-motion-detail-page-offset))); }
+  .ui-disclosure[data-open="true"] > .ui-disclosure-body > .ui-disclosure-inner { opacity: 0; transform: translateY(calc(-1 * var(--nd-semantic-motion-detail-page-offset))); }
 }
 .ui-modal-backdrop { z-index: var(--nd-semantic-layer-modal); position: fixed; inset: 0; display: grid; place-items: center; padding: 28px; background: rgba(67,59,52,.25); backdrop-filter: blur(7px); }
 .ui-modal-panel { width: min(560px,100%); min-width: 0; max-height: calc(100dvh - 56px); overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: var(--nd-semantic-radius-navigation); background: var(--panel); color: var(--text); box-shadow: var(--nd-semantic-shadow-overlay); outline: none; }

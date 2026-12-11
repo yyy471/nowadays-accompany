@@ -5,7 +5,8 @@ import { flushSync } from 'react-dom';
 import { api } from './api';
 import type { Outfit, RoleListItem, RoleStateResponse } from './types';
 import { appearanceAssetUrl } from './types';
-import { BrandMark, ControlButton, UiThemeProvider, UiThemeScope, readMotionPx, readMotionTime, readMotionValue, useMotionPolicy } from './ui';
+import { UiThemeProvider, UiThemeScope, readMotionPx, readMotionTime, readMotionValue, useMotionPolicy } from './ui';
+import { StudioBrand } from './components/shell/StudioBrand';
 import { useThemePreset } from './ui/presets';
 import { ThemeSwitcher } from './components/shell/ThemeSwitcher';
 import { EngineeringCapsule } from './components/shell/EngineeringCapsule';
@@ -68,7 +69,7 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
   const [configFooterRight, setConfigFooterRight] = useState<HTMLDivElement | null>(null);
   const configGuard = useRef<ConfigNavigationGuard | null>(null);
   const pageSwap = useRef({ generation: 0, skipEnter: false, animations: [] as Animation[] });
-  const entrySwap = useRef({ generation: 0, animations: [] as Animation[], entering: false });
+  const entrySwap = useRef({ generation: 0, animations: [] as Animation[], entering: false as false | 'primary' | 'switch' });
   const feedTransition = useRef<{ transition: ViewTransition; release: () => void } | null>(null);
   const feedNavigationId = useRef(0);
   const feedOrigin = useRef<{ eventId: string; roleId: string; messageId?: string } | null>(null);
@@ -471,7 +472,7 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
   };
   const enterFromRoleEntry = (roleId: string) => {
     cancelEntrySwap();
-    entrySwap.current.entering = true;
+    entrySwap.current.entering = 'primary';
     setCurrentId(roleId);
     setEntered(true);
     setPickingRole(false);
@@ -479,17 +480,20 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
   };
   const cancelRoleEntry = () => {
     cancelEntrySwap();
-    entrySwap.current.entering = true;
+    entrySwap.current.entering = 'switch';
     setPickingRole(false);
     setPage('home');
   };
   useLayoutEffect(() => {
     if (showRoleEntry || !entrySwap.current.entering) return;
+    const target = entrySwap.current.entering === 'switch' ? '.home-switch-role' : '.home-letter-primary';
     entrySwap.current.entering = false;
+    const body = pageBody.current;
+    // 焦点跟随返回动作，不等待入场动画，减少动效时也要还焦。
+    (body?.querySelector<HTMLButtonElement>(target) ?? body?.querySelector<HTMLButtonElement>('.home-letter-primary'))?.focus({ preventScroll: true });
     if (motion.reduced || document.hidden) return;
     const swap = entrySwap.current;
     const generation = swap.generation;
-    const body = pageBody.current;
     const chrome = [...document.querySelectorAll<HTMLElement>('.studio-footer-scope, .studio-header .ui-theme-switcher')];
     const animations: Animation[] = [];
     for (const element of chrome) {
@@ -631,12 +635,21 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
   }
   return <div className="studio-shell" data-ui-palette="xiacheng" data-ui-preset={preset} data-page={page} data-dialogue-dock-hidden={dockHidden || undefined}>
     <UiThemeScope theme="xiacheng" className="studio-header-scope"><header className="studio-header">
-      <ControlButton className="ui-studio-brand" aria-label="返回主页" onClick={() => navigate('home')}><BrandMark/><span>Nowadays<small>A NOTE FOR YOUR EVERYDAY.</small></span></ControlButton>
+      <StudioBrand onHome={() => navigate('home')}/>
       <ThemeSwitcher/>
     </header></UiThemeScope>
     <main className="studio-content" tabIndex={-1} aria-label="当前页面内容"><UiThemeProvider theme="xiacheng">
       <div ref={pageBody} className={page === 'home' ? 'studio-home-content' : page === 'roles' ? 'studio-relations-content' : page === 'conversation' ? 'studio-conversation-content' : page === 'feed' ? 'studio-feed-content' : 'studio-legacy-page'}>
-        {page === 'home' && <UiThemeScope theme="xiacheng"><HomePage faceImage={faceImage} hasOutfits={outfits.length > 0} appearanceLoading={appearanceLoading} accounts={accounts} selectedAccountId={currentId} outfitHomeUrl={outfitHomeUrl} loading={!roles && !error} error={error} retrying={retryingRoles || retryingDetail} onRetry={retryDetail} onGoWorkbench={() => navigate('roles')} onCreateRole={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'create' }))} onOpenModelSettings={() => navigate('settings', () => issueWorkspaceRequest({ kind: 'settings', section: 'model', modelKind: 'model' }))} onConfigureRoleModel={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', roleId: currentId, section: 'models' }))} onStartConversation={() => navigate('conversation')} onSwitchRole={openRoleEntry}/></UiThemeScope>}
+        {page === 'home' && <UiThemeScope theme="xiacheng"><HomePage
+          appearanceLoading={appearanceLoading} accounts={accounts} selectedAccountId={currentId} outfitHomeUrl={outfitHomeUrl}
+          loading={!roles && !error} error={error} retrying={retryingRoles || retryingDetail} onRetry={retryDetail}
+          onGoWorkbench={() => navigate('roles')}
+          onCreateRole={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'create' }))}
+          onOpenModelSettings={() => navigate('settings', () => issueWorkspaceRequest({ kind: 'settings', section: 'model', modelKind: 'model' }))}
+          onConfigureRoleModel={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', roleId: currentId, section: 'models' }))}
+          onConfigureAppearance={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', roleId: currentId, section: 'look' }))}
+          onStartConversation={() => navigate('conversation')} onSwitchRole={openRoleEntry}
+        /></UiThemeScope>}
         {page === 'extensions' && <ExtensionsPage state={extensions} roles={roles ?? []} seat={seat} image={faceImage}
           initial={returnPosition} onPosition={rememberDesk} onIdea={() => navigate('conversation')}
           onOpenEngineering={() => navigate('settings', () => issueWorkspaceRequest({ kind: 'settings', section: 'engineering' }))}

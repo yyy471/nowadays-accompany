@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import type { RoleListItem } from '../types';
-import { Button, BrandMark, UiThemeScope, readMotionTime, useMotionPolicy } from '../ui';
+import { Button, UiThemeScope, readMotionTime, useMotionPolicy } from '../ui';
+import { StudioBrand } from '../components/shell/StudioBrand';
 import { useThemePreset } from '../ui/presets';
 import { RolePortrait } from '../components/RolePortrait';
 import { entryBadge, entryRoles, entrySubtitle, initialEntryChoice, resolveEntryChoice } from '../entry/role-entry';
@@ -205,7 +206,7 @@ export function RoleEntry({
       data-return={returnMode ? 'true' : undefined}
       onKeyDownCapture={() => setAutoFocus(false)}>
       <header className="role-entry-header">
-        <span className="role-entry-brand"><BrandMark/><span>Nowadays<small>A NOTE FOR YOUR EVERYDAY.</small></span></span>
+        <StudioBrand/>
         {onCancel ? (
           <Button variant="ghost" size="sm" className="role-entry-back" onClick={() => leaveAnd(onCancel)}>返回书房</Button>
         ) : null}

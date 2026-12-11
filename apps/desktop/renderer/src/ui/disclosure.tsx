@@ -2,10 +2,11 @@ import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ControlButton } from './controls';
 import { Icon } from './icons';
 
-/** Keep editor children mounted when folded; hidden excludes them from keyboard focus. */
-export function Disclosure({ title, description, children, defaultOpen = false, open, onOpenChange, disabled = false, action }: {
+/** 折叠时保留子树并移出焦点序列。居中布局可按内容实际高度预留展开空间。 */
+export function Disclosure({ title, description, children, defaultOpen = false, open, onOpenChange, disabled = false, action, reserveSpace = false }: {
   title: string; description?: string; children: ReactNode; defaultOpen?: boolean;
   open?: boolean; onOpenChange?: (open: boolean) => void; disabled?: boolean; action?: ReactNode;
+  reserveSpace?: boolean;
 }) {
   const [internalOpen, setInternalOpen] = useState(defaultOpen);
   const expanded = open ?? internalOpen;
@@ -29,7 +30,7 @@ export function Disclosure({ title, description, children, defaultOpen = false, 
       }}>
       <span>{title}{description ? <small>{description}</small> : null}</span><Icon name="chevron" size={20} />
     </ControlButton></h3>;
-  return <section className="ui-disclosure" data-open={expanded}>
+  return <section className="ui-disclosure" data-open={expanded} data-reserve-space={reserveSpace || undefined}>
     {action ? <div className="ui-disclosure-header">{heading}{action}</div> : heading}
     <div ref={body} id={id} className="ui-disclosure-body" inert={!expanded || undefined}
       onBlur={event => {

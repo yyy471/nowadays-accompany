@@ -403,7 +403,8 @@ async function verifyOfflineRecovery() {
   assert.equal(await ev("!!document.querySelector('.home-scene-empty')"), false, '服饰请求在途时只显示背景');
   for (const res of wardrobeWaiters) json(res, { items: [] });
   wardrobeWaiters = null;
-  await until(() => ev("document.querySelector('.home-scene-empty')?.textContent.includes('这个角色还没有主页立绘')"));
+  await until(() => ev("document.querySelector('.home-scene-empty')?.textContent.includes('暂无主页立绘')"));
+  assert.equal(await ev("document.querySelector('.home-scene-empty button')?.textContent.trim()"), '配置外观');
 }
 async function verifyResumeActivity() {
   await ev(`(() => {

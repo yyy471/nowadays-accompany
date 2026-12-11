@@ -1,4 +1,4 @@
-# 桌面设计系统前四阶段实施与复核
+# 桌面设计系统实施与复核
 
 2026-12-11 · [DL-249](../../digital-life-direction-decisions.md#dl-249-桌面前端共用组件布局样板与动效) · [现行前端设计规范](../../specs/frontend-design-system.md)
 
@@ -44,3 +44,24 @@ node scripts/verify.mjs e2e --filter ui-lab
 ```
 
 本次只运行相关专项。没有进行真实模型或外部服务联调、全量测试和全站截图比对。第五阶段再逐页核定构图、存量例外、昼夜与窄窗视觉基准。
+
+## 四、第五阶段首页
+
+2026-12-11 · [DL-220](../../digital-life-direction-decisions.md#dl-220-首页折角信笺与动效设置入口) · 实施方离线自验，用户已完成人工复核，独立技术复核待进行。保留左右构图、水彩窗景、折角主按钮、立绘视差和昼夜风扫。
+
+| 场景 | 实测与修正 |
+| --- | --- |
+| 起手三步 | 原版在 720×540、1280×800、1440×840 展开后向上跳 62px，原箭头位置会打开设置。共享 Disclosure 按内容实际高度留位。上述三档加 920×600、1024×640 均核对昼夜下开合前后的坐标，主按钮与触发器位移均为 0px。原位第二次点击只收起引导，折叠内容不可聚焦。 |
+| 对话入口 | 配置未齐或角色已停止时显示「进入对话」。实际进入后角色仍为已停止。使用离线测试绑定，主动恢复后显示「开始对话」，引导消失且焦点落到主按钮。单测覆盖绑定服务被停用、另有服务可用等组合。 |
+| 姓名和立绘 | 测试名「长名测试角色·春日来信」在宽窗从三行收为两行。按上限 200 字测试键盘查看、滚动和失焦回到开头。无图可进入当前角色的外观页，服饰读取期间无误提示。临时阻断立绘请求，再解除阻断并重试，图片恢复。 |
+| 选角与动效 | 书架与首页的品牌图文位置、字形相同。返回书房和 Esc 回到「切换角色」，确认选角后聚焦主按钮。返回只保留一层正文淡入，减少动效下即时还焦。 |
+
+从根目录运行以下专项。实拍与几何记录保存在本机 `test-results/home-optimization/`，尚未冻结为全站截图基准。验证使用隔离数据目录，未请求在线模型，也未执行全量测试。
+
+```sh
+node scripts/verify.mjs fast -- onboarding-steps.test.ts pack3-entry.test.ts outfit-display.test.ts shell-controls.test.ts ui-motion.test.ts
+node scripts/verify.mjs e2e --filter pack3-entry
+node scripts/verify.mjs e2e --filter theme-transition
+node scripts/verify.mjs e2e --filter ui-lab
+node scripts/verify.mjs e2e --filter dialogue-layout
+```

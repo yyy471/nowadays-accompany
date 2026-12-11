@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { deriveOnboardingState, hasUsableChatBinding, type OnboardingSnapshot } from '../src/components/home/onboarding-steps.ts';
+import { deriveOnboardingState, hasUsableChatBinding, modelSetup, type OnboardingSnapshot } from '../src/components/home/onboarding-steps.ts';
 import { resolveEngineeringPoolHint } from '../src/extensions/engineering-hint.ts';
 
 const snapshot = (overrides: Partial<OnboardingSnapshot> = {}): OnboardingSnapshot => ({
@@ -27,7 +27,7 @@ test('起手引导：没有模型服务时停在第一步', () => {
   assert.equal(first.done, false);
   assert.equal(first.current, true);
   assert.equal(first.actionLabel, '去添加');
-  assert.equal(first.detail, '先添加一个可用的对话模型服务');
+  assert.equal(first.detail, '在设置中填写服务连接信息');
   assert.equal(second.done, false);
   assert.equal(second.current, false);
   assert.equal(third.disabled, false);
@@ -44,7 +44,7 @@ test('起手引导：有服务但未绑定对话模型时停在第二步', () =>
   assert.equal(second.done, false);
   assert.equal(second.current, true);
   assert.equal(second.actionLabel, '去配置');
-  assert.equal(second.detail, '选择对话模型并启用当前角色');
+  assert.equal(second.detail, '选择这位角色使用的服务和型号');
 });
 
 test('起手引导：已绑定对话模型但角色未启用时不收起', () => {
@@ -54,7 +54,7 @@ test('起手引导：已绑定对话模型但角色未启用时不收起', () =>
   const second = state.steps[1];
   assert.equal(second.done, false);
   assert.equal(second.current, true);
-  assert.equal(second.detail, '已绑定模型，启用角色后即可对话');
+  assert.equal(second.detail, '已绑定模型，请检查角色状态');
 });
 
 test('起手引导：角色被手动停止且已绑模型时提供一键恢复', () => {
@@ -66,19 +66,23 @@ test('起手引导：角色被手动停止且已绑模型时提供一键恢复',
   assert.equal(second.current, true);
   assert.equal(second.recovery, true);
   assert.equal(second.actionLabel, '恢复活动');
-  assert.equal(second.detail, '角色已停止，恢复活动后即可对话');
+  assert.equal(second.detail, '对话模型已绑定，角色已停止');
+  assert.equal(state.nextStep, '恢复活动');
+  assert.equal(state.conversationLabel, '进入对话');
 });
 
 test('起手引导：未绑定模型或角色未停机时不提供恢复', () => {
   assert.equal(deriveOnboardingState(snapshot({ hasChatBinding: false, roleStopped: true })).steps[1].recovery, false);
   assert.equal(deriveOnboardingState(snapshot({ hasChatBinding: true, roleActive: true, roleStopped: false })).steps[1].recovery, false);
   const idle = deriveOnboardingState(snapshot({ hasChatBinding: true, roleStopped: true }));
-  assert.deepEqual(idle.steps.map(step => step.recovery), [false, true, false]);
+  assert.deepEqual(idle.steps.map(step => step.recovery), [false, false, false]);
 });
 
 test('起手引导：模型服务与对话绑定都配齐后自动收起', () => {
   const state = deriveOnboardingState(snapshot({ hasEnabledModelService: true, hasChatBinding: true, roleActive: true }));
   assert.equal(state.visible, false);
+  assert.equal(state.conversationLabel, '开始对话');
+  assert.equal(state.configurationHint, '');
   assert.equal(state.completedCount, 2);
   const second = state.steps[1];
   assert.equal(second.done, true);
@@ -97,7 +101,37 @@ test('起手引导：没有角色时第二步引导创建且对话不可用', ()
   assert.equal(second.detail, '先创建一位角色');
   const third = state.steps[2];
   assert.equal(third.disabled, true);
-  assert.equal(third.detail, '创建角色后即可开始对话');
+  assert.equal(third.detail, '创建角色后可进入对话');
+});
+
+test('活动中仍区分未添加、未启用、未绑定，不承诺模型在线', () => {
+  for (const [setup, hint, next] of [
+    [modelSetup([], []), '尚未添加模型服务', '添加服务'],
+    [modelSetup([{ kind: 'model', resourceId: 'm', enabled: false }], []), '模型服务未启用', '启用服务'],
+    [modelSetup([{ kind: 'model', resourceId: 'm', enabled: true }], []), '尚未绑定可用的对话模型', '绑定模型'],
+  ] as const) {
+    const state = deriveOnboardingState(snapshot({ ...setup, roleActive: true }));
+    assert.equal(state.conversationLabel, '进入对话');
+    assert.equal(state.configurationHint, hint);
+    assert.equal(state.nextStep, next);
+    assert.equal(state.steps[2].disabled, false);
+    assert.doesNotMatch(state.steps[0].detail, /已连接/);
+  }
+});
+
+test('就绪要求角色绑定的具体模型服务已启用，不能借用另一项服务的状态', () => {
+  const binding = { capability: 'chat_model', modelName: 'offline', resourceId: 'bound', enabled: true };
+  const resources = [
+    { kind: 'model', resourceId: 'other', enabled: true },
+    { kind: 'model', resourceId: 'bound', enabled: false },
+  ];
+  const state = () => deriveOnboardingState(snapshot({ ...modelSetup(resources, [binding]), roleActive: true }));
+  assert.equal(state().conversationLabel, '进入对话');
+  assert.equal(state().nextStep, '绑定模型');
+  resources[1].enabled = true;
+  assert.equal(state().conversationLabel, '开始对话');
+  binding.enabled = false;
+  assert.equal(state().conversationLabel, '进入对话');
 });
 
 test('对话绑定可用性：接受 chat_model 与 chat，忽略停用与缺失型号', () => {

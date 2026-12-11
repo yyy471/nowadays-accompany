@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Icon, readMotionPx, useMotionPolicy } from '../../ui';
+import { Button, Icon, readMotionPx, useMotionPolicy } from '../../ui';
 import scene from '../../assets/themes/xiacheng/scene-ink.png';
 import nightScene from '../../assets/themes/xiacheng/scene-night.png';
 import { useThemePreset, type ThemePreset } from '../../ui/presets';
@@ -7,7 +7,9 @@ import { createOutfitDisplay, type DisplayedOutfit } from '../../outfit-display'
 
 type SceneArt = { decoded: boolean; ready: Promise<void> };
 
-export function HomeScene({ outfitHomeUrl, hasOutfits, ready }: { outfitHomeUrl?: string | null; outfitName?: string | null; hasOutfits: boolean; ready: boolean }) {
+export function HomeScene({ outfitHomeUrl, ready, onConfigureAppearance, locked }: {
+  outfitHomeUrl?: string | null; ready: boolean; onConfigureAppearance: () => void; locked?: boolean;
+}) {
   const { preset } = useThemePreset();
   const policy = useMotionPolicy();
   const reduced = useRef(policy.reduced);
@@ -17,8 +19,11 @@ export function HomeScene({ outfitHomeUrl, hasOutfits, ready }: { outfitHomeUrl?
   // 已预热的画面随主题提交同帧替换；还在解码时继续展示最后一张就绪的图。
   const artNight = (artReady.current.get(preset)?.decoded ? preset : artPreset) === 'nightwave';
   const [failed, setFailed] = useState(false);
+  const [artRetry, setArtRetry] = useState(0);
   const display = useRef(createOutfitDisplay());
   const [displayedOutfit, setDisplayedOutfit] = useState<DisplayedOutfit | null>(null);
+  const [failedOutfit, setFailedOutfit] = useState<string | null>(null);
+  const [outfitRetry, setOutfitRetry] = useState(0);
   const figure = useRef<HTMLElement>(null);
   const frame = useRef<number | undefined>(undefined);
   const reset = () => {
@@ -65,7 +70,7 @@ export function HomeScene({ outfitHomeUrl, hasOutfits, ready }: { outfitHomeUrl?
       current = false;
       if (idle !== undefined) window.cancelIdleCallback?.(idle);
     };
-  }, [preset]);
+  }, [preset, artRetry]);
   useEffect(() => {
     let active = true;
     void display.current.load(outfitHomeUrl, null, url => {
@@ -75,10 +80,12 @@ export function HomeScene({ outfitHomeUrl, hasOutfits, ready }: { outfitHomeUrl?
     }).then(next => {
       if (!active) return;
       setDisplayedOutfit(next);
-      if (next) setFailed(false);
+      // 切换服饰失败时仍可保留上张图，但要让用户知道新图可以重试。
+      setFailedOutfit(outfitHomeUrl && next?.url !== outfitHomeUrl ? outfitHomeUrl : null);
     });
     return () => { active = false; };
-  }, [outfitHomeUrl]);
+  }, [outfitHomeUrl, outfitRetry]);
+  const outfitFailed = !!outfitHomeUrl && failedOutfit === outfitHomeUrl;
   return <figure ref={figure} className="home-scene" aria-label="角色主页" onPointerLeave={reset} onPointerMove={event => {
     if (event.pointerType !== 'mouse' || reduced.current) { reset(); return; }
     const box = event.currentTarget.getBoundingClientRect();
@@ -96,12 +103,21 @@ export function HomeScene({ outfitHomeUrl, hasOutfits, ready }: { outfitHomeUrl?
     });
   }}>
     <div className="home-scene-art">
-      {failed ? <div className="home-art-fallback"><Icon name="user" size={40} /><p>主题插画暂时不可用</p></div> : <>
-        <img className="home-scene-background" src={artNight ? nightScene : scene} alt="" onError={() => setFailed(true)} />
-        {ready && (displayedOutfit?.url
-          ? <img className="home-scene-character" src={displayedOutfit.url} alt="角色主页立绘" onError={() => setDisplayedOutfit(display.current.fail(displayedOutfit.url))} />
-          : !hasOutfits && <div className="home-scene-empty" role="status"><Icon name="user" size={34} /><p>这个角色还没有主页立绘</p><small>在角色配置的外观里添加一套服饰后，这里会显示她的样子。</small></div>)}
-      </>}
+      {failed ? <div className="home-art-fallback">
+        <Icon name="user" size={40} /><p>主题插画暂时不可用</p>
+        <Button size="sm" onClick={() => { artReady.current.delete(preset); setArtRetry(value => value + 1); }}>重试</Button>
+      </div> : <img className="home-scene-background" src={artNight ? nightScene : scene} alt="" onError={() => setFailed(true)} />}
+      {!failed && ready && outfitHomeUrl && displayedOutfit && <img className="home-scene-character" src={displayedOutfit.url} alt="角色主页立绘"
+        onError={() => {
+          setDisplayedOutfit(display.current.fail(displayedOutfit.url));
+          setFailedOutfit(displayedOutfit.url);
+        }} />}
+      {!failed && ready && (!outfitHomeUrl || outfitFailed) && <div className="home-scene-empty">
+        <span role="status">{outfitFailed ? '主页立绘加载失败' : '暂无主页立绘'}</span>
+        {outfitFailed
+          ? <Button variant="ghost" size="sm" onClick={() => { setFailedOutfit(null); setOutfitRetry(value => value + 1); }}>重试</Button>
+          : <Button variant="ghost" size="sm" disabled={locked} onClick={onConfigureAppearance}>配置外观<Icon name="chev-right" size={14} /></Button>}
+      </div>}
     </div>
   </figure>;
 }

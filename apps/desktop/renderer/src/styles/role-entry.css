@@ -22,9 +22,7 @@
 .role-entry[data-return="true"] { --entry-lead: 0ms; }
 
 .role-entry-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--nd-semantic-color-line-decorative); }
-.role-entry-brand { display: flex; align-items: center; gap: 10px; font-family: var(--nd-semantic-font-title); font-size: var(--nd-semantic-type-subtitle-size); }
-.role-entry-brand small { display: block; margin-top: 2px; font-family: var(--nd-semantic-font-body); font-size: var(--nd-semantic-type-caption-size); letter-spacing: .12em; color: var(--nd-semantic-color-text-muted); }
-.role-entry-header .role-entry-brand { font-size: 19px; }
+.role-entry-header .role-entry-brand { cursor: default; }
 
 .role-entry-stage {
   position: relative;
@@ -418,7 +416,6 @@
   .role-entry { grid-template-rows: var(--nd-semantic-size-shell-header-narrow) minmax(0, 1fr); padding: 0 12px; }
 }
 @media (max-width: 900px) {
-  .role-entry-header .role-entry-brand > span { display: none; }
   .role-entry-stage { gap: 10px; padding: 6px 0 10px; }
   .role-entry-shelf,
   .role-entry-shelf[data-count] {
