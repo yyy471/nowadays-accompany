@@ -4,7 +4,8 @@ body:has(.boot-gate) { margin: 0; }
   inset: 0;
   z-index: var(--nd-semantic-layer-theme-transition);
   display: grid;
-  place-items: center;
+  justify-items: center;
+  align-items: start;
   overflow: hidden;
   perspective: 1600px;
   color: var(--nd-semantic-color-text);
@@ -26,7 +27,7 @@ body:has(.boot-gate) { margin: 0; }
   position: relative;
   box-sizing: border-box;
   width: min(28rem, 84vw);
-  padding: var(--nd-semantic-space-section);
+  margin-top: max(24px, 50dvh - 142px);
   text-align: center;
   transform-origin: left center;
 }
@@ -37,10 +38,27 @@ body:has(.boot-gate) { margin: 0; }
 }
 .boot-gate[data-details="visible"] .boot-details,
 .boot-gate[data-phase="failed"] .boot-details { opacity: 1; transition-delay: initial; }
+.boot-gate[data-phase="failed"] { overflow-y: auto; }
 .boot-gate[data-phase="failed"] .boot-details { transition: none; }
-.boot-mark { display: block; margin: 0 auto var(--nd-semantic-space-icon-label); }
+/* 首帧只点亮书徽。状态文字、计时和重试都从固定的书徽位置向下排。 */
+.boot-emblem {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--nd-semantic-space-field-group);
+  margin-bottom: var(--nd-semantic-space-icon-label);
+}
+.boot-emblem::before, .boot-emblem::after {
+  content: '';
+  width: 56px;
+  height: 1px;
+  background: var(--nd-semantic-color-line-control);
+}
+.boot-mark { display: block; }
 .boot-leaf h1 {
   margin: 0;
+  color: var(--nd-semantic-color-text);
+  letter-spacing: .015em;
   font: var(--nd-semantic-type-regular) var(--nd-semantic-type-hero-size)/var(--nd-semantic-type-hero-line) var(--nd-semantic-font-title);
 }
 .boot-leaf small {
@@ -53,12 +71,13 @@ body:has(.boot-gate) { margin: 0; }
   display: flex;
   justify-content: center;
   margin: var(--nd-semantic-space-section) 0 var(--nd-semantic-space-field-group);
+  line-height: var(--nd-semantic-type-caption-line);
   padding: 0;
   list-style: none;
   color: var(--nd-semantic-color-text-muted);
   font-size: var(--nd-semantic-type-caption-size);
 }
-.boot-steps li { position: relative; width: 4.5rem; }
+.boot-steps li { position: relative; width: 5.5rem; }
 .boot-steps li::before {
   content: '';
   position: relative;
@@ -87,6 +106,8 @@ body:has(.boot-gate) { margin: 0; }
   background: currentColor;
 }
 .boot-steps li[data-state="now"]::before {
+  outline: 1px solid color-mix(in srgb, currentColor 38%, transparent);
+  outline-offset: 3px;
   animation: boot-ink-breathe var(--nd-semantic-motion-decay) var(--nd-semantic-motion-ease-standard) infinite;
 }
 .boot-leaf p {
@@ -99,6 +120,7 @@ body:has(.boot-gate) { margin: 0; }
 .boot-elapsed {
   display: block;
   min-height: var(--nd-semantic-type-caption-line);
+  line-height: var(--nd-semantic-type-caption-line);
   margin-top: var(--nd-semantic-space-field-hint);
   color: var(--nd-semantic-color-text-muted);
   font-size: var(--nd-semantic-type-caption-size);
@@ -114,6 +136,13 @@ body:has(.boot-gate) { margin: 0; }
   cursor: pointer;
 }
 .boot-gate button:focus-visible { outline: var(--nd-component-focus-width) solid var(--nd-component-focus-color); outline-offset: var(--nd-component-focus-offset); }
+.boot-gate button:hover { border-color: var(--nd-semantic-color-commit); }
+.boot-gate .boot-retry {
+  color: var(--nd-semantic-color-on-solid);
+  background: var(--nd-semantic-color-commit);
+  border-color: var(--nd-semantic-color-commit);
+}
+.boot-gate .boot-retry:hover { background: var(--nd-semantic-color-commit-hover); }
 .boot-gate[data-phase="failed"] .boot-lamp { animation: none; opacity: .35; }
 .boot-gate[data-phase="failed"] .boot-steps li::before { animation: none; }
 .boot-gate[data-cover="opening"] {
@@ -125,7 +154,7 @@ body:has(.boot-gate) { margin: 0; }
 @keyframes boot-light { from { opacity: 0; transform: translate(-50%, -50%) scale(.86); } to { opacity: 1; transform: translate(-50%, -50%) scale(1); } }
 @keyframes boot-ink-breathe { 50% { opacity: .55; transform: scale(.85); } }
 @keyframes boot-turn { to { transform: rotateY(-78deg) translateX(-8%); opacity: 0; } }
-@keyframes boot-fade { 0%, 35% { opacity: 1; } to { opacity: 0; } }
+@keyframes boot-fade { from { opacity: 1; } to { opacity: 0; } }
 html[data-motion="reduced"] .boot-gate,
 html[data-motion="reduced"] .boot-gate :is(.boot-lamp, .boot-leaf),
 html[data-motion="reduced"] .boot-steps li::before { animation: none; transition: none; }

@@ -16,7 +16,7 @@ const { createWindowIntent } = require("./window-intent.cjs");
 
 const home = "desk://bundle/index.html";
 const icon = join(__dirname, "..", "assets", "window.png");
-const assets = /^\/(?:index\.html|assets\/[a-z0-9-_]+\.(?:js|css|webp|svg|woff|png|ico))$/i;
+const assets = /^\/(?:index\.html|assets\/[a-z0-9-_]+\.(?:js|css|webp|svg|woff2?|png|ico))$/i;
 const rendererRoot = join(__dirname, "..", "renderer", "dist");
 
 protocol.registerSchemesAsPrivileged([

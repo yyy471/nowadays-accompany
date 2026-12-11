@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   bustFrame,
+  bustTransform,
   headRatioFor,
   type BustMetrics,
 } from '../src/components/BustPortrait';
@@ -108,4 +109,27 @@ test('人物比画框窄时放大到铺满，不露透明边', () => {
   const frame = bustFrame(metrics, 230, 259, 'bust');
   const scale = frame.width / metrics.width;
   assert.ok((metrics.x1 - metrics.x0) * scale >= 230 - 0.01, '人物没有铺满画框宽度');
+});
+
+test('选角在同一张底边居中的全身图上推近，横图和竖图都与胸像框重合', () => {
+  const fixtures = [
+    standingFigure(),
+    standingFigure({ width: 2000, height: 1200, x0: 60, x1: 1940, y0: 0, y1: 1200, headRatio: .42, headCenterX: .63 }),
+  ];
+  for (const metrics of fixtures) {
+    for (const [w, h] of [[122, 142], [224, 284], [248, 220]]) {
+      const frame = bustFrame(metrics, w, h);
+      const pose = bustTransform(metrics, w, h);
+      assert.ok(pose);
+      const factor = Math.min(w / metrics.width, h / metrics.height) * pose.scale;
+      assert.ok(Math.abs(w / 2 + pose.dx - metrics.width * factor / 2 - frame.left) < .01);
+      assert.ok(Math.abs(h + pose.dy - metrics.height * factor - frame.top) < .01);
+      assert.ok(Math.abs(metrics.width * factor - frame.width) < .01);
+    }
+  }
+});
+
+test('选角画框还没有尺寸时保留全身图，避免无效缩放', () => {
+  assert.equal(bustTransform(standingFigure(), 0, 280), undefined);
+  assert.equal(bustTransform(standingFigure(), 180, 0), undefined);
 });

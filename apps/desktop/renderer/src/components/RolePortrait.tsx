@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { SyntheticEvent } from 'react';
 import { api } from '../api';
 import type { Outfit, RoleStateResponse } from '../types';
 import { appearanceAssetUrl } from '../types';
 import { useMotionPolicy } from '../ui';
-import { BustImage, useFrameSize } from './BustPortrait';
+import { bustTransform, decodedPortraitMetrics, useFrameSize, type BustMetrics } from './BustPortrait';
 
 type PortraitImages = { current: string; previous: string; pending: string };
 const emptyImages: PortraitImages = { current: '', previous: '', pending: '' };
@@ -32,6 +32,15 @@ export function RolePortrait({ roleId, version = 0, previewAssetId, randomSectio
   const reducedRef = useRef(reduced);
   reducedRef.current = reduced;
   const [bustRef, bustSize] = useFrameSize<HTMLDivElement>(framing === 'bust');
+  const currentImage = useRef<HTMLImageElement>(null);
+  const [crop, setCrop] = useState<{ url: string; metrics: BustMetrics }>();
+  useLayoutEffect(() => {
+    const image = currentImage.current;
+    if (framing !== 'bust' || !image || !images.current || crop?.url === images.current) return;
+    // 只有选中的已解码立绘需要量轮廓。首帧提交前就定位，切换期间原图始终在场。
+    setCrop({ url: images.current, metrics: decodedPortraitMetrics(images.current, image) });
+  }, [framing, images.current, crop?.url]);
+
   useEffect(() => {
     let live = true;
     if (currentRole.current !== roleId) { currentRole.current = roleId; setImages(emptyImages); }
@@ -93,7 +102,11 @@ export function RolePortrait({ roleId, version = 0, previewAssetId, randomSectio
         onError: pending ? () => setImages(state => state.pending === url ? { ...state, pending: '' } : state) : undefined,
         onAnimationEnd: previous ? () => setImages(state => state.previous === url ? { ...state, previous: '' } : state) : undefined,
       };
-      return framing ? <BustImage {...props} size={bustSize} mode={framing} measureFraming={framing === 'bust'}/> : <img {...props}/>;
+      const transform = framing === 'bust' && crop?.url === url
+        ? bustTransform(crop.metrics, bustSize.width, bustSize.height) : undefined;
+      return <img {...props} ref={framing && !pending && !previous ? currentImage : undefined}
+        draggable={framing ? false : undefined}
+        style={transform ? { transform: `translate(${transform.dx}px, ${transform.dy}px) scale(${transform.scale})` } : undefined}/>;
     })}
     {!images.current && <span>还没有立绘</span>}
   </div>;

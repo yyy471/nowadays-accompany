@@ -42,6 +42,7 @@ function observeFastBoot() {
   const root = document.getElementById('root');
   const record = {
     phase: cover.dataset.phase, start: performance.getEntriesByType('navigation')[0].domContentLoadedEventStart,
+    markVisible: !details.contains(cover.querySelector('.boot-mark')) && cover.querySelector('.boot-mark').naturalWidth > 0,
     frames: 0, turnFrames: 0, maxOpacity: 0
   };
   window.fastBoot = record;
@@ -92,6 +93,7 @@ async function run() {
     assert.equal(record.phase, 'service');
     assert.ok(record.mount > record.start && record.mount - record.start < 300, JSON.stringify(record));
     assert.ok(record.frames > record.turnFrames && record.turnFrames > 0);
+    assert.ok(record.markVisible, '首帧已有书徽，不等待正文出现');
     assert.equal(record.maxOpacity, 0, '快启动正文在等待与翻页的每个可绘制帧都应不可见');
     console.log('STAGE4_FAST_BOOT', JSON.stringify(record));
     await until(async () => (await (await fetch(process.env.NOWADAYS_BACKEND_URL+'/test/streams')).json()).length >= 2, '业务订阅');

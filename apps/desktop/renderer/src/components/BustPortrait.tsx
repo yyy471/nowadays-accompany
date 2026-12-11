@@ -102,6 +102,24 @@ async function measure(src: string): Promise<BustMetrics> {
     const size = await loadSize(src);
     return opaqueMetrics(size.width, size.height);
   }
+  try {
+    return measureFigure(bitmap, width, height);
+  } finally {
+    bitmap.close();
+  }
+}
+
+/** 选角时已有解码完成的同源图片，直接复用它取景，避免再次请求、解码整张立绘。 */
+export function decodedPortraitMetrics(src: string, image: HTMLImageElement): BustMetrics {
+  const existing = measured.get(src);
+  if (existing) return existing;
+  const metrics = measureFigure(image, image.naturalWidth, image.naturalHeight);
+  measured.set(src, metrics);
+  cache.set(src, Promise.resolve(metrics));
+  return metrics;
+}
+
+function measureFigure(source: HTMLImageElement | ImageBitmap, width: number, height: number): BustMetrics {
   const scale = Math.min(1, MEASURE_MAX / Math.max(width, height));
   const canvasWidth = Math.max(1, Math.round(width * scale));
   const canvasHeight = Math.max(1, Math.round(height * scale));
@@ -109,14 +127,10 @@ async function measure(src: string): Promise<BustMetrics> {
   canvas.width = canvasWidth;
   canvas.height = canvasHeight;
   const context = canvas.getContext('2d', { willReadFrequently: true });
-  if (!context) {
-    bitmap.close();
-    return opaqueMetrics(width, height);
-  }
-  context.drawImage(bitmap, 0, 0, canvasWidth, canvasHeight);
-  bitmap.close();
+  if (!context) return opaqueMetrics(width, height);
   let pixels: Uint8ClampedArray;
   try {
+    context.drawImage(source, 0, 0, canvasWidth, canvasHeight);
     pixels = context.getImageData(0, 0, canvasWidth, canvasHeight).data;
   } catch {
     // 画布被跨域污染时按不透明图处理。
@@ -237,6 +251,19 @@ export function bustFrame(
   };
 }
 
+/**
+ * 选角票始终以底边居中的 contain 全身图为底。围绕同一底边中心平移、缩放到胸像，
+ * 中途换人时浏览器可以从当前进度反向过渡，画框和图片节点都无需重建。
+ */
+export function bustTransform(metrics: BustMetrics, width: number, height: number) {
+  if (!width || !height) return undefined;
+  const frame = bustFrame(metrics, width, height);
+  const fullWidth = Math.min(width, height * metrics.width / metrics.height);
+  const dx = frame.left + (frame.width - width) / 2;
+  const dy = frame.top + frame.height - height;
+  return { dx, dy, scale: frame.width / fullWidth };
+}
+
 /** 读一次元素的内容盒尺寸，窗口或布局变化时跟着更新。 */
 export function useFrameSize<T extends HTMLElement>(enabled = true): readonly [RefObject<T | null>, { width: number; height: number }] {
   const ref = useRef<T | null>(null);
@@ -273,7 +300,6 @@ type BustImageProps = Omit<ImgHTMLAttributes<HTMLImageElement>, 'src'> & {
   size: { width: number; height: number };
   mode?: BustMode;
   waitForFraming?: boolean;
-  measureFraming?: boolean;
 };
 
 /**
@@ -291,8 +317,8 @@ export function BustPicture({ src, alt = '', mode = 'head', className }: {
 }
 
 /** 按取景模式渲染的图片；量不出来时退回 CSS 的 cover 取景。 */
-export function BustImage({ src, size, style, alt = '', mode = 'bust', waitForFraming = false, measureFraming = true, ...rest }: BustImageProps) {
-  const metrics = useBustMetrics(measureFraming ? src : null);
+export function BustImage({ src, size, style, alt = '', mode = 'bust', waitForFraming = false, ...rest }: BustImageProps) {
+  const metrics = useBustMetrics(src);
   const frame = metrics && size.width > 0 && size.height > 0 ? bustFrame(metrics, size.width, size.height, mode) : null;
   return <img
     {...rest}

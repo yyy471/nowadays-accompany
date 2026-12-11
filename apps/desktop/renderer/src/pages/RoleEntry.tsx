@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import type { RoleListItem } from '../types';
-import { Button, UiThemeScope, readMotionTime, useMotionPolicy } from '../ui';
+import { Button, IconButton, UiThemeScope, readMotionTime, useMotionPolicy } from '../ui';
 import { StudioBrand } from '../components/shell/StudioBrand';
 import { useThemePreset } from '../ui/presets';
 import { RolePortrait } from '../components/RolePortrait';
@@ -12,9 +12,6 @@ type EntryActivity = 'active' | 'stopping' | 'stopped';
 function firstCharacter(name: string): string {
   return Array.from(name.trim())[0] || '角';
 }
-
-/** 书架上未选中藏书票的轻微倾斜，按序取用，避免整排过于整齐。 */
-const TILTS = ['-0.8deg', '0.6deg', '-0.4deg', '0.9deg', '-0.6deg', '0.4deg', '-0.9deg', '0.7deg'];
 
 function ordinal(index: number): string {
   return String(index + 1).padStart(2, '0');
@@ -62,14 +59,16 @@ export function RoleEntry({
   const [selected, setSelected] = useState(() => initialEntryChoice(roles, initialSelectedId));
   const [autoFocus, setAutoFocus] = useState(true);
   const [leaving, setLeaving] = useState(false);
-  const firstCard = useRef<HTMLDivElement | null>(null);
+  const track = useRef<HTMLDivElement>(null);
+  const [overflow, setOverflow] = useState(false);
   const root = useRef<HTMLDivElement | null>(null);
   const cardsById = useRef(new Map<string, HTMLDivElement>());
-  const enterGuard = useRef(false);
+  const pendingExit = useRef<(() => void) | null>(null);
   const exitTimer = useRef<number | undefined>(undefined);
   const fallbackTimer = useRef<number | undefined>(undefined);
   const cards = entryRoles(roles);
   const choice = resolveEntryChoice(roles, selected);
+  const choiceIndex = cards.findIndex(role => role.roleId === choice);
   const countTier = cards.length <= 1 ? 'one' : cards.length <= 3 ? 'few' : cards.length <= 6 ? 'mid' : 'many';
   const errorTitle = errorSource === 'details' ? '角色资料暂时无法更新。'
     : cards.length ? '暂时无法更新角色列表。' : '暂时无法读取角色列表。';
@@ -77,6 +76,7 @@ export function RoleEntry({
   // 才保留可用的角色与进入入口，用一条可重试的提示承载详情错误。
   const blockingError = Boolean(error) && (errorSource === 'list' || cards.length === 0);
   const inlineError = Boolean(error) && errorSource === 'details' && cards.length > 0;
+  const showNavigation = overflow && cards.length > 1 && !blockingError;
   const reason = error.trim().split(/\r?\n/, 1)[0];
   const errorReason = reason === 'Failed to fetch' ? '无法连接本机服务。'
     : reason.length > 100 ? `${reason.slice(0, 100)}…` : reason;
@@ -94,8 +94,10 @@ export function RoleEntry({
   useEffect(() => {
     if (!motion.reduced) return;
     clearTimers();
-    enterGuard.current = false;
+    const finish = pendingExit.current;
+    pendingExit.current = null;
     setLeaving(false);
+    finish?.();
   }, [motion.reduced]);
 
   useEffect(() => {
@@ -103,43 +105,54 @@ export function RoleEntry({
     if (next !== selected) setSelected(next);
   }, [roles, selected]);
 
-  useEffect(() => {
-    if (loading || error || cards.length === 0) return;
-    const target = cardsById.current.get(choice) ?? firstCard.current;
-    if (!target) return;
-    target.focus();
-    target.scrollIntoView({ block: 'nearest', inline: 'center' });
-    // 只在首次载入后聚焦并居中一次，避免轮询刷新抢走键盘焦点。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loading, cards.length === 0, Boolean(error)]);
-
-  const focusOption = (roleId: string) => {
-    const node = cardsById.current.get(roleId);
-    if (!node) return;
-    node.focus();
-    node.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  // 让整个席位（含书签按钮）留在视口内，滚动不跟随票面的放大动画。
+  const reveal = (node: HTMLElement, inline: ScrollLogicalPosition) => {
+    node.parentElement?.scrollIntoView({ block: 'nearest', inline, behavior: 'instant' });
   };
+
+  useLayoutEffect(() => {
+    const row = track.current;
+    if (!row) return;
+    const observer = new ResizeObserver(() => {
+      setOverflow(row.scrollWidth > row.clientWidth + 1);
+      const active = row.querySelector<HTMLElement>('[aria-selected="true"]');
+      if (active) reveal(active, 'nearest');
+    });
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, [cards.length, blockingError]);
+
+  useLayoutEffect(() => {
+    if (loading || blockingError) return;
+    const target = cardsById.current.get(choice);
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    reveal(target, 'center');
+    // 仅在首次载入或列表恢复时聚焦，后台刷新不抢走用户焦点。
+  }, [loading, blockingError, cards.length === 0]);
 
   const pick = (roleId: string) => {
+    const node = cardsById.current.get(roleId);
+    if (!node || leaving) return;
     setSelected(roleId);
-    focusOption(roleId);
+    node.focus({ preventScroll: true });
+    reveal(node, 'nearest');
   };
 
-  // 进入或返回书房前先放完三段离场：其余票沉下去、吊牌退出、舞台淡出。
+  // 进入或返回只退场一次。中途切到减少动效时立即执行待处理的动作。
   const leaveAnd = (action: () => void) => {
-    if (enterGuard.current) return;
+    if (pendingExit.current || leaving) return;
     const duration = readMotionTime(root.current, '--nd-semantic-motion-page-exit', 260);
     if (motion.reduced || document.hidden || duration <= 0) { action(); return; }
-    enterGuard.current = true;
+    pendingExit.current = action;
     setLeaving(true);
     clearTimers();
     exitTimer.current = window.setTimeout(() => {
-      clearTimers();
+      pendingExit.current = null;
       action();
     }, duration);
     // 万一页面没有切走（父层拒绝或后端报错），别把选角页永久锁在离场态。
     fallbackTimer.current = window.setTimeout(() => {
-      enterGuard.current = false;
       setLeaving(false);
     }, duration + 1500);
   };
@@ -158,9 +171,9 @@ export function RoleEntry({
   }, [onCancel, motion.reduced]);
 
   const onListKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.altKey || event.ctrlKey || event.metaKey) return;
-    const current = cards.findIndex(role => role.roleId === choice);
-    const index = current < 0 ? 0 : current;
+    // 书签按钮保留原生 Enter / 空格激活，列表只处理藏书票上的按键。
+    if (event.target instanceof HTMLButtonElement || event.altKey || event.ctrlKey || event.metaKey) return;
+    const index = Math.max(0, choiceIndex);
     let nextIndex: number | null = null;
     switch (event.key) {
       case 'ArrowRight':
@@ -212,17 +225,21 @@ export function RoleEntry({
         ) : null}
       </header>
       <main className="role-entry-stage" aria-labelledby="role-entry-title">
-        <span className="role-entry-lamp" aria-hidden="true"/>
-        <h1 className="nd-visually-hidden" id="role-entry-title">选择角色</h1>
+        <div className="role-entry-heading">
+          {showNavigation && <IconButton icon="chev-left" label="上一位角色"
+            disabled={choiceIndex <= 0} onClick={() => pick(cards[choiceIndex - 1].roleId)}/>}
+          <h1 id="role-entry-title">选择角色</h1>
+          {showNavigation && <IconButton icon="chev-right" label="下一位角色"
+            disabled={choiceIndex >= cards.length - 1} onClick={() => pick(cards[choiceIndex + 1].roleId)}/>}
+        </div>
         <span className="nd-visually-hidden" id="role-entry-help">左右键挑选，按 Enter 进入书房</span>
         {blockingError ? <div className="role-entry-note" role="alert">
           <p>{errorTitle}{errorReason && <small>{errorReason}</small>}</p>
           <Button busy={retrying} onClick={onRetry}>重试</Button>
         </div> : loading && cards.length === 0 ? <div className="role-entry-shelf" data-count="many" aria-busy="true">
-          <span className="role-entry-ornament" aria-hidden="true"><i/><b/><i/></span>
           <div className="role-entry-rack">
             <div className="role-entry-track" aria-hidden="true">
-              {[0, 1, 2, 3].map(index => <div className="role-entry-col" key={index} style={{ '--i': Math.min(index, 8) } as React.CSSProperties}>
+              {[0, 1, 2, 3].map(index => <div className="role-entry-col" key={index}>
                 <div className="role-entry-card role-entry-skeleton">
                   <span className="role-entry-window"/>
                   <span className="role-entry-foot"><span className="role-entry-skeleton-line"/></span>
@@ -241,16 +258,14 @@ export function RoleEntry({
             <Button busy={retrying} onClick={onRetry}>重试</Button>
           </div>}
           <div className="role-entry-shelf" data-count={countTier}>
-            <span className="role-entry-ornament" aria-hidden="true"><i/><b/><i/></span>
             <div className="role-entry-rack">
-              <div className="role-entry-track" role="listbox" aria-label="角色" aria-orientation="horizontal" aria-describedby="role-entry-help"
+              <div className="role-entry-track" ref={track} role="listbox" aria-label="角色" aria-orientation="horizontal" aria-describedby="role-entry-help"
                 onKeyDown={onListKeyDown}>
                 {cards.map((role, index) => {
                   const on = role.roleId === choice;
                   const stopped = stoppedOf(role);
                   const badge = entryBadge(role);
-                  return <div className={'role-entry-col' + (on ? ' on' : '')} key={role.roleId}
-                    style={{ '--i': Math.min(index, 8), '--tilt': on ? '0deg' : TILTS[index % TILTS.length] } as React.CSSProperties}>
+                  return <div className={'role-entry-col' + (on ? ' on' : '')} key={role.roleId}>
                     <div
                       role="option"
                       aria-selected={on}
@@ -264,16 +279,14 @@ export function RoleEntry({
                       ref={element => {
                         if (element) {
                           cardsById.current.set(role.roleId, element);
-                          if (index === 0) firstCard.current = element;
                         } else {
                           cardsById.current.delete(role.roleId);
                         }
                       }}
                       onBlur={() => setAutoFocus(false)}
-                      onClick={() => setSelected(role.roleId)}
+                      onClick={() => pick(role.roleId)}
                       onDoubleClick={() => leaveAnd(() => onEnter(role.roleId))}
                     >
-                      <span className="role-entry-corners" aria-hidden="true"><i/><i/><i/><i/></span>
                       <span className="role-entry-head" aria-hidden="true">
                         <span>EX LIBRIS</span>
                         <span className="role-entry-no">№ {ordinal(index)}</span>
@@ -284,20 +297,15 @@ export function RoleEntry({
                           previewAssetId={primaryPortrait?.roleId === role.roleId ? primaryPortrait.assetId : undefined}/>
                       </span>
                       <span className="role-entry-foot" aria-hidden="true">
-                        <b className="role-entry-name">{role.displayName}{badge && <em>{badge}</em>}</b>
+                        <b className="role-entry-name" title={role.displayName}>{role.displayName}{badge && <em>{badge}</em>}</b>
                         {stopped && <span className="role-entry-stop"><i/>已停止</span>}
                       </span>
                       <span className="role-entry-bio nd-visually-hidden">{entrySubtitle(role)}</span>
                       {on && <span className="role-entry-seal" aria-hidden="true"><span>{firstCharacter(role.displayName)}</span></span>}
                     </div>
-                    <span className="role-entry-contact" aria-hidden="true"/>
                     {on && <div className="role-entry-tag role-entry-actions">
                       <span className="role-entry-string" aria-hidden="true"/>
-                      <button type="button" className="role-entry-tag-btn" onClick={() => leaveAnd(() => onEnter(role.roleId))}>
-                        <span className="role-entry-hole" aria-hidden="true"/>
-                        <span>进入书房</span>
-                        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h9M8.5 4.5 12 8l-3.5 3.5"/></svg>
-                      </button>
+                      <Button variant="entry" className="role-entry-tag-btn" onClick={() => leaveAnd(() => onEnter(role.roleId))}>进入书房</Button>
                     </div>}
                   </div>;
                 })}

@@ -37,6 +37,7 @@ function json(res, value, status = 200) {
 
 let healthy = true, microPageLoads = 0;
 const wardrobeLoads = new Map();
+const portraitLoads = new Map();
 const server = http.createServer((req, res) => {
   let raw = '';
   req.on('data', chunk => { raw += chunk; });
@@ -62,6 +63,7 @@ const server = http.createServer((req, res) => {
       return json(res, { items: [{ outfitId: 'o', roleId: role.roleId, name: '服饰', home: { assetId: 'portrait', outfitId: 'o', usage: 'home' }, sprites: [] }] });
     }
     if (p.endsWith('/appearance/assets/portrait')) {
+      portraitLoads.set(role.roleId, (portraitLoads.get(role.roleId) ?? 0) + 1);
       res.writeHead(200, { 'content-type': 'image/png' });
       return res.end(fs.readFileSync(xiachengPortraitFixture));
     }
@@ -116,6 +118,47 @@ async function shot(name) {
   fs.writeFileSync(path.join(results, name), Buffer.from(png.data, 'base64'));
 }
 const themeButton = label => `[...document.querySelectorAll('.ui-theme-switcher button')].find(x=>x.textContent.includes('${label}'))`;
+
+// 同一张立绘应从全身连续推近，快速反向时也不能短暂卸图、清空或挤动相邻席位。
+async function observeEntrySwitch() {
+  const cards = [...document.querySelectorAll('.role-entry-card[role=option]')];
+  const images = cards.map(card => card.querySelector('img[alt="角色立绘"]'));
+  const slots = cards.map(card => card.parentElement.offsetLeft);
+  const problem = new Set();
+  const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+  const sample = () => {
+    for (const [i, image] of images.entries()) {
+      const style = getComputedStyle(image);
+      if (cards[i].querySelector('img') !== image || !image.naturalWidth || style.visibility !== 'visible' ||
+          Number(style.opacity) < .99 || !image.getClientRects().length) problem.add('立绘闪断');
+      if (cards[i].parentElement.offsetLeft !== slots[i]) problem.add('相邻席位位移');
+    }
+  };
+  const key = key => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+  const settle = async () => {
+    await frame();
+    sample();
+    const deadline = performance.now() + 1800;
+    while (cards.some(card => card.getAnimations({ subtree: true }).some(a => a.playState === 'running'))) {
+      if (performance.now() >= deadline) throw Error('ENTRY_SWITCH_TIMEOUT');
+      await frame();
+      sample();
+    }
+  };
+  const framed = image => new DOMMatrixReadOnly(getComputedStyle(image).transform).a > 1;
+  if (!framed(images[0]) || framed(images[1])) problem.add('默认取景');
+  key('ArrowRight');
+  await settle();
+  if (document.activeElement !== cards[1] || framed(images[0]) || !framed(images[1])) problem.add('切换取景');
+  for (const direction of ['ArrowLeft', 'ArrowRight', 'Home']) {
+    key(direction);
+    await frame();
+    sample();
+  }
+  await settle();
+  if (document.activeElement !== cards[0] || !framed(images[0]) || framed(images[1])) problem.add('快速反向');
+  return [...problem];
+}
 
 // 以下探针在渲染进程内运行。点击、提交和节点移除共用 performance.now()。
 function observeSwitch(to, fold) {
@@ -289,7 +332,14 @@ async function run() {
   await cmd('Emulation.setFocusEmulationEnabled', { enabled: true });
   await until(() => ev("[...document.querySelectorAll('.role-entry-card .config-portrait img[alt=\"角色立绘\"]')].filter(img => img.naturalWidth > 0).length === 2"));
   assert.deepEqual(roles.map(role => wardrobeLoads.get(role.roleId)), [1, 1], '选角页每个角色的衣柜只读取一次');
-  await ev("[...document.querySelectorAll('.role-entry-actions button')].find(button => button.textContent === '进入书房').click()");
+  await until(() => ev(`!document.querySelector('.boot-gate') && [...document.querySelectorAll('.role-entry-card img')].every(img => Number(getComputedStyle(img).opacity) === 1)`));
+  assert.equal(await ev(`document.fonts.ready.then(() => [...document.fonts].some(font => font.family === 'WJ Title' && font.status === 'loaded'))`),
+    true, '选角标题应实际载入内置书名体');
+  assert.deepEqual(await ev('(' + observeEntrySwitch.toString() + ')()'), [], '切换立绘应连续，席位固定');
+  assert.deepEqual(roles.map(role => portraitLoads.get(role.roleId)), [1, 1], '选角与取景共用已解码的图片');
+  for (const type of ['keyDown', 'keyUp']) await cmd('Input.dispatchKeyEvent', { type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+  assert.ok(await ev("document.activeElement.matches('.role-entry-actions button')"), '从选中票按 Tab 到进入书房');
+  for (const type of ['keyDown', 'keyUp']) await cmd('Input.dispatchKeyEvent', { type, key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
   await until(() => ev("!!document.querySelector('.ui-page-dock') && !!document.querySelector('.ui-theme-switcher')"));
   const resize = (width, height, deviceScaleFactor = 1) => cmd('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor, mobile:false});
   const direct = label => ev("[...document.querySelectorAll('.ui-dock-item')].find(b=>b.textContent.includes(" + JSON.stringify(label) + ")).click()");

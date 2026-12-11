@@ -65,3 +65,34 @@ node scripts/verify.mjs e2e --filter theme-transition
 node scripts/verify.mjs e2e --filter ui-lab
 node scripts/verify.mjs e2e --filter dialogue-layout
 ```
+
+## 五、第五阶段启动与选角
+
+2026-12-11 · DL-147、DL-219、DL-249 · 实施方离线自验，待独立复核。
+
+封面首帧显示书徽，文字沿用 300ms 延迟。快速启动不闪字，慢启动显示阶段和等待时间。启动失败时仍可在原位重新连接。桌面资源协议补上 WOFF2，实窗检查书名体的加载状态。翻页期间取消选角票面上的噪声、叠加投影和多重入场，书签与角色一起出现。
+
+选角书架为每张票保留展开后的宽度。选择时在原图上从全身推近到胸像，复用已解码图片测量人物轮廓。初次加载和缺图保留首字。快速反向时检查图片节点、可见性、相邻席位坐标和最终取景。书签使用共享 `Button`，书架有横向溢出时才显示 `IconButton`。
+
+### 本机对照
+
+用 `aed9c36` 与本轮渲染器构建产物交替启动 Electron，各 3 次。使用独立临时用户目录、同一离线服务和 1280×800 白昼三角色样例，录屏与计时分开。下表时间从测试服务放行健康响应开始计算，不含打开进程和本机后端启动时间。结果仅反映本机本轮测量。
+
+| 观测项 | 改动前 | 改动后 |
+| --- | --- | --- |
+| 前 1.25 秒内最大帧间隔，3 次取中位数 | 366ms | 55ms |
+| 封面移除、首张角色票与进入书签不透明度均至少 90%、立绘可见，3 次取中位数 | 1118ms | 458ms |
+| 三张立绘的图片请求总数 | 4 | 3 |
+
+明暗两套主题各核对 1、3、13 角色的 1440×840、1280×800、720×540 窗口。检查首尾滚动、选中票与进入书签完整可见、焦点及减少动效。方向键和 Home / End 选人，Enter 进入。修复列表拦截书签空格键的问题，实测 Tab 到书签后按空格可进入。退场中改为减少动效仍进入所选角色，返回选角后按 Esc 还焦到「切换角色」。模拟立绘延迟和破图，首字保留，其他席位正常显示。
+
+36 项相关单测和 5 个 Electron 专项通过，覆盖启动重连、选角、资料读取失败与重试、首页往返和对话布局。UI 检查移除一个原生按钮与六个页面关键帧的历史记录。未跑全量测试，未使用真实模型、用户角色库或打包安装程序。帧记录与截图留在本机 `test-results/boot-picker/`。
+
+```sh
+node scripts/verify.mjs fast -- pack3-entry.test.ts bust-frame.test.ts outfit-display.test.ts ui-motion.test.ts shell-controls.test.ts design-tokens.test.cjs window-intent.test.cjs
+node scripts/verify.mjs e2e --filter boot-window-intent
+node scripts/verify.mjs e2e --filter theme-transition
+node scripts/verify.mjs e2e --filter pack3-entry
+node scripts/verify.mjs e2e --filter relations-desktop
+node scripts/verify.mjs e2e --filter dialogue-layout
+```
