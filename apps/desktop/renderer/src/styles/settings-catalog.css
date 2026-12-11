@@ -150,6 +150,15 @@
   color: var(--cfg-muted);
 }
 .config-catalog-empty p { margin: 0; }
+.config-catalog-start {
+  flex-direction: column;
+  justify-content: center;
+  margin-block-start: var(--nd-primitive-space-4);
+  min-height: clamp(160px, 34vh, 340px);
+  border-block: 1px solid var(--cfg-line);
+  background: linear-gradient(100deg, transparent, color-mix(in srgb, var(--cfg-selection) 36%, transparent), transparent);
+}
+.config-catalog-start p { font-size: var(--nd-semantic-type-body-size); color: var(--cfg-ink); }
 .config-catalog-empty .ui-dot-label { overflow-wrap: anywhere; }
 
 .studio-shell[data-page="settings"] .config-leaf-body { padding-top: 6px; }
@@ -278,6 +287,9 @@
 .config-pause-feedback .config-sheet-error { color: var(--nd-semantic-color-danger); }
 
 
+.config-status-page .config-sec-head { flex-wrap: wrap; }
+.config-status-title { flex: 1 1 220px; }
+.config-status-title small { color: var(--nd-semantic-color-text-muted); font-size: var(--nd-semantic-type-caption-size); }
 .config-status-page .config-sec-head h2 { margin: 0; font-size: 26px; line-height: 34px; }
 .config-status-wall { padding: 2px 2px 8px; }
 .config-status-state .ui-dot { transition: color var(--nd-semantic-motion-component) var(--nd-semantic-motion-ease-out); }
@@ -354,3 +366,23 @@
 @media (prefers-reduced-motion: reduce) {
   html:not([data-motion="full"]) .config-status-poster .ui-dot::before { animation: none; }
 }
+
+.config-skill-source {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--nd-semantic-color-text-muted);
+}
+
+.config-field-feedback {
+  display: grid;
+  align-content: safe center;
+  min-width: 0;
+  height: calc(2 * var(--nd-semantic-type-caption-line));
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+}
+.config-field-feedback > p { margin: 0; }
+.config-actions > .config-field-feedback { flex: 1; }

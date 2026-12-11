@@ -15,6 +15,7 @@ import {
   Switch,
   Textarea,
   useConfirm,
+  fileDropProps,
 } from '../../../ui';
 import type {
   BuiltinSceneGroupKey,
@@ -32,7 +33,7 @@ import type {
 import { BUILTIN_SCENE_GROUP_KEYS, BUILTIN_SCENE_GROUP_LABELS, sceneStateErrorText } from '../../../conversation/scene-state';
 import type { ConfigDraftState } from '../../config-draft';
 import { FORM_INVALID_HINT, MediaGroup, MediaStateRow, RoleSaveActions } from '../MediaSheet';
-import { RoleModuleImportModal, useMaterialImportDirectory } from '../RoleModuleImportModal';
+import { RoleModuleImportModal, useMaterialImportSource } from '../RoleModuleImportModal';
 import { Sheet } from '../sheet/Sheet';
 import { useSheet } from '../sheet/sheet-context';
 import {
@@ -182,7 +183,7 @@ export function DialoguePresetPanel({ roleId, roleName, active, guardWrite, onDr
   const [notice, setNotice] = useState('');
   const [conflict, setConflict] = useState(false);
   const [busy, setBusy] = useState(false);
-  const { importSource, choosingDirectory, chooseDirectory, closeImport } = useMaterialImportDirectory(active, setWriteError);
+  const { importSource, choosingSource, chooseSource, closeImport } = useMaterialImportSource(active, 'presets');
   const [templateEditor, setTemplateEditor] = useState<TemplateEditorDraft | null>(null);
   const [showTplErrors, setShowTplErrors] = useState(false);
   const [tplTouched, setTplTouched] = useState<Set<string>>(() => new Set());
@@ -234,15 +235,15 @@ export function DialoguePresetPanel({ roleId, roleName, active, guardWrite, onDr
   }, [saved]);
 
   const dirtyCount = useMemo(() => countRolePresetChanges(saved, draft), [saved, draft]);
-  preserveDraft.current = dirtyCount > 0 || templateEditor !== null || busy || choosingDirectory;
+  preserveDraft.current = dirtyCount > 0 || templateEditor !== null || busy || choosingSource;
 
   useEffect(() => {
     if (active && showItems) itemsHeading.current?.focus();
   }, [active, showItems]);
 
   useEffect(() => {
-    onDraftChange({ dirty: dirtyCount > 0 || templateEditor !== null, count: dirtyCount, busy: busy || choosingDirectory, discard });
-  }, [dirtyCount, templateEditor, busy, choosingDirectory, discard, onDraftChange]);
+    onDraftChange({ dirty: dirtyCount > 0 || templateEditor !== null, count: dirtyCount, busy: busy || choosingSource, discard });
+  }, [dirtyCount, templateEditor, busy, choosingSource, discard, onDraftChange]);
 
   const tplIssues = useMemo(
     () => (templateEditor ? validateTemplateEditorDraft(templateEditor) : []),
@@ -263,7 +264,7 @@ export function DialoguePresetPanel({ roleId, roleName, active, guardWrite, onDr
   };
 
   const selectTemplate = async (nextId: string) => {
-    if (!draft || busy || choosingDirectory) return;
+    if (!draft || busy || choosingSource) return;
     lastOpenedPreset.current = nextId;
     if (nextId === draft.presetId) { setShowItems(true); return; }
     setWriteError('');
@@ -650,13 +651,13 @@ export function DialoguePresetPanel({ roleId, roleName, active, guardWrite, onDr
     });
   };
 
-  return <div className="config-preset-page">
+  return <div className="config-preset-page" {...fileDropProps(chooseSource, busy || dirtyCount > 0)}>
     <header className="config-sec-head">
       <h2 tabIndex={-1}>预设</h2>
       {!showItems && !templateEditor && <>
-        <Button size="sm" disabled={busy || dirtyCount > 0} onClick={() => void chooseDirectory()}>导入预设</Button>
+        <Button size="sm" disabled={busy || dirtyCount > 0} icon="folder" title="选择或拖入文件、文件夹" onClick={() => void chooseSource()}>导入预设</Button>
         <Button size="sm" disabled={busy} onClick={() => {
-          if (choosingDirectory) return;
+          if (choosingSource) return;
           setTplError('');
           setShowTplErrors(false);
           setTplTouched(new Set());

@@ -1,3 +1,4 @@
+import type { WorldbookBook } from './components/config/role/worldbook-validation';
 import type { SpritePerformance } from '../../../backend/src/domain/sprite-performance';
 
 export interface AccountsResponse {
@@ -97,7 +98,7 @@ export interface RoleCardParsePreview {
   detectedFormat: 'nowadays_json' | 'structured_markdown' | 'sillytavern_v2_v3' | 'sillytavern_png' | 'plain_markdown';
   stageCardSet: NowadaysStageCardSet;
   summaryText: string;
-  worldbooks: Array<Record<string, unknown>>;
+  worldbooks: WorldbookBook[];
   worldbookPreview: { worldbook: { name: string; entries: Array<Record<string, unknown>> }; importedEntries: number } | null;
   portrait: RoleCardPortraitPreview | null;
   warnings: string[];

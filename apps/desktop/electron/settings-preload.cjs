@@ -23,18 +23,18 @@ if (process.isMainFrame && location.href === "desk://bundle/index.html") {
     },
     waiting: id => ipcRenderer.send("desk:intent-waiting", id),
     reply: (id, accepted) => ipcRenderer.send("desk:intent-reply", id, accepted),
-    chooseSkillDirectory: () => ipcRenderer.invoke("settings:choose-skill-directory"),
     chooseRoleExportDirectory: () => ipcRenderer.invoke("settings:choose-transfer-export-directory"),
-    chooseRoleImportFile: formats => ipcRenderer.invoke("settings:choose-transfer-import-file", formats === "worldbooks" ? formats : formats === true),
-    chooseRoleImportDirectory: () => ipcRenderer.invoke("settings:choose-transfer-import-directory"),
-    outfitImportDirectory: (file, relativePath) => {
-      const relative = typeof relativePath === "string" ? relativePath.split("/") : [];
-      if (relative.length !== 2 || !["manifest.json", "outfit.json"].includes(relative[1])) return null;
-      const source = webUtils.getPathForFile(file);
-      const separator = process.platform === "win32" ? /[\\/]/ : /\//;
-      const pathParts = source.split(separator);
-      if (pathParts.at(-2) !== relative[0] || pathParts.at(-1) !== relative[1]) return null;
-      return source.slice(0, -relative[1].length - 1);
+    // 拖放只接受操作系统提供的 File。永远不从文本、URI 或可伪造的相对路径取本机路径。
+    importSource: (kind, dropped) => {
+      if (dropped === undefined) return ipcRenderer.invoke("settings:import-source", kind);
+      if (!Array.isArray(dropped) || !dropped.length) return Promise.resolve(null);
+      const paths = dropped.map(file => {
+        const source = webUtils.getPathForFile(file);
+        const name = source.split(process.platform === "win32" ? /[\\/]/ : /\//).at(-1);
+        return source && name && name === file.name ? source : null;
+      });
+      if (paths.includes(null)) return Promise.resolve({ error: "请从本机拖入文件或文件夹。" });
+      return ipcRenderer.invoke("settings:import-source", kind, paths);
     },
     openRoleWorkspace: roleId => ipcRenderer.invoke("desk:open-role-workspace", roleId)
   });

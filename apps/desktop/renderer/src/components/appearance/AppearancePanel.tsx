@@ -5,13 +5,15 @@ import { api, apiUpload, ApiError } from '../../api';
 import type { Outfit, OutfitAsset, RoleStateResponse, SpriteMotion, SpritePerformance } from '../../types';
 import { playSpriteMotion, spriteMotionLabels } from '../../conversation/sprite-motion';
 import { appearanceAssetUrl } from '../../types';
-import { Button, Checkbox, createMotionScope, Field, Input, Select, useMotionPolicy } from '../../ui';
+import { Button, Checkbox, createMotionScope, fileDropProps, Field, Input, Modal, Select, useMotionPolicy } from '../../ui';
 import { PhotoDevelopment, PhotoImage } from '../../ui/photo-development';
 import { Sheet } from '../config/sheet/Sheet';
 import { animateSheetExit } from '../config/sheet/sheet-motion';
 import { useSheet } from '../config/sheet/sheet-context';
 import { MediaStateRow, RoleSaveActions } from '../config/MediaSheet';
 import { ConfigNotice } from '../config/ConfigNotice';
+import { pickImport } from '../config/import-source';
+import { ImportFeedback } from '../config/RoleImportSource';
 import { RoleModuleImportModal } from '../config/RoleModuleImportModal';
 import { useWrite } from '../config/write-runner';
 import { T22, T25, T27, T29, T31, T36 } from '../config/config-texts';
@@ -152,7 +154,8 @@ export function AppearancePanel({
   const [showErrors, setShowErrors] = useState(false);
   const [assetUpload, setAssetUpload] = useState<{ input: OutfitUpload; pending: boolean; error: string } | null>(null);
   const [importing, setImporting] = useState(false);
-  const [moduleImport, setModuleImport] = useState(false);
+  const picking = useRef(false);
+  const [moduleImport, setModuleImport] = useState<{ path: string; sequence: number } | null>(null);
   const replacingSprite = useRef<string | null>(null);
   const [confirmationMotion] = useState(createMotionScope);
   const closingConfirmation = useRef<Animation | null>(null);
@@ -228,7 +231,7 @@ export function AppearancePanel({
 
   useEffect(() => {
     let active = true;
-    setModuleImport(false);
+    setModuleImport(null);
     setItems([]); setError(''); setReadError(''); setLoading(true);
     setScan(null); setMerges({}); setRenames({}); setHomePicks({}); setImportFailures({}); setImportedIds({});
     setPromptTexts(new Map()); setPromptReplacements({});
@@ -285,31 +288,49 @@ export function AppearancePanel({
     for (const url of thumbs.values()) URL.revokeObjectURL(url);
   }, [thumbs]);
 
-  const scanFolder = async (files: File[]) => {
-    setModuleImport(false);
-    const sequence = ++scanSequence.current;
+  useEffect(() => () => { scanSequence.current++; }, [active]);
+  const scanFolder = async (files: NonNullable<ImportSourceResult['files']>, sequence: number) => {
     const token = roleToken.current;
-    const entries = [...files].map(file => ({
-      relativePath: (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name,
-      file,
-    }));
+    const entries = files.map(file => ({ relativePath: file.relative ?? file.name, file: new File([file.data], file.name) }));
     const presetNames = new Map(items.flatMap(item =>
       item.isPreset && item.presetKey ? [[item.presetKey, item.name] as const] : []));
     const result = await applyOutfitImportMetadata(scanAppearanceFolder(entries), presetNames);
     const promptFiles = result.entries.flatMap(entry => entry.promptFiles ?? []);
     const read = await Promise.all(promptFiles.map(async file => [file, await readOutfitPrompt(file)] as const));
     if (isStale(token) || sequence !== scanSequence.current) return;
+    if (!result.entries.length) throw new Error('这个目录中没有服饰。请选择含 manifest.json、outfit.json 或 standees、expressions 的素材目录。');
+    setModuleImport(null);
     setPromptTexts(new Map(read)); setPromptReplacements({});
     setScan(result); setMerges(result.suggestedMerges); setRenames({}); setHomePicks({});
     setImportFailures({}); setImportedIds({});
     setError('');
-    if (result.entries.length === 0) {
-      setError('请选择包含 standees 或 expressions 的角色素材文件夹。');
-    }
   };
+
+  async function chooseOutfitSource(dropped?: File[], report?: (message: string) => void) {
+    if (!active || picking.current || importing || write.busy || !canWrite) return;
+    const sequence = ++scanSequence.current;
+    const token = roleToken.current;
+    picking.current = true;
+    try {
+      const picked = await pickImport('outfits', dropped);
+      if (isStale(token) || sequence !== scanSequence.current || !picked) return;
+      if (picked.directory) {
+        if (scan) cancelScan();
+        setModuleImport({ path: picked.directory, sequence });
+      }
+      else if (picked.files) await scanFolder(picked.files, sequence);
+    } catch (reason) {
+      if (sequence === scanSequence.current && !isStale(token)) {
+        if (report) report(errorText(reason));
+        else if (scan) setError(errorText(reason));
+        else write.reportResult(errorText(reason), 'warning');
+      }
+    } finally { picking.current = false; }
+  }
 
   const cancelScan = () => {
     scanSequence.current += 1;
+    setError('');
     setPromptTexts(new Map()); setPromptReplacements({});
     setScan(null); setMerges({}); setRenames({}); setHomePicks({});
     setImportFailures({}); setImportedIds({});
@@ -658,7 +679,7 @@ export function AppearancePanel({
     : <RoleSaveActions count={dirtyCount} pause={false} busy={write.busy} invalid={!canWrite || issues.length > 0} error={error}
         onInvalidSubmit={canWrite ? revealFirstIssue : undefined} onSave={() => void saveOutfit()}/>) : null;
 
-  return <div className="nd-appearance">
+  return <div className="nd-appearance" {...fileDropProps(files => void chooseOutfitSource(files), !active || !canWrite || write.busy || importing)}>
     <ConfigNotice message={deleteNotice} noticeKey={deleteNoticeKey} tone="success" onDismiss={() => setDeleteNotice('')}/>
 
     {loading ? <div className="config-outfit-grid" aria-busy="true" aria-label="正在读取衣柜">{[0, 1, 2].map(item => <div className="config-outfit-card config-skel" key={item} aria-hidden="true"><div className="config-outfit-thumb"/><i/><i className="short"/></div>)}</div>
@@ -687,14 +708,16 @@ export function AppearancePanel({
             <span className="config-outfit-edit" aria-hidden="true">编辑</span>
           </button>;
         })}
-        <button type="button" className="config-outfit-card config-outfit-new" disabled={!canWrite || write.busy || importing} onClick={() => setModuleImport(true)}>
+        <button type="button" className="config-outfit-card config-outfit-new" disabled={!canWrite || write.busy || importing} title="选择或拖入服饰清单、素材文件夹" onClick={() => void chooseOutfitSource()}>
           <span className="config-outfit-thumb"><i>＋</i></span>
-          <strong>新服饰</strong>
+          <strong>导入服饰</strong>
         </button>
       </div>
     </>}
 
-    {scan !== null ? <section className="nd-import" aria-label="导入预览">
+    {scan !== null && active ? <Modal open title="导入服饰" description="核对立绘、差分和提示词后确认导入。"
+      className="role-transfer-modal role-transfer-import nd-import" onClose={cancelScan} closeDisabled={write.busy || importing}>
+      <section className="role-transfer-body" aria-label="导入预览" {...fileDropProps(files => void chooseOutfitSource(files), write.busy || importing)}>
       <div className="nd-import-summary">
         <b>识别到 {summary.total} 套服饰{scan.root ? `（${scan.root}）` : ''}</b>
         <small>可导入 {summary.ready} 套新服饰{promptUpdates.length > 0 ? ` · 更新 ${promptUpdates.length} 套提示词` : ''} · 重名 {summary.duplicate} · 缺主页图 {summary.missingHome} · 缺差分 {summary.missingSprites} · 差分共 {summary.spriteCount} 张</small>
@@ -756,19 +779,22 @@ export function AppearancePanel({
           </li>;
         })}
       </ul>
-      {importing && <PhotoDevelopment state="pending" pendingLabel="正在导入服饰，相纸显影中…" />}
-      <div className="nd-appearance-actions">
+      </section>
+      <ImportFeedback error={error} hint={importing ? '正在导入服饰…' : '仅导入可用的服饰，重名项可先改名。'}/>
+      <footer className="ui-dialog-actions nd-appearance-actions">
+        <Button variant="ghost" icon="folder" disabled={write.busy || importing} onClick={() => void chooseOutfitSource()}>更换来源</Button>
+        <Button variant="ghost" disabled={write.busy || importing} onClick={cancelScan}>取消</Button>
         <Button variant="primary" disabled={write.busy || importing || !canWrite || summary.ready + promptUpdates.length === 0} onClick={() => void confirmImport()}>
           {write.busy || importing ? '正在导入…' : `确认导入 ${summary.ready + promptUpdates.length} 套`}
         </Button>
-        <Button disabled={write.busy} onClick={cancelScan}>取消</Button>
-      </div>
-    </section> : null}
+      </footer>
+    </Modal> : null}
 
-    {error && scan === null ? <p className="config-sheet-error" role="alert">{error}</p> : null}
+    {error && scan === null && !ownsSheet ? <p className="config-sheet-error" role="alert">{error}</p> : null}
 
-    {moduleImport && active && <RoleModuleImportModal key={roleId} entry="outfits" role={{ roleId, displayName: '' }}
-      onAppearanceFolder={scanFolder} onClose={() => setModuleImport(false)}
+    {moduleImport && active && <RoleModuleImportModal key={moduleImport.sequence} entry="outfits" role={{ roleId, displayName: '' }}
+      initialSource={moduleImport.path} onClose={() => setModuleImport(null)}
+      onChooseSource={chooseOutfitSource}
       confirmWrite={confirmModuleImport} onImported={refreshImportedOutfits}/>}
 
     <Sheet idPrefix="outfit:" enabled={active} footer={sheetFooter} confirmationTitle={confirmationTitle} onCancelConfirmation={confirmationTitle ? cancelConfirmation : undefined}>

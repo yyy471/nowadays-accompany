@@ -18,17 +18,12 @@ async function desktopSession() {
   const destination = process.env.MODULE_EXPORT_DESTINATION;
   const directoryChoices = [];
   let picks = 0;
+  require('../../electron/import-picker.cjs').select = async () => {
+    const selected = directoryChoices.length ? await directoryChoices.shift() : path.join(backendDir, 'examples/role-materials/nowadays-files');
+    return selected === null ? [] : [selected];
+  };
   dialog.showOpenDialog = async (_window, options) => {
-    if (!options.properties.includes('createDirectory')) {
-      const sample = path.join(backendDir, 'examples/role-materials/nowadays-files');
-      if (directoryChoices.length) {
-        assert.deepEqual(options.properties, ['openDirectory']);
-        const selected = await directoryChoices.shift();
-        return selected === null ? { canceled: true, filePaths: [] } : { canceled: false, filePaths: [selected] };
-      }
-      return { canceled: false, filePaths: [options.properties.includes('openDirectory')
-        ? sample : path.join(sample, 'presets', 'quiet-scene.json')] };
-    }
+    assert.ok(options.properties.includes('createDirectory'));
     assert.ok(options.properties.includes('openDirectory'));
     picks++;
     return picks === 1 ? { canceled: true, filePaths: [] } : { canceled: false, filePaths: [destination] };
@@ -70,8 +65,8 @@ async function desktopSession() {
     assert.deepEqual(JSON.parse(fs.readFileSync(manifest, 'utf8')).modules, { memory: null });
     assert.deepEqual(fs.readdirSync(path.dirname(manifest)), ['manifest.json']);
     assert.equal(picks, 2);
-    await require('../helpers/module-import-checks.cjs').verifyModuleImports(ev, { directoryChoices });
-    await require('../helpers/outfit-import-checks.cjs').verifyOutfitImports(window, ev);
+    await require('../helpers/module-import-checks.cjs').verifyModuleImports(ev, { directoryChoices, window });
+    await require('../helpers/outfit-import-checks.cjs').verifyOutfitImports(window, ev, directoryChoices);
     console.log('DL243_ELECTRON_VERIFIED');
   } catch (error) {
     console.error((await ev('document.body.innerText')).slice(-1500));
@@ -99,6 +94,11 @@ async function run() {
   for (const name of ['新书甲', '新书乙']) {
     const book = JSON.parse(fs.readFileSync(path.join(sample, 'worldbooks/district.json'), 'utf8'));
     book.book.name = name;
+    if (name === '新书甲') {
+      for (let i = 1; i <= 6; i++) book.book.entries.push({
+        title: '街区补录' + i, keywords: ['补录' + i], content: '街区的第' + i + '家店。', enabled: i % 2 === 0, visibility: 'author_only',
+      });
+    }
     fs.writeFileSync(path.join(loose, name + '.json'), JSON.stringify(book));
   }
   for (const name of ['短篇甲', '短篇乙']) {

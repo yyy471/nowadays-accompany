@@ -12,6 +12,7 @@ const { createBackendLog, summarizeBackendFailure } = require("./backend-log.cjs
 const { resolveManagedMasterKey } = require("./master-key.cjs");
 const { extensionHandler, allowSlotNavigation } = require("./extension-protocol.cjs");
 const { isBlockedProxyPath, proxyBackendRequest } = require("./backend-proxy.cjs");
+const importPicker = require("./import-picker.cjs");
 const { createWindowIntent } = require("./window-intent.cjs");
 
 const home = "desk://bundle/index.html";
@@ -380,13 +381,6 @@ function startDesk() {
     window.setBackgroundColor(color);
     if (!coverShown) { coverShown = true; revealDesk(); }
   });
-  ipcMain.handle("settings:choose-skill-directory", async (event) => {
-    if (!trusted(event)) {
-      throw new Error("SETTINGS_DIRECTORY_PICKER_DENIED");
-    }
-    const result = await dialog.showOpenDialog(window, { properties: ["openDirectory"] });
-    return result.canceled ? null : result.filePaths[0] ?? null;
-  });
   ipcMain.handle("settings:choose-transfer-export-directory", async (event) => {
     if (!trusted(event)) {
       throw new Error("SETTINGS_TRANSFER_EXPORT_DENIED");
@@ -397,30 +391,20 @@ function startDesk() {
     });
     return result.canceled ? null : result.filePaths[0] ?? null;
   });
-  ipcMain.handle("settings:choose-transfer-import-directory", async (event) => {
-    if (!trusted(event)) {
-      throw new Error("SETTINGS_TRANSFER_IMPORT_DENIED");
+  let picking = false;
+  ipcMain.handle("settings:import-source", async (event, kind, dropped) => {
+    if (!trusted(event) || !importPicker.supports(kind)) throw new Error("SETTINGS_TRANSFER_IMPORT_DENIED");
+    if (picking) return null;
+    picking = true;
+    try {
+      const paths = dropped ?? await importPicker.select(window, kind, { app, dialog });
+      return await importPicker.resolveSelection(kind, paths);
+    } catch (error) {
+      return { error: error.message === "IMPORT_TOO_LARGE" ? "材料过大或文件过多，请缩小选择范围。"
+        : "无法读取导入材料，请检查文件是否存在且可访问。" };
+    } finally {
+      picking = false;
     }
-    const result = await dialog.showOpenDialog(window, {
-      title: "选择材料目录",
-      properties: ["openDirectory"]
-    });
-    return result.canceled ? null : result.filePaths[0] ?? null;
-  });
-  ipcMain.handle("settings:choose-transfer-import-file", async (event, includeCards) => {
-    if (!trusted(event)) {
-      throw new Error("SETTINGS_TRANSFER_IMPORT_DENIED");
-    }
-    const result = await dialog.showOpenDialog(window, {
-      title: "选择角色包或材料文件",
-      properties: ["openFile"],
-      filters: includeCards === "worldbooks"
-        ? [{ name: "世界书或内嵌世界书的角色卡", extensions: ["json", "png"] }]
-        : includeCards === true
-        ? [{ name: "角色材料", extensions: ["json", "png", "md", "markdown", "txt"] }]
-        : [{ name: "角色包或材料 JSON", extensions: ["json"] }]
-    });
-    return result.canceled ? null : result.filePaths[0] ?? null;
   });
   ipcMain.handle("desk:open-role-workspace", async (event, roleId) => {
     if (!trusted(event)) {

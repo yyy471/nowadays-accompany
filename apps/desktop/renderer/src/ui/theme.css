@@ -141,3 +141,8 @@ input.ui-input-checkbox:focus-visible,input.ui-input-radio:focus-visible { outli
 }
 /* Retain system-drawn marks when the OS overrides the palette for contrast. */
 @media (forced-colors: active) { input.ui-input-checkbox,input.ui-input-radio { appearance: auto; background-image: none; } }
+
+[data-file-drop="active"] {
+  outline: 2px dashed var(--nd-semantic-color-entry);
+  outline-offset: -2px;
+}

@@ -1,4 +1,4 @@
-import { createContext, forwardRef, useContext, useId, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react';
+import { createContext, forwardRef, useContext, useId, useImperativeHandle, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react';
 import { Icon } from './icons';
 
 const FieldContext = createContext<{ id: string; hintId?: string; errorId?: string; invalid?: boolean } | undefined>(undefined);
@@ -93,10 +93,28 @@ export function SettingRow({ className, ...props }: FieldProps) {
   return <Field {...props} className={classes('ui-setting-row', className)} />;
 }
 
-export const SearchInput = forwardRef<HTMLInputElement, Omit<InputHTMLAttributes<HTMLInputElement>, 'type'> & { label: string }>(
-  ({ label, className, ...props }, ref) => <div className={classes('ui-search', className)}>
-    <Icon name="search" size={16} />
-    <Input {...props} type="search" ref={ref} aria-label={label} />
-  </div>
+type SearchInputProps = Omit<InputHTMLAttributes<HTMLInputElement>, 'type'> & {
+  label: string;
+  /** 受控检索时可提供可键盘操作的清除入口。 */
+  clear?: { label: string; onClear: () => void; className?: string };
+};
+
+export const SearchInput = forwardRef<HTMLInputElement, SearchInputProps>(
+  ({ label, className, clear, ...props }, ref) => {
+    const input = useRef<HTMLInputElement>(null);
+    useImperativeHandle(ref, () => input.current!, []);
+    return <div className={classes('ui-search', className)} data-clearable={clear ? '' : undefined}>
+      <Icon name="search" size={16} />
+      <Input {...props} type="search" ref={input} aria-label={label} />
+      {clear && !props.disabled && !props.readOnly && String(props.value ?? '').length > 0 &&
+        <ControlButton className={classes('ui-search-clear', clear.className)} aria-label={clear.label} title={clear.label}
+          onClick={() => {
+            clear.onClear();
+            input.current?.focus({ preventScroll: true });
+          }}>
+          <Icon name="close" size={15} />
+        </ControlButton>}
+    </div>;
+  }
 );
 SearchInput.displayName = 'SearchInput';

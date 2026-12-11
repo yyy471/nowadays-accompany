@@ -1,10 +1,14 @@
+import { useWrite } from './write-runner';
+import { pickImportPath } from './import-source';
+import { ImportFeedback } from './RoleImportSource';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { api, ApiError } from '../../api';
 import { errorText } from '../../lib/error-text';
-import { Button, Checkbox, Field, Input, Modal, Select, Textarea } from '../../ui';
+import { AsyncBoundary, Button, Checkbox, Disclosure, fileDropProps, Field, Input, Modal, Select, Textarea } from '../../ui';
 import { roleImportDefinition, type RoleImportDefinition as Definition } from './role-module-import';
 import type { NowadaysStageCardSet } from '../../types';
 import { StageCardPreview } from './StageCardPreview';
+import { MaterialPreview } from './MaterialPreview';
 import type { WorldbookBook } from './role/worldbook-validation';
 import '../../styles/role-transfer-workspace.css';
 
@@ -12,7 +16,7 @@ type Role = { roleId: string; displayName: string };
 type Entry = 'create' | 'status' | 'worldbooks' | 'presets' | 'outfits';
 type Item = { id: string; label: string; defaultSelected: boolean; createDefinition?: Definition };
 type Module = { key: string; label: string; defaultSelected: boolean; defaultItemId?: string; items: Item[] };
-type Source = { kind: 'modules'; modules: Module[]; createDefinition?: Definition } | { kind: 'legacy-transfer'; file: string };
+type Source = { kind: 'modules'; modules: Module[]; createDefinition?: Definition; stageCardSet?: NowadaysStageCardSet } | { kind: 'legacy-transfer'; file: string };
 type SelectedItem = { module: string; id: string; label: string; warnings?: string[] };
 type Target = { kind: 'new' } | { kind: 'existing'; roleId: string };
 type ConflictChoice = 'replace' | 'rename' | 'skip';
@@ -34,8 +38,9 @@ type Props = {
   role?: Role;
   roles?: Role[];
   initialDefinition?: Definition;
-  initialSource?: string;
-  onAppearanceFolder?: (files: File[]) => void | Promise<void>;
+  initialSource: string;
+  onStandaloneCard?: () => void;
+  onChooseSource?: (files: File[] | undefined, report: (message: string) => void) => void;
   onClose: () => void;
   onLegacy?: (file: string) => void;
   onImported: (roleId: string, preview: Preview) => void | Promise<void>;
@@ -46,6 +51,7 @@ type Props = {
 };
 
 const endpoint = '/v1/role-module-imports';
+const readable = new Set(['card', 'worldbooks', 'presets', 'outfits']);
 const experiences = new Set(['memory', 'conversations', 'diaries']);
 const staleCodes = new Set(['ROLE_MODULE_IMPORT_PREFLIGHT_STALE', 'ROLE_MODULE_IMPORT_PREVIEW_STALE', 'ROLE_MODULE_IMPORT_BOOK_CHOICE_STALE']);
 const bookChoiceLabel: Record<ConflictChoice, string> = { rename: '改名后追加', replace: '替换同名世界书', skip: '跳过这本世界书' };
@@ -54,37 +60,36 @@ function itemKey(module: string, id: string) {
   return JSON.stringify([module, id]);
 }
 
-export function useMaterialImportDirectory(active: boolean, setError: (error: string) => void) {
+export function useMaterialImportSource(active: boolean, kind: 'worldbooks' | 'presets') {
+  const write = useWrite();
   const [importSource, setImportSource] = useState<string | null>(null);
-  const [choosingDirectory, setChoosingDirectory] = useState(false);
+  const [choosingSource, setChoosingSource] = useState(false);
   const pending = useRef<AbortController | null>(null);
   useEffect(() => () => pending.current?.abort(), [active]);
 
-  const chooseDirectory = async () => {
+  const chooseSource = async (dropped?: File[]) => {
     if (!active || pending.current) return;
-    setError('');
-    const picker = window.nowadaysDesk?.chooseRoleImportDirectory;
-    if (!picker) { setImportSource(''); return; }
     const request = new AbortController();
     pending.current = request;
-    setChoosingDirectory(true);
+    setChoosingSource(true);
     try {
-      const directory = await picker();
-      if (directory && !request.signal.aborted) setImportSource(directory);
+      const picked = await pickImportPath(kind, dropped);
+      if (picked && !request.signal.aborted) setImportSource(picked);
     } catch (error) {
-      if (!request.signal.aborted) setError(errorText(error));
+      if (!request.signal.aborted) write.reportResult(errorText(error), 'error');
     } finally {
       pending.current = null;
-      setChoosingDirectory(false);
+      setChoosingSource(false);
     }
   };
 
-  return { importSource, choosingDirectory, chooseDirectory, closeImport: () => setImportSource(null) };
+  return { importSource, choosingSource, chooseSource, closeImport: () => setImportSource(null) };
 }
 
-export function RoleModuleImportModal({ entry, role, roles = [], initialDefinition, initialSource, onAppearanceFolder, onClose, onLegacy, onImported, confirmWrite, confirmRoleCardWrite, draftBookIndex, onAddToDraft }: Props) {
-  const [path, setPath] = useState(initialSource ?? '');
+export function RoleModuleImportModal({ entry, role, roles = [], initialDefinition, initialSource, onStandaloneCard, onChooseSource, onClose, onLegacy, onImported, confirmWrite, confirmRoleCardWrite, draftBookIndex, onAddToDraft }: Props) {
+  const [path, setPath] = useState(initialSource);
   const [source, setSource] = useState<Extract<Source, { kind: 'modules' }> | null>(null);
+  const [reading, setReading] = useState('');
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [roleId, setRoleId] = useState(role?.roleId ?? '');
   const [manualDefinition, setManualDefinition] = useState<Definition>(initialDefinition ?? { displayName: '', profile: '' });
@@ -98,7 +103,6 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
   const [busy, setBusy] = useState(false);
   const operation = useRef<AbortController | null>(null);
   const previewHeading = useRef<HTMLHeadingElement>(null);
-  const appearanceFolder = useRef<HTMLInputElement>(null);
 
   useEffect(() => () => {
     const current = operation.current;
@@ -116,14 +120,27 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
   }, [preview]);
 
   const lockedModule = entry === 'worldbooks' || entry === 'presets' || entry === 'outfits' ? entry : undefined;
-  const directoryEntry = entry === 'presets' || entry === 'worldbooks';
-  const directoryPicker = directoryEntry && Boolean(window.nowadaysDesk?.chooseRoleImportDirectory);
   const modules = (source?.modules ?? []).filter(module => !lockedModule || module.key === lockedModule);
   const target: Target = roleId ? { kind: 'existing', roleId } : { kind: 'new' };
   const selection = modules.filter(module => !roleId || !experiences.has(module.key))
     .flatMap(module => module.items.filter(item => selected.has(itemKey(module.key, item.id)))
       .map(item => ({ module: module.key, id: item.id })));
-  const selectedCard = modules.find(module => module.key === 'card')?.items.find(item => selected.has(itemKey('card', item.id)));
+  const cards = modules.find(module => module.key === 'card')?.items ?? [];
+  const selectedCard = cards.find(item => selected.has(itemKey('card', item.id)));
+  const choices = (preview?.items ?? modules.flatMap(group =>
+    group.items.map(item => ({ module: group.key, id: item.id, label: item.label })))).filter(item => readable.has(item.module));
+  const showReader = choices.length > 0;
+  const openItem = choices.find(item => itemKey(item.module, item.id) === reading)
+    ?? choices.find(item => selected.has(itemKey(item.module, item.id)))
+    ?? (cards.length > 1 ? choices[0] : choices.find(item => item.module !== 'card'));
+  const activeKey = openItem ? itemKey(openItem.module, openItem.id) : '';
+  function readButton(module: string, id: string, label: string) {
+    const key = itemKey(module, id);
+    return <Button size="sm" variant={activeKey === key ? 'primary' : 'ghost'} aria-pressed={activeKey === key}
+      title={`预览${label}`} disabled={busy} onClick={() => setReading(key)}>
+      <span className="role-import-item-title">{label}</span>
+    </Button>;
+  }
   const cardDefinition = selectedCard && (selectedCard.createDefinition ?? source?.createDefinition);
   const definition = roleImportDefinition(manualDefinition, cardDefinition, cardEdits);
   const presetItems = modules.find(module => module.key === 'presets')?.items
@@ -144,9 +161,11 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
       await action(controller.signal);
     } catch (reason) {
       if (!controller.signal.aborted) {
-        setError(errorText(reason));
-        if (reason instanceof ApiError && typeof reason.details === 'object' && reason.details && 'warnings' in reason.details) {
-          const warnings = reason.details.warnings;
+        const details = reason instanceof ApiError && reason.details && typeof reason.details === 'object' ? reason.details : null;
+        const file = details && 'file' in details && typeof details.file === 'string' ? details.file : '';
+        setError(file ? `${file} · ${errorText(reason)}` : errorText(reason));
+        if (details && 'warnings' in details) {
+          const warnings = details.warnings;
           if (Array.isArray(warnings)) setErrorWarnings(warnings.filter((warning): warning is string => typeof warning === 'string'));
         }
       }
@@ -160,6 +179,7 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
 
   async function inspect(picked: string, signal: AbortSignal) {
     setPath(picked);
+    setReading('');
     setSource(null);
     setPreview(null);
     setBookConflicts({});
@@ -173,6 +193,10 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
       return;
     }
     const materials = response.source;
+    if (onStandaloneCard && materials.modules.some(module => module.key === 'card')) {
+      onStandaloneCard();
+      return;
+    }
     const available = materials.modules.filter(module => !lockedModule || module.key === lockedModule);
     if (!available.length) throw new Error(lockedModule === 'worldbooks' ? '来源中没有可导入的世界书。' :
       lockedModule === 'presets' ? '来源中没有可导入的预设。' :
@@ -186,23 +210,13 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
     setOutfitBindId(roleId ? '' : available.find(module => module.key === 'outfits')?.defaultItemId ?? '');
   }
 
-  async function pick(kind: 'directory' | 'file', signal: AbortSignal) {
-    const picker = kind === 'directory' ? window.nowadaysDesk?.chooseRoleImportDirectory : window.nowadaysDesk?.chooseRoleImportFile;
-    if (!picker) throw new Error('当前环境无法打开选择窗口。');
-    const picked = await picker(entry === 'create' || entry === 'status');
-    if (picked && !signal.aborted) await inspect(picked, signal);
-  }
-
-  async function inspectAppearanceFolder(files: File[], signal: AbortSignal) {
-    const rootFiles = files.filter(file => file.webkitRelativePath.split('/').length === 2);
-    const manifest = rootFiles.find(file => file.name === 'manifest.json') ?? rootFiles.find(file => file.name === 'outfit.json');
-    if (manifest) {
-      const directory = window.nowadaysDesk?.outfitImportDirectory?.(manifest, manifest.webkitRelativePath);
-      if (!directory) throw new Error('无法读取所选目录的位置，请输入目录路径。');
-      await inspect(directory, signal);
-    } else {
-      await onAppearanceFolder?.(files);
-    }
+  function changeSource(dropped?: File[]) {
+    if (onChooseSource) return onChooseSource(dropped, setError);
+    if (entry !== 'presets' && entry !== 'worldbooks') return;
+    void run(async signal => {
+      const picked = await pickImportPath(entry, dropped);
+      if (picked && !signal.aborted) await inspect(picked, signal);
+    });
   }
 
   async function preflight(signal: AbortSignal, resolutions = bookConflicts) {
@@ -253,13 +267,14 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
   }
 
   function toggle(module: string, id: string, checked: boolean) {
+    const key = itemKey(module, id);
+    if (readable.has(module)) setReading(previous => checked ? key : previous === key ? '' : previous);
     if (module === 'card') setCardEdits({});
     setSelected(previous => {
       const next = new Set(previous);
       if (module === 'card' && checked) {
         for (const card of modules.find(group => group.key === 'card')?.items ?? []) next.delete(itemKey('card', card.id));
       }
-      const key = itemKey(module, id);
       if (checked) next.add(key);
       else next.delete(key);
       return next;
@@ -278,12 +293,36 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
   const conflictsReady = preview?.bookConflicts.every(item => Boolean(bookConflicts[item.id]));
   const canAddToDraft = Boolean(onAddToDraft && preview?.draftBookEdits && !preview.bookConflicts.length);
 
-  const titles: Record<Entry, string> = { create: '从材料创建角色', status: '导入角色包', worldbooks: '导入世界书', presets: '导入预设', outfits: '导入服饰' };
-  return <Modal open title={titles[entry]}
+  const titles: Record<Entry, string> = { create: '从材料创建角色', status: '导入角色', worldbooks: '导入世界书', presets: '导入预设', outfits: '导入服饰' };
+  // 单文件先辨别角色卡、模块和完整迁移，避免连续弹出两个窗口。
+  const resolvingFile = Boolean(onStandaloneCard && !source && !error);
+  const origin = <section className="role-transfer-file-actions role-import-source-bar" aria-label="材料来源">
+    <strong className="role-import-source" title={path}>{showReader && <span>来源 · </span>}{path.split(/[\\/]/).filter(Boolean).at(-1)}</strong>
+    <Button size="sm" disabled={busy} icon="folder" title="选择或拖入文件、文件夹"
+      {...fileDropProps(changeSource, busy)} onClick={() => changeSource()}>更换来源</Button>
+  </section>;
+  const nameField = target.kind === 'new' && <Field label="名字">
+    <Input value={definition.displayName} maxLength={200} disabled={busy}
+      onChange={event => editDefinition('displayName', event.target.value)}/>
+  </Field>;
+  const profile = <Field label={cardDefinition ? '角色设定摘要' : '角色设定'}
+    hint={cardDefinition ? '编辑摘要不会改动各阶段正文。' : undefined}>
+    <Textarea value={definition.profile ?? ''} rows={4} disabled={busy}
+      onChange={event => editDefinition('profile', event.target.value)}/>
+  </Field>;
+  const feedback = <ImportFeedback error={error} warnings={errorWarnings} hint={busy && !source ? '正在读取材料…'
+    : preview ? '请核对待导入内容，确认后才会写入。'
+    : cardDefinition && target.kind === 'new' && !definition.profile?.trim() ? '请展开「编辑设定摘要」填写摘要。'
+    : openItem && !selected.has(activeKey) ? `已选 ${selection.length} 项。当前仅预览「${openItem.label}」，勾选后才会导入。`
+    : selectedCard && openItem?.module === 'card' ? `已选 ${selection.length} 项，将导入整张角色卡。浏览阶段不影响起始阶段。`
+    : source ? `已选 ${selection.length} 项。${showReader ? '点击名称查看内容，勾选后导入。' : '预览后再确认导入。'}` : undefined}/>;
+  return <Modal open={!resolvingFile} title={titles[entry]} headerExtra={showReader && !preview ? origin : undefined}
     description={role?.displayName || (lockedModule === 'worldbooks' ? '当前角色的世界书' : lockedModule === 'presets' ? '当前角色的预设' :
-      lockedModule === 'outfits' ? '选择材料包、独立服饰目录或立绘与表情文件夹。单张图片可在对应服饰内上传。' : undefined)}
-    className="role-transfer-modal role-module-export" closeDisabled={busy} onClose={onClose}>
-    <div className="role-transfer-body">
+      lockedModule === 'outfits' ? '只导入当前角色的服饰' : undefined)}
+    headerClassName="role-import-header" className={`role-transfer-modal role-transfer-import role-module-import${showReader ? ' role-import-with-reader' : ''}`}
+    closeDisabled={busy} onClose={onClose}>
+    <div className="role-transfer-body" data-autofocus tabIndex={-1}
+      {...fileDropProps(changeSource, busy || Boolean(preview))}>
       {preview ? <section className="role-transfer-section">
         <h3 ref={previewHeading} tabIndex={-1}>导入预览</h3>
         <strong>{target.kind === 'new' ? `新角色 · ${preview.createDefinition?.displayName ?? definition.displayName}` : preview.targetDisplayName || role?.displayName}</strong>
@@ -293,7 +332,8 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
             '目标角色已停止活动。' : '确认时会先停止该角色的活动。'}导入后可在角色状态页恢复活动。</p>}
         <ul className="role-export-tree" aria-label="待导入内容">
           {preview.items.map(item => <li key={itemKey(item.module, item.id)}>
-            {modules.find(module => module.key === item.module)?.label ?? item.module} · {item.label}
+            {modules.find(module => module.key === item.module)?.label ?? item.module} · {readable.has(item.module) ?
+              readButton(item.module, item.id, item.label) : item.label}
             {item.module === 'presets' && item.id === presetBindId ? '（当前角色使用）' : item.module === 'presets' ? '（加入模板库）' : ''}
             {item.module === 'outfits' && item.id === outfitBindId && '（设为当前服装）'}
             {(preview.previewId || canAddToDraft) && item.module === 'worldbooks' && bookConflicts[item.id] && `（${bookChoiceLabel[bookConflicts[item.id]]}）`}
@@ -303,7 +343,6 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
             </details>}
           </li>)}
         </ul>
-        {preview.stageCardSet && <StageCardPreview card={preview.stageCardSet}/>}
         {!preview.previewId && preview.bookConflicts.map(item => <Field key={item.id} label={`同名世界书 · ${item.name}`}>
           <Select value={bookConflicts[item.id] ?? ''} disabled={busy} onChange={event => {
             const value = event.target.value as ConflictChoice;
@@ -314,38 +353,8 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
           </Select>
         </Field>)}
       </section> : <>
-        <section className="role-transfer-section">
-          {!directoryPicker && <Field label="来源路径">
-            <Input value={path} disabled={busy} onChange={event => {
-              setPath(event.target.value);
-              setSource(null);
-              setError('');
-              setErrorWarnings([]);
-            }} onKeyDown={event => {
-              if (event.key !== 'Enter' || event.nativeEvent.isComposing || !path.trim()) return;
-              event.preventDefault();
-              void run(signal => inspect(path.trim(), signal));
-            }}/>
-          </Field>}
-          {directoryPicker && busy && !source && <p role="status">正在读取材料…</p>}
-          <div className="role-transfer-file-actions">
-            {onAppearanceFolder ? <>
-              <input ref={appearanceFolder} type="file" multiple {...{ webkitdirectory: '' }} className="nd-visually-hidden"
-                tabIndex={-1} onChange={event => {
-                  const files = Array.from(event.currentTarget.files ?? []);
-                  event.currentTarget.value = '';
-                  if (files.length) void run(signal => inspectAppearanceFolder(files, signal));
-                }}/>
-              <Button size="sm" disabled={busy} onClick={() => appearanceFolder.current?.click()}>选择目录</Button>
-            </> : window.nowadaysDesk?.chooseRoleImportDirectory && <Button size="sm" disabled={busy}
-              onClick={() => void run(signal => pick('directory', signal))}>{directoryPicker && path ? '更换目录' : '选择目录'}</Button>}
-            {entry !== 'outfits' && !directoryEntry && window.nowadaysDesk?.chooseRoleImportFile && <Button size="sm" disabled={busy}
-              onClick={() => void run(signal => pick('file', signal))}>选择文件</Button>}
-            {!directoryPicker && path.trim() && !source && <Button size="sm" disabled={busy}
-              onClick={() => void run(signal => inspect(path.trim(), signal))}>读取来源</Button>}
-          </div>
-        </section>
-        {source && <section className="role-transfer-section">
+        {!showReader && origin}
+        {source && <section className="role-import-choices">
           {entry === 'status' && <Field label="导入目标">
             <Select value={roleId} disabled={busy} onChange={event => {
               setRoleId(event.target.value);
@@ -357,16 +366,22 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
               {roles.map(item => <option key={item.roleId} value={item.roleId}>{item.displayName}</option>)}
             </Select>
           </Field>}
-          {modules.map(module => <fieldset key={module.key} className="role-transfer-section role-export-modules"
-            disabled={busy || Boolean(roleId && experiences.has(module.key))} aria-label={module.label}>
-            <legend>{module.label}</legend>
-            {module.items.map(item => <label key={item.id}>
-              <Checkbox checked={selection.some(chosen => chosen.module === module.key && chosen.id === item.id)}
-                onChange={event => toggle(module.key, item.id, event.target.checked)}/>
-              {item.label}
-            </label>)}
-            {roleId && experiences.has(module.key) && <small>仅在创建新角色时可导入</small>}
-          </fieldset>)}
+          {showReader && nameField}
+          <div className="role-import-modules">
+            {modules.map(module => <fieldset key={module.key} className="role-transfer-section role-export-modules"
+              disabled={busy || Boolean(roleId && experiences.has(module.key))} aria-label={module.label}>
+              <legend>{module.label}</legend>
+              {module.items.map(item => {
+                const checkbox = <Checkbox aria-label={`导入${item.label}`}
+                  checked={selection.some(chosen => chosen.module === module.key && chosen.id === item.id)}
+                  onChange={event => toggle(module.key, item.id, event.target.checked)}/>;
+                return readable.has(module.key)
+                  ? <div key={item.id} className="role-import-item">{checkbox}{readButton(module.key, item.id, item.label)}</div>
+                  : <label key={item.id}>{checkbox}{item.label}</label>;
+              })}
+              {roleId && experiences.has(module.key) && <small>仅在创建新角色时可导入</small>}
+            </fieldset>)}
+          </div>
           {presetItems.length > 0 && <Field label="角色使用的预设">
             <Select value={presetBindId} disabled={busy} onChange={event => setPresetBindId(event.target.value)}>
               <option value="">只加入模板库</option>
@@ -380,21 +395,26 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
             </Select>
           </Field>}
           {target.kind === 'new' && <>
-            <Field label="名字"><Input value={definition.displayName} maxLength={200} disabled={busy}
-              onChange={event => editDefinition('displayName', event.target.value)}/></Field>
-            <Field label="角色设定"><Textarea value={definition.profile ?? ''} rows={4} disabled={busy}
-              onChange={event => editDefinition('profile', event.target.value)}/></Field>
+            {!showReader && nameField}
+            {cardDefinition
+              ? <Disclosure title="编辑设定摘要" defaultOpen={Boolean(manualDefinition.profile?.trim())}>{profile}</Disclosure>
+              : profile}
           </>}
         </section>}
       </>}
-      {error && <p className="role-transfer-error" role="alert">{error}</p>}
-      {errorWarnings.length > 0 && <details>
-        <summary>查看导入处理明细（{errorWarnings.length} 项）</summary>
-        <ul>{errorWarnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>
-      </details>}
+      {showReader && <div className="role-import-reader">
+        {!openItem ? <p className="role-transfer-notice">点击材料名称查看内容，勾选需要导入的材料。一次可导入一张角色卡。</p>
+          : openItem.module === 'card'
+            ? <ImportStageReader key={itemKey(path, activeKey)} path={path} id={openItem.id}
+              card={preview ? preview.stageCardSet : source?.stageCardSet}/>
+            : <MaterialPreview key={itemKey(path, activeKey)} source={path} entry={entry} roleId={role?.roleId}
+              module={openItem.module} id={openItem.id}/>}
+      </div>}
     </div>
+    {!showReader && feedback}
     <footer className="ui-dialog-actions">
-      {preview && <Button variant="ghost" disabled={busy} onClick={() => { setPreview(null); setError(''); }}>返回</Button>}
+      {showReader && feedback}
+      {preview && <Button variant="ghost" disabled={busy} onClick={() => { setPreview(null); setError(''); setErrorWarnings([]); }}>返回</Button>}
       <Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button>
       {preview && canAddToDraft && <Button variant={draftBookIndex ? 'primary' : 'ghost'} disabled={busy} onClick={() => {
         onAddToDraft?.(preview);
@@ -407,4 +427,33 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
         onClick={() => void run(preflight)}>{preview ? '更新预览' : '预览导入'}</Button>}
     </footer>
   </Modal>;
+}
+
+/** 单卡直接显示识别结果。多卡目录只请求当前卡，切卡后不复用前一张卡的正文或选择。 */
+function ImportStageReader({ path, id, card }: { path: string; id: string; card?: NowadaysStageCardSet }) {
+  const [loaded, setLoaded] = useState<NowadaysStageCardSet>();
+  const [error, setError] = useState('');
+  const [retry, setRetry] = useState(0);
+  const current = card ?? loaded;
+  useEffect(() => {
+    if (current) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void api<{ preview: { stageCardSet: NowadaysStageCardSet } }>(`${endpoint}/card-preview`, {
+      method: 'POST', signal, body: { source: path, id },
+    }).then(result => {
+      if (!signal.aborted) setLoaded(result.preview.stageCardSet);
+    }).catch(reason => {
+      if (!signal.aborted) setError(errorText(reason));
+    });
+    return () => controller.abort();
+  }, [current, path, id, retry]);
+
+  return <AsyncBoundary hasData={Boolean(current)} loading={!current && !error} error={current ? undefined : error}
+    loadingText="正在读取阶段内容…" errorPrefix="无法读取角色卡" onRetry={() => {
+      setError('');
+      setRetry(attempt => attempt + 1);
+    }}>
+    {current && <StageCardPreview card={current} reader/>}
+  </AsyncBoundary>;
 }

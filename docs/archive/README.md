@@ -203,5 +203,5 @@
 
 ## 09-role-runtime-and-transfer
 
-- 原 401 · [新角色首次思考、网页阅读与单角色迁移，含 DL-243～245 材料交换、局部导入及角色配置标签](./09-role-runtime-and-transfer/role-runtime-and-transfer.md)
+- 原 401 · [新角色首次思考、网页阅读与单角色迁移，含 DL-243～245 材料交换、局部导入及角色配置标签](./09-role-runtime-and-transfer/role-runtime-and-transfer.md) · [导入入口与条件字段](./09-role-runtime-and-transfer/role-runtime-and-transfer.md#92-导入入口与条件字段)
 - 原 402 · [长期对话、世界书与角色表现联调](./09-role-runtime-and-transfer/long-dialogue-quality.md)

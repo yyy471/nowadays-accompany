@@ -3,6 +3,7 @@ import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/pr
 import { existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
+import { buildPicker } from '../electron/import-picker.cjs';
 import { backendDir, desktopDir, localNode24Exe, repoRoot } from '../../../scripts/repo-paths.mjs';
 
 const hash = '1c331340fa6cac5e4294725959070a143fa0507195a78ad77eed7943f719aac9';
@@ -46,6 +47,7 @@ if (existsSync(path.join(backendDir, 'node_modules'))) {
 }
 await rm(stage, { recursive: true, force: true });
 await mkdir(path.join(stage, 'node-runtime'), { recursive: true });
+await buildPicker(stage);
 await cp(localNode24Exe, path.join(stage, 'node-runtime', 'node.exe'));
 await cp(license, path.join(stage, 'node-runtime', 'LICENSE'));
 await cp(path.join(backendDir, 'assets', 'presets'), path.join(stage, 'preset-assets'), { recursive: true });

@@ -7,7 +7,7 @@ const { backendDir } = require('./paths.cjs');
 const { until } = require('./live-desktop.cjs');
 const { button, element, sheet, configControls } = require('./config-page-controls.cjs');
 
-async function verifyOutfitImports(window, ev) {
+async function verifyOutfitImports(window, ev, directoryChoices) {
   const { click, tab } = configControls(ev, until);
   const dialog = '.ui-modal-panel[aria-modal="true"]:not([inert])';
   const roleId = process.env.MODULE_EXPORT_ROLE;
@@ -41,16 +41,17 @@ async function verifyOutfitImports(window, ev) {
       assert.ok(nodeId, selector);
       await cmd('DOM.setFileInputFiles', { nodeId, files });
     };
+    await cmd('Page.setInterceptFileChooserDialog', { enabled: true });
     const add = async directory => {
+      directoryChoices.push(directory);
       await click(element('.nd-appearance .config-outfit-new'));
-      const folderInput = dialog + ' input[webkitdirectory]';
-      await until(() => ev(`!!${element(folderInput)}`), '服饰目录选择器');
-      await setFiles(folderInput, [directory]);
+      await until(() => !directoryChoices.length, '外观使用统一选择器');
     };
 
     await tab('外观');
-    for (const [directory, name] of [[sample, '日常常服'], [independent, '独立服饰']]) {
+    for (const [directory, name] of [[sample, '日常常服'], [path.join(independent, 'outfit.json'), '独立服饰']]) {
       await add(directory);
+      await until(() => ev(`document.querySelector('${dialog} .role-material-preview img')?.naturalWidth > 0`), '服饰缩略图');
       await click(button('预览导入', dialog));
       const preview = await until(() => ev(`document.querySelector('${dialog} [aria-label="待导入内容"]')?.innerText`), '服饰导入预览');
       assert.ok(preview.includes(name));

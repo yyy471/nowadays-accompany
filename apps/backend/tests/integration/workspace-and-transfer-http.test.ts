@@ -99,6 +99,7 @@ test("DL-243 同包按项导入、新建时恢复经历、确认去重与再次�
   };
   const context = { source, entry: "create" };
   const inspect = ok(await endpoint("inspect", context)).source as {
+    stageCardSet?: { stages: unknown[]; greetings: unknown[] };
     modules: Array<{ key: string; items: Array<{ id: string; defaultSelected: boolean }> }>;
   };
   const selection = inspect.modules.flatMap(m => m.items.map(i => ({ module: m.key, id: i.id })));
@@ -115,6 +116,7 @@ test("DL-243 同包按项导入、新建时恢复经历、确认去重与再次�
   };
   assert.ok(previewId);
   const sourceCard = json(source, "card/card.json");
+  assert.deepEqual(inspect.stageCardSet, stageCardSet);
   assert.deepEqual(stageCardSet.stages, sourceCard.stages);
   assert.deepEqual(stageCardSet.greetings, sourceCard.greetings);
   assert.deepEqual((await api(base, "GET", "/v1/roles")).body, rolesBefore);
@@ -390,6 +392,7 @@ test("普通目录按入口区分阶段卡、酒馆内嵌书、散装世界书�
   const input = { source, entry: "create" };
   const inspected = catalog(await route("inspect", input));
   assert.equal(inspected.createDefinition, undefined);
+  assert.ok(!("stageCardSet" in inspected), "多卡目录在选中前不下发阶段正文");
   const cards = inspected.modules.find(module => module.key === "card")!.items;
   assert.equal(cards.length, 6);
   const card = cards.find(item => item.createDefinition?.displayName === "云岚")!;
@@ -397,6 +400,17 @@ test("普通目录按入口区分阶段卡、酒馆内嵌书、散装世界书�
   assert.equal(embedded?.defaultSelected, false);
   assert.ok(cards.every(item => item.defaultSelected === false));
 
+  const detail = (module: string, id: string) => route("item-preview", { ...input, module, id });
+  const book = await detail("worldbooks", embedded!.id);
+  assert.equal(book.status, 200, JSON.stringify(book.body));
+  assert.match(JSON.stringify(book.body.preview), /雨落在瓦上/);
+  assert.doesNotMatch(JSON.stringify(book.body.preview), /"id"|stageCardSet|data:image|晴空/);
+  const template = inspected.modules.find(module => module.key === "presets")!.items[0]!;
+  const presetDetail = await detail("presets", template.id);
+  assert.equal(presetDetail.status, 200, JSON.stringify(presetDetail.body));
+  assert.match(JSON.stringify(presetDetail.body.preview), /书桌的位置/);
+  assert.equal((await detail("worldbooks", template.id)).status, 400);
+  assert.equal((await detail("memory", "memory")).status, 400);
   const inspectPreview = await route("card-preview", { source, id: card.id });
   assert.equal(inspectPreview.status, 200, JSON.stringify(inspectPreview.body));
   const parsed = inspectPreview.body.preview as { stageCardSet: { name: string; stages: { profile: string }[] }; worldbooks: unknown[] };

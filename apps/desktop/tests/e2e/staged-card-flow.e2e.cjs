@@ -12,9 +12,10 @@ const assert = require('node:assert/strict');
 const zlib = require('node:zlib');
 const { resolveElectronExecutable } = require('../helpers/electron-executable.cjs');
 const { button, configControls, editor, element, setValue } = require('../helpers/config-page-controls.cjs');
-const { repoRoot: root, desktopDir, backendDir } = require('../helpers/paths.cjs');
+const { repoRoot: root, backendDir } = require('../helpers/paths.cjs');
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'nowadays-staged-e2e-'));
+const choiceFile = path.join(temp, 'import-choice.json');
 const emptyPresets = path.join(temp, 'presets');
 fs.mkdirSync(emptyPresets, { recursive: true });
 const stage1Path = path.join(temp, 'stage1.md');
@@ -204,9 +205,9 @@ async function run() {
   }));
   const resourceId = modelRes.resourceId;
 
-  const env = { ...process.env, NOWADAYS_BACKEND_URL: base, NOWADAYS_APP_ROOT: path.join(temp, 'desktop'), NOWADAYS_HOST_TOKEN: hostToken, NOWADAYS_SKIP_ROLE_PICKER: '1' };
+  const env = { ...process.env, NOWADAYS_TEST_IMPORT_CHOICE: choiceFile, NOWADAYS_BACKEND_URL: base, NOWADAYS_APP_ROOT: path.join(temp, 'desktop'), NOWADAYS_HOST_TOKEN: hostToken, NOWADAYS_SKIP_ROLE_PICKER: '1' };
   delete env.ELECTRON_RUN_AS_NODE;
-  electron = spawn(resolveElectronExecutable({ repoRoot: root }), ['--no-sandbox', '--remote-debugging-port=0', `--user-data-dir=${path.join(temp, 'profile')}`, desktopDir], { env, windowsHide: true });
+  electron = spawn(resolveElectronExecutable({ repoRoot: root }), ['--no-sandbox', '--remote-debugging-port=0', `--user-data-dir=${path.join(temp, 'profile')}`, path.join(__dirname, '../helpers/import-picker-main.cjs')], { env, windowsHide: true });
   electron.stdout.on('data', d => electronLog += d);
   electron.stderr.on('data', d => electronLog += d);
   const debugPort = await until(() => /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)/.exec(electronLog)?.[1], 'cdp-port');
@@ -224,22 +225,63 @@ async function run() {
     }
   };
   await cmd('Runtime.enable');
+  await cmd('Page.enable');
+  const chooseFiles = async (trigger, files) => {
+    await until(() => ev(`!!${trigger} && !(${trigger}).disabled`), '可选择角色来源');
+    assert.equal(await ev("!!document.querySelector('.role-card-import-modal, .role-module-import')"), false);
+    fs.writeFileSync(choiceFile, JSON.stringify(files));
+    await cmd('Runtime.evaluate', { expression: `(${trigger}).focus(); (${trigger}).click()`, userGesture: true });
+    await until(() => !fs.existsSync(choiceFile), '打开原生材料选择器');
+  };
   await cmd('Emulation.setFocusEmulationEnabled', { enabled: true });
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
 
-  // 1. 进入设置 -> 角色 -> 点击「导入角色卡」上传两份阶段卡 Markdown + AI 整理前后对比与撤销
+  // 1. 进入设置 -> 角色 -> 点击「导入角色」上传两份阶段卡 Markdown + AI 整理前后对比与撤销
   await until(() => ev("!!document.querySelector('.ui-menu-trigger')"), 'menu-trigger');
   await ev("document.querySelector('.ui-menu-trigger').click()");
   await until(() => ev("[...document.querySelectorAll('.ui-menu-item')].some(x=>x.textContent.includes('设置'))"), 'menu-settings');
   await ev("[...document.querySelectorAll('.ui-menu-item')].find(x=>x.textContent.includes('设置')).click()");
   await tab('角色');
-  await until(() => ev(`!!${button('导入角色卡')}`), 'import-card-btn');
-  await click(button('导入角色卡'));
-  await until(() => ev("!!document.querySelector('.role-card-import-modal')"), 'import-modal');
+  const importButton = button('导入角色', '.config-status-page');
+  const dismissImport = async () => {
+    await cmd('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await cmd('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await until(() => ev(`!document.querySelector('.role-transfer-import') && document.activeElement === ${importButton}`), '退出导入后焦点回到唯一入口');
+  };
+  const before = await request('/v1/roles');
+  await chooseFiles(importButton, []);
+  assert.equal(await ev("!!document.querySelector('.role-transfer-import')"), false);
+  const invalidFile = path.join(temp, 'invalid.json');
+  fs.writeFileSync(invalidFile, '{invalid');
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 720, height: 540, deviceScaleFactor: 1, mobile: false });
+  await chooseFiles(importButton, [invalidFile]);
+  await until(() => ev("document.querySelector('.role-import-feedback [role=alert]')?.innerText.includes('JSON')"), 'JSON 错误由导入窗口提示');
+  await until(() => ev("document.querySelector('.role-transfer-import')?.contains(document.activeElement)"), '焦点在导入窗口中');
+  assert.equal(await ev("!!document.querySelector('.role-transfer-import input:not([type=file])')"), false);
+  await dismissImport();
 
-  const doc = await cmd('DOM.getDocument');
-  const fileNode = await cmd('DOM.querySelector', { nodeId: doc.root.nodeId, selector: '.role-card-import-modal input[type="file"]' });
-  await cmd('DOM.setFileInputFiles', { nodeId: fileNode.nodeId, files: [stage1Path, stage2Path, stage2AlternatePath] });
+  const broken = path.join(temp, 'broken');
+  fs.mkdirSync(broken);
+  fs.writeFileSync(path.join(broken, 'manifest.json'), '{broken');
+  fs.copyFileSync(stage1Path, path.join(broken, 'stage1.md'));
+  await chooseFiles(importButton, [path.join(broken, 'manifest.json')]);
+  await until(() => ev("document.querySelector('.role-import-feedback [role=alert]')?.innerText.includes('manifest.json')"), '坏清单标出出错文件');
+  assert.equal(await ev("!!document.querySelector('.role-module-import fieldset')"), false, '坏清单不降级扫描散件');
+  await dismissImport();
+
+  const sample = path.join(backendDir, 'examples/role-materials/nowadays-files');
+  await chooseFiles(importButton, [path.join(sample, 'manifest.json')]);
+  await until(() => ev("document.querySelectorAll('.role-module-import fieldset').length >= 4"), '根清单按整包自动读取');
+  assert.equal(await ev("document.querySelector('.role-module-import .ui-dialog-actions').getBoundingClientRect().bottom <= innerHeight"), true);
+  await dismissImport();
+  await chooseFiles(importButton, [path.join(sample, 'card/card.json')]);
+  await until(() => ev("document.querySelector('.role-card-import-modal')?.innerText.includes('Nowadays 多阶段 JSON')"), '单张 JSON 自动进入角色卡预览');
+  await click(button('选择导入目标', '.role-card-import-modal'));
+  await until(() => ev("!!document.querySelector('.role-module-import select')"), '单卡仍可选择已有角色');
+  await dismissImport();
+  assert.deepEqual(await request('/v1/roles'), before, '选择、识别和取消没有写入角色');
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  await chooseFiles(importButton, [stage1Path, stage2Path, stage2AlternatePath]);
   await until(() => ev("document.querySelector('.role-card-import-modal [role=alert]')?.innerText.includes('stage2_fix.md')"), 'duplicate-stage-id-error');
   await click("document.querySelector('.role-card-import-modal button[aria-label=\"移除 stage2_fix.md\"]')");
   await until(() => ev("document.querySelector('.role-card-import-modal')?.innerText.includes('共 2 个阶段')"), 'preview-2-stages');
@@ -264,13 +306,18 @@ async function run() {
   await until(() => ev("!document.querySelector('.role-card-import-modal')"), 'modal-closed');
   const createdRole = await until(async () => (await request('/v1/roles')).items.find(r => r.displayName === '林栖'), 'role-created');
 
+  const transfer = path.join(temp, 'transfer.json');
+  await request('/v1/roles/' + createdRole.roleId + '/transfer/export', jsonReq({ file: transfer }));
+  await chooseFiles(importButton, [transfer]);
+  await until(() => ev("document.querySelector('.role-transfer-import')?.innerText.includes('预检结果')"), '迁移 JSON 自动预检');
+  assert.equal(await ev("!!document.querySelector('.role-transfer-import input[type=text]')"), false);
+  await dismissImport();
+
   // 1b. 同页导入 PNG 角色卡（含立绘与内嵌世界书）：验证缩略图、世界书勾选与落库结果
-  await click(button('导入角色卡'));
-  await until(() => ev("!!document.querySelector('.role-card-import-modal')"), 'png-import-modal');
-  const docPng = await cmd('DOM.getDocument');
-  const fileNodePng = await cmd('DOM.querySelector', { nodeId: docPng.root.nodeId, selector: '.role-card-import-modal input[type="file"]' });
-  await cmd('DOM.setFileInputFiles', { nodeId: fileNodePng.nodeId, files: [detectivePngPath] });
+  await chooseFiles(importButton, [detectivePngPath]);
   await until(() => ev("!!document.querySelector('.role-card-portrait-thumb') && document.querySelector('.role-card-import-modal')?.innerText.includes('共 2 条条目')"), 'png-preview-ready');
+  await click(button('查看「雾都档案」', '.role-card-import-modal'));
+  await until(() => ev("document.querySelector('.role-card-import-modal .role-material-preview')?.innerText.includes('雾都钟楼每逢午夜鸣响三声')"), '单张卡也可阅读内嵌书');
   await click(button('确认创建角色', '.role-card-import-modal'));
   await until(() => ev("!document.querySelector('.role-card-import-modal')"), 'png-modal-closed');
   const detectiveRole = await until(async () => (await request('/v1/roles')).items.find(r => r.displayName === '绯月侦探'), 'detective-role-created');
@@ -406,11 +453,7 @@ async function run() {
   await ev("[...document.querySelectorAll('.ui-menu-item')].find(x=>x.textContent.includes('角色配置')).click()");
   await until(() => ev("!!document.querySelector('.config-role-switch')"), 'role-config-loaded-2');
   await pickRole(createdRole.roleId);
-  await click(button('导入替换角色卡', editor));
-  await until(() => ev("!!document.querySelector('.role-card-import-modal')"), 'reimport-modal-open');
-  const docReimport = await cmd('DOM.getDocument');
-  const fileNodeReimport = await cmd('DOM.querySelector', { nodeId: docReimport.root.nodeId, selector: '.role-card-import-modal input[type="file"]' });
-  await cmd('DOM.setFileInputFiles', { nodeId: fileNodeReimport.nodeId, files: [stage1Path] });
+  await chooseFiles(button('导入替换角色卡', editor), [stage1Path]);
   await until(() => ev("document.querySelector('.role-card-import-modal')?.innerText.includes('共 1 个阶段')"), 'reimport-preview-ready');
   await click(button('确认替换角色卡', '.role-card-import-modal'));
   await until(() => ev("!document.querySelector('.role-card-import-modal')"), 'reimport-modal-closed');
@@ -428,11 +471,7 @@ async function run() {
   const beforeOutfits = await request(roleRoute + '/appearance/outfits');
   const appendModal = '.role-card-import-modal';
   const chooseDetective = async () => {
-    await click(button('添加阶段', editor));
-    await until(() => ev(`!!document.querySelector('${appendModal} input[type=file]')`), '打开阶段追加');
-    const { root } = await cmd('DOM.getDocument');
-    const { nodeId } = await cmd('DOM.querySelector', { nodeId: root.nodeId, selector: appendModal + ' input[type=file]' });
-    await cmd('DOM.setFileInputFiles', { nodeId, files: [detectivePngPath] });
+    await chooseFiles(button('添加阶段', editor), [detectivePngPath]);
     await until(() => ev(`!!document.querySelector('${appendModal} fieldset input[type=checkbox]')`), '单张酒馆卡的阶段候选');
   };
   await chooseDetective();

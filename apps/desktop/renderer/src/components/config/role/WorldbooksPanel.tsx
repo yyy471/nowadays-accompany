@@ -2,10 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { api, ApiError } from '../../../api';
 import { errorText } from '../../../lib/error-text';
-import { announceLive, Button, ControlButton, Field, Icon, Input, Modal, SearchInput, Select, Switch, Textarea, useConfirm } from '../../../ui';
+import { announceLive, Button, ControlButton, Field, Icon, Input, Modal, SearchInput, Select, Switch, Textarea, useConfirm, fileDropProps } from '../../../ui';
 import type { ConfigDraftState } from '../../config-draft';
 import { MediaStateRow, RoleSaveActions } from '../MediaSheet';
-import { RoleModuleImportModal, useMaterialImportDirectory, type WorldbookImportPreview } from '../RoleModuleImportModal';
+import { RoleModuleImportModal, useMaterialImportSource, type WorldbookImportPreview } from '../RoleModuleImportModal';
 import {
   filterWorldbookEntries,
   PLACE_CATEGORY_LABELS,
@@ -100,7 +100,7 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
   const [entryModal, setEntryModal] = useState<EntryModalState | null>(null);
   const [conflict, setConflict] = useState(false);
   const [busy, setBusy] = useState(false);
-  const { importSource, choosingDirectory, chooseDirectory, closeImport } = useMaterialImportDirectory(active, setWriteError);
+  const { importSource, choosingSource, chooseSource, closeImport } = useMaterialImportSource(active, 'worldbooks');
   // DL-205：显式提交后才在具体字段内标错；底栏只留通用汇总。
   const [showErrors, setShowErrors] = useState(false);
   const saving = useRef(false);
@@ -157,7 +157,7 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
     }
     return changed + previous.size;
   }, [draft, saved]);
-  preserveDraft.current = count > 0 || busy || choosingDirectory;
+  preserveDraft.current = count > 0 || busy || choosingSource;
 
   const cancelDraft = async () => {
     if (!count || await confirm({
@@ -167,8 +167,8 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
   };
 
   useEffect(() => {
-    onDraftChange({ dirty: count > 0, count, busy: busy || choosingDirectory, discard });
-  }, [count, busy, choosingDirectory, discard, onDraftChange]);
+    onDraftChange({ dirty: count > 0, count, busy: busy || choosingSource, discard });
+  }, [count, busy, choosingSource, discard, onDraftChange]);
 
   const issues = useMemo(() => worldbookIssues(draft), [draft]);
   const fieldError = (targetBookId: string, targetEntryId: string | null, field: WorldbookField) =>
@@ -582,11 +582,11 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
   if (!active) return null;
   const footer = document.getElementById('config-leaf-actions');
 
-  return <div className="config-worldbook-page">
+  return <div className="config-worldbook-page" {...fileDropProps(chooseSource, busy || conflict)}>
     <header className="config-sec-head">
       <h2 tabIndex={-1}>世界书</h2>
       {saved && <>
-        <Button size="sm" disabled={busy || conflict} onClick={() => void chooseDirectory()}>导入世界书</Button>
+        <Button size="sm" disabled={busy || conflict} icon="folder" title="选择或拖入文件、文件夹" onClick={() => void chooseSource()}>导入世界书</Button>
         <Button size="sm" disabled={busy || draft.length >= WORLDBOOK_BOOKS_MAX} onClick={addBook}>新建世界书</Button>
       </>}
     </header>

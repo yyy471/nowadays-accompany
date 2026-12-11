@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import {
-  AsyncBoundary, Button, Checkbox, Disclosure, DropdownMenu, EditableCombobox,
+  AsyncBoundary, Button, Checkbox, fileDropProps, Disclosure, DropdownMenu, EditableCombobox,
   EditorGroup, Empty, Field, GroupedEditorLayout, IconButton, Input, ListDetailLayout, Modal,
   ReadingArea, SearchInput, Select, SettingRow, Switch, Textarea, useConfirm
 } from '../ui';
@@ -176,6 +176,11 @@ export function FeedbackSample() {
         <footer className="ui-dialog-actions"><Button onClick={() => setOpen(false)}>关闭详情</Button></footer>
       </Modal>
     </EditorGroup>
+    <EditorGroup title="文件拖放" description="将本机文件或文件夹拖到按钮上。样例仅读取名称，不写入数据。">
+      <Button {...fileDropProps(files => setNotice(files.map(file => file.name).join('、')))}
+        onClick={() => setNotice('桌面应用在此处打开系统选择器。')}>导入材料</Button>
+      <span role="status">{notice}</span>
+    </EditorGroup>
     <EditorGroup title="读取状态" description="AsyncBoundary 承接读取进度、无结果、错误和重试。">
       <div className="lab-actions">
         <Button variant="ghost" onClick={() => read('data')}>模拟读取成功</Button>
@@ -203,7 +208,7 @@ export function ListDetailSample() {
 
   return <>
     <ListDetailLayout className="lab-paper lab-fixed-pane" listTitle="索引清单"
-      listTools={<SearchInput label="搜索条目" value={search} onChange={event => setSearch(event.target.value)} placeholder="搜索条目编号" />}
+      listTools={<SearchInput label="搜索条目" clear={{ label: '清除搜索', onClear: () => setSearch('') }} value={search} onChange={event => setSearch(event.target.value)} placeholder="搜索条目编号" />}
       list={openDetail => visible.length ? <ul className="lab-records">
         {visible.map(record => <li key={record.id}><Button variant={selected?.id === record.id ? 'primary' : 'ghost'}
           aria-current={selected?.id === record.id ? 'true' : undefined} onClick={event => {

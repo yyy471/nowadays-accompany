@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ApiError } from '../../api';
-import { Button, ControlButton, Icon, StatusDot, type DotStatus } from '../../ui';
+import { Button, ControlButton, fileDropProps, Icon, StatusDot, type DotStatus } from '../../ui';
 import type { ProbeNotice } from '../model/model-picker';
 import { SheetHost } from './MediaSheet';
 import { ProbeFeedback, type ProbeFeedbackNotice } from './ProbeFeedback';
@@ -39,17 +39,18 @@ export function ServiceIndex({ kind, entries, selected, loading, onSelect, onAdd
   selected: string;
   loading: boolean;
   onSelect: (id: string) => void;
-  onAdd: (anchor: HTMLElement) => void;
+  onAdd: (anchor: HTMLElement, dropped?: File[]) => void;
 }) {
   return <div className="config-index-list" aria-busy={loading || undefined}>
     {loading ? Array.from({ length: 3 }, (_, index) => <div key={index} className="config-index-item config-skel" aria-hidden="true"><i/><i className="short"/></div>) : <>
-      {entries.map((entry, index) => <button type="button" className="config-index-item" key={entry.id} data-resource-id={entry.id} data-selected={entry.id === selected} aria-current={entry.id === selected ? 'true' : undefined} onClick={() => onSelect(entry.id)}>
+      {entries.map((entry, index) => <ControlButton className="config-index-item" key={entry.id} data-resource-id={entry.id} data-selected={entry.id === selected} aria-current={entry.id === selected ? 'true' : undefined} onClick={() => onSelect(entry.id)}>
         <small>{String(index + 1).padStart(2, '0')}</small>
         <strong title={entry.name}>{entry.name}</strong>
         <StatusDot status={entry.status[0]} label={entry.status[1]} bare/>
         <span className="config-index-sub" title={entry.subtitle}>{entry.subtitle}</span>
-      </button>)}
-      <button type="button" className="config-index-new" onClick={event => onAdd(event.currentTarget)}>＋ {serviceAction('添加', kind)}</button>
+      </ControlButton>)}
+      <ControlButton className="config-index-new" {...(kind === 'skill' && fileDropProps((files, target) => onAdd(target, files)))}
+        title={kind === 'skill' ? '选择或拖入 SKILL.md、技能文件夹' : undefined} onClick={event => onAdd(event.currentTarget)}>＋ {serviceAction('添加', kind)}</ControlButton>
     </>}
   </div>;
 }
@@ -64,7 +65,10 @@ export function ServiceIndexState({ kind, loading, error, onRetry }: {
     <header className="config-sec-head" aria-busy={loading || undefined}><h2 tabIndex={-1}>{SERVICE_NAMES[kind]}</h2></header>
     {loading ? <div aria-busy="true">{Array.from({ length: SERVICE_ROW_COUNTS[kind] }, (_, index) => <div key={index} className="config-sum config-skel" aria-hidden="true"><i/><span><i/><i className="short"/></span></div>)}</div>
       : error ? <div className="config-catalog-empty" role="alert"><StatusDot status="error" label={T35(SERVICE_NAMES[kind], error)}/><Button size="sm" onClick={onRetry}>{T35_RETRY}</Button></div>
-      : <div className="config-catalog-empty"><p>{T36.kind(SERVICE_NAMES[kind])}</p></div>}
+      : <div className="config-catalog-empty config-catalog-start">
+          <p>{T36.kind(SERVICE_NAMES[kind])}</p>
+          <small>{kind === 'skill' ? '用「添加 Skill」选择或拖入 SKILL.md 或技能文件夹。' : kind === 'mcp' ? '在左侧目录添加第一个工具。' : '在左侧目录添加第一个服务。'}</small>
+        </div>}
   </div>;
 }
 

@@ -3,7 +3,7 @@ import path from "node:path";
 import { AppError } from "../../domain/errors.js";
 import type { RoleTransferHttpServiceDeps } from "./role-transfer-service.js";
 import { ROLE_EXPORT_MODULES, type RoleExportModuleKey } from "./role-module-export-catalog.js";
-import { createDefinition, isModuleSpecificEntry, previewRoleModuleCard, readRoleModuleImportSource, type RoleModuleImportEntry, type RoleModuleImportMaterial } from "./role-module-import-source.js";
+import { createDefinition, isModuleSpecificEntry, previewMaterial, previewRoleModuleCard, readRoleModuleImportSource, type RoleModuleImportEntry, type RoleModuleImportMaterial } from "./role-module-import-source.js";
 import { RoleModuleImportApply, type RoleModuleImportOptions, type RoleModuleImportTarget } from "./role-module-import-apply.js";
 
 const PREVIEW_TTL_MS = 10 * 60_000;
@@ -133,9 +133,19 @@ export class RoleModuleImporter {
     });
     return {
       kind: "modules" as const, modules,
-      ...(source.createDefinition && (input.entry === "create" || input.entry === "status") &&
-        { createDefinition: source.createDefinition }),
+      // 单卡在识别时已完成解析，直接供导入页浏览。多卡目录只在选中后读取对应的阶段。
+      ...(source.createDefinition && !multipleCards && (input.entry === "create" || input.entry === "status") &&
+        { createDefinition: source.createDefinition, stageCardSet: source.stageCardSet }),
     };
+  }
+
+  async itemPreview(input: InspectInput & { module: "worldbooks" | "presets" | "outfits"; id: string }) {
+    this.validateEntry(input);
+    if (isModuleSpecificEntry(input.entry) && input.entry !== input.module) throw invalidSelection("请预览当前入口支持的材料");
+    const source = await this.read(input, [{ module: input.module, id: input.id }]);
+    const item = source.kind === "modules" && source.materials.find(row => row.module === input.module && row.id === input.id);
+    if (!item) throw invalidSelection("选中的材料不存在");
+    return previewMaterial(item);
   }
 
   cardPreview(source: string, id: string, forStageAppend?: boolean) {

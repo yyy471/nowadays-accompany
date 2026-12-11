@@ -7,10 +7,24 @@ import { after } from 'node:test';
 import { backendReachable } from '../src/components/shell/BackendConnection';
 import { remainingThemeTime } from '../src/ui/theme-deadline';
 
-const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' });
+const vite = await createServer({ server: { middlewareMode: true, hmr: false, ws: false, watch: null }, appType: 'custom' });
 after(() => vite.close());
 const { Button, scheduleBusySpinner } = await vite.ssrLoadModule('/src/ui/foundation.tsx');
 const { menuKeyIndex, menuPlacement } = await vite.ssrLoadModule('/src/ui/menu.tsx');
+const { SearchInput } = await vite.ssrLoadModule('/src/ui/controls.tsx');
+
+test('可清除搜索只在受控、非空且可编辑时提供独立按钮', () => {
+  const clear = { label: '清空检索', onClear: () => {} };
+  const render = (props: Record<string, unknown>) => renderToStaticMarkup(createElement(SearchInput, {
+    label: '检索', value: '片段', onChange: () => {}, clear, ...props
+  }));
+  const html = render({});
+  assert.match(html, /<input(?=[^>]*type="search")(?=[^>]*aria-label="检索")/u);
+  assert.match(html, /<button(?=[^>]*aria-label="清空检索")(?=[^>]*type="button")/u);
+  for (const props of [{ value: '' }, { clear: undefined }, { disabled: true }, { readOnly: true }, { value: undefined }]) {
+    assert.doesNotMatch(render(props), /<button/u);
+  }
+});
 
 test('菜单按真实高度选边，上开相对触发器定位，两侧保留视口边距', () => {
   assert.deepEqual(menuPlacement({ top: 465, bottom: 505 }, { top: 456, bottom: 512 }, 540, 244),

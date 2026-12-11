@@ -2,13 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
 import { errorText } from '../../lib/error-text';
 import { RolePortrait } from '../RolePortrait';
-import { Button, Field, Input, StatusDot, Textarea } from '../../ui';
+import { Button, ControlButton, fileDropProps, Field, Input, StatusDot, Textarea } from '../../ui';
 import { useSheet } from './sheet/sheet-context';
 import { useWrite } from './write-runner';
 import { Sheet } from './sheet/Sheet';
 import { RoleTransferModal } from './RoleTransferModal';
 import { RoleModuleImportModal } from './RoleModuleImportModal';
 import { RoleExportModal } from './RoleExportModal';
+import { RoleSourceButton, useRoleImport } from './RoleImportSource';
 import { RoleCardImportModal } from './RoleCardImportModal';
 import { SettingsRefresh, roleDisplayName, type Activity, type Resource } from './settings-shared';
 import { T8, T19, T20, T21, T29, T32, T37 } from './config-texts';
@@ -30,12 +31,13 @@ function RoleFooterIdentity({ role, activity, error, englishName }: { role?: Rol
 }
 
 /** 工作区级纸笺：T37 切换角色确认与「＋ 新建角色…」（规范 §7.9）。 */
-function WorkspaceSheets({ pendingSwitch, clearPendingSwitch, onSwitch, onCreated }: { pendingSwitch: { roleId: string; to: string; count: number } | null; clearPendingSwitch: () => void; onSwitch: (roleId: string) => void; onCreated: (role: RoleDetail) => Promise<void> }) {
+function WorkspaceSheets({ resources, pendingSwitch, clearPendingSwitch, onSwitch, onCreated }: { resources: Resource[]; pendingSwitch: { roleId: string; to: string; count: number } | null; clearPendingSwitch: () => void; onSwitch: (roleId: string) => void; onCreated: (role: RoleDetail) => Promise<void> }) {
   const { sheet, requestClose, closeNow, setBusy, setDirty, discardToken, closedId } = useSheet();
   const write = useWrite();
   const [name, setName] = useState('');
   const [definition, setDefinition] = useState('');
-  const [importOpen, setImportOpen] = useState(false);
+  const importing = useRoleImport('create');
+  const source = importing.current;
   const [busy, setLocalBusy] = useState(false);
   const [error, setError] = useState('');
   const [fieldErrors, setFieldErrors] = useState<{ name?: string; definition?: string }>({});
@@ -53,7 +55,7 @@ function WorkspaceSheets({ pendingSwitch, clearPendingSwitch, onSwitch, onCreate
     if (!discardToken || closedId !== 'create-role') return;
     setName('');
     setDefinition('');
-    setImportOpen(false);
+    importing.close();
     setError('');
     setFieldErrors({});
   }, [discardToken, closedId]);
@@ -100,19 +102,24 @@ function WorkspaceSheets({ pendingSwitch, clearPendingSwitch, onSwitch, onCreate
       <button type="button" disabled={busy} onClick={() => requestClose()}>{T37.cancel}</button>
       <Button disabled={busy} busy={busy} onClick={() => void create()}>创建角色</Button>
     </div> : null}>
-      {openCreate && <div className="config-sheet-groups">
+      {openCreate && <div className="config-sheet-groups" {...fileDropProps(files => void importing.chooseSource(files, setError), busy)}>
         <div className="config-grp" data-sheet-group>
           <div className="config-grp-label"><b>新角色</b></div>
           <div className="config-grp-fields">
             <Field label="名字" error={fieldErrors.name}><Input ref={nameRef} data-sheet-focus value={name} maxLength={200} disabled={busy} onChange={event => { setName(event.target.value); if (fieldErrors.name && event.target.value.trim()) setFieldErrors(previous => ({ ...previous, name: undefined })); }}/></Field>
             <Field label="角色设定" error={fieldErrors.definition}><Textarea ref={definitionRef} rows={6} value={definition} disabled={busy} onChange={event => { setDefinition(event.target.value); if (fieldErrors.definition && event.target.value.trim()) setFieldErrors(previous => ({ ...previous, definition: undefined })); }}/></Field>
-            <Button size="sm" disabled={busy} onClick={() => setImportOpen(true)}>从文件或目录导入</Button>
+            <RoleSourceButton label="导入材料" disabled={busy} onPick={importing.pick} onError={setError}/>
+            <small className="config-sheet-note">可选择或拖入角色卡、阶段文档或材料文件夹。</small>
           </div>
         </div>
       </div>}
     </Sheet>
-    {openCreate && importOpen && <RoleModuleImportModal entry="create" initialDefinition={{ displayName: name, profile: definition }}
-      onClose={() => setImportOpen(false)} onImported={async roleId => {
+    {openCreate && source?.kind === 'card' && <RoleCardImportModal source={source.source} onPick={importing.pick}
+      mode="create" resources={resources} onClose={importing.close}
+      onSuccess={({ role }) => closeNow(() => { void onCreated(role); }, '已创建角色')}/>}
+    {openCreate && source?.kind === 'materials' && <RoleModuleImportModal key={importing.version} entry="create" initialSource={source.path}
+      onChooseSource={importing.chooseSource} initialDefinition={{ displayName: name, profile: definition }}
+      onClose={importing.close} onImported={async roleId => {
         try {
           const role = await api<RoleDetail>(`/v1/roles/${encodeURIComponent(roleId)}`);
           closeNow(() => { void onCreated(role); }, '已创建角色');
@@ -130,11 +137,11 @@ function RoleStatusCards({ roles, activities, resources, voiceServices, imageSer
   const write = useWrite();
   const [pending, setPending] = useState<Record<string, 'stop' | 'resume'>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [importOpen, setImportOpen] = useState(false);
-  const [legacyFile, setLegacyFile] = useState('');
-  const [cardImportOpen, setCardImportOpen] = useState(false);
+  const importing = useRoleImport('status');
+  const source = importing.current;
   const [exportRole, setExportRole] = useState<RoleListItem | null>(null);
   const refreshActivities = () => { void onRefresh(new AbortController().signal); };
+  const afterImport = () => { void onRolesChanged(); refreshActivities(); };
   const confirmRoleCardWrite = async <T,>(roleId: string, action: () => Promise<T>): Promise<T> => {
     let response: { value: T } | undefined;
     let commitError: unknown;
@@ -172,7 +179,10 @@ function RoleStatusCards({ roles, activities, resources, voiceServices, imageSer
       finish();
     }
   };
-  return <div className="config-prose config-status-page"><header className="config-sec-head"><h2 tabIndex={-1}>角色状态</h2><Button size="sm" disabled={write.busy || write.resuming} onClick={() => setCardImportOpen(true)}>导入角色卡</Button><Button size="sm" disabled={write.busy || write.resuming} onClick={() => setImportOpen(true)}>导入角色包</Button><Button size="sm" disabled={write.busy || write.resuming} onClick={onCreate}>新建角色</Button><SettingsRefresh label="刷新状态" success="状态已刷新" disabled={write.busy || write.resuming} onRefresh={onRefresh}/></header>
+  return <div className="config-prose config-status-page" {...fileDropProps(files => void importing.chooseSource(files), write.busy || write.resuming)}><header className="config-sec-head"><div className="config-status-title"><h2 tabIndex={-1}>角色状态</h2>
+        <small>可拖入角色卡、阶段文档或文件夹</small></div>
+      <RoleSourceButton label="导入角色" disabled={write.busy || write.resuming} onPick={importing.pick}/>
+      <Button size="sm" disabled={write.busy || write.resuming} onClick={onCreate}>新建角色</Button><SettingsRefresh label="刷新状态" success="状态已刷新" disabled={write.busy || write.resuming} onRefresh={onRefresh}/></header>
     {error && <p role="alert">状态获取失败：{error}</p>}
     <div className="config-status-wall">{roles.map(role => {
       const activity = activities.find(item => item.roleId === role.roleId);
@@ -191,18 +201,21 @@ function RoleStatusCards({ roles, activities, resources, voiceServices, imageSer
         {failed && <small className="config-status-error">{T21(role.initError || '初始化失败')}</small>}
         <div className="config-status-actions">{(activity || failed) && <Button size="sm" busy={moving} disabled={!moving && (write.busy || write.resuming)} onClick={() => void change(role.roleId, state === 'stopped' ? 'resume' : 'stop')}>{activityLabel}</Button>}
           <Button size="sm" variant="ghost" disabled={write.busy || write.resuming} onClick={() => setExportRole(role)}>导出</Button>
-          <button type="button" className="config-status-link" aria-label={`${role.displayName}的角色配置`} onClick={() => onConfigure(role.roleId)}>{T20.configure}</button></div>
+          <ControlButton className="config-status-link" aria-label={`${role.displayName}的角色配置`} onClick={() => onConfigure(role.roleId)}>{T20.configure}</ControlButton></div>
         {errors[role.roleId] && <small className="config-status-error" role="alert">{errors[role.roleId]}</small>}
       </article>;
     })}</div>
-    {importOpen && <RoleModuleImportModal entry="status" roles={roles} onClose={() => setImportOpen(false)}
-      onLegacy={file => { setImportOpen(false); setLegacyFile(file); }}
+    {source?.kind === 'materials' && <RoleModuleImportModal key={importing.version} entry="status" roles={roles}
+      initialSource={source.path} onClose={importing.close} onChooseSource={importing.chooseSource}
+      onStandaloneCard={importing.openCard} onLegacy={importing.openTransfer}
       confirmRoleCardWrite={confirmRoleCardWrite}
-      onImported={() => { write.reportResult('已导入角色包'); void onRolesChanged(); refreshActivities(); }}/>}
-    <RoleTransferModal open={Boolean(legacyFile)} initialFile={legacyFile} onClose={() => setLegacyFile('')} resources={resources} voiceServices={voiceServices} imageServices={imageServices}
-      onImported={() => { void onRolesChanged(); refreshActivities(); }} onActivityChanged={refreshActivities}/>
-    <RoleCardImportModal open={cardImportOpen} mode="create" resources={resources} onClose={() => setCardImportOpen(false)}
-      onSuccess={() => { void onRolesChanged(); refreshActivities(); }}/>
+      onImported={() => { write.reportResult('已导入角色材料'); afterImport(); }}/>}
+    {source?.kind === 'transfer' && <RoleTransferModal open initialFile={source.path} onPick={importing.pick} onClose={importing.close}
+      resources={resources} voiceServices={voiceServices} imageServices={imageServices}
+      onImported={afterImport} onActivityChanged={refreshActivities}/>}
+    {source?.kind === 'card' && <RoleCardImportModal mode="create" resources={resources} source={source.source}
+      onPick={importing.pick} onClose={importing.close} onSuccess={afterImport}
+      onUseMaterials={roles.length ? importing.useMaterials : undefined}/>}
     {exportRole && <RoleExportModal key={exportRole.roleId} role={exportRole} onClose={() => setExportRole(null)}/>}
   </div>;
 }

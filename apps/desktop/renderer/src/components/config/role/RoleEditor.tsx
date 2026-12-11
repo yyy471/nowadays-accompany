@@ -5,6 +5,7 @@ import { errorText } from '../../../lib/error-text';
 import type { Outfit, RoleDetail } from '../../../types';
 import { Button, Field, Icon, Input, Select, StatusDot, Switch, Textarea, announceLive, readMotionPx, readMotionTime, readMotionValue } from '../../../ui';
 import { AppearancePanel } from '../../appearance/AppearancePanel';
+import type { RoleSource } from '../RoleImportSource';
 import { RoleCardImportModal } from '../RoleCardImportModal';
 import { useSheet } from '../sheet/sheet-context';
 import { useWrite } from '../write-runner';
@@ -76,7 +77,7 @@ export function RoleEditor({ roleId, roleCount, active, activity, activityLoadin
   }, [sheetApi.discardToken]);
   const [detailError, setDetailError] = useState('');
   const [detailRead, setDetailRead] = useState(0);
-  const [cardImportMode, setCardImportMode] = useState<'reimport' | 'append' | null>(null);
+  const [cardImport, setCardImport] = useState<{ mode: 'reimport' | 'append'; source: RoleSource } | null>(null);
   const [appendedStageIds, setAppendedStageIds] = useState<string[]>([]);
   const [budgetRead, setBudgetRead] = useState(0);
   const [savedProfile, setSavedProfile] = useState<Draft | undefined>(draft);
@@ -466,14 +467,15 @@ export function RoleEditor({ roleId, roleCount, active, activity, activityLoadin
               definition: syncedSummaryText || draft.definition,
             });
           }}
-          onOpenReimport={() => setCardImportMode('reimport')}
-          onOpenAppend={() => setCardImportMode('append')}
+          onOpenReimport={source => setCardImport({ mode: 'reimport', source })}
+          onOpenAppend={source => setCardImport({ mode: 'append', source })}
         />
       )}
-      {!draft.isBuiltin && (
+      {!draft.isBuiltin && cardImport && (
         <RoleCardImportModal
-          open={cardImportMode !== null}
-          mode={cardImportMode ?? 'reimport'}
+          mode={cardImport.mode}
+          source={cardImport.source}
+          onPick={source => setCardImport({ ...cardImport, source })}
           existingCard={readStageCardSetClient(draft.payload)}
           targetName={draft.name}
           roleId={roleId}
@@ -481,7 +483,7 @@ export function RoleEditor({ roleId, roleCount, active, activity, activityLoadin
           defaultResourceId={savedChat?.resourceId}
           defaultModelName={savedChat?.modelName ?? undefined}
           resources={resources}
-          onClose={() => setCardImportMode(null)}
+          onClose={() => setCardImport(null)}
           onSuccess={result => {
             const nextDraft: Draft = {
               name: result.role.displayName,

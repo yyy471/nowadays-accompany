@@ -136,6 +136,7 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
   const [localAnchor, setLocalAnchor] = useState('appearance');
   const [catalogTests, setCatalogTests] = useState<Record<string, boolean | null>>({});
   const rememberTest = (id: string, next: boolean | null) => setCatalogTests(previous => previous[id] === next ? previous : { ...previous, [id]: next });
+  const droppedSkill = useRef<File[] | undefined>(undefined);
   const addTrigger = useRef<HTMLElement | null>(null);
   const catalogFocus = useRef<{ id: string; sweep: boolean } | null>(null);
   const [voiceServiceVersion, setVoiceServiceVersion] = useState(0);
@@ -629,9 +630,10 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
     const next = indexEntries[index + 1]?.id ?? indexEntries[index - 1]?.id ?? '';
     selectAfterChange(next, false);
   };
-  const addCatalogItem = (anchor: HTMLElement) => {
+  const addCatalogItem = (anchor: HTMLElement, dropped?: File[]) => {
     afterSheetClose(() => {
       addTrigger.current = anchor;
+      droppedSkill.current = dropped;
       if (catalogKind === 'model') setNewModel(true);
       else if (catalogKind === 'voice') setNewVoiceService(true);
       else if (catalogKind === 'image') setNewImageService(true);
@@ -683,7 +685,7 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
               onRemoved={resourceId => { removeCatalogItem(resourceId); setResources(previous => previous.filter(item => item.resourceId !== resourceId)); setRemovedResources(previous => previous.includes(resourceId) ? previous : [...previous, resourceId]); }}
               onUpdated={item => { if (item) setResources(previous => previous.map(existing => existing.resourceId === item.resourceId ? item : existing)); setRefreshVersion(v => v + 1); }}/>;
           })}
-          {(['mcp', 'skill'] as const).map(kind => <ExtensionCreate key={kind} kind={kind} active={settingsActive && settingsSection === kind && newExtension === kind} trigger={addTrigger.current}
+          {(['mcp', 'skill'] as const).map(kind => <ExtensionCreate key={kind} kind={kind} dropped={droppedSkill.current} active={settingsActive && settingsSection === kind && newExtension === kind} trigger={addTrigger.current}
             onCancel={() => setNewExtension(null)}
             onCreated={(added: Resource[]) => { const resource = added[0]!; setResources(previous => [...previous, ...added]); setRefreshVersion(v => v + 1); if (viewRef.current.settingsActive && viewRef.current.settingsSection === kind && viewRef.current.newExtension === kind) { selectAfterChange(resource.resourceId, true); setNewExtension(null); } }}/>)}
           {settingsActive && catalogKind && (catalogLoading || catalogError || !indexEntries.length) && <ServiceIndexState kind={catalogKind} loading={catalogLoading} error={catalogError} onRetry={() => {
@@ -759,7 +761,7 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
         </div>
         <footer className="config-leaf-foot" id="config-leaf-actions" data-empty={!materialActions && (!roleActive || !dirtyScopes?.profile) ? 'true' : undefined}><span className="config-leaf-foot-label" hidden={!!materialActions}>{roleActive && dirtyScopes?.profile ? roleSection === 'profile' ? T6.state(profileCounts[editId] ?? 0) : T7(['设定']) : ''}</span>{roleActive && dirtyScopes?.profile && roleSection !== 'profile' && !materialActions && <button type="button" className="config-sheet-link" onClick={() => changeSection('profile')}>回去保存</button>}</footer>
         {/* 工作区级纸笺（T37／新建角色）挂在右页内：与分区纸笺共用双层压暗、右页承载与外部点击关闭（R11-3）。 */}
-        <WorkspaceSheets pendingSwitch={pendingSwitch} clearPendingSwitch={() => setPendingSwitch(null)} onSwitch={roleId => { editorActions.current.get(editId)?.discardProfile(); applyRoleAndFocus(roleId); }} onCreated={createFromSheet}/>
+        <WorkspaceSheets resources={resources} pendingSwitch={pendingSwitch} clearPendingSwitch={() => setPendingSwitch(null)} onSwitch={roleId => { editorActions.current.get(editId)?.discardProfile(); applyRoleAndFocus(roleId); }} onCreated={createFromSheet}/>
       </section>
     </div>
   </div></SheetProvider></WriteProvider>;

@@ -593,6 +593,42 @@ export async function readRoleModuleImportSource(
   }
 }
 
+/** 详情按需读取，只返回阅读用字段。目录路径、内部标识和原始图片不传给界面。 */
+export async function previewMaterial(item: RoleModuleImportMaterial) {
+  if (item.sourceError) throw item.sourceError;
+  if (item.module === "worldbooks") {
+    const { book } = parseImportedWorldbook({ data: item.data });
+    if (!book) throw invalid("没有可预览的世界书条目");
+    return {
+      name: book.name, enabled: book.enabled,
+      sections: book.entries.map(({ title, enabled, content, keywords, visibility }) => ({
+        title, enabled, content, keywords, visibility,
+      })),
+    };
+  }
+  if (item.module === "presets") {
+    const preset = importDialoguePreset(path.basename(item.fileName ?? "preset.json"), item.data);
+    return {
+      name: preset.name, description: preset.description,
+      sections: preset.items.map(({ title, text, enabled, channelScope }) => ({
+        title, enabled, content: text, channelScope: channelScope ?? "scene",
+      })),
+    };
+  }
+  if (item.module === "outfits") {
+    const outfit = roleModuleOutfitSchema.parse(item.data);
+    const home = item.files.get(outfit.home);
+    if (!home) throw invalid("服装缺少主页立绘");
+    const { default: sharp } = await import("sharp");
+    const thumbnail = await sharp(home).resize(480, 540, { fit: "inside", withoutEnlargement: true }).webp().toBuffer();
+    return {
+      name: outfit.name, description: outfit.description, image: "data:image/webp;base64," + thumbnail.toString("base64"),
+      sections: outfit.sprites.map(({ name }) => ({ title: name, content: "" })),
+    };
+  }
+  throw invalid("不支持预览此类材料");
+}
+
 export async function previewRoleModuleCard(config: BackendConfig, source: string, id: string, maxBytes = MAX_SOURCE_BYTES, forStageAppend = false) {
   const data = await readRoleModuleImportSource(config, source, "card", maxBytes, [{ module: "card", id }], forStageAppend);
   const selected = data.kind === "modules" ? data.materials.find(item => item.module === "card" && item.id === id) : undefined;

@@ -28,10 +28,34 @@ test("角色模块导出仅提供受信主帧目录选择，旧角色包仍可�
   const main = read("main.cjs");
   assert.match(preload, /chooseRoleExportDirectory: \(\) => ipcRenderer\.invoke\("settings:choose-transfer-export-directory"\)/);
   assert.doesNotMatch(preload, /chooseRoleExportFile/);
-  assert.match(preload, /chooseRoleImportDirectory: \(\) => ipcRenderer\.invoke\("settings:choose-transfer-import-directory"\)/);
-  assert.match(main, /ipcMain\.handle\("settings:choose-transfer-import-directory", async \(event\) => \{\s*if \(!trusted\(event\)\)[\s\S]*?dialog\.showOpenDialog\(window, \{[^}]+properties: \["openDirectory"\]/);
+  assert.doesNotMatch(preload, /chooseRoleImportDirectory|chooseRoleImportFile|chooseSkillDirectory/);
+  assert.match(main, /ipcMain\.handle\("settings:import-source", async \(event, kind, dropped\) => \{\s*if \(!trusted\(event\) \|\| !importPicker\.supports\(kind\)\)/);
   assert.match(main, /ipcMain\.handle\("settings:choose-transfer-export-directory", async \(event\) => \{\s*if \(!trusted\(event\)\)[\s\S]*?dialog\.showOpenDialog\(window, \{[^}]+properties: \["openDirectory", "createDirectory"\]/);
-  assert.match(preload, /chooseRoleImportFile: formats => ipcRenderer\.invoke\("settings:choose-transfer-import-file", formats === "worldbooks" \? formats : formats === true\)/);
+});
+
+test("拖放仅转发操作系统提供的同名路径，不能手填或伪造", async () => {
+  const paths = new Map();
+  let bridge;
+  require("node:vm").runInNewContext(read("settings-preload.cjs"), {
+    process: { isMainFrame: true, platform: "win32", argv: [] },
+    location: { href: "desk://bundle/index.html" },
+    require: () => ({
+      contextBridge: { exposeInMainWorld: (_name, value) => { bridge = value; } },
+      ipcRenderer: { on() {}, invoke: (...args) => args },
+      webUtils: { getPathForFile: file => paths.get(file) ?? "" },
+    }),
+  });
+  const pick = (name, selected = name) => {
+    const file = { name };
+    paths.set(file, "C:\\材料\\" + selected);
+    return bridge.importSource("role", [file]);
+  };
+  assert.deepEqual(bridge.importSource("skill"), ["settings:import-source", "skill"]);
+  assert.equal(pick("角色卡.PNG")[2][0], "C:\\材料\\角色卡.PNG");
+  assert.equal(pick("角色包")[2][0], "C:\\材料\\角色包");
+  assert.ok((await pick("manifest.json", "别的.json")).error);
+  assert.ok((await bridge.importSource("role", [{ name: "manifest.json", path: "C:\\manifest.json" }])).error);
+  assert.equal(await bridge.importSource("role", "C:\\manifest.json"), null);
 });
 
 test("主进程代理补签宿主令牌并透传中止信号，不再注册 onBeforeSendHeaders", () => {

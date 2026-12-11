@@ -12,16 +12,11 @@ const { button, configControls, editor, element, setValue, sheet } = require('..
 const { repoRoot: root, backendDir, xiachengPortraitFixture } = require('../helpers/paths.cjs');
 
 if (process.versions.electron) {
-  const { dialog } = require('electron');
-  const nativeOpen = dialog.showOpenDialog.bind(dialog);
   const choiceFile = process.env.NOWADAYS_TEST_WORLDBOOK_DIRECTORY;
-  dialog.showOpenDialog = async (window, options) => {
-    if (options.properties?.includes('openDirectory') && choiceFile && fs.existsSync(choiceFile)) {
-      const directory = fs.readFileSync(choiceFile, 'utf8');
-      fs.unlinkSync(choiceFile);
-      return { canceled: false, filePaths: [directory] };
-    }
-    return nativeOpen(window, options);
+  require('../../electron/import-picker.cjs').select = async () => {
+    const directory = fs.readFileSync(choiceFile, 'utf8');
+    fs.unlinkSync(choiceFile);
+    return [directory];
   };
   require('../../electron/main.cjs');
   return;
@@ -609,7 +604,7 @@ async function verifyModelProviders(roleId) {
     const address = element(`${sheet} .config-connection input`);
     const name = element(`${sheet} .config-service-field-one input`);
     const model = element(`${sheet} .nd-model-picker input`);
-    const option = expected => button(expected, `${sheet} [role=option]`);
+    const option = expected => `[...document.querySelectorAll('${sheet} [role=listbox] [role=option]')].find(item => item.getClientRects().length && item.textContent.trim() === ${JSON.stringify(expected)})`;
     const openCandidates = expected => until(() => ev(`(() => {
       const field=${model}, item=${option(expected)};
       if (item) return true;
@@ -638,7 +633,7 @@ async function verifyModelProviders(roleId) {
     await click(button('读取列表', sheet));
     await until(() => reads === 1);
     await openCandidates('mimo-offline-chat');
-    await ev(`${option('mimo-offline-chat')}.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,cancelable:true}))`);
+    await click(option('mimo-offline-chat'));
     await click(element(`${sheet} .config-save-btn`));
     const saved = await until(async () => (await request('/v1/resources')).items.find(item => item.name === 'MiMo 联调'));
     assert.deepEqual([saved.config.provider, saved.config.protocol, saved.config.modelName], ['mimo','openai-chat','mimo-offline-chat']);
@@ -659,7 +654,7 @@ async function verifyModelProviders(roleId) {
       await click(button('读取列表', sheet));
       await until(() => reads === previousReads + 1);
       await openCandidates('mimo-offline-chat');
-      await ev(`${option('mimo-offline-chat')}.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,cancelable:true}))`);
+      await click(option('mimo-offline-chat'));
       await click(element(`${sheet} .config-save-btn`));
       await until(async () => (await request(`/v1/roles/${roleId}/bindings`)).items
         .some(item => item.capability === `${kind}_model` && item.resourceId === saved.resourceId && item.modelName === 'mimo-offline-chat'));

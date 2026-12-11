@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
 import { errorText } from '../../lib/error-text';
-import { Button, Field, Input, Modal, Select, StatusDot } from '../../ui';
+import { ImportFeedback, RoleSourceButton, useRolePicker, type RoleSource } from './RoleImportSource';
+import { Button, Field, fileDropProps, Modal, Select, StatusDot } from '../../ui';
 import {
   canApplyTransfer,
   candidatesForBinding,
@@ -36,20 +37,22 @@ function resourceLabel(name: string | null | undefined, fallbackId: string): str
 
 type RoleTransferModalProps = TransferCatalogs & {
   open: boolean;
-  initialFile?: string;
+  initialFile: string;
+  onPick: (source: RoleSource) => void;
   onClose: () => void;
   onImported?: () => void | Promise<void>;
   onActivityChanged?: () => void;
 };
 
 /** 「导入角色包」向导：选择文件 → 预检 → 停止角色 / 绑定映射 / 时间线选择 → 应用。 */
-export function RoleTransferModal({ open, initialFile, onClose, onImported, onActivityChanged, resources, voiceServices, imageServices }: RoleTransferModalProps) {
-  const [file, setFile] = useState('');
+export function RoleTransferModal({ open, initialFile, onPick, onClose, onImported, onActivityChanged, resources, voiceServices, imageServices }: RoleTransferModalProps) {
+  const file = initialFile;
   const [preview, setPreview] = useState<TransferPreview | null>(null);
   const [choice, setChoice] = useState<TransferChoice | null>(null);
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [phase, setPhase] = useState<'idle' | 'preflight' | 'apply' | 'stop'>('idle');
   const [error, setError] = useState('');
+  const drop = useRolePicker(onPick, setError);
   const [result, setResult] = useState<TransferApplyResult | null>(null);
   const sequence = useRef(0);
   const busy = phase !== 'idle';
@@ -57,7 +60,6 @@ export function RoleTransferModal({ open, initialFile, onClose, onImported, onAc
   useEffect(() => {
     if (!open) return;
     sequence.current += 1;
-    setFile(initialFile ?? '');
     setPreview(null);
     setChoice(null);
     setMapping({});
@@ -67,30 +69,10 @@ export function RoleTransferModal({ open, initialFile, onClose, onImported, onAc
     if (initialFile) void runPreflight({}, initialFile);
   }, [open, initialFile]);
 
-  const pickImportFile = async () => {
-    const picker = window.nowadaysDesk?.chooseRoleImportFile;
-    if (!picker) return;
-    let picked: string | null = null;
-    try {
-      picked = await picker();
-    } catch {
-      setError('无法打开文件选择窗口。');
-      return;
-    }
-    if (!picked) return;
-    setFile(picked);
-    setPreview(null);
-    setChoice(null);
-    setMapping({});
-    setResult(null);
-    setError('');
-    await runPreflight({}, picked);
-  };
-
   const runPreflight = async (nextMapping: Record<string, string> = mapping, targetFile: string = file) => {
     const target = targetFile.trim();
     if (!target) {
-      setError('请先选择或填写角色包文件路径。');
+      setError('请重新选择角色包文件。');
       return;
     }
     const current = ++sequence.current;
@@ -168,25 +150,14 @@ export function RoleTransferModal({ open, initialFile, onClose, onImported, onAc
     {result ? <div className="role-transfer-receipt" role="status">
       <strong>{OUTCOME_LABELS[result.outcome]}</strong>
       <p>{result.outcome === 'unchanged' ? '本机已经是角色包中的最新进度。' : '角色列表与活动状态已经刷新，可以继续在角色配置中检查。'}</p>
-    </div> : <div className="role-transfer-body">
-      <section className="role-transfer-section">
-        <h3>角色包文件</h3>
-        <div className="role-transfer-file">
-          <Field label="文件路径"><Input value={file} disabled={busy} placeholder="选择或填写 .json 角色包路径"
-            onChange={event => { setFile(event.target.value); setPreview(null); setChoice(null); setMapping({}); setResult(null); }}
-            onKeyDown={event => {
-              if (event.key !== 'Enter' || busy || event.nativeEvent.isComposing) return;
-              event.preventDefault();
-              void runPreflight();
-            }} /></Field>
-          <div className="role-transfer-file-actions">
-            {window.nowadaysDesk?.chooseRoleImportFile && <Button size="sm" variant="ghost" icon="upload" disabled={busy} onClick={() => void pickImportFile()}>选择文件</Button>}
-            <Button size="sm" busy={phase === 'preflight'} disabled={busy || !file.trim()} onClick={() => void runPreflight()}>{phase === 'preflight' ? '预检中…' : '预检角色包'}</Button>
-          </div>
+    </div> : <div className="role-transfer-body" data-autofocus tabIndex={-1} {...fileDropProps(files => void drop(files), busy)}>
+      <section className="role-import-origin">
+        <div className="role-transfer-file-actions">
+          <strong className="role-import-source" title={file}>{file.split(/[\\/]/).at(-1)}</strong>
+          <RoleSourceButton label="更换来源" disabled={busy} onPick={onPick} onError={setError}/>
+          <Button size="sm" busy={phase === 'preflight'} disabled={busy} onClick={() => void runPreflight()}>重新预检</Button>
         </div>
       </section>
-
-      {error && <p className="role-transfer-error" role="alert">{error}</p>}
 
       {preview && relation && <>
         <section className="role-transfer-section">
@@ -243,11 +214,11 @@ export function RoleTransferModal({ open, initialFile, onClose, onImported, onAc
         </section>}
       </>}
     </div>}
+    {!result && <ImportFeedback error={error} hint={phase === 'preflight' ? '正在预检角色包…' : !gate.allowed && preview ? gate.reason : undefined}/>}
     <footer className="ui-dialog-actions">
       {result ? <Button variant="primary" onClick={onClose}>完成</Button> : <>
-        {!gate.allowed && preview && <span className="role-transfer-notice" role="status">{gate.reason}</span>}
         <Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button>
-        <Button variant="primary" busy={phase === 'apply'} disabled={!gate.allowed} onClick={() => void apply()}>确认导入</Button>
+        <Button variant="primary" busy={phase === 'apply'} disabled={busy || !gate.allowed} onClick={() => void apply()}>确认导入</Button>
       </>}
     </footer>
   </Modal>;

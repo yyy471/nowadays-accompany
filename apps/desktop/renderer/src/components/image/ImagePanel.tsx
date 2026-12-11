@@ -468,7 +468,9 @@ export function ImagePanel({
       if (!workflow || typeof workflow !== 'object' || Array.isArray(workflow) || !Object.keys(workflow).length ||
         !Object.values(workflow).every(node => node && typeof node === 'object' && 'class_type' in node && 'inputs' in node)) throw Error('请选择 ComfyUI 导出的 API 格式工作流 JSON。');
       patch({ workflow, outputNodeId: null }); setError('');
-    } catch (reason) { if (!isStale(token)) setError(errorText(reason)); }
+    } catch (reason) {
+      if (!isStale(token)) setError(reason instanceof SyntaxError ? '工作流 JSON 格式有误，请检查文件后重新选择。' : errorText(reason));
+    }
   };
 
   const runAnchorGeneration = async (

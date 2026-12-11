@@ -49,6 +49,9 @@ const importSourceFields = {
 const inspectModuleImportBodySchema = z.strictObject({ ...importSourceFields, forStageAppend: z.boolean().optional() });
 const materialId = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/);
 const previewModuleCardBodySchema = z.strictObject({ source: importSourceFields.source, id: materialId, forStageAppend: z.boolean().optional() });
+const previewModuleItemBodySchema = z.strictObject({
+  ...importSourceFields, module: z.enum(["worldbooks", "presets", "outfits"]), id: materialId,
+});
 const previewModuleImportBodySchema = z.strictObject({
   ...importSourceFields,
   target: z.discriminatedUnion("kind", [
@@ -165,6 +168,15 @@ export function registerRoleTransferWorkspaceRoutes(
     async ({ request }): Promise<JsonResponse> => {
       const body = parseBody(previewModuleCardBodySchema, await readJsonBody(request));
       return { status: 200, body: { preview: await services.roleTransfer.previewModuleCard(body.source, body.id, body.forStageAppend) } };
+    },
+  );
+
+  router.add(
+    "POST",
+    "/v1/role-module-imports/item-preview",
+    async ({ request }): Promise<JsonResponse> => {
+      const body = parseBody(previewModuleItemBodySchema, await readJsonBody(request));
+      return { status: 200, body: { preview: await services.roleTransfer.previewModuleItem(body) } };
     },
   );
 

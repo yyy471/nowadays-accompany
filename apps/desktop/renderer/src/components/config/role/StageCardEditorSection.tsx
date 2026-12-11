@@ -1,3 +1,4 @@
+import { RoleSourceButton, type RoleSource } from '../RoleImportSource';
 import { useRef, useState } from 'react';
 import type {
   NowadaysStageCardSet,
@@ -130,8 +131,8 @@ export function StageCardEditorSection({
   disabled: boolean;
   validationError?: string;
   onChange: (nextPayload: Record<string, unknown>, syncedSummaryText: string) => void;
-  onOpenReimport: () => void;
-  onOpenAppend: () => void;
+  onOpenReimport: (source: RoleSource) => void;
+  onOpenAppend: (source: RoleSource) => void;
   needsSavedProfile: boolean;
   pendingStageIds: readonly string[];
 }) {
@@ -155,7 +156,7 @@ export function StageCardEditorSection({
             <p className="config-inline-hint">添加阶段前，先将现有设定转为初始阶段并保存。</p>
           </div>
           <div className="config-stage-card-actions">
-            <Button size="sm" disabled={disabled} onClick={onOpenReimport}>导入替换角色卡</Button>
+            <RoleSourceButton label="导入替换角色卡" disabled={disabled} onPick={onOpenReimport}/>
             <Button
               size="sm"
               variant="ghost"
@@ -281,11 +282,11 @@ export function StageCardEditorSection({
           <p className="config-inline-hint">核心身份在全渠道共享，演出风格与示例仅在现场对话加载，流转条件由复核器核验。</p>
         </div>
         <div className="config-stage-card-actions">
-          <Button size="sm" disabled={disabled || needsSavedProfile || cardSet.stages.length >= 20} onClick={onOpenAppend}>添加阶段</Button>
-          <Button size="sm" disabled={disabled} onClick={onOpenReimport}>导入替换角色卡</Button>
+          <RoleSourceButton label="添加阶段" disabled={disabled || needsSavedProfile || cardSet.stages.length >= 20} onPick={onOpenAppend}/>
+          <RoleSourceButton label="导入替换角色卡" disabled={disabled} onPick={onOpenReimport}/>
         </div>
       </header>
-      {needsSavedProfile && <p className="config-inline-hint">保存当前设定后可从文件添加阶段。</p>}
+      {needsSavedProfile && <p className="config-inline-hint">保存当前设定后可从文件或文件夹添加阶段。</p>}
       {validationError && <p className="role-transfer-error" role="alert">{validationError}</p>}
       {stagesWithoutIncoming.length > 0 && (
         <div className="config-stage-card-actions">

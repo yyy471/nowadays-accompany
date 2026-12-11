@@ -1,4 +1,6 @@
 type DeskIntent = { id: number; action: 'hide' | 'quit' | 'cancel' };
+type ImportKind = 'role' | 'worldbooks' | 'presets' | 'outfits' | 'skill';
+type ImportSourceResult = { directory?: string; path?: string; files?: { name: string; relative?: string; data: Uint8Array<ArrayBuffer> }[]; error?: string };
 interface Window {
   nowadaysDesk?: {
     isPackaged: boolean;
@@ -8,10 +10,7 @@ interface Window {
     onIntent(callback: (request: DeskIntent) => void): () => void;
     waiting(id: number): void;
     reply(id: number, accepted: boolean): void;
-    chooseSkillDirectory: () => Promise<string | null>;
+    importSource?: (kind: ImportKind, dropped?: File[]) => Promise<ImportSourceResult | null>;
     chooseRoleExportDirectory?: () => Promise<string | null>;
-    chooseRoleImportFile?: (formats?: boolean | "worldbooks") => Promise<string | null>;
-    chooseRoleImportDirectory?: () => Promise<string | null>;
-    outfitImportDirectory?: (file: File, relativePath: string) => string | null;
     openRoleWorkspace?: (roleId: string) => Promise<{ ok: true } | { ok: false; message: string }> };
 }

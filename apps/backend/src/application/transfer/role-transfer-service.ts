@@ -112,6 +112,10 @@ export class RoleTransferHttpService {
     return this.moduleImporter.cardPreview(source, id, forStageAppend);
   }
 
+  previewModuleItem(input: Parameters<RoleModuleImporter["itemPreview"]>[0]) {
+    return this.moduleImporter.itemPreview(input);
+  }
+
   previewModuleImport(input: Parameters<RoleModuleImporter["preflight"]>[0]) {
     return this.enqueue(() => this.moduleImporter.preflight(input));
   }

@@ -1,7 +1,8 @@
+import { pickImportPath } from './import-source';
 import { errorText } from '../../lib/error-text';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
-import { Button, Field, Input, Select, Textarea } from '../../ui';
+import { Button, Checkbox, fileDropProps, Field, Input, Select, Textarea } from '../../ui';
 import { ProbeFeedback } from './ProbeFeedback';
 import { MediaGroup } from './MediaSheet';
 import { useSheet } from './sheet/sheet-context';
@@ -18,7 +19,14 @@ export function ExtensionFields({ kind, group, name, onName, command, onCommand,
 }) {
   const [choosing, setChoosing] = useState(false);
   const [chooseError, setChooseError] = useState('');
-  const chooser = window.nowadaysDesk?.chooseSkillDirectory;
+  const choose = async (files?: File[]) => {
+    if (busy || choosing) return;
+    setChoosing(true);
+    setChooseError('');
+    try { const picked = await pickImportPath('skill', files); if (picked) onSource(picked); }
+    catch (reason) { setChooseError(errorText(reason)); }
+    finally { setChoosing(false); }
+  };
   const issues = extensionIssues({ kind, name, command, env, source });
   const errorOf = (field: 'name' | 'command' | 'env' | 'source') => showErrors ? extensionFieldError(issues, field) : undefined;
   return <>
@@ -28,14 +36,12 @@ export function ExtensionFields({ kind, group, name, onName, command, onCommand,
         <Field label="启动参数"><Textarea className="config-service-code" rows={3} value={args} disabled={busy} placeholder="每行一个参数" spellCheck={false} onChange={event => onArgs(event.target.value)}/></Field>
       </MediaGroup>
       <MediaGroup title="环境变量" group={group}><div className="config-service-unlabelled"><Field label="环境变量" error={errorOf('env')}><Textarea className="config-service-code" rows={4} value={env} disabled={busy} placeholder='{"KEY": "value"}' spellCheck={false} onChange={event => onEnv(event.target.value)}/></Field></div></MediaGroup>
-    </> : <MediaGroup title="来源目录" group={group}><div className="config-service-folder config-service-unlabelled"><Field label="来源目录" error={errorOf('source')}><Input value={source} disabled={busy || choosing} placeholder="SKILL.md 所在目录" spellCheck={false} onChange={event => onSource(event.target.value)}/></Field>
-      {chooser && <Button size="sm" disabled={busy || choosing} onClick={async () => {
-        setChoosing(true);
-        setChooseError('');
-        try { const picked = await chooser(); if (picked) onSource(picked); }
-        catch (reason) { setChooseError(errorText(reason)); }
-        finally { setChoosing(false); }
-      }}>选择目录…</Button>}</div>{chooseError && <p className="config-sheet-error" role="alert">{chooseError}</p>}</MediaGroup>}
+    </> : <MediaGroup title="来源目录" group={group}><div className="config-service-folder config-service-unlabelled">
+      <span className="config-skill-source" title={source}>{source || '尚未选择目录'}</span>
+      <Button size="sm" disabled={busy || choosing} {...fileDropProps(choose, busy || choosing)}
+        onClick={() => void choose()}>更换来源</Button></div>
+      <div className="config-field-feedback">{(chooseError || errorOf('source')) && <p className="config-sheet-error" role="alert">{chooseError || errorOf('source')}</p>}</div>
+    </MediaGroup>}
   </>;
 }
 
@@ -76,8 +82,8 @@ export function SavedMcpProbe({ resourceId, enabled }: { resourceId: string; ena
   return <ToolProbe probe={probe} disabled={!enabled} onTest={() => void probe.run({ resourceId })}/>;
 }
 
-export function ExtensionCreate<R extends { resourceId: string; name: string }>({ kind, active, trigger, onCancel, onCreated }: {
-  kind: 'mcp' | 'skill'; active: boolean; trigger: HTMLElement | null;
+export function ExtensionCreate<R extends { resourceId: string; name: string }>({ kind, active, trigger, dropped, onCancel, onCreated }: {
+  kind: 'mcp' | 'skill'; active: boolean; trigger: HTMLElement | null; dropped?: File[];
   onCancel: () => void; onCreated: (resources: R[]) => void;
 }) {
   const sheet = useSheet();
@@ -107,7 +113,8 @@ export function ExtensionCreate<R extends { resourceId: string; name: string }>(
 
   useEffect(() => {
     setDiscovering(false); setSaving(false); setShowErrors(false); probe.clear();
-    if (active) sheet.open({ id, title: '添加 ' + (kind === 'mcp' ? 'MCP' : 'Skill'), shape: 'full', focusReturn: trigger });
+    if (active && kind === 'skill') void chooseSkill(true, dropped);
+    if (active && kind === 'mcp') sheet.open({ id, title: '添加 MCP', shape: 'full', focusReturn: trigger });
     return () => { pending.current++; };
   }, [active]);
 
@@ -117,7 +124,7 @@ export function ExtensionCreate<R extends { resourceId: string; name: string }>(
   const fieldInvalid = issues.length > 0;
   const selectionMissing = kind === 'skill' && !fieldInvalid && selected.length === 0;
   const available = !fieldInvalid && (kind === 'mcp' || selected.length > 0);
-  const count = Number(!!(json || name || command || source));
+  const count = kind === 'skill' ? selected.length : Number(Boolean(json || name || command));
   const config = { command: command.trim(), args, env: variables };
   // 修正后即时解除；重新变为无效时等下一次提交再显示。
   useEffect(() => { if (!fieldInvalid && !selectionMissing) setShowErrors(false); }, [fieldInvalid, selectionMissing]);
@@ -131,7 +138,7 @@ export function ExtensionCreate<R extends { resourceId: string; name: string }>(
     if (kind === 'skill' && !fieldInvalid) {
       requestAnimationFrame(() => requestAnimationFrame(() => {
         const target = document.querySelector<HTMLElement>('.config-sheet input[type="checkbox"]')
-          ?? document.querySelector<HTMLElement>('.config-sheet input[aria-label="技能目录"]');
+          ?? document.querySelector<HTMLElement>('.config-sheet [data-skill-picker]');
         target?.focus({ preventScroll: true });
       }));
       return;
@@ -157,8 +164,26 @@ export function ExtensionCreate<R extends { resourceId: string; name: string }>(
       setChoices([]); useServer(); setError(errorText(reason));
     }
   }
+  async function chooseSkill(initial = false, files?: File[]) {
+    const seq = ++pending.current;
+    setDiscovering(true);
+    try {
+      const picked = await pickImportPath('skill', files);
+      if (seq !== pending.current) return;
+      if (!picked) {
+        if (initial) onCancel();
+        return;
+      }
+      if (initial) sheet.open({ id, title: '添加 Skill', shape: 'full', focusReturn: trigger });
+      await discover(picked);
+    } catch (reason) {
+      if (seq !== pending.current) return;
+      if (initial) { write.reportResult(errorText(reason), 'warning'); onCancel(); }
+      else setError(errorText(reason));
+    } finally { if (seq === pending.current) setDiscovering(false); }
+  }
   async function discover(picked: string) {
-    setIssue(undefined); setSource(picked); setSkills([]); setSelected([]); setError('');
+    setShowErrors(false); setIssue(undefined); setSource(picked); setSkills([]); setSelected([]); setError('');
     if (!picked.trim()) return;
     const seq = ++pending.current;
     setDiscovering(true);
@@ -220,25 +245,18 @@ export function ExtensionCreate<R extends { resourceId: string; name: string }>(
       <MediaGroup title="工具探测"><ToolProbe probe={probe} disabled={saving || !command.trim() || !variables}
         onTest={() => void probe.run(config)}/></MediaGroup>
     </> : <MediaGroup title="技能目录">
-      <Field label="技能目录" hint="选择单个技能，或包含多个技能的文件夹。" error={showErrors ? extensionFieldError(issues, 'source') : undefined}><Input aria-label="技能目录" value={source} disabled={busy}
-        onChange={e => { setSource(e.target.value); setSkills([]); setSelected([]); setIssue(undefined); setError(''); }}/></Field>
-      <div className="config-actions">
-        {window.nowadaysDesk?.chooseSkillDirectory && <Button size="sm" disabled={busy} onClick={async () => {
-          const seq = ++pending.current;
-          setDiscovering(true);
-          try {
-            const picked = await window.nowadaysDesk!.chooseSkillDirectory();
-            if (seq === pending.current && picked) await discover(picked);
-          } catch (reason) { if (seq === pending.current) setError(errorText(reason)); }
-          finally { if (seq === pending.current) setDiscovering(false); }
-        }}>选择目录…</Button>}
-        <Button size="sm" busy={discovering} disabled={saving || !source.trim()} onClick={() => void discover(source)}>识别技能</Button>
+      <div className="config-service-folder">
+        <span className="config-skill-source" title={source}>{source}</span>
+        <Button size="sm" data-skill-picker disabled={busy} {...fileDropProps(files => void chooseSkill(false, files), busy)}
+          onClick={() => void chooseSkill()}>更换来源</Button>
       </div>
-      {issue ? <p className="config-sheet-note" role={issue.role}>{issue.text}</p> :
-        !skills.length && !discovering && !error && <p className="config-sheet-note">尚未扫描目录。</p>}
-      {skills.map(skill => <label key={skill.directory} className="config-toggle-row"><input type="checkbox" checked={selected.includes(skill.directory)} disabled={busy}
+      <div className="config-field-feedback">
+        {issue ? <p className="config-sheet-note" role={issue.role}>{issue.text}</p> :
+          showErrors && selectionMissing && !discovering ? <p className="config-sheet-error" role="alert">请至少选择一个技能。</p> :
+          <p className="config-sheet-note" role="status">{discovering ? '正在识别技能…' : `识别到 ${skills.length} 个技能，已选 ${selected.length} 个。`}</p>}
+      </div>
+      {skills.map(skill => <label key={skill.directory} className="config-toggle-row"><Checkbox checked={selected.includes(skill.directory)} disabled={busy}
         onChange={e => setSelected(e.target.checked ? [...selected, skill.directory] : selected.filter(item => item !== skill.directory))}/><span><strong>{skill.name}</strong><small>{skill.description}</small></span></label>)}
-      {showErrors && selectionMissing && !discovering && <p className="config-sheet-note" role="alert">请先识别并选择至少一个技能。</p>}
     </MediaGroup>}
   </ServiceSheet>;
 }

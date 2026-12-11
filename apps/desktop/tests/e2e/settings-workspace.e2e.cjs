@@ -7,11 +7,18 @@ const os = require('node:os');
 const assert = require('node:assert/strict');
 const { resolveElectronExecutable } = require('../helpers/electron-executable.cjs');
 const { button, configControls, editor, element, setValue, sheet } = require('../helpers/config-page-controls.cjs');
-const { repoRoot: root, desktopDir, backendDir, electronDir, xiachengPortraitFixture, testResultsDir } = require('../helpers/paths.cjs');
+const { repoRoot: root, backendDir, electronDir, xiachengPortraitFixture, testResultsDir } = require('../helpers/paths.cjs');
 const { PNG } = require(require.resolve('pngjs', { paths: [electronDir, root, backendDir] }));
+if (process.versions.electron) {
+  require('../../electron/import-picker.cjs').select = async (_window, kind) =>
+    [path.join(process.env.NOWADAYS_APP_ROOT, '..', kind === 'skill' ? 'skill' : '角色')];
+  require('../../electron/main.cjs');
+  return;
+}
 const out = path.join(testResultsDir, 'settings-workspace');
 fs.mkdirSync(out, { recursive: true });
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'settings-workspace-'));
+fs.mkdirSync(path.join(temp, 'skill'));
 const sampleWavPath = path.join(temp, 'sample.wav');
 const wavHeader = Buffer.alloc(44 + 32000 * 4);
 wavHeader.write('RIFF', 0); wavHeader.writeUInt32LE(wavHeader.length - 8, 4); wavHeader.write('WAVEfmt ', 8);
@@ -341,7 +348,7 @@ const server = http.createServer((req, res) => {
       const { directories } = JSON.parse(raw.toString());
       const items = library.filter(skill => directories.includes(skill.directory)).map(skill => ({
         resourceId: 'x' + nextExtId++, kind: 'skill', name: skill.name, enabled: true,
-        config: { sourcePath:'C:/fixture/' + skill.directory, description:skill.description }
+        config: { sourcePath: path.join(temp, skill.directory), description:skill.description }
       }));
       resources.push(...items);
       json(res, {items}, 201);
@@ -408,7 +415,7 @@ const { click, pickRole, tab, openRoleRow, openSheet } = configControls(ev, unti
 async function run() {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const env = { ...process.env, NOWADAYS_BACKEND_URL: `http://127.0.0.1:${server.address().port}`, NOWADAYS_APP_ROOT: path.join(temp, 'data'), NOWADAYS_SKIP_ROLE_PICKER: '1' }; delete env.ELECTRON_RUN_AS_NODE;
-  proc = spawn(resolveElectronExecutable({ repoRoot: root }), ['--no-sandbox', '--remote-debugging-port=0', `--user-data-dir=${path.join(temp, 'profile')}`, desktopDir], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  proc = spawn(resolveElectronExecutable({ repoRoot: root }), ['--no-sandbox', '--remote-debugging-port=0', `--user-data-dir=${path.join(temp, 'profile')}`, __filename], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   proc.stdout.on('data', x => logs += x); proc.stderr.on('data', x => logs += x);
   let port; await until(() => port = /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)/.exec(logs)?.[1]);
   let target; await until(async () => target = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(item => item.url.startsWith('desk://bundle/')));
@@ -476,27 +483,20 @@ async function run() {
   });
   await cmd('Emulation.setEmulatedMedia', { features: [{ name:'prefers-reduced-motion', value:'reduce' }] });
   const scanOutfitPrompt = async text => {
-    await ev("document.querySelector('.config-outfit-new').click()");
-    await until(() => ev("!!document.querySelector('[role=dialog] input[webkitdirectory]')"), '服饰导入目录选择');
-    return ev(`(() => {
-    const input = document.querySelector('[role=dialog] input[webkitdirectory]');
-    const transfer = new DataTransfer();
     for (const [relativePath, content] of [
       ['角色/standees/source-outfit/home.png', 'fixture'],
       ['角色/outfits/source-outfit/import.json', '{"name":"测试立绘"}'],
-      ['角色/outfits/source-outfit/prompt.txt', ${JSON.stringify(text)}],
+      ['角色/outfits/source-outfit/prompt.txt', text],
       ['角色/standees/excluded/home.png', 'fixture'],
       ['角色/outfits/excluded/import.json', '{"import":false}'],
     ]) {
-      const file = new File([content], relativePath.split('/').at(-1));
-      Object.defineProperty(file, 'webkitRelativePath', { value: relativePath });
-      transfer.items.add(file);
+      const target = path.join(temp, relativePath);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, content);
     }
-    input.files = transfer.files;
-    input.dispatchEvent(new Event('change', { bubbles: true }));
-  })()`);
+    await ev(`document.querySelector('${editor} .config-outfit-new').click()`, true);
   };
-  const confirmPrompt = "document.querySelector('.nd-import .nd-appearance-actions button')";
+  const confirmPrompt = "document.querySelector('.nd-import .nd-appearance-actions button:last-child')";
   await scanOutfitPrompt('白色针织衫');
   await until(() => ev("document.querySelector('.nd-import-prompt')?.textContent.includes('白色针织衫')"));
   assert.equal(await ev("document.querySelectorAll('.nd-import-item').length"), 1);
@@ -841,25 +841,24 @@ async function run() {
   await until(() => !resources.some(item => item.resourceId === 'x1'));
   assert.ok(!bindings.b.some(item => item.resourceId === 'x1') && bindings.b.some(item => item.capability === 'chat_model'), '关闭的扩展删除后保留模型绑定');
   await tab('Skill');
+  skillFailure = 'EMPTY';
   await add('添加 Skill');
-  await sheetText('尚未扫描目录');
-  await ev(setValue(element(`${sheet} input[aria-label="技能目录"]`), 'C:/fixture/skill'));
-  for (const [failure, message] of [['EMPTY','这个目录里还没有 Skill'], ['UNREADABLE','目录无法读取']]) {
-    skillFailure = failure;
-    await click(sheetButton('识别技能')); await sheetText(message);
-  }
+  await sheetText('这个目录里还没有 Skill');
+  assert.equal(await ev(`!!${field('input[aria-label="技能目录"]')}`), false);
+  skillFailure = 'UNREADABLE';
+  await click(sheetButton('更换来源')); await sheetText('目录无法读取');
   skillFailure = 'CHANGED';
-  await click(sheetButton('识别技能'));
+  await click(sheetButton('更换来源'));
   await until(() => ev(`!!document.querySelector('${sheet} input[type=checkbox]')?.checked`));
   await click(sheetButton('添加')); await sheetText('目录内容已变更');
   assert.equal(await ev(`document.querySelectorAll('${sheet} input[type=checkbox]').length`), 0);
   skillFailure = ''; scanLibrary = true;
-  await click(sheetButton('识别技能'));
+  await click(sheetButton('更换来源'));
   await until(() => ev(`document.querySelectorAll('${sheet} input[type=checkbox]').length===2`));
   await ev(`document.querySelectorAll('${sheet} input[type=checkbox]').forEach(el=>el.click())`);
   await click(sheetButton('添加'));
   await heading('临时方法');
-  assert.equal(resources.find(item => item.resourceId === 'x3').config.sourcePath, 'C:/fixture/skill');
+  assert.equal(resources.find(item => item.resourceId === 'x3').config.sourcePath, path.join(temp, 'skill'));
   await select('x4');
   await heading('摘录方法');
   const editedRole = await ev("document.querySelector('.config-role-switch')?.value");

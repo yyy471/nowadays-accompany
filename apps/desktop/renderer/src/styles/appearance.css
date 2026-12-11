@@ -22,12 +22,11 @@
 .nd-sprite-upload > :first-child { flex: 1 1 220px; }
 .nd-sprite-upload > button { margin-top: 24px; }
 
-.nd-import { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: var(--nd-semantic-radius-field); background: var(--panel-2); }
 .nd-import-summary { display: flex; flex-direction: column; gap: 3px; }
 .nd-import-summary b { font-size: 13px; }
 .nd-import-summary small { color: var(--muted); font-size: var(--nd-semantic-type-caption-size); line-height: 1.6; }
 .nd-import-summary .nd-import-warn { color: var(--nd-semantic-color-warning, #b4802a); }
-.nd-import-list { display: flex; flex-direction: column; gap: 8px; max-height: 44vh; margin: 0; padding: 0; overflow: auto; list-style: none; }
+.nd-import-list { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .nd-import-item { display: flex; gap: 10px; padding: 8px; border: 1px solid var(--line); border-radius: var(--nd-semantic-radius-action); background: var(--panel); }
 .nd-import-item.blocked { opacity: .62; }
 .nd-import-item.duplicate { border-style: dashed; }

@@ -32,7 +32,7 @@
 | --- | --- |
 | 创建角色 | 含角色卡的包可填入新角色草稿，支持改选配套材料。仅有世界书或预设时先挂入草稿，用户填妥角色定义并确认创建后才保存。取消不留下角色、材料或模板。 |
 | 角色状态的导入窗口 | 可选择创建新角色或指定已有角色。显示包内非空模块，允许只选一本书或一份预设。旧完整迁移 JSON 继续打开身份与时间线预检。 |
-| 角色配置的「世界书」或「预设」标签 | 锁定当前角色及对应模块。点击导入直接打开目录选择，自动读取后可逐本或逐份勾选。来源缺少对应材料时就地提示。 |
+| 角色配置的「世界书」或「预设」标签 | 锁定当前角色及对应模块。可选择或拖入单文件、标准包或混合目录，自动读取后可逐本或逐份勾选。来源缺少对应材料时就地提示。 |
 
 预检绑定来源内容、目标身份、目标修订与勾选项。确认时重新核对，多窗口同时修改同一角色时刷新预检。已有角色上的新书默认确认后直接追加，重名需要用户决定。世界书编辑页也可将预览中的书加入草稿。若有未保存编辑，预检传 `draftBookIndex: [{id,name}]` 以草稿中的书名和标识处理冲突，返回 `draftBookEdits` 供编辑器合并，`previewId` 为空；草稿经编辑页保存后生效。导入预设时区分加入模板库和切换当前角色的绑定。未选、缺失及空模块均保留原资料。确认前预览不写盘，重试同一次确认不重复创建或追加。
 
@@ -40,12 +40,15 @@
 
 以下请求均用 POST，路径前缀为 `/v1/role-module-imports`。
 
-选中角色卡时，`/preflight` 的 `preview.stageCardSet` 包含本次预检解析出的阶段卡，供桌面与单卡导入共用阶段浏览视图。仅导入其他模块时省略此字段。
+角色状态和新建入口（`status`、`create`）在 `/inspect` 识别到唯一有效角色卡时，通过 `source.stageCardSet` 直接返回已解析的阶段。多卡目录只返回各卡的识别信息和设定摘要，桌面按正在浏览的材料 `id` 调用 `/card-preview` 读取正文，切换时取消上次请求。点击材料名称只切换阅读内容，只有勾选项进入预检。
+
+勾选角色卡后，确认页使用 `/preflight` 的 `preview.stageCardSet` 核对本次预检解析的内容。仅导入其他模块时省略此字段。
 
 | 路径 | 发送内容 | 返回内容 |
 | --- | --- | --- |
 | `/inspect` | `source` 为目录或文件路径，`entry` 取 `create`、`status`、`card`、`worldbooks`、`presets` 或 `outfits`。世界书、预设、服饰须传当前 `roleId`。 | `source.kind` 为 `modules` 时读取 `source.modules[].items`。多张卡各有自己的 `createDefinition`。若为 `legacy-transfer`，角色状态页将 `source.file` 交给已有迁移预检。 |
 | `/card-preview` | 传 `source` 和从角色卡项目取得的 `id`。用于添加阶段时，识别和预览均传 `forStageAppend: true`。 | `preview.stageCardSet` 供阶段选择和内容预览。上传单个文件或多个阶段文件可走 `POST /v1/role-cards/parse?append=1`。 |
+| `/item-preview` | 传 `source`、`entry`、`module`（`worldbooks`、`presets` 或 `outfits`）、`id` 及相应入口的 `roleId`。 | 按当前入口校验并返回名称、条目与可选的服装缩略图。只读，不分配确认凭据。 |
 | `/preflight` | 延用来源和入口，传 `target`、`selection: [{module,id}]` 和可选的 `options`。新目标为 `{kind:"new"}`，已有目标为 `{kind:"existing",roleId}`。 | `preview.items` 列出本次内容。取得 `preview.previewId` 后方可确认。遇到同名书时，按 `preview.bookConflicts` 提交选择后重新预检。 |
 | `/confirm` | 传 `{previewId}`。 | `result.roleId` 是最终目标，`result.created` 表示是否新建。同一有效预检成功后重试会返回原结果。过期或发生冲突须重新预检。 |
 

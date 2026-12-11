@@ -318,6 +318,31 @@ html[data-motion="reduced"] [data-ui-theme="xiacheng"] .ui-button-end::after,
 [data-ui-theme="xiacheng"] .ui-search { display: flex; align-items: center; width: 100%; max-width: 100%; min-height: var(--nd-component-input-height); gap: var(--nd-semantic-space-icon-label); padding: 0 12px; border: 1px solid var(--nd-component-input-border); border-radius: var(--nd-component-input-radius); background: var(--nd-component-input-background); color: var(--nd-semantic-color-text-muted); }
 [data-ui-theme="xiacheng"] .ui-search:focus-within { border-color: var(--nd-semantic-color-focus); box-shadow: none; }
 [data-ui-theme="xiacheng"] .ui-search > .ui-input { width: 0; flex: 1; border: 0; padding-inline: 0; background: var(--nd-semantic-color-transparent); }
+[data-ui-theme="xiacheng"] .ui-search:has(> input:focus-visible),
+[data-ui-theme="xiacheng"] .ui-search-clear:focus-visible {
+  outline: var(--nd-component-focus-width) solid var(--nd-component-focus-color);
+  outline-offset: var(--nd-component-focus-offset);
+}
+[data-ui-theme="xiacheng"] .ui-search > .ui-input:focus-visible { outline: none; box-shadow: none; }
+.ui-search[data-clearable] input::-webkit-search-cancel-button { display: none; }
+.ui-search-clear {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--nd-primitive-space-8);
+  height: var(--nd-primitive-space-8);
+  padding: 0;
+  border: 0;
+  border-radius: var(--nd-semantic-radius-action);
+  background: transparent;
+  color: var(--nd-semantic-color-text-muted);
+}
+.ui-search-clear:hover { background: var(--nd-semantic-color-selection); color: var(--nd-semantic-color-text); }
+@media (forced-colors: active) {
+  [data-ui-theme="xiacheng"] .ui-search { border-color: ButtonText; }
+  [data-ui-theme="xiacheng"] .ui-search:has(> input:focus-visible),
+  [data-ui-theme="xiacheng"] .ui-search-clear:focus-visible { outline-color: Highlight; }
+}
 [data-ui-theme="xiacheng"] .ui-search:has(input:disabled) { opacity: 1; background: var(--nd-semantic-color-disabled-surface); }
 [data-ui-theme="xiacheng"] .ui-icon-button { display: inline-flex; align-items: center; justify-content: center; width: var(--nd-semantic-size-hit); height: var(--nd-semantic-size-hit); flex-shrink: 0; border: 1px solid var(--nd-semantic-color-line-control); border-radius: var(--nd-semantic-radius-action); padding: 0; color: var(--nd-semantic-color-commit); background: var(--nd-semantic-color-surface); cursor: pointer; }
 

@@ -1,5 +1,6 @@
 import '../../styles/role-transfer-workspace.css';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { ImportFeedback, RoleSourceButton, useRolePicker, type RoleSource } from './RoleImportSource';
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { api, apiUpload } from '../../api';
 import { errorText } from '../../lib/error-text';
 import type {
@@ -7,14 +8,17 @@ import type {
   RoleCardCommitResult,
   RoleCardParsePreview,
 } from '../../types';
-import { Button, Checkbox, Field, Input, Modal, Select } from '../../ui';
+import { MaterialContents } from './MaterialPreview';
+import { Button, Checkbox, Disclosure, fileDropProps, Field, Input, Modal, Select } from '../../ui';
 import { StageCardPreview } from './StageCardPreview';
 import { stageImportChoices, stageImportSelection } from './role-stage-append';
 import { savedModelNameOf, type Resource } from './settings-shared';
 import { useWrite } from './write-runner';
 
 export type RoleCardImportModalProps = {
-  open: boolean;
+  source: RoleSource;
+  onPick: (source: RoleSource) => void;
+  onUseMaterials?: (path: string) => void;
   mode: 'create' | 'reimport' | 'append';
   existingCard?: NowadaysStageCardSet | null;
   targetName?: string;
@@ -39,7 +43,9 @@ const FORMAT_LABELS: Record<RoleCardParsePreview['detectedFormat'], string> = {
 };
 
 export function RoleCardImportModal({
-  open,
+  source,
+  onPick,
+  onUseMaterials,
   mode,
   existingCard,
   targetName,
@@ -52,7 +58,6 @@ export function RoleCardImportModal({
   onSuccess,
 }: RoleCardImportModalProps) {
   const write = useWrite();
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const parseSeqRef = useRef(0);
   const assistAbortRef = useRef<AbortController | null>(null);
 
@@ -80,47 +85,20 @@ export function RoleCardImportModal({
   const [assistResourceId, setAssistResourceId] = useState('');
   const [assistModelName, setAssistModelName] = useState('');
 
+  const drop = useRolePicker(onPick, setError);
+  const readSource = useEffectEvent((picked: RoleSource) => {
+    if (picked.kind === 'path') void previewDirectory(picked.path);
+    else void previewFiles(picked.files);
+  });
   useEffect(() => {
-    if (!open) {
+    readSource(source);
+    return () => {
+      parseSeqRef.current++;
       assistAbortRef.current?.abort();
-      assistAbortRef.current = null;
-      return;
-    }
-    parseSeqRef.current += 1;
-    setSelectedFiles([]);
-    setSourcePath('');
-    setSourceCards([]);
-    setSourceCardId('');
-    setSelectedStageIds([]);
-    setPreview(null);
-    setCardSet(null);
-    setPreAssistSet(null);
-    setDisplayName('');
-    setDisplayNameEdited(false);
-    setImportWorldbook(true);
-    setUsePngPortrait(true);
-    setParsing(false);
-    setAssisting(false);
-    setSubmitting(false);
-    setError('');
-    const preferred =
-      (defaultResourceId && modelResources.find(item => item.resourceId === defaultResourceId)) ||
-      modelResources[0];
-    if (preferred) {
-      setAssistResourceId(preferred.resourceId);
-      setAssistModelName(
-        (preferred.resourceId === defaultResourceId && defaultModelName?.trim()) ||
-          savedModelNameOf(preferred),
-      );
-    } else {
-      setAssistResourceId('');
-      setAssistModelName('');
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+    };
+  }, [source]);
 
   useEffect(() => {
-    if (!open) return;
     if (assistResourceId && modelResources.some(item => item.resourceId === assistResourceId)) {
       return;
     }
@@ -137,7 +115,7 @@ export function RoleCardImportModal({
       setAssistResourceId('');
       setAssistModelName('');
     }
-  }, [open, modelResources, assistResourceId, defaultResourceId, defaultModelName]);
+  }, [modelResources, assistResourceId, defaultResourceId, defaultModelName]);
 
   const busy = parsing || assisting || submitting;
   const appending = mode === 'append';
@@ -201,14 +179,10 @@ export function RoleCardImportModal({
     showPreview(result, seq);
   };
 
-  const pickSource = async () => {
-    const picker = window.nowadaysDesk?.chooseRoleImportDirectory;
-    if (!picker || busy) return;
+  const previewDirectory = async (source: string) => {
     const seq = ++parseSeqRef.current;
     setParsing(true);
     try {
-      const source = await picker();
-      if (!source || parseSeqRef.current !== seq) return;
       clearPreview();
       setSelectedFiles([]);
       setSourcePath(source);
@@ -369,47 +343,27 @@ export function RoleCardImportModal({
 
   return (
     <Modal
-      open={open}
+      open
       title={title}
-      description={appending && targetName ? `为「${targetName}」添加阶段` : '支持角色包、阶段卡目录、Nowadays JSON、Markdown 和酒馆角色卡。阶段 Markdown 可多选。'}
+      description={appending && targetName ? `为「${targetName}」添加阶段` : undefined}
       className="role-transfer-modal role-transfer-import role-card-import-modal"
       closeDisabled={busy}
       onClose={onClose}
     >
-      <div className="role-transfer-body">
-        <section className="role-transfer-section">
+      <div className="role-transfer-body" data-autofocus tabIndex={-1} {...fileDropProps(files => void drop(files), busy)}>
+        <section className="role-import-origin">
           <div className="role-transfer-file-actions">
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              accept=".md,.markdown,.txt,.json,.png"
-              aria-label="选择角色卡文件"
-              disabled={busy}
-              className="role-card-file-input"
-              onChange={event => {
-                const files = Array.from(event.currentTarget.files ?? []);
-                event.currentTarget.value = '';
-                if (files.length) void previewFiles(files);
-              }}
-            />
-            <Button
-              size="sm"
-              disabled={busy}
-              onClick={() => fileInputRef.current?.click()}
-            >
-              {selectedFiles.length > 0 ? '重新选择文件…' : '选择文件…'}
-            </Button>
-            {window.nowadaysDesk?.chooseRoleImportDirectory && (
-              <Button size="sm" disabled={busy} onClick={() => void pickSource()}>选择文件夹…</Button>
-            )}
-            {selectedFiles.length > 0 && (
-              <span className="role-transfer-notice">
-                已选 {selectedFiles.length} 个文件：{selectedFiles.map(f => f.name).join('、')}
-              </span>
-            )}
+            <strong className="role-import-source" title={sourcePath || selectedFiles.map(file => file.name).join('、')}>
+              {sourcePath ? sourcePath.split(/[\\/]/).filter(Boolean).at(-1) : selectedFiles.length > 1
+                ? `已选 ${selectedFiles.length} 个文件` : selectedFiles[0]?.name}
+            </strong>
+            {preview && onUseMaterials && source.path && selectedFiles.length === 1 && !preAssistSet && !displayNameEdited &&
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => {
+                try { onUseMaterials(source.path!); }
+                catch (reason) { setError(errorText(reason)); }
+              }}>选择导入目标</Button>}
+            <RoleSourceButton label="更换来源" disabled={busy} onPick={onPick} onError={setError}/>
           </div>
-          {sourcePath && <p className="role-transfer-notice">{sourcePath}</p>}
           {sourceCards.length > 1 && (
             <Field label="来源角色卡">
               <Select value={sourceCardId} disabled={busy} onChange={event => void chooseSourceCard(event.target.value)}>
@@ -418,8 +372,8 @@ export function RoleCardImportModal({
               </Select>
             </Field>
           )}
-          {error && !preview && selectedFiles.length > 1 && (
-            <ul aria-label="可移除的角色卡文件">
+          {!preview && selectedFiles.length > 1 && (
+            <ul className="role-import-files" aria-label="可移除的角色卡文件">
               {selectedFiles.map((file, index) => (
                 <li key={`${file.name}:${index}`} className="role-transfer-file-actions">
                   <span>{file.name}</span>
@@ -435,10 +389,7 @@ export function RoleCardImportModal({
               ))}
             </ul>
           )}
-          {parsing && <p className="role-transfer-notice" role="status">正在解析角色卡结构…</p>}
         </section>
-
-        {error && <p className="role-transfer-error" role="alert">{error}</p>}
 
         {preview && cardSet && (
           <>
@@ -462,7 +413,6 @@ export function RoleCardImportModal({
                       </label>
                     ))}
                   </fieldset>
-                  {stageSelection.messages.map(message => <p key={message} className="role-transfer-error" role="alert">{message}</p>)}
                   {stageSelection.withoutIncoming.length > 0 && (
                     <p className="role-transfer-notice">这些阶段还没有入口，添加后可设置流转条件：{stageSelection.withoutIncoming.join('、')}</p>
                   )}
@@ -537,6 +487,9 @@ export function RoleCardImportModal({
                     导入角色卡内嵌世界书（共 {preview.worldbookPreview?.importedEntries ?? preview.worldbooks.reduce((n, b) => n + (Array.isArray(b.entries) ? b.entries.length : 0), 0)} 条条目）
                   </span>
                 </label>
+                {preview.worldbooks.map(book => <Disclosure key={book.id} title={`查看「${book.name}」`}>
+                  <MaterialContents label="世界书" detail={{ name: book.name, enabled: book.enabled, sections: book.entries }}/>
+                </Disclosure>)}
               </section>
             )}
 
@@ -624,6 +577,9 @@ export function RoleCardImportModal({
           </>
         )}
       </div>
+      <ImportFeedback error={error || stageSelection?.messages.join(' ') || ''}
+        hint={parsing ? '正在解析角色卡结构…' : appending ? '只追加选中的阶段，原剧情进度保留。'
+          : mode === 'reimport' ? '确认后将替换当前角色的整张卡。' : '确认后将创建新角色。'}/>
       <footer className="ui-dialog-actions">
         <Button size="sm" variant="ghost" disabled={submitting} onClick={onClose}>取消</Button>
         <Button
