@@ -281,6 +281,32 @@ html[data-motion="reduced"] [data-ui-theme="xiacheng"] .ui-button-end::after,
   border-top: 1px solid var(--nd-semantic-color-line-decorative);
 }
 [data-ui-theme="xiacheng"] .ui-textarea { min-height: var(--nd-semantic-size-textarea); resize: vertical; }
+/* 内嵌编辑区由外层提供底色。短句居中，多行在原位滚动。 */
+[data-ui-theme="xiacheng"] :where(.ui-textarea-inline) {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  field-sizing: content;
+  min-height: 1lh;
+  max-height: 2lh;
+  padding: 0 var(--nd-primitive-space-2);
+  border: 0;
+  border-inline-start: var(--nd-component-focus-width) solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--nd-semantic-color-text);
+  font: inherit;
+  font-size: var(--nd-semantic-type-body-size);
+  line-height: var(--nd-semantic-type-body-line);
+  resize: none;
+  scrollbar-width: thin;
+}
+[data-ui-theme="xiacheng"] :where(.ui-textarea-inline)::placeholder { color: var(--nd-semantic-color-text-muted); }
+[data-ui-theme="xiacheng"] textarea.ui-textarea-inline:focus-visible {
+  outline: var(--nd-component-focus-width) solid transparent;
+  border-inline-start-color: var(--nd-component-focus-color);
+}
+[data-ui-theme="xiacheng"] .ui-textarea-inline:disabled { color: var(--nd-semantic-color-disabled-text); cursor: not-allowed; }
 [data-ui-theme="xiacheng"] .ui-input-file { width: 100%; min-width: 0; min-height: var(--nd-semantic-size-control); color: var(--nd-semantic-color-text); font-size: var(--nd-semantic-type-control-size); }
 [data-ui-theme="xiacheng"] .ui-input-file::file-selector-button { min-height: var(--nd-semantic-size-control); margin-right: 12px; padding: 8px 12px; border: 1px solid var(--nd-semantic-color-line-control); border-radius: var(--nd-semantic-radius-action); background: var(--nd-semantic-color-surface); color: var(--nd-semantic-color-text); font: inherit; cursor: pointer; }
 [data-ui-theme="xiacheng"] :is(.ui-input,.ui-textarea)::placeholder { color: var(--nd-semantic-color-text-muted); opacity: 1; }
@@ -303,6 +329,7 @@ html[data-motion="reduced"] [data-ui-theme="xiacheng"] .ui-button-end::after,
 [data-ui-theme="xiacheng"] .ui-switch-value { margin-left: auto; flex-shrink: 0; font-size: var(--nd-semantic-type-caption-size); color: var(--nd-semantic-color-text-muted); }
 [data-ui-theme="xiacheng"] .ui-switch[aria-invalid="true"] .ui-switch-track { border-color: var(--nd-semantic-color-danger); }
 
+[data-ui-theme="xiacheng"] .ui-icon-button-ghost:not(:disabled, [aria-disabled="true"]) { background: transparent; border-color: transparent; }
 [data-ui-theme="xiacheng"] .ui-menu { position: relative; min-width: 0; }
 [data-ui-theme="xiacheng"] .ui-menu-trigger { display: inline-flex; justify-content: center; align-items: center; gap: var(--nd-semantic-space-icon-label); min-height: var(--nd-semantic-size-control); padding: 8px 12px; border: 1px solid var(--nd-semantic-color-line-control); border-radius: var(--nd-semantic-radius-action); color: var(--nd-semantic-color-text); background: var(--nd-semantic-color-surface); font-size: var(--nd-semantic-type-control-size); cursor: pointer; }
 [data-ui-theme="xiacheng"] .ui-menu-trigger-icon { display: grid; place-items: center; flex-shrink: 0; }

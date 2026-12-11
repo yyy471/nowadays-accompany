@@ -8,7 +8,7 @@ import { VoiceWave } from '../ui/voice-wave';
 import { dayKey, dateLabel } from './history';
 import type { PerfRow } from './history';
 import type { PerfScene } from './performance';
-import { TheaterLine, TheaterInputToggle, TurnActions } from './TheaterLine';
+import { TheaterLine, TheaterReply, TurnActions } from './TheaterLine';
 import { InlineDialogue, ReplyContent } from './ReplyContent';
 import { sceneFeedback, sceneFeedbackPhase, sceneForEachReply, scenePendingLabel } from './window-model';
 import { syncMessageFeather } from './message-scroll';
@@ -524,8 +524,12 @@ export function ChatPane({
       olderAnchor.current = null;
       return;
     }
-    if (followRef.current && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
-  }, [snapshot.messages, snapshot.loadingOlder, follow]);
+    if (!theater && followRef.current && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
+  }, [snapshot.messages, snapshot.loadingOlder, follow, theater]);
+
+  useLayoutEffect(() => {
+    if (theater && scroller.current) scroller.current.scrollTop = 0;
+  }, [theater, theaterRowId]);
 
   useLayoutEffect(() => {
     if (!focusAdvance.current) return;
@@ -576,6 +580,7 @@ export function ChatPane({
 
   const resizeDraft = (element: HTMLTextAreaElement) => {
     element.style.height = '';
+    if (theater) return;
     const { minHeight, maxHeight } = getComputedStyle(element);
     const height = Math.max(Number.parseFloat(minHeight), element.scrollHeight);
     element.style.height = `${Math.min(Number.parseFloat(maxHeight), height)}px`;
@@ -722,9 +727,9 @@ export function ChatPane({
     busy: advancing || waitReason !== null || snapshot.roleRejected || replyingToTask || snapshot.storyRetry !== null
   });
   const replyError = snapshot.failedReply && errorDescriptions.get(snapshot.failedReply.errorCode);
-  return <div className="dialogue-chat" data-can-advance={snapshot.canAdvance ? 'true' : undefined} onClick={advanceFromClick}>
+  return <div className={theater ? 'dialogue-chat theater-panel' : 'dialogue-chat'} data-can-advance={snapshot.canAdvance ? 'true' : undefined} onClick={advanceFromClick}>
     <div className="dialogue-messages-wrap">
-    <div className="dialogue-messages" ref={scroller} onScroll={onScroll}
+    <div className="dialogue-messages" data-theater-scroll={theater || undefined} ref={scroller} onScroll={onScroll}
       onKeyDown={advanceFromKey}
       role="log" aria-live="off" tabIndex={0}
       data-can-advance={snapshot.canAdvance ? 'true' : undefined}
@@ -1014,7 +1019,7 @@ export function ChatPane({
           {openingError && <p className="dialogue-opening-error" role="alert">{openingError}</p>}
         </section>
       )}
-      {waitingText && !(theater && advancing && !snapshot.canAdvance && !reveal) ? <div className="dialogue-waiting" data-submitting={submission?.awaitingReceipt || undefined}
+      {waitingText && !theater ? <div className="dialogue-waiting" data-submitting={submission?.awaitingReceipt || undefined}
         role={submission?.awaitingReceipt ? undefined : 'status'}>
         <span>{waitingText}</span>
         {!policy.reduced ? <span className="dialogue-waiting-dots" aria-hidden="true"><i /><i /><i /></span> : null}
@@ -1062,19 +1067,22 @@ export function ChatPane({
       {advancing ? <div className="dialogue-advance-bar">
         {(reveal || snapshot.canAdvance && !snapshot.awaiting) ? <>
           <span className="dialogue-advance-meta">
-            <span>还有 {snapshot.upcoming?.length ?? 0} 句</span>
+            {theater && !snapshot.upcoming?.length
+              ? <span>按空格或 Enter {reveal ? '显全本句' : '继续'}</span>
+              : <span>还有 {snapshot.upcoming?.length ?? 0} 句</span>}
             <small>点对话区、下方输入区、左侧立绘或按空格 / Enter 继续</small>
           </span>
           <div className="dialogue-advance-actions">
             {onAdvanceAll && (snapshot.upcoming?.length ?? 0) > 1 ? <button type="button" className="dialogue-advance-secondary" onClick={onAdvanceAll}>全部展开</button> : null}
             <button type="button" className="dialogue-advance-primary" onClick={onAdvance}>{reveal ? '显全本句' : '继续下一句'}</button>
           </div>
-        </> : <span className="dialogue-advance-meta">
+        </> : <span className="dialogue-advance-meta" role={theater ? 'status' : undefined}>
           <span>{waitingText || '正在组织回复…'}</span>
         </span>}
-      </div> : <>
-        {theater && <TheaterInputToggle open={inputOpen} draft={draftValue} onToggle={() => inputOpen ? setInputOpen(false) : openInput()}/>}
-        <form className="dialogue-composer" hidden={theater && !inputOpen} onSubmit={submit}>
+      </div> :
+        <TheaterReply theater={theater} open={inputOpen} input={draft} onOpenChange={setInputOpen}
+          hasDraft={!!draftValue || attachments.length > 0 || draftReferences.length > 0}>
+          <form className="dialogue-composer" onSubmit={submit}>
             {replyingToTask ? <div className="dialogue-wait-notice" role="status">
               <span>正在回复动态里的提问，发送后会结束这次等待。</span>
               <button type="button" onClick={() => onReplyTarget(null)}>取消回复</button>
@@ -1083,7 +1091,7 @@ export function ChatPane({
               <span>这条提问已在另一处回复，草稿已保留；再发送一次会作为普通消息。</span>
               <button type="button" onClick={onDismissReplySettled}>知道了</button>
             </div> : null}
-            <div className="dialogue-writing" data-dragging={draggingFiles ? '' : undefined}
+            <div className={theater ? 'theater-writing' : 'dialogue-writing'} data-dragging={draggingFiles ? '' : undefined}
               onDragOver={event => {
                 if (![...event.dataTransfer.types].includes('Files')) return;
                 event.preventDefault();
@@ -1125,7 +1133,7 @@ export function ChatPane({
               <ComposerAttachments roleId={snapshot.roleId} items={attachments}
                 onRemove={removeAttachment} onRetry={retryAttachment} onMove={moveAttachment} />
               <label className="sr-only" htmlFor="dialogue-draft">输入消息</label>
-              <textarea ref={draft} id="dialogue-draft" rows={2} maxLength={2000} placeholder={replyingToTask ? '写下对这条提问的答复…' : attachments.length > 0 ? '为附件补充一句说明…' : '想说什么，就慢慢说。'}
+              <Textarea variant="inline" ref={draft} id="dialogue-draft" rows={theater ? 1 : 2} maxLength={2000} placeholder={replyingToTask ? '写下对这条提问的答复…' : attachments.length > 0 ? '为附件补充一句说明…' : '想说什么，就慢慢说。'}
                 aria-describedby="dialogue-composer-hint"
                 spellCheck={false} value={draftValue} onChange={event => { setDraftValue(event.target.value); onDraftChange(event.target.value); resizeDraft(event.target); onTyping(); }}
                 onPaste={(event: ReactClipboardEvent<HTMLTextAreaElement>) => {
@@ -1142,7 +1150,7 @@ export function ChatPane({
                 onCompositionEnd={event => { composing.current = false; resizeDraft(event.currentTarget); }}
                 onKeyDown={onKeyDown} />
               <div className="dialogue-composer-row">
-                <span className="dialogue-composer-hint" id="dialogue-composer-hint">{storyContinueAvailable
+                <span className={theater && !attachmentError ? 'sr-only' : 'dialogue-composer-hint'} id="dialogue-composer-hint">{storyContinueAvailable
                   ? '输入为空时可点「推进故事」继续情节'
                   : attachmentError
                     ? attachmentError
@@ -1154,23 +1162,20 @@ export function ChatPane({
                       event.currentTarget.value = '';
                       if (files.length > 0) addFiles(files);
                     }} />
-                  <button type="button" className="dialogue-attach-button" aria-label="添加附件"
-                    title="添加图片或文件" onClick={() => filePicker.current?.click()}>
-                    <Icon name="upload" size={16} />
-                  </button>
-                  {storyContinueAvailable ? <button type="button" className="dialogue-send dialogue-story-continue" onClick={() => onStoryContinue()}>
-                    <span>推进故事</span><Icon name="play" size={16} />
-                  </button> : <button type="submit" className="dialogue-send"
-                    disabled={attachments.some(item => item.status !== 'ready') || (!draftValue.trim() && attachments.length === 0)}
-                    aria-disabled={attachments.some(item => item.status !== 'ready') || (!draftValue.trim() && attachments.length === 0)}>
-                    <span>发送</span><Icon name="send" size={16} />
-                  </button>}
+                  <IconButton className="dialogue-attach-button" variant="ghost" icon="upload" size={16}
+                    label="添加附件" title="添加图片或文件" onClick={() => filePicker.current?.click()} />
+                  {storyContinueAvailable ? <Button variant="primary" size="sm" icon="play" className="dialogue-send dialogue-story-continue" onClick={() => onStoryContinue()}>
+                    推进故事
+                  </Button> : <Button variant="primary" size="sm" icon="send" type="submit" className="dialogue-send"
+                    disabled={attachments.some(item => item.status !== 'ready') || (!draftValue.trim() && attachments.length === 0)}>
+                    发送
+                  </Button>}
                 </span>
               </div>
             </div>
             {snapshot.error && !snapshot.storyRetry ? <p className="dialogue-reply-error" role="status">{snapshot.error}</p> : null}
           </form>
-        </>}
+        </TheaterReply>}
     </div>
     <AttachmentViewerModal
       roleId={snapshot.roleId}

@@ -52,13 +52,15 @@ export const Select = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSel
 );
 Select.displayName = 'Select';
 
-export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement>>(
-  ({ className, id, 'aria-describedby': describedBy, 'aria-invalid': invalid, ...props }, ref) => {
+type TextareaProps = TextareaHTMLAttributes<HTMLTextAreaElement> & { variant?: 'default' | 'inline' };
+
+export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(
+  ({ variant = 'default', className, id, 'aria-describedby': describedBy, 'aria-invalid': invalid, ...props }, ref) => {
     const field = useContext(FieldContext);
     return <textarea {...props} ref={ref} id={id ?? field?.id}
       aria-describedby={classes(describedBy, field?.hintId, field?.errorId) || undefined}
       aria-invalid={invalid ?? field?.invalid}
-      className={classes('ui-textarea', className)} />;
+      className={classes(variant === 'inline' ? 'ui-textarea-inline' : 'ui-textarea', className)} />;
   }
 );
 Textarea.displayName = 'Textarea';

@@ -229,10 +229,6 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
 .dialogue-composer-hint { font-size: var(--nd-semantic-type-caption-size); line-height: var(--nd-semantic-type-caption-line); color: var(--dlg-muted); opacity: 0; transition: opacity var(--nd-semantic-motion-micro); }
 .dialogue-writing textarea:focus:placeholder-shown + .dialogue-composer-row .dialogue-composer-hint { opacity: 1; }
 .dialogue-page[data-motion="reduced"] .dialogue-composer-hint { transition: none; }
-.dialogue-send { display: inline-flex; align-items: center; justify-content: center; gap: 9px; min-width: 88px; min-height: 36px; padding: 6px 12px; border-radius: var(--nd-semantic-radius-action); background: var(--dlg-commit); color: var(--nd-semantic-color-on-solid); font-size: 13px; font-weight: 600; }
-.dialogue-send:hover:not(:disabled) { background: var(--nd-semantic-color-commit-hover); }
-.dialogue-send:disabled { opacity: 0.45; cursor: not-allowed; }
-.dialogue-send svg { width: 16px; height: 16px; }
 .dialogue-reply-error { color: var(--dlg-muted); font-size: 13px; margin: 5px 0 0; }
 .dialogue-stage[data-can-advance="true"],
 .dialogue-chat[data-can-advance="true"],
@@ -537,8 +533,6 @@ label.dialogue-option input { width: 17px; height: 17px; accent-color: var(--dlg
   .dialogue-zone { padding: 7px 10px 10px; }
   .dialogue-writing { padding: 8px 9px 7px; }
   .dialogue-writing textarea { font-size: 14px; line-height: 22px; height: 41px; min-height: 41px; max-height: 76px; }
-  .dialogue-send { min-width: 74px; min-height: 34px; padding-inline: 10px; gap: 7px; font-size: 12px; }
-  .dialogue-send svg { width: 15px; height: 15px; }
   .dialogue-waiting { padding-inline: 10px; }
   .dialogue-page .dialogue-latest { bottom: 10px; }
   .dialogue-history-head { padding: 7px 12px; min-height: 48px; }
@@ -593,9 +587,6 @@ label.dialogue-option input { width: 17px; height: 17px; accent-color: var(--dlg
 
 /* ---------- DL-232 对话附件 ---------- */
 .dialogue-composer-actions { display: inline-flex; align-items: center; gap: 8px; }
-.dialogue-attach-button { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: var(--nd-semantic-radius-action); color: var(--dlg-muted); }
-.dialogue-attach-button:hover { color: var(--dlg-entry); background: color-mix(in srgb, var(--dlg-entry) 9%, transparent); }
-.dialogue-attach-button:focus-visible { outline: var(--nd-component-focus-width) solid var(--nd-component-focus-color); outline-offset: var(--nd-component-focus-offset); }
 .dialogue-writing[data-dragging] { border-color: var(--dlg-entry); box-shadow: 0 0 0 3px color-mix(in srgb, var(--dlg-entry) 12%, transparent); }
 .dialogue-composer-attachments { display: flex; flex-wrap: wrap; gap: 8px; padding: 2px 2px 8px; }
 .dialogue-composer-attachment { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 260px; padding: 6px 8px; border: 1px solid var(--dlg-rule); border-radius: var(--nd-semantic-radius-chip); background: color-mix(in srgb, var(--dlg-canvas) 18%, var(--dlg-paper)); }
@@ -711,42 +702,47 @@ label.dialogue-option input { width: 17px; height: 17px; accent-color: var(--dlg
   .dialogue-phone-compose { max-height: 57%; padding-block: var(--nd-primitive-space-2); }
 }
 
-/* 单人剧场共用书页的消息、输入和工具，只重排舞台与对白。 */
+/* 单人剧场保留书页的消息与播放控制，舞台、工具栏和对白共用一个画幅。 */
 .dialogue-layout[data-layout="avg"] { position: relative; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
 .dialogue-layout[data-layout="avg"] > :is(.dialogue-stage, .dialogue-pane) { grid-area: 1 / 1; }
 .dialogue-layout[data-layout="avg"] .dialogue-pane { pointer-events: none; background: transparent; border: 0; }
-.dialogue-layout[data-layout="avg"] :is(.dialogue-pane-toolbar, .dialogue-messages-wrap, .dialogue-zone, .dialogue-history, .dialogue-toast) { pointer-events: auto; }
-.dialogue-layout[data-layout="avg"] .dialogue-chat { display: flex; flex-direction: column; justify-content: flex-end; }
-.dialogue-layout[data-layout="avg"] .dialogue-messages-wrap { max-height: 48%; overflow: auto; margin-inline: var(--theater-inset); color: var(--theater-text); }
-.dialogue-layout[data-layout="avg"] .dialogue-messages { height: auto; min-height: clamp(4rem, 15vh, 9rem); padding: var(--nd-primitive-space-2) 0; mask-image: none; }
-.dialogue-layout[data-layout="avg"] :is(.dialogue-date,.cue-line,.dialogue-advance-meta small) { display: none; }
-.dialogue-layout[data-layout="avg"] :is(.dialogue-message,.dialogue-bubble,.cue-text) { animation: none; }
+.dialogue-layout[data-layout="avg"] :is(.dialogue-history, .dialogue-toast, .dialogue-latest) { pointer-events: auto; }
+.dialogue-layout[data-layout="avg"] .dialogue-chat-wrap { display: flex; align-items: flex-end; min-height: 0; }
+.dialogue-layout[data-layout="avg"] .dialogue-messages { padding: 0; mask-image: none; }
+.dialogue-layout[data-layout="avg"] :is(.dialogue-date, .cue-line, .dialogue-advance-meta small) { display: none; }
+.dialogue-layout[data-layout="avg"] :is(.dialogue-message, .dialogue-bubble, .cue-text) { animation: none; }
 .dialogue-layout[data-layout="avg"] .dialogue-message { width: 100%; max-width: none; margin: 0; }
 .dialogue-layout[data-layout="avg"] .dialogue-message .dialogue-bubble,
-.dialogue-layout[data-layout="avg"] .dialogue-direction { width: 100%; max-width: none; border: 0; background: none; padding: 0; color: inherit; }
-.dialogue-layout[data-layout="avg"] :is(.dialogue-story-speech,.dialogue-inline-emphasis,.cue-text,.dialogue-speaker) { color: inherit; }
-.dialogue-layout[data-layout="avg"] .dialogue-story-speech { font-weight: inherit; }
+.dialogue-layout[data-layout="avg"] .dialogue-direction { width: 100%; max-width: none; margin: 0; border: 0; background: none; padding: 0; color: inherit; }
+.dialogue-layout[data-layout="avg"] .dialogue-story-speech { color: inherit; font-weight: inherit; }
 .dialogue-layout[data-layout="avg"] .dialogue-direction .cue-text { width: 100%; font-style: normal; }
-.dialogue-layout[data-layout="avg"] .dialogue-speech { align-items: flex-end; }
-.dialogue-layout[data-layout="avg"] .dialogue-round-tools { width: fit-content; margin-left: auto; }
-.dialogue-layout[data-layout="avg"] .dialogue-messages-empty { color: var(--theater-text); }
-.dialogue-layout[data-layout="avg"] .dialogue-speaker { flex: none; }
-.dialogue-layout[data-layout="avg"] .dialogue-advance-bar { min-height: 32px; border: 0; padding: 0; color: var(--theater-text); background: transparent; }
-.dialogue-layout[data-layout="avg"] .dialogue-advance-meta { color: inherit; }
-.dialogue-layout[data-layout="avg"] .dialogue-advance-actions button { background: transparent; border-color: transparent; color: inherit; }
-.dialogue-layout[data-layout="avg"] .dialogue-chat-wrap { overflow: hidden; }
-.dialogue-layout[data-layout="avg"] .dialogue-zone { max-height: 48%; overflow: auto; padding: var(--nd-primitive-space-2) var(--theater-inset); background: transparent; border: 0; text-align: center; }
-.dialogue-layout[data-layout="avg"] .dialogue-composer { text-align: start; }
-.dialogue-layout[data-layout="avg"] .dialogue-writing { background: var(--dlg-paper); }
-.dialogue-theater-portrait { position: absolute; inset: max(7%, var(--theater-top, 3rem)) 0 0; overflow: hidden; pointer-events: none; }
-.dialogue-theater-portrait img { position: absolute; max-width: none; }
+.dialogue-layout[data-layout="avg"] .dialogue-speech { display: block; }
+.dialogue-layout[data-layout="avg"] .dialogue-speaker { position: absolute; right: 0; top: 0; }
+.dialogue-layout[data-layout="avg"] .dialogue-message-content:has(.theater-actions) .dialogue-speaker { right: 6.75rem; }
+.dialogue-layout[data-layout="avg"] .dialogue-advance-meta { color: var(--theater-muted); }
+.dialogue-layout[data-layout="avg"] .dialogue-advance-secondary { background: transparent; border-color: transparent; }
+.dialogue-layout[data-layout="avg"] .dialogue-zone {
+  padding: 0;
+  background: transparent;
+  border: 0;
+  max-height: 30dvh;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+}
+.dialogue-layout[data-layout="avg"] .dialogue-pane-toolbar { padding: var(--theater-top-gap); pointer-events: none; border: 0; background: transparent; }
+.dialogue-layout[data-layout="avg"] .dialogue-pane-toolbar .dialogue-role-button { border-color: transparent; color: var(--theater-ink); background: transparent; }
+.dialogue-layout[data-layout="avg"] .dialogue-role-button:is(:hover, [aria-expanded="true"]) { background: var(--dlg-selection); }
+.dialogue-layout[data-layout="avg"] .theater-panel:has(.dialogue-zone > :is(.dialogue-wait-notice, .dialogue-scene-chip),
+  .theater-editor:not([hidden]) :is(.dialogue-wait-notice, .dialogue-composer-attachments, .dialogue-reply-error)) {
+  height: auto;
+  min-height: var(--theater-height);
+  max-height: 70%;
+  grid-template-rows: minmax(3rem, 1fr) auto;
+}
+.dialogue-layout[data-layout="avg"] .dialogue-scene-actions { top: calc(var(--theater-top, 3rem) + var(--nd-primitive-space-2)); }
+.dialogue-theater-portrait { position: absolute; inset: max(6%, var(--theater-top, 3rem)) 0 0; overflow: hidden; pointer-events: none; }
+.dialogue-theater-portrait img { position: absolute; width: 100%; height: 100%; max-width: none; object-fit: contain; }
 .dialogue-stage[data-full-scene] .dialogue-theater-portrait { visibility: hidden; }
 .dialogue-document-reader { max-height: 65dvh; overflow: auto; }
-
-.dialogue-layout[data-layout="avg"] .dialogue-pane-toolbar { pointer-events: none; border: 0; background: transparent; }
-.dialogue-layout[data-layout="avg"] :is(.dialogue-pane-actions,.dialogue-pane-switches) { pointer-events: auto; color: var(--theater-text); background: var(--theater-glass); border-radius: var(--nd-semantic-radius-action); padding-inline: var(--nd-primitive-space-1); }
-.dialogue-layout[data-layout="avg"] .dialogue-pane-toolbar :is(.dialogue-pane-icon,.dialogue-role-button,.ui-control-button) { color: var(--theater-text); background: transparent; border-color: transparent; }
-.dialogue-layout[data-layout="avg"] .dialogue-pane-toolbar .ui-menu-item { color: var(--dlg-ink); }
-.dialogue-layout[data-layout="avg"] .dialogue-scene-actions { top: calc(var(--theater-top, 3rem) + var(--nd-primitive-space-2)); }
 [data-ui-theme="xiacheng"].dialogue-theater-pure { background: var(--nd-primitive-color-ink); }
-.dialogue-layout[data-layout="avg"] .dialogue-latest { pointer-events: auto; }

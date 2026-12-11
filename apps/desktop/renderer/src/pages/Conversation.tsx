@@ -1100,7 +1100,7 @@ function DirectConversation({
           <div className="dialogue-pane-switches">
           {onReturnDesk && <ControlButton className="dialogue-role-button" onClick={onReturnDesk}><Icon name="chev-left" size={15}/><span>回到刚才的台面</span></ControlButton>}
           {onReturnFeed && <ControlButton className="dialogue-role-button" onClick={onReturnFeed}><Icon name="chev-left" size={15}/><span>返回动态</span></ControlButton>}
-          <ControlButton onClick={onOpenRooms}>群聊房间</ControlButton>
+          <ControlButton className="dialogue-role-button" onClick={onOpenRooms}><Icon name="accounts" size={16}/><span>群聊房间</span></ControlButton>
           {roles.length > 1 ? <div className="dialogue-role-switch">
             <DropdownMenu label="换一位" triggerAriaLabel={`换一位，当前${roleName}`} selectedPage={currentId}
               triggerIcon="person" triggerClassName="dialogue-role-button" boundaryRef={paneRef}
@@ -1119,14 +1119,14 @@ function DirectConversation({
               <Icon name="close" size={14} /><span>{taskCancelLabel(task)}</span>
             </ControlButton> : null}
             <span className="dialogue-connection" data-state={snapshot.loading ? 'loading' : snapshot.connection} role="status" aria-label={snapshot.loading ? '读取中' : connectionText} title={snapshot.loading ? '读取中' : connectionText}><span className="sr-only">{snapshot.loading ? '读取中' : connectionText}</span></span>
-            <IconButton ref={sceneStateButton} className="dialogue-pane-icon" icon="notebook" label="场景与故事状态" onClick={() => setSceneStateOpen(true)} />
-            <IconButton className="dialogue-pane-icon" icon="tune" label="演出设置" onClick={() => { setSettingsError(''); setPerformanceOpen(true); }} />
+            <IconButton ref={sceneStateButton} className="dialogue-pane-icon" variant={theater ? 'ghost' : 'default'} icon="notebook" label="场景与故事状态" onClick={() => setSceneStateOpen(true)} />
+            <IconButton className="dialogue-pane-icon" variant={theater ? 'ghost' : 'default'} icon="tune" label="演出设置" onClick={() => { setSettingsError(''); setPerformanceOpen(true); }} />
             <span className="dialogue-phone-trigger">
-              <IconButton className="dialogue-pane-icon" icon="phone" label={phoneUnread ? `手机（${phoneUnread} 条未读）` : '手机'}
+              <IconButton className="dialogue-pane-icon" variant={theater ? 'ghost' : 'default'} icon="phone" label={phoneUnread ? `手机（${phoneUnread} 条未读）` : '手机'}
                 onClick={event => { event.currentTarget.focus(); setPhoneOpen(true); void session.loadPhoneHistory(); }} aria-haspopup="dialog" aria-expanded={phoneOpen} />
               {phoneUnread > 0 && <span className="dialogue-phone-unread" aria-hidden="true">{Math.min(phoneUnread, 99)}</span>}
             </span>
-            <IconButton ref={historyButton} className="dialogue-pane-icon dialogue-history-button" icon="history" label="历史消息" aria-expanded={historyOpen} onClick={toggleHistory} />
+            <IconButton ref={historyButton} className="dialogue-pane-icon dialogue-history-button" variant={theater ? 'ghost' : 'default'} icon="history" label="历史消息" aria-expanded={historyOpen} onClick={toggleHistory} />
           </div>
         </div>
           {!historyOpen && feedback}

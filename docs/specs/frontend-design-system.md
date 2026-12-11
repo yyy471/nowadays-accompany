@@ -287,9 +287,9 @@ iframe 使用 `sandbox="allow-scripts"`。宿主按当前元素的 `contentWindo
 | --- | --- | --- |
 | `Button` | `foundation.tsx` | `variant: 'default' \| 'primary' \| 'danger' \| 'ghost' \| 'entry'`；业务动作一律用它；支持 `busy` 与 `feedback`/`feedbackKey` 防重放；`entry` 为带书签箭头的入口按钮 |
 | `ConfirmButton` / `CancelButton` | `actions.tsx` | 默认文案「确认」(primary) / 「取消」(default)，其余同 `Button` |
-| `IconButton` | `actions.tsx` | 必填 `icon`、`label`（成为 `aria-label` 与 `title`），`size` 默认 17 |
+| `IconButton` | `actions.tsx` | 必填 `icon`、`label`（成为 `aria-label` 与 `title`），`size` 默认 17。已有底色的工具栏可用 `variant="ghost"` |
 | `ControlButton` | `controls.tsx` | 无外观的按钮原语（`type="button"`），用于导航/折叠触发；业务动作不用它 |
-| `Input` / `Checkbox` / `Select` / `Textarea` | `controls.tsx` | 在 `Field` 内自动取得 `id`、`aria-describedby`、`aria-invalid` |
+| `Input` / `Checkbox` / `Select` / `Textarea` | `controls.tsx` | 在 `Field` 内自动取得 `id`、`aria-describedby`、`aria-invalid`。回复栏已有底色且需要限高时用 `Textarea variant="inline"`，显示一至两行，更多内容在框内滚动 |
 | `Field` | `controls.tsx` | `label`（必填）、`hint`、`error`、`id`；错误态自动加 `field-invalid` 并置 `aria-invalid` |
 | `SettingRow` | `controls.tsx` | 适合标签和单个控件横排的设置项，沿用 `Field` 的标签、提示和错误关联 |
 | `EditableCombobox` | `editable-combobox.tsx` | 接受任意输入及候选。传 `value`、`onChange`、`options`、`listLabel`，有专属筛选规则时传 `filterOptions` |
@@ -361,6 +361,13 @@ iframe 使用 `sandbox="allow-scripts"`。宿主按当前元素的 `contentWindo
 - 角色名下分开展示真实活动状态与配置缺口。仅当前角色活动中、对话模型绑定和对应服务均启用时，折角主按钮显示「开始对话」。其他情况显示「进入对话」，仍可查看历史，点击不自动恢复活动。配置状态不代表模型在线。次级入口「查看关系」「切换角色」并列（DL-220）。
 - 「起手三步」首次默认折叠并保存开合偏好。标题显示进度和下一步，用 `Disclosure` 向下展开，开合不得移动标题和主按钮。引导隐藏后释放预留空间。恢复活动使引导消失时，把引导内的焦点交给主按钮。
 - 从主页「切换角色」回到选角页时保持画布底色与左上品牌静止，内容与壳层控件按退出档淡出，书架选中当前角色。按「返回书房」或 Esc 后聚焦「切换角色」，确认进入后聚焦主按钮。正文只做一层页面档淡入，减少动效时瞬时切换并照常还焦。
+
+### 9.3 单人和群聊剧场
+
+- 剧场用 `TheaterLine` 排版说话人、旁白与当前句，`TheaterReply` 承接手动输入。保留全幅背景和等比立绘，托住文字的半透明纸面跟随昼夜主题。只柔化人物下缘，保留面部与服饰原色。
+- 名牌与本句操作同排，正文逐字显示时预留完整句的行宽，长句在正文区内滚动。普通草稿与引用在底栏原位切换，保持当前句和人物位置。文件预览可另占一行，多个文件横向滚动。
+- 手动打开后聚焦文本框，Esc 收起、保留草稿并返回入口。输入法选字时不接管 Esc。只对编辑区做短淡入，收起、快速反向或卸载时由浏览器取消过渡，减少动效时直接切换。
+- 群聊以席签区分当前发言人和已点名的下一位。720×540 最多显示两位立绘，保留全部席签。人物脸肩和席签只点名，点空白舞台或正文仍推进台词。布局切换沿用同一段阅读与语音状态（DL-246、DL-247）。
 
 ## 10. 令牌命名与新增流程
 

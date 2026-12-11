@@ -229,7 +229,7 @@ export function ConversationStage({
     {backgroundSrc ? <CrossfadeLayer className="dialogue-background" src={backgroundSrc} sceneAsset={backgroundSrc} alt=""
       onReady={src => { if (src === backgroundSrc) setReadySceneAsset(src); }} /> : null}
     {theater ? <div className="dialogue-theater-portrait" ref={portraitBox}>{characterUrl &&
-      <BustImage mode="theater" src={characterUrl} size={portraitSize} alt="角色立绘" onError={() => handleCharacterError(characterUrl)} />}</div> : directUrl
+      <BustImage mode="theater" waitForFraming src={characterUrl} size={portraitSize} alt="角色立绘" onError={() => handleCharacterError(characterUrl)} />}</div> : directUrl
       ? <div className="dialogue-character" ref={portraitBox} aria-hidden="true">
         <img key={characterFrame?.key ?? directUrl} className="layer-image active" src={directUrl} alt="角色立绘"
           decoding="sync" onError={() => handleCharacterError(directUrl)} />

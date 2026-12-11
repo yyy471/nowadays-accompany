@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import {
   AsyncBoundary, Button, Checkbox, Disclosure, DropdownMenu, EditableCombobox,
-  EditorGroup, Empty, Field, GroupedEditorLayout, Input, ListDetailLayout, Modal,
+  EditorGroup, Empty, Field, GroupedEditorLayout, IconButton, Input, ListDetailLayout, Modal,
   ReadingArea, SearchInput, Select, SettingRow, Switch, Textarea, useConfirm
 } from '../ui';
 
@@ -17,6 +17,7 @@ function useSampleDelay() {
 const models = ['sample-chat', 'sample-fast', 'sample-long'];
 
 export function EditorSample() {
+  const replyInput = useRef<HTMLTextAreaElement>(null);
   const [name, setName] = useState('');
   const [model, setModel] = useState('');
   const [advanced, setAdvanced] = useState(false);
@@ -76,6 +77,12 @@ export function EditorSample() {
       </EditorGroup>
       <EditorGroup title="其他选项" description="多行内容用 Textarea。与表单一并保存的勾选项用 Checkbox。">
         <Field label="补充说明"><Textarea rows={3} /></Field>
+        <Field label="行内回复" hint="已有底色的回复栏用 inline，长句在栏内滚动。">
+          <div className="lab-inline-reply">
+            <Textarea ref={replyInput} variant="inline" rows={1} placeholder="写一条回复…" />
+            <IconButton variant="ghost" icon="edit" label="编辑回复" onClick={() => replyInput.current?.focus()} />
+          </div>
+        </Field>
         <Field label="加入常用配置"><Checkbox /></Field>
         <Disclosure title="高级设置" open={advanced} onOpenChange={setAdvanced}>
           <Field label="输出上限" error={limitError} hint="单位为 token。">

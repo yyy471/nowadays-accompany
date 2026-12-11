@@ -27,7 +27,7 @@ DL-243 已接入统一导出及多入口导入。新建角色、角色状态、�
 | 第五阶段首页（DL-220、DL-249） | 已优化引导开合、对话入口、角色名和立绘异常、选角返回与动效。实施方离线自验 34 项单测、4 个 Electron 专项及 5 档窗口昼夜布局，用户已完成人工复核。待独立技术复核。[首页记录](./archive/02-desktop-ui-and-relations/desktop-design-system-rollout.md#四第五阶段首页) |
 | 表情与语气、立绘微动作 | 已接入单人和群聊现场。五种动作、减少动效、服饰保存、旧台词合成和预置升级已通过实施方离线专项。完整门禁复跑 11/11，后端 1,107/1,107，Electron 35/35。待独立复核与真实音色试听。[演出记录](./archive/03-appearance-and-performance/avg-dual-layout-development-plan.md#九表情语气与立绘微动作) |
 | 群聊房间与多人 AVG | 导演、演员和窄窗舞台已接通受话人及接续原话。实施方完整离线门禁 11/11、后端 21/21（1,103 个测试）、Electron 35/35，待独立复核。[房间基础验收](./archive/05-model-settings-and-dialogue/group-chat-director-development-plan.md#六实施与离线验收) · [受话人与接话](./archive/05-model-settings-and-dialogue/group-chat-director-development-plan.md#七受话人与接续原话) |
-| AVG 剧场画面 | 单人和群聊已共用底部字幕、收起式输入与全幅舞台。宽屏单人和窄窗四人截图、离线验证见[剧场修复记录](./archive/03-appearance-and-performance/avg-dual-layout-development-plan.md#八剧场构图修复)。待独立复核。 |
+| AVG 剧场画面 | 单人和群聊已共用昼夜对白框与原位回复栏。群聊补齐点名反馈，整理房间清单、创建、书页与弹窗。实施方已实拍宽窄窗并自验，待独立复核。[剧场布局与原位回复](./archive/03-appearance-and-performance/avg-dual-layout-development-plan.md#十剧场布局与原位回复) |
 | 世界书与预设标签 | DL-245 已接入角色配置并通过实施方 Electron 自验。预设详情在右页居中，世界书和预设均直接选择目录并自动读取，原生选择期间页头按钮保持稳定。待独立复核三级路径、目录导入、草稿与同步，以及世界书的宽窄布局。[实施与自验](./archive/09-role-runtime-and-transfer/role-runtime-and-transfer.md#10-dl-245-世界书与对话预设标签) |
 | 桌面附件 | 第一阶段附件链路已有真实模型样本，补桌面附件操作 E2E。[工作包第一阶段](./archive/05-model-settings-and-dialogue/conversation-attachments-and-phone.md) |
 | 手机渠道 | 对照第二阶段逐项核查短信、通知与照片；三阶段卡已验过双渠道记忆来源。[工作包](./archive/05-model-settings-and-dialogue/conversation-attachments-and-phone.md) |

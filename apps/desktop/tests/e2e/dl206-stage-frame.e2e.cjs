@@ -700,6 +700,7 @@ async function main() {
       }
       await ev(setInputExpression("#dialogue-draft", "待发送的草稿"));
       await setLayout('avg');
+      await require('../helpers/theater-reply.cjs').verifyTheaterReply({cmd, ev, wait});
       assert.equal(await ev("document.querySelector('.theater-input-toggle').textContent"),"继续草稿");
       await ev("document.querySelector('.theater-input-toggle').click()");
       for (const [width,height] of [[1440,840],[1280,800],[720,540]]) {

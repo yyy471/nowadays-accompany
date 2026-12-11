@@ -43,6 +43,7 @@ async function run(){
         ['点名阿澄','点名远山'], '窄窗同时显示发言人和导演指定的第四席受话人');
       assert.equal(await ev("document.querySelector('.room-dialogue textarea').getClientRects().length"),0);
       fs.writeFileSync(path.join(testResultsDir,'avg-room-720.png'),Buffer.from((await cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+      await require('../helpers/theater-reply.cjs').verifyTheaterReply({cmd, ev, wait});
       await click('说点什么');
       await input('[aria-label="房间消息"]','保留这句草稿');
       await click('收起输入');
@@ -67,6 +68,8 @@ async function run(){
       await wait("!document.querySelector('[role=dialog]')","退出回看");
       await ev("[...document.querySelectorAll('.room-seats button')].find(b=>b.textContent==='晓枫').click()");
       await until(async()=>(await snapshot()).pending===secondId,"点名已预约");
+      await wait("document.querySelector('.room-pending')?.textContent.includes('晓枫') && document.querySelector('.room-seat[aria-pressed=true]')?.textContent==='晓枫'", "席签与对白同步标出下一位");
+      assert.equal(await ev("document.querySelector('.room-line strong').textContent"), '阿澄', '点名保留当前说话人');
       assert.equal((await snapshot()).turns.length,2);
       await ev("document.querySelector('[aria-label=演出设置]').click()");
       await click('书页对白');
