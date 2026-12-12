@@ -146,15 +146,14 @@ export function EngineeringSection({ models, catalogError, catalogReady, onAddSe
               settings.enabled && settings.readiness === 'empty' && settings.members.length ? '默认执行器没有可用的工程模型' : readinessLabels[settings.readiness]}
           </p>
         </section>
-        <ShellSetting allowShell={settings.allowShell} disabled={blocked} save={patch => void save(patch, '已更新本机 Shell 权限')}/>
         <section className="nd-usage-section" aria-label="工程模型消耗池">
           <div className="engineering-pool-heading"><h3>工程模型消耗池</h3>
             <div className="engineering-pool-actions">
-              <Button size="sm" disabled={blocked || !models.length} onClick={event => {
+              {models.length > 0 && <Button size="sm" variant="primary" disabled={blocked} onClick={event => {
                 resetForm();
                 sheet.open({ id: addSheet, title: '添加工程模型', shape: 'compact', anchor: event.currentTarget });
-              }}>添加成员</Button>
-              <Button size="sm" variant="entry" disabled={blocked} onClick={onAddService}>去模型页添加服务</Button>
+              }}>添加成员</Button>}
+              <Button size="sm" variant={models.length ? 'ghost' : 'entry'} disabled={blocked} onClick={onAddService}>添加模型服务</Button>
             </div>
           </div>
           {catalogError && <p role="alert">{catalogError}</p>}
@@ -183,6 +182,10 @@ export function EngineeringSection({ models, catalogError, catalogReady, onAddSe
             onChange={event => void save({ mode: event.target.value as EngineeringSettings['mode'] }, '已更新工程调度模式')}>
             <option value="priority">优先级降级</option><option value="round_robin">按任务轮询</option>
           </Select></Field>
+        </section>
+        <section className="nd-usage-section" aria-label="高级权限">
+          <h3>高级权限</h3>
+          <ShellSetting allowShell={settings.allowShell} disabled={blocked} save={patch => void save(patch, '已更新本机 Shell 权限')}/>
         </section>
         <EngineeringExecutors settings={settings} blocked={blocked} save={save}/>
         <p className="nd-usage-caption">共享主角色已启用的 Skill 与常规外部 MCP。独立审查只能读取草稿。</p>

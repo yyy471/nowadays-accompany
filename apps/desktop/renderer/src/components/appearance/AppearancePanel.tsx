@@ -1,11 +1,12 @@
+import { wardrobeCover } from '../../outfit-display';
 import { errorText } from '../../lib/error-text';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { api, apiUpload, ApiError } from '../../api';
-import type { Outfit, OutfitAsset, RoleStateResponse, SpriteMotion, SpritePerformance } from '../../types';
-import { playSpriteMotion, spriteMotionLabels } from '../../conversation/sprite-motion';
+import type { Outfit, OutfitAsset, RoleStateResponse, SpritePerformance } from '../../types';
+import { assetKey, OutfitEditor, type OutfitDraft, type OutfitSelection } from './OutfitEditor';
 import { appearanceAssetUrl } from '../../types';
-import { Button, Checkbox, createMotionScope, fileDropProps, Field, Input, Modal, Select, useMotionPolicy } from '../../ui';
+import { Button, Checkbox, ControlButton, createMotionScope, fileDropProps, Icon, Modal, Select, useMotionPolicy } from '../../ui';
 import { PhotoDevelopment, PhotoImage } from '../../ui/photo-development';
 import { Sheet } from '../config/sheet/Sheet';
 import { animateSheetExit } from '../config/sheet/sheet-motion';
@@ -16,7 +17,7 @@ import { pickImport } from '../config/import-source';
 import { ImportFeedback } from '../config/RoleImportSource';
 import { RoleModuleImportModal } from '../config/RoleModuleImportModal';
 import { useWrite } from '../config/write-runner';
-import { T22, T25, T27, T29, T31, T36 } from '../config/config-texts';
+import { T22, T27, T29, T31, T36 } from '../config/config-texts';
 import { announceLive } from '../../ui/live-announcer';
 import {
   applyOutfitImportMetadata,
@@ -56,13 +57,18 @@ const SKIP_REASON_LABELS: Record<string, string> = {
   OUTFIT_IMPORT_DISABLED: '源配置排除的服饰',
 };
 
-/** 服饰文字、素材名和差分演出一起保存，上传和删除图片即时生效。 */
-type OutfitDraft = {
-  name: string;
-  description: string;
-  assetNames: Record<string, string>;
-  performances: Record<string, SpritePerformance>;
-};
+/** 替换图片后，尚未保存的文字与演出跟随到新的素材编号。 */
+function moveDraftAsset(draft: OutfitDraft, from: string, to?: string): OutfitDraft {
+  if (from === to) return draft;
+  const assetNames = { ...draft.assetNames };
+  const performances = { ...draft.performances };
+  if (to && assetNames[from] !== undefined) assetNames[to] = assetNames[from];
+  if (to && performances[from]) performances[to] = performances[from];
+  delete assetNames[from];
+  delete performances[from];
+  return { ...draft, assetNames, performances };
+}
+
 type OutfitUpload = { file: File; kind: 'home' | 'sprite'; replaceAssetId?: string | null };
 
 function draftOf(outfit: Outfit): OutfitDraft {
@@ -91,39 +97,6 @@ function changedPerformances(outfit: Outfit, draft: OutfitDraft) {
   return changes;
 }
 
-function SpritePerformanceFields({ src, value, disabled, onChange }: {
-  src: string;
-  value: SpritePerformance;
-  disabled: boolean;
-  onChange: (value: SpritePerformance) => void;
-}) {
-  const image = useRef<HTMLImageElement>(null);
-  const { reduced } = useMotionPolicy();
-  const [preview] = useState(createMotionScope);
-  useEffect(() => () => preview.cancelAll(), [preview, reduced, src, value.motion]);
-  return <div className="config-outfit-hero">
-    <span className="config-outfit-hero-thumb"><img ref={image} src={src} alt="动作预览"/></span>
-    <div className="config-grp-fields">
-      <Field label="表情语气">
-        <Input aria-label="表情语气" disabled={disabled} value={value.voice ?? ''} maxLength={100}
-          placeholder="留空时沿用台词语气" onChange={event => onChange({ ...value, voice: event.target.value })}/>
-      </Field>
-      <Field label="立绘微动作">
-        <Select aria-label="立绘微动作" disabled={disabled} value={value.motion ?? ''}
-          onChange={event => onChange({ ...value, motion: (event.target.value || undefined) as SpriteMotion | undefined })}>
-          <option value="">无动作</option>
-          {Object.entries(spriteMotionLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-        </Select>
-      </Field>
-      {value.motion && <div className="config-sheet-row">
-        <Button disabled={reduced} onClick={() => {
-          if (image.current && value.motion) playSpriteMotion(preview, image.current, value.motion);
-        }}>{reduced ? '已减少动效' : '预览动作'}</Button>
-      </div>}
-    </div>
-  </div>;
-}
-
 export function AppearancePanel({
   roleId,
   active = true,
@@ -148,8 +121,7 @@ export function AppearancePanel({
   const [draft, setDraft] = useState<OutfitDraft | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [assetDelete, setAssetDelete] = useState<OutfitAsset | null>(null);
-  const [selectedAssetId, setSelectedAssetId] = useState('');
-  const [previewAssetId, setPreviewAssetId] = useState<string | null>(null);
+  const [selection, setSelection] = useState<OutfitSelection>({ key: 'outfit' });
   // DL-205：显式提交后才在具体字段内标错；底栏只留通用汇总。
   const [showErrors, setShowErrors] = useState(false);
   const [assetUpload, setAssetUpload] = useState<{ input: OutfitUpload; pending: boolean; error: string } | null>(null);
@@ -163,9 +135,12 @@ export function AppearancePanel({
   const cancelConfirmation = () => {
     if (write.busy || closingConfirmation.current) return;
     const restore = () => {
-      flushSync(() => { setConfirmDelete(false); setAssetDelete(null); setError(''); setBusy(false); });
+      flushSync(() => {
+        setSelection(current => ({ ...current, reveal: true }));
+        setConfirmDelete(false); setAssetDelete(null); setError(''); setBusy(false);
+      });
       requestAnimationFrame(() => requestAnimationFrame(() => {
-        document.querySelector<HTMLElement>(`.config-sheet [data-delete-trigger="${CSS.escape(deleteTrigger.current)}"]`)?.focus({ preventScroll: true });
+        document.querySelector<HTMLElement>(`.config-sheet [data-delete-trigger="${CSS.escape(deleteTrigger.current)}"]`)?.focus();
       }));
     };
     const frame = document.querySelector<HTMLElement>('.config-sheet[data-shape="confirm"]');
@@ -201,7 +176,6 @@ export function AppearancePanel({
   const [importedIds, setImportedIds] = useState<Record<string, true>>({});
   const spriteInput = useRef<HTMLInputElement>(null);
   const homeInput = useRef<HTMLInputElement>(null);
-  const renameInput = useRef<HTMLInputElement>(null);
 
   // 角色切换令牌：导入或补图晚到的回调不能写进另一个角色的页面状态。
   const roleToken = useRef(0);
@@ -242,12 +216,19 @@ export function AppearancePanel({
     }).catch(e => {
       if (active) { setReadError(errorMessage(e)); setLoading(false); }
     });
-    // 当前穿着用于卡片状态点；读不到时不显示状态，不影响衣柜本身。
-    void api<{ state: Record<string, unknown> }>(`/v1/roles/${encodeURIComponent(roleId)}/state`).then(result => {
-      if (active) setCurrentOutfitId(typeof result.state.outfitId === 'string' ? result.state.outfitId : null);
-    }).catch(() => { /* 状态读取失败只是少了「当前服饰」标记。 */ });
     return () => { active = false; };
   }, [roleId, readAttempt]);
+
+  // 衣柜会留在后台，重新进入时角色可能已经自行换装。
+  useEffect(() => {
+    if (!active) return;
+    let live = true;
+    setCurrentOutfitId(null);
+    void api<RoleStateResponse>(`/v1/roles/${encodeURIComponent(roleId)}/state`).then(result => {
+      if (live) setCurrentOutfitId(typeof result.state.outfitId === 'string' ? result.state.outfitId : null);
+    }).catch(() => { /* 读不到穿着时省略标记，不影响衣柜。 */ });
+    return () => { live = false; };
+  }, [active, roleId, readAttempt]);
 
   const plans = useMemo<AppearanceImportPlan[]>(() => {
     if (scan === null) return [];
@@ -443,8 +424,7 @@ export function AppearancePanel({
     ? items.find(item => item.outfitId === sheet.id.slice('outfit:'.length)) ?? null
     : null;
   const assets = activeOutfit ? [activeOutfit.home, ...activeOutfit.sprites].filter((asset): asset is OutfitAsset => asset !== null) : [];
-  const previewAsset = assets.find(asset => asset.assetId === previewAssetId) ?? activeOutfit?.home;
-  const selectedAsset = assets.find(asset => asset.assetId === selectedAssetId) ?? assets[0];
+  const selectedAsset = assets.find(asset => assetKey(asset) === selection.key);
   const assetNames = activeOutfit && draft ? changedAssetNames(activeOutfit, draft) : {};
   const spritePerformances = activeOutfit && draft ? changedPerformances(activeOutfit, draft) : {};
   const dirtyCount = activeOutfit && draft
@@ -461,7 +441,8 @@ export function AppearancePanel({
     const first = issues[0];
     if (!first) return;
     // 素材显示名的错误可能不在当前选中的素材上：先切到对应素材再聚焦。
-    if (first.field === 'assetName') setSelectedAssetId(first.assetId);
+    const issueAsset = first.field === 'assetName' && assets.find(asset => asset.assetId === first.assetId);
+    selectTarget(issueAsset ? assetKey(issueAsset) : 'outfit', true);
     requestAnimationFrame(() => requestAnimationFrame(() => {
       const target = document.querySelector<HTMLElement>('.config-sheet [aria-invalid="true"]');
       target?.focus({ preventScroll: true });
@@ -478,8 +459,7 @@ export function AppearancePanel({
 
   const openOutfit = (outfit: Outfit, trigger: HTMLElement) => {
     setDraft(draftOf(outfit));
-    setSelectedAssetId('');
-    setPreviewAssetId(null); setAssetUpload(null);
+    setSelection({ key: 'outfit' }); setAssetUpload(null);
     setConfirmDelete(false); setAssetDelete(null);
     setShowErrors(false);
     setError('');
@@ -487,10 +467,13 @@ export function AppearancePanel({
     onPreview?.(outfit);
   };
 
-  const locateAsset = (assetId: string) => {
-    setSelectedAssetId(assetId);
-    setPreviewAssetId(assetId);
-    onPreviewAsset?.(assetId);
+  const selectTarget = (key: OutfitSelection['key'], reveal = false) => {
+    if (!activeOutfit) return;
+    const asset = assets.find(item => assetKey(item) === key);
+    setSelection({ key, reveal });
+    setAssetUpload(null);
+    if (asset) onPreviewAsset?.(asset.assetId);
+    else onPreview?.(activeOutfit);
   };
 
   const errorMessage = (reason: unknown) => reason instanceof ApiError && reason.code === 'LAST_OUTFIT_REQUIRED'
@@ -529,7 +512,7 @@ export function AppearancePanel({
     });
     if (!result.ok) { setBusy(false); setError(result.failure.message); return; }
     if (isStale(token)) return;
-    // 先让外层清掉旧预览，再把纸笺当前服饰设为左页预览：左页在纸笺打开期间始终显示正在编辑的那套。
+    // 保存关闭后回到衣柜，左页恢复当前穿着。
     onChanged?.();
     closeNow(undefined, '已保存服饰');
   };
@@ -595,21 +578,18 @@ export function AppearancePanel({
     if (asset?.assetId) {
       setItems(previous => previous.map(outfit => outfit.outfitId !== outfitId ? outfit : home
         ? { ...outfit, home: asset }
-        : { ...outfit, sprites: [...outfit.sprites.filter(sprite => sprite.assetId !== replaceAssetId), asset] }));
-      if (replaceAssetId) {
-        setDraft(current => {
-          const pending = current?.performances[replaceAssetId];
-          if (!current || !pending) return current;
-          return { ...current, performances: { ...current.performances, [asset.assetId]: pending } };
-        });
-      }
-      setSelectedAssetId(asset.assetId);
-      setPreviewAssetId(asset.assetId);
+        : { ...outfit, sprites: replaceAssetId
+          ? outfit.sprites.map(sprite => sprite.assetId === replaceAssetId ? asset : sprite)
+          : [...outfit.sprites, asset] }));
+      const oldId = home ? activeOutfit.home?.assetId : replaceAssetId;
+      if (oldId) setDraft(current => current && moveDraftAsset(current, oldId, asset.assetId));
+      setSelection({ key: assetKey(asset), reveal: true });
     }
     setAssetUpload(null);
     write.reportResult(home ? '主页立绘已更新，历史句段保留原图。' : `已${replaceAssetId ? '替换' : '添加'}差分「${file.name.replace(/\.[^.]+$/, '')}」`);
+    onChanged?.();
+    if (asset) onPreviewAsset?.(asset.assetId);
     await load(token);
-    if (!isStale(token)) onChanged?.();
   };
 
   const confirmModuleImport = async <T,>(commit: () => Promise<T>): Promise<T> => {
@@ -638,6 +618,7 @@ export function AppearancePanel({
   const removeAsset = async ({ assetId, displayName, usage }: OutfitAsset) => {
     const label = usage === 'home' ? '主页立绘' : '差分';
     if (!activeOutfit || write.busy || closingConfirmation.current || !canWrite) return;
+    const token = roleToken.current;
     setBusy(true); setError('');
     const result = await write.runWrite({
       roleIds: [roleId],
@@ -648,13 +629,24 @@ export function AppearancePanel({
         await api(`/v1/roles/${encodeURIComponent(roleId)}/appearance/outfits/${encodeURIComponent(activeOutfit.outfitId)}/${usage === 'home' ? 'home' : 'sprites'}/${encodeURIComponent(assetId)}`, { method: 'DELETE' });
       },
     });
+    if (isStale(token)) return;
     setBusy(false);
     if (!result.ok) { setError(result.failure.message); return; }
+    const index = activeOutfit.sprites.findIndex(item => item.assetId === assetId);
+    const remaining = activeOutfit.sprites.filter(item => item.assetId !== assetId);
+    const updated = { ...activeOutfit, sprites: remaining, home: usage === 'home' ? null : activeOutfit.home };
+    const next = usage === 'home' ? remaining[0] : remaining[index] ?? remaining[index - 1];
+    setItems(current => current.map(outfit => outfit.outfitId === updated.outfitId ? updated : outfit));
+    setDraft(current => current && moveDraftAsset(current, assetId));
+    setSelection({ key: next ? assetKey(next) : 'outfit', reveal: true });
     setAssetDelete(null);
+    setAssetUpload(null);
+    onChanged?.();
+    if (next) onPreviewAsset?.(next.assetId);
+    else onPreview?.(updated);
     const text = `已删除${label}「${displayName}」，历史引用的素材已保留。`;
     setDeleteNoticeKey(v => v + 1); setDeleteNotice(text); announceLive(text);
-    await load();
-    if (!isStale(roleToken.current)) onChanged?.();
+    await load(token);
   };
 
   const skippedSummary = useMemo(() => {
@@ -670,7 +662,7 @@ export function AppearancePanel({
     ? <div className="config-sheet-actions">
       {error && <p className="config-sheet-error" role="alert">{error}</p>}
       <span className="config-sheet-spacer" />
-      <button type="button" data-sheet-focus disabled={write.busy} onClick={cancelConfirmation}>{T31.cancel}</button>
+      <Button size="sm" variant="ghost" data-sheet-focus disabled={write.busy} onClick={cancelConfirmation}>{T31.cancel}</Button>
       <Button variant="danger" busy={write.busy} disabled={write.busy || (confirmDelete && items.length <= 1)}
         onClick={() => assetDelete ? void removeAsset(assetDelete) : void deleteOutfit()}>
         {write.busy ? write.phase === 'pause' ? T29.pausing : T29.deleting : error ? T29.retry('删除') : pausedWrite ? T31.pauseAndDelete : T31.delete}
@@ -682,36 +674,41 @@ export function AppearancePanel({
   return <div className="nd-appearance" {...fileDropProps(files => void chooseOutfitSource(files), !active || !canWrite || write.busy || importing)}>
     <ConfigNotice message={deleteNotice} noticeKey={deleteNoticeKey} tone="success" onDismiss={() => setDeleteNotice('')}/>
 
-    {loading ? <div className="config-outfit-grid" aria-busy="true" aria-label="正在读取衣柜">{[0, 1, 2].map(item => <div className="config-outfit-card config-skel" key={item} aria-hidden="true"><div className="config-outfit-thumb"/><i/><i className="short"/></div>)}</div>
-      : readError ? <MediaStateRow label="衣柜" loading={false} error={readError} onRetry={() => setReadAttempt(value => value + 1)}/> : <>
-      {items.length === 0 && scan === null ? <p className="config-sheet-note config-wardrobe-empty">{T36.kind('服饰')}</p> : null}
+    <header className="config-sec-head config-wardrobe-head">
+      <h2 tabIndex={-1}>衣柜</h2>
+      {!loading && !readError && <span>{items.length} 套服饰</span>}
+      <Button className="config-outfit-new" icon="upload" size="sm"
+        disabled={!canWrite || write.busy || importing || loading || !!readError}
+        title="选择或拖入服饰清单、素材文件夹" onClick={() => void chooseOutfitSource()}>导入服饰</Button>
+    </header>
+    {loading ? <div className="config-outfit-grid" aria-busy="true" aria-label="正在读取衣柜">
+      <div className="config-outfit-card config-skel" aria-hidden="true"><div className="config-outfit-thumb"/><div><i/><i className="short"/></div></div>
+    </div> : readError ? <MediaStateRow label="衣柜" loading={false} error={readError} onRetry={() => setReadAttempt(value => value + 1)}/> : <>
+      {items.length === 0 && scan === null && <p className="config-sheet-note config-wardrobe-empty">{T36.kind('服饰')}</p>}
       <div className="config-outfit-grid">
         {items.map(outfit => {
           const wearing = outfit.outfitId === currentOutfitId;
-          return <button
-            key={outfit.outfitId}
-            type="button"
-            className="config-outfit-card"
-            data-edit={outfit.outfitId}
-            title={outfit.name}
-            aria-label={`编辑服饰：${outfit.name}`}
-            onClick={event => openOutfit(outfit, event.currentTarget)}
-          >
+          const cover = wardrobeCover(outfit);
+          return <ControlButton key={outfit.outfitId} className="config-outfit-card"
+            data-edit={outfit.outfitId} data-wearing={wearing || undefined}
+            title={outfit.name} aria-label={`编辑服饰：${outfit.name}`}
+            aria-describedby={`outfit-state-${roleId}-${outfit.outfitId}`}
+            onClick={event => openOutfit(outfit, event.currentTarget)}>
             <span className="config-outfit-thumb">
-              {outfit.home ? <img src={appearanceAssetUrl(roleId, outfit.home.assetId)} alt="" /> : <i>{T22}</i>}
+              {cover ? <img src={appearanceAssetUrl(roleId, cover.assetId)} loading="lazy" alt=""/> : T22}
             </span>
             <span className="config-outfit-meta">
               <strong>{outfit.name}</strong>
-              <span className="config-outfit-state" data-wearing={wearing || undefined} role="img" aria-label={wearing ? '当前服饰' : '可穿'} title={wearing ? '当前服饰' : '可穿'}><i aria-hidden="true" /></span>
+              <span className="config-outfit-state" id={`outfit-state-${roleId}-${outfit.outfitId}`}>
+                {wearing && <b>当前穿着</b>}
+                <span>{outfit.sprites.length} 张差分{outfit.isPreset ? ' · 预置' : ''}</span>
+                {!outfit.home && <span>缺少主页立绘</span>}
+              </span>
+              {outfit.description && <span className="config-outfit-description">{outfit.description}</span>}
+              <span className="config-outfit-edit" aria-hidden="true"><Icon name="edit" size={15}/>编辑服饰</span>
             </span>
-            <small>{outfit.sprites.length} 张差分{outfit.isPreset ? ' · 预置' : ''}</small>
-            <span className="config-outfit-edit" aria-hidden="true">编辑</span>
-          </button>;
+          </ControlButton>;
         })}
-        <button type="button" className="config-outfit-card config-outfit-new" disabled={!canWrite || write.busy || importing} title="选择或拖入服饰清单、素材文件夹" onClick={() => void chooseOutfitSource()}>
-          <span className="config-outfit-thumb"><i>＋</i></span>
-          <strong>导入服饰</strong>
-        </button>
       </div>
     </>}
 
@@ -808,100 +805,43 @@ export function AppearancePanel({
             </div>
           </div>
         </div>
-        : <div className="config-sheet-groups">
-          <div className="config-grp" data-sheet-group>
-            <div className="config-grp-label"><b>服饰</b></div>
-            <div className="config-outfit-hero">
-              {previewAsset ? <PhotoImage key={previewAsset.assetId} className="config-outfit-hero-thumb"
-                src={appearanceAssetUrl(roleId, previewAsset.assetId)} alt={previewAsset.displayName || activeOutfit.name} />
-                : <span className="config-outfit-hero-thumb"><i>{T22}</i></span>}
-              <div className="config-grp-fields">
-                <Field label="名称" error={nameError}>
-                  <Input ref={renameInput} data-sheet-focus value={draft.name} maxLength={200} disabled={write.busy} onChange={event => setDraft({ ...draft, name: event.target.value })} />
-                </Field>
-                <Field label="说明">
-                  <textarea className="ui-textarea" rows={3} maxLength={500} value={draft.description} disabled={write.busy} onChange={event => setDraft({ ...draft, description: event.target.value })} />
-                </Field>
-              </div>
+        : <div className="config-outfit-editor">
+          <OutfitEditor roleId={roleId} outfit={activeOutfit} draft={draft} selection={selection}
+            disabled={write.busy || !canWrite || !!assetUpload?.pending} lastOutfit={items.length <= 1}
+            nameError={nameError} assetNameError={assetNameError}
+            onSelect={key => selectTarget(key)} onChange={setDraft}
+            onUpload={(kind, replaceId) => {
+              if (kind === 'home') { homeInput.current?.click(); return; }
+              replacingSprite.current = replaceId ?? null;
+              spriteInput.current?.click();
+            }}
+            onDelete={asset => {
+              deleteTrigger.current = asset?.assetId ?? 'outfit';
+              if (asset) setAssetDelete(asset);
+              else setConfirmDelete(true);
+              setError('');
+            }}
+            onOpenImageSettings={onOpenImageSettings ? () => requestClose(onOpenImageSettings) : undefined}/>
+          <div className="config-outfit-caption">
+            <div hidden>
+              <input ref={spriteInput} type="file" accept="image/png,image/jpeg,image/webp" className="nd-visually-hidden" onChange={event => {
+                const file = event.currentTarget.files?.[0]; event.currentTarget.value = '';
+                const replaceAssetId = replacingSprite.current; replacingSprite.current = null;
+                if (file) void uploadAsset({ file, kind: 'sprite', replaceAssetId });
+              }} />
+              <input ref={homeInput} type="file" accept="image/png,image/jpeg,image/webp" className="nd-visually-hidden" onChange={event => {
+                const file = event.currentTarget.files?.[0]; event.currentTarget.value = '';
+                if (file) void uploadAsset({ file, kind: 'home' });
+              }} />
             </div>
+            <span>图片上传、替换和删除立即生效。文字和动作需保存。</span>
           </div>
-
-          <div className="config-grp">
-            <div className="config-grp-label"><b>差分</b><small>{activeOutfit.sprites.length} 张</small></div>
-            <div>
-              <div className="config-faces">
-                {activeOutfit.sprites.slice(0, 6).map(sprite => <button key={sprite.assetId} type="button" className="config-face" title={sprite.displayName} aria-label={`查看差分：${sprite.displayName}`} onClick={() => locateAsset(sprite.assetId)}>
-                  <img src={appearanceAssetUrl(roleId, sprite.assetId)} alt="" />
-                </button>)}
-                {activeOutfit.sprites.length > 6 ? <span className="config-face config-face-more">+{activeOutfit.sprites.length - 6}</span> : null}
-              </div>
-              <div className="config-sheet-row">
-                <input ref={spriteInput} type="file" accept="image/png,image/jpeg,image/webp" className="nd-visually-hidden" onChange={event => {
-                  const file = event.currentTarget.files?.[0]; event.currentTarget.value = '';
-                  const replaceAssetId = replacingSprite.current; replacingSprite.current = null;
-                  if (file) void uploadAsset({ file, kind: 'sprite', replaceAssetId });
-                }} />
-                <input ref={homeInput} type="file" accept="image/png,image/jpeg,image/webp" className="nd-visually-hidden" onChange={event => {
-                  const file = event.currentTarget.files?.[0]; event.currentTarget.value = '';
-                  if (file) void uploadAsset({ file, kind: 'home' });
-                }} />
-                <Button disabled={write.busy || !canWrite || assetUpload?.pending} onClick={() => { replacingSprite.current = null; spriteInput.current?.click(); }}>上传差分</Button>
-                <Button disabled={write.busy || !canWrite || assetUpload?.pending} onClick={() => homeInput.current?.click()}>{activeOutfit.home ? '替换主页立绘' : '补传主页立绘'}</Button>
-              </div>
-              {assetUpload && <div className="config-outfit-upload">
-                {assetUpload.pending ? <PhotoDevelopment state="pending" pendingLabel={`正在上传 ${assetUpload.input.file.name}…`} />
-                  : <PhotoDevelopment state="failed" failureLabel="图片上传失败" reason={assetUpload.error} onRetry={canWrite && !write.busy ? () => void uploadAsset(assetUpload.input) : undefined} />}
-              </div>}
-              {selectedAsset && <div className="config-grp-fields">
-                <Field label="编辑素材">
-                  <Select aria-label="编辑素材" value={selectedAsset.assetId} onChange={event => locateAsset(event.target.value)}>
-                    {assets.map(asset => <option key={asset.assetId} value={asset.assetId}>{asset.usage === 'home' ? '立绘' : '差分'} · {asset.displayName}</option>)}
-                  </Select>
-                </Field>
-                <Field label="素材显示名" error={assetNameError}>
-                  <Input aria-label="素材显示名" maxLength={100} disabled={write.busy || !canWrite} value={draft.assetNames[selectedAsset.assetId] ?? selectedAsset.displayName}
-                    onChange={event => setDraft({ ...draft, assetNames: { ...draft.assetNames, [selectedAsset.assetId]: event.target.value } })}/>
-                </Field>
-                {selectedAsset.usage === 'sprite' && <SpritePerformanceFields
-                  src={appearanceAssetUrl(roleId, selectedAsset.assetId)}
-                  disabled={write.busy || !canWrite}
-                  value={draft.performances[selectedAsset.assetId] ?? selectedAsset.performance ?? {}}
-                  onChange={value => setDraft({ ...draft, performances: { ...draft.performances, [selectedAsset.assetId]: value } })}/>}
-                <div className="config-sheet-row">{selectedAsset.usage === 'home'
-                  ? <Button data-delete-trigger={selectedAsset.assetId} disabled={write.busy || !canWrite} onClick={() => { deleteTrigger.current = selectedAsset.assetId; setAssetDelete(selectedAsset); setError(''); }}>删除主页立绘</Button>
-                  : <Button disabled={write.busy || !canWrite} onClick={() => { replacingSprite.current = selectedAsset.assetId; spriteInput.current?.click(); }}>替换此差分</Button>}</div>
-              </div>}
-              {activeOutfit.sprites.length > 0 && <ul className="config-sprite-list">
-                {activeOutfit.sprites.map(sprite => <li key={sprite.assetId}>
-                  <button type="button" className="config-sprite-open" onClick={() => locateAsset(sprite.assetId)}>{sprite.displayName}</button>
-                  <button type="button" data-delete-trigger={sprite.assetId} disabled={write.busy || !canWrite} onClick={() => { deleteTrigger.current = sprite.assetId; setAssetDelete(sprite); setError(''); }}>删除</button>
-                </li>)}
-              </ul>}
-            </div>
-          </div>
-
-          <div className="config-grp">
-            <div className="config-grp-label"><b>生图锚点</b></div>
-            <div>
-              <button type="button" className="config-sheet-link" onClick={() => requestClose(() => onOpenImageSettings?.())}>{T25.image}</button>
-            </div>
-          </div>
-
-          <div className="config-grp">
-            <div className="config-grp-label"><b>删除</b></div>
-            <div>
-              <div className="config-danger-row">
-                <Button
-                  variant="danger"
-                  disabled={write.busy || !canWrite || items.length <= 1}
-                  aria-describedby={items.length <= 1 ? 'outfit-last' : undefined}
-                  data-delete-trigger="outfit"
-                  onClick={() => { deleteTrigger.current = 'outfit'; setConfirmDelete(true); setError(''); }}
-                >删除服饰…</Button>
-                {items.length <= 1 && <span className="config-sheet-note" id="outfit-last">{T27}</span>}
-              </div>
-            </div>
-          </div>
+          {assetUpload && <div className="config-outfit-upload">
+            {assetUpload.pending ? <PhotoDevelopment state="pending" pendingLabel={`正在上传 ${assetUpload.input.file.name}…`} />
+              : <PhotoDevelopment state="failed" failureLabel="图片上传失败" reason={assetUpload.error}
+                actionLabel="关闭提示" onAction={() => setAssetUpload(null)}
+                onRetry={canWrite && !write.busy ? () => void uploadAsset(assetUpload.input) : undefined} />}
+          </div>}
         </div>): null}
     </Sheet>
   </div>;

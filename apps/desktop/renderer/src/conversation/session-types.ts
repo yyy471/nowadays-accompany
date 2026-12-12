@@ -152,6 +152,7 @@ export interface ConversationSnapshot extends PerformanceSnapshot {
   /** DL-210：场景账本读取代际；窗口切换与回复收尾后递增。 */
   sceneStateRevision: number;
   /** DL-235：窗口内尚无真实用户消息、非开场白助手回复及在途执行时允许切换开场白。 */
+  openingLocked: boolean;
   canSwitchOpening: boolean;
   /** 当前窗口激活的开场白正文（仅当窗口仅有开场白时非空）。 */
   activeOpeningContent: string | null;

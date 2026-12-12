@@ -2,7 +2,7 @@ import { PaperSkeleton } from '../components/PaperSkeleton';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { errorText } from '../lib/error-text';
-import { Button, Disclosure, Field, Select, Switch, UiThemeScope } from '../ui';
+import { Button, Disclosure, Field, Icon, Select, Switch, UiThemeScope } from '../ui';
 import { useSurfaceDismiss } from '../ui/surface-dismiss';
 import { ExtensionSlotFrame, type Extension, type Slot } from './ExtensionSlotFrame';
 import type { ExtensionState } from './use-extensions';
@@ -189,35 +189,38 @@ export function ExtensionsPage({ state, roles, seat, image, initial, onPosition,
     </div>;
   }
   return <UiThemeScope theme="xiacheng" className="extension-page">
-    <h1>扩展</h1>
-    {hasSlots && <div className="extension-view-switch" role="group" aria-label="扩展视图">
-      {(['desk', 'catalog'] as const).map(next => <Button key={next} size="sm" aria-pressed={view === next}
-        onClick={() => setPosition({ view: next, extId, file })}>{next === 'desk' ? '台面' : '已安装'}</Button>)}
-    </div>}
+    <header className="extension-heading">
+      <h1>扩展</h1>
+      {hasSlots && <div className="extension-view-switch" role="group" aria-label="扩展视图">
+        {(['desk', 'catalog'] as const).map(next => <Button key={next} size="sm" variant={view === next ? 'primary' : 'ghost'}
+          aria-pressed={view === next} onClick={() => setPosition({ view: next, extId, file })}>{next === 'desk' ? '台面' : '已安装'}</Button>)}
+      </div>}
+    </header>
     <div ref={root} className="extension-layout" data-view={view} data-has-slots={hasSlots || undefined}>
       <section className="extension-catalog" tabIndex={-1} aria-labelledby="extension-catalog-heading">
-        <h2 id="extension-catalog-heading">已安装扩展</h2>
-        {status === 'empty' ? <div className="extension-invitation">
-          <h3>台面还空着</h3><p>这里会摆放角色为你做的小工具、桌面挂件与小游戏，随时可以在对话里提一个想法。</p>
-          {/* 工程池未配置时以下方配置入口为唯一主行动，把对话邀请降为次级。 */}
-          <Button size="sm" variant={poolHint && onOpenEngineering ? 'ghost' : 'default'} onClick={onIdea}>去对话里提一个想法</Button>
-        </div> : status === 'loading' ? <PaperSkeleton label="正在读取扩展…"/>
-          : status !== 'installed' ? <p role="status">扩展连接中断，正在重连…</p> : <>
-          <div className="extension-filter" role="group" aria-label="按角色查看工具">
-            <Button size="sm" aria-pressed={!role} onClick={() => setRoleId('')}>全部</Button>
-            {roles.map(r => <Button key={r.roleId} size="sm" aria-pressed={r === role}
-              onClick={() => setRoleId(r.roleId)}>{r.displayName}</Button>)}
-          </div>
-          {catalog.length ? <ul>{catalog.map(item => <ExtensionRow key={item.extId} item={item} roles={roles} seat={seat}
-            repairs={state.repairs}/>)}</ul> : <p>此角色暂无可用工具。</p>}
-        </>}
+        <h2 id="extension-catalog-heading"><Icon name="package" size={18}/>已安装扩展</h2>
         {poolHint && <aside className="extension-pool-hint" data-kind={poolHint.kind} aria-label="工程模型池状态提示">
           <div className="extension-pool-hint-copy">
             <strong>{poolHint.title}</strong>
             <p>{poolHint.detail}</p>
           </div>
-          {onOpenEngineering && <Button size="sm" variant="default" onClick={onOpenEngineering}>{poolHint.actionLabel}</Button>}
+          {onOpenEngineering && <Button size="sm" variant="primary" onClick={onOpenEngineering}>{poolHint.actionLabel}</Button>}
         </aside>}
+        {status === 'empty' ? <div className="extension-invitation">
+          <h3>台面还空着</h3>
+          <p>在对话里告诉角色你想要的小工具、挂件或小游戏。做好后，就能在这里使用。</p>
+          {/* 工程池未配置时以下方配置入口为唯一主行动，把对话邀请降为次级。 */}
+          <Button size="sm" icon="messages" variant={poolHint && onOpenEngineering ? 'default' : 'primary'} onClick={onIdea}>去对话里提一个想法</Button>
+        </div> : status === 'loading' ? <PaperSkeleton label="正在读取扩展…"/>
+          : status !== 'installed' ? <p role="status">扩展连接中断，正在重连…</p> : <>
+          <div className="extension-filter" role="group" aria-label="按角色查看工具">
+            <Button size="sm" variant={!role ? 'primary' : 'ghost'} aria-pressed={!role} onClick={() => setRoleId('')}>全部</Button>
+            {roles.map(r => <Button key={r.roleId} size="sm" variant={r === role ? 'primary' : 'ghost'} aria-pressed={r === role}
+              onClick={() => setRoleId(r.roleId)}>{r.displayName}</Button>)}
+          </div>
+          {catalog.length ? <ul>{catalog.map(item => <ExtensionRow key={item.extId} item={item} roles={roles} seat={seat}
+            repairs={state.repairs}/>)}</ul> : <p>此角色暂无可用工具。</p>}
+        </>}
         <RecentJobs onOpenWindow={onOpenWindow}/>
       </section>
       {hasSlots && <div className="extension-slots">

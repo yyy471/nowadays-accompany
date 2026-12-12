@@ -217,6 +217,12 @@ async function run() {
       assert.equal(await ev("document.querySelector('[data-extension-slot=\"page\"]')?.dataset.keptMark"), 'kept');
       await wait("document.querySelector('.extension-tool')?.textContent==='stamp → 主角色、阿澄、removed-role'", '名单显示角色名与缺失 ID');
       await verifyLayout(true);
+      assert.ok(await ev(`(() => {
+        const body = document.querySelector('.studio-content').getBoundingClientRect();
+        const alerts = document.querySelector('.extension-overlays').getBoundingClientRect();
+        const dock = document.querySelector('.studio-footer').getBoundingClientRect();
+        return alerts.height > 0 && alerts.top >= body.bottom - 1 && alerts.bottom <= dock.top + 1;
+      })()`), '窄屏通知与微页操作、底栏均不重叠');
       await capture('daylight-with-overlays');
       await wait("document.querySelector('.extension-slots').offsetWidth>0 && !document.querySelector('.extension-catalog').offsetWidth", '窄屏默认台面');
       await ev("window.beforeSwitch = document.querySelector('[data-extension-slot=page]').contentWindow");

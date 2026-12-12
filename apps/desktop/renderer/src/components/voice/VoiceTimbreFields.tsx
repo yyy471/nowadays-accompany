@@ -120,7 +120,7 @@ export function VoiceTimbreFields({
     </Field>
   ) : (
     <>
-      <Field label="参考音频" error={fieldError('referenceAssetId')} hint="选定新录音先暂存在表单中，可先试听；点击「保存声音配置」后才写入角色目录。使用中的参考音频不能删除。">
+      <Field label="参考音频" error={fieldError('referenceAssetId')} hint="新录音可先试听，点击「保存」后才写入角色目录。使用中的录音不能删除。">
         <Select
           aria-label="参考音频"
           disabled={busy}
@@ -155,12 +155,12 @@ export function VoiceTimbreFields({
             取消待上传
           </Button>
         ) : null}
-        <small className="nd-voice-note">支持 WAV、MP3、FLAC、OGG，单个不超过 32 MiB；保存后正式上传。</small>
+        <small className="nd-voice-note">支持 WAV、MP3、FLAC、OGG，单个不超过 32 MiB。</small>
       </div>
       {pendingFile ? (
         <div className="nd-voice-probe nd-voice-reference-playback">
           <small role="status">
-            待上传：{pendingFile.name}（{(pendingFile.size / 1024).toFixed(1)} KiB）· 点击「保存声音配置」后正式写入
+            待上传：{pendingFile.name}（{(pendingFile.size / 1024).toFixed(1)} KiB）· 点击「保存」后正式写入
           </small>
           <Button size="sm" className="nd-voice-playback" disabled={busy || previewBusy}
             aria-busy={playback?.source === 'reference' && !playback.playing || undefined}

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { flushSync } from 'react-dom';
 import { PaperSkeleton } from '../components/PaperSkeleton';
 import { RoleFace } from '../components/RoleFace';
-import { Button, Disclosure, ControlButton, Icon, IconButton, Modal, StatusDot, Textarea, UiThemeScope, readMotionPx, readMotionTime, readMotionValue, useMotionPolicy, type DotStatus } from '../ui';
+import { Button, Disclosure, Field, Select, ControlButton, Icon, IconButton, Modal, StatusDot, Textarea, UiThemeScope, readMotionPx, readMotionTime, readMotionValue, useMotionPolicy, type DotStatus } from '../ui';
 import { ConfigNotice } from '../components/config/ConfigNotice';
 import { ConfigThemeTransition } from '../ui/config-theme-transition';
 import { useThemePreset } from '../ui/presets';
@@ -385,6 +385,13 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
   }, [active, refreshActivities]);
   const feed = useFeedRead(roles, loadFeed, canRead);
   const upcoming = useFeedRead(roles, loadUpcoming, canRead);
+  const [scheduleOpen, setScheduleOpen] = useState(() => window.matchMedia('(min-width: 1100px)').matches);
+  useEffect(() => {
+    const wide = window.matchMedia('(min-width: 1100px)');
+    const resize = () => setScheduleOpen(wide.matches);
+    wide.addEventListener('change', resize);
+    return () => wide.removeEventListener('change', resize);
+  }, []);
   const [roleId, setRoleId] = useState('all');
   const [type, setType] = useState<FeedType | 'all'>('all');
   const [range, setRange] = useState<Range>('week');
@@ -725,6 +732,9 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
     }
   };
   const emptyUpcoming = upcoming.data && pending.length === 0 && !roleError && !upcoming.error;
+  const nextWake = pending[0];
+  const preview = nextWake ? Array.from(wakeText(nextWake).replace(/\s+/g, ' ').trim()) : [];
+  const nextSummary = preview.length > 14 ? preview.slice(0, 14).join('') + '…' : preview.join('');
   const nextContent = <>
     {(roleError || upcoming.error) && <div className="feed-error" role={roleError || upcoming.initialFailure ? 'alert' : undefined}>
       {roleError ? '暂时无法读取角色，请重试。' : upcoming.error}
@@ -802,46 +812,47 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
     <div className="feed-book">
       <div className="feed-surface" aria-hidden="true"/>
       <section className="feed-leaf" aria-labelledby="feed-title">
-        <header className="feed-mast">
-          <span>{preset === 'nightwave' ? '晚风电台' : '白昼来信'}</span><i>·</i>
-          <time dateTime={new Date(now).toISOString()}>{dateLabel(new Date(now))}</time>
-        </header>
         <div className="feed-body">
-          <div className="feed-heading">
+          <header className="feed-heading">
             <div className="feed-heading-row">
               <h1 id="feed-title" tabIndex={-1}>动态</h1>
+              <div className="feed-mast">
+                <span>{preset === 'nightwave' ? '晚风电台' : '白昼来信'}</span>
+                <time dateTime={new Date(now).toISOString()}>{dateLabel(new Date(now))}</time>
+              </div>
               <div className="feed-segment" role="group" aria-label="时间范围">
                 {ranges.map(([value, label]) => <ControlButton key={value} aria-pressed={range === value} onClick={() => setRange(value)}>{label}</ControlButton>)}
               </div>
               <IconButton className="feed-refresh" icon="refresh" label="刷新动态" disabled={!canRead} busy={refreshRequest !== null} onClick={() => refresh()}/>
             </div>
             <div className="feed-filters">
-              <div className="feed-roles" role="group" aria-label="角色筛选">
-                <ControlButton className="feed-role-all" aria-pressed={roleId === 'all'} onClick={() => setRoleId('all')}>全部角色</ControlButton>
-                {roles.map(role => {
-                  const state = roleActivities.find(item => item.roleId === role.roleId);
-                  const stopped = state?.state === 'stopped';
-                  return <ControlButton key={role.roleId} className="feed-role" aria-pressed={roleId === role.roleId}
-                    aria-label={`${role.displayName}${stopped ? '，已停止' : ''}`} title={`${role.displayName}${stopped ? ' · 已停止' : ''}`}
-                    onClick={() => setRoleId(role.roleId)}>
-                    <RoleFace name={role.displayName} image={portraits[role.roleId]}/><span>{role.displayName}</span>
-                    {stopped && <StatusDot status="off" label="已停止"/>}
-                  </ControlButton>;
-                })}
-              </div>
+              <Field label="角色" className="feed-roles">
+                <Select aria-label="角色筛选" value={roleId} onChange={event => setRoleId(event.target.value)}>
+                  <option value="all">全部角色</option>
+                  {roles.map(role => {
+                    const stopped = roleActivities.some(item => item.roleId === role.roleId && item.state === 'stopped');
+                    return <option key={role.roleId} value={role.roleId}>{role.displayName}{stopped ? ' · 已停止' : ''}</option>;
+                  })}
+                </Select>
+              </Field>
               <div className="feed-segment" role="group" aria-label="类型筛选">
                 {types.map(([value, label]) => <ControlButton key={value} aria-pressed={type === value} onClick={() => setType(value)}>{label}</ControlButton>)}
               </div>
             </div>
-          </div>
-        <div className="feed-scroll" ref={listRef} tabIndex={-1}
-          aria-busy={rolesLoading || (!roleError && feed.loading && !currentData) || undefined} onKeyDown={moveTimelineFocus}>
-          <div className="feed-filter-results">
+          </header>
+          <aside className="feed-agenda" aria-label="接下来的安排">
             {emptyUpcoming ? <p className="feed-next-empty">接下来 · 暂无安排</p> : <div className="feed-bookmark">
-              <Disclosure title="接下来" description={roleError || upcoming.error ? '读取失败' : upcoming.data ? `${pending.length} 项安排` : undefined}>
+              <Disclosure title="接下来" open={scheduleOpen} onOpenChange={setScheduleOpen}
+                description={roleError || upcoming.error ? '读取失败' : upcoming.data
+                  ? [nextWake && scheduleTime(nextWake.scheduledAt, new Date(now)), !scheduleOpen && nextSummary, `${pending.length} 项安排`].filter(Boolean).join(' · ')
+                  : undefined}>
                 {nextContent}
               </Disclosure>
             </div>}
+          </aside>
+        <div className="feed-scroll" ref={listRef} tabIndex={-1}
+          aria-busy={rolesLoading || (!roleError && feed.loading && !currentData) || undefined} onKeyDown={moveTimelineFocus}>
+          <div className="feed-filter-results">
           {(roleError || feed.error) && <div className="feed-error" role={roleError || feed.initialFailure ? 'alert' : undefined}>
             {roleError ? '暂时无法读取角色，请重试。' : feed.error}
             <Button size="sm" busy={roleError ? retryingRoles : refreshRequest?.feed !== undefined}
@@ -887,7 +898,7 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
                 </div>
                 <div className="feed-event-end">
                   {status && (event.type !== 'share' || status.status === 'dirty') && <StatusView value={status}/>}
-                  <Button className="feed-detail" size="sm" aria-label={event.exchange ? `查看「${event.exchange.topic}」的完整聊天记录` : `${role?.displayName || '角色'}的${eventLabel(event)}详情`}
+                  <Button className="feed-detail" variant="ghost" size="sm" aria-label={event.exchange ? `查看「${event.exchange.topic}」的完整聊天记录` : `${role?.displayName || '角色'}的${eventLabel(event)}详情`}
                     onClick={click => open(event, click.currentTarget)}>详情</Button>
                 </div>
                 {activity && (event.type === 'share' || status?.label === '等你回复') && <div className="feed-letter-actions">

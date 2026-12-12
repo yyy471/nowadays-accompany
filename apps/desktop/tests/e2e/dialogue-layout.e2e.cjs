@@ -545,6 +545,10 @@ async function verifyHistoryStream() {
   await shot('history-stream.png');
 
   // 验证时间轴悬停轻提示与「回到最近一天」
+  assert.equal(await ev("document.querySelector('.dialogue-timeline').hidden"), true);
+  await ev("document.querySelector('.dialogue-date-toggle').focus()");
+  await pressKey('Enter', 13);
+  await until(() => ev("document.querySelector('.dialogue-timeline').offsetHeight > 0"));
   const olderBox = await ev(`(() => {
     const dot = document.querySelector('.dialogue-timeline .dialogue-tl-day.has');
     const r = dot.getBoundingClientRect();
@@ -557,7 +561,7 @@ async function verifyHistoryStream() {
   await ev("document.querySelector('.dialogue-timeline .dialogue-tl-day.has').click()");
   await until(() => ev("document.querySelector('.dialogue-history-stream')?.textContent.includes('前天留下的第一条笔记')"));
   assert.equal(await ev("!!document.querySelector('.dialogue-latest-day')"), true, '切到更早日期后应显示回到最近一天');
-  await ev("document.querySelector('.dialogue-latest-day').click()");
+  await ev("document.querySelector('.dialogue-latest-day').click(); document.querySelector('.dialogue-date-toggle').click()");
   await until(() => ev("document.querySelector('.dialogue-history-stream')?.textContent.includes('明天从这一页')"));
   assert.equal(await ev("!!document.querySelector('.dialogue-latest-day')"), false, '回到最近一天后应隐藏快捷按钮');
 
@@ -696,10 +700,24 @@ async function verifyPhoneChannel() {
   assert.ok(portrait.search && portrait.quote && portrait.symmetricSearch);
   await until(() => ev(`Number(getComputedStyle(document.querySelector('${panel}')).opacity) >= .99`));
   await shot('phone.png');
+  assert.ok(await ev("!!document.querySelector('.dialogue-phone-day[datetime]')"), '短信按本地日期分组');
+  await ev("document.querySelector('.dialogue-phone-search input').focus()");
+  await cmd('Input.insertText', { text: '无匹配内容' });
+  await until(() => ev("document.querySelector('.dialogue-phone-note')?.textContent.includes('没有匹配')"));
+  await pressKey('Tab', 9);
+  assert.equal(await ev("document.activeElement?.getAttribute('aria-label')"), '清除短信搜索');
+  await pressKey('Enter', 13);
+  await until(() => ev("document.activeElement === document.querySelector('.dialogue-phone-search input') && !!document.querySelector('.dialogue-phone-message')"));
+  assert.equal(await ev(`document.querySelector('${editor}').value`), '保留的手机草稿', '短信筛选不改变草稿');
+  await cmd('Input.insertText', { text: '无匹配内容' });
+  await until(() => ev("document.querySelector('.dialogue-phone-note')?.textContent.includes('没有匹配')"));
   await write('第一条手机消息');
   await send();
   await until(() => phonePosts.length === 1);
   await until(() => ev(`document.querySelector('${editor}')?.value === '' && document.querySelector('.dialogue-phone-log').textContent.includes('正在等待短信回复')`));
+  assert.equal(await ev("document.querySelector('.dialogue-phone-search input').value"), '');
+  await ev("document.querySelector('.dialogue-phone-find > button').click()");
+  await until(() => ev("document.querySelector('.dialogue-phone-search input').value === '无匹配内容'"));
   await write('生成中仍可发送的第二条');
   await send();
   await until(() => phonePosts.length === 2);

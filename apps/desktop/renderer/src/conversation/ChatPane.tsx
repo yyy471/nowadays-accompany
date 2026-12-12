@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
-import { Button, Field, Icon, IconButton, Select, Textarea, useMotionPolicy } from '../ui';
+import { Button, Disclosure, Field, Icon, IconButton, Select, Textarea, useConfirm, useMotionPolicy } from '../ui';
 import type { StageCardGreeting, StageCardItem } from '../types';
 import { errorText } from '../lib/error-text';
 import { api, apiUpload, ApiError } from '../api';
@@ -61,7 +61,7 @@ export function ChatPane({
   awaitingReplyIds,
   replyTarget,
   onReplyTarget,
-  initialDraft,
+  initialDraft, modelMissing, openingDraft, onOpeningDraft,
   onDraftChange,
   recoveredDraft,
   onRecoveredDraftApplied,
@@ -123,6 +123,9 @@ export function ChatPane({
   replyTarget: string | null;
   onReplyTarget: (messageId: string | null) => void;
   initialDraft: string;
+  modelMissing: boolean;
+  openingDraft?: { text: string; stageId: string };
+  onOpeningDraft: (value: { text: string; stageId: string } | undefined) => void;
   onDraftChange: (value: string) => void;
   recoveredDraft: { value: string; sequence: number } | null;
   onRecoveredDraftApplied: () => void;
@@ -211,16 +214,41 @@ export function ChatPane({
   const editComposing = useRef(false);
   // DL-235：首条真实对话前的开场白切换与自定义态。
   const [selectedGreetingId, setSelectedGreetingId] = useState('');
-  const [customOpeningOpen, setCustomOpeningOpen] = useState(false);
-  const [customOpeningText, setCustomOpeningText] = useState('');
-  const [customOpeningStageId, setCustomOpeningStageId] = useState('');
+  const [openingExpanded, setOpeningExpanded] = useState<boolean | undefined>(openingDraft ? true : undefined);
+  const [customOpeningOpen, setCustomOpeningOpen] = useState(!!openingDraft);
+  const [customOpeningText, setCustomOpeningText] = useState(openingDraft?.text ?? '');
+  const [customOpeningStageId, setCustomOpeningStageId] = useState(openingDraft?.stageId ?? '');
   const [openingBusy, setOpeningBusy] = useState(false);
   const [openingError, setOpeningError] = useState('');
-  useEffect(() => {
-    setCustomOpeningText('');
-    setCustomOpeningOpen(false);
-    setOpeningError('');
-  }, [snapshot.roleId, snapshot.windowId]);
+  const confirm = useConfirm();
+  const pendingPrompt = useRef<AbortController | null>(null);
+  useEffect(() => () => pendingPrompt.current?.abort(), []);
+  const openingInput = useRef<HTMLTextAreaElement>(null);
+  const [stageEdited, setStageEdited] = useState(Boolean(openingDraft?.stageId));
+  const openingDirty = Boolean(customOpeningText.trim() && (stageEdited || customOpeningText.trim() !== snapshot.activeOpeningContent?.trim()));
+  const updateOpening = (text: string, stageId: string) => {
+    setCustomOpeningText(text);
+    setCustomOpeningStageId(stageId);
+    if (!text.trim()) setStageEdited(false);
+    onOpeningDraft(text.trim() ? { text, stageId } : undefined);
+  };
+  const beforeFirstTurn = (submit: () => void) => {
+    if (openingBusy || pendingPrompt.current) return;
+    if (!snapshot.canSwitchOpening || !openingDirty) { submit(); return; }
+    const request = new AbortController();
+    pendingPrompt.current = request;
+    void confirm({
+      title: '开场白还没写入', cancelFocus: () => openingInput.current,
+      description: '直接继续后，这段草稿不会写入对话，也无法再更改开场白。',
+      confirmLabel: '跳过开场白并继续', cancelLabel: '返回编辑', signal: request.signal,
+    }).then(skip => {
+      pendingPrompt.current = null;
+      if (request.signal.aborted) return;
+      if (skip) { submit(); return; }
+      setOpeningExpanded(true);
+      setCustomOpeningOpen(true);
+    });
+  };
   useEffect(() => {
     const activeText = snapshot.activeOpeningContent?.trim() ?? '';
     const renderChar = (raw: string) =>
@@ -232,7 +260,7 @@ export function ChatPane({
       : undefined;
     if (matched) {
       setSelectedGreetingId(matched.id);
-      if (matched.stageId) setCustomOpeningStageId(matched.stageId);
+      if (matched.stageId && !openingDirty) setCustomOpeningStageId(matched.stageId);
     } else {
       setSelectedGreetingId(prev =>
         openingGreetings.some(g => g.id === prev) ? prev : (openingGreetings[0]?.id ?? ''),
@@ -607,13 +635,13 @@ export function ChatPane({
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    send();
+    beforeFirstTurn(send);
   };
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !composing.current && event.keyCode !== 229) {
       event.preventDefault();
-      if (!event.repeat) send();
+      if (!event.repeat) beforeFirstTurn(send);
     }
   };
 
@@ -717,6 +745,9 @@ export function ChatPane({
   let lastDay = '';
   // 已停止、等待恢复或发送被拒绝都提供同一处恢复入口（283 §4 R07）。
   const stoppedNotice = roleStopped || waitReason === 'ROLE_STOPPED' || snapshot.roleRejected;
+  const emptyConversation = !snapshot.messages.length && !snapshot.loadingOlder && !waitingText;
+  // 空白现场把恢复入口放在解释旁，未发送或仍待处理的消息继续在输入区说明。
+  const resumeInEmpty = !theater && emptyConversation && roleStopped && !waitReason && !snapshot.roleRejected && !snapshot.failedReply;
   const storyWaiting = snapshot.waitKind === 'story' && waitReason !== null;
   // 输入为空、故事模式且开启自动推进时才提供一次「推进故事」；有草稿走普通发送。
   const storyContinueAvailable = canOfferStoryContinue({
@@ -740,8 +771,15 @@ export function ChatPane({
         onScrollFollow(false);
         onLoadOlder();
       }}>{snapshot.loadingOlder ? '正在读取…' : '读取更早的消息'}</button>}
-      {!snapshot.messages.length && !snapshot.loadingOlder && !waitingText &&
-        <p className="dialogue-messages-empty">{stoppedNotice ? '恢复活动后，就能在这里聊聊天。' : '还没有对话，写一句开头慢慢说。'}</p>}
+      {emptyConversation &&
+        <div className="dialogue-messages-empty">
+          {!theater && <Icon name="messages" size={26} />}
+          {resumeInEmpty ? <>
+            <span role="status">{modelMissing ? '角色已停止，还需要配置对话模型。' : '角色已停止，恢复活动后即可继续对话。'}</span>
+            <Button size="sm" busy={resuming} onClick={onResumeRole}>恢复活动</Button>
+          </> : stoppedNotice ? '恢复活动后，就能在这里聊聊天。' : modelMissing ? '配置对话模型后，角色才能回复。' : '还没有对话，写一句开头慢慢说。'}
+          {modelMissing && !waitReason && !snapshot.failedReply && <Button variant="primary" size="sm" onClick={onConfigureModel}>配置对话模型</Button>}
+        </div>}
       {snapshot.messages.map((row, index) => {
         if (theater && row.id !== theaterRowId) return null;
         const visibleText = (value: string) => reveal?.id === row.id ? value.slice(0, reveal.offset) : value;
@@ -918,8 +956,10 @@ export function ChatPane({
       })}
       {snapshot.canSwitchOpening && !stoppedNotice && onSwitchOpeningGreeting && (
         <section className="dialogue-opening-switcher" aria-label="开场白选择">
+          <Disclosure title={openingGreetings.length ? '选择开场白' : '设置开场白'}
+            description={openingDirty ? '草稿未写入' : '发送首条消息后锁定'}
+            open={openingExpanded ?? openingGreetings.length > 0} onOpenChange={setOpeningExpanded}>
           <div className="dialogue-opening-switcher-head">
-            <strong>{openingGreetings.length > 0 ? '选择开场白（发送首条消息后锁定）' : '设置开场白（发送首条消息后锁定）'}</strong>
             {openingGreetings.length > 0 && (
               <Button
                 size="sm"
@@ -976,7 +1016,7 @@ export function ChatPane({
                     aria-label="开场阶段"
                     value={customOpeningStageId}
                     disabled={openingBusy}
-                    onChange={event => setCustomOpeningStageId(event.target.value)}
+                    onChange={event => { setStageEdited(true); updateOpening(customOpeningText, event.target.value); }}
                   >
                     {openingStages.map(stage => (
                       <option key={stage.stageId} value={stage.stageId}>
@@ -988,11 +1028,11 @@ export function ChatPane({
               )}
               <Field label="自定义开场白正文">
                 <Textarea
-                  rows={3}
+                  ref={openingInput} rows={3}
                   disabled={openingBusy}
                   placeholder="输入开场白文字（发送首条用户消息前可随时修改）"
                   value={customOpeningText}
-                  onChange={event => setCustomOpeningText(event.target.value)}
+                  className="dialogue-opening-text" onChange={event => updateOpening(event.target.value, customOpeningStageId)}
                 />
               </Field>
               <Button
@@ -1007,7 +1047,7 @@ export function ChatPane({
                     content: customOpeningText.trim(),
                     ...(customOpeningStageId ? { stageId: customOpeningStageId } : {}),
                   })
-                    .then(ok => { if (ok) setCustomOpeningOpen(false); })
+                    .then(ok => { if (ok) { setCustomOpeningOpen(false); setOpeningExpanded(false); updateOpening('', customOpeningStageId); } })
                     .catch(err => setOpeningError(errorText(err)))
                     .finally(() => setOpeningBusy(false));
                 }}
@@ -1017,6 +1057,7 @@ export function ChatPane({
             </div>
           )}
           {openingError && <p className="dialogue-opening-error" role="alert">{openingError}</p>}
+          </Disclosure>
         </section>
       )}
       {waitingText && !theater ? <div className="dialogue-waiting" data-submitting={submission?.awaitingReceipt || undefined}
@@ -1033,6 +1074,11 @@ export function ChatPane({
     <div className="dialogue-zone">
       {onReplayNext && <button type="button" className="dialogue-scene-chip" onClick={onReplayNext}>阅读下一句</button>}
       {onSkipRead && <button type="button" className="dialogue-scene-chip" onClick={onSkipRead}>跳过已读</button>}
+      {modelMissing && !emptyConversation && !stoppedNotice && !waitReason && !snapshot.failedReply && !snapshot.storyRetry && !advancing && (
+        <div className="dialogue-wait-notice" role="status">当前没有可用的对话模型。
+          <Button size="sm" onClick={onConfigureModel}>配置对话模型</Button>
+        </div>
+      )}
       {snapshot.failedReply && !advancing && !waitReason && <div className="dialogue-wait-notice" role="status" data-failed-message-id={snapshot.failedReply.messageId}>
         <span title={failedReason ?? snapshot.failedReply.errorCode}>{snapshot.failedReply.receiptSummary
           ? `${snapshot.failedReply.receiptSummary}角色的完整回复暂未送达。`
@@ -1046,7 +1092,7 @@ export function ChatPane({
         <span title={snapshot.storyRetry.errorCode ?? undefined}>{storyFailureText(snapshot.storyRetry.errorCode)}</span>
         <button type="button" onClick={onRetryStoryContinue} disabled={stoppedNotice}>重新回复</button>
       </div> : null}
-      {waitReason || roleStopped || snapshot.roleRejected ? <div className="dialogue-wait-notice" role="status">
+      {!resumeInEmpty && (waitReason || roleStopped || snapshot.roleRejected) ? <div className="dialogue-wait-notice" role="status">
         <span>{storyWaiting
           ? storyWaitText(waitReason)
           : waitReason === 'MODEL_MISSING'
@@ -1164,7 +1210,7 @@ export function ChatPane({
                     }} />
                   <IconButton className="dialogue-attach-button" variant="ghost" icon="upload" size={16}
                     label="添加附件" title="添加图片或文件" onClick={() => filePicker.current?.click()} />
-                  {storyContinueAvailable ? <Button variant="primary" size="sm" icon="play" className="dialogue-send dialogue-story-continue" onClick={() => onStoryContinue()}>
+                  {storyContinueAvailable ? <Button variant="primary" size="sm" icon="play" className="dialogue-send dialogue-story-continue" onClick={() => beforeFirstTurn(onStoryContinue)}>
                     推进故事
                   </Button> : <Button variant="primary" size="sm" icon="send" type="submit" className="dialogue-send"
                     disabled={attachments.some(item => item.status !== 'ready') || (!draftValue.trim() && attachments.length === 0)}>

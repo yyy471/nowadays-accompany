@@ -103,3 +103,11 @@
 .memory-correction-clue > label {
   cursor: pointer;
 }
+
+.memory-correction-scope {
+  display: grid; min-width: 0; flex: 1; margin-right: auto;
+  color: var(--nd-semantic-color-text-muted); font-size: var(--nd-semantic-type-caption-size);
+}
+.memory-correction-scope strong {
+  color: var(--nd-semantic-color-text); overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}

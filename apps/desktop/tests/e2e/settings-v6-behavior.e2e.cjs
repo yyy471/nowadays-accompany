@@ -62,7 +62,9 @@ async function verifyLongTextAndContrast({ cmd, ev, until, nav, out, errors, lon
           const fields = [heading, address];
           const dots = [...leaf.querySelectorAll('.config-sum .ui-dot')].filter(dot => dot.getClientRects().length);
           const footer = document.querySelector('.config-leaf-foot');
+          const spine = book.querySelector('.config-tabs');
           return {
+            spineFits: spine.scrollHeight <= spine.clientHeight + 1 && spine.scrollWidth <= spine.clientWidth,
             bookOverflow: book.scrollWidth - book.clientWidth,
             leafOverflow: leaf.scrollWidth - leaf.clientWidth,
             visibleAddresses: [...leaf.querySelectorAll('[title]')].filter(node => node.title === address.title && node.getClientRects().length).length,
@@ -83,6 +85,7 @@ async function verifyLongTextAndContrast({ cmd, ev, until, nav, out, errors, lon
         layout = probe;
         return true;
       }, `${theme} ${width} layout settled`);
+      assert.ok(layout.spineFits, `${theme} ${width} 设置七个书签应全部可见且无横向滚动`);
       assert.ok(layout.bookOverflow <= 1 && layout.leafOverflow <= 1, `${theme} ${width} 横向溢出：${JSON.stringify(layout)}`);
       assert.deepEqual(layout.fields.map(field => field.title), [longResourceName, longResourceAddress]);
       assert.equal(layout.visibleAddresses, 1, `${theme} ${width} 服务地址只显示在连接行`);

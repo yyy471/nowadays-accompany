@@ -56,8 +56,7 @@ export function isNetworkProxyDirty(
   if (settings === null) return false;
   const baseline = toNetworkProxyDraft(settings);
   return draft.mode !== baseline.mode
-    || draft.proxyUrl !== baseline.proxyUrl
-    || draft.noProxy !== baseline.noProxy;
+    || (draft.mode === 'manual' && (draft.proxyUrl !== baseline.proxyUrl || draft.noProxy !== baseline.noProxy));
 }
 
 /** 与后端 `normalizeProxyUrl` 对齐的轻量校验：http/https/socks4/socks5，保留认证信息。 */
@@ -78,33 +77,23 @@ export function normalizeProxyInput(raw: string): string | null {
   return `${url.protocol}//${auth}${url.host}`;
 }
 
-export function validateNetworkProxyDraft(draft: NetworkProxyDraft): NetworkProxyValidation {
-  const noProxy = draft.noProxy.trim();
-  // 直连档完全不看地址：历史填写一律清空，避免留下“看着像配了代理”的假象。
-  if (draft.mode === 'off') {
-    return { ok: true, payload: { mode: 'off', proxyUrl: null, noProxy: noProxy || null } };
+export function validateNetworkProxyDraft(
+  draft: NetworkProxyDraft,
+  settings: NetworkProxySettings | null = null,
+): NetworkProxyValidation {
+  // 隐藏的手动草稿仅供切回时继续编辑。保留已保存的绕过规则，避免误用未提交的改动。
+  if (draft.mode !== 'manual') {
+    return { ok: true, payload: { mode: draft.mode, proxyUrl: null, noProxy: settings?.noProxy ?? null } };
   }
-  if (draft.mode === 'manual') {
-    const proxyUrl = normalizeProxyInput(draft.proxyUrl);
-    if (proxyUrl === null) {
-      return {
-        ok: false,
-        field: 'proxyUrl',
-        message: '手动代理需要形如 http://127.0.0.1:10808 或 socks5://127.0.0.1:1080 的地址',
-      };
-    }
-    return { ok: true, payload: { mode: 'manual', proxyUrl, noProxy: noProxy || null } };
-  }
-  // 跟随档允许预填地址作为显式覆盖；非法时不提交，避免把坏地址写进设置。
-  const proxyUrl = draft.proxyUrl.trim() === '' ? null : normalizeProxyInput(draft.proxyUrl);
-  if (draft.proxyUrl.trim() !== '' && proxyUrl === null) {
+  const proxyUrl = normalizeProxyInput(draft.proxyUrl);
+  if (proxyUrl === null) {
     return {
       ok: false,
       field: 'proxyUrl',
-      message: '代理地址无法识别，请留空以自动判断，或填写 http://127.0.0.1:10808 这类地址',
+      message: '请填写有效的 HTTP 或 SOCKS 代理地址。',
     };
   }
-  return { ok: true, payload: { mode: draft.mode, proxyUrl, noProxy: noProxy || null } };
+  return { ok: true, payload: { mode: 'manual', proxyUrl, noProxy: draft.noProxy.trim() || null } };
 }
 
 const DIRECT_REASONS: Record<string, string> = {
@@ -139,11 +128,22 @@ export function networkProxyStatusLabel(settings: NetworkProxySettings | null): 
   };
 }
 
+/** 只读摘要只展示主机和端口，避免把手动或系统代理的登录信息带到页面。 */
+function displayProxyAddress(value: string): string {
+  if (!value.includes('@')) return value;
+  try {
+    const url = new URL(value.includes('://') ? value : `http://${value}`);
+    return `${url.protocol}//${url.host}`;
+  } catch {
+    return '已配置的地址';
+  }
+}
+
 /** 生效路由的一行摘要，直接回答“现在到底走哪条路”。 */
 export function networkProxyEffectiveText(settings: NetworkProxySettings): string {
   const { effective } = settings;
   if (effective.kind === 'proxy' && effective.proxyUrl !== null) {
-    return `当前生效：经 ${effective.proxyUrl} 代理（${PROXY_SOURCES[effective.source] ?? effective.source}）`;
+    return `当前生效：经 ${displayProxyAddress(effective.proxyUrl)} 代理（${PROXY_SOURCES[effective.source] ?? effective.source}）`;
   }
   return `当前生效：直连（${DIRECT_REASONS[effective.source] ?? '未使用代理'}）`;
 }
@@ -154,6 +154,6 @@ export function networkProxySystemHint(settings: NetworkProxySettings): string |
   if (settings.proxyUrl !== null) return null;
   if (settings.effective.kind === 'proxy') return null;
   return settings.systemProxyUrl === null
-    ? '本机未检测到系统代理，将直接连接；需要代理时请改用手动填写。'
-    : `本机系统代理为 ${settings.systemProxyUrl}。`;
+    ? '未检测到系统代理，当前直接连接。'
+    : `本机系统代理为 ${displayProxyAddress(settings.systemProxyUrl)}。`;
 }

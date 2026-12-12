@@ -88,6 +88,35 @@ async function verifyEntryRetry() {
   assert.equal(requests.filter(request => request.path === '/v1/roles').length, listRequests);
   await ev(`${enter}.click()`);
 }
+async function checkCompactCover(mode) {
+  for (const [width, height] of [[720, 540], [960, 540], [1024, 640]]) {
+    await cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+    await checkStrip(mode);
+    const layout = await ev(`(() => {
+      const viewport = document.querySelector('.studio-content');
+      const bounds = viewport.getBoundingClientRect();
+      const tabs = [...document.querySelectorAll('.leaves .paper-tab')];
+      const nodes = [...tabs, document.querySelector('.ticket-namebutton'), document.querySelector('.plate-baseline')];
+      return {
+        scroll: viewport.scrollHeight - viewport.clientHeight,
+        entries: tabs.length,
+        clipped: nodes.filter(node => {
+          const rect = node.getBoundingClientRect();
+          return !rect.height || rect.top < bounds.top || rect.bottom > bounds.bottom
+            || rect.left < bounds.left || rect.right > bounds.right;
+        }).map(node => node.className),
+        covered: tabs.some(tab => {
+          const rect = tab.getBoundingClientRect();
+          return !tab.contains(document.elementFromPoint(rect.right - 26, rect.top + rect.height / 2));
+        }),
+      };
+    })()`);
+    assert.deepEqual(layout, { scroll: 0, entries: 3, clipped: [], covered: false }, mode + ' ' + width + ' 首屏可打开三张藏页');
+    if (width === 720) await screenshot('compact-cover-' + mode + '.png');
+  }
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+}
+
 async function checkStrip(mode) {
   const value = await ev(`(() => {
     const rect = selector => document.querySelector(selector).getBoundingClientRect().toJSON();
@@ -189,6 +218,9 @@ async function verifyCorrectionLayout() {
       getComputedStyle(layer).opacity === '1' && !layer.getAnimations().some(animation =>
         Number.isFinite(animation.effect.getComputedTiming().endTime) && (animation.pending || animation.playState === 'running')));
   })()`));
+  await ev("document.querySelector('.memory-correction details').open = true; document.querySelector('.memory-correction-clue input').click()");
+  await until(() => ev("document.querySelector('.memory-correction-scope')?.innerText.includes('已选 1 条线索，其中撤下 1 条')"));
+  assert.ok(await ev("document.querySelector('.memory-correction-scope strong').textContent.includes(document.querySelector('.memory-correction-fields input').value)"), '底栏保留正在更正的经历');
   const panel = await ev(`(() => {
     const dialog = document.querySelector('.memory-correction');
     const fields = dialog.querySelector('.memory-correction-fields');
@@ -252,6 +284,7 @@ async function run() {
   const leftRatio = await ev("document.querySelector('.book-surface .leaf.left').getBoundingClientRect().width / document.querySelector('.book-surface').getBoundingClientRect().width");
   assert.ok(Math.abs(leftRatio - .34) < .01, `左页比例意外改变: ${leftRatio}`);
   await screenshot('desktop-day.png');
+  await checkCompactCover('day');
   await ev("document.querySelector('.ticket-namebutton').click()");
   const selector = await ev("(()=>{const p=document.querySelector('.ticket-menu').getBoundingClientRect(),b=document.querySelector('.collection').getBoundingClientRect();return {top:p.top,bottom:p.bottom,bookTop:b.top,bookBottom:b.bottom}})()");
   assert.ok(selector.top >= selector.bookTop && selector.bottom <= selector.bookBottom, `角色选择器被裁切: ${JSON.stringify(selector)}`);
@@ -326,6 +359,7 @@ async function run() {
   // 票面按胸像取景：立绘放大到超过画框宽度，只露到胸口。
   assert.equal(await ev("(()=>{const img=document.querySelector('.portrait-mat img'),mat=document.querySelector('.portrait-mat');return !!img && getComputedStyle(img).objectFit === 'cover' && img.getBoundingClientRect().width > mat.getBoundingClientRect().width * 1.4})()"), true, '立绘未按胸像取景放大');
   await screenshot('desktop-night.png');
+  await checkCompactCover('night');
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1024, height: 700, deviceScaleFactor: 1, mobile: false }); await delay(400);
   const compact = await ev("(()=>{const s=document.querySelector('.ticket-nameplate').getBoundingClientRect(),f=document.querySelector('.sheet-footer').getBoundingClientRect(),b=document.querySelector('.collection').getBoundingClientRect();return {switchBottom:s.bottom,footerTop:f.top,bookBottom:b.bottom}})()");
   assert.ok(compact.switchBottom <= compact.footerTop && compact.switchBottom <= compact.bookBottom, `紧凑窗口下换人入口遮挡: ${JSON.stringify(compact)}`);

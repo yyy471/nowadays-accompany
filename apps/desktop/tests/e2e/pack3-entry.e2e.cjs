@@ -73,7 +73,7 @@ async function checkLayout(page) {
     })()`);
     const issues = await ev(`(() => {
       const issues = [];
-      for (const el of document.querySelectorAll('main, .studio-content, .role-entry-stage, .role-entry-card, .ui-page-dock')) {
+      for (const el of document.querySelectorAll('main, .studio-content, .role-entry-stage, .role-entry-card, .ui-page-dock, .config-outfit-layout, .config-outfit-layout .ui-layout-scroll, .config-outfit-hero')) {
         if (!el.clientWidth || !el.getClientRects().length) continue;
         if (el.scrollWidth > el.clientWidth + 2) issues.push(el.className + ' overflows by ' + (el.scrollWidth-el.clientWidth));
       }
@@ -169,7 +169,7 @@ async function run() {
   assert.equal(await ev("!!document.querySelector('.studio-shell')"), false, '选角页出现前不应渲染工作区外壳');
 
   // 2. 角色卡片：主角色带标识与初始介绍。
-  await until(() => ev("document.querySelectorAll('.role-entry-card:not(.role-entry-new)').length >= 1"), 'role-cards');
+  await until(() => ev("document.querySelectorAll('[role=option].role-entry-card:not(.role-entry-new)').length >= 1"), 'role-cards');
   const cards = await ev(`[...document.querySelectorAll('.role-entry-card:not(.role-entry-new)')].map(card => ({
     name: card.querySelector('.role-entry-name')?.childNodes[0]?.textContent?.trim() || '',
     builtin: card.hasAttribute('data-builtin'),
@@ -330,48 +330,96 @@ async function run() {
   await ev(setValue(bioField, ''));
   await click(save);
   await until(() => ev(`!${save}`), 'bio-cleared');
+  const stageFrame = () => ev(`(() => {
+    const stage = document.querySelector('.config-stage');
+    const portrait = stage.querySelector('.config-portrait.is-bust');
+    const {x,y,width,height} = portrait.getBoundingClientRect();
+    return {x,y,width,height, background:getComputedStyle(portrait).backgroundImage, name:stage.querySelector('.config-byline strong').textContent};
+  })()`);
+  const profileFrame = await stageFrame();
   await tab('外观');
+  assert.equal(profileFrame.background, 'none');
+  assert.deepEqual(await stageFrame(), profileFrame, '切换外观保留无背景的胸像取景和姓名');
+  assert.match(await ev(`${element(editor + ' .config-outfit-card')}?.textContent`), /当前穿着/);
   await openSheet(element(editor + ' .config-outfit-card'), '编辑服饰');
   await checkLayout('outfit-editor');
   assert.deepEqual(layoutIssues, []);
-  for (const target of [
-    element(sheet + ' [data-sheet-focus]'), button('上传差分', sheet),
-    button('替换主页立绘', sheet),
-    element(sheet + ' .config-sprite-list [data-delete-trigger]'),
-  ]) assert.equal(await ev(`${target}?.disabled`), false);
+  for (const target of [element(sheet + ' [data-sheet-focus]'), button('上传差分', sheet)]) {
+    assert.equal(await ev(`${target}?.disabled`), false);
+  }
   const deleteOutfit = element(sheet + ' [data-delete-trigger="outfit"]');
   assert.equal(await ev(`${deleteOutfit}?.disabled`), true, '仅剩一套服饰时仍可编辑素材，但不可删除整套');
   assert.equal(await ev(`${deleteOutfit}?.getAttribute('aria-describedby')`), 'outfit-last');
 
   const assetName = element(sheet + ' input[aria-label="素材显示名"]');
-  await ev(setValue(assetName, '雨后立绘'));
   const saveOutfit = element(sheet + ' .config-save-btn');
+  const homeChoice = element(sheet + ' [data-outfit-section="home"]');
+  const faces = sheet + ' .config-face';
+  const search = element(sheet + ' input[type=search]');
+  const spriteName = await ev(`${element(faces)}.title`);
+  await ev(`${search}.focus()`);
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 1024, height: 640, deviceScaleFactor: 1, mobile: false });
+  await until(() => ev("!!document.querySelector('.config-outfit-layout[data-layout=single]')"), '窄栏显示清单');
+  const byEnter = async target => {
+    await ev(`${target}.focus()`);
+    for (const type of ['keyDown', 'keyUp']) await cmd('Input.dispatchKeyEvent', {
+      type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'keyDown' && { text: '\r' }),
+    });
+  };
+  await ev(setValue(search, spriteName));
+  assert.equal(await ev(`document.querySelectorAll('${faces}').length`), 1);
+  await byEnter(element(faces));
+  const backToList = button('返回清单', sheet);
+  await until(() => ev(`!!${backToList} && ${assetName}?.value === ${JSON.stringify(spriteName)}`), '回车进入单栏详情');
+  assert.equal(await ev(`${button('删除差分', sheet)}?.disabled`), false);
+  assert.equal(await ev(`!!${button('替换主页立绘', sheet)}`), false, '差分编辑中不出现主页图操作');
+  await ev(setValue(assetName, ' '));
+  await byEnter(backToList);
+  await until(() => ev(`document.activeElement === ${element(faces)}`), '返回清单恢复焦点');
+  await click(homeChoice);
+  assert.equal(await ev(`${button('替换主页立绘', sheet)}?.disabled`), false);
+  await ev(setValue(assetName, '雨后立绘'));
+  await click(backToList);
+  await ev(setValue(search, '无此差分'));
+  await click(saveOutfit);
+  await until(() => ev(`document.activeElement === ${assetName} && ${assetName}?.getAttribute('aria-invalid') === 'true'`), '定位被过滤的首个错误');
+  await ev(setValue(assetName, spriteName));
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  await until(() => ev("!!document.querySelector('.config-outfit-layout[data-layout=split]')"), '加宽后显示清单与详情');
+  await click(homeChoice);
+  assert.equal(await ev(`${assetName}.value`), '雨后立绘', '切换时保留其他素材的草稿');
   await click(saveOutfit);
   await until(() => ev(`!${element(sheet)}`), 'outfit-saved');
   await openSheet(element(editor + ' .config-outfit-card'), '编辑服饰');
+  await click(homeChoice);
   await until(() => ev(`${assetName}?.value === '雨后立绘'`), 'asset-name-persisted');
   const roleId = (await (await fetch(`${base}/v1/roles`, { headers: hostHeaders })).json()).items.find(role => role.builtinKey === 'xiacheng').roleId;
   const outfits = async () => (await (await fetch(`${base}/v1/roles/${roleId}/appearance/outfits`, { headers: hostHeaders })).json()).items;
   const outfit = (await outfits()).find(item => item.home?.displayName === '雨后立绘');
   assert.ok(outfit?.sprites.length);
+  assert.equal(await ev(`document.querySelectorAll('${faces}').length`), outfit.sprites.length, '所有差分均有唯一、可操作的入口');
   const readOutfit = async () => (await outfits()).find(item => item.outfitId === outfit.outfitId);
   await click(button('删除主页立绘', sheet));
   await click(button('删除', sheet + ' .config-sheet-actions'));
   await until(async () => (await readOutfit()).home === null, 'home-removed');
 
   const sprite = outfit.sprites[0];
-  const assetSelect = element(sheet + ' select[aria-label="编辑素材"]');
-  await until(() => ev(`${assetSelect}?.value === ${JSON.stringify(sprite.assetId)}`), 'sprite-selected');
+  const activeSprite = element(faces + '[aria-pressed=true]');
+  await until(() => ev(`${activeSprite}?.dataset.assetId === ${JSON.stringify(sprite.assetId)}`), 'sprite-selected');
+  await ev(setValue(assetName, '雨后差分'));
   await cmd('Page.setInterceptFileChooserDialog', { enabled: true });
   await click(button('替换此差分', sheet));
   const { root: documentRoot } = await cmd('DOM.getDocument');
-  const { nodeId } = await cmd('DOM.querySelector', { nodeId: documentRoot.nodeId, selector: sheet + ' .config-sheet-row input[type=file]' });
+  const { nodeId } = await cmd('DOM.querySelector', { nodeId: documentRoot.nodeId, selector: sheet + ' input[type=file]' });
   await cmd('DOM.setFileInputFiles', { nodeId, files: [xiachengPortraitFixture] });
   await cmd('Page.setInterceptFileChooserDialog', { enabled: false });
   await until(async () => {
     const current = await readOutfit();
     return current.sprites.length === outfit.sprites.length && !current.sprites.some(item => item.assetId === sprite.assetId);
   }, 'sprite-replaced');
+  await until(() => ev(`${activeSprite}?.dataset.assetId && ${activeSprite}.dataset.assetId !== ${JSON.stringify(sprite.assetId)} && ${assetName}.value === '雨后差分'`), '替换差分时保留尚未保存的名称');
+  await click(saveOutfit);
+  await until(async () => (await readOutfit()).sprites.some(item => item.displayName === '雨后差分'), '新图可保存草稿');
   const stateUrl = `${base}/v1/roles/${roleId}/state`;
   const roleState = async () => (await fetch(stateUrl, { headers: hostHeaders })).json();
   const wearing = await roleState();
@@ -390,6 +438,9 @@ async function run() {
   await click(button('角色配置', '.ui-menu-panel:not([inert])'));
   await tab('外观');
   const spareCard = `[...document.querySelectorAll('${editor} .config-outfit-card')].find(card => card.textContent.includes('明日备用衫'))`;
+  const expectedCover = (await readOutfit()).sprites[0].assetId;
+  await until(() => ev(`document.querySelector('.config-stage img[alt="角色立绘"]')?.getAttribute('src')?.endsWith(${JSON.stringify('/' + encodeURIComponent(expectedCover))})`), '已穿服饰缺少主页图，左页预览同套差分');
+  assert.equal(await ev(`document.querySelector('${editor} .config-outfit-card[data-wearing] img').getAttribute('src') === document.querySelector('.config-stage img[alt="角色立绘"]').getAttribute('src')`), true, '右页当前穿着与左页预览相同');
   await openSheet(spareCard, '编辑服饰');
   assert.equal(await ev(`${deleteOutfit}?.disabled`), false, '备用服饰可删除');
   await click(button('删除服饰…', sheet));

@@ -1,9 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { canReceiveFocus } from './focus';
 import { Modal } from './modal';
 import { CancelButton, ConfirmButton } from './actions';
 import { UiAppearanceProvider, useUiAppearance, type UiAppearance } from './appearance';
 
-export type ConfirmOptions = { title: string; description: ReactNode; confirmLabel?: string; cancelLabel?: string; tone?: 'default' | 'danger'; signal?: AbortSignal };
+export type ConfirmOptions = { title: string; description: ReactNode; confirmLabel?: string; cancelLabel?: string; tone?: 'default' | 'danger'; signal?: AbortSignal; cancelFocus?: () => HTMLElement | null };
 type Request = ConfirmOptions & { id: number; appearance: UiAppearance; source?: HTMLElement; resolve: (accepted: boolean) => void; cleanup: () => void };
 const ConfirmContext = createContext<((options: ConfirmOptions, appearance: UiAppearance) => Promise<boolean>) | undefined>(undefined);
 
@@ -13,6 +14,15 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
   const [active, setActive] = useState<Request>();
   const [showing, setShowing] = useState(false);
   const finishing = useRef(false);
+  const cancelled = useRef<Request | null>(null);
+  // 等弹窗卸下并解除页面隔离后，再把“返回编辑”交给原输入框。
+  useEffect(() => {
+    const request = cancelled.current;
+    cancelled.current = null;
+    if (active || !request || request.signal?.aborted) return;
+    const target = request.cancelFocus?.();
+    if (target?.isConnected && canReceiveFocus(target)) target.focus();
+  }, [active]);
   const mounted = useRef(true);
   const nextId = useRef(0);
   useEffect(() => {
@@ -48,6 +58,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
     finishing.current = true;
     const request = queue.current.shift();
     request?.cleanup();
+    cancelled.current = !accepted && request?.cancelFocus ? request : null;
     request?.resolve(accepted);
     // 退出动画结束后再呈现下一条；期间Modal保持隔离，不提前换内容。
     setShowing(false);

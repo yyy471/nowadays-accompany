@@ -119,10 +119,8 @@ async function openChatSheet(tag) {
   const row = '.config-role-editor:not([hidden]) .config-sum[data-edit="model:chat"]';
   await nav('模型');
   await until(() => ev(`!!document.querySelector(${JSON.stringify(row)})`), 'chat row ' + tag);
-  // 「编辑」按钮只在行悬停时显形，先把指针移到行上再点，避免零尺寸命中失败。
-  const box = await ev(`(()=>{const r=document.querySelector(${JSON.stringify(row)}).getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)};})()`);
-  await cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.x, y: box.y });
-  await delay(80);
+  await cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 4, y: 4 });
+  await until(() => ev(`getComputedStyle(document.querySelector(${JSON.stringify(row + ' .config-sum-edit')})).opacity === '1'`), '编辑入口在指针离开后仍可见');
   await touch(`${row} .config-sum-edit`);
   await until(() => ev("!!document.querySelector('.config-sheet')"), 'sheet ' + tag);
   await delay(320);

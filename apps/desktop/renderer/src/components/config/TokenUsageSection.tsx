@@ -162,6 +162,16 @@ export function TokenUsageSection({ active }: { active: boolean }) {
         : `${summary.startDate} 至 ${summary.endDate}`
     : '';
 
+  const selectedModel = modelOptions.find(item => item.modelKey === modelKey);
+  const conditions = [
+    rangeDescription,
+    roleOptions.find(item => item.roleKey === roleKey)?.roleName,
+    category && categoryLabel(category as TokenUsageCategory),
+    selectedModel && `${selectedModel.resourceName} · ${selectedModel.modelName}`,
+  ].filter(Boolean).join(' · ');
+  const primaryUse = summary?.byCategory.reduce((best, item) =>
+    BigInt(item.totalTokens) > BigInt(best.totalTokens) ? item : best, summary.byCategory[0]);
+
   return (
     <div className="config-prose nd-usage-page">
       <header className="config-sec-head nd-usage-head">
@@ -238,12 +248,11 @@ export function TokenUsageSection({ active }: { active: boolean }) {
             ))}
           </Select>
         </Field>
-        {hasFilters && (
-          <Button variant="ghost" size="sm" onClick={clearFilters}>
-            清除筛选
-          </Button>
-        )}
       </div>
+      {summary && <div className="nd-usage-conditions">
+        <span title={conditions}>{conditions}</span>
+        {hasFilters && <Button variant="ghost" size="sm" onClick={clearFilters}>清除筛选</Button>}
+      </div>}
 
       <AsyncBoundary
         loading={loading}
@@ -254,11 +263,7 @@ export function TokenUsageSection({ active }: { active: boolean }) {
       >
         {summary && (
           <>
-            <p className="nd-usage-caption">
-              {rangeDescription} · 按本机日期统计，角色和模型服务删除后仍保留用量记录。
-            </p>
-
-            <section className="nd-usage-kpis" aria-label="Token 消耗总览">
+            {summary.totals.callCount !== '0' && <section className="nd-usage-kpis" aria-label="Token 消耗总览">
               <article className="nd-usage-kpi">
                 <span className="nd-usage-kpi-label">总消耗</span>
                 <strong
@@ -315,8 +320,11 @@ export function TokenUsageSection({ active }: { active: boolean }) {
                 </strong>
                 <small>{formatCallSummary(summary.totals)}</small>
               </article>
-            </section>
-
+            </section>}
+            <p className="nd-usage-caption">
+              {primaryUse && summary.totals.totalTokens !== '0' && <strong>主要用途为{categoryLabel(primaryUse.category)}，共 {formatTokenCount(primaryUse.totalTokens)} Token。 </strong>}
+              按本机日期统计，删除角色或模型服务后仍保留记录。
+            </p>
             {summary.totals.callCount === '0' ? (
               <p className="nd-usage-empty">这段时间内没有符合条件的模型调用记录。</p>
             ) : (

@@ -374,7 +374,7 @@ async function run() {
     () => ev(`document.querySelector('[data-testid="usage-call-count"]')?.textContent?.trim() === ${JSON.stringify(expectedConnCalls)}`),
     'filtered connection_test count',
   );
-  await click(button('清除筛选', '.nd-usage-filters'));
+  await click(button('清除筛选', '.nd-usage-conditions'));
   await until(
     () => ev(`document.querySelector('[data-testid="usage-total-tokens"]')?.textContent?.trim() === ${JSON.stringify(tokenFmt.formatTokenCount(apiAll.totals.totalTokens))}`),
     'cleared filter restores all totals',
@@ -391,13 +391,25 @@ async function run() {
         const book = document.querySelector('.config-book');
         const leaf = document.querySelector('.config-leaf-body');
         const kpis = document.querySelector('.nd-usage-kpis');
+        const conditions = document.querySelector('.nd-usage-conditions');
+        const frame = leaf.getBoundingClientRect();
+        const visible = key => {
+          const r = kpis.querySelector('[data-testid="' + key + '"]').getBoundingClientRect();
+          return r.top >= frame.top && r.bottom <= frame.bottom;
+        };
+        const firstScreen = visible('usage-total-tokens') && visible('usage-call-count');
+        leaf.scrollTop = leaf.scrollHeight;
+        const filterRect = conditions.getBoundingClientRect();
+        leaf.scrollTop = 0;
         return {
           bookOverflow: book.scrollWidth - book.clientWidth,
           leafOverflow: leaf.scrollWidth - leaf.clientWidth,
+          firstScreen, filterInView: filterRect.top >= frame.top - 1 && filterRect.bottom <= frame.bottom,
           kpiRectCount: kpis ? kpis.getClientRects().length : 0,
         };
       })()`);
       assert.ok(check.bookOverflow <= 1 && check.leafOverflow <= 1, `${theme} ${width}x${height} 横向溢出: ${JSON.stringify(check)}`);
+      assert.ok(check.firstScreen && check.filterInView, `首屏总量、调用次数和明细范围可见 ${theme} ${width}×${height} ${JSON.stringify(check)}`);
       assert.ok(check.kpiRectCount > 0, `${theme} ${width}x${height} 应可见 KPI 总览`);
       overflowChecks.push({ theme, width, height, ...check });
     }

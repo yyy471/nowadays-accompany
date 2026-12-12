@@ -8,7 +8,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
 
-const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' });
+const vite = await createServer({ server: { middlewareMode: true, hmr: false, ws: false, watch: null }, appType: 'custom' });
 after(() => vite.close());
 const { ConversationStage, characterFallbackChain, firstUsableCharacter } =
   await vite.ssrLoadModule('/src/conversation/ConversationStage.tsx');
@@ -41,6 +41,13 @@ function render(props: Record<string, unknown> = {}) {
     ...props,
   }));
 }
+
+test('现场分栏标明当前角色，剧场保留原有发言席签', () => {
+  const roleName = '夏澄';
+  assert.match(render({ roleName }), /dialogue-stage-identity.*夏澄.*现场/u);
+  assert.doesNotMatch(render({ roleName, theater: true }), /dialogue-stage-identity/u);
+  assert.doesNotMatch(render(), /dialogue-stage-identity/u);
+});
 
 test('预解码帧以直出角色层渲染，背景仍保留交叉渐变层', () => {
   const html = render({

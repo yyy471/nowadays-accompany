@@ -23,3 +23,7 @@
 .nd-voice-service-row select { flex: 1 1 200px; min-width: 0; width: auto; }
 .nd-voice-service-row .ui-button { flex: none; white-space: nowrap; }
 .nd-voice-warn { color: var(--bad); }
+
+.nd-voice-shortcuts { display: flex; align-items: center; gap: 6px; padding-block-end: 8px; border-bottom: 1px solid var(--cfg-line); }
+.nd-voice-shortcuts strong { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.nd-voice > [data-config-group] { scroll-margin-top: 8px; }

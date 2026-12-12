@@ -71,3 +71,12 @@ test("同一 URL 的新服饰信息在解码成功后一起替换", async () => 
   await display.load("/same.png", "新名称", () => Promise.resolve());
   assert.deepEqual(display.current, { url: "/same.png", name: "新名称" });
 });
+
+test("衣柜封面优先使用主页立绘，缺图只回退到同套的第一张差分", () => {
+  const home = { assetId: "home" };
+  const first = { assetId: "first" };
+  const sprites = [first, { assetId: "second" }];
+  assert.equal(targetModule.wardrobeCover({ home, sprites }), home);
+  assert.equal(targetModule.wardrobeCover({ home: null, sprites }), first);
+  assert.equal(targetModule.wardrobeCover({ home: null, sprites: [] }), null);
+});

@@ -159,6 +159,7 @@
   background: linear-gradient(100deg, transparent, color-mix(in srgb, var(--cfg-selection) 36%, transparent), transparent);
 }
 .config-catalog-start p { font-size: var(--nd-semantic-type-body-size); color: var(--cfg-ink); }
+.config-local-page > .config-ledger { scroll-margin-block-start: var(--nd-primitive-space-3); }
 .config-catalog-empty .ui-dot-label { overflow-wrap: anywhere; }
 
 .studio-shell[data-page="settings"] .config-leaf-body { padding-top: 6px; }
@@ -345,7 +346,19 @@
   .config-service-line .config-service-edit { grid-area: edit; }
   .config-status-wall { grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 12px; }
   .config-status-page .config-sec-head h2 { font-size: 20px; line-height: 28px; }
-  .config-status-actions { flex-wrap: wrap; }
+  .config-status-poster .config-status-actions {
+    display: grid;
+    grid-template-columns: auto auto;
+    justify-content: stretch;
+    justify-items: center;
+    gap: var(--nd-primitive-space-1);
+  }
+  .config-status-actions > :first-child:nth-last-child(3) { grid-column: 1 / -1; justify-self: stretch; }
+}
+@media (max-height: 600px) {
+  .config-status-page .config-status-poster .config-portrait { max-height: 30dvh; margin-block-end: 2px; }
+  .config-status-poster .config-status-actions { margin-block-start: 4px; }
+  .config-status-page .config-sec-head { padding-block-end: var(--nd-primitive-space-2); }
 }
 @media (forced-colors: active) {
   .config-switch-row .config-service-switch:checked { border-color: Highlight; }
@@ -386,3 +399,11 @@
 }
 .config-field-feedback > p { margin: 0; }
 .config-actions > .config-field-feedback { flex: 1; }
+
+.config-network-route {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  gap: var(--nd-semantic-space-icon-label);
+  overflow-wrap: anywhere;
+}

@@ -12,7 +12,7 @@
 
 DL-244 已接入按用途导入材料。阶段页可从整卡或阶段目录选取阶段追加；世界书和预设可从同一散件目录分别挑选，外观页可读取标准包、独立服饰和立绘素材目录。主进程离线复核了温言 5 个阶段与补入第六阶段，并用真实 Electron 核对局部导入和原整卡流程。[操作手册](./handbook/role-import-export.md#选择导入目标和材料) · [专项验收](./archive/09-role-runtime-and-transfer/role-runtime-and-transfer.md#9-dl-244-按用途导入)
 
-角色卡与角色包导入已共用阶段预览。两个入口均可按阶段查看设定、对白、流转条件与开场白，已通过两个入口的 Electron 离线专项。[操作手册](./handbook/role-import-export.md#选择导入目标和材料)
+角色卡与角色包共用阶段预览，可按阶段查看设定、对白、流转条件与开场白。[操作手册](./handbook/role-import-export.md#选择导入目标和材料)
 
 DL-243 已接入统一导出及多入口导入。新建角色、角色状态、世界书和预设窗口可读取同一材料包。主进程通过真实 HTTP 复核八个模块导入后再导出、并发冲突与失败回滚，通过 Electron 核对各入口、取消及单文件预设入库。[操作手册](./handbook/role-import-export.md) · [专项验收](./archive/09-role-runtime-and-transfer/role-runtime-and-transfer.md#8-dl-243-多入口导入专项)
 
@@ -32,7 +32,8 @@ DL-256 的真实模型对照与人工盲评待单独留证，离线复核范围�
 
 | 专项 | 下一步与验收边界 |
 | --- | --- |
-| 导入入口（DL-194、DL-243～244、DL-249） | 角色、世界书、预设、外观与 Skill 各用一个入口支持文件、目录和拖放。混合目录可先逐项阅读再勾选。已自测 Windows 系统窗口和 Electron 昼夜窄窗，待独立复核选址和长报错。[专项记录](./archive/09-role-runtime-and-transfer/role-runtime-and-transfer.md#92-导入入口与条件字段) |
+| 导入与条件字段（DL-209、DL-243～244、DL-249） | 角色、世界书、预设、外观与 Skill 各用一个入口支持文件、目录和拖放。混合目录可先逐项阅读再勾选。已自测 Windows 系统窗口和 Electron 昼夜窄窗，待独立复核选址、长报错和代理切换。[专项记录](./archive/09-role-runtime-and-transfer/role-runtime-and-transfer.md#92-导入入口与条件字段) |
+| 第五阶段其余页面（DL-249） | 已按[原复核清单](./archive/02-desktop-ui-and-relations/desktop-design-system-rollout.md#十二个区域的体验复核)调整 12 个区域，重排角色配置、历史与动态。角色左页统一为透明底胸像，右页衣柜分开服饰资料、主页图和差分。已自验草稿、返回与还焦路径，待独立复核。[服饰专项](./archive/02-desktop-ui-and-relations/desktop-design-system-rollout.md#角色配置与服饰编辑) · [改版与复验](./archive/02-desktop-ui-and-relations/desktop-design-system-rollout.md#十二个区域的改版与复验) |
 | 第五阶段启动与选角（DL-147、DL-219、DL-249） | 启动首帧显示书徽，选角用同一张立绘连续取景。三角色离线样例从服务就绪到入口显现的中位耗时由 1118ms 降至 458ms。实施方已自验昼夜、窄窗和快速换人，待独立复核。[专项记录](./archive/02-desktop-ui-and-relations/desktop-design-system-rollout.md#五第五阶段启动与选角) |
 | 第五阶段首页（DL-220、DL-249） | 已优化引导开合、对话入口、角色名和立绘异常、选角返回与动效。实施方离线自验 34 项单测、4 个 Electron 专项及 5 档窗口昼夜布局，用户已完成人工复核。待独立技术复核。[首页记录](./archive/02-desktop-ui-and-relations/desktop-design-system-rollout.md#四第五阶段首页) |
 | 表情与语气、立绘微动作 | 已接入单人和群聊现场。五种动作、减少动效、服饰保存、旧台词合成和预置升级已通过实施方离线专项。完整门禁复跑 11/11，后端 1,107/1,107，Electron 35/35。待独立复核与真实音色试听。[演出记录](./archive/03-appearance-and-performance/avg-dual-layout-development-plan.md#九表情语气与立绘微动作) |

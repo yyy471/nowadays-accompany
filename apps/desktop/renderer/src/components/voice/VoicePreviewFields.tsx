@@ -1,3 +1,4 @@
+import { useRef, useState } from 'react';
 import { Button, Field, Input, Select, Textarea } from '../../ui';
 import { VoiceWave } from '../../ui/voice-wave';
 import { MediaGroup } from '../config/MediaSheet';
@@ -36,33 +37,43 @@ export function VoicePreviewFields({
   previewError: string;
   onSetNotice: (value: string) => void;
 }) {
+  const [custom, setCustom] = useState(() => Boolean(previewEmotion && !PREVIEW_EMOTION_PRESETS.includes(previewEmotion)));
+  const customDraft = useRef(custom ? previewEmotion : '');
   return <MediaGroup title="试听" group={group}>{!isLegacy ? (
     <Field
       label="试听情绪指令"
-      hint="可选；留空由服务自动判断。CosyVoice 支持自然语言语气，IndexTTS 支持情绪词（对话中会由模型按语境自动标注）。"
+      hint={custom ? 'CosyVoice 支持自然语言语气，IndexTTS 支持情绪词。' : undefined}
     >
       <div className="nd-voice">
         <Select
           aria-label="预设试听情绪"
           disabled={busy || previewBusy}
-          value={PREVIEW_EMOTION_PRESETS.includes(previewEmotion) ? previewEmotion : ''}
-          onChange={event => onPreviewEmotionChange(event.target.value)}
+          value={custom ? 'custom' : previewEmotion}
+          onChange={event => {
+            const value = event.target.value;
+            setCustom(value === 'custom');
+            onPreviewEmotionChange(value === 'custom' ? customDraft.current : value);
+          }}
         >
-          <option value="">自动判断 / 自定义输入</option>
+          <option value="">自动判断</option>
           {PREVIEW_EMOTION_PRESETS.map(item => (
             <option key={item} value={item}>
               {item}
             </option>
           ))}
+          <option value="custom">自定义输入</option>
         </Select>
-        <Input
+        {custom && <Input
           aria-label="试听情绪指令"
           disabled={busy || previewBusy}
           maxLength={100}
           placeholder="例如：温柔轻声哄人、傲娇嘴硬（留空自动）"
           value={previewEmotion}
-          onChange={event => onPreviewEmotionChange(event.target.value)}
-        />
+          onChange={event => {
+            customDraft.current = event.target.value;
+            onPreviewEmotionChange(event.target.value);
+          }}
+        />}
       </div>
     </Field>
   ) : null}

@@ -89,7 +89,7 @@ export function VoiceServiceFields({
           ? `${selectedService.config.protocol === 'indextts' ? '旧 IndexTTS 协议（仅试听验证）' : '统一语音协议'} · ${selectedService.config.baseUrl}`
           : config !== null && !config.serviceId && config.baseUrl
             ? `当前沿用直连地址 ${config.baseUrl}；建议改为选择设置中维护的全局语音服务。`
-            : '服务地址与协议在「设置 -> 模型 -> 语音」统一维护，这里按角色选择服务与音色。'
+            : '在「设置 → 模型 → 语音」管理服务。'
       }
     >
       <div className="nd-voice-service-row">
@@ -162,7 +162,7 @@ export function VoiceServiceFields({
         error={fieldError('ttsEngine')}
         hint={
           activeDefaultEngine
-            ? `当前服务默认 ${activeDefaultEngine}；可按角色覆盖 CosyVoice3（自然语言情绪指令更细腻、更省显存）或 IndexTTS-2.5（热态推理更快）。`
+            ? `服务默认使用 ${activeDefaultEngine}，可以单独为角色选择。`
             : '由当前服务探测声明；留空则使用服务端默认引擎。'
         }
       >

@@ -19,8 +19,8 @@ function claimLabel(claim: Claim) {
   return claimLabels[claim.kind] ?? '线索';
 }
 
-export function MemoryCorrection({ open, roleId, target, source, onClose, onExited, onSaved }: {
-  open: boolean; roleId: string; target: MemoryTarget | null; source: HTMLElement;
+export function MemoryCorrection({ open, roleName, roleId, target, source, onClose, onExited, onSaved }: {
+  open: boolean; roleName: string; roleId: string; target: MemoryTarget | null; source: HTMLElement;
   onClose: () => void; onExited: () => void; onSaved: () => void;
 }) {
   const [selected, select] = useState(target);
@@ -147,7 +147,12 @@ export function MemoryCorrection({ open, roleId, target, source, onClose, onExit
       </section>}
       </>}
       </div>
-      {draft && base && <footer className="ui-dialog-actions"><Button onClick={onClose} disabled={busy}>取消</Button>
+      {draft && base && <footer className="ui-dialog-actions">
+        <div className="memory-correction-scope">
+          <strong title={roleName + ' · ' + (base.title || base.summary)}>{roleName} · {event ? base.title : base.title || base.summary}</strong>
+          <span role="status">{event ? `已选 ${superseded.length} 条线索${superseded.length ? '，其中撤下 ' + superseded.filter(id => !claimEdits[id].trim()).length + ' 条' : ''}` : '仅更正这条日常摘要'}</span>
+        </div>
+        <Button onClick={onClose} disabled={busy}>取消</Button>
         <Button type="submit" variant="primary" busy={busy} disabled={!!conflict || !draft.summary.trim() || (event && !draft.title.trim()) || !hasChanges}>保存更正</Button>
       </footer>}
     </form>

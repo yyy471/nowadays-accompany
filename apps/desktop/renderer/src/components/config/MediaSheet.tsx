@@ -19,11 +19,11 @@ export function MediaRow({ id, label, value, keys, status, statusText }: {
   const show = (group?: string, anchor?: HTMLElement) => open({ id: `media:${id}`, title: group ? `${label} · ${group}` : `编辑${label}`, shape: group ? 'compact' : 'full', group, anchor: anchor?.closest<HTMLElement>('.config-sum') ?? anchor, focusReturn: anchor?.matches('button') ? anchor : anchor?.querySelector<HTMLElement>('.config-sum-edit') });
   return <div className="config-sum" data-edit={`media:${id}`}
     onClick={event => show(undefined, event.currentTarget)}>
-    <span className="config-sum-name"><strong>{label}</strong></span>
+    <span className="config-sum-name"><Icon name={id === 'voice' ? 'speaker' : 'image'} size={20}/><strong>{label}</strong></span>
     <span className="config-sum-val"><b><button type="button" className="config-chip-v" onClick={event => { event.stopPropagation(); show('服务', event.currentTarget); }} onKeyDown={event => event.stopPropagation()}>{value}</button></b>
       {keys.length > 0 && <span className="config-sum-keys">{keys.map(key => <button type="button" className="config-chip-k" key={key.label} onKeyDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); show(key.group, event.currentTarget); }}>{key.value}</button>)}</span>}
     </span>
-    <span className="config-sum-end"><StatusDot status={status} label={statusText} bare={!rowDotVisible(status)} faint={!rowDotVisible(status)}/><span className="config-sum-slot"><button type="button" className="config-sum-edit" onKeyDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); show(undefined, event.currentTarget); }} aria-label={`编辑${label}`}><Icon name="edit" size={13}/>编辑</button><span className="config-sum-slot-ghost" aria-hidden="true"><Icon name="edit" size={13}/>编辑</span></span></span>
+    <span className="config-sum-end"><StatusDot status={status} label={statusText} bare={!rowDotVisible(status)} faint={!rowDotVisible(status)}/><Button className="config-sum-edit" size="sm" variant="ghost" icon="edit" onKeyDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); show(undefined, event.currentTarget); }} aria-label={`编辑${label}`}>编辑</Button></span>
   </div>;
 }
 

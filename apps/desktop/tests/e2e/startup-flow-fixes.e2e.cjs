@@ -387,12 +387,14 @@ async function run() {
   await until(() => fakeTts.healthChecks > 0 && ev("document.querySelector('.config-sheet')?.innerText.includes('测试通过')"), 'voice-test-ok');
   assert.ok(await ev("document.querySelector('.config-sheet').innerText.includes('服务未提供引擎列表')"), '连接成功但服务未返回引擎时给出明确反馈');
   await ev("[...document.querySelectorAll('.config-sheet button')].find(x=>x.textContent==='添加').click()");
-  await until(async () => (await request('/v1/voice-services')).items.length === 1 && ev("!document.querySelector('.config-sheet') && document.querySelector('.config-leaf-body > .config-prose:not([hidden]) h2')?.textContent === '慢速试听服务'"), 'voice-saved');
-  assert.equal(await ev("document.querySelector('[data-service-group=引擎]').innerText.includes('尚未探测')"), false, '已测通的服务不会因缺少引擎列表而显示尚未探测');
-  await ev("document.querySelector('.config-return-link').click()");
-  await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='role-config' && !!document.querySelector('.config-role-editor:not([hidden]) [data-edit=\"media:voice\"] .config-sum-edit')"), 'voice-row-return');
-  await ev("document.querySelector('.config-role-editor:not([hidden]) [data-edit=\"media:voice\"] .config-sum-edit').click()");
-  await until(() => ev("document.querySelector('.config-sheet')?.innerText.includes('slow-fake-tts')"), 'voice-tab-ready');
+  // 从角色纸笺新建服务后会自动返回原编辑位置，保留连接结果并选中新服务。
+  await until(async () => (await request('/v1/voice-services')).items.length === 1 && ev(`
+    document.querySelector('.studio-shell')?.dataset.page === 'role-config'
+    && document.querySelector('.config-sheet h3')?.textContent === '编辑语音'
+    && [...document.querySelectorAll('.config-sheet select')].some(s => s.selectedOptions[0]?.textContent.includes('慢速试听服务'))
+  `), 'voice-saved-and-returned');
+  await until(() => ev("document.querySelector('.config-sheet')?.innerText.includes('slow-fake-tts · mock-tts-v1 · 已就绪')"), 'voice-tab-ready');
+  assert.equal(await ev("document.querySelector('.config-sheet').innerText.includes('尚未探测')"), false, '已测通的服务不会因缺少引擎列表而显示尚未探测');
   await setSelect("document.querySelector('.config-sheet select[aria-label=\"音色来源\"]')", 'preset');
   await until(() => ev("[...document.querySelectorAll('.config-sheet select')].some(s=>[...s.options].some(o=>o.value==='v-warm'))"), 'voice-preset-loaded');
   await setSelect("[...document.querySelectorAll('.config-sheet select')].find(s=>[...s.options].some(o=>o.value==='v-warm'))", 'v-warm');

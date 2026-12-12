@@ -27,6 +27,7 @@ import { ConversationStage, type StageSources } from '../conversation/Conversati
 import { StageFrameGate, stageFrameTargets, useStageFrame } from '../conversation/stage-frame';
 import { selectStageBackground, stageBackgroundTargets, type FrozenStageBackground } from '../conversation/stage-background';
 import { ReplyContent } from '../conversation/ReplyContent';
+import { modelSetup, type OnboardingBinding, type OnboardingResource } from '../components/home/onboarding-steps';
 import { PhoneChat } from '../conversation/PhoneChat';
 import { ChatPane, type DialogueLocation } from '../conversation/ChatPane';
 import { HistoryPanel } from '../conversation/HistoryPanel';
@@ -75,6 +76,7 @@ function DirectConversation({
   onHideDockChange,
   onSelectRole,
   onOpenRelations,
+  messageDrafts, openingDrafts,
   onConfigureModel,
   onConfigureDialoguePreset,
   onCreateRole,
@@ -102,6 +104,8 @@ function DirectConversation({
   onHideDockChange: (hidden: boolean) => void;
   onSelectRole: (id: string) => void;
   onOpenRelations: () => void;
+  messageDrafts: Map<string, string>;
+  openingDrafts: Map<string, { text: string; stageId: string }>;
   onConfigureModel: () => void;
   onConfigureDialoguePreset?: () => void;
   onCreateRole: () => void;
@@ -121,6 +125,20 @@ function DirectConversation({
   const role = roles.find(item => item.roleId === currentId);
   const roleName = role?.displayName?.trim() || '角色';
 
+  const [bindingGap, setBindingGap] = useState('');
+  useEffect(() => {
+    if (!currentId) return;
+    const request = new AbortController();
+    const { signal } = request;
+    // 与首页共用绑定判定，读取失败交给实际回执处理。
+    void Promise.all([
+      api<{ items: OnboardingResource[] }>('/v1/resources', { signal }),
+      api<{ items: OnboardingBinding[] }>(`/v1/roles/${encodeURIComponent(currentId)}/bindings`, { signal }),
+    ]).then(([resources, bindings]) => {
+      if (!signal.aborted) setBindingGap(modelSetup(resources.items, bindings.items).hasChatBinding ? '' : currentId);
+    }).catch(() => { if (!signal.aborted) setBindingGap(''); });
+    return () => request.abort();
+  }, [currentId]);
   const [roleActivity, setRoleActivity] = useState<{ state: string } | null>(null);
   const [roleStageCard, setRoleStageCard] = useState<NowadaysStageCardSet | null>(null);
   const [resuming, setResuming] = useState(false);
@@ -194,7 +212,6 @@ function DirectConversation({
   const frozenStageRow = useRef<PerfRow | null>(null);
   const [recoveredDraft, setRecoveredDraft] = useState<{ key: string; value: string; sequence: number } | null>(null);
   const recoverySequence = useRef(0);
-  const drafts = useRef(new Map<string, string>());
   // 每次恢复草稿记下来源文本与是否被用户编辑；快照确认时据此决定是否清空（283 §9 R02）。
   const draftRecovery = useRef(new Map<string, { value: string; edited: boolean }>());
   const [clearDraft, setClearDraft] = useState<{ key: string; sequence: number } | null>(null);
@@ -265,6 +282,12 @@ function DirectConversation({
     resolveBackground
   });
   const snapshot = session.snapshot;
+  const draftKey = `${currentId}:${session.windowId}`;
+  useEffect(() => {
+    // 只清除已落地首句的开场白草稿，提交中或发送失败时保留。
+    if (!snapshot || snapshot.loading || snapshot.roleId !== currentId || snapshot.windowId !== session.windowId) return;
+    if (openingDrafts.has(draftKey) && snapshot.openingLocked) openingDrafts.delete(draftKey);
+  }, [currentId, draftKey, session.windowId, snapshot, openingDrafts]);
   const [phoneOpen, setPhoneOpen] = useState(false);
   const [phoneTarget, setPhoneTarget] = useState<string | null>(null);
   const phoneRows = snapshot?.phoneMessages ?? [];
@@ -550,7 +573,7 @@ function DirectConversation({
         sentReplyTarget.current = null;
         if (session.windowId) {
           const key = `${currentId}:${session.windowId}`;
-          drafts.current.set(key, event.draft);
+          messageDrafts.set(key, event.draft);
           draftRecovery.current.set(key, { value: event.draft, edited: false });
           setRecoveredDraft({ key, value: event.draft, sequence: ++recoverySequence.current });
         }
@@ -614,7 +637,7 @@ function DirectConversation({
     const record = draftRecovery.current.get(key);
     if (!shouldClearRecoveredDraft(record, snapshot.confirmedDraft.content)) return;
     draftRecovery.current.delete(key);
-    drafts.current.set(key, '');
+    messageDrafts.set(key, '');
     setClearDraft({ key, sequence: ++clearDraftSequence.current });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [confirmedDraftSequence, currentId, session.windowId]);
@@ -1076,7 +1099,7 @@ function DirectConversation({
     <div ref={pageRef} className="dialogue-page" data-theme={night ? 'night' : 'day'} data-motion={motion.reduced ? 'reduced' : 'full'}>
       {heading}
       <div className="dialogue-layout" data-layout={theater ? 'avg' : 'split'}>
-        <ConversationStage theater={theater} snapshot={snapshot} current={visibleStageRow} sources={sources}
+        <ConversationStage theater={theater} roleName={roleName} snapshot={snapshot} current={visibleStageRow} sources={sources}
           visibleScene={visibleScene} live={stageLive} cue={cue} characterFrame={stageCharacterFrame}
           actorKey={stageFrameScope} animateSprite={liveRowId === visibleStageRow?.id &&
             motionSegment.current === visibleStageRow?.segmentId && !performanceOpen}
@@ -1136,12 +1159,15 @@ function DirectConversation({
                   ? <span role="status">正在读取消息…</span> : <PaperSkeleton label="正在读取消息…"/>}</div>
               : <ChatPane key={`${currentId}:${session.windowId}`} snapshot={snapshot} theater={theater} theaterRowId={readingRow?.id} onReplayNext={nextReadRow ? advance : undefined}
                   onSkipRead={nextReadRow && readRows.current.get(nextReadRow.id) === rowContent(nextReadRow) ? skipRead : undefined} reveal={revealing ? reading : null} onDocument={row => { voice.cancelPending(); setDocumentRow(row); }} pendingVoiceId={voice.pendingId} playingId={voice.playingId} follow={follow} hasNew={hasNew}
-                  initialDraft={drafts.current.get(`${currentId}:${session.windowId}`) ?? ''}
+                  initialDraft={messageDrafts.get(draftKey) ?? ''}
+                  modelMissing={bindingGap === currentId}
+                  openingDraft={openingDrafts.get(draftKey)}
+                  onOpeningDraft={draft => { if (draft) openingDrafts.set(draftKey, draft); else openingDrafts.delete(draftKey); }}
                   onDraftChange={value => {
                     const key = `${currentId}:${session.windowId}`;
                     const record = draftRecovery.current.get(key);
                     if (record !== undefined && value !== record.value) record.edited = true;
-                    drafts.current.set(key, value);
+                    messageDrafts.set(key, value);
                   }}
                   recoveredDraft={recoveredDraft?.key === `${currentId}:${session.windowId}` ? recoveredDraft : null}
                   onRecoveredDraftApplied={() => setRecoveredDraft(null)}

@@ -1,3 +1,10 @@
+import type { Outfit } from './types';
+
+/** 衣柜缺少主页图时预览同套第一张差分，不借用另一套服饰的封面。 */
+export function wardrobeCover(outfit: Pick<Outfit, 'home' | 'sprites'>) {
+  return outfit.home ?? outfit.sprites[0] ?? null;
+}
+
 export interface DisplayedOutfit {
   url: string;
   name: string | null;

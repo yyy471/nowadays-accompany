@@ -176,8 +176,15 @@ check(async ({cmd, ev, until, errors}) => {
       spacing: types.getBoundingClientRect().left - roles.getBoundingClientRect().right,
       viewportFits: document.documentElement.scrollWidth === innerWidth && types.getBoundingClientRect().right <= page.getBoundingClientRect().right};
   })()`);
-  assert.equal(layout.rolesScroll, true, JSON.stringify(layout));
+  assert.equal(layout.rolesScroll, false, JSON.stringify(layout));
   assert.ok(layout.spacing >= 8);
+  const roleChoice = "document.querySelector('.feed-roles select')";
+  const lastRole = await ev(roleChoice + ".options.length - 1");
+  assert.ok(lastRole > 1);
+  for (const index of [lastRole, 0]) {
+    await ev(roleChoice + ".selectedIndex=" + index + "; " + roleChoice + ".dispatchEvent(new Event('change', {bubbles:true}))");
+    await until(() => ev(roleChoice + ".selectedIndex===" + index + " && !document.querySelector('.feed-scroll[aria-busy=true]')"), '角色筛选');
+  }
   assert.equal(layout.viewportFits, true);
 
   const refresh = "document.querySelector('[aria-label=刷新动态]')";

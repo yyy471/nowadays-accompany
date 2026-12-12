@@ -6,6 +6,7 @@ const path = require('node:path');
 const os = require('node:os');
 const assert = require('node:assert/strict');
 const { resolveElectronExecutable } = require('../helpers/electron-executable.cjs');
+const { beginPortraitComparison } = require('../helpers/portrait-comparison.cjs');
 const { button, configControls, editor, element, setValue, sheet } = require('../helpers/config-page-controls.cjs');
 const { repoRoot: root, backendDir, electronDir, xiachengPortraitFixture, testResultsDir } = require('../helpers/paths.cjs');
 const { PNG } = require(require.resolve('pngjs', { paths: [electronDir, root, backendDir] }));
@@ -34,8 +35,8 @@ const bindings = { a: [], b: [{ capability: 'mcp', resourceId: 'x1', enabled: tr
 const revisions = { a: 1, b: 1 };
 const budgets = { a: { localDate: '2026-11-11', usedPoints: 7, dailyLimit: 200, unlimited: false }, b: { localDate: '2026-11-11', usedPoints: 7, dailyLimit: 200, unlimited: false } };
 const wardrobes = Object.fromEntries(['a','b','c'].map(id => [id, [
-  { outfitId: 'outfit-1', roleId: id, name: '测试立绘', description: null, home: { assetId: 'home-1' }, sprites: [{ assetId: 'sprite-1', displayName: '微笑' }] },
-  { outfitId: 'outfit-2', roleId: id, name: '另一套', description: null, home: { assetId: 'home-2' }, sprites: [] },
+  { outfitId: 'outfit-1', roleId: id, name: '测试立绘', description: null, home: { assetId: 'home-1', usage: 'home', displayName: '主页' }, sprites: [{ assetId: 'sprite-1', usage: 'sprite', displayName: '微笑' }] },
+  { outfitId: 'outfit-2', roleId: id, name: '另一套', description: null, home: { assetId: 'home-2', usage: 'home', displayName: '主页' }, sprites: [] },
 ]]));
 const imageServices = [];
 let nextImageServiceId = 1;
@@ -73,11 +74,20 @@ let heldNoteReleases = [];
 let failNotePath = '';
 const readRaw = (req, fn) => { const chunks = []; req.on('data', chunk => chunks.push(chunk)); req.on('end', () => fn(Buffer.concat(chunks))); };
 const json = (res, body, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
+let proxySettings = { mode: 'auto', proxyUrl: 'http://127.0.0.1:10808', noProxy: 'saved.local', systemProxyUrl: null,
+  effective: { kind: 'proxy', source: 'manual', proxyUrl: 'http://127.0.0.1:10808' } };
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname;
   requests.push(`${req.method} ${p}`);
   const role = roles.find(item => p.includes(`/roles/${item.roleId}`));
+  if (p === '/v1/network/proxy-settings') {
+    if (req.method === 'PUT') return readRaw(req, body => {
+      proxySettings = { ...proxySettings, ...JSON.parse(body.toString()), effective: { kind: 'direct', source: 'unresolved', proxyUrl: null } };
+      json(res, { settings: proxySettings });
+    });
+    return json(res, { settings: proxySettings });
+  }
   if (p === '/v1/health') return json(res, { status: 'ok' });
   if (p === '/v1/roles' && req.method === 'POST') { let body = ''; req.on('data', chunk => body += chunk); return req.on('end', () => { const data = JSON.parse(body); const created = { roleId: 'c', displayName: data.displayName, status: 'ready' }; roles.push(created); json(res, { ...created, definition: { text: data.definition.text, payload: {} }, definitionRevision: 1 }, 201); }); }
   if (p === '/v1/roles') return json(res, { items: roles });
@@ -105,7 +115,7 @@ const server = http.createServer((req, res) => {
     if (req.method === 'DELETE' && roleStates[role.roleId] !== 'stopped') return json(res, { error: { code: 'ROLE_NOT_STOPPED', message: '角色尚未停止' } }, 409);
     if (!outfitMatch[2] && req.method === 'PATCH') { let body = ''; req.on('data', chunk => body += chunk); return req.on('end', () => { outfit.name = JSON.parse(body).name; json(res, outfit); }); }
     if (!outfitMatch[2] && req.method === 'DELETE') { if (list.length === 1) return json(res, { error: { code: 'LAST_OUTFIT_REQUIRED', message: '至少保留一套服饰' } }, 409); list.splice(list.indexOf(outfit), 1); return json(res, { outfitId: outfit.outfitId, removedAssets: 0, retainedAssets: 1 }); }
-    if (outfitMatch[2] === 'home' && req.method === 'POST') { req.resume(); outfit.home = { assetId: 'home-new' }; return json(res, outfit.home, 201); }
+    if (outfitMatch[2] === 'home' && req.method === 'POST') { req.resume(); outfit.home = { assetId: 'home-new', usage: 'home', displayName: '新立绘' }; return json(res, outfit.home, 201); }
     if (outfitMatch[2] === 'image-prompt' && req.method === 'PUT') {
       let body = '';
       req.on('data', chunk => body += chunk);
@@ -442,13 +452,22 @@ async function run() {
   await until(() => ev(`(${rolePortrait}) === ${JSON.stringify(profilePortrait)}`));
   const visibleBounds = await ev("(()=>{const book=document.querySelector('.config-book').getBoundingClientRect(),last=document.querySelector('.config-tabs button:last-child').getBoundingClientRect(),button=document.querySelector('.config-role-switch').getBoundingClientRect();return {bookBottom:book.bottom,lastBottom:last.bottom,switchBottom:button.bottom,innerHeight}})()");
   assert.ok(visibleBounds.lastBottom <= visibleBounds.bookBottom && visibleBounds.switchBottom <= visibleBounds.innerHeight, JSON.stringify(visibleBounds));
-  const portraitRect = await ev("(()=>{const r=document.querySelector('.config-stage .config-portrait').getBoundingClientRect();return {top:r.top,bottom:r.bottom,left:r.left,right:r.right}})()");
+  // 返回设定后新图的 src 已就绪，旧图可能还在淡出。只比较换主题产生的像素差。
+  await until(() => ev(`(() => {
+    const portrait = document.querySelector('.config-stage .config-portrait');
+    const current = portrait?.querySelector('img[alt="角色立绘"]');
+    return current?.complete && current.naturalWidth > 0 && current.getAttribute('src') === ${JSON.stringify(profilePortrait)}
+      && !portrait.querySelector('.config-portrait-old, .config-portrait-pending');
+  })()`), '主题切换前立绘交接结束');
+  const { rect: portraitRect, finish: finishPortrait } = await beginPortraitComparison(ev);
   const beforeTheme = await pixels();
   await ev("[...document.querySelectorAll('.ui-theme-switcher button')].find(x=>x.textContent.includes('晚风电台')).click()");
   await until(() => ev("document.querySelector('.studio-shell').dataset.uiPreset==='nightwave'"));
   await delay(350); const duringTheme = await pixels();
   await delay(750); const afterTheme = await pixels();
+  await finishPortrait();
   const midDiff = compareRect(beforeTheme, duringTheme, portraitRect), endDiff = compareRect(beforeTheme, afterTheme, portraitRect);
+  assert.ok(midDiff.checked > 3000 && endDiff.checked > 3000, '像素比较覆盖有效的立绘区域');
   await ev("[...document.querySelectorAll('.ui-theme-switcher button')].find(x=>x.textContent.includes('白昼来信')).click()");
   await until(() => ev("document.querySelector('.studio-shell').dataset.uiPreset==='daylight'")); await delay(1000);
   const idleTab = await tabGeometry('外观');
@@ -494,6 +513,7 @@ async function run() {
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.writeFileSync(target, content);
     }
+    await until(() => ev(`document.querySelector('${editor} .config-outfit-new')?.disabled === false`), '服饰导入可以再次操作');
     await ev(`document.querySelector('${editor} .config-outfit-new').click()`, true);
   };
   const confirmPrompt = "document.querySelector('.nd-import .nd-appearance-actions button:last-child')";
@@ -631,11 +651,14 @@ async function run() {
   await openSheet(outfit('改名服饰'), '编辑服饰');
   await click(field('.config-face'));
   await until(() => ev("document.querySelector('.config-stage .config-portrait img')?.getAttribute('src')?.includes('sprite-1')"));
+  await click(field('[data-outfit-section="home"]'));
   const doc = await cmd('DOM.getDocument');
   const homeInput = await cmd('DOM.querySelector', { nodeId: doc.root.nodeId, selector: `${sheet} input[type=file]:nth-of-type(2)` });
   await cmd('DOM.setFileInputFiles', { nodeId: homeInput.nodeId, files: [startPath] });
   await until(() => wardrobes.b[0].home.assetId === 'home-new');
-  await click(button('删除', sheet + ' .config-sprite-list'));
+  await until(() => ev("document.querySelector('.config-stage .config-portrait img[alt=角色立绘]')?.getAttribute('src')?.includes('home-new')"));
+  await click(field('.config-face'));
+  await click(sheetButton('删除差分'));
   await click(button('删除', actions));
   await until(() => wardrobes.b[0].sprites.length === 0);
   await click(sheetButton('删除服饰…'));
@@ -683,7 +706,9 @@ async function run() {
   await click(field('input[type=checkbox]'));
   await until(() => ev(`!${element(sheet)}?.innerText.includes('请输入 1–1000000 的整数')`));
   assert.equal(await ev(`!!${element(`${actions} .config-save-btn:not(:disabled)`)}`), true, '不限制时无需校验每日限额');
+  assert.equal(await ev(`!!${field(quotaInput)}`), false, '不限制时隐藏每日额度');
   await click(field('input[type=checkbox]'));
+  await until(() => ev(`${field(quotaInput)}?.value === '1000001'`), '切回限额后保留本次草稿');
   await value('input[type=number]', '350');
   await save();
   await until(() => budgets.b.dailyLimit === 350);
@@ -840,6 +865,54 @@ async function run() {
   await click(sheetButton('删除'));
   await until(() => !resources.some(item => item.resourceId === 'x1'));
   assert.ok(!bindings.b.some(item => item.resourceId === 'x1') && bindings.b.some(item => item.capability === 'chat_model'), '关闭的扩展删除后保留模型绑定');
+  await tab('本机');
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 720, height: 540, deviceScaleFactor: 1, mobile: false });
+  await click("[...document.querySelectorAll('.config-local-anchor')].find(node => node.textContent.includes('网络代理'))");
+  const proxy = '#config-local-network';
+  const policy = element(proxy + ' select');
+  const address = element(proxy + ' input');
+  const fields = () => ev(`document.querySelectorAll('${proxy} input').length`);
+  const checkProxyWidth = async () => {
+    const overflow = await ev(`(() => {
+      const leaf = ${element(proxy)}.closest('.config-leaf-body');
+      return leaf.scrollWidth - leaf.clientWidth;
+    })()`);
+    assert.ok(overflow <= 1, '窄窗代理设置不能横向滚动，超出 ' + overflow + 'px');
+  };
+  const setPolicy = async (mode, expected) => {
+    await ev(setValue(policy, mode));
+    await until(async () => (await fields()) === expected, '代理策略显示关联字段');
+    await checkProxyWidth();
+  };
+  await until(() => ev(`${policy}?.value === 'auto' && !${policy}.disabled`));
+  assert.equal(await fields(), 0);
+  await checkProxyWidth();
+  assert.equal(await ev(`${element(proxy)}.textContent.includes('旧设置指定了代理地址')`), true);
+  await click(button('保存', proxy));
+  await until(() => proxySettings.proxyUrl === null && ev(`!${policy}.disabled && !${element(proxy)}.textContent.includes('旧设置指定了代理地址')`));
+  assert.equal(proxySettings.noProxy, 'saved.local');
+  await setPolicy('manual', 2);
+  await ev(setValue(address, 'ftp://invalid'));
+  await tab('用量');
+  await tab('本机');
+  await until(() => ev(`${policy}?.value === 'manual' && !${policy}.disabled && ${address}?.value === 'ftp://invalid'`), '重新进入本机保留未保存的策略和地址');
+  assert.equal(await ev("document.querySelector('.config-local-anchor[aria-current]').innerText.includes('网络代理')"), true);
+  assert.equal(await ev("[...document.querySelectorAll('.config-local-anchor')].some(el => el.innerText.includes('记忆语义检索'))"), true);
+  const proxyLayout = () => ev(`[${element(proxy)}.offsetHeight, (${button('保存', proxy)}).offsetTop]`);
+  const beforeError = await proxyLayout();
+  await click(button('保存', proxy));
+  await until(() => ev(`${address}.getAttribute('aria-invalid') === 'true'`));
+  assert.deepEqual(await proxyLayout(), beforeError, '无效地址不改变分组高度与保存按钮位置');
+  await setPolicy('auto', 0);
+  assert.equal(await ev(`(${button('保存', proxy)}).disabled`), true, '自动策略忽略隐藏的手动草稿');
+  await setPolicy('manual', 2);
+  assert.equal(await ev(`${address}.value`), 'ftp://invalid');
+  await setPolicy('off', 0);
+  await click(button('保存', proxy));
+  await until(() => proxySettings.mode === 'off');
+  assert.equal(proxySettings.proxyUrl, null);
+  assert.equal(proxySettings.noProxy, 'saved.local');
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   await tab('Skill');
   skillFailure = 'EMPTY';
   await add('添加 Skill');
@@ -1035,6 +1108,8 @@ async function run() {
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
 
   await returnRole();
+  await until(() => ev(`!!${field('select[aria-label="语音服务"]')}`), '返回管理入口所在的语音编辑器');
+  await close();
   await tab('模型');
   assert.equal(bindings.b.find(item => item.capability === 'chat_model').resourceId, 'm1');
   await openRoleRow('media:image');
@@ -1048,8 +1123,6 @@ async function run() {
   await setFields([[modelName, 'draft-model'], [outfitPrompt, '风衣草稿']]);
   await sheetText('处改动未保存');
   await click(button('在设置中管理 →', image));
-  await until(() => ev("!!document.querySelector('.config-sheet-confirm')"));
-  await discard();
   await heading('默认 ComfyUI');
   await add('添加生图服务');
   await ev(setValue(group('名称', 'input'), '备用生图'));
@@ -1060,10 +1133,8 @@ async function run() {
   await click(sheetButton('删除'));
   await until(() => imageServices.length === 1);
   await returnRole();
-  await openRoleRow('media:image');
-  assert.equal(await ev(`${field(modelName)}.value`), 'moss-v1.safetensors');
-  assert.notEqual(await ev(`${field(outfitPrompt)}.value`), '风衣草稿');
-  await value(outfitPrompt, '风衣草稿');
+  await until(() => ev(`${field(modelName)}?.value==='draft-model'`), '跨页返回原生图编辑器且保留待选模型');
+  assert.equal(await ev(`${field(outfitPrompt)}.value`), '风衣草稿', '跨页保留服装提示草稿');
   await click(button('读取模型列表', image));
   await sheetText('已读取 2 个模型');
   await chooseModel('moss-v2.safetensors', 2);
@@ -1149,6 +1220,18 @@ async function run() {
   await openRoleRow('media:voice');
   await until(() => ev(`${field('select[aria-label="语音服务"]')}?.value==='voice-1'`));
   await sheetText('mock-tts');
+  const emotionMode = field('select[aria-label="预设试听情绪"]');
+  const emotionInput = field('input[aria-label="试听情绪指令"]');
+  assert.equal(await ev(`!!${emotionInput}`), false);
+  await ev(setValue(emotionMode, 'custom'));
+  await until(() => ev(`!!${emotionInput}`));
+  await ev(setValue(emotionInput, '稍慢'));
+  await ev(setValue(emotionMode, '开心'));
+  await until(() => ev(`!${emotionInput}`));
+  await ev(setValue(emotionMode, 'custom'));
+  await until(() => ev(`${emotionInput}?.value==='稍慢'`));
+  await ev(setValue(emotionMode, ''));
+  await until(() => ev(`!${emotionInput}`));
   const referenceMode = `[...document.querySelectorAll('${voice} select')].find(select=>[...select.options].some(option=>option.value==='cross_language'))`;
   await ev(setValue(referenceMode, 'cross_language'));
   const docVoice = await cmd('DOM.getDocument');

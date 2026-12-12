@@ -45,7 +45,7 @@
 
 ## 02-desktop-ui-and-relations
 
-- DL-249 · [桌面设计系统实施与复核](./02-desktop-ui-and-relations/desktop-design-system-rollout.md) · [第五阶段首页](./02-desktop-ui-and-relations/desktop-design-system-rollout.md#四第五阶段首页) · [启动与选角](./02-desktop-ui-and-relations/desktop-design-system-rollout.md#五第五阶段启动与选角)
+- DL-249 · [桌面设计系统实施与复核](./02-desktop-ui-and-relations/desktop-design-system-rollout.md) · [第五阶段首页](./02-desktop-ui-and-relations/desktop-design-system-rollout.md#四第五阶段首页) · [启动与选角](./02-desktop-ui-and-relations/desktop-design-system-rollout.md#五第五阶段启动与选角) · [其余页面](./02-desktop-ui-and-relations/desktop-design-system-rollout.md#六第五阶段其余页面) · [十二个区域的体验复核](./02-desktop-ui-and-relations/desktop-design-system-rollout.md#十二个区域的体验复核) · [改版与复验](./02-desktop-ui-and-relations/desktop-design-system-rollout.md#十二个区域的改版与复验) · [角色配置与服饰编辑](./02-desktop-ui-and-relations/desktop-design-system-rollout.md#角色配置与服饰编辑)
 - 原 200 · [Nowadays 桌面前端开发与视觉优化计划](./02-desktop-ui-and-relations/desktop-frontend-development-plan.md)
 - 原 201 · [桌面书桌首版样机实施记录](./02-desktop-ui-and-relations/desktop-desk-preview-record.md)
 - 原 202 · [Nowadays 书桌 Windows 前端初版](./02-desktop-ui-and-relations/desktop-desk-windows-v1.md)

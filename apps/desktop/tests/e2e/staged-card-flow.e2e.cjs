@@ -425,6 +425,8 @@ async function run() {
   await until(() => ev("[...document.querySelectorAll('.ui-menu-item')].some(x=>x.textContent.includes('雪夜守林人'))"), 'dialogue-role-story');
   await ev("[...document.querySelectorAll('.ui-menu-item')].find(x=>x.textContent.includes('雪夜守林人')).click()");
   await until(() => ev("document.querySelector('.dialogue-pane')?.getAttribute('aria-label')?.includes('雪夜守林人')"), 'switched-to-story');
+  await until(() => ev("!!document.querySelector('.dialogue-opening-switcher .ui-disclosure-trigger')"), '可选开场白');
+  await ev("document.querySelector('.dialogue-opening-switcher .ui-disclosure-trigger[aria-expanded=false]')?.click()");
   await until(() => ev("!!document.querySelector('.dialogue-opening-switcher .dialogue-opening-custom textarea')"), 'custom-opening-open-when-no-greetings');
 
   // 初始 version === 0 时直接手动切阶段并锁定，不得出现 400 expectedVersion 错误
@@ -440,6 +442,10 @@ async function run() {
   // 写入自定义开场白 -> 再点击「推进故事」验证开场白切换栏消失锁定
   await ev(setValue("document.querySelector('.dialogue-opening-switcher select[aria-label=\"开场阶段\"]')", 's1'));
   await ev(setValue("document.querySelector('.dialogue-opening-switcher .dialogue-opening-custom textarea')", '木屋外的风雪正紧，{{char}}往壁炉里添了块松木。'));
+  await ev("document.querySelector('.dialogue-story-continue').click()");
+  await until(() => ev("document.body.innerText.includes('开场白还没写入')"), 'unwritten-opening-confirm');
+  await click(button('返回编辑'));
+  await until(() => ev("document.activeElement?.matches('textarea.dialogue-opening-text') && document.activeElement.value.includes('往壁炉里添了块松木')"), 'opening-retained-and-focused');
   await click(button('写入自定义开场白', '.dialogue-opening-switcher'));
   await until(() => ev("document.body.innerText.includes('往壁炉里添了块松木')"), 'custom-opening-written');
   await until(() => ev("!!document.querySelector('.dialogue-story-continue')"), 'story-continue-visible');

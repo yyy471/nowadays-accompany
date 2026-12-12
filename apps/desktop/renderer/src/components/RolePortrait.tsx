@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { SyntheticEvent } from 'react';
 import { api } from '../api';
+import { wardrobeCover } from '../outfit-display';
 import type { Outfit, RoleStateResponse } from '../types';
 import { appearanceAssetUrl } from '../types';
 import { useMotionPolicy } from '../ui';
@@ -13,33 +14,34 @@ const emptyImages: PortraitImages = { current: '', previous: '', pending: '' };
  * 角色立绘缩略图：优先当前服饰，其次任意有主页图的服饰。
  * 没有任何主页图时显示明确空态，不回退到内置主题插画（DL-153）。
  */
-export function RolePortrait({ roleId, version = 0, previewAssetId, randomSection, onOutfitName, framing }: {
+export function RolePortrait({ roleId, version = 0, previewAssetId, randomSection, wardrobe, framing }: {
   roleId: string;
   version?: number;
   previewAssetId?: string | null;
   randomSection?: string;
-  onOutfitName?: (name: string) => void;
+  wardrobe?: boolean;
   /** `bust` 只露到胸口，`full` 全身等比缩进框内；藏书票与选角票面按选中状态切换。 */
   framing?: 'bust' | 'full';
 }) {
   const [images, setImages] = useState<PortraitImages>(emptyImages);
   const currentRole = useRef('');
   const lastPick = useRef<{ roleId: string; section?: string; assetId?: string } | null>(null);
-  // 立绘框上方只写当前服饰名（规范 §二.1）；回调用 ref 保存避免每次渲染重触发读取。
-  const reportName = useRef(onOutfitName);
-  reportName.current = onOutfitName;
   const { reduced } = useMotionPolicy();
   const reducedRef = useRef(reduced);
   reducedRef.current = reduced;
   const [bustRef, bustSize] = useFrameSize<HTMLDivElement>(framing === 'bust');
   const currentImage = useRef<HTMLImageElement>(null);
-  const [crop, setCrop] = useState<{ url: string; metrics: BustMetrics }>();
+  const [crops, setCrops] = useState<Record<string, BustMetrics>>({});
   useLayoutEffect(() => {
     const image = currentImage.current;
-    if (framing !== 'bust' || !image || !images.current || crop?.url === images.current) return;
-    // 只有选中的已解码立绘需要量轮廓。首帧提交前就定位，切换期间原图始终在场。
-    setCrop({ url: images.current, metrics: decodedPortraitMetrics(images.current, image) });
-  }, [framing, images.current, crop?.url]);
+    if (framing !== 'bust' || !image || !images.current || crops[images.current]) return;
+    // 淡出中的旧图也要保持胸像取景，避免切图时先缩回全身。
+    const metrics = decodedPortraitMetrics(images.current, image);
+    setCrops({
+      ...(crops[images.previous] && { [images.previous]: crops[images.previous] }),
+      [images.current]: metrics,
+    });
+  }, [framing, images.current, images.previous, crops]);
 
   useEffect(() => {
     let live = true;
@@ -62,7 +64,8 @@ export function RolePortrait({ roleId, version = 0, previewAssetId, randomSectio
       if (!live || outfits.status !== 'fulfilled') return;
       const available = outfits.value.items.filter(item => item.home);
       const current = state.status === 'fulfilled' ? state.value.state.outfitId : null;
-      let picked = (reportName.current ? outfits.value.items : available).find(item => item.outfitId === current) ?? available[0];
+      const wearing = outfits.value.items.find(item => item.outfitId === current);
+      let picked = wearing && (wardrobe || wearing.home) ? wearing : available[0];
       if (randomSection !== undefined) {
         const previous = lastPick.current?.roleId === roleId ? lastPick.current : null;
         const previousAsset = previous?.assetId;
@@ -72,12 +75,12 @@ export function RolePortrait({ roleId, version = 0, previewAssetId, randomSectio
         const choices = available.length > 1 ? available.filter(item => item.home?.assetId !== previousAsset) : available;
         picked = retained ?? choices[Math.floor(Math.random() * choices.length)];
       }
-      lastPick.current = { roleId, section: randomSection, assetId: picked?.home?.assetId };
-      show(picked?.home?.assetId);
-      reportName.current?.(picked?.name ?? '');
+      const assetId = wardrobe && picked ? wardrobeCover(picked)?.assetId : picked?.home?.assetId;
+      lastPick.current = { roleId, section: randomSection, assetId };
+      show(assetId);
     });
     return () => { live = false; };
-  }, [roleId, version, previewAssetId, randomSection]);
+  }, [roleId, version, previewAssetId, randomSection, wardrobe]);
   useEffect(() => { if (reduced) setImages(previous => previous.previous ? { ...previous, previous: '' } : previous); }, [reduced]);
   const ready = (url: string, image: HTMLImageElement) => {
     void image.decode().then(() => {
@@ -102,8 +105,8 @@ export function RolePortrait({ roleId, version = 0, previewAssetId, randomSectio
         onError: pending ? () => setImages(state => state.pending === url ? { ...state, pending: '' } : state) : undefined,
         onAnimationEnd: previous ? () => setImages(state => state.previous === url ? { ...state, previous: '' } : state) : undefined,
       };
-      const transform = framing === 'bust' && crop?.url === url
-        ? bustTransform(crop.metrics, bustSize.width, bustSize.height) : undefined;
+      const transform = framing === 'bust' && crops[url]
+        ? bustTransform(crops[url], bustSize.width, bustSize.height) : undefined;
       return <img {...props} ref={framing && !pending && !previous ? currentImage : undefined}
         draggable={framing ? false : undefined}
         style={transform ? { transform: `translate(${transform.dx}px, ${transform.dy}px) scale(${transform.scale})` } : undefined}/>;

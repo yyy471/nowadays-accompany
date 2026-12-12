@@ -2,7 +2,7 @@ import { errorText } from '../lib/error-text';
 import { PaperSkeleton } from '../components/PaperSkeleton';
 import { Fragment, useEffect, useId, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import type { RoleListItem } from '../types';
-import { Button, IconButton, UiThemeScope, readMotionTime, useMotionPolicy } from '../ui';
+import { Button, ControlButton, IconButton, UiThemeScope, readMotionTime, useMotionPolicy } from '../ui';
 import { RoleFace, type RoleFaceImage } from '../components/RoleFace';
 import { useRoleFaces } from '../components/use-role-faces';
 import { BustImage, BustPicture, useFrameSize } from '../components/BustPortrait';
@@ -249,7 +249,7 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
   </div>;
 
   return <UiThemeScope theme="xiacheng" preset={preset} motion={motion.reduced ? 'reduced' : 'full'} className="exlibris-host">
-    {correction?.roleId === currentId && <MemoryCorrection open={!correction.closing} roleId={currentId} target={correction.target} source={correction.source}
+    {correction?.roleId === currentId && <MemoryCorrection roleName={listRole?.displayName || '当前角色'} open={!correction.closing} roleId={currentId} target={correction.target} source={correction.source}
       onClose={closeCorrection} onExited={() => setCorrection(null)}
       onSaved={() => { closeCorrection(); setCorrectionStatus('已保存更正。'); setLoadRevision(n => n + 1); }} />}
     <div className="exlibris" data-theme={night ? 'night' : 'day'} data-motion={motion.reduced ? 'reduced' : 'full'}>
@@ -262,8 +262,10 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
         <div className="backlight" aria-hidden="true"><div className="light-beam" /><div className="reverse-print"><span>日常来信</span><em>所藏的，是相遇。</em><svg viewBox="0 0 64 80"><path d="M31 74C15 48 22 27 45 8c8 29 0 50-17 52M29 61 45 8M32 48 23 35m13-1 11-9M31 57l12-10" /></svg></div></div>
         <div className="plate-heading">
           <nav className="breadcrumb" aria-label="当前位置">
-            <button type="button" onClick={() => openView('home')}>关系</button>
-            {ui.view !== 'home' && <><span>/</span><span>{viewTitle[ui.view]}</span></>}
+            {ui.view === 'home' ? <span className="collection-label">人物藏书票</span> : <>
+              <ControlButton onClick={() => openView('home')}>关系</ControlButton>
+              <span>/</span><span aria-current="page">{viewTitle[ui.view]}</span>
+            </>}
           </nav>
           <div className="edition-strip strip" aria-hidden="true">
             <div className="letter-strip"><svg viewBox="0 0 450 70" preserveAspectRatio="none"><path d="M10 37h100l40-26 40 26 40-26 40 26h170M110 37l40 26 40-26 40 26 40-26" /></svg><span>留白，也是相处的一部分。</span><i>来信</i></div>
@@ -276,9 +278,9 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
             <div className="backing-leaf back-leaf-two" aria-hidden="true" />
             <div className="backing-leaf back-leaf-one" aria-hidden="true" />
             <div className="leaves" aria-label="打开藏页">
-              <button type="button" className="paper-tab tab-experiences" ref={element => { if (element) homeTabs.current.experiences = element; else delete homeTabs.current.experiences; }} onClick={event => openView('experiences', event.currentTarget)}><span className="tab-number">01</span><span className="tab-title">经历</span><span className="tab-caption">共同的片刻</span><span className="tab-preview">{previewEvent}</span><Arrow /><i className="tab-led" aria-hidden="true" /></button>
-              <button type="button" className="paper-tab tab-diary" ref={element => { if (element) homeTabs.current.diary = element; else delete homeTabs.current.diary; }} onClick={event => openView('diary', event.currentTarget)}><span className="tab-number">02</span><span className="tab-title">日记</span><span className="tab-caption">纸上的心绪</span><span className="tab-preview">{previewDiary}</span><Arrow /><i className="tab-led" aria-hidden="true" /></button>
-              <button type="button" className="paper-tab tab-profile" ref={element => { if (element) homeTabs.current.profile = element; else delete homeTabs.current.profile; }} onClick={event => openView('profile', event.currentTarget)}><span className="tab-number">03</span><span className="tab-title">角色介绍</span><span className="tab-caption">关于这个人</span><span className="tab-preview">人物设定与近况</span><Arrow /><i className="tab-led" aria-hidden="true" /></button>
+              <ControlButton className="paper-tab tab-experiences" ref={element => { if (element) homeTabs.current.experiences = element; else delete homeTabs.current.experiences; }} onClick={event => openView('experiences', event.currentTarget)}><span className="tab-number">01</span><span className="tab-title">经历</span><span className="tab-caption">共同的片刻</span><span className="tab-preview">{previewEvent}</span><Arrow /><i className="tab-led" aria-hidden="true" /></ControlButton>
+              <ControlButton className="paper-tab tab-diary" ref={element => { if (element) homeTabs.current.diary = element; else delete homeTabs.current.diary; }} onClick={event => openView('diary', event.currentTarget)}><span className="tab-number">02</span><span className="tab-title">日记</span><span className="tab-caption">纸上的心绪</span><span className="tab-preview">{previewDiary}</span><Arrow /><i className="tab-led" aria-hidden="true" /></ControlButton>
+              <ControlButton className="paper-tab tab-profile" ref={element => { if (element) homeTabs.current.profile = element; else delete homeTabs.current.profile; }} onClick={event => openView('profile', event.currentTarget)}><span className="tab-number">03</span><span className="tab-title">角色介绍</span><span className="tab-caption">关于这个人</span><span className="tab-preview">人物设定与近况</span><Arrow /><i className="tab-led" aria-hidden="true" /></ControlButton>
             </div>
             <article className={'portrait-plate' + (turning ? ' turning' : '')} aria-label={profile.name ? `${profile.name}的人物藏书票` : '人物藏书票'}>
               <div className="ticket-nameplate">
@@ -327,10 +329,10 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
                 </div>
               </div>
               <div className="portrait-name">
-                <h2 data-testid="plate-name">{profile.name || missingRoleName}</h2>
+                <h2 data-testid="plate-name" title={profile.name || missingRoleName}>{profile.name || missingRoleName}</h2>
                 <span className="edition-seal" aria-hidden="true">藏</span>
               </div>
-              <p className="current-state" data-testid="plate-state">{sentence}</p>
+              <p className="current-state" data-testid="plate-state" title={sentence}>{sentence}</p>
               <div className="plate-baseline"><span>{listRole && listRole.status !== 'ready' ? (listRole.initError || '准备中') : '共同的一页'}</span></div>
               <div className="plate-reverse" aria-hidden="true"><FoldIcon /><span>在每一个普通日子里。</span></div>
             </article>
@@ -344,7 +346,7 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
           </div>
         </div> : <section className={'inner-view view' + (enter && enter !== 'home' ? ` enter-${enter}` : '')} aria-labelledby="inner-title">
           <div className="inner-rail">
-            <button type="button" className="back-button wj-action ghost" onClick={() => openView('home')}><Back />合上藏页</button>
+            <Button variant="ghost" size="sm" className="back-button" onClick={() => openView('home')}><Back />合上藏页</Button>
             <div className="rail-identity">
               {packet?.portraitUrl && !portraitFailed
                 ? <BustPicture className="bust-frame rail-face" src={packet.portraitUrl} mode="head"/>
@@ -355,7 +357,7 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
               {personSwitch}
             </div>
             <nav className="inner-nav" aria-label="藏页目录">
-              {(['experiences', 'diary', 'profile'] as const).map((view, index) => <button type="button" key={view} aria-current={ui.view === view ? 'page' : undefined} onClick={() => openView(view)}>{String(index + 1).padStart(2, '0')} <span>{viewTitle[view]}</span></button>)}
+              {(['experiences', 'diary', 'profile'] as const).map((view, index) => <ControlButton key={view} aria-current={ui.view === view ? 'page' : undefined} onClick={() => openView(view)}>{String(index + 1).padStart(2, '0')} <span>{viewTitle[view]}</span></ControlButton>)}
             </nav>
           </div>
           <div className="reading-sheet" ref={sheetRef} tabIndex={0} role="region" aria-label="藏页阅读区">
@@ -374,7 +376,7 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
               {loadingPacket && (packet || displayedUi.error ? <p className="sr-only" role="status">正在更新藏页…</p> : <PaperSkeleton label="正在读取这一页…"/>)}
               {ui.view === 'experiences' && packet && <>
                 <p className="chapter-intro">翻开一条经历，可以回看其中记下的感受和原始记录。</p>
-                <Button size="sm" onClick={e => setCorrection({ roleId: currentId, target: null, source: e.currentTarget })}>查找并更正记忆</Button>
+                <Button size="sm" onClick={e => setCorrection({ roleId: currentId, target: null, source: e.currentTarget })}>搜索全部记忆</Button>
                 {correctionStatus && <p role="status">{correctionStatus}</p>}
                 {memoriesLoading && <p className="status-line">{packet.events.length || packet.summaries.length ? '还有记录正在读取…' : '正在读取经历与日常摘要…'}</p>}
                 {packet.memoryError && <p className="status-line error">{packet.memoryError}</p>}

@@ -1,4 +1,5 @@
-import type { RefObject } from 'react';
+import { useState, type RefObject } from 'react';
+import { Button, Disclosure } from '../../ui';
 import { MediaRow, MediaSheet, RoleSaveActions } from '../config/MediaSheet';
 import type { ConfigDraftState } from '../config-draft';
 import type {
@@ -151,6 +152,15 @@ export function VoicePanelView({
   onCancelPreview: () => void;
   previewError: string;
 }) {
+  const [tuning, setTuning] = useState(false);
+  const tuningInvalid = ['language', 'speed', 'emoAlpha'].some(field => fieldError(field));
+  const jump = (source: HTMLElement, title: string) => {
+    const section = source.closest('.nd-voice')?.querySelector<HTMLElement>(`[data-config-group="${title}"]`);
+    section?.scrollIntoView({ block: 'start' });
+    section?.querySelector<HTMLElement>(title === '试听' ? '[aria-label="试听文本"]' : 'select:enabled, button:enabled')?.focus({ preventScroll: true });
+  };
+  const performanceFields = <VoicePerformanceFields group="表现" busy={busy} fieldError={fieldError}
+    form={form} onPatch={onPatch} languages={languages} speedRange={speedRange}/>;
   return (<>
     <MediaRow id="voice" label="语音" value={unset || !form.serviceId ? '未选择' : !selectedService ? '原服务已删除，请重新选择' : `${selectedService.name} · ${form.sourceKind === 'preset' ? '预置音色' : '参考音频'}`} status={status} statusText={statusText} keys={!unset && selectedService ? [
       {label:'音色', value:tone || (form.sourceKind === 'preset' ? '未选音色' : '未选参考音频'), group:'音色'},
@@ -159,6 +169,11 @@ export function VoicePanelView({
     ] : []}/>
     <MediaSheet id="voice" active={active} state={state} footer={<RoleSaveActions count={count} pause={false} busy={busy || toggleBusy} invalid={showFieldErrors && fieldInvalid} error={error} onInvalidSubmit={showFieldErrors && fieldInvalid ? onRevealFirstIssue : undefined} onSave={() => void onSave()}/>}>
     {group => <div className="nd-voice">
+      {!group && <div className="nd-voice-shortcuts">
+        <strong>{tone || (usePreset ? '未选音色' : '未选参考音频')}</strong>
+        <Button size="sm" variant="ghost" onClick={e => jump(e.currentTarget, '音色')}>选择音色</Button>
+        <Button size="sm" icon="speaker" onClick={e => jump(e.currentTarget, '试听')}>试听</Button>
+      </div>}
       <VoiceServiceFields
         group={group}
         config={config}
@@ -211,16 +226,7 @@ export function VoicePanelView({
         modes={modes}
         selectedMode={selectedMode}
       />
-      <VoicePerformanceFields
-        group={group}
-        busy={busy}
-        fieldError={fieldError}
-        form={form}
-        onPatch={onPatch}
-        languages={languages}
-        speedRange={speedRange}
-      />
-      <VoicePreviewFields
+      <VoicePreviewFields key={form.serviceId}
         group={group}
         isLegacy={isLegacy}
         busy={busy}
@@ -237,6 +243,12 @@ export function VoicePanelView({
         previewError={previewError}
         onSetNotice={onSetNotice}
       />
+      {group === '表现' ? performanceFields : !group && (
+        <Disclosure title="语言、语速和情感强度" description={`${form.language} · ${Number(form.speed).toFixed(1)}×`}
+          open={tuning || tuningInvalid} onOpenChange={setTuning}>
+          {performanceFields}
+        </Disclosure>
+      )}
       {notice ? (
         <p className="nd-appearance-notice" role="status">
           {notice}

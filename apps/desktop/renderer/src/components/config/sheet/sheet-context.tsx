@@ -41,6 +41,7 @@ export interface SheetContextValue {
   open: (next: SheetState) => void;
   requestClose: (then?: () => void) => void;
   closeNow: (then?: () => void, receipt?: string) => void;
+  suspend: (then: () => void) => void;
   discardNow: (then?: () => void) => void;
   setDirty: (value: boolean, count?: number) => void;
   setBusy: (value: boolean) => void;
@@ -108,7 +109,7 @@ export function SheetProvider({ children, controller }: { children: ReactNode; c
     setBusyState(next);
   }, []);
 
-  const close = useCallback((saved: boolean, after?: () => void, receipt?: string) => {
+  const close = useCallback((saved: boolean, after?: () => void, receipt?: string, suspendDraft = false) => {
     const target = current.current;
     if (!target || leaving.current) return;
     const then = after ?? pendingThen.current;
@@ -129,9 +130,12 @@ export function SheetProvider({ children, controller }: { children: ReactNode; c
       flushSync(() => {
         setSheet(null);
         setClosing(false);
-        setClosedId(target.id);
-        setClosedSaved(saved);
-        setDiscardToken(token => token + 1);
+        // 临时前往服务目录时保留编辑器的草稿，不广播保存或丢弃。
+        if (!suspendDraft) {
+          setClosedId(target.id);
+          setClosedSaved(saved);
+          setDiscardToken(token => token + 1);
+        }
       });
       motionScope.cancelAll();
       if (saved) savedFeedback.current?.();
@@ -167,6 +171,9 @@ export function SheetProvider({ children, controller }: { children: ReactNode; c
   }, [motionScope, focusAfterClose, reduced, reportResult, setBusy]);
 
   const closeNow = useCallback((then?: () => void, receipt?: string) => close(true, then, receipt), [close]);
+  const suspend = useCallback((then: () => void) => {
+    if (!busyRef.current && !confirming) close(false, then, undefined, true);
+  }, [close, confirming]);
   const discardNow = useCallback((then?: () => void) => close(false, then), [close]);
 
   const open = useCallback((next: SheetState) => {
@@ -259,11 +266,12 @@ export function SheetProvider({ children, controller }: { children: ReactNode; c
     open,
     requestClose,
     closeNow,
+    suspend,
     discardNow,
     setDirty,
     setBusy,
     resolveConfirm,
-  }), [sheet, dirty, dirtyCount, busy, confirming, closing, motionScope, discardToken, closedId, closedSaved, open, requestClose, closeNow, discardNow, resolveConfirm, setBusy, setDirty]);
+  }), [sheet, dirty, dirtyCount, busy, confirming, closing, motionScope, discardToken, closedId, closedSaved, open, requestClose, closeNow, suspend, discardNow, resolveConfirm, setBusy, setDirty]);
 
   useEffect(() => {
     if (!controller) return;

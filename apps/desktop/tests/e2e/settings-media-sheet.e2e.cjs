@@ -8,6 +8,7 @@ const os = require('node:os');
 const assert = require('node:assert/strict');
 const { PNG } = require('pngjs');
 const { resolveElectronExecutable } = require('../helpers/electron-executable.cjs');
+const { beginPortraitComparison } = require('../helpers/portrait-comparison.cjs');
 const { repoRoot: root, desktopDir, xiachengPortraitFixture, testResultsDir } = require('../helpers/paths.cjs');
 const out = path.join(testResultsDir, 'settings-media-sheet');
 fs.mkdirSync(out, { recursive: true });
@@ -147,7 +148,7 @@ async function run(verify) {
   assert.match(await ev(`document.querySelector('${imageRow}').innerText`), /画室.*art/);
   await until(() => ev("document.querySelector('.config-stage .config-portrait img')?.naturalWidth > 0"), 'fixture portrait loaded');
   await waitPortraitSettled();
-  const portrait = await ev(`(()=>{const r=document.querySelector('.config-stage .config-portrait').getBoundingClientRect();return {x:Math.ceil(r.x)+3,y:Math.ceil(r.y)+3,width:Math.floor(r.width)-6,height:Math.floor(r.height)-6,scale:1};})()`);
+  const { clip: portrait, finish: finishPortrait } = await beginPortraitComparison(ev);
   const changeTheme = async preset => {
     await ev(`document.querySelector('.ui-theme-switcher [data-theme-choice="${preset}"]').click()`);
     await until(() => ev(`document.documentElement.dataset.uiPreset === '${preset}' && !document.querySelector('.config-theme-veil') && !document.documentElement.hasAttribute('data-switching')`), `${preset} settled`);
@@ -193,6 +194,7 @@ async function run(verify) {
   await waitPortraitSettled();
   const night = await cmd('Page.captureScreenshot', { format: 'png', clip: portrait });
   fs.writeFileSync(path.join(out, 'portrait-nightwave.png'), Buffer.from(night.data, 'base64'));
+  await finishPortrait();
   const originalPixels = PNG.sync.read(Buffer.from(before.data, 'base64'));
   const nightPixels = PNG.sync.read(Buffer.from(night.data, 'base64'));
   assert.equal(nightPixels.width, originalPixels.width);
@@ -220,6 +222,10 @@ async function run(verify) {
   assert.equal(await ev("document.activeElement?.matches('.ui-theme-switcher [data-theme-choice=nightwave]')"), true, '快速切换后焦点保留在真实主题按钮');
   await changeTheme('daylight');
   await cmd('Emulation.setEmulatedMedia', { features: [] });
+  // 还原昼间场景后，连同背景检查纸笺打开时的遮罩。
+  await waitPortraitSettled();
+  const beforeSheet = await cmd('Page.captureScreenshot', { format: 'png', clip: portrait });
+  const scenePixels = PNG.sync.read(Buffer.from(beforeSheet.data, 'base64'));
   await ev(`document.querySelector('${imageRow} .config-chip-k').click()`);
   await until(() => ev("document.querySelector('.config-sheet h3')?.textContent==='生图 · 参数'"), 'image compact');
   assert.equal(await ev("[...document.querySelectorAll('.config-sheet .config-grp')].filter(e=>!e.hidden).length"), 1);
@@ -228,7 +234,7 @@ async function run(verify) {
   const after = await cmd('Page.captureScreenshot', {format:'png',clip:portrait});
   fs.writeFileSync(path.join(out,'portrait-after.png'), Buffer.from(after.data,'base64'));
   const visiblePixels = PNG.sync.read(Buffer.from(after.data, 'base64'));
-  assert.ok(originalPixels.width === visiblePixels.width && originalPixels.height === visiblePixels.height && originalPixels.data.equals(visiblePixels.data), '打开纸笺前后的立绘区域逐像素一致');
+  assert.ok(scenePixels.width === visiblePixels.width && scenePixels.height === visiblePixels.height && scenePixels.data.equals(visiblePixels.data), '打开纸笺前后的立绘区域逐像素一致');
   assert.equal(await ev("getComputedStyle(document.querySelector('.config-book-scrim')).maskImage.split('linear-gradient').length-1"), 3, '书本压暗层应挖去右页及立绘');
   await ev(`(()=>{const i=document.querySelector('.config-sheet input[type=number]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i,'896');i.dispatchEvent(new Event('input',{bubbles:true}));})()`);
   await until(() => ev("!!document.querySelector('.config-tabs [aria-current=page] .tab-dot')"), 'image dirty');
@@ -278,6 +284,8 @@ async function run(verify) {
   await until(() => ev(`${probeFeedback}?.dataset.state==='error' && ${probeFeedback}.textContent.includes('语音服务响应超时')`), 'saved voice probe keeps the real failure after cache invalidation');
   const setInput = async (label, value) => ev(`(()=>{const i=document.querySelector('.config-sheet input[aria-label="${label}"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i,'${value}');i.dispatchEvent(new Event('input',{bubbles:true}));})()`);
   const select = async value => ev(`(()=>{const i=document.querySelector('.config-sheet select[aria-label="语音服务"]');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(i,'${value}');i.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await ev("document.querySelector('.nd-voice .ui-disclosure-trigger[aria-expanded=false]').click()");
+  await until(() => ev("!document.querySelector('.config-sheet input[aria-label=语速]').closest('[inert]')"), '展开语音细调');
   await setInput('语速','1.3'); await select('v2');
   await until(() => ev("document.querySelector('.config-sheet select[aria-label=语音服务]')?.value==='v2'"), 'voice b');
   await setInput('语速','0.7'); await select('v1');

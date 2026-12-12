@@ -49,3 +49,104 @@
 .nd-visually-hidden, .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 /* 预置服饰来源标识（DL-153）。 */
 .nd-outfit-preset{display:inline-block;margin-left:8px;padding:0 7px;border:1px solid var(--nd-semantic-color-accent-decorative);border-radius:var(--nd-semantic-radius-chip);font-family:var(--nd-semantic-font-body);font-size:var(--nd-semantic-type-caption-size);font-style:normal;font-weight:400;letter-spacing:.06em;color:var(--nd-semantic-color-text-muted);vertical-align:1px}
+
+/* 衣柜只展示已有服饰，导入入口固定在标题行。 */
+.config-role-editor .config-sec-head.config-wardrobe-head {
+  align-items: center; min-height: 0; padding-block: 8px; flex-wrap: wrap;
+}
+.config-wardrobe-head > span,
+.config-outfit-state, .config-outfit-caption, .config-outfit-choice small {
+  color: var(--cfg-muted); font-size: var(--nd-semantic-type-caption-size);
+}
+.config-outfit-new { margin-inline-start: auto; }
+.config-outfit-grid {
+  display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,312px),1fr));
+  gap: var(--nd-semantic-space-field-group); padding-block-end: 8px;
+}
+.config-workspace .config-outfit-grid .config-outfit-card {
+  display: grid; grid-template-columns: 36% minmax(0,1fr); align-items: center;
+  gap: clamp(12px,1.3vw,22px); min-width: 0; text-align: left; padding: 10px 16px 10px 10px;
+  background: var(--cfg-paper); border: 1px solid var(--cfg-line); border-radius: var(--nd-semantic-radius-field);
+  transition: border-color var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out),
+    box-shadow var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out);
+}
+.config-workspace .config-outfit-card:is(:hover,:focus-visible) {
+  border-color: var(--cfg-accent); box-shadow: var(--nd-semantic-shadow-hover);
+}
+.config-outfit-thumb, .config-outfit-hero-thumb {
+  min-width: 0; overflow: hidden; display: grid; place-items: center;
+  grid-template: minmax(0,1fr) / minmax(0,1fr); color: var(--cfg-muted);
+  background: color-mix(in srgb,var(--cfg-selection) 44%,var(--cfg-cut));
+  border-radius: var(--nd-semantic-radius-action); text-align: center;
+  font-size: var(--nd-semantic-type-caption-size);
+}
+.config-outfit-thumb { height: clamp(170px,25vh,230px); }
+.config-outfit-card:only-child .config-outfit-thumb { height: clamp(224px,43vh,390px); }
+.config-outfit-thumb img, .config-outfit-hero-thumb img {
+  display: block; width: 100%; height: 100%; object-fit: contain; padding: 6px; box-sizing: border-box;
+}
+.config-outfit-meta { display: grid; gap: 10px; min-width: 0; }
+.config-outfit-meta strong {
+  font-size: var(--nd-semantic-type-subtitle-size); line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.config-outfit-card:only-child strong { font: 500 var(--nd-semantic-type-section-size)/1.45 var(--nd-semantic-font-title); }
+.config-outfit-state, .config-outfit-edit { display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap; }
+.config-outfit-state b { color: var(--cfg-accent); display: inline-flex; gap: 5px; align-items: center; }
+.config-outfit-state b::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.config-outfit-description {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  color: var(--cfg-muted); line-height: 1.7; overflow: hidden; overflow-wrap: anywhere;
+}
+.config-outfit-card:only-child .config-outfit-description { -webkit-line-clamp: 4; max-width: 30em; }
+.config-outfit-edit { margin-top: 4px; gap: 6px; color: var(--cfg-accent); font-weight: 600; }
+
+/* 在现有纸笺里使用清单详情布局，编辑区和清单各自滚动。 */
+.config-sheet-body:has(> .config-outfit-editor) { overflow: hidden; padding: 0; }
+.config-outfit-editor {
+  position: relative; display: grid; height: 100%; min-height: 0;
+  grid-template: minmax(0,1fr) auto / minmax(0,1fr);
+  --ui-layout-inset: clamp(12px,1.3vw,20px);
+}
+.config-outfit-choices { display: grid; gap: 5px; grid-template-columns: minmax(0,1fr); }
+.config-workspace .config-outfit-choices .config-outfit-choice {
+  display: flex; gap: 10px; align-items: center; text-align: left; min-height: 40px;
+  padding: 6px 10px; border: 0; color: var(--cfg-ink); background: transparent;
+  transition: background-color var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out);
+}
+.config-workspace .config-outfit-choice:hover { background: var(--cfg-cut); }
+.config-workspace .config-outfit-choice[aria-pressed="true"] {
+  background: var(--cfg-selection); color: var(--cfg-accent); font-weight: 600;
+  box-shadow: inset 3px 0 var(--cfg-accent);
+}
+.config-outfit-choice > span:last-of-type { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.config-outfit-choice > small { margin-inline-start: auto; }
+.config-outfit-sprites-head {
+  display: flex; gap: 6px; margin-block: 6px 2px; padding-top: 12px; border-top: 1px solid var(--cfg-rule);
+  justify-content: space-between; align-items: center; flex-wrap: wrap;
+}
+.config-outfit-sprites-head strong { font-size: var(--nd-semantic-type-control-size); }
+.config-outfit-sprites-head strong span { color: var(--cfg-muted); font-weight: 400; }
+.config-outfit-expression.bust-frame {
+  flex: none; width: 40px; height: 40px; background: var(--cfg-cut); border-radius: var(--nd-semantic-radius-action);
+}
+.config-outfit-hero {
+  display: grid; grid-template-columns: minmax(106px,40%) minmax(0,1fr); gap: var(--nd-semantic-space-field-group); align-items: start;
+}
+.config-outfit-hero-thumb { width: 100%; height: clamp(208px,38vh,340px); }
+.config-outfit-tools, .config-outfit-remove {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+}
+.config-outfit-tools { margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--cfg-rule); }
+.config-outfit-remove { margin-inline-start: auto; }
+.config-outfit-caption { padding: 9px var(--ui-layout-inset); line-height: 1.5; border-top: 1px solid var(--cfg-rule); }
+.config-outfit-editor .config-outfit-upload {
+  position: absolute; inset-inline: var(--ui-layout-inset); bottom: 6px; z-index: 1; margin: 0;
+  box-shadow: var(--nd-semantic-shadow-rest); max-height: 40%; overflow: auto; overflow-wrap: anywhere;
+}
+@media (max-height: 650px) {
+  .config-role-editor .config-sec-head.config-wardrobe-head { padding-block: 0; }
+  .config-outfit-editor { --ui-layout-inset: 10px; }
+  .config-outfit-tools { margin-top: 8px; padding-top: 6px; }
+  .config-outfit-hero-thumb { height: 208px; }
+  .config-outfit-caption { padding-block: 5px; }
+}

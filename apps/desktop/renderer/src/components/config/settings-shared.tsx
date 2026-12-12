@@ -30,7 +30,11 @@ export type Binding = { capability: string; resourceId: string; modelName: strin
 export type Activity = { roleId: string; state: 'active' | 'stopping' | 'stopped'; running: boolean; initStatus: string };
 export type RoleSection = 'profile' | 'look' | 'models' | 'worldbooks' | 'presets' | 'ext' | 'quota' | 'done';
 export type SettingsSection = 'model' | 'mcp' | 'skill' | 'roles' | 'usage' | 'local' | 'engineering';
+export type CapabilityTarget = 'chat' | 'memory' | 'voice' | 'image';
+export type EditorRequest = { roleId: string; target: CapabilityTarget; binding?: { resourceId: string; modelName: string } };
 export type OpenSettingsOptions = {
+  editor?: CapabilityTarget;
+  newModel?: boolean;
   modelKind?: 'model' | 'voice' | 'image';
   resourceId?: string;
   newImageService?: boolean;
@@ -44,7 +48,7 @@ export const modelBaseUrlPlaceholder = (adapter: string) => defaultModelBaseUrl(
 export const modelAdapterLabel = (adapter: string) => MODEL_ADAPTER_OPTIONS.find(option => option.value === adapter)?.label ?? adapter;
 export type RoleDirty = { profile: boolean; models: boolean; voice: boolean; image: boolean; worldbooks: boolean; presets: boolean; ext: boolean; quota: boolean };
 export type RoleEditorState = { dirty: RoleDirty; busy: boolean; profileCount: number; discardProfile: () => void; discard: () => void };
-export type WorkspaceRequest = { kind: 'create' } | { kind: 'section'; section: 'models' | 'presets' | 'look'; roleId: string }
+export type WorkspaceRequest = { kind: 'create' } | { kind: 'section'; section: 'models' | 'presets' | 'look'; roleId: string; fromConversation?: boolean }
   | { kind: 'section'; section: 'ext'; roleId: string; resourceId?: string }
   | { kind: 'settings'; section: SettingsSection; modelKind?: 'model' | 'voice' | 'image' };
 export type ConfigNavigationGuard = (next: string, proceed: () => void) => void;

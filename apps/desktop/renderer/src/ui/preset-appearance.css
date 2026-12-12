@@ -1,6 +1,12 @@
 /* Hallmark · pre-emit critique: P5 H5 E4 S5 R5 V4 · matched daytime and night-window editions */
 [data-ui-theme="xiacheng"] .ui-theme-switcher { display:flex; align-items:center; justify-self:center; gap:4px; padding:4px; border:1px solid var(--nd-semantic-color-line-decorative); border-radius:var(--nd-semantic-radius-round); background:var(--nd-semantic-color-surface); }
 [data-ui-theme="xiacheng"] .ui-theme-switcher button { display:flex; align-items:center; justify-content:center; gap:8px; min-height:var(--nd-semantic-size-control); padding:8px 16px; border:0; border-radius:var(--nd-semantic-radius-round); font-size:var(--nd-semantic-type-control-size); white-space:nowrap; color:var(--nd-semantic-color-text-muted); background:var(--nd-semantic-color-transparent); }
+/* 顶栏高度固定，避免样式装载顺序使切换器侵入正文。 */
+[data-ui-theme="xiacheng"] .studio-header .ui-theme-switcher { gap:0; padding:3px; }
+[data-ui-theme="xiacheng"] .studio-header .ui-theme-switcher button { min-height:30px; padding:3px 14px; font-size:var(--nd-semantic-type-control-size); }
+@media (max-width:959px) {
+  [data-ui-theme="xiacheng"] .studio-header .ui-theme-switcher button { min-height:28px; padding:2px 12px; }
+}
 @media (hover: hover) {
   [data-ui-theme="xiacheng"] .ui-theme-switcher button:hover { color:var(--nd-semantic-color-text); background:var(--nd-semantic-color-selection); }
 }

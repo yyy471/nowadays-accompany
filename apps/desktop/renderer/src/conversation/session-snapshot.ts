@@ -122,6 +122,9 @@ export function buildSnapshot(
   }
   if (current.pending?.replyMessageId) excluded.add(current.pending.replyMessageId);
   const currentWindow = current.windows.find(item => item.windowId === current.windowId);
+  const openingLocked = current.openingLocked || visibleEntries.some(({ record }) =>
+    record.sender === 'user' || (record.sender === 'assistant' && record.isOpening !== true),
+  );
   return {
     latestSceneTarget: current.sceneImagesAvailable ? latestSceneTarget(visibleEntries, excluded) : null,
     messages: sceneRows,
@@ -176,17 +179,12 @@ export function buildSnapshot(
       current.pending !== null || regenerating
     ),
     sceneStateRevision: current.sceneStateRevision,
+    openingLocked,
     canSwitchOpening:
       current.pending === null &&
       current.wait === null &&
       current.storyRetry === null &&
-      current.openingLocked !== true &&
-      current.nextBefore === null &&
-      !visibleEntries.some(
-        entry =>
-          entry.record.sender === 'user' ||
-          (entry.record.sender === 'assistant' && entry.record.isOpening !== true),
-      ),
+      !openingLocked && current.nextBefore === null,
     activeOpeningContent:
       visibleEntries.find(
         entry => entry.record.sender === 'assistant' && entry.record.isOpening === true,

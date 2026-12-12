@@ -789,7 +789,8 @@ async function run() {
         materialRound: async ({ kind }) => kind === 'scene' ? '我先核对一下旧档。' : JSON.stringify({ pass: true, issues: [] }),
       }, ref.id, ref.revision, 'all');
       if (!review?.pass) throw new Error('DESKTOP_FIXTURE_REVIEW_FAILED');
-      const build = use(store => store.compile(ref.id, ref.revision, 'build'));
+      const build = await app.roleAccess.withStoreAsync(roleId, ({ business }) =>
+        new MaterialStore(business.db, originalInstructions()).publish(ref.id, ref.revision));
       const work = { ref, data: Buffer.from(build.files.get('project.json')) };
       const now = new Date().toISOString();
       for (const channel of ['scene', 'phone']) {
@@ -888,6 +889,7 @@ async function run() {
   assert.deepEqual(updatedOutfit.sprites[0].performance, { voice: '略带笑意', motion: 'nod' });
   await click(face);
   await until(() => ev(`${toneField}?.value==='略带笑意' && ${motionField}?.value==='nod'`));
+  await click(element(sheet + ' [data-outfit-section="home"]'));
   await until(() => ev(`!!${button('替换主页立绘', sheet)} && !${button('替换主页立绘', sheet)}.disabled`));
   await until(() => ev("document.querySelector('.config-sheet .config-outfit-hero-thumb[data-photo-state=developed] img')?.naturalWidth > 0"));
   const previousImage = await ev("document.querySelector('.config-sheet .config-outfit-hero-thumb img')?.getAttribute('src')");
@@ -901,7 +903,8 @@ async function run() {
   await until(() => ev("document.querySelector('.config-result-notice')?.innerText.includes('主页立绘已更新')"));
   await until(() => ev(`(() => { const preview = document.querySelector('.config-sheet .config-outfit-hero-thumb[data-photo-state=developed] img');
     return preview?.naturalWidth > 0 && preview.getAttribute('src') !== ${JSON.stringify(previousImage)}; })()`));
-  await click(button('删除', `${sheet} .config-sprite-list`));
+  await click(face);
+  await click(button('删除差分', sheet));
   await click(button('删除', `${sheet} .config-sheet-actions`));
   await until(async () => (await request(`/v1/roles/${a.roleId}/appearance/outfits`)).items.find(item => item.name === '春日')?.sprites.length === 0);
   await click(button('删除服饰…', sheet));

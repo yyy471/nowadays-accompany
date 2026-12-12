@@ -6,8 +6,6 @@
 :is(.studio-header,.role-entry-header) .ui-studio-brand { gap:10px; font-size:19px; line-height:20px; letter-spacing:-.01em; }
 :is(.studio-header,.role-entry-header) .ui-studio-brand small { margin-top:2px; font-size:var(--nd-semantic-type-caption-size); line-height:14px; letter-spacing:.06em; }
 :is(.studio-header,.role-entry-header) .ui-brand-mark { width:28px; height:30px; }
-.studio-header .ui-theme-switcher { gap:0; padding:3px; }
-.studio-header .ui-theme-switcher button { min-height:30px; padding:3px 14px; font-size:12.5px; }
 .studio-content { min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; outline: none; padding: 0 var(--studio-inset); scrollbar-gutter: stable; }
 .studio-content:focus-visible { outline: 2px solid var(--nd-semantic-color-focus); outline-offset: -2px; }
 .studio-shell[data-page="home"] .studio-content { scrollbar-gutter:auto; display:flex; flex-direction:column; }
@@ -43,7 +41,6 @@
   .studio-header { gap: 12px; height: var(--nd-semantic-size-shell-header-narrow); margin-inline: 12px; }
   :is(.studio-header,.role-entry-header) .ui-studio-brand > span, .studio-header .ui-theme-switcher button > span:last-child { display: none; }
   :is(.studio-header,.role-entry-header) .ui-brand-mark { width: 24px; height: 26px; }
-  .studio-header .ui-theme-switcher button { min-height: 26px; padding: 2px 12px; }
   .studio-runtime { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .studio-footer { height: var(--nd-semantic-size-shell-footer-narrow); padding-inline: 12px; gap: 8px; }
   .studio-shell .studio-footer .ui-page-dock { --dock-height: var(--nd-semantic-size-shell-dock-narrow); --dock-pad: 3px; --dock-item-h: 42px; --dock-gap: 2px; grid-column: 2; grid-row: 1; max-width: 100%; }
@@ -59,3 +56,13 @@
 
 /* 启动配置读取中的极短占位（DL-147）。 */
 .studio-boot { display:grid; place-items:center; width:100%; height:100dvh; background:var(--nd-semantic-color-canvas); color:var(--nd-semantic-color-text-muted); font-family:var(--nd-semantic-font-body); font-size:var(--nd-semantic-type-body-size); }
+
+@media (max-width: 959px) {
+  .studio-header .ui-theme-switcher button { position: relative; }
+  .studio-header .ui-theme-switcher button:is(:focus-visible,:hover) > span:last-child {
+    display: block; position: absolute; left: 50%; top: calc(100% + 6px); transform: translateX(-50%);
+    padding: 4px 8px; pointer-events: none; z-index: var(--nd-semantic-layer-shell);
+    color: var(--nd-semantic-color-text); background: var(--nd-semantic-color-surface);
+    border: 1px solid var(--nd-semantic-color-line-decorative); border-radius: var(--nd-semantic-radius-chip);
+  }
+}

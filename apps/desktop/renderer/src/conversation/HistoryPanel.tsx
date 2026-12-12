@@ -1,6 +1,6 @@
 import { PaperSkeleton } from '../components/PaperSkeleton';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
-import { Icon, readMotionTime, useMotionPolicy } from '../ui';
+import { Button, ControlButton, Icon, IconButton, SearchInput, readMotionTime, useMotionPolicy } from '../ui';
 import { buildDays, calendarDays, dateLabel, dayKey, daySessions, daySnippets, dotTier, filterHistoryRows, findHits, keyToDate, rangesFor, snippet, termsFor, textFor } from './history';
 import type { DaySummary, HistoryAttachmentFilter, HistoryMessageEntry, PerfRow, SnippetCard } from './history';
 import { InlineDialogue, StorySpeech } from './ReplyContent';
@@ -103,6 +103,7 @@ export function HistoryPanel({
   const [present, setPresent] = useState(open);
   const [leaving, setLeaving] = useState(false);
   const [query, setQuery] = useState('');
+  const [timelineOpen, setTimelineOpen] = useState(false);
   const [attachmentFilter, setAttachmentFilter] = useState<HistoryAttachmentFilter>('all');
   const [selectedKey, setSelectedKey] = useState('');
   const [hitIndex, setHitIndex] = useState(-1);
@@ -319,7 +320,7 @@ export function HistoryPanel({
 
   // 时间轴：让选中日保持可见。
   useLayoutEffect(() => {
-    if (!present) return;
+    if (!present || !timelineOpen) return;
     const button = dayButtons.current.get(selectedKey);
     const scroll = timelineScroll.current;
     if (!button || !scroll) return;
@@ -327,7 +328,7 @@ export function HistoryPanel({
     const host = scroll.getBoundingClientRect();
     const target = scroll.scrollLeft + (box.left - host.left) - host.width / 2 + box.width / 2;
     scroll.scrollTo({ left: Math.max(0, target), behavior: policy.reduced ? 'auto' : 'smooth' });
-  }, [selectedKey, present, policy.reduced]);
+  }, [selectedKey, present, timelineOpen, policy.reduced]);
 
   // 搜索命中切换时滚动到当前命中项；普通切日时回到当天顶部。
   useLayoutEffect(() => {
@@ -402,27 +403,22 @@ export function HistoryPanel({
     inert={!open} aria-hidden={!open || undefined}>
     <header className="dialogue-history-head">
       <h2 id="dialogue-history-title"><Icon name="history" size={18} />历史消息</h2>
-      <span className="dialogue-history-hint" role="status">{locating ? '正在定位消息…' : loading ? '正在读取完整窗口历史…' : error ? '历史读取未完成' : complete ? '当前窗口的已保存消息' : '历史读取已暂停'}</span>
-      <button type="button" className="dialogue-history-close" aria-label="关闭历史消息" onClick={onClose}><Icon name="close" size={17} /></button>
+      <div className="dialogue-history-search">
+        <SearchInput ref={search} id="dialogue-history-search" className="dialogue-search-field"
+          label="关键词检索" placeholder="找一句话，或一个瞬间" autoComplete="off" spellCheck={false} value={query}
+          onChange={event => onQuery(event.target.value)}
+          clear={{ label: '清除关键词', className: 'dialogue-search-clear', onClear: () => onQuery('') }} />
+        <div className="dialogue-hit-nav" hidden={!terms.length}>
+          <IconButton className="dialogue-hit" variant="ghost" label="上一处" disabled={hitIndex <= 0} onClick={() => gotoHit(hitIndex - 1)} icon="chev-up" />
+          <span aria-live="polite">{hits.length ? `${hitIndex + 1} / ${hits.length}` : '0 / 0'}</span>
+          <IconButton className="dialogue-hit" variant="ghost" label="下一处" disabled={hitIndex < 0 || hitIndex >= hits.length - 1} onClick={() => gotoHit(hitIndex + 1)} icon="chev-down" />
+        </div>
+      </div>
+      <span className="dialogue-history-hint" hidden={complete && !locating && !error && !loading} role="status">{locating ? '正在定位消息…' : loading ? '正在读取完整窗口历史…' : error ? '历史读取未完成' : complete ? '当前窗口的已保存消息' : '历史读取已暂停'}</span>
+      <IconButton className="dialogue-history-close" variant="ghost" label="关闭历史消息" onClick={onClose} icon="close" />
     </header>
     {feedback}
-    {error && <div role="alert">{error} <button type="button" onClick={onRetry}>重试读取</button></div>}
-    <div className="dialogue-history-search">
-      <div className="dialogue-search-field">
-        <Icon name="search" size={17} />
-        <label className="sr-only" htmlFor="dialogue-history-search">关键词检索</label>
-        <input ref={search} id="dialogue-history-search" type="search" placeholder="找一句话，或一个瞬间" autoComplete="off" spellCheck={false} value={query} onChange={event => onQuery(event.target.value)} />
-        {query ? <button type="button" className="dialogue-search-clear" aria-label="清除关键词" onClick={() => {
-          onQuery('');
-          search.current?.focus({ preventScroll: true });
-        }}><Icon name="close" size={15} /></button> : null}
-      </div>
-      <div className="dialogue-hit-nav" hidden={!terms.length}>
-        <button type="button" className="dialogue-hit" aria-label="上一处" disabled={hitIndex <= 0} onClick={() => gotoHit(hitIndex - 1)}><Icon name="chev-up" size={17} /></button>
-        <span aria-live="polite">{hits.length ? `${hitIndex + 1} / ${hits.length}` : '0 / 0'}</span>
-        <button type="button" className="dialogue-hit" aria-label="下一处" disabled={hitIndex < 0 || hitIndex >= hits.length - 1} onClick={() => gotoHit(hitIndex + 1)}><Icon name="chev-down" size={17} /></button>
-      </div>
-    </div>
+    {error && <div role="alert">{error} <Button size="sm" onClick={onRetry}>重试读取</Button></div>}
     <div className="dialogue-history-filters" role="group" aria-label="按附件与交付筛选">
       {([
         ['all', '全部'],
@@ -430,18 +426,17 @@ export function HistoryPanel({
         ['document', '文档与文件'],
         ['delivery', '角色交付'],
       ] as const).map(([key, label]) => (
-        <button
-          key={key}
-          type="button"
-          className="dialogue-scene-chip"
-          aria-pressed={attachmentFilter === key}
-          onClick={() => setAttachmentFilter(key)}
-        >
-          {label}
-        </button>
+        <span className="dialogue-history-filter" key={key}>
+          <Button size="sm" variant="ghost" aria-pressed={attachmentFilter === key} onClick={() => setAttachmentFilter(key)}>
+            {label}
+          </Button>
+        </span>
       ))}
+      {days.length > 0 && <Button className="dialogue-date-toggle" size="sm" icon="calendar" variant="ghost"
+        aria-expanded={timelineOpen} aria-controls="dialogue-date-picker" onClick={() => { setTimelineOpen(!timelineOpen); setHoveredTip(null); }}>
+        {timelineOpen ? '收起日期' : '选择日期'}</Button>}
     </div>
-    {days.length > 0 && <div className="dialogue-timeline" ref={timelineRef} onMouseLeave={() => setHoveredTip(null)}>
+    {days.length > 0 && <div className="dialogue-timeline" id="dialogue-date-picker" hidden={!timelineOpen} ref={timelineRef} onMouseLeave={() => setHoveredTip(null)}>
       {hoveredTip && hoveredDay && <div className="dialogue-tl-tooltip" aria-hidden="true" style={{ left: `${hoveredTip.left}px` }}>
         <span>{shortDateLabel(hoveredTip.key)} {weekday(hoveredTip.key)}</span>
         <span className="dialogue-tl-tooltip-count">
@@ -500,7 +495,7 @@ export function HistoryPanel({
             : selectedDay ? `${selectedDay.count} 条消息 · ${sessions.length} 个时段` : ''}</span>
       </div>
       <div className="dialogue-day-tools">
-        <span className="dialogue-timeline-legend" aria-hidden="true"><i className="tier-1" /><i className="tier-2" /><i className="tier-3" /><span>消息多少</span></span>
+        <span className="dialogue-timeline-legend" hidden={!timelineOpen} aria-hidden="true"><i className="tier-1" /><i className="tier-2" /><i className="tier-3" /><span>消息多少</span></span>
         {canJumpLatest && <button type="button" className="dialogue-latest-day" onClick={jumpLatestDay}>回到最近一天</button>}
         {terms.length > 0 && !noHits && <button type="button" className="dialogue-clear-filters" onClick={reset}>清空条件</button>}
       </div>
@@ -526,7 +521,7 @@ export function HistoryPanel({
                             <time dateTime={new Date(target.createdAt).toISOString()}>{time(target.createdAt)}</time>
                             {target.status === 'interrupted' ? <span className="dialogue-snippet-state">未说完</span> : null}
                           </span>
-                          <button type="button" className="dialogue-history-jump"
+                          <ControlButton className="dialogue-history-jump"
                             aria-label={hitJumpLabel(card, query, roleName)}
                             aria-busy={locating || undefined}
                             aria-disabled={locating || undefined}
@@ -536,7 +531,7 @@ export function HistoryPanel({
                             }}>
                             <Icon name="locate" size={14} />
                             <span>回到这句</span>
-                          </button>
+                          </ControlButton>
                         </div>
                         <div className="dialogue-history-hit-lines">
                           {card.lines.map((line, index) => <div key={line.id} className={`dialogue-snippet-line${line.main ? ' main' : ''}`}>
@@ -592,7 +587,7 @@ export function HistoryPanel({
                               </div>;
                             })}
                           </div>
-                          <button type="button" className="dialogue-history-jump"
+                          <ControlButton className="dialogue-history-jump"
                             aria-label={entryJumpLabel(entry, roleName)}
                             aria-busy={locating || undefined}
                             aria-disabled={locating || undefined}
@@ -601,7 +596,7 @@ export function HistoryPanel({
                               if (!locating) onLocate(entry.targetId);
                             }}>
                             <Icon name="locate" size={14} />
-                          </button>
+                          </ControlButton>
                         </article>)}
                       </div>
                     </section>)}

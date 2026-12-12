@@ -79,7 +79,8 @@ async function run() {
   await click(element(`${editor} .config-outfit-card[aria-label="编辑服饰：春装"]`));
   await until(() => ev(`${element(sheet + ' input[data-sheet-focus]')}?.value==='春装'`));
   const outfitFocus = await cancelFocus(button('删除服饰…', sheet), '衣柜里不再显示');
-  const spriteFocus = await cancelFocus(button('删除', sheet + ' .config-sprite-list'), '删除差分');
+  await click(element(sheet + ' .config-face'));
+  const spriteFocus = await cancelFocus(button('删除差分', sheet), '删除差分');
   console.log('DELETE_CANCEL_FOCUS', JSON.stringify({ roleFocus, outfitFocus, spriteFocus }));
   const modelInput = sheet + ' input[role=combobox]';
   const sheetSave = `[...document.querySelectorAll('${sheetActions} button')].find(button=>/^(?:重试)?保存(?: *[0-9]+)?$/.test(button.textContent.trim()))`;

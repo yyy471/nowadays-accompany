@@ -126,11 +126,12 @@ export function FeedbackSample() {
     });
   }
 
-  async function removeSample() {
+  async function removeSample(source: HTMLButtonElement) {
     const request = new AbortController();
     confirmation.current = request;
     const accepted = await confirm({
-      title: '移除这条样例？', description: '确认后会显示样例移除结果。', confirmLabel: '移除', tone: 'danger', signal: request.signal
+      title: '移除这条样例？', description: '确认后会显示样例移除结果。', confirmLabel: '移除', tone: 'danger', signal: request.signal,
+      cancelFocus: () => source
     });
     if (request.signal.aborted) return;
     setNotice(accepted ? '已移除样例。' : '已取消移除。');
@@ -160,7 +161,7 @@ export function FeedbackSample() {
     <EditorGroup title="菜单、弹窗和确认" description="DropdownMenu 承接就地操作。详情用 Modal，需要决策时用 useConfirm。">
       <div className="lab-actions">
         <Button onClick={() => setOpen(true)}>打开详情弹窗</Button>
-        <Button variant="danger" onClick={() => void removeSample()}>移除样例</Button>
+        <Button variant="danger" onClick={event => void removeSample(event.currentTarget)}>移除样例</Button>
       </div>
       <div role="status">{notice}</div>
       <Modal title="示例详情" description="按 Esc 逐层关闭，最后回到打开弹窗的按钮。" open={open} onClose={() => setOpen(false)}

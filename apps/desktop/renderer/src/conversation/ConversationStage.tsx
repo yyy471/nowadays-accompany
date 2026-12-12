@@ -102,6 +102,7 @@ function CrossfadeLayer({ src, alt, className, sceneAsset, onDecodeError, onRead
 
 export function ConversationStage({
   theater = false,
+  roleName,
   actorKey,
   animateSprite,
   snapshot,
@@ -126,6 +127,7 @@ export function ConversationStage({
   onAdvance,
 }: {
   theater?: boolean;
+  roleName?: string;
   actorKey: string;
   animateSprite: boolean;
   snapshot: PerformanceSnapshot;
@@ -242,6 +244,9 @@ export function ConversationStage({
     {showFullScene && sceneAsset ? <div className="dialogue-scene-full"><img src={sceneAsset} data-scene-art alt="过场图"
       onLoad={() => setReadySceneAsset(sceneAsset)} onError={() => setFailedFullSceneAsset(sceneAsset)} /></div> : null}
     {visible && sceneAsset && !sceneExpanded && readySceneAsset === sceneAsset && !regenerating && !sceneFailure ? <PhotoDevelopment key={sceneAsset} state="developed" /> : null}
+    {!theater && !showFullScene && roleName && <div className="dialogue-stage-identity">
+      <strong title={roleName}>{roleName}</strong><span>现场</span>
+    </div>}
     {/* 外观缺项提示贴在舞台左下角，仍可被看见，但不单独占据对话区的行（DL/G3）。 */}
     {notice ? <p className="dialogue-stage-note" role="status">{notice}</p> : null}
     <div key={showCue ? current?.id : undefined} className="dialogue-stage-cue" aria-hidden="true" data-live={showCue ? 'cue' : ''} />

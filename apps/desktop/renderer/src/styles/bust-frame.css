@@ -2,7 +2,8 @@
    图片量出人物包围盒后由内联样式给出 width/height/left/top；量不出来时先按 cover 铺满。 */
 .bust-frame { position: relative; display: block; width: 100%; height: 100%; overflow: hidden; }
 .bust-frame img,
-.role-entry-window .config-portrait.is-bust img {
+.role-entry-window .config-portrait.is-bust img,
+.config-stage .config-portrait.is-bust img {
   position: absolute;
   left: 0;
   top: 0;
@@ -14,4 +15,10 @@
   /* 设置页的 .config-portrait img 会带 translateX(-50%) 与 bottom:0，这里要清掉。 */
   transform: none;
   bottom: auto;
+}
+
+.config-stage .config-portrait.is-bust img {
+  object-fit: contain;
+  object-position: center bottom;
+  transform-origin: center bottom;
 }

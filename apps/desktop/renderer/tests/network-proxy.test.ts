@@ -30,7 +30,9 @@ test('脏检查只在策略、地址或绕过列表真正变化时成立', () =>
   const settings = snapshot();
   assert.equal(isNetworkProxyDirty(toNetworkProxyDraft(settings), settings), false);
   assert.equal(isNetworkProxyDirty({ ...toNetworkProxyDraft(settings), mode: 'off' }, settings), true);
-  assert.equal(isNetworkProxyDirty({ ...toNetworkProxyDraft(settings), noProxy: ' a ' }, settings), true);
+  assert.equal(isNetworkProxyDirty({ ...toNetworkProxyDraft(settings), noProxy: ' a ', proxyUrl: 'bad' }, settings), false);
+  const manual = { ...settings, mode: 'manual' as const };
+  assert.equal(isNetworkProxyDirty({ ...toNetworkProxyDraft(manual), noProxy: ' a ' }, manual), true);
   assert.equal(isNetworkProxyDirty(toNetworkProxyDraft(settings), null), false);
 });
 
@@ -60,9 +62,13 @@ test('手动档必须有可用地址，跟随档留空即自动判断', () => {
     payload: { mode: 'auto', proxyUrl: null, noProxy: null },
   });
 
-  // 跟随档里填了坏地址时拒绝提交，避免把坏配置写进设置；SOCKS 属合法地址。
-  assert.equal(validateNetworkProxyDraft({ mode: 'auto', proxyUrl: 'ftp://127.0.0.1:21', noProxy: '' }).ok, false);
-  assert.equal(validateNetworkProxyDraft({ mode: 'auto', proxyUrl: 'socks5://127.0.0.1:1080', noProxy: '' }).ok, true);
+  for (const mode of ['auto', 'off'] as const) {
+    for (const proxyUrl of ['ftp://invalid', 'socks5://127.0.0.1:1080']) {
+      assert.deepEqual(validateNetworkProxyDraft({ mode, proxyUrl, noProxy: 'new.local' }, { ...snapshot(), noProxy: 'saved.local' }), {
+        ok: true, payload: { mode, proxyUrl: null, noProxy: 'saved.local' },
+      });
+    }
+  }
 
   // 直连档不校验地址，历史填写的地址按 null 提交。
   assert.deepEqual(validateNetworkProxyDraft({ mode: 'off', proxyUrl: 'ftp://127.0.0.1:21', noProxy: '' }), {
@@ -112,4 +118,11 @@ test('跟随档未探测到系统代理时给出“直接连接”的安心提�
     }) ?? '',
     /系统代理为 127.0.0.1:10808/,
   );
+});
+
+test('只读状态隐藏代理认证信息', () => {
+  const systemProxyUrl = 'http://person:pass%40word@proxy.local:8080';
+  const settings = snapshot({ systemProxyUrl, effective: { kind: 'proxy', source: 'system', proxyUrl: systemProxyUrl } });
+  assert.equal(networkProxyEffectiveText(settings), '当前生效：经 http://proxy.local:8080 代理（系统代理）');
+  assert.equal(networkProxySystemHint({ ...settings, effective: { kind: 'direct', source: 'bypass', proxyUrl: null } }), '本机系统代理为 http://proxy.local:8080。');
 });

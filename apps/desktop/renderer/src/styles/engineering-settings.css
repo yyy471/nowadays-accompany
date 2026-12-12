@@ -30,11 +30,6 @@
 .engineering-pool-list .nd-usage-caption {
   font-variant-numeric: tabular-nums;
 }
-/* 矮窗七枚分区书签仍可通过鼠标滚轮或方向键逐项到达。 */
-.config-tabs[aria-label="设置分区"] {
-  min-height: 0;
-  overflow-y: auto;
-}
 .engineering-executors, .engineering-executor-options {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
