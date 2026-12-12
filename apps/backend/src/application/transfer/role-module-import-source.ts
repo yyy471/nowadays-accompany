@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
+import { parsePortableWorldbook } from "../../domain/portable-worldbook.js";
 import type { BackendConfig } from "../../bootstrap/config.js";
 import { importDialoguePreset } from "../../domain/dialogue-preset.js";
 import { AppError } from "../../domain/errors.js";
@@ -38,7 +39,7 @@ export type RoleModuleImportMaterial = {
   parentCardId?: string;
   sourceError?: AppError;
 };
-type RoleModuleSource = {
+export type RoleModuleSource = {
   kind: "modules";
   materials: RoleModuleImportMaterial[];
   digest: string;
@@ -160,20 +161,7 @@ async function readBooks(reader: MaterialReader, ids: readonly string[], metadat
   const items: RoleModuleImportMaterial[] = [];
   for (const id of ids) {
     const file = `worldbooks/${id}.json`;
-    const data = record(reader.json(file, 10 * MIB));
-    const source = record(data.book);
-    if (!Array.isArray(source.entries) || "id" in source || source.entries.some(entry => "id" in record(entry))) {
-      throw invalid("世界书材料须声明条目且不能包含运行时 ID", { file });
-    }
-    const entries = source.entries.map((entry, index) => ({ ...record(entry), id: String(index) }));
-    const [book] = parseMaterial(worldbooksSchema, [{ ...source, id, entries }], file);
-    const expected = entries.some(entry => "place" in entry) ? "nowadays-worldbook-v2" : "nowadays-worldbook-v1";
-    if (data.format !== expected || Object.keys(data).length !== 2) throw invalid("世界书材料版本不匹配", { file });
-    const parsed = parseImportedWorldbook({ fileName: file, data });
-    if (!parsed.book || parsed.skippedDetails.length || parsed.adjustedDetails.length ||
-        parsed.disabledByRuleCount || parsed.importedCount !== book!.entries.length) {
-      throw invalid("世界书材料存在无法原样导入的条目", { file });
-    }
+    const { book, data } = parsePortableWorldbook(reader.json(file, 10 * MIB), id, file);
     books.push(book!);
     items.push(material("worldbooks", id, book!.name, data));
   }

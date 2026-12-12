@@ -49,6 +49,7 @@ export interface MessageReferenceView {
 /** DL-232：随消息保存的附件摘要；不包含受管路径与文件摘要值。 */
 export interface MessageAttachmentView {
   attachmentId: string;
+  publication?: { id: string; revision: number };
   ordinal: number;
   kind: MessageAttachmentKind;
   fileName: string;

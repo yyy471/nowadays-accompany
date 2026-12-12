@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { SkillLibrary } from "../../skills/skill-library.js";
+import { officialDirectory, officialId } from "../../skills/official-skill.js";
 import { isAdminSeat } from "../../domain/admin-seat.js";
 import {
   AppError,
@@ -81,6 +82,7 @@ export interface BindingInput {
 /** 资源读视图：只暴露凭据状态和最近测试，不含任何密钥明文。 */
 export interface ResourceView extends ResourceRecord {
   adminSeatOnly?: true;
+  officialSkill?: true;
   credential: CredentialSummary;
   lastTest: ModelTestSummary | null;
   /** MCP 环境变量值已脱敏；配置里的其他字段保持原样。 */
@@ -444,6 +446,10 @@ export class ResourceService {
     nextConfig: Record<string, unknown>;
   } {
     const current = this.appStore.getResource(resourceId);
+    if (current.kind === "skill" && resourceId === officialId(this.appStore) && input.config !== undefined &&
+      (input.config as { sourcePath?: unknown } | null)?.sourcePath !== officialDirectory) {
+      throw new AppError(409, "SYSTEM_SKILL_MANAGED", "官方 Skill 内容随应用更新，其他目录请作为独立 Skill 导入");
+    }
     const config =
       input.config === undefined
         ? undefined
@@ -1085,6 +1091,7 @@ export class ResourceService {
     return {
       ...record,
       ...(isManagedPiResource(record) && { adminSeatOnly: true as const }),
+      ...(record.kind === "skill" && officialId(this.appStore) === record.resourceId && { officialSkill: true as const }),
       config: redacted.config,
       credential,
       lastTest,

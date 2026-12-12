@@ -16,3 +16,4 @@ for (const asset of assets) {
   await copyFile(path.join(root, "src", asset), destination);
 }
 for (const entry of ["main.js", "mcp/local-server.js", ...assets]) await access(path.join(dist, entry));
+await import("./build-skill.mjs");

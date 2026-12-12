@@ -1,7 +1,7 @@
 'use strict';
 
 // 仓库根目录运行：临时后端数据目录 + Electron；不访问模型或外部服务。
-const { spawn } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
@@ -13,6 +13,10 @@ const { repoRoot: root, backendDir, xiachengPortraitFixture } = require('../help
 
 if (process.versions.electron) {
   const choiceFile = process.env.NOWADAYS_TEST_WORLDBOOK_DIRECTORY;
+  const { dialog } = require('electron');
+  const originalPicker = dialog.showOpenDialog;
+  dialog.showOpenDialog = (window, options) => options?.title === '选择导出位置'
+    ? Promise.resolve({ canceled: false, filePaths: [path.dirname(choiceFile)] }) : originalPicker(window, options);
   require('../../electron/import-picker.cjs').select = async () => {
     const directory = fs.readFileSync(choiceFile, 'utf8');
     fs.unlinkSync(choiceFile);
@@ -580,6 +584,75 @@ async function verifyDialoguePresets(roleId, otherRoleId) {
   await click(button('同步模板更新', page));
   await until(async () => (await request(route)).templateVersion > customSaved.templateVersion);
 }
+async function verifyOfficialGuide() {
+  await tab('Skill');
+  const trigger = button('官方手册与导出');
+  const dialog = '.official-skill-dialog';
+  const press = async (key, code) => {
+    for (const type of ['keyDown', 'keyUp']) await cmd('Input.dispatchKeyEvent', {
+      type, key, code: key, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code,
+      ...(type === 'keyDown' && key === 'Enter' && { text: '\r', unmodifiedText: '\r' }),
+    });
+  };
+  await cmd('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+  for (const theme of ['nightwave', 'daylight']) {
+    await click(element('.ui-theme-switcher [data-theme-choice="' + theme + '"]'));
+    await until(() => ev('document.querySelector(".config-workspace")?.dataset.uiPreset===' + JSON.stringify(theme) + ' && !document.querySelector(".config-theme-veil")'));
+    for (const [width, height] of [[1440, 840], [720, 540], [930, 690], [1280, 800]]) {
+      await cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+      await until(() => ev('innerWidth === ' + width + ' && !!' + trigger));
+      console.log('OFFICIAL_SKILL_GUIDE', theme, width);
+      await until(() => ev(`(()=>{const el=${trigger};el?.focus();return !!el && document.activeElement===el})()`));
+      await press('Enter', 13);
+      const search = element(dialog + ' input');
+      await until(() => ev('!!' + search));
+      await ev(setValue(search, '防粉红大象'));
+      const topic = element(dialog + ' .official-skill-topics button');
+      await until(() => ev(`document.querySelectorAll('.official-skill-topics button').length === 1`));
+      await ev(topic + '.focus()');
+      await press('Enter', 13);
+      await until(() => ev(`[...document.querySelectorAll('.official-skill-source')].some(node=>node.getClientRects().length && node.textContent.includes('防粉红大象'))`));
+      const fits = await ev(`[...document.querySelectorAll('.official-skill-dialog, .official-skill-dialog .ui-dialog-actions button')].every(el=>{
+        const r=el.getBoundingClientRect();return r.top>=-1 && r.bottom<=innerHeight+1 && r.left>=-1 && r.right<=innerWidth+1;
+      })`);
+      assert.ok(fits, '官方手册应适配 ' + theme + ' ' + width);
+      if (await ev('!!' + button('返回清单', dialog))) {
+        await click(button('返回清单', dialog));
+        await until(() => ev(`document.activeElement===${topic} && ${search}.value==='防粉红大象'`));
+      }
+      if (width === 1440 && theme === 'nightwave') {
+        await click(button('导出完整 Skill', dialog));
+        await until(() => ev("document.querySelector('.official-skill-message')?.textContent.includes('已导出')"));
+        assert.ok(fs.existsSync(path.join(temp, 'nowadays/scripts/materials.mjs')));
+      }
+      if (width === 1440 || width === 720) {
+        await click(button('已发行作品', dialog));
+        await click(button('林夏 · 第 1 版', dialog));
+        const picker = element(dialog + ' .official-skill-work select');
+        await until(() => ev('!!' + picker));
+        await ev(setValue(picker, 'nowadays-files/card/card.json'));
+        await until(() => ev("!!document.querySelector('.official-skill-work .stage-card-preview')"));
+        if (await ev('!!' + button('同行', dialog))) await click(button('同行', dialog));
+        else await ev(setValue(element(dialog + ' .stage-preview-picker select'), 'trust'));
+        await until(() => ev("document.querySelector('.official-skill-work .stage-preview-scroll')?.textContent.includes('共同整理旧档')"));
+        for (const [file, text] of [['stages/trust.md', 'stageId: trust'], ['nowadays-files/worldbooks/town.json', '白鹭咖啡馆']]) {
+          await ev(setValue(picker, file));
+          await until(() => ev("document.querySelector('.official-skill-work .official-skill-source')?.textContent.includes(" + JSON.stringify(text) + ")"));
+        }
+        if (width === 720 && theme === 'daylight') {
+          await click(button('保存整套作品', dialog));
+          await until(() => fs.existsSync(path.join(temp, 'bookshop-r1/nowadays-files/card/card.json')));
+          await until(() => ev("document.querySelector('.official-skill-message')?.textContent.includes('已导出')"));
+        }
+      }
+      await press('Escape', 27);
+      await until(() => ev(`!document.querySelector('.official-skill-dialog') && document.activeElement===${trigger}`));
+    }
+  }
+  await cmd('Emulation.setEmulatedMedia', { features: [] });
+  console.log('OFFICIAL_SKILL_GUIDE_VERIFIED');
+}
+
 async function verifyModelProviders(roleId) {
   let reads = 0;
   const upstream = http.createServer((req, res) => {
@@ -596,6 +669,7 @@ async function verifyModelProviders(roleId) {
     await click(element('.ui-menu-trigger'));
     await click(button('设置', '.ui-menu-panel:not([inert])'));
     await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='settings'"));
+    await verifyOfficialGuide();
     await tab('模型');
     await until(() => ev("!!document.querySelector('.config-index-new')"));
     assert.equal(await ev("[...document.querySelectorAll('.config-workspace button')].filter(b => b.getClientRects().length && b.textContent.includes('添加模型服务')).length"), 1, '目录只有一个添加入口');
@@ -664,7 +738,74 @@ async function verifyModelProviders(roleId) {
     await new Promise(resolve => upstream.close(resolve));
   }
 }
+async function verifyDeliveryLinks() {
+  await click("[...document.querySelectorAll('.ui-dock-item')].find(item=>item.textContent.includes('对话'))");
+  const role = element('.dialogue-role-switch button');
+  await until(() => ev('!!' + role));
+  if (!await ev(`${role}.getAttribute('aria-label')?.includes('夏澄')`)) {
+    await click(role);
+    await click("[...document.querySelectorAll('.dialogue-role-switch [role=menuitemradio]')].find(item=>item.textContent.includes('夏澄'))");
+  }
+  for (const channel of ['.dialogue-chat', '.dialogue-phone-log']) {
+    if (channel === '.dialogue-phone-log') await click(element('.dialogue-phone-trigger button'));
+    await click(button('查看整套作品', channel));
+    await until(() => ev("document.querySelector('.official-skill-dialog')?.innerText.includes('林夏 · 第 1 版')"));
+    await click(button('关闭', '.official-skill-dialog'));
+    await until(() => ev("!document.querySelector('.official-skill-dialog')"));
+  }
+  await cmd('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await cmd('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await until(() => ev("!document.querySelector('.dialogue-phone')"));
+  console.log('OFFICIAL_SKILL_DELIVERY_LINKS_VERIFIED');
+}
 async function run() {
+  // 在测试库初始化一份已发行作品，随后由正式后端重新打开，桌面从 HTTP 接口取数。
+  execFileSync(node, ['--import', 'tsx', '--input-type=module', '-e', `
+    import fs from 'node:fs';
+    import path from 'node:path';
+    import { createBackendApp } from './src/bootstrap/app.ts';
+    import { parseBackendConfig } from './src/bootstrap/config.ts';
+    import { XIA_CHENG_BUILTIN_KEY } from './src/application/role/preset-assistant.ts';
+    import { MaterialStore } from './src/skills/material-store.ts';
+    import { reviewMaterials } from './src/application/conversation/material-review-flow.ts';
+    import { MessageAttachmentStore } from './src/storage/conversation/message-attachments.ts';
+    import { officialDirectory, originalInstructions } from './src/skills/official-skill.ts';
+    const config = parseBackendConfig(['--app-root', process.argv[1], '--port', '0', '--preset-assets-dir', process.argv[2]]);
+    const app = createBackendApp(config, { disableMemoryRuntime: true });
+    try {
+      const { roleId } = app.appStore.getRoleIndexByBuiltinKey(XIA_CHENG_BUILTIN_KEY);
+      const windowId = app.services.roles.getRole(roleId).defaultWindowId;
+      const use = fn => app.roleAccess.withStore(roleId, ({ business }) => fn(new MaterialStore(business.db, originalInstructions())));
+      const ref = use(store => {
+        const read = file => fs.readFileSync(path.join(officialDirectory, 'examples/bookshop', file), 'utf8');
+        const plan = store.plan(JSON.parse(read('project.json')), 0, 'desktop-test', '林夏从接待来客到共同整理旧档。');
+        let revision = plan.revision;
+        for (const file of plan.pending) revision = store.write(plan.id, revision, file, read(file), 'desktop-test').revision;
+        return { id: plan.id, revision };
+      });
+      // 测试只替换模型输出，复审流程和成品摘要校验与实际发行共用。
+      const review = await reviewMaterials(use, {
+        roleId, windowId, executionId: 'desktop-test', taskId: null, signal: new AbortController().signal,
+        materialRound: async ({ kind }) => kind === 'scene' ? '我先核对一下旧档。' : JSON.stringify({ pass: true, issues: [] }),
+      }, ref.id, ref.revision, 'all');
+      if (!review?.pass) throw new Error('DESKTOP_FIXTURE_REVIEW_FAILED');
+      const build = use(store => store.compile(ref.id, ref.revision, 'build'));
+      const work = { ref, data: Buffer.from(build.files.get('project.json')) };
+      const now = new Date().toISOString();
+      for (const channel of ['scene', 'phone']) {
+        const executionId = crypto.randomUUID(), messageId = crypto.randomUUID();
+        app.roleAccess.withStore(roleId, ({ business }) => {
+          business.db.prepare("INSERT INTO executions(execution_id,role_id,window_id,trigger_type,status,created_at,updated_at) VALUES(?,?,?,'user_message','completed',?,?)")
+            .run(executionId,roleId,windowId,now,now);
+          business.db.prepare("INSERT INTO messages(message_id,window_id,sender,content,source_platform,status,sequence,created_at,updated_at,execution_id,channel) VALUES(?,?,'assistant','新作品','nowadays','completed',(SELECT coalesce(max(sequence),0)+1 FROM messages),?,?,?,?)")
+            .run(messageId,windowId,now,now,executionId,channel);
+        });
+        await app.services.attachments.stageDeliveryGroup({ roleId, windowId, executionId }, [{ fileName: 'project.json', data: work.data }], work.ref);
+        app.roleAccess.withStore(roleId, ({ business }) =>
+          new MessageAttachmentStore(business.db,roleId).commitExecutionDeliveries({ executionId, messageId, windowId, now }));
+      }
+    } finally { await app.close(); }
+  `, path.join(temp, 'app'), emptyPresets], { cwd: backendDir, windowsHide: true });
   backend = spawn(node, ['--import', 'tsx', 'src/main.ts', '--app-root', path.join(temp, 'app'), '--port', '0', '--preset-assets-dir', emptyPresets], { cwd: backendDir, env: { ...process.env, NOWADAYS_HOST_TOKEN: hostToken }, windowsHide: true });
   backend.stdout.on('data', data => backendLog += data); backend.stderr.on('data', data => backendLog += data);
   const port = await until(() => { const match = /"event":"listening","host":"[^"]+","port":(\d+)/.exec(backendLog); return match?.[1]; });
@@ -693,7 +834,8 @@ async function run() {
   // 并发 Electron 窗口可能互相遮挡致 document.hidden；模拟页面保持前台可见，读取列表的点击与焦点才不会被隐藏页吞掉。
   await cmd('Emulation.setFocusEmulationEnabled', { enabled: true });
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
-  await until(() => ev("!!document.querySelector('.ui-menu-trigger')")); await ev("document.querySelector('.ui-menu-trigger').click()");
+  await verifyDeliveryLinks();
+  await click(element('.ui-page-dock .ui-menu-trigger'));
   await until(() => ev("[...document.querySelectorAll('.ui-menu-item')].some(x=>x.textContent.includes('角色配置'))")); await ev("[...document.querySelectorAll('.ui-menu-item')].find(x=>x.textContent.includes('角色配置')).click()");
   // 启动即存在内置助手夏澄，默认编辑对象可能不是联调甲；显式切到联调甲再继续。
   await until(() => ev(`!!${element(`${editor} textarea[aria-label="角色设定"]`)}?.value`));

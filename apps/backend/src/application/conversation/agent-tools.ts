@@ -23,6 +23,8 @@ import type { AutonomyService } from "./autonomy-service.js";
 import { managedPiCommand, McpToolClient, type McpToolInfo } from "../../mcp/client.js";
 import { taskToolResources } from "../resources/task-tool-resources.js";
 import { SkillLibrary } from "../../skills/skill-library.js";
+import { officialId, validOfficialSource } from "../../skills/official-skill.js";
+import { materialTool } from "./material-tool.js";
 import { createAdminTools, type AdminToolServices } from "../role/admin-tools.js";
 import { isAdminSeat } from "../../domain/admin-seat.js";
 import type { AppStore } from "../../storage/core/app-store.js";
@@ -180,6 +182,7 @@ export async function loadAgentTools(
   }
   const skillBriefs: SkillBrief[] = [];
   const skillResourceIds: string[] = [];
+  const systemId = officialId(input.appStore);
   const pi = adminSeat ? input.admin?.pi : undefined;
   let piTools: ConversationTool[] = [];
   const readEngineering = async (taskId?: string | null) => {
@@ -199,14 +202,16 @@ export async function loadAgentTools(
         resource.resourceId,
       );
       if (library === null) {
-        warnings.push(`Skill 资源 ${resource.name} 缺少 sourcePath`);
+        warnings.push(resource.resourceId === systemId ? "官方 Skill 文件缺失或版本不符，请修复安装" :
+          `Skill 资源 ${resource.name} 缺少 sourcePath`);
         continue;
       }
       const warn = (directory: string) => warnings.push(`Skill 资源 ${resource.name} 的 ${directory} 无法读取`);
       try {
         const metadata = library.list(warn);
         if (metadata.length) skillResourceIds.push(resource.resourceId);
-        skillBriefs.push(...metadata);
+        skillBriefs.push(...metadata.map(m => ({ ...m, resourceId: resource.resourceId,
+          ...(resource.resourceId === systemId && { official: true }) })));
       } catch {
         warn("目录");
       }
@@ -260,6 +265,10 @@ export async function loadAgentTools(
     tools.push(webReadingTool(input.roleId, input.roleAccess));
   }
   tools.push(...mcpTools);
+  if (systemId && skillResourceIds.includes(systemId)) {
+    tools.push(materialTool(input));
+    if (adminSeat && input.admin?.roleTransfer) tools.push(materialTool(input, true));
+  }
   if (skillResourceIds.length > 0) {
     tools.push(
       skillReadTool(input.appStore, input.appRoot, skillResourceIds),
@@ -301,6 +310,7 @@ function skillLibraryFor(
   appStore: AppStore,
   appRoot: string,
   resourceId: string,
+  relative?: string,
 ): SkillLibrary | null {
   let resource;
   try {
@@ -315,7 +325,7 @@ function skillLibraryFor(
     typeof resource.config.sourcePath === "string"
       ? resource.config.sourcePath
       : "";
-  if (sourcePath.length === 0) {
+  if (sourcePath.length === 0 || !validOfficialSource(appStore, resourceId, sourcePath, relative)) {
     return null;
   }
   return new SkillLibrary(
@@ -1045,6 +1055,12 @@ function stateUpdateTool(
   };
 }
 
+function sourcesForSkill(appStore: AppStore, ids: readonly string[], skill: string, requested: string | null) {
+  if (requested) return ids.filter(id => id === requested);
+  const id = officialId(appStore);
+  return skill === "nowadays" && id && ids.includes(id) ? [id] : ids;
+}
+
 function skillReadTool(
   appStore: AppStore,
   appRoot: string,
@@ -1059,6 +1075,7 @@ function skillReadTool(
       type: "object",
       properties: {
         skill: { type: "string" },
+        resourceId: { type: "string", description: "同名时按简介中的来源编号选择" },
         path: { type: "string" },
       },
       required: ["skill"],
@@ -1074,8 +1091,8 @@ function skillReadTool(
         }
         const relativePath = stringArg(args, "path");
         let lastError: unknown = null;
-        for (const resourceId of resourceIds) {
-          const library = skillLibraryFor(appStore, appRoot, resourceId);
+        for (const resourceId of sourcesForSkill(appStore, resourceIds, skill, stringArg(args, "resourceId"))) {
+          const library = skillLibraryFor(appStore, appRoot, resourceId, relativePath ?? "SKILL.md");
           if (library === null) {
             lastError = new SkillNotFoundError(skill);
             continue;
@@ -1125,6 +1142,7 @@ function skillRunTool(
       type: "object",
       properties: {
         skill: { type: "string" },
+        resourceId: { type: "string", description: "同名时按简介中的来源编号选择" },
         script: { type: "string", description: "Skill 包内相对路径（.js/.mjs）" },
         args: { type: "array", items: { type: "string" } },
         timeoutMs: { type: "integer", minimum: 1000, maximum: 120000 },
@@ -1158,8 +1176,8 @@ function skillRunTool(
       }
       let resolved: { absolutePath: string; directory: string } | null = null;
       let lastError: unknown = null;
-      for (const resourceId of resourceIds) {
-        const library = skillLibraryFor(appStore, appRoot, resourceId);
+      for (const resourceId of sourcesForSkill(appStore, resourceIds, skill, stringArg(args, "resourceId"))) {
+        const library = skillLibraryFor(appStore, appRoot, resourceId, script);
         if (library === null) {
           lastError = new SkillNotFoundError(skill);
           continue;
@@ -1798,11 +1816,16 @@ function dedupeSkills(items: SkillBrief[]): SkillBrief[] {
   const seen = new Set<string>();
   const result: SkillBrief[] = [];
   for (const item of items) {
-    if (seen.has(item.name)) {
+    const key = item.name + "/" + item.resourceId;
+    if (seen.has(key)) {
       continue;
     }
-    seen.add(item.name);
-    result.push(item);
+    seen.add(key);
+    if (items.some(other => other.name === item.name && other.resourceId !== item.resourceId)) result.push(item);
+    else {
+      const { resourceId: _source, ...brief } = item;
+      result.push(brief);
+    }
   }
   return result;
 }

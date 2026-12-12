@@ -124,6 +124,7 @@ if (args.list) {
   process.exit(0);
 }
 if (Number(process.versions.node.split(".")[0]) < 24) throw new Error("NODE_24_REQUIRED");
+await import("../build-skill.mjs");
 
 const selected = args.only ? ALL_STEPS.filter((id) => args.only.includes(id)) : [...ALL_STEPS];
 const partial = selected.length !== ALL_STEPS.length;
@@ -163,7 +164,7 @@ function manifest() {
       else if (entry.isFile()) files.push(next);
     }
   }
-  for (const directory of ["src", "tests", "scripts", "examples"]) walk(directory);
+  for (const directory of ["src", "tests", "scripts", "examples", "assets/skills"]) walk(directory);
   files.push("package.json", "package-lock.json", "tsconfig.json");
   return files.sort().map((file) => ({
     file: file.replaceAll(path.sep, "/"),

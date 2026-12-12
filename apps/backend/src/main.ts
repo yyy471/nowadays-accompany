@@ -45,6 +45,11 @@ async function main(): Promise<void> {
   // 会话令牌与主密钥只交给当前进程，子进程无需继承。
   delete process.env.NOWADAYS_HOST_TOKEN;
   delete process.env.NOWADAYS_MASTER_KEY;
+  // 桌面开发态直接启动源码，不经过 npm predev。首次运行时补齐随包的离线组装器。
+  if (import.meta.url.endsWith(".ts") && !fs.existsSync(new URL("../dist/skills/nowadays.json", import.meta.url))) {
+    try { await import(new URL("../scripts/build-skill.mjs", import.meta.url).href); }
+    catch { console.warn("SYSTEM_SKILL_BUILD_FAILED"); }
+  }
   if (!config.masterKey && process.platform === "win32") {
     config.warnFallbackMasterKey = true;
   }

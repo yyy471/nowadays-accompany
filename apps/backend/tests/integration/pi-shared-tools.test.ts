@@ -75,7 +75,8 @@ fs.writeFileSync("output.txt",process.argv[2]);console.log("SCRIPT_OK", import.m
       const meta = calls.mock.calls.find(c => c.arguments[0] === "pi_task_start")!.arguments[2]!.meta!.nowadays as
         { skills: { id: string; name: string; description: string }[] };
       assert.ok(!JSON.stringify(meta).includes(probe) && !JSON.stringify(meta).includes("private-skill-root"));
-      const [skill] = meta.skills;
+      assert.deepEqual(meta.skills.map(item => item.name).sort(), ["nowadays", "sample-skill"]);
+      const skill = meta.skills.find(item => item.name === "sample-skill");
       assert.deepEqual(skill, { id: skill!.id, name: "sample-skill", description: "sample-brief" });
       const tools = body.tools.map((t: { function: McpToolInfo }) => t.function) as McpToolInfo[];
       const echoes = tools.filter(t => t.name.startsWith("mcp_")).sort((a,b) => a.description.localeCompare(b.description));
@@ -164,7 +165,7 @@ test("Skill 续用来自原父任务；新任务、目录穿越和包内 junctio
     const job = task(f);
     const port = await listen(f.app.server, 0, "127.0.0.1");
     const { token, shared } = lease(f, job);
-    const { id } = shared.briefs()[0]!;
+    const { id } = shared.briefs().find(item => item.name === "skills")!;
     fs.writeFileSync(path.join(root, "large.txt"), Buffer.alloc(1024 * 1024 + 1));
     assert.equal((await post(port, token, "skill/read", { id, path: "large.txt" })).status, 404);
     for (const [route, relative] of [["skill/read","../app.sqlite"],["skill/read","outside/outside.txt"],
@@ -177,10 +178,10 @@ test("Skill 续用来自原父任务；新任务、目录穿越和包内 junctio
       .some(r => r.resourceId === skill.resourceId && !r.endedAt)));
     disableResourceDirect(f, skill.resourceId);
     const fresh = lease(f, task(f));
-    assert.deepEqual(fresh.shared.briefs(), []);
+    assert.deepEqual(fresh.shared.briefs().map(item => item.name), ["nowadays"]);
     assert.equal((await post(port, fresh.token, "skill/read", { id })).status, 404);
     const resumed = lease(f, { ...job, jobId: randomUUID() });
-    assert.equal(resumed.shared.briefs()[0]!.id, id);
+    assert.equal(resumed.shared.briefs().find(item => item.name === "skills")!.id, id);
     fs.writeFileSync(path.join(root, "SKILL.md"), "修改后的内容");
     assert.deepEqual(await (await post(port, resumed.token, "skill/read", { id })).json(), { content: "修改后的内容" });
   } finally { await f.close(); }

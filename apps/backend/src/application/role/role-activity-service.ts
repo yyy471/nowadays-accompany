@@ -34,6 +34,8 @@ export class RoleActivityService {
   private readonly roleLeases = new Map<string, number>();
   /** 每个角色排队的配置写入尾结点；同一角色的写入与删除互斥执行。 */
   private readonly writeChains = new Map<string, Promise<void>>();
+  /** 在主角色代办期间，新的手动启停请求优先于写入结束后的自动恢复。 */
+  private readonly temporaryStops = new Map<string, symbol>();
   private globalLeases = 0;
   private readonly listeners = new Set<(roleId: string) => void>();
 
@@ -63,7 +65,27 @@ export class RoleActivityService {
     };
   }
 
-  async pauseRoles(roleIds: readonly string[], timeoutMs = 20_000): Promise<{ pausedRoleIds: string[] }> {
+  async pauseForWrite(roleId: string, timeoutMs = 20_000) {
+    const owner = Symbol();
+    const finish = (restore = true) => {
+      if (this.temporaryStops.get(roleId) !== owner) return false;
+      this.temporaryStops.delete(roleId);
+      if (!restore) return false;
+      try {
+        this.resume(roleId);
+        return true;
+      } catch { return false; }
+    };
+    try {
+      const { pausedRoleIds } = await this.pauseRoles([roleId], timeoutMs, owner);
+      return { wasActive: pausedRoleIds.includes(roleId), finish };
+    } catch (err) {
+      finish();
+      throw err;
+    }
+  }
+
+  async pauseRoles(roleIds: readonly string[], timeoutMs = 20_000, owner?: symbol): Promise<{ pausedRoleIds: string[] }> {
     const ids = [...new Set(roleIds)];
     const initiated = new Set<string>();
     const waiting = new Map<string, RoleActivityView>();
@@ -74,7 +96,7 @@ export class RoleActivityService {
         const view = this.view(roleId);
         if (view.state === "stopped") continue;
         if (view.state === "active") {
-          const result = this.requestStop(roleId);
+          const result = this.requestStop(roleId, owner);
           initiated.add(roleId);
           waiting.set(roleId, result.activity);
         } else {
@@ -196,7 +218,7 @@ export class RoleActivityService {
   }
 
   /** 请求停止。没有执行在跑时立即确认；否则等图的下一个可保存节点。 */
-  requestStop(roleId: string): RoleActivityStopResult {
+  requestStop(roleId: string, owner?: symbol): RoleActivityStopResult {
     this.assertRole(roleId);
     if (this.roleLeases.get(roleId) || this.globalLeases > 0) {
       throw new RoleActivityConflictError(
@@ -205,9 +227,11 @@ export class RoleActivityService {
         "CONFIG_WRITE_IN_PROGRESS",
       );
     }
+    this.temporaryStops.delete(roleId);
     if (this.store.get(roleId).state === "stopped") {
       return { activity: this.view(roleId), confirmed: true };
     }
+    if (owner) this.temporaryStops.set(roleId, owner);
     this.store.requestStop(roleId, this.iso());
     this.notify(roleId);
     if (this.appStore.getRoleIndex(roleId)?.initStatus === "ready") this.runtime?.stopExchanges?.(roleId);
@@ -243,6 +267,7 @@ export class RoleActivityService {
     }
     this.resumeGuard?.(roleId);
     this.store.activate(roleId, this.iso());
+    this.temporaryStops.delete(roleId);
     this.notify(roleId);
     try {
       this.runtime?.resumeWork?.(roleId);

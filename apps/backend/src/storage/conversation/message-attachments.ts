@@ -102,16 +102,19 @@ export class MessageAttachmentStore {
     const placeholders = messageIds.map(() => "?").join(", ");
     const rows = this.db
       .prepare(
-        `SELECT ${COLUMNS} FROM message_attachments
+        `SELECT ${COLUMNS}, delivery.project_id, delivery.revision
+          FROM message_attachments LEFT JOIN material_deliveries AS delivery USING (attachment_id)
           WHERE role_id = ? AND status = 'committed'
             AND message_id IN (${placeholders})
           ORDER BY message_id ASC, ordinal ASC`,
       )
-      .all(this.roleId, ...messageIds) as AttachmentRow[];
+      .all(this.roleId, ...messageIds) as (AttachmentRow & { project_id: string | null; revision: number | null })[];
     for (const row of rows) {
       if (row.message_id === null) continue;
       const list = grouped.get(row.message_id) ?? [];
-      list.push(toAttachmentView(mapAttachment(row)));
+      const view = toAttachmentView(mapAttachment(row));
+      if (row.project_id && row.revision) view.publication = { id: row.project_id, revision: row.revision };
+      list.push(view);
       grouped.set(row.message_id, list);
     }
     return grouped;

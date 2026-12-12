@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { Icon, Modal } from '../ui';
+import { PublicationLink } from '../components/config/OfficialSkillGuide';
 import type { MessageAttachmentView, MessageReferenceInput, MessageReferenceLocator } from './api-types';
 import {
   attachmentContentUrl,
@@ -221,6 +222,7 @@ export function MessageAttachments({
   const images = attachments.filter(attachment => attachment.kind === 'image');
   const files = attachments.filter(attachment => attachment.kind !== 'image');
   return <div className="dialogue-attachment-list" data-no-advance>
+    {files.map(item => item.publication && <PublicationLink key={item.attachmentId} work={{ roleId, ...item.publication }}/>)}
     {images.length > 0 ? <div className="dialogue-attachment-images">
       {images.map(attachment => <button key={attachment.attachmentId} type="button"
         className="dialogue-attachment-image"

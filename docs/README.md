@@ -10,6 +10,7 @@
 | **用户与 Agent 手册** | 换设备如何迁移、怎样制作仅设定角色包 | [手册目录](./handbook/README.md) · [角色导入与导出](./handbook/role-import-export.md) · [角色设定材料制作](./handbook/role-materials.md) | 标准目录、实际操作和可运行样包 |
 | **开发接入** | 如何登记导出模块、预览目录与确认写出 | [角色文件接入说明](./specs/role-materials.md) | 桌面及后端 |
 | **工具与技能** | 如何导入本地 MCP、测试连接和选择技能包 | [MCP 与 Skill 导入](./specs/role-config-and-activity.md#本地-mcp-与-skill-导入) | 全局添加后按角色启用 |
+| **官方系统 Skill** | 如何保留原稿、制作多阶段角色卡与世界书、由主角色代办配置 | [使用手册](../apps/backend/assets/skills/nowadays/SKILL.md) · [详细设计与实施](./archive/09-role-runtime-and-transfer/nowadays-system-skill-design.md) | DL-250～255 |
 | **RP 对话** | 角色何时主动查证、履约、切换阶段，怎样验收工具调用后的文风 | [阶段补判与角色主动行动开发方案](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#12-阶段补判与角色主动行动开发方案) · [只读查证合并](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#1211-只读查证合并) | DL-236、DL-241 |
 | **聊天文生图** | 哪些提示词固定，换装、同框和场景如何随剧情变化 | [文生图提示词与配置](./specs/tts-and-image-services.md#33-comfyui-工作流按节点类型打补丁与运行时回退策略) | 包含设置页试画与正式出图 |
 | **受托管工程 MCP** | 如何启用 Pi、定制工程扩展和发布草稿 | [角色开关、Pi 租约与发布契约](./specs/role-config-and-activity.md#36-受托管工程-mcpdl-195) |
@@ -26,7 +27,7 @@
 docs/
   README.md                               # 本文件：三类入口导航、领域与归档入口
   STATUS.md                               # 当前状态看板、待办事项（Backlog）与验收基线
-  digital-life-direction-decisions.md # 产品方向与持续决策记录（DL-01 ~ DL-243）
+  digital-life-direction-decisions.md # 产品方向与持续决策记录（DL-01 ~ DL-255）
   handbook/                               # 面向用户与 Agent 的项目接入与操作手册
   specs/                                  # 现行长期开发规范与契约入口
   design/                                 # 设计令牌源文件（tokens.json）与原始参考底稿

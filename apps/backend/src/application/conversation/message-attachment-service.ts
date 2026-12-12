@@ -405,47 +405,54 @@ export class MessageAttachmentService {
     }
     const data = fs.readFileSync(targetReal);
     const desiredName = input.fileName?.trim() || path.basename(targetReal);
-    const prepared = await this.prepare({ fileName: desiredName, data });
+    const [staged] = await this.stageDeliveryGroup(input, [{ fileName: desiredName, data }]);
+    return staged!;
+  }
 
+  /** 同一稿次在一个事务中落附件记录，任何一份失败都不会留下部分交付。 */
+  async stageDeliveryGroup(input: { roleId: string; windowId: string; executionId: string }, files: UploadedAttachment[],
+    publication?: { id: string; revision: number }) {
+    if (files.length > MAX_ATTACHMENTS_PER_MESSAGE || files.reduce((n, f) => n + f.data.length, 0) > MAX_MESSAGE_ATTACHMENTS_TOTAL_BYTES)
+      throw new AppError(413, "DELIVERY_GROUP_TOO_LARGE", "请分批交付或保存整套目录");
+    const prepared = await Promise.all(files.map(file => this.prepare(file)));
     return this.access.withStore(input.roleId, (storage) => {
       fs.mkdirSync(storage.paths.attachmentsDir, { recursive: true });
       const store = new MessageAttachmentStore(storage.business.db, input.roleId);
       const now = this.now().toISOString();
-      const attachmentId = randomUUID();
-      const relativePath = `attachments/${attachmentId}${prepared.extension}`;
-      const absolutePath = path.join(storage.paths.roleDir, relativePath);
-      let wroteFile = false;
+      const written: string[] = [];
       try {
-        const result = storage.business.db.transaction(() => {
+        const stage = (entry: typeof prepared[number]) => {
+          const attachmentId = randomUUID();
+          const relativePath = `attachments/${attachmentId}${entry.extension}`;
           const staged = store.stageDelivered({
-            attachmentId,
-            roleId: input.roleId,
-            windowId: input.windowId,
-            executionId: input.executionId,
-            kind: prepared.kind,
-            fileName: prepared.fileName,
-            mediaType: prepared.mediaType,
-            byteSize: prepared.byteSize,
-            sha256: prepared.sha256,
-            relativePath,
-            width: prepared.width,
-            height: prepared.height,
-            now,
+            attachmentId, roleId: input.roleId, windowId: input.windowId, executionId: input.executionId,
+            kind: entry.kind, fileName: entry.fileName, mediaType: entry.mediaType, byteSize: entry.byteSize,
+            sha256: entry.sha256, relativePath, width: entry.width, height: entry.height, now,
           });
-          if (!staged.deduplicated) {
-            fs.writeFileSync(absolutePath, prepared.data, { flag: "wx" });
-            wroteFile = true;
+          // 只有系统组装的制作计划能定位发行稿。用户上传同名附件仍按普通文档处理。
+          if (publication && entry.fileName === "project.json") {
+            storage.business.db.prepare(`INSERT INTO material_deliveries(attachment_id,project_id,revision)
+              VALUES(?,?,?) ON CONFLICT(attachment_id) DO NOTHING`)
+              .run(staged.record.attachmentId, publication.id, publication.revision);
           }
+          if (!staged.deduplicated) {
+            const file = path.join(storage.paths.roleDir, relativePath);
+            fs.writeFileSync(file, entry.data, { flag: "wx" });
+            written.push(file);
+          }
+          return { attachment: toAttachmentView(staged.record), deduplicated: staged.deduplicated };
+        };
+        return storage.business.db.transaction(() => {
+          const staged = prepared.map(stage);
+          const total = storage.business.db.prepare(`SELECT COUNT(*) AS count, COALESCE(SUM(byte_size),0) AS bytes
+            FROM message_attachments WHERE role_id=? AND execution_id=? AND sender='assistant' AND status='staged'`)
+            .get(input.roleId, input.executionId) as { count: number; bytes: number };
+          if (total.count > MAX_ATTACHMENTS_PER_MESSAGE || total.bytes > MAX_MESSAGE_ATTACHMENTS_TOTAL_BYTES)
+            throw new AppError(413, "DELIVERY_GROUP_TOO_LARGE", "本轮已暂存其他附件，请分轮交付或保存整套目录");
           return staged;
         })();
-        return {
-          attachment: toAttachmentView(result.record),
-          deduplicated: result.deduplicated,
-        };
       } catch (error) {
-        if (wroteFile) {
-          fs.rmSync(absolutePath, { force: true });
-        }
+        for (const file of written) fs.rmSync(file, { force: true });
         throw error;
       }
     });

@@ -11,6 +11,9 @@ const MAX_PREVIEWS = 128;
 const EXPERIENCE_MODULES = new Set<RoleExportModuleKey>(["memory", "conversations", "diaries"]);
 
 interface InspectInput {
+  /** 仅供应用内已校验作品使用，HTTP 请求不能传递函数。 */
+  publication?: () => Extract<import("./role-module-import-source.js").RoleModuleSource, { kind: "modules" }>;
+  preserveProfile?: boolean;
   source: string;
   entry: RoleModuleImportEntry;
   roleId?: string | undefined;
@@ -87,7 +90,7 @@ export class RoleModuleImporter {
   }
 
   private async read(input: InspectInput, selection?: PreviewInput["selection"]) {
-    const source = await readRoleModuleImportSource(
+    const source = input.publication ? input.publication() : await readRoleModuleImportSource(
       this.deps.config, input.source, input.entry, this.deps.maxPackageBytes, selection,
       input.entry === "card" && input.forStageAppend,
     );
@@ -196,20 +199,33 @@ export class RoleModuleImporter {
   }
 
   /** 由角色迁移服务的实例队列串行调用，成功后同一预检只能返回原来的结果。 */
-  async confirm(previewId: string) {
+  async confirm(previewId: string, dispatch?: () => void) {
+    const fromPublication = dispatch !== undefined;
     const saved = this.pending.get(previewId);
     if (!saved || saved.expires <= Date.now()) throw stale();
+    if (Boolean(saved.input.publication) !== fromPublication) throw stale();
     if (saved.result) return saved.result;
     this.validateEntry(saved.input, saved.input.target);
     const source = await this.read(saved.input, saved.input.selection).catch(() => { throw stale(); });
     if (source.kind !== "modules" || source.digest !== saved.digest) throw stale();
     const materials = pickMaterials(source.materials, saved.input.selection);
     const { target, options } = saved.input;
-    const apply = () => this.applier.apply(materials, target, options ?? {}, saved.revision);
+    const apply = () => {
+      dispatch?.();
+      if (saved.expires <= Date.now() || saved.input.publication && saved.input.publication().digest !== saved.digest)
+        throw stale();
+      return this.applier.apply(materials, target, options ?? {}, saved.revision, undefined,
+        fromPublication ? previewId : undefined, fromPublication && saved.input.preserveProfile);
+    };
     // 更新已有角色定义沿用 DL-148 的停机写入租约，单独追加书或预设仍可热生效。
-    const result = target.kind === "existing" && materials.some(item => item.module === "card")
-      ? await this.deps.activity.guardRole(target.roleId, apply) : await apply();
-    saved.result = result;
-    return result;
+    const protectedId = target.kind === "existing" && materials.some(item => item.module === "card") ? target.roleId : undefined;
+    dispatch?.();
+    const pause = protectedId && fromPublication ? await this.deps.activity.pauseForWrite(protectedId) : undefined;
+    try {
+      saved.result = protectedId ? await this.deps.activity.guardRole(protectedId, apply) : await apply();
+      return saved.result;
+    } finally {
+      pause?.finish();
+    }
   }
 }

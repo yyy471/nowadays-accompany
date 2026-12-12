@@ -102,6 +102,7 @@ function targetedBackendTests(files) {
     file === "scripts/repo-paths.mjs" ||
     file === "scripts/ensure-tools.mjs" ||
     file.startsWith("apps/backend/examples/") ||
+    file.startsWith("apps/backend/assets/skills/") ||
     file.startsWith("apps/backend/scripts/") ||
     file.startsWith("apps/backend/tests/acceptance/") ||
     (file.startsWith("apps/backend/tests/") && !file.endsWith(".test.ts")),
@@ -404,6 +405,16 @@ if (!["fast", "unit", "gate", "e2e", "changed"].includes(mode)) {
 }
 
 const wallStarted = Date.now();
+const filters = tailKeywords.length ? tailKeywords : headArgs.slice(1).filter((a) => a !== "--");
+const fastList = mode === "fast" ? await fastCommands(changedFiles(), filters) : [];
+// 测试和开发态 Electron 直接从源码启动，不依赖本地是否运行过后端构建。
+if (mode === "unit" || mode === "e2e" || fastList.some(item => item.name.startsWith("backend-tests"))) {
+  const buildSkill = await run({
+    name: "backend-skill", cmd: process.execPath,
+    args: [path.join(backendDir, "scripts", "build-skill.mjs")], cwd: backendDir,
+  });
+  if (!buildSkill.passed) process.exit(1);
+}
 let results;
 if (mode === "changed") {
   const files = changedFiles();
@@ -412,8 +423,7 @@ if (mode === "changed") {
 } else if (mode === "e2e") {
   results = [await run(commands.rendererBuild()), await run(commands.e2e(headArgs.slice(1)))];
 } else if (mode === "fast") {
-  const keywords = tailKeywords.length ? tailKeywords : headArgs.slice(1).filter((a) => a !== "--");
-  results = await runParallel(await fastCommands(changedFiles(), keywords));
+  results = await runParallel(fastList);
 } else if (mode === "unit") {
   results = await unitCommands();
 } else {

@@ -53,6 +53,7 @@ export interface MessageAttachmentRecord {
 /** 消息视图中的附件摘要；不暴露受管路径与摘要值。 */
 export interface MessageAttachmentView {
   attachmentId: string;
+  publication?: { id: string; revision: number };
   ordinal: number;
   kind: MessageAttachmentKind;
   fileName: string;
@@ -78,10 +79,11 @@ const DOCUMENT_MEDIA_TYPES: Record<string, string> = {
   ".md": "text/markdown",
   ".markdown": "text/markdown",
   ".csv": "text/csv",
+  ".json": "application/json",
   ".pdf": "application/pdf",
 };
 
-export const TEXT_ATTACHMENT_EXTENSIONS = new Set([".txt", ".md", ".markdown", ".csv"]);
+export const TEXT_ATTACHMENT_EXTENSIONS = new Set([".txt", ".md", ".markdown", ".csv", ".json"]);
 
 export function attachmentExtension(fileName: string): string {
   const extension = path.extname(fileName).toLowerCase();
@@ -105,7 +107,7 @@ export function classifyAttachment(
   if (extension === ".pdf") {
     return { kind: "document", mediaType: "application/pdf", extension };
   }
-  if (extension === ".txt" || extension === ".md" || extension === ".markdown" || extension === ".csv") {
+  if (TEXT_ATTACHMENT_EXTENSIONS.has(extension)) {
     return {
       kind: "document",
       mediaType: DOCUMENT_MEDIA_TYPES[extension] ?? "application/octet-stream",

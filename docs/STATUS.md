@@ -1,4 +1,4 @@
-# 当前状态与待办（2026-12-11）
+# 当前状态与待办（2026-12-12）
 
 ## 最近完成
 
@@ -10,7 +10,7 @@ DL-244 已接入按用途导入材料。阶段页可从整卡或阶段目录选�
 
 角色卡与角色包导入已共用阶段预览。两个入口均可按阶段查看设定、对白、流转条件与开场白，已通过两个入口的 Electron 离线专项。[操作手册](./handbook/role-import-export.md#选择导入目标和材料)
 
-DL-243 已接入统一导出及多入口导入。新建角色、角色状态、世界书和预设窗口可读取同一材料包。主进程通过真实 HTTP 复核八个模块导入后再导出、并发冲突与失败回滚，通过 Electron 核对各入口、取消及单文件预设入库。项目 Skill 待接入。[操作手册](./handbook/role-import-export.md) · [专项验收](./archive/09-role-runtime-and-transfer/role-runtime-and-transfer.md#8-dl-243-多入口导入专项)
+DL-243 已接入统一导出及多入口导入。新建角色、角色状态、世界书和预设窗口可读取同一材料包。主进程通过真实 HTTP 复核八个模块导入后再导出、并发冲突与失败回滚，通过 Electron 核对各入口、取消及单文件预设入库。[操作手册](./handbook/role-import-export.md) · [专项验收](./archive/09-role-runtime-and-transfer/role-runtime-and-transfer.md#8-dl-243-多入口导入专项)
 
 现场对话已接入世界书地点背景（DL-242）。主进程用本地 HTTP 验证提及、抵达、多次换场及专属图回读，Electron 验证图片与句段首帧同步、手机和回看冻结、切窗及坏图回退。冻结源码后端离线验收 21/21，测试 1,077/1,077；本次按用户选择仅做离线复核。[实施与验收](./archive/05-model-settings-and-dialogue/worldbook-location-backgrounds.md#五2026-12-09-实施与离线复核)
 
@@ -19,6 +19,8 @@ DL-243 已接入统一导出及多入口导入。新建角色、角色状态、�
 阶段补判（DL-236）与主动查证、按本次约定行动（DL-241）已通过主进程独立验收。两张原卡用配置的 Vertex Gemini 3.8 Flash 重做两次阶段情景，共 22 轮，另测了跨检索查证、按约行动、回执丢失后查证和重生成防重。桌面核对了短信与现场互认来源、立绘逐句切换和点读台词。文风记录包含 37 篇正式回复盲读、4 篇同事实回执措辞对照及冻结版本 12 篇复测。[阶段验收](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#127-阶段切换的实现与独立验收2026-12-09) · [文风实测](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#129-正式回复的文风盲读与耗时2026-12-09)
 
 ## 当前待办
+
+官方系统 Skill（DL-250～255）已接入主角色与设置页。七类卡已接入逐卡退修、整卡复核与试演，关系型加入升阶正反例抽测。已离线自验跨段续行和交付。待用真实模型复测正式主角色流程，关注关系型职业带入、动作复读和秘密型提前泄露。外部接入、安装包移机与应用端独立复核待验。[使用手册](../apps/backend/assets/skills/nowadays/SKILL.md) · [设计、实施与实测](./archive/09-role-runtime-and-transfer/nowadays-system-skill-design.md)
 
 ### 可离线复核或核查记录
 

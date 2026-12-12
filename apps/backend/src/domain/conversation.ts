@@ -179,6 +179,8 @@ export interface RecallBrief extends MemoryDelivery {
 }
 
 export interface SkillBrief {
+  resourceId?: string;
+  official?: boolean;
   name: string;
   description: string;
   directory: string;
@@ -195,6 +197,12 @@ export type ConversationToolSource =
   | "admin";
 
 export interface ConversationToolContext {
+  /** 仅官方制卡工具可申请独立模型轮。不能访问会话历史、记忆或工具。 */
+  materialRound?: (request: {
+    kind: "outline" | "stage" | "collection" | "scene" | "cases" | "transition" | "verdict";
+    system: string;
+    input: string;
+  }) => Promise<string>;
   roleId: string;
   windowId: string;
   executionId: string;

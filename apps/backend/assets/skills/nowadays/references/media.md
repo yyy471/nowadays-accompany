@@ -1,0 +1,9 @@
+# 语音、过场图和外观
+
+先用 app_media_services_list 查可用服务。app_role_records_query 的 voice、scene_image 分别返回角色配置。全局媒体服务增删改走设置页。服务探测、角色启用和最终生成分别报告。
+
+- 语音先核实服务与引擎，再查角色开关、参考音频、文本或预设和语言。用角色语音页试听实际短句。app_role_voice_toggle 可切换已有配置，缺少服务或参考时先准备对应项。删除引用前核实正在使用的角色与任务。
+- 生图先核实服务、模型及当前服饰参考，再查触发条件、基础描述和提示词。用角色过场图设置试画，按需用 app_role_scene_image_set 修改。已开始的任务可能仍使用旧参考，回读下一次请求。试画会实际调用服务。
+- 在角色配置 → 外观按套管理主页立绘、表情、参考图。导入前预览用途，文件名不能代替用户选定的位置。新传图片与删除受引用素材的活动限制不同。
+
+主角色使用 `app_settings` 的 voice_probe 或 image_probe 时传 roleId、resourceId，后者为已保存服务编号。语音看 ready、引擎和可用音色，生图核对 reachable、workflowReady、missingNodes 和 models。给普通角色保存语音时用 voice_save，传 roleId、config，保留 serviceId、ttsEngine、voiceSource、language、speed 等现有字段。音源可以选已核实的 preset 音色，或选择角色已有的 referenceAssetId。全局连接地址与密钥不放在角色设置里。保存后回读并区分服务可用、角色启用与真实试听结果。

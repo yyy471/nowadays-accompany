@@ -871,6 +871,30 @@ function migrateBusinessV49(db: Database.Database): void {
 }
 
 const SPRITE_PERFORMANCE_COLUMN = "TEXT CHECK (performance_json IS NULL OR (usage = 'sprite' AND json_valid(performance_json)))";
+// 作品按角色分库。每次只存新内容，其余单元引用上一稿的摘要。
+const BUSINESS_V53_SQL = `
+CREATE TABLE IF NOT EXISTS material_revisions (
+  project_id TEXT NOT NULL, revision INTEGER NOT NULL, plan_json TEXT NOT NULL, files_json TEXT NOT NULL,
+  release_digest TEXT, execution_id TEXT NOT NULL, created_at TEXT NOT NULL,
+  PRIMARY KEY(project_id,revision)
+);
+CREATE TABLE IF NOT EXISTS material_sources (digest TEXT PRIMARY KEY, content TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS material_deliveries (
+  attachment_id TEXT PRIMARY KEY REFERENCES message_attachments(attachment_id) ON DELETE CASCADE,
+  project_id TEXT NOT NULL, revision INTEGER NOT NULL,
+  FOREIGN KEY(project_id,revision) REFERENCES material_revisions(project_id,revision) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS material_previews (
+  preview_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, revision INTEGER NOT NULL, window_id TEXT NOT NULL,
+  execution_id TEXT NOT NULL, target_role_id TEXT, summary TEXT NOT NULL, result_json TEXT
+);
+CREATE TABLE IF NOT EXISTS material_applications (
+  preview_id TEXT PRIMARY KEY, applied_at TEXT NOT NULL
+);`;
+const BUSINESS_V54_SQL = `
+ALTER TABLE material_revisions ADD COLUMN review_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(review_json));
+CREATE INDEX IF NOT EXISTS idx_material_revisions_execution ON material_revisions(execution_id);`;
+
 const BUSINESS_V52_SQL = `
 ALTER TABLE outfit_assets ADD COLUMN performance_json ${SPRITE_PERFORMANCE_COLUMN};
 ALTER TABLE message_segments ADD COLUMN sprite_motion TEXT;`;
@@ -928,7 +952,7 @@ export function openBusinessDatabase(
   return openVersionedDatabase(
     dbPath,
     BUSINESS_SCHEMA_VERSION,
-    BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL + BUSINESS_V34_SQL + BUSINESS_V35_SQL + BUSINESS_V36_SQL + BUSINESS_V37_STREAM_SQL + BUSINESS_V38_SQL + BUSINESS_V39_SQL + BUSINESS_V40_SQL + BUSINESS_V41_SQL + BUSINESS_V42_SQL + BUSINESS_V43_SQL + BUSINESS_V44_SQL + BUSINESS_V45_SQL + BUSINESS_V46_SQL + BUSINESS_V47_SQL + BUSINESS_V48_SQL + BUSINESS_V49_SQL + BUSINESS_V50_SQL + BUSINESS_V51_SQL + BUSINESS_V52_SQL,
+    BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL + BUSINESS_V34_SQL + BUSINESS_V35_SQL + BUSINESS_V36_SQL + BUSINESS_V37_STREAM_SQL + BUSINESS_V38_SQL + BUSINESS_V39_SQL + BUSINESS_V40_SQL + BUSINESS_V41_SQL + BUSINESS_V42_SQL + BUSINESS_V43_SQL + BUSINESS_V44_SQL + BUSINESS_V45_SQL + BUSINESS_V46_SQL + BUSINESS_V47_SQL + BUSINESS_V48_SQL + BUSINESS_V49_SQL + BUSINESS_V50_SQL + BUSINESS_V51_SQL + BUSINESS_V52_SQL + BUSINESS_V53_SQL + BUSINESS_V54_SQL,
     {
       1: (db) => {
         db.exec(BUSINESS_V2_SQL);
@@ -1018,6 +1042,11 @@ export function openBusinessDatabase(
       49: (db) => { if (!db.prepare("SELECT 1 FROM pragma_table_info('executions') WHERE name='room_turn_id'").get()) db.exec(BUSINESS_V50_SQL); },
       50: migrateBusinessV51,
       51: migrateBusinessV52,
+      52: (db) => db.exec(BUSINESS_V53_SQL),
+      53: (db) => {
+        if (!db.prepare("SELECT 1 FROM pragma_table_info('material_revisions') WHERE name='review_json'").get())
+          db.exec(BUSINESS_V54_SQL);
+      },
     },
     BUSINESS_TABLES,
     BUSINESS_INDEXES,

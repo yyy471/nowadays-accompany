@@ -26,13 +26,6 @@ import {
 } from "../domain/scene-image-settings.js";
 import {
   manualDialoguePresetInputSchema,
-  modelSamplingParamsSchema,
-  narrationPovSchema,
-  interiorityModeSchema,
-  replyPacingSchema,
-  guardrailRulesPatchSchema,
-  roleBuiltinGroupsSchema,
-  rolePresetItemOverrideSchema,
 } from "../domain/dialogue-preset.js";
 import { windowSceneStateSchema } from "../domain/scene-ledger.js";
 
@@ -145,33 +138,8 @@ export const createOrImportDialoguePresetBodySchema = z.union([
   createDialoguePresetBodySchema,
 ]);
 
-export const updateRoleDialoguePresetSchema = z
-  .object({
-    presetId: z.union([z.literal("system"), z.string().uuid()]).optional(),
-    applyTemplateDefaults: z.boolean().optional(),
-    dialogueMode: z.enum(["chat", "story"]).optional(),
-    storyAutoContinue: z.boolean().optional(),
-    guardrailsEnabled: z.boolean().optional(),
-    narrationPov: narrationPovSchema.optional(),
-    interiority: interiorityModeSchema.optional(),
-    replyPacing: replyPacingSchema.optional(),
-    stripThinkingTags: z.boolean().optional(),
-    sampling: modelSamplingParamsSchema.nullable().optional(),
-    guardrailRules: guardrailRulesPatchSchema.optional(),
-    builtinGroups: roleBuiltinGroupsSchema.optional(),
-    itemOverrides: z.array(rolePresetItemOverrideSchema).max(400).optional(),
-    toggleItem: z
-      .object({
-        presetId: z.string().uuid(),
-        itemId: z.string().trim().min(1).max(160),
-        enabled: z.boolean(),
-        showInDialogue: z.boolean().optional(),
-      })
-      .strict()
-      .optional(),
-    expectedVersion: z.number().int().min(1).optional(),
-  })
-  .strict();
+import { updateRoleDialoguePresetSchema } from "../domain/role-settings-input.js";
+export { updateRoleDialoguePresetSchema };
 
 export const syncRoleDialoguePresetSchema = z
   .object({

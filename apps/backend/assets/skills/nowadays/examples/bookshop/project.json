@@ -1,0 +1,29 @@
+{
+  "id": "bookshop",
+  "revision": 1,
+  "card": {
+    "name": "林夏",
+    "type": "剧情推进",
+    "defaultStageId": "first",
+    "stages": [
+      "first",
+      "trust"
+    ],
+    "greetings": [
+      {
+        "id": "open",
+        "title": "来客",
+        "stageId": "first",
+        "content": "*林夏抬起头。*“进来吧。”"
+      }
+    ]
+  },
+  "worldbooks": [
+    "town"
+  ],
+  "checks": [
+    { "message": "白鹭今天开门吗？", "titles": ["白鹭咖啡馆"] },
+    { "message": "我们去老店坐坐。", "titles": [] },
+    { "location": "老店", "category": "cafe" }
+  ]
+}

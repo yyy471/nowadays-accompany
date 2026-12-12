@@ -277,7 +277,7 @@ export class RoleModuleImportApply {
 
   async apply(
     materials: readonly RoleModuleImportMaterial[], target: RoleModuleImportTarget, options: RoleModuleImportOptions,
-    expectedRevision: string, signal?: AbortSignal,
+    expectedRevision: string, signal?: AbortSignal, publicationId?: string, preserveProfile = false,
   ): Promise<{ roleId: string; created: boolean }> {
     const plan = await prepare(materials, target, options, signal);
     cancelled(signal);
@@ -323,7 +323,7 @@ export class RoleModuleImportApply {
       }
       if (plan.voice) writeVoice(storage, roleId, plan.voice, now, written);
       for (const experience of plan.experience) writeExperience(storage, roleId, windowId, experience, written, now);
-      if (created && plan.standaloneCard && !plan.experience.some(item => item.module === "conversations")) {
+      if (created && (plan.standaloneCard || publicationId && plan.card) && !plan.experience.some(item => item.module === "conversations")) {
         writeStandaloneGreeting(storage, roleId, windowId, now);
       }
       cancelled(signal);
@@ -340,15 +340,18 @@ export class RoleModuleImportApply {
         fs.mkdirSync(path.dirname(roleDir), { recursive: true });
         fs.mkdirSync(roleDir);
         reservedDirectory = true;
-        appDb.transaction(() => this.roles.createRole({
-          displayName: draft.displayName, definition: {
-            text: draft.profile, payload: plan.card ? { stageCardSet: plan.card } : {},
-          },
-        }, {
-          roleId, ...(draft.bio === undefined ? {} : { bioText: draft.bio }),
-          beforeReady: (storage, role) =>
-            storage.business.db.transaction(() => applyMaterials(storage, role.defaultWindowId)).immediate(),
-        })).immediate();
+        appDb.transaction(() => {
+          if (publicationId) this.deps.appStore.setMeta("material.created." + publicationId, roleId);
+          return this.roles.createRole({
+            displayName: draft.displayName, definition: {
+              text: draft.profile, payload: plan.card ? { stageCardSet: plan.card } : {},
+            },
+          }, {
+            roleId, ...(draft.bio === undefined ? {} : { bioText: draft.bio }),
+            beforeReady: (storage, role) =>
+              storage.business.db.transaction(() => applyMaterials(storage, role.defaultWindowId)).immediate(),
+          });
+        }).immediate();
       } else {
         this.withTarget(roleId, storage => storage.business.db.transaction(() => {
           const current = readTarget(storage, roleId);
@@ -356,13 +359,16 @@ export class RoleModuleImportApply {
           if (plan.card) {
             const card = plan.card;
             this.roles.updateDefinition(roleId, {
-              displayName: card.name, bio: card.bio, expectedRevision: current.role.definitionRevision,
+              ...(!preserveProfile && { displayName: card.name, bio: card.bio }), expectedRevision: current.role.definitionRevision,
               definition: {
                 text: buildStageCardSummaryText(card), payload: { ...current.role.definition.payload, stageCardSet: card },
               },
             });
           }
           applyMaterials(storage, storage.business.getDefaultWindow(roleId).windowId);
+          // 更新和写入凭据在同一角色库提交，主角色异常退出后可核查，避免重复追加书或阶段。
+          if (publicationId) storage.business.db.prepare("INSERT INTO material_applications VALUES(?,?)")
+            .run(publicationId, new Date().toISOString());
         }).immediate());
       }
     } catch (error) {

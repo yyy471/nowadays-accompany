@@ -35,7 +35,7 @@ if (existsSync(path.join(backendDir, 'node_modules'))) {
 } else {
   const buildDir = await mkdtemp(path.join(runtimeDir, 'package-compiler-'));
   try {
-    for (const item of ['src', 'scripts/build.mjs', 'package.json', 'package-lock.json', 'tsconfig.json', 'tsconfig.build.json']) {
+    for (const item of ['src', 'assets/skills', 'scripts/build.mjs', 'scripts/build-skill.mjs', 'package.json', 'package-lock.json', 'tsconfig.json', 'tsconfig.build.json']) {
       await mkdir(path.dirname(path.join(buildDir, item)), { recursive: true });
       await cp(path.join(backendDir, item), path.join(buildDir, item), { recursive: true });
     }

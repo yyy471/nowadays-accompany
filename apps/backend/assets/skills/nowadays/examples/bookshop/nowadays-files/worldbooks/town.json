@@ -1,0 +1,35 @@
+{
+  "format": "nowadays-worldbook-v2",
+  "book": {
+    "name": "沿街小店",
+    "enabled": true,
+    "entries": [
+      {
+        "title": "白鹭咖啡馆",
+        "keywords": [
+          "白鹭",
+          "店休"
+        ],
+        "content": "周一店休。",
+        "enabled": true,
+        "visibility": "known",
+        "place": {
+          "aliases": [
+            "白鹭",
+            "老店"
+          ],
+          "category": "cafe"
+        }
+      },
+      {
+        "title": "店铺旧档",
+        "keywords": [
+          "白鹭"
+        ],
+        "content": "真正的持有人另有其人。",
+        "enabled": true,
+        "visibility": "author_only"
+      }
+    ]
+  }
+}

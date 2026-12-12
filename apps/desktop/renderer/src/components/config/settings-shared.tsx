@@ -18,7 +18,7 @@ import {
 } from '../model/model-picker';
 import type { RoleListItem } from '../../types';
 
-export type Resource = { resourceId: string; adminSeatOnly?: boolean; kind: 'model' | 'mcp' | 'skill'; name: string; enabled: boolean; config: Record<string, unknown>; credential?: { status: string; reference?: string | null; resolvable: boolean }; lastTest?: { ok: boolean; stale: boolean; modelName: string; vision?: ModelVisionSupport } | null };
+export type Resource = { resourceId: string; adminSeatOnly?: boolean; officialSkill?: boolean; kind: 'model' | 'mcp' | 'skill'; name: string; enabled: boolean; config: Record<string, unknown>; credential?: { status: string; reference?: string | null; resolvable: boolean }; lastTest?: { ok: boolean; stale: boolean; modelName: string; vision?: ModelVisionSupport } | null };
 
 export function savedModelNameOf(resource: Resource): string {
   if (typeof resource.config.modelName === 'string' && resource.config.modelName.trim()) {

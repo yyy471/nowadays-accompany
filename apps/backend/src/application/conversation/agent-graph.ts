@@ -1,4 +1,6 @@
 import { modelFailureDiagnostics, safeModelStopReason } from "./conversation-failure-diagnostics.js";
+import { needsCredentialEntry } from "../role/admin-credentials.js";
+import { runMaterialRound } from "./material-round.js";
 import type { CheckpointStore, ExecutionNode } from "../../storage/conversation/checkpoint-store.js";
 import {
   AutonomyBudgetExhaustedError,
@@ -724,10 +726,12 @@ export class AgentGraphRunner {
             continue;
           }
           if (event.type === "tool_call") {
+            // 拦截后仅留下拒绝标记，避免敏感入参进入后续轮次和执行检查点。
+            const protectedInput = needsCredentialEntry(event.name, event.arguments);
             calls.push({
               wireCallId: event.callId,
               name: event.name,
-              arguments: event.arguments,
+              arguments: protectedInput ? { secret: "***" } : event.arguments,
             });
             continue;
           }
@@ -740,10 +744,10 @@ export class AgentGraphRunner {
             ...(event.incomplete === undefined
               ? {}
               : { incomplete: event.incomplete }),
-            ...(event.continuation === undefined
+            ...(event.continuation === undefined || calls.some(c => needsCredentialEntry(c.name, c.arguments))
               ? {}
               : { continuation: { ...event.continuation, resourceId: current.resourceId } }),
-            ...(event.rawResponse === undefined
+            ...(event.rawResponse === undefined || calls.some(c => needsCredentialEntry(c.name, c.arguments))
               ? {}
               : { rawResponse: event.rawResponse }),
           };
@@ -1034,7 +1038,14 @@ export class AgentGraphRunner {
       }
       const recorded = typeof tool.recorded === "function" ? tool.recorded(asObject(call.arguments) ?? {}) : tool.recorded;
       if (tool.source !== "mcp" && !recorded) {
+        // 读取 Skill 或作品不会单独开任务。制作从首次写入或续审起沿用同一条可续行的任务链。
+        const action = tool.source === "skill" && tool.name === "material"
+          ? String(asObject(call.arguments)?.action) : "";
+        const writing = ["plan", "write", "replace", "revise"].includes(action);
+        if (writing || ["review", "check", "build", "deliver"].includes(action)) taskId ??= this.deps.ensureTask();
         const outcome = await this.executeInternal(tool, call, state, taskId, index, checkDispatch);
+        // 反复读取同一份审稿回执不应绕过无进展暂停。
+        if ((writing || action === "deliver") && outcome.status === "success") successfulToolCalls += 1;
         // 一次互聊唤醒只决策一个发言。工具已双边落库后直接结束该图，无需再消耗一轮模型额度。
         if (tool.source === "autonomy" && tool.name === "role_chat_reply" && outcome.status === "success") {
           roundRecords.push({ wireCallId: call.wireCallId, toolCallId: null, name: call.name, arguments: call.arguments, result: outcome });
@@ -1750,6 +1761,9 @@ export class AgentGraphRunner {
         visionSupported: this.currentVisionSupported(state.roleId),
         signal: this.deps.signal,
         checkDispatch,
+        ...(tool.name === "material" && tool.source === "skill" ? {
+          materialRound: request => runMaterialRound(this.deps, state, taskId, checkDispatch, request),
+        } : {}),
       });
     } catch (error) {
       const diagnostic = failedOutcome(

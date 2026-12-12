@@ -31,7 +31,10 @@ test("首次预置启用主角色绑定，重复启动保留关闭、解绑和�
       app = open();
       assert.deepEqual(app.services.resources.list("mcp").map(r => r.resourceId), [pi.resourceId]);
       const bindings = app.services.resources.listBindings(id);
-      assert.deepEqual(bindings.map(b => [b.resourceId, b.enabled]), expected === null ? [] : [[pi.resourceId, expected]]);
+      const official = app.services.resources.list("skill").find(s => s.officialSkill);
+      assert.ok(official);
+      assert.deepEqual(bindings.map(b => [b.resourceId, b.enabled]), expected === null ? [] :
+        expected ? [[pi.resourceId, true], [official.resourceId, true]] : [[pi.resourceId, false]]);
       if (expected === true) app.services.resources.replaceBindings(id, [{ ...binding, enabled: false }]);
       if (expected === false) {
         app.services.resources.replaceBindings(id, []);
@@ -63,8 +66,10 @@ test("V12 老库首次引入 Pi 时为已有主角色补绑，保留原有资源
     finally { legacy.close(); }
     app = createBackendApp(config, { disableMemoryRuntime: true });
     const [pi] = app.services.resources.list("mcp");
-    assert.deepEqual(app.services.resources.listBindings(id).map(b => [b.resourceId, b.enabled]),
-      [[pi!.resourceId, true], [other.resourceId, true]]);
+    const official = app.services.resources.list("skill").find(s => s.officialSkill);
+    assert.ok(official);
+    assert.deepEqual(app.services.resources.listBindings(id).map(b => [b.resourceId, b.enabled]).sort(),
+      [[pi!.resourceId, true], [other.resourceId, true], [official.resourceId, true]].sort());
   } finally { await app.close(); fs.rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -82,7 +87,8 @@ test("老库已有自定义名称的托管 Pi，升级保留原资源和已解�
     await app.close();
     app = createBackendApp(config, { disableMemoryRuntime: true });
     assert.deepEqual(app.services.resources.list("mcp"), [pi]);
-    assert.deepEqual(app.services.resources.listBindings(id), []);
+    assert.deepEqual(app.services.resources.listBindings(id).map(b => [b.capability, b.resourceId]),
+      [["skill", app.services.resources.list("skill").find(s => s.officialSkill)!.resourceId]]);
   } finally { await app.close(); fs.rmSync(root, { recursive: true, force: true }); }
 });
 

@@ -51,6 +51,7 @@ import {
   readWindowsSystemProxy,
 } from "../model/outbound-network.js";
 import { ensurePresetAssistant } from "../application/role/preset-assistant.js";
+import { ensureOfficialSkill } from "../skills/official-skill.js";
 import type { AdminToolServices } from "../application/role/admin-tools.js";
 import { AppError } from "../domain/errors.js";
 import {
@@ -442,6 +443,7 @@ function assembleBackendApp(
   () => appStore.listRoleIndexes().filter(r => r.initStatus === "ready" && isAdminSeat(r.builtinKey)).map(r => r.roleId),
   roleId => wakePendingWork(roleId), options.piLeaseMs);
   const adminServices: AdminToolServices = {
+    proxy: networkProxySettings, engineering: engineeringPool,
     pi, extensions,
     roles: roleService,
     activity,
@@ -701,6 +703,7 @@ function assembleBackendApp(
   });
   const roleWorkspace = new RoleWorkspaceService({ dataRoot: config.dataRoot, roleAccess });
   const roleTransfer = new RoleTransferHttpService({ config, appStore, roleAccess, activity, feedEvents });
+  adminServices.roleTransfer = roleTransfer;
   const roleCards = new RoleCardService({
     appStore,
     appRoot: config.appRoot,
@@ -884,6 +887,7 @@ function assembleBackendApp(
       now,
     });
     resourceService.ensureManagedPi(seat.roleId);
+    ensureOfficialSkill(appStore, roleAccess, seat.roleId);
   }
   conversation.batchDelivery.recover();
   extensions.restore();

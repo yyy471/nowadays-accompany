@@ -386,7 +386,7 @@ function startDesk() {
       throw new Error("SETTINGS_TRANSFER_EXPORT_DENIED");
     }
     const result = await dialog.showOpenDialog(window, {
-      title: "选择角色包保存位置",
+      title: "选择导出位置",
       properties: ["openDirectory", "createDirectory"]
     });
     return result.canceled ? null : result.filePaths[0] ?? null;

@@ -13,6 +13,7 @@ import { AppError, PiAdminSeatRequiredError } from "../domain/errors.js";
 import { isManagedPiResource, mcpConfigSchema } from "../domain/resource.js";
 import { readJsonBody } from "../http/body.js";
 import { SkillLibrary } from "../skills/skill-library.js";
+import { validOfficialSource } from "../skills/official-skill.js";
 import type { AppStore } from "../storage/core/app-store.js";
 import { McpToolClient, type McpToolInfo } from "./client.js";
 import type { PiModelProxy } from "./model-proxy.js";
@@ -70,7 +71,7 @@ export class PiJobTools {
       if (resource.kind === "mcp" && !isManagedPiResource(resource)) this.resources.push(resourceId);
       if (resource.kind !== "skill") continue;
       const source = path.resolve(appRoot, String(resource.config.sourcePath));
-      if (!fs.existsSync(source)) continue;
+      if (!fs.existsSync(source) || !validOfficialSource(app, resourceId, source)) continue;
       const realRoot = fs.realpathSync(source);
       for (const { sourcePath, name, description, directory } of new SkillLibrary(realRoot).discover()) {
         const packageKey = sourcePath === realRoot ? "" : directory;
@@ -142,6 +143,7 @@ export class PiJobTools {
         const skill = this.skills.get(input.id);
         if (!skill) throw unavailable();
         const source = path.resolve(this.appRoot, String(this.app.getResource(skill.resourceId).config.sourcePath));
+        if (!validOfficialSource(this.app, skill.resourceId, source, input.path)) throw unavailable();
         const real = fs.realpathSync(source);
         if (skill.source === source && skill.realRoot !== real) throw unavailable();
         skill.source = source;

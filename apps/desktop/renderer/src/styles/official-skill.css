@@ -1,0 +1,32 @@
+.ui-modal-panel.official-skill-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 980px);
+  height: min(100%, 740px);
+  overflow: hidden;
+}
+.official-skill-reader {
+  flex: 1;
+  min-height: 0;
+}
+.official-skill-work {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--nd-semantic-space-field-group);
+  min-height: 0;
+  overflow: auto;
+}
+.official-skill-topics {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--nd-semantic-space-icon-label);
+}
+.official-skill-source,
+.official-skill-message {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.official-skill-message {
+  max-height: 15vh;
+  overflow: auto;
+}

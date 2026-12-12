@@ -78,6 +78,8 @@ import { registerExtensionImportRoutes } from "./extension-import-routes.js";
 import { uiActionPayloadBytes, uiActionSchema } from "../application/extensions/extension-files.js";
 import { extensionSummary, type CoplayShare } from "../application/extensions/extension-host.js";
 import { z } from "zod";
+import { officialGuide } from "../skills/official-skill.js";
+import { roleModuleMaterialKey } from "../application/transfer/role-module-import-format.js";
 import { globalWrite, roleWrite } from "./write-guard.js";
 import {
   GLOBAL_CONFIG_WRITES,
@@ -253,6 +255,26 @@ export function registerApiRoutes(
   registerRoleActivityRoutes(router, activity);
   registerRoleTransferWorkspaceRoutes(router, services);
   registerExtensionImportRoutes(router, services.resources);
+  router.add("GET", "/v1/builtin-skills/nowadays", () => ({ status: 200, body: officialGuide() }));
+  router.add("GET", "/v1/builtin-skills/nowadays/works", () => ({
+    status: 200, body: { works: services.roleTransfer.listPublications() },
+  }));
+  const publication = z.strictObject({
+    roleId: z.string().uuid(), revision: z.number().int().positive(),
+    id: roleModuleMaterialKey, digest: z.string().regex(/^[0-9a-f]{64}$/),
+  });
+  router.add("POST", "/v1/builtin-skills/nowadays/works/read", async ({ request }) => {
+    const body = parseBody(publication.extend({ file: z.string().min(1).max(260) }), await readJsonBody(request));
+    return { status: 200, body: services.roleTransfer.readPublication(body) };
+  });
+  router.add("POST", "/v1/builtin-skills/nowadays/works/export", async ({ request }) => {
+    const body = parseBody(publication.extend({ destination: z.string().trim().min(1) }), await readJsonBody(request));
+    return { status: 200, body: services.roleTransfer.exportPublication(body) };
+  });
+  router.add("POST", "/v1/builtin-skills/nowadays/export", async ({ request }) => {
+    const body = parseBody(z.strictObject({ destination: z.string().trim().min(1) }), await readJsonBody(request));
+    return { status: 200, body: services.roleTransfer.exportSystemSkill(body.destination) };
+  });
   router.add("GET", "/v1/extension-events", ({ request, response }) => {
     const header = request.headers["last-event-id"];
     let after: Record<string, number> | undefined;

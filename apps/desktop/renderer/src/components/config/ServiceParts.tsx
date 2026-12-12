@@ -9,6 +9,7 @@ import { useSheet } from './sheet/sheet-context';
 import { useWrite } from './write-runner';
 import { ARIA, T8, T13, T16, T17, T29, T31, T32, T35, T35_RETRY, T36 } from './config-texts';
 import { FORM_INVALID_HINT } from './MediaSheet';
+import { OfficialSkillGuide } from './OfficialSkillGuide';
 
 export type ServiceKind = 'model' | 'voice' | 'image' | 'mcp' | 'skill';
 export const SERVICE_NAMES: Record<ServiceKind, string> = { model: '模型服务', voice: '语音服务', image: '生图服务', mcp: 'MCP', skill: 'Skill' };
@@ -49,6 +50,7 @@ export function ServiceIndex({ kind, entries, selected, loading, onSelect, onAdd
         <StatusDot status={entry.status[0]} label={entry.status[1]} bare/>
         <span className="config-index-sub" title={entry.subtitle}>{entry.subtitle}</span>
       </ControlButton>)}
+      {kind === 'skill' && <OfficialSkillGuide/>}
       <ControlButton className="config-index-new" {...(kind === 'skill' && fileDropProps((files, target) => onAdd(target, files)))}
         title={kind === 'skill' ? '选择或拖入 SKILL.md、技能文件夹' : undefined} onClick={event => onAdd(event.currentTarget)}>＋ {serviceAction('添加', kind)}</ControlButton>
     </>}

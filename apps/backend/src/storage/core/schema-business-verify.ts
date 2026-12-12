@@ -1,6 +1,11 @@
 import type { RequiredColumns, RequiredIndex } from "./schema-verify.js";
 
 export const BUSINESS_COLUMNS: readonly RequiredColumns[] = [
+  { table: "material_revisions", columns: ["project_id", "revision", "plan_json", "files_json", "release_digest", "execution_id", "created_at", "review_json"] },
+  { table: "material_sources", columns: ["digest", "content"] },
+  { table: "material_deliveries", columns: ["attachment_id", "project_id", "revision"] },
+  { table: "material_previews", columns: ["preview_id", "project_id", "revision", "window_id", "execution_id", "target_role_id", "summary", "result_json"] },
+  { table: "material_applications", columns: ["preview_id", "applied_at"] },
   { table: "engineering_jobs", columns: ["job_id","role_id","task_id","window_id","origin","ext_id","title","work_dir","status","summary","started_at","finished_at","model_resource_id","model_name"] },
   { table: "engineering_wakes", columns: ["wake_id","job_id","execution_id"] },
   { table: "role_exchange_sessions", columns: ["sessionId", "initiatorRoleId", "targetRoleId", "initiatorName", "targetName", "topic", "status", "maxTurns", "turnCount", "startedAt", "endedAt", "reason", "mirrorPending"] },

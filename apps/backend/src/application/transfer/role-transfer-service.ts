@@ -1,4 +1,7 @@
 import path from "node:path";
+import { exportOfficialSkill } from "../../skills/official-skill.js";
+import { exportFiles } from "../../skills/export-files.js";
+import { MaterialStore } from "../../skills/material-store.js";
 import type { BackendConfig } from "../../bootstrap/config.js";
 import { AppError } from "../../domain/errors.js";
 import type { AppStore } from "../../storage/core/app-store.js";
@@ -13,6 +16,7 @@ import { readRoleTransferPackageAsync, MAX_ROLE_TRANSFER_PACKAGE_BYTES,
 import { checkTransferRoleDirectory } from "./role-transfer-publication.js";
 import {
   applyRoleTransferPackageWithStore,
+  assertRoleTransferDestinationOutsideManagedDirs,
   assertRoleTransferPackagePath,
   exportRoleTransferWithStore,
   preflightRoleTransferPackageWithStore,
@@ -122,6 +126,58 @@ export class RoleTransferHttpService {
 
   confirmModuleImport(previewId: string) {
     return this.enqueue(() => this.moduleImporter.confirm(previewId));
+  }
+
+  committedPublication(previewId: string, targetRoleId: string | null) {
+    if (!targetRoleId) {
+      const roleId = this.deps.appStore.getMeta("material.created." + previewId);
+      return roleId ? { roleId, created: true } : null;
+    }
+    return this.deps.roleAccess.withStore(targetRoleId, ({ business }) =>
+      business.db.prepare("SELECT 1 FROM material_applications WHERE preview_id=?").get(previewId)
+        ? { roleId: targetRoleId, created: false } : null);
+  }
+
+  confirmPublication(previewId: string, targetRoleId: string | null, dispatch: () => void) {
+    return this.enqueue(() => {
+      const committed = this.committedPublication(previewId, targetRoleId);
+      return committed ? Promise.resolve(committed) : this.moduleImporter.confirm(previewId, dispatch);
+    });
+  }
+
+  exportSystemSkill(destination: string) {
+    return exportOfficialSkill(destination, target => assertRoleTransferDestinationOutsideManagedDirs(this.deps.config, target));
+  }
+
+  listPublications() {
+    const { appStore, roleAccess } = this.deps;
+    return appStore.listRoleIndexes().filter(r => r.initStatus === "ready").flatMap(({ roleId }) =>
+      roleAccess.withStore(roleId, ({ business }) => {
+        const author = business.getRole(roleId).displayName;
+        return new MaterialStore(business.db, "").releases().map(work => ({ ...work, roleId, author }));
+      }));
+  }
+
+  private publication(input: { roleId: string; id: string; revision: number; digest: string }) {
+    return this.deps.roleAccess.withStore(input.roleId, ({ business }) => {
+      const work = new MaterialStore(business.db, "").compile(input.id, input.revision, "published");
+      if (work.digest !== input.digest) throw new AppError(409, "MATERIAL_REVISION_CONFLICT", "请重新选择作品");
+      return work;
+    });
+  }
+
+  readPublication(input: { roleId: string; id: string; revision: number; digest: string; file: string }) {
+    const work = this.publication(input);
+    if (input.file === "nowadays-files/card/card.json" && work.card) return { card: work.card };
+    const content = work.files.get(input.file);
+    if (content === undefined) throw new AppError(404, "MATERIAL_NOT_FOUND", "此版作品中没有该文件");
+    return { content };
+  }
+
+  exportPublication(input: { roleId: string; id: string; revision: number; digest: string; destination: string }) {
+    const work = this.publication(input);
+    return exportFiles(input.destination, work.project.id + "-r" + work.project.revision, work.files,
+      target => assertRoleTransferDestinationOutsideManagedDirs(this.deps.config, target));
   }
 
   exportModuleCatalog(roleId: string) {

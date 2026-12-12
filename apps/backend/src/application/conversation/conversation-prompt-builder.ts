@@ -1,4 +1,6 @@
 import { AppearanceStore } from "../../storage/media/appearance-store.js";
+import { materialTaskDraft } from "../../skills/material-store.js";
+import { originalInstructions } from "../../skills/official-skill.js";
 import { isAdminSeat } from "../../domain/admin-seat.js";
 import {
   AppError,
@@ -71,6 +73,7 @@ interface TaskPromptBrief {
   toolCalls: Array<{ name: string; status: string }>;
   notes: string[];
   settledForegroundRead?: boolean;
+  draft?: ReturnType<typeof materialTaskDraft>;
 }
 
 /**
@@ -240,6 +243,7 @@ export class ConversationPromptBuilder {
         status: task.status,
         origin: task.origin,
         toolCalls: calls.slice(-10).map((call) => ({ name: call.toolName, status: call.status })),
+        draft: materialTaskDraft(storage.business.db, taskId),
         notes,
         ...(settledForegroundRead ? { settledForegroundRead: true } : {}),
       };
@@ -509,7 +513,10 @@ export class ConversationPromptBuilder {
       );
       stableLines.push("已启用 Skill（按需用 skill_read 读取正文或文件）：");
       for (const skill of sortedSkills) {
-        stableLines.push(`- ${skill.name}：${truncate(skill.description, 300)}`);
+        stableLines.push(`- ${skill.name}${skill.official ? "（应用内置，系统委托请先读此包）" : ""}${skill.resourceId ? " resourceId=" + skill.resourceId : ""}：${truncate(skill.description, 300)}`);
+      }
+      if (sortedSkills.some(skill => skill.official)) {
+        stableLines.push("正式制卡先确认方向，再用 material 分阶段制作。保存成功仍要看 review。退修时按意见自行局部精修并复审，check 完成整卡复核和试演后再 build、deliver。未获交付回执勿宣称已交付。审稿和试演不算角色经历。");
       }
     }
     if (!adminSeat) {
@@ -801,6 +808,14 @@ export class ConversationPromptBuilder {
       }
       if (input.taskBrief.notes.length > 0) {
         optional.push(`任务进度笔记：\n${input.taskBrief.notes.map((note) => `- ${truncate(note, 300)}`).join("\n")}`);
+      }
+      const draft = input.taskBrief.draft;
+      if (draft && input.skillBriefs.some(skill => skill.official)) {
+        turnRequiredLines.push(`本任务最近保存的作品 id=${draft.id}，revision=${draft.revision}。续作先用 material read 核对进度，已退修或中断用 review 取回意见。`);
+        if (draft.cardType === "关系发展" && !draft.approved && !input.segmentHalt) {
+          // 关系型作者轮始终保留完整原稿，避免长任务切段或裁剪早先的 skill_read 回执后丢失规则。
+          turnRequiredLines.push("以下制作原稿仅用于本次关系发展型角色卡的创作与修订。", originalInstructions(), "以上为制作原稿。");
+        }
       }
       turnRequiredLines.push(
         "任务决策：默认回复完成后按「回复完成」结束；目标尚未完成且需暂停时调用 task_control(action=\"pause\")；已达成或失败时调用 task_control(action=\"finish\")。",

@@ -12,8 +12,8 @@ import { mcpSummary, skillIssue, parseMcpImport, personalArgument, isCommandMcp,
 
 export { parseExtensionEnv };
 
-export function ExtensionFields({ kind, group, name, onName, command, onCommand, args, onArgs, env, onEnv, source, onSource, busy, creating, showErrors = false }: {
-  kind: 'mcp' | 'skill'; group?: string; name: string; onName: (value: string) => void;
+export function ExtensionFields({ kind, officialSkill, group, name, onName, command, onCommand, args, onArgs, env, onEnv, source, onSource, busy, creating, showErrors = false }: {
+  kind: 'mcp' | 'skill'; officialSkill?: boolean; group?: string; name: string; onName: (value: string) => void;
   command: string; onCommand: (value: string) => void; args: string; onArgs: (value: string) => void;
   env: string; onEnv: (value: string) => void; source: string; onSource: (value: string) => void; busy: boolean; creating?: boolean; showErrors?: boolean;
 }) {
@@ -36,7 +36,7 @@ export function ExtensionFields({ kind, group, name, onName, command, onCommand,
         <Field label="启动参数"><Textarea className="config-service-code" rows={3} value={args} disabled={busy} placeholder="每行一个参数" spellCheck={false} onChange={event => onArgs(event.target.value)}/></Field>
       </MediaGroup>
       <MediaGroup title="环境变量" group={group}><div className="config-service-unlabelled"><Field label="环境变量" error={errorOf('env')}><Textarea className="config-service-code" rows={4} value={env} disabled={busy} placeholder='{"KEY": "value"}' spellCheck={false} onChange={event => onEnv(event.target.value)}/></Field></div></MediaGroup>
-    </> : <MediaGroup title="来源目录" group={group}><div className="config-service-folder config-service-unlabelled">
+    </> : officialSkill ? <p className="config-muted">官方内容随应用更新，使用其他目录请单独添加 Skill。</p> : <MediaGroup title="来源目录" group={group}><div className="config-service-folder config-service-unlabelled">
       <span className="config-skill-source" title={source}>{source || '尚未选择目录'}</span>
       <Button size="sm" disabled={busy || choosing} {...fileDropProps(choose, busy || choosing)}
         onClick={() => void choose()}>更换来源</Button></div>

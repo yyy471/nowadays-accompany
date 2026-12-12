@@ -483,7 +483,7 @@ interface ParsedMarkdownFrontmatter {
   body: string;
 }
 
-function parseSimpleFrontmatter(text: string): ParsedMarkdownFrontmatter {
+export function parseSimpleFrontmatter(text: string): ParsedMarkdownFrontmatter {
   const match = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(text);
   if (!match) return { body: text };
   const yaml = match[1]!;
@@ -587,6 +587,8 @@ function normalizeH2Label(title: string): string {
     .trim();
 }
 
+const FULL_TRIGGER_LABEL = "阶段升级触发器（显式可判定的原子事件）";
+
 const STAGE_TRIGGER_LINE_REGEX =
   /^(\s*)[-*]?\s*(?:\*\*【(?:阶段升级触发器|阶段转换(?:触发条件)?|流转触发)】\*\*|【(?:阶段升级触发器|阶段转换(?:触发条件)?|流转触发)】)[：:]\s*(.*)$/u;
 
@@ -609,7 +611,9 @@ function extractStageTriggers(content: string): { cleanedContent: string; trigge
   let fromHeading = false;
 
   for (const line of lines) {
-    const lineTrigger = STAGE_TRIGGER_LINE_REGEX.exec(line);
+    // 只在识别标题时兼容作者的全称，正文和台词仍使用原文。
+    const label = line.replace(FULL_TRIGGER_LABEL, "阶段升级触发器");
+    const lineTrigger = STAGE_TRIGGER_LINE_REGEX.exec(label);
     if (lineTrigger) {
       captureIndent = lineTrigger[1]!.length;
       fromHeading = false;
@@ -618,7 +622,7 @@ function extractStageTriggers(content: string): { cleanedContent: string; trigge
       }
       continue;
     }
-    if (STAGE_TRIGGER_HEADING_REGEX.test(line)) {
+    if (STAGE_TRIGGER_HEADING_REGEX.test(label)) {
       captureIndent = 0;
       fromHeading = true;
       continue;
@@ -848,7 +852,7 @@ function inferCharacterAndStageMeta(
   return { charName, stageTitle, order: finalOrder, stageId };
 }
 
-function parseMarkdownUnits(
+export function parseMarkdownUnits(
   units: Array<{ fileName: string; text: string }>,
   forStageAppend: boolean,
 ): RoleCardParsePreview {
@@ -1030,6 +1034,16 @@ function parseMarkdownUnits(
   // 解析默认线性 transitions 与终局 terminalNote
   for (let i = 0; i < drafts.length; i += 1) {
     const d = drafts[i]!;
+    if (d.fm.transitions !== undefined && d.fm.body.includes(FULL_TRIGGER_LABEL) && d.triggerText) {
+      // 只有内容一致时才允许合并两个来源，避免文件头悄悄覆盖作者的规则。
+      const expected = d.fm.transitions.map(rule => rule.trigger).join("\n");
+      if (!expected && declaresCurrentStageTerminal(d.triggerText)) {
+        d.stage.terminalNote = d.triggerText;
+      } else if (expected !== d.triggerText) {
+        throw new AppError(400, "STAGE_TRIGGER_MISMATCH",
+          d.rawFileName + " 的阶段触发器与文件头不一致", { stageId: d.stage.stageId, expected, actual: d.triggerText });
+      }
+    }
     if (d.fm.transitions !== undefined) continue;
     const trig = d.triggerText;
     if (!trig) continue;
