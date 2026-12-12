@@ -682,11 +682,12 @@ async function runAutonomy(
           "limit",
           "unlimited",
         ]);
+        const dailyLimit = integerOption(options, "limit", "--limit");
         return client.request(
           "PUT",
           `/v1/roles/${encodeURIComponent(required(options, "role"))}/autonomy/budget`,
           {
-            dailyLimit: integerOption(options, "limit", "--limit") ?? 200,
+            ...(dailyLimit === undefined ? {} : { dailyLimit }),
             unlimited: booleanOption(options, "unlimited", false),
           },
         );

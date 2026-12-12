@@ -134,8 +134,9 @@ export interface ResourceServiceOptions {
   now?: () => Date;
   /** 读取角色活动状态；用于影响范围与维护前暂停。 */
   activityOf?: (roleId: string) => { state: string; running: boolean };
+  isRoleDeleting?: (roleId: string) => boolean;
   /** 暂停实际依赖目标的角色并等待后端确认停止（278 §2）。 */
-  pauseRoles?: (roleIds: readonly string[]) => Promise<{ pausedRoleIds: string[] }>;
+  pauseRoles?: (roleIds: readonly string[], owner?: symbol) => Promise<{ pausedRoleIds: string[] }>;
   /** 维护结束或绑定变化后唤醒原待处理工作（R02）。 */
   wakePendingWork?: (roleId?: string) => void;
   /** 目标服务上仍在途的后台调用角色；维护等待要覆盖已停止角色（283 §6 R01）。 */
@@ -159,7 +160,8 @@ export class ResourceService {
   private readonly bindings: ModelBindingResolver;
   private readonly now: () => Date;
   private readonly activityOf: (roleId: string) => { state: string; running: boolean };
-  readonly pauseRoles: ((roleIds: readonly string[]) => Promise<{ pausedRoleIds: string[] }>) | null;
+  private readonly isRoleDeleting: (roleId: string) => boolean;
+  readonly pauseRoles: ((roleIds: readonly string[], owner?: symbol) => Promise<{ pausedRoleIds: string[] }>) | null;
   /** 正在维护的资源：相关绑定变更、恢复活动与调用领取需要等待。 */
   private readonly maintenanceResources = new Set<string>();
   /** 等待维护结束的后台调用（标注、过场图规划）；结束后统一唤醒（278 §2.1）。 */
@@ -188,6 +190,7 @@ export class ResourceService {
     this.bindings = options.bindings;
     this.now = options.now ?? (() => new Date());
     this.activityOf = options.activityOf ?? (() => ({ state: "stopped", running: false }));
+    this.isRoleDeleting = options.isRoleDeleting ?? (() => false);
     this.pauseRoles = options.pauseRoles ?? null;
     this.wakePendingWork = options.wakePendingWork ?? (() => undefined);
     this.externalInflightRoleIds = options.externalInflightRoleIds ?? (() => []);
@@ -574,6 +577,10 @@ export class ResourceService {
     roleId: string,
     resourceId: string,
   ): { admitted: boolean; release: () => void } {
+    // 删除没有服务维护结束事件，不能让调用方按维护拒绝立即循环重试。
+    if (this.isRoleDeleting(roleId)) {
+      throw new AppError(409, "ROLE_BUSY", "角色正在删除，无法发起模型调用", { roleId });
+    }
     if (this.maintenanceResources.has(resourceId)) {
       return { admitted: false, release: () => undefined };
     }

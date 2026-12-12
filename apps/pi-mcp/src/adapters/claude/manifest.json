@@ -1,0 +1,15 @@
+{
+  "id": "claude",
+  "displayName": "Claude Code CLI",
+  "driver": "cli",
+  "modelProtocols": [
+    "anthropic-messages"
+  ],
+  "command": "claude",
+  "nativeResume": true,
+  "entry": "index.mjs",
+  "npmPackage": "@anthropic-ai/claude-code",
+  "windowsBins": [
+    "bin/claude.exe"
+  ]
+}

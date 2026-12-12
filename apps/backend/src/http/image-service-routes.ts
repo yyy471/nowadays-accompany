@@ -137,7 +137,7 @@ export function registerImageServiceRoutes(
       );
       return {
         status: 200,
-        body: services.sceneImageSettings.save(params.roleId ?? "", body, baseOutfitPrompts),
+        body: services.sceneImageSettings.patch(params.roleId ?? "", body, baseOutfitPrompts),
       };
     },
   );

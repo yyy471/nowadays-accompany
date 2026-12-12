@@ -16,9 +16,9 @@ async function run() {
     pathToFileURL(path.join(backendDir, 'tests/fixtures/engineering-pool.ts')).href, __filename);
   const stop = {type:'completed', stopReason:'stop'};
   const say = text => [{type:'text_delta', text}, stop];
-  const start = (id, prompt) => ({type:'tool_call', callId:id, name:'pi_task_start', arguments:{extId:id, prompt}});
+  const start = (id, prompt) => ({type:'tool_call', callId:id, name:'engineering_task_start', arguments:{extId:id, prompt}});
   const model = new ScriptedChatModel([say('等候委托'), [start('alpha','编写目录'), start('beta','复核索引'), stop],
-    say('已分派两项工程'), say('目录已取消'), say('索引已经交付')]);
+    say('已分派两项工程'), say('目录已取消，索引已经交付')]);
   const f = createFixtureWithModel(model, {disablePresetAssistant:false, presetAssetsDir:path.join(backendDir,'tests/fixtures')});
   const upstream = http.createServer();
   const replies = new Set();
@@ -63,7 +63,7 @@ async function run() {
       const rows = "document.querySelectorAll('.engineering-row')";
       try { await wait(rows+'.length===2','两张进度胶囊'); }
       catch (error) {
-        console.error({jobs:app.services.pi.running(), tasks:app.conversation.listTasks(roleId).map(t=>[t.goal,t.status,t.endReason]),
+        console.error({jobs:app.services.managedEngineering.running(), tasks:app.conversation.listTasks(roleId).map(t=>[t.goal,t.status,t.endReason]),
           requests:model.requests.map(r=>r.messages.at(-1)?.content?.slice(0,120)), view:await ev('document.body.innerText.slice(-900)')});
         throw error;
       }
@@ -73,7 +73,10 @@ async function run() {
       await wait("document.querySelector('.studio-shell').dataset.page==='home' && "+rows+'.length===2','跨页进度');
       await dock('对话');
       await choose('夏澄');
-      await wait("document.body.innerText.includes('已分派两项工程')",'原窗已显示分派');
+      await wait("document.body.innerText.includes('等收到全部回执')",'原窗已显示等待全部工程的通知');
+      const parent = () => app.conversation.listTasks(roleId).find(t=>t.goal.includes('编写目录'));
+      assert.equal(parent()?.waitReason,'AWAITING_ENGINEERING_JOB');
+      const beforeResume = model.requests.length;
       await until(()=>replies.size===2,'两个真实 Pi worker 正在等待离线模型');
       const list = await (await fetch(base+'/v1/engineering/jobs')).json();
       assert.deepEqual(list.items.map(item=>item.extId).sort(),['alpha','beta']);
@@ -99,15 +102,19 @@ async function run() {
       assert.ok(await ev("document.querySelector('.studio-floating-column').offsetHeight<=192"));
       await hit('[aria-label="取消工程 alpha"]');
       await wait(rows+".length===1 && document.querySelector('.engineering-row strong').textContent==='复核索引'",'仅取消选中工程');
-      await wait("document.body.innerText.includes('目录已取消')",'角色接到单项取消回执');
-      assert.equal(app.services.pi.running()[0].extId,'beta');
+      assert.equal(parent()?.waitReason,'AWAITING_ENGINEERING_JOB');
+      assert.equal(model.requests.length,beforeResume,'尚有工程运行时不单独唤醒');
+      assert.equal(app.services.managedEngineering.running()[0].extId,'beta');
       for (const res of replies) {
         res.writeHead(200,{'Content-Type':'text/event-stream'});
         res.end('data: '+JSON.stringify({id:'demo',model:'offline',choices:[{index:0,delta:{role:'assistant',content:'索引复核通过'},finish_reason:'stop'}]})+'\n\ndata: [DONE]\n\n');
       }
-      await wait(rows+".length===0 && document.body.innerText.includes('索引已经交付')",'自动回原窗交付并撤下胶囊');
+      await wait(rows+".length===0 && document.body.innerText.includes('目录已取消，索引已经交付')",'合并回执后自动回原窗交付并撤下胶囊');
+      assert.equal(model.requests.length,beforeResume+1,'同一批工程只唤醒一次');
+      const receipt = JSON.stringify(model.requests.at(-1).messages);
+      for (const job of list.items) assert.ok(receipt.includes(job.jobId), '合并回执包含 ' + job.extId);
       assert.equal(app.services.messages.list(roleId,windowId,null,30).items.filter(m=>m.sender==='user').length,1);
-      assert.equal(app.conversation.listTasks(roleId).find(t=>t.goal.includes('编写目录')).status,'completed');
+      assert.equal(parent().status,'completed');
     });
   } finally {
     await f.close();

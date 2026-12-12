@@ -45,17 +45,17 @@
 
 | 路径 | 职责与版本 | 关键约束 |
 | --- | --- | --- |
-| `<app-root>/data/app.sqlite` | 全局索引库（V15） | `engineering_settings` 单行存储调度模式和有序成员，默认优先级与空列表。总开关复用内置 Pi 资源的 enabled。存角色索引、活动状态、预置身份、资源与加密凭据、内置资源首次绑定进度（`builtin_resource_seeds` 记录待写入的资源 ID，角色分库写入后清空该字段并保留播种记录）、删除队列、单角色迁移的基线／选择记录／发布日志，以及全局持久 Token 用量台账（`token_usage_records`、`token_usage_meta`，含本机历史一次性回填；删除角色或模型服务保留名称快照，不随单角色迁移导入外部历史，`DL-183`） |
+| `<app-root>/data/app.sqlite` | 全局索引库（V21） | `engineering_settings` 单行存储调度模式、有序成员、默认执行器和配置修订号，默认优先级与空列表。`engineering_executors` 记录本机执行器启停、程序路径及允许成员。总开关复用内置工程资源的 enabled。存角色索引、活动状态、预置身份、资源与加密凭据、内置资源首次绑定进度（`builtin_resource_seeds` 记录待写入的资源 ID，角色分库写入后清空该字段并保留播种记录）、删除队列、单角色迁移的基线／选择记录／发布日志，以及全局持久 Token 用量台账（`token_usage_records`、`token_usage_meta`，含本机历史一次性回填；删除角色或模型服务保留名称快照，不随单角色迁移导入外部历史，`DL-183`） |
 | `<app-root>/secrets/master.key` | 本地主密钥盒（AES-256-GCM `v1`） | [secret-cipher.ts](../../apps/backend/src/security/secret-cipher.ts#L20-L100) `0o700` 目录／`0o600` 密钥文件，竞争写使用 `flag: "wx"` |
-| `.../roles/<roleId>/business.sqlite` | 角色业务库（V48） | 保存身份与首次启用资格、窗口消息、任务、执行与计量、记忆证据、自主安排、外观与媒体、普通角色对话批次及消息归属。阶段候选与入场标识见 V47，工具的作用类型、触发原话与明确次数见 V48。检索派生缓存、滚动摘要状态和网页原文送达区间分别由 `memory_search_embeddings`、`window_context_states`、`web_reading_deliveries` 保存。 |
+| `.../roles/<roleId>/business.sqlite` | 角色业务库（V56） | 保存身份与首次启用资格、窗口消息、任务、执行与计量、记忆证据、自主安排、外观与媒体、普通角色对话批次及消息归属。阶段候选与入场标识见 V47，工具的作用类型、触发原话与明确次数见 V48。检索派生缓存、滚动摘要状态和网页原文送达区间分别由 `memory_search_embeddings`、`window_context_states`、`web_reading_deliveries` 保存。 |
 | `.../roles/<roleId>/execution.sqlite` | 节点检查点库（`EXECUTION_SCHEMA_VERSION = 2`） | `execution_checkpoints` 按执行编号与步号保存完整状态、下一节点与保存时间 |
 | `.../roles/<roleId>/workspace/` | 角色独立工作空间 | 本地 MCP 根目录；日记落盘 `diaries/YYYY-MM-DD/<diaryId>.md`；外观／语音／过场图分置同级 `appearance/`、`voice/`、`scene-images/` |
 
 - **统一 PRAGMA 与强校验**（[schema-verify.ts](../../apps/backend/src/storage/core/schema-verify.ts) · [schema-business-verify.ts](../../apps/backend/src/storage/core/schema-business-verify.ts)）：全部连接强制开启 `journal_mode = WAL`、`foreign_keys = ON`、`busy_timeout = 5000`。打开时在同一事务内校验 `user_version`、必需表、索引（含部分索引 `WHERE`）、必需列以及 `memory_search_fts`（FTS5 `trigram`），缺任一项直接 fail-closed；跨库变更通过 [transaction-group.ts](../../apps/backend/src/storage/core/transaction-group.ts#L14-L45) 的 `runWithDecisionCommit` 由 `app.sqlite` 先提交，从库失败留待读侧过滤或启动清理。
 
-**工程终态与续行（DL-195）**。角色业务库 V31 的 `engineering_jobs` 在登记时记录 `model_resource_id`、`model_name`，既有记录与旧迁移包允许两列为空。工程链凭这些字段取得模型续用权和资源删除保护，`engineering_wakes` 保存唯一的 `pi:<jobId>`。宿主只接受拥有该 job 的 stdio 连接发来的终态，事务内同时更新 running 记录、摘要和 wake。终态包括 completed、failed、cancelled、timed_out 和 interrupted_unknown。租约的 HTTP release 同时关闭模型和共享工具的后续请求。已派发的共享工具继续结算到原角色库的 tool_calls 与 tool_results；最后一项结算后按父任务状态释放续用关系。启动时将未核实的 running 工程结算为 interrupted_unknown，保留原草稿供核查。
+**工程终态与续行（DL-195、DL-258）**　`engineering_jobs` 登记模型服务和型号，历史记录允许为空。V56 增加执行器、版本、派工键与摘要、来源轮次、用途、审查轮、续接方式、授权选项、验收项、输入输出摘要和测试状态。旧工程按 Pi 解释。跨机迁移只携带可移交的工程事实，移除本机工作路径、派工授权和私有会话。工程链凭这些字段取得模型续用权和资源删除保护，`engineering_wakes` 保存唯一的 `pi:<jobId>`。宿主核对专属 stdio 连接、工程号与本轮随机值后接收终态，事务内同时更新 running 记录、摘要和 wake。终态包括 completed、failed、cancelled、timed_out 和 interrupted_unknown。宿主按轮撤销模型与工具两个不同的令牌，同时关闭后续请求。已派发的共享工具继续结算到原角色库的 tool_calls 与 tool_results；最后一项结算后按父任务状态释放续用关系。启动时将未核实的 running 工程结算为 interrupted_unknown，保留原草稿供核查。
 
-主角色交出工程后的首轮回复与父任务的 `AWAITING_ENGINEERING_JOB` 等待态一起提交。调度器先处理用户消息，再为仍在工程等待态的父任务创建续行执行，同事务领取该任务已到达的回执。尚有工程运行时可继续等待。角色停机保留回执，恢复后按相同优先级领取。已显式结束或取消的父任务只归档结果。用户委派沿原任务、原对话窗口和 user_chat 计量交付；自主委派沿自主窗口、额度与活动记录处理，由角色通过 autonomy_share 决定是否分享。
+主角色交出工程后的首轮回复与父任务的 `AWAITING_ENGINEERING_JOB` 等待态一起提交。调度器先处理用户消息，再为仍在工程等待态的父任务创建续行执行，同一父任务下所有待决工程均结束后，在同一事务领取该批回执并唤醒一次。角色停机保留回执，恢复后按相同优先级领取。已显式结束或取消的父任务只归档结果。用户委派沿原任务、原对话窗口和 user_chat 计量交付；自主委派沿自主窗口、额度与活动记录处理，由角色通过 autonomy_share 决定是否分享。
 
 ### 2.2 核心 HTTP API 与 CLI 约定
 
@@ -96,6 +96,10 @@
 
 ### 3.2 Agent 节点执行、慢工具转后台与任务链决策（`GAP-01`～`GAP-03`、`GAP-05`）
 
+按 DL-256、DL-257，直聊、自主活动和群聊使用同一套[任务生命周期](../../apps/backend/src/application/conversation/task-lifecycle.ts)。[单段执行器](../../apps/backend/src/application/conversation/turn-engine.ts)接受模型、工具、检查点和打断能力，默认运行自研节点循环。工程交办挂在原任务下。暂停、尚未收齐的工程回执、未通过的验收与未交付的签审正文会阻止正常完成。群聊保留原房间、发言和版本，原发言已作废时暂停，禁止改投私聊。
+
+角色业务库 v55 持久化 `task_plans` 和 `task_step_attempts`。一条委托至多登记一份计划，步骤按顺序用同一任务的实际回执或隔离评审验收。原调用状态未知时先核查原回执。外部工具的参数不混入内部步骤编号。计划正文交付从已通过的最后一次候选快照直接提交。迁移时源机的签审和正文不可作为目标机的交付凭据。[实际调用格式与恢复说明](../archive/09-role-runtime-and-transfer/agent-task-orchestration.md#9-实施接口与验证)
+
 直接对话按 DL-241 由角色判断何时接话、查自己的经历、回看原话或检索已知世界书。按消息编号回读时，可同时查看同一窗口的邻近发言和可能相关的更正，并核对说话人、渠道和先后。双方为本次事务约好动作且时机已到时，角色可以通过绑定能力直接执行。意图有疑时向用户问清。操作记录关联原消息、执行及真实结果。重新生成已结算的直接回复时沿用原回执。结果未知时可用同一任务内随后成功的只读回执核查，通过稳定的调用编号或唯一匹配的引用补录。补录保留原状态、原操作与核查回执的关联，阶段复核据此读取实际结果。[开发与验收](../archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#128-主动查阅履约与桌面验收2026-12-09)
 
 在直接对话中，角色主动使用 `memory_query` 或 `history_lookup` 核对一件事时，同一次查阅可以同时提供原话、后续更正和有关的已知世界书条目。每段原话标明发言人、现场或短信渠道、时间以及可回查的消息编号。世界书按角色的知情范围和本轮剩余额度投递。资料有歧义或缺页时，角色可以继续下钻或向用户问清。[只读查证合并](../archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#1211-只读查证合并)
@@ -131,6 +135,8 @@ Skill 包目录与可写工作空间须位于互不包含的目录中。两者�
 - **日记文件、追加／重写与主观分离（`GAP-06`、`DL-225`）**：日记写入工作空间 Markdown 文件，`diary_write` 与 `PATCH /v1/roles/:roleId/diaries/:diaryId` 支持新建以及对已有日记进行追加（`append`）或重写（`rewrite`）并合并 `eventIds`，读取 `getDiary`／Agent 工具 `memory_diary`（经 `getDiarySegment` 按 Unicode 码点切片，默认 `4000`、上限 `20_000` 字符）时比对 SHA-256，外部修改实时回写快照与检索索引。角色 `state_update` 仅在决策提交同一事务内浅合并更新（乐观锁），后台整理不可直接改动当前状态；纠错仅改事件／摘要并写 `memory_revisions`。
 
 ### 3.4 自主活动调度与统一额度预算（`186`＋`190`＋`DL-224`＋`DL-225`）
+
+HTTP、CLI 与主角色工具修改每日额度时遵循相同的[输入规则](../../apps/backend/src/domain/role-activity.ts)。只切换无限状态会保留原限额，关闭无限后恢复原限额。指定限额时应为 1 至 1000000 的整数，超界不得更改原值与开关。
 
 角色用 `autonomy_schedule` 自选未来时间。省略 `taskId` 会建立独立计划，显式带上当前任务编号可在到期后续做原任务。活动中转入后台的工具完成后，后续执行产生的主动分享归回当时的活动，主窗口消息与活动链接同时保存。首次思考选择安静结束时，系统保存私有活动记录。在既有安排之外，所有已启用且有模型与额度的角色支持三类克制反思唤醒：空闲防断链（无待执行安排且空闲 3～5 小时，本地 00:00～07:00 静默）、记忆整理后顺势思考（热聊整理完成后等待距最后直接对话静默满 10 分钟并合并同段长聊，24 小时静默整理可直接触发）以及每日 21:00～23:00 日终回顾（仅当天有互动且未写日记或末篇日记后有新互动、且静默满 10 分钟时触发）；自主反思的 Layer 4 自动注入今日日记状态与最近历史标题、今日事件（最多 8 条）及今日直接对话近期摘录（最近 50 条、上限 10,000 字）。
 

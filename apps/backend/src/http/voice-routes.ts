@@ -1,4 +1,5 @@
-import type { IncomingMessage, ServerResponse } from "node:http";
+import type { IncomingMessage } from "node:http";
+import { abortSignalFor } from "./request-signal.js";
 import { z } from "zod";
 import type { UploadedAudio } from "../domain/voice.js";
 import { saveVoiceSchema, voiceCandidateShape } from "../domain/role-settings-input.js";
@@ -228,16 +229,6 @@ export function registerVoiceRoutes(
   );
 }
 
-function abortSignalFor(
-  request: IncomingMessage,
-  response: ServerResponse,
-): AbortSignal {
-  const controller = new AbortController();
-  const abort = (): void => controller.abort();
-  request.once("aborted", abort);
-  response.once("close", abort);
-  return controller.signal;
-}
 
 async function readJsonOrMultipartVoice<T>(
   request: IncomingMessage,

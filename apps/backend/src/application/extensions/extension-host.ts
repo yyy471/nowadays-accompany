@@ -280,8 +280,8 @@ export class ExtensionHost {
     const {extId, manifest, files} = validated(upsertSchema, input);
     return this.publishVersion(extId, manifest, files);
   }
-  publishWork(extId: string, jobId?: string) {
-    const { manifest, files } = this.work.draft(validated(extIdSchema, extId), jobId);
+  publishWork(extId: string, jobId?: string, outputDigest?: string) {
+    const { manifest, files } = this.work.draft(validated(extIdSchema, extId), jobId, outputDigest);
     return this.publishVersion(extId, manifest, files);
   }
   private publishVersion(extId: string, manifest: Definition, files: Record<string, string | Buffer>) {

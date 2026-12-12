@@ -1,6 +1,18 @@
 // 对话只接受公开配置。凭据走本机设置页，服务端保留已保存的值。
 const protectedField = /^(?:secret|token|credential(?:Ref)?|api[-_]?key|authorization|pass(?:word|wd)|(?:access|auth|refresh)[-_]?token|private[-_]?key|headers|cookie|client[-_]?secret)$/iu;
 export function needsCredentialEntry(name: string, value: unknown): boolean {
+  // 分步委托中的配置目标也会写进任务与检查点，沿用管理工具的凭据入口。
+  if (name === "task_control" && value && typeof value === "object") {
+    const args = value as Record<string, unknown>;
+    if (Object.hasOwn(args, "secret")) return true;
+    if (args.action !== "plan") return false;
+    let plan = args;
+    if (typeof args.note === "string") {
+      try { plan = JSON.parse(args.note); } catch { return false; }
+    }
+    return Array.isArray(plan?.steps) && plan.steps.some(step =>
+      needsCredentialEntry("app_settings", [step?.target, step?.expected]));
+  }
   if (!["app_resource_create", "app_resource_update", "app_role_scene_image_set", "app_settings"].includes(name)) return false;
   function check(arg: unknown): boolean {
     if (typeof arg === "string")

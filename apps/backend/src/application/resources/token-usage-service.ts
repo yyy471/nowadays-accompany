@@ -100,6 +100,7 @@ export class TokenUsageService {
       const reported = hasReportedUsage(event.usage);
       this.store.upsertRecord({
         sourceCallId: event.sourceCallId,
+        ...(event.engineering && { engineering: event.engineering }),
         localDate,
         occurredAt,
         roleId: event.roleId,

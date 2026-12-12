@@ -9,6 +9,7 @@ import { MemoryStore } from "../memory/memory-store.js";
 import { backfillEvidence } from "../memory/evidence.js";
 import { restoreAutonomyShareLinks } from "../conversation/autonomy-store.js";
 import { TASK_REPLY_REQUESTS_SCHEMA_SQL } from "../conversation/task-reply-requests.js";
+import { TASK_PLAN_SCHEMA_SQL } from "../conversation/task-plans.js";
 import {
   retireLegacyWebPrefetchEvidence,
   WEB_READING_SCHEMA_SQL,
@@ -171,7 +172,7 @@ const BUSINESS_V50_SQL = `DROP INDEX idx_evidence_source;
 const BUSINESS_V30_SQL = `
 CREATE TABLE IF NOT EXISTS engineering_jobs (
   job_id TEXT PRIMARY KEY, role_id TEXT NOT NULL REFERENCES roles(role_id),
-  task_id TEXT NOT NULL REFERENCES tasks(task_id), window_id TEXT NOT NULL REFERENCES windows(window_id),
+  task_id TEXT NOT NULL REFERENCES tasks(task_id), window_id TEXT REFERENCES windows(window_id),
   origin TEXT NOT NULL CHECK(origin IN ('user','autonomous')), ext_id TEXT NOT NULL,
   title TEXT NOT NULL, work_dir TEXT NOT NULL, started_at TEXT NOT NULL, finished_at TEXT,
   status TEXT NOT NULL CHECK(status IN ('running','completed','failed','cancelled','timed_out','interrupted_unknown')),
@@ -187,6 +188,40 @@ const BUSINESS_V31_SQL = `
 ALTER TABLE engineering_jobs ADD COLUMN model_resource_id TEXT;
 ALTER TABLE engineering_jobs ADD COLUMN model_name TEXT;
 `;
+
+// 新库与旧库共享列声明。部分恢复库可能已经带有其中几列。
+const engineeringColumns = {
+  executor_id: "TEXT NOT NULL DEFAULT 'pi'", executor_version: "TEXT",
+  dispatch_key: "TEXT", dispatch_digest: "TEXT", parent_job_id: "TEXT", review_job_id: "TEXT",
+  purpose: "TEXT NOT NULL DEFAULT 'build' CHECK(purpose IN ('build','review','revise'))",
+  continuation_mode: "TEXT NOT NULL DEFAULT 'fresh' CHECK(continuation_mode IN ('fresh','artifact','native'))",
+  input_digest: "TEXT", output_digest: "TEXT",
+  verification: "TEXT NOT NULL DEFAULT 'not_run' CHECK(verification IN ('not_run','passed','failed','unknown'))",
+  acceptance_json: "TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(acceptance_json))",
+  binding_json: "TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(binding_json))",
+};
+const dispatchIndex = "CREATE UNIQUE INDEX IF NOT EXISTS engineering_dispatch ON engineering_jobs(role_id, dispatch_key) WHERE dispatch_key IS NOT NULL;";
+const BUSINESS_V56_SQL = Object.entries(engineeringColumns)
+  .map(([name, type]) => `ALTER TABLE engineering_jobs ADD COLUMN ${name} ${type};`).join("\n") + dispatchIndex;
+
+function migrateBusinessV55(db: Database.Database): void {
+  // 房间来源由任务的发起执行定位，不伪造私聊窗口。连同引用工程的待领取回执一起迁移。
+  if (db.prepare(`SELECT 1 FROM pragma_table_info('engineering_jobs') WHERE name='window_id' AND "notnull"=1`).get()) {
+    db.exec(`
+      ALTER TABLE engineering_jobs RENAME TO legacy_engineering_jobs;
+      ALTER TABLE engineering_wakes RENAME TO legacy_engineering_wakes;
+      DROP INDEX IF EXISTS engineering_jobs_task;
+      ${BUSINESS_V30_SQL}
+      ${BUSINESS_V31_SQL}
+      INSERT INTO engineering_jobs SELECT job_id,role_id,task_id,window_id,origin,ext_id,title,work_dir,
+        started_at,finished_at,status,summary,model_resource_id,model_name FROM legacy_engineering_jobs;
+      INSERT INTO engineering_wakes SELECT wake_id,job_id,execution_id FROM legacy_engineering_wakes;
+      DROP TABLE legacy_engineering_wakes;
+      DROP TABLE legacy_engineering_jobs;
+    `);
+  }
+  db.exec(TASK_PLAN_SCHEMA_SQL);
+}
 
 /**
  * V32：可选混合记忆检索的向量缓存（409 ARCH-03 / DL-51 方案 A）。
@@ -952,7 +987,7 @@ export function openBusinessDatabase(
   return openVersionedDatabase(
     dbPath,
     BUSINESS_SCHEMA_VERSION,
-    BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL + BUSINESS_V34_SQL + BUSINESS_V35_SQL + BUSINESS_V36_SQL + BUSINESS_V37_STREAM_SQL + BUSINESS_V38_SQL + BUSINESS_V39_SQL + BUSINESS_V40_SQL + BUSINESS_V41_SQL + BUSINESS_V42_SQL + BUSINESS_V43_SQL + BUSINESS_V44_SQL + BUSINESS_V45_SQL + BUSINESS_V46_SQL + BUSINESS_V47_SQL + BUSINESS_V48_SQL + BUSINESS_V49_SQL + BUSINESS_V50_SQL + BUSINESS_V51_SQL + BUSINESS_V52_SQL + BUSINESS_V53_SQL + BUSINESS_V54_SQL,
+    BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL + BUSINESS_V34_SQL + BUSINESS_V35_SQL + BUSINESS_V36_SQL + BUSINESS_V37_STREAM_SQL + BUSINESS_V38_SQL + BUSINESS_V39_SQL + BUSINESS_V40_SQL + BUSINESS_V41_SQL + BUSINESS_V42_SQL + BUSINESS_V43_SQL + BUSINESS_V44_SQL + BUSINESS_V45_SQL + BUSINESS_V46_SQL + BUSINESS_V47_SQL + BUSINESS_V48_SQL + BUSINESS_V49_SQL + BUSINESS_V50_SQL + BUSINESS_V51_SQL + BUSINESS_V52_SQL + BUSINESS_V53_SQL + BUSINESS_V54_SQL + TASK_PLAN_SCHEMA_SQL + BUSINESS_V56_SQL,
     {
       1: (db) => {
         db.exec(BUSINESS_V2_SQL);
@@ -1046,6 +1081,11 @@ export function openBusinessDatabase(
       53: (db) => {
         if (!db.prepare("SELECT 1 FROM pragma_table_info('material_revisions') WHERE name='review_json'").get())
           db.exec(BUSINESS_V54_SQL);
+      },
+      54: migrateBusinessV55,
+      55: db => {
+        for (const [name, type] of Object.entries(engineeringColumns)) addColumnIfMissing(db, "engineering_jobs", name, type);
+        db.exec(dispatchIndex);
       },
     },
     BUSINESS_TABLES,

@@ -129,8 +129,8 @@
 
 - **优先级**：P1 · **来源**：409 R6（`BUG-05` / `UX-03`） · **状态**：`[x]` 已修复（R4，2026-11-28）
 - **证据位置**：
-  - [apps/pi-mcp/src/worker.mjs](../../../apps/pi-mcp/src/worker.mjs#L132-L137) 与 [worker.mjs#L185-L194](../../../apps/pi-mcp/src/worker.mjs#L185-L194)
-  - [apps/pi-mcp/src/worker.mjs](../../../apps/pi-mcp/src/worker.mjs#L65)（`import(new URL("./utils/paths.js", import.meta.resolve("@earendil-works/pi-coding-agent")))`）
+  - 原 worker 的步骤记录与收尾现见[步骤记录器](../../../apps/pi-mcp/src/runner/steps.mjs)与[工作进程](../../../apps/pi-mcp/src/worker.mjs)
+  - 原 worker 第 65 行，路径处理现见[工作区工具](../../../apps/pi-mcp/src/workspace/tools.mjs)（`import(new URL("./utils/paths.js", import.meta.resolve("@earendil-works/pi-coding-agent")))`）
 - **根因分析**：
   1. 每次 `tool_execution_end` 都触发未串行化的 `void writeSteps()`，直接 `fs.writeFile(stepLogPath, ...)`，在任务结束 `finally` 块又再次并发 `await writeSteps()`。在 Windows NTFS 上高频连续工具调用极易触发并发写 `EBUSY`（被 `catch` 静默吞掉）、旧快照覆盖新快照，或在读侧恰好读到半截损坏 JSON；
   2. 第 65 行通过相对路径强行读取第三方包 `@earendil-works/pi-coding-agent` 的未导出私有文件 `./utils/paths.js`，未来升级或打包变更目录结构时将直接运行时报错。

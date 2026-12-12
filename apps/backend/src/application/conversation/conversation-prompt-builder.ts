@@ -1,5 +1,6 @@
 import { AppearanceStore } from "../../storage/media/appearance-store.js";
 import { materialTaskDraft } from "../../skills/material-store.js";
+import { getTaskPlan } from "../../storage/conversation/task-plans.js";
 import { originalInstructions } from "../../skills/official-skill.js";
 import { isAdminSeat } from "../../domain/admin-seat.js";
 import {
@@ -7,7 +8,6 @@ import {
 } from "../../domain/errors.js";
 import type {
   AgentSegmentStopKind,
-  AgentTaskAction,
   ClaimedMessage,
   ConversationMessageView,
   ConversationTool,
@@ -39,11 +39,9 @@ import {
   type WindowSceneState,
 } from "../../domain/scene-ledger.js";
 import type {
-  CommitConversationTaskDecision,
   ConversationStore,
 } from "../../storage/conversation/conversation-store.js";
 import type { RoleStorage } from "../../storage/core/role-storage.js";
-import { engineeringWait } from "../../storage/conversation/engineering-jobs.js";
 import {
   isMultiStageCardSet,
   readStageCardSetFromPayload,
@@ -74,6 +72,7 @@ interface TaskPromptBrief {
   notes: string[];
   settledForegroundRead?: boolean;
   draft?: ReturnType<typeof materialTaskDraft>;
+  plan?: ReturnType<typeof getTaskPlan>;
 }
 
 /**
@@ -218,7 +217,8 @@ export class ConversationPromptBuilder {
         .slice(-5)
         .map((note) => note.note);
       // 外部工具需要任务行记录回执；只读查证在正式回复提交时沿用默认收口。
-      const settledForegroundRead = currentExecutionId !== null && task.initiatorExecutionId === currentExecutionId &&
+      const plan = getTaskPlan(storage.business.db,taskId);
+      const settledForegroundRead = !plan && currentExecutionId !== null && task.initiatorExecutionId === currentExecutionId &&
         task.origin === "user" && task.status === "active" && task.waitReason === null && !task.continuable &&
         notes.length === 0 && calls.length > 0 && calls.every((call) => call.executionId === currentExecutionId &&
           call.mode === "foreground" && call.finishedAt !== null && (call.status === "success" || call.status === "failed")) &&
@@ -244,6 +244,7 @@ export class ConversationPromptBuilder {
         origin: task.origin,
         toolCalls: calls.slice(-10).map((call) => ({ name: call.toolName, status: call.status })),
         draft: materialTaskDraft(storage.business.db, taskId),
+        plan,
         notes,
         ...(settledForegroundRead ? { settledForegroundRead: true } : {}),
       };
@@ -809,6 +810,8 @@ export class ConversationPromptBuilder {
       if (input.taskBrief.notes.length > 0) {
         optional.push(`任务进度笔记：\n${input.taskBrief.notes.map((note) => `- ${truncate(note, 300)}`).join("\n")}`);
       }
+      const step = input.taskBrief.plan?.current;
+      if (step) turnRequiredLines.push(`计划待办 ${step.key}（${step.check}/${step.status}）：${step.goal}。可用 task_control inspect 核对已有证据，禁止重做已执行的写入。`);
       const draft = input.taskBrief.draft;
       if (draft && input.skillBriefs.some(skill => skill.official)) {
         turnRequiredLines.push(`本任务最近保存的作品 id=${draft.id}，revision=${draft.revision}。续作先用 material read 核对进度，已退修或中断用 review 取回意见。`);
@@ -998,41 +1001,6 @@ interface OutfitBrief {
 
 export function windowKey(roleId: string, windowId: string): string {
   return `${roleId}\u0000${windowId}`;
-}
-
-export function toCommittedTaskDecision(
-  taskId: string,
-  action: AgentTaskAction | null,
-  awaitingEngineering: boolean,
-): CommitConversationTaskDecision {
-  if (awaitingEngineering && action === null) {
-    return { taskId, action: { kind: "pause", reason: "等待工程回执", waitReason: engineeringWait } };
-  }
-  if (action === null) {
-    // 无显式任务决策时保持既有默认：回复完成即结束任务。
-    return {
-      taskId,
-      action: { kind: "finish", status: "completed", endReason: "回复完成" },
-    };
-  }
-  if (action.kind === "pause") {
-    return {
-      taskId,
-      action: {
-        kind: "pause",
-        reason: action.reason,
-        waitReason: "AWAITING_USER_INPUT",
-      },
-    };
-  }
-  return {
-    taskId,
-    action: {
-      kind: "finish",
-      status: action.status,
-      endReason: action.endReason,
-    },
-  };
 }
 
 export function errorCodeOf(error: unknown): string {

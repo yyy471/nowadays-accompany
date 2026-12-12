@@ -1,17 +1,20 @@
 import type { AgentExecutionState, ConversationToolContext } from "../../domain/conversation.js";
+import { setImmediate } from "node:timers/promises";
 import { AppError } from "../../domain/errors.js";
-import { isIncompleteCompletion, type ModelUsage } from "../../domain/model.js";
-import { mergeModelUsage } from "../../domain/token-usage.js";
-import type { AgentGraphDeps } from "./agent-graph.js";
+import type { ModelUsage } from "../../domain/model.js";
+import { collectModelText } from "../resources/auxiliary-model.js";
+import type { TurnEngineDeps } from "./turn-engine.js";
 import { selectAgentContext } from "./agent-context.js";
 
 type Round = Parameters<NonNullable<ConversationToolContext["materialRound"]>>[0];
 
 /** 共用当前执行的模型、预算和取消信号。只传指定材料，不继承角色权限、上下文与续轮凭据。 */
-export async function runMaterialRound(
-  deps: AgentGraphDeps, state: AgentExecutionState, taskId: string | null,
+export async function runIsolatedRound(
+  deps: TurnEngineDeps, state: AgentExecutionState, taskId: string | null,
   checkDispatch: () => void, round: Round,
 ): Promise<string> {
+  // 连续试用和审阅之间给调度器处理新消息、暂停与预算变化的机会。
+  await setImmediate();
   deps.checkStopBoundary?.();
   checkDispatch();
   const { model, resourceId, modelName, protocol, baseUrl, vision: _vision, ...limits } = deps.resolveModel();
@@ -42,26 +45,21 @@ export async function runMaterialRound(
   };
   let usage: ModelUsage | null = null;
   let succeeded = false;
-  let text = "";
-  let completed = false;
   let code = "MATERIAL_MODEL_FAILED";
   try {
     status("waiting");
-    for await (const event of model.stream({
+    const text = await collectModelText(model, {
       resourceId, modelName, system, messages, tools: [], signal: deps.signal,
       ...(deps.sampling ? { sampling: deps.sampling } : {}),
       ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
-    })) {
-      if (event.type === "tool_call")
-        throw new AppError(409, "MATERIAL_UNEXPECTED_TOOL", "独立审稿与试演不接受工具调用");
-      if (event.type === "usage") usage = mergeModelUsage(usage, event);
-      if (event.type === "text_delta") text += event.text;
-      if (event.type === "completed") completed = !isIncompleteCompletion(event);
-    }
+    }, {
+      incomplete: () => new AppError(409, "MATERIAL_MODEL_INCOMPLETE", "本次审稿或试演没有完整回复，请续查本稿"),
+      unexpectedTool: () => new AppError(409, "MATERIAL_UNEXPECTED_TOOL", "独立审稿与试演不接受工具调用"),
+      onUsage: value => { usage = value; },
+    });
     checkDispatch();
-    if (!completed || !text.trim()) throw new AppError(409, "MATERIAL_MODEL_INCOMPLETE", "本次审稿或试演没有完整回复，请续查本稿");
     succeeded = true;
-    return text.trim();
+    return text;
   } catch (error) {
     if (error instanceof AppError) code = error.code;
     throw error;

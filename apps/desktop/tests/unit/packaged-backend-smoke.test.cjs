@@ -92,13 +92,17 @@ test("脱仓生产包离线启动、对话、扩展与工具链及关停回收",
     await waitFor(async () => { try { return (await fetch(base + "/v1/health", { headers: hostHeaders })).status === 200; } catch { return false; } });
     t.diagnostic(`spawn to first health 200: ${Math.round(performance.now() - start)} ms`);
     assert.ok(copiedNodeProcesses(node).some(item => item.Id === child.pid), "process enumeration must find the live backend at the copied path");
+    const engineering = await api(base, "/v1/engineering/settings");
+    assert.equal(engineering.defaultExecutorId, "pi");
+    assert.deepEqual(engineering.executors.map(item => item.id).sort(), ["claude", "codex", "pi"]);
     const roles = await api(base, "/v1/roles");
     const preset = roles.items.find(role => role.isBuiltin);
     assert.ok(preset, "builtin role is present");
     const detail = await api(base, `/v1/roles/${preset.roleId}`);
     assert.ok(detail.bio && detail.bio.length > 20, "packaged preset biography was imported");
     const outfits = await api(base, `/v1/roles/${preset.roleId}/appearance/outfits`);
-    assert.equal(outfits.items.filter(item => item.isPreset).length, 2);
+    const catalog = JSON.parse(fs.readFileSync(path.join(__dirname, "../../../backend/assets/presets/xiacheng/outfits/catalog.json"), "utf8"));
+    assert.deepEqual(outfits.items.filter(item => item.isPreset).map(item => item.presetKey).sort(), catalog.outfits.sort());
     const home = outfits.items.find(item => item.presetKey === "default").home;
     assert.ok(home);
     const image = await fetch(`${base}/v1/roles/${preset.roleId}/appearance/assets/${home.assetId}`, { headers: hostHeaders });
@@ -144,17 +148,19 @@ test("脱仓生产包离线启动、对话、扩展与工具链及关停回收",
     let pi;
     try {
       pi = await connectMcp(path.join(resources, "pi-mcp", "src", "server.mjs"));
-      await pi.callTool({ name: "pi_task_start", arguments: { extId: "smoke", prompt: "test" }, _meta: { nowadays: {
+      const started = await pi.callTool({ name: "engineering_task_start", arguments: { extId: "smoke", prompt: "test" }, _meta: { nowadays: {
+        protocolVersion: 1, nonce: require("node:crypto").randomUUID(), executorId: "pi", purpose: "build",
         cwd: workspace, baseUrl: `http://127.0.0.1:${model.address().port}`, lease: "synthetic", jobId: "smoke-worker",
         modelName: "test", apiFlavor: "openai-completions", expiresAt: Date.now() + 30000, allowShell: false } } });
+      assert.equal(started.structuredContent?.jobId, "smoke-worker");
       await waitFor(async () => {
         if (workerNames) return true;
-        const result = await pi.callTool({ name: "pi_task_result", arguments: { jobId: "smoke-worker" } });
+        const result = await pi.callTool({ name: "engineering_task_result", arguments: { jobId: "smoke-worker" } });
         if (result.structuredContent?.state === "failed") throw Error(JSON.stringify(result));
         return false;
       });
       assert.deepEqual(workerNames.sort(), ["read", "write", "edit", "draft_test"].sort());
-      await waitFor(async () => (await pi.callTool({ name: "pi_task_result", arguments: { jobId: "smoke-worker" } })).structuredContent?.state === "completed");
+      await waitFor(async () => (await pi.callTool({ name: "engineering_task_result", arguments: { jobId: "smoke-worker" } })).structuredContent?.state === "completed");
     } finally {
       try { await pi?.close(); }
       finally { model.closeAllConnections(); await new Promise(resolve => model.close(resolve)); }

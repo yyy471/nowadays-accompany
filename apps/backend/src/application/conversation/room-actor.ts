@@ -1,16 +1,22 @@
 import type { SpritePerformance } from "../../domain/appearance.js";
 import { ToolBackgroundedError } from "../../domain/errors.js";
 import { randomUUID } from "node:crypto";
-import { AgentGraphRunner } from "./agent-graph.js";
 import type { ConversationContext } from "./conversation-internal-types.js";
+import { TaskLifecycle, type RoomTaskAnchor } from "./task-lifecycle.js";
+import { EngineeringJobs, engineeringWait } from "../../storage/conversation/engineering-jobs.js";
 import { ConversationStore } from "../../storage/conversation/conversation-store.js";
+import { readWebHistoryProjection } from "../../storage/conversation/web-reading.js";
+import { findAgentEvidence } from "./conversation-history.js";
 import { MemoryStore } from "../../storage/memory/memory-store.js";
 import { resolveSceneBackground, type SceneBackground } from "../../domain/scene-background.js";
 import { readStageCardSetFromPayload, resolveActiveStage } from "../../domain/stage-card.js";
 import { isRelevantStageEvidence } from "./stage-verification-evidence.js";
 import { parseVerifierDecision } from "./stage-progression-verifier.js";
+import { resolveTurnModel } from "./turn-model.js";
+import { performanceCatalog } from "../../domain/segment-performance.js";
 import { matchWorldbooks } from "../../domain/worldbook.js";
-import { readWorldbookRuntime, recordWorldbookUsage } from "../../storage/role/worldbook-store.js";
+import { turnWorldbook } from "./turn-worldbook.js";
+import { readWorldbookRuntime } from "../../storage/role/worldbook-store.js";
 import { RoleDialoguePresetStore } from "../../storage/role/role-dialogue-preset-store.js";
 import { resolveEffectiveRolePreset } from "../../domain/dialogue-preset.js";
 import { loadAgentTools } from "./agent-tools.js";
@@ -27,6 +33,7 @@ type RoomDirective = InlinePerformanceDirective & {
   };
 };
 export interface RoomActorResult {
+  pendingTask?: RoomTaskAnchor;
   ledger?: RoomLedger;
   text: string;
   directives: RoomDirective[];
@@ -34,6 +41,8 @@ export interface RoomActorResult {
   seat?: RoomSeat;
 }
 export interface RoomActorInput {
+  pendingTask?: RoomTaskAnchor;
+  playerReply?: boolean;
   roomId: string;
   name: string;
   turn: RoomTurn;
@@ -93,7 +102,9 @@ export async function runRoomActor(ctx: ConversationContext, input: RoomActorInp
   const roleId = seat.roleId, executionId = randomUUID();
   const lease = ctx.roleAccess.borrow(roleId), storage = lease.storage, db = storage.business.db;
   let catalog: Awaited<ReturnType<typeof loadAgentTools>> | undefined;
-  let taskId: string | null = null, success = false;
+  const lifecycle = new TaskLifecycle(storage, roleId);
+  let taskId: string | null = input.pendingTask?.taskId ?? null, success = false;
+  let started = false;
   const now = () => ctx.now().toISOString();
   function check() {
     signal.throwIfAborted();
@@ -102,14 +113,21 @@ export async function runRoomActor(ctx: ConversationContext, input: RoomActorInp
   }
   try {
     check();
-    const binding = ctx.bindings.resolveChat(roleId);
+    const binding = (taskId && ctx.bindings.resolveChatForTask(roleId, taskId)) || ctx.bindings.resolveChat(roleId);
     const store = new RoomActorStore(db, roleId, ctx.timeZone);
     const role = store.getRoleContext();
-    db.prepare(`INSERT INTO executions(execution_id,role_id,window_id,trigger_type,status,state_version_loaded,created_at,updated_at,
-   room_id,room_turn_id,room_turn_revision) VALUES(?,?,NULL,'user_message','running',?,?,?,?,?,?)`)
-      .run(executionId, roleId, role.stateVersion, now(), now(), roomId, turn.turnId, turn.revision);
+    db.transaction(() => {
+      db.prepare(`INSERT INTO executions(execution_id,role_id,window_id,trigger_type,status,state_version_loaded,created_at,updated_at,
+        room_id,room_turn_id,room_turn_revision) VALUES(?,?,NULL,?,'running',?,?,?,?,?,?)`)
+        .run(executionId, roleId, taskId && !input.playerReply ? "tool_result" : "user_message",
+          role.stateVersion, now(), now(), roomId, turn.turnId, turn.revision);
+      if (input.pendingTask) lifecycle.attachRoomTask(input.pendingTask, executionId, input.playerReply === true);
+    })();
+    started = true;
     ctx.state.inflightResources.set(executionId, { roleId, resourceId: binding.resourceId });
-    catalog = await loadAgentTools({ roleId, appStore: ctx.appStore, roleAccess: ctx.roleAccess, memory: ctx.memory,
+    const continuationResourceIds = taskId ? ctx.scheduler.grantTaskResources(storage, roleId, taskId) : [];
+    const receipts = taskId ? new EngineeringJobs(db).receipts(taskId, executionId) : [];
+    const tools = catalog = await loadAgentTools({ roleId, taskId, continuationResourceIds, appStore: ctx.appStore, roleAccess: ctx.roleAccess, memory: ctx.memory,
       appRoot: ctx.appRoot, workspaceDir: storage.paths.workspaceDir, admin: ctx.adminServices });
     check();
     const query = history.slice(-3).map(t => t.content).join("\n");
@@ -124,22 +142,31 @@ export async function runRoomActor(ctx: ConversationContext, input: RoomActorInp
     const directives: RoomDirective[] = [];
     const cast=turn.before?.cast??[seat];
     let scene=actorScene(turn.before?.ledger,seat,cast);
-    const prompt = ctx.prompt.buildSystemPrompt({ roleContext: { ...role, state: roleState }, recallBriefs: recall.briefs,
-      recallWarning: recall.warning, skillBriefs: catalog.skillBriefs, warnings: catalog.warnings, tools: catalog.tools,
-      pendingMessages: [], taskBrief: null, continuation: null, autonomy: null, segmentHalt: null, dialogueMode: "story", replyChannel: "scene",
-      sceneLedger:{enabled:preset.hasAnySceneFeatureForGuardrails,state:scene},
-      dialoguePreset: preset, activeStageId: seat.stageId ?? null, outfitBrief: ctx.prompt.buildOutfitBrief(storage, roleId, roleState),
-      inlinePerformance: { sprites, voiceEmotion: true } });
-    prompt.sessionStable = (prompt.sessionStable ?? "") + "\n群聊现场。只写自己的动作与发言，不代替其他角色或玩家。";
-    prompt.turnRequired = (prompt.turnRequired ?? "") + "\n房间：" + name + "。当前在场席位：" + turn.witnesses.join("、") + "。公开场景：" + JSON.stringify(turn.before ?? {}) + "。本棒意图：" + (turn.beatIntent ?? "");
     const target = history.find(t => t.turnId === turn.replyToTurnId);
     const recipients = recipientNames(turn);
-    prompt.turnRequired += "\n本棒发言人：" + (speakerName(turn, roleId) ?? seat.name) + "。本棒受话人：" + (recipients.join("、") || "在场众人") + "。";
-    if (target) prompt.turnRequired += "接续下方标为「接续原话」的发言，结合后续变化自然回应。";
-    if(seat.subtext)prompt.turnRequired+="\n你自己的潜台词："+seat.subtext;
-    if (seat.summary)
-      prompt.cycleStable = seat.summary;
-    prompt.worldbook = worldbook;
+    const booksForTurn = turnWorldbook(db, roleId, executionId, books);
+    const buildPrompt = () => {
+      const taskBrief = ctx.prompt.buildTaskBrief(storage, roleId, taskId, executionId);
+      const prompt = ctx.prompt.buildSystemPrompt({
+        roleContext: { ...role, state: roleState }, recallBriefs: recall.briefs,
+        recallWarning: recall.warning, skillBriefs: tools.skillBriefs, warnings: tools.warnings, tools: tools.tools,
+        pendingMessages: [], taskBrief, continuation: input.pendingTask && taskBrief ? taskBrief : null,
+        autonomy: null, segmentHalt: null, dialogueMode: "story", replyChannel: "scene",
+        sceneLedger: { enabled: preset.hasAnySceneFeatureForGuardrails, state: scene },
+        dialoguePreset: preset, activeStageId: seat.stageId ?? null, outfitBrief: ctx.prompt.buildOutfitBrief(storage, roleId, roleState),
+        inlinePerformance: { sprites, voiceEmotion: true },
+      });
+      prompt.sessionStable = (prompt.sessionStable ?? "") + "\n群聊现场。只写自己的动作与发言，不代替其他角色或玩家。";
+      prompt.turnRequired = (prompt.turnRequired ?? "") + "\n房间：" + name + "。当前在场席位：" + turn.witnesses.join("、") + "。公开场景：" + JSON.stringify(turn.before ?? {}) + "。本棒意图：" + (turn.beatIntent ?? "");
+      prompt.turnRequired += "\n本棒发言人：" + (speakerName(turn, roleId) ?? seat.name) + "。本棒受话人：" + (recipients.join("、") || "在场众人") + "。";
+      if (target) prompt.turnRequired += "接续下方标为「接续原话」的发言，结合后续变化自然回应。";
+      if (receipts.length) prompt.turnRequired += "\n原任务的工程回执。核实结果后再交付，不得自动重派结果未知的工程。\n" + JSON.stringify(receipts);
+      if (seat.subtext) prompt.turnRequired += "\n你自己的潜台词：" + seat.subtext;
+      if (seat.summary) prompt.cycleStable = seat.summary;
+      prompt.worldbook = worldbook;
+      prompt.worldbookAccess = booksForTurn.access;
+      return prompt;
+    };
     const visible = history.filter(t => t.seq > (seat.summarizedThrough ?? 0)).slice(-80);
     // 引用保留在原说话人的消息里，已进入摘要时也只补入这一条见证过的原话。
     if (target && !visible.includes(target)) visible.unshift(target);
@@ -150,30 +177,27 @@ export async function runRoomActor(ctx: ConversationContext, input: RoomActorInp
       return {
         role: t.speakerRoleId === roleId ? "assistant" : "user",
         content: "[" + label + "] " + t.content,
+        source: { roomTurnId: t.turnId, sentAt: t.createdAt, replyTarget: t === target },
       };
     });
     if (history.at(-1)?.kind === "user" && messages.length)
-      messages[messages.length - 1]!.source = { currentUserRequest: true };
+      messages[messages.length - 1]!.source = { ...messages.at(-1)?.source, currentUserRequest: true };
     else
       messages.push({ role: "user", content: "轮到你在房间里发言。", source: { currentAppRequest: true } });
     let background: Promise<void> | null = null;
-    const runner = new AgentGraphRunner({ store, roleStore: storage.business, tools: catalog.tools,
-      resolveModel: () => ({ protocol: binding.config.protocol, baseUrl: binding.config.baseUrl,
-        ...(binding.config.provider === undefined ? {} : { provider: binding.config.provider }),
-        ...(binding.config.vision === undefined ? {} : { vision: binding.config.vision }),
-        ...(binding.config.vertexSafety === undefined ? {} : { vertexSafety: binding.config.vertexSafety }),
-        ...(binding.config.maxInputTokens === undefined ? {} : { maxInputTokens: binding.config.maxInputTokens }),
-        ...(binding.config.contextWindowTokens === undefined ? {} : { contextWindowTokens: binding.config.contextWindowTokens }),
-        ...(binding.config.maxOutputTokens === undefined ? {} : { maxOutputTokens: binding.config.maxOutputTokens }),
-        ...(binding.config.maxInputChars === undefined ? {} : { maxInputChars: binding.config.maxInputChars }),
-        ...(binding.config.maxOutputChars === undefined ? {} : { maxOutputChars: binding.config.maxOutputChars }), model: ctx.modelFactory(binding), resourceId: binding.resourceId, modelName: binding.modelName }),
+    const runner = ctx.createTurnEngine({ store, roleStore: storage.business, tools: tools.tools, maxToolRounds: ctx.maxToolRounds,
+      resolveModel: () => resolveTurnModel(ctx, roleId, binding),
+      // 仅恢复同一群聊委托已保存的工具回执，不能把任何私聊正文带到房间。
+      selectEvidence: context => input.pendingTask && context.initialRound ? findAgentEvidence(
+        db, { roleId, windowId: roomId, taskId: input.pendingTask.taskId, scope: "window" },
+        "", context.messages, true, readWebHistoryProjection,
+      ).filter(message => message.role === "tool" && message.source?.scope === "task") : [],
+      ...(preset.sampling ? { sampling: preset.sampling } : {}),
       inlineSceneTags:{onPatches:patches=>{
         if(preset.hasAnyWritableSceneOutput)for(const patch of patches)scene=updateRoomLedger(scene,patch,seat,cast,{allowedBuiltinGroups:preset.enabledBuiltinGroups});
       }},
-      systemPrompt: () => prompt, inlinePerformanceTags: { spriteWhitelist: new Set(sprites.map(s => s.assetId)),
-        spriteAliases: new Map(sprites.map(s => [s.displayName, s.assetId])), scenePlaces: true,
-        wardrobeOutfits: new Map(outfits.map(o => [o.outfitId, { sprites: new Set(o.sprites.map(s => s.assetId)), spriteAliases: new Map(o.sprites.map(s => [s.displayName, s.assetId])) }])),
-        outfitAliases: new Map(outfits.map(o => [o.name, o.outfitId])), initialOutfitId: seat.outfitId ?? null,
+      systemPrompt: buildPrompt, inlinePerformanceTags: {
+        ...performanceCatalog(sprites, outfits), scenePlaces: true, initialOutfitId: seat.outfitId ?? null,
         onDirectives: (items, offset) => directives.push(...items.map(item => ({ ...item, offset: item.offset + offset,
           ...(item.outfit ? { homeAssetId: outfits.find(o => o.outfitId === item.outfit)?.home?.assetId ?? '' } : {}),
           ...(item.place ? { background: { ...resolveSceneBackground(books.books, item.place), roleId, bookRevision: books.revision } } : {}) }))) },
@@ -187,14 +211,11 @@ export async function runRoomActor(ctx: ConversationContext, input: RoomActorInp
       ensureTask: () => {
         if (taskId)
           return taskId;
-        const task = storage.business.createTask({ roleId, goal: "群聊：" + name, origin: "user", initiatorExecutionId: executionId });
-        taskId = task.taskId;
-        storage.business.linkExecutionTask({ roleId, taskId, executionId, relation: "initiates" });
-        ctx.scheduler.grantTaskResources(storage, roleId, taskId);
+        taskId = lifecycle.initiate(ctx, executionId, ("群聊：" + name + "\n" + (target?.content ?? "")).slice(0, 500));
         return taskId;
       },
       onModelAccepted: a => new MemoryStore(db).recordDeliveries(roleId, executionId, a.memoryReads, now()),
-      onWorldbookConsumed: a => recordWorldbookUsage(db, a),
+      onWorldbookConsumed: booksForTurn.accept,
       ...(ctx.onModelCallFinished ? { onModelCallFinished: ctx.onModelCallFinished } : {}),
     }, storage.checkpoint);
     let resume = false, result;
@@ -215,7 +236,14 @@ export async function runRoomActor(ctx: ConversationContext, input: RoomActorInp
       }
     }
     check();
-    if (!result.text.trim())
+    const resolution = lifecycle.resolve(result, !!input.pendingTask && !input.playerReply);
+    const decision = resolution?.decision ?? null;
+    const text = resolution?.notice ?? result.text;
+    if (resolution?.notice) {
+      directives.length = 0;
+      scene = actorScene(turn.before?.ledger, seat, cast);
+    }
+    if (!text.trim())
       throw Error("ROOM_EMPTY_REPLY");
     // 只快照本棒用到的绑定，后台工具恢复或重启补交时仍使用同一份演出。
     const usedSprites = new Set(directives.map(d => d.sprite));
@@ -226,17 +254,30 @@ export async function runRoomActor(ctx: ConversationContext, input: RoomActorInp
         if (sprite.performance && usedSprites.has(sprite.assetId)) spritePerformances[sprite.assetId] = sprite.performance;
       }
     }
-    const reply = { text: result.text, directives, seat, spritePerformances, ledger:publicRoomLedger(scene) };
-    db.prepare("UPDATE executions SET status='completed',updated_at=?,room_result_json=? WHERE execution_id=?").run(now(), JSON.stringify(reply), executionId);
+    const deferred = decision?.action.kind === "continue" ||
+      (decision?.action.kind === "pause" && decision.action.waitReason === engineeringWait);
+    const reply: RoomActorResult = { text, directives, seat, spritePerformances, ledger:publicRoomLedger(scene) };
+    if (deferred && decision) {
+      reply.pendingTask = { taskId: decision.taskId, executionId, roleId, roomId, turnId: turn.turnId, revision: turn.revision };
+    }
+    db.transaction(() => {
+      if (!db.prepare(`UPDATE executions SET status='completed',updated_at=?,room_result_json=?,task_decision_json=?
+          WHERE execution_id=? AND status='running'`)
+          .run(now(), JSON.stringify(reply), decision ? JSON.stringify(decision) : null, executionId).changes) {
+        throw new Error("ROOM_EXECUTION_SUPERSEDED");
+      }
+      if (decision) lifecycle.apply(decision, executionId, now());
+    })();
     success = true;
+    if (decision?.action.kind === "finish") ctx.memoryRuntime?.notifyTaskFinished(roleId, decision.taskId);
     return reply;
   }
   finally {
     try {
-      if (!success)
+      if (!success && started) {
         db.prepare("UPDATE executions SET status='failed',updated_at=? WHERE execution_id=? AND status IN ('running','paused')").run(now(), executionId);
-      if (taskId)
-        storage.business.finishTask({ roleId, taskId, status: success ? "completed" : "failed", endReason: success ? "completed" : "ROOM_ACTOR_FAILED" });
+        if (taskId) lifecycle.apply({ taskId, action: { kind: "finish", status: "failed", endReason: "ROOM_ACTOR_FAILED" } }, executionId, now());
+      }
     }
     finally {
       ctx.state.inflightResources.delete(executionId);

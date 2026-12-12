@@ -67,6 +67,100 @@ function start(app: ReturnType<typeof createBackendApp>): Promise<string> {
   return listen(app.server, 0, "127.0.0.1").then((port) => `http://127.0.0.1:${port}`);
 }
 
+test("整卡导入第 17 本无图书时保留定义和书库，同名替换保留本地标识", async t => {
+  const app = createBackendApp(installation(t, "import-card-books"), options);
+  await using cleanup = { [Symbol.asyncDispose]: () => app.close() };
+  const base = await start(app);
+  const { roles } = app.services;
+  const { roleId } = roles.createRole({ displayName: "原名", definition: {
+    text: "原有设定", payload: { character_book: {}, data: { keep: true, character_book: {} } },
+  } });
+  const books = Array.from({ length: WORLDBOOK_BOOKS_MAX }, (_, i) => ({
+    id: "sample" + i, name: "设定" + i, enabled: true, entries: [],
+  }));
+  roles.putWorldbooks(roleId, 0, books);
+  const before = roles.getRole(roleId);
+  const library = roles.getWorldbooks(roleId);
+  const stageCardSet = JSON.parse(fs.readFileSync(path.join(backend, "examples/role-materials/nowadays-files/card/card.json"), "utf8"));
+  const submit = (name: string) => api(base, "POST", `/v1/roles/${roleId}/import-card`, {
+    stageCardSet, expectedRevision: before.definitionRevision, displayName: "新名", bio: "简介",
+    worldbooks: [{ id: "replacement", name, enabled: false, entries: [] }],
+  });
+  const rejected = await submit("超额");
+  assert.equal(rejected.status, 400, JSON.stringify(rejected.body));
+  assert.deepEqual(roles.getWorldbooks(roleId), library);
+  assert.equal(roles.getRole(roleId).displayName, before.displayName);
+  assert.deepEqual(roles.getRole(roleId), before);
+  assert.equal(errorOf(rejected).code, "ROLE_MODULE_IMPORT_BOOK_LIMIT");
+  const accepted = await submit(books[0]!.name);
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+  const after = roles.getRole(roleId);
+  assert.equal(after.displayName, "新名");
+  assert.equal(after.definitionRevision, before.definitionRevision + 1);
+  assert.equal(after.definition.payload.character_book, undefined);
+  assert.deepEqual(after.definition.payload.data, { keep: true });
+  assert.deepEqual(roles.getWorldbooks(roleId).books[0], { ...books[0], enabled: false });
+});
+
+test("子目录预设在列表、详情、预检与入库时均用文件名推导名称", async t => {
+  const app = createBackendApp(installation(t, "import-preset-name"), options);
+  await using cleanup = { [Symbol.asyncDispose]: () => app.close() };
+  const base = await start(app);
+  const source = exportDir(t);
+  fs.mkdirSync(path.join(source, "sub"));
+  fs.writeFileSync(path.join(source, "sub/quiet.json"), JSON.stringify({
+    prompts: [{ identifier: "quiet", name: "安静", content: "夜间轻声说话" }],
+  }));
+  const { roleId } = app.services.roles.createRole({ displayName: "甲", definition: { text: "原设定" } });
+  const input = { source, entry: "presets", roleId };
+  const post = async (action: string, body: unknown) => {
+    const response = await api(base, "POST", "/v1/role-module-imports/" + action, body);
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    return response.body;
+  };
+  const inspected = (await post("inspect", input)).source as { modules: { items: { label: string; id: string }[] }[] };
+  const { label, id } = inspected.modules[0]!.items[0]!;
+  assert.equal(label, "quiet");
+  const detail = await post("item-preview", { ...input, module: "presets", id });
+  assert.equal((detail.preview as { name: string }).name, label);
+  const preview = (await post("preflight", { ...input, target: { kind: "existing", roleId },
+    selection: [{ module: "presets", id }] })).preview as { items: { label: string }[]; previewId: string };
+  assert.equal(preview.items[0]!.label, label);
+  await post("confirm", { previewId: preview.previewId });
+  assert.ok(app.services.roles.listDialoguePresets().some(preset => preset.name === label),
+    JSON.stringify(app.services.roles.listDialoguePresets().map(preset => preset.name)));
+});
+
+for (const choice of ["local", "package"] as const) {
+  test("HTTP 仅保留历史的角色可确认迁移选择 " + choice, async t => {
+    const from = createBackendApp(installation(t, "history-from"), options);
+    const to = createBackendApp(installation(t, "history-to"), options);
+    await using cleanup = { [Symbol.asyncDispose]: async () => { await to.close(); await from.close(); } };
+    const base = await start(to);
+    const { roleId } = from.services.roles.createRole({ displayName: "迁移", definition: { text: "旅途" } });
+    to.services.roles.createRole({ displayName: "常驻", definition: { text: "留在这里" } });
+    const file = path.join(exportDir(t), "history.json");
+    await from.services.roleTransfer.exportRole(roleId, file);
+    const preflight = async () => {
+      const response = await api(base, "POST", "/v1/role-transfers/preflight", { file });
+      assert.equal(response.status, 200, JSON.stringify(response.body));
+      return response.body.preview as { token: string; registered: boolean; requiresChoice: boolean };
+    };
+    const apply = (token: string, decision?: string) => api(base, "POST", "/v1/role-transfers/apply", { file, token, choice: decision });
+    assert.equal((await apply((await preflight()).token)).status, 200);
+    const deleted = await api(base, "DELETE", `/v1/roles/${roleId}?keepHistory=1`);
+    assert.ok(deleted.status < 300, JSON.stringify(deleted.body));
+    const preview = await preflight();
+    assert.equal(preview.registered, false);
+    assert.equal(preview.requiresChoice, true);
+    const result = await apply(preview.token, choice);
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.equal((result.body.result as { outcome: string }).outcome, choice === "local" ? "kept-local" : "published");
+    assert.equal(Boolean(to.appStore.getRoleIndex(roleId)), choice === "package");
+    assert.ok(fs.existsSync(rolePaths(to.config.dataRoot, roleId).roleDir));
+  });
+}
+
 test("DL-243 同包按项导入、新建时恢复经历、确认去重与再次导出", async t => {
   const config = installation(t, "module-import");
   const app = createBackendApp(config, options);

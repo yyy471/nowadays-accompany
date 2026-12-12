@@ -456,6 +456,12 @@ test("主角色在对话中创建并验收定向工具，名单内角色调用�
     const notices: Notice[] = [];
     app.services.extensions.onNotice(n => notices.push(n));
     await send(id,seat.defaultWindowId,"创建工具并试用");
+    const published = app.roleAccess.withStore(id, ({ business }) =>
+      business.db.prepare(`SELECT json_extract(payload_json, '$.taskId') AS taskId FROM execution_stream_events
+        WHERE event_type='tool_started' AND json_extract(payload_json, '$.toolName')='app_extension_upsert'`).get(),
+    ) as { taskId: string | null };
+    assert.ok(published.taskId, "内联发布前即建立任务，不能等试用工具时才补建");
+    assert.ok(app.conversation.listTasks(id).some(task => task.taskId === published.taskId));
     assert.ok(model.requests[0]!.tools.some(t=>t.name === "app_extension_upsert"));
     assert.ok(model.requests[0]!.tools.some(t=>t.name === "app_extension_source"));
     assert.ok(model.requests[1]!.tools.some(t=>t.name === "ext_demo__private"));

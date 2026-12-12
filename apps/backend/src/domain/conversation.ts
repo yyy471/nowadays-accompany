@@ -8,7 +8,7 @@ import type {
   MessageRecord,
   ToolCallRecord,
   ToolResultRecord,
-} from "../storage/role/role-store.js";
+} from "./conversation-records.js";
 
 export type ConversationStreamType =
   | "model_call_status"
@@ -197,6 +197,11 @@ export type ConversationToolSource =
   | "admin";
 
 export interface ConversationToolContext {
+  /** 派发前已落库的主机调用号。工程代理同样传给外部 MCP 用于关联。 */
+  toolCallId?: string;
+  /** 由宿主注入，仅 task_control 可获得，第三方工具不可访问。 */
+  internalStepKey?: string;
+  reviewRound?: (request: { kind: "scene" | "verdict"; system: string; input: string }) => Promise<string>;
   /** 仅官方制卡工具可申请独立模型轮。不能访问会话历史、记忆或工具。 */
   materialRound?: (request: {
     kind: "outline" | "stage" | "collection" | "scene" | "cases" | "transition" | "verdict";
@@ -220,6 +225,8 @@ export interface ConversationToolContext {
 export type ToolOutcomeStatus = "success" | "failed" | "unknown";
 
 export interface ConversationToolOutcome {
+  /** 由受信的内部工具签发。较小范围的通过不能解除整体退修。 */
+  verification?: { subject: string; level: number; passed: boolean };
   memoryReads?: MemoryDelivery[];
   /** 只保存主动查证时的世界书版本。补充原话与设定按实际出站重新读取。 */
   dialogueRecallRevision?: number;
@@ -234,8 +241,19 @@ export interface ConversationToolOutcome {
   feedMeta?: Record<string, string | number | boolean | null>;
 }
 
+export type ToolCheckKind = "readback" | "probe" | "result";
+
 export interface ConversationTool extends ModelToolSpec {
   source: ConversationToolSource;
+  /** 仅由宿主构造的工具可申请，不从第三方的输入描述中取得。 */
+  isolatedRounds?: "review" | "authoring";
+  delivers?: boolean | ((args: Record<string, unknown>) => boolean);
+  /** 仅供旧检查点解析，不向模型提供别名。 */
+  legacyMcpName?: string;
+  /** 只读与写入可以共用一个入口，派发前按实际动作判断。 */
+  requiresTask?: boolean | ((args: Record<string, unknown>) => boolean);
+  countsAsProgress?: boolean | ((args: Record<string, unknown>) => boolean);
+  checkKinds?: readonly ToolCheckKind[] | ((args: Record<string, unknown>) => readonly ToolCheckKind[]);
   /** 外部服务声明或本地实现确认的副作用；缺省时不假定只读。 */
   effect?: "read" | "action";
   /**
@@ -261,6 +279,7 @@ export interface PendingToolCall {
   wireCallId: string;
   name: string;
   arguments: unknown;
+  mcpIdentity?: "resource-v1";
 }
 
 export interface AgentReplyStageContext {

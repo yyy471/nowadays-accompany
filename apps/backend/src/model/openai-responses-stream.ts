@@ -1,4 +1,5 @@
 import { ModelRequestFailedError } from "../domain/errors.js";
+import { mergeModelUsage } from "../domain/token-usage.js";
 import {
   isVisionUnsupportedText,
   type ModelEvent,
@@ -15,6 +16,7 @@ import {
   readUsage,
 } from "./sse-reader.js";
 import type { StreamTransportContext } from "./stream-transport.js";
+import { ModelStreamTerminal } from "./stream-terminal.js";
 
 export async function* streamOpenAiResponses(
   request: ModelRequest,
@@ -40,13 +42,7 @@ export async function* streamOpenAiResponses(
   >();
   const rawResponse = new RawResponseCollector(context.maxRawResponseBytes);
   let usage: ModelUsage | null = null;
-  let terminal:
-    | {
-        type: "completed" | "incomplete";
-        status?: string;
-        stopReason?: string;
-      }
-    | null = null;
+  const terminal = new ModelStreamTerminal("openai-responses");
   let outputItems: Record<string, unknown>[] | undefined;
   const finishedItems = new Map<number, Record<string, unknown>>();
   let parsedTools: Array<{
@@ -63,6 +59,16 @@ export async function* streamOpenAiResponses(
       const data = parseStreamJson(payload.data);
       rawResponse.push(data, Buffer.byteLength(payload.data, "utf8"));
       const type = data.type as string | undefined;
+      terminal.observe(data);
+      const body = isRecord(data.response) ? data.response : null;
+      const parsedUsage = isRecord(body?.usage) ? readUsage(body.usage) : null;
+      if (parsedUsage) usage = mergeModelUsage(usage, parsedUsage);
+      if (terminal.failed) {
+        throw new ModelRequestFailedError("模型请求失败", {
+          reason: "RESPONSE_FAILED",
+          ...(isVisionUnsupportedText(JSON.stringify(data)) ? { visionUnsupported: true } : {}),
+        });
+      }
       if (type === "response.output_text.delta") {
         if (typeof data.delta === "string") {
           yield { type: "text_delta", text: data.delta };
@@ -120,57 +126,15 @@ export async function* streamOpenAiResponses(
         continue;
       }
       if (type === "response.completed" || type === "response.incomplete") {
-        const body = data.response as
-          | {
-              status?: string;
-              stop_reason?: string;
-              usage?: {
-                input_tokens?: number;
-                output_tokens?: number;
-                input_tokens_details?: { cached_tokens?: number };
-              };
-              output?: unknown[];
-            }
-          | undefined;
-        usage = readUsage(body?.usage) ?? usage;
-        if (body?.status === "failed" || body?.status === "cancelled") {
-          throw new ModelRequestFailedError("模型请求失败", {
-            reason: "RESPONSE_FAILED",
-          });
-        }
         if (Array.isArray(body?.output)) {
           const output = body.output.filter(isRecord);
           if (output.length > 0) {
             outputItems = output;
           }
         }
-        terminal = {
-          type: type === "response.incomplete" ? "incomplete" : "completed",
-          ...(body?.status === undefined ? {} : { status: body.status }),
-          ...(body?.stop_reason === undefined
-            ? {}
-            : { stopReason: body.stop_reason }),
-        };
-        continue;
-      }
-      if (type === "response.failed" || type === "error") {
-        const body = data.response as
-          | {
-              usage?: {
-                input_tokens?: number;
-                output_tokens?: number;
-                input_tokens_details?: { cached_tokens?: number };
-              };
-            }
-          | undefined;
-        usage = readUsage(body?.usage) ?? usage;
-        throw new ModelRequestFailedError("模型请求失败", {
-          reason: "RESPONSE_FAILED",
-          ...(isVisionUnsupportedText(JSON.stringify(data)) ? { visionUnsupported: true } : {}),
-        });
       }
     }
-    if (terminal === null) {
+    if (terminal.result().kind === "truncated") {
       throw new ModelRequestFailedError("模型流提前结束，未收到完整终态", {
         reason: "STREAM_TRUNCATED",
       });
@@ -197,15 +161,11 @@ export async function* streamOpenAiResponses(
   if (usage) {
     yield { type: "usage", ...usage };
   }
-  const incomplete =
-    terminal.type === "incomplete" || terminal.status === "incomplete";
+  const { kind, stopReason } = terminal.result();
   yield {
     type: "completed",
-    stopReason:
-      terminal.stopReason ??
-      terminal.status ??
-      (incomplete ? "incomplete" : "completed"),
-    ...(incomplete ? { incomplete: true } : {}),
+    stopReason,
+    ...(kind === "incomplete" ? { incomplete: true } : {}),
     rawResponse: rawResponse.finish(),
     ...((outputItems ?? [...finishedItems.values()]).length === 0
       ? {}

@@ -35,3 +35,16 @@
   min-height: 0;
   overflow-y: auto;
 }
+.engineering-executors, .engineering-executor-options {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  min-width: 0;
+  gap: var(--nd-semantic-space-label-field);
+  overflow-wrap: anywhere;
+}
+.engineering-source {
+  display: flex;
+  align-items: center;
+  gap: var(--nd-semantic-space-icon-label);
+}

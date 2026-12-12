@@ -1,0 +1,259 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { pathToFileURL } from "node:url";
+import { listen } from "../../src/bootstrap/app.js";
+import { engineeringCatalog } from "../../src/mcp/engineering-catalog.js";
+import { restrictCliTools, CliFrames } from "../../src/mcp/engineering-wire.js";
+import { PiModelReceipt } from "../../src/mcp/model-receipt.js";
+import { engineeringRoute } from "../../src/mcp/engineering-route.js";
+import { EngineeringPool } from "../../src/mcp/engineering-pool.js";
+import { EngineeringJobs } from "../../src/storage/conversation/engineering-jobs.js";
+import { createFixture } from "../fixtures/conversation-fixture.js";
+
+test("只增加适配器目录即可发现第四款执行器，并沿用协议路由和工程授权", async t => {
+  const temp = await fs.mkdtempDisposable(path.join(os.tmpdir(), "engineering-adapter-"));
+  t.after(() => temp.remove());
+  const adapters = path.join(temp.path, "adapters");
+  const dir = path.join(adapters, "fixture");
+  const registry = path.join(temp.path, "registry.mjs");
+  await fs.mkdir(dir, { recursive: true });
+  await fs.copyFile(new URL("../../../pi-mcp/src/registry.mjs", import.meta.url), registry);
+  await fs.writeFile(path.join(dir, "manifest.json"), JSON.stringify({ id: "fixture", displayName: "第四款",
+    driver: "cli", nativeResume: false, modelProtocols: ["openai-responses"], entry: "index.mjs" }));
+  await fs.writeFile(path.join(dir, "index.mjs"), 'export async function run() { return { result: "fixture-ok" }; }');
+  const { app, close } = createFixture([], { disablePresetAssistant: false });
+  t.after(close);
+  const pool = new EngineeringPool(app.appStore, app.services.resources, app.roleAccess, Date.now,
+    paths => engineeringCatalog(paths, adapters));
+  const roleId = app.appStore.getRoleIndexByBuiltinKey("xiacheng")!.roleId;
+  const taskId = app.roleAccess.withStore(roleId, ({ business }) => business.createTask({ roleId, goal: "第四款" }).taskId);
+  const { resourceId } = app.services.resources.create({ kind: "model", name: "服务", config: {
+    protocol: "openai-chat", provider: "deepseek", baseUrl: "https://api.deepseek.com" } });
+  const member = { resourceId, modelName: "offline", enabled: true };
+  assert.equal(pool.settings().executors[0]?.enabled, false);
+  const settings = pool.update({ defaultExecutorId: "fixture", members: [member],
+    executors: [{ id: "fixture", enabled: true, allowedMembers: null, executablePath: process.execPath }] });
+  assert.equal(settings.readiness, "ready");
+  assert.deepEqual(pool.available(roleId, taskId).ids, ["fixture"]);
+  const binding = pool.allocate(roleId, taskId);
+  assert.equal(binding.config.protocol, "openai-responses");
+  const { resolveAdapter } = await import(pathToFileURL(registry).href);
+  const adapter = resolveAdapter({ ...binding, apiFlavor: binding.config.protocol, sessionDir: temp.path, sessionCwd: temp.path });
+  assert.equal((await (await adapter.load()).run()).result, "fixture-ok");
+  const denied = pool.update({ members: [{ ...member, maxTokens: 2048 }] });
+  assert.equal(denied.executors[0]?.compatibleCount, 0);
+  assert.equal(pool.discover(roleId, taskId), false);
+  assert.throws(() => pool.allocate(roleId, taskId), /unsupported_options/);
+});
+
+test("执行器按协议和授权独立轮询，冷却共享且不向设置泄露程序路径", t => {
+  const { app, close } = createFixture([], { disablePresetAssistant: false });
+  t.after(close);
+  const roleId = app.appStore.getRoleIndexByBuiltinKey("xiacheng")!.roleId;
+  const taskId = app.roleAccess.withStore(roleId, ({ business }) => business.createTask({ roleId, goal: "派工" }).taskId);
+  const pool = new EngineeringPool(app.appStore, app.services.resources, app.roleAccess, Date.now, () =>
+    ["pi", "codex", "claude"].map(id => ({ id, driver: id === "pi" ? "sdk" : "cli", displayName: id, installed: true,
+      version: "1", executablePath: "private-program", nativeResume: false, modelProtocols: id === "pi" ?
+        ["openai-responses", "anthropic-messages"] : [id === "claude" ? "anthropic-messages" : "openai-responses"] })));
+  const member = (modelName: string, protocol: "openai-responses" | "anthropic-messages") => ({
+    modelName, enabled: true, resourceId: app.services.resources.create({ kind: "model", name: modelName,
+      config: { protocol, baseUrl: "http://localhost" } }).resourceId,
+  });
+  const a = member("A", "openai-responses"), b = member("B", "anthropic-messages"), c = member("C", "openai-responses");
+  pool.update({ members: [a, b, c], mode: "round_robin" });
+  assert.equal(pool.discover(roleId, taskId, "codex"), false);
+  const settings = pool.update({ executors: [{ id: "codex", enabled: true, allowedMembers: null },
+    { id: "claude", enabled: true, allowedMembers: [{ resourceId: b.resourceId, modelName: b.modelName }] }] });
+  assert.equal(JSON.stringify(settings).includes("private-program"), false);
+  assert.equal(settings.defaultExecutorId, "pi");
+  const pick = (id: string) => pool.allocate(roleId, taskId, id).modelName;
+  assert.equal(pick("pi"), "A");
+  assert.equal(pick("codex"), "A");
+  assert.equal(pick("claude"), "B");
+  assert.equal(pick("pi"), "B");
+  pool.reportFailure(c.resourceId, c.modelName, "480");
+  assert.equal(pick("codex"), "A");
+  assert.equal(pick("pi"), "A");
+  assert.throws(() => pool.update({ executors: [{ id: "pi" }, { id: "pi" }] }));
+  assert.throws(() => pool.update({ executors: [{ id: "codex", executablePath: "cmd --version" }] }));
+  assert.throws(() => pool.update({ executors: [{ id: "claude", allowedMembers: [{ ...b, modelName: "unknown" }] }] }));
+  pool.update({ members: [a, c] });
+  assert.deepEqual(pool.update({ members: [a, b, c] }).executors.find(x => x.id === "claude")?.allowedMembers, []);
+  app.roleAccess.withStore(roleId, ({ business }) => {
+    new EngineeringJobs(business.db).register({ roleId, taskId, windowId: app.services.roles.getRole(roleId).defaultWindowId!,
+      jobId: "original", origin: "user", extId: "sample", title: "原链", startedAt: new Date().toISOString(),
+      workDir: app.config.appRoot, modelResourceId: a.resourceId, modelName: "A",
+      protocol: "openai-responses", maxTokens: 2048, contextWindow: 16384, thinkingLevel: "medium", allowShell: false });
+  });
+  pool.update({ enabled: false, members: [], allowShell: true });
+  assert.equal(pool.discover(roleId, taskId, "codex"), false);
+  const original = pool.allocate(roleId, taskId);
+  assert.deepEqual([original.modelName, original.maxTokens, original.contextWindow, original.thinkingLevel, original.allowShell],
+    ["A", 2048, 16384, "medium", false]);
+});
+
+test("模型与工具租约隔离，代理限制 CLI 工具，真实调用结算到同一工程", async t => {
+  const { app, close } = createFixture([], { disablePresetAssistant: false });
+  t.after(close);
+  const roleId = app.appStore.getRoleIndexByBuiltinKey("xiacheng")!.roleId;
+  const taskId = app.roleAccess.withStore(roleId, ({ business }) => business.createTask({ roleId, goal: "租约" }).taskId);
+  let requests = 0;
+  const upstream = http.createServer(async (req, res) => {
+    let data = "";
+    for await (const part of req) data += part;
+    assert.deepEqual(JSON.parse(data).tools, [{ type: "namespace", name: "mcp__nowadays", tools: requests === 2 ? [{ name: "read" }] : [{ name: "read" }, { name: "write" }] }]);
+    requests++;
+    if (requests === 3) {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end('data: {"type":"response.in_progress","response":{"usage":{"input_tokens":16}}}\n\n');
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    if (requests === 2) res.write('data: {"type":"response.output_item.added","item":{"type":"function_call","name":"view_image"}}\n\n');
+    res.end('data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":42}}}\n\n');
+  });
+  const port = await listen(upstream, 0, "127.0.0.1");
+  t.after(() => { upstream.close(); });
+  const config = { protocol: "openai-responses" as const, baseUrl: "http://127.0.0.1:" + port };
+  const { resourceId } = app.services.resources.create({ name: "测试", kind: "model", config });
+  const proxy = app.services.modelProxy;
+  const job = { jobId: "test", taskId, executorId: "codex" };
+  const tools = app.services.toolProxy.forJob({ ...job, roleId, executionId: "one", autonomous: false, cwd: app.config.appRoot });
+  const issue = (jobId: string) => proxy.issueJob(roleId, { resourceId, modelName: "A", config, driver: "cli" }, false,
+    Date.now() + 30000, tools, undefined, { ...job, jobId });
+  assert.throws(() => issue("other"));
+  const { lease, toolLease, hasSuccessfulCall } = issue(job.jobId);
+  const host = await listen(app.server, 0, "127.0.0.1");
+  const post = (token: string, path = "model-proxy/responses", model = "A", overrides = {}) =>
+    fetch("http://127.0.0.1:" + host + "/v1/internal/" + path, { method: "POST", headers: {
+      authorization: "Bearer " + token, "content-type": "application/json",
+    }, body: JSON.stringify({ model, ...overrides, tools: [{ type: "function", name: "view_image" },
+      { type: "namespace", name: "mcp__nowadays", tools: [{ name: "read" }, { name: "write" }] }] }) });
+  assert.equal((await post(lease, "tool-proxy/list")).status, 403);
+  assert.equal((await post(toolLease)).status, 403);
+  assert.equal((await post(lease, undefined, "B")).status, 403);
+  assert.equal((await post(lease, undefined, "A", { models: ["B"] })).status, 403);
+  assert.equal((await post(lease, "model-proxy/responses?test")).status, 403);
+  assert.equal(requests, 0);
+  assert.equal(hasSuccessfulCall(), false);
+  assert.equal((await post(lease)).status, 200);
+  assert.equal(hasSuccessfulCall(), true);
+  const entry = app.appStore.db.prepare("SELECT job_id,task_id,executor_id,status,input_tokens FROM token_usage_records WHERE source_call_id LIKE 'engineering:%'").all();
+  assert.deepEqual(entry, [{ job_id: "test", task_id: taskId, executor_id: "codex", status: "succeeded", input_tokens: 42 }]);
+  assert.equal((await post(lease)).status, 403);
+  assert.equal(hasSuccessfulCall(), false);
+  proxy.revoke(toolLease);
+  const review = proxy.issueJob(roleId, { resourceId, modelName: "A", config, driver: "cli" }, false, Date.now() + 30000, tools,
+    undefined, { ...job, purpose: "review" });
+  for (const route of ["list", "call", "skill/read", "skill/run"])
+    assert.ok((await post(review.toolLease, "tool-proxy/" + route)).status >= 400);
+  const truncated = await post(review.lease);
+  await truncated.text().catch(() => undefined);
+  assert.equal(review.hasSuccessfulCall(), false);
+  assert.deepEqual(app.appStore.db.prepare("SELECT status,input_tokens FROM token_usage_records ORDER BY rowid DESC LIMIT 1").get(),
+    { status: "unknown", input_tokens: 16 });
+  proxy.revoke(review.lease);
+  assert.equal((await post(lease)).status, 403);
+  assert.equal((await post(toolLease, "tool-proxy/list")).status, 403);
+});
+
+test("工程流式回执按单个事件限制字节数，同一事件跨行或跨分片仍然计入", () => {
+  const receipt = new PiModelReceipt("openai-responses");
+  const line = Buffer.from(":" + "中文".repeat(400_000));
+  receipt.push(line);
+  receipt.push(Buffer.from("\r\n\r"));
+  receipt.push(Buffer.from("\n"));
+  receipt.push(line);
+  receipt.push(Buffer.from("\n"));
+  assert.throws(() => receipt.push(line), { code: "UPSTREAM_RESPONSE_TOO_LARGE" });
+});
+
+test("Claude 只保留宿主桥并在分帧越权调用到达客户端前阻止转发", () => {
+  const tool = { name: "mcp__nowadays__read", input_schema: { type: "object" } };
+  const body = { tools: [tool, { name: "Bash" }, { name: "mcp__other__write" }] };
+  const validate = restrictCliTools("anthropic-messages", body)!;
+  assert.deepEqual(body.tools, [tool]);
+  validate({ content_block: { type: "tool_use", name: tool.name } });
+  const receipt = new PiModelReceipt("anthropic-messages", validate);
+  const frames = new CliFrames();
+  assert.equal(frames.push(Buffer.from('data: {"type":"content_block_start","content_block":{"type":"tool_use",')).length, 0);
+  const [frame] = frames.push(Buffer.from('"name":"mcp__nowadays__write"}}\r\n\r\n'));
+  assert.throws(() => receipt.push(frame!), { code: "ENGINEERING_TOOL_FORBIDDEN" });
+});
+
+test("仅 DeepSeek 官方 Chat 根允许跨协议复用，同名站点和非标准路径不改写", () => {
+  for (const baseUrl of ["https://api.deepseek.com", "https://api.deepseek.com/v1", "https://api.deepseek.com/v1/"]) {
+    const config = { protocol: "openai-chat" as const, baseUrl };
+    assert.equal(engineeringRoute(config, ["openai-chat", "openai-responses", "anthropic-messages"]), config);
+    assert.equal(engineeringRoute(config, ["openai-responses"]).protocol, "openai-responses");
+    assert.equal(engineeringRoute(config, ["anthropic-messages"]).protocol, "anthropic-messages");
+  }
+  for (const baseUrl of ["http://api.deepseek.com", "https://api.deepseek.com:444", "https://api.deepseek.com.example.org",
+    "https://example.org/api.deepseek.com", "https://user@api.deepseek.com", "https://api.deepseek.com?query",
+    "https://api.deepseek.com#fragment", "https://api.deepseek.com/custom", "https://api.deepseek.com/custom/../v1"]) {
+    const config = { provider: "deepseek" as const, protocol: "openai-chat" as const, baseUrl };
+    for (const protocol of ["openai-chat", "openai-responses", "anthropic-messages"]) assert.equal(engineeringRoute(config, [protocol]), config);
+  }
+});
+
+test("DeepSeek 复用同一资源和凭据，租约逐次重验协议并按实际线路计量", async t => {
+  const { app, close } = createFixture([], { disablePresetAssistant: false });
+  t.after(close);
+  const pool = new EngineeringPool(app.appStore, app.services.resources, app.roleAccess, Date.now, () =>
+    ["pi", "codex", "claude"].map(id => ({ id, driver: id === "pi" ? "sdk" : "cli", displayName: id, installed: true,
+      version: "1", nativeResume: false, modelProtocols: [id === "pi" ? "openai-chat" : id === "claude" ? "anthropic-messages" : "openai-responses"] })));
+  const roleId = app.appStore.getRoleIndexByBuiltinKey("xiacheng")!.roleId;
+  const taskId = app.roleAccess.withStore(roleId, ({ business }) => business.createTask({ roleId, goal: "协议" }).taskId);
+  const { resourceId } = app.services.resources.create({ kind: "model", name: "测试", secret: "fake-credential",
+    config: { protocol: "openai-chat", provider: "deepseek", baseUrl: "https://api.deepseek.com/v1" } });
+  const member = { resourceId, modelName: "fixture" };
+  const original = app.appStore.getResource(resourceId).config;
+  const settings = pool.update({ members: [{ ...member, enabled: true }],
+    executors: ["codex", "claude"].map(id => ({ id, enabled: true, allowedMembers: [member] })) });
+  for (const item of settings.executors) assert.deepEqual(item.compatibleMembers, [member]);
+  assert.deepEqual(pool.allocate(roleId, taskId).config, original);
+  const host = await listen(app.server, 0, "127.0.0.1");
+  const local = globalThis.fetch;
+  const calls: string[][] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    const headers = new Headers(init.headers);
+    calls.push([url, headers.get("authorization") ?? "", headers.get("x-api-key") ?? ""]);
+    const stop = url.includes("/anthropic/") ? { stop_reason: "end_turn" } : { status: "completed" };
+    return Response.json({ ...stop, usage: { input_tokens: 25 } });
+  });
+  const proxy = app.services.modelProxy;
+  for (const executorId of ["codex", "claude"]) {
+    const binding = pool.allocate(roleId, taskId, executorId);
+    const jobId = "fixture-" + executorId;
+    const { lease, hasSuccessfulCall } = proxy.issueJob(roleId, binding, false, Date.now() + 30000, undefined, undefined,
+      { jobId, taskId, executorId });
+    const claude = executorId === "claude";
+    const post = () => local("http://127.0.0.1:" + host + "/v1/internal/model-proxy/" + (claude ? "v1/messages?beta=true" : "responses"),
+      { method: "POST", headers: { "content-type": "application/json", ...(claude ? { "x-api-key": lease } : { authorization: "Bearer " + lease }) },
+        body: JSON.stringify({ model: member.modelName }) });
+    assert.equal((await post()).status, 200);
+    assert.equal(hasSuccessfulCall(), true);
+    assert.deepEqual(app.appStore.getResource(resourceId).config, original);
+    app.appStore.updateResource({ resourceId, config: { ...original, baseUrl: "https://other.invalid" } });
+    assert.equal((await post()).status, 409);
+    assert.equal(pool.discover(roleId, taskId, executorId), false);
+    proxy.revoke(lease);
+    app.appStore.updateResource({ resourceId, config: original });
+    app.roleAccess.withStore(roleId, ({ business }) => {
+      new EngineeringJobs(business.db).register({ roleId, taskId, windowId: app.services.roles.getRole(roleId).defaultWindowId!,
+        jobId, executorId, origin: "user", extId: "sample", title: "续用", startedAt: new Date().toISOString(),
+        workDir: app.config.appRoot, modelResourceId: resourceId, modelName: member.modelName, protocol: binding.config.protocol });
+    });
+  }
+  pool.update({ members: [], enabled: false });
+  assert.equal(pool.allocate(roleId, taskId, "codex").config.protocol, "openai-responses");
+  assert.equal(pool.allocate(roleId, taskId, "claude").config.protocol, "anthropic-messages");
+  assert.deepEqual(calls, [["https://api.deepseek.com/responses", "Bearer fake-credential", ""],
+    ["https://api.deepseek.com/anthropic/v1/messages?beta=true", "", "fake-credential"]]);
+  assert.deepEqual(app.appStore.db.prepare("SELECT resource_id,protocol FROM token_usage_records WHERE task_id=? ORDER BY rowid").raw().all(taskId),
+    [[resourceId, "openai-responses"], [resourceId, "anthropic-messages"]]);
+});

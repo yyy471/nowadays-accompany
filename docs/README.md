@@ -13,7 +13,7 @@
 | **官方系统 Skill** | 如何保留原稿、制作多阶段角色卡与世界书、由主角色代办配置 | [使用手册](../apps/backend/assets/skills/nowadays/SKILL.md) · [详细设计与实施](./archive/09-role-runtime-and-transfer/nowadays-system-skill-design.md) | DL-250～255 |
 | **RP 对话** | 角色何时主动查证、履约、切换阶段，怎样验收工具调用后的文风 | [阶段补判与角色主动行动开发方案](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#12-阶段补判与角色主动行动开发方案) · [只读查证合并](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#1211-只读查证合并) | DL-236、DL-241 |
 | **聊天文生图** | 哪些提示词固定，换装、同框和场景如何随剧情变化 | [文生图提示词与配置](./specs/tts-and-image-services.md#33-comfyui-工作流按节点类型打补丁与运行时回退策略) | 包含设置页试画与正式出图 |
-| **受托管工程 MCP** | 如何启用 Pi、定制工程扩展和发布草稿 | [角色开关、Pi 租约与发布契约](./specs/role-config-and-activity.md#36-受托管工程-mcpdl-195) |
+| **受托管工程 MCP** | 如何启用 Pi、Codex 和 Claude，配置模型、审查和发布草稿 | [工程服务契约](./specs/role-config-and-activity.md#36-受托管工程-mcpdl-195) · [统一接入与验收记录](./archive/09-role-runtime-and-transfer/external-engineering-agents.md) | DL-195、DL-201、DL-258 |
 | **后端热扩展** | 主角色如何写入、升级与停用扩展 | [后端热扩展契约](./specs/role-config-and-activity.md#35-后端热扩展dl-184dl-188) | 工具、事件、KV、进程生命周期与[桌面沙箱槽位](./specs/frontend-design-system.md#扩展槽位dl-188) |
 | **模型服务** | 如何配置模型服务商、获取目录或选择预置 | [服务商入口与模型候选](./specs/role-config-and-activity.md#231-模型服务商与候选来源) | 六个专用适配与 Gemini 两种入口的地址、鉴权和资料来源 |
 | **连不上模型** | 对话总是超时、要不要走代理、连接等多久 | [模型出站网络与代理规范](./specs/outbound-network.md) | 三档策略（跟随/手动/直连）与 30 秒连接上限；设置在本机 → 网络代理 |
@@ -27,7 +27,7 @@
 docs/
   README.md                               # 本文件：三类入口导航、领域与归档入口
   STATUS.md                               # 当前状态看板、待办事项（Backlog）与验收基线
-  digital-life-direction-decisions.md # 产品方向与持续决策记录（DL-01 ~ DL-255）
+  digital-life-direction-decisions.md # 产品方向与持续决策记录（DL-01 ~ DL-258）
   handbook/                               # 面向用户与 Agent 的项目接入与操作手册
   specs/                                  # 现行长期开发规范与契约入口
   design/                                 # 设计令牌源文件（tokens.json）与原始参考底稿

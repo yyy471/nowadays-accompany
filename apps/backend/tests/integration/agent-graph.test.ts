@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { rolePaths } from "../../src/bootstrap/config.js";
 import type { ModelEvent, ModelRequest } from "../../src/domain/model.js";
-import { registerMessageEvidence } from "../../src/storage/memory/evidence.js";
+import { registerMessageEvidence, upsertEvidence } from "../../src/storage/memory/evidence.js";
 import { MemoryStore } from "../../src/storage/memory/memory-store.js";
 import { RoleStorage } from "../../src/storage/core/role-storage.js";
 import {
@@ -167,6 +167,32 @@ test("user message runs an agent decision and commits reply, state and stream ev
   } finally {
     await fixture.close();
   }
+});
+
+test("群聊摘要只带回精炼事件实际引用的发言，同一时刻另一房间不混入", async t => {
+  const f = createFixture([]);
+  t.after(()=>f.close());
+  const roleId = f.roleId;
+  const occurredAt = "2026-11-01T01:00:00.000Z";
+  withStorage(f, ({business:{db}}) => {
+    for (const place of ["图书馆","茶馆"]) {
+      db.prepare("INSERT INTO group_turn_mirrors VALUES(?,?,?,?,?,?,?,?,?)")
+        .run(place,randomUUID(),place,1,1,null,"玩家",place+"的发言",occurredAt);
+      upsertEvidence(db,{roleId,sourceKind:"group_turn",sourceId:place,windowId:null,taskId:null,executionId:null,
+        sourceStatus:"completed",occurredAt,localDate:"2026-11-01"});
+    }
+    const store = new MemoryStore(db);
+    const evidence = store.listEvidence(roleId).find(e=>e.sourceId==="图书馆")!;
+    const event = store.createEvent({roleId,title:"相遇",summary:"借书",subjectiveExperience:"",
+      occurredAtStart:occurredAt,occurredAtEnd:null,experienceDate:"2026-11-01",tags:{},
+      evidenceIds:[evidence.evidenceId],currentRound:0,now:occurredAt});
+    const {summaryId} = store.refineEvent({roleId,events:[{eventId:event.eventId,expectedVersion:1}],
+      summary:"借书",topic:"相遇",now:occurredAt}).summary;
+    const items = store.listSummaryEvidence({roleId,summaryId});
+    assert.deepEqual(items.map(e=>e.evidenceId),[evidence.evidenceId]);
+    assert.match(items[0]!.content,/图书馆的发言/);
+    assert.deepEqual(store.listSummaryEvidence({roleId,summaryId,windowId:f.windowId}),[]);
+  });
 });
 
 test("agent tools correct events by version and read summary evidence within the role", { timeout: 20_000 }, async () => {
@@ -361,6 +387,8 @@ test("agent tools correct events by version and read summary evidence within the
         ]),
     );
     const evidenceReply = toolMessages.get("wire-summary-evidence");
+    assert.deepEqual(fixture.app.services.memory.getSummaryEvidence(fixture.roleId,refs.summaryId,
+      {fromSequence:2,toSequence:100}).filter(row=>row.sourceKind==="message"),[]);
     assert.equal(evidenceReply?.status, "success");
     const items = evidenceReply?.result?.items ?? [];
     assert.ok(items.some((item) => item.content.includes("杭州旧书店")));

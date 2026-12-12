@@ -11,15 +11,16 @@ import type { RoleActivityService } from "../role/role-activity-service.js";
 import { ROLE_EXPORT_MODULES, type RoleExportModuleKey } from "./role-module-export-catalog.js";
 import { RoleModuleExporter } from "./role-module-export.js";
 import { RoleModuleImporter } from "./role-module-import.js";
+import { hasImportCommit, recoverMaterialImports } from "./role-module-import-journal.js";
 import { readRoleTransferPackageAsync, MAX_ROLE_TRANSFER_PACKAGE_BYTES,
   type ReadRoleTransferPackageOptions, type RoleTransferPackage } from "./role-transfer-package.js";
-import { checkTransferRoleDirectory } from "./role-transfer-publication.js";
 import {
   applyRoleTransferPackageWithStore,
   assertRoleTransferDestinationOutsideManagedDirs,
   assertRoleTransferPackagePath,
   exportRoleTransferWithStore,
   preflightRoleTransferPackageWithStore,
+  readTransferTarget,
   type TransferChoice,
 } from "./role-transfer.js";
 
@@ -29,6 +30,7 @@ export interface RoleTransferHttpServiceDeps {
   roleAccess: RoleAccess;
   activity: RoleActivityService;
   feedEvents: FeedEventHub;
+  cancelRoleStageVerifications?: (roleId: string) => void;
   /** 迁移包读取上限，默认 256 MiB；测试或受限部署可调小。 */
   maxPackageBytes?: number;
   /**
@@ -104,8 +106,13 @@ export class RoleTransferHttpService {
   private readonly moduleImporter: RoleModuleImporter;
 
   constructor(private readonly deps: RoleTransferHttpServiceDeps) {
+    recoverMaterialImports(deps);
     this.moduleExporter = new RoleModuleExporter(deps.config);
     this.moduleImporter = new RoleModuleImporter(deps);
+  }
+
+  importCard(...args: Parameters<RoleModuleImporter["importCard"]>) {
+    return this.moduleImporter.importCard(...args);
   }
 
   inspectModuleImport(input: Parameters<RoleModuleImporter["inspect"]>[0]) {
@@ -129,13 +136,9 @@ export class RoleTransferHttpService {
   }
 
   committedPublication(previewId: string, targetRoleId: string | null) {
-    if (!targetRoleId) {
-      const roleId = this.deps.appStore.getMeta("material.created." + previewId);
-      return roleId ? { roleId, created: true } : null;
-    }
-    return this.deps.roleAccess.withStore(targetRoleId, ({ business }) =>
-      business.db.prepare("SELECT 1 FROM material_applications WHERE preview_id=?").get(previewId)
-        ? { roleId: targetRoleId, created: false } : null);
+    const roleId = targetRoleId ?? this.deps.appStore.getMeta("material.created." + previewId);
+    return roleId && hasImportCommit(this.deps, { roleId, kind: "publication", id: previewId })
+      ? { roleId, created: targetRoleId === null } : null;
   }
 
   confirmPublication(previewId: string, targetRoleId: string | null, dispatch: () => void) {
@@ -245,7 +248,7 @@ export class RoleTransferHttpService {
         const rawDisplayName = incoming.tables.roles[0]?.display_name;
         const displayName = typeof rawDisplayName === "string" ? rawDisplayName : null;
         let localActivityState: string | null = null;
-        if (this.deps.appStore.getRoleIndex(roleId) !== null) {
+        if (readTransferTarget(this.deps.config, this.deps.appStore.db, roleId).kind === "registered") {
           localActivityState = this.deps.activity.view(roleId).state;
           // 已停止角色先关闭本机连接，确保 WAL 落盘后预检读到完整时间线。
           if (localActivityState === "stopped") await this.deps.roleAccess.evict(roleId);
@@ -272,23 +275,23 @@ export class RoleTransferHttpService {
         // 应用阶段重新读取并校验一次包，与预检之间不共享文件结果。
         const incoming = await this.readPackage(input.file);
         const roleId = incoming.roleId;
-        const exists =
-          Boolean(this.deps.appStore.getRoleIndex(roleId)) ||
-          checkTransferRoleDirectory(this.deps.config, roleId);
+        const target = readTransferTarget(this.deps.config, this.deps.appStore.db, roleId);
         const mapping = input.mapping ?? {};
         const apply = () => applyRoleTransferPackageWithStore(
           this.deps.config, this.deps.appStore, incoming, input.token, mapping, input.choice,
         );
-        const result = exists
-          ? await this.deps.activity.guardRole(roleId, async () => {
-              await this.deps.roleAccess.blockAndEvict(roleId);
-              try {
-                return apply();
-              } finally {
-                this.deps.roleAccess.unblock(roleId);
-              }
-            })
-          : apply();
+        // 仅历史目录没有活动记录，沿用迁移队列和目录独占，排空后由核心重读目标并复验令牌。
+        const replaceDirectory = async () => {
+          await this.deps.roleAccess.blockAndEvict(roleId);
+          try {
+            return apply();
+          } finally {
+            this.deps.roleAccess.unblock(roleId);
+          }
+        };
+        const result = target.kind === "registered"
+          ? await this.deps.activity.guardRole(roleId, replaceDirectory)
+          : target.kind === "history" ? await replaceDirectory() : apply();
         if (result.outcome === "published") {
           this.deps.feedEvents.emit("role_activity", result.roleId);
         }

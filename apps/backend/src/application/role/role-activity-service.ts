@@ -65,17 +65,20 @@ export class RoleActivityService {
     };
   }
 
+  /** 手动停止或恢复会撤销临时暂停的所有权，维护结束后不可覆盖用户决定。 */
+  finishTemporaryStop(roleId: string, owner: symbol, restore: boolean): boolean {
+    if (this.temporaryStops.get(roleId) !== owner) return false;
+    this.temporaryStops.delete(roleId);
+    if (!restore) return false;
+    try {
+      this.resume(roleId);
+      return true;
+    } catch { return false; }
+  }
+
   async pauseForWrite(roleId: string, timeoutMs = 20_000) {
     const owner = Symbol();
-    const finish = (restore = true) => {
-      if (this.temporaryStops.get(roleId) !== owner) return false;
-      this.temporaryStops.delete(roleId);
-      if (!restore) return false;
-      try {
-        this.resume(roleId);
-        return true;
-      } catch { return false; }
-    };
+    const finish = (restore = true) => this.finishTemporaryStop(roleId, owner, restore);
     try {
       const { pausedRoleIds } = await this.pauseRoles([roleId], timeoutMs, owner);
       return { wasActive: pausedRoleIds.includes(roleId), finish };

@@ -1,4 +1,12 @@
-import type { RoleInitStatus } from "../storage/core/app-store.js";
+import { z } from "zod";
+
+export type RoleInitStatus = "initializing" | "ready" | "failed";
+
+/** 未传限额表示仅切换无限状态，由额度服务保留原值。 */
+export const autonomyBudgetChange = z.strictObject({
+  dailyLimit: z.number().int().min(1).max(1_000_000).optional(),
+  unlimited: z.boolean(),
+});
 
 /** 角色活动的三态。active 表示允许活动，不等于「此刻正在执行」。 */
 export type RoleActivityState = "active" | "stopping" | "stopped";

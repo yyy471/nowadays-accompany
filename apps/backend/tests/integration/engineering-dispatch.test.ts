@@ -68,7 +68,7 @@ async function setup() {
   });
   const start = async (prompt: string, ctx = context()) => {
     const catalog = await app.services.pi.tools(roleId, ctx.taskId);
-    const tool = catalog.find(t => t.name === "pi_task_start");
+    const tool = catalog.find(t => t.name === "engineering_task_start");
     assert.ok(tool);
     return tool.execute({ extId: "sample", prompt }, ctx);
   };
@@ -91,7 +91,7 @@ test("空池隐藏工具；429 结束当前工程，下一任务才降级，全�
   const f = await setup();
   try {
     assert.ok(f.model.requests.length);
-    assert.ok(f.model.requests.every(r => !r.tools.some(t => t.name.startsWith("pi_task_"))));
+    assert.ok(f.model.requests.every(r => !r.tools.some(t => t.name.startsWith("engineering_task_"))));
     assert.deepEqual(await f.app.services.pi.tools(f.roleId), []);
     f.app.services.engineeringPool.update({ members: f.members });
     f.a.state.failure = 429;
@@ -153,7 +153,7 @@ test("并发工程按任务轮询且全程粘性；清空池和关闭 Pi 后已�
       delay(30000, undefined, { ref: false }).then(() => { throw Error("PI_TEST_ENDPOINT_TIMEOUT"); })]);
     f.app.services.engineeringPool.update({ enabled: false, members: [] });
     assert.deepEqual(await f.app.services.pi.tools(f.roleId), []);
-    const status = previousCatalog.find(tool => tool.name === "pi_task_status")!;
+    const status = previousCatalog.find(tool => tool.name === "engineering_task_status")!;
     const firstJob = started[0]!.adaptedResult as { jobId: string };
     assert.equal((await status.execute({ jobId: firstJob.jobId }, tasks[0])).status, "success");
     assert.equal((await status.execute({ jobId: firstJob.jobId }, tasks[1])).diagnosticCode, "PI_JOB_UNAVAILABLE");
@@ -189,10 +189,10 @@ test("复用父任务工具目录时重新检查工程取证，未分派过工�
       roleAccess: app.roleAccess, memory: app.services.memory,
       workspaceDir: f.main.root, appRoot: app.config.appRoot, admin: { ...app.services, now: () => new Date() } });
     try {
-      assert.ok(catalog.tools.some(tool => tool.name === "pi_task_start"));
+      assert.ok(catalog.tools.some(tool => tool.name === "engineering_task_start"));
       app.services.engineeringPool.update({ members: [] });
       await catalog.refreshEngineering!(taskId);
-      assert.ok(!catalog.tools.some(tool => tool.name.startsWith("pi_task_")));
+      assert.ok(!catalog.tools.some(tool => tool.name.startsWith("engineering_task_")));
       assert.ok(catalog.tools.some(tool => tool.name === "history_lookup"));
       assert.deepEqual(f.chat.calls, []);
     } finally { await catalog.close(); }

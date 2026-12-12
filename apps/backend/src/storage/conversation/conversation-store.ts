@@ -1,6 +1,7 @@
 import { resolveSpritePerformance, type OutfitAssetRecord, type SpriteMotion } from "../../domain/appearance.js";
 import { AppearanceStore } from "../media/appearance-store.js";
 import { EngineeringJobs } from "./engineering-jobs.js";
+import { pendingTaskRequirement, requiresReviewedDelivery } from "./task-plans.js";
 import { TaskReplyRequests } from "./task-reply-requests.js";
 import { isAdminSeat } from "../../domain/admin-seat.js";
 import { randomUUID } from "node:crypto";
@@ -8,6 +9,8 @@ import { observeDialogue } from "./dialogue-batches.js";
 import { sceneBackgroundSchema, type SceneBackground } from "../../domain/scene-background.js";
 import type Database from "better-sqlite3";
 import { SceneImageStore } from "../media/scene-image-store.js";
+import { appendStreamEvent } from "./stream-event.js";
+import { segmentDirectives } from "../../domain/segment-performance.js";
 import type {
   ClaimedMessage,
   ConversationActiveReply,
@@ -328,6 +331,21 @@ export class ConversationStore {
 
   nextEngineeringDelivery() { return new EngineeringJobs(this.db).nextDelivery(); }
 
+  /** 取消只结算原任务已领取的来信。新来信仍待调度，已经发出的操作独立保存真实回执。 */
+  settleCancelledInputs(taskId: string, now: string): void {
+    const inputs = this.db.prepare(`UPDATE messages
+      SET processed_by_execution_id=claimed_by_execution_id, claimed_by_execution_id=NULL, updated_at=?
+      WHERE sender='user' AND processed_by_execution_id IS NULL AND claimed_by_execution_id IN (
+        SELECT e.execution_id FROM execution_tasks et JOIN executions e USING(execution_id)
+          WHERE et.task_id=? AND e.role_id=? AND et.relation IN ('initiates','continues')
+      ) RETURNING message_id, processed_by_execution_id`).all(now, taskId, this.roleId) as
+      { message_id: string; processed_by_execution_id: string }[];
+    for (const row of inputs) registerMessageEvidence(this.db, {
+      roleId: this.roleId, messageIds: [row.message_id], executionId: row.processed_by_execution_id,
+      ...(this.timeZone ? { timeZone: this.timeZone } : {}), now,
+    });
+  }
+
   listPendingWindows(): PendingWindow[] {
     const rows = this.db
       .prepare(
@@ -396,12 +414,19 @@ export class ConversationStore {
           AND m.deleted_at IS NULL
           AND m.processed_by_execution_id IS NULL
           AND m.claimed_by_execution_id IS NULL
-          AND e.status = 'failed' AND t.status = 'active' AND t.origin = 'user'
-          AND EXISTS (SELECT 1 FROM tool_calls tc WHERE tc.task_id = t.task_id)
+          AND e.status = 'failed' AND t.status = 'active' AND et.relation IN ('initiates','continues')
+          AND ((t.origin = 'user' AND (
+              EXISTS (SELECT 1 FROM tool_calls tc WHERE tc.task_id = t.task_id)
+              OR EXISTS (SELECT 1 FROM task_plans p WHERE p.task_id=t.task_id)
+              OR EXISTS (SELECT 1 FROM execution_stream_events s WHERE s.execution_id=e.execution_id
+                AND s.event_type='tool_result_saved' AND json_extract(s.payload_json,'$.taskId')=t.task_id)))
+            OR (e.trigger_type='user_message' AND et.relation='continues' AND EXISTS (
+              SELECT 1 FROM task_reply_requests r WHERE r.task_id=t.task_id AND r.window_id=m.window_id
+                AND r.status='settled' AND r.reply_message_id=m.message_id)))
           AND EXISTS (
             SELECT 1 FROM execution_stream_events se
              WHERE se.execution_id = e.execution_id AND se.event_type = 'execution_failed'
-               AND json_extract(se.payload_json, '$.errorCode') = 'PROCESS_INTERRUPTED'
+               AND json_extract(se.payload_json, '$.errorCode') IN ('PROCESS_INTERRUPTED','RECOVERY_RESUME_FAILED')
           )
         ORDER BY m.sequence ASC LIMIT 1`,
     ).get(windowId, this.roleId, through) as { task_id: string } | undefined;
@@ -819,55 +844,19 @@ export class ConversationStore {
    */
   findResumablePausedTask(
     windowId: string,
-    preferredTaskId?: string,
-    channel?: MessageChannel,
-    through = Number.MAX_SAFE_INTEGER,
+    first?: { channel: MessageChannel; sequence: number; request_id: string | null },
   ): string | null {
-    // 带答复的提交优先接回该等待关联的原任务；重启后仍可由此持久关联恢复。
-    const preferred =
-      preferredTaskId ??
-      new TaskReplyRequests(this.db, this.roleId).resumableTaskForWindow(
-        windowId, through,
-      ) ??
-      undefined;
-    if (preferred !== undefined) {
-      // 主动分享锚定的自主任务同样可在用户答复后接回；普通暂停仍只接回用户任务。
-      // 自主执行的窗口是内部活动窗口，因此以主对话窗口里已结算的待回复关联为准。
-      const derived = this.db
-        .prepare(
-          `SELECT t.task_id AS task_id
-             FROM tasks t
-            WHERE t.role_id = @roleId AND t.task_id = @taskId
-              AND t.status = 'paused'
-              AND t.continuable = 1
-              AND t.wait_reason IN ('AWAITING_USER_INPUT', 'CIRCUIT_BREAKER')
-              AND (
-                (
-                  t.origin = 'user'
-                  AND EXISTS (
-                    SELECT 1 FROM execution_tasks et
-                      JOIN executions e ON e.execution_id = et.execution_id
-                     WHERE et.task_id = t.task_id
-                       AND e.window_id = @windowId AND e.role_id = @roleId
-                  )
-                )
-                OR EXISTS (
-                  SELECT 1 FROM task_reply_requests r
-                   WHERE r.role_id = @roleId AND r.task_id = t.task_id
-                     AND r.window_id = @windowId AND r.status = 'settled'
-                )
-              )
-            LIMIT 1`,
-        )
-        .get({
-          roleId: this.roleId,
-          taskId: preferred,
-          windowId,
-        }) as { task_id: string } | undefined;
-      if (derived !== undefined) {
-        return derived.task_id;
-      }
+    // 维护窗口、停用资源与实际领取均按最早一条待处理消息核对。显式答复不回退到其他等待。
+    const head = first ?? this.db.prepare(`SELECT m.channel, m.sequence, r.request_id
+      FROM messages m LEFT JOIN task_reply_requests r ON r.reply_message_id=m.message_id AND r.status='settled'
+      WHERE m.window_id=? AND m.sender='user' AND m.deleted_at IS NULL AND m.status<>'transfer_interrupted'
+        AND m.claimed_by_execution_id IS NULL AND m.processed_by_execution_id IS NULL
+      ORDER BY m.sequence LIMIT 1`).get(windowId) as typeof first;
+    if (!head) return null;
+    if (head.request_id !== null) {
+      return new TaskReplyRequests(this.db, this.roleId).resumableTaskForWindow(windowId, head.sequence, head.request_id);
     }
+    const { channel } = head;
     const row = this.db
       .prepare(
         `SELECT t.task_id AS task_id
@@ -876,21 +865,24 @@ export class ConversationStore {
            JOIN executions e ON e.execution_id = et.execution_id
            LEFT JOIN messages trigger ON trigger.message_id = e.trigger_message_id
           WHERE e.window_id = ? AND e.role_id = ?
-            AND (? IS NULL OR COALESCE(trigger.channel, 'scene') = ?)
+            AND et.relation IN ('initiates','continues')
+            AND NOT EXISTS (SELECT 1 FROM execution_tasks newer JOIN executions x USING(execution_id)
+              WHERE newer.task_id=t.task_id AND newer.relation IN ('initiates','continues') AND x.rowid>e.rowid)
+            AND COALESCE(trigger.channel, (SELECT reply.channel FROM messages reply
+              WHERE reply.execution_id=e.execution_id AND reply.window_id=e.window_id AND reply.sender='assistant'
+              ORDER BY reply.sequence DESC LIMIT 1), 'scene') = ?
             AND t.status = 'paused' AND t.origin = 'user' AND t.continuable = 1
             AND t.wait_reason IN ('AWAITING_USER_INPUT', 'CIRCUIT_BREAKER')
           ORDER BY e.created_at DESC, e.rowid DESC
           LIMIT 1`,
       )
-      .get(windowId, this.roleId, channel ?? null, channel ?? null) as { task_id: string } | undefined;
+      .get(windowId, this.roleId, channel) as { task_id: string } | undefined;
     return row?.task_id ?? null;
   }
 
   beginExecution(input: {
     windowId: string;
     triggerType?: ExecutionTriggerType;
-    /** DL-208：优先接回待回复登记关联的原任务，避免同窗多待答时接错。 */
-    preferredTaskId?: string;
     now?: string;
   }): BeginExecutionResult | null {
     const now = input.now ?? new Date().toISOString();
@@ -901,8 +893,9 @@ export class ConversationStore {
       }
       const pending = this.db
         .prepare(
-          `SELECT m.message_id, m.window_id, m.content, m.sequence, m.created_at, m.channel
+          `SELECT m.message_id, m.window_id, m.content, m.sequence, m.created_at, m.channel, r.request_id
              FROM messages m JOIN windows w ON w.window_id = m.window_id
+             LEFT JOIN task_reply_requests r ON r.reply_message_id=m.message_id AND r.status='settled'
             WHERE m.window_id = ? AND w.role_id = ? AND m.sender = 'user'
               AND m.status <> 'transfer_interrupted'
               AND m.deleted_at IS NULL
@@ -917,19 +910,15 @@ export class ConversationStore {
         sequence: number;
         created_at: string;
         channel: MessageChannel;
+        request_id: string | null;
       }>;
       const first = pending[0];
       if (first === undefined) return null;
-      const boundary = pending.findIndex((row) => row.channel !== first.channel);
+      const boundary = pending.findIndex((row) => row.channel !== first.channel || row.request_id !== first.request_id);
       const messages = boundary < 0 ? pending : pending.slice(0, boundary);
       const through = messages.at(-1)!.sequence;
       // 暂停等待用户澄清／熔断的任务优先接回；其次才是中断执行的原任务。
-      const pausedTaskId = this.findResumablePausedTask(
-        input.windowId,
-        undefined,
-        first.channel,
-        through,
-      );
+      const pausedTaskId = this.findResumablePausedTask(input.windowId, first);
       const taskId =
         pausedTaskId ?? this.findInterruptedUserTask(input.windowId, through);
       if (pausedTaskId !== null) {
@@ -1036,6 +1025,7 @@ export class ConversationStore {
   beginTaskContinuation(input: {
     taskId: string;
     windowId: string;
+    sourceExecutionId?: string;
     now?: string;
   }): ExecutionRecord | null {
     const now = input.now ?? new Date().toISOString();
@@ -1050,6 +1040,13 @@ export class ConversationStore {
         .get(input.taskId, this.roleId) as { status: string } | undefined;
       if (!task || task.status !== "active") {
         return null;
+      }
+      // 在建立续行的同一事务核对原执行。重复通知和过期回调都不能领取下一段。
+      if (input.sourceExecutionId !== undefined) {
+        const source = this.db.prepare(`SELECT e.execution_id, e.window_id FROM execution_tasks et
+          JOIN executions e USING(execution_id) WHERE et.task_id=? AND et.relation IN ('initiates','continues')
+          ORDER BY e.rowid DESC LIMIT 1`).get(input.taskId) as {execution_id: string; window_id: string | null} | undefined;
+        if (source?.execution_id !== input.sourceExecutionId || source.window_id !== input.windowId) return null;
       }
       const window = this.db
         .prepare(
@@ -1428,7 +1425,10 @@ export class ConversationStore {
     if (count) receipts.push(`${count} 次工具调用成功`);
     if (!receipts.length) {
       const finish = this.savedTaskFinish(source);
-      if (finish?.status === "completed") receipts.push("任务已标记为完成");
+      if (finish?.status === "completed" && !new EngineeringJobs(this.db).awaiting(finish.taskId) &&
+          !requiresReviewedDelivery(this.db, finish.taskId) && !pendingTaskRequirement(this.db, finish.taskId)) {
+        receipts.push("任务已标记为完成");
+      }
       if (finish?.status === "failed") receipts.push("任务已标记为失败");
     }
     if (!receipts.length) return row;
@@ -1634,7 +1634,7 @@ export class ConversationStore {
     if (segments.length === 0 || input.length === 0) {
       return [...segments];
     }
-    const directives = [...input].sort((a, b) => a.offset - b.offset);
+    const takeDirectives = segmentDirectives(input);
     const update = this.db.prepare(
       `UPDATE message_segments
           SET outfit_id = ?, home_asset_id = ?, sprite_asset_id = ?,
@@ -1648,8 +1648,8 @@ export class ConversationStore {
     let voice: string | null = null;
     const updated = new Map<string, MessageSegmentRecord>();
     for (const segment of segments) {
-      while (directiveIndex < directives.length && directives[directiveIndex]!.offset < segment.endOffset) {
-        const directive = directives[directiveIndex++]!;
+      for (const directive of takeDirectives(segment.endOffset)) {
+        directiveIndex++;
         if (directive.outfit !== undefined && this.outfitIdOf({ outfitId: directive.outfit }) !== null) {
           if (outfitId !== directive.outfit) {
             outfitId = directive.outfit;
@@ -3350,6 +3350,12 @@ export class ConversationStore {
            JOIN tasks t ON t.task_id = et.task_id
           WHERE t.role_id = ? AND t.status = 'active'
             AND e.status = 'superseded' AND e.window_id IS NOT NULL
+            AND et.relation IN ('initiates', 'continues')
+            AND NOT EXISTS (
+              SELECT 1 FROM execution_tasks newer JOIN executions x USING (execution_id)
+               WHERE newer.task_id = et.task_id AND newer.relation IN ('initiates', 'continues')
+                 AND x.rowid > e.rowid
+            )
             AND (
               t.origin = 'autonomous' OR EXISTS (
                 SELECT 1 FROM tool_calls tc WHERE tc.task_id = et.task_id
@@ -3581,12 +3587,6 @@ export class ConversationStore {
                  AND m.deleted_at IS NULL
             )
             AND NOT EXISTS (
-              SELECT 1 FROM execution_tasks et2
-                JOIN executions e2 ON e2.execution_id = et2.execution_id
-               WHERE et2.task_id = et.task_id
-                 AND e2.status IN ('running', 'paused')
-            )
-            AND NOT EXISTS (
               SELECT 1 FROM execution_tasks et_later
                 JOIN executions e_later ON e_later.execution_id = et_later.execution_id
                WHERE et_later.task_id = et.task_id
@@ -3610,7 +3610,7 @@ export class ConversationStore {
       windowId: row.window_id,
       replyContent: row.reply_content,
       replyMessageId: row.reply_message_id,
-      taskDecision: parseTaskDecision(row.task_decision_json),
+      taskDecision: parseTaskDecision(row.task_decision_json, row.task_id),
     }));
   }
 
@@ -3724,35 +3724,7 @@ export class ConversationStore {
     payload: Record<string, unknown>;
     now: string;
   }): ConversationStreamEvent {
-    const payload: Record<string, unknown> = {
-      ...input.payload,
-      executionId: input.executionId,
-      ...(input.windowId === null ? {} : { windowId: input.windowId }),
-      createdAt: input.now,
-    };
-    const result = this.db
-      .prepare(
-        `INSERT INTO execution_stream_events
-           (role_id, window_id, execution_id, event_type, payload_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        this.roleId,
-        input.windowId,
-        input.executionId,
-        input.type,
-        JSON.stringify(payload),
-        input.now,
-      );
-    return {
-      streamEventId: Number(result.lastInsertRowid),
-      roleId: this.roleId,
-      windowId: input.windowId,
-      executionId: input.executionId,
-      type: input.type,
-      payload,
-      createdAt: input.now,
-    };
+    return appendStreamEvent(this.db, this.roleId, input);
   }
 }
 
@@ -3860,22 +3832,31 @@ function mapSegment(row: SegmentRow): MessageSegmentRecord {
 
 function parseTaskDecision(
   value: string | null,
+  expectedTaskId: string,
 ): CommitConversationTaskDecision | null {
   if (value === null) {
     return null;
   }
+  // 仅旧版的 SQL NULL 表示无决定。未知格式和错误归属留给核查，不能推断成功。
+  const invalid: CommitConversationTaskDecision = {
+    taskId: expectedTaskId,
+    action: { kind: "pause", reason: "TASK_DECISION_INVALID", waitReason: "TASK_DECISION_INVALID" },
+  };
   const parsed = parseJsonObject(value);
   const taskId = parsed.taskId;
   const action = parsed.action;
   if (
-    typeof taskId !== "string" ||
+    taskId !== expectedTaskId ||
     action === null ||
     typeof action !== "object" ||
     Array.isArray(action)
   ) {
-    return null;
+    return invalid;
   }
   const record = action as Record<string, unknown>;
+  if (record.kind === "continue" && typeof record.reason === "string") {
+    return { taskId, action: { kind: "continue", reason: record.reason } };
+  }
   if (record.kind === "pause" && typeof record.reason === "string") {
     return { taskId, action: { kind: "pause", reason: record.reason,
       ...(typeof record.waitReason === "string" && { waitReason: record.waitReason }) } };
@@ -3894,7 +3875,7 @@ function parseTaskDecision(
       },
     };
   }
-  return null;
+  return invalid;
 }
 
 function parseJsonObject(value: string): Record<string, unknown> {

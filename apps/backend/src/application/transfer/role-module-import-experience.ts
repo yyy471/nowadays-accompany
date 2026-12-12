@@ -7,6 +7,7 @@ import type { RoleStorage } from "../../storage/core/role-storage.js";
 import { MemoryStore } from "../../storage/memory/memory-store.js";
 import { roleModuleRecordSchemas } from "./role-module-import-format.js";
 import { sha256, TRANSFER_INTERRUPTED_MESSAGE } from "./role-transfer-data.js";
+import type { ImportJournal } from "./role-module-import-journal.js";
 import type { RoleModuleImportMaterial } from "./role-module-import-source.js";
 
 export type ExperienceModule = keyof typeof roleModuleRecordSchemas;
@@ -38,7 +39,7 @@ export function prepareExperience(material: RoleModuleImportMaterial, module: Ex
 /** 复制 v2 文件声明的文字经历，新角色保有独立身份和本地引用。 */
 export function writeExperience(
   storage: RoleStorage, roleId: string, defaultWindowId: string, experience: PreparedExperience,
-  written: string[], now: string,
+  journal: ImportJournal, now: string,
 ): void {
   const db = storage.business.db;
   switch (experience.module) {
@@ -83,8 +84,7 @@ export function writeExperience(
         const at = row.date + "T00:00:00.000Z";
         fs.mkdirSync(path.dirname(file), { recursive: true });
         const fd = fs.openSync(file, "wx");
-        written.push(file);
-        try { fs.writeFileSync(fd, row.content); } finally { fs.closeSync(fd); }
+        try { journal.track(file); fs.writeFileSync(fd, row.content); } finally { fs.closeSync(fd); }
         store.createDiary({
           diaryId, roleId, relativePath, content: row.content, contentHash: sha256(row.content),
           occurredAt: at, experienceDate: row.date, eventIds: [], now,

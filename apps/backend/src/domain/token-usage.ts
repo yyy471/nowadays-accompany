@@ -143,6 +143,7 @@ export function buildTokenModelKey(
 /** 写入全局账本的事件结构（由各模型调用点上报）。 */
 export interface TokenUsageCallEvent {
   sourceCallId: string;
+  engineering?: { jobId: string; taskId: string; executorId: string };
   roleId: string | null;
   roleName?: string | null;
   resourceId: string | null;

@@ -7,7 +7,7 @@ import test from "node:test";
 import { seedEngineeringPool } from "../fixtures/engineering-pool.js";
 import type { ExtensionHost } from "../../src/application/extensions/extension-host.js";
 import { setTimeout as delay } from "node:timers/promises";
-import { McpToolClient, type PiReceipt } from "../../src/mcp/client.js";
+import { McpToolClient, type EngineeringReceipt } from "../../src/mcp/client.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
 import { EngineeringJobs, engineeringWait } from "../../src/storage/conversation/engineering-jobs.js";
 import { createBackendApp, listen } from "../../src/bootstrap/app.js";
@@ -43,10 +43,10 @@ test("草稿与发布目录隔离，拒绝穿越与 Windows junction 并保留�
 const shell = process.platform === "win32" ? "powershell" : "bash";
 
 test("单条用户消息触发 Pi SDK 首测失败、修复、自动回原窗热发布和试用", async t => {
-  const listeners: Array<(receipt: PiReceipt) => void> = [];
+  const listeners: Array<(receipt: EngineeringReceipt) => void> = [];
   const connect = McpToolClient.connect.bind(McpToolClient);
   t.mock.method(McpToolClient, "connect", (...args: Parameters<typeof connect>) => {
-    if (args[1]?.onPiTerminal) listeners.push(args[1].onPiTerminal);
+    if (args[1]?.onEngineeringTerminal) listeners.push(args[1].onEngineeringTerminal);
     return connect(...args);
   });
   const gate = deferred<void>();
@@ -106,7 +106,7 @@ assert.equal(label,"verified-label","FIRST_TEST_FAILED");console.log("MOD_TEST_P
     switch (phase) {
       case "result":
         assert.ok((request.turnContext ?? "").includes(jobId) && (request.turnContext ?? "").includes("工程复测完成"));
-        phase = "inspect"; return event("pi_task_result", { jobId });
+        phase = "inspect"; return event("engineering_task_result", { jobId });
       case "inspect": {
         inspected = result(request);
         if (inspected.includes('"state":"running"')) { phase = "result"; return say("工程还在收尾"); }
@@ -121,7 +121,7 @@ assert.equal(label,"verified-label","FIRST_TEST_FAILED");console.log("MOD_TEST_P
   }
   const scripts: ConstructorParameters<typeof ScriptedChatModel>[0] = [
     say("先等待用户。"),
-    event("pi_task_start", { extId: "sample", prompt: "制作标签扩展并运行测试。" }),
+    event("engineering_task_start", { extId: "sample", prompt: "制作标签扩展并运行测试。" }),
     r => { inspected = result(r); jobId = inspected.match(/[0-9a-f]{8}-[0-9a-f-]{27,}/i)?.[0] ?? ""; return say("工程已接单"); },
 
     ...Array.from({ length: 60 }, () => finish),
@@ -156,16 +156,17 @@ assert.equal(label,"verified-label","FIRST_TEST_FAILED");console.log("MOD_TEST_P
     app.services.activity.requestStop(id);
     app.services.activity.resume(id);
     await send(id, window, "开发并测试标签工具");
-    assert.deepEqual(model.requests[0]!.tools.map(t => t.name).filter(name => name.startsWith("pi_task_")).sort(),
-      ["pi_task_cancel", "pi_task_result", "pi_task_start", "pi_task_status"]);
+    assert.deepEqual(model.requests[0]!.tools.map(t => t.name).filter(name => name.startsWith("engineering_task_")).sort(),
+      ["engineering_task_cancel", "engineering_task_continue", "engineering_task_result", "engineering_task_start", "engineering_task_status"]);
     assert.ok(jobId && inspected.includes("running"), inspected);
     const timeout = (ms: number) => delay(ms, false, { ref: false });
     assert.ok(await Promise.race([reached.promise.then(() => true), timeout(25000)]), "Pi 未到达模拟模型：" + errors.join());
     const parent = app.conversation.listTasks(id).find(t => t.waitReason === "AWAITING_ENGINEERING_JOB");
     assert.ok(parent);
     assert.notEqual(listeners.at(-1), previousConnection);
-    previousConnection({jobId,state:"failed",summary:"旧连接伪造的回执"});
-    listeners.at(-1)!({jobId:randomUUID(),state:"completed",summary:"非本连接持有的工程"});
+    previousConnection({jobId,nonce:randomUUID(),state:"failed",summary:"旧连接伪造的回执"});
+    listeners.at(-1)!({jobId:randomUUID(),nonce:randomUUID(),state:"completed",summary:"非本连接持有的工程"});
+    listeners.at(-1)!({jobId, nonce:randomUUID(),state:"completed",summary:"伪造本连接的当前任务通知"});
     assert.equal(app.services.pi.running()[0]?.jobId, jobId);
     gate.resolve();
     assert.ok(await Promise.race([finished.promise.then(() => true), timeout(30000)]), "Pi 调试未结束，轮数 " + requestBodies.length);
@@ -188,9 +189,9 @@ assert.equal(label,"verified-label","FIRST_TEST_FAILED");console.log("MOD_TEST_P
     withStorage(f, storage => storage.business.ensureMcpBinding(f.roleId, piBinding.resourceId));
     await send(f.roleId, f.windowId, "使用公开标签");
     assert.ok(!model.requests.at(-2)!.tools.some(t => t.name === "app_extension_publish_work"));
-    assert.ok(!model.requests.at(-2)!.tools.some(t => t.name.includes("pi_task_")));
+    assert.ok(!model.requests.at(-2)!.tools.some(t => t.name.includes("engineering_task_")));
     assert.match(result(model.requests.at(-1)!), /verified-label/);
-    const rows = app.appStore.db.prepare("SELECT * FROM token_usage_records WHERE source_call_id LIKE 'pi:%'").all() as
+    const rows = app.appStore.db.prepare("SELECT * FROM token_usage_records WHERE source_call_id LIKE 'engineering:%'").all() as
       { status: string; input_tokens: number; output_tokens: number; role_id: string }[];
     assert.equal(attempts.length, 8);
     assert.equal(rows.length, attempts.length);
@@ -297,7 +298,7 @@ test("重启收敛遗留 running，停机保留 wake，恢复时用户新消息�
 test("自主工程在前台提交前结束，只在自主窗口领取一次并沿用自主预算", async () => {
   const allowReply = deferred<void>();
   const reached = deferred<void>();
-  const model = new ScriptedChatModel([event("pi_task_start",{extId:"journal",prompt:"检查日记扩展"}),
+  const model = new ScriptedChatModel([event("engineering_task_start",{extId:"journal",prompt:"检查日记扩展"}),
     say("已分派工程"),say("已收下工程结果")]);
   const f = createFixtureWithModel({async *stream(request) {
     if (model.requests.length === 1) { reached.resolve(); await allowReply.promise; }
@@ -347,8 +348,8 @@ test("自主工程在前台提交前结束，只在自主窗口领取一次并�
 for (const reason of ["AWAITING_USER_INPUT", "CIRCUIT_BREAKER"]) {
   test("工程回执等候明确恢复：" + reason, async () => {
     const pause = reason === "AWAITING_USER_INPUT" ? event("task_control", { action: "pause", reason: "等待确认" })
-      : [...Array.from({ length: 3 }, () => event("pi_task_status", { jobId: randomUUID() })[0]!), { type: "completed" as const, stopReason: "stop" as const }];
-    const model = new ScriptedChatModel([say("就绪"), event("pi_task_start", { extId: "sample", prompt: "准备工程" }),
+      : [...Array.from({ length: 3 }, () => event("engineering_task_status", { jobId: randomUUID() })[0]!), { type: "completed" as const, stopReason: "stop" as const }];
+    const model = new ScriptedChatModel([say("就绪"), event("engineering_task_start", { extId: "sample", prompt: "准备工程" }),
       pause, say("等你确认"), say("工程回执已收到")]);
     const f = createFixtureWithModel(model, { disablePresetAssistant: false, presetAssetsDir: "tests/fixtures" });
     const upstream = http.createServer(req => req.resume());
@@ -415,7 +416,7 @@ test("工程登记失败回收本次草稿，保留已有工程目录", async t 
     const existing = app.services.extensions.work.workspace("other", retained);
     const root = path.dirname(path.dirname(existing));
     t.mock.method(EngineeringJobs.prototype, "register", () => { throw Error("TEST_REGISTER_FAILED"); });
-    const start = (await app.services.pi.tools(roleId)).find(tool => tool.name === "pi_task_start")!;
+    const start = (await app.services.pi.tools(roleId)).find(tool => tool.name === "engineering_task_start")!;
     await assert.rejects(start.execute({ extId: "sample", prompt: "检查" }, { roleId, windowId,
       taskId: task.taskId, executionId: randomUUID(), signal: new AbortController().signal }), /TEST_REGISTER_FAILED/);
     assert.deepEqual(fs.readdirSync(root), [retained]);
@@ -483,13 +484,18 @@ test("New jobs read the current shell setting for the same parent task", async t
     app.services.activity.resume(roleId);
     await app.conversation.waitForIdle(roleId, 30000);
     const task = withStorage({ ...f, roleId }, ({ business }) => business.createTask({ roleId, goal: "snapshot" }));
-    const start = (await app.services.pi.tools(roleId)).find(tool => tool.name === "pi_task_start")!;
+    const start = (await app.services.pi.tools(roleId)).find(tool => tool.name === "engineering_task_start")!;
     app.services.engineeringPool.update({ allowShell: true });
     const entered = deferred<void>(), release = deferred<void>();
     const original = McpToolClient.prototype.callTool;
     let starts = 0;
     const call = t.mock.method(McpToolClient.prototype, "callTool", async function(this: McpToolClient, ...args: Parameters<typeof original>) {
-      if (args[0] === "pi_task_start" && ++starts === 1) { entered.resolve(); await release.promise; }
+      if (args[0] === "engineering_task_start" && ++starts === 1) {
+        entered.resolve();
+        await release.promise;
+        await original.apply(this, args);
+        throw Error("TEST_ACK_LOST");
+      }
       return original.apply(this, args);
     });
     const context = { roleId, windowId, taskId: task.taskId, executionId: randomUUID(), signal: new AbortController().signal };
@@ -498,8 +504,10 @@ test("New jobs read the current shell setting for the same parent task", async t
     app.services.engineeringPool.update({ allowShell: false });
     try { await start.execute({ extId: "sample", prompt: "second" }, context); }
     finally { release.resolve(); }
-    await first;
-    const snapshots = call.mock.calls.filter(c => c.arguments[0] === "pi_task_start").map(c => c.arguments[2]!.meta!.nowadays as { allowShell: boolean });
+    const recovered = await first;
+    assert.equal(recovered.status, "success", "丢失接单应答时按原号查询");
+    assert.equal(call.mock.calls.filter(c => c.arguments[0] === "engineering_task_status").length, 1);
+    const snapshots = call.mock.calls.filter(c => c.arguments[0] === "engineering_task_start").map(c => c.arguments[2]!.meta!.nowadays as { allowShell: boolean });
     assert.deepEqual(snapshots.map(m => m.allowShell), [true, false]);
   } finally { await f.close(); }
 });

@@ -155,6 +155,14 @@ function readIndex(db: Database.Database | null, roleId: string): RoleIndexFacts
   return index;
 }
 
+/** CLI 和 HTTP 先拒绝待删、未就绪及路径别名，再区分有无活动记录的目标。 */
+export function readTransferTarget(config: BackendConfig, db: Database.Database | null, roleId: string) {
+  const index = readIndex(db, roleId);
+  const hasDirectory = checkTransferRoleDirectory(config, roleId);
+  const kind = index ? "registered" : hasDirectory ? "history" : "new";
+  return { kind, index, hasDirectory } as const;
+}
+
 /**
  * 判断目标是否位于目录内（含目录本身）。
  *
@@ -301,9 +309,8 @@ function inspectTransferPackage(
     timelineFingerprint: roleTransferTimelineFingerprint({ ...incoming, tables }) };
   const incomingEvidence = timelineEvidence(portable);
   const { roleId, builtinKey } = incoming;
-  const hasDirectory = checkTransferRoleDirectory(config, roleId);
   return context.read((db) => {
-    const index = readIndex(db, roleId);
+    const { hasDirectory, index } = readTransferTarget(config, db, roleId);
     const local = hasDirectory ? captureRoleTransfer(config, roleId) : null;
     if ((index && !local) || (index && (index.builtin_key ?? null) !== builtinKey) || (local && local.builtinKey !== builtinKey)) {
       throw new Error("ROLE_TRANSFER_PRESET_IDENTITY_MISMATCH");

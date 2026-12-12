@@ -1218,23 +1218,20 @@ export class AutonomyStore {
       });
       let taskId: string | null = null;
       let relation: "initiates" | "continues" = "initiates";
-      if (wake.kind === "budget_resume") {
-        if (wake.taskId === null) {
-          this.cancelPendingWake(
-            wake.wakeId,
-            "AUTONOMY_RESUME_TASK_MISSING",
-            now,
-          );
-          return null;
-        }
-        const task = this.db
-          .prepare(
-            "SELECT status, origin FROM tasks WHERE task_id = ? AND role_id = ?",
-          )
-          .get(wake.taskId, this.roleId) as
-          | { status: string; origin: string }
-          | undefined;
-        if (!task || task.origin !== "autonomous") {
+      if (wake.kind === "budget_resume" || wake.taskId !== null) {
+        const task = this.db.prepare(
+          `SELECT t.status, t.origin, t.wait_reason, t.end_reason, latest.execution_id AS latest,
+                  latest.window_id AS windowId
+             FROM tasks t LEFT JOIN executions latest ON latest.execution_id=(
+                  SELECT x.execution_id FROM execution_tasks et JOIN executions x USING(execution_id)
+                    WHERE et.task_id=t.task_id AND et.relation IN ('initiates','continues')
+                    ORDER BY x.rowid DESC LIMIT 1)
+            WHERE t.task_id=? AND t.role_id=?`,
+        ).get(wake.taskId, this.roleId) as {
+          status: string; origin: string; wait_reason: string | null; end_reason: string | null; latest: string | null;
+          windowId: string | null;
+        } | undefined;
+        if (!task || (wake.kind === "budget_resume" && task.origin !== "autonomous")) {
           this.cancelPendingWake(
             wake.wakeId,
             "AUTONOMY_RESUME_TASK_MISSING",
@@ -1250,37 +1247,16 @@ export class AutonomyStore {
           );
           return null;
         }
-        taskId = wake.taskId;
-        this.db
-          .prepare(
-            `UPDATE tasks
-                SET status = 'active', end_reason = NULL, updated_at = ?
-              WHERE task_id = ?`,
-          )
-          .run(now, taskId);
-        relation = "continues";
-      } else if (wake.taskId !== null) {
-        // scheduled 唤醒携带任务编号：接回原任务链（GAP-02），
-        // 任务已终态则取消唤醒，不降级新建链。
-        const task = this.db
-          .prepare(
-            "SELECT status FROM tasks WHERE task_id = ? AND role_id = ?",
-          )
-          .get(wake.taskId, this.roleId) as { status: string } | undefined;
-        if (!task) {
-          this.cancelPendingWake(
-            wake.wakeId,
-            "AUTONOMY_RESUME_TASK_MISSING",
-            now,
-          );
-          return null;
-        }
-        if (task.status === "completed" || task.status === "failed") {
-          this.cancelPendingWake(
-            wake.wakeId,
-            "AUTONOMY_RESUME_TASK_ENDED",
-            now,
-          );
+        // 日程绑定当时那一段。任务后来改等工程、人工确认、熔断或额度时，旧日程只归档。
+        const waiting = wake.kind === "budget_resume"
+          ? task.status === "paused" && task.end_reason === "AUTONOMY_BUDGET_EXHAUSTED" && !task.wait_reason
+          : task.status === "active" || (task.wait_reason === "AWAITING_USER_INPUT" &&
+              (wake.sourceExecutionId === null || !this.db.prepare(
+                "SELECT 1 FROM task_reply_requests WHERE task_id=? AND status='pending'",
+              ).get(wake.taskId)));
+        if (!waiting || (task.latest && !task.windowId) ||
+            (wake.sourceExecutionId !== null && task.latest !== wake.sourceExecutionId)) {
+          this.cancelPendingWake(wake.wakeId, "AUTONOMY_RESUME_WAIT_CHANGED", now);
           return null;
         }
         taskId = wake.taskId;
@@ -1288,7 +1264,7 @@ export class AutonomyStore {
           this.db
             .prepare(
               `UPDATE tasks
-                  SET status = 'active', end_reason = NULL, updated_at = ?
+                  SET status = 'active', end_reason = NULL, wait_reason = NULL, continuable = 0, updated_at = ?
                 WHERE task_id = ?`,
             )
             .run(now, taskId);

@@ -9,6 +9,25 @@ import { createBackendApp, listen } from "../../src/bootstrap/app.js";
 import { segmentMessage } from "../../src/domain/message-segments.js";
 import type { GroupRooms } from "../../src/application/conversation/group-rooms.js";
 import { createRoomFixture } from "../fixtures/room-fixture.js";
+
+test("房间过场图只允许通过有效发言版本读取，撤回并重启后也失效",async t=>{
+  const f = createRoomFixture(undefined,true);
+  t.after(()=>f.close());
+  const {rooms} = f.app.services;
+  const {roomId} = rooms.create("雨后",[f.roleId,f.secondId]);
+  rooms.submit(roomId,randomUUID(),"看屋檐。");
+  for (let n=0;n<300 && rooms.view(roomId).turns[1]?.status!=="completed";n++) await delay(30);
+  const turn=rooms.view(roomId).turns[1]!;
+  const scene=await rooms.generateScene(roomId,turn.turnId,turn.revision,"background");
+  const asset=scene.turns[1]!.scene!.assetId;
+  assert.ok(rooms.sceneAsset(roomId,asset).data.length);
+  rooms.revise(roomId,randomUUID(),turn.turnId,turn.revision,"retract");
+  const verify=(service:GroupRooms)=>assert.throws(()=>service.sceneAsset(roomId,asset),{code:"ROOM_ASSET_NOT_FOUND"});
+  verify(rooms);
+  await f.app.close();
+  const reopened=createBackendApp(f.app.config,{disableMemoryRuntime:true,disablePresetAssistant:true,modelPortFactory:()=>f.model});
+  try {verify(reopened.services.rooms);} finally {await reopened.close();}
+});
 test("重开旧房间修正店员和纸面文字的归属，保留段号与本人语气", async () => {
   const content = "店员：「请进。」\n纸条上写着“打烊”。\n“我们明天再来。”";
   const f = createRoomFixture({ async *stream(req) {

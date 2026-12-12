@@ -8,7 +8,9 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { loadAgentTools } from "../../src/application/conversation/agent-tools.js";
 import { XIA_CHENG_BUILTIN_KEY } from "../../src/application/role/preset-assistant.js";
-import { createBackendApp } from "../../src/bootstrap/app.js";
+import { createBackendApp, listen } from "../../src/bootstrap/app.js";
+import { HttpClient } from "../../src/cli/client.js";
+import { runCli } from "../../src/cli/commands.js";
 import { parseBackendConfig, rolePaths } from "../../src/bootstrap/config.js";
 import { assemble, checkUnit, originalDigest, originalPath, projectPaths, projectSchema } from "../../src/skills/authoring.js";
 import { officialDirectory, officialGuide, officialId, originalInstructions } from "../../src/skills/official-skill.js";
@@ -18,6 +20,7 @@ import { ScriptedChatModel } from "../fixtures/conversation-fixture.js";
 import type { ModelEvent, ModelRequest } from "../../src/domain/model.js";
 import type { ConversationToolContext } from "../../src/domain/conversation.js";
 import { MaterialStore } from "../../src/skills/material-store.js";
+import { exportFiles } from "../../src/skills/export-files.js";
 import { openBusinessDatabase } from "../../src/storage/core/schema.js";
 import { RoleStopRequestedError } from "../../src/domain/errors.js";
 
@@ -38,7 +41,7 @@ function fixture(root: string, model?: ScriptedChatModel, maxToolRounds = 15) {
   const id = app.appStore.getRoleIndexByBuiltinKey(XIA_CHENG_BUILTIN_KEY)!.roleId;
   const resourceId = officialId(app.appStore)!;
   const services = app.services;
-  const { pi: _pi, ...admin } = services;
+  const { pi: _pi, managedEngineering: _engineering, ...admin } = services;
   const catalog = async (roleId = id, continuationResourceIds: string[] = []) =>
     loadAgentTools({ roleId, appStore: app.appStore, roleAccess: app.roleAccess, memory: services.memory,
       continuationResourceIds, appRoot: config.appRoot, attachments: services.attachments,
@@ -85,6 +88,74 @@ test("官方包可离线独立发行，主角色解绑与停用在重启后不�
     assert.equal(next.services.resources.get(resourceId).enabled, false);
     assert.ok(!next.services.resources.bindingsView(next.id).items.some(b => b.resourceId === resourceId));
   } finally { await next.app.close(); }
+});
+
+test("发行临时目录写入中断或目标被占用时只清除本次暂存文件", t => {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), "nowadays-publish-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const files = new Map([["manifest.json", "{}"], ["card", "文件"], ["card/sub.json", "{}"]]);
+  assert.throws(() => exportFiles(parent, "nowadays", files), { code: "EEXIST" });
+  assert.deepEqual(fs.readdirSync(parent), []);
+  files.delete("card");
+  let checks = 0;
+  assert.throws(() => exportFiles(parent, "nowadays", files, directory => {
+    if (++checks === 2) {
+      fs.mkdirSync(directory);
+      fs.writeFileSync(path.join(directory, "owner.txt"), "已有内容");
+    }
+  }), { code: "SKILL_EXPORT_EXISTS" });
+  assert.equal(checks, 2);
+  assert.deepEqual(fs.readdirSync(parent), ["nowadays"]);
+  assert.deepEqual(fs.readdirSync(path.join(parent, "nowadays")), ["owner.txt"]);
+  assert.equal(fs.readFileSync(path.join(parent, "nowadays", "owner.txt"), "utf8"), "已有内容");
+});
+
+test("阶段可达性按作者指定的默认阶段计算一次，保留手动切换", () => {
+  const reverse = new Map(sources);
+  reverse.set(first, read(first).replace("order: 1", "order: 2"));
+  reverse.set(second, read(second).replace("order: 2", "order: 1"));
+  const make = (defaultStageId: string) => assemble({
+    ...project, card: { ...project.card!, stages: ["trust", "first"], defaultStageId },
+  }, reverse, original);
+  const reachable = make("first");
+  assert.equal(reachable.card?.defaultStageId, "first");
+  assert.equal(reachable.card?.stages[0]?.stageId, "trust");
+  assert.deepEqual(reachable.warnings.filter(message => message.includes("默认阶段")), []);
+  const manual = make("trust");
+  const warnings = manual.warnings.filter(message => message.includes("默认阶段"));
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /first.*手动/);
+});
+
+test("世界书发行前只读解码实际交付的配图，坏图不能得到发行凭据", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "nowadays-release-image-"));
+  const { db } = openBusinessDatabase(path.join(root, "role.sqlite"));
+  t.after(() => { db.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const store = new MaterialStore(db, original);
+  const { id, revision } = store.plan({ id: "image", revision: 1, worldbooks: ["town"] }, 0, randomUUID());
+  const bad = JSON.parse(read(book));
+  bad.book.entries[0].place.image = { mediaType: "image/png", data: Buffer.from("89504e470d0a1a0a", "hex").toString("base64") };
+  // 独立脚本不要求安装图像解码库，只能给出结构检查和导入提示。
+  const independent = path.join(root, "bundle");
+  fs.cpSync(officialDirectory, independent, { recursive: true });
+  fs.writeFileSync(path.join(independent, "examples/bookshop", book), JSON.stringify(bad));
+  const checked = JSON.parse(execFileSync(process.execPath, ["scripts/materials.mjs", "check", "examples/bookshop"],
+    { cwd: independent, encoding: "utf8", stdio: "pipe" }));
+  assert.match(JSON.stringify(checked.warnings), /预检.*完整解码/);
+  const draft = store.write(id, revision, book, JSON.stringify(bad), randomUUID());
+  assert.ok(store.compile(id, draft.revision, "check").files.has(book));
+  await assert.rejects(store.publish(id, draft.revision), { code: "WORLDBOOK_IMAGE_DECODE_FAILED" });
+  assert.deepEqual(store.releases(), []);
+  assert.deepEqual(db.prepare("SELECT * FROM material_applications").all(), []);
+  assert.deepEqual(db.prepare("SELECT * FROM roles").all(), []);
+  const fixed = store.write(id, draft.revision, book, read(book), randomUUID());
+  const publishing = store.publish(id, fixed.revision);
+  const updated = store.write(id, fixed.revision, book, read(book) + "\n", randomUUID());
+  await assert.rejects(publishing, { code: "MATERIAL_REVISION_CONFLICT" });
+  assert.deepEqual(store.releases(), []);
+  const release = await store.publish(id, updated.revision);
+  assert.equal(store.compile(id, updated.revision, "published").digest, release.digest);
+  assert.deepEqual(db.prepare("SELECT * FROM roles").all(), []);
 });
 
 test("原稿五节、门控、阶段权重和问号限制生效，其他路线可独立制卡或只写书", () => {
@@ -167,6 +238,42 @@ function toolCaller(main: Awaited<ReturnType<ReturnType<typeof fixture>["catalog
   };
   return { call, ctx, windowId };
 }
+
+test("HTTP、CLI 和主角色仅切换无限额度时均保留限额，拒绝相同的越界额度", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "nowadays-budget-entries-"));
+  const f = fixture(root);
+  const main = await f.catalog();
+  t.after(async () => { await main.close(); await f.app.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const port = await listen(f.app.server, 0, "127.0.0.1");
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const http = (body: object) => fetch(`${baseUrl}/v1/roles/${f.id}/autonomy/budget`, {
+    method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+  const cli = (unlimited: boolean, ...args: string[]) => runCli(
+    ["autonomy", "budget", "set", "--role", f.id, "--unlimited", String(unlimited), ...args],
+    new HttpClient(baseUrl),
+  );
+  const { call } = toolCaller(main, f);
+  const limit = 37;
+  for (const entry of ["http", "cli", "role"]) {
+    f.services.autonomy.setBudget(f.id, { dailyLimit: limit, unlimited: false });
+    for (const unlimited of [true, false]) {
+      if (entry === "http") assert.equal((await http({ unlimited })).status, 200);
+      if (entry === "cli") await cli(unlimited);
+      if (entry === "role") await call("app_role_autonomy_set", { roleId: f.id, unlimited });
+      const actual = f.services.autonomy.getBudget(f.id);
+      assert.equal(actual.dailyLimit, limit, entry);
+      assert.equal(actual.unlimited, unlimited, entry);
+    }
+    const body = { dailyLimit: 1_000_001, unlimited: true };
+    if (entry === "http") assert.equal((await http(body)).status, 400);
+    if (entry === "cli") await assert.rejects(cli(true, "--limit", String(body.dailyLimit)), { status: 400 });
+    if (entry === "role") await call("app_role_autonomy_set", { roleId: f.id, ...body }, "INVALID_TOOL_ARGUMENTS");
+    const current = f.services.autonomy.getBudget(f.id);
+    assert.equal(current.dailyLimit, limit);
+    assert.equal(current.unlimited, false);
+  }
+});
 
 test("主角色代办代理、工程池、角色预设和本地接入，探测与同名 Skill 读取保持来源隔离", async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "nowadays-setting-"));
@@ -450,7 +557,7 @@ test("关系卡批量定点退修，独立试演中断可续，升阶判定隔�
   await draft(revision, "check", {}, "MATERIAL_REVIEW_INVALID");
   assert.equal(store(s => s.read(id).review.transitions?.[0]?.decisions.length), 1);
   await draft(revision, "build", {}, "MATERIAL_REVIEW_REQUIRED");
-  assert.throws(() => store(s => s.compile(id, revision, "build")), { code: "MATERIAL_REVIEW_REQUIRED" });
+  await assert.rejects(store(s => s.publish(id, revision)), { code: "MATERIAL_REVIEW_REQUIRED" });
   await draft(revision, "deliver", {}, "MATERIAL_NOT_READY");
   assert.equal(f.services.roleTransfer.listPublications().length, 0);
   const get = (kind: typeof rounds[number]["kind"]) => rounds.filter(r => r.kind === kind);
@@ -515,7 +622,7 @@ test("审稿缺少执行上下文、结论矛盾、返回时稿次改变均不�
   assert.equal(((await call("material", { id: project.id, action: "read" })).review as { outline: boolean }).outline, true);
 });
 
-test("v53 作品升级后仍可原样读取旧发行稿，新草稿不能跳过复核", t => {
+test("v53 作品升级后仍可原样读取旧发行稿，新草稿不能跳过复核", async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "nowadays-review-upgrade-"));
   const location = path.join(root, "role.sqlite");
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -528,7 +635,7 @@ test("v53 作品升级后仍可原样读取旧发行稿，新草稿不能跳过�
     for (const [file, text] of sources) revision = store.write(id, revision, file, text, randomUUID()).revision;
     const approvedDigest = store.compile(id, revision, "check").digest;
     store.recordReview(id, revision, store.read(id).review, { approvedDigest, verdict: { pass: true, issues: [] } });
-    digest = store.compile(id, revision, "build").digest;
+    digest = (await store.publish(id, revision)).digest;
     store.plan({ ...project, revision: 2 }, revision, randomUUID(), brief);
     db.exec("ALTER TABLE material_revisions DROP COLUMN review_json; PRAGMA user_version=53");
   } finally { db.close(); }
@@ -539,7 +646,7 @@ test("v53 作品升级后仍可原样读取旧发行稿，新草稿不能跳过�
     assert.equal(work.digest, digest);
     assert.equal(work.files.get(first), read(first));
     assert.deepEqual(latest.read(id).review, {});
-    assert.throws(() => latest.compile(id, revision + 1, "build"), { code: "MATERIAL_REVIEW_REQUIRED" });
+    await assert.rejects(latest.publish(id, revision + 1), { code: "MATERIAL_REVIEW_REQUIRED" });
   } finally { upgraded.close(); }
 });
 
@@ -591,6 +698,36 @@ function bindOfflineAuthor({ services, id, resourceId }: ReturnType<typeof fixtu
   services.activity.resume(id);
   return windowId;
 }
+
+test("未登记通用计划的制卡任务也必须处理退修，成功保存不能代替通过审稿", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "nowadays-returned-draft-"));
+  const invoke = (name: string, args: Record<string, unknown>): ModelEvent[] => [
+    { type: "tool_call", name, callId: randomUUID(), arguments: args },
+    { type: "completed", stopReason: "tool_calls" },
+  ];
+  const say = (text: string): ModelEvent[] => [{ type: "text_delta", text }, { type: "completed", stopReason: "stop" }];
+  const model = new ScriptedChatModel([
+    invoke("material", { action: "plan", revision: 0, content: JSON.stringify(project), brief }),
+    say('{"pass":false,"issues":["提案未涵盖已确认方向"]}'),
+    say("已经全部成功。"),
+    invoke("material", { action: "plan", revision: 1, content: JSON.stringify({ ...project, revision: 2 }), brief }),
+    say(pass), say("提案已修正并通过。"),
+  ]);
+  const f = fixture(root, model);
+  t.after(async () => { await f.app.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const windowId = bindOfflineAuthor(f);
+  f.app.conversation.submitMessage(f.id, windowId, {
+    content: "请先提交并审好制作提案。", submissionId: randomUUID(), sourcePlatform: "nowadays",
+  });
+  await f.app.conversation.waitForIdle(f.id);
+  assert.equal(model.requests.length, 6);
+  const tasks = f.app.conversation.listTasks(f.id).filter(task => task.origin === "user");
+  assert.equal(tasks.length, 1);
+  assert.equal(tasks[0]?.status, "completed");
+  const messages = f.services.messages.list(f.id, windowId, null, 100).items;
+  assert.equal(messages.at(-1)?.content, "提案已修正并通过。");
+  assert.ok(!messages.some(m => m.content.includes("已经全部成功")));
+});
 
 test("关系型作者、复审读完整原稿，五阶段群聊试演隔离，交付消息不泄露内部回复", async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "nowadays-relation-dialogue-"));

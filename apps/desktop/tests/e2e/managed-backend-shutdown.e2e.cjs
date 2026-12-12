@@ -177,10 +177,10 @@ async function run() {
         return; // 保持真实 Pi 上游请求处于活跃状态。
       }
       const call = !piDispatched && body.messages?.some(m => m.role === 'user' && m.content?.includes?.('shutdown-test-start-pi')) &&
-        body.tools?.some(t => t.function?.name === 'pi_task_start');
+        body.tools?.some(t => t.function?.name === 'engineering_task_start');
       if (call) piDispatched = true;
       const delta = call ? { role: 'assistant', tool_calls: [{ index: 0, id: 'call_shutdown', type: 'function',
-        function: { name: 'pi_task_start', arguments: JSON.stringify({ extId: 'shutdown-job', prompt: 'Produce an offline test fixture' }) } }] } :
+        function: { name: 'engineering_task_start', arguments: JSON.stringify({ extId: 'shutdown-job', prompt: 'Produce an offline test fixture' }) } }] } :
         { role: 'assistant', content: 'Offline fixture response' };
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       for (const choice of [{ delta, finish_reason: null }, { delta: {}, finish_reason: call ? 'tool_calls' : 'stop' }]) {

@@ -882,8 +882,8 @@ test("包2 R04：管理工具写入失败后恢复角色活动态并在错误回
     ensureActive();
     await app.conversation.waitForIdle(ordinary.roleId);
     const originalPause = resourcesService.pauseRoles;
-    Object.defineProperty(resourcesService, "pauseRoles", { configurable: true, value: async () => {
-      app.services.activity.requestStop(ordinary.roleId);
+    Object.defineProperty(resourcesService, "pauseRoles", { configurable: true, value: async (_ids: readonly string[], owner?: symbol) => {
+      app.services.activity.requestStop(ordinary.roleId, owner);
       throw new AppError(409, "ROLES_NOT_STOPPED", "partial", { pausedRoleIds: [ordinary.roleId] });
     }});
     try {

@@ -13,6 +13,7 @@ import { catalogForRole, catalogStatus, entries, resolveDesk, slotId, type DeskP
 import { hasExtensionFault } from './repair-request';
 import { resolveEngineeringPoolHint } from './engineering-hint';
 import type { EngineeringSettings } from '../components/config/engineering-settings';
+import { engineeringRoundLabel, type EngineeringRound } from '../components/shell/engineering-progress';
 import '../styles/extensions.css';
 
 interface RepairTarget {
@@ -58,7 +59,8 @@ function ExtensionRow({ item, roles, seat, repairs }: RepairTarget & { item: Ext
 
 type RecentStatus = 'running' | 'completed' | 'failed' | 'cancelled' | 'timed_out' | 'interrupted_unknown';
 interface RecentStep { at: string; tool: string; target?: string; isError: boolean; durationMs?: number; exitCode?: number; tail?: string }
-interface RecentJob {
+interface RecentJob extends EngineeringRound {
+  verification?: 'passed' | 'failed' | 'unknown' | 'not_run';
   jobId: string; roleId: string; taskId: string; windowId: string; extId: string; title: string;
   /** 内部自主工程没有可直接返回的用户对话窗口，只保留步骤详情。 */
   origin?: 'user' | 'autonomous';
@@ -117,7 +119,10 @@ function RecentJobs({ onOpenWindow }: { onOpenWindow?: (target: { roleId: string
           <strong>{job.extId} · {job.title}</strong>
           <span className="extension-recent-status" data-status={job.status}>{recentStatusLabels[job.status]}</span>
         </div>
-        <p className="nd-usage-caption">{[job.modelName, durationText(job.durationMs)].filter(Boolean).join(' · ')}</p>
+        <p className="nd-usage-caption">{[engineeringRoundLabel(job), job.modelName, durationText(job.durationMs),
+          job.verification && job.status === 'completed' && job.purpose !== 'review' &&
+            { passed: '测试通过', failed: '测试未通过', unknown: '测试结果待核验', not_run: '未运行测试' }[job.verification],
+        ].filter(Boolean).join(' · ')}</p>
         {job.status !== 'running' && job.summary && <p className="extension-recent-summary">{job.summary}</p>}
         {job.steps.length > 0 && <details className="extension-diagnostic">
           <summary>过程记录（{job.steps.length} 步）</summary>

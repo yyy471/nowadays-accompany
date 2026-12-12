@@ -175,6 +175,10 @@ Vertex 的「连接 → 安全阈值」对四类可配置内容统一生效。�
 
 ### 3.2 模型连接维护窗口与后台调用协调
 
+HTTP 设置与主角色代办共享[连接维护用例](../../apps/backend/src/application/resources/update-resource-connection.ts)。程序区分连接变更与普通资料变更，保留维护前角色的活动状态。删除时停止接收新领取，在同一期限内等待模型、记忆、对话和角色库借用释放。超时返回 `ROLE_BUSY`，解除本次封锁，允许原借用结束后重试。
+
+角色和 Pi 工程使用[同一 MCP 工具目录](../../apps/backend/src/mcp/tool-catalog.ts)。稳定身份绑定资源编号和服务原工具名。显示名、排列顺序或被截短的公共前缀不能决定派发目标。旧检查点无法唯一定位时只可读取已有回执，否则停止派发。连接探测按实际就绪状态验收，模型清单只作为回读结果。
+
 仅修改 `model` 的连接参数或凭据（`protocol` / `baseUrl` / `credentialRef` / `secret`）时，[routes.ts](../../apps/backend/src/http/routes.ts#L608-L695) 按下列顺序协调，其它无关角色继续运行：
 
 1. **先预检再进窗口**：调用 `validateUpdate`（凭据冲突/换站旧密钥等可预判错误直接拒绝，不暂停任何角色）。
@@ -276,27 +280,33 @@ Pi 的 `nowadays-mod.mjs` 提供互动计数器的清单、入口和 HTML 示例
 
 ### 3.6 受托管工程 MCP（DL-195）
 
-后端在启动时以 MCP 命令 `nowadays-pi` 识别内置 Pi，包括老库中改过显示名的同命令资源。首次引入时自动创建全局资源并为唯一主角色席位启用绑定。升级时沿用已有资源 ID、全局开关及席位的关闭或解绑选择。历史同命令项按创建顺序合并，绑定冲突保留停用，原任务续用关系随资源迁移。用户删除该资源后，重启会补回停用的目录项。资源接口通过 `adminSeatOnly` 标记内置 Pi。桌面「工程」分区管理其开关，普通 MCP 目录隐藏该资源。角色绑定、工具发现和实际调用均按持久化主角色席位校验。普通角色可使用主角色已发布的公开扩展。启停与原任务续用沿用 DL-59、DL-71。
+后端在启动时以 MCP 命令 `nowadays-pi` 识别内置工程服务，包括老库中改过显示名的同命令资源。首次引入时自动创建全局资源并为唯一主角色席位启用绑定。升级时沿用已有资源 ID、全局开关及席位的关闭或解绑选择。历史同命令项按创建顺序合并，绑定冲突保留停用，原任务续用关系随资源迁移。用户删除该资源后，重启会补回停用的目录项。资源接口通过 `adminSeatOnly` 标记该服务。桌面「工程」分区管理其开关，普通 MCP 目录隐藏该资源。角色绑定、工具发现和实际调用均按持久化主角色席位校验。普通角色可使用主角色已发布的公开扩展。启停与原任务续用沿用 DL-59、DL-71。
 
-开发态从 `apps/pi-mcp` 启动独立 stdio 服务。Windows 桌面包从 `resources/pi-mcp` 加载入口、工程扩展和子包自己的运行依赖，使用 `resources/node-runtime/node.exe`。开发和打包布局均可用 `NOWADAYS_PI_MCP_ROOT` 显式覆盖子包根目录。主角色获得 `pi_task_start({extId,prompt})` 和以 `jobId` 操作的 `pi_task_status`、`pi_task_result`、`pi_task_cancel`。启动立即返回，角色可继续回复用户。宿主在角色业务库登记 job、父任务、原窗口、发起源、扩展、草稿目录、起止时间和终态摘要。主角色可按 jobId 读取已归档的结果。人工暂停或熔断优先于工程等待，期间回执持久化排队，原任务明确恢复后领取。角色迁移携带工程事实和回执，省略源机草稿路径。在途工程归为中断、结果未知，缺少待交付回执的工程等待归为迁移中断。
+开发态从 `apps/pi-mcp` 启动独立 stdio 服务。Windows 桌面包从 `resources/pi-mcp` 加载入口、工程扩展和子包自己的运行依赖，使用 `resources/node-runtime/node.exe`。开发和打包布局均可用 `NOWADAYS_PI_MCP_ROOT` 显式覆盖子包根目录。主角色可见 `engineering_task_start`、`engineering_task_continue`、`engineering_task_status`、`engineering_task_result` 和 `engineering_task_cancel`。由宿主把继续请求解析为新一轮派工。历史 `pi_task_*` 调用在入口翻译，旧启动固定使用 Pi。启动返回工程编号，同一父任务等全部工程结算后合并领取一次回执。宿主在角色业务库登记 job、父任务、原窗口、发起源、扩展、草稿目录、起止时间和终态摘要。主角色可按 jobId 读取已归档的结果。人工暂停或熔断优先于工程等待，期间回执持久化排队，原任务明确恢复后领取。角色迁移携带工程事实和回执，省略源机草稿路径。在途工程归为中断、结果未知，缺少待交付回执的工程等待归为迁移中断。
 
-每个任务使用独立的 Pi SDK 会话和临时配置目录。子包 [src/extensions](../../apps/pi-mcp/src/extensions/) 中的 `.mjs` 文件默认导出 Pi 扩展工厂，由新会话按文件名顺序加载。内置 `nowadays-mod.mjs` 在 `before_agent_start` 注入工作区、Cordis 工具登记和 UI 槽位契约。工程设置 `allowShell` 默认为 false，变更仅影响新工程，同一父任务后续新建的工程也立即使用最新值。两态本机工具均包含限制在当前草稿目录的 `read`、`write`、`edit` 及受控 `draft_test`；文件操作解析目标和父目录的真实路径。开启时额外提供平台 Shell（Windows 为 `powershell`，其他平台为 `bash`），拥有当前账户权限，可访问个人文件、修改文件和运行系统命令。`draft_test` 仅接受工程内普通且现存的相对 `.js` / `.mjs` 文件，以 Node `--permission` 限制读写路径和子进程，使用清洁环境，限时 30 秒、标准输出与错误合计 64 KiB。这是工程级限制，不是操作系统强沙箱。租约共享的 Skill 和常规外部 MCP 工具另按下述契约提供，不属于本机工具集合。Windows 工作者在执行 SDK 前加入由 MCP 服务独占句柄的 Job Object，回收覆盖派生的本地测试进程。
+按 DL-258，宿主 [ManagedEngineering](../../apps/backend/src/mcp/managed-engineering.ts) 从包内的[执行器清单](../../apps/pi-mcp/src/adapters/)发现产品。Pi 随包启用，Codex CLI 和 Claude Code CLI 使用用户安装的程序，初始关闭且未分配成员。设置中的版本检测只执行 `--version`。程序路径、默认执行器、启停和模型授权由用户管理。主角色的 `app_settings` 可读工程摘要，代办写入只允许调度模式和池成员。
 
-工程模型由独立的有序消耗池提供。默认优先级降级，也可按任务轮询。Pi 已启用、主角色已绑定且至少有一项结构有效时才挂载工程工具。维护和冷却仅影响派发，全员暂不可用时启动返回 `PI_ENGINEERING_POOL_EXHAUSTED`。每个 job 固定服务与型号，首次上游故障结束该工程。仅当上游故障无错误状态码（如断连），或状态码为 401、402、403、429 或 ≥500 时，成员才在内存中冷却 180 秒。429 的有效较长 `Retry-After` 可延长等待。400、422 等请求错误只结束当前工程。维护结束立即重新参选。已有工程按未结束父任务的登记取证续用。
+Pi 使用独立的 SDK 会话和临时配置目录。子包 [src/extensions](../../apps/pi-mcp/src/extensions/) 中的 `.mjs` 文件默认导出 Pi 扩展工厂，由新会话按文件名顺序加载。内置 `nowadays-mod.mjs` 在 `before_agent_start` 注入工作区、Cordis 工具登记和 UI 槽位契约。工程设置 `allowShell` 默认为 false，变更仅影响新工程，已有授权链同时受首次授权与当前权限约束。开发和修订的本机工具包含限制在当前草稿目录的 `read`、`write`、`edit` 及受控 `draft_test`；文件操作解析目标和父目录的真实路径。Pi 获准时额外提供平台 Shell（Windows 为 `powershell`，其他平台为 `bash`），拥有当前账户权限，可访问个人文件、修改文件和运行系统命令。`draft_test` 仅接受工程内普通且现存的相对 `.js` / `.mjs` 文件，以 Node `--permission` 限制读写路径和子进程，使用清洁环境，限时 30 秒、标准输出与错误合计 64 KiB。这些约束适用于受控工具，不能保证整个外部程序与操作系统隔离。租约共享的 Skill 和常规外部 MCP 工具另按下述契约提供，不属于本机工具集合。Windows 工作者在执行适配器前加入由 MCP 服务独占句柄的 Job Object，回收覆盖派生的本地测试进程。
+
+CLI 以干净的配置和工作目录启动，通过专用 stdio MCP 桥使用同一组草稿工具。编写与修订轮可获得已授权的共享工具。审查轮只提供 `read`，单独建立上下文。CLI 不开放原生 Shell。只接受已安装的可信程序，不读取用户个人会话和订阅凭据。
+
+工程模型由独立的有序消耗池提供。默认优先级降级，轮询模式按执行器分开记位，故障冷却按成员共享。总开关、主角色绑定、执行器开关、安装状态、协议、选项和授权共同决定能否新派工。`allowedMembers` 为 null 表示接受全部兼容成员，空数组表示未分配。CLI 不采用 Pi 的思考等级，含上下文或最大输出硬限制的成员只用于支持该选项的 SDK。维护和冷却仅影响派发，全员暂不可用时启动返回 `PI_ENGINEERING_POOL_EXHAUSTED`。每个 job 固定服务与型号，首次上游故障结束该工程。仅当上游故障无错误状态码（如断连），或状态码为 401、402、403、429 或 ≥500 时，成员才在内存中冷却 180 秒。429 的有效较长 `Retry-After` 可延长等待。400、422 等请求错误只结束当前工程。维护结束立即重新参选。已有工程按未结束父任务的登记取证续用。
+
+[工程路由](../../apps/backend/src/mcp/engineering-route.ts)优先沿用模型服务协议。DeepSeek 官方 Chat 服务的地址精确为 `https://api.deepseek.com` 或其 `/v1` 根时允许末尾斜杠。Pi 使用原 Chat 路由，Codex 使用 `/responses`，Claude 使用 `/anthropic/v1/messages?beta=true`。共用原服务、型号与凭据，只在派发时选择入口。其他域名或非标准路径沿用其声明协议，不根据型号推断第三方网关能力。
 
 同一 Google 服务的裸型号、`models/` 与 `publishers/google/models/` 别名共用成员身份、轮询位置和冷却。原任务续用和删除保护以本机派发记录为准，迁入的工程保留源机的模型 ID、型号与回执供查询。Vertex 自动入口按探测时实际凭据的 SHA-256 摘要匹配；原地轮换环境变量或凭据文件后须重新验证入口。OAuth 换令牌和生成请求按相同 HTTP 状态规则冷却，本地凭据错误只结束当次工程。服务账号令牌端点使用 HTTPS，回环地址可使用 HTTP。
 
-宿主签发 15 分钟的回环租约。OpenAI Chat、Responses 使用 Bearer，Anthropic Messages 使用 `x-api-key`，Gemini 与 Vertex 使用 `x-goog-api-key`。宿主按已签型号核对线路，每次取得调用权后解析当前配置、已验证的 Vertex 入口与凭据，向 worker 提供回环地址和租约。每次出站以独立 `pi:` 调用号进入 DL-183 账本，对话委派计入 dialogue，自主委派计入 autonomy。取消、停机和到期撤销租约。
+每轮宿主签发 15 分钟的模型和共享工具回环租约，令牌分开且随工程一起撤销。OpenAI Chat、Responses 使用 Bearer，Anthropic Messages 使用 `x-api-key`，Gemini 与 Vertex 使用 `x-goog-api-key`。宿主按已签型号核对线路，每次取得调用权后解析当前配置、已验证的 Vertex 入口与凭据，向 worker 提供回环地址和租约。每次出站以独立 `engineering:` 调用号、实际协议、执行器、工程和父任务进入 DL-183 账本，对话委派计入 dialogue，自主委派计入 autonomy。取消、停机和到期撤销租约。
 
-代理在派发前拒绝顶层备用路由字段及 SDK 白名单外的 Anthropic beta。非流式回执按协议校验生成结果或完成标记。单个 SSE 事件上限为 4 MiB，非流式回包上限为 16 MiB，超限结束调用并保留已解析的用量。
+代理核对请求路径、查询串、实际型号和授权，拒绝顶层备用路由字段。CLI 仅接收已公布的宿主工具调用。非流式回执按协议校验生成结果或完成标记。单个 SSE 事件上限为 4 MiB，非流式回包上限为 16 MiB，超限结束调用并保留已解析的用量。
 
-共享工具和释放接口只接受同一租约的 Bearer 头。主角色绑定与全局资源表决定新任务的目录，父任务持久化的资源续用关系决定停用后的原链可见性。启动元数据中的 Skill 只有稳定 ID、名称和摘要。Pi 的 `skill_read` 经宿主读取当前磁盘上的 `SKILL.md` 或包内相对路径文件；`skill_run` 仅接受包内 `.js`、`.mjs`，由宿主用 Node 权限模式执行，允许读取包和工程工作区，写入范围为工程工作区。脚本进程使用单独的环境变量白名单。单次参考文件读取上限为 1 MiB，脚本的标准输出和标准错误各保留最多 1,000,000 字节。
+共享工具只接受工具租约的 Bearer 头，释放接口校验模型租约。主角色绑定与全局资源表决定新任务的目录，父任务持久化的资源续用关系决定停用后的原链可见性。启动元数据中的 Skill 只有稳定 ID、名称和摘要。`skill_read` 经宿主读取当前磁盘上的 `SKILL.md` 或包内相对路径文件；`skill_run` 仅接受包内 `.js`、`.mjs`，由宿主用 Node 权限模式执行，允许读取包和工程工作区，写入范围为工程工作区。脚本进程使用单独的环境变量白名单。单次参考文件读取上限为 1 MiB，脚本的标准输出和标准错误各保留最多 1,000,000 字节。
 
-共享工具端点均为 `POST /v1/internal/tool-proxy/` 下的子路由。 `skill/read` 接受 `{id,path?}`，`skill/run` 接受 `{id,path,args?}`，`list` 返回本工程可用的外部 MCP 工具，`call` 接受 `{name,arguments}`。工具名由资源 ID 和原始工具名共同生成，宿主按工程目录反查，并使用当前资源配置建立 stdio 连接。宿主按对端声明的服务名和工具名排除已知的托管 Pi、平台管理与发布、内置命令和桌面接管项。DL-71 采用单用户自管边界，外部 MCP 的实际行为由安装并启用它的用户负责。工具描述、schema 和回执均检查环境值以及启动参数中的凭据，上游错误返回稳定错误码。
+共享工具端点均为 `POST /v1/internal/tool-proxy/` 下的子路由。 `skill/read` 接受 `{id,path?}`，`skill/run` 接受 `{id,path,args?}`，`list` 返回本工程可用的外部 MCP 工具，`call` 接受 `{name,arguments}`。工具名由资源 ID 和原始工具名共同生成，宿主按工程目录反查，并使用当前资源配置建立 stdio 连接。宿主按对端声明的服务名和工具名排除已知的受托管工程服务、平台管理与发布、内置命令和桌面接管项。DL-71 采用单用户自管边界，外部 MCP 的实际行为由安装并启用它的用户负责。工具描述、schema 和回执均检查环境值以及启动参数中的凭据，上游错误返回稳定错误码。
 
 宿主读完请求体、取得上游连接后都会复核租约。派发前撤销返回 HTTP 403 与 `PI_LEASE_REVOKED`。自主工程的外部 MCP 调用与 Skill 脚本先预留工具额度，派发时提交，未派发时退回。已派发调用的晚到结果仍记入原任务，失联记为 `unknown`。[共享工具集成测试](../../apps/backend/tests/integration/pi-shared-tools.test.ts)
 
-Pi 在 `<app-root>/extensions-work/0-pi-jobs/<jobId>/<extId>/` 下独立开发。主角色核对结果后调用 `app_extension_publish_work({jobId})`。宿主从当前角色库解析工程的目标扩展；调用时可同时传入 `extId` 核对归属。手工草稿继续通过 `app_extension_publish_work({extId})` 从 `<app-root>/extensions-work/<extId>/` 发布。宿主逐级核对真实路径并拒绝 junction，读取 `manifest.json`、`.mjs` 源码与 `ui/` 资产。发布复用 §3.5 的版本暂存与候选进程握手，成功后同一任务的下一轮即可发现新工具。普通角色可调用全员工具，以及按 DL-196 分发给自己的工具。离线验收范围见[当前状态](../STATUS.md)。
+各轮在 `<app-root>/extensions-work/0-pi-jobs/<jobId>/<extId>/` 下独立开发。完成后按文件名和字节摘要冻结版本。`continue` 只能引用同角色、同父任务的已完成本机编写或修订轮。`review` 独立只读，`revise` 可引用同一输入版的审查意见。跨产品交接只传冻结稿和必要材料。同一程序、模型、授权、会话目录等条件都匹配时允许独占原生会话，空闲保留 15 分钟。停机或无法取得会话时按冻结稿继续。检查结果单列 `not_run / passed / failed / unknown`。发布拒绝未完成、只读、摘要不符、测试失败及结果未知的工程。未跑受限测试的草稿由主角色核实验收依据，不得宣称已通过测试。主角色核对结果后调用 `app_extension_publish_work({jobId})`。宿主从当前角色库解析工程的目标扩展；调用时可同时传入 `extId` 核对归属。手工草稿继续通过 `app_extension_publish_work({extId})` 从 `<app-root>/extensions-work/<extId>/` 发布。宿主逐级核对真实路径并拒绝 junction，读取 `manifest.json`、`.mjs` 源码与 `ui/` 资产。发布复用 §3.5 的版本暂存与候选进程握手，成功后同一任务的下一轮即可发现新工具。普通角色可调用全员工具，以及按 DL-196 分发给自己的工具。离线验收范围见[当前状态](../STATUS.md)。
 
 桌面壳为自启后端生成 32 字节随机会话令牌，主框架通过 preload 取得请求头，宿主代理签发流与资产请求。常规 `/v1/*` 统一校验 `X-Nowadays-Host-Token`，裸跑可通过 `NOWADAYS_HOST_TOKEN` 启用。内部代理沿用独立 Bearer 租约。CORS 接受回环 HTTP、桌面本地协议和无 Origin 请求。扩展动作在原进程结算，活动进程已替换或卸载时返回版本失配。
 
@@ -304,11 +314,12 @@ Pi 在 `<app-root>/extensions-work/0-pi-jobs/<jobId>/<extId>/` 下独立开发�
 
 | 接口 | 行为 |
 | --- | --- |
-| `GET /v1/engineering/settings` | 读取总开关、`allowShell`、模式、成员顺序、各项状态与就绪情况。 |
-| `PUT /v1/engineering/settings` | 部分更新，包括 `allowShell`。显式开启工程时幂等启用主角色绑定，单独保存池、模式或 Shell 权限保留原有绑定。 |
-| `GET /v1/engineering/jobs` | 返回当前运行中的工程摘要，含 jobId、roleId、extId、短标题、状态和 startedAt。 |
+| `GET /v1/engineering/settings` | 读取总开关、`allowShell`、模式、成员顺序、默认执行器、产品清单、授权与就绪情况。 |
+| `POST /v1/engineering/executors/:executorId/probe` | 检测安装版本，不请求模型。 |
+| `PUT /v1/engineering/settings` | 部分更新，包括 `allowShell`、`defaultExecutorId` 和 `executors`。显式开启工程时幂等启用主角色绑定，单独保存池、模式或 Shell 权限保留原有绑定。 |
+| `GET /v1/engineering/jobs` | 返回当前运行中的工程摘要，含 jobId、roleId、extId、短标题、执行器、用途、状态和 startedAt。 |
 | `GET /v1/engineering/events` | 独立 SSE 连接。连接和重连立即收到 `snapshot`，每次登记或终态提交后推送最新运行列表，无需输入通道的 clientId。 |
-| `POST /v1/engineering/jobs/:jobId/cancel` | 撤销该工程租约并请求 Pi 终止对应工作进程。原任务仍可领取取消回执及其他工程结果。 |
+| `POST /v1/engineering/jobs/:jobId/cancel` | 撤销该工程租约并请求工程服务终止对应工作进程。原任务仍可领取取消回执及其他工程结果。 |
 
 ### 3.7 官方系统 Skill（DL-250～255）
 

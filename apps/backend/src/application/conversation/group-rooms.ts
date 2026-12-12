@@ -9,7 +9,9 @@ import { storeRoomScene, type RoomSceneGenerator } from "../media/room-scenes.js
 import type { SceneImageLayerMode } from "../../domain/scene-image.js";
 import { resolveSpritePerformance, type SpriteMotion } from "../../domain/appearance.js";
 import { legacySpeakerCorrections, segmentMessage } from "../../domain/message-segments.js";
+import { segmentDirectives } from "../../domain/segment-performance.js";
 import type { RoomActorInput, RoomActorResult } from "./room-actor.js";
+import type { RoomTaskAnchor } from "./task-lifecycle.js";
 import type { RoomLedger } from "./room-ledger.js";
 export interface RoomSeat {
   subtext?: string;
@@ -122,7 +124,9 @@ interface RoomDeps {
   idle(id: string): void;
   enrich(input: RoomActorInput): Promise<void>;
   actor(input: RoomActorInput): Promise<RoomActorResult>;
-  recovered(turn: RoomTurn): RoomActorResult | null;
+  recovered(turn: RoomTurn, roomId: string): RoomActorResult | null;
+  taskReady(anchor: RoomTaskAnchor): "ready" | "waiting" | "closed";
+  taskInvalidated(anchor: RoomTaskAnchor): void;
   validateDirector(binding: DirectorBinding): void;
   direct(binding: DirectorBinding | null, candidates: RoomSeat[], present: RoomSeat[], history: RoomTurn[], remaining: number, signal: AbortSignal): Promise<Direction>;
   remember(roleId: string, room: RoomIndex, turn: RoomTurn): void;
@@ -187,6 +191,8 @@ class RoomStore {
 }
 export class GroupRooms {
   private readonly stores = new Map<string, RoomStore>();
+  // 仅作调度提示。重启时由未完成发言与角色库内的原执行共同恢复。
+  private readonly pendingTasks = new Map<string, RoomTaskAnchor>();
   private readonly events = new EventEmitter();
   private readonly running = new Map<string, {
     roleId: string;
@@ -245,7 +251,11 @@ export class GroupRooms {
     }
   }
   sceneAsset(id: string, assetId: string) {
-    const asset = this.get(id).db.prepare("SELECT data,mediaType FROM room_scene_images WHERE assetId=?").get(assetId) as {
+    // 保留历史图片，但只有未撤回且仍指向这一版本的发言可以读出。
+    const asset = this.get(id).db.prepare(`SELECT i.data,i.mediaType FROM room_scene_images i
+      JOIN group_turns t ON t.turnId=i.turnId
+      WHERE i.assetId=? AND i.revision=json_extract(t.data,'$.revision')
+        AND coalesce(json_extract(t.data,'$.deleted'),0)=0 AND json_extract(t.data,'$.scene.assetId')=i.assetId`).get(assetId) as {
       data: Buffer;
       mediaType: string;
     } | undefined;
@@ -306,6 +316,39 @@ export class GroupRooms {
     room.save(state);
   }
   private publish(id: string) { this.events.emit(id); }
+  resumeTask(roleId: string, canRun: (taskId: string) => boolean): boolean {
+    if (this.closed || !this.deps.available(roleId)) return false;
+    for (const [id, task] of this.pendingTasks) {
+      if (task.roleId !== roleId || this.running.has(id) || this.deciding.has(id)) continue;
+      const room = this.get(id), turn = room.latest(), state = room.read();
+      const readiness = this.deps.taskReady(task);
+      if (task.roomId !== id || turn?.turnId !== task.turnId || turn.revision !== task.revision || turn.deleted || turn.sealed ||
+          turn.status !== "generating" || turn.speakerRoleId !== roleId || readiness === "closed" ||
+          !state.seats.some(s => s.roleId === roleId && s.present) ||
+          state.seats.some(s => s.present && this.deps.available(s.roleId) && !turn.witnesses.includes(s.roleId))) {
+        this.invalidateTask(room, task);
+        continue;
+      }
+      if (readiness === "ready" && canRun(task.taskId)) {
+        this.wake(id, task);
+        return true;
+      }
+    }
+    return false;
+  }
+  private invalidateTask(room: RoomStore, task: RoomTaskAnchor) {
+    const id = room.info.roomId;
+    this.pendingTasks.delete(id);
+    const turn = room.latest();
+    if (turn?.turnId === task.turnId && turn.revision === task.revision && turn.status === "generating") {
+      turn.status = "interrupted";
+      const state = room.read();
+      state.waitReason = "INTERRUPTED";
+      room.db.transaction(() => { room.update(turn); this.changed(room, state); })();
+      this.publish(id);
+    }
+    if (this.deps.exists(task.roleId)) this.deps.taskInvalidated(task);
+  }
   end(id: string, key: string) {
     return this.command(id, key, "end", (room, state) => {
       if (room.latest()?.status === "generating")
@@ -368,10 +411,10 @@ export class GroupRooms {
       turn.seatSnapshot = { ...result.seat };
     let background: NonNullable<RoomTurn["segments"][number]["background"]> | undefined;
     let home = turn.preSeat?.homeAssetId;
-    let offset = 0, sprite: string | undefined, voice: string | undefined, outfit = turn.preSeat?.outfitId;
+    const takeDirectives = segmentDirectives(result.directives);
+    let sprite: string | undefined, voice: string | undefined, outfit = turn.preSeat?.outfitId;
     for (const segment of turn.segments) {
-      const start = segment.startOffset!;
-      for (const item of result.directives.filter(d => d.offset >= offset && d.offset <= start)) {
+      for (const item of takeDirectives(segment.endOffset ?? segment.startOffset! + segment.text.length)) {
         if (item.outfit && item.outfit !== outfit) {
           outfit = item.outfit;
           home = item.homeAssetId;
@@ -396,7 +439,6 @@ export class GroupRooms {
       // 入场时已经显示的表情沿用语气，只有换图才起动作。
       if (spriteMotion && segment.assetId !== previousAsset) segment.spriteMotion = spriteMotion;
       previousAsset = segment.assetId ?? null;
-      offset = start + segment.text.length;
     }
     turn.assetId = sprite ?? turn.assetId;
     if (turn.seatSnapshot) {
@@ -425,6 +467,9 @@ export class GroupRooms {
     })();
     if (changed) {
       this.deciding.get(id)?.abort();
+      const task = this.pendingTasks.get(id);
+      if (task && (room.latest()?.turnId !== task.turnId ||
+          !room.read().seats.some(s => s.roleId === task.roleId && s.present))) this.invalidateTask(room, task);
       this.deliver(room);
       this.publish(id);
       this.wake(id);
@@ -542,18 +587,25 @@ export class GroupRooms {
     else
       clients.delete(client);
     this.typing.set(id, clients);
-    this.wake(id);
+    const task = this.pendingTasks.get(id);
+    if (task) this.deps.idle(task.roleId);
+    else this.wake(id);
   }
   private later(id: string, ms: number) {
     if (this.closed || this.timers.has(id))
       return;
-    this.timers.set(id, setTimeout(() => { this.timers.delete(id); this.wake(id); }, ms));
+    this.timers.set(id, setTimeout(() => {
+      this.timers.delete(id);
+      const task = this.pendingTasks.get(id);
+      if (task) this.deps.idle(task.roleId);
+      else this.wake(id);
+    }, ms));
   }
-  private wake(id: string) {
+  private wake(id: string, continuation?: RoomTaskAnchor) {
     if (this.closed || this.running.has(id) || this.deciding.has(id))
       return;
     const room = this.get(id), state = room.read();
-    if (!state.ready)
+    if (!state.ready && !continuation)
       return;
     if ([...this.typing.get(id)?.values() ?? []].some(until => until > Date.now())) {
       this.later(id, 200);
@@ -562,7 +614,7 @@ export class GroupRooms {
     const seats = state.seats.filter(s => s.present && this.deps.available(s.roleId));
     const last = room.latest();
     const redo = last && state.redo === last.turnId ? last : null;
-    const nominated = redo?.speakerRoleId ?? state.pending;
+    const nominated = continuation?.roleId ?? redo?.speakerRoleId ?? state.pending;
     let candidates = seats.filter(s => s.roleId !== last?.speakerRoleId);
     if (nominated)
       candidates = seats.filter(s => s.roleId === nominated);
@@ -598,7 +650,7 @@ export class GroupRooms {
         return;
       }
       const selected = "roleId" in direction ? direction.roleId : null;
-      const seat = redo?.preSeat ?? redo?.seatSnapshot ?? candidates.find(s => s.roleId === selected) ?? candidates[0]!;
+      const seat = (continuation ? last?.seatSnapshot : undefined) ?? redo?.preSeat ?? redo?.seatSnapshot ?? candidates.find(s => s.roleId === selected) ?? candidates[0]!;
       const cue = "cue" in direction ? direction.cue.trim() : null;
       if (!cue && (!this.deps.available(seat.roleId) || this.deps.busy(seat.roleId) || this.isRunning(seat.roleId))) {
         if (state.waitReason !== "ROLE_BUSY") {
@@ -609,8 +661,14 @@ export class GroupRooms {
         this.later(id, 500);
         return;
       }
-      const turn: RoomTurn = redo ? { ...redo, revision: redo.revision + 1, scene: null, status: "generating", segments: [], content: "" } : this.makeTurn(state, cue ? "narrator" : "role", nominated ? "nomination" : "director", cue ? undefined : seat);
+      const turn: RoomTurn = continuation ? last! : redo ? { ...redo, revision: redo.revision + 1, scene: null, status: "generating", segments: [], content: "" } : this.makeTurn(state, cue ? "narrator" : "role", nominated ? "nomination" : "director", cue ? undefined : seat);
       room.db.transaction(() => {
+        // 工程或计划续行仍是原来这一棒，不挤占点名、不增加自动交棒次数。
+        if (continuation) {
+          state.waitReason = null;
+          this.changed(room, state);
+          return;
+        }
         if (!redo) {
           turn.replyToTurnId = last?.turnId ?? null;
           turn.before = sceneBefore(state,turn.witnesses);
@@ -653,10 +711,13 @@ export class GroupRooms {
       this.deciding.delete(id);
       const slot = { roleId: seat.roleId, controller, suspended: false };
       this.running.set(id, slot);
+      this.pendingTasks.delete(id);
+      let deferred: RoomTaskAnchor | undefined;
       this.publish(id);
       try {
         const history = room.turns().filter(t => t.seq < turn.seq && !t.deleted && t.status === "completed" && t.witnesses.includes(seat.roleId));
         const input = { roomId: id, name: room.info.name, turn, seat: { ...seat }, history, signal: controller.signal,
+          ...(continuation ? { pendingTask: continuation } : {}),
           releaseSlot: () => {
             slot.suspended = true;
             const st = room.read();
@@ -675,13 +736,19 @@ export class GroupRooms {
             this.changed(room, st);
             this.publish(id);
           } };
-        await this.deps.enrich(input);
+        if (!continuation) await this.deps.enrich(input);
         controller.signal.throwIfAborted();
         const result = await this.deps.actor(input);
         result.seat = input.seat;
         if (controller.signal.aborted || !this.deps.available(seat.roleId))
           throw conflict("发言已中断");
-        this.commitActor(turn, result);
+        deferred = result.pendingTask;
+        if (deferred) {
+          turn.seatSnapshot = result.seat;
+          this.pendingTasks.set(id, deferred);
+        } else {
+          this.commitActor(turn, result);
+        }
       }
       catch(error) {
         if(!controller.signal.aborted)console.warn("ROOM_ACTOR_FAILED",error instanceof Error?error.name:"MODEL_ERROR",error instanceof Error&&"code" in error?error.code:null);
@@ -698,7 +765,9 @@ export class GroupRooms {
             if(turn.status==="completed" && turn.afterLedger)current.ledger=turn.afterLedger;
             if (turn.status === 'completed' && member && turn.seatSnapshot)
               Object.assign(member, { ...turn.seatSnapshot, present: member.present });
-            if (turn.status !== "completed") {
+            if (deferred) {
+              current.waitReason = "TOOL_BACKGROUND";
+            } else if (turn.status !== "completed") {
               current.waitReason = "ACTOR_FAILED";
               if (!nominated)
                 current.used = Math.max(0, current.used - 1);
@@ -728,16 +797,19 @@ export class GroupRooms {
       const room = this.get(info.roomId), last = room.latest();
       if (last?.status === "generating")
         room.db.transaction(() => {
-          const saved = this.deps.recovered(last);
-          if (saved)
+          const saved = this.deps.recovered(last, info.roomId);
+          if (saved?.pendingTask) {
+            this.pendingTasks.set(info.roomId, saved.pendingTask);
+            if (saved.seat) last.seatSnapshot = saved.seat;
+          } else if (saved)
             this.commitActor(last, saved);
           else
             last.status = "interrupted";
           room.update(last);
           const state = room.read();
           state.ready = false;
-          state.waitReason = saved ? null : "INTERRUPTED";
-          if(saved){
+          state.waitReason = saved?.pendingTask ? "TOOL_BACKGROUND" : saved ? null : "INTERRUPTED";
+          if(saved && !saved.pendingTask){
             if(last.afterLedger)state.ledger=last.afterLedger;
             state.background=last.segments.slice().reverse().find(s=>s.background)?.background??last.before?.background??null;
             const seat=state.seats.find(s=>s.roleId===last.speakerRoleId);
@@ -748,7 +820,9 @@ export class GroupRooms {
           this.changed(room, state);
         })();
       this.deliver(room);
-      this.wake(info.roomId);
+      const task = this.pendingTasks.get(info.roomId);
+      if (task) this.deps.idle(task.roleId);
+      else this.wake(info.roomId);
     }
   }
   async close() {

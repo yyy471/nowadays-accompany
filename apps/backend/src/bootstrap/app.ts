@@ -1,6 +1,7 @@
 import type http from "node:http";
 import {enrichRoomActor} from '../application/conversation/room-actor.js';
 import { GroupRooms } from "../application/conversation/group-rooms.js";
+import { TaskLifecycle } from "../application/conversation/task-lifecycle.js";
 import { RoomSceneGenerator } from "../application/media/room-scenes.js";
 import { createRoomModel } from "../application/conversation/room-model.js";
 import { localDateFromIso, upsertEvidence } from "../storage/memory/evidence.js";
@@ -28,7 +29,7 @@ import {
 import { MessageService } from "../application/conversation/message-service.js";
 import { MessageAttachmentService } from "../application/conversation/message-attachment-service.js";
 import { PiToolProxy } from "../mcp/tool-proxy.js";
-import { ManagedPi } from "../mcp/managed-pi.js";
+import { ManagedEngineering } from "../mcp/managed-engineering.js";
 import { EngineeringPool } from "../mcp/engineering-pool.js";
 import { isAdminSeat } from "../domain/admin-seat.js";
 import { PiModelProxy, type PiModelProxyOptions } from "../mcp/model-proxy.js";
@@ -41,6 +42,7 @@ import { RoleService } from "../application/role/role-service.js";
 import { RoleCardService } from "../application/role/role-card-service.js";
 import { RoleActivityService } from "../application/role/role-activity-service.js";
 import { RoleDeletionService } from "../application/role/role-deletion-service.js";
+import { createRoleDeletionRuntime } from "../application/role/role-deletion-runtime.js";
 import { RoleWorkspaceService } from "../application/role/role-workspace-service.js";
 import { RoleTransferHttpService } from "../application/transfer/role-transfer-service.js";
 import { TokenUsageService } from "../application/resources/token-usage-service.js";
@@ -80,6 +82,7 @@ export interface BackendAppOptions {
   typingMs?: number;
   autoRecallLimit?: number;
   maxToolRounds?: number;
+  createTurnEngine?: import("../application/conversation/turn-engine.js").TurnEngineFactory;
   toolForegroundWaitMs?: number;
   modelPortFactory?: ChatModelPortFactory;
   memoryModelFactory?: MemoryModelFactory;
@@ -239,7 +242,8 @@ function assembleBackendApp(
       const view = activity.view(roleId);
       return { state: view.state, running: view.running };
     },
-    pauseRoles: (roleIds) => activity.pauseRoles(roleIds, options.maintenancePauseTimeoutMs),
+    pauseRoles: (roleIds, owner) => activity.pauseRoles(roleIds, options.maintenancePauseTimeoutMs, owner),
+    isRoleDeleting: roleId => isRoleDeleting(roleId),
     wakePendingWork: (roleId) => wakePendingWork(roleId),
     externalInflightRoleIds: (resourceId) =>
       externalInflightRoleIds(resourceId),
@@ -434,7 +438,7 @@ function assembleBackendApp(
     }, options.piModelProxyOptions);
   const toolProxy = new PiToolProxy(modelProxy, appStore, roleAccess, autonomy, config.appRoot,
     (roleId, taskId) => conversation.releaseTaskResources(roleId, taskId));
-  const pi: ManagedPi = new ManagedPi(modelProxy, toolProxy, engineeringPool, extensions.work, () => {
+  const managedEngineering = new ManagedEngineering(modelProxy, toolProxy, engineeringPool, extensions.work, () => {
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("PI_HTTP_SERVER_UNAVAILABLE");
     return address.port;
@@ -444,7 +448,7 @@ function assembleBackendApp(
   roleId => wakePendingWork(roleId), options.piLeaseMs);
   const adminServices: AdminToolServices = {
     proxy: networkProxySettings, engineering: engineeringPool,
-    pi, extensions,
+    managedEngineering, extensions,
     roles: roleService,
     activity,
     messages: messageService,
@@ -473,6 +477,7 @@ function assembleBackendApp(
       ...(options.autoRecallLimit === undefined
         ? {}
         : { autoRecallLimit: options.autoRecallLimit }),
+      ...(options.createTurnEngine ? { createTurnEngine: options.createTurnEngine } : {}),
       ...(options.maxToolRounds === undefined
         ? {}
         : { maxToolRounds: options.maxToolRounds }),
@@ -571,7 +576,7 @@ function assembleBackendApp(
       stopRoomRole(roleId);
       conversation.cancelRoleStageVerifications(roleId);
       autonomy.coplay.discard(batch => batch.roleId === roleId);
-      void pi.stop(roleId).catch(error => console.warn("PI_STOP_FAILED", roleId, error));
+      void managedEngineering.stop(roleId).catch(error => console.warn("PI_STOP_FAILED", roleId, error));
       conversation.exchanges.stop(roleId);
       // 礼貌停止后台回填：这里只中止，停止确认等任务结算后的 onBackfillIdle。
       memoryService.cancelBackgroundBackfill(roleId);
@@ -632,66 +637,12 @@ function assembleBackendApp(
   // 参考图热替换时等待过场图任务收尾再清理旧文件；此处接线避免构造期循环依赖。
   sceneImageSettings.setWhenSceneImagesIdle((roleId) => sceneImages.waitForIdle(roleId));
   conversation.setSceneImageService(sceneImages);
-  const waitForMemoryIdle = async (
-    roleId: string,
-    timeoutMs: number,
-  ): Promise<boolean> => {
-    if (memoryRuntime === null) return true;
-    const deadline = Date.now() + timeoutMs;
-    while (memoryRuntime.isBusy(roleId)) {
-      if (Date.now() >= deadline) return false;
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    return true;
-  };
-  const roleDeletionWaitMs = options.roleDeletionWaitMs ?? 15_000;
   const roleDeletion = new RoleDeletionService(
     appStore,
     roleAccess,
-    {
-      dispose: async (roleId) => {
-        try {
-          // 先中止过场图任务，取消尚未领取的标注等待，再等待已发出的工作收尾。
-          await pi.stop(roleId);
-          await dailyOutfit.cancel(roleId);
-          await sceneImages.cancelRole(roleId);
-          conversation.cancelQueuedAnnotations(roleId);
-          await conversation.disposeRoleStageVerifications(roleId);
-          // 后台 Embedding 回填先中止并等待结算，再进入存储驱逐（R3-11）。
-          await memoryService.disposeRole(roleId);
-          // 领取表与记忆队列共用一个删除期限；超时保留角色和队列（283 §15/§16）。
-          const deadline = Date.now() + roleDeletionWaitMs;
-          const remaining = () => Math.max(0, deadline - Date.now());
-          const settled = await resourceService.waitForRoleInflightIdle(
-            roleId,
-            remaining(),
-          );
-          if (!settled) {
-            throw new Error("BACKGROUND_CALL_STILL_RUNNING");
-          }
-          if (!(await waitForMemoryIdle(roleId, remaining()))) {
-            throw new Error("MEMORY_MAINTENANCE_STILL_RUNNING");
-          }
-          await conversation.waitForQuiescent(roleId);
-        } catch {
-          throw new AppError(
-            409,
-            "ROLE_BUSY",
-            "角色仍有在途工作，请稍后再删除",
-            { roleId },
-          );
-        }
-        await conversation.disposeRole(roleId);
-        await memoryRuntime?.disposeRole(roleId);
-      },
-      onDeletionFailed: (roleId) => {
-        // 删除保护已释放：补发删除期间被拒绝的维护唤醒与待处理检查（283 §17）。
-        memoryRuntime?.restoreRole(roleId);
-        conversation.wakePendingWork(roleId);
-      },
-    },
+    createRoleDeletionRuntime({ managedEngineering, dailyOutfit, sceneImages, conversation, memoryService, memoryRuntime, resourceService }),
     config.dataRoot,
-    { now },
+    { now, waitMs: options.roleDeletionWaitMs ?? 15_000 },
   );
   isRoleDeleting = (roleId) => roleDeletion.isDeleting(roleId);
   autonomy.setWakeListener((roleId) => conversation.refreshWakeTimer(roleId));
@@ -702,14 +653,16 @@ function assembleBackendApp(
     if (notice.channel === "scene") conversation.queueSegmentAnnotation(notice);
   });
   const roleWorkspace = new RoleWorkspaceService({ dataRoot: config.dataRoot, roleAccess });
-  const roleTransfer = new RoleTransferHttpService({ config, appStore, roleAccess, activity, feedEvents });
+  const roleTransfer = new RoleTransferHttpService({
+    config, appStore, roleAccess, activity, feedEvents,
+    cancelRoleStageVerifications: roleId => conversation.cancelRoleStageVerifications(roleId),
+  });
   adminServices.roleTransfer = roleTransfer;
   const roleCards = new RoleCardService({
     appStore,
     appRoot: config.appRoot,
     roles: roleService,
-    appearance: appearanceService,
-    conversation,
+    roleTransfer,
     credentials,
     ...(options.modelPortFactory === undefined ? {} : { modelPortFactory: options.modelPortFactory }),
     isUnderMaintenance: (resourceId) => resourceService.isUnderMaintenance(resourceId),
@@ -738,21 +691,42 @@ function assembleBackendApp(
     available:id=>appStore.getRoleIndex(id)?.initStatus==="ready"&&!isRoleDeleting(id)&&activity.gate.canStart(id),
     busy:id=>conversation.isRunning(id)||dailyOutfit.isPreparing(id),
     idle:id=>{externalIdle(id);wakePendingWork(id);},
+    taskReady: anchor => roleAccess.withStore(anchor.roleId, storage =>
+      new TaskLifecycle(storage, anchor.roleId).roomReadiness(anchor)),
+    taskInvalidated: anchor => roleAccess.withStore(anchor.roleId, storage =>
+      new TaskLifecycle(storage, anchor.roleId).suspendRoomTask(anchor)),
     enrich(input){return enrichRoomActor(input,roleAccess,(system,content)=>roomModel(input.seat.roleId,system,content,512,input.signal));},
     async actor(input){
-      const binding=bindings.resolveChat(input.seat.roleId);
+      const { roleId } = input.seat;
+      const player = input.history.at(-1), previous = input.history.at(-2);
+      if (!input.pendingTask && player?.kind === "user" && player.turnId === input.turn.replyToTurnId &&
+          previous?.speakerRoleId === roleId && player.replyToTurnId === previous.turnId &&
+          input.turn.witnesses.every(id => previous.witnesses.includes(id))) {
+        const source = roleAccess.withStore(roleId, storage =>
+          new TaskLifecycle(storage, roleId).roomSource(input.roomId, previous.turnId, previous.revision));
+        if (source?.status === "paused" && (source.waitReason === "AWAITING_USER_INPUT" || source.waitReason === "CIRCUIT_BREAKER")) {
+          input.pendingTask = source.anchor;
+          input.playerReply = true;
+        }
+      }
+      const binding=(input.pendingTask && bindings.resolveChatForTask(roleId,input.pendingTask.taskId)) ?? bindings.resolveChat(roleId);
       const claim=resourceService.claimModelCall(input.seat.roleId,binding.resourceId);
       if(!claim.admitted)throw new AppError(409,"ROOM_MODEL_BUSY","模型正在维护");
       try{return await conversation.runRoomActor(input);}finally{claim.release();}
     },
-    recovered(turn){
+    recovered(turn,roomId){
       const id=turn.speakerRoleId;
       if(!id||appStore.getRoleIndex(id)?.initStatus!=="ready")return null;
       return roleAccess.withStore(id,s=>{
         s.business.db.prepare("UPDATE executions SET status='failed',updated_at=? WHERE room_turn_id=? AND room_turn_revision=? AND status IN ('running','paused')")
           .run(now().toISOString(),turn.turnId,turn.revision);
-        const row=s.business.db.prepare("SELECT room_result_json AS result FROM executions WHERE room_turn_id=? AND room_turn_revision=? AND status='completed'")
-          .get(turn.turnId,turn.revision) as {result:string}|undefined;
+        const source = new TaskLifecycle(s, id).roomSource(roomId, turn.turnId, turn.revision);
+        if (source?.status === "active" && source.executionStatus === "failed") {
+          return { text: "", directives: [], pendingTask: source.anchor };
+        }
+        const row=s.business.db.prepare(`SELECT room_result_json AS result FROM executions
+          WHERE room_id=? AND room_turn_id=? AND room_turn_revision=? AND status='completed' ORDER BY rowid DESC LIMIT 1`)
+          .get(roomId,turn.turnId,turn.revision) as {result:string}|undefined;
         return row?.result?JSON.parse(row.result):null;
       });
     },
@@ -804,6 +778,7 @@ function assembleBackendApp(
     },
   });
   roomWork=id=>rooms.hasWork(id);
+  conversation.setRoomTaskScheduler((roleId, canRun) => rooms.resumeTask(roleId, canRun));
   roomBusy=id=>rooms.isRunning(id);
   stopRoomRole=id=>rooms.stopRole(id);
   const services: ApiServices = {
@@ -831,7 +806,7 @@ function assembleBackendApp(
     roleTransfer,
     mediaMaintenance,
     tokenUsage,
-    pi, modelProxy, toolProxy, engineeringPool,
+    managedEngineering, pi: managedEngineering, modelProxy, toolProxy, engineeringPool,
     extensions,
     feedEvents,
   };
@@ -850,7 +825,7 @@ function assembleBackendApp(
       await memoryService.close();
       const stopped = await Promise.allSettled([
         roomsStopped,
-        pi.close(),
+        managedEngineering.close(),
         conversation.close(),
         dailyOutfit.close(),
         roleCards.close(),

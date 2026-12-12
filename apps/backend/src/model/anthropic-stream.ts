@@ -15,6 +15,7 @@ import {
   readSse,
 } from "./sse-reader.js";
 import type { StreamTransportContext } from "./stream-transport.js";
+import { ModelStreamTerminal } from "./stream-terminal.js";
 
 export async function* streamAnthropic(
   request: ModelRequest,
@@ -43,8 +44,7 @@ export async function* streamAnthropic(
   let cacheReadTokens: number | undefined;
   let cacheCreationTokens: number | undefined;
   let outputTokens: number | undefined;
-  let stopReason: string | null = null;
-  let sawMessageStop = false;
+  const terminal = new ModelStreamTerminal("anthropic-messages");
   const contentBlocks = new Map<number, Record<string, unknown>>();
   const buildAnthropicUsage = (): ModelUsage | null => {
     const hasAnyInput =
@@ -77,6 +77,13 @@ export async function* streamAnthropic(
       request.onStreamEvent?.();
       const data = parseStreamJson(payload.data);
       rawResponse.push(data, Buffer.byteLength(payload.data, "utf8"));
+      terminal.observe(data);
+      if (terminal.failed) {
+        throw new ModelRequestFailedError("模型请求失败", {
+          reason: "MESSAGE_ERROR",
+          ...(isVisionUnsupportedText(JSON.stringify(data)) ? { visionUnsupported: true } : {}),
+        });
+      }
       const type = data.type as string | undefined;
       if (type === "message_start") {
         const messageUsage = (
@@ -167,9 +174,6 @@ export async function* streamAnthropic(
         continue;
       }
       if (type === "message_delta") {
-        const delta = data.delta as
-          | { stop_reason?: string | null }
-          | undefined;
         const deltaUsage = data.usage as
           | {
               input_tokens?: number;
@@ -178,9 +182,6 @@ export async function* streamAnthropic(
               output_tokens?: number;
             }
           | undefined;
-        if (typeof delta?.stop_reason === "string") {
-          stopReason = delta.stop_reason;
-        }
         if (typeof deltaUsage?.input_tokens === "number") {
           rawInputTokens = deltaUsage.input_tokens;
         }
@@ -195,18 +196,8 @@ export async function* streamAnthropic(
         }
         continue;
       }
-      if (type === "message_stop") {
-        sawMessageStop = true;
-        continue;
-      }
-      if (type === "error") {
-        throw new ModelRequestFailedError("模型请求失败", {
-          reason: "MESSAGE_ERROR",
-          ...(isVisionUnsupportedText(JSON.stringify(data)) ? { visionUnsupported: true } : {}),
-        });
-      }
     }
-    if (!sawMessageStop || stopReason === null) {
+    if (terminal.result().kind === "truncated") {
       throw new ModelRequestFailedError("模型流提前结束，未收到完整终态", {
         reason: "STREAM_TRUNCATED",
       });
@@ -243,12 +234,11 @@ export async function* streamAnthropic(
   if (anthropicUsage !== null) {
     yield { type: "usage", ...anthropicUsage };
   }
-  const incomplete =
-    stopReason === "max_tokens" || stopReason === "pause_turn";
+  const { kind, stopReason } = terminal.result();
   yield {
     type: "completed",
     stopReason,
-    ...(incomplete ? { incomplete: true } : {}),
+    ...(kind === "incomplete" ? { incomplete: true } : {}),
     rawResponse: rawResponse.finish(),
     ...(contentBlocks.size === 0
       ? {}

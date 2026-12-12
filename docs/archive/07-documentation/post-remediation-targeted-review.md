@@ -44,7 +44,7 @@
 
 ### R3-12 · P1 · `ManagedPi.notify()` 无异常隔离，单个异常 SSE 连接可中断角色后续工程调度
 
-`GET /v1/engineering/events` 的推送函数直接调用 `response.write(...)` 且未检查 `response.destroyed || response.writableEnded`；`ManagedPi.notify()` 也未对每个订阅者做 `try/catch` 隔离（对照 `FeedEventHub.emit` 与 `ExtensionHost.publishUi` 均有隔离）。当任一已断开或半关闭的 SSE 连接在 `write` 时抛错，异常会从 `finish()` 中的 `this.notify()` 冒泡，直接跳过下一行的 `if (!this.closing) this.schedule(job.roleId)`，导致该角色后续排队的 Pi 工程任务永远停滞，并阻断其他订阅者更新。[工程收尾与通知](../../../apps/backend/src/mcp/managed-pi.ts#L178-L188) · [工程事件流](../../../apps/backend/src/http/routes.ts#L171-L177)
+`GET /v1/engineering/events` 的推送函数直接调用 `response.write(...)` 且未检查 `response.destroyed || response.writableEnded`；`ManagedPi.notify()` 也未对每个订阅者做 `try/catch` 隔离（对照 `FeedEventHub.emit` 与 `ExtensionHost.publishUi` 均有隔离）。当任一已断开或半关闭的 SSE 连接在 `write` 时抛错，异常会从 `finish()` 中的 `this.notify()` 冒泡，直接跳过下一行的 `if (!this.closing) this.schedule(job.roleId)`，导致该角色后续排队的 Pi 工程任务永远停滞，并阻断其他订阅者更新。[现行工程收尾与通知](../../../apps/backend/src/mcp/managed-engineering.ts) · [工程事件流](../../../apps/backend/src/http/routes.ts#L233-L240)
 
 **验收**：`ManagedPi.notify()` 逐监听者隔离异常；`/v1/engineering/events` 在写入前校验流可写并在异常时自动退订。单测注入首监听者抛错，验证其余监听者仍收到通知且 `finish()` 继续执行后续排队任务的 `schedule()`。
 

@@ -33,6 +33,14 @@ const piTerminal = z.object({
   params: z.object({ jobId: z.uuid(), state: z.enum(["completed","failed","cancelled","timed_out"]), summary: z.string().max(1200) }),
 });
 export type PiReceipt = z.infer<typeof piTerminal>["params"];
+const engineeringTerminal = z.object({
+  method: z.literal("notifications/nowadays/engineering-terminal"),
+  params: piTerminal.shape.params.extend({
+    nonce: z.uuid(), verification: z.enum(["not_run", "passed", "failed", "unknown"]).optional(),
+    sessionId: z.uuid().optional(),
+  }),
+});
+export type EngineeringReceipt = z.infer<typeof engineeringTerminal>["params"];
 
 export class McpToolClient {
   private closed = false;
@@ -41,7 +49,8 @@ export class McpToolClient {
 
   static async connect(
     config: McpServerConfig,
-    options: { isolatedEnv?: boolean; cwd?: string; timeoutMs?: number; onClose?: () => void; onPiTerminal?: (receipt: PiReceipt) => void } = {},
+    options: { isolatedEnv?: boolean; cwd?: string; timeoutMs?: number; onClose?: () => void; onPiTerminal?: (receipt: PiReceipt) => void;
+      onEngineeringTerminal?: (receipt: EngineeringReceipt) => void } = {},
   ): Promise<McpToolClient> {
     // MCP SDK 模块仅在真正连接工具服务时按需加载，避免拖慢后端冷启动（410 R2-12）。
     const [{ Client }, { StdioClientTransport }] = await Promise.all([
@@ -63,8 +72,9 @@ export class McpToolClient {
       { name: "nowadays-backend", version: "0.1.0" },
       { capabilities: {} },
     );
-    if (pi && options.onPiTerminal) {
-      client.setNotificationHandler(piTerminal, event => options.onPiTerminal!(event.params));
+    if (pi && (options.onPiTerminal || options.onEngineeringTerminal)) {
+      if (options.onPiTerminal) client.setNotificationHandler(piTerminal, event => options.onPiTerminal!(event.params));
+      if (options.onEngineeringTerminal) client.setNotificationHandler(engineeringTerminal, event => options.onEngineeringTerminal!(event.params));
       client.onerror = error => console.error("PI_STDIO_PROTOCOL_ERROR", error.message);
     }
     if (options.onClose) client.onclose = options.onClose;
@@ -82,6 +92,7 @@ export class McpToolClient {
   }
 
   get serverName() { return this.client.getServerVersion()?.name; }
+  get serverVersion() { return this.client.getServerVersion()?.version; }
 
   get connected(): boolean {
     return !this.closed && this.client.transport !== undefined;

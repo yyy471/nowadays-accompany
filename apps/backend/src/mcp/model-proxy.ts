@@ -14,6 +14,8 @@ import { readJsonBody } from "../http/body.js";
 import { buildGeminiStreamUrl, buildGoogleHeaders, normalizeGeminiModelId, vertexSafetySettings, type GoogleOAuthTokenCache } from "../model/google-gemini.js";
 import { DEFAULT_STREAM_HEADER_TIMEOUT_MS, DEFAULT_STREAM_IDLE_TIMEOUT_MS } from "../model/protocols.js";
 import type { AppStore } from "../storage/core/app-store.js";
+import { engineeringRoute } from "./engineering-route.js";
+import { restrictCliTools, CliFrames } from "./engineering-wire.js";
 import { PiModelReceipt } from "./model-receipt.js";
 import {
   DEFAULT_MAX_NON_STREAM_RESPONSE_BYTES,
@@ -33,9 +35,12 @@ export function piApiFlavor(config: ModelServiceConfig) {
   }
 }
 
-type Binding = { resourceId: string; modelName: string; config: ModelServiceConfig };
+type Binding = { executorId?: string; resourceId: string; modelName: string; config: ModelServiceConfig };
 type Flavor = ReturnType<typeof piApiFlavor>;
+type JobIdentity = { jobId: string; taskId: string; executorId: string; purpose?: "build" | "review" | "revise" };
 type Lease = {
+  driver?: "sdk" | "cli"; protocol: ModelServiceConfig["protocol"];
+  job?: JobIdentity; modelToken?: string; toolToken?: string; timer?: NodeJS.Timeout; successful?: boolean; pending?: number;
   roleId: string; resourceId: string; modelName: string; flavor: Flavor; autonomous: boolean; expiresAt: number;
   tools?: PiJobTools; onFailure?: (code: string) => void; failed?: boolean; controller: AbortController;
 };
@@ -70,23 +75,48 @@ export class PiModelProxy {
 
   issue(roleId: string, binding: Binding, autonomous: boolean, expiresAt: number, tools?: PiJobTools, onFailure?: (code: string) => void) {
     const token = randomUUID();
-    this.leases.set(token, { roleId, resourceId: binding.resourceId, modelName: binding.modelName, flavor: piApiFlavor(binding.config),
+    this.leases.set(token, { roleId, resourceId: binding.resourceId, modelName: binding.modelName,
+      flavor: piApiFlavor(binding.config), protocol: binding.config.protocol,
       autonomous, expiresAt, controller: new AbortController(), ...(tools && { tools }), ...(onFailure && { onFailure }) });
     return token;
   }
-  revoke(token: string) {
-    this.leases.get(token)?.controller.abort();
-    this.leases.delete(token);
+  issueJob(roleId: string, binding: Binding & { driver: "sdk" | "cli" }, autonomous: boolean, expiresAt: number, tools: PiJobTools | undefined,
+    onFailure: ((code: string) => void) | undefined, job: JobIdentity) {
+    if ((binding.executorId && binding.executorId !== job.executorId) || !job.jobId || !job.taskId ||
+        !job.executorId || !Number.isFinite(expiresAt)) throw denied();
+    if (tools && !tools.belongsTo(roleId, job.jobId, job.taskId, autonomous)) throw denied();
+    const lease = this.issue(roleId, binding, autonomous, expiresAt, job.purpose === "review" ? undefined : tools, onFailure);
+    const toolLease = randomUUID();
+    const state = this.leases.get(lease)!;
+    state.modelToken = lease;
+    state.driver = binding.driver;
+    state.toolToken = toolLease;
+    state.job = { ...job };
+    state.pending = 0;
+    state.timer = setTimeout(() => this.revoke(lease), Math.max(0, expiresAt - Date.now())).unref();
+    this.leases.set(toolLease, state);
+    return { lease, toolLease, hasSuccessfulCall: () => !!state.successful && !state.failed && state.pending === 0 };
   }
-  resolve(request: IncomingMessage, header: "authorization" | "x-api-key" | "x-goog-api-key" = "authorization") {
+  revoke(token: string) {
+    const state = this.leases.get(token);
+    if (!state) return;
+    clearTimeout(state.timer);
+    this.leases.delete(state.modelToken ?? token);
+    if (state.toolToken) this.leases.delete(state.toolToken);
+    state.controller.abort();
+  }
+  resolveTool(request: IncomingMessage) { return this.resolve(request, "authorization", "tool"); }
+  resolve(request: IncomingMessage, header: "authorization" | "x-api-key" | "x-goog-api-key" = "authorization", scope: "model" | "tool" = "model") {
     for (const alternative of ["authorization", "x-api-key", "x-goog-api-key"]) {
       if (alternative !== header && request.headers[alternative] !== undefined) throw denied();
     }
+    if ((request.headersDistinct?.[header]?.length ?? 1) !== 1) throw denied();
     const raw = request.headers[header];
     const token = typeof raw === "string" && (header === "authorization" ? /^Bearer ([\w-]+)$/.exec(raw)?.[1] : raw);
     const lease = token && this.leases.get(token);
     if (token && lease && Date.now() >= lease.expiresAt) { this.revoke(token); throw denied(); }
     if (!token || !lease || !["127.0.0.1", "::ffff:127.0.0.1"].includes(request.socket.remoteAddress ?? "")) throw denied();
+    if (lease.job && token !== (scope === "model" ? lease.modelToken : lease.toolToken)) throw denied();
     return { token, lease };
   }
   release(request: IncomingMessage) { this.revoke(this.resolve(request).token); }
@@ -95,18 +125,26 @@ export class PiModelProxy {
     const google = flavor === "google-vertex" || flavor === "google-generative-ai";
     const header = google ? "x-goog-api-key" : flavor === "anthropic-messages" ? "x-api-key" : "authorization";
     const { lease } = this.resolve(request, header);
-    const query = new URL(request.url!, "http://127.0.0.1").search;
+    const query = request.url!.includes("?") ? request.url!.slice(request.url!.indexOf("?")) : "";
     const expectedQuery = google ? "?alt=sse" : flavor === "anthropic-messages" ? "?beta=true" : "";
+    const endpoint = flavor === "openai-responses" ? "responses" :
+      flavor === "anthropic-messages" ? "v1/messages" : "chat/completions";
     if (flavor !== lease.flavor || query !== expectedQuery ||
-        (google && modelAction !== normalizeGeminiModelId(lease.modelName) + ":streamGenerateContent")) throw denied();
+        (lease.job && !google && request.url !== "/v1/internal/model-proxy/" + endpoint + expectedQuery) ||
+        (google && modelAction !== normalizeGeminiModelId(lease.modelName) + ":streamGenerateContent"))
+      throw lease.job ? new AppError(403, "ENGINEERING_ENDPOINT_UNSUPPORTED", "工程端点不受支持") : denied();
     const body = z.record(z.string(), z.unknown()).parse(await readJsonBody(request, 16 * 1024 * 1024));
     this.resolve(request, header);
-    if ((!google || body.model !== undefined) && body.model !== lease.modelName) throw denied();
+    if ((!google || body.model !== undefined) && body.model !== lease.modelName)
+      throw lease.job ? new AppError(403, "ENGINEERING_MODEL_MISMATCH", "工程型号与授权不一致") : denied();
+    if (lease.job && ["models", "provider", "providers", "fallbacks", "route", "base_url", "api_key"]
+      .some(key => Object.hasOwn(body, key))) throw new AppError(403, "ENGINEERING_ROUTING_FORBIDDEN", "工程不可指定其他路由");
     if (lease.failed) throw new AppError(409, "PI_UPSTREAM_FAILED", "本次工程的模型调用已失败");
 
     const { roleId, resourceId, modelName } = lease;
     const claim = this.resources.claimModelCall(roleId, resourceId);
     if (!claim.admitted) {
+      if (lease.job) lease.failed = true;
       lease.onFailure?.("MODEL_MAINTENANCE");
       throw new AppError(409, "MODEL_MAINTENANCE", "模型维护中");
     }
@@ -114,21 +152,27 @@ export class PiModelProxy {
       // 领取以后才读取资源和密钥，排除旧地址与新密钥组合，已签任务可继续使用停用的成员。
       const resource = this.store.getResource(resourceId);
       const current = modelConfigSchema.safeParse(resource.config);
-      if (resource.kind !== "model" || !current.success || piApiFlavor(current.data) !== flavor) {
+      const route = current.success ? (lease.job ? engineeringRoute(current.data, [lease.protocol]) : current.data) : null;
+      if (resource.kind !== "model" || !route || piApiFlavor(route) !== flavor) {
+        if (lease.job) lease.failed = true;
         lease.onFailure?.("PI_MODEL_CONFIG_CHANGED");
         throw new AppError(409, "PI_MODEL_CONFIG_CHANGED", "工程模型协议已变更");
       }
-      const config = withVerifiedRoute(this.store, this.credentials, current.data, resourceId, modelName);
+      const config = withVerifiedRoute(this.store, this.credentials, route, resourceId, modelName);
 
-      await this.dispatch(request, response, body, lease, config);
+      if (lease.job) lease.pending!++;
+      try { await this.dispatch(request, response, body, lease, config); }
+      finally { if (lease.job) lease.pending!--; }
     } finally { claim.release(); }
   }
 
   private async dispatch(request: IncomingMessage, response: ServerResponse, body: Record<string, unknown>, lease: Lease, config: ModelServiceConfig) {
     const { roleId, resourceId, modelName } = lease;
-    const event = { sourceCallId: "pi:" + randomUUID(), roleId, resourceId, modelName, protocol: config.protocol,
+    const event = { ...(lease.job && { engineering: lease.job }),
+      sourceCallId: (lease.job ? "engineering:" : "pi:") + randomUUID(), roleId, resourceId, modelName, protocol: config.protocol,
       category: lease.autonomous ? "autonomy" as const : "dialogue" as const, occurredAt: new Date().toISOString() };
-    const receipt = new PiModelReceipt(config.protocol);
+    const validate = lease.driver === "cli" ? restrictCliTools(lease.protocol, body, lease.job?.purpose === "review") : undefined;
+    const receipt = new PiModelReceipt(config.protocol, validate);
     const disconnect = new AbortController();
     const abort = () => disconnect.abort();
     response.once("close", abort);
@@ -138,7 +182,7 @@ export class PiModelProxy {
     let retryAfter: string | null = null;
     let succeeded = false;
     if (response.destroyed) abort();
-    this.usage.recordCall({ ...event, status: "unknown", usage: null });
+    let started = false;
     try {
       const credential = this.credentials.resolve(resourceId, config.credentialRef);
       let url: string;
@@ -167,6 +211,9 @@ export class PiModelProxy {
         if (chat && body.stream) body.stream_options = { include_usage: true };
       }
       if (config.provider === "opencode-go") headers["user-agent"] = "Nowadays";
+      if (cancelSignal.aborted) throw denied();
+      this.usage.recordCall({ ...event, status: "unknown", usage: null });
+      started = true;
       const upstream = await fetchWithHeaderTimeout(url,
         { method: "POST", headers, body: JSON.stringify(body) },
         { timeoutMs: this.streamHeaderTimeoutMs, signal: cancelSignal });
@@ -180,12 +227,17 @@ export class PiModelProxy {
       response.setHeader("Content-Type", type);
       if (type.includes("text/event-stream")) {
         const reader = upstream.body.getReader();
+        const frames = validate && new CliFrames();
         try {
           for (;;) {
             const { done, value } = await readChunkWithIdleTimeout(reader, this.streamIdleTimeoutMs);
+            const chunks = frames ? frames.push(value ?? new Uint8Array(), done) : done ? [] : [value!];
+            for (const bytes of chunks) {
+              receipt.push(bytes);
+              if (done) receipt.end();
+              if (!response.write(bytes)) await once(response, "drain", { signal: cancelSignal });
+            }
             if (done) break;
-            receipt.push(value);
-            if (!response.write(value)) await once(response, "drain", { signal: cancelSignal });
           }
         } finally {
           // 循环若因处理异常中断，先取消上游读取（正常结束已 done，cancel 为空操作），再释放锁。
@@ -201,9 +253,15 @@ export class PiModelProxy {
       }
       if (!receipt.completed || receipt.failed) throw new Error("PI_UPSTREAM_INCOMPLETE");
       succeeded = true;
+      lease.successful = true;
       response.end();
     } catch (error) {
+      if (lease.job) lease.failed = true;
       if (cancelSignal.aborted || Date.now() >= lease.expiresAt || response.destroyed) throw denied();
+      if (error instanceof AppError && error.code === "ENGINEERING_TOOL_FORBIDDEN") {
+        lease.onFailure?.(error.code);
+        throw error;
+      }
       const localCredentialError = error instanceof AppError && error.code === "MODEL_CREDENTIAL_UNAVAILABLE";
       const code = localCredentialError ? error.code :
         status === 429 ? "PI_UPSTREAM_RATE_LIMITED" : "PI_UPSTREAM_FAILED";
@@ -213,7 +271,8 @@ export class PiModelProxy {
       throw new AppError(status && status >= 400 ? status : 502, code, "工程模型请求失败");
     } finally {
       response.off("close", abort);
-      this.usage.recordCall({ ...event, status: succeeded ? "succeeded" : "failed", usage: receipt.usage });
+      if (started) this.usage.recordCall({ ...event, status: succeeded ? "succeeded" :
+        lease.job && !status && (receipt.truncated || !receipt.failed) ? "unknown" : "failed", usage: receipt.usage });
     }
   }
 }

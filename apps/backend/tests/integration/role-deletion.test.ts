@@ -59,6 +59,59 @@ function secondRole(fixture: Fixture, name: string): string {
   }).roleId;
 }
 
+test("删除等待存储借用超时后解除封锁、恢复唤醒，归还后可重试", { timeout: 10_000 }, async () => {
+  const fixture = createFixture([], { roleDeletionWaitMs: 80 });
+  const { app } = fixture;
+  const roleId = secondRole(fixture, "借用中");
+  const lease = app.roleAccess.borrow(roleId);
+  const { conversation, roleDeletion } = app.services;
+  const wake = conversation.wakePendingWork.bind(conversation);
+  const observed: boolean[] = [];
+  conversation.wakePendingWork = id => {
+    if (id === roleId) observed.push(roleDeletion.isDeleting(roleId));
+    return wake(id);
+  };
+  const fallback = setTimeout(lease.release, 1_500);
+  try {
+    const base = await start(fixture);
+    const result = await api(base, "DELETE", "/v1/roles/" + roleId + "?keepHistory=0");
+    assert.equal(result.status, 409);
+    assert.equal(errorOf(result).code, "ROLE_BUSY");
+    assert.equal(roleDeletion.isDeleting(roleId), false);
+    assert.ok(observed.includes(false));
+    assert.equal(app.appStore.isRoleDeletionPending(roleId), false);
+    assert.equal(app.roleAccess.withStore(roleId, store => store), lease.storage);
+    lease.release();
+    assert.equal((await deleteRole(base, roleId, "0")).status, 200);
+    assert.equal(lease.storage.isClosed, true);
+    assert.equal(app.appStore.getRoleIndex(roleId), null);
+  } finally {
+    clearTimeout(fallback);
+    lease.release();
+    await fixture.close();
+  }
+});
+
+test("删除等待在途模型期间拒绝新领取，旧调用归还后按原选择保留历史", async () => {
+  const fixture = createFixture([]);
+  const { app } = fixture;
+  const roleId = secondRole(fixture, "模型借用中");
+  const { roleDeletion, resources } = app.services;
+  const claim = resources.claimModelCall(roleId, "test");
+  try {
+    const removing = roleDeletion.remove(roleId, true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(roleDeletion.isDeleting(roleId), true);
+    assert.throws(() => resources.claimModelCall(roleId, "other"), { code: "ROLE_BUSY" });
+    claim.release();
+    assert.deepEqual(await removing, { roleId, keepHistory: true, filesRemoved: false });
+    assert.equal(roleDeletion.isDeleting(roleId), false);
+  } finally {
+    claim.release();
+    await fixture.close();
+  }
+});
+
 test("保留记忆与对话数据：移除角色但保留角色目录", { timeout: 20_000 }, async () => {
   const fixture = createFixture([], { disablePresetAssistant: true });
   try {

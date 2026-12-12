@@ -1,3 +1,4 @@
+import { updateResourceConnection } from "../application/resources/update-resource-connection.js";
 import type {
   CreateResourceBody,
   CreateWindowBody,
@@ -140,6 +141,7 @@ import {
 } from "../domain/worldbook.js";
 import { validateWorldbookImages } from "../application/media/worldbook-images.js";
 import { engineeringSettingsUpdate, type EngineeringPool } from "../mcp/engineering-pool.js";
+import { probeEngineeringExecutor } from "../mcp/engineering-catalog.js";
 
 import type { MediaMaintenance } from '../application/media/media-maintenance.js';
 
@@ -147,7 +149,9 @@ import {registerRoomRoutes} from "./room-routes.js";
 export interface ApiServices {
   rooms: import("../application/conversation/group-rooms.js").GroupRooms;
   engineeringPool: EngineeringPool;
-  pi: import("../mcp/managed-pi.js").ManagedPi;
+  managedEngineering: import("../mcp/managed-engineering.js").ManagedEngineering;
+  /** 旧宿主接入名指向相同实例。 */
+  pi: import("../mcp/managed-engineering.js").ManagedEngineering;
   toolProxy: import("../mcp/tool-proxy.js").PiToolProxy;
   modelProxy: import("../mcp/model-proxy.js").PiModelProxy;
   extensions: import("../application/extensions/extension-host.js").ExtensionHost;
@@ -207,25 +211,30 @@ export function registerApiRoutes(
   });
   router.add("GET", "/v1/engineering/jobs", ({ url }) => {
     if (url.searchParams.get("includeRecent") !== "1") {
-      return { status: 200, body: { items: services.pi.running() } };
+      return { status: 200, body: { items: services.managedEngineering.running() } };
     }
     const limit = queryInt(url, "limit", { min: 1, max: 50, defaultValue: 20 });
-    return { status: 200, body: { items: services.pi.running(), recent: services.pi.recent(limit) } };
+    return { status: 200, body: { items: services.managedEngineering.running(), recent: services.managedEngineering.recent(limit) } };
   });
   router.add("GET", "/v1/engineering/settings", () => ({ status: 200, body: services.engineeringPool.settings() }));
+  router.add("POST", "/v1/engineering/executors/:executorId/probe", async ({ params }) => {
+    const local = services.engineeringPool.catalog().find(item => item.id === params.executorId);
+    if (!local) throw new AppError(404, "ENGINEERING_EXECUTOR_INVALID", "找不到该工程执行器");
+    return { status: 200, body: await probeEngineeringExecutor(local) };
+  });
   router.add("PUT", "/v1/engineering/settings", async ({ request }) => ({
     status: 200, body: services.engineeringPool.update(parseBody(engineeringSettingsUpdate, await readJsonBody(request))),
   }));
   for (const route of ["/v1/engineering/jobs/:jobId/cancel", "/v1/engineering-jobs/:jobId/cancel"]) router.add("POST", route, async ({ params }) => {
-    const result = await services.pi.cancel(params.jobId ?? "");
+    const result = await services.managedEngineering.cancel(params.jobId ?? "");
     if (result.isError) throw new AppError(409, "PI_CANCEL_FAILED", "工程取消失败");
     return { status: 200, body: result.structuredContent };
   });
   router.add("GET", "/v1/engineering/events", ({ response }) => {
     response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
     const sse = startSse(response);
-    const send = () => sse.write("event: snapshot\ndata: " + JSON.stringify(services.pi.running()) + "\n\n");
-    sse.disposeWith(services.pi.subscribe(send));
+    const send = () => sse.write("event: snapshot\ndata: " + JSON.stringify(services.managedEngineering.running()) + "\n\n");
+    sse.disposeWith(services.managedEngineering.subscribe(send));
     send();
     return undefined;
   });
@@ -1369,84 +1378,8 @@ export function registerApiRoutes(
         updateResourceSchema,
         await readJsonBody(request),
       );
-      // 可预判的校验在暂停角色之前完成（283 R05）。
-      services.resources.validateUpdate(resourceId, body);
-      // 模型连接参数或密钥变化时只暂停实际依赖它的角色（278 §2）。
-      const plan = services.resources.maintenancePlan(resourceId, body);
-      let pausedRoleIds: string[] = [];
-      let maintenance = false;
-      try {
-        if (plan.connectionChanged) {
-          // 维护期间拒绝新增依赖、恢复活动与调用领取（283 R01）。
-          services.resources.beginMaintenance(resourceId);
-          maintenance = true;
-        }
-        if (plan.pauseRoleIds.length > 0) {
-          const pause = services.resources.pauseRoles;
-          if (pause === null) {
-            throw new HttpError(
-              409,
-              "ROLES_NOT_STOPPED",
-              "角色维护协调尚未配置，请稍后重试",
-              { roles: plan.pauseRoleIds.map((roleId) => ({ roleId, state: "active", running: true })) },
-            );
-          }
-          pausedRoleIds = (await pause(plan.pauseRoleIds)).pausedRoleIds;
-        }
-        if (plan.waitRoleIds.length > 0) {
-          // 已停止角色在目标服务上的在途调用也要结算，但不加入恢复名单（283 §6 R01）。
-          const busy = await services.resources.waitForInflightIdle(
-            resourceId,
-            plan.waitRoleIds,
-            20_000,
-          );
-          if (busy.length > 0) {
-            throw new HttpError(
-              409,
-              "RESOURCE_MAINTENANCE",
-              "仍有后台调用正在使用这个服务，请等它结算后再保存",
-              { roleIds: busy },
-            );
-          }
-        }
-        if (maintenance) {
-          // 等待停止期间重新解析实际依赖；新增依赖不能抢在写入前进入。
-          const recheck = services.resources.maintenancePlan(resourceId, body);
-          const unpaused = recheck.pauseRoleIds.filter(
-            (roleId) => !pausedRoleIds.includes(roleId),
-          );
-          if (unpaused.length > 0) {
-            throw new HttpError(
-              409,
-              "RESOURCE_MAINTENANCE",
-              "维护期间出现新的依赖角色，请重新确认影响范围后再保存",
-              { roleIds: unpaused },
-            );
-          }
-        }
-        const view = services.resources.update(resourceId, body);
-        return {
-          status: 200,
-          body: {
-            ...view,
-            maintenance: { connectionChanged: plan.connectionChanged, pausedRoleIds },
-          },
-        };
-      } catch (error) {
-        // 停止后保存失败也要告诉界面本次暂停了谁，便于原处恢复（283 R05）。
-        // 多角色暂停超时时，实际已停止的角色由错误详情带回（283 §4 R05）。
-        const stopped = pausedRoleIds.length > 0
-          ? pausedRoleIds
-          : pausedRoleIdsFromError(error);
-        if (stopped.length > 0 && error instanceof AppError) {
-          throw withMaintenanceDetails(error, stopped);
-        }
-        throw error;
-      } finally {
-        if (maintenance) {
-          services.resources.endMaintenance(resourceId);
-        }
-      }
+      const { view, connectionChanged, pausedRoleIds } = await updateResourceConnection(services.resources, resourceId, body);
+      return { status: 200, body: { ...view, maintenance: { connectionChanged, pausedRoleIds } } };
     },
   );
 
@@ -1867,41 +1800,6 @@ function parseSseCursor(
     cursor = Math.max(cursor, value);
   }
   return cursor;
-}
-
-/**
- * 保存失败时补上本次已暂停的角色（283 R05）：界面可保留草稿、显示实际
- * 状态，并在原处提供恢复入口。
- */
-function withMaintenanceDetails(
-  error: AppError,
-  pausedRoleIds: readonly string[],
-): HttpError {
-  const details =
-    error.details !== null &&
-    typeof error.details === "object" &&
-    !Array.isArray(error.details)
-      ? (error.details as Record<string, unknown>)
-      : {};
-  return new HttpError(error.status, error.code, error.message, {
-    ...details,
-    maintenance: { pausedRoleIds: [...pausedRoleIds] },
-  });
-}
-
-/** 从暂停协调抛出的错误详情里读取本次已停止的角色（283 §4 R05）。 */
-function pausedRoleIdsFromError(error: unknown): string[] {
-  if (!(error instanceof AppError)) {
-    return [];
-  }
-  const details = error.details;
-  if (details === null || typeof details !== "object") {
-    return [];
-  }
-  const ids = (details as { pausedRoleIds?: unknown }).pausedRoleIds;
-  return Array.isArray(ids)
-    ? ids.filter((id): id is string => typeof id === "string")
-    : [];
 }
 
 const MAX_CARD_TEXT_FILE_BYTES = 24 * 1024 * 1024;

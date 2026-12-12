@@ -462,7 +462,7 @@ function resolveAssetPath(paths: RolePaths, relativePath: string): string {
 }
 
 /** 未被任何历史句段引用的素材才删除行与文件；引用中或清理失败时保留。 */
-function releaseUnreferencedAsset(
+export function releaseUnreferencedAsset(
   storage: RoleStorage,
   store: AppearanceStore,
   asset: OutfitAssetRecord,

@@ -7,7 +7,7 @@ import type { RoleAccess } from "./role-access.js";
 
 export interface RoleDeletionRuntime {
   /** 等待并释放该角色的在途工作：事件流、定时器、场景任务与记忆队列。 */
-  dispose(roleId: string): Promise<void>;
+  dispose(roleId: string, remaining: () => number): Promise<void>;
   /**
    * 删除收尾失败、删除保护释放后通知：补发删除期间被拒绝的唤醒，
    * 让已接收的后台整理自动继续（283 §17）。
@@ -25,6 +25,7 @@ export interface RoleDeletionResult {
 
 export interface RoleDeletionServiceOptions {
   now?: () => Date;
+  waitMs?: number;
 }
 
 /**
@@ -38,6 +39,7 @@ export interface RoleDeletionServiceOptions {
  */
 export class RoleDeletionService {
   private readonly now: () => Date;
+  private readonly waitMs: number;
   /** 串行化删除请求，避免两个 DELETE 交错后都通过「至少保留一个」检查。 */
   private queue: Promise<unknown> = Promise.resolve();
   /** 正在删除的角色：收尾等待期间拒绝新的后台任务（283 §14 R03）。 */
@@ -51,6 +53,7 @@ export class RoleDeletionService {
     options: RoleDeletionServiceOptions = {},
   ) {
     this.now = options.now ?? (() => new Date());
+    this.waitMs = options.waitMs ?? 15_000;
   }
 
   async remove(
@@ -92,21 +95,23 @@ export class RoleDeletionService {
     this.deleting.add(roleId);
     let failed = true;
     try {
-      await this.runtime.dispose(roleId);
-      await this.roleAccess.blockAndEvict(roleId);
-    this.appStore.db.transaction(() => {
-      const current = this.appStore.getRoleIndex(roleId);
-      if (current !== null && isAdminSeat(current.builtinKey)) {
-        throw new BuiltinRoleProtectedError(roleId, current.builtinKey);
-      }
-      if (this.appStore.listRoleIndexes().length <= 1) {
-        throw this.lastRoleError(roleId);
-      }
-      if (!keepHistory) {
-        this.appStore.recordRoleDeletion(roleId, this.now().toISOString());
-      }
-      this.appStore.deleteRole(roleId);
-    })();
+      const deadline = Date.now() + this.waitMs;
+      const remaining = () => Math.max(0, deadline - Date.now());
+      await this.runtime.dispose(roleId, remaining);
+      await this.roleAccess.blockAndEvict(roleId, remaining());
+      this.appStore.db.transaction(() => {
+        const current = this.appStore.getRoleIndex(roleId);
+        if (current !== null && isAdminSeat(current.builtinKey)) {
+          throw new BuiltinRoleProtectedError(roleId, current.builtinKey);
+        }
+        if (this.appStore.listRoleIndexes().length <= 1) {
+          throw this.lastRoleError(roleId);
+        }
+        if (!keepHistory) {
+          this.appStore.recordRoleDeletion(roleId, this.now().toISOString());
+        }
+        this.appStore.deleteRole(roleId);
+      })();
       failed = false;
       if (keepHistory) return { roleId, keepHistory: true, filesRemoved: false };
       return this.finishCleanup(roleId);

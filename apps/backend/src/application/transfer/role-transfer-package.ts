@@ -6,6 +6,7 @@ import { z } from "zod";
 import { rolePaths, type BackendConfig, type RolePaths } from "../../bootstrap/config.js";
 import { openBusinessDatabase } from "../../storage/core/schema.js";
 import { sceneBackgroundSchema } from "../../domain/scene-background.js";
+import { taskPlanSchema } from "../../domain/task-plan.js";
 import { worldbookImageIdSchema, worldbookImageSchema, worldbookRuntimeSchema, worldbooksSchema } from "../../domain/worldbook.js";
 import { worldbookImageId } from "../../storage/role/worldbook-store.js";
 import { readRoleDialoguePresetConfig, readWindowDialoguePreset } from "../../domain/dialogue-preset.js";
@@ -304,6 +305,7 @@ function validateOwnership(roleId: string, builtinKey: unknown, tables: Transfer
   // 早期 v1 包尚无世界书；两表成对出现，新表为空时保持既有时间线指纹。
   const hasBooks = Object.hasOwn(tables, "role_worldbooks");
   const hasJobs = Object.hasOwn(tables, "engineering_jobs");
+  const hasPlans = Object.hasOwn(tables, "task_plans");
   // DL-203 / DL-208 表在旧 v1 与过渡版包中整体缺失，二者相互独立。
   const hasStoryIntents = Object.hasOwn(tables, "story_continue_intents");
   const hasTaskReplies = Object.hasOwn(tables, "task_reply_requests");
@@ -316,13 +318,14 @@ function validateOwnership(roleId: string, builtinKey: unknown, tables: Transfer
   // DL-232：旧包没有对话附件与普通引用表，各自允许整表缺失。
   const hasAttachments = Object.hasOwn(tables, "message_attachments");
   const hasReferences = Object.hasOwn(tables, "message_references");
-  const tableCount = TRANSFER_TABLES.length - (hasJobs ? 0 : 2) - (hasBooks ? 0 : 2) -
+  const tableCount = TRANSFER_TABLES.length - (hasJobs ? 0 : 2) - (hasBooks ? 0 : 2) - (hasPlans ? 0 : 2) -
     (Object.hasOwn(tables, "worldbook_images") ? 0 : 1) -
     (Object.hasOwn(tables, "role_scene_references") ? 0 : 1) - (hasStoryIntents ? 0 : 1) - (hasTaskReplies ? 0 : 1) -
     (hasSceneStates ? 0 : 1) - (hasSceneSnapshots ? 0 : 1) - (hasRolePresets ? 0 : 1) - (hasRolePresetVersions ? 0 : 1) -
     (hasAttachments ? 0 : 1) - (hasReferences ? 0 : 1);
   if (Object.keys(tables).length !== tableCount || Object.hasOwn(tables, "engineering_wakes") !== hasJobs || Object.hasOwn(tables, "worldbook_usage") !== hasBooks ||
-      !TRANSFER_TABLES.every(table => Object.hasOwn(tables, table) || isWorldbookTable(table) || isEngineeringTable(table) || table === "worldbook_images" ||
+      Object.hasOwn(tables, "task_step_attempts") !== hasPlans ||
+      !TRANSFER_TABLES.every(table => Object.hasOwn(tables, table) || isWorldbookTable(table) || isEngineeringTable(table) || isTaskPlanTable(table) || table === "worldbook_images" ||
         table === "role_scene_references" || table === "story_continue_intents" || table === "task_reply_requests" ||
         table === "window_scene_states" || table === "message_scene_snapshots" ||
         table === "role_dialogue_presets" || table === "role_dialogue_preset_versions" ||
@@ -346,6 +349,14 @@ function validateOwnership(roleId: string, builtinKey: unknown, tables: Transfer
         throw new Error(`ROLE_TRANSFER_COLUMNS_INVALID:${table}`);
       }
       if (Object.hasOwn(row, "role_id") && row.role_id !== roleId) throw new Error("ROLE_TRANSFER_ROLE_OWNERSHIP_MISMATCH");
+      if (table === "task_plans") {
+        try { taskPlanSchema.parse(JSON.parse(String(row.plan_json))); }
+        catch { throw new Error("ROLE_TRANSFER_TASK_PLAN_INVALID"); }
+      }
+      if (table === "task_step_attempts" && (!digestSchema.safeParse(row.digest).success ||
+          typeof row.attempt !== "number" || row.attempt < 1 || !row.receipt_key)) {
+        throw new Error("ROLE_TRANSFER_TASK_PLAN_INVALID");
+      }
       if (table === "windows" && typeof row.dialogue_preset_json === "string") {
         try { readWindowDialoguePreset(row.dialogue_preset_json); }
         catch { throw new Error("ROLE_TRANSFER_DIALOGUE_PRESET_INVALID"); }
@@ -398,6 +409,10 @@ function isEngineeringTable(table: string): boolean {
   return table === "engineering_jobs" || table === "engineering_wakes";
 }
 
+function isTaskPlanTable(table: string): boolean {
+  return table === "task_plans" || table === "task_step_attempts";
+}
+
 function isWorldbookTable(table: string): boolean {
   return table === "role_worldbooks" || table === "worldbook_usage";
 }
@@ -417,7 +432,7 @@ export function roleTransferWithAncestors(
 
 function timelineProjection(pkg: Pick<RoleTransferPackage, "roleId" | "tables" | "files">) {
   const tables = Object.fromEntries(TRANSFER_TABLES.filter((table) => table !== "execution_stream_events" &&
-    (!(isEngineeringTable(table) || isWorldbookTable(table) || table === "role_scene_references" ||
+    (!(isEngineeringTable(table) || isTaskPlanTable(table) || isWorldbookTable(table) || table === "role_scene_references" ||
       table === "worldbook_images" ||
       table === "story_continue_intents" || table === "task_reply_requests" ||
       table === "window_scene_states" || table === "message_scene_snapshots" ||
@@ -546,6 +561,13 @@ function assertTransferRelations(db: Database.Database): void {
     UNION ALL
     SELECT 1 FROM task_reply_requests r JOIN messages m ON m.message_id = r.reply_message_id
       WHERE m.window_id <> r.window_id OR m.sender <> 'user'
+    UNION ALL
+    SELECT 1 FROM task_step_attempts a JOIN task_plans p USING(task_id)
+      WHERE NOT EXISTS (SELECT 1 FROM execution_tasks et WHERE et.execution_id=a.execution_id
+        AND et.task_id=a.task_id AND et.relation IN ('initiates','continues'))
+        OR NOT EXISTS (SELECT 1 FROM json_each(p.plan_json,'$.steps') s
+          WHERE json_extract(s.value,'$.key')=a.step_key
+            AND (json_extract(s.value,'$.check')='review')=(a.kind='review'))
     LIMIT 1`).get();
   if (bad) throw new Error("ROLE_TRANSFER_RELATION_INVALID");
 }

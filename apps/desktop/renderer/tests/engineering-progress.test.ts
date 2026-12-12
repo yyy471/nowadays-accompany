@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cancelEngineering, engineeringElapsed, subscribeEngineering, type RunningJob } from '../src/components/shell/engineering-progress.ts';
+import { cancelEngineering, engineeringElapsed, engineeringRoundLabel, subscribeEngineering, type RunningJob } from '../src/components/shell/engineering-progress.ts';
+
+test('旧工程默认 Pi，新轮次标明执行器和用途', () => {
+  assert.equal(engineeringRoundLabel({}), 'Pi · 开发');
+  assert.equal(engineeringRoundLabel({ executorId: 'claude', purpose: 'review' }), 'Claude Code · 审查');
+  assert.equal(engineeringRoundLabel({ executorId: 'fixture', purpose: 'revise' }), 'fixture · 修订');
+});
 
 test('工程耗时按桌面时钟推进，校时后不显示负值', () => {
   const start = '2026-11-26T01:00:00Z';

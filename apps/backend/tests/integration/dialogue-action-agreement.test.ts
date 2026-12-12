@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import test from "node:test";
 import type { ModelEvent, ModelRequest } from "../../src/domain/model.js";
 import { serializeModelRequest } from "../../src/model/protocol-serializers.js";
+import { getTaskPlan } from "../../src/storage/conversation/task-plans.js";
 import { addBinding, createFixtureWithModel, deferred, withStorage, type Fixture } from "../fixtures/conversation-fixture.js";
 
 const DONE = { type: "completed", stopReason: "stop" } as const;
@@ -188,7 +189,7 @@ test("在操作派发前来句取消，旧动作不得触达 MCP", { timeout: 20
   } finally { release.resolve(); await fixture.close(); }
 });
 
-for (const refs of ["business", "wire-and-name", "ambiguous"] as const) {
+for (const refs of ["business", "wire-and-name", "ambiguous", "planned"] as const) {
 test(`断线后经只读回执补录原动作并保留未知历史 (${refs})`, { timeout: 20_000 }, async () => {
   let originalId = "";
   let verifiedId = "";
@@ -196,7 +197,12 @@ test(`断线后经只读回执补录原动作并保留未知历史 (${refs})`, {
   const fixture = createFixtureWithModel({
     async *stream(request) {
       const tail = request.messages.at(-1);
-      if (tail?.role !== "tool") {
+      if (refs === "planned" && tail?.role !== "tool") {
+        const tool = request.tools.find(t => t.name.endsWith("play_chime"))!;
+        const steps = [{ key: "ring", goal: "查实铃声已播放一次", check: "result", tool: tool.name, target: { tone: "unknown" } }];
+        yield { type: "tool_call", callId: "plan", name: "task_control",
+          arguments: { action: "plan", note: JSON.stringify({ mode: "planned", steps }) } };
+      } else if (tail?.role !== "tool" || tail.toolCallId === "plan") {
         yield action(request, "start", "unknown");
       } else if (tail.toolCallId === "start") {
         const result = JSON.parse(String(tail.content));
@@ -262,6 +268,14 @@ test(`断线后经只读回执补录原动作并保留未知历史 (${refs})`, {
       const saved = business.getToolResult(fixture.roleId, originalId);
       assert.equal(saved.status, "success");
       assert.equal(saved.previousStatus, "unknown");
+      if (refs === "planned") {
+        const tasks = business.listTasks(fixture.roleId);
+        assert.equal(tasks.length, 1);
+        assert.equal(tasks[0]!.status, "completed");
+        const plan = getTaskPlan(business.db, tasks[0]!.taskId);
+        assert.equal(plan?.verified, true);
+        assert.equal(plan?.steps[0]?.attempt, 1);
+      }
       assert.equal(saved.reconciledByCallId, verifiedId);
       assert.deepEqual(saved.adaptedResult, { observation, verifiedByToolCallId: verifiedId,
         verificationReceipt: "铃声已于当轮播放。" });

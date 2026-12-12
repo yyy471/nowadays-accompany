@@ -10,7 +10,7 @@ import { SPOKEN_REPLY_SQL, VISIBLE_HISTORY_MESSAGE_SQL } from "../../storage/mem
 import { contextTerms } from "./agent-context.js";
 import { readsInExcerpt, savedMemoryReads } from "../memory/memory-read-projection.js";
 import type { RoleAccess } from "../role/role-access.js";
-import { isUserSelfCorrection, rankRecallHistory, type RecallHistoryInput, type RecallHistoryResult, type RecallHistoryRow } from "./recall-history-retrieval.js";
+import { correctionSignal, rankRecallHistory, type RecallHistoryInput, type RecallHistoryResult, type RecallHistoryRow } from "./recall-history-retrieval.js";
 
 export { isUserSelfCorrection } from "./recall-history-retrieval.js";
 
@@ -185,7 +185,7 @@ function inspectDirectContext(
     for (const row of candidates.values()) {
       if (linked.has(row.id)) {
         corrections.push({ ...directExcerpt(row), match: "reference" });
-      } else if (isUserSelfCorrection(row.content) || /^(?:更正|修正|改口)(?:一下)?[：:,，]/u.test(row.content.trim())) {
+      } else if (correctionSignal(row.content)) {
         const matched = memoryQueryTokens(row.content, "auto").filter((token) => anchorTokens.has(token));
         if (row.sequence - anchor.sequence <= 3) corrections.push({ ...directExcerpt(row), match: "nearby" });
         else if (matched.some((token) => token.length >= 3) || matched.length >= 2) corrections.push({ ...directExcerpt(row), match: "shared_terms" });

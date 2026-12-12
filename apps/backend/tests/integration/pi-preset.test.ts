@@ -106,7 +106,7 @@ test("普通角色即使残留绑定或续用权也不可发现、借用或派�
     const access = app.roleAccess;
     const catalog = await loadAgentTools({ roleId, appStore: app.appStore, roleAccess: access, memory: app.services.memory,
       continuationResourceIds: [id], appRoot: f.root, workspaceDir: rolePaths(app.config.dataRoot, roleId).workspaceDir });
-    try { assert.ok(!catalog.tools.some(t => t.name.includes("pi_task_"))); } finally { await catalog.close(); }
+    try { assert.ok(!catalog.tools.some(t => t.name.includes("engineering_task_"))); } finally { await catalog.close(); }
     const model = app.services.resources.create({ name: "工程", kind: "model", config: { protocol: "openai-chat", baseUrl: "http://127.0.0.1:1" } });
     seedEngineeringPool(app, model.resourceId);
     const pi = new ManagedPi(app.services.modelProxy, app.services.toolProxy, app.services.engineeringPool,

@@ -79,7 +79,7 @@ import {
   type ResolvedDialoguePreset,
 } from "../../domain/dialogue-preset.js";
 import type { WindowSceneState } from "../../domain/scene-ledger.js";
-import { DEFAULT_MAX_TOOL_ROUNDS } from "./agent-graph.js";
+import { DEFAULT_MAX_TOOL_ROUNDS, type TurnEngineFactory } from "./turn-engine.js";
 import {
   type ChatModelPortFactory,
   type ConversationContext,
@@ -104,7 +104,8 @@ import {
   type WindowCyclePolicy,
   type WindowSummaryCompactor,
 } from "./window-context-cycle.js";
-import { mergeModelUsage } from "../../domain/token-usage.js";
+import { randomUUID } from "node:crypto";
+import { collectModelText, withModelClaim } from "../resources/auxiliary-model.js";
 import type { ModelUsage } from "../../domain/model.js";
 import { resolveActiveRoleCardProjection } from "../role/role-card-compiler.js";
 import {
@@ -122,7 +123,13 @@ export type { ChatModelPortFactory } from "./conversation-internal-types.js";
 /** 外部工具前台等待窗口原型默认值；越过后自动转后台，等待时长仍待真实工具联调校准。 */
 export const DEFAULT_TOOL_FOREGROUND_WAIT_MS = 2_000;
 
+import { AgentGraphRunner } from "./agent-graph.js";
+
+
+const createNodeEngine: TurnEngineFactory = (deps, checkpoints) => new AgentGraphRunner(deps, checkpoints);
+
 export interface ConversationServiceOptions {
+  createTurnEngine?: TurnEngineFactory;
   batchDelayMs?: number;
   now?: () => Date;
   timeZone?: string;
@@ -368,6 +375,7 @@ export class ConversationService {
   readonly batchDelivery: DialogueBatchDelivery;
   readonly reflection: AutonomyReflectionCoordinator;
   private readonly now: () => Date;
+  private readonly claimModelCall: (roleId: string, resourceId: string) => ModelCallClaim;
   private readonly timeZone: string | undefined;
   private readonly state: ConversationState;
   private readonly context: ConversationContext;
@@ -394,6 +402,7 @@ export class ConversationService {
     options: ConversationServiceOptions = {},
   ) {
     this.now = options.now ?? (() => new Date());
+    this.claimModelCall = options.claimModelCall ?? (() => ({ admitted: true, release: () => undefined }));
     this.timeZone = options.timeZone;
     const batchDelayMs = options.batchDelayMs;
     const autoRecallLimit = options.autoRecallLimit ?? 8;
@@ -501,7 +510,6 @@ export class ConversationService {
       catalogClosePending: new Set(),
       activeStreams: new Map(),
       blockedWindows: new Set(),
-      resumeTasksByWindow: new Map(),
       windowCompactions: new Map(),
       closed: false,
     };
@@ -509,9 +517,7 @@ export class ConversationService {
       roleAccess,
       bindings,
       modelFactory,
-      claimModelCall:
-        options.claimModelCall ??
-        ((_roleId, _resourceId) => ({ admitted: true, release: () => undefined })),
+      claimModelCall: this.claimModelCall,
       now: this.now,
       ...(onModelCallFinished === undefined ? {} : { onModelCallFinished }),
       onExternalIdle: (roleId) => this.scheduler.notifyExternalIdle(roleId),
@@ -529,6 +535,7 @@ export class ConversationService {
       batchDelayMs,
       autoRecallLimit,
       maxToolRounds,
+      createTurnEngine: options.createTurnEngine ?? createNodeEngine,
       toolForegroundWaitMs,
       modelFactory,
       usesHttpModel,
@@ -589,6 +596,10 @@ export class ConversationService {
 
   runRoomActor(input: import("./room-actor.js").RoomActorInput) { return runRoomActor(this.context,input); }
 
+  setRoomTaskScheduler(resume: NonNullable<ConversationScheduler["resumeRoomTask"]>): void {
+    this.scheduler.resumeRoomTask = resume;
+  }
+
   setSceneImageService(service: import("../media/scene-image-service.js").SceneImageService): void {
     this.context.autoScenes = service;
   }
@@ -607,7 +618,6 @@ export class ConversationService {
   ): SubmitConversationResult {
     // DL-208：带提问消息编号时，答复写入与本次等待结算在同一事务内完成；
     // 校验失败整体回滚，普通发送路径（无 replyToMessageId）保持原行为。
-    let resumedTaskId: string | null = null;
     const replyToMessageId = input.replyToMessageId;
     const result = this.roleAccess.withStore(roleId, (storage) => {
       const now = this.now().toISOString();
@@ -636,14 +646,9 @@ export class ConversationService {
             { replyToMessageId },
           );
         }
-        resumedTaskId = settled.request.taskId;
         return submitted;
       })();
     });
-    if (resumedTaskId !== null) {
-      // 同一提交已把答复绑定到原任务：调度优先接回该 taskId，不另开任务链。
-      this.scheduler.focusTaskResume(roleId, windowId, resumedTaskId);
-    }
     if (result.duplicate) {
       // 响应丢失后的重试：已有消息按当前角色与模型状态重新尝试调度。
       // 用户用原提交标识再次提交就是明确的重试意图，解除此前的窗口阻塞，
@@ -1681,53 +1686,40 @@ export class ConversationService {
         : []),
       `新增待并入的早期消息（截止序号 #${input.targetCoveredUntilSequence}）：\n${transcript}`,
     ];
-    const port = this.context.modelFactory(binding);
-    let summaryText = "";
-    let usage: ModelUsage | null = null;
-    try {
-      for await (const event of port.stream({
-        modelName: binding.modelName,
-        resourceId: binding.resourceId,
-        system: "输出纯文本中文滚动摘要，不附额外寒暄。",
-        messages: [{ role: "user", content: promptLines.join("\n\n") }],
-        tools: [],
-        maxOutputTokens: 2_048,
-        signal: input.signal,
-      })) {
-        if (event.type === "text_delta") summaryText += event.text;
-        else if (event.type === "usage") usage = mergeModelUsage(usage, event);
-      }
-      this.context.onModelCallFinished?.({
-        sourceCallId: `window-compact:${input.windowId}:${input.targetCoveredUntilSequence}:${Date.now()}`,
-        occurredAt: this.now().toISOString(),
-        category: "memory",
-        roleId: input.roleId,
-        resourceId: binding.resourceId,
-        ...(binding.config.provider === undefined ? {} : { provider: binding.config.provider }),
-        modelName: binding.modelName,
-        protocol: binding.config.protocol,
-        status: "succeeded",
-        usage,
-      });
-    } catch (error) {
-      this.context.onModelCallFinished?.({
-        sourceCallId: `window-compact:${input.windowId}:${input.targetCoveredUntilSequence}:${Date.now()}`,
-        occurredAt: this.now().toISOString(),
-        category: "memory",
-        roleId: input.roleId,
-        resourceId: binding.resourceId,
-        ...(binding.config.provider === undefined ? {} : { provider: binding.config.provider }),
-        modelName: binding.modelName,
-        protocol: binding.config.protocol,
-        status: "failed",
-        usage,
-      });
-      throw error;
-    }
-    return {
-      summaryText: summaryText.trim(),
-      coveredUntilSequence: input.targetCoveredUntilSequence,
-    };
+    return withModelClaim(
+      this.claimModelCall(input.roleId, binding.resourceId),
+      () => new Error("WINDOW_COMPACTION_RESOURCE_MAINTENANCE"),
+      async () => {
+        const port = this.context.modelFactory(binding);
+        const sourceCallId = `window-compact:${input.windowId}:${input.targetCoveredUntilSequence}:${randomUUID()}`;
+        let usage: ModelUsage | null = null;
+        let succeeded = false;
+        try {
+          const summaryText = await collectModelText(port, {
+            modelName: binding.modelName,
+            resourceId: binding.resourceId,
+            system: "输出纯文本中文滚动摘要，不附额外寒暄。",
+            messages: [{ role: "user", content: promptLines.join("\n\n") }],
+            tools: [],
+            maxOutputTokens: 2_048,
+            signal: input.signal,
+          }, {
+            incomplete: () => new Error("WINDOW_COMPACTION_INCOMPLETE"),
+            onUsage: value => { usage = value; },
+          });
+          succeeded = true;
+          return { summaryText, coveredUntilSequence: input.targetCoveredUntilSequence };
+        } finally {
+          this.context.onModelCallFinished?.({
+            sourceCallId, occurredAt: this.now().toISOString(), category: "memory",
+            roleId: input.roleId, resourceId: binding.resourceId,
+            ...(binding.config.provider === undefined ? {} : { provider: binding.config.provider }),
+            modelName: binding.modelName, protocol: binding.config.protocol,
+            status: succeeded ? "succeeded" : "failed", usage,
+          });
+        }
+      },
+    );
   }
 
   /**

@@ -1,6 +1,12 @@
 import { modelFailureDiagnostics, safeModelStopReason } from "./conversation-failure-diagnostics.js";
 import { needsCredentialEntry } from "../role/admin-credentials.js";
-import { runMaterialRound } from "./material-round.js";
+import { runIsolatedRound } from "./isolated-model-round.js";
+import { DEFAULT_MAX_TOOL_ROUNDS, CIRCUIT_FAILURE_THRESHOLD } from "./turn-engine.js";
+import type { TurnEngine, TurnInput, AgentToolReservation, AgentInlinePerformanceOptions, AgentInlineSceneOptions, AgentInlineCaptureOptions, TurnEngineDeps as AgentGraphDeps } from "./turn-engine.js";
+import { bindTaskStep } from "../../storage/conversation/task-plans.js";
+import { uniqueToolMap } from "../../mcp/tool-catalog.js";
+import { legacyEngineeringTool } from "../../mcp/engineering-tools.js";
+import { legacyMcpTool, readToolOutcome, settleToolCall, toolDispatchPolicy } from "./tool-dispatcher.js";
 import type { CheckpointStore, ExecutionNode } from "../../storage/conversation/checkpoint-store.js";
 import {
   AutonomyBudgetExhaustedError,
@@ -8,11 +14,9 @@ import {
   ModelRequestFailedError,
   TaskEndedError,
   ToolBackgroundedError,
-  ToolResultNotFoundError,
 } from "../../domain/errors.js";
 import type {
   AgentExecutionState,
-  AgentReplyStageContext,
   AgentRunResult,
   AgentSegmentStopKind,
   AgentTaskAction,
@@ -26,12 +30,9 @@ import type {
 import {
   isIncompleteCompletion,
   isVisionUnsupportedError,
-  type MemoryDelivery,
   type ModelContinuation,
   type ModelMessage,
   type ModelMessageSource,
-  type ModelPort,
-  type ModelProtocol,
   type ModelToolCall,
   type ModelToolSpec,
   type ModelUsage,
@@ -51,182 +52,16 @@ import {
 import {
   InlineCaptureTagParser,
   type CapturedTagBlock,
-  type CaptureTagSpec,
   type InlineCaptureTagOptions,
 } from "../../domain/inline-capture-tags.js";
 import type { SceneLedgerPatch } from "../../domain/scene-ledger.js";
-import { mergeModelUsage, type TokenUsageCallEvent } from "../../domain/token-usage.js";
+import { mergeModelUsage } from "../../domain/token-usage.js";
 import { webReadingReference } from "../../domain/web-reading.js";
 import type { ModelProvider, VertexSafetyLevel } from "../../domain/model-providers.js";
-import type { WorldbookSelection } from "../../domain/worldbook.js";
-import type { ConversationStore } from "../../storage/conversation/conversation-store.js";
-import type { ModelSamplingParams } from "../../domain/model.js";
-import type { RoleStore } from "../../storage/role/role-store.js";
-import { decisionQuery, selectAgentContext, type AgentSystemPrompt } from "./agent-context.js";
-import type { StaticTokenCountCache } from "./context-budget.js";
+import { decisionQuery, selectAgentContext } from "./agent-context.js";
 
-export interface AgentModelHandle {
-  model: ModelPort;
-  resourceId: string;
-  modelName: string;
-  protocol: ModelProtocol;
-  provider?: ModelProvider;
-  vertexSafety?: VertexSafetyLevel;
-  vision?: ModelVisionSupport;
-  baseUrl?: string;
-  maxInputChars?: number;
-  maxOutputChars?: number;
-  contextWindowTokens?: number;
-  maxInputTokens?: number;
-  maxOutputTokens?: number;
-}
-
-export interface AgentToolReservation {
-  counted: boolean;
-  committed: boolean;
-  commit(): void;
-  cancel(): void;
-}
-
-export interface AgentCallMeter {
-  consume(kind: "model" | "tool"): boolean;
-  reserveTool(toolCallId: string): AgentToolReservation;
-}
-
-/**
- * DL-206 主模型流内联演出标签解析（opt-in）。
- * 缺省时不解析，正文与续轮材料原样透传；显式提供时，`text_delta` 在交给
- * publish／roundText／助手消息／续轮材料前先剥离标签，只保留净正文。
- */
-export interface AgentInlinePerformanceOptions extends InlinePerformanceTagOptions {
-  /**
-   * 每批成功解析的标签回调。`offset` 基于本轮净正文字符偏移；
-   * `baseOffset` 为本轮开始时所在执行已累计的净正文偏移，便于接线到句段绝对位置。
-   */
-  onDirectives?: (
-    directives: readonly InlinePerformanceDirective[],
-    baseOffset: number,
-  ) => void;
-}
-
-export type AgentRoundPrompt = AgentSystemPrompt & {
-  inlinePerformanceTags?: AgentInlinePerformanceOptions;
-};
-
-/**
- * DL-210 主对话流内联场景账本标签解析（opt-in）。
- *
- * 显式提供时，`[[nd:scene]]{增量 JSON 补丁}[[/nd:scene]]` 会在交给演出标签
- * 解析器之前剥离；合法补丁经 `onPatches` 交回执行服务。标签内容不会进入
- * 可见正文、历史上下文或续轮材料。
- */
-export interface AgentInlineSceneOptions {
-  /** 单次场景块内部文本的最大字符数；超过仍未闭合时安全丢弃。 */
-  maxBlockLength?: number;
-  /** 每批成功解析的场景补丁回调。 */
-  onPatches?: (patches: readonly SceneLedgerPatch[]) => void;
-  onInvalidPatch?: () => void;
-}
-
-/**
- * B3 自定义标签抓取流式解析（opt-in）：在场景 JSON 解析之后、演出标签之前运行，
- * 剥离声明的自定义起止标签并将提取正文经 `onCaptures` 交回执行器持久化。
- */
-export interface AgentInlineCaptureOptions {
-  specs: readonly CaptureTagSpec[];
-  maxBlockLength?: number;
-  onCaptures?: (captures: readonly CapturedTagBlock[]) => void;
-  onTruncated?: () => void;
-}
-
-export interface AgentGraphDeps {
-  sampling?: ModelSamplingParams;
-  store: ConversationStore;
-  roleStore: RoleStore;
-  resolveModel: () => AgentModelHandle;
-  tools: ConversationTool[];
-  replyOnly?: boolean;
-  systemPrompt: (
-    messages: readonly ModelMessage[],
-    round: number,
-    statePatch: Readonly<AgentExecutionState["statePatch"]>,
-  ) => string | AgentRoundPrompt | Promise<string | AgentRoundPrompt>;
-  evidenceQuery?: (taskId: string | null) => string;
-  selectEvidence?: (input: {
-    roleId: string;
-    windowId: string;
-    taskId: string | null;
-    query: string;
-    messages: readonly ModelMessage[];
-    initialRound: boolean;
-  }) => ModelMessage[];
-  prepareModelMessages?: (
-    messages: readonly ModelMessage[],
-    options?: { visionSupported: boolean },
-  ) => ModelMessage[] | Promise<ModelMessage[]>;
-  onModelAccepted?: (input: {
-    memoryReads: MemoryDelivery[];
-    roleId: string;
-    windowId: string;
-    taskId: string | null;
-    executionId: string;
-    modelCallId: string;
-    messages: readonly ModelMessage[];
-  }) => void;
-  onWorldbookConsumed?: (input: {
-    roleId: string;
-    executionId: string;
-    modelCallId: string;
-    worldbookSelection: WorldbookSelection[];
-  }) => void;
-  signal: AbortSignal;
-  checkRunning: () => void;
-  /** 可保存节点入口的停止检查；中途吐字不检查，避免半句落库。 */
-  checkStopBoundary?: () => void;
-  /** 外部工具派发前的检查；转后台后由服务改用新的存储句柄核对任务。 */
-  checkDispatch?: (toolCallId?: string) => void;
-  emitDelta: (text: string) => void;
-  stripReplyChannelHeader?: boolean;
-  ensureTask: () => string;
-  now: () => Date;
-  /** 本轮开始决策时的业务本地日期。 */
-  localDate?: string;
-  maxToolRounds?: number;
-  purpose?: "user_chat" | "autonomous";
-  meter?: AgentCallMeter | null;
-  /** 外部工具前台等待窗口（毫秒），0 表示不启用自动转后台。 */
-  toolForegroundWaitMs?: number;
-  /** 慢工具在后台结算（真实结果已保存）后的回调。 */
-  onBackgroundToolSettled?: (settlement: BackgroundToolSettlement) => void;
-  /** 工具越过前台窗口转入后台时通知服务更新派发检查上下文。 */
-  onToolBackgrounded?: () => void;
-  /** 转后台时登记仍在执行的工具 promise，供空闲判断与退出时等待结算。 */
-  registerBackgroundTool?: (settlement: Promise<void>, roleId: string) => void;
-  /** 本段即将收尾（轮次上限、显式续行、暂停或熔断）时通知服务调整系统提示。 */
-  onSegmentHalt?: (kind: AgentSegmentStopKind) => void;
-  /** 模型调用结束时上报全局 Token 账本（DL-183）。 */
-  onModelCallFinished?: (event: TokenUsageCallEvent) => void;
-  /** 实例级静态块 token 计数缓存（DL-202）。 */
-  tokenCountCache?: StaticTokenCountCache;
-  /** 本轮上下文接近有效预算上限时回调，供窗口周期提前安排滚动摘要（DL-202）。 */
-  onContextBudgetPressure?: (info: {
-    used: number;
-    limit: number;
-    mode: "tokens" | "chars";
-  }) => void;
-  /** 主直接对话显式开启内联演出标签解析；缺省时正文原样透传（DL-206）。 */
-  inlinePerformanceTags?: AgentInlinePerformanceOptions;
-  /** 主直接对话显式开启内联场景账本标签解析；缺省时不剥离、不收集补丁（DL-210）。 */
-  inlineSceneTags?: AgentInlineSceneOptions;
-  /** 主直接对话开启自定义起止标签抓取（B3）。 */
-  inlineCaptureTags?: AgentInlineCaptureOptions;
-}
-
-/** 办事任务单段执行上限；达到后提交进度回复并自动切段续行（DL-154）。 */
-export const DEFAULT_MAX_TOOL_ROUNDS = 15;
-
-/** 同一工具／错误码连续失败达到该次数即熔断（DL-154）。 */
-export const CIRCUIT_FAILURE_THRESHOLD = 3;
+export { DEFAULT_MAX_TOOL_ROUNDS, CIRCUIT_FAILURE_THRESHOLD } from "./turn-engine.js";
+export type { AgentModelHandle, AgentToolReservation, AgentCallMeter, AgentInlinePerformanceOptions, AgentRoundPrompt, AgentInlineSceneOptions, AgentInlineCaptureOptions, TurnEngineDeps as AgentGraphDeps } from "./turn-engine.js";
 
 /** 角色有意重申的短句直接流出。只比较同一执行紧邻工具轮、已经发布的整段。 */
 const MIN_TOOL_ROUND_ECHO_CHARS = 48;
@@ -256,8 +91,8 @@ export class ToolRoundLimitError extends Error {
   }
 }
 
-export class AgentGraphRunner {
-  private readonly toolMap: Map<string, ConversationTool>;
+export class AgentGraphRunner implements TurnEngine {
+  private toolMap: Map<string, ConversationTool>;
   private readonly maxToolRounds: number;
   private resuming = false;
   private firstModelBoundary = true;
@@ -270,19 +105,11 @@ export class AgentGraphRunner {
     private readonly deps: AgentGraphDeps,
     private readonly checkpoints: CheckpointStore,
   ) {
-    this.toolMap = new Map(deps.tools.map((tool) => [tool.name, tool]));
+    this.toolMap = uniqueToolMap(deps.tools);
     this.maxToolRounds = deps.maxToolRounds ?? DEFAULT_MAX_TOOL_ROUNDS;
   }
 
-  async run(input: {
-    executionId: string;
-    roleId: string;
-    windowId: string;
-    messages: ModelMessage[];
-    taskId?: string | null;
-    resume?: boolean;
-    replyStage?: AgentReplyStageContext;
-  }): Promise<AgentRunResult> {
+  async run(input: TurnInput): Promise<AgentRunResult> {
     this.resuming = input.resume === true;
     this.firstModelBoundary = true;
     this.visionUnsupportedInRun = false;
@@ -728,9 +555,13 @@ export class AgentGraphRunner {
           if (event.type === "tool_call") {
             // 拦截后仅留下拒绝标记，避免敏感入参进入后续轮次和执行检查点。
             const protectedInput = needsCredentialEntry(event.name, event.arguments);
+            if (calls.some(call => call.wireCallId === event.callId)) {
+              throw new ModelRequestFailedError("模型在同一批返回重复工具调用号", { reason: "DUPLICATE_TOOL_CALL_ID" });
+            }
             calls.push({
               wireCallId: event.callId,
               name: event.name,
+              ...(event.name.startsWith("mcp_") && { mcpIdentity: "resource-v1" as const }),
               arguments: protectedInput ? { secret: "***" } : event.arguments,
             });
             continue;
@@ -998,21 +829,48 @@ export class AgentGraphRunner {
         toolMessages.push(toolResultMessage(call, outcome));
         continue;
       }
-      const tool = this.toolMap.get(call.name);
+      const restoring = this.resuming && this.firstModelBoundary;
+      const legacy = restoring && call.name.startsWith("mcp_") && call.mcpIdentity === undefined;
+      const tool = legacy ? legacyMcpTool(this.toolMap.values(), call.name)
+        : this.toolMap.get(call.name) ?? legacyEngineeringTool(this.toolMap, call.name);
       if (!tool) {
-        const outcome = failedOutcome(
-          call.name.startsWith("ext_") ? "EXTENSION_UNAVAILABLE" : "UNKNOWN_TOOL",
-          `模型请求了不存在的工具 ${call.name}`,
-        );
+        // 当前目录可能已移除旧服务。优先取原步骤回执，不能确认目标时禁止外发。
+        const previous = restoring ? this.deps.roleStore.listToolCalls(state.roleId, state.executionId)
+          .find(entry => entry.stepKey === `${state.executionId}:round-${state.round}:call-${index}` && entry.toolName === call.name) : null;
+        const missing = legacy
+          ? failedOutcome("MCP_TOOL_IDENTITY_UNVERIFIED", "旧检查点无法唯一确认原 MCP 服务，请先核查原操作，切勿直接重试")
+          : failedOutcome(call.name.startsWith("ext_") ? "EXTENSION_UNAVAILABLE" : "UNKNOWN_TOOL", `模型请求了不存在的工具 ${call.name}`);
+        const outcome = previous ? readToolOutcome(this.deps.roleStore, state.roleId, previous.toolCallId) ??
+          { ...missing, status: "unknown" as const } : missing;
+        if (previous) mapping[call.wireCallId] = previous.toolCallId;
         roundRecords.push({
           wireCallId: call.wireCallId,
-          toolCallId: null,
+          toolCallId: previous?.toolCallId ?? null,
           name: call.name,
           arguments: call.arguments,
           result: outcome,
         });
-        toolMessages.push(toolResultMessage(call, outcome));
+        toolMessages.push(toolResultMessage(normalizeCallIds && previous ? { ...call, wireCallId: previous.toolCallId } : call, outcome));
         continue;
+      }
+      const inputArgs = asObject(call.arguments);
+      const policy = toolDispatchPolicy(tool, inputArgs ?? {});
+      if (policy.requiresTask && inputArgs) taskId ??= this.deps.ensureTask();
+      if (taskId && inputArgs && tool.source !== "task" && tool.source !== "state") {
+        const args = inputArgs;
+        const internal = !policy.recorded;
+        const problem = bindTaskStep(this.deps.roleStore.db, {
+          taskId, executionId: state.executionId, name: call.name, args, internal,
+          receiptKey: internal ? internalToolStepKey(state, index, call.name)
+            : `${state.executionId}:round-${state.round}:call-${index}`,
+          kinds: policy.kinds, readOnly: policy.readOnly, delivers: policy.delivers,
+        });
+        if (problem) {
+          const outcome = failedOutcome("TASK_STEP_UNVERIFIED", problem);
+          roundRecords.push({ ...call, toolCallId: null, result: outcome });
+          toolMessages.push(toolResultMessage(call, outcome));
+          continue;
+        }
       }
       if (tool.source === "state") {
         const args = asObject(call.arguments);
@@ -1036,16 +894,9 @@ export class AgentGraphRunner {
         }));
         continue;
       }
-      const recorded = typeof tool.recorded === "function" ? tool.recorded(asObject(call.arguments) ?? {}) : tool.recorded;
-      if (tool.source !== "mcp" && !recorded) {
-        // 读取 Skill 或作品不会单独开任务。制作从首次写入或续审起沿用同一条可续行的任务链。
-        const action = tool.source === "skill" && tool.name === "material"
-          ? String(asObject(call.arguments)?.action) : "";
-        const writing = ["plan", "write", "replace", "revise"].includes(action);
-        if (writing || ["review", "check", "build", "deliver"].includes(action)) taskId ??= this.deps.ensureTask();
+      if (!policy.recorded) {
         const outcome = await this.executeInternal(tool, call, state, taskId, index, checkDispatch);
-        // 反复读取同一份审稿回执不应绕过无进展暂停。
-        if ((writing || action === "deliver") && outcome.status === "success") successfulToolCalls += 1;
+        if (policy.countsAsProgress && outcome.status === "success") successfulToolCalls += 1;
         // 一次互聊唤醒只决策一个发言。工具已双边落库后直接结束该图，无需再消耗一轮模型额度。
         if (tool.source === "autonomy" && tool.name === "role_chat_reply" && outcome.status === "success") {
           roundRecords.push({ wireCallId: call.wireCallId, toolCallId: null, name: call.name, arguments: call.arguments, result: outcome });
@@ -1096,7 +947,6 @@ export class AgentGraphRunner {
         }));
         continue;
       }
-      const inputArgs = asObject(call.arguments);
       if (inputArgs === null) {
         const outcome = failedOutcome(
           "INVALID_TOOL_ARGUMENTS",
@@ -1131,62 +981,25 @@ export class AgentGraphRunner {
       const resultCall = normalizeCallIds
         ? { ...call, wireCallId: toolCallId }
         : call;
-      const reservation = begun.duplicate
-        ? null
-        : this.reserveToolMeter(toolCallId);
+      const saved = begun.duplicate ? readToolOutcome(this.deps.roleStore, state.roleId, toolCallId) : null;
+      // 仅在本步骤尚未派发时允许恢复。相同动作在另一个执行段登记过，或已在途时，必须先核查。
+      const canResume = begun.toolCall.status === "pending" && begun.toolCall.executionId === state.executionId &&
+        begun.toolCall.stepKey === stepKey;
+      const reused = begun.duplicate && (saved !== null || !canResume);
       let outcome: ConversationToolOutcome;
-      let reused = false;
-      try {
-        if (begun.duplicate) {
-          try {
-            const saved = this.deps.roleStore.getToolResult(
-              state.roleId,
-              toolCallId,
-            );
-            outcome = {
-              status: saved.status,
-              rawResponse: saved.rawResponse,
-              adaptedResult: saved.adaptedResult,
-              ...(saved.diagnosticCode === null
-                ? {}
-                : { diagnosticCode: saved.diagnosticCode }),
-              ...(saved.error === null ? {} : { error: saved.error }),
-            };
-            reused = true;
-          } catch (error) {
-            if (!(error instanceof ToolResultNotFoundError)) throw error;
-            if (begun.toolCall.status === "pending" && begun.toolCall.executionId === state.executionId &&
-              begun.toolCall.stepKey === stepKey) {
-              outcome = await this.executeExternal(tool, call, args, state, taskId, toolCallId, null);
-            } else {
-              // 已登记的同一动作可能仍在途或在崩溃时失去回执，不能再发送一份。
-              reused = true;
-              outcome = { status: "unknown", diagnosticCode: "TOOL_OUTCOME_PENDING",
-                adaptedResult: { message: "原调用尚无已确认的结果，请查原回执。" } };
-            }
-          }
-        } else {
-          outcome = await this.executeExternalTracked(
-            tool,
-            call,
-            args,
-            state,
-            taskId,
-            toolCallId,
-            reservation,
-            () => {
-              // 转后台后执行随之结束，已累计的调用编号映射需要先持久化。
-              if (state.modelCallId !== null) {
-                this.deps.store.attachWireCallIds(state.modelCallId, mapping);
-              }
-            },
-          );
+      if (reused) {
+        outcome = saved ?? { status: "unknown", diagnosticCode: "TOOL_OUTCOME_PENDING",
+          adaptedResult: { message: "原调用尚无已确认的结果，请查原回执。" } };
+      } else {
+        const reservation = this.reserveToolMeter(toolCallId);
+        try {
+          outcome = await this.executeExternalTracked(tool, call, args, state, taskId, toolCallId, reservation, () => {
+            if (state.modelCallId !== null) this.deps.store.attachWireCallIds(state.modelCallId, mapping);
+          });
+        } catch (error) {
+          if (!(error instanceof ToolBackgroundedError)) reservation?.cancel();
+          throw error;
         }
-      } catch (error) {
-        if (!(error instanceof ToolBackgroundedError)) {
-          reservation?.cancel();
-        }
-        throw error;
       }
       roundRecords.push({
         wireCallId: call.wireCallId,
@@ -1286,177 +1099,12 @@ export class AgentGraphRunner {
     }
   }
 
-  private beginExternal(
-    state: AgentExecutionState,
-    taskId: string,
-    toolCallId: string,
-    toolName: string,
-  ): void {
-    this.deps.roleStore.markToolCallRunning(state.roleId, toolCallId);
-    this.deps.store.appendStreamEvent({
-      windowId: state.windowId,
-      executionId: state.executionId,
-      type: "tool_started",
-      payload: {
-        executionId: state.executionId,
-        toolCallId,
-        toolName,
-      },
-      now: this.deps.now().toISOString(),
-    });
-  }
-
   private currentVisionSupported(_roleId: string): boolean {
     if (this.visionUnsupportedInRun) return false;
     return this.currentModelVision !== "unsupported";
   }
 
-  private externalContext(
-    state: AgentExecutionState,
-    taskId: string,
-    toolCallId: string,
-    reservation: AgentToolReservation | null,
-  ): ConversationToolContext {
-    return {
-      roleId: state.roleId,
-      windowId: state.windowId,
-      executionId: state.executionId,
-      taskId,
-      autonomous: this.deps.purpose === "autonomous",
-      ...(this.deps.localDate === undefined
-        ? {}
-        : { localDate: this.deps.localDate }),
-      visionSupported: this.currentVisionSupported(state.roleId),
-      signal: this.deps.signal,
-      checkDispatch: () => {
-        if (this.deps.checkDispatch !== undefined) {
-          this.deps.checkDispatch(toolCallId);
-          return;
-        }
-        this.deps.checkRunning();
-        this.checkTask(state.roleId, taskId);
-      },
-      ...(reservation === null
-        ? {}
-        : {
-            onDispatch: () => {
-              reservation.commit();
-            },
-          }),
-    };
-  }
-
-  /** 保存外部工具结果、结算计量并追加流事件；前台路径的统一收尾。 */
-  private settleExternal(
-    state: AgentExecutionState,
-    taskId: string,
-    toolCallId: string,
-    reservation: AgentToolReservation | null,
-    outcome: ConversationToolOutcome,
-  ): void {
-    const shouldRecord = reservation === null || reservation.committed;
-    if (!shouldRecord) {
-      reservation?.cancel();
-    }
-    this.deps.roleStore.saveToolResult({
-      roleId: state.roleId,
-      toolCallId,
-      status: outcome.status,
-      ...(outcome.rawResponse === undefined
-        ? {}
-        : { rawResponse: outcome.rawResponse }),
-      ...(outcome.adaptedResult === undefined
-        ? {}
-        : { adaptedResult: outcome.adaptedResult }),
-      ...(outcome.diagnosticCode === undefined
-        ? {}
-        : { diagnosticCode: outcome.diagnosticCode }),
-      ...(outcome.error === undefined ? {} : { error: outcome.error }),
-    });
-    if (shouldRecord) {
-      this.recordExternalToolMetering(state, taskId, toolCallId, reservation);
-    }
-    this.deps.store.appendStreamEvent({
-      windowId: state.windowId,
-      executionId: state.executionId,
-      type: "tool_result_saved",
-      payload: {
-        executionId: state.executionId,
-        toolCallId,
-        status: outcome.status,
-      },
-      now: this.deps.now().toISOString(),
-    });
-  }
-
-  private async executeExternal(
-    tool: ConversationTool,
-    call: PendingToolCall,
-    args: Record<string, unknown>,
-    state: AgentExecutionState,
-    taskId: string,
-    toolCallId: string,
-    reservation: AgentToolReservation | null,
-  ): Promise<ConversationToolOutcome> {
-    this.beginExternal(state, taskId, toolCallId, call.name);
-    let outcome: ConversationToolOutcome;
-    try {
-      outcome = await tool.execute(
-        args,
-        this.externalContext(state, taskId, toolCallId, reservation),
-      );
-    } catch (error) {
-      if (
-        error instanceof TaskEndedError ||
-        error instanceof ExecutionSupersededError ||
-        error instanceof AutonomyBudgetExhaustedError
-      ) {
-        if (reservation !== null && !reservation.committed) {
-          reservation.cancel();
-        }
-        const stopped = failedOutcome(error.code, error.message);
-        this.deps.roleStore.saveToolResult({
-          roleId: state.roleId,
-          toolCallId,
-          status: stopped.status,
-          ...(stopped.adaptedResult === undefined
-            ? {}
-            : { adaptedResult: stopped.adaptedResult }),
-          ...(stopped.diagnosticCode === undefined
-            ? {}
-            : { diagnosticCode: stopped.diagnosticCode }),
-          ...(stopped.error === undefined ? {} : { error: stopped.error }),
-        });
-        if (reservation?.committed === true) {
-          this.recordExternalToolMetering(
-            state,
-            taskId,
-            toolCallId,
-            reservation,
-          );
-        }
-        throw error;
-      }
-      if (reservation !== null && !reservation.committed) {
-        reservation.cancel();
-      }
-      outcome = failedOutcome(
-        error instanceof Error && "code" in error
-          ? String((error as { code?: unknown }).code)
-          : "TOOL_EXECUTION_FAILED",
-        error instanceof Error ? error.message : "工具执行失败",
-      );
-    }
-    this.settleExternal(state, taskId, toolCallId, reservation, outcome);
-    return outcome;
-  }
-
-  /**
-   * 带前台等待窗口的外部工具执行：工具在窗口内完成则走前台路径；
-   * 越过窗口则记录模式变化、持久化已累计的调用编号映射并抛出
-   * ToolBackgroundedError，工具调用本身继续在后台执行，真实结果
-   * 保存后经 onBackgroundToolSettled 交回原任务。
-   */
+  /** 同一调用只执行一次。超出前台等待窗口后，改由宿主借用新连接保存同一份回执。 */
   private async executeExternalTracked(
     tool: ConversationTool,
     call: PendingToolCall,
@@ -1467,167 +1115,72 @@ export class AgentGraphRunner {
     reservation: AgentToolReservation | null,
     onBackgrounded: () => void,
   ): Promise<ConversationToolOutcome> {
-    const waitMs = this.deps.toolForegroundWaitMs ?? 0;
-    if (!(waitMs > 0)) {
-      return this.executeExternal(
-        tool,
-        call,
-        args,
-        state,
-        taskId,
-        toolCallId,
-        reservation,
-      );
-    }
-    this.beginExternal(state, taskId, toolCallId, call.name);
-    let settled = false;
-    let settledOutcome: ConversationToolOutcome | undefined;
-    let settledError: { error: unknown; structured: boolean } | undefined;
-    let settlementError: unknown = undefined;
+    const { roleId, executionId, windowId } = state;
+    const purpose = this.deps.purpose ?? "user_chat";
     let backgrounded = false;
-    const classifyError = (
-      error: unknown,
-    ): { outcome: ConversationToolOutcome; structured: boolean } => {
-      const structured =
-        error instanceof TaskEndedError ||
-        error instanceof ExecutionSupersededError ||
-        error instanceof AutonomyBudgetExhaustedError;
-      const code =
-        error instanceof Error && "code" in error
-          ? String((error as { code?: unknown }).code)
-          : "TOOL_EXECUTION_FAILED";
-      const message = error instanceof Error ? error.message : "工具执行失败";
-      return { outcome: failedOutcome(code, message), structured };
+    let dispatched = false;
+    const checkDispatch = () => {
+      if (this.deps.checkDispatch) return this.deps.checkDispatch(toolCallId);
+      this.deps.checkRunning();
+      this.checkTask(roleId, taskId);
     };
-    const reportSettlement = (outcome: ConversationToolOutcome): void => {
+    const context: ConversationToolContext = {
+      roleId, windowId, executionId, taskId, toolCallId, autonomous: purpose === "autonomous",
+      ...(this.deps.localDate === undefined ? {} : { localDate: this.deps.localDate }),
+      visionSupported: this.currentVisionSupported(roleId), signal: this.deps.signal,
+      checkDispatch,
+      onDispatch: () => {
+        if (dispatched) throw new Error("TOOL_ALREADY_DISPATCHED");
+        checkDispatch();
+        if (this.deps.markToolDispatched) this.deps.markToolDispatched(toolCallId);
+        else this.deps.roleStore.markToolCallRunning(roleId, toolCallId);
+        reservation?.commit();
+        dispatched = true;
+      },
+    };
+    this.deps.store.appendStreamEvent({
+      windowId, executionId, type: "tool_started", payload: { executionId, toolCallId, toolName: call.name },
+      now: this.deps.now().toISOString(),
+    });
+    const execute = async (): Promise<ConversationToolOutcome> => {
+      let outcome: ConversationToolOutcome;
+      let interruption: unknown;
       try {
-        if (reservation !== null && !reservation.committed) {
-          reservation.cancel();
-        }
-        this.deps.onBackgroundToolSettled?.({
-          roleId: state.roleId,
-          taskId,
-          windowId: state.windowId,
-          executionId: state.executionId,
-          toolCallId,
-          toolName: call.name,
-          purpose: this.deps.purpose ?? "user_chat",
-          outcome,
-          counted: reservation?.counted ?? false,
-          committed: reservation?.committed ?? false,
-        });
-      } catch {
-        // 执行已转后台，结算失败留给启动恢复按未知结果处理。
+        outcome = await tool.execute(args, context);
+      } catch (error) {
+        if (error instanceof TaskEndedError || error instanceof ExecutionSupersededError ||
+          error instanceof AutonomyBudgetExhaustedError) interruption = error;
+        const failure = failedOutcome(
+          error instanceof Error && "code" in error ? String(error.code) : "TOOL_EXECUTION_FAILED",
+          error instanceof Error ? error.message : "工具执行失败",
+        );
+        outcome = dispatched ? { ...failure, status: "unknown" } : failure;
       }
+      if (!dispatched) reservation?.cancel();
+      const settlement: BackgroundToolSettlement = {
+        roleId, taskId, executionId, windowId, toolCallId, toolName: call.name, purpose,
+        outcome, counted: reservation?.counted ?? false, committed: dispatched,
+      };
+      if (backgrounded) this.deps.onBackgroundToolSettled?.(settlement);
+      else settleToolCall(this.deps.roleStore, this.deps.store, settlement, this.deps.now().toISOString());
+      if (interruption) throw interruption;
+      return outcome;
     };
-    const executePromise = tool.execute(
-      args,
-        this.externalContext(state, taskId, toolCallId, reservation),
-    );
-    // 结算处理器先于 Promise.race 挂载，保证边界竞争时先记录结算结果。
-    void executePromise.then(
-      (outcome) => {
-        if (backgrounded) {
-          reportSettlement(outcome);
-          return;
-        }
-        if (settled) {
-          return;
-        }
-        settled = true;
-        settledOutcome = outcome;
-        try {
-          this.settleExternal(state, taskId, toolCallId, reservation, outcome);
-        } catch (error) {
-          // 前台结算失败需要传回图执行，由既有失败路径记录并从检查点恢复。
-          settlementError = error;
-        }
-      },
-      (error) => {
-        const { outcome, structured } = classifyError(error);
-        try {
-          if (reservation !== null && !reservation.committed) {
-            reservation.cancel();
-          }
-        } catch (cancelError) {
-          if (!backgrounded) {
-            settlementError = cancelError;
-          }
-        }
-        if (backgrounded) {
-          reportSettlement(outcome);
-          return;
-        }
-        if (settled) {
-          return;
-        }
-        settled = true;
-        settledError = { error, structured };
-        if (structured) {
-          try {
-            this.deps.roleStore.saveToolResult({
-              roleId: state.roleId,
-              toolCallId,
-              status: outcome.status,
-              ...(outcome.adaptedResult === undefined
-                ? {}
-                : { adaptedResult: outcome.adaptedResult }),
-              ...(outcome.diagnosticCode === undefined
-                ? {}
-                : { diagnosticCode: outcome.diagnosticCode }),
-              ...(outcome.error === undefined ? {} : { error: outcome.error }),
-            });
-            if (reservation?.committed === true) {
-              this.recordExternalToolMetering(
-                state,
-                taskId,
-                toolCallId,
-                reservation,
-              );
-            }
-          } catch (saveError) {
-            settlementError ??= saveError;
-          }
-          return;
-        }
-        settledOutcome = outcome;
-        try {
-          this.settleExternal(state, taskId, toolCallId, reservation, outcome);
-        } catch (settleError) {
-          settlementError ??= settleError;
-        }
-      },
-    );
+    const executePromise = execute();
+    const waitMs = this.deps.toolForegroundWaitMs ?? 0;
+    if (!(waitMs > 0)) return executePromise;
     let timer: NodeJS.Timeout | null = null;
-    const waitPromise = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(reject, waitMs);
+    const waitPromise = new Promise<null>(resolve => {
+      timer = setTimeout(() => resolve(null), waitMs);
       timer.unref?.();
     });
     try {
       const outcome = await Promise.race([executePromise, waitPromise]);
-      if (settlementError !== undefined) {
-        throw settlementError;
-      }
-      return outcome;
-    } catch (error) {
-      if (settled) {
-        // 工具恰好压在窗口边界完成，按前台结果处理。
-        if (settlementError !== undefined) {
-          throw settlementError;
-        }
-        if (settledError !== undefined) {
-          if (settledError.structured) {
-            throw settledError.error;
-          }
-          return settledOutcome ?? failedOutcome("TOOL_EXECUTION_FAILED", "工具执行失败");
-        }
-        return settledOutcome ?? failedOutcome("TOOL_EXECUTION_FAILED", "工具执行失败");
-      }
+      if (outcome !== null) return outcome;
       try {
         this.deps.checkRunning();
       } catch {
-        // 执行已被新消息替代或任务已停止：不再转后台，等工具实际结算后
-        // 由原执行收尾，避免在结果保存前排队任务续行。
+        // 新消息打断或任务已结束时等回执落盘，防止原执行先排队又派发一次。
         return await executePromise;
       }
       backgrounded = true;
@@ -1664,28 +1217,11 @@ export class AgentGraphRunner {
     }
   }
 
-  private recordExternalToolMetering(
-    state: AgentExecutionState,
-    taskId: string,
-    toolCallId: string,
-    reservation: AgentToolReservation | null,
-  ): void {
-    this.deps.store.recordToolMetering({
-      executionId: state.executionId,
-      taskId,
-      toolCallId,
-      purpose: this.deps.purpose ?? "user_chat",
-      counted: reservation?.counted ?? false,
-      now: this.deps.now().toISOString(),
-    });
-  }
-
   private toolSpecs(): ModelToolSpec[] {
     const tools = [...this.deps.tools].sort((a, b) =>
       a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
     );
-    this.toolMap.clear();
-    for (const tool of tools) this.toolMap.set(tool.name, tool);
+    this.toolMap = uniqueToolMap(tools);
     return tools.map((tool) => ({
       name: tool.name,
       description: tool.description,
@@ -1761,8 +1297,12 @@ export class AgentGraphRunner {
         visionSupported: this.currentVisionSupported(state.roleId),
         signal: this.deps.signal,
         checkDispatch,
-        ...(tool.name === "material" && tool.source === "skill" ? {
-          materialRound: request => runMaterialRound(this.deps, state, taskId, checkDispatch, request),
+        ...(tool.source === "task" && tool.isolatedRounds === "review" ? {
+          internalStepKey: stepKey,
+          reviewRound: request => runIsolatedRound(this.deps, state, taskId, checkDispatch, request),
+        } : {}),
+        ...(tool.source === "skill" && tool.isolatedRounds === "authoring" ? {
+          materialRound: request => runIsolatedRound(this.deps, state, taskId, checkDispatch, request),
         } : {}),
       });
     } catch (error) {

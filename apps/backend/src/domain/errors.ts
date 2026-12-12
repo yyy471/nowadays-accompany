@@ -16,7 +16,7 @@ export class AppError extends Error {
 
 export class PiAdminSeatRequiredError extends AppError {
   constructor() {
-    super(403, "PI_ADMIN_SEAT_REQUIRED", "仅主角色席位可使用内置 Pi 工程工具");
+    super(403, "PI_ADMIN_SEAT_REQUIRED", "仅主角色席位可使用内置工程工具");
   }
 }
 

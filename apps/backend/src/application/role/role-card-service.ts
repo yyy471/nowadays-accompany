@@ -1,4 +1,3 @@
-import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { isAdminSeat } from "../../domain/admin-seat.js";
 import {
@@ -8,7 +7,8 @@ import {
   ResourceMaintenanceError,
   RevisionConflictError,
 } from "../../domain/errors.js";
-import type { ModelEvent, ModelUsage } from "../../domain/model.js";
+import type { ModelUsage } from "../../domain/model.js";
+import { collectModelText, withModelClaim } from "../resources/auxiliary-model.js";
 import { modelConfigSchema } from "../../domain/resource.js";
 import {
   buildStageCardSummaryText,
@@ -18,13 +18,11 @@ import {
 } from "../../domain/stage-card.js";
 import { type TokenUsageCallEvent } from "../../domain/token-usage.js";
 import { worldbooksSchema, type Worldbook } from "../../domain/worldbook.js";
-import { validateWorldbookImages } from "../media/worldbook-images.js";
 import { resolveCredential } from "../../model/credentials.js";
 import { HttpModelAdapter } from "../../model/protocols.js";
 import type { AppStore } from "../../storage/core/app-store.js";
-import type { ConversationService, ChatModelPortFactory } from "../conversation/conversation-service.js";
-import type { AppearanceService } from "../media/appearance-service.js";
-import { inspectImage } from "../media/image-inspect.js";
+import type { ChatModelPortFactory } from "../conversation/conversation-service.js";
+import type { RoleTransferHttpService } from "../transfer/role-transfer-service.js";
 import type { CredentialResolver } from "../resources/credential-resolver.js";
 import type { ResolvedModelBinding } from "../resources/model-binding-resolver.js";
 import type { ModelCallClaim } from "../resources/model-maintenance.js";
@@ -38,7 +36,6 @@ import {
   type RoleCardUploadFile,
 } from "./role-card-importer.js";
 import type { RoleService, RoleView } from "./role-service.js";
-import { resolveActiveRoleCardProjection } from "./role-card-compiler.js";
 import { appendRoleStages } from "./role-stage-append.js";
 
 export interface RoleCardCommitInput {
@@ -64,8 +61,7 @@ export interface RoleCardServiceDeps {
   appStore: AppStore;
   appRoot: string;
   roles: RoleService;
-  appearance: AppearanceService;
-  conversation: ConversationService;
+  roleTransfer: Pick<RoleTransferHttpService, "importCard">;
   credentials?: CredentialResolver | null | undefined;
   modelPortFactory?: ChatModelPortFactory | undefined;
   isUnderMaintenance: (resourceId: string) => boolean;
@@ -75,34 +71,6 @@ export interface RoleCardServiceDeps {
   onFeedChange?: ((topic: FeedTopic, roleId: string) => void) | undefined;
 }
 
-function stripLegacyCardFields(payload: Record<string, unknown>): Record<string, unknown> {
-  const next = { ...payload };
-  delete next.character_book;
-  if (typeof next.data === "object" && next.data !== null && !Array.isArray(next.data)) {
-    const nextData = { ...(next.data as Record<string, unknown>) };
-    delete nextData.character_book;
-    next.data = nextData;
-  }
-  return next;
-}
-
-function mergeWorldbooks(existing: readonly Worldbook[], incoming: readonly Worldbook[]): Worldbook[] {
-  const byName = new Map<string, number>();
-  const result = existing.map((book) => ({ ...book }));
-  result.forEach((book, idx) => {
-    byName.set(book.name, idx);
-  });
-  for (const book of incoming) {
-    const matchIdx = byName.get(book.name);
-    if (matchIdx !== undefined) {
-      result[matchIdx] = book;
-    } else {
-      byName.set(book.name, result.length);
-      result.push(book);
-    }
-  }
-  return result;
-}
 
 export class RoleCardService {
   private closed = false;
@@ -159,29 +127,14 @@ export class RoleCardService {
     }
     const config = cfgParsed.data;
 
-    const claim = this.deps.claimModelCall(
-      input.roleId ?? "__role_card_import__",
-      input.resourceId,
-    );
-    if (!claim.admitted) {
-      throw new ResourceMaintenanceError(input.resourceId, "role_card_assist");
-    }
-
     const controller = new AbortController();
-    const onExternalAbort = () => controller.abort();
-    if (signal?.aborted) {
-      controller.abort();
-    } else {
-      signal?.addEventListener("abort", onExternalAbort, { once: true });
-    }
-
     const runAssist = async (): Promise<{ stageCardSet: NowadaysStageCardSet; summaryText: string }> => {
       const request = buildAssistNormalizeModelRequest({
         modelName: input.modelName,
         rawText: input.rawText,
         fileName: input.fileName,
       });
-      request.signal = controller.signal;
+      request.signal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
 
       const credential = this.deps.credentials
         ? this.deps.credentials.resolve(input.resourceId, config.credentialRef)
@@ -197,44 +150,29 @@ export class RoleCardService {
         ? this.deps.modelPortFactory(binding)
         : new HttpModelAdapter(config, credential);
 
-      let text = "";
       let usage: ModelUsage | undefined;
-      const callId = `card-assist:${Date.now()}:${randomUUID().slice(0, 8)}`;
-
+      const callId = "card-assist:" + randomUUID();
+      let succeeded = false;
       try {
-        for await (const event of port.stream(request) as AsyncIterable<ModelEvent>) {
-          if (controller.signal.aborted) {
-            throw new AppError(499, "ROLE_CARD_ASSIST_ABORTED", "AI 结构化整理已取消");
-          }
-          if (event.type === "text_delta") {
-            text += event.text;
-          } else if (event.type === "usage") {
-            usage = {
-              ...(event.inputTokens === undefined ? {} : { inputTokens: event.inputTokens }),
-              ...(event.outputTokens === undefined ? {} : { outputTokens: event.outputTokens }),
-              ...(event.cachedTokens === undefined ? {} : { cachedTokens: event.cachedTokens }),
-            };
-          }
-        }
-        if (controller.signal.aborted) {
-          throw new AppError(499, "ROLE_CARD_ASSIST_ABORTED", "AI 结构化整理已取消");
-        }
+        const text = await collectModelText(port, request, {
+          incomplete: () => new AppError(502, "ROLE_CARD_ASSIST_INCOMPLETE", "AI 整理未收到完整回复"),
+          cancelled: () => new AppError(499, "ROLE_CARD_ASSIST_ABORTED", "AI 结构化整理已取消"),
+          onUsage: value => { usage = value; },
+        });
         const stageCardSet = parseAssistNormalizeOutput(text, input.rawText);
-        this.recordAssistUsage("succeeded", callId, input.roleId ?? null, binding, usage);
-        return {
-          stageCardSet,
-          summaryText: buildStageCardSummaryText(stageCardSet),
-        };
-      } catch (error) {
-        this.recordAssistUsage("failed", callId, input.roleId ?? null, binding, usage);
-        throw error;
+        const summaryText = buildStageCardSummaryText(stageCardSet);
+        succeeded = true;
+        return { stageCardSet, summaryText };
       } finally {
-        signal?.removeEventListener("abort", onExternalAbort);
-        claim.release();
+        this.recordAssistUsage(succeeded ? "succeeded" : "failed", callId, input.roleId ?? null, binding, usage);
       }
     };
 
-    const taskPromise = runAssist();
+    const taskPromise = withModelClaim(
+      this.deps.claimModelCall(input.roleId ?? "__role_card_import__", input.resourceId),
+      () => new ResourceMaintenanceError(input.resourceId, "role_card_assist"),
+      runAssist,
+    );
     const settled = taskPromise.then(
       () => undefined,
       () => undefined,
@@ -246,135 +184,28 @@ export class RoleCardService {
     return taskPromise;
   }
 
-  async importNewRole(input: RoleCardCommitInput): Promise<RoleCardCommitResult> {
-    const prepared = await this.prepareBundle(input);
-    const displayName =
-      (input.displayName?.trim() || prepared.stageCardSet.name).slice(0, 200);
-    const bioText =
-      input.bio !== undefined ? input.bio : prepared.stageCardSet.bio;
-    const summaryText = buildStageCardSummaryText(prepared.stageCardSet);
-
-    const definition = { text: summaryText, payload: { stageCardSet: prepared.stageCardSet } };
-    const projection = resolveActiveRoleCardProjection({ displayName, definition });
-    const rawGreeting = projection.greetings[0];
-    if (rawGreeting && !rawGreeting.content.trim()) {
-      throw new AppError(400, "OPENING_CONTENT_REQUIRED", "开场白渲染后内容不能为空");
-    }
-
-    const created = this.deps.roles.createRole(
-      {
-        displayName,
-        definition,
-      },
-      bioText === undefined ? undefined : { bioText },
-    );
-
-    let portraitOutfitId: string | null = null;
-    if (prepared.portraitFile) {
-      const outfit = await this.deps.appearance.importOutfit(created.roleId, {
-        name: "默认外观",
-        home: prepared.portraitFile,
-      });
-      portraitOutfitId = outfit.outfitId;
-      const stateSnapshot = this.deps.roles.getState(created.roleId);
-      this.deps.roles.setState(created.roleId, {
-        state: { ...stateSnapshot.state, outfitId: outfit.outfitId },
-        expectedVersion: stateSnapshot.stateVersion,
-      });
-    }
-
-    if (prepared.worldbooks.length > 0) {
-      this.deps.roles.putWorldbooks(created.roleId, 0, prepared.worldbooks);
-    }
-
-    if (rawGreeting) {
-      this.deps.conversation.putWindowOpeningGreeting(
-        created.roleId,
-        created.defaultWindowId,
-        { greetingId: rawGreeting.id },
-      );
-    }
-
-    this.deps.onFeedChange?.("role_state", created.roleId);
-    return {
-      role: this.deps.roles.getRole(created.roleId),
-      warnings: prepared.warnings,
-      importedWorldbookCount: prepared.worldbooks.length,
-      portraitOutfitId,
-    };
+  importNewRole(input: RoleCardCommitInput): Promise<RoleCardCommitResult> {
+    return this.commitCard(input);
   }
 
-  async reimportExistingRole(
-    roleId: string,
-    input: RoleCardCommitInput,
-  ): Promise<RoleCardCommitResult> {
-    const existing = this.deps.roles.getRole(roleId);
-    if (isAdminSeat(existing.builtinKey)) {
-      throw new AppError(
-        400,
-        "ADMIN_SEAT_STAGE_CARD_FORBIDDEN",
-        "管理员席位不支持导入或替换角色卡",
-        { roleId },
-      );
+  reimportExistingRole(roleId: string, input: RoleCardCommitInput): Promise<RoleCardCommitResult> {
+    return this.commitCard(input, roleId);
+  }
+
+  private async commitCard(input: RoleCardCommitInput, roleId?: string): Promise<RoleCardCommitResult> {
+    if (roleId !== undefined && isAdminSeat(this.deps.roles.getRole(roleId).builtinKey)) {
+      throw new AppError(400, "ADMIN_SEAT_STAGE_CARD_FORBIDDEN", "管理员席位不支持导入或替换角色卡", { roleId });
     }
-
-    const prepared = await this.prepareBundle(input);
-    const displayName = input.displayName?.trim() || undefined;
-    const summaryText = buildStageCardSummaryText(prepared.stageCardSet);
-    const basePayload = stripLegacyCardFields(existing.definition.payload);
-
-    this.deps.conversation.cancelRoleStageVerifications(roleId);
-    this.deps.roles.updateDefinition(roleId, {
-      ...(displayName === undefined ? {} : { displayName }),
-      ...(input.bio === undefined ? {} : { bio: input.bio }),
-      definition: {
-        text: summaryText,
-        payload: { ...basePayload, stageCardSet: prepared.stageCardSet },
-      },
-      ...(input.expectedRevision === undefined
-        ? {}
-        : { expectedRevision: input.expectedRevision }),
-    });
-
-    if (prepared.worldbooks.length > 0) {
-      const currentWb = this.deps.roles.getWorldbooks(roleId);
-      const merged = mergeWorldbooks(currentWb.books, prepared.worldbooks);
-      this.deps.roles.putWorldbooks(roleId, currentWb.revision, merged);
-    }
-
-    let portraitOutfitId: string | null = null;
-    if (prepared.portraitFile) {
-      const outfits = this.deps.appearance.list(roleId).items;
-      const currentState = this.deps.roles.getState(roleId);
-      const activeId =
-        typeof currentState.state.outfitId === "string" ? currentState.state.outfitId : null;
-      const targetOutfit =
-        (activeId ? outfits.find((o) => o.outfitId === activeId) : undefined) ??
-        outfits[0];
-      if (targetOutfit) {
-        await this.deps.appearance.replaceHome(roleId, targetOutfit.outfitId, prepared.portraitFile);
-      } else {
-        const createdOutfit = await this.deps.appearance.importOutfit(roleId, {
-          name: "默认外观",
-          home: prepared.portraitFile,
-        });
-        portraitOutfitId = createdOutfit.outfitId;
-        this.deps.roles.setState(roleId, {
-          state: { ...currentState.state, outfitId: createdOutfit.outfitId },
-          expectedVersion: currentState.stateVersion,
-        });
-      }
-      if (targetOutfit) {
-        portraitOutfitId = targetOutfit.outfitId;
-      }
-    }
-
-    this.deps.onFeedChange?.("role_state", roleId);
+    const { stageCardSet, worldbooks, portraitFile, warnings } = await this.prepareBundle(input);
+    const result = await this.deps.roleTransfer.importCard(
+      roleId === undefined ? { kind: "new" } : { kind: "existing", roleId },
+      { stageCardSet, worldbooks, portraitFile },
+      { kind: "direct", displayName: input.displayName?.trim() || undefined, bio: input.bio,
+        expectedRevision: input.expectedRevision, portraitName: portraitFile?.fileName },
+    );
     return {
-      role: this.deps.roles.getRole(roleId),
-      warnings: prepared.warnings,
-      importedWorldbookCount: prepared.worldbooks.length,
-      portraitOutfitId,
+      role: this.deps.roles.getRole(result.roleId), warnings,
+      importedWorldbookCount: worldbooks.length, portraitOutfitId: result.portraitOutfitId,
     };
   }
 
@@ -455,7 +286,6 @@ export class RoleCardService {
       } else if (preview) {
         worldbooks = preview.worldbooks;
       }
-      await validateWorldbookImages(worldbooks);
     }
 
     let portraitFile: { fileName: string; data: Buffer } | null = null;
@@ -471,14 +301,6 @@ export class RoleCardService {
             Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
           );
         if (isPng) {
-          await inspectImage(candidate.data, candidate.fileName);
-          const baseName = path.basename(candidate.fileName);
-          const stem = baseName.replace(/\.[^.]+$/, "").trim();
-          if (stem.length === 0) {
-            throw new AppError(400, "IMAGE_NAME_INVALID", "图片文件名不能为空", {
-              fileName: candidate.fileName,
-            });
-          }
           portraitFile = { fileName: candidate.fileName, data: candidate.data };
         }
       }

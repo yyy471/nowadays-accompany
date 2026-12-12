@@ -97,7 +97,7 @@ export type SelectedAgentContext = ModelRequest & {
 };
 
 /** 只裁本次出站投影，图状态和持久化原文保留给后续轮次及回查。 */
-export function selectAgentContext(input: {
+interface SelectionInput {
   request: ModelRequest;
   prompt: AgentSystemPrompt;
   protocol: ModelProtocol;
@@ -113,7 +113,12 @@ export function selectAgentContext(input: {
   resuming: boolean;
   originalModelResource?: boolean;
   evidenceQuery: string;
-}): SelectedAgentContext {
+}
+export function selectAgentContext(input: SelectionInput): SelectedAgentContext {
+  return selectForWire(input, false);
+}
+
+function selectForWire(input: SelectionInput, exactOnly: boolean): SelectedAgentContext {
   const layered = input.prompt.stablePrefix !== undefined;
   const budget = resolveDialogueBudget({
     ...(input.contextWindowTokens === undefined ? {} : { contextWindowTokens: input.contextWindowTokens }),
@@ -346,6 +351,7 @@ export function selectAgentContext(input: {
       return measureExact(candidate) + budget.effectiveOutputLimit <= budget.effectiveInputLimit;
     }
     // 两级估算（B-04）：远低于上限时走缓存/局部累加，临近上限边界时改为完整序列化精算，确保严格不超限。
+    if (exactOnly) return measureExact(candidate) <= budget.effectiveInputLimit;
     const fast = fastEstimateTokens(candidate);
     if (fast < budget.effectiveInputLimit - fastMargin) {
       return true;
@@ -689,6 +695,10 @@ export function selectAgentContext(input: {
 
   const final = withSelection();
   const finalUsed = measureExact(final);
+  // 转义和协议包装可能显著大于快速估算。重建整个投影，避免已被裁掉的记忆和世界书误记送达。
+  const exceeds = finalUsed + (budget.mode === "chars" ? budget.effectiveOutputLimit : 0) > budget.effectiveInputLimit;
+  if (exceeds && !exactOnly) return selectForWire(input, true);
+  if (exceeds) throw new AppError(422, "MODEL_CONTEXT_EXCEEDED", "完整请求超过模型上下文容量");
   for (const message of final.messages) {
     if (message.source?.memoryReads) memoryReads.push(...message.source.memoryReads);
   }
@@ -813,7 +823,7 @@ function fitDialogueRecall(input: {
       selectWorldbook(match, false);
     }
   }
-  if (!messages.length && !corrections.length && !entries.length && !references.length) {
+  if (!messages.length && !corrections.length && !entries.length && !references.length && !groupTurns.length) {
     if (!budgetLimited && booksLimited) return render();
     return false;
   }
@@ -1023,7 +1033,7 @@ function groupMessages(
       groups.push({
         index,
         messages: [projected],
-        required: message.role === "user" && (
+        required: message.source?.replyTarget === true || message.role === "user" && (
           message.source?.currentUserRequest === true || message.source?.currentAppRequest === true || message.source === undefined
         ),
         active: false,

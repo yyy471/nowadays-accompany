@@ -7,7 +7,7 @@ import {
   type RequiredIndex,
 } from "./schema-verify.js";
 
-export const APP_SCHEMA_VERSION = 20;
+export const APP_SCHEMA_VERSION = 21;
 const APP_V20_SQL = `CREATE TABLE IF NOT EXISTS group_rooms (roomId TEXT PRIMARY KEY, name TEXT NOT NULL, createdAt TEXT NOT NULL, directorResourceId TEXT REFERENCES resources(resource_id) ON DELETE SET NULL, directorModelName TEXT)`;
 
 export const APP_TABLES = [
@@ -16,6 +16,7 @@ export const APP_TABLES = [
   "group_rooms",
   "builtin_resource_seeds",
   "engineering_settings",
+  "engineering_executors",
   "resource_deletions",
   "role_deletions",
   "model_test_calls",
@@ -224,6 +225,7 @@ const APP_V12_SQL = `
 -- V12：全局持久 Token 消耗账本（DL-183），角色与服务删除后历史消耗继续保留。
 CREATE TABLE IF NOT EXISTS token_usage_records (
   source_call_id TEXT PRIMARY KEY,
+  job_id TEXT, task_id TEXT, executor_id TEXT,
   local_date TEXT NOT NULL,
   occurred_at TEXT NOT NULL,
   role_id TEXT,
@@ -269,9 +271,28 @@ CREATE TABLE IF NOT EXISTS vertex_test_routes (
 );
 `;
 
+const APP_V21_SQL = `
+CREATE TABLE IF NOT EXISTS engineering_executors (
+  id TEXT PRIMARY KEY,
+  enabled INTEGER NOT NULL CHECK (enabled IN (0,1)),
+  executable_path TEXT,
+  allowed_members_json TEXT
+);
+INSERT OR IGNORE INTO engineering_executors (id,enabled,allowed_members_json) VALUES ('pi',1,NULL), ('codex',0,'[]'), ('claude',0,'[]');
+`;
+
+function migrateAppV21(db: Database.Database) {
+  db.exec(APP_V21_SQL);
+  addColumnIfMissing(db, "engineering_settings", "default_executor_id", "TEXT NOT NULL DEFAULT 'pi'");
+  addColumnIfMissing(db, "engineering_settings", "revision", "INTEGER NOT NULL DEFAULT 0");
+  for (const column of ["job_id", "task_id", "executor_id"]) addColumnIfMissing(db, "token_usage_records", column, "TEXT");
+}
+
 const APP_V15_SQL = `
 CREATE TABLE IF NOT EXISTS engineering_settings (
   id INTEGER PRIMARY KEY CHECK (id = 1),
+  default_executor_id TEXT NOT NULL DEFAULT 'pi',
+  revision INTEGER NOT NULL DEFAULT 0,
   mode TEXT NOT NULL DEFAULT 'priority' CHECK (mode IN ('priority','round_robin')),
   members_json TEXT NOT NULL DEFAULT '[]',
   allow_shell INTEGER NOT NULL DEFAULT 0 CHECK (allow_shell IN (0,1))
@@ -300,7 +321,8 @@ CREATE INDEX IF NOT EXISTS idx_role_media_bindings_service
 
 const APP_COLUMNS: readonly RequiredColumns[] = [
   { table: "dialogue_presets", columns: ["preset_id", "name", "definition_json"] },
-  { table: "engineering_settings", columns: ["id", "mode", "members_json", "allow_shell"] },
+  { table: "engineering_settings", columns: ["id", "mode", "members_json", "allow_shell", "default_executor_id", "revision"] },
+  { table: "engineering_executors", columns: ["id", "enabled", "executable_path", "allowed_members_json"] },
   { table: "builtin_resource_seeds", columns: ["command", "pending_resource_id"] },
   {
     table: "roles",
@@ -309,7 +331,7 @@ const APP_COLUMNS: readonly RequiredColumns[] = [
   {
     table: "token_usage_records",
     columns: [
-      "source_call_id",
+      "source_call_id", "job_id", "task_id", "executor_id",
       "local_date",
       "occurred_at",
       "role_id",
@@ -403,7 +425,7 @@ export function openAppDatabase(dbPath: string): OpenedDatabase {
       APP_V10_SQL +
       APP_V11_SQL +
       APP_V12_SQL +
-      APP_V13_SQL + APP_V14_SQL + APP_V15_SQL + APP_V17_SQL + APP_V18_SQL + APP_V19_SQL + ';' + APP_V20_SQL,
+      APP_V13_SQL + APP_V14_SQL + APP_V15_SQL + APP_V17_SQL + APP_V18_SQL + APP_V19_SQL + ';' + APP_V20_SQL + ';' + APP_V21_SQL,
     {
       1: (db) => db.exec(APP_V2_SQL),
       2: (db) => db.exec(APP_V3_SQL),
@@ -424,6 +446,7 @@ export function openAppDatabase(dbPath: string): OpenedDatabase {
       17: (db) => db.exec(APP_V18_SQL),
       18: (db) => db.exec(APP_V19_SQL),
       19: (db) => db.exec(APP_V20_SQL),
+      20: migrateAppV21,
     },
     APP_TABLES,
     APP_INDEXES,

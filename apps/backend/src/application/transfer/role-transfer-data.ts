@@ -18,7 +18,10 @@ const PROJECTION = {
   tasks: "task_id role_id goal status end_reason created_at updated_at origin initiator_execution_id continuable wait_reason consecutive_failures consecutive_no_progress",
   executions: "execution_id role_id window_id trigger_type trigger_message_id status state_version_loaded state_version_committed created_at updated_at decision_round superseded_by_execution_id task_decision_json dialogue_mode story_intent_id dialogue_preset_version",
   execution_tasks: "execution_id task_id relation created_at",
-  engineering_jobs: "job_id role_id task_id window_id origin ext_id title started_at finished_at status summary model_resource_id model_name",
+  // 迁移验收条件与回执索引。复核原稿留在源机，旧评语作为历史事件保留，不能替目标机的新稿验收。
+  task_plans: "task_id plan_json created_at",
+  task_step_attempts: "task_id step_key attempt execution_id receipt_key kind digest created_at",
+  engineering_jobs: "job_id role_id task_id window_id origin ext_id title started_at finished_at status summary model_resource_id model_name executor_id executor_version parent_job_id review_job_id purpose continuation_mode input_digest output_digest verification",
   engineering_wakes: "wake_id job_id execution_id",
   tool_calls: "tool_call_id task_id execution_id step_key tool_name args_json status created_at started_at finished_at effect dialogue_scope_id dialogue_occurrence dialogue_source_json",
   tool_call_mode_events: "event_id tool_call_id mode changed_at",
@@ -80,6 +83,9 @@ export function transferColumns(table: TransferTable): string[] {
 // V34 新增列。旧 v1 包没有这些列，默认值也按旧投影省略，
 // 这样旧包与升级后的默认快照共用同一时间线指纹，仅非默认值与删除标记参与往返。
 const TRANSFER_COLUMN_DEFAULTS: Partial<Record<TransferTable, Record<string, TransferCell>>> = {
+  // 只携带历史。工作区、派工键、会话、验收原文和模型授权参数留在源机。
+  engineering_jobs: { executor_id: "pi", executor_version: null, parent_job_id: null, review_job_id: null,
+    purpose: "build", continuation_mode: "fresh", input_digest: null, output_digest: null, verification: "not_run" },
   windows: { dialogue_mode: "chat", story_auto_continue: 0, scene_ledger_enabled: null, dialogue_preset_json: null },
   executions: { dialogue_mode: "chat", story_intent_id: null, dialogue_preset_version: null },
   window_scene_states: { section_meta_json: null },
@@ -123,23 +129,39 @@ const INTERRUPTED = "ROLE_TRANSFER_INTERRUPTED";
 export const TRANSFER_INTERRUPTED_MESSAGE = "transfer_interrupted";
 
 export function normalizeExecutionFacts(tables: TransferTables): void {
+  const unavailable = new Set<TransferCell | undefined>();
+  const plans = new Set((tables.task_plans ?? []).map(p => p.task_id));
+  const sources = new Map(tables.executions.map(e => [e.execution_id, e.window_id]));
+  const initiators = new Map(tables.execution_tasks.filter(e => e.relation === "initiates").map(e => [e.task_id, e.execution_id]));
+  for (const row of tables.tasks) {
+    const source = initiators.get(row.task_id);
+    // 角色包不迁移群聊房间。旧窗口来源和计划发起关系都无法核实时不续行。
+    if ((tables.task_plans && source && !sources.get(source)) || (plans.has(row.task_id) &&
+        (!source || source !== row.initiator_execution_id))) unavailable.add(row.task_id);
+  }
   for (const job of tables.engineering_jobs ?? []) {
     if (job.status === "running") {
       job.status = "interrupted_unknown";
       job.summary = INTERRUPTED;
+      unavailable.add(job.task_id);
       // 迁移快照没有观察到实际完成时间。
     }
+    if (job.window_id === null) unavailable.add(job.task_id);
   }
   const queued = new Set((tables.engineering_wakes ?? []).filter(w => w.execution_id === null).map(w => w.job_id));
-  const deliverable = new Set((tables.engineering_jobs ?? []).filter(j => queued.has(j.job_id)).map(j => j.task_id));
+  // 角色包不迁移群聊房间。空窗口工程只带历史回执，目标端不能投递到私聊。
+  const deliverable = new Set((tables.engineering_jobs ?? []).filter(j => j.window_id !== null && queued.has(j.job_id)).map(j => j.task_id));
   for (const row of tables.tasks) {
-    if (row.status === "active" || (row.status === "paused" && (row.end_reason === "ROLE_STOPPED" ||
+    if (row.status === "active" || (row.status === "paused" && (unavailable.has(row.task_id) || row.end_reason === "ROLE_STOPPED" ||
         (tables.engineering_jobs && row.wait_reason === "AWAITING_ENGINEERING_JOB" && !deliverable.has(row.task_id))))) {
       row.status = "paused";
       row.end_reason = INTERRUPTED;
       row.wait_reason = INTERRUPTED;
       row.continuable = 0;
     }
+  }
+  for (const request of tables.task_reply_requests ?? []) {
+    if (request.status === "pending" && unavailable.has(request.task_id)) request.status = "closed";
   }
   for (const row of tables.executions) {
     if (row.status === "running") row.status = "failed";
@@ -170,7 +192,7 @@ export function normalizeExecutionFacts(tables: TransferTables): void {
     }
   }
   for (const row of tables.autonomy_wakes) {
-    if (row.status === "claimed" || (row.status === "pending" && row.kind === "budget_resume")) {
+    if (row.status === "claimed" || (row.status === "pending" && (row.kind === "budget_resume" || unavailable.has(row.task_id)))) {
       row.status = "cancelled";
       row.last_error_code = INTERRUPTED;
     }
@@ -202,8 +224,13 @@ export function normalizeExecutionFacts(tables: TransferTables): void {
 
 // v1 旧包仍按原文验摘要；安装与时间线比较使用相同的兼容投影。
 export function portableTransferTables(tables: TransferTables): TransferTables {
-  if (tables.engineering_jobs || !tables.tasks.some(t => t.status === "paused" && t.wait_reason === "AWAITING_ENGINEERING_JOB")) return tables;
-  const upgraded = { ...tables, engineering_jobs: [], engineering_wakes: [], tasks: tables.tasks.map(row => ({ ...row })) };
+  const missingJob = !tables.engineering_jobs && tables.tasks.some(t => t.status === "paused" && t.wait_reason === "AWAITING_ENGINEERING_JOB");
+  const missingRoom = !tables.task_plans && tables.executions.some(e => !e.window_id);
+  if (!missingJob && !missingRoom) return tables;
+  const upgraded = { ...tables, engineering_jobs: tables.engineering_jobs ?? [], engineering_wakes: tables.engineering_wakes ?? [],
+    task_plans: tables.task_plans ?? [], task_step_attempts: tables.task_step_attempts ?? [],
+    tasks: tables.tasks.map(row => ({ ...row })), autonomy_wakes: tables.autonomy_wakes.map(row => ({ ...row })),
+    task_reply_requests: (tables.task_reply_requests ?? []).map(row => ({ ...row })) };
   normalizeExecutionFacts(upgraded);
   return upgraded;
 }

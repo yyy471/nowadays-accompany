@@ -855,6 +855,7 @@ function inferCharacterAndStageMeta(
 export function parseMarkdownUnits(
   units: Array<{ fileName: string; text: string }>,
   forStageAppend: boolean,
+  defaultStageId?: string,
 ): RoleCardParsePreview {
   const expanded: Array<{ fileName: string; text: string }> = [];
   for (const unit of units) {
@@ -1072,7 +1073,7 @@ export function parseMarkdownUnits(
   const stageCardSet = parseNowadaysStageCardSet({
     spec: STAGE_CARD_BUNDLE_SPEC,
     name: firstMeta.charName,
-    defaultStageId: drafts[0]!.stage.stageId,
+    defaultStageId: defaultStageId ?? drafts[0]!.stage.stageId,
     stages: drafts.map((d) => d.stage),
     greetings: allGreetings,
   }, { allowExternalTransitions: forStageAppend });

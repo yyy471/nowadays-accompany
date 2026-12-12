@@ -75,7 +75,7 @@ export function isUserSelfCorrection(content: string): boolean {
     /^(?:(?:啊|对了|不好意思|抱歉|等等)[，,\s]+)?(?:我(?:刚才|刚刚|之前|上次|前面)?(?:说|讲|写|记|打)错(?:了|啦|[，,])|我(?:来)?更正一下|I (?:misspoke|meant to say)\b)/iu.test(opening);
 }
 
-function correctionSignal(content: string): RecallCorrection["correction"] | undefined {
+export function correctionSignal(content: string): RecallCorrection["correction"] | undefined {
   if (isUserSelfCorrection(content)) return "user_self_correction";
   const opening = content.trim().split(/[。！!；;\n]/u, 1)[0] ?? "";
   if (/[？?]/u.test(opening) || /^[“「『"']/u.test(opening) || /(?:说|写|问|转述)[：:]\s*[“「『"']/u.test(opening)) return undefined;

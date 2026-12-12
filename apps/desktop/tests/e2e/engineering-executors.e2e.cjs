@@ -1,0 +1,111 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { once } = require('node:events');
+const { createRequire } = require('node:module');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { backendDir } = require('../helpers/paths.cjs');
+const { configControls, element, setValue } = require('../helpers/config-page-controls.cjs');
+const { withDesktop, until } = require('../helpers/live-desktop.cjs');
+
+async function run() {
+  const { tsImport } = createRequire(path.join(backendDir, 'package.json'))('tsx/esm/api');
+  const { createFixtureWithModel, ScriptedChatModel } = await tsImport(
+    pathToFileURL(path.join(backendDir, 'tests/fixtures/conversation-fixture.ts')).href, __filename);
+  const fixture = createFixtureWithModel(new ScriptedChatModel([]), {
+    disablePresetAssistant: false, presetAssetsDir: path.join(backendDir, 'tests/fixtures'),
+  });
+  const { app } = fixture;
+  try {
+    // 两个同协议、同型号成员，只有官方地址支持三种执行器。只读写本机设置，不发模型请求。
+    const pool = app.services.engineeringPool;
+    const member = (name, baseUrl) => ({
+      resourceId: app.services.resources.create({ kind: 'model', name, config: { protocol: 'openai-chat', baseUrl } }).resourceId,
+      modelName: 'deepseek-offline', enabled: true,
+    });
+    const official = member('官方地址', 'https://api.deepseek.com/v1');
+    const other = member('普通对话地址', 'https://offline.invalid/v1');
+    pool.update({ enabled: false, members: [official, other] });
+    const executor = id => pool.settings().executors.find(item => item.id === id);
+    assert.equal(executor('codex').enabled, false);
+    assert.equal(pool.settings().defaultExecutorId, 'pi');
+    app.server.listen(0, '127.0.0.1');
+    await once(app.server, 'listening');
+    await withDesktop('http://127.0.0.1:' + app.server.address().port, async ({ cmd, ev, wait }) => {
+      await cmd('Emulation.setFocusEmulationEnabled', { enabled: true });
+      await cmd('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+      const { tab, click } = configControls(ev, until);
+      const key = async (code, windowsVirtualKeyCode) => {
+        for (const type of ['keyDown', 'keyUp']) await cmd('Input.dispatchKeyEvent', {
+          type, code, key: code === 'Space' ? ' ' : code, windowsVirtualKeyCode,
+          ...(type === 'keyDown' && code === 'Enter' ? { text: '\r' } : {}),
+        });
+      };
+      const press = async (target, code, virtual) => {
+        await wait(`(() => {const el=${target};if(!el || el.disabled || el.closest('[inert]'))return false;
+          el.focus(); return document.activeElement===el;})()`, '键盘聚焦 ' + target);
+        await key(code, virtual);
+      };
+      const row = id => element('.engineering-executors .ui-disclosure:has([aria-label="启用 ' + executor(id).displayName + '"])');
+      const global = element('.engineering-settings [aria-label="启用工程"]');
+      const codex = row('codex');
+      const select = element('[aria-label="工程执行器"] select');
+      await wait("!!document.querySelector('.ui-studio-brand')", '首页');
+      await click(element('.ui-page-dock .ui-menu-trigger'));
+      await click("[...document.querySelectorAll('.ui-menu-item')].find(item=>item.textContent.includes('设置'))");
+      await tab('工程');
+      await wait(`${select}?.value==='pi' && ${global}?.getAttribute('aria-checked')==='false'`, '默认 Pi，工程停用');
+      await press(global, 'Space', 32);
+      await until(() => pool.settings().enabled, '启用工程');
+      await press(codex + '.querySelector("[role=switch]")', 'Space', 32);
+      await until(() => executor('codex').enabled, '启用 Codex');
+      for (const id of ['claude', 'codex']) {
+        const panel = row(id);
+        await press(panel + '.querySelector(".ui-disclosure-trigger")', 'Enter', 13);
+        await wait(`${panel}.dataset.open==='true'`, '展开 ' + id);
+        const sources = await ev(`[...${panel}.querySelectorAll('.engineering-source')].map(node=>node.innerText)`);
+        assert.deepEqual(sources, ['官方地址 · deepseek-offline']);
+      }
+      const checkbox = codex + '.querySelector("input[type=checkbox]")';
+      assert.equal(await ev(checkbox + '.checked'), false);
+      await press(checkbox, 'Space', 32);
+      await until(() => executor('codex').compatibleCount === 1, '授权官方地址');
+      assert.deepEqual(executor('codex').allowedMembers, [{ resourceId: official.resourceId, modelName: official.modelName }]);
+      assert.deepEqual(executor('claude').allowedMembers, []);
+      await wait(`!${select}.disabled && ${checkbox}.checked`, '授权写入完毕');
+      await press(select, 'Tab', 9);
+      assert.equal(await ev('document.activeElement.classList.contains("ui-disclosure-trigger")'), true);
+      await ev(setValue(select, 'codex'));
+      await until(() => pool.settings().defaultExecutorId === 'codex', '切换默认执行器');
+      const input = codex + '.querySelector("input[type=text]")';
+      await wait(`${select}.value==='codex' && !${input}.disabled && !${input}.closest('[inert]')`, '默认项保存完毕');
+      await ev(input + '.focus()');
+      await cmd('Input.insertText', { text: 'pending-path' });
+      await wait(input + ".value==='pending-path'", '写入尚未保存的程序位置');
+      pool.update({ mode: 'round_robin' });
+      await wait("document.querySelector('.engineering-settings select').value==='round_robin'", '轮询读到外部更新');
+      assert.equal(await ev(input + '.value'), 'pending-path');
+      assert.equal(await ev(checkbox + '.checked'), true);
+      for (const [theme, preset] of [['白昼来信', 'daylight'], ['晚风电台', 'nightwave']]) {
+        await click(`[...document.querySelectorAll('.ui-theme-switcher button')].find(button=>button.textContent.includes('${theme}'))`);
+        await wait(`document.documentElement.dataset.uiPreset==='${preset}' && !document.querySelector('.config-theme-veil') &&
+          !document.documentElement.hasAttribute('data-switching')`, theme);
+        for (const [width, height] of [[1280, 800], [720, 540]]) {
+          await cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+          await wait(`innerWidth===${width} && ${checkbox}?.getClientRects().length>0`, theme + width);
+          await ev('document.fonts.ready.then(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true)))))');
+          const overflow = await ev(`[...document.querySelectorAll('.config-leaf-body,.engineering-settings,.engineering-executors,.engineering-executor-options')]
+            .filter(node=>node.clientWidth>0).map(node=>node.scrollWidth-node.clientWidth)`);
+          assert.ok(overflow.length >= 4 && Math.max(...overflow) <= 1, theme + width + ' 横向溢出 ' + overflow);
+        }
+      }
+      await tab('模型');
+      await tab('工程');
+      await wait(`${select}?.value==='codex' && ${checkbox}?.checked`, '重新打开后读回默认项与授权');
+      assert.equal(await ev(input + '.value'), '');
+    });
+  } finally { await fixture.close(); }
+}
+
+run().catch(error => { console.error(error); process.exitCode = 1; });

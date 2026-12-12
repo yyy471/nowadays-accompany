@@ -21,11 +21,16 @@ import { MemoryQueryService } from "../memory/memory-query-service.js";
 import type { RoleExchangeService } from "./role-exchanges.js";
 import type { AutonomyService } from "./autonomy-service.js";
 import { managedPiCommand, McpToolClient, type McpToolInfo } from "../../mcp/client.js";
+import { discoverMcpTools, invokeMcpTool, legacyMcpName } from "../../mcp/tool-catalog.js";
 import { taskToolResources } from "../resources/task-tool-resources.js";
 import { SkillLibrary } from "../../skills/skill-library.js";
 import { officialId, validOfficialSource } from "../../skills/official-skill.js";
 import { materialTool } from "./material-tool.js";
+import { controlPlan } from "./task-plan-control.js";
+import { getTaskPlan } from "../../storage/conversation/task-plans.js";
+import { matchesFields } from "../../domain/task-plan.js";
 import { createAdminTools, type AdminToolServices } from "../role/admin-tools.js";
+import { needsCredentialEntry } from "../role/admin-credentials.js";
 import { isAdminSeat } from "../../domain/admin-seat.js";
 import type { AppStore } from "../../storage/core/app-store.js";
 import { AppearanceStore } from "../../storage/media/appearance-store.js";
@@ -62,6 +67,7 @@ export interface LoadAgentToolsInput {
   autonomy?: AutonomyService | null;
   allowAutonomyShare?: boolean;
   continuationResourceIds?: readonly string[];
+  legacyResourceIds?: readonly string[];
   appRoot: string;
   workspaceDir: string;
   /** DL-232：对话附件、通用看图与成品交付服务。 */
@@ -127,6 +133,7 @@ export async function loadAgentTools(
   if (exchanges && bound) {
     const reply: ConversationTool = {
       name: "role_chat_reply", source: "autonomy", description: "向本次角色间会话发送一轮发言，可同时结束对话。",
+      delivers: true,
       inputSchema: { type: "object", properties: { content: { type: "string" }, endConversation: { type: "boolean" } }, required: ["content"] },
       execute: (args, context) => runTool(async () => {
         context.checkDispatch?.();
@@ -155,6 +162,7 @@ export async function loadAgentTools(
     if (adminSeat) {
       if (exchanges) tools.push({
         name: "app_role_chat_start", source: "admin", description: "就指定话题与另一角色发起一次有界对话。默认最多 6 轮。",
+        requiresTask: true, countsAsProgress: true,
         inputSchema: { type: "object", properties: { targetRoleId: { type: "string" }, topic: { type: "string" },
           opening: { type: "string" }, maxTurns: { type: "integer", minimum: 2, maximum: 12 } }, required: ["targetRoleId","topic","opening"] },
         execute: (args, context) => runTool(async () => {
@@ -183,17 +191,22 @@ export async function loadAgentTools(
   const skillBriefs: SkillBrief[] = [];
   const skillResourceIds: string[] = [];
   const systemId = officialId(input.appStore);
-  const pi = adminSeat ? input.admin?.pi : undefined;
-  let piTools: ConversationTool[] = [];
+  const managedEngineering = adminSeat ? input.admin?.managedEngineering : undefined;
+  let engineeringTools: ConversationTool[] = [];
   const readEngineering = async (taskId?: string | null) => {
-    if (!pi) return;
-    try { piTools = await pi.tools(input.roleId, taskId); }
-    catch (error) { piTools = []; warnings.push("Pi MCP 不可用：" + safeMessage(error)); }
+    if (!managedEngineering) return;
+    try { engineeringTools = await managedEngineering.tools(input.roleId, taskId); }
+    catch (error) { engineeringTools = []; warnings.push("工程服务不可用，" + safeMessage(error)); }
   };
   await readEngineering(input.taskId);
   const resources = input.roleAccess.withStore(input.roleId, ({ business }) =>
     taskToolResources(input.appStore, business.listRoleBindings(input.roleId), input.continuationResourceIds ?? []));
   const mcpTools: ConversationTool[] = [];
+  const retained = new Set(input.legacyResourceIds);
+  let legacyComplete = !!input.taskId && [...retained].every(id => {
+    try { return input.appStore.getResource(id).kind !== "mcp" || resources.some(resource => resource.resourceId === id); }
+    catch { return false; }
+  });
   for (const resource of resources) {
     if (resource.kind === "skill") {
       const library = skillLibraryFor(
@@ -220,6 +233,7 @@ export async function loadAgentTools(
     if (resource.kind === "mcp") {
       const config = readMcpConfig(input.appStore, resource.resourceId);
       if (config === null) {
+        if (retained.has(resource.resourceId)) legacyComplete = false;
         warnings.push(`MCP 资源 ${resource.name} 配置不完整`);
         continue;
       }
@@ -232,7 +246,7 @@ export async function loadAgentTools(
           withWorkspaceEnv(config, input.workspaceDir),
           { cwd: input.workspaceDir },
         );
-        const serverTools = await client.listTools();
+        const serverTools = await discoverMcpTools(client, resource.resourceId, resource.name);
         const pool = new McpConnectionPool(
           input.appStore,
           resource.resourceId,
@@ -240,17 +254,13 @@ export async function loadAgentTools(
         );
         mcpPools.push(pool);
         mcpTools.push(
-          ...serverTools.map((tool, index) =>
-            mcpTool(
-              input.roleId,
-              resource.name,
-              tool,
-              index,
-              pool,
-            ),
-          ),
+          ...serverTools.map((tool, index) => ({
+            ...mcpTool(input.roleId, tool, pool),
+            ...(retained.has(resource.resourceId) && { legacyMcpName: legacyMcpName(resource.name, index, tool.original) }),
+          })),
         );
       } catch (error) {
+        if (retained.has(resource.resourceId)) legacyComplete = false;
         warnings.push(
           `MCP 资源 ${resource.name} 不可用：${safeMessage(error)}`,
         );
@@ -260,6 +270,7 @@ export async function loadAgentTools(
     }
   }
   const hasExternalMcp = mcpTools.length > 0;
+  if (!legacyComplete) for (const tool of mcpTools) delete tool.legacyMcpName;
   // 纯伴侣日常对话且无外部 MCP 时冷门不挂载 web_reading（解析 adminSeat 与外部资源后再决策，保证前缀稳定）。
   if (adminSeat || hasExternalMcp) {
     tools.push(webReadingTool(input.roleId, input.roleAccess));
@@ -282,7 +293,7 @@ export async function loadAgentTools(
   }
   return {
     get tools() {
-      if (!extensions) return [...tools, ...piTools];
+      if (!extensions) return [...tools, ...engineeringTools];
       const caller = { adminSeat, roleId: input.roleId };
       const registered = extensions.tools(caller).map(({ extId, spec }): ConversationTool => ({
         ...spec, name: `ext_${extId}__${spec.name}`, source: "extension", recorded: true,
@@ -295,10 +306,10 @@ export async function loadAgentTools(
           return { status: "success", adaptedResult: await result };
         }),
       }));
-      return [...tools, ...piTools, ...registered];
+      return [...tools, ...engineeringTools, ...registered];
     },
     skillBriefs: dedupeSkills(skillBriefs),
-    ...(pi && { refreshEngineering: readEngineering }),
+    ...(managedEngineering && { refreshEngineering: readEngineering }),
     warnings,
     async close() {
       await Promise.all(mcpPools.map((pool) => pool.close()));
@@ -399,6 +410,7 @@ function memoryQueryTool(
   const allowsAll = allowedActions.length === ALL_MEMORY_QUERY_ACTIONS.length;
   return {
     name: "memory_query",
+    checkKinds: ["readback", "result"],
     source: "memory",
     description: allowsAll ? "检索记忆，查阅事件、证据、日摘要和日记。" : "检索并查阅事件与证据。",
     inputSchema: {
@@ -669,6 +681,7 @@ function memoryWriteTool(
 ): ConversationTool {
   return {
     name: "memory_write",
+    requiresTask: true, countsAsProgress: true,
     source: "memory",
     description: "写日记，或按 expectedVersion 纠正事件和日摘要。",
     inputSchema: {
@@ -851,6 +864,7 @@ function autonomyScheduleTool(
 ): ConversationTool {
   return {
     name: "autonomy_schedule",
+    requiresTask: true, countsAsProgress: true,
     source: "autonomy",
     description:
       "安排未来时间自主执行 intent；传 taskId 可续接暂停任务。",
@@ -918,6 +932,7 @@ function autonomyShareTool(
 ): ConversationTool {
   return {
     name: "autonomy_share",
+    delivers: true,
     source: "autonomy",
     description:
       "在自主活动中主动向主对话窗口分享一条消息。只在确实想对用户说点什么时使用；分享不结束当前活动。",
@@ -968,6 +983,7 @@ function autonomyShareTool(
 function wardrobeListTool(roleId: string, roleAccess: RoleAccess): ConversationTool {
   return {
     name: "wardrobe_list",
+    checkKinds: ["readback", "result"],
     source: "state",
     description: "查看衣柜与可用差分。",
     inputSchema: { type: "object", properties: { query: { type: "string" } } },
@@ -1068,6 +1084,7 @@ function skillReadTool(
 ): ConversationTool {
   return {
     name: "skill_read",
+    checkKinds: ["readback", "result"],
     source: "skill",
     description:
       "按需读取已启用 Skill 的正文或参考文件。Skill 的简介已在上下文中，只有需要完整说明或脚本时再读取。",
@@ -1327,15 +1344,16 @@ function taskControlTool(
 ): ConversationTool {
   return {
     name: "task_control",
+    isolatedRounds: "review",
+    requiresTask: args => args.action === "plan",
     source: "task",
-    description:
-      "管理活动任务：progress(note)/pause(reason)/continue/finish(status,endReason)。",
+    description: "分步执行或独立复核用 plan/review，note 填 JSON。先 inspect 取格式和进度。",
     inputSchema: {
       type: "object",
       properties: {
         action: {
           type: "string",
-          enum: ["progress", "pause", "continue", "finish"],
+          enum: ["progress", "pause", "continue", "finish", "plan", "inspect", "review"],
         },
         note: { type: "string" },
         reason: { type: "string" },
@@ -1347,6 +1365,10 @@ function taskControlTool(
     async execute(args, context) {
       return runTool(async () => {
         const action = stringArg(args, "action");
+        if (needsCredentialEntry("task_control", args))
+          return failedOutcome("CREDENTIALS_VIA_SETTINGS_ONLY", "请在本机设置页填写凭据，计划只记录公开参数");
+        if (action === "plan" || action === "inspect" || action === "review")
+          return controlPlan(args,context,roleAccess);
         if (
           action !== "progress" &&
           action !== "pause" &&
@@ -1439,7 +1461,7 @@ function toolReconcileTool(
 ): ConversationTool {
   return {
     name: "tool_reconcile",
-    source: "memory",
+    source: "task",
     description:
       "补录未知操作。toolCallId 填原回执或调用编号，或本任务唯一完整工具名。履约须填同任务后续成功只读核查编号（verifiedByToolCallId）。回执编号见 receipt.toolCallId，observation 写核查事实。",
     inputSchema: {
@@ -1489,9 +1511,16 @@ function toolReconcileTool(
           }
           const checker = resolvedVerifiedBy === null ? null : business.getToolReconciliationSource(roleId, resolvedVerifiedBy);
           const verification = checker && resolvedVerifiedBy ? business.getToolResult(roleId, resolvedVerifiedBy) : null;
+          // 核查只更新原步骤的未知回执，不能借用另一项任务或将核查操作算作新步骤。
+          const plan = getTaskPlan(business.db, original.taskId);
+          const step = plan?.current;
+          if (plan && (context.taskId !== original.taskId || step?.status !== "unknown" || step.receipt !== toolCallId)) {
+            return failedOutcome("TASK_STEP_UNVERIFIED", "只能补录当前步骤尚未核实的原回执");
+          }
           if ((resolvedVerifiedBy !== null && (checker === null || checker.taskId !== original.taskId ||
               checker.order <= original.order || verification?.status !== "success")) ||
-              (original.tracked && (checker?.effect !== "read" || verification?.adaptedResult == null))) {
+              ((original.tracked || plan) && (checker?.effect !== "read" || verification?.adaptedResult == null)) ||
+              (step && status === "success" && !matchesFields(verification?.adaptedResult, step.expected))) {
             return failedOutcome("VERIFIED_RECEIPT_REQUIRED", "请引用原任务中后续成功取得的只读核查回执，原调用结果仍待确认。");
           }
           const adaptedResult = {
@@ -1636,20 +1665,14 @@ class McpConnectionPool {
 
 function mcpTool(
   roleId: string,
-  resourceName: string,
-  info: McpToolInfo,
-  index: number,
+  info: McpToolInfo & { original: string },
   pool: McpConnectionPool,
 ): ConversationTool {
-  const exposedName = `mcp_${sanitizeToolName(resourceName)}_${index}_${sanitizeToolName(info.name)}`;
   return {
-    name: exposedName,
+    name: info.name,
     source: "mcp",
     ...(info.readOnlyHint === undefined ? {} : { effect: info.readOnlyHint ? "read" as const : "action" as const }),
-    description:
-      info.description.length > 0
-        ? `[${resourceName}] ${info.description}`
-        : `[${resourceName}] ${info.name}`,
+    description: info.description,
     inputSchema:
       info.inputSchema !== null &&
       typeof info.inputSchema === "object" &&
@@ -1661,12 +1684,16 @@ function mcpTool(
         return failedOutcome("EXECUTION_SUPERSEDED", "执行已被替代");
       }
       let release: (() => void) | null = null;
+      let dispatched = false;
       try {
         const acquired = await pool.acquire();
         release = acquired.release;
-        context.checkDispatch?.();
-        context.onDispatch?.();
-        const result = await acquired.client.callTool(info.name, args);
+        const result = await invokeMcpTool(acquired.client, info.original, args, () => {
+          context.checkDispatch?.();
+          context.onDispatch?.();
+          dispatched = true;
+          return context.toolCallId;
+        });
         const web = extractMcpWebFragments(result);
         if (result.isError) {
           return {
@@ -1701,6 +1728,7 @@ function mcpTool(
           if (error.code === "MCP_CHAIN_CLOSED") context.checkDispatch?.();
           return failedOutcome(error.code, error.message);
         }
+        if (!dispatched) return failedOutcome("MCP_CONNECTION_FAILED", "MCP 工具尚未派发，请检查连接");
         const code =
           error instanceof Error && error.message.includes("TIMEOUT")
             ? "MCP_TOOL_TIMEOUT"
@@ -1805,11 +1833,6 @@ function adaptMcpContent(content: unknown, structured: unknown): string {
     parts.push(JSON.stringify(structured));
   }
   return parts.join("\n");
-}
-
-function sanitizeToolName(value: string): string {
-  const normalized = value.replace(/[^A-Za-z0-9_-]+/g, "_").slice(0, 40);
-  return normalized.length > 0 ? normalized : "tool";
 }
 
 function dedupeSkills(items: SkillBrief[]): SkillBrief[] {
@@ -1985,6 +2008,8 @@ function deliverFileTool(
 ): ConversationTool {
   return {
     name: "deliver_file",
+    delivers: true,
+    requiresTask: true, countsAsProgress: true,
     source: "memory",
     effect: "action",
     description: "将工作空间已保存文件作为本轮回复附件交付用户。",

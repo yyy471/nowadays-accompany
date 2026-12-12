@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { backendBaseUrl } from '../../conversation/backend-base';
 import { Button, UiThemeScope, useMotionPolicy, readMotionTime } from '../../ui';
 import { errorText } from '../../lib/error-text';
-import { cancelEngineering, engineeringElapsed, subscribeEngineering, type RunningJob } from './engineering-progress';
+import { cancelEngineering, engineeringElapsed, engineeringRoundLabel, subscribeEngineering, type RunningJob } from './engineering-progress';
 import '../../styles/engineering-capsule.css';
 
 type Ticket = RunningJob & { leaving?: boolean };
@@ -34,7 +34,7 @@ function EngineeringRow({job, now, remove}: {job: Ticket; now: number; remove: (
   }
   return <div className="engineering-row" ref={row} inert={job.leaving}>
     <div><strong title={job.title}>{job.title || job.extId}</strong>
-      <small>{cancelling ? '正在取消' : '工程进行中'} · {engineeringElapsed(job.startedAt, now)}</small></div>
+      <small>{engineeringRoundLabel(job)} · {cancelling ? '正在取消' : '工程进行中'} · {engineeringElapsed(job.startedAt, now)}</small></div>
     <Button busy={cancelling} aria-label={'取消工程 ' + job.extId} onClick={() => void cancel()}>取消</Button>
     {error && <small role="alert">{error}</small>}
   </div>;

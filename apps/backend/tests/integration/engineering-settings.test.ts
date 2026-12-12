@@ -25,7 +25,12 @@ test("工程设置校验宿主会话、来源及新成员；只有显式开启�
   assert.equal((await fetch(url)).status, 401);
   assert.equal((await fetch(url, { method: "PUT", body: "{}" })).status, 401);
   assert.equal((await fetch(url, { headers: { ...headers, origin: "https://foreign.invalid" } })).status, 403);
-  assert.deepEqual(await (await fetch(url, { headers })).json(), { enabled: true, mode: "priority", allowShell: false, members: [], readiness: "empty" });
+  const first = await summary(fetch(url, { headers }));
+  assert.deepEqual({ enabled: first.enabled, mode: first.mode, allowShell: first.allowShell, members: first.members, readiness: first.readiness },
+    { enabled: true, mode: "priority", allowShell: false, members: [], readiness: "empty" });
+  assert.equal(first.defaultExecutorId, "pi");
+  assert.deepEqual(first.executors.filter(e => e.enabled).map(e => e.id), ["pi"]);
+  assert.ok(!JSON.stringify(first).includes("executablePath"));
   const resources = app.services.resources;
   const seat = app.appStore.getRoleIndexByBuiltinKey("xiacheng")!.roleId;
   const pi = resources.list("mcp")[0]!;
@@ -204,7 +209,11 @@ test("V14 全局与 V30 角色库迁移保留历史工程和空池默认值", as
   app = createBackendApp(config, { disableMemoryRuntime: true });
   try {
     assert.equal(app.appStore.schemaVersion, APP_SCHEMA_VERSION);
-    assert.deepEqual(app.services.engineeringPool.settings(), { enabled: true, mode: "priority", allowShell: false, members: [], readiness: "empty" });
+    const { defaultExecutorId, executors, revision, ...previous } = app.services.engineeringPool.settings();
+    assert.deepEqual(previous, { enabled: true, mode: "priority", allowShell: false, members: [], readiness: "empty" });
+    assert.equal(defaultExecutorId, "pi");
+    assert.ok(Number.isInteger(revision));
+    assert.deepEqual(executors.filter(e => e.enabled).map(e => e.id), ["pi"]);
     const store = RoleStorage.openExisting(paths);
     try {
       assert.equal(store.business.schemaVersion, BUSINESS_SCHEMA_VERSION);

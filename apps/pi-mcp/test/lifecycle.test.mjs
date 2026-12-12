@@ -77,6 +77,8 @@ for (const mode of ["complete", "cancel", "timeout", "close"]) test("真实 Pi �
   transport.stderr.on("data", () => {});
   const started = performance.now();
   const seen = new Set();
+  const observer = metrics?.observeProcesses();
+  const running = pid => observer?.alive(pid) ?? alive(pid);
   let interval;
   let peak = 0;
   let childPid;
@@ -85,7 +87,12 @@ for (const mode of ["complete", "cancel", "timeout", "close"]) test("真实 Pi �
     const readyMs = Math.round(performance.now() - started);
     const pid = transport.pid;
     seen.add(pid);
-    if (metrics) interval = setInterval(() => { peak = Math.max(peak, metrics.sampleTree(pid, seen)); }, 25);
+    if (observer) {
+      observer.track(pid);
+      assert.equal(observer.alive(pid), true);
+      assert.equal(observer.track(process.pid, pid), false, "早于服务启动的测试进程不能被识别为其子进程");
+      interval = setInterval(() => { peak = Math.max(peak, observer.sample(pid, seen)); }, 25);
+    }
     const baseUrl = "http://127.0.0.1:" + upstream.address().port;
     const expiresAt = Date.now() + (mode === "timeout" ? 7000 : 60000);
     const id = "test-" + mode;
@@ -93,22 +100,34 @@ for (const mode of ["complete", "cancel", "timeout", "close"]) test("真实 Pi �
       _meta: { nowadays: { cwd, baseUrl, lease: "synthetic", jobId: id, modelName: "test", apiFlavor: "openai-completions", expiresAt, allowShell: true } } });
     assert.equal(result.structuredContent?.state, "running");
     const status = async () => (await client.callTool({ name: "pi_task_status", arguments: { jobId: id } })).structuredContent.state;
-    await until(() => fs.existsSync(path.join(cwd, "pid")));
-    childPid = Number(fs.readFileSync(path.join(cwd, "pid"), "utf8"));
+    await until(() => {
+      const file = path.join(cwd, "pid");
+      if (!fs.existsSync(file)) return false;
+      childPid = Number(fs.readFileSync(file, "utf8"));
+      return Number.isSafeInteger(childPid) && childPid > 0;
+    });
+    observer?.track(childPid);
     seen.add(childPid);
     if (mode === "close") await client.close();
     else if (mode === "cancel") {
       assert.equal((await client.callTool({ name: "pi_task_cancel", arguments: { jobId: id } })).structuredContent.state, "cancelled");
     } else await until(async () => await status() === (mode === "timeout" ? "timed_out" : "completed"));
-    await until(() => !alive(childPid));
+    await until(() => !running(childPid));
     await client.close();
     clearInterval(interval);
-    await until(() => [...seen].every(p => !alive(p)));
+    try {
+      await until(() => [...seen].every(p => !running(p)));
+    } catch (error) {
+      t.diagnostic(JSON.stringify({ mode, survivors: [...seen].filter(running) }));
+      throw error;
+    }
     t.diagnostic(JSON.stringify({ mode, initializeMs: readyMs, firstModelMs, sampledTreeWorkingSetBytes: peak, observedPids: [...seen], survivors: 0 }));
   } finally {
     clearInterval(interval);
     await client.close();
-    if (childPid && alive(childPid)) process.kill(childPid, "SIGKILL");
+    try {
+      if (childPid && running(childPid)) process.kill(childPid, "SIGKILL");
+    } finally { observer?.dispose(); }
     upstream.closeAllConnections(); await new Promise(r => upstream.close(r));
     fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 3 });
   }

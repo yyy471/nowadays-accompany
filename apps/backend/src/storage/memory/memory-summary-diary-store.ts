@@ -91,12 +91,32 @@ export class MemorySummaryDiaryStore {
         input.windowId === undefined || source.windowId === input.windowId,
     );
     const items = new Map<string, SummaryEvidenceItem>();
+    const min = Math.min(input.fromSequence ?? -Infinity, input.toSequence ?? Infinity);
+    const max = Math.max(input.toSequence ?? Infinity, input.fromSequence ?? -Infinity);
+    if (input.windowId === undefined && input.fromSequence === undefined && input.toSequence === undefined &&
+        sources.some(s => s.windowId === null)) {
+      // 群聊没有窗口序号，按本角色参与精炼的具体事件回查。时间相邻不能证明同一房间、同一来源。
+      const turns = this.db.prepare(`SELECT DISTINCT er.evidence_id, er.source_id, er.occurred_at, er.role_sequence
+        FROM memory_events e JOIN memory_event_sources s USING(event_id)
+        JOIN evidence_records er USING(evidence_id) JOIN group_turn_mirrors t ON t.turnId=er.source_id
+        WHERE e.role_id=? AND e.refined_summary_id=? AND er.role_id=e.role_id
+        AND er.source_kind='group_turn' AND er.source_status='completed'
+        ORDER BY er.role_sequence LIMIT ?`).all(input.roleId,input.summaryId,limit) as Array<{
+          evidence_id:string; source_id:string; occurred_at:string; role_sequence:number;
+        }>;
+      for (const turn of turns) items.set(turn.evidence_id, {
+        evidenceId: turn.evidence_id, sourceKind: "group_turn", windowId: null, sequence: null, sender: null,
+        occurredAt: turn.occurred_at, roleSequence: turn.role_sequence,
+        content: loadEvidenceContent(this.db,{role_id:input.roleId,source_kind:"group_turn",source_id:turn.source_id}),
+      });
+    }
     for (const source of sources) {
       if (source.windowId === null) {
         continue;
       }
-      const fromSequence = input.fromSequence ?? source.fromSequence;
-      const toSequence = input.toSequence ?? source.toSequence;
+      // 外部请求只能缩小原摘要来源的范围，不能用窗口内任意消息替换证据。
+      const fromSequence = source.fromSequence === null ? null : Math.max(min, source.fromSequence);
+      const toSequence = source.toSequence === null ? null : Math.min(max, source.toSequence);
       if (fromSequence !== null && toSequence !== null) {
         const rows = this.db
           .prepare(
@@ -113,8 +133,8 @@ export class MemorySummaryDiaryStore {
           .all(
             input.roleId,
             source.windowId,
-            Math.min(fromSequence, toSequence),
-            Math.max(fromSequence, toSequence),
+            fromSequence,
+            toSequence,
           ) as Array<{
           evidence_id: string;
           source_kind: MemorySourceKind;

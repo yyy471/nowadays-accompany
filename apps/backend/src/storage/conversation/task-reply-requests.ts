@@ -499,13 +499,17 @@ export class TaskReplyRequests {
    * 用于重启后仍按等待关联的 taskId 接回：内存里的调度提示会丢，
    * 但「答复消息 ↔ 原任务」的关联已经持久化。
    */
-  resumableTaskForWindow(windowId: string, through = Number.MAX_SAFE_INTEGER): string | null {
+  resumableTaskForWindow(windowId: string, through = Number.MAX_SAFE_INTEGER, requestId: string | null = null): string | null {
     const row = this.db
       .prepare(
         `SELECT r.task_id AS task_id
            FROM task_reply_requests r
            JOIN messages m ON m.message_id = r.reply_message_id
+           JOIN tasks t ON t.task_id = r.task_id AND t.role_id = r.role_id
           WHERE r.role_id = ? AND r.window_id = ? AND r.status = 'settled' AND m.sequence <= ?
+            AND (? IS NULL OR r.request_id=?) AND m.status<>'transfer_interrupted'
+            AND m.window_id=r.window_id AND ${AWAITING_USER_SQL}
+            AND NOT EXISTS (SELECT 1 FROM task_reply_requests later WHERE later.task_id=r.task_id AND later.rowid>r.rowid)
             AND m.sender = 'user' AND m.deleted_at IS NULL
             AND m.processed_by_execution_id IS NULL
             AND m.claimed_by_execution_id IS NULL
@@ -513,7 +517,7 @@ export class TaskReplyRequests {
           ORDER BY m.sequence ASC
           LIMIT 1`,
       )
-      .get(this.roleId, windowId, through) as { task_id: string } | undefined;
+      .get(this.roleId, windowId, through, requestId, requestId) as { task_id: string } | undefined;
     return row?.task_id ?? null;
   }
 
@@ -609,6 +613,9 @@ export class TaskReplyRequests {
             replyMessageId: request.replyMessageId,
           },
         );
+      }
+      if (this.db.prepare("SELECT 1 FROM task_reply_requests WHERE reply_message_id=? AND status='settled'").get(replyMessageId)) {
+        throw new AppError(409, "TASK_REPLY_ALREADY_SETTLED", "本条答复已用于另一个提问");
       }
       // 历史遗留的普通回复锚点不再接受新答复：关闭该等待但不改动真实任务暂停。
       if (

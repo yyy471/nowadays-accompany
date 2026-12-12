@@ -11,13 +11,11 @@ import {
 import { RoleDialoguePresetStore } from "./role-dialogue-preset-store.js";
 import {
   MAX_ATTACHMENTS_PER_MESSAGE,
-  type MessageAttachmentView,
 } from "../../domain/message-attachment.js";
 import {
   MAX_REFERENCES_PER_MESSAGE,
   type AttachmentHistoryFilter,
   type MessageReferenceInput,
-  type MessageReferenceView,
 } from "../../domain/message-reference.js";
 import { MessageAttachmentStore } from "../conversation/message-attachments.js";
 import { MessageReferenceStore } from "../conversation/message-references.js";
@@ -44,6 +42,18 @@ import {
   WindowNotFoundError,
 } from "../../domain/errors.js";
 import type { ModelUsage } from "../../domain/model.js";
+import type {
+  MessageChannel, MessageRecord, ExecutionTriggerType, ExecutionStatus,
+  ExecutionRecord, ExecutionTaskRelation, ExecutionTaskRecord, ToolCallStatus,
+  ToolCallMode, ToolCallRecord, ToolCallModeEventRecord, ToolResultStatus,
+  ToolResultRecord,
+} from "../../domain/conversation-records.js";
+export type {
+  MessageChannel, MessageRecord, ExecutionTriggerType, ExecutionStatus,
+  ExecutionRecord, ExecutionTaskRelation, ExecutionTaskRecord, ToolCallStatus,
+  ToolCallMode, ToolCallRecord, ToolCallModeEventRecord, ToolResultStatus,
+  ToolResultRecord,
+} from "../../domain/conversation-records.js";
 import { registerToolResultEvidence } from "../memory/evidence.js";
 import { openBusinessDatabase } from "../core/schema.js";
 
@@ -98,28 +108,6 @@ export interface WindowSettingsInput {
   dialoguePresetToggle?: { presetId: string; itemId: string; enabled: boolean } | undefined;
 }
 
-export type MessageChannel = "scene" | "phone";
-
-export interface MessageRecord {
-  channel: MessageChannel;
-  deliveredReceipt?: string;
-  messageId: string;
-  windowId: string;
-  sender: "user" | "assistant";
-  content: string;
-  sourcePlatform: string;
-  status: string;
-  sequence: number;
-  submissionId: string | null;
-  /** V45：是否为角色卡首聊开场白种子消息。 */
-  isOpening?: boolean;
-  /** DL-232：随消息保存的附件摘要；由消息服务在读取时补充。 */
-  attachments?: MessageAttachmentView[];
-  /** DL-232：普通引用（消息、附件与文档定位），与 replyToMessageId 解耦。 */
-  references?: MessageReferenceView[];
-  createdAt: string;
-  updatedAt: string;
-}
 
 export interface SubmitMessageInput {
   channel?: MessageChannel;
@@ -206,92 +194,6 @@ export interface TaskRecord {
   awaitingReply?: { windowId: string; messageId: string } | null;
 }
 
-export type ExecutionTriggerType =
-  | "user_message"
-  | "autonomous"
-  | "tool_result"
-  | "recovery";
-
-export type ExecutionStatus =
-  | "running"
-  | "paused"
-  | "completed"
-  | "superseded"
-  | "failed";
-
-export interface ExecutionRecord {
-  executionId: string;
-  roleId: string;
-  windowId: string | null;
-  triggerType: ExecutionTriggerType;
-  triggerMessageId: string | null;
-  status: ExecutionStatus;
-  stateVersionLoaded: number | null;
-  stateVersionCommitted: number | null;
-  decisionRound: number | null;
-  dialoguePresetVersion?: number | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export type ExecutionTaskRelation = "initiates" | "continues" | "references";
-
-export interface ExecutionTaskRecord {
-  executionId: string;
-  taskId: string;
-  relation: ExecutionTaskRelation;
-  createdAt: string;
-}
-
-export type ToolCallStatus =
-  | "pending"
-  | "running"
-  | "success"
-  | "failed"
-  | "unknown";
-
-export type ToolCallMode = "foreground" | "background";
-
-export interface ToolCallRecord {
-  toolCallId: string;
-  taskId: string;
-  executionId: string;
-  stepKey: string;
-  toolName: string;
-  args: Record<string, unknown>;
-  status: ToolCallStatus;
-  mode: ToolCallMode;
-  createdAt: string;
-  startedAt: string | null;
-  finishedAt: string | null;
-}
-
-export interface ToolCallModeEventRecord {
-  eventId: string;
-  toolCallId: string;
-  mode: ToolCallMode;
-  changedAt: string;
-}
-
-export type ToolResultStatus = "success" | "failed" | "unknown";
-
-export interface ToolResultRecord {
-  toolCallId: string;
-  status: ToolResultStatus;
-  rawResponse: unknown;
-  adaptedResult: unknown;
-  diagnosticCode: string | null;
-  error: unknown;
-  savedAt: string;
-  previousStatus: ToolResultStatus | null;
-  previousDiagnosticCode: string | null;
-  previousRawResponse: unknown;
-  previousAdaptedResult: unknown;
-  previousError: unknown;
-  reconciledAt: string | null;
-  /** 核查补录时提供证据关联的原调用编号。 */
-  reconciledByCallId: string | null;
-}
 
 export interface ToolResultInput {
   roleId: string;

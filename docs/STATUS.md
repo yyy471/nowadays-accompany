@@ -2,6 +2,10 @@
 
 ## 最近完成
 
+[外部工程 Agent 统一接入（DL-258）](./archive/09-role-runtime-and-transfer/external-engineering-agents.md)已接入 Pi、Codex CLI 与 Claude Code CLI。主进程复核了同一 DeepSeek 官方型号的三种协议、六轮编写与审查、失败保护、Windows 脱仓和后台进度。长上下文压缩、真实模型编程质量对比和安装包分发环境另验。
+
+[任务编排](./archive/09-role-runtime-and-transfer/agent-task-orchestration.md)与[后端架构](./archive/09-role-runtime-and-transfer/backend-architecture-review.md)（DL-256、DL-257）已接入直聊、自主活动、群聊与工程回执。可按需分步核验、独立试用并交付签审原文。正式制卡保留专用审稿。主进程复核了导入恢复、配置维护、模型终态和对话计算。Pi Core 只做隔离对照，角色决策沿用自研循环。
+
 桌面设计系统前四阶段（DL-249）已接入增量检查、共享选值和候选输入、可运行布局样例与基础动效。主进程独立复核 50 项定向单测、8 个 Electron 专项及样例三种尺寸的昼夜表现。第五阶段从首页开始逐页优化。[现行规范](./specs/frontend-design-system.md) · [专项记录](./archive/02-desktop-ui-and-relations/desktop-design-system-rollout.md)
 
 世界书编辑页已合并为一个导入入口。预览后默认直接新增到角色书库；也可先加入编辑草稿。主进程离线复核了未保存改名与导入一起保存或放弃、同名书替换、规则停用提示与角色隔离。[操作手册](./handbook/role-import-export.md#选择导入目标和材料) · [验收记录](./archive/09-role-runtime-and-transfer/role-runtime-and-transfer.md#91-世界书编辑页统一导入)
@@ -21,6 +25,8 @@ DL-243 已接入统一导出及多入口导入。新建角色、角色状态、�
 ## 当前待办
 
 官方系统 Skill（DL-250～255）已接入主角色与设置页。七类卡已接入逐卡退修、整卡复核与试演，关系型加入升阶正反例抽测。已离线自验跨段续行和交付。待用真实模型复测正式主角色流程，关注关系型职业带入、动作复读和秘密型提前泄露。外部接入、安装包移机与应用端独立复核待验。[使用手册](../apps/backend/assets/skills/nowadays/SKILL.md) · [设计、实施与实测](./archive/09-role-runtime-and-transfer/nowadays-system-skill-design.md)
+
+DL-256 的真实模型对照与人工盲评待单独留证，离线复核范围见[任务记录](./archive/09-role-runtime-and-transfer/agent-task-orchestration.md#9-实施接口与验证)。
 
 ### 可离线复核或核查记录
 

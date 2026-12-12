@@ -2,14 +2,14 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import { parsePortableWorldbook } from "../../domain/portable-worldbook.js";
+import { readPortableBooks, readPortableCard } from "./role-module-author-reader.js";
 import type { BackendConfig } from "../../bootstrap/config.js";
 import { importDialoguePreset } from "../../domain/dialogue-preset.js";
 import { AppError } from "../../domain/errors.js";
 import {
-  buildStageCardSummaryText, parseNowadaysStageCardSet, STAGE_CARD_BUNDLE_SPEC, type NowadaysStageCardSet,
+  buildStageCardSummaryText, STAGE_CARD_BUNDLE_SPEC, type NowadaysStageCardSet,
 } from "../../domain/stage-card.js";
-import { parseImportedWorldbook, worldbooksSchema, type Worldbook, type WorldbookImportResult } from "../../domain/worldbook.js";
+import { parseImportedWorldbook, type Worldbook, type WorldbookImportResult } from "../../domain/worldbook.js";
 import { inspectAudio, isPcmWav } from "../media/audio-inspect.js";
 import { inspectImage } from "../media/image-inspect.js";
 import { validateWorldbookImages } from "../media/worldbook-images.js";
@@ -157,17 +157,9 @@ function material(module: RoleExportModuleKey, id: string, label: string, data: 
 }
 
 async function readBooks(reader: MaterialReader, ids: readonly string[], metadataOnly: boolean) {
-  const books: Worldbook[] = [];
-  const items: RoleModuleImportMaterial[] = [];
-  for (const id of ids) {
-    const file = `worldbooks/${id}.json`;
-    const { book, data } = parsePortableWorldbook(reader.json(file, 10 * MIB), id, file);
-    books.push(book!);
-    items.push(material("worldbooks", id, book!.name, data));
-  }
-  parseMaterial(worldbooksSchema, books, "worldbooks");
+  const { entries, books } = readPortableBooks(reader, ids);
   if (!metadataOnly) await validateWorldbookImages(books);
-  return items;
+  return entries.map(({ id, book, data }) => material("worldbooks", id, book.name, data));
 }
 
 async function readOutfit(reader: MaterialReader, id: string, metadataOnly: boolean, prefix = `outfits/${id}/`) {
@@ -242,11 +234,11 @@ async function readDirectory(
     switch (key) {
       case "card": {
         if (!modules.card || !include(key, key)) break;
-        const data = reader.json(modules.card, 24 * MIB);
-        if ("worldbooks" in record(data)) throw invalid("请把角色卡中的世界书声明为独立模块");
-        card = forStageAppend
-          ? (await parseRoleCardFiles([{ fileName: modules.card, data: Buffer.from(JSON.stringify(data)) }], { forStageAppend })).stageCardSet
-          : parseNowadaysStageCardSet(data);
+        if (forStageAppend) {
+          const data = reader.json(modules.card, 24 * MIB);
+          if ("worldbooks" in record(data)) throw invalid("请把角色卡中的世界书声明为独立模块");
+          card = (await parseRoleCardFiles([{ fileName: modules.card, data: Buffer.from(JSON.stringify(data)) }], { forStageAppend })).stageCardSet;
+        } else card = readPortableCard(reader, modules.card);
         materials.push(material(key, key, card.name, card));
         break;
       }
@@ -268,7 +260,7 @@ async function readDirectory(
           }
           const file = `presets/${id}.json`;
           const data = reader.json(file, MIB);
-          const preset = importDialoguePreset(file, data);
+          const preset = parseMaterialPreset(file, data);
           if (record(data).version !== 2 || preset.sourceKind !== "native_json") throw invalid("预设材料格式不受支持", { file });
           materials.push(material(key, id, preset.name, data));
         }
@@ -322,8 +314,13 @@ function looseMaterialId(module: string, source: string) {
   return `${module}-${createHash("sha256").update(source).digest("hex").slice(0, 20)}`;
 }
 
+/** 相对路径只负责定位和区分来源，酒馆预设缺名时始终使用文件名。 */
+export function parseMaterialPreset(fileName: string, raw: unknown) {
+  return importDialoguePreset(path.posix.basename(fileName), raw);
+}
+
 function presetMaterial(fileName: string, raw: unknown, id: string) {
-  const preset = importDialoguePreset(path.posix.basename(fileName), raw);
+  const preset = parseMaterialPreset(fileName, raw);
   return {
     ...material("presets", id, preset.name, raw), fileName,
     warnings: [
@@ -595,7 +592,7 @@ export async function previewMaterial(item: RoleModuleImportMaterial) {
     };
   }
   if (item.module === "presets") {
-    const preset = importDialoguePreset(path.basename(item.fileName ?? "preset.json"), item.data);
+    const preset = parseMaterialPreset(item.fileName ?? item.id + ".json", item.data);
     return {
       name: preset.name, description: preset.description,
       sections: preset.items.map(({ title, text, enabled, channelScope }) => ({

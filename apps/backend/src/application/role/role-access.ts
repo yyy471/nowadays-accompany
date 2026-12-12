@@ -42,6 +42,8 @@ export class RoleAccess {
   }
 
   private readonly entries = new Map<string, PoolEntry>();
+  /** 同一角色可能同时持有已失效的旧连接和重开的连接，删除需等两者全部归还。 */
+  private readonly borrowers = new Map<string, { count: number; idle?: () => void }>();
   private readonly blocked = new Set<string>();
   private closing = false;
 
@@ -69,11 +71,17 @@ export class RoleAccess {
     if (entry.drain) throw new StorageError("\u89d2\u8272\u5b58\u50a8\u4e0d\u53ef\u7528", { reason: "ROLE_STORAGE_BLOCKED" });
     if (entry.timer) { clearTimeout(entry.timer); delete entry.timer; }
     entry.refs++;
+    const borrowers = this.borrowers.get(roleId) ?? { count: 0 };
+    if (++borrowers.count === 1) this.borrowers.set(roleId, borrowers);
     const current = entry;
     let released = false;
     return { storage: current.storage, release: () => {
       if (released) return;
       released = true;
+      if (--borrowers.count === 0) {
+        this.borrowers.delete(roleId);
+        borrowers.idle?.();
+      }
       current.refs--;
       if (current.refs === 0) {
         if (current.drain) {
@@ -133,8 +141,22 @@ export class RoleAccess {
     return promise;
   }
 
-  async blockAndEvict(roleId: string): Promise<void> {
+  async blockAndEvict(roleId: string, timeoutMs?: number): Promise<void> {
     this.blocked.add(roleId);
+    const borrowers = this.borrowers.get(roleId);
+    if (borrowers && timeoutMs !== undefined) {
+      // 先等归还再驱逐。超时只撤回等待，不留下无法再借用的 drain 标记。
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          delete borrowers.idle;
+          reject(new AppError(409, "ROLE_BUSY", "角色存储仍在使用，请稍后再删除", { roleId }));
+        }, timeoutMs);
+        borrowers.idle = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
+    }
     await this.evict(roleId);
   }
 

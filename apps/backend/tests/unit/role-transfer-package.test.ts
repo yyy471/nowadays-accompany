@@ -9,13 +9,14 @@ import { parseBackendConfig, rolePaths } from "../../src/bootstrap/config.js";
 import { createBackendApp, listen } from "../../src/bootstrap/app.js";
 import {
   captureRoleTransfer, readRoleTransferPackage, readRoleTransferPackageAsync, resolveRoleTransferBindings,
-  roleTransferTimelineFingerprint, stageRoleTransfer, writeRoleTransferPackage,
+  roleTransferTimelineFingerprint, roleTransferWithAncestors, stageRoleTransfer, writeRoleTransferPackage,
 } from "../../src/application/transfer/role-transfer-package.js";
 import { canonicalJson, sha256 } from "../../src/application/transfer/role-transfer-data.js";
 import { sceneImageSettingsSchema } from "../../src/domain/scene-image-settings.js";
 import { AppStore } from "../../src/storage/core/app-store.js";
 import { RoleActivityStore } from "../../src/storage/role/role-activity-store.js";
 import { RoleStorage } from "../../src/storage/core/role-storage.js";
+import { createTaskPlan, finishReview, getTaskPlan, startReview } from "../../src/storage/conversation/task-plans.js";
 import { SceneImageSettingsStore } from "../../src/storage/media/scene-image-settings-store.js";
 import { readSceneReference, saveSceneReference } from "../../src/storage/media/scene-reference.js";
 import { inspectImage } from "../../src/application/media/image-inspect.js";
@@ -45,6 +46,66 @@ function readFixtureDir(t: import("node:test").TestContext): string {
 }
 
 const options = { disablePresetAssistant: true, disableMemoryRuntime: true };
+
+test("DL-256 计划与尝试索引随包迁移，原稿与本机签审不能直接替迁入的候选稿验收", async t => {
+  const source = installation(), target = installation();
+  const app = createBackendApp(source, options);
+  t.after(async () => { await app.close(); removeInstallation(source); removeInstallation(target); });
+  const { roleId, defaultWindowId } = app.services.roles.createRole(roleInput);
+  await app.close();
+  const legacy = captureRoleTransfer(source, roleId);
+  Reflect.deleteProperty(legacy.tables, "task_plans");
+  Reflect.deleteProperty(legacy.tables, "task_step_attempts");
+  assert.equal(roleTransferTimelineFingerprint(legacy), legacy.timelineFingerprint);
+  const oldFile = path.join(source.appRoot, "v54.json");
+  writeRoleTransferPackage(oldFile, roleTransferWithAncestors(legacy, []));
+  assert.equal(readRoleTransferPackage(oldFile).timelineFingerprint, legacy.timelineFingerprint);
+
+  const storage = RoleStorage.openExisting(rolePaths(source.dataRoot, roleId));
+  const tasks: string[] = [];
+  try {
+    const { business } = storage;
+    for (const windowId of [defaultWindowId, null]) {
+      const { executionId } = business.createExecution({ roleId, windowId, triggerType: "user_message" });
+      const { taskId } = business.createTask({ roleId, goal: "审阅", initiatorExecutionId: executionId });
+      tasks.push(taskId);
+      business.linkExecutionTask({ roleId, taskId, executionId, relation: "initiates" });
+      createTaskPlan(business.db, taskId, { action: "plan", mode: "reviewed", steps: [
+        { key: "read", goal: "复核稿件", check: "review" },
+        { key: "check", goal: "核对回执", check: "result", tool: "sample", target: { authorization: ENV_KEY } },
+      ] });
+      startReview(business.db, taskId, executionId, "read", "review", "不得随包迁移的原稿", undefined);
+      finishReview(business.db, taskId, "read", "review", { decision: "pass", feedback: "本机通过" });
+      assert.equal(getTaskPlan(business.db, taskId)?.current?.key, "check");
+      business.pauseTask({ roleId, taskId, waitReason: "AWAITING_USER_INPUT", endReason: "等待补充" });
+      business.commitExecution({ roleId, executionId, stateVersionCommitted: 1 });
+    }
+  } finally { storage.close(); }
+  const pkg = captureRoleTransfer(source, roleId);
+  assert.equal(pkg.tables.task_plans.length, 2);
+  assert.equal(pkg.tables.task_step_attempts.length, 2);
+  assert.doesNotMatch(JSON.stringify(pkg), new RegExp("不得随包迁移的原稿|" + ENV_KEY));
+  const invalid = structuredClone(pkg);
+  invalid.tables.task_step_attempts[0]!.review_json = JSON.stringify({ decision: "pass", feedback: "伪造" });
+  invalid.timelineFingerprint = roleTransferTimelineFingerprint(invalid);
+  assert.throws(() => writeRoleTransferPackage(path.join(source.appRoot, "pass.json"), roleTransferWithAncestors(invalid, [])),
+    /ROLE_TRANSFER_COLUMNS_INVALID/);
+  const swapped = structuredClone(pkg);
+  swapped.tables.task_step_attempts[0]!.execution_id = swapped.tables.task_step_attempts[1]!.execution_id!;
+  swapped.tables.task_step_attempts[0]!.receipt_key = "stolen";
+  swapped.timelineFingerprint = roleTransferTimelineFingerprint(swapped);
+  assert.throws(() => writeRoleTransferPackage(path.join(source.appRoot, "swap.json"), roleTransferWithAncestors(swapped, [])),
+    /ROLE_TRANSFER_RELATION_INVALID/);
+  const paths = rolePaths(target.dataRoot, roleId);
+  stageRoleTransfer(paths, pkg, resolveRoleTransferBindings(target, pkg, {}));
+  const restored = RoleStorage.openExisting(paths);
+  try {
+    assert.equal(getTaskPlan(restored.business.db, tasks[0]!)?.current?.key, "read");
+    assert.equal(restored.business.getTask(roleId, tasks[0]!).waitReason, "AWAITING_USER_INPUT");
+    assert.equal(restored.business.getTask(roleId, tasks[1]!).waitReason, "ROLE_TRANSFER_INTERRUPTED");
+  } finally { restored.close(); }
+  assert.equal(captureRoleTransfer(target, roleId).timelineFingerprint, pkg.timelineFingerprint);
+});
 
 test("按服饰往返两张参考图，旧包无参考表仍保留原指纹", async (t) => {
   const source = installation();

@@ -3,6 +3,7 @@ import test from "node:test";
 import { AgentGraphRunner } from "../../src/application/conversation/agent-graph.js";
 import { rolePaths } from "../../src/bootstrap/config.js";
 import type { ConversationTool } from "../../src/domain/conversation.js";
+import { legacyMcpName, mcpToolName, uniqueToolMap } from "../../src/mcp/tool-catalog.js";
 import { AutonomyStore } from "../../src/storage/conversation/autonomy-store.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
 import { RoleStorage } from "../../src/storage/core/role-storage.js";
@@ -21,6 +22,60 @@ function setup() {
   storage.business.linkExecutionTask({ roleId: fixture.roleId, executionId: execution.executionId, taskId: task.taskId, relation: "initiates" });
   return { fixture, storage, store, autonomy, execution, task, async close() { storage.close(); await fixture.close(); } };
 }
+
+test("恢复 MCP 检查点时区分同名长前缀、资源换序和改名，旧名有歧义时只取历史回执", async () => {
+  const f = setup();
+  const { roleId, windowId } = f.fixture;
+  const { executionId } = f.execution;
+  const { taskId } = f.task;
+  const original = "long".repeat(15);
+  const alias = legacyMcpName("甲服务", 0, original + "a");
+  const sent: string[] = [];
+  const make = (id: string, name: string, old: string): ConversationTool => ({
+    name: mcpToolName(id, name), source: "mcp", description: "已改名" + id,
+    inputSchema: { type: "object" }, legacyMcpName: old,
+    async execute(_, ctx) {
+      ctx.onDispatch?.();
+      sent.push(id);
+      return { status: "success", adaptedResult: id };
+    },
+  });
+  try {
+    assert.equal(alias, legacyMcpName("乙服务", 0, original + "b"));
+    const one = make("one", original + "a", alias);
+    const two = make("two", original + "a", alias);
+    const other = make("two", original + "b", legacyMcpName("safe", 1, original + "b"));
+    assert.equal(new Set([one.name, two.name, other.name]).size, 3);
+    assert.throws(() => uniqueToolMap([one, one]), { code: "TOOL_NAME_CONFLICT" });
+    const originalCall = f.storage.business.beginToolCall({
+      roleId, executionId, taskId, stepKey: executionId + ":round-1:call-0", toolName: alias, args: {},
+    }).toolCall;
+    f.storage.business.saveToolResult({ roleId, toolCallId: originalCall.toolCallId, status: "success", adaptedResult: "saved", now: dispatchedAt });
+    const pendingCalls = [alias, alias, other.legacyMcpName!, one.name].map((name, index) => ({
+      wireCallId: "wire-" + index, name, arguments: {}, ...(index === 3 && { mcpIdentity: "resource-v1" as const }),
+    }));
+    f.storage.checkpoint.saveCheckpoint(1, "tools", {
+      executionId, roleId, windowId, taskId, round: 1, text: "", pendingCalls, rounds: [], lastRoundEchoOnly: false,
+      messages: [{ role: "assistant", content: "", toolCalls: pendingCalls.map(call => ({
+        name: call.name, callId: call.wireCallId, arguments: {},
+      })) }],
+      taskAction: null, statePatch: {}, modelCallId: null, wireMapping: {}, stopKind: null, successfulToolCalls: 0, progressNotes: 0,
+    }, dispatchedAt);
+    const model = new ScriptedChatModel([[{ type: "text_delta", text: "已核查" }, { type: "completed", stopReason: "stop" }]]);
+    const runner = new AgentGraphRunner({
+      store: f.store, roleStore: f.storage.business,
+      resolveModel: () => ({ model, resourceId: "sample", modelName: "sample", protocol: "openai-chat" }),
+      tools: [two, other, one], systemPrompt: () => "恢复测试", signal: new AbortController().signal,
+      checkRunning: () => {}, emitDelta: () => {}, ensureTask: () => taskId,
+      now: () => new Date(restartedAt), purpose: "autonomous", meter: null,
+    }, f.storage.checkpoint);
+    const resumed = await runner.run({ executionId, roleId, windowId, taskId, resume: true, messages: [] });
+    const calls = resumed.rounds[0]!.toolCalls;
+    assert.equal(calls[0]!.result.adaptedResult, "saved");
+    assert.equal(calls[1]!.result.diagnosticCode, "MCP_TOOL_IDENTITY_UNVERIFIED");
+    assert.deepEqual(sent, ["two", "one"]);
+  } finally { await f.close(); }
+});
 
 for (const mode of ["saved", "unfinished", "threw"] as const) {
   test(mode === "unfinished" ? "an interrupted internal operation remains unknown without repeating its effect or point" : mode === "threw" ? "an internal error after a side effect stays unknown and is not repeated" : "a saved internal result is reused without a second diary or point", async () => {

@@ -55,13 +55,17 @@ export async function manageSettings(input: AdminToolServices, args: unknown, si
       if (role() === input.builtinRoleId) throw new AppError(409, "SELF_MODIFICATION_VIA_SETTINGS_ONLY", "主角色预设请在设置页操作");
       input.roles.saveRoleDialoguePreset(role(), updateRoleDialoguePresetSchema.required({ expectedVersion: true }).parse(config));
       return input.roles.getRoleDialoguePreset(role());
-    case "model_list": return input.modelServices.listModelsForResource(resource(), { signal });
+    case "model_list": {
+      const catalog = await input.modelServices.listModelsForResource(resource(), { signal });
+      // 部分提供方直接返回本地预置，列出模型不能作为生成请求已连通的证据。
+      return { ...catalog, resourceId, modelCount: catalog.models.length, source: catalog.source ?? "remote" };
+    }
     case "mcp_probe": {
       const saved = input.resources.get(resource());
       if (saved.kind !== "mcp" || !saved.enabled || isManagedPiResource(saved))
         throw new AppError(409, "MCP_UNAVAILABLE", "请选择启用的普通 MCP");
       const probe = await probeMcp(mcpConfigSchema.parse(saved.config));
-      return { tools: probe.tools.map(t => t.name) };
+      return { ok: true, resourceId, toolCount: probe.tools.length, tools: probe.tools.map(t => t.name) };
     }
     case "skill_discover": return input.resources.discoverSkills(z.string().min(1).parse(config?.sourcePath));
     case "skill_import":
@@ -74,8 +78,25 @@ export async function manageSettings(input: AdminToolServices, args: unknown, si
       voice().saveVoice(role(), body);
       return voice().getVoice(role());
     }
-    case "voice_probe": return voice().probe(role(), { serviceId: resource() }, signal);
-    case "image_probe": return required(input.sceneImageSettings, "生图服务").probe(role(), { serviceId: resource() });
+    case "voice_probe": {
+      const { probe } = await voice().probe(role(), { serviceId: resource() }, signal);
+      return {
+        resourceId, probe, ready: probe.ready, ok: probe.ready,
+        ...(!probe.ready && { error: { code: "VOICE_SERVICE_NOT_READY", message: "语音服务可连接，模型尚未就绪" } }),
+      };
+    }
+    case "image_probe": {
+      const result = await required(input.sceneImageSettings, "生图服务").probe(role(), { serviceId: resource() });
+      const { reachable, workflowReady } = result.probe;
+      const ok = reachable && workflowReady;
+      return {
+        ...result, resourceId, reachable, workflowReady, ok,
+        ...(!ok && { error: {
+          code: reachable ? "IMAGE_WORKFLOW_NOT_READY" : "IMAGE_SERVICE_UNAVAILABLE",
+          message: reachable ? "生图服务可连接，当前工作流缺少必要节点" : "生图服务无法连接",
+        } }),
+      };
+    }
   }
 }
 

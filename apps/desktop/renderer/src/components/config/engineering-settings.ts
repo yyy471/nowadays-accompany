@@ -5,16 +5,42 @@ export type EngineeringMember = {
 };
 type MemberState = 'ready' | 'disabled' | 'invalid' | 'maintenance' | 'cooldown';
 export type MemberSummary = EngineeringMember & { resourceName: string | null; state: MemberState; retryAfterSeconds: number | null };
+export type EngineeringSource = Pick<EngineeringMember, 'resourceId' | 'modelName'>;
+export type ExecutorProbe = { installed: boolean; version: string | null; reason?: string };
+export type EngineeringExecutor = ExecutorProbe & {
+  id: string; displayName: string; driver: 'sdk' | 'cli'; enabled: boolean;
+  modelProtocols: string[]; allowedMembers: EngineeringSource[] | null; hasCustomPath: boolean;
+  compatibleMembers?: EngineeringSource[];
+  readiness: EngineeringSettings['readiness']; compatibleCount: number; retryAfterSeconds: number | null;
+};
+export type ExecutorPatch = Pick<EngineeringExecutor, 'id'> & Partial<Pick<EngineeringExecutor, 'enabled' | 'allowedMembers'>> &
+  { executablePath?: string | null };
 export type EngineeringSettings = {
   enabled: boolean;
   allowShell: boolean;
   mode: 'priority' | 'round_robin';
   members: MemberSummary[];
-  readiness: 'disabled' | 'unbound' | 'empty' | 'exhausted' | 'ready';
+  readiness: 'disabled' | 'unbound' | 'empty' | 'exhausted' | 'ready' | 'unavailable';
+  defaultExecutorId?: string;
+  executors?: EngineeringExecutor[];
 };
 
 export function isOrdinaryResource(item: { kind: string; adminSeatOnly?: boolean; config: Record<string, unknown> }) {
   return !(item.kind === 'mcp' && (item.adminSeatOnly || item.config.command === 'nowadays-pi'));
+}
+
+export function sourceIncluded(sources: EngineeringSource[], member: EngineeringSource) {
+  return sources.some(item => item.resourceId === member.resourceId && item.modelName === member.modelName);
+}
+
+export function executorSources(members: EngineeringSource[], permitted: EngineeringSource[]) {
+  return members.filter(member => sourceIncluded(permitted, member)).map(({ resourceId, modelName }) => ({ resourceId, modelName }));
+}
+
+export function probeMessage(probe: ExecutorProbe) {
+  if (probe.reason === 'ENGINEERING_CLI_VERSION_UNKNOWN') return '无法读取版本，请检查程序位置和运行权限';
+  if (!probe.installed) return '未找到本机程序，请安装或指定位置';
+  return probe.version ? '版本 ' + probe.version : '已找到本机程序';
 }
 
 export function memberInputs(members: EngineeringMember[]): EngineeringMember[] {

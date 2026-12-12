@@ -1,0 +1,17 @@
+{
+  "id": "codex",
+  "displayName": "Codex CLI",
+  "driver": "cli",
+  "modelProtocols": [
+    "openai-responses"
+  ],
+  "command": "codex",
+  "nativeResume": true,
+  "entry": "index.mjs",
+  "npmPackage": "@openai/codex",
+  "windowsBins": [
+    "node_modules/@openai/codex-win32-{arch}/vendor/{target}/bin/codex.exe",
+    "node_modules/@openai/codex-win32-{arch}/vendor/{target}/codex/codex.exe",
+    "vendor/{target}/bin/codex.exe"
+  ]
+}

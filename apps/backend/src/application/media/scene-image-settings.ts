@@ -275,6 +275,25 @@ export class SceneImageSettingsService {
     };
   }
 
+  /** 角色工具与设置页都只覆盖显式传入的字段，首次创建时再应用默认值。 */
+  patch(roleId: string, changes: Record<string, unknown>, baseOutfitPrompts?: Record<string, string>): SceneImageSettingsView {
+    if (!Object.keys(changes).length) throw new AppError(400, "INVALID_REQUEST", "请提供要修改的过场图设置");
+    const input = this.mergeSettings(this.read(roleId), changes);
+    return this.save(roleId, input, changes.outfitPrompts === undefined ? undefined : baseOutfitPrompts);
+  }
+
+  private mergeSettings(saved: SceneImageSettingsRecord | null, changes: Record<string, unknown>): SceneImageSettingsInput {
+    const { roleId: _role, updatedAt: _time, ...fields } = saved ?? {};
+    const parsed = sceneImageSettingsSchema.safeParse({ ...fields, ...changes });
+    if (!parsed.success) {
+      throw new AppError(400, "INVALID_REQUEST", "生图配置参数不正确", {
+        issues: parsed.error.issues.map(issue => ({ path: issue.path.map(String).join("."), message: issue.message })),
+      });
+    }
+    return parsed.data;
+  }
+
+  /** 内部完整配置替换。 */
   save(roleId: string, input: SceneImageSettingsInput, baseOutfitPrompts?: Record<string, string>): SceneImageSettingsView {
     this.roleAccess.requireReady(roleId);
     const existingServiceId = this.read(roleId)?.serviceId;
@@ -288,17 +307,7 @@ export class SceneImageSettingsService {
     if (!service.enabled && existingServiceId !== input.serviceId) {
       throw new ImageServiceDisabledError(input.serviceId);
     }
-    if (input.modelType === "img2img" && !input.workflow) {
-      throw new AppError(400, "SCENE_REFERENCE_WORKFLOW_REQUIRED", "图生图需要导入带 LoadImage 的 ComfyUI API 工作流");
-    }
-    if (input.workflow !== null) {
-      // 自定义工作流在保存时就校验形状，别等生成时才失败。
-      const graph = validateComfyWorkflow(input.workflow, input.outputNodeId);
-      if (input.modelType === "img2img") {
-        const ref = referenceWorkflow(graph, input.outputNodeId);
-        backgroundBranch(graph, ref.output);
-      }
-    }
+    this.validateWorkflow(input);
     this.roleAccess.withStore(roleId, (storage) =>
       new SceneImageSettingsStore(storage.business.db, roleId).save(
         input,
@@ -308,6 +317,19 @@ export class SceneImageSettingsService {
     );
     this.mediaMaintenance?.syncBinding(roleId, "image", input.serviceId);
     return this.get(roleId);
+  }
+
+  private validateWorkflow(input: SceneImageSettingsInput) {
+    if (input.modelType === "img2img" && !input.workflow) {
+      throw new AppError(400, "SCENE_REFERENCE_WORKFLOW_REQUIRED", "图生图需要导入带 LoadImage 的 ComfyUI API 工作流");
+    }
+    if (input.workflow !== null) {
+      const graph = validateComfyWorkflow(input.workflow, input.outputNodeId);
+      if (input.modelType === "img2img") {
+        const ref = referenceWorkflow(graph, input.outputNodeId);
+        backgroundBranch(graph, ref.output);
+      }
+    }
   }
 
   /**
@@ -688,54 +710,12 @@ export class SceneImageSettingsService {
     if (effectiveServiceId === undefined) {
       throw new SceneImageNotConfiguredError("还没有选择生图服务，无法测试生图");
     }
-    const savedFields =
-      saved === null
-        ? undefined
-        : {
-            serviceId: saved.serviceId,
-            modelType: saved.modelType,
-            autoGenerateEnabled: saved.autoGenerateEnabled,
-            autoCooldownMinutes: saved.autoCooldownMinutes,
-            modelPath: saved.modelPath,
-            basePrompt: saved.basePrompt,
-            negativePrompt: saved.negativePrompt,
-            outfitPrompts: saved.outfitPrompts,
-            width: saved.width,
-            height: saved.height,
-            steps: saved.steps,
-            cfg: saved.cfg,
-            sampler: saved.sampler,
-            scheduler: saved.scheduler,
-            seed: saved.seed,
-            workflow: saved.workflow,
-            outputNodeId: saved.outputNodeId,
-          };
-    const parsed = sceneImageSettingsSchema.safeParse({
-      modelType: "text2img",
-      ...savedFields,
-      ...draft,
-      serviceId: effectiveServiceId,
+    const parsed = this.mergeSettings(saved, {
+      modelType: saved?.modelType ?? "text2img", ...draft, serviceId: effectiveServiceId,
     });
-    if (!parsed.success) {
-      throw new AppError(400, "INVALID_REQUEST", "生图配置参数不正确", {
-        issues: parsed.error.issues.map((issue) => ({
-          path: issue.path.map(String).join("."),
-          message: issue.message,
-        })),
-      });
-    }
-    if (parsed.data.modelType === "img2img" && parsed.data.workflow === null) {
-      throw new AppError(400, "SCENE_REFERENCE_WORKFLOW_REQUIRED", "图生图需要导入带 LoadImage 的 ComfyUI API 工作流");
-    }
-    if (parsed.data.workflow !== null) {
-      const graph = validateComfyWorkflow(parsed.data.workflow, parsed.data.outputNodeId);
-      if (parsed.data.modelType === "img2img") {
-        const ref = referenceWorkflow(graph, parsed.data.outputNodeId);
-        backgroundBranch(graph, ref.output);
-      }
-    }
+    this.validateWorkflow(parsed);
     const settings: SceneImageSettingsRecord = {
-      ...parsed.data,
+      ...parsed,
       roleId,
       updatedAt: this.now().toISOString(),
     };

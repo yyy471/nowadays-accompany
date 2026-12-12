@@ -4,6 +4,9 @@ import { engineeringAddErrors, isOrdinaryResource, memberInputs, memberStatus, m
 import { mergeBindingDrafts } from '../src/components/model/binding-merge.ts';
 import { createServer } from 'vite';
 import { after } from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { executorSources, probeMessage } from '../src/components/config/engineering-settings.ts';
 
 const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' });
 after(() => vite.close());
@@ -11,6 +14,41 @@ const { ShellSetting } = await vite.ssrLoadModule('/src/components/config/ShellS
 
 const first: MemberSummary = { resourceId: 'a', modelName: 'shared', enabled: true, resourceName: '源 A', state: 'cooldown', retryAfterSeconds: 180 };
 const second: MemberSummary = { ...first, resourceId: 'b', enabled: false, state: 'disabled', retryAfterSeconds: null };
+
+test('执行器授权按服务和型号匹配，只提交池中仍存在的成员', () => {
+  assert.deepEqual(executorSources([first, second], [second]), [{ resourceId: 'b', modelName: 'shared' }]);
+  assert.deepEqual(executorSources([first], [second]), []);
+  assert.deepEqual(executorSources([first, second], []), []);
+  assert.match(probeMessage({ installed: true, version: '1.2.3' }), /1\.2\.3/);
+  assert.match(probeMessage({ installed: false, version: null, reason: 'ENGINEERING_CLI_VERSION_UNKNOWN' }), /无法读取版本/);
+});
+
+test('工程执行器控件使用服务清单，新产品、停用与旧设置共存', async () => {
+  const { EngineeringExecutors } = await vite.ssrLoadModule('/src/components/config/EngineeringExecutors.tsx');
+  const render = (settings: object) => renderToStaticMarkup(createElement(EngineeringExecutors, {
+    settings, blocked: false, save: async () => true,
+  }));
+  assert.equal(render({ members: [] }), '');
+  const markup = render({ enabled: false, members: [first, { ...second, resourceName: '源 B' }], defaultExecutorId: 'fixture', executors: [{
+    id: 'fixture', displayName: '第四个产品', driver: 'cli', modelProtocols: ['fixture-protocol'], installed: false,
+    enabled: true, allowedMembers: [second], hasCustomPath: true, compatibleCount: 1, readiness: 'disabled',
+  }] });
+  assert.match(markup, /第四个产品/);
+  assert.match(markup, /aria-label="启用 第四个产品"/);
+  assert.match(markup, /fixture-protocol/);
+  assert.match(markup, /工程已关闭/);
+  assert.match(markup, /检测版本/);
+  assert.match(markup, /恢复自动查找/);
+  assert.match(markup, /源 B · shared/);
+  const renderPool = (compatibleMembers: EngineeringMember[]) => render({ enabled: true, members: [first, { ...second, resourceName: '源 B' }],
+    executors: [{ id: 'codex', displayName: 'Codex CLI', driver: 'cli', modelProtocols: ['openai-responses'],
+      enabled: true, allowedMembers: [], compatibleMembers, compatibleCount: 0, readiness: 'empty' }] });
+  assert.match(renderPool([first]), /源 A · shared/);
+  assert.doesNotMatch(renderPool([first]), /源 B · shared/);
+  assert.match(renderPool([]), /请检查协议和模型参数上限/);
+  assert.match(markup, /DeepSeek 官方 Chat 服务可共用同一成员/);
+  assert.match(markup, /CLI 不沿用池中的思考等级/);
+});
 
 test('工程排序保留独立服务和启停状态，提交字段只包含有序成员', () => {
   const members = [first, second];
@@ -107,6 +145,7 @@ test('工程 Shell 默认关闭，说明风险并仅提交修改字段', () => {
   assert.equal(toggle.props.label, '允许后台工程使用完整本机 Shell（高风险）');
   assert.match(String(toggle.props.title), /Pi/);
   assert.match(caption.props.children, /草稿目录.*draft_test/);
+  assert.match(caption.props.children, /外部 CLI 不开放原生 Shell/);
   assert.match(caption.props.children, /当前账户权限.*访问个人文件、修改文件与运行系统命令/);
   assert.match(caption.props.children, /仅影响新工程/);
   assert.doesNotMatch(caption.props.children, /Pi/);

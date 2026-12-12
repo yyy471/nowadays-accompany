@@ -81,6 +81,9 @@ export interface ModelMessageSource {
   /** 当前内部查证的世界书引用版本，不随厂商请求正文送出。 */
   dialogueRecallRevision?: number;
   messageId?: string;
+  /** 房间消息保留独立来源，不能用作直接窗口的历史查询编号。 */
+  roomTurnId?: string;
+  replyTarget?: boolean;
   /** 原消息发送时间。跨日时用于本次出站投影，原文及回查引用保持独立。 */
   sentAt?: string;
   toolCallId?: string;

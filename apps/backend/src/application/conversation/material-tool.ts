@@ -139,7 +139,10 @@ async function runEdit(input: LoadAgentToolsInput, args: z.infer<typeof edit>, c
     if (review && !review.pass) throw new AppError(409, "MATERIAL_REVIEW_REQUIRED",
       "审稿未通过，请按意见局部精修，重新检查后才能发行", { id, revision, review });
     const mode = args.action === "build" ? "build" : "check";
-    const work = use(store => store.compile(id, revision, mode));
+    const work = mode === "build"
+      ? await input.roleAccess.withStoreAsync(input.roleId, storage =>
+        new MaterialStore(storage.business.db, original).publish(id, revision, () => ctx.checkDispatch?.()))
+      : use(store => store.compile(id, revision, "check"));
     return { id, revision, manifest: work.manifest, published: mode === "build", review,
       files: [...work.files.keys()], warnings: work.warnings.slice(0, 12) };
   }
@@ -269,9 +272,27 @@ async function runImport(input: LoadAgentToolsInput, args: z.infer<typeof apply>
   }
 }
 
+// 仅使用本地审稿流程的实际结论。read 中的进度摘要不能作为通过凭据。
+function verification(value: unknown) {
+  const result = value as { id?: unknown; review?: { step?: string; pass?: boolean } } | undefined;
+  const report = result?.review;
+  if (typeof result?.id !== "string" || typeof report?.pass !== "boolean") return {};
+  const level = report.step === "outline" ? 1 : report.step === "stage" ? 2 : 3;
+  return { verification: { subject: "作品 " + result.id, level, passed: report.pass } };
+}
+
 export function materialTool(input: LoadAgentToolsInput, admin = false): ConversationTool {
   return {
     name: admin ? "app_material" : "material", source: admin ? "admin" : "skill",
+    ...(!admin && { isolatedRounds: "authoring" as const }),
+    delivers: args => !admin && args.action === "deliver",
+    requiresTask: args => admin ? args.action === "confirm" || args.action === "preview"
+      : ["plan", "write", "replace", "revise", "review", "check", "build", "deliver"].includes(String(args.action)),
+    // 反复读取同一份审稿回执不应绕过无进展暂停。
+    countsAsProgress: args => admin ? args.action === "confirm"
+      : ["plan", "write", "replace", "revise", "deliver"].includes(String(args.action)),
+    checkKinds: args => ["list", "read", "status"].includes(String(args.action)) ? ["readback", "result"] :
+      ["review", "check"].includes(String(args.action)) ? ["probe", "result"] : ["result"],
     description: admin ? "按作品 id 和稿次 revision 预检已发行材料。默认新建，targetRoleId 指定已有目标。scope 可选 books、card、append 或 revise，后两者按 stageIds 和原设定 expectedRevision 处理。用户确认预览后用同一 previewId 确认。结果不明先用 status 核查。" :
       "按官方 Skill 制作。list 列作品，plan 传 project.json 字符串 content、已确认方向 brief（新作 revision=0）。read 读计划或 file 原文，write 写一个单元，replace 按唯一 find 替换，revise 对一个 file 的多段原文提交 edits（first、last 为从1开始的行号，content 为整行新文）。卡片保存后自动独立审稿。review.pass=false 时根据意见精修，不要跳过。review 续审，check 复核整卡并试演，build 通过后发行，deliver 暂存附件。写入和交付须用最新 revision。",
     inputSchema: z.toJSONSchema(admin ? apply : edit),
@@ -280,12 +301,13 @@ export function materialTool(input: LoadAgentToolsInput, admin = false): Convers
         if (ctx.roleId !== input.roleId) throw new AppError(403, "MATERIAL_SCOPE", "作品归属不符");
         ctx.checkDispatch?.();
         const result = admin ? await runImport(input, apply.parse(args), ctx) : await runEdit(input, edit.parse(args), ctx);
-        return { status: "success", adaptedResult: result };
+        return { status: "success", adaptedResult: result, ...(!admin && verification(result)) };
       } catch (err) {
         if (err instanceof AutonomyBudgetExhaustedError || err instanceof TaskEndedError ||
             err instanceof ExecutionSupersededError || err instanceof RoleStopRequestedError || ctx.signal.aborted) throw err;
         const code = err instanceof AppError ? err.code : "MATERIAL_INVALID";
-        return { status: code === "MATERIAL_VERIFY_PENDING" ? "unknown" : "failed", diagnosticCode: code, adaptedResult: {
+        return { ...(!admin && err instanceof AppError && code === "MATERIAL_REVIEW_REQUIRED" && verification(err.details)),
+          status: code === "MATERIAL_VERIFY_PENDING" ? "unknown" : "failed", diagnosticCode: code, adaptedResult: {
           code, message: err instanceof Error ? err.message : "未能处理作品", ...(err instanceof AppError && { details: err.details }) } };
       }
     },

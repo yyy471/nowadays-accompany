@@ -86,6 +86,7 @@ test("app and role stores initialize, persist and reopen", async () => {
       "app_meta",
       "builtin_resource_seeds",
       "dialogue_presets",
+      "engineering_executors",
       "engineering_settings",
       "group_rooms",
       "image_services",
@@ -139,6 +140,35 @@ test("app and role stores initialize, persist and reopen", async () => {
     await app?.close();
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("V20 升级保留工程池与旧 Pi 账本，CLI 默认无授权", t => {
+  const root = tempRoot();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, "app.sqlite");
+  const old = new AppStore(file);
+  try {
+    old.db.exec(`DROP TABLE engineering_executors;
+      ALTER TABLE engineering_settings DROP COLUMN default_executor_id;
+      ALTER TABLE engineering_settings DROP COLUMN revision;
+      UPDATE engineering_settings SET mode='round_robin', allow_shell=1, members_json='[{"modelName":"A","maxTokens":4096}]';
+      ALTER TABLE token_usage_records DROP COLUMN executor_id;
+      ALTER TABLE token_usage_records DROP COLUMN task_id;
+      ALTER TABLE token_usage_records DROP COLUMN job_id;
+      INSERT INTO token_usage_records (source_call_id,local_date,occurred_at,protocol,model_name,category,status,usage_reported,input_tokens)
+        VALUES ('pi:old','2026-12-01','2026-12-01','openai-chat','A','dialogue','succeeded',1,42);
+      PRAGMA user_version = 20;`);
+  } finally { old.close(); }
+  const store = new AppStore(file);
+  try {
+    assert.equal(store.schemaVersion, APP_SCHEMA_VERSION);
+    assert.deepEqual(store.db.prepare("SELECT * FROM engineering_settings").get(), { id: 1, default_executor_id: "pi",
+      revision: 0, allow_shell: 1, mode: "round_robin", members_json: '[{"modelName":"A","maxTokens":4096}]' });
+    assert.deepEqual(store.db.prepare("SELECT id,enabled,allowed_members_json FROM engineering_executors ORDER BY id").raw().all(),
+      [["claude", 0, "[]"], ["codex", 0, "[]"], ["pi", 1, null]]);
+    assert.deepEqual(store.db.prepare("SELECT source_call_id,input_tokens,executor_id,job_id,task_id FROM token_usage_records").raw().all(),
+      [["pi:old", 42, null, null, null]]);
+  } finally { store.close(); }
 });
 
 test("V1 execution database keeps legacy rows and only V2 node checkpoints can resume", () => {

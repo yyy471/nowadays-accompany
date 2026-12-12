@@ -36,7 +36,7 @@ export interface FeedDialogueAction {
 
 export type ResolveRoleName = (roleId: string) => string | null;
 
-const IGNORED_RECORDED_TOOLS = ["pi_task_status", "pi_task_result", "wardrobe_list"] as const;
+const IGNORED_RECORDED_TOOLS = ["pi_task_status", "pi_task_result", "engineering_task_status", "engineering_task_result", "wardrobe_list"] as const;
 
 const VISIBLE_INTERNAL_NON_SCHEDULE_TOOLS = [
   "diary_write",
@@ -610,7 +610,7 @@ function projectToolCallRow(
     };
   }
 
-  if (name === "pi_task_start") {
+  if (name === "pi_task_start" || name === "engineering_task_start" || name === "engineering_task_continue") {
     const extId = stringVal(args?.extId) ?? "扩展";
     return {
       kind: "engineering",
@@ -623,7 +623,7 @@ function projectToolCallRow(
     };
   }
 
-  if (name === "pi_task_cancel") {
+  if (name === "pi_task_cancel" || name === "engineering_task_cancel") {
     return {
       kind: "engineering",
       status,

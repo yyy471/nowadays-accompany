@@ -350,6 +350,40 @@ function submit(fixture: Fixture, content: string): void {
   });
 }
 
+test("MCP 同名工具按资源派发，两个中文服务各收到自己的调用", { timeout: 30_000 }, async () => {
+  const model = new ScriptedChatModel([
+    request => {
+      const calls = ["乙服务", "甲服务"].map(identity => {
+        const tool = request.tools.find(item => item.name.endsWith("_echo") && item.description.includes(identity));
+        assert.ok(tool);
+        return { type: "tool_call" as const, callId: "echo-" + identity, name: tool.name, arguments: {} };
+      });
+      return [...calls, { type: "completed", stopReason: "tool_calls" }];
+    },
+    [{ type: "text_delta", text: "两个服务都已回执。" }, { type: "completed", stopReason: "stop" }],
+  ]);
+  const fixture = createFixtureWithModel(model);
+  const journal = path.join(fixture.root, "echo.log");
+  try {
+    for (const name of ["甲服务", "乙服务"]) {
+      const mcp = fixture.app.services.resources.create({ kind: "mcp", name, config: {
+        command: process.execPath,
+        args: [path.resolve("tests/fixtures/pi-shared-mcp.mjs"), name, journal],
+        env: {},
+      } });
+      addBinding(fixture, "mcp", mcp.resourceId);
+    }
+    submit(fixture, "请依次问乙和甲。");
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+    assert.deepEqual(fs.readFileSync(journal, "utf8").trim().split("\n"), ["乙服务", "甲服务"]);
+    const names = model.requests[0]!.tools.filter(tool => tool.name.endsWith("_echo")).map(tool => tool.name);
+    assert.equal(new Set(names).size, 2);
+    assert.ok(names.every(name => /^[a-zA-Z0-9_-]{1,64}$/.test(name)));
+  } finally {
+    await fixture.close();
+  }
+});
+
 class NewReplyWhileToolRunsModel implements ModelPort {
   readonly requests: ModelRequest[] = [];
 

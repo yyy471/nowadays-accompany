@@ -59,7 +59,7 @@
 .engineering-row + .engineering-row { border-top: 1px solid var(--nd-semantic-color-line-decorative); }
 .engineering-row strong, .engineering-row small { display: block; }
 .engineering-row strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.engineering-row small { font-variant-numeric: tabular-nums; }
+.engineering-row small { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .engineering-row [role="alert"] { grid-column: 1 / -1; color: var(--nd-semantic-color-danger); overflow-wrap: anywhere; }
 @media (max-width: 760px) {
   .engineering-capsule .btn.engineering-summary { display: flex; justify-content: start; flex: 0 0 38px; min-height: 38px; padding-block: 0; }

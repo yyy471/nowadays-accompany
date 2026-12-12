@@ -89,7 +89,8 @@ for (const mode of ["pi_task_cancel", "role_stop", "task_cancel", "task_finish"]
     const model = new ScriptedChatModel([
       [{ type: "text_delta", text: "先等待用户。" }, { type: "completed", stopReason: "stop" }],
       [{ type: "tool_call", callId: "start", name: "pi_task_start", arguments: { extId: "cancel", prompt: "等待离线端点" } }, { type: "completed", stopReason: "stop" }],
-      ...(mode === "task_finish" ? [[{ type: "tool_call" as const, callId: "finish", name: "task_control", arguments: { action: "finish", status: "completed", endReason: "委派后结束父任务" } }, { type: "completed" as const, stopReason: "stop" }]] : []),
+      // DL-256：运行中的工程不能让父任务报成功。保留主动判失败后终止租约的测试。
+      ...(mode === "task_finish" ? [[{ type: "tool_call" as const, callId: "finish", name: "task_control", arguments: { action: "finish", status: "failed", endReason: "缺少必要材料，结束父任务" } }, { type: "completed" as const, stopReason: "stop" }]] : []),
       [{ type: "text_delta", text: "后台已开始。" }, { type: "completed", stopReason: "stop" }],
       ...(mode === "pi_task_cancel" ? [() => [{ type: "tool_call" as const, callId: "cancel", name: "pi_task_cancel", arguments: { jobId } }, { type: "completed" as const, stopReason: "stop" }]] : []),
       [{ type: "text_delta", text: "已取消。" }, { type: "completed", stopReason: "stop" }],
@@ -106,7 +107,7 @@ for (const mode of ["pi_task_cancel", "role_stop", "task_cancel", "task_finish"]
       const roleId = app.appStore.getRoleIndexByBuiltinKey("xiacheng")!.roleId;
       const windowId = app.services.roles.getRole(roleId).defaultWindowId;
       const port = await listen(app.server, 0, "127.0.0.1");
-      const issued = t.mock.method(app.services.modelProxy, "issue");
+      const issued = t.mock.method(app.services.modelProxy, "issueJob");
       app.services.activity.requestStop(roleId);
       const resource = app.services.resources.create({ name: "模型", kind: "model", config: { protocol: "openai-chat", baseUrl: "http://127.0.0.1:" + target } });
       seedEngineeringPool(app, resource.resourceId, "test");
@@ -134,7 +135,7 @@ for (const mode of ["pi_task_cancel", "role_stop", "task_cancel", "task_finish"]
       const before = model.requests.length;
       const url = `http://127.0.0.1:${port}/v1/internal/tool-proxy/`;
       const post = (route: string, body: object) => fetch(url + route, { method:"POST",
-        headers:{authorization:"Bearer " + issued.mock.calls[0]!.result, "content-type":"application/json"}, body:JSON.stringify(body) });
+        headers:{authorization:"Bearer " + issued.mock.calls[0]!.result!.toolLease, "content-type":"application/json"}, body:JSON.stringify(body) });
       let pending: Promise<Response> | undefined;
       if (mode !== "task_finish") {
         const { tools } = await (await post("list", {})).json() as { tools: { name: string }[] };
@@ -149,7 +150,8 @@ for (const mode of ["pi_task_cancel", "role_stop", "task_cancel", "task_finish"]
         await Promise.race([connected.promise, delay(10000, undefined, { ref:false }).then(() => { throw Error("MCP_CONNECT_TIMEOUT"); })]);
       }
       if (mode === "task_finish") {
-        assert.equal(parent.status,"completed");
+        assert.equal(parent.status,"failed");
+        assert.equal(parent.endReason,"缺少必要材料，结束父任务");
         await app.services.pi.cancel(jobId);
       } else if (mode === "role_stop") app.services.activity.requestStop(roleId);
       else if (mode === "pi_task_cancel") await send("取消工程");
@@ -168,7 +170,7 @@ for (const mode of ["pi_task_cancel", "role_stop", "task_cancel", "task_finish"]
       }
       release.resolve();
       const denied = await fetch("http://127.0.0.1:" + port + "/v1/internal/model-proxy/chat/completions", {
-        method: "POST", headers: { authorization: "Bearer " + issued.mock.calls[0]!.result } });
+        method: "POST", headers: { authorization: "Bearer " + issued.mock.calls[0]!.result!.lease } });
       assert.equal(denied.status, 403);
       assert.match(await denied.text(), /PI_LEASE_REVOKED/);
       assert.equal(count, 1);

@@ -6,6 +6,8 @@ import { engineeringAddErrors, memberInputs, memberStatus, moveMember, type Engi
 import { FORM_INVALID_HINT } from './MediaSheet';
 import { ARIA, T8, T29 } from './config-texts';
 import { ShellSetting } from './ShellSetting';
+import { EngineeringExecutors } from './EngineeringExecutors';
+import type { ExecutorPatch } from './engineering-settings';
 import { ServiceSheet } from './ServiceParts';
 import { useSheet } from './sheet/sheet-context';
 import { useWrite } from './write-runner';
@@ -15,13 +17,15 @@ const endpoint = '/v1/engineering/settings';
 const addSheet = 'engineering:add';
 const readinessLabels = {
   ready: '已就绪', disabled: '工程已关闭', unbound: '主角色尚未启用工程席位，重新打开工程可启用席位', empty: '工程池没有可用成员', exhausted: '成员正在维护或冷却',
+  unavailable: '默认执行器不可用，请检查程序位置或更换默认执行器',
 };
 // 界面只给中文短句；未绑定席位的内部状态名保留在 title 供排查。
 const readinessTitles: Partial<Record<EngineeringSettings['readiness'], string>> = {
   unbound: 'unbound：主角色尚未启用工程席位，重新打开工程可启用席位',
 };
 type ModelOption = { resourceId: string; name: string; config: Record<string, unknown> };
-type Patch = Partial<Pick<EngineeringSettings, 'enabled' | 'mode' | 'allowShell'>> & { members?: EngineeringMember[] };
+type Patch = Partial<Pick<EngineeringSettings, 'enabled' | 'mode' | 'allowShell' | 'defaultExecutorId'>> &
+  { members?: EngineeringMember[]; executors?: ExecutorPatch[] };
 
 export function EngineeringSection({ models, catalogError, catalogReady, onAddService }: {
   models: ModelOption[]; catalogError: string; catalogReady: boolean; onAddService: () => void;
@@ -84,7 +88,7 @@ export function EngineeringSection({ models, catalogError, catalogReady, onAddSe
 
   const save = async (patch: Patch, receipt: string) => {
     const finish = write.beginWrite();
-    if (!finish) return;
+    if (!finish) return false;
     writing.current = true;
     version.current++;
     setSaving(true);
@@ -93,8 +97,10 @@ export function EngineeringSection({ models, catalogError, catalogReady, onAddSe
       update(await api<EngineeringSettings>(endpoint, { method: 'PUT', body: patch }));
       if (adding) sheet.closeNow(undefined, receipt);
       else write.reportResult(receipt);
+      return true;
     } catch (error) {
       setWriteError(errorText(error));
+      return false;
     } finally {
       writing.current = false;
       setSaving(false);
@@ -135,7 +141,10 @@ export function EngineeringSection({ models, catalogError, catalogReady, onAddSe
         <section className="nd-usage-section" aria-label="工程开关">
           <Switch label="启用工程" checked={settings.enabled} disabled={blocked}
             onCheckedChange={enabled => void save({ enabled }, enabled ? '已启用工程' : '已关闭工程')}/>
-          <p className="nd-usage-caption" role="status" title={readinessTitles[settings.readiness]}>{readinessLabels[settings.readiness]}</p>
+          <p className="nd-usage-caption" role="status" title={readinessTitles[settings.readiness]}>
+            {settings.enabled && settings.readiness === 'disabled' ? '默认执行器已停用，请启用或更换默认执行器' :
+              settings.enabled && settings.readiness === 'empty' && settings.members.length ? '默认执行器没有可用的工程模型' : readinessLabels[settings.readiness]}
+          </p>
         </section>
         <ShellSetting allowShell={settings.allowShell} disabled={blocked} save={patch => void save(patch, '已更新本机 Shell 权限')}/>
         <section className="nd-usage-section" aria-label="工程模型消耗池">
@@ -175,7 +184,8 @@ export function EngineeringSection({ models, catalogError, catalogReady, onAddSe
             <option value="priority">优先级降级</option><option value="round_robin">按任务轮询</option>
           </Select></Field>
         </section>
-        <p className="nd-usage-caption">共享主角色已启用的 Skill 与常规外部 MCP</p>
+        <EngineeringExecutors settings={settings} blocked={blocked} save={save}/>
+        <p className="nd-usage-caption">共享主角色已启用的 Skill 与常规外部 MCP。独立审查只能读取草稿。</p>
         <ServiceSheet id={addSheet} active={adding} count={count} busy={saving} onDiscard={resetForm}
           footer={<div className="config-sheet-actions config-service-actions">
             <div className="config-service-action-status">

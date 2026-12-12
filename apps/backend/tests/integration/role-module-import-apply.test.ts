@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import sharp from "sharp";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,6 +8,8 @@ import test, { type TestContext } from "node:test";
 import { createBackendApp } from "../../src/bootstrap/app.js";
 import { parseBackendConfig, rolePaths } from "../../src/bootstrap/config.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
+import { readRoleModuleDirectoryForValidation } from "../../src/application/transfer/role-module-import-source.js";
+import { parsePortableWorldbook } from "../../src/domain/portable-worldbook.js";
 
 const backend = fileURLToPath(new URL("../../", import.meta.url));
 
@@ -21,6 +25,184 @@ function setup(t: TestContext) {
   });
   return { app, root, transfer: app.services.roleTransfer };
 }
+
+for (const point of ["before", "after"] as const) {
+  test("材料跨库导入意外退出后按角色库凭据恢复 " + point, async t => {
+    const results = process.env.P1_REVIEW_TMP_ROOT ?? path.resolve(backend, "../../test-results/backend-acceptance");
+    fs.mkdirSync(results, { recursive: true });
+    const root = fs.mkdtempSync(path.join(results, "module-crash-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const child = spawnSync(process.execPath, ["--import", "tsx", "tests/fixtures/material-import-crash.ts", root, point],
+      { cwd: backend, encoding: "utf8", timeout: 60_000 });
+    assert.equal(child.status, point === "before" ? 73 : 74, child.stderr);
+    const { roleId, previewId } = JSON.parse(fs.readFileSync(path.join(root, "preview.json"), "utf8"));
+    const config = parseBackendConfig(["--app-root", path.join(root, "install"), "--port", "0"]);
+    const app = createBackendApp(config, { disableMemoryRuntime: true, disablePresetAssistant: true });
+    await using cleanup = { [Symbol.asyncDispose]: () => app.close() };
+    const { roles, roleTransfer } = app.services;
+    assert.equal(app.appStore.getMeta("material.pending." + previewId), null);
+    const committed = point === "after";
+    const count = Number(committed);
+    assert.equal(roles.getRole(roleId).definitionRevision, 1 + count);
+    assert.equal(roles.getWorldbooks(roleId).books.length, count);
+    assert.equal(roles.listDialoguePresets().filter(preset => preset.name === "书房对话").length, count);
+    assert.equal(app.services.appearance.list(roleId).items.length, count);
+    assert.equal(fs.readdirSync(rolePaths(config.dataRoot, roleId).appearanceDir).length > 0, committed);
+    if (committed) {
+      assert.deepEqual(await roleTransfer.confirmModuleImport(previewId), { roleId, created: false });
+      assert.equal(roles.getRole(roleId).definitionRevision, 2);
+      assert.equal(roles.getWorldbooks(roleId).books.length, 1);
+    } else await assert.rejects(roleTransfer.confirmModuleImport(previewId), { code: "ROLE_MODULE_IMPORT_PREFLIGHT_STALE" });
+  });
+}
+
+for (const kind of ["modules", "publication"] as const) {
+  test("导入提交后收尾失败，删除保留历史再重启不回收角色或模板，旧回执失效 " + kind, async t => {
+    const results = process.env.P1_REVIEW_TMP_ROOT ?? path.resolve(backend, "../../test-results/backend-acceptance");
+    fs.mkdirSync(results, { recursive: true });
+    const root = fs.mkdtempSync(path.join(results, "module-retained-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const config = parseBackendConfig(["--app-root", path.join(root, "install"), "--port", "0"]);
+    const boot = () => createBackendApp(config, { disableMemoryRuntime: true, disablePresetAssistant: true });
+    const source = path.join(backend, "examples/role-materials/nowadays-files");
+    const packet = await readRoleModuleDirectoryForValidation(source);
+    assert.equal(packet.kind, "modules");
+    const app = boot();
+    const { roleTransfer: transfer, feedEvents } = app.services;
+    const confirm = (service: typeof transfer, key: string) => kind === "modules"
+      ? service.confirmModuleImport(key) : service.confirmPublication(key, null, () => undefined);
+    let roleId: string;
+    let key: string;
+    try {
+      app.services.roles.createRole({ displayName: "其他角色", definition: { text: "保留" } });
+      const preview = await transfer.previewModuleImport({
+        entry: "status", source, target: { kind: "new" }, ...(kind === "publication" && { publication: () => packet }),
+        selection: [{ module: "card", id: "card" }, { module: "presets", id: "quiet-scene" }],
+        options: { presetBindId: "quiet-scene" },
+      });
+      assert.ok(preview.previewId);
+      key = preview.previewId;
+      const emit = feedEvents.emit;
+      if (kind === "modules") feedEvents.emit = () => { throw new Error("EVENT_FAILURE"); };
+      else app.appStore.db.exec(`CREATE TEMP TRIGGER fail_cleanup BEFORE DELETE ON app_meta
+        WHEN OLD.key GLOB 'material.pending.*' BEGIN SELECT RAISE(ABORT, 'fixture cleanup failure'); END`);
+      try { roleId = (await confirm(transfer, key)).roleId; }
+      finally {
+        feedEvents.emit = emit;
+        app.appStore.db.exec("DROP TRIGGER IF EXISTS fail_cleanup");
+      }
+      assert.equal(JSON.parse(app.appStore.getMeta("material.pending." + key)!).published, true);
+      assert.deepEqual(await confirm(transfer, key), { roleId, created: true });
+      await app.services.roleDeletion.remove(roleId, true);
+      assert.ok(fs.existsSync(rolePaths(config.dataRoot, roleId).businessDatabasePath));
+      await assert.rejects(confirm(transfer, key), { code: "ROLE_MODULE_IMPORT_PREFLIGHT_STALE" });
+    } finally { await app.close(); }
+    const next = boot();
+    try {
+      assert.equal(next.appStore.getMeta("material.pending." + key), null);
+      assert.equal(next.appStore.getRoleIndex(roleId), null);
+      assert.ok(fs.existsSync(rolePaths(config.dataRoot, roleId).businessDatabasePath));
+      assert.equal(next.services.roles.listDialoguePresets().filter(preset => preset.name === "书房对话").length, 1);
+      await assert.rejects(confirm(next.services.roleTransfer, key), { code: "ROLE_MODULE_IMPORT_PREFLIGHT_STALE" });
+    } finally { await next.close(); }
+  });
+}
+
+test("整卡更换当前服饰主图失败时回滚定义和文件，重试保留服饰、角色名及简介", async t => {
+  const { app } = setup(t);
+  const { roles, roleCards, appearance } = app.services;
+  const stageCardSet = JSON.parse(fs.readFileSync(path.join(backend, "examples/role-materials/nowadays-files/card/card.json"), "utf8"));
+  const photo = async (fileName: string, background: string) => ({ fileName, data: await sharp({
+    create: { width: 1, height: 1, channels: 3, background },
+  }).png().toBuffer() });
+  const { role: { roleId } } = await roleCards.importNewRole({ stageCardSet, displayName: "原名", bio: "原简介",
+    portrait: await photo("original.png", "red") });
+  const selected = await appearance.importOutfit(roleId, { name: "第二套", home: await photo("active.png", "blue") });
+  const state = roles.getState(roleId);
+  roles.setState(roleId, { state: { ...state.state, outfitId: selected.outfitId }, expectedVersion: state.stateVersion });
+  const before = roles.getRole(roleId);
+  const outfits = appearance.list(roleId);
+  const paths = rolePaths(app.config.dataRoot, roleId);
+  const files = fs.readdirSync(paths.appearanceDir);
+  const input = { stageCardSet: { ...stageCardSet, name: "新版卡" }, portrait: await photo("replacement.png", "green"),
+    expectedRevision: before.definitionRevision };
+  app.roleAccess.withStore(roleId, ({ business }) => business.db.exec(
+    "CREATE TRIGGER stop_card BEFORE INSERT ON material_applications BEGIN SELECT RAISE(ABORT,'rollback portrait'); END"));
+  await assert.rejects(roleCards.reimportExistingRole(roleId, input), /rollback portrait/);
+  assert.deepEqual(roles.getRole(roleId), before);
+  assert.deepEqual(appearance.list(roleId), outfits);
+  assert.deepEqual(fs.readdirSync(paths.appearanceDir), files);
+  app.roleAccess.withStore(roleId, ({ business }) => business.db.exec("DROP TRIGGER stop_card"));
+  const result = await roleCards.reimportExistingRole(roleId, input);
+  assert.equal(result.portraitOutfitId, selected.outfitId);
+  assert.equal(result.role.displayName, "原名");
+  assert.equal(result.role.bio, "原简介");
+  assert.equal(result.role.definitionRevision, before.definitionRevision + 1);
+  assert.equal(roles.getState(roleId).state.outfitId, selected.outfitId);
+  assert.deepEqual(appearance.list(roleId).items.map(item => item.home?.fileName), ["original.png", "replacement.png"]);
+  assert.equal(fs.readdirSync(paths.appearanceDir).length, files.length);
+  await assert.rejects(roleCards.reimportExistingRole(roleId, input), { code: "REVISION_CONFLICT" });
+});
+
+test("整卡、模块和签审作品按相同策略替换时定义、书库内容和修订一致", async t => {
+  const { app, transfer } = setup(t);
+  const source = path.join(backend, "examples/role-materials/nowadays-files");
+  const packet = await readRoleModuleDirectoryForValidation(source);
+  assert.equal(packet.kind, "modules");
+  const card = packet.stageCardSet!;
+  const raw = packet.materials.find(item => item.module === "worldbooks")!;
+  const { book } = parsePortableWorldbook(raw.data, raw.id, "district.json");
+  const { roles } = app.services;
+  const results: unknown[] = [];
+  for (const kind of ["direct", "modules", "publication"] as const) {
+    const { roleId } = roles.createRole({ displayName: "原名", definition: { text: "旧设定" } });
+    roles.putWorldbooks(roleId, 0, [{ id: "local", name: book.name, enabled: false, entries: [] }]);
+    if (kind === "direct") {
+      await app.services.roleCards.reimportExistingRole(roleId, {
+        expectedRevision: 1, displayName: card.name, bio: card.bio, worldbooks: [book], stageCardSet: card,
+      });
+    } else {
+      const preview = await transfer.previewModuleImport({
+        entry: "status", source, target: { kind: "existing", roleId },
+        ...(kind === "publication" && { publication: () => packet }),
+        selection: [{ module: "card", id: "card" }, { module: "worldbooks", id: raw.id }, { module: "presets", id: "quiet-scene" }],
+        options: { bookConflicts: { [raw.id]: "replace" }, presetBindId: "quiet-scene" },
+      });
+      assert.ok(preview.previewId);
+      assert.deepEqual(preview.bookActions, [{ id: raw.id, name: book.name, action: "replace" }]);
+      const key = preview.previewId;
+      if (kind === "publication") {
+        await assert.rejects(transfer.confirmModuleImport(key), { code: "ROLE_MODULE_IMPORT_PREFLIGHT_STALE" });
+        const first = await transfer.confirmPublication(key, roleId, () => undefined);
+        assert.deepEqual(await transfer.confirmPublication(key, roleId, () => assert.fail()), first);
+      } else {
+        await transfer.confirmModuleImport(key);
+        assert.equal(transfer.committedPublication(key, roleId), null);
+      }
+    }
+    const { definition, definitionRevision, displayName, bio } = roles.getRole(roleId);
+    const { books, revision } = roles.getWorldbooks(roleId);
+    assert.equal(books[0]?.id, "local");
+    results.push({ definition, definitionRevision, displayName, bio, revision,
+      books: books.map(b => ({ ...b, entries: b.entries.map(({ id, ...entry }) => entry) })) });
+  }
+  assert.deepEqual(results[0], results[1]);
+  assert.deepEqual(results[1], results[2]);
+});
+
+test("替换旧卡时保留未勾选的内嵌书并清除旧定义字段", async t => {
+  const { app } = setup(t);
+  const { roles, roleCards } = app.services;
+  const { roleId } = roles.createRole({ displayName: "旧卡", definition: { text: "旧设定", payload: {
+    data: { character_book: { name: "旧书", entries: [{ keys: ["灯塔"], content: "灯塔在南岸。", enabled: true }] } },
+  } } });
+  const before = roles.getWorldbooks(roleId).books;
+  assert.equal(before.length, 1);
+  const stageCardSet = JSON.parse(fs.readFileSync(path.join(backend, "examples/role-materials/nowadays-files/card/card.json"), "utf8"));
+  const saved = await roleCards.reimportExistingRole(roleId, { stageCardSet, expectedRevision: 1, importWorldbook: false });
+  assert.deepEqual(saved.role.definition.payload.data, {});
+  assert.deepEqual(roles.getWorldbooks(roleId).books, before);
+});
 
 test("世界书草稿在确认前不写入，手填设定可创建角色并保留空书", async t => {
   const { app, root, transfer } = setup(t);

@@ -10,6 +10,14 @@ export type EngineeringPoolHint = {
 
 export function resolveEngineeringPoolHint(settings: Pick<EngineeringSettings, 'enabled' | 'readiness' | 'members'> | null | undefined): EngineeringPoolHint | null {
   if (!settings) return null;
+  if (settings.enabled && (settings.readiness === 'unavailable' || settings.readiness === 'disabled' ||
+      (settings.readiness === 'empty' && settings.members.length))) {
+    return {
+      kind: 'disabled', title: '默认执行器暂不可用',
+      detail: '请检查默认执行器的开关、程序位置和可用模型，或更换默认执行器。',
+      actionLabel: '去设置检查执行器',
+    };
+  }
   if (settings.readiness === 'empty' || (settings.enabled && settings.members.length === 0)) {
     return {
       kind: 'empty',

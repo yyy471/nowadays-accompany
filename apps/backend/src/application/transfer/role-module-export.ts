@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { BackendConfig } from "../../bootstrap/config.js";
 import { AppError } from "../../domain/errors.js";
+import { publishFiles } from "./publish-files.js";
 import { ROLE_EXPORT_MODULE_KEYS, type RoleExportModuleKey } from "./role-module-export-catalog.js";
 import { captureRoleModuleExport } from "./role-module-export-content.js";
 import { assertRoleTransferDestinationOutsideManagedDirs } from "./role-transfer.js";
@@ -59,7 +60,7 @@ function capturePaths(capture: Capture): string[] {
   return paths;
 }
 
-function publish(config: BackendConfig, destination: string, capture: Capture, paths: readonly string[]): string {
+function publish(config: BackendConfig, destination: string, capture: Capture): string {
   if (!path.isAbsolute(destination)) {
     throw new AppError(400, "ROLE_MODULE_EXPORT_DESTINATION_INVALID", "请选择一个绝对路径的保存目录");
   }
@@ -68,24 +69,8 @@ function publish(config: BackendConfig, destination: string, capture: Capture, p
     if (!fs.statSync(parent).isDirectory()) {
       throw new AppError(400, "ROLE_MODULE_EXPORT_DESTINATION_INVALID", "所选保存位置必须是目录");
     }
-    const directory = path.join(parent, rootName);
-    assertRoleTransferDestinationOutsideManagedDirs(config, directory);
-    if (fs.lstatSync(directory, { throwIfNoEntry: false })) throw conflict();
-    const staging = fs.mkdtempSync(path.join(parent, ".nowadays-files-"));
-    try {
-      for (const relative of paths) {
-        const file = path.join(staging, relative);
-        fs.mkdirSync(path.dirname(file), { recursive: true });
-        fs.writeFileSync(file, capture.files.get(relative)!, { flag: "wx" });
-      }
-      if (fs.lstatSync(directory, { throwIfNoEntry: false })) throw conflict();
-      fs.renameSync(staging, directory);
-    } catch (error) {
-      fs.rmSync(staging, { recursive: true, force: true });
-      if (fs.lstatSync(directory, { throwIfNoEntry: false })) throw conflict();
-      throw error;
-    }
-    return directory;
+    return publishFiles(parent, rootName, capture.files, conflict,
+      directory => assertRoleTransferDestinationOutsideManagedDirs(config, directory)).directory;
   } catch (error) {
     if (error instanceof AppError) throw error;
     if (error instanceof Error && error.message === "ROLE_TRANSFER_PACKAGE_IN_MANAGED_DIRECTORY") {
@@ -136,7 +121,7 @@ export class RoleModuleExporter {
       this.previews.delete(previewId);
       throw expired();
     }
-    const directory = publish(this.config, destination, capture, paths);
+    const directory = publish(this.config, destination, capture);
     preview.publication = { destination, directory };
     return { directory };
   }

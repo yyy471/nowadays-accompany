@@ -3,6 +3,8 @@ import { createHash } from "node:crypto";
 import { AppError } from "../domain/errors.js";
 import { parseNowadaysStageCardSet } from "../domain/stage-card.js";
 import { roleModuleManifestSchema } from "../application/transfer/role-module-import-format.js";
+import { readAuthoredMaterials } from "../application/transfer/role-module-author-reader.js";
+import { validateWorldbookImages } from "../application/media/worldbook-images.js";
 import { assemble, checkUnit, projectPaths, projectSchema, type Project } from "./authoring.js";
 import type { MaterialReview } from "./material-review.js";
 
@@ -151,7 +153,7 @@ export class MaterialStore {
     }).immediate();
   }
 
-  compile(id: string, revision: number, mode: "check" | "build" | "published") {
+  compile(id: string, revision: number, mode: "check" | "published") {
     const draft = this.read(id, revision);
     const project = draft.project;
     // 保存发行时的成品，升级后的组装器不能改变用户已经预览或取走的文件。
@@ -169,16 +171,27 @@ export class MaterialStore {
     const hash = digest(index);
     if (draft.release && hash !== draft.release)
       throw new AppError(409, "MATERIAL_NOT_READY", "请先重新检查并发行本稿");
-    if (mode === "build") this.db.transaction(() => {
+    return { ...result, project, digest: hash };
+  }
+
+  async publish(id: string, revision: number, checkDispatch?: () => void) {
+    const result = this.compile(id, revision, "check");
+    const { project, digest: hash } = result;
+    // 只读回读实际交付的字节，不创建角色、工作目录、模板或应用凭据。
+    const { books } = readAuthoredMaterials(result.files);
+    await validateWorldbookImages(books);
+    checkDispatch?.();
+    this.db.transaction(() => {
       const live = this.guard(id, revision);
       if (project.card && !live?.release && (live?.review.approvedDigest !== hash || !live.review.verdict?.pass))
         throw new AppError(409, "MATERIAL_REVIEW_REQUIRED", "本稿需完成逐卡复审、整卡复核与试演后才能发行");
       const save = this.db.prepare("INSERT OR IGNORE INTO material_sources(digest,content) VALUES(?,?)");
+      const index = JSON.stringify([...result.files].map(([file, text]) => [file, digest(text)]));
       for (const text of result.files.values()) save.run(digest(text), text);
       save.run(hash, index);
       this.db.prepare("UPDATE material_revisions SET release_digest=? WHERE project_id=? AND revision=?")
         .run(hash, id, revision);
     }).immediate();
-    return { ...result, project, digest: hash };
+    return result;
   }
 }

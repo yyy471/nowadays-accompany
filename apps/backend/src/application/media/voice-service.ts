@@ -608,12 +608,7 @@ export class VoiceService {
         throw new AppError(400, "VOICE_SEGMENT_NOT_SPEAKABLE", "旁白句段不参与语音合成", { segmentId });
       }
       const spoken = legacySegments?.filter(piece => piece.kind === "speech" && !piece.otherSpeaker).map(piece => piece.text).join(" ");
-      const segmentText = cleanSpeechTextForTts(spoken ?? segment.text);
-      if (segmentText.length === 0) {
-        throw new AppError(400, "VOICE_SEGMENT_EMPTY", "句段没有可合成文字", {
-          segmentId,
-        });
-      }
+      const segmentText = requireSpeechText(spoken ?? segment.text, segmentId);
       // 停用只阻止新的对话语音合成；试听属于配置验证，仍可进行。
       const settings = store.getSettings();
       if (settings?.enabled === false) {
@@ -690,6 +685,12 @@ interface TemporaryAudioMeta {
   fileName: string;
   extension: string;
   mediaType: string;
+}
+
+export function requireSpeechText(text: string, segmentId: string): string {
+  const spoken = cleanSpeechTextForTts(text);
+  if (!spoken) throw new AppError(400, "VOICE_SEGMENT_EMPTY", "句段没有可合成文字", { segmentId });
+  return spoken;
 }
 
 export function cleanSpeechTextForTts(text: string): string {

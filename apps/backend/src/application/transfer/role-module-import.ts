@@ -4,7 +4,11 @@ import { AppError } from "../../domain/errors.js";
 import type { RoleTransferHttpServiceDeps } from "./role-transfer-service.js";
 import { ROLE_EXPORT_MODULES, type RoleExportModuleKey } from "./role-module-export-catalog.js";
 import { createDefinition, isModuleSpecificEntry, previewMaterial, previewRoleModuleCard, readRoleModuleImportSource, type RoleModuleImportEntry, type RoleModuleImportMaterial } from "./role-module-import-source.js";
-import { RoleModuleImportApply, type RoleModuleImportOptions, type RoleModuleImportTarget } from "./role-module-import-apply.js";
+import type { NowadaysStageCardSet } from "../../domain/stage-card.js";
+import type { Worldbook } from "../../domain/worldbook.js";
+import { RoleModuleImportApply } from "./role-module-import-apply.js";
+import { prepareImport, type CardImportPolicy, type RoleModuleImportOptions, type RoleModuleImportTarget } from "./import-handlers.js";
+import { confirmedImport, hasImportCommit } from "./role-module-import-journal.js";
 
 const PREVIEW_TTL_MS = 10 * 60_000;
 const MAX_PREVIEWS = 128;
@@ -32,7 +36,7 @@ interface PendingPreview {
   digest: string;
   revision: string;
   expires: number;
-  result?: Awaited<ReturnType<RoleModuleImportApply["apply"]>>;
+  result?: { roleId: string; created: boolean };
 }
 
 function stale(): AppError {
@@ -61,11 +65,6 @@ function pickMaterials(materials: RoleModuleImportMaterial[], selection: Preview
 
 function assertOptions(materials: RoleModuleImportMaterial[], target: RoleModuleImportTarget, options: RoleModuleImportOptions) {
   if (target.kind === "existing" && options.createDefinition !== undefined) throw invalidSelection("已有角色不能携带新角色设定草稿");
-  for (const [module, id] of [["presets", options.presetBindId], ["outfits", options.outfitBindId]] as const) {
-    if (id !== undefined && !materials.some(item => item.module === module && item.id === id)) {
-      throw invalidSelection("要绑定的材料必须在本次选择中");
-    }
-  }
   for (const id of Object.keys(options.bookConflicts ?? {})) {
     if (!materials.some(item => item.module === "worldbooks" && item.id === id)) throw invalidSelection("重名选择对应的世界书未被选中");
   }
@@ -77,6 +76,25 @@ export class RoleModuleImporter {
 
   constructor(private readonly deps: RoleTransferHttpServiceDeps) {
     this.applier = new RoleModuleImportApply(deps);
+  }
+
+  /** 旧整卡 HTTP 入口的停机租约由路由持有。这里仅适配原参数，避免再次排队获取同一租约。 */
+  async importCard(target: RoleModuleImportTarget, input: {
+    stageCardSet: NowadaysStageCardSet; worldbooks: Worldbook[]; portraitFile: { data: Buffer } | null;
+  }, policy: CardImportPolicy) {
+    const { stageCardSet, worldbooks, portraitFile } = input;
+    const materials: RoleModuleImportMaterial[] = [
+      { module: "card", id: "card", label: stageCardSet.name, data: stageCardSet,
+        files: portraitFile ? new Map([["portrait.png", portraitFile.data]]) : new Map() },
+      ...worldbooks.map(book => ({
+        module: "worldbooks" as const, id: book.id, label: book.name, data: book, files: new Map(),
+      })),
+    ];
+    const options: RoleModuleImportOptions = target.kind === "new" ? {
+      createDefinition: { displayName: (policy.displayName || stageCardSet.name).slice(0, 200), bio: policy.bio },
+    } : {};
+    const plan = await prepareImport(materials, target, options, policy);
+    return this.applier.apply(plan, target, options, policy);
   }
 
   private validateEntry(input: InspectInput, target?: RoleModuleImportTarget) {
@@ -184,8 +202,10 @@ export class RoleModuleImporter {
         if (saved.expires <= now || this.pending.size >= MAX_PREVIEWS) this.pending.delete(id);
       }
       previewId = randomUUID();
+      const { publication, ...request } = input;
       this.pending.set(previewId, {
-        input: { ...input, source: path.resolve(input.source) }, digest: source.digest,
+        input: { ...structuredClone(request), source: path.resolve(input.source), ...(publication && { publication }) },
+        digest: source.digest,
         revision, expires: now + PREVIEW_TTL_MS,
       });
     }
@@ -194,7 +214,6 @@ export class RoleModuleImporter {
       ...(input.entry === "worldbooks" && !unresolved && { draftBookEdits, draftBookDisabledRules }),
       ...(source.stageCardSet && materials.some(item => item.module === "card") && { stageCardSet: source.stageCardSet }),
       ...(protectedRoleId && { requiresStopped: true, targetActivityState: this.deps.activity.view(protectedRoleId).state }),
-      items: materials.map(({ module, id, label, warnings }) => ({ module, id, label, ...(warnings?.length && { warnings }) })),
     };
   }
 
@@ -202,20 +221,32 @@ export class RoleModuleImporter {
   async confirm(previewId: string, dispatch?: () => void) {
     const fromPublication = dispatch !== undefined;
     const saved = this.pending.get(previewId);
+    if (!saved && !fromPublication) {
+      const committed = confirmedImport(this.deps, previewId);
+      if (committed) return committed;
+    }
     if (!saved || saved.expires <= Date.now()) throw stale();
     if (Boolean(saved.input.publication) !== fromPublication) throw stale();
-    if (saved.result) return saved.result;
+    if (saved.result) {
+      if (!hasImportCommit(this.deps, { roleId: saved.result.roleId, kind: fromPublication ? "publication" : "modules", id: previewId }))
+        throw stale();
+      return saved.result;
+    }
     this.validateEntry(saved.input, saved.input.target);
     const source = await this.read(saved.input, saved.input.selection).catch(() => { throw stale(); });
     if (source.kind !== "modules" || source.digest !== saved.digest) throw stale();
     const materials = pickMaterials(source.materials, saved.input.selection);
     const { target, options } = saved.input;
+    const plan = await prepareImport(materials, target, options ?? {});
     const apply = () => {
       dispatch?.();
       if (saved.expires <= Date.now() || saved.input.publication && saved.input.publication().digest !== saved.digest)
         throw stale();
-      return this.applier.apply(materials, target, options ?? {}, saved.revision, undefined,
-        fromPublication ? previewId : undefined, fromPublication && saved.input.preserveProfile);
+      const { roleId, created } = this.applier.apply(plan, target, options ?? {}, {
+        kind: fromPublication ? "publication" : "modules", previewId, expires: saved.expires,
+        revision: saved.revision, preserveProfile: fromPublication && saved.input.preserveProfile,
+      });
+      return { roleId, created };
     };
     // 更新已有角色定义沿用 DL-148 的停机写入租约，单独追加书或预设仍可热生效。
     const protectedId = target.kind === "existing" && materials.some(item => item.module === "card") ? target.roleId : undefined;

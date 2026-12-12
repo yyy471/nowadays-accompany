@@ -11,7 +11,7 @@ import type {
   SceneImageTaskRecord,
   SceneImageTrigger,
 } from "../../domain/scene-image.js";
-import { ConversationStore } from "../conversation/conversation-store.js";
+import { appendStreamEvent } from "../conversation/stream-event.js";
 
 interface TaskRow {
   task_id: string;
@@ -628,7 +628,7 @@ export class SceneImageStore {
 
   /** 任务状态更新写入窗口流事件，重连按游标补齐。 */
   private emit(task: SceneImageTaskRecord, now: string): void {
-    new ConversationStore(this.db, this.roleId).appendStreamEvent({
+    appendStreamEvent(this.db, this.roleId, {
       windowId: task.windowId,
       executionId: task.executionId,
       type: "scene_image_task",

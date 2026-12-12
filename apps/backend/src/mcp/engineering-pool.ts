@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { z } from "zod";
 import type { ResourceService } from "../application/resources/resource-service.js";
 import type { RoleAccess } from "../application/role/role-access.js";
@@ -10,6 +12,11 @@ import { EngineeringJobs } from "../storage/conversation/engineering-jobs.js";
 import type { AppStore, ResourceRecord } from "../storage/core/app-store.js";
 import { runWithDecisionCommit } from "../storage/core/transaction-group.js";
 
+import { engineeringRoute } from "./engineering-route.js";
+import { engineeringCatalog, type EngineeringExecutor } from "./engineering-catalog.js";
+
+type Purpose = "build" | "revise" | "review";
+type ExecutorConfig = { id: string; enabled: boolean; allowedMembers: Source[] | null };
 const modelNameSchema = z.string().trim().min(1).max(200);
 const memberSchema = z.object({
   resourceId: z.string().min(1), modelName: modelNameSchema, enabled: z.boolean(),
@@ -18,7 +25,13 @@ const memberSchema = z.object({
   thinkingLevel: z.enum(["off", "minimal", "low", "medium", "high", "xhigh"]).optional(),
 }).strict();
 const modeSchema = z.enum(["priority", "round_robin"]);
+const executorUpdate = z.object({
+  id: z.string().min(1), enabled: z.boolean().optional(),
+  executablePath: z.string().trim().min(1).max(4096).nullable().optional(),
+  allowedMembers: z.array(memberSchema.pick({ resourceId: true, modelName: true })).nullable().optional(),
+}).strict();
 export const engineeringSettingsUpdate = z.object({
+  defaultExecutorId: z.string().min(1).optional(), executors: z.array(executorUpdate).optional(),
   enabled: z.boolean().optional(), mode: modeSchema.optional(), allowShell: z.boolean().optional(), members: z.array(memberSchema).optional(),
 }).strict();
 type Member = z.infer<typeof memberSchema>;
@@ -42,18 +55,37 @@ function validModelName(name: string, config: ModelServiceConfig) {
   return /^[\w.@~-]+$/.test(id) && !id.includes("..") && id !== ".";
 }
 
+// 首版 CLI 不承诺 SDK 的上下文和生成上限，含硬限制的成员禁止派发。
+function supportsOptions(executor: EngineeringExecutor, member: Member) {
+  return executor.driver === "sdk" || (member.maxTokens === undefined && member.contextWindow === undefined);
+}
+
 /** 持久化配置由宿主共享；调度游标和源故障冷却只属于本次运行。 */
 export class EngineeringPool {
-  private lastAssigned: string | null = null;
+  private lastAssigned = new Map<string, string>();
   private cooldowns = new Map<string, number>();
 
   constructor(private app: AppStore, private resources: ResourceService, private access: RoleAccess,
-    private now: () => number = Date.now) {}
+    private now: () => number = Date.now, private loadCatalog = engineeringCatalog) {}
+
+  catalog(): EngineeringExecutor[] {
+    const stored = this.app.db.prepare("SELECT id, executable_path FROM engineering_executors WHERE executable_path IS NOT NULL")
+      .all() as { id: string; executable_path: string }[];
+    return this.loadCatalog(Object.fromEntries(stored.map(row => [row.id, row.executable_path])));
+  }
 
   private read() {
-    const row = this.app.db.prepare("SELECT mode, members_json, allow_shell FROM engineering_settings WHERE id=1")
-      .get() as { mode: Mode; members_json: string; allow_shell: number };
-    return { mode: row.mode, members: JSON.parse(row.members_json) as Member[], allowShell: row.allow_shell === 1 };
+    const row = this.app.db.prepare("SELECT * FROM engineering_settings WHERE id=1")
+      .get() as { mode: Mode; members_json: string; allow_shell: number; default_executor_id: string; revision: number };
+    const stored = this.app.db.prepare("SELECT * FROM engineering_executors").all() as
+      { id: string; enabled: number; executable_path: string | null; allowed_members_json: string | null }[];
+    const executors = this.catalog().map(info => {
+      const config = stored.find(item => item.id === info.id);
+      return { ...info, customPath: config?.executable_path ?? null, enabled: config?.enabled === 1, allowedMembers: config?.allowed_members_json === null
+        ? null : JSON.parse(config?.allowed_members_json ?? "[]") as Source[] };
+    });
+    return { mode: row.mode, members: JSON.parse(row.members_json) as Member[], allowShell: row.allow_shell === 1,
+      defaultExecutorId: row.default_executor_id, revision: row.revision, executors };
   }
 
   private piResource() { return this.app.listResources("mcp").find(isManagedPiResource); }
@@ -84,22 +116,40 @@ export class EngineeringPool {
     return new Map(this.app.listResources("model").map(resource => [resource.resourceId, resource]));
   }
 
+  private routed(row: Candidate, executor: EngineeringExecutor) {
+    if (!row.config) return null;
+    const config = engineeringRoute(row.config, executor.modelProtocols);
+    return executor.modelProtocols.includes(config.protocol) ? { ...row, config } : null;
+  }
+
+  private authorized(executor: ExecutorConfig & EngineeringExecutor, row: Candidate, models: Map<string, ResourceRecord>) {
+    return executor.allowedMembers === null || executor.allowedMembers.some(member => keyOf(member, models) === row.key);
+  }
+
   settings() {
-    const { mode, members, allowShell } = this.read();
+    const { mode, members, allowShell, executors, defaultExecutorId, revision } = this.read();
     const models = this.models();
-    const view = members.map(member => {
-      const { config, key, ...summary } = this.candidate(member, models);
-      return summary;
-    });
+    const rows = members.map(member => this.candidate(member, models));
     const pi = this.piResource(), seat = this.app.getRoleIndexByBuiltinKey(XIA_CHENG_BUILTIN_KEY);
     const enabled = Boolean(pi?.enabled);
-    let readiness: "disabled" | "unbound" | "empty" | "ready" | "exhausted";
-    if (!pi?.enabled) readiness = "disabled";
-    else if (seat?.initStatus !== "ready" || !this.seatBinding(seat.roleId, pi.resourceId)) readiness = "unbound";
-    else if (view.some(row => row.state === "ready")) readiness = "ready";
-    else if (view.some(row => row.state === "maintenance" || row.state === "cooldown")) readiness = "exhausted";
-    else readiness = "empty";
-    return { enabled, mode, allowShell, members: view, readiness };
+    const bound = pi && seat?.initStatus === "ready" && this.seatBinding(seat.roleId, pi.resourceId);
+    const summaries = executors.map(({ executablePath: _private, customPath, ...executor }) => {
+      const routed = rows.filter(row => supportsOptions(executor, row) && this.routed(row, executor));
+      const compatibleMembers = routed.map(({ resourceId, modelName }) => ({ resourceId, modelName }));
+      const compatible = routed.filter(row => this.authorized(executor, row, models));
+      const usable = compatible.filter(eligible);
+      const readiness = !enabled || !executor.enabled ? "disabled" : !bound ? "unbound" :
+        !executor.installed ? "unavailable" : !usable.length ? "empty" :
+        usable.some(row => row.state === "ready") ? "ready" : "exhausted";
+      const waits = usable.flatMap(row => row.retryAfterSeconds === null ? [] : [row.retryAfterSeconds]);
+      const { id, displayName, driver, nativeResume, modelProtocols, installed, version, reason, enabled: active, allowedMembers } = executor;
+      return { id, displayName, driver, nativeResume, modelProtocols, installed, version, ...(reason && { reason }),
+        enabled: active, allowedMembers, hasCustomPath: !!customPath, compatibleMembers, compatibleCount: compatible.length, readiness,
+        retryAfterSeconds: readiness === "exhausted" && waits.length ? Math.min(...waits) : null };
+    });
+    const readiness = summaries.find(item => item.id === defaultExecutorId)?.readiness ?? "unavailable";
+    return { enabled, mode, allowShell, members: rows.map(({ config, key, ...view }) => view), readiness,
+      defaultExecutorId, revision, executors: summaries };
   }
 
   update(input: z.infer<typeof engineeringSettingsUpdate>) {
@@ -118,8 +168,36 @@ export class EngineeringPool {
             throw new AppError(400, "ENGINEERING_MEMBER_INVALID", "请选择有效的模型服务和型号");
         }
       }
-      this.app.db.prepare("UPDATE engineering_settings SET mode=?, members_json=?, allow_shell=? WHERE id=1")
-        .run(input.mode ?? prior.mode, JSON.stringify(members), Number(input.allowShell ?? prior.allowShell));
+      const models = this.models();
+      const keys = new Set(members.map(item => keyOf(item, models)));
+      const patches = new Map(input.executors?.map(item => [item.id, item]));
+      if (patches.size !== (input.executors?.length ?? 0))
+        throw new AppError(400, "ENGINEERING_EXECUTOR_DUPLICATE", "执行器重复");
+      const known = (id: string) => prior.executors.some(item => item.id === id);
+      if ((input.defaultExecutorId && !known(input.defaultExecutorId)) || [...patches.keys()].some(id => !known(id)))
+        throw new AppError(400, "ENGINEERING_EXECUTOR_INVALID", "执行器不存在");
+      for (const executor of prior.executors) {
+        const patch = patches.get(executor.id);
+        const program = patch?.executablePath === undefined ? executor.customPath : patch.executablePath;
+        if (patch?.executablePath && (executor.driver !== "cli" || !path.isAbsolute(patch.executablePath) ||
+            (process.platform === "win32" && (!/^[a-z]:[\\/]/i.test(patch.executablePath) || !/\.exe$/i.test(patch.executablePath))) ||
+            /[\0\r\n"]/.test(patch.executablePath) || !fs.statSync(patch.executablePath, { throwIfNoEntry: false })?.isFile()))
+          throw new AppError(400, "ENGINEERING_EXECUTABLE_INVALID", "请选择本机可执行文件的绝对路径");
+        const allowed = patch?.allowedMembers !== undefined ? patch.allowedMembers :
+          executor.allowedMembers?.filter(item => keys.has(keyOf(item, models))) ?? null;
+        if (allowed) {
+          const refs = new Set(allowed.map(item => keyOf(item, models)));
+          if (refs.size !== allowed.length || [...refs].some(key => !keys.has(key)))
+            throw new AppError(400, "ENGINEERING_MEMBER_REFERENCE_INVALID", "执行器授权成员重复或不在池中");
+        }
+        this.app.db.prepare(`INSERT INTO engineering_executors (id,enabled,allowed_members_json,executable_path) VALUES (?,?,?,?)
+          ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled, allowed_members_json=excluded.allowed_members_json, executable_path=excluded.executable_path`)
+          .run(executor.id, Number(patch?.enabled ?? executor.enabled), allowed === null ? null : JSON.stringify(allowed), program);
+      }
+      this.app.db.prepare(`UPDATE engineering_settings SET mode=?, members_json=?, allow_shell=?,
+        default_executor_id=?, revision=revision+1 WHERE id=1`)
+        .run(input.mode ?? prior.mode, JSON.stringify(members), Number(input.allowShell ?? prior.allowShell),
+          input.defaultExecutorId ?? prior.defaultExecutorId);
       if (input.enabled === undefined) return;
       const pi = this.piResource();
       if (pi) return this.app.updateResource({ resourceId: pi.resourceId, enabled: input.enabled });
@@ -143,49 +221,75 @@ export class EngineeringPool {
     return this.settings();
   }
 
-  private candidates(roleId: string, taskId?: string | null) {
-    const { mode, members, allowShell } = this.read();
+  private candidates(roleId: string, taskId?: string | null, executorId?: string, purpose: Purpose = "build", snapshot = this.read()) {
+    const { mode, members, allowShell, executors, defaultExecutorId } = snapshot;
+    const executor = executors.find(item => item.id === (executorId ?? defaultExecutorId));
     const seat = this.app.getRoleIndexByBuiltinKey(XIA_CHENG_BUILTIN_KEY);
-    const rows = new Map<string, Candidate>();
-    if (seat?.roleId !== roleId || seat.initStatus !== "ready") return { mode, allowShell, rows: [] };
+    const rows = new Map<string, Candidate & { allowShell: boolean }>();
+    const result = (reason: string) => ({ mode, executor, rows: [...rows.values()], reason });
+    if (!executor) return result("unknown_executor");
+    if (!executor.installed) return result(executor.reason ?? "unavailable");
+    if (seat?.roleId !== roleId || seat.initStatus !== "ready") return result("unbound");
     const pi = this.piResource();
     const models = this.models();
-    if (pi?.enabled && this.seatBinding(roleId, pi.resourceId)) {
+    const shell = allowShell && executor.driver === "sdk" && purpose !== "review";
+    const enabled = executor.enabled && pi?.enabled && this.seatBinding(roleId, pi.resourceId);
+    let reason = !enabled ? "disabled" : members.length ? "incompatible" : "empty";
+    if (enabled) {
       for (const member of members) {
-        const row = this.candidate(member, models);
-        rows.set(row.key, row);
+        const row = this.routed(this.candidate(member, models), executor);
+        if (!row || !this.authorized(executor, row, models)) continue;
+        if (!supportsOptions(executor, row)) { reason = "unsupported_options"; continue; }
+        rows.set(row.key, { ...row, allowShell: shell });
       }
     }
     if (taskId) {
-      const history = this.access.withStore(roleId, ({ business }) => new EngineeringJobs(business.db).chainModels(taskId));
+      const history = this.access.withStore(roleId, ({ business }) => new EngineeringJobs(business.db).chainModels(taskId, executor.id));
       for (const source of history) {
-        const row = this.candidate({ ...source, enabled: true }, models, true);
-        rows.set(row.key, row);
+        const current = this.candidate({ ...source, enabled: true }, models, true);
+        const row = this.routed(current, executor);
+        if (!row || (source.protocol && source.protocol !== row.config.protocol) || !supportsOptions(executor, row)) {
+          rows.delete(current.key);
+          reason = "source_changed";
+          continue;
+        }
+        rows.set(row.key, { ...row, allowShell: shell && source.allowShell === true });
       }
     }
-    return { mode, allowShell, rows: [...rows.values()] };
+    return result(reason);
   }
 
-  discover(roleId: string, taskId?: string | null) {
-    return this.candidates(roleId, taskId).rows.some(eligible);
+  discover(roleId: string, taskId?: string | null, executorId?: string, purpose?: Purpose) {
+    return this.candidates(roleId, taskId, executorId, purpose).rows.some(eligible);
   }
 
-  allocate(roleId: string, taskId: string) {
-    const { mode, allowShell, rows } = this.candidates(roleId, taskId);
-    const start = mode === "round_robin" ? rows.findIndex(row => row.key === this.lastAssigned) + 1 : 0;
+  // 一次工具发现使用同一份本机安装与授权快照，派发时重新核对。
+  available(roleId: string, taskId?: string | null) {
+    const snapshot = this.read();
+    const ids = snapshot.executors.filter(executor =>
+      this.candidates(roleId, taskId, executor.id, "build", snapshot).rows.some(eligible)).map(item => item.id);
+    return { ids, defaultExecutorId: snapshot.defaultExecutorId };
+  }
+
+  allocate(roleId: string, taskId: string, executorId?: string, purpose?: Purpose) {
+    const { mode, rows, executor, reason: unavailable } = this.candidates(roleId, taskId, executorId, purpose);
+    if (!executor) throw new AppError(409, "ENGINEERING_EXECUTOR_INVALID", "执行器不存在");
+    const start = mode === "round_robin" ? rows.findIndex(row => row.key === this.lastAssigned.get(executor.id)) + 1 : 0;
     for (let i = 0; i < rows.length; i++) {
       const row = rows[(start + i) % rows.length]!;
       if (row.state !== "ready" || !row.config) continue;
-      this.lastAssigned = row.key;
-      return { resourceId: row.resourceId, modelName: row.modelName, config: row.config, allowShell,
+      this.lastAssigned.set(executor.id, row.key);
+      return { resourceId: row.resourceId, modelName: row.modelName, config: row.config, allowShell: row.allowShell,
+        executorId: executor.id, executorVersion: executor.version, driver: executor.driver,
+        ...(executor.executablePath && { executablePath: executor.executablePath }),
         ...(row.maxTokens === undefined ? {} : { maxTokens: row.maxTokens }),
         ...(row.contextWindow === undefined ? {} : { contextWindow: row.contextWindow }),
-        ...(row.thinkingLevel === undefined ? {} : { thinkingLevel: row.thinkingLevel }) };
+        ...(executor.driver === "sdk" && row.thinkingLevel !== undefined && { thinkingLevel: row.thinkingLevel }) };
     }
     const available = rows.filter(eligible);
     const waits = available.flatMap(row => row.retryAfterSeconds === null ? [] : [row.retryAfterSeconds]);
     const retryAfterSeconds = waits.length ? Math.min(...waits) : null;
-    const reasons = [...new Set(available.map(row => row.state))];
+    const reasons = available.length ? [...new Set(available.map(row => row.state))] : [unavailable];
     const reason = reasons.length ? reasons.join(", ") : "empty";
     throw new AppError(409, "PI_ENGINEERING_POOL_EXHAUSTED", "工程模型池暂无可用成员（" + reason + "）" +
       (retryAfterSeconds === null ? "" : "，可在 " + retryAfterSeconds + " 秒后重试"), { reasons, retryAfterSeconds });

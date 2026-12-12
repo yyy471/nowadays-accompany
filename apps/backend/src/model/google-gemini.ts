@@ -2,6 +2,7 @@ import { geminiSamplingFields } from "./sampling-compat.js";
 import { APPLICATION_TRIGGER_INPUT } from "../domain/model.js";
 import { createHash, createSign, randomUUID } from "node:crypto";
 import { isVertexPublisherBaseUrl, vertexModelPresets, type VertexSafetyLevel, type ModelProvider } from "../domain/model-providers.js";
+import { ModelStreamTerminal } from "./stream-terminal.js";
 import {
   ModelListIncompatibleError,
   ModelRequestFailedError,
@@ -345,8 +346,7 @@ export async function* streamGoogleGemini(input: {
     rawResponseBytes += rawByteLength;
     rawResponse.push(item);
   };
-  let rawFinishReason: string | null = null;
-  let promptBlockReason: string | null = null;
+  const terminal = new ModelStreamTerminal("google-gemini");
   let inputTokens: number | undefined;
   let cachedTokens: number | undefined;
   let outputTokens: number | undefined;
@@ -381,12 +381,7 @@ export async function* streamGoogleGemini(input: {
       request.onStreamEvent?.();
       const payload = transport.parseStreamJson(frame.data);
       pushRawResponse(payload, Buffer.byteLength(frame.data, "utf8"));
-      if (isPlainRecord(payload.error)) {
-        throw new ModelRequestFailedError("模型请求失败", {
-          reason: mapGoogleErrorReason(payload.error) ?? "MESSAGE_ERROR",
-          ...(isVisionUnsupportedText(frame.data) ? { visionUnsupported: true } : {}),
-        });
-      }
+      terminal.observe(payload);
       const usage = readGeminiUsage(payload.usageMetadata);
       if (usage.inputTokens !== undefined) {
         inputTokens = usage.inputTokens;
@@ -399,12 +394,14 @@ export async function* streamGoogleGemini(input: {
       if (usage.outputTokens !== undefined) {
         outputTokens = usage.outputTokens;
       }
-      if (
-        isPlainRecord(payload.promptFeedback) &&
-        typeof payload.promptFeedback.blockReason === "string" &&
-        payload.promptFeedback.blockReason.length > 0
-      ) {
-        promptBlockReason = payload.promptFeedback.blockReason;
+      if (terminal.failed) {
+        if (terminal.result().stopReason === "content_policy_violation") {
+          throw new ModelRequestFailedError("模型拒绝处理该输入", { reason: "content_policy_violation" });
+        }
+        throw new ModelRequestFailedError("模型请求失败", {
+          reason: mapGoogleErrorReason(payload.error) ?? "MESSAGE_ERROR",
+          ...(isVisionUnsupportedText(frame.data) ? { visionUnsupported: true } : {}),
+        });
       }
       const candidates = Array.isArray(payload.candidates)
         ? payload.candidates
@@ -445,20 +442,9 @@ export async function* streamGoogleGemini(input: {
           accumulatedParts.push(structuredClone(part));
         }
       }
-      if (
-        typeof candidate.finishReason === "string" &&
-        candidate.finishReason.length > 0
-      ) {
-        rawFinishReason = candidate.finishReason;
-      }
     }
 
-    if (rawFinishReason === null) {
-      if (promptBlockReason !== null) {
-        throw new ModelRequestFailedError("模型拒绝处理该输入", {
-          reason: "content_policy_violation",
-        });
-      }
+    if (terminal.result().kind === "truncated") {
       throw new ModelRequestFailedError("模型流提前结束，未收到完整终态", {
         reason: "STREAM_TRUNCATED",
       });
@@ -487,7 +473,7 @@ export async function* streamGoogleGemini(input: {
     };
   }
 
-  const normalized = normalizeGeminiFinishReason(rawFinishReason);
+  const { kind, stopReason } = terminal.result();
   const continuation: ModelContinuation | undefined =
     accumulatedParts.length === 0
       ? undefined
@@ -501,8 +487,8 @@ export async function* streamGoogleGemini(input: {
 
   yield {
     type: "completed",
-    stopReason: normalized.stopReason,
-    ...(normalized.incomplete ? { incomplete: true } : {}),
+    stopReason,
+    ...(kind === "incomplete" ? { incomplete: true } : {}),
     rawResponse:
       rawResponse.length === 0 && !rawResponseTruncated
         ? undefined
@@ -833,22 +819,6 @@ export function readGeminiUsage(raw: unknown): ModelUsage {
     ...(outputTokens === undefined ? {} : { outputTokens }),
     ...(thoughtsTokens === undefined ? {} : { reasoningTokens: thoughtsTokens }),
     ...(candidatesTokens === undefined ? {} : { visibleOutputTokens: candidatesTokens }),
-  };
-}
-
-function normalizeGeminiFinishReason(rawFinishReason: string): {
-  stopReason: string;
-  incomplete: boolean;
-} {
-  if (rawFinishReason === "STOP") {
-    return { stopReason: "stop", incomplete: false };
-  }
-  if (rawFinishReason === "MAX_TOKENS") {
-    return { stopReason: "max_tokens", incomplete: true };
-  }
-  return {
-    stopReason: rawFinishReason.toLowerCase(),
-    incomplete: true,
   };
 }
 

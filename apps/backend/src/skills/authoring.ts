@@ -137,16 +137,12 @@ export function assemble(project: Project, sources: Map<string, string>, origina
   let card: NowadaysStageCardSet | undefined;
   if (project.card) {
     const { type: _type, phases: _phases, group: _group, stages: _stages, ...meta } = project.card;
-    const preview = parseMarkdownUnits(units, false);
+    const preview = parseMarkdownUnits(units, false, meta.defaultStageId);
     if (meta.greetings && preview.stageCardSet.greetings.length)
       issue("MATERIAL_GREETING_CONFLICT", "project.json", "开场白请只在计划或阶段中维护一份");
     const raw = { ...preview.stageCardSet, ...meta };
     card = parseNowadaysStageCardSet(raw);
     if (!isDeepStrictEqual(raw, card)) issue("MATERIAL_CARD_LOSS", "project.json", "整卡回读时字段发生变化");
-    const byId = new Map(card.stages.map(stage => [stage.stageId, stage]));
-    const reachable = new Set([card.defaultStageId]);
-    for (const id of reachable) for (const edge of byId.get(id)!.transitions) reachable.add(edge.toStageId);
-    for (const id of byId.keys()) if (!reachable.has(id)) warnings.push("从默认阶段无法流转到 " + id + "，请核实是否留作手动切换");
     warnings.push(...preview.warnings);
     files.set("nowadays-files/card/card.json", JSON.stringify(card, null, 2) + "\n");
   }

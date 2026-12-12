@@ -1,9 +1,10 @@
 import { AppError } from "../../domain/errors.js";
+import { updateResourceConnection } from "../resources/update-resource-connection.js";
 import { diagnosticOnly, needsCredentialEntry, publicConnection } from "./admin-credentials.js";
 import type { ExtensionHost } from "../extensions/extension-host.js";
 import { upsertSchema } from "../extensions/extension-files.js";
-import { sceneImageSettingsSchema } from "../../domain/scene-image-settings.js";
 import { putWorldbooksSchema } from "../../domain/worldbook.js";
+import { autonomyBudgetChange } from "../../domain/role-activity.js";
 import { editableWorldbooks, manageSettings, materialReadInput, patchWorldbook, readRoleMaterial,
   settingsInput, worldbookPatch } from "./admin-settings.js";
 import { z } from "zod";
@@ -47,7 +48,7 @@ export interface AdminToolServices {
   proxy?: import("../settings/network-proxy-settings.js").NetworkProxySettingsService;
   engineering?: import("../../mcp/engineering-pool.js").EngineeringPool;
   roleTransfer?: import("../transfer/role-transfer-service.js").RoleTransferHttpService;
-  pi?: import("../../mcp/managed-pi.js").ManagedPi;
+  managedEngineering?: import("../../mcp/managed-engineering.js").ManagedEngineering;
   extensions?: ExtensionHost;
   /** 当前内置助手角色编号；由 loadAgentTools 按实际角色注入。 */
   builtinRoleId?: string;
@@ -121,28 +122,29 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
   };
 
 
-  /**
-   * 停机后写入失败：把停机／恢复结果并入原错误 details 后重抛。
-   * 保留原错误码（模型据此判断冲突类型），同时让回执明确给出角色已被恢复，
-   * 避免写入失败把角色静默留在 stopped（包 2 §10.2 R04）。
-   */
-  const failAfterStop = (
-    error: unknown,
-    recovery: Record<string, unknown>,
-  ): never => {
-    if (error instanceof AppError) {
-      const original =
-        error.details !== null &&
-        typeof error.details === "object" &&
-        !Array.isArray(error.details)
-          ? (error.details as Record<string, unknown>)
-          : {};
+  /** 仅代办允许临时停机。写入在同一层持租约，失败时保留原错误和恢复结果。 */
+  const writeRole = async <T extends object>(
+    roleId: string,
+    resume: boolean,
+    write: () => T | Promise<T>,
+  ) => {
+    const { wasActive, finish } = await activity.pauseForWrite(roleId, STOP_TIMEOUT_MS);
+    const recovery = (restore: boolean) => ({
+      stoppedForWrite: wasActive,
+      resumed: finish(restore),
+      activity: activity.view(roleId).state,
+    });
+    let result: T;
+    try {
+      result = await activity.guardRole(roleId, write);
+    } catch (error) {
+      const restored = recovery(true);
+      if (!(error instanceof AppError)) throw error;
       throw new AppError(error.status, error.code, error.message, {
-        ...original,
-        ...recovery,
+        ...asObject(error.details), roleStopped: wasActive, ...restored,
       });
     }
-    throw error;
+    return { roleId, ...result, ...recovery(resume) };
   };
 
   /** 资源被主角色自身占用（对话／记忆模型或任务续用）时禁止改写或删除。 */
@@ -362,7 +364,8 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
                 "语音服务尚未就绪",
               );
             }
-            return voice.getVoice(roleId);
+            const view = voice.getVoice(roleId);
+            return { ...view, configured: !!view.voice, serviceId: view.voice?.serviceId ?? null, enabled: view.voice?.enabled ?? null };
           }
           case "scene_image": {
             const sceneImage = input.sceneImageSettings;
@@ -373,7 +376,11 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
                 "过场图设置服务尚未就绪",
               );
             }
-            return sceneImage.get(roleId);
+            const view = sceneImage.get(roleId);
+            return {
+              ...view, serviceId: view.settings?.serviceId ?? null, modelPath: view.settings?.modelPath ?? null,
+              autoGenerateEnabled: view.settings?.autoGenerateEnabled ?? null,
+            };
           }
           default:
             return badArguments(`不支持的查询类型 ${kind}`);
@@ -423,6 +430,8 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
         const impact = resources.impact(resourceId);
         const references = resources.references(resourceId);
         return {
+          resourceId, kind: view.kind, name: view.name, enabled: view.enabled,
+          credentialStatus: view.credential.status, canUpdate: references.canUpdate, canDelete: references.canDelete,
           resource: {
             resourceId: view.resourceId,
             kind: view.kind,
@@ -468,14 +477,16 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
       { type: "object", properties: {} },
       async () => {
         const voiceConfig = voiceServices.list();
+        const images = imageServices.list();
         return {
+          voiceCount: voiceConfig.length, imageCount: images.length,
           voice: voiceConfig.map((service) => ({
             serviceId: service.serviceId,
             name: service.name,
             enabled: service.enabled,
             config: publicConnection(service.config),
           })),
-          image: imageServices.list().map((service) => ({
+          image: images.map((service) => ({
             serviceId: service.serviceId,
             name: service.name,
             enabled: service.enabled,
@@ -496,7 +507,7 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
   );
 
   const roleWriteTools: ConversationTool[] = [
-    defineTool("app_settings", "查询和配置网络、工程模型池、预设、模型列表、MCP 探测、Skill 发现与导入、角色语音与生图探测。保存用 config，服务编号为 resourceId。密钥只走设置页。",
+    defineTool("app_settings", "查询和配置网络、工程模型池、预设、模型列表、MCP 探测、Skill 发现与导入、角色语音与生图探测。保存用 config，服务编号为 resourceId。密钥只走设置页。探测核对 ok，模型列表只作回读。",
       z.toJSONSchema(settingsInput), (args, ctx) => manageSettings(input, args, ctx.signal)),
     defineTool("app_worldbook_patch", "按 bookId、entryId 与修订号局部更新书或条目。add 新增条目，edit 修改条目，book 改书名或开关。", z.toJSONSchema(worldbookPatch),
       args => patchWorldbook(input, args)),
@@ -510,15 +521,7 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
         if (model && !patch.modelName) return badArguments("模型绑定需要 modelName");
         const merged = current.items.filter(b => b.capability !== patch.capability || !model && b.resourceId !== patch.resourceId)
           .map(({ capability, resourceId, modelName, enabled }) => ({ capability, resourceId, enabled, modelName: modelName ?? undefined }));
-        const { wasActive, finish } = await activity.pauseForWrite(roleId, STOP_TIMEOUT_MS);
-        try {
-          await activity.guardRole(roleId, () => resources.replaceBindings(roleId, [...merged, patch], expectedRevision));
-        } catch (error) {
-          const resumed = finish();
-          return failAfterStop(error, { stoppedForWrite: wasActive, resumed, activity: activity.view(roleId).state });
-        }
-        const resumed = finish();
-        return { roleId, ...resources.bindingsView(roleId), stoppedForWrite: wasActive, resumed, activity: activity.view(roleId).state };
+        return writeRole(roleId, true, () => resources.replaceBindings(roleId, [...merged, patch], expectedRevision));
       }),
     defineTool(
       "app_role_create",
@@ -608,32 +611,14 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
         const before = roles.getRole(roleId);
         if (definitionText !== null && before.definition.payload.stageCardSet)
           throw new AppError(409, "ROLE_STAGE_CARD_REQUIRED", "当前为整卡，请先读取目标阶段并通过材料预览修改");
-        const { wasActive, finish } = await activity.pauseForWrite(roleId, STOP_TIMEOUT_MS);
-        let updated;
-        try {
-          updated = await activity.guardRole(roleId, () => roles.updateDefinition(roleId, {
+        return writeRole(roleId, args.resume !== false, () => {
+          const updated = roles.updateDefinition(roleId, {
             expectedRevision: before.definitionRevision,
             ...(displayName === null ? {} : { displayName }),
-            ...(definitionText === null
-              ? {}
-              : { definition: { text: definitionText } }),
-          }));
-        } catch (error) {
-          const resumed = finish();
-          return failAfterStop(error, {
-            roleStopped: wasActive,
-            resumed,
-            activity: activity.view(roleId).state,
+            ...(definitionText === null ? {} : { definition: { text: definitionText } }),
           });
-        }
-        const resumed = finish(args.resume !== false);
-        return {
-          roleId,
-          definitionRevision: updated.definitionRevision,
-          stoppedForWrite: wasActive,
-          resumed,
-          activity: activity.view(roleId).state,
-        };
+          return { definitionRevision: updated.definitionRevision };
+        });
       },
     ),
     defineTool(
@@ -700,31 +685,11 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
             enabled: record.enabled !== false,
           });
         }
-        const { wasActive, finish } = await activity.pauseForWrite(roleId, STOP_TIMEOUT_MS);
         const expectedRevision = stringArg(args, "expectedRevision");
-        let view;
-        try {
-          view = await activity.guardRole(roleId, () => resources.replaceBindings(
-            roleId,
-            parsed,
-            expectedRevision ?? undefined,
-          ));
-        } catch (error) {
-          const resumed = finish();
-          return failAfterStop(error, {
-            roleStopped: wasActive,
-            resumed,
-            activity: activity.view(roleId).state,
-          });
-        }
-        const resumed = finish(args.resume !== false);
-        return {
-          roleId,
-          revision: view.revision,
-          bindings: view.items,
-          stoppedForWrite: wasActive,
-          resumed,
-        };
+        return writeRole(roleId, args.resume !== false, () => {
+          const view = resources.replaceBindings(roleId, parsed, expectedRevision ?? undefined);
+          return { revision: view.revision, bindings: view.items };
+        });
       },
     ),
     defineTool(
@@ -735,20 +700,22 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
         properties: {
           roleId: { type: "string" },
           unlimited: { type: "boolean" },
-          dailyLimit: { type: "integer", minimum: 1 },
+          dailyLimit: { type: "integer", minimum: 1, maximum: 1_000_000 },
         },
         required: ["roleId", "unlimited"],
       },
       async (args) => {
         const roleId = stringArg(args, "roleId");
-        if (roleId === null || typeof args.unlimited !== "boolean") {
-          return badArguments("app_role_autonomy_set 需要 roleId 与 unlimited");
+        const { roleId: _roleId, ...change } = args;
+        const parsed = autonomyBudgetChange.safeParse(change);
+        if (roleId === null || !parsed.success) {
+          return badArguments("请提供 roleId、unlimited 和可选的每日额度（1 至 1000000 的整数）");
         }
         requireRole(roleId);
-        const dailyLimit = integerArg(args, "dailyLimit");
+        const { dailyLimit, unlimited } = parsed.data;
         return autonomy.setBudget(roleId, {
-          unlimited: args.unlimited,
-          ...(dailyLimit === null ? {} : { dailyLimit }),
+          unlimited,
+          ...(dailyLimit === undefined ? {} : { dailyLimit }),
         });
       },
     ),
@@ -842,7 +809,7 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
     ),
     defineTool(
       "app_role_scene_image_set",
-      "修改角色（含主角色自己）的过场图设置（含开关、服务、模型与默认参数），热生效无需停机。",
+      "局部修改过场图设置，省略字段保持原值。首次配置需 serviceId、modelType、modelPath。热生效无需停机。",
       {
         type: "object",
         properties: {
@@ -868,7 +835,7 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
           workflow: { type: ["object", "null"] },
           outputNodeId: { type: ["string", "null"] },
         },
-        required: ["roleId", "serviceId", "modelType", "modelPath"],
+        required: ["roleId"],
       },
       async (args) => {
         const roleId = stringArg(args, "roleId");
@@ -886,15 +853,7 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
         }
         const payload = { ...args };
         delete payload.roleId;
-        const parsed = sceneImageSettingsSchema.safeParse(payload);
-        if (!parsed.success) {
-          return badArguments(
-            `过场图设置参数不正确：${parsed.error.issues
-              .map((issue) => `${issue.path.join(".") || "body"} ${issue.message}`)
-              .join("；")}`,
-          );
-        }
-        return sceneImage.save(roleId, parsed.data);
+        return sceneImage.patch(roleId, payload);
       },
       undefined,
       (args) => {
@@ -990,12 +949,12 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
         },
         required: ["resourceId"],
       },
-      async (args) => {
+      async (args, context) => {
         const resourceId = stringArg(args, "resourceId");
         if (resourceId === null) return badArguments("app_resource_update 需要 resourceId");
         assertNotMediaService(resourceId, "resource_update");
         requireResource(resourceId);
-        assertResourceNotUsedBySelf(resourceId, "resource_update");
+
         const patch: Record<string, unknown> = {};
         const name = stringArg(args, "name");
         const config = asObject(args.config);
@@ -1013,77 +972,16 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
         if (Object.keys(patch).length === 0) {
           return badArguments("没有需要更新的字段");
         }
-        resources.validateUpdate(resourceId, patch);
-        const plan = resources.maintenancePlan(resourceId, patch);
-        let maintenance = false;
-        let pausedRoleIds: string[] = [];
-        let pauseCompleted = false;
-        let updatedView: ReturnType<typeof resources.update> | null = null;
-        let failure: unknown = null;
-        let resumedRoleIds: string[] = [];
-        try {
-          if (plan.connectionChanged) {
-            resources.beginMaintenance(resourceId);
-            maintenance = true;
-          }
-          if (plan.pauseRoleIds.length > 0) {
-            const pause = resources.pauseRoles;
-            if (pause === null) {
-              throw new AppError(
-                409,
-                "ROLES_NOT_STOPPED",
-                "角色维护协调尚未配置，请稍后重试",
-                { roleIds: plan.pauseRoleIds },
-              );
-            }
-            pausedRoleIds = (await pause(plan.pauseRoleIds)).pausedRoleIds;
-          }
-          pauseCompleted = true;
-          updatedView = resources.update(resourceId, patch);
-        } catch (error) {
-          failure = error;
-          if (!pauseCompleted && error instanceof AppError && error.details && typeof error.details === "object" && !Array.isArray(error.details)) {
-            const partial = (error.details as { pausedRoleIds?: unknown }).pausedRoleIds;
-            if (Array.isArray(partial)) pausedRoleIds = partial.filter((id): id is string => typeof id === "string");
-          }
-        } finally {
-          // 必须在维护窗口结束后再恢复角色：维护中 resume 会被 resumeGuard 拒绝（283 R01）。
-          if (maintenance) {
-            resources.endMaintenance(resourceId);
-          }
-          // 成功时按 resumeRoles 参数恢复；失败时无条件回滚本次暂停的角色，
-          // 避免写入失败把角色静默留在 stopped（包 2 §10.2 R04）。
-          const shouldResume = failure !== null || args.resumeRoles === true;
-          if (shouldResume) {
-            resumedRoleIds = pausedRoleIds.filter((roleId) => {
-              try {
-                activity.resume(roleId);
-                return true;
-              } catch {
-                return false;
-              }
-            });
-          }
-          if (failure !== null) {
-            failAfterStop(failure, {
-              pausedRoleIds,
-              resumedRoleIds,
-              rolledBackRoleIds: resumedRoleIds,
-              activity: pausedRoleIds.map((roleId) => ({
-                roleId,
-                state: activity.view(roleId).state,
-              })),
-            });
-          }
-        }
-        return {
-          resourceId,
-          name: updatedView!.name,
-          enabled: updatedView!.enabled,
-          connectionChanged: plan.connectionChanged,
-          pausedRoleIds,
-          resumedRoleIds,
-        };
+        const { view, connectionChanged, pausedRoleIds, resumedRoleIds } = await updateResourceConnection(
+          resources, resourceId, patch, {
+            activity, resume: args.resumeRoles === true,
+            checkAuthorization: () => {
+              context.checkDispatch?.();
+              assertResourceNotUsedBySelf(resourceId, "resource_update");
+            },
+          },
+        );
+        return { resourceId, name: view.name, enabled: view.enabled, connectionChanged, pausedRoleIds, resumedRoleIds };
       },
     ),
     defineTool(
@@ -1219,13 +1117,13 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
     defineTool("app_extension_source", "按需读取当前安装版本的源码。省略 file 列出文件，传入相对路径读取正文；使用返回的 version 与 nextOffset 可继续翻页。", {
       ...byId, properties: { extId, file: { type: "string" }, version: { type: "string" }, offset: { type: "integer", minimum: 0 } },
     }, args => host.source(args)),
-    defineTool("app_extension_publish_work", "发布已测试的 Mod。Pi 草稿传入 jobId，可附 extId 核对目标。手工草稿只需 extId。" + toolScopeContract + uiActionContract + feedbackHint, {
+    defineTool("app_extension_publish_work", "发布已核验的 Mod。工程草稿传入编写或修订轮的 jobId，可附 extId 核对目标。审查轮不发布。手工草稿只需 extId。" + toolScopeContract + uiActionContract + feedbackHint, {
       type: "object", properties: { extId, jobId: { type: "string" } },
     }, (args, context) => {
       if (args.jobId === undefined) return host.publishWork(idOf(args));
-      if (!input.pi || typeof args.jobId !== "string") return badArguments("请提供有效工程编号");
-      const target = input.pi.publishTarget(context.roleId, args.jobId, args.extId === undefined ? undefined : idOf(args));
-      return host.publishWork(target, args.jobId);
+      if (!input.managedEngineering || typeof args.jobId !== "string") return badArguments("请提供有效工程编号");
+      const target = input.managedEngineering.publishCandidate(context.roleId, args.jobId, args.extId === undefined ? undefined : idOf(args));
+      return host.publishWork(target.extId, args.jobId, target.outputDigest);
     }),
     defineTool("app_extension_upsert", "写入完整新版本并热加载。维护已有项目时先读所需源码，保留未要求修改的文件和旧工具行为（含返回值），升级后可实际调用新旧工具核对。files 为相对路径到源码的映射。入口 export default async (ctx, api) => {}，可相对导入 .mjs。api.tools.register({name,description,inputSchema,scope}, fn) 返回注销函数，scope 可选 admin_only、all_roles 或 selected_roles。api.events.on('dialogue_batch' 或 'role_exchange', fn)，api.kv.get/set，api.notify({message,data?})。工具和事件会在停用时自动注销。额外清理用 api.onDispose(() => clearInterval(timer))。原生 ctx.effect 的初始化函数必须返回清理函数。修复加载失败请用新版本号提交完整文件。ui 数组使用 {slot,file}，page/widget/overlay 指定 ui/ 内 HTML，asset 声明引用的静态文件。" + toolScopeContract + uiActionContract + feedbackHint, z.toJSONSchema(upsertSchema),
       args => host.upsert(args)),
@@ -1237,7 +1135,24 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
       }),
     defineTool("app_extension_delete", "删除扩展的代码与专属存储。", byId, args => host.delete(idOf(args))),
   ] : [];
-  return [...listTools, ...roleWriteTools, ...resourceWriteTools, ...extensionTools];
+  const read = (tool: ConversationTool): ConversationTool => ({ ...tool, checkKinds: ["readback", "result"] });
+  const write = (tool: ConversationTool): ConversationTool => {
+    if (tool.name === "app_model_test") return { ...tool, effect: "read", checkKinds: ["probe", "result"] };
+    const modifies = (args: Record<string, unknown>) => {
+      if (tool.name === "app_settings") return ["proxy_save", "engineering_save", "preset_save", "skill_import", "voice_save"].includes(String(args.action));
+      if (tool.name === "app_role_wake_manage") return args.action === "cancel" || args.action === "schedule";
+      return true;
+    };
+    return {
+      ...tool, requiresTask: modifies, countsAsProgress: modifies,
+      checkKinds: args => modifies(args) ? ["result"] :
+        diagnosticOnly(tool.name, args.action) && args.action !== "model_list" ? ["probe", "result"] : ["readback", "result"],
+    };
+  };
+  return [
+    ...listTools.map(read), ...roleWriteTools.map(write), ...resourceWriteTools.map(write),
+    ...extensionTools.map(tool => ["app_extensions_list", "app_extension_get", "app_extension_source"].includes(tool.name) ? read(tool) : write(tool)),
+  ];
 }
 
 function defineTool(
@@ -1271,6 +1186,16 @@ function defineTool(
           throw new AppError(409, "CREDENTIALS_VIA_SETTINGS_ONLY", "请在系统设置中填写凭据，完成后继续办理");
         const result = await handler(args, context);
         const feedMeta = describeFeed?.(args, result);
+        // 诊断请求本身能完成，同时目标仍可能不可用。失败回执保留脱敏后的诊断供重试。
+        const report = diagnosticOnly(name, args.action) ? asObject(result) : null;
+        if (report?.ok === false) {
+          const error = asObject(report.error);
+          return {
+            status: "failed", rawResponse: result, adaptedResult: result,
+            diagnosticCode: typeof error?.code === "string" ? error.code : "SERVICE_PROBE_FAILED",
+            error, ...(feedMeta ? { feedMeta } : {}),
+          };
+        }
         return {
           status: "success",
           rawResponse: result,
@@ -1293,6 +1218,7 @@ function defineTool(
           status: "failed",
           diagnosticCode: code,
           adaptedResult: {
+            ...(probe && { ok: false }),
             error: { code, message, ...(details === null ? {} : { details }) },
           },
           error: { code, message },

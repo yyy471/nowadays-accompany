@@ -9,7 +9,8 @@ import type { ResourceKind } from "../../domain/resource.js";
 import type Database from "better-sqlite3";
 import { openAppDatabase } from "./schema.js";
 
-export type RoleInitStatus = "initializing" | "ready" | "failed";
+import type { RoleInitStatus } from "../../domain/role-activity.js";
+export type { RoleInitStatus } from "../../domain/role-activity.js";
 
 export interface RoleInitPayload {
   displayName: string;

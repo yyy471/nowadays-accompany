@@ -5,6 +5,8 @@ import type { Router } from "./router.js";
 import { parseBody } from "./validation.js";
 import { readJsonBody } from "./body.js";
 import { startSse } from "./sse.js";
+import { abortSignalFor } from "./request-signal.js";
+import { requireSpeechText } from "../application/media/voice-service.js";
 const id = z.string().min(1).max(160);
 const key = z.object({ idempotencyKey: id });
 export function registerRoomRoutes(router: Router, { rooms, voice }: Pick<ApiServices, "rooms" | "voice">) {
@@ -68,15 +70,21 @@ export function registerRoomRoutes(router: Router, { rooms, voice }: Pick<ApiSer
     const asset = rooms.sceneAsset(params.roomId!, params.assetId!);
     return { status: 200, contentType: asset.mediaType, body: asset.data };
   });
-  router.add("POST", path + "/speech", async ({ params, request }) => {
+  router.add("POST", path + "/speech", async ({ params, request, response }) => {
     const b = parseBody(z.object({ turnId: id, revision: z.number().int().positive(), segmentId: id }), await readJsonBody(request));
-    const turn = rooms.view(params.roomId!).turns.find(t => t.turnId === b.turnId && t.revision === b.revision && t.status === "completed");
+    const current = () => rooms.view(params.roomId!).turns.find(t =>
+      t.turnId === b.turnId && !t.deleted && t.revision === b.revision && t.status === "completed");
+    const turn = current();
     const segment = turn?.segments.find(s => s.segmentId === b.segmentId);
     if (!turn?.speakerRoleId || !segment || segment.kind === 'narration' || segment.otherSpeaker)
       throw new AppError(404, "ROOM_SPEECH_NOT_FOUND", "未找到这段台词");
     if (!voice.getVoice(turn.speakerRoleId).voice?.enabled)
       throw new AppError(409, "VOICE_DISABLED", "角色语音未启用");
-    const audio = await voice.preview(turn.speakerRoleId, { text: segment.text, ...(segment.voice ? { emotion: segment.voice } : {}) });
+    const audio = await voice.preview(turn.speakerRoleId, {
+      text: requireSpeechText(segment.text,segment.segmentId),
+      ...(segment.voice ? { emotion: segment.voice } : {}),
+    },abortSignalFor(request,response));
+    if (!current()) throw new AppError(404, "ROOM_SPEECH_NOT_FOUND", "发言已变更");
     return { status: 200, contentType: audio.mediaType, body: audio.data, cacheControl: "no-store" };
   });
 }

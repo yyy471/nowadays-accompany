@@ -20,6 +20,7 @@ import type {
   ModelToolSpec,
 } from "../../src/domain/model.js";
 import { HttpModelAdapter } from "../../src/model/protocols.js";
+import { PiModelReceipt } from "../../src/mcp/model-receipt.js";
 
 interface MockServer {
   baseUrl: string;
@@ -242,6 +243,21 @@ async function startRawServer(
 function sse(data: unknown): string {
   return `data: ${JSON.stringify(data)}\n\n`;
 }
+
+test("Chat SSE 的 error 终态不能被 DONE 改写为成功，Pi 与主模型判定一致", async () => {
+  const body = sse({ choices: [{ finish_reason: "error" }] }) + "data: [DONE]\n\n";
+  const server = await startRawServer(() => ({ body }));
+  try {
+    const adapter = new HttpModelAdapter({ protocol: "openai-chat", baseUrl: server.baseUrl }, undefined);
+    await assert.rejects(collect(adapter), { code: "MODEL_REQUEST_FAILED", details: { reason: "STREAM_ERROR" } });
+    const receipt = new PiModelReceipt("openai-chat");
+    receipt.push(Buffer.from(body));
+    receipt.end();
+    assert.deepEqual([receipt.completed, receipt.failed], [false, true]);
+  } finally {
+    await server.close();
+  }
+});
 
 interface ControlledServer {
   baseUrl: string;
@@ -751,6 +767,16 @@ test("streams require a complete protocol terminal and mark explicit incompletes
     "anthropic-messages",
     "google-gemini",
   ] as const) {
+    const assertReceipt = (body: string, success: boolean) => {
+      const receipt = new PiModelReceipt(protocol);
+      const bytes = Buffer.from(body);
+      for (let index = 0; index < bytes.length; index += 7) receipt.push(bytes.subarray(index, index + 7));
+      receipt.end();
+      assert.deepEqual([receipt.completed, receipt.failed], [success, !success], protocol);
+      if (!body.includes("usage")) assert.equal(receipt.usage, null, protocol);
+    };
+    assertReceipt(textDelta(protocol, "完成") + ENDINGS[protocol], true);
+    assertReceipt(twoToolCalls(protocol), true);
     const cases: Array<{
       body: string;
       incomplete: boolean;
@@ -764,6 +790,7 @@ test("streams require a complete protocol terminal and mark explicit incompletes
       { body: "", incomplete: true, stopReason: "empty" },
     ];
     for (const item of cases) {
+      assertReceipt(item.body, false);
       const server = await startRawServer(() => ({ body: item.body }));
       try {
         const adapter = new HttpModelAdapter(
@@ -808,6 +835,7 @@ test("streams require a complete protocol terminal and mark explicit incompletes
                 type: "message_delta",
                 delta: { stop_reason: "max_tokens" },
               }) + sse({ type: "message_stop" });
+    assertReceipt(textDelta(protocol, "partial") + incompleteBody, false);
     const incompleteServer = await startRawServer(() => ({
       body: textDelta(protocol, "partial") + incompleteBody,
     }));
@@ -838,6 +866,7 @@ test("streams require a complete protocol terminal and mark explicit incompletes
               sse({ type: "message_stop" }),
       "",
     );
+    assertReceipt(toolOnly, false);
     const toolServer = await startRawServer(() => ({ body: toolOnly }));
     try {
       const adapter = new HttpModelAdapter(

@@ -11,6 +11,7 @@ import { VoiceStore } from "../../storage/media/voice-store.js";
 import { inspectAudio } from "../media/audio-inspect.js";
 import { inspectImage } from "../media/image-inspect.js";
 import { roleModuleOutfitSchema } from "./role-module-import-format.js";
+import type { ImportJournal } from "./role-module-import-journal.js";
 import type { RoleModuleImportMaterial } from "./role-module-import-source.js";
 
 const MIB = 1024 * 1024;
@@ -63,11 +64,17 @@ export async function prepareOutfit(material: RoleModuleImportMaterial): Promise
   return result;
 }
 
-export async function prepareCardPortrait(material: RoleModuleImportMaterial): Promise<ImportOutfit | undefined> {
+export async function prepareCardPortrait(material: RoleModuleImportMaterial, originalName?: string): Promise<ImportOutfit | undefined> {
   if (!material.files.has("portrait.png")) return undefined;
+  const home = await picture(material.files, "portrait.png", "主页");
+  if (originalName !== undefined) {
+    home.fileName = path.basename(originalName);
+    home.displayName = home.fileName.replace(/\.[^.]+$/, "").trim();
+    if (!home.displayName) throw new AppError(400, "IMAGE_NAME_INVALID", "图片文件名不能为空", { fileName: originalName });
+  }
   return {
     id: "card-portrait", name: "默认外观", description: null,
-    home: await picture(material.files, "portrait.png", "主页"), sprites: [],
+    home, sprites: [],
   };
 }
 
@@ -82,18 +89,17 @@ export function prepareVoice(material: RoleModuleImportMaterial): ImportVoice {
   return { fileName, data, ...info };
 }
 
-function writeMaterial(file: string, data: Buffer, written: string[]): void {
+function writeMaterial(file: string, data: Buffer, journal: ImportJournal): void {
   const fd = fs.openSync(file, "wx");
-  written.push(file);
-  try { fs.writeFileSync(fd, data); } finally { fs.closeSync(fd); }
+  try { journal.track(file); fs.writeFileSync(fd, data); } finally { fs.closeSync(fd); }
 }
 
-function writePicture(storage: RoleStorage, picture: ImportPicture, usage: "home" | "sprite", now: string, written: string[]): NewAssetInput {
+export function writePicture(storage: RoleStorage, picture: ImportPicture, usage: "home" | "sprite", now: string, journal: ImportJournal): NewAssetInput {
   const assetId = randomUUID();
   const file = assetId + picture.info.extension;
   const relativePath = "appearance/" + file;
   fs.mkdirSync(storage.paths.appearanceDir, { recursive: true });
-  writeMaterial(path.join(storage.paths.appearanceDir, file), picture.data, written);
+  writeMaterial(path.join(storage.paths.appearanceDir, file), picture.data, journal);
   return {
     assetId, usage, fileName: picture.fileName, displayName: picture.displayName,
     ...(picture.performance && { performance: picture.performance }),
@@ -110,26 +116,26 @@ export function uniqueImportName(name: string, taken: (value: string) => boolean
   return candidate;
 }
 
-export function writeOutfit(storage: RoleStorage, roleId: string, outfit: ImportOutfit, now: string, written: string[]): string {
+export function writeOutfit(storage: RoleStorage, roleId: string, outfit: ImportOutfit, now: string, journal: ImportJournal): string {
   const db = storage.business.db;
   const store = new AppearanceStore(db, roleId);
   const name = uniqueImportName(outfit.name, value => store.findByName(value) !== null, 100);
-  const assets = [writePicture(storage, outfit.home, "home", now, written)];
-  for (const sprite of outfit.sprites) assets.push(writePicture(storage, sprite, "sprite", now, written));
+  const assets = [writePicture(storage, outfit.home, "home", now, journal)];
+  for (const sprite of outfit.sprites) assets.push(writePicture(storage, sprite, "sprite", now, journal));
   const created = store.createOutfitWithAssets({ name, description: outfit.description, assets, now });
   if (outfit.prompt) new SceneImageSettingsStore(db, roleId).setOutfitPrompt(created.outfitId, outfit.prompt, now);
   if (outfit.reference) {
-    const saved = saveSceneReference(storage, roleId, created.outfitId, outfit.reference, outfit.reference.info);
-    written.push(path.join(storage.paths.appearanceDir, saved.assetId + outfit.reference.info.extension));
+    saveSceneReference(storage, roleId, created.outfitId, outfit.reference, outfit.reference.info,
+      { onCreate: file => journal.track(file) });
   }
   return created.outfitId;
 }
 
-export function writeVoice(storage: RoleStorage, roleId: string, voice: ImportVoice, now: string, written: string[]): void {
+export function writeVoice(storage: RoleStorage, roleId: string, voice: ImportVoice, now: string, journal: ImportJournal): void {
   const assetId = randomUUID();
   const file = assetId + voice.extension;
   fs.mkdirSync(storage.paths.voiceDir, { recursive: true });
-  writeMaterial(path.join(storage.paths.voiceDir, file), voice.data, written);
+  writeMaterial(path.join(storage.paths.voiceDir, file), voice.data, journal);
   const store = new VoiceStore(storage.business.db, roleId);
   store.addReference({
     assetId, fileName: voice.fileName, mediaType: voice.mediaType, relativePath: "voice/" + file, createdAt: now,

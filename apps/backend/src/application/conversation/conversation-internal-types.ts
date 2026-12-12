@@ -58,6 +58,7 @@ export interface RunningExecution {
 }
 
 export interface PendingTaskContinuation {
+  sourceExecutionId?: string;
   engineering?: boolean;
   taskId: string;
   windowId: string;
@@ -141,8 +142,6 @@ export interface ConversationState {
   readonly catalogClosePending: Set<string>;
   readonly activeStreams: Map<() => void, string>;
   readonly blockedWindows: Set<string>;
-  /** DL-208：待回复答复关联的原任务，窗口下次领取时优先接回。 */
-  readonly resumeTasksByWindow: Map<string, string>;
   /** 按窗口去重的 30+n 滚动摘要后台整理任务（DL-202）。 */
   readonly windowCompactions: Map<
     string,
@@ -152,6 +151,7 @@ export interface ConversationState {
 }
 
 export interface ConversationContext {
+  readonly createTurnEngine: import("./turn-engine.js").TurnEngineFactory;
   readonly state: ConversationState;
   readonly appStore: AppStore;
   readonly roleAccess: RoleAccess;

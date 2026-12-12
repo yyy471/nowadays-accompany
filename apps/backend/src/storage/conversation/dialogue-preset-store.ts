@@ -49,7 +49,14 @@ export function saveImportedDialoguePreset(
   data: unknown,
   now = new Date().toISOString(),
 ): ImportedDialoguePreset {
-  const preset = importDialoguePreset(fileName, data, now);
+  return insertImportedDialoguePreset(db, importDialoguePreset(fileName, data, now));
+}
+
+/** 批量导入已完成来源解析和校验，直接写入同一份预设与其标识。 */
+export function insertImportedDialoguePreset(
+  db: Database.Database,
+  preset: ImportedDialoguePreset,
+): ImportedDialoguePreset {
   db.prepare(
     "INSERT INTO dialogue_presets (preset_id, name, definition_json) VALUES (?, ?, ?)",
   ).run(preset.id, preset.name, JSON.stringify(preset));

@@ -1,0 +1,14 @@
+{
+  "id": "pi",
+  "displayName": "Pi",
+  "driver": "sdk",
+  "npmPackage": "@earendil-works/pi-coding-agent",
+  "modelProtocols": [
+    "openai-chat",
+    "openai-responses",
+    "anthropic-messages",
+    "google-gemini"
+  ],
+  "nativeResume": false,
+  "entry": "index.mjs"
+}

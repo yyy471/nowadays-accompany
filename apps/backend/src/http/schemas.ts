@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { spritePerformanceSchema } from "../domain/appearance.js";
+import { autonomyBudgetChange } from "../domain/role-activity.js";
 import {
   diaryCreateSchema,
   diaryUpdateSchema,
@@ -22,7 +23,6 @@ import {
   SCENE_IMAGE_CANDIDATE_KEYS,
   sceneImageNegativePromptSchema,
   sceneImageSettingsCandidateShape,
-  sceneImageSettingsSchema,
 } from "../domain/scene-image-settings.js";
 import {
   manualDialoguePresetInputSchema,
@@ -303,7 +303,9 @@ export const probeImageServiceSchema = imageServiceDraftSchema
   })
   .strict();
 
-export const sceneImageSettingsBodySchema = sceneImageSettingsSchema.extend({
+const sceneImageCandidatePartialSchema = z.object(sceneImageSettingsCandidateShape).partial().strict();
+
+export const sceneImageSettingsBodySchema = sceneImageCandidatePartialSchema.extend({
   baseOutfitPrompts: sceneImageSettingsCandidateShape.outfitPrompts.optional(),
 });
 
@@ -318,11 +320,6 @@ export const sceneImageProbeBodySchema = z
     (value) => !(value.serviceId !== undefined && value.serviceDraft !== undefined),
     { message: "serviceId 与 serviceDraft 不能同时提供" },
   );
-
-const sceneImageCandidatePartialSchema = z
-  .object(sceneImageSettingsCandidateShape)
-  .partial()
-  .strict();
 
 export const sceneImagePreviewBodySchema = z
   .object({
@@ -411,12 +408,7 @@ export const putWindowOpeningGreetingBodySchema = z
     { message: "greetingId 或 content 至少提供一项" },
   );
 
-export const autonomyBudgetBodySchema = z
-  .object({
-    dailyLimit: z.number().int().min(1).max(1_000_000).optional(),
-    unlimited: z.boolean(),
-  })
-  .strict();
+export const autonomyBudgetBodySchema = autonomyBudgetChange;
 
 export const autonomyWakeBodySchema = z
   .object({

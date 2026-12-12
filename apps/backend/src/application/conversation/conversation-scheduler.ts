@@ -32,6 +32,7 @@ const FIRST_ACTIVATION_CREDENTIAL_RETRY_MS = 1_000;
  */
 export class ConversationScheduler {
   constructor(private readonly ctx: ConversationContext) {}
+  resumeRoomTask?: (roleId: string, canRun: (taskId: string) => boolean) => boolean;
 
   private get state() {
     return this.ctx.state;
@@ -74,7 +75,7 @@ export class ConversationScheduler {
     let pendingTaskId: string | null = null;
     try {
       pendingTaskId = this.ctx.withConversationStore(roleId, (store) =>
-        store.findInterruptedUserTask(target.windowId),
+        store.findResumablePausedTask(target.windowId) ?? store.findInterruptedUserTask(target.windowId),
       );
     } catch {
       return "QUEUE_PENDING";
@@ -201,7 +202,7 @@ export class ConversationScheduler {
       let taskId: string | null = null;
       try {
         taskId = this.ctx.withConversationStore(roleId, (store) =>
-          store.findInterruptedUserTask(window.windowId),
+          store.findResumablePausedTask(window.windowId) ?? store.findInterruptedUserTask(window.windowId),
         );
       } catch {
         taskId = null;
@@ -234,6 +235,7 @@ export class ConversationScheduler {
     if (engineering && !this.chatTargetUnderMaintenance(roleId, engineering.taskId)) {
       return this.startTaskContinuation(roleId, { ...engineering, engineering: true });
     }
+    if (this.resumeRoomTask?.(roleId, taskId => !this.chatTargetUnderMaintenance(roleId, taskId))) return true;
     // 无用户消息的故事自动推进意图：用户消息与任务续行优先，空闲时领取最早一条。
     let story: StoryContinueIntentRecord | null = null;
     try {
@@ -691,6 +693,7 @@ export class ConversationScheduler {
         this.ctx.timeZone,
       );
       const begin = () => store.beginTaskContinuation({
+        ...(continuation.sourceExecutionId ? { sourceExecutionId: continuation.sourceExecutionId } : {}),
         taskId: continuation.taskId, windowId: continuation.windowId, now: this.ctx.now().toISOString(),
       });
       const business = storage.business;
@@ -794,7 +797,7 @@ export class ConversationScheduler {
       (item) => item.taskId === continuation.taskId,
     );
     if (existing) {
-      existing.windowId = continuation.windowId;
+      Object.assign(existing, continuation);
     } else {
       list.push(continuation);
     }
@@ -948,14 +951,10 @@ export class ConversationScheduler {
           ? store.replyToolSource(failed.executionId)
           // 进程中断后结果仍未知时，原任务需要读取实际状态；已经进入补答的执行仍沿用其回执来源。
           : failed ? store.savedReplyToolSource(failed.executionId) : null;
-      const resumeKey = windowKey(roleId, windowId);
-      const preferredTaskId = this.state.resumeTasksByWindow.get(resumeKey);
       const begun = store.beginExecution({
         windowId,
-        ...(preferredTaskId === undefined ? {} : { preferredTaskId }),
         now: this.ctx.now().toISOString(),
       });
-      this.state.resumeTasksByWindow.delete(resumeKey);
       if (!begun) {
         lease.release();
         return false;
@@ -1073,14 +1072,6 @@ export class ConversationScheduler {
       lease?.release();
       return false;
     }
-  }
-
-  /**
-   * DL-208：记录待回复答复关联的原任务，窗口下次领取时优先接回。
-   * 只是调度提示，不改变领取条件；任务不再可恢复时自然回落到同窗默认选择。
-   */
-  focusTaskResume(roleId: string, windowId: string, taskId: string): void {
-    this.state.resumeTasksByWindow.set(windowKey(roleId, windowId), taskId);
   }
 
   supersedeWindow(roleId: string, windowId: string): void {

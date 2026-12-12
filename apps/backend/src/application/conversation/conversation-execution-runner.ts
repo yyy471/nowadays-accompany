@@ -1,3 +1,4 @@
+import { settleToolCall } from "./tool-dispatcher.js";
 import { phoneSpeech } from "../../domain/phone-speech.js";
 import { mentionsReplyChannelLabel } from "../../domain/reply-channel-header.js";
 import { EngineeringJobs, engineeringWait } from "../../storage/conversation/engineering-jobs.js";
@@ -13,7 +14,6 @@ import {
 } from "../../domain/errors.js";
 import type {
   AgentReplyStageContext,
-  AgentRunResult,
   AgentSegmentStopKind,
   BackgroundToolSettlement,
 } from "../../domain/conversation.js";
@@ -23,7 +23,6 @@ import { localDateFromIso } from "../../storage/memory/evidence.js";
 import { MemoryStore } from "../../storage/memory/memory-store.js";
 import {
   ConversationStore,
-  type CommitConversationTaskDecision,
   type InlinePerformanceDirectiveInput,
 } from "../../storage/conversation/conversation-store.js";
 import { VoiceStore } from "../../storage/media/voice-store.js";
@@ -33,17 +32,16 @@ import {
   isFirstActivationWake,
 } from "../../storage/conversation/autonomy-store.js";
 import { hasExecutionVisibleAction } from "../../storage/conversation/feed-actions.js";
-import {
-  TASK_REPLY_USER_WAIT_REASONS,
-  TaskReplyRequests,
-  type TaskAwaitingReply,
-} from "../../storage/conversation/task-reply-requests.js";
+import { TaskLifecycle } from "./task-lifecycle.js";
 import type { ExecutionRecord, TaskRecord } from "../../storage/role/role-store.js";
 import type { RoleStorage } from "../../storage/core/role-storage.js";
 import { prepareModelWebReadings, readWebHistoryProjection, recordAcceptedWebReadings } from "../../storage/conversation/web-reading.js";
-import { matchableWorldbookEntries, matchWorldbooks, worldbookEntryCost, worldbookEntryKey } from "../../domain/worldbook.js";
+import { matchableWorldbookEntries, matchWorldbooks } from "../../domain/worldbook.js";
+import { turnWorldbook } from "./turn-worldbook.js";
 import { resolveSceneBackground, type SceneBackground } from "../../domain/scene-background.js";
-import { isWorldbookRevisionCurrent, readWorldbookRuntime, readWorldbookUsage, recordWorldbookUsage } from "../../storage/role/worldbook-store.js";
+import { resolveTurnModel } from "./turn-model.js";
+import { performanceCatalog } from "../../domain/segment-performance.js";
+import { readWorldbookRuntime } from "../../storage/role/worldbook-store.js";
 import {
   resolveEffectiveRolePreset,
   type ResolvedDialoguePreset,
@@ -64,11 +62,8 @@ import {
   type WindowSceneStateRecord,
 } from "../../storage/conversation/scene-ledger-store.js";
 import {
-  AgentGraphRunner,
-  CIRCUIT_FAILURE_THRESHOLD,
-  type AgentModelHandle,
   type AgentRoundPrompt,
-} from "./agent-graph.js";
+} from "./turn-engine.js";
 import { findAgentEvidence } from "./conversation-history.js";
 import { bindDialogueRecallTools, projectDialogueRecall, refreshDialogueRecallMessages } from "./dialogue-recall-projection.js";
 import {
@@ -89,7 +84,6 @@ import {
   recallStepTopic,
   segmentNotice,
   STORY_CONTINUE_INPUT,
-  toCommittedTaskDecision,
   truncate,
   windowKey,
 } from "./conversation-prompt-builder.js";
@@ -111,6 +105,8 @@ export class ConversationExecutionRunner {
   async runExecution(input: RunExecutionInput): Promise<void> {
     const { storage, store, running, execution, pendingMessages } = input;
     const roleId = execution.roleId;
+    const lifecycle = new TaskLifecycle(storage, roleId);
+    const engineering = new EngineeringJobs(storage.business.db);
     const windowId = execution.windowId ?? running.windowId;
     const autonomy = input.autonomy ?? null;
     // DL-203：执行开始时固化的对话模式与故事续写意图；恢复执行同样据此重建。
@@ -391,6 +387,12 @@ export class ConversationExecutionRunner {
       const collectedCapturedBlocks: CapturedTagBlock[] = [];
       let latestStageProposal: StageProposalCandidate | null = null;
       let invalidScenePatch = false;
+      // 新绑定可能与旧目录同名。补充本轮授权前先冻结旧检查点原有的资源范围。
+      const legacyResourceIds = input.taskId &&
+        resumedState?.pendingCalls.some(call => call.name.startsWith("mcp_") && !call.mcpIdentity)
+        ? storage.business.listResourceContinuations(roleId, input.taskId)
+            .filter(record => record.endedAt === null).map(record => record.resourceId)
+        : undefined;
       const continuationResourceIds =
         input.taskId !== null &&
         input.taskId !== undefined
@@ -414,24 +416,7 @@ export class ConversationExecutionRunner {
         roleId,
         resourceId: initialBinding.resourceId,
       });
-      const resolveModel = (): AgentModelHandle => {
-        const binding = this.ctx.bindings.refresh(initialBinding, roleId);
-        return {
-          model: this.ctx.modelFactory(binding),
-          resourceId: binding.resourceId,
-          modelName: binding.modelName,
-          protocol: binding.config.protocol,
-          ...(binding.config.provider === undefined ? {} : { provider: binding.config.provider }),
-          ...(binding.config.vision === undefined ? {} : { vision: binding.config.vision }),
-          baseUrl: binding.config.baseUrl,
-          ...(binding.config.vertexSafety === undefined ? {} : { vertexSafety: binding.config.vertexSafety }),
-          ...(binding.config.maxInputChars === undefined ? {} : { maxInputChars: binding.config.maxInputChars }),
-          ...(binding.config.maxOutputChars === undefined ? {} : { maxOutputChars: binding.config.maxOutputChars }),
-          ...(binding.config.contextWindowTokens === undefined ? {} : { contextWindowTokens: binding.config.contextWindowTokens }),
-          ...(binding.config.maxInputTokens === undefined ? {} : { maxInputTokens: binding.config.maxInputTokens }),
-          ...(binding.config.maxOutputTokens === undefined ? {} : { maxOutputTokens: binding.config.maxOutputTokens }),
-        };
-      };
+      const resolveModel = () => resolveTurnModel(this.ctx, roleId, initialBinding);
       const pendingIds = new Set(pendingMessages.map((message) => message.messageId));
       const cycle = selectCycleHistory(
         storage.business.db,
@@ -520,6 +505,7 @@ export class ConversationExecutionRunner {
           exchangeTurn,
           allowAutonomyShare: autonomy !== null,
           continuationResourceIds,
+          ...(legacyResourceIds && { legacyResourceIds }),
           appRoot: this.ctx.appRoot,
           workspaceDir: storage.paths.workspaceDir,
           attachments: this.ctx.attachments,
@@ -574,7 +560,6 @@ export class ConversationExecutionRunner {
           access: this.ctx.roleAccess, executionId: execution.executionId, roleId, windowId, call, result,
         }),
       } : undefined;
-      const engineering = new EngineeringJobs(storage.business.db);
       if (taskId && !running.superseded && continuationTask?.status === "active") engineering.claim(taskId, execution.executionId);
       const receipts = taskId ? engineering.receipts(taskId, execution.executionId) : [];
       let activeRecall = recall;
@@ -595,16 +580,8 @@ export class ConversationExecutionRunner {
               text,
             }))),
       ]);
-      const previousWorldbookUsage = input.resume ? readWorldbookUsage(storage.business.db, roleId, execution.executionId) : [];
-      const deliveredWorldbookKeys = new Set(previousWorldbookUsage.filter((item) => item.status === "included").map(worldbookEntryKey));
-      const worldbookEnabled = hasKnownWorldbook &&
-        previousWorldbookUsage.every((item) => item.revision === worldbookSnapshot.revision);
-      let deliveredWorldbookChars = 0;
-      if (worldbookEnabled && deliveredWorldbookKeys.size > 0) {
-        for (const entry of matchableWorldbookEntries(worldbookSnapshot)) {
-          if (deliveredWorldbookKeys.has(worldbookEntryKey(entry))) deliveredWorldbookChars += worldbookEntryCost(entry);
-        }
-      }
+      const booksForTurn = turnWorldbook(storage.business.db, roleId, execution.executionId, worldbookSnapshot, input.resume);
+      const worldbookEnabled = hasKnownWorldbook && booksForTurn.enabled;
       const reflectionContext =
         autonomy !== null &&
         exchangeContext === null &&
@@ -616,11 +593,16 @@ export class ConversationExecutionRunner {
             )
           : null;
       let previousStep = "";
+      let holdOutput = false;
+      let heldOutput = false;
+      let lastRoundText = "";
       const systemPrompt = async (
         messages: readonly ModelMessage[],
         round: number,
         statePatch: Readonly<Record<string, unknown>>,
       ): Promise<AgentRoundPrompt> => {
+        holdOutput = lifecycle.holdsOutput(taskId);
+        lastRoundText = "";
         const latest = round > 0 ? [...messages].reverse().find((message) => message.role === "assistant" && message.toolCalls?.length) : undefined;
         const calls = latest?.role === "assistant" ? latest.toolCalls ?? [] : [];
         const step = recallStepTopic(calls);
@@ -693,24 +675,8 @@ export class ConversationExecutionRunner {
           const outfitId = outfitBrief?.current?.outfitId ?? null;
           const performance = inlinePerformance ??= { outfitId, directives: [] };
           if (inlineTarget === undefined) performance.outfitId = outfitId;
-          const spriteAliases = new Map<string, string | null>();
-          for (const { assetId, displayName } of inlineSprites) {
-            spriteAliases.set(displayName, spriteAliases.has(displayName) ? null : assetId);
-          }
-          const outfitAliases = new Map<string, string | null>();
-          const wardrobeOutfits = new Map((outfitBrief?.items ?? []).map(item => {
-            outfitAliases.set(item.name, outfitAliases.has(item.name) ? null : item.outfitId);
-            const aliases = new Map<string, string | null>();
-            for (const sprite of item.sprites) {
-              aliases.set(sprite.displayName, aliases.has(sprite.displayName) ? null : sprite.assetId);
-            }
-            return [item.outfitId, { sprites: new Set(item.sprites.map(sprite => sprite.assetId)), spriteAliases: aliases }] as const;
-          }));
           prompt.inlinePerformanceTags = {
-            spriteWhitelist: new Set(inlineSprites.map((sprite) => sprite.assetId)),
-            spriteAliases,
-            outfitAliases,
-            wardrobeOutfits,
+            ...performanceCatalog(inlineSprites, outfitBrief?.items ?? []),
             initialOutfitId: outfitId,
             onDirectives: (directives, baseOffset) => {
               for (const directive of directives) {
@@ -753,13 +719,7 @@ export class ConversationExecutionRunner {
         if (receipts.length) appendTurnRequired("原任务的后台工程回执如下。依据实际结果完成原交办，发布对应草稿时同时传入 extId 和 jobId。interrupted_unknown 表示结果待核查，不得自动重跑工程。\n" + JSON.stringify(receipts));
         if (replyToolSource) appendTurnRequired("接着原消息重新回答。已派发操作以保存的回执为据；仍在处理、失败和结果未知都按实际状态说。未提交的角色状态以当前状态为准。");
         const worldbook = worldbookEnabled ? automaticWorldbook : [];
-        const worldbookAccess = worldbookEnabled ? {
-          snapshot: worldbookSnapshot,
-          executionId: execution.executionId,
-          deliveredKeys: deliveredWorldbookKeys,
-          deliveredChars: deliveredWorldbookChars,
-          isCurrent: () => isWorldbookRevisionCurrent(storage.business.db, roleId, worldbookSnapshot.revision),
-        } : undefined;
+        const worldbookAccess = worldbookEnabled ? booksForTurn.access : undefined;
         const worldbookContext = { worldbook, ...(worldbookAccess ? { worldbookAccess } : {}), ...(dialogueRecall ? { dialogueRecall } : {}) };
         if (exchangeContext?.spoken.length) {
           return { ...prompt, ...worldbookContext, optional: [
@@ -777,28 +737,14 @@ export class ConversationExecutionRunner {
           .map((message) => message.content)
           .join("\n")
           .slice(0, 500);
-        const task = storage.business.createTask({
-          roleId,
-          goal: goal.length > 0 ? goal : "本轮对话",
-          origin: "user",
-          initiatorExecutionId: execution.executionId,
-        });
-        storage.business.linkExecutionTask({
-          roleId,
-          executionId: execution.executionId,
-          taskId: task.taskId,
-          relation: "initiates",
-        });
-        // 用户任务与自主任务使用同一条链资源延续规则，授权需跨进程保存。
-        this.ctx.scheduler.grantTaskResources(storage, roleId, task.taskId);
+        taskId = lifecycle.initiate(this.ctx, execution.executionId, goal || "本轮对话");
         if (catalog !== null) {
-          this.state.taskCatalogs.set(task.taskId, {
+          this.state.taskCatalogs.set(taskId, {
             roleId,
             catalog,
             modelBinding: initialBinding,
           });
         }
-        taskId = task.taskId;
         return taskId;
       };
       ensureTaskForStop = ensureTask;
@@ -814,7 +760,7 @@ export class ConversationExecutionRunner {
         // 无用户消息时补足协议所需的输入轮；只在本次模型请求使用，不落库为消息。
         messages.push({ role: "user", content: STORY_CONTINUE_INPUT, source: { currentAppRequest: true } });
       }
-      const runner = new AgentGraphRunner(
+      const runner = this.ctx.createTurnEngine(
         {
           store,
           roleStore: storage.business,
@@ -846,16 +792,7 @@ export class ConversationExecutionRunner {
               ...(this.ctx.timeZone ? { timeZone: this.ctx.timeZone } : {}),
             });
           },
-          onWorldbookConsumed: (accepted) => {
-            recordWorldbookUsage(storage.business.db, accepted);
-            for (const item of accepted.worldbookSelection) {
-              const key = worldbookEntryKey(item);
-              if (item.status === "included" && !deliveredWorldbookKeys.has(key)) {
-                deliveredWorldbookKeys.add(key);
-                deliveredWorldbookChars += item.entryChars ?? 0;
-              }
-            }
-          },
+          onWorldbookConsumed: booksForTurn.accept,
           evidenceQuery: () => [
             ...pendingMessages.flatMap((message) => [
               message.content,
@@ -878,7 +815,19 @@ export class ConversationExecutionRunner {
           checkRunning,
           checkStopBoundary,
           checkDispatch,
-          emitDelta: replyChannel === "phone" ? checkRunning : emitDelta,
+          markToolDispatched: toolCallId => {
+            if (backgroundedTool) {
+              this.ctx.roleAccess.withStore(roleId, fresh => fresh.business.markToolCallRunning(roleId, toolCallId));
+            } else {
+              storage.business.markToolCallRunning(roleId, toolCallId);
+            }
+          },
+          emitDelta: (text) => {
+            if (holdOutput) heldOutput = true;
+            lastRoundText += text;
+            if (replyChannel === "phone" || holdOutput) checkRunning();
+            else emitDelta(text);
+          },
           stripReplyChannelHeader: directDialogue &&
             !pendingMessages.some(({ content }) => mentionsReplyChannelLabel(content)),
           ensureTask,
@@ -1007,15 +956,23 @@ export class ConversationExecutionRunner {
         throw new AppError(409, "ROLE_EXCHANGE_NO_REPLY", "本次自主活动结束时未发送会话回复");
       }
       const stopKind = result.segment.stopKind;
-      const continueSegment =
-        stopKind === "round_limit" || stopKind === "continue_requested";
-      const circuitBreak = stopKind === "circuit_breaker";
+      const resolution = lifecycle.resolve(result, execution.triggerType === "tool_result");
+      const taskDecision = resolution?.decision ?? null;
       // 切段／暂停／熔断时模型可能没有给出正文：按已保存的真实进度补一段说明，
       // 不把「本段已推进」误判成空回复失败（DL-154 / DL-158）。
       // checkpoint 保留整条执行的工具和正文；已经独立交付的中断回复有自己的消息边界。
       const resumedAfterDelivery = input.resume && store.hasInterruptedOutput(execution.executionId);
-      const rawReplyText = resumedAfterDelivery ? running.partialText : result.text;
-      const replyText = replyChannel === "phone" ? phoneSpeech(rawReplyText, { preserveChannelLabels: directDialogue }) : rawReplyText;
+      const rawReplyText = resolution?.notice ?? (heldOutput ? lastRoundText : resumedAfterDelivery ? running.partialText : result.text);
+      const replyText = replyChannel === "phone" && !resolution?.reviewedText
+        ? phoneSpeech(rawReplyText, { preserveChannelLabels: directDialogue }) : rawReplyText;
+      if (resolution?.notice) {
+        // 替换正文时舍弃未交付文本的表演、地点和标签，避免把草稿旁路写进场景账本。
+        if (inlinePerformance) inlinePerformance.directives.length = 0;
+        sceneBackgrounds.length = inheritedBackgroundCount;
+        collectedScenePatches.length = 0;
+        collectedCapturedBlocks.length = 0;
+        latestStageProposal = null;
+      }
       // 此轮已成功结束，所有字在中断前均已交付。只保存完成回执，保留原中断消息及其证据。
       const completionOnly = resumedAfterDelivery && result.lastRoundEchoOnly && replyText.length === 0;
       const content =
@@ -1038,35 +995,7 @@ export class ConversationExecutionRunner {
           reason: "EMPTY_RESPONSE",
         });
       }
-      let taskDecision =
-        result.taskId === null
-          ? null
-          : toCommittedTaskDecision(result.taskId, result.taskAction, !circuitBreak && engineering.awaiting(result.taskId));
-      if (
-        result.taskId !== null &&
-        result.taskAction === null &&
-        taskDecision !== null &&
-        taskDecision.action.kind === "finish"
-      ) {
-        if (continueSegment) {
-          // 达到单段上限或模型显式续行：任务保持 active，交给续行队列接着推进。
-          taskDecision = {
-            taskId: result.taskId,
-            action: { kind: "continue", reason: stopKind ?? "round_limit" },
-          };
-        } else if (circuitBreak) {
-          // 连续失败／连续无进展熔断：暂停并向用户汇报，等待决定。
-          taskDecision = {
-            taskId: result.taskId,
-            action: {
-              kind: "pause",
-              reason: "TASK_CIRCUIT_BREAKER",
-              waitReason: "CIRCUIT_BREAKER",
-            },
-          };
-        }
-      }
-      if (replyChannel === "phone" && content) emitDelta(content);
+      if (content && (replyChannel === "phone" || (holdOutput && !running.partialText))) emitDelta(content);
       const automaticScene = replyChannel === "scene" && !completionOnly && autonomy === null && content.trim()
         ? this.ctx.autoScenes?.captureAutomaticConfig(roleId, storage.business.db) ?? null : null;
       const waiting = taskDecision?.action.kind === "pause" && taskDecision.action.waitReason === engineeringWait;
@@ -1210,14 +1139,14 @@ export class ConversationExecutionRunner {
         now: this.ctx.now().toISOString(),
       });
       // 与前台回复一起提交工程等待态。崩溃或先到的回执都不能把任务遗留在 active。
-      const committed = waiting && result.taskId ? storage.business.db.transaction((parentId: string) => {
+      const committed = waiting && taskDecision ? storage.business.db.transaction(() => {
         const reply = commitReply();
-        storage.business.pauseTask({ roleId, taskId: parentId, waitReason: engineeringWait, endReason: "等待工程回执" });
+        lifecycle.apply(taskDecision, execution.executionId, this.ctx.now().toISOString(), autonomy?.activityId);
         if (autonomy?.activityId) new AutonomyStore(storage.business.db, roleId, this.ctx.timeZone).updateActivity({
           activityId: autonomy.activityId, status: "paused", summary: truncate(content, 2000),
         });
         return reply;
-      })(result.taskId) : commitReply();
+      })() : commitReply();
       const stageCandidate = stageVerificationStore?.get(committed.replyMessage.messageId);
       if (stageCandidate?.status === "pending") {
         this.ctx.stageVerifier?.scheduleVerification({
@@ -1261,29 +1190,22 @@ export class ConversationExecutionRunner {
             ? committed.state.outfitId
             : null,
       });
-      if (result.taskId !== null && taskDecision !== null) {
-        taskId = result.taskId;
-        if (waiting) pausedByDecision = true;
-        else this.applyCommittedTaskDecision(
-          storage,
-          roleId,
-          taskDecision,
-          this.findProactiveShareAnchor(
-            storage,
-            roleId,
-            taskDecision,
-            execution.executionId,
-            autonomy?.activityId ?? null,
-          ),
-          () => {
-            pausedByDecision = true;
-          },
-        );
+      if (taskDecision) {
+        taskId = taskDecision.taskId;
+        pausedByDecision = taskDecision.action.kind === "pause";
+        if (!waiting) {
+          try {
+            lifecycle.apply(taskDecision, execution.executionId, this.ctx.now().toISOString(), autonomy?.activityId);
+          } catch {
+            // 回复与决定已同事务保存，重启时从同一决定补齐。
+          }
+        }
       }
       if (taskDecision !== null && taskDecision.action.kind === "continue") {
         this.ctx.scheduler.queueTaskContinuation(roleId, {
           taskId: taskDecision.taskId,
           windowId,
+          sourceExecutionId: execution.executionId,
         });
         continuationQueued = true;
       }
@@ -1301,11 +1223,6 @@ export class ConversationExecutionRunner {
               : { waitReason: taskDecision.action.waitReason }),
           },
           now: this.ctx.now().toISOString(),
-        });
-      }
-      if (result.taskId !== null && result.taskAction === null) {
-        this.trackSegmentProgress(storage, roleId, result, execution, {
-          queuedContinuation: continuationQueued,
         });
       }
       if (autonomy !== null && !waiting) {
@@ -1341,7 +1258,8 @@ export class ConversationExecutionRunner {
         this.ctx.onFeedChange?.("activity", roleId);
       }
       this.ctx.memoryRuntime?.notifyEvidence(roleId);
-      if (taskId !== null && taskDecision?.action.kind !== "pause") {
+      if (taskId !== null && taskDecision?.action.kind === "finish") {
+        this.releaseTaskResources(roleId, taskId);
         this.ctx.memoryRuntime?.notifyTaskFinished(roleId, taskId);
       }
     } catch (error) {
@@ -1499,14 +1417,20 @@ export class ConversationExecutionRunner {
           if (taskId !== null && code !== "TASK_ENDED") {
             const saved = store.savedTaskFinish(execution.executionId);
             const finish = saved?.taskId === taskId ? saved : undefined;
-            this.finishTaskAfterExecution(
-              storage,
-              roleId,
-              taskId,
-              finish?.status ?? "failed",
-              finish?.reason ?? code,
-            );
-            this.ctx.memoryRuntime?.notifyTaskFinished(roleId, taskId);
+            const { decision } = lifecycle.recover(taskId, execution.executionId,
+              finish || !engineering.awaiting(taskId)
+                ? { kind: "finish", status: finish?.status ?? "failed", endReason: finish?.reason ?? code }
+                : null);
+            lifecycle.apply(decision, execution.executionId, this.ctx.now().toISOString(), autonomy?.activityId);
+            if (decision.action.kind === "finish") {
+              this.releaseTaskResources(roleId, taskId);
+              this.ctx.memoryRuntime?.notifyTaskFinished(roleId, taskId);
+            } else if (decision.action.kind === "continue") {
+              this.ctx.scheduler.queueTaskContinuation(roleId, { taskId, windowId });
+              continuationQueued = true;
+            } else {
+              pausedByDecision = true;
+            }
           }
           if (autonomy !== null) {
             try {
@@ -1547,6 +1471,7 @@ export class ConversationExecutionRunner {
             this.ctx.scheduler.queueTaskContinuation(roleId, {
               taskId,
               windowId,
+              sourceExecutionId: execution.executionId,
             });
             keepCatalog = true;
           }
@@ -1632,52 +1557,12 @@ export class ConversationExecutionRunner {
    */
   handleBackgroundToolSettled(settlement: BackgroundToolSettlement): void {
     let shouldNotifyFeed = false;
+    let inserted = false;
     try {
       this.ctx.roleAccess.withStore(settlement.roleId, (storage) => {
-        const business = storage.business;
-        business.saveToolResult({
-          roleId: settlement.roleId,
-          toolCallId: settlement.toolCallId,
-          status: settlement.outcome.status,
-          ...(settlement.outcome.rawResponse === undefined
-            ? {}
-            : { rawResponse: settlement.outcome.rawResponse }),
-          ...(settlement.outcome.adaptedResult === undefined
-            ? {}
-            : { adaptedResult: settlement.outcome.adaptedResult }),
-          ...(settlement.outcome.diagnosticCode === undefined
-            ? {}
-            : { diagnosticCode: settlement.outcome.diagnosticCode }),
-          ...(settlement.outcome.error === undefined
-            ? {}
-            : { error: settlement.outcome.error }),
-        });
-        const shouldRecordMetering =
-          settlement.purpose !== "autonomous" || settlement.committed;
-        if (shouldRecordMetering) {
-          new ConversationStore(storage.business.db, settlement.roleId, this.ctx.timeZone).recordToolMetering({
-            executionId: settlement.executionId,
-            taskId: settlement.taskId,
-            toolCallId: settlement.toolCallId,
-            purpose: settlement.purpose,
-            counted: settlement.counted,
-            now: this.ctx.now().toISOString(),
-          });
-        }
-        if (settlement.windowId !== null) {
-          new ConversationStore(storage.business.db, settlement.roleId, this.ctx.timeZone).appendStreamEvent({
-            windowId: settlement.windowId,
-            executionId: settlement.executionId,
-            type: "tool_result_saved",
-            payload: {
-              executionId: settlement.executionId,
-              toolCallId: settlement.toolCallId,
-              status: settlement.outcome.status,
-              background: true,
-            },
-            now: this.ctx.now().toISOString(),
-          });
-        }
+        inserted = settleToolCall(storage.business, new ConversationStore(storage.business.db, settlement.roleId, this.ctx.timeZone),
+          settlement, this.ctx.now().toISOString(), true);
+        if (!inserted) return;
         shouldNotifyFeed = hasExecutionVisibleAction(
           storage.business.db,
           settlement.roleId,
@@ -1688,6 +1573,7 @@ export class ConversationExecutionRunner {
       // 后台结算失败时保留执行侧的恢复路径：重启后按中断调用补录 unknown。
       return;
     }
+    if (!inserted) return;
     if (shouldNotifyFeed) {
       this.ctx.onFeedChange?.("activity", settlement.roleId);
     }
@@ -1710,227 +1596,10 @@ export class ConversationExecutionRunner {
     this.ctx.scheduler.queueTaskContinuation(settlement.roleId, {
       taskId: settlement.taskId,
       windowId: settlement.windowId,
+      sourceExecutionId: settlement.executionId,
     });
     const deferred = setTimeout(() => { void this.ctx.schedule(settlement.roleId); }, 0);
     deferred.unref?.();
-  }
-
-  /**
-   * 只有「角色主动发送到主对话窗口、且与本任务链关联」的分享才能登记待回复。
-   *
-   * 普通用户触发回复、故事续写、工具／系统状态汇报和内部自主窗口都不产生
-   * 待回复锚点。定位依赖已保存的 execution_stream_events 与 execution_tasks，
-   * 不靠正文文案或时间猜测。
-   */
-  private findProactiveShareAnchor(
-    storage: RoleStorage,
-    roleId: string,
-    decision: CommitConversationTaskDecision,
-    executionId: string,
-    activityId: string | null,
-  ): TaskAwaitingReply | null {
-    if (decision.action.kind !== "pause") {
-      return null;
-    }
-    const waitReason =
-      decision.action.waitReason ?? "AWAITING_USER_INPUT";
-    if (
-      !(TASK_REPLY_USER_WAIT_REASONS as readonly string[]).includes(waitReason)
-    ) {
-      return null;
-    }
-    try {
-      return new TaskReplyRequests(storage.business.db, roleId)
-        .findProactiveShareAnchor({
-          taskId: decision.taskId,
-          executionId,
-          activityId,
-        });
-    } catch {
-      // 定位失败时仍按原决定暂停任务，只是不登记待回复。
-      return null;
-    }
-  }
-
-  private applyCommittedTaskDecision(
-    storage: RoleStorage,
-    roleId: string,
-    decision: CommitConversationTaskDecision,
-    /** 本次暂停执行中已验证的主动分享锚点；没有则为空。 */
-    anchor: TaskAwaitingReply | null,
-    onPause?: () => void,
-  ): void {
-    if (decision.action.kind === "continue") {
-      // 决策已随回复提交；任务维持 active，由调用方排队下一执行段。
-      return;
-    }
-    if (decision.action.kind === "pause") {
-      onPause?.();
-      try {
-        const waitReason = decision.action.waitReason ?? "AWAITING_USER_INPUT";
-        // 闭包内无法保留判别联合的收窄，捕获已收窄的暂停原因。
-        const pauseReason = decision.action.reason;
-        const shouldRegister =
-          anchor !== null &&
-          (TASK_REPLY_USER_WAIT_REASONS as readonly string[]).includes(waitReason);
-        // 暂停与待回复登记同事务提交：避免重启后出现「已暂停但无待回复」的缝隙。
-        const applyPause = () => {
-          // 暂停保留原任务编号与资源延续，等待唤醒或后续轮次接回。
-          storage.business.pauseTask({
-            roleId,
-            taskId: decision.taskId,
-            endReason: pauseReason,
-            waitReason,
-          });
-          if (shouldRegister && anchor !== null) {
-            // 只有已验证的主动分享锚点才登记待回复；登记异常不得回滚任务暂停。
-            try {
-              new TaskReplyRequests(storage.business.db, roleId).register({
-                taskId: decision.taskId,
-                messageId: anchor.messageId,
-                windowId: anchor.windowId,
-              });
-            } catch {
-              // 锚点已失效或过期时只保留真实暂停，不伪造等待。
-            }
-          }
-        };
-        if (shouldRegister) storage.business.db.transaction(applyPause)();
-        else applyPause();
-      } catch {
-        // 决定已随回复提交；写入失败时任务保持原状，重启按原决定恢复。
-      }
-      return;
-    }
-    // 角色按真实结果结束任务；经历整理由调用方 notifyTaskFinished 触发。
-    this.finishTaskAfterExecution(
-      storage,
-      roleId,
-      decision.taskId,
-      decision.action.status,
-      decision.action.endReason,
-    );
-  }
-
-  /**
-   * 续行进展计数与连续无进展熔断（DL-154）。
-   *
-   * 只有续行执行段（trigger_type = tool_result）参与「连续 3 段无进展」判定；
-   * 判定依据是本段是否产生新的成功工具调用或进度笔记，不看模型自述。
-   */
-  private trackSegmentProgress(
-    storage: RoleStorage,
-    roleId: string,
-    result: AgentRunResult,
-    execution: ExecutionRecord,
-    options: { queuedContinuation: boolean },
-  ): void {
-    try {
-      if (result.taskId === null) {
-        return;
-      }
-      const task = storage.business.getTask(roleId, result.taskId);
-      const streak = storage.business.taskToolFailureStreak(roleId, task.taskId);
-      storage.business.setTaskCircuitCounters({
-        roleId,
-        taskId: task.taskId,
-        consecutiveFailures: streak?.count ?? 0,
-      });
-      if (execution.triggerType !== "tool_result" || task.status !== "active") {
-        return;
-      }
-      const progressed =
-        result.segment.successfulToolCalls > 0 ||
-        result.segment.progressNotes > 0;
-      if (progressed) {
-        if (task.consecutiveNoProgress !== 0) {
-          storage.business.setTaskCircuitCounters({
-            roleId,
-            taskId: task.taskId,
-            consecutiveNoProgress: 0,
-          });
-        }
-        return;
-      }
-      const next = task.consecutiveNoProgress + 1;
-      storage.business.setTaskCircuitCounters({
-        roleId,
-        taskId: task.taskId,
-        consecutiveNoProgress: next,
-      });
-      if (next < CIRCUIT_FAILURE_THRESHOLD) {
-        return;
-      }
-      storage.business.pauseTask({
-        roleId,
-        taskId: task.taskId,
-        endReason: "TASK_CIRCUIT_BREAKER",
-        waitReason: "CIRCUIT_BREAKER",
-      });
-      if (options.queuedContinuation) {
-        this.ctx.scheduler.removePendingContinuation(roleId, task.taskId);
-      }
-      const store = new ConversationStore(
-        storage.business.db,
-        roleId,
-        this.ctx.timeZone,
-      );
-      const reason =
-        "连续多个执行段没有产生新的工具结果或进度笔记，任务已熔断暂停；请确认是否调整目标或取消任务。";
-      if (execution.windowId !== null) {
-        // 向当前窗口补一条可见说明，用户不必只靠任务状态猜测发生了什么。
-        const notes = storage.business
-          .listTaskNotes(roleId, task.taskId)
-          .slice(-3)
-          .map((note) => `- ${truncate(note.note, 200)}`);
-        store.appendProactiveMessage({
-          source: "task_circuit_breaker",
-          windowId: execution.windowId,
-          executionId: execution.executionId,
-          content: [
-            "（任务先暂停一下）",
-            reason,
-            ...(notes.length === 0 ? ["目前没有已保存的进度笔记。"] : ["已保存的最近进度：", ...notes]),
-          ].join("\n"),
-          now: this.ctx.now().toISOString(),
-        });
-        store.appendStreamEvent({
-          windowId: execution.windowId,
-          executionId: execution.executionId,
-          type: "execution_paused",
-          payload: {
-            executionId: execution.executionId,
-            taskId: task.taskId,
-            reason: "TASK_CIRCUIT_BREAKER",
-            waitReason: "CIRCUIT_BREAKER",
-            message: reason,
-          },
-          now: this.ctx.now().toISOString(),
-        });
-      }
-    } catch {
-      // 计数与熔断失败不覆盖已提交的回复；下一次续行会重新评估。
-    }
-  }
-
-  private finishTaskAfterExecution(
-    storage: RoleStorage,
-    roleId: string,
-    taskId: string,
-    status: "completed" | "failed",
-    endReason: string,
-  ): void {    try {
-      storage.business.finishTask({ roleId, taskId, status, endReason });
-      this.ctx.autonomy?.cancelPendingBudgetResumes(
-        roleId,
-        taskId,
-        "TASK_ENDED",
-      );
-    } catch {
-      // 结束任务失败不覆盖已提交的回复或工具结果。
-    }
-    // 已发出的工具调用仍按原任务结算；结算与目录收尾后再释放占用（283 R03）。
-    this.releaseTaskResources(roleId, taskId);
   }
 
   /**
@@ -1986,9 +1655,14 @@ export class ConversationExecutionRunner {
     status: "completed" | "failed";
     endReason: string;
   }): TaskRecord {
-    const task = this.ctx.roleAccess.withStore(input.roleId, (storage) =>
-      storage.business.finishTask(input),
-    );
+    const task = this.ctx.roleAccess.withStore(input.roleId, (storage) => {
+      if (input.status === "completed" &&
+          new TaskLifecycle(storage, input.roleId).holdsOutput(input.taskId) &&
+          storage.business.getTask(input.roleId, input.taskId).status !== "completed") {
+        throw new AppError(409, "TASK_RESULT_PENDING", "工程回执、任务验收或正文交付尚未完成");
+      }
+      return storage.business.finishTask(input);
+    });
     try {
       this.ctx.autonomy?.cancelPendingBudgetResumes(
         input.roleId,
@@ -2054,13 +1728,14 @@ export class ConversationExecutionRunner {
             const activeTask = store.getPrimaryExecutionTask(
               runningSnapshot.executionId,
             );
-            if (activeTask?.taskId === input.taskId) {
+            if (activeTask?.taskId === input.taskId && activeTask.relation !== "references") {
               store.interruptExecution({
                 executionId: runningSnapshot.executionId,
                 partialText: runningSnapshot.partialText,
                 status: "failed",
                 reason,
                 errorCode: reason,
+                keepClaimedMessages: true,
                 now,
               });
               matched = runningSnapshot;
@@ -2074,6 +1749,7 @@ export class ConversationExecutionRunner {
             status: "failed",
             endReason: reason,
           });
+          store.settleCancelledInputs(input.taskId, now);
           if (eventExecutionId === null) {
             const latest = storage.business.findLatestTaskExecutionWindow(
               input.roleId,
@@ -2101,10 +1777,9 @@ export class ConversationExecutionRunner {
           return { task, matchedRunning: matched };
         })(),
     );
-    this.ctx.adminServices?.pi?.cancelTask(input.roleId, input.taskId);
+    this.ctx.adminServices?.managedEngineering?.cancelTask(input.roleId, input.taskId);
     // 只有持久化事务成功提交后，才清理内存续行队列并中止在途执行，避免写入失败导致状态分裂。
     this.ctx.scheduler.removePendingContinuation(input.roleId, input.taskId);
-    let abortedRunning = false;
     if (matchedRunning !== null && !matchedRunning.superseded) {
       matchedRunning.superseded = true;
       matchedRunning.controller.abort();
@@ -2112,7 +1787,6 @@ export class ConversationExecutionRunner {
         this.state.running.delete(input.roleId);
       }
       this.state.detached.add(matchedRunning);
-      abortedRunning = true;
     }
     try {
       this.ctx.autonomy?.cancelPendingBudgetResumes(
@@ -2141,9 +1815,8 @@ export class ConversationExecutionRunner {
     this.ctx.scheduler.closeTaskCatalogAfterSettled(input.taskId);
     this.releaseTaskResources(input.roleId, input.taskId);
     this.ctx.memoryRuntime?.notifyTaskFinished(input.roleId, input.taskId);
-    if (abortedRunning) {
-      void this.ctx.schedule(input.roleId);
-    }
+    // 等待回执的群聊任务不占运行位置，取消后也要清理原房间的等待。
+    void this.ctx.schedule(input.roleId);
     return finished;
   }
 }

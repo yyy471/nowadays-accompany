@@ -8,6 +8,24 @@ import { createFixtureWithModel, ScriptedChatModel, withStorage, type Fixture } 
 
 const protocols: ModelProtocol[] = ["openai-chat", "openai-responses", "anthropic-messages", "google-gemini"];
 
+test("四个协议按最终转义后的容量裁剪历史，保留房间接话目标并同步裁掉送达凭证", () => {
+  for (const protocol of protocols) {
+    for (const content of ["x".repeat(20_000), '"'.repeat(5500)]) {
+      const chosen = selectAgentContext({
+        protocol, baseUrl: "https://offline.invalid/v1", prompt: { required: "演出", optional: [] },
+        request: { system: "演出", tools: [], modelName: "offline", messages: [
+          {role:"user",content,source:{roomTurnId:"history",memoryReads:[{type:"event",id:"excluded"}]}},
+          {role:"assistant",content:"你愿意来吗",source:{roomTurnId:"topic",replyTarget:true}},
+          {role:"user",content:"是的",source:{roomTurnId:"latest",currentUserRequest:true}},
+        ]}, maxInputTokens:4096, maxOutputTokens:256, evidenceQuery:"",resuming:false,
+      });
+      assert.ok(chosen.budgetUsed <= chosen.budgetLimit,protocol);
+      assert.deepEqual(chosen.memoryReads,[]);
+      assert.deepEqual(chosen.messages.slice(-2).map(m=>m.content),["你愿意来吗","是的"]);
+    }
+  }
+});
+
 test("memory_search 在四种协议完整、部分及仅剩回查编号时按实际正文登记送达", () => {
   const ids = [randomUUID(), randomUUID(), randomUUID()];
   const retrievalId = randomUUID();

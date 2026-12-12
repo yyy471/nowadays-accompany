@@ -9,7 +9,7 @@
 - 主对话决策、句段标注、自主活动与故事续写；
 - 过场图规划（`scene_plan`）与生图提示词生成；
 - 记忆语义检索的 `/embeddings`；
-- 受托管工程的宿主模型转发（Pi 上游）；
+- 受托管工程的宿主模型转发（Pi、Codex CLI 与 Claude Code CLI 共用宿主模型代理）。
 - ComfyUI 与 TTS 客户端、CLI 客户端（指向本机时按回环地址自动直连）。
 
 全仓只允许 `outbound-fetch.ts` 调用 `fetch`，其余模块一律走 `outboundFetch`。新增调用点若直接写 `fetch`，`tests/unit/outbound-fetch-choke-point.test.ts` 会失败并指出文件。这一条对应 [SillyTavern](https://github.com/SillyTavern/SillyTavern) 替换 `http(s).globalAgent` 的效果：任何新增出站请求都不可能漏掉代理。

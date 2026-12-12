@@ -18,6 +18,7 @@ import {
 
 export interface StoredTokenUsageRecordInput {
   sourceCallId: string;
+  engineering?: { jobId: string; taskId: string; executorId: string };
   localDate: string;
   occurredAt: string;
   roleId: string | null;
@@ -187,11 +188,11 @@ export class TokenUsageStore {
     this.db
       .prepare(
         `INSERT INTO token_usage_records (
-           source_call_id, local_date, occurred_at,
+           source_call_id, job_id, task_id, executor_id, local_date, occurred_at,
            role_id, role_name, resource_id, resource_name, provider,
            protocol, model_name, category, status, usage_reported,
            input_tokens, cached_tokens, cache_creation_tokens, output_tokens
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(source_call_id) DO UPDATE SET
            local_date = excluded.local_date,
            occurred_at = excluded.occurred_at,
@@ -212,6 +213,9 @@ export class TokenUsageStore {
       )
       .run(
         input.sourceCallId,
+        input.engineering?.jobId ?? null,
+        input.engineering?.taskId ?? null,
+        input.engineering?.executorId ?? null,
         input.localDate,
         input.occurredAt,
         input.roleId,

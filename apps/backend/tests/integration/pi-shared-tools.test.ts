@@ -13,7 +13,7 @@ import { addBinding, createFixtureWithModel, deferred, disableResourceDirect, Sc
 
 const probe = "SECRET_PROBE_VALUE";
 const sample = path.resolve("tests/fixtures/pi-shared-mcp.mjs");
-const deniedNames = ["admin-tools", "pi_task_start", "app_extension_publish_work", "extension_install", "ext_sample__edit",
+const deniedNames = ["admin-tools", "engineering_task_start", "app_extension_publish_work", "extension_install", "ext_sample__edit",
   "command_run", "desktop_click", "computer_use", "private_description"];
 function seat() {
   const f = createFixtureWithModel(new ScriptedChatModel([[{ type: "text_delta", text: "等待交办" },
@@ -51,6 +51,33 @@ function mapped(resourceId: string, name: string) {
   return "mcp_" + createHash("sha256").update(JSON.stringify([resourceId, name])).digest("hex").slice(0, 24) + "_" + name;
 }
 
+test("Pi 按工程和原调用号复用回执，失联、回放与冲突重试均不重复派发或计量", async () => {
+  const f = seat();
+  try {
+    const id = external(f, "retry-provider");
+    const name = mapped(id, "echo");
+    const job = task(f, true);
+    const { token } = lease(f, job);
+    const port = await listen(f.app.server, 0, "127.0.0.1");
+    const call = (callId: string, mode: string) => post(port, token, "call", { callId, name, arguments: { mode } });
+    const budget = f.app.services.autonomy.setBudget(f.roleId, { unlimited: false, dailyLimit: 100 });
+    const first = await (await call("wire-1", "")).json();
+    assert.deepEqual(first, { status: "success", result: [{ type: "text", text: "retry-provider" }] });
+    assert.deepEqual(await (await call("wire-1", "")).json(), first);
+    assert.equal((await call("wire-1", "error")).status, 409);
+    const unknown = await (await call("wire-2", "disconnect")).json();
+    assert.deepEqual(unknown, { status: "unknown", result: { code: "MCP_TOOL_OUTCOME_UNKNOWN" } });
+    assert.deepEqual(await (await call("wire-2", "disconnect")).json(), unknown);
+    assert.equal(fs.readFileSync(path.join(f.root, "dispatches"), "utf8"), "retry-provider\nretry-provider\n");
+    assert.equal(f.app.services.autonomy.getBudget(f.roleId).usedPoints - budget.usedPoints, 2);
+    withStorage(f, ({ business }) => {
+      const rows = business.db.prepare(`SELECT t.step_key, m.counted FROM tool_calls t
+        JOIN call_metering m ON t.tool_call_id = m.call_id WHERE t.execution_id = ? ORDER BY t.rowid`).all(job.executionId);
+      assert.deepEqual(rows, ["wire-1", "wire-2"].map(wire => ({ step_key: job.jobId + ":pi:" + wire, counted: 1 })));
+    });
+  } finally { await f.close(); }
+});
+
 test("真实 Pi SDK 动态注册、调用两份同名 MCP 与宿主 Skill，模型和 shell 只收到公开数据", { timeout: 90000 }, async t => {
   const f = seat();
   const doc = path.join(f.root, "private-skill-root with spaces", "SKILL.md");
@@ -72,7 +99,7 @@ fs.writeFileSync("output.txt",process.argv[2]);console.log("SCRIPT_OK", import.m
       const raw = Buffer.concat(buffers).toString();
       assert.ok(!raw.includes(probe) && !raw.includes("ARGV_FIXTURE_PROBE") && !raw.includes("private-skill-root"));
       const body = JSON.parse(raw);
-      const meta = calls.mock.calls.find(c => c.arguments[0] === "pi_task_start")!.arguments[2]!.meta!.nowadays as
+      const meta = calls.mock.calls.find(c => c.arguments[0] === "engineering_task_start")!.arguments[2]!.meta!.nowadays as
         { skills: { id: string; name: string; description: string }[] };
       assert.ok(!JSON.stringify(meta).includes(probe) && !JSON.stringify(meta).includes("private-skill-root"));
       assert.deepEqual(meta.skills.map(item => item.name).sort(), ["nowadays", "sample-skill"]);
@@ -129,7 +156,7 @@ fs.writeFileSync("output.txt",process.argv[2]);console.log("SCRIPT_OK", import.m
     external(f, "provider-two");
     const job = task(f, true);
     const tools = await f.app.services.pi.tools(f.roleId);
-    const start = tools.find(t => t.name === "pi_task_start")!;
+    const start = tools.find(t => t.name === "engineering_task_start")!;
     const budget = f.app.services.autonomy.setBudget(f.roleId, { unlimited: false, dailyLimit: 100 });
     const started = await start.execute({ extId: "sample", prompt: "调用共享资源" }, { ...job, signal: new AbortController().signal });
     const { jobId } = started.adaptedResult as { jobId: string };

@@ -203,6 +203,9 @@
 
 ## 09-role-runtime-and-transfer
 
+- [外部工程 Agent 统一接入（DL-258）](./09-role-runtime-and-transfer/external-engineering-agents.md) · 六步实施与复核，含共享工程池、DeepSeek 真实调用、双 CLI 多轮修订、Windows 脱仓验证
+- [后端架构审查与收敛方案（DL-257）](./09-role-runtime-and-transfer/backend-architecture-review.md) · 13 项代码审查、六个批次的实施记录与 Pi Core 对照
+- [角色如何按委托自动执行、核验与精修（DL-256）](./09-role-runtime-and-transfer/agent-task-orchestration.md) · 委托生命周期、步骤回执、独立试用与签审正文的实现和离线验证
 - [Nowadays 官方系统 Skill 详细设计与实施（DL-250～255）](./09-role-runtime-and-transfer/nowadays-system-skill-design.md) · 角色卡与世界书创作、配置代办、交付验收、七类实测、多轮精修与主角色任务续行
 - 原 401 · [新角色首次思考、网页阅读与单角色迁移，含 DL-243～245 材料交换、局部导入及角色配置标签](./09-role-runtime-and-transfer/role-runtime-and-transfer.md) · [导入入口与条件字段](./09-role-runtime-and-transfer/role-runtime-and-transfer.md#92-导入入口与条件字段)
 - 原 402 · [长期对话、世界书与角色表现联调](./09-role-runtime-and-transfer/long-dialogue-quality.md)

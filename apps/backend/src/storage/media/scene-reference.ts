@@ -71,7 +71,7 @@ export function saveSceneReference(
   outfitId: string,
   image: UploadedImage,
   info: InspectedImage,
-  options?: { deferDiscard?: boolean },
+  options?: { deferDiscard?: boolean; onCreate?: (file: string) => void },
 ) {
   requireReferenceOutfit(storage, roleId, outfitId);
   const assetId = randomUUID();
@@ -81,7 +81,7 @@ export function saveSceneReference(
   const fd = fs.openSync(out, "wx");
   let deferredDiscard: SceneReference | null = null;
   try {
-    try { fs.writeFileSync(fd, image.data); } finally { fs.closeSync(fd); }
+    try { options?.onCreate?.(out); fs.writeFileSync(fd, image.data); } finally { fs.closeSync(fd); }
     const previous = storage.business.db.transaction(() => {
       requireReferenceOutfit(storage, roleId, outfitId);
       const old = sceneReference(storage, roleId, outfitId);

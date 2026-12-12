@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AppError } from "../../domain/errors.js";
 
@@ -122,10 +122,69 @@ export class ExtensionFiles {
     fs.mkdirSync(target, { recursive: true });
     return this.workspacePath(id, jobId);
   }
+  private frozenParts(id: string, jobId: string) {
+    return ["0-pi-jobs", z.uuid().parse(jobId), "0-frozen", extIdSchema.parse(id)];
+  }
+  // 摘要、续接与发布共用同一批字节。内部目录和本机凭据不进入候选版本。
+  private snapshot(parts: string[]) {
+    const files = new Map<string, Buffer>();
+    let bytes = 0, count = 0;
+    const visit = (prefix: string) => {
+      const dir = this.checked(...parts, ...prefix.split("/").filter(Boolean));
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (++count > 10_000) throw new AppError(400, "ENGINEERING_DRAFT_LIMIT", "工程文件过多");
+        if (entry.name.startsWith(".") ||
+            /^(node_modules|credentials?|secrets?|sessions?|auth|tokens?)(\.(json|toml|ya?ml|txt))?$|\.(pem|key|p12|pfx|jsonl)$/i.test(entry.name)) continue;
+        const name = prefix + entry.name;
+        if (name.length > 240) throw new AppError(400, "EXTENSION_PATH_INVALID", "工程文件路径过长");
+        const target = this.checked(...parts, name);
+        if (entry.isDirectory()) { visit(name + "/"); continue; }
+        const stat = fs.lstatSync(target);
+        if (!stat.isFile() || stat.nlink !== 1) throw new AppError(400, "EXTENSION_PATH_INVALID", "草稿包含非普通文件");
+        if ((bytes += stat.size) > 128 * 1024 * 1024) throw new AppError(400, "ENGINEERING_DRAFT_LIMIT", "工程文件过大");
+        files.set(name, fs.readFileSync(target));
+      }
+    };
+    visit("");
+    const index = [...files.keys()].sort().map(name => [name, createHash("sha256").update(files.get(name)!).digest("hex")]);
+    return { files, digest: createHash("sha256").update(JSON.stringify(index)).digest("hex") };
+  }
+  private writeSnapshot(parts: string[], files: Map<string, Buffer>) {
+    const dir = this.checked(...parts);
+    fs.mkdirSync(path.dirname(dir), { recursive: true });
+    fs.mkdirSync(this.checked(...parts));
+    for (const [name, bytes] of files) {
+      fs.mkdirSync(path.dirname(this.checked(...parts, name)), { recursive: true });
+      fs.writeFileSync(this.checked(...parts, name), bytes, { flag: "wx" });
+    }
+    return dir;
+  }
+  freezeJob(id: string, jobId: string) {
+    const { files, digest } = this.snapshot(this.draftParts(id, jobId));
+    this.writeSnapshot(this.frozenParts(id, jobId), files);
+    return digest;
+  }
+  private verifiedFiles(id: string, jobId: string, digest: string) {
+    const frozen = this.snapshot(this.frozenParts(id, jobId));
+    if (frozen.digest !== digest) throw new AppError(409, "ENGINEERING_DIGEST_MISMATCH", "工程冻结版本已变化，请重新核验");
+    return frozen.files;
+  }
+  copyJob(id: string, sourceJobId: string, jobId: string, digest: string) {
+    return this.writeSnapshot(this.draftParts(id, jobId), this.verifiedFiles(id, sourceJobId, digest));
+  }
   discardJob(jobId: string) {
     fs.rmSync(this.checked("0-pi-jobs", z.uuid().parse(jobId)), { recursive: true, force: true });
   }
-  draft(id: string, jobId?: string) {
+  draft(id: string, jobId?: string, outputDigest?: string) {
+    if (outputDigest !== undefined) {
+      if (!jobId) throw new AppError(400, "ENGINEERING_JOB_REQUIRED", "缺少工程编号");
+      const frozen = this.verifiedFiles(id, jobId, outputDigest);
+      const raw = frozen.get("manifest.json");
+      if (!raw) throw new AppError(400, "EXTENSION_FILE_MISSING", "缺少扩展清单");
+      const manifest = definition.parse(JSON.parse(raw.toString("utf8")));
+      const files = Object.fromEntries([...frozen].filter(([name]) => sourceFile.safeParse(name).success));
+      return { manifest, files };
+    }
     const parts = this.draftParts(id, jobId);
     const manifest = definition.parse(JSON.parse(fs.readFileSync(this.checked(...parts, "manifest.json"), "utf8")));
     const files: Record<string, Buffer> = Object.create(null);

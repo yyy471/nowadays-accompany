@@ -1,6 +1,7 @@
 import { AppError } from "../../domain/errors.js";
-import { isIncompleteCompletion, type ModelUsage } from "../../domain/model.js";
-import { mergeModelUsage, type TokenUsageCallEvent } from "../../domain/token-usage.js";
+import type { ModelUsage } from "../../domain/model.js";
+import type { TokenUsageCallEvent } from "../../domain/token-usage.js";
+import { collectModelText, withModelClaim } from "../resources/auxiliary-model.js";
 import { ConversationStore } from "../../storage/conversation/conversation-store.js";
 import type { RoleAccess } from "../role/role-access.js";
 import type { ModelBindingResolver } from "../resources/model-binding-resolver.js";
@@ -18,39 +19,30 @@ export function createRoomModel(deps: {
     modelName: string;
   }) => {
     const binding = director ? deps.bindings.resolveDirector(director.resourceId, director.modelName) : deps.bindings.resolveChat(roleId);
-    const lease = deps.claim(roleId, binding.resourceId);
-    if (!lease.admitted)
-      throw new AppError(409, "ROOM_MODEL_BUSY", "模型正在维护");
     const withStore = <T>(fn: (store: ConversationStore) => T) => deps.access.withStore(roleId, s => fn(new ConversationStore(s.business.db, roleId)));
-    try {
+    return withModelClaim(deps.claim(roleId, binding.resourceId), () => new AppError(409, "ROOM_MODEL_BUSY", "模型正在维护"), async () => {
       const model = deps.model(binding);
       const modelCallId = withStore(store => store.startModelCall({ executionId: null, resourceId: binding.resourceId,
         modelName: binding.modelName, protocol: binding.config.protocol, purpose: "user_chat", counted: false, now: new Date().toISOString() }));
-      let output = "", complete = false, usage: ModelUsage | null = null;
+      let complete = false, usage: ModelUsage | null = null;
+      const incomplete = () => new AppError(502, "ROOM_MODEL_INCOMPLETE", "发言未生成完整");
       try {
-        for await (const event of model.stream({ modelName: binding.modelName, resourceId: binding.resourceId, system,
-          messages: [{ role: "user", content }], tools: [], maxOutputTokens: limit, signal: AbortSignal.any([signal, AbortSignal.timeout(limit === 256 ? 8000 : 90000)]) })) {
-          if (event.type === "text_delta")
-            output += event.text;
-          if (event.type === "usage")
-            usage = mergeModelUsage(usage, event);
-          if (event.type === "completed")
-            complete = !isIncompleteCompletion(event);
-        }
-        if (!complete || signal.aborted || !output.trim())
-          throw new AppError(502, "ROOM_MODEL_INCOMPLETE", "发言未生成完整");
-        return output.trim();
+        const output = await collectModelText(model, { modelName: binding.modelName, resourceId: binding.resourceId, system,
+          messages: [{ role: "user", content }], tools: [], maxOutputTokens: limit, signal: AbortSignal.any([signal, AbortSignal.timeout(limit === 256 ? 8000 : 90000)]) },
+          { incomplete, cancelled: incomplete, onUsage: value => { usage = value; } });
+        complete = true;
+        return output;
       }
       finally {
-        const status = complete && !signal.aborted && output.trim() ? "succeeded" : "failed";
+        const status = complete ? "succeeded" : "failed";
         const occurredAt = new Date().toISOString();
-        withStore(store => store.finishModelCall({ modelCallId, status, errorCode: status === "failed" ? "ROOM_MODEL_INCOMPLETE" : null, usage, now: occurredAt }));
-        deps.record({ sourceCallId: `role:${roleId}:${modelCallId}`, roleId, resourceId: binding.resourceId,
-          protocol: binding.config.protocol, modelName: binding.modelName, category: "dialogue", status, occurredAt, usage });
+        try {
+          withStore(store => store.finishModelCall({ modelCallId, status, errorCode: status === "failed" ? "ROOM_MODEL_INCOMPLETE" : null, usage, now: occurredAt }));
+        } finally {
+          deps.record({ sourceCallId: `role:${roleId}:${modelCallId}`, roleId, resourceId: binding.resourceId,
+            protocol: binding.config.protocol, modelName: binding.modelName, category: "dialogue", status, occurredAt, usage });
+        }
       }
-    }
-    finally {
-      lease.release();
-    }
+    });
   };
 }
