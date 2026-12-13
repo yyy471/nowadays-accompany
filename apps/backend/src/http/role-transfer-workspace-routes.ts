@@ -50,7 +50,7 @@ const inspectModuleImportBodySchema = z.strictObject({ ...importSourceFields, fo
 const materialId = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/);
 const previewModuleCardBodySchema = z.strictObject({ source: importSourceFields.source, id: materialId, forStageAppend: z.boolean().optional() });
 const previewModuleItemBodySchema = z.strictObject({
-  ...importSourceFields, module: z.enum(["worldbooks", "presets", "outfits"]), id: materialId,
+  ...importSourceFields, module: z.enum(["worldbooks", "presets", "outfits"]), id: materialId, homeKey: materialId.optional(),
 });
 const previewModuleImportBodySchema = z.strictObject({
   ...importSourceFields,
@@ -72,6 +72,11 @@ const previewModuleImportBodySchema = z.strictObject({
     bookConflicts: z.record(materialId, z.enum(["replace", "rename", "skip"])).optional(),
     presetBindId: materialId.optional(),
     outfitBindId: materialId.optional(),
+    wardrobe: z.strictObject({
+      name: z.string().trim().min(1).max(100),
+      mergeIds: z.array(materialId),
+      homeKey: materialId.optional(),
+    }).optional(),
   }).optional(),
 });
 const confirmModuleImportBodySchema = z.strictObject({ previewId: z.string().uuid() });

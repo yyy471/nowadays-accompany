@@ -23,6 +23,7 @@
 .nd-sprite-upload > button { margin-top: 24px; }
 
 .nd-import-summary { display: flex; flex-direction: column; gap: 3px; }
+.nd-import-pages { display: flex; flex: none; align-items: center; justify-content: center; gap: var(--nd-semantic-space-icon-label); }
 .nd-import-summary b { font-size: 13px; }
 .nd-import-summary small { color: var(--muted); font-size: var(--nd-semantic-type-caption-size); line-height: 1.6; }
 .nd-import-summary .nd-import-warn { color: var(--nd-semantic-color-warning, #b4802a); }
@@ -34,15 +35,12 @@
 .nd-import-thumb img { width: 100%; height: 100%; object-fit: cover; }
 .nd-import-meta { display: flex; flex: 1 1 auto; flex-direction: column; gap: 5px; min-width: 0; }
 .nd-import-meta small { overflow: hidden; color: var(--muted); font-size: var(--nd-semantic-type-caption-size); text-overflow: ellipsis; white-space: nowrap; }
-.nd-import-name { width: 100%; padding: 4px 8px; border: 1px solid var(--line); border-radius: var(--nd-semantic-radius-action); background: var(--panel-2); color: inherit; font-size: 13px; }
 .nd-import-meta small.nd-import-notes { color: var(--accent-ink); white-space: normal; }
 .nd-import-meta small.nd-import-error { color: var(--bad); white-space: normal; }
 .nd-import-prompt summary { cursor: pointer; }
 .nd-import-prompt small,
 .nd-import-meta small.nd-import-warn { white-space: pre-wrap; overflow-wrap: anywhere; }
 .nd-import-prompt-replace { display: flex; align-items: center; gap: var(--nd-semantic-space-icon-label); }
-.nd-import-undo { align-self: flex-start; padding: 2px 8px; border: 1px solid var(--line); border-radius: var(--nd-semantic-radius-round); background: none; color: var(--muted); font-size: var(--nd-semantic-type-caption-size); cursor: pointer; }
-.nd-import-undo:hover { border-color: var(--accent); color: var(--accent-ink); }
 
 .nd-appearance-notice { margin: 0; color: var(--ok); font-size: 13px; }
 .nd-appearance-error { margin: 0; color: var(--bad); font-size: 13px; }

@@ -1,6 +1,4 @@
 [
-  ["components/appearance/AppearancePanel.tsx","ui/native-button","AppearancePanel",1],
-  ["components/appearance/AppearancePanel.tsx","ui/native-control","AppearancePanel | li>div.nd-import-meta | input | aria-label className=\"nd-import-name\" onChange value={renames[plan.id] ?? plan.name}",1],
   ["components/config/EngineeringSection.tsx","ui/native-button","EngineeringSection",1],
   ["components/config/MediaSheet.tsx","ui/native-button","MediaRow",2],
   ["components/config/MediaSheet.tsx","ui/native-button","RoleSaveActions",1],

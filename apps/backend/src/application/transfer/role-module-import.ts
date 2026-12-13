@@ -10,6 +10,8 @@ import { RoleModuleImportApply } from "./role-module-import-apply.js";
 import { prepareImport, type CardImportPolicy, type RoleModuleImportOptions, type RoleModuleImportTarget } from "./import-handlers.js";
 import { confirmedImport, hasImportCommit } from "./role-module-import-journal.js";
 
+import { checkSelectedOutfits, type CheckedOutfits } from "./role-outfit-files.js";
+
 const PREVIEW_TTL_MS = 10 * 60_000;
 const MAX_PREVIEWS = 128;
 const EXPERIENCE_MODULES = new Set<RoleExportModuleKey>(["memory", "conversations", "diaries"]);
@@ -33,6 +35,7 @@ interface PreviewInput extends InspectInput {
 
 interface PendingPreview {
   input: PreviewInput;
+  outfits: CheckedOutfits;
   digest: string;
   revision: string;
   expires: number;
@@ -107,10 +110,10 @@ export class RoleModuleImporter {
     if (input.entry === "create" && target?.kind === "existing") throw invalidSelection("创建角色入口只接受新角色草稿");
   }
 
-  private async read(input: InspectInput, selection?: PreviewInput["selection"]) {
+  private async read(input: InspectInput, selection?: PreviewInput["selection"], wardrobe?: RoleModuleImportOptions["wardrobe"]) {
     const source = input.publication ? input.publication() : await readRoleModuleImportSource(
       this.deps.config, input.source, input.entry, this.deps.maxPackageBytes, selection,
-      input.entry === "card" && input.forStageAppend,
+      input.entry === "card" && input.forStageAppend, wardrobe,
     );
     if (source.kind === "legacy-transfer") {
       if (isModuleSpecificEntry(input.entry)) {
@@ -138,15 +141,16 @@ export class RoleModuleImporter {
     const hasLooseCard = source.loose && source.materials.some(item => item.module === "card");
     const modules = ROLE_EXPORT_MODULES.flatMap(({ key, label, defaultSelected }) => {
       const items = source.materials.filter(item => item.module === key)
-        .map(({ id, label: itemLabel, cardPreview, parentCardId, sourceError }) => ({
+        .map(({ id, label: itemLabel, cardPreview, parentCardId, sourceError, needsConfirmation }) => ({
           id, label: EXPERIENCE_MODULES.has(key) ? label : itemLabel,
-          defaultSelected: defaultSelected && !sourceError &&
+          defaultSelected: defaultSelected && !sourceError && !needsConfirmation &&
             !(multipleCards && (key === "card" || parentCardId)) &&
             !(hasLooseCard && (key === "presets" || (key === "worldbooks" && !parentCardId))),
           ...(key === "card" && (cardPreview || source.createDefinition) && {
             createDefinition: cardPreview ? createDefinition(cardPreview.stageCardSet) : source.createDefinition,
           }),
           ...(parentCardId && { parentCardId }),
+          ...(sourceError && { issue: sourceError.message }),
         }));
       if (!items.length) return [];
       const defaultItemId = source.defaults[key];
@@ -154,16 +158,18 @@ export class RoleModuleImporter {
     });
     return {
       kind: "modules" as const, modules,
+      ...(source.wardrobe && { wardrobe: source.wardrobe }),
       // 单卡在识别时已完成解析，直接供导入页浏览。多卡目录只在选中后读取对应的阶段。
       ...(source.createDefinition && !multipleCards && (input.entry === "create" || input.entry === "status") &&
         { createDefinition: source.createDefinition, stageCardSet: source.stageCardSet }),
     };
   }
 
-  async itemPreview(input: InspectInput & { module: "worldbooks" | "presets" | "outfits"; id: string }) {
+  async itemPreview(input: InspectInput & { module: "worldbooks" | "presets" | "outfits"; id: string; homeKey?: string | undefined }) {
     this.validateEntry(input);
     if (isModuleSpecificEntry(input.entry) && input.entry !== input.module) throw invalidSelection("请预览当前入口支持的材料");
-    const source = await this.read(input, [{ module: input.module, id: input.id }]);
+    const source = await this.read(input, [{ module: input.module, id: input.id }],
+      input.entry === "outfits" && input.homeKey ? { homeKey: input.homeKey, mergeIds: [] } : undefined);
     const item = source.kind === "modules" && source.materials.find(row => row.module === input.module && row.id === input.id);
     if (!item) throw invalidSelection("选中的材料不存在");
     return previewMaterial(item);
@@ -182,12 +188,18 @@ export class RoleModuleImporter {
     if (input.target.kind === "existing" && input.selection.some(item => EXPERIENCE_MODULES.has(item.module))) {
       throw invalidSelection("已有角色的经历请通过完整迁移的时间线预检导入");
     }
-    const source = await this.read(input, input.selection);
+    const wardrobe = input.options?.wardrobe;
+    if (wardrobe && (input.entry !== "outfits" || input.selection.length !== 1 || input.selection[0]?.module !== "outfits")) {
+      throw invalidSelection("归并仅适用于当前衣柜的一套服饰");
+    }
+    const source = await this.read(input, input.selection, wardrobe);
     if (source.kind === "legacy-transfer") throw invalidSelection("请通过完整迁移预检导入该角色包");
     const materials = pickMaterials(source.materials, input.selection);
     if (!materials.length) throw invalidSelection("请至少选择一项材料");
     const options = input.options ?? {};
     assertOptions(materials, input.target, options);
+    if (wardrobe && !materials[0]?.localOutfit?.legacy) throw invalidSelection("只有旧素材目录支持归并");
+    const outfits = await checkSelectedOutfits(materials);
     const { revision, bookConflicts, bookActions, ...preview } = await this.applier.preview(
       materials, input.target, options, input.draftBookIndex,
     );
@@ -205,7 +217,7 @@ export class RoleModuleImporter {
       const { publication, ...request } = input;
       this.pending.set(previewId, {
         input: { ...structuredClone(request), source: path.resolve(input.source), ...(publication && { publication }) },
-        digest: source.digest,
+        digest: source.digest, outfits,
         revision, expires: now + PREVIEW_TTL_MS,
       });
     }
@@ -233,9 +245,10 @@ export class RoleModuleImporter {
       return saved.result;
     }
     this.validateEntry(saved.input, saved.input.target);
-    const source = await this.read(saved.input, saved.input.selection).catch(() => { throw stale(); });
+    const source = await this.read(saved.input, saved.input.selection, saved.input.options?.wardrobe).catch(() => { throw stale(); });
     if (source.kind !== "modules" || source.digest !== saved.digest) throw stale();
     const materials = pickMaterials(source.materials, saved.input.selection);
+    await checkSelectedOutfits(materials, saved.outfits).catch(() => { throw stale(); });
     const { target, options } = saved.input;
     const plan = await prepareImport(materials, target, options ?? {});
     const apply = () => {

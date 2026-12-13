@@ -45,20 +45,25 @@ test("导入入口只处理受支持的业务用途、格式与用户实际选�
   }
 });
 
-test("外观选清单、标准包或素材根目录时，只读取对应素材", async t => {
+test("外观和角色入口只传目录或清单路径，大型图库不跨 IPC 复制原图", async t => {
   const { root, write } = fixture(t);
   write("standees/日常/home.webp");
   write("expressions/日常/微笑.png");
   write("outfits/日常/prompt.txt");
   write("standees/日常/其它.txt");
   write("无关/目录/误选.png");
-  const read = await resolveSelection("outfits", [root]);
-  assert.deepEqual(read.files.map(f => f.name).sort(), ["home.webp", "prompt.txt", "微笑.png"]);
-  assert.ok(read.files.every(f => f.relative.startsWith(path.basename(root) + "/")));
-  const standees = await resolveSelection("outfits", [path.join(root, "standees")]);
-  assert.equal(standees.files[0].relative, "standees/日常/home.webp");
+  const large = write("expressions/日常/大图.png");
+  fs.truncateSync(large, 33 * 1024 * 1024);
+  assert.match((await resolveSelection("role", [large])).error, /大图\.png.*单文件 32 MiB/);
+  for (const dir of [root, path.join(root, "standees"), path.join(root, "outfits")]) {
+    assert.deepEqual(await resolveSelection("outfits", [dir]), { directory: dir });
+    assert.deepEqual(await resolveSelection("role", [dir]), { directory: dir });
+  }
   const one = write("单独/outfit.json");
   assert.deepEqual(await resolveSelection("outfits", [one]), { directory: path.dirname(one) });
+  assert.deepEqual(await resolveSelection("role", [one]), { path: one });
+  const voice = write("reference.wav");
+  assert.deepEqual(await resolveSelection("role", [voice]), { path: voice });
   write("manifest.json");
   assert.deepEqual(await resolveSelection("outfits", [root]), { directory: root });
 });

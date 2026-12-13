@@ -8,6 +8,7 @@ import test, { type TestContext } from "node:test";
 import { createBackendApp } from "../../src/bootstrap/app.js";
 import { parseBackendConfig, rolePaths } from "../../src/bootstrap/config.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
+import { sceneReference } from "../../src/storage/media/scene-reference.js";
 import { readRoleModuleDirectoryForValidation } from "../../src/application/transfer/role-module-import-source.js";
 import { parsePortableWorldbook } from "../../src/domain/portable-worldbook.js";
 
@@ -289,6 +290,169 @@ test("外观入口按套选择标准服饰并可确认导入独立服饰目录",
   assert.ok(imported?.home);
   assert.equal(imported.description, "预检后编辑");
   assert.deepEqual(imported.sprites[0]?.performance, performance);
+});
+
+test("从根、服装集合、单套或单套清单进入，按同一份声明识别并隔离坏套装", async t => {
+  const { app, root, transfer } = setup(t);
+  const role = app.services.roles.createRole({ displayName: "层级测试", definition: { text: "试衣" } });
+  const source = path.join(root, "nowadays-files");
+  fs.cpSync(path.join(backend, "examples/role-materials/nowadays-files"), source, { recursive: true });
+  const collection = path.join(source, "outfits");
+  const one = path.join(collection, "everyday");
+  const file = path.join(one, "outfit.json");
+  const home = path.join(one, "home.webp");
+  const performance = { voice: "轻声回应", motion: "nod" };
+  fs.mkdirSync(path.join(one, "sprites"), { recursive: true });
+  for (const name of ["reference", "sprites/quiet", "sprites/happy"]) {
+    fs.copyFileSync(home, path.join(one, name + ".webp"));
+  }
+  fs.writeFileSync(path.join(one, "prompt.txt"), "针织外套");
+  fs.writeFileSync(file, JSON.stringify({
+    name: "日常常服", home: "home.webp", reference: "reference.webp", prompt: "prompt.txt",
+    sprites: [{ id: "quiet", name: "安静", ext: "webp", performance }, { id: "happy", name: "开心", ext: "webp" }],
+  }));
+  for (const entry of ["outfits", "create", "status"] as const) {
+    for (const from of [source, path.join(source, "manifest.json"), collection, one, file]) {
+      const result = await transfer.inspectModuleImport({ entry, roleId: role.roleId, source: from });
+      assert.equal(result.kind, "modules");
+      const items = result.modules.find(item => item.key === "outfits")!.items;
+      assert.deepEqual(items.map(item => [item.id, item.label]), [["everyday", "日常常服"]]);
+      const defaults = result.modules.find(item => item.key === "outfits")!.defaultItemId;
+      assert.equal(defaults, from === source || from === path.join(source, "manifest.json") ? "everyday" : undefined);
+      assert.equal(result.wardrobe, undefined);
+      if (entry !== "outfits") continue;
+      const { roleId } = app.services.roles.createRole({ displayName: "局部导入", definition: { text: "试衣" } });
+      const plan = await transfer.previewModuleImport({
+        source: from, entry, roleId, target: { kind: "existing", roleId }, selection: [{ module: "outfits", id: "everyday" }],
+      });
+      await transfer.confirmModuleImport(plan.previewId!);
+      const suit = app.services.appearance.list(roleId).items[0]!;
+      assert.deepEqual(suit.sprites.map(row => row.displayName), ["安静", "开心"]);
+      assert.deepEqual(suit.sprites[0]?.performance, performance);
+      assert.equal(suit.imagePrompt, "针织外套");
+      app.roleAccess.withStore(roleId, store => assert.ok(sceneReference(store, roleId, suit.outfitId)));
+    }
+  }
+  const bad = path.join(collection, "bad");
+  fs.mkdirSync(bad);
+  fs.writeFileSync(path.join(bad, "outfit.json"), "{");
+  const pack = path.join(source, "manifest.json");
+  const json = JSON.parse(fs.readFileSync(pack, "utf8"));
+  json.modules.outfits.items.push("bad");
+  fs.writeFileSync(pack, JSON.stringify(json));
+  const input = { source, entry: "status" as const };
+  const checked = await transfer.inspectModuleImport(input);
+  assert.equal(checked.kind, "modules");
+  assert.ok(checked.modules.find(item => item.key === "outfits")!.items.find(item => item.id === "bad")?.issue);
+  fs.unlinkSync(pack);
+  fs.mkdirSync(path.join(source, "standees", "everyday"), { recursive: true });
+  fs.copyFileSync(path.join(one, "home.webp"), path.join(source, "standees", "everyday", "other.webp"));
+  const mixed = await transfer.inspectModuleImport(input);
+  assert.equal(mixed.kind, "modules");
+  assert.deepEqual(mixed.modules.map(m => m.key), ["card", "worldbooks", "presets", "outfits"]);
+  const variants = mixed.modules.find(m => m.key === "outfits")!.items;
+  assert.ok(variants.find(item => item.id === "everyday")?.defaultSelected);
+  assert.equal(variants.find(item => item.label.includes("同名旧素材"))?.defaultSelected, false);
+  const target = { kind: "existing" as const, roleId: role.roleId };
+  const selection = [{ module: "outfits" as const, id: "everyday" }];
+  const result = await transfer.previewModuleImport({ ...input, target, selection });
+  await transfer.confirmModuleImport(result.previewId!);
+  assert.deepEqual(app.services.appearance.list(role.roleId).items.map(item => item.name), ["日常常服"]);
+});
+
+test("目录和独立文件区分参考音频、未声明经历与未知 JSON，角色包之间不拼接", async t => {
+  const { root, transfer } = setup(t);
+  const inspect = (source: string) => transfer.inspectModuleImport({ source, entry: "status" });
+  const source = path.join(root, "散件");
+  fs.mkdirSync(source);
+  const records = path.join(source, "records.json");
+  fs.writeFileSync(records, JSON.stringify([{ id: "m1", channel: "scene", content: "历史对话" }]));
+  for (const from of [source, records]) await assert.rejects(inspect(from), /manifest\.json/);
+  const unknown = path.join(source, "settings.json");
+  fs.writeFileSync(unknown, '{"color":"red"}');
+  await assert.rejects(inspect(unknown), /无法识别此 JSON/);
+  const voice = path.join(source, "voice");
+  fs.mkdirSync(voice);
+  const file = path.join(voice, "reference.WAV");
+  fs.writeFileSync(file, Buffer.from("524946462800000057415645666d74201000000001000100c05d000080bb000002001000646174610400000001000200", "hex"));
+  for (const from of [source, voice, file]) {
+    const scanned = await inspect(from);
+    assert.equal(scanned.kind, "modules");
+    assert.deepEqual(scanned.modules.map(m => m.key), ["voice"]);
+    const preview = await transfer.previewModuleImport({
+      entry: "status", target: { kind: "new" }, source: from, selection: [{ module: "voice", id: "voice" }],
+      options: { createDefinition: { displayName: "试听", profile: "试音" } },
+    });
+    assert.ok(preview.previewId);
+  }
+  const parent = path.join(root, "集合");
+  fs.mkdirSync(parent);
+  fs.writeFileSync(path.join(parent, "README.md"), "# 使用说明");
+  const sample = path.join(backend, "examples/role-materials/nowadays-files");
+  fs.cpSync(sample, path.join(parent, "甲"), { recursive: true });
+  assert.equal((await inspect(parent)).kind, "modules");
+  fs.cpSync(sample, path.join(parent, "乙"), { recursive: true });
+  await assert.rejects(inspect(parent), /多个角色来源/);
+});
+
+test("旧素材只传索引，匹配编号并忽略锚点，未选的大图与坏图不影响其他服饰", async t => {
+  const { app, root, transfer } = setup(t);
+  const { roleId } = app.services.roles.createRole({ displayName: "大衣柜", definition: { text: "试衣" } });
+  const source = path.join(root, "角色");
+  const image = fs.readFileSync(path.join(backend, "examples/role-materials/nowadays-files/outfits/everyday/home.webp"));
+  const write = (name: string, value: string | Buffer = image) => {
+    const file = path.join(source, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, value);
+    return file;
+  };
+  write("standees/06_white_b/home.webp");
+  write("expressions/06_white/happy.webp");
+  write("outfits/06_white_b/import.json", JSON.stringify({ name: "白衣" }));
+  write("outfits/06_white_b/prompt.txt", "白色针织衫");
+  fs.truncateSync(write("outfits/06_white_b/anchor.webp"), 270 * 1024 * 1024);
+  fs.truncateSync(write("anchor.png", Buffer.from("89504e470d0a1a0a0000000049454e4400000000", "hex")), 270 * 1024 * 1024);
+  write("standees/07_skip/home.webp");
+  write("outfits/07_skip/import.json", JSON.stringify({ import: false }));
+  write("standees/broken/home.webp");
+  write("expressions/broken/bad.webp", "bad");
+  fs.truncateSync(write("standees/large/home.webp"), 32 * 1024 * 1024 + 1);
+  const input = { source, roleId, entry: "outfits" as const };
+  const current = await transfer.inspectModuleImport(input);
+  const status = await transfer.inspectModuleImport({ source, entry: "status" });
+  assert.equal(current.kind, "modules");
+  assert.equal(status.kind, "modules");
+  assert.deepEqual(current.modules, status.modules);
+  assert.ok(current.wardrobe);
+  assert.equal(Object.keys(current.wardrobe.suggestedMerges).length, 1);
+  const items = current.modules[0]!.items;
+  assert.equal(items.length, 3);
+  const row = (name: string) => ({ module: "outfits" as const, id: items.find(item => item.label === name)!.id });
+  assert.ok(!JSON.stringify(current).includes("anchor.webp"));
+  assert.ok(!JSON.stringify(current).includes("base64"));
+  const preview = await transfer.previewModuleItem({ ...input, ...row("broken") });
+  assert.ok("image" in preview && preview.image);
+  const target = { kind: "existing" as const, roleId };
+  for (const [name, code] of [["large", "ROLE_MODULE_IMPORT_TOO_LARGE"], ["broken", "IMAGE_FORMAT_UNSUPPORTED"]] as const) {
+    await assert.rejects(transfer.previewModuleImport({ ...input, target, selection: [row(name)] }), { code });
+  }
+  const choice = { name: "白色针织", mergeIds: Object.keys(current.wardrobe.suggestedMerges) };
+  const picked = { ...input, target, selection: [row("白衣")], options: { wardrobe: choice } };
+  await assert.rejects(transfer.previewModuleImport({ ...picked, options: { wardrobe: { ...choice, homeKey: "unknown" } } }));
+  const first = await transfer.previewModuleImport(picked);
+  write("expressions/06_white/happy.webp", "更改了文件");
+  await assert.rejects(transfer.confirmModuleImport(first.previewId!), { code: "ROLE_MODULE_IMPORT_PREFLIGHT_STALE" });
+  assert.equal(app.services.appearance.list(roleId).items.length, 0);
+  write("expressions/06_white/happy.webp");
+  const second = await transfer.previewModuleImport(picked);
+  await transfer.confirmModuleImport(second.previewId!);
+  await transfer.confirmModuleImport(second.previewId!);
+  const suits = app.services.appearance.list(roleId).items;
+  assert.equal(suits.length, 1);
+  assert.equal(suits[0]?.name, choice.name);
+  assert.equal(suits[0]?.imagePrompt, "白色针织衫");
+  assert.ok(suits[0]?.home);
+  assert.equal(suits[0]?.sprites.length, 1);
 });
 
 test("模块导入在素材写入后遇到数据库错误时回收文件、模板和角色数据，可重试同一确认", async t => {

@@ -400,7 +400,7 @@ function startDesk() {
       const paths = dropped ?? await importPicker.select(window, kind, { app, dialog });
       return await importPicker.resolveSelection(kind, paths);
     } catch (error) {
-      return { error: error.message === "IMPORT_TOO_LARGE" ? "材料过大或文件过多，请缩小选择范围。"
+      return { error: error.message === "IMPORT_CHANGED" ? "读取时文件发生变化，请重新选择。"
         : "无法读取导入材料，请检查文件是否存在且可访问。" };
     } finally {
       picking = false;

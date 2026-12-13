@@ -54,7 +54,7 @@ nowadays-files/
 | 角色卡 | 单文件 `card/card.json`，`spec: "nowadays.stage-card-bundle/v1"`。单阶段也写入 `stages`。 | 角色卡解析支持 Nowadays JSON、酒馆 V2/V3 JSON/PNG、结构化 Markdown/TXT 阶段组及普通文本；在「设置 → 角色状态 → 导出」勾选角色卡，可取出已保存的 Nowadays JSON。 |
 | 世界书 | 每本一个文件。普通条目使用 `nowadays-worldbook-v1`，含地点的书使用 `nowadays-worldbook-v2`。 | 在角色状态勾选世界书后，每本书各有一份 JSON，可单独分享。世界书页面可单本导入，也接收酒馆 entries 字典、数组及卡片内的 character_book。独立书与角色卡内嵌书的输入形态不同。作者目录统一把书放入 worldbooks。 |
 | 对话预设 | 每个模板一个原生 `version: 2` JSON。 | 模板库识别原生 v1/v2 和酒馆 prompts/prompt_order。桌面导出当前角色生效的预设和条目覆盖；没有可携带模板条目时记空。 |
-| 服饰 | 每套一个目录，`outfit.json` 使用服饰清单。主页图、差分、提示词、参考图分别声明。 | 统一导入按清单将图片和提示词保存到目标角色，可选择一套作为当前服装。旧服饰入口仍识别 standees/expressions 及旧版 outfits 目录。 |
+| 服饰 | 每套一个目录，`outfit.json` 使用服饰清单。主页图、差分、提示词、参考图分别声明。 | 统一导入按清单将图片和提示词保存到目标角色，可选择一套作为当前服装。角色和外观入口均识别标准套装集合、单套、`standees/` 与 `expressions/` 及旧式 `outfits/` 目录。 |
 | 语音参考 | 单个参考音频，上限 8 MiB。制作材料可使用 PCM WAV，角色当前绑定的 WAV、FLAC、OGG、MP3 可按实际格式写出。 | 现有角色语音接口上传、列出及删除参考。文件头检查能识别 WAV/FLAC/OGG/MP3，具体引擎另有解码要求；语音服务、凭据与服务内置音色在目标安装选择。 |
 
 ### 角色卡
@@ -86,7 +86,7 @@ nowadays-files/
 }
 ```
 
-一套可发布服饰提供一张主页图与一个有序差分数组，可以只有主页图。图像后缀使用 png、jpg、webp，与实际格式一致。差分文件按 `sprites/<id>.<ext>` 查找；中文表情名写入 name。主页与差分每张最多 32 MiB，专用生图参考最多 8 MiB。参考图与主页图用途分别绑定。可选提示词文件提供非空正文，最多 1,000 字符。现有目录识别和内置播种的同名文件仍按原有语义解析。[实体服饰](../../apps/backend/examples/role-materials/nowadays-files/outfits/everyday/outfit.json) · [目录识别](../../apps/desktop/renderer/src/appearance-import.ts) · [服饰读写](../../apps/backend/src/http/appearance-routes.ts) · [生图参考](../../apps/backend/src/http/image-service-routes.ts)
+一套可发布服饰提供一张主页图与一个有序差分数组，可以只有主页图。图像后缀使用 png、jpg、webp，与实际格式一致。差分文件按 `sprites/<id>.<ext>` 查找；中文表情名写入 name。主页与差分每张最多 32 MiB，专用生图参考最多 8 MiB。参考图与主页图用途分别绑定。可选提示词文件提供非空正文，最多 1,000 字符。现有目录识别和内置播种的同名文件仍按原有语义解析。[实体服饰](../../apps/backend/examples/role-materials/nowadays-files/outfits/everyday/outfit.json) · [目录识别](../../apps/backend/src/application/transfer/role-outfit-discovery.ts) · [服饰读写](../../apps/backend/src/http/appearance-routes.ts) · [生图参考](../../apps/backend/src/http/image-service-routes.ts)
 
 ## 3. 生成与自检
 

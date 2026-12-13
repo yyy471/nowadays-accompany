@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import type { InspectedImage, SpritePerformance, UploadedImage } from "../../domain/appearance.js";
+import type { InspectedImage, SpritePerformance } from "../../domain/appearance.js";
 import { AppError } from "../../domain/errors.js";
 import type { RoleStorage } from "../../storage/core/role-storage.js";
 import { AppearanceStore, type NewAssetInput } from "../../storage/media/appearance-store.js";
@@ -16,13 +16,14 @@ import type { RoleModuleImportMaterial } from "./role-module-import-source.js";
 
 const MIB = 1024 * 1024;
 
-type ImportPicture = UploadedImage & { info: InspectedImage; displayName: string; performance?: SpritePerformance };
+export type ImportPicture = { info: InspectedImage; displayName: string; fileName: string; performance?: SpritePerformance;
+  load: () => Buffer };
 export type ImportVoice = { data: Buffer; fileName: string; extension: string; mediaType: string };
 export interface ImportOutfit {
   id: string;
   name: string;
   description: string | null;
-  home: ImportPicture;
+  home: ImportPicture | null;
   sprites: ImportPicture[];
   reference?: ImportPicture;
   prompt?: string;
@@ -37,10 +38,11 @@ async function picture(files: ReadonlyMap<string, Buffer>, fileName: string, nam
   if (!data || data.length === 0 || data.length > limit) invalidMedia("导入图片缺失或超出体积上限", fileName);
   const info = await inspectImage(data, fileName);
   if (info.extension !== path.extname(fileName)) invalidMedia("图片扩展名与实际格式不符", fileName);
-  return { fileName: path.posix.basename(fileName), displayName: name, data, info };
+  return { fileName: path.posix.basename(fileName), displayName: name, load: () => data, info };
 }
 
 export async function prepareOutfit(material: RoleModuleImportMaterial): Promise<ImportOutfit> {
+  if (material.preparedOutfit) return material.preparedOutfit;
   const parsed = roleModuleOutfitSchema.safeParse(material.data);
   if (!parsed.success) invalidMedia("服饰清单格式无效", material.id);
   const { name, description, home, sprites, reference, prompt } = parsed.data;
@@ -64,7 +66,7 @@ export async function prepareOutfit(material: RoleModuleImportMaterial): Promise
   return result;
 }
 
-export async function prepareCardPortrait(material: RoleModuleImportMaterial, originalName?: string): Promise<ImportOutfit | undefined> {
+export async function prepareCardPortrait(material: RoleModuleImportMaterial, originalName?: string): Promise<(ImportOutfit & { home: ImportPicture }) | undefined> {
   if (!material.files.has("portrait.png")) return undefined;
   const home = await picture(material.files, "portrait.png", "主页");
   if (originalName !== undefined) {
@@ -83,7 +85,7 @@ export function prepareVoice(material: RoleModuleImportMaterial): ImportVoice {
   if (!pair) invalidMedia("导入语音参考缺失", material.id);
   const [fileName, data] = pair;
   const info = inspectAudio(data);
-  if (!info || info.extension !== path.extname(fileName) || data.length > 8 * MIB) {
+  if (!info || info.extension !== path.extname(fileName).toLowerCase() || data.length > 8 * MIB) {
     invalidMedia("导入语音格式无效或超出体积上限", fileName);
   }
   return { fileName, data, ...info };
@@ -99,7 +101,7 @@ export function writePicture(storage: RoleStorage, picture: ImportPicture, usage
   const file = assetId + picture.info.extension;
   const relativePath = "appearance/" + file;
   fs.mkdirSync(storage.paths.appearanceDir, { recursive: true });
-  writeMaterial(path.join(storage.paths.appearanceDir, file), picture.data, journal);
+  writeMaterial(path.join(storage.paths.appearanceDir, file), picture.load(), journal);
   return {
     assetId, usage, fileName: picture.fileName, displayName: picture.displayName,
     ...(picture.performance && { performance: picture.performance }),
@@ -120,12 +122,12 @@ export function writeOutfit(storage: RoleStorage, roleId: string, outfit: Import
   const db = storage.business.db;
   const store = new AppearanceStore(db, roleId);
   const name = uniqueImportName(outfit.name, value => store.findByName(value) !== null, 100);
-  const assets = [writePicture(storage, outfit.home, "home", now, journal)];
+  const assets = outfit.home ? [writePicture(storage, outfit.home, "home", now, journal)] : [];
   for (const sprite of outfit.sprites) assets.push(writePicture(storage, sprite, "sprite", now, journal));
   const created = store.createOutfitWithAssets({ name, description: outfit.description, assets, now });
   if (outfit.prompt) new SceneImageSettingsStore(db, roleId).setOutfitPrompt(created.outfitId, outfit.prompt, now);
   if (outfit.reference) {
-    saveSceneReference(storage, roleId, created.outfitId, outfit.reference, outfit.reference.info,
+    saveSceneReference(storage, roleId, created.outfitId, { fileName: outfit.reference.fileName, data: outfit.reference.load() }, outfit.reference.info,
       { onCreate: file => journal.track(file) });
   }
   return created.outfitId;

@@ -1,3 +1,7 @@
+import type { AppearanceScanResult } from "../../domain/appearance-import.js";
+import type { ImportOutfit } from "./role-module-import-media.js";
+import { discoverMaterials, mayContainCard, wardrobeMaterials, type WardrobeChoice } from "./role-outfit-discovery.js";
+import { outfitPreview, type LocalOutfit } from "./role-outfit-files.js";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -38,6 +42,9 @@ export type RoleModuleImportMaterial = {
   cardPreview?: RoleCardParsePreview;
   parentCardId?: string;
   sourceError?: AppError;
+  needsConfirmation?: boolean;
+  localOutfit?: LocalOutfit;
+  preparedOutfit?: ImportOutfit;
 };
 export type RoleModuleSource = {
   kind: "modules";
@@ -48,6 +55,7 @@ export type RoleModuleSource = {
   createDefinition?: { displayName: string; bio?: string; profile: string };
   stageCardSet?: NowadaysStageCardSet;
   loose?: boolean;
+  wardrobe?: AppearanceScanResult;
 } | { kind: "legacy-transfer"; file: string };
 
 const MAX_SOURCE_BYTES = 256 * MIB;
@@ -94,7 +102,7 @@ class MaterialReader {
   private readonly paths = new Set<string>();
   private totalBytes = 0;
 
-  constructor(private readonly directory: string, private readonly maxTotalBytes = Number.POSITIVE_INFINITY) {}
+  constructor(readonly directory: string, private readonly maxTotalBytes = Number.POSITIVE_INFINITY) {}
 
   bytes(relative: string, maxBytes: number): Buffer {
     if (this.paths.has(relative)) throw invalid("材料清单重复引用同一文件", { file: relative });
@@ -104,7 +112,10 @@ class MaterialReader {
       data = readBoundedFile(assertRegularPath(this.directory, relative, false), Math.min(maxBytes, this.maxTotalBytes - this.totalBytes));
     } catch (error) {
       if (error instanceof Error && error.message === "ROLE_TRANSFER_PACKAGE_TOO_LARGE") {
-        throw new AppError(413, "ROLE_MODULE_IMPORT_TOO_LARGE", "材料文件体积超限", { file: relative });
+        const limit = this.maxTotalBytes - this.totalBytes < maxBytes
+          ? `散件累计超过 ${this.maxTotalBytes / MIB} MiB，请缩小所选目录范围`
+          : `超过单文件 ${maxBytes >= MIB ? maxBytes / MIB + " MiB" : maxBytes + " 字节"} 上限`;
+        throw new AppError(413, "ROLE_MODULE_IMPORT_TOO_LARGE", `${relative} · ${limit}`, { file: relative });
       }
       throw invalid("材料文件缺失、路径不安全或无法读取", { file: relative });
     }
@@ -128,6 +139,8 @@ class MaterialReader {
     if (path.extname(relative) !== image.extension) throw invalid("图片编码与扩展名不一致", { file: relative });
     return bytes;
   }
+
+  addDigest(digest: string) { this.hash.update(digest); }
 
   digest(): string {
     return this.hash.digest("hex");
@@ -162,39 +175,40 @@ async function readBooks(reader: MaterialReader, ids: readonly string[], metadat
   return entries.map(({ id, book, data }) => material("worldbooks", id, book.name, data));
 }
 
-async function readOutfit(reader: MaterialReader, id: string, metadataOnly: boolean, prefix = `outfits/${id}/`) {
-  const file = prefix + "outfit.json";
-  const outfit = parseMaterial(roleModuleOutfitSchema, reader.json(file, MIB), file);
-  if (metadataOnly) return material("outfits", id, outfit.name, outfit);
-  const files = new Map<string, Buffer>();
-  files.set(outfit.home, await reader.picture(prefix + outfit.home, 32 * MIB));
-  if (outfit.reference) files.set(outfit.reference, await reader.picture(prefix + outfit.reference, 8 * MIB));
-  for (const sprite of outfit.sprites) {
-    const name = `sprites/${sprite.id}.${sprite.ext}`;
-    files.set(name, await reader.picture(prefix + name, 32 * MIB));
-  }
-  if (outfit.prompt) {
-    const bytes = reader.bytes(prefix + outfit.prompt, MIB);
-    const prompt = utf8(bytes).trim();
-    if (!prompt || prompt.length > 1000 || prompt.includes("\0")) throw invalid("服装提示词内容无效", { file });
-    files.set(outfit.prompt, bytes);
-  }
-  return material("outfits", id, outfit.name, outfit, files);
-}
-
 type DirectorySelection = ReadonlyArray<{ module: RoleExportModuleKey; id: string }>;
 
-/** 独立服装目录与材料包复用同一套清单和图片校验。 */
-async function readLooseOutfits(directory: string, selection?: DirectorySelection): Promise<RoleModuleSource> {
-  const reader = new MaterialReader(directory);
-  const entries = fs.readdirSync(directory, { withFileTypes: true });
-  const id = roleModuleMaterialKey.safeParse(path.basename(directory));
-  const materialId = id.success ? id.data : "outfit";
-  const include = entries.some(entry => entry.name === "outfit.json") &&
-    (!selection || selection.some(item => item.module === "outfits" && item.id === materialId));
-  const materials = include ? [await readOutfit(reader, materialId, !selection, "")] : [];
-  if (include && selection) reader.assertAllFilesDeclared();
-  return { kind: "modules", materials, digest: reader.digest(), defaults: {} };
+/** 标准套装在包内、集合和单套三层共用同一清单。只有发行校验需要立即读回所有原图。 */
+async function readOutfit(reader: MaterialReader, id: string, metadataOnly: boolean, prefix: string, strictFiles = false) {
+  const file = prefix + "outfit.json";
+  try {
+    const outfit = parseMaterial(roleModuleOutfitSchema, reader.json(file, MIB), file);
+    const item = material("outfits", id, outfit.name, outfit);
+    const sprites = outfit.sprites.map(sprite => ({
+      relative: prefix + `sprites/${sprite.id}.${sprite.ext}`, name: sprite.name, performance: sprite.performance,
+    }));
+    const home = { relative: prefix + outfit.home, name: "主页" };
+    const reference = outfit.reference ? { relative: prefix + outfit.reference, name: "参考图" } : undefined;
+    let prompt: string | undefined;
+    if (!metadataOnly && outfit.prompt) {
+      const bytes = reader.bytes(prefix + outfit.prompt, 4000);
+      prompt = utf8(bytes).replace(/\r\n?/g, "\n").trim();
+      if (!prompt || prompt.length > 1000 || prompt.includes("\0")) throw invalid("服装提示词内容无效", { file });
+    }
+    item.localOutfit = { root: reader.directory, name: outfit.name, description: outfit.description, home, sprites, reference, prompt };
+    if (strictFiles) {
+      const files = new Map<string, Buffer>();
+      for (const picture of [home, ...sprites, ...(reference ? [reference] : [])]) {
+        files.set(picture.relative.slice(prefix.length), await reader.picture(picture.relative, picture === reference ? 8 * MIB : 32 * MIB));
+      }
+      if (outfit.prompt && prompt) files.set(outfit.prompt, Buffer.from(prompt));
+      item.files = files;
+      delete item.localOutfit;
+    }
+    return item;
+  } catch (error) {
+    if (!metadataOnly || !(error instanceof AppError)) throw error;
+    return { ...material("outfits", id, file, null), sourceError: error };
+  }
 }
 
 async function readDirectory(
@@ -255,7 +269,7 @@ async function readDirectory(
         }
         for (const id of catalog.items.filter(id => include(key, id))) {
           if (key === "outfits") {
-            materials.push(await readOutfit(reader, id, metadataOnly));
+            materials.push(await readOutfit(reader, id, metadataOnly, `outfits/${id}/`, strictFiles));
             continue;
           }
           const file = `presets/${id}.json`;
@@ -379,12 +393,13 @@ function isPreset(data: Record<string, unknown>, loose = false): boolean {
       (!loose || data.items.some(item => typeof record(item).id === "string")));
 }
 
-function looksLikeWorldbook(data: unknown): boolean {
+function looksLikeWorldbook(data: unknown, loose: boolean): boolean {
   const shape = record(data);
+  if (!loose && (Array.isArray(shape.entries) || Array.isArray(data) && !data.length)) return true;
   const entries = Array.isArray(data) ? data
     : Array.isArray(shape.entries) ? shape.entries : Object.values(record(shape.entries));
   return shape.format === "nowadays-worldbook-v1" || shape.format === "nowadays-worldbook-v2" ||
-    "book" in shape || "books" in shape ||
+    "book" in shape || "books" in shape || "character_book" in shape || "character_book" in record(shape.data) ||
     entries.some(item => typeof record(item).content === "string");
 }
 
@@ -392,11 +407,25 @@ function isLegacyTransfer(data: Record<string, unknown>): boolean {
   return data.version === 1 && typeof data.roleId === "string" && "timelineFingerprint" in data && "tables" in data;
 }
 
+// 散件和单文件共用判别顺序。显式单选接受最简卡，批量读取时跳过同形的项目配置。
+function jsonKind(raw: unknown, loose: boolean) {
+  const shape = record(raw);
+  if (isLegacyTransfer(shape)) return "transfer";
+  if (looksLikeCard(shape, loose)) return "card";
+  if (isPreset(shape, loose)) return "presets";
+  if (looksLikeWorldbook(raw, loose)) return "worldbooks";
+  return undefined;
+}
+
+const recordsName = /^records\.json$/i;
+const recordsHint = "经历记录须由 manifest.json 声明，请选择所在角色包或单模块包";
+
 async function readStandalone(file: string, entry: RoleModuleImportEntry, maxBytes: number, forStageAppend: boolean): Promise<RoleModuleSource> {
   const extension = path.extname(file).toLowerCase();
   if (![".json", ".png", ".md", ".markdown", ".txt"].includes(extension)) throw invalid("请选择材料目录或受支持的单文件");
   if (entry === "presets" && extension !== ".json") throw invalid("请选择预设 JSON 文件或材料目录");
   const fileName = path.basename(file);
+  if (recordsName.test(fileName)) throw invalid(recordsHint);
   const reader = new MaterialReader(path.dirname(file));
   const data = reader.bytes(fileName, extension === ".json" ? maxBytes : 32 * MIB);
   let materials: RoleModuleImportMaterial[] | undefined;
@@ -408,11 +437,14 @@ async function readStandalone(file: string, entry: RoleModuleImportEntry, maxByt
       throw invalid("材料文件不是有效的 UTF-8 JSON");
     }
     const shape = record(raw);
-    if (isLegacyTransfer(shape)) return { kind: "legacy-transfer", file };
-    if (entry === "presets" || ((entry === "status" || entry === "create") && isPreset(shape))) {
+    const kind = jsonKind(raw, false);
+    if (kind === "transfer") return { kind: "legacy-transfer", file };
+    if (kind === "presets") {
       materials = [presetMaterial(fileName, raw, "preset")];
-    } else if ((entry !== "card" && !looksLikeCard(shape)) || (entry === "worldbooks" && shape.spec !== STAGE_CARD_BUNDLE_SPEC)) {
+    } else if (kind === "worldbooks" || (entry === "worldbooks" && kind === "card" && shape.spec !== STAGE_CARD_BUNDLE_SPEC)) {
       materials = [await worldbookMaterial(fileName, raw, "worldbook")];
+    } else if (!kind) {
+      throw invalid("无法识别此 JSON，请检查角色卡、世界书、预设或材料清单格式", { file: fileName });
     }
   } else if (entry === "worldbooks" && extension === ".png") {
     materials = [await worldbookMaterial(fileName, extractSillyTavernJsonFromPng(data), "worldbook")];
@@ -423,21 +455,17 @@ async function readStandalone(file: string, entry: RoleModuleImportEntry, maxByt
 }
 
 const LOOSE_EXTENSIONS = new Set([".json", ".png", ".md", ".markdown", ".txt"]);
-const LOOSE_MAX_ENTRIES = 4096;
+const audioFile = /\.(?:wav|flac|ogg|mp3)$/i;
 
-function looseFiles(directory: string) {
-  let visited = 0;
-  function list(root: string, depth: number): string[] {
-    const entries = fs.readdirSync(path.join(directory, root), { withFileTypes: true });
-    visited += entries.length;
-    if (visited > LOOSE_MAX_ENTRIES) throw invalid("目录包含过多文件，请选择更具体的材料目录");
-    return entries.flatMap(entry => {
-      const relative = path.posix.join(root, entry.name);
-      if (entry.isDirectory() && depth === 0 && !entry.name.startsWith(".")) return list(relative, depth + 1);
-      return !entry.isDirectory() && LOOSE_EXTENSIONS.has(path.extname(entry.name).toLowerCase()) ? [relative] : [];
-    });
+function voiceMaterial(reader: MaterialReader, file: string, metadataOnly: boolean) {
+  const name = path.basename(file);
+  const files = new Map<string, Buffer>();
+  if (!metadataOnly) {
+    const bytes = reader.bytes(file, 8 * MIB);
+    if (inspectAudio(bytes)?.extension !== path.extname(file).toLowerCase()) throw invalid("语音编码与文件扩展名不一致", { file });
+    files.set(name, bytes);
   }
-  return list("", 0).sort();
+  return material("voice", "voice", name, null, files);
 }
 
 /** 普通文档仅在明确标记为角色阶段时进入批量识别。 */
@@ -453,8 +481,8 @@ function markdownStageIdentity(text: string, fileName: string) {
 
 async function readLooseDirectory(
   directory: string, entry: RoleModuleImportEntry, maxBytes: number, selection?: DirectorySelection, forStageAppend = false,
+  choice?: WardrobeChoice, depth = 0,
 ): Promise<RoleModuleSource> {
-  if (entry === "outfits") return readLooseOutfits(directory, selection);
   const reader = new MaterialReader(directory, maxBytes);
   const materials: RoleModuleImportMaterial[] = [];
   const markdown = new Map<string, { files: RoleCardUploadFile[]; label: string }>();
@@ -484,9 +512,34 @@ async function readLooseDirectory(
     }
   }
 
-  for (const file of looseFiles(directory)) {
+  const selectedOutfits = selection?.filter(item => item.module === "outfits").map(item => item.id);
+  const scan = await discoverMaterials(directory, allow("outfits") && (!selection || !!selectedOutfits?.length), entry === "outfits");
+  if (allow("outfits")) {
+    const outfitReader = new MaterialReader(directory);
+    const used = new Set(scan.wardrobe?.entries.map(item => item.id));
+    for (const folder of scan.manifests) {
+      const name = path.basename(folder || directory);
+      const key = roleModuleMaterialKey.safeParse(name);
+      const id = key.success && !used.has(key.data) ? key.data : looseMaterialId("outfit", path.join(directory, folder));
+      used.add(id);
+      if (!include("outfits", id)) continue;
+      materials.push(await readOutfit(outfitReader, id, !selection, folder ? folder + "/" : ""));
+    }
+    if (scan.wardrobe) materials.push(...wardrobeMaterials(directory, scan.wardrobe, scan.paths, scan.manifests, selectedOutfits, choice));
+    reader.addDigest(outfitReader.digest());
+  }
+  if (allow("voice") && include("voice", "voice")) {
+    const voices = scan.documents.filter(file => /^(?:voice\/)?reference\.(?:wav|flac|ogg|mp3)$/i.test(file));
+    if (voices.length === 1) materials.push(voiceMaterial(reader, voices[0]!, !selection));
+    if (voices.length > 1) throw invalid("目录含多份参考音频，请单独选择一份");
+  }
+  const onlyMedia = selection?.every(item => item.module === "outfits" || item.module === "voice");
+  let undeclaredRecords = false;
+  for (const file of onlyMedia ? [] : scan.documents) {
+    if (!LOOSE_EXTENSIONS.has(path.extname(file).toLowerCase())) continue;
     const extension = path.extname(file).toLowerCase();
     const fileName = path.posix.basename(file);
+    if (recordsName.test(fileName)) { undeclaredRecords = true; continue; }
     if (extension === ".json") {
       const bytes = reader.bytes(file, Math.min(24 * MIB, maxBytes));
       let raw: unknown;
@@ -497,7 +550,8 @@ async function readLooseDirectory(
         continue;
       }
       const shape = record(raw);
-      if (looksLikeCard(shape, true)) {
+      const kind = jsonKind(raw, true);
+      if (kind === "card") {
         if (allow("card")) await addCard([{ fileName, data: bytes }], file, looseMaterialId("card", file));
         else if (entry === "worldbooks") {
           if (shape.spec === STAGE_CARD_BUNDLE_SPEC) {
@@ -505,14 +559,15 @@ async function readLooseDirectory(
             materials.push(...items.filter(item => item.module === "worldbooks"));
           } else if ("character_book" in shape || "character_book" in record(shape.data)) await addBook(file, raw);
         }
-      } else if (isPreset(shape, true)) {
+      } else if (kind === "presets") {
         const id = looseMaterialId("preset", file);
         if (allow("presets") && include("presets", id)) materials.push(presetMaterial(file, raw, id));
-      } else if (!isLegacyTransfer(shape) && allow("worldbooks") && looksLikeWorldbook(raw)) await addBook(file, raw);
+      } else if (kind === "worldbooks" && allow("worldbooks")) await addBook(file, raw);
       continue;
     }
     if (extension === ".png") {
       if (!allow("card") && entry !== "worldbooks") continue;
+      if (!mayContainCard(directory, file)) continue;
       const data = reader.bytes(file, 32 * MIB);
       let raw: Record<string, unknown>;
       try {
@@ -542,10 +597,22 @@ async function readLooseDirectory(
   for (const [key, group] of markdown) {
     await addCard(group.files, group.label, looseMaterialId("card", key), true);
   }
+  if (scan.packages.length && !materials.length && !scan.manifests.length && !scan.wardrobe) {
+    if (scan.packages.length !== 1) {
+      throw invalid(`目录包含多个角色来源，请选择一个角色子目录（${scan.packages.slice(0, 4).join("、")}）`);
+    }
+    if (depth >= 2) throw invalid("目录嵌套较深，请直接选择角色目录");
+    const child = assertRegularPath(directory, scan.packages[0]!, true);
+    return fs.existsSync(path.join(child, "manifest.json"))
+      ? readDirectory(child, maxBytes, false, entry, selection, forStageAppend)
+      : readLooseDirectory(child, entry, maxBytes, selection, forStageAppend, choice, depth + 1);
+  }
+  if (!materials.length && undeclaredRecords) throw invalid(recordsHint);
   const cards = materials.filter(item => item.module === "card");
   const card = cards.length === 1 ? cards[0]?.cardPreview?.stageCardSet : undefined;
   return {
     kind: "modules", materials, defaults: {}, digest: reader.digest(), loose: true,
+    ...(entry === "outfits" && scan.wardrobe && !scan.manifests.length && { wardrobe: scan.wardrobe }),
     ...(card && { createDefinition: createDefinition(card), stageCardSet: card }),
   };
 }
@@ -556,7 +623,7 @@ export function readRoleModuleDirectoryForValidation(directory: string) {
 
 export async function readRoleModuleImportSource(
   config: BackendConfig, source: string, entry: RoleModuleImportEntry, maxBytes = MAX_SOURCE_BYTES,
-  selection?: DirectorySelection, forStageAppend = false,
+  selection?: DirectorySelection, forStageAppend = false, choice?: WardrobeChoice,
 ): Promise<RoleModuleSource> {
   try {
     const requested = path.resolve(source);
@@ -564,11 +631,22 @@ export async function readRoleModuleImportSource(
     if (stat.isSymbolicLink() || (!stat.isDirectory() && !stat.isFile())) throw invalid("材料路径不安全");
     const resolved = fs.realpathSync(requested);
     assertRoleTransferDestinationOutsideManagedDirs(config, resolved);
-    if (!stat.isDirectory()) return await readStandalone(resolved, entry, maxBytes, forStageAppend);
+    if (!stat.isDirectory()) {
+      const name = path.basename(resolved);
+      if (name === "manifest.json") return await readDirectory(path.dirname(resolved), maxBytes, false, entry, selection, forStageAppend);
+      if (name === "outfit.json") return await readLooseDirectory(path.dirname(resolved), entry, maxBytes, selection, forStageAppend, choice);
+      if (audioFile.test(name) && !isModuleSpecificEntry(entry)) {
+        const reader = new MaterialReader(path.dirname(resolved));
+        const voice = voiceMaterial(reader, name, !selection);
+        return { kind: "modules", materials: [voice], defaults: {}, digest: reader.digest() };
+      }
+      if (entry === "outfits") throw invalid("请选择 outfit.json、manifest.json 或服饰目录");
+      return await readStandalone(resolved, entry, maxBytes, forStageAppend);
+    }
     const manifest = fs.readdirSync(resolved).some(name => name.toLowerCase() === "manifest.json");
     return manifest
       ? await readDirectory(resolved, maxBytes, false, entry, selection, forStageAppend)
-      : await readLooseDirectory(resolved, entry, maxBytes, selection, forStageAppend);
+      : await readLooseDirectory(resolved, entry, maxBytes, selection, forStageAppend, choice);
   } catch (error) {
     if (error instanceof AppError) throw error;
     if (error instanceof Error && error.message === "ROLE_TRANSFER_PACKAGE_IN_MANAGED_DIRECTORY") {
@@ -601,6 +679,7 @@ export async function previewMaterial(item: RoleModuleImportMaterial) {
     };
   }
   if (item.module === "outfits") {
+    if (item.localOutfit) return outfitPreview(item.localOutfit);
     const outfit = roleModuleOutfitSchema.parse(item.data);
     const home = item.files.get(outfit.home);
     if (!home) throw invalid("服装缺少主页立绘");

@@ -23,6 +23,13 @@ async function verifyOutfitImports(window, ev, directoryChoices) {
   }));
   fs.mkdirSync(path.join(legacy, 'standees', '旧素材服饰'), { recursive: true });
   fs.copyFileSync(image, path.join(legacy, 'standees', '旧素材服饰', 'home.webp'));
+  fs.mkdirSync(path.join(legacy, 'standees', '不导入的服饰'), { recursive: true });
+  fs.copyFileSync(image, path.join(legacy, 'standees', '不导入的服饰', 'home.webp'));
+  for (let index = 0; index < 24; index++) {
+    const folder = path.join(legacy, 'standees', String(index).padStart(2, '0'));
+    fs.mkdirSync(folder);
+    fs.copyFileSync(image, path.join(folder, 'home.webp'));
+  }
 
   async function read() {
     const response = await fetch(process.env.NOWADAYS_BACKEND_URL + '/v1/roles/' + roleId + '/appearance/outfits', {
@@ -63,8 +70,18 @@ async function verifyOutfitImports(window, ev, directoryChoices) {
     }
 
     await add(legacy);
+    await until(() => ev("document.querySelectorAll('.nd-import .nd-import-item').length === 24"), '大目录只挂载当前页');
+    await until(() => ev("document.querySelector('.nd-import-thumb img')?.naturalWidth > 0"), '旧目录缩略图按需加载');
+    await click(element('.nd-import-summary input[type=checkbox]'));
+    await click(button('下一页', '.nd-import-pages'));
+    await click(element('.nd-import input[aria-label="导入旧素材服饰"]'));
+    await click(button('上一页', '.nd-import-pages'));
+    assert.equal(await ev("document.querySelectorAll('.nd-import-item input[type=checkbox]:checked').length"), 0);
+    await click(button('下一页', '.nd-import-pages'));
+    assert.equal(await ev("document.querySelector('.nd-import input[aria-label=导入旧素材服饰]').checked"), true);
     await click(button('确认导入 1 套', '.nd-import'));
     const imported = await until(async () => (await read()).find(outfit => outfit.name === '旧素材服饰'), '旧目录服饰已写入');
+    assert.deepEqual((await read()).map(item => item.name).sort(), ['独立服饰', '日常常服', '旧素材服饰'].sort(), '未勾选的套装不能入库');
     await click(element(`.nd-appearance button[data-edit="${imported.outfitId}"]`));
     await click(button('上传差分', sheet));
     await setFiles(sheet + ' input[type=file]:first-of-type', [image]);

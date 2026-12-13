@@ -21,6 +21,7 @@ export interface RoleModuleImportOptions {
   bookConflicts?: Record<string, BookChoice> | undefined;
   presetBindId?: string | undefined;
   outfitBindId?: string | undefined;
+  wardrobe?: import("./role-outfit-discovery.js").WardrobeChoice | undefined;
 }
 
 /** 由入口决定的动作，和可以从文件或 HTTP 读取的选项分开。 */
@@ -41,7 +42,7 @@ export type ImportCommit = CardImportPolicy | {
 interface PreparedCard {
   card: NowadaysStageCardSet;
   standaloneCard: boolean;
-  portrait: ImportOutfit | undefined;
+  portrait: Awaited<ReturnType<typeof prepareCardPortrait>>;
 }
 type PresetImport = { id: string; preset: ImportedDialoguePreset };
 type MaterialMap = {

@@ -32,7 +32,7 @@ DL-256 的真实模型对照与人工盲评待单独留证，离线复核范围�
 
 | 专项 | 下一步与验收边界 |
 | --- | --- |
-| 导入与条件字段（DL-209、DL-243～244、DL-249） | 角色、世界书、预设、外观与 Skill 各用一个入口支持文件、目录和拖放。混合目录可先逐项阅读再勾选。已自测 Windows 系统窗口和 Electron 昼夜窄窗，待独立复核选址、长报错和代理切换。[专项记录](./archive/09-role-runtime-and-transfer/role-runtime-and-transfer.md#92-导入入口与条件字段) |
+| 导入与条件字段（DL-209、DL-243～244、DL-249） | 角色、世界书、预设、外观与 Skill 各用一个入口支持文件、目录和拖放。P0、P1 统一标准包、集合、单套和旧衣柜识别。隔离 Electron 昼夜窄窗实测 19 套、231 张差分，另测 4,107 张图与 135 MiB 单套。待独立复核大衣柜、选址、长报错和代理切换。[专项记录](./archive/09-role-runtime-and-transfer/role-runtime-and-transfer.md#92-导入入口与条件字段) |
 | 第五阶段其余页面（DL-249） | 已按[原复核清单](./archive/02-desktop-ui-and-relations/desktop-design-system-rollout.md#十二个区域的体验复核)调整 12 个区域，重排角色配置、历史与动态。角色左页统一为透明底胸像，右页衣柜分开服饰资料、主页图和差分。对话首屏原位显示，消息短暂淡入，历史面板保持正文宽度。设置固定分区，工程并排显示调度与执行器。昼夜切换支持中途反向，Windows 导入按屏幕工作区和缩放居中。待独立复核。[对话、工程与设置](./archive/02-desktop-ui-and-relations/desktop-design-system-rollout.md#对话过渡与设置工作区) · [服饰专项](./archive/02-desktop-ui-and-relations/desktop-design-system-rollout.md#角色配置与服饰编辑) · [改版与复验](./archive/02-desktop-ui-and-relations/desktop-design-system-rollout.md#十二个区域的改版与复验) |
 | 第五阶段启动与选角（DL-147、DL-219、DL-249） | 启动首帧显示书徽，选角用同一张立绘连续取景。三角色离线样例从服务就绪到入口显现的中位耗时由 1118ms 降至 458ms。实施方已自验昼夜、窄窗和快速换人，待独立复核。[专项记录](./archive/02-desktop-ui-and-relations/desktop-design-system-rollout.md#五第五阶段启动与选角) |
 | 第五阶段首页（DL-220、DL-249） | 已优化引导开合、对话入口、角色名和立绘异常、选角返回与动效。实施方离线自验 34 项单测、4 个 Electron 专项及 5 档窗口昼夜布局，用户已完成人工复核。待独立技术复核。[首页记录](./archive/02-desktop-ui-and-relations/desktop-design-system-rollout.md#四第五阶段首页) |

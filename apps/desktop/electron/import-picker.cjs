@@ -5,7 +5,7 @@ const { promisify } = require("node:util");
 const run = promisify(require("node:child_process").execFile);
 const mib = 1024 * 1024;
 const kinds = new Map([
-  ["role", ["选择角色材料", "json;png;md;markdown;txt"]],
+  ["role", ["选择角色材料", "json;png;md;markdown;txt;wav;flac;ogg;mp3"]],
   ["worldbooks", ["选择世界书或含世界书的角色卡", "json;png"]],
   ["presets", ["选择预设", "json"]],
   ["outfits", ["选择服饰清单或素材目录", "json"]],
@@ -63,7 +63,7 @@ async function fileBytes(file, limit) {
   const handle = await fs.open(file, "r");
   try {
     const stat = await handle.stat();
-    if (!stat.isFile() || stat.size > limit) throw new Error("IMPORT_TOO_LARGE");
+    if (!stat.isFile() || stat.size > limit) throw new Error("IMPORT_CHANGED");
     const data = Buffer.alloc(stat.size);
     let offset = 0;
     while (offset < data.length) {
@@ -73,33 +73,6 @@ async function fileBytes(file, limit) {
     }
     return data;
   } finally { await handle.close(); }
-}
-
-// 旧衣柜的前端归并需要图片文件。只读取已选目录中的素材和配套说明，跳过链接与无关文件。
-async function wardrobe(root) {
-  const files = [];
-  const sourceFolder = /^(standees|expressions|outfits)$/;
-  let remaining = 256 * mib;
-  let visited = 0;
-  async function scan(directory, relative, depth) {
-    const entries = await fs.opendir(directory);
-    for await (const item of entries) {
-      if (++visited > 4096) throw new Error("IMPORT_TOO_LARGE");
-      if (item.name.startsWith(".") || item.isSymbolicLink()) continue;
-      const file = path.join(directory, item.name);
-      const key = relative + "/" + item.name;
-      if (item.isDirectory() && depth < 3 && (depth || sourceFolder.test(item.name))) {
-        await scan(file, key, depth + 1);
-      } else if (item.isFile() && depth >= 2 && (/\.(png|webp|jpe?g)$/i.test(item.name) || /^(import\.json|prompt\.txt)$/.test(item.name))) {
-        const data = await fileBytes(file, Math.min(remaining, 32 * mib));
-        remaining -= data.length;
-        files.push({ name: item.name, relative: key, data });
-      }
-    }
-  }
-  const name = path.basename(root);
-  await scan(root, name, sourceFolder.test(name) ? 1 : 0);
-  return files.length ? { files } : { error: "未找到服饰清单或立绘素材，请选择素材根目录。" };
 }
 
 // 只处理系统选中项和 preload 从真实拖放 File 中取得的路径，不提供通用的按路径读文件接口。
@@ -117,14 +90,12 @@ async function resolveSelection(kind, paths) {
     if (info.isSymbolicLink()) return { error: "请直接选择原始文件或文件夹。" };
     if (info.isDirectory()) {
       if (paths.length > 1) return { error: "一次请选择一个文件夹。" };
-      if (kind === "outfits") {
-        const names = await fs.readdir(file);
-        if (!names.some(name => /^(manifest|outfit)\.json$/i.test(name))) return wardrobe(file);
-      }
+      // 目录只传来源，包含大图库在内的各层材料均由同一后端识别。
       return { directory: file };
     }
     if (!info.isFile()) return { error: "所选材料无法读取。" };
     const name = path.basename(file);
+    if (kind === "role" && (/^outfit\.json$/i.test(name) || /\.(wav|flac|ogg|mp3)$/i.test(name))) return { path: file };
     if (kind === "skill") return /^skill\.md$/i.test(name) ? { directory: path.dirname(file) } : { error: "请选择 SKILL.md 或技能目录。" };
     if (/^manifest\.json$/i.test(name) || (kind === "outfits" && /^outfit\.json$/i.test(name))) return { directory: path.dirname(file) };
     if (kind === "outfits") return { error: "请选择 outfit.json、manifest.json 或服饰文件夹。" };
@@ -132,6 +103,8 @@ async function resolveSelection(kind, paths) {
     // 世界书、预设与大型迁移 JSON 由后端按路径读取，避免在 IPC 复制整个包。
     const limit = /\.png$/i.test(name) ? 32 * mib : 24 * mib;
     if (kind !== "role" || (/\.json$/i.test(name) && info.size > limit)) return { path: file };
+    if (info.size > limit) return { error: `${name} 超出单文件 ${limit / mib} MiB 上限，请选择较小的文件。` };
+    if (info.size > remaining) return { error: "所选阶段文档合计超过 64 MiB，请减少本次选择的文件。" };
     const data = await fileBytes(file, Math.min(remaining, limit));
     remaining -= data.length;
     files.push({ name, data });

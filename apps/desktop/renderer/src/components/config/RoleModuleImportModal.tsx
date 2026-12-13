@@ -14,9 +14,10 @@ import '../../styles/role-transfer-workspace.css';
 
 type Role = { roleId: string; displayName: string };
 type Entry = 'create' | 'status' | 'worldbooks' | 'presets' | 'outfits';
-type Item = { id: string; label: string; defaultSelected: boolean; createDefinition?: Definition };
+type Item = { id: string; label: string; issue?: string; defaultSelected: boolean; createDefinition?: Definition };
 type Module = { key: string; label: string; defaultSelected: boolean; defaultItemId?: string; items: Item[] };
-type Source = { kind: 'modules'; modules: Module[]; createDefinition?: Definition; stageCardSet?: NowadaysStageCardSet } | { kind: 'legacy-transfer'; file: string };
+type Wardrobe = import('../../appearance-import').AppearanceScanResult;
+type Source = { kind: 'modules'; modules: Module[]; wardrobe?: Wardrobe; createDefinition?: Definition; stageCardSet?: NowadaysStageCardSet } | { kind: 'legacy-transfer'; file: string };
 type SelectedItem = { module: string; id: string; label: string; warnings?: string[] };
 type Target = { kind: 'new' } | { kind: 'existing'; roleId: string };
 type ConflictChoice = 'replace' | 'rename' | 'skip';
@@ -39,6 +40,7 @@ type Props = {
   roles?: Role[];
   initialDefinition?: Definition;
   initialSource: string;
+  onWardrobe?: (source: string, scan: Wardrobe) => void;
   onStandaloneCard?: () => void;
   onChooseSource?: (files: File[] | undefined, report: (message: string) => void) => void;
   onClose: () => void;
@@ -86,7 +88,7 @@ export function useMaterialImportSource(active: boolean, kind: 'worldbooks' | 'p
   return { importSource, choosingSource, chooseSource, closeImport: () => setImportSource(null) };
 }
 
-export function RoleModuleImportModal({ entry, role, roles = [], initialDefinition, initialSource, onStandaloneCard, onChooseSource, onClose, onLegacy, onImported, confirmWrite, confirmRoleCardWrite, draftBookIndex, onAddToDraft }: Props) {
+export function RoleModuleImportModal({ entry, role, roles = [], initialDefinition, initialSource, onStandaloneCard, onWardrobe, onChooseSource, onClose, onLegacy, onImported, confirmWrite, confirmRoleCardWrite, draftBookIndex, onAddToDraft }: Props) {
   const [path, setPath] = useState(initialSource);
   const [source, setSource] = useState<Extract<Source, { kind: 'modules' }> | null>(null);
   const [reading, setReading] = useState('');
@@ -193,6 +195,10 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
       return;
     }
     const materials = response.source;
+    if (entry === 'outfits' && materials.wardrobe && onWardrobe) {
+      onWardrobe(picked, materials.wardrobe);
+      return;
+    }
     if (onStandaloneCard && materials.modules.some(module => module.key === 'card')) {
       onStandaloneCard();
       return;
@@ -203,7 +209,7 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
         lockedModule === 'outfits' ? '来源中没有可导入的服饰。' : '来源中没有可导入的材料。');
     setSource(materials);
     setSelected(new Set(available.flatMap(module => module.items
-      .filter(item => (module.defaultSelected || Boolean(lockedModule)) && (item.defaultSelected || Boolean(lockedModule && module.items.length === 1)))
+      .filter(item => !item.issue && (module.defaultSelected || Boolean(lockedModule)) && (item.defaultSelected || Boolean(lockedModule && module.items.length === 1)))
       .map(item => itemKey(module.key, item.id)))));
     setCardEdits({});
     setPresetBindId(roleId ? '' : available.find(module => module.key === 'presets')?.defaultItemId ?? '');
@@ -372,11 +378,11 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
               disabled={busy || Boolean(roleId && experiences.has(module.key))} aria-label={module.label}>
               <legend>{module.label}</legend>
               {module.items.map(item => {
-                const checkbox = <Checkbox aria-label={`导入${item.label}`}
+                const checkbox = <Checkbox disabled={Boolean(item.issue)} aria-label={`导入${item.label}`}
                   checked={selection.some(chosen => chosen.module === module.key && chosen.id === item.id)}
                   onChange={event => toggle(module.key, item.id, event.target.checked)}/>;
                 return readable.has(module.key)
-                  ? <div key={item.id} className="role-import-item">{checkbox}{readButton(module.key, item.id, item.label)}</div>
+                  ? <div key={item.id} className="role-import-item">{checkbox}{readButton(module.key, item.id, item.label)}{item.issue && <small>{item.issue}</small>}</div>
                   : <label key={item.id}>{checkbox}{item.label}</label>;
               })}
               {roleId && experiences.has(module.key) && <small>仅在创建新角色时可导入</small>}
