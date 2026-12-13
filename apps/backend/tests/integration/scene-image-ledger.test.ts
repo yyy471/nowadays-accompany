@@ -230,7 +230,7 @@ test("目标轮实际着装取代过场图的原套装锚点", () => {
 
 test("旧快照接近 500 字符的造型事实完整进入生图规划与后续对话上下文", async () => {
   const { normalizeWindowSceneState } = await import("../../src/domain/scene-ledger.js");
-  const { ConversationPromptBuilder } = await import("../../src/application/conversation/conversation-prompt-builder.js");
+  const { createPromptBuilder } = await import("../fixtures/prompt-builder.js");
   const tail = "外套已经脱下，只穿蓝衬衫";
   const body = "高马尾发梢微湿，领口松开了一颗扣子。".repeat(30);
   for (const targetLength of [417, 495]) {
@@ -245,11 +245,11 @@ test("旧快照接近 500 字符的造型事实完整进入生图规划与后续
     assert.equal(payload.sceneSnapshot.roleAttire?.hairAndBodyDelta, legacyAppearance);
     assert.ok(prompt.user.includes(tail));
 
-    const builder = new ConversationPromptBuilder({
+    const builder = createPromptBuilder({
       maxToolRounds: 5,
       now: () => new Date("2026-11-10T00:00:00.000Z"),
       timeZone: undefined,
-    } as never);
+    });
     const dialoguePrompt = builder.buildSystemPrompt({
       roleContext: {
         builtinKey: null,

@@ -12,7 +12,7 @@ import { readJsonBody } from "../infra/http-input.js";
 import { SkillLibrary } from "../skills/skill-library.js";
 import { McpToolClient, type McpToolInfo } from "./client.js";
 import { discoverMcpTools, invokeMcpTool, resourceToolId } from "./tool-catalog.js";
-import type { PiModelProxy } from "./model-proxy.js";
+import type { LeasedTools, ToolLeaseReader } from "./engineering-tool-lease.js";
 
 type Skill = { id: string; resourceId: string; directory: string; name: string; description: string; source: string; realRoot: string };
 type ExternalTool = { resourceId: string; original: string; spec: McpToolInfo };
@@ -43,7 +43,7 @@ function containsPrivate(value: unknown, privateValues: string[]): boolean {
   return Object.entries(value).some(([key, item]) => containsPrivate(key, privateValues) || containsPrivate(item, privateValues));
 }
 
-export class PiJobTools {
+export class PiJobTools implements LeasedTools {
   private readonly skills = new Map<string, Skill>();
   private readonly resources: string[] = [];
   private catalog?: Promise<Map<string, ExternalTool>>;
@@ -179,13 +179,11 @@ export class PiJobTools {
 
 export class PiToolProxy {
   private pending = new Set<Promise<unknown>>();
-  constructor(private leases: PiModelProxy, private host: EngineeringToolHost, private appRoot: string) {}
+  constructor(private readonly leases: ToolLeaseReader, private host: EngineeringToolHost, private appRoot: string) {}
   forJob(job: Job) { return new PiJobTools(this.host, this.appRoot, job); }
   async forward(request: IncomingMessage, route: string) {
-    const { lease } = this.leases.resolveTool(request);
-    if (!lease.tools) throw unavailable();
-    const tools = lease.tools;
-    const signal = lease.controller.signal;
+    const { tools, signal } = this.leases.resolveTool(request);
+    if (!tools) throw unavailable();
     let rejectRevoked!: () => void;
     const revoked = new Promise<never>((_, reject) => {
       rejectRevoked = () => reject(revokedLease());

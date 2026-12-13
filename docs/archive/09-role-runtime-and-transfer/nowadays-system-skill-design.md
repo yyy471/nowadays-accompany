@@ -205,7 +205,7 @@ lin-xia/
 
 **外部组装的输入。** 新作在 `stages/` 放阶段文件，在 `nowadays-files/worldbooks/` 放独立书。拟由作品根目录的 `project.json` 提供作品键、发行号、选中模块、角色名、默认阶段、开场白和所选制作类型。只有独立书时省略角色字段。`project.json` 是随模板交付的创作信息，置于标准交换目录之外。修改已有成品时可直接指定含上次 `nowadays-files/` 的作品目录，从清单和整卡载入基线，保留未编辑的字段。存在同名冲突、缺少预期阶段或无法判断保留范围时输出差异，删除须有明确的选中项。`check` 只读并输出诊断，`build` 通过同一检查后在新目录发布，错误时返回非零退出码，保护输入文件和旧稿。示例中的文件清单只展示用户作品，模板可再附 `project.json` 方便续作。
 
-现有入口见[原生清单](../../../apps/backend/src/application/transfer/role-module-import-format.ts)、[仓库材料校验](../../../apps/backend/scripts/verify/check-role-materials.mjs)、[附件提交](../../../apps/backend/src/storage/conversation/message-attachments.ts)。现有附件按扩展名将 Markdown 识别为文档，JSON 按普通文件交付。成品预览使用作品中的结构化数据。
+现有入口见[原生清单](../../../apps/backend/src/domain/role-module-format.ts)、[仓库材料校验](../../../apps/backend/scripts/verify/check-role-materials.mjs)、[附件提交](../../../apps/backend/src/storage/conversation/message-attachments.ts)。现有附件按扩展名将 Markdown 识别为文档，JSON 按普通文件交付。成品预览使用作品中的结构化数据。
 
 ## 4. 角色卡制作与格式适配
 

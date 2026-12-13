@@ -21,7 +21,7 @@ import { inspectImage, detectImageFormat } from "../media/image-inspect.js";
 import { encodeModelImage } from "../media/image-prepare.js";
 import type { RoleStorage } from "../../storage/core/role-storage.js";
 import { AppearanceStore } from "../../storage/media/appearance-store.js";
-import { RoleAccess } from "../role/role-access.js";
+import type { RoleAccess } from "../role/role-access.js";
 import { MessageAttachmentStore } from "../../storage/conversation/message-attachments.js";
 import {
   readAttachmentSlice,

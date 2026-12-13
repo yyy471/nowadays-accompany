@@ -49,7 +49,7 @@ import {
   summarizeModelTest,
   type ModelTestSummary,
 } from "./model-service.js";
-import { RoleAccess } from "../role/role-access.js";
+import type { RoleAccess } from "../role/role-access.js";
 import { autoVertexConnection } from "../../domain/model-providers.js";
 
 export interface CreateResourceInput {

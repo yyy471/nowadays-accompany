@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { spritePerformanceSchema } from "../../domain/appearance.js";
+import { spritePerformanceSchema } from "./appearance.js";
 
 const key = z.string().max(64).regex(/^(?!(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/);
 const ids = z.array(key).refine(values => new Set(values).size === values.length, "材料键重复").meta({ uniqueItems: true });

@@ -2,12 +2,8 @@ import path from "node:path";
 import { exportOfficialSkill } from "../../skills/official-skill.js";
 import { exportFiles } from "../../skills/export-files.js";
 import { MaterialStore } from "../../skills/material-store.js";
-import type { BackendConfig } from "../../infra/backend-paths.js";
 import { AppError } from "../../domain/errors.js";
-import type { AppStore } from "../../storage/core/app-store.js";
-import type { FeedEventHub } from "../conversation/feed-events.js";
-import type { RoleAccess } from "../role/role-access.js";
-import type { RoleActivityService } from "../role/role-activity-service.js";
+import type { MaterialImportDeps } from "./material-import-host.js";
 import { ROLE_EXPORT_MODULES, type RoleExportModuleKey } from "./role-module-export-catalog.js";
 import { RoleModuleExporter } from "./role-module-export.js";
 import { RoleModuleImporter } from "./role-module-import.js";
@@ -25,15 +21,7 @@ import {
   type TransferChoice,
 } from "./role-transfer.js";
 
-export interface RoleTransferHttpServiceDeps {
-  config: BackendConfig;
-  appStore: AppStore;
-  roleAccess: RoleAccess;
-  activity: RoleActivityService;
-  feedEvents: FeedEventHub;
-  cancelRoleStageVerifications?: (roleId: string) => void;
-  /** 迁移包读取上限，默认 256 MiB；测试或受限部署可调小。 */
-  maxPackageBytes?: number;
+export interface RoleTransferHttpServiceDeps extends MaterialImportDeps {
   /**
    * 测试注入的读包实现，用于断言预检／导入各自只读取一次。
    * 生产环境使用带安全与体积检查的异步读取。

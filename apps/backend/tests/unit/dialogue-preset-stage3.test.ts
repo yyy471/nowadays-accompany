@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ConversationPromptBuilder } from "../../src/application/conversation/conversation-prompt-builder.js";
-import type { ConversationContext } from "../../src/application/conversation/conversation-internal-types.js";
+import { createPromptBuilder } from "../fixtures/prompt-builder.js";
 import { STAGE_CARD_BUNDLE_SPEC } from "../../src/domain/stage-card.js";
 import { buildManualDialoguePreset, createDefaultRoleDialoguePresetConfig, importDialoguePreset, resolveEffectiveRolePreset } from "../../src/domain/dialogue-preset.js";
 import type { ModelProtocol, ModelRequest } from "../../src/domain/model.js";
@@ -136,9 +135,9 @@ test("SillyTavern converts shallow reminders, preserves order and reports skips 
 
 
 test("当前阶段作者节拍、完整示例、手机与全关守则各自生效", () => {
-  const builder = new ConversationPromptBuilder({
+  const builder = createPromptBuilder({
     now: () => new Date("2026-12-08T12:05:00Z"), timeZone: "Asia/Shanghai",
-  } as unknown as ConversationContext);
+  });
   const cardSet = {
     spec: STAGE_CARD_BUNDLE_SPEC,
     name: "阿澄", defaultStageId: "arrival", greetings: [],
@@ -211,9 +210,9 @@ test("当前阶段作者节拍、完整示例、手机与全关守则各自生�
 
 
 test("未知的既有事实与现场即兴分开，角色心理与动作节拍受独立守则控制", () => {
-  const builder = new ConversationPromptBuilder({
+  const builder = createPromptBuilder({
     now: () => new Date("2026-12-08T12:05:00Z"), timeZone: "Asia/Shanghai",
-  } as unknown as ConversationContext);
+  });
   const preset = createDefaultRoleDialoguePresetConfig();
   const build = (replyChannel: "scene" | "phone") => builder.buildSystemPrompt({
     roleContext: {

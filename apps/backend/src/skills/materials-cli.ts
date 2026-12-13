@@ -4,7 +4,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { AppError } from "../domain/errors.js";
-import { readAuthoredMaterials } from "../application/transfer/role-module-author-reader.js";
+import { readAuthoredMaterials } from "../domain/portable-materials.js";
 import { assemble, projectSchema, projectPaths, originalPath, originalDigest, checkUnit } from "./authoring.js";
 
 function read(root: string, relative: string) {

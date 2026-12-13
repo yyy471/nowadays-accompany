@@ -37,36 +37,12 @@ import { systemDialoguePresetSummary } from "../domain/dialogue-preset.js";
 import { readJsonBody, readMultipartForm, readOptionalJsonBody } from "./body.js";
 import { HttpError, type JsonResponse } from "./errors.js";
 import type { Router } from "./router.js";
-import type { AppearanceService } from "../application/media/appearance-service.js";
-import type { ConversationService } from "../application/conversation/conversation-service.js";
-import type { AutonomyService } from "../application/conversation/autonomy-service.js";
-import type { FeedEventHub } from "../application/conversation/feed-events.js";
 import type { ResolveRoleName } from "../storage/conversation/feed-actions.js";
-import type { MemoryQueryService } from "../application/memory/memory-query-service.js";
-import type { MemoryEmbeddingSettingsService } from "../application/memory/memory-embedding-settings.js";
 import { memoryEmbeddingSettingsUpdateSchema, memoryEmbeddingTestSchema } from "../application/memory/memory-embedding-settings.js";
 import { networkProxySettingsUpdateSchema } from "../application/settings/network-proxy-settings.js";
-import type { NetworkProxySettingsService } from "../application/settings/network-proxy-settings.js";
-import type { MessageService } from "../application/conversation/message-service.js";
-import type { ModelService } from "../application/resources/model-service.js";
-import type { ResourceService } from "../application/resources/resource-service.js";
-import type { RoleService } from "../application/role/role-service.js";
-import type {
-  RoleCardCommitInput,
-  RoleCardService,
-} from "../application/role/role-card-service.js";
+import type { RoleCardCommitInput } from "../application/role/role-card-service.js";
 import type { RoleCardUploadFile } from "../application/role/role-card-importer.js";
 import { appendRoleStagesSchema } from "../application/role/role-stage-append.js";
-import type { SceneImageService } from "../application/media/scene-image-service.js";
-import type { ImageServiceService } from "../application/media/image-service.js";
-import type { SceneImageSettingsService } from "../application/media/scene-image-settings.js";
-import type { VoiceService } from "../application/media/voice-service.js";
-import type { GlobalVoiceService } from "../application/media/global-voice-service.js";
-import type { RoleActivityService } from "../application/role/role-activity-service.js";
-import type { RoleDeletionService } from "../application/role/role-deletion-service.js";
-import type { RoleTransferHttpService } from "../application/transfer/role-transfer-service.js";
-import type { RoleWorkspaceService } from "../application/role/role-workspace-service.js";
-import type { TokenUsageService } from "../application/resources/token-usage-service.js";
 import {
   TOKEN_USAGE_CATEGORIES,
   TOKEN_USAGE_RANGES,
@@ -80,7 +56,7 @@ import { uiActionPayloadBytes, uiActionSchema } from "../application/extensions/
 import { extensionSummary, type CoplayShare } from "../application/extensions/extension-host.js";
 import { z } from "zod";
 import { officialGuide } from "../skills/official-skill.js";
-import { roleModuleMaterialKey } from "../application/transfer/role-module-import-format.js";
+import { roleModuleMaterialKey } from "../domain/role-module-format.js";
 import { globalWrite, roleWrite } from "./write-guard.js";
 import {
   GLOBAL_CONFIG_WRITES,
@@ -139,49 +115,11 @@ import {
   putWorldbooksSchema,
   worldbookImageIdSchema,
 } from "../domain/worldbook.js";
-import { validateWorldbookImages } from "../application/media/worldbook-images.js";
-import { engineeringSettingsUpdate, type EngineeringPool } from "../mcp/engineering-pool.js";
+import { validateWorldbookImages } from "../infra/worldbook-images.js";
+import { engineeringSettingsUpdate } from "../mcp/engineering-pool.js";
 import { probeEngineeringExecutor } from "../mcp/engineering-catalog.js";
-
-import type { MediaMaintenance } from '../application/media/media-maintenance.js';
-
-import {registerRoomRoutes} from "./room-routes.js";
-export interface ApiServices {
-  rooms: import("../application/conversation/group-rooms.js").GroupRooms;
-  engineeringPool: EngineeringPool;
-  managedEngineering: import("../mcp/managed-engineering.js").ManagedEngineering;
-  /** 旧宿主接入名指向相同实例。 */
-  pi: import("../mcp/managed-engineering.js").ManagedEngineering;
-  toolProxy: import("../mcp/tool-proxy.js").PiToolProxy;
-  modelProxy: import("../mcp/model-proxy.js").PiModelProxy;
-  extensions: import("../application/extensions/extension-host.js").ExtensionHost;
-  roles: RoleService;
-  messages: MessageService;
-  resources: ResourceService;
-  memory: MemoryQueryService;
-  memoryEmbeddingSettings: MemoryEmbeddingSettingsService;
-  /** DL-209：出站代理策略（auto／manual／off）。 */
-  networkProxySettings: NetworkProxySettingsService;
-  modelServices: ModelService;
-  roleCards: RoleCardService;
-  conversation: ConversationService;
-  autonomy: AutonomyService;
-  appearance: AppearanceService;
-  /** DL-232：对话附件上传、移除与读取。 */
-  attachments: import("../application/conversation/message-attachment-service.js").MessageAttachmentService;
-  voice: VoiceService;
-  voiceServices: GlobalVoiceService;
-  sceneImages: SceneImageService;
-  imageServices: ImageServiceService;
-  sceneImageSettings: SceneImageSettingsService;
-  activity: RoleActivityService;
-  roleDeletion: RoleDeletionService;
-  roleWorkspace: RoleWorkspaceService;
-  roleTransfer: RoleTransferHttpService;
-  mediaMaintenance: MediaMaintenance;
-  tokenUsage: TokenUsageService;
-  feedEvents: FeedEventHub;
-}
+import { registerRoomRoutes } from "./room-routes.js";
+import type { ApiServices } from "./api-services.js";
 
 export function registerApiRoutes(
   router: Router,

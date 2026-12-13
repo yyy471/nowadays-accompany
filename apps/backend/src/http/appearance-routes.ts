@@ -1,6 +1,6 @@
 import type { Router } from "./router.js";
 import { z } from "zod";
-import type { ApiServices } from "./routes.js";
+import type { ApiServices } from "./api-services.js";
 import type { UploadedImage } from "../domain/appearance.js";
 import { HttpError, type RouteResponse } from "./errors.js";
 import {
@@ -16,7 +16,7 @@ import {
 
 export function registerAppearanceRoutes(
   router: Router,
-  services: ApiServices,
+  services: Pick<ApiServices, "appearance">,
 ): void {
   router.add(
     "GET",

@@ -2,7 +2,7 @@ import { AppError } from "../../domain/errors.js";
 import { updateResourceConnection } from "../resources/update-resource-connection.js";
 import { diagnosticOnly, needsCredentialEntry, publicConnection } from "./admin-credentials.js";
 import { imageBindings, patchSceneImage, publicSceneImage } from "./admin-image-settings.js";
-import type { ExtensionHost } from "../extensions/extension-host.js";
+import type { AdminConversation, AdminToolServices } from "./admin-services.js";
 import { upsertSchema } from "../extensions/extension-files.js";
 import { putWorldbooksSchema } from "../../domain/worldbook.js";
 import { autonomyBudgetChange } from "../../domain/role-activity.js";
@@ -15,18 +15,17 @@ import type {
   ConversationToolOutcome,
 } from "../../domain/conversation.js";
 import type { ResourceKind } from "../../domain/resource.js";
-import type { AutonomyService } from "../conversation/autonomy-service.js";
-import type { ConversationService } from "../conversation/conversation-service.js";
-import type { GlobalVoiceService } from "../media/global-voice-service.js";
-import type { ImageServiceService } from "../media/image-service.js";
-import type { SceneImageSettingsService } from "../media/scene-image-settings.js";
-import type { VoiceService } from "../media/voice-service.js";
-import type { MemoryQueryService } from "../memory/memory-query-service.js";
-import type { MessageService } from "../conversation/message-service.js";
-import type { ModelService } from "../resources/model-service.js";
-import type { ResourceService } from "../resources/resource-service.js";
-import type { RoleActivityService } from "./role-activity-service.js";
-import type { RoleService } from "./role-service.js";
+
+export const SELF_MODIFICATION_CODE = "SELF_MODIFICATION_VIA_SETTINGS_ONLY";
+
+const bindingsPatch = z.strictObject({
+  roleId: z.string(), expectedRevision: z.string().min(1), capability: z.enum(["chat_model", "memory_model", "mcp", "skill"]),
+  resourceId: z.string().min(1), enabled: z.boolean(), modelName: z.string().min(1).optional(),
+});
+
+const STOP_TIMEOUT_MS = 15_000;
+const toolScopeContract = '主角色可先用 app_roles_list 查询普通角色的 roleId，再在工具注册中声明 scope: "selected_roles", roleIds: ["<roleId>"]。名单内普通角色与主角色可用，空名单仅主角色可用，主角色验收使用自己的 roleId。';
+const uiActionContract = "api.ui.onAction(name, handler) 登记本扩展的精确动作，handler(payload) 返回 JSON。ui[].coplay 可声明最多 4 个 {action,label}（label 最长 32 字）；用户点击宿主按钮时 handler(null) 可返回 {data,summary?}，子页接收 {type:'ext:coplay-result',action,ok,data?,error?} 刷新画面。只有宿主点击且有非空 summary 才邀请选中的角色回应。微页内 ext:action 和定时器只更新游戏，绝不唤醒角色；注销函数与 ctx.effect 生命周期绑定。沙箱 HTML 向 parent.postMessage({type:'ext:action',id,action,payload},'*') 发一次请求。id 为 1–64 位字母、数字、点、横线或下划线，action 同字符集且以字母开头，payload 为至多 16 KiB 的 UTF-8 JSON，无参数传 null。子页只接收 event.source === parent 的消息。按 id 匹配 {type:'host:action-result',id,ok:true,data} 或 {type:'host:action-result',id,ok:false,error}（error 为英文错误码），有副作用的动作勿自动重试。发送 ext:ready 请求 host:theme，将 tokens 中的 --nd-semantic-* 写入 document.documentElement.style。";
 
 /**
  * 主角色内部管理工具（DL-159，方案 A）。
@@ -45,43 +44,6 @@ import type { RoleService } from "./role-service.js";
  *   任何全局语音／生图服务，一律返回 `409 SELF_MODIFICATION_VIA_SETTINGS_ONLY`，
  *   引导用户去「角色配置」或「设置」页。
  */
-export interface AdminToolServices {
-  proxy?: import("../settings/network-proxy-settings.js").NetworkProxySettingsService;
-  engineering?: import("../../mcp/engineering-pool.js").EngineeringPool;
-  roleTransfer?: import("../transfer/role-transfer-service.js").RoleTransferHttpService;
-  managedEngineering?: import("../../mcp/managed-engineering.js").ManagedEngineering;
-  extensions?: ExtensionHost;
-  /** 当前内置助手角色编号；由 loadAgentTools 按实际角色注入。 */
-  builtinRoleId?: string;
-  roles: RoleService;
-  activity: RoleActivityService;
-  messages: MessageService;
-  memory: MemoryQueryService;
-  autonomy: AutonomyService;
-  /** 对话服务；由应用层构造完成后补上（任务查询与手动记忆整理使用）。 */
-  conversation?: ConversationService;
-  resources: ResourceService;
-  modelServices: ModelService;
-  voiceServices: GlobalVoiceService;
-  imageServices: ImageServiceService;
-  /** 角色语音服务：只读查询与热生效开关；未注入时相关工具返回 503。 */
-  voice?: VoiceService;
-  /** 角色过场图设置：只读查询与热生效写入；未注入时相关工具返回 503。 */
-  sceneImageSettings?: SceneImageSettingsService;
-  now: () => Date;
-}
-
-export const SELF_MODIFICATION_CODE = "SELF_MODIFICATION_VIA_SETTINGS_ONLY";
-
-const bindingsPatch = z.strictObject({
-  roleId: z.string(), expectedRevision: z.string().min(1), capability: z.enum(["chat_model", "memory_model", "mcp", "skill"]),
-  resourceId: z.string().min(1), enabled: z.boolean(), modelName: z.string().min(1).optional(),
-});
-
-const STOP_TIMEOUT_MS = 15_000;
-const toolScopeContract = '主角色可先用 app_roles_list 查询普通角色的 roleId，再在工具注册中声明 scope: "selected_roles", roleIds: ["<roleId>"]。名单内普通角色与主角色可用，空名单仅主角色可用，主角色验收使用自己的 roleId。';
-const uiActionContract = "api.ui.onAction(name, handler) 登记本扩展的精确动作，handler(payload) 返回 JSON。ui[].coplay 可声明最多 4 个 {action,label}（label 最长 32 字）；用户点击宿主按钮时 handler(null) 可返回 {data,summary?}，子页接收 {type:'ext:coplay-result',action,ok,data?,error?} 刷新画面。只有宿主点击且有非空 summary 才邀请选中的角色回应。微页内 ext:action 和定时器只更新游戏，绝不唤醒角色；注销函数与 ctx.effect 生命周期绑定。沙箱 HTML 向 parent.postMessage({type:'ext:action',id,action,payload},'*') 发一次请求。id 为 1–64 位字母、数字、点、横线或下划线，action 同字符集且以字母开头，payload 为至多 16 KiB 的 UTF-8 JSON，无参数传 null。子页只接收 event.source === parent 的消息。按 id 匹配 {type:'host:action-result',id,ok:true,data} 或 {type:'host:action-result',id,ok:false,error}（error 为英文错误码），有副作用的动作勿自动重试。发送 ext:ready 请求 host:theme，将 tokens 中的 --nd-semantic-* 写入 document.documentElement.style。";
-
 export function createAdminTools(input: AdminToolServices): ConversationTool[] {
   const builtinRoleId = input.builtinRoleId ?? "";
   const {
@@ -97,7 +59,7 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
   } = input;
 
   /** 对话服务在应用层构造完成后补上；读取任务前确认已就绪。 */
-  const conversationService = (): ConversationService => {
+  const conversationService = (): AdminConversation => {
     const service = input.conversation;
     if (service === undefined) {
       throw new AppError(503, "CONVERSATION_NOT_READY", "对话服务尚未就绪");

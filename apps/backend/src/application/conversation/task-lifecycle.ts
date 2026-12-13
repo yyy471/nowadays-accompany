@@ -6,10 +6,13 @@ import { EngineeringJobs, engineeringWait } from "../../storage/conversation/eng
 import { pendingTaskRequirement, requiresReviewedDelivery, reviewedDelivery } from "../../storage/conversation/task-plans.js";
 import { TASK_REPLY_USER_WAIT_REASONS, TaskReplyRequests } from "../../storage/conversation/task-reply-requests.js";
 import { CIRCUIT_FAILURE_THRESHOLD } from "./turn-engine.js";
-import type { ConversationContext } from "./conversation-internal-types.js";
 
 type Decision = CommitConversationTaskDecision;
 type Resolution = { decision: Decision; notice?: string; reviewedText?: boolean };
+
+export interface TaskResourceGrants {
+  grantTaskResources(storage: RoleStorage, roleId: string, taskId: string): string[];
+}
 
 export interface RoomTaskAnchor {
   roomId: string;
@@ -24,13 +27,13 @@ export interface RoomTaskAnchor {
 export class TaskLifecycle {
   constructor(private readonly storage: RoleStorage, private readonly roleId: string) {}
 
-  initiate(ctx: ConversationContext, executionId: string, goal: string): string {
+  initiate(grants: TaskResourceGrants, executionId: string, goal: string): string {
     const { business } = this.storage;
     const roleId = this.roleId;
     return business.db.transaction(() => {
       const { taskId } = business.createTask({ roleId, goal, origin: "user", initiatorExecutionId: executionId });
       business.linkExecutionTask({ roleId, executionId, taskId, relation: "initiates" });
-      ctx.scheduler.grantTaskResources(this.storage, roleId, taskId);
+      grants.grantTaskResources(this.storage, roleId, taskId);
       return taskId;
     })();
   }

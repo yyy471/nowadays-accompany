@@ -1,29 +1,15 @@
 import type { ImportedDialoguePreset } from "../../domain/dialogue-preset.js";
 import { AppError } from "../../domain/errors.js";
 import { parseNowadaysStageCardSet, type NowadaysStageCardSet } from "../../domain/stage-card.js";
-import { parseImportedWorldbook, worldbooksSchema, type Worldbook } from "../../domain/worldbook.js";
-import { validateWorldbookImages } from "../media/worldbook-images.js";
+import { parseImportedWorldbook, worldbooksSchema } from "../../domain/worldbook.js";
+import { validateWorldbookImages } from "../../infra/worldbook-images.js";
 import type { RoleExportModuleKey } from "./role-module-export-catalog.js";
 import { prepareExperience, type PreparedExperience } from "./role-module-import-experience.js";
-import { prepareCardPortrait, prepareOutfit, prepareVoice, type ImportOutfit, type ImportVoice } from "./role-module-import-media.js";
-import { parseMaterialPreset, type RoleModuleImportMaterial } from "./role-module-import-source.js";
-
-export type RoleModuleImportTarget = { kind: "new" } | { kind: "existing"; roleId: string };
-export type BookChoice = "replace" | "rename" | "skip";
-export type BookIndexItem = Pick<Worldbook, "id" | "name">;
-export interface BookImport {
-  id: string;
-  book: Worldbook;
-  disabledRules: NonNullable<RoleModuleImportMaterial["bookDisabledRules"]>;
-}
-export interface RoleModuleImportOptions {
-  createDefinition?: { displayName: string; bio?: string | undefined; profile?: string | undefined } | undefined;
-  bookConflicts?: Record<string, BookChoice> | undefined;
-  presetBindId?: string | undefined;
-  outfitBindId?: string | undefined;
-  wardrobe?: import("./role-outfit-discovery.js").WardrobeChoice | undefined;
-  batchId?: string | undefined;
-}
+import { prepareCardPortrait, prepareOutfit, prepareVoice } from "./role-module-import-media.js";
+import { parseMaterialPreset } from "./role-module-import-source.js";
+import type {
+  BookImport, ImportOutfit, ImportVoice, RoleModuleImportMaterial, RoleModuleImportOptions, RoleModuleImportTarget,
+} from "./import-material.js";
 
 /** 由入口决定的动作，和可以从文件或 HTTP 读取的选项分开。 */
 export type CardImportPolicy = {

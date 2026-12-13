@@ -7,12 +7,14 @@ import { fileURLToPath } from "node:url";
 import test, { type TestContext } from "node:test";
 import { crc32 } from "node:zlib";
 import sharp from "sharp";
+import { z } from "zod";
 import { createBackendApp, listen } from "../../src/bootstrap/app.js";
 import { parseBackendConfig, rolePaths, type BackendConfig } from "../../src/bootstrap/config.js";
 import { RoleTransferHttpService } from "../../src/application/transfer/role-transfer-service.js";
 import { readRoleTransferPackageAsync } from "../../src/application/transfer/role-transfer-package.js";
 import { RoleWorkspaceService } from "../../src/application/role/role-workspace-service.js";
 import { AppError } from "../../src/domain/errors.js";
+import { roleModuleManifestSchema, roleModuleOutfitSchema } from "../../src/domain/role-module-format.js";
 import { WORLDBOOK_BOOKS_MAX, type Worldbook } from "../../src/domain/worldbook.js";
 import { RoleStorage } from "../../src/storage/core/role-storage.js";
 
@@ -24,6 +26,20 @@ import { RoleStorage } from "../../src/storage/core/role-storage.js";
 
 const options = { disableMemoryRuntime: true, disablePresetAssistant: true };
 const backend = fileURLToPath(new URL("../../", import.meta.url));
+
+test("材料校验脚本输出两种 JSON Schema，并能读取普通和选择性导入样例", () => {
+  function check(arg: string) {
+    const result = spawnSync(process.execPath, ["--import", "tsx", "scripts/verify/check-role-materials.mjs", arg],
+      { cwd: backend, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  }
+  assert.deepEqual(JSON.parse(check("--schema")), z.toJSONSchema(roleModuleManifestSchema));
+  assert.deepEqual(JSON.parse(check("--outfit-schema")), z.toJSONSchema(roleModuleOutfitSchema));
+  for (const example of ["nowadays-files", "selective/nowadays-files"]) {
+    assert.equal(check("examples/role-materials/" + example).trim(), "study-host r1: PASS");
+  }
+});
 
 interface ApiResult {
   status: number;
@@ -205,7 +221,14 @@ test("DL-243 同包按项导入、新建时恢复经历、确认去重与再次�
   const templatesBefore = (await api(base, "GET", "/v1/dialogue-presets")).body;
   const input = { ...context, target: { kind: "new" }, selection,
     options: { presetBindId: "quiet-scene", outfitBindId: "everyday" } };
-  const { previewId, stageCardSet } = ok(await endpoint("preflight", input)).preview as {
+  const preflight = ok(await endpoint("preflight", input)).preview;
+  // 识别和确认预览只能交付公开投影，不能带出后端定位目录、待写入文件或加载材料。
+  for (const view of [inspect, preflight]) {
+    const jsonView = JSON.stringify(view);
+    assert.ok(!jsonView.includes(path.basename(path.dirname(source))));
+    assert.doesNotMatch(jsonView, /"(?:localOutfit|preparedOutfit|files|staged|sourceError)"\s*:/);
+  }
+  const { previewId, stageCardSet } = preflight as {
     previewId: string; stageCardSet: { stages: unknown[]; greetings: unknown[] };
   };
   assert.ok(previewId);

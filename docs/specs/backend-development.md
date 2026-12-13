@@ -1,6 +1,6 @@
 # 后端开发规范
 
-适用范围为 `apps/backend`、`apps/pi-mcp` 和调用这些服务的 HTTP、CLI、角色工具。本文随实现维护。行为依据见[产品决策](../digital-life-direction-decisions.md)的 DL-06、DL-71、DL-103、DL-154 至 DL-159、DL-256 至 DL-260。运行命令见[后端说明](../../apps/backend/README.md)，当前验证状态见[状态看板](../STATUS.md)。
+适用范围为 `apps/backend`、`apps/pi-mcp` 和调用这些服务的 HTTP、CLI、角色工具。本文随实现维护。行为依据见[产品决策](../digital-life-direction-decisions.md)的 DL-06、DL-71、DL-103、DL-154 至 DL-159、DL-256 至 DL-261。运行命令见[后端说明](../../apps/backend/README.md)，当前验证状态见[状态看板](../STATUS.md)。
 
 ## 1. 开发前先找已有入口
 
@@ -22,6 +22,8 @@
 | 位置 | 负责 | 评审时拦截 |
 | --- | --- | --- |
 | `domain/` | 身份、数据结构、约束、可独立测试的纯计算 | 引入 SQLite、HTTP、SDK、宿主装配、环境变量或当前进程状态 |
+| `infra/` | 通用文件发布、图片解码、进程和路径操作 | 引用应用服务或存储实现，替上层决定目标、权限或确认 |
+| `skills/` | 系统 Skill 装配、创作检查、材料回读与导出 | 反向调用导入服务、绕过预览提交材料或复制协议 |
 | `application/` | 跨步骤用例、权限、任务状态与事务边界 | 在不同渠道复制写入、冲突处理、计费、恢复或交付判断 |
 | `storage/` | 表、迁移、查询、约束、短事务与回执的条件更新 | 反向调用路由或应用服务，在事务内等待网络、子进程或模型 |
 | `http/`、`cli/`、角色工具 | 参数转换、入口授权、响应与诊断 | 绕过用例写数据库，把用户专属配置直接交给模型 |
@@ -32,7 +34,29 @@
 - 新查询优先放到对应存储模块。拆分存储时传入同一个数据库连接，保留原子事务和外键，避免为同一写入再开第二个连接。性能变更先对比业务结果，再比较查询次数与耗时。
 - 旧入口只转换参数并委派。迁移路径要覆盖已有数据、旧调用名和升级后的首次重启。新增依赖方向先澄清职责，不能通过扩大历史例外清单绕过检查。
 
+### 新增接口和共享类型
+
+- HTTP 子路由从 [ApiServices](../../apps/backend/src/http/api-services.ts) 直接导入类型，使用 `Pick<ApiServices, "appearance">` 等声明实际使用的服务。子路由不从注册入口反向取类型。类型约束只影响编译期，需要隔离的调用者还要在装配时得到只含所需操作的对象。
+- 共用记录从其定义处导入。任务状态和执行记录见[会话记录](../../apps/backend/src/domain/conversation-records.ts)，附件种类与校验共用[同一枚举](../../apps/backend/src/domain/message-attachment-kind.ts)。保持旧入口的类型转出只为调用兼容。工具函数若被下层模块使用，抽到没有上层依赖的位置，如[会话检索分词](../../apps/backend/src/application/conversation/context-terms.ts)。
+- 纯类型引用使用 `import type` 或显式的 `type` 修饰符。将具体服务改写成 `Pick<具体服务, …>` 仍然会建立到该服务文件的依赖。两侧互相调用时，在使用方或独立模块声明所需的操作，装配处接入已有实现。
+
+### 共用材料与场景规划
+
+- 角色 Markdown 的头部、阶段、问候标识和追加哈希由[阶段解析器](../../apps/backend/src/domain/stage-card-markdown.ts)统一处理。PNG、酒馆 JSON、图片和模型辅助整理留在[整卡导入器](../../apps/backend/src/application/role/role-card-importer.ts)。创作和导入从定义处取共用逻辑。
+- [材料清单](../../apps/backend/src/domain/role-module-format.ts)与[纯数据回读](../../apps/backend/src/domain/portable-materials.ts)服务于创作与正式导入。磁盘读取仍由来源入口限定范围。改动格式时重建系统 Skill，同时跑[仓库脚本](../../apps/backend/scripts/verify/check-role-materials.mjs)的两种 Schema、普通和选择性材料样例，再核对独立脚本与正式预检。
+- [文件发布](../../apps/backend/src/infra/publish-files.ts)保留临时目录、排他写入、目标复核和失败清理。上层传入目标范围校验与冲突处理。[世界书图片标识](../../apps/backend/src/domain/worldbook-image-id.ts)按原始字节计算，完整解码和尺寸限制交给[图片校验](../../apps/backend/src/infra/worldbook-images.ts)。独立脚本需说明哪些校验仍须正式预检。
+- 依赖[材料内部结构](../../apps/backend/src/application/transfer/import-material.ts)时仅导入类型。它可引用领域类型及从导出目录推导的模块键。读取器、处理器、媒体和衣柜共用这一份定义。公开预览按需组装，禁止直接展开含路径、文件、延迟加载函数和暂存信息的内部对象。
+- 导入所需的服务在[导入宿主接口](../../apps/backend/src/application/transfer/material-import-host.ts)中声明。衣柜批次只取应用库和角色访问，恢复日志再取目录与事件。媒体和经历写入器只在创建后、写入前用 `track(file)` 登记文件。补偿仍由原日志执行。整包身份迁移专用的 `readPackage` 留在迁移服务。
+- 场景提示词与返回解析放在[场景规划](../../apps/backend/src/scene/model-planner.ts)。涉及维护等待、重取绑定、调用登记、用量和释放时改[应用层调用](../../apps/backend/src/application/media/scene-plan-runner.ts)。登记失败不发请求，流中取消也要结算已有用量并释放一次。
+
 ## 3. 会话、任务与外部工程
+
+### 会话装配与任务协作
+
+- 在[会话服务](../../apps/backend/src/application/conversation/conversation-service.ts)中用完整的类型化对象装配[会话上下文](../../apps/backend/src/application/conversation/conversation-internal-types.ts)。构造期间不调度、不恢复、不调用模型。不要用双重类型断言或逐个回填来掩盖缺失依赖。启动后仍需绑定的附件、场景和房间调度通过既有设置方法注入，使用时再读取最新值。
+- 执行器与调度器通过 `ExecutionRunnerPort`、`ConversationSchedulerPort` 协作。会话服务把操作转发给现有实例，保留参数、返回值、异步结算和取消顺序。任务发起只取[资源授予操作](../../apps/backend/src/application/conversation/task-lifecycle.ts)。流订阅与重启恢复归会话服务持有。增加协作方法时，检查现有操作是否已覆盖需求，并用行为测试约束调用时机。
+- [代办入口](../../apps/backend/src/application/role/admin-services.ts)用 `listTasks`、`getTask` 和 `runMemoryPending` 访问会话。应用只转交这三项操作。模型工厂、工具目录的数据结构分别从[本轮模型](../../apps/backend/src/application/conversation/turn-model.ts)和[工具目录定义](../../apps/backend/src/application/conversation/tool-catalog-types.ts)导入，避免反向引用服务和注册器。
+- 群聊共用[发言与座位快照](../../apps/backend/src/application/conversation/room-turn.ts)。角色发言只取当前任务所需的资源与结算操作。房间续行保留原发言、修订号和见证人，来源失效不得改投直聊。回归覆盖[构造与显式恢复](../../apps/backend/tests/integration/conversation-startup.test.ts)、重复重启、迟到结算、停机和房间失效。
 
 ### 宿主只提交一次
 
@@ -47,6 +71,8 @@
 - 依据角色、原任务、扩展、冻结内容摘要和真实检查记录验收。只读审查轮不能作为发布稿。改稿后复核受影响的检查，同一失败稿换轮、换执行器或执行无关测试不能消除失败。保留从未运行测试的独立状态。
 - 工程服务的终态通知可能重复或丢失。只在原派工身份和连接匹配时采信补查结果。无法查证的已派工操作保留 `interrupted_unknown`。禁止把私有令牌、会话标识、密钥或完整环境写入角色可见回执。
 - 写入扩展后还要验证实际加载及可用状态。创作材料提交使用签审通过的正文或文件摘要，角色代办导入沿用预览和用户确认。升级组装器不得改变既有发行内容。
+
+工程工具通过[租约读取接口](../../apps/backend/src/mcp/engineering-tool-lease.ts)只取得当前工具操作与撤销信号。模型代理独占租约表、令牌及撤销控制器。授权时核对任务和工程身份，读完请求体及真正派发前再检验原租约和任务。停止接收新操作后，已派发操作的真实回执仍归原任务。变更时复跑[共享工具](../../apps/backend/tests/integration/pi-shared-tools.test.ts)与[父任务终态](../../apps/backend/tests/integration/engineering-parent.test.ts)用例。
 
 ## 4. 设置、权限与回读
 
@@ -104,7 +130,11 @@
 
 ### 依赖检查的范围
 
-[架构测试](../../apps/backend/tests/unit/architecture-boundaries.test.ts)同时读取后端和工程子包。覆盖直接导入、再导出、可静态识别的动态导入与 `require`，区分运行时引用和纯类型引用。检查运行时环、未解析的本地实现、领域层与基础设施反向引用、执行器依赖存储以及产品 SDK 被公共模块加载。现有创作材料处理与场景规划对应用用例的少量引用逐条登记。迁出时删除对应条目，不能扩大为目录豁免。动态选择的适配器和进程通信仍需真实加载或离线协议测试。
+[架构测试](../../apps/backend/tests/unit/architecture-boundaries.test.ts)同时读取后端和工程子包。解析直接导入、类型表达式、再导出、可静态识别的动态导入与 `require`。运行时图和合并类型后的图都不允许循环、自引用或缺失的本地实现。领域、基础设施、存储、执行器和产品 SDK 分别检查依赖方向。
+
+只改成 `import type` 仍会在合并图中留下依赖。定位失败时，先在报出的文件组里找出用例与共享定义的相互引用，移动定义或给调用方声明所需操作。
+
+`model/`、`mcp/`、`scene/`、`tts/`、`skills/` 不能加载应用层实现。仅保留工程 MCP 和官方 Skill 尚需的纯类型文件对，新增引用、改成值导入或迁出后忘记删登记都会失败。优先将所需的操作定义在使用方。动态选择的适配器和进程通信仍需真实加载或离线协议测试。
 
 ## 7. 提交与验收清单
 

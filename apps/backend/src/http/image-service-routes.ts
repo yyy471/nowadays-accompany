@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { Router } from "./router.js";
-import type { ApiServices } from "./routes.js";
+import type { ApiServices } from "./api-services.js";
 import { readJsonBody, readMultipartForm } from "./body.js";
 import { HttpError, type RouteResponse } from "./errors.js";
 import { parseBody } from "./validation.js";
@@ -28,7 +28,7 @@ function compactDraft(
 
 export function registerImageServiceRoutes(
   router: Router,
-  services: ApiServices,
+  services: Pick<ApiServices, "imageServices" | "mediaMaintenance" | "sceneImageSettings">,
 ): void {
   router.add("GET", "/v1/image-services", (): RouteResponse => ({
     status: 200,

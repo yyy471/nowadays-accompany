@@ -300,7 +300,7 @@ npx -y node@24 apps/desktop/tests/e2e/theme-transition.e2e.cjs
 - **后端应用服务与存储**：
   - [conversation-service.ts](../../apps/backend/src/application/conversation/conversation-service.ts) · [message-service.ts](../../apps/backend/src/application/conversation/message-service.ts) · [input-state.ts](../../apps/backend/src/application/conversation/input-state.ts)
   - [segment-annotation-service.ts](../../apps/backend/src/application/conversation/segment-annotation-service.ts) · [scene-image-service.ts](../../apps/backend/src/application/media/scene-image-service.ts) · [voice-service.ts](../../apps/backend/src/application/media/voice-service.ts)
-  - [model-planner.ts](../../apps/backend/src/scene/model-planner.ts) · [fixed-planner.ts](../../apps/backend/src/scene/fixed-planner.ts) · [comfyui-generator.ts](../../apps/backend/src/scene/comfyui-generator.ts)
+  - [场景模型调用与结算](../../apps/backend/src/application/media/scene-plan-runner.ts) · [model-planner.ts](../../apps/backend/src/scene/model-planner.ts) · [fixed-planner.ts](../../apps/backend/src/scene/fixed-planner.ts) · [comfyui-generator.ts](../../apps/backend/src/scene/comfyui-generator.ts)
   - [conversation-store.ts](../../apps/backend/src/storage/conversation/conversation-store.ts) · [scene-image-store.ts](../../apps/backend/src/storage/media/scene-image-store.ts) · [schema.ts](../../apps/backend/src/storage/core/schema.ts)
 - **桌面前端渲染器**：
   - [Conversation.tsx](../../apps/desktop/renderer/src/pages/Conversation.tsx) · [use-window-session.ts](../../apps/desktop/renderer/src/conversation/use-window-session.ts) · [use-segment-voice.ts](../../apps/desktop/renderer/src/conversation/use-segment-voice.ts)

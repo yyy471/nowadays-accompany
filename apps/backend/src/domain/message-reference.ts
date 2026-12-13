@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { MessageAttachmentKind } from "./message-attachment.js";
+import type { MessageAttachmentKind } from "./message-attachment-kind.js";
 
 /** 单条消息最多引用 9 条历史消息或附件位置。 */
 export const MAX_REFERENCES_PER_MESSAGE = 9;

@@ -1,13 +1,11 @@
 import type http from "node:http";
 import type { RoleAccess } from "../role/role-access.js";
-import type { AdminToolServices } from "../role/admin-tools.js";
+import type { AdminToolServices } from "../role/admin-services.js";
 import type { AutonomyService } from "./autonomy-service.js";
-import type { CredentialResolver } from "../resources/credential-resolver.js";
 import type {
   ModelBindingResolver,
   ResolvedModelBinding,
 } from "../resources/model-binding-resolver.js";
-import type { ModelPort } from "../../domain/model.js";
 import type { RoleActivityGate } from "../../domain/role-activity.js";
 import type { TokenUsageCallEvent } from "../../domain/token-usage.js";
 import type { AppStore } from "../../storage/core/app-store.js";
@@ -18,14 +16,13 @@ import type {
 import type { ExecutionRecord } from "../../storage/role/role-store.js";
 import type {
   AgentSegmentStopKind,
+  BackgroundToolSettlement,
   ClaimedMessage,
 } from "../../domain/conversation.js";
-import type { AgentToolCatalog } from "./agent-tools.js";
+import type { AgentToolCatalog } from "./tool-catalog-types.js";
+import type { ChatModelPortFactory } from "./turn-model.js";
+import type { TaskResourceGrants } from "./task-lifecycle.js";
 import type { ConversationPromptBuilder } from "./conversation-prompt-builder.js";
-import type { ConversationStreamHub } from "./conversation-stream-hub.js";
-import type { ConversationRecovery } from "./conversation-recovery.js";
-import type { ConversationExecutionRunner } from "./conversation-execution-runner.js";
-import type { ConversationScheduler } from "./conversation-scheduler.js";
 import type { DialogueBatchDelivery } from "./dialogue-batch-delivery.js";
 import type { FeedTopic } from "./feed-events.js";
 import type { InputStateRegistry } from "./input-state.js";
@@ -43,8 +40,6 @@ import type {
   WindowCyclePolicy,
   WindowSummaryCompactor,
 } from "./window-context-cycle.js";
-
-export type ChatModelPortFactory = (binding: ResolvedModelBinding) => ModelPort;
 
 export interface RunningExecution {
   roleId: string;
@@ -150,6 +145,24 @@ export interface ConversationState {
   closed: boolean;
 }
 
+export interface ExecutionRunnerPort {
+  runExecution(input: RunExecutionInput): Promise<void>;
+  releaseTaskResources(roleId: string, taskId: string): void;
+  afterTaskFinished(roleId: string, taskId: string): void;
+  handleBackgroundToolSettled(settlement: BackgroundToolSettlement): void;
+}
+
+export interface ConversationSchedulerPort extends TaskResourceGrants {
+  closeTaskCatalog(taskId: string): Promise<void>;
+  closeTaskCatalogAfterSettled(taskId: string): void;
+  confirmStopIfIdle(roleId: string, boundaryExecutionId: string | null): void;
+  notifyExternalIdle(roleId: string, executionId?: string | null): void;
+  queueTaskContinuation(roleId: string, continuation: PendingTaskContinuation): void;
+  removePendingContinuation(roleId: string, taskId: string): void;
+  registerFirstActivation(roleId: string): void;
+  armWakeTimer(roleId: string, options?: { allowReflection?: boolean }): void;
+}
+
 export interface ConversationContext {
   readonly createTurnEngine: import("./turn-engine.js").TurnEngineFactory;
   readonly state: ConversationState;
@@ -161,20 +174,15 @@ export interface ConversationContext {
   readonly now: () => Date;
   readonly timeZone: string | undefined;
   readonly batchDelayMs: number | undefined;
-  readonly autoRecallLimit: number;
   readonly maxToolRounds: number;
   readonly toolForegroundWaitMs: number;
   readonly modelFactory: ChatModelPortFactory;
   readonly usesHttpModel: boolean;
-  readonly credentials: CredentialResolver | null;
   readonly segmentAnnotation: SegmentAnnotationService;
   readonly memoryRuntime: MemoryRuntime | null;
   readonly autonomy: AutonomyService | null;
   readonly activity: RoleActivityGate | null;
   readonly isResourceUnderMaintenance: ((resourceId: string) => boolean) | null;
-  readonly waitForMaintenanceEnd:
-    | ((resourceId: string, signal?: AbortSignal) => Promise<void>)
-    | null;
   readonly hasExternalWork: (roleId: string) => boolean;
   readonly adminServices: AdminToolServices | null;
   readonly onModelCallFinished: ((event: TokenUsageCallEvent) => void) | undefined;
@@ -194,11 +202,9 @@ export interface ConversationContext {
   autoScenes: SceneImageService | null;
   /** DL-232：本轮用户消息附件的图片读取；未接入时只按文字事实处理。 */
   attachments: MessageAttachmentService | null;
-  prompt: ConversationPromptBuilder;
-  streams: ConversationStreamHub;
-  recovery: ConversationRecovery;
-  runner: ConversationExecutionRunner;
-  scheduler: ConversationScheduler;
+  readonly prompt: ConversationPromptBuilder;
+  readonly runner: ExecutionRunnerPort;
+  readonly scheduler: ConversationSchedulerPort;
   schedule(roleId: string): boolean;
   withConversationStore<T>(
     roleId: string,

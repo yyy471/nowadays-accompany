@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { AppError } from "../../domain/errors.js";
+import { AppError } from "../domain/errors.js";
 
 /** 先在目标的同级目录完整写入，发布前再次检查目录身份、目的地权限和冲突。 */
 export function publishFiles(

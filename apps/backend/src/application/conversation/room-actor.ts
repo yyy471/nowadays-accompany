@@ -2,14 +2,14 @@ import type { SpritePerformance } from "../../domain/appearance.js";
 import { ToolBackgroundedError } from "../../domain/errors.js";
 import { randomUUID } from "node:crypto";
 import type { ConversationContext } from "./conversation-internal-types.js";
-import { TaskLifecycle, type RoomTaskAnchor } from "./task-lifecycle.js";
+import { TaskLifecycle, type RoomTaskAnchor, type TaskResourceGrants } from "./task-lifecycle.js";
 import { EngineeringJobs, engineeringWait } from "../../storage/conversation/engineering-jobs.js";
 import { ConversationStore } from "../../storage/conversation/conversation-store.js";
 import { turnCheckpoints, turnHost } from "./turn-host.js";
 import { readWebHistoryProjection } from "../../storage/conversation/web-reading.js";
 import { findAgentEvidence } from "./conversation-history.js";
 import { MemoryStore } from "../../storage/memory/memory-store.js";
-import { resolveSceneBackground, type SceneBackground } from "../../domain/scene-background.js";
+import { resolveSceneBackground } from "../../domain/scene-background.js";
 import { readStageCardSetFromPayload, resolveActiveStage } from "../../domain/stage-card.js";
 import { isRelevantStageEvidence } from "./stage-verification-evidence.js";
 import { parseVerifierDecision } from "./stage-progression-verifier.js";
@@ -21,17 +21,25 @@ import { readWorldbookRuntime } from "../../storage/role/worldbook-store.js";
 import { RoleDialoguePresetStore } from "../../storage/role/role-dialogue-preset-store.js";
 import { resolveEffectiveRolePreset } from "../../domain/dialogue-preset.js";
 import { loadAgentTools } from "./agent-tools.js";
-import type { RoomTurn, RoomSeat } from "./group-rooms.js";
+import type { RoomBackground, RoomTurn, RoomSeat } from "./room-turn.js";
 import type { ModelMessage } from "../../domain/model.js";
 import type { InlinePerformanceDirective } from "../../domain/inline-performance-tags.js";
 import { AppearanceStore } from "../../storage/media/appearance-store.js";
 import {actorScene,updateRoomLedger,publicRoomLedger,type RoomLedger} from "./room-ledger.js";
+
+// 房间发言只借用当前任务的资源，续行和投递仍由原房间负责。
+interface RoomActorDeps extends Pick<ConversationContext,
+  | "appStore" | "appRoot" | "roleAccess" | "now" | "timeZone" | "activity" | "memory" | "adminServices"
+  | "bindings" | "modelFactory" | "createTurnEngine" | "maxToolRounds" | "toolForegroundWaitMs" | "onModelCallFinished"> {
+  readonly state: Pick<ConversationContext["state"], "inflightResources">;
+  readonly scheduler: TaskResourceGrants;
+  readonly runner: Pick<ConversationContext["runner"], "handleBackgroundToolSettled" | "afterTaskFinished">;
+  readonly prompt: Pick<ConversationContext["prompt"], "autoRecall" | "buildTaskBrief" | "buildSystemPrompt" | "buildOutfitBrief">;
+}
+
 type RoomDirective = InlinePerformanceDirective & {
   homeAssetId?: string;
-  background?: SceneBackground & {
-    roleId: string;
-    bookRevision: number;
-  };
+  background?: RoomBackground;
 };
 export interface RoomActorResult {
   pendingTask?: RoomTaskAnchor;
@@ -98,7 +106,7 @@ function recipientNames(turn: RoomTurn): string[] {
   return (turn.addressedTo ?? []).flatMap(id => speakerName(turn, id) ?? []);
 }
 
-export async function runRoomActor(ctx: ConversationContext, input: RoomActorInput): Promise<RoomActorResult> {
+export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): Promise<RoomActorResult> {
   const { roomId, name, turn, history, seat, signal } = input;
   const roleId = seat.roleId, executionId = randomUUID();
   const lease = ctx.roleAccess.borrow(roleId), storage = lease.storage, db = storage.business.db;
@@ -212,7 +220,7 @@ export async function runRoomActor(ctx: ConversationContext, input: RoomActorInp
       ensureTask: () => {
         if (taskId)
           return taskId;
-        taskId = lifecycle.initiate(ctx, executionId, ("群聊：" + name + "\n" + (target?.content ?? "")).slice(0, 500));
+        taskId = lifecycle.initiate(ctx.scheduler, executionId, ("群聊：" + name + "\n" + (target?.content ?? "")).slice(0, 500));
         return taskId;
       },
       onModelAccepted: a => new MemoryStore(db).recordDeliveries(roleId, executionId, a.memoryReads, now()),

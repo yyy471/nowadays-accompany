@@ -3,34 +3,15 @@ import path from "node:path";
 import fs from "node:fs";
 import { readOutfitPicture } from "./role-outfit-staging.js";
 import type { ImportOperation } from "./role-import-progress.js";
-import type { SpritePerformance } from "../../domain/appearance.js";
 import { AppError } from "../../domain/errors.js";
 import { MAX_SCENE_REFERENCE_BYTES } from "../../storage/media/scene-reference.js";
 import { inspectImage } from "../media/image-inspect.js";
-import type { ImportOutfit, ImportPicture } from "./role-module-import-media.js";
-import type { RoleModuleImportMaterial } from "./role-module-import-source.js";
+import type {
+  CheckedOutfits, ImportOutfit, ImportPicture, LocalOutfit, LocalPicture, OutfitPictureChoice, RoleModuleImportMaterial,
+} from "./import-material.js";
 import { assertRegularPath, readBoundedFile } from "./role-transfer-files.js";
 
 const MIB = 1024 * 1024;
-
-export interface LocalPicture {
-  relative: string;
-  name: string;
-  size?: number;
-  performance?: SpritePerformance | undefined;
-}
-
-/** 只在后端存放相对定位信息。预览凭据不保留整套图片或解码后的像素。 */
-export interface LocalOutfit {
-  root: string;
-  name: string;
-  description?: string | undefined;
-  home?: LocalPicture | undefined;
-  sprites: LocalPicture[];
-  reference?: LocalPicture | undefined;
-  prompt?: string | undefined;
-  legacy?: boolean;
-}
 
 export function outfitSummary(outfit: LocalOutfit) {
   let bytes = 0;
@@ -81,8 +62,6 @@ async function checkPicture(task: ImportOperation, outfit: LocalOutfit, picture:
   };
 }
 
-export type CheckedOutfits = Map<string, { definition: string; value: ImportOutfit }>;
-
 /** 预检逐张解码。确认复验摘要并复用校验过的媒体信息，不再解码全套。 */
 export async function checkSelectedOutfits(items: RoleModuleImportMaterial[], task: ImportOperation, previous?: CheckedOutfits) {
   const total = items.reduce((sum, { localOutfit: o }) => sum + (o ? Number(!!o.home) + o.sprites.length + Number(!!o.reference) : 0), 0);
@@ -118,8 +97,6 @@ export async function checkSelectedOutfits(items: RoleModuleImportMaterial[], ta
   if (previous && items.filter(item => item.localOutfit).length !== previous.size) stale();
   return checked;
 }
-
-export type OutfitPictureChoice = number | "reference";
 
 export async function outfitPreview(outfit: LocalOutfit, choice?: OutfitPictureChoice) {
   const { default: sharp } = await import("sharp");

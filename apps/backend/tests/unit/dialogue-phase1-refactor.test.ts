@@ -6,8 +6,7 @@ import test from "node:test";
 import { selectAgentContext } from "../../src/application/conversation/agent-context.js";
 import { stripInlineVisibleTagsFromContinuation } from "../../src/application/conversation/agent-graph.js";
 import { loadAgentTools } from "../../src/application/conversation/agent-tools.js";
-import type { ConversationContext } from "../../src/application/conversation/conversation-internal-types.js";
-import { ConversationPromptBuilder } from "../../src/application/conversation/conversation-prompt-builder.js";
+import { createPromptBuilder } from "../fixtures/prompt-builder.js";
 import { compareWirePrefixes } from "../../src/application/conversation/context-budget.js";
 import {
   alignKeepStartIndex,
@@ -265,11 +264,11 @@ test("B-08 跨午夜首条历史标注固定不变，剧情时钟隐藏现实时
   assert.doesNotMatch(day1.turnContext ?? "", /本轮当地日期/);
   assert.match(day2.turnContext ?? "", /本轮当地日期 2026-12-09/);
 
-  const builder = new ConversationPromptBuilder({
+  const builder = createPromptBuilder({
     maxToolRounds: 5,
     now: () => new Date("2026-12-08T15:59:59.000Z"),
     timeZone: "Asia/Shanghai",
-  } as unknown as ConversationContext);
+  });
   const storyLedger = createEmptyWindowSceneState("story");
   const storyPrompt = builder.buildSystemPrompt({
     roleContext: {
@@ -339,11 +338,11 @@ test("B-05 + B-06 + B-09 + B-10 + DL-240 预设控制、宏注释、渠道隔离
   });
   cfg.presetId = cfg.presetSnapshot.id;
   const resolved = resolveEffectiveRolePreset(cfg);
-  const builder = new ConversationPromptBuilder({
+  const builder = createPromptBuilder({
     maxToolRounds: 5,
     now: () => new Date("2026-12-08T12:00:00.000Z"),
     timeZone: "Asia/Shanghai",
-  } as unknown as ConversationContext);
+  });
 
   const scenePrompt = builder.buildSystemPrompt({
     roleContext: {
@@ -595,11 +594,11 @@ test("§8.2 #1 B-01 历史工具证据在 Anthropic 与 Gemini 下均落在 turn
 });
 
 test("§8.2 #3 + P1R-02/06/09/11 BP3 刷新、storyContinue 隔离、尾锚位置与 interiority/macro 行为", () => {
-  const builder = new ConversationPromptBuilder({
+  const builder = createPromptBuilder({
     maxToolRounds: 8,
     now: () => new Date("2026-12-08T02:00:00.000Z"),
     timeZone: "Asia/Shanghai",
-  } as unknown as ConversationContext);
+  });
   const baseRole = {
     builtinKey: null,
     isBuiltin: false,
@@ -904,10 +903,10 @@ test("§8.2 #5 + P1R-05/07 完整直聊工具数量（11 无 Skill / 12 含 Skil
       await withSkillCatalog.close();
     }
 
-    const prompt = new ConversationPromptBuilder({
+    const prompt = createPromptBuilder({
       maxToolRounds: 8,
       now: () => new Date("2026-12-08T00:00:00.000Z"),
-    } as unknown as ConversationContext).buildSystemPrompt({
+    }).buildSystemPrompt({
       roleContext: {
         builtinKey: null,
         isBuiltin: false,

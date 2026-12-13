@@ -7,7 +7,7 @@ import { availableSceneImageLayers } from "../../scene/comfyui-generator.js";
 import { sceneReference, readSceneReference } from "../../storage/media/scene-reference.js";
 import type { RoleAccess } from "../role/role-access.js";
 import type { MediaMaintenance } from "./media-maintenance.js";
-import type { RoomTurn } from "../conversation/group-rooms.js";
+import type { RoomTurn } from "../conversation/room-turn.js";
 interface Deps {
   capture(id: string): SceneImageConfigSnapshot | null;
   access: RoleAccess;

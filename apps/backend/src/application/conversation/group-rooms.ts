@@ -7,79 +7,16 @@ import { EventEmitter } from "node:events";
 import { AppError } from "../../domain/errors.js";
 import { storeRoomScene, type RoomSceneGenerator } from "../media/room-scenes.js";
 import type { SceneImageLayerMode } from "../../domain/scene-image.js";
-import { resolveSpritePerformance, type SpriteMotion } from "../../domain/appearance.js";
+import { resolveSpritePerformance } from "../../domain/appearance.js";
 import { legacySpeakerCorrections, segmentMessage } from "../../domain/message-segments.js";
 import { segmentDirectives } from "../../domain/segment-performance.js";
 import type { RoomActorInput, RoomActorResult } from "./room-actor.js";
 import type { RoomTaskAnchor } from "./task-lifecycle.js";
 import type { RoomLedger } from "./room-ledger.js";
-export interface RoomSeat {
-  subtext?: string;
-  attire?: import("../../domain/scene-ledger.js").WindowSceneState["roleAttire"];
-  roleId: string;
-  name: string;
-  assetId: string | null;
-  present: boolean;
-  outfitId?: string | null;
-  homeAssetId?: string | null;
-  stageId?: string | null;
-  stageLocked?: boolean;
-  enteredAfter?: number;
-  summary?: string;
-  summarizedThrough?: number;
-}
-type RoomBackground = import('../../domain/scene-background.js').SceneBackground & {
-  roleId: string;
-  bookRevision: number;
-};
-export interface RoomSceneState {
-  ledger?: RoomLedger;
-  cast?: Array<{roleId:string; name:string}>;
-  background: RoomBackground | null;
-  present: string[];
-}
-export interface RoomTurn {
-  replyToTurnId?: string | null;
-  beatIntent?: string;
-  addressedTo?: string[];
-  before?: RoomSceneState;
-  afterLedger?: RoomLedger;
-  turnId: string;
-  revision: number;
-  seq: number;
-  speakerRoleId: string | null;
-  name: string;
-  kind: "user" | "role" | "narrator";
-  trigger: "user" | "director" | "nomination";
-  content: string;
-  segments: {
-    segmentId: string;
-    text: string;
-    kind?: 'speech' | 'narration';
-    otherSpeaker?: string;
-    startOffset?: number;
-    endOffset?: number;
-    outfitId?: string;
-    homeAssetId?: string;
-    assetId?: string;
-    voice?: string;
-    spriteMotion?: SpriteMotion;
-    background?: RoomBackground;
-  }[];
-  assetId: string | null;
-  status: "generating" | "completed" | "interrupted" | "failed";
-  witnesses: string[];
-  scene?: {
-    assetId: string;
-    layer: SceneImageLayerMode;
-  } | null;
-  preSeat?: RoomSeat;
-  deleted?: boolean;
-  seatSnapshot?: RoomSeat;
-  sealed: boolean;
-  deliveryPending: boolean;
-  createdAt: string;
-}
+import type { RoomBackground, RoomSceneState, RoomSeat, RoomTurn } from "./room-turn.js";
+
+export type { RoomSceneState, RoomSeat, RoomTurn } from "./room-turn.js";
+
 interface State {
   ledger?: RoomLedger;
   background?: RoomBackground | null;

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { AppError } from "../domain/errors.js";
-import type { ApiServices } from "./routes.js";
+import type { ApiServices } from "./api-services.js";
 import type { Router } from "./router.js";
 import { parseBody } from "./validation.js";
 import { readJsonBody } from "./body.js";

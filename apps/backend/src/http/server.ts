@@ -1,6 +1,7 @@
 import http from "node:http";
 import { Router } from "./router.js";
-import { registerApiRoutes, type ApiServices } from "./routes.js";
+import type { ApiServices } from "./api-services.js";
+import { registerApiRoutes } from "./routes.js";
 
 export interface HttpServerOptions {
   hostToken?: string | undefined;

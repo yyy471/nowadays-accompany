@@ -5,6 +5,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import sharp from "sharp";
+import { ModelSceneImagePlanner } from "../../src/application/media/scene-plan-runner.js";
 import { listen, type BackendApp } from "../../src/bootstrap/app.js";
 import { parseBackendConfig, rolePaths } from "../../src/bootstrap/config.js";
 import type { ModelEvent, ModelRequest, ModelPort } from "../../src/domain/model.js";
@@ -586,7 +587,7 @@ test("timeout and close settle even when the generator ignores the abort signal"
   }
 });
 
-test("the planner registers the model call before it is sent", { timeout: 30_000 }, async () => {
+test("规划登记失败不发请求，已领取的模型只释放一次", { timeout: 30_000 }, async t => {
   const generator = new RecordingGenerator();
   const model = new ScriptedChatModel([replyScript()]);
   const fixture = createFixtureWithModel(model, {
@@ -600,6 +601,16 @@ test("the planner registers the model call before it is sent", { timeout: 30_000
       );
     });
     const http = await httpContext(fixture);
+    const resources = fixture.app.services.resources;
+    const claim = resources.claimModelCall.bind(resources);
+    const releases: string[] = [];
+    t.mock.method(resources, "claimModelCall", (roleId: string, resourceId: string) => {
+      const held = claim(roleId, resourceId);
+      return { admitted: held.admitted, release: () => {
+        releases.push(resourceId);
+        held.release();
+      } };
+    });
     const created = await createTask(http, reply.messageId, {
       idempotencyKey: "blocked-registration",
     });
@@ -613,6 +624,59 @@ test("the planner registers the model call before it is sent", { timeout: 30_000
     assert.equal(task.errorCode, "SCENE_IMAGE_PLAN_UNAVAILABLE");
     assert.equal(model.requests.length, 1, "登记失败时不应发出规划请求");
     assert.equal(generator.calls.length, 0);
+    assert.deepEqual(releases, [resources.list("model")[0]!.resourceId]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("规划等待期间改绑后复查新目标，流中取消仍先结算用量再释放一次", async () => {
+  const fixture = createFixtureWithModel(new ScriptedChatModel([]));
+  const { app, roleId, windowId } = fixture;
+  try {
+    const { executionId } = withStorage(fixture, ({ business }) =>
+      business.createExecution({ roleId, windowId, triggerType: "user_message" }));
+    const controller = new AbortController();
+    const events: string[] = [];
+    let target = "first";
+    const planner = new ModelSceneImagePlanner(app.roleAccess, {
+      resolveChat: () => ({
+        capability: "chat_model", resourceId: target, modelName: "offline",
+        config: { protocol: "openai-chat", baseUrl: "http://127.0.0.1:1" },
+      }),
+    }, {
+      appRoot: fixture.root,
+      maintenance: {
+        isUnder(id) { events.push("check:" + id); return id === "first"; },
+        async wait(id) { events.push("wait:" + id); target = "second"; },
+      },
+      claim: {
+        claim(_roleId, id) {
+          events.push("claim:" + id);
+          return { admitted: true, release: () => events.push("release:" + id) };
+        },
+      },
+      modelFactory: binding => ({
+        async *stream(request) {
+          events.push("stream:" + binding.resourceId);
+          yield { type: "usage", inputTokens: 9 };
+          controller.abort();
+          request.signal?.throwIfAborted();
+        },
+      }),
+      onModelCallFinished(event) {
+        events.push([event.resourceId, event.category, event.status, event.usage?.inputTokens].join(":"));
+      },
+    });
+    await assert.rejects(planner.plan({
+      roleId, windowId, executionId, messageId: "reply", content: REPLY_CONTENT, context: [],
+      segments: [], requestedLayerMode: null,
+      outfit: { outfitId: null, name: null, description: null, hasCharacterReference: false },
+    }, controller.signal), { code: "SCENE_IMAGE_CANCELED" });
+    assert.deepEqual(events, [
+      "check:first", "wait:first", "check:second", "claim:second",
+      "stream:second", "second:scene_plan:failed:9", "release:second",
+    ]);
   } finally {
     await fixture.close();
   }

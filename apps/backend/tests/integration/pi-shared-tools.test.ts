@@ -284,6 +284,49 @@ test("MCP 白名单映射、密钥过滤、额度拒绝、断连未知与派发�
   } finally { await f.close(); }
 });
 
+test("工具端只取得操作与撤销信号，读体结束时复查遗漏通知的父任务终态", { timeout: 15_000 }, async () => {
+  const f = seat();
+  const { modelProxy, toolProxy } = f.app.services;
+  const job = task(f);
+  const shared = toolProxy.forJob(job);
+  const { lease, toolLease } = modelProxy.issueJob(job.roleId, {
+    resourceId: "fixture", modelName: "offline", driver: "sdk",
+    config: { protocol: "openai-chat", baseUrl: "http://127.0.0.1:1" },
+  }, job.autonomous, Date.now() + 30_000, shared, undefined,
+  { jobId: job.jobId, taskId: job.taskId, executorId: "pi" });
+  const port = await listen(f.app.server, 0, "127.0.0.1");
+  const reading = deferred<http.IncomingMessage>();
+  f.app.server.once("request", reading.resolve);
+  const response = deferred<http.IncomingMessage>();
+  const slow = http.request({ hostname: "127.0.0.1", port, path: "/v1/internal/tool-proxy/list", method: "POST",
+    headers: { authorization: "Bearer " + toolLease, "content-type": "application/json" } }, response.resolve);
+  try {
+    slow.write("{");
+    const request = await reading.promise;
+    const view = modelProxy.resolveTool(request);
+    assert.deepEqual(Object.keys(view).sort(), ["signal", "tools"]);
+    assert.ok(view.tools);
+    assert.deepEqual(Reflect.ownKeys(view.tools).sort(), ["handle", "taskOpen"]);
+    assert.equal(view.tools.taskOpen(), true);
+    assert.deepEqual(await view.tools.handle("list", {}, () => modelProxy.resolveTool(request), () => {}), { tools: [] });
+    // 直接提交终态，跳过应用层通知。仅靠 AbortSignal 不会发现这次变更。
+    withStorage(f, ({ business }) => business.finishTask({
+      roleId: job.roleId, taskId: job.taskId, status: "failed", endReason: "结束",
+    }));
+    assert.equal(view.tools.taskOpen(), false);
+    assert.equal(view.signal.aborted, false);
+    slow.end("}");
+    const denied = await response.promise;
+    assert.equal(denied.statusCode, 403);
+    assert.equal(view.signal.aborted, true);
+    assert.throws(() => modelProxy.resolveTool(request), { code: "PI_LEASE_REVOKED" });
+  } finally {
+    slow.destroy();
+    modelProxy.revoke(lease);
+    await f.close();
+  }
+});
+
 test("读体期间吊销拒绝派发；配置变更用于下一次调用，已派发的晚到结果按原任务归档", async () => {
   const f = seat();
   const journal = path.join(f.root, "dispatches");

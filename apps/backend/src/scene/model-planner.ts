@@ -1,322 +1,84 @@
 import { z } from "zod";
-import type { RoleAccess } from "../application/role/role-access.js";
-import type { CredentialResolver } from "../application/resources/credential-resolver.js";
-import type { ModelBindingResolver, ResolvedModelBinding } from "../application/resources/model-binding-resolver.js";
-import {
-  SceneImageCanceledError,
-  SceneImagePlanInvalidError,
-  SceneImagePlanUnavailableError,
-  SceneImagePlannerUnavailableError,
-} from "../domain/errors.js";
-import { isIncompleteCompletion } from "../domain/model.js";
+import { SceneImagePlanInvalidError } from "../domain/errors.js";
 import { SceneImageNotSelected, sceneCastSchema, type SceneCast } from "../domain/scene-image.js";
 import { attireClothingOverride, type SceneChangeFlags } from "../domain/scene-ledger.js";
-import type { ModelPort, ModelRequest, ModelUsage } from "../domain/model.js";
-import { mergeModelUsage, type TokenUsageCallEvent } from "../domain/token-usage.js";
 import type {
   SceneFocus,
   SceneImageLayerMode,
   SceneImagePlanRecord,
   SceneImagePlannerInput,
-  SceneImagePlannerPort,
   SceneImageSnapshotContext,
   SceneShot,
   ShotTone,
 } from "../domain/scene-image.js";
-import { resolveCredential } from "../model/credentials.js";
-import { HttpModelAdapter } from "../model/protocols.js";
 import { classifyShotTone, strongerShotTone, VAGUE_ANATOMY_TERMS } from "./shot-tone.js";
-import { ConversationStore } from "../storage/conversation/conversation-store.js";
-import { resolveClaimedModelBinding } from "../application/resources/model-maintenance.js";
-import type { ModelCallClaim } from "../application/resources/model-maintenance.js";
 
 const MAX_CONTENT_CHARS = 4_000;
 const MAX_CONTEXT_MESSAGE_CHARS = 600;
 const MAX_SEGMENT_TEXT_CHARS = 800;
-const DEFAULT_MAX_OUTPUT_TOKENS = 16_000;
 
-/**
- * 规划请求的输出上限：默认 16000；绑定配置声明了有效上限时再取交集，
- * 显式覆盖同样不能超过配置上限。这里不复用主对话的 10000 默认。
- */
-function resolveScenePlanMaxOutputTokens(
-  override: number | undefined,
-  configLimit: number | undefined,
-): number {
-  const base = override ?? DEFAULT_MAX_OUTPUT_TOKENS;
-  return configLimit === undefined || !Number.isFinite(configLimit) || configLimit <= 0
-    ? base
-    : Math.min(base, configLimit);
+/** 提示词和结果复核共用规划前的镜头档位。 */
+export function prepareSceneImagePlan(input: SceneImagePlannerInput) {
+  const preTone = classifyShotTone({
+    text: input.segments.map((segment) => segment.text),
+    extra: sceneSnapshotToneTexts(input.sceneSnapshot ?? null),
+  });
+  return {
+    prompt: buildSceneImagePlanPrompt(input, preTone),
+    parse: (output: string) => resolveSceneImagePlan(input, preTone, output),
+  };
 }
 
-export type SceneImagePlannerModelFactory = (
-  binding: ResolvedModelBinding,
-) => ModelPort;
-
-export interface ModelSceneImagePlannerOptions {
-  appRoot: string;
-  now?: () => Date;
-  timeZone?: string;
-  modelFactory?: SceneImagePlannerModelFactory;
-  /** 没有可用对话模型或适配器无法初始化时使用，保持手动任务仍可完成。 */
-  fallback?: SceneImagePlannerPort | null;
-  maxOutputTokens?: number;
-  credentialResolver?: CredentialResolver;
-  /** 模型服务维护窗口：等待结束并按已保存配置重新解析（278 §2.1）。 */
-  maintenance?: {
-    isUnder(resourceId: string): boolean;
-    wait(resourceId: string, signal?: AbortSignal): Promise<void>;
-  } | null;
-  /** 在途模型调用登记：与维护检查同一步完成（283 §13 R01）。 */
-  claim?: {
-    claim(roleId: string, resourceId: string): ModelCallClaim;
-  } | null;
-  /** 模型调用结束时上报全局 Token 账本（DL-183）。 */
-  onModelCallFinished?: (event: TokenUsageCallEvent) => void;
-}
-
-/**
- * 模型规划器：用角色的对话模型读取目标轮、附近上下文和保存的服饰，
- * 返回画面描述、图层模式与同轮句段区间。模型调用按执行归属登记，
- * 失败时任务进入可追溯的失败状态，不回退成固定规划。
- */
-export class ModelSceneImagePlanner implements SceneImagePlannerPort {
-  private readonly now: () => Date;
-  private readonly timeZone: string | undefined;
-  private readonly modelFactory: SceneImagePlannerModelFactory;
-  private readonly fallback: SceneImagePlannerPort | null;
-  private readonly maintenance: ModelSceneImagePlannerOptions["maintenance"];
-  private readonly claim:
-    | { claim(roleId: string, resourceId: string): ModelCallClaim }
-    | null;
-
-  constructor(
-    private readonly access: RoleAccess,
-    private readonly bindings: ModelBindingResolver,
-    private readonly options: ModelSceneImagePlannerOptions,
-  ) {
-    this.now = options.now ?? (() => new Date());
-    this.timeZone = options.timeZone;
-    this.modelFactory =
-      options.modelFactory ??
-      ((binding) => {
-        const credential =
-          options.credentialResolver === undefined
-            ? resolveCredential(
-                options.appRoot,
-                binding.config.credentialRef,
-              )
-            : options.credentialResolver.resolve(
-                binding.resourceId,
-                binding.config.credentialRef,
-              );
-        return new HttpModelAdapter(binding.config, credential);
-      });
-    this.fallback = options.fallback ?? null;
-    this.maintenance = options.maintenance ?? null;
-    this.claim = options.claim ?? null;
+function resolveSceneImagePlan(
+  input: SceneImagePlannerInput,
+  preTone: ShotTone,
+  output: string,
+): SceneImagePlanRecord {
+  if (input.trigger === "auto") {
+    const decision = parsePlanObject(output);
+    if (decision?.draw === false && nonEmptyString(decision.reason)) {
+      throw new SceneImageNotSelected(String(decision.reason).trim().slice(0, 500));
+    }
+    if (decision?.draw !== true) throw new SceneImagePlanInvalidError("自动判图缺少明确决定");
   }
-
-  async plan(
-    input: SceneImagePlannerInput,
-    signal?: AbortSignal,
-  ): Promise<SceneImagePlanRecord> {
-    let binding: ResolvedModelBinding;
-    let releaseClaim: (() => void) | null = null;
-    // 维护检查与在途登记同一步完成；改绑后的新目标也会重新检查（283 §12 R02、§13 R01）。
-    try {
-      const claimed = await resolveClaimedModelBinding(
-        () => this.bindings.resolveChat(input.roleId),
-        this.maintenance,
-        (resourceId) =>
-          this.claim === null
-            ? { admitted: true, release: () => undefined }
-            : this.claim.claim(input.roleId, resourceId),
-        signal,
-      );
-      if (claimed === null) {
-        throw new SceneImageCanceledError();
-      }
-      binding = claimed.binding;
-      releaseClaim = claimed.release;
-    } catch (error) {
-      if (error instanceof SceneImageCanceledError) {
-        throw error;
-      }
-      return this.fallbackPlan(input, signal);
-    }
-    try {
-    let model: ModelPort;
-    try {
-      model = this.modelFactory(binding);
-    } catch {
-      return this.fallbackPlan(input, signal);
-    }
-
-    const startedAt = this.now().toISOString();
-    let modelCallId: string;
-    try {
-      modelCallId = this.access.withStore(input.roleId, (storage) => {
-        const store = new ConversationStore(
-          storage.business.db,
-          input.roleId,
-          this.timeZone,
-        );
-        return store.startModelCall({
-          executionId: input.executionId,
-          resourceId: binding.resourceId,
-          modelName: binding.modelName,
-          protocol: binding.config.protocol,
-          callKind: "scene_plan",
-          purpose: store.getExecutionPurpose(input.executionId),
-          counted: false,
-          now: startedAt,
-        });
-      });
-    } catch {
-      // 先登记后调用：登记失败时不发出模型请求，任务保留可追溯的失败状态。
-      throw new SceneImagePlanUnavailableError();
-    }
-
-    // 规划前先按句段与账本判定档位，让规则组与模板一致；规划后再用模型输出复核一次。
-    const preTone = classifyShotTone({
-      text: input.segments.map((segment) => segment.text),
-      extra: sceneSnapshotToneTexts(input.sceneSnapshot ?? null),
-    });
-    const prompt = buildSceneImagePlanPrompt(input, preTone);
-    const request: ModelRequest = {
-      modelName: binding.modelName,
-      system: prompt.system,
-      messages: [{ role: "user", content: prompt.user }],
-      tools: [],
-      maxOutputTokens: resolveScenePlanMaxOutputTokens(
-        this.options.maxOutputTokens,
-        binding.config.maxOutputTokens,
-      ),
-      ...(signal === undefined ? {} : { signal }),
-    };
-    let output = "";
-    let completed = false;
-    let usage: ModelUsage | null = null;
-    let rawResponse: unknown;
-    let failureCode: string | null = null;
-    try {
-      for await (const event of model.stream(request)) {
-        if (event.type === "text_delta") {
-          output += event.text;
-        } else if (event.type === "usage") {
-          usage = mergeModelUsage(usage, event);
-        } else if (event.type === "completed") {
-          completed = !isIncompleteCompletion(event);
-          rawResponse = event.rawResponse;
-        }
-      }
-      if (!completed) {
-        failureCode = "INCOMPLETE_RESPONSE";
-      }
-    } catch (error) {
-      failureCode = errorCodeOf(error);
-    }
-    const finishedAt = this.now().toISOString();
-    const status: "succeeded" | "failed" = failureCode === null ? "succeeded" : "failed";
-    if (modelCallId !== null) {
-      try {
-        this.access.withStore(input.roleId, (storage) => {
-          new ConversationStore(
-            storage.business.db,
-            input.roleId,
-            this.timeZone,
-          ).finishModelCall({
-            modelCallId,
-            status,
-            errorCode: failureCode,
-            usage,
-            ...(rawResponse === undefined ? {} : { rawResponse }),
-            now: finishedAt,
-          });
-        });
-      } catch {
-        // 记录失败不阻断已取得的规划结果。
-      }
-      this.options.onModelCallFinished?.({
-        sourceCallId: `role:${input.roleId}:${modelCallId}`,
-        roleId: input.roleId,
-        resourceId: binding.resourceId,
-        modelName: binding.modelName,
-        protocol: binding.config.protocol,
-        category: "scene_plan",
-        status,
-        occurredAt: finishedAt,
-        usage,
-      });
-    }
-    if (signal?.aborted === true) {
-      throw new SceneImageCanceledError();
-    }
-    if (failureCode !== null) {
-      throw new SceneImagePlanInvalidError("规划模型调用未完成", {
-        code: failureCode,
-      });
-    }
-    if (input.trigger === "auto") {
-      const decision = parsePlanObject(output);
-      if (decision?.draw === false && nonEmptyString(decision.reason)) {
-        throw new SceneImageNotSelected(String(decision.reason).trim().slice(0, 500));
-      }
-      if (decision?.draw !== true) throw new SceneImagePlanInvalidError("自动判图缺少明确决定");
-    }
-    const parsed = parseSceneImagePlanOutput(output);
-    if (parsed === null) {
-      throw new SceneImagePlanInvalidError("规划模型没有返回有效的画面方案");
-    }
-    const requested = input.requestedLayerMode;
-    let layerMode: SceneImageLayerMode;
-    if (requested !== null) {
-      if (parsed.layerMode !== requested) {
-        // 手动指定图层优先；缺失、非法或相反图层都拒绝，避免把人物描述当纯背景发给生成端。
-        throw new SceneImagePlanInvalidError("规划结果与指定图层冲突", {
-          requestedLayerMode: requested,
-          plannedLayerMode: parsed.layerMode,
-        });
-      }
-      layerMode = requested;
-    } else if (parsed.layerMode !== null) {
-      layerMode = parsed.layerMode;
-    } else {
-      throw new SceneImagePlanInvalidError("规划结果缺少有效图层");
-    }
-    const first = input.segments[0];
-    const last = input.segments.at(-1);
-    if (input.textAnchors && layerMode === "full_scene" && parsed.cast === undefined) {
-      throw new SceneImagePlanInvalidError("文生图整幅画面方案缺少出镜人物列表");
-    }
-    const postTone = classifyShotTone({
-      text: [parsed.description],
-      extra: sceneSnapshotToneTexts(input.sceneSnapshot ?? null),
-    });
-    return {
-      description: parsed.description,
-      ...(input.textAnchors && layerMode === "full_scene" && parsed.cast !== undefined ? { cast: parsed.cast } : {}),
-      ...(parsed.shot === undefined ? {} : { shot: parsed.shot }),
-      shotTone: strongerShotTone(preTone, postTone),
-      layerMode,
-      startSegmentId: parsed.startSegmentId ?? first?.segmentId ?? "",
-      endSegmentId: parsed.endSegmentId ?? last?.segmentId ?? "",
-    };
-    } finally {
-      releaseClaim?.();
-    }
+  const parsed = parseSceneImagePlanOutput(output);
+  if (parsed === null) {
+    throw new SceneImagePlanInvalidError("规划模型没有返回有效的画面方案");
   }
-
-  private async fallbackPlan(
-    input: SceneImagePlannerInput,
-    signal?: AbortSignal,
-  ): Promise<SceneImagePlanRecord> {
-    if (this.fallback === null || input.trigger === "auto") {
-      throw new SceneImagePlannerUnavailableError();
+  const requested = input.requestedLayerMode;
+  let layerMode: SceneImageLayerMode;
+  if (requested !== null) {
+    if (parsed.layerMode !== requested) {
+      // 手动指定图层优先；缺失、非法或相反图层都拒绝，避免把人物描述当纯背景发给生成端。
+      throw new SceneImagePlanInvalidError("规划结果与指定图层冲突", {
+        requestedLayerMode: requested,
+        plannedLayerMode: parsed.layerMode,
+      });
     }
-    return this.fallback.plan(input, signal);
+    layerMode = requested;
+  } else if (parsed.layerMode !== null) {
+    layerMode = parsed.layerMode;
+  } else {
+    throw new SceneImagePlanInvalidError("规划结果缺少有效图层");
   }
+  const first = input.segments[0];
+  const last = input.segments.at(-1);
+  if (input.textAnchors && layerMode === "full_scene" && parsed.cast === undefined) {
+    throw new SceneImagePlanInvalidError("文生图整幅画面方案缺少出镜人物列表");
+  }
+  const postTone = classifyShotTone({
+    text: [parsed.description],
+    extra: sceneSnapshotToneTexts(input.sceneSnapshot ?? null),
+  });
+  return {
+    description: parsed.description,
+    ...(input.textAnchors && layerMode === "full_scene" && parsed.cast !== undefined ? { cast: parsed.cast } : {}),
+    ...(parsed.shot === undefined ? {} : { shot: parsed.shot }),
+    shotTone: strongerShotTone(preTone, postTone),
+    layerMode,
+    startSegmentId: parsed.startSegmentId ?? first?.segmentId ?? "",
+    endSegmentId: parsed.endSegmentId ?? last?.segmentId ?? "",
+  };
 }
 
 export interface SceneImagePlanPrompt {
@@ -662,14 +424,4 @@ function nonEmptyString(value: unknown): string | null {
 function truncate(text: string, limit: number): string {
   const normalized = text.replace(/\r\n/g, "\n").trim();
   return normalized.length <= limit ? normalized : `${normalized.slice(0, limit)}…`;
-}
-
-function errorCodeOf(error: unknown): string {
-  if (error instanceof Error && "code" in error) {
-    const code = (error as { code?: unknown }).code;
-    if (typeof code === "string" && code.length > 0) {
-      return code;
-    }
-  }
-  return "MODEL_REQUEST_FAILED";
 }

@@ -74,9 +74,11 @@ import {
   modelFailureDiagnostics,
 } from "./conversation-failure-diagnostics.js";
 import type { ViewImageReference } from "./message-attachment-service.js";
-import { loadAgentTools, worldbookLookupTool, type AgentToolCatalog } from "./agent-tools.js";
+import { loadAgentTools, worldbookLookupTool } from "./agent-tools.js";
+import type { AgentToolCatalog } from "./tool-catalog-types.js";
 import type {
   ConversationContext,
+  ExecutionRunnerPort,
   RunExecutionInput,
   RunningExecution,
 } from "./conversation-internal-types.js";
@@ -94,11 +96,23 @@ import {
   selectCycleHistory,
 } from "./window-context-cycle.js";
 
+interface ExecutionDeps extends Pick<ConversationContext,
+  | "state" | "roleAccess" | "appStore" | "appRoot" | "now" | "timeZone"
+  | "activity" | "autonomy" | "exchanges" | "memory" | "memoryRuntime" | "stageVerifier"
+  | "bindings" | "modelFactory" | "createTurnEngine" | "prompt" | "tokenCountCache" | "windowCycle"
+  | "adminServices" | "attachments" | "autoScenes" | "segmentAnnotation" | "batchDelivery" | "batchDelayMs"
+  | "maxToolRounds" | "toolForegroundWaitMs" | "hasExternalWork" | "onFeedChange" | "onModelCallFinished"
+  | "schedule" | "queueSegmentAnnotation" | "scheduleWindowCompaction"> {
+  readonly scheduler: Pick<ConversationContext["scheduler"],
+    | "grantTaskResources" | "closeTaskCatalog" | "closeTaskCatalogAfterSettled"
+    | "confirmStopIfIdle" | "notifyExternalIdle" | "queueTaskContinuation" | "removePendingContinuation">;
+}
+
 /**
  * 单轮执行驱动：图运行、后台工具结算、分段追踪、任务完成与资源释放。
  */
-export class ConversationExecutionRunner {
-  constructor(private readonly ctx: ConversationContext) {}
+export class ConversationExecutionRunner implements ExecutionRunnerPort {
+  constructor(private readonly ctx: ExecutionDeps) {}
 
   private get state() {
     return this.ctx.state;
@@ -739,7 +753,7 @@ export class ConversationExecutionRunner {
           .map((message) => message.content)
           .join("\n")
           .slice(0, 500);
-        taskId = lifecycle.initiate(this.ctx, execution.executionId, goal || "本轮对话");
+        taskId = lifecycle.initiate(this.ctx.scheduler, execution.executionId, goal || "本轮对话");
         if (catalog !== null) {
           this.state.taskCatalogs.set(taskId, {
             roleId,

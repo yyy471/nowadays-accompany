@@ -1,5 +1,6 @@
 import { modelMessageChannelPrefix } from "../../domain/model.js";
 import { AppError } from "../../domain/errors.js";
+import { contextTerms } from "./context-terms.js";
 import type {
   MemoryDelivery,
   ModelMessage,
@@ -975,12 +976,6 @@ export function decisionQuery(goalAndRequests: string, messages: readonly ModelM
   return latest?.role === "assistant"
     ? `${latest.content}\n${JSON.stringify(latest.toolCalls)}\n${goalAndRequests}`
     : goalAndRequests;
-}
-
-export function contextTerms(query: string): string[] {
-  return [...new Set(query.toLowerCase().match(/[a-z0-9_:-]{3,}|[\p{Script=Han}]{2,10}/gu) ?? [])]
-    .filter((term) => !["arguments", "callid", "name", "null", "true", "false"].includes(term))
-    .slice(0, 32);
 }
 
 function contextRelevance(query: string, terms: readonly string[], message: ModelMessage): number {

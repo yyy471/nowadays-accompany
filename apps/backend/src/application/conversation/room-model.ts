@@ -6,7 +6,7 @@ import { ConversationStore } from "../../storage/conversation/conversation-store
 import type { RoleAccess } from "../role/role-access.js";
 import type { ModelBindingResolver } from "../resources/model-binding-resolver.js";
 import type { ModelCallClaim } from "../resources/model-maintenance.js";
-import type { ChatModelPortFactory } from "./conversation-service.js";
+import type { ChatModelPortFactory } from "./turn-model.js";
 export function createRoomModel(deps: {
   access: RoleAccess;
   bindings: ModelBindingResolver;

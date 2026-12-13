@@ -10,6 +10,9 @@ import { createBackendApp } from "../../src/bootstrap/app.js";
 import { parseBackendConfig, rolePaths } from "../../src/bootstrap/config.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
 import { sceneReference } from "../../src/storage/media/scene-reference.js";
+import { inspectImage } from "../../src/application/media/image-inspect.js";
+import { writeExperience } from "../../src/application/transfer/role-module-import-experience.js";
+import { writePicture } from "../../src/application/transfer/role-module-import-media.js";
 import { readRoleModuleDirectoryForValidation } from "../../src/application/transfer/role-module-import-source.js";
 import { parsePortableWorldbook } from "../../src/domain/portable-worldbook.js";
 
@@ -467,6 +470,37 @@ test("旧素材只传索引，匹配编号并忽略锚点，未选的大图与�
   assert.equal(suits[0]?.imagePrompt, "白色针织衫");
   assert.ok(suits[0]?.home);
   assert.equal(suits[0]?.sprites.length, 1);
+});
+
+test("图片和日记写入只需文件登记接口，创建后写入前各登记一次实际路径", async t => {
+  const { app } = setup(t);
+  const { roleId, defaultWindowId } = app.services.roles.createRole({ displayName: "登记测试", definition: { text: "记录日常" } });
+  const image = fs.readFileSync(path.join(backend, "examples/role-materials/nowadays-files/outfits/everyday/home.webp"));
+  const info = await inspectImage(image, "home.webp");
+  const content = "# 试衣日记\n今天穿了日常服。";
+  const now = "2026-12-01T10:00:00.000Z";
+  const tracked: string[] = [];
+  const tracker = {
+    track(file: string) {
+      assert.equal(fs.statSync(file).size, 0);
+      tracked.push(file);
+    },
+  };
+  app.roleAccess.withStore(roleId, storage => {
+    const asset = writePicture(storage, {
+      info, displayName: "日常", fileName: "home.webp", load: () => image,
+    }, "home", now, tracker);
+    writeExperience(storage, roleId, defaultWindowId, {
+      module: "diaries", records: [{ id: "daily", date: "2026-12-01", content }],
+    }, tracker, now);
+    const diary = storage.business.db.prepare("SELECT relative_path FROM diaries WHERE role_id = ?").pluck().get(roleId);
+    assert.ok(typeof diary === "string");
+    const picturePath = path.join(storage.paths.roleDir, asset.relativePath);
+    const diaryPath = path.join(storage.paths.workspaceDir, diary);
+    assert.deepEqual(tracked, [picturePath, diaryPath]);
+    assert.deepEqual(fs.readFileSync(picturePath), image);
+    assert.equal(fs.readFileSync(diaryPath, "utf8"), content);
+  });
 });
 
 test("模块导入在素材写入后遇到数据库错误时回收文件、模板和角色数据，可重试同一确认", async t => {

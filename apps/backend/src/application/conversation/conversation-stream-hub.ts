@@ -2,11 +2,17 @@ import { setTimeout as delay } from "node:timers/promises";
 import { ConversationStore } from "../../storage/conversation/conversation-store.js";
 import type { ConversationContext, StreamEventsInput } from "./conversation-internal-types.js";
 
+interface StreamHubDeps extends Pick<ConversationContext, "timeZone" | "schedule"> {
+  readonly state: Pick<ConversationContext["state"], "activeStreams" | "closed">;
+  readonly roleAccess: Pick<ConversationContext["roleAccess"], "borrow">;
+  readonly inputStates: Pick<ConversationContext["inputStates"], "clearClient">;
+}
+
 /**
  * SSE 订阅与游标补读：持有活动流清理表，广播窗口事件直到客户端断开。
  */
 export class ConversationStreamHub {
-  constructor(private readonly ctx: ConversationContext) {}
+  constructor(private readonly ctx: StreamHubDeps) {}
 
   /** 关闭该角色的事件流：删除角色目录前释放角色库句柄。 */
   closeStreams(roleId: string): void {

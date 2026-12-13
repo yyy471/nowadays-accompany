@@ -1,12 +1,13 @@
-import type { AppearanceScanResult } from "../../domain/appearance-import.js";
-import type { ImportOutfit } from "./role-module-import-media.js";
-import { discoverMaterials, mayContainCard, wardrobeMaterials, type WardrobeChoice } from "./role-outfit-discovery.js";
-import { outfitPreview, type LocalOutfit } from "./role-outfit-files.js";
+import type {
+  OutfitPictureChoice, RoleModuleImportEntry, RoleModuleImportMaterial, RoleModuleSource, WardrobeChoice,
+} from "./import-material.js";
+import { discoverMaterials, mayContainCard, wardrobeMaterials } from "./role-outfit-discovery.js";
+import { outfitPreview } from "./role-outfit-files.js";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import { readPortableBooks, readPortableCard } from "./role-module-author-reader.js";
+import { readPortableBooks, readPortableCard } from "../../domain/portable-materials.js";
 import type { BackendConfig } from "../../infra/backend-paths.js";
 import { importDialoguePreset } from "../../domain/dialogue-preset.js";
 import { AppError } from "../../domain/errors.js";
@@ -16,48 +17,19 @@ import {
 import { parseImportedWorldbook, type Worldbook, type WorldbookImportResult } from "../../domain/worldbook.js";
 import { inspectAudio, isPcmWav } from "../media/audio-inspect.js";
 import { inspectImage } from "../media/image-inspect.js";
-import { validateWorldbookImages } from "../media/worldbook-images.js";
-import { extractSillyTavernJsonFromPng, parseRoleCardFiles, type RoleCardParsePreview, type RoleCardUploadFile } from "../role/role-card-importer.js";
+import { validateWorldbookImages } from "../../infra/worldbook-images.js";
+import { extractSillyTavernJsonFromPng, parseRoleCardFiles, type RoleCardUploadFile } from "../role/role-card-importer.js";
 import { type RoleExportModuleKey, ROLE_EXPORT_MODULE_KEYS } from "./role-module-export-catalog.js";
 import { MIB } from "./role-module-export-source.js";
 import {
   legacyRoleModuleManifestSchema, roleModuleManifestSchema, roleModuleMaterialKey, roleModuleOutfitSchema, roleModuleRecordSchemas,
-} from "./role-module-import-format.js";
+} from "../../domain/role-module-format.js";
 import { assertRegularPath, readBoundedFile } from "./role-transfer-files.js";
 import { assertRoleTransferDestinationOutsideManagedDirs } from "./role-transfer.js";
 
-export type RoleModuleImportEntry = "create" | "status" | "worldbooks" | "presets" | "card" | "outfits";
 export function isModuleSpecificEntry(entry: RoleModuleImportEntry): entry is Extract<RoleModuleImportEntry, RoleExportModuleKey> {
   return entry !== "create" && entry !== "status";
 }
-export type RoleModuleImportMaterial = {
-  module: RoleExportModuleKey;
-  id: string;
-  label: string;
-  data: unknown;
-  files: ReadonlyMap<string, Buffer>;
-  fileName?: string;
-  warnings?: string[];
-  bookDisabledRules?: { entryIndex: number; reasons: string[] }[];
-  cardPreview?: RoleCardParsePreview;
-  parentCardId?: string;
-  sourceError?: AppError;
-  needsConfirmation?: boolean;
-  localOutfit?: LocalOutfit;
-  preparedOutfit?: ImportOutfit;
-};
-export type RoleModuleSource = {
-  kind: "modules";
-  materials: RoleModuleImportMaterial[];
-  digest: string;
-  defaults: Partial<Record<RoleExportModuleKey, string>>;
-  work?: { id: string; revision: number };
-  createDefinition?: { displayName: string; bio?: string; profile: string };
-  stageCardSet?: NowadaysStageCardSet;
-  loose?: boolean;
-  wardrobe?: AppearanceScanResult;
-} | { kind: "legacy-transfer"; file: string };
-
 const MAX_SOURCE_BYTES = 256 * MIB;
 
 function record(value: unknown): Record<string, unknown> {
@@ -657,7 +629,7 @@ export async function readRoleModuleImportSource(
 }
 
 /** 详情按需读取，只返回阅读用字段。目录路径、内部标识和原始图片不传给界面。 */
-export async function previewMaterial(item: RoleModuleImportMaterial, picture?: import("./role-outfit-files.js").OutfitPictureChoice) {
+export async function previewMaterial(item: RoleModuleImportMaterial, picture?: OutfitPictureChoice) {
   if (item.sourceError) throw item.sourceError;
   if (item.module === "voice") {
     const bytes = item.files.get(item.label);

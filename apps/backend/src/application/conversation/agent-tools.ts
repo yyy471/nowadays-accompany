@@ -18,7 +18,7 @@ import type {
 } from "../../domain/conversation.js";
 import { runSkillScriptProcess } from "../../skills/script-runner.js";
 import { TOOL_RESULT_LIMIT, failedOutcome, safeMessage, truncateText, truncateValue } from "../../domain/tool-outcome.js";
-import { MemoryQueryService } from "../memory/memory-query-service.js";
+import type { MemoryQueryService } from "../memory/memory-query-service.js";
 import type { RoleExchangeService } from "./role-exchanges.js";
 import type { AutonomyService } from "./autonomy-service.js";
 import { managedPiCommand, McpToolClient, type McpToolInfo } from "../../mcp/client.js";
@@ -30,7 +30,9 @@ import { materialTool } from "./material-tool.js";
 import { controlPlan } from "./task-plan-control.js";
 import { getTaskPlan } from "../../storage/conversation/task-plans.js";
 import { matchesFields } from "../../domain/task-plan.js";
-import { createAdminTools, type AdminToolServices } from "../role/admin-tools.js";
+import type { AdminToolServices } from "../role/admin-services.js";
+import { createAdminTools } from "../role/admin-tools.js";
+import type { AgentToolCatalog } from "./tool-catalog-types.js";
 import { needsCredentialEntry } from "../role/admin-credentials.js";
 import { isAdminSeat } from "../../domain/admin-seat.js";
 import type { AppStore } from "../../storage/core/app-store.js";
@@ -48,14 +50,6 @@ import type {
 import { DEFAULT_WEB_PAGE_CHARS, extractMcpWebFragments, webPageUrl, type WebReadingRequest } from "../../domain/web-reading.js";
 import { listWebReadingPositions, webSourceLocations } from "../../storage/conversation/web-reading.js";
 import { WORLDBOOK_LOOKUP_QUERY_LIMIT, WORLDBOOK_LOOKUP_TOOL } from "../../domain/worldbook.js";
-
-export interface AgentToolCatalog {
-  tools: ConversationTool[];
-  refreshEngineering?(taskId: string): Promise<void>;
-  skillBriefs: SkillBrief[];
-  warnings: string[];
-  close(): Promise<void>;
-}
 
 export interface LoadAgentToolsInput {
   taskId?: string | null;

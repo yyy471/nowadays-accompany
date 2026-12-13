@@ -2,9 +2,9 @@ import type Database from "better-sqlite3";
 import { createHash } from "node:crypto";
 import { AppError } from "../domain/errors.js";
 import { parseNowadaysStageCardSet } from "../domain/stage-card.js";
-import { roleModuleManifestSchema } from "../application/transfer/role-module-import-format.js";
-import { readAuthoredMaterials } from "../application/transfer/role-module-author-reader.js";
-import { validateWorldbookImages } from "../application/media/worldbook-images.js";
+import { roleModuleManifestSchema } from "../domain/role-module-format.js";
+import { readAuthoredMaterials } from "../domain/portable-materials.js";
+import { validateWorldbookImages } from "../infra/worldbook-images.js";
 import { assemble, checkUnit, projectPaths, projectSchema, type Project } from "./authoring.js";
 import type { MaterialReview } from "./material-review.js";
 

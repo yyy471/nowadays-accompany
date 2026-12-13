@@ -8,7 +8,7 @@ import { openBusinessDatabase } from "../../storage/core/schema.js";
 import { sceneBackgroundSchema } from "../../domain/scene-background.js";
 import { taskPlanSchema } from "../../domain/task-plan.js";
 import { worldbookImageIdSchema, worldbookImageSchema, worldbookRuntimeSchema, worldbooksSchema } from "../../domain/worldbook.js";
-import { worldbookImageId } from "../../storage/role/worldbook-store.js";
+import { worldbookImageId } from "../../domain/worldbook-image-id.js";
 import { readRoleDialoguePresetConfig, readWindowDialoguePreset } from "../../domain/dialogue-preset.js";
 import { RoleStorage } from "../../storage/core/role-storage.js";
 import { XIA_CHENG_BUILTIN_KEY } from "../role/preset-assistant.js";

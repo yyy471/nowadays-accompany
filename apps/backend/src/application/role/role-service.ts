@@ -10,7 +10,7 @@ import type { AppStore, RoleInitPayload } from "../../storage/core/app-store.js"
 import { RoleStorage } from "../../storage/core/role-storage.js";
 import { RoleActivityStore } from "../../storage/role/role-activity-store.js";
 import type { RoleRecord, WindowRecord, WindowSettingsInput } from "../../storage/role/role-store.js";
-import { RoleAccess } from "./role-access.js";
+import type { RoleAccess } from "./role-access.js";
 import { isAdminSeat } from "../../domain/admin-seat.js";
 import {
   buildStageCardSummaryText,

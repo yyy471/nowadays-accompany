@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { AppError, AutonomyBudgetExhaustedError } from "../../domain/errors.js";
 import { localDateFromIso } from "../memory/evidence.js";
-import type { ExecutionRecord } from "../role/role-store.js";
+import type { ExecutionRecord } from "../../domain/conversation-records.js";
 import {
   loadActionsByExecutionIds,
   visibleActionExistsSql,

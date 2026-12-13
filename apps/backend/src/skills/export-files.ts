@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { publishFiles } from "../application/transfer/publish-files.js";
+import { publishFiles } from "../infra/publish-files.js";
 import { AppError } from "../domain/errors.js";
 
 /** 只接受包内的相对文件名。全部写好后同目录改名，失败时保留父目录的既有内容。 */

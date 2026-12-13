@@ -2,7 +2,7 @@ import { z } from "zod";
 import { AppError } from "../../domain/errors.js";
 import { buildStageCardSummaryText, type NowadaysStageCardSet } from "../../domain/stage-card.js";
 import { worldbooksSchema, WORLDBOOK_BOOKS_MAX, WORLDBOOK_TITLE_MAX, type Worldbook } from "../../domain/worldbook.js";
-import type { BookChoice, BookImport, BookIndexItem, RoleModuleImportOptions } from "./import-handlers.js";
+import type { BookChoice, BookImport, BookIndexItem, RoleModuleImportOptions } from "./import-material.js";
 import { uniqueImportName } from "./role-module-import-media.js";
 
 type BookAction = { id: string; name: string; action: BookChoice | "append" };

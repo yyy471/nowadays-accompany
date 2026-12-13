@@ -6,15 +6,9 @@ import {
   type AppearanceFile, type AppearanceImportFileEntry, type AppearanceScanResult,
 } from "../../domain/appearance-import.js";
 import { AppError } from "../../domain/errors.js";
-import type { RoleModuleImportMaterial } from "./role-module-import-source.js";
-import { localFile, type LocalPicture } from "./role-outfit-files.js";
+import type { LocalPicture, RoleModuleImportMaterial, WardrobeChoice } from "./import-material.js";
+import { localFile } from "./role-outfit-files.js";
 import { assertRegularPath } from "./role-transfer-files.js";
-
-export interface WardrobeChoice {
-  name?: string | undefined;
-  mergeIds: string[];
-  homeKey?: string | undefined;
-}
 
 const image = /\.(?:png|jpe?g|webp)$/i;
 const sourceGroup = /^(?:standees|expressions|outfits)$/;

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { normalizeVoiceBaseUrl } from "../domain/voice.js";
 import { voiceServiceConfigSchema } from "../domain/voice-service.js";
 import type { Router } from "./router.js";
-import type { ApiServices } from "./routes.js";
+import type { ApiServices } from "./api-services.js";
 import { readJsonBody } from "./body.js";
 import type { RouteResponse } from "./errors.js";
 import { parseBody } from "./validation.js";
@@ -32,7 +32,7 @@ const probeVoiceServiceSchema = z
 
 export function registerVoiceServiceRoutes(
   router: Router,
-  services: ApiServices,
+  services: Pick<ApiServices, "voiceServices" | "mediaMaintenance">,
 ): void {
   router.add("GET", "/v1/voice-services", (): RouteResponse => ({
     status: 200,

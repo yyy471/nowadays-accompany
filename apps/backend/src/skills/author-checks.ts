@@ -2,7 +2,7 @@ import { parse } from "yaml";
 import { z } from "zod";
 import { AppError } from "../domain/errors.js";
 import { stageTransitionRuleSchema, type StageCardItem } from "../domain/stage-card.js";
-import { parseSimpleFrontmatter } from "../application/role/role-card-importer.js";
+import { parseSimpleFrontmatter } from "../domain/stage-card-markdown.js";
 import { isDeepStrictEqual } from "node:util";
 
 export const types = ["关系发展", "剧情推进", "成长变化", "身份与秘密", "环境与状态", "日常陪伴", "混合发展"] as const;

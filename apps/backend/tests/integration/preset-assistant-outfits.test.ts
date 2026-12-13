@@ -7,6 +7,7 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { DEFAULT_MAX_TOOL_ROUNDS } from "../../src/application/conversation/agent-graph.js";
 import { createAdminTools, SELF_MODIFICATION_CODE } from "../../src/application/role/admin-tools.js";
+import type { AdminToolServices } from "../../src/application/role/admin-services.js";
 import { loadAgentTools } from "../../src/application/conversation/agent-tools.js";
 import { createBackendApp, listen } from "../../src/bootstrap/app.js";
 import { parseBackendConfig, rolePaths } from "../../src/bootstrap/config.js";
@@ -561,14 +562,13 @@ test("包2：夏澄内部管理工具只挂载到内置助手，读写边界与�
       await ordinaryCatalog.close();
     }
 
-    const tools = createAdminTools({
+    const services: AdminToolServices = {
       builtinRoleId: builtinId,
       roles: app.services.roles,
       activity: app.services.activity,
       messages: app.services.messages,
       memory: app.services.memory,
       autonomy: app.services.autonomy,
-      conversation: app.conversation,
       resources: app.services.resources,
       modelServices: app.services.modelServices,
       voiceServices: app.services.voiceServices,
@@ -576,7 +576,16 @@ test("包2：夏澄内部管理工具只挂载到内置助手，读写边界与�
       voice: app.services.voice,
       sceneImageSettings: app.services.sceneImageSettings,
       now: () => new Date(),
-    });
+    };
+    const tools = createAdminTools(services);
+    const queryTasks = () => callAdminTool(tools, "app_role_records_query", { roleId: ordinary.roleId, kind: "tasks" });
+    const unavailable = await queryTasks();
+    assert.equal(unavailable.status, "failed");
+    assert.equal(unavailable.diagnosticCode, "CONVERSATION_NOT_READY");
+    services.conversation = app.conversation;
+    const ready = await queryTasks();
+    assert.equal(ready.status, "success");
+    assert.deepEqual(ready.adaptedResult, []);
 
     const rolesList = await callAdminTool(tools, "app_roles_list", {});
     assert.equal(rolesList.status, "success");

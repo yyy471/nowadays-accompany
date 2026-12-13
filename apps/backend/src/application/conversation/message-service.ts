@@ -20,7 +20,7 @@ import { MessageAttachmentStore } from "../../storage/conversation/message-attac
 import { MessageReferenceStore } from "../../storage/conversation/message-references.js";
 import type { AttachmentHistoryFilter } from "../../domain/message-reference.js";
 import { AppError } from "../../domain/errors.js";
-import { RoleAccess } from "../role/role-access.js";
+import type { RoleAccess } from "../role/role-access.js";
 import {
   projectLatestTurn,
   type LatestTurnCapability,

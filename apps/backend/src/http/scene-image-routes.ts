@@ -1,5 +1,5 @@
 import type { Router } from "./router.js";
-import type { ApiServices } from "./routes.js";
+import type { ApiServices } from "./api-services.js";
 import { readJsonBody } from "./body.js";
 import type { RouteResponse } from "./errors.js";
 import { parseBody } from "./validation.js";
@@ -7,7 +7,7 @@ import { sceneImageRequestSchema } from "./schemas.js";
 
 export function registerSceneImageRoutes(
   router: Router,
-  services: ApiServices,
+  services: Pick<ApiServices, "sceneImages">,
 ): void {
   router.add(
     "POST",

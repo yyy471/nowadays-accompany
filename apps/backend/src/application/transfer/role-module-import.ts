@@ -4,16 +4,19 @@ import { checkImportSpace, stageOutfits } from "./role-outfit-staging.js";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { AppError } from "../../domain/errors.js";
-import type { RoleTransferHttpServiceDeps } from "./role-transfer-service.js";
+import type { MaterialImportDeps } from "./material-import-host.js";
 import { ROLE_EXPORT_MODULES, type RoleExportModuleKey } from "./role-module-export-catalog.js";
-import { createDefinition, isModuleSpecificEntry, previewMaterial, previewRoleModuleCard, readRoleModuleImportSource, type RoleModuleImportEntry, type RoleModuleImportMaterial } from "./role-module-import-source.js";
+import { createDefinition, isModuleSpecificEntry, previewMaterial, previewRoleModuleCard, readRoleModuleImportSource } from "./role-module-import-source.js";
+import type {
+  CheckedOutfits, RoleModuleImportEntry, RoleModuleImportMaterial, RoleModuleImportOptions, RoleModuleImportTarget, RoleModuleSource,
+} from "./import-material.js";
 import type { NowadaysStageCardSet } from "../../domain/stage-card.js";
 import type { Worldbook } from "../../domain/worldbook.js";
 import { RoleModuleImportApply } from "./role-module-import-apply.js";
-import { prepareImport, type CardImportPolicy, type RoleModuleImportOptions, type RoleModuleImportTarget } from "./import-handlers.js";
+import { prepareImport, type CardImportPolicy } from "./import-handlers.js";
 import { confirmedImport, hasImportCommit } from "./role-module-import-journal.js";
 
-import { checkSelectedOutfits, outfitSummary, type CheckedOutfits } from "./role-outfit-files.js";
+import { checkSelectedOutfits, outfitSummary } from "./role-outfit-files.js";
 
 const PREVIEW_TTL_MS = 10 * 60_000;
 const MAX_PREVIEWS = 128;
@@ -21,7 +24,7 @@ const EXPERIENCE_MODULES = new Set<RoleExportModuleKey>(["memory", "conversation
 
 interface InspectInput {
   /** 仅供应用内已校验作品使用，HTTP 请求不能传递函数。 */
-  publication?: () => Extract<import("./role-module-import-source.js").RoleModuleSource, { kind: "modules" }>;
+  publication?: () => Extract<RoleModuleSource, { kind: "modules" }>;
   preserveProfile?: boolean;
   source: string;
   entry: RoleModuleImportEntry;
@@ -81,7 +84,7 @@ export class RoleModuleImporter {
   private readonly batches: OutfitBatches;
   private readonly pending = new Map<string, PendingPreview>();
 
-  constructor(private readonly deps: RoleTransferHttpServiceDeps) {
+  constructor(private readonly deps: MaterialImportDeps) {
     this.applier = new RoleModuleImportApply(deps);
     this.batches = new OutfitBatches(deps);
   }

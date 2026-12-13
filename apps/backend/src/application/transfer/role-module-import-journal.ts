@@ -12,7 +12,7 @@ import { recoverOutfitStages } from "./role-outfit-staging.js";
 import { OutfitBatches } from "./role-outfit-batch.js";
 import { releaseUnreferencedAsset } from "../media/appearance-service.js";
 import type { ImportCommit, ImportPlan } from "./import-handlers.js";
-import type { RoleTransferHttpServiceDeps } from "./role-transfer-service.js";
+import type { ImportFileTracker, JournalDeps } from "./material-import-host.js";
 
 const pendingPrefix = "material.pending.";
 const receiptPrefix = "material.confirmed.";
@@ -32,13 +32,13 @@ function commitKey(op: Pick<Operation, "kind" | "id">) {
 }
 
 /** 缓存和应用库仅定位导入。删除、保留历史或迁移覆盖后，不能把旧回执当作当前角色。 */
-export function hasImportCommit(deps: RoleTransferHttpServiceDeps, op: Pick<Operation, "id" | "kind" | "roleId">) {
+export function hasImportCommit(deps: JournalDeps, op: Pick<Operation, "id" | "kind" | "roleId">) {
   if (deps.appStore.isRoleDeletionPending(op.roleId) || deps.appStore.getRoleIndex(op.roleId)?.initStatus !== "ready") return false;
   return deps.roleAccess.withStore(op.roleId, storage => Boolean(
     storage.business.db.prepare("SELECT 1 FROM material_applications WHERE preview_id=?").get(commitKey(op))));
 }
 
-export function confirmedImport(deps: RoleTransferHttpServiceDeps, id: string) {
+export function confirmedImport(deps: JournalDeps, id: string) {
   const raw = deps.appStore.getMeta(receiptPrefix + id);
   if (!raw) return null;
   const result = receipt.parse(JSON.parse(raw));
@@ -46,11 +46,11 @@ export function confirmedImport(deps: RoleTransferHttpServiceDeps, id: string) {
     ? { roleId: result.roleId, created: result.created } : null;
 }
 
-function forget(deps: RoleTransferHttpServiceDeps, op: Operation) {
+function forget(deps: JournalDeps, op: Operation) {
   deps.appStore.db.prepare("DELETE FROM app_meta WHERE key=?").run(pendingPrefix + op.id);
 }
 
-function compensate(deps: RoleTransferHttpServiceDeps, op: Operation, recovering = false) {
+function compensate(deps: JournalDeps, op: Operation, recovering = false) {
   const { appStore, config } = deps;
   const { roleId, created } = op;
   const paths = rolePaths(config.dataRoot, roleId);
@@ -94,7 +94,7 @@ function compensate(deps: RoleTransferHttpServiceDeps, op: Operation, recovering
   })();
 }
 
-function complete(deps: RoleTransferHttpServiceDeps, op: Operation) {
+function complete(deps: JournalDeps, op: Operation) {
   if (op.replaced) deps.roleAccess.withStore(op.roleId, storage => {
     const store = new AppearanceStore(storage.business.db, op.roleId);
     const old = store.getAsset(op.replaced!);
@@ -110,7 +110,7 @@ function complete(deps: RoleTransferHttpServiceDeps, op: Operation) {
 }
 
 /** 持安装锁启动时调用。角色库凭据和新角色登记决定重发通知还是回收未提交的对象。 */
-export function recoverMaterialImports(deps: RoleTransferHttpServiceDeps) {
+export function recoverMaterialImports(deps: JournalDeps) {
   recoverOutfitStages(deps.config.dataRoot);
   OutfitBatches.prune(deps);
   const db = deps.appStore.db;
@@ -134,11 +134,11 @@ export function recoverMaterialImports(deps: RoleTransferHttpServiceDeps) {
 }
 
 /** 应用库的补偿记录只保存本次生成的标识与受管相对路径，不保存来源文件或正文。 */
-export class ImportJournal {
+export class ImportJournal implements ImportFileTracker {
   private readonly op: Operation;
   private started = false;
   constructor(
-    private readonly deps: RoleTransferHttpServiceDeps, roleId: string, created: boolean,
+    private readonly deps: JournalDeps, roleId: string, created: boolean,
     private readonly plan: ImportPlan, private readonly commit: ImportCommit,
   ) {
     this.op = {

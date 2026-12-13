@@ -17,15 +17,14 @@ import { RoleDialoguePresetStore } from "../../storage/role/role-dialogue-preset
 import { readWorldbooks, replaceWorldbooks } from "../../storage/role/worldbook-store.js";
 import { resolveActiveRoleCardProjection } from "../role/role-card-compiler.js";
 import { RoleService } from "../role/role-service.js";
-import { prepareImport, type BookIndexItem, type ImportCommit, type ImportPlan,
-  type RoleModuleImportOptions, type RoleModuleImportTarget } from "./import-handlers.js";
+import { prepareImport, type ImportCommit, type ImportPlan } from "./import-handlers.js";
 import { writeExperience } from "./role-module-import-experience.js";
 import { writeOutfit, writePicture, writeVoice } from "./role-module-import-media.js";
 import { draftDefinition, planBooks } from "./role-module-import-plan.js";
 import { ImportJournal } from "./role-module-import-journal.js";
-import type { RoleModuleImportMaterial } from "./role-module-import-source.js";
+import type { BookIndexItem, RoleModuleImportMaterial, RoleModuleImportOptions, RoleModuleImportTarget } from "./import-material.js";
 import { canonicalJson, sha256 } from "./role-transfer-data.js";
-import type { RoleTransferHttpServiceDeps } from "./role-transfer-service.js";
+import type { MaterialImportDeps } from "./material-import-host.js";
 
 function revisionConflict(): never {
   throw new AppError(409, "ROLE_MODULE_IMPORT_PREFLIGHT_STALE", "目标角色资料已更新，请重新预检后确认导入");
@@ -66,7 +65,7 @@ function writeStandaloneGreeting(storage: RoleStorage, roleId: string, windowId:
 export class RoleModuleImportApply {
   private readonly roles: RoleService;
 
-  constructor(private readonly deps: RoleTransferHttpServiceDeps) {
+  constructor(private readonly deps: MaterialImportDeps) {
     this.roles = new RoleService(deps.appStore, deps.config.dataRoot, deps.roleAccess);
   }
 

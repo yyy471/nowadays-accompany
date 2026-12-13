@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { ConversationPromptBuilder } from "../../src/application/conversation/conversation-prompt-builder.js";
-import type { ConversationContext } from "../../src/application/conversation/conversation-internal-types.js";
+import { createPromptBuilder } from "../fixtures/prompt-builder.js";
 import type { OutfitRecord } from "../../src/domain/appearance.js";
 import type { ConversationTool, MessageSegmentRecord } from "../../src/domain/conversation.js";
 import type { ModelEvent, ModelRequest } from "../../src/domain/model.js";
@@ -573,11 +572,11 @@ test("流式 partial 句段在揭示时即带差分，最终提交保持同一�
 });
 
 test("提示词动态层只在语音开启时要求语音情绪，并仅列当前服饰差分", () => {
-  const builder = new ConversationPromptBuilder({
+  const builder = createPromptBuilder({
     maxToolRounds: 5,
     now: () => new Date("2026-11-10T00:00:00.000Z"),
     timeZone: undefined,
-  } as unknown as ConversationContext);
+  });
   const base = {
     roleContext: {
       builtinKey: null,
@@ -666,11 +665,11 @@ test("提示词动态层只在语音开启时要求语音情绪，并仅列当�
 });
 
 test("自主活动暂停收尾提示只在非互聊分支要求先主动分享问题", () => {
-  const builder = new ConversationPromptBuilder({
+  const builder = createPromptBuilder({
     maxToolRounds: 5,
     now: () => new Date("2026-11-10T00:00:00.000Z"),
     timeZone: undefined,
-  } as unknown as ConversationContext);
+  });
   const tool = (name: string) =>
     ({ name, description: "", inputSchema: { type: "object" } }) as unknown as ConversationTool;
   const base = {

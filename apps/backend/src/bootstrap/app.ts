@@ -6,10 +6,8 @@ import { RoomSceneGenerator } from "../application/media/room-scenes.js";
 import { createRoomModel } from "../application/conversation/room-model.js";
 import { localDateFromIso, upsertEvidence } from "../storage/memory/evidence.js";
 import { ExtensionHost } from "../application/extensions/extension-host.js";
-import {
-  ConversationService,
-  type ChatModelPortFactory,
-} from "../application/conversation/conversation-service.js";
+import { ConversationService } from "../application/conversation/conversation-service.js";
+import type { ChatModelPortFactory } from "../application/conversation/turn-model.js";
 import { AutonomyService } from "../application/conversation/autonomy-service.js";
 import { FeedEventHub } from "../application/conversation/feed-events.js";
 import { DailyOutfitCoordinator } from "../application/conversation/daily-outfit-coordinator.js";
@@ -55,20 +53,20 @@ import {
 } from "../model/outbound-network.js";
 import { ensurePresetAssistant } from "../application/role/preset-assistant.js";
 import { ensureOfficialSkill } from "../skills/official-skill.js";
-import type { AdminToolServices } from "../application/role/admin-tools.js";
+import type { AdminToolServices } from "../application/role/admin-services.js";
 import { AppError } from "../domain/errors.js";
 import {
   SceneImageService,
   type SceneImageServiceOptions,
 } from "../application/media/scene-image-service.js";
 import { createHttpServer } from "../http/server.js";
-import type { ApiServices } from "../http/routes.js";
+import type { ApiServices } from "../http/api-services.js";
 import { AppStore } from "../storage/core/app-store.js";
 import { SecretStore } from "../storage/core/secret-store.js";
 import { SecretCipher } from "../security/secret-cipher.js";
 import { FixedSceneImagePlanner } from "../scene/fixed-planner.js";
 import { ConfiguredSceneImageGenerator } from "../scene/comfyui-generator.js";
-import { ModelSceneImagePlanner } from "../scene/model-planner.js";
+import { ModelSceneImagePlanner } from "../application/media/scene-plan-runner.js";
 import type { BackendConfig } from "./config.js";
 import { checkAppDatabaseFiles, lockInstallation } from "../storage/core/installation-lock.js";
 import { recoverRoleTransfer } from "../application/transfer/role-transfer-publication.js";
@@ -550,7 +548,11 @@ function assembleBackendApp(
       },
     },
   );
-  adminServices.conversation = conversation;
+  adminServices.conversation = {
+    listTasks: (roleId) => conversation.listTasks(roleId),
+    getTask: (roleId, taskId) => conversation.getTask(roleId, taskId),
+    runMemoryPending: (roleId) => conversation.runMemoryPending(roleId),
+  };
   // DL-232：执行装配用户消息时按附件标识读取本轮图片。
   conversation.setAttachmentService(messageAttachments);
   // 互聊开始、每轮发言与收尾都广播 exchange 主题（会话服务内部构造，装配后注入）。

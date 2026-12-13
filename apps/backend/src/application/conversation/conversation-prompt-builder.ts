@@ -50,7 +50,7 @@ import {
 import { compileStageCardForChannel } from "../role/role-card-compiler.js";
 import { splitRoleCardForDialogue } from "../role/role-card-dialogue.js";
 import type { AgentSystemPrompt } from "./agent-context.js";
-import type { ConversationContext } from "./conversation-internal-types.js";
+import type { MemoryQueryService } from "../memory/memory-query-service.js";
 import { buildReflectionContextBlock } from "./autonomy-reflection.js";
 import { isUserSelfCorrection } from "./conversation-history.js";
 import { voiceEmotionEngineHint } from "./segment-annotation-service.js";
@@ -62,6 +62,14 @@ import {
 /** DL-203：故事自动推进没有用户发言时补足协议输入的门控文案，不写入消息或记忆证据。 */
 export const STORY_CONTINUE_INPUT =
   "〔应用触发：故事自动推进〕没有新的用户发言。请承接既有故事，自然续写下一段。";
+
+interface PromptBuilderDeps {
+  readonly now: () => Date;
+  readonly timeZone: string | undefined;
+  readonly memory: Pick<MemoryQueryService, "searchHybrid">;
+  readonly autoRecallLimit: number;
+  readonly maxToolRounds: number;
+}
 
 interface TaskPromptBrief {
   taskId: string;
@@ -80,7 +88,7 @@ interface TaskPromptBrief {
  * 不保存任何跨轮可变业务状态。
  */
 export class ConversationPromptBuilder {
-  constructor(private readonly ctx: ConversationContext) {}
+  constructor(private readonly ctx: PromptBuilderDeps) {}
 
   /**
    * DL-225：组装自主反思 / 晚间回顾专用的 Layer 4 今日回顾材料，仅在非互聊自主唤醒中使用。

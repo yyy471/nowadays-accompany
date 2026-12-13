@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { AppError } from "../../domain/errors.js";
-import type { RoleTransferHttpServiceDeps } from "./role-transfer-service.js";
-import type { WardrobeChoice } from "./role-outfit-discovery.js";
+import type { BatchDeps } from "./material-import-host.js";
+import type { WardrobeChoice } from "./import-material.js";
 import { sha256 } from "./role-transfer-data.js";
 
 export type BatchItem = { id: string; choice: WardrobeChoice };
@@ -24,9 +24,9 @@ function changed(): never {
 
 /** 来源只持久化为摘要。恢复以角色库事务内的预检凭据为准，包括进程在提交后、界面收到回包前退出的情况。 */
 export class OutfitBatches {
-  constructor(private readonly deps: RoleTransferHttpServiceDeps) {}
+  constructor(private readonly deps: BatchDeps) {}
 
-  static prune(deps: RoleTransferHttpServiceDeps) {
+  static prune(deps: BatchDeps) {
     deps.appStore.db.prepare("DELETE FROM app_meta WHERE key GLOB ? AND json_extract(value,'$.expires') <= ?")
       .run(prefix + "*", Date.now());
   }

@@ -7,7 +7,7 @@ import { memoryQueryTokens } from "../../domain/memory-query-tokens.js";
 import { MessageAttachmentStore } from "../../storage/conversation/message-attachments.js";
 import { MessageReferenceStore } from "../../storage/conversation/message-references.js";
 import { SPOKEN_REPLY_SQL, VISIBLE_HISTORY_MESSAGE_SQL } from "../../storage/memory/evidence.js";
-import { contextTerms } from "./agent-context.js";
+import { contextTerms } from "./context-terms.js";
 import { readsInExcerpt, savedMemoryReads } from "../memory/memory-read-projection.js";
 import type { RoleAccess } from "../role/role-access.js";
 import { correctionSignal, rankRecallHistory, type RecallHistoryInput, type RecallHistoryResult, type RecallHistoryRow } from "./recall-history-retrieval.js";

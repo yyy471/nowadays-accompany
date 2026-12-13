@@ -1,9 +1,16 @@
-import type { ResolvedModelBinding } from "../resources/model-binding-resolver.js";
-import type { ConversationContext } from "./conversation-internal-types.js";
+import type { ModelPort } from "../../domain/model.js";
+import type { ModelBindingResolver, ResolvedModelBinding } from "../resources/model-binding-resolver.js";
 import type { AgentModelHandle } from "./turn-engine.js";
 
+export type ChatModelPortFactory = (binding: ResolvedModelBinding) => ModelPort;
+
+interface TurnModelDeps {
+  readonly bindings: Pick<ModelBindingResolver, "refresh">;
+  readonly modelFactory: ChatModelPortFactory;
+}
+
 /** 固定本段已领取的模型身份。每次真正请求前复验连接和容量限制。 */
-export function resolveTurnModel(ctx: Pick<ConversationContext, "bindings" | "modelFactory">,
+export function resolveTurnModel(ctx: TurnModelDeps,
   roleId: string, initialBinding: ResolvedModelBinding): AgentModelHandle {
   const binding = ctx.bindings.refresh(initialBinding, roleId);
   return {

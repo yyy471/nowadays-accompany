@@ -11,9 +11,23 @@ import type { ConversationTool, ConversationToolContext } from "../../domain/con
 import { MaterialStore } from "../../skills/material-store.js";
 import { projectPaths } from "../../skills/authoring.js";
 import { originalInstructions } from "../../skills/official-skill.js";
-import { roleModuleMaterialKey } from "../transfer/role-module-import-format.js";
-import type { RoleModuleImportMaterial, RoleModuleSource } from "../transfer/role-module-import-source.js";
-import type { LoadAgentToolsInput } from "./agent-tools.js";
+import { roleModuleMaterialKey } from "../../domain/role-module-format.js";
+import type { RoleModuleImportMaterial, RoleModuleSource } from "../transfer/import-material.js";
+import type { AdminToolServices } from "../role/admin-services.js";
+import type { RoleAccess } from "../role/role-access.js";
+import type { MessageAttachmentService } from "./message-attachment-service.js";
+
+interface MaterialToolInput {
+  roleId: string;
+  roleAccess: Pick<RoleAccess, "withStore" | "withStoreAsync" | "requireReady">;
+  attachments?: Pick<MessageAttachmentService, "stageDeliveryGroup"> | null;
+  admin?: {
+    roles: Pick<AdminToolServices["roles"], "getRole" | "getWorldbookRuntime">;
+    activity: Pick<AdminToolServices["activity"], "view">;
+    roleTransfer?: Pick<NonNullable<AdminToolServices["roleTransfer"]>,
+      "committedPublication" | "previewModuleImport" | "confirmPublication">;
+  } | null;
+}
 
 const fields = {
   id: roleModuleMaterialKey.optional(), revision: z.number().int().nonnegative().optional(),
@@ -31,7 +45,7 @@ const apply = z.strictObject({ id: roleModuleMaterialKey, revision: z.number().i
   bookConflicts: z.record(z.string(), z.enum(["rename", "skip", "replace"])).optional() });
 
 type Work = ReturnType<MaterialStore["compile"]>;
-function publication(work: Work, args: z.infer<typeof apply>, input: LoadAgentToolsInput): Extract<RoleModuleSource, { kind: "modules" }> {
+function publication(work: Work, args: z.infer<typeof apply>, input: MaterialToolInput): Extract<RoleModuleSource, { kind: "modules" }> {
   const materials: RoleModuleImportMaterial[] = [];
   const scope = args.scope ?? "all";
   const partial = scope === "append" || scope === "revise";
@@ -73,7 +87,7 @@ function required<T>(value: T | undefined, name: string): T {
   return value;
 }
 
-async function runEdit(input: LoadAgentToolsInput, args: z.infer<typeof edit>, ctx: ConversationToolContext) {
+async function runEdit(input: MaterialToolInput, args: z.infer<typeof edit>, ctx: ConversationToolContext) {
   const original = originalInstructions();
   const use: WithMaterials = fn => input.roleAccess.withStore(input.roleId, storage =>
     fn(new MaterialStore(storage.business.db, original)));
@@ -171,7 +185,7 @@ interface Pending {
   result_json: string | null;
 }
 
-async function runImport(input: LoadAgentToolsInput, args: z.infer<typeof apply>, ctx: ConversationToolContext) {
+async function runImport(input: MaterialToolInput, args: z.infer<typeof apply>, ctx: ConversationToolContext) {
   const service = input.admin?.roleTransfer;
   if (!service || !isAdminSeat(input.roleAccess.requireReady(ctx.roleId).builtinKey))
     throw new AppError(403, "MATERIAL_ADMIN_REQUIRED", "请在主角色对话中办理");
@@ -281,7 +295,7 @@ function verification(value: unknown) {
   return { verification: { subject: "作品 " + result.id, level, passed: report.pass } };
 }
 
-export function materialTool(input: LoadAgentToolsInput, admin = false): ConversationTool {
+export function materialTool(input: MaterialToolInput, admin = false): ConversationTool {
   return {
     name: admin ? "app_material" : "material", source: admin ? "admin" : "skill",
     ...(!admin && { isolatedRounds: "authoring" as const }),

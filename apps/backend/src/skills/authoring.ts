@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { isDeepStrictEqual } from "node:util";
-import { parseMarkdownUnits } from "../application/role/role-card-importer.js";
-import { roleModuleManifestSchema, roleModuleMaterialKey } from "../application/transfer/role-module-import-format.js";
+import { parseMarkdownUnits } from "../domain/stage-card-markdown.js";
+import { roleModuleManifestSchema, roleModuleMaterialKey } from "../domain/role-module-format.js";
 import { parseNowadaysStageCardSet, stageCardGreetingSchema, type NowadaysStageCardSet } from "../domain/stage-card.js";
 import { parsePortableWorldbook } from "../domain/portable-worldbook.js";
 import { matchWorldbooks, worldbookEntryCost, worldbooksSchema, WORLDBOOK_TURN_ENTRY_LIMIT,

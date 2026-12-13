@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import type { InspectedImage, SpritePerformance } from "../../domain/appearance.js";
 import { AppError } from "../../domain/errors.js";
 import type { RoleStorage } from "../../storage/core/role-storage.js";
 import { AppearanceStore, type NewAssetInput } from "../../storage/media/appearance-store.js";
@@ -10,24 +9,11 @@ import { SceneImageSettingsStore } from "../../storage/media/scene-image-setting
 import { VoiceStore } from "../../storage/media/voice-store.js";
 import { inspectAudio } from "../media/audio-inspect.js";
 import { inspectImage } from "../media/image-inspect.js";
-import { roleModuleOutfitSchema } from "./role-module-import-format.js";
-import type { ImportJournal } from "./role-module-import-journal.js";
-import type { RoleModuleImportMaterial } from "./role-module-import-source.js";
+import { roleModuleOutfitSchema } from "../../domain/role-module-format.js";
+import type { ImportFileTracker } from "./material-import-host.js";
+import type { ImportOutfit, ImportPicture, ImportVoice, RoleModuleImportMaterial } from "./import-material.js";
 
 const MIB = 1024 * 1024;
-
-export type ImportPicture = { info: InspectedImage; displayName: string; fileName: string; performance?: SpritePerformance;
-  load?: () => Buffer; local?: import("./role-outfit-staging.js").CheckedFile; staged?: string };
-export type ImportVoice = { data: Buffer; fileName: string; extension: string; mediaType: string };
-export interface ImportOutfit {
-  id: string;
-  name: string;
-  description: string | null;
-  home: ImportPicture | null;
-  sprites: ImportPicture[];
-  reference?: ImportPicture;
-  prompt?: string;
-}
 
 function invalidMedia(message: string, file: string): never {
   throw new AppError(400, "ROLE_MODULE_IMPORT_MEDIA_INVALID", message, { file });
@@ -91,12 +77,12 @@ export function prepareVoice(material: RoleModuleImportMaterial): ImportVoice {
   return { fileName, data, ...info };
 }
 
-function writeMaterial(file: string, data: Buffer, journal: ImportJournal): void {
+function writeMaterial(file: string, data: Buffer, journal: ImportFileTracker): void {
   const fd = fs.openSync(file, "wx");
   try { journal.track(file); fs.writeFileSync(fd, data); } finally { fs.closeSync(fd); }
 }
 
-export function writePicture(storage: RoleStorage, picture: ImportPicture, usage: "home" | "sprite", now: string, journal: ImportJournal): NewAssetInput {
+export function writePicture(storage: RoleStorage, picture: ImportPicture, usage: "home" | "sprite", now: string, journal: ImportFileTracker): NewAssetInput {
   const assetId = picture.staged ? path.basename(picture.staged) : randomUUID();
   const file = assetId + picture.info.extension;
   const relativePath = "appearance/" + file;
@@ -122,7 +108,7 @@ export function uniqueImportName(name: string, taken: (value: string) => boolean
   return candidate;
 }
 
-export function writeOutfit(storage: RoleStorage, roleId: string, outfit: ImportOutfit, now: string, journal: ImportJournal): string {
+export function writeOutfit(storage: RoleStorage, roleId: string, outfit: ImportOutfit, now: string, journal: ImportFileTracker): string {
   const db = storage.business.db;
   const store = new AppearanceStore(db, roleId);
   const name = uniqueImportName(outfit.name, value => store.findByName(value) !== null, 100);
@@ -139,7 +125,7 @@ export function writeOutfit(storage: RoleStorage, roleId: string, outfit: Import
   return created.outfitId;
 }
 
-export function writeVoice(storage: RoleStorage, roleId: string, voice: ImportVoice, now: string, journal: ImportJournal): void {
+export function writeVoice(storage: RoleStorage, roleId: string, voice: ImportVoice, now: string, journal: ImportFileTracker): void {
   const assetId = randomUUID();
   const file = assetId + voice.extension;
   fs.mkdirSync(storage.paths.voiceDir, { recursive: true });

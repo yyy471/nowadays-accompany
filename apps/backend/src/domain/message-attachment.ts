@@ -1,5 +1,6 @@
 import path from "node:path";
 import { z } from "zod";
+import type { MessageAttachmentKind } from "./message-attachment-kind.js";
 import { formatReferenceFacts, type MessageReferenceView } from "./message-reference.js";
 
 /** 单份附件的接收上限（与图片素材一致，纯附件消息允许多份）。 */
@@ -18,8 +19,7 @@ export const MAX_TEXT_ATTACHMENT_BYTES = 2 * 1024 * 1024;
 export const MAX_TURN_IMAGE_ATTACHMENTS = 12;
 export const MAX_TURN_IMAGE_BYTES = 64 * 1024 * 1024;
 
-export const messageAttachmentKindSchema = z.enum(["image", "document", "other"]);
-export type MessageAttachmentKind = z.infer<typeof messageAttachmentKindSchema>;
+export { messageAttachmentKindSchema, type MessageAttachmentKind } from "./message-attachment-kind.js";
 
 export const messageAttachmentSenderSchema = z.enum(["user", "assistant"]);
 export type MessageAttachmentSender = z.infer<typeof messageAttachmentSenderSchema>;

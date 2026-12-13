@@ -45,13 +45,13 @@ import {
 import type { ModelUsage } from "../../domain/model.js";
 import type {
   MessageChannel, MessageRecord, ExecutionTriggerType, ExecutionStatus,
-  ExecutionRecord, ExecutionTaskRelation, ExecutionTaskRecord, ToolCallStatus,
+  ExecutionRecord, ExecutionTaskRelation, ExecutionTaskRecord, TaskStatus, ToolCallStatus,
   ToolCallMode, ToolCallRecord, ToolCallModeEventRecord, ToolResultStatus,
   ToolResultRecord,
 } from "../../domain/conversation-records.js";
 export type {
   MessageChannel, MessageRecord, ExecutionTriggerType, ExecutionStatus,
-  ExecutionRecord, ExecutionTaskRelation, ExecutionTaskRecord, ToolCallStatus,
+  ExecutionRecord, ExecutionTaskRelation, ExecutionTaskRecord, TaskStatus, ToolCallStatus,
   ToolCallMode, ToolCallRecord, ToolCallModeEventRecord, ToolResultStatus,
   ToolResultRecord,
 } from "../../domain/conversation-records.js";
@@ -162,8 +162,6 @@ export interface RoleBindingInput {
   modelName: string | null;
   enabled: boolean;
 }
-
-export type TaskStatus = "active" | "paused" | "completed" | "failed";
 
 export type TaskOrigin = "user" | "autonomous" | "memory";
 

@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { UploadedAudio } from "../domain/voice.js";
 import { saveVoiceSchema, voiceCandidateShape } from "../domain/role-settings-input.js";
 import type { Router } from "./router.js";
-import type { ApiServices } from "./routes.js";
+import type { ApiServices } from "./api-services.js";
 import { readJsonBody, readMultipartForm } from "./body.js";
 import { HttpError, type RouteResponse } from "./errors.js";
 import { parseBody } from "./validation.js";
@@ -76,7 +76,7 @@ const setVoiceEnabledSchema = z
 
 export function registerVoiceRoutes(
   router: Router,
-  services: ApiServices,
+  services: Pick<ApiServices, "voice">,
 ): void {
   router.add(
     "GET",

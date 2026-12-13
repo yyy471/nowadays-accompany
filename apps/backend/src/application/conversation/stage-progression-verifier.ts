@@ -21,7 +21,7 @@ import { RoleDialoguePresetStore } from "../../storage/role/role-dialogue-preset
 import type { ModelCallClaim } from "../resources/model-maintenance.js";
 import type { ModelBindingResolver, ResolvedModelBinding } from "../resources/model-binding-resolver.js";
 import type { RoleAccess } from "../role/role-access.js";
-import type { ChatModelPortFactory } from "./conversation-internal-types.js";
+import type { ChatModelPortFactory } from "./turn-model.js";
 import { estimateWireRequestTokens, getTokenEstimationMeta } from "./context-budget.js";
 import {
   collectStageEvidenceRounds,

@@ -356,6 +356,7 @@
 | 2026-12-12 | DL-258 | 用户认可将工程 Agent 作为外部能力接入，要求以现有 Pi 为基础统一抽象，首批覆盖 Pi、Codex CLI 和 Claude Code CLI。随后确认按六步实施，并指明 DeepSeek 可按请求地址复用两种 CLI 协议。见[设计、实施及复核](../09-role-runtime-and-transfer/external-engineering-agents.md)。 |
 | 2026-12-13 | DL-259 | 用户提出让 ComfyUI 直接读取工作流，并确认实施模型接入四阶段和工作流改造。厂商默认值、媒体协议范围和验证限制见[接入记录](../05-model-settings-and-dialogue/model-and-workflow-integration.md)。 |
 | 2026-12-13 | DL-260 | 用户认可[后端架构复核](../09-role-runtime-and-transfer/backend-architecture-review.md)的四批改进，优先修复父任务结束后工程继续运行、失败稿换轮可发布，并要求维护后端开发规范。延续 DL-256 至 DL-259 的运行时和权限分工。 |
+| 2026-12-13 | DL-261 | 用户认可剩余 9 条跨层引用与 7 组循环的[四批改造方案](../09-role-runtime-and-transfer/backend-architecture-review.md)，要求逐批复核并同步维护后端开发规范和架构检查。沿用 DL-257、DL-260。 |
 
 ## 用户提供的参考底稿（未整体采纳）
 

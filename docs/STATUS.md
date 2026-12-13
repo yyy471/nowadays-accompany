@@ -6,6 +6,8 @@
 
 ## 最近完成
 
+[后端依赖治理（DL-261）](./archive/09-role-runtime-and-transfer/backend-architecture-review.md#10-依赖方向与类型循环治理dl-261)四批已复核，9 条反向值引用与 7 组含类型循环均已消除，完整离线门禁 21/21。后续按[后端开发规范](./specs/backend-development.md)维护依赖检查。
+
 [后端第二轮四批改造（DL-260）](./archive/09-role-runtime-and-transfer/backend-architecture-review.md)已修复父任务结束后工程继续调用、失败稿换轮可发布两项 P0。主进程复核了终态补查、配置冲突、工作流用途、模型计量、执行器加载和计划查询。后端完整离线门禁通过。后续新增能力和调整边界请先看[后端开发规范](./specs/backend-development.md)。
 
 [外部工程 Agent 统一接入（DL-258）](./archive/09-role-runtime-and-transfer/external-engineering-agents.md)已接入 Pi、Codex CLI 与 Claude Code CLI。主进程复核了同一 DeepSeek 官方型号的三种协议、六轮编写与审查、失败保护、Windows 脱仓和后台进度。长上下文压缩、真实模型编程质量对比和安装包分发环境另验。

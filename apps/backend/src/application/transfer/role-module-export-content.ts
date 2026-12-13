@@ -6,7 +6,7 @@ import { worldbooksSchema } from "../../domain/worldbook.js";
 import { RoleDialoguePresetStore } from "../../storage/role/role-dialogue-preset-store.js";
 import { readWorldbooks } from "../../storage/role/worldbook-store.js";
 import { inspectAudio } from "../media/audio-inspect.js";
-import { validateWorldbookImages } from "../media/worldbook-images.js";
+import { validateWorldbookImages } from "../../infra/worldbook-images.js";
 import { captureModuleOutfits } from "./role-module-export-outfits.js";
 import { canonicalJson, sha256 } from "./role-transfer-data.js";
 import { withReadableTransferSource } from "./role-transfer-source.js";

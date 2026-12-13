@@ -20,6 +20,7 @@ import type { ResolvedModelBinding } from "../resources/model-binding-resolver.j
 import type {
   AutonomyExecutionContext,
   ConversationContext,
+  ConversationSchedulerPort,
   PendingTaskContinuation,
   RunningExecution,
 } from "./conversation-internal-types.js";
@@ -27,11 +28,19 @@ import { windowKey } from "./conversation-prompt-builder.js";
 
 const FIRST_ACTIVATION_CREDENTIAL_RETRY_MS = 1_000;
 
+interface SchedulerDeps extends Pick<ConversationContext,
+  | "state" | "roleAccess" | "appStore" | "withConversationStore" | "now" | "timeZone"
+  | "activity" | "autonomy" | "reflection" | "memoryRuntime" | "stageVerifier" | "inputStates"
+  | "bindings" | "usesHttpModel" | "resolveModelCredential" | "isResourceUnderMaintenance"
+  | "hasExternalWork" | "isPreparingOutfit"> {
+  readonly runner: Pick<ConversationContext["runner"], "runExecution" | "releaseTaskResources">;
+}
+
 /**
  * 角色排队调度、抢占、唤醒计时器、自主活动与任务续行。
  */
-export class ConversationScheduler {
-  constructor(private readonly ctx: ConversationContext) {}
+export class ConversationScheduler implements ConversationSchedulerPort {
+  constructor(private readonly ctx: SchedulerDeps) {}
   resumeRoomTask?: (roleId: string, canRun: (taskId: string) => boolean) => boolean;
 
   private get state() {

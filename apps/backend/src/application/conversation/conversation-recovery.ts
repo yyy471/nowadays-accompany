@@ -19,12 +19,20 @@ import type {
 } from "./conversation-internal-types.js";
 import { windowKey } from "./conversation-prompt-builder.js";
 
+interface RecoveryDeps extends Pick<ConversationContext,
+  | "state" | "roleAccess" | "appStore" | "withConversationStore" | "now" | "timeZone"
+  | "autonomy" | "exchanges" | "memoryRuntime" | "stageVerifier" | "schedule"> {
+  readonly runner: Pick<ConversationContext["runner"], "runExecution" | "afterTaskFinished">;
+  readonly scheduler: Pick<ConversationContext["scheduler"],
+    "queueTaskContinuation" | "registerFirstActivation" | "armWakeTimer">;
+}
+
 /**
  * 启动恢复协调器：把宿主重启前的在途执行、已提交但未落实的任务决定
  * 和被打断的工程回执接回统一调度。
  */
 export class ConversationRecovery {
-  constructor(private readonly ctx: ConversationContext) {}
+  constructor(private readonly ctx: RecoveryDeps) {}
 
   recoverOnStartup(): number {
     let recovered = 0;

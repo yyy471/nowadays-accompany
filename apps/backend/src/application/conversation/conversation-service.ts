@@ -57,7 +57,7 @@ import {
   type SegmentAnnotationServiceOptions,
 } from "./segment-annotation-service.js";
 import type { TokenUsageCallEvent } from "../../domain/token-usage.js";
-import type { AdminToolServices } from "../role/admin-tools.js";
+import type { AdminToolServices } from "../role/admin-services.js";
 import type {
   DialogueMode,
   MessageRecord,
@@ -80,8 +80,8 @@ import {
 } from "../../domain/dialogue-preset.js";
 import type { WindowSceneState } from "../../domain/scene-ledger.js";
 import { DEFAULT_MAX_TOOL_ROUNDS, type TurnEngineFactory } from "./turn-engine.js";
+import type { ChatModelPortFactory } from "./turn-model.js";
 import {
-  type ChatModelPortFactory,
   type ConversationContext,
   type ConversationState,
   type QueueSegmentAnnotationInput,
@@ -118,7 +118,7 @@ import {
 import { StageProgressionVerifier } from "./stage-progression-verifier.js";
 
 import {runRoomActor} from "./room-actor.js";
-export type { ChatModelPortFactory } from "./conversation-internal-types.js";
+export type { ChatModelPortFactory } from "./turn-model.js";
 
 /** 外部工具前台等待窗口原型默认值；越过后自动转后台，等待时长仍待真实工具联调校准。 */
 export const DEFAULT_TOOL_FOREGROUND_WAIT_MS = 2_000;
@@ -379,7 +379,6 @@ export class ConversationService {
   private readonly timeZone: string | undefined;
   private readonly state: ConversationState;
   private readonly context: ConversationContext;
-  private readonly prompt: ConversationPromptBuilder;
   private readonly streams: ConversationStreamHub;
   private readonly recovery: ConversationRecovery;
   private readonly runner: ConversationExecutionRunner;
@@ -523,29 +522,30 @@ export class ConversationService {
       onExternalIdle: (roleId) => this.scheduler.notifyExternalIdle(roleId),
     });
     this.stageVerifier = stageVerifier;
-    const context = { state } as unknown as ConversationContext;
-    Object.assign(context, {
+    const promptDeps = {
+      now: this.now,
+      timeZone: this.timeZone,
+      memory: this.memory,
+      maxToolRounds,
+    };
+    const context: ConversationContext = {
+      state,
+      ...promptDeps,
+      prompt: new ConversationPromptBuilder({ ...promptDeps, autoRecallLimit }),
       appStore,
       roleAccess,
       bindings,
-      memory: this.memory,
       appRoot: this.appRoot,
-      now: this.now,
-      timeZone: this.timeZone,
       batchDelayMs,
-      autoRecallLimit,
-      maxToolRounds,
       createTurnEngine: options.createTurnEngine ?? createNodeEngine,
       toolForegroundWaitMs,
       modelFactory,
       usesHttpModel,
-      credentials,
       segmentAnnotation,
       memoryRuntime,
       autonomy,
       activity,
       isResourceUnderMaintenance,
-      waitForMaintenanceEnd,
       hasExternalWork,
       isPreparingOutfit: options.isPreparingOutfit ?? (() => false),
       adminServices,
@@ -562,36 +562,42 @@ export class ConversationService {
       autoScenes: null,
       attachments: null,
       stageVerifier,
-    });
+      // 执行与调度相互调用。构造时只登记回调，开始工作后再访问同一组实例。
+      runner: {
+        runExecution: input => this.runner.runExecution(input),
+        releaseTaskResources: (roleId, taskId) => this.runner.releaseTaskResources(roleId, taskId),
+        afterTaskFinished: (roleId, taskId) => this.runner.afterTaskFinished(roleId, taskId),
+        handleBackgroundToolSettled: settlement => this.runner.handleBackgroundToolSettled(settlement),
+      },
+      scheduler: {
+        grantTaskResources: (storage, roleId, taskId) => this.scheduler.grantTaskResources(storage, roleId, taskId),
+        closeTaskCatalog: taskId => this.scheduler.closeTaskCatalog(taskId),
+        closeTaskCatalogAfterSettled: taskId => this.scheduler.closeTaskCatalogAfterSettled(taskId),
+        confirmStopIfIdle: (roleId, executionId) => this.scheduler.confirmStopIfIdle(roleId, executionId),
+        notifyExternalIdle: (roleId, executionId) => this.scheduler.notifyExternalIdle(roleId, executionId),
+        queueTaskContinuation: (roleId, continuation) => this.scheduler.queueTaskContinuation(roleId, continuation),
+        removePendingContinuation: (roleId, taskId) => this.scheduler.removePendingContinuation(roleId, taskId),
+        registerFirstActivation: roleId => this.scheduler.registerFirstActivation(roleId),
+        armWakeTimer: (roleId, options) => this.scheduler.armWakeTimer(roleId, options),
+      },
+      schedule: roleId => this.scheduler.schedule(roleId),
+      withConversationStore: (roleId, action) => {
+        const lease = this.roleAccess.borrow(roleId);
+        try {
+          return action(new ConversationStore(lease.storage.business.db, roleId, this.timeZone));
+        } finally {
+          lease.release();
+        }
+      },
+      queueSegmentAnnotation: input => this.queueSegmentAnnotation(input),
+      scheduleWindowCompaction: plan => this.scheduleWindowCompaction(plan),
+    };
     this.state = state;
     this.context = context;
-    this.prompt = new ConversationPromptBuilder(context);
     this.streams = new ConversationStreamHub(context);
     this.runner = new ConversationExecutionRunner(context);
     this.scheduler = new ConversationScheduler(context);
     this.recovery = new ConversationRecovery(context);
-    context.prompt = this.prompt;
-    context.streams = this.streams;
-    context.runner = this.runner;
-    context.scheduler = this.scheduler;
-    context.recovery = this.recovery;
-    context.schedule = (roleId) => this.scheduler.schedule(roleId);
-    context.withConversationStore = <T>(
-      roleId: string,
-      action: (store: ConversationStore) => T,
-    ): T => {
-      const lease = this.roleAccess.borrow(roleId);
-      const storage = lease.storage;
-      try {
-        return action(
-          new ConversationStore(storage.business.db, roleId, this.timeZone),
-        );
-      } finally {
-        lease.release();
-      }
-    };
-    context.queueSegmentAnnotation = (input) => this.queueSegmentAnnotation(input);
-    context.scheduleWindowCompaction = (plan) => this.scheduleWindowCompaction(plan);
   }
 
   runRoomActor(input: import("./room-actor.js").RoomActorInput) { return runRoomActor(this.context,input); }

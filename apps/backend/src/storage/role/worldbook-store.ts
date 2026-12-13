@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { worldbookImageId } from "../../domain/worldbook-image-id.js";
 import type Database from "better-sqlite3";
 import { AppError } from "../../domain/errors.js";
 import { embeddedWorldbook, worldbookEntryKey, worldbooksSchema, type Worldbook, type WorldbookImage,
@@ -7,10 +7,6 @@ import { embeddedWorldbook, worldbookEntryKey, worldbooksSchema, type Worldbook,
 export function readWorldbookImage(db: Database.Database, roleId: string, imageId: string): WorldbookImage | undefined {
   return db.prepare(`SELECT media_type AS mediaType, data_base64 AS data FROM worldbook_images
     WHERE role_id = ? AND image_id = ?`).get(roleId, imageId) as WorldbookImage | undefined;
-}
-
-export function worldbookImageId(image: WorldbookImage): string {
-  return createHash("sha256").update(Buffer.from(image.data, "base64")).digest("hex");
 }
 
 export function readWorldbooks(db: Database.Database, roleId: string): WorldbookSnapshot {

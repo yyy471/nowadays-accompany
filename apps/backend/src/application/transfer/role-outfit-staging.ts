@@ -4,10 +4,9 @@ import path from "node:path";
 import { AppError } from "../../domain/errors.js";
 import { checkedInstallEntry } from "../../storage/core/installation-lock.js";
 import { assertRegularPath } from "./role-transfer-files.js";
-import type { ImportOutfit } from "./role-module-import-media.js";
+import type { CheckedFile, ImportOutfit } from "./import-material.js";
 import type { ImportOperation } from "./role-import-progress.js";
 
-export type CheckedFile = { root: string; relative: string; digest: string; size: number };
 const prefix = ".material-stage-";
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 

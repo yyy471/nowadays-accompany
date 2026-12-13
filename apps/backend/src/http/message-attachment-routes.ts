@@ -1,5 +1,5 @@
 import type { Router } from "./router.js";
-import type { ApiServices } from "./routes.js";
+import type { ApiServices } from "./api-services.js";
 import type { UploadedAttachment } from "../domain/message-attachment.js";
 import { readMultipartForm } from "./body.js";
 import { HttpError, type RouteResponse } from "./errors.js";
@@ -12,7 +12,7 @@ import { HttpError, type RouteResponse } from "./errors.js";
  */
 export function registerMessageAttachmentRoutes(
   router: Router,
-  services: ApiServices,
+  services: Pick<ApiServices, "attachments">,
 ): void {
   router.add(
     "POST",

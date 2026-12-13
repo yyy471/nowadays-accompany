@@ -1,6 +1,6 @@
-import { AppError } from "../../domain/errors.js";
-import type { Worldbook } from "../../domain/worldbook.js";
-import { worldbookImageId } from "../../storage/role/worldbook-store.js";
+import { AppError } from "../domain/errors.js";
+import type { Worldbook } from "../domain/worldbook.js";
+import { worldbookImageId } from "../domain/worldbook-image-id.js";
 
 const MAX_PIXELS = 16 * 1024 * 1024;
 

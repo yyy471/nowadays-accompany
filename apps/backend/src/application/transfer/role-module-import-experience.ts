@@ -5,10 +5,10 @@ import type { z } from "zod";
 import { AppError } from "../../domain/errors.js";
 import type { RoleStorage } from "../../storage/core/role-storage.js";
 import { MemoryStore } from "../../storage/memory/memory-store.js";
-import { roleModuleRecordSchemas } from "./role-module-import-format.js";
+import { roleModuleRecordSchemas } from "../../domain/role-module-format.js";
 import { sha256, TRANSFER_INTERRUPTED_MESSAGE } from "./role-transfer-data.js";
-import type { ImportJournal } from "./role-module-import-journal.js";
-import type { RoleModuleImportMaterial } from "./role-module-import-source.js";
+import type { ImportFileTracker } from "./material-import-host.js";
+import type { RoleModuleImportMaterial } from "./import-material.js";
 
 export type ExperienceModule = keyof typeof roleModuleRecordSchemas;
 type ExperienceOf<Module extends ExperienceModule> = {
@@ -39,7 +39,7 @@ export function prepareExperience(material: RoleModuleImportMaterial, module: Ex
 /** 复制 v2 文件声明的文字经历，新角色保有独立身份和本地引用。 */
 export function writeExperience(
   storage: RoleStorage, roleId: string, defaultWindowId: string, experience: PreparedExperience,
-  journal: ImportJournal, now: string,
+  journal: ImportFileTracker, now: string,
 ): void {
   const db = storage.business.db;
   switch (experience.module) {

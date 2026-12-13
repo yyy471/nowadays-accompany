@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import type { TaskStatus } from "../role/role-store.js";
+import type { TaskStatus } from "../../domain/conversation-records.js";
 
 export const engineeringWait = "AWAITING_ENGINEERING_JOB";
 export type EngineeringTerminal = "completed" | "failed" | "cancelled" | "timed_out" | "interrupted_unknown";

@@ -10,7 +10,7 @@ import { probeMcp } from "../resources/mcp-probe.js";
 import { publicUrl } from "./admin-credentials.js";
 import { imageCatalog, publicChecks, publicNames } from "./admin-image-settings.js";
 import { workflowKinds } from "../../domain/scene-image-settings.js";
-import type { AdminToolServices } from "./admin-tools.js";
+import type { AdminToolServices } from "./admin-services.js";
 
 export const settingsInput = z.strictObject({
   action: z.enum(["proxy_get", "proxy_save", "engineering_get", "engineering_save", "preset_list", "preset_get", "preset_save",

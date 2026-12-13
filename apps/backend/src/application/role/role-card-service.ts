@@ -22,7 +22,7 @@ import { worldbooksSchema, type Worldbook } from "../../domain/worldbook.js";
 import { resolveCredential } from "../../model/credentials.js";
 import { HttpModelAdapter } from "../../model/protocols.js";
 import type { AppStore } from "../../storage/core/app-store.js";
-import type { ChatModelPortFactory } from "../conversation/conversation-service.js";
+import type { ChatModelPortFactory } from "../conversation/turn-model.js";
 import type { RoleTransferHttpService } from "../transfer/role-transfer-service.js";
 import type { CredentialResolver } from "../resources/credential-resolver.js";
 import type { ResolvedModelBinding } from "../resources/model-binding-resolver.js";

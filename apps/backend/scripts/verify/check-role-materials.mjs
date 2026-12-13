@@ -3,7 +3,7 @@ import path from "node:path";
 import { z } from "zod";
 import {
   roleModuleManifestSchema, roleModuleOutfitSchema,
-} from "../../src/application/transfer/role-module-import-format.ts";
+} from "../../src/domain/role-module-format.ts";
 import { readRoleModuleDirectoryForValidation } from "../../src/application/transfer/role-module-import-source.ts";
 
 try {

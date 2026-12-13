@@ -1,8 +1,8 @@
-import { AppError } from "../../domain/errors.js";
-import { parsePortableWorldbook } from "../../domain/portable-worldbook.js";
-import { parseNowadaysStageCardSet } from "../../domain/stage-card.js";
-import { worldbooksSchema } from "../../domain/worldbook.js";
-import { roleModuleManifestSchema } from "./role-module-import-format.js";
+import { AppError } from "./errors.js";
+import { parsePortableWorldbook } from "./portable-worldbook.js";
+import { parseNowadaysStageCardSet } from "./stage-card.js";
+import { worldbooksSchema } from "./worldbook.js";
+import { roleModuleManifestSchema } from "./role-module-format.js";
 
 const MIB = 1024 * 1024;
 interface JsonReader { json(file: string, maxBytes: number): unknown }

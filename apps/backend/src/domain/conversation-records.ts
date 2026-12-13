@@ -53,6 +53,8 @@ export interface ExecutionRecord {
   updatedAt: string;
 }
 
+export type TaskStatus = "active" | "paused" | "completed" | "failed";
+
 export type ExecutionTaskRelation = "initiates" | "continues" | "references";
 
 export interface ExecutionTaskRecord {

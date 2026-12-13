@@ -24,7 +24,7 @@ import {
   readChunkWithIdleTimeout,
   releaseReader,
 } from "./model-proxy-upstream.js";
-import type { PiJobTools } from "./tool-proxy.js";
+import type { LeasedTools, ToolLeaseReader, ToolOperations } from "./engineering-tool-lease.js";
 
 export function piApiFlavor(config: ModelServiceConfig) {
   switch (config.protocol) {
@@ -42,7 +42,7 @@ type Lease = {
   driver?: "sdk" | "cli"; protocol: ModelServiceConfig["protocol"];
   job?: JobIdentity; modelToken?: string; toolToken?: string; timer?: NodeJS.Timeout; successful?: boolean; pending?: number;
   roleId: string; resourceId: string; modelName: string; flavor: Flavor; autonomous: boolean; expiresAt: number;
-  tools?: PiJobTools; onFailure?: (code: string) => void; failed?: boolean; controller: AbortController;
+  tools?: ToolOperations; onFailure?: (code: string) => void; failed?: boolean; controller: AbortController;
 };
 const denied = () => new AppError(403, "PI_LEASE_REVOKED", "工程租约或请求目标无效");
 
@@ -66,7 +66,7 @@ interface EngineeringModelHost {
   recordCall: TokenUsageService["recordCall"];
 }
 
-export class PiModelProxy {
+export class PiModelProxy implements ToolLeaseReader {
   private readonly leases = new Map<string, Lease>();
   private readonly googleTokens: { current: GoogleOAuthTokenCache | undefined } = { current: undefined };
   private readonly streamHeaderTimeoutMs: number;
@@ -83,14 +83,15 @@ export class PiModelProxy {
     this.maxResponseBytes = options.maxResponseBytes ?? DEFAULT_MAX_NON_STREAM_RESPONSE_BYTES;
   }
 
-  issue(roleId: string, binding: Binding, autonomous: boolean, expiresAt: number, tools?: PiJobTools, onFailure?: (code: string) => void) {
+  issue(roleId: string, binding: Binding, autonomous: boolean, expiresAt: number, tools?: LeasedTools, onFailure?: (code: string) => void) {
     const token = randomUUID();
     this.leases.set(token, { roleId, resourceId: binding.resourceId, modelName: binding.modelName,
       flavor: piApiFlavor(binding.config), protocol: binding.config.protocol,
-      autonomous, expiresAt, controller: new AbortController(), ...(tools && { tools }), ...(onFailure && { onFailure }) });
+      autonomous, expiresAt, controller: new AbortController(), ...(onFailure && { onFailure }),
+      ...(tools && { tools: Object.freeze({ taskOpen: tools.taskOpen.bind(tools), handle: tools.handle.bind(tools) }) }) });
     return token;
   }
-  issueJob(roleId: string, binding: Binding & { driver: "sdk" | "cli" }, autonomous: boolean, expiresAt: number, tools: PiJobTools | undefined,
+  issueJob(roleId: string, binding: Binding & { driver: "sdk" | "cli" }, autonomous: boolean, expiresAt: number, tools: LeasedTools | undefined,
     onFailure: ((code: string) => void) | undefined, job: JobIdentity) {
     if ((binding.executorId && binding.executorId !== job.executorId) || !job.jobId || !job.taskId ||
         !job.executorId || !Number.isFinite(expiresAt)) throw denied();
@@ -116,7 +117,10 @@ export class PiModelProxy {
     if (state.toolToken) this.leases.delete(state.toolToken);
     state.controller.abort();
   }
-  resolveTool(request: IncomingMessage) { return this.resolve(request, "authorization", "tool"); }
+  resolveTool(request: IncomingMessage): ReturnType<ToolLeaseReader["resolveTool"]> {
+    const { lease } = this.resolve(request, "authorization", "tool");
+    return { tools: lease.tools, signal: lease.controller.signal };
+  }
   private checkParent(lease: Lease) {
     if (!lease.job) return;
     try {
@@ -125,7 +129,7 @@ export class PiModelProxy {
     this.revoke(lease.modelToken!);
     throw denied();
   }
-  resolve(request: IncomingMessage, header: "authorization" | "x-api-key" | "x-goog-api-key" = "authorization", scope: "model" | "tool" = "model") {
+  private resolve(request: IncomingMessage, header: "authorization" | "x-api-key" | "x-goog-api-key" = "authorization", scope: "model" | "tool" = "model") {
     for (const alternative of ["authorization", "x-api-key", "x-goog-api-key"]) {
       if (alternative !== header && request.headers[alternative] !== undefined) throw denied();
     }
