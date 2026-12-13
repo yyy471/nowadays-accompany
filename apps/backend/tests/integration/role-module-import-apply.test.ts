@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import sharp from "sharp";
 import fs from "node:fs";
 import path from "node:path";
@@ -321,6 +322,16 @@ test("从根、服装集合、单套或单套清单进入，按同一份声明�
       assert.equal(defaults, from === source || from === path.join(source, "manifest.json") ? "everyday" : undefined);
       assert.equal(result.wardrobe, undefined);
       if (entry !== "outfits") continue;
+      const detail = await transfer.previewModuleItem({
+        source: from, entry, roleId: role.roleId, module: "outfits", id: "everyday", picture: 0,
+      });
+      assert.ok("hasReference" in detail && detail.hasReference);
+      assert.equal(detail.prompt, "针织外套");
+      assert.equal(detail.sections[0]?.motion, performance.motion);
+      assert.equal(detail.sections[0]?.content, performance.voice);
+      await assert.rejects(transfer.previewModuleItem({
+        source: from, entry, roleId: role.roleId, module: "outfits", id: "everyday", picture: 100,
+      }), { code: "ROLE_MODULE_IMPORT_INVALID_SELECTION" });
       const { roleId } = app.services.roles.createRole({ displayName: "局部导入", definition: { text: "试衣" } });
       const plan = await transfer.previewModuleImport({
         source: from, entry, roleId, target: { kind: "existing", roleId }, selection: [{ module: "outfits", id: "everyday" }],
@@ -379,6 +390,9 @@ test("目录和独立文件区分参考音频、未声明经历与未知 JSON，
     const scanned = await inspect(from);
     assert.equal(scanned.kind, "modules");
     assert.deepEqual(scanned.modules.map(m => m.key), ["voice"]);
+    const sample = await transfer.previewModuleItem({ source: from, entry: "status", module: "voice", id: "voice" });
+    assert.ok("audio" in sample && sample.audio.type === "audio/wav");
+    assert.deepEqual(Buffer.from(sample.audio.data, "base64"), fs.readFileSync(file));
     const preview = await transfer.previewModuleImport({
       entry: "status", target: { kind: "new" }, source: from, selection: [{ module: "voice", id: "voice" }],
       options: { createDefinition: { displayName: "试听", profile: "试音" } },
@@ -548,6 +562,12 @@ test("导入的记忆和日记能全文检索，现场和手机历史可读且�
     source, entry: "create", target: { kind: "new" }, selection,
     options: { createDefinition: { displayName: "温室角色", profile: "负责照料植物。" } },
   });
+  for (const module of ["memory", "conversations", "diaries"] as const) {
+    const detail = await transfer.previewModuleItem({ source, entry: "create", module, id: module });
+    assert.ok("total" in detail && detail.total === records[module].length);
+    assert.ok(detail.sections.length <= 3);
+    assert.ok(!("id" in detail.sections[0]!));
+  }
   assert.ok(preview.previewId);
   const { roleId } = await transfer.confirmModuleImport(preview.previewId);
   const memory = app.services.memory;
@@ -564,4 +584,164 @@ test("导入的记忆和日记能全文检索，现场和手机历史可读且�
   app.roleAccess.withStore(roleId, storage => {
     assert.deepEqual(new ConversationStore(storage.business.db, roleId).listPendingWindows(), []);
   });
+});
+
+test("批次按角色和来源恢复，改名与重启不重复写入已提交的套装", async t => {
+  const results = process.env.P1_REVIEW_TMP_ROOT ?? path.resolve(backend, "../../test-results/backend-acceptance");
+  fs.mkdirSync(results, { recursive: true });
+  const root = fs.mkdtempSync(path.join(results, "resume-"));
+  const config = parseBackendConfig(["--app-root", path.join(root, "install"), "--port", "0"]);
+  let app = createBackendApp(config, { disableMemoryRuntime: true, disablePresetAssistant: true });
+  t.after(async () => { await app.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const { roleId } = app.services.roles.createRole({ displayName: "目标", definition: { text: "试衣" } });
+  const other = app.services.roles.createRole({ displayName: "另一个", definition: { text: "试衣" } });
+  const source = path.join(root, "来源");
+  const image = path.join(backend, "examples/role-materials/nowadays-files/outfits/everyday/home.webp");
+  for (const name of ["a", "b"]) {
+    fs.mkdirSync(path.join(source, "standees", name), { recursive: true });
+    fs.copyFileSync(image, path.join(source, "standees", name, "home.webp"));
+  }
+  const input = { source, roleId, entry: "outfits" as const };
+  const initial = await app.services.roleTransfer.inspectModuleImport(input);
+  assert.ok(initial.kind === "modules" && initial.wardrobe);
+  const items = initial.wardrobe.entries.map(row => ({ id: row.id, choice: {
+    mergeIds: [], name: "改名" + row.name, homeKey: row.home!.key,
+  } }));
+  const batchId = await app.services.roleTransfer.updateOutfitBatch({ ...input, items });
+  assert.ok(batchId);
+  const preflight = (index: number, target = roleId) => app.services.roleTransfer.previewModuleImport({
+    ...input, roleId: target, target: { kind: "existing", roleId: target },
+    selection: [{ module: "outfits", id: items[index]!.id }], options: { wardrobe: items[index]!.choice, batchId },
+  });
+  await assert.rejects(preflight(0, other.roleId), { code: "ROLE_OUTFIT_BATCH_CHANGED" });
+  const first = await preflight(0);
+  assert.ok(first.previewId);
+  await app.services.roleTransfer.confirmModuleImport(first.previewId);
+  // 模拟已提交但桌面没有收到确认答复，同时有上次退出时没有清完的暂存文件。
+  const abandoned = path.join(config.dataRoot, ".material-stage-" + randomUUID());
+  fs.mkdirSync(abandoned);
+  fs.writeFileSync(path.join(abandoned, randomUUID()), "partial");
+  await app.close();
+  app = createBackendApp(config, { disableMemoryRuntime: true, disablePresetAssistant: true });
+  assert.ok(!fs.existsSync(abandoned));
+  const api = app.services.roleTransfer;
+  assert.equal((await api.confirmModuleImport(first.previewId)).roleId, roleId);
+  const resumed = await api.inspectModuleImport(input);
+  assert.ok(resumed.kind === "modules" && resumed.batch);
+  assert.deepEqual(resumed.batch.items.map(row => row.done), [true, false]);
+  assert.equal(resumed.batch.items[0]!.choice.name, "改名a");
+  await assert.rejects(preflight(0), { code: "ROLE_OUTFIT_BATCH_CHANGED" });
+  const second = await preflight(1);
+  await api.confirmModuleImport(second.previewId!);
+  assert.deepEqual(app.services.appearance.list(roleId).items.map(row => row.name).sort(), ["改名a", "改名b"]);
+  assert.equal(app.services.appearance.list(other.roleId).items.length, 0);
+  await api.updateOutfitBatch({ source, roleId, previous: batchId });
+  const closed = await api.inspectModuleImport(input);
+  assert.ok(closed.kind === "modules" && !closed.batch);
+});
+
+test("排队与分块暂存均可停止，空间不足或改源时拒绝写入，原凭据能安全重试", async t => {
+  const { root, app, transfer } = setup(t);
+  const { roleId } = app.services.roles.createRole({ displayName: "目标", definition: { text: "试衣" } });
+  const source = path.join(root, "单套");
+  fs.cpSync(path.join(backend, "examples/role-materials/nowadays-files/outfits/everyday"), source, { recursive: true });
+  const file = path.join(source, "home.webp");
+  fs.truncateSync(file, 3 * 1024 * 1024);
+  const input = { source, roleId, entry: "outfits" as const };
+  const initial = await transfer.inspectModuleImport(input);
+  assert.equal(initial.kind, "modules");
+  const selection = [{ module: "outfits" as const, id: initial.modules[0]!.items[0]!.id }];
+  const request = { ...input, target: { kind: "existing" as const, roleId }, selection };
+  const queuedId = randomUUID();
+  const queued = transfer.previewModuleImport(request, queuedId);
+  assert.equal(transfer.importProgress(queuedId, true)?.phase, "queued");
+  await assert.rejects(queued, { code: "ROLE_MODULE_IMPORT_CANCELLED" });
+  assert.equal(transfer.importProgress(queuedId), null);
+  const preview = await transfer.previewModuleImport(request);
+  assert.equal(preview.totalBytes, 3 * 1024 * 1024);
+  const id = preview.previewId!;
+  const checkEmpty = () => {
+    assert.equal(app.services.appearance.list(roleId).items.length, 0);
+    assert.deepEqual(fs.readdirSync(rolePaths(app.config.dataRoot, roleId).appearanceDir), []);
+    assert.ok(!fs.readdirSync(app.config.dataRoot).some(name => name.startsWith(".material-stage-")));
+  };
+  const operation = randomUUID();
+  const confirm = transfer.confirmModuleImport(id, operation);
+  const stopped = assert.rejects(confirm, { code: "ROLE_MODULE_IMPORT_CANCELLED" });
+  const until = Date.now() + 5000;
+  while (transfer.importProgress(operation)?.phase === "queued" && Date.now() < until) {
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  assert.equal(transfer.importProgress(operation, true)?.phase, "staging");
+  await stopped;
+  assert.equal(transfer.importProgress(operation), null);
+  checkEmpty();
+  const checkingId = randomUUID();
+  const checking = transfer.previewModuleImport(request, checkingId);
+  const cancelled = assert.rejects(checking, { code: "ROLE_MODULE_IMPORT_CANCELLED" });
+  const deadline = Date.now() + 5000;
+  while (transfer.importProgress(checkingId)?.phase === "queued" && Date.now() < deadline) {
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  assert.equal(transfer.importProgress(checkingId, true)?.phase, "checking");
+  await cancelled;
+  checkEmpty();
+  const disk = t.mock.method(fs, "statfsSync", () => ({ bavail: 0n, bsize: 1n }));
+  try { await assert.rejects(transfer.confirmModuleImport(id), { code: "ROLE_MODULE_IMPORT_NO_SPACE" }); }
+  finally { disk.mock.restore(); }
+  checkEmpty();
+  const edit = (byte: number) => {
+    const fd = fs.openSync(file, "r+");
+    try { fs.writeSync(fd, Buffer.from([byte]), 0, 1, fs.statSync(file).size - 1); } finally { fs.closeSync(fd); }
+  };
+  edit(1);
+  await assert.rejects(transfer.confirmModuleImport(id), { code: "ROLE_MODULE_IMPORT_PREFLIGHT_STALE" });
+  checkEmpty();
+  edit(0);
+  await transfer.confirmModuleImport(id);
+  await transfer.confirmModuleImport(id);
+  assert.equal(app.services.appearance.list(roleId).items.length, 1);
+  const media = rolePaths(app.config.dataRoot, roleId).appearanceDir;
+  const files = fs.readdirSync(media);
+  assert.equal(files.length, 1);
+  assert.ok(fs.readFileSync(path.join(media, files[0]!)).equals(fs.readFileSync(file)), "大图跨块写入后字节完全一致");
+});
+
+test("导出预览说明衣柜回退，重导入仅含实际写出的当前服装", async t => {
+  const { root, app, transfer } = setup(t);
+  const { roleId } = app.services.roles.createRole({ displayName: "目标", definition: { text: "试衣" } });
+  const source = path.join(root, "衣柜");
+  const image = path.join(backend, "examples/role-materials/nowadays-files/outfits/everyday/home.webp");
+  for (const file of ["standees/完整/home.webp", "expressions/仅差分/smile.webp"]) {
+    fs.mkdirSync(path.dirname(path.join(source, file)), { recursive: true });
+    fs.copyFileSync(image, path.join(source, file));
+  }
+  const input = { source, roleId, entry: "outfits" as const };
+  const initial = await transfer.inspectModuleImport(input);
+  assert.equal(initial.kind, "modules");
+  const choices = initial.modules[0]!.items;
+  const preview = await transfer.previewModuleImport({
+    ...input, target: { kind: "existing", roleId },
+    selection: choices.map(row => ({ module: "outfits", id: row.id })),
+    options: { outfitBindId: choices.find(row => row.label === "完整")!.id },
+  });
+  await transfer.confirmModuleImport(preview.previewId!);
+  const exported = await transfer.previewModuleExport(roleId, ["outfits"]);
+  const notice = exported.notices?.join(" ");
+  assert.match(notice!, /共 2 套，本次导出 1 套/);
+  assert.match(notice!, /当前穿着的「完整」/);
+  assert.match(notice!, /仅差分.*缺少主页立绘/);
+  const dest = path.join(root, "exports");
+  fs.mkdirSync(dest);
+  const { directory } = await transfer.confirmModuleExport(roleId, exported.previewId, dest);
+  const result = await transfer.inspectModuleImport({ source: directory, entry: "status" });
+  assert.equal(result.kind, "modules");
+  assert.deepEqual(result.modules[0]?.items.map(item => item.label), ["完整"]);
+  const restored = await transfer.previewModuleImport({
+    source: directory, entry: "create", target: { kind: "new" },
+    selection: [{ module: "outfits", id: result.modules[0]!.items[0]!.id }],
+    options: { createDefinition: { displayName: "试衣", profile: "还原服饰" } },
+  });
+  const next = await transfer.confirmModuleImport(restored.previewId!);
+  assert.deepEqual(app.services.appearance.list(next.roleId).items.map(row => row.name), ["完整"]);
 });

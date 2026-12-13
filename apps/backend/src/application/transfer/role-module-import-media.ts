@@ -17,7 +17,7 @@ import type { RoleModuleImportMaterial } from "./role-module-import-source.js";
 const MIB = 1024 * 1024;
 
 export type ImportPicture = { info: InspectedImage; displayName: string; fileName: string; performance?: SpritePerformance;
-  load: () => Buffer };
+  load?: () => Buffer; local?: import("./role-outfit-staging.js").CheckedFile; staged?: string };
 export type ImportVoice = { data: Buffer; fileName: string; extension: string; mediaType: string };
 export interface ImportOutfit {
   id: string;
@@ -97,11 +97,15 @@ function writeMaterial(file: string, data: Buffer, journal: ImportJournal): void
 }
 
 export function writePicture(storage: RoleStorage, picture: ImportPicture, usage: "home" | "sprite", now: string, journal: ImportJournal): NewAssetInput {
-  const assetId = randomUUID();
+  const assetId = picture.staged ? path.basename(picture.staged) : randomUUID();
   const file = assetId + picture.info.extension;
   const relativePath = "appearance/" + file;
   fs.mkdirSync(storage.paths.appearanceDir, { recursive: true });
-  writeMaterial(path.join(storage.paths.appearanceDir, file), picture.load(), journal);
+  const destination = path.join(storage.paths.appearanceDir, file);
+  if (picture.staged) {
+    fs.renameSync(picture.staged, destination);
+  } else if (picture.load) writeMaterial(destination, picture.load(), journal);
+  else invalidMedia("服饰图片尚未完成预检", picture.fileName);
   return {
     assetId, usage, fileName: picture.fileName, displayName: picture.displayName,
     ...(picture.performance && { performance: picture.performance }),
@@ -127,7 +131,9 @@ export function writeOutfit(storage: RoleStorage, roleId: string, outfit: Import
   const created = store.createOutfitWithAssets({ name, description: outfit.description, assets, now });
   if (outfit.prompt) new SceneImageSettingsStore(db, roleId).setOutfitPrompt(created.outfitId, outfit.prompt, now);
   if (outfit.reference) {
-    saveSceneReference(storage, roleId, created.outfitId, { fileName: outfit.reference.fileName, data: outfit.reference.load() }, outfit.reference.info,
+    const data = outfit.reference.staged ? fs.readFileSync(outfit.reference.staged) : outfit.reference.load?.();
+    if (!data) invalidMedia("服饰参考图尚未完成预检", outfit.reference.fileName);
+    saveSceneReference(storage, roleId, created.outfitId, { fileName: outfit.reference.fileName, data }, outfit.reference.info,
       { onCreate: file => journal.track(file) });
   }
   return created.outfitId;

@@ -208,7 +208,7 @@ export function ListDetailSample() {
   const visible = records.filter(record => record.title.includes(search.trim()));
 
   return <>
-    <ListDetailLayout className="lab-paper lab-fixed-pane" listTitle="索引清单"
+    <ListDetailLayout className="lab-paper lab-fixed-pane" listTitle="索引清单" listKey={search}
       listTools={<SearchInput label="搜索条目" clear={{ label: '清除搜索', onClear: () => setSearch('') }} value={search} onChange={event => setSearch(event.target.value)} placeholder="搜索条目编号" />}
       list={openDetail => visible.length ? <ul className="lab-records">
         {visible.map(record => <li key={record.id}><Button variant={selected?.id === record.id ? 'primary' : 'ghost'}

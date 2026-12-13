@@ -401,6 +401,19 @@
   object-fit: contain;
 }
 
+@media (max-height: 620px) {
+  .role-import-reader .role-material-preview { gap: var(--nd-semantic-space-field-hint); }
+  .role-import-reader .role-material-preview img { max-block-size: 28dvh; }
+  .role-import-reader .role-outfit-art:has(img) {
+    display: grid;
+    align-items: start;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    column-gap: var(--nd-semantic-space-icon-label);
+  }
+  .role-import-reader .role-material-preview img { grid-column: 1; grid-row: 1 / span 4; }
+  .role-import-reader .role-outfit-art:has(img) > :not(img) { grid-column: 2; }
+}
+
 .role-import-modules label { gap: var(--nd-semantic-space-icon-label); }
 .role-import-files { margin: 0; padding: 0; }
 .role-import-files li { justify-content: space-between; }
@@ -463,13 +476,29 @@
 
 .role-import-with-reader .role-transfer-body {
   display: grid;
-  grid-template-columns: minmax(212px, 31%) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
-  padding-block: var(--nd-semantic-space-icon-label);
+  padding-block: 0;
   overflow: hidden;
 }
 
-.role-import-with-reader .role-transfer-body > :is(.role-import-choices, .role-transfer-section),
+.role-material-layout {
+  --ui-layout-inset: var(--nd-semantic-space-icon-label);
+}
+
+.role-import-item > small {
+  grid-column: 2;
+  overflow-wrap: anywhere;
+  color: var(--nd-semantic-color-text-muted);
+}
+
+.role-import-item > small.role-transfer-error { color: var(--bad); }
+
+.role-import-choices fieldset > small {
+  font-size: var(--nd-semantic-type-caption-size);
+  line-height: var(--nd-semantic-type-caption-line);
+}
+
 .role-import-reader .stage-preview-scroll {
   min-height: 0;
   overflow-y: auto;
@@ -493,8 +522,7 @@
   grid-template-rows: minmax(0, 1fr);
   min-width: 0;
   min-height: 0;
-  padding-inline-start: var(--nd-semantic-space-panel-inset);
-  border-inline-start: 1px solid var(--nd-semantic-color-line-decorative);
+  block-size: 100%;
   container-type: inline-size;
   overflow: auto;
   overflow-wrap: anywhere;
@@ -566,24 +594,10 @@
   .role-import-reader .stage-card-preview { gap: var(--nd-semantic-space-icon-label); }
 }
 
-@media (max-width: 820px) {
-  .role-import-reader { padding-inline-start: var(--nd-semantic-space-field-group); }
-  .role-import-with-reader .role-transfer-body { gap: var(--nd-semantic-space-icon-label); }
-  .role-import-with-reader .stage-preview-scroll { padding-block-start: var(--nd-semantic-space-icon-label); }
-}
-
-@media (max-width: 650px) {
-  .role-import-with-reader .role-transfer-body {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto auto;
-    overflow-y: auto;
-  }
+@media (max-width: 760px) {
+  .role-import-with-reader .role-transfer-body { padding-inline: var(--nd-primitive-space-8); }
   .role-import-with-reader .role-import-source-bar { flex-wrap: wrap; }
-  .role-import-reader {
-    height: max(300px, 55dvh);
-    padding-inline-start: 0;
-    border: 0;
-  }
+  .role-import-with-reader .stage-preview-scroll { padding-block-start: var(--nd-semantic-space-icon-label); }
 }
 
 .role-card-preview-head {

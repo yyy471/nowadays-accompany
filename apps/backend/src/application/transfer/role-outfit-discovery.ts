@@ -179,7 +179,7 @@ export function wardrobeMaterials(root: string, scan: AppearanceScanResult, path
   function picture(file: AppearanceFile): LocalPicture {
     const relative = paths.get(file.key!);
     if (!relative) invalid("图片来源已变化，请重新选择");
-    return { relative, name: path.parse(file.name).name.trim() || "立绘" };
+    return { relative, name: path.parse(file.name).name.trim() || "立绘", size: file.size };
   }
   return entries.filter(entry => !selected || selected.includes(entry.id)).map(entry => {
     const home = choice?.homeKey ? entry.homeCandidates.find(f => f.key === choice.homeKey) : entry.home;

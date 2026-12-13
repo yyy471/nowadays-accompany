@@ -50,9 +50,21 @@ const inspectModuleImportBodySchema = z.strictObject({ ...importSourceFields, fo
 const materialId = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/);
 const previewModuleCardBodySchema = z.strictObject({ source: importSourceFields.source, id: materialId, forStageAppend: z.boolean().optional() });
 const previewModuleItemBodySchema = z.strictObject({
-  ...importSourceFields, module: z.enum(["worldbooks", "presets", "outfits"]), id: materialId, homeKey: materialId.optional(),
+  ...importSourceFields, module: z.enum(["worldbooks", "presets", "outfits", "voice", "memory", "diaries", "conversations"]),
+  id: materialId, homeKey: materialId.optional(), mergeIds: z.array(materialId).optional(),
+  picture: z.union([z.number().int().nonnegative(), z.literal("reference")]).optional(),
+});
+const wardrobeChoice = z.strictObject({
+  name: z.string().trim().min(1).max(100),
+  mergeIds: z.array(materialId),
+  homeKey: materialId.optional(),
+});
+const batchSchema = z.strictObject({
+  roleId: z.string().uuid(), source: importSourceFields.source, previous: z.string().uuid().optional(),
+  items: z.array(z.strictObject({ id: materialId, choice: wardrobeChoice })).min(1).optional(),
 });
 const previewModuleImportBodySchema = z.strictObject({
+  operationId: z.string().uuid().optional(),
   ...importSourceFields,
   target: z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("new") }),
@@ -72,14 +84,12 @@ const previewModuleImportBodySchema = z.strictObject({
     bookConflicts: z.record(materialId, z.enum(["replace", "rename", "skip"])).optional(),
     presetBindId: materialId.optional(),
     outfitBindId: materialId.optional(),
-    wardrobe: z.strictObject({
-      name: z.string().trim().min(1).max(100),
-      mergeIds: z.array(materialId),
-      homeKey: materialId.optional(),
-    }).optional(),
+    wardrobe: wardrobeChoice.optional(),
+    batchId: z.string().uuid().optional(),
   }).optional(),
 });
-const confirmModuleImportBodySchema = z.strictObject({ previewId: z.string().uuid() });
+const confirmModuleImportBodySchema = z.strictObject({ previewId: z.string().uuid(), operationId: z.string().uuid().optional() });
+const importProgressSchema = z.strictObject({ operationId: z.string().uuid(), cancel: z.boolean().optional() });
 
 /**
  * 角色工作空间笔记浏览与单角色迁移接口（409 UX-05）。
@@ -187,10 +197,28 @@ export function registerRoleTransferWorkspaceRoutes(
 
   router.add(
     "POST",
+    "/v1/role-module-imports/outfit-batch",
+    async ({ request }): Promise<JsonResponse> => {
+      const input = parseBody(batchSchema, await readJsonBody(request));
+      return { status: 200, body: { batchId: await services.roleTransfer.updateOutfitBatch(input) } };
+    },
+  );
+
+  router.add(
+    "POST",
+    "/v1/role-module-imports/progress",
+    async ({ request }): Promise<JsonResponse> => {
+      const { operationId, cancel } = parseBody(importProgressSchema, await readJsonBody(request));
+      return { status: 200, body: { progress: services.roleTransfer.importProgress(operationId, cancel) } };
+    },
+  );
+
+  router.add(
+    "POST",
     "/v1/role-module-imports/preflight",
     async ({ request }): Promise<JsonResponse> => {
-      const body = parseBody(previewModuleImportBodySchema, await readJsonBody(request));
-      return { status: 200, body: { preview: await services.roleTransfer.previewModuleImport(body) } };
+      const { operationId, ...body } = parseBody(previewModuleImportBodySchema, await readJsonBody(request));
+      return { status: 200, body: { preview: await services.roleTransfer.previewModuleImport(body, operationId) } };
     },
   );
 
@@ -199,7 +227,7 @@ export function registerRoleTransferWorkspaceRoutes(
     "/v1/role-module-imports/confirm",
     async ({ request }): Promise<JsonResponse> => {
       const body = parseBody(confirmModuleImportBodySchema, await readJsonBody(request));
-      return { status: 200, body: { result: await services.roleTransfer.confirmModuleImport(body.previewId) } };
+      return { status: 200, body: { result: await services.roleTransfer.confirmModuleImport(body.previewId, body.operationId) } };
     },
   );
 

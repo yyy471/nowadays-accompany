@@ -1,3 +1,6 @@
+import { ImportOperation } from "./role-import-progress.js";
+import { OutfitBatches, type BatchRequest } from "./role-outfit-batch.js";
+import { checkImportSpace, stageOutfits } from "./role-outfit-staging.js";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { AppError } from "../../domain/errors.js";
@@ -10,7 +13,7 @@ import { RoleModuleImportApply } from "./role-module-import-apply.js";
 import { prepareImport, type CardImportPolicy, type RoleModuleImportOptions, type RoleModuleImportTarget } from "./import-handlers.js";
 import { confirmedImport, hasImportCommit } from "./role-module-import-journal.js";
 
-import { checkSelectedOutfits, type CheckedOutfits } from "./role-outfit-files.js";
+import { checkSelectedOutfits, outfitSummary, type CheckedOutfits } from "./role-outfit-files.js";
 
 const PREVIEW_TTL_MS = 10 * 60_000;
 const MAX_PREVIEWS = 128;
@@ -75,10 +78,25 @@ function assertOptions(materials: RoleModuleImportMaterial[], target: RoleModule
 
 export class RoleModuleImporter {
   private readonly applier: RoleModuleImportApply;
+  private readonly batches: OutfitBatches;
   private readonly pending = new Map<string, PendingPreview>();
 
   constructor(private readonly deps: RoleTransferHttpServiceDeps) {
     this.applier = new RoleModuleImportApply(deps);
+    this.batches = new OutfitBatches(deps);
+  }
+
+  async updateBatch(input: BatchRequest) {
+    const scope = { entry: "outfits" as const, roleId: input.roleId, source: input.source };
+    this.validateEntry(scope);
+    if (input.items) {
+      const catalog = await this.read(scope);
+      const keys = new Set(catalog.kind === "modules" && catalog.wardrobe ? catalog.wardrobe.entries.map(row => row.id) : []);
+      if (!input.items.every(row => [row.id, ...row.choice.mergeIds].every(id => keys.has(id)))) {
+        throw invalidSelection("服饰来源已变化，请重新读取目录");
+      }
+    }
+    return this.batches.update(input);
   }
 
   /** 旧整卡 HTTP 入口的停机租约由路由持有。这里仅适配原参数，避免再次排队获取同一租约。 */
@@ -141,7 +159,7 @@ export class RoleModuleImporter {
     const hasLooseCard = source.loose && source.materials.some(item => item.module === "card");
     const modules = ROLE_EXPORT_MODULES.flatMap(({ key, label, defaultSelected }) => {
       const items = source.materials.filter(item => item.module === key)
-        .map(({ id, label: itemLabel, cardPreview, parentCardId, sourceError, needsConfirmation }) => ({
+        .map(({ id, label: itemLabel, cardPreview, parentCardId, sourceError, needsConfirmation, localOutfit }) => ({
           id, label: EXPERIENCE_MODULES.has(key) ? label : itemLabel,
           defaultSelected: defaultSelected && !sourceError && !needsConfirmation &&
             !(multipleCards && (key === "card" || parentCardId)) &&
@@ -150,6 +168,7 @@ export class RoleModuleImporter {
             createDefinition: cardPreview ? createDefinition(cardPreview.stageCardSet) : source.createDefinition,
           }),
           ...(parentCardId && { parentCardId }),
+          ...(localOutfit && outfitSummary(localOutfit)),
           ...(sourceError && { issue: sourceError.message }),
         }));
       if (!items.length) return [];
@@ -158,28 +177,32 @@ export class RoleModuleImporter {
     });
     return {
       kind: "modules" as const, modules,
-      ...(source.wardrobe && { wardrobe: source.wardrobe }),
+      ...(source.wardrobe && input.roleId && { wardrobe: source.wardrobe, batch: this.batches.resume(input.roleId, input.source) }),
       // 单卡在识别时已完成解析，直接供导入页浏览。多卡目录只在选中后读取对应的阶段。
       ...(source.createDefinition && !multipleCards && (input.entry === "create" || input.entry === "status") &&
         { createDefinition: source.createDefinition, stageCardSet: source.stageCardSet }),
     };
   }
 
-  async itemPreview(input: InspectInput & { module: "worldbooks" | "presets" | "outfits"; id: string; homeKey?: string | undefined }) {
+  async itemPreview(input: InspectInput & {
+    module: Exclude<RoleExportModuleKey, "card">; id: string; homeKey?: string | undefined;
+    mergeIds?: string[] | undefined; picture?: number | "reference" | undefined;
+  }) {
     this.validateEntry(input);
     if (isModuleSpecificEntry(input.entry) && input.entry !== input.module) throw invalidSelection("请预览当前入口支持的材料");
     const source = await this.read(input, [{ module: input.module, id: input.id }],
-      input.entry === "outfits" && input.homeKey ? { homeKey: input.homeKey, mergeIds: [] } : undefined);
+      input.entry === "outfits" && (input.homeKey || input.mergeIds) ? { homeKey: input.homeKey, mergeIds: input.mergeIds ?? [] } : undefined);
     const item = source.kind === "modules" && source.materials.find(row => row.module === input.module && row.id === input.id);
     if (!item) throw invalidSelection("选中的材料不存在");
-    return previewMaterial(item);
+    return previewMaterial(item, input.picture);
   }
 
   cardPreview(source: string, id: string, forStageAppend?: boolean) {
     return previewRoleModuleCard(this.deps.config, source, id, this.deps.maxPackageBytes, forStageAppend);
   }
 
-  async preflight(input: PreviewInput) {
+  async preflight(input: PreviewInput, task = new ImportOperation()) {
+    task.check();
     if (input.entry === "card") throw invalidSelection("请从角色卡窗口预览材料");
     if (input.draftBookIndex !== undefined && input.entry !== "worldbooks") {
       throw invalidSelection("仅世界书入口可预检编辑中的世界书草稿");
@@ -189,6 +212,7 @@ export class RoleModuleImporter {
       throw invalidSelection("已有角色的经历请通过完整迁移的时间线预检导入");
     }
     const wardrobe = input.options?.wardrobe;
+    if (input.options?.batchId && !wardrobe) throw invalidSelection("仅衣柜逐套导入可续传批次");
     if (wardrobe && (input.entry !== "outfits" || input.selection.length !== 1 || input.selection[0]?.module !== "outfits")) {
       throw invalidSelection("归并仅适用于当前衣柜的一套服饰");
     }
@@ -199,7 +223,15 @@ export class RoleModuleImporter {
     const options = input.options ?? {};
     assertOptions(materials, input.target, options);
     if (wardrobe && !materials[0]?.localOutfit?.legacy) throw invalidSelection("只有旧素材目录支持归并");
-    const outfits = await checkSelectedOutfits(materials);
+    if (wardrobe && input.roleId && options.batchId) {
+      this.batches.bind(input.roleId, input.source, options.batchId, materials[0]!.id, wardrobe);
+    }
+    const outfits = await checkSelectedOutfits(materials, task);
+    let totalBytes = 0;
+    for (const { value } of outfits.values()) {
+      for (const image of [value.home, ...value.sprites, value.reference]) totalBytes += image?.local?.size ?? 0;
+    }
+    checkImportSpace(this.deps.config.dataRoot, totalBytes);
     const { revision, bookConflicts, bookActions, ...preview } = await this.applier.preview(
       materials, input.target, options, input.draftBookIndex,
     );
@@ -207,6 +239,7 @@ export class RoleModuleImporter {
     const protectedRoleId = input.target.kind === "existing" && materials.some(item => item.module === "card")
       ? input.target.roleId : undefined;
     const unresolved = bookConflicts.length > 0;
+    task.check();
     let previewId: string | null = null;
     if (!unresolved && !targetPreview.requiresDefinition && input.draftBookIndex === undefined) {
       const now = Date.now();
@@ -222,7 +255,7 @@ export class RoleModuleImporter {
       });
     }
     return {
-      ...targetPreview, bookConflicts, bookActions, previewId, target: input.target,
+      ...targetPreview, bookConflicts, bookActions, previewId, target: input.target, ...(totalBytes > 0 && { totalBytes }),
       ...(input.entry === "worldbooks" && !unresolved && { draftBookEdits, draftBookDisabledRules }),
       ...(source.stageCardSet && materials.some(item => item.module === "card") && { stageCardSet: source.stageCardSet }),
       ...(protectedRoleId && { requiresStopped: true, targetActivityState: this.deps.activity.view(protectedRoleId).state }),
@@ -230,7 +263,8 @@ export class RoleModuleImporter {
   }
 
   /** 由角色迁移服务的实例队列串行调用，成功后同一预检只能返回原来的结果。 */
-  async confirm(previewId: string, dispatch?: () => void) {
+  async confirm(previewId: string, dispatch?: () => void, task = new ImportOperation()) {
+    task.check();
     const fromPublication = dispatch !== undefined;
     const saved = this.pending.get(previewId);
     if (!saved && !fromPublication) {
@@ -248,13 +282,17 @@ export class RoleModuleImporter {
     const source = await this.read(saved.input, saved.input.selection, saved.input.options?.wardrobe).catch(() => { throw stale(); });
     if (source.kind !== "modules" || source.digest !== saved.digest) throw stale();
     const materials = pickMaterials(source.materials, saved.input.selection);
-    await checkSelectedOutfits(materials, saved.outfits).catch(() => { throw stale(); });
+    await checkSelectedOutfits(materials, task, saved.outfits).catch(() => { throw stale(); });
     const { target, options } = saved.input;
     const plan = await prepareImport(materials, target, options ?? {});
     const apply = () => {
+      task.update({ phase: "committing", done: 0, total: 0 });
       dispatch?.();
       if (saved.expires <= Date.now() || saved.input.publication && saved.input.publication().digest !== saved.digest)
         throw stale();
+      if (target.kind === "existing" && options?.batchId && options.wardrobe) {
+        this.batches.bind(target.roleId, saved.input.source, options.batchId, materials[0]!.id, options.wardrobe, previewId);
+      }
       const { roleId, created } = this.applier.apply(plan, target, options ?? {}, {
         kind: fromPublication ? "publication" : "modules", previewId, expires: saved.expires,
         revision: saved.revision, preserveProfile: fromPublication && saved.input.preserveProfile,
@@ -264,12 +302,13 @@ export class RoleModuleImporter {
     // 更新已有角色定义沿用 DL-148 的停机写入租约，单独追加书或预设仍可热生效。
     const protectedId = target.kind === "existing" && materials.some(item => item.module === "card") ? target.roleId : undefined;
     dispatch?.();
-    const pause = protectedId && fromPublication ? await this.deps.activity.pauseForWrite(protectedId) : undefined;
+    const cleanup = await stageOutfits(this.deps.config.dataRoot, plan.outfits, task);
     try {
-      saved.result = protectedId ? await this.deps.activity.guardRole(protectedId, apply) : await apply();
-      return saved.result;
-    } finally {
-      pause?.finish();
-    }
+      const pause = protectedId && fromPublication ? await this.deps.activity.pauseForWrite(protectedId) : undefined;
+      try {
+        saved.result = protectedId ? await this.deps.activity.guardRole(protectedId, apply) : await apply();
+        return saved.result;
+      } finally { pause?.finish(); }
+    } finally { cleanup(); }
   }
 }

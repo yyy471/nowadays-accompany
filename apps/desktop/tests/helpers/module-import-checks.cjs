@@ -136,6 +136,60 @@ async function verifyModuleImports(ev, { directoryChoices, window }) {
   await click(button('取消', dialog));
   await until(() => ev(`!${element(dialog)}`), '取消混合导入');
   const sampleRoot = path.dirname(process.env.MODULE_EXPORT_DESTINATION);
+  directoryChoices.push(path.join(sampleRoot, '八模块'));
+  await choose('导入角色', '.config-status-page');
+  await until(() => ev(`document.querySelectorAll('${dialog} fieldset').length===8`), '八个模块按组预览');
+  const countChecked = () => ev(`document.querySelectorAll('${dialog} fieldset input:checked').length`);
+  assert.equal(await countChecked(), 4);
+  for (const [label, excerpt] of [['记忆', '记得那条船'], ['日记', '傍晚的日记'], ['对话记录', '晚饭见'], ['reference.wav', '参考音频']]) {
+    await click(button(label, dialog + ' .role-import-item'));
+    await until(() => ev(`document.querySelector('${dialog} .role-import-reader')?.innerText.includes('${excerpt}')`), '阅读' + label);
+    if (label !== 'reference.wav') {
+      assert.ok(await ev(`document.querySelector('${dialog} .role-import-reader').innerText.includes('2026-12-01')`));
+    } else {
+      await until(() => ev(`document.querySelector('${dialog} .role-import-reader').innerText.includes('WAV 2.0 秒')`), '语音格式和时长');
+      await click(button('试听参考音频', dialog));
+      await click(button('暂停试听', dialog));
+      await until(() => ev(`!!${button('试听参考音频', dialog)}`), '暂停后可继续试听');
+    }
+    assert.equal(await countChecked(), 4);
+  }
+  await click(element(dialog + ' input[aria-label="导入记忆"]'));
+  await click(element(dialog + ' input[aria-label="导入reference.wav"]'));
+  const changeTarget = element(dialog + ' .role-import-choices select');
+  await ev(setValue(changeTarget, roleId));
+  await until(async () => (await countChecked()) === 3, '切换到已有角色清除整卡、语音与经历');
+  assert.equal(await ev(`document.querySelector('${dialog} input[aria-label="导入书房主人"]').checked`), false);
+  for (const label of ['日记', '记忆', '对话记录']) {
+    assert.ok(await ev(`document.querySelector('${dialog} input[aria-label="导入${label}"]').matches(':disabled')`));
+  }
+  window.webContents.debugger.attach('1.3');
+  try {
+    const cmd = (method, params) => window.webContents.debugger.sendCommand(method, params);
+    const press = async (key, code, windowsVirtualKeyCode) => {
+      for (const type of ['keyDown', 'keyUp']) {
+        await cmd('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode,
+          ...(type === 'keyDown' && key === 'Enter' && { text: '\r' }),
+        });
+      }
+    };
+    await ev(`(${changeTarget}).focus()`);
+    await cmd('Emulation.setDeviceMetricsOverride', { width: 720, height: 540, deviceScaleFactor: 1, mobile: false });
+    await until(() => ev(`document.querySelector('${dialog} .ui-list-detail')?.dataset.layout === 'single'`), '材料窄窗');
+    await ev(`document.querySelector('${dialog} input[aria-label="导入日常常服"]').focus()`);
+    await press(' ', 'Space', 32);
+    await until(async () => (await countChecked()) === 2, '空格改变勾选');
+    await press('Tab', 'Tab', 9);
+    await until(() => ev("document.activeElement.title === '预览日常常服'"), 'Tab 移到名称');
+    await press('Enter', 'Enter', 13);
+    await until(() => ev(`document.querySelector('${dialog} .role-import-reader img')?.getBoundingClientRect().height > 0`), '回车阅读立绘');
+    assert.equal(await countChecked(), 2);
+    await preview();
+    await until(() => ev(`document.querySelector('${dialog} [aria-label="待导入内容"]')?.getBoundingClientRect().height > 0`), '窄窗进入核对时显示改动清单');
+    await press('Escape', 'Escape', 27);
+    await until(() => ev(`!${element(dialog)}`), '取消八模块预览');
+    await cmd('Emulation.clearDeviceMetricsOverride', {});
+  } finally { window.webContents.debugger.detach(); }
   const stages = path.join(sampleRoot, '多阶段材料');
   fs.mkdirSync(stages);
   for (let stage = 1; stage <= 5; stage++) {

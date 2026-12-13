@@ -5,7 +5,10 @@ import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { api, ApiError } from '../../api';
 import { errorText } from '../../lib/error-text';
 import { AsyncBoundary, Button, Checkbox, Disclosure, fileDropProps, Field, Input, Modal, Select, Textarea } from '../../ui';
-import { roleImportDefinition, type RoleImportDefinition as Definition } from './role-module-import';
+import { ImportWorkspace } from './ImportWorkspace';
+import { useImportProgress } from './use-import-progress';
+import { defaultChoices, experiences, itemKey, roleImportDefinition, toggleMaterial,
+  type MaterialGroup as Module, type RoleImportDefinition as Definition } from './role-module-import';
 import type { NowadaysStageCardSet } from '../../types';
 import { StageCardPreview } from './StageCardPreview';
 import { MaterialPreview } from './MaterialPreview';
@@ -14,10 +17,12 @@ import '../../styles/role-transfer-workspace.css';
 
 type Role = { roleId: string; displayName: string };
 type Entry = 'create' | 'status' | 'worldbooks' | 'presets' | 'outfits';
-type Item = { id: string; label: string; issue?: string; defaultSelected: boolean; createDefinition?: Definition };
-type Module = { key: string; label: string; defaultSelected: boolean; defaultItemId?: string; items: Item[] };
+export type OutfitBatch = {
+  id: string;
+  items: { id: string; choice: { name: string; homeKey?: string; mergeIds: string[] }; done: boolean }[];
+};
 type Wardrobe = import('../../appearance-import').AppearanceScanResult;
-type Source = { kind: 'modules'; modules: Module[]; wardrobe?: Wardrobe; createDefinition?: Definition; stageCardSet?: NowadaysStageCardSet } | { kind: 'legacy-transfer'; file: string };
+type Source = { kind: 'modules'; modules: Module[]; wardrobe?: Wardrobe; batch?: OutfitBatch; createDefinition?: Definition; stageCardSet?: NowadaysStageCardSet } | { kind: 'legacy-transfer'; file: string };
 type SelectedItem = { module: string; id: string; label: string; warnings?: string[] };
 type Target = { kind: 'new' } | { kind: 'existing'; roleId: string };
 type ConflictChoice = 'replace' | 'rename' | 'skip';
@@ -27,6 +32,7 @@ type Preview = {
   bookConflicts: Array<{ id: string; name: string }>;
   createDefinition?: Definition;
   targetDisplayName?: string;
+  totalBytes?: number;
   targetActivityState?: string;
   items: SelectedItem[];
   draftBookEdits?: WorldbookBook[];
@@ -40,7 +46,7 @@ type Props = {
   roles?: Role[];
   initialDefinition?: Definition;
   initialSource: string;
-  onWardrobe?: (source: string, scan: Wardrobe) => void;
+  onWardrobe?: (source: string, scan: Wardrobe, batch?: OutfitBatch) => void;
   onStandaloneCard?: () => void;
   onChooseSource?: (files: File[] | undefined, report: (message: string) => void) => void;
   onClose: () => void;
@@ -53,14 +59,10 @@ type Props = {
 };
 
 const endpoint = '/v1/role-module-imports';
-const readable = new Set(['card', 'worldbooks', 'presets', 'outfits']);
-const experiences = new Set(['memory', 'conversations', 'diaries']);
+const readable = new Set(['card', 'worldbooks', 'presets', 'outfits', 'voice', ...experiences]);
 const staleCodes = new Set(['ROLE_MODULE_IMPORT_PREFLIGHT_STALE', 'ROLE_MODULE_IMPORT_PREVIEW_STALE', 'ROLE_MODULE_IMPORT_BOOK_CHOICE_STALE']);
 const bookChoiceLabel: Record<ConflictChoice, string> = { rename: '改名后追加', replace: '替换同名世界书', skip: '跳过这本世界书' };
 
-function itemKey(module: string, id: string) {
-  return JSON.stringify([module, id]);
-}
 
 export function useMaterialImportSource(active: boolean, kind: 'worldbooks' | 'presets') {
   const write = useWrite();
@@ -89,6 +91,7 @@ export function useMaterialImportSource(active: boolean, kind: 'worldbooks' | 'p
 }
 
 export function RoleModuleImportModal({ entry, role, roles = [], initialDefinition, initialSource, onStandaloneCard, onWardrobe, onChooseSource, onClose, onLegacy, onImported, confirmWrite, confirmRoleCardWrite, draftBookIndex, onAddToDraft }: Props) {
+  const progress = useImportProgress();
   const [path, setPath] = useState(initialSource);
   const [source, setSource] = useState<Extract<Source, { kind: 'modules' }> | null>(null);
   const [reading, setReading] = useState('');
@@ -130,16 +133,16 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
   const cards = modules.find(module => module.key === 'card')?.items ?? [];
   const selectedCard = cards.find(item => selected.has(itemKey('card', item.id)));
   const choices = (preview?.items ?? modules.flatMap(group =>
-    group.items.map(item => ({ module: group.key, id: item.id, label: item.label })))).filter(item => readable.has(item.module));
+    group.items.filter(item => !item.issue).map(item => ({ module: group.key, id: item.id, label: item.label })))).filter(item => readable.has(item.module));
   const showReader = choices.length > 0;
+  const automatic = choices.filter(item => !experiences.has(item.module) && item.module !== 'voice');
   const openItem = choices.find(item => itemKey(item.module, item.id) === reading)
-    ?? choices.find(item => selected.has(itemKey(item.module, item.id)))
-    ?? (cards.length > 1 ? choices[0] : choices.find(item => item.module !== 'card'));
+    ?? automatic.find(item => selected.has(itemKey(item.module, item.id))) ?? automatic[0];
   const activeKey = openItem ? itemKey(openItem.module, openItem.id) : '';
-  function readButton(module: string, id: string, label: string) {
+  function readButton(module: string, id: string, label: string, open: (button: HTMLElement) => void) {
     const key = itemKey(module, id);
     return <Button size="sm" variant={activeKey === key ? 'primary' : 'ghost'} aria-pressed={activeKey === key}
-      title={`预览${label}`} disabled={busy} onClick={() => setReading(key)}>
+      title={`预览${label}`} disabled={busy} onClick={event => { setReading(key); open(event.currentTarget); }}>
       <span className="role-import-item-title">{label}</span>
     </Button>;
   }
@@ -156,6 +159,7 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
     if (operation.current) return;
     const controller = new AbortController();
     operation.current = controller;
+    progress.begin();
     setBusy(true);
     setError('');
     setErrorWarnings([]);
@@ -165,7 +169,7 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
       if (!controller.signal.aborted) {
         const details = reason instanceof ApiError && reason.details && typeof reason.details === 'object' ? reason.details : null;
         const file = details && 'file' in details && typeof details.file === 'string' ? details.file : '';
-        setError(file ? `${file} · ${errorText(reason)}` : errorText(reason));
+        setError(file && !errorText(reason).includes(file) ? `${file} · ${errorText(reason)}` : errorText(reason));
         if (details && 'warnings' in details) {
           const warnings = details.warnings;
           if (Array.isArray(warnings)) setErrorWarnings(warnings.filter((warning): warning is string => typeof warning === 'string'));
@@ -196,7 +200,7 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
     }
     const materials = response.source;
     if (entry === 'outfits' && materials.wardrobe && onWardrobe) {
-      onWardrobe(picked, materials.wardrobe);
+      onWardrobe(picked, materials.wardrobe, materials.batch);
       return;
     }
     if (onStandaloneCard && materials.modules.some(module => module.key === 'card')) {
@@ -208,9 +212,7 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
       lockedModule === 'presets' ? '来源中没有可导入的预设。' :
         lockedModule === 'outfits' ? '来源中没有可导入的服饰。' : '来源中没有可导入的材料。');
     setSource(materials);
-    setSelected(new Set(available.flatMap(module => module.items
-      .filter(item => !item.issue && (module.defaultSelected || Boolean(lockedModule)) && (item.defaultSelected || Boolean(lockedModule && module.items.length === 1)))
-      .map(item => itemKey(module.key, item.id)))));
+    setSelected(defaultChoices(available, Boolean(roleId), Boolean(lockedModule)));
     setCardEdits({});
     setPresetBindId(roleId ? '' : available.find(module => module.key === 'presets')?.defaultItemId ?? '');
     setOutfitBindId(roleId ? '' : available.find(module => module.key === 'outfits')?.defaultItemId ?? '');
@@ -227,9 +229,7 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
 
   async function preflight(signal: AbortSignal, resolutions = bookConflicts) {
     try {
-      const response = await api<{ preview: Preview }>(`${endpoint}/preflight`, {
-        method: 'POST', signal,
-        body: {
+      const request = {
           source: path, ...sourceDetails, target, selection,
           ...(draftBookIndex && { draftBookIndex }),
           options: {
@@ -238,9 +238,11 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
             ...(presetItems.some(item => item.id === presetBindId) ? { presetBindId } : {}),
             ...(outfitItems.some(item => item.id === outfitBindId) ? { outfitBindId } : {}),
           },
-        },
-      });
-      if (!signal.aborted) setPreview(response.preview);
+      };
+      const response = outfitItems.length
+        ? await progress.request<{ preview: Preview }>('preflight', request, signal)
+        : await api<{ preview: Preview }>(`${endpoint}/preflight`, { method: 'POST', signal, body: request });
+      if (!signal.aborted && !progress.stopping.current) setPreview(response.preview);
     } catch (reason) {
       if (!(reason instanceof ApiError) || reason.code !== 'ROLE_MODULE_IMPORT_BOOK_CHOICE_STALE' || !Object.keys(resolutions).length) throw reason;
       setBookConflicts({});
@@ -251,9 +253,10 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
 
   async function confirm(signal: AbortSignal) {
     if (!preview?.previewId) return;
-    const send = () => api<{ result: { roleId: string } }>(`${endpoint}/confirm`, {
-      method: 'POST', signal, body: { previewId: preview.previewId },
-    });
+    type Response = { result: { roleId: string } };
+    const send = () => outfitItems.length
+      ? progress.request<Response>('confirm', { previewId: preview.previewId }, signal)
+      : api<Response>(`${endpoint}/confirm`, { method: 'POST', signal, body: { previewId: preview.previewId } });
     let response: Awaited<ReturnType<typeof send>>;
     try {
       response = await (rewritesRoleCard && confirmRoleCardWrite ? confirmRoleCardWrite(target.roleId, send) :
@@ -274,17 +277,9 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
 
   function toggle(module: string, id: string, checked: boolean) {
     const key = itemKey(module, id);
-    if (readable.has(module)) setReading(previous => checked ? key : previous === key ? '' : previous);
+    if (readable.has(module) && !experiences.has(module) && module !== 'voice') setReading(previous => checked ? key : previous === key ? '' : previous);
     if (module === 'card') setCardEdits({});
-    setSelected(previous => {
-      const next = new Set(previous);
-      if (module === 'card' && checked) {
-        for (const card of modules.find(group => group.key === 'card')?.items ?? []) next.delete(itemKey('card', card.id));
-      }
-      if (checked) next.add(key);
-      else next.delete(key);
-      return next;
-    });
+    setSelected(previous => toggleMaterial(modules, previous, module, id, checked));
     if (!checked && module === 'presets' && presetBindId === id) setPresetBindId('');
     if (!checked && module === 'outfits' && outfitBindId === id) setOutfitBindId('');
     setBookConflicts({});
@@ -316,8 +311,9 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
     <Textarea value={definition.profile ?? ''} rows={4} disabled={busy}
       onChange={event => editDefinition('profile', event.target.value)}/>
   </Field>;
-  const feedback = <ImportFeedback error={error} warnings={errorWarnings} hint={busy && !source ? '正在读取材料…'
-    : preview ? '请核对待导入内容，确认后才会写入。'
+  const feedback = <ImportFeedback error={error} warnings={errorWarnings} hint={progress.working ? progress.message
+    : busy && !source ? '正在读取材料…'
+    : preview ? `已选 ${selection.length} 项${preview.totalBytes ? ' · 图片 ' + (preview.totalBytes / 1048576).toFixed(1) + ' MiB' : ''}。确认后才会写入。`
     : cardDefinition && target.kind === 'new' && !definition.profile?.trim() ? '请展开「编辑设定摘要」填写摘要。'
     : openItem && !selected.has(activeKey) ? `已选 ${selection.length} 项。当前仅预览「${openItem.label}」，勾选后才会导入。`
     : selectedCard && openItem?.module === 'card' ? `已选 ${selection.length} 项，将导入整张角色卡。浏览阶段不影响起始阶段。`
@@ -329,7 +325,9 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
     closeDisabled={busy} onClose={onClose}>
     <div className="role-transfer-body" data-autofocus tabIndex={-1}
       {...fileDropProps(changeSource, busy || Boolean(preview))}>
-      {preview ? <section className="role-transfer-section">
+      <ImportWorkspace key={path} listTitle={preview ? '核对改动' : '选择材料'} split={showReader}
+        title={modules.find(group => group.key === openItem?.module)?.label ?? '材料详情'} detailKey={activeKey}
+        list={open => preview ? <section className="role-transfer-section">
         <h3 ref={previewHeading} tabIndex={-1}>导入预览</h3>
         <strong>{target.kind === 'new' ? `新角色 · ${preview.createDefinition?.displayName ?? definition.displayName}` : preview.targetDisplayName || role?.displayName}</strong>
         {draftBookIndex && <p>当前有未保存的编辑。加入草稿后，可在编辑页一起保存。</p>}
@@ -339,8 +337,9 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
         <ul className="role-export-tree" aria-label="待导入内容">
           {preview.items.map(item => <li key={itemKey(item.module, item.id)}>
             {modules.find(module => module.key === item.module)?.label ?? item.module} · {readable.has(item.module) ?
-              readButton(item.module, item.id, item.label) : item.label}
+              readButton(item.module, item.id, item.label, open) : item.label}
             {item.module === 'presets' && item.id === presetBindId ? '（当前角色使用）' : item.module === 'presets' ? '（加入模板库）' : ''}
+            {item.module === 'voice' && '（将切换参考音频）'}
             {item.module === 'outfits' && item.id === outfitBindId && '（设为当前服装）'}
             {(preview.previewId || canAddToDraft) && item.module === 'worldbooks' && bookConflicts[item.id] && `（${bookChoiceLabel[bookConflicts[item.id]]}）`}
             {item.warnings && item.warnings.length > 0 && <details>
@@ -364,6 +363,9 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
           {entry === 'status' && <Field label="导入目标">
             <Select value={roleId} disabled={busy} onChange={event => {
               setRoleId(event.target.value);
+              setCardEdits({});
+              setReading('');
+              setSelected(defaultChoices(modules, Boolean(event.target.value), false));
               setPresetBindId(event.target.value ? '' : source.modules.find(module => module.key === 'presets')?.defaultItemId ?? '');
               setOutfitBindId(event.target.value ? '' : source.modules.find(module => module.key === 'outfits')?.defaultItemId ?? '');
               setBookConflicts({});
@@ -374,19 +376,47 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
           </Field>}
           {showReader && nameField}
           <div className="role-import-modules">
-            {modules.map(module => <fieldset key={module.key} className="role-transfer-section role-export-modules"
+            {modules.map(module => {
+              const compatible = (item: Module['items'][number]) => !item.issue &&
+                (!item.parentCardId || !selectedCard || item.parentCardId === selectedCard.id);
+              const allowed = module.items.filter(compatible);
+              const chosen = allowed.filter(item => selected.has(itemKey(module.key, item.id))).length;
+              return <fieldset key={module.key} className="role-transfer-section role-export-modules"
               disabled={busy || Boolean(roleId && experiences.has(module.key))} aria-label={module.label}>
-              <legend>{module.label}</legend>
+              <legend>{module.label}{module.items.length > 1 && ` · ${chosen}/${module.items.length}`}</legend>
+              {module.key === 'card' && roleId && <small>勾选后将替换该角色整张卡，保留已有经历。</small>}
+              {module.key !== 'card' && allowed.length > 1 && !experiences.has(module.key) && <label>
+                <Checkbox checked={chosen === allowed.length} ref={node => {
+                  if (node) node.indeterminate = chosen > 0 && chosen < allowed.length;
+                }} onChange={event => {
+                  const checked = event.target.checked;
+                  setSelected(previous => {
+                    const next = new Set(previous);
+                    for (const item of allowed) {
+                      const key = itemKey(module.key, item.id);
+                      if (checked) next.add(key); else next.delete(key);
+                    }
+                    return next;
+                  });
+                  if (!checked && module.key === 'presets') setPresetBindId('');
+                  if (!checked && module.key === 'outfits') setOutfitBindId('');
+                  setBookConflicts({});
+                }}/>全选可导入的{module.label}
+              </label>}
               {module.items.map(item => {
-                const checkbox = <Checkbox disabled={Boolean(item.issue)} aria-label={`导入${item.label}`}
+                const checkbox = <Checkbox disabled={!compatible(item)} aria-label={`导入${item.label}`}
                   checked={selection.some(chosen => chosen.module === module.key && chosen.id === item.id)}
                   onChange={event => toggle(module.key, item.id, event.target.checked)}/>;
                 return readable.has(module.key)
-                  ? <div key={item.id} className="role-import-item">{checkbox}{readButton(module.key, item.id, item.label)}{item.issue && <small>{item.issue}</small>}</div>
+                  ? <div key={item.id} className="role-import-item">{checkbox}
+                    {item.issue ? <span>{item.label}</span> : readButton(module.key, item.id, item.label, open)}
+                    {item.issue && <small className="role-transfer-error">{item.issue}</small>}
+                    {item.parentCardId && <small>来自 {cards.find(card => card.id === item.parentCardId)?.label ?? '角色卡'}</small>}
+                    {item.sprites !== undefined && <small>{item.sprites} 张差分{item.bytes ? ' · ' + (item.bytes / 1048576).toFixed(1) + ' MiB' : ''}</small>}</div>
                   : <label key={item.id}>{checkbox}{item.label}</label>;
               })}
               {roleId && experiences.has(module.key) && <small>仅在创建新角色时可导入</small>}
-            </fieldset>)}
+            </fieldset>; })}
           </div>
           {presetItems.length > 0 && <Field label="角色使用的预设">
             <Select value={presetBindId} disabled={busy} onChange={event => setPresetBindId(event.target.value)}>
@@ -407,21 +437,22 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
               : profile}
           </>}
         </section>}
-      </>}
-      {showReader && <div className="role-import-reader">
+      </>}>
         {!openItem ? <p className="role-transfer-notice">点击材料名称查看内容，勾选需要导入的材料。一次可导入一张角色卡。</p>
           : openItem.module === 'card'
             ? <ImportStageReader key={itemKey(path, activeKey)} path={path} id={openItem.id}
               card={preview ? preview.stageCardSet : source?.stageCardSet}/>
             : <MaterialPreview key={itemKey(path, activeKey)} source={path} entry={entry} roleId={role?.roleId}
               module={openItem.module} id={openItem.id}/>}
-      </div>}
+      </ImportWorkspace>
     </div>
     {!showReader && feedback}
     <footer className="ui-dialog-actions">
       {showReader && feedback}
       {preview && <Button variant="ghost" disabled={busy} onClick={() => { setPreview(null); setError(''); setErrorWarnings([]); }}>返回</Button>}
-      <Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button>
+      {progress.working
+        ? <Button variant="ghost" disabled={progress.stopped} onClick={progress.stop}>停止导入</Button>
+        : <Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button>}
       {preview && canAddToDraft && <Button variant={draftBookIndex ? 'primary' : 'ghost'} disabled={busy} onClick={() => {
         onAddToDraft?.(preview);
         onClose();

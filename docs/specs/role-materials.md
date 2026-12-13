@@ -10,7 +10,7 @@
 
 | 操作 | 请求 | 结果 |
 | --- | --- | --- |
-| 点击「导出」 | `{"action":"preview","modules":["memory","voice"]}` | 读取 `preview.previewId`、`preview.paths` 及 `preview.emptyModules`。只读源角色，目标目录尚未创建。 |
+| 点击「导出」 | `{"action":"preview","modules":["memory","voice"]}` | 读取 `preview.previewId`、`preview.paths`、`preview.emptyModules` 和可选的 `preview.notices`。衣柜显示总套数、本次套数、回退到当前穿着及被省略的内容。只读源角色，目标目录尚未创建。 |
 | 点击「确认导出」 | `{"action":"confirm","previewId":"…","destination":"…"}` | 核对角色、所选模块、绑定和内容后，在所选父目录内发布 `nowadays-files/`，以 `result.directory` 返回实际目录。预览最多保留十分钟，过期时刷新目录树，请用户重新确认。 |
 
 只展示一个模块多选框和「导出」按钮；次屏展示目录树和「确认导出」，可返回改选。待选项、默认勾选与次序来自同一模块注册表。空选时禁用导出。用户主动勾选了空模块时，仅在对应树节点标明「空」。磁盘错误、目的地冲突等在发生时就地反馈。确认前取消不落盘；目标已存在时改选空位置。写出失败不得留下貌似成功的半份目录，确认重试不会重复发布。
@@ -36,14 +36,14 @@
 2. 标准服饰从包根、`outfits/`、单套目录或 `outfit.json` 进入，共用单套清单读取器。保留声明名称、差分顺序、语气、动作、提示词与参考图。子清单损坏只禁用对应项。混合目录中同键旧素材须另行勾选。
 3. [目录识别](../../apps/backend/src/application/transfer/role-outfit-discovery.ts)将立绘、差分与同键配置关联，使用[服饰归并规则](../../apps/backend/src/domain/appearance-import.ts)。包含 `standees/` 或 `expressions/` 时忽略 `outfits/` 下的生图锚点。已归属服饰的文件不再当作卡、书或预设。候选文件和子目录总量超过 100,000 项时明确提示缩小范围。
 4. 其他散件按结构归类，阶段文档按角色归组，多张整卡只选一张。支持单份参考音频或目录内的 `voice/reference.*`。散件中忽略未声明的 `records.json`，单选时提示改选标准包。
-5. 发现服饰时只取索引、清单和小文本。缩略图按需读取。预检逐图校验已选服饰，主页和差分各限 32 MiB，专用参考图与参考音频各限 8 MiB。确认时复验选择、文件摘要和目标修订，写入沿用原提交及恢复记录。本地目录不经普通上传，普通上传的请求体限制保持不变。
+5. 发现服饰时只取索引、清单和小文本。缩略图按需读取。预检分块计算摘要，每次只解码一张选中图片，主页和差分各限 32 MiB，专用参考图与参考音频各限 8 MiB。预检与确认均检查存储空间。确认按 256 KiB 分块复验摘要并暂存，重新核对目标修订后在事务内登记文件。退出后根据角色库凭据和应用库日志恢复，清理未提交的暂存。本地目录不经普通上传，普通上传的请求体限制保持不变。
 
 | 打开位置 | 默认目标和范围 |
 | --- | --- |
 | 创建角色 | 含角色卡的包可填入新角色草稿，支持改选配套材料。仅有世界书或预设时先挂入草稿，用户填妥角色定义并确认创建后才保存。取消不留下角色、材料或模板。 |
 | 角色状态的导入窗口 | 可选择创建新角色或指定已有角色。显示包内非空模块，允许只选一本书或一份预设。旧完整迁移 JSON 继续打开身份与时间线预检。 |
 | 角色配置的「世界书」或「预设」标签 | 锁定当前角色及对应模块。可选择或拖入单文件、标准包或混合目录，自动读取后可逐本或逐份勾选。来源缺少对应材料时就地提示。 |
-| 角色配置的「外观」标签 | 锁定当前角色的服饰。纯旧素材支持逐套选择、改名、归并、选择主页和提示词冲突处理。按套确认，失败项可在本轮重试。 |
+| 角色配置的「外观」标签 | 锁定当前角色的服饰。纯旧素材支持逐套选择、改名、归并、选择主页和提示词冲突处理。按套确认，失败或中断后可在 7 天内用同一角色重选同一目录重试。标准包与多模块仍按一次确认整体提交。 |
 
 预检绑定来源内容、目标身份、目标修订与勾选项。确认时重新核对，多窗口同时修改同一角色时刷新预检。已有角色上的新书默认确认后直接追加，重名需要用户决定。世界书编辑页也可将预览中的书加入草稿。若有未保存编辑，预检传 `draftBookIndex: [{id,name}]` 以草稿中的书名和标识处理冲突，返回 `draftBookEdits` 供编辑器合并，`previewId` 为空；草稿经编辑页保存后生效。导入预设时区分加入模板库和切换当前角色的绑定。未选、缺失及空模块均保留原资料。确认前预览不写盘，重试同一次确认不重复创建或追加。
 
@@ -57,15 +57,19 @@
 
 | 路径 | 发送内容 | 返回内容 |
 | --- | --- | --- |
-| `/inspect` | `source` 为目录或文件路径，`entry` 取 `create`、`status`、`card`、`worldbooks`、`presets` 或 `outfits`。世界书、预设、服饰须传当前 `roleId`。 | `source.kind` 为 `modules` 时读取 `source.modules[].items`。子项识别失败见 `issue`。纯旧素材的服饰入口另返回 `source.wardrobe` 索引。多张卡各有自己的 `createDefinition`。若为 `legacy-transfer`，角色状态页将 `source.file` 交给已有迁移预检。 |
+| `/inspect` | `source` 为目录或文件路径，`entry` 取 `create`、`status`、`card`、`worldbooks`、`presets` 或 `outfits`。世界书、预设、服饰须传当前 `roleId`。 | `source.kind` 为 `modules` 时读取 `source.modules[].items`。子项识别失败见 `issue`。纯旧素材的服饰入口另返回 `source.wardrobe` 索引。有未清除的导入记录时，`source.batch` 列出批次标识、已选项及 `done` 状态。多张卡各有自己的 `createDefinition`。若为 `legacy-transfer`，角色状态页将 `source.file` 交给已有迁移预检。 |
 | `/card-preview` | 传 `source` 和从角色卡项目取得的 `id`。用于添加阶段时，识别和预览均传 `forStageAppend: true`。 | `preview.stageCardSet` 供阶段选择和内容预览。上传单个文件或多个阶段文件可走 `POST /v1/role-cards/parse?append=1`。 |
-| `/item-preview` | 传 `source`、`entry`、`module`（`worldbooks`、`presets` 或 `outfits`）、`id` 及相应入口的 `roleId`。旧衣柜可传 `homeKey` 选择候选。 | 按当前入口校验并返回名称、条目与可选的服装缩略图。只读，不分配确认凭据。 |
+| `/item-preview` | 传 `source`、`entry`、非卡片模块 `module`、`id` 及相应入口的 `roleId`。旧衣柜支持 `homeKey`、`mergeIds`。服饰的 `picture` 取从 0 开始的差分序号或 `reference`，省略时预览主页，缺少主页时取首张差分。 | 世界书与预设返回条目，服饰返回当前缩略图和差分信息，语音返回可试听数据，经历返回日期范围、总数及最多三条节选。只读，不分配确认凭据。 |
 | `/preflight` | 延用来源和入口，传 `target`、`selection: [{module,id}]` 和可选的 `options`。新目标为 `{kind:"new"}`，已有目标为 `{kind:"existing",roleId}`。 | `preview.items` 列出本次内容。取得 `preview.previewId` 后方可确认。遇到同名书时，按 `preview.bookConflicts` 提交选择后重新预检。 |
 | `/confirm` | 传 `{previewId}`。 | `result.roleId` 是最终目标，`result.created` 表示是否新建。同一有效预检成功后重试会返回原结果。过期或发生冲突须重新预检。 |
+| `/progress` | 预检和确认可分别携带唯一的 `operationId`（UUID）。查询时传同一操作号，另传 `cancel: true` 请求停止。 | `progress` 包含 `phase`、已处理数 `done`、总数 `total` 和可选相对路径 `file`。操作结束或不存在时为 null。进入同步提交后以原请求的结果为准。 |
+| `/outfit-batch` | 旧素材提交前传 `roleId`、`source`、`items: [{id,choice}]`。已有批次须传 `previous`。主动清除时只传角色、来源与原批次号。 | 返回 `batchId`，清除时为 null。清除进度不会删除角色服饰。 |
 
 `options.createDefinition` 接受新角色的 `displayName`、`profile` 及可选 `bio`。`options.bookConflicts` 按包内书键映射到 `rename`、`replace` 或 `skip`。`options.presetBindId` 和 `options.outfitBindId` 可指定本次选中的材料作为角色当前预设或服装。仅入库的预设应省略绑定参数。
 
 `options.wardrobe` 仅用于 `outfits` 入口的单套旧素材，包含 `name`、`mergeIds` 和可选 `homeKey`。服务端在本次来源中重新解析这些键，拒绝不存在、重复或越界的选择。
+
+旧衣柜的逐套预检通过 `options.batchId` 关联批次，`choice` 对应 `options.wardrobe`。批次按角色和来源路径摘要定位，保留 7 天，保存材料键、改名、归并、主页选择和确认凭据，不保存图片或来源绝对路径。重试以角色库实际提交记录排除已成功的套装和归并项，剩余套装重新预检。预检号有效期仍为 10 分钟。
 
 阶段追加经 `POST /v1/roles/:roleId/stage-card/stages` 提交预览得到的 `stageCardSet`、用户勾选的 `selectedStageIds` 和目标角色的 `expectedRevision`。写入前核对修订、同标识内容、开场白和组合后的流转引用。返回新增、跳过和缺少入边的阶段标识。整卡替换继续使用原接口。
 

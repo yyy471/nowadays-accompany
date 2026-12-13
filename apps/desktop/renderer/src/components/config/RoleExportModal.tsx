@@ -100,6 +100,7 @@ export function RoleExportModal({ role, onClose }: { role: { roleId: string; dis
     <div className="role-transfer-body">
       {preview ? <section className="role-transfer-section">
         <h3 ref={previewHeading} tabIndex={-1}>目录预览</h3>
+        {preview.notices?.map((message, index) => <p key={index} className="role-transfer-notice">{message}</p>)}
         <ul className="role-export-tree" aria-label="预计写出的目录">
           <DirectoryEntries entries={exportDirectoryTree(preview.paths)} emptyModules={preview.emptyModules.map(key =>
             <li className="role-export-empty" key={key}>{modules?.find(module => module.key === key)?.label ?? key}（空）</li>

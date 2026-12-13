@@ -87,10 +87,13 @@ const server = http.createServer((req, res) => {
     assert.equal(request.entry, 'outfits');
     const { require: loadTs } = require(require.resolve('tsx/cjs/api', { paths: [backendDir] }));
     const { RoleModuleImporter } = loadTs(path.join(backendDir, 'src/application/transfer/role-module-import.ts'), __filename);
-    const importer = new RoleModuleImporter({ config: { appRoot: backendDir, dataRoot: backendDir }, roleAccess: { requireReady() {} } });
+    const importer = new RoleModuleImporter({
+      config: { appRoot: backendDir, dataRoot: backendDir }, roleAccess: { requireReady() {} },
+      appStore: { getMeta() { return null; } },
+    });
     void importer.inspect(request).then(source => json(res, { source }));
   });
-  if (p === '/v1/role-module-imports/item-preview') return json(res, { preview: { image: '' } });
+  if (p === '/v1/role-module-imports/item-preview') return json(res, { preview: { name: '测试立绘', sections: [], image: '', hasHome: true } });
   if (p === '/v1/network/proxy-settings') {
     if (req.method === 'PUT') return readRaw(req, body => {
       proxySettings = { ...proxySettings, ...JSON.parse(body.toString()), effective: { kind: 'direct', source: 'unresolved', proxyUrl: null } };

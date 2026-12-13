@@ -72,6 +72,14 @@ async function verifyOutfitImports(window, ev, directoryChoices) {
     await add(legacy);
     await until(() => ev("document.querySelectorAll('.nd-import .nd-import-item').length === 24"), '大目录只挂载当前页');
     await until(() => ev("document.querySelector('.nd-import-thumb img')?.naturalWidth > 0"), '旧目录缩略图按需加载');
+    await cmd('Emulation.setDeviceMetricsOverride', { width: 720, height: 540, deviceScaleFactor: 1, mobile: false });
+    await until(() => ev("document.querySelector('.nd-import .ui-list-detail')?.dataset.layout === 'single'"), '窄窗分屏浏览');
+    await click(element('.nd-import-item .role-import-item button'));
+    await until(() => ev("document.querySelector('.nd-import .role-import-reader img')?.naturalWidth > 0"), '浏览立绘');
+    await click(button('返回清单', '.nd-import'));
+    await until(() => ev("document.activeElement.title.includes('查看立绘')"), '回到原来浏览的套装');
+    assert.equal(await ev("document.querySelectorAll('.nd-import-item input[type=checkbox]:checked').length"), 24);
+    await cmd('Emulation.clearDeviceMetricsOverride', {});
     await click(element('.nd-import-summary input[type=checkbox]'));
     await click(button('下一页', '.nd-import-pages'));
     await click(element('.nd-import input[aria-label="导入旧素材服饰"]'));

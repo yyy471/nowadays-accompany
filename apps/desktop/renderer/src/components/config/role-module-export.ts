@@ -1,6 +1,6 @@
 export type ExportModule = { key: string; label: string; defaultSelected: boolean };
 
-export type ModuleExportPreview = { previewId: string; paths: string[]; emptyModules: string[] };
+export type ModuleExportPreview = { previewId: string; paths: string[]; emptyModules: string[]; notices?: string[] };
 
 export function exportDirectoryTree(paths: string[]) {
   const root: ExportDirectory = new Map();

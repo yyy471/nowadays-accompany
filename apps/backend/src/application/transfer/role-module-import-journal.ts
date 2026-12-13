@@ -8,6 +8,8 @@ import { checkedInstallEntry } from "../../storage/core/installation-lock.js";
 import { AppearanceStore } from "../../storage/media/appearance-store.js";
 import { RoleDialoguePresetStore } from "../../storage/role/role-dialogue-preset-store.js";
 import { sha256 } from "./role-transfer-data.js";
+import { recoverOutfitStages } from "./role-outfit-staging.js";
+import { OutfitBatches } from "./role-outfit-batch.js";
 import { releaseUnreferencedAsset } from "../media/appearance-service.js";
 import type { ImportCommit, ImportPlan } from "./import-handlers.js";
 import type { RoleTransferHttpServiceDeps } from "./role-transfer-service.js";
@@ -109,6 +111,8 @@ function complete(deps: RoleTransferHttpServiceDeps, op: Operation) {
 
 /** 持安装锁启动时调用。角色库凭据和新角色登记决定重发通知还是回收未提交的对象。 */
 export function recoverMaterialImports(deps: RoleTransferHttpServiceDeps) {
+  recoverOutfitStages(deps.config.dataRoot);
+  OutfitBatches.prune(deps);
   const db = deps.appStore.db;
   db.prepare("DELETE FROM app_meta WHERE key GLOB ? AND json_extract(value,'$.expires') <= ?")
     .run(receiptPrefix + "*", Date.now());
@@ -150,6 +154,18 @@ export class ImportJournal {
   }
 
   begin() {
+    // 先登记本批次所有独占的目标文件，避免每移入一张差分都重写整份日志。
+    if (!this.op.created) {
+      const root = rolePaths(this.deps.config.dataRoot, this.op.roleId).roleDir;
+      for (const outfit of this.plan.outfits) {
+        for (const image of [outfit.home, ...outfit.sprites]) {
+          if (!image?.staged) continue;
+          const relative = "appearance/" + path.basename(image.staged) + image.info.extension;
+          if (fs.existsSync(path.join(root, relative))) throw new Error("MATERIAL_IMPORT_DESTINATION_EXISTS");
+          this.op.files.push(relative);
+        }
+      }
+    }
     this.started = true;
     this.save();
   }

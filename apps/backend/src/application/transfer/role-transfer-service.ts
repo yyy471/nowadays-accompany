@@ -11,6 +11,7 @@ import type { RoleActivityService } from "../role/role-activity-service.js";
 import { ROLE_EXPORT_MODULES, type RoleExportModuleKey } from "./role-module-export-catalog.js";
 import { RoleModuleExporter } from "./role-module-export.js";
 import { RoleModuleImporter } from "./role-module-import.js";
+import { ImportOperations } from "./role-import-progress.js";
 import { hasImportCommit, recoverMaterialImports } from "./role-module-import-journal.js";
 import { readRoleTransferPackageAsync, MAX_ROLE_TRANSFER_PACKAGE_BYTES,
   type ReadRoleTransferPackageOptions, type RoleTransferPackage } from "./role-transfer-package.js";
@@ -104,6 +105,7 @@ export class RoleTransferHttpService {
   private queue: Promise<void> = Promise.resolve();
   private readonly moduleExporter: RoleModuleExporter;
   private readonly moduleImporter: RoleModuleImporter;
+  private readonly imports = new ImportOperations();
 
   constructor(private readonly deps: RoleTransferHttpServiceDeps) {
     recoverMaterialImports(deps);
@@ -127,12 +129,20 @@ export class RoleTransferHttpService {
     return this.moduleImporter.itemPreview(input);
   }
 
-  previewModuleImport(input: Parameters<RoleModuleImporter["preflight"]>[0]) {
-    return this.enqueue(() => this.moduleImporter.preflight(input));
+  previewModuleImport(input: Parameters<RoleModuleImporter["preflight"]>[0], operationId?: string) {
+    return this.imports.run(operationId, task => this.enqueue(() => this.moduleImporter.preflight(input, task)));
   }
 
-  confirmModuleImport(previewId: string) {
-    return this.enqueue(() => this.moduleImporter.confirm(previewId));
+  confirmModuleImport(previewId: string, operationId?: string) {
+    return this.imports.run(operationId, task => this.enqueue(() => this.moduleImporter.confirm(previewId, undefined, task)));
+  }
+
+  importProgress(operationId: string, cancel?: boolean) {
+    return this.imports.status(operationId, cancel);
+  }
+
+  updateOutfitBatch(input: Parameters<RoleModuleImporter["updateBatch"]>[0]) {
+    return this.enqueue(() => this.moduleImporter.updateBatch(input));
   }
 
   committedPublication(previewId: string, targetRoleId: string | null) {

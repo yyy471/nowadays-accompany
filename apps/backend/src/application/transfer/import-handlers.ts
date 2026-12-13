@@ -22,6 +22,7 @@ export interface RoleModuleImportOptions {
   presetBindId?: string | undefined;
   outfitBindId?: string | undefined;
   wardrobe?: import("./role-outfit-discovery.js").WardrobeChoice | undefined;
+  batchId?: string | undefined;
 }
 
 /** 由入口决定的动作，和可以从文件或 HTTP 读取的选项分开。 */

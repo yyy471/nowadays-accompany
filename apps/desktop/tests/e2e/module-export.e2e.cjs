@@ -75,6 +75,32 @@ async function desktopSession() {
   app.exit(0);
 }
 
+function writeCompleteSample(sample, complete) {
+  fs.cpSync(sample, complete, { recursive: true });
+  const declaration = path.join(complete, 'manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(declaration, 'utf8'));
+  const records = {
+    memory: { id: 'm', title: '码头', summary: '记得那条船', date: '2026-12-01' },
+    diaries: { id: 'd', date: '2026-12-01', content: '傍晚的日记' },
+    conversations: { id: 'c', windowId: 'scene', sequence: 1, sender: 'user', channel: 'scene',
+      createdAt: '2026-12-01T10:01:00+08:00', content: '晚饭见' },
+  };
+  for (const [key, row] of Object.entries(records)) {
+    fs.mkdirSync(path.join(complete, key));
+    manifest.modules[key] = key + '/records.json';
+    fs.writeFileSync(path.join(complete, key, 'records.json'), JSON.stringify([row]));
+  }
+  fs.mkdirSync(path.join(complete, 'voice'));
+  manifest.modules.voice = 'voice/reference.wav';
+  // 两秒静音，核对播放器元数据与播放状态，不需要外部服务或实际语音。
+  const wav = Buffer.alloc(44 + 2 * 24000 * 2);
+  wav.write('524946460000000057415645666d74201000000001000100c05d000080bb00000200100064617461', 'hex');
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.writeUInt32LE(wav.length - 44, 40);
+  fs.writeFileSync(path.join(complete, manifest.modules.voice), wav);
+  fs.writeFileSync(declaration, JSON.stringify(manifest));
+}
+
 async function run() {
   using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), 'nd-module-export-'));
   const token = randomBytes(32).toString('hex');
@@ -86,6 +112,7 @@ async function run() {
   const loose = path.join(temp.path, 'materials');
   fs.mkdirSync(loose);
   const sample = path.join(backendDir, 'examples/role-materials/nowadays-files');
+  writeCompleteSample(sample, path.join(temp.path, '八模块'));
   for (const name of ['林舟', '江宁']) {
     const card = JSON.parse(fs.readFileSync(path.join(sample, 'card/card.json'), 'utf8'));
     card.name = name;

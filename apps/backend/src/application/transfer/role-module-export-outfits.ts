@@ -118,8 +118,22 @@ export function captureModuleOutfits({ db, roleId, roleDir }: ModuleSource): Cap
       }
       const current = complete.find(item => item.outfitId === active.id);
       const selected = complete.length === outfits.length ? complete : current ? [current] : [];
-      if (!selected.length) return emptyModule();
+      const notices = [`衣柜共 ${outfits.length} 套，本次导出 ${selected.length} 套。`];
+      if (complete.length < outfits.length) {
+        notices.push(current ? `衣柜无法完整导出，仅导出当前穿着的「${current.name}」。`
+          : "衣柜无法完整导出，当前穿着也不可用。服装模块将为空。");
+        const valid = new Set(complete.map(outfit => outfit.outfitId));
+        for (const item of outfits) {
+          if (!valid.has(item.outfitId)) notices.push(`「${item.name}」${item.home ? "立绘或服饰资料无法校验" : "缺少主页立绘"}。`);
+        }
+      }
+      for (const item of selected) {
+        if (references.has(item.outfitId) && !item.reference) notices.push(`「${item.name}」的参考图不可用，已省略。`);
+        if (prompts[item.outfitId] && !item.prompt) notices.push(`「${item.name}」的提示词无效，已省略。`);
+      }
+      if (!selected.length) return { ...emptyModule(), notices };
       return {
+        notices,
         value: { items: selected.map(item => item.key), ...(current && { default: current.key }) },
         files: selected.flatMap(outfitFiles),
       };

@@ -13,6 +13,8 @@ export type ListDetail = {
 
 export type ListDetailLayoutProps = {
   listTitle: string;
+  /** 业务清单切换时回到清单顶部，保留未换项的详情组件与阅读状态。 */
+  listKey?: string | number;
   listTools?: ReactNode;
   list: (openDetail: (trigger: HTMLElement) => void) => ReactNode;
   detail?: ListDetail;
@@ -23,7 +25,7 @@ export type ListDetailLayoutProps = {
 const SPLIT_MIN_WIDTH = 640;
 
 /** 调用方持有选中项；在更新选中项的同一次交互里传入真实触发点。 */
-export function ListDetailLayout({ listTitle, listTools, list, detail, emptyDetail, className }: ListDetailLayoutProps) {
+export function ListDetailLayout({ listTitle, listKey, listTools, list, detail, emptyDetail, className }: ListDetailLayoutProps) {
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
   const listPanel = useRef<HTMLElement>(null);
@@ -40,6 +42,13 @@ export function ListDetailLayout({ listTitle, listTools, list, detail, emptyDeta
   const [opened, setOpened] = useState(false);
   const compactDetail = !wide && opened && detail !== undefined;
   const detailKey = detail?.key;
+
+  useLayoutEffect(() => {
+    if (listKey === undefined) return;
+    returnPoint.current = null;
+    if (listBody.current) listBody.current.scrollTop = 0;
+    setOpened(false);
+  }, [listKey]);
 
   useLayoutEffect(() => {
     const element = root.current;

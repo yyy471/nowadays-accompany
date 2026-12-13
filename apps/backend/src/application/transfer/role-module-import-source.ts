@@ -657,8 +657,33 @@ export async function readRoleModuleImportSource(
 }
 
 /** 详情按需读取，只返回阅读用字段。目录路径、内部标识和原始图片不传给界面。 */
-export async function previewMaterial(item: RoleModuleImportMaterial) {
+export async function previewMaterial(item: RoleModuleImportMaterial, picture?: import("./role-outfit-files.js").OutfitPictureChoice) {
   if (item.sourceError) throw item.sourceError;
+  if (item.module === "voice") {
+    const bytes = item.files.get(item.label);
+    const audio = bytes && inspectAudio(bytes);
+    if (!bytes || !audio) throw invalid("无法读取参考音频");
+    return { name: item.label, sections: [], audio: { type: audio.mediaType, data: bytes.toString("base64"), size: bytes.length } };
+  }
+  if (item.module === "memory" || item.module === "diaries" || item.module === "conversations") {
+    const rows = item.data as Record<string, unknown>[];
+    let first = "", last = "";
+    for (const row of rows) {
+      const day = String(row.date ?? row.createdAt).slice(0, 10);
+      if (!first || day < first) first = day;
+      if (last < day) last = day;
+    }
+    return {
+      name: item.module === "memory" ? "记忆" : item.module === "diaries" ? "日记" : "对话记录",
+      total: rows.length, description: first === last ? first : `${first} 至 ${last}`,
+      sections: rows.slice(0, 3).map(row => ({
+        title: item.module === "conversations"
+          ? `${row.channel === "phone" ? "手机" : "现场"} · ${row.sender === "user" ? "用户" : "角色"}`
+          : String(row.title ?? row.date),
+        content: String(row.content ?? row.summary).slice(0, 300),
+      })),
+    };
+  }
   if (item.module === "worldbooks") {
     const { book } = parseImportedWorldbook({ data: item.data });
     if (!book) throw invalid("没有可预览的世界书条目");
@@ -679,7 +704,7 @@ export async function previewMaterial(item: RoleModuleImportMaterial) {
     };
   }
   if (item.module === "outfits") {
-    if (item.localOutfit) return outfitPreview(item.localOutfit);
+    if (item.localOutfit) return outfitPreview(item.localOutfit, picture);
     const outfit = roleModuleOutfitSchema.parse(item.data);
     const home = item.files.get(outfit.home);
     if (!home) throw invalid("服装缺少主页立绘");

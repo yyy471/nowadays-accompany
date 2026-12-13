@@ -20,7 +20,24 @@ import {
   type TransferRelation
 } from "../src/components/config/role-transfer.ts";
 import { exportDirectoryTree } from "../src/components/config/role-module-export.ts";
-import { roleImportDefinition } from "../src/components/config/role-module-import.ts";
+import { defaultChoices, itemKey, roleImportDefinition, toggleMaterial } from "../src/components/config/role-module-import.ts";
+
+test("已有角色只默认添加普通材料，切卡只清除其他卡的内嵌书", () => {
+  const row = (id: string, parentCardId?: string) => ({ id, label: id, parentCardId, defaultSelected: true });
+  const groups = [
+    { key: "card", items: [row("a"), row("b")] },
+    { key: "worldbooks", items: [row("book-a", "a"), row("book-b", "b"), row("free")] },
+    { key: "diaries", items: [row("day")] },
+    { key: "outfits", items: [row("dress"), { ...row("bad"), issue: "缺图" }] },
+  ].map(group => ({ ...group, defaultSelected: true, label: group.key }));
+  const initial = defaultChoices(groups, true, false);
+  assert.deepEqual([...initial], [itemKey("worldbooks", "free"), itemKey("outfits", "dress")]);
+  const a = toggleMaterial(groups, initial, "card", "a", true);
+  const withBook = toggleMaterial(groups, a, "worldbooks", "book-a", true);
+  const b = toggleMaterial(groups, withBook, "card", "b", true);
+  assert.deepEqual([...b], [...initial, itemKey("card", "b")]);
+  assert.deepEqual([...toggleMaterial(groups, b, "card", "b", false)], [...initial]);
+});
 
 test("取消角色卡时仅提交手填草稿，重新选中卡恢复该卡的编辑", () => {
   const manual = { displayName: "我的名字", profile: "手填设定" };

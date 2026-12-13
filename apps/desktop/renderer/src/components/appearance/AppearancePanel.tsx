@@ -6,7 +6,7 @@ import { api, apiUpload, ApiError } from '../../api';
 import type { Outfit, OutfitAsset, RoleStateResponse, SpritePerformance } from '../../types';
 import { assetKey, OutfitEditor, type OutfitDraft, type OutfitSelection } from './OutfitEditor';
 import { appearanceAssetUrl } from '../../types';
-import { Button, Checkbox, ControlButton, createMotionScope, fileDropProps, Icon, Input, Modal, Select, useMotionPolicy } from '../../ui';
+import { Button, Checkbox, ControlButton, createMotionScope, Disclosure, fileDropProps, Icon, Input, Modal, Select, useMotionPolicy } from '../../ui';
 import { PhotoDevelopment } from '../../ui/photo-development';
 import { WardrobeThumbnail } from './WardrobeThumbnail';
 import { Sheet } from '../config/sheet/Sheet';
@@ -16,7 +16,11 @@ import { MediaStateRow, RoleSaveActions } from '../config/MediaSheet';
 import { ConfigNotice } from '../config/ConfigNotice';
 import { pickImport } from '../config/import-source';
 import { ImportFeedback } from '../config/RoleImportSource';
-import { RoleModuleImportModal } from '../config/RoleModuleImportModal';
+import { ImportWorkspace } from '../config/ImportWorkspace';
+import { MaterialPreview } from '../config/MaterialPreview';
+import { useImportProgress } from '../config/use-import-progress';
+import { restoreBatch, updateBatch } from './wardrobe-batch';
+import { RoleModuleImportModal, type OutfitBatch } from '../config/RoleModuleImportModal';
 import { useWrite } from '../config/write-runner';
 import { T22, T27, T29, T31, T36 } from '../config/config-texts';
 import { announceLive } from '../../ui/live-announcer';
@@ -165,8 +169,11 @@ export function AppearancePanel({
   useEffect(() => { if (reduced) closingConfirmation.current?.finish(); }, [reduced]);
   const [scan, setScan] = useState<(AppearanceScanResult & { path: string }) | null>(null);
   const [importPage, setImportPage] = useState(0);
-  const previewBody = useRef<HTMLElement>(null);
+  const [reading, setReading] = useState('');
+  const [batchId, setBatchId] = useState<string>();
+  const transfer = useImportProgress();
   const [excluded, setExcluded] = useState<Set<string>>(new Set());
+  const [stopNotice, setStopNotice] = useState('');
   const [progress, setProgress] = useState('');
   const [merges, setMerges] = useState<Record<string, string>>({});
   const [renames, setRenames] = useState<Record<string, string>>({});
@@ -243,14 +250,14 @@ export function AppearancePanel({
   }, [scan, merges, renames, items, importedIds]);
 
   const summary = useMemo(() => summarizeOutfitPlan(plans), [plans]);
+  const duplicateCount = summary.duplicate - plans.filter(plan => importedIds[plan.id]).length;
   const pages = Math.ceil(plans.length / OUTFITS_PER_PAGE);
   const page = Math.max(0, Math.min(importPage, pages - 1));
-  useEffect(() => { if (previewBody.current) previewBody.current.scrollTop = 0; }, [page, scan]);
   const promptPlans = plans.map(plan => {
     const files = plan.promptFiles ?? [];
     const texts = new Set(files.map(file => file.prompt ?? null));
     const text = texts.size === 1 ? [...texts][0] : null;
-    const target = plan.status === 'duplicate' ? items.find(item => item.name === plan.name) : undefined;
+    const target = !importedIds[plan.id] && plan.status === 'duplicate' ? items.find(item => item.name === plan.name) : undefined;
     const current = target?.imagePrompt ?? null;
     const selection = target && current && text && current !== text
       ? JSON.stringify([target.outfitId, current, text]) : null;
@@ -267,16 +274,22 @@ export function AppearancePanel({
     entry.homeCandidates.map(file => [file.key, entry.id] as const))), [scan]);
 
   useEffect(() => () => { scanSequence.current++; }, [active]);
-  const showWardrobe = (path: string, result: AppearanceScanResult) => {
+  const showWardrobe = (path: string, result: AppearanceScanResult, batch?: OutfitBatch) => {
     const presetNames = new Map(items.flatMap(item =>
       item.isPreset && item.presetKey ? [[item.presetKey, item.name] as const] : []));
     const entries = result.entries.map(entry => entry.presetKey
       ? { ...entry, name: presetNames.get(entry.presetKey) ?? entry.name } : entry);
     setModuleImport(null);
     setScan({ ...result, entries, path }); setMerges(result.suggestedMerges); setRenames({}); setHomePicks({});
-    setImportPage(0);
+    setImportPage(0); setReading(''); setBatchId(batch?.id); setStopNotice('');
     setExcluded(new Set()); setPromptReplacements({}); setImportFailures({}); setImportedIds({});
     setError('');
+    if (batch) {
+      const restored = restoreBatch(entries, batch);
+      setMerges(restored.merges); setRenames(restored.renames); setHomePicks(restored.homePicks);
+      setImportedIds(restored.imported); setExcluded(restored.excluded);
+      if (restored.missing) setError('上次选中的部分素材已找不到。已取消这些项目，请检查来源。');
+    }
   };
 
   async function chooseOutfitSource(dropped?: File[], report?: (message: string) => void) {
@@ -315,6 +328,25 @@ export function AppearancePanel({
     return plan.home;
   };
 
+  const visiblePlans = promptPlans.slice(page * OUTFITS_PER_PAGE, (page + 1) * OUTFITS_PER_PAGE);
+  const activePlan = visiblePlans.find(row => row.plan.id === reading)?.plan
+    ?? visiblePlans.find(row => !importedIds[row.plan.id])?.plan ?? visiblePlans[0]?.plan;
+  const selectedBytes = ready.reduce((sum, { plan, target }) => target ? sum :
+    sum + (homeFor(plan)?.size ?? 0) + plan.sprites.reduce((bytes, image) => bytes + image.size, 0), 0);
+  const activeHome = activePlan && homeFor(activePlan);
+  const choiceFor = (plan: AppearanceImportPlan) => ({
+    name: plan.name, mergeIds: plan.mergedFrom ?? [], homeKey: homeFor(plan)?.key,
+  });
+  const forgetBatch = async () => {
+    if (!scan || !batchId || importing) return;
+    setImporting(true);
+    try {
+      await updateBatch(roleId, scan.path, batchId);
+      showWardrobe(scan.path, scan);
+    } catch (reason) { setError(errorText(reason)); }
+    finally { setImporting(false); }
+  };
+
   const mergeInto = (fromId: string, toId: string) => {
     if (toId.length === 0) return;
     setMerges(previous => ({ ...previous, [fromId]: toId }));
@@ -337,13 +369,19 @@ export function AppearancePanel({
     const imported: string[] = [];
     const updatedPrompts: string[] = [];
     const failed: string[] = [];
-    const importedIds: string[] = [];
+    const finishedIds: string[] = [];
     const failureDetails: Record<string, string> = {};
     setBusy(true);
     setImporting(true);
+    setStopNotice('');
+    transfer.begin();
     try {
+      const pending = ready.filter(row => !row.target).map(({ plan }) => ({ id: plan.id, choice: choiceFor(plan) }));
+      const batch = pending.length ? await updateBatch(roleId, scan.path, batchId, pending) : batchId;
+      if (isStale(token)) return;
+      setBatchId(batch);
       for (const [index, { plan, target, text, current }] of ready.entries()) {
-        if (isStale(token)) break;
+        if (isStale(token) || transfer.stopping.current) break;
         setProgress(`正在导入 ${index + 1} / ${ready.length} · ${plan.name}`);
         const result = await write.runWrite({
           errorMessage,
@@ -357,21 +395,20 @@ export function AppearancePanel({
               });
               return;
             }
-            const request = await api<{ preview: { previewId: string | null } }>('/v1/role-module-imports/preflight', {
-              method: 'POST', body: {
-                source: scan.path, roleId, entry: 'outfits', target: { kind: 'existing', roleId },
-                selection: [{ module: 'outfits', id: plan.id }],
-                options: { wardrobe: { name: plan.name, mergeIds: plan.mergedFrom ?? [], homeKey: homeFor(plan)?.key } },
-              },
+            const request = await transfer.request<{ preview: { previewId: string | null } }>('preflight', {
+              source: scan.path, roleId, entry: 'outfits', target: { kind: 'existing', roleId },
+              selection: [{ module: 'outfits', id: plan.id }],
+              options: { wardrobe: choiceFor(plan), batchId: batch },
             });
             if (!request.preview.previewId || isStale(token)) throw new Error('服饰预检已失效，请重新选择。');
-            await api('/v1/role-module-imports/confirm', { method: 'POST', body: { previewId: request.preview.previewId } });
+            await transfer.request('confirm', { previewId: request.preview.previewId });
           },
         });
         if (result.ok) {
           (target ? updatedPrompts : imported).push(plan.name);
-          importedIds.push(plan.id);
+          finishedIds.push(plan.id);
         } else {
+          if (transfer.stopping.current) break;
           const reason = result.failure.message;
           failed.push(`「${plan.name}」${reason}`);
           failureDetails[plan.id] = reason;
@@ -381,34 +418,42 @@ export function AppearancePanel({
       if (isStale(token)) return;
       setImportedIds(previous => {
         const next = { ...previous };
-        for (const id of importedIds) next[id] = true;
+        for (const id of finishedIds) next[id] = true;
         return next;
       });
       setImportFailures(previous => {
         const next = { ...previous };
-        for (const id of importedIds) delete next[id];
+        for (const id of finishedIds) delete next[id];
         for (const [id, reason] of Object.entries(failureDetails)) next[id] = reason;
         return next;
       });
-      const duplicates = plans.filter(plan => plan.status === 'duplicate' && !promptUpdates.some(update => update.plan === plan)).map(plan => plan.name);
-      const missing = ready.filter(({ plan }) => plan.missingHome || plan.missingSprites).map(({ plan }) => plan.name);
+      const duplicates = plans.filter(plan => plan.status === 'duplicate' && !importedIds[plan.id] && !promptUpdates.some(update => update.plan === plan)).map(plan => plan.name);
+      const missing = ready.filter(({ plan }) => finishedIds.includes(plan.id) && (plan.missingHome || plan.missingSprites)).map(({ plan }) => plan.name);
       const parts: string[] = [];
       if (imported.length > 0) parts.push(`已导入 ${imported.length} 套：${imported.join('、')}`);
       if (updatedPrompts.length > 0) parts.push(`已补充或更新 ${updatedPrompts.length} 套服饰提示词`);
       if (duplicates.length > 0) parts.push(`跳过重名 ${duplicates.length} 套：${duplicates.join('、')}`);
       if (missing.length > 0) parts.push(`缺项待补：${missing.join('、')}`);
       if (failed.length > 0) parts.push(`失败 ${failed.length} 套`);
-      write.reportResult(parts.join('。'), failed.length ? 'warning' : 'success');
+      const stopped = transfer.stopping.current && finishedIds.length + failed.length < ready.length;
+      if (!stopped && !failed.length) write.reportResult(parts.join('。'), 'success');
       // 部分失败时保留预览：已成功的服饰重读后会显示为重名，
       // 原处再次导入只提交仍未成功的套（283 R09）。
-      if (failed.length === 0) cancelScan();
+      if (!failed.length && !stopped) {
+        if (batch) await updateBatch(roleId, scan.path, batch);
+        if (isStale(token)) return;
+        cancelScan();
+      }
       await load(token);
       if (isStale(token)) return;
-      if (failed.length > 0) {
+      if (stopped) setStopNotice(`已停止，本轮完成 ${finishedIds.length} 套。可在 7 天内重新打开同一目录继续。`);
+      else if (failed.length > 0) {
         // load 会清掉通用错误；逐套原因保存在 importFailures 里，这里再给摘要。
         setError(`列表中可查看 ${failed.length} 套服饰的失败原因，再次导入时会重试这些服饰。`);
       }
       onChanged?.();
+    } catch (reason) {
+      if (!isStale(token)) setError(errorText(reason));
     } finally {
       if (!isStale(token)) { setBusy(false); setImporting(false); setProgress(''); }
     }
@@ -707,14 +752,22 @@ export function AppearancePanel({
       </div>
     </>}
 
-    {scan !== null && active ? <Modal open title="导入服饰" description="核对立绘、差分和提示词后确认导入。"
-      className="role-transfer-modal role-transfer-import nd-import" onClose={cancelScan} closeDisabled={write.busy || importing}>
-      <section ref={previewBody} className="role-transfer-body" aria-label="导入预览" {...fileDropProps(files => void chooseOutfitSource(files), write.busy || importing)}>
+    {scan !== null && active ? <Modal open title="导入服饰" headerExtra={<strong title={scan.path} className="role-import-source">{scan.root}</strong>}
+      className="role-transfer-modal role-transfer-import role-module-import role-import-with-reader nd-import" onClose={cancelScan} closeDisabled={write.busy || importing}>
+      <section className="role-transfer-body" aria-label="导入预览" {...fileDropProps(files => void chooseOutfitSource(files), write.busy || importing)}>
+      <ImportWorkspace key={page} listTitle="选择服饰" detailKey={activePlan?.id ?? ''} title="服饰详情" list={open => <>
       <div className="nd-import-summary">
-        <b>识别到 {summary.total} 套服饰{scan.root ? `（${scan.root}）` : ''}</b>
-        <small>可导入 {summary.ready} 套新服饰{promptUpdates.length > 0 ? ` · 更新 ${promptUpdates.length} 套提示词` : ''} · 重名 {summary.duplicate} · 缺主页图 {summary.missingHome} · 缺差分 {summary.missingSprites} · 差分共 {summary.spriteCount} 张</small>
+        {batchId && !importing && <div>
+          <small>已恢复导入记录 · 已完成 {Object.keys(importedIds).length} 套</small>
+          <Button size="sm" variant="ghost" onClick={() => void forgetBatch()}>清除进度并重新选择</Button>
+        </div>}
+        <b>识别到 {summary.total} 套服饰</b>
+        <small>可导入 {summary.ready} 套新服饰{promptUpdates.length > 0 ? ` · 更新 ${promptUpdates.length} 套提示词` : ''}
+          {duplicateCount > 0 && ` · 重名 ${duplicateCount}`}{summary.missingHome > 0 && ` · 缺主页图 ${summary.missingHome}`}
+          {summary.missingSprites > 0 && ` · 缺差分 ${summary.missingSprites}`} · 差分共 {summary.spriteCount} 张</small>
         {skippedSummary.length > 0 ? <small>已跳过：{skippedSummary.join('、')}</small> : null}
         {eligible.length > 1 && <label><Checkbox checked={ready.length === eligible.length}
+          ref={node => { if (node) node.indeterminate = ready.length > 0 && ready.length < eligible.length; }}
           disabled={importing || write.busy} onChange={event => setExcluded(event.target.checked ? new Set() : new Set(selectable))} />
           全选{pages > 1 ? '所有页的' : ''}可导入项（已选 {ready.length} / {eligible.length}）</label>}
         {scan.issues.some(issue => issue.code === 'MULTIPLE_ROOTS') ? <small className="nd-import-warn">文件夹中有多个角色，本次只预览第一个角色的服饰。</small> : null}
@@ -726,7 +779,7 @@ export function AppearancePanel({
         )}
       </div>
       <ul className="nd-import-list">
-        {promptPlans.slice(page * OUTFITS_PER_PAGE, (page + 1) * OUTFITS_PER_PAGE).map(({ plan, target, text, current, invalid, selection, replace }) => {
+        {visiblePlans.map(({ plan, target, text, current, invalid, selection, replace }) => {
           const home = homeFor(plan);
           const owner = homeOwners.get(home?.key);
           const bytes = (home?.size ?? 0) + plan.sprites.reduce((total, file) => total + file.size, 0);
@@ -737,21 +790,29 @@ export function AppearancePanel({
             {home?.key && owner ? <WardrobeThumbnail key={home.key} roleId={roleId} source={scan.path} id={owner}
               name={plan.name} homeKey={home.key} /> : <span className="nd-import-thumb">无主页图</span>}
             <div className="nd-import-meta">
-              {selectable.has(plan.id) && <label>
-                <Checkbox checked={!excluded.has(plan.id)} aria-label={`导入${plan.name}`} disabled={importing || write.busy}
+              <div className="role-import-item">
+                <Checkbox checked={selectable.has(plan.id) && !excluded.has(plan.id)} aria-label={`导入${plan.name}`}
+                  disabled={!selectable.has(plan.id) || importing || write.busy}
                   onChange={event => {
                     const next = new Set(excluded);
                     if (event.target.checked) next.delete(plan.id); else next.add(plan.id);
                     setExcluded(next);
                   }}/>
-                {target ? '更新提示词' : `导入本套 · ${(bytes / 1048576).toFixed(1)} MiB`}
-              </label>}
-              <Input maxLength={100} disabled={importing || write.busy || importedIds[plan.id]}
-                aria-label="服饰名称"
-                value={renames[plan.id] ?? plan.name}
-                onChange={event => setRenames(previous => ({ ...previous, [plan.id]: event.target.value }))}
-              />
-              <small>{plan.sprites.length} 张差分{plan.standeeDir ? ` · 立绘目录 ${plan.standeeDir}` : ''}{plan.expressionDir ? ` · 差分目录 ${plan.expressionDir}` : ''}</small>
+                <Button size="sm" variant={activePlan === plan ? 'primary' : 'ghost'} disabled={importing}
+                  title={`查看立绘与差分 · ${plan.name}`} aria-pressed={activePlan === plan}
+                  onClick={event => { setReading(plan.id); open(event.currentTarget); }}>
+                  <span className="role-import-item-title">{plan.name}</span>
+                </Button>
+              </div>
+              <small>{importedIds[plan.id] ? '已导入 · ' : target && text && (replace || !current) ? '更新提示词 · ' : ''}{plan.sprites.length} 张差分 · {(bytes / 1048576).toFixed(1)} MiB</small>
+              {!importedIds[plan.id] && <Disclosure title="改名与来源">
+                <Input maxLength={100} disabled={importing || write.busy}
+                  aria-label="服饰名称" value={renames[plan.id] ?? plan.name}
+                  onChange={event => setRenames(previous => ({ ...previous, [plan.id]: event.target.value }))}
+                />
+                {plan.standeeDir && <small>立绘目录 · {plan.standeeDir}</small>}
+                {plan.expressionDir && <small>差分目录 · {plan.expressionDir}</small>}
+              </Disclosure>}
               {plan.homeCandidates.length > 1 ? <Select disabled={importing || write.busy || importedIds[plan.id]}
                 value={String(homePicks[plan.id] ?? 0)}
                 onChange={event => setHomePicks(previous => ({ ...previous, [plan.id]: Number(event.target.value) }))}
@@ -762,12 +823,12 @@ export function AppearancePanel({
                 <option value="">归并到…</option>
                 {mergeTargets.map(other => <option key={other.id} value={other.id}>{other.name}</option>)}
               </Select> : null}
-              {plan.notes.length > 0 ? <small className="nd-import-notes">{plan.notes.join('；')}</small> : null}
+              {!importedIds[plan.id] && plan.notes.length > 0 ? <small className="nd-import-notes">{plan.notes.join('；')}</small> : null}
               {invalid ? <small className="nd-import-warn">提示词不符合 UTF-8 文本要求、超过 1000 字，或归并的服饰含不同提示词。本次跳过这套提示词。</small> : null}
-              {text ? <details className="nd-import-prompt">
+              {target && text && current !== text ? <details className="nd-import-prompt">
                 <summary>预览服饰提示词</summary>
                 <small>{text}</small>
-                {current && current !== text ? <div><small>现有提示词：{current}</small></div> : null}
+                {current ? <div><small>现有提示词：{current}</small></div> : null}
               </details> : null}
               {selection && !importedIds[plan.id] ? <label className="nd-import-prompt-replace">
                 <Checkbox checked={replace} disabled={write.busy || importing} onChange={event =>
@@ -784,16 +845,23 @@ export function AppearancePanel({
           </li>;
         })}
       </ul>
+      </>}>
+        {activePlan && <MaterialPreview key={JSON.stringify([activePlan.id, activeHome?.key, activePlan.mergedFrom])}
+          source={scan.path} entry="outfits" roleId={roleId} module="outfits" id={activePlan.id}
+          homeKey={activeHome?.key} mergeIds={activePlan.mergedFrom ?? []}/>}
+      </ImportWorkspace>
       </section>
       {pages > 1 && <nav className="nd-import-pages" aria-label="服饰预览分页">
         <Button size="sm" variant="ghost" disabled={!page} onClick={() => setImportPage(page - 1)}>上一页</Button>
         <small aria-live="polite">第 {page + 1} / {pages} 页 · 已选 {ready.length} 套</small>
         <Button size="sm" variant="ghost" disabled={page + 1 >= pages} onClick={() => setImportPage(page + 1)}>下一页</Button>
       </nav>}
-      <ImportFeedback error={error} hint={importing ? progress : '仅导入可用的服饰，重名项可先改名。'}/>
       <footer className="ui-dialog-actions nd-appearance-actions">
+        <ImportFeedback error={error} hint={importing ? [progress, transfer.message].filter(Boolean).join(' · ') || '正在准备导入…'
+          : stopNotice || `已选 ${ready.length} 套 · 约 ${(selectedBytes / 1048576).toFixed(1)} MiB。点击名称查看差分。`}/>
         <Button variant="ghost" icon="folder" disabled={write.busy || importing} onClick={() => void chooseOutfitSource()}>更换来源</Button>
-        <Button variant="ghost" disabled={write.busy || importing} onClick={cancelScan}>取消</Button>
+        {importing ? <Button variant="ghost" disabled={transfer.stopped} onClick={transfer.stop}>停止导入</Button>
+          : <Button variant="ghost" disabled={write.busy} onClick={cancelScan}>取消</Button>}
         <Button variant="primary" disabled={write.busy || importing || !canWrite || ready.length === 0} onClick={() => void confirmImport()}>
           {write.busy || importing ? '正在导入…' : `确认导入 ${ready.length} 套`}
         </Button>

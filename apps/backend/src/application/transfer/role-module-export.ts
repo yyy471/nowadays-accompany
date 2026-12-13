@@ -34,7 +34,7 @@ function fingerprint(capture: Capture, paths: readonly string[]): string {
     const bytes = capture.files.get(relative)!;
     return [relative, createHash("sha256").update(bytes).digest("hex")];
   });
-  return createHash("sha256").update(JSON.stringify([capture.sourceVersion, capture.emptyModules, files])).digest("hex");
+  return createHash("sha256").update(JSON.stringify([capture.sourceVersion, capture.emptyModules, capture.notices, files])).digest("hex");
 }
 
 function capturePaths(capture: Capture): string[] {
@@ -103,6 +103,7 @@ export class RoleModuleExporter {
       previewId,
       paths: paths.map((relative) => `${rootName}/${relative}`),
       emptyModules: capture.emptyModules,
+      ...(capture.notices.length && { notices: capture.notices }),
     };
   }
 

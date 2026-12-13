@@ -12,6 +12,7 @@ const KEY = /^(?!(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$)[a-z][a-z0-9]*(?:-[a-z0-
 export type FileContent = string | Buffer;
 export type ModuleValue = string | string[] | { items: string[]; default?: string } | null;
 export interface ExportModuleContent {
+  notices?: string[];
   value: ModuleValue;
   files: Array<[string, FileContent]>;
 }

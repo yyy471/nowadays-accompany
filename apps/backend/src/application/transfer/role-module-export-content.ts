@@ -157,7 +157,7 @@ const moduleReaders: Record<RoleExportModuleKey, (source: ModuleSource) => Captu
 
 export async function captureRoleModuleExport(
   config: BackendConfig, roleId: string, modules: readonly RoleExportModuleKey[],
-): Promise<{ files: ReadonlyMap<string, FileContent>; emptyModules: RoleExportModuleKey[]; sourceVersion: string }> {
+): Promise<{ files: ReadonlyMap<string, FileContent>; emptyModules: RoleExportModuleKey[]; sourceVersion: string; notices: string[] }> {
   try {
     return await captureModules(config, roleId, modules);
   } catch (error) {
@@ -178,8 +178,10 @@ async function captureModules(config: BackendConfig, roleId: string, modules: re
   const manifestModules: Partial<Record<RoleExportModuleKey, ModuleValue>> = {};
   const files = new Map<string, FileContent>();
   const emptyModules: RoleExportModuleKey[] = [];
+  const notices: string[] = [];
   for (const [index, key] of modules.entries()) {
     const item = await captured[index]!.finish();
+    if (item.notices) notices.push(...item.notices);
     manifestModules[key] = item.value;
     if (item.value === null) emptyModules.push(key);
     for (const [file, data] of item.files) files.set(file, data);
@@ -189,5 +191,5 @@ async function captureModules(config: BackendConfig, roleId: string, modules: re
   const id = `role-${sha256(canonicalJson([roleId, manifestModules, contentHashes])).slice(0, 32)}`;
   files.set("manifest.json", exportJson({ spec: "nowadays.files/v2", id, revision: 1, modules: manifestModules }));
   const sourceVersion = sha256(canonicalJson(captured.map(item => item.version ?? null)));
-  return { files, emptyModules, sourceVersion };
+  return { files, emptyModules, sourceVersion, notices };
 }
