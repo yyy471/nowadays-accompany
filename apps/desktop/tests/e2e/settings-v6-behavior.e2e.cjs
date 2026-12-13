@@ -40,7 +40,7 @@ async function verifyLongTextAndContrast({ cmd, ev, until, nav, out, errors, lon
   for (const theme of ['白昼来信', '晚风电台']) {
     const targetPreset = theme === '晚风电台' ? 'nightwave' : 'daylight';
     await ev(`[...document.querySelectorAll('.ui-theme-switcher button')].find(button=>button.textContent.includes(${JSON.stringify(theme)})).click()`);
-    await until(() => ev(`document.documentElement.dataset.uiPreset === ${JSON.stringify(targetPreset)} && !document.querySelector('.config-theme-veil') && !document.documentElement.hasAttribute('data-switching')`), `theme ${theme} settled`);
+    await until(() => ev(`document.documentElement.dataset.uiPreset === ${JSON.stringify(targetPreset)} && !document.documentElement.hasAttribute('data-switching')`), `theme ${theme} settled`);
     for (const [width, height] of [[1440, 840], [1280, 800], [720, 540]]) {
       await cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
       await nav('模型');
@@ -52,7 +52,7 @@ async function verifyLongTextAndContrast({ cmd, ev, until, nav, out, errors, lon
       await until(async () => {
         const probe = await ev(`(() => {
           if (Math.abs(window.innerWidth - ${width}) > 1) return null;
-          if (document.querySelector('.config-theme-veil') || document.documentElement.hasAttribute('data-switching')) return null;
+          if (document.documentElement.hasAttribute('data-switching')) return null;
           if (document.getAnimations({ subtree: true }).some(a => a.playState === 'running')) return null;
           const book = document.querySelector('.config-book');
           const leaf = document.querySelector('.config-leaf-body');

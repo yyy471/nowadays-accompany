@@ -5,6 +5,7 @@ import { flushSync } from 'react-dom';
 import { api } from '../api';
 import { errorText } from '../lib/error-text';
 import type { NowadaysStageCardSet, Outfit, RoleDetail, RoleListItem } from '../types';
+import { useConversationEntrance } from '../conversation/use-conversation-entrance';
 import { RoomPage } from '../conversation/RoomPage';
 import { appearanceAssetUrl } from '../types';
 import { Button, CancelButton, Checkbox, ControlButton, DropdownMenu, Field, Icon, IconButton, Modal, Select, SettingRow, Textarea, UiThemeScope, readMotionTime, readMotionValue, useMotionPolicy } from '../ui';
@@ -61,6 +62,7 @@ export function ConversationPage(props: Omit<React.ComponentProps<typeof DirectC
 }
 
 function DirectConversation({
+  firstVisit,
   onOpenRooms,
   roles,
   currentId,
@@ -91,6 +93,7 @@ function DirectConversation({
 }: {
   roles: RoleListItem[];
   onOpenRooms: () => void;
+  firstVisit?: boolean;
   currentId: string;
   currentOutfit: Outfit | null;
   outfits: Outfit[];
@@ -119,7 +122,6 @@ function DirectConversation({
   onReturnFeed?: () => void;
 }) {
   const { preset } = useThemePreset();
-  // 换光由本页接管：舞台光线 + 纸面逐行推进，不再退回整页天气动画。
   const night = preset === 'nightwave';
   const motion = useMotionPolicy();
   const role = roles.find(item => item.roleId === currentId);
@@ -1059,6 +1061,11 @@ function DirectConversation({
     return () => window.removeEventListener('keydown', onWindowKeyDown);
   }, []);
 
+  const windowReady = !!snapshot && snapshot.roleId === currentId
+    && (session.windowId === null || snapshot.windowId === session.windowId);
+  const waitingMessages = snapshot?.loading && snapshot.messages.length === 0;
+  useConversationEntrance(paneRef, firstVisit, windowReady && !waitingMessages && !snapshot?.loadError);
+
   const heading = <h1 className="sr-only">{role ? `与 ${roleName} 的对话` : '对话'}</h1>;
   if (loading && !roles.length) {
     return <UiThemeScope theme="xiacheng" className="dialogue-host">{heading}<div className="dialogue-empty"><PaperSkeleton label="正在读取角色资料…"/></div></UiThemeScope>;
@@ -1071,8 +1078,25 @@ function DirectConversation({
         : <>{roles.length === 0 && <Button variant="entry" onClick={onCreateRole}>创建角色</Button>}<Button variant="entry" onClick={onOpenRelations}>查看关系</Button></>}</div>
     </div></UiThemeScope>;
   }
-  if (!snapshot || snapshot.roleId !== currentId || (session.windowId !== null && snapshot.windowId !== session.windowId)) {
-    return <UiThemeScope theme="xiacheng" className="dialogue-host">{heading}<div className="dialogue-empty">{readRoles.current.has(currentId) ? <p role="status">正在打开对话窗口…</p> : <PaperSkeleton label="正在打开对话窗口…"/>}</div></UiThemeScope>;
+  const renderLayout = (children: React.ReactNode) =>
+    <div ref={pageRef} className="dialogue-page" data-theme={night ? 'night' : 'day'} data-motion={motion.reduced ? 'reduced' : 'full'}>
+      {heading}
+      <div className="dialogue-layout" data-layout={theater ? 'avg' : 'split'}>{children}</div>
+      <div className="sr-only" aria-live="polite" aria-atomic="true">{announce}</div>
+    </div>;
+  if (!windowReady) {
+    // 先铺好同尺寸的舞台和阅读区，实际窗口就绪前不借用其他窗口的立绘、消息或动作。
+    return <UiThemeScope theme="xiacheng" motion={motion.reduced ? 'reduced' : 'full'} className="dialogue-host">
+      {renderLayout(<>
+        <ConversationStage inert theater={theater} roleName={roleName} actorKey={stageFrameScope}
+          sources={{ backgroundUrl: sources.backgroundUrl }} snapshot={null} current={null} visibleScene={null}
+          animateSprite={false} frameLoading live={false} cue={false} regenerating={false} />
+        <section className="dialogue-pane" aria-label={`与 ${roleName} 的对话`} aria-busy="true">
+          <div className="dialogue-chat-loading">{readRoles.current.has(currentId)
+            ? <span role="status">正在打开对话窗口…</span> : <PaperSkeleton label="正在打开对话窗口…"/>}</div>
+        </section>
+      </>)}
+    </UiThemeScope>;
   }
   if (snapshot.loadError) {
     return <UiThemeScope theme="xiacheng" className="dialogue-host">{heading}<div className="dialogue-empty">
@@ -1096,10 +1120,8 @@ function DirectConversation({
     onPointerEnter={() => window.clearTimeout(toastTimer.current)} onPointerLeave={restartToastTimer}
     onFocus={() => window.clearTimeout(toastTimer.current)} onBlur={restartToastTimer}>{toast?.message}</div>;
   return <UiThemeScope theme="xiacheng" motion={motion.reduced ? 'reduced' : 'full'} className="dialogue-host">
-    <div ref={pageRef} className="dialogue-page" data-theme={night ? 'night' : 'day'} data-motion={motion.reduced ? 'reduced' : 'full'}>
-      {heading}
-      <div className="dialogue-layout" data-layout={theater ? 'avg' : 'split'}>
-        <ConversationStage theater={theater} roleName={roleName} snapshot={snapshot} current={visibleStageRow} sources={sources}
+    {renderLayout(<>
+        <ConversationStage inert={historyOpen} theater={theater} roleName={roleName} snapshot={snapshot} current={visibleStageRow} sources={sources}
           visibleScene={visibleScene} live={stageLive} cue={cue} characterFrame={stageCharacterFrame}
           actorKey={stageFrameScope} animateSprite={liveRowId === visibleStageRow?.id &&
             motionSegment.current === visibleStageRow?.segmentId && !performanceOpen}
@@ -1118,8 +1140,8 @@ function DirectConversation({
           regenerating={!!visibleScene && (!!snapshot?.sceneRequests.has(visibleScene.messageId)
             || !!snapshot?.scenes.some(s => s.messageId === visibleScene.messageId && s.status === 'generating'))}
           sceneFailure={sceneState?.error?.reason} />
-        <section ref={paneRef} className="dialogue-pane" aria-label={historyOpen ? '历史消息' : `与 ${roleName} 的对话`}>
-        <div className="dialogue-pane-toolbar" inert={historyOpen} aria-hidden={historyOpen || undefined}>
+        <section ref={paneRef} className="dialogue-pane" inert={historyOpen} aria-hidden={historyOpen || undefined} aria-label={`与 ${roleName} 的对话`}>
+        <div className="dialogue-pane-toolbar">
           <div className="dialogue-pane-switches">
           {onReturnDesk && <ControlButton className="dialogue-role-button" onClick={onReturnDesk}><Icon name="chev-left" size={15}/><span>回到刚才的台面</span></ControlButton>}
           {onReturnFeed && <ControlButton className="dialogue-role-button" onClick={onReturnFeed}><Icon name="chev-left" size={15}/><span>返回动态</span></ControlButton>}
@@ -1141,7 +1163,7 @@ function DirectConversation({
             {task ? <ControlButton type="button" className="dialogue-task-cancel" aria-label={taskCancelLabel(task)} title={taskCancelTitle(task)} onClick={() => setCancelOpen(true)}>
               <Icon name="close" size={14} /><span>{taskCancelLabel(task)}</span>
             </ControlButton> : null}
-            <span className="dialogue-connection" data-state={snapshot.loading ? 'loading' : snapshot.connection} role="status" aria-label={snapshot.loading ? '读取中' : connectionText} title={snapshot.loading ? '读取中' : connectionText}><span className="sr-only">{snapshot.loading ? '读取中' : connectionText}</span></span>
+            <span className="dialogue-connection" data-state={snapshot.loading ? 'loading' : snapshot.connection} role="status" aria-label={snapshot.loading ? '读取中' : connectionText} title={snapshot.loading ? '读取中' : connectionText}><span className="dialogue-connection-label">{snapshot.loading ? '读取中' : connectionText}</span></span>
             <IconButton ref={sceneStateButton} className="dialogue-pane-icon" variant={theater ? 'ghost' : 'default'} icon="notebook" label="场景与故事状态" onClick={() => setSceneStateOpen(true)} />
             <IconButton className="dialogue-pane-icon" variant={theater ? 'ghost' : 'default'} icon="tune" label="演出设置" onClick={() => { setSettingsError(''); setPerformanceOpen(true); }} />
             <span className="dialogue-phone-trigger">
@@ -1153,8 +1175,8 @@ function DirectConversation({
           </div>
         </div>
           {!historyOpen && feedback}
-          <div className="dialogue-chat-wrap" inert={historyOpen} aria-hidden={historyOpen || undefined}>
-            {snapshot.loading && snapshot.messages.length === 0
+          <div className="dialogue-chat-wrap">
+            {waitingMessages
               ? <div className="dialogue-chat-loading">{readWindows.current.has(readKey)
                   ? <span role="status">正在读取消息…</span> : <PaperSkeleton label="正在读取消息…"/>}</div>
               : <ChatPane key={`${currentId}:${session.windowId}`} snapshot={snapshot} theater={theater} theaterRowId={readingRow?.id} onReplayNext={nextReadRow ? advance : undefined}
@@ -1209,16 +1231,14 @@ function DirectConversation({
                   activeSceneMessageId={visibleScene?.messageId ?? null}
                   precheckingSceneIds={precheckingScenes} />}
           </div>
-          <HistoryPanel onSpeaker={theater ? row => voice.play(row) : undefined} open={historyOpen} feedback={historyOpen ? feedback : null} messages={snapshot.historyMessages}
+        </section>
+        <HistoryPanel onSpeaker={theater ? row => voice.play(row) : undefined} open={historyOpen} feedback={historyOpen ? feedback : null} messages={snapshot.historyMessages}
             roleName={roleName} story={snapshot.dialogueMode === 'story'}
             loading={snapshot.historyLoading} locating={locatingHistory} complete={snapshot.historyComplete} error={snapshot.historyError}
             openerRef={historyButton}
             onRetry={() => void session.loadHistory()} onLocate={id => void locate(id)}
             onClose={() => { historyLocationRequest.current += 1; setLocatingHistory(false); session.cancelHistory(); setHistoryOpen(false); }} />
-        </section>
-      </div>
-      <div className="sr-only" aria-live="polite" aria-atomic="true">{announce}</div>
-    </div>
+    </>)}
 
     <PhoneChat key={`${currentId}:${session.windowId}`} open={phoneOpen} roleId={currentId} roleName={roleName}
       rows={phoneRows} pending={snapshot.phonePending === true} failed={snapshot.phoneFailed === true} liveText={snapshot.phoneLiveText}
@@ -1247,10 +1267,22 @@ function DirectConversation({
 
     <Modal open={performanceOpen} title="演出设置" onClose={() => setPerformanceOpen(false)}>
       <div className="dialogue-settings-options">
-        <SettingRow label="现场布局"><Select aria-label="现场布局" value={theater ? 'avg' : 'split'}
+        <SettingRow label="现场布局" hint={theater ? '立绘铺满舞台，台词在下方逐句显示。' : '左侧看角色，右侧连续阅读对话。'}><Select aria-label="现场布局" value={theater ? 'avg' : 'split'}
           onChange={event => { const next = event.target.value === 'avg'; setTheater(next); savePreference('avg', next); }}>
           <option value="split">书页对白</option><option value="avg">传统 AVG 剧场</option>
         </Select></SettingRow>
+        <div className="dialogue-play-options" role="group" aria-label="显示与播放">
+          <SettingRow className="dialogue-option" label="隐藏底部导航栏"><Checkbox checked={hideDock} onChange={event => onHideDockChange(event.target.checked)} /></SettingRow>
+          <SettingRow className="dialogue-option" label="自动播放新台词"><Checkbox checked={voiceAuto} onChange={event => {
+            const next = event.target.checked;
+            setVoiceAuto(next); savePreference('voice', next);
+            if (!next) voice.cancelPending();
+          }} /></SettingRow>
+          {snapshot?.sceneImagesAvailable && <SettingRow className="dialogue-option" label="自动展示过场图"><Checkbox checked={sceneAuto} onChange={event => {
+            const next = event.target.checked;
+            setSceneAuto(next); savePreference('scene', next);
+          }} /></SettingRow>}
+        </div>
         <DialoguePresetSettings
           open={performanceOpen}
           roleId={currentId}
@@ -1263,16 +1295,6 @@ function DirectConversation({
           }}
         />
         {settingsError ? <p className="dialogue-reply-error" role="status">{settingsError}</p> : null}
-        <SettingRow className="dialogue-option" label="隐藏底部导航栏"><Checkbox checked={hideDock} onChange={event => onHideDockChange(event.target.checked)} /></SettingRow>
-        <SettingRow className="dialogue-option" label="自动播放新台词"><Checkbox checked={voiceAuto} onChange={event => {
-          const next = event.target.checked;
-          setVoiceAuto(next); savePreference('voice', next);
-          if (!next) voice.cancelPending();
-        }} /></SettingRow>
-        {snapshot?.sceneImagesAvailable && <SettingRow className="dialogue-option" label="自动展示过场图"><Checkbox checked={sceneAuto} onChange={event => {
-          const next = event.target.checked;
-          setSceneAuto(next); savePreference('scene', next);
-        }} /></SettingRow>}
       </div>
     </Modal>
 

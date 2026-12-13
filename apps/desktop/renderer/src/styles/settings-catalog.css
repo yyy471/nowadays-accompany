@@ -122,25 +122,6 @@
   height: 57px;
   background: color-mix(in srgb, var(--cfg-paper) 70%, transparent);
 }
-.config-workspace .config-index-new:not(.ui-button) {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 36px;
-  width: 100%;
-  margin-top: 4px;
-  border: 1px dashed var(--cfg-outline);
-  border-radius: var(--nd-semantic-radius-action);
-  background: transparent;
-  color: var(--cfg-muted);
-  font-size: 12.5px;
-}
-.config-workspace .config-index-new:not(.ui-button):hover {
-  color: var(--cfg-ink);
-  border-color: var(--cfg-ink);
-  background: color-mix(in srgb, var(--cfg-paper) 70%, transparent);
-}
 .config-catalog-empty {
   display: flex;
   flex-wrap: wrap;
@@ -153,12 +134,25 @@
 .config-catalog-start {
   flex-direction: column;
   justify-content: center;
-  margin-block-start: var(--nd-primitive-space-4);
-  min-height: clamp(160px, 34vh, 340px);
-  border-block: 1px solid var(--cfg-line);
-  background: linear-gradient(100deg, transparent, color-mix(in srgb, var(--cfg-selection) 36%, transparent), transparent);
+  min-height: clamp(185px, 42vh, 400px);
+  border-top: 1px solid var(--cfg-rule);
+  text-align: center;
 }
-.config-catalog-start p { font-size: var(--nd-semantic-type-body-size); color: var(--cfg-ink); }
+.config-catalog-mark {
+  display: grid;
+  place-items: center;
+  width: 62px;
+  height: 70px;
+  margin-bottom: var(--nd-primitive-space-2);
+  background: var(--cfg-cut);
+  border: 1px solid var(--cfg-rule);
+  border-radius: var(--nd-semantic-radius-field);
+  box-shadow: 4px 4px 0 var(--cfg-selection);
+  color: var(--cfg-accent);
+  rotate: -5deg;
+}
+.config-catalog-start p { font: 400 var(--nd-semantic-type-section-size)/1.4 var(--nd-semantic-font-title); color: var(--cfg-ink); }
+.config-catalog-start small { text-wrap: pretty; font-size: var(--nd-semantic-type-control-size); line-height: 1.65; }
 .config-local-page > .config-ledger { scroll-margin-block-start: var(--nd-primitive-space-3); }
 .config-catalog-empty .ui-dot-label { overflow-wrap: anywhere; }
 
@@ -237,10 +231,6 @@
   white-space: nowrap;
 }
 
-.studio-shell[data-page="settings"] .config-workspace :is(.btn, .config-index-new, .config-service-edit, .config-return-link, .config-status-refresh, .config-status-link, .config-sheet-x, .config-sheet-cancel, .config-sheet-confirm-actions button) {
-  transition: background var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out), border-color var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out), transform var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out);
-}
-.studio-shell[data-page="settings"] .config-workspace :is(.btn, .config-index-new, .config-service-edit, .config-return-link, .config-status-refresh, .config-status-link):active:not(:disabled,[aria-disabled="true"]) { transform: translateY(1px); }
 .config-service-actions .config-save-btn .config-save-n[data-count-hidden="true"] { max-width: 0; min-width: 0; padding: 0; opacity: 0; }
 
 .config-service-actions { gap: 10px; white-space: nowrap; }
@@ -333,7 +323,6 @@
   .config-workspace .config-index-item strong { font-size: 12.5px; }
   .config-workspace .config-index-item.config-skel:not(.ui-button) { height: 38px; }
   .config-index-sub { display: none; }
-  .config-workspace .config-index-new:not(.ui-button) { min-height: 32px; font-size: 12px; }
   .config-workspace .config-kind-tabs > button:not(.ui-button) { padding-inline: 4px; font-size: 12px; }
   .config-service-line {
     display: grid;

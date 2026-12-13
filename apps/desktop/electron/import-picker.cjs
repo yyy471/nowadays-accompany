@@ -15,12 +15,14 @@ const kinds = new Map([
 // 发行包只运行构建时生成的本地助手，开发模式在首次使用时按需编译。
 async function buildPicker(directory) {
   const source = path.join(__dirname, "windows-import-dialog.cs");
+  const manifest = path.join(__dirname, "windows-import-dialog.manifest");
   const binary = path.join(directory, "windows-import-dialog.exe");
   await fs.mkdir(directory, { recursive: true });
   const previous = await fs.stat(binary).catch(() => null);
-  if (!previous || previous.mtimeMs < (await fs.stat(source)).mtimeMs) {
+  const inputs = await Promise.all([fs.stat(source), fs.stat(manifest)]);
+  if (!previous || inputs.some(input => input.mtimeMs > previous.mtimeMs)) {
     const compiler = path.join(process.env.SystemRoot, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
-    await run(compiler, ["/nologo", "/platform:x64", "/target:winexe", "/optimize+", "/codepage:65001", "/out:" + binary, source], { windowsHide: true });
+    await run(compiler, ["/nologo", "/platform:x64", "/target:winexe", "/optimize+", "/codepage:65001", "/win32manifest:" + manifest, "/out:" + binary, source], { windowsHide: true });
     await run(binary, ["check", "选择材料", "*.json", "single"], { windowsHide: true });
   }
   return binary;

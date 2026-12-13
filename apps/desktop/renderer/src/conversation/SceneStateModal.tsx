@@ -12,6 +12,7 @@ import {
   Checkbox,
   Disclosure,
   Field,
+  Icon,
   IconButton,
   Input,
   Modal,
@@ -811,8 +812,8 @@ export function SceneStateModal({
       title="对话情景与场景状态"
       description={
         mode === 'view'
-          ? '按当前角色预设展示已启用且有记录的场景信息，随每轮对话自动刷新。'
-          : '手工修订本窗口的场景与锁定设定；模型只读「用户锁定区」。'
+          ? '每轮对话结束后，自动更新预设中已启用的场景记录。'
+          : '修改当前窗口的场景。只有你能改动「用户锁定区」。'
       }
       source={source}
       className="dialogue-scene-state-modal"
@@ -963,21 +964,17 @@ export function SceneStateModal({
               </>
             ) : !view?.stageCard ? (
               <div className="dialogue-scene-empty">
+                <Icon name="notebook" size={26}/>
                 {!view?.enabled ? (
                   <>
-                    <p>当前对话预设未启用任何场景数据或标签抓取。</p>
-                    <p className="dialogue-scene-state-hint">
-                      如需在对话中自动追踪时间、地点、人物或自定义属性，请前往「角色配置 → 扩展 → 对话预设」开启对应开关。
-                    </p>
-                    {onConfigureDialoguePreset ? (
-                      <Button size="sm" onClick={onConfigureDialoguePreset}>去开启场景能力</Button>
-                    ) : null}
+                    <strong>尚未开启场景记录</strong>
+                    <p>{onConfigureDialoguePreset ? '选择「去配置预设」，开启时间、地点或人物等记录。' : '在「角色配置 → 扩展 → 对话预设」中开启时间、地点或人物等记录。'}</p>
                   </>
                 ) : (
                   <>
-                    <p>当前还没有记录到任何非空场景信息。</p>
+                    <strong>还没有场景记录</strong>
                     <p className="dialogue-scene-state-hint">
-                      随着对话推进将自动更新；也可以点击下方「编辑」预先填入初始场景、物品与锁定规则。
+                      可以从「编辑」开始，先写下场景、物品和锁定规则。
                     </p>
                   </>
                 )}
@@ -1512,9 +1509,9 @@ export function SceneStateModal({
           </div>
         ) : null}
 
-        <p className="dialogue-scene-state-note">
-          用户锁定区对模型严格只读；场景变更在每轮回复完成时原子落库。
-        </p>
+        {!showEditMode && saved && visibleCardCount > 0 && <p className="dialogue-scene-state-note">
+          「用户锁定区」中的内容只允许你修改。
+        </p>}
       </div>
 
       <footer className="dialogue-scene-state-footer">
@@ -1541,7 +1538,7 @@ export function SceneStateModal({
         <div className="dialogue-scene-state-actions">
           <div className="dialogue-scene-state-actions-group">
             {onConfigureDialoguePreset ? (
-              <Button size="sm" onClick={onConfigureDialoguePreset}>去配置预设</Button>
+              <Button size="sm" variant={!view?.enabled && !showEditMode ? 'primary' : 'default'} onClick={onConfigureDialoguePreset}>去配置预设</Button>
             ) : null}
             {!resetPanelOpen ? (
               <Button
@@ -1568,7 +1565,7 @@ export function SceneStateModal({
             ) : (
               <Button
                 size="sm"
-                variant="primary"
+                variant={view?.enabled ? 'primary' : 'default'}
                 disabled={!saved || loading || editLocked}
                 onClick={enterEdit}
               >

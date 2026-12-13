@@ -100,8 +100,8 @@ export function HistoryPanel({
   openerRef?: RefObject<HTMLButtonElement | null>;
 }) {
   const policy = useMotionPolicy();
-  const [present, setPresent] = useState(open);
-  const [leaving, setLeaving] = useState(false);
+  const [retained, setRetained] = useState(false);
+  const present = open || retained;
   const [query, setQuery] = useState('');
   const [timelineOpen, setTimelineOpen] = useState(false);
   const [attachmentFilter, setAttachmentFilter] = useState<HistoryAttachmentFilter>('all');
@@ -126,10 +126,10 @@ export function HistoryPanel({
     if (target?.isConnected) target.focus({ preventScroll: true });
   };
 
-  const filteredMessages = useMemo(() => filterHistoryRows(messages, attachmentFilter), [messages, attachmentFilter]);
+  const filteredMessages = useMemo(() => present ? filterHistoryRows(messages, attachmentFilter) : [], [present, messages, attachmentFilter]);
   const days = useMemo(() => buildDays(filteredMessages), [filteredMessages]);
   const dayMap = useMemo(() => new Map(days.map(day => [day.key, day])), [days]);
-  const terms = termsFor(query);
+  const terms = useMemo(() => termsFor(query), [query]);
   const hits = useMemo(() => (terms.length ? findHits(filteredMessages, query) : []), [filteredMessages, query, terms]);
   const hitCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -156,15 +156,14 @@ export function HistoryPanel({
     [filteredMessages, selectedKey, showingHits, noHits]
   );
 
-  // 打开：记录触发点、初始化到最近一天。关闭：动画结束后恢复焦点。
-  useEffect(() => {
+  // 首帧同步打开，记录焦点和阅读位置。退出期间保留同一面板，以便随时反向。
+  useLayoutEffect(() => {
     if (!open) {
       setHoveredTip(null);
       return;
     }
     opener.current = openerRef?.current ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
-    setPresent(true);
-    setLeaving(false);
+    setRetained(true);
     const key = selectedKey && dayMap.has(selectedKey) ? selectedKey : latestKey;
     if (key && (!selectedKey || !dayMap.has(selectedKey))) {
       setSelectedKey(key);
@@ -207,16 +206,14 @@ export function HistoryPanel({
     return () => document.removeEventListener('keydown', onKey);
   }, [open, onClose]);
 
-  useEffect(() => {
-    if (open || !present) return;
-    if (policy.reduced) { setPresent(false); setLeaving(false); restoreFocus(); return; }
-    setLeaving(true);
+  useLayoutEffect(() => {
+    if (open || !retained) return;
+    const done = () => { setRetained(false); restoreFocus(); };
     const duration = readMotionTime(panel.current, '--nd-semantic-motion-component-exit', 160);
-    const timer = window.setTimeout(() => { setPresent(false); setLeaving(false); restoreFocus(); }, duration);
+    if (policy.reduced || document.hidden || !duration) { done(); return; }
+    const timer = window.setTimeout(done, duration);
     return () => window.clearTimeout(timer);
-    // restoreFocus 只读取 ref，不进入依赖。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, present, policy.reduced]);
+  }, [open, retained, policy.reduced]);
 
   // 时间轴支持鼠标滚轮横向平移。
   useEffect(() => {
@@ -348,7 +345,7 @@ export function HistoryPanel({
   }, [present, selectedKey, showingHits, activeHitId, policy.reduced]);
 
   const timelineGroups = useMemo(() => {
-    if (!days.length) return [];
+    if (!present || !timelineOpen || !days.length) return [];
     const first = days[0].key;
     const lastRaw = days.at(-1)!.key;
     const last = lastRaw > dayKey(Date.now()) ? lastRaw : dayKey(Date.now());
@@ -365,7 +362,7 @@ export function HistoryPanel({
       group.cells.push({ key, day: dayMap.get(key) });
     }
     return groups;
-  }, [days, dayMap]);
+  }, [present, timelineOpen, days, dayMap]);
 
   const showDayTooltip = (key: string, element: HTMLButtonElement) => {
     const timeline = timelineRef.current;
@@ -398,7 +395,7 @@ export function HistoryPanel({
   const hoveredHitCount = hoveredTip ? (hitCounts.get(hoveredTip.key) ?? 0) : 0;
 
   if (!present) return null;
-  return <section ref={panel} className="dialogue-history" data-leaving={leaving ? '' : undefined}
+  return <section ref={panel} className="dialogue-history" data-leaving={!open ? '' : undefined}
     role="dialog" aria-modal="false" aria-labelledby="dialogue-history-title" data-open={open ? '' : undefined}
     inert={!open} aria-hidden={!open || undefined}>
     <header className="dialogue-history-head">

@@ -773,12 +773,16 @@ export function ChatPane({
       }}>{snapshot.loadingOlder ? '正在读取…' : '读取更早的消息'}</button>}
       {emptyConversation &&
         <div className="dialogue-messages-empty">
-          {!theater && <Icon name="messages" size={26} />}
-          {resumeInEmpty ? <>
-            <span role="status">{modelMissing ? '角色已停止，还需要配置对话模型。' : '角色已停止，恢复活动后即可继续对话。'}</span>
-            <Button size="sm" busy={resuming} onClick={onResumeRole}>恢复活动</Button>
-          </> : stoppedNotice ? '恢复活动后，就能在这里聊聊天。' : modelMissing ? '配置对话模型后，角色才能回复。' : '还没有对话，写一句开头慢慢说。'}
-          {modelMissing && !waitReason && !snapshot.failedReply && <Button variant="primary" size="sm" onClick={onConfigureModel}>配置对话模型</Button>}
+          {!theater && <div className="dialogue-empty-title"><Icon name="messages" size={20}/>
+            <strong>{roleName ? `与${roleName}的对话` : '开始对话'}</strong>
+          </div>}
+          <span role="status">{resumeInEmpty
+            ? modelMissing ? '角色已停止，还需要配置对话模型。' : '角色已停止，恢复活动后即可继续对话。'
+            : stoppedNotice ? '恢复活动后，就能在这里聊聊天。' : modelMissing ? '配置对话模型后，角色才能回复。' : '还没有对话，写一句开头慢慢说。'}</span>
+          {(modelMissing && !waitReason && !snapshot.failedReply || resumeInEmpty) && <div className="dialogue-empty-actions">
+            {modelMissing && !waitReason && !snapshot.failedReply && <Button variant="primary" size="sm" onClick={onConfigureModel}>配置对话模型</Button>}
+            {resumeInEmpty && <Button size="sm" busy={resuming} onClick={onResumeRole}>恢复活动</Button>}
+          </div>}
         </div>}
       {snapshot.messages.map((row, index) => {
         if (theater && row.id !== theaterRowId) return null;

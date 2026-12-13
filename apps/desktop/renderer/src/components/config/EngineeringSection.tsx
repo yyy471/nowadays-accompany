@@ -1,7 +1,7 @@
 import { errorText } from '../../lib/error-text';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
-import { AsyncBoundary, Button, ControlButton, Field, Input, Select, Switch } from '../../ui';
+import { AsyncBoundary, Button, ControlButton, Field, Icon, Input, Select, StatusDot, Switch } from '../../ui';
 import { engineeringAddErrors, memberInputs, memberStatus, moveMember, type EngineeringMember, type EngineeringSettings, type EngineeringThinkingLevel } from './engineering-settings';
 import { FORM_INVALID_HINT } from './MediaSheet';
 import { ARIA, T8, T29 } from './config-texts';
@@ -133,61 +133,70 @@ export function EngineeringSection({ models, catalogError, catalogReady, onAddSe
     }] }, '已添加工程模型');
   };
   const elapsed = snapshot ? Math.max(0, Math.floor((now - snapshot.received) / 1000)) : 0;
-  return <div className="config-prose nd-usage-page engineering-settings">
-    <header className="config-sec-head nd-usage-head"><h2 tabIndex={-1}>工程</h2></header>
+  const readiness = settings && (settings.enabled && settings.readiness === 'disabled' ? '默认执行器已停用，请启用或更换默认执行器' :
+    settings.enabled && settings.readiness === 'empty' && settings.members.length ? '默认执行器没有可用的工程模型' : readinessLabels[settings.readiness]);
+  return <div className="config-prose engineering-settings">
+    <header className="config-sec-head engineering-head">
+      <h2 tabIndex={-1}>工程</h2>
+      {settings && <>
+        <div role="status" title={readinessTitles[settings.readiness]} className="engineering-readiness">
+          <StatusDot status={!settings.enabled ? 'off' : settings.readiness === 'ready' ? 'ok' : 'dirty'} label={readiness ?? ''}/>
+        </div>
+        <Switch label="启用工程" checked={settings.enabled} disabled={blocked} hideValue
+          onCheckedChange={enabled => void save({ enabled }, enabled ? '已启用工程' : '已关闭工程')}/>
+      </>}
+    </header>
     <AsyncBoundary hasData={!!settings} error={readError} loading={!settings && !readError} onRetry={() => setRefresh(value => value + 1)}>
       {settings && <>
         {!adding && writeError && <p role="alert">{writeError}</p>}
-        <section className="nd-usage-section" aria-label="工程开关">
-          <Switch label="启用工程" checked={settings.enabled} disabled={blocked}
-            onCheckedChange={enabled => void save({ enabled }, enabled ? '已启用工程' : '已关闭工程')}/>
-          <p className="nd-usage-caption" role="status" title={readinessTitles[settings.readiness]}>
-            {settings.enabled && settings.readiness === 'disabled' ? '默认执行器已停用，请启用或更换默认执行器' :
-              settings.enabled && settings.readiness === 'empty' && settings.members.length ? '默认执行器没有可用的工程模型' : readinessLabels[settings.readiness]}
-          </p>
-        </section>
-        <section className="nd-usage-section" aria-label="工程模型消耗池">
-          <div className="engineering-pool-heading"><h3>工程模型消耗池</h3>
-            <div className="engineering-pool-actions">
-              {models.length > 0 && <Button size="sm" variant="primary" disabled={blocked} onClick={event => {
-                resetForm();
-                sheet.open({ id: addSheet, title: '添加工程模型', shape: 'compact', anchor: event.currentTarget });
-              }}>添加成员</Button>}
-              <Button size="sm" variant={models.length ? 'ghost' : 'entry'} disabled={blocked} onClick={onAddService}>添加模型服务</Button>
+        <div className="engineering-workspace">
+          <section className="engineering-column" aria-label="工程模型消耗池">
+            <h3><Icon name="slots" size={18}/>模型与调度</h3>
+            <Field label="调度模式"><Select value={settings.mode} disabled={blocked}
+              onChange={event => void save({ mode: event.target.value as EngineeringSettings['mode'] }, '已更新工程调度模式')}>
+              <option value="priority">优先级降级</option><option value="round_robin">按任务轮询</option>
+            </Select></Field>
+            <p className="nd-usage-caption">{settings.mode === 'priority'
+              ? '按列表顺序选用模型，遇到不可用的成员就尝试下一位。'
+              : '每个新任务轮换使用下一位可用成员。'}</p>
+            <div className="engineering-pool-heading">
+              <h4>工程模型消耗池{settings.members.length > 0 && <span> · {settings.members.length}</span>}</h4>
+              <div className="engineering-pool-actions">
+                {models.length > 0 && <Button size="sm" variant="primary" disabled={blocked} onClick={event => {
+                  resetForm();
+                  sheet.open({ id: addSheet, title: '添加工程模型', shape: 'compact', anchor: event.currentTarget });
+                }}>添加成员</Button>}
+                <Button size="sm" variant={models.length ? 'ghost' : 'entry'} disabled={blocked} onClick={onAddService}>添加模型服务</Button>
+              </div>
             </div>
-          </div>
-          {catalogError && <p role="alert">{catalogError}</p>}
-          {!catalogError && catalogReady && !models.length && <p className="nd-usage-caption">还没有启用的模型服务</p>}
-          {settings.members.length === 0 ? <p className="nd-usage-empty">尚未添加工程模型</p> :
-            <ol className="engineering-pool-list">{settings.members.map((member, index) => {
-              const name = `${member.resourceName ?? member.resourceId} · ${member.modelName}`;
-              const extras = [
-                member.maxTokens === undefined ? '' : `上限 ${member.maxTokens}`,
-                member.thinkingLevel && member.thinkingLevel !== 'off' ? `思考 ${member.thinkingLevel}` : '',
-              ].filter(Boolean).join(' · ');
-              return <li key={JSON.stringify([member.resourceId, member.modelName])}>
-                <div><strong>{name}</strong><span className="nd-usage-caption">{memberStatus(member, elapsed)}{extras ? ` · ${extras}` : ''}</span></div>
-                <div className="engineering-pool-actions" role="group" aria-label={name}>
-                  <Switch label="参与调度" checked={member.enabled} disabled={blocked} offLabel="已暂停"
-                    onCheckedChange={enabled => void save({ members: memberInputs(settings.members).map((item, i) => i === index ? { ...item, enabled } : item) }, '已更新成员状态')}/>
-                  <Button size="sm" aria-label={`上移 ${name}`} disabled={blocked || index === 0} onClick={() => void save({ members: moveMember(settings.members, index, -1) }, '已更新成员顺序')}>上移</Button>
-                  <Button size="sm" aria-label={`下移 ${name}`} disabled={blocked || index === settings.members.length - 1} onClick={() => void save({ members: moveMember(settings.members, index, 1) }, '已更新成员顺序')}>下移</Button>
-                  <Button size="sm" variant="ghost" aria-label={`移除 ${name}`} disabled={blocked} onClick={() => void save({ members: memberInputs(settings.members.filter((_, i) => i !== index)) }, '已移除池成员')}>移除</Button>
-                </div>
-              </li>;
-            })}</ol>}
-        </section>
-        <section className="nd-usage-section" aria-label="调度模式">
-          <Field label="调度模式"><Select value={settings.mode} disabled={blocked}
-            onChange={event => void save({ mode: event.target.value as EngineeringSettings['mode'] }, '已更新工程调度模式')}>
-            <option value="priority">优先级降级</option><option value="round_robin">按任务轮询</option>
-          </Select></Field>
-        </section>
-        <section className="nd-usage-section" aria-label="高级权限">
-          <h3>高级权限</h3>
+            {catalogError && <p role="alert">{catalogError}</p>}
+            {settings.members.length === 0 ? !catalogError && catalogReady && <p className="engineering-empty">
+              {models.length ? '尚未添加工程模型。选择「添加成员」，指定服务和模型名称。' : '先添加或启用模型服务，再把要使用的模型加入消耗池。'}
+            </p> :
+              <ol className="engineering-pool-list">{settings.members.map((member, index) => {
+                const name = `${member.resourceName ?? member.resourceId} · ${member.modelName}`;
+                const extras = [
+                  member.maxTokens === undefined ? '' : `上限 ${member.maxTokens}`,
+                  member.thinkingLevel && member.thinkingLevel !== 'off' ? `思考 ${member.thinkingLevel}` : '',
+                ].filter(Boolean).join(' · ');
+                return <li key={JSON.stringify([member.resourceId, member.modelName])}>
+                  <div><strong><span className="engineering-order">{String(index + 1).padStart(2, '0')}</span>{name}</strong><span className="nd-usage-caption">{memberStatus(member, elapsed)}{extras ? ` · ${extras}` : ''}</span></div>
+                  <div className="engineering-pool-actions" role="group" aria-label={name}>
+                    <Switch label="参与调度" checked={member.enabled} disabled={blocked} offLabel="已暂停"
+                      onCheckedChange={enabled => void save({ members: memberInputs(settings.members).map((item, i) => i === index ? { ...item, enabled } : item) }, '已更新成员状态')}/>
+                    <Button size="sm" aria-label={`上移 ${name}`} disabled={blocked || index === 0} onClick={() => void save({ members: moveMember(settings.members, index, -1) }, '已更新成员顺序')}>上移</Button>
+                    <Button size="sm" aria-label={`下移 ${name}`} disabled={blocked || index === settings.members.length - 1} onClick={() => void save({ members: moveMember(settings.members, index, 1) }, '已更新成员顺序')}>下移</Button>
+                    <Button size="sm" variant="ghost" aria-label={`移除 ${name}`} disabled={blocked} onClick={() => void save({ members: memberInputs(settings.members.filter((_, i) => i !== index)) }, '已移除池成员')}>移除</Button>
+                  </div>
+                </li>;
+              })}</ol>}
+          </section>
+          <EngineeringExecutors settings={settings} blocked={blocked} save={save}/>
+        </div>
+        <section className="engineering-permissions" aria-label="高级权限">
+          <h3><Icon name="shield" size={18}/>高级权限</h3>
           <ShellSetting allowShell={settings.allowShell} disabled={blocked} save={patch => void save(patch, '已更新本机 Shell 权限')}/>
         </section>
-        <EngineeringExecutors settings={settings} blocked={blocked} save={save}/>
         <p className="nd-usage-caption">共享主角色已启用的 Skill 与常规外部 MCP。独立审查只能读取草稿。</p>
         <ServiceSheet id={addSheet} active={adding} count={count} busy={saving} onDiscard={resetForm}
           footer={<div className="config-sheet-actions config-service-actions">

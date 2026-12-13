@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ApiError } from '../../api';
-import { Button, ControlButton, fileDropProps, Icon, StatusDot, type DotStatus } from '../../ui';
+import { Button, ControlButton, fileDropProps, Icon, type IconName, StatusDot, type DotStatus } from '../../ui';
 import type { ProbeNotice } from '../model/model-picker';
 import { SheetHost } from './MediaSheet';
 import { ProbeFeedback, type ProbeFeedbackNotice } from './ProbeFeedback';
@@ -13,6 +13,13 @@ import { OfficialSkillGuide } from './OfficialSkillGuide';
 
 export type ServiceKind = 'model' | 'voice' | 'image' | 'mcp' | 'skill';
 export const SERVICE_NAMES: Record<ServiceKind, string> = { model: '模型服务', voice: '语音服务', image: '生图服务', mcp: 'MCP', skill: 'Skill' };
+const serviceIntro: Record<ServiceKind, [IconName, string]> = {
+  model: ['messages', '连接模型服务后，就能为角色选择对话模型。'],
+  voice: ['speaker', '接入语音服务后，可在角色配置中为每位角色选择声音。'],
+  image: ['image', '连接生图服务后，可为角色配置场景图。'],
+  mcp: ['package', '添加工具服务后，可为不同角色分别启用。'],
+  skill: ['notebook', '选择或拖入 SKILL.md 或技能文件夹，再为角色启用。'],
+};
 const SERVICE_ROW_COUNTS: Record<ServiceKind, number> = { model: 5, voice: 4, image: 5, mcp: 4, skill: 3 };
 export const serviceAction = (verb: string, kind: ServiceKind) => `${verb}${kind === 'mcp' || kind === 'skill' ? ' ' : ''}${SERVICE_NAMES[kind]}`;
 
@@ -51,8 +58,8 @@ export function ServiceIndex({ kind, entries, selected, loading, onSelect, onAdd
         <span className="config-index-sub" title={entry.subtitle}>{entry.subtitle}</span>
       </ControlButton>)}
       {kind === 'skill' && <OfficialSkillGuide/>}
-      <ControlButton className="config-index-new" {...(kind === 'skill' && fileDropProps((files, target) => onAdd(target, files)))}
-        title={kind === 'skill' ? '选择或拖入 SKILL.md、技能文件夹' : undefined} onClick={event => onAdd(event.currentTarget)}>＋ {serviceAction('添加', kind)}</ControlButton>
+      <Button className="config-index-new" variant={entries.length ? 'default' : 'primary'} icon="plus" size="sm" {...(kind === 'skill' && fileDropProps((files, target) => onAdd(target, files)))}
+        title={kind === 'skill' ? '选择或拖入 SKILL.md、技能文件夹' : undefined} onClick={event => onAdd(event.currentTarget)}>{serviceAction('添加', kind)}</Button>
     </>}
   </div>;
 }
@@ -68,8 +75,9 @@ export function ServiceIndexState({ kind, loading, error, onRetry }: {
     {loading ? <div aria-busy="true">{Array.from({ length: SERVICE_ROW_COUNTS[kind] }, (_, index) => <div key={index} className="config-sum config-skel" aria-hidden="true"><i/><span><i/><i className="short"/></span></div>)}</div>
       : error ? <div className="config-catalog-empty" role="alert"><StatusDot status="error" label={T35(SERVICE_NAMES[kind], error)}/><Button size="sm" onClick={onRetry}>{T35_RETRY}</Button></div>
       : <div className="config-catalog-empty config-catalog-start">
+          <div className="config-catalog-mark" aria-hidden="true"><Icon name={serviceIntro[kind][0]} size={32}/></div>
           <p>{T36.kind(SERVICE_NAMES[kind])}</p>
-          <small>{kind === 'skill' ? '用「添加 Skill」选择或拖入 SKILL.md 或技能文件夹。' : kind === 'mcp' ? '在左侧目录添加第一个工具。' : '在左侧目录添加第一个服务。'}</small>
+          <small>{serviceIntro[kind][1]}</small>
         </div>}
   </div>;
 }

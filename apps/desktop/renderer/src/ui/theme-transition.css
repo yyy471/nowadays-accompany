@@ -1,23 +1,40 @@
-@property --theme-edge {
-  syntax: '<percentage>';
-  inherits: true;
-  initial-value: -8%;
+/* 分离新旧画面，只有旧画面的静态柔边和内部反向补偿参与合成。 */
+html[data-theme-ready] { view-transition-name: theme-destination; }
+html[data-theme-scene]::view-transition { pointer-events: none; }
+html[data-theme-scene]::view-transition-group(*),
+html[data-theme-scene]::view-transition-old(*),
+html[data-theme-scene]::view-transition-new(*) { animation: none; mix-blend-mode: normal; }
+html[data-theme-scene]::view-transition-group(root) { z-index: 1; height: var(--theme-height); }
+html[data-theme-scene]::view-transition-old(root) { height: 100vh; }
+html[data-theme-scene]::view-transition-group(theme-weather) { z-index: 3; }
+/* 透明画板独立取景，署名及纸面随正文同时换色。 */
+html[data-theme-scene="paper"] .config-plate:has(.config-portrait.is-bust img) {
+  view-transition-name: theme-character;
 }
-.theme-snapshot, .theme-feather {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
+html[data-theme-scene]::view-transition-old(theme-character) { display: none; }
+html[data-theme-scene]::view-transition-group(theme-character) { z-index: 2; }
+html[data-theme-scene="paper"]::view-transition-group(root) {
+  mask-image: linear-gradient(to top, transparent, currentColor 16vh);
 }
-.theme-snapshot { z-index: var(--nd-semantic-layer-theme-transition); }
-.theme-feather {
-  --theme-origin: -35% 135%;
-  --theme-mask-edge: calc(25% + var(--theme-edge) * .75);
-  mask-image: radial-gradient(ellipse 192% 192% at var(--theme-origin),
-    transparent calc(var(--theme-mask-edge) - 4%), currentColor calc(var(--theme-mask-edge) + 4%));
+html[data-theme-scene="paper"][data-theme-sweep="dusk"]::view-transition-group(root) {
+  mask-image: linear-gradient(to bottom, transparent, currentColor 16vh);
 }
-.theme-feather[data-sweep="dusk"] { --theme-origin: 135% -35%; }
+html[data-theme-scene="conversation"]::view-transition-group(root) {
+  --theme-light: ellipse 126vw 165vh at clamp(15vw, var(--theme-spot-x, 50vw), 85vw) 0%;
+  mask-image: radial-gradient(var(--theme-light), transparent 92%, currentColor 100%);
+}
+html[data-theme-scene="conversation"][data-theme-sweep="dusk"]::view-transition-group(root) {
+  mask-image: radial-gradient(var(--theme-light), currentColor 92%, transparent 100%);
+}
+html[data-theme-scene="home"]::view-transition-group(root) {
+  --theme-origin: -35vw 229vh;
+  mask-image: radial-gradient(ellipse 180vw 130vh at var(--theme-origin), transparent 92%, currentColor 100%);
+}
+html[data-theme-scene="home"][data-theme-sweep="dusk"]::view-transition-group(root) { --theme-origin: 135vw -65vh; }
 .theme-weather {
-  position: absolute;
+  position: fixed;
+  z-index: var(--nd-semantic-layer-theme-transition);
+  view-transition-name: theme-weather;
   overflow: clip;
   pointer-events: none;
 }
@@ -28,6 +45,7 @@
   --theme-leaf-line: color-mix(in srgb, var(--nd-semantic-color-entry-depth) 75%, var(--nd-semantic-color-canvas));
   color: color-mix(in srgb, var(--nd-semantic-color-entry) 78%, var(--nd-semantic-color-entry-depth));
 }
+.theme-leaf svg { display: block; }
 .theme-leaf:nth-child(2) { color: var(--nd-semantic-color-entry-hover); }
 .theme-leaf path:first-child { fill: currentColor; stroke: var(--theme-leaf-line); stroke-width: 2; }
 .theme-leaf path:last-child { fill: none; stroke: var(--theme-leaf-line); stroke-width: 1.6; stroke-linecap: round; }
@@ -40,6 +58,7 @@
     color-mix(in srgb, var(--nd-semantic-color-surface) 68%, transparent),
     color-mix(in srgb, var(--nd-semantic-color-accent-decorative) 24%, transparent) 40%, transparent 100%);
 }
-/* 旧页已处于展开态；复制历史层或纸笺时不重播入场。 */
-.config-theme-veil *, .config-theme-veil *::before, .config-theme-veil *::after { animation: none !important; }
+html[data-switching] .studio-shell *,
+html[data-switching] .studio-shell *::before,
+html[data-switching] .studio-shell *::after,
 html[data-theme-transition] * { transition: none !important; }

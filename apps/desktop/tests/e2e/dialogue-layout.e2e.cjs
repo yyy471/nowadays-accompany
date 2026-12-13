@@ -30,6 +30,7 @@ data: ${JSON.stringify({ ...payload, streamEventId })}
 }
 let rolesOffline = true;
 let wardrobeWaiters = [];
+let pendingWindowList;
 let resumeResponse;
 const voiceLines = ['这句**可以**播放。', '这句暂时无法播放。'];
 const prefetchedSpeechPath = '/v1/roles/b/windows/w2/segments/s2/speech';
@@ -274,7 +275,10 @@ const server = http.createServer((req, res) => {
       dialoguePreset: null,
     };
   };
-  if (p.endsWith('/windows')) return json(res, { items: ['w1', 'w2'].map(makeWindow) });
+  if (p.endsWith('/windows')) {
+    const reply = () => json(res, { items: ['w1', 'w2'].map(makeWindow) });
+    return pendingWindowList ? pendingWindowList.promise.then(reply) : reply();
+  }
   const settings = p.match(/\/windows\/(w[12])\/settings$/);
   if (settings && req.method === 'PATCH') return withJsonBody(req, body => {
     const windowId = settings[1];
@@ -367,7 +371,6 @@ async function verifySettingsExit(openerLabel, contentSelector) {
   await until(() => ev(`!${panel} && document.activeElement === ${opener}`));
 }
 async function verifyOfflineRecovery() {
-  const dock = label => ev(`[...document.querySelectorAll('.ui-dock-item')].find(item => item.textContent.includes(${JSON.stringify(label)})).click()`);
   const retry = () => ev("[...document.querySelectorAll('.studio-content button')].find(button => button.textContent.trim() === '重试').click()");
   const proxy = await ev("fetch('/v1/roles').then(async response => [response.status, await response.json()])");
   assert.deepEqual(proxy, [503, { error: { code: 'BACKEND_OFFLINE', message: '本地服务暂时连不上' } }]);
@@ -375,23 +378,29 @@ async function verifyOfflineRecovery() {
   assert.equal(await ev("!!document.querySelector('.home-scene-empty')"), false);
 
   await cmd('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
-  const fade = await ev(`(async () => {
+  const enter = await ev(`(async () => {
     const body = document.querySelector('.studio-home-content');
-    const keyframes = () => body.getAnimations().map(({ effect }) =>
-      [effect.getTiming().duration, ...effect.getKeyframes().map(frame => Number(frame.opacity))]);
     [...document.querySelectorAll('.ui-dock-item')].find(item => item.textContent.includes('对话')).click();
-    const exit = keyframes();
-    await body.getAnimations()[0].finished;
     await new Promise(resolve => requestAnimationFrame(resolve));
-    return [exit, keyframes()];
+    return [body.className, body.getAnimations().length];
   })()`);
-  assert.deepEqual(fade, [[[90, 1, 0]], [[360, 0, 1]]], '页面依次淡出、淡入');
+  assert.deepEqual(enter, ['studio-conversation-content', 0], '进入对话在首帧挂载，不等待旧页面退出');
   await until(() => ev("document.querySelector('.dialogue-empty')?.innerText.includes('本地服务暂时连不上')"));
   assert.deepEqual(await ev("[...document.querySelectorAll('.dialogue-empty button')].map(button => button.textContent.trim())"), ['重试']);
   const listReads = requests.filter(p => p === '/v1/roles').length;
   await retry();
   await until(() => requests.filter(p => p === '/v1/roles').length > listReads);
-  await dock('关系');
+  const fade = await ev(`(async () => {
+    const body = document.querySelector('.studio-conversation-content');
+    const keyframes = () => body.getAnimations().map(({ effect }) =>
+      [effect.getTiming().duration, ...effect.getKeyframes().map(frame => Number(frame.opacity))]);
+    [...document.querySelectorAll('.ui-dock-item')].find(item => item.textContent.includes('关系')).click();
+    const exit = keyframes();
+    await body.getAnimations()[0].finished;
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    return [exit, keyframes()];
+  })()`);
+  assert.deepEqual(fade, [[[90, 1, 0]], [[360, 0, 1]]], '普通页面依次淡出、淡入');
   await until(() => ev("document.querySelector('[data-testid=plate-name]')?.textContent === '暂时读不到角色'"));
   assert.match(await ev("document.querySelector('.current-state').innerText"), /本地服务暂时连不上|暂时读不到角色/);
   assert.doesNotMatch(await ev("document.querySelector('.exlibris').innerText"), /还没有角色/);
@@ -510,6 +519,8 @@ async function verifyHistoryStream() {
       const speakerStarts = entries.map(entry => entry.querySelector('.dialogue-history-who').getBoundingClientRect().left);
       const text = stream.textContent;
       return {
+        inertPane: document.querySelector('.dialogue-pane').inert && document.querySelector('.dialogue-stage').inert,
+        fits: Math.abs(history.offsetWidth - document.querySelector(innerWidth < 960 ? '.dialogue-layout' : '.dialogue-pane').offsetWidth) <= 1,
         dates: history.querySelectorAll('.dialogue-timeline .dialogue-tl-day.has').length,
         sessionCount: sessions.length,
         sessionHeads: sessions.map(s => s.querySelector('.dialogue-history-session-head')?.textContent.trim()),
@@ -528,7 +539,8 @@ async function verifyHistoryStream() {
         sourceSpeech: document.querySelector('[data-segment-id="history-1"] .dialogue-story-speech')?.textContent,
       };
     })()`);
-    assert.equal(streamInfo.dates, 2, `时间轴应有 2 个有效日期 ${width}×${height}`);
+    assert.ok(streamInfo.fits && streamInfo.inertPane, '历史覆盖阅读区，避免误触底层');
+    assert.equal(streamInfo.dates, 0, '收起时不创建逐日节点');
     assert.equal(streamInfo.sessionCount, 2, `当天应拆分为 2 个时段 ${width}×${height}`);
     assert.match(streamInfo.sessionHeads[0], /· 1 条$/);
     assert.match(streamInfo.sessionHeads[1], /· 2 条$/);
@@ -549,6 +561,7 @@ async function verifyHistoryStream() {
   await ev("document.querySelector('.dialogue-date-toggle').focus()");
   await pressKey('Enter', 13);
   await until(() => ev("document.querySelector('.dialogue-timeline').offsetHeight > 0"));
+  assert.equal(await ev("document.querySelectorAll('.dialogue-timeline .dialogue-tl-day.has').length"), 2, '展开时间轴后有两个可读日期');
   const olderBox = await ev(`(() => {
     const dot = document.querySelector('.dialogue-timeline .dialogue-tl-day.has');
     const r = dot.getBoundingClientRect();
@@ -755,7 +768,42 @@ async function run() {
   await until(() => ev("!!document.querySelector('.ui-page-dock')"));
   assert.equal(await ev("!!document.querySelector('.ui-settings-launcher')"), false);
   await verifyOfflineRecovery();
-  await ev("[...document.querySelectorAll('.ui-dock-item')].find(x=>x.textContent.includes('对话')).click()");
+  const sectionBounds = () => ev(`['.dialogue-stage', '.dialogue-pane'].map(selector => {
+    const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect();
+    return [x, y, width, height];
+  })`);
+  pendingWindowList = Promise.withResolvers();
+  let beforeReady;
+  try {
+    await ev("[...document.querySelectorAll('.ui-dock-item')].find(x=>x.textContent.includes('对话')).click()");
+    await until(() => ev(`(() => {
+      const loading = document.querySelector('.dialogue-pane[aria-busy=true] .dialogue-chat-loading');
+      return loading && getComputedStyle(loading).opacity === '1' && !loading.getAnimations().length;
+    })()`));
+    assert.equal(await ev(`(() => {
+      const stage = document.querySelector('.dialogue-stage');
+      if (!stage?.inert || document.querySelector('.dialogue-messages-wrap, .conversation-entry')) return false;
+      stage.dataset.beforeReady = 'true';
+      return true;
+    })()`), true, '窗口未就绪时只提供舞台背景和阅读区进度');
+    beforeReady = await sectionBounds();
+  } finally {
+    pendingWindowList.resolve();
+    pendingWindowList = undefined;
+  }
+  await until(() => ev(`(() => {
+    const body = document.querySelector('.dialogue-messages-wrap');
+    const fade = body?.getAnimations().find(a => a.effect.getKeyframes().some(frame => frame.opacity != null));
+    if (!fade) return false;
+    const keys = fade.effect.getKeyframes();
+    return !document.querySelector('.conversation-entry') && !!document.querySelector('.dialogue-stage')
+      && keys.every(key => !key.transform && !key.clipPath) && Number(keys[0].opacity) > 0
+      && Number(keys[0].opacity) < 1 && Number(keys.at(-1).opacity) === 1;
+  })()`));
+  await pressKey('Tab', 9);
+  assert.equal(await ev("document.querySelector('.dialogue-messages-wrap').getAnimations().length"), 0, '键盘操作直接结束正文淡入');
+  assert.equal(await ev("document.querySelector('.dialogue-stage').dataset.beforeReady"), 'true', '会话就绪后复用原舞台');
+  assert.deepEqual(await sectionBounds(), beforeReady, '等待期间和消息就绪后的双栏位置一致');
   await until(() => ev("document.querySelector('.dialogue-connection')?.dataset.state==='open'")); await delay(500);
   const layouts = new Map();
   for (const [width, height] of [[1440, 840], [720, 540], [1280, 800]]) {
@@ -916,14 +964,21 @@ async function run() {
   await ev(`${dockLabel}.click()`);
   await until(() => ev("!!document.querySelector('.ui-page-dock')"));
   await ev("document.querySelector('[role=dialog] [aria-label=关闭弹窗]').click()"); await delay(300);
+  const resting = await ev("['.dialogue-stage','.dialogue-pane'].map(s=>document.querySelector(s).offsetWidth)");
   await ev("document.querySelector('.dialogue-history-button').focus();document.querySelector('.dialogue-history-button').click()");
   await until(() => ev("!!document.querySelector('.dialogue-history[data-open]')"));
+  assert.deepEqual(await ev("['.dialogue-stage','.dialogue-pane'].map(s=>document.querySelector(s).offsetWidth)"), resting,
+    '打开历史不应压缩立绘或拉宽会话');
   await verifyHistorySearchFocus();
   await verifyHistoryStream();
   await ev("document.querySelector('.dialogue-history-close').click()");
   await until(() => ev("!document.querySelector('.dialogue-history')"));
   assert.equal(await ev("document.activeElement===document.querySelector('.dialogue-history-button')"), true, '关闭历史后焦点未恢复');
   await cmd('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
+  await ev("document.querySelector('.dialogue-history-button').click()");
+  await until(() => ev("document.activeElement?.id === 'dialogue-history-search'"));
+  await pressKey('Escape', 27);
+  await until(() => ev("!document.querySelector('.dialogue-history') && document.activeElement===document.querySelector('.dialogue-history-button')"));
   const firstLocation = await locateHistoryMessage();
   assert.equal(firstLocation.animation, 'dialogue-locate');
   assert.equal(firstLocation.visible, true);

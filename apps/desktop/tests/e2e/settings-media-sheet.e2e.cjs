@@ -151,46 +151,34 @@ async function run(verify) {
   const { clip: portrait, finish: finishPortrait } = await beginPortraitComparison(ev);
   const changeTheme = async preset => {
     await ev(`document.querySelector('.ui-theme-switcher [data-theme-choice="${preset}"]').click()`);
-    await until(() => ev(`document.documentElement.dataset.uiPreset === '${preset}' && !document.querySelector('.config-theme-veil') && !document.documentElement.hasAttribute('data-switching')`), `${preset} settled`);
+    await until(() => ev(`document.documentElement.dataset.uiPreset === '${preset}' && !document.querySelector('html[data-theme-scene]') && !document.documentElement.hasAttribute('data-switching')`), `${preset} settled`);
   };
   assert.equal(await ev('document.documentElement.dataset.uiPreset'), 'daylight');
   const before = await cmd('Page.captureScreenshot', {format:'png',clip:portrait});
   fs.writeFileSync(path.join(out,'portrait-before.png'), Buffer.from(before.data,'base64'));
   await cmd('Emulation.setEmulatedMedia', { features: [{ name:'prefers-reduced-motion', value:'no-preference' }] });
-  // 拦截单次 .theme-feather Web Animation，定格在羽化中段（currentTime=220ms）再截屏，彻底消除并发窗口遮挡/掉帧导致的竞态。
-  await ev(`(() => {
-    const origAnimate = Element.prototype.animate;
-    window.__pausedThemeAnim = null;
-    window.__midFramePromise = new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        Element.prototype.animate = origAnimate;
-        reject(new Error('羽化中间帧保留立绘挖空'));
-      }, 8000);
-      Element.prototype.animate = function(keyframes, options) {
-        const anim = origAnimate.call(this, keyframes, options);
-        if (this.classList?.contains('theme-feather')) {
-          Element.prototype.animate = origAnimate;
-          clearTimeout(timer);
-          anim.pause();
-          anim.currentTime = 220;
-          window.__pausedThemeAnim = anim;
-          requestAnimationFrame(() => requestAnimationFrame(() => {
-            const snap = document.querySelector('.theme-snapshot');
-            const edge = parseFloat(getComputedStyle(this).getPropertyValue('--theme-edge'));
-            if (snap?.style.maskComposite.includes('subtract') && edge > 8) resolve(edge);
-            else reject(new Error('羽化中间帧保留立绘挖空: edge=' + edge));
-          }));
-        }
-        return anim;
-      };
-    });
-    document.querySelector('.ui-theme-switcher [data-theme-choice=nightwave]').click();
-  })()`);
-  await ev('window.__midFramePromise');
+  // 同时暂停外层的柔边与内层的反向位移，核对真实画板在过渡中段的取景。
+  await ev("document.querySelector('.ui-theme-switcher [data-theme-choice=nightwave]').click()");
+  await until(() => ev(`(() => {
+    const layers = document.getAnimations().filter(a => ['::view-transition-group(root)', '::view-transition-old(root)'].includes(a.effect?.pseudoElement));
+    if (layers.length !== 2 || !layers.every(a => a.playState === 'running' && a.currentTime > 0)) return false;
+    for (const layer of layers) { layer.pause(); layer.currentTime = 220; }
+    return true;
+  })()`), '昼夜过渡包含同步运动的柔边和旧画面');
+  await ev("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))");
+  assert.ok(await ev(`(() => {
+    const plate = document.querySelector('.config-stage .config-plate');
+    const caption = document.querySelector('.config-stage .config-byline');
+    return document.documentElement.matches('[data-theme-scene=paper]:active-view-transition')
+      && document.querySelectorAll('.config-stage').length === 1
+      && getComputedStyle(plate).viewTransitionName === 'theme-character' && !plate.contains(caption)
+      && getComputedStyle(caption).viewTransitionName === 'none';
+  })()`), '固定透明画板，署名留在纸面');
   const middle = await cmd('Page.captureScreenshot', {format:'png',clip:portrait});
-  await ev(`(() => { if (window.__pausedThemeAnim) { window.__pausedThemeAnim.play(); window.__pausedThemeAnim = null; } })()`);
+  await ev("document.getAnimations().filter(a => a.effect?.pseudoElement && a.playState === 'paused').forEach(a => a.play())");
+  fs.writeFileSync(path.join(out, 'portrait-transition.png'), Buffer.from(middle.data,'base64'));
   const midPixels = PNG.sync.read(Buffer.from(middle.data,'base64'));
-  await until(() => ev("!document.querySelector('.theme-snapshot') && document.documentElement.dataset.uiPreset==='nightwave'"), '夜幕收束');
+  await until(() => ev("!document.querySelector('html[data-theme-scene]') && document.documentElement.dataset.uiPreset==='nightwave'"), '夜幕收束');
   await waitPortraitSettled();
   const night = await cmd('Page.captureScreenshot', { format: 'png', clip: portrait });
   fs.writeFileSync(path.join(out, 'portrait-nightwave.png'), Buffer.from(night.data, 'base64'));
@@ -210,15 +198,18 @@ async function run(verify) {
   assert.ok(portraitThemeChangedPercent < 1, `昼夜实际切换后的立绘差异 ${changedPixels}/${totalPixels} (${portraitThemeChangedPercent.toFixed(3)}%)`);
   await cmd('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
   await ev(`(() => {
-    const controls = document.querySelector('.studio-shell:not(.config-theme-veil) .ui-theme-switcher');
+    const controls = document.querySelector('.studio-shell .ui-theme-switcher');
     controls.querySelector('[data-theme-choice="daylight"]').click();
     const nightButton = controls.querySelector('[data-theme-choice="nightwave"]');
     nightButton.focus();
     nightButton.click();
   })()`);
-  await until(() => ev("!!document.querySelector('.config-theme-veil')"), 'rapid theme change has one in-flight snapshot');
+  assert.equal(await ev("!!document.querySelector('html[data-theme-scene]')"), false, '在首帧前返回原色直接取消，不能再排队播放');
+  await ev("document.querySelector('.ui-theme-switcher [data-theme-choice=daylight]').click()");
+  await until(() => ev("document.querySelector('html[data-theme-ready]') && document.getAnimations().some(a => a.effect?.pseudoElement === '::view-transition-group(root)' && a.currentTime > 60)"), '已开始的切换');
+  await ev("document.querySelector('.ui-theme-switcher [data-theme-choice=nightwave]').click()");
   await cmd('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
-  await until(() => ev("document.documentElement.dataset.uiPreset === 'nightwave' && !document.querySelector('.config-theme-veil') && !document.documentElement.hasAttribute('data-config-switching') && !document.documentElement.hasAttribute('data-switching')"), 'reduced motion commits the final requested preset and removes its veil');
+  await until(() => ev("document.documentElement.dataset.uiPreset === 'nightwave' && !document.querySelector('html[data-theme-scene]') && !document.documentElement.hasAttribute('data-switching')"), 'reduced motion commits the final requested preset and removes the snapshot');
   assert.equal(await ev("document.activeElement?.matches('.ui-theme-switcher [data-theme-choice=nightwave]')"), true, '快速切换后焦点保留在真实主题按钮');
   await changeTheme('daylight');
   await cmd('Emulation.setEmulatedMedia', { features: [] });

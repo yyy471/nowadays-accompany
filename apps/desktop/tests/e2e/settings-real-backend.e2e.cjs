@@ -66,7 +66,7 @@ const json = body => ({ method: 'POST', headers: { 'content-type': 'application/
 async function verifyMaterialLayout() {
   for (const theme of ['nightwave', 'daylight']) {
     await click(element('.ui-theme-switcher [data-theme-choice="' + theme + '"]'));
-    await until(() => ev('document.querySelector(".config-workspace")?.dataset.uiPreset===' + JSON.stringify(theme) + ' && !document.querySelector(".config-theme-veil")'));
+    await until(() => ev('document.querySelector(".config-workspace")?.dataset.uiPreset===' + JSON.stringify(theme) + ' && !document.querySelector("html[data-theme-scene]")'));
     for (const [width, height] of [[1440, 840], [720, 540], [1280, 800]]) {
       await cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
       await until(() => ev('innerWidth === ' + width));
@@ -597,7 +597,7 @@ async function verifyOfficialGuide() {
   await cmd('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
   for (const theme of ['nightwave', 'daylight']) {
     await click(element('.ui-theme-switcher [data-theme-choice="' + theme + '"]'));
-    await until(() => ev('document.querySelector(".config-workspace")?.dataset.uiPreset===' + JSON.stringify(theme) + ' && !document.querySelector(".config-theme-veil")'));
+    await until(() => ev('document.querySelector(".config-workspace")?.dataset.uiPreset===' + JSON.stringify(theme) + ' && !document.querySelector("html[data-theme-scene]")'));
     for (const [width, height] of [[1440, 840], [720, 540], [930, 690], [1280, 800]]) {
       await cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
       await until(() => ev('innerWidth === ' + width + ' && !!' + trigger));

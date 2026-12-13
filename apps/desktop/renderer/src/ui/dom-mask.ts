@@ -1,5 +1,5 @@
 /**
- * 图片框挖空遮罩（v6 规范 §7.1 / §5.3）：压暗层与主题过渡副本共用。
+ * 配置纸笺的图片框挖空遮罩，仅用于压暗背景。
  * 含图片的图框在遮罩上被整体减去，图片全程只由真实页面绘制，不被压暗或重新着色。
  */
 
@@ -8,11 +8,10 @@ export function collectWellRects(
   scope: ParentNode | null,
   selectorList: string,
   viewport: { width: number; height: number } = { width: window.innerWidth, height: window.innerHeight },
-  includeSheet = false,
 ): DOMRect[] {
   if (!scope) return [];
   return Array.from(scope.querySelectorAll<HTMLElement>(selectorList))
-    .filter(element => element.offsetParent !== null && (includeSheet || !element.closest('.config-sheet')))
+    .filter(element => element.offsetParent !== null && !element.closest('.config-sheet'))
     .map(element => element.getBoundingClientRect())
     .filter(box =>
       box.width > 2 && box.height > 2
@@ -32,8 +31,7 @@ export function applySubtractMask(element: HTMLElement, rects: DOMRect[]): void 
       && rect.left < base.width && rect.top < base.height,
     );
   if (inner.length === 0) {
-    element.style.maskImage = '';
-    element.style.webkitMaskImage = '';
+    clearSubtractMask(element);
     return;
   }
   const layers = ['linear-gradient(#000,#000)', ...inner.map(() => 'linear-gradient(#000,#000)')];
@@ -48,7 +46,7 @@ export function applySubtractMask(element: HTMLElement, rects: DOMRect[]): void 
 }
 
 /** 清除 applySubtractMask 留下的所有遮罩样式。 */
-export function clearSubtractMask(element: HTMLElement): void {
+function clearSubtractMask(element: HTMLElement): void {
   element.style.maskImage = '';
   element.style.maskPosition = '';
   element.style.maskSize = '';

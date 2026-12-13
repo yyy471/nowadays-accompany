@@ -78,7 +78,6 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
   const [loadRevision, setLoadRevision] = useState(0);
   const [loadingPacket, setLoadingPacket] = useState(false);
   const [correctionStatus, setCorrectionStatus] = useState('');
-  const [fold, setFold] = useState({ on: false, reverse: false });
   const [enter, setEnter] = useState('');
   const gate = useRef(createRoleRequestGate());
   const homeTabs = useRef<Partial<Record<Exclude<RelationUi['view'], 'home'>, HTMLButtonElement>>>({});
@@ -140,11 +139,6 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
     document.addEventListener('pointerdown', onPointerDown);
     return () => document.removeEventListener('pointerdown', onPointerDown);
   }, [selector]);
-  useEffect(() => {
-    const onFold = (event: Event) => setFold((event as CustomEvent<{ on: boolean; reverse: boolean }>).detail);
-    document.addEventListener('exlibris-fold', onFold);
-    return () => document.removeEventListener('exlibris-fold', onFold);
-  }, []);
 
   useEffect(() => {
     const changedRole = gate.current.currentRoleId() !== currentId;
@@ -254,7 +248,7 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
       onSaved={() => { closeCorrection(); setCorrectionStatus('已保存更正。'); setLoadRevision(n => n + 1); }} />}
     <div className="exlibris" data-theme={night ? 'night' : 'day'} data-motion={motion.reduced ? 'reduced' : 'full'}>
     <div className="relationship-stage">
-      <div ref={bookRef} className={'book collection' + (fold.on ? ' illuminating' : '') + (fold.reverse ? ' reverse' : '')} data-view={ui.view} id="collection">
+      <div ref={bookRef} className="book collection" data-view={ui.view} id="collection">
         <div className="spread book-surface" aria-hidden="true"><div className="leaf left" /><div className="gutter" /><div className="leaf right" /></div>
         <div className="ribbon" aria-hidden="true" />
         <div className="book-thread" aria-hidden="true"><i /><i /></div>

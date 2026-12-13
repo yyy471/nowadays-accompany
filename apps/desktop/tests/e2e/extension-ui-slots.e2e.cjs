@@ -407,7 +407,7 @@ async function run() {
       await wait("!document.querySelector('.extension-overlays')", '收起浮层查看完整台面');
       await capture('nightwave');
       await ev("document.querySelector('[data-theme-choice=daylight]').click()");
-      await wait("slotReports.some(r=>r.text==='page v4' && r.preset==='daylight') && !document.querySelector('.config-theme-veil')", '白昼台面');
+      await wait("slotReports.some(r=>r.text==='page v4' && r.preset==='daylight') && !document.querySelector('html[data-theme-scene]')", '白昼台面');
       await capture('daylight');
     });
   } finally { await f.close(); }

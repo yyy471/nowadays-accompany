@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
 import { errorText } from '../../lib/error-text';
-import { Button, Checkbox, Disclosure, Field, Input, Select, Switch } from '../../ui';
+import { Button, Checkbox, Disclosure, Field, Icon, Input, Select, Switch } from '../../ui';
 import { executorSources, probeMessage, sourceIncluded, type EngineeringExecutor, type EngineeringSettings,
   type ExecutorPatch, type ExecutorProbe, type MemberSummary } from './engineering-settings';
 
@@ -15,16 +15,18 @@ export function EngineeringExecutors({ settings, blocked, save }: {
   settings: EngineeringSettings; blocked: boolean; save: Save;
 }) {
   if (!settings.executors?.length) return null;
-  return <section className="nd-usage-section" aria-label="工程执行器">
+  return <section className="engineering-column" aria-label="工程执行器">
+    <h3><Icon name="terminal" size={18}/>工程执行器</h3>
     <Field label="默认执行器"><Select value={settings.defaultExecutorId ?? 'pi'} disabled={blocked}
       onChange={event => void save({ defaultExecutorId: event.target.value }, '已更新默认执行器')}>
       {settings.executors.map(item => <option key={item.id} value={item.id}>{item.displayName}</option>)}
     </Select></Field>
-    <p className="nd-usage-caption">新工程未指定执行器时使用默认项。停用后，已有任务仍可继续。DeepSeek 官方 Chat 服务可共用同一成员，系统会按执行器选择请求地址。</p>
+    <p className="nd-usage-caption">新任务默认使用此执行器。停用执行器不会中断已有任务。</p>
     <div className="engineering-executors">
       {settings.executors.map(item => <ExecutorRow key={item.id} item={item} members={settings.members}
         enabled={settings.enabled} blocked={blocked} save={save}/>)}
     </div>
+    <p className="nd-usage-caption">DeepSeek 官方 Chat 服务可共用同一成员，系统会按执行器选择请求地址。</p>
   </section>;
 }
 

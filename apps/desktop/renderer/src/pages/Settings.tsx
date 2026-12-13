@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createPortal, flushSync } from 'react-dom';
 import { api } from '../api';
 import type { RoleDetail, RoleListItem } from '../types';
-import { ControlButton, Field, Icon, Input, LiveAnnouncer, Select, StatusDot, readMotionTime, readMotionValue, useConfirm, useMotionPolicy } from '../ui';
+import { ControlButton, Field, Icon, type IconName, Input, LiveAnnouncer, Select, StatusDot, readMotionTime, readMotionValue, useConfirm, useMotionPolicy } from '../ui';
 import { readMotionPx, type MotionPreference } from '../ui/motion';
 import { wardrobeCover } from '../outfit-display';
 import { RolePortrait } from '../components/RolePortrait';
@@ -74,6 +74,11 @@ import { RoleFooterIdentity, RoleStatusCards, WorkspaceSheets } from '../compone
 import { ResourceDetail } from '../components/config/ResourceDetailSection';
 
 export type { ConfigNavigationGuard, SettingsSection, WorkspaceRequest };
+
+const settingsIcons: Record<SettingsSection, IconName> = {
+  model: 'slots', mcp: 'package', skill: 'notebook', roles: 'accounts',
+  usage: 'activity', local: 'settings', engineering: 'terminal',
+};
 
 type Props = { page: string; roles: RoleListItem[]; currentId: string; roleListError: string; retryingRoles: boolean; onRetryRoles: () => void; onRoleDeleted: (id: string) => void; onRefresh: () => Promise<void>; onNavigate: (page: string) => void; navigationGuard?: MutableRefObject<ConfigNavigationGuard | null>; footerLeft?: HTMLElement | null; footerRight?: HTMLElement | null; workspaceRequest?: (WorkspaceRequest & { key: number }) | null; onConfigureResource: (roleId: string, resourceId: string) => void; onWorkspaceRequestHandled?: (key: number) => void };
 
@@ -575,7 +580,7 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
       const currentWide = wideSection(currentSection);
       const nextWide = wideSection(id);
       const full = settingsActive && currentWide !== nextWide;
-      const targets = () => full ? [...document.querySelectorAll<HTMLElement>('.studio-shell:not(.config-theme-veil) :is(.config-stage,.config-index,.config-tabs,.config-leaf,#config-footer-left,#config-footer-right)')].filter(item => item.offsetParent !== null) : content ? [content] : [];
+      const targets = () => full ? [...document.querySelectorAll<HTMLElement>('.studio-shell :is(.config-stage,.config-index,.config-leaf,#config-footer-left,#config-footer-right)')].filter(item => item.offsetParent !== null) : content ? [content] : [];
       animateWorkspaceChange(targets, sequence => {
         if (roleActive) { setStagePreview(null); setRoleSection(id as RoleSection); }
         else setSettingsSection(id as SettingsSection);
@@ -724,17 +729,13 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
     </Select></div>, footerRight)}
     <div className="config-book" data-section={roleActive ? roleSection : settingsSection} data-layout={settingsActive && wideSection(settingsSection) ? 'wide' : settingsActive ? 'catalog' : 'role'}>
       <div className="config-book-surface" aria-hidden="true"><div className="config-paper-left"/><div className="config-gutter"/><div className="config-paper-right"/><div className="config-grain"/><div className="config-thread"><i/><i/></div></div>
-      {roleActive ? <aside className="config-stage"><figure className="config-plate">
+      {roleActive && <aside className="config-stage"><figure className="config-plate">
         <RolePortrait framing="bust" wardrobe={roleSection === 'look'} key={editId} roleId={editId} version={refreshVersion} randomSection={roleSection === 'look' ? undefined : roleSection}
           previewAssetId={stagePreview?.roleId === editId && roleSection === 'look' ? stagePreview.assetId : undefined} />
       </figure>
         {chosen && <div className="config-byline"><strong title={chosen.displayName}>{chosen.displayName}</strong>
           <span>{activities.find(item => item.roleId === editId)?.state === 'stopped' ? '已停止' : activities.find(item => item.roleId === editId)?.state === 'active' ? '活动中' : ''}</span>
         </div>}
-      </aside> : <aside className="config-index" ref={indexRef}>
-        {settingsSection === 'model' && <div className="config-index-heading"><div className="config-kind-tabs" role="group" aria-label="模型分类" data-active={modelKind}><i aria-hidden="true"/>{([['model', '模型'], ['voice', '语音'], ['image', '生图']] as const).map(([id, label]) => <ControlButton key={id} aria-pressed={modelKind === id} onClick={() => changeServiceKind(id)}>{label}</ControlButton>)}</div></div>}
-        {settingsSection === 'local' ? <div className="config-index-list">{([['appearance','外观与动效'], ['network','网络代理'], ['memory-embedding','记忆语义检索'], ['connection','版本与连接']] as const).map(([id, label], index) => <ControlButton key={id} className="config-index-item config-local-anchor" data-selected={localAnchor === id} aria-current={localAnchor === id ? 'true' : undefined} onClick={() => goLocal(id)}><small>{String(index + 1).padStart(2, '0')}</small><strong>{label}{id === 'network' && proxyDraft ? ' · 未保存' : ''}</strong></ControlButton>)}</div>
-          : catalogKind && <ServiceIndex kind={catalogKind} entries={indexEntries} selected={selectedResource} loading={catalogLoading} onSelect={id => { if (id !== selectedResource) afterSheetClose(() => setSelectedResource(id)); }} onAdd={addCatalogItem}/>}
       </aside>}
       <nav className="config-tabs" data-role-tabs={roleActive || undefined} aria-label={roleActive ? '角色配置分区' : '设置分区'} onKeyDown={event => {
         if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
@@ -742,14 +743,28 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
         const current = tabs.indexOf(document.activeElement as HTMLButtonElement);
         const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (current + (event.key === 'ArrowDown' ? 1 : -1) + tabs.length) % tabs.length;
         event.preventDefault(); tabs[next]?.focus();
-      }}>{(roleActive ? roleSections : settingSections).map(([id, title], index) => <ControlButton key={id} aria-current={(roleActive ? roleSection : settingsSection) === id ? 'page' : undefined} aria-label={`${id === 'quota' ? '额度' : id === 'done' ? '完成' : id === 'roles' ? '角色' : title}${(settingsActive && id === 'local' && proxyDraft) || roleActive && (dirtyScopes?.[id as keyof RoleDirty] || (id === 'models' && (dirtyScopes?.voice || dirtyScopes?.image))) ? '，有未保存的改动' : ''}`} onClick={() => changeSection(id)}><small>{String(index + 1).padStart(2, '0')}</small><strong>{id === 'quota' ? '额度' : id === 'done' ? '完成' : id === 'roles' ? '角色' : title}</strong>{((settingsActive && id === 'local' && Boolean(proxyDraft)) || roleActive && (dirtyScopes?.[id as keyof RoleDirty] || (id === 'models' && (dirtyScopes?.voice || dirtyScopes?.image)))) && <i className="tab-dot" aria-hidden="true"/>}</ControlButton>)}</nav>
+      }}>{(roleActive ? roleSections : settingSections).map(([id, title], index) => <ControlButton key={id} aria-current={(roleActive ? roleSection : settingsSection) === id ? 'page' : undefined} aria-label={`${id === 'quota' ? '额度' : id === 'done' ? '完成' : id === 'roles' ? '角色' : title}${(settingsActive && id === 'local' && proxyDraft) || roleActive && (dirtyScopes?.[id as keyof RoleDirty] || (id === 'models' && (dirtyScopes?.voice || dirtyScopes?.image))) ? '，有未保存的改动' : ''}`} onClick={() => changeSection(id)}>
+        {roleActive ? <small>{String(index + 1).padStart(2, '0')}</small> : <Icon name={settingsIcons[id as SettingsSection]} size={17}/>}
+        <strong>{id === 'quota' ? '额度' : id === 'done' ? '完成' : id === 'roles' ? '角色' : title}</strong>{((settingsActive && id === 'local' && Boolean(proxyDraft)) || roleActive && (dirtyScopes?.[id as keyof RoleDirty] || (id === 'models' && (dirtyScopes?.voice || dirtyScopes?.image)))) && <i className="tab-dot" aria-hidden="true"/>}</ControlButton>)}</nav>
+      {!roleActive && <aside className="config-index" ref={indexRef}>
+        {!wideSection(settingsSection) && <div className="config-index-caption">
+          <strong>{settingsSection === 'local' ? '本机选项' : settingsSection === 'skill' ? '技能目录' : settingsSection === 'mcp' ? '工具目录' : '服务目录'}</strong>
+          {catalogKind && !catalogLoading && !catalogError && <span>{indexEntries.length} 项</span>}
+        </div>}
+        {settingsSection === 'model' && <div className="config-index-heading"><div className="config-kind-tabs" role="group" aria-label="模型分类" data-active={modelKind}><i aria-hidden="true"/>{([['model', '模型'], ['voice', '语音'], ['image', '生图']] as const).map(([id, label]) => <ControlButton key={id} aria-pressed={modelKind === id} onClick={() => changeServiceKind(id)}>{label}</ControlButton>)}</div></div>}
+        {settingsSection === 'local' ? <div className="config-index-list">{([['appearance','外观与动效'], ['network','网络代理'], ['memory-embedding','记忆语义检索'], ['connection','版本与连接']] as const).map(([id, label], index) => <ControlButton key={id} className="config-index-item config-local-anchor" data-selected={localAnchor === id} aria-current={localAnchor === id ? 'true' : undefined} onClick={() => goLocal(id)}><small>{String(index + 1).padStart(2, '0')}</small><strong>{label}{id === 'network' && proxyDraft ? ' · 未保存' : ''}</strong></ControlButton>)}</div>
+          : catalogKind && <ServiceIndex kind={catalogKind} entries={indexEntries} selected={selectedResource} loading={catalogLoading} onSelect={id => { if (id !== selectedResource) afterSheetClose(() => setSelectedResource(id)); }} onAdd={addCatalogItem}/>}
+      </aside>}
       <section className="config-leaf"><header className="config-leaf-head">{roleActive ? <>
         <div className="config-crumb">角色配置 <i>/</i> <span className="config-crumb-role" title={chosen?.displayName}>{chosen?.displayName || '选择角色'}</span> <i>/</i> <b>{sectionTitle}</b></div>
         {fromConversation && <ControlButton className="config-return-link" onClick={() => navigationGuard?.current?.('conversation', () => onNavigate('conversation'))}><Icon name="chev-left" size={14}/>返回对话</ControlButton>}
-      </> : <ControlButton className="config-return-link" onClick={() => afterSheetClose(() => {
+      </> : <>
+        <div className="config-crumb">设置 <i>/</i> <b>{settingSections.find(([id]) => id === settingsSection)?.[2]}</b></div>
+        <ControlButton className="config-return-link" onClick={() => afterSheetClose(() => {
           if (returnFromSettings === 'extensions') { navigationGuard?.current?.('extensions', () => onNavigate('extensions')); return; }
           if (!restoreServiceSource()) { onNavigate('role-config'); focusSectionHeadingSoon(); }
-        })}><Icon name="chev-left" size={14}/>{returnFromSettings === 'extensions' ? '返回扩展' : returnFromSettings ? '返回角色配置' : '角色配置'}</ControlButton>}</header>
+        })}><Icon name="chev-left" size={14}/>{returnFromSettings === 'extensions' ? '返回扩展' : returnFromSettings ? '返回角色配置' : '角色配置'}</ControlButton>
+      </>}</header>
         <div className="config-leaf-body" ref={contentRef}>
           {roleListError && <p role="alert" className="config-delete-notice">角色列表同步失败：{roleListError} <button type="button" disabled={retryingRoles} aria-busy={retryingRoles} onClick={onRetryRoles}>重试读取角色列表</button></p>}
           {visited.filter(id => roles.some(role => role.roleId === id)).map(id => <RoleEditor key={id} roleId={id} editorRequest={editorRequest?.roleId === id ? editorRequest : null} onEditorHandled={() => setEditorRequest(null)} roleCount={roles.length} active={roleActive && editId === id} activity={activities.find(item => item.roleId === id)} activityLoading={!activityError && (!activityReady || activityRefreshing)} voiceServiceVersion={voiceServiceVersion} voiceServiceEpochs={voiceServiceEpochs} imageServiceVersion={imageServiceVersion} imageServiceEpochs={imageServiceEpochs} section={roleSection} draft={drafts[id]} setDraft={draft => setDrafts(previous => ({ ...previous, [id]: draft }))} resources={resources} removedResources={removedResources} resourceError={resourceError} onEditorState={updateEditorState} onOpenSettings={openSettings} onPreviewOutfit={outfit => setStagePreview({ roleId: id, assetId: wardrobeCover(outfit)?.assetId ?? null })} onPreviewAsset={assetId => setStagePreview({ roleId: id, assetId })} onClearPreview={() => setStagePreview(previous => previous?.roleId === id ? null : previous)} onChangeSection={changeSection} onDeleted={async (roleId, keepHistory, filesRemoved) => { const removedIndex = roles.findIndex(item => item.roleId === roleId); const nextRole = roles[removedIndex + 1] ?? roles[removedIndex - 1]; if (nextRole) setEditId(nextRole.roleId); onRoleDeleted(roleId); setStagePreview(previous => previous?.roleId === roleId ? null : previous); const message = keepHistory ? '角色已移除，记忆与对话数据保留在本机目录。' : filesRemoved ? '角色及其本机数据已删除。' : '角色已移除，部分文件尚待清理，后端将继续处理。'; writeController.current?.reportResult(message, !keepHistory && !filesRemoved ? 'warning' : 'success'); await onRefresh(); setDrafts(previous => { const next = { ...previous }; delete next[roleId]; return next; }); setRefreshVersion(v => v + 1); focusSectionHeadingSoon(); }} onRefresh={async () => { await onRefresh(); setRefreshVersion(v => v + 1); }} />)}

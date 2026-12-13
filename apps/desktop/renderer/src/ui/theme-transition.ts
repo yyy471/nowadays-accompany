@@ -10,13 +10,15 @@ export interface ThemeTransitionInvocation {
   readonly isCurrent: () => boolean;
 }
 
-export type ThemeTransitionStrategy = ((invocation: ThemeTransitionInvocation) => (() => void) | undefined) & {
-  queueChanges?: boolean;
+export type ThemeTransitionCleanup = (() => void) & { redirect?: (preset: ThemePreset) => boolean };
+
+export type ThemeTransitionStrategy = ((invocation: ThemeTransitionInvocation) => ThemeTransitionCleanup | undefined) & {
   onSettled?: (preset: ThemePreset) => void;
 };
 
 /** 每个主题宿主持有自己的过渡；快照只负责绘制，真实编辑器保持挂载。 */
-export function createThemeTransition(initial: ThemePreset, commit: (preset: ThemePreset) => void, initialStrategy?: ThemeTransitionStrategy) {
+export function createThemeTransition(initial: ThemePreset, commit: (preset: ThemePreset) => void, initialStrategy?: ThemeTransitionStrategy,
+  syncFrame?: (preset: ThemePreset) => void) {
   const root = document.documentElement;
   const media = window.matchMedia('(prefers-reduced-motion: reduce)');
   const colors = window.matchMedia('(forced-colors: active)');
@@ -24,7 +26,7 @@ export function createThemeTransition(initial: ThemePreset, commit: (preset: The
   let selectedAt = 0;
   let current = initial;
   let generation = 0;
-  let activeStrategyCleanup: (() => void) | undefined;
+  let activeStrategyCleanup: ThemeTransitionCleanup | undefined;
   let strategy = initialStrategy ?? featherThemeTransition;
   let disposed = false;
   const reduced = () => root.dataset.motion === 'reduced'
@@ -37,11 +39,15 @@ export function createThemeTransition(initial: ThemePreset, commit: (preset: The
     current = preset;
     commit(preset);
   };
+  const commitFinal = (preset: ThemePreset) => {
+    commitPreset(preset);
+    syncFrame?.(preset);
+  };
   const settle = () => {
     ++generation;
     stop();
     if (!disposed) {
-      commitPreset(desired);
+      commitFinal(desired);
       strategy?.onSettled?.(desired);
     }
   };
@@ -58,23 +64,17 @@ export function createThemeTransition(initial: ThemePreset, commit: (preset: The
     const id = ++generation;
     stop();
     if (reduced() || document.hidden || root.hasAttribute('data-feed-transition')) {
-      commitPreset(next);
+      commitFinal(next);
       strategy?.onSettled?.(next);
       return;
     }
     // 快速反向选择回到当前已绘制预置时，只取消在途表现并保留当前 DOM。
     if (next === current) {
-      commitPreset(next);
+      commitFinal(next);
       return;
     }
     const finish = () => {
-      if (disposed || id !== generation) return;
-      ++generation;
-      stop();
-      if (strategy?.queueChanges) {
-        strategy.onSettled?.(current);
-        if (desired !== current) start(desired);
-      } else commitPreset(desired);
+      if (!disposed && id === generation) settle();
     };
     try {
       const cleanup = strategy({
@@ -101,7 +101,7 @@ export function createThemeTransition(initial: ThemePreset, commit: (preset: The
         ++generation;
         stop();
         const id = generation;
-        queueMicrotask(() => { if (!disposed && id === generation) commitPreset(desired); });
+        queueMicrotask(() => { if (!disposed && id === generation) commitFinal(desired); });
       }
     },
     select(next: ThemePreset) {
@@ -109,7 +109,12 @@ export function createThemeTransition(initial: ThemePreset, commit: (preset: The
       selectedAt = performance.now();
       desired = next;
       try { window.localStorage.setItem('nowadays.theme-preset.v1', next); } catch { /* 当次切换仍生效。 */ }
-      if (strategy?.queueChanges && hasActiveTransition()) return;
+      if (activeStrategyCleanup?.redirect) {
+        // 反向时沿用同一张旧画面。首帧还没准备好则直接恢复，不排队补播。
+        if (!reduced() && !document.hidden && activeStrategyCleanup.redirect(next)) return;
+        settle();
+        return;
+      }
       start(next);
     },
     dispose() {

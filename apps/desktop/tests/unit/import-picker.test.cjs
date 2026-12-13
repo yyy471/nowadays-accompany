@@ -2,6 +2,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const fs = require("node:fs");
+const { execFileSync } = require("node:child_process");
 const os = require("node:os");
 const path = require("node:path");
 const { buildPicker, resolveSelection, supports } = require("../../electron/import-picker.cjs");
@@ -64,5 +65,32 @@ test("外观选清单、标准包或素材根目录时，只读取对应素材",
 
 test("Windows 系统文件窗口支持附加文件夹按钮和回调注册", { skip: process.platform !== "win32" }, async t => {
   const { root } = fixture(t);
-  assert.ok(fs.existsSync(await buildPicker(root)));
+  const picker = await buildPicker(root);
+  assert.ok(fs.existsSync(picker));
+  assert.match(fs.readFileSync(picker).toString("utf8"), /PerMonitorV2/, "原生窗口必须嵌入高 DPI 清单");
+});
+
+test("Windows 导入窗口按屏幕工作区与 DPI 居中，支持负坐标副屏和小屏", { skip: process.platform !== "win32" }, async t => {
+  const { root } = fixture(t);
+  const picker = await buildPicker(root);
+  const cases = [
+    [0, 0, 1280, 680, 96], [-1920, 40, 1920, 1040, 120], [0, 0, 2560, 1368, 144],
+    [2560, -800, 3840, 2080, 192], [0, 0, 1024, 560, 144], [0, 0, 1280, 680, 192],
+  ];
+  // 直接执行编译产物内的布局方法，避免测试重写一套尺寸算法。
+  const actual = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `
+    $ErrorActionPreference = 'Stop'
+    [void][Reflection.Assembly]::LoadFile($env:NOWADAYS_TEST_PICKER)
+    ${cases.map(row => `[PickerLayout]::Bounds(${row.join(",")}) -join ','`).join("\n")}
+  `], { windowsHide: true, encoding: "utf8", env: { ...process.env, NOWADAYS_TEST_PICKER: picker } });
+  const bounds = actual.trim().split(/\r?\n/).map(line => line.split(",").map(Number));
+  assert.equal(bounds.length, cases.length);
+  cases.forEach(([x, y, width, height, dpi], i) => {
+    const [left, top, w, h] = bounds[i];
+    assert.ok(left > x && top > y && left + w < x + width && top + h < y + height);
+    assert.ok(Math.abs(2 * (left - x) + w - width) <= 1 && Math.abs(2 * (top - y) + h - height) <= 1);
+    assert.ok(w >= width * .5 && h >= height * .5 && w <= 1000 * dpi / 96 && h <= 740 * dpi / 96);
+  });
+  assert.deepEqual(bounds[2], [530, 137, 1500, 1094]);
+  assert.ok(bounds[5][2] > bounds[0][2], "同一工作区放大显示时保留操作空间");
 });

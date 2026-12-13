@@ -144,6 +144,39 @@ node scripts/verify.mjs fast -- shell-controls.test.ts ui-layouts.test.ts ui-mot
 - 渲染器 `npm run check`、生产构建及定向 `fast` 检查通过，覆盖服饰导入、展示、校验、胸像和动效的 43 项单测。Electron 专项通过 `pack3-entry`、`settings-workspace`、`settings-media-sheet`、`settings-real-backend`、`settings-review-fixes`、`settings-sheet-focus`、`startup-flow-fixes`、`theme-transition`。联测样例按现行接口发行本地作品，语音服务新增后验证自动返回角色编辑。媒体专项对比人物样例 106,430 个像素，昼夜过渡中和结束后均无变化，纸笺打开前后原画面一致。
 - 实拍与日志在 `test-results/wardrobe-1212/`。衣柜、服饰资料与差分编辑有三档窗口、两套主题的改前与改后实拍，共 36 张。另查多套服饰、长名、单栏回退和主页立绘。未跑全量测试，未连接外部生成服务，未验证读屏器与多屏缩放。
 
+### 对话过渡与设置工作区
+
+2026-12-12，实施方离线自验，待独立复核。复验基准是 `f8cc882`。
+
+- 打开对话时立即挂载，首页空闲时预解码本地对话底图。历史覆盖阅读栏，窄窗与 AVG 覆盖整个工作区。展开日期时才生成逐日按钮。搜索自动获得焦点，关闭时退回入口。关闭中重新打开可反向过渡，实测沿用同一个节点。
+- 在 1280×800 的独立 Electron 配置中，用同一离线角色从首页点对话，打开空历史，再关闭。每次点击后采集约 720ms 的动画帧时间。原版首次进入对话和打开历史的最大帧间隔分别为 252ms、188ms。跟踪记录显示 GPU 绘制出现长任务。取消整层文字透明度动画，改为只裁切历史边缘后，两次独立运行分别为 45ms、21ms 和 66ms、16ms。复测前后聊天栏的宽度从 719→870→719px 变为全程 719px。此为本机样本，不能推算长会话或其他显卡的帧率。
+- 昼夜切换沿用首页窗景和关系页折叠。对话从舞台人物附近放光或收光，其余页统一纵向过渡。另查了切换中途的实际画面，以及缩放、快速切换与减少动效。演出设置按布局、显示与播放、预设分组。场景空状态合并重复的配置入口。手机保留 400px 竖屏上限和现场虚化。
+- 设置页固定左侧分区，资源目录置于分区与正文之间。工程页并排展示模型调度和执行器，窄窗按阅读顺序堆叠。总开关显示实际就绪状态，权限与模型清单分开。方向键、Home、End 移动导航焦点，Enter 进入，执行器支持 Space 启停和 Enter 展开。
+- Windows 使用原生 `IFileOpenDialog`，沿用拖放与非 Windows 回退路径。按[微软高 DPI 清单说明](https://learn.microsoft.com/en-us/windows/win32/hidpi/setting-the-default-dpi-awareness-for-a-process)给独立进程嵌入 PerMonitorV2 清单。以测试目录实测窗口类 `#32770`、144 DPI 及感知上下文。选文件、直接选中子目录、进入目录后选择当前目录均返回目标路径。文件选中时目录按钮禁用，取消返回空。
+- 渲染器检查与生产构建通过。定向 `fast` 通过桌面壳 3 项、渲染器 111 项、关联后端 38 项。Electron 专项通过 `dialogue-layout`、`dl206-stage-frame`、`theme-transition`、`engineering-executors`、`staged-card-flow`、`pack3-entry`、`settings-workspace`、`settings-v6-behavior`、`settings-sheet-focus`、`settings-media-sheet`、`settings-review-fixes`、`settings-real-backend`。工程执行器使用隔离样例，未加载官方 Skill。未跑全量，未连接真实模型，未在安装包或跨屏缩放环境验收。
+- 本机日志和实拍在 `test-results/studio-round-2/`。对照页覆盖对话、历史、手机、工程、服务、本机共六个界面，720×540、1280×800、1440×840 昼夜各一组，改版前后共 72 张。已实际解码全部图片并验证对照与放大。
+
+#### 2026-12-13 对话入场、昼夜切换与原生窗口复验
+
+实施方在同一台 Windows 设备上离线复验，待独立复核。
+
+- 初次进入角色的对话时同步挂载真实工作区，两片纸面从分栏处向外揭开，AVG 在中央打开。入场层对辅助技术隐藏，指针穿透，按键或点击立即收起。已记住该角色对话窗口、无动效模式和动态定位路径都不追加揭幕。
+- 昼夜切换保留首页窗景、关系折页、对话聚光和通用纵向扫光。首页、对话和通用切换由 Chromium 保存旧画面，按[原生视图过渡就绪时机](https://developer.mozilla.org/en-US/docs/Web/API/ViewTransition/ready)启动柔边。取消了对编辑器、滚动表单与微页的复制。角色配置固定透明画板，角色名、状态和底纸同层。检查旧画面、过渡中段及落定后的系统配色，系统边框在过渡结束后切换。隔离白底复验时，中段立绘 106430 个采样像素有 10 个差异。
+- 原生导入窗口由主窗口定位显示器，按工作区及 [GetDpiForWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getdpiforwindow) 读取的缩放结果确定初始位置和尺寸。等待系统恢复上次状态后仅适配一次。实机 150% 缩放、工作区 2560×1368，窗口 1500×1094，左上角 (530, 137)。手调为 1380×1004 后进入子目录尺寸保持不变。100%、125%、150%、200%、负坐标副屏与小工作区另用编译产物的尺寸计算测试。未实测跨显示器拖动和安装包。
+- 定向 `fast` 通过桌面壳 4 项、渲染器 111 项、关联后端 38 项。Electron 专项通过 `theme-transition`、`dialogue-layout`、`dl206-stage-frame`、`settings-media-sheet`、`settings-v6-behavior`、`settings-workspace`、`pack3-entry`、`engineering-executors`、`extension-ui-slots`、`settings-real-backend`。执行器和扩展的隔离样例未加载官方 Skill，另由设置与本地后端联测核对其交付。未跑全量和真实模型。
+- 本机离线样例使用 1440×900、150% 缩放。相同场景在本轮优化前、后各采一次，点击触发首个深色切换的同步处理耗时，对话从 13ms 到 1ms，角色配置从 22ms 到不足 1ms。新版点击至切换清理分别为 424ms 和 441ms，含准备期的最大帧间隔分别为 66ms 和 42ms。取进度大于 0 且小于 100% 的连续帧，两个场景最大间隔分别为 9ms 和 13ms。首次进入对话点击至幕布出现 11ms，揭幕前仍有 44ms 的帧间隔。试验版重复开幕时从配置返回对话曾出现 147ms 间隔，跳过重复开幕后同路径为 9ms。数据来自渲染器抽样，无法推断其他硬件上的帧率。
+- 本机证据在 `test-results/studio-round-2/`。对照记录为 `baseline3`、`perf11` 和 `perf26`，另有 1280×800 窗口内容实录 `conversation-and-theme.mp4`，录制与性能测量分开进行。
+
+#### 2026-12-13 首次对话与连续换色复验
+
+根据上次实机反馈，撤下首次对话的双页揭幕。本轮为 Windows 离线自验，待独立复核。
+
+- 分栏和 AVG 直接显示对应舞台。窗口信息到达前不展示旧角色或旧消息，慢请求在阅读区显示进度。消息首次就绪时原位淡入 220ms，按 Tab 或点击即可打断，返回已记住的会话跳过淡入。离线样例主动挂起窗口列表请求，核对加载中和就绪后的舞台为同一节点，舞台与阅读区尺寸、位置一致。
+- 首页、对话与通用换色使用固定渐变，移动边缘时等距反向补偿内容。快速反选复用当前动画，未启动时直接取消。关系页保留独立折页，退出时一并移除换色标记。角色配置画板与书页外沿对齐，整窗比较时立绘 6552 个采样点中的差异由 4360 降至 30。另一次局部白底比较为 106430 个像素中 10 个差异。
+- Windows 1440×900、150% 缩放，同一离线场景分别采一次 Chromium 跟踪。统计点击后 565ms 内的事件，对话首次切夜的 Paint 从 158 次降至 9 次，RasterTask 从 324 次降至 27 次。配置首次切夜的 Paint 从 185 次降至 15 次。对话首次切夜在准备画面时仍有约 75ms 的显示帧间隔，优化前为 96ms。事件数反映绘制开销，不能据此推断其他设备的帧率。
+- 定向 `fast` 通过渲染器 84 项、关联后端 28 项。渲染器检查、构建及 Electron 专项 `theme-transition`、`settings-media-sheet`、`dialogue-layout`、`dl206-stage-frame`、`settings-v6-behavior`、`settings-workspace` 通过。覆盖 720×540 窄窗、昼夜往返、连续反选、历史面板、键盘操作和减少动效。未跑全量、真实模型或跨设备联测。
+- 本机证据在 `test-results/studio-round-2/`。跟踪数据为 `motion-before-trace.json`、`after-glide-trace.json`，另录制 1280×800 窗口内容 `dialogue-entry-theme.mp4`，录制与性能测量分开进行。
+
 ## 五、第五阶段启动与选角
 
 2026-12-11 · DL-147、DL-219、DL-249 · 实施方离线自验，待独立复核。

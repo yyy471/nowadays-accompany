@@ -42,7 +42,10 @@ export const exlibrisThemeTransition: ThemeTransitionStrategy = (request) => {
     morph.className = `fold-morph ${toNight ? 'to-night' : 'to-day'}`;
   }
   document.documentElement.dataset.themeTransition = 'relationship-journal';
-  document.dispatchEvent(new CustomEvent('exlibris-fold', { detail: { on: true, reverse: !toNight } }));
+  // 光效与折页属于同一轮演出，同步挂载和撤下，避免依赖下一次 React 提交。
+  const book = page.querySelector('.collection');
+  book?.classList.add('illuminating');
+  book?.classList.toggle('reverse', !toNight);
   const scene = readMotionTime(page, '--nd-semantic-motion-scene', 900);
   const commitTimer = window.setTimeout(() => { if (request.isCurrent()) request.commit(request.to); },
     remainingThemeTime(request.startedAt, scene * 0.4));
@@ -53,6 +56,6 @@ export const exlibrisThemeTransition: ThemeTransitionStrategy = (request) => {
     morph?.replaceChildren();
     if (morph) morph.className = 'fold-morph';
     delete document.documentElement.dataset.themeTransition;
-    document.dispatchEvent(new CustomEvent('exlibris-fold', { detail: { on: false, reverse: false } }));
+    book?.classList.remove('illuminating', 'reverse');
   };
 };

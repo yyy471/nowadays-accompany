@@ -44,16 +44,18 @@ export function createThemeWeather(shell: HTMLElement, preset: ThemePreset) {
   }
 
   const leaves = LEAVES.map(({ size }) => {
-    const leaf = document.createElementNS(SVG_NAMESPACE, 'svg');
-    leaf.classList.add('theme-leaf');
-    leaf.setAttribute('viewBox', '0 0 48 72');
-    leaf.setAttribute('height', String(size));
-    leaf.setAttribute('width', String(size * 2 / 3));
+    const leaf = document.createElement('span');
+    leaf.className = 'theme-leaf';
+    const art = document.createElementNS(SVG_NAMESPACE, 'svg');
+    art.setAttribute('viewBox', '0 0 48 72');
+    art.setAttribute('height', String(size));
+    art.setAttribute('width', String(size * 2 / 3));
     const shape = document.createElementNS(SVG_NAMESPACE, 'path');
     shape.setAttribute('d', 'M25 4C18 12 3 19 6 38c2 14 14 18 17 29 3-12 20-19 19-35C41 17 28 13 25 4Z');
     const vein = document.createElementNS(SVG_NAMESPACE, 'path');
     vein.setAttribute('d', 'M24 63c-4-19-1-35 1-51M23 42l-9-9m10 0 9-10M23 51l11-11');
-    leaf.append(shape, vein);
+    art.append(shape, vein);
+    leaf.append(art);
     element.append(leaf);
     return leaf;
   });

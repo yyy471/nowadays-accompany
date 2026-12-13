@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { UiThemeProvider } from './appearance';
 import { createThemeTransition, type ThemeTransitionStrategy } from './theme-transition';
@@ -10,11 +10,13 @@ export type ThemePreset = 'daylight' | 'nightwave';
 export { readThemePreset } from './theme-storage';
 type PresetContextValue = {
   preset: ThemePreset;
-  requestedPreset: ThemePreset;
   select: (preset: ThemePreset) => void;
   registerTransitionStrategy: (strategy: ThemeTransitionStrategy) => () => void;
 };
-const PresetContext = createContext<PresetContextValue>({ preset: 'daylight', requestedPreset: 'daylight', select() {}, registerTransitionStrategy: () => () => {} });
+const PresetContext = createContext<PresetContextValue>({ preset: 'daylight', select() {}, registerTransitionStrategy: () => () => {} });
+// 选择态只通知切换按钮，整棵页面在主题实际提交时才更新。
+const RequestedPresetContext = createContext<ThemePreset>('daylight');
+export function useRequestedPreset() { return useContext(RequestedPresetContext); }
 
 export function ThemePresetProvider({ children }: { children: ReactNode }) {
   const [preset, setPreset] = useState<ThemePreset>(readThemePreset);
@@ -23,14 +25,15 @@ export function ThemePresetProvider({ children }: { children: ReactNode }) {
   const strategy = useRef<ThemeTransitionStrategy | undefined>(undefined);
   useLayoutEffect(() => {
     document.documentElement.dataset.uiPreset = preset;
-    // 在实际提交新预置时同步原生窗口，冷启动恢复的主题也走同一条路径。
-    syncWindowTheme(preset);
     return () => { delete document.documentElement.dataset.uiPreset; };
   }, [preset]);
   useEffect(() => {
-    const controller = createThemeTransition(readThemePreset(), next => {
+    const restored = readThemePreset();
+    // 初次挂载同步系统标题栏。后续等页面过渡落定，只提交最终选中的颜色。
+    syncWindowTheme(restored);
+    const controller = createThemeTransition(restored, next => {
       flushSync(() => setPreset(next));
-    }, strategy.current);
+    }, strategy.current, syncWindowTheme);
     transition.current = controller;
     return () => { controller.dispose(); transition.current = undefined; };
   }, []);
@@ -47,7 +50,13 @@ export function ThemePresetProvider({ children }: { children: ReactNode }) {
       transition.current?.setStrategy(undefined);
     };
   }, []);
-  return <PresetContext.Provider value={{ preset, requestedPreset, select, registerTransitionStrategy }}><UiThemeProvider theme="xiacheng" preset={preset}>{children}</UiThemeProvider></PresetContext.Provider>;
+  const value = useMemo(() => ({ preset, select, registerTransitionStrategy }), [preset, select, registerTransitionStrategy]);
+  const themed = useMemo(() => <UiThemeProvider theme="xiacheng" preset={preset}>{children}</UiThemeProvider>, [children, preset]);
+  return <PresetContext.Provider value={value}>
+    <RequestedPresetContext.Provider value={requestedPreset}>
+      {themed}
+    </RequestedPresetContext.Provider>
+  </PresetContext.Provider>;
 }
 
 export function useThemePreset() { return useContext(PresetContext); }

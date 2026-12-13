@@ -121,7 +121,11 @@ export function PhoneChat({ open, roleId, roleName, rows, pending, failed, hasOl
       scrollPosition.current = list.scrollHeight - list.clientHeight - list.scrollTop < 24 ? null : list.scrollTop;
     }}>
       {hasOlder && <Button className="dialogue-phone-older" size="sm" variant="ghost" disabled={loadingOlder} onClick={onOlder}>{loadingOlder ? '正在读取…' : '读取更早短信'}</Button>}
-      {matchingRows.length === 0 && <p className="dialogue-phone-note">{query ? '没有匹配的短信。' : '还没有短信。'}</p>}
+      {matchingRows.length === 0 && !loadingOlder && !pending && <div className="dialogue-phone-note dialogue-phone-welcome">
+        <Icon name={query.trim() ? 'search' : 'phone'} size={24}/>
+        <strong>{query.trim() ? '没有匹配的短信。' : '还没有短信。'}</strong>
+        <span>{query.trim() ? '换个关键词，或清除搜索查看全部。' : '在下方写短信，也可以发送附件。'}</span>
+      </div>}
       {matchingRows.map((row, index) => {
         const day = Number.isFinite(row.createdAt) ? dayKey(row.createdAt) : null;
         return <Fragment key={row.messageId}>

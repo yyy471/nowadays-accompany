@@ -814,10 +814,10 @@ async function run() {
   await until(() => resources.find(item => item.resourceId === 'x2')?.config.command === 'node2');
   await closed();
   const toolSwitch = element(`[role=switch][aria-label="全局启用${temporaryTool}"]`);
-  const themeControl = preset => `.studio-shell:not(.config-theme-veil) .studio-header .ui-theme-switcher [data-theme-choice="${preset}"]`;
+  const themeControl = preset => `.studio-shell .studio-header .ui-theme-switcher [data-theme-choice="${preset}"]`;
   const themeControls = ['daylight', 'nightwave'].map(themeControl);
   const noticeSelector = '.config-result-notice';
-  const activeSheet = '.studio-shell:not(.config-theme-veil) .config-sheet:not([hidden],[data-exiting],[aria-hidden="true"])';
+  const activeSheet = '.studio-shell .config-sheet:not([hidden],[data-exiting],[aria-hidden="true"])';
   for (const preset of ['nightwave', 'daylight']) {
     await click(element(themeControl(preset)));
     await until(() => ev(`document.documentElement.dataset.uiPreset === '${preset}'`));

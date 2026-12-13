@@ -20,6 +20,8 @@ import { HomePage } from './pages/Home';
 import { Relations } from './pages/Relations';
 import { SettingsWorkspace, type ConfigNavigationGuard, type WorkspaceRequest } from './pages/Settings';
 import { ConversationPage } from './pages/Conversation';
+import dialogueDay from './assets/themes/study/dialogue-day.webp';
+import dialogueNight from './assets/themes/study/dialogue-night.webp';
 import { createRoleWindowMemory } from './conversation/window-memory';
 import { FeedPage } from './pages/Feed';
 import { RoleEntry } from './pages/RoleEntry';
@@ -119,9 +121,14 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
     const targets = () => {
       if (!withinConfig) return pageBody.current ? [pageBody.current] : [];
       return [...document.querySelectorAll<HTMLElement>(
-        '.studio-shell:not(.config-theme-veil) :is(.config-stage,.config-index,.config-tabs,.config-leaf,#config-footer-left,#config-footer-right)',
+        '.studio-shell :is(.config-stage,.config-index,.config-tabs,.config-leaf,#config-footer-left,#config-footer-right)',
       )].filter(element => element.offsetParent !== null);
     };
+    // 对话启动要读取窗口和立绘。立即挂载，避免等待上一页退出和整页文字的二次绘制。
+    if (next === 'conversation') {
+      apply();
+      return;
+    }
     const previous = targets();
     state.animations = previous.map(element => element.animate([{ opacity: 1 }, { opacity: 0 }], {
       duration: readMotionTime(element, '--nd-semantic-motion-micro-exit', 90),
@@ -610,6 +617,19 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
   }, [refresh]);
   const accounts = roles ? { accounts: roles.map(r => ({ accountId: r.roleId, nickname: r.displayName, signature: r.roleId === currentId ? status : '' })) } : undefined;
   const currentOutfit = displayOutfit(outfits, state.outfitId);
+  // 从配置等页面也可以直达对话。同一底图跨页复用，空闲时只预备一张，不创建会话或订阅。
+  const warmDay = page === 'conversation' ? preset === 'nightwave' : preset === 'daylight';
+  useEffect(() => {
+    if (showRoleEntry || !currentId || document.hidden) return;
+    const warm = new Image();
+    warm.fetchPriority = 'low';
+    const idle = window.requestIdleCallback(() => {
+      if (document.hidden) return;
+      warm.src = warmDay ? dialogueDay : dialogueNight;
+      void warm.decode().catch(() => {});
+    });
+    return () => { window.cancelIdleCallback(idle); warm.removeAttribute('src'); };
+  }, [showRoleEntry, currentId, warmDay]);
   const outfitHomeUrl = currentOutfit?.home ? appearanceAssetUrl(currentId, currentOutfit.home.assetId) : null;
   const faceImage = currentId === appearanceRoleId && currentOutfit?.roleId === currentId
     ? roleFaceImage(currentId, currentOutfit.home) : undefined;
@@ -661,7 +681,7 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
           onOpenEngineering={() => navigate('settings', () => issueWorkspaceRequest({ kind: 'settings', section: 'engineering' }))}
           onOpenWindow={target => navigate('conversation', () => { setCurrentId(target.roleId); setConversationTarget(target); })}/>}
         {page === 'roles' && <Relations roles={roles || []} loading={!roles && !error} retrying={retryingRoles} onRetry={retryRoles} error={error} currentId={currentId} visit={rolesVisit} onSelect={setCurrentId} activities={entryActivities}/>}
-        {page === 'conversation' && <ConversationPage messageDrafts={messageDrafts.current} openingDrafts={openingDrafts.current} roles={roles || []} retrying={retryingRoles} onRetry={retryRoles} currentId={currentId} currentOutfit={conversationOutfit} outfits={outfits} outfitHomeUrl={conversationOutfitHomeUrl} appearanceLoading={appearanceLoading} loading={!roles && !error} error={error} hideDock={hideConversationDock} onHideDockChange={setConversationDockHidden} onSelectRole={id => { setCurrentId(id); setConversationTarget(null); }} onOpenRelations={() => navigate('roles')} onConfigureModel={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', roleId: currentId, section: 'models', fromConversation: true }))} onConfigureDialoguePreset={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', roleId: currentId, section: 'presets' }))} onCreateRole={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'create' }))} onRoleStateChanged={handleRoleStateChanged} initialTarget={conversationTarget} rememberedWindowId={roleWindowMemory.current.resolvePreferredWindow(currentId, { defaultWindowId: roles?.find(role => role.roleId === currentId)?.defaultWindowId ?? null })} onRememberWindow={rememberWindow} onVisibleWindow={setVisibleWindow} onTargetHandled={handleConversationTarget} onReturnDesk={deskBookmark ? () => navigate('extensions', () => setReturnPosition(deskBookmark)) : undefined} onReturnFeed={conversationFromFeed ? () => navigateFeedChat('feed') : undefined}/>}
+        {page === 'conversation' && <ConversationPage firstVisit={!!currentId && !conversationFromFeed && !roleWindowMemory.current.get(currentId)} messageDrafts={messageDrafts.current} openingDrafts={openingDrafts.current} roles={roles || []} retrying={retryingRoles} onRetry={retryRoles} currentId={currentId} currentOutfit={conversationOutfit} outfits={outfits} outfitHomeUrl={conversationOutfitHomeUrl} appearanceLoading={appearanceLoading} loading={!roles && !error} error={error} hideDock={hideConversationDock} onHideDockChange={setConversationDockHidden} onSelectRole={id => { setCurrentId(id); setConversationTarget(null); }} onOpenRelations={() => navigate('roles')} onConfigureModel={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', roleId: currentId, section: 'models', fromConversation: true }))} onConfigureDialoguePreset={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', roleId: currentId, section: 'presets' }))} onCreateRole={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'create' }))} onRoleStateChanged={handleRoleStateChanged} initialTarget={conversationTarget} rememberedWindowId={roleWindowMemory.current.resolvePreferredWindow(currentId, { defaultWindowId: roles?.find(role => role.roleId === currentId)?.defaultWindowId ?? null })} onRememberWindow={rememberWindow} onVisibleWindow={setVisibleWindow} onTargetHandled={handleConversationTarget} onReturnDesk={deskBookmark ? () => navigate('extensions', () => setReturnPosition(deskBookmark)) : undefined} onReturnFeed={conversationFromFeed ? () => navigateFeedChat('feed') : undefined}/>}
         {(page === 'feed' || feedVisited) && <div className="feed-mounted" hidden={page !== 'feed'}><FeedPage active={page === 'feed'} roles={roles || []} rolesLoading={!roles && !roleListError} roleError={roleListError} retryingRoles={retryingRoles} onRetryRoles={() => void retryRoles()} onOpenChat={target => navigateFeedChat('conversation', target)}/></div>}
         {settingsVisited && <SettingsWorkspace page={page} roles={roles || []} currentId={currentId} roleListError={roleListError} retryingRoles={retryingRoles} onRetryRoles={() => void retryRoles()} onRoleDeleted={removeRoleLocally} onRefresh={refresh} onNavigate={applyPage} navigationGuard={configGuard} footerLeft={configFooterLeft} footerRight={configFooterRight} workspaceRequest={workspaceRequest} onConfigureResource={(roleId, resourceId) => navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', section: 'ext', roleId, resourceId }))} onWorkspaceRequestHandled={handleWorkspaceRequestHandled}/>}
       </div>

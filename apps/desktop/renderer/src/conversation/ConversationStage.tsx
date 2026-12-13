@@ -123,6 +123,7 @@ export function ConversationStage({
   characterFrame,
   locationBackground,
   backgroundPreloads,
+  inert = false,
   canAdvance = false,
   onAdvance,
 }: {
@@ -130,7 +131,7 @@ export function ConversationStage({
   roleName?: string;
   actorKey: string;
   animateSprite: boolean;
-  snapshot: PerformanceSnapshot;
+  snapshot: PerformanceSnapshot | null;
   current: PerfRow | null;
   sources: StageSources;
   visibleScene: PerfScene | null;
@@ -153,6 +154,7 @@ export function ConversationStage({
   characterFrame?: StageCharacterFrame | null;
   locationBackground?: { category: SegmentBackground['category']; genericUrl: string; customUrl?: string };
   backgroundPreloads?: readonly string[];
+  inert?: boolean;
   canAdvance?: boolean;
   onAdvance?: () => void;
 }) {
@@ -161,7 +163,7 @@ export function ConversationStage({
   const visible = visibleScene;
   const full = visible?.mode === 'full_scene';
   // 差分按句段素材编号使用：已有标注就应用，不再要求句段带 outfitId。
-  const poseId = spriteForRow(snapshot.messages, current);
+  const poseId = snapshot ? spriteForRow(snapshot.messages, current) : null;
   const [failedSources, setFailedSources] = useState<ReadonlySet<string>>(() => new Set());
   const [readySceneAsset, setReadySceneAsset] = useState<string | null>(null);
   const [failedFullSceneAsset, setFailedFullSceneAsset] = useState<string | null>(null);
@@ -218,7 +220,7 @@ export function ConversationStage({
     if (!shouldAdvanceFromClick(event.target, hasSelection)) return;
     onAdvance();
   };
-  return <section className="dialogue-stage" data-scene={visible?.mode ?? ''} data-scene-expanded={sceneExpanded || undefined}
+  return <section className="dialogue-stage" inert={inert} data-scene={visible?.mode ?? ''} data-scene-expanded={sceneExpanded || undefined}
     data-full-scene={showFullScene || undefined} data-full-scene-ready={fullSceneReady || undefined}
     data-stage-loading={frameLoading || undefined} data-can-advance={canAdvance ? 'true' : undefined}
     onClick={advanceFromStageClick} aria-label="背景与角色独立的演出画布">

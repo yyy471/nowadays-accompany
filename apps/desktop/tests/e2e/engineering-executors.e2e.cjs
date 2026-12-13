@@ -89,12 +89,17 @@ async function run() {
       assert.equal(await ev(checkbox + '.checked'), true);
       for (const [theme, preset] of [['白昼来信', 'daylight'], ['晚风电台', 'nightwave']]) {
         await click(`[...document.querySelectorAll('.ui-theme-switcher button')].find(button=>button.textContent.includes('${theme}'))`);
-        await wait(`document.documentElement.dataset.uiPreset==='${preset}' && !document.querySelector('.config-theme-veil') &&
+        await wait(`document.documentElement.dataset.uiPreset==='${preset}' && !document.querySelector('html[data-theme-scene]') &&
           !document.documentElement.hasAttribute('data-switching')`, theme);
         for (const [width, height] of [[1280, 800], [720, 540]]) {
           await cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
           await wait(`innerWidth===${width} && ${checkbox}?.getClientRects().length>0`, theme + width);
           await ev('document.fonts.ready.then(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true)))))');
+          const parallel = await ev(`(() => {
+            const [pool, executors] = [...document.querySelectorAll('.engineering-column')].map(el => el.getBoundingClientRect());
+            return executors.left >= pool.right && Math.abs(pool.top - executors.top) < 1;
+          })()`);
+          assert.equal(parallel, width === 1280, '工程池与执行器宽窗并排、窄窗顺排');
           const overflow = await ev(`[...document.querySelectorAll('.config-leaf-body,.engineering-settings,.engineering-executors,.engineering-executor-options')]
             .filter(node=>node.clientWidth>0).map(node=>node.scrollWidth-node.clientWidth)`);
           assert.ok(overflow.length >= 4 && Math.max(...overflow) <= 1, theme + width + ' 横向溢出 ' + overflow);

@@ -163,7 +163,7 @@
 .dialogue-scene-state-note {
   min-height: 18px;
   margin: 0;
-  color: var(--nd-semantic-color-success);
+  color: var(--dlg-muted);
   font-size: var(--nd-semantic-type-caption-size);
   line-height: var(--nd-semantic-type-caption-line);
 }
@@ -286,12 +286,14 @@
   display: grid;
   gap: var(--nd-semantic-space-icon-label);
   padding: var(--nd-semantic-space-field-group);
-  border: 1px dashed var(--dlg-rule);
-  border-radius: var(--nd-semantic-radius-field);
+  border-block: 1px solid var(--dlg-rule);
+  background: var(--dlg-canvas);
   text-align: center;
   justify-items: center;
 }
-.dialogue-scene-empty p { margin: 0; }
+.dialogue-scene-empty svg { color: var(--dlg-entry); }
+.dialogue-scene-empty strong { color: var(--dlg-ink); font-size: var(--nd-semantic-type-body-size); }
+.dialogue-scene-empty p { margin: 0; color: var(--dlg-muted); }
 .dialogue-scene-kv-editor { display: grid; gap: var(--nd-semantic-space-icon-label); }
 .dialogue-scene-kv-edit-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: var(--nd-semantic-space-icon-label); align-items: center; }
 .dialogue-scene-reset-panel {
