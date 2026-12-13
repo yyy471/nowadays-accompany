@@ -1,3 +1,4 @@
+import { synthesizeSpeech } from "../../tts/cloud-speech.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -143,6 +144,7 @@ interface ResolvedLegacyVoice {
 }
 
 interface ResolvedUnifiedVoice {
+  speech?: { model: string; keyEnv: string };
   protocol: "nowadays-tts-v1";
   baseUrl: string;
   ttsEngine: string | null;
@@ -316,6 +318,7 @@ export class VoiceService {
         capabilities,
         shortcutAvailable,
       );
+      if (linkedService?.config.speech && source.kind !== "preset") throw new AppError(400, "VOICE_PRESET_REQUIRED", "云端语音只接受预置音色");
       assertSourceSupported(source, protocol, capabilities);
       const existingReference =
         audioMeta === null &&
@@ -668,6 +671,10 @@ export class VoiceService {
         "台词超过单次合成 1000 个 Unicode 码点的上限",
       );
     }
+    if (resolved.speech) return synthesizeSpeech(resolved.baseUrl, resolved.speech, {
+      text, source: resolved.source, speed: resolved.speed, language: null,
+      ...(signal && { signal }), ...(emotion && { emotion }),
+    }, this.timeoutMs);
     return new UnifiedTtsClient(resolved.baseUrl, this.timeoutMs).synthesize({
       text,
       source: resolved.source,
@@ -789,8 +796,10 @@ function resolvePreviewVoice(
     );
   }
   const effectiveEngine = engineState.ttsEngine ?? globalDefaultEngine ?? null;
+  const speech = connection.linkedService?.config.speech;
+  if (speech && source.kind !== "preset") throw new AppError(400, "VOICE_PRESET_REQUIRED", "云端语音只接受预置音色");
   return {
-    resolved: resolveUnifiedVoice(
+    resolved: { ...(speech && { speech }), ...resolveUnifiedVoice(
       store,
       paths,
       baseUrl,
@@ -800,7 +809,7 @@ function resolvePreviewVoice(
       capabilities,
       effectiveEngine,
       temporaryAudio,
-    ),
+    ) },
   };
 }
 

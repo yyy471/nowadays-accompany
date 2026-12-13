@@ -1,3 +1,6 @@
+import { providerHeaders, providerPath } from "../domain/model-providers.js";
+import { catalogCapabilities, type ModelCapabilities } from "../domain/model-capabilities.js";
+import { boundedBody, catalogBody, retryDelay } from "./response-body.js";
 import {
   ModelListIncompatibleError,
   ModelRedirectBlockedError,
@@ -97,9 +100,17 @@ export class HttpModelAdapter implements ModelPort {
     this.outbound = options.outbound ?? activeOutboundNetwork();
   }
 
+  readonly capabilities = new Map<string, ModelCapabilities>();
+
   async listModels(signal?: AbortSignal): Promise<string[]> {
+    this.capabilities.clear();
+    const remember = (id: string, item: Record<string, unknown>) => {
+      const meta = catalogCapabilities(item, this.config.provider);
+      if (Object.keys(meta).length) this.capabilities.set(id, meta);
+    };
     if (this.config.protocol === "google-gemini") {
       return listGoogleModels({
+        remember,
         baseUrl: this.config.baseUrl,
         credential: this.credential,
         cacheRef: this.googleTokenCache,
@@ -112,41 +123,62 @@ export class HttpModelAdapter implements ModelPort {
       });
     }
     const { provider } = this.config;
-    const listPath = provider === "opencode-go" ? "/v1/models"
-      : provider === "xai" ? "/language-models"
-      : provider === "openrouter" && this.credential ? "/models/user" : "/models";
     const headers = this.baseHeaders("application/json");
-    const response = await this.request(
-      endpoint(this.config.baseUrl, listPath),
-      { method: "GET", headers },
-      { timeoutMs: this.listTimeoutMs, ...(signal === undefined ? {} : { signal }) },
-    );
-    let parsed: unknown;
-    try {
-      parsed = await response.json();
-    } catch {
-      throw new ModelListIncompatibleError("INVALID_JSON");
-    }
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new ModelListIncompatibleError("NOT_OBJECT");
-    }
-    const data = provider === "xai" ? (parsed as { models?: unknown }).models : (parsed as { data?: unknown }).data;
-    if (!Array.isArray(data)) {
-      throw new ModelListIncompatibleError(provider === "xai" ? "MODELS_NOT_ARRAY" : "DATA_NOT_ARRAY");
-    }
-    const models = new Set<string>();
-    for (const item of data) {
-      if (!isRecord(item) || typeof item.id !== "string" || !item.id.trim()) {
-        throw new ModelListIncompatibleError("ITEMS_WITHOUT_ID");
+    const url = new URL(endpoint(this.config.baseUrl, providerPath(provider, "models", this.config.baseUrl, !!this.credential)));
+    const models = new Set<string>(), cursors = new Set<string>();
+    let count = 0;
+    const timeout = AbortSignal.timeout(this.listTimeoutMs);
+    const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    for (;;) {
+      const response = await this.request(url.href, { method: "GET", headers }, { timeoutMs: this.listTimeoutMs, signal: deadline });
+      const parsed = await catalogBody(response, deadline, this.listTimeoutMs);
+      if (!isRecord(parsed) || Array.isArray(parsed)) throw new ModelListIncompatibleError("NOT_OBJECT");
+      const data = provider === "xai" ? parsed.models : parsed.data;
+      if (!Array.isArray(data)) throw new ModelListIncompatibleError(provider === "xai" ? "MODELS_NOT_ARRAY" : "DATA_NOT_ARRAY");
+      count += data.length;
+      if (count > 50000) throw new ModelListIncompatibleError("TOO_MANY_MODELS");
+      for (const item of data) {
+        if (!isRecord(item) || typeof item.id !== "string" || !item.id.trim()) throw new ModelListIncompatibleError("ITEMS_WITHOUT_ID");
+        if (provider === "mimo" && /-(asr|tts)(?:-|$)/i.test(item.id)) continue;
+        models.add(item.id);
+        remember(item.id, item);
+        if (provider === "xai" && Array.isArray(item.aliases)) {
+          for (const alias of item.aliases) if (typeof alias === "string" && alias.trim()) {
+            models.add(alias);
+            remember(alias, item);
+          }
+        }
       }
-      // MiMo 目录也含独立的语音识别与合成服务。
-      if (provider === "mimo" && /-(asr|tts)(?:-|$)/i.test(item.id)) continue;
-      models.add(item.id);
-      if (provider === "xai" && Array.isArray(item.aliases)) {
-        for (const alias of item.aliases) if (typeof alias === "string" && alias.trim()) models.add(alias);
-      }
+      if (this.config.protocol !== "anthropic-messages" || parsed.has_more !== true) break;
+      const cursor = parsed.last_id;
+      if (typeof cursor !== "string" || !cursor || cursors.has(cursor) || cursors.size >= 99) throw new ModelListIncompatibleError("INVALID_PAGE_TOKEN");
+      cursors.add(cursor);
+      url.searchParams.set("after_id", cursor);
     }
-    return [...models];
+    const ids = [...models];
+    // Ollama 的兼容目录常常只有名称。本机标准路径才补查元数据，代理前缀和远端不旁路。
+    if (provider === "ollama" && url.pathname === "/v1/models" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+      const detail = new URL("/api/show", url);
+      const budget = AbortSignal.any([deadline, AbortSignal.timeout(3000)]);
+      const pending = ids.filter(id => !this.capabilities.has(id)).slice(0, 16);
+      const worker = async () => {
+        while (pending.length && !budget.aborted) {
+          const model = pending.shift()!;
+          try {
+            const response = await this.request(detail.href, { method: "POST", headers, body: JSON.stringify({ model }) },
+              { signal: budget, timeoutMs: this.listTimeoutMs });
+            const row = await catalogBody(response, budget, this.listTimeoutMs);
+            if (isRecord(row)) remember(model, row);
+          } catch {
+            // 旧版本可仅使用兼容目录。单个模型详情缺失不影响其他模型。
+            signal?.throwIfAborted();
+          }
+        }
+      };
+      await Promise.all([worker(), worker()]);
+      signal?.throwIfAborted();
+    }
+    return ids;
   }
 
   stream(request: ModelRequest): AsyncIterable<ModelEvent> {
@@ -202,18 +234,7 @@ export class HttpModelAdapter implements ModelPort {
       "content-type": "application/json",
       accept,
     };
-    if (this.config.provider === "opencode-go") headers["user-agent"] = "Nowadays";
-    if (this.credential !== undefined) {
-      if (this.config.protocol === "anthropic-messages") {
-        headers["x-api-key"] = this.credential;
-        headers["anthropic-version"] = "2023-06-01";
-      } else if (this.config.provider === "mimo") {
-        headers["api-key"] = this.credential;
-      } else {
-        headers.authorization = `Bearer ${this.credential}`;
-      }
-    }
-    return headers;
+    return Object.assign(headers, providerHeaders(this.config.provider, this.credential, this.config.protocol));
   }
 
   private async request(
@@ -267,7 +288,7 @@ export class HttpModelAdapter implements ModelPort {
         this.outbound,
       );
     } catch (error) {
-      if (headerTimedOut) {
+      if (headerTimedOut || (options.signal?.aborted && options.signal.reason?.name === "TimeoutError")) {
         throw new ModelRequestTimeoutError(timeoutMs ?? 0, "headers");
       }
       if (
@@ -296,7 +317,14 @@ export class HttpModelAdapter implements ModelPort {
       throw new ModelRedirectBlockedError(response.status);
     }
     if (!response.ok) {
-      const body = await response.text();
+      const errorTimeout = Math.min(timeoutMs ?? 10_000, 10_000);
+      const limit = AbortSignal.timeout(errorTimeout);
+      const body = await boundedBody(response, 64 * 1024, signal ? AbortSignal.any([signal, limit]) : limit, errorTimeout)
+        .then(bytes => bytes.toString("utf8"), error => {
+          if (error instanceof ModelRequestTimeoutError) throw error;
+          return "";
+        });
+      const retryAfterMs = retryDelay(response.headers.get("retry-after"));
       if (response.status === 404 && this.config.protocol === "google-gemini" && init.method === "POST" &&
           /^https:\/\/aiplatform\.googleapis\.com\/v1(?:beta1)?\/publishers\/google\/models\//.test(url)) {
         throw new VertexEndpointNotFound(vertexGlobalProbeBase(url, body));
@@ -308,6 +336,7 @@ export class HttpModelAdapter implements ModelPort {
         `模型服务返回 HTTP ${response.status}`,
         {
           status: response.status,
+          ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
           reason: safeUpstreamReason(response.status, body),
           phase: "headers",
           ...(visionUnsupported ? { visionUnsupported: true } : {}),

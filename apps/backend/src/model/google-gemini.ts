@@ -1,3 +1,5 @@
+import { canonicalModel } from "../domain/model-providers.js";
+import { catalogBody } from "./response-body.js";
 import { geminiSamplingFields } from "./sampling-compat.js";
 import { APPLICATION_TRIGGER_INPUT } from "../domain/model.js";
 import { createHash, createSign, randomUUID } from "node:crypto";
@@ -94,14 +96,7 @@ export function mapGoogleErrorReason(error: unknown): string | null {
  * 请求统一拼接为 `{baseUrl}/models/{model}`。
  */
 export function normalizeGeminiModelId(raw: string): string {
-  const trimmed = raw.trim();
-  if (trimmed.startsWith("publishers/google/models/")) {
-    return trimmed.slice("publishers/google/models/".length);
-  }
-  if (trimmed.startsWith("models/")) {
-    return trimmed.slice("models/".length);
-  }
-  return trimmed;
+  return canonicalModel("google-gemini", raw.trim());
 }
 
 /** 构造 Google Gemini / Vertex AI 流式生成接口地址。 */
@@ -217,6 +212,7 @@ export async function buildGoogleHeaders(
 
 /** 拉取 Google Gemini / Vertex AI 可用模型列表。 */
 export async function listGoogleModels(input: {
+  remember?: (name: string, item: Record<string, unknown>) => void;
   baseUrl: string;
   credential: string | undefined;
   cacheRef: { current: GoogleOAuthTokenCache | undefined };
@@ -267,16 +263,18 @@ export async function listGoogleModels(input: {
       }
       throw error;
     }
-    let parsed: unknown;
-    try {
-      parsed = await response.json();
-    } catch {
-      throw new ModelListIncompatibleError("INVALID_JSON");
-    }
+    const parsed = await catalogBody(response, signal, input.timeoutMs);
     for (const name of parseGoogleModelsList(parsed)) models.add(name);
+    const entries = isPlainRecord(parsed) ? parsed.models ?? parsed.publisherModels : null;
+    if (Array.isArray(entries)) for (const row of entries) {
+      if (isPlainRecord(row) && typeof row.name === "string") {
+        const id = normalizeGeminiModelId(row.name);
+        if (models.has(id)) input.remember?.(id, row);
+      }
+    }
     const next = isPlainRecord(parsed) ? parsed.nextPageToken : undefined;
     if (next === undefined || next === "") return [...models];
-    if (typeof next !== "string" || tokens.has(next)) throw new ModelListIncompatibleError("INVALID_PAGE_TOKEN");
+    if (typeof next !== "string" || tokens.has(next) || tokens.size >= 99) throw new ModelListIncompatibleError("INVALID_PAGE_TOKEN");
     tokens.add(next);
     url.searchParams.set("pageToken", next);
   }
@@ -432,6 +430,7 @@ export async function* streamGoogleGemini(input: {
         }
         if (typeof part.text === "string") {
           // 思考链 part (`thought: true`) 不对外吐字，但保留在 continuation 里供后续原样回传。
+          if (part.thought === true && part.text) request.onReasoning?.();
           if (part.thought !== true && part.text.length > 0) {
             yield { type: "text_delta", text: part.text };
           }

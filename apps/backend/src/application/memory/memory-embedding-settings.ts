@@ -25,6 +25,7 @@ export interface MemoryEmbeddingSettings {
 
 export interface MemoryEmbeddingSettingsView extends MemoryEmbeddingSettings {
   ready: boolean;
+  lastCheck?: "verified" | "degraded";
 }
 
 export const memoryEmbeddingSettingsUpdateSchema = z
@@ -106,6 +107,12 @@ export class MemoryEmbeddingSettingsService {
     this.onModelCallFinished = options.onModelCallFinished;
   }
 
+  private healthKey(resource: { resourceId: string; config: Record<string, unknown> }, model: string) {
+    const ref = typeof resource.config.credentialRef === "string" ? resource.config.credentialRef : undefined;
+    return "embedding:" + JSON.stringify([resource.resourceId, model, resource.config.baseUrl,
+      resource.config.provider, this.credentials.fingerprintSalt(resource.resourceId, ref)]);
+  }
+
   get(): MemoryEmbeddingSettingsView {
     const settings = this.read();
     const resource = settings.resourceId === null
@@ -121,7 +128,9 @@ export class MemoryEmbeddingSettingsService {
       isEmbeddingCompatibleProtocol(resource.config.protocol) &&
       isValidEmbeddingBaseUrl(resource.config.baseUrl),
     );
-    return { ...settings, ready };
+    const lastCheck = resource && settings.modelName && ready
+      ? this.appStore.getMeta(this.healthKey(resource, settings.modelName)) : null;
+    return { ...settings, ready, ...(lastCheck === "verified" || lastCheck === "degraded" ? { lastCheck } : {}) };
   }
 
   update(input: MemoryEmbeddingSettingsUpdate): MemoryEmbeddingSettingsView {
@@ -206,6 +215,7 @@ export class MemoryEmbeddingSettingsService {
         modelName,
       });
       const inner = new HttpOpenAiEmbeddingPort({
+        provider: providerOf(resource),
         modelKey,
         resourceId,
         baseUrl,
@@ -255,6 +265,7 @@ export class MemoryEmbeddingSettingsService {
       : undefined;
     const apiKey = this.credentials.resolve(resource.resourceId, credentialRef);
     const port = new HttpOpenAiEmbeddingPort({
+        provider: providerOf(resource),
       modelKey: embeddingSpaceKey({
         resourceId: resource.resourceId,
         baseUrl,
@@ -279,6 +290,7 @@ export class MemoryEmbeddingSettingsService {
       );
     }
     const occurredAt = this.now().toISOString();
+    const health = this.healthKey(resource, input.modelName);
     try {
       const result = await port.embedWithUsage(
         ["nowadays embedding check"],
@@ -303,6 +315,7 @@ export class MemoryEmbeddingSettingsService {
         occurredAt,
         usage: result.usage,
       });
+      this.appStore.setMeta(health, "verified");
       return {
         ok: true,
         dimensions: vector.length,
@@ -324,6 +337,7 @@ export class MemoryEmbeddingSettingsService {
         occurredAt: this.now().toISOString(),
         usage: null,
       });
+      if (!signal?.aborted) this.appStore.setMeta(health, "degraded");
       throw toEmbeddingTestError(error);
     } finally {
       claim?.release();
@@ -345,6 +359,7 @@ export class MemoryEmbeddingSettingsService {
   ): EmbeddingPort {
     const claimRoleId = roleId ?? SYSTEM_MEMORY_EMBEDDING_ROLE_ID;
     const service = this;
+    const health = this.healthKey(resource, modelName);
     const run = async (
       texts: readonly string[],
       signal?: AbortSignal,
@@ -358,6 +373,7 @@ export class MemoryEmbeddingSettingsService {
           vectors: await inner.embed(texts, signal),
           usage: null,
         };
+        service.appStore.setMeta(health, "verified");
         service.onModelCallFinished?.({
           sourceCallId: randomUUID(),
           roleId: roleId ?? null,
@@ -375,6 +391,7 @@ export class MemoryEmbeddingSettingsService {
         });
         return result;
       } catch (error) {
+        if (!signal?.aborted) service.appStore.setMeta(health, "degraded");
         service.onModelCallFinished?.({
           sourceCallId: randomUUID(),
           roleId: roleId ?? null,

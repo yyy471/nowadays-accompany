@@ -129,6 +129,7 @@
 
 ## 05-model-settings-and-dialogue
 
+- [模型与工作流接入（DL-259）](./05-model-settings-and-dialogue/model-and-workflow-integration.md)
 - [群聊、导演调度与记忆回流开发方案（DL-246）](./05-model-settings-and-dialogue/group-chat-director-development-plan.md)
   - [受话人与接续原话](./05-model-settings-and-dialogue/group-chat-director-development-plan.md#七受话人与接续原话)
 - [世界书地点与句段换场开发计划及复核记录](./05-model-settings-and-dialogue/worldbook-location-backgrounds.md)

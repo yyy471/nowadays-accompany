@@ -323,6 +323,8 @@ export const sceneImageProbeBodySchema = z
 
 export const sceneImagePreviewBodySchema = z
   .object({
+    previewId: z.string().uuid().optional(),
+    layer: z.enum(["background", "full_scene"]).optional(),
     prompt: z.string().trim().max(2000).optional(),
     outfitId: z.string().trim().max(200).nullable().optional(),
     serviceDraft: imageServiceDraftSchema.optional(),

@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { Router } from "./router.js";
 import type { ApiServices } from "./routes.js";
 import { readJsonBody, readMultipartForm } from "./body.js";
@@ -32,6 +33,25 @@ export function registerImageServiceRoutes(
   router.add("GET", "/v1/image-services", (): RouteResponse => ({
     status: 200,
     body: { items: services.imageServices.list() },
+  }));
+
+  router.add("GET", "/v1/image-services/:serviceId/workflows", async ({ params }) => {
+    const id = params.serviceId ?? "";
+    services.mediaMaintenance.assertAvailable("image", id);
+    return { status: 200, body: { items: await services.imageServices.workflowClient(id).workflows() } };
+  });
+  router.add("POST", "/v1/image-services/:serviceId/workflows/inspect", async ({ params, request }) => {
+    const id = params.serviceId ?? "";
+    const body = parseBody(z.object({ name: z.string().min(1).max(512), json: z.record(z.string(), z.unknown()).optional() }).strict(), await readJsonBody(request, 6 * 1024 * 1024));
+    services.mediaMaintenance.assertAvailable("image", id);
+    return { status: 200, body: await services.imageServices.workflowClient(id).inspect(body) };
+  });
+  const previewPath = "/v1/roles/:roleId/scene-image/preview/:previewId";
+  router.add("GET", previewPath, ({ params }) => ({
+    status: 200, body: services.sceneImageSettings.previewState(params.roleId ?? "", params.previewId ?? ""),
+  }));
+  router.add("DELETE", previewPath, ({ params }) => ({
+    status: 200, body: services.sceneImageSettings.previewState(params.roleId ?? "", params.previewId ?? "", true),
   }));
 
   const referenceRoute = "/v1/roles/:roleId/scene-image/outfits/:outfitId/reference";
@@ -133,7 +153,7 @@ export function registerImageServiceRoutes(
     async ({ request, params }): Promise<RouteResponse> => {
       const { baseOutfitPrompts, ...body } = parseBody(
         sceneImageSettingsBodySchema,
-        await readJsonBody(request),
+        await readJsonBody(request, 20 * 1024 * 1024),
       );
       return {
         status: 200,
@@ -176,9 +196,9 @@ export function registerImageServiceRoutes(
     async ({ request, params }): Promise<RouteResponse> => {
       const body = parseBody(
         sceneImagePreviewBodySchema,
-        await readJsonBody(request),
+        await readJsonBody(request, 20 * 1024 * 1024),
       );
-      const { prompt, outfitId, serviceDraft, settings, ...flat } = body;
+      const { prompt, outfitId, serviceDraft, settings, previewId, layer, ...flat } = body;
       const draft =
         settings !== undefined
           ? compactDraft(settings)
@@ -188,6 +208,7 @@ export function registerImageServiceRoutes(
       return {
         status: 200,
         body: await services.sceneImageSettings.preview(params.roleId ?? "", {
+          previewId, layer,
           ...(prompt === undefined ? {} : { prompt }),
           ...(outfitId === undefined ? {} : { outfitId }),
           ...(serviceDraft === undefined

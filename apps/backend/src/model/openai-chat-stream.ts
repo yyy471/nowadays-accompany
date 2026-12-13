@@ -1,3 +1,4 @@
+import { providerPath } from "../domain/model-providers.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
   ModelRequestFailedError,
@@ -30,7 +31,7 @@ export async function* streamOpenAiChat(
     headers["x-opencode-session"] = `ses_${session.slice(0, 32)}`;
   }
   const response = await context.request(
-    endpoint(baseUrl, provider === "opencode-go" ? "/openai/v1/chat/completions" : "/chat/completions"),
+    endpoint(baseUrl, providerPath(provider, "chat", baseUrl)),
     {
       method: "POST",
       headers,
@@ -80,6 +81,8 @@ export async function* streamOpenAiChat(
         | undefined;
       const choice = choices?.[0];
       terminal.observe(data);
+      const thought = choice?.delta as Record<string, unknown> | undefined;
+      if (thought?.reasoning_content || thought?.reasoning || thought?.reasoning_details) request.onReasoning?.();
       if (choice?.delta) reasoning?.append(choice.delta);
       const content = choice?.delta?.content;
       if (typeof content === "string" && content.length > 0) {
@@ -104,6 +107,8 @@ export async function* streamOpenAiChat(
       const usageValue = data.usage as
         | {
             prompt_tokens?: number;
+            cost?: number;
+            completion_tokens_details?: { reasoning_tokens?: number };
             completion_tokens?: number;
             cached_tokens?: number;
             prompt_cache_hit_tokens?: number;
@@ -119,6 +124,10 @@ export async function* streamOpenAiChat(
         outputTokens: usageValue?.completion_tokens,
       });
       if (parsedUsage !== null) {
+        const cost = usageValue?.cost;
+        if (provider === "openrouter" && typeof cost === "number" && Number.isFinite(cost) && cost >= 0) parsedUsage.costUsd = cost;
+        const tokens = usageValue?.completion_tokens_details?.reasoning_tokens;
+        if (typeof tokens === "number" && tokens >= 0) parsedUsage.reasoningTokens = tokens;
         usage = mergeModelUsage(usage, parsedUsage);
       }
       if (terminal.failed) {

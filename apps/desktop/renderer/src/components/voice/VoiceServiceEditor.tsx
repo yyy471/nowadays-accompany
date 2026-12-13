@@ -24,10 +24,11 @@ function voiceErrorText(reason: unknown): string {
   return reason instanceof ApiError ? describeVoiceFailure({ code: reason.code, message: errorText(reason) }) : errorText(reason);
 }
 
-type VoiceDraft = { name: string; protocol: VoiceProtocol; baseUrl: string; defaultEngine: string };
+type VoiceDraft = { speech?: { model: string; keyEnv: string }; name: string; protocol: VoiceProtocol; baseUrl: string; defaultEngine: string };
 const toDraft = (service?: VoiceServiceItem): VoiceDraft => ({
   name: service?.name ?? '',
   protocol: service?.config.protocol ?? DEFAULT_PROTOCOL,
+  speech: service?.config.speech,
   baseUrl: service?.config.baseUrl ?? '',
   defaultEngine: service?.config.defaultEngine ?? '',
 });
@@ -84,8 +85,9 @@ function VoiceServiceEditor({ service, trigger, occupancy, roleName = id => id, 
   const sheetId = service ? `voice-form:${service.serviceId}` : 'new-voice-service';
   const deleteId = service ? `voice-delete:${service.serviceId}` : 'voice-delete';
   const savedKey = service ? voiceServiceCacheKey(service) : '';
-  const matchesSaved = !!service && draft.protocol === baseline.protocol && draft.baseUrl.trim() === baseline.baseUrl;
-  const probe = useVoiceProbe(matchesSaved ? savedKey : `${savedKey}|draft|${draft.protocol}|${draft.baseUrl}`, { shared: matchesSaved });
+  const speechChanged = JSON.stringify(draft.speech) !== JSON.stringify(baseline.speech);
+  const matchesSaved = !!service && !speechChanged && draft.protocol === baseline.protocol && draft.baseUrl.trim() === baseline.baseUrl;
+  const probe = useVoiceProbe(matchesSaved ? savedKey : `${savedKey}|draft|${draft.protocol}|${draft.baseUrl}|${JSON.stringify(draft.speech)}`, { shared: matchesSaved });
   const savedEngines = matchesSaved ? probe.result?.engines : undefined;
   useEffect(() => { if (creating) sheet.open({ id: sheetId, title: '添加语音服务', shape: 'full', focusReturn: trigger }); }, [creating, sheetId]);
   useServiceSheetExit(sheetId, () => { probe.cancelPending(); setProbeRequested(false); setProbeNeedsUrl(false); });
@@ -94,13 +96,14 @@ function VoiceServiceEditor({ service, trigger, occupancy, roleName = id => id, 
 
   const count = [
     draft.name.trim() !== baseline.name,
+    speechChanged,
     draft.protocol !== baseline.protocol,
     draft.baseUrl.trim() !== baseline.baseUrl,
     draft.defaultEngine !== baseline.defaultEngine,
   ].filter(Boolean).length;
   const issues = voiceServiceIssues(draft);
   const fieldInvalid = issues.length > 0;
-  const fieldError = (field: 'name' | 'protocol' | 'baseUrl') => showErrors ? issues.find(issue => issue.field === field)?.message : undefined;
+  const fieldError = (field: typeof issues[number]['field']) => showErrors ? issues.find(issue => issue.field === field)?.message : undefined;
   // DL-205：折叠纸笺只显示一组，首错不在当前组时展开完整表单再聚焦。
   const expandAndFocus = () => {
     setShowErrors(true);
@@ -128,13 +131,17 @@ function VoiceServiceEditor({ service, trigger, occupancy, roleName = id => id, 
   };
   const runProbe = async () => {
     if (probe.busy || draft.protocol === 'indextts') return;
+    if (draft.speech && issues.some(issue => issue.field !== 'name')) {
+      setShowErrors(true);
+      return;
+    }
     setProbeRequested(true);
     if (!draft.baseUrl.trim()) { setProbeNeedsUrl(true); return; }
     setProbeNeedsUrl(false);
     setError('');
     const target: VoiceProbeTarget = service && matchesSaved
       ? { kind: 'savedService', serviceId: service.serviceId, cacheKey: savedKey }
-      : { kind: 'draft', config: { protocol: draft.protocol, baseUrl: draft.baseUrl } };
+      : { kind: 'draft', config: toVoiceServiceConfig(draft) };
     await probe.run(target);
   };
   // 用探测日志确定真实成功或失败；取消或被更晚的字段变更取代时不会留下结果。
@@ -238,8 +245,8 @@ function VoiceServiceEditor({ service, trigger, occupancy, roleName = id => id, 
   return <div className="config-prose">
     {service && <>
       <ServiceHeading title={service.name} address={service.config.baseUrl} enabled={service.enabled} tested={tested ?? undefined} onEdit={anchor => open(undefined, anchor)}/>
-      <ServiceRow label="连接" value={service.config.protocol === 'indextts' ? '旧 IndexTTS 协议' : '统一语音协议'} keys={[service.config.baseUrl]} onOpen={anchor => open('连接', anchor)}/>
-      <ServiceRow label="引擎" value={service.config.defaultEngine || '由服务决定'} keys={savedEngines ? [`${Object.keys(savedEngines).length} 个引擎`] : []}
+      <ServiceRow label="连接" value={service.config.speech ? 'OpenAI 兼容语音' : service.config.protocol === 'indextts' ? '旧 IndexTTS 协议' : '统一语音协议'} keys={[service.config.baseUrl]} onOpen={anchor => open('连接', anchor)}/>
+      <ServiceRow label="引擎" value={service.config.speech?.model || service.config.defaultEngine || '由服务决定'} keys={savedEngines ? [`${Object.keys(savedEngines).length} 个引擎`] : []}
         status={tested === false ? 'error' : savedEngines || tested ? 'ok' : 'off'}
         statusText={tested === false ? '连接失败' : savedEngines ? '已探测' : tested ? '连接正常' : '尚未探测'} onOpen={anchor => open('引擎', anchor)}/>
       <ServiceManagementRow name={service.name} enabled={service.enabled} busy={operation === 'toggle'} disabled={busy || write.resuming} onChange={enabled => void toggle(enabled)}/>
@@ -254,16 +261,29 @@ function VoiceServiceEditor({ service, trigger, occupancy, roleName = id => id, 
           onChange={event => setDraft(previous => ({ ...previous, name: event.target.value }))}/></Field></div></MediaGroup>
         <MediaGroup title="连接" group={group}>
           <div className="config-connection">
-            <Field label="语音接口协议" error={fieldError('protocol')}><Select aria-label="语音接口协议" disabled={busy} value={draft.protocol} onChange={event => {
+            <Field label="语音接口协议" error={fieldError('protocol')}><Select aria-label="语音接口协议" disabled={busy} value={draft.speech ? 'speech' : draft.protocol} onChange={event => {
+              if (event.target.value === 'speech') {
+                updateConnection({ protocol: DEFAULT_PROTOCOL, speech: { model: 'gpt-4o-mini-tts', keyEnv: 'OPENAI_API_KEY' }, defaultEngine: '', baseUrl: 'https://api.openai.com/v1' });
+                return;
+              }
               const protocol = event.target.value as VoiceProtocol;
-              updateConnection({ protocol, ...(protocol === 'indextts' ? { defaultEngine: '' } : {}) });
-            }}><option value={DEFAULT_PROTOCOL}>统一语音协议（nowadays-tts-v1）</option><option value="indextts">旧 IndexTTS 协议</option></Select></Field>
-            <Field label="语音服务地址" error={fieldError('baseUrl')}><Input aria-label="语音服务地址" disabled={busy} placeholder="http://127.0.0.1:9890" value={draft.baseUrl} spellCheck={false} onChange={event => updateConnection({ baseUrl: event.target.value })}/></Field>
+              updateConnection({ protocol, speech: undefined, ...(draft.speech && { baseUrl: "" }), ...(protocol === 'indextts' ? { defaultEngine: '' } : {}) });
+            }}><option value={DEFAULT_PROTOCOL}>统一语音协议（nowadays-tts-v1）</option><option value="speech">云端语音 · OpenAI 兼容</option><option value="indextts">旧 IndexTTS 协议</option></Select></Field>
+            <Field label="语音服务地址" error={fieldError('baseUrl')}><Input aria-label="语音服务地址" disabled={busy} placeholder="http://127.0.0.1:9890" value={draft.baseUrl} spellCheck={false} onChange={event => {
+              const baseUrl = event.target.value;
+              let preserve = false;
+              try { preserve = new URL(baseUrl).origin === new URL(draft.baseUrl).origin; } catch { /* 编辑中的地址需重新确认凭据 */ }
+              updateConnection({ baseUrl, ...(!preserve && draft.speech && { speech: { ...draft.speech, keyEnv: '' } }) });
+            }}/></Field>
           </div>
+          {draft.speech && <>
+            <Field label="语音型号" error={fieldError('speechModel')}><Input aria-label="语音型号" maxLength={200} disabled={busy} value={draft.speech.model} onChange={e => updateConnection({ speech: { ...draft.speech!, model: e.target.value } })}/></Field>
+            <Field label="密钥环境变量名" error={fieldError('keyEnv')} hint="只填写变量名。仅发送待合成文字、预置音色和语速等参数，实际效果请在角色页试听。"><Input aria-label="密钥环境变量名" spellCheck={false} maxLength={128} disabled={busy} value={draft.speech.keyEnv} onChange={e => updateConnection({ speech: { ...draft.speech!, keyEnv: e.target.value } })}/></Field>
+          </>}
           {group !== '引擎' && probeButton}
         </MediaGroup>
         <MediaGroup title="引擎" group={group}>
-          <div className="config-service-field-one"><Field label="默认引擎" hint={supportsProbe && !probe.result && !engines.length ? T15 : undefined}><Select aria-label="默认语音引擎" disabled={busy || !supportsProbe} value={draft.defaultEngine}
+          <div className="config-service-field-one"><Field label="默认引擎" hint={supportsProbe && !probe.result && !engines.length ? T15 : undefined}><Select aria-label="默认语音引擎" disabled={busy || !supportsProbe || !!draft.speech} value={draft.defaultEngine}
             onChange={event => setDraft(previous => ({ ...previous, defaultEngine: event.target.value }))}>
             <option value="">由服务决定</option>
             {engines.map(id => <option key={id} value={id}>{id}</option>)}

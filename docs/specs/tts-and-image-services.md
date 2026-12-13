@@ -59,13 +59,16 @@
 | `PATCH /v1/image-services/:serviceId` | **依赖维护**；JSON | `{ name?, enabled?, config?, secret? }`（`secret: null` 清除、`undefined` 保留），返回 `{ service, maintenance: { connectionChanged, pausedRoleIds } }` | `409 MEDIA_SERVICE_MAINTENANCE` / `ROLES_NOT_STOPPED` / `RESOURCE_CREDENTIAL_CONFLICT` / `RESOURCE_CREDENTIAL_STALE`、`404 IMAGE_SERVICE_NOT_FOUND` |
 | `DELETE /v1/image-services/:serviceId` | **依赖检查** | 删除服务及密钥，返回 `{ serviceId, deleted: true }` | `409 MEDIA_SERVICE_IN_USE` / `MEDIA_SERVICE_MAINTENANCE`、`404 IMAGE_SERVICE_NOT_FOUND` |
 | `POST /v1/image-services/probe` | 无写锁；JSON | `{ serviceId?, config, secret?, workflow? }`（草稿探测，不落库） | `409 RESOURCE_CREDENTIAL_STALE`、`401 IMAGE_SERVICE_AUTH_FAILED`、`502 IMAGE_SERVICE_UNAVAILABLE` |
-| `POST /v1/image-services/:serviceId/probe` | 无写锁 | 探测已保存服务与内置 MOSS-Image 工作流节点齐全度 | `404 IMAGE_SERVICE_NOT_FOUND`、`502 IMAGE_SERVICE_UNAVAILABLE` |
+| `POST /v1/image-services/:serviceId/probe` | 无写锁 | 探测 ComfyUI 与默认模板节点，或读取云端服务型号。可达与工作流就绪分开判断 | `404 IMAGE_SERVICE_NOT_FOUND`、`502 IMAGE_SERVICE_UNAVAILABLE` |
+| `GET /v1/image-services/:serviceId/workflows` | 只读 | 读取启用的 ComfyUI 服务已保存的工作流文件名 | 目录为空时允许文件导入 |
+| `POST /v1/image-services/:serviceId/workflows/inspect` | 只读 | `{ name, json? }`。未提供 JSON 时从服务读取，返回图副本、哈希、可选输出、建议映射及检查结果 | `400 IMAGE_WORKFLOW_INVALID` |
 | `GET /v1/roles/:roleId/scene-image` | 无写锁 | 返回 `{ settings, service, configured }`（`service` 含 `modelName?` 展示字段，不解析凭据） | `404 ROLE_NOT_FOUND` |
-| `PUT /v1/roles/:roleId/scene-image` | **角色守卫**；JSON | 保存角色生图配置。客户端可提交打开草稿时的 `baseOutfitPrompts`，服务端只合并这次编辑的服饰提示词。`img2img` 须导入包含单一 `LoadImage` 上游与至多一个纯背景分支的自定义工作流 | `404 IMAGE_SERVICE_NOT_FOUND`、`409 IMAGE_SERVICE_DISABLED`、`409 OUTFIT_PROMPT_CHANGED`、`400 IMAGE_WORKFLOW_INVALID`、`400 SCENE_REFERENCE_WORKFLOW_REQUIRED` |
+| `PUT /v1/roles/:roleId/scene-image` | **角色守卫**；JSON | 保存角色生图配置。客户端可提交打开草稿时的 `baseOutfitPrompts`，服务端只合并这次编辑的服饰提示词。新配置使用 `workflows` 和输入映射。旧版单图 `img2img` 使用包含单一 `LoadImage` 上游与至多一个纯背景分支的自定义工作流 | `404 IMAGE_SERVICE_NOT_FOUND`、`409 IMAGE_SERVICE_DISABLED`、`409 OUTFIT_PROMPT_CHANGED`、`400 IMAGE_WORKFLOW_INVALID`、`400 SCENE_REFERENCE_WORKFLOW_REQUIRED` |
 | `GET /v1/roles/:roleId/scene-image/references` | 无写锁；— | 列出角色 `role_scene_references` 中全部服饰的 `img2img` 参考图元数据 | — |
 | `GET/PUT/DELETE /v1/roles/:roleId/scene-image/outfits/:outfitId/reference` | `PUT/DELETE` 须**角色守卫**；`PUT` 为 `multipart/form-data`（单文件 `image`） | 读取／上传替换／删除指定服饰的 `img2img` 参考图（校验解码与 `<= 8 MiB` 上限） | `400 SCENE_REFERENCE_REQUIRED`、`404 OUTFIT_NOT_FOUND`、`413 SCENE_REFERENCE_TOO_LARGE`、`404 SCENE_REFERENCE_MISSING` |
 | `POST /v1/roles/:roleId/scene-image/probe` | 无写锁；JSON | `{ serviceId?, serviceDraft?, workflow? }`（`serviceId` 与 `serviceDraft` 互斥） | `409 SCENE_IMAGE_NOT_CONFIGURED`、`400 IMAGE_WORKFLOW_INVALID` |
-| `POST /v1/roles/:roleId/scene-image/preview` | 无写锁；JSON | `{ prompt?, outfitId?, serviceDraft?, settings?\|平铺草稿 }`（`settings` 兼容完整 `autoGenerateEnabled`/`autoCooldownMinutes` 表单字段）；返回 `dataBase64` 样图（不入历史） | `400 IMAGE_WORKFLOW_INVALID`（含样图超 8 MiB）、`409 SCENE_IMAGE_NOT_CONFIGURED`/`IMAGE_SERVICE_DISABLED`、`400 SCENE_REFERENCE_WORKFLOW_REQUIRED`、`422 SCENE_REFERENCE_MISSING` |
+| `POST /v1/roles/:roleId/scene-image/preview` | 无写锁；JSON | `{ previewId?, layer?, prompt?, outfitId?, serviceDraft?, settings?\|平铺草稿 }`（`settings` 兼容完整 `autoGenerateEnabled`/`autoCooldownMinutes` 表单字段）；返回 `dataBase64` 样图（不入历史） | `400 IMAGE_WORKFLOW_INVALID`（含样图超 8 MiB）、`409 SCENE_IMAGE_NOT_CONFIGURED`/`IMAGE_SERVICE_DISABLED`、`400 SCENE_REFERENCE_WORKFLOW_REQUIRED`、`422 SCENE_REFERENCE_MISSING` |
+| `GET/DELETE /v1/roles/:roleId/scene-image/preview/:previewId` | 无配置写锁 | 根据角色和试画 UUID 查询进度或取消本次试画，已结束或不匹配返回空状态 | 原请求取消后返回 `409 IMAGE_PREVIEW_CANCELED` |
 | `POST /v1/roles/:roleId/scene-image/anchor-prompts` | 无写锁；JSON 或 `multipart/form-data`（`payload`+可选图片 `image`） | 调用角色已绑定且启用的 `chat_model` 视觉能力提炼 `base` 或指定 `outfitId` 的锚点提示词，支持传 `previousPrompt` 反复重生成；返回 `{ target, outfitId, prompt, source }` | `400 SCENE_IMAGE_ANCHOR_IMAGE_REQUIRED`/`IMAGE_DECODE_FAILED`/`MULTIPLE_ANCHOR_IMAGES`、`404 OUTFIT_NOT_FOUND`、`409 SCENE_IMAGE_CHAT_MODEL_REQUIRED`/`RESOURCE_MAINTENANCE`、`502 MODEL_REQUEST_FAILED` |
 
 ### 2.2 外部上游协议规范
@@ -79,8 +82,13 @@
    - `POST /tts` 使用手动重定向模式。遇到 HTTP 3xx 时中止上游，返回 `TTS_SYNTHESIS_FAILED`。
 3. **ComfyUI 协议 `comfyui`**（[comfyui-client.ts](../../apps/backend/src/scene/comfyui-client.ts#L29-L350)）：
    - HTTP 正文按声明长度和流式累计字节限制。图片上限 32 MiB，JSON 上限 16 MiB。超限时提前关闭正文流。
-   - 探测：依次请求 `GET /system_stats` 与 `GET /object_info`，核对工作流 `requiredNodeTypes` 是否存在（给出 `missingNodes`、`workflowReady`），并从 `CheckpointLoaderSimple.ckpt_name`、`MOSSImageUNETLoader.unet_name`、`UNETLoader.unet_name` 提取模型下拉候选（支持数组与 `["COMBO", { options }]` 两种结构）。
-   - 执行：当 `img2img` 含参考图分支时先经 `POST /upload/image` 上传参考图并将文件名与宽高写入 `LoadImage`/`ImageScale`；向 `POST /prompt` 提交 `{ prompt: workflow, client_id: "nowadays" }`（HTTP 400 -> `400 IMAGE_WORKFLOW_INVALID`）；每 **750ms** 轮询 `GET /history/{promptId}`（单次 HTTP 超时 **20 秒**，整体生成默认上限 **180 秒**、可配 **5～900 秒**）；从指定 `outputNodeId` 或首个非 `type: "temp"` 输出取图，经 `GET /view?...` 读取 PNG／JPEG／WebP（服务端读图上限 **32 MiB**；测试预览图在应用层再限 **8 MiB**）。超时或取消时 best-effort 调用 `POST /queue`（`{ delete: [promptId] }`）。全部请求设置 `redirect: "manual"`，禁止跟随重定向，支持可选 `Bearer <token>`（401/403 -> `401 IMAGE_SERVICE_AUTH_FAILED`）。
+   - 服务读取 `GET /system_stats` 与 `GET /object_info`，分开报告连接状态、缺失节点、输入或枚举问题、需试画确认的参数。通过 `GET /userdata?dir=workflows&recurse=true` 获取工作流名称，按合法相对路径读取选中文件。模型清单供内置模板、旧配置和显式覆盖模型时选用。
+   - 运行以新生成的 `client_id` 向 `POST /prompt` 提交目标输出的依赖分支，参考图按需经 `POST /upload/image` 上传。轮询 `GET /history/{promptId}`，试画可另查 `GET /queue` 展示阶段。任务完成后找不到指定图片时立即报错。通过 `GET /view` 读取图片，应用层预览上限 8 MiB。生成默认 180 秒，可配 5 到 900 秒。请求使用可选 Bearer 凭据并禁止重定向。
+   - 超时或取消时按本次 `prompt_id` 尝试从队列删除。仅在识别到支持定向中断的版本时向 `/interrupt` 提交该编号。禁止无编号中断，远端停止结果以其队列为准。
+4. **云端生图与预置语音（DL-259）**
+   - 生图协议 `openai-images` 调用 [Images 生成接口](https://developers.openai.com/api/reference/resources/images/methods/generate)，发送型号、正向画面描述、尺寸和数量，仅接受内联图片。禁止发送工作流与参考图，密钥沿用生图服务凭据。
+   - 语音服务在 `nowadays-tts-v1` 配置中以 `speech.model` 和 `speech.keyEnv` 指定云端兼容适配器。后端从所填环境变量读取密钥，调用 [Speech 接口](https://developers.openai.com/api/reference/resources/audio/subresources/speech/methods/create) 获取 WAV，只用预置音色，禁止参考录音和本地文件路径。改变站点时界面清空变量名。
+   - 两者的连接检查只读型号目录。试画和试听才调用生成接口，可能产生费用。
 
 ### 2.3 数据存储与受管文件（物理文件名见 [config.ts](../../apps/backend/src/bootstrap/config.ts#L68-L84) 与 [存储规范](./storage-memory-and-autonomy.md#21-应用目录与-sqlite-分库规范)）
 
@@ -134,9 +142,13 @@
 
 ### 3.3 ComfyUI 工作流按节点类型打补丁与运行时回退策略
 
+**工作流副本（DL-259）**　角色设置保存 `workflows.person`、`workflows.reference`、`workflows.background` 三种用途的可选副本，包含来源、名称、图、哈希、输出、映射和负向提示词策略。文生图使用人物副本，图生图使用参考图副本，纯背景独立选择。重新读取源文件只更新候选，用户同步到草稿并保存后才替换原副本。
+
+[工作流转换与绑定](../../apps/backend/src/scene/workflow-library.ts) 接受 API JSON 和可可靠还原的编辑器 JSON。遇到无法确定的子图或控件要求导出 API 格式。运行时只改指定输出依赖中的显式映射字段，保留其他模型、采样与连线。负向提示词可保留、追加或替换。没有多用途绑定时继续支持下述旧流程。
+
 1. **默认工作流与节点定位**（[comfyui-workflow.ts](../../apps/backend/src/scene/comfyui-workflow.ts#L27-L293)）：
    - 内置 11 节点 `MOSS_IMAGE_WORKFLOW` 适配 ComfyUI 0.45+ 原生节点与 Spectrum 加速：`UNETLoader`（`unet_name: "moss_image_sft_int8_convrot.safetensors"`）+ `CLIPLoader`（`clip_name: "qwen3.5_9b_w4a8_gptq.safetensors"`, `type: "moss_image"`）+ `VAELoader`（`vae_name: "flux2-vae_small.safetensors"`）→ `SpectrumMOSSImageManual` → `SkipLayerGuidanceDiTSimple`（`single_layers: "22"`）→ 双 `CLIPTextEncode` → `EmptyFlux2LatentImage`（`1024×1024`）→ `KSampler`（`steps: 25`、`cfg: 2.5`、`er_sde`、`simple`、`denoise: 1`）→ `VAEDecode` → `SaveImage`。
-   - `applyWorkflowParams` 深拷贝工作流后按 `class_type`（而非写死节点 id）匹配打补丁，且**只修改节点 `inputs` 中已存在的键**，防止把未知键塞给自定义工作流引起 ComfyUI 400 校验错误：加载器优先级 `MOSSImageHFLoader.model_path` > `MOSSImageUNETLoader.unet_name` > `CheckpointLoaderSimple.ckpt_name` > `UNETLoader.unet_name`；采样器兼容 `KSampler` / `KSamplerAdvanced`（`seed` / `noise_seed`），并沿 `positive` / `negative` 连线追踪写入对应 `CLIPTextEncode.text`；尺寸写入首个含 `width`、`height` 的 `Empty*` 潜空间节点；输出优先使用指定 `outputNodeId` 否则查找 `SaveImage`。
+   - 内置模板与历史单图由 `applyWorkflowParams` 深拷贝选定分支后按 `class_type`（而非写死节点 id）匹配打补丁，且**只修改节点 `inputs` 中已存在的键**，防止把未知键塞给自定义工作流引起 ComfyUI 400 校验错误：加载器优先级 `MOSSImageHFLoader.model_path` > `MOSSImageUNETLoader.unet_name` > `CheckpointLoaderSimple.ckpt_name` > `UNETLoader.unet_name`；采样器兼容 `KSampler` / `KSamplerAdvanced`（`seed` / `noise_seed`），并沿 `positive` / `negative` 连线追踪写入对应 `CLIPTextEncode.text`；尺寸写入首个含 `width`、`height` 的 `Empty*` 潜空间节点；输出优先使用指定 `outputNodeId` 否则查找 `SaveImage`。
 2. **提示词拼装与快照隔离**（[comfyui-generator.ts](../../apps/backend/src/scene/comfyui-generator.ts#L49-L259)）：
    - DL-230 按定格时刻逐人合并造型。主角色使用目标服饰与外貌锚点，配角使用本人的档案。场景快照记录轮末仍有效的差异；若定格在换装过程中，根据句段恢复当时的动作阶段。愿望、假设、遮挡及旧图自行添加的细节不更新造型。
    - 文生图按 DL-193 以换行拼接画风、出镜人物、当前服饰和本镜头。**固定**的是柔细线稿、渐层上色、材质和空间深度的画法，以及有人物时眼睛、头发、皮肤和衣褶的画法。
@@ -157,7 +169,7 @@
 
 1. **对话页语音停用状态同步**（[246 §6](../archive/04-role-settings-and-media/role-voice-toggle.md#6-未完成与后续)）：对话页顶栏／菜单目前不展示「语音已停用」常驻标识；在设置页重新启用语音后，已打开的对话窗口需通过手动点播、切角色或刷新清除 `voiceDisabled` 缓存，尚未按实时配置版本号自动刷新并发起预取。
 2. **未配置真实生图服务失败策略**（[248 §10](../archive/04-role-settings-and-media/comfyui-adaptation.md#10-未完成与后续)）：正式发布前需按产品开关将 `ConfiguredSceneImageGenerator` 在无配置时的默认行为从「回退占位图」切换或可选切换为「提示先配置生图服务」。
-3. **多模型扩展工作流模板**：Flux / SDXL 等模型虽可通过自定义工作流 API JSON 接入，但尚无内置模板选择器。
+3. **多模型扩展**　Flux、SDXL 等使用自建工作流，复杂图先导出 API 格式。内置模板保留 MOSS-Image。
 
 ### 4.3 已实机联调与尚未实机验证项
 

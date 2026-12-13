@@ -179,7 +179,8 @@ export class SceneImageSettingsStore {
         input.sampler,
         input.scheduler,
         input.seed,
-        input.workflow === null ? null : JSON.stringify(input.workflow),
+        input.workflows ? JSON.stringify({ format: "nowadays-workflows-v1", workflows: input.workflows, legacy: input.workflow })
+          : input.workflow === null ? null : JSON.stringify(input.workflow),
         input.outputNodeId,
         now,
         input.autoGenerateEnabled ? 1 : 0,
@@ -189,6 +190,8 @@ export class SceneImageSettingsStore {
 }
 
 function mapRow(row: SettingsRow): SceneImageSettingsRecord {
+  const workflow = row.workflow_json === null ? null : JSON.parse(row.workflow_json);
+  const bundled = workflow?.format === "nowadays-workflows-v1";
   return {
     roleId: row.role_id,
     autoGenerateEnabled: row.auto_generate_enabled === 1,
@@ -206,10 +209,8 @@ function mapRow(row: SettingsRow): SceneImageSettingsRecord {
     sampler: row.sampler,
     scheduler: row.scheduler,
     seed: row.seed,
-    workflow:
-      row.workflow_json === null
-        ? null
-        : (JSON.parse(row.workflow_json) as Record<string, unknown>),
+    workflow: bundled ? workflow.legacy : workflow,
+    ...(bundled ? { workflows: workflow.workflows } : {}),
     outputNodeId: row.output_node_id,
     updatedAt: row.updated_at,
   };

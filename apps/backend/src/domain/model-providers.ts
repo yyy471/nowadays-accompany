@@ -3,6 +3,11 @@ export const GOOGLE_AI_STUDIO_URL = "https://generativelanguage.googleapis.com/v
 
 /** 桌面表单与 HTTP 适配器共用的服务入口。资源仍单独保存实际协议和用户填写的地址。 */
 export const MODEL_PROVIDERS = {
+  bailian: { label: "阿里云百炼", protocol: "openai-chat", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1" },
+  ark: { label: "火山方舟", protocol: "openai-chat", baseUrl: "https://ark.cn-beijing.volces.com/api/v3" },
+  siliconflow: { label: "硅基流动", protocol: "openai-chat", baseUrl: "https://api.siliconflow.cn/v1" },
+  hunyuan: { label: "腾讯混元", protocol: "openai-chat", baseUrl: "https://api.hunyuan.cloud.tencent.com/v1" },
+  ollama: { label: "Ollama", protocol: "openai-chat", baseUrl: "http://127.0.0.1:11434/v1" },
   "google-ai-studio": { label: "Google Gemini / AI Studio", protocol: "google-gemini", baseUrl: GOOGLE_AI_STUDIO_URL },
   "opencode-go": { label: "OpenCode Go", protocol: "openai-chat", baseUrl: "https://opencode.ai/inference/go" },
   deepseek: { label: "DeepSeek", protocol: "openai-chat", baseUrl: "https://api.deepseek.com" },
@@ -53,4 +58,40 @@ export function vertexModelPresets(protocol: unknown, baseUrl: unknown): readonl
   } catch {
     return undefined;
   }
+}
+
+export function canonicalModel(protocol: string, id: string): string {
+  return protocol === "google-gemini" ? id.replace(/^(?:publishers\/google\/)?models\//, "") : id;
+}
+
+export function openAiOfficial(baseUrl: string): boolean {
+  return /^https:\/\/api\.openai\.com(?:\/|$)/i.test(baseUrl);
+}
+
+export function chatOutputField(baseUrl: string, model: string): string {
+  return openAiOfficial(baseUrl) && /^(?:o[134]|gpt-5)(?:[.-]|$)/i.test(model) ? "max_completion_tokens" : "max_tokens";
+}
+
+export function chatUsageOptions(provider?: string): Record<string, unknown> {
+  return provider === "zai" ? {} : { stream_options: { include_usage: true } };
+}
+
+export function providerHeaders(provider: unknown, key?: string, protocol?: string): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (provider === "opencode-go") headers["user-agent"] = "Nowadays";
+  if (protocol === "anthropic-messages") headers["anthropic-version"] = "2023-06-01";
+  if (key) {
+    if (protocol === "anthropic-messages") headers["x-api-key"] = key;
+    else if (provider === "mimo") headers["api-key"] = key;
+    else headers.authorization = "Bearer " + key;
+  }
+  return headers;
+}
+
+export function providerPath(provider: unknown, path: "chat" | "models" | "embeddings", base: string, authenticated = false): string {
+  if (path === "models") return provider === "opencode-go" ? "/v1/models" :
+    provider === "xai" ? "/language-models" : provider === "openrouter" && authenticated ? "/models/user" : "/models";
+  const prefix = provider === "opencode-go" && (path === "chat" || base.replace(/\/+$/, "") === MODEL_PROVIDERS["opencode-go"].baseUrl)
+    ? "/openai/v1" : "";
+  return prefix + (path === "chat" ? "/chat/completions" : "/embeddings");
 }

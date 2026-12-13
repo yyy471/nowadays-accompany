@@ -1,3 +1,6 @@
+import type { Capabilities } from './model-catalog';
+const catalog = new Map<string, Capabilities>();
+export const readCapabilities = (key: string) => catalog.get(key) ?? {};
 const cache = new Map<string, string[]>();
 /** 每个供应商的缓存代次：换密钥等失效操作会让在途探测无法写回。 */
 const epochs = new Map<string, number>();
@@ -39,7 +42,9 @@ export function readModelCache(key: string): string[] | null {
   return entry === undefined ? null : [...entry];
 }
 
-export function writeModelCache(key: string, models: readonly string[]): void {
+export function writeModelCache(key: string, models: readonly string[], capabilities?: Capabilities): void {
+  if (capabilities) catalog.set(key, capabilities);
+  else catalog.delete(key);
   cache.set(key, [...models]);
   version += 1;
   for (const listener of [...listeners]) listener();
@@ -62,6 +67,7 @@ export function getModelCacheEpoch(key: string): number {
 
 export function clearModelCache(key: string): void {
   cache.delete(key);
+  catalog.delete(key);
   epochs.set(key, (epochs.get(key) ?? 0) + 1);
   version += 1;
   for (const listener of [...listeners]) listener();

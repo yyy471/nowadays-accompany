@@ -156,11 +156,13 @@ export function modelVisionTag(
 }
 
 export function modelTestNote(
-  result: { ok?: boolean; elapsedMs?: number; vision?: ModelVisionSupport; error?: { message?: string } } | null | undefined,
+  result: { ok?: boolean; replyComplete?: boolean; elapsedMs?: number; vision?: ModelVisionSupport; error?: { message?: string } } | null | undefined,
 ): string {
   if (result === null || result === undefined) return "";
   if (result.ok === true) {
     const ms = Math.max(0, Math.round(Number(result.elapsedMs ?? 0)));
+    if (result.replyComplete === false) return `服务已响应 · ${ms} ms · 回复截断，识图未验证`;
+    if (result.replyComplete && result.vision === 'unknown') return `回复完整 · ${ms} ms · 识图未验证`;
     const tag = modelVisionTag(result.vision);
     return tag ? `测试通过 · ${ms} ms · ${tag}` : `测试通过 · ${ms} ms`;
   }

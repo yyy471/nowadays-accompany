@@ -447,6 +447,7 @@ export class AgentGraphRunner implements TurnEngine {
     let headersMs: number | undefined;
     let firstEventMs: number | undefined;
     let firstTextMs: number | undefined;
+    let thoughtStart: number | undefined;
     let routing: { route: "proxy" | "direct"; routeSource?: string } | undefined;
     const vertex = current.protocol === "google-gemini" && /^https:\/\/(?:[\w-]+-)?aiplatform\.googleapis\.com\//u.test(current.baseUrl ?? "");
     const endpoint = !vertex ? undefined : current.baseUrl?.includes("/locations/global/")
@@ -524,7 +525,7 @@ export class AgentGraphRunner implements TurnEngine {
       accepted = false;
       worldbookConsumed = false;
       started = performance.now();
-      headersMs = firstEventMs = firstTextMs = undefined;
+      headersMs = firstEventMs = firstTextMs = thoughtStart = undefined;
       routing = undefined;
       reportModelStatus("waiting");
       calls.length = 0;
@@ -541,6 +542,7 @@ export class AgentGraphRunner implements TurnEngine {
             if (!this.deps.signal.aborted) onAccepted();
           },
           onStreamEvent: () => { firstEventMs ??= elapsed(); },
+          onReasoning: () => { if (firstTextMs === undefined) thoughtStart ??= elapsed(); },
           onOutboundRoute: (route) => { routing = route; },
         })) {
           // 无 HTTP 生命周期的适配器以首个模型事件确认接受；世界书在有模型事件后计入使用。
@@ -675,6 +677,12 @@ export class AgentGraphRunner implements TurnEngine {
           category: this.deps.purpose === "autonomous" ? "autonomy" : "dialogue",
           status: callStatus,
           occurredAt: finishedAt,
+          diagnostics: {
+            elapsedMs: elapsed(),
+            ...(firstTextMs === undefined ? {} : { firstTextMs }),
+            ...(thoughtStart === undefined ? {} : { reasoningMs: Math.max(0, (firstTextMs ?? elapsed()) - thoughtStart) }),
+            ...(failure && { failure: failure.reason ?? (failure.httpStatus ? "HTTP_" + failure.httpStatus : failure.stage), rateLimited: failure.httpStatus === 429 }),
+          },
           usage,
         });
       }

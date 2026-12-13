@@ -3,7 +3,11 @@
  * 与 voice-config.ts 同一约定——不依赖 React，可直接用 node --test 验证。
  */
 
+export type { WorkflowSlot, WorkflowKind } from "../../../backend/src/domain/scene-image-settings";
+import type { WorkflowSlot, WorkflowKind } from "../../../backend/src/domain/scene-image-settings";
+
 export interface ImageSettingsView {
+  workflows?: Partial<Record<WorkflowKind, WorkflowSlot>> | null;
   serviceId: string;
   modelType: "text2img" | "img2img";
   autoGenerateEnabled: boolean;
@@ -60,6 +64,9 @@ export interface ImageProbe {
   devices: string[];
   workflowReady: boolean;
   missingNodes: string[];
+  issues?: string[];
+  unchecked?: string[];
+  cloud?: boolean;
   models: string[];
 }
 
@@ -102,6 +109,7 @@ export function createImageForm(settings: ImageSettingsView | null | undefined, 
     scheduler: source.scheduler ?? "simple",
     seed: source.seed ?? null,
     workflow: source.workflow ?? null,
+    ...(source.workflows !== undefined && { workflows: source.workflows }),
     outputNodeId: source.outputNodeId ?? null,
   };
 }
@@ -118,7 +126,7 @@ export function toImagePayload(form: ImageForm): ImageSettingsView {
     modelType: form.modelType,
     autoGenerateEnabled: form.autoGenerateEnabled,
     autoCooldownMinutes: form.autoCooldownMinutes,
-    modelPath: String(form.modelPath ?? "").trim(),
+    modelPath: String(form.modelPath ?? "").trim() || (form.workflows ? "moss_image_sft_int8_convrot.safetensors" : ""),
     basePrompt: String(form.basePrompt ?? "").trim(),
     negativePrompt: String(form.negativePrompt ?? "").trim(),
     outfitPrompts,
@@ -130,6 +138,7 @@ export function toImagePayload(form: ImageForm): ImageSettingsView {
     scheduler: String(form.scheduler ?? "").trim(),
     seed: form.seed,
     workflow: form.workflow ?? null,
+    ...(form.workflows !== undefined && { workflows: form.workflows }),
     outputNodeId: form.outputNodeId ?? null,
   };
 }
@@ -186,6 +195,7 @@ export function syncImageFormServices(
 /** 构造生图服务连接探测草稿载荷（Settings 或面板新建服务共用）。 */
 export function toImageServiceProbePayload(
   input: {
+    protocol?: "comfyui" | "openai-images";
     serviceId?: string;
     baseUrl?: string;
     modelName?: string;
@@ -196,7 +206,7 @@ export function toImageServiceProbePayload(
   } = {},
 ): {
   serviceId?: string;
-  config: { protocol: "comfyui"; baseUrl: string; modelName?: string; credentialRef?: string; timeoutMs?: number };
+  config: { protocol: "comfyui" | "openai-images"; baseUrl: string; modelName?: string; credentialRef?: string; timeoutMs?: number };
   secret?: string;
   workflow?: Record<string, unknown>;
 } {
@@ -212,7 +222,7 @@ export function toImageServiceProbePayload(
   return {
     ...(serviceId.length > 0 ? { serviceId } : {}),
     config: {
-      protocol: "comfyui",
+      protocol: input.protocol ?? "comfyui",
       baseUrl,
       ...(modelName.length > 0 ? { modelName } : {}),
       ...(credentialRef.length > 0 ? { credentialRef } : {}),
@@ -236,16 +246,28 @@ export function validateImageForm(form: ImageForm): ImageFormIssue[] {
   if (!Number.isInteger(form.autoCooldownMinutes) || form.autoCooldownMinutes < 0 || form.autoCooldownMinutes > 10080) {
     push("autoCooldownMinutes", "INVALID_AUTO_COOLDOWN", "自动生成冷却时间应为 0 至 10080 分钟");
   }
-  if (form.modelType === "img2img" && !form.workflow) {
+  if (form.workflows && !form.workflows[form.modelType === "img2img" ? "reference" : "person"]?.mapping.prompt) {
+    push("workflow", "SCENE_WORKFLOW_REQUIRED", "请绑定工作流并指定正向提示词输入");
+  } else if (form.modelType === "img2img" && !form.workflow && !form.workflows?.reference) {
     push("workflow", "SCENE_REFERENCE_WORKFLOW_REQUIRED", "图生图需要导入带 LoadImage 的 ComfyUI API 工作流");
   }
 
+  for (const slot of Object.values(form.workflows ?? {})) {
+    if (!slot) continue;
+    const targets = Object.values(slot.mapping);
+    if (!slot.mapping.prompt || (slot === form.workflows?.reference && !slot.mapping.image) ||
+        (slot.negativeMode !== "keep" && !slot.mapping.negativePrompt)) {
+      push("workflow", "SCENE_WORKFLOW_REQUIRED", slot.name + " 需要补齐必填的输入映射");
+    } else if (new Set(targets).size !== targets.length) {
+      push("workflow", "SCENE_WORKFLOW_DUPLICATE", slot.name + " 的各项参数需分别映射到不同输入");
+    }
+  }
   if (!form.serviceId) {
     push("serviceId", "SERVICE_REQUIRED", "先选择或新建一个生图服务");
   }
   const modelPath = String(form.modelPath ?? "").trim();
-  if (modelPath.length === 0) {
-    push("modelPath", "MODEL_PATH_REQUIRED", "填写 MOSS-Image 的模型目录");
+  if (modelPath.length === 0 && (!form.workflows || Object.values(form.workflows).some(slot => slot?.mapping.modelPath))) {
+    push("modelPath", "MODEL_PATH_REQUIRED", "请填写生图型号或模型目录");
   } else if (modelPath.length > 2000) {
     push("modelPath", "MODEL_PATH_TOO_LONG", "模型目录过长");
   }
@@ -337,6 +359,7 @@ export function describeImageSummary(view: ImageSettingsViewPayload | null | und
 export function summarizeImageProbe(probe: ImageProbe | null | undefined): string {
   if (probe === null || probe === undefined) return "";
   if (!probe.reachable) return "连不上服务。";
+  if (probe.issues?.length) return probe.issues.slice(0, 4).join(" · ");
   if (!probe.workflowReady) {
     const missing = (probe.missingNodes ?? []).join("、");
     return `工作流还缺节点：${missing}`;
@@ -356,6 +379,14 @@ export function evaluateImageConnectionTest(
   if (probe === null || probe === undefined || !probe.reachable) {
     return { role: "alert", text: "测试失败：连不上服务。" };
   }
+  if (probe.cloud) {
+    if (targetModel.trim() && !probe.models?.includes(targetModel.trim())) {
+      return { role: "alert", text: "已连接，但目录中未找到该生图型号。请核对型号或试画确认。" };
+    }
+    return { role: "status", text: "云端目录可达，请试画确认型号可用。" };
+  }
+  if (probe.issues?.length) return { role: "alert", text: "服务可达，工作流需调整。" + probe.issues.slice(0, 4).join(" · ") };
+  if (probe.unchecked?.length && probe.workflowReady) return { role: "status", text: "服务可达，部分参数需试画确认。" };
   if (!probe.workflowReady) {
     const missing = (probe.missingNodes ?? []).join("、");
     return { role: "alert", text: `工作流还缺节点：${missing}` };
@@ -445,6 +476,7 @@ export function imageServiceSnapshotKey(
 }
 
 export function describeImageFailure(code: string | null, message: string): string {
+  if (code === "IMAGE_WORKFLOW_INVALID" && message) return message;
   const known = code === null || code === undefined ? null : FAILURE_TEXT[code];
   if (known !== undefined && known !== null) return known;
   return message || "操作失败，请重试。";

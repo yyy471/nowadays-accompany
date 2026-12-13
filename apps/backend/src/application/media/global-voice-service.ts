@@ -1,3 +1,4 @@
+import { probeSpeech } from "../../tts/cloud-speech.js";
 import { randomUUID } from "node:crypto";
 import {
   AppError,
@@ -194,7 +195,10 @@ export class GlobalVoiceService {
       );
     }
     const started = Date.now();
-    const probe = await new UnifiedTtsClient(
+    const timeout = AbortSignal.timeout(this.probeTimeoutMs);
+    const probe = config.speech
+      ? await probeSpeech(config.baseUrl, config.speech, signal ? AbortSignal.any([signal, timeout]) : timeout)
+      : await new UnifiedTtsClient(
       config.baseUrl,
       this.probeTimeoutMs,
     ).probe(signal);
@@ -212,6 +216,7 @@ export class GlobalVoiceService {
     const baseUrl = normalizeVoiceBaseUrl(parsed.data.baseUrl);
     return {
       protocol: parsed.data.protocol,
+      ...(parsed.data.speech && { speech: parsed.data.speech }),
       baseUrl,
       ...(parsed.data.defaultEngine === undefined
         ? {}

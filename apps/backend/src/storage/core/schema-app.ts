@@ -7,7 +7,7 @@ import {
   type RequiredIndex,
 } from "./schema-verify.js";
 
-export const APP_SCHEMA_VERSION = 21;
+export const APP_SCHEMA_VERSION = 22;
 const APP_V20_SQL = `CREATE TABLE IF NOT EXISTS group_rooms (roomId TEXT PRIMARY KEY, name TEXT NOT NULL, createdAt TEXT NOT NULL, directorResourceId TEXT REFERENCES resources(resource_id) ON DELETE SET NULL, directorModelName TEXT)`;
 
 export const APP_TABLES = [
@@ -225,6 +225,7 @@ const APP_V12_SQL = `
 -- V12：全局持久 Token 消耗账本（DL-183），角色与服务删除后历史消耗继续保留。
 CREATE TABLE IF NOT EXISTS token_usage_records (
   source_call_id TEXT PRIMARY KEY,
+  diagnostics_json TEXT,
   job_id TEXT, task_id TEXT, executor_id TEXT,
   local_date TEXT NOT NULL,
   occurred_at TEXT NOT NULL,
@@ -331,7 +332,7 @@ const APP_COLUMNS: readonly RequiredColumns[] = [
   {
     table: "token_usage_records",
     columns: [
-      "source_call_id", "job_id", "task_id", "executor_id",
+      "source_call_id", "diagnostics_json", "job_id", "task_id", "executor_id",
       "local_date",
       "occurred_at",
       "role_id",
@@ -364,6 +365,7 @@ const APP_V19_SQL = `
 CREATE TABLE IF NOT EXISTS model_test_capabilities (
   test_call_id TEXT PRIMARY KEY REFERENCES model_test_calls(test_call_id) ON DELETE CASCADE,
   capability_fingerprint TEXT NOT NULL,
+  reply_complete INTEGER,
   vision TEXT NOT NULL CHECK (vision IN ('supported', 'unsupported', 'unknown'))
 );
 `;
@@ -447,6 +449,12 @@ export function openAppDatabase(dbPath: string): OpenedDatabase {
       18: (db) => db.exec(APP_V19_SQL),
       19: (db) => db.exec(APP_V20_SQL),
       20: migrateAppV21,
+      21: (db) => {
+        addColumnIfMissing(db, "token_usage_records", "diagnostics_json", "TEXT");
+        addColumnIfMissing(db, "model_test_capabilities", "reply_complete", "INTEGER");
+        // 旧版仅凭接受图片就认定识图成功。保留连通、路由和明确拒收记录，待重新验证识图。
+        db.exec("UPDATE model_test_capabilities SET vision = 'unknown' WHERE vision = 'supported' AND reply_complete IS NULL");
+      },
     },
     APP_TABLES,
     APP_INDEXES,

@@ -14,6 +14,7 @@ import type { PlaybackSource } from './voice-panel-shared';
 
 export function VoiceTimbreFields({
   group,
+  presetOnly,
   isLegacy,
   form,
   fieldError,
@@ -40,6 +41,7 @@ export function VoiceTimbreFields({
   selectedMode,
 }: {
   group?: string;
+  presetOnly: boolean;
   isLegacy: boolean;
   form: VoiceForm;
   fieldError: (field: string) => string | undefined;
@@ -69,11 +71,11 @@ export function VoiceTimbreFields({
     <Field label="音色来源" error={fieldError('sourceKind')}>
       <Select
         aria-label="音色来源"
-        disabled={busy}
+        disabled={busy || presetOnly}
         value={form.sourceKind}
         onChange={event => onPatch({ sourceKind: event.target.value as VoiceForm['sourceKind'] })}
       >
-        <option value="reference">参考音频</option>
+        {!presetOnly && <option value="reference">参考音频</option>}
         <option value="preset">预置音色</option>
       </Select>
     </Field>

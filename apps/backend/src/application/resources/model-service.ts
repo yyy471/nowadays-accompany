@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { randomInt, createHash } from "node:crypto";
 import { deflateSync } from "node:zlib";
 import {
   AppError,
@@ -12,7 +12,8 @@ import {
   isVisionUnsupportedError,
 } from "../../domain/model.js";
 import { modelConfigSchema } from "../../domain/resource.js";
-import { autoVertexConnection, vertexModelPresets } from "../../domain/model-providers.js";
+import { referenceSalt } from "./credential-resolver.js";
+import { canonicalModel, autoVertexConnection, vertexModelPresets } from "../../domain/model-providers.js";
 import { VertexEndpointNotFound } from "../../model/google-gemini.js";
 import type {
   ModelEvent,
@@ -40,6 +41,7 @@ export interface ModelServiceOptions {
 }
 
 export interface ModelTestSummary {
+  replyComplete?: boolean;
   ok: boolean;
   status: "succeeded" | "failed";
   modelName: string;
@@ -57,8 +59,8 @@ export interface ModelTestSummary {
 const CONNECTION_TEST_MAX_OUTPUT_TOKENS = 1024;
 const DEFAULT_TEST_TIMEOUT_MS = 60_000;
 
-/** 生成 32x32 单色 RGB PNG 作为连接测试的最小识图探针，满足严苛视觉模型的最小边长要求。 */
-const PROBE_VISION_PNG_BASE64 = createSolidProbePngBase64(32, 32);
+/** 从六种颜色随机抽取四条色带，避免只回答固定词就被记为支持识图。 */
+const PROBE_COLORS = ["red", "green", "blue", "yellow", "magenta", "cyan"] as const;
 
 export class ModelService {
   private readonly now: () => Date;
@@ -83,18 +85,25 @@ export class ModelService {
   ): Promise<ModelListResult> {
     const presets = vertexModelPresets(config.protocol, config.baseUrl);
     if (presets) return { models: [...presets], source: "preset" };
-    const adapter = this.probeAdapter(config);
-    return {
-      models: await adapter.listModels(options.signal),
-    };
+    const { credential } = this.probeSnapshot(config);
+    return this.directory(config, credential, options.signal);
+  }
+
+  private async directory(config: ModelServiceProbe, credential: string | undefined, signal?: AbortSignal): Promise<ModelListResult> {
+    const adapter = new HttpModelAdapter(config, credential);
+    const models = await adapter.listModels(signal);
+    const capabilities = Object.fromEntries(adapter.capabilities);
+    const serialized = JSON.stringify(capabilities);
+    this.appStore.cacheCatalog(catalogKey(config, credential), serialized);
+    return { models, ...(adapter.capabilities.size ? { capabilities } : {}) };
   }
 
   async test(config: ModelServiceTest): Promise<ModelTestResult> {
-    const salt = this.probeSaltOf(config);
+    const { salt, createAdapter } = this.testSnapshot(config, () => this.probeSnapshot(config));
     return this.runTest({
       config,
       model: config.model,
-      createAdapter: baseUrl => this.probeAdapter({ ...config, baseUrl }),
+      createAdapter,
       resourceId: null,
       salt,
     });
@@ -108,10 +117,8 @@ export class ModelService {
     const { config } = this.requireModelResource(resourceId);
     const presets = vertexModelPresets(config.protocol, config.baseUrl);
     if (presets) return { models: [...presets], source: "preset" };
-    const adapter = this.savedAdapter(resourceId, config);
-    return {
-      models: await adapter.listModels(options.signal),
-    };
+    const { credential } = this.savedSnapshot(resourceId, config);
+    return this.directory(config, credential, options.signal);
   }
 
   /** 按已保存资源测试连接：记录归属该资源，并带上当前配置指纹。 */
@@ -120,12 +127,13 @@ export class ModelService {
     model: string,
   ): Promise<ModelTestResult> {
     const { config } = this.requireModelResource(resourceId);
+    const { salt, createAdapter } = this.testSnapshot(config, () => this.savedSnapshot(resourceId, config));
     return this.runTest({
       config,
       model,
-      createAdapter: baseUrl => this.savedAdapter(resourceId, { ...config, baseUrl }),
+      createAdapter,
       resourceId,
-      salt: this.saltForSaved(resourceId, config),
+      salt,
     });
   }
 
@@ -134,7 +142,7 @@ export class ModelService {
     resourceId: string,
     config: ModelServiceConfig,
   ): ModelTestSummary | null {
-    const record = this.appStore.latestModelTestCall(resourceId, autoVertexConnection(config) ? config.modelName : undefined);
+    const record = this.appStore.latestModelTestCall(resourceId, config.modelName && canonicalModel(config.protocol, config.modelName));
     if (record === null) {
       return null;
     }
@@ -159,18 +167,23 @@ export class ModelService {
     let errorMessage: string | null = null;
     let usage: ModelUsage | null = null;
     let visionSupport: ModelVisionSupport = "unknown";
+    const palette = PROBE_COLORS.map((_, index) => index);
+    const colors = Array.from({ length: 4 }, () => palette.splice(randomInt(palette.length), 1)[0]!);
+    let replyComplete = false;
+    let firstTextMs: number | undefined, thoughtStart: number | undefined, httpStatus: number | undefined;
     const testTimeout = AbortSignal.timeout(this.testTimeoutMs);
     const automatic = autoVertexConnection(input.config);
     let baseUrl = input.config.baseUrl;
     const probe = async (withVisionImage: boolean) => {
       usage = null;
       const adapter = input.createAdapter(baseUrl);
+      let reply = "";
       let sawOutput = false;
       let completed = false;
       let incomplete = false;
       for await (const event of adapter.stream({
         modelName: input.model,
-        system: "Reply with the single word pong.",
+        system: withVisionImage ? "Name the four image colors from left to right. Use only four space-separated words from red, green, blue, yellow, magenta, cyan." : "Reply with the single word pong.",
         messages: [
           {
             role: "user",
@@ -178,7 +191,7 @@ export class ModelService {
             ...(withVisionImage
               ? {
                   images: [
-                    { mediaType: "image/png", dataBase64: PROBE_VISION_PNG_BASE64 },
+                    { mediaType: "image/png", dataBase64: createProbePngBase64(128, 64, colors) },
                   ],
                 }
               : {}),
@@ -187,6 +200,7 @@ export class ModelService {
         tools: [],
         maxOutputTokens: CONNECTION_TEST_MAX_OUTPUT_TOKENS,
         signal: testTimeout,
+        onReasoning: () => { thoughtStart ??= this.now().getTime() - startedMs; },
       })) {
         if (
           (event.type === "text_delta" && event.text.length > 0) ||
@@ -194,6 +208,8 @@ export class ModelService {
         ) {
           sawOutput = true;
         }
+        if (event.type === "text_delta" && event.text) firstTextMs ??= this.now().getTime() - startedMs;
+        if (event.type === "text_delta" && reply.length < 64) reply += event.text.slice(0, 64 - reply.length);
         if (event.type === "usage") {
           usage = mergeModelUsage(usage, event);
         }
@@ -213,11 +229,12 @@ export class ModelService {
           reason: "EMPTY_RESPONSE",
         });
       }
+      replyComplete = !incomplete && sawOutput;
+      return replyComplete && reply.trim().toLowerCase().replace(/[.!。]$/, "").split(/[,，\s]+/).join(" ") === colors.map(i => PROBE_COLORS[i]).join(" ");
     };
     const probeWithVisionFallback = async (): Promise<ModelVisionSupport> => {
       try {
-        await probe(true);
-        return "supported";
+        return await probe(true) ? "supported" : "unknown";
       } catch (error) {
         if (error instanceof VertexEndpointNotFound || !isVisionUnsupportedError(error)) {
           throw error;
@@ -238,6 +255,7 @@ export class ModelService {
       }
       status = "succeeded";
     } catch (error) {
+      if (error instanceof AppError) httpStatus = (error.details as { status?: number } | undefined)?.status;
       if (testTimeout.aborted) {
         errorCode = "MODEL_REQUEST_TIMEOUT";
         errorMessage = `模型连接测试超过 ${this.testTimeoutMs}ms 未完成`;
@@ -254,7 +272,7 @@ export class ModelService {
     const testCallId = this.appStore.db.transaction(() => {
       const id = this.appStore.saveModelTestCall({
         resourceId: input.resourceId,
-        modelName: input.model,
+        modelName: canonicalModel(input.config.protocol, input.model),
         protocol: input.config.protocol,
         status,
         errorCode,
@@ -264,7 +282,7 @@ export class ModelService {
         usageJson,
       });
       if (status === "succeeded") {
-        this.appStore.saveModelTestCapabilities(id, fingerprint, visionSupport);
+        this.appStore.saveModelTestCapabilities(id, fingerprint, visionSupport, replyComplete);
       }
       if (automatic && status === "succeeded") this.appStore.saveVertexTestRoute(id, vertexRouteFingerprint(input.config, input.salt), baseUrl);
       return id;
@@ -277,6 +295,12 @@ export class ModelService {
       modelName: input.model,
       protocol: input.config.protocol,
       category: "connection_test",
+      diagnostics: {
+        elapsedMs: finishedAt.getTime() - startedMs,
+        ...(firstTextMs === undefined ? {} : { firstTextMs }),
+        ...(thoughtStart === undefined ? {} : { reasoningMs: Math.max(0, (firstTextMs ?? finishedAt.getTime() - startedMs) - thoughtStart) }),
+        ...(errorCode && { failure: httpStatus ? "HTTP_" + httpStatus : errorCode, rateLimited: httpStatus === 429 }),
+      },
       status,
       occurredAt: finishedAt.toISOString(),
       usage,
@@ -284,6 +308,7 @@ export class ModelService {
     if (status === "succeeded") {
       return {
         ok: true,
+        replyComplete,
         elapsedMs: finishedAt.getTime() - startedMs,
         fingerprint,
         vision: visionSupport,
@@ -307,7 +332,16 @@ export class ModelService {
    * 候选配置的适配器。带 `resourceId` 且未另填密钥时以已保存资源为基准
    * 解析密钥；协议与 origin 不一致时拒绝复用（268 §2）。
    */
-  private probeAdapter(config: ModelServiceProbe): HttpModelAdapter {
+  private testSnapshot(config: ModelServiceProbe, resolve: () => { credential: string | undefined; salt: string }) {
+    try {
+      const { salt, credential } = resolve();
+      return { salt, createAdapter: (baseUrl: string) => new HttpModelAdapter({ ...config, baseUrl }, credential) };
+    } catch (error) {
+      return { salt: "unavailable", createAdapter: () => { throw error; } };
+    }
+  }
+
+  private probeSnapshot(config: ModelServiceProbe) {
     if (config.resourceId !== undefined && config.secret === undefined) {
       const { config: saved } = this.requireModelResource(config.resourceId);
       const from = modelServiceIdentity(saved);
@@ -315,40 +349,22 @@ export class ModelService {
       if (from !== to) {
         throw new ResourceCredentialStaleError({ from, to });
       }
-      const credential =
-        this.credentials === null
-          ? resolveCredential(this.appRoot, saved.credentialRef)
-          : this.credentials.resolve(config.resourceId, saved.credentialRef);
-      return new HttpModelAdapter(config, credential);
+      return this.savedSnapshot(config.resourceId, saved);
     }
-    const credential =
-      config.secret ?? resolveCredential(this.appRoot, config.credentialRef);
-    return new HttpModelAdapter(config, credential);
+    const credential = config.secret ?? resolveCredential(this.appRoot, config.credentialRef);
+    return { credential, salt: probeSalt(config, credential) };
   }
 
-  /** 候选配置的指纹盐：复用已保存密钥时随资源的密钥版本失效。 */
-  private probeSaltOf(config: ModelServiceProbe): string {
-    if (config.resourceId !== undefined && config.secret === undefined) {
-      const { config: saved } = this.requireModelResource(config.resourceId);
-      return this.saltForSaved(config.resourceId, saved);
+  private savedSnapshot(resourceId: string, config: ModelServiceConfig) {
+    if (!this.credentials) {
+      const credential = resolveCredential(this.appRoot, config.credentialRef);
+      return { credential, salt: referenceSalt(config.credentialRef, credential) };
     }
-    return probeSalt(config);
-  }
-
-  private savedAdapter(
-    resourceId: string,
-    config: ModelServiceConfig,
-  ): HttpModelAdapter {
-    if (this.credentials === null) {
-      return new HttpModelAdapter(
-        config,
-        resolveCredential(this.appRoot, config.credentialRef),
-      );
-    }
-    return new HttpModelAdapter(
-      config,
-      this.credentials.resolve(resourceId, config.credentialRef),
-    );
+    const state = this.credentials.inspect(resourceId, config.credentialRef);
+    return {
+      credential: this.credentials.valueOfState(resourceId, state),
+      salt: this.credentials.fingerprintSalt(resourceId, config.credentialRef, state),
+    };
   }
 
   private saltForSaved(
@@ -356,7 +372,7 @@ export class ModelService {
     config: ModelServiceConfig,
   ): string {
     if (this.credentials === null) {
-      return `reference:${config.credentialRef ?? "none"}`;
+      try { return this.savedSnapshot(resourceId, config).salt; } catch { return "unavailable"; }
     }
     return this.credentials.fingerprintSalt(
       resourceId,
@@ -400,13 +416,13 @@ export function modelServiceIdentity(config: Record<string, unknown>): string {
   }
 }
 
-export function probeSalt(config: ModelServiceProbe): string {
+export function probeSalt(config: ModelServiceProbe, credential?: string): string {
   if (config.secret !== undefined) {
     return `probe-secret:${createHash("sha256").update(config.secret).digest("hex").slice(0, 16)}`;
   }
   return config.credentialRef === undefined
     ? "probe-none"
-    : `probe-reference:${config.credentialRef}`;
+    : referenceSalt(config.credentialRef, credential);
 }
 
 export function fingerprintOf(
@@ -428,6 +444,10 @@ export function fingerprintOf(
     .slice(0, 32);
 }
 
+export function catalogKey(config: ModelServiceConfig, credential?: string): string {
+  return fingerprintOf({ ...config, vertexSafety: undefined }, referenceSalt("catalog", credential));
+}
+
 export function vertexRouteFingerprint(config: ModelServiceConfig, salt: string): string {
   return fingerprintOf({ ...config, vertexSafety: undefined }, salt);
 }
@@ -438,11 +458,12 @@ export function summarizeModelTest(
   config: ModelServiceConfig,
   salt: string,
 ): ModelTestSummary {
-  const stale = record.configFingerprint !== fingerprintOf(config, salt);
-  const sameModel = !config.modelName || record.modelName === config.modelName;
+  const sameModel = !config.modelName || canonicalModel(config.protocol, record.modelName) === canonicalModel(config.protocol, config.modelName);
+  const stale = !sameModel || record.configFingerprint !== fingerprintOf(config, salt);
   return {
     ok: record.status === "succeeded",
     status: record.status,
+    ...(!stale && record.replyComplete !== undefined ? { replyComplete: record.replyComplete } : {}),
     modelName: record.modelName,
     protocol: record.protocol,
     errorCode: record.errorCode,
@@ -475,7 +496,7 @@ function pngChunk(type: string, data: Buffer): Buffer {
   return Buffer.concat([len, body, crcBuf]);
 }
 
-function createSolidProbePngBase64(width: number, height: number): string {
+function createProbePngBase64(width: number, height: number, colors: number[]): string {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
@@ -487,9 +508,9 @@ function createSolidProbePngBase64(width: number, height: number): string {
     const offset = y * rowBytes;
     raw[offset] = 0; // filter none
     for (let x = 0; x < width; x += 1) {
-      raw[offset + 1 + x * 3] = 200;
-      raw[offset + 1 + x * 3 + 1] = 200;
-      raw[offset + 1 + x * 3 + 2] = 200;
+      const color = colors[Math.floor(x * colors.length / width)]!;
+      const mask = [1, 2, 4, 3, 5, 6][color]!;
+      for (let i = 0; i < 3; i++) raw[offset + 1 + x * 3 + i] = mask & (1 << i) ? 255 : 0;
     }
   }
   const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);

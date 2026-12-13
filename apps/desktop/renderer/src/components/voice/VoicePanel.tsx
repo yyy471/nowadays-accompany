@@ -280,7 +280,7 @@ export function VoicePanel({
           setConfig(voice.voice);
           setServices(available.items);
           const initial =
-            voice.voice === null ? syncVoiceFormServices(baseForm, available.items) : baseForm;
+            syncVoiceFormServices(baseForm, available.items);
           setForms({ form: initial, savedForm: initial });
         } else {
           setForms(previous => previous.savedForm === null ? { form: baseForm, savedForm: baseForm } : previous);
@@ -324,7 +324,7 @@ export function VoicePanel({
           const { form: draft, savedForm: baseline } = previous;
           if (baseline === null) {
             const initial = createVoiceForm(voice.voice);
-            const next = voice.voice === null ? syncVoiceFormServices(initial, available.items) : initial;
+            const next = syncVoiceFormServices(initial, available.items);
             return { form: next, savedForm: next };
           }
           // 目录补齐的默认服务属于基线，用户在途选中的其他服务仍属于草稿。
@@ -363,7 +363,7 @@ export function VoicePanel({
     const picked = services.find(item => item.serviceId === nextServiceId);
     const cached = serviceDrafts.current.get(nextServiceId);
     const base = cached?.form ?? savedServiceForms.current.get(nextServiceId) ?? createVoiceForm(null);
-    setForm(picked ? { ...base, serviceId: picked.serviceId, protocol: picked.config.protocol, baseUrl: picked.config.baseUrl } : { ...base, serviceId: nextServiceId });
+    setForm(picked ? syncVoiceFormServices({ ...base, serviceId: picked.serviceId }, [picked]) : { ...base, serviceId: nextServiceId });
     setPendingFile(cached?.file ?? null);
     if (fileInput.current) fileInput.current.value = '';
     setPreviewText(cached?.text ?? DEFAULT_PREVIEW_TEXT);

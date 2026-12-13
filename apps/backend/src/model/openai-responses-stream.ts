@@ -69,6 +69,7 @@ export async function* streamOpenAiResponses(
           ...(isVisionUnsupportedText(JSON.stringify(data)) ? { visionUnsupported: true } : {}),
         });
       }
+      if (type?.startsWith("response.reasoning") && type.endsWith(".delta")) request.onReasoning?.();
       if (type === "response.output_text.delta") {
         if (typeof data.delta === "string") {
           yield { type: "text_delta", text: data.delta };

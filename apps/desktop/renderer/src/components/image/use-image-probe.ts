@@ -22,6 +22,7 @@ export type ImageProbeTarget =
       config: {
         serviceId?: string;
         baseUrl: string;
+        protocol?: 'comfyui' | 'openai-images';
         modelName?: string;
         credentialRef?: string;
         secret?: string;
@@ -206,7 +207,7 @@ export function useImageProbe(key: string, options: ImageProbeOptions = {}) {
         if (!result.probe.reachable) {
           setNotice({ source: 'list', role: 'alert', text: '读取失败：连不上服务。' });
         } else if (!result.probe.workflowReady) {
-          const missing = (result.probe.missingNodes ?? []).join('、');
+          const missing = (result.probe.issues ?? result.probe.missingNodes ?? []).join('、');
           setNotice({
             source: 'list',
             role: 'alert',
@@ -242,7 +243,7 @@ export function useImageProbe(key: string, options: ImageProbeOptions = {}) {
     }
   }, []);
 
-  const test = useCallback(async (target: ImageProbeTarget, model: string) => {
+  const test = useCallback(async (target: ImageProbeTarget, model: string, connectionOnly = false) => {
     const version = ++testGeneration.current;
     const logSeq = ++clickLogSeq.current;
     const capturedKey = keyRef.current;
@@ -268,7 +269,9 @@ export function useImageProbe(key: string, options: ImageProbeOptions = {}) {
       if (targetCacheKey !== undefined) {
         writeImageModelCache(targetCacheKey, next);
       }
-      const checked = evaluateImageConnectionTest(
+      const checked = connectionOnly && result.probe.reachable && !result.probe.workflowReady
+        ? { role: 'status' as const, text: '服务可达。内置模板缺少节点或模型，请读取并检查自己的工作流。' }
+        : evaluateImageConnectionTest(
         result.probe,
         trimmedModel,
         result.elapsedMs,

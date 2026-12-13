@@ -167,10 +167,12 @@ export interface ModelRequest {
   /** 生成请求被提供方接收。可流式离线适配器也可显式通知。 */
   onAccepted?: () => void;
   onStreamEvent?: () => void;
+  onReasoning?: () => void;
   onOutboundRoute?: (routing: { route: "proxy" | "direct"; routeSource?: string }) => void;
 }
 
 export interface ModelUsage {
+  costUsd?: number;
   inputTokens?: number;
   cachedTokens?: number;
   outputTokens?: number;
@@ -221,11 +223,13 @@ export function isIncompleteCompletion(event: {
 }
 
 export interface ModelListResult {
+  capabilities?: Record<string, import("./model-capabilities.js").ModelCapabilities>;
   models: string[];
   source?: "preset";
 }
 
 export interface ModelTestResult {
+  replyComplete?: boolean;
   vertexRegion?: string;
   ok: boolean;
   elapsedMs: number;

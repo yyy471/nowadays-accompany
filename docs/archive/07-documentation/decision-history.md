@@ -354,6 +354,7 @@
 | 2026-12-12 | DL-256 | 用户采纳角色按目标选择直接、分步或多轮精修，按需独立复核，并要求与已有的角色自建扩展能力统一管理任务。用户在核对现有执行链路后采纳[统一任务设计](../09-role-runtime-and-transfer/agent-task-orchestration.md)。 |
 | 2026-12-12 | DL-257 | 用户认可[后端架构方案](../09-role-runtime-and-transfer/backend-architecture-review.md)并要求实施六个批次。由 Nowadays 管理角色运行时，抽取决策执行器接口，用独立对照试验评估 Pi Core。保留 DL-06 的生产默认值。 |
 | 2026-12-12 | DL-258 | 用户认可将工程 Agent 作为外部能力接入，要求以现有 Pi 为基础统一抽象，首批覆盖 Pi、Codex CLI 和 Claude Code CLI。随后确认按六步实施，并指明 DeepSeek 可按请求地址复用两种 CLI 协议。见[设计、实施及复核](../09-role-runtime-and-transfer/external-engineering-agents.md)。 |
+| 2026-12-13 | DL-259 | 用户提出让 ComfyUI 直接读取工作流，并确认实施模型接入四阶段和工作流改造。厂商默认值、媒体协议范围和验证限制见[接入记录](../05-model-settings-and-dialogue/model-and-workflow-integration.md)。 |
 
 ## 用户提供的参考底稿（未整体采纳）
 

@@ -81,6 +81,13 @@ export const modelBaseConfigSchema = z
     contextWindowTokens: z.number().int().positive().max(10_000_000).optional(),
     maxInputTokens: z.number().int().positive().max(10_000_000).optional(),
     maxOutputTokens: z.number().int().positive().max(10_000_000).optional(),
+    pricing: z.object({
+      model: z.string().trim().min(1).max(300),
+      currency: z.enum(["CNY", "USD"]),
+      input: z.number().min(0).max(1e7),
+      output: z.number().min(0).max(1e7),
+      cached: z.number().min(0).max(1e7).optional(),
+    }).strict().optional(),
   })
   .strict()
   .refine((config) => !config.provider || MODEL_PROVIDERS[config.provider].protocol === config.protocol, {

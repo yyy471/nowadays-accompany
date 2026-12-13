@@ -1,7 +1,7 @@
 import { errorText } from '../../lib/error-text';
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../../api';
-import { Field, Input } from '../../ui';
+import { Button, Disclosure, Field, Input, Select } from '../../ui';
 import type { RoleListItem } from '../../types';
 import { MediaGroup } from '../config/MediaSheet';
 import {
@@ -25,7 +25,7 @@ export type ImageService = {
   name: string;
   enabled: boolean;
   updatedAt?: string;
-  config: { protocol?: 'comfyui'; baseUrl: string; modelName?: string; credentialRef?: string; timeoutMs?: number };
+  config: { protocol?: 'comfyui' | 'openai-images'; baseUrl: string; modelName?: string; credentialRef?: string; timeoutMs?: number };
   credential: { status: string; reference?: string | null; resolvable?: boolean };
 };
 
@@ -74,6 +74,10 @@ function ImageServiceEditor({ service, trigger, occupancy, roleName = id => id, 
   useEffect(() => { saved.current = service; }, [service]);
   const [name, setName] = useState(service?.name ?? '');
   const [url, setUrl] = useState(service?.config.baseUrl ?? '');
+  const [protocol, setProtocol] = useState(service?.config.protocol ?? 'comfyui');
+  const [timeoutSeconds, setTimeoutSeconds] = useState(String((service?.config.timeoutMs ?? 180000) / 1000));
+  const [templateOpen, setTemplateOpen] = useState(!!savedImageModelOf(service));
+  const [directory, setDirectory] = useState('');
   const [model, setModel] = useState(savedImageModelOf(service));
   const [secret, setSecret] = useState(() => createSecretDraft(service?.credential.status));
   const [visible, setVisible] = useState(false);
@@ -91,17 +95,19 @@ function ImageServiceEditor({ service, trigger, occupancy, roleName = id => id, 
   const savedKey = service ? imageServiceCacheKey(service) : '';
   const secretOp = secretOperationOf(secret);
   const testKey = secretOp.action === 'replace' ? secretOp.secret : secretOp.action;
-  const connectionChanged = url.trim() !== (service?.config.baseUrl ?? '') || secretOp.action !== 'keep';
+  const changedProtocol = protocol !== (service?.config.protocol ?? 'comfyui');
+  const changedTimeout = Number(timeoutSeconds) * 1000 !== (service?.config.timeoutMs ?? 180000);
+  const connectionChanged = changedProtocol || url.trim() !== (service?.config.baseUrl ?? '') || secretOp.action !== 'keep';
   const matchesSaved = !!service && !connectionChanged;
-  const probe = useImageProbe(matchesSaved ? savedKey : `${savedKey}|draft|${url}|${testKey}`, { shared: matchesSaved });
+  const probe = useImageProbe(matchesSaved ? savedKey : `${savedKey}|draft|${protocol}|${url}|${testKey}`, { shared: matchesSaved });
   useEffect(() => { if (creating) sheet.open({ id: sheetId, title: '添加生图服务', shape: 'full', focusReturn: trigger }); }, [creating, sheetId]);
   useServiceSheetExit(sheetId, () => { probe.cancelPending(); setVisible(false); setProbeNeedsUrl(null); });
   useServiceSheetExit(deleteId, () => setError(''));
   useEffect(() => () => { probe.cancelPending(); }, [probe.cancelPending]);
 
   const modelChanged = model.trim() !== savedImageModelOf(service);
-  const count = [name.trim() !== (service?.name ?? ''), url.trim() !== (service?.config.baseUrl ?? ''), modelChanged, secretOp.action !== 'keep'].filter(Boolean).length;
-  const mustReplace = !!service && !!url.trim() && secret.hasExisting && serviceHost(url) !== serviceHost(service.config.baseUrl) && secretOp.action === 'keep';
+  const count = [changedProtocol, changedTimeout, name.trim() !== (service?.name ?? ''), url.trim() !== (service?.config.baseUrl ?? ''), modelChanged, secretOp.action !== 'keep'].filter(Boolean).length;
+  const mustReplace = !!service && !!url.trim() && secret.hasExisting && (changedProtocol || serviceHost(url) !== serviceHost(service.config.baseUrl)) && secretOp.action === 'keep';
   const issues = imageServiceIssues({ name, baseUrl: url }, { credentialMessage: mustReplace ? T12 : '' });
   const fieldInvalid = issues.length > 0;
   const fieldError = (field: 'name' | 'baseUrl' | 'credential') => showErrors ? issues.find(issue => issue.field === field)?.message : undefined;
@@ -126,6 +132,7 @@ function ImageServiceEditor({ service, trigger, occupancy, roleName = id => id, 
     kind: 'draft',
     config: {
       ...(service && secretOp.action === 'keep' ? { serviceId: service.serviceId, credentialRef: service.config.credentialRef } : {}),
+      protocol,
       baseUrl: url.trim(),
       ...(secretOp.action === 'replace' ? { secret: secretOp.secret } : {}),
       ...(service?.config.timeoutMs !== undefined ? { timeoutMs: service.config.timeoutMs } : {}),
@@ -142,6 +149,9 @@ function ImageServiceEditor({ service, trigger, occupancy, roleName = id => id, 
   const submit = async () => {
     if (operation) return;
     if (fieldInvalid) { expandAndFocus(); return; }
+    if (!Number.isInteger(Number(timeoutSeconds)) || Number(timeoutSeconds) < 5 || Number(timeoutSeconds) > 900) {
+      setError('生成超时请填 5 到 900 秒之间的整数。'); return;
+    }
     if (!count) return;
     const finish = write.beginWrite(pauseNames.length ? affected : []);
     if (!finish) return;
@@ -151,11 +161,11 @@ function ImageServiceEditor({ service, trigger, occupancy, roleName = id => id, 
     setError('');
     try {
       const config = {
-        protocol: 'comfyui',
+        protocol,
         baseUrl: url.trim(),
         ...(model.trim() ? { modelName: model.trim() } : {}),
         ...(secretOp.action === 'keep' && service?.config.credentialRef ? { credentialRef: service.config.credentialRef } : {}),
-        ...(service?.config.timeoutMs !== undefined ? { timeoutMs: service.config.timeoutMs } : {}),
+        ...(changedTimeout || service?.config.timeoutMs !== undefined ? { timeoutMs: Number(timeoutSeconds) * 1000 } : {}),
       };
       const result = await api<{ service: ImageService; maintenance?: { pausedRoleIds: string[] } }>(
         service ? `/v1/image-services/${encodeURIComponent(service.serviceId)}` : '/v1/image-services',
@@ -221,6 +231,8 @@ function ImageServiceEditor({ service, trigger, occupancy, roleName = id => id, 
   };
 
   const discard = () => {
+    setProtocol(saved.current?.config.protocol ?? 'comfyui');
+    setTimeoutSeconds(String((saved.current?.config.timeoutMs ?? 180000) / 1000));
     setName(saved.current?.name ?? '');
     setUrl(saved.current?.config.baseUrl ?? '');
     setModel(savedImageModelOf(saved.current));
@@ -240,20 +252,35 @@ function ImageServiceEditor({ service, trigger, occupancy, roleName = id => id, 
   const savedModel = savedImageModelOf(service);
   const hasSecret = !!service && service.credential.status !== 'missing';
   const busy = operation !== null || write.busy;
+  useEffect(() => { setDirectory(''); }, [savedKey, service?.enabled, service?.updatedAt]);
   const runProbe = (action: 'test' | 'list', group: 'connection' | 'model' = 'model') => {
     setProbeGroup(group);
     if (!url.trim()) { setProbeNeedsUrl(action); return; }
     setProbeNeedsUrl(null);
     if (action === 'list') void probe.refresh(target());
-    else void probe.test(target(), model);
+    else void probe.test(target(), model, group === 'connection');
   };
   const probeNotice = probeNeedsUrl ? { role: 'alert', source: probeNeedsUrl, text: T16.needUrl } as const : serviceProbeNotice(probe.notice, probe.models.length);
+  const modelPicker = <ImageModelPicker settings label="默认模型" placeholder={protocol === 'openai-images' ? '如 gpt-image-1' : '可选，如 xxx.safetensors'} value={model}
+    onChange={value => { setModel(value); setDraftTest(null); probe.invalidateTest(); }}
+    models={probe.models} listBusy={probe.listBusy} testBusy={probe.testBusy} notice={probeGroup === 'model' ? probeNotice : null}
+    onRefresh={() => runProbe('list')} onTest={() => runProbe('test')} probeDisabled={mustReplace} disabled={busy}/>;
   return <div className="config-prose">
     {service && <>
       <ServiceHeading title={service.name} address={service.config.baseUrl} enabled={service.enabled} tested={tested ?? null} onEdit={anchor => open(undefined, anchor)}/>
-      <ServiceRow label="连接" value="ComfyUI" keys={[service.config.baseUrl]} onOpen={anchor => open('连接', anchor)}/>
+      <ServiceRow label="连接" value={service.config.protocol === "openai-images" ? "云端生图" : "ComfyUI"} keys={[service.config.baseUrl]} onOpen={anchor => open('连接', anchor)}/>
       <ServiceRow label="密钥" value={hasSecret ? '已设置' : '未设置'} keys={secretUpdated ? ['刚刚更新'] : []} status={hasSecret ? 'ok' : 'none'}
         statusText={hasSecret ? '已设置' : '未设置（选填）'} onOpen={anchor => open('密钥', anchor)}/>
+      {service.config.protocol !== 'openai-images' && service.enabled && <div className="config-service-field-one">
+        <Button size="sm" variant="ghost" disabled={busy} onClick={async () => {
+          setDirectory('正在读取工作流…');
+          try {
+            const { items } = await api<{items: string[]}>('/v1/image-services/' + encodeURIComponent(service.serviceId) + '/workflows');
+            setDirectory(items.length ? '工作流 ' + items.length + ' 份 · ' + items.join('、') : '目录为空，可在角色生图设置导入 JSON。');
+          } catch (reason) { setDirectory(imageErrorText(reason)); }
+        }}>读取工作流</Button>
+        <p role="status" className="config-service-form-note">{directory || '在角色生图设置中选择人物、背景和参考图工作流。'}</p>
+      </div>}
       <ServiceRow label="默认模型" value={savedModel || '未设置'} keys={matchesSaved && probe.listLoaded ? [`${probe.models.length} 个可选`] : []}
         status={tested === false ? 'error' : tested ? 'ok' : 'off'} statusText={tested === false ? '连接失败' : tested ? '连接正常' : savedModel ? '尚未测试' : '未设置'} onOpen={anchor => open('默认模型', anchor)}/>
       <ServiceManagementRow name={service.name} enabled={service.enabled} busy={operation === 'toggle'} disabled={busy || write.resuming} onChange={enabled => void toggle(enabled)}/>
@@ -266,8 +293,17 @@ function ImageServiceEditor({ service, trigger, occupancy, roleName = id => id, 
       {group => <>
         <MediaGroup title="名称" group={group}><div className="config-service-field-one"><Field label="生图服务名称" error={fieldError('name')}><Input aria-label="生图服务名称" maxLength={200} value={name} disabled={busy} placeholder={creating ? '起一个好认的名字' : undefined} onChange={event => setName(event.target.value)}/></Field></div></MediaGroup>
         <MediaGroup title="连接" group={group}>
+          <Field label="生图接口"><Select disabled={busy} value={protocol} onChange={event => {
+            const cloud = event.target.value === 'openai-images';
+            setProtocol(cloud ? 'openai-images' : 'comfyui');
+            setUrl(cloud ? 'https://api.openai.com/v1' : 'http://127.0.0.1:8188');
+            setModel(cloud ? 'gpt-image-1' : '');
+            setDraftTest(null); probe.reset();
+          }}><option value="comfyui">ComfyUI 工作流</option><option value="openai-images">云端生图 · OpenAI 兼容</option></Select></Field>
           <div className="config-service-unlabelled"><Field label="服务地址" error={fieldError('baseUrl')}><Input spellCheck={false} value={url} disabled={busy} placeholder="http://127.0.0.1:8188" onChange={event => { setUrl(event.target.value); setDraftTest(null); setProbeNeedsUrl(null); probe.reset(); }}/></Field></div>
-          {group === '连接' && <ServiceProbeAction busy={probe.testBusy} disabled={busy || mustReplace || probe.listBusy} notice={probeGroup === 'connection' ? probeNotice : null}
+          <Field label="生成超时（秒）" hint="试画和正式生成共用，范围 5 到 900 秒。"><Input disabled={busy} value={timeoutSeconds} inputMode="numeric" onChange={e => setTimeoutSeconds(e.target.value)}/></Field>
+          {protocol === 'comfyui' && <p className="config-service-form-note">保存后可读取工作流，模型名称仅供内置模板使用。</p>}
+          {(group === '连接' || (protocol === 'comfyui' && !group && !templateOpen)) && <ServiceProbeAction busy={probe.testBusy} disabled={busy || mustReplace || probe.listBusy} notice={probeGroup === 'connection' ? probeNotice : null}
             onClick={() => runProbe('test', 'connection')}/>}
           {mustReplace && <p className="config-service-form-note">{T12}</p>}
         </MediaGroup>
@@ -276,9 +312,11 @@ function ImageServiceEditor({ service, trigger, occupancy, roleName = id => id, 
           onFocus={event => { if (!secret.dirty && secret.value === SECRET_MASK_SENTINEL) event.currentTarget.select(); }}
           onChange={value => { setSecret(previous => nextSecretDraftOnInput(previous, value)); setDraftTest(null); probe.reset(); }}/></Field>
         </MediaGroup>
-        <MediaGroup title="默认模型" group={group}><ImageModelPicker settings label="默认模型" placeholder="可选，如 xxx.safetensors" value={model} onChange={value => { setModel(value); setDraftTest(null); probe.invalidateTest(); }}
-          models={probe.models} listBusy={probe.listBusy} testBusy={probe.testBusy} notice={probeGroup === 'model' ? probeNotice : null}
-          onRefresh={() => runProbe('list')} onTest={() => runProbe('test')} probeDisabled={mustReplace} disabled={busy}/>
+        <MediaGroup title="默认模型" group={group}>
+          {protocol === 'openai-images' || group === '默认模型' ? modelPicker :
+            <Disclosure title="内置 MOSS-Image 模板" open={templateOpen} onOpenChange={setTemplateOpen}>
+              {templateOpen && modelPicker}
+            </Disclosure>}
         </MediaGroup>
       </>}
     </ServiceSheet>

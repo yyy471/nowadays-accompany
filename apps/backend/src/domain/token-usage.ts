@@ -27,6 +27,7 @@ export function mergeModelUsage(
 ): ModelUsage {
   return {
     ...(previous ?? {}),
+    ...(incoming.costUsd === undefined ? {} : { costUsd: incoming.costUsd }),
     ...(incoming.inputTokens === undefined
       ? {}
       : { inputTokens: incoming.inputTokens }),
@@ -141,7 +142,28 @@ export function buildTokenModelKey(
 }
 
 /** 写入全局账本的事件结构（由各模型调用点上报）。 */
+export interface CallDiagnostics {
+  elapsedMs?: number;
+  firstTextMs?: number;
+  reasoningMs?: number;
+  failure?: string;
+  rateLimited?: boolean;
+  fee?: { currency: "USD" | "CNY"; amount: number; estimated: boolean };
+}
+
+export interface UsageDiagnostics {
+  firstTextMs: number | null;
+  reasoningMs: number | null;
+  elapsedMs: number | null;
+  rateLimited: number;
+  failures: Record<string, number>;
+  fees: { USD: number; CNY: number };
+  pricedCalls: number;
+  estimates: number;
+}
+
 export interface TokenUsageCallEvent {
+  diagnostics?: CallDiagnostics;
   sourceCallId: string;
   engineering?: { jobId: string; taskId: string; executorId: string };
   roleId: string | null;
@@ -159,6 +181,7 @@ export interface TokenUsageCallEvent {
 
 /** 对外输出的数值一律使用十进制整数字符串，彻底规避 JS 53 位安全整数上限。 */
 export interface TokenUsageTotalsView {
+  diagnostics?: UsageDiagnostics;
   inputTokens: string;
   cachedTokens: string;
   cacheCreationTokens: string;

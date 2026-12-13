@@ -1,3 +1,4 @@
+import { providerPath, providerHeaders } from "../../domain/model-providers.js";
 /**
  * 可选混合记忆检索的纯计算与外部端口（409 ARCH-03 / DL-51 方案 A）。
  *
@@ -103,6 +104,7 @@ export interface EmbeddingPort {
 }
 
 export interface HttpOpenAiEmbeddingPortOptions {
+  provider?: unknown;
   modelKey: string;
   baseUrl: string;
   modelName: string;
@@ -135,6 +137,7 @@ export class HttpOpenAiEmbeddingPort implements EmbeddingPort {
   readonly modelKey: string;
   readonly resourceId?: string;
   private readonly baseUrl: string;
+  private readonly provider: unknown;
   private readonly modelName: string;
   private readonly apiKey: string | undefined;
   private readonly timeoutMs: number;
@@ -146,6 +149,7 @@ export class HttpOpenAiEmbeddingPort implements EmbeddingPort {
       this.resourceId = options.resourceId;
     }
     this.baseUrl = validateEmbeddingBaseUrl(options.baseUrl);
+    this.provider = options.provider;
     this.modelName = options.modelName;
     this.apiKey = options.apiKey;
     this.timeoutMs = options.timeoutMs ?? 4000;
@@ -177,11 +181,11 @@ export class HttpOpenAiEmbeddingPort implements EmbeddingPort {
       : controller.signal;
     try {
       // DL-209：Embedding 与对话共用同一条出站策略（经唯一出站入口，不直接调 fetch）。
-      const response = await outboundFetch(`${this.baseUrl}/embeddings`, {
+      const response = await outboundFetch(this.baseUrl + providerPath(this.provider, "embeddings", this.baseUrl), {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          ...(this.apiKey === undefined ? {} : { authorization: `Bearer ${this.apiKey}` }),
+          ...providerHeaders(this.provider, this.apiKey),
         },
         body: JSON.stringify({
           model: this.modelName,

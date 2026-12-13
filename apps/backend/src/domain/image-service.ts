@@ -1,16 +1,13 @@
 import { z } from "zod";
 import { credentialRefSchema, modelBaseUrlSchema } from "./resource.js";
 
-/**
- * 首版只适配 ComfyUI：它本身不规定模型，同一套接口可以跑
- * MOSS-Image、Flux、SDXL 等不同开源模型，差异落在工作流模板上。
- */
-export const IMAGE_SERVICE_PROTOCOLS = ["comfyui"] as const;
+/** 本地工作流与云端文生图独立配置。 */
+export const IMAGE_SERVICE_PROTOCOLS = ["comfyui", "openai-images"] as const;
 export type ImageServiceProtocol = (typeof IMAGE_SERVICE_PROTOCOLS)[number];
 
 export const imageServiceConfigSchema = z
   .object({
-    protocol: z.literal("comfyui"),
+    protocol: z.enum(IMAGE_SERVICE_PROTOCOLS),
     baseUrl: modelBaseUrlSchema,
     /** 全局默认生图模型名（通常为 ComfyUI checkpoints 文件名）；未设置时需在角色配置里手动填写或探测选择。 */
     modelName: z.string().trim().min(1).max(300).optional(),
@@ -43,11 +40,14 @@ export interface ImageServiceView extends ImageServiceRecord {
 /** 探测结果：能跑什么、缺什么。 */
 export interface ImageServiceProbe {
   reachable: boolean;
+  cloud?: boolean;
   comfyuiVersion: string | null;
   devices: string[];
   /** 内置或当前工作流所需的节点是否齐全。 */
   workflowReady: boolean;
   missingNodes: string[];
+  issues?: string[];
+  unchecked?: string[];
   /** 探测到的可用模型标识（unet_name／ckpt_name）。 */
   models: string[];
 }

@@ -1,0 +1,46 @@
+import { ModelListIncompatibleError, ModelRequestFailedError, ModelRequestTimeoutError } from "../domain/errors.js";
+
+/** 目录和错误体也受截止时间约束。主动取消 reader，兼容不传递 fetch 信号的代理。 */
+export async function boundedBody(response: Response, maxBytes: number, signal: AbortSignal, timeoutMs: number): Promise<Buffer> {
+  const reader = response.body?.getReader();
+  if (!reader) return Buffer.alloc(0);
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  const check = () => {
+    if (!signal.aborted) return;
+    if (signal.reason?.name === "TimeoutError") throw new ModelRequestTimeoutError(timeoutMs, "stream");
+    throw new ModelRequestFailedError("请求已取消", { reason: "ABORTED" });
+  };
+  signal.addEventListener("abort", cancel, { once: true });
+  const parts: Buffer[] = [];
+  let length = 0;
+  try {
+    check();
+    for (;;) {
+      const { value, done } = await reader.read();
+      check();
+      if (done) return Buffer.concat(parts, length);
+      length += value.byteLength;
+      if (length > maxBytes) throw new ModelRequestFailedError("响应正文超出大小限制", { reason: "BODY_TOO_LARGE" });
+      parts.push(Buffer.from(value));
+    }
+  } catch (error) {
+    cancel();
+    check();
+    throw error;
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    reader.releaseLock();
+  }
+}
+
+export async function catalogBody(response: Response, signal: AbortSignal, timeout: number): Promise<unknown> {
+  const raw = await boundedBody(response, 8 * 1024 * 1024, signal, timeout);
+  try { return JSON.parse(raw.toString("utf8")); }
+  catch { throw new ModelListIncompatibleError("INVALID_JSON"); }
+}
+
+export function retryDelay(header: string | null): number | undefined {
+  if (!header) return;
+  const ms = /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now();
+  if (Number.isFinite(ms)) return Math.max(0, Math.ceil(ms));
+}

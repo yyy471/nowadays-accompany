@@ -133,6 +133,7 @@ export function parseComfyWorkflow(value: unknown): ComfyWorkflow {
   }
   const workflow: ComfyWorkflow = {};
   for (const [id, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (!id || ["__proto__", "constructor", "prototype"].includes(id)) throw new Error("节点编号无效");
     if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
       throw new Error(`节点 ${id} 的定义不是对象`);
     }
@@ -173,12 +174,20 @@ export function validateComfyWorkflow(
       error instanceof Error ? error.message : "工作流结构不正确",
     );
   }
-  if (outputNodeId !== null && workflow[outputNodeId] === undefined) {
+  if (outputNodeId !== null && !Object.hasOwn(workflow, outputNodeId)) {
     throw new ImageWorkflowInvalidError("输出节点不在工作流里", {
       outputNodeId,
     });
   }
+  if (outputNodeId && !isImageOutput(workflow[outputNodeId]!)) {
+    throw new ImageWorkflowInvalidError("节点 " + outputNodeId + " 不是图片输出，请选择 SaveImage 或图片输出节点");
+  }
   return workflow;
+}
+
+export function isImageOutput(node: ComfyNode): boolean {
+  return node.class_type === "SaveImage" || node.class_type === "PreviewImage" ||
+    ("images" in node.inputs && !/^(?:KSampler|VAEEncode)/.test(node.class_type)) || /save.*image|image.*save/i.test(node.class_type);
 }
 
 export function requiredNodeTypes(workflow: ComfyWorkflow): string[] {
@@ -186,14 +195,14 @@ export function requiredNodeTypes(workflow: ComfyWorkflow): string[] {
 }
 
 /** 只保留选定输出的依赖，避免另一个输出分支读取与本次服饰无关的图片。 */
-function outputBranch(graph: ComfyWorkflow, output: string) {
+export function outputBranch(graph: ComfyWorkflow, output: string) {
   const workflow: ComfyWorkflow = Object.create(null) as ComfyWorkflow;
   const pending = [output];
   while (pending.length) {
     const id = pending.pop()!;
     if (Object.hasOwn(workflow, id)) continue;
     const node = graph[id];
-    if (!node) throw new ImageWorkflowInvalidError("工作流引用了不存在的节点");
+    if (!Object.hasOwn(graph, id) || !node) throw new ImageWorkflowInvalidError("工作流引用了不存在的节点");
     workflow[id] = node;
     for (const value of Object.values(node.inputs)) {
       if (Array.isArray(value) && value.length === 2 && typeof value[0] === "string" && Number.isInteger(value[1])) pending.push(value[0]);
@@ -246,7 +255,8 @@ export function applyWorkflowParams(
   params: SceneImageWorkflowParams,
   outputNodeId: string | null = null,
 ): PatchedWorkflow {
-  const workflow = cloneWorkflow(source);
+  const selected = outputNodeId ?? Object.keys(source).find(id => source[id]?.class_type === "SaveImage");
+  const workflow = cloneWorkflow(selected ? outputBranch(source, selected) : source);
   const nodes = Object.entries(workflow);
 
   const loader = LOADER_INPUTS.map(([type, key]) => ({

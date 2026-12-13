@@ -72,7 +72,7 @@ export function registerVoiceServiceRoutes(
       services.voiceServices.validateUpdate(serviceId, body);
       const current = services.voiceServices.get(serviceId);
       const next = body.config ?? current.config;
-      const connectionChanged = next.protocol !== current.config.protocol || normalizeVoiceBaseUrl(next.baseUrl) !== normalizeVoiceBaseUrl(current.config.baseUrl) || (current.enabled && body.enabled === false);
+      const connectionChanged = JSON.stringify(next.speech) !== JSON.stringify(current.config.speech) || next.protocol !== current.config.protocol || normalizeVoiceBaseUrl(next.baseUrl) !== normalizeVoiceBaseUrl(current.config.baseUrl) || (current.enabled && body.enabled === false);
       const result = await services.mediaMaintenance.update('voice', serviceId, connectionChanged, () => services.voiceServices.update(serviceId, body));
       return { status: 200, body: { service: result.value, maintenance: result.maintenance } };
     },

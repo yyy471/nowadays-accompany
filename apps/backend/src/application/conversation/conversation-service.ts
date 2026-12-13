@@ -429,7 +429,7 @@ export class ConversationService {
       const reference = binding.config.credentialRef;
       return credentials === null
         ? resolveCredential(this.appRoot, reference)
-        : credentials.resolve(binding.resourceId, reference);
+        : credentials.boundValue(binding.resourceId, binding.config);
     };
     this.batchDelivery = new DialogueBatchDelivery(appStore, roleAccess, this.now, id => this.refreshWakeTimer(id),
       batch => extensions?.publish("dialogue_batch", batch));

@@ -1,7 +1,8 @@
+import { useModelProbe } from '../model/use-model-probe';
 import { errorText } from '../../lib/error-text';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api';
-import { Button, Field, Input, Select, StatusDot, Switch } from '../../ui';
+import { Button, Field, EditableCombobox, Select, StatusDot, Switch } from '../../ui';
 import {
   embeddingFieldErrors,
   embeddingStatusLabel,
@@ -35,7 +36,8 @@ export function MemoryEmbeddingGroup({ active, models }: {
   const [testing, setTesting] = useState(false);
   const [showErrors, setShowErrors] = useState(false);
   const resourceRef = useRef<HTMLSelectElement>(null);
-  const modelRef = useRef<HTMLInputElement>(null);
+  const catalog = useModelProbe(draft.resourceId);
+  const modelRef = useRef<HTMLDivElement>(null);
 
   // 分区可见时静默读取；隐藏即中止，避免跨页迟到回包覆盖草稿。
   useEffect(() => {
@@ -78,7 +80,7 @@ export function MemoryEmbeddingGroup({ active, models }: {
       setWriteError('');
       setNotice('');
       const errors = embeddingFieldErrors(draft, enabledModelIds);
-      (errors.resourceId ? resourceRef : modelRef).current?.focus({ preventScroll: true });
+      (errors.resourceId ? resourceRef.current : modelRef.current?.querySelector("input"))?.focus({ preventScroll: true });
       return;
     }
     setShowErrors(false);
@@ -126,7 +128,7 @@ export function MemoryEmbeddingGroup({ active, models }: {
     <div className="config-grp-label"><b>记忆语义检索</b><span className="nd-usage-caption">可选 · 默认关闭</span></div>
     <div className="config-grp-fields">
       <p className="nd-usage-caption" title="FTS5：本地全文检索；RRF：倒数排名融合，合并字面与向量结果。">未开启时默认仅使用本地全文检索（零额外依赖）；开启后会结合所选模型的 <code>/embeddings</code> 接口做混合语义召回，不可用时自动退回本地全文检索。</p>
-      <StatusDot status={status.tone} label={status.label}/>
+      <StatusDot status={status.tone} label={settings?.ready && !settings.lastCheck ? "已配置 · 尚未验证向量请求" : status.label}/>
       <Switch label="启用可选语义向量召回" title="FTS5 + Embedding RRF 混合召回" checked={draft.enabled} disabled={saving || settings === null}
         onCheckedChange={(enabled) => { setNotice(''); setDraft(previous => ({ ...previous, enabled })); }}/>
       {draft.enabled && <>
@@ -138,10 +140,14 @@ export function MemoryEmbeddingGroup({ active, models }: {
         </Field>
         {models.length === 0 && <p className="nd-usage-caption">还没有启用的模型服务，请先在「模型」页添加并启用。</p>}
         {models.length > 0 && compatibleModels.length === 0 && <p className="nd-usage-caption">当前已启用的模型服务协议暂不支持 /embeddings（仅支持 OpenAI 兼容协议）。</p>}
-        <Field label="Embedding 型号" error={fieldErrors.modelName}>
-          <Input ref={modelRef} value={draft.modelName} maxLength={200} disabled={saving} placeholder="例如 text-embedding-3-small 或 bge-m3"
-            onChange={event => { setNotice(''); setTestNotice(''); setTestError(''); setDraft(previous => ({ ...previous, modelName: event.target.value })); }}/>
-        </Field>
+        <div ref={modelRef}><Field label="Embedding 型号" error={fieldErrors.modelName}>
+          <EditableCombobox options={catalog.vectorModels} listLabel="向量型号候选" value={draft.modelName} maxLength={200} disabled={saving} placeholder="例如 text-embedding-3-small 或 bge-m3"
+            onChange={value => { setNotice(''); setTestNotice(''); setTestError(''); setDraft(previous => ({ ...previous, modelName: value })); }}/>
+        </Field></div>
+        <Button size="sm" variant="ghost" busy={catalog.listBusy} disabled={!draft.resourceId || saving}
+          onClick={() => void catalog.refresh({ kind: 'saved', resourceId: draft.resourceId })}>读取向量型号</Button>
+        {catalog.listLoaded && <p className="nd-usage-caption" role="status">发现 {catalog.vectorModels.length} 个候选，仍可手填并测试。</p>}
+        {catalog.listError && <p role="alert">{catalog.listError}</p>}
       </>}
       <div>
         <div className="config-actions">

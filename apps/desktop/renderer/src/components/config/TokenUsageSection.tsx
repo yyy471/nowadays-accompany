@@ -28,6 +28,23 @@ function maxTotalOf(rows: ReadonlyArray<{ totalTokens: string }>): string {
   return best.toString();
 }
 
+function Diagnostics({ totals }: { totals: TokenUsageTotalsView }) {
+  const data = totals.diagnostics;
+  if (!data) return null;
+  const time = (value: number | null) => value === null ? '未知' : value.toLocaleString() + ' ms';
+  const failures = Object.entries(data.failures).sort((a, b) => b[1] - a[1]).map(([reason, count]) => reason + ' × ' + count);
+  const fee = (value: number) => value.toLocaleString('zh-CN', { maximumFractionDigits: 8 });
+  return <section className="nd-usage-section" aria-label="调用表现与费用">
+    <h3>调用表现与费用</h3>
+    <p className="nd-usage-caption">平均首字 {time(data.firstTextMs)} · 平均可观察推理 {time(data.reasoningMs)} · 平均总耗时 {time(data.elapsedMs)}</p>
+    <p className="nd-usage-caption">限流 {data.rateLimited} 次{failures.length ? ' · ' + failures.join(' · ') : ''}</p>
+    <p className="nd-usage-caption">{data.pricedCalls
+      ? '人民币 ' + fee(data.fees.CNY) + ' 元 · ' + fee(data.fees.USD) + ' 美元 · 已计价 ' + data.pricedCalls + ' / ' + totals.callCount + ' 次，其中估算 ' + data.estimates + ' 次'
+      : '费用未知，可在模型设置填写单价。'}</p>
+    <p className="nd-usage-caption">各项仅统计有记录的调用。推理时间从首个推理片段起算，未返回片段的调用不计入平均值。</p>
+  </section>;
+}
+
 function formatCallSummary(totals: TokenUsageTotalsView): string {
   const parts = [`已回报 ${formatTokenCount(totals.reportedCallCount)} 次`];
   if (totals.missingUsageCount !== '0') {
@@ -325,6 +342,7 @@ export function TokenUsageSection({ active }: { active: boolean }) {
               {primaryUse && summary.totals.totalTokens !== '0' && <strong>主要用途为{categoryLabel(primaryUse.category)}，共 {formatTokenCount(primaryUse.totalTokens)} Token。 </strong>}
               按本机日期统计，删除角色或模型服务后仍保留记录。
             </p>
+            <Diagnostics totals={summary.totals}/>
             {summary.totals.callCount === '0' ? (
               <p className="nd-usage-empty">这段时间内没有符合条件的模型调用记录。</p>
             ) : (

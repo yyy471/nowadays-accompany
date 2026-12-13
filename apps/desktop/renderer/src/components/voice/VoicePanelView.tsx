@@ -200,6 +200,7 @@ export function VoicePanelView({
         form={form}
       />
       <VoiceTimbreFields
+        presetOnly={!!selectedService?.config.speech}
         group={group}
         isLegacy={isLegacy}
         form={form}

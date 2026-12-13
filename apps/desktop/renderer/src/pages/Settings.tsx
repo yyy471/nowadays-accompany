@@ -1,3 +1,4 @@
+import { describeCapabilities } from '../components/model/model-catalog';
 import { errorText } from '../lib/error-text';
 import { ExtensionCreate } from '../components/config/ExtensionImport';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
@@ -493,7 +494,7 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
           ...(newModelProbe.draftRouteTestIds.length ? { draftRouteTestIds: newModelProbe.draftRouteTestIds } : {}),
         },
       });
-      if (newModelProbe.listLoaded) writeModelCache(providerCacheKey(resource), carriedModels);
+      if (newModelProbe.listLoaded) writeModelCache(providerCacheKey(resource), carriedModels, newModelProbe.capabilities);
       if (newModelProbe.notice?.source === 'test' && newModelProbe.testModel === trimmedModel) rememberTest(resource.resourceId, newModelProbe.notice.role === 'status');
       setResources(previous => [...previous.filter(item => item.resourceId !== resource.resourceId), resource]);
       setRefreshVersion(v => v + 1);
@@ -814,9 +815,10 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
               </MediaGroup>
               <MediaGroup title="模型" group={group}>
                 <ModelNamePicker settings value={newModelName} onChange={value => { setNewModelName(value); newModelProbe.invalidateTest(); }}
-                  presets={modelPresets(modelAdapter, modelUrl)} models={newModelProbe.models} listBusy={newModelProbe.listBusy} listError={newModelProbe.listError}
+                  presets={modelPresets(modelAdapter, modelUrl)} models={newModelProbe.textModels} listBusy={newModelProbe.listBusy} listError={newModelProbe.listError}
                   listLoaded={newModelProbe.listLoaded} testBusy={newModelProbe.testBusy} testNote={newModelProbe.testModel === newModelName ? newModelProbe.testNote : ''}
                   notice={newModelNotice} onRefresh={() => runNewModelProbe('list')} onTest={() => runNewModelProbe('test')} disabled={modelBusy}/>
+                {describeCapabilities(newModelProbe.capabilities[newModelName]) && <p className="config-service-form-note">{describeCapabilities(newModelProbe.capabilities[newModelName])}</p>}
               </MediaGroup>
             </>}
           </NewModelSheet>

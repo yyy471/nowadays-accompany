@@ -105,7 +105,7 @@
 
 设置页的「协议」可选择通用协议或指定服务商。指定服务商会填入官方基础地址，用户仍可改为自己的代理。新服务和已保存服务均可点击「读取列表」。角色配置里的对话模型和记忆模型使用所选资源的目录，也可以直接输入模型 ID。网络或鉴权失败时保留已有候选和输入值。「测试连接」单独发送简短生成请求。全局模型和生图服务的完整表单在模型名旁提供一次连接测试；单独编辑连接时可就地测试。语音服务一次测试同时读取引擎目录。
 
-下表的入口核对日期为 **2026-11-20**。目录路径相对于所选基础地址。
+目录路径相对于所选基础地址。下表列出内置预设，实际可用型号受地域、账号和服务端配置影响。
 
 | 服务商 | 官方基础地址 | 模型候选与生成方式 |
 | --- | --- | --- |
@@ -115,6 +115,11 @@
 | xAI | `https://api.x.ai/v1` | 用 Bearer 密钥读取 `/language-models` 的模型 ID 和别名，生成走 Responses，续轮携带加密推理块。[语言模型目录](https://docs.x.ai/developers/rest-api-reference/inference/models) · [推理模型调用](https://docs.x.ai/developers/model-capabilities/text/best-practices) |
 | Z.AI | `https://api.z.ai/api/paas/v4` | 用 Bearer 密钥读取 `/models`，生成走 Chat Completions。Coding Plan 用户可将基础地址改为 `https://api.z.ai/api/coding/paas/v4`，并填入对应套餐的密钥。[账户类型与端点](https://zcode.z.ai/en/docs/configuration) · [标准目录](https://api.z.ai/api/paas/v4/models) |
 | 小米 MiMo | `https://api.xiaomimimo.com/v1` | 用 `api-key` 读取 `/models` 和调用 Chat Completions。文本选择器过滤独立 ASR、TTS 模型。连续调用工具时完整回传各批推理字段。[模型目录](https://mimo.mi.com/docs/en-US/api/model/list-models) · [推理续轮](https://mimo.mi.com/docs/en-US/usage-guide/passing-back-reasoning_content) |
+| 阿里百炼 | `https://dashscope.aliyuncs.com/compatible-mode/v1` | 按地域调整基础地址与密钥。[服务地址](https://help.aliyun.com/zh/model-studio/base-url) |
+| 火山方舟 | `https://ark.cn-beijing.volces.com/api/v3` | 可直接填入已开通的模型或接入点 ID。[兼容接口](https://docs.volcengine.com/docs/ark/compatible-with-openai-sdk?lang=zh) |
+| 硅基流动 | `https://api.siliconflow.cn/v1` | 保留目录中的完整模型 ID。[接入说明](https://docs.siliconflow.cn/docs/userguide/quickstart) |
+| 腾讯混元 | `https://api.hunyuan.cloud.tencent.com/v1` | 使用 OpenAI 兼容接口，按账号权限读取或手填型号。[接入说明](https://developer.cloud.tencent.com/article/2777822?policyId=1004) |
+| Ollama | `http://127.0.0.1:11434/v1` | 本机标准路径可通过 [模型详情](https://docs.ollama.com/api-reference/show-model-details) 补充能力，读取失败保留已有候选。 |
 | Google AI Studio | `https://generativelanguage.googleapis.com/v1beta` | 点击后按 `nextPageToken` 读取各页，只列出支持 `generateContent` 的候选。[模型目录](https://ai.google.dev/api/models#method:-models.list) |
 | Google Vertex AI 自动连接 | `https://aiplatform.googleapis.com/v1/publishers/google` | 下拉框提供 Gemini 4 Neon、Hydrogen、Carbon、Argon，以及 3.8 Flash、3.5 Flash、3.1 Pro Preview、3 Flash Preview、3.5 Flash-Lite 和 3.1 Flash-Lite，也可手填其他 ID。可用「测试连接」确认当前账号能否调用所选模型。[Express 概览](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/start/express-mode/overview) · [模型生命周期](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/model-versions) |
 | Google Vertex AI 标准全局端点 | `https://aiplatform.googleapis.com/v1/projects/PROJECT_ID/locations/global/publishers/google` | 使用自己的项目 ID。候选包含 Gemini 4 Neon、Hydrogen、Carbon、Argon 及通用 Flash 模型，实际调用取决于项目权限。[Gemini 4 接入指南](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/start/get-started-with-gemini-4) |
@@ -124,6 +129,13 @@
 Vertex 的「连接 → 安全阈值」对四类可配置内容统一生效。高从低风险起拦截，默认沿用模型默认阈值，关闭对应 `OFF`。每次生成（含连接测试和工具续轮）均在顶层 `safetySettings` 发送四类设置。旧资源默认沿用模型阈值。[Google 安全过滤说明](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/capabilities/configure-safety-filters)
 
 模型资源的可选 `provider` 标识服务商，`protocol` 记录实际传输协议。没有 `provider` 的既有资源继续使用原配置。凭据复用按服务商、协议和 origin 校验。服务商变化会使模型候选缓存和测试结果失效。角色只向同一资源、服务商、协议、地址和模型续传原生推理与签名。同一轮中各批原生调用与工具结果按产生顺序配对。DeepSeek 和 MiMo 启用工具时，本地保存的历史回复通过带角色标记的引用提供。
+
+#### 2.3.2 能力、诊断与费用（DL-259）
+
+- 读取目录时提取上下文、输入输出上限、视觉、推理档位、工具、文本与向量能力。只将可解释的字段展示为厂商声明。文本和向量各自筛选候选，允许手填。运行时按适用的已知上限约束容量，保留用户更小的限制。
+- 测试连接记录服务、凭据版本和型号。文件或环境变量引用还校验解析内容的摘要。返回截断、固定应答或答错随机色带均不能证明识图成功。明确拒绝图片时再测纯文本。目录声明、连接成功、完整回复、识图实测分别展示或使用。
+- 用量页只汇总实际采集的指标。首字从调用开始计到第一段正文，推理耗时按可见的推理事件到正文或结束估计。无事件时不补零。上游返回的实际费用优先，缺少费用时按匹配型号配置的每百万输入、输出及缓存读取单价估算。人民币、美元分开累计，不能计价的调用不计入已计价数。该统计不代替厂商账单。
+- 主对话遇到限流时受既有重试次数和已展示内容限制，遵守可用的 `Retry-After`。等待超过 30 秒时直接返回失败，避免持续阻塞。
 
 ### 2.4 数据归属与凭据脱敏规则
 

@@ -65,6 +65,7 @@ export interface VoiceServiceItem {
   createdAt?: string;
   updatedAt?: string;
   config: {
+    speech?: { model: string; keyEnv: string };
     protocol: VoiceProtocol;
     baseUrl: string;
     defaultEngine?: string;
@@ -142,7 +143,7 @@ export interface VoiceFormIssue {
 }
 
 /** DL-205：全局语音服务草稿按输入项拆分的原因，供 Field 就地提示与首错定位。 */
-export type VoiceServiceField = "name" | "protocol" | "baseUrl";
+export type VoiceServiceField = "name" | "protocol" | "baseUrl" | "speechModel" | "keyEnv";
 
 export interface VoiceServiceIssue {
   field: VoiceServiceField;
@@ -502,17 +503,19 @@ export function syncVoiceFormServices(form: VoiceForm, services: VoiceServiceIte
       ...form,
       serviceId: first.serviceId,
       protocol: first.config.protocol,
+      ...(first.config.speech && { sourceKind: "preset" as const, ttsEngine: "" }),
       baseUrl: first.config.baseUrl
     };
   }
   const matched = services.find((item) => item.serviceId === form.serviceId);
   if (
     matched &&
-    (form.protocol !== matched.config.protocol || form.baseUrl !== matched.config.baseUrl)
+    (form.protocol !== matched.config.protocol || form.baseUrl !== matched.config.baseUrl || (matched.config.speech && (form.sourceKind !== "preset" || form.ttsEngine)))
   ) {
     return {
       ...form,
       protocol: matched.config.protocol,
+      ...(matched.config.speech && { sourceKind: "preset" as const, ttsEngine: "" }),
       baseUrl: matched.config.baseUrl
     };
   }
@@ -649,6 +652,7 @@ export function describeVoiceFailure(error?: {
 
 /** 全局语音服务配置草稿校验（设置 -> 模型 -> 语音 创建与详情共用）。 */
 export function validateVoiceServiceDraft(draft: {
+  speech?: { model: string; keyEnv: string };
   name?: string;
   protocol?: VoiceProtocol | string;
   baseUrl?: string;
@@ -661,6 +665,7 @@ export function validateVoiceServiceDraft(draft: {
  * 顺序即字段渲染顺序，首项就是应聚焦的位置；协议选项来自下拉，正常不会命中。
  */
 export function voiceServiceIssues(draft: {
+  speech?: { model: string; keyEnv: string };
   name?: string;
   protocol?: VoiceProtocol | string;
   baseUrl?: string;
@@ -678,6 +683,10 @@ export function voiceServiceIssues(draft: {
       issues.push({ field: "baseUrl", message: problem });
     }
   }
+  if (draft?.speech) {
+    if (!draft.speech.model.trim() || draft.speech.model.trim().length > 200) issues.push({ field: "speechModel", message: "请填写 1 到 200 个字符的语音型号。" });
+    if (!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(draft.speech.keyEnv)) issues.push({ field: "keyEnv", message: "请填写密钥所在的环境变量名，例如 OPENAI_API_KEY。请勿输入密钥本身。" });
+  }
   if (draft?.protocol !== "nowadays-tts-v1" && draft?.protocol !== "indextts") {
     issues.push({ field: "protocol", message: "不支持的语音服务协议。" });
   }
@@ -686,11 +695,13 @@ export function voiceServiceIssues(draft: {
 
 /** 构造全局语音服务的 config 请求体。 */
 export function toVoiceServiceConfig(draft: {
+  speech?: { model: string; keyEnv: string };
   protocol: VoiceProtocol;
   baseUrl: string;
   defaultEngine?: string | null;
 }): {
   protocol: VoiceProtocol;
+  speech?: { model: string; keyEnv: string };
   baseUrl: string;
   defaultEngine?: string;
 } {
@@ -700,6 +711,7 @@ export function toVoiceServiceConfig(draft: {
   return {
     protocol,
     baseUrl: normalizeBaseUrl(draft.baseUrl),
+    ...(draft.speech && { speech: { model: draft.speech.model.trim(), keyEnv: draft.speech.keyEnv } }),
     ...(defaultEngine ? { defaultEngine } : {})
   };
 }

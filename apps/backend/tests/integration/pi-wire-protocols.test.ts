@@ -1,3 +1,4 @@
+import { referenceSalt } from "../../src/application/resources/credential-resolver.js";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { randomUUID } from "node:crypto";
@@ -65,7 +66,7 @@ for (const flavor of ["anthropic-messages", "google-generative-ai", "google-vert
         const now = new Date().toISOString();
         const call = f.app.appStore.saveModelTestCall({ resourceId, modelName: savedModel, protocol: config.protocol, status: "succeeded",
           startedAt: now, finishedAt: now, errorCode: null, configFingerprint: null, usageJson: null });
-        f.app.appStore.saveVertexTestRoute(call, vertexRouteFingerprint(config, "reference:env:PI_PROTOCOL_TEST_KEY"),
+        f.app.appStore.saveVertexTestRoute(call, vertexRouteFingerprint(config, referenceSalt(config.credentialRef, key)),
           local + "/v1/projects/mock/locations/global/publishers/google");
       }
       const host = "http://127.0.0.1:" + await listen(f.app.server, 0, "127.0.0.1");

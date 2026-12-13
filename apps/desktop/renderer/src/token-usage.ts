@@ -15,6 +15,7 @@ export type TokenUsageCategory =
   | "connection_test";
 
 export interface TokenUsageTotalsView {
+  diagnostics?: import("../../../backend/src/domain/token-usage").UsageDiagnostics;
   inputTokens: string;
   cachedTokens: string;
   cacheCreationTokens: string;

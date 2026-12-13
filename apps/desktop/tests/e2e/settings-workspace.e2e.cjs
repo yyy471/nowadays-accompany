@@ -1016,6 +1016,8 @@ async function run() {
   await ev(setValue(group('名称', 'input'), '本机测试生图'));
   await ev(setValue(group('连接', 'input'), 'http://127.0.0.1:8188'));
   await value('input[aria-label="生图密钥"]', 'secret-img');
+  await assertSingleProbe();
+  await click(sheetButton('内置 MOSS-Image 模板'));
   await click(sheetButton('读取模型列表'));
   await sheetText('已读取 2 个模型');
   await openModelOptions(2);

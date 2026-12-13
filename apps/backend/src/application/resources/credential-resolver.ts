@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { ModelCredentialUnavailableError } from "../../domain/errors.js";
 import { resolveCredential } from "../../model/credentials.js";
 import type { SecretStore } from "../../storage/core/secret-store.js";
@@ -24,7 +25,30 @@ export type CredentialState =
  * 统一凭据解析：对话、记忆整理、过场图规划和连接测试都从这里取值。
  * 已保存的密钥优先于 env:/file: 引用；两者同时存在由资源服务在写入前拒绝。
  */
+export function referenceSalt(ref: string | undefined, value: string | undefined): string {
+  return ref === undefined ? "none" : "reference:" + createHash("sha256").update(JSON.stringify([ref, value])).digest("hex");
+}
+
 export class CredentialResolver {
+  // 只在当前应用内保留已领取配置对应的凭据，避免配置序列化时泄露密钥。
+  private readonly bindings = new WeakMap<object, { resource: string; state: CredentialState }>();
+
+  bind(config: object, resource: string, state: CredentialState): void {
+    this.bindings.set(config, { resource, state });
+  }
+
+  boundValue(resource: string, config: { credentialRef?: string | undefined }): string | undefined {
+    const held = this.bindings.get(config);
+    if (!held || held.resource !== resource) return this.resolve(resource, config.credentialRef);
+    return this.valueOfState(resource, held.state);
+  }
+
+  valueOfState(resource: string, state: CredentialState): string | undefined {
+    if (state.kind === "unavailable" || (state.kind === "reference" && !state.resolvable)) {
+      throw new ModelCredentialUnavailableError(state.kind === "reference" ? state.reference : "stored:" + resource);
+    }
+    return state.kind === "missing" ? undefined : state.value;
+  }
   constructor(
     private readonly appRoot: string,
     private readonly secrets: SecretStore,
@@ -120,8 +144,7 @@ export class CredentialResolver {
   /**
    * 参与连接测试指纹的凭据版本：密钥替换或清除后，旧测试结果应标为过期。
    */
-  fingerprintSalt(resourceId: string, reference?: string): string {
-    const state = this.inspect(resourceId, reference);
+  fingerprintSalt(resourceId: string, reference?: string, state = this.inspect(resourceId, reference)): string {
     if (state.kind === "stored") {
       return `stored:${state.fingerprint}`;
     }
@@ -129,7 +152,7 @@ export class CredentialResolver {
       return `unavailable:${state.fingerprint}`;
     }
     if (state.kind === "reference") {
-      return `reference:${state.reference}`;
+      return referenceSalt(state.reference, state.value);
     }
     return "none";
   }

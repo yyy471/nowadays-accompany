@@ -181,6 +181,7 @@ async function run() {
         provider: 'deepseek',
         baseUrl: `http://127.0.0.1:${stubPort}/v1`,
         modelName: 'stub-chat',
+        pricing: { model: 'stub-chat', currency: 'CNY', input: 2, output: 4, cached: 1 },
       },
     }),
   );
@@ -341,6 +342,12 @@ async function run() {
       ),
     '7d total matches backend',
   );
+  const metrics = api7d.totals.diagnostics;
+  assert.ok(metrics.estimates > 0 && metrics.fees.CNY > 0 && metrics.firstTextMs >= 0, '离线调用应持久化按型号估算费用和首字耗时');
+  const breakdown = await ev(`document.querySelector('[aria-label="调用表现与费用"]')?.textContent`);
+  assert.match(breakdown, /平均首字/);
+  assert.ok(breakdown.includes('人民币 ' + metrics.fees.CNY.toLocaleString('zh-CN', { maximumFractionDigits: 8 }) + ' 元'));
+  assert.ok(breakdown.includes('其中估算 ' + metrics.estimates + ' 次'));
   const kpis7d = await ev(`({
     total: document.querySelector('[data-testid="usage-total-tokens"]')?.textContent?.trim(),
     input: document.querySelector('[data-testid="usage-input-tokens"]')?.textContent?.trim(),

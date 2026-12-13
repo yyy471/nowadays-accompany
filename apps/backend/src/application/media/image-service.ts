@@ -1,5 +1,7 @@
+import { cloudModels } from "../../model/cloud-media.js";
 import { randomUUID } from "node:crypto";
 import {
+  ImageServiceDisabledError, ImageWorkflowInvalidError,
   ImageServiceNotFoundError,
   InvalidImageServiceConfigError,
   ResourceCredentialConflictError,
@@ -257,11 +259,22 @@ export class ImageServiceService {
     return this.probeConnection(connection, workflow);
   }
 
+  workflowClient(serviceId: string): ComfyUiClient {
+    const { record, token } = this.resolveConnection(serviceId);
+    if (!record.enabled) throw new ImageServiceDisabledError(serviceId);
+    if (record.config.protocol !== "comfyui") throw new ImageWorkflowInvalidError("请选择 ComfyUI 服务");
+    return new ComfyUiClient({ baseUrl: record.config.baseUrl, token, requestTimeoutMs: this.probeTimeoutMs });
+  }
+
   async probeConnection(
     connection: { record: ImageServiceRecord; token: string | undefined },
     workflow: ComfyWorkflow,
   ): Promise<ImageServiceProbeResult> {
     const started = Date.now();
+    if (connection.record.config.protocol === "openai-images") {
+      const models = await cloudModels(connection.record.config.baseUrl, connection.token, AbortSignal.timeout(this.probeTimeoutMs));
+      return { probe: { cloud: true, reachable: true, workflowReady: true, missingNodes: [], devices: [], comfyuiVersion: null, models }, elapsedMs: Date.now() - started };
+    }
     const client = new ComfyUiClient({
       baseUrl: connection.record.config.baseUrl,
       token: connection.token,

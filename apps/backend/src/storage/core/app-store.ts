@@ -75,6 +75,7 @@ export interface ModelTestCallRecord {
   errorCode: string | null;
   configFingerprint: string | null;
   visionSupport: ModelVisionSupport | null;
+  replyComplete?: boolean;
   startedAt: string;
   finishedAt: string;
 }
@@ -88,6 +89,7 @@ interface ModelTestCallRow {
   error_code: string | null;
   config_fingerprint: string | null;
   vision_support: ModelVisionSupport | null;
+  reply_complete: number | null;
   started_at: string;
   finished_at: string;
 }
@@ -142,15 +144,15 @@ export class AppStore {
     const row = this.db
       .prepare(
         `SELECT t.test_call_id, t.resource_id, t.model_name, t.protocol, t.status,
-                t.error_code, t.config_fingerprint, c.vision AS vision_support,
+                t.error_code, t.config_fingerprint, c.vision AS vision_support, c.reply_complete,
                 t.started_at, t.finished_at
            FROM model_test_calls t
            LEFT JOIN model_test_capabilities c USING (test_call_id)
-          WHERE t.resource_id = ? AND (? IS NULL OR t.model_name = ?)
+          WHERE t.resource_id = ? AND (? IS NULL OR (t.model_name = ? OR (t.protocol = 'google-gemini' AND t.model_name IN ('models/' || ?, 'publishers/google/models/' || ?))))
           ORDER BY t.finished_at DESC, t.rowid DESC
           LIMIT 1`,
       )
-      .get(resourceId, model ?? null, model ?? null) as ModelTestCallRow | undefined;
+      .get(resourceId, model ?? null, model ?? null, model ?? null, model ?? null) as ModelTestCallRow | undefined;
     return row === undefined ? null : mapModelTestCall(row);
   }
 
@@ -158,16 +160,17 @@ export class AppStore {
     testCallId: string,
     fingerprint: string,
     vision: ModelVisionSupport,
+    replyComplete?: boolean,
   ): void {
     this.db
       .prepare(
-        `INSERT INTO model_test_capabilities (test_call_id, capability_fingerprint, vision)
-         VALUES (?, ?, ?)
+        `INSERT INTO model_test_capabilities (test_call_id, capability_fingerprint, vision, reply_complete)
+         VALUES (?, ?, ?, ?)
          ON CONFLICT(test_call_id) DO UPDATE SET
            capability_fingerprint = excluded.capability_fingerprint,
-           vision = excluded.vision`,
+           vision = excluded.vision, reply_complete = excluded.reply_complete`,
       )
-      .run(testCallId, fingerprint, vision);
+      .run(testCallId, fingerprint, vision, replyComplete === undefined ? null : Number(replyComplete));
   }
 
   verifiedModelVision(
@@ -180,11 +183,11 @@ export class AppStore {
         `SELECT t.status, c.capability_fingerprint, c.vision
            FROM model_test_calls t
            LEFT JOIN model_test_capabilities c USING (test_call_id)
-          WHERE t.resource_id = ? AND t.model_name = ?
+          WHERE t.resource_id = ? AND (t.model_name = ? OR (t.protocol = 'google-gemini' AND t.model_name IN ('models/' || ?, 'publishers/google/models/' || ?)))
           ORDER BY t.finished_at DESC, t.rowid DESC
           LIMIT 1`,
       )
-      .get(resourceId, model) as
+      .get(resourceId, model, model, model) as
       | {
           status: string;
           capability_fingerprint: string | null;
@@ -210,8 +213,8 @@ export class AppStore {
 
   verifiedVertexBase(resourceId: string, model: string, fingerprint: string): string | undefined {
     const row = this.db.prepare(`SELECT r.base_url FROM model_test_calls t JOIN vertex_test_routes r USING (test_call_id)
-      WHERE t.resource_id = ? AND t.model_name = ? AND r.route_fingerprint = ? AND t.status = 'succeeded'
-      ORDER BY t.finished_at DESC, t.rowid DESC LIMIT 1`).get(resourceId, model, fingerprint) as { base_url: string } | undefined;
+      WHERE t.resource_id = ? AND (t.model_name = ? OR (t.protocol = 'google-gemini' AND t.model_name IN ('models/' || ?, 'publishers/google/models/' || ?))) AND r.route_fingerprint = ? AND t.status = 'succeeded'
+      ORDER BY t.finished_at DESC, t.rowid DESC LIMIT 1`).get(resourceId, model, model, model, fingerprint) as { base_url: string } | undefined;
     return row?.base_url;
   }
 
@@ -219,7 +222,7 @@ export class AppStore {
     const row = this.db
       .prepare(
         `SELECT t.test_call_id, t.resource_id, t.model_name, t.protocol, t.status,
-                t.error_code, t.config_fingerprint, c.vision AS vision_support,
+                t.error_code, t.config_fingerprint, c.vision AS vision_support, c.reply_complete,
                 t.started_at, t.finished_at
            FROM model_test_calls t
            LEFT JOIN model_test_capabilities c USING (test_call_id)
@@ -531,6 +534,15 @@ export class AppStore {
     return row?.value ?? null;
   }
 
+  /** 只缓存结构化能力摘要。草稿和已保存服务按同一凭据内容识别，按写入顺序保留最近 32 份。 */
+  cacheCatalog(key: string, value: string): void {
+    this.db.transaction(() => {
+      this.db.prepare("DELETE FROM app_meta WHERE key = ?").run("catalog:" + key);
+      if (value.length <= 2_000_000) this.setMeta("catalog:" + key, value);
+      this.db.prepare("DELETE FROM app_meta WHERE key IN (SELECT key FROM app_meta WHERE key LIKE 'catalog:%' ORDER BY rowid DESC LIMIT -1 OFFSET 32)").run();
+    })();
+  }
+
   setMeta(key: string, value: string): void {
     this.db
       .prepare(
@@ -623,6 +635,7 @@ function mapModelTestCall(row: ModelTestCallRow): ModelTestCallRecord {
     errorCode: row.error_code,
     configFingerprint: row.config_fingerprint,
     visionSupport: row.vision_support ?? null,
+    ...(row.reply_complete == null ? {} : { replyComplete: row.reply_complete === 1 }),
     startedAt: row.started_at,
     finishedAt: row.finished_at,
   };

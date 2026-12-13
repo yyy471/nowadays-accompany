@@ -1,3 +1,5 @@
+import { inspectWorkflow, workflowIssues } from "./workflow-library.js";
+import { randomUUID } from "node:crypto";
 import { outboundFetch } from "../model/outbound-fetch.js";
 import { createHash } from "node:crypto";
 import {
@@ -64,16 +66,41 @@ export class ComfyUiClient {
   ): Promise<ImageServiceProbe> {
     const stats = await this.systemStats(signal);
     const nodes = await this.objectInfo(signal);
+    const { issues, unchecked } = workflowIssues(workflow, nodes);
     const required = requiredNodeTypes(workflow);
     const missingNodes = required.filter((type) => nodes[type] === undefined);
     return {
       reachable: true,
       comfyuiVersion: stats.version,
       devices: stats.devices,
-      workflowReady: missingNodes.length === 0,
+      workflowReady: missingNodes.length === 0 && issues.length === 0,
+      ...(issues.length ? { issues } : {}),
+      ...(unchecked.length ? { unchecked } : {}),
       missingNodes,
       models: listModels(nodes),
     };
+  }
+
+  async workflows(signal?: AbortSignal): Promise<string[]> {
+    const response = await this.send("GET", "/userdata?dir=workflows&recurse=true", { signal });
+    if (response.status === 404) { await response.body?.cancel().catch(() => {}); return []; }
+    assertOk(response.status, "读取工作流目录");
+    let paths: unknown;
+    try { paths = JSON.parse((await readBoundedBody(response, MAX_JSON_BYTES)).toString("utf8")); }
+    catch { throw new ImageWorkflowInvalidError("工作流目录过大或格式异常，请导入 API JSON"); }
+    if (!Array.isArray(paths)) throw new ImageWorkflowInvalidError("服务未提供工作流目录，请导入 API JSON");
+    return [...new Set(paths.filter((name): name is string => typeof name === "string" && validPath(name)))].sort();
+  }
+
+  async inspect(source: { name: string; json?: unknown }, signal?: AbortSignal) {
+    if (source.json === undefined && !validPath(source.name)) throw new ImageWorkflowInvalidError("工作流路径无效");
+    const value = source.json !== undefined ? source.json : await this.json("GET", "/userdata/" + encodeURIComponent("workflows/" + source.name), signal);
+    const info = await this.objectInfo(signal).catch(error => {
+      // 已导出的 API 图可以离线绑定，缺少节点声明时仍提示用户重新检查。
+      if (source.json && !Array.isArray((source.json as { nodes?: unknown }).nodes)) return {};
+      throw error;
+    });
+    return inspectWorkflow(value, info);
   }
 
   async systemStats(
@@ -118,10 +145,19 @@ export class ComfyUiClient {
     options: {
       signal?: AbortSignal | undefined;
       outputNodeId?: string | null;
+      onProgress?: (stage: string) => void;
     } = {},
   ): Promise<ComfyUiImage> {
     const deadline = Date.now() + this.generationTimeoutMs;
-    const promptId = await this.submit(workflow, options.signal);
+    const timeout = AbortSignal.timeout(this.generationTimeoutMs);
+    const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+    options.onProgress?.("正在提交");
+    const promptId = await this.submit(workflow, signal).catch(error => {
+      if (timeout.aborted) throw new ImageGenerationTimeoutError(this.generationTimeoutMs);
+      throw error;
+    });
+    options.onProgress?.("已提交，等待出图");
+    let polls = 0;
     let cleaned = false;
     const cancelRemote = async (): Promise<void> => {
       cleaned = true;
@@ -133,7 +169,7 @@ export class ComfyUiClient {
           await cancelRemote();
           throw new ImageGenerationFailedError("生图已取消");
         }
-        const entry = await this.history(promptId, options.signal);
+        const entry = await this.history(promptId, signal);
         if (entry !== null) {
           if (entry.failed) {
             throw new ImageGenerationFailedError("ComfyUI 执行工作流失败", {
@@ -141,22 +177,35 @@ export class ComfyUiClient {
               detail: entry.failed,
             });
           }
-          const image = pickImage(entry.outputs, options.outputNodeId ?? null);
+          const image = pickImage(entry.outputs, options.outputNodeId ?? null, workflow[options.outputNodeId ?? ""]?.class_type === "PreviewImage");
           if (image !== null) {
-            return this.view(image, options.signal);
+            options.onProgress?.("正在下载");
+            return await this.view(image, signal);
+          }
+          if (entry.completed) {
+            const ids = Object.keys(entry.outputs).filter(id => pickImage(entry.outputs, id, true));
+            throw new ImageGenerationFailedError("工作流已完成，节点 " + (options.outputNodeId ?? "自动") + " 没有图片。可用输出 " + (ids.join("、") || "无"));
           }
         }
         if (Date.now() >= deadline) {
           await cancelRemote();
           throw new ImageGenerationTimeoutError(this.generationTimeoutMs);
         }
-        await delay(this.pollIntervalMs, options.signal);
+        if (options.onProgress && polls++ % 4 === 0) {
+          const queue = await this.json("GET", "/queue", signal).catch(() => null);
+          for (const key of ["queue_pending", "queue_running"]) {
+            const entries = queue?.[key];
+            if (Array.isArray(entries) && entries.some(row => row?.[1] === promptId)) options.onProgress(key === "queue_pending" ? "正在排队" : "正在执行工作流");
+          }
+        }
+        await delay(Math.min(this.pollIntervalMs, Math.max(1, deadline - Date.now())), signal);
       }
     } catch (error) {
       // 轮询请求在等待中被中止时不会回到循环顶部，这里补一次远端清理。
-      if (!cleaned && options.signal?.aborted === true) {
+      if (!cleaned && signal.aborted) {
         await cancelRemote();
       }
+      if (timeout.aborted) throw new ImageGenerationTimeoutError(this.generationTimeoutMs);
       throw error;
     }
   }
@@ -166,7 +215,7 @@ export class ComfyUiClient {
     signal?: AbortSignal,
   ): Promise<string> {
     const response = await this.send("POST", "/prompt", {
-      body: JSON.stringify({ prompt: workflow, client_id: "nowadays" }),
+      body: JSON.stringify({ prompt: workflow, client_id: randomUUID() }),
       signal,
     });
     if (response.status === 400) {
@@ -205,12 +254,17 @@ export class ComfyUiClient {
 
   /** 取消排队或执行中的任务；失败只影响服务端资源，不改变本地结论。 */
   async cancel(promptId: string): Promise<void> {
-    try {
-      await this.send("POST", "/queue", {
-        body: JSON.stringify({ delete: [promptId] }),
-      });
-    } catch {
-      // 任务可能已经开始执行，取消失败不覆盖原本的超时或取消原因。
+    const signal = AbortSignal.timeout(3000);
+    const send = async (path: string, data: unknown) => {
+      const response = await this.send("POST", path, { signal, body: JSON.stringify(data) });
+      await response.body?.cancel();
+    };
+    await send("/queue", { delete: [promptId] }).catch(() => {});
+    // 老版本会忽略 prompt_id 并中断其它用户，版本不明时绝不调用 interrupt。
+    const version = (await this.systemStats(signal).catch(() => null))?.version;
+    const parts = version?.match(/^(\d+)\.(\d+)\.(\d+)$/);
+    if (parts && (Number(parts[1]) > 0 || Number(parts[2]) >= 45)) {
+      await send("/interrupt", { prompt_id: promptId }).catch(() => {});
     }
   }
 
@@ -234,7 +288,7 @@ export class ComfyUiClient {
         ? failureMessage(status?.messages) ?? "ComfyUI 执行工作流失败"
         : null;
     const outputs = asRecord(entry.outputs) ?? {};
-    return { failed, outputs };
+    return { failed, outputs, completed: status?.completed === true || statusStr === "success" };
   }
 
   private async view(
@@ -346,7 +400,13 @@ interface ComfyImageRef {
   type: string;
 }
 
+function validPath(name: string): boolean {
+  return name.length <= 512 && /\.json$/i.test(name) && !/[\\:%?#\x00-\x1f]/.test(name) &&
+    name.split("/").every(part => !!part && part !== "." && part !== "..");
+}
+
 interface HistoryEntry {
+  completed: boolean;
   failed: string | null;
   outputs: Record<string, unknown>;
 }
@@ -354,6 +414,7 @@ interface HistoryEntry {
 function pickImage(
   outputs: Record<string, unknown>,
   outputNodeId: string | null,
+  allowTemp = false,
 ): ComfyImageRef | null {
   const nodes =
     outputNodeId === null
@@ -373,7 +434,7 @@ function pickImage(
         continue;
       }
       // type 为 temp 的是预览图，正式结果取 output。
-      if (image.type === "temp") {
+      if (!allowTemp && image.type === "temp") {
         continue;
       }
       return {

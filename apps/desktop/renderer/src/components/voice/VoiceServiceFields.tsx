@@ -86,7 +86,7 @@ export function VoiceServiceFields({
       error={fieldError('serviceId')}
       hint={
         selectedService
-          ? `${selectedService.config.protocol === 'indextts' ? '旧 IndexTTS 协议（仅试听验证）' : '统一语音协议'} · ${selectedService.config.baseUrl}`
+          ? `${selectedService.config.speech ? '云端预置语音 · ' + selectedService.config.speech.model : selectedService.config.protocol === 'indextts' ? '旧 IndexTTS 协议（仅试听验证）' : '统一语音协议'} · ${selectedService.config.baseUrl}`
           : config !== null && !config.serviceId && config.baseUrl
             ? `当前沿用直连地址 ${config.baseUrl}；建议改为选择设置中维护的全局语音服务。`
             : '在「设置 → 模型 → 语音」管理服务。'

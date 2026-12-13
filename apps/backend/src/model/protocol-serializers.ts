@@ -1,3 +1,4 @@
+import { chatOutputField, chatUsageOptions, openAiOfficial } from "../domain/model-providers.js";
 import {
   APPLICATION_TRIGGER_INPUT,
   modelMessageChannelPrefix,
@@ -112,10 +113,10 @@ export function serializeModelRequest(
             }),
         ...(request.maxOutputTokens === undefined
           ? {}
-          : { max_tokens: request.maxOutputTokens }),
+          : { [chatOutputField(baseUrl, request.modelName)]: request.maxOutputTokens }),
         ...samplingFields(protocol, request, provider),
         stream: true,
-        ...(provider === "zai" ? {} : { stream_options: { include_usage: true } }),
+        ...chatUsageOptions(provider),
       });
     }
     case "openai-responses": {
@@ -153,7 +154,7 @@ export function serializeModelRequest(
         instructions: request.system,
         input: wireInput,
         include: ["reasoning.encrypted_content"],
-        ...(provider === "xai" ? { store: false } : {}),
+        ...(provider === "xai" || openAiOfficial(baseUrl) ? { store: false } : {}),
         ...(request.tools.length === 0
           ? {}
           : {

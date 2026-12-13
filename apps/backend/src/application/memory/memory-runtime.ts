@@ -633,10 +633,7 @@ export class MemoryRuntime {
         binding.config,
         this.credentials === null
           ? resolveCredential(this.appRoot, binding.config.credentialRef)
-          : this.credentials.resolve(
-              binding.resourceId,
-              binding.config.credentialRef,
-            ),
+          : this.credentials.boundValue(binding.resourceId, binding.config),
       ),
       binding,
     );

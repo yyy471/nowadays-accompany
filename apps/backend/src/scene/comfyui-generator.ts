@@ -1,6 +1,9 @@
+import { generateCloudImage } from "../model/cloud-media.js";
+import { bindWorkflow } from "./workflow-library.js";
 import { randomInt } from "node:crypto";
 import {
   AppError,
+  ImageGenerationTimeoutError,
   ImageServiceDisabledError,
   SceneImageNotConfiguredError,
   SceneImageServiceChangedError,
@@ -261,13 +264,21 @@ export interface SceneImageLayerAvailability {
 export function availableSceneImageLayers(
   settings: Pick<
     SceneImageSettingsRecord,
-    "modelType" | "workflow" | "outputNodeId" | "modelPath"
+    "modelType" | "workflow" | "outputNodeId" | "modelPath" | "workflows"
   >,
   hasReference: boolean,
 ): SceneImageLayerAvailability {
   const layers: SceneImageLayerMode[] = [];
   const unavailable: Array<{ layer: SceneImageLayerMode; reason: string }> = [];
 
+  if (settings.workflows) {
+    const useReference = settings.modelType === "img2img";
+    if (settings.workflows.background) layers.push("background");
+    else unavailable.push({ layer: "background", reason: "尚未绑定背景工作流" });
+    if (useReference ? settings.workflows.reference && hasReference : settings.workflows.person) layers.push("full_scene");
+    else unavailable.push({ layer: "full_scene", reason: useReference ? "需要参考图工作流和服饰参考图" : "尚未绑定人物工作流" });
+    return { layers, unavailable };
+  }
   let configured: ComfyWorkflow | undefined;
   let workflowError: string | undefined;
   if (settings.workflow !== null) {
@@ -379,9 +390,39 @@ export class ComfyUiImageGenerator {
     signal?: AbortSignal,
     reference?: SceneImageReferenceImage,
     layer: SceneImageLayerMode = "full_scene",
+    onProgress?: (stage: string) => void,
   ): Promise<GeneratedSceneImage> {
     const { settings, service } = runtime;
+    if (service.config.protocol === "openai-images") {
+      if (settings.modelType !== "text2img" || reference || settings.workflows || settings.workflow) {
+        throw new AppError(422, "CLOUD_TEXT_ONLY", "云端生图只支持文生图，不上传工作流和参考图");
+      }
+      onProgress?.("云端生成中");
+      const deadline = AbortSignal.timeout(service.config.timeoutMs ?? DEFAULT_GENERATION_TIMEOUT_MS);
+      return generateCloudImage(service.config.baseUrl, runtime.token, {
+        model: settings.modelPath, prompt, width: settings.width, height: settings.height,
+      }, signal ? AbortSignal.any([deadline, signal]) : deadline).catch(error => {
+        if (deadline.aborted) throw new ImageGenerationTimeoutError(service.config.timeoutMs ?? DEFAULT_GENERATION_TIMEOUT_MS);
+        throw error;
+      });
+    }
     const img2img = settings.modelType === "img2img";
+    const client = new ComfyUiClient({
+      baseUrl: service.config.baseUrl, token: runtime.token,
+      generationTimeoutMs: service.config.timeoutMs ?? DEFAULT_GENERATION_TIMEOUT_MS,
+    });
+    if (settings.workflows) {
+      const kind = layer === "background" ? "background" : img2img ? "reference" : "person";
+      const slot = settings.workflows[kind];
+      if (!slot) throw new AppError(422, "SCENE_WORKFLOW_REQUIRED", "请先绑定该用途的工作流");
+      const bound = bindWorkflow(slot, kind, settings, prompt, settings.seed ?? randomInt(0, 2_147_483_647));
+      if (bound.image) {
+        if (!reference) throw new AppError(422, "SCENE_REFERENCE_MISSING", "当前服饰没有参考图");
+        bound.image.inputs[bound.image.key] = await client.uploadReference(reference.data, reference.mediaType, signal);
+      }
+      const image = await client.run(bound.workflow, { signal, outputNodeId: bound.outputNodeId, ...(onProgress && { onProgress }) });
+      return { data: image.data, mediaType: image.mediaType, width: settings.width, height: settings.height };
+    }
     if (img2img && layer === "full_scene" && !settings.workflow) {
       throw new AppError(422, "SCENE_REFERENCE_WORKFLOW_REQUIRED", "图生图需要导入带 LoadImage 的 ComfyUI API 工作流");
     }
@@ -412,12 +453,7 @@ export class ComfyUiImageGenerator {
       },
       background ? bg?.output ?? null : referenceBranch?.output ?? settings.outputNodeId,
     );
-    const client = new ComfyUiClient({
-      baseUrl: service.config.baseUrl,
-      token: runtime.token,
-      generationTimeoutMs:
-        service.config.timeoutMs ?? DEFAULT_GENERATION_TIMEOUT_MS,
-    });
+
     if (referenceBranch && reference) {
       const [imageId, imageNode] = Object.entries(patched.workflow).find(
         ([, node]) => node.class_type === "LoadImage" && typeof node.inputs.image === "string",
@@ -433,6 +469,7 @@ export class ComfyUiImageGenerator {
     const image = await client.run(patched.workflow, {
       signal,
       outputNodeId: patched.outputNodeId,
+      ...(onProgress && { onProgress }),
     });
     // 真实尺寸由上层解码校验时确认，这里先按请求值回报。
     return {

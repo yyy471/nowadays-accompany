@@ -1902,6 +1902,11 @@ Nowadays 内置一份由项目维护、随应用更新的系统 Skill。用户�
 - 主角色通过一套受托管的工程 MCP 委派开发，Nowadays 统一管理工程任务、权限、工作区、回执与发布。首批接入 Pi、Codex CLI 与 Claude Code CLI。后续产品通过适配器接入同一委派流程。
 - 延续 DL-195、DL-201、DL-256 和 DL-257 的分工。角色任务、对话决策和交付仍归 Nowadays。工程执行器只承接获授权的开发步骤。各执行器在「设置 → 工程」集中管理，复用工程模型池。同一 DeepSeek 官方服务按请求协议选择对应地址。模型接入、会话续接与授权详见[设计与验收](./archive/09-role-runtime-and-transfer/external-engineering-agents.md)。
 
+### DL-259 模型接入与工作流生图
+
+- 按四阶段推进模型接入，修复厂商兼容、缓存失效与测试误判，统一模型能力识别，增加耗时、缓存、限流、失败与费用统计，扩展云端和本地服务。
+- ComfyUI 以工作流为主要选择对象。用户可读取已保存工作流，给角色绑定不同用途的工作流并指定输入和输出。保留既有内置模板和自定义工作流的使用路径。接入范围、实现选择与验证记录见[模型与工作流接入](./archive/05-model-settings-and-dialogue/model-and-workflow-integration.md)。
+
 ## 确认与变更记录
 
 [确认时间、修订缘由与原始参考](./archive/07-documentation/decision-history.md)

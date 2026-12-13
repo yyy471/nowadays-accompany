@@ -1,3 +1,5 @@
+import { compatibleModels, type Capabilities } from './model-catalog';
+import { readCapabilities } from './model-cache';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { api } from '../../api';
 import { errorText } from '../../lib/error-text';
@@ -43,10 +45,13 @@ export interface ModelProbeOptions {
 }
 
 interface ModelListResult {
+  capabilities?: Capabilities;
+  source?: "preset";
   models?: string[];
 }
 
 interface ModelTestResult {
+  replyComplete?: boolean;
   vertexRegion?: string;
   ok?: boolean;
   elapsedMs?: number;
@@ -75,6 +80,7 @@ function staleAfterRotation(
  * 失效。已保存服务的成功候选写入按服务共享的缓存，角色页可直接读取。
  */
 export function useModelProbe(key: string, options: ModelProbeOptions = {}) {
+  const [capabilities, setCapabilities] = useState<Capabilities>({});
   const [models, setModels] = useState<string[]>([]);
   const [listBusy, setListBusy] = useState(false);
   const [listError, setListError] = useState('');
@@ -111,6 +117,7 @@ export function useModelProbe(key: string, options: ModelProbeOptions = {}) {
     setDraftTestCallId(null);
     setNotice(null);
     epochRef.current = getModelCacheEpoch(key);
+    setCapabilities(options.shared ? readCapabilities(key) : {});
     if (options.shared === true) {
       const cached = readModelCache(key);
       setModels(cached ?? []);
@@ -136,6 +143,7 @@ export function useModelProbe(key: string, options: ModelProbeOptions = {}) {
       setNotice(null);
     }
     const cached = readModelCache(key);
+    setCapabilities(readCapabilities(key));
     if (cached !== null) {
       setModels(cached);
       setListLoaded(true);
@@ -179,6 +187,7 @@ export function useModelProbe(key: string, options: ModelProbeOptions = {}) {
     testGeneration.current += 1;
     clickLogSeq.current += 1;
     setModels([]);
+    setCapabilities({});
     setListError('');
     setListLoaded(false);
     setTestNote('');
@@ -225,6 +234,7 @@ export function useModelProbe(key: string, options: ModelProbeOptions = {}) {
         return;
       }
       const next = result.models ?? [];
+      setCapabilities(result.capabilities ?? {});
       setModels(next);
       setListLoaded(true);
       if (logSeq === clickLogSeq.current) {
@@ -238,7 +248,7 @@ export function useModelProbe(key: string, options: ModelProbeOptions = {}) {
         });
       }
       if (target.kind === 'saved') {
-        if (target.cacheKey !== undefined) writeModelCache(target.cacheKey, next);
+        if (target.cacheKey !== undefined) writeModelCache(target.cacheKey, next, result.capabilities);
         savedHooks.current.onSavedList?.();
       }
     } catch (error) {
@@ -290,7 +300,7 @@ export function useModelProbe(key: string, options: ModelProbeOptions = {}) {
         if (result.vertexRegion) draftRoutes.current.set(model, result.testCallId);
       }
       const failure = errorText(result.error?.message || '模型请求失败');
-      const message = savedHooks.current.scope === 'role'
+      const message = savedHooks.current.scope === 'role' && result.replyComplete !== false
         ? result.ok === true ? T4.ok(Math.max(0, Math.round(result.elapsedMs ?? 0))) : T4.fail(failure)
         : modelTestNote(result);
       const note = result.ok && result.vertexRegion ? `${message} · ${result.vertexRegion} 入口` : message;
@@ -326,6 +336,9 @@ export function useModelProbe(key: string, options: ModelProbeOptions = {}) {
   }, []);
 
   return {
+    capabilities,
+    textModels: compatibleModels(models, capabilities, "text"),
+    vectorModels: compatibleModels(models, capabilities, "embedding"),
     models,
     listBusy,
     listError,

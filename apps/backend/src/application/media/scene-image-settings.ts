@@ -1,7 +1,10 @@
+import { bindWorkflow } from "../../scene/workflow-library.js";
+import { workflowKinds } from "../../domain/scene-image-settings.js";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import {
   AppError,
+  ImageGenerationTimeoutError,
   ImageServiceDisabledError,
   ImageServiceNotFoundError,
   ModelBindingMissingError,
@@ -167,10 +170,7 @@ export class SceneImageSettingsService {
                 options.appRoot ?? process.cwd(),
                 binding.config.credentialRef,
               )
-            : options.credentialResolver.resolve(
-                binding.resourceId,
-                binding.config.credentialRef,
-              );
+            : options.credentialResolver.boundValue(binding.resourceId, binding.config);
         return new HttpModelAdapter(binding.config, credential);
       });
     this.maintenance = options.maintenance ?? null;
@@ -191,6 +191,7 @@ export class SceneImageSettingsService {
 
   /** 等待已调度的延迟清理；关闭时爆发的失败不影响进程收尾。 */
   async close(): Promise<void> {
+    for (const item of this.previews.values()) item.controller.abort();
     await Promise.allSettled([...this.pendingCleanups]);
   }
 
@@ -307,6 +308,9 @@ export class SceneImageSettingsService {
     if (!service.enabled && existingServiceId !== input.serviceId) {
       throw new ImageServiceDisabledError(input.serviceId);
     }
+    if (service.config.protocol === "openai-images" && (input.workflow || input.workflows || input.modelType !== "text2img")) {
+      throw new AppError(400, "CLOUD_TEXT_ONLY", "云端生图只支持文生图");
+    }
     this.validateWorkflow(input);
     this.roleAccess.withStore(roleId, (storage) =>
       new SceneImageSettingsStore(storage.business.db, roleId).save(
@@ -320,6 +324,16 @@ export class SceneImageSettingsService {
   }
 
   private validateWorkflow(input: SceneImageSettingsInput) {
+    if (input.workflows) {
+      if (!input.workflows[input.modelType === "img2img" ? "reference" : "person"]) {
+        throw new AppError(400, "SCENE_WORKFLOW_REQUIRED", "请先绑定所选生成方式的工作流");
+      }
+      for (const kind of workflowKinds) {
+        const slot = input.workflows[kind];
+        if (slot) bindWorkflow(slot, kind, input, "", 0);
+      }
+      return;
+    }
     if (input.modelType === "img2img" && !input.workflow) {
       throw new AppError(400, "SCENE_REFERENCE_WORKFLOW_REQUIRED", "图生图需要导入带 LoadImage 的 ComfyUI API 工作流");
     }
@@ -358,6 +372,11 @@ export class SceneImageSettingsService {
       }
       connection = this.imageServices.resolveConnection(serviceId);
     }
+    if (settings?.workflows && candidate.workflow === undefined) {
+      const kind = settings.modelType === "img2img" ? "reference" : "person";
+      const slot = settings.workflows[kind];
+      if (slot) return this.imageServices.probeConnection(connection, bindWorkflow(slot, kind, settings, "", 0).workflow);
+    }
     const workflow = this.workflowOf(
       candidate.workflow === undefined ? (settings?.workflow ?? null) : candidate.workflow,
     );
@@ -368,9 +387,20 @@ export class SceneImageSettingsService {
    * 测试生图：未传草稿字段时走已保存配置，传入草稿时临时合并（不落库），
    * 只回给配置流程，不写进过场图历史与正式配置。
    */
+  private readonly previews = new Map<string, { roleId: string; stage: string; controller: AbortController }>();
+
+  previewState(roleId: string, id: string, cancel = false) {
+    const item = this.previews.get(id);
+    if (!item || item.roleId !== roleId) return { stage: null };
+    if (cancel) item.controller.abort();
+    return { stage: item.stage };
+  }
+
   async preview(
     roleId: string,
     input: {
+      previewId?: string | undefined;
+      layer?: "background" | "full_scene" | undefined;
       prompt?: string | undefined;
       outfitId?: string | null | undefined;
       serviceDraft?: ImageServiceDraftInput | undefined;
@@ -401,18 +431,30 @@ export class SceneImageSettingsService {
       outfitId === null || runtime.settings.modelType === "img2img" ? "" : (runtime.settings.outfitPrompts[outfitId] ?? "");
     const prompt = composeSceneImagePrompt(
       runtime.settings,
-      "full_scene",
+      input.layer ?? "full_scene",
       outfitPrompt,
       input.prompt ?? DEFAULT_PREVIEW_PROMPT,
     );
-    const signal = AbortSignal.timeout(this.previewTimeoutMs);
+    const job = { roleId, stage: "准备工作流", controller: new AbortController() };
+    if (input.previewId && this.previews.has(input.previewId)) throw new AppError(409, "IMAGE_PREVIEW_BUSY", "该试画正在执行");
+    const timeoutMs = runtime.service.config.timeoutMs ?? this.previewTimeoutMs;
+    const deadline = AbortSignal.timeout(timeoutMs);
+    const signal = AbortSignal.any([job.controller.signal, deadline]);
     const release = this.mediaMaintenance?.claim('image', runtime.settings.serviceId, roleId);
     let generated;
     try {
-      const reference = runtime.settings.modelType === "img2img" && outfitId ? this.readReference(roleId, outfitId) : undefined;
-      generated = await this.generator.generate(runtime, prompt, signal, reference);
+      if (input.previewId) this.previews.set(input.previewId, job);
+      const reference = input.layer !== "background" && runtime.settings.modelType === "img2img" && outfitId ? this.readReference(roleId, outfitId) : undefined;
+      generated = await this.generator.generate(runtime, prompt, signal, reference, input.layer, input.previewId ? stage => { job.stage = stage; } : undefined);
+      signal.throwIfAborted();
+    } catch (error) {
+      if (job.controller.signal.aborted) throw new AppError(409, "IMAGE_PREVIEW_CANCELED", "本地已取消，远端是否已停止请查看服务队列");
+      if (deadline.aborted) throw new ImageGenerationTimeoutError(timeoutMs);
+      throw error;
+    } finally {
+      if (input.previewId) this.previews.delete(input.previewId);
+      release?.();
     }
-    finally { release?.(); }
     if (generated.data.length > MAX_PREVIEW_BYTES) {
       throw new AppError(400, "IMAGE_WORKFLOW_INVALID", "测试样图超过 8 MiB 上限", {
         byteSize: generated.data.length,

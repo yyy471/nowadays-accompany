@@ -285,7 +285,7 @@ function assembleBackendApp(
   const dailyOutfit = new DailyOutfitCoordinator({
     access: roleAccess, bindings, now, timeZone: options.timeZone,
     model: options.modelPortFactory ?? (binding =>
-      new HttpModelAdapter(binding.config, credentials.resolve(binding.resourceId, binding.config.credentialRef))),
+      new HttpModelAdapter(binding.config, credentials.boundValue(binding.resourceId, binding.config))),
     claim: (roleId, resourceId) => resourceService.claimModelCall(roleId, resourceId),
     candidates: () => appStore.listRoleIndexes().filter(role => role.initStatus === "ready").map(role => role.roleId),
     canStart: roleId => appStore.getRoleIndex(roleId)?.initStatus === "ready" &&
@@ -672,7 +672,7 @@ function assembleBackendApp(
     onFeedChange: (topic, roleId) => feedEvents.emit(topic, roleId),
   });
   const roomModel = createRoomModel({ access:roleAccess, bindings, model:options.modelPortFactory ?? (binding =>
-    new HttpModelAdapter(binding.config,credentials.resolve(binding.resourceId,binding.config.credentialRef))),
+    new HttpModelAdapter(binding.config,credentials.boundValue(binding.resourceId, binding.config))),
     claim:(id,resource)=>resourceService.claimModelCall(id,resource), record:event=>tokenUsage.recordCall(event) });
   const rooms = new GroupRooms({
     index:appStore.db, root:config.dataRoot,

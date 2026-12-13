@@ -1,3 +1,4 @@
+import { canonicalModel } from "../../domain/model-providers.js";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { SkillLibrary } from "../../skills/skill-library.js";
@@ -1043,12 +1044,13 @@ export class ResourceService {
     const auto = autoVertexConnection(parsed.data);
     const ids = new Set(auto ? input.routeIds : []);
     if (input.testCallId) ids.add(input.testCallId);
-    const expected = input.expectedSalts.map(salt => fingerprintOf(parsed.data, salt));
     const salt = this.credentials.fingerprintSalt(input.resourceId, parsed.data.credentialRef);
+    const expected = [...input.expectedSalts.filter(item => !item.startsWith("reference:") || item === salt), salt]
+      .map(item => fingerprintOf(parsed.data, item));
     for (const testCallId of ids) {
       const record = this.appStore.getModelTestCall(testCallId);
       if (!record || record.resourceId !== null || !record.configFingerprint || !expected.includes(record.configFingerprint)) continue;
-      const otherModel = parsed.data.modelName && parsed.data.modelName !== record.modelName;
+      const otherModel = parsed.data.modelName && canonicalModel(parsed.data.protocol, parsed.data.modelName) !== canonicalModel(parsed.data.protocol, record.modelName);
       if (otherModel && !(auto && input.routeIds?.includes(testCallId) && record.status === "succeeded")) continue;
       this.appStore.attachModelTestCall({
         testCallId, resourceId: input.resourceId, nextFingerprint: fingerprintOf(parsed.data, salt),
@@ -1082,7 +1084,7 @@ export class ResourceService {
     const testCall =
       config === null
         ? null
-        : this.appStore.latestModelTestCall(record.resourceId, autoVertexConnection(config) ? config.modelName : undefined);
+        : this.appStore.latestModelTestCall(record.resourceId, config.modelName && canonicalModel(config.protocol, config.modelName));
     const lastTest =
       config === null || testCall === null
         ? null

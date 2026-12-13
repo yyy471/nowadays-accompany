@@ -18,9 +18,13 @@ function chatThinking(
   effort: Effort,
 ): Record<string, unknown> {
   if (effort === "default") return {};
+  if (provider === "deepseek" && effort !== "off" && /^deepseek-(?:v4|flash|pro)/u.test(model)) {
+    return { thinking: { type: "enabled" }, reasoning_effort: effort === "low" ? "low" : "high" };
+  }
   if (provider === "deepseek" || provider === "mimo" || provider === "zai") {
     return { thinking: { type: effort === "off" ? "disabled" : "enabled" } };
   }
+  if (provider === "bailian" && /^qwen(?:3\.(?:5|6|8)-(?:plus|max|flash)|3-(?:0\.6|1\.7|4|8|14|32)b|plus-2025-04-28)(?:$|-\d)/i.test(model)) return { enable_thinking: effort !== "off" };
   if (provider === "openrouter") return { reasoning: { effort: effort === "off" ? "none" : effort } };
   if (provider === "opencode-go" || provider === "xai") return {};
   const mapped = openAiEffort(model, effort);
@@ -61,14 +65,16 @@ export function samplingFields(
     (effort !== "off" && /deepseek-(?:v4|flash|pro)/u.test(model));
   if (protocol === "openai-responses") {
     const mapped = provider === "xai"
-      ? /^grok-3-mini(?:-|$)/u.test(model) && activeEffort
+      ? /^grok-4\.(?:3|5|6|7)(?:-|$)/u.test(model)
+        ? activeEffort ? effort : effort === "off" && /^grok-4\.3(?:-|$)/u.test(model) ? "none" : undefined
+        : /^grok-3-mini(?:-|$)/u.test(model) && activeEffort
         ? effort === "low" ? "low" : "high"
         : undefined
       : /^gpt-5-pro(?:-|$)/u.test(model)
         // GPT-5 Pro 仅接受 high；未显式要求推理档位时沿用服务端默认。
         ? activeEffort ? "high" : undefined
         : openAiEffort(model, effort);
-    const grokReasoning = /^grok-4(?:-|$)/u.test(model) || (/^grok-3-mini(?:-|$)/u.test(model) && activeEffort);
+    const grokReasoning = /^grok-4(?:[.-]|$)/u.test(model) || (/^grok-3-mini(?:-|$)/u.test(model) && activeEffort);
     const permitSampling = (!openAiReasoning || mapped === "none") && !deepSeekReasoning && !grokReasoning;
     return {
       ...(permitSampling && temperature !== undefined ? { temperature } : {}),

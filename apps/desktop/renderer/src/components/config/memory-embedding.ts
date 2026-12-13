@@ -5,6 +5,7 @@ export type MemoryEmbeddingSettings = {
   resourceId: string | null;
   modelName: string | null;
   ready: boolean;
+  lastCheck?: "verified" | "degraded";
 };
 
 export type MemoryEmbeddingDraft = {
@@ -111,6 +112,8 @@ export function embeddingStatusLabel(settings: MemoryEmbeddingSettings | null): 
   if (!settings || !settings.enabled) {
     return { tone: 'off', label: '仅使用本地全文检索' };
   }
+  if (settings.ready && settings.lastCheck === 'degraded') return { tone: 'dirty', label: '最近向量请求失败，检索可回退到本地全文' };
+  if (settings.ready && settings.lastCheck === 'verified') return { tone: 'ok', label: '最近向量请求成功' };
   if (settings.ready) {
     return { tone: 'ok', label: '已启用混合语义召回' };
   }

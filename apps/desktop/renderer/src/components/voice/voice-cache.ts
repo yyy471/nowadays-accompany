@@ -11,6 +11,7 @@ interface VoiceCacheServiceLike {
   config?: {
     protocol?: unknown;
     baseUrl?: unknown;
+    speech?: { model?: string; keyEnv?: string };
   } | null;
 }
 
@@ -21,6 +22,7 @@ export function voiceServiceCacheKey(service: unknown): string {
     String(value.serviceId ?? ""),
     String(config.protocol ?? "nowadays-tts-v1"),
     String(config.baseUrl ?? ""),
+    ...(config.speech ? [JSON.stringify([config.speech.model, config.speech.keyEnv])] : []),
   ].join("|");
 }
 

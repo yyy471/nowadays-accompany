@@ -45,13 +45,15 @@
 
 | 路径 | 职责与版本 | 关键约束 |
 | --- | --- | --- |
-| `<app-root>/data/app.sqlite` | 全局索引库（V21） | `engineering_settings` 单行存储调度模式、有序成员、默认执行器和配置修订号，默认优先级与空列表。`engineering_executors` 记录本机执行器启停、程序路径及允许成员。总开关复用内置工程资源的 enabled。存角色索引、活动状态、预置身份、资源与加密凭据、内置资源首次绑定进度（`builtin_resource_seeds` 记录待写入的资源 ID，角色分库写入后清空该字段并保留播种记录）、删除队列、单角色迁移的基线／选择记录／发布日志，以及全局持久 Token 用量台账（`token_usage_records`、`token_usage_meta`，含本机历史一次性回填；删除角色或模型服务保留名称快照，不随单角色迁移导入外部历史，`DL-183`） |
+| `<app-root>/data/app.sqlite` | 全局索引库（V22） | `engineering_settings` 单行存储调度模式、有序成员、默认执行器和配置修订号，默认优先级与空列表。`engineering_executors` 记录本机执行器启停、程序路径及允许成员。总开关复用内置工程资源的 enabled。存角色索引、活动状态、预置身份、资源与加密凭据、内置资源首次绑定进度（`builtin_resource_seeds` 记录待写入的资源 ID，角色分库写入后清空该字段并保留播种记录）、删除队列、单角色迁移的基线／选择记录／发布日志，以及全局持久 Token 用量台账（`token_usage_records`、`token_usage_meta`，含本机历史一次性回填；删除角色或模型服务保留名称快照，不随单角色迁移导入外部历史，`DL-183`） |
 | `<app-root>/secrets/master.key` | 本地主密钥盒（AES-256-GCM `v1`） | [secret-cipher.ts](../../apps/backend/src/security/secret-cipher.ts#L20-L100) `0o700` 目录／`0o600` 密钥文件，竞争写使用 `flag: "wx"` |
 | `.../roles/<roleId>/business.sqlite` | 角色业务库（V56） | 保存身份与首次启用资格、窗口消息、任务、执行与计量、记忆证据、自主安排、外观与媒体、普通角色对话批次及消息归属。阶段候选与入场标识见 V47，工具的作用类型、触发原话与明确次数见 V48。检索派生缓存、滚动摘要状态和网页原文送达区间分别由 `memory_search_embeddings`、`window_context_states`、`web_reading_deliveries` 保存。 |
 | `.../roles/<roleId>/execution.sqlite` | 节点检查点库（`EXECUTION_SCHEMA_VERSION = 2`） | `execution_checkpoints` 按执行编号与步号保存完整状态、下一节点与保存时间 |
 | `.../roles/<roleId>/workspace/` | 角色独立工作空间 | 本地 MCP 根目录；日记落盘 `diaries/YYYY-MM-DD/<diaryId>.md`；外观／语音／过场图分置同级 `appearance/`、`voice/`、`scene-images/` |
 
 - **统一 PRAGMA 与强校验**（[schema-verify.ts](../../apps/backend/src/storage/core/schema-verify.ts) · [schema-business-verify.ts](../../apps/backend/src/storage/core/schema-business-verify.ts)）：全部连接强制开启 `journal_mode = WAL`、`foreign_keys = ON`、`busy_timeout = 5000`。打开时在同一事务内校验 `user_version`、必需表、索引（含部分索引 `WHERE`）、必需列以及 `memory_search_fts`（FTS5 `trigram`），缺任一项直接 fail-closed；跨库变更通过 [transaction-group.ts](../../apps/backend/src/storage/core/transaction-group.ts#L14-L45) 的 `runWithDecisionCommit` 由 `app.sqlite` 先提交，从库失败留待读侧过滤或启动清理。
+
+**模型接入（DL-259）**　V22 在 `token_usage_records.diagnostics_json` 记录可用的耗时、费用与故障摘要，在 `model_test_capabilities.reply_complete` 区分连通与回复完整性。旧数据没有的指标留空，旧版仅凭图片请求成功得出的识图支持恢复为未知。目录能力摘要按配置和凭据摘要分隔存入 `app_meta`。角色工作流副本复用角色生图配置的 `workflow_json`，版本标记区分多用途配置与历史单图。
 
 **工程终态与续行（DL-195、DL-258）**　`engineering_jobs` 登记模型服务和型号，历史记录允许为空。V56 增加执行器、版本、派工键与摘要、来源轮次、用途、审查轮、续接方式、授权选项、验收项、输入输出摘要和测试状态。旧工程按 Pi 解释。跨机迁移只携带可移交的工程事实，移除本机工作路径、派工授权和私有会话。工程链凭这些字段取得模型续用权和资源删除保护，`engineering_wakes` 保存唯一的 `pi:<jobId>`。宿主核对专属 stdio 连接、工程号与本轮随机值后接收终态，事务内同时更新 running 记录、摘要和 wake。终态包括 completed、failed、cancelled、timed_out 和 interrupted_unknown。宿主按轮撤销模型与工具两个不同的令牌，同时关闭后续请求。已派发的共享工具继续结算到原角色库的 tool_calls 与 tool_results；最后一项结算后按父任务状态释放续用关系。启动时将未核实的 running 工程结算为 interrupted_unknown，保留原草稿供核查。
 

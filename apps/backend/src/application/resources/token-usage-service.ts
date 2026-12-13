@@ -1,3 +1,6 @@
+import { canonicalModel } from "../../domain/model-providers.js";
+import { modelConfigSchema } from "../../domain/resource.js";
+import type { CallDiagnostics } from "../../domain/token-usage.js";
 import {
   classifyModelCallCategory,
   hasReportedUsage,
@@ -98,7 +101,20 @@ export class TokenUsageService {
       const resourceName = event.resourceName?.trim() || resourceInfo?.name || "";
       const provider = event.provider ?? resourceInfo?.provider ?? null;
       const reported = hasReportedUsage(event.usage);
+      const diagnostics: CallDiagnostics = { ...event.diagnostics };
+      const usage = event.usage;
+      const price = modelConfigSchema.safeParse(resourceInfo?.config).data?.pricing;
+      if (usage?.costUsd !== undefined && Number.isFinite(usage.costUsd) && usage.costUsd >= 0) {
+        diagnostics.fee = { currency: "USD", amount: usage.costUsd, estimated: false };
+      } else if (price && canonicalModel(event.protocol, price.model) === canonicalModel(event.protocol, event.modelName) &&
+                 usage?.inputTokens !== undefined && usage.outputTokens !== undefined) {
+        const cached = Math.min(usage.cachedTokens ?? 0, usage.inputTokens);
+        const amount = ((usage.inputTokens - cached) * price.input + cached * (price.cached ?? price.input) + usage.outputTokens * price.output) / 1e6;
+        if (Number.isFinite(amount) && amount >= 0) diagnostics.fee = { currency: price.currency, amount, estimated: true };
+      }
+      if (event.status === "failed" && !diagnostics.failure) diagnostics.failure = "UNKNOWN";
       this.store.upsertRecord({
+        ...(Object.keys(diagnostics).length ? { diagnostics } : {}),
         sourceCallId: event.sourceCallId,
         ...(event.engineering && { engineering: event.engineering }),
         localDate,
@@ -291,12 +307,13 @@ export class TokenUsageService {
 
   private resolveResourceInfo(
     resourceId: string,
-  ): { name: string; provider: string | null } | null {
+  ): { name: string; provider: string | null; config: Record<string, unknown> } | null {
     // getResource 在服务已删除时会抛错；调用晚于删除到达时仍须保留本次消耗，
     // 因此这里把「查不到服务」收敛为 null，而不是让整条记账被外层 catch 丢弃。
     try {
       const record = this.appStore.getResource(resourceId);
       return {
+        config: record.config,
         name: record.name,
         provider: resourceProviderOf(record.config),
       };

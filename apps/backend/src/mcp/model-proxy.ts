@@ -1,3 +1,4 @@
+import { chatOutputField, chatUsageOptions, openAiOfficial, providerHeaders, providerPath } from "../domain/model-providers.js";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -172,6 +173,7 @@ export class PiModelProxy {
       sourceCallId: (lease.job ? "engineering:" : "pi:") + randomUUID(), roleId, resourceId, modelName, protocol: config.protocol,
       category: lease.autonomous ? "autonomy" as const : "dialogue" as const, occurredAt: new Date().toISOString() };
     const validate = lease.driver === "cli" ? restrictCliTools(lease.protocol, body, lease.job?.purpose === "review") : undefined;
+    const startedAt = performance.now();
     const receipt = new PiModelReceipt(config.protocol, validate);
     const disconnect = new AbortController();
     const abort = () => disconnect.abort();
@@ -184,7 +186,7 @@ export class PiModelProxy {
     if (response.destroyed) abort();
     let started = false;
     try {
-      const credential = this.credentials.resolve(resourceId, config.credentialRef);
+      const credential = this.credentials.boundValue(resourceId, config);
       let url: string;
       let headers: Record<string, string> = { "content-type": "application/json" };
       const base = config.baseUrl.replace(/\/+$/, "");
@@ -205,12 +207,19 @@ export class PiModelProxy {
         if (credential) headers["x-api-key"] = credential;
       } else {
         const chat = config.protocol === "openai-chat";
-        url = base + (chat && config.provider === "opencode-go" ? "/openai/v1" : "") + (chat ? "/chat/completions" : "/responses");
-        if (credential && config.provider === "mimo") headers["api-key"] = credential;
-        else if (credential) headers.authorization = "Bearer " + credential;
-        if (chat && body.stream) body.stream_options = { include_usage: true };
+        url = base + (chat ? providerPath(config.provider, "chat", base) : "/responses");
+        Object.assign(headers, providerHeaders(config.provider, credential));
+        if (chat && body.stream) {
+          delete body.stream_options;
+          Object.assign(body, chatUsageOptions(config.provider));
+        }
+        if (chat && body.max_tokens !== undefined && chatOutputField(base, String(body.model)) === "max_completion_tokens") {
+          body.max_completion_tokens ??= body.max_tokens;
+          delete body.max_tokens;
+        }
+        if (!chat && (openAiOfficial(base) || config.provider === "xai")) body.store = false;
       }
-      if (config.provider === "opencode-go") headers["user-agent"] = "Nowadays";
+
       if (cancelSignal.aborted) throw denied();
       this.usage.recordCall({ ...event, status: "unknown", usage: null });
       started = true;
@@ -271,7 +280,10 @@ export class PiModelProxy {
       throw new AppError(status && status >= 400 ? status : 502, code, "工程模型请求失败");
     } finally {
       response.off("close", abort);
-      if (started) this.usage.recordCall({ ...event, status: succeeded ? "succeeded" :
+      if (started) this.usage.recordCall({ ...event,
+        diagnostics: { elapsedMs: Math.round(performance.now() - startedAt), rateLimited: status === 429,
+          ...(!succeeded && { failure: status && status >= 400 ? "HTTP_" + status : "PI_UPSTREAM_FAILED" }) },
+        status: succeeded ? "succeeded" :
         lease.job && !status && (receipt.truncated || !receipt.failed) ? "unknown" : "failed", usage: receipt.usage });
     }
   }

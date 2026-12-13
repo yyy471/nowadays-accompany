@@ -1,3 +1,4 @@
+import { inflateSync } from "node:zlib";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -1415,7 +1416,7 @@ test("connection tests use an internal output budget and accept explicit truncat
       tools?: unknown;
     };
     assert.ok((requestBody.max_tokens ?? 0) >= 256);
-    assert.equal(requestBody.system, "Reply with the single word pong.");
+    assert.match(requestBody.system ?? "", /image color/);
     assert.equal(requestBody.messages?.length, 1);
     assert.equal(requestBody.messages?.[0]?.role, "user");
     assert.deepEqual(
@@ -1864,7 +1865,18 @@ test("connection test auto-detects vision support, falls back for text-only mode
       return;
     }
     res.writeHead(200, { "content-type": "text/event-stream" });
-    res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "pong" } }] })}\n\n`);
+    const imageUrl = JSON.stringify(body).match(/data:image\/png;base64,([\w+/=]+)/)?.[1];
+    let answer = "pong";
+    if (imageUrl && body.model === "vision-model") {
+      const png = Buffer.from(imageUrl, "base64");
+      const raw = inflateSync(png.subarray(41, 41 + png.readUInt32BE(33)));
+      answer = [0, 1, 2, 3].map(column => {
+        const position = 1 + column * 3 * png.readUInt32BE(16) / 4;
+        const mask = raw.subarray(position, position + 3).reduce((m, v, i) => m | (v ? 1 << i : 0), 0);
+        return ["", "red", "green", "yellow", "blue", "magenta", "cyan"][mask];
+      }).join(" ");
+    }
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: answer } }] })}\n\n`);
     res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`);
     res.end("data: [DONE]\n\n");
   });
@@ -1928,6 +1940,8 @@ test("connection test auto-detects vision support, falls back for text-only mode
     assert.equal(seenRequests.some((item) => item.model === "text-only-model" && item.hasImage), false, `seen1=${JSON.stringify(seenRequests)}`);
 
     // 3. 在同一服务上测试另一个支持图片的模型：一次请求直接测通并标记 vision="supported"。
+    const ignored = await app.services.modelServices.testForResource(saved.resourceId, "ignores-image");
+    assert.equal(ignored.vision, "unknown");
     const visionTest = await app.services.modelServices.testForResource(
       saved.resourceId,
       "vision-model",

@@ -33,6 +33,7 @@ const bindings = {
   b: [{ capability: 'chat_model', resourceId: 'm1', modelName: 'deepseek-chat', enabled: true }],
 };
 let voiceProbeCount = 0;
+let workflowRevision = "a";
 let scenarioRoute;
 const server = http.createServer((req, res) => {
   const p = new URL(req.url, 'http://127.0.0.1').pathname;
@@ -62,6 +63,11 @@ const server = http.createServer((req, res) => {
     { serviceId:'v1', name:'语音甲', enabled:true, config:{protocol:'nowadays-tts-v1',baseUrl:'http://voice-a'} },
     { serviceId:'v2', name:'语音乙', enabled:true, config:{protocol:'nowadays-tts-v1',baseUrl:'http://voice-b'} },
   ] });
+  if (p === '/v1/image-services/i1/workflows') return json({items:['portrait.json']});
+  if (p === '/v1/image-services/i1/workflows/inspect') return json({
+    graph:{'4':{class_type:'CLIPTextEncode', inputs:{text:workflowRevision}},'11':{class_type:'SaveImage',inputs:{images:['4',0]}}},
+    hash:workflowRevision.repeat(64),outputs:[{id:'11',type:'SaveImage',mapping:{prompt:'4.text'},issues:[],unchecked:[]}],
+  });
   if (p === '/v1/image-services') return json({ items: [{ serviceId:'i1', name:'画室', enabled:true, config:{baseUrl:'http://image',modelName:'art.safetensors'}, credential:{status:'unset'} }] });
   if (p.endsWith('/scene-image')) return json({ settings: {serviceId:'i1',modelType:'text2img',modelPath:'art.safetensors',basePrompt:'portrait',negativePrompt:'',outfitPrompts:{},width:832,height:1216,steps:28,cfg:6.5,sampler:'dpmpp_2m',scheduler:'karras',seed:null,workflow:null,outputNodeId:null}, service:{serviceId:'i1',name:'画室',enabled:true,baseUrl:'http://image'}, configured:true });
   if (p === '/v1/voice-services/v1/probe') {
@@ -239,6 +245,27 @@ async function run(verify) {
   await ev("document.querySelector('.config-sheet-x').click()");
   await until(() => ev("!document.querySelector('.config-sheet')"), 'image close'); await delay(300);
   assert.equal(await ev(`document.activeElement === document.querySelector('${imageRow} .config-sum-edit')`), true, '从参数片段打开纸笺后，关闭时焦点回该行编辑按钮');
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 880, height: 760, deviceScaleFactor: 1, mobile: false });
+  await ev(`document.querySelector('${imageRow} .config-sum-edit').click()`);
+  await until(() => ev("document.querySelector('.config-sheet')?.textContent.includes('读取工作流')"), 'workflow library');
+  await clickSheetButton('读取工作流');
+  await until(() => ev("!!document.querySelector('.config-sheet option[value=\"portrait.json\"]')"), 'workflow choices');
+  await ev(`(()=>{const s = document.querySelector('.config-sheet option[value="portrait.json"]').closest('select'); s.value='portrait.json'; s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await until(() => ev("document.querySelector('.config-sheet')?.textContent.includes('绑定人物工作流')"), 'workflow loaded');
+  await clickSheetButton('绑定人物工作流');
+  await until(() => ev("document.querySelector('.config-sheet')?.textContent.includes('高级映射')"), 'mapping');
+  workflowRevision = 'b';
+  await clickSheetButton('检查更新');
+  await until(() => ev("document.querySelector('.config-sheet')?.textContent.includes('工作流已变更')"), 'updated file found');
+  assert.equal(await ev("document.querySelector('.config-sheet').textContent.includes('aaaaaaaa')"), true, '重新读取不能替换已绑定版本');
+  await clickSheetButton('同步到草稿');
+  await until(() => ev("document.querySelector('.config-sheet')?.textContent.includes('bbbbbbbb')"), 'explicit workflow sync');
+  assert.equal(await ev("document.querySelector('.config-sheet').scrollWidth <= document.querySelector('.config-sheet').clientWidth + 1"), true, '工作流设置窄窗不横向滚动');
+  await ev("document.querySelector('.config-sheet-x').click()");
+  await until(() => ev("!!document.querySelector('.config-sheet-confirm')"), 'workflow dirty');
+  await clickSheetButton('放弃修改');
+  await until(() => ev("!document.querySelector('.config-sheet')"), 'workflow discarded'); await delay(320);
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   await ev(`document.querySelector('${voiceRow} .config-sum-edit').click()`);
   await until(() => ev("document.querySelector('.config-sheet h3')?.textContent==='编辑语音'"), 'voice full');
   await cmd('Emulation.setEmulatedMedia', {features:[{name:'prefers-reduced-motion',value:'no-preference'}]});

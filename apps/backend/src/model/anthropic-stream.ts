@@ -147,6 +147,7 @@ export async function* streamAnthropic(
             }
           | undefined;
         const block = index === undefined ? undefined : contentBlocks.get(index);
+        if (delta?.type === "thinking_delta") request.onReasoning?.();
         if (block && delta) {
           for (const [kind, field] of [
             ["text_delta", "text"],

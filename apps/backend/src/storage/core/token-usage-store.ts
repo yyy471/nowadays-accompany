@@ -4,6 +4,8 @@ import {
   GLOBAL_USAGE_ROLE_KEY,
   sanitizeTokenBigInt,
   TOKEN_USAGE_CATEGORIES,
+  type CallDiagnostics,
+  type UsageDiagnostics,
   type TokenUsageCategory,
   type TokenUsageCategoryView,
   type TokenUsageDailyView,
@@ -17,6 +19,7 @@ import {
 } from "../../domain/token-usage.js";
 
 export interface StoredTokenUsageRecordInput {
+  diagnostics?: CallDiagnostics;
   sourceCallId: string;
   engineering?: { jobId: string; taskId: string; executorId: string };
   localDate: string;
@@ -49,6 +52,8 @@ export interface TokenUsageQueryOptions {
 }
 
 interface RawUsageRow {
+  diagnostics_json: string | null;
+  diagnostics?: CallDiagnostics;
   local_date: string;
   role_id: string | null;
   role_name: string;
@@ -66,7 +71,11 @@ interface RawUsageRow {
   output_tokens: bigint;
 }
 
+type Timing = "firstTextMs" | "reasoningMs" | "elapsedMs";
+const timings: Timing[] = ["firstTextMs", "reasoningMs", "elapsedMs"];
 interface MutableAccumulator {
+  metrics: UsageDiagnostics;
+  samples: Record<Timing, number>;
   inputTokens: bigint;
   cachedTokens: bigint;
   cacheCreationTokens: bigint;
@@ -79,6 +88,8 @@ interface MutableAccumulator {
 
 function emptyAccumulator(): MutableAccumulator {
   return {
+    metrics: { firstTextMs: null, reasoningMs: null, elapsedMs: null, rateLimited: 0, failures: {}, fees: { USD: 0, CNY: 0 }, pricedCalls: 0, estimates: 0 },
+    samples: { firstTextMs: 0, reasoningMs: 0, elapsedMs: 0 },
     inputTokens: 0n,
     cachedTokens: 0n,
     cacheCreationTokens: 0n,
@@ -91,6 +102,22 @@ function emptyAccumulator(): MutableAccumulator {
 }
 
 function addRow(acc: MutableAccumulator, row: RawUsageRow): void {
+  const data = row.diagnostics, metrics = acc.metrics;
+  if (data) {
+    for (const key of timings) {
+      const value = data[key];
+      if (value === undefined) continue;
+      metrics[key] = (metrics[key] ?? 0) + value;
+      acc.samples[key]++;
+    }
+    if (data.rateLimited) metrics.rateLimited++;
+    if (data.failure) metrics.failures[data.failure] = (metrics.failures[data.failure] ?? 0) + 1;
+    if (data.fee) {
+      metrics.pricedCalls++;
+      if (data.fee.estimated) metrics.estimates++;
+      metrics.fees[data.fee.currency] += data.fee.amount;
+    }
+  }
   const reported = row.usage_reported === 1n;
   acc.callCount += 1n;
   if (reported) {
@@ -119,8 +146,11 @@ function computeCacheHitRate(cached: bigint, input: bigint): number | null {
 }
 
 function toTotalsView(acc: MutableAccumulator): TokenUsageTotalsView {
+  const diagnostics = { ...acc.metrics };
+  for (const key of timings) if (acc.samples[key]) diagnostics[key] = Math.round(diagnostics[key]! / acc.samples[key]);
   const totalTokens = acc.inputTokens + acc.outputTokens;
   return {
+    ...(timings.some(k => acc.samples[k]) || diagnostics.pricedCalls || diagnostics.rateLimited || Object.keys(diagnostics.failures).length ? { diagnostics } : {}),
     inputTokens: acc.inputTokens.toString(),
     cachedTokens: acc.cachedTokens.toString(),
     cacheCreationTokens: acc.cacheCreationTokens.toString(),
@@ -191,8 +221,8 @@ export class TokenUsageStore {
            source_call_id, job_id, task_id, executor_id, local_date, occurred_at,
            role_id, role_name, resource_id, resource_name, provider,
            protocol, model_name, category, status, usage_reported,
-           input_tokens, cached_tokens, cache_creation_tokens, output_tokens
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           input_tokens, cached_tokens, cache_creation_tokens, output_tokens, diagnostics_json
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(source_call_id) DO UPDATE SET
            local_date = excluded.local_date,
            occurred_at = excluded.occurred_at,
@@ -209,6 +239,7 @@ export class TokenUsageStore {
            input_tokens = excluded.input_tokens,
            cached_tokens = excluded.cached_tokens,
            cache_creation_tokens = excluded.cache_creation_tokens,
+           diagnostics_json = excluded.diagnostics_json,
            output_tokens = excluded.output_tokens`,
       )
       .run(
@@ -232,6 +263,7 @@ export class TokenUsageStore {
         sanitizeTokenBigInt(input.cachedTokens),
         sanitizeTokenBigInt(input.cacheCreationTokens),
         sanitizeTokenBigInt(input.outputTokens),
+        input.diagnostics ? JSON.stringify(input.diagnostics) : null,
       );
   }
 
@@ -289,12 +321,12 @@ export class TokenUsageStore {
 
     const sql =
       options.startDate === null
-        ? `SELECT local_date, role_id, role_name, resource_id, resource_name,
+        ? `SELECT diagnostics_json, local_date, role_id, role_name, resource_id, resource_name,
                   provider, protocol, model_name, category, status, usage_reported,
                   input_tokens, cached_tokens, cache_creation_tokens, output_tokens
              FROM token_usage_records
             ORDER BY local_date ASC, occurred_at ASC`
-        : `SELECT local_date, role_id, role_name, resource_id, resource_name,
+        : `SELECT diagnostics_json, local_date, role_id, role_name, resource_id, resource_name,
                   provider, protocol, model_name, category, status, usage_reported,
                   input_tokens, cached_tokens, cache_creation_tokens, output_tokens
              FROM token_usage_records
@@ -380,6 +412,7 @@ export class TokenUsageStore {
       if (categoryFilter !== null && row.category !== categoryFilter) continue;
       if (modelFilter !== null && modelKey !== modelFilter) continue;
 
+      if (row.diagnostics_json) row.diagnostics = JSON.parse(row.diagnostics_json);
       addRow(totals, row);
 
       let dayAcc = dailyMap.get(row.local_date);

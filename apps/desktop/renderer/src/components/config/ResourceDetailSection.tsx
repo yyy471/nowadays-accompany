@@ -1,3 +1,5 @@
+import { describeCapabilities, pricingDraft, pricingOf } from '../model/model-catalog';
+import { Disclosure, Select } from '../../ui';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
 import { errorText } from '../../lib/error-text';
@@ -68,6 +70,7 @@ function ResourceDetail({ resource, onConfigure, roles, activities, active, canW
   // DL-205：模型服务表单显式提交后才在字段内标错。
   const [showErrors, setShowErrors] = useState(false);
   const [draftName, setDraftName] = useState(resource.name);
+  const [price, setPrice] = useState(() => pricingDraft(resource.config.pricing));
   const [draftAdapter, setDraftAdapter] = useState(modelAdapterOf(resource.config));
   const [draftSafety, setDraftSafety] = useState(() => vertexSafetyOf(resource.config.vertexSafety));
   const draftAddress = useModelAddress(String(resource.config.baseUrl || ''), resource.config.vertexRouting);
@@ -225,7 +228,8 @@ function ResourceDetail({ resource, onConfigure, roles, activities, active, canW
     else void probe.test(probeTarget(true), model.trim());
   };
   const probeNotice = probePrompt ?? serviceProbeNotice(probe.notice, probe.models.length);
-  const count = [routingDirty, safetyDirty, draftName !== resource.name, draftAdapter !== savedAdapter, draftUrl.trim() !== savedBaseUrl, model.trim() !== savedModelNameOf(resource), secretOp.action !== 'keep'].filter(Boolean).length;
+  const priceDirty = JSON.stringify(price) !== JSON.stringify(pricingDraft(resource.config.pricing));
+  const count = [priceDirty, routingDirty, safetyDirty, draftName !== resource.name, draftAdapter !== savedAdapter, draftUrl.trim() !== savedBaseUrl, model.trim() !== savedModelNameOf(resource), secretOp.action !== 'keep'].filter(Boolean).length;
   // DL-205：名称、地址与换站点后的密钥在各自输入项内标出；紧凑纸笺提交时展开完整表单。
   const nameInvalid = !draftName.trim();
   const addressInvalid = Boolean(draftAddress.error) || !draftUrl.trim();
@@ -255,6 +259,9 @@ function ResourceDetail({ resource, onConfigure, roles, activities, active, canW
     setBusy(true); setMessage('');
     try {
       const config: Record<string, unknown> = { ...resource.config, ...modelConnectionFields(draftAdapter, draftUrl, resource.config.provider, draftSafety, draftAddress.manualExpress) };
+      const pricing = pricingOf(price);
+      if (pricing) config.pricing = pricing;
+      else delete config.pricing;
       if (!draftAddress.manualExpress) delete config.vertexRouting;
       if (!hasVertexSafety(draftAdapter, draftUrl)) delete config.vertexSafety;
       if (trimmedModel) {
@@ -282,7 +289,7 @@ function ResourceDetail({ resource, onConfigure, roles, activities, active, canW
       setImpactVersion(value => value + 1);
       const resultKey = providerCacheKey(result);
       if (secretOp.action !== 'keep') { clearModelCache(resultKey); setSecretUpdated(secretOp.action === 'replace'); }
-      if (carriedModels !== null) writeModelCache(resultKey, carriedModels);
+      if (carriedModels !== null) writeModelCache(resultKey, carriedModels, probe.capabilities);
       const nextSavedModel = savedModelNameOf(result) || trimmedModel;
       savedModelRef.current = nextSavedModel;
       secretStatusRef.current = result.credential?.status;
@@ -290,6 +297,7 @@ function ResourceDetail({ resource, onConfigure, roles, activities, active, canW
       setDraftAdapter(modelAdapterOf(result.config));
       setDraftSafety(vertexSafetyOf(result.config.vertexSafety));
       setDraftUrl(String(result.config.baseUrl || ''), result.config.vertexRouting);
+      setPrice(pricingDraft(result.config.pricing));
       setModel(nextSavedModel);
       setSecretDraft(createSecretDraft(result.credential?.status));
       setSecretVisible(false);
@@ -308,7 +316,7 @@ function ResourceDetail({ resource, onConfigure, roles, activities, active, canW
   };
   if (resource.kind !== 'model') return <ExtensionManagement onConfigure={onConfigure} resource={resource} roles={roles} activities={activities} active={active} onRemoved={onRemoved} onUpdated={onUpdated}/>;
   const open = (group?: string, trigger?: HTMLElement) => sheetApi.open({ id: sheetId, title: group ? `${resource.name} · ${group}` : `编辑「${resource.name}」`, shape: group ? 'compact' : 'full', group, anchor: trigger?.closest<HTMLElement>('.config-sum') ?? trigger, focusReturn: trigger?.matches('button') ? trigger : trigger?.querySelector<HTMLElement>('.config-sum-edit') });
-  const discard = () => { const saved = savedRef.current; setDraftName(saved.name); setDraftSafety(vertexSafetyOf(saved.config.vertexSafety)); setDraftAdapter(modelAdapterOf(saved.config)); setDraftUrl(String(saved.config.baseUrl || ''), saved.config.vertexRouting); setModel(savedModelNameOf(saved)); setSecretDraft(createSecretDraft(saved.credential?.status)); setSecretVisible(false); setSecretError(''); setMessage(''); setShowErrors(false); probe.cancelPending(); };
+  const discard = () => { const saved = savedRef.current; setPrice(pricingDraft(saved.config.pricing)); setDraftName(saved.name); setDraftSafety(vertexSafetyOf(saved.config.vertexSafety)); setDraftAdapter(modelAdapterOf(saved.config)); setDraftUrl(String(saved.config.baseUrl || ''), saved.config.vertexRouting); setModel(savedModelNameOf(saved)); setSecretDraft(createSecretDraft(saved.credential?.status)); setSecretVisible(false); setSecretError(''); setMessage(''); setShowErrors(false); probe.cancelPending(); };
   const secretStatus = !resource.credential?.status || resource.credential.status === 'missing' ? 'none' : resource.credential?.status === 'unavailable' ? 'error' : 'ok';
   const tested = testedOverride !== undefined ? testedOverride : resource.lastTest && !resource.lastTest.stale ? resource.lastTest.ok : null;
   const visionKey = !resource.lastTest?.stale && resource.lastTest?.ok
@@ -316,7 +324,8 @@ function ResourceDetail({ resource, onConfigure, roles, activities, active, canW
     : null;
   const modelKeys = [
     ...(sameConnection && probe.listLoaded ? [`${probe.models.length} 个可选`] : []),
-    ...(visionKey ? [visionKey] : []),
+    ...(!resource.lastTest?.stale && resource.lastTest?.replyComplete !== undefined ? [resource.lastTest.replyComplete ? '回复完整' : '回复截断'] : []),
+    ...(visionKey ? [visionKey] : resource.lastTest?.vision === 'unknown' ? ['识图未验证'] : []),
   ];
   return <div hidden={!active} className="config-prose">
     <ServiceHeading title={resource.name} address={String(resource.config.baseUrl || '')} enabled={resource.enabled} tested={tested} onEdit={trigger => open(undefined, trigger)}/>
@@ -336,7 +345,19 @@ function ResourceDetail({ resource, onConfigure, roles, activities, active, canW
           <div className="config-connection-feedback">{staleSite && <p className="config-service-form-note">{credentialNotice}</p>}
             {impactError && connectionDirty && <p role="alert">影响范围读取失败：{impactError}</p>}</div></MediaGroup>
         <MediaGroup title="密钥" group={group}><Field label="模型密钥" error={staleSite ? credentialNotice : undefined}><SecretInput aria-label="模型密钥" disabled={busy} loading={secretLoading} value={secretDraft.value} visible={secretVisible} placeholder={secretDraft.hasExisting ? '留空则保留原密钥' : '选填'} onFocus={event => { if (!secretDraft.dirty && secretDraft.baselineSecret === null && secretDraft.value === SECRET_MASK_SENTINEL) event.currentTarget.select(); }} onToggleVisible={() => void toggleSecretVisible()} onChange={nextValue => { setSecretDraft(previous => nextSecretDraftOnInput(previous, nextValue)); setSecretError(''); probe.reset(); }}/></Field>{secretError && <p role="alert">{secretError}</p>}</MediaGroup>
-        <MediaGroup title="模型" group={group}><ModelNamePicker settings presets={modelPresets(draftAdapter, draftUrl)} value={model} onChange={value => { setModel(value); probe.invalidateTest(); }} models={probe.models} listBusy={probe.listBusy} listError={probe.listError} listLoaded={probe.listLoaded} testBusy={probe.testBusy} testNote={probe.testModel === model ? probe.testNote : ''} notice={probeGroup === 'model' ? probeNotice : null} onRefresh={() => runProbe('list')} onTest={() => runProbe('test')} disabled={busy}/></MediaGroup>
+        <MediaGroup title="模型" group={group}><ModelNamePicker settings presets={modelPresets(draftAdapter, draftUrl)} value={model} onChange={value => { setModel(value); probe.invalidateTest(); }} models={probe.textModels} listBusy={probe.listBusy} listError={probe.listError} listLoaded={probe.listLoaded} testBusy={probe.testBusy} testNote={probe.testModel === model ? probe.testNote : ''} notice={probeGroup === 'model' ? probeNotice : null} onRefresh={() => runProbe('list')} onTest={() => runProbe('test')} disabled={busy}/>
+          {describeCapabilities(probe.capabilities[model]) && <p className="config-service-form-note">{describeCapabilities(probe.capabilities[model])}</p>}
+          {draftAdapter === 'deepseek' && <p className="config-service-form-note">支持档位的 DeepSeek 型号会把中档映射为高档。</p>}
+          <Disclosure title="费用估算" description="每百万 Token 单价，留空不估算。优先采用厂商返回的费用。">
+            <Field label="计价型号" hint="仅为该型号估算，清空三项单价可关闭。"><Input value={price.model} disabled={busy} placeholder={model} onChange={e => setPrice({ ...price, model: e.target.value })}/></Field>
+            <Field label="币种"><Select disabled={busy} value={price.currency} onChange={e => setPrice({ ...price, currency: e.target.value })}>
+              <option value="CNY">人民币</option><option value="USD">美元</option>
+            </Select></Field>
+            {([['input', '输入单价'], ['output', '输出单价'], ['cached', '缓存读取单价（选填）']] as const).map(([key, label]) =>
+              <Field key={key} label={label}><Input disabled={busy} inputMode="decimal" value={price[key]} onChange={e =>
+                setPrice({ ...price, model: price.model || model, [key]: e.target.value })}/></Field>)}
+          </Disclosure>
+        </MediaGroup>
       </>}
     </ServiceSheet>
   </div>;

@@ -1,3 +1,5 @@
+import { bindWorkflow, inspectWorkflow, workflowIssues } from "../../src/scene/workflow-library.js";
+import { validateComfyWorkflow, type ComfyWorkflow } from "../../src/scene/comfyui-workflow.js";
 import assert from "node:assert/strict";
 import { configFetch } from "../fixtures/config-write.js";
 import { randomUUID } from "node:crypto";
@@ -124,6 +126,14 @@ async function startFakeComfy(): Promise<FakeComfy> {
     const rawUrl = request.url ?? "";
     const url = rawUrl.replace(/^\/custom(?=\/|$)/, "") || "/";
 
+    if (url.startsWith("/userdata?")) {
+      respondJson(response, 200, ["子目录/画面.json", "../secret.json", "bad%2Fname.json", "readme.txt"]);
+      return;
+    }
+    if (url === "/userdata/" + encodeURIComponent("workflows/子目录/画面.json")) {
+      respondJson(response, 200, defaultComfyWorkflow());
+      return;
+    }
     if (request.method === "GET" && url === "/system_stats") {
       if (state.statsStatus !== 200) {
         respondJson(response, state.statsStatus, { error: "unauthorized" });
@@ -2160,4 +2170,108 @@ test("scene image persists both submitted prompts and keeps redraw overrides sco
   } finally {
     await context.close();
   }
+});
+
+test("服务工作流目录只读，按用途持久化副本，试画不再读源文件也不替换未映射参数", async t => {
+  const context = await setup();
+  t.after(() => context.close());
+  const root = "/v1/image-services/" + context.serviceId + "/workflows";
+  const target = "/v1/roles/" + context.fixture.roleId + "/scene-image";
+  const name = "子目录/画面.json";
+  assert.deepEqual((await api(context.base, "GET", root)).body.items, [name]);
+  assert.equal((await api(context.base, "POST", root + "/inspect", { name: "../x.json" })).status, 400);
+  const result = await api(context.base, "POST", root + "/inspect", { name });
+  assert.equal(result.status, 200);
+  const { graph, outputs, hash } = result.body as ReturnType<typeof inspectWorkflow>;
+  assert.equal(outputs[0]?.mapping.prompt, "4.text");
+  const slot = { name, hash, graph, source: "server", output: "11", mapping: outputs[0]!.mapping, negativeMode: "keep" };
+  const background = { ...slot, negativeMode: "append", mapping: { ...slot.mapping, steps: "9.steps" } };
+  const settings = settingsBody(context, { workflows: { person: slot, background } });
+  const save = await api(context.base, "PUT", target, settings);
+  assert.equal(save.status, 200, JSON.stringify(save.body));
+  const snapshot = (await api(context.base, "GET", target)).body.settings as ReturnType<typeof sceneImageSettingsSchema.parse>;
+  assert.deepEqual(snapshot.workflows, { person: slot, background });
+  const calls = context.comfy.requests.length;
+  for (const layer of ["full_scene", "background"]) {
+    const preview = await api(context.base, "POST", target + "/preview", { layer, prompt: "街头" });
+    assert.equal(preview.status, 200);
+    const sent = context.comfy.workflows.at(-1) as ComfyWorkflow;
+    assert.equal(sent["1"]!.inputs.unet_name, graph["1"]!.inputs.unet_name);
+    assert.equal(sent["9"]!.inputs.steps, layer === "background" ? 40 : 25);
+    assert.equal(sent["5"]!.inputs.text, layer === "background" ? "模糊" : "");
+    assert.match(String(sent["4"]!.inputs.text), /街头/);
+  }
+  assert.ok(context.comfy.requests.slice(calls).every(req => !req.url.includes("/userdata")));
+  assert.deepEqual((await api(context.base, "GET", target)).body.settings, snapshot);
+  assert.equal((await api(context.base, "PUT", target, { workflows: null })).status, 200);
+  assert.equal(((await api(context.base, "GET", target)).body.settings as typeof snapshot).workflows, undefined);
+});
+
+test("试画状态和取消按角色与请求编号隔离，结束后释放状态", async t => {
+  const context = await setup();
+  t.after(() => context.close());
+  const target = "/v1/roles/" + context.fixture.roleId + "/scene-image";
+  assert.equal((await api(context.base, "PUT", target, settingsBody(context))).status, 200);
+  context.comfy.historyPollsBeforeReady = 100;
+  const previewId = randomUUID();
+  const path = target + "/preview/" + previewId;
+  const result = api(context.base, "POST", target + "/preview", { previewId });
+  await waitUntil(() => context.comfy.requests.some(r => r.url.startsWith("/history/")));
+  assert.equal((await api(context.base, "DELETE", path.replace(context.fixture.roleId, randomUUID()))).body.stage, null);
+  assert.equal((await api(context.base, "DELETE", path.replace(previewId, randomUUID()))).body.stage, null);
+  assert.ok((await api(context.base, "GET", path)).body.stage);
+  assert.equal((await api(context.base, "POST", target + "/preview", { previewId })).status, 409);
+  assert.ok((await api(context.base, "DELETE", path)).body.stage);
+  const canceled = await result;
+  assert.equal((canceled.body.error as { code: string }).code, "IMAGE_PREVIEW_CANCELED");
+  assert.equal((await api(context.base, "GET", path)).body.stage, null);
+  assert.deepEqual(context.comfy.requests.filter(r => r.method === "POST" && r.url === "/queue").map(r => r.body),
+    [{ delete: ["prompt-1"] }]);
+});
+
+test("双分支与共享上游均只提交指定输出，拒绝采样器输出及跨分支映射", () => {
+  const graph = defaultComfyWorkflow();
+  const other = defaultComfyWorkflow();
+  for (const [id, node] of Object.entries(other)) {
+    for (const link of Object.values(node.inputs)) if (Array.isArray(link)) link[0] = String(Number(link[0]) + 100);
+    graph[String(Number(id) + 100)] = node;
+  }
+  const settings = sceneImageSettingsSchema.parse({ serviceId: "x", modelType: "text2img", modelPath: "other", steps: 17 });
+  const patched = applyWorkflowParams(graph, { ...settings, prompt: "new", seed: 33 }, "111");
+  assert.equal(Object.keys(patched.workflow).length, 11);
+  assert.equal(patched.workflow["9"], undefined);
+  assert.equal(patched.workflow["104"]!.inputs.text, "new");
+  assert.equal(patched.workflow["109"]!.inputs.steps, 17);
+  assert.equal(patched.workflow["101"]!.inputs.unet_name, "other");
+  assert.throws(() => validateComfyWorkflow(graph, "9"), /图片输出/);
+  graph["109"]!.inputs.positive = ["4", 0];
+  const slot = { graph, source: "file" as const, name: "shared", hash: "a".repeat(64), output: "111", negativeMode: "keep" as const, mapping: { prompt: "4.text" } };
+  const shared = bindWorkflow(slot, "person", settings, "new", 1);
+  assert.equal(shared.workflow["4"]!.inputs.text, "new");
+  assert.equal(shared.workflow["104"], undefined);
+  assert.notEqual(graph["4"]!.inputs.text, "new");
+  assert.throws(() => bindWorkflow({ ...slot, mapping: { prompt: "104.text" } }, "person", settings, "new", 1), /映射/);
+});
+
+test("编辑器控件与连线转换，未知子图给出 API 导出提示，CLIP 和 VAE 缺失分别报告", () => {
+  const editor = { nodes: [
+    { id: 3, type: "MakeImage", inputs: [], widgets_values: [31, "randomize", 5] },
+    { id: 7, type: "SaveImage", inputs: [{ name: "images", link: 5 }], widgets_values: ["test"] },
+  ], links: [[5, 3, 0, 7, 0, "IMAGE"]] };
+  const info = {
+    MakeImage: { input: { required: { seed: ["INT"], steps: ["INT", { max: 10 }] } }, output: ["IMAGE"] },
+    SaveImage: { input: { required: { images: ["IMAGE"], filename_prefix: ["STRING"] } }, output_node: true },
+  };
+  const result = inspectWorkflow(editor, info);
+  assert.deepEqual(result.graph["3"]!.inputs, { seed: 31, steps: 5 });
+  assert.deepEqual(result.graph["7"]!.inputs.images, ["3", 0]);
+  assert.deepEqual(result.outputs[0]?.issues, []);
+  assert.match(workflowIssues(result.graph, { ...info, MakeImage: { ...info.MakeImage, output: ["MASK"] } }).issues.join(), /需要 IMAGE/);
+  assert.throws(() => inspectWorkflow(editor, {}), /导出（API）/);
+  const problems = workflowIssues(defaultComfyWorkflow(), {
+    CLIPLoader: { input: { required: { clip_name: [["wrong"]] } } },
+    VAELoader: { input: { required: { vae_name: [["wrong"]] } } },
+  }).issues.join();
+  assert.match(problems, /clip_name/);
+  assert.match(problems, /vae_name/);
 });

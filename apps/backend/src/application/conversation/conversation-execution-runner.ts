@@ -1,3 +1,4 @@
+import { setTimeout as waitForRetry } from "node:timers/promises";
 import { settleToolCall } from "./tool-dispatcher.js";
 import { phoneSpeech } from "../../domain/phone-speech.js";
 import { mentionsReplyChannelLabel } from "../../domain/reply-channel-header.js";
@@ -1390,8 +1391,15 @@ export class ConversationExecutionRunner {
                 (upstreamStatus === 408 || upstreamStatus === 429 || (upstreamStatus ?? 0) >= 500 ||
                   diagnostics?.stage === "fetch" && diagnostics.reason !== "ABORTED" ||
                   diagnostics?.reason === "STREAM_INTERRUPTED" || diagnostics?.reason === "STREAM_TRUNCATED"));
-            const autoRetryPending = execution.triggerType === "user_message" && pendingMessages.length > 0 && !running.partialText &&
+            const retryAfter = (error as { details?: { retryAfterMs?: number } } | null)?.details?.retryAfterMs;
+            const cooldown = upstreamStatus === 429 ? retryAfter ?? 1000 : 0;
+            const mayRetry = execution.triggerType === "user_message" && pendingMessages.length > 0 && !running.partialText &&
               transientFailure && !store.wasReplyRetry(execution.executionId);
+            if (mayRetry && cooldown > 0 && cooldown <= 30_000) {
+              await waitForRetry(cooldown, undefined, { signal: running.controller.signal }).catch(() => {});
+              if (running.superseded || running.controller.signal.aborted) return;
+            }
+            const autoRetryPending = mayRetry && cooldown <= 30_000;
             store.interruptExecution({
               executionId: execution.executionId,
               partialText: running.partialText,

@@ -1,3 +1,4 @@
+import { WorkflowPicker } from './WorkflowPicker';
 import { Button, Field, Input, Select } from '../../ui';
 import type { ImageForm } from '../../image-config';
 import { T25, T33, T34 } from '../config/config-texts';
@@ -10,7 +11,7 @@ export interface ServiceItem {
   enabled: boolean;
   updatedAt?: string;
   config: {
-    protocol?: 'comfyui';
+    protocol?: 'comfyui' | 'openai-images';
     baseUrl: string;
     modelName?: string;
     credentialRef?: string;
@@ -68,7 +69,7 @@ export function ImageServiceSection({
   probeDisabled,
 }: Props) {
   return <>
-    <Field label="生图服务" hint="切换服务时会带入它的默认模型。" error={fieldError('serviceId')}>
+    <Field label="生图服务" hint={selectedService?.config.protocol === "openai-images" ? "云端服务支持文生图，请确认服务与型号。" : "选择服务后可读取工作流或使用内置模板。"} error={fieldError('serviceId')}>
       <div className="nd-image-service-row">
         <Select value={form.serviceId} disabled={busy} onChange={event => onSelectService(event.target.value)}>
           {services.length === 0 && <option value="">还没有生图服务</option>}
@@ -94,9 +95,12 @@ export function ImageServiceSection({
       {disabledSelectedService && <p role="alert" className="nd-appearance-hint nd-image-warn">{T33.selectedNote}</p>}
     </Field>
 
+    {selectedService?.config.protocol !== 'openai-images' && <>
     <Field label="生成方式"><Select value={form.modelType} disabled={busy} onChange={e => onPatch({ modelType: e.target.value as ImageForm['modelType'] })}>
       <option value="text2img">文生图</option><option value="img2img">图生图</option>
     </Select></Field>
+    {selectedService && <WorkflowPicker key={JSON.stringify([form.serviceId, selectedService.config.baseUrl, selectedService.updatedAt])} form={form} busy={busy || !selectedService.enabled} onPatch={onPatch} error={fieldError('workflow')}/>}
+    {!form.workflows && form.workflow && <>
     <Field label="ComfyUI 工作流" error={fieldError('workflow')} hint={form.workflow ? '可以另选一个 API 格式的 JSON 文件来替换当前工作流。' :
       form.modelType === 'img2img' ? '请导入 API 格式的 JSON 文件，并让选定的图片输出连接到一个 LoadImage 参考图节点。' : '当前使用内置的 MOSS-Image 工作流。'}>
       <Input type="file" accept=".json,application/json" disabled={busy} onChange={event => {
@@ -106,10 +110,12 @@ export function ImageServiceSection({
     {form.workflow && <><Field label="输出节点 ID" hint="留空使用首个 SaveImage。">
       <Input value={form.outputNodeId ?? ''} disabled={busy} onChange={e => onPatch({ outputNodeId: e.target.value.trim() || null })}/></Field>
       <Button size="sm" disabled={busy} onClick={() => onPatch({ workflow: null, outputNodeId: null })}>清除工作流</Button></>}
-    <ImageModelPicker
-      label="模型名称或目录"
+    </>}
+    </>}
+    {(!form.workflows || Object.values(form.workflows).some(slot => slot?.mapping.modelPath)) && <ImageModelPicker
+      label={selectedService?.config.protocol === "openai-images" ? "云端生图型号" : "模型名称或目录"}
       testAnnouncedExternally
-      hint="可以从列表选取模型，自定义工作流也可以填写本地模型目录。"
+      hint={selectedService?.config.protocol === "openai-images" ? "仅发送画面描述与尺寸，不上传参考图。请选择支持的尺寸。" : "仅内置模板、旧版配置或显式映射时使用。"}
       value={form.modelPath}
       onChange={value => onPatch({ modelPath: value })}
       models={models}
@@ -121,6 +127,6 @@ export function ImageServiceSection({
       probeDisabled={probeDisabled}
       disabled={busy}
       error={fieldError('modelPath')}
-    />
+    />}
   </>;
 }

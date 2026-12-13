@@ -1,3 +1,4 @@
+import { Field, Select } from '../../ui';
 import { errorText } from '../../lib/error-text';
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type SetStateAction } from 'react';
 import { api, ApiError } from '../../api';
@@ -128,6 +129,8 @@ export function ImagePanel({
   const [busy, setBusy] = useState(false);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [previewError, setPreviewError] = useState('');
+  const [previewStage, setPreviewStage] = useState('');
+  const [previewLayer, setPreviewLayer] = useState<'background' | 'full_scene'>('full_scene');
   const [previewElapsed, setPreviewElapsed] = useState(0);
   const [anchorBusyKey, setAnchorBusyKey] = useState('');
   const [anchorNotes, setAnchorNotes] = useState<Record<string, string>>({});
@@ -446,7 +449,7 @@ export function ImagePanel({
     if (next.serviceId !== undefined && next.serviceId !== form.serviceId) {
       imageProbe.clearLog();
       invalidatePreview(true);
-    } else if (next.workflow !== undefined) {
+    } else if (next.workflow !== undefined || next.workflows !== undefined) {
       imageProbe.clearLog();
     }
     updateForm(previous => ({ ...previous, ...next }));
@@ -456,7 +459,8 @@ export function ImagePanel({
     const picked = services.find(item => item.serviceId === serviceId);
     patch({
       serviceId,
-      modelPath: picked ? savedImageModelOf(picked) : '',
+      modelPath: picked ? savedImageModelOf(picked) || (picked.config.protocol === "openai-images" ? "gpt-image-1" : "") : "",
+      ...(picked?.config.protocol === "openai-images" && { workflow: null, workflows: null, outputNodeId: null, modelType: "text2img" }),
     });
   };
 
@@ -649,6 +653,16 @@ export function ImagePanel({
     const seq = ++previewSeq.current;
     const controller = new AbortController();
     previewAbortRef.current = controller;
+    const previewId = crypto.randomUUID();
+    const progress = '/v1/roles/' + encodeURIComponent(roleId) + '/scene-image/preview/' + previewId;
+    setPreviewStage('准备出图');
+    const cancel = () => { void api(progress, { method: 'DELETE' }).catch(() => {}); };
+    controller.signal.addEventListener('abort', cancel, { once: true });
+    const poll = window.setInterval(() => {
+      void api<{ stage: string | null }>(progress, { signal: controller.signal }).then(result => {
+        if (result.stage && previewAbortRef.current === controller) setPreviewStage(result.stage);
+      }).catch(() => {});
+    }, 1500);
     setPreviewBusy(true); setPreviewError(''); setError(''); setNotice(''); setNoticeKind('');
     const isCurrent = () => !controller.signal.aborted && !isStale(token) && previewSeq.current === seq && activeRef.current
       && formRef.current.serviceId === targetServiceId && snapshotKeyFor(targetServiceId) === requestKey;
@@ -657,10 +671,10 @@ export function ImagePanel({
         `/v1/roles/${encodeURIComponent(roleId)}/scene-image/preview`,
         {
           method: 'POST',
-          body: toSceneImagePreviewPayload(form, {
+          body: { previewId, layer: form.workflows?.background ? previewLayer : "full_scene", ...toSceneImagePreviewPayload(form, {
             prompt: previewPrompt,
             outfitId: previewOutfitId,
-          }),
+          }) },
           signal: controller.signal,
         },
       );
@@ -675,6 +689,8 @@ export function ImagePanel({
     } catch (reason) {
       if (isCurrent()) setPreviewError(failureText(reason));
     } finally {
+      window.clearInterval(poll);
+      controller.signal.removeEventListener('abort', cancel);
       if (previewAbortRef.current === controller) previewAbortRef.current = null;
       if (!isStale(token) && previewSeq.current === seq) setPreviewBusy(false);
     }
@@ -686,7 +702,7 @@ export function ImagePanel({
     previewAbortRef.current = null;
     setPreviewBusy(false);
     setNoticeKind('preview');
-    setNotice('已取消本次试生图。');
+    setNotice('本地已取消。远端是否已停止请查看服务队列。');
   };
 
   const changePreviewPrompt = (value: string) => {
@@ -744,7 +760,11 @@ export function ImagePanel({
       : null;
 
   return <>
-    <MediaRow id="image" label="生图" value={unset || !form.serviceId ? '未选择' : !selectedService ? '原服务已删除，请重新选择' : `${selectedService.name} · ${(form.modelPath || '未设置模型').replace(/\.safetensors$/, '')}`} status={status} statusText={statusText} keys={!unset && selectedService ? [
+    <MediaRow id="image" label="生图" value={unset || !form.serviceId ? '未选择' : !selectedService ? '原服务已删除，请重新选择' : `${selectedService.name} · ${(form.workflows?.[form.modelType === "img2img" ? "reference" : "person"]?.name || form.modelPath || '未设置模型').replace(/\.safetensors$/, '')}`} status={status} statusText={statusText} keys={!unset && selectedService ? form.workflows ? [
+      { label: '人物', value: form.workflows.person?.name ?? '未绑定', group: '服务' },
+      { label: '背景', value: form.workflows.background?.name ?? '未绑定', group: '服务' },
+      { label: '参考图', value: form.workflows.reference?.name ?? '未绑定', group: '服务' },
+    ] : [
       {label:'尺寸', value:`${form.width}×${form.height}`, group:'参数'},
       {label:'步数', value:`${form.steps} 步 · CFG ${form.cfg}`, group:'参数'},
       {label:'采样', value:`${form.sampler} / ${form.scheduler}`, group:'参数'},
@@ -802,8 +822,13 @@ export function ImagePanel({
       />
 
     </MediaGroup><MediaGroup title="参数" group={group}>
-      <ImageParametersSection form={form} busy={busy} fieldError={fieldError} onPatch={patch} />
+      {form.workflows && <p className="nd-appearance-hint">仅修改已映射的参数。种子映射后，留空表示每次随机。</p>}
+      <ImageParametersSection cloud={selectedService?.config.protocol === 'openai-images'} form={form} busy={busy} fieldError={fieldError} onPatch={patch} />
     </MediaGroup><MediaGroup title="试生图" group={group}>
+      {form.workflows?.background && <Field label="试画用途"><Select disabled={previewBusy} value={previewLayer} onChange={event => { setPreviewLayer(event.target.value as typeof previewLayer); invalidatePreview(true); }}>
+        <option value="full_scene">{form.modelType === 'img2img' ? '参考图' : '人物'}</option><option value="background">背景</option>
+      </Select></Field>}
+      {previewBusy && <p className="nd-appearance-hint" role="status">{previewStage} · 最长 {Math.round((selectedService?.config.timeoutMs ?? 180000) / 1000)} 秒</p>}
       <ImagePreviewSection
         form={form}
         outfits={outfits}

@@ -1,10 +1,11 @@
+import { canonicalModel } from "../../domain/model-providers.js";
 import {
   ModelBindingMissingError,
   ResourceKindMismatchError,
 } from "../../domain/errors.js";
 import { modelConfigSchema } from "../../domain/resource.js";
 import { autoVertexConnection } from "../../domain/model-providers.js";
-import { fingerprintOf, vertexRouteFingerprint } from "./model-service.js";
+import { catalogKey, fingerprintOf, vertexRouteFingerprint } from "./model-service.js";
 import type { CredentialResolver } from "./credential-resolver.js";
 import type { ModelServiceConfig } from "../../domain/model.js";
 import type { RoleAccess } from "../role/role-access.js";
@@ -276,8 +277,27 @@ export function withVerifiedRoute(
   resourceId: string,
   model: string,
 ): ModelServiceConfig {
-  const salt = credentials?.fingerprintSalt(resourceId, config.credentialRef) ?? `reference:${config.credentialRef ?? "none"}`;
-  let next = config;
+  model = canonicalModel(config.protocol, model);
+  const state = credentials?.inspect(resourceId, config.credentialRef);
+  const salt = credentials?.fingerprintSalt(resourceId, config.credentialRef, state) ?? "none";
+  let next = { ...config };
+  const value = state?.kind === "stored" || state?.kind === "reference" ? state.value : undefined;
+  const raw = state?.kind === "unavailable" || (state?.kind === "reference" && !state.resolvable)
+    ? null : store.getMeta("catalog:" + catalogKey(config, value));
+  const legacy = (config.maxInputChars || config.maxOutputChars) &&
+    !(config.maxInputTokens || config.maxOutputTokens || config.contextWindowTokens);
+  if (raw && !legacy) {
+    const entries = JSON.parse(raw) as Record<string, import("../../domain/model-capabilities.js").ModelCapabilities>;
+    const caps = Object.hasOwn(entries, model) ? entries[model] : undefined;
+    for (const key of ["contextWindowTokens", "maxInputTokens", "maxOutputTokens"] as const) {
+      const limit = caps?.[key];
+      if (limit) next[key] = Math.min(next[key] ?? Infinity, limit);
+    }
+    // 小窗口服务没有明确输出上限时，给输入保留空间。
+    if (caps?.contextWindowTokens && caps.contextWindowTokens <= 10_000 && !config.maxOutputTokens) {
+      next.maxOutputTokens = Math.min(next.maxOutputTokens ?? Infinity, Math.max(1, Math.floor(caps.contextWindowTokens / 4)));
+    }
+  }
   if (autoVertexConnection(config)) {
     const baseUrl = store.verifiedVertexBase(resourceId, model, vertexRouteFingerprint(config, salt));
     if (baseUrl) {
@@ -290,6 +310,7 @@ export function withVerifiedRoute(
       next = { ...next, vision };
     }
   }
+  if (state) credentials?.bind(next, resourceId, state);
   return next;
 }
 

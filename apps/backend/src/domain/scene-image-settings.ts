@@ -14,6 +14,20 @@ export const DEFAULT_SCENE_IMAGE_NEGATIVE_PROMPT = [
   "photorealism", "chibi proportions", "text", "watermark", "signature", "cropped head", "cropped feet",
 ].join(", ");
 
+export const workflowFields = ["prompt", "negativePrompt", "image", "width", "height", "seed", "steps", "cfg", "modelPath", "sampler", "scheduler"] as const;
+export const workflowKinds = ["person", "background", "reference"] as const;
+export type WorkflowKind = typeof workflowKinds[number];
+const workflowSlotSchema = z.object({
+  name: z.string().trim().min(1).max(512),
+  source: z.enum(["server", "file"]),
+  hash: z.string().regex(/^[a-f0-9]{64}$/),
+  graph: z.record(z.string(), z.unknown()),
+  output: z.string().min(1).max(100),
+  mapping: z.partialRecord(z.enum(workflowFields), z.string().min(3).max(256)),
+  negativeMode: z.enum(["keep", "append", "replace"]),
+}).strict();
+export type WorkflowSlot = z.infer<typeof workflowSlotSchema>;
+
 /** 草稿预览与正式保存共用的字段定义（无默认值，便于部分覆盖合并）。 */
 export const sceneImageSettingsCandidateShape = {
   serviceId: z.string().trim().min(1).max(100),
@@ -39,6 +53,7 @@ export const sceneImageSettingsCandidateShape = {
   /** null 表示每次随机，便于同一句台词得到不同画面。 */
   seed: z.number().int().min(0).max(2_147_483_647).nullable(),
   /** 自定义工作流（ComfyUI API 格式）；null 用内置 MOSS-Image 模板。 */
+  workflows: z.partialRecord(z.enum(workflowKinds), workflowSlotSchema).nullable().optional(),
   workflow: z.record(z.string(), z.unknown()).nullable(),
   /** 输出节点 id；null 时自动找 SaveImage。 */
   outputNodeId: z.string().trim().max(100).nullable(),
@@ -61,6 +76,7 @@ export const SCENE_IMAGE_CANDIDATE_KEYS = [
   "scheduler",
   "seed",
   "workflow",
+  "workflows",
   "outputNodeId",
 ] as const;
 
@@ -71,6 +87,7 @@ export const sceneImageSettingsSchema = z
       sceneImageSettingsCandidateShape.autoGenerateEnabled.default(false),
     autoCooldownMinutes:
       sceneImageSettingsCandidateShape.autoCooldownMinutes.default(30),
+    modelPath: sceneImageSettingsCandidateShape.modelPath.default("moss_image_sft_int8_convrot.safetensors"),
     basePrompt: promptSchema.default(""),
     negativePrompt: sceneImageNegativePromptSchema.default(DEFAULT_SCENE_IMAGE_NEGATIVE_PROMPT),
     outfitPrompts: sceneImageSettingsCandidateShape.outfitPrompts.default({}),

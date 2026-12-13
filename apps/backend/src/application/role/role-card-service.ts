@@ -1,3 +1,4 @@
+import { withVerifiedRoute } from "../resources/model-binding-resolver.js";
 import { randomUUID } from "node:crypto";
 import { isAdminSeat } from "../../domain/admin-seat.js";
 import {
@@ -125,7 +126,7 @@ export class RoleCardService {
     if (!cfgParsed.success) {
       throw new InvalidResourceConfigError(input.resourceId, cfgParsed.error.message);
     }
-    const config = cfgParsed.data;
+    const config = withVerifiedRoute(this.deps.appStore, this.deps.credentials ?? undefined, cfgParsed.data, input.resourceId, input.modelName);
 
     const controller = new AbortController();
     const runAssist = async (): Promise<{ stageCardSet: NowadaysStageCardSet; summaryText: string }> => {
@@ -137,7 +138,7 @@ export class RoleCardService {
       request.signal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
 
       const credential = this.deps.credentials
-        ? this.deps.credentials.resolve(input.resourceId, config.credentialRef)
+        ? this.deps.credentials.boundValue(input.resourceId, config)
         : resolveCredential(this.deps.appRoot, config.credentialRef);
 
       const binding: ResolvedModelBinding = {

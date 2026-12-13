@@ -20,6 +20,7 @@ export type VoiceProbeTarget =
   | {
       kind: 'draft';
       config: {
+        speech?: { model: string; keyEnv: string };
         protocol: VoiceProtocol;
         baseUrl: string;
         defaultEngine?: string;
@@ -145,6 +146,15 @@ export function useVoiceProbe(key: string, options: UseVoiceProbeOptions = {}) {
       }
       setResult(response.probe);
       const summary = summarizeProbe(response.probe);
+      if (response.probe.ready === false) {
+        setNotice({
+          kind: 'alert', attempt: currentGen,
+          text: response.probe.service === 'OpenAI 兼容语音'
+            ? '已连接，但目录中没有该语音型号。请核对型号与账号权限。'
+            : '服务可达，引擎尚未就绪。请检查服务状态或到角色页试听。',
+        });
+        return response.probe;
+      }
       const voiceCount = summary?.supportsPreset ? `${summary.presetVoiceCount} 个预置音色` : '仅参考音频';
       const engineNames = summary?.engines ? Object.keys(summary.engines).join(' / ') : '';
       const elapsedMs = typeof response.elapsedMs === 'number' && Number.isFinite(response.elapsedMs)
@@ -154,7 +164,7 @@ export function useVoiceProbe(key: string, options: UseVoiceProbeOptions = {}) {
         kind: 'status',
         attempt: currentGen,
         elapsedMs,
-        text: `连接成功：${summary?.service || '语音服务'}${engineNames ? ` · 引擎 ${engineNames}` : ''} · ${voiceCount}${elapsedMs === undefined ? '' : ` · ${elapsedMs} ms`}`,
+        text: response.probe.service === 'OpenAI 兼容语音' ? '已在目录找到该型号。请到角色页试听确认合成效果。' : `连接成功：${summary?.service || '语音服务'}${engineNames ? ` · 引擎 ${engineNames}` : ''} · ${voiceCount}${elapsedMs === undefined ? '' : ` · ${elapsedMs} ms`}`,
       });
       return response.probe;
     } catch (reason) {
