@@ -1,5 +1,5 @@
-import fs from "node:fs";
-import path from "node:path";
+import { installedExecutable } from "./engineering-registry.mjs";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { ResourceService } from "../application/resources/resource-service.js";
 import type { RoleAccess } from "../application/role/role-access.js";
@@ -31,9 +31,20 @@ const executorUpdate = z.object({
   allowedMembers: z.array(memberSchema.pick({ resourceId: true, modelName: true })).nullable().optional(),
 }).strict();
 export const engineeringSettingsUpdate = z.object({
+  expectedRevision: z.number().int().nonnegative(),
   defaultExecutorId: z.string().min(1).optional(), executors: z.array(executorUpdate).optional(),
   enabled: z.boolean().optional(), mode: modeSchema.optional(), allowShell: z.boolean().optional(), members: z.array(memberSchema).optional(),
 }).strict();
+const memberPatch = memberSchema.partial({ enabled: true }).extend({
+  maxTokens: memberSchema.shape.maxTokens.nullable(),
+  contextWindow: memberSchema.shape.contextWindow.nullable(),
+  thinkingLevel: memberSchema.shape.thinkingLevel.nullable(),
+}).refine(value => Object.keys(value).some(k => k !== "resourceId" && k !== "modelName"));
+const poolUpdate = engineeringSettingsUpdate.partial({ expectedRevision: true });
+const delegatedUpdate = poolUpdate.pick({ expectedRevision: true, mode: true, members: true })
+  .extend({ memberPatch: memberPatch.optional() })
+  .refine(value => value.members ? !value.memberPatch : !!value.memberPatch || value.mode !== undefined);
+type SettingsChange = z.infer<typeof poolUpdate> & { memberPatch?: z.infer<typeof memberPatch> | undefined };
 type Member = z.infer<typeof memberSchema>;
 type Mode = z.infer<typeof modeSchema>;
 type Source = Pick<Member, "resourceId" | "modelName">;
@@ -44,6 +55,36 @@ type Candidate = Member & {
 function keyOf({ resourceId, modelName }: Source, models: Map<string, ResourceRecord>) {
   const google = models.get(resourceId)?.config.protocol === "google-gemini";
   return JSON.stringify([resourceId, google ? normalizeGeminiModelId(modelName) : modelName]);
+}
+
+/** 只返回成员标识与授权范围，不返回程序路径、服务配置或凭据。 */
+function settingImpact(prior: { revision: number; members: Member[]; executors: ExecutorConfig[] },
+  input: SettingsChange, models: Map<string, ResourceRecord>) {
+  const affected = new Map<string, Source>();
+  const source = ({ resourceId, modelName }: Source) => ({ resourceId, modelName });
+  const add = (item: Source) => affected.set(keyOf(item, models), source(item));
+  if (input.memberPatch) add(input.memberPatch);
+  if (input.members) {
+    for (const [i, member] of prior.members.entries()) if (!isDeepStrictEqual(member, input.members[i])) add(member);
+    for (const [i, member] of input.members.entries()) if (!isDeepStrictEqual(member, prior.members[i])) add(member);
+  }
+  for (const patch of input.executors ?? []) {
+    if (patch.allowedMembers === undefined) continue;
+    const executor = prior.executors.find(item => item.id === patch.id);
+    if (!executor) continue;
+    const before = executor.allowedMembers ?? prior.members;
+    const after = patch.allowedMembers ?? input.members ?? prior.members;
+    const previousKeys = new Set(before.map(item => keyOf(item, models)));
+    const newKeys = new Set(after.map(item => keyOf(item, models)));
+    for (const member of before) if (!newKeys.has(keyOf(member, models))) add(member);
+    for (const member of after) if (!previousKeys.has(keyOf(member, models))) add(member);
+  }
+  const affectedExecutors = prior.executors.flatMap(({ id, allowedMembers }) => {
+    const requested = input.executors?.some(item => item.id === id);
+    const related = allowedMembers === null ? affected.size > 0 : allowedMembers.some(item => affected.has(keyOf(item, models)));
+    return requested || related ? [{ id, allowedMembers: allowedMembers?.map(source) ?? null }] : [];
+  });
+  return { currentRevision: prior.revision, affectedMembers: [...affected.values()], affectedExecutors };
 }
 const eligible = ({ state }: Candidate) => state === "ready" || state === "maintenance" || state === "cooldown";
 
@@ -130,6 +171,8 @@ export class EngineeringPool {
     const { mode, members, allowShell, executors, defaultExecutorId, revision } = this.read();
     const models = this.models();
     const rows = members.map(member => this.candidate(member, models));
+    // 授权可能记录了同一 Google 型号的旧别名，界面按当前池中的标识勾选和移除。
+    const sources = new Map(rows.map(({ key, resourceId, modelName }) => [key, { resourceId, modelName }]));
     const pi = this.piResource(), seat = this.app.getRoleIndexByBuiltinKey(XIA_CHENG_BUILTIN_KEY);
     const enabled = Boolean(pi?.enabled);
     const bound = pi && seat?.initStatus === "ready" && this.seatBinding(seat.roleId, pi.resourceId);
@@ -144,7 +187,8 @@ export class EngineeringPool {
       const waits = usable.flatMap(row => row.retryAfterSeconds === null ? [] : [row.retryAfterSeconds]);
       const { id, displayName, driver, nativeResume, modelProtocols, installed, version, reason, enabled: active, allowedMembers } = executor;
       return { id, displayName, driver, nativeResume, modelProtocols, installed, version, ...(reason && { reason }),
-        enabled: active, allowedMembers, hasCustomPath: !!customPath, compatibleMembers, compatibleCount: compatible.length, readiness,
+        enabled: active, allowedMembers: allowedMembers?.map(item => sources.get(keyOf(item, models)) ?? item) ?? null,
+        hasCustomPath: !!customPath, compatibleMembers, compatibleCount: compatible.length, readiness,
         retryAfterSeconds: readiness === "exhausted" && waits.length ? Math.min(...waits) : null };
     });
     const readiness = summaries.find(item => item.id === defaultExecutorId)?.readiness ?? "unavailable";
@@ -152,12 +196,39 @@ export class EngineeringPool {
       defaultExecutorId, revision, executors: summaries };
   }
 
-  update(input: z.infer<typeof engineeringSettingsUpdate>) {
+  update(input: z.infer<typeof poolUpdate>) {
+    return this.save(input, false);
+  }
+
+  updateDelegated(config: unknown) {
+    return this.save(delegatedUpdate.parse(config), true);
+  }
+
+  private save(input: SettingsChange, delegated: boolean) {
     const save = () => {
       const prior = this.read();
-      const members = input.members ?? prior.members;
+      const models = this.models();
+      const edit = input.memberPatch;
+      const matches = (member: Source) => edit && keyOf(member, models) === keyOf(edit, models);
+      const keys = new Set((input.members ?? prior.members).map(item => keyOf(item, models)));
+      const impact = () => settingImpact(prior, input, models);
+      if (delegated && (edit || input.members) && input.expectedRevision === undefined)
+        throw new AppError(400, "ENGINEERING_REVISION_REQUIRED", "修改成员前请先读取工程设置并提供 expectedRevision");
+      if (input.expectedRevision !== undefined && input.expectedRevision !== prior.revision)
+        throw new AppError(409, "ENGINEERING_REVISION_CONFLICT", "工程设置已更新，请核对最新设置后重新提交", impact());
+      if (edit && !prior.members.some(matches))
+        throw new AppError(404, "ENGINEERING_MEMBER_NOT_FOUND", "要修改的工程成员不存在");
+      const members = input.members ?? (edit ? prior.members.map(member => {
+        if (!matches(member)) return member;
+        const next = { ...member };
+        if (edit.enabled !== undefined) next.enabled = edit.enabled;
+        for (const field of ["maxTokens", "contextWindow", "thinkingLevel"] as const) {
+          if (edit[field] === null) delete next[field];
+          else if (edit[field] !== undefined) Object.assign(next, { [field]: edit[field] });
+        }
+        return next;
+      }) : prior.members);
       if (input.members) {
-        const models = this.models();
         const previous = new Set(prior.members.map(member => keyOf(member, models)));
         const seen = new Set<string>();
         for (const member of members) {
@@ -168,8 +239,6 @@ export class EngineeringPool {
             throw new AppError(400, "ENGINEERING_MEMBER_INVALID", "请选择有效的模型服务和型号");
         }
       }
-      const models = this.models();
-      const keys = new Set(members.map(item => keyOf(item, models)));
       const patches = new Map(input.executors?.map(item => [item.id, item]));
       if (patches.size !== (input.executors?.length ?? 0))
         throw new AppError(400, "ENGINEERING_EXECUTOR_DUPLICATE", "执行器重复");
@@ -178,10 +247,12 @@ export class EngineeringPool {
         throw new AppError(400, "ENGINEERING_EXECUTOR_INVALID", "执行器不存在");
       for (const executor of prior.executors) {
         const patch = patches.get(executor.id);
+        if ((delegated || input.expectedRevision !== undefined) && patch?.allowedMembers === undefined &&
+            executor.allowedMembers?.some(item => !keys.has(keyOf(item, models))))
+          throw new AppError(409, "ENGINEERING_AUTHORIZATION_REQUIRED", "移除成员会改变执行器授权，请由用户在工程设置中同步调整", impact());
+        if (!patch && (delegated || input.expectedRevision !== undefined)) continue;
         const program = patch?.executablePath === undefined ? executor.customPath : patch.executablePath;
-        if (patch?.executablePath && (executor.driver !== "cli" || !path.isAbsolute(patch.executablePath) ||
-            (process.platform === "win32" && (!/^[a-z]:[\\/]/i.test(patch.executablePath) || !/\.exe$/i.test(patch.executablePath))) ||
-            /[\0\r\n"]/.test(patch.executablePath) || !fs.statSync(patch.executablePath, { throwIfNoEntry: false })?.isFile()))
+        if (patch?.executablePath && (executor.driver !== "cli" || !installedExecutable(patch.executablePath)))
           throw new AppError(400, "ENGINEERING_EXECUTABLE_INVALID", "请选择本机可执行文件的绝对路径");
         const allowed = patch?.allowedMembers !== undefined ? patch.allowedMembers :
           executor.allowedMembers?.filter(item => keys.has(keyOf(item, models))) ?? null;

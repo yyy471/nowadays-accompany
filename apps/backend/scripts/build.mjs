@@ -15,5 +15,6 @@ for (const asset of assets) {
   await mkdir(path.dirname(destination), { recursive: true });
   await copyFile(path.join(root, "src", asset), destination);
 }
-for (const entry of ["main.js", "mcp/local-server.js", ...assets]) await access(path.join(dist, entry));
+await copyFile(path.join(root, "../pi-mcp/src/registry.mjs"), path.join(dist, "mcp/engineering-registry.mjs"));
+for (const entry of ["main.js", "mcp/local-server.js", "mcp/engineering-registry.mjs", ...assets]) await access(path.join(dist, entry));
 await import("./build-skill.mjs");

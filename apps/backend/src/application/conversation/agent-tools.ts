@@ -16,7 +16,8 @@ import type {
   ConversationToolOutcome,
   SkillBrief,
 } from "../../domain/conversation.js";
-import { runScopedProcess } from "../../infra/process-tree.js";
+import { runSkillScriptProcess } from "../../skills/script-runner.js";
+import { TOOL_RESULT_LIMIT, failedOutcome, safeMessage, truncateText, truncateValue } from "../../domain/tool-outcome.js";
 import { MemoryQueryService } from "../memory/memory-query-service.js";
 import type { RoleExchangeService } from "./role-exchanges.js";
 import type { AutonomyService } from "./autonomy-service.js";
@@ -77,7 +78,7 @@ export interface LoadAgentToolsInput {
   readWebToolProjection?: WebToolProjection;
 }
 
-const TOOL_RESULT_LIMIT = 8000;
+export { runSkillScriptProcess } from "../../skills/script-runner.js";
 
 export function worldbookLookupTool(binding: {
   roleId: string;
@@ -1226,98 +1227,6 @@ function skillRunTool(
   };
 }
 
-export function runSkillScriptProcess(
-  scriptPath: string,
-  cwd: string,
-  workspaceDir: string,
-  scriptArgs: readonly string[],
-  timeoutMs: number,
-  skillDir: string,
-): Promise<ConversationToolOutcome> {
-  let skillReal: string;
-  let workspaceReal: string;
-  try {
-    skillReal = fs.realpathSync(skillDir);
-    workspaceReal = fs.realpathSync(workspaceDir);
-  } catch (error) {
-    return Promise.resolve(failedOutcome("SKILL_SCRIPT_SPAWN_FAILED", safeMessage(error, "Skill script startup failed")));
-  }
-  const within = (parent: string, child: string): boolean => {
-    const relative = path.relative(parent, child);
-    return relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative));
-  };
-  if (within(skillReal, workspaceReal) || within(workspaceReal, skillReal)) {
-    return Promise.resolve(failedOutcome("SKILL_WORKSPACE_PATH_CONFLICT", "Skill 目录与工作空间不能重叠"));
-  }
-  return new Promise<ConversationToolOutcome>((resolve) => {
-    const chunks = { out: [] as Buffer[], err: [] as Buffer[] };
-    const bytes = { out: 0, err: 0 };
-    let truncated = false;
-    const append = (target: "out" | "err", chunk: Buffer): void => {
-      const count = Math.min(chunk.length, 1_000_000 - bytes[target]);
-      if (count < chunk.length) truncated = true;
-      if (count) chunks[target].push(chunk.subarray(0, count));
-      bytes[target] += count;
-    };
-    const flags = ["--permission", "--allow-fs-read=" + skillDir,
-      "--allow-fs-read=" + workspaceDir, "--allow-fs-write=" + workspaceDir];
-    // 已派发脚本按实际退出或自身超时结算，插话不终止脚本，结果归原调用。
-    runScopedProcess({
-      command: process.execPath,
-      args: [...flags, scriptPath, ...scriptArgs],
-      cwd,
-      env: {
-        ...(process.platform === "win32" && process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
-        NOWADAYS_WORKSPACE: workspaceDir,
-        NOWADAYS_SKILL_DIR: skillDir,
-      },
-      timeoutMs,
-      timeoutSignal: "SIGKILL",
-      unrefTimer: true,
-      onOutput: (stream, chunk) => append(stream === "stdout" ? "out" : "err", chunk),
-      onError: (error) => resolve(failedOutcome(
-        "SKILL_SCRIPT_SPAWN_FAILED",
-        safeMessage(error, "Skill 脚本启动失败"),
-      )),
-      onClose: ({ code, signal, timedOut }) => {
-        const output = {
-          exitCode: code,
-          signal,
-          timedOut,
-          stdout: Buffer.concat(chunks.out, bytes.out).toString("utf8"),
-          stderr: Buffer.concat(chunks.err, bytes.err).toString("utf8"),
-          truncated,
-        };
-        if (timedOut) {
-          resolve({
-            status: "failed",
-            rawResponse: output,
-            adaptedResult: truncateValue(output, TOOL_RESULT_LIMIT),
-            diagnosticCode: "SKILL_SCRIPT_TIMEOUT",
-            error: { message: "Skill 脚本执行超时" },
-          });
-          return;
-        }
-        if (code === 0) {
-          resolve({
-            status: "success",
-            rawResponse: output,
-            adaptedResult: truncateValue(output, TOOL_RESULT_LIMIT),
-          });
-          return;
-        }
-        resolve({
-          status: "failed",
-          rawResponse: output,
-          adaptedResult: truncateValue(output, TOOL_RESULT_LIMIT),
-          diagnosticCode: "SKILL_SCRIPT_EXIT",
-          error: { message: `Skill 脚本以退出码 ${code} 结束`, exitCode: code },
-        });
-      },
-    });
-  });
-}
-
 function appendOptionalTaskNote(
   roleId: string,
   roleAccess: RoleAccess,
@@ -1757,29 +1666,8 @@ function runTool(
   );
 }
 
-function failedOutcome(
-  code: string,
-  message: string,
-): ConversationToolOutcome {
-  return {
-    status: "failed",
-    diagnosticCode: code,
-    adaptedResult: { error: { code, message } },
-    error: { code, message },
-  };
-}
-
 function errorCode(error: unknown): string {
   return error instanceof AppError ? error.code : "TOOL_EXECUTION_FAILED";
-}
-
-function safeMessage(error: unknown, fallback = "工具执行失败"): string {
-  if (error instanceof AppError) {
-    return error.message;
-  }
-  return error instanceof Error && error.message.length <= 200
-    ? error.message
-    : fallback;
 }
 
 function stringArg(
@@ -1798,19 +1686,6 @@ function integerArg(
 ): number | null {
   const value = args[key];
   return typeof value === "number" && Number.isInteger(value) ? value : null;
-}
-
-function truncateValue(value: unknown, limit: number): unknown {
-  const text = JSON.stringify(value);
-  if (text === undefined || Array.from(text).length <= limit) {
-    return value;
-  }
-  return { truncated: true, content: truncateText(text, limit) };
-}
-
-function truncateText(text: string, limit: number): string {
-  const chars = Array.from(text);
-  return chars.length <= limit ? text : `${chars.slice(0, limit).join("")}\n[内容已截断]`;
 }
 
 function adaptMcpContent(content: unknown, structured: unknown): string {

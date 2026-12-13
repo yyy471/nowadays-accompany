@@ -2,12 +2,11 @@ import { modelFailureDiagnostics, safeModelStopReason } from "./conversation-fai
 import { needsCredentialEntry } from "../role/admin-credentials.js";
 import { runIsolatedRound } from "./isolated-model-round.js";
 import { DEFAULT_MAX_TOOL_ROUNDS, CIRCUIT_FAILURE_THRESHOLD } from "./turn-engine.js";
-import type { TurnEngine, TurnInput, AgentToolReservation, AgentInlinePerformanceOptions, AgentInlineSceneOptions, AgentInlineCaptureOptions, TurnEngineDeps as AgentGraphDeps } from "./turn-engine.js";
-import { bindTaskStep } from "../../storage/conversation/task-plans.js";
+import type { TurnCheckpoints, TurnEngine, TurnInput, AgentToolReservation, AgentInlinePerformanceOptions,
+  AgentInlineSceneOptions, AgentInlineCaptureOptions, TurnEngineDeps as AgentGraphDeps } from "./turn-engine.js";
 import { uniqueToolMap } from "../../mcp/tool-catalog.js";
 import { legacyEngineeringTool } from "../../mcp/engineering-tools.js";
-import { legacyMcpTool, readToolOutcome, settleToolCall, toolDispatchPolicy } from "./tool-dispatcher.js";
-import type { CheckpointStore, ExecutionNode } from "../../storage/conversation/checkpoint-store.js";
+import { legacyMcpTool, toolDispatchPolicy } from "./tool-dispatcher.js";
 import {
   AutonomyBudgetExhaustedError,
   ExecutionSupersededError,
@@ -25,6 +24,7 @@ import type {
   ConversationTool,
   ConversationToolContext,
   ConversationToolOutcome,
+  ExecutionNode,
   PendingToolCall,
 } from "../../domain/conversation.js";
 import {
@@ -103,7 +103,7 @@ export class AgentGraphRunner implements TurnEngine {
 
   constructor(
     private readonly deps: AgentGraphDeps,
-    private readonly checkpoints: CheckpointStore,
+    private readonly checkpoints: TurnCheckpoints,
   ) {
     this.toolMap = uniqueToolMap(deps.tools);
     this.maxToolRounds = deps.maxToolRounds ?? DEFAULT_MAX_TOOL_ROUNDS;
@@ -192,7 +192,7 @@ export class AgentGraphRunner implements TurnEngine {
   ): Promise<Partial<AgentExecutionState>> {
     this.deps.checkStopBoundary?.();
     this.deps.checkRunning();
-    this.checkTask(state.roleId, state.taskId);
+    this.deps.taskSteps.checkActive(state.roleId, state.taskId);
     const current = this.deps.resolveModel();
     this.currentModelVision = current.vision ?? "unknown";
     const prompt = await this.deps.systemPrompt(state.messages, state.round, state.statePatch);
@@ -218,9 +218,7 @@ export class AgentGraphRunner implements TurnEngine {
     ];
     const resuming = this.resuming && this.firstModelBoundary;
     const originalModel = resuming && state.modelCallId !== null
-      ? this.deps.roleStore.db.prepare(
-          "SELECT 1 FROM model_calls WHERE model_call_id = ? AND role_id = ? AND resource_id = ?",
-        ).get(state.modelCallId, state.roleId, current.resourceId) !== undefined
+      ? this.deps.modelCalls.matchesResource(state.modelCallId, current.resourceId)
       : true;
     const visionMode: ModelVisionSupport = this.visionUnsupportedInRun
       ? "unsupported"
@@ -455,8 +453,8 @@ export class AgentGraphRunner implements TurnEngine {
     const elapsed = (): number => Math.round(performance.now() - started);
     const reportModelStatus = (stage: string, diagnostics: Record<string, unknown> = {}): void => {
       try {
-        this.deps.store.appendStreamEvent({
-          windowId: state.windowId, executionId: state.executionId, type: "model_call_status",
+        this.deps.modelCalls.status({
+          windowId: state.windowId, executionId: state.executionId,
           payload: { stage, modelCallId: callId, modelName: current.modelName, protocol: current.protocol,
             endpoint, ...routing, ...diagnostics },
           now: this.deps.now().toISOString(),
@@ -505,7 +503,7 @@ export class AgentGraphRunner implements TurnEngine {
             request.messages,
             "[模型拒绝接收图片输入（可能不支持识图），已自动退回纯文本继续回答，请如实说明无法查看图片]",
           );
-      callId = this.deps.store.startModelCall({
+      callId = this.deps.modelCalls.start({
         executionId: state.executionId,
         resourceId: current.resourceId,
         modelName: current.modelName,
@@ -645,7 +643,7 @@ export class AgentGraphRunner implements TurnEngine {
         streamFailure === null && completed !== null ? "succeeded" : "failed";
       try {
         if (streamFailure === null && completed !== null) {
-          this.deps.store.finishModelCall({
+          this.deps.modelCalls.finish({
             modelCallId: callId,
             status: "succeeded",
             errorCode: null,
@@ -656,7 +654,7 @@ export class AgentGraphRunner implements TurnEngine {
           });
         } else {
           const failureError = streamFailure?.error;
-          this.deps.store.finishModelCall({
+          this.deps.modelCalls.finish({
             modelCallId: callId,
             status: "failed",
             errorCode:
@@ -781,7 +779,7 @@ export class AgentGraphRunner implements TurnEngine {
   async toolsNode(state: AgentExecutionState): Promise<Partial<AgentExecutionState>> {
     this.deps.checkStopBoundary?.();
     this.deps.checkRunning();
-    this.checkTask(state.roleId, state.taskId);
+    this.deps.taskSteps.checkActive(state.roleId, state.taskId);
     const toolMessages: ModelMessage[] = [];
     const roundRecords: AgentToolCallRecord[] = [];
     let taskAction = state.taskAction;
@@ -815,11 +813,11 @@ export class AgentGraphRunner implements TurnEngine {
       sourceAssistant.continuation === undefined;
     const checkDispatch = (): void => {
       this.deps.checkRunning();
-      this.checkTask(state.roleId, taskId);
+      this.deps.taskSteps.checkActive(state.roleId, taskId);
     };
     for (const [index, call] of state.pendingCalls.entries()) {
       this.deps.checkRunning();
-      this.checkTask(state.roleId, taskId);
+      this.deps.taskSteps.checkActive(state.roleId, taskId);
       if (stopKind !== null) {
         // 本段已停止派发（暂停／续行／熔断／轮次上限）：同批剩余调用标为未派发，
         // 仍需给出配对的工具结果消息，保持下一轮请求结构合法。
@@ -843,12 +841,13 @@ export class AgentGraphRunner implements TurnEngine {
         : this.toolMap.get(call.name) ?? legacyEngineeringTool(this.toolMap, call.name);
       if (!tool) {
         // 当前目录可能已移除旧服务。优先取原步骤回执，不能确认目标时禁止外发。
-        const previous = restoring ? this.deps.roleStore.listToolCalls(state.roleId, state.executionId)
-          .find(entry => entry.stepKey === `${state.executionId}:round-${state.round}:call-${index}` && entry.toolName === call.name) : null;
+        const previous = restoring ? this.deps.toolCalls.recover(state.roleId, {
+          executionId: state.executionId, stepKey: `${state.executionId}:round-${state.round}:call-${index}`, toolName: call.name,
+        }) : null;
         const missing = legacy
           ? failedOutcome("MCP_TOOL_IDENTITY_UNVERIFIED", "旧检查点无法唯一确认原 MCP 服务，请先核查原操作，切勿直接重试")
           : failedOutcome(call.name.startsWith("ext_") ? "EXTENSION_UNAVAILABLE" : "UNKNOWN_TOOL", `模型请求了不存在的工具 ${call.name}`);
-        const outcome = previous ? readToolOutcome(this.deps.roleStore, state.roleId, previous.toolCallId) ??
+        const outcome = previous ? previous.outcome ??
           { ...missing, status: "unknown" as const } : missing;
         if (previous) mapping[call.wireCallId] = previous.toolCallId;
         roundRecords.push({
@@ -867,7 +866,7 @@ export class AgentGraphRunner implements TurnEngine {
       if (taskId && inputArgs && tool.source !== "task" && tool.source !== "state") {
         const args = inputArgs;
         const internal = !policy.recorded;
-        const problem = bindTaskStep(this.deps.roleStore.db, {
+        const problem = this.deps.taskSteps.bind({
           taskId, executionId: state.executionId, name: call.name, args, internal,
           receiptKey: internal ? internalToolStepKey(state, index, call.name)
             : `${state.executionId}:round-${state.round}:call-${index}`,
@@ -974,7 +973,7 @@ export class AgentGraphRunner implements TurnEngine {
       const { args, dialogueAction } = actionArguments(inputArgs, trackAction, tool);
       taskId ??= this.deps.ensureTask();
       const stepKey = `${state.executionId}:round-${state.round}:call-${index}`;
-      const begun = this.deps.roleStore.beginToolCall({
+      const begun = this.deps.toolCalls.begin({
         roleId: state.roleId,
         taskId,
         executionId: state.executionId,
@@ -984,25 +983,20 @@ export class AgentGraphRunner implements TurnEngine {
         ...(tool.effect === undefined ? {} : { effect: tool.effect }),
         ...(dialogueAction === undefined ? {} : { dialogueAction }),
       });
-      const toolCallId = begun.toolCall.toolCallId;
+      const { toolCallId } = begun;
       mapping[call.wireCallId] = toolCallId;
       const resultCall = normalizeCallIds
         ? { ...call, wireCallId: toolCallId }
         : call;
-      const saved = begun.duplicate ? readToolOutcome(this.deps.roleStore, state.roleId, toolCallId) : null;
-      // 仅在本步骤尚未派发时允许恢复。相同动作在另一个执行段登记过，或已在途时，必须先核查。
-      const canResume = begun.toolCall.status === "pending" && begun.toolCall.executionId === state.executionId &&
-        begun.toolCall.stepKey === stepKey;
-      const reused = begun.duplicate && (saved !== null || !canResume);
+      const reused = begun.outcome !== null;
       let outcome: ConversationToolOutcome;
-      if (reused) {
-        outcome = saved ?? { status: "unknown", diagnosticCode: "TOOL_OUTCOME_PENDING",
-          adaptedResult: { message: "原调用尚无已确认的结果，请查原回执。" } };
+      if (begun.outcome) {
+        outcome = begun.outcome;
       } else {
         const reservation = this.reserveToolMeter(toolCallId);
         try {
           outcome = await this.executeExternalTracked(tool, call, args, state, taskId, toolCallId, reservation, () => {
-            if (state.modelCallId !== null) this.deps.store.attachWireCallIds(state.modelCallId, mapping);
+            if (state.modelCallId !== null) this.deps.modelCalls.attachWireCallIds(state.modelCallId, mapping);
           });
         } catch (error) {
           if (!(error instanceof ToolBackgroundedError)) reservation?.cancel();
@@ -1018,21 +1012,21 @@ export class AgentGraphRunner implements TurnEngine {
       });
       // Gemini 的 functionCall 可没有协议编号。只有需要补录时，在结果正文提供稳定业务编号。
       const needsReference = ((dialogueAction !== undefined || tool.effect === "action") && (reused || outcome.status === "unknown")) ||
-        (tool.effect === "read" && outcome.status === "success" && this.deps.roleStore.hasUnsettledDialogueAction(state.roleId, taskId));
+        (tool.effect === "read" && outcome.status === "success" && this.deps.taskSteps.hasUnsettledAction(state.roleId, taskId));
       const receipt = needsReference ? { toolCallId, reused } : undefined;
       toolMessages.push(toolResultMessage(resultCall, outcome, { toolCallId }, receipt));
       if (!begun.duplicate && outcome.status === "success") {
         successfulToolCalls += 1;
       }
       // 同一工具／错误码连续失败达到阈值即熔断，同批剩余调用不再派发（DL-154）。
-      const streak = this.failureStreak(state.roleId, taskId);
+      const streak = this.deps.taskSteps.failureStreak(state.roleId, taskId);
       if (streak !== null && streak.count >= CIRCUIT_FAILURE_THRESHOLD) {
         stopKind = "circuit_breaker";
         this.deps.onSegmentHalt?.("circuit_breaker");
       }
     }
     if (state.modelCallId !== null) {
-      this.deps.store.attachWireCallIds(state.modelCallId, mapping);
+      this.deps.modelCalls.attachWireCallIds(state.modelCallId, mapping);
     }
     const normalizedMessages =
       normalizeCallIds && sourceAssistantIndex >= 0
@@ -1077,36 +1071,6 @@ export class AgentGraphRunner implements TurnEngine {
     };
   }
 
-  /** 连续失败查询只影响熔断判定，存储异常时按「无连续失败」处理。 */
-  private failureStreak(
-    roleId: string,
-    taskId: string | null,
-  ): { count: number; toolName: string; code: string } | null {
-    if (taskId === null) {
-      return null;
-    }
-    try {
-      return this.deps.roleStore.taskToolFailureStreak(roleId, taskId);
-    } catch {
-      return null;
-    }
-  }
-
-  private checkTask(roleId: string, taskId: string | null): void {
-    if (taskId === null) {
-      return;
-    }
-    let status: string;
-    try {
-      status = this.deps.roleStore.getTask(roleId, taskId).status;
-    } catch {
-      status = "missing";
-    }
-    if (status !== "active") {
-      throw new TaskEndedError(taskId, status);
-    }
-  }
-
   private currentVisionSupported(_roleId: string): boolean {
     if (this.visionUnsupportedInRun) return false;
     return this.currentModelVision !== "unsupported";
@@ -1130,7 +1094,7 @@ export class AgentGraphRunner implements TurnEngine {
     const checkDispatch = () => {
       if (this.deps.checkDispatch) return this.deps.checkDispatch(toolCallId);
       this.deps.checkRunning();
-      this.checkTask(roleId, taskId);
+      this.deps.taskSteps.checkActive(roleId, taskId);
     };
     const context: ConversationToolContext = {
       roleId, windowId, executionId, taskId, toolCallId, autonomous: purpose === "autonomous",
@@ -1141,13 +1105,13 @@ export class AgentGraphRunner implements TurnEngine {
         if (dispatched) throw new Error("TOOL_ALREADY_DISPATCHED");
         checkDispatch();
         if (this.deps.markToolDispatched) this.deps.markToolDispatched(toolCallId);
-        else this.deps.roleStore.markToolCallRunning(roleId, toolCallId);
+        else this.deps.toolCalls.dispatched(roleId, toolCallId);
         reservation?.commit();
         dispatched = true;
       },
     };
-    this.deps.store.appendStreamEvent({
-      windowId, executionId, type: "tool_started", payload: { executionId, toolCallId, toolName: call.name },
+    this.deps.toolCalls.started({
+      windowId, executionId, toolCallId, toolName: call.name,
       now: this.deps.now().toISOString(),
     });
     const execute = async (): Promise<ConversationToolOutcome> => {
@@ -1170,7 +1134,7 @@ export class AgentGraphRunner implements TurnEngine {
         outcome, counted: reservation?.counted ?? false, committed: dispatched,
       };
       if (backgrounded) this.deps.onBackgroundToolSettled?.(settlement);
-      else settleToolCall(this.deps.roleStore, this.deps.store, settlement, this.deps.now().toISOString());
+      else this.deps.toolCalls.settle(settlement, this.deps.now().toISOString());
       if (interruption) throw interruption;
       return outcome;
     };
@@ -1193,21 +1157,8 @@ export class AgentGraphRunner implements TurnEngine {
       }
       backgrounded = true;
       this.deps.onToolBackgrounded?.();
-      this.deps.roleStore.switchToolCallMode({
-        roleId: state.roleId,
-        toolCallId,
-        mode: "background",
-      });
-      this.deps.store.appendStreamEvent({
-        windowId: state.windowId,
-        executionId: state.executionId,
-        type: "tool_backgrounded",
-        payload: {
-          executionId: state.executionId,
-          toolCallId,
-          toolName: call.name,
-        },
-        now: this.deps.now().toISOString(),
+      this.deps.toolCalls.background(roleId, {
+        windowId, executionId, toolCallId, toolName: call.name, now: this.deps.now().toISOString(),
       });
       onBackgrounded();
       this.deps.registerBackgroundTool?.(
@@ -1269,8 +1220,6 @@ export class AgentGraphRunner implements TurnEngine {
     checkDispatch: () => void,
   ): Promise<ConversationToolOutcome> {
     const stepKey = internalToolStepKey(state, index, call.name);
-    const previous = this.deps.store.getInternalToolReceipt(state.executionId, stepKey);
-    if (previous?.outcome !== null && previous?.outcome !== undefined) return previous.outcome;
     const common = {
       executionId: state.executionId,
       windowId: state.windowId,
@@ -1279,18 +1228,9 @@ export class AgentGraphRunner implements TurnEngine {
       toolName: call.name,
       purpose: this.deps.purpose ?? "user_chat",
     };
-    if (previous !== null) {
-      // 实际副作用可能已完成，不能因节点检查点未保存就重复执行。
-      const outcome: ConversationToolOutcome = {
-        status: "unknown",
-        diagnosticCode: "PROCESS_INTERRUPTED",
-        adaptedResult: { error: { code: "PROCESS_INTERRUPTED", message: "内部操作已进入执行，结果尚未确认，请先核查实际记录。" } },
-      };
-      this.deps.store.saveInternalToolReceipt({ ...common, counted: previous.counted, outcome, now: this.deps.now().toISOString() });
-      return outcome;
-    }
-    const counted = this.deps.purpose === "autonomous" ? this.meterTool() : false;
-    this.deps.store.saveInternalToolReceipt({ ...common, counted, now: this.deps.now().toISOString() });
+    const { counted, outcome: prior } = this.deps.toolCalls.beginInternal(
+      { ...common, now: this.deps.now().toISOString() }, () => this.meterTool());
+    if (prior) return prior;
     let outcome: ConversationToolOutcome;
     try {
       outcome = await tool.execute(asObject(call.arguments) ?? {}, {
@@ -1319,10 +1259,10 @@ export class AgentGraphRunner implements TurnEngine {
         error instanceof Error ? error.message : "内部工具执行失败",
       );
       // 抛错可能发生在副作用之后；明确失败由工具返回，未返回的结果保留未知。
-      this.deps.store.saveInternalToolReceipt({ ...common, counted, outcome: { ...diagnostic, status: "unknown" }, now: this.deps.now().toISOString() });
+      this.deps.toolCalls.settleInternal({ ...common, counted, outcome: { ...diagnostic, status: "unknown" }, now: this.deps.now().toISOString() });
       throw error;
     }
-    this.deps.store.saveInternalToolReceipt({ ...common, counted, outcome, now: this.deps.now().toISOString() });
+    this.deps.toolCalls.settleInternal({ ...common, counted, outcome, now: this.deps.now().toISOString() });
     return outcome;
   }
 }

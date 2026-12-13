@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { rolePaths } from "../../bootstrap/config.js";
+import { rolePaths } from "../../infra/backend-paths.js";
 import { isAdminSeat } from "../../domain/admin-seat.js";
 import { AppError } from "../../domain/errors.js";
 import { buildStageCardSummaryText } from "../../domain/stage-card.js";

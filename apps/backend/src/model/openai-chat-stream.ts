@@ -4,13 +4,11 @@ import {
   ModelRequestFailedError,
   ModelToolArgumentsError,
 } from "../domain/errors.js";
-import type { ModelEvent, ModelRequest, ModelUsage } from "../domain/model.js";
-import { mergeModelUsage } from "../domain/token-usage.js";
+import type { ModelEvent, ModelRequest } from "../domain/model.js";
 import { ChatReasoning } from "./chat-reasoning.js";
 import { endpoint, serializeModelRequest } from "./protocol-serializers.js";
 import {
   isRecord,
-  normalizeUsage,
   parseStreamJson,
   parseToolArguments,
   RawResponseCollector,
@@ -18,6 +16,7 @@ import {
   type SseState,
 } from "./sse-reader.js";
 import type { StreamTransportContext } from "./stream-transport.js";
+import { ModelStreamUsage } from "./stream-usage.js";
 import { ModelStreamTerminal } from "./stream-terminal.js";
 
 export async function* streamOpenAiChat(
@@ -51,7 +50,7 @@ export async function* streamOpenAiChat(
   const rawResponse = new RawResponseCollector(context.maxRawResponseBytes);
   const reasoning = provider ? new ChatReasoning(provider) : null;
   const terminal = new ModelStreamTerminal("openai-chat");
-  let usage: ModelUsage | null = null;
+  const counters = new ModelStreamUsage("openai-chat", context.config.provider);
   const sseState: SseState = { done: false };
   let parsedTools: Array<{
     callId: string;
@@ -81,6 +80,7 @@ export async function* streamOpenAiChat(
         | undefined;
       const choice = choices?.[0];
       terminal.observe(data);
+      counters.observe(data);
       const thought = choice?.delta as Record<string, unknown> | undefined;
       if (thought?.reasoning_content || thought?.reasoning || thought?.reasoning_details) request.onReasoning?.();
       if (choice?.delta) reasoning?.append(choice.delta);
@@ -104,32 +104,6 @@ export async function* streamOpenAiChat(
         else if (args != null) throw new ModelToolArgumentsError(existing.name);
         toolBuffers.set(index, existing);
       }
-      const usageValue = data.usage as
-        | {
-            prompt_tokens?: number;
-            cost?: number;
-            completion_tokens_details?: { reasoning_tokens?: number };
-            completion_tokens?: number;
-            cached_tokens?: number;
-            prompt_cache_hit_tokens?: number;
-            prompt_tokens_details?: { cached_tokens?: number };
-          }
-        | undefined;
-      const parsedUsage = normalizeUsage({
-        inputTokens: usageValue?.prompt_tokens,
-        cachedTokens:
-          usageValue?.prompt_tokens_details?.cached_tokens ??
-          usageValue?.prompt_cache_hit_tokens ??
-          usageValue?.cached_tokens,
-        outputTokens: usageValue?.completion_tokens,
-      });
-      if (parsedUsage !== null) {
-        const cost = usageValue?.cost;
-        if (provider === "openrouter" && typeof cost === "number" && Number.isFinite(cost) && cost >= 0) parsedUsage.costUsd = cost;
-        const tokens = usageValue?.completion_tokens_details?.reasoning_tokens;
-        if (typeof tokens === "number" && tokens >= 0) parsedUsage.reasoningTokens = tokens;
-        usage = mergeModelUsage(usage, parsedUsage);
-      }
       if (terminal.failed) {
         throw new ModelRequestFailedError("模型流返回服务错误", { reason: "STREAM_ERROR" });
       }
@@ -147,6 +121,7 @@ export async function* streamOpenAiChat(
         arguments: parseToolArguments(call.name, call.arguments),
       }));
   } catch (error) {
+    const usage = counters.result();
     if (usage !== null) {
       yield { type: "usage", ...usage };
     }
@@ -160,6 +135,7 @@ export async function* streamOpenAiChat(
       arguments: call.arguments,
     };
   }
+  const usage = counters.result();
   if (usage) {
     yield { type: "usage", ...usage };
   }

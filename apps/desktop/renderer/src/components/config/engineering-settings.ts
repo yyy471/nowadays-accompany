@@ -16,6 +16,7 @@ export type EngineeringExecutor = ExecutorProbe & {
 export type ExecutorPatch = Pick<EngineeringExecutor, 'id'> & Partial<Pick<EngineeringExecutor, 'enabled' | 'allowedMembers'>> &
   { executablePath?: string | null };
 export type EngineeringSettings = {
+  revision: number;
   enabled: boolean;
   allowShell: boolean;
   mode: 'priority' | 'round_robin';
@@ -39,6 +40,11 @@ export function executorSources(members: EngineeringSource[], permitted: Enginee
 
 export function probeMessage(probe: ExecutorProbe) {
   if (probe.reason === 'ENGINEERING_CLI_VERSION_UNKNOWN') return '无法读取版本，请检查程序位置和运行权限';
+  if (probe.reason === 'ENGINEERING_EXECUTABLE_INVALID') return '指定的程序不可用，请检查位置或恢复自动查找';
+  if (probe.reason === 'ENGINEERING_SDK_NOT_FOUND') return '缺少执行器依赖，请修复应用安装';
+  if (probe.reason === 'ENGINEERING_MANIFEST_INVALID') return '执行器清单无效，请检查安装版本';
+  if (['ENGINEERING_ADAPTER_MISSING', 'ENGINEERING_ADAPTER_ROOT_INVALID', 'ENGINEERING_MANIFEST_MISSING',
+    'ENGINEERING_ENTRY_MISSING'].includes(probe.reason ?? '')) return '执行器安装不完整，请修复应用安装';
   if (!probe.installed) return '未找到本机程序，请安装或指定位置';
   return probe.version ? '版本 ' + probe.version : '已找到本机程序';
 }
@@ -50,6 +56,15 @@ export function memberInputs(members: EngineeringMember[]): EngineeringMember[] 
     ...(contextWindow === undefined ? {} : { contextWindow }),
     ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
   }));
+}
+
+/** 只同步撤销被移除成员的显式授权，保留其他成员（包括暂时不兼容的成员）。 */
+export function removeEngineeringMember(settings: EngineeringSettings, target: EngineeringSource) {
+  const members = memberInputs(settings.members.filter(member => !sourceIncluded([target], member)));
+  const executors = (settings.executors ?? []).flatMap(({ id, allowedMembers }) =>
+    allowedMembers && sourceIncluded(allowedMembers, target)
+      ? [{ id, allowedMembers: allowedMembers.filter(member => !sourceIncluded([target], member)) }] : []);
+  return { members, executors };
 }
 
 export function moveMember(members: EngineeringMember[], index: number, direction: -1 | 1) {

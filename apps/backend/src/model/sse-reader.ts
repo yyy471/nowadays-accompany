@@ -281,25 +281,6 @@ function finiteNonNeg(value: unknown): number | undefined {
     : undefined;
 }
 
-export function readUsage(
-  usage:
-    | {
-        input_tokens?: number;
-        output_tokens?: number;
-        input_tokens_details?: { cached_tokens?: number };
-      }
-    | undefined,
-): ModelUsage | null {
-  if (!usage) {
-    return null;
-  }
-  return normalizeUsage({
-    inputTokens: usage.input_tokens,
-    cachedTokens: usage.input_tokens_details?.cached_tokens,
-    outputTokens: usage.output_tokens,
-  });
-}
-
 export function parseToolArguments(name: string, raw: string): unknown {
   if (raw.trim().length === 0) {
     return {};

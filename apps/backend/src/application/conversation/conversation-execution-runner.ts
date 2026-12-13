@@ -1,5 +1,6 @@
 import { setTimeout as waitForRetry } from "node:timers/promises";
 import { settleToolCall } from "./tool-dispatcher.js";
+import { turnCheckpoints, turnHost } from "./turn-host.js";
 import { phoneSpeech } from "../../domain/phone-speech.js";
 import { mentionsReplyChannelLabel } from "../../domain/reply-channel-header.js";
 import { EngineeringJobs, engineeringWait } from "../../storage/conversation/engineering-jobs.js";
@@ -763,8 +764,7 @@ export class ConversationExecutionRunner {
       }
       const runner = this.ctx.createTurnEngine(
         {
-          store,
-          roleStore: storage.business,
+          ...turnHost(store, storage.business),
           resolveModel,
           replyOnly: replyToolSource !== null,
           get tools() { return toolsCatalog!.tools; },
@@ -941,7 +941,7 @@ export class ConversationExecutionRunner {
             });
           },
         },
-        storage.checkpoint,
+        turnCheckpoints(storage.checkpoint),
       );
       const result = await runner.run({
         executionId: execution.executionId,
@@ -1195,11 +1195,13 @@ export class ConversationExecutionRunner {
         taskId = taskDecision.taskId;
         pausedByDecision = taskDecision.action.kind === "pause";
         if (!waiting) {
+          let finished: string | undefined;
           try {
-            lifecycle.apply(taskDecision, execution.executionId, this.ctx.now().toISOString(), autonomy?.activityId);
+            finished = lifecycle.apply(taskDecision, execution.executionId, this.ctx.now().toISOString(), autonomy?.activityId);
           } catch {
             // 回复与决定已同事务保存，重启时从同一决定补齐。
           }
+          if (finished) this.afterTaskFinished(roleId, finished);
         }
       }
       if (taskDecision !== null && taskDecision.action.kind === "continue") {
@@ -1259,10 +1261,6 @@ export class ConversationExecutionRunner {
         this.ctx.onFeedChange?.("activity", roleId);
       }
       this.ctx.memoryRuntime?.notifyEvidence(roleId);
-      if (taskId !== null && taskDecision?.action.kind === "finish") {
-        this.releaseTaskResources(roleId, taskId);
-        this.ctx.memoryRuntime?.notifyTaskFinished(roleId, taskId);
-      }
     } catch (error) {
       let status: ExecutionRecord["status"] | null = null;
       try {
@@ -1429,10 +1427,9 @@ export class ConversationExecutionRunner {
               finish || !engineering.awaiting(taskId)
                 ? { kind: "finish", status: finish?.status ?? "failed", endReason: finish?.reason ?? code }
                 : null);
-            lifecycle.apply(decision, execution.executionId, this.ctx.now().toISOString(), autonomy?.activityId);
-            if (decision.action.kind === "finish") {
-              this.releaseTaskResources(roleId, taskId);
-              this.ctx.memoryRuntime?.notifyTaskFinished(roleId, taskId);
+            const finished = lifecycle.apply(decision, execution.executionId, this.ctx.now().toISOString(), autonomy?.activityId);
+            if (finished) {
+              this.afterTaskFinished(roleId, finished);
             } else if (decision.action.kind === "continue") {
               this.ctx.scheduler.queueTaskContinuation(roleId, { taskId, windowId });
               continuationQueued = true;
@@ -1657,6 +1654,14 @@ export class ConversationExecutionRunner {
     }
   }
 
+  /** 仅在父任务终态提交后调用。子工程立即停发，普通工具仍按已派发结果结算。 */
+  afterTaskFinished(roleId: string, taskId: string): void {
+    this.ctx.adminServices?.managedEngineering?.cancelTask(roleId, taskId);
+    this.ctx.scheduler.removePendingContinuation(roleId, taskId);
+    this.releaseTaskResources(roleId, taskId);
+    this.ctx.memoryRuntime?.notifyTaskFinished(roleId, taskId);
+  }
+
   finishTask(input: {
     roleId: string;
     taskId: string;
@@ -1682,8 +1687,7 @@ export class ConversationExecutionRunner {
     }
     // 资源续用记录要等在途工具结算与连接收尾后释放（283 R03）。
     this.ctx.scheduler.closeTaskCatalogAfterSettled(input.taskId);
-    this.releaseTaskResources(input.roleId, input.taskId);
-    this.ctx.memoryRuntime?.notifyTaskFinished(input.roleId, input.taskId);
+    this.afterTaskFinished(input.roleId, input.taskId);
     return task;
   }
 
@@ -1785,9 +1789,7 @@ export class ConversationExecutionRunner {
           return { task, matchedRunning: matched };
         })(),
     );
-    this.ctx.adminServices?.managedEngineering?.cancelTask(input.roleId, input.taskId);
-    // 只有持久化事务成功提交后，才清理内存续行队列并中止在途执行，避免写入失败导致状态分裂。
-    this.ctx.scheduler.removePendingContinuation(input.roleId, input.taskId);
+    // 只有持久化事务成功提交后，才中止在途执行，避免写入失败导致状态分裂。
     if (matchedRunning !== null && !matchedRunning.superseded) {
       matchedRunning.superseded = true;
       matchedRunning.controller.abort();
@@ -1821,8 +1823,7 @@ export class ConversationExecutionRunner {
       // 取消辅助记录失败不影响主任务已取消状态。
     }
     this.ctx.scheduler.closeTaskCatalogAfterSettled(input.taskId);
-    this.releaseTaskResources(input.roleId, input.taskId);
-    this.ctx.memoryRuntime?.notifyTaskFinished(input.roleId, input.taskId);
+    this.afterTaskFinished(input.roleId, input.taskId);
     // 等待回执的群聊任务不占运行位置，取消后也要清理原房间的等待。
     void this.ctx.schedule(input.roleId);
     return finished;

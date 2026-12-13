@@ -68,7 +68,8 @@ export async function createRunner(notify) {
     let result = { state: "failed", error: "PI_WORKER_EXIT" };
     let kill = () => child.kill("SIGKILL");
     const view = { jobId, state: "running" };
-    jobs.set(jobId, { digest, view });
+    const record = { digest, view, nonce, terminal: undefined };
+    jobs.set(jobId, record);
     const { promise: done, resolve } = Promise.withResolvers();
     function stop(state) {
       if (!stopping) {
@@ -96,13 +97,17 @@ export async function createRunner(notify) {
       }
       try { await rm(agentDir, { recursive: true, force: true, maxRetries: 3 }); }
       catch { console.error("PI_AGENT_DIR_CLEANUP_FAILED"); }
-      const { sessionId, ...publicResult } = result;
+      const { sessionId, checks, ...publicResult } = result;
       Object.assign(view, publicResult);
-      try {
-        await notify({ method: protocolVersion ? "notifications/nowadays/engineering-terminal" : "notifications/nowadays/pi-terminal", params: {
+      // 每轮只有 running(0) → 终态(1)。先保留回执，通知丢失时宿主仍能核验同一份结果。
+      record.terminal = {
+          ...(protocolVersion && { sequence: 1 }),
           jobId, state: result.state, summary: String(result.result ?? result.error ?? result.state).slice(0, 1200),
-          ...(protocolVersion && { nonce, verification: result.verification ?? "unknown", sessionId, diagnostics: result.diagnostics }),
-        } });
+          ...(protocolVersion && { nonce, verification: result.verification ?? "unknown", checks, sessionId, diagnostics: result.diagnostics }),
+      };
+      try {
+        await notify({ method: protocolVersion ? "notifications/nowadays/engineering-terminal" : "notifications/nowadays/pi-terminal",
+          params: record.terminal });
       } catch { console.error("PI_TERMINAL_TRANSPORT_CLOSED"); }
       finally {
         active.delete(jobId);
@@ -122,10 +127,14 @@ export async function createRunner(notify) {
     } catch { void stop("failed"); throw Error("ENGINEERING_PROCESS_GROUP_FAILED"); }
     return view;
   }
-  async function lookup(name, id) {
-    const view = jobs.get(id)?.view;
-    if (!view) throw Error("PI_JOB_NOT_FOUND");
-    if (name === "engineering_task_cancel") await active.get(id)?.("cancelled");
+  async function lookup(name, id, host) {
+    const record = jobs.get(id);
+    if (!record || (host !== undefined && (!record.nonce || host?.nonce !== record.nonce))) throw Error("PI_JOB_NOT_FOUND");
+    const { view } = record;
+    // 取消与取回终态在同一记录上进行，已经结束的轮次不改写停止原因。
+    if (name === "engineering_task_cancel" && !record.terminal)
+      await active.get(id)?.(host?.stopReason === "timed_out" ? "timed_out" : "cancelled");
+    if (host) return record.terminal ?? { jobId: id, nonce: record.nonce, sequence: 0, state: "running" };
     return name === "engineering_task_status" ? { jobId: id, state: view.state } : view;
   }
   return { start, lookup, close() {

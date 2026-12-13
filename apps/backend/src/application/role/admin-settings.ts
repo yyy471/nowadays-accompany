@@ -5,15 +5,16 @@ import { putWorldbooksSchema, type WorldbookRuntimeSnapshot } from "../../domain
 import { mcpConfigSchema, isManagedPiResource } from "../../domain/resource.js";
 import { readStageCardSetFromPayload } from "../../domain/stage-card.js";
 import { updateRoleDialoguePresetSchema, saveVoiceSchema } from "../../domain/role-settings-input.js";
-import { engineeringSettingsUpdate } from "../../mcp/engineering-pool.js";
 import { networkProxySettingsUpdateSchema } from "../settings/network-proxy-settings.js";
 import { probeMcp } from "../resources/mcp-probe.js";
 import { publicUrl } from "./admin-credentials.js";
+import { imageCatalog, publicChecks, publicNames } from "./admin-image-settings.js";
+import { workflowKinds } from "../../domain/scene-image-settings.js";
 import type { AdminToolServices } from "./admin-tools.js";
 
 export const settingsInput = z.strictObject({
   action: z.enum(["proxy_get", "proxy_save", "engineering_get", "engineering_save", "preset_list", "preset_get", "preset_save",
-    "model_list", "mcp_probe", "skill_discover", "skill_import", "voice_save", "voice_probe", "image_probe"]),
+    "model_list", "mcp_probe", "skill_discover", "skill_import", "voice_save", "voice_probe", "image_probe", "image_workflows"]),
   roleId: z.string().optional(), resourceId: z.string().optional(), config: z.record(z.string(), z.unknown()).optional(),
 });
 
@@ -44,11 +45,7 @@ export async function manageSettings(input: AdminToolServices, args: unknown, si
         effective: { kind: data.effective.kind, source: data.effective.source, proxyUrl: publicUrl(data.effective.proxyUrl) } };
     }
     case "engineering_get": return pool().settings();
-    case "engineering_save": {
-      const patch = engineeringSettingsUpdate.pick({ mode: true, members: true }).strict().parse(config);
-      pool().update(patch);
-      return pool().settings();
-    }
+    case "engineering_save": return pool().updateDelegated(config);
     case "preset_list": return input.roles.listDialoguePresets();
     case "preset_get": return input.roles.getRoleDialoguePreset(role());
     case "preset_save":
@@ -85,15 +82,20 @@ export async function manageSettings(input: AdminToolServices, args: unknown, si
         ...(!probe.ready && { error: { code: "VOICE_SERVICE_NOT_READY", message: "语音服务可连接，模型尚未就绪" } }),
       };
     }
+    case "image_workflows": return imageCatalog(input.imageServices, resource(), config, signal);
     case "image_probe": {
-      const result = await required(input.sceneImageSettings, "生图服务").probe(role(), { serviceId: resource() });
+      const { kind } = z.strictObject({ kind: z.enum(workflowKinds).optional() }).parse(config ?? {});
+      const result = await required(input.sceneImageSettings, "生图服务").probe(role(), { serviceId: resource(), ...(kind && { kind }) });
       const { reachable, workflowReady } = result.probe;
+      const workflowChecks = publicChecks(result.probe.workflowChecks);
       const ok = reachable && workflowReady;
       return {
-        ...result, resourceId, reachable, workflowReady, ok,
+        elapsedMs: result.elapsedMs, resourceId, roleId, kind: kind ?? "all", reachable, workflowReady, ok,
+        probe: { reachable, workflowReady, workflowChecks, cloud: result.probe.cloud,
+          missingNodes: publicNames(result.probe.missingNodes), models: publicNames(result.probe.models) },
         ...(!ok && { error: {
           code: reachable ? "IMAGE_WORKFLOW_NOT_READY" : "IMAGE_SERVICE_UNAVAILABLE",
-          message: reachable ? "生图服务可连接，当前工作流缺少必要节点" : "生图服务无法连接",
+          message: reachable ? "生图服务可连接，请按用途核对工作流绑定、输出和节点" : "生图服务无法连接",
         } }),
       };
     }

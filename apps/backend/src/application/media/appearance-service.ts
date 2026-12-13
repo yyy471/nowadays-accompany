@@ -9,7 +9,7 @@ import type {
   OutfitRecord,
   UploadedImage,
 } from "../../domain/appearance.js";
-import type { RolePaths } from "../../bootstrap/config.js";
+import type { RolePaths } from "../../infra/backend-paths.js";
 import { AppearanceStore, type NewAssetInput } from "../../storage/media/appearance-store.js";
 import { SceneImageSettingsStore } from "../../storage/media/scene-image-settings-store.js";
 import type { RoleStorage } from "../../storage/core/role-storage.js";

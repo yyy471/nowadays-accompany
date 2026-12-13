@@ -1,41 +1,16 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { LOOPBACK_HOST, type BackendConfig } from "../infra/backend-paths.js";
+
+// 保留已有启动入口。底层只依赖路径和配置类型，不导入命令行解析。
+export { LOOPBACK_HOST, rolePaths, type BackendConfig, type RolePaths } from "../infra/backend-paths.js";
 export const DEFAULT_PORT = 3210;
-export const LOOPBACK_HOST = "127.0.0.1";
 
 const DEFAULT_PRESET_ASSETS_DIR = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../../assets/presets",
 );
-
-export interface BackendConfig {
-  appRoot: string;
-  dataRoot: string;
-  appDatabasePath: string;
-  presetAssetsDir: string;
-  port: number;
-  host: typeof LOOPBACK_HOST;
-  watchStdin: boolean;
-  hostToken?: string;
-  masterKey?: string;
-  allowedOrigins?: string[];
-  allowUnauthenticated?: boolean;
-  warnFallbackMasterKey?: boolean;
-}
-
-export interface RolePaths {
-  roleId: string;
-  roleDir: string;
-  businessDatabasePath: string;
-  executionDatabasePath: string;
-  workspaceDir: string;
-  appearanceDir: string;
-  voiceDir: string;
-  sceneImageDir: string;
-  /** 对话附件与角色交付文件（DL-232）；按需创建，旧角色目录可以暂时没有。 */
-  attachmentsDir: string;
-}
 
 export function parseBackendConfig(
   argv: readonly string[],
@@ -149,22 +124,4 @@ export function parseBackendConfig(
 /** 统一来源写法：去空白并去掉末尾斜杠，便于与请求头精确比较。 */
 function normalizeOrigin(value: string): string {
   return value.trim().replace(/\/+$/, "");
-}
-
-export function rolePaths(dataRoot: string, roleId: string): RolePaths {
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(roleId)) {
-    throw new Error(`INVALID_ROLE_ID:${roleId}`);
-  }
-  const roleDir = path.join(dataRoot, "roles", roleId);
-  return {
-    roleId,
-    roleDir,
-    businessDatabasePath: path.join(roleDir, "business.sqlite"),
-    executionDatabasePath: path.join(roleDir, "execution.sqlite"),
-    workspaceDir: path.join(roleDir, "workspace"),
-    appearanceDir: path.join(roleDir, "appearance"),
-    voiceDir: path.join(roleDir, "voice"),
-    sceneImageDir: path.join(roleDir, "scene-images"),
-    attachmentsDir: path.join(roleDir, "attachments"),
-  };
 }

@@ -1,4 +1,4 @@
-import { rolePaths, type BackendConfig } from "../../bootstrap/config.js";
+import { rolePaths, type BackendConfig } from "../../infra/backend-paths.js";
 import { importDialoguePreset, resolveEffectiveRolePreset } from "../../domain/dialogue-preset.js";
 import { AppError, RoleNotFoundError } from "../../domain/errors.js";
 import { nowadaysStageCardSetSchema, readStageCardSetFromPayload, STAGE_CARD_BUNDLE_SPEC } from "../../domain/stage-card.js";

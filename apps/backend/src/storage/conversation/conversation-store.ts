@@ -1,4 +1,10 @@
-import { resolveSpritePerformance, type OutfitAssetRecord, type SpriteMotion } from "../../domain/appearance.js";
+import { resolveSpritePerformance, type OutfitAssetRecord } from "../../domain/appearance.js";
+import { parseJsonObject, parseJsonValue } from "./conversation-json.js";
+import { ModelCallStore, type StartModelCallInput, type FinishModelCallInput } from "./model-call-store.js";
+import { ToolReceiptStore, type SaveInternalToolReceiptInput, type RecordToolMeteringInput } from "./tool-receipt-store.js";
+import { MessageSegmentReader, mapSegment, type SegmentRow } from "./message-segment-reader.js";
+import { ExecutionRecoveryStore, type CommitConversationTaskDecision, type RecoveredExecution,
+  type RecoverableTaskContinuation, type PrimaryExecutionTask, type CommittedExecutionGap } from "./execution-recovery-store.js";
 import { AppearanceStore } from "../media/appearance-store.js";
 import { EngineeringJobs } from "./engineering-jobs.js";
 import { pendingTaskRequirement, requiresReviewedDelivery } from "./task-plans.js";
@@ -6,7 +12,7 @@ import { TaskReplyRequests } from "./task-reply-requests.js";
 import { isAdminSeat } from "../../domain/admin-seat.js";
 import { randomUUID } from "node:crypto";
 import { observeDialogue } from "./dialogue-batches.js";
-import { sceneBackgroundSchema, type SceneBackground } from "../../domain/scene-background.js";
+import type { SceneBackground } from "../../domain/scene-background.js";
 import type Database from "better-sqlite3";
 import { SceneImageStore } from "../media/scene-image-store.js";
 import { appendStreamEvent } from "./stream-event.js";
@@ -19,7 +25,6 @@ import type {
   ConversationMessageView,
   ConversationStreamEvent,
   ConversationStreamType,
-  ConversationToolOutcome,
   MessageDetail,
   MessageSegmentRecord,
   PendingWindow,
@@ -34,7 +39,6 @@ import {
   ExecutionNotFoundError,
   ExecutionNotRunningError,
   MessageNotFoundError,
-  MessageSegmentNotFoundError,
   SseCursorInvalidError,
   StateVersionConflictError,
   WindowNotFoundError,
@@ -48,7 +52,6 @@ import { readWebToolProjection } from "./web-reading.js";
 import { MessageAttachmentStore } from "./message-attachments.js";
 import { MessageReferenceStore } from "./message-references.js";
 import { deliveredReceiptColumn } from "../role/role-store.js";
-import type { ModelProtocol, ModelUsage } from "../../domain/model.js";
 import type {
   DialogueMode,
   ExecutionRecord,
@@ -56,8 +59,6 @@ import type {
   ExecutionTriggerType,
   MessageRecord,
   MessageChannel,
-  ModelCallKind,
-  TaskOrigin,
   ToolCallRecord,
   ToolResultRecord,
 } from "../role/role-store.js";
@@ -104,28 +105,6 @@ interface MessageRow {
 }
 
 type SceneBackgroundPoint = { offset: number; background: SceneBackground };
-
-interface SegmentRow {
-  other_speaker: string | null;
-  background_json: string | null;
-  reply_dialogue_mode?: DialogueMode | null;
-  message_content?: string;
-  segment_id: string;
-  message_id: string;
-  window_id: string;
-  ordinal: number;
-  kind: "speech" | "narration";
-  text: string;
-  start_offset: number;
-  end_offset: number;
-  outfit_id: string | null;
-  sprite_asset_id: string | null;
-  sprite_motion: SpriteMotion | null;
-  home_asset_id: string | null;
-  voice_emotion: string | null;
-  annotated_at: string | null;
-  created_at: string;
-}
 
 interface StoryIntentRow {
   intent_id: string;
@@ -188,14 +167,6 @@ export interface ExecutionStoryContext {
   dialogueMode: DialogueMode;
   /** 非空表示本执行由故事自动推进意图产生（无用户消息）。 */
   storyIntentId: string | null;
-}
-
-export interface CommitConversationTaskDecision {
-  taskId: string;
-  action:
-    | { kind: "pause"; reason: string; waitReason?: string }
-    | { kind: "continue"; reason: string }
-    | { kind: "finish"; status: "completed" | "failed"; endReason: string };
 }
 
 export interface CommitConversationInput {
@@ -282,52 +253,25 @@ export interface InterruptExecutionResult {
   events: ConversationStreamEvent[];
 }
 
-export interface RecoveredExecution {
-  executionId: string;
-  windowId: string | null;
-  triggerType: ExecutionTriggerType;
-  taskId: string | null;
-  taskStatus: string | null;
-  taskOrigin: string | null;
-}
-
-export interface RecoverableTaskContinuation {
-  taskId: string;
-  windowId: string;
-  origin: TaskOrigin;
-}
-
-export interface PrimaryExecutionTask {
-  taskId: string;
-  status: string;
-  origin: TaskOrigin;
-  relation: "initiates" | "continues" | "references";
-}
-
-export interface CommittedExecutionGap {
-  executionId: string;
-  taskId: string;
-  windowId: string | null;
-  replyContent: string;
-  /** 已提交的助手回复消息编号；用于重启后重建待回复登记（DL-208）。 */
-  replyMessageId: string | null;
-  taskDecision: CommitConversationTaskDecision | null;
-}
-
-interface InternalToolReceiptRow {
-  execution_id: string;
-  window_id: string | null;
-  execution_status: string;
-  payload_json: string;
-  created_at: string;
-}
+export type { CommitConversationTaskDecision, RecoveredExecution, RecoverableTaskContinuation, PrimaryExecutionTask, CommittedExecutionGap };
 
 export class ConversationStore {
+  readonly modelCalls: ModelCallStore;
+  readonly toolReceipts: ToolReceiptStore;
+  readonly recovery: ExecutionRecoveryStore;
+  readonly segments: MessageSegmentReader;
+
   constructor(
     private readonly db: Database.Database,
     private readonly roleId: string,
     private readonly timeZone?: string,
-  ) {}
+  ) {
+    this.modelCalls = new ModelCallStore(db, roleId);
+    this.recovery = new ExecutionRecoveryStore(db, roleId);
+    // 保留会话入口的事件写入策略。房间编号不属于直聊窗口，房间执行会将窗口置空。
+    this.toolReceipts = new ToolReceiptStore(db, roleId, this.recovery, input => this.appendStreamEvent(input));
+    this.segments = new MessageSegmentReader(db, roleId);
+  }
 
   nextEngineeringDelivery() { return new EngineeringJobs(this.db).nextDelivery(); }
 
@@ -402,66 +346,13 @@ export class ConversationStore {
   }
 
   findInterruptedUserTask(windowId: string, through = Number.MAX_SAFE_INTEGER): string | null {
-    // 待回复消息仍指向原中断执行；在改写消息归属前找回独立任务。
-    const row = this.db.prepare(
-      `SELECT t.task_id
-         FROM messages m
-         JOIN executions e ON e.execution_id = m.execution_id
-         JOIN execution_tasks et ON et.execution_id = e.execution_id
-         JOIN tasks t ON t.task_id = et.task_id
-        WHERE m.window_id = ? AND e.role_id = ? AND m.sender = 'user' AND m.sequence <= ?
-          AND m.status <> 'transfer_interrupted'
-          AND m.deleted_at IS NULL
-          AND m.processed_by_execution_id IS NULL
-          AND m.claimed_by_execution_id IS NULL
-          AND e.status = 'failed' AND t.status = 'active' AND et.relation IN ('initiates','continues')
-          AND ((t.origin = 'user' AND (
-              EXISTS (SELECT 1 FROM tool_calls tc WHERE tc.task_id = t.task_id)
-              OR EXISTS (SELECT 1 FROM task_plans p WHERE p.task_id=t.task_id)
-              OR EXISTS (SELECT 1 FROM execution_stream_events s WHERE s.execution_id=e.execution_id
-                AND s.event_type='tool_result_saved' AND json_extract(s.payload_json,'$.taskId')=t.task_id)))
-            OR (e.trigger_type='user_message' AND et.relation='continues' AND EXISTS (
-              SELECT 1 FROM task_reply_requests r WHERE r.task_id=t.task_id AND r.window_id=m.window_id
-                AND r.status='settled' AND r.reply_message_id=m.message_id)))
-          AND EXISTS (
-            SELECT 1 FROM execution_stream_events se
-             WHERE se.execution_id = e.execution_id AND se.event_type = 'execution_failed'
-               AND json_extract(se.payload_json, '$.errorCode') IN ('PROCESS_INTERRUPTED','RECOVERY_RESUME_FAILED')
-          )
-        ORDER BY m.sequence ASC LIMIT 1`,
-    ).get(windowId, this.roleId, through) as { task_id: string } | undefined;
-    return row?.task_id ?? null;
+    return this.recovery.findInterruptedUserTask(windowId, through);
   }
 
-  /**
-   * 因角色停止而暂停、等待恢复后继续的任务链及其窗口（RA-R02）。
-   * 恢复时据此把原任务改回 active 并排队续行，不重新创建任务。
-   */
   listStoppedTaskContinuations(
     endReason: string,
   ): Array<{ taskId: string; windowId: string }> {
-    const rows = this.db
-      .prepare(
-        `SELECT t.task_id AS task_id, e.window_id AS window_id
-           FROM tasks t
-           JOIN execution_tasks et ON et.task_id = t.task_id
-           JOIN executions e ON e.execution_id = et.execution_id
-          WHERE t.role_id = ? AND t.status = 'paused' AND t.end_reason = ?
-            AND e.status = 'paused' AND e.window_id IS NOT NULL
-          ORDER BY t.created_at ASC, e.created_at DESC, e.rowid DESC`,
-      )
-      .all(this.roleId, endReason) as Array<{
-      task_id: string;
-      window_id: string;
-    }>;
-    const seen = new Set<string>();
-    const result: Array<{ taskId: string; windowId: string }> = [];
-    for (const row of rows) {
-      if (seen.has(row.task_id)) continue;
-      seen.add(row.task_id);
-      result.push({ taskId: row.task_id, windowId: row.window_id });
-    }
-    return result;
+    return this.recovery.listStoppedTaskContinuations(endReason);
   }
 
   /** 按提交标识找回已接收的故事续写意图（幂等与活动停止后确认）。 */
@@ -1271,58 +1162,18 @@ export class ConversationStore {
   }
 
   listMessageSegments(messageId: string): MessageSegmentRecord[] {
-    const rows = this.db
-      .prepare(
-        `SELECT s.*, e.dialogue_mode AS reply_dialogue_mode FROM message_segments s
-           JOIN messages m ON m.message_id = s.message_id
-           LEFT JOIN executions e ON e.execution_id = m.execution_id
-           JOIN windows w ON w.window_id = m.window_id
-          WHERE s.message_id = ? AND w.role_id = ?
-            AND m.deleted_at IS NULL
-          ORDER BY s.ordinal ASC`,
-      )
-      .all(messageId, this.roleId) as SegmentRow[];
-    return rows.map(mapSegment);
+    return this.segments.listMessageSegments(messageId);
   }
 
   getSegment(windowId: string, segmentId: string): MessageSegmentRecord & { coversMessage: boolean } {
-    const row = this.db
-      .prepare(
-        `SELECT s.*, m.content AS message_content, e.dialogue_mode AS reply_dialogue_mode FROM message_segments s
-           JOIN messages m ON m.message_id = s.message_id
-           LEFT JOIN executions e ON e.execution_id = m.execution_id
-           JOIN windows w ON w.window_id = s.window_id
-          WHERE s.segment_id = ? AND s.window_id = ? AND w.role_id = ?
-            AND m.deleted_at IS NULL`,
-      )
-      .get(segmentId, windowId, this.roleId) as SegmentRow | undefined;
-    if (!row) {
-      throw new MessageSegmentNotFoundError(windowId, segmentId);
-    }
-    return { ...mapSegment(row), coversMessage: row.start_offset === 0 && row.text === row.message_content };
+    return this.segments.getSegment(windowId, segmentId);
   }
 
   listMessageSegmentsForMessages(
     windowId: string,
     messageIds: readonly string[],
   ): MessageSegmentRecord[] {
-    if (messageIds.length === 0) {
-      return [];
-    }
-    const placeholders = messageIds.map(() => "?").join(", ");
-    const rows = this.db
-      .prepare(
-        `SELECT s.*, e.dialogue_mode AS reply_dialogue_mode FROM message_segments s
-           JOIN messages m ON m.message_id = s.message_id
-           LEFT JOIN executions e ON e.execution_id = m.execution_id
-           JOIN windows w ON w.window_id = m.window_id
-          WHERE s.window_id = ? AND w.role_id = ?
-            AND m.deleted_at IS NULL
-            AND s.message_id IN (${placeholders})
-          ORDER BY m.sequence ASC, s.ordinal ASC`,
-      )
-      .all(windowId, this.roleId, ...messageIds) as SegmentRow[];
-    return rows.map(mapSegment);
+    return this.segments.listMessageSegmentsForMessages(windowId, messageIds);
   }
 
   getActiveReply(windowId: string, channel?: MessageChannel): ConversationActiveReply | null {
@@ -1352,16 +1203,7 @@ export class ConversationStore {
 
   /** 账本未提交时，用之后实际交付的中断正文继续现场。 */
   getInterruptedSceneBackground(windowId: string, mode: DialogueMode, ledgerUpdatedAt: string | null): SceneBackground | undefined {
-    const row = this.db.prepare(
-      "SELECT s.background_json, m.status, m.updated_at FROM message_segments s JOIN messages m USING (message_id) " +
-      "JOIN windows w ON w.window_id = m.window_id LEFT JOIN executions e ON e.execution_id = m.execution_id " +
-      "WHERE w.role_id = ? AND m.window_id = ? AND m.sender = 'assistant' AND m.channel = 'scene' " +
-      "AND m.status IN ('completed', 'interrupted') " +
-      "AND m.deleted_at IS NULL AND COALESCE(e.dialogue_mode, 'chat') = ? " +
-      "ORDER BY m.sequence DESC, s.ordinal DESC LIMIT 1",
-    ).get(this.roleId, windowId, mode) as { background_json: string | null; status: string; updated_at: string } | undefined;
-    if (row?.status !== "interrupted" || (ledgerUpdatedAt !== null && row.updated_at <= ledgerUpdatedAt)) return undefined;
-    return readSceneBackground(row.background_json);
+    return this.segments.getInterruptedSceneBackground(windowId, mode, ledgerUpdatedAt);
   }
 
   getAwaitingReply(windowId: string) {
@@ -2965,341 +2807,43 @@ export class ConversationStore {
     }
   }
 
-  startModelCall(input: {
-    executionId: string | null;
-    resourceId: string;
-    modelName: string;
-    protocol: ModelProtocol;
-    taskId?: string | null;
-    callKind?: ModelCallKind;
-    purpose?: "user_chat" | "user_task" | "memory_maintenance" | "autonomous" | "connection_test";
-    counted?: boolean;
-    now?: string;
-  }): string {
-    const now = input.now ?? new Date().toISOString();
-    const purpose = input.purpose ?? "user_chat";
-    const callKind: ModelCallKind = input.callKind ?? "other";
-    return this.db.transaction(() => {
-      const modelCallId = randomUUID();
-      this.db
-        .prepare(
-          `INSERT INTO model_calls
-             (model_call_id, role_id, execution_id, batch_id, task_id, call_kind,
-              purpose, resource_id, model_name, protocol, status, error_code,
-              started_at, finished_at, usage_json, raw_response_json)
-           VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, 'running', NULL, ?, NULL, NULL, NULL)`,
-        )
-        .run(
-          modelCallId,
-          this.roleId,
-          input.executionId,
-          input.taskId ?? null,
-          callKind,
-          purpose,
-          input.resourceId,
-          input.modelName,
-          input.protocol,
-          now,
-        );
-      this.db
-        .prepare(
-          `INSERT INTO call_metering
-             (metering_id, role_id, execution_id, task_id, batch_id, call_kind,
-              call_id, purpose, counted, created_at)
-           VALUES (?, ?, ?, NULL, NULL, 'model', ?, ?, ?, ?)`,
-        )
-        .run(
-          randomUUID(),
-          this.roleId,
-          input.executionId,
-          modelCallId,
-          purpose,
-          input.counted === true ? 1 : 0,
-          now,
-        );
-      return modelCallId;
-    })();
+  startModelCall(input: StartModelCallInput): string {
+    return this.modelCalls.startModelCall(input);
   }
 
-  finishModelCall(input: {
-    modelCallId: string;
-    status: "succeeded" | "failed";
-    errorCode: string | null;
-    usage?: ModelUsage | null;
-    rawResponse?: unknown;
-    continuation?: unknown;
-    wireCallIds?: Record<string, string>;
-    now?: string;
-  }): void {
-    const now = input.now ?? new Date().toISOString();
-    const raw =
-      input.rawResponse === undefined &&
-      input.continuation === undefined &&
-      input.wireCallIds === undefined
-        ? null
-        : JSON.stringify({
-            ...(input.rawResponse === undefined
-              ? {}
-              : { rawResponse: input.rawResponse }),
-            ...(input.continuation === undefined
-              ? {}
-              : { continuation: input.continuation }),
-            ...(input.wireCallIds === undefined
-              ? {}
-              : { wireCallIds: input.wireCallIds }),
-          });
-    this.db
-      .prepare(
-        `UPDATE model_calls
-            SET status = ?, error_code = ?, finished_at = ?, usage_json = ?,
-                raw_response_json = ?
-          WHERE model_call_id = ? AND role_id = ?`,
-      )
-      .run(
-        input.status,
-        input.errorCode,
-        now,
-        input.usage === undefined || input.usage === null
-          ? null
-          : JSON.stringify(input.usage),
-        raw,
-        input.modelCallId,
-        this.roleId,
-      );
+  finishModelCall(input: FinishModelCallInput): void {
+    this.modelCalls.finishModelCall(input);
   }
 
-  attachWireCallIds(
-    modelCallId: string,
-    wireCallIds: Record<string, string>,
-  ): void {
-    const row = this.db
-      .prepare(
-        "SELECT raw_response_json FROM model_calls WHERE model_call_id = ? AND role_id = ?",
-      )
-      .get(modelCallId, this.roleId) as
-      | { raw_response_json: string | null }
-      | undefined;
-    if (!row) {
-      return;
-    }
-    const payload =
-      row.raw_response_json === null
-        ? {}
-        : parseJsonObject(row.raw_response_json);
-    this.db
-      .prepare(
-        "UPDATE model_calls SET raw_response_json = ? WHERE model_call_id = ?",
-      )
-      .run(
-        JSON.stringify({
-          ...payload,
-          wireCallIds: {
-            ...(payload.wireCallIds !== null &&
-            typeof payload.wireCallIds === "object" &&
-            !Array.isArray(payload.wireCallIds)
-              ? (payload.wireCallIds as Record<string, string>)
-              : {}),
-            ...wireCallIds,
-          },
-        }),
-        modelCallId,
-      );
+  attachWireCallIds(modelCallId: string, wireCallIds: Record<string, string>): void {
+    this.modelCalls.attachWireCallIds(modelCallId, wireCallIds);
   }
 
-  getInternalToolReceipt(executionId: string, stepKey: string): {
-    outcome: ConversationToolOutcome | null;
-    counted: boolean;
-    dispatchedAt: string;
-  } | null {
-    const row = this.db.prepare(
-      `SELECT payload_json, created_at FROM execution_stream_events
-        WHERE role_id = ? AND execution_id = ?
-          AND event_type IN ('tool_started', 'tool_result_saved')
-          AND json_extract(payload_json, '$.internalStepKey') = ?
-        ORDER BY stream_event_id DESC LIMIT 1`,
-    ).get(this.roleId, executionId, stepKey) as
-      { payload_json: string; created_at: string } | undefined;
-    if (row === undefined) return null;
-    const payload = parseJsonObject(row.payload_json);
-    return {
-      outcome: (payload.outcome as ConversationToolOutcome | undefined) ?? null,
-      counted: payload.counted === true,
-      dispatchedAt: typeof payload.dispatchedAt === "string" ? payload.dispatchedAt : row.created_at,
-    };
+  getInternalToolReceipt(executionId: string, stepKey: string) {
+    return this.toolReceipts.getInternalToolReceipt(executionId, stepKey);
   }
 
-  saveInternalToolReceipt(input: {
-    executionId: string;
-    windowId: string | null;
-    taskId: string | null;
-    stepKey: string;
-    toolName: string;
-    purpose: "user_chat" | "autonomous";
-    counted: boolean;
-    outcome?: ConversationToolOutcome;
-    now: string;
-  }): void {
-    // 复用业务事件保存步骤凭据；完成凭据与计量在同一事务中落盘。
-    this.db.transaction(() => {
-      const previous = this.getInternalToolReceipt(input.executionId, input.stepKey);
-      const dispatchedAt = previous?.dispatchedAt ?? input.now;
-      this.appendStreamEvent({
-        windowId: input.windowId,
-        executionId: input.executionId,
-        type: input.outcome === undefined ? "tool_started" : "tool_result_saved",
-        payload: {
-          executionId: input.executionId,
-          toolCallId: input.stepKey,
-          toolName: input.toolName,
-          internalStepKey: input.stepKey,
-          taskId: input.taskId,
-          purpose: input.purpose,
-          counted: input.counted,
-          dispatchedAt,
-          ...(input.outcome === undefined ? {} : { status: input.outcome.status, outcome: input.outcome }),
-        },
-        now: input.now,
-      });
-      if (input.outcome !== undefined && input.purpose === "autonomous") {
-        this.recordToolMetering({
-          executionId: input.executionId,
-          taskId: input.taskId,
-          toolCallId: input.stepKey,
-          purpose: input.purpose,
-          counted: input.counted,
-          now: dispatchedAt,
-        });
-      }
-    })();
-  }
-
-  private latestInternalToolReceipts(taskId: string | null = null): InternalToolReceiptRow[] {
-    return this.db.prepare(
-      `SELECT s.execution_id, s.window_id, e.status AS execution_status,
-              s.payload_json, s.created_at
-         FROM execution_stream_events s JOIN executions e ON e.execution_id = s.execution_id
-        WHERE s.role_id = ? AND e.role_id = ?
-          AND s.event_type IN ('tool_started', 'tool_result_saved')
-          AND json_extract(s.payload_json, '$.internalStepKey') IS NOT NULL
-          AND NOT EXISTS (
-            SELECT 1 FROM execution_stream_events newer
-             WHERE newer.role_id = s.role_id AND newer.execution_id = s.execution_id
-               AND newer.event_type IN ('tool_started', 'tool_result_saved')
-               AND newer.stream_event_id > s.stream_event_id
-               AND json_extract(newer.payload_json, '$.internalStepKey') = json_extract(s.payload_json, '$.internalStepKey')
-          )
-          AND (? IS NULL OR EXISTS (
-            SELECT 1 FROM execution_tasks et
-             WHERE et.execution_id = s.execution_id AND et.task_id = ?
-               AND et.relation IN ('initiates', 'continues')
-          ))
-        ORDER BY s.stream_event_id ASC`,
-    ).all(this.roleId, this.roleId, taskId, taskId) as InternalToolReceiptRow[];
+  saveInternalToolReceipt(input: SaveInternalToolReceiptInput): void {
+    this.toolReceipts.saveInternalToolReceipt(input);
   }
 
   reconcileInterruptedInternalTools(now = new Date().toISOString()): number {
-    // 启动协调不依赖再次进入原节点；终态任务也必须保存实际操作的未知事实。
-    return this.db.transaction(() => {
-      let reconciled = 0;
-      for (const row of this.latestInternalToolReceipts()) {
-        if (row.execution_status === "paused") continue;
-        const payload = parseJsonObject(row.payload_json);
-        const primary = this.getPrimaryExecutionTask(row.execution_id);
-        const task = primary?.relation === "references" ? null : primary;
-        const purpose = payload.purpose === "autonomous" ||
-          (payload.purpose === undefined && (payload.counted === true || task?.origin === "autonomous"))
-          ? "autonomous" : "user_chat";
-        const stepKey = String(payload.internalStepKey);
-        const dispatchedAt = typeof payload.dispatchedAt === "string" ? payload.dispatchedAt : row.created_at;
-        if (payload.outcome === undefined || payload.outcome === null) {
-          this.saveInternalToolReceipt({
-            executionId: row.execution_id, windowId: row.window_id,
-            taskId: task?.taskId ?? null, stepKey, toolName: String(payload.toolName),
-            purpose, counted: payload.counted === true, now,
-            outcome: {
-              status: "unknown", diagnosticCode: "PROCESS_INTERRUPTED",
-              adaptedResult: { error: { code: "PROCESS_INTERRUPTED", message: "内部操作已进入执行但结果未保存，请先核查实际记录。" } },
-            },
-          });
-          reconciled++;
-        } else if (purpose === "autonomous") {
-          // 完成凭据已有时仍允许幂等补账，绝不再消耗点数。
-          this.recordToolMetering({
-            executionId: row.execution_id, taskId: task?.taskId ?? null,
-            toolCallId: stepKey, purpose, counted: payload.counted === true, now: dispatchedAt,
-          });
-        }
-      }
-      return reconciled;
-    })();
+    return this.toolReceipts.reconcileInterruptedInternalTools(now);
   }
 
-  listTaskInternalToolFacts(taskId: string): Array<{
-    stepKey: string; toolName: string; dispatchedAt: string;
-    executionId: string; executionStatus: string; outcome: ConversationToolOutcome;
-  }> {
-    return this.latestInternalToolReceipts(taskId).flatMap((row) => {
-      const payload = parseJsonObject(row.payload_json);
-      if (payload.outcome === undefined || payload.outcome === null) return [];
-      return [{
-        stepKey: String(payload.internalStepKey), toolName: String(payload.toolName),
-        dispatchedAt: typeof payload.dispatchedAt === "string" ? payload.dispatchedAt : row.created_at,
-        executionId: row.execution_id, executionStatus: row.execution_status,
-        outcome: payload.outcome as ConversationToolOutcome,
-      }];
-    });
+  listTaskInternalToolFacts(taskId: string) {
+    return this.toolReceipts.listTaskInternalToolFacts(taskId);
   }
 
-  recordToolMetering(input: {
-    executionId: string;
-    taskId: string | null;
-    toolCallId: string;
-    purpose?: "user_chat" | "user_task" | "memory_maintenance" | "autonomous" | "connection_test";
-    counted?: boolean;
-    now?: string;
-  }): void {
-    if (this.db.prepare(
-      "SELECT 1 FROM call_metering WHERE role_id = ? AND call_kind = 'tool' AND call_id = ?",
-    ).get(this.roleId, input.toolCallId)) return;
-    const reservation = this.db.prepare(
-      `SELECT updated_at FROM autonomy_tool_reservations
-        WHERE role_id = ? AND tool_call_id = ? AND status = 'committed'`,
-    ).get(this.roleId, input.toolCallId) as { updated_at: string } | undefined;
-    this.db
-      .prepare(
-        `INSERT OR IGNORE INTO call_metering
-           (metering_id, role_id, execution_id, task_id, batch_id, call_kind,
-            call_id, purpose, counted, created_at)
-         VALUES (?, ?, ?, ?, NULL, 'tool', ?, ?, ?, ?)`,
-      )
-      .run(
-        randomUUID(),
-        this.roleId,
-        input.executionId,
-        input.taskId,
-        input.toolCallId,
-        input.purpose ?? "user_chat",
-        input.counted === true ? 1 : 0,
-        reservation?.updated_at ?? input.now ?? new Date().toISOString(),
-      );
+  recordToolMetering(input: RecordToolMeteringInput): void {
+    this.toolReceipts.recordToolMetering(input);
   }
 
   recoverInterruptedExecutions(
     now = new Date().toISOString(),
     excludedExecutionIds: readonly string[] = [],
   ): RecoveredExecution[] {
-    const excluded = excludedExecutionIds.filter(
-      (executionId) => executionId.length > 0,
-    );
-    const placeholders = excluded.map(() => "?").join(", ");
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM executions
-          WHERE role_id = ? AND status = 'running'
-            ${excluded.length === 0 ? "" : `AND execution_id NOT IN (${placeholders})`}
-          ORDER BY created_at ASC`,
-      )
-      .all(this.roleId, ...excluded) as ExecutionRow[];
+    const rows = this.recovery.listInterruptedExecutions(excludedExecutionIds);
     const recovered: RecoveredExecution[] = [];
     for (const row of rows) {
       const text = this.partialText(row.execution_id);
@@ -3311,24 +2855,8 @@ export class ConversationStore {
         errorCode: "PROCESS_INTERRUPTED",
         now,
       });
-      this.db
-        .prepare(
-          "UPDATE model_calls SET status = 'failed', error_code = 'PROCESS_INTERRUPTED', finished_at = ? WHERE execution_id = ? AND status = 'running'",
-        )
-        .run(now, row.execution_id);
-      const task = this.db
-        .prepare(
-          `SELECT et.task_id, t.status, t.origin
-             FROM execution_tasks et JOIN tasks t ON t.task_id = et.task_id
-            WHERE et.execution_id = ? AND t.role_id = ?
-            ORDER BY CASE WHEN t.origin = 'autonomous' AND t.status = 'active'
-                          THEN 0 ELSE 1 END,
-                     et.created_at ASC
-            LIMIT 1`,
-        )
-        .get(row.execution_id, this.roleId) as
-        | { task_id: string; status: string; origin: string }
-        | undefined;
+      this.modelCalls.markRunningFailed(row.execution_id, now, "PROCESS_INTERRUPTED");
+      const task = this.recovery.getInterruptedTask(row.execution_id);
       recovered.push({
         executionId: row.execution_id,
         windowId: row.window_id,
@@ -3342,59 +2870,11 @@ export class ConversationStore {
   }
 
   listSupersededTaskContinuations(): RecoverableTaskContinuation[] {
-    const rows = this.db
-      .prepare(
-        `SELECT et.task_id, t.origin, e.window_id
-           FROM execution_tasks et
-           JOIN executions e ON e.execution_id = et.execution_id
-           JOIN tasks t ON t.task_id = et.task_id
-          WHERE t.role_id = ? AND t.status = 'active'
-            AND e.status = 'superseded' AND e.window_id IS NOT NULL
-            AND et.relation IN ('initiates', 'continues')
-            AND NOT EXISTS (
-              SELECT 1 FROM execution_tasks newer JOIN executions x USING (execution_id)
-               WHERE newer.task_id = et.task_id AND newer.relation IN ('initiates', 'continues')
-                 AND x.rowid > e.rowid
-            )
-            AND (
-              t.origin = 'autonomous' OR EXISTS (
-                SELECT 1 FROM tool_calls tc WHERE tc.task_id = et.task_id
-              )
-            )
-          ORDER BY e.created_at DESC, e.rowid DESC`,
-      )
-      .all(this.roleId) as Array<{
-      task_id: string;
-      origin: TaskOrigin;
-      window_id: string;
-    }>;
-    const seen = new Set<string>();
-    const continuations: RecoverableTaskContinuation[] = [];
-    for (const row of rows) {
-      if (seen.has(row.task_id)) {
-        continue;
-      }
-      seen.add(row.task_id);
-      continuations.push({
-        taskId: row.task_id,
-        windowId: row.window_id,
-        origin: row.origin,
-      });
-    }
-    return continuations;
+    return this.recovery.listSupersededTaskContinuations();
   }
 
-  /** 启动收尾：已完成或已中断执行遗留的在途调用归为进程中断。 */
   failOrphanedModelCalls(now = new Date().toISOString()): number {
-    return this.db
-      .prepare(
-        `UPDATE model_calls
-            SET status = 'failed', error_code = 'PROCESS_INTERRUPTED',
-                finished_at = ?
-          WHERE role_id = ? AND status = 'running'
-            AND (execution_id IS NOT NULL OR (batch_id IS NULL AND purpose IN ('autonomous', 'user_chat') AND call_kind = 'other'))`,
-      )
-      .run(now, this.roleId).changes;
+    return this.modelCalls.failOrphanedModelCalls(now);
   }
 
   failRunningModelCalls(
@@ -3403,12 +2883,8 @@ export class ConversationStore {
     errorCode = "PROCESS_INTERRUPTED",
   ): number {
     return this.db.transaction(() => {
-      const result = this.db.prepare(
-        `UPDATE model_calls
-            SET status = 'failed', error_code = ?, finished_at = ?
-          WHERE execution_id = ? AND role_id = ? AND status = 'running'`,
-      ).run(errorCode, now, executionId, this.roleId);
-      if (result.changes > 0) {
+      const changes = this.modelCalls.markRunningFailed(executionId, now, errorCode);
+      if (changes > 0) {
         const messageId = this.generatingMessageId(executionId);
         const text = this.partialText(executionId);
         if (messageId !== null && text.length > 0) {
@@ -3465,7 +2941,7 @@ export class ConversationStore {
           });
         }
       }
-      return result.changes;
+      return changes;
     })();
   }
 
@@ -3497,148 +2973,24 @@ export class ConversationStore {
     })));
   }
 
-  /** 附加模型调用按任务来源计量：自主任务扣点，其余走用户对话。 */
   getExecutionPurpose(executionId: string): "user_chat" | "autonomous" {
-    const row = this.db
-      .prepare(
-        `SELECT e.trigger_type, t.origin
-           FROM executions e
-           LEFT JOIN execution_tasks et ON et.execution_id = e.execution_id
-             AND et.relation IN ('initiates', 'continues')
-           LEFT JOIN tasks t ON t.task_id = et.task_id AND t.role_id = e.role_id
-          WHERE e.execution_id = ? AND e.role_id = ?
-          ORDER BY CASE et.relation
-                     WHEN 'initiates' THEN 0
-                     WHEN 'continues' THEN 1
-                     ELSE 2
-                   END ASC,
-                   et.created_at ASC
-          LIMIT 1`,
-      )
-      .get(executionId, this.roleId) as
-      | { trigger_type: string; origin: string | null }
-      | undefined;
-    if (row === undefined) {
-      return "user_chat";
-    }
-    return row.origin === "autonomous" ||
-      (row.origin === null && row.trigger_type === "autonomous")
-      ? "autonomous"
-      : "user_chat";
+    return this.modelCalls.getExecutionPurpose(executionId);
   }
 
   getPrimaryExecutionTask(executionId: string): PrimaryExecutionTask | null {
-    const row = this.db
-      .prepare(
-        `SELECT et.task_id, et.relation, t.status, t.origin
-           FROM execution_tasks et JOIN tasks t ON t.task_id = et.task_id
-          WHERE et.execution_id = ? AND t.role_id = ?
-          ORDER BY CASE et.relation
-                     WHEN 'initiates' THEN 0
-                     WHEN 'continues' THEN 1
-                     ELSE 2
-                   END ASC,
-                   et.created_at ASC
-          LIMIT 1`,
-      )
-      .get(executionId, this.roleId) as
-      | {
-          task_id: string;
-          relation: "initiates" | "continues" | "references";
-          status: string;
-          origin: TaskOrigin;
-        }
-      | undefined;
-    if (row === undefined) {
-      return null;
-    }
-    return {
-      taskId: row.task_id,
-      relation: row.relation,
-      status: row.status,
-      origin: row.origin,
-    };
+    return this.recovery.getPrimaryExecutionTask(executionId);
   }
 
   listCommittedExecutionGaps(): CommittedExecutionGap[] {
-    const rows = this.db
-      .prepare(
-        `SELECT e.execution_id, et.task_id, e.window_id, e.task_decision_json,
-                (SELECT m.content FROM messages m
-                  WHERE m.execution_id = e.execution_id
-                    AND m.sender = 'assistant' AND m.status = 'completed'
-                    AND m.deleted_at IS NULL
-                  ORDER BY m.sequence DESC LIMIT 1) AS reply_content,
-                (SELECT m.message_id FROM messages m
-                  WHERE m.execution_id = e.execution_id
-                    AND m.sender = 'assistant' AND m.status = 'completed'
-                    AND m.deleted_at IS NULL
-                  ORDER BY m.sequence DESC LIMIT 1) AS reply_message_id
-           FROM executions e
-           JOIN execution_tasks et ON et.execution_id = e.execution_id
-             AND et.relation IN ('initiates', 'continues')
-           JOIN tasks t ON t.task_id = et.task_id AND t.role_id = e.role_id
-          WHERE e.role_id = ? AND e.status = 'completed'
-            AND e.state_version_committed IS NOT NULL AND t.status = 'active'
-            AND EXISTS (
-              SELECT 1 FROM messages m
-               WHERE m.execution_id = e.execution_id
-                 AND m.sender = 'assistant' AND m.status = 'completed'
-                 AND m.deleted_at IS NULL
-            )
-            AND NOT EXISTS (
-              SELECT 1 FROM execution_tasks et_later
-                JOIN executions e_later ON e_later.execution_id = et_later.execution_id
-               WHERE et_later.task_id = et.task_id
-                 AND et_later.relation IN ('initiates', 'continues')
-                 AND e_later.role_id = e.role_id
-                 AND e_later.rowid > e.rowid
-            )
-          ORDER BY e.updated_at ASC, e.rowid ASC`,
-      )
-      .all(this.roleId) as Array<{
-      execution_id: string;
-      task_id: string;
-      window_id: string | null;
-      task_decision_json: string | null;
-      reply_content: string;
-      reply_message_id: string | null;
-    }>;
-    return rows.map((row) => ({
-      executionId: row.execution_id,
-      taskId: row.task_id,
-      windowId: row.window_id,
-      replyContent: row.reply_content,
-      replyMessageId: row.reply_message_id,
-      taskDecision: parseTaskDecision(row.task_decision_json, row.task_id),
-    }));
+    return this.recovery.listCommittedExecutionGaps();
   }
 
   hasInterruptedOutput(executionId: string): boolean {
-    return this.db.prepare(
-      `SELECT 1 FROM execution_stream_events
-       WHERE role_id = ? AND execution_id = ? AND event_type = 'message_interrupted' LIMIT 1`,
-    ).get(this.roleId, executionId) !== undefined;
+    return this.recovery.hasInterruptedOutput(executionId);
   }
 
   partialText(executionId: string): string {
-    const rows = this.db
-      .prepare(
-        `SELECT payload_json FROM execution_stream_events
-          WHERE role_id = ? AND execution_id = ? AND event_type = 'message_delta'
-            AND stream_event_id > COALESCE((
-              SELECT MAX(stream_event_id) FROM execution_stream_events
-               WHERE role_id = ? AND execution_id = ? AND event_type = 'message_interrupted'
-            ), 0)
-          ORDER BY stream_event_id ASC`,
-      )
-      .all(this.roleId, executionId, this.roleId, executionId) as Array<{ payload_json: string }>;
-    return rows
-      .map((row) => {
-        const payload = parseJsonObject(row.payload_json);
-        return typeof payload.delta === "string" ? payload.delta : "";
-      })
-      .join("");
+    return this.recovery.partialText(executionId);
   }
 
   getMessage(messageId: string): MessageRecord {
@@ -3799,105 +3151,6 @@ function mapStoryIntent(row: StoryIntentRow): StoryContinueIntentRecord {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
-}
-
-function readSceneBackground(json: string | null | undefined): SceneBackground | undefined {
-  if (json == null) return undefined;
-  return sceneBackgroundSchema.safeParse(JSON.parse(json)).data;
-}
-
-function mapSegment(row: SegmentRow): MessageSegmentRecord {
-  const background = readSceneBackground(row.background_json);
-  return {
-    ...(background === undefined ? {} : { background }),
-    segmentId: row.segment_id,
-    messageId: row.message_id,
-    windowId: row.window_id,
-    ordinal: row.ordinal,
-    kind: row.kind,
-    ...(row.reply_dialogue_mode ? { dialogueMode: row.reply_dialogue_mode } : {}),
-    ...(row.other_speaker && { otherSpeaker: row.other_speaker }),
-    text: row.text,
-    startOffset: row.start_offset,
-    endOffset: row.end_offset,
-    outfitId: row.outfit_id,
-    spriteAssetId: row.sprite_asset_id,
-    ...(row.sprite_motion && { spriteMotion: row.sprite_motion }),
-    homeAssetId: row.home_asset_id,
-    voiceEmotion: row.voice_emotion,
-    annotatedAt: row.annotated_at,
-    createdAt: row.created_at,
-  };
-}
-
-function parseTaskDecision(
-  value: string | null,
-  expectedTaskId: string,
-): CommitConversationTaskDecision | null {
-  if (value === null) {
-    return null;
-  }
-  // 仅旧版的 SQL NULL 表示无决定。未知格式和错误归属留给核查，不能推断成功。
-  const invalid: CommitConversationTaskDecision = {
-    taskId: expectedTaskId,
-    action: { kind: "pause", reason: "TASK_DECISION_INVALID", waitReason: "TASK_DECISION_INVALID" },
-  };
-  const parsed = parseJsonObject(value);
-  const taskId = parsed.taskId;
-  const action = parsed.action;
-  if (
-    taskId !== expectedTaskId ||
-    action === null ||
-    typeof action !== "object" ||
-    Array.isArray(action)
-  ) {
-    return invalid;
-  }
-  const record = action as Record<string, unknown>;
-  if (record.kind === "continue" && typeof record.reason === "string") {
-    return { taskId, action: { kind: "continue", reason: record.reason } };
-  }
-  if (record.kind === "pause" && typeof record.reason === "string") {
-    return { taskId, action: { kind: "pause", reason: record.reason,
-      ...(typeof record.waitReason === "string" && { waitReason: record.waitReason }) } };
-  }
-  if (
-    record.kind === "finish" &&
-    (record.status === "completed" || record.status === "failed") &&
-    typeof record.endReason === "string"
-  ) {
-    return {
-      taskId,
-      action: {
-        kind: "finish",
-        status: record.status,
-        endReason: record.endReason,
-      },
-    };
-  }
-  return invalid;
-}
-
-function parseJsonObject(value: string): Record<string, unknown> {
-  try {
-    const parsed = JSON.parse(value) as unknown;
-    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : {};
-  } catch {
-    return {};
-  }
-}
-
-function parseJsonValue(value: string | null): unknown {
-  if (value === null) {
-    return null;
-  }
-  try {
-    return JSON.parse(value) as unknown;
-  } catch {
-    return null;
-  }
 }
 
 /** 给已读取的消息补上附件摘要与普通引用；没有附件/引用的旧消息保持原对象形状。 */

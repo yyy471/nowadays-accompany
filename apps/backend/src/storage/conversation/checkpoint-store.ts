@@ -1,8 +1,8 @@
 import type Database from "better-sqlite3";
-import type { AgentExecutionState } from "../../domain/conversation.js";
+import type { AgentExecutionState, ExecutionNode } from "../../domain/conversation.js";
 import { openExecutionDatabase } from "../core/schema.js";
 
-export type ExecutionNode = "model" | "tools" | "closing" | "done";
+export type { ExecutionNode } from "../../domain/conversation.js";
 
 export class CheckpointStore {
   readonly db: Database.Database;

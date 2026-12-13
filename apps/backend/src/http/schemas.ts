@@ -21,6 +21,7 @@ import { imageServiceConfigSchema } from "../domain/image-service.js";
 import { MAX_SCENE_IMAGE_REDRAW_PROMPT_CHARS } from "../domain/scene-image.js";
 import {
   SCENE_IMAGE_CANDIDATE_KEYS,
+  workflowKinds,
   sceneImageNegativePromptSchema,
   sceneImageSettingsCandidateShape,
 } from "../domain/scene-image-settings.js";
@@ -311,9 +312,9 @@ export const sceneImageSettingsBodySchema = sceneImageCandidatePartialSchema.ext
 
 export const sceneImageProbeBodySchema = z
   .object({
-    serviceId: z.string().trim().min(1).max(100).optional(),
+    ...sceneImageCandidatePartialSchema.shape,
     serviceDraft: imageServiceDraftSchema.optional(),
-    workflow: z.record(z.string(), z.unknown()).nullable().optional(),
+    kind: z.enum(workflowKinds).optional(),
   })
   .strict()
   .refine(

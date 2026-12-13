@@ -14,6 +14,7 @@ import { captureRoleTransfer, resolveRoleTransferBindings, stageRoleTransfer } f
 import { MemoryService } from "../../src/application/memory/memory-service.js";
 import { HttpMemoryModel } from "../../src/application/memory/memory-runtime.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
+import { turnCheckpoints, turnHost } from "../../src/application/conversation/turn-host.js";
 import { MemoryStore } from "../../src/storage/memory/memory-store.js";
 import { RoleStorage } from "../../src/storage/core/role-storage.js";
 import { APP_SCHEMA_VERSION } from "../../src/storage/core/schema.js";
@@ -742,8 +743,7 @@ test("AgentGraphRunner 与 MemoryService 隔离角色库写失败，且容量超
   const agentEvents: TokenUsageCallEvent[] = [];
   const runner = new AgentGraphRunner(
     {
-      store: convStore,
-      roleStore: storage.business,
+      ...turnHost(convStore, storage.business),
       resolveModel: () => ({
         resourceId: "res-1",
         modelName: "demo-chat",
@@ -766,7 +766,7 @@ test("AgentGraphRunner 与 MemoryService 隔离角色库写失败，且容量超
       purpose: "user_chat",
       onModelCallFinished: (event) => agentEvents.push(event),
     },
-    storage.checkpoint,
+    turnCheckpoints(storage.checkpoint),
   );
   await assert.rejects(
     runner.modelNode({

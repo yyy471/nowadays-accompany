@@ -37,8 +37,11 @@ export interface ImageServiceView extends ImageServiceRecord {
   };
 }
 
+export type { WorkflowCheck } from "./scene-image-settings.js";
+
 /** 探测结果：能跑什么、缺什么。 */
 export interface ImageServiceProbe {
+  workflowChecks?: import("./scene-image-settings.js").WorkflowCheck[];
   reachable: boolean;
   cloud?: boolean;
   comfyuiVersion: string | null;

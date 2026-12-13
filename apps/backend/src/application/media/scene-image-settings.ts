@@ -1,5 +1,4 @@
-import { bindWorkflow } from "../../scene/workflow-library.js";
-import { workflowKinds } from "../../domain/scene-image-settings.js";
+import { validateSceneWorkflows, workflowCandidates } from "../../scene/workflow-selection.js";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import {
@@ -36,6 +35,7 @@ import {
   type SceneImageSettingsInput,
   type SceneImageSettingsRecord,
   type SceneImageSettingsView,
+  type WorkflowKind,
 } from "../../domain/scene-image-settings.js";
 import { resolveCredential } from "../../model/credentials.js";
 import { HttpModelAdapter } from "../../model/protocols.js";
@@ -49,13 +49,7 @@ import {
   type SceneImageRuntime,
   type SceneImageRuntimeSource,
 } from "../../scene/comfyui-generator.js";
-import {
-  backgroundBranch,
-  defaultComfyWorkflow,
-  referenceWorkflow,
-  validateComfyWorkflow,
-  type ComfyWorkflow,
-} from "../../scene/comfyui-workflow.js";
+import { defaultComfyWorkflow } from "../../scene/comfyui-workflow.js";
 import { AppearanceService } from "./appearance-service.js";
 import type { CredentialResolver } from "../resources/credential-resolver.js";
 import { inspectImage } from "./image-inspect.js";
@@ -273,6 +267,7 @@ export class SceneImageSettingsService {
               baseUrl: service.config.baseUrl,
             },
       configured: service !== null && service.enabled,
+      ...(service?.config.protocol === "comfyui" && { workflowChecks: workflowCandidates(settings).map(item => item.check) }),
     };
   }
 
@@ -284,14 +279,26 @@ export class SceneImageSettingsService {
   }
 
   private mergeSettings(saved: SceneImageSettingsRecord | null, changes: Record<string, unknown>): SceneImageSettingsInput {
-    const { roleId: _role, updatedAt: _time, ...fields } = saved ?? {};
+    const { roleId: _role, updatedAt: _time, ...fields }: Partial<SceneImageSettingsRecord> = saved ?? {};
+    if (changes.workflows === undefined ? saved?.workflows : changes.workflows) {
+      // 切换到按用途绑定后清空旧图，避免解绑时重新启用来源不明的历史图。
+      fields.workflow = null;
+      fields.outputNodeId = null;
+    }
     const parsed = sceneImageSettingsSchema.safeParse({ ...fields, ...changes });
     if (!parsed.success) {
       throw new AppError(400, "INVALID_REQUEST", "生图配置参数不正确", {
         issues: parsed.error.issues.map(issue => ({ path: issue.path.map(String).join("."), message: issue.message })),
       });
     }
+    this.assertWorkflowMode(parsed.data);
     return parsed.data;
+  }
+
+  private assertWorkflowMode(input: SceneImageSettingsInput) {
+    if (input.workflows && (input.workflow !== null || input.outputNodeId !== null)) {
+      throw new AppError(400, "SCENE_WORKFLOW_MODE_CONFLICT", "当前按用途绑定工作流。切回单图时请同时提交 workflows: null");
+    }
   }
 
   /** 内部完整配置替换。 */
@@ -311,7 +318,8 @@ export class SceneImageSettingsService {
     if (service.config.protocol === "openai-images" && (input.workflow || input.workflows || input.modelType !== "text2img")) {
       throw new AppError(400, "CLOUD_TEXT_ONLY", "云端生图只支持文生图");
     }
-    this.validateWorkflow(input);
+    this.assertWorkflowMode(input);
+    validateSceneWorkflows(input);
     this.roleAccess.withStore(roleId, (storage) =>
       new SceneImageSettingsStore(storage.business.db, roleId).save(
         input,
@@ -323,39 +331,15 @@ export class SceneImageSettingsService {
     return this.get(roleId);
   }
 
-  private validateWorkflow(input: SceneImageSettingsInput) {
-    if (input.workflows) {
-      if (!input.workflows[input.modelType === "img2img" ? "reference" : "person"]) {
-        throw new AppError(400, "SCENE_WORKFLOW_REQUIRED", "请先绑定所选生成方式的工作流");
-      }
-      for (const kind of workflowKinds) {
-        const slot = input.workflows[kind];
-        if (slot) bindWorkflow(slot, kind, input, "", 0);
-      }
-      return;
-    }
-    if (input.modelType === "img2img" && !input.workflow) {
-      throw new AppError(400, "SCENE_REFERENCE_WORKFLOW_REQUIRED", "图生图需要导入带 LoadImage 的 ComfyUI API 工作流");
-    }
-    if (input.workflow !== null) {
-      const graph = validateComfyWorkflow(input.workflow, input.outputNodeId);
-      if (input.modelType === "img2img") {
-        const ref = referenceWorkflow(graph, input.outputNodeId);
-        backgroundBranch(graph, ref.output);
-      }
-    }
-  }
-
   /**
    * 探测当前配置能不能出图。可传候选服务、草稿连接或工作流，
    * 让页面在保存前先验证一次（236 §6.2 / 278 §5）。
    */
   async probe(
     roleId: string,
-    candidate: {
-      serviceId?: string | undefined;
+    candidate: Partial<SceneImageSettingsInput> & {
+      kind?: WorkflowKind | undefined;
       serviceDraft?: ImageServiceDraftInput | undefined;
-      workflow?: Record<string, unknown> | null | undefined;
     } = {},
   ): Promise<ImageServiceProbeResult> {
     const settings = this.read(roleId);
@@ -372,15 +356,17 @@ export class SceneImageSettingsService {
       }
       connection = this.imageServices.resolveConnection(serviceId);
     }
-    if (settings?.workflows && candidate.workflow === undefined) {
-      const kind = settings.modelType === "img2img" ? "reference" : "person";
-      const slot = settings.workflows[kind];
-      if (slot) return this.imageServices.probeConnection(connection, bindWorkflow(slot, kind, settings, "", 0).workflow);
+    const { serviceDraft: _draft, kind, ...changes } = candidate;
+    const input = this.mergeSettings(settings, {
+      modelType: settings?.modelType ?? "text2img", ...changes, serviceId: connection.record.serviceId,
+    });
+    if (connection.record.config.protocol === "openai-images") {
+      if (input.workflow || input.workflows || input.modelType !== "text2img" || kind === "reference") {
+        throw new AppError(400, "CLOUD_TEXT_ONLY", "云端生图只支持文生图");
+      }
+      return this.imageServices.probeConnection(connection, defaultComfyWorkflow());
     }
-    const workflow = this.workflowOf(
-      candidate.workflow === undefined ? (settings?.workflow ?? null) : candidate.workflow,
-    );
-    return this.imageServices.probeConnection(connection, workflow);
+    return this.imageServices.probeConnection(connection, workflowCandidates(input, kind));
   }
 
   /**
@@ -755,7 +741,7 @@ export class SceneImageSettingsService {
     const parsed = this.mergeSettings(saved, {
       modelType: saved?.modelType ?? "text2img", ...draft, serviceId: effectiveServiceId,
     });
-    this.validateWorkflow(parsed);
+    validateSceneWorkflows(parsed);
     const settings: SceneImageSettingsRecord = {
       ...parsed,
       roleId,
@@ -783,12 +769,6 @@ export class SceneImageSettingsService {
     return this.roleAccess.withStore(roleId, (storage) =>
       new SceneImageSettingsStore(storage.business.db, roleId).get(),
     );
-  }
-
-  private workflowOf(override: Record<string, unknown> | null): ComfyWorkflow {
-    return override === null
-      ? defaultComfyWorkflow()
-      : validateComfyWorkflow(override);
   }
 }
 

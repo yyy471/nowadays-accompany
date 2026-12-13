@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
-import { rolePaths, type BackendConfig } from "../../bootstrap/config.js";
+import { rolePaths, type BackendConfig } from "../../infra/backend-paths.js";
 import { AppStore } from "../../storage/core/app-store.js";
 import { checkAppDatabaseFiles, checkedInstallEntry, lockInstallation } from "../../storage/core/installation-lock.js";
 import { canonicalJson, portableTransferTables, sha256 } from "./role-transfer-data.js";

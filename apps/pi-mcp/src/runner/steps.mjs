@@ -1,4 +1,5 @@
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { createStepWriter } from "../worker-helpers.mjs";
 
 const MAX_STEPS = 50;
@@ -32,7 +33,8 @@ export function createRecorder({ cwd, jobId }, scrub) {
   function observe(event) {
     if (event.type === "tool_execution_start") {
       const target = stepTarget(event.toolName, event.args);
-      const key = path.resolve(cwd, target);
+      // 工程目录每轮不同，检查项只按规范化的草稿相对路径标识，回执不携带原路径。
+      const key = path.relative(cwd, path.resolve(cwd, target)).split(path.sep).join("/");
       startedSteps.set(event.toolCallId, { tool: event.toolName, target: scrub(target).slice(0, 160),
         key: process.platform === "win32" ? key.toLowerCase() : key });
       return;
@@ -61,7 +63,12 @@ export function createRecorder({ cwd, jobId }, scrub) {
   function diagnose(codes) {
     if (Array.isArray(codes)) diagnostics = codes.filter(code => typeof code === "string" && /^ENGINEERING_[A-Z_]{1,80}$/.test(code)).slice(0, 12);
   }
-  return { observe, diagnose, flush: stepWriter.flush, get verification() {
+  return { observe, diagnose, flush: stepWriter.flush, get checks() {
+    return Array.from(checks, ([file, state]) => ({
+      key: createHash("sha256").update(file).digest("hex"), state,
+      environment: `draft-test-v1/${process.version}/${process.platform}/${process.arch}`,
+    }));
+  }, get verification() {
     const states = new Set(checks.values());
     return ["failed", "unknown", "passed"].find(state => states.has(state)) ?? "not_run";
   } };

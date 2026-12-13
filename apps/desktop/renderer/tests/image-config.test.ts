@@ -5,6 +5,34 @@ import * as targetModule from "../src/image-config.ts";
 
 const load = async () => targetModule;
 
+test("角色探测与试画使用同一份多用途草稿，清除旧图和输出，明确逐项检查结果", async () => {
+  const { createImageForm, toSceneImagePreviewPayload, toSceneImageProbePayload, evaluateImageConnectionTest } = await load();
+  const slot = { name: "人物.json", source: "server", graph: {}, hash: "a".repeat(64),
+    output: "9", mapping: { prompt: "1.text" }, negativeMode: "keep" } as const;
+  const form = { ...createImageForm(null), serviceId: "draft", workflow: { stale: {} }, outputNodeId: "1",
+    workflows: { person: slot, background: { ...slot, name: "背景.json", output: "7" } } };
+  const body = toSceneImageProbePayload(form);
+  assert.deepEqual(body, toSceneImagePreviewPayload(form).settings);
+  assert.equal(body.workflows?.background?.output, "7");
+  assert.equal(body.workflow, null);
+  assert.equal(body.outputNodeId, null);
+  assert.equal(toSceneImageProbePayload({ ...form, workflows: null }).workflows, null);
+  const check = { source: "bound", digest: slot.hash, missingNodes: [], issues: [], unchecked: [] } as const;
+  const result = evaluateImageConnectionTest({ reachable: true, workflowReady: false, models: [], devices: [],
+    comfyuiVersion: null, missingNodes: ["BackgroundOnlyNode"], workflowChecks: [
+      { ...check, kind: "person", name: slot.name, outputNodeId: "9", status: "ready" },
+      { ...check, kind: "background", name: "背景.json", outputNodeId: "7", status: "invalid", missingNodes: ["BackgroundOnlyNode"] },
+      { ...check, kind: "reference", name: "参考图.json", outputNodeId: "8", status: "unchecked", unchecked: ["5.image"] },
+    ] });
+  assert.equal(result.role, "alert");
+  assert.match(result.text, /人物.*输出 9.*检查通过.*背景.*aaaaaaaa.*输出 7.*BackgroundOnlyNode.*参考图.*试画确认/);
+  const verified = { reachable: true, workflowReady: true, models: ["moss"], devices: [], comfyuiVersion: null,
+    missingNodes: [], workflowChecks: [{ ...check, kind: "person", name: null, source: "builtin", outputNodeId: "9", status: "ready" }] };
+  assert.match(evaluateImageConnectionTest(verified, "moss", 3).text, /已确认模型.*人物.*输出 9/);
+  assert.equal(evaluateImageConnectionTest(verified, "missing", 3).role, "alert");
+  assert.equal(evaluateImageConnectionTest(verified, "missing", 3, true).role, "status");
+});
+
 const saved = {
   serviceId: "svc-1",
   modelType: "text2img",

@@ -7,11 +7,66 @@ import Database from "better-sqlite3";
 import { createBackendApp, listen } from "../../src/bootstrap/app.js";
 import { parseBackendConfig, rolePaths } from "../../src/bootstrap/config.js";
 import { EngineeringPool } from "../../src/mcp/engineering-pool.js";
+import { manageSettings } from "../../src/application/role/admin-settings.js";
 import { RoleAccess } from "../../src/application/role/role-access.js";
 import { EngineeringJobs } from "../../src/storage/conversation/engineering-jobs.js";
 import { RoleStorage } from "../../src/storage/core/role-storage.js";
 import { APP_SCHEMA_VERSION, BUSINESS_SCHEMA_VERSION } from "../../src/storage/core/schema.js";
 import { createFixture } from "../fixtures/conversation-fixture.js";
+
+test("旧工程设置不能覆盖新成员与授权，代办只修改目标成员，显式移除由用户确认", async t => {
+  const { app, close } = createFixture([], { disablePresetAssistant: false });
+  t.after(close);
+  const { engineeringPool: pool, resources } = app.services;
+  const { resourceId } = resources.create({ kind: "model", name: "离线", secret: "fixture-secret",
+    config: { protocol: "openai-chat", baseUrl: "http://localhost:3456" } });
+  const a = { resourceId, modelName: "A", enabled: true, contextWindow: 16384 };
+  const b = { resourceId, modelName: "B", enabled: true };
+  const source = { resourceId, modelName: "B" };
+  const initial = pool.update({ members: [a] });
+  const admin = { ...app.services, engineering: pool, now: () => new Date() };
+  const edit = (config: object) => manageSettings(admin, { action: "engineering_save", config }, new AbortController().signal);
+  const port = await listen(app.server, 0, "127.0.0.1");
+  const put = (body: object) => fetch(`http://127.0.0.1:${port}/v1/engineering/settings`, {
+    method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+  const expectedRevision = initial.revision;
+  const update = await put({ expectedRevision, members: [a, b], executors: [{ id: "pi", allowedMembers: [source] }] });
+  assert.equal(update.status, 200);
+  const latest = pool.settings();
+  assert.equal(latest.revision, expectedRevision + 1);
+  const stale = { expectedRevision, members: [{ ...a, maxTokens: 8192 }] };
+  const conflict = await put({ ...stale, enabled: true, executors: [{ id: "codex", executablePath: "/private/path" }] });
+  assert.equal(conflict.status, 409);
+  const body = await conflict.text();
+  assert.doesNotMatch(body, /fixture-secret|localhost|private|executablePath/);
+  assert.equal(JSON.parse(body).error.code, "ENGINEERING_REVISION_CONFLICT");
+  await assert.rejects(edit(stale), { code: "ENGINEERING_REVISION_CONFLICT", details: {
+    currentRevision: latest.revision, affectedMembers: [{ resourceId, modelName: "A" }, source],
+    affectedExecutors: [{ id: "pi", allowedMembers: [source] }],
+  } });
+  assert.equal((await put({ members: [a] })).status, 400);
+  await assert.rejects(edit({ members: [a] }), { code: "ENGINEERING_REVISION_REQUIRED" });
+  await assert.rejects(edit({ expectedRevision: latest.revision, members: [a] }), { code: "ENGINEERING_AUTHORIZATION_REQUIRED" });
+  assert.equal((await put({ expectedRevision: latest.revision, members: [a] })).status, 409);
+  for (const protectedField of [{ enabled: false }, { executors: [] }, { defaultExecutorId: "codex" }, { allowShell: true }])
+    await assert.rejects(edit({ mode: "priority", expectedRevision: latest.revision, ...protectedField }));
+  const memberPatch = { resourceId, modelName: "A", maxTokens: 8192 };
+  await assert.rejects(edit({ memberPatch }), { code: "ENGINEERING_REVISION_REQUIRED" });
+  await assert.rejects(edit({ memberPatch, expectedRevision }), { code: "ENGINEERING_REVISION_CONFLICT" });
+  assert.deepEqual(pool.settings(), latest);
+  await edit({ memberPatch, expectedRevision: latest.revision });
+  const result = pool.settings();
+  assert.equal(result.members[0]?.contextWindow, a.contextWindow);
+  assert.equal(result.members[0]?.maxTokens, 8192);
+  assert.deepEqual(result.members[1], latest.members[1]);
+  assert.deepEqual(result.executors, latest.executors);
+  await edit({ expectedRevision: result.revision, memberPatch: { ...memberPatch, maxTokens: null } });
+  assert.equal(pool.settings().members[0]?.maxTokens, undefined);
+  assert.equal((await put({ expectedRevision: pool.settings().revision, members: [a],
+    executors: [{ id: "pi", allowedMembers: [] }] })).status, 200);
+  assert.deepEqual(pool.settings().executors.find(item => item.id === "pi")?.allowedMembers, []);
+});
 
 test("工程设置校验宿主会话、来源及新成员；只有显式开启修复席位绑定", async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "nowadays-engineering-settings-"));
@@ -20,7 +75,8 @@ test("工程设置校验宿主会话、来源及新成员；只有显式开启�
   const port = await listen(app.server, 0, app.config.host);
   const url = `http://127.0.0.1:${port}/v1/engineering/settings`;
   const headers = { "x-nowadays-host-token": "test-host-token", "content-type": "application/json" };
-  const put = (input: unknown) => fetch(url, { method: "PUT", headers, body: JSON.stringify(input) });
+  const put = (input: object) => fetch(url, { method: "PUT", headers,
+    body: JSON.stringify({ expectedRevision: app.services.engineeringPool.settings().revision, ...input }) });
   const summary = async (response: Promise<Response>) => await (await response).json() as ReturnType<EngineeringPool["settings"]>;
   assert.equal((await fetch(url)).status, 401);
   assert.equal((await fetch(url, { method: "PUT", body: "{}" })).status, 401);
@@ -162,7 +218,9 @@ test("Google 工程成员的合法别名共用判重、轮询位置和历史冷�
   const pro = { ...flash, modelName: "gemini-2.5-pro" };
   assert.throws(() => pool.update({ members: [flash, alias] }), { code: "ENGINEERING_MEMBER_DUPLICATE" });
   const { taskId } = access.withStore(roleId, ({ business }) => business.createTask({ roleId, goal: "旧型号续用" }));
-  pool.update({ mode: "round_robin", members: [alias, pro] });
+  const aliasSettings = pool.update({ mode: "round_robin", members: [alias, pro],
+    executors: [{ id: "pi", allowedMembers: [{ resourceId, modelName: flash.modelName }, { resourceId, modelName: pro.modelName }] }] });
+  assert.deepEqual(aliasSettings.executors.find(item => item.id === "pi")?.allowedMembers?.[0], { resourceId, modelName: alias.modelName });
   assert.equal(pool.allocate(roleId, taskId).modelName, alias.modelName);
   pool.update({ members: [flash, pro] });
   assert.equal(pool.allocate(roleId, taskId).modelName, pro.modelName);
@@ -254,7 +312,8 @@ test("工程成员可选模型参数保存读取、边界校验并透传 allocat
   const port = await listen(app.server, 0, app.config.host);
   const url = `http://127.0.0.1:${port}/v1/engineering/settings`;
   const headers = { "x-nowadays-host-token": "test-host-token", "content-type": "application/json" };
-  const put = (input: unknown) => fetch(url, { method: "PUT", headers, body: JSON.stringify(input) });
+  const put = (input: object) => fetch(url, { method: "PUT", headers,
+    body: JSON.stringify({ expectedRevision: app.services.engineeringPool.settings().revision, ...input }) });
   const summary = async (response: Promise<Response>) => await (await response).json() as ReturnType<EngineeringPool["settings"]>;
   const seat = app.appStore.getRoleIndexByBuiltinKey("xiacheng")!.roleId;
   const service = app.services.resources.create({ kind: "model", name: "参数成员", config: { protocol: "openai-chat", baseUrl: "http://localhost" } });

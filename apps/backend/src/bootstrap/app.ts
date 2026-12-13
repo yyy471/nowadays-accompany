@@ -33,7 +33,8 @@ import { ManagedEngineering } from "../mcp/managed-engineering.js";
 import { EngineeringPool } from "../mcp/engineering-pool.js";
 import { isAdminSeat } from "../domain/admin-seat.js";
 import { PiModelProxy, type PiModelProxyOptions } from "../mcp/model-proxy.js";
-import { ModelBindingResolver } from "../application/resources/model-binding-resolver.js";
+import { ModelBindingResolver, withVerifiedRoute } from "../application/resources/model-binding-resolver.js";
+import { createEngineeringToolHost } from "../application/conversation/engineering-tool-host.js";
 import { ModelService } from "../application/resources/model-service.js";
 import { CredentialResolver } from "../application/resources/credential-resolver.js";
 import { ResourceService } from "../application/resources/resource-service.js";
@@ -430,14 +431,21 @@ function assembleBackendApp(
   // 管理工具需要反向引用对话服务（任务查询与记忆触发），构造完成后再补上。
   const extensions = new ExtensionHost(config.appRoot, options.extensionTimeouts, autonomy.coplay);
   const engineeringPool = new EngineeringPool(appStore, resourceService, roleAccess);
-  const modelProxy = new PiModelProxy(credentials, tokenUsage, resourceService, appStore,
-    (id, model, status, retryAfter) => {
-      if (status === undefined || status === 401 || status === 402 || status === 403 || status === 429 || status >= 500) {
-        engineeringPool.reportFailure(id, model, status === 429 ? retryAfter : null);
-      }
-    }, options.piModelProxyOptions);
-  const toolProxy = new PiToolProxy(modelProxy, appStore, roleAccess, autonomy, config.appRoot,
+  const engineeringTools = createEngineeringToolHost(appStore, roleAccess, autonomy,
     (roleId, taskId) => conversation.releaseTaskResources(roleId, taskId));
+  const modelProxy = new PiModelProxy({
+    parentOpen: engineeringTools.taskOpen,
+    getResource: engineeringTools.getResource,
+    claimModelCall: (...args) => resourceService.claimModelCall(...args),
+    boundValue: (...args) => credentials.boundValue(...args),
+    recordCall: event => tokenUsage.recordCall(event),
+    verifiedRoute: (route, id, model) => withVerifiedRoute(appStore, credentials, route, id, model),
+  }, (id, model, status, retryAfter) => {
+    if (status === undefined || status === 401 || status === 402 || status === 403 || status === 429 || status >= 500) {
+      engineeringPool.reportFailure(id, model, status === 429 ? retryAfter : null);
+    }
+  }, options.piModelProxyOptions);
+  const toolProxy = new PiToolProxy(modelProxy, engineeringTools, config.appRoot);
   const managedEngineering = new ManagedEngineering(modelProxy, toolProxy, engineeringPool, extensions.work, () => {
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("PI_HTTP_SERVER_UNAVAILABLE");

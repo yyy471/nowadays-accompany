@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { BackendConfig } from "../../bootstrap/config.js";
+import type { BackendConfig } from "../../infra/backend-paths.js";
 import { AppError } from "../../domain/errors.js";
 import { publishFiles } from "./publish-files.js";
 import { ROLE_EXPORT_MODULE_KEYS, type RoleExportModuleKey } from "./role-module-export-catalog.js";

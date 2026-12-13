@@ -3,7 +3,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type Database from "better-sqlite3";
-import { rolePaths } from "../../bootstrap/config.js";
+import { rolePaths } from "../../infra/backend-paths.js";
 import { checkedInstallEntry } from "../../storage/core/installation-lock.js";
 import { AppearanceStore } from "../../storage/media/appearance-store.js";
 import { RoleDialoguePresetStore } from "../../storage/role/role-dialogue-preset-store.js";

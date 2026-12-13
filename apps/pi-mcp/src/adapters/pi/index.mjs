@@ -22,7 +22,8 @@ export async function run(job, runtime) {
   const { prompt, cwd, baseUrl, lease, modelName, apiFlavor, agentDir, allowShell, maxTokens, contextWindow, thinkingLevel } = job;
   let session;
   try {
-    const { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, ModelRuntime } = runtime.sdk;
+    const { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, ModelRuntime } =
+      await import("@earendil-works/pi-coding-agent").catch(() => { throw Error("PI_SDK_UNAVAILABLE"); });
     const settingsManager = SettingsManager.inMemory({ cacheWarming: { mode: "off" }, retry: { enabled: false, provider: { maxRetries: 0 } } });
     const extensionFactories = [pi => {
       pi.on("before_agent_start", event => ({ systemPrompt: [event.systemPrompt,

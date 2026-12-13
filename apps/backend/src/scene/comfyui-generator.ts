@@ -1,5 +1,5 @@
 import { generateCloudImage } from "../model/cloud-media.js";
-import { bindWorkflow } from "./workflow-library.js";
+import { primaryWorkflow, selectWorkflow } from "./workflow-selection.js";
 import { randomInt } from "node:crypto";
 import {
   AppError,
@@ -24,16 +24,8 @@ import type {
   SceneShot,
   ShotTone,
 } from "../domain/scene-image.js";
-import type { SceneImageSettingsRecord } from "../domain/scene-image-settings.js";
+import { sceneImageSettingsSchema, type SceneImageSettingsInput, type SceneImageSettingsRecord } from "../domain/scene-image-settings.js";
 import { ComfyUiClient } from "./comfyui-client.js";
-import {
-  applyWorkflowParams,
-  backgroundBranch,
-  defaultComfyWorkflow,
-  parseComfyWorkflow,
-  referenceWorkflow,
-  type ComfyWorkflow,
-} from "./comfyui-workflow.js";
 
 export interface SceneImageRuntime {
   settings: SceneImageSettingsRecord;
@@ -253,106 +245,45 @@ export interface SceneImageLayerAvailability {
   unavailable: Array<{ layer: SceneImageLayerMode; reason: string }>;
 }
 
-/**
- * 只按已保存配置与实际工作流判定可用图层，规则与
- * `ComfyUiImageGenerator.generate` 保持一致：
- * - 文生图两层都可用；
- * - 图生图的纯背景依赖独立背景分支，未配置时回退 MOSS-Image 内置模板；
- * - 图生图的整幅图依赖带 LoadImage 的图生图工作流与目标服饰参考图。
- * `reason` 为可直接展示的中文说明，不包含路径、地址或凭据。
- */
+/** 生成和图层菜单共同核对实际分支、输入映射和服饰参考图。 */
+function requireLayerWorkflow(settings: SceneImageSettingsInput, layer: SceneImageLayerMode, hasReference: boolean,
+  prompt?: string, seed?: number) {
+  const kind = layer === "background" ? "background" : primaryWorkflow(settings);
+  const selected = selectWorkflow(settings, kind, prompt, seed);
+  if (!selected) {
+    if (!settings.workflows && kind === "background")
+      throw new AppError(422, "SCENE_BACKGROUND_WORKFLOW_REQUIRED", "该模型未配置独立的纯背景输出，请在工作流中增加不读取角色参考图的 SaveImage 分支");
+    if (!settings.workflows && kind === "reference")
+      throw new AppError(422, "SCENE_REFERENCE_WORKFLOW_REQUIRED", "图生图需要导入带 LoadImage 的 ComfyUI API 工作流");
+    const reasons = { background: "尚未绑定背景工作流", reference: "需要参考图工作流和服饰参考图", person: "尚未绑定人物工作流" };
+    throw new AppError(422, "SCENE_WORKFLOW_REQUIRED", reasons[kind]);
+  }
+  if (selected.image && !hasReference)
+    throw new AppError(422, "SCENE_REFERENCE_MISSING", "目标回复的服饰没有可用的图生图参考图");
+  return selected;
+}
+
 export function availableSceneImageLayers(
-  settings: Pick<
-    SceneImageSettingsRecord,
-    "modelType" | "workflow" | "outputNodeId" | "modelPath" | "workflows"
-  >,
+  settings: Pick<SceneImageSettingsRecord, "modelType" | "workflow" | "outputNodeId" | "modelPath" | "workflows"> &
+    Partial<SceneImageSettingsInput>,
   hasReference: boolean,
 ): SceneImageLayerAvailability {
   const layers: SceneImageLayerMode[] = [];
-  const unavailable: Array<{ layer: SceneImageLayerMode; reason: string }> = [];
-
-  if (settings.workflows) {
-    const useReference = settings.modelType === "img2img";
-    if (settings.workflows.background) layers.push("background");
-    else unavailable.push({ layer: "background", reason: "尚未绑定背景工作流" });
-    if (useReference ? settings.workflows.reference && hasReference : settings.workflows.person) layers.push("full_scene");
-    else unavailable.push({ layer: "full_scene", reason: useReference ? "需要参考图工作流和服饰参考图" : "尚未绑定人物工作流" });
-    return { layers, unavailable };
-  }
-  let configured: ComfyWorkflow | undefined;
-  let workflowError: string | undefined;
-  if (settings.workflow !== null) {
+  const unavailable: SceneImageLayerAvailability["unavailable"] = [];
+  // 旧调用方仅传选图字段，缺省的采样参数与保存配置使用相同默认值。
+  const input = { ...sceneImageSettingsSchema.parse({ serviceId: "preview", modelType: settings.modelType }), ...settings };
+  for (const layer of ["background", "full_scene"] as const) {
     try {
-      configured = parseComfyWorkflow(settings.workflow);
+      requireLayerWorkflow(input, layer, hasReference);
+      layers.push(layer);
     } catch (error) {
-      workflowError =
-        error instanceof Error ? error.message : "生图工作流结构不正确";
+      if (!(error instanceof AppError)) throw error;
+      // 绑定错误里可能含本地文件名或映射地址，图层菜单仅展示用途和修正方向。
+      const reason = settings.workflows && error.code === "IMAGE_WORKFLOW_INVALID"
+        ? "该用途的工作流输出或输入映射无效，请检查绑定" : error.message;
+      unavailable.push({ layer, reason });
     }
   }
-  // 工作流本身不可解析时，真实生成会在此之前失败，两层都不可用。
-  if (workflowError !== undefined) {
-    return {
-      layers,
-      unavailable: [
-        { layer: "background", reason: workflowError },
-        { layer: "full_scene", reason: workflowError },
-      ],
-    };
-  }
-  if (settings.modelType === "text2img") {
-    return { layers: ["background", "full_scene"], unavailable };
-  }
-
-  let backgroundSupported = false;
-  let backgroundError: string | undefined;
-  if (configured !== undefined) {
-    try {
-      backgroundSupported =
-        backgroundBranch(configured, settings.outputNodeId) !== undefined;
-    } catch (error) {
-      backgroundError =
-        error instanceof Error ? error.message : "纯背景输出配置无效";
-    }
-  }
-  if (backgroundError !== undefined) {
-    unavailable.push({ layer: "background", reason: backgroundError });
-  } else if (backgroundSupported || /moss/i.test(settings.modelPath)) {
-    layers.push("background");
-  } else {
-    unavailable.push({
-      layer: "background",
-      reason:
-        "该模型未配置独立的纯背景输出，请在工作流中增加不读取角色参考图的 SaveImage 分支",
-    });
-  }
-
-  if (settings.workflow === null) {
-    unavailable.push({
-      layer: "full_scene",
-      reason: "图生图需要导入带 LoadImage 的 ComfyUI API 工作流",
-    });
-  } else if (configured === undefined) {
-    unavailable.push({ layer: "full_scene", reason: "生图工作流不可用" });
-  } else {
-    try {
-      referenceWorkflow(configured, settings.outputNodeId);
-      if (hasReference) {
-        layers.push("full_scene");
-      } else {
-        unavailable.push({
-          layer: "full_scene",
-          reason: "目标回复的服饰没有可用的图生图参考图",
-        });
-      }
-    } catch (error) {
-      unavailable.push({
-        layer: "full_scene",
-        reason:
-          error instanceof Error ? error.message : "图生图工作流缺少服饰参考输入",
-      });
-    }
-  }
-
   return { layers, unavailable };
 }
 
@@ -406,65 +337,13 @@ export class ComfyUiImageGenerator {
         throw error;
       });
     }
-    const img2img = settings.modelType === "img2img";
     const client = new ComfyUiClient({
       baseUrl: service.config.baseUrl, token: runtime.token,
       generationTimeoutMs: service.config.timeoutMs ?? DEFAULT_GENERATION_TIMEOUT_MS,
     });
-    if (settings.workflows) {
-      const kind = layer === "background" ? "background" : img2img ? "reference" : "person";
-      const slot = settings.workflows[kind];
-      if (!slot) throw new AppError(422, "SCENE_WORKFLOW_REQUIRED", "请先绑定该用途的工作流");
-      const bound = bindWorkflow(slot, kind, settings, prompt, settings.seed ?? randomInt(0, 2_147_483_647));
-      if (bound.image) {
-        if (!reference) throw new AppError(422, "SCENE_REFERENCE_MISSING", "当前服饰没有参考图");
-        bound.image.inputs[bound.image.key] = await client.uploadReference(reference.data, reference.mediaType, signal);
-      }
-      const image = await client.run(bound.workflow, { signal, outputNodeId: bound.outputNodeId, ...(onProgress && { onProgress }) });
-      return { data: image.data, mediaType: image.mediaType, width: settings.width, height: settings.height };
-    }
-    if (img2img && layer === "full_scene" && !settings.workflow) {
-      throw new AppError(422, "SCENE_REFERENCE_WORKFLOW_REQUIRED", "图生图需要导入带 LoadImage 的 ComfyUI API 工作流");
-    }
-    if (img2img && layer === "full_scene" && !reference) {
-      throw new AppError(422, "SCENE_REFERENCE_MISSING", "目标回复的服饰没有可用的图生图参考图");
-    }
-    const background = img2img && layer === "background";
-    const configured = settings.workflow && parseComfyWorkflow(settings.workflow);
-    const bg = background && configured ? backgroundBranch(configured, settings.outputNodeId) : undefined;
-    if (background && !bg && !/moss/i.test(settings.modelPath)) {
-      throw new AppError(422, "SCENE_BACKGROUND_WORKFLOW_REQUIRED", "该模型未配置独立的纯背景输出，请在工作流中增加不读取角色参考图的 SaveImage 分支");
-    }
-    const referenceBranch = img2img && !background && configured ? referenceWorkflow(configured, settings.outputNodeId) : undefined;
-    const workflow: ComfyWorkflow = (background ? bg?.workflow : referenceBranch?.workflow ?? configured) ?? defaultComfyWorkflow();
-    const patched = applyWorkflowParams(
-      workflow,
-      {
-        prompt,
-        negativePrompt: settings.negativePrompt,
-        width: settings.width,
-        height: settings.height,
-        steps: settings.steps,
-        cfg: settings.cfg,
-        sampler: settings.sampler,
-        scheduler: settings.scheduler,
-        seed: settings.seed ?? randomInt(0, 2_147_483_647),
-        modelPath: settings.modelPath,
-      },
-      background ? bg?.output ?? null : referenceBranch?.output ?? settings.outputNodeId,
-    );
-
-    if (referenceBranch && reference) {
-      const [imageId, imageNode] = Object.entries(patched.workflow).find(
-        ([, node]) => node.class_type === "LoadImage" && typeof node.inputs.image === "string",
-      )!;
-      imageNode.inputs.image = await client.uploadReference(reference.data, reference.mediaType, signal);
-      for (const node of Object.values(patched.workflow)) {
-        if (node.class_type === "ImageScale" && Array.isArray(node.inputs.image) && node.inputs.image[0] === imageId) {
-          node.inputs.width = settings.width;
-          node.inputs.height = settings.height;
-        }
-      }
+    const patched = requireLayerWorkflow(settings, layer, !!reference, prompt, settings.seed ?? randomInt(0, 2_147_483_647));
+    if (patched.image && reference) {
+      patched.image.inputs[patched.image.key] = await client.uploadReference(reference.data, reference.mediaType, signal);
     }
     const image = await client.run(patched.workflow, {
       signal,

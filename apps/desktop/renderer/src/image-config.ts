@@ -5,6 +5,7 @@
 
 export type { WorkflowSlot, WorkflowKind } from "../../../backend/src/domain/scene-image-settings";
 import type { WorkflowSlot, WorkflowKind } from "../../../backend/src/domain/scene-image-settings";
+import type { ImageServiceProbe } from "../../../backend/src/domain/image-service";
 
 export interface ImageSettingsView {
   workflows?: Partial<Record<WorkflowKind, WorkflowSlot>> | null;
@@ -58,17 +59,7 @@ export interface ImageServiceIssue {
   message: string;
 }
 
-export interface ImageProbe {
-  reachable: boolean;
-  comfyuiVersion: string | null;
-  devices: string[];
-  workflowReady: boolean;
-  missingNodes: string[];
-  issues?: string[];
-  unchecked?: string[];
-  cloud?: boolean;
-  models: string[];
-}
+export type ImageProbe = ImageServiceProbe;
 
 export interface ImageProbeResult {
   probe: ImageProbe;
@@ -137,10 +128,16 @@ export function toImagePayload(form: ImageForm): ImageSettingsView {
     sampler: String(form.sampler ?? "").trim(),
     scheduler: String(form.scheduler ?? "").trim(),
     seed: form.seed,
-    workflow: form.workflow ?? null,
+    workflow: form.workflows ? null : form.workflow ?? null,
     ...(form.workflows !== undefined && { workflows: form.workflows }),
-    outputNodeId: form.outputNodeId ?? null,
+    outputNodeId: form.workflows ? null : form.outputNodeId ?? null,
   };
+}
+
+/** 连接检查与试画使用相同的草稿。尚未选择模型时仍可读取服务候选。 */
+export function toSceneImageProbePayload(form: ImageForm) {
+  const { modelPath, ...draft } = toImagePayload(form);
+  return { ...draft, workflows: draft.workflows ?? null, ...(modelPath && { modelPath }) };
 }
 
 /** 构造草稿生图预览载荷：使用未保存的表单草稿，不修改已保存角色配置。 */
@@ -359,6 +356,19 @@ export function describeImageSummary(view: ImageSettingsViewPayload | null | und
 export function summarizeImageProbe(probe: ImageProbe | null | undefined): string {
   if (probe === null || probe === undefined) return "";
   if (!probe.reachable) return "连不上服务。";
+  if (probe.workflowChecks?.length) {
+    const labels = { person: "人物", background: "背景", reference: "参考图" };
+    return probe.workflowChecks.map(check => {
+      const name = check.name || (check.source === "builtin" ? "内置模板" : check.source === "legacy" ? "旧工作流" : "");
+      const version = check.digest ? " · " + check.digest.slice(0, 8) : "";
+      const output = check.outputNodeId ? " · 输出 " + check.outputNodeId : "";
+      const reason = check.missingNodes.length ? "缺少 " + check.missingNodes.join("、") : check.issues[0];
+      const state = check.status === "ready" ? (check.unchecked.length ? "部分参数需试画" : "检查通过")
+        : check.status === "invalid" ? reason || "需调整" : check.status === "unbound" ? "未绑定"
+          : check.unchecked.length ? "需试画确认" : "未检查";
+      return [labels[check.kind], name + version + output, state].filter(Boolean).join(" ");
+    }).join("。");
+  }
   if (probe.issues?.length) return probe.issues.slice(0, 4).join(" · ");
   if (!probe.workflowReady) {
     const missing = (probe.missingNodes ?? []).join("、");
@@ -385,16 +395,27 @@ export function evaluateImageConnectionTest(
     }
     return { role: "status", text: "云端目录可达，请试画确认型号可用。" };
   }
+  const models = Array.isArray(probe.models) ? probe.models : [];
+  const model = String(targetModel ?? "").trim();
+  if (probe.workflowChecks?.length) {
+    const summary = summarizeImageProbe(probe);
+    // 内置模板直接使用所选模型，目录命中和各用途的检查结果需要分别展示。
+    const checkModel = !hasCustomWorkflow && model.length > 0 && models.length > 0;
+    const missing = checkModel && !models.includes(model);
+    const detail = !checkModel ? "" : missing ? `探测列表中未找到「${model}」。` : `已确认模型「${model}」。`;
+    return { role: probe.workflowReady && !missing ? "status" : "alert", text: detail + summary };
+  }
   if (probe.issues?.length) return { role: "alert", text: "服务可达，工作流需调整。" + probe.issues.slice(0, 4).join(" · ") };
-  if (probe.unchecked?.length && probe.workflowReady) return { role: "status", text: "服务可达，部分参数需试画确认。" };
+  if (probe.unchecked?.length && probe.workflowReady) {
+    const confirmed = model && models.includes(model) ? `已确认模型「${model}」。` : "";
+    return { role: "status", text: confirmed + "服务可达，部分参数需试画确认。" };
+  }
   if (!probe.workflowReady) {
     const missing = (probe.missingNodes ?? []).join("、");
     return { role: "alert", text: `工作流还缺节点：${missing}` };
   }
   const version = probe.comfyuiVersion ? `ComfyUI ${probe.comfyuiVersion}` : "ComfyUI";
-  const models = Array.isArray(probe.models) ? probe.models : [];
   const ms = Math.max(0, Math.round(Number(elapsedMs ?? 0)));
-  const model = String(targetModel ?? "").trim();
   if (model.length > 0 && models.length > 0 && !models.includes(model) && !hasCustomWorkflow) {
     return {
       role: "alert",

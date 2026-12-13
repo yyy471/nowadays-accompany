@@ -28,14 +28,14 @@ export async function runIsolatedRound(
   if (messages.length !== 1 || messages[0]?.content !== round.input || !system.includes(round.system))
     throw new AppError(409, "MATERIAL_CONTEXT_INCOMPLETE", "审稿材料超出模型上下文，请调整模型或分段处理");
   const counted = deps.meter?.consume("model") ?? false;
-  const callId = deps.store.startModelCall({
+  const callId = deps.modelCalls.start({
     executionId: state.executionId, resourceId, modelName, protocol, taskId, callKind: "other",
     purpose: deps.purpose ?? "user_chat", counted, now: deps.now().toISOString(),
   });
   const status = (stage: string) => {
     try {
-      deps.store.appendStreamEvent({
-        executionId: state.executionId, windowId: state.windowId, type: "model_call_status",
+      deps.modelCalls.status({
+        executionId: state.executionId, windowId: state.windowId,
         payload: { stage, modelCallId: callId, modelName, protocol, materialStep: round.kind },
         now: deps.now().toISOString(),
       });
@@ -67,7 +67,7 @@ export async function runIsolatedRound(
     const finishedAt = deps.now().toISOString();
     const outcome = succeeded ? "succeeded" : "failed";
     try {
-      deps.store.finishModelCall({ modelCallId: callId, now: finishedAt, status: outcome,
+      deps.modelCalls.finish({ modelCallId: callId, now: finishedAt, status: outcome,
         errorCode: succeeded ? null : code, usage });
       status("finished");
     } finally {

@@ -66,7 +66,7 @@
 | `PUT /v1/roles/:roleId/scene-image` | **角色守卫**；JSON | 保存角色生图配置。客户端可提交打开草稿时的 `baseOutfitPrompts`，服务端只合并这次编辑的服饰提示词。新配置使用 `workflows` 和输入映射。旧版单图 `img2img` 使用包含单一 `LoadImage` 上游与至多一个纯背景分支的自定义工作流 | `404 IMAGE_SERVICE_NOT_FOUND`、`409 IMAGE_SERVICE_DISABLED`、`409 OUTFIT_PROMPT_CHANGED`、`400 IMAGE_WORKFLOW_INVALID`、`400 SCENE_REFERENCE_WORKFLOW_REQUIRED` |
 | `GET /v1/roles/:roleId/scene-image/references` | 无写锁；— | 列出角色 `role_scene_references` 中全部服饰的 `img2img` 参考图元数据 | — |
 | `GET/PUT/DELETE /v1/roles/:roleId/scene-image/outfits/:outfitId/reference` | `PUT/DELETE` 须**角色守卫**；`PUT` 为 `multipart/form-data`（单文件 `image`） | 读取／上传替换／删除指定服饰的 `img2img` 参考图（校验解码与 `<= 8 MiB` 上限） | `400 SCENE_REFERENCE_REQUIRED`、`404 OUTFIT_NOT_FOUND`、`413 SCENE_REFERENCE_TOO_LARGE`、`404 SCENE_REFERENCE_MISSING` |
-| `POST /v1/roles/:roleId/scene-image/probe` | 无写锁；JSON | `{ serviceId?, serviceDraft?, workflow? }`（`serviceId` 与 `serviceDraft` 互斥） | `409 SCENE_IMAGE_NOT_CONFIGURED`、`400 IMAGE_WORKFLOW_INVALID` |
+| `POST /v1/roles/:roleId/scene-image/probe` | 无写锁，JSON | 可传 `serviceId` 或 `serviceDraft` 之一，以及模型参数、`workflow` 或 `workflows` 和用途 `kind`。不写回草稿 | `409 SCENE_IMAGE_NOT_CONFIGURED`、`400 IMAGE_WORKFLOW_INVALID`、`400 SCENE_WORKFLOW_MODE_CONFLICT` |
 | `POST /v1/roles/:roleId/scene-image/preview` | 无写锁；JSON | `{ previewId?, layer?, prompt?, outfitId?, serviceDraft?, settings?\|平铺草稿 }`（`settings` 兼容完整 `autoGenerateEnabled`/`autoCooldownMinutes` 表单字段）；返回 `dataBase64` 样图（不入历史） | `400 IMAGE_WORKFLOW_INVALID`（含样图超 8 MiB）、`409 SCENE_IMAGE_NOT_CONFIGURED`/`IMAGE_SERVICE_DISABLED`、`400 SCENE_REFERENCE_WORKFLOW_REQUIRED`、`422 SCENE_REFERENCE_MISSING` |
 | `GET/DELETE /v1/roles/:roleId/scene-image/preview/:previewId` | 无配置写锁 | 根据角色和试画 UUID 查询进度或取消本次试画，已结束或不匹配返回空状态 | 原请求取消后返回 `409 IMAGE_PREVIEW_CANCELED` |
 | `POST /v1/roles/:roleId/scene-image/anchor-prompts` | 无写锁；JSON 或 `multipart/form-data`（`payload`+可选图片 `image`） | 调用角色已绑定且启用的 `chat_model` 视觉能力提炼 `base` 或指定 `outfitId` 的锚点提示词，支持传 `previousPrompt` 反复重生成；返回 `{ target, outfitId, prompt, source }` | `400 SCENE_IMAGE_ANCHOR_IMAGE_REQUIRED`/`IMAGE_DECODE_FAILED`/`MULTIPLE_ANCHOR_IMAGES`、`404 OUTFIT_NOT_FOUND`、`409 SCENE_IMAGE_CHAT_MODEL_REQUIRED`/`RESOURCE_MAINTENANCE`、`502 MODEL_REQUEST_FAILED` |
@@ -126,6 +126,8 @@
    - 角色保存前在发起 `guardWrite` 停机前先校验服务选择及重查 `/v1/voice-services`，拦截已删除或全局停用的服务；当角色引擎选回「跟随服务默认」时通过显式 `clearEngine` 清空角色覆盖列（`tts_engine = NULL`），运行时（合成与后台情绪标注 `resolveVoiceRuntime`）实时校验全局服务启用状态并继承最新 `service.config.defaultEngine`。
 
 ### 3.2 生图服务凭据隔离与草稿探测
+
+按 DL-260，角色探测复用[实际工作流选择](../../apps/backend/src/scene/workflow-selection.ts)，默认检查主用途及全部绑定图。可用 `kind` 指定 `person`、`background` 或 `reference`，未参与本轮探测的项不计入总结果。`reachable` 表示服务可连接，`workflowChecks` 分项列出来源、分支摘要、输出、校验状态和缺失节点。参考图尚待实际上传等未查项不作通过处理，仍可试画。从按用途绑定切回单图时显式提交 `workflows: null`。
 
 1. **凭据二选一与跨站点防护**（[image-service.ts](../../apps/backend/src/application/media/image-service.ts#L113-L223) · [imageServiceSiteIdentity](../../apps/backend/src/domain/image-service.ts#L59-L67)）：
    - 直填明文 `secret` 与 `config.credentialRef`（`env:`/`file:`）不能共存（`409 RESOURCE_CREDENTIAL_CONFLICT`）；仅保存环境变量／文件引用时可读写配置页，待真正探测或生图时再通过 `resolveConnection` 解析。

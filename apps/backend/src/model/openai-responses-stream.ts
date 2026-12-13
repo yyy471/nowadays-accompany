@@ -1,10 +1,8 @@
 import { ModelRequestFailedError } from "../domain/errors.js";
-import { mergeModelUsage } from "../domain/token-usage.js";
 import {
   isVisionUnsupportedText,
   type ModelEvent,
   type ModelRequest,
-  type ModelUsage,
 } from "../domain/model.js";
 import { endpoint, serializeModelRequest } from "./protocol-serializers.js";
 import {
@@ -13,9 +11,9 @@ import {
   parseToolArguments,
   RawResponseCollector,
   readSse,
-  readUsage,
 } from "./sse-reader.js";
 import type { StreamTransportContext } from "./stream-transport.js";
+import { ModelStreamUsage } from "./stream-usage.js";
 import { ModelStreamTerminal } from "./stream-terminal.js";
 
 export async function* streamOpenAiResponses(
@@ -41,7 +39,7 @@ export async function* streamOpenAiResponses(
     { callId: string; name: string; arguments: string }
   >();
   const rawResponse = new RawResponseCollector(context.maxRawResponseBytes);
-  let usage: ModelUsage | null = null;
+  const counters = new ModelStreamUsage("openai-responses", context.config.provider);
   const terminal = new ModelStreamTerminal("openai-responses");
   let outputItems: Record<string, unknown>[] | undefined;
   const finishedItems = new Map<number, Record<string, unknown>>();
@@ -60,9 +58,8 @@ export async function* streamOpenAiResponses(
       rawResponse.push(data, Buffer.byteLength(payload.data, "utf8"));
       const type = data.type as string | undefined;
       terminal.observe(data);
+      counters.observe(data);
       const body = isRecord(data.response) ? data.response : null;
-      const parsedUsage = isRecord(body?.usage) ? readUsage(body.usage) : null;
-      if (parsedUsage) usage = mergeModelUsage(usage, parsedUsage);
       if (terminal.failed) {
         throw new ModelRequestFailedError("模型请求失败", {
           reason: "RESPONSE_FAILED",
@@ -146,6 +143,7 @@ export async function* streamOpenAiResponses(
       arguments: parseToolArguments(call.name, call.arguments),
     }));
   } catch (error) {
+    const usage = counters.result();
     if (usage !== null) {
       yield { type: "usage", ...usage };
     }
@@ -159,6 +157,7 @@ export async function* streamOpenAiResponses(
       arguments: call.arguments,
     };
   }
+  const usage = counters.result();
   if (usage) {
     yield { type: "usage", ...usage };
   }

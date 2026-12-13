@@ -57,6 +57,7 @@ test("v2 工程握手，仅公布通用工具，Pi 只读任务按幂等键执�
   assert.match((await start(job, "conflict")).structuredContent.error, /DUPLICATE/);
   const receipt = await terminal.promise;
   assert.equal(receipt.nonce, nonce);
+  assert.equal(receipt.sequence, 1);
   assert.equal(receipt.state, "completed", receipt.summary);
   assert.equal(receipt.verification, "not_run");
   assert.equal(requests.length, 1);
@@ -65,4 +66,10 @@ test("v2 工程握手，仅公布通用工具，Pi 只读任务按幂等键执�
   const result = await client.callTool({ name: "engineering_task_result", arguments: { jobId } });
   assert.equal(result.structuredContent.state, "completed");
   for (const key of [lease, toolLease, nonce]) assert(!JSON.stringify(result).includes(key));
+  const lookup = (action, token) => client.callTool({ name: "engineering_task_" + action, arguments: { jobId },
+    _meta: { nowadays: { nonce: token } } });
+  for (const action of ["status", "cancel"]) {
+    await assert.rejects(lookup(action, randomUUID()), /PI_JOB_NOT_FOUND/);
+    assert.deepEqual((await lookup(action, nonce)).structuredContent, receipt);
+  }
 });

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type Database from "better-sqlite3";
-import type { BackendConfig } from "../../bootstrap/config.js";
+import type { BackendConfig } from "../../infra/backend-paths.js";
 import { resolveCredential } from "../../model/credentials.js";
 import { SecretCipher } from "../../security/secret-cipher.js";
 import { canonicalJson, sha256, TRANSFER_TABLES, type TransferTables } from "./role-transfer-data.js";

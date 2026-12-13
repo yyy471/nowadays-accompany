@@ -606,6 +606,13 @@ async function run() {
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='settings'"), 'back-to-settings');
   assert.equal(await ev("document.querySelector('.config-kind-tabs button[aria-pressed=true]')?.textContent"), '模型', '查看对话模型应回到模型分类');
 
+  // 角色直接唤起的新建页取消后会回到原编辑器，先完成这次返回，再单独打开设置。
+  await until(() => ev("document.querySelector('.config-sheet h3')?.textContent==='添加模型服务'"), 'new model from role');
+  await clickWhen(sheetButton('取消'));
+  await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='role-config' && document.querySelector('.config-sheet h3')?.textContent==='编辑对话'"), 'restore chat editor');
+  await clickWhen(sheetButton('取消'));
+  await until(() => ev("!document.querySelector('.config-sheet')"), 'close chat editor');
+  await openSettings();
   await tab('MCP');
   assert.equal(await ev("document.querySelector('.config-index')?.innerText.includes('内置 Pi 工程助手')"), false);
   await addService('添加 MCP');
@@ -627,7 +634,8 @@ async function run() {
   await until(() => llmA.listCalls === 1, 'm1-list');
   await setModel('fake-chat-a');
   await clickWhen(button('测试连接', sheet + ' .config-grp:has(input[role=combobox])'));
-  await until(() => ev("document.querySelector('.config-sheet')?.innerText.includes('测试通过')"), 'm1-test');
+  await until(() => ev("document.querySelector('.config-sheet')?.innerText.includes('回复完整')"), 'm1-test');
+  assert.equal(llmA.chatCalls.at(-1)?.model, 'fake-chat-a');
   await clickWhen(sheetButton('添加'));
   await waitService('主对话模型');
 
@@ -650,8 +658,12 @@ async function run() {
   await setSelect(field('select'), m2.resourceId);
   await setInput(field('input'), 'fake-engineering');
   // 让下一次分区轮询带回不同摘要，确认纸笺不会丢失用户已填的型号。
-  await request(engineering, { ...jsonReq({ mode: 'round_robin' }), method: 'PUT' });
+  const priorEngineering = await request(engineering);
+  await request(engineering, { ...jsonReq({ mode: 'round_robin', expectedRevision: priorEngineering.revision }), method: 'PUT' });
   await until(() => ev("document.querySelector('.engineering-settings select')?.value==='round_robin'"), '纸笺打开期间同步调度模式');
+  assert.equal(await ev(`${field('input')}.value`), 'fake-engineering');
+  await clickWhen(sheetButton('采用最新名单'));
+  assert.equal((await request(engineering)).members.length, 0, '核对新版本不会自动提交草稿');
   assert.equal(await ev(`${field('input')}.value`), 'fake-engineering');
   await clickWhen(sheetButton('添加'));
   await until(async () => (await request(engineering)).members[0]?.modelName === 'fake-engineering', '工程成员已保存');
@@ -788,6 +800,7 @@ async function run() {
   await setInput(addField(0), '主生图');
   await setInput(addField(1), comfyA.baseUrl);
   await setInput(field('input[type=password]'), 'img-secret-a');
+  await clickWhen(element('.config-sheet .ui-disclosure-trigger'), '展开内置模板型号');
   await clickWhen(sheetButton('读取模型列表'));
   await imageNotice('已读取 2 个模型');
   await untilModelOptions(sheet, 2, 'comfy-a-two-options');
@@ -796,6 +809,8 @@ async function run() {
   await clickWhen(sheetButton('测试连接'));
   await imageNotice('moss-image-base.safetensors');
   await clickWhen(sheetButton('添加'));
+  await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='role-config' && !!document.querySelector('.config-sheet .nd-image-service-row select')?.value"), '回到原生图编辑器');
+  await imageSettings('在设置中管理 →');
   await waitService('主生图');
 
   await addService('添加生图服务');
@@ -1077,11 +1092,9 @@ async function run() {
   await clickWhen(sheetButton('测试连接'));
   await until(() => ev("document.querySelector('.config-sheet')?.innerText.includes('服务未提供引擎列表')"), 'global-tts-probe');
   await clickWhen(sheetButton('添加'));
-  await waitService('主本地语音');
+  await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='role-config' && !!document.querySelector('.config-sheet .nd-voice')"), '回到原语音编辑器');
   const voiceSvc = (await request('/v1/voice-services')).items[0];
-  assert.ok(voiceSvc?.serviceId, '全局语音服务已写入后端');
-  await returnRole();
-  await openVoice();
+  assert.ok(voiceSvc?.serviceId && voiceSvc.name === '主本地语音', '全局语音服务已写入后端');
   await until(() => ev(`${field('select[aria-label="语音服务"]')}?.value===${JSON.stringify(voiceSvc.serviceId)}`), 'role-picked-voice-svc');
   await until(() => ev("document.querySelector('.config-sheet .nd-voice-probe')?.textContent.includes('local-fake-tts')"), 'tts-probe-carried');
 

@@ -128,7 +128,7 @@ function ImageServiceEditor({ service, trigger, occupancy, roleName = id => id, 
   useEffect(() => { if (!fieldInvalid) setShowErrors(false); }, [fieldInvalid]);
   const affected = occupancy?.activeIds ?? [];
   const pauseNames = service && connectionChanged ? affected.map(roleName) : [];
-  const target = (): ImageProbeTarget => service && matchesSaved ? { kind: 'savedService', serviceId: service.serviceId, cacheKey: savedKey } : {
+  const target = (): ImageProbeTarget => service && matchesSaved && !modelChanged ? { kind: 'savedService', serviceId: service.serviceId, cacheKey: savedKey } : {
     kind: 'draft',
     config: {
       ...(service && secretOp.action === 'keep' ? { serviceId: service.serviceId, credentialRef: service.config.credentialRef } : {}),

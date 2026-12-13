@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
-import type { BackendConfig } from "../../bootstrap/config.js";
+import type { BackendConfig } from "../../infra/backend-paths.js";
 import { checkedInstallEntry } from "../../storage/core/installation-lock.js";
 import { BUSINESS_SCHEMA_VERSION, openBusinessDatabase } from "../../storage/core/schema.js";
 import { assertRegularPath } from "./role-transfer-files.js";

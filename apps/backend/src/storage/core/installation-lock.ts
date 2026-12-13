@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
-import type { BackendConfig } from "../../bootstrap/config.js";
+import type { BackendConfig } from "../../infra/backend-paths.js";
 
 export function checkedInstallEntry(target: string, kind: "directory" | "file"): boolean {
   const stat = fs.lstatSync(target, { throwIfNoEntry: false });

@@ -6,6 +6,7 @@ import { toolDispatchPolicy } from "../../src/application/conversation/tool-disp
 import { createAdminTools } from "../../src/application/role/admin-tools.js";
 import { taskPlanSchema, type TaskStep } from "../../src/domain/task-plan.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
+import { turnCheckpoints, turnHost } from "../../src/application/conversation/turn-host.js";
 import { createTaskPlan, getTaskPlan } from "../../src/storage/conversation/task-plans.js";
 import { createFixture, type Fixture } from "../fixtures/conversation-fixture.js";
 
@@ -21,11 +22,11 @@ function withPlan(f: Fixture, steps: TaskStep[], run: (
     createTaskPlan(business.db, taskId, taskPlanSchema.parse({ action: "plan", mode: "planned", steps }));
     const tools = createAdminTools({ ...app.services, builtinRoleId: roleId, now: () => new Date() });
     const runner = new AgentGraphRunner({
-      store: new ConversationStore(business.db, roleId), roleStore: business, tools,
+      ...turnHost(new ConversationStore(business.db, roleId), business), tools,
       resolveModel: () => { throw new Error("MODEL_NOT_EXPECTED"); },
       systemPrompt: () => "", signal: new AbortController().signal, checkRunning: () => {}, emitDelta: () => {},
       ensureTask: () => taskId, now: () => new Date(), purpose: "user_chat", meter: null,
-    }, checkpoint);
+    }, turnCheckpoints(checkpoint));
     let round = 0;
     return run(async (name, args) => {
       const result = await runner.toolsNode({

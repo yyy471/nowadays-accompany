@@ -15,6 +15,11 @@ interface Round {
   acceptance: string[];
 }
 export type EngineeringVerification = "not_run" | "passed" | "failed" | "unknown";
+export type EngineeringCheck = {
+  key: string; state: Exclude<EngineeringVerification, "not_run">; environment: string;
+};
+// 与 pi-mcp 的 draft_test 沙箱协议同步。切换模型或执行器不改变测试环境。
+const testEnvironment = `draft-test-v1/${process.version}/${process.platform}/${process.arch}`;
 export interface EngineeringJob extends Round {
   jobId: string; roleId: string; taskId: string; windowId: string | null; origin: "user" | "autonomous";
   extId: string; title: string; workDir: string; startedAt: string; finishedAt: string | null;
@@ -100,15 +105,75 @@ export class EngineeringJobs {
     return this.db.prepare("SELECT " + projection +
       " FROM engineering_jobs ORDER BY started_at DESC, job_id DESC LIMIT ?").all(limit).map(decode);
   }
+  /** 按冻结内容追溯输入，覆盖同摘要的并行分支；无关的新稿不继承检查项。 */
+  verificationFor(job: EngineeringJob): EngineeringVerification {
+    if (!job.outputDigest || !job.workDir || job.status !== "completed") return "unknown";
+    const rows = this.db.prepare(`WITH RECURSIVE rounds AS (
+        SELECT input_digest, output_digest, verification, checks_json, check_sequence FROM engineering_jobs
+        WHERE role_id=? AND task_id=? AND ext_id=? AND work_dir<>'' AND status='completed' AND output_digest IS NOT NULL
+      ), versions(digest) AS (
+        SELECT ? UNION SELECT r.input_digest FROM rounds r JOIN versions v ON r.output_digest=v.digest
+        WHERE r.input_digest IS NOT NULL
+      )
+      SELECT output_digest AS digest, checks_json AS checks, verification
+      FROM rounds JOIN versions ON output_digest=versions.digest ORDER BY check_sequence`)
+      .all(job.roleId, job.taskId, job.extId, job.outputDigest) as
+      Array<{ digest: string; checks: string | null; verification: EngineeringVerification }>;
+    const items = new Map<string, EngineeringCheck["state"]>();
+    let stale = false, legacyPassed = false, legacyRetest = false;
+    for (const row of rows) {
+      if (row.checks === null) {
+        // 旧库没有逐项证据，不能凭某个新测试推断此前失败的项目已经通过。
+        if (row.verification === "failed" && row.digest === job.outputDigest) return "failed";
+        if (row.verification === "passed") {
+          if (row.digest === job.outputDigest) legacyPassed = true;
+          else legacyRetest = true;
+        } else if (row.verification !== "not_run") stale = true;
+        continue;
+      }
+      for (const check of JSON.parse(row.checks) as EngineeringCheck[]) {
+        // 测试可读取整个草稿。祖先版本只提供检查清单，只有当前版本能更新结果。
+        if (row.digest === job.outputDigest) {
+          items.set(check.key, check.state === "passed" && check.environment !== testEnvironment ? "unknown" : check.state);
+        } else if (!items.has(check.key)) items.set(check.key, "unknown");
+      }
+    }
+    const states = new Set(items.values());
+    if (states.has("failed")) return "failed";
+    if (stale || states.has("unknown")) return "unknown";
+    if (items.size || legacyPassed) return "passed";
+    return legacyRetest ? "unknown" : "not_run";
+  }
   settle(id: string, state: EngineeringTerminal, summary: string, finishedAt: string,
-    evidence: Partial<Pick<EngineeringJob, "outputDigest" | "verification">> = {}) {
+    evidence: Partial<Pick<EngineeringJob, "outputDigest" | "verification">> & { checks?: EngineeringCheck[] } = {}) {
     return this.db.transaction(() => {
-      const changed = this.db.prepare(`UPDATE engineering_jobs SET status=?, summary=?, finished_at=?, output_digest=?, verification=?
+      const raw = evidence.verification ?? (state === "interrupted_unknown" ? "unknown" : "not_run");
+      const checks = evidence.checks ?? [];
+      const states = new Set(checks.map(check => check.state));
+      const aggregate = states.has("failed") ? "failed" : states.has("unknown") ? "unknown" : checks.length ? "passed" : "not_run";
+      const consistent = raw === aggregate && new Set(checks.map(check => check.key)).size === checks.length;
+      // 同毫秒可有多轮结束，独立记录结算顺序；不把继承的结果写成新检查。
+      const changed = this.db.prepare(`UPDATE engineering_jobs SET status=?, summary=?, finished_at=?, output_digest=?, verification=?,
+        checks_json=?, check_sequence=(SELECT COALESCE(MAX(j.check_sequence),0)+1 FROM engineering_jobs j WHERE j.task_id=engineering_jobs.task_id)
         WHERE job_id=? AND status='running'`).run(state, summary.slice(0, 1200), finishedAt, evidence.outputDigest ?? null,
-          evidence.verification ?? (state === "interrupted_unknown" ? "unknown" : "not_run"), id).changes;
-      if (changed) this.db.prepare("INSERT INTO engineering_wakes(wake_id,job_id) VALUES (?,?)").run("pi:" + id, id);
+          consistent || raw === "failed" ? raw : "unknown", consistent ? JSON.stringify(checks) : null, id).changes;
+      if (changed && state === "completed" && evidence.outputDigest) {
+        const verification = this.verificationFor(this.find(id)!);
+        this.db.prepare("UPDATE engineering_jobs SET verification=? WHERE job_id=?").run(verification, id);
+      }
+      // 工程可能早于前台回复结算，active 也要留回执。父任务已结束则只保留工程事实。
+      if (changed) this.db.prepare(`INSERT INTO engineering_wakes(wake_id,job_id)
+        SELECT ?,j.job_id FROM engineering_jobs j JOIN tasks t USING(task_id)
+        WHERE j.job_id=? AND j.role_id=t.role_id AND t.status IN ('active','paused')`).run("pi:" + id, id);
       return changed > 0;
     })();
+  }
+  /** 与父任务终态同事务调用。启动时不传任务号，清理旧版本遗留的待领取项。 */
+  discardTerminalWakes(taskId?: string) {
+    this.db.prepare(`DELETE FROM engineering_wakes WHERE execution_id IS NULL AND job_id IN (
+      SELECT j.job_id FROM engineering_jobs j JOIN tasks t USING(task_id)
+      WHERE t.status IN ('failed','completed') ${taskId === undefined ? "" : "AND j.task_id=?"}
+    )`).run(...(taskId === undefined ? [] : [taskId]));
   }
   hasLocalTask(taskId: string) {
     return !!this.db.prepare("SELECT 1 FROM engineering_jobs WHERE task_id=? AND work_dir<>'' LIMIT 1").get(taskId);
@@ -133,7 +198,8 @@ export class EngineeringJobs {
       AND job_id IN (
         SELECT j.job_id FROM engineering_jobs j JOIN tasks t USING(task_id)
         JOIN executions x ON x.execution_id=@executionId AND x.role_id=j.role_id
-        WHERE j.task_id=@taskId AND t.role_id=j.role_id AND x.window_id IS j.window_id AND x.status='running'
+        WHERE j.task_id=@taskId AND t.role_id=j.role_id AND t.status IN ('active','paused')
+          AND x.window_id IS j.window_id AND x.status='running'
           AND (t.initiator_execution_id IS NULL OR EXISTS (
             SELECT 1 FROM execution_tasks et WHERE et.execution_id=x.execution_id AND et.task_id=t.task_id
             AND et.relation IN ('initiates','continues')))

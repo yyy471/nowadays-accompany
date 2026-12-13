@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import * as sdk from "@earendil-works/pi-coding-agent";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { openBridge } from "../src/bridge/index.mjs";
@@ -24,7 +23,7 @@ async function fixture(t, purpose, extras = {}) {
     bridgeToken: randomUUID(), ...extras };
   const scrub = scrubber(job);
   const recorder = createRecorder(job, scrub);
-  const runtime = { ...await catalog(job, sdk, recorder.observe), scrub };
+  const runtime = { ...await catalog(job, recorder.observe), scrub };
   const bridge = await openBridge(job, runtime);
   const client = new Client({ name: "fixture", version: "1" });
   const transport = new StdioClientTransport({ ...bridge.mcp, env: { NOWADAYS_ENGINEERING_TOOL: job.bridgeToken } });
@@ -62,9 +61,13 @@ test("真实 stdio 桥写入、读回、隔离测试，失败项需按原文件�
   assert.match((await run("draft_test", { file: "a.mjs" })).content[0].text, /Exit code: 1/);
   assert.match((await run("draft_test", { file: "b.mjs" })).content[0].text, /Exit code: 0/);
   assert.equal(recorder.verification, "failed");
+  assert.deepEqual(recorder.checks.map(c => c.state), ["failed", "passed"]);
+  assert.equal(recorder.checks[0].key, createHash("sha256").update("a.mjs").digest("hex"));
+  assert.equal(recorder.checks[0].environment, `draft-test-v1/${process.version}/${process.platform}/${process.arch}`);
   await assert.rejects(fs.access(path.join(job.cwd, "side-effect")), /ENOENT/);
   await run("edit", { path: "a.mjs", edits: [{ oldText: bad, newText: good }] });
-  await run("draft_test", { file: "a.mjs" });
+  await run("draft_test", { file: "./a.mjs" });
+  assert.deepEqual(recorder.checks.map(c => c.state), ["passed", "unknown"]);
   assert.equal(recorder.verification, "unknown");
   await run("draft_test", { file: "b.mjs" });
   assert.equal(recorder.verification, "passed");

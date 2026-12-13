@@ -166,25 +166,16 @@ export function registerImageServiceRoutes(
     "POST",
     "/v1/roles/:roleId/scene-image/probe",
     async ({ request, params }): Promise<RouteResponse> => {
-      const body = parseBody(sceneImageProbeBodySchema, await readJsonBody(request));
+      const { serviceDraft, kind, ...draft } = parseBody(sceneImageProbeBodySchema, await readJsonBody(request, 20 * 1024 * 1024));
       return {
         status: 200,
         body: await services.sceneImageSettings.probe(params.roleId ?? "", {
-          ...(body.serviceId === undefined ? {} : { serviceId: body.serviceId }),
-          ...(body.serviceDraft === undefined
-            ? {}
-            : {
-                serviceDraft: {
-                  ...(body.serviceDraft.serviceId === undefined
-                    ? {}
-                    : { serviceId: body.serviceDraft.serviceId }),
-                  config: body.serviceDraft.config,
-                  ...(body.serviceDraft.secret === undefined
-                    ? {}
-                    : { secret: body.serviceDraft.secret }),
-                },
-              }),
-          ...(body.workflow === undefined ? {} : { workflow: body.workflow }),
+          ...compactDraft(draft), kind,
+          ...(serviceDraft && { serviceDraft: {
+            config: serviceDraft.config,
+            ...(serviceDraft.serviceId !== undefined && { serviceId: serviceDraft.serviceId }),
+            ...(serviceDraft.secret !== undefined && { secret: serviceDraft.secret }),
+          } }),
         }),
       };
     },

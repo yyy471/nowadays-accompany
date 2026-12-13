@@ -6,6 +6,7 @@ import type { ConversationTool } from "../../src/domain/conversation.js";
 import { legacyMcpName, mcpToolName, uniqueToolMap } from "../../src/mcp/tool-catalog.js";
 import { AutonomyStore } from "../../src/storage/conversation/autonomy-store.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
+import { turnCheckpoints, turnHost } from "../../src/application/conversation/turn-host.js";
 import { RoleStorage } from "../../src/storage/core/role-storage.js";
 import { createFixtureWithModel, ScriptedChatModel } from "../fixtures/conversation-fixture.js";
 
@@ -22,6 +23,34 @@ function setup() {
   storage.business.linkExecutionTask({ roleId: fixture.roleId, executionId: execution.executionId, taskId: task.taskId, relation: "initiates" });
   return { fixture, storage, store, autonomy, execution, task, async close() { storage.close(); await fixture.close(); } };
 }
+
+test("宿主仅允许未派发的原步骤续跑，重复结算和恢复不改写原始回执", async t => {
+  const f = setup();
+  t.after(() => f.close());
+  const { roleId, windowId } = f.fixture;
+  const { executionId } = f.execution, { taskId } = f.task;
+  const { toolCalls } = turnHost(f.store, f.storage.business);
+  const step = { executionId, taskId, stepKey: "turn:external", toolName: "offline" };
+  const input = { ...step, roleId, args: {} };
+  const first = toolCalls.begin(input);
+  assert.equal(first.duplicate, false);
+  assert.deepEqual(toolCalls.begin(input), { ...first, duplicate: true });
+  toolCalls.dispatched(roleId, first.toolCallId);
+  assert.equal(toolCalls.begin(input).outcome?.diagnosticCode, "TOOL_OUTCOME_PENDING");
+  const settlement = { roleId, windowId, taskId, executionId, toolName: step.toolName, toolCallId: first.toolCallId,
+    purpose: "autonomous", counted: true, committed: true, outcome: { status: "success", adaptedResult: "原结果" } } as const;
+  assert.ok(toolCalls.settle(settlement, dispatchedAt));
+  assert.equal(toolCalls.settle(settlement, restartedAt), false);
+  const resumed = turnHost(f.store, f.storage.business).toolCalls;
+  assert.equal(resumed.recover(roleId, step)?.outcome?.adaptedResult, "原结果");
+  assert.equal(resumed.begin(input).outcome?.adaptedResult, "原结果");
+  assert.equal(resumed.recover(roleId, { ...step, toolName: "another" }), null);
+  const internal = { ...step, stepKey: "turn:internal", windowId, purpose: "autonomous", now: dispatchedAt } as const;
+  assert.deepEqual(toolCalls.beginInternal(internal, () => true), { counted: true, outcome: null });
+  toolCalls.settleInternal({ ...internal, counted: true, outcome: settlement.outcome });
+  toolCalls.settleInternal({ ...internal, counted: true, outcome: { status: "failed" }, now: restartedAt });
+  assert.equal(resumed.beginInternal(internal, () => assert.fail("不可重复计量")).outcome?.adaptedResult, "原结果");
+});
 
 test("恢复 MCP 检查点时区分同名长前缀、资源换序和改名，旧名有歧义时只取历史回执", async () => {
   const f = setup();
@@ -63,12 +92,12 @@ test("恢复 MCP 检查点时区分同名长前缀、资源换序和改名，旧
     }, dispatchedAt);
     const model = new ScriptedChatModel([[{ type: "text_delta", text: "已核查" }, { type: "completed", stopReason: "stop" }]]);
     const runner = new AgentGraphRunner({
-      store: f.store, roleStore: f.storage.business,
+      ...turnHost(f.store, f.storage.business),
       resolveModel: () => ({ model, resourceId: "sample", modelName: "sample", protocol: "openai-chat" }),
       tools: [two, other, one], systemPrompt: () => "恢复测试", signal: new AbortController().signal,
       checkRunning: () => {}, emitDelta: () => {}, ensureTask: () => taskId,
       now: () => new Date(restartedAt), purpose: "autonomous", meter: null,
-    }, f.storage.checkpoint);
+    }, turnCheckpoints(f.storage.checkpoint));
     const resumed = await runner.run({ executionId, roleId, windowId, taskId, resume: true, messages: [] });
     const calls = resumed.rounds[0]!.toolCalls;
     assert.equal(calls[0]!.result.adaptedResult, "saved");
@@ -98,7 +127,7 @@ for (const mode of ["saved", "unfinished", "threw"] as const) {
         await tool.execute({}, { roleId: f.fixture.roleId, windowId: f.fixture.windowId, executionId: f.execution.executionId, taskId: f.task.taskId, signal: new AbortController().signal });
       }
       const runner = new AgentGraphRunner({
-        store: f.store, roleStore: f.storage.business,
+        ...turnHost(f.store, f.storage.business),
         resolveModel: () => { throw new Error("MODEL_NOT_EXPECTED"); },
         tools: [tool], systemPrompt: () => "恢复测试", signal: new AbortController().signal,
         checkRunning: () => {}, emitDelta: () => {}, ensureTask: () => f.task.taskId,
@@ -107,7 +136,7 @@ for (const mode of ["saved", "unfinished", "threw"] as const) {
           consume: () => f.autonomy.consumePoint({ now: dispatchedAt }).counted,
           reserveTool: () => { throw new Error("EXTERNAL_TOOL_NOT_EXPECTED"); },
         },
-      }, f.storage.checkpoint);
+      }, turnCheckpoints(f.storage.checkpoint));
       const state = {
         executionId: f.execution.executionId, roleId: f.fixture.roleId, windowId: f.fixture.windowId,
         round: 1, messages: [], text: "", pendingCalls: [{ wireCallId: "diary", name: tool.name, arguments: {} }],

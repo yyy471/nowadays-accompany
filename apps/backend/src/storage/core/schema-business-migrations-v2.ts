@@ -203,6 +203,14 @@ const engineeringColumns = {
 const dispatchIndex = "CREATE UNIQUE INDEX IF NOT EXISTS engineering_dispatch ON engineering_jobs(role_id, dispatch_key) WHERE dispatch_key IS NOT NULL;";
 const BUSINESS_V56_SQL = Object.entries(engineeringColumns)
   .map(([name, type]) => `ALTER TABLE engineering_jobs ADD COLUMN ${name} ${type};`).join("\n") + dispatchIndex;
+const checkColumns = {
+  checks_json: "TEXT CHECK(checks_json IS NULL OR json_valid(checks_json))",
+  check_sequence: "INTEGER",
+};
+// 主键按 execution_id 开头，任务验收从 task_id 反查该链的全部执行。
+const taskExecutionsIndex = "CREATE INDEX IF NOT EXISTS idx_execution_tasks_task ON execution_tasks(task_id, execution_id);";
+const BUSINESS_V57_SQL = Object.entries(checkColumns)
+  .map(([name, type]) => `ALTER TABLE engineering_jobs ADD COLUMN ${name} ${type};`).join("\n") + taskExecutionsIndex;
 
 function migrateBusinessV55(db: Database.Database): void {
   // 房间来源由任务的发起执行定位，不伪造私聊窗口。连同引用工程的待领取回执一起迁移。
@@ -987,7 +995,7 @@ export function openBusinessDatabase(
   return openVersionedDatabase(
     dbPath,
     BUSINESS_SCHEMA_VERSION,
-    BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL + BUSINESS_V34_SQL + BUSINESS_V35_SQL + BUSINESS_V36_SQL + BUSINESS_V37_STREAM_SQL + BUSINESS_V38_SQL + BUSINESS_V39_SQL + BUSINESS_V40_SQL + BUSINESS_V41_SQL + BUSINESS_V42_SQL + BUSINESS_V43_SQL + BUSINESS_V44_SQL + BUSINESS_V45_SQL + BUSINESS_V46_SQL + BUSINESS_V47_SQL + BUSINESS_V48_SQL + BUSINESS_V49_SQL + BUSINESS_V50_SQL + BUSINESS_V51_SQL + BUSINESS_V52_SQL + BUSINESS_V53_SQL + BUSINESS_V54_SQL + TASK_PLAN_SCHEMA_SQL + BUSINESS_V56_SQL,
+    BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL + BUSINESS_V34_SQL + BUSINESS_V35_SQL + BUSINESS_V36_SQL + BUSINESS_V37_STREAM_SQL + BUSINESS_V38_SQL + BUSINESS_V39_SQL + BUSINESS_V40_SQL + BUSINESS_V41_SQL + BUSINESS_V42_SQL + BUSINESS_V43_SQL + BUSINESS_V44_SQL + BUSINESS_V45_SQL + BUSINESS_V46_SQL + BUSINESS_V47_SQL + BUSINESS_V48_SQL + BUSINESS_V49_SQL + BUSINESS_V50_SQL + BUSINESS_V51_SQL + BUSINESS_V52_SQL + BUSINESS_V53_SQL + BUSINESS_V54_SQL + TASK_PLAN_SCHEMA_SQL + BUSINESS_V56_SQL + BUSINESS_V57_SQL,
     {
       1: (db) => {
         db.exec(BUSINESS_V2_SQL);
@@ -1086,6 +1094,10 @@ export function openBusinessDatabase(
       55: db => {
         for (const [name, type] of Object.entries(engineeringColumns)) addColumnIfMissing(db, "engineering_jobs", name, type);
         db.exec(dispatchIndex);
+      },
+      56: db => {
+        for (const [name, type] of Object.entries(checkColumns)) addColumnIfMissing(db, "engineering_jobs", name, type);
+        db.exec(taskExecutionsIndex);
       },
     },
     BUSINESS_TABLES,

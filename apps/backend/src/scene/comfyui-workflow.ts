@@ -122,8 +122,18 @@ const MOSS_IMAGE_WORKFLOW: ComfyWorkflow = {
   },
 };
 
-export function defaultComfyWorkflow(): ComfyWorkflow {
-  return cloneWorkflow(MOSS_IMAGE_WORKFLOW);
+function applyModelPath(nodes: [string, ComfyWorkflow[string]][], modelPath: string) {
+  const loader = LOADER_INPUTS.map(([type, key]) => ({
+    node: nodes.find(([, node]) => node.class_type === type),
+    key,
+  })).find(candidate => candidate.node !== undefined);
+  if (loader?.node) setInput(loader.node[1], loader.key, modelPath);
+}
+
+export function defaultComfyWorkflow(modelPath?: string): ComfyWorkflow {
+  const workflow = cloneWorkflow(MOSS_IMAGE_WORKFLOW);
+  if (modelPath) applyModelPath(Object.entries(workflow), modelPath);
+  return workflow;
 }
 
 /** 校验工作流形状：至少一个节点，每个节点有 class_type 与 inputs。 */
@@ -259,13 +269,7 @@ export function applyWorkflowParams(
   const workflow = cloneWorkflow(selected ? outputBranch(source, selected) : source);
   const nodes = Object.entries(workflow);
 
-  const loader = LOADER_INPUTS.map(([type, key]) => ({
-    node: nodes.find(([, node]) => node.class_type === type),
-    key,
-  })).find((candidate) => candidate.node !== undefined);
-  if (loader?.node !== undefined) {
-    setInput(loader.node[1], loader.key, params.modelPath);
-  }
+  applyModelPath(nodes, params.modelPath);
 
   const sampler = nodes.find(
     ([, node]) =>

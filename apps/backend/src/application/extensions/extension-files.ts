@@ -4,11 +4,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AppError } from "../../domain/errors.js";
 
-function component(value: string) {
-  return /^[a-z0-9][a-z0-9._-]*$/i.test(value) && !value.endsWith(".") &&
-    !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(value);
-}
-export const extIdSchema = z.string().regex(/^[a-z][a-z0-9-]{0,23}$/).refine(component);
+import { extIdSchema, validExtensionComponent as component } from "../../domain/extension-identity.js";
+export { extIdSchema } from "../../domain/extension-identity.js";
 const relativeFile = z.string().max(240).refine(s => s.split("/").every(component));
 const sourceFile = relativeFile.refine(s => s.endsWith(".mjs") || s.startsWith("ui/"),
   "文件名须使用原始相对路径，例如 index.mjs 或 ui/index.html，并与清单一致");

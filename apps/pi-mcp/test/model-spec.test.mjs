@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { resolveModelSpec } from "../src/worker.mjs";
+import { resolveModelSpec } from "../src/adapters/pi/index.mjs";
 
 test("未指定模型参数时按协议补齐默认值与关闭思考", () => {
   assert.deepEqual(resolveModelSpec({ modelName: "gpt", apiFlavor: "openai-completions" }), {

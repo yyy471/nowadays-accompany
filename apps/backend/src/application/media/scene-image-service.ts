@@ -38,7 +38,7 @@ import {
   isSceneLedgerEmpty,
   type DialogueMode,
 } from "../../domain/scene-ledger.js";
-import { rolePaths } from "../../bootstrap/config.js";
+import { rolePaths } from "../../infra/backend-paths.js";
 import type { AppStore } from "../../storage/core/app-store.js";
 import { ConversationStore } from "../../storage/conversation/conversation-store.js";
 import { SceneLedgerStore } from "../../storage/conversation/scene-ledger-store.js";

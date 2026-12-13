@@ -289,6 +289,8 @@ export interface AgentReplyStageContext {
   sceneState: WindowSceneState | null;
 }
 
+export type ExecutionNode = "model" | "tools" | "closing" | "done";
+
 export interface AgentExecutionState {
   executionId: string;
   roleId: string;

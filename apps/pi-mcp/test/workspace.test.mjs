@@ -4,8 +4,33 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
-import * as sdk from "@earendil-works/pi-coding-agent";
-import { workspaceTools } from "../src/worker.mjs";
+import { workspaceTools } from "../src/workspace/tools.mjs";
+
+test("草稿分段读取与原文批量编辑保留编码，歧义、重叠、取消不写入", async t => {
+  const temp = await fs.mkdtempDisposable(path.join(os.tmpdir(), "engineering-text-"));
+  t.after(() => temp.remove());
+  const [read, write, edit] = await workspaceTools(temp.path);
+  const file = { path: "@nested/example.txt" };
+  const content = "\uFEFF第一行\r\n第二行\r\n第三行";
+  const written = await write.execute("write", { ...file, content });
+  assert.equal(written.content[0].text, 'Wrote ' + Buffer.byteLength(content) + ' bytes to "nested/example.txt"');
+  const change = (...edits) => edit.execute("change", { ...file, edits });
+  assert.match((await read.execute("page", { ...file, offset: 2, limit: 1 })).content[0].text, /^第二行.*\s+.*offset=3/);
+  await assert.rejects(read.execute("invalid", { ...file, offset: 0 }), /PI_READ_RANGE_INVALID/);
+  await assert.rejects(change({ oldText: "行", newText: "" }), /PI_EDIT_AMBIGUOUS/);
+  await assert.rejects(change({ oldText: "一行", newText: "" }, { oldText: "第一", newText: "" }), /PI_EDIT_OVERLAP/);
+  await assert.rejects(change({ oldText: "第一行", newText: "" }, { oldText: "缺失", newText: "替代" }), /PI_EDIT_NOT_FOUND/);
+  await assert.rejects(write.execute("cancelled", { ...file, content: "" }, AbortSignal.abort()), { name: "AbortError" });
+  assert.equal((await read.execute("unchanged", file)).content[0].text, content);
+  await change({ oldText: "第三行", newText: "第一行" }, { oldText: "第一行\n第二行", newText: "第三行\n第二行" });
+  assert.equal((await read.execute("result", file)).content[0].text, "\uFEFF第三行\r\n第二行\r\n第一行");
+  const absolute = await write.execute("mixed", { path: path.join(temp.path, "nested", "example.txt"), content: "a\nb\r\nc" });
+  assert.equal(absolute.content[0].text, 'Wrote 6 bytes to "nested/example.txt"');
+  await change({ oldText: "c", newText: "d" });
+  assert.equal((await read.execute("mixed-result", file)).content[0].text, "a\nb\r\nd");
+  await write.execute("empty", { ...file, content: "" });
+  assert.equal((await read.execute("read-empty", file)).content[0].text, "");
+});
 
 test("原生 write、edit 只允许当前工程工作区", async () => {
   const temp = await fs.mkdtempDisposable(path.join(os.tmpdir(), "pi-workspace-"));
@@ -18,7 +43,7 @@ test("原生 write、edit 只允许当前工程工作区", async () => {
     await fs.writeFile(path.join(other, "secrets", "master.key"), "fictional-secret");
     await fs.link(path.join(other, "sample.txt"), path.join(root, "hardlink.txt"));
     await fs.symlink(other, path.join(root, "linked"), "junction");
-    const [read, write, edit, draftTest] = await workspaceTools(root, sdk);
+    const [read, write, edit, draftTest] = await workspaceTools(root);
     const change = file => edit.execute("edit", { path: file, edits: [{ oldText: "before", newText: "after" }] });
     const save = file => write.execute("write", { path: file, content: "before" });
     const unicodeFile = path.join(root, "unicode\u00a0space.txt");

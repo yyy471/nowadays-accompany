@@ -441,16 +441,14 @@ export function ImagePanel({
   }, [roleId, outfitRefreshVersion]);
 
   const updateForm = (updater: (previous: ImageForm) => ImageForm) => {
+    imageProbe.clearLog();
     invalidatePreview(false);
     setForm(previous => updater(previous));
   };
 
   const patch = (next: Partial<ImageForm>) => {
     if (next.serviceId !== undefined && next.serviceId !== form.serviceId) {
-      imageProbe.clearLog();
       invalidatePreview(true);
-    } else if (next.workflow !== undefined || next.workflows !== undefined) {
-      imageProbe.clearLog();
     }
     updateForm(previous => ({ ...previous, ...next }));
   };
@@ -753,9 +751,8 @@ export function ImagePanel({
       ? {
           kind: 'role' as const,
           roleId,
-          serviceId: selectedService.serviceId,
           cacheKey: probeCacheKey,
-          workflow: form.workflow,
+          form,
         }
       : null;
 

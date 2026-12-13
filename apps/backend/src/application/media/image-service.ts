@@ -18,6 +18,7 @@ import {
 import { ImageServiceStore } from "../../storage/media/image-service-store.js";
 import type { AppStore } from "../../storage/core/app-store.js";
 import { ComfyUiClient } from "../../scene/comfyui-client.js";
+import type { WorkflowCandidate } from "../../scene/workflow-selection.js";
 import {
   defaultComfyWorkflow,
   validateComfyWorkflow,
@@ -244,7 +245,7 @@ export class ImageServiceService {
   /** 探测已保存的服务：节点清单决定内置工作流能否直接跑。 */
   async probe(serviceId: string): Promise<ImageServiceProbeResult> {
     const connection = this.resolveConnection(serviceId);
-    return this.probeConnection(connection, defaultComfyWorkflow());
+    return this.probeConnection(connection, defaultComfyWorkflow(connection.record.config.modelName));
   }
 
   /** 探测未保存的草稿生图服务连接，不修改已保存服务记录与密钥。 */
@@ -254,7 +255,7 @@ export class ImageServiceService {
     const connection = this.resolveDraftConnection(input);
     const workflow =
       input.workflow === undefined || input.workflow === null
-        ? defaultComfyWorkflow()
+        ? defaultComfyWorkflow(connection.record.config.modelName)
         : validateComfyWorkflow(input.workflow);
     return this.probeConnection(connection, workflow);
   }
@@ -268,7 +269,7 @@ export class ImageServiceService {
 
   async probeConnection(
     connection: { record: ImageServiceRecord; token: string | undefined },
-    workflow: ComfyWorkflow,
+    workflow: ComfyWorkflow | WorkflowCandidate[],
   ): Promise<ImageServiceProbeResult> {
     const started = Date.now();
     if (connection.record.config.protocol === "openai-images") {
@@ -281,7 +282,7 @@ export class ImageServiceService {
       requestTimeoutMs: this.probeTimeoutMs,
       generationTimeoutMs: this.probeTimeoutMs,
     });
-    const probe = await client.probe(workflow);
+    const probe = Array.isArray(workflow) ? await client.probeWorkflows(workflow) : await client.probe(workflow);
     return { probe, elapsedMs: Date.now() - started };
   }
 

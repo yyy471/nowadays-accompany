@@ -87,11 +87,19 @@ async function run() {
       await wait("document.querySelector('.engineering-settings select').value==='round_robin'", '轮询读到外部更新');
       assert.equal(await ev(input + '.value'), 'pending-path');
       assert.equal(await ev(checkbox + '.checked'), true);
+      // 旧草稿不能借轮询自动取得新版本的写入权。第一次确认仅更新基准。
+      const revision = pool.settings().revision;
+      const locationButton = text => `[...${codex}.querySelectorAll("button")].find(button=>button.textContent.includes("${text}"))`;
+      await press(locationButton('确认最新设置'), 'Enter', 13);
+      await wait(`!!${locationButton('保存位置')}`, '已核对新版本，仍需显式保存位置');
+      assert.equal(pool.settings().revision, revision);
+      assert.equal(executor('codex').hasCustomPath, false);
+      assert.equal(await ev(input + '.value'), 'pending-path');
       for (const [theme, preset] of [['白昼来信', 'daylight'], ['晚风电台', 'nightwave']]) {
         await click(`[...document.querySelectorAll('.ui-theme-switcher button')].find(button=>button.textContent.includes('${theme}'))`);
         await wait(`document.documentElement.dataset.uiPreset==='${preset}' && !document.querySelector('html[data-theme-scene]') &&
           !document.documentElement.hasAttribute('data-switching')`, theme);
-        for (const [width, height] of [[1280, 800], [720, 540]]) {
+        for (const [width, height] of [[1440, 840], [1280, 800], [720, 540]]) {
           await cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
           await wait(`innerWidth===${width} && ${checkbox}?.getClientRects().length>0`, theme + width);
           await ev('document.fonts.ready.then(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true)))))');
@@ -99,7 +107,7 @@ async function run() {
             const [pool, executors] = [...document.querySelectorAll('.engineering-column')].map(el => el.getBoundingClientRect());
             return executors.left >= pool.right && Math.abs(pool.top - executors.top) < 1;
           })()`);
-          assert.equal(parallel, width === 1280, '工程池与执行器宽窗并排、窄窗顺排');
+          assert.equal(parallel, width >= 1280, '工程池与执行器宽窗并排、窄窗顺排');
           const overflow = await ev(`[...document.querySelectorAll('.config-leaf-body,.engineering-settings,.engineering-executors,.engineering-executor-options')]
             .filter(node=>node.clientWidth>0).map(node=>node.scrollWidth-node.clientWidth)`);
           assert.ok(overflow.length >= 4 && Math.max(...overflow) <= 1, theme + width + ' 横向溢出 ' + overflow);

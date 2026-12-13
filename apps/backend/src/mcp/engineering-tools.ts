@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { ConversationTool } from "../domain/conversation.js";
-import { extIdSchema } from "../application/extensions/extension-files.js";
+import { extIdSchema } from "../domain/extension-identity.js";
 import { AppError } from "../domain/errors.js";
 
 const request = {

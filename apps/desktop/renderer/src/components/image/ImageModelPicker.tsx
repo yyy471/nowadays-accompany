@@ -6,6 +6,7 @@ import { filterModelNames, visibleProbeNotice, type ProbeNotice } from '../model
 export interface ImageModelPickerProps {
   value: string;
   settings?: boolean;
+  workflowOnly?: boolean;
   testAnnouncedExternally?: boolean;
   onChange: (value: string) => void;
   models: readonly string[];
@@ -30,6 +31,7 @@ export interface ImageModelPickerProps {
 export function ImageModelPicker({
   value,
   settings = false,
+  workflowOnly = false,
   testAnnouncedExternally = false,
   onChange,
   models,
@@ -51,8 +53,8 @@ export function ImageModelPicker({
   );
 
   return (
-    <Field label={label} hint={settings ? undefined : hint} error={error}>
-      <EditableCombobox
+    <Field label={workflowOnly ? '工作流检查' : label} hint={settings || workflowOnly ? undefined : hint} error={error}>
+      {!workflowOnly && <EditableCombobox
         className="nd-model-picker"
         value={value}
         onChange={onChange}
@@ -62,11 +64,11 @@ export function ImageModelPicker({
         options={models}
         maxLength={2000}
         placeholder={placeholder}
-      />
+      />}
       <div className="config-actions">
-        <Button size="sm" disabled={disabled || probeDisabled || listBusy || (settings && testBusy)} onClick={onRefresh}>
+        {!workflowOnly && <Button size="sm" disabled={disabled || probeDisabled || listBusy || (settings && testBusy)} onClick={onRefresh}>
           {listBusy ? '正在读取…' : '读取模型列表'}
-        </Button>
+        </Button>}
         <Button size="sm" busy={testBusy} disabled={disabled || probeDisabled || (settings && listBusy)} onClick={onTest}>
           {testBusy ? '正在测试…' : '测试连接'}
         </Button>

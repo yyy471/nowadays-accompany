@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { readPortableBooks, readPortableCard } from "./role-module-author-reader.js";
-import type { BackendConfig } from "../../bootstrap/config.js";
+import type { BackendConfig } from "../../infra/backend-paths.js";
 import { importDialoguePreset } from "../../domain/dialogue-preset.js";
 import { AppError } from "../../domain/errors.js";
 import {

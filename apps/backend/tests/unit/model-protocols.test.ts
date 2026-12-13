@@ -19,9 +19,11 @@ import type {
   ModelMessage,
   ModelProtocol,
   ModelToolSpec,
+  ModelUsage,
 } from "../../src/domain/model.js";
 import { HttpModelAdapter } from "../../src/model/protocols.js";
 import { PiModelReceipt } from "../../src/mcp/model-receipt.js";
+import { createFixture } from "../fixtures/conversation-fixture.js";
 
 interface MockServer {
   baseUrl: string;
@@ -372,6 +374,123 @@ function textDelta(protocol: ModelProtocol, text: string): string {
     delta: { type: "text_delta", text },
   });
 }
+
+const chatCounters = { prompt_tokens: 100, completion_tokens: 20, prompt_tokens_details: { cached_tokens: 8 },
+  completion_tokens_details: { reasoning_tokens: 4 }, cost: 0.125 };
+const commonCounts = { inputTokens: 100, outputTokens: 20, cachedTokens: 8, reasoningTokens: 4 };
+const usageSamples: Array<{
+  protocol: ModelProtocol; provider?: "openrouter"; frames: object[]; json: object; expected: ModelUsage;
+}> = [
+  {
+    protocol: "openai-chat", provider: "openrouter",
+    frames: [{ choices: [], usage: chatCounters }, { choices: [], usage: { completion_tokens: -1, cost: -2 } }],
+    json: { choices: [{ finish_reason: "stop" }], usage: chatCounters },
+    expected: { ...commonCounts, costUsd: 0.125 },
+  },
+  {
+    protocol: "openai-chat",
+    frames: [{ provider: "openrouter", usage: { prompt_cache_hit_tokens: 8, cost: 0.125 } },
+      { usage: { prompt_tokens: 100, completion_tokens: 20, completion_tokens_details: { reasoning_tokens: 4 } } }],
+    json: { provider: "openrouter", choices: [{ finish_reason: "stop" }], usage: chatCounters },
+    expected: commonCounts,
+  },
+  {
+    protocol: "openai-responses",
+    frames: [{ type: "response.in_progress", response: { usage: { input_tokens: 100, input_tokens_details: { cached_tokens: 8 } } } },
+      { type: "response.in_progress", response: { usage: { output_tokens: 20, output_tokens_details: { reasoning_tokens: 4 }, cost: 99 } } }],
+    json: { status: "completed", usage: { input_tokens: 100, input_tokens_details: { cached_tokens: 8 },
+      output_tokens: 20, output_tokens_details: { reasoning_tokens: 4 }, cost: 99 } },
+    expected: commonCounts,
+  },
+  {
+    protocol: "anthropic-messages",
+    frames: [{ type: "message_start", message: { usage: { input_tokens: 90, cache_read_input_tokens: 8 } } },
+      { type: "message_delta", usage: { cache_creation_input_tokens: 2, output_tokens: 5 } },
+      { type: "message_delta", usage: { output_tokens: 20 } }],
+    json: { stop_reason: "end_turn", usage: { input_tokens: 90, cache_read_input_tokens: 8,
+      cache_creation_input_tokens: 2, output_tokens: 20 } },
+    expected: { inputTokens: 100, outputTokens: 20, cachedTokens: 8, cacheCreationTokens: 2 },
+  },
+  {
+    protocol: "google-gemini",
+    frames: [{ usageMetadata: { cachedContentTokenCount: 110, thoughtsTokenCount: 4 } },
+      { usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 16 } }],
+    json: { candidates: [{ finishReason: "STOP" }], usageMetadata: { promptTokenCount: 100,
+      cachedContentTokenCount: 110, thoughtsTokenCount: 4, candidatesTokenCount: 16 } },
+    expected: { ...commonCounts, cachedTokens: 100, visibleOutputTokens: 16 },
+  },
+];
+
+for (const { protocol, provider, frames, json, expected } of usageSamples) {
+  test(`对话与工程按同一回包计量，保留截断和失败前的累计读数 · ${provider ?? protocol}`, async () => {
+    const nonStream = new PiModelReceipt(protocol, undefined, provider);
+    nonStream.json(JSON.stringify(json));
+    assert.equal(nonStream.completed, true);
+    assert.deepEqual(nonStream.usage, expected);
+    for (const outcome of ["completed", "truncated", "error"]) {
+      const ending = outcome === "completed" ? ENDINGS[protocol] : outcome === "error"
+        ? sse({ type: "error", error: { message: "offline" } }) +
+          sse({ usage: { input_tokens: 999, prompt_tokens: 999 }, usageMetadata: { promptTokenCount: 999 } }) : "";
+      const bytes = Buffer.from(textDelta(protocol, "中文分帧") + frames.map(sse).join("") + ending);
+      const chunks = Array.from({ length: Math.ceil(bytes.length / 7) }, (_, i) => bytes.subarray(i * 7, i * 7 + 7));
+      const server = await startControlledServer((request, response) => {
+        request.resume();
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        for (const chunk of chunks) response.write(chunk);
+        response.end();
+      });
+      try {
+        const adapter = new HttpModelAdapter({ protocol, baseUrl: server.baseUrl, ...(provider && { provider }) }, undefined);
+        const events: ModelEvent[] = [];
+        if (outcome === "completed") await streamAll(adapter, events);
+        else await assert.rejects(streamAll(adapter, events), { code: "MODEL_REQUEST_FAILED" });
+        const receipt = new PiModelReceipt(protocol, undefined, provider);
+        for (const chunk of chunks) receipt.push(chunk);
+        receipt.end();
+        assert.equal(receipt.completed, outcome === "completed");
+        assert.equal(receipt.truncated, outcome === "truncated");
+        assert.deepEqual(receipt.usage, expected);
+        assert.deepEqual(events.filter(event => event.type === "usage"), [{ type: "usage", ...expected }]);
+      } finally { await server.close(); }
+    }
+  });
+}
+
+test("工程代理按实际出站服务识别 OpenRouter 费用，每次请求只记一条用量", async t => {
+  const { app, roleId, close } = createFixture([]);
+  t.after(close);
+  const upstream = await startRawServer(() => ({ body:
+    sse({ provider: "openrouter", choices: [{ delta: {}, finish_reason: "stop" }], usage: chatCounters }) +
+    "data: [DONE]\n\n" }));
+  t.after(() => upstream.close());
+  const port = await listen(app.server, 0, "127.0.0.1");
+  const { modelProxy, tokenUsage, resources } = app.services;
+  const record = t.mock.method(tokenUsage, "recordCall");
+  const taskId = app.roleAccess.withStore(roleId, ({ business }) => business.createTask({ roleId, goal: "核对用量" }).taskId);
+  const config = { protocol: "openai-chat" as const, baseUrl: upstream.baseUrl };
+  for (const openRouter of [true, false]) {
+    const { resourceId } = resources.create({ kind: "model", name: openRouter ? "路由" : "兼容",
+      config: { ...config, ...(openRouter && { provider: "openrouter" }) } });
+    const jobId = openRouter ? "router" : "compatible";
+    // 授权时的旧配置与实际路由相反，回包也自称 OpenRouter。
+    const { lease } = modelProxy.issueJob(roleId, { resourceId, modelName: "mock-model", driver: "sdk",
+      config: { ...config, ...(!openRouter && { provider: "openrouter" as const }) } },
+    false, Date.now() + 30_000, undefined, undefined, { jobId, taskId, executorId: "pi" });
+    const response = await fetch(`http://127.0.0.1:${port}/v1/internal/model-proxy/chat/completions`, {
+      method: "POST", headers: { authorization: "Bearer " + lease, "content-type": "application/json" },
+      body: JSON.stringify({ model: "mock-model", stream: true }),
+    });
+    assert.equal(response.status, 200);
+    await response.text();
+    modelProxy.revoke(lease);
+    const settlement = record.mock.calls.filter(call => call.arguments[0].engineering?.jobId === jobId &&
+      call.arguments[0].status === "succeeded");
+    assert.deepEqual(settlement.map(call => call.arguments[0].usage), [{ ...commonCounts, ...(openRouter && { costUsd: 0.125 }) }]);
+    const rows = app.appStore.db.prepare(`SELECT json_extract(diagnostics_json, '$.fee.amount') AS amount,
+      json_extract(diagnostics_json, '$.fee.estimated') AS estimated FROM token_usage_records WHERE job_id=?`).all(jobId);
+    assert.deepEqual(rows, [{ amount: openRouter ? 0.125 : null, estimated: openRouter ? 0 : null }]);
+  }
+});
 
 function twoToolCalls(protocol: ModelProtocol): string {
   if (protocol === "openai-chat") {

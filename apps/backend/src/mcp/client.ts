@@ -36,11 +36,18 @@ export type PiReceipt = z.infer<typeof piTerminal>["params"];
 const engineeringTerminal = z.object({
   method: z.literal("notifications/nowadays/engineering-terminal"),
   params: piTerminal.shape.params.extend({
+    sequence: z.literal(1).optional(),
     nonce: z.uuid(), verification: z.enum(["not_run", "passed", "failed", "unknown"]).optional(),
+    checks: z.array(z.object({ key: z.string().regex(/^[a-f0-9]{64}$/), state: z.enum(["passed", "failed", "unknown"]),
+      environment: z.string().min(1).max(128) })).max(256).optional(),
     sessionId: z.uuid().optional(),
   }),
 });
 export type EngineeringReceipt = z.infer<typeof engineeringTerminal>["params"];
+export const engineeringSnapshot = z.union([
+  z.object({ jobId: z.uuid(), nonce: z.uuid(), sequence: z.literal(0), state: z.literal("running") }),
+  engineeringTerminal.shape.params.extend({ sequence: z.literal(1) }),
+]);
 
 export class McpToolClient {
   private closed = false;

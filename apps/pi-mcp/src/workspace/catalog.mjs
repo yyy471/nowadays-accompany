@@ -5,7 +5,7 @@ import { workspaceTools } from "./tools.mjs";
 import { sharedToolCatalog } from "../extensions/shared-tools.mjs";
 
 // 测试只能修改一次性副本。拒绝链接、特殊文件和过大的输入，避免复制时离开工程根。
-async function isolatedTest(job, sdk, params) {
+async function isolatedTest(job, params) {
   const copy = await fs.mkdtemp(path.join(job.agentDir, "test-"));
   try {
     let bytes = 0, count = 0;
@@ -15,7 +15,7 @@ async function isolatedTest(job, sdk, params) {
       if (++count > 10000 || (bytes += stat.size) > 128 * 1024 * 1024) throw Error("ENGINEERING_DRAFT_LIMIT");
       return true;
     } });
-    const tools = await workspaceTools(copy, sdk);
+    const tools = await workspaceTools(copy);
     return await tools.find(t => t.name === "draft_test").execute(...params);
   } finally { await fs.rm(copy, { force: true, recursive: true, maxRetries: 3 }); }
 }
@@ -57,10 +57,10 @@ function guard(tools, observe) {
   return { tools, drain: () => queue };
 }
 
-export async function catalog(job, sdk, observe = () => {}) {
-  const tools = await workspaceTools(job.cwd, sdk);
+export async function catalog(job, observe = () => {}) {
+  const tools = await workspaceTools(job.cwd);
   if (job.purpose === "review") return { ...guard([tools[0]], observe), instructions: "" };
-  tools.find(t => t.name === "draft_test").execute = (...params) => isolatedTest(job, sdk, params);
+  tools.find(t => t.name === "draft_test").execute = (...params) => isolatedTest(job, params);
   const { tools: shared, instructions } = await sharedToolCatalog(job);
   for (const tool of shared) {
     if (tools.some(t => t.name === tool.name) || /^(?:pi_task_|engineering_task_|app_|admin_|ext_|extension_|desktop_|bash$|powershell$)/i.test(tool.name))

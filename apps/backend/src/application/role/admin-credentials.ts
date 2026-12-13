@@ -49,5 +49,5 @@ export function publicUrl(value: string | null) {
 /** 探测失败时厂商可能把请求头、代理或启动参数原样写回，管理工具仅转交操作类型和本机错误码。 */
 export function diagnosticOnly(name: string, action: unknown) {
   return name === "app_model_test" || name === "app_settings" &&
-    ["model_list", "mcp_probe", "voice_probe", "image_probe"].includes(String(action));
+    ["model_list", "mcp_probe", "voice_probe", "image_probe", "image_workflows"].includes(String(action));
 }

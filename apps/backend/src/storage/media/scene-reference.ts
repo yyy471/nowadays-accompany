@@ -5,7 +5,7 @@ import { AppError } from "../../domain/errors.js";
 import type { InspectedImage, UploadedImage } from "../../domain/appearance.js";
 import type { RoleStorage } from "../core/role-storage.js";
 import { AppearanceStore } from "./appearance-store.js";
-import { detectImageFormat } from "../../application/media/image-inspect.js";
+import { detectImageFormat } from "../../infra/media-formats.js";
 
 export const MAX_SCENE_REFERENCE_BYTES = 8 * 1024 * 1024;
 export interface SceneReference {

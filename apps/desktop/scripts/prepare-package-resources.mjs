@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { buildPicker } from '../electron/import-picker.cjs';
+import { assertBundledAdapters } from '../../pi-mcp/src/registry.mjs';
 import { backendDir, desktopDir, localNode24Exe, repoRoot } from '../../../scripts/repo-paths.mjs';
 
 const hash = '1c331340fa6cac5e4294725959070a143fa0507195a78ad77eed7943f719aac9';
@@ -33,8 +34,11 @@ const npmEnv = { ...process.env, PATH: `${runtimeDir}${path.delimiter}${process.
 if (existsSync(path.join(backendDir, 'node_modules'))) {
   run(localNode24Exe, [npm, 'run', 'build'], backendDir, npmEnv);
 } else {
-  const buildDir = await mkdtemp(path.join(runtimeDir, 'package-compiler-'));
+  const buildRoot = await mkdtemp(path.join(runtimeDir, 'package-compiler-'));
+  const buildDir = path.join(buildRoot, 'backend');
   try {
+    await mkdir(path.join(buildRoot, 'pi-mcp', 'src'), { recursive: true });
+    await cp(path.join(piDir, 'src', 'registry.mjs'), path.join(buildRoot, 'pi-mcp', 'src', 'registry.mjs'));
     for (const item of ['src', 'assets/skills', 'scripts/build.mjs', 'scripts/build-skill.mjs', 'package.json', 'package-lock.json', 'tsconfig.json', 'tsconfig.build.json']) {
       await mkdir(path.dirname(path.join(buildDir, item)), { recursive: true });
       await cp(path.join(backendDir, item), path.join(buildDir, item), { recursive: true });
@@ -43,7 +47,7 @@ if (existsSync(path.join(backendDir, 'node_modules'))) {
     run(localNode24Exe, [npm, 'run', 'build'], buildDir, npmEnv);
     await rm(path.join(backendDir, 'dist'), { recursive: true, force: true });
     await cp(path.join(buildDir, 'dist'), path.join(backendDir, 'dist'), { recursive: true });
-  } finally { await rm(buildDir, { recursive: true, force: true }); }
+  } finally { await rm(buildRoot, { recursive: true, force: true }); }
 }
 await rm(stage, { recursive: true, force: true });
 await mkdir(path.join(stage, 'node-runtime'), { recursive: true });
@@ -61,6 +65,7 @@ for (const [name, source, content] of [['backend', backendDir, 'dist'], ['pi-mcp
     run(localNode24Exe, [npm, 'prune', '--omit=dev', '--offline'], target, npmEnv);
   } else run(localNode24Exe, [npm, 'ci', '--omit=dev'], target, npmEnv);
 }
+assertBundledAdapters(path.join(stage, 'pi-mcp', 'src', 'adapters'));
 const backendModules = path.join(stage, 'backend', 'node_modules');
 for (const name of ['tsx', 'typescript']) if (existsSync(path.join(backendModules, name))) throw new Error(`Unexpected development dependency: ${name}`);
 const typesDir = path.join(backendModules, '@types');

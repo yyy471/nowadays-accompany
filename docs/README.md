@@ -7,6 +7,7 @@
 
 | 入口分类 | 关心的问题 | 先看哪里 | 说明 |
 | --- | --- | --- | --- |
+| **后端开发** | 新能力写在哪一层，如何保护原任务、回执和存储 | [后端开发规范](./specs/backend-development.md) | 开发、复核和回归入口 |
 | **用户与 Agent 手册** | 换设备如何迁移、怎样制作仅设定角色包 | [手册目录](./handbook/README.md) · [角色导入与导出](./handbook/role-import-export.md) · [角色设定材料制作](./handbook/role-materials.md) | 标准目录、实际操作和可运行样包 |
 | **开发接入** | 如何登记导出模块、预览目录与确认写出 | [角色文件接入说明](./specs/role-materials.md) | 桌面及后端 |
 | **工具与技能** | 如何导入本地 MCP、测试连接和选择技能包 | [MCP 与 Skill 导入](./specs/role-config-and-activity.md#本地-mcp-与-skill-导入) | 全局添加后按角色启用 |

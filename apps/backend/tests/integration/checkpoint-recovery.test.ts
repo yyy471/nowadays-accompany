@@ -10,6 +10,7 @@ import type { ConversationTool } from "../../src/domain/conversation.js";
 import type { ModelEvent } from "../../src/domain/model.js";
 import { AutonomyStore } from "../../src/storage/conversation/autonomy-store.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
+import { turnCheckpoints, turnHost } from "../../src/application/conversation/turn-host.js";
 import { RoleStorage } from "../../src/storage/core/role-storage.js";
 import {
   ScriptedChatModel,
@@ -129,8 +130,7 @@ async function runGraphToFinalCheckpoint(
   try {
     const runner = new AgentGraphRunner(
       {
-        store,
-        roleStore: storage.business,
+        ...turnHost(store, storage.business),
         resolveModel: () => ({
           model,
           resourceId: seeded.resourceId,
@@ -158,7 +158,7 @@ async function runGraphToFinalCheckpoint(
         purpose: "autonomous",
         meter: null,
       },
-      storage.checkpoint,
+      turnCheckpoints(storage.checkpoint),
     );
     await runner.run({
       executionId: seeded.executionId,

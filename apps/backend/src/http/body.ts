@@ -1,7 +1,6 @@
 import type { IncomingMessage } from "node:http";
-import { HttpError } from "./errors.js";
+import { HttpError, readJsonBody as readJson, readRequestBytes } from "../infra/http-input.js";
 
-const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_UPLOAD_BODY_BYTES = 128 * 1024 * 1024;
 
 /**
@@ -51,23 +50,13 @@ export async function readMultipartForm(
       "请求必须使用 multipart/form-data",
     );
   }
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of request) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    size += buffer.length;
-    if (size > MAX_UPLOAD_BODY_BYTES) {
-      throw new HttpError(413, "PAYLOAD_TOO_LARGE", "上传内容超过 128 MiB 上限");
-    }
-    chunks.push(buffer);
-  }
-  afterBodyRead(request);
-  if (size === 0) {
+  const body = await readRequestBytes(request, MAX_UPLOAD_BODY_BYTES, "上传内容超过 128 MiB 上限", afterBodyRead);
+  if (body.length === 0) {
     throw new HttpError(400, "EMPTY_BODY", "请求体不能为空");
   }
   let form: FormData;
   try {
-    form = await new Response(Buffer.concat(chunks), {
+    form = await new Response(body, {
       headers: { "content-type": contentType },
     }).formData();
   } catch {
@@ -90,75 +79,10 @@ export async function readMultipartForm(
   return { fields, files };
 }
 
-export async function readJsonBody(
-  request: IncomingMessage,
-  maxBytes = MAX_BODY_BYTES,
-): Promise<unknown> {
-  const contentType = request.headers["content-type"];
-  if (
-    typeof contentType !== "string" ||
-    !contentType.toLowerCase().startsWith("application/json")
-  ) {
-    throw new HttpError(
-      415,
-      "UNSUPPORTED_MEDIA_TYPE",
-      "请求必须使用 application/json",
-    );
-  }
-
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of request) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    size += buffer.length;
-    if (size > maxBytes) {
-      throw new HttpError(413, "PAYLOAD_TOO_LARGE", `请求体超过 ${maxBytes / (1024 * 1024)} MiB 上限`);
-    }
-    chunks.push(buffer);
-  }
-  afterBodyRead(request);
-  if (size === 0) {
-    throw new HttpError(400, "EMPTY_BODY", "请求体不能为空");
-  }
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
-  } catch {
-    throw new HttpError(400, "INVALID_JSON", "请求体不是有效 JSON");
-  }
+export function readJsonBody(request: IncomingMessage, maxBytes?: number): Promise<unknown> {
+  return readJson(request, maxBytes, { afterRead: afterBodyRead });
 }
 
-/** 读取可选 JSON 请求体：无正文时返回 `{}`；携带正文时按严格 JSON 校验。 */
-export async function readOptionalJsonBody(
-  request: IncomingMessage,
-): Promise<unknown> {
-  const contentType = request.headers["content-type"];
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of request) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    size += buffer.length;
-    if (size > MAX_BODY_BYTES) {
-      throw new HttpError(413, "PAYLOAD_TOO_LARGE", "请求体超过 1 MiB 上限");
-    }
-    chunks.push(buffer);
-  }
-  afterBodyRead(request);
-  if (size === 0) {
-    return {};
-  }
-  if (
-    typeof contentType !== "string" ||
-    !contentType.toLowerCase().startsWith("application/json")
-  ) {
-    throw new HttpError(
-      415,
-      "UNSUPPORTED_MEDIA_TYPE",
-      "请求必须使用 application/json",
-    );
-  }
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
-  } catch {
-    throw new HttpError(400, "INVALID_JSON", "请求体不是有效 JSON");
-  }
+export function readOptionalJsonBody(request: IncomingMessage): Promise<unknown> {
+  return readJson(request, undefined, { optional: true, afterRead: afterBodyRead });
 }

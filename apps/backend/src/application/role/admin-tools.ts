@@ -1,6 +1,7 @@
 import { AppError } from "../../domain/errors.js";
 import { updateResourceConnection } from "../resources/update-resource-connection.js";
 import { diagnosticOnly, needsCredentialEntry, publicConnection } from "./admin-credentials.js";
+import { imageBindings, patchSceneImage, publicSceneImage } from "./admin-image-settings.js";
 import type { ExtensionHost } from "../extensions/extension-host.js";
 import { upsertSchema } from "../extensions/extension-files.js";
 import { putWorldbooksSchema } from "../../domain/worldbook.js";
@@ -376,11 +377,7 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
                 "过场图设置服务尚未就绪",
               );
             }
-            const view = sceneImage.get(roleId);
-            return {
-              ...view, serviceId: view.settings?.serviceId ?? null, modelPath: view.settings?.modelPath ?? null,
-              autoGenerateEnabled: view.settings?.autoGenerateEnabled ?? null,
-            };
+            return publicSceneImage(sceneImage.get(roleId));
           }
           default:
             return badArguments(`不支持的查询类型 ${kind}`);
@@ -507,7 +504,7 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
   );
 
   const roleWriteTools: ConversationTool[] = [
-    defineTool("app_settings", "查询和配置网络、工程模型池、预设、模型列表、MCP 探测、Skill 发现与导入、角色语音与生图探测。保存用 config，服务编号为 resourceId。密钥只走设置页。探测核对 ok，模型列表只作回读。",
+    defineTool("app_settings", "查询和配置网络、工程模型池、预设、模型列表、MCP 探测、Skill 发现与导入、角色语音与生图探测。保存用 config，服务编号为 resourceId。密钥只走设置页。探测核对 ok，模型列表只作回读。image_workflows 列目录，config.id 查版本与映射。image_probe 可传 config.kind 指定 person、background 或 reference，默认检查全部绑定。",
       z.toJSONSchema(settingsInput), (args, ctx) => manageSettings(input, args, ctx.signal)),
     defineTool("app_worldbook_patch", "按 bookId、entryId 与修订号局部更新书或条目。add 新增条目，edit 修改条目，book 改书名或开关。", z.toJSONSchema(worldbookPatch),
       args => patchWorldbook(input, args)),
@@ -809,7 +806,7 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
     ),
     defineTool(
       "app_role_scene_image_set",
-      "局部修改过场图设置，省略字段保持原值。首次配置需 serviceId、modelType、modelPath。热生效无需停机。",
+      "局部修改过场图设置，省略字段保持原值。首次配置需 serviceId、modelType。workflows 按用途局部更新，用 image_workflows 返回的 id 和 hash，沿用当前图可省略 id。传 null 解除绑定。热生效无需停机。",
       {
         type: "object",
         properties: {
@@ -833,11 +830,12 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
           scheduler: { type: "string" },
           seed: { type: ["integer", "null"], minimum: 0, maximum: 2_147_483_647 },
           workflow: { type: ["object", "null"] },
+          workflows: z.toJSONSchema(imageBindings),
           outputNodeId: { type: ["string", "null"] },
         },
         required: ["roleId"],
       },
-      async (args) => {
+      async (args, context) => {
         const roleId = stringArg(args, "roleId");
         if (roleId === null) {
           return badArguments("app_role_scene_image_set 需要 roleId");
@@ -853,7 +851,7 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
         }
         const payload = { ...args };
         delete payload.roleId;
-        return sceneImage.patch(roleId, payload);
+        return patchSceneImage(sceneImage, imageServices, roleId, payload, context.signal, context.checkDispatch);
       },
       undefined,
       (args) => {
@@ -1146,7 +1144,7 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
     return {
       ...tool, requiresTask: modifies, countsAsProgress: modifies,
       checkKinds: args => modifies(args) ? ["result"] :
-        diagnosticOnly(tool.name, args.action) && args.action !== "model_list" ? ["probe", "result"] : ["readback", "result"],
+        diagnosticOnly(tool.name, args.action) && !["model_list", "image_workflows"].includes(String(args.action)) ? ["probe", "result"] : ["readback", "result"],
     };
   };
   return [
@@ -1210,10 +1208,16 @@ function defineTool(
               ? String((error as { code?: unknown }).code)
               : "ADMIN_TOOL_FAILED";
         const probe = diagnosticOnly(name, args.action);
-        const message = probe ? "探测失败，请在设置页检查服务、地址、运行环境及凭据" :
+        // 来源工作流的错误可能包含私密目录或原始节点内容，只放行本机固定的操作提示。
+        const imageWrite = name === "app_role_scene_image_set" && ![
+          "CREDENTIALS_VIA_SETTINGS_ONLY", "SCENE_WORKFLOW_MODE_CONFLICT", "IMAGE_WORKFLOW_CHANGED",
+          "IMAGE_SETTINGS_CHANGED", "IMAGE_WORKFLOW_NOT_FOUND", "SCENE_WORKFLOW_REQUIRED",
+        ].includes(code);
+        const message = imageWrite ? "生图设置未保存，请核对工作流版本、用途和映射" :
+          probe ? "探测失败，请在设置页检查服务、地址、运行环境及凭据" :
           error instanceof Error ? error.message : "内部管理操作失败";
         const details =
-          !probe && error instanceof AppError && code !== "RESOURCE_CREDENTIAL_STALE" ? (error.details ?? null) : null;
+          !probe && !imageWrite && error instanceof AppError && code !== "RESOURCE_CREDENTIAL_STALE" ? (error.details ?? null) : null;
         return {
           status: "failed",
           diagnosticCode: code,

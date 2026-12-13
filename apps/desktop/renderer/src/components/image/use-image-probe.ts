@@ -4,6 +4,9 @@ import { api, ApiError } from '../../api';
 import {
   describeImageFailure,
   evaluateImageConnectionTest,
+  summarizeImageProbe,
+  toSceneImageProbePayload,
+  type ImageForm,
   toImageServiceProbePayload,
   type ImageProbeResult,
 } from '../../image-config';
@@ -38,9 +41,8 @@ export type ImageProbeTarget =
   | {
       kind: 'role';
       roleId: string;
-      serviceId: string;
       cacheKey?: string;
-      workflow?: Record<string, unknown> | null;
+      form: ImageForm;
     };
 
 export interface ImageProbeOptions {
@@ -85,10 +87,7 @@ async function fetchImageProbe(target: ImageProbeTarget): Promise<ImageProbeResu
     `/v1/roles/${encodeURIComponent(target.roleId)}/scene-image/probe`,
     {
       method: 'POST',
-      body: {
-        serviceId: target.serviceId,
-        ...(target.workflow ? { workflow: target.workflow } : {}),
-      },
+      body: toSceneImageProbePayload(target.form),
     },
   );
 }
@@ -206,6 +205,9 @@ export function useImageProbe(key: string, options: ImageProbeOptions = {}) {
       if (logSeq === clickLogSeq.current) {
         if (!result.probe.reachable) {
           setNotice({ source: 'list', role: 'alert', text: '读取失败：连不上服务。' });
+        } else if (result.probe.workflowChecks?.length) {
+          setNotice({ source: 'list', role: result.probe.workflowReady ? 'status' : 'alert',
+            text: `已读取 ${next.length} 个模型。` + summarizeImageProbe(result.probe) });
         } else if (!result.probe.workflowReady) {
           const missing = (result.probe.issues ?? result.probe.missingNodes ?? []).join('、');
           setNotice({
@@ -252,7 +254,7 @@ export function useImageProbe(key: string, options: ImageProbeOptions = {}) {
     const trimmedModel = model.trim();
     const hasCustomWorkflow =
       target.kind === 'role'
-        ? Boolean(target.workflow)
+        ? Boolean(target.form.workflows || target.form.workflow)
         : target.kind === 'draft'
           ? Boolean(target.config.workflow)
           : false;

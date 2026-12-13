@@ -194,18 +194,19 @@ export class TaskLifecycle {
     return { decision: { taskId, action: { kind: "finish", status: "completed", endReason: action?.endReason ?? "回复完成" } } };
   }
 
-  apply(decision: Decision, executionId: string, now: string, activityId?: string | null): void {
+  /** 只返回本次实际终结的任务号，调用方在最外层事务提交后再执行收尾。 */
+  apply(decision: Decision, executionId: string, now: string, activityId?: string | null): string | undefined {
     const { action, taskId } = decision;
     if (action.kind === "continue") return;
     const { business } = this.storage;
     const roleId = this.roleId;
-    business.db.transaction(() => {
+    return business.db.transaction(() => {
       if (business.getTask(roleId, taskId).status !== "active") return;
       const autonomy = new AutonomyStore(business.db, roleId);
       if (action.kind === "finish") {
         business.finishTask({ roleId, taskId, status: action.status, endReason: action.endReason });
         autonomy.cancelPendingBudgetResumes(taskId, "TASK_ENDED", now);
-        return;
+        return taskId;
       }
       const waitReason = action.waitReason ?? "AWAITING_USER_INPUT";
       business.pauseTask({ roleId, taskId, endReason: action.reason, waitReason });

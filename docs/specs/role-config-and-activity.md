@@ -292,6 +292,8 @@ Pi 的 `nowadays-mod.mjs` 提供互动计数器的清单、入口和 HTML 示例
 
 ### 3.6 受托管工程 MCP（DL-195）
 
+按 DL-260，父任务进入终态后立即停止新增工程调用。保留已发生的消耗，迟到结果不得唤醒已终结任务。通知丢失时在原连接核查，失联且无确证时记为 `interrupted_unknown`。发布按同一任务和扩展的冻结版本追溯实际检查项。换轮、换执行器或只通过无关检查都不能清除失败。详见[后端开发规范](./backend-development.md)。
+
 后端在启动时以 MCP 命令 `nowadays-pi` 识别内置工程服务，包括老库中改过显示名的同命令资源。首次引入时自动创建全局资源并为唯一主角色席位启用绑定。升级时沿用已有资源 ID、全局开关及席位的关闭或解绑选择。历史同命令项按创建顺序合并，绑定冲突保留停用，原任务续用关系随资源迁移。用户删除该资源后，重启会补回停用的目录项。资源接口通过 `adminSeatOnly` 标记该服务。桌面「工程」分区管理其开关，普通 MCP 目录隐藏该资源。角色绑定、工具发现和实际调用均按持久化主角色席位校验。普通角色可使用主角色已发布的公开扩展。启停与原任务续用沿用 DL-59、DL-71。
 
 开发态从 `apps/pi-mcp` 启动独立 stdio 服务。Windows 桌面包从 `resources/pi-mcp` 加载入口、工程扩展和子包自己的运行依赖，使用 `resources/node-runtime/node.exe`。开发和打包布局均可用 `NOWADAYS_PI_MCP_ROOT` 显式覆盖子包根目录。主角色可见 `engineering_task_start`、`engineering_task_continue`、`engineering_task_status`、`engineering_task_result` 和 `engineering_task_cancel`。由宿主把继续请求解析为新一轮派工。历史 `pi_task_*` 调用在入口翻译，旧启动固定使用 Pi。启动返回工程编号，同一父任务等全部工程结算后合并领取一次回执。宿主在角色业务库登记 job、父任务、原窗口、发起源、扩展、草稿目录、起止时间和终态摘要。主角色可按 jobId 读取已归档的结果。人工暂停或熔断优先于工程等待，期间回执持久化排队，原任务明确恢复后领取。角色迁移携带工程事实和回执，省略源机草稿路径。在途工程归为中断、结果未知，缺少待交付回执的工程等待归为迁移中断。
@@ -326,9 +328,9 @@ CLI 以干净的配置和工作目录启动，通过专用 stdio MCP 桥使用�
 
 | 接口 | 行为 |
 | --- | --- |
-| `GET /v1/engineering/settings` | 读取总开关、`allowShell`、模式、成员顺序、默认执行器、产品清单、授权与就绪情况。 |
+| `GET /v1/engineering/settings` | 读取 `revision`、总开关、`allowShell`、模式、成员顺序、默认执行器、产品清单、授权与就绪情况。 |
 | `POST /v1/engineering/executors/:executorId/probe` | 检测安装版本，不请求模型。 |
-| `PUT /v1/engineering/settings` | 部分更新，包括 `allowShell`、`defaultExecutorId` 和 `executors`。显式开启工程时幂等启用主角色绑定，单独保存池、模式或 Shell 权限保留原有绑定。 |
+| `PUT /v1/engineering/settings` | 带读时版本 `expectedRevision` 部分更新，包括 `allowShell`、`defaultExecutorId` 和 `executors`。版本不匹配返回 409，移除已单独授权成员时须显式同步授权。显式开启工程时幂等启用主角色绑定，单独保存池、模式或 Shell 权限保留原有绑定。 |
 | `GET /v1/engineering/jobs` | 返回当前运行中的工程摘要，含 jobId、roleId、extId、短标题、执行器、用途、状态和 startedAt。 |
 | `GET /v1/engineering/events` | 独立 SSE 连接。连接和重连立即收到 `snapshot`，每次登记或终态提交后推送最新运行列表，无需输入通道的 clientId。 |
 | `POST /v1/engineering/jobs/:jobId/cancel` | 撤销该工程租约并请求工程服务终止对应工作进程。原任务仍可领取取消回执及其他工程结果。 |

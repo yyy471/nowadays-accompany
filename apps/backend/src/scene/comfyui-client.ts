@@ -1,4 +1,5 @@
 import { inspectWorkflow, workflowIssues } from "./workflow-library.js";
+import type { WorkflowCandidate } from "./workflow-selection.js";
 import { randomUUID } from "node:crypto";
 import { outboundFetch } from "../model/outbound-fetch.js";
 import { createHash } from "node:crypto";
@@ -78,6 +79,33 @@ export class ComfyUiClient {
       ...(unchecked.length ? { unchecked } : {}),
       missingNodes,
       models: listModels(nodes),
+    };
+  }
+
+  /** 同一次探测共享节点目录；未选用途保留选图摘要，不冒充已通过。 */
+  async probeWorkflows(candidates: WorkflowCandidate[], signal?: AbortSignal): Promise<ImageServiceProbe> {
+    const stats = await this.systemStats(signal);
+    const nodes = await this.objectInfo(signal);
+    const checked = candidates.filter(item => item.required);
+    for (const { check, workflow } of checked) {
+      if (!workflow) continue;
+      const { issues, unchecked } = workflowIssues(workflow, nodes);
+      if (!check.outputNodeId || nodes[workflow[check.outputNodeId]!.class_type]?.output_node === false) {
+        issues.push("请选择有效的图片输出节点");
+      }
+      check.missingNodes = requiredNodeTypes(workflow).filter(type => !Object.hasOwn(nodes, type));
+      check.issues = issues;
+      check.unchecked = unchecked;
+      check.status = issues.length || check.missingNodes.length ? "invalid" : unchecked.length ? "unchecked" : "ready";
+    }
+    const issues = checked.flatMap(({ check }) => check.issues);
+    const unchecked = checked.flatMap(({ check }) => check.unchecked);
+    return {
+      reachable: true, comfyuiVersion: stats.version, devices: stats.devices, models: listModels(nodes),
+      workflowChecks: candidates.map(item => item.check),
+      workflowReady: checked.length > 0 && checked.every(({ check }) => check.status === "ready"),
+      missingNodes: [...new Set(checked.flatMap(({ check }) => check.missingNodes))],
+      ...(issues.length && { issues }), ...(unchecked.length && { unchecked }),
     };
   }
 

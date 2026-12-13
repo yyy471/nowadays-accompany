@@ -1,6 +1,6 @@
 import { isAdminSeat } from "../../domain/admin-seat.js";
 import fs from "node:fs";
-import { rolePaths } from "../../bootstrap/config.js";
+import { rolePaths } from "../../infra/backend-paths.js";
 import { AppError, BuiltinRoleProtectedError } from "../../domain/errors.js";
 import type { AppStore } from "../../storage/core/app-store.js";
 import type { RoleAccess } from "./role-access.js";

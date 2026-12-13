@@ -8,9 +8,82 @@ import { ExtensionFiles } from "../../src/application/extensions/extension-files
 import { applyRoleTransfer, exportRoleTransfer, preflightRoleTransfer } from "../../src/application/transfer/role-transfer.js";
 import { createBackendApp } from "../../src/bootstrap/app.js";
 import { parseBackendConfig, rolePaths } from "../../src/bootstrap/config.js";
-import { EngineeringJobs } from "../../src/storage/conversation/engineering-jobs.js";
+import { EngineeringJobs, type EngineeringCheck } from "../../src/storage/conversation/engineering-jobs.js";
 import { EngineeringSessions } from "../../src/mcp/engineering-sessions.js";
 import { RoleStorage } from "../../src/storage/core/role-storage.js";
+import { openBusinessDatabase } from "../../src/storage/core/schema.js";
+
+test("发布按冻结内容和真实输入继承检查，跨分支与执行器只能逐项复验", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "engineering-checks-"));
+  const app = createBackendApp(parseBackendConfig(["--app-root", root]), { disableMemoryRuntime: true, disablePresetAssistant: true });
+  t.after(async () => {
+    await app.close();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+  });
+  const { roleId, defaultWindowId: windowId } = app.services.roles.createRole({ displayName: "检查", definition: { text: "测试" } });
+  const { extensions, managedEngineering } = app.services;
+  const extId = "offlineproof", now = new Date().toISOString();
+  const { taskId } = app.roleAccess.withStore(roleId, ({ business }) => business.createTask({ roleId, goal: "验证" }));
+  const environment = `draft-test-v1/${process.version}/${process.platform}/${process.arch}`;
+  const pass = { key: "a".repeat(64), state: "passed", environment } as const;
+  const other = { ...pass, key: "b".repeat(64) };
+  const run = (version: number, checks: EngineeringCheck[], parentJobId?: string, executorId = "pi") =>
+    app.roleAccess.withStore(roleId, ({ business }) => {
+      const jobs = new EngineeringJobs(business.db);
+      const jobId = randomUUID(), inputDigest = parentJobId ? jobs.find(parentJobId)!.outputDigest : null;
+      const workDir = extensions.work.workspace(extId, jobId);
+      fs.writeFileSync(path.join(workDir, "manifest.json"), JSON.stringify({ version: "v1", entry: "entry.mjs", ui: [] }));
+      fs.writeFileSync(path.join(workDir, "entry.mjs"), `export default (_ctx, api) => api.tools.register({
+        name:"label",description:"标签",scope:"all_roles",inputSchema:{type:"object"}}, () => "${version}");`);
+      const outputDigest = extensions.work.freezeJob(extId, jobId);
+      jobs.register({ jobId, parentJobId: parentJobId ?? null, inputDigest, executorId, purpose: parentJobId ? "revise" : "build",
+        roleId, taskId, windowId, extId, workDir, startedAt: now, title: "测试", origin: "user", modelResourceId: null, modelName: null });
+      const verification = checks.some(c => c.state === "failed") ? "failed" : checks.length ? "passed" : "not_run";
+      jobs.settle(jobId, "completed", "结束", now, { checks, outputDigest, verification });
+      return jobs.find(jobId)!;
+    });
+  const candidate = (id: string) => managedEngineering.publishCandidate(roleId, id);
+  const denied = (id: string) => assert.throws(() => candidate(id), { code: "ENGINEERING_NOT_PUBLISHABLE" });
+  const first = run(1, []);
+  assert.equal(first.verification, "not_run");
+  candidate(first.jobId);
+  const failure = run(1, [{ ...pass, state: "failed" }], first.jobId);
+  denied(first.jobId);
+  denied(failure.jobId);
+  const repeat = run(1, [], failure.jobId, "codex");
+  assert.equal(repeat.verification, "failed");
+  denied(repeat.jobId);
+  denied(run(1, [other], first.jobId, "claude").jobId);
+  const changed = run(2, [], first.jobId);
+  assert.equal(changed.verification, "unknown");
+  denied(changed.jobId);
+  denied(run(2, [other]).jobId);
+  denied(run(2, [{ ...pass, environment: "old" }]).jobId);
+  assert.equal(extensions.list().some(e => e.extId === extId), false);
+  const fixed = run(2, [pass], changed.jobId, "codex");
+  assert.equal(fixed.verification, "passed");
+  denied(first.jobId);
+  denied(run(3, [], fixed.jobId).jobId);
+  candidate(run(4, []).jobId);
+  // 模拟 V56 升级后只有汇总结果的历史记录。旧失败不可由任意测试解除。
+  const legacy = (version: number, result: "passed" | "failed") => {
+    const old = run(version, []);
+    app.roleAccess.withStore(roleId, ({ business }) =>
+      business.db.prepare("UPDATE engineering_jobs SET verification=?, checks_json=NULL, check_sequence=NULL WHERE job_id=?")
+        .run(result, old.jobId));
+    return old.jobId;
+  };
+  const failed = legacy(5, "failed");
+  denied(run(5, [other]).jobId);
+  denied(run(6, [other], failed).jobId);
+  const passed = legacy(7, "passed");
+  candidate(passed);
+  denied(run(8, [], passed).jobId);
+  candidate(run(8, [pass], passed).jobId);
+  const target = candidate(fixed.jobId);
+  await extensions.publishWork(target.extId, fixed.jobId, target.outputDigest);
+  assert.equal(extensions.get(extId).status, "enabled");
+});
 
 test("原生续接独占同一授权的会话，跨任务、分支或已丢失目录重新分配", t => {
   const sessions = new EngineeringSessions();
@@ -90,9 +163,21 @@ test("派发键与模型授权限于本机原链，迁移保留轮次和验证�
       return taskId;
     });
   } finally { await app.close(); }
+  const dbPath = rolePaths(source.dataRoot, roleId).businessDatabasePath;
+  const legacy = openBusinessDatabase(dbPath).db;
+  try {
+    legacy.exec(`ALTER TABLE engineering_jobs DROP COLUMN checks_json;
+      ALTER TABLE engineering_jobs DROP COLUMN check_sequence;
+      PRAGMA user_version=56;`);
+  } finally { legacy.close(); }
+  const upgraded = openBusinessDatabase(dbPath).db;
+  try {
+    const jobs = new EngineeringJobs(upgraded);
+    assert.equal(jobs.verificationFor(jobs.find(jobId)!), "failed");
+  } finally { upgraded.close(); }
   const file = path.join(root, "history.json");
   exportRoleTransfer(source, roleId, file);
-  assert.doesNotMatch(fs.readFileSync(file, "utf8"), /private-call|private-check|private-args|binding_json/);
+  assert.doesNotMatch(fs.readFileSync(file, "utf8"), /private-call|private-check|private-args|binding_json|checks_json|check_sequence/);
   const preview = preflightRoleTransfer(target, file);
   applyRoleTransfer(target, file, preview.token);
   const imported = RoleStorage.openExisting(rolePaths(target.dataRoot, roleId));

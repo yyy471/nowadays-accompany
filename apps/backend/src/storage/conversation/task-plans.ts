@@ -38,21 +38,57 @@ function active(db: Database.Database, taskId: string) {
     throw issue("任务已暂停或结束");
 }
 
-/** 回执以业务库为准。前台、后台、重启与 unknown 核查使用同一查询。 */
-function proof(db: Database.Database, a: Attempt): Proof | undefined {
-  const read = a.kind === "external"
-    ? `SELECT c.status, CASE WHEN r.reconciled_by_call_id IS NULL THEN r.adapted_result_json
-         ELSE v.adapted_result_json END result, c.tool_call_id ref
-       FROM tool_calls c LEFT JOIN tool_results r USING(tool_call_id)
-       LEFT JOIN tool_results v ON v.tool_call_id=r.reconciled_by_call_id AND v.status='success'
-       WHERE c.task_id=? AND c.execution_id=? AND c.step_key=?`
-    : `SELECT coalesce(json_extract(payload_json,'$.status'),'running') status,
-       json_quote(json_extract(payload_json,'$.outcome.adaptedResult')) result,
-       json_extract(payload_json,'$.internalStepKey') ref
-       FROM execution_stream_events WHERE json_extract(payload_json,'$.taskId')=? AND execution_id=?
-       AND event_type IN ('tool_started','tool_result_saved') AND json_extract(payload_json,'$.internalStepKey')=?
-       ORDER BY stream_event_id DESC LIMIT 1`;
-  return db.prepare(read).get(a.task_id, a.execution_id, a.receipt_key) as Proof | undefined;
+/** 仅在本次读取中使用。按任务主键前缀分组，不读取历史候选正文。 */
+function latestAttempts(db: Database.Database, taskId: string) {
+  const rows = db.prepare(`WITH newest AS (
+      SELECT step_key, MAX(attempt) AS attempt FROM task_step_attempts WHERE task_id=? GROUP BY step_key
+    )
+    SELECT a.task_id,a.step_key,a.attempt,a.execution_id,a.receipt_key,a.kind,a.digest,a.review_json
+    FROM newest n CROSS JOIN task_step_attempts a
+    WHERE a.task_id=? AND a.step_key=n.step_key AND a.attempt=n.attempt`).all(taskId, taskId) as Attempt[];
+  return new Map(rows.map(row => [row.step_key, row]));
+}
+
+/** 同一回执号可以在不同执行中出现，按执行和回执联合定位。 */
+function proofs(db: Database.Database, taskId: string, attempts: Attempt[]) {
+  const result = new Map<string, Proof>();
+  const internal = attempts.filter(a => a.kind === "internal");
+  if (internal.length) {
+    const executions = [...new Set(internal.map(a => a.execution_id))];
+    const steps = new Map(internal.map(a => [JSON.stringify([a.execution_id, a.receipt_key]), a.step_key]));
+    // 先走执行索引，每个执行只扫描一次。按回执取最新事件后才解出结果正文。
+    const rows = db.prepare(`WITH newest AS (
+        SELECT MAX(stream_event_id) event_id FROM execution_stream_events
+        WHERE execution_id IN (SELECT value FROM json_each(?))
+          AND event_type IN ('tool_started','tool_result_saved') AND json_extract(payload_json,'$.taskId')=?
+          AND json_extract(payload_json,'$.internalStepKey') IN (SELECT value FROM json_each(?))
+        GROUP BY execution_id, json_extract(payload_json,'$.internalStepKey')
+      )
+      SELECT e.execution_id, coalesce(json_extract(e.payload_json,'$.status'),'running') status,
+        json_quote(json_extract(e.payload_json,'$.outcome.adaptedResult')) result,
+        json_extract(e.payload_json,'$.internalStepKey') ref
+      FROM newest n CROSS JOIN execution_stream_events e WHERE e.stream_event_id=n.event_id`)
+      .all(JSON.stringify(executions), taskId, JSON.stringify(internal.map(a => a.receipt_key))) as (Proof & { execution_id: string })[];
+    for (const row of rows) {
+      const key = steps.get(JSON.stringify([row.execution_id, row.ref]));
+      if (key !== undefined) result.set(key, row);
+    }
+  }
+  const external = attempts.filter(a => a.kind === "external");
+  if (external.length) {
+    // 由至多 16 份绑定按 (execution_id, step_key) 唯一索引查找。补录只认原任务的成功核查回执。
+    const refs = external.map(a => [a.step_key, a.execution_id, a.receipt_key]);
+    const rows = db.prepare(`SELECT json_extract(b.value,'$[0]') step_key, c.status, c.tool_call_id ref,
+        CASE WHEN r.reconciled_by_call_id IS NULL THEN r.adapted_result_json ELSE v.adapted_result_json END result
+      FROM json_each(?) b CROSS JOIN tool_calls c
+      LEFT JOIN tool_results r ON r.tool_call_id=c.tool_call_id
+      LEFT JOIN tool_calls checker ON checker.tool_call_id=r.reconciled_by_call_id AND checker.task_id=c.task_id
+      LEFT JOIN tool_results v ON v.tool_call_id=checker.tool_call_id AND v.status='success'
+      WHERE c.task_id=? AND c.execution_id=json_extract(b.value,'$[1]') AND c.step_key=json_extract(b.value,'$[2]')`)
+      .all(JSON.stringify(refs), taskId) as (Proof & { step_key: string })[];
+    for (const row of rows) result.set(row.step_key, row);
+  }
+  return result;
 }
 
 function latest(db: Database.Database, taskId: string, key: string) {
@@ -65,15 +101,13 @@ type StepView = TaskStep & {
   status: string; attempt?: number; digest?: string; review?: TaskReview | null; receipt?: string;
 };
 
-function assess(db: Database.Database, taskId: string, step: TaskStep): StepView {
-  const row = latest(db,taskId,step.key);
+function assess(step: TaskStep, row: Attempt | undefined, saved: Proof | undefined): StepView {
   if (!row) return { ...step, status: "pending" };
   const info = { ...step, attempt: row.attempt, digest: row.digest };
   if (row.kind === "review") {
     const review = row.review_json ? JSON.parse(row.review_json) as TaskReview : null;
     return { ...info, status: review?.decision === "pass" ? "passed" : review?.decision ?? "pending", review };
   }
-  const saved = proof(db,row);
   if (!saved) return { ...info, status: "pending" };
   const status = saved.status !== "success" ? saved.status :
     matchesFields(saved.result == null ? null : JSON.parse(saved.result), step.expected) ? "passed" : "mismatch";
@@ -84,19 +118,22 @@ export function getTaskPlan(db: Database.Database, taskId: string) {
   const row = db.prepare("SELECT plan_json FROM task_plans WHERE task_id=?").get(taskId) as { plan_json: string } | undefined;
   if (!row) return null;
   const plan = JSON.parse(row.plan_json) as TaskPlan;
-  const steps = plan.steps.map(step => assess(db,taskId,step));
+  const attempts = latestAttempts(db,taskId);
+  const receipts = proofs(db, taskId, [...attempts.values()]);
+  const steps = plan.steps.map(step => assess(step, attempts.get(step.key), receipts.get(step.key)));
   const current = steps.find(s => s.status !== "passed") ?? null;
   return { taskId, revision: 1, mode: plan.mode, delivery: plan.delivery, steps, current, verified: current === null };
 }
 
 export function pendingTaskRequirement(db: Database.Database, taskId: string): string | null {
-  const next = getTaskPlan(db,taskId)?.current;
+  const plan = getTaskPlan(db,taskId);
+  const next = plan?.current;
   if (next) return `步骤 ${next.key} 尚未验收（${next.status}），请通过 task_control inspect 核查`;
-  if (requiresReviewedDelivery(db,taskId) && !reviewedDelivery(db,taskId)) return "缺少本次签审的正文，请重新送审";
+  if (plan?.delivery === "text" && !signedCandidate(db,plan)) return "缺少本次签审的正文，请重新送审";
   // 专项复核沿用内部回执。由近及远，只承认同一目标上覆盖原检查范围的后续通过。
   const checked = new Map<string, number>();
   const rows = db.prepare(`SELECT json_extract(e.payload_json,'$.outcome.verification') AS report
-    FROM execution_tasks t JOIN execution_stream_events e USING(execution_id)
+    FROM execution_tasks t CROSS JOIN execution_stream_events e USING(execution_id)
     WHERE t.task_id=? AND e.event_type='tool_result_saved'
       AND json_extract(e.payload_json,'$.taskId')=? AND json_extract(e.payload_json,'$.internalStepKey') IS NOT NULL
       AND json_type(e.payload_json,'$.outcome.verification')='object'
@@ -118,10 +155,14 @@ export function requiresReviewedDelivery(db: Database.Database, taskId: string):
 export function reviewedDelivery(db: Database.Database, taskId: string): string | null {
   if (!requiresReviewedDelivery(db,taskId)) return null;
   const plan = getTaskPlan(db,taskId);
-  const final = plan?.steps.at(-1);
-  if (!plan?.verified || final?.check !== "review") return null;
+  return plan ? signedCandidate(db,plan) : null;
+}
+
+function signedCandidate(db: Database.Database, plan: NonNullable<ReturnType<typeof getTaskPlan>>) {
+  const final = plan.steps.at(-1);
+  if (!plan.verified || final?.check !== "review") return null;
   const row = db.prepare(`SELECT candidate FROM task_step_attempts WHERE task_id=? AND step_key=?
-    AND kind='review' ORDER BY attempt DESC LIMIT 1`).get(taskId,final.key) as { candidate: string | null } | undefined;
+    AND kind='review' AND attempt=?`).get(plan.taskId,final.key,final.attempt) as { candidate: string | null } | undefined;
   return row?.candidate ?? null;
 }
 

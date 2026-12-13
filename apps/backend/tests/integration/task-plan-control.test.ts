@@ -31,6 +31,11 @@ test("计划精修共用一个任务，退修意见可复用，试用与判定�
   let segments = 0;
   const f = createFixtureWithModel(model, {createTurnEngine(deps,checkpoints) {
     segments++;
+    assert.ok(!("store" in deps) && !("roleStore" in deps));
+    assert.deepEqual(Object.keys(checkpoints).sort(), ["loadLatestCheckpoint", "saveCheckpoint"]);
+    for (const port of [deps.modelCalls, deps.taskSteps, deps.toolCalls, checkpoints]) {
+      assert.ok(!("db" in port) && !("close" in port));
+    }
     return new AgentGraphRunner(deps,checkpoints);
   }});
   t.after(() => f.close());

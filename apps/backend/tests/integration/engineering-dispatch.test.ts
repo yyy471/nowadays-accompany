@@ -3,6 +3,7 @@ import http from "node:http";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { listen } from "../../src/bootstrap/app.js";
+import { McpToolClient, type EngineeringReceipt } from "../../src/mcp/client.js";
 import { EngineeringJobs } from "../../src/storage/conversation/engineering-jobs.js";
 import { loadAgentTools } from "../../src/application/conversation/agent-tools.js";
 import { RoleAccess } from "../../src/application/role/role-access.js";
@@ -86,6 +87,95 @@ async function setup() {
   return { app, main, roleId, context, start, terminal, members, a, b, model, chat,
     async close() { a.release.resolve(); b.release.resolve(); await f.close(); await Promise.all([a.close(), b.close(), chat.close()]); } };
 }
+
+test("真实工程丢终态通知后按原连接回读，迟到通知、取消和超时不覆盖完成", { timeout: 60000 }, async t => {
+  const f = await setup();
+  const pi = f.app.services.pi;
+  let notice = deferred<EngineeringReceipt>();
+  let deliver!: (receipt: EngineeringReceipt) => void;
+  let owner!: Promise<McpToolClient>;
+  const connect = McpToolClient.connect.bind(McpToolClient);
+  t.mock.method(McpToolClient, "connect", (...args: Parameters<typeof connect>) => {
+    if (args[1]?.onEngineeringTerminal) {
+      deliver = args[1].onEngineeringTerminal;
+      args[1] = { ...args[1], onEngineeringTerminal: receipt => notice.resolve(receipt) };
+      return owner = connect(...args);
+    }
+    return connect(...args);
+  });
+  const settle = t.mock.method(EngineeringJobs.prototype, "settle");
+  const original = McpToolClient.prototype.callTool;
+  let corrupt = false;
+  const calls = t.mock.method(McpToolClient.prototype, "callTool", async function(this: McpToolClient, ...args: Parameters<typeof original>) {
+    const result = await original.apply(this, args);
+    if (corrupt && args[0] !== "engineering_task_start")
+      return { ...result, structuredContent: { ...result.structuredContent as object, nonce: "bad" } };
+    return result;
+  });
+  try {
+    f.app.services.engineeringPool.update({ members: [f.members[0]!] });
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    const modes = ["status", "cancel", "timeout", "background", "disconnect", "corrupt"];
+    for (const mode of modes) {
+      notice = deferred<EngineeringReceipt>();
+      const ctx = f.context();
+      const started = await f.start(mode, ctx);
+      assert.equal(started.status, "success");
+      const { jobId } = started.adaptedResult as { jobId: string };
+      const receipt = await notice.promise;
+      assert.equal(receipt.jobId, jobId);
+      assert.equal(receipt.state, "completed", receipt.summary);
+      assert.ok(pi.running().some(job => job.jobId === jobId));
+      corrupt = mode === "corrupt";
+      if (mode === "status") {
+        const status = (await pi.tools(f.roleId, ctx.taskId)).find(tool => tool.name === "engineering_task_status")!;
+        const results = await Promise.all([status.execute({ jobId }, ctx), status.execute({ jobId }, ctx)]);
+        for (const result of results) {
+          assert.equal((result.adaptedResult as {state: string}).state, "completed");
+          assert.ok(!JSON.stringify(result).includes(receipt.nonce));
+        }
+        assert.equal(calls.mock.calls.filter(c => c.arguments[0] === "engineering_task_status").length, 1);
+      } else if (mode === "timeout") {
+        await pi["requestStop"](jobId, "timed_out");
+      } else if (mode === "background") {
+        t.mock.timers.tick(29_999);
+        assert.ok(pi.running().some(job => job.jobId === jobId));
+        t.mock.timers.tick(1);
+        assert.equal((await f.terminal(started)).status, "completed");
+      } else if (mode === "disconnect") {
+        await (await owner).close();
+      }
+      const expected = corrupt || mode === "disconnect" ? "interrupted_unknown" : "completed";
+      assert.equal((await pi.cancel(jobId)).structuredContent.state, expected);
+      deliver(receipt);
+      deliver({ ...receipt, state: "failed" });
+      const job = await f.terminal(started);
+      assert.equal(job.status, expected);
+      if (expected === "completed") {
+        assert.equal(job.summary, receipt.summary);
+        assert.ok(job.outputDigest);
+      }
+      assert.equal(settle.mock.calls.filter(c => c.arguments[0] === jobId).length, 1);
+    }
+    assert.equal(f.a.calls.length, modes.length * 2);
+    assert.equal(calls.mock.calls.filter(c => c.arguments[0] === "engineering_task_start").length, modes.length);
+  } finally { await f.close(); }
+});
+
+test("登记后订阅者同步停止父任务，既不派工也不向服务端发送停止或查询", async t => {
+  const f = await setup();
+  try {
+    const pi = f.app.services.pi;
+    f.app.services.engineeringPool.update({ members: f.members });
+    const ctx = f.context();
+    const call = t.mock.method(McpToolClient.prototype, "callTool");
+    const unsubscribe = pi.subscribe(() => pi.cancelTask(f.roleId, ctx.taskId));
+    try { await assert.rejects(f.start("同步取消", ctx), /PI_ROLE_STOPPED/); }
+    finally { unsubscribe(); }
+    assert.equal(call.mock.calls.filter(c => c.arguments[0].startsWith("engineering_task_")).length, 0);
+    assert.equal(pi.recent()[0]?.status, "cancelled");
+  } finally { await f.close(); }
+});
 
 test("空池隐藏工具；429 结束当前工程，下一任务才降级，全冷却仍返回可说明的诊断", async () => {
   const f = await setup();

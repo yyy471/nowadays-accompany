@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { rolePaths } from "../../bootstrap/config.js";
+import { rolePaths } from "../../infra/backend-paths.js";
 import { AppError } from "../../domain/errors.js";
 import type { RoleAccess } from "../role/role-access.js";
 

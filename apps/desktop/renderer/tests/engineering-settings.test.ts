@@ -6,7 +6,7 @@ import { createServer } from 'vite';
 import { after } from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { executorSources, probeMessage } from '../src/components/config/engineering-settings.ts';
+import { executorSources, probeMessage, removeEngineeringMember, type EngineeringExecutor } from '../src/components/config/engineering-settings.ts';
 
 const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' });
 after(() => vite.close());
@@ -15,12 +15,33 @@ const { ShellSetting } = await vite.ssrLoadModule('/src/components/config/ShellS
 const first: MemberSummary = { resourceId: 'a', modelName: 'shared', enabled: true, resourceName: '源 A', state: 'cooldown', retryAfterSeconds: 180 };
 const second: MemberSummary = { ...first, resourceId: 'b', enabled: false, state: 'disabled', retryAfterSeconds: null };
 
+test('移除池成员只同步撤销相关授权，保留同名其他来源与全部兼容成员策略', () => {
+  const executor: EngineeringExecutor = {
+    id: 'pi', displayName: 'Pi', driver: 'sdk', enabled: true, modelProtocols: ['openai-chat'],
+    hasCustomPath: false, installed: true, version: null, readiness: 'ready', compatibleCount: 1, retryAfterSeconds: null,
+    allowedMembers: executorSources([first, second], [first, second]),
+  };
+  const patch = removeEngineeringMember({
+    revision: 7, mode: 'priority', allowShell: false, enabled: true, readiness: 'ready', members: [first, second],
+    executors: [executor, { ...executor, id: 'other', allowedMembers: null }],
+  }, first);
+  assert.deepEqual(patch, {
+    members: [{ resourceId: 'b', modelName: 'shared', enabled: false }],
+    executors: [{ id: 'pi', allowedMembers: [{ resourceId: 'b', modelName: 'shared' }] }],
+  });
+  assert.equal(executor.allowedMembers?.length, 2);
+});
+
 test('执行器授权按服务和型号匹配，只提交池中仍存在的成员', () => {
   assert.deepEqual(executorSources([first, second], [second]), [{ resourceId: 'b', modelName: 'shared' }]);
   assert.deepEqual(executorSources([first], [second]), []);
   assert.deepEqual(executorSources([first, second], []), []);
   assert.match(probeMessage({ installed: true, version: '1.2.3' }), /1\.2\.3/);
   assert.match(probeMessage({ installed: false, version: null, reason: 'ENGINEERING_CLI_VERSION_UNKNOWN' }), /无法读取版本/);
+  assert.match(probeMessage({ installed: false, version: null, reason: 'ENGINEERING_MANIFEST_INVALID' }), /清单无效/);
+  assert.match(probeMessage({ installed: false, version: null, reason: 'ENGINEERING_SDK_NOT_FOUND' }), /缺少执行器依赖/);
+  assert.match(probeMessage({ installed: false, version: null, reason: 'ENGINEERING_ENTRY_MISSING' }), /安装不完整/);
+  assert.match(probeMessage({ installed: false, version: null, reason: 'ENGINEERING_EXECUTABLE_INVALID' }), /指定的程序/);
 });
 
 test('工程执行器控件使用服务清单，新产品、停用与旧设置共存', async () => {

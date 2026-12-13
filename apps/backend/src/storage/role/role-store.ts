@@ -1,4 +1,5 @@
 import { isAdminSeat } from "../../domain/admin-seat.js";
+import { EngineeringJobs } from "../conversation/engineering-jobs.js";
 import { createHash, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import {
@@ -1062,6 +1063,12 @@ export class RoleStore {
     })();
   }
 
+  /** 租约每次派发前只核验原链状态，无需汇总整条任务的用量。 */
+  isTaskOpen(roleId: string, taskId: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM tasks WHERE role_id=? AND task_id=? AND status IN ('active','paused')")
+      .get(roleId, taskId);
+  }
+
   getTask(roleId: string, taskId: string): TaskRecord {
     const row = this.db
       .prepare(
@@ -1195,6 +1202,7 @@ export class RoleStore {
           new Date().toISOString(),
           input.taskId,
         );
+      new EngineeringJobs(this.db).discardTerminalWakes(input.taskId);
       return this.getTask(input.roleId, input.taskId);
     })();
   }

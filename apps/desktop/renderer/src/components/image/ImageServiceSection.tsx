@@ -112,7 +112,8 @@ export function ImageServiceSection({
       <Button size="sm" disabled={busy} onClick={() => onPatch({ workflow: null, outputNodeId: null })}>清除工作流</Button></>}
     </>}
     </>}
-    {(!form.workflows || Object.values(form.workflows).some(slot => slot?.mapping.modelPath)) && <ImageModelPicker
+    <ImageModelPicker
+      workflowOnly={!!form.workflows && !Object.values(form.workflows).some(slot => slot?.mapping.modelPath)}
       label={selectedService?.config.protocol === "openai-images" ? "云端生图型号" : "模型名称或目录"}
       testAnnouncedExternally
       hint={selectedService?.config.protocol === "openai-images" ? "仅发送画面描述与尺寸，不上传参考图。请选择支持的尺寸。" : "仅内置模板、旧版配置或显式映射时使用。"}
@@ -127,6 +128,6 @@ export function ImageServiceSection({
       probeDisabled={probeDisabled}
       disabled={busy}
       error={fieldError('modelPath')}
-    />}
+    />
   </>;
 }

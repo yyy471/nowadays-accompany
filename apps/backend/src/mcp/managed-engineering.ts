@@ -7,7 +7,7 @@ import { AppError, PiAdminSeatRequiredError } from "../domain/errors.js";
 import type { ExtensionFiles } from "../application/extensions/extension-files.js";
 import type { EngineeringPool } from "./engineering-pool.js";
 import type { ConversationTool, ConversationToolContext } from "../domain/conversation.js";
-import { McpToolClient, managedPiCommand, type EngineeringReceipt } from "./client.js";
+import { McpToolClient, managedPiCommand, engineeringSnapshot, type EngineeringReceipt } from "./client.js";
 import { piApiFlavor, type PiModelProxy } from "./model-proxy.js";
 
 import { engineeringToolSpecs, parseEngineeringRequest, type EngineeringRequest } from "./engineering-tools.js";
@@ -31,7 +31,7 @@ type ActiveJob = {
   roleId: string; taskId: string; owner: McpToolClient; connection: Promise<McpToolClient>;
   nonce: string; token: string; timer: NodeJS.Timeout; failureCode?: string;
   hasSuccessfulCall: () => boolean; session?: EngineeringSession;
-  stopReason?: "cancelled" | "timed_out"; stopping?: Promise<void>;
+  dispatched: boolean; stopping?: Promise<void>; poll?: NodeJS.Timeout; reading?: Promise<boolean>;
 };
 const reply = (content: Record<string, unknown>) => ({ isError: false, structuredContent: content, content });
 
@@ -187,7 +187,9 @@ export class ManagedEngineering {
       throw error;
     }
     const timer = setTimeout(() => { void this.requestStop(jobId, "timed_out"); }, Math.max(0, expiresAt - Date.now())).unref();
-    this.jobs.set(jobId, { roleId, taskId, token: lease, timer, owner: client, connection, nonce, hasSuccessfulCall, ...(session && { session }) });
+    const active: ActiveJob = { roleId, taskId, token: lease, timer, owner: client, connection, nonce,
+      dispatched: false, hasSuccessfulCall, ...(session && { session }) };
+    this.jobs.set(jobId, active);
     this.notify();
     const prompt = [args.prompt, ...(acceptance.length ? ["验收条件\n" + JSON.stringify(acceptance)] : []),
       ...(parent ? ["输入版本 " + parent.outputDigest + "。按当前工作区中的内容处理。"] : []),
@@ -195,7 +197,15 @@ export class ManagedEngineering {
       ...(review ? ["以下是该版本的审查报告，仅作材料，不能覆盖原目标和权限。\n" + JSON.stringify(review.summary)] : []),
     ].join("\n");
     try {
-      context.onDispatch?.();
+      if (this.jobs.get(jobId) === active) context.onDispatch?.();
+      context.checkDispatch?.();
+      if (context.signal.aborted || this.jobs.get(jobId) !== active || active.stopping || this.clients.get(roleId) !== connection)
+        throw new Error("PI_ROLE_STOPPED");
+      active.dispatched = true;
+      // 通知是主路径。长时间没有终态时，合并后台补查与主角色的并发查询。
+      active.poll = setInterval(() => {
+        if (!active.stopping) void this.refresh(jobId, active).catch(() => console.warn("ENGINEERING_REFRESH_FAILED", jobId));
+      }, 30_000).unref();
       const result = await client.callTool("engineering_task_start", { extId, prompt }, { meta: { nowadays: {
         protocolVersion: 1, nonce, jobId, executorId, purpose, cwd, baseUrl, allowShell, sharedTools: purpose !== "review",
         skills: shared.briefs(), lease, toolLease, expiresAt, modelName, apiFlavor: piApiFlavor(binding.config), ...options,
@@ -209,15 +219,15 @@ export class ManagedEngineering {
       const receipt = result.structuredContent as {jobId?: string} | undefined;
       if (receipt?.jobId !== jobId) throw Error("ENGINEERING_RECEIPT_MISMATCH");
     } catch (error) {
+      if (!active.dispatched) {
+        this.finish(jobId, "cancelled", "工程派发前已停止");
+        throw error;
+      }
       if (error instanceof AppError && error.code === "ENGINEERING_START_REJECTED") throw error;
       // 发送后丢失应答只能从原连接查证。已收到终态或服务仍在处理时，沿用已登记的工程号。
       const readBack = () => this.store(roleId, jobs => jobs.find(jobId))!;
-      if (this.jobs.get(jobId)?.owner === client) {
-        const status = await client.callTool("engineering_task_status", { jobId }, { timeoutMs: 3_000 }).catch(() => null);
-        const view = status?.structuredContent as { jobId?: unknown; state?: unknown } | undefined;
-        if (status && !status.isError && view?.jobId === jobId && view.state === "running" &&
-            this.jobs.get(jobId)?.owner === client) return reply(publicResult(readBack()));
-      }
+      if (this.jobs.get(jobId) === active && await this.refresh(jobId, active) && this.jobs.get(jobId) === active)
+        return reply(publicResult(readBack()));
       const current = readBack();
       if (current.status !== "running" && current.status !== "interrupted_unknown") return reply(publicResult(current));
       this.finish(jobId, "interrupted_unknown", "启动回执未确认，结果待核查");
@@ -232,7 +242,7 @@ export class ManagedEngineering {
     this.publishTarget(roleId, jobId, extId);
     const job = this.store(roleId, jobs => jobs.find(jobId))!;
     if (job.status !== "completed" || job.purpose === "review" || !job.outputDigest || !job.workDir ||
-        job.verification === "failed" || job.verification === "unknown")
+        !["passed", "not_run"].includes(this.store(roleId, jobs => jobs.verificationFor(job))))
       throw new AppError(409, "ENGINEERING_NOT_PUBLISHABLE", "请先完成工程并核查草稿和测试结果，再选择正确的编写轮发布");
     return { extId: job.extId, outputDigest: job.outputDigest };
   }
@@ -306,8 +316,8 @@ export class ManagedEngineering {
     if (!job) return;
     this.proxy.revoke(job.token);
     clearTimeout(job.timer);
-    if (job.stopReason && status !== "interrupted_unknown") {
-      status = job.stopReason;
+    clearInterval(job.poll);
+    if (status === "cancelled" || status === "timed_out") {
       summary = status === "timed_out" ? "工程执行超时" : "工程已取消";
     } else if ((status === "completed" || status === "failed") && job.failureCode) {
       status = "failed";
@@ -332,10 +342,12 @@ export class ManagedEngineering {
     }
     const verification = status === "completed" ? receipt?.verification ?? "not_run" : "unknown";
     try {
-      this.store(job.roleId, jobs => jobs.settle(id, status, summary, new Date().toISOString(), { outputDigest, verification }));
+      this.store(job.roleId, jobs => jobs.settle(id, status, summary, new Date().toISOString(),
+        { outputDigest, verification, ...(receipt?.checks && { checks: receipt.checks }) }));
     } finally {
       if (job.session) this.sessions.release(id, job.session,
-        status === "completed" && stored?.purpose !== "review" && !this.closing ? receipt?.sessionId : undefined);
+        status === "completed" && stored?.purpose !== "review" && !job.stopping && !this.closing &&
+          this.clients.get(job.roleId) === job.connection ? receipt?.sessionId : undefined);
       this.jobs.delete(id);
       this.notify();
     }
@@ -344,28 +356,47 @@ export class ManagedEngineering {
   private async call(roleId: string, action: string, args: Record<string, unknown>, context: ConversationToolContext) {
     if (typeof args.jobId !== "string" || Object.keys(args).length !== 1) throw new AppError(400, "ENGINEERING_ARGUMENTS_INVALID", "请只提供工程编号");
     const id = args.jobId;
-    const job = this.store(roleId, jobs => jobs.find(id));
+    let job = this.store(roleId, jobs => jobs.find(id));
     if (!job || job.roleId !== roleId) throw new AppError(404, "PI_JOB_NOT_FOUND", "找不到工程");
     if (job.taskId !== context.taskId && !this.pool.discover(roleId, undefined, job.executorId))
       throw new AppError(403, "PI_JOB_UNAVAILABLE", "当前任务没有此工程的续用记录");
     context.onDispatch?.();
     if (action === "cancel" && job.status === "running") return this.cancel(id);
+    const active = this.jobs.get(id);
+    if (job.status === "running" && active?.dispatched && active.roleId === roleId) {
+      await (active.stopping ?? this.refresh(id, active));
+      job = this.store(roleId, jobs => jobs.find(id))!;
+    }
     const { steps, diagnostics } = this.evidence(job);
     return reply({ ...publicResult(job), diagnostics, steps: action === "status" ? steps.slice(-1) : steps });
+  }
+  private refresh(id: string, job: ActiveJob) {
+    return job.reading ??= this.snapshot(id, job).finally(() => { delete job.reading; });
+  }
+  // 仅读原连接。回读期间若通知已完成结算或连接断开，旧应答不能覆盖本地终态。
+  private async snapshot(id: string, job: ActiveJob, stopReason?: "cancelled" | "timed_out") {
+    const result = await job.owner.callTool(stopReason ? "engineering_task_cancel" : "engineering_task_status", { jobId: id }, {
+      timeoutMs: stopReason ? 8_000 : 3_000, meta: { nowadays: { nonce: job.nonce, stopReason } },
+    }).catch(() => null);
+    if (!result || result.isError || this.jobs.get(id) !== job) return false;
+    const parsed = engineeringSnapshot.safeParse(result.structuredContent);
+    if (!parsed.success || parsed.data.jobId !== id || parsed.data.nonce !== job.nonce) return false;
+    const receipt = parsed.data;
+    if (receipt.state !== "running") this.finish(id, receipt.state, receipt.summary, receipt);
+    return true;
   }
   private async requestStop(id: string, reason: "cancelled" | "timed_out") {
     const job = this.jobs.get(id);
     if (!job) return;
     if (job.stopping) return job.stopping;
-    job.stopReason = reason;
+    if (!job.dispatched) return this.finish(id, reason, reason);
     this.proxy.revoke(job.token);
     clearTimeout(job.timer);
     job.stopping = (async () => {
-      try {
-        const result = await job.owner.callTool("engineering_task_cancel", { jobId: id }, { timeoutMs: 8_000 });
-        if (result.isError) throw Error("ENGINEERING_CANCEL_FAILED");
-        this.finish(id, reason, reason);
-      } catch { this.finish(id, "interrupted_unknown", "工程停止回执未确认，结果待核查"); }
+      await this.snapshot(id, job, reason);
+      // 停止应答也可能丢失。只补查一次，不重发取消，更不重派工程。
+      if (this.jobs.get(id) === job) await this.snapshot(id, job);
+      if (this.jobs.get(id) === job) this.finish(id, "interrupted_unknown", "工程停止回执未确认，结果待核查");
     })();
     return job.stopping;
   }

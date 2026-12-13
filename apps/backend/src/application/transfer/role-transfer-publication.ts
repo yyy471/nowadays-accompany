@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { rolePaths, type BackendConfig, type RolePaths } from "../../bootstrap/config.js";
+import { rolePaths, type BackendConfig, type RolePaths } from "../../infra/backend-paths.js";
 import type { AppStore } from "../../storage/core/app-store.js";
 import { checkedInstallEntry } from "../../storage/core/installation-lock.js";
 import { stageValidatedRoleTransfer, type RoleTransferBindings, type RoleTransferPackage } from "./role-transfer-package.js";

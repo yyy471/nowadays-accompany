@@ -1,12 +1,7 @@
 import type { ServerResponse } from "node:http";
 import { AppError } from "../domain/errors.js";
 
-export class HttpError extends AppError {
-  constructor(status: number, code: string, message: string, details?: unknown) {
-    super(status, code, message, details);
-    this.name = "HttpError";
-  }
-}
+export { HttpError } from "../infra/http-input.js";
 
 export interface JsonResponse {
   status: number;

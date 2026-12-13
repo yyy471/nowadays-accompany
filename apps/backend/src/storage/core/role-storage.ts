@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import type { RolePaths } from "../../bootstrap/config.js";
+import type { RolePaths } from "../../infra/backend-paths.js";
 import { CheckpointStore } from "../conversation/checkpoint-store.js";
 import { RoleStore } from "../role/role-store.js";
 

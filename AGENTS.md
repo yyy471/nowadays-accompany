@@ -4,7 +4,8 @@
 
 1. 先看[当前状态与待办](./docs/STATUS.md)，确认任务范围、已有证据和待验证项。
 2. 按任务主题或 DL 编号查[产品决策](./docs/digital-life-direction-decisions.md)，按改动领域查[现行规范](./docs/specs/README.md)。修改桌面前端前必读[前端设计规范](./docs/specs/frontend-design-system.md)。
-3. 追溯实施依据或复核结果时，再查[归档索引](./docs/archive/README.md)。原型与参考底稿仅作历史参考。
+3. 修改后端、工程 MCP 或共用接口前看[后端开发规范](./docs/specs/backend-development.md)，按业务入口追到实际写入和恢复路径。
+4. 追溯实施依据或复核结果时，再查[归档索引](./docs/archive/README.md)。原型与参考底稿仅作历史参考。
 
 ## 协作与架构边界
 

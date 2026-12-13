@@ -9,9 +9,8 @@ import { createAssistantMessageEventStream } from "../../../pi-mcp/node_modules/
 import type { AssistantMessage, JsonObject, Message } from "../../../pi-mcp/node_modules/@earendil-works/pi-ai/dist/types.js";
 import { AgentGraphRunner } from "../../src/application/conversation/agent-graph.js";
 import type { TurnEngineFactory, TurnInput } from "../../src/application/conversation/turn-engine.js";
-import type { AgentExecutionState, AgentRunResult } from "../../src/domain/conversation.js";
+import type { AgentExecutionState, AgentRunResult, ExecutionNode } from "../../src/domain/conversation.js";
 import type { ModelMessage, ModelUsage } from "../../src/domain/model.js";
-import type { ExecutionNode } from "../../src/storage/conversation/checkpoint-store.js";
 
 const model: AgentLoopConfig["model"] = {
   id: "offline-chat", name: "offline", provider: "offline", api: "openai-completions",

@@ -3,7 +3,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import { z } from "zod";
-import { rolePaths, type BackendConfig, type RolePaths } from "../../bootstrap/config.js";
+import { rolePaths, type BackendConfig, type RolePaths } from "../../infra/backend-paths.js";
 import { openBusinessDatabase } from "../../storage/core/schema.js";
 import { sceneBackgroundSchema } from "../../domain/scene-background.js";
 import { taskPlanSchema } from "../../domain/task-plan.js";

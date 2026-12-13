@@ -3,18 +3,17 @@ import {
   isVisionUnsupportedText,
   type ModelEvent,
   type ModelRequest,
-  type ModelUsage,
 } from "../domain/model.js";
 import { endpoint, serializeModelRequest } from "./protocol-serializers.js";
 import {
   isRecord,
-  normalizeUsage,
   parseStreamJson,
   parseToolArguments,
   RawResponseCollector,
   readSse,
 } from "./sse-reader.js";
 import type { StreamTransportContext } from "./stream-transport.js";
+import { ModelStreamUsage } from "./stream-usage.js";
 import { ModelStreamTerminal } from "./stream-terminal.js";
 
 export async function* streamAnthropic(
@@ -40,29 +39,9 @@ export async function* streamAnthropic(
     { callId: string; name: string; arguments: string; initial: unknown }
   >();
   const rawResponse = new RawResponseCollector(context.maxRawResponseBytes);
-  let rawInputTokens: number | undefined;
-  let cacheReadTokens: number | undefined;
-  let cacheCreationTokens: number | undefined;
-  let outputTokens: number | undefined;
+  const counters = new ModelStreamUsage("anthropic-messages", context.config.provider);
   const terminal = new ModelStreamTerminal("anthropic-messages");
   const contentBlocks = new Map<number, Record<string, unknown>>();
-  const buildAnthropicUsage = (): ModelUsage | null => {
-    const hasAnyInput =
-      rawInputTokens !== undefined ||
-      cacheReadTokens !== undefined ||
-      cacheCreationTokens !== undefined;
-    const inputTokens = hasAnyInput
-      ? (rawInputTokens ?? 0) +
-        (cacheReadTokens ?? 0) +
-        (cacheCreationTokens ?? 0)
-      : undefined;
-    return normalizeUsage({
-      inputTokens,
-      cachedTokens: cacheReadTokens,
-      outputTokens,
-      cacheCreationTokens,
-    });
-  };
   let parsedTools: Array<{
     index: number;
     callId: string;
@@ -78,6 +57,7 @@ export async function* streamAnthropic(
       const data = parseStreamJson(payload.data);
       rawResponse.push(data, Buffer.byteLength(payload.data, "utf8"));
       terminal.observe(data);
+      counters.observe(data);
       if (terminal.failed) {
         throw new ModelRequestFailedError("模型请求失败", {
           reason: "MESSAGE_ERROR",
@@ -85,33 +65,6 @@ export async function* streamAnthropic(
         });
       }
       const type = data.type as string | undefined;
-      if (type === "message_start") {
-        const messageUsage = (
-          data.message as
-            | {
-                usage?: {
-                  input_tokens?: number;
-                  cache_read_input_tokens?: number;
-                  cache_creation_input_tokens?: number;
-                  output_tokens?: number;
-                };
-              }
-            | undefined
-        )?.usage;
-        if (typeof messageUsage?.input_tokens === "number") {
-          rawInputTokens = messageUsage.input_tokens;
-        }
-        if (typeof messageUsage?.cache_read_input_tokens === "number") {
-          cacheReadTokens = messageUsage.cache_read_input_tokens;
-        }
-        if (typeof messageUsage?.cache_creation_input_tokens === "number") {
-          cacheCreationTokens = messageUsage.cache_creation_input_tokens;
-        }
-        if (typeof messageUsage?.output_tokens === "number") {
-          outputTokens = messageUsage.output_tokens;
-        }
-        continue;
-      }
       if (type === "content_block_start") {
         const index = data.index as number | undefined;
         const block = data.content_block as
@@ -174,29 +127,6 @@ export async function* streamAnthropic(
         }
         continue;
       }
-      if (type === "message_delta") {
-        const deltaUsage = data.usage as
-          | {
-              input_tokens?: number;
-              cache_read_input_tokens?: number;
-              cache_creation_input_tokens?: number;
-              output_tokens?: number;
-            }
-          | undefined;
-        if (typeof deltaUsage?.input_tokens === "number") {
-          rawInputTokens = deltaUsage.input_tokens;
-        }
-        if (typeof deltaUsage?.cache_read_input_tokens === "number") {
-          cacheReadTokens = deltaUsage.cache_read_input_tokens;
-        }
-        if (typeof deltaUsage?.cache_creation_input_tokens === "number") {
-          cacheCreationTokens = deltaUsage.cache_creation_input_tokens;
-        }
-        if (typeof deltaUsage?.output_tokens === "number") {
-          outputTokens = deltaUsage.output_tokens;
-        }
-        continue;
-      }
     }
     if (terminal.result().kind === "truncated") {
       throw new ModelRequestFailedError("模型流提前结束，未收到完整终态", {
@@ -215,13 +145,13 @@ export async function* streamAnthropic(
             : (call.initial ?? {}),
       }));
   } catch (error) {
-    const partialUsage = buildAnthropicUsage();
+    const partialUsage = counters.result();
     if (partialUsage !== null) {
       yield { type: "usage", ...partialUsage };
     }
     throw error;
   }
-  const anthropicUsage = buildAnthropicUsage();
+  const anthropicUsage = counters.result();
   for (const call of parsedTools) {
     const block = contentBlocks.get(call.index);
     if (block) block.input = call.arguments;

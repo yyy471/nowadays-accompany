@@ -1,14 +1,12 @@
-import type { AgentExecutionState, AgentRunResult, AgentReplyStageContext, AgentSegmentStopKind, BackgroundToolSettlement, ConversationTool } from "../../domain/conversation.js";
-import type { MemoryDelivery, ModelMessage, ModelPort, ModelProtocol, ModelSamplingParams, ModelVisionSupport } from "../../domain/model.js";
+import type { AgentExecutionState, AgentRunResult, AgentReplyStageContext, AgentSegmentStopKind, BackgroundToolSettlement,
+  ConversationTool, ConversationToolOutcome, ExecutionNode, ToolCheckKind } from "../../domain/conversation.js";
+import type { MemoryDelivery, ModelMessage, ModelPort, ModelProtocol, ModelSamplingParams, ModelUsage, ModelVisionSupport } from "../../domain/model.js";
 import type { InlinePerformanceDirective, InlinePerformanceTagOptions } from "../../domain/inline-performance-tags.js";
 import type { CapturedTagBlock, CaptureTagSpec } from "../../domain/inline-capture-tags.js";
 import type { SceneLedgerPatch } from "../../domain/scene-ledger.js";
 import type { TokenUsageCallEvent } from "../../domain/token-usage.js";
 import type { ModelProvider, VertexSafetyLevel } from "../../domain/model-providers.js";
 import type { WorldbookSelection } from "../../domain/worldbook.js";
-import type { ConversationStore } from "../../storage/conversation/conversation-store.js";
-import type { CheckpointStore } from "../../storage/conversation/checkpoint-store.js";
-import type { RoleStore } from "../../storage/role/role-store.js";
 import type { AgentSystemPrompt } from "./agent-context.js";
 import type { StaticTokenCountCache } from "./context-budget.js";
 
@@ -27,7 +25,48 @@ export interface TurnEngine {
   run(input: TurnInput): Promise<AgentRunResult>;
 }
 
-export type TurnEngineFactory = (deps: TurnEngineDeps, checkpoints: CheckpointStore) => TurnEngine;
+export interface TurnCheckpoints {
+  loadLatestCheckpoint(executionId: string): { step: number; nextNode: ExecutionNode; state: AgentExecutionState } | null;
+  saveCheckpoint(step: number, next: ExecutionNode, state: AgentExecutionState, at: string): void;
+}
+
+export type TurnEngineFactory = (deps: TurnEngineDeps, checkpoints: TurnCheckpoints) => TurnEngine;
+
+type TurnCall = { executionId: string; taskId: string | null; purpose: "user_chat" | "autonomous" };
+export interface TurnModelCalls {
+  matchesResource(modelCallId: string, resourceId: string): boolean;
+  start(input: TurnCall & { resourceId: string; modelName: string; protocol: ModelProtocol;
+    callKind: "primary_decision" | "other"; counted: boolean; now: string }): string;
+  status(input: { executionId: string; windowId: string; payload: Record<string, unknown>; now: string }): void;
+  finish(input: { modelCallId: string; status: "succeeded" | "failed"; errorCode: string | null;
+    usage?: ModelUsage | null; rawResponse?: unknown; continuation?: unknown; now: string }): void;
+  attachWireCallIds(modelCallId: string, mapping: Record<string, string>): void;
+}
+
+export interface TurnTaskSteps {
+  checkActive(roleId: string, taskId: string | null): void;
+  bind(input: { taskId: string; executionId: string; name: string; args: Record<string, unknown>; receiptKey: string;
+    internal: boolean; kinds: readonly ToolCheckKind[]; readOnly: boolean; delivers: boolean }): string | null;
+  hasUnsettledAction(roleId: string, taskId: string): boolean;
+  failureStreak(roleId: string, taskId: string): { count: number; toolName: string; code: string } | null;
+}
+
+type ToolStep = { executionId: string; stepKey: string; toolName: string };
+type InternalStep = TurnCall & ToolStep & { windowId: string; now: string };
+type ToolEvent = { windowId: string; executionId: string; toolCallId: string; toolName: string; now: string };
+export interface TurnToolCalls {
+  recover(roleId: string, step: ToolStep): { toolCallId: string; outcome: ConversationToolOutcome | null } | null;
+  /** 有回执或已派发则只复用结果。只有当前步骤尚未派发的登记允许继续执行。 */
+  begin(input: ToolStep & { roleId: string; taskId: string; args: Record<string, unknown>; effect?: "read" | "action";
+    dialogueAction?: { occurrence: number; agreementSequences: readonly number[] } }):
+    { toolCallId: string; duplicate: boolean; outcome: ConversationToolOutcome | null };
+  started(input: ToolEvent): void;
+  dispatched(roleId: string, toolCallId: string): void;
+  background(roleId: string, input: ToolEvent): void;
+  settle(input: BackgroundToolSettlement, now: string): boolean;
+  beginInternal(input: InternalStep, count: () => boolean): { counted: boolean; outcome: ConversationToolOutcome | null };
+  settleInternal(input: InternalStep & { counted: boolean; outcome: ConversationToolOutcome }): void;
+}
 
 export interface AgentModelHandle {
   model: ModelPort;
@@ -105,8 +144,9 @@ export interface AgentInlineCaptureOptions {
 
 export interface TurnEngineDeps {
   sampling?: ModelSamplingParams;
-  store: ConversationStore;
-  roleStore: RoleStore;
+  modelCalls: TurnModelCalls;
+  toolCalls: TurnToolCalls;
+  taskSteps: TurnTaskSteps;
   resolveModel: () => AgentModelHandle;
   tools: ConversationTool[];
   replyOnly?: boolean;

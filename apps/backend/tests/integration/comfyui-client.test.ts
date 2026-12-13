@@ -9,6 +9,7 @@ import sharp from "sharp";
 import { listen } from "../../src/bootstrap/app.js";
 import { ImageGenerationFailedError, ImageServiceUnavailableError } from "../../src/domain/errors.js";
 import { sceneImageSettingsSchema } from "../../src/domain/scene-image-settings.js";
+import type { ImageServiceProbe, WorkflowCheck } from "../../src/domain/image-service.js";
 import type {
   SceneImageGeneratorPort,
   SceneImagePlanRecord,
@@ -160,6 +161,8 @@ async function startFakeComfy(): Promise<FakeComfy> {
         return;
       }
       const nodes: Record<string, unknown> = {
+        FixtureSaveImage: { input: { required: { text: ["STRING"] }, optional: { images: ["IMAGE"] } }, output_node: true },
+        LoadImage: { input: { required: { image: ["STRING"] } }, output: ["IMAGE"] },
         UNETLoader: {
           input: {
             required: {
@@ -1786,6 +1789,17 @@ test("image service saves optional default modelName without disturbing stored c
       "miaomiaoRealskin_anima11.safetensors",
     );
     assert.equal(updatedService.credential.status, "stored");
+    // 服务已保存的默认型号不在目录里。草稿临时选择已有型号，不得误用内置值或写回服务。
+    const probeSaved = () => api(context.base, "POST", `/v1/image-services/${service.serviceId}/probe`);
+    const saved = await probeSaved();
+    assert.equal((saved.body.probe as { workflowReady: boolean }).workflowReady, false);
+    assert.match(JSON.stringify(saved.body.probe), /1\.unet_name/);
+    const draft = await api(context.base, "POST", "/v1/image-services/probe", {
+      serviceId: service.serviceId,
+      config: { protocol: "comfyui", baseUrl: context.comfy.baseUrl, modelName: "moss-image-base.safetensors" },
+    });
+    assert.equal((draft.body.probe as { workflowReady: boolean }).workflowReady, true);
+    assert.equal(((await probeSaved()).body.probe as { workflowReady: boolean }).workflowReady, false);
   } finally {
     await context.close();
   }
@@ -2170,6 +2184,66 @@ test("scene image persists both submitted prompts and keeps redraw overrides sco
   } finally {
     await context.close();
   }
+});
+
+test("角色探测按实际用途读回和检查冻结分支，未绑定、未检查、缺节点与可用分开报告", async t => {
+  const context = await setup();
+  t.after(() => context.close());
+  const target = "/v1/roles/" + context.fixture.roleId + "/scene-image";
+  const slot = (name: string, type = "FixtureSaveImage") => ({
+    name, hash: "f".repeat(64), source: "file", output: "11", negativeMode: "keep", mapping: { prompt: "11.text" },
+    graph: { "11": { class_type: type, inputs: { text: "" } }, "99": { class_type: "UnusedNode", inputs: {} } },
+  });
+  const person = slot("人物"), background = slot("背景", "BackgroundOnlySaveImage");
+  const workflows = { person, background };
+  const saved = await api(context.base, "PUT", target, settingsBody(context, { workflows }));
+  assert.equal(saved.status, 200);
+  const before = saved.body.workflowChecks as WorkflowCheck[];
+  assert.deepEqual(before.map(c => c.status), ["unchecked", "unchecked", "unbound"]);
+  assert.notEqual(before[0]!.digest, person.hash);
+  assert.notEqual(before[0]!.digest, before[1]!.digest);
+  const probe = async (body: Record<string, unknown>) => {
+    const offset = context.comfy.requests.length;
+    const response = await api(context.base, "POST", target + "/probe", body);
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    assert.deepEqual(context.comfy.requests.slice(offset).map(req => req.url), ["/system_stats", "/object_info"]);
+    return response.body.probe as ImageServiceProbe;
+  };
+  const all = await probe({});
+  assert.ok(all.reachable);
+  assert.equal(all.workflowReady, false);
+  assert.deepEqual(all.missingNodes, ["BackgroundOnlySaveImage"]);
+  assert.deepEqual(all.workflowChecks!.map(c => c.status), ["ready", "invalid", "unbound"]);
+  assert.deepEqual(all.workflowChecks!.map(c => c.digest), before.map(c => c.digest));
+  assert.equal(all.workflowChecks![1]!.outputNodeId, "11");
+  assert.deepEqual(all.workflowChecks![1]!.missingNodes, ["BackgroundOnlySaveImage"]);
+  const single = await probe({ kind: "person" });
+  assert.ok(single.workflowReady);
+  assert.deepEqual(single.workflowChecks!.map(c => c.status), ["ready", "unchecked", "unbound"]);
+  assert.equal((await probe({ kind: "reference" })).workflowReady, false);
+  assert.equal((await probe({ kind: "background", workflow: null })).workflowReady, false);
+  const draft = await probe({ workflow: null, workflows: { person, background: slot("新背景") } });
+  assert.ok(draft.workflowReady);
+  const reference = { ...person, mapping: { prompt: "11.text", image: "1.image" }, graph: {
+    "11": { class_type: "FixtureSaveImage", inputs: { text: "", images: ["1", 0] } },
+    "1": { class_type: "LoadImage", inputs: { image: "placeholder.png" } },
+  } };
+  const pending = await probe({ workflows: { reference }, modelType: "img2img" });
+  assert.equal(pending.workflowReady, false);
+  assert.deepEqual(pending.missingNodes, []);
+  assert.equal(pending.workflowChecks![2]!.status, "unchecked");
+  assert.deepEqual(pending.unchecked, ["1.image"]);
+  const rejected = await api(context.base, "PUT", target, { workflow: person.graph });
+  assert.equal(rejected.status, 400);
+  assert.match(JSON.stringify(rejected.body), /SCENE_WORKFLOW_MODE_CONFLICT/);
+  assert.deepEqual((await api(context.base, "GET", target)).body.settings, saved.body.settings);
+  const switched = await api(context.base, "PUT", target, { workflows: null, workflow: person.graph, outputNodeId: "11" });
+  assert.equal(switched.status, 200);
+  const legacy = await probe({ kind: "background" });
+  assert.ok(legacy.workflowReady);
+  assert.equal(legacy.workflowChecks![1]!.source, "legacy");
+  assert.equal((await api(context.base, "POST", target + "/preview", { layer: "background" })).status, 200);
+  assert.deepEqual(Object.keys(context.comfy.workflows.at(-1)!), ["11"]);
 });
 
 test("服务工作流目录只读，按用途持久化副本，试画不再读源文件也不替换未映射参数", async t => {

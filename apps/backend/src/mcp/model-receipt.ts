@@ -1,7 +1,6 @@
 import type { ModelProtocol, ModelUsage } from "../domain/model.js";
-import { hasReportedUsage, mergeModelUsage } from "../domain/token-usage.js";
-import { normalizeUsage } from "../model/protocols.js";
-import { readGeminiUsage } from "../model/google-gemini.js";
+import type { ModelProvider } from "../domain/model-providers.js";
+import { ModelStreamUsage } from "../model/stream-usage.js";
 import { ModelStreamTerminal } from "../model/stream-terminal.js";
 import { UpstreamResponseTooLargeError } from "./model-proxy-upstream.js";
 
@@ -14,18 +13,19 @@ function record(value: unknown): Record<string, unknown> {
 
 /** 旁读流中的终态和累计用量，转发的原始事件和字节保持原序。 */
 export class PiModelReceipt {
-  usage: ModelUsage | null = null;
+  private readonly counters: ModelStreamUsage;
+  get usage(): ModelUsage | null { return this.counters.result(); }
   completed = false;
   failed = false;
   private readonly terminal: ModelStreamTerminal;
   private done = false;
-  private counters: Record<string, number> = {};
   private decoder = new TextDecoder();
   private pending = "";
   private eventBytes = 0;
   private data: string[] = [];
 
-  constructor(private protocol: ModelProtocol, private validate?: (chunk: Record<string, unknown>) => void) {
+  constructor(protocol: ModelProtocol, private validate?: (chunk: Record<string, unknown>) => void, provider?: ModelProvider) {
+    this.counters = new ModelStreamUsage(protocol, provider);
     this.terminal = new ModelStreamTerminal(protocol);
   }
 
@@ -45,35 +45,10 @@ export class PiModelReceipt {
     }
     const chunk = record(JSON.parse(data));
     this.validate?.(chunk);
-    if (this.done) return;
+    // 主对话在错误帧读完后即停止，后续帧不能改写已记录的用量。
+    if (this.done || this.terminal.failed) return;
     this.terminal.observe(chunk, streamed);
-    let usage: ModelUsage | null;
-    if (this.protocol === "anthropic-messages") {
-      const u = record(chunk.usage ?? record(chunk.message).usage);
-      this.remember(u);
-      const { input_tokens, cache_read_input_tokens, cache_creation_input_tokens, output_tokens } = this.counters;
-      const hasInput = [input_tokens, cache_read_input_tokens, cache_creation_input_tokens].some(x => x !== undefined);
-      usage = normalizeUsage({
-        inputTokens: hasInput ? (input_tokens ?? 0) + (cache_read_input_tokens ?? 0) + (cache_creation_input_tokens ?? 0) : undefined,
-        cachedTokens: cache_read_input_tokens, cacheCreationTokens: cache_creation_input_tokens, outputTokens: output_tokens,
-      });
-    } else if (this.protocol === "google-gemini") {
-      this.remember(record(chunk.usageMetadata));
-      usage = readGeminiUsage(this.counters);
-    } else {
-      const u = record(record(chunk.response).usage ?? chunk.usage);
-      usage = normalizeUsage({
-        inputTokens: u.input_tokens ?? u.prompt_tokens, outputTokens: u.output_tokens ?? u.completion_tokens,
-        cachedTokens: record(u.input_tokens_details).cached_tokens ?? record(u.prompt_tokens_details).cached_tokens ?? u.prompt_cache_hit_tokens ?? u.cached_tokens,
-      });
-    }
-    if (usage && hasReportedUsage(usage)) this.usage = mergeModelUsage(this.usage, usage);
-  }
-
-  private remember(values: Record<string, unknown>) {
-    for (const [key, value] of Object.entries(values)) {
-      if (typeof value === "number" && Number.isFinite(value) && value >= 0) this.counters[key] = value;
-    }
+    this.counters.observe(chunk);
   }
 
   json(text: string) { this.inspect(text, false); this.finish(false); }

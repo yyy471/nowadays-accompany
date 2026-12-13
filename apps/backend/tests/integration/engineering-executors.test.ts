@@ -6,13 +6,70 @@ import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { listen } from "../../src/bootstrap/app.js";
-import { engineeringCatalog } from "../../src/mcp/engineering-catalog.js";
+import { engineeringCatalog, probeEngineeringExecutor } from "../../src/mcp/engineering-catalog.js";
 import { restrictCliTools, CliFrames } from "../../src/mcp/engineering-wire.js";
 import { PiModelReceipt } from "../../src/mcp/model-receipt.js";
 import { engineeringRoute } from "../../src/mcp/engineering-route.js";
 import { EngineeringPool } from "../../src/mcp/engineering-pool.js";
 import { EngineeringJobs } from "../../src/storage/conversation/engineering-jobs.js";
 import { createFixture } from "../fixtures/conversation-fixture.js";
+
+test("独立安装按项隔离坏清单和程序路径，默认项失效不换用健康项，宿主不加载安装目录的代码", async t => {
+  const temp = await fs.mkdtempDisposable(path.join(os.tmpdir(), "engineering install-"));
+  t.after(() => temp.remove());
+  const previous = process.env.NOWADAYS_PI_MCP_ROOT;
+  t.after(() => {
+    if (previous === undefined) delete process.env.NOWADAYS_PI_MCP_ROOT;
+    else process.env.NOWADAYS_PI_MCP_ROOT = previous;
+  });
+  process.env.NOWADAYS_PI_MCP_ROOT = temp.path;
+  const root = path.join(temp.path, "src/adapters");
+  const errors = new Map([
+    ["pi", "ENGINEERING_MANIFEST_INVALID"], ["empty", "ENGINEERING_MANIFEST_MISSING"],
+    ["protocol", "ENGINEERING_MANIFEST_INVALID"], ["missing", "ENGINEERING_ENTRY_MISSING"],
+    ["badbin", "ENGINEERING_MANIFEST_INVALID"], ["claude", "ENGINEERING_ADAPTER_MISSING"],
+  ]);
+  for (const id of ["pi", "empty", "protocol", "missing", "badbin", "codex", "custom"]) {
+    const dir = path.join(root, id);
+    await fs.mkdir(dir, { recursive: true });
+    if (id === "empty") continue;
+    const manifest = { id, displayName: id, driver: "cli", nativeResume: false, entry: "index.mjs",
+      modelProtocols: id === "protocol" ? ["unknown"] : ["openai-responses"],
+      ...(id === "badbin" && { windowsBins: ["../secret.exe"] }) };
+    await fs.writeFile(path.join(dir, "manifest.json"), id === "pi" ? "{secret" : JSON.stringify(manifest));
+    if (id !== "missing") await fs.writeFile(path.join(dir, "index.mjs"), 'throw Error("HOST_IMPORTED_ENTRY")');
+  }
+  const registry = path.join(temp.path, "src/registry.mjs");
+  await fs.writeFile(registry, 'throw Error("HOST_IMPORTED_SERVICE")');
+  const paths = { codex: process.execPath, custom: path.join(temp.path, "secret.exe") };
+  const catalog = engineeringCatalog(paths);
+  assert.equal(catalog.find(c => c.id === "codex")?.installed, true);
+  assert.equal(catalog.find(c => c.id === "custom")?.reason, "ENGINEERING_EXECUTABLE_INVALID");
+  await fs.copyFile(new URL("../../../pi-mcp/src/registry.mjs", import.meta.url), registry);
+  const { resolveAdapter } = await import(pathToFileURL(registry).href);
+  for (const [id, reason] of errors) {
+    const entry = catalog.find(c => c.id === id)!;
+    assert.equal(entry.installed, false);
+    assert.equal(entry.reason, reason);
+    assert.deepEqual(await probeEngineeringExecutor(entry), { installed: false, version: null, reason });
+    assert.throws(() => resolveAdapter({ executorId: id }), { message: reason });
+  }
+  const { app, close } = createFixture([], { disablePresetAssistant: false });
+  t.after(close);
+  const pool = app.services.engineeringPool;
+  const roleId = app.appStore.getRoleIndexByBuiltinKey("xiacheng")!.roleId;
+  const taskId = app.roleAccess.withStore(roleId, ({ business }) => business.createTask({ roleId, goal: "故障隔离" }).taskId);
+  const { resourceId } = app.services.resources.create({ kind: "model", name: "离线", config: {
+    protocol: "openai-responses", baseUrl: "http://127.0.0.1:1" } });
+  const settings = pool.update({ members: [{ resourceId, modelName: "offline", enabled: true }],
+    executors: [{ id: "codex", enabled: true, allowedMembers: null, executablePath: process.execPath }] });
+  assert.doesNotMatch(JSON.stringify(settings), /secret|engineering install|node\.exe|HOST_IMPORTED/);
+  assert.equal(settings.readiness, "unavailable");
+  assert.deepEqual(pool.available(roleId, taskId), { ids: ["codex"], defaultExecutorId: "pi" });
+  assert.throws(() => pool.allocate(roleId, taskId), /ENGINEERING_MANIFEST_INVALID/);
+  const binding = pool.allocate(roleId, taskId, "codex");
+  assert.equal(resolveAdapter({ ...binding, apiFlavor: binding.config.protocol, sessionDir: temp.path, sessionCwd: temp.path }).id, "codex");
+});
 
 test("只增加适配器目录即可发现第四款执行器，并沿用协议路由和工程授权", async t => {
   const temp = await fs.mkdtempDisposable(path.join(os.tmpdir(), "engineering-adapter-"));

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { rolePaths } from "../../bootstrap/config.js";
+import { rolePaths } from "../../infra/backend-paths.js";
 import {
   AppError,
   RoleInitializationError,

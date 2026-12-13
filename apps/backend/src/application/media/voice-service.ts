@@ -31,7 +31,7 @@ import {
 } from "../../domain/voice.js";
 import type { VoiceServiceRecord } from "../../domain/voice-service.js";
 import type { GlobalVoiceService } from "./global-voice-service.js";
-import type { RolePaths } from "../../bootstrap/config.js";
+import type { RolePaths } from "../../infra/backend-paths.js";
 import { ConversationStore } from "../../storage/conversation/conversation-store.js";
 import { VoiceStore } from "../../storage/media/voice-store.js";
 import {

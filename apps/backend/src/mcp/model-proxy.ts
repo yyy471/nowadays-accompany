@@ -4,14 +4,13 @@ import { once } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 import type { CredentialResolver } from "../application/resources/credential-resolver.js";
-import { withVerifiedRoute } from "../application/resources/model-binding-resolver.js";
 import type { TokenUsageService } from "../application/resources/token-usage-service.js";
 import type { ResourceService } from "../application/resources/resource-service.js";
 import { AppError } from "../domain/errors.js";
 import type { ModelServiceConfig } from "../domain/model.js";
 import { isVertexPublisherBaseUrl } from "../domain/model-providers.js";
 import { modelConfigSchema } from "../domain/resource.js";
-import { readJsonBody } from "../http/body.js";
+import { readJsonBody } from "../infra/http-input.js";
 import { buildGeminiStreamUrl, buildGoogleHeaders, normalizeGeminiModelId, vertexSafetySettings, type GoogleOAuthTokenCache } from "../model/google-gemini.js";
 import { DEFAULT_STREAM_HEADER_TIMEOUT_MS, DEFAULT_STREAM_IDLE_TIMEOUT_MS } from "../model/protocols.js";
 import type { AppStore } from "../storage/core/app-store.js";
@@ -57,6 +56,16 @@ export interface PiModelProxyOptions {
   maxResponseBytes?: number;
 }
 
+/** 不持有应用容器。每次派发按当前资源和实际模型重验上游。 */
+interface EngineeringModelHost {
+  parentOpen(roleId: string, taskId: string): boolean;
+  verifiedRoute(config: ModelServiceConfig, resourceId: string, model: string): ModelServiceConfig;
+  getResource: AppStore["getResource"];
+  boundValue: CredentialResolver["boundValue"];
+  claimModelCall: ResourceService["claimModelCall"];
+  recordCall: TokenUsageService["recordCall"];
+}
+
 export class PiModelProxy {
   private readonly leases = new Map<string, Lease>();
   private readonly googleTokens: { current: GoogleOAuthTokenCache | undefined } = { current: undefined };
@@ -65,8 +74,8 @@ export class PiModelProxy {
   private readonly maxResponseBytes: number;
 
   constructor(
-    private credentials: CredentialResolver, private usage: TokenUsageService, private resources: ResourceService,
-    private store: AppStore, private onSourceFailure: (resourceId: string, modelName: string, status?: number, retryAfter?: string | null) => void,
+    private readonly host: EngineeringModelHost,
+    private onSourceFailure: (resourceId: string, modelName: string, status?: number, retryAfter?: string | null) => void,
     options: PiModelProxyOptions = {},
   ) {
     this.streamHeaderTimeoutMs = options.streamHeaderTimeoutMs ?? DEFAULT_STREAM_HEADER_TIMEOUT_MS;
@@ -86,6 +95,7 @@ export class PiModelProxy {
     if ((binding.executorId && binding.executorId !== job.executorId) || !job.jobId || !job.taskId ||
         !job.executorId || !Number.isFinite(expiresAt)) throw denied();
     if (tools && !tools.belongsTo(roleId, job.jobId, job.taskId, autonomous)) throw denied();
+    if (!this.host.parentOpen(roleId, job.taskId)) throw denied();
     const lease = this.issue(roleId, binding, autonomous, expiresAt, job.purpose === "review" ? undefined : tools, onFailure);
     const toolLease = randomUUID();
     const state = this.leases.get(lease)!;
@@ -107,6 +117,14 @@ export class PiModelProxy {
     state.controller.abort();
   }
   resolveTool(request: IncomingMessage) { return this.resolve(request, "authorization", "tool"); }
+  private checkParent(lease: Lease) {
+    if (!lease.job) return;
+    try {
+      if (this.host.parentOpen(lease.roleId, lease.job.taskId)) return;
+    } catch { /* 角色库或原任务不可读时也禁止继续派发。 */ }
+    this.revoke(lease.modelToken!);
+    throw denied();
+  }
   resolve(request: IncomingMessage, header: "authorization" | "x-api-key" | "x-goog-api-key" = "authorization", scope: "model" | "tool" = "model") {
     for (const alternative of ["authorization", "x-api-key", "x-goog-api-key"]) {
       if (alternative !== header && request.headers[alternative] !== undefined) throw denied();
@@ -118,6 +136,7 @@ export class PiModelProxy {
     if (token && lease && Date.now() >= lease.expiresAt) { this.revoke(token); throw denied(); }
     if (!token || !lease || !["127.0.0.1", "::ffff:127.0.0.1"].includes(request.socket.remoteAddress ?? "")) throw denied();
     if (lease.job && token !== (scope === "model" ? lease.modelToken : lease.toolToken)) throw denied();
+    this.checkParent(lease);
     return { token, lease };
   }
   release(request: IncomingMessage) { this.revoke(this.resolve(request).token); }
@@ -143,7 +162,7 @@ export class PiModelProxy {
     if (lease.failed) throw new AppError(409, "PI_UPSTREAM_FAILED", "本次工程的模型调用已失败");
 
     const { roleId, resourceId, modelName } = lease;
-    const claim = this.resources.claimModelCall(roleId, resourceId);
+    const claim = this.host.claimModelCall(roleId, resourceId);
     if (!claim.admitted) {
       if (lease.job) lease.failed = true;
       lease.onFailure?.("MODEL_MAINTENANCE");
@@ -151,7 +170,7 @@ export class PiModelProxy {
     }
     try {
       // 领取以后才读取资源和密钥，排除旧地址与新密钥组合，已签任务可继续使用停用的成员。
-      const resource = this.store.getResource(resourceId);
+      const resource = this.host.getResource(resourceId);
       const current = modelConfigSchema.safeParse(resource.config);
       const route = current.success ? (lease.job ? engineeringRoute(current.data, [lease.protocol]) : current.data) : null;
       if (resource.kind !== "model" || !route || piApiFlavor(route) !== flavor) {
@@ -159,7 +178,7 @@ export class PiModelProxy {
         lease.onFailure?.("PI_MODEL_CONFIG_CHANGED");
         throw new AppError(409, "PI_MODEL_CONFIG_CHANGED", "工程模型协议已变更");
       }
-      const config = withVerifiedRoute(this.store, this.credentials, route, resourceId, modelName);
+      const config = this.host.verifiedRoute(route, resourceId, modelName);
 
       if (lease.job) lease.pending!++;
       try { await this.dispatch(request, response, body, lease, config); }
@@ -174,7 +193,7 @@ export class PiModelProxy {
       category: lease.autonomous ? "autonomy" as const : "dialogue" as const, occurredAt: new Date().toISOString() };
     const validate = lease.driver === "cli" ? restrictCliTools(lease.protocol, body, lease.job?.purpose === "review") : undefined;
     const startedAt = performance.now();
-    const receipt = new PiModelReceipt(config.protocol, validate);
+    const receipt = new PiModelReceipt(config.protocol, validate, config.provider);
     const disconnect = new AbortController();
     const abort = () => disconnect.abort();
     response.once("close", abort);
@@ -186,7 +205,7 @@ export class PiModelProxy {
     if (response.destroyed) abort();
     let started = false;
     try {
-      const credential = this.credentials.boundValue(resourceId, config);
+      const credential = this.host.boundValue(resourceId, config);
       let url: string;
       let headers: Record<string, string> = { "content-type": "application/json" };
       const base = config.baseUrl.replace(/\/+$/, "");
@@ -220,8 +239,10 @@ export class PiModelProxy {
         if (!chat && (openAiOfficial(base) || config.provider === "xai")) body.store = false;
       }
 
+      // 读取请求体、解析凭据期间父任务可能已结束，紧邻真正派发再次校验。
       if (cancelSignal.aborted) throw denied();
-      this.usage.recordCall({ ...event, status: "unknown", usage: null });
+      this.checkParent(lease);
+      this.host.recordCall({ ...event, status: "unknown", usage: null });
       started = true;
       const upstream = await fetchWithHeaderTimeout(url,
         { method: "POST", headers, body: JSON.stringify(body) },
@@ -280,7 +301,7 @@ export class PiModelProxy {
       throw new AppError(status && status >= 400 ? status : 502, code, "工程模型请求失败");
     } finally {
       response.off("close", abort);
-      if (started) this.usage.recordCall({ ...event,
+      if (started) this.host.recordCall({ ...event,
         diagnostics: { elapsedMs: Math.round(performance.now() - startedAt), rateLimited: status === 429,
           ...(!succeeded && { failure: status && status >= 400 ? "HTTP_" + status : "PI_UPSTREAM_FAILED" }) },
         status: succeeded ? "succeeded" :

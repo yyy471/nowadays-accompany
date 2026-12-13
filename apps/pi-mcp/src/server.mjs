@@ -27,7 +27,7 @@ server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
       return { isError: true, ...reply({ error: code }) };
     }
   }
-  return reply(await runner.lookup(name, args.jobId));
+  return reply(await runner.lookup(name, args.jobId, legacy ? undefined : params._meta?.nowadays));
 });
 let closing;
 function close() {

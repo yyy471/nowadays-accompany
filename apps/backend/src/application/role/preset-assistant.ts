@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { XIA_CHENG_BUILTIN_KEY } from "../../domain/admin-seat.js";
-import type { RolePaths } from "../../bootstrap/config.js";
+import type { RolePaths } from "../../infra/backend-paths.js";
 import { spritePerformanceSchema, type OutfitAssetRecord, type OutfitRecord, type SpritePerformance } from "../../domain/appearance.js";
 import type { AppStore, RoleIndexRecord } from "../../storage/core/app-store.js";
 import {

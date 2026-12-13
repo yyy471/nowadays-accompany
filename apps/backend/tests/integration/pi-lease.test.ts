@@ -99,9 +99,16 @@ for (const mode of ["pi_task_cancel", "role_stop", "task_cancel", "task_finish"]
     const connected = deferred<void>(), release = deferred<void>();
     let jobId = "";
     let count = 0;
-    const upstream = http.createServer((_req, _res) => { count++; });
+    const firstRequest = deferred<void>();
+    const upstream = http.createServer((_req, _res) => { count++; firstRequest.resolve(); });
     const target = await listen(upstream, 0, "127.0.0.1");
-    const f = createFixtureWithModel(model, { disablePresetAssistant: false, presetAssetsDir: "tests/fixtures" });
+    const f = createFixtureWithModel({ async *stream(request) {
+      // 真实首请求在途后再终止父任务，避免与子进程启动速度竞争。
+      if (mode === "task_finish" && model.requests.length === 2) {
+        await Promise.race([firstRequest.promise, delay(10_000, undefined, { ref: false })]);
+      }
+      yield* model.stream(request);
+    } }, { disablePresetAssistant: false, presetAssetsDir: "tests/fixtures" });
     try {
       const { app } = f;
       const roleId = app.appStore.getRoleIndexByBuiltinKey("xiacheng")!.roleId;
@@ -152,7 +159,6 @@ for (const mode of ["pi_task_cancel", "role_stop", "task_cancel", "task_finish"]
       if (mode === "task_finish") {
         assert.equal(parent.status,"failed");
         assert.equal(parent.endReason,"缺少必要材料，结束父任务");
-        await app.services.pi.cancel(jobId);
       } else if (mode === "role_stop") app.services.activity.requestStop(roleId);
       else if (mode === "pi_task_cancel") await send("取消工程");
       else {
@@ -176,18 +182,19 @@ for (const mode of ["pi_task_cancel", "role_stop", "task_cancel", "task_finish"]
       assert.equal(count, 1);
       for (let i=0;i<300 && app.services.pi.running().length;i++) await delay(20);
       const read = () => withStorage({...f,roleId}, ({business}) => business.db.prepare(
-        "SELECT status,execution_id FROM engineering_jobs JOIN engineering_wakes USING(job_id) WHERE job_id=?").get(jobId)) as
-        {status:string;execution_id:string|null};
+        "SELECT status,wake_id,execution_id FROM engineering_jobs LEFT JOIN engineering_wakes USING(job_id) WHERE job_id=?").get(jobId)) as
+        {status:string;wake_id:string|null;execution_id:string|null};
       assert.equal(read().status,"cancelled");
       if (mode === "role_stop") {
         assert.equal(app.services.activity.view(roleId).state,"stopped");
+        assert.equal(read().wake_id, "pi:" + jobId);
         assert.equal(read().execution_id,null);
         assert.equal(model.requests.length,before);
         app.services.activity.resume(roleId);
       }
       await app.conversation.waitForIdle(roleId,30000);
       if (mode==="task_cancel" || mode==="task_finish") {
-        assert.equal(read().execution_id,null);
+        assert.equal(read().wake_id,null);
         assert.equal(model.requests.length,before);
       } else {
         assert.ok(read().execution_id);

@@ -17,6 +17,17 @@ export const DEFAULT_SCENE_IMAGE_NEGATIVE_PROMPT = [
 export const workflowFields = ["prompt", "negativePrompt", "image", "width", "height", "seed", "steps", "cfg", "modelPath", "sampler", "scheduler"] as const;
 export const workflowKinds = ["person", "background", "reference"] as const;
 export type WorkflowKind = typeof workflowKinds[number];
+export interface WorkflowCheck {
+  kind: WorkflowKind;
+  source: "bound" | "legacy" | "builtin" | null;
+  name: string | null;
+  digest: string | null;
+  outputNodeId: string | null;
+  status: "ready" | "invalid" | "unchecked" | "unbound";
+  missingNodes: string[];
+  issues: string[];
+  unchecked: string[];
+}
 const workflowSlotSchema = z.object({
   name: z.string().trim().min(1).max(512),
   source: z.enum(["server", "file"]),
@@ -115,6 +126,7 @@ export interface SceneImageSettingsRecord extends SceneImageSettingsInput {
 
 /** 角色生图配置的读视图：附带所绑定服务的展示信息，便于页面判断可用性。 */
 export interface SceneImageSettingsView {
+  workflowChecks?: WorkflowCheck[];
   settings: SceneImageSettingsRecord | null;
   defaultNegativePrompt: string;
   service: {

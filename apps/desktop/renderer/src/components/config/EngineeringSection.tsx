@@ -1,8 +1,8 @@
 import { errorText } from '../../lib/error-text';
 import { useEffect, useRef, useState } from 'react';
-import { api } from '../../api';
+import { api, ApiError } from '../../api';
 import { AsyncBoundary, Button, ControlButton, Field, Icon, Input, Select, StatusDot, Switch } from '../../ui';
-import { engineeringAddErrors, memberInputs, memberStatus, moveMember, type EngineeringMember, type EngineeringSettings, type EngineeringThinkingLevel } from './engineering-settings';
+import { engineeringAddErrors, memberInputs, memberStatus, moveMember, removeEngineeringMember, sourceIncluded, type EngineeringMember, type EngineeringSettings, type EngineeringThinkingLevel } from './engineering-settings';
 import { FORM_INVALID_HINT } from './MediaSheet';
 import { ARIA, T8, T29 } from './config-texts';
 import { ShellSetting } from './ShellSetting';
@@ -41,6 +41,7 @@ export function EngineeringSection({ models, catalogError, catalogReady, onAddSe
   const [thinkingLevel, setThinkingLevel] = useState<EngineeringThinkingLevel>('off');
   const [saving, setSaving] = useState(false);
   const [showAddErrors, setShowAddErrors] = useState(false);
+  const [addRevision, setAddRevision] = useState<number | null>(null);
   const version = useRef(0);
   const writing = useRef(false);
   const resourceRef = useRef<HTMLSelectElement>(null);
@@ -50,6 +51,7 @@ export function EngineeringSection({ models, catalogError, catalogReady, onAddSe
   const write = useWrite();
   const settings = snapshot?.settings;
   const adding = sheet.sheet?.id === addSheet;
+  const reviewAdd = adding && settings && settings.revision !== addRevision;
   const blocked = write.busy || write.resuming;
   const update = (value: EngineeringSettings) => {
     const received = Date.now();
@@ -87,6 +89,7 @@ export function EngineeringSection({ models, catalogError, catalogReady, onAddSe
   }, [cooling]);
 
   const save = async (patch: Patch, receipt: string) => {
+    if (!settings) return false;
     const finish = write.beginWrite();
     if (!finish) return false;
     writing.current = true;
@@ -94,12 +97,14 @@ export function EngineeringSection({ models, catalogError, catalogReady, onAddSe
     setSaving(true);
     setWriteError('');
     try {
-      update(await api<EngineeringSettings>(endpoint, { method: 'PUT', body: patch }));
+      const expectedRevision = adding ? addRevision : settings.revision;
+      update(await api<EngineeringSettings>(endpoint, { method: 'PUT', body: { ...patch, expectedRevision } }));
       if (adding) sheet.closeNow(undefined, receipt);
       else write.reportResult(receipt);
       return true;
     } catch (error) {
       setWriteError(errorText(error));
+      if (error instanceof ApiError && error.code === 'ENGINEERING_REVISION_CONFLICT') setRefresh(value => value + 1);
       return false;
     } finally {
       writing.current = false;
@@ -125,6 +130,11 @@ export function EngineeringSection({ models, catalogError, catalogReady, onAddSe
   };
   const submitAdd = () => {
     if (addBlocked || !settings) return;
+    if (reviewAdd) {
+      setAddRevision(settings.revision);
+      setWriteError('');
+      return;
+    }
     if (addInvalid) { setShowAddErrors(true); setWriteError(''); focusFirstAddError(); return; }
     void save({ members: [...memberInputs(settings.members), {
       resourceId, modelName: trimmedName, enabled: true,
@@ -164,6 +174,7 @@ export function EngineeringSection({ models, catalogError, catalogReady, onAddSe
               <div className="engineering-pool-actions">
                 {models.length > 0 && <Button size="sm" variant="primary" disabled={blocked} onClick={event => {
                   resetForm();
+                  setAddRevision(settings.revision);
                   sheet.open({ id: addSheet, title: '添加工程模型', shape: 'compact', anchor: event.currentTarget });
                 }}>添加成员</Button>}
                 <Button size="sm" variant={models.length ? 'ghost' : 'entry'} disabled={blocked} onClick={onAddService}>添加模型服务</Button>
@@ -175,6 +186,7 @@ export function EngineeringSection({ models, catalogError, catalogReady, onAddSe
             </p> :
               <ol className="engineering-pool-list">{settings.members.map((member, index) => {
                 const name = `${member.resourceName ?? member.resourceId} · ${member.modelName}`;
+                const grants = settings.executors?.filter(item => item.allowedMembers && sourceIncluded(item.allowedMembers, member));
                 const extras = [
                   member.maxTokens === undefined ? '' : `上限 ${member.maxTokens}`,
                   member.thinkingLevel && member.thinkingLevel !== 'off' ? `思考 ${member.thinkingLevel}` : '',
@@ -186,7 +198,11 @@ export function EngineeringSection({ models, catalogError, catalogReady, onAddSe
                       onCheckedChange={enabled => void save({ members: memberInputs(settings.members).map((item, i) => i === index ? { ...item, enabled } : item) }, '已更新成员状态')}/>
                     <Button size="sm" aria-label={`上移 ${name}`} disabled={blocked || index === 0} onClick={() => void save({ members: moveMember(settings.members, index, -1) }, '已更新成员顺序')}>上移</Button>
                     <Button size="sm" aria-label={`下移 ${name}`} disabled={blocked || index === settings.members.length - 1} onClick={() => void save({ members: moveMember(settings.members, index, 1) }, '已更新成员顺序')}>下移</Button>
-                    <Button size="sm" variant="ghost" aria-label={`移除 ${name}`} disabled={blocked} onClick={() => void save({ members: memberInputs(settings.members.filter((_, i) => i !== index)) }, '已移除池成员')}>移除</Button>
+                    <Button size="sm" variant="ghost" aria-label={`移除 ${name}${grants?.length ? ' 并撤销授权' : ''}`} disabled={blocked}
+                      title={grants?.length ? '同时撤销授权 · ' + grants.map(item => item.displayName).join('、') : undefined}
+                      onClick={() => void save(removeEngineeringMember(settings, member), '已移除池成员')}>
+                      {grants?.length ? '移除并撤销授权' : '移除'}
+                    </Button>
                   </div>
                 </li>;
               })}</ol>}
@@ -201,7 +217,8 @@ export function EngineeringSection({ models, catalogError, catalogReady, onAddSe
         <ServiceSheet id={addSheet} active={adding} count={count} busy={saving} onDiscard={resetForm}
           footer={<div className="config-sheet-actions config-service-actions">
             <div className="config-service-action-status">
-              {writeError ? <span className="config-sheet-error" role="alert">{writeError}</span>
+              {reviewAdd ? <span className="config-sheet-error" role="alert">设置已更新，输入已保留。请核对最新名单。</span>
+                : writeError ? <span className="config-sheet-error" role="alert">{writeError}</span>
                 : saving ? null
                 : showAddErrors && addInvalid ? <span>{FORM_INVALID_HINT}</span>
                 : count > 0 ? <span>{T8.filled(count)}</span> : null}
@@ -209,8 +226,8 @@ export function EngineeringSection({ models, catalogError, catalogReady, onAddSe
             <button className="config-sheet-cancel" type="button" disabled={saving} onClick={() => sheet.requestClose()}>取消</button>
             <ControlButton className="config-save-btn" type="button" busy={saving} disabled={addBlocked}
               data-on={addBlocked ? undefined : 'true'}
-              aria-label={addBlocked ? undefined : addInvalid ? ARIA.addNeedRequired : undefined}
-              onClick={submitAdd}>{saving && <span className="spinner" aria-hidden="true"/>}{saving ? T29.saving : T29.add}</ControlButton>
+              aria-label={addBlocked || reviewAdd ? undefined : addInvalid ? ARIA.addNeedRequired : undefined}
+              onClick={submitAdd}>{saving && <span className="spinner" aria-hidden="true"/>}{saving ? T29.saving : reviewAdd ? '采用最新名单' : T29.add}</ControlButton>
           </div>}>
           {() => <div className="config-grp-fields">
             <Field label="模型服务" error={showAddErrors ? addErrors.resourceId : undefined}>

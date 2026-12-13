@@ -13,6 +13,7 @@ import type {
   ModelPort,
 } from "../../src/domain/model.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
+import { turnCheckpoints, turnHost } from "../../src/application/conversation/turn-host.js";
 import { RoleStorage } from "../../src/storage/core/role-storage.js";
 import {
   createFixtureWithModel,
@@ -84,8 +85,7 @@ function createRunner(input: {
   assert.ok(binding);
   return new AgentGraphRunner(
     {
-      store: input.f.store,
-      roleStore: input.f.storage.business,
+      ...turnHost(input.f.store, input.f.storage.business),
       resolveModel: () => ({
         model: input.f.fixture.model,
         resourceId: binding.resourceId,
@@ -113,7 +113,7 @@ function createRunner(input: {
             },
           }),
     },
-    input.f.storage.checkpoint,
+    turnCheckpoints(input.f.storage.checkpoint),
   );
 }
 

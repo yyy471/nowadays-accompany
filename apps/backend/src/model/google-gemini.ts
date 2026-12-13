@@ -4,6 +4,7 @@ import { geminiSamplingFields } from "./sampling-compat.js";
 import { APPLICATION_TRIGGER_INPUT } from "../domain/model.js";
 import { createHash, createSign, randomUUID } from "node:crypto";
 import { isVertexPublisherBaseUrl, vertexModelPresets, type VertexSafetyLevel, type ModelProvider } from "../domain/model-providers.js";
+import { ModelStreamUsage } from "./stream-usage.js";
 import { ModelStreamTerminal } from "./stream-terminal.js";
 import {
   ModelListIncompatibleError,
@@ -345,31 +346,7 @@ export async function* streamGoogleGemini(input: {
     rawResponse.push(item);
   };
   const terminal = new ModelStreamTerminal("google-gemini");
-  let inputTokens: number | undefined;
-  let cachedTokens: number | undefined;
-  let outputTokens: number | undefined;
-  let reasoningTokens: number | undefined;
-  let visibleOutputTokens: number | undefined;
-  const buildGeminiUsage = (): ModelUsage | null => {
-    if (
-      inputTokens === undefined &&
-      cachedTokens === undefined &&
-      outputTokens === undefined
-    ) {
-      return null;
-    }
-    const clampedCached =
-      cachedTokens !== undefined && inputTokens !== undefined
-        ? Math.min(cachedTokens, inputTokens)
-        : cachedTokens;
-    return {
-      ...(inputTokens === undefined ? {} : { inputTokens }),
-      ...(clampedCached === undefined ? {} : { cachedTokens: clampedCached }),
-      ...(outputTokens === undefined ? {} : { outputTokens }),
-      ...(reasoningTokens === undefined ? {} : { reasoningTokens }),
-      ...(visibleOutputTokens === undefined ? {} : { visibleOutputTokens }),
-    };
-  };
+  const counters = new ModelStreamUsage("google-gemini", input.provider);
 
   try {
     for await (const frame of transport.readSse(
@@ -380,18 +357,7 @@ export async function* streamGoogleGemini(input: {
       const payload = transport.parseStreamJson(frame.data);
       pushRawResponse(payload, Buffer.byteLength(frame.data, "utf8"));
       terminal.observe(payload);
-      const usage = readGeminiUsage(payload.usageMetadata);
-      if (usage.inputTokens !== undefined) {
-        inputTokens = usage.inputTokens;
-      }
-      if (usage.cachedTokens !== undefined) {
-        cachedTokens = usage.cachedTokens;
-      }
-      reasoningTokens = usage.reasoningTokens ?? reasoningTokens;
-      visibleOutputTokens = usage.visibleOutputTokens ?? visibleOutputTokens;
-      if (usage.outputTokens !== undefined) {
-        outputTokens = usage.outputTokens;
-      }
+      counters.observe(payload);
       if (terminal.failed) {
         if (terminal.result().stopReason === "content_policy_violation") {
           throw new ModelRequestFailedError("模型拒绝处理该输入", { reason: "content_policy_violation" });
@@ -449,7 +415,7 @@ export async function* streamGoogleGemini(input: {
       });
     }
   } catch (error) {
-    const partialUsage = buildGeminiUsage();
+    const partialUsage = counters.result();
     if (partialUsage !== null) {
       yield { type: "usage", ...partialUsage };
     }
@@ -464,7 +430,7 @@ export async function* streamGoogleGemini(input: {
       arguments: call.arguments,
     };
   }
-  const finalUsage = buildGeminiUsage();
+  const finalUsage = counters.result();
   if (finalUsage !== null) {
     yield {
       type: "usage",
@@ -777,48 +743,9 @@ function wrapGeminiToolResponse(content: string): Record<string, unknown> {
 }
 
 export function readGeminiUsage(raw: unknown): ModelUsage {
-  if (!isPlainRecord(raw)) {
-    return {};
-  }
-  const inputTokens =
-    typeof raw.promptTokenCount === "number" &&
-    Number.isFinite(raw.promptTokenCount) &&
-    raw.promptTokenCount >= 0
-      ? raw.promptTokenCount
-      : undefined;
-  const rawCached =
-    typeof raw.cachedContentTokenCount === "number" &&
-    Number.isFinite(raw.cachedContentTokenCount) &&
-    raw.cachedContentTokenCount >= 0
-      ? raw.cachedContentTokenCount
-      : undefined;
-  const cachedTokens =
-    rawCached !== undefined && inputTokens !== undefined
-      ? Math.min(rawCached, inputTokens)
-      : rawCached;
-  const candidatesTokens =
-    typeof raw.candidatesTokenCount === "number" &&
-    Number.isFinite(raw.candidatesTokenCount) &&
-    raw.candidatesTokenCount >= 0
-      ? raw.candidatesTokenCount
-      : undefined;
-  const thoughtsTokens =
-    typeof raw.thoughtsTokenCount === "number" &&
-    Number.isFinite(raw.thoughtsTokenCount) &&
-    raw.thoughtsTokenCount >= 0
-      ? raw.thoughtsTokenCount
-      : undefined;
-  const outputTokens =
-    candidatesTokens !== undefined || thoughtsTokens !== undefined
-      ? (candidatesTokens ?? 0) + (thoughtsTokens ?? 0)
-      : undefined;
-  return {
-    ...(inputTokens === undefined ? {} : { inputTokens }),
-    ...(cachedTokens === undefined ? {} : { cachedTokens }),
-    ...(outputTokens === undefined ? {} : { outputTokens }),
-    ...(thoughtsTokens === undefined ? {} : { reasoningTokens: thoughtsTokens }),
-    ...(candidatesTokens === undefined ? {} : { visibleOutputTokens: candidatesTokens }),
-  };
+  const counters = new ModelStreamUsage("google-gemini");
+  counters.observe({ usageMetadata: raw });
+  return counters.result() ?? {};
 }
 
 function parseServiceAccountCredential(

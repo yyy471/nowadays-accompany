@@ -2,7 +2,7 @@ import path from "node:path";
 import { exportOfficialSkill } from "../../skills/official-skill.js";
 import { exportFiles } from "../../skills/export-files.js";
 import { MaterialStore } from "../../skills/material-store.js";
-import type { BackendConfig } from "../../bootstrap/config.js";
+import type { BackendConfig } from "../../infra/backend-paths.js";
 import { AppError } from "../../domain/errors.js";
 import type { AppStore } from "../../storage/core/app-store.js";
 import type { FeedEventHub } from "../conversation/feed-events.js";

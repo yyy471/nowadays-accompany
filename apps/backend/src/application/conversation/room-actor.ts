@@ -5,6 +5,7 @@ import type { ConversationContext } from "./conversation-internal-types.js";
 import { TaskLifecycle, type RoomTaskAnchor } from "./task-lifecycle.js";
 import { EngineeringJobs, engineeringWait } from "../../storage/conversation/engineering-jobs.js";
 import { ConversationStore } from "../../storage/conversation/conversation-store.js";
+import { turnCheckpoints, turnHost } from "./turn-host.js";
 import { readWebHistoryProjection } from "../../storage/conversation/web-reading.js";
 import { findAgentEvidence } from "./conversation-history.js";
 import { MemoryStore } from "../../storage/memory/memory-store.js";
@@ -185,7 +186,7 @@ export async function runRoomActor(ctx: ConversationContext, input: RoomActorInp
     else
       messages.push({ role: "user", content: "轮到你在房间里发言。", source: { currentAppRequest: true } });
     let background: Promise<void> | null = null;
-    const runner = ctx.createTurnEngine({ store, roleStore: storage.business, tools: tools.tools, maxToolRounds: ctx.maxToolRounds,
+    const runner = ctx.createTurnEngine({ ...turnHost(store, storage.business), tools: tools.tools, maxToolRounds: ctx.maxToolRounds,
       resolveModel: () => resolveTurnModel(ctx, roleId, binding),
       // 仅恢复同一群聊委托已保存的工具回执，不能把任何私聊正文带到房间。
       selectEvidence: context => input.pendingTask && context.initialRound ? findAgentEvidence(
@@ -217,7 +218,7 @@ export async function runRoomActor(ctx: ConversationContext, input: RoomActorInp
       onModelAccepted: a => new MemoryStore(db).recordDeliveries(roleId, executionId, a.memoryReads, now()),
       onWorldbookConsumed: booksForTurn.accept,
       ...(ctx.onModelCallFinished ? { onModelCallFinished: ctx.onModelCallFinished } : {}),
-    }, storage.checkpoint);
+    }, turnCheckpoints(storage.checkpoint));
     let resume = false, result;
     for (;;) {
       try {
@@ -260,29 +261,30 @@ export async function runRoomActor(ctx: ConversationContext, input: RoomActorInp
     if (deferred && decision) {
       reply.pendingTask = { taskId: decision.taskId, executionId, roleId, roomId, turnId: turn.turnId, revision: turn.revision };
     }
-    db.transaction(() => {
+    const finished = db.transaction(() => {
       if (!db.prepare(`UPDATE executions SET status='completed',updated_at=?,room_result_json=?,task_decision_json=?
           WHERE execution_id=? AND status='running'`)
           .run(now(), JSON.stringify(reply), decision ? JSON.stringify(decision) : null, executionId).changes) {
         throw new Error("ROOM_EXECUTION_SUPERSEDED");
       }
-      if (decision) lifecycle.apply(decision, executionId, now());
+      if (decision) return lifecycle.apply(decision, executionId, now());
     })();
     success = true;
-    if (decision?.action.kind === "finish") ctx.memoryRuntime?.notifyTaskFinished(roleId, decision.taskId);
+    if (finished) ctx.runner.afterTaskFinished(roleId, finished);
     return reply;
   }
   finally {
     try {
       if (!success && started) {
         db.prepare("UPDATE executions SET status='failed',updated_at=? WHERE execution_id=? AND status IN ('running','paused')").run(now(), executionId);
-        if (taskId) lifecycle.apply({ taskId, action: { kind: "finish", status: "failed", endReason: "ROOM_ACTOR_FAILED" } }, executionId, now());
+        if (taskId) {
+          const finished = lifecycle.apply({ taskId, action: { kind: "finish", status: "failed", endReason: "ROOM_ACTOR_FAILED" } }, executionId, now());
+          if (finished) ctx.runner.afterTaskFinished(roleId, finished);
+        }
       }
     }
     finally {
       ctx.state.inflightResources.delete(executionId);
-      if (taskId)
-        ctx.runner.releaseTaskResources(roleId, taskId);
       try {
         await catalog?.close();
       }

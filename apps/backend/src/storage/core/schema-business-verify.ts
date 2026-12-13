@@ -10,7 +10,7 @@ export const BUSINESS_COLUMNS: readonly RequiredColumns[] = [
   { table: "material_applications", columns: ["preview_id", "applied_at"] },
   { table: "engineering_jobs", columns: ["job_id","role_id","task_id","window_id","origin","ext_id","title","work_dir","status","summary","started_at","finished_at","model_resource_id","model_name",
     "executor_id","executor_version","dispatch_key","dispatch_digest","parent_job_id","review_job_id","purpose",
-    "continuation_mode","input_digest","output_digest","verification","acceptance_json","binding_json"] },
+    "continuation_mode","input_digest","output_digest","verification","acceptance_json","binding_json","checks_json","check_sequence"] },
   { table: "engineering_wakes", columns: ["wake_id","job_id","execution_id"] },
   { table: "role_exchange_sessions", columns: ["sessionId", "initiatorRoleId", "targetRoleId", "initiatorName", "targetName", "topic", "status", "maxTurns", "turnCount", "startedAt", "endedAt", "reason", "mirrorPending"] },
   { table: "role_exchange_turns", columns: ["sessionId", "turnIndex", "exchangeId", "speakerRoleId", "speakerName", "content", "createdAt"] },
@@ -369,6 +369,7 @@ export const BUSINESS_COLUMNS: readonly RequiredColumns[] = [
 ];
 
 export const BUSINESS_INDEXES: readonly RequiredIndex[] = [
+  { name: "idx_execution_tasks_task", table: "execution_tasks", columns: ["task_id","execution_id"], unique: false, partial: false },
   {
     name: "idx_tool_calls_dialogue_action",
     table: "tool_calls",

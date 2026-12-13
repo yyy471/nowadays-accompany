@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { availableSceneImageLayers } from "../../src/scene/comfyui-generator.js";
+import { availableSceneImageLayers, ComfyUiImageGenerator } from "../../src/scene/comfyui-generator.js";
+import { sceneImageSettingsSchema } from "../../src/domain/scene-image-settings.js";
 import {
   defaultComfyWorkflow,
   type ComfyWorkflow,
@@ -56,6 +57,25 @@ test("文生图两层都可用，不需要服饰参考图", () => {
   );
   assert.deepEqual(result.layers, ["background", "full_scene"]);
   assert.deepEqual(result.unavailable, []);
+});
+
+test("按用途绑定后映射无效的图层不列为可用，正式生成也在提交前拒绝", async () => {
+  const slot = { name: "private-folder/name.json", hash: "a".repeat(64), source: "file", output: "11",
+    graph: defaultComfyWorkflow(), negativeMode: "keep", mapping: { prompt: "4.text" } };
+  const now = new Date().toISOString();
+  const settings = { roleId: "role", updatedAt: now, ...sceneImageSettingsSchema.parse({
+    serviceId: "local", modelType: "text2img",
+    workflows: { person: slot, background: { ...slot, mapping: { prompt: "404.text" } } },
+  }) };
+  const result = availableSceneImageLayers(settings, false);
+  assert.deepEqual(result.layers, ["full_scene"]);
+  assert.equal(result.unavailable[0]?.layer, "background");
+  assert.match(result.unavailable[0]!.reason, /映射无效/);
+  assert.doesNotMatch(result.unavailable[0]!.reason, /private-folder/);
+  await assert.rejects(new ComfyUiImageGenerator().generate({
+    settings, token: undefined, service: { serviceId: "local", name: "local", enabled: true, createdAt: now, updatedAt: now,
+      config: { protocol: "comfyui", baseUrl: "http://127.0.0.1:1" } },
+  }, "测试", undefined, undefined, "background"), { code: "IMAGE_WORKFLOW_INVALID" });
 });
 
 test("图生图无工作流时 MOSS 模型回退纯背景，中文说明指出整幅图需要工作流", () => {

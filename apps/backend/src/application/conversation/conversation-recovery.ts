@@ -49,6 +49,7 @@ export class ConversationRecovery {
             this.ctx.timeZone,
           );
           const jobs = new EngineeringJobs(storage.business.db);
+          jobs.discardTerminalWakes();
           const latestMessages = new LatestMessageOperations(
             storage.business.db,
             index.roleId,
@@ -238,7 +239,7 @@ export class ConversationRecovery {
         }
         const lifecycle = new TaskLifecycle(storage, roleId);
         const { decision } = lifecycle.recover(gap.taskId, gap.executionId, gap.taskDecision?.action ?? null);
-        lifecycle.apply(decision, gap.executionId, now);
+        const finished = lifecycle.apply(decision, gap.executionId, now);
         if (decision.action.kind === "continue" && gap.windowId !== null) {
           this.ctx.scheduler.queueTaskContinuation(roleId, {
             taskId: gap.taskId,
@@ -246,7 +247,7 @@ export class ConversationRecovery {
             sourceExecutionId: gap.executionId,
           });
         }
-        if (decision.action.kind === "finish") this.ctx.memoryRuntime?.notifyTaskFinished(roleId, gap.taskId);
+        if (finished) this.ctx.runner.afterTaskFinished(roleId, finished);
       } catch {
         // 单个任务收尾失败不阻塞其他恢复；下次启动仍可重试。
       }

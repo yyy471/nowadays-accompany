@@ -1,4 +1,4 @@
-import { rolePaths } from "../../bootstrap/config.js";
+import { rolePaths } from "../../infra/backend-paths.js";
 import {
   AppError,
   InvalidRoleIdError,
