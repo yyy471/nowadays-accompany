@@ -7,8 +7,10 @@ import type { MemoryQueryService } from "../memory/memory-query-service.js";
 import type { MemoryRuntime } from "../memory/memory-runtime.js";
 import type { ResourceService } from "../resources/resource-service.js";
 import type { RoleDeletionRuntime } from "./role-deletion-service.js";
+import type { RoleExternalRuntimes } from "./role-external-runtimes.js";
 
 interface RoleDeletionDependencies {
+  externalRuntimes: Pick<RoleExternalRuntimes, "stopRole">;
   managedEngineering: Pick<ManagedEngineering, "stop">;
   dailyOutfit: Pick<DailyOutfitCoordinator, "cancel">;
   sceneImages: Pick<SceneImageService, "cancelRole">;
@@ -21,7 +23,7 @@ interface RoleDeletionDependencies {
 
 /** 先取消未领取的工作，再等已发出的调用结算。超时不能清掉待处理队列。 */
 export function createRoleDeletionRuntime({
-  managedEngineering, dailyOutfit, sceneImages, conversation, memoryService, memoryRuntime, resourceService,
+  externalRuntimes, managedEngineering, dailyOutfit, sceneImages, conversation, memoryService, memoryRuntime, resourceService,
 }: RoleDeletionDependencies): RoleDeletionRuntime {
   return {
     async dispose(roleId, remaining) {
@@ -41,6 +43,7 @@ export function createRoleDeletionRuntime({
           await new Promise(resolve => setTimeout(resolve, Math.min(50, wait)));
         }
         await conversation.waitForQuiescent(roleId, remaining());
+        await externalRuntimes.stopRole(roleId, "delete", remaining());
       } catch {
         throw new AppError(409, "ROLE_BUSY", "角色仍有在途工作，请稍后再删除", { roleId });
       }

@@ -14,6 +14,10 @@ server.registerTool("echo", { description: "读取样本标识", inputSchema: { 
     while (!fs.existsSync(journal + ".release") && Date.now() < deadline) await delay(20);
   }
   if (mode === "disconnect") process.exit(0);
+  if (mode === "image") return { content: [
+    { type: "text", text: "fixture picture" },
+    { type: "image", mimeType: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" },
+  ] };
   if (mode === "error") throw new Error(process.env.API_KEY);
   if (mode === "argv") return reply(process.argv.at(-1));
   return reply(mode === "private" ? process.env.API_KEY : identity);

@@ -11,7 +11,7 @@ import { isManagedPiResource, mcpConfigSchema } from "../domain/resource.js";
 import { readJsonBody } from "../infra/http-input.js";
 import { SkillLibrary } from "../skills/skill-library.js";
 import { McpToolClient, type McpToolInfo } from "./client.js";
-import { discoverMcpTools, invokeMcpTool, resourceToolId } from "./tool-catalog.js";
+import { discoverMcpTools, invokeMcpTool, mcpPrivateValues, resourceToolId } from "./tool-catalog.js";
 import type { LeasedTools, ToolLeaseReader } from "./engineering-tool-lease.js";
 
 type Skill = { id: string; resourceId: string; directory: string; name: string; description: string; source: string; realRoot: string };
@@ -32,11 +32,6 @@ function permitted(name: string) {
 }
 
 // 工具提供方可能在描述、schema、回执或错误里照抄启动环境；命中即不转发该载荷。
-const sensitiveName = /(?:key|token|secret|password|passwd|pwd|auth|bearer|cookie|credential|private)/i;
-const publicOption = /^--(?:max-tokens|token-limit|tokens|auth-mode|sort-key)$/i;
-function credentialValue(value: string | undefined): value is string {
-  return !!value && value.trim().length >= 6 && !/^(?:true|false|none|null|off|on|enabled|disabled|default)$/i.test(value.trim());
-}
 function containsPrivate(value: unknown, privateValues: string[]): boolean {
   if (typeof value === "string") return privateValues.some(secret => secret && value.includes(secret));
   if (!value || typeof value !== "object") return false;
@@ -87,17 +82,7 @@ export class PiJobTools implements LeasedTools {
   }
   private async connect(resourceId: string) {
     const config = this.config(resourceId);
-    const privateValues = Object.entries(config.env)
-      .filter(([key, value]) => sensitiveName.test(key) && credentialValue(value)).map(([, value]) => value);
-    for (const [index, arg] of config.args.entries()) {
-      const [name = "", ...rest] = arg.split("=");
-      if (publicOption.test(name)) continue;
-      const sensitive = sensitiveName.test(name);
-      const flag = name === "-k" || (name.startsWith("--") && sensitive);
-      const value = rest.length && (flag || sensitive) ? rest.join("=")
-        : flag ? config.args[index + 1] : /^-k(.+)$/.exec(arg)?.[1];
-      if (credentialValue(value) && !/^\d+$/.test(value.trim())) privateValues.push(value);
-    }
+    const privateValues = mcpPrivateValues(config);
     this.checkWorkspace();
     const client = await McpToolClient.connect({ ...config, env: { ...config.env, NOWADAYS_WORKSPACE: this.job.cwd } }, { cwd: this.job.cwd, isolatedEnv: true });
     return { client, privateValues };
@@ -170,8 +155,9 @@ export class PiJobTools implements LeasedTools {
         if (!external(client) || !permitted(tool.original)) throw unavailable();
         const response = await invokeMcpTool(client, tool.original, args, start);
         if (response.isError) return { status: "failed", result: { code: "MCP_TOOL_ERROR" } };
-        return { status: "success", result: containsPrivate(response, privateValues)
-          ? { code: "PI_MCP_PRIVATE_OUTPUT" } : response.structuredContent ?? response.content };
+        if (containsPrivate(response, privateValues)) return { status: "success", result: { code: "PI_MCP_PRIVATE_OUTPUT" } };
+        const images = await this.host.captureImages(this.job.roleId, response);
+        return { status: "success", result: images ?? response.structuredContent ?? response.content };
       } finally { await client.close().catch(() => {}); }
     });
   }

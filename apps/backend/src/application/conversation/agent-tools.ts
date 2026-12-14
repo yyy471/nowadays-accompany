@@ -22,8 +22,10 @@ import type { MemoryQueryService } from "../memory/memory-query-service.js";
 import type { RoleExchangeService } from "./role-exchanges.js";
 import type { AutonomyService } from "./autonomy-service.js";
 import { managedPiCommand, McpToolClient, type McpToolInfo } from "../../mcp/client.js";
-import { discoverMcpTools, invokeMcpTool, legacyMcpName } from "../../mcp/tool-catalog.js";
+import { discoverMcpTools, invokeMcpTool, legacyMcpName, mcpPrivateValues } from "../../mcp/tool-catalog.js";
 import { taskToolResources } from "../resources/task-tool-resources.js";
+import type { RolePaths } from "../../infra/backend-paths.js";
+import { captureToolImages } from "./tool-image-receipt.js";
 import { SkillLibrary } from "../../skills/skill-library.js";
 import { officialId, validOfficialSource } from "../../skills/official-skill.js";
 import { materialTool } from "./material-tool.js";
@@ -194,8 +196,9 @@ export async function loadAgentTools(
     catch (error) { engineeringTools = []; warnings.push("工程服务不可用，" + safeMessage(error)); }
   };
   await readEngineering(input.taskId);
-  const resources = input.roleAccess.withStore(input.roleId, ({ business }) =>
-    taskToolResources(input.appStore, business.listRoleBindings(input.roleId), input.continuationResourceIds ?? []));
+  const { paths, resources } = input.roleAccess.withStore(input.roleId, ({ business, paths }) => ({
+    paths, resources: taskToolResources(input.appStore, business.listRoleBindings(input.roleId), input.continuationResourceIds ?? []),
+  }));
   const mcpTools: ConversationTool[] = [];
   const retained = new Set(input.legacyResourceIds);
   let legacyComplete = !!input.taskId && [...retained].every(id => {
@@ -250,7 +253,7 @@ export async function loadAgentTools(
         mcpPools.push(pool);
         mcpTools.push(
           ...serverTools.map((tool, index) => ({
-            ...mcpTool(input.roleId, tool, pool),
+            ...mcpTool(paths, tool, pool),
             ...(retained.has(resource.resourceId) && { legacyMcpName: legacyMcpName(resource.name, index, tool.original) }),
           })),
         );
@@ -1487,6 +1490,7 @@ class McpConnectionPool {
 
   async acquire(): Promise<{
     client: McpToolClient;
+    privateValues: string[];
     release: () => void;
   }> {
     if (this.closed) {
@@ -1524,6 +1528,7 @@ class McpConnectionPool {
     let released = false;
     return {
       client: acquired.client,
+      privateValues: mcpPrivateValues(config),
       release: () => {
         if (released) {
           return;
@@ -1567,7 +1572,7 @@ class McpConnectionPool {
 }
 
 function mcpTool(
-  roleId: string,
+  paths: RolePaths,
   info: McpToolInfo & { original: string },
   pool: McpConnectionPool,
 ): ConversationTool {
@@ -1597,6 +1602,12 @@ function mcpTool(
           dispatched = true;
           return context.toolCallId;
         });
+        const receipt = await captureToolImages(paths, result, !result.isError, acquired.privateValues);
+        if (receipt) return {
+          status: result.isError ? "failed" : "success",
+          adaptedResult: receipt,
+          ...(result.isError && { diagnosticCode: "MCP_TOOL_ERROR", error: { message: "MCP 工具返回错误" } }),
+        };
         const web = extractMcpWebFragments(result);
         if (result.isError) {
           return {
@@ -1643,7 +1654,7 @@ function mcpTool(
             message: "MCP 调用未能确认结果，不能当作成功或未执行",
           },
           diagnosticCode: code,
-          error: { message: safeMessage(error, "MCP 调用失败"), roleId },
+          error: { message: safeMessage(error, "MCP 调用失败"), roleId: paths.roleId },
         };
       } finally {
         release?.();

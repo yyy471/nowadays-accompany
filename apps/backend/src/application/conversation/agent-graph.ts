@@ -1119,6 +1119,7 @@ export class AgentGraphRunner implements TurnEngine {
       let interruption: unknown;
       try {
         outcome = await tool.execute(args, context);
+        if (this.deps.toolCalls.prepareOutcome) outcome = await this.deps.toolCalls.prepareOutcome(outcome);
       } catch (error) {
         if (error instanceof TaskEndedError || error instanceof ExecutionSupersededError ||
           error instanceof AutonomyBudgetExhaustedError) interruption = error;

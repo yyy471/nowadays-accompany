@@ -55,6 +55,7 @@ type ToolStep = { executionId: string; stepKey: string; toolName: string };
 type InternalStep = TurnCall & ToolStep & { windowId: string; now: string };
 type ToolEvent = { windowId: string; executionId: string; toolCallId: string; toolName: string; now: string };
 export interface TurnToolCalls {
+  prepareOutcome?(outcome: ConversationToolOutcome): Promise<ConversationToolOutcome>;
   recover(roleId: string, step: ToolStep): { toolCallId: string; outcome: ConversationToolOutcome | null } | null;
   /** 有回执或已派发则只复用结果。只有当前步骤尚未派发的登记允许继续执行。 */
   begin(input: ToolStep & { roleId: string; taskId: string; args: Record<string, unknown>; effect?: "read" | "action";

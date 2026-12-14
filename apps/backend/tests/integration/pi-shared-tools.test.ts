@@ -229,6 +229,10 @@ test("MCP 目录与回执保留普通配置值，仍过滤环境和参数中的�
     assert.ok(tools[0]!.description.includes(publicText));
     const call = async (mode: string) => (await post(port, token, "call", { name, arguments: { mode } })).json();
     assert.deepEqual(await call(""), { status: "success", result: [{ type: "text", text: publicText }] });
+    const image = await call("image") as { result: { summary: string; images: unknown[] } };
+    assert.match(image.result.summary, /fixture picture/);
+    assert.equal(image.result.images.length, 1);
+    assert.doesNotMatch(JSON.stringify(image), /iVBORw0KGgo/);
     for (const mode of ["private", "argv"])
       assert.deepEqual(await call(mode), { status: "success", result: { code: "PI_MCP_PRIVATE_OUTPUT" } });
     assert.deepEqual(await call("error"), { status: "failed", result: { code: "MCP_TOOL_ERROR" } });

@@ -117,6 +117,8 @@ test("单文件改动保留直接引用和业务回归，跨模块合并不重�
     ["src/scene/comfyui-client.ts", "comfyui-client", "scene-image-auto"],
     ["src/model/outbound-network.ts", "outbound-network", "network-proxy-settings"],
     ["src/mcp/model-proxy.ts", "pi-wire-protocols", "mcp-execution"],
+    ["src/application/conversation/tool-image-receipt.ts", "tool-images", "conversation-attachments", "group-rooms"],
+    ["src/application/role/role-external-runtimes.ts", "role-external-runtimes", "role-deletion", "role-transfer"],
     ["src/skills/official-skill.ts", "official-skill", "skill-run"],
     ["src/application/transfer/role-module-import.ts", "role-module-import-apply", "role-transfer"],
     ["src/tts/cloud-speech.ts", "provider-catalog", "voice-tts"],

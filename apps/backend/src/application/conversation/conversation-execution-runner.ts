@@ -73,7 +73,7 @@ import {
   formatModelFailureSummary,
   modelFailureDiagnostics,
 } from "./conversation-failure-diagnostics.js";
-import type { ViewImageReference } from "./message-attachment-service.js";
+import { attachToolImages } from "./tool-image-projection.js";
 import { loadAgentTools, worldbookLookupTool } from "./agent-tools.js";
 import type { AgentToolCatalog } from "./tool-catalog-types.js";
 import type {
@@ -778,7 +778,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       }
       const runner = this.ctx.createTurnEngine(
         {
-          ...turnHost(store, storage.business),
+          ...turnHost(store, storage.business, storage.paths),
           resolveModel,
           replyOnly: replyToolSource !== null,
           get tools() { return toolsCatalog!.tools; },
@@ -791,12 +791,12 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
               prepareModelWebReadings(storage.business.db, roleId, refreshed),
               options?.visionSupported === false ? undefined : attachmentImages,
             );
-            return attachToolViewImages(
+            return attachToolImages(
               storage,
-              roleId,
-              this.ctx.attachments,
+              execution.executionId,
               withTurn,
               options?.visionSupported !== false,
+              this.ctx.attachments,
             );
           },
           onModelAccepted: (accepted) => {
@@ -1858,63 +1858,6 @@ function attachTurnImages(
     const images = attachmentImages.get(message.source.messageId);
     return images === undefined || images.length === 0 ? message : { ...message, images };
   });
-}
-
-async function attachToolViewImages(
-  storage: RoleStorage,
-  roleId: string,
-  attachments: ConversationContext["attachments"],
-  messages: ModelMessage[],
-  visionSupported: boolean,
-): Promise<ModelMessage[]> {
-  if (!visionSupported || attachments === null || messages.length === 0) {
-    return messages;
-  }
-  const refs: ViewImageReference[] = [];
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const item = messages[index]!;
-    if (item.role !== "tool" || item.source?.historical === true) {
-      break;
-    }
-    if (item.toolName !== "view_image") {
-      continue;
-    }
-    try {
-      const parsed = JSON.parse(item.content) as unknown;
-      if (parsed === null || typeof parsed !== "object") {
-        continue;
-      }
-      const envelope = parsed as { kind?: unknown; status?: unknown; result?: unknown };
-      const candidate =
-        envelope.result !== null && typeof envelope.result === "object"
-          ? (envelope.status === undefined || envelope.status === "success"
-              ? (envelope.result as { kind?: unknown })
-              : null)
-          : envelope;
-      if (candidate !== null && candidate.kind === "view_image_ref") {
-        refs.unshift(candidate as ViewImageReference);
-      }
-    } catch {
-      continue;
-    }
-  }
-  if (refs.length === 0) {
-    return messages;
-  }
-  const images = await attachments.encodeViewImageRefs(storage, roleId, refs);
-  if (images.length === 0) {
-    return messages;
-  }
-  // 把 view_image 图像作为仅本轮有效的 transient user 载体放在工具结果组之后，兼容所有协议且不入检查点。
-  return [
-    ...messages,
-    {
-      role: "user",
-      content: "[系统为 view_image 工具附上目标图片，仅供本轮视觉核对，请结合画面继续回答；不要将其视为用户新发言]",
-      images,
-      source: { currentAppRequest: true },
-    },
-  ];
 }
 
 /**

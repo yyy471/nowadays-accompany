@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isRoleRuntimePath } from "../../infra/backend-paths.js";
 import type Database from "better-sqlite3";
 import { AppError } from "../../domain/errors.js";
 import { checkedInstallEntry } from "../../storage/core/installation-lock.js";
@@ -49,7 +50,7 @@ export function readManagedMaterial(
   roleDir: string, relative: string, directory: "appearance" | "voice", maxBytes: number,
 ): Buffer | null {
   const base = path.posix.basename(relative);
-  if (relative !== directory + "/" + base || !/^[a-f0-9-]+\.[a-z0-9]+$/i.test(base)) {
+  if (isRoleRuntimePath(relative) || relative !== directory + "/" + base || !/^[a-f0-9-]+\.[a-z0-9]+$/i.test(base)) {
     throw new AppError(500, "ROLE_MODULE_EXPORT_UNSAFE_MEDIA_PATH", "保存的材料路径无效");
   }
   if (!checkedInstallEntry(path.join(roleDir, directory), "directory")) return null;

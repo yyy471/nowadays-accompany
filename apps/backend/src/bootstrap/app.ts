@@ -41,6 +41,8 @@ import { RoleService } from "../application/role/role-service.js";
 import { RoleCardService } from "../application/role/role-card-service.js";
 import { RoleActivityService } from "../application/role/role-activity-service.js";
 import { RoleDeletionService } from "../application/role/role-deletion-service.js";
+import { RoleExternalRuntimes } from "../application/role/role-external-runtimes.js";
+import { sweepToolImages } from "../infra/tool-image-files.js";
 import { createRoleDeletionRuntime } from "../application/role/role-deletion-runtime.js";
 import { RoleWorkspaceService } from "../application/role/role-workspace-service.js";
 import { RoleTransferHttpService } from "../application/transfer/role-transfer-service.js";
@@ -122,6 +124,7 @@ export interface BackendAppOptions {
 import { MediaMaintenance } from '../application/media/media-maintenance.js';
 
 export interface BackendApp {
+  externalRuntimes: RoleExternalRuntimes;
   config: BackendConfig;
   appStore: AppStore;
   roleAccess: RoleAccess;
@@ -228,6 +231,14 @@ function assembleBackendApp(
   let roomWork: (id:string)=>boolean = () => false;
   let roomBusy: (id:string)=>boolean = () => false;
   let isRoleDeleting: (roleId: string) => boolean = () => false;
+  const externalRuntimes = new RoleExternalRuntimes(roleId =>
+    !isRoleDeleting(roleId) && appStore.getRoleIndex(roleId)?.initStatus === "ready" && activity.gate.canStart(roleId));
+  const unsubscribeRuntimes = activity.subscribe(roleId => {
+    // stopping 期间已派发的工作仍需收尾，收到停机确认才释放常驻进程。
+    if (activity.roleExists(roleId) && activity.view(roleId).state === "stopped") {
+      void externalRuntimes.stopRole(roleId).catch(() => console.warn("EXTERNAL_RUNTIME_STOP_FAILED", roleId));
+    }
+  });
   // 全局 Embedding 选择在资源服务之后装配；资源影响与删除经闭包读取。
   let selectedEmbeddingResourceId: () => string | null = () => null;
   let clearEmbeddingSelection: (resourceId: string) => void = () => undefined;
@@ -650,7 +661,7 @@ function assembleBackendApp(
   const roleDeletion = new RoleDeletionService(
     appStore,
     roleAccess,
-    createRoleDeletionRuntime({ managedEngineering, dailyOutfit, sceneImages, conversation, memoryService, memoryRuntime, resourceService }),
+    createRoleDeletionRuntime({ externalRuntimes, managedEngineering, dailyOutfit, sceneImages, conversation, memoryService, memoryRuntime, resourceService }),
     config.dataRoot,
     { now, waitMs: options.roleDeletionWaitMs ?? 15_000 },
   );
@@ -824,22 +835,26 @@ function assembleBackendApp(
     allowedOrigins: config.allowedOrigins,
   });
 
+  const imageSweep = setInterval(sweepToolImages, 60 * 60 * 1000, config.dataRoot);
+  imageSweep.unref();
   let closing: Promise<void> | undefined;
   const closeRuntime = (): Promise<void> => closing ??= (async () => {
+    clearInterval(imageSweep);
+    unsubscribeRuntimes();
     try {
       // 先收干后台 Embedding 回填，再让上层关闭角色存储（避免写已关闭的库）。
-      const roomsStopped=rooms.close();
-      await memoryService.close();
+      const resourcesStopped = Promise.allSettled([rooms.close(), externalRuntimes.close()]);
+      const memoryStopped = await Promise.allSettled([memoryService.close()]);
       const stopped = await Promise.allSettled([
-        roomsStopped,
         managedEngineering.close(),
         conversation.close(),
         dailyOutfit.close(),
         roleCards.close(),
       ]);
+      const resources = await resourcesStopped;
       await toolProxy.drain();
       if (server.listening) await closeServer(server);
-      for (const result of stopped) if (result.status === "rejected") throw result.reason;
+      for (const result of [...memoryStopped, ...resources, ...stopped]) if (result.status === "rejected") throw result.reason;
     } finally {
       try { unsubscribeActivityFeed(); }
       finally { try { await sceneImages.close(); await sceneImageSettings.close(); }
@@ -847,6 +862,7 @@ function assembleBackendApp(
     }
   })();
   registerStartupStop(closeRuntime);
+  sweepToolImages(config.dataRoot);
   dailyOutfit.start();
   memoryRuntime?.recoverOnStartup();
   conversation.recoverOnStartup();
@@ -873,7 +889,7 @@ function assembleBackendApp(
   }
   conversation.batchDelivery.recover();
   extensions.restore();
-  return { config, appStore, roleAccess, services, conversation, server, close: closeRuntime };
+  return { config, appStore, roleAccess, services, conversation, externalRuntimes, server, close: closeRuntime };
 
 }
 

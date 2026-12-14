@@ -10,6 +10,7 @@ export { detectImageFormat, type SupportedImageFormat } from "../../infra/media-
 export async function inspectImage(
   data: Buffer,
   fileName: string,
+  limits?: { limitInputPixels: number },
 ): Promise<InspectedImage> {
   const supported = detectImageFormat(data);
   if (supported === null) {
@@ -21,7 +22,7 @@ export async function inspectImage(
     // sharp / libvips 原生库仅在真正解码图片时按需加载，避免拖慢后端冷启动（410 R2-12）。
     const { default: sharp } = await import("sharp");
     // animated 让多帧 WebP 解码全部帧，避免只验证首帧。
-    const options = { failOn: "error" as const, animated: true };
+    const options = { failOn: limits ? "warning" as const : "error" as const, animated: true, ...limits };
     const image = sharp(data, options);
     const metadata = await image.metadata();
     // 多帧图片的 height 是全部帧的总高度，单帧画布高度在 pageHeight。

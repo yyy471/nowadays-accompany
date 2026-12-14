@@ -1,0 +1,52 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { RoleExternalRuntimes } from "../../src/application/role/role-external-runtimes.js";
+
+test("空闲计时按角色独立续期，长操作归还后休眠，旧句柄不能关闭重新登记的资源", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const manager = new RoleExternalRuntimes(() => true);
+  const events: string[] = [];
+  const runtime = (name: string) => ({ idleMs: 100, close(reason: string) { events.push(name + "/" + reason); } });
+  const first = manager.register("a", "sample", runtime("a"));
+  const other = manager.register("b", "sample", runtime("b"));
+  assert.throws(() => manager.register("a", "sample", runtime("dup")), /DUPLICATE/);
+  t.mock.timers.tick(70);
+  first.touch();
+  const done = other.hold();
+  t.mock.timers.tick(99);
+  await Promise.resolve();
+  assert.deepEqual(events, []);
+  t.mock.timers.tick(1);
+  await first.release();
+  assert.deepEqual(events, ["a/idle"]);
+  const next = manager.register("a", "sample", runtime("a2"));
+  first.touch();
+  await first.release();
+  await next.release();
+  done();
+  done();
+  t.mock.timers.tick(100);
+  await manager.close();
+  assert.deepEqual(events, ["a/idle", "a2/release", "b/idle"]);
+});
+
+test("停机与退出合并等待，单个资源关闭失败仍收干其余资源并可重试", async () => {
+  const manager = new RoleExternalRuntimes(() => true);
+  let calls = 0;
+  let finish!: () => void;
+  const finished = new Promise<void>(resolve => { finish = resolve; });
+  manager.register("a", "first", { close() { if (++calls === 1) throw Error("busy"); } });
+  manager.register("a", "second", { close: () => finished });
+  const stopped = manager.stopRole("a");
+  let settled = false;
+  const rejected = assert.rejects(stopped, /busy/).then(() => { settled = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(settled, false);
+  finish();
+  await rejected;
+  const closed = manager.close();
+  assert.equal(manager.close(), closed);
+  assert.throws(() => manager.register("b", "late", { close() {} }), /UNAVAILABLE/);
+  await closed;
+  assert.equal(calls, 2);
+});

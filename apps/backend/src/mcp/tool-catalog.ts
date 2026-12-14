@@ -1,6 +1,28 @@
 import { createHash } from "node:crypto";
 import { AppError } from "../domain/errors.js";
-import type { McpToolClient, McpToolInfo } from "./client.js";
+import type { McpServerConfig, McpToolClient, McpToolInfo } from "./client.js";
+
+// 工程代理与普通 MCP 工具共用启动凭据识别规则，防止工具在结果里回显。
+const sensitiveName = /(?:key|token|secret|password|passwd|pwd|auth|bearer|cookie|credential|private)/i;
+const publicOption = /^--(?:max-tokens|token-limit|tokens|auth-mode|sort-key)$/i;
+function credentialValue(value: string | undefined): value is string {
+  return !!value && value.trim().length >= 6 && !/^(?:true|false|none|null|off|on|enabled|disabled|default)$/i.test(value.trim());
+}
+
+export function mcpPrivateValues(config: McpServerConfig): string[] {
+  const values = Object.entries(config.env)
+    .filter(([key, value]) => sensitiveName.test(key) && credentialValue(value)).map(([, value]) => value);
+  for (const [index, arg] of config.args.entries()) {
+    const [name = "", ...rest] = arg.split("=");
+    if (publicOption.test(name)) continue;
+    const sensitive = sensitiveName.test(name);
+    const flag = name === "-k" || (name.startsWith("--") && sensitive);
+    const value = rest.length && (flag || sensitive) ? rest.join("=")
+      : flag ? config.args[index + 1] : /^-k(.+)$/.exec(arg)?.[1];
+    if (credentialValue(value) && !/^\d+$/.test(value.trim())) values.push(value);
+  }
+  return values;
+}
 
 export function resourceToolId(resourceId: string, original: string): string {
   return createHash("sha256").update(JSON.stringify([resourceId, original])).digest("hex").slice(0, 24);

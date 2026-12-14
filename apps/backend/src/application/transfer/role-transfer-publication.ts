@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { rolePaths, type BackendConfig, type RolePaths } from "../../infra/backend-paths.js";
+import { pathsInRoleDirectory, rolePaths, type BackendConfig } from "../../infra/backend-paths.js";
 import type { AppStore } from "../../storage/core/app-store.js";
 import { checkedInstallEntry } from "../../storage/core/installation-lock.js";
 import { stageValidatedRoleTransfer, type RoleTransferBindings, type RoleTransferPackage } from "./role-transfer-package.js";
@@ -141,17 +141,7 @@ export function publishRoleTransfer(
   const { root, operation, backup, stagedDir } = operationPaths(config, operationId);
   const live = rolePaths(config.dataRoot, pkg.roleId).roleDir;
   // 暂存目录保持短路径，兼容 Windows SQLite 文件名长度限制。
-  const staged: RolePaths = {
-    roleId: pkg.roleId,
-    roleDir: stagedDir,
-    businessDatabasePath: path.join(stagedDir, "business.sqlite"),
-    executionDatabasePath: path.join(stagedDir, "execution.sqlite"),
-    workspaceDir: path.join(stagedDir, "workspace"),
-    appearanceDir: path.join(stagedDir, "appearance"),
-    voiceDir: path.join(stagedDir, "voice"),
-    sceneImageDir: path.join(stagedDir, "scene-images"),
-    attachmentsDir: path.join(stagedDir, "attachments"),
-  };
+  const staged = pathsInRoleDirectory(stagedDir, pkg.roleId);
   const hadLocal = checkTransferRoleDirectory(config, pkg.roleId);
   try {
     fs.mkdirSync(operation, { recursive: true, mode: 0o700 });

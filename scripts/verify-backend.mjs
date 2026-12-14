@@ -6,6 +6,10 @@ import { backendDir } from "./repo-paths.mjs";
 // 集成测试常通过同一个入口创建整套应用。沿启动装配追溯会把每个小改动都扩到全仓。
 // 这里按业务入口保留间接调用的回归，再并入所有直接引用改动文件的正式测试。
 const areas = [
+  ["工具图片", /^(application\/conversation\/tool-image-|infra\/tool-image-|application\/media\/image-inspect\.|mcp\/tool-proxy\.)/,
+    /^(tool-images|conversation-attachments|background-tools|group-rooms|autonomy-runtime|pi-shared-tools)/],
+  ["角色外置运行时", /^application\/role\/role-external-runtimes\./,
+    /^(role-external-runtimes|role-activity|role-deletion|role-transfer)/],
   ["工程与 MCP", /^mcp\/|^application\/conversation\/engineering-tool-host\./,
     /^(mcp-|engineering-|managed-|pi-|background-tools|resource-task)/],
   ["Skill", /^skills\/|^application\/conversation\/material-/,

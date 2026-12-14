@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isRoleRuntimePath } from "../../infra/backend-paths.js";
 import { sha256, type TransferTables } from "./role-transfer-data.js";
 import type { RoleTransferCredentialFilter } from "./role-transfer-credentials.js";
 import { detectImageFormat } from "../media/image-inspect.js";
@@ -109,6 +110,7 @@ export function captureTransferFiles(
   const files: TransferFile[] = [];
   let projectedBytes = 0;
   function capture(relative: string, directory: boolean): void {
+    if (isRoleRuntimePath(relative)) badPath();
     const location = `files:${files.length + 1}`;
     credentials.assertSafeData(Buffer.from(relative), location);
     const source = assertRegularPath(roleDir, relative, directory);
@@ -147,6 +149,7 @@ export function validateTransferFiles(files: TransferFile[], tables: TransferTab
   }]));
   const registry = new Map<string, { path: string; kind: TransferFile["kind"]; seen: boolean }>();
   for (const entry of files) {
+    if (isRoleRuntimePath(entry.path)) badPath();
     const parts = components(entry.path);
     const workspace = parts[0] === "workspace";
     if ((!workspace && (entry.kind !== "file" || !required.delete(entry.path))) ||
@@ -181,6 +184,7 @@ export function validateTransferFiles(files: TransferFile[], tables: TransferTab
 
 export function stageTransferFiles(roleDir: string, entries: TransferFile[]): void {
   for (const { path: relative, ...entry } of entries) {
+    if (isRoleRuntimePath(relative)) badPath();
     const target = path.join(roleDir, ...components(relative));
     if (entry.kind === "directory") {
       fs.mkdirSync(target, { recursive: true });

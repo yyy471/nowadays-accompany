@@ -18,6 +18,8 @@ import { ConversationStore } from "../../src/storage/conversation/conversation-s
 import { RoleStorage } from "../../src/storage/core/role-storage.js";
 import { resolveSceneBackground } from "../../src/domain/scene-background.js";
 import { readWorldbookImage, readWorldbookRuntime, replaceWorldbooks } from "../../src/storage/role/worldbook-store.js";
+import { ROLE_EXPORT_MODULE_KEYS } from "../../src/application/transfer/role-module-export-catalog.js";
+import { validateTransferFiles } from "../../src/application/transfer/role-transfer-files.js";
 
 const options = { disableMemoryRuntime: true, disablePresetAssistant: true };
 const backend = fileURLToPath(new URL("../../", import.meta.url));
@@ -61,6 +63,43 @@ function cli(config: BackendConfig, command: string, ...args: string[]) {
   return spawnSync(process.execPath, ["--import", "tsx", "src/cli/role-transfer.ts",
     command, "--app-root", config.appRoot, ...args], { cwd: backend, encoding: "utf8" });
 }
+
+test("所有角色模块和完整时间线都排除本机运行态，包不能夹带登录态或临时图", async t => {
+  const source = installation(t), target = installation(t);
+  const { roleId } = await createRole(source);
+  const paths = rolePaths(source.dataRoot, roleId);
+  const marker = "private-" + randomUUID();
+  for (const dir of [paths.browserDir, paths.toolImagesDir]) {
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, "private.bin"), marker);
+  }
+  fs.writeFileSync(path.join(paths.workspaceDir, "notes.md"), "迁移笔记");
+  const app = createBackendApp(source, options);
+  try {
+    const service = app.services.roleTransfer;
+    const preview = await service.previewModuleExport(roleId, ROLE_EXPORT_MODULE_KEYS);
+    const { directory } = await service.confirmModuleExport(roleId, preview.previewId, exportDir(t));
+    for (const name of fs.readdirSync(directory, { recursive: true, encoding: "utf8" })) {
+      assert.doesNotMatch(name, /browser|tool-images|private\.bin/i);
+      const file = path.join(directory, name);
+      if (fs.statSync(file).isFile()) assert.ok(!fs.readFileSync(file).includes(marker));
+    }
+  } finally { await app.close(); }
+  const packet = path.join(exportDir(t), "timeline.json");
+  exportRoleTransfer(source, roleId, packet);
+  const pkg = readRoleTransferPackage(packet);
+  const json = JSON.stringify(pkg);
+  assert.ok(!json.includes(marker) && !json.includes(Buffer.from(marker).toString("base64")));
+  for (const root of ["browser", "tool-images"]) {
+    assert.ok(!pkg.files.some(entry => entry.path.startsWith(root)));
+    assert.throws(() => validateTransferFiles([...pkg.files, { path: root, kind: "directory" }], pkg.tables),
+      /ROLE_TRANSFER_UNSAFE_PATH/);
+  }
+  transfer(target, packet);
+  const restored = rolePaths(target.dataRoot, roleId);
+  assert.equal(fs.readFileSync(path.join(restored.workspaceDir, "notes.md"), "utf8"), "迁移笔记");
+  assert.ok(!fs.existsSync(restored.browserDir) && !fs.existsSync(restored.toolImagesDir));
+});
 
 test("DL-242 正式角色迁移保留当前配图和换场历史，旧包缺表和背景列仍可应用", async (t) => {
   const source = installation(t), target = installation(t), legacyTarget = installation(t);

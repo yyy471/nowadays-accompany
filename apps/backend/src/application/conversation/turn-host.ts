@@ -1,4 +1,6 @@
 import type { ConversationToolOutcome } from "../../domain/conversation.js";
+import type { RolePaths } from "../../infra/backend-paths.js";
+import { prepareToolOutcome } from "./tool-image-receipt.js";
 import { TaskEndedError } from "../../domain/errors.js";
 import type { ConversationStore } from "../../storage/conversation/conversation-store.js";
 import { bindTaskStep } from "../../storage/conversation/task-plans.js";
@@ -15,7 +17,7 @@ export function turnCheckpoints(source: TurnCheckpoints): TurnCheckpoints {
 }
 
 /** 当前执行借用同一角色库连接。转后台后的派发与结算走宿主重新借用连接的回调。 */
-export function turnHost(store: ConversationStore, business: RoleStore):
+export function turnHost(store: ConversationStore, business: RoleStore, paths?: RolePaths):
   Pick<TurnEngineDeps, "modelCalls" | "taskSteps" | "toolCalls"> {
   return {
     modelCalls: {
@@ -42,6 +44,7 @@ export function turnHost(store: ConversationStore, business: RoleStore):
       },
     },
     toolCalls: {
+      ...(paths && { prepareOutcome: (outcome: ConversationToolOutcome) => prepareToolOutcome(paths, outcome) }),
       recover(roleId, step) {
         const call = business.listToolCalls(roleId, step.executionId)
           .find(entry => entry.stepKey === step.stepKey && entry.toolName === step.toolName);

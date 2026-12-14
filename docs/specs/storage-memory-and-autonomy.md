@@ -50,6 +50,8 @@
 | `.../roles/<roleId>/business.sqlite` | 角色业务库（V58） | 保存身份与首次启用资格、窗口消息、任务、执行与计量、记忆证据、自主安排、外观与媒体、普通角色对话批次及消息归属。阶段候选与入场标识见 V47，工具的作用类型、触发原话与明确次数见 V48。检索派生缓存、滚动摘要状态和网页原文送达区间分别由 `memory_search_embeddings`、`window_context_states`、`web_reading_deliveries` 保存。 |
 | `.../roles/<roleId>/execution.sqlite` | 节点检查点库（`EXECUTION_SCHEMA_VERSION = 2`） | `execution_checkpoints` 按执行编号与步号保存完整状态、下一节点与保存时间 |
 | `.../roles/<roleId>/workspace/` | 角色独立工作空间 | 本地 MCP 根目录；日记落盘 `diaries/YYYY-MM-DD/<diaryId>.md`；外观／语音／过场图分置同级 `appearance/`、`voice/`、`scene-images/` |
+| `.../roles/<roleId>/tool-images/` | 工具图片临时存储 | 按需创建，文件保留 24 小时。启动时和每小时清扫过期的受管文件，过期后即使尚未清扫也不可读取 |
+| `.../roles/<roleId>/browser/` | 预留的本机外置运行时目录 | 与工作空间及附件目录分离。仅定义路径，不创建会话 |
 
 - `file:` 凭据的请求路径和真实路径均须在应用根目录内。根下的 `data/`、内部 `secrets/`、`runtime/`、主密钥、会话令牌和 SQLite 文件不可用作凭据。只读取单链接普通文件，打开后复核文件身份。
 - 工作空间 MCP 的读写与内容检索只处理单链接普通文件。覆盖写在同目录独占创建临时文件，写完后原子替换。文本读取上限为 1,000,000 字节，截断时保留完整 UTF-8 字符。
@@ -119,6 +121,9 @@
   - **缓存（DL-239）**：BP1 对应工具定义与渠道共用的核心设定，BP2 对应当前渠道的静态预设和演出规则，BP3 仅放窗口滚动摘要（约 800 字，空则省略），BP4 位于已提交公开历史尾部。Anthropic 最多使用四个断点。当轮状态、世界书与召回证据在历史之后注入。
   - **服饰（DL-237）**：当轮提供当前服饰锚点，角色需要其他服饰时调用 `wardrobe_list`。
   - **历史周期（DL-223）**：保留 60 条，按 20 条步长滚动。新摘要覆盖全部待移出历史后，原子切换版本与左边界；与摘要冲突时以已纠错的长期事件和原始消息为准。
+- **工具图片回执**。外部 MCP 与登记回执的受管工具可返回含 `type: "image"`、`mimeType`、`data` 的内容块。先由[回执适配器](../../apps/backend/src/application/conversation/tool-image-receipt.ts)处理图片。只校验前四张，每张最多 8 MiB，单次累计 16 MiB，每张最多 16,777,216 像素。校验规范 Base64、PNG/JPEG/WebP 文件头与 MIME 一致性，并完整解码。成功图片以随机编号落盘，回执与检查点只留轻量引用和脱敏文字，忽略结构化镜像。调用失败、无效或超限时保留原因提示，工具原状态不变。
+  - [文件访问](../../apps/backend/src/infra/tool-image-files.ts)从角色路径和受管编号定位，拒绝目录联接、符号链接和多硬链接文件。回读时复核大小、期限和 SHA-256。
+  - [续轮投影](../../apps/backend/src/application/conversation/tool-image-projection.ts)供直聊、自主和群聊共用。只处理末尾工具组或原任务紧邻的后台回执，按现有模型图片策略缩放后在工具组外附加一条瞬时消息。历史回查不重新发图。模型不支持视觉或引用失效时以文字说明，未知能力模型拒图时沿用同一轮纯文本回退。聊天附件和立绘仍走 `view_image` 的原有来源与授权。
 - **工具目录与本地 MCP 隔离**（[agent-tools.ts](../../apps/backend/src/application/conversation/agent-tools.ts#L48-L1552)）：
   - **内部工具**：`memory_{search,event,evidence,summary,summary_evidence,correct_event,correct_summary,diary}`、`diary_write`、`state_update`、`autonomy_{schedule,share}`、`skill_{read,run}`、`task_{progress,pause,finish}`、`tool_reconcile`。
   - **本地 stdio MCP** 使用同一入口与握手名 `nowadays-local-tools`。默认或 `--mode workspace` 仅注册 `workspace_read`、`workspace_write`、`workspace_search`，沿用实际路径与最近存在祖先的工作空间边界检查。独立资源显式传入 `--mode command` 时仅注册 `command_run`。它从工作空间内的目录直接启动命令（`shell: false`），以当前用户权限运行，可访问工作空间外文件。两个资源分别遵循 DL-59／DL-71 的开关语义。[本地 MCP 服务](../../apps/backend/src/mcp/local-server.ts)

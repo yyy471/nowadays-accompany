@@ -8,6 +8,7 @@ import { taskToolResources } from "../resources/task-tool-resources.js";
 import type { RoleAccess } from "../role/role-access.js";
 import type { AutonomyService } from "./autonomy-service.js";
 import { readToolOutcome, settleToolCall } from "./tool-dispatcher.js";
+import { captureToolImages } from "./tool-image-receipt.js";
 
 export type EngineeringToolJob = { purpose?: "build" | "review" | "revise"; jobId: string; roleId: string; taskId: string; executionId: string; cwd: string; autonomous: boolean };
 type Outcome = { status: "failed" | "unknown" | "success"; result: unknown };
@@ -83,6 +84,8 @@ export function createEngineeringToolHost(app: AppStore, access: RoleAccess, aut
 
   return {
     resourcesFor, record,
+    captureImages: (roleId: string, response: unknown) =>
+      captureToolImages(access.withStore(roleId, storage => storage.paths), response),
     getResource: (id: string) => app.getResource(id),
     validSkill: (id: string, directory: string, file?: string) => validOfficialSource(app, id, directory, file),
     taskOpen: (roleId: string, taskId: string) =>

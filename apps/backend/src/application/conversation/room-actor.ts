@@ -21,6 +21,7 @@ import { readWorldbookRuntime } from "../../storage/role/worldbook-store.js";
 import { RoleDialoguePresetStore } from "../../storage/role/role-dialogue-preset-store.js";
 import { resolveEffectiveRolePreset } from "../../domain/dialogue-preset.js";
 import { loadAgentTools } from "./agent-tools.js";
+import { attachToolImages } from "./tool-image-projection.js";
 import type { RoomBackground, RoomTurn, RoomSeat } from "./room-turn.js";
 import type { ModelMessage } from "../../domain/model.js";
 import type { InlinePerformanceDirective } from "../../domain/inline-performance-tags.js";
@@ -194,8 +195,10 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
     else
       messages.push({ role: "user", content: "轮到你在房间里发言。", source: { currentAppRequest: true } });
     let background: Promise<void> | null = null;
-    const runner = ctx.createTurnEngine({ ...turnHost(store, storage.business), tools: tools.tools, maxToolRounds: ctx.maxToolRounds,
+    const runner = ctx.createTurnEngine({ ...turnHost(store, storage.business, storage.paths), tools: tools.tools, maxToolRounds: ctx.maxToolRounds,
       resolveModel: () => resolveTurnModel(ctx, roleId, binding),
+      prepareModelMessages: (messages, options) =>
+        attachToolImages(storage, executionId, [...messages], options?.visionSupported !== false),
       // 仅恢复同一群聊委托已保存的工具回执，不能把任何私聊正文带到房间。
       selectEvidence: context => input.pendingTask && context.initialRound ? findAgentEvidence(
         db, { roleId, windowId: roomId, taskId: input.pendingTask.taskId, scope: "window" },

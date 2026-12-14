@@ -175,6 +175,8 @@ Vertex 的「连接 → 安全阈值」对四类可配置内容统一生效。�
 
 ### 3.1 角色活动三态与写入租约
 
+[角色外置运行时](../../apps/backend/src/application/role/role-external-runtimes.ts)由后端按应用实例装配。仅允许就绪、活动且未在删除的角色登记，键在角色内唯一。使用方通过 `touch()` 刷新空闲期，长操作用 `hold()` 并在结束时归还。空闲期默认 15 分钟，可按资源指定。主动释放、超时、角色停机与应用退出共用同一关闭操作，资源实现应在进程退出并解除文件锁后才返回。停机在 `stopped` 确认后触发关闭，保留磁盘数据。应用退出拒绝新登记，等待全部关闭操作结算后再关闭角色库。
+
 1. **三态转移与边界**：
    - 新建角色默认通过 `markCreatedStopped` 置为 `stopped`，避免未配模型即处于活动态。
    - `active` -> `requestStop`：若 `activityRuntime.isRunning(roleId)` 为 `false` 则同步写入 `stopped`（`confirmed: true`）；若正在运行则先置 `stopping`，禁止新对话/自主唤醒与新节点，待运行节点走到可保存进度边界由 `confirmStop` 确认 `stopped`。
@@ -220,6 +222,7 @@ HTTP 设置与主角色代办共享[连接维护用例](../../apps/backend/src/a
   - `app.sqlite` 为决策提交源，所有就绪角色库为从属清理对象；通过 `runWithDecisionCommit` 先确保任一角色库读取/打开或清理准备失败时整笔回滚、原绑定完好。
   - 决策库提交资源删除与 `resource_deletions` 记录后若部分角色库绑定清理失败，删后读取 `listBindings` 会过滤 `listResourceDeletions()`，由后端启动清理或客户端重试同个 `DELETE` 幂等完成剩余清理。
 - **角色删除（[RoleDeletionService](../../apps/backend/src/application/role/role-deletion-service.ts)）**：
+  - 删除收尾用同一截止时间的剩余时长等待角色外置运行时释放。超时或关闭失败返回 `ROLE_BUSY`，保留角色索引和目录，未结束的关闭操作可继续等待。两种历史选项都先停进程，`keepHistory=1` 保留目录，`keepHistory=0` 随角色目录清理。
   - 通过串行队列与 `deleting` 互斥防止并发重复删/同时删光所有角色；事务内二次校验 `LAST_ROLE_REQUIRED`。
   - 清理内存/后台执行时经 `disposeRole` 取消过场图与排队标注，并等待 `waitForRoleInflightIdle`（默认 `roleDeletionWaitMs = 15000`）与记忆空闲；超时抛 `409 ROLE_BUSY` 并经 `onDeletionFailed` 调用 `conversation.wakePendingWork(roleId)` 补发删除期间被拒的维护唤醒。
   - `keepHistory=0` 时记录 `role_deletions` 并删除角色目录，目录被占用未删净时在响应 `filesRemoved: false` 后由下次启动 `reconcilePendingDeletions` 续删。
