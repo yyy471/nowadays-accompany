@@ -48,3 +48,8 @@ test('扫描状态区分空目录、不可读取与导入时目录变更', () =>
   }
   assert.equal(skillIssue(new ApiError('', 500, 'SKILL_DIRECTORY_EMPTY')), undefined);
 });
+
+test('内置浏览器只能在专属详情配置，普通命令的参数由 JSON 原样保留', () => {
+  assert.throws(() => parseMcpImport('{"command":"nowadays-browser"}'), /应用管理/);
+  assert.deepEqual(parseMcpImport('{"command":"node","args":["a b","","c"]}')[0]?.args, ['a b', '', 'c']);
+});

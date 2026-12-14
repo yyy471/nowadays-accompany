@@ -49,7 +49,7 @@ export function extensionIssues(input: { kind: 'mcp' | 'skill'; name: string; co
   // 扫描导入的 Skill 名称取自所选目录的 SKILL.md，导入入口没有名称输入；保存已有 Skill 仍用默认的必填校验。
   if (input.nameRequired !== false && !input.name.trim()) issues.push({ field: 'name', group: '名称', message: T10.name });
   if (input.kind === 'mcp') {
-    if (!input.command.trim()) issues.push({ field: 'command', group: '启动', message: T10.command });
+    if (!input.command.trim()) issues.push({ field: 'command', group: '配置来源', message: T10.command });
     if (!parseExtensionEnv(input.env)) issues.push({ field: 'env', group: '环境变量', message: T11 });
   } else if (!input.source.trim()) {
     issues.push({ field: 'source', group: '来源目录', message: T10.source });
@@ -77,6 +77,7 @@ export function parseMcpImport(raw: string): McpDraft[] {
     const unsupported = Object.keys(config).filter(key => !['type','name','description','command','args','env'].includes(key));
     if (unsupported.length) throw new Error(`${name} 含暂不支持的字段：${unsupported.join('、')}。`);
     if (typeof config.command !== 'string' || !config.command.trim()) throw new Error(`${name} 缺少启动命令 command。`);
+    if (config.command.trim().toLowerCase() === 'nowadays-browser') throw new Error('角色浏览器已由应用管理，请在 MCP 目录中选择它。');
     const args = config.args === undefined ? [] : config.args;
     const env = config.env === undefined ? {} : config.env;
     if (!Array.isArray(args) || !args.every(arg => typeof arg === 'string')) throw new Error(`${name} 的 args 应是字符串数组。`);

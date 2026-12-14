@@ -42,7 +42,7 @@ export const T9 = {
 export const T10 = {
   name: "请填写名称。",
   url: "请填写服务地址。",
-  command: "请填写启动命令。",
+  command: "请粘贴含 command 的 MCP 配置。",
   env: "环境变量需要是 JSON 对象。",
   source: "请填写来源目录。",
 };

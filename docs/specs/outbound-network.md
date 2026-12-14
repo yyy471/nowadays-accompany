@@ -16,6 +16,12 @@
 
 全仓只允许 `outbound-fetch.ts` 调用 `fetch`，其余模块一律走 `outboundFetch`。新增调用点若直接写 `fetch`，`tests/unit/outbound-fetch-choke-point.test.ts` 会失败并指出文件。这一条对应 [SillyTavern](https://github.com/SillyTavern/SillyTavern) 替换 `http(s).globalAgent` 的效果：任何新增出站请求都不可能漏掉代理。
 
+### 角色浏览器的连接边界（DL-266～268）
+
+[浏览器出站代理](../../apps/backend/src/mcp/browser/network.ts)仅监听动态回环端口。启动时将该地址交给浏览器，取消隐式回环绕过。浏览器不持有上游代理密码。每个新连接按原网址调用同一实例的 `routeFor`，复用三档策略和绕过规则。直连、HTTP(S) CONNECT 和 SOCKS 上游均使用本地校验后的目标 IP，浏览器保留原域名用于 Host 和 TLS。代理必须支持对应目标端口的隧道，本地无法安全解析的站点拒绝访问。
+
+无头导航和 CDP 请求拦截逐次检查 URL，连接层另验实际目的地址。仅接受无凭据的公网 HTTP(S)，拒绝本机、私网、链路本地、保留和混合解析结果。回环 HTTP 夹具只在显式注入测试来源时按完整 origin 放行。受管窗口关闭即回收该实例的代理和连接。
+
 ## 2. 三档策略
 
 | 档位 | 解析顺序 | 适用场景 |

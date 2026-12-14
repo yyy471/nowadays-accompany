@@ -96,6 +96,8 @@ node --import tsx src/cli.ts activity resume --role $roleId
 
 ## 4. 本地 MCP 和通用 Skill
 
+内置 `nowadays-browser` 使用本机 Chrome 或 Edge，首次全局启用，需在角色配置里单独开启。设置 → MCP 可查看自动检测、指定浏览器程序并为活动角色打开登录窗口。各角色使用独立的 `roles/<roleId>/browser/`。本机专属接口与错误处理见[角色配置和资源规范](../../docs/specs/role-config-and-activity.md)。
+
 复制 examples/mcp-local.json，替换绝对路径占位符。command 是实际 node.exe 路径；tsx loader 使用绝对 file URL，使工具在角色 workspace 工作目录中也能加载后端依赖。角色 workspace 为 `.nowadays/data/roles/<roleId>/workspace`，由创建角色自动建立。
 
 ```powershell

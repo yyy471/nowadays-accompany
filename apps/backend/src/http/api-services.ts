@@ -26,6 +26,7 @@ import type { EngineeringPool } from "../mcp/engineering-pool.js";
 export interface ApiServices {
   rooms: import("../application/conversation/group-rooms.js").GroupRooms;
   engineeringPool: EngineeringPool;
+  browser: import("../application/resources/managed-browser.js").ManagedBrowser;
   managedEngineering: import("../mcp/managed-engineering.js").ManagedEngineering;
   /** 旧宿主接入名指向相同实例。 */
   pi: import("../mcp/managed-engineering.js").ManagedEngineering;

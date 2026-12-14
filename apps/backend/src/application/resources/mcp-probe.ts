@@ -3,7 +3,8 @@ import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { z } from "zod";
-import type { mcpConfigSchema } from "../../domain/resource.js";
+import { browserTools } from "../../mcp/browser/tools.js";
+import { managedBrowserCommand, type mcpConfigSchema } from "../../domain/resource.js";
 import { McpToolClient } from "../../mcp/client.js";
 import { AppError } from "../../domain/errors.js";
 
@@ -17,6 +18,7 @@ function commandExists(command: string, env: Record<string, string>, cwd: string
 }
 
 export async function probeMcp(draft: z.infer<typeof mcpConfigSchema>) {
+  if (draft.command === managedBrowserCommand) return { tools: browserTools.map(({ name, description }) => ({ name, description })) };
   const workspace = await mkdtemp(path.join(os.tmpdir(), "nowadays-mcp-probe-"));
   let client: McpToolClient | undefined;
   try {

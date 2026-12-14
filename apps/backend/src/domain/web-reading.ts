@@ -16,6 +16,7 @@ export interface WebReadingProjection {
 }
 
 export interface WebReadingRequest {
+  snapshot?: { title: string; elements: string[] };
   kind: "web_reading";
   sourceToolCallId?: string;
   request: { offset: number; url?: string; pageVersion?: string; maxChars?: number };

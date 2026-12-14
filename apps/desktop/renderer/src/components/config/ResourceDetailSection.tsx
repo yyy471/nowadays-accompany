@@ -8,6 +8,7 @@ import { Button, Field, Input, useConfirm } from '../../ui';
 import { useSheet } from './sheet/sheet-context';
 import { useWrite } from './write-runner';
 import { captureSavedSummary } from './sheet/save-feedback';
+import { BrowserSettings } from './BrowserSettings';
 import { ExtensionFields, SavedMcpProbe, parseExtensionEnv } from './ExtensionImport';
 import { COMMAND_MCP_RISK, extensionIssues, isCommandMcp } from './extension-import';
 import { MediaGroup } from './MediaSheet';
@@ -607,8 +608,8 @@ function ExtensionManagement({ resource, onConfigure, roles, activities, active,
   const savedRef = useRef(resource);
   useEffect(() => { savedRef.current = resource; }, [resource]);
   const [name, setName] = useState(resource.name);
-  const [command, setCommand] = useState(String(resource.config.command || ''));
-  const [args, setArgs] = useState(Array.isArray(resource.config.args) ? resource.config.args.join('\n') : '');
+  const command = String(resource.config.command || '');
+  const browser = resource.kind === 'mcp' && command === 'nowadays-browser';
   const [env, setEnv] = useState(JSON.stringify(resource.config.env || {}, null, 2));
   const [sourcePath, setSourcePath] = useState(String(resource.config.sourcePath || ''));
   const [busy, setBusy] = useState(false);
@@ -633,10 +634,9 @@ function ExtensionManagement({ resource, onConfigure, roles, activities, active,
   const issues = extensionIssues({ kind, name, command, env, source: sourcePath });
   const fieldInvalid = issues.length > 0;
   const firstIssue = issues[0];
-  const argsText = Array.isArray(resource.config.args) ? resource.config.args.join('\n') : '';
   const envSaved = JSON.stringify(resource.config.env || {}, null, 2);
   const envChanged = variables ? !sameExtensionEnv(variables, resource.config.env) : env !== envSaved;
-  const connectionChanges = isMcp ? [command.trim() !== String(resource.config.command || ''), args !== argsText, envChanged] : [];
+  const connectionChanges = isMcp ? [envChanged] : [];
   const count = [name.trim() !== resource.name, ...connectionChanges, !isMcp && sourcePath.trim() !== String(resource.config.sourcePath || '')].filter(Boolean).length;
   const entries = (report?.references ?? []).filter(item => item.reason !== 'ROLE_BINDING' || item.bindingEnabled);
   const users = referenceUsers(entries, roles, activities, () => '已开启');
@@ -690,7 +690,7 @@ function ExtensionManagement({ resource, onConfigure, roles, activities, active,
         return;
       }
       const config = isMcp
-        ? { ...resource.config, command: command.trim(), args: args === argsText ? resource.config.args : args ? args.split('\n') : [], env: variables }
+        ? { ...resource.config, env: variables }
         : { ...resource.config, sourcePath: sourcePath.trim(), description: sourcePath.trim() === resource.config.sourcePath ? resource.config.description : undefined };
       const updated = await api<Resource>(path, { method: 'PATCH', body: { name: name.trim(), config } });
       savedRef.current = updated;
@@ -705,16 +705,16 @@ function ExtensionManagement({ resource, onConfigure, roles, activities, active,
   const open = (group?: string, trigger?: HTMLElement) => sheetApi.open({ id: sheetId, title: group ? `${resource.name} · ${group}` : `编辑「${resource.name}」`, shape: group ? 'compact' : 'full', group, anchor: trigger?.closest<HTMLElement>('.config-sum') ?? trigger, focusReturn: trigger?.matches('button') ? trigger : trigger?.querySelector<HTMLElement>('.config-sum-edit') });
   const discard = () => {
     const saved = savedRef.current;
-    setName(saved.name); setCommand(String(saved.config.command || '')); setArgs(Array.isArray(saved.config.args) ? saved.config.args.join('\n') : '');
+    setName(saved.name);
     setEnv(JSON.stringify(saved.config.env || {}, null, 2)); setSourcePath(String(saved.config.sourcePath || '')); setWriteError(''); setShowErrors(false);
   };
-  const address = isMcp ? `stdio · ${String(resource.config.command || '')}` : String(resource.config.sourcePath || '');
+  const address = browser ? '内置受管 MCP' : isMcp ? '本地 MCP' : String(resource.config.sourcePath || '');
   const envKeys = Object.keys((resource.config.env || {}) as Record<string, unknown>);
   return <div hidden={!active} className="config-prose">
     <ServiceHeading title={resource.name} address={address} enabled={resource.enabled} onEdit={trigger => open(undefined, trigger)}/>
-    {onConfigure && <div className="config-actions"><Button size="sm" onClick={onConfigure}>去角色配置启用</Button></div>}
-    {isMcp && active && <SavedMcpProbe key={version} resourceId={resource.resourceId} enabled={resource.enabled}/>}
-    {isMcp ? <><ServiceRow label="启动" value={`${String(resource.config.command || '')} ${argsText.replaceAll('\n', ' ')}`.trim()} keys={['stdio']} onOpen={trigger => open('启动', trigger)}/><ServiceRow label="环境变量" value={envKeys.join('、') || '无'} status={envKeys.length ? 'ok' : 'none'} statusText={envKeys.length ? '值已保存' : '未设置'} onOpen={trigger => open('环境变量', trigger)}/></> : resource.officialSkill ? <ServiceRow label="来源" value="应用内置，随版本更新"/> : <ServiceRow label="来源目录" value={String(resource.config.sourcePath || '')} onOpen={trigger => open('来源目录', trigger)}/>}
+    {!isMcp && onConfigure && <div className="config-actions"><Button size="sm" onClick={onConfigure}>去角色配置启用</Button></div>}
+    {isMcp && active && <SavedMcpProbe managed={browser} onConfigure={onConfigure} key={version} resourceId={resource.resourceId} enabled={resource.enabled}/>}
+    {browser ? active && <BrowserSettings resource={resource}/> : isMcp ? <ServiceRow label="环境变量" value={envKeys.join('、') || '无'} status={envKeys.length ? 'ok' : 'none'} statusText={envKeys.length ? '值已保存' : '未设置'} onOpen={trigger => open('环境变量', trigger)}/> : resource.officialSkill ? <ServiceRow label="来源" value="应用内置，随版本更新"/> : <ServiceRow label="来源目录" value={String(resource.config.sourcePath || '')} onOpen={trigger => open('来源目录', trigger)}/>}
     {isMcp && isCommandMcp(resource.config) && <p className="config-sheet-note">{COMMAND_MCP_RISK}</p>}
     <ServiceManagementRow name={resource.name} enabled={resource.enabled} busy={toggleBusy} disabled={write.busy || write.resuming || !report || (resource.enabled && !report.canDisable)} onChange={enabled => void run(enabled ? 'enable' : 'disable')}/>
     <ServiceUseRow entries={names} loading={!report} error={reportError}/>
@@ -724,7 +724,7 @@ function ExtensionManagement({ resource, onConfigure, roles, activities, active,
     {useActions.error && <p role="alert">{useActions.error}</p>}
     <ServiceSheet id={sheetId} active={active} count={count} busy={busy} onDiscard={discard}
       footer={<ServiceSheetActions count={count} busy={busy} invalid={showErrors && fieldInvalid} blockedReason={report ? !report.canUpdate ? '请先解除正在使用的绑定或任务。' : undefined : reportError || '正在检查占用…'} error={writeError} pauseNames={pauseNames} onInvalidSubmit={showErrors && fieldInvalid ? expandAndFocus : undefined} onSubmit={() => void run('save')}/>}>
-      {group => <><ExtensionFields officialSkill={resource.officialSkill} kind={kind} group={group} name={name} onName={setName} command={command} onCommand={setCommand} args={args} onArgs={setArgs} env={env} onEnv={setEnv} source={sourcePath} onSource={setSourcePath} busy={busy} showErrors={showErrors}/></>}
+      {group => <><ExtensionFields officialSkill={resource.officialSkill} kind={kind} group={group} name={name} onName={setName} command={command} managed={browser} env={env} onEnv={setEnv} source={sourcePath} onSource={setSourcePath} busy={busy} showErrors={showErrors}/></>}
     </ServiceSheet>
     <ServiceDeleteSheet id={deleteId} active={active} name={resource.name} occupied={names} busy={busy} disabled={!report?.canDelete || activeUsers.length > 0} error={deleteError} onRemove={() => void run('delete')}/>
   </div>;

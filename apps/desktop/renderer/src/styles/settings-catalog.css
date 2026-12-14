@@ -240,7 +240,6 @@
 
 .config-sheet:has(.config-service-form) .config-connection { grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .config-sheet:has(.config-service-form) .config-connection > .field:first-child,
-.config-service-launch-command { width: calc((100% - 16px) / 2); }
 .config-sheet:has(.config-service-form) .config-grp-fields > .field:has(.nd-model-picker) {
   grid-template-columns: auto minmax(0, 1fr);
   gap: 12px 8px;
@@ -396,3 +395,18 @@
   gap: var(--nd-semantic-space-icon-label);
   overflow-wrap: anywhere;
 }
+
+.config-browser-roles {
+  display: grid;
+  gap: 8px;
+  padding-block: 12px;
+  overflow-wrap: anywhere;
+}
+.config-browser-login {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.config-browser-login > span { flex: 1 1 12em; min-width: 0; }

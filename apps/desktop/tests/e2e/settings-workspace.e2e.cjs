@@ -28,9 +28,12 @@ wavHeader.writeUInt32LE(16000, 24); wavHeader.writeUInt32LE(32000, 28); wavHeade
 wavHeader.writeUInt16LE(16, 34); wavHeader.write('data', 36); wavHeader.writeUInt32LE(wavHeader.length - 44, 40);
 fs.writeFileSync(sampleWavPath, wavHeader);
 const roles = ['甲', '乙'].map((name, i) => ({ roleId: i ? 'b' : 'a', displayName: `${name}角色`, status: 'ready' }));
+const browserStatus = { resourceId: 'x90', detectedPath: 'C:/Program Files/Chrome/chrome.exe', customPath: null,
+  effectivePath: 'C:/Program Files/Chrome/chrome.exe', roles: [{ roleId: 'a', name: '甲角色', enabled: true, login: 'closed' }] };
 const resources = [{ resourceId: 'm1', kind: 'model', name: '测试模型', enabled: true, config: { protocol: 'openai-chat', baseUrl: 'http://127.0.0.1:1234', modelName:'local-model' }, credential: { status: 'missing' }, lastTest: null }, { resourceId: 'x1', kind: 'mcp', name: '文件工具', enabled: true, config: { command: 'node', args: [], env: {} } }];
 const roleStates = { a: 'active', b: 'active', c: 'active' };
 const definitions = {};
+resources.push({ resourceId:'x90', kind:'mcp', name:'角色独立浏览器', enabled:true, config:{ command:'nowadays-browser', args:[], env:{} } });
 const bindings = { a: [], b: [{ capability: 'mcp', resourceId: 'x1', enabled: true, modelName: null }] };
 const revisions = { a: 1, b: 1 };
 const budgets = { a: { localDate: '2026-11-11', usedPoints: 7, dailyLimit: 200, unlimited: false }, b: { localDate: '2026-11-11', usedPoints: 7, dailyLimit: 200, unlimited: false } };
@@ -372,6 +375,21 @@ const server = http.createServer((req, res) => {
   if (p === '/v1/resources' && req.method === 'POST') { let body = ''; req.on('data', chunk => body += chunk); return req.on('end', () => { const data = JSON.parse(body); const resourceId = data.kind === 'model' ? `m${nextModelId++}` : `x${nextExtId++}`; if (typeof data.secret === 'string') savedSecrets[resourceId] = data.secret; const created = { resourceId, kind: data.kind, name: data.name, enabled: true, config: data.config, credential: { status: data.secret ? 'stored' : 'missing' }, lastTest: null }; resources.push(created); json(res, created, 201); }); }
   if (p === '/v1/resources/skills/discover' && ['EMPTY', 'UNREADABLE'].includes(skillFailure))
     return json(res, { error: { code: 'SKILL_DIRECTORY_' + skillFailure } }, 400);
+  if (p === '/v1/resources/mcp/browser/login') {
+    return readRaw(req, raw => {
+      assert.equal(JSON.parse(raw).roleId, 'a');
+      browserStatus.roles[0].login = 'open';
+      json(res, browserStatus);
+    });
+  }
+  if (p === '/v1/resources/mcp/browser') {
+    if (req.method === 'GET') return json(res, browserStatus);
+    return readRaw(req, raw => {
+      browserStatus.customPath = JSON.parse(raw).customPath;
+      browserStatus.effectivePath = browserStatus.customPath || browserStatus.detectedPath;
+      json(res, browserStatus);
+    });
+  }
   if (p === '/v1/resources/mcp/probe') return json(res, { tools: [] });
   if (p === '/v1/resources/skills/discover') return json(res, { items: scanLibrary ? library : library.slice(0,1) });
   if (p === '/v1/resources/skills/import') {
@@ -824,18 +842,20 @@ async function run() {
   const group = (label, selector) => `[...document.querySelectorAll('${sheet} .config-grp')].find(group=>group.querySelector('.config-grp-label b')?.textContent===${JSON.stringify(label)})?.querySelector(${JSON.stringify(selector)})`;
   const temporaryTool = '临时工具用于检查长回执换行时各个按钮的可达性'.repeat(6);
   await add('添加 MCP');
-  await click(sheetButton('高级配置'));
-  await ev(setValue(group('名称', 'input'), temporaryTool));
-  await ev(setValue(group('启动', 'input'), 'node'));
+  assert.doesNotMatch(await ev(`${element(sheet)}.innerText`), /高级配置|启动命令|启动参数/);
+  await value('textarea[aria-label="粘贴 MCP 配置"]', JSON.stringify({ name: temporaryTool, command: 'node', args: ['a b', ''] }));
   await click(sheetButton('测试连接'));
   await sheetText('连接成功，发现 0 个工具');
   assert.equal(await ev("document.querySelectorAll('.config-sheet .config-probe-feedback[role=status]').length"), 1);
   await click(sheetButton('添加'));
   await heading(temporaryTool);
   await edit();
-  await ev(setValue(group('启动', 'input'), 'node2'));
+  assert.doesNotMatch(await ev(`${element(sheet)}.innerText`), /启动命令|启动参数/);
+  await ev(setValue(group('环境变量', 'textarea'), '{"LANG":"zh"}'));
   await save();
-  await until(() => resources.find(item => item.resourceId === 'x2')?.config.command === 'node2');
+  await until(() => resources.find(item => item.resourceId === 'x2')?.config.env.LANG === 'zh');
+  assert.deepEqual(resources.find(item => item.resourceId === 'x2').config.args, ['a b', '']);
+  assert.equal(resources.find(item => item.resourceId === 'x2').config.command, 'node');
   await closed();
   const toolSwitch = element(`[role=switch][aria-label="全局启用${temporaryTool}"]`);
   const themeControl = preset => `.studio-shell .studio-header .ui-theme-switcher [data-theme-choice="${preset}"]`;
@@ -884,6 +904,38 @@ async function run() {
   await click(button('删除 MCP…'));
   await click(sheetButton('删除'));
   await until(() => !resources.some(item => item.resourceId === 'x2'));
+  await select('x90');
+  await heading('角色独立浏览器');
+  const loginButton = element('.config-browser-login button');
+  const pathEdit = element('[aria-label="编辑浏览器路径"]');
+  await until(() => ev(`!!${pathEdit}`));
+  for (const preset of ['nightwave','daylight']) {
+    await click(element(themeControl(preset)));
+    await until(() => ev(`document.documentElement.dataset.uiPreset === '${preset}'`));
+    for (const [width, height] of [[1440,840],[720,540],[1280,800]]) {
+      await cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+      await until(() => ev(`[${loginButton}, ${pathEdit}].every(node => {
+        const box = node.getBoundingClientRect();
+        return box.width > 0 && box.left >= 0 && box.right <= innerWidth;
+      })`), '浏览器操作在正文宽度内');
+    }
+  }
+  await ev(`${pathEdit}.focus()`);
+  for (const type of ['keyDown','keyUp']) await cmd('Input.dispatchKeyEvent', { type, key:'Enter', code:'Enter', windowsVirtualKeyCode:13, text:type === 'keyDown' ? '\r' : '' });
+  await sheetTitle('浏览器路径');
+  await value('input', 'C:/Custom/msedge.exe');
+  await save();
+  await closed();
+  assert.equal(browserStatus.customPath, 'C:/Custom/msedge.exe');
+  await click(pathEdit);
+  await click(sheetButton('清空路径'));
+  await save();
+  await closed();
+  assert.equal(browserStatus.customPath, null);
+  await click(loginButton);
+  await until(() => ev(`${loginButton}.disabled && ${loginButton}.textContent.includes('用户操作中')`));
+  browserStatus.roles[0].login = 'closed';
+  await until(() => ev(`!${loginButton}.disabled`));
   await select('x1');
   await click(button('删除 MCP…'));
   await click(sheetButton('删除'));

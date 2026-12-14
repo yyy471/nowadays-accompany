@@ -214,3 +214,4 @@
 - [Nowadays 官方系统 Skill 详细设计与实施（DL-250～255）](./09-role-runtime-and-transfer/nowadays-system-skill-design.md) · 角色卡与世界书创作、配置代办、交付验收、七类实测、多轮精修与主角色任务续行
 - 原 401 · [新角色首次思考、网页阅读与单角色迁移，含 DL-243～245 材料交换、局部导入及角色配置标签](./09-role-runtime-and-transfer/role-runtime-and-transfer.md) · [导入入口、条件字段、分层识别与中断恢复](./09-role-runtime-and-transfer/role-runtime-and-transfer.md#92-导入入口与条件字段)
 - 原 402 · [长期对话、世界书与角色表现联调](./09-role-runtime-and-transfer/long-dialogue-quality.md)
+- [角色独立浏览器与 MCP 配置（DL-266～268）](./09-role-runtime-and-transfer/managed-browser.md) · 内置资源、登录互斥、网络边界与桌面自验

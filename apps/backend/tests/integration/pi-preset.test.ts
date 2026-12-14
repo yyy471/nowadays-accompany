@@ -23,13 +23,13 @@ test("首次预置启用主角色绑定，重复启动保留关闭、解绑和�
   let app = open();
   try {
     const id = app.appStore.getRoleIndexByBuiltinKey("xiacheng")!.roleId;
-    const [pi] = app.services.resources.list("mcp");
+    const [pi] = app.services.resources.list("mcp").filter(item => item.adminSeatOnly);
     assert.ok(pi?.adminSeatOnly && pi.enabled);
     const binding = { resourceId: pi.resourceId, capability: "mcp" as const };
     for (const expected of [true, false, null]) {
       await app.close();
       app = open();
-      assert.deepEqual(app.services.resources.list("mcp").map(r => r.resourceId), [pi.resourceId]);
+      assert.deepEqual(app.services.resources.list("mcp").filter(item => item.adminSeatOnly).map(r => r.resourceId), [pi.resourceId]);
       const bindings = app.services.resources.listBindings(id);
       const official = app.services.resources.list("skill").find(s => s.officialSkill);
       assert.ok(official);
@@ -45,7 +45,7 @@ test("首次预置启用主角色绑定，重复启动保留关闭、解绑和�
     app.services.resources.remove(pi.resourceId);
     await app.close();
     app = open();
-    assert.deepEqual(app.services.resources.list("mcp").map(r => r.enabled), [false]);
+    assert.deepEqual(app.services.resources.list("mcp").filter(item => item.adminSeatOnly).map(r => r.enabled), [false]);
     assert.deepEqual(app.services.resources.listBindings(id), []);
   } finally { await app.close(); fs.rmSync(root, { recursive: true, force: true }); }
 });
@@ -65,7 +65,7 @@ test("V12 老库首次引入 Pi 时为已有主角色补绑，保留原有资源
     try { legacy.exec("DROP TABLE builtin_resource_seeds"); legacy.pragma("user_version = 12"); }
     finally { legacy.close(); }
     app = createBackendApp(config, { disableMemoryRuntime: true });
-    const [pi] = app.services.resources.list("mcp");
+    const [pi] = app.services.resources.list("mcp").filter(item => item.adminSeatOnly);
     const official = app.services.resources.list("skill").find(s => s.officialSkill);
     assert.ok(official);
     assert.deepEqual(app.services.resources.listBindings(id).map(b => [b.resourceId, b.enabled]).sort(),
@@ -86,7 +86,7 @@ test("老库已有自定义名称的托管 Pi，升级保留原资源和已解�
     app.services.resources.replaceBindings(id, []);
     await app.close();
     app = createBackendApp(config, { disableMemoryRuntime: true });
-    assert.deepEqual(app.services.resources.list("mcp"), [pi]);
+    assert.deepEqual(app.services.resources.list("mcp").filter(item => item.adminSeatOnly), [pi]);
     assert.deepEqual(app.services.resources.listBindings(id).map(b => [b.capability, b.resourceId]),
       [["skill", app.services.resources.list("skill").find(s => s.officialSkill)!.resourceId]]);
   } finally { await app.close(); fs.rmSync(root, { recursive: true, force: true }); }
@@ -97,7 +97,7 @@ test("普通角色即使残留绑定或续用权也不可发现、借用或派�
   try {
     const { app, roleId } = f;
     const adminId = app.appStore.getRoleIndexByBuiltinKey("xiacheng")!.roleId;
-    const id = app.services.resources.list("mcp")[0]!.resourceId;
+    const id = app.services.resources.list("mcp").filter(item => item.adminSeatOnly)[0]!.resourceId;
     const binding = { capability: "mcp" as const, resourceId: id, enabled: true };
     assert.throws(() => app.services.resources.replaceBindings(roleId, [binding]), { code: "PI_ADMIN_SEAT_REQUIRED", status: 403 });
     withStorage(f, storage => storage.business.ensureMcpBinding(roleId, id));
@@ -136,7 +136,7 @@ test("播种合并历史重复 Pi 的绑定与续用权，停用优先", async (
   try {
     const { app } = f;
     const roleId = app.appStore.getRoleIndexByBuiltinKey("xiacheng")!.roleId;
-    const [first] = app.services.resources.list("mcp");
+    const [first] = app.services.resources.list("mcp").filter(item => item.adminSeatOnly);
     const config = { command: managedPiCommand, env: {}, args: [] };
     const duplicate = app.appStore.createResource({ resourceId: "duplicate", kind: "mcp", config, name: "旧项", enabled: false });
     const task = withStorage({ ...f, roleId }, ({ business }) => {
@@ -147,7 +147,7 @@ test("播种合并历史重复 Pi 的绑定与续用权，停用优先", async (
       return task;
     });
     app.services.resources.ensureManagedPi(roleId);
-    assert.deepEqual(app.services.resources.list("mcp").map(r => [r.resourceId, r.enabled]), [[first!.resourceId, false]]);
+    assert.deepEqual(app.services.resources.list("mcp").filter(item => item.adminSeatOnly).map(r => [r.resourceId, r.enabled]), [[first!.resourceId, false]]);
     assert.deepEqual(app.services.resources.listBindings(roleId).map(r => [r.resourceId, r.enabled]), [[first!.resourceId, false]]);
     assert.deepEqual(withStorage({ ...f, roleId }, ({ business }) =>
       business.listResourceContinuations(roleId, task.taskId).map(r => r.resourceId)), [first!.resourceId]);

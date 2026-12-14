@@ -11,6 +11,12 @@ export function isManagedPiResource(resource: { kind: ResourceKind; config: Reco
   return resource.kind === "mcp" && resource.config.command === managedPiCommand;
 }
 
+export const managedBrowserCommand = "nowadays-browser";
+export function browserPathKey(resourceId: string) { return managedBrowserCommand + ":" + resourceId; }
+export function isManagedBrowserResource(resource: { kind: ResourceKind; config: Record<string, unknown> }): boolean {
+  return resource.kind === "mcp" && resource.config.command === managedBrowserCommand;
+}
+
 export const modelProtocolSchema = z.enum([
   "openai-chat",
   "openai-responses",
@@ -103,7 +109,10 @@ export const mcpConfigSchema = z
     args: z.array(z.string().max(2000)).max(200),
     env: z.record(z.string(), z.string()),
   })
-  .strict();
+  .strict()
+  .refine(({ command, args, env }) => command.trim().toLowerCase() !== managedBrowserCommand ||
+    (command === managedBrowserCommand && !args.length && !Object.keys(env).length),
+    { message: "角色浏览器由应用管理，不能配置启动参数或环境变量" });
 
 export const skillConfigSchema = z
   .object({

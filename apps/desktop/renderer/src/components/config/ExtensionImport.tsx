@@ -12,9 +12,9 @@ import { mcpSummary, skillIssue, parseMcpImport, personalArgument, isCommandMcp,
 
 export { parseExtensionEnv };
 
-export function ExtensionFields({ kind, officialSkill, group, name, onName, command, onCommand, args, onArgs, env, onEnv, source, onSource, busy, creating, showErrors = false }: {
+export function ExtensionFields({ kind, officialSkill, group, name, onName, command, managed, env, onEnv, source, onSource, busy, creating, showErrors = false }: {
   kind: 'mcp' | 'skill'; officialSkill?: boolean; group?: string; name: string; onName: (value: string) => void;
-  command: string; onCommand: (value: string) => void; args: string; onArgs: (value: string) => void;
+  command: string; managed?: boolean;
   env: string; onEnv: (value: string) => void; source: string; onSource: (value: string) => void; busy: boolean; creating?: boolean; showErrors?: boolean;
 }) {
   const [choosing, setChoosing] = useState(false);
@@ -32,10 +32,7 @@ export function ExtensionFields({ kind, officialSkill, group, name, onName, comm
   return <>
     <MediaGroup title="名称" group={group}><div className="config-service-field-one"><Field label="名称" error={errorOf('name')}><Input value={name} maxLength={200} disabled={busy} placeholder={creating ? '起一个好认的名字' : undefined} onChange={event => onName(event.target.value)}/></Field></div></MediaGroup>
     {kind === 'mcp' ? <>
-      <MediaGroup title="启动" group={group}><div className="config-service-launch-command"><Field label="启动命令" error={errorOf('command')}><Input value={command} disabled={busy} placeholder="例如 npx、uvx、node" spellCheck={false} onChange={event => onCommand(event.target.value)}/></Field></div>
-        <Field label="启动参数"><Textarea className="config-service-code" rows={3} value={args} disabled={busy} placeholder="每行一个参数" spellCheck={false} onChange={event => onArgs(event.target.value)}/></Field>
-      </MediaGroup>
-      <MediaGroup title="环境变量" group={group}><div className="config-service-unlabelled"><Field label="环境变量" error={errorOf('env')}><Textarea className="config-service-code" rows={4} value={env} disabled={busy} placeholder='{"KEY": "value"}' spellCheck={false} onChange={event => onEnv(event.target.value)}/></Field></div></MediaGroup>
+      {!managed && <MediaGroup title="环境变量" group={group}><div className="config-service-unlabelled"><Field label="环境变量" error={errorOf('env')}><Textarea className="config-service-code" rows={4} value={env} disabled={busy} placeholder='{"KEY": "value"}' spellCheck={false} onChange={event => onEnv(event.target.value)}/></Field></div></MediaGroup>}
     </> : officialSkill ? <p className="config-muted">官方内容随应用更新，使用其他目录请单独添加 Skill。</p> : <MediaGroup title="来源目录" group={group}><div className="config-service-folder config-service-unlabelled">
       <span className="config-skill-source" title={source}>{source || '尚未选择目录'}</span>
       <Button size="sm" disabled={busy || choosing} {...fileDropProps(choose, busy || choosing)}
@@ -67,19 +64,22 @@ function useToolProbe() {
   return { busy, tools, error, clear, run, attempt: generation.current };
 }
 
-function ToolProbe({ probe, disabled, onTest }: { probe: ReturnType<typeof useToolProbe>; disabled: boolean; onTest: () => void }) {
+function ToolProbe({ probe, disabled, onTest, managed, onConfigure }: { managed?: boolean; onConfigure?: () => void; probe: ReturnType<typeof useToolProbe>; disabled: boolean; onTest: () => void }) {
   const { tools, busy, error, attempt } = probe;
   return <div>
-    <div className="config-actions"><Button size="sm" busy={busy} disabled={disabled} onClick={onTest}>测试连接</Button></div>
+    <div className="config-actions">
+      {onConfigure && <Button size="sm" onClick={onConfigure}>去角色配置启用</Button>}
+      <Button size="sm" busy={busy} disabled={disabled} onClick={onTest}>{managed ? '查看工具' : '测试连接'}</Button>
+    </div>
     <ProbeFeedback busy={busy} notice={error ? { role: 'alert', text: error } : tools
-      ? { role: 'status', text: `连接成功，发现 ${tools.length} 个工具`, attempt } : null}/>
+      ? { role: 'status', text: managed ? `内置 ${tools.length} 个工具` : `连接成功，发现 ${tools.length} 个工具`, attempt } : null}/>
     {!!tools?.length && <ul>{tools.map(tool => <li key={tool.name}><strong>{tool.name}</strong> {tool.description}</li>)}</ul>}
   </div>;
 }
 
-export function SavedMcpProbe({ resourceId, enabled }: { resourceId: string; enabled: boolean }) {
+export function SavedMcpProbe({ resourceId, enabled, managed, onConfigure }: { resourceId: string; enabled: boolean; managed: boolean; onConfigure?: () => void }) {
   const probe = useToolProbe();
-  return <ToolProbe probe={probe} disabled={!enabled} onTest={() => void probe.run({ resourceId })}/>;
+  return <ToolProbe probe={probe} managed={managed} onConfigure={onConfigure} disabled={!enabled} onTest={() => void probe.run({ resourceId })}/>;
 }
 
 export function ExtensionCreate<R extends { resourceId: string; name: string }>({ kind, active, trigger, dropped, onCancel, onCreated }: {
@@ -97,7 +97,6 @@ export function ExtensionCreate<R extends { resourceId: string; name: string }>(
   const [args, setArgs] = useState<string[]>([]);
   const [env, setEnv] = useState('{}');
   const [description, setDescription] = useState('');
-  const [advanced, setAdvanced] = useState(false);
   // DL-205：新建纸笺显式提交后才在字段内标错；修正后即时解除。
   const [showErrors, setShowErrors] = useState(false);
   const [source, setSource] = useState('');
@@ -131,10 +130,8 @@ export function ExtensionCreate<R extends { resourceId: string; name: string }>(
   const focusFirstError = () => requestAnimationFrame(() => requestAnimationFrame(() => {
     document.querySelector<HTMLElement>('.config-sheet [aria-invalid="true"]')?.focus({ preventScroll: true });
   }));
-  // DL-205：MCP 首错可能在折叠的高级配置里，提交时自动展开再聚焦；Skill 未选技能时聚焦勾选处。
   const expandAndFocus = () => {
     setShowErrors(true);
-    if (kind === 'mcp' && !advanced && fieldInvalid) setAdvanced(true);
     if (kind === 'skill' && !fieldInvalid) {
       requestAnimationFrame(() => requestAnimationFrame(() => {
         const target = document.querySelector<HTMLElement>('.config-sheet input[type="checkbox"]')
@@ -153,7 +150,7 @@ export function ExtensionCreate<R extends { resourceId: string; name: string }>(
   }
   function reset() {
     setJson(''); setChoices([]); useServer(); setSource(''); setSkills([]); setSelected([]);
-    setAdvanced(false); setShowErrors(false); setDiscovering(false); setSaving(false); setIssue(undefined); pending.current++;
+    setShowErrors(false); setDiscovering(false); setSaving(false); setIssue(undefined); pending.current++;
   }
   function recognize(text: string) {
     setJson(text);
@@ -217,9 +214,6 @@ export function ExtensionCreate<R extends { resourceId: string; name: string }>(
       else setError(errorText(reason));
     } finally { setSaving(false); finish(); }
   }
-  function changeArg(index: number, value: string) {
-    setArgs(args.map((arg, i) => i === index ? value : arg)); probe.clear();
-  }
   const imported = choices.find(item => item.name === choice);
   return <ServiceSheet id={id} active={active} count={count} busy={busy} onDiscard={() => { reset(); onCancel(); }}
     footer={<ServiceSheetActions creating count={count} busy={saving} invalid={showErrors && (fieldInvalid || selectionMissing)} error={error}
@@ -227,20 +221,15 @@ export function ExtensionCreate<R extends { resourceId: string; name: string }>(
       onInvalidSubmit={showErrors && count > 0 && (fieldInvalid || selectionMissing) ? expandAndFocus : undefined}
       onSubmit={() => void save()}/>}>
     {() => kind === 'mcp' ? <>
-      <MediaGroup title="配置来源"><Field label="粘贴 MCP 配置" hint="从工具作者的说明中复制整段 JSON。"><Textarea aria-label="粘贴 MCP 配置" placeholder={'{"mcpServers": { … }}'} rows={4} value={json} disabled={busy} spellCheck={false} onChange={e => recognize(e.target.value)}/></Field>
+      <MediaGroup title="配置来源"><Field label="粘贴 MCP 配置" error={showErrors && !imported ? error || "请粘贴 MCP 配置。" : undefined} hint="从工具作者的说明中复制整段 JSON。"><Textarea aria-label="粘贴 MCP 配置" placeholder={'{"mcpServers": { … }}'} rows={4} value={json} disabled={busy} spellCheck={false} onChange={e => recognize(e.target.value)}/></Field>
       {choices.length > 1 && <Field label="本次添加的工具"><Select aria-label="本次添加的工具" value={choice} disabled={busy} onChange={e => useServer(choices.find(item => item.name === e.target.value))}>{choices.map(item => <option key={item.name}>{item.name}</option>)}</Select></Field>}
       {imported && <p className="config-sheet-note">{mcpSummary(choice, command, args, variables)}</p>}</MediaGroup>
-      {!advanced && imported && <MediaGroup title="工具配置">
+      {imported && <MediaGroup title="工具配置">
         <Field label="工具名称" error={showErrors ? extensionFieldError(issues, 'name') : undefined}><Input value={name} disabled={busy} onChange={e => setName(e.target.value)}/></Field>
         {Object.entries(imported.env).filter(([key, initial]) => !initial || /key|secret|token|pass|credential/i.test(key) || personalArgument(initial)).map(([key]) =>
           <Field key={key} label={key} hint="按工具作者的说明填写。"><Input aria-label={key} type={/key|secret|token|pass|credential/i.test(key) ? 'password' : 'text'} value={variables?.[key] ?? ''} disabled={busy} onChange={e => { probe.clear(); setEnv(JSON.stringify({ ...variables, [key]: e.target.value }, null, 2)); }}/></Field>)}
-        {imported.args.map((arg, i) => personalArgument(arg) && <Field key={i} label={'路径或参数 ' + (i + 1)}><Input value={args[i] ?? ''} disabled={busy} onChange={e => changeArg(i, e.target.value)}/></Field>)}
       </MediaGroup>}
-      <div className="config-actions"><Button size="sm" variant="ghost" aria-expanded={advanced} disabled={busy} onClick={() => setAdvanced(!advanced)}>高级配置</Button></div>
-      {advanced && <ExtensionFields kind="mcp" name={name} onName={setName} command={command} onCommand={s => { setCommand(s); probe.clear(); }}
-        args={args.join('\n')} onArgs={s => { setArgs(s ? s.split('\n') : []); probe.clear(); }} env={env} onEnv={s => { setEnv(s); probe.clear(); }}
-        busy={busy} source="" onSource={() => {}} creating showErrors={showErrors}/>}
-      {(advanced || imported) && <MediaGroup title="用途"><Field label="用途"><Input value={description} placeholder="例如：查找百科资料" disabled={busy} onChange={e => setDescription(e.target.value)}/></Field></MediaGroup>}
+      {imported && <MediaGroup title="用途"><Field label="用途"><Input value={description} placeholder="例如：查找百科资料" disabled={busy} onChange={e => setDescription(e.target.value)}/></Field></MediaGroup>}
       {isCommandMcp(config) && <p className="config-sheet-note">{COMMAND_MCP_RISK}。添加后默认停用，需手动启用并绑定角色。</p>}
       <MediaGroup title="工具探测"><ToolProbe probe={probe} disabled={saving || !command.trim() || !variables}
         onTest={() => void probe.run(config)}/></MediaGroup>

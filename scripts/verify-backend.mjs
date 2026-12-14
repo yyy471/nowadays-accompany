@@ -10,6 +10,8 @@ const areas = [
     /^(tool-images|conversation-attachments|background-tools|group-rooms|autonomy-runtime|pi-shared-tools)/],
   ["角色外置运行时", /^application\/role\/role-external-runtimes\./,
     /^(role-external-runtimes|role-activity|role-deletion|role-transfer)/],
+  ["角色浏览器", /^(mcp\/browser\/|application\/resources\/managed-browser\.|http\/extension-import-routes\.)/,
+    /^(managed-browser|web-reading|tool-images|role-external-runtimes|pi-shared-tools)/],
   ["工程与 MCP", /^mcp\/|^application\/conversation\/engineering-tool-host\./,
     /^(mcp-|engineering-|managed-|pi-|background-tools|resource-task)/],
   ["Skill", /^skills\/|^application\/conversation\/material-/,

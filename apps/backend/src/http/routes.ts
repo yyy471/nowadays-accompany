@@ -202,7 +202,7 @@ export function registerApiRoutes(
   });
   registerRoleActivityRoutes(router, activity);
   registerRoleTransferWorkspaceRoutes(router, services);
-  registerExtensionImportRoutes(router, services.resources);
+  registerExtensionImportRoutes(router, services);
   router.add("GET", "/v1/builtin-skills/nowadays", () => ({ status: 200, body: officialGuide() }));
   router.add("GET", "/v1/builtin-skills/nowadays/works", () => ({
     status: 200, body: { works: services.roleTransfer.listPublications() },

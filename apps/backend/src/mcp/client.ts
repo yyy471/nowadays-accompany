@@ -1,6 +1,6 @@
 import { z } from "zod";
 import path from "node:path";
-import { managedPiCommand } from "../domain/resource.js";
+import { managedBrowserCommand, managedPiCommand } from "../domain/resource.js";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 
 export { managedPiCommand };
@@ -59,6 +59,7 @@ export class McpToolClient {
     options: { isolatedEnv?: boolean; cwd?: string; timeoutMs?: number; onClose?: () => void; onPiTerminal?: (receipt: PiReceipt) => void;
       onEngineeringTerminal?: (receipt: EngineeringReceipt) => void } = {},
   ): Promise<McpToolClient> {
+    if (config.command.trim().toLowerCase() === managedBrowserCommand) throw new Error("BROWSER_MANAGED_ONLY");
     // MCP SDK 模块仅在真正连接工具服务时按需加载，避免拖慢后端冷启动（410 R2-12）。
     const [{ Client }, { StdioClientTransport }] = await Promise.all([
       import("@modelcontextprotocol/sdk/client/index.js"),

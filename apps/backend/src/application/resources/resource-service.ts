@@ -22,7 +22,7 @@ import {
 import {
   modelConfigSchema,
   isManagedPiResource,
-  managedPiCommand,
+  managedPiCommand, managedBrowserCommand, isManagedBrowserResource, browserPathKey,
   parseResourceConfig,
   type ResourceKind,
 } from "../../domain/resource.js";
@@ -201,13 +201,16 @@ export class ResourceService {
     this.clearEmbeddingSelection = options.clearEmbeddingSelection ?? (() => undefined);
   }
 
-  ensureManagedPi(adminRoleId: string): void {
-    if (!isAdminSeat(this.access.requireReady(adminRoleId).builtinKey)) throw new PiAdminSeatRequiredError();
+  ensureManagedBrowser(): void {
+    this.ensureBuiltinMcp(managedBrowserCommand, "角色独立浏览器");
+  }
+
+  private ensureBuiltinMcp(command: string, name: string) {
     const db = this.appStore.db;
-    const pending = db.transaction(() => {
+    return db.transaction(() => {
       const seed = db.prepare("SELECT pending_resource_id FROM builtin_resource_seeds WHERE command = ?")
-        .get(managedPiCommand) as { pending_resource_id: string | null } | undefined;
-      const [existing, ...duplicates] = this.appStore.listResources("mcp").filter(isManagedPiResource);
+        .get(command) as { pending_resource_id: string | null } | undefined;
+      const [existing, ...duplicates] = this.appStore.listResources("mcp").filter(r => r.config.command === command);
       if (existing) for (const duplicate of duplicates) {
         for (const role of this.appStore.listRoleIndexes().filter(r => r.initStatus === "ready")) {
           this.access.withStore(role.roleId, ({ business }) => business.db.transaction(() => {
@@ -225,21 +228,31 @@ export class ResourceService {
         if (!duplicate.enabled) this.appStore.updateResource({ resourceId: existing.resourceId, enabled: false });
         if (seed?.pending_resource_id === duplicate.resourceId) {
           seed.pending_resource_id = existing.resourceId;
-          db.prepare("UPDATE builtin_resource_seeds SET pending_resource_id=? WHERE command=?").run(existing.resourceId, managedPiCommand);
+          db.prepare("UPDATE builtin_resource_seeds SET pending_resource_id=? WHERE command=?").run(existing.resourceId, command);
         }
         this.appStore.deleteResource(duplicate.resourceId);
       }
       // 已有资源可能刚被解绑。只有首次引入 Pi 时才为席位写默认绑定。
-      const pi = existing ?? this.appStore.createResource({
-        resourceId: randomUUID(), kind: "mcp", name: "内置 Pi 工程助手", enabled: seed === undefined,
-        config: { command: managedPiCommand, args: [], env: {} },
+      const resource = existing ?? this.appStore.createResource({
+        resourceId: randomUUID(), kind: "mcp", name, enabled: seed === undefined,
+        config: { command, args: [], env: {} },
       });
+      if (existing && command === managedBrowserCommand &&
+          (JSON.stringify(existing.config.args) !== "[]" || JSON.stringify(existing.config.env) !== "{}")) {
+        this.appStore.updateResource({ resourceId: existing.resourceId, config: { command, args: [], env: {} } });
+      }
       if (seed) return seed.pending_resource_id;
-      const pendingId = existing ? null : pi.resourceId;
+      const pendingId = existing || command !== managedPiCommand ? null : resource.resourceId;
       db.prepare("INSERT INTO builtin_resource_seeds (command, pending_resource_id) VALUES (?, ?)")
-        .run(managedPiCommand, pendingId);
+        .run(command, pendingId);
       return pendingId;
     }).immediate();
+  }
+
+  ensureManagedPi(adminRoleId: string): void {
+    if (!isAdminSeat(this.access.requireReady(adminRoleId).builtinKey)) throw new PiAdminSeatRequiredError();
+    const db = this.appStore.db;
+    const pending = this.ensureBuiltinMcp(managedPiCommand, "内置 Pi 工程助手");
     if (pending === null) return;
     // 两库间中断可重试；角色库只插入缺失行，成功后永久消费默认绑定。
     const target = this.appStore.listResources("mcp").find(resource => resource.resourceId === pending);
@@ -273,6 +286,10 @@ export class ResourceService {
 
   create(input: CreateResourceInput): ResourceView {
     const config = parseResourceConfig(input.kind, input.config);
+    if (isManagedBrowserResource({ kind: input.kind, config })) {
+      const existing = this.appStore.listResources("mcp").find(isManagedBrowserResource);
+      if (existing) return this.view(existing.resourceId);
+    }
     if (isManagedPiResource({ kind: input.kind, config })) {
       const existing = this.appStore.listResources("mcp").find(isManagedPiResource);
       if (existing) return this.view(existing.resourceId);
@@ -464,6 +481,9 @@ export class ResourceService {
               ? mergeRedactedMcpEnv(current.config, input.config)
               : input.config,
           );
+    if (config && isManagedBrowserResource(current) !== isManagedBrowserResource({ kind: current.kind, config })) {
+      throw new AppError(409, "BROWSER_MANAGED_ONLY", "内置角色浏览器与普通命令不能相互转换");
+    }
     if (config && isManagedPiResource({ kind: current.kind, config }) &&
         this.appStore.listResources("mcp").some(r => r.resourceId !== resourceId && isManagedPiResource(r)))
       throw new AppError(409, "MANAGED_PI_ALREADY_EXISTS", "内置 Pi 工程助手已存在");
@@ -987,6 +1007,7 @@ export class ResourceService {
           // 全局 Embedding 选择挂在同一决策事务内；回滚时原配置保留。
           this.clearEmbeddingSelection(resourceId);
           this.credentials.clearSecret(resourceId);
+          this.appStore.db.prepare("DELETE FROM app_meta WHERE key=?").run(browserPathKey(resourceId));
           this.appStore.deleteResource(resourceId);
         },
       );

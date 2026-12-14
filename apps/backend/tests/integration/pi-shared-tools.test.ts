@@ -243,7 +243,7 @@ test("MCP 白名单映射、密钥过滤、额度拒绝、断连未知与派发�
   const f = seat();
   try {
     const ordinary = external(f, "ordinary");
-    const blocked = ["admin-tools", "nowadays-pi", "nowadays-local-tools", "nowadays-desktop-takeover"].map(name => external(f, name));
+    const blocked = ["admin-tools", "nowadays-pi", "nowadays-browser", "nowadays-local-tools", "nowadays-desktop-takeover"].map(name => external(f, name));
     const port = await listen(f.app.server, 0, "127.0.0.1");
     const job = task(f, true);
     const expiresAt = Date.now() + 60000;

@@ -22,6 +22,7 @@ export interface AdminToolServices {
   proxy?: import("../settings/network-proxy-settings.js").NetworkProxySettingsService;
   engineering?: import("../../mcp/engineering-pool.js").EngineeringPool;
   roleTransfer?: import("../transfer/role-transfer-service.js").RoleTransferHttpService;
+  browser?: import("../resources/managed-browser.js").ManagedBrowser;
   managedEngineering?: import("../../mcp/managed-engineering.js").ManagedEngineering;
   extensions?: ExtensionHost;
   /** 当前内置助手角色编号；由 loadAgentTools 按实际角色注入。 */

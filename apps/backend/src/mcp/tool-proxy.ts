@@ -7,7 +7,7 @@ import { z } from "zod";
 import type { EngineeringToolHost, EngineeringToolJob as Job } from "../application/conversation/engineering-tool-host.js";
 import { runSkillScriptProcess } from "../skills/script-runner.js";
 import { AppError } from "../domain/errors.js";
-import { isManagedPiResource, mcpConfigSchema } from "../domain/resource.js";
+import { isManagedBrowserResource, isManagedPiResource, mcpConfigSchema } from "../domain/resource.js";
 import { readJsonBody } from "../infra/http-input.js";
 import { SkillLibrary } from "../skills/skill-library.js";
 import { McpToolClient, type McpToolInfo } from "./client.js";
@@ -25,7 +25,7 @@ const runSkill = z.object({ callId, id: z.string(), path: z.string().min(1), arg
 
 // 以 stdio 握手身份和原始能力名判定；角色可编辑的资源显示名称不参与授权。
 function external(client: McpToolClient) {
-  return !!client.serverName && !["nowadays-pi", "nowadays-local-tools", "admin-tools", "nowadays-desktop-takeover"].includes(client.serverName.toLowerCase());
+  return !!client.serverName && !["nowadays-pi", "nowadays-browser", "nowadays-local-tools", "admin-tools", "nowadays-desktop-takeover"].includes(client.serverName.toLowerCase());
 }
 function permitted(name: string) {
   return !/^(?:engineering_task_|pi_task_|admin[_-]|app_|ext_|extension_|desktop_|computer_|takeover_|(?:command_run|shell_exec|run_command|exec_command|run_shell_command|shell|bash|powershell)$)/i.test(name);
@@ -46,7 +46,7 @@ export class PiJobTools implements LeasedTools {
     const resources = host.resourcesFor(job);
     for (const resource of resources) {
       const { resourceId } = resource;
-      if (resource.kind === "mcp" && !isManagedPiResource(resource)) this.resources.push(resourceId);
+      if (resource.kind === "mcp" && !isManagedPiResource(resource) && !isManagedBrowserResource(resource)) this.resources.push(resourceId);
       if (resource.kind !== "skill") continue;
       const source = path.resolve(appRoot, String(resource.config.sourcePath));
       if (!fs.existsSync(source) || !host.validSkill(resourceId, source)) continue;
@@ -70,7 +70,7 @@ export class PiJobTools implements LeasedTools {
 
   private config(id: string) {
     const resource = this.host.getResource(id);
-    if (resource.kind !== "mcp" || isManagedPiResource(resource)) throw unavailable();
+    if (resource.kind !== "mcp" || isManagedPiResource(resource) || isManagedBrowserResource(resource)) throw unavailable();
     return mcpConfigSchema.parse(resource.config);
   }
   private checkWorkspace() {

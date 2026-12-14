@@ -2,6 +2,8 @@
 
 ## 待复核与真机联调焦点
 
+- **角色独立浏览器与 MCP 配置（DL-266～268）**　已完成实施与本窗口宿主机独立复核：内置受管 MCP `nowadays-browser`（五工具、独立 Profile、代理与 SSRF 边界、登录窗互斥、运行时休眠回收）及「设置 → MCP」归口与手动命令表单移除。宿主机 `verify.mjs fast` 9/9（后端 1,307 测、渲染器 408 测、`lint:ui` 0 违规）、定向 E2E 3/3（含 `managed-backend-shutdown`）及真实 Chrome 无头五工具冒烟全通过；真实可见登录窗口继承 Cookie、Edge、Fake-IP 代理与真实模型自主浏览待联调。见[专项记录](./archive/09-role-runtime-and-transfer/managed-browser.md)。
+
 - **架构审视修复（DL-265）**　单房恢复、导演范围、计量补记、工程终态、扩展持久化、历史分页、检查点、进程与网络隔离已通过主进程离线复核。完整门禁 12/12，后端正式测试 1,299/1,299，Electron 37/37。真实服务、长期实库容量与安装包升级另验。[实施与复核](./archive/09-role-runtime-and-transfer/backend-architecture-review.md#11-架构故障修复与跨层复核)
 
 - **工具图片与角色外置运行时**：已完成开发与本窗口独立离线复核（工具图片受管存储/脱敏/四协议续轮与降级、角色停机/删除/退出的常驻运行时释放及 `browser/`、`tool-images/` 迁移隔离）。独立复跑 `verify.mjs fast` 6/6（1,282 测、架构边界、文档 0 错 0 警）、后端离线验收 21/21、Pi 子包 28/28 全通过；具体外置能力与真实模型/真实进程联调待后续推进。[实施与复核](./archive/09-role-runtime-and-transfer/role-runtime-and-transfer.md#11-工具图片与角色外置运行时)

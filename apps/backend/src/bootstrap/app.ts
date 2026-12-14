@@ -1,3 +1,4 @@
+import { ManagedBrowser, type BrowserFixture } from "../application/resources/managed-browser.js";
 import type http from "node:http";
 import { createRoomHandlers } from "../application/conversation/room-handlers.js";
 import { GroupRooms } from "../application/conversation/group-rooms.js";
@@ -112,6 +113,7 @@ export interface BackendAppOptions {
   windowCycle?: import("../application/conversation/window-context-cycle.js").WindowCyclePolicy;
   windowSummaryCompactor?: import("../application/conversation/window-context-cycle.js").WindowSummaryCompactor;
   /** 出站网络设施注入（离线测试用固定策略，避免继承测试机的代理环境）。 */
+  browserFixture?: BrowserFixture;
   outboundNetwork?: OutboundNetwork;
   /** 系统代理探测注入；缺省读 Windows Internet 选项。 */
   readSystemProxy?: () => Promise<string | null>;
@@ -464,9 +466,10 @@ function assembleBackendApp(
   roleId => isAdminSeat(roleAccess.requireReady(roleId).builtinKey), roleAccess,
   () => appStore.listRoleIndexes().filter(r => r.initStatus === "ready" && isAdminSeat(r.builtinKey)).map(r => r.roleId),
   roleId => wakePendingWork(roleId), options.piLeaseMs);
+  const browser = new ManagedBrowser(appStore, roleAccess, externalRuntimes, config.dataRoot, outboundNetwork, options.browserFixture);
   const adminServices: AdminToolServices = {
     proxy: networkProxySettings, engineering: engineeringPool,
-    managedEngineering, extensions,
+    managedEngineering, browser, extensions,
     roles: roleService,
     activity,
     messages: messageService,
@@ -735,7 +738,7 @@ function assembleBackendApp(
     roleTransfer,
     mediaMaintenance,
     tokenUsage,
-    managedEngineering, pi: managedEngineering, modelProxy, toolProxy, engineeringPool,
+    browser, managedEngineering, pi: managedEngineering, modelProxy, toolProxy, engineeringPool,
     extensions,
     feedEvents,
   };
@@ -802,6 +805,7 @@ function assembleBackendApp(
     resourceService.ensureManagedPi(seat.roleId);
     ensureOfficialSkill(appStore, roleAccess, seat.roleId);
   }
+  resourceService.ensureManagedBrowser();
   conversation.batchDelivery.recover();
   extensions.restore();
   return { config, appStore, roleAccess, services, conversation, externalRuntimes, server, close: closeRuntime };

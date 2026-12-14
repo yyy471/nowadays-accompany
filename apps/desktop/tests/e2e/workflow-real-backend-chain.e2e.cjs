@@ -559,7 +559,8 @@ async function run() {
   await tab('扩展');
   await openRoleRow('ext:mcp');
   assert.equal(await ev("document.querySelector('.config-sheet')?.innerText.includes('内置 Pi 工程助手')"), false);
-  await clickWhen(sheetButton('去设置添加 →'));
+  assert.equal(await ev(`${field('[role=switch][aria-label="为角色开启角色独立浏览器"]')}.getAttribute('aria-checked')`), 'false');
+  await clickWhen(sheetButton('在设置中管理 →'));
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='settings'"));
   assert.equal(await ev("!!document.querySelector('.config-sheet')"), false, '进入扩展管理不得滞留未关闭的添加表单');
 

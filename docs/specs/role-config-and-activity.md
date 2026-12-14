@@ -147,7 +147,21 @@ Vertex 的「连接 → 安全阈值」对四类可配置内容统一生效。�
 
 #### 本地 MCP 与 Skill 导入
 
-桌面按 DL-194 导入本地扩展。MCP 新建表单识别 `mcpServers` 或单个 stdio 配置，多服务可选择本次添加项。草稿通过 `POST /v1/resources/mcp/probe` 启动测试，读取工具清单并关闭进程。Skill 的 `POST /v1/resources/skills/discover` 读取单包或一级子目录的名称与用途，`POST /v1/resources/skills/import` 将勾选项原子登记为各自独立的资源。技能文件沿用所选目录，历史绑定的整库路径仍可按需发现和读取技能。
+桌面按 DL-194、DL-268 导入本地扩展。MCP 新建表单识别 `mcpServers` 或单个 stdio 配置，多服务可选择本次添加项。草稿通过 `POST /v1/resources/mcp/probe` 启动测试，读取工具清单并关闭进程。Skill 的 `POST /v1/resources/skills/discover` 读取单包或一级子目录的名称与用途，`POST /v1/resources/skills/import` 将勾选项原子登记为各自独立的资源。技能文件沿用所选目录，历史绑定的整库路径仍可按需发现和读取技能。
+
+#### 角色独立浏览器（DL-266～268）
+
+[资源服务](../../apps/backend/src/application/resources/resource-service.ts)按命令 `nowadays-browser` 登记唯一内置 MCP。首次全局启用，无默认绑定。升级时保留资源编号、名称和开关，合并重复绑定及任务续用记录，冲突优先保留停用。删除后重新启动会补回停用目录项。不能把它改成普通命令或注入参数、环境变量。探测只列出受管目录，不启动进程。角色按 DL-71 取得工具，Pi 共享代理同时排除资源和同名服务。
+
+[本机接口](../../apps/backend/src/http/extension-import-routes.ts)沿用宿主鉴权和本机来源检查。自定义路径以资源编号为键保存在应用库，普通资源回读与角色代办不提供路径。删除资源同时清理路径，角色的 Profile 随角色目录管理。
+
+| 请求 | 行为 |
+| --- | --- |
+| `GET /v1/resources/mcp/browser` | 返回 resourceId、detectedPath、customPath、effectivePath，以及绑定角色的 roleId、name、bound、enabled、login。可传查询参数 roleId 只查指定角色 |
+| `PATCH /v1/resources/mcp/browser` | 提交 resourceId 和 customPath。只用可信安装的浏览器原生程序绝对路径，拒绝目录、链接、联接点、硬链接和非本机可执行格式。传 null 恢复自动检测。保存及下次启动前各核验一次，自定义路径失效时提示重新选择 |
+| `POST /v1/resources/mcp/browser/login` | 提交 roleId。要求全局启用、角色已启用绑定且在活动中。先释放无头实例，再用同一 Profile 打开普通可见窗口。login 依次为 opening、open、closed。窗口存续期间工具返回 BROWSER_LOGIN_ACTIVE，用户关窗后下一次调用恢复无头 |
+
+[运行时](../../apps/backend/src/application/resources/managed-browser.ts)在启动前登记，每个角色同一时刻只允许一个实例。不同角色独立排队。无头调用持有空闲租约，完成后重置 15 分钟倒计时。可见窗口持有租约到进程退出。停机确认、删除和应用退出沿用角色外置运行时的关闭路径。Windows 由独占 Job 托管进程树，其他系统使用独立进程组。
 
 ### 2.5 关键 HTTP 状态码与错误码
 

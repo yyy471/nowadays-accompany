@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 const require = createRequire(import.meta.url);
 
 // 父进程独占 Job 句柄。关闭最后一个句柄会回收 Job 内所有进程。
-function attachWindowsJob(pid: number): () => void {
+export function attachWindowsJob(pid: number): () => void {
   const koffi: typeof import("koffi").default = require("koffi");
   const kernel = koffi.load("kernel32.dll");
   const create = kernel.func("void * __stdcall CreateJobObjectW(void *, void *)");

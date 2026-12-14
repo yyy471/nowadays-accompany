@@ -164,7 +164,8 @@ export function prepareModelWebReadings(
     const source = rawWebToolFragments(db, roleId, toolCallId)
       .filter((fragment) => (url === undefined || fragment.url === url) &&
         (pageVersion === undefined || fragment.pageVersion === pageVersion));
-    const result = pageWebFragments(source, offset, maxChars, toolCallId);
+    const result = { ...pageWebFragments(source, offset, maxChars, toolCallId),
+      ...(reference.snapshot && { snapshot: reference.snapshot }) };
     return { ...message, content: JSON.stringify({ status: "success", result }) };
   });
 }

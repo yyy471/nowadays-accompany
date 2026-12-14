@@ -22,7 +22,10 @@ import type { MemoryQueryService } from "../memory/memory-query-service.js";
 import type { RoleExchangeService } from "./role-exchanges.js";
 import type { AutonomyService } from "./autonomy-service.js";
 import { managedPiCommand, McpToolClient, type McpToolInfo } from "../../mcp/client.js";
-import { discoverMcpTools, invokeMcpTool, legacyMcpName, mcpPrivateValues } from "../../mcp/tool-catalog.js";
+import { managedBrowserCommand } from "../../domain/resource.js";
+import { browserTools, type BrowserTool } from "../../mcp/browser/tools.js";
+import type { ManagedBrowser } from "../resources/managed-browser.js";
+import { mcpToolName, discoverMcpTools, invokeMcpTool, legacyMcpName, mcpPrivateValues } from "../../mcp/tool-catalog.js";
 import { taskToolResources } from "../resources/task-tool-resources.js";
 import type { RolePaths } from "../../infra/backend-paths.js";
 import { captureToolImages } from "./tool-image-receipt.js";
@@ -236,6 +239,13 @@ export async function loadAgentTools(
         continue;
       }
       if (config.command === managedPiCommand) {
+        continue;
+      }
+      if (config.command === managedBrowserCommand) {
+        const browser = input.admin?.browser;
+        if (browser) mcpTools.push(...browserTools.map(tool => mcpTool(paths, {
+          ...tool, original: tool.name, name: mcpToolName(resource.resourceId, tool.name),
+        }, browser)));
         continue;
       }
       let client: McpToolClient | null = null;
@@ -1574,7 +1584,7 @@ class McpConnectionPool {
 function mcpTool(
   paths: RolePaths,
   info: McpToolInfo & { original: string },
-  pool: McpConnectionPool,
+  pool: McpConnectionPool | ManagedBrowser,
 ): ConversationTool {
   return {
     name: info.name,
@@ -1594,15 +1604,18 @@ function mcpTool(
       let release: (() => void) | null = null;
       let dispatched = false;
       try {
-        const acquired = await pool.acquire();
-        release = acquired.release;
-        const result = await invokeMcpTool(acquired.client, info.original, args, () => {
+        const acquired = pool instanceof McpConnectionPool ? await pool.acquire() : null;
+        release = acquired?.release ?? null;
+        const start = () => {
           context.checkDispatch?.();
           context.onDispatch?.();
           dispatched = true;
           return context.toolCallId;
-        });
-        const receipt = await captureToolImages(paths, result, !result.isError, acquired.privateValues);
+        };
+        const result = pool instanceof McpConnectionPool
+          ? await invokeMcpTool(acquired!.client, info.original, args, start)
+          : await pool.call(paths.roleId, info.original as BrowserTool, args, start, context.checkDispatch);
+        const receipt = await captureToolImages(paths, result, !result.isError, acquired?.privateValues);
         if (receipt) return {
           status: result.isError ? "failed" : "success",
           adaptedResult: receipt,
@@ -1618,11 +1631,15 @@ function mcpTool(
             error: { message: "MCP 工具返回错误" },
           };
         }
+        const browserPage = !acquired && info.original === "browser_read"
+          ? result.structuredContent as { title: string; elements: string[] } : undefined;
         return {
           status: "success",
           rawResponse: result,
           adaptedResult: web.length > 0
-            ? { kind: "web_reading", request: { offset: 0 } } satisfies WebReadingRequest
+            ? { kind: "web_reading", request: browserPage ? {
+                offset: Number(args.offset ?? 0), maxChars: Number(args.maxChars ?? DEFAULT_WEB_PAGE_CHARS),
+              } : { offset: 0 }, ...(browserPage && { snapshot: { title: browserPage.title, elements: browserPage.elements } }) } satisfies WebReadingRequest
             : truncateText(adaptMcpContent(result.content, result.structuredContent), TOOL_RESULT_LIMIT),
         };
       } catch (error) {
@@ -1636,7 +1653,7 @@ function mcpTool(
         }
         if (
           error instanceof AppError &&
-          (error.code === "MCP_CONFIG_INVALID" ||
+          (error.code.startsWith("BROWSER_") || error.code === "MCP_CONFIG_INVALID" ||
             error.code === "MCP_CHAIN_CLOSED")
         ) {
           if (error.code === "MCP_CHAIN_CLOSED") context.checkDispatch?.();

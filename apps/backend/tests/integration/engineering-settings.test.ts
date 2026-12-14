@@ -89,7 +89,7 @@ test("工程设置校验宿主会话、来源及新成员；只有显式开启�
   assert.ok(!JSON.stringify(first).includes("executablePath"));
   const resources = app.services.resources;
   const seat = app.appStore.getRoleIndexByBuiltinKey("xiacheng")!.roleId;
-  const pi = resources.list("mcp")[0]!;
+  const pi = resources.list("mcp").find(item => item.adminSeatOnly)!;
   const service = resources.create({ kind: "model", name: "工程一号", config: { protocol: "openai-chat", baseUrl: "http://localhost" } });
   const member = { resourceId: service.resourceId, modelName: "test", enabled: true };
   resources.replaceBindings(seat, []);
