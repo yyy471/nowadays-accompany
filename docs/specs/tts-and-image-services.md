@@ -87,6 +87,7 @@
    - 超时或取消时按本次 `prompt_id` 尝试从队列删除。仅在识别到支持定向中断的版本时向 `/interrupt` 提交该编号。禁止无编号中断，远端停止结果以其队列为准。
 4. **云端生图与预置语音（DL-259）**
    - 生图协议 `openai-images` 调用 [Images 生成接口](https://developers.openai.com/api/reference/resources/images/methods/generate)，发送型号、正向画面描述、尺寸和数量，仅接受内联图片。禁止发送工作流与参考图，密钥沿用生图服务凭据。
+   - 保存配置、试画和实际请求对已识别型号执行[尺寸校验](../../apps/backend/src/domain/cloud-image-size.ts)。兼容服务的自定义型号沿用通用限制。只接收可解码的单帧 PNG、JPEG 和 WebP，媒体类型和宽高均取自图片，未知或损坏格式报告生成失败。
    - 语音服务在 `nowadays-tts-v1` 配置中以 `speech.model` 和 `speech.keyEnv` 指定云端兼容适配器。后端从所填环境变量读取密钥，调用 [Speech 接口](https://developers.openai.com/api/reference/resources/audio/subresources/speech/methods/create) 获取 WAV，只用预置音色，禁止参考录音和本地文件路径。改变站点时界面清空变量名。
    - 两者的连接检查只读型号目录。试画和试听才调用生成接口，可能产生费用。
 

@@ -146,9 +146,13 @@
   font-family: var(--nd-semantic-font-body);
   font-size: var(--nd-semantic-type-body-size);
   line-height: var(--nd-semantic-type-body-line);
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.workspace-note-body > :first-child { margin-block-start: 0; }
+.workspace-note-body > :last-child { margin-block-end: 0; }
+.workspace-note-body pre { overflow: auto; font-family: var(--nd-semantic-font-code); }
+.workspace-note-body table { border-collapse: collapse; }
+.workspace-note-body :is(th, td) { padding: 4px 8px; border: 1px solid var(--nd-semantic-color-line-decorative); }
 
 .role-transfer-modal {
   width: min(720px, 100%);

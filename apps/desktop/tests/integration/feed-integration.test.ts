@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { listen } from "../../../backend/src/bootstrap/app.js";
-import { createFixtureWithModel, ScriptedChatModel } from "../../../backend/tests/fixtures/conversation-fixture.js";
+import { SceneLedgerStore } from "../../../backend/src/storage/conversation/scene-ledger-store.js";
+import { createFixtureWithModel, ScriptedChatModel, withStorage } from "../../../backend/tests/fixtures/conversation-fixture.js";
 import { loadFeed, loadUpcoming, type FeedData } from "../../renderer/src/feed/data";
 import type { RoleListItem } from "../../renderer/src/types";
 
 const shareFor = (feed: FeedData, roleId: string, id: string) =>
   feed.activities.find(activity => activity.roleId === roleId && activity.sharedMessageId === id)?.sharedMessage;
 
-test("动态读取真实自主分享的主对话消息，安排可独立读取", { timeout: 20_000 }, async () => {
+for (const channel of ["scene", "phone"] as const) test(`动态按渠道展示主对话分享（${channel}），安排可独立读取`, { timeout: 20_000 }, async () => {
   const model = new ScriptedChatModel([
     [
       { type: "tool_call", callId: "share-1", name: "autonomy_share", arguments: { content: "测试分享的真实消息。" } },
@@ -22,6 +23,14 @@ test("动态读取真实自主分享的主对话消息，安排可独立读取",
   const fixture = createFixtureWithModel(model);
   const originalFetch = globalThis.fetch;
   try {
+    if (channel === "scene") withStorage(fixture, ({ business }) => {
+      const ledger = new SceneLedgerStore(business.db, fixture.roleId);
+      const current = ledger.getWindowState(fixture.windowId, "chat");
+      ledger.saveWindowState({
+        windowId: fixture.windowId, state: { ...current.state, contactPresence: "face_to_face" },
+        expectedVersion: current.version, now: new Date().toISOString(),
+      });
+    });
     fixture.app.services.autonomy.scheduleWake(fixture.roleId, {
       wakeAt: new Date(Date.now() + 400).toISOString(), intent: "整理资料",
     });
@@ -38,8 +47,11 @@ test("动态读取真实自主分享的主对话消息，安排可独立读取",
       .filter(role => role.roleId === fixture.roleId);
     globalThis.fetch = (input, init) => originalFetch(new URL(String(input), base), init);
     const feed = await loadFeed(roles, new AbortController().signal);
-    assert.equal(shareFor(feed, fixture.roleId, activity.sharedMessageId)?.content, "测试分享的真实消息。");
-    assert.equal(shareFor(feed, fixture.roleId, activity.sharedMessageId)?.windowId, fixture.windowId);
+    const share = shareFor(feed, fixture.roleId, activity.sharedMessageId);
+    assert.equal(share?.channel, channel);
+    assert.equal(share?.content, channel === "phone" ? "收到新短信" : "测试分享的真实消息。");
+    assert.equal(share?.windowId, fixture.windowId);
+    if (channel === "phone") assert.doesNotMatch(JSON.stringify(feed), /测试分享的真实消息/);
     assert.ok(feed.wakes.some(wake => wake.wakeId === activity.wakeId));
     assert.ok(feed.activities.every(item => !Object.hasOwn(item, 'summary')));
     assert.ok(feed.tasks.every(item => !Object.hasOwn(item, 'goal')));

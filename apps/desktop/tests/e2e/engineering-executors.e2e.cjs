@@ -117,6 +117,19 @@ async function run() {
       await tab('工程');
       await wait(`${select}?.value==='codex' && ${checkbox}?.checked`, '重新打开后读回默认项与授权');
       assert.equal(await ev(input + '.value'), '');
+      await ev("window.realFetch=window.fetch;window.fetch=(url,init)=>String(url).endsWith('/resources/" + official.resourceId + "/models') ? Promise.resolve(Response.json({models:['deepseek-updated']})) : realFetch(url,init)");
+      await press(element('.engineering-pool-list li button[aria-label^=编辑]'), 'Enter', 13);
+      await wait("document.querySelector('#engineering-model-name')?.value==='deepseek-offline'", '编辑原成员');
+      await click("[...document.querySelectorAll('button')].find(b=>b.textContent==='读取模型列表' && b.getClientRects().length)");
+      await wait("document.body.innerText.includes('已读取 1 个候选')", '读取当前服务候选');
+      await press(element('#engineering-model-name'), 'ArrowDown', 40);
+      await key('Enter', 13);
+      await wait("document.querySelector('#engineering-model-name').value==='deepseek-updated'", '键盘选择候选');
+      await click("[...document.querySelectorAll('.config-save-btn')].find(b=>b.textContent==='保存' && b.getClientRects().length)");
+      await until(() => pool.settings().members[0].modelName==='deepseek-updated', '原位置保存');
+      assert.deepEqual(executor('codex').allowedMembers, [{ resourceId: official.resourceId, modelName: 'deepseek-updated' }]);
+      assert.deepEqual(executor('claude').allowedMembers, []);
+      assert.equal(pool.settings().members[1].resourceId, other.resourceId);
     });
   } finally { await fixture.close(); }
 }

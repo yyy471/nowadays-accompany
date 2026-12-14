@@ -6,6 +6,7 @@ import type { PerfRow } from './history';
 
 export interface SegmentVoiceHandle {
   available: boolean | null;
+  unavailableReason: string | null;
   pendingId: number | null;
   playingId: number | null;
   play(row: PerfRow, automatic?: boolean): void;
@@ -70,8 +71,10 @@ export function useSegmentVoice({ roleId, windowId, onToast }: { roleId: string;
   const cacheGeneration = useRef(0);
   /** 服务端已明确告知停用：预取与自动播放不再发请求，手动点播视为重试。 */
   const [available, setAvailable] = useState<boolean | null>(null);
+  const [unavailableReason, setUnavailableReason] = useState<string | null>(null);
   const voiceAvailable = useRef<boolean | null>(null);
-  const updateAvailability = useCallback((value: boolean | null) => {
+  const updateAvailability = useCallback((value: boolean | null, reason = '服务暂不可用') => {
+    setUnavailableReason(value === false ? reason : null);
     voiceAvailable.current = value;
     setAvailable(value);
   }, []);
@@ -117,8 +120,12 @@ export function useSegmentVoice({ roleId, windowId, onToast }: { roleId: string;
     void api<VoiceResponse>(`/v1/roles/${encodeURIComponent(roleId)}/voice`).then(result => {
       if (!active) return;
       revision.current = result.voice?.updatedAt ?? 'none';
-      if (voiceAvailable.current === null) updateAvailability(!!result.voice && result.voice.enabled !== false);
-    }).catch(() => { /* 配置读取失败时仍可手动点播。 */ });
+      if (voiceAvailable.current === null) {
+        if (!result.voice) updateAvailability(false, '尚未配置音色');
+        else if (result.voice.enabled === false) updateAvailability(false, '语音已停用');
+        else updateAvailability(true);
+      }
+    }).catch(() => { if (active && voiceAvailable.current === null) updateAvailability(false); });
     return () => { active = false; };
   }, [roleId, releaseAll, updateAvailability]);
 
@@ -165,10 +172,11 @@ export function useSegmentVoice({ roleId, windowId, onToast }: { roleId: string;
       // 旧角色或旧窗口的响应不能影响当前范围。
       if (cacheGeneration.current !== generation) return null;
       if (error instanceof ApiError && (error.code === 'VOICE_DISABLED' || error.code === 'VOICE_NOT_CONFIGURED')) {
-        updateAvailability(false);
+        updateAvailability(false, error.code === 'VOICE_DISABLED' ? '语音已停用' : '尚未配置音色');
         return { error: error.code === 'VOICE_DISABLED' ? DISABLED_MESSAGE : errorText(error) };
       }
-      return { error: errorText(error) };
+      updateAvailability(false);
+      return { error: '服务暂不可用。' + errorText(error) };
     });
     promises.current.set(key, task);
     return task;
@@ -247,5 +255,5 @@ export function useSegmentVoice({ roleId, windowId, onToast }: { roleId: string;
     }
   }, [cancelPending, discardCandidate, ensureAudio, notify]);
 
-  return { available, pendingId, playingId, play, cancelPending, stop, prefetch };
+  return { available, unavailableReason, pendingId, playingId, play, cancelPending, stop, prefetch };
 }

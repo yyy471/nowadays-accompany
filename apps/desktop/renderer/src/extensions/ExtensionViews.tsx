@@ -2,7 +2,7 @@ import { PaperSkeleton } from '../components/PaperSkeleton';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { errorText } from '../lib/error-text';
-import { Button, Disclosure, Field, Icon, Select, Switch, UiThemeScope } from '../ui';
+import { Button, Disclosure, DropdownMenu, useConfirm, Field, Icon, Select, Switch, UiThemeScope } from '../ui';
 import { useSurfaceDismiss } from '../ui/surface-dismiss';
 import { ExtensionSlotFrame, type Extension, type Slot } from './ExtensionSlotFrame';
 import type { ExtensionState } from './use-extensions';
@@ -34,6 +34,25 @@ function RepairAction({ item, seat, repairs }: RepairTarget & { item: Extension 
 function ExtensionRow({ item, roles, seat, repairs }: RepairTarget & { item: Extension; roles: RoleListItem[] }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const confirm = useConfirm();
+  const lifetime = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const c = new AbortController();
+    lifetime.current = c;
+    return () => c.abort();
+  }, [item.extId, item.version]);
+  const uninstall = async () => {
+    const signal = lifetime.current?.signal;
+    if (busy || !signal || !await confirm({
+      title: '卸载扩展', tone: 'danger', confirmLabel: '卸载', signal,
+      description: '确定卸载「' + item.extId + '」？该扩展的工具和界面将被移除，此操作不可撤销。',
+    }) || signal.aborted) return;
+    setBusy(true);
+    setError('');
+    try { await api('/v1/extensions/' + encodeURIComponent(item.extId), { method: 'DELETE' }); }
+    catch (reason) { setError('卸载失败，' + errorText(reason)); }
+    finally { setBusy(false); }
+  };
   const toggle = async (enabled: boolean) => {
     setBusy(true); setError('');
     try { await api('/v1/extensions/' + item.extId + (enabled ? '/enable' : '/disable'), { method: 'POST' }); }
@@ -45,6 +64,9 @@ function ExtensionRow({ item, roles, seat, repairs }: RepairTarget & { item: Ext
   return <li>
     <Switch label={item.extId} checked={item.status === 'enabled'} busy={busy || item.status === 'starting'}
       onCheckedChange={enabled => void toggle(enabled)}/>
+    <DropdownMenu label="操作" triggerAriaLabel={item.extId + ' 的操作'} items={[
+      { id: 'uninstall', label: '卸载', disabled: busy || item.status === 'starting', onSelect: () => void uninstall() },
+    ]}/>
     <div className="extension-metadata"><small className="extension-version" title={item.version}>{item.version}</small>
       {item.tools.map(tool => <p key={tool.name} className="extension-tool">{tool.name} → {toolScopeLabel(tool, roles)}</p>)}
     </div>

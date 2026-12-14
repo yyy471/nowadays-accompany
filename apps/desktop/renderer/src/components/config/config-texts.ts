@@ -110,7 +110,7 @@ export const T25 = {
   add: "去设置添加 →",
 };
 /** T26 本机版本与连接。 */
-export const T26 = { connected: "已连接", failed: "读取失败", version: "CHARACTER STUDIO / 开发版" };
+export const T26 = { connected: "已连接", failed: "读取失败" };
 /** T27 至少保留一套服饰。 */
 export const T27 = "至少保留一套服饰";
 /** T28 请输入 1–1000000 的整数。 */

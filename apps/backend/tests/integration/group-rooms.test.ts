@@ -10,6 +10,59 @@ import { segmentMessage } from "../../src/domain/message-segments.js";
 import type { GroupRooms } from "../../src/application/conversation/group-rooms.js";
 import { createRoomFixture } from "../fixtures/room-fixture.js";
 
+test("导演选定忙碌角色后等待同一棒，空闲时保留原场控且只消耗一次额度", async t => {
+  let speaker = "", calls = 0;
+  const f = createRoomFixture({ async *stream(req) {
+    const director = req.system.includes("你是群聊导演");
+    if (director) calls++;
+    yield { type: "text_delta", text: director ? JSON.stringify({ nextSpeakerRoleId: speaker, beatIntent: "看天" }) : "晴了。" };
+    yield { type: "completed", stopReason: "stop" };
+  } });
+  t.after(() => f.close());
+  speaker = f.secondId;
+  let busy = true;
+  const check = t.mock.method(f.app.conversation, "isRunning", (id: string) => id === speaker && busy);
+  const { rooms } = f.app.services;
+  const { roomId } = rooms.create("等待", [f.roleId, speaker]);
+  rooms.submit(roomId, randomUUID(), "天气怎样？");
+  for (let i = 0; i < 100 && rooms.view(roomId).waitReason !== "ROLE_BUSY"; i++) await delay(25);
+  assert.equal(rooms.view(roomId).waitReason, "ROLE_BUSY");
+  rooms.presence(roomId, randomUUID(), speaker, true);
+  const count = check.mock.calls.length;
+  for (let i = 0; i < 100 && check.mock.calls.length === count; i++) await delay(25);
+  assert.ok(check.mock.calls.length > count);
+  busy = false;
+  rooms.input(roomId, "test", false);
+  for (let i = 0; i < 100 && rooms.view(roomId).turns[1]?.status !== "completed"; i++) await delay(25);
+  const view = rooms.view(roomId);
+  assert.equal(view.turns[1]?.speakerRoleId, speaker);
+  assert.equal(view.turns[1]?.trigger, "director");
+  assert.equal(view.turns[1]?.beatIntent, "看天");
+  assert.equal(view.used, 1);
+  assert.equal(calls, 1);
+});
+
+test("调度检查异常记录房间和递增的退避，不因输入事件并发重试", async t => {
+  const f = createRoomFixture();
+  t.after(() => f.close());
+  const rooms = f.app.services.rooms;
+  const { roomId } = rooms.create("故障恢复", [f.roleId]);
+  const warnings = t.mock.method(console, "warn", () => {});
+  const busy = t.mock.method(f.app.conversation, "isRunning", () => { throw new Error("模拟调度异常"); });
+  rooms.submit(roomId, randomUUID(), "还在吗？");
+  await delay(0);
+  rooms.input(roomId, "a", false);
+  rooms.input(roomId, "b", false);
+  assert.equal(busy.mock.calls.length, 1);
+  for (let i = 0; i < 100 && busy.mock.calls.length < 2; i++) await delay(25);
+  const retries = warnings.mock.calls.filter(call => call.arguments[0] === "ROOM_SCHEDULER_FAILED");
+  assert.deepEqual(retries.map(call => [call.arguments[1], call.arguments[2].delayMs]), [[roomId, 1000], [roomId, 2000]]);
+  busy.mock.restore();
+  rooms.nominate(roomId, randomUUID(), f.roleId, rooms.view(roomId).turns[0]!.turnId, 1);
+  for (let i = 0; i < 100 && rooms.view(roomId).turns[1]?.status !== "completed"; i++) await delay(25);
+  assert.equal(rooms.view(roomId).turns[1]?.status, "completed");
+});
+
 test("房间过场图只允许通过有效发言版本读取，撤回并重启后也失效",async t=>{
   const f = createRoomFixture(undefined,true);
   t.after(()=>f.close());
@@ -18,7 +71,11 @@ test("房间过场图只允许通过有效发言版本读取，撤回并重启�
   rooms.submit(roomId,randomUUID(),"看屋檐。");
   for (let n=0;n<300 && rooms.view(roomId).turns[1]?.status!=="completed";n++) await delay(30);
   const turn=rooms.view(roomId).turns[1]!;
+  const deadlines = t.mock.method(AbortSignal, "timeout");
   const scene=await rooms.generateScene(roomId,turn.turnId,turn.revision,"background");
+  assert.ok(deadlines.mock.calls.some(call => call.arguments[0] === 240_000));
+  assert.ok(!deadlines.mock.calls.some(call => call.arguments[0] === 120_000));
+  deadlines.mock.restore();
   const asset=scene.turns[1]!.scene!.assetId;
   assert.ok(rooms.sceneAsset(roomId,asset).data.length);
   rooms.revise(roomId,randomUUID(),turn.turnId,turn.revision,"retract");
@@ -119,7 +176,9 @@ test("群聊 HTTP 从玩家发言、改点、末段确认到重启，证据只�
       assert.ok(res.ok, JSON.stringify(value));
       return value as ReturnType<GroupRooms["view"]>;
     };
-    const room = await request("", { name: "候车室", roleIds: [f.roleId, f.secondId] });
+    const director = { resourceId: app.services.resources.listBindings(f.roleId)[0]!.resourceId, modelName: "offline-director" };
+    const room = await request("", { name: "候车室", roleIds: [f.roleId, f.secondId], directorModelBinding: director });
+    assert.equal(room.directorModelName, director.modelName);
     const path = "/" + room.roomId;
     const post = (route: string, body: unknown) => request(path + "/" + route, body);
     const wait = async (count: number) => {
@@ -163,10 +222,17 @@ test("群聊 HTTP 从玩家发言、改点、末段确认到重启，证据只�
     await post("retract", { turnId: b.turnId, revision: 2, idempotencyKey: randomUUID() });
     assert.equal((await request(path)).turns.at(-1)?.deleted, true);
     app.roleAccess.withStore(f.secondId,s=>s.business.db.exec("DROP TRIGGER delay_room_delivery"));
+    const old = await request(path);
+    const renamed = await post("rename", { name: "  新候车室  " });
+    assert.deepEqual(renamed, { ...old, name: "新候车室" });
+    assert.equal(app.services.rooms.list().find(item => item.roomId === room.roomId)?.name, "新候车室");
+    await assert.rejects(post("rename", { name: " " }), /INVALID_REQUEST/);
     const before = next.turns.map(t => t.turnId);
     await app.close();
     app = createBackendApp(app.config, { disablePresetAssistant: true, disableMemoryRuntime: true, modelPortFactory: () => f.model });
     port = await listen(app.server, 0, "127.0.0.1");
+    assert.equal((await request(path)).name, "新候车室");
+    assert.equal((await request(path)).directorModelName, director.modelName);
     assert.deepEqual((await request(path)).turns.map(t => t.turnId), before);
     for (const id of [f.roleId, f.secondId])
       app.roleAccess.withStore(id, s => {

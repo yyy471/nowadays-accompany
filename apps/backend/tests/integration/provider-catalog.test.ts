@@ -1,3 +1,5 @@
+import sharp from "sharp";
+import { validateCloudImageSize } from "../../src/domain/cloud-image-size.js";
 import { strict as assert } from "node:assert";
 import test from "node:test";
 import fs from "node:fs";
@@ -178,6 +180,7 @@ test("账本按调用去重，区分估算、实际费用、无回报和限流",
 });
 
 test("云端生图和预置语音只发指定参数、拒绝跳转和参考音频", async t => {
+  const png = await sharp({ create: { width: 1024, height: 1024, channels: 3, background: "blue" } }).png().toBuffer();
   const speech = { model: "gpt-4o-mini-tts", keyEnv: "NOWADAYS_TEST_SPEECH" };
   const previous = process.env[speech.keyEnv];
   process.env[speech.keyEnv] = "fake";
@@ -189,7 +192,7 @@ test("云端生图和预置语音只发指定参数、拒绝跳转和参考音�
     const body = JSON.parse(String(init.body));
     if (String(url).endsWith("/images/generations")) {
       assert.deepEqual(body, { model: "gpt-image-1", prompt: "test", n: 1, size: "1024x1024" });
-      return Response.json({ data: [{ b64_json: "YWJj" }] });
+      return Response.json({ data: [{ b64_json: png.toString("base64") }] });
     }
     assert.equal(String(url), local + "/audio/speech");
     assert.equal(body.response_format, "wav");
@@ -203,7 +206,7 @@ test("云端生图和预置语音只发指定参数、拒绝跳转和参考音�
   });
   const signal = AbortSignal.timeout(2000);
   assert.equal((await probeSpeech(local, speech, signal)).ready, true);
-  assert.equal((await generateCloudImage(local, "fake", { model: "gpt-image-1", prompt: "test", width: 1024, height: 1024 }, signal)).data.toString(), "abc");
+  assert.deepEqual((await generateCloudImage(local, "fake", { model: "gpt-image-1", prompt: "test", width: 1024, height: 1024 }, signal)).data, png);
   const input = { text: "test", source: { kind: "preset" as const, voiceId: "alloy" }, language: null, speed: 1 };
   assert.equal((await synthesizeSpeech(local, speech, input, 500)).mediaType, "audio/wav");
   await assert.rejects(synthesizeSpeech(local, speech, { ...input, source: { kind: "reference", reference: { data: Buffer.alloc(2), fileName: "test", text: null, mode: "x", mediaType: "audio/wav" } } }, 500), { code: "VOICE_PRESET_REQUIRED" });
@@ -228,4 +231,28 @@ test("ComfyUI 仅按本次任务编号取消，旧版不发全局中断，完成
   await client.cancel("b");
   assert.deepEqual(hits, [["/v1/queue", { delete: ["a"] }], ["/v1/interrupt", { prompt_id: "a" }], ["/v1/queue", { delete: ["b"] }]]);
   await assert.rejects(client.run({}, { outputNodeId: "9" }), /节点 9.*2/);
+});
+
+test("云端生图在发送前校验已知型号，拒绝未知、伪造和截断格式", async t => {
+  let bytes: Buffer = Buffer.from("abc");
+  const mock = t.mock.method(globalThis, "fetch", async () => Response.json({ data: [{ b64_json: bytes.toString("base64") }] }));
+  const generate = (model = "custom") => generateCloudImage(local, undefined, { model, prompt: "test", width: 512, height: 512 }, AbortSignal.timeout(2000));
+  for (const name of ["gpt-image-1", "gpt-image-1-mini", "gpt-image-1.5", "gpt-image-2", "dall-e-3"]) {
+    await assert.rejects(generate(name), { code: "CLOUD_IMAGE_SIZE_INVALID" });
+  }
+  assert.equal(mock.mock.callCount(), 0);
+  validateCloudImageSize("dall-e-2", 512, 512);
+  validateCloudImageSize("dall-e-3", 1792, 1024);
+  validateCloudImageSize("gpt-image-2", 1536, 864);
+  validateCloudImageSize("gpt-image-1", 1536, 1024);
+  for (const bad of ["616263", "ff00", "ffd8", "89504e470d0a1a0a", "524946460000000057454250"]) {
+    bytes = Buffer.from(bad, "hex");
+    await assert.rejects(generate(), { code: "IMAGE_GENERATION_FAILED" });
+  }
+  for (const format of ["jpeg", "webp", "png"] as const) {
+    bytes = await sharp({ create: { width: 512, height: 512, channels: 3, background: "blue" } }).toFormat(format).toBuffer();
+    const result = await generate();
+    assert.equal(result.mediaType, "image/" + format);
+    assert.equal(result.width, 512);
+  }
 });

@@ -277,13 +277,17 @@ async function run() {
       await ev(`document.querySelector('${play}').focus()`);
       await key('Enter',13);
       await wait("window.diceDisplay === '骰点 1'", '当前微页显示宿主动作结果');
-      await wait("document.querySelector('.share-slip p')?.textContent === '我看见这次的骰点了。'", '普通角色共玩分享纸签');
+      await wait("document.querySelector('.share-slip p')?.textContent === '收到新短信'", '普通角色共玩短信纸签');
+      assert.doesNotMatch(await ev("document.querySelector('.share-slip').outerHTML"), /我看见这次的骰点了/);
+      assert.equal(await ev("document.querySelector('.share-slip aside > button:last-child').textContent"), '查看短信');
       assert.equal(await ev("document.querySelector('.share-slip strong').textContent"), '阿澄');
       const coplay = id => f.app.services.autonomy.listWakes(id).filter(w => w.wakeId.startsWith('coplay/'));
       assert.equal(coplay(seat.roleId).length, 0);
       assert.equal(coplay(f.roleId).length, 1);
       assert.match(coplay(f.roleId)[0].intent, /共玩 1 次。最后一次掷骰：骰点 1/);
-      assert.equal(f.app.services.messages.list(f.roleId, f.windowId, null, 10).items.at(-1).content, '我看见这次的骰点了。');
+      const shared = f.app.services.messages.list(f.roleId, f.windowId, null, 10).items.at(-1);
+      assert.equal(shared.channel, 'phone');
+      assert.equal(shared.content, '我看见这次的骰点了。');
       await ev("document.querySelector('.share-slip aside > button:last-child').click()");
       const back = "[...document.querySelectorAll('.dialogue-role-button')].find(b=>b.textContent==='回到刚才的台面')";
       await wait('!!(' + back + ')','对话页台面书签');
@@ -350,7 +354,17 @@ async function run() {
       await ev("document.querySelector('.ui-menu-trigger').click()");
       await ev("[...document.querySelectorAll('.ui-menu-item')].find(b=>b.textContent.trim()==='扩展').click()");
       await wait("document.querySelectorAll('iframe[data-extension-slot]').length===3",'卸载前的全部槽位');
-      await host.delete('slot-demo');
+      const uninstall = async label => {
+        await ev("document.querySelector('.extension-page .ui-menu-trigger').click()");
+        await wait("!!document.querySelector('.extension-page .ui-menu-item:not(:disabled)')", '扩展操作菜单');
+        await ev("document.querySelector('.extension-page .ui-menu-item').click()");
+        await wait("document.querySelector('[role=alertdialog]')?.textContent.includes('不可撤销')", '不可逆操作确认');
+        await ev("[...document.querySelectorAll('[role=alertdialog] button')].find(b=>b.textContent==='" + label + "').click()");
+        await wait("!document.querySelector('[role=alertdialog]')", '卸载确认关闭');
+      };
+      await uninstall('取消');
+      assert.equal(host.get('slot-demo').status,'enabled');
+      await uninstall('卸载');
       await removed();
       await unavailable();
       assert.equal((await fetch(base+'/v1/extensions/slot-demo/ui/page.html?v=v2')).status,401);

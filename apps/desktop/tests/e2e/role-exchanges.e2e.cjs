@@ -18,6 +18,7 @@ const wakes = Array.from({length: 4}, (_, i) => ({
   wakeId: i === 1 ? 'first-activation:b' : 'pending-' + i, roleId: i === 0 ? 'a' : 'b', kind: 'scheduled', status: 'pending',
   scheduledAt: new Date(Date.now() + (i === 3 ? 24 : i + 1) * 3600000).toISOString(),
   createdAt: new Date(Math.floor(Date.parse(sessions[0].startedAt) / 60000) * 60000 + i * 1000).toISOString(),
+  canCancel: i === 0,
   displayIntent: i === 1 ? null : '下一项安排 ' + i,
 }));
 const sharedMessage = {
@@ -39,6 +40,11 @@ const shareActivity = {
 function route(path, req, res) {
   let body;
   if (path === '/v1/roles') body = {items: roles};
+  else if (path === '/v1/roles/a/autonomy/wakes/pending-0' && req.method === 'DELETE') {
+    wakes[0].status = 'cancelled';
+    wakes[0].canCancel = false;
+    body = wakes[0];
+  }
   else if (path === '/v1/roles/a/autonomy/wakes') body = {items: [...wakes.filter(wake => wake.roleId === 'a'), {
     wakeId: 'ordinary', roleId: 'a', kind: 'scheduled', status: 'completed', scheduledAt: sessions[0].startedAt,
     createdAt: sessions[0].startedAt, displayIntent: '整理笔记',
@@ -159,6 +165,7 @@ check(async ({cmd, ev, until, errors}) => {
     await cmd('Input.dispatchMouseEvent', {type:'mouseReleased',button:'left',clickCount:1,...point});
     const expected = wake.wakeId.startsWith('first-activation:') ? '首次活动' : wake.displayIntent;
     await until(() => ev("document.querySelector('.feed-dialog')?.innerText.includes(" + JSON.stringify(expected) + ")"), expected);
+    assert.equal(await ev("document.querySelector('.feed-dialog').textContent.includes('取消安排')"), wake.canCancel);
     if (expected === '首次活动') {
       assert.equal(await ev("document.querySelector('.feed-dialog').textContent.includes('autonomy_share')"), false);
       assert.equal(await ev(button + ".closest('li').textContent.includes('首次活动')"), true);
@@ -166,6 +173,10 @@ check(async ({cmd, ev, until, errors}) => {
     await ev("document.querySelector('.feed-dialog button[aria-label=关闭弹窗]').click()");
     await until(() => ev("!document.querySelector('.feed-dialog')"), '返回安排');
   }
+  await ev(panel + ".querySelector('.feed-next-open').click()");
+  await until(() => ev("document.querySelector('.feed-dialog')?.innerText.includes('取消安排')"), '普通安排允许取消');
+  await ev("[...document.querySelectorAll('.feed-dialog button')].find(b=>b.textContent==='取消安排').click()");
+  await until(() => wakes[0].status === 'cancelled' && ev("!document.querySelector('.feed-dialog') && document.querySelectorAll('.feed-next-open').length===3"), '取消后清单同步');
   await ev(bookmark + ".scrollIntoView({block:'start'}); " + bookmark + ".click()");
   assert.equal(await ev(bookmark + ".getAttribute('aria-expanded')"), 'false');
   assert.equal(await ev(panel + ".getBoundingClientRect().height"), 0);

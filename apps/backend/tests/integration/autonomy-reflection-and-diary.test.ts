@@ -1,3 +1,4 @@
+import { createBackendApp } from "../../src/bootstrap/app.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -475,5 +476,57 @@ test("DL-225 晚间回顾注入今日事件且支持 diary_write(rewrite)，并�
     assert.doesNotMatch(exchangeReq.turnContext ?? "", /今日回顾材料|去植物园拍秋叶/);
   } finally {
     await f.close();
+  }
+});
+
+test("整理耗时计入直聊静默，跨重启合并待反思且只领取一次", async () => {
+  let clock = Date.parse("2026-11-04T04:00:00.000Z");
+  const requests: ModelRequest[] = [];
+  const model: ModelPort = { async *stream(req) { requests.push(req); yield* stopReply("收到。"); } };
+  const options = { now: () => new Date(clock), disableMemoryRuntime: true, disablePresetAssistant: true,
+    timeZone: "Asia/Shanghai", modelPortFactory: () => model };
+  const fixture = createFixtureWithModel(model, options);
+  const { roleId, windowId } = fixture;
+  let app = fixture.app;
+  try {
+    app.conversation.submitMessage(roleId, windowId, { content: "上次聊天", submissionId: randomUUID(), sourcePlatform: "nowadays" });
+    await app.conversation.waitForIdle(roleId);
+    assert.equal(requests.length, 1);
+    const dueAt = clock + 600_000;
+    clock += 420_000;
+    app.conversation.notifyMemoryFormed(roleId, { immediate: false });
+    clock += 60_000;
+    app.conversation.notifyMemoryFormed(roleId, { immediate: false });
+    assert.equal(app.conversation.reflection.nextCandidate(roleId)?.wakeAtMs, dueAt);
+    await app.close();
+    app = createBackendApp(app.config, options);
+    assert.equal(app.conversation.reflection.nextCandidate(roleId)?.wakeAtMs, dueAt);
+    const wake = app.services.autonomy.scheduleWake(roleId, { intent: "稍后再聊", wakeAt: new Date(dueAt + 600_000).toISOString() });
+    clock = dueAt + 1;
+    assert.equal(app.conversation.reflection.dueReflection(roleId), null);
+    app.services.activity.requestStop(roleId);
+    app.services.autonomy.cancelWake(roleId, wake.wakeId);
+    assert.equal(app.conversation.reflection.nextCandidate(roleId), null);
+    app.services.autonomy.setBudget(roleId, { unlimited: false, dailyLimit: 1 });
+    assert.equal(app.services.autonomy.consumePoint(roleId).counted, true);
+    app.services.activity.resume(roleId);
+    assert.equal(app.conversation.reflection.nextCandidate(roleId), null);
+    app.services.autonomy.setBudget(roleId, { unlimited: true });
+    app.conversation.updateInputState({ roleId, windowId, typing: true, clientId: "editing" });
+    assert.equal(app.conversation.reflection.dueReflection(roleId), null);
+    app.conversation.updateInputState({ roleId, windowId, typing: false, clientId: "editing" });
+    app.services.autonomy.setBudget(roleId, { unlimited: false, dailyLimit: 1 });
+    clock += 600_001;
+    assert.equal(app.conversation.reflection.dueReflection(roleId), null);
+    app.services.autonomy.setBudget(roleId, { unlimited: true });
+    await until(() => requests.length === 2, "应实际领取已恢复的反思");
+    await app.conversation.waitForIdle(roleId);
+    await app.close();
+    app = createBackendApp(app.config, options);
+    assert.equal(app.conversation.reflection.dueReflection(roleId), null);
+    assert.equal(app.services.autonomy.listWakes(roleId).filter(w => w.wakeId.startsWith("reflection:memory:")).length, 1);
+  } finally {
+    await app.close();
+    await fixture.close();
   }
 });

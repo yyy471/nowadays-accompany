@@ -83,10 +83,6 @@ export class AutonomyReflectionCoordinator {
   private readonly startupDelayBaseMs: number;
   private readonly startupJitterMaxMs: number;
   private readonly bootedAtMs: number;
-  private readonly pendingMemory = new Map<
-    string,
-    { formedAtMs: number; immediate: boolean }
-  >();
   private readonly lastDirectTouchMs = new Map<string, number>();
   private readonly lastReflectionAtMs = new Map<string, number>();
   private closed = false;
@@ -141,33 +137,28 @@ export class AutonomyReflectionCoordinator {
     const nowMs = this.deps.now().getTime();
     const prev = this.lastDirectTouchMs.get(roleId) ?? 0;
     this.lastDirectTouchMs.set(roleId, Math.max(prev, nowMs));
-    const mem = this.pendingMemory.get(roleId);
-    if (mem && mem.immediate) {
-      this.pendingMemory.set(roleId, { formedAtMs: mem.formedAtMs, immediate: false });
-    }
   }
 
   notifyMemoryFormed(roleId: string, input: { immediate: boolean }): void {
     if (!this.enabled || this.closed) {
       return;
     }
-    const nowMs = this.deps.now().getTime();
-    const prev = this.pendingMemory.get(roleId);
-    this.pendingMemory.set(roleId, {
-      formedAtMs: prev ? Math.max(prev.formedAtMs, nowMs) : nowMs,
-      immediate: input.immediate || (prev?.immediate === true && (this.lastDirectTouchMs.get(roleId) ?? 0) <= nowMs),
-    });
+    try {
+      this.deps.roleAccess.withStore(roleId, storage =>
+        new AutonomyStore(storage.business.db, roleId, this.deps.timeZone)
+          .markMemoryReflection(this.deps.now().toISOString(), input.immediate));
+    } catch (error) {
+      logReflectionFailure("REFLECTION_MARK_FAILED", roleId, error);
+    }
   }
 
   clearRole(roleId: string): void {
-    this.pendingMemory.delete(roleId);
     this.lastDirectTouchMs.delete(roleId);
     this.lastReflectionAtMs.delete(roleId);
   }
 
   close(): void {
     this.closed = true;
-    this.pendingMemory.clear();
     this.lastDirectTouchMs.clear();
     this.lastReflectionAtMs.clear();
   }
@@ -187,6 +178,15 @@ export class AutonomyReflectionCoordinator {
     if (!this.enabled || this.closed) {
       return null;
     }
+    try {
+      return this.readCandidate(roleId);
+    } catch (error) {
+      logReflectionFailure("REFLECTION_READ_FAILED", roleId, error);
+      return null;
+    }
+  }
+
+  private readCandidate(roleId: string): ReflectionCandidate | null {
     const index = this.deps.appStore.getRoleIndex(roleId);
     if (!index || index.initStatus !== "ready") {
       return null;
@@ -210,164 +210,117 @@ export class AutonomyReflectionCoordinator {
     const nowIso = nowDate.toISOString();
     const todayLocalDate = localDateFromIso(nowIso, this.deps.timeZone);
 
-    let snapshot: {
-      eligible: boolean;
-      dbLastDirectMs: number | null;
-      dbLastAutonomyMs: number | null;
-      todayDirectChatMaxMs: number | null;
-      todayOtherActivityMaxMs: number | null;
-      todayDiaryMaxUpdatedMs: number | null;
-      todayEveningWakeMaxMs: number | null;
-    };
-    try {
-      snapshot = this.deps.roleAccess.withStore(roleId, (storage) => {
-        const db = storage.business.db;
-        const role = db
-          .prepare("SELECT first_activation_pending FROM roles WHERE role_id = ?")
-          .get(roleId) as { first_activation_pending: number } | undefined;
-        if (!role || role.first_activation_pending !== 0) {
-          return {
-            eligible: false,
-            dbLastDirectMs: null,
-            dbLastAutonomyMs: null,
-            todayDirectChatMaxMs: null,
-            todayOtherActivityMaxMs: null,
-            todayDiaryMaxUpdatedMs: null,
-            todayEveningWakeMaxMs: null,
-          };
-        }
-        const pendingWake = db
-          .prepare(
-            "SELECT 1 FROM autonomy_wakes WHERE role_id = ? AND status = 'pending' LIMIT 1",
-          )
-          .get(roleId);
-        if (pendingWake !== undefined) {
-          return {
-            eligible: false,
-            dbLastDirectMs: null,
-            dbLastAutonomyMs: null,
-            todayDirectChatMaxMs: null,
-            todayOtherActivityMaxMs: null,
-            todayDiaryMaxUpdatedMs: null,
-            todayEveningWakeMaxMs: null,
-          };
-        }
-        const budget = new AutonomyStore(db, roleId, this.deps.timeZone).getBudget(nowIso);
-        if (!budget.unlimited && budget.usedPoints >= budget.dailyLimit) {
-          return {
-            eligible: false,
-            dbLastDirectMs: null,
-            dbLastAutonomyMs: null,
-            todayDirectChatMaxMs: null,
-            todayOtherActivityMaxMs: null,
-            todayDiaryMaxUpdatedMs: null,
-            todayEveningWakeMaxMs: null,
-          };
-        }
+    const snapshot = this.deps.roleAccess.withStore(roleId, (storage) => {
+      const db = storage.business.db;
+      const role = db.prepare("SELECT first_activation_pending, pending_reflection_at, pending_reflection_immediate FROM roles WHERE role_id = ?")
+        .get(roleId) as { first_activation_pending: number; pending_reflection_at: string | null; pending_reflection_immediate: number } | undefined;
+      if (!role || role.first_activation_pending !== 0) return null;
+      const pendingWake = db.prepare("SELECT 1 FROM autonomy_wakes WHERE role_id = ? AND status = 'pending' LIMIT 1").get(roleId);
+      if (pendingWake !== undefined) return null;
+      const budget = new AutonomyStore(db, roleId, this.deps.timeZone).getBudget(nowIso);
+      if (!budget.unlimited && budget.usedPoints >= budget.dailyLimit) return null;
 
-        const directRows = db
-          .prepare(
-            `SELECT m.created_at, m.status
-               FROM messages m
-               JOIN windows w ON w.window_id = m.window_id
-              WHERE w.role_id = ?
-                AND w.source <> 'nowadays-autonomy'
-                AND m.deleted_at IS NULL
-                AND m.is_opening = 0
-                AND m.status IN ('received', 'pending', 'generating', 'completed', 'interrupted')
-              ORDER BY m.created_at DESC, m.rowid DESC
-              LIMIT 50`,
-          )
-          .all(roleId) as Array<{ created_at: string; status: string }>;
-        const dbLastDirectMs = directRows.length > 0 ? parseMs(directRows[0]!.created_at) : null;
-        let todayDirectChatMaxMs: number | null = null;
-        for (const row of directRows) {
-          if (
-            row.status !== "received" &&
-            row.status !== "completed" &&
-            row.status !== "interrupted"
-          ) {
-            continue;
-          }
-          if (localDateFromIso(row.created_at, this.deps.timeZone) !== todayLocalDate) {
-            continue;
-          }
-          const ms = parseMs(row.created_at);
-          if (ms !== null && (todayDirectChatMaxMs === null || ms > todayDirectChatMaxMs)) {
-            todayDirectChatMaxMs = ms;
+      const directRows = db
+        .prepare(
+          `SELECT m.created_at, m.status
+             FROM messages m
+             JOIN windows w ON w.window_id = m.window_id
+            WHERE w.role_id = ?
+              AND w.source <> 'nowadays-autonomy'
+              AND m.deleted_at IS NULL
+              AND m.is_opening = 0
+              AND m.status IN ('received', 'pending', 'generating', 'completed', 'interrupted')
+            ORDER BY m.created_at DESC, m.rowid DESC
+            LIMIT 50`,
+        )
+        .all(roleId) as Array<{ created_at: string; status: string }>;
+      const dbLastDirectMs = directRows.length > 0 ? parseMs(directRows[0]!.created_at) : null;
+      let todayDirectChatMaxMs: number | null = null;
+      for (const row of directRows) {
+        if (
+          row.status !== "received" &&
+          row.status !== "completed" &&
+          row.status !== "interrupted"
+        ) {
+          continue;
+        }
+        if (localDateFromIso(row.created_at, this.deps.timeZone) !== todayLocalDate) {
+          continue;
+        }
+        const ms = parseMs(row.created_at);
+        if (ms !== null && (todayDirectChatMaxMs === null || ms > todayDirectChatMaxMs)) {
+          todayDirectChatMaxMs = ms;
+        }
+      }
+
+      const activityRows = db
+        .prepare(
+          `SELECT started_at, finished_at, wake_id
+             FROM autonomy_activities
+            WHERE role_id = ?
+            ORDER BY started_at DESC, rowid DESC
+            LIMIT 50`,
+        )
+        .all(roleId) as Array<{
+          started_at: string;
+          finished_at: string | null;
+          wake_id: string | null;
+        }>;
+      let dbLastAutonomyMs: number | null = null;
+      let todayOtherActivityMaxMs: number | null = null;
+      for (const row of activityRows) {
+        const at = row.finished_at ?? row.started_at;
+        const ms = parseMs(at);
+        if (ms !== null && (dbLastAutonomyMs === null || ms > dbLastAutonomyMs)) {
+          dbLastAutonomyMs = ms;
+        }
+        if (
+          row.wake_id &&
+          (row.wake_id.startsWith("first-activation:") ||
+            row.wake_id.startsWith(REFLECTION_EVENING_WAKE_PREFIX))
+        ) {
+          continue;
+        }
+        if (localDateFromIso(at, this.deps.timeZone) === todayLocalDate && ms !== null) {
+          if (todayOtherActivityMaxMs === null || ms > todayOtherActivityMaxMs) {
+            todayOtherActivityMaxMs = ms;
           }
         }
+      }
 
-        const activityRows = db
-          .prepare(
-            `SELECT started_at, finished_at, wake_id
-               FROM autonomy_activities
-              WHERE role_id = ?
-              ORDER BY started_at DESC, rowid DESC
-              LIMIT 50`,
-          )
-          .all(roleId) as Array<{
-            started_at: string;
-            finished_at: string | null;
-            wake_id: string | null;
-          }>;
-        let dbLastAutonomyMs: number | null = null;
-        let todayOtherActivityMaxMs: number | null = null;
-        for (const row of activityRows) {
-          const at = row.finished_at ?? row.started_at;
-          const ms = parseMs(at);
-          if (ms !== null && (dbLastAutonomyMs === null || ms > dbLastAutonomyMs)) {
-            dbLastAutonomyMs = ms;
-          }
-          if (
-            row.wake_id &&
-            (row.wake_id.startsWith("first-activation:") ||
-              row.wake_id.startsWith(REFLECTION_EVENING_WAKE_PREFIX))
-          ) {
-            continue;
-          }
-          if (localDateFromIso(at, this.deps.timeZone) === todayLocalDate && ms !== null) {
-            if (todayOtherActivityMaxMs === null || ms > todayOtherActivityMaxMs) {
-              todayOtherActivityMaxMs = ms;
-            }
-          }
-        }
+      const diaryRow = db
+        .prepare(
+          `SELECT MAX(updated_at) AS max_updated_at
+             FROM diaries
+            WHERE role_id = ? AND experience_date = ?`,
+        )
+        .get(roleId, todayLocalDate) as { max_updated_at: string | null } | undefined;
+      const todayDiaryMaxUpdatedMs = parseMs(diaryRow?.max_updated_at ?? null);
 
-        const diaryRow = db
-          .prepare(
-            `SELECT MAX(updated_at) AS max_updated_at
-               FROM diaries
-              WHERE role_id = ? AND experience_date = ?`,
-          )
-          .get(roleId, todayLocalDate) as { max_updated_at: string | null } | undefined;
-        const todayDiaryMaxUpdatedMs = parseMs(diaryRow?.max_updated_at ?? null);
+      const eveningRow = db
+        .prepare(
+          `SELECT MAX(created_at) AS max_created_at
+             FROM autonomy_wakes
+            WHERE role_id = ? AND wake_id LIKE ?`,
+        )
+        .get(roleId, `${REFLECTION_EVENING_WAKE_PREFIX}${todayLocalDate}:%`) as
+        | { max_created_at: string | null }
+        | undefined;
+      const todayEveningWakeMaxMs = parseMs(eveningRow?.max_created_at ?? null);
 
-        const eveningRow = db
-          .prepare(
-            `SELECT MAX(created_at) AS max_created_at
-               FROM autonomy_wakes
-              WHERE role_id = ? AND wake_id LIKE ?`,
-          )
-          .get(roleId, `${REFLECTION_EVENING_WAKE_PREFIX}${todayLocalDate}:%`) as
-          | { max_created_at: string | null }
-          | undefined;
-        const todayEveningWakeMaxMs = parseMs(eveningRow?.max_created_at ?? null);
+      return {
+        formedAtMs: parseMs(role.pending_reflection_at),
+        immediate: role.pending_reflection_immediate === 1,
+        dbLastDirectMs,
+        dbLastAutonomyMs,
+        todayDirectChatMaxMs,
+        todayOtherActivityMaxMs,
+        todayDiaryMaxUpdatedMs,
+        todayEveningWakeMaxMs,
+      };
+    });
 
-        return {
-          eligible: true,
-          dbLastDirectMs,
-          dbLastAutonomyMs,
-          todayDirectChatMaxMs,
-          todayOtherActivityMaxMs,
-          todayDiaryMaxUpdatedMs,
-          todayEveningWakeMaxMs,
-        };
-      });
-    } catch {
-      return null;
-    }
-
-    if (!snapshot.eligible) {
+    if (!snapshot) {
       return null;
     }
 
@@ -429,7 +382,7 @@ export class AutonomyReflectionCoordinator {
               taskId: null,
               intent:
                 "现在是晚间回顾时间（21:00–23:00）。请结合今天的经历、已有日记与近期对话，判断是否要新写、用 append 追加或用 rewrite 重写今天的日记，也可以只顺手更新 state_update；若无需动笔，安静结束即可。",
-              claimed: () => this.markReflectionClaimed(roleId, "evening"),
+              claimed: () => this.markReflectionClaimed(roleId),
             },
           },
         });
@@ -437,13 +390,12 @@ export class AutonomyReflectionCoordinator {
     }
 
     // 2) DL-224 B：记忆整理完成后的自主反思（热聊延迟 10 分钟静默，24h 闲置整理后可立即评估）
-    const mem = this.pendingMemory.get(roleId);
-    if (mem !== undefined) {
-      const useImmediate = mem.immediate && lastDirectMs <= mem.formedAtMs;
-      const silenceBaseMs = Math.max(mem.formedAtMs, lastDirectMs);
-      const memDueMs = useImmediate
-        ? mem.formedAtMs
-        : silenceBaseMs + this.postMemorySilenceMs;
+    const { formedAtMs, immediate } = snapshot;
+    if (formedAtMs !== null) {
+      // 整理耗时也计入静默期。无直接对话记录时才用整理时刻兜底。
+      const memDueMs = immediate && lastDirectMs <= formedAtMs
+        ? formedAtMs
+        : Math.max(formedAtMs, (lastDirectMs || formedAtMs) + this.postMemorySilenceMs);
       candidates.push({
         priority: 2,
         candidate: {
@@ -455,7 +407,7 @@ export class AutonomyReflectionCoordinator {
             taskId: null,
             intent:
               "刚刚整理好一批记忆，此刻有一段不受打扰的时间。你可以安静回想刚才与今天发生的事、更新 state_update 或用 autonomy_schedule 记下想跟进的想法；没必要打扰时不必发消息。",
-            claimed: () => this.markReflectionClaimed(roleId, "post_memory"),
+            claimed: () => this.markReflectionClaimed(roleId),
           },
         },
       });
@@ -483,7 +435,7 @@ export class AutonomyReflectionCoordinator {
             taskId: null,
             intent:
               "距离上次互动或活动已经过了一段时间。顺便看看近况、心里记挂的事情或早前的安排：若有想跟进的点子，可以用 autonomy_schedule 安排后续时间、更新 state_update 或写一笔；若暂无想做的事，安静留白即可。",
-            claimed: () => this.markReflectionClaimed(roleId, "idle"),
+            claimed: () => this.markReflectionClaimed(roleId),
           },
         },
       });
@@ -513,15 +465,8 @@ export class AutonomyReflectionCoordinator {
     return this.deps.inputStates.list(roleId).length > 0;
   }
 
-  private markReflectionClaimed(roleId: string, kind: ReflectionWakeKind): void {
-    const nowMs = this.deps.now().getTime();
-    this.lastReflectionAtMs.set(roleId, nowMs);
-    if (kind === "post_memory" || kind === "evening") {
-      const pending = this.pendingMemory.get(roleId);
-      if (pending !== undefined && pending.formedAtMs <= nowMs) {
-        this.pendingMemory.delete(roleId);
-      }
-    }
+  private markReflectionClaimed(roleId: string): void {
+    this.lastReflectionAtMs.set(roleId, this.deps.now().getTime());
   }
 
   private deferPastQuietHours(effectiveNowMs: number, candidateMs: number): number {
@@ -548,6 +493,12 @@ export class AutonomyReflectionCoordinator {
       localDateHourMs(targetDate, this.quietEndHour, this.deps.timeZone),
     );
   }
+}
+
+export function logReflectionFailure(code: string, roleId: string, error: unknown) {
+  // 日志只保留错误类别，避免输出路径或记录内容。
+  const reason = error && typeof error === "object" && "code" in error ? String(error.code) : "UNKNOWN";
+  console.warn(code, roleId, /^[A-Z0-9_]+$/.test(reason) ? reason : "UNKNOWN");
 }
 
 export function isReflectionWakeId(wakeId: string): boolean {

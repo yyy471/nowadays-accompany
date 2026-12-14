@@ -28,7 +28,7 @@ export const BUSINESS_COLUMNS: readonly RequiredColumns[] = [
   },
   {
     table: "roles",
-    columns: ["builtin_key", "bio_text", "first_activation_pending"],
+    columns: ["builtin_key", "bio_text", "first_activation_pending", "pending_reflection_at", "pending_reflection_immediate"],
   },
   {
     table: "messages",

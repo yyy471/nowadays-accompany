@@ -28,11 +28,31 @@ export function jsonLines(handle) {
   };
 }
 
+// 只向回执传递退出码和已知原因。即使 stderr 包含提示词、路径、令牌或跨块的凭据也不会原样落盘。
+function exitFailure(code, signal, stderr) {
+  const reasons = [
+    [/unauthorized|forbidden|authentication|invalid api key|\b40[13]\b/i, "ENGINEERING_CLI_AUTH_FAILED"],
+    [/quota|rate.limit|too many requests|\b429\b/i, "ENGINEERING_CLI_RATE_LIMITED"],
+    [/EACCES|EPERM|permission denied/i, "ENGINEERING_CLI_PERMISSION_DENIED"],
+    [/ENOENT|no such file/i, "ENGINEERING_CLI_FILE_MISSING"],
+    [/invalid.{0,80}(?:option|argument)|unknown (?:option|flag)|unexpected argument/i, "ENGINEERING_CLI_ARGUMENT_INVALID"],
+    [/timed? ?out|ETIMEDOUT/i, "ENGINEERING_CLI_TIMEOUT"],
+    [/ECONN|ENOTFOUND|network|connection (?:refused|reset)|TLS|certificate/i, "ENGINEERING_CLI_CONNECTION_FAILED"],
+    [/config|toml/i, "ENGINEERING_CLI_CONFIG_FAILED"],
+    [/\bmcp\b/i, "ENGINEERING_CLI_MCP_FAILED"],
+    [/\bmodel\b/i, "ENGINEERING_CLI_MODEL_FAILED"],
+  ];
+  const diagnostics = reasons.filter(([pattern]) => pattern.test(stderr)).map(([, reason]) => reason);
+  if (!diagnostics.length && stderr.trim()) diagnostics.push("ENGINEERING_CLI_STDERR");
+  return Object.assign(Error("ENGINEERING_CLI_EXIT_FAILED"), { exitCode: code, signal, diagnostics });
+}
+
 export function runCommand({ command, args, cwd, env, prompt, parser }) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { shell: false, windowsHide: true, cwd, env, stdio: ["pipe", "pipe", "pipe"] });
     const feed = jsonLines(parser.receive);
     let failure, stderrSize = 0;
+    const stderr = [];
     function fail(error) {
       if (failure) return;
       failure = error;
@@ -46,13 +66,14 @@ export function runCommand({ command, args, cwd, env, prompt, parser }) {
     });
     child.stderr.on("data", chunk => {
       if ((stderrSize += chunk.length) > 1024 * 1024) fail(Error("ENGINEERING_CLI_STDERR_LIMIT"));
+      else stderr.push(chunk);
     });
     child.once("error", () => fail(Error("ENGINEERING_CLI_SPAWN_FAILED")));
     child.stdin.on("error", () => fail(Error("ENGINEERING_CLI_INPUT_FAILED")));
-    child.once("close", code => {
+    child.once("close", (code, signal) => {
       clearTimeout(idle);
       if (failure) return reject(failure);
-      if (code !== 0) return reject(Error("ENGINEERING_CLI_EXIT_FAILED"));
+      if (code !== 0) return reject(exitFailure(code, signal, Buffer.concat(stderr).toString("utf8")));
       try { feed(); resolve(parser.finish()); } catch (error) { reject(error); }
     });
     child.stdin.end(prompt + "\n");

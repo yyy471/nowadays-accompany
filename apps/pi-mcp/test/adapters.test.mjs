@@ -48,12 +48,18 @@ for (const [name, parser, frames] of [["codex", codex, cx], ["claude", claude, c
       const run = (events, exitCode = 0) => runCommand({
         command: process.execPath, cwd: temp.path, env: { SystemRoot: process.env.SystemRoot }, prompt: "task", parser: parser(id),
         args: ["-e", "process.stdin.resume();process.stdin.on('end',()=>{" +
-          "process.stderr.write('ignored');process.stdout.write(" + JSON.stringify(events.map(e => JSON.stringify(e)).join("\n")) +
+          "process.stderr.write('permission denied Bearer top-secret token=private-key');process.stdout.write(" + JSON.stringify(events.map(e => JSON.stringify(e)).join("\n")) +
           ");process.exitCode=" + exitCode + ";})"],
       });
       assert.equal((await run(frames)).result, "审查通过");
       await assert.rejects(run(frames.slice(0, -1)), /TERMINAL_MISSING/);
-      await assert.rejects(run(frames, 7), /EXIT_FAILED/);
+      await assert.rejects(run(frames, 7), error => {
+        assert.equal(error.message, "ENGINEERING_CLI_EXIT_FAILED");
+        assert.equal(error.exitCode, 7);
+        assert.deepEqual(error.diagnostics, ["ENGINEERING_CLI_PERMISSION_DENIED"]);
+        assert.doesNotMatch(JSON.stringify(error), /top-secret|private-key/);
+        return true;
+      });
     } finally { await temp.remove(); }
   });
 }

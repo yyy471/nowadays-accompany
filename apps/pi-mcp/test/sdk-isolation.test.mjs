@@ -46,7 +46,7 @@ test("禁止解析 Pi SDK 时，CLI 仍能通过工作区桥执行和结算，Pi
     baseUrl: "http://127.0.0.1:1/v1/internal/model-proxy" };
   for (const dir of [job.cwd, job.agentDir, job.sessionCwd]) await fs.mkdir(dir, { recursive: true });
   const modules = ["index.js", "stdio.js"].map(name => JSON.stringify(import.meta.resolve("@modelcontextprotocol/sdk/client/" + name)));
-  const script = "await (" + offlineCli.toString() + ")(" + modules.join(",") + ")";
+  let script = "await (" + offlineCli.toString() + ")(" + modules.join(",") + ")";
   const original = childProcess.spawn;
   const spawn = t.mock.method(childProcess, "spawn", (command, args, options) =>
     original(command, args[0] === "exec" ? ["--input-type=module", "-e", script] : args, options));
@@ -62,7 +62,12 @@ test("禁止解析 Pi SDK 时，CLI 仍能通过工作区桥执行和结算，Pi
   } });
   t.after(() => hooks.deregister());
   const { execute } = await import("../src/worker.mjs");
+  const home = path.join(job.sessionDir, "codex");
+  await fs.mkdir(home, { recursive: true });
+  await fs.writeFile(path.join(home, "config.toml.new"), "old");
   const result = await execute(job);
+  assert.equal(await fs.readFile(path.join(home, "config.toml.new"), "utf8"), "old");
+  assert.ok(!(await fs.readdir(home)).some(name => name.endsWith(".tmp")));
   assert.deepEqual(attempts, []);
   assert.equal(result.state, "completed", result.error);
   assert.equal(result.result, "离线 CLI 完成");
@@ -70,6 +75,17 @@ test("禁止解析 Pi SDK 时，CLI 仍能通过工作区桥执行和结算，Pi
   assert.deepEqual(result.checks.map(check => check.state), ["passed"]);
   const log = JSON.parse(await fs.readFile(path.join(base, "steps.json"), "utf8"));
   assert.deepEqual(log.steps.map(step => step.tool), ["write", "edit", "read", "draft_test"]);
+  script = "process.stderr.write('401 invalid API key ' + process.env.NOWADAYS_ENGINEERING_TOKEN); process.exitCode = 17;";
+  const failed = await execute(job);
+  assert.equal(failed.state, "failed");
+  assert.equal(failed.failureSummary, "ENGINEERING_CLI_EXIT_FAILED · exit 17 · ENGINEERING_CLI_AUTH_FAILED");
+  assert.ok(!JSON.stringify(failed).includes(job.lease));
+  assert.ok(!(await fs.readFile(path.join(base, "steps.json"), "utf8")).includes(job.lease));
+  const savedConfig = path.join(home, "config.toml");
+  await fs.rename(savedConfig, savedConfig + ".saved");
+  await fs.mkdir(savedConfig);
+  assert.equal((await execute(job)).state, "failed");
+  assert.ok(!(await fs.readdir(home)).some(name => name.endsWith(".tmp")), "原子替换失败也应清理临时文件");
   const pi = await execute({ ...job, executorId: "pi", apiFlavor: "openai-completions" });
   assert.equal(pi.error, "PI_SDK_UNAVAILABLE");
   assert.deepEqual(attempts, ["@earendil-works/pi-coding-agent"]);

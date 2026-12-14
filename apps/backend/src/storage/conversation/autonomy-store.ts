@@ -55,6 +55,10 @@ const FIRST_ACTIVATION_WAKE_PREFIX = "first-activation:";
 const explicitSchedule = `w.kind = 'scheduled' AND w.wake_id GLOB '????????-????-????-????-????????????'
   AND length(replace(w.wake_id, '-', '')) = 32 AND lower(w.wake_id) NOT GLOB '*[^0-9a-f-]*'`;
 
+// 动态投影和取消写入共用同一条件，领取与取消竞争时只允许一次状态变更。
+const cancellableSchedule = `(${explicitSchedule}) AND w.status = 'pending' AND w.task_id IS NULL
+  AND w.activity_id IS NULL AND w.claimed_at IS NULL AND w.completed_at IS NULL AND length(trim(w.intent)) > 0`;
+
 export function isFirstActivationWake(wakeId: string): boolean {
   return wakeId.startsWith(FIRST_ACTIVATION_WAKE_PREFIX);
 }
@@ -125,11 +129,12 @@ export interface AutonomyActivityRecord {
 }
 
 export interface AutonomyActivityWithShare extends AutonomyActivityRecord {
-  sharedMessage: { messageId: string; windowId: string; content: string; createdAt: string } | null;
+  sharedMessage: { channel: "scene" | "phone"; messageId: string; windowId: string; content: string; createdAt: string } | null;
 }
 
 export type FeedWake = Pick<AutonomyWakeRecord, "wakeId" | "roleId" | "kind" | "scheduledAt" | "status" | "createdAt"> & {
   displayIntent: string | null;
+  canCancel: boolean;
   hasError: boolean;
 };
 export type FeedActivityOrigin =
@@ -770,16 +775,22 @@ export class AutonomyStore {
     return rows.map(mapWake);
   }
 
+  markMemoryReflection(formedAt: string, immediate: boolean): void {
+    this.db.prepare("UPDATE roles SET pending_reflection_at = ?, pending_reflection_immediate = ? " +
+      "WHERE role_id = ? AND (pending_reflection_at IS NULL OR pending_reflection_at <= ?)")
+      .run(formedAt, Number(immediate), this.roleId, formedAt);
+  }
+
   listFeedWakes(limit = 100, offset = 0): FeedWake[] {
     return (this.db.prepare(`SELECT w.wake_id AS wakeId, w.role_id AS roleId, w.kind,
       w.scheduled_at AS scheduledAt, w.status, w.created_at AS createdAt,
       CASE WHEN ${explicitSchedule} THEN w.intent END AS displayIntent,
-      w.last_error_code IS NOT NULL AS hasError
+      ${cancellableSchedule} AS canCancel, w.last_error_code IS NOT NULL AS hasError
       FROM autonomy_wakes w WHERE w.role_id = ?
         AND ((${explicitSchedule}) OR w.kind = 'budget_resume' OR w.wake_id = ?)
       ORDER BY w.created_at DESC, w.rowid DESC LIMIT ? OFFSET ?`)
-      .all(this.roleId, `${FIRST_ACTIVATION_WAKE_PREFIX}${this.roleId}`, limit, offset) as Array<Omit<FeedWake, "hasError"> & { hasError: number }>)
-      .map(row => ({ ...row, hasError: Boolean(row.hasError) }));
+      .all(this.roleId, `${FIRST_ACTIVATION_WAKE_PREFIX}${this.roleId}`, limit, offset) as Array<Omit<FeedWake, "hasError" | "canCancel"> & { hasError: number; canCancel: number }>)
+      .map(row => ({ ...row, hasError: Boolean(row.hasError), canCancel: Boolean(row.canCancel) }));
   }
 
   nextPendingWake(): AutonomyWakeRecord | null {
@@ -825,19 +836,22 @@ export class AutonomyStore {
   cancelWake(wakeId: string, now = new Date().toISOString()): AutonomyWakeRecord {
     const result = this.db
       .prepare(
-        `UPDATE autonomy_wakes
+        `UPDATE autonomy_wakes AS w
             SET status = 'cancelled', completed_at = ?, updated_at = ?
-          WHERE wake_id = ? AND role_id = ? AND status = 'pending'`,
+          WHERE w.wake_id = ? AND w.role_id = ? AND ${cancellableSchedule}`,
       )
       .run(now, now, wakeId, this.roleId);
     if (result.changes === 0) {
       const existing = this.db
         .prepare(
-          "SELECT 1 FROM autonomy_wakes WHERE wake_id = ? AND role_id = ?",
+          "SELECT status FROM autonomy_wakes WHERE wake_id = ? AND role_id = ?",
         )
         .get(wakeId, this.roleId);
       if (existing === undefined) {
         throw new AppError(404, "AUTONOMY_WAKE_NOT_FOUND", "自主安排不存在");
+      }
+      if ((existing as { status: string }).status === "pending") {
+        throw new AppError(409, "AUTONOMY_WAKE_NOT_CANCELLABLE", "只能取消未承担任务续接的普通安排");
       }
       throw new AppError(
         409,
@@ -919,7 +933,7 @@ export class AutonomyStore {
         )
         SELECT act.*, w.kind AS wake_kind, COALESCE(linked.message_id, latest.message_id) AS verified_id,
               m.message_id AS share_message_id, m.window_id AS share_window_id,
-              m.content AS share_content, m.created_at AS share_created_at
+              m.channel AS share_channel, CASE WHEN m.channel = 'phone' THEN '收到新短信' ELSE m.content END AS share_content, m.created_at AS share_created_at
          FROM autonomy_activities act
          LEFT JOIN autonomy_wakes w ON w.wake_id = act.wake_id AND w.role_id = act.role_id
          LEFT JOIN latest_shares latest ON latest.activity_id = act.activity_id AND latest.rank = 1
@@ -962,7 +976,7 @@ export class AutonomyStore {
       wake_kind: AutonomyWakeKind | null;
       verified_id: string | null;
       share_message_id: string | null; share_window_id: string | null;
-      share_content: string | null; share_created_at: string | null;
+      share_channel: "scene" | "phone"; share_content: string | null; share_created_at: string | null;
     }>;
     const actionsByActivity = feed
       ? this.loadActivityActions(rows.map((row) => row.activity_id), resolveRoleName)
@@ -972,7 +986,7 @@ export class AutonomyStore {
       sharedMessageId: row.verified_id ?? (feed ? null : row.shared_message_id),
       sharedMessage: row.share_message_id === null ? null : {
         messageId: row.share_message_id, windowId: row.share_window_id!,
-        content: row.share_content!, createdAt: row.share_created_at!,
+        channel: row.share_channel, content: row.share_content!, createdAt: row.share_created_at!,
       },
       origin: activityOriginOf(row.wake_id, row.wake_kind),
       actions: actionsByActivity.get(row.activity_id) ?? [],
@@ -1343,6 +1357,11 @@ export class AutonomyStore {
             WHERE wake_id = ? AND status = 'pending'`,
         )
         .run(activityId, now, now, wake.wakeId);
+      // 仅在实际领取时与执行记录一起提交，避免崩溃重启重复消费。
+      if (wake.wakeId.startsWith("reflection:memory:") || wake.wakeId.startsWith("reflection:evening:")) {
+        this.db.prepare("UPDATE roles SET pending_reflection_at = NULL, pending_reflection_immediate = 0 " +
+          "WHERE role_id = ? AND pending_reflection_at <= ?").run(this.roleId, now);
+      }
 
       return {
         wake: this.getWake(wake.wakeId),

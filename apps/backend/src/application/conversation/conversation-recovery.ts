@@ -1,3 +1,4 @@
+import { logReflectionFailure } from "./autonomy-reflection.js";
 import { EngineeringJobs, engineeringWait } from "../../storage/conversation/engineering-jobs.js";
 import { ConversationStore } from "../../storage/conversation/conversation-store.js";
 import type {
@@ -183,7 +184,8 @@ export class ConversationRecovery {
         if (continuationQueued || pendingUserRecovery || pendingStoryRecovery || resumeFallback || this.ctx.withConversationStore(index.roleId, s => s.nextEngineeringDelivery())) {
           this.ctx.schedule(index.roleId);
         }
-      } catch {
+      } catch (error) {
+        logReflectionFailure("CONVERSATION_RECOVERY_FAILED", index.roleId, error);
         // 单个角色损坏不应阻止后端启动；读取时仍会返回存储错误。
       }
     }

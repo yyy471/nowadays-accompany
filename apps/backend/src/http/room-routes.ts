@@ -8,15 +8,20 @@ import { startSse } from "./sse.js";
 import { abortSignalFor } from "./request-signal.js";
 import { requireSpeechText } from "../application/media/voice-service.js";
 const id = z.string().min(1).max(160);
+const roomName = z.string().trim().min(1).max(100);
 const key = z.object({ idempotencyKey: id });
 export function registerRoomRoutes(router: Router, { rooms, voice }: Pick<ApiServices, "rooms" | "voice">) {
   const path = "/v1/rooms/:roomId";
   router.add("GET", "/v1/rooms", () => ({ status: 200, body: { items: rooms.list() } }));
   router.add("POST", "/v1/rooms", async ({ request }) => {
-    const body = parseBody(z.object({ name: z.string().trim().min(1).max(100), roleIds: z.array(id).min(1).max(32), directorModelBinding: z.object({ resourceId: id, modelName: id }).optional() }), await readJsonBody(request));
+    const body = parseBody(z.object({ name: roomName, roleIds: z.array(id).min(1).max(32), directorModelBinding: z.object({ resourceId: id, modelName: id.trim().min(1) }).optional() }), await readJsonBody(request));
     return { status: 201, body: rooms.create(body.name, body.roleIds, body.directorModelBinding ?? null) };
   });
   router.add("GET", path, ({ params }) => ({ status: 200, body: rooms.view(params.roomId!) }));
+  router.add("POST", path + "/rename", async ({ params, request }) => {
+    const { name } = parseBody(z.object({ name: roomName }).strict(), await readJsonBody(request));
+    return { status: 200, body: rooms.rename(params.roomId!, name) };
+  });
   router.add("GET", path + "/events", ({ params, response }) => {
     const roomId = params.roomId!;
     rooms.view(roomId);

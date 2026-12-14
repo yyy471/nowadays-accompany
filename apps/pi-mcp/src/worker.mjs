@@ -27,6 +27,13 @@ export async function execute(job) {
       verification: recorder.verification, checks: recorder.checks };
   } catch (error) {
     const code = /^(?:PI|ENGINEERING)_[A-Z_]{1,80}$/.test(error.message) ? error.message : "ENGINEERING_WORKER_FAILED";
+    if (code === "ENGINEERING_CLI_EXIT_FAILED" && Array.isArray(error.diagnostics)) {
+      const diagnostics = [code, ...error.diagnostics];
+      recorder.diagnose(diagnostics);
+      const exit = Number.isInteger(error.exitCode) ? "exit " + error.exitCode : error.signal || "signal";
+      return { state: "failed", error: code, diagnostics, failureSummary: [code, exit, ...error.diagnostics].join(" · "),
+        verification: recorder.verification };
+    }
     return { state: "failed", error: code, verification: recorder.verification };
   } finally { await recorder.flush(); }
 }

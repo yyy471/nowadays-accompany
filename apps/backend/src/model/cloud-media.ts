@@ -1,3 +1,5 @@
+import { detectImageFormat } from "../infra/media-formats.js";
+import { validateCloudImageSize } from "../domain/cloud-image-size.js";
 import { AppError } from "../domain/errors.js";
 import { outboundFetch } from "./outbound-fetch.js";
 import { boundedBody } from "./response-body.js";
@@ -31,15 +33,27 @@ export async function cloudModels(baseUrl: string, token: string | undefined, si
 export async function generateCloudImage(baseUrl: string, token: string | undefined, input: {
   model: string; prompt: string; width: number; height: number;
 }, signal: AbortSignal) {
+  validateCloudImageSize(input.model, input.width, input.height);
   const response = await cloudMediaRequest(baseUrl, token, "/images/generations", signal, {
     model: input.model, prompt: input.prompt, size: input.width + "x" + input.height, n: 1,
-    ...(!/^gpt-image-/i.test(input.model) && { response_format: "b64_json" }),
+    ...(!/^(gpt-image-|chatgpt-image-latest$)/i.test(input.model) && { response_format: "b64_json" }),
   });
   const result = await json(response, signal, 46 * 1024 * 1024);
   const encoded = result?.data?.[0]?.b64_json;
   if (typeof encoded !== "string" || !encoded.length) throw new AppError(502, "IMAGE_GENERATION_FAILED", "云端生图需返回 b64_json 图片");
   const data = Buffer.from(encoded, "base64");
   if (!data.length || data.length > 32 * 1024 * 1024) throw new AppError(502, "IMAGE_GENERATION_FAILED", "图片为空或超过 32 MiB");
-  const mediaType = data[0] === 255 ? "image/jpeg" : data.toString("ascii", 8, 12) === "WEBP" ? "image/webp" : "image/png";
-  return { data, mediaType, width: input.width, height: input.height };
+  const format = detectImageFormat(data);
+  if (!format) throw new AppError(502, "IMAGE_GENERATION_FAILED", "云端返回了不支持的图片格式");
+  try {
+    const { default: sharp } = await import("sharp");
+    const image = sharp(data, { limitInputPixels: 8294400, failOn: "warning" });
+    const meta = await image.metadata();
+    if (meta.format !== format.format || !meta.width || !meta.height || (meta.pages ?? 1) > 1) throw Error("INVALID_IMAGE");
+    // 容器头不能证明完整性。解码为小图验证截断或伪造的图片。
+    await image.resize(1, 1).raw().toBuffer();
+    return { data, mediaType: format.mediaType, width: meta.width, height: meta.height };
+  } catch {
+    throw new AppError(502, "IMAGE_GENERATION_FAILED", "云端返回的图片无法解码或超出尺寸限制");
+  }
 }

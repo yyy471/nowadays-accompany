@@ -14,7 +14,7 @@ export function createRoomFixture(model?: ModelPort, withScenes = false) {
   app.services.resources.replaceBindings(second.roleId, [{ resourceId: binding.resourceId, modelName: "offline-chat", enabled: true, capability: "chat_model" }]);
   app.services.activity.resume(second.roleId);
   if (withScenes) {
-    const service = app.services.imageServices.create({ name: "离线房间画面", config: { protocol: "comfyui", baseUrl: "http://127.0.0.1:1" } });
+    const service = app.services.imageServices.create({ name: "离线房间画面", config: { protocol: "comfyui", baseUrl: "http://127.0.0.1:1", timeoutMs: 240_000 } });
     for (const id of [roleId, second.roleId])
       app.services.sceneImageSettings.save(id, sceneImageSettingsSchema.parse({
         serviceId: service.serviceId, modelType: "text2img", modelPath: "offline.safetensors", autoGenerateEnabled: false,

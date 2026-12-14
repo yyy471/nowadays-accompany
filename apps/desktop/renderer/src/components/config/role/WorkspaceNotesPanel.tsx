@@ -1,3 +1,4 @@
+import { SafeMarkdown } from '../../SafeMarkdown';
 import { useEffect, useState } from 'react';
 import { api } from '../../../api';
 import { errorText } from '../../../lib/error-text';
@@ -123,7 +124,7 @@ export function WorkspaceNotesPanel({ roleId, active }: Props) {
             : preview.kind === 'loading' ? <p className="workspace-notes-notice" role="status">正在读取笔记…</p>
             : preview.kind === 'content' ? <>
               <header className="workspace-notes-preview-head" title={preview.note.relativePath}><strong>{preview.note.name}</strong></header>
-              <pre className="workspace-note-body">{preview.note.content}</pre>
+              <div className="workspace-note-body"><SafeMarkdown text={preview.note.content}/></div>
             </> : <p className="workspace-notes-notice">选择左侧笔记查看内容。</p>}
         </div>
       </div>}

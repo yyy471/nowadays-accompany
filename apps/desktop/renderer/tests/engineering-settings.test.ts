@@ -6,7 +6,7 @@ import { createServer } from 'vite';
 import { after } from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { executorSources, probeMessage, removeEngineeringMember, type EngineeringExecutor } from '../src/components/config/engineering-settings.ts';
+import { editEngineeringMember, executorSources, probeMessage, removeEngineeringMember, type EngineeringExecutor } from '../src/components/config/engineering-settings.ts';
 
 const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' });
 after(() => vite.close());
@@ -30,6 +30,17 @@ test('移除池成员只同步撤销相关授权，保留同名其他来源与�
     executors: [{ id: 'pi', allowedMembers: [{ resourceId: 'b', modelName: 'shared' }] }],
   });
   assert.equal(executor.allowedMembers?.length, 2);
+  const settings = {
+    revision: 7, mode: 'priority' as const, allowShell: false, enabled: true, readiness: 'ready' as const,
+    members: [first, { ...second, contextWindow: 65536, maxTokens: 16384 }],
+    executors: [executor, { ...executor, id: 'any', allowedMembers: null }, { ...executor, id: 'none', allowedMembers: [] }],
+  };
+  const draft = { resourceId: 'new', modelName: 'new-model' };
+  assert.deepEqual(editEngineeringMember(settings, second, draft), {
+    members: [{ resourceId: 'a', modelName: 'shared', enabled: true }, { ...draft, enabled: false, contextWindow: 65536 }],
+    executors: [{ id: 'pi', allowedMembers: [{ resourceId: 'a', modelName: 'shared' }, draft] }],
+  });
+  assert.equal(editEngineeringMember(settings, draft, draft), null);
 });
 
 test('执行器授权按服务和型号匹配，只提交池中仍存在的成员', () => {

@@ -187,6 +187,10 @@ test("autonomy wakes persist, claim into tasks and activities, and resume paused
       taskId: begun.taskId,
       now: "2026-11-04T03:06:00.000Z",
     });
+    const continuation = store.createWake({ kind: "scheduled", scheduledAt: "2026-11-05T16:00:00.000Z",
+      intent: "明天继续", taskId: begun.taskId });
+    assert.equal(store.listFeedWakes().find(row => row.wakeId === continuation.wakeId)?.canCancel, false);
+    assert.throws(() => store.cancelWake(continuation.wakeId), { code: "AUTONOMY_WAKE_NOT_CANCELLABLE" });
     const resumed = store.beginDueWake({
       windowId: fixture.autonomyWindowId,
       now: "2026-11-04T16:00:00.000Z",
@@ -365,6 +369,14 @@ test("动态安排仅投影明确安排、首次活动和额度续接，分页�
       [budget.wakeId, null], [first.wakeId, null], [actual.wakeId, actual.intent],
     ]);
     assert.equal(store.listWakes().length, 10);
+    assert.deepEqual(projected.map(w => w.canCancel), [false, false, true]);
+    for (const id of [first.wakeId, budget.wakeId, "reflection:memory:2", "coplay/demo"]) {
+      assert.throws(() => store.cancelWake(id), { code: "AUTONOMY_WAKE_NOT_CANCELLABLE" });
+      assert.equal(store.getWake(id).status, "pending");
+    }
+    assert.equal(store.cancelWake(actual.wakeId).status, "cancelled");
+    assert.equal(store.listFeedWakes().find(row => row.wakeId === actual.wakeId)?.canCancel, false);
+    assert.throws(() => store.cancelWake(actual.wakeId), { code: "AUTONOMY_WAKE_NOT_PENDING" });
   } finally {
     storage.close();
     fs.rmSync(root, { recursive: true, force: true });
@@ -397,6 +409,12 @@ test("动态和迁移只关联实际发出的主动分享，软删除后不回�
     assert.ok(visible);
     assert.equal(visible.sharedMessageId, share.messageId);
     assert.equal(visible.sharedMessage?.content, share.content);
+    db.prepare("UPDATE messages SET channel = 'phone' WHERE message_id = ?").run(share.messageId);
+    const phone = store.listFeedActivities()[0]!.sharedMessage;
+    assert.equal(phone?.channel, "phone");
+    assert.equal(phone?.content, "收到新短信");
+    assert.equal(phone?.messageId, share.messageId);
+    assert.doesNotMatch(JSON.stringify(store.listFeedActivities()), /真正发出的提问/);
     assert.equal(Object.hasOwn(visible, "summary"), false);
     assert.equal(store.getActivity(activityId).sharedMessageId, system.messageId);
 

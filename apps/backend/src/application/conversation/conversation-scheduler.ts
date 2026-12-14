@@ -1,3 +1,4 @@
+import { logReflectionFailure } from "./autonomy-reflection.js";
 import { EngineeringJobs, engineeringWait } from "../../storage/conversation/engineering-jobs.js";
 import { isAdminSeat } from "../../domain/admin-seat.js";
 import { isManagedPiResource } from "../../domain/resource.js";
@@ -300,7 +301,8 @@ export class ConversationScheduler implements ConversationSchedulerPort {
     let next;
     try {
       next = autonomy.nextPendingWake(roleId);
-    } catch {
+    } catch (error) {
+      logReflectionFailure("AUTONOMY_WAKE_READ_FAILED", roleId, error);
       return;
     }
     let due: number;
@@ -681,7 +683,8 @@ export class ConversationScheduler implements ConversationSchedulerPort {
           void this.schedule(roleId);
         });
       return true;
-    } catch {
+    } catch (error) {
+      logReflectionFailure("AUTONOMY_WAKE_CLAIM_FAILED", roleId, error);
       lease?.release();
       return false;
     }

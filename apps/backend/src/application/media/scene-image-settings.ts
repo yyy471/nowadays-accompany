@@ -1,3 +1,4 @@
+import { validateCloudImageSize } from "../../domain/cloud-image-size.js";
 import { validateSceneWorkflows, workflowCandidates } from "../../scene/workflow-selection.js";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -318,6 +319,7 @@ export class SceneImageSettingsService {
     if (service.config.protocol === "openai-images" && (input.workflow || input.workflows || input.modelType !== "text2img")) {
       throw new AppError(400, "CLOUD_TEXT_ONLY", "云端生图只支持文生图");
     }
+    if (service.config.protocol === "openai-images") validateCloudImageSize(input.modelPath, input.width, input.height);
     this.assertWorkflowMode(input);
     validateSceneWorkflows(input);
     this.roleAccess.withStore(roleId, (storage) =>
@@ -364,6 +366,7 @@ export class SceneImageSettingsService {
       if (input.workflow || input.workflows || input.modelType !== "text2img" || kind === "reference") {
         throw new AppError(400, "CLOUD_TEXT_ONLY", "云端生图只支持文生图");
       }
+      validateCloudImageSize(input.modelPath, input.width, input.height);
       return this.imageServices.probeConnection(connection, defaultComfyWorkflow());
     }
     return this.imageServices.probeConnection(connection, workflowCandidates(input, kind));

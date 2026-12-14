@@ -8,6 +8,7 @@ export interface Wake {
   kind: 'scheduled' | 'budget_resume';
   scheduledAt: string;
   displayIntent: string | null;
+  canCancel: boolean;
   status: 'pending' | 'claimed' | 'completed' | 'cancelled';
   hasError: boolean;
   createdAt: string;
@@ -70,7 +71,7 @@ export interface Activity {
   origin?: FeedActivityOrigin;
   actions?: FeedActionItem[];
 }
-export interface SharedMessage { messageId: string; windowId: string; content: string; createdAt: string }
+export interface SharedMessage { channel?: 'scene' | 'phone'; messageId: string; windowId: string; content: string; createdAt: string }
 export interface AwaitingReply { windowId: string; messageId: string }
 export interface Task {
   taskId: string;

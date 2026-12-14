@@ -102,7 +102,7 @@ export async function createRunner(notify) {
       // 每轮只有 running(0) → 终态(1)。先保留回执，通知丢失时宿主仍能核验同一份结果。
       record.terminal = {
           ...(protocolVersion && { sequence: 1 }),
-          jobId, state: result.state, summary: String(result.result ?? result.error ?? result.state).slice(0, 1200),
+          jobId, state: result.state, summary: String(result.result ?? result.failureSummary ?? result.error ?? result.state).slice(0, 1200),
           ...(protocolVersion && { nonce, verification: result.verification ?? "unknown", checks, sessionId, diagnostics: result.diagnostics }),
       };
       try {

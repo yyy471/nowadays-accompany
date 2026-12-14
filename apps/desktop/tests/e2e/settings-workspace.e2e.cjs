@@ -76,9 +76,18 @@ const readRaw = (req, fn) => { const chunks = []; req.on('data', chunk => chunks
 const json = (res, body, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
 let proxySettings = { mode: 'auto', proxyUrl: 'http://127.0.0.1:10808', noProxy: 'saved.local', systemProxyUrl: null,
   effective: { kind: 'proxy', source: 'manual', proxyUrl: 'http://127.0.0.1:10808' } };
+let memoryRetries = 0;
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname;
+  if (p.endsWith('/memory/status')) return json(res, {
+    pendingEvidence: 3, failedEvidence: memoryRetries ? 0 : 1, deferredEvidence: 0, runningBatchId: null,
+    lastBatch: { status: memoryRetries ? 'completed' : 'failed', finishedAt: new Date().toISOString() },
+  });
+  if (p.endsWith('/memory/batches') && req.method === 'POST') {
+    memoryRetries++;
+    return json(res, { triggerId: 'manual', duplicate: false }, 202);
+  }
   requests.push(`${req.method} ${p}`);
   const role = roles.find(item => p.includes(`/roles/${item.roleId}`));
   if (p === '/v1/role-module-imports/inspect') return readRaw(req, body => {
@@ -882,6 +891,14 @@ async function run() {
   assert.ok(!bindings.b.some(item => item.resourceId === 'x1') && bindings.b.some(item => item.capability === 'chat_model'), '关闭的扩展删除后保留模型绑定');
   await tab('本机');
   await cmd('Emulation.setDeviceMetricsOverride', { width: 720, height: 540, deviceScaleFactor: 1, mobile: false });
+  await click("[...document.querySelectorAll('.config-local-anchor')].find(node => node.textContent.includes('来信通知'))");
+  const notifications = '#config-local-notifications [role=switch]';
+  assert.equal(await ev(`document.querySelector('${notifications}').getAttribute('aria-checked')`), 'false');
+  await ev(`document.querySelector('${notifications}').focus()`);
+  for (const type of ['keyDown','keyUp']) await cmd('Input.dispatchKeyEvent', { type, key:' ', code:'Space', windowsVirtualKeyCode:32 });
+  await until(() => ev("localStorage.getItem('nowadays-share-notifications') === '1'"), '键盘开启系统通知');
+  await click(element(notifications));
+  await until(() => ev("localStorage.getItem('nowadays-share-notifications') === '0'"), '关闭系统通知');
   await click("[...document.querySelectorAll('.config-local-anchor')].find(node => node.textContent.includes('网络代理'))");
   const proxy = '#config-local-network';
   const policy = element(proxy + ' select');
@@ -1129,6 +1146,13 @@ async function run() {
   await close();
   await tab('模型');
   assert.equal(bindings.b.find(item => item.capability === 'chat_model').resourceId, 'm1');
+  await openRoleRow('model:memory');
+  await sheetText('重新整理');
+  await ev("[...document.querySelectorAll('.config-sheet button')].find(b=>b.textContent==='重新整理').click()");
+  await sheetText('还有 3 条待整理');
+  assert.equal(memoryRetries, 1);
+  assert.equal(await ev("document.querySelector('.config-sheet').innerText.includes('重新整理')"), false);
+  await close();
   await openRoleRow('media:image');
   await until(() => ev(`${field('.nd-image-service-row select')}?.value==='img-1' && ${field(modelName)}?.value==='moss-v1.safetensors'`));
   assert.equal(await ev(`!!${field('.config-save-btn:disabled[aria-label="保存（暂无改动）"]')}`), true, '目录自动填入的生图服务及模型保持未编辑');

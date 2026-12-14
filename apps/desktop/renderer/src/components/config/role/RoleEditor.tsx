@@ -1,3 +1,4 @@
+import { MemoryProgress } from './MemoryProgress';
 import { describeCapabilities } from '../../model/model-catalog';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -548,7 +549,7 @@ export function RoleEditor({ editorRequest, onEditorHandled, roleId, roleCount, 
       {bindingAlert}
       {!firstReadError && (bindingLoaded || !bindingProblem) && <><ModelRow kind="chat" bindings={bindings} resources={resources} draft={modelDraft} loaded={bindingLoaded} onOpen={openChat}/>
       <ModelRow kind="memory" bindings={bindings} resources={resources} draft={modelDraft} loaded={bindingLoaded} onOpen={(_group, anchor) => openMemory(anchor)}/></>}
-      <ModelSheetHost active={active && section === 'models'} draft={modelDraft} setDraft={setModelDraft} resources={resources} bindings={bindings} loaded={bindingLoaded} notice={bindingNotice} error={bindingError} chatProbe={chatProbe} memoryProbe={memoryProbe} chatKey={chatKey} memoryKey={memoryKey} onOpenSettings={onOpenSettings} pause={activity?.state !== "stopped"} canEnableAfterSave={activity?.state === 'stopped' && !savedChat} busy={bindingBusy} onReload={needsBindingRead ? reloadBindings : undefined} onSave={saveBindings}/>
+      <ModelSheetHost roleId={roleId} active={active && section === 'models'} draft={modelDraft} setDraft={setModelDraft} resources={resources} bindings={bindings} loaded={bindingLoaded} notice={bindingNotice} error={bindingError} chatProbe={chatProbe} memoryProbe={memoryProbe} chatKey={chatKey} memoryKey={memoryKey} onOpenSettings={onOpenSettings} pause={activity?.state !== "stopped"} canEnableAfterSave={activity?.state === 'stopped' && !savedChat} busy={bindingBusy} onReload={needsBindingRead ? reloadBindings : undefined} onSave={saveBindings}/>
       <h3 className="config-capabilities-label">可选能力</h3>
       {loaded.image && <ImagePanel roleId={roleId} active={active && section === 'models'} serviceRefreshVersion={imageServiceVersion} serviceEpochs={imageServiceEpochs} outfitRefreshVersion={lookVersion} onOpenImageSettings={target => sheetApi.suspend(() => onOpenSettings('model', { modelKind: 'image', editor: 'image', ...(target?.serviceId ? { resourceId: target.serviceId } : {}), ...(target?.createNew ? { newImageService: true } : {}) }))} guardWrite={async action => action()} guardDelete={guardAction} pausedWrite={false} onSummaryStatus={setImageSummary} onDraftStateChange={setImageDraft} onChanged={() => { void onRefresh(); }}/>}
       {loaded.voice && <VoicePanel roleId={roleId} active={active && section === 'models'} serviceRefreshVersion={voiceServiceVersion} serviceEpochs={voiceServiceEpochs} onOpenVoiceSettings={target => sheetApi.suspend(() => onOpenSettings('model', { modelKind: 'voice', editor: 'voice', ...(target?.serviceId ? { resourceId: target.serviceId } : {}), ...(target?.createNew ? { newVoiceService: true } : {}) }))} guardWrite={guardAction} pausedWrite={activity?.state !== 'stopped'} onSummaryStatus={setVoiceSummary} onDraftStateChange={setVoiceDraft} onChanged={() => { void onRefresh(); }}/>}
@@ -748,7 +749,8 @@ function ModelRow({ kind, bindings, resources, draft, loaded, onOpen }: { kind: 
  * 对话 / 记忆纸笺（规范 §二.2／§二.4）：对话分「服务」「连接测试」两组，
  * 值或协议打开紧凑「服务」，编辑打开完整；记忆整行打开紧凑整份。
  */
-function ModelSheetHost({ active, draft, setDraft, resources, bindings, loaded, notice, error, chatProbe, memoryProbe, chatKey, memoryKey, onOpenSettings, pause, canEnableAfterSave = false, busy, onReload, onSave }: {
+function ModelSheetHost({ roleId, active, draft, setDraft, resources, bindings, loaded, notice, error, chatProbe, memoryProbe, chatKey, memoryKey, onOpenSettings, pause, canEnableAfterSave = false, busy, onReload, onSave }: {
+  roleId: string;
   active: boolean;
   draft: ModelDraftState;
   setDraft: (updater: (previous: ModelDraftState) => ModelDraftState) => void;
@@ -843,6 +845,7 @@ function ModelSheetHost({ active, draft, setDraft, resources, bindings, loaded, 
   const serviceGroup = kind !== null && <div className="config-grp config-role-model-service" data-sheet-group={group === 'service' ? '' : undefined}>
     <div className="config-grp-label"><b>服务</b></div>
     <div className="config-grp-fields">
+      {kind === 'memory' && <MemoryProgress key={roleId} roleId={roleId}/>}
       <Field label={kind === 'chat' ? '对话模型' : '记忆模型'} error={showModelErrors ? serviceError : undefined}>
         <Select disabled={!loaded || busy} value={resourceId} onChange={event => pick(event.target.value)}>
           {missing && <option value={resourceId} disabled>{T34.option}</option>}

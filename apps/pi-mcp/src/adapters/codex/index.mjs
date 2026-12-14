@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import fs from "node:fs/promises";
 import { runCli, requireSession } from "../../runner/cli.mjs";
@@ -70,9 +71,15 @@ async function configure({ modelName, lease, baseUrl, sessionDir, sessionCwd, se
     ...names.map(name => '[mcp_servers.nowadays.tools.' + JSON.stringify(name) + ']\napproval_mode = "approve"'),
   ];
   const target = path.join(home, "config.toml");
-  const next = target + ".new";
-  await fs.writeFile(next, config.join("\n") + "\n", { mode: 0o600, flag: "wx" });
-  await fs.rename(next, target);
+  const next = target + "." + randomUUID() + ".tmp";
+  const file = await fs.open(next, "wx", 0o600);
+  try {
+    try { await file.writeFile(config.join("\n") + "\n"); }
+    finally { await file.close(); }
+    await fs.rename(next, target);
+  } finally {
+    await fs.rm(next, { force: true });
+  }
   return {
     env: { CODEX_HOME: home, NOWADAYS_ENGINEERING_TOKEN: lease },
     args: ["exec", "--sandbox", "read-only", "--skip-git-repo-check", "--json", "-C", sessionCwd,

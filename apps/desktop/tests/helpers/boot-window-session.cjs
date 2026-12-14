@@ -192,6 +192,8 @@ async function run() {
     await wait("!!document.querySelector('#config-local-connection')", '本机配置');
     await wait("document.querySelector('#config-local-network select:not(:disabled)')?.value === 'off' && !!document.querySelector('#config-local-memory-embedding [role=switch]:not(:disabled)')", '本机代理和检索配置已读取');
     assert.equal(await ev("document.querySelector('#config-local-connection').innerText.includes('开发版')"), false);
+    assert.equal(await ev("document.querySelector('#config-local-connection .config-local-values b').textContent"), require('../../package.json').version);
+    assert.equal(await ev("document.querySelector('#config-local-connection').innerText.includes('打开日志目录')"), false);
     expectingExit = true;
     trayClick('退出 Nowadays');
     return;

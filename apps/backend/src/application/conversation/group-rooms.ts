@@ -23,6 +23,8 @@ interface State {
   seats: RoomSeat[];
   used: number;
   pending: string | null;
+  // 与点名分开，忙碌等待不改变导演意图、回复目标和自动轮次计数。
+  planned?: { key: string; direction: Direction };
   presented: string | null;
   redo?: string | null;
   ready: boolean;
@@ -141,6 +143,7 @@ export class GroupRooms {
       if (job.roleId === roleId)
         job.controller.abort();
   }
+  private readonly failures = new Map<string, number>();
   private readonly deciding = new Map<string, AbortController>();
   private readonly jobs = new Set<Promise<void>>();
   private readonly images = new Map<string, {
@@ -167,7 +170,7 @@ export class GroupRooms {
     }
     const controller = new AbortController();
     const work = (async () => {
-      const image = await this.deps.scenes.generate(turn, layer, AbortSignal.any([controller.signal, AbortSignal.timeout(120000)]));
+      const image = await this.deps.scenes.generate(turn, layer, controller.signal);
       const latest = room.latest();
       if (this.closed || !latest || latest.turnId !== turnId || latest.revision !== revision || latest.deleted)
         throw conflict("过场图所属发言已变更");
@@ -216,6 +219,14 @@ export class GroupRooms {
     room.save({ seats, used: 0, pending: null, presented: null, ready: false, version: 0, waitReason: null });
     this.deps.index.prepare("INSERT INTO group_rooms VALUES(@roomId,@name,@createdAt,@directorResourceId,@directorModelName)").run(info);
     return this.view(info.roomId);
+  }
+  rename(id: string, name: string) {
+    const room = this.get(id);
+    // 名称只属于应用库索引。推进发言版本会使在途导演结果失效。
+    this.deps.index.prepare("UPDATE group_rooms SET name=? WHERE roomId=?").run(name, id);
+    room.info.name = name;
+    this.publish(id);
+    return this.view(id);
   }
   private open(info: RoomIndex) {
     const dir = join(this.deps.root, "rooms", info.roomId);
@@ -385,7 +396,7 @@ export class GroupRooms {
         turn.seatSnapshot.outfitId = outfit;
     }
   }
-  private command(id: string, key: string, operation: string, fn: (room: RoomStore, state: State) => void) {
+  private command(id: string, key: string, operation: string, fn: (room: RoomStore, state: State) => void | false) {
     const room = this.get(id);
     const changed = room.db.transaction(() => {
       const old = room.db.prepare("SELECT operation FROM room_receipts WHERE key=?").get(key) as {
@@ -397,13 +408,19 @@ export class GroupRooms {
         return false;
       }
       const state = room.read();
-      fn(room, state);
-      this.changed(room, state);
+      const modified = fn(room, state) !== false;
+      if (modified) {
+        delete state.planned;
+        this.changed(room, state);
+      }
       room.db.prepare("INSERT INTO room_receipts VALUES(?,?)").run(key, operation);
-      return true;
+      return modified;
     })();
     if (changed) {
       this.deciding.get(id)?.abort();
+      clearTimeout(this.timers.get(id));
+      this.timers.delete(id);
+      this.failures.delete(id);
       const task = this.pendingTasks.get(id);
       if (task && (room.latest()?.turnId !== task.turnId ||
           !room.read().seats.some(s => s.roleId === task.roleId && s.present))) this.invalidateTask(room, task);
@@ -507,6 +524,7 @@ export class GroupRooms {
   presence(id: string, key: string, roleId: string, present: boolean) {
     return this.command(id, key, JSON.stringify(["presence", roleId, present]), (_room, state) => {
       let seat = state.seats.find(s => s.roleId === roleId);
+      if (seat?.present === present) return false as const;
       if (!seat) {
         seat = this.deps.seat(roleId);
         state.seats.push(seat);
@@ -514,6 +532,7 @@ export class GroupRooms {
       seat.present = present;
       if (!present && state.pending === roleId)
         state.pending = null;
+      return;
     });
   }
   input(id: string, client: string, active: boolean) {
@@ -538,7 +557,26 @@ export class GroupRooms {
       else this.wake(id);
     }, ms));
   }
+  private scheduleFailure(id: string, error: unknown) {
+    if (this.closed) return;
+    const failures = (this.failures.get(id) ?? 0) + 1;
+    this.failures.set(id, failures);
+    const delayMs = Math.min(60_000, 1000 * 2 ** Math.min(failures - 1, 6));
+    console.warn("ROOM_SCHEDULER_FAILED", id, { failures, delayMs,
+      code: error instanceof Error && "code" in error ? error.code : "UNKNOWN" });
+    clearTimeout(this.timers.get(id));
+    this.timers.delete(id);
+    this.later(id, delayMs);
+  }
   private wake(id: string, continuation?: RoomTaskAnchor) {
+    if (this.failures.has(id) && this.timers.has(id)) return;
+    try {
+      this.startTurn(id, continuation);
+    } catch (error) {
+      this.scheduleFailure(id, error);
+    }
+  }
+  private startTurn(id: string, continuation?: RoomTaskAnchor) {
     if (this.closed || this.running.has(id) || this.deciding.has(id))
       return;
     const room = this.get(id), state = room.read();
@@ -557,6 +595,7 @@ export class GroupRooms {
       candidates = seats.filter(s => s.roleId === nominated);
     if (!candidates.length || (!nominated && state.used >= seats.length)) {
       state.ready = false;
+      delete state.planned;
       state.waitReason = nominated ? "ROLE_UNAVAILABLE" : "PLAYER";
       this.changed(room, state);
       this.publish(id);
@@ -566,20 +605,29 @@ export class GroupRooms {
     this.deciding.set(id, controller);
     const job = (async () => {
       const recent = room.turns().filter(t => !t.deleted && t.status === "completed").slice(-8);
-      let direction: Direction = { roleId: candidates[0]!.roleId };
-      if (!nominated && candidates.length > 1 && last) {
+      const key = JSON.stringify([last && anchor(last), seats.map(s => s.roleId), state.used]);
+      const planned = !nominated && state.planned?.key === key ? state.planned.direction : undefined;
+      let direction: Direction = planned ?? { roleId: candidates[0]!.roleId };
+      if (!planned && !nominated && candidates.length > 1 && last) {
         try {
           direction = await this.deps.direct(room.info.directorResourceId && room.info.directorModelName ? { resourceId: room.info.directorResourceId, modelName: room.info.directorModelName } : null, candidates, seats, recent, seats.length - state.used, controller.signal);
         }
-        catch { /* 导演不可用时按席位轮转。 */ }
+        catch {
+          if (!controller.signal.aborted) console.warn("ROOM_DIRECTOR_FALLBACK", id);
+        }
       }
       if (controller.signal.aborted || this.closed || room.read().version !== state.version)
         return;
+      if (!nominated && !planned) {
+        state.planned = { key, direction };
+        room.save(state);
+      }
       if ([...this.typing.get(id)?.values() ?? []].some(until => until > Date.now())) {
         this.later(id, 200);
         return;
       }
       if ("yield" in direction) {
+        delete state.planned;
         state.ready = false;
         state.waitReason = "PLAYER";
         this.changed(room, state);
@@ -598,6 +646,7 @@ export class GroupRooms {
         this.later(id, 500);
         return;
       }
+      delete state.planned;
       const turn: RoomTurn = continuation ? last! : redo ? { ...redo, revision: redo.revision + 1, scene: null, status: "generating", segments: [], content: "" } : this.makeTurn(state, cue ? "narrator" : "role", nominated ? "nomination" : "director", cue ? undefined : seat);
       room.db.transaction(() => {
         // 工程或计划续行仍是原来这一棒，不挤占点名、不增加自动交棒次数。
@@ -721,7 +770,10 @@ export class GroupRooms {
     if (this.running.has(id))
       this.deciding.delete(id);
     this.jobs.add(job);
-    void job.catch(() => { this.later(id, 1000); }).finally(() => {
+    void job.then(() => this.failures.delete(id), error => {
+      if (this.running.get(id)?.controller === controller) this.running.delete(id);
+      if (!controller.signal.aborted) this.scheduleFailure(id, error);
+    }).finally(() => {
       if (this.deciding.get(id) === controller)
         this.deciding.delete(id);
       this.jobs.delete(job);

@@ -25,6 +25,7 @@
   overflow: hidden;
 }
 .room-library form, .room-list, .room-options { display: grid; gap: var(--nd-semantic-space-field-group); }
+.room-list-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--nd-primitive-space-2); }
 .room-name { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .room-directory[data-layout="split"] .room-create-link { display: none; }
 .room-list-empty img { display: block; width: 100%; aspect-ratio: 1.9; border-radius: var(--nd-semantic-radius-field); object-fit: cover; }

@@ -774,6 +774,7 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
   border-block: 1px solid var(--dlg-rule);
 }
 .dialogue-phone-older { align-self: center; }
+.dialogue-phone-scope { text-align: center; color: var(--dlg-muted); font-size: var(--nd-semantic-type-caption-size); }
 .dialogue-phone-note { margin: auto; align-self: center; color: var(--dlg-muted); font-size: var(--nd-semantic-type-caption-size); }
 .dialogue-phone-welcome {
   display: grid;
@@ -828,6 +829,8 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
 }
 .dialogue-phone-quote span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .dialogue-phone-compose ul { display: grid; gap: var(--nd-primitive-space-1); padding: 0; margin: 0; list-style: none; }
+.dialogue-phone-compose li img { width: 44px; height: 44px; object-fit: cover; border-radius: var(--nd-semantic-radius-action); }
+.dialogue-phone-compose li span { min-width: 0; flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .dialogue-phone-compose li { display: flex; align-items: center; justify-content: space-between; gap: var(--nd-primitive-space-2); overflow-wrap: anywhere; }
 @media (max-height: 520px) {
   [data-ui-theme="xiacheng"] .dialogue-phone .ui-modal-header { padding-block-start: var(--nd-primitive-space-2); }

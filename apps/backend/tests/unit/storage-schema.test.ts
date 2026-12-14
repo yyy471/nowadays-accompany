@@ -11,7 +11,7 @@ import { CheckpointStore } from "../../src/storage/conversation/checkpoint-store
 import { AppStore } from "../../src/storage/core/app-store.js";
 import { RoleStore } from "../../src/storage/role/role-store.js";
 import { RoleStorage } from "../../src/storage/core/role-storage.js";
-import { APP_SCHEMA_VERSION, BUSINESS_SCHEMA_VERSION, openAppDatabase } from "../../src/storage/core/schema.js";
+import { APP_SCHEMA_VERSION, BUSINESS_SCHEMA_VERSION, openBusinessDatabase, openAppDatabase } from "../../src/storage/core/schema.js";
 
 function tempRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "nowadays-p1-02-"));
@@ -498,4 +498,24 @@ test("missing or wrongly defined required indexes are rejected", async () => {
     await app?.close();
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("V57 角色库升级后默认没有待反思，重复打开保留标记", t => {
+  const root = tempRoot();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const paths = rolePaths(root, randomUUID());
+  const storage = new RoleStorage(paths);
+  try {
+    storage.business.createRoleRecord({ roleId: randomUUID(), displayName: "测试", definitionText: "旧角色", definitionPayload: {}, initialState: {} });
+    storage.business.db.exec("ALTER TABLE roles DROP COLUMN pending_reflection_at; ALTER TABLE roles DROP COLUMN pending_reflection_immediate; PRAGMA user_version=57;");
+  } finally { storage.close(); }
+  const db = openBusinessDatabase(paths.businessDatabasePath, { create: false }).db;
+  try {
+    assert.deepEqual(db.prepare("SELECT pending_reflection_at, pending_reflection_immediate FROM roles").raw().get(), [null, 0]);
+    db.exec("UPDATE roles SET pending_reflection_at='2026-11-01T10:00:00.000Z', pending_reflection_immediate=1");
+  } finally { db.close(); }
+  const again = openBusinessDatabase(paths.businessDatabasePath, { create: false }).db;
+  try {
+    assert.deepEqual(again.prepare("SELECT pending_reflection_at, pending_reflection_immediate FROM roles").raw().get(), ["2026-11-01T10:00:00.000Z", 1]);
+  } finally { again.close(); }
 });

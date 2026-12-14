@@ -2,7 +2,8 @@ import { errorText } from '../../lib/error-text';
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../../api';
 import { AsyncBoundary, Button, ControlButton, Field, Icon, Input, Select, StatusDot, Switch } from '../../ui';
-import { engineeringAddErrors, memberInputs, memberStatus, moveMember, removeEngineeringMember, sourceIncluded, type EngineeringMember, type EngineeringSettings, type EngineeringThinkingLevel } from './engineering-settings';
+import { SavedModelField } from '../model/SavedModelField';
+import { editEngineeringMember, engineeringAddErrors, memberInputs, memberStatus, moveMember, removeEngineeringMember, sourceIncluded, type EngineeringMember, type EngineeringSettings, type EngineeringThinkingLevel } from './engineering-settings';
 import { FORM_INVALID_HINT } from './MediaSheet';
 import { ARIA, T8, T29 } from './config-texts';
 import { ShellSetting } from './ShellSetting';
@@ -45,7 +46,7 @@ export function EngineeringSection({ models, catalogError, catalogReady, onAddSe
   const version = useRef(0);
   const writing = useRef(false);
   const resourceRef = useRef<HTMLSelectElement>(null);
-  const modelNameRef = useRef<HTMLInputElement>(null);
+  const [editing, setEditing] = useState<EngineeringMember | null>(null);
   const maxTokensRef = useRef<HTMLInputElement>(null);
   const sheet = useSheet();
   const write = useWrite();
@@ -112,20 +113,23 @@ export function EngineeringSection({ models, catalogError, catalogReady, onAddSe
       finish();
     }
   };
-  const resetForm = () => { setResourceId(''); setModelName(''); setMaxTokens(''); setThinkingLevel('off'); setWriteError(''); setShowAddErrors(false); };
+  const resetForm = () => { setEditing(null); setResourceId(''); setModelName(''); setMaxTokens(''); setThinkingLevel('off'); setWriteError(''); setShowAddErrors(false); };
   const selected = models.find(item => item.resourceId === resourceId);
   const trimmedName = modelName.trim();
-  const duplicate = Boolean(trimmedName) && Boolean(settings?.members.some(item => item.resourceId === resourceId && item.modelName === trimmedName));
+  const duplicate = Boolean(trimmedName) && Boolean(settings?.members.some(item => (!editing || !sourceIncluded([editing], item)) && item.resourceId === resourceId && item.modelName === trimmedName));
   const parsedTokens = maxTokens.trim() ? Number(maxTokens) : undefined;
   const addErrors = engineeringAddErrors({ resourceId, modelName, maxTokens }, { serviceAvailable: Boolean(selected), duplicate });
   const addInvalid = Boolean(addErrors.resourceId || addErrors.modelName || addErrors.maxTokens);
-  const count = Number(!!resourceId) + Number(!!trimmedName);
+  const count = editing
+    ? Number(resourceId !== editing.resourceId) + Number(modelName !== editing.modelName) +
+      Number(maxTokens !== String(editing.maxTokens ?? '')) + Number(thinkingLevel !== (editing.thinkingLevel ?? 'off'))
+    : Number(!!resourceId) + Number(!!trimmedName);
   const addBlocked = saving || write.busy || write.resuming;
   // 修正后即时解除字段原因；重新变为无效时等下一次提交再显示。
   useEffect(() => { if (!addInvalid) setShowAddErrors(false); }, [addInvalid]);
   const focusFirstAddError = () => {
     if (addErrors.resourceId) resourceRef.current?.focus({ preventScroll: true });
-    else if (addErrors.modelName) modelNameRef.current?.focus({ preventScroll: true });
+    else if (addErrors.modelName) document.getElementById('engineering-model-name')?.focus({ preventScroll: true });
     else if (addErrors.maxTokens) maxTokensRef.current?.focus({ preventScroll: true });
   };
   const submitAdd = () => {
@@ -136,11 +140,18 @@ export function EngineeringSection({ models, catalogError, catalogReady, onAddSe
       return;
     }
     if (addInvalid) { setShowAddErrors(true); setWriteError(''); focusFirstAddError(); return; }
-    void save({ members: [...memberInputs(settings.members), {
-      resourceId, modelName: trimmedName, enabled: true,
+    const draft = {
+      resourceId, modelName: trimmedName,
       ...(parsedTokens === undefined ? {} : { maxTokens: parsedTokens }),
       ...(thinkingLevel === 'off' ? {} : { thinkingLevel }),
-    }] }, '已添加工程模型');
+    };
+    if (editing) {
+      const patch = editEngineeringMember(settings, editing, draft);
+      if (!patch) { setWriteError('原成员已移除，请关闭后核对最新名单。'); return; }
+      void save(patch, '已更新工程模型');
+    } else {
+      void save({ members: [...memberInputs(settings.members), { ...draft, enabled: true }] }, '已添加工程模型');
+    }
   };
   const elapsed = snapshot ? Math.max(0, Math.floor((now - snapshot.received) / 1000)) : 0;
   const readiness = settings && (settings.enabled && settings.readiness === 'disabled' ? '默认执行器已停用，请启用或更换默认执行器' :
@@ -196,6 +207,16 @@ export function EngineeringSection({ models, catalogError, catalogReady, onAddSe
                   <div className="engineering-pool-actions" role="group" aria-label={name}>
                     <Switch label="参与调度" checked={member.enabled} disabled={blocked} offLabel="已暂停"
                       onCheckedChange={enabled => void save({ members: memberInputs(settings.members).map((item, i) => i === index ? { ...item, enabled } : item) }, '已更新成员状态')}/>
+                    <Button size="sm" disabled={blocked} aria-label={'编辑 ' + name} onClick={event => {
+                      resetForm();
+                      setEditing(member);
+                      setAddRevision(settings.revision);
+                      setResourceId(member.resourceId);
+                      setModelName(member.modelName);
+                      setMaxTokens(String(member.maxTokens ?? ''));
+                      setThinkingLevel(member.thinkingLevel ?? 'off');
+                      sheet.open({ id: addSheet, title: '编辑工程模型', shape: 'compact', anchor: event.currentTarget });
+                    }}>编辑</Button>
                     <Button size="sm" aria-label={`上移 ${name}`} disabled={blocked || index === 0} onClick={() => void save({ members: moveMember(settings.members, index, -1) }, '已更新成员顺序')}>上移</Button>
                     <Button size="sm" aria-label={`下移 ${name}`} disabled={blocked || index === settings.members.length - 1} onClick={() => void save({ members: moveMember(settings.members, index, 1) }, '已更新成员顺序')}>下移</Button>
                     <Button size="sm" variant="ghost" aria-label={`移除 ${name}${grants?.length ? ' 并撤销授权' : ''}`} disabled={blocked}
@@ -221,13 +242,13 @@ export function EngineeringSection({ models, catalogError, catalogReady, onAddSe
                 : writeError ? <span className="config-sheet-error" role="alert">{writeError}</span>
                 : saving ? null
                 : showAddErrors && addInvalid ? <span>{FORM_INVALID_HINT}</span>
-                : count > 0 ? <span>{T8.filled(count)}</span> : null}
+                : count > 0 ? <span>{editing ? T8.dirty(count) : T8.filled(count)}</span> : null}
             </div>
             <button className="config-sheet-cancel" type="button" disabled={saving} onClick={() => sheet.requestClose()}>取消</button>
             <ControlButton className="config-save-btn" type="button" busy={saving} disabled={addBlocked}
               data-on={addBlocked ? undefined : 'true'}
-              aria-label={addBlocked || reviewAdd ? undefined : addInvalid ? ARIA.addNeedRequired : undefined}
-              onClick={submitAdd}>{saving && <span className="spinner" aria-hidden="true"/>}{saving ? T29.saving : reviewAdd ? '采用最新名单' : T29.add}</ControlButton>
+              aria-label={addBlocked || reviewAdd || editing ? undefined : addInvalid ? ARIA.addNeedRequired : undefined}
+              onClick={submitAdd}>{saving && <span className="spinner" aria-hidden="true"/>}{saving ? T29.saving : reviewAdd ? '采用最新名单' : editing ? '保存' : T29.add}</ControlButton>
           </div>}>
           {() => <div className="config-grp-fields">
             <Field label="模型服务" error={showAddErrors ? addErrors.resourceId : undefined}>
@@ -237,9 +258,8 @@ export function EngineeringSection({ models, catalogError, catalogReady, onAddSe
                 setModelName(typeof resource?.config.modelName === 'string' ? resource.config.modelName : '');
               }}><option value="">请选择模型服务</option>{models.map(item => <option key={item.resourceId} value={item.resourceId}>{item.name}</option>)}</Select>
             </Field>
-            <Field label="模型名" error={showAddErrors ? addErrors.modelName : undefined}>
-              <Input ref={modelNameRef} value={modelName} maxLength={200} disabled={saving} onChange={event => setModelName(event.target.value)}/>
-            </Field>
+            <SavedModelField id="engineering-model-name" resourceId={selected?.resourceId ?? ''} value={modelName}
+              onChange={setModelName} disabled={saving} error={showAddErrors ? addErrors.modelName : undefined}/>
             <Field label="最大输出 Token" error={showAddErrors ? addErrors.maxTokens : undefined}>
               <Input ref={maxTokensRef} type="number" inputMode="numeric" min={1024} max={131072} step={1}
                 value={maxTokens} placeholder="默认按协议自动（16384 / 32768）" disabled={saving}
@@ -247,8 +267,8 @@ export function EngineeringSection({ models, catalogError, catalogReady, onAddSe
             </Field>
             <Field label="深度思考"><Select value={thinkingLevel} disabled={saving}
               onChange={event => setThinkingLevel(event.target.value as EngineeringThinkingLevel)}>
-              <option value="off">关闭（默认）</option><option value="low">低（low）</option>
-              <option value="medium">中（medium）</option><option value="high">高（high）</option>
+              <option value="off">关闭（默认）</option><option value="minimal">极低（minimal）</option><option value="low">低（low）</option>
+              <option value="medium">中（medium）</option><option value="high">高（high）</option><option value="xhigh">极高（xhigh）</option>
             </Select></Field>
           </div>}
         </ServiceSheet>

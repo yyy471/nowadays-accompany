@@ -1,5 +1,4 @@
-import Markdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { SafeMarkdown } from '../components/SafeMarkdown';
 import { Fragment, type ReactNode } from 'react';
 import type { PerfRow } from './history';
 
@@ -52,8 +51,5 @@ export function ReplyContent({ row, story = false }: { row: PerfRow; story?: boo
     }
     return row.role === 'assistant' ? <InlineDialogue text={row.text} /> : <>{row.text}</>;
   }
-  return <div className="dialogue-document"><Markdown remarkPlugins={[remarkGfm]} components={{
-    img: ({ alt }) => <span>{alt}</span>,
-    a: ({ children, href }) => <span>{children}{href && <>（{href}）</>}</span>,
-  }}>{row.text}</Markdown></div>;
+  return <div className="dialogue-document"><SafeMarkdown text={row.text}/></div>;
 }

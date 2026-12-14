@@ -54,7 +54,7 @@
   border-top: 1px solid var(--nd-semantic-color-line-decorative);
 }
 .extension-page .ui-switch-label { min-width: 0; overflow-wrap: anywhere; }
-.extension-page li > .ui-switch { grid-column: 1 / -1; }
+.extension-page li > .ui-switch { min-width: 0; }
 .extension-metadata {
   grid-column: 1 / -1;
   display: flex;

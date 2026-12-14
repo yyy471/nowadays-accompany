@@ -67,6 +67,21 @@ export function removeEngineeringMember(settings: EngineeringSettings, target: E
   return { members, executors };
 }
 
+/** 以原服务和型号定位成员，重排后仍指向同一项。仅替换原有显式授权里的键。 */
+export function editEngineeringMember(settings: EngineeringSettings, target: EngineeringSource,
+  draft: Omit<EngineeringMember, 'enabled' | 'contextWindow'>) {
+  const members = memberInputs(settings.members);
+  const index = members.findIndex(item => sourceIncluded([target], item));
+  if (index < 0) return null;
+  const { enabled, contextWindow } = members[index];
+  members[index] = { ...draft, enabled, ...(contextWindow === undefined ? {} : { contextWindow }) };
+  const { resourceId, modelName } = draft;
+  const executors = sourceIncluded([target], draft) ? [] : (settings.executors ?? []).flatMap(({ id, allowedMembers }) =>
+    allowedMembers && sourceIncluded(allowedMembers, target)
+      ? [{ id, allowedMembers: allowedMembers.map(item => sourceIncluded([target], item) ? { resourceId, modelName } : item) }] : []);
+  return { members, executors };
+}
+
 export function moveMember(members: EngineeringMember[], index: number, direction: -1 | 1) {
   const target = index + direction;
   const next = memberInputs(members);
