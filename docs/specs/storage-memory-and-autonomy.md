@@ -47,9 +47,12 @@
 | --- | --- | --- |
 | `<app-root>/data/app.sqlite` | 全局索引库（V22） | `engineering_settings` 单行存储调度模式、有序成员、默认执行器和配置修订号，默认优先级与空列表。`engineering_executors` 记录本机执行器启停、程序路径及允许成员。总开关复用内置工程资源的 enabled。存角色索引、活动状态、预置身份、资源与加密凭据、内置资源首次绑定进度（`builtin_resource_seeds` 记录待写入的资源 ID，角色分库写入后清空该字段并保留播种记录）、删除队列、单角色迁移的基线／选择记录／发布日志，以及全局持久 Token 用量台账（`token_usage_records`、`token_usage_meta`，含本机历史一次性回填；删除角色或模型服务保留名称快照，不随单角色迁移导入外部历史，`DL-183`） |
 | `<app-root>/secrets/master.key` | 本地主密钥盒（AES-256-GCM `v1`） | [secret-cipher.ts](../../apps/backend/src/security/secret-cipher.ts#L20-L100) `0o700` 目录／`0o600` 密钥文件，竞争写使用 `flag: "wx"` |
-| `.../roles/<roleId>/business.sqlite` | 角色业务库（V56） | 保存身份与首次启用资格、窗口消息、任务、执行与计量、记忆证据、自主安排、外观与媒体、普通角色对话批次及消息归属。阶段候选与入场标识见 V47，工具的作用类型、触发原话与明确次数见 V48。检索派生缓存、滚动摘要状态和网页原文送达区间分别由 `memory_search_embeddings`、`window_context_states`、`web_reading_deliveries` 保存。 |
+| `.../roles/<roleId>/business.sqlite` | 角色业务库（V58） | 保存身份与首次启用资格、窗口消息、任务、执行与计量、记忆证据、自主安排、外观与媒体、普通角色对话批次及消息归属。阶段候选与入场标识见 V47，工具的作用类型、触发原话与明确次数见 V48。检索派生缓存、滚动摘要状态和网页原文送达区间分别由 `memory_search_embeddings`、`window_context_states`、`web_reading_deliveries` 保存。 |
 | `.../roles/<roleId>/execution.sqlite` | 节点检查点库（`EXECUTION_SCHEMA_VERSION = 2`） | `execution_checkpoints` 按执行编号与步号保存完整状态、下一节点与保存时间 |
 | `.../roles/<roleId>/workspace/` | 角色独立工作空间 | 本地 MCP 根目录；日记落盘 `diaries/YYYY-MM-DD/<diaryId>.md`；外观／语音／过场图分置同级 `appearance/`、`voice/`、`scene-images/` |
+
+- `file:` 凭据的请求路径和真实路径均须在应用根目录内。根下的 `data/`、内部 `secrets/`、`runtime/`、主密钥、会话令牌和 SQLite 文件不可用作凭据。只读取单链接普通文件，打开后复核文件身份。
+- 工作空间 MCP 的读写与内容检索只处理单链接普通文件。覆盖写在同目录独占创建临时文件，写完后原子替换。文本读取上限为 1,000,000 字节，截断时保留完整 UTF-8 字符。
 
 - **统一 PRAGMA 与强校验**（[schema-verify.ts](../../apps/backend/src/storage/core/schema-verify.ts) · [schema-business-verify.ts](../../apps/backend/src/storage/core/schema-business-verify.ts)）：全部连接强制开启 `journal_mode = WAL`、`foreign_keys = ON`、`busy_timeout = 5000`。打开时在同一事务内校验 `user_version`、必需表、索引（含部分索引 `WHERE`）、必需列以及 `memory_search_fts`（FTS5 `trigram`），缺任一项直接 fail-closed；跨库变更通过 [transaction-group.ts](../../apps/backend/src/storage/core/transaction-group.ts#L14-L45) 的 `runWithDecisionCommit` 由 `app.sqlite` 先提交，从库失败留待读侧过滤或启动清理。
 
@@ -76,6 +79,8 @@
 | `GET /v1/usage/tokens` | `range=today\|7d\|30d\|all`、`roleKey?`、`category?`、`modelKey?` | 全局只读 Token 消耗统计（7 类用途／角色／模型／本机自然日，计数以十进制整数字符串返回，未回报用量单独计数）；非法查询返回 `400 INVALID_QUERY` |
 
 上述分页列表的 `offset` 范围为 `0..1_000_000_000`，按既有创建时间倒序分页。各页是独立读取，分页期间记录变化可能使结果重叠或暂时遗漏；动态页按标识去重并在后续刷新时重新读取。
+
+动态页「接下来」按服务返回的 `canCancel` 展示取消操作。仅允许尚未领取、没有关联任务或活动且意图非空的普通明确安排。取消接口在更新时复用同一判定，首次激活、额度恢复、任务续行和内部反思均不可取消。已被其他执行领取的安排不能被旧页面撤销。
 
 动态页读取角色的 `autonomy/wakes`、`autonomy/activities`、`tasks`（均带 `view=feed`）及 `feed/actions`。安排、活动与对话行动均在筛选可见记录后分页。`autonomy/activities?view=feed` 除已验证主动分享、明确安排与额度续接外，亦纳入包含具体有效行动的反思／共玩／观察等自主活动（`role-exchange:*` 除外），基于 `tool_calls`／`tool_results` 与内部工具回执投影结构化 `origin` 与 `actions` 列表（纯 `autonomy_schedule` 且无分享／无其他具体行动时不另建重复卡片）；内部唤醒指令、活动 `summary` 和任务 `goal` 由原业务接口保留。`GET /v1/roles/:roleId/feed/actions` 在非自主窗口且非 `autonomous` 执行上投影角色的具体可见行动（支持分页与跨角色姓名解析；忽略纯文本闲聊、纯内部只读查询、纯 `autonomy_schedule` 及对话中产生的 `state_update` 状态／服饰更新，后者仅在自由生活自主活动中保留）。活动正文通过 `sharedMessage` 返回，校验主窗口、助手发送状态、主动分享事件及所属活动；已软删除的分享不返回正文，若该活动来自明确安排、额度续接或包含具体行动，仍保留活动展示。角色导入与旧库回填沿用同一主动分享来源校验。普通活动列表可用 `includeSharedMessage=1` 附加已校验的分享原文，缺失时为 `null`。
 
@@ -139,6 +144,10 @@ Skill 包目录与可写工作空间须位于互不包含的目录中。两者�
 ### 3.4 自主活动调度与统一额度预算（`186`＋`190`＋`DL-224`＋`DL-225`）
 
 HTTP、CLI 与主角色工具修改每日额度时遵循相同的[输入规则](../../apps/backend/src/domain/role-activity.ts)。只切换无限状态会保留原限额，关闭无限后恢复原限额。指定限额时应为 1 至 1000000 的整数，超界不得更改原值与开关。
+
+角色库 V58 在 `roles` 保存最近一次待反思的整理时间和是否来自静默整理，合并同一角色的重复通知。启动时与正常调度共用角色可用性、输入、模型、已有安排与额度检查。热聊整理耗时计入距最后直接对话的 10 分钟静默。领取记忆反思或晚间回顾时，在同一事务消费对应标记。数据库异常只记录操作、角色和错误码。
+
+角色配置从记忆状态读取待整理数与最近批次。没有运行批次时，失败或待整理达到 80 条才显示「重新整理」，沿用手动批次接口与失败退避。
 
 角色用 `autonomy_schedule` 自选未来时间。省略 `taskId` 会建立独立计划，显式带上当前任务编号可在到期后续做原任务。活动中转入后台的工具完成后，后续执行产生的主动分享归回当时的活动，主窗口消息与活动链接同时保存。首次思考选择安静结束时，系统保存私有活动记录。在既有安排之外，所有已启用且有模型与额度的角色支持三类克制反思唤醒：空闲防断链（无待执行安排且空闲 3～5 小时，本地 00:00～07:00 静默）、记忆整理后顺势思考（热聊整理完成后等待距最后直接对话静默满 10 分钟并合并同段长聊，24 小时静默整理可直接触发）以及每日 21:00～23:00 日终回顾（仅当天有互动且未写日记或末篇日记后有新互动、且静默满 10 分钟时触发）；自主反思的 Layer 4 自动注入今日日记状态与最近历史标题、今日事件（最多 8 条）及今日直接对话近期摘录（最近 50 条、上限 10,000 字）。
 

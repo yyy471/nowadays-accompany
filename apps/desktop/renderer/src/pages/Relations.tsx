@@ -1,15 +1,15 @@
 import { errorText } from '../lib/error-text';
 import { PaperSkeleton } from '../components/PaperSkeleton';
-import { Fragment, useEffect, useId, useLayoutEffect, useReducer, useRef, useState } from 'react';
+import { Fragment, useEffect, useEffectEvent, useId, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import type { RoleListItem } from '../types';
 import { Button, ControlButton, IconButton, UiThemeScope, readMotionTime, useMotionPolicy } from '../ui';
 import { RoleFace, type RoleFaceImage } from '../components/RoleFace';
 import { useRoleFaces } from '../components/use-role-faces';
 import { BustImage, BustPicture, useFrameSize } from '../components/BustPortrait';
-import { EvidenceRecord } from '../relations/EvidenceRecord';
+import { EvidenceList } from '../relations/EvidenceRecord';
 import { MemoryCorrection, type MemoryTarget } from '../relations/MemoryCorrection';
 import { useThemePreset, useThemeTransitionStrategy } from '../ui/presets';
-import { createRoleRequestGate, initialRelationUi, profileModel, reduceRelation, splitDefinition, visiblePacket, type RelationUi } from '../relations/dossier';
+import { experienceDays, createRoleRequestGate, initialRelationUi, profileModel, reduceRelation, splitDefinition, visiblePacket, type RelationUi } from '../relations/dossier';
 import { loadRelationPacket } from '../relations/load-dossier';
 import { exlibrisThemeTransition } from '../relations/exlibris-theme';
 
@@ -205,15 +205,21 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
     enterTimer.current = window.setTimeout(finish, motion.reduced ? 0 : duration);
   };
 
+  const readDiary = (id: string) => {
+    dispatch({ type: 'readDiary', id });
+    openView('diary');
+  };
+
+  const onEscape = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || correction) return;
+    if (selector) { event.preventDefault(); closeSelector(true); return; }
+    if (ui.view !== 'home') { event.preventDefault(); openView('home'); }
+  });
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      if (selector) { event.preventDefault(); closeSelector(true); return; }
-      if (ui.view !== 'home') { event.preventDefault(); openView('home'); }
-    };
+    const onKey = (event: KeyboardEvent) => onEscape(event);
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  });
+  }, []);
 
   const firstPacketRead = loadingPacket && !packet && !displayedUi.error;
   const coverError = error || displayedUi.error;
@@ -345,7 +351,7 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
               {packet?.portraitUrl && !portraitFailed
                 ? <BustPicture className="bust-frame rail-face" src={packet.portraitUrl} mode="head"/>
                 : <div className="portrait-empty">暂无立绘</div>}
-              <span className="eyebrow">这一页 · 关于她</span>
+              <span className="eyebrow">这一页 · 角色介绍</span>
               <h2 data-testid="rail-name">{profile.name}</h2>
               <p>{sentence}</p>
               {personSwitch}
@@ -358,7 +364,7 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
             <header className="reading-heading">
               <div>
                 <span className="eyebrow" id="inner-eyebrow">{viewEyebrow[ui.view]}</span>
-                <h1 id="inner-title" tabIndex={-1} ref={titleRef} data-testid="inner-title">{ui.view === 'experiences' ? '一起经过' : ui.view === 'diary' ? '留在纸上' : '关于她'}</h1>
+                <h1 id="inner-title" tabIndex={-1} ref={titleRef} data-testid="inner-title">{ui.view === 'experiences' ? '一起经过' : ui.view === 'diary' ? '留在纸上' : '角色介绍'}</h1>
               </div>
               <div className="reading-heading-tools">
                 <span className="reading-pagination">{String(views.indexOf(ui.view)).padStart(2, '0')} / 03</span>
@@ -375,38 +381,47 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
                 {memoriesLoading && <p className="status-line">{packet.events.length || packet.summaries.length ? '还有记录正在读取…' : '正在读取经历与日常摘要…'}</p>}
                 {packet.memoryError && <p className="status-line error">{packet.memoryError}</p>}
                 {!packet.events.length && !packet.summaries.length && !packet.memoryError && !memoriesLoading && <p className="status-line">还没有留下经历或日常摘要。</p>}
-                <div className="moments">{packet.events.map(event => <article className="moment" key={event.id}>
-                  <button type="button" className="moment-open" aria-expanded={ui.openEventId === event.id} onClick={() => dispatch({ type: 'event', eventId: event.id })}>
-                    <time className="moment-date">{event.date || '日期未记'}</time>
-                    <span><strong className="moment-title">{event.title}</strong>
-                      {!!event.consultedRoleIds?.length && <span className="moment-provenance">查询所得 · {event.consultedRoleIds.map(id => roles.find(role => role.roleId === id)?.displayName ?? '其他角色').join('、')}</span>}
-                      <span className="moment-summary">{event.summary}</span></span>
-                    <Arrow />
-                  </button>
-                  {ui.openEventId === event.id && <div className="moment-detail">
-                    {event.subjective && <p>当时的感受：{event.subjective}</p>}
-                    {!event.subjective && <p>{event.summary}</p>}
-                    <div className="moment-actions">
-                      <button type="button" ref={evidenceButton} className="evidence-button" aria-expanded={ui.evidenceId === event.id}
-                        aria-controls={ui.evidenceId === event.id ? evidencePanelId : undefined} onClick={() => dispatch({ type: 'evidence', evidenceId: event.id })}>{ui.evidenceId === event.id ? '收起依据' : '看依据'}</button>
-                      <Button size="sm" onClick={e => setCorrection({ roleId: currentId, target: { type: 'event', id: event.id }, source: e.currentTarget })}>更正经历</Button>
-                    </div>
-                    {ui.evidenceId === event.id && <EvidenceRecord key={`${packet.roleId}:${event.evidenceIds[0] ?? event.id}`}
-                      id={evidencePanelId} roleId={packet.roleId} evidenceId={event.evidenceIds[0]} trigger={evidenceButton} />}
-                  </div>}
-                </article>)}
-                {packet.summaries.map(summary => <article className="moment" key={summary.id}>
-                  <div className="moment-open" aria-hidden="true"><time className="moment-date">{summary.date}</time><span><strong className="moment-title">{summary.title}</strong><span className="moment-summary">{summary.summary}</span></span></div>
-                  <p className="status-line">日常概况</p>
-                  <Button size="sm" onClick={e => setCorrection({ roleId: currentId, target: { type: 'daily_summary', id: summary.id }, source: e.currentTarget })}>更正摘要</Button>
-                </article>)}
+                <div className="experience-days">{experienceDays(packet).map(day => <section className="experience-day" key={day.date}>
+                  <header>
+                    <h2>{day.date ? <time dateTime={day.date}>{day.date}</time> : '日期未记'}</h2>
+                    {day.diaries.map(item => <Button size="sm" key={item.id} onClick={() => readDiary(item.id)}>
+                      <span className="diary-link-text">同日日记{day.diaries.length > 1 && ' · ' + item.title}</span>
+                    </Button>)}
+                  </header>
+                  {day.events.map(event => <article className="moment" key={event.id}>
+                    <button type="button" className="moment-open" aria-expanded={ui.openEventId === event.id} onClick={() => dispatch({ type: 'event', eventId: event.id })}>
+                      <span><strong className="moment-title">{event.title}</strong>
+                        {!!event.consultedRoleIds?.length && <span className="moment-provenance">查询所得 · {event.consultedRoleIds.map(id => roles.find(role => role.roleId === id)?.displayName ?? '其他角色').join('、')}</span>}
+                        <span className="moment-summary">{event.summary}</span></span>
+                      <Arrow />
+                    </button>
+                    {ui.openEventId === event.id && <div className="moment-detail">
+                      {event.subjective && <p>当时的感受：{event.subjective}</p>}
+                      {packet.diaries.filter(item => item.eventIds?.includes(event.id)).map(item =>
+                        <Button key={item.id} size="sm" variant="ghost" onClick={() => readDiary(item.id)}><span className="diary-link-text">关联日记 · {item.title}</span></Button>)}
+                      <div className="moment-actions">
+                        <button type="button" ref={evidenceButton} className="evidence-button" aria-expanded={ui.evidenceId === event.id}
+                          aria-controls={ui.evidenceId === event.id ? evidencePanelId : undefined} onClick={() => dispatch({ type: 'evidence', evidenceId: event.id })}>{ui.evidenceId === event.id ? '收起依据' : '看依据'}</button>
+                        <Button size="sm" onClick={e => setCorrection({ roleId: currentId, target: { type: 'event', id: event.id }, source: e.currentTarget })}>更正经历</Button>
+                      </div>
+                      {ui.evidenceId === event.id && <EvidenceList key={packet.roleId + ':' + event.id}
+                        id={evidencePanelId} roleId={packet.roleId} evidenceIds={event.evidenceIds} trigger={evidenceButton} />}
+                    </div>}
+                  </article>)}
+                  {day.summaries.map(summary => <article className="moment" key={summary.id}>
+                    <div className="day-summary"><span className="eyebrow">日常概况</span>
+                      {summary.title && summary.title !== day.date && summary.title !== '日常概况' && <strong className="moment-title">{summary.title}</strong>}
+                      <span className="moment-summary">{summary.summary}</span></div>
+                    <Button size="sm" onClick={e => setCorrection({ roleId: currentId, target: { type: 'daily_summary', id: summary.id }, source: e.currentTarget })}>更正摘要</Button>
+                  </article>)}
+                </section>)}
                 </div>
               </>}
               {ui.view === 'diary' && packet && <>
                 {packet.diaryError && <p className="status-line error" role="alert">{packet.diaryError}</p>}
                 {!packet.diaries.length && !packet.diaryError && (packet.pending.diaries ? <p className="status-line">正在读取日记…</p> : <p className="status-line">还没有写下日记。</p>)}
                 {!!packet.diaries.length && <div className="diary-layout">
-                  <nav className="date-index" role="tablist" aria-label="选择日记日期">{packet.diaries.map((item, index) => <button type="button" key={item.id} role="tab" aria-selected={index === ui.diaryIndex} tabIndex={index === ui.diaryIndex ? 0 : -1} onClick={() => dispatch({ type: 'diary', index })} onKeyDown={event => {
+                  <nav className="date-index" role="tablist" aria-label="选择日记日期">{packet.diaries.map((item, index) => <button type="button" key={item.id} role="tab" aria-label={item.date + ' · ' + item.title} aria-selected={index === ui.diaryIndex} tabIndex={index === ui.diaryIndex ? 0 : -1} onClick={() => dispatch({ type: 'diary', index })} onKeyDown={event => {
                     if (!['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
                     event.preventDefault();
                     const last = packet.diaries.length - 1;

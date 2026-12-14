@@ -33,12 +33,16 @@ export interface AutonomyStatus {
 
 export interface ProactiveMessageNotice {
   channel: "scene" | "phone";
-  coplayShare?: { summary: string; streamEventId: number };
   roleId: string;
   windowId: string;
   messageId: string;
   executionId: string;
 }
+
+export type CommittedShare = ReturnType<ConversationStore["sharesAfter"]>[number] & {
+  roleId: string;
+  windowId: string;
+};
 
 const AUTONOMY_WINDOW_SOURCE = "nowadays-autonomy";
 
@@ -50,6 +54,7 @@ export class AutonomyService {
     | ((topic: "wake" | "activity", roleId: string) => void)
     | undefined;
   private wakeListener: ((roleId: string) => void) | null = null;
+  private readonly shareListeners = new Set<(notice: CommittedShare) => void>();
   private proactiveMessageListener:
     | ((notice: ProactiveMessageNotice) => void)
     | null = null;
@@ -121,6 +126,8 @@ export class AutonomyService {
       });
     });
     this.coplay.budgetChanged(roleId);
+    // 额度恢复后，已持久化但因额度不足未挂钟的反思也要重新参与调度。
+    this.wakeListener?.(roleId);
     return budget;
   }
 
@@ -321,10 +328,17 @@ export class AutonomyService {
     );
   }
 
-  coplayShareHistory(roleId: string, windowId: string, after: number | null) {
+  subscribeShares(listener: (notice: CommittedShare) => void) {
+    this.shareListeners.add(listener);
+    return () => this.shareListeners.delete(listener);
+  }
+
+  shareHistory(roleId: string, windowId: string, after: number | null) {
     return this.access.withStore(roleId, storage => {
       const store = new ConversationStore(storage.business.db, roleId);
-      return { cursor: after ?? store.latestEventId(windowId), shares: after === null ? [] : store.coplaySharesAfter(windowId, after) };
+      if (after !== null) store.validateCursor(windowId, after);
+      const cursor = after ?? store.latestEventId(windowId);
+      return { cursor, shares: after === null ? [] : store.sharesAfter(windowId, cursor) };
     });
   }
 
@@ -348,7 +362,8 @@ export class AutonomyService {
         this.timeZone,
       );
       const now = this.now().toISOString();
-      const { message, coplayShare } = storage.business.db.transaction(() => {
+      const before = this.shareListeners.size ? store.latestEventId(window.windowId) : null;
+      const message = storage.business.db.transaction(() => {
         const autonomy = this.store(storage.business.db, roleId);
         const activity = autonomy.getActivityByExecution(input.executionId);
         const coplay = activity?.wakeId?.startsWith("coplay/") === true;
@@ -360,12 +375,19 @@ export class AutonomyService {
         if (activity) autonomy.updateActivity({
           activityId: activity.activityId, status: activity.status, sharedMessageId: message.messageId, now,
         });
-        return { message, coplayShare: coplay ? {
-          summary: Array.from(content).slice(0, 140).join(""), streamEventId: store.latestEventId(window.windowId),
-        } : null };
+        return message;
       })();
+      // 只在事务返回后读取与补发相同的投影，通知故障不能撤回来信或令工具误报失败。
+      if (before !== null) {
+        try {
+          const share = store.sharesAfter(window.windowId, before).find(item => item.messageId === message.messageId);
+          if (share) for (const listener of this.shareListeners) {
+            try { listener({ ...share, roleId, windowId: window.windowId }); }
+            catch { /* 单个连接断开不影响其他订阅。 */ }
+          }
+        } catch { console.warn("SHARE_NOTICE_READ_FAILED"); }
+      }
       this.proactiveMessageListener?.({
-        ...(coplayShare && { coplayShare }),
         channel: message.channel,
         roleId,
         windowId: window.windowId,

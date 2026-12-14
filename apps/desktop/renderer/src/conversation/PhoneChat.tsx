@@ -1,3 +1,5 @@
+import { clipboardFiles, sendOnEnter } from './composer-keys';
+import { attachmentUrl, formatReferenceLabel, MAX_ATTACHMENT_BYTES, MAX_DRAFT_ATTACHMENTS } from './attachments';
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, apiUpload } from '../api';
 import { errorText } from '../lib/error-text';
@@ -24,99 +26,138 @@ interface PhoneChatProps {
   onClose: () => void;
   onOlder: () => void;
   onRetry: () => void;
-  onSend: (text: string, attachmentIds: string[], references: MessageReferenceInput[]) => boolean;
+  onRead: (sequence: number) => void;
+  onSend: (text: string, attachmentIds: string[], references: MessageReferenceInput[], receipt: (accepted: boolean) => void) => boolean;
 }
 
-export function PhoneChat({ open, roleId, roleName, rows, pending, failed, hasOlder, loadingOlder, liveText, errorText: replyError, targetMessageId, onTargetHandled, onLocate, onTyping, onClose, onOlder, onRetry, onSend }: PhoneChatProps) {
+function discard(roleId: string, id: string) {
+  void api(`/v1/roles/${encodeURIComponent(roleId)}/attachments/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => undefined);
+}
+
+export function PhoneChat({ open, roleId, roleName, rows, pending, failed, hasOlder, loadingOlder, liveText, errorText: replyError, targetMessageId, onTargetHandled, onLocate, onTyping, onClose, onOlder, onRetry, onRead, onSend }: PhoneChatProps) {
   const [draft, setDraft] = useState('');
   const [attachments, setAttachments] = useState<MessageAttachmentView[]>([]);
-  const [quoted, setQuoted] = useState<PerfRow | null>(null);
+  const [quoted, setQuoted] = useState<{ reference: MessageReferenceInput; label: string } | null>(null);
+  const composing = useRef(false);
+  const uploadingNow = useRef(false);
+  useEffect(() => { if (!open) composing.current = false; }, [open]);
   const [query, setQuery] = useState('');
   const [previousQuery, setPreviousQuery] = useState('');
   const search = useRef<HTMLInputElement>(null);
   const editQuery = (value: string) => { setQuery(value); setPreviousQuery(''); };
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState('');
-  const [submission, setSubmission] = useState<{ after: string | undefined; text: string } | null>(null);
+  const [submission, setSubmission] = useState(false);
+  const staged = useRef(new Set<string>());
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    const ids = staged.current;
+    return () => {
+      mounted.current = false;
+      for (const id of ids) discard(roleId, id);
+      ids.clear();
+    };
+  }, [roleId]);
   const scrollPosition = useRef<number | null>(null);
-  const log = useRef<HTMLDivElement>(null);
+  const [log, setLog] = useState<HTMLDivElement | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   const latest = rows.at(-1)?.messageId;
   const matchingRows = targetMessageId === null && query.trim() ? rows.filter(row => row.text.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
     || row.attachments?.some(file => file.fileName.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))) : rows;
 
   useEffect(() => {
-    if (!open || targetMessageId === null) return;
+    if (!open || !log || targetMessageId === null) return;
     if (query.trim()) { setPreviousQuery(query); setQuery(''); }
     const frame = requestAnimationFrame(() => {
       const target = document.getElementById(`phone-message-${targetMessageId}`);
-      if (!target || !log.current?.contains(target)) return;
+      if (!target || !log.contains(target)) return;
       target.scrollIntoView({ block: 'nearest' });
       target.focus({ preventScroll: true });
       onTargetHandled();
     });
     return () => cancelAnimationFrame(frame);
-  }, [open, targetMessageId, onTargetHandled, rows, query]);
+  }, [open, log, targetMessageId, onTargetHandled, rows, query]);
   useLayoutEffect(() => {
-    if (open && log.current) log.current.scrollTop = scrollPosition.current ?? log.current.scrollHeight;
-  }, [open]);
+    if (open && log) log.scrollTop = scrollPosition.current ?? log.scrollHeight;
+  }, [open, log]);
   useLayoutEffect(() => {
-    const list = log.current;
+    const list = log;
     if (open && list && scrollPosition.current === null) list.scrollTop = list.scrollHeight;
-  }, [open, latest, query]);
+  }, [open, log, latest, query]);
+  // 只有手机可见、未筛选且实际停在末尾，才推进已读。定位历史时等滚动完成。
+  const newest = rows.reduce((max, row) => row.role === 'assistant' ? Math.max(max, row.sequence ?? 0) : max, 0);
   useEffect(() => {
-    if (!submission) return;
-    const latestUser = [...rows].reverse().find(row => row.role === 'user');
-    const accepted = latestUser && latestUser.messageId !== submission.after && latestUser.text === submission.text;
-    if (accepted) {
-      // 只在确认送达后退出过滤，发送被拒绝时保留筛选和原稿。
-      scrollPosition.current = null;
-      if (query.trim()) { setPreviousQuery(query); setQuery(''); }
-      if (log.current) log.current.scrollTop = log.current.scrollHeight;
-      setDraft(current => current.trim() === submission.text ? '' : current);
-      setAttachments([]);
-      setQuoted(null);
-    }
-    if (accepted || !pending) setSubmission(null);
-  }, [pending, rows, submission, query]);
+    const list = log;
+    if (!open || !list || query.trim() || targetMessageId || !newest) return;
+    const check = () => {
+      if (!document.hidden && list.clientHeight > 0 && list.scrollHeight - list.clientHeight - list.scrollTop < 24) {
+        onRead(newest);
+      }
+    };
+    const frame = requestAnimationFrame(check);
+    list.addEventListener('scroll', check);
+    document.addEventListener('visibilitychange', check);
+    const observer = new ResizeObserver(check);
+    observer.observe(list);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      list.removeEventListener('scroll', check);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [open, log, newest, query, targetMessageId, onRead]);
 
-  const upload = async (files: FileList | null) => {
-    if (!files?.length) return;
-    const remaining = 9 - attachments.length;
+  const upload = async (files: FileList | File[] | null) => {
+    if (!files?.length || uploadingNow.current || submission) return;
+    const oversized = Array.from(files).find(file => file.size > MAX_ATTACHMENT_BYTES);
+    if (oversized) {
+      setError((oversized.name || '附件') + ' 超过单文件 32 MiB 上限。');
+      return;
+    }
+    const remaining = MAX_DRAFT_ATTACHMENTS - attachments.length;
     if (files.length > remaining) {
       setError('一条短信最多可以添加 9 份附件。');
       return;
     }
     const body = new FormData();
-    for (const file of files) body.append('files', file, file.name);
+    Array.from(files).forEach((file, i) => body.append('files', file, file.name || '剪贴板图片-' + (i + 1) + '.png'));
+    uploadingNow.current = true;
     setUploading(true);
     setError('');
     try {
       const result = await apiUpload<{ items: MessageAttachmentView[] }>(`/v1/roles/${encodeURIComponent(roleId)}/attachments`, body);
+      if (!mounted.current) {
+        for (const item of result.items) discard(roleId, item.attachmentId);
+        return;
+      }
+      for (const item of result.items) staged.current.add(item.attachmentId);
       setAttachments(current => [...current, ...result.items]);
     } catch (failure) {
       setError(errorText(failure));
     } finally {
+      uploadingNow.current = false;
       setUploading(false);
     }
   };
 
   const remove = (id: string) => {
     setAttachments(items => items.filter(item => item.attachmentId !== id));
-    void api(`/v1/roles/${encodeURIComponent(roleId)}/attachments/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => undefined);
+    if (staged.current.delete(id)) discard(roleId, id);
   };
 
   return <Modal open={open} title={<span className="dialogue-phone-title"><Icon name="phone" size={21} /><span title={roleName}>{roleName}</span> · 短信</span>}
     onClose={onClose} className="dialogue-phone" backdropClassName="dialogue-phone-backdrop">
     <div className="dialogue-phone-find">
-    <SearchInput ref={search} className="dialogue-phone-search" label="查找短信" placeholder="查找短信或附件"
+    <SearchInput ref={search} className="dialogue-phone-search" label="查找短信" placeholder="仅查找已加载的短信及附件"
       value={query} onChange={event => editQuery(event.target.value)}
       clear={{ label: '清除短信搜索', onClear: () => editQuery('') }} />
     {previousQuery && <Button size="sm" variant="ghost" title={previousQuery} onClick={() => {
       editQuery(previousQuery); search.current?.focus();
     }}>恢复搜索</Button>}
     </div>
-    <div ref={log} className="dialogue-phone-log" role="log" aria-label="短信消息" onScroll={event => {
+    {query.trim() && <span className="dialogue-phone-scope">仅搜索已加载的短信及附件名称</span>}
+    <div ref={setLog} className="dialogue-phone-log" role="log" aria-label="短信消息" onScroll={event => {
       const list = event.currentTarget;
       scrollPosition.current = list.scrollHeight - list.clientHeight - list.scrollTop < 24 ? null : list.scrollTop;
     }}>
@@ -131,18 +172,23 @@ export function PhoneChat({ open, roleId, roleName, rows, pending, failed, hasOl
         return <Fragment key={row.messageId}>
           {day && (!index || day !== dayKey(matchingRows[index - 1].createdAt)) &&
             <time className="dialogue-phone-day" dateTime={day}>{dateLabel(day)}</time>}
-          <article id={`phone-message-${row.messageId}`} tabIndex={-1} className="dialogue-phone-message" data-sender={row.role}>
+          <article id={`phone-message-${row.messageId}`} data-autofocus={row.messageId === targetMessageId || undefined} tabIndex={-1} className="dialogue-phone-message" data-sender={row.role}>
             <span className="sr-only">{row.role === 'user' ? '你' : roleName}</span>
             <div className="dialogue-phone-content">
-              {!!row.references?.length && <blockquote>{row.references.map(reference => <Button key={reference.referenceId} size="sm" variant="ghost" onClick={() => onLocate(reference.messageId)}>{reference.excerpt ?? '引用消息'}</Button>)}</blockquote>}
+              {!!row.references?.length && <blockquote>{row.references.map(reference => <Button key={reference.referenceId} size="sm" variant="ghost" onClick={() => onLocate(reference.messageId)}>{reference.targetKind === 'attachment' ? formatReferenceLabel(reference) : reference.excerpt ?? '引用消息'}</Button>)}</blockquote>}
               {row.text && <div className="dialogue-phone-text">{row.text}</div>}
-              {!!row.attachments?.length && <MessageAttachments roleId={roleId} messageId={row.messageId} attachments={row.attachments} />}
+              {!!row.attachments?.length && <MessageAttachments roleId={roleId} messageId={row.messageId} attachments={row.attachments}
+                onQuoteAttachment={({ targetKind, messageId, attachmentId, locator, fileName, excerpt }) => {
+                  if (submission) return;
+                  setQuoted({ reference: { targetKind, messageId, attachmentId, locator, excerpt },
+                    label: formatReferenceLabel({ targetKind, locator: locator ?? null, fileName: fileName ?? null, excerpt: excerpt ?? null }) });
+                }} />}
             </div>
             <div className="dialogue-phone-message-meta">
               <time dateTime={Number.isFinite(row.createdAt) ? new Date(row.createdAt).toISOString() : undefined}>
                 {Number.isFinite(row.createdAt) ? new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(row.createdAt) : ''}
               </time>
-              <Button size="sm" variant="ghost" onClick={() => setQuoted(row)} aria-label="引用此短信">引用</Button>
+              <Button size="sm" variant="ghost" disabled={submission} onClick={() => setQuoted({ reference: { targetKind: 'message', messageId: row.messageId }, label: row.text || row.attachments?.[0]?.fileName || '短信' })} aria-label="引用此短信">引用</Button>
             </div>
           </article>
         </Fragment>;
@@ -151,23 +197,67 @@ export function PhoneChat({ open, roleId, roleName, rows, pending, failed, hasOl
         : pending && <span className="dialogue-phone-note" role="status">正在等待短信回复…</span>}
       {failed && <Button variant="default" onClick={onRetry}>重试短信回复</Button>}
     </div>
-    <form className="dialogue-phone-compose" onSubmit={event => {
-      event.preventDefault();
-      const text = draft.trim();
-      if (!text && attachments.length === 0) return;
-      const references: MessageReferenceInput[] = quoted ? [{ targetKind: 'message', messageId: quoted.messageId }] : [];
-      if (onSend(text, attachments.map(item => item.attachmentId), references)) {
-        setSubmission({ after: [...rows].reverse().find(row => row.role === 'user')?.messageId, text });
-      } else setError('当前无法发送短信，草稿已保留。');
-    }}>
-      {quoted && <div className="dialogue-phone-quote"><span>{quoted.text || quoted.attachments?.[0]?.fileName || '短信'}</span><IconButton icon="close" onClick={() => setQuoted(null)} label="取消引用" /></div>}
-      {!!attachments.length && <ul>{attachments.map(item => <li key={item.attachmentId}>{item.fileName} <IconButton icon="close" onClick={() => remove(item.attachmentId)} label={`移除附件 ${item.fileName}`} /></li>)}</ul>}
+    <form className="dialogue-phone-compose"
+      onDragOver={event => {
+        if (!event.dataTransfer.types.includes('Files')) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = uploading || submission ? 'none' : 'copy';
+      }}
+      onDrop={event => {
+        if (!event.dataTransfer.types.includes('Files')) return;
+        event.preventDefault();
+        void upload(event.dataTransfer.files);
+      }}
+      onSubmit={event => {
+        event.preventDefault();
+        const text = draft.trim();
+        if (!text && attachments.length === 0) return;
+        const references: MessageReferenceInput[] = quoted ? [quoted.reference] : [];
+        if (submission || uploadingNow.current || composing.current) return;
+        setError('');
+        const ids = attachments.map(item => item.attachmentId);
+        // 在途提交持有附件，切窗不能抢在消息事务前将其删除。
+        if (onSend(text, ids, references, accepted => {
+          if (!accepted) {
+            for (const id of ids) {
+              if (mounted.current) staged.current.add(id);
+              else discard(roleId, id);
+            }
+          }
+          if (!mounted.current) return;
+          setSubmission(false);
+          if (!accepted) return;
+          scrollPosition.current = null;
+          if (query.trim()) { setPreviousQuery(query); setQuery(''); }
+          setDraft('');
+          setAttachments([]);
+          setQuoted(null);
+        })) {
+          for (const id of ids) staged.current.delete(id);
+          setSubmission(true);
+        } else setError('当前无法发送短信，草稿已保留。');
+      }}>
+      {quoted && <div className="dialogue-phone-quote"><span>{quoted.label}</span><IconButton icon="close" disabled={submission} onClick={() => setQuoted(null)} label="取消引用" /></div>}
+      {!!attachments.length && <ul>{attachments.map(item => <li key={item.attachmentId}>
+        {item.kind === 'image' && <img src={attachmentUrl(roleId, item.attachmentId)} alt={item.fileName} draggable={false}/>}
+        <span>{item.fileName}</span> <IconButton icon="close" disabled={submission} onClick={() => remove(item.attachmentId)} label={`移除附件 ${item.fileName}`} /></li>)}</ul>}
       {(error || replyError) && <p role="status">{error || replyError}</p>}
-      <Textarea aria-label="短信" placeholder="写一条短信…" rows={2} value={draft} disabled={submission !== null} onChange={event => {setDraft(event.target.value); setError(''); onTyping();}} />
+      <Textarea aria-label="短信" placeholder="写一条短信…" rows={2}
+        onCompositionStart={() => { composing.current = true; onTyping(); }}
+        onCompositionEnd={() => { composing.current = false; onTyping(); }}
+        onBlur={() => { composing.current = false; }}
+        onKeyDown={event => sendOnEnter(event, composing.current, () => event.currentTarget.form?.requestSubmit())}
+        onPaste={event => {
+          const files = clipboardFiles(event.clipboardData);
+          if (!files.length) return;
+          event.preventDefault();
+          void upload(files);
+        }}
+        value={draft} disabled={submission} onChange={event => {setDraft(event.target.value); setError(''); onTyping();}} />
       <input ref={picker} type="file" multiple hidden onChange={event => { void upload(event.target.files); event.target.value = ''; }} />
       <div className="dialogue-phone-actions">
-        <Button size="sm" variant="ghost" icon="plus" onClick={() => picker.current?.click()} disabled={uploading || submission !== null}>{uploading ? '正在添加…' : '附件'}</Button>
-        <Button size="sm" variant="primary" icon="send" type="submit" disabled={uploading || submission !== null || (!draft.trim() && attachments.length === 0)}>发送短信</Button>
+        <Button size="sm" variant="ghost" icon="plus" onClick={() => picker.current?.click()} disabled={uploading || submission}>{uploading ? '正在添加…' : '附件'}</Button>
+        <Button size="sm" variant="primary" icon="send" type="submit" disabled={uploading || submission || (!draft.trim() && attachments.length === 0)}>发送短信</Button>
       </div>
     </form>
   </Modal>;

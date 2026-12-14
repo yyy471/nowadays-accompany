@@ -1,6 +1,6 @@
 "use strict";
 
-const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeTheme, net, protocol, safeStorage, shell } = require("electron");
+const { app, BrowserWindow, Menu, Tray, Notification, dialog, ipcMain, nativeTheme, net, protocol, safeStorage, shell } = require("electron");
 const { execFile, spawn } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
@@ -15,9 +15,12 @@ const { isBlockedProxyPath, proxyBackendRequest } = require("./backend-proxy.cjs
 const importPicker = require("./import-picker.cjs");
 const { createWindowIntent } = require("./window-intent.cjs");
 
+const { createShareNotifications } = require("./share-notifications.cjs");
+
+if (process.platform === "win32") app.setAppUserModelId("app.nowadays.desk");
 const home = "desk://bundle/index.html";
 const icon = join(__dirname, "..", "assets", "window.png");
-const assets = /^\/(?:index\.html|assets\/[a-z0-9-_]+\.(?:js|css|webp|svg|woff2?|png|ico))$/i;
+const assets = /^\/(?:index\.html|assets\/[a-z0-9-_]+\.(?:js|css|webp|svg|woff2?|png|ico|ogg))$/i;
 const rendererRoot = join(__dirname, "..", "renderer", "dist");
 
 protocol.registerSchemesAsPrivileged([
@@ -168,6 +171,10 @@ async function startManagedBackend() {
     if (backendChild === managed) {
       backendChild = null;
       backendBaseUrl = "";
+      if (managed.ready) {
+        backendReadyPromise = null;
+        if (!quitting && !managed.stopPromise) managed.onUnexpectedExit();
+      }
     }
     const failure = new Error(summarizeBackendFailure({ code, signal, error: managed.spawnError, stderrTail: log.stderrTail }));
     if (code !== 0 || signal) managed.abnormalExit = failure;
@@ -323,6 +330,21 @@ function startDesk() {
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: join(__dirname, "settings-preload.cjs"),
       additionalArguments: [app.isPackaged ? "--nowadays-packaged=1" : "--nowadays-packaged=0"] }
   });
+  // 协议只注册一次。离线时返回 503，恢复后每次请求读取新端口。
+  window.webContents.session.protocol.handle("nd-ext", request =>
+    extensionHandler(backendBaseUrl, (url, init) => net.fetch(url, { ...init, headers: hostHeaders }))(request));
+  let restartTimer;
+  let retryDelay = 1000;
+  function scheduleRecovery() {
+    if (quitting || restartTimer || window.isDestroyed()) return;
+    restartTimer = setTimeout(async () => {
+      restartTimer = undefined;
+      if (quitting || window.isDestroyed()) return;
+      const result = await ensureBackend();
+      if (!result.ok) scheduleRecovery();
+    }, retryDelay);
+    retryDelay = Math.min(30_000, retryDelay * 2);
+  }
   async function prepareBackend() {
     const { base, managed } = configuredBackend ? { base: configuredBackend } : await startManagedBackend();
     const timeout = AbortSignal.timeout(18000);
@@ -348,12 +370,18 @@ function startDesk() {
       throw new Error("本地服务已结束启动。");
     }
     // HTTP 与 SSE 全部经 desk://bundle/v1/* 由主进程补签宿主令牌，渲染层不再直连后端。
-    window.webContents.session.protocol.handle("nd-ext", extensionHandler(base, (url, init) => net.fetch(url, { ...init, headers: hostHeaders })));
+    if (managed) {
+      const readyAt = Date.now();
+      managed.ready = true;
+      managed.onUnexpectedExit = () => {
+        if (Date.now() - readyAt > 60_000) retryDelay = 1000;
+        scheduleRecovery();
+      };
+    }
     backendBaseUrl = base;
     return { ok: true, skipRolePicker: process.env.NOWADAYS_SKIP_ROLE_PICKER === "1", isPackaged: app.isPackaged };
   }
-  ipcMain.handle("desk:boot", event => {
-    if (!trusted(event)) throw new Error("DESK_BOOT_DENIED");
+  function ensureBackend() {
     backendReadyPromise ??= prepareBackend().catch(async error => {
       await stopManagedBackend();
       backendReadyPromise = null;
@@ -362,6 +390,18 @@ function startDesk() {
       return { ok: false, reason, canOpenLogs: !configuredBackend && canOpenBackendLogs };
     });
     return backendReadyPromise;
+  }
+  ipcMain.handle("desk:boot", event => {
+    if (!trusted(event)) throw new Error("DESK_BOOT_DENIED");
+    return ensureBackend();
+  });
+  ipcMain.handle("desk:desktop-info", event => {
+    if (!trusted(event)) throw new Error("DESK_INFO_DENIED");
+    return {
+      // 脚本入口启动时 app.getVersion() 可能是 Electron 本身的版本。
+      version: require("../package.json").version,
+      canOpenLogs: !configuredBackend && canOpenBackendLogs
+    };
   });
   ipcMain.handle("desk:open-backend-logs", async (event, ...args) => {
     if (!trusted(event) || args.length) throw new Error("DESK_BACKEND_LOGS_DENIED");
@@ -379,6 +419,7 @@ function startDesk() {
     nativeTheme.themeSource = preset === "nightwave" ? "dark" : "light";
     if (process.platform === "win32") window.setAccentColor(color);
     window.setBackgroundColor(color);
+    clearTimeout(coverTimer);
     if (!coverShown) { coverShown = true; revealDesk(); }
   });
   ipcMain.handle("settings:choose-transfer-export-directory", async (event) => {
@@ -464,6 +505,16 @@ function startDesk() {
       window.destroy(); // window-all-closed 统一调用 app.quit()。
     }
   });
+  const shares = createShareNotifications({
+    Notification, window, icon, reveal: revealDesk,
+    open: target => window.webContents.send("desk:open-share", target),
+  });
+  ipcMain.on("desk:share-enabled", (event, enabled) => {
+    if (trusted(event)) shares.setEnabled(enabled);
+  });
+  ipcMain.on("desk:share", (event, notice) => {
+    if (trusted(event)) shares.receive(notice);
+  });
   ipcMain.on("desk:intent-waiting", (event, id) => { if (trusted(event)) intents.waiting(id); });
   ipcMain.on("desk:intent-reply", (event, id, accepted) => { if (trusted(event)) intents.reply(id, accepted); });
   window.on("close", event => {
@@ -480,7 +531,45 @@ function startDesk() {
     ])
   );
   tray.on("double-click", revealDesk);
-  void window.loadURL(home);
+  let coverTimer;
+  let showingFailure = false;
+  function openDesk() {
+    clearTimeout(coverTimer);
+    coverShown = false;
+    coverTimer = setTimeout(() => {
+      if (!coverShown) void showFailure("启动页面没有及时响应。");
+    }, 30_000);
+    void window.loadURL(home).catch(() => showFailure("无法加载启动页面。"));
+  }
+  async function showFailure(detail) {
+    if (showingFailure || quitting || window.isDestroyed()) return;
+    showingFailure = true;
+    clearTimeout(coverTimer);
+    revealDesk();
+    try {
+      const { response } = await dialog.showMessageBox(window, {
+        type: "error", message: "光影书房窗口无法正常显示", detail,
+        buttons: ["重新加载", "退出"], defaultId: 0, cancelId: 1, noLink: true
+      });
+      if (quitting || window.isDestroyed()) return;
+      if (response === 0) openDesk();
+      else {
+        quitting = true;
+        window.destroy();
+      }
+    } finally {
+      showingFailure = false;
+    }
+  }
+  window.webContents.on("render-process-gone", (_event, details) => {
+    void showFailure("页面进程已退出（" + details.reason + "）。");
+  });
+  window.once("closed", () => {
+    shares.setEnabled(false);
+    clearTimeout(coverTimer);
+    clearTimeout(restartTimer);
+  });
+  openDesk();
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -512,5 +601,11 @@ if (!app.requestSingleInstanceLock()) {
   app.on("window-all-closed", () => {
     app.quit();
   });
-  void app.whenReady().then(startDesk);
+  void app.whenReady().then(startDesk).catch(() => {
+    if (quitting) return;
+    dialog.showErrorBox("无法启动光影书房", "主窗口初始化失败，请重新启动 Nowadays。");
+    quitting = true;
+    if (window && !window.isDestroyed()) window.destroy();
+    else app.quit();
+  });
 }

@@ -16,6 +16,7 @@ const now = '2026-11-09T10:00:00.000Z';
 const profileFields = { outfitReviewedOn: '2026-11-25', longCustomProfileFieldWithoutSpaces: 'longValue'.repeat(12) };
 const requests = [];
 const evidenceResponses = [];
+let extraEvidenceReads = 0;
 let rolesAvailable = false;
 let firstRoleDetailAvailable = false;
 let refreshResponse;
@@ -45,17 +46,24 @@ const server = http.createServer((req, res) => {
     }
     if (p.endsWith('/memory/search')) {
       const type = body?.types?.[0];
-      return json(res, { items: type === 'event' ? [{ type, id: 'event-1', title: `${role.displayName}的经历`, snippet: '一起散步' }] : [] });
+      return json(res, { items: type === 'event' ? [{ type, id: 'event-1', title: `${role.displayName}的经历`, snippet: '一起散步' }] : type === 'daily_summary' ? [{ type, id: 'summary-1', title: '日常概况' }] : [] });
     }
+    if (p.endsWith('/memory/summaries/summary-1')) return json(res, {
+      summary: '下雨时留在家里', experienceDate: '2026-11-06'
+    });
     if (p.endsWith('/memory/events/event-1')) return json(res, {
       title: `${role.displayName}的经历`, summary: '一起散步', subjectiveExperience: '很开心', experienceDate: '2026-11-09',
-      sources: [{ evidenceId: 'e1', ...(role.roleId === 'role-two' ? { consultedRoleId: 'role-one' } : {}) }], version: 1,
+      sources: [{ evidenceId: 'e1', ...(role.roleId === 'role-two' ? { consultedRoleId: 'role-one' } : {}) }, { evidenceId: 'e2' }], version: 1,
       claims: Array.from({ length: 12 }, (_, index) => ({ claimId: `c${index}`, kind: 'observation', text: `往事线索 ${index}` }))
     });
+    if (p.endsWith('/memory/evidence/e2')) {
+      extraEvidenceReads++;
+      return json(res, { content: '第二份依据', occurredAt: '2026-11-09T18:04:14.000Z' });
+    }
     if (p.endsWith('/memory/evidence/e1')) { evidenceResponses.push(res); return; }
     if (p.endsWith('/diaries')) return json(res, { items: [...Array.from({ length: 9 }, (_, index) => ({ diaryId: `d${index + 1}`, experienceDate: `2026-11-${String(9 - index).padStart(2, '0')}` })), { diaryId: 'broken', experienceDate: '2026-10-01' }] });
     if (p.endsWith('/diaries/broken')) return json(res, { error: { message: '日记文件不存在' } }, 404);
-    if (/\/diaries\/d[1-9]$/.test(p)) return json(res, { experienceDate: `2026-11-${String(10 - Number(p.at(-1))).padStart(2, '0')}`, content: `# ${role.displayName}的日记\n\n这一天的记录。` });
+    if (/\/diaries\/d[1-9]$/.test(p)) return json(res, { eventIds: p.endsWith('/d1') ? ['event-1'] : [], experienceDate: `2026-11-${String(10 - Number(p.at(-1))).padStart(2, '0')}`, content: `# ${role.displayName}的日记\n\n这一天的记录。` });
     return json(res, { error: { message: `unhandled ${p}` } }, 404);
   });
 });
@@ -167,6 +175,10 @@ async function verifyEvidence() {
   })()`);
   assert.equal(time.dateTime, record.occurredAt);
   assert.match(time.label, /^2026年11月10日\s+02:04$/);
+  assert.equal(extraEvidenceReads, 0);
+  await ev("[...document.querySelectorAll('button')].find(b=>b.textContent.includes('其他依据')).click()");
+  await until(() => ev("document.querySelectorAll('.evidence')[1]?.textContent.includes('第二份依据')"));
+  assert.equal(extraEvidenceReads, 1);
   await ev("window.firstEvidenceInk = document.querySelector('.evidence-location-ink'); document.querySelector('.moment-actions .evidence-button').click()");
   assert.equal(await ev("!!document.querySelector('.evidence')"), false);
   const second = await openEvidence();
@@ -314,11 +326,22 @@ async function run() {
   await checkStrip('day');
   await ev("document.querySelector('.moment-open').click()");
   await until(() => ev("!!document.querySelector('.evidence-button')"));
+  await until(() => ev("document.querySelectorAll('.experience-day header button').length === 2"));
+  assert.deepEqual(await ev("[...document.querySelectorAll('.experience-day time')].map(el => el.textContent)"), ['2026-11-09', '2026-11-06']);
+  assert.ok(await ev("document.querySelector('.moment-detail').textContent.includes('很开心') && document.querySelector('.moment-detail').textContent.includes('关联日记')"));
   await verifyEvidence();
   await screenshot('desktop-experience.png');
   await verifyRefresh();
   await verifyCorrectionLayout();
-  await ev("[...document.querySelectorAll('.inner-nav button')].find(x=>x.textContent.includes('日记')).click()");
+  await ev("document.querySelectorAll('.experience-day header button')[1].focus()");
+  assert.ok(await ev("document.activeElement.closest('.experience-day')?.querySelector('time').textContent === '2026-11-06'"));
+  for (const type of ['keyDown','keyUp']) await cmd('Input.dispatchKeyEvent', {
+    type, key:'Enter', code:'Enter', windowsVirtualKeyCode:13, text: type === 'keyDown' ? '\r' : ''
+  });
+  console.log('回车定位日记', await ev("({date:document.querySelector('.diary-meta')?.textContent, focus:document.activeElement.tagName})"));
+  await until(() => ev("document.querySelector('.diary-meta')?.textContent === '2026-11-06'"));
+  assert.equal(await ev("document.querySelectorAll('.date-index button')[3].getAttribute('aria-selected')"), 'true');
+  await ev("document.querySelector('.date-index button').click()");
   await until(() => ev("document.querySelectorAll('.date-index button').length===9 && document.querySelector('.status-line.error')?.textContent.includes('1 篇日记')"));
   assert.equal(await ev("document.querySelector('#inner-eyebrow')?.textContent"), '日记 · 随笔');
   assert.equal(await ev("document.querySelector('#inner-title')?.textContent"), '留在纸上');
@@ -360,6 +383,20 @@ async function run() {
   assert.equal(await ev("(()=>{const img=document.querySelector('.portrait-mat img'),mat=document.querySelector('.portrait-mat');return !!img && getComputedStyle(img).objectFit === 'cover' && img.getBoundingClientRect().width > mat.getBoundingClientRect().width * 1.4})()"), true, '立绘未按胸像取景放大');
   await screenshot('desktop-night.png');
   await checkCompactCover('night');
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 720, height: 540, deviceScaleFactor: 1, mobile: false });
+  await ev("document.querySelector('.tab-experiences').click()");
+  await until(() => ev("!!document.querySelector('.experience-day header button') && !document.querySelector('.enter-experiences')"));
+  assert.ok(await ev("[...document.querySelectorAll('.experience-day')].every(day => day.scrollWidth <= day.clientWidth + 1)"));
+  await screenshot('compact-experiences-night.png');
+  await ev("document.querySelector('.moment-open').click()");
+  await until(() => ev("document.querySelector('.moment-detail button')?.textContent.includes('关联日记')"));
+  await ev("document.querySelector('.moment-detail button').click()");
+  await until(() => ev("document.querySelector('.diary-meta')?.textContent === '2026-11-09' && !document.querySelector('.enter-diary')"));
+  assert.ok(await ev("getComputedStyle(document.querySelector('.diary-paper'),'::before').content === 'none'"));
+  assert.ok(await ev("document.querySelector('.date-index button span').getClientRects().length === 1"));
+  await screenshot('compact-diary-night.png');
+  await ev("document.querySelector('.back-button').click()");
+  await until(() => ev("!!document.querySelector('.tab-experiences') && !document.querySelector('.home-enter')"));
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1024, height: 700, deviceScaleFactor: 1, mobile: false }); await delay(400);
   const compact = await ev("(()=>{const s=document.querySelector('.ticket-nameplate').getBoundingClientRect(),f=document.querySelector('.sheet-footer').getBoundingClientRect(),b=document.querySelector('.collection').getBoundingClientRect();return {switchBottom:s.bottom,footerTop:f.top,bookBottom:b.bottom}})()");
   assert.ok(compact.switchBottom <= compact.footerTop && compact.switchBottom <= compact.bookBottom, `紧凑窗口下换人入口遮挡: ${JSON.stringify(compact)}`);

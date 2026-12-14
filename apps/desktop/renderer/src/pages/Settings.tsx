@@ -1,3 +1,4 @@
+import { version as desktopVersion } from '../../../package.json';
 import { describeCapabilities } from '../components/model/model-catalog';
 import { errorText } from '../lib/error-text';
 import { ExtensionCreate } from '../components/config/ExtensionImport';
@@ -5,7 +6,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createPortal, flushSync } from 'react-dom';
 import { api } from '../api';
 import type { RoleDetail, RoleListItem } from '../types';
-import { ControlButton, Field, Icon, type IconName, Input, LiveAnnouncer, Select, StatusDot, readMotionTime, readMotionValue, useConfirm, useMotionPolicy } from '../ui';
+import { readShareNotifications, saveShareNotifications } from '../conversation/share-notice';
+import { Button, Switch, ControlButton, Field, Icon, type IconName, Input, LiveAnnouncer, Select, StatusDot, readMotionTime, readMotionValue, useConfirm, useMotionPolicy } from '../ui';
 import { readMotionPx, type MotionPreference } from '../ui/motion';
 import { wardrobeCover } from '../outfit-display';
 import { RolePortrait } from '../components/RolePortrait';
@@ -142,6 +144,9 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
   const [catalogReady, setCatalogReady] = useState({ resources: false, voice: false, image: false });
   const [proxyDraft, setProxyDraft] = useState<NetworkProxyDraft | null>(null);
   const [proxySaving, setProxySaving] = useState(false);
+  const [desktop, setDesktop] = useState({ version: desktopVersion, canOpenLogs: false });
+  const [logsError, setLogsError] = useState('');
+  const [shareNotifications, setShareNotifications] = useState(readShareNotifications);
   const [localAnchor, setLocalAnchor] = useState('appearance');
   const [returnFromSettings, setReturnFromSettings] = useState<'extensions' | 'role-config' | null>(null);
   const [fromConversation, setFromConversation] = useState(false);
@@ -149,6 +154,14 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
   const serviceSource = useRef<{ source: EditorRequest | 'engineering'; direct: boolean } | null>(null);
   const localVisible = page === 'settings' && settingsSection === 'local';
   const anchorLock = useRef<{ id: string; top: number } | null>(null);
+  useEffect(() => {
+    if (!localVisible || !window.nowadaysDesk?.desktopInfo) return;
+    let active = true;
+    setLogsError('');
+    void window.nowadaysDesk.desktopInfo().then(info => { if (active) setDesktop(info); })
+      .catch(() => { if (active) setDesktop({ version: desktopVersion, canOpenLogs: false }); });
+    return () => { active = false; };
+  }, [localVisible]);
   const goLocal = (id: string) => {
     const host = contentRef.current;
     const group = document.getElementById('config-local-' + id);
@@ -753,7 +766,7 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
           {catalogKind && !catalogLoading && !catalogError && <span>{indexEntries.length} 项</span>}
         </div>}
         {settingsSection === 'model' && <div className="config-index-heading"><div className="config-kind-tabs" role="group" aria-label="模型分类" data-active={modelKind}><i aria-hidden="true"/>{([['model', '模型'], ['voice', '语音'], ['image', '生图']] as const).map(([id, label]) => <ControlButton key={id} aria-pressed={modelKind === id} onClick={() => changeServiceKind(id)}>{label}</ControlButton>)}</div></div>}
-        {settingsSection === 'local' ? <div className="config-index-list">{([['appearance','外观与动效'], ['network','网络代理'], ['memory-embedding','记忆语义检索'], ['connection','版本与连接']] as const).map(([id, label], index) => <ControlButton key={id} className="config-index-item config-local-anchor" data-selected={localAnchor === id} aria-current={localAnchor === id ? 'true' : undefined} onClick={() => goLocal(id)}><small>{String(index + 1).padStart(2, '0')}</small><strong>{label}{id === 'network' && proxyDraft ? ' · 未保存' : ''}</strong></ControlButton>)}</div>
+        {settingsSection === 'local' ? <div className="config-index-list">{([['appearance','外观与动效'], ['notifications','来信通知'], ['network','网络代理'], ['memory-embedding','记忆语义检索'], ['connection','版本与连接']] as const).map(([id, label], index) => <ControlButton key={id} className="config-index-item config-local-anchor" data-selected={localAnchor === id} aria-current={localAnchor === id ? 'true' : undefined} onClick={() => goLocal(id)}><small>{String(index + 1).padStart(2, '0')}</small><strong>{label}{id === 'network' && proxyDraft ? ' · 未保存' : ''}</strong></ControlButton>)}</div>
           : catalogKind && <ServiceIndex kind={catalogKind} entries={indexEntries} selected={selectedResource} loading={catalogLoading} onSelect={id => { if (id !== selectedResource) afterSheetClose(() => setSelectedResource(id)); }} onAdd={addCatalogItem}/>}
       </aside>}
       <section className="config-leaf"><header className="config-leaf-head">{roleActive ? <>
@@ -839,6 +852,13 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
             }}/>}
           {settingsActive && settingsSection === 'local' && <div className="config-prose config-local-page"><header className="config-sec-head"><h2 tabIndex={-1}>本机</h2></header>
             <div className="config-grp" id="config-local-appearance"><div className="config-grp-label"><b>外观与动效</b></div><div className="config-grp-fields"><Field label="动效偏好"><Select value={motion.preference} onChange={event => motion.select(event.target.value as MotionPreference)}><option value="system">跟随系统</option><option value="reduced">减少动效</option><option value="full">完整动效</option></Select></Field></div></div>
+            <div className="config-grp" id="config-local-notifications">
+              <div className="config-grp-label"><b>来信通知</b></div>
+              <div className="config-grp-fields">
+                <Switch layout="trailing" hideValue label="最小化或隐藏时接收角色主动来信通知" checked={shareNotifications}
+                  onCheckedChange={enabled => { setShareNotifications(enabled); saveShareNotifications(enabled); }}/>
+              </div>
+            </div>
             <NetworkProxyGroup active={localVisible} initialDraft={proxyDraft} onDraftChange={setProxyDraft} onSaving={setProxySaving}/>
             <MemoryEmbeddingGroup active={settingsActive && settingsSection === 'local'} models={resources.filter(item => item.kind === 'model' && item.enabled).map(item => ({ resourceId: item.resourceId, name: item.name, protocol: typeof item.config?.protocol === 'string' ? item.config.protocol : undefined }))}/>
             <div className="config-grp" id="config-local-connection"><div className="config-grp-label"><b>版本与连接</b></div><div className="config-grp-fields config-local-values">
@@ -851,7 +871,16 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
                   return true;
                 } catch (error) { if (!signal.aborted) setResourceError(errorText(error)); return false; }
                 finally { setCatalogReady(previous => ({ ...previous, resources: true })); }
-              }}/></div>{!window.nowadaysDesk?.isPackaged && <div><span>版本</span><b>{T26.version}</b></div>}
+              }}/></div>
+              <div><span>版本</span><b>{desktop.version}</b>
+                {desktop.canOpenLogs && <Button size="sm" icon="folder" onClick={async () => {
+                  try {
+                    const result = await window.nowadaysDesk?.openBackendLogs();
+                    setLogsError(result?.ok ? '' : result?.message || '无法打开日志目录。');
+                  } catch { setLogsError('无法打开日志目录。'); }
+                }}>打开日志目录</Button>}
+              </div>
+              {logsError && <p role="alert">{logsError}</p>}
             </div></div></div>}
 
         </div>

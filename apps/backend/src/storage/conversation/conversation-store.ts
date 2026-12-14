@@ -1861,7 +1861,8 @@ export class ConversationStore {
           ...(message.channel === "phone" ? { phoneMessage: message } : {}),
           ...(input.coplay ? { coplay: true } : {}),
           ...(input.source === "autonomy_share" ? {
-            summary: Array.from(content).slice(0, 140).join(""),
+            channel: message.channel,
+            summary: message.channel === "phone" ? "收到新短信" : Array.from(content).slice(0, 140).join(""),
             homeAssetId: segments[0]?.homeAssetId ?? null,
           } : {}),
         },
@@ -2760,12 +2761,28 @@ export class ConversationStore {
     return rows.map(mapStreamEvent);
   }
 
-  coplaySharesAfter(windowId: string, after: number) {
-    return this.db.prepare(`SELECT stream_event_id AS streamEventId,
-      json_extract(payload_json, '$.replyMessageId') AS messageId, json_extract(payload_json, '$.summary') AS summary
-      FROM execution_stream_events WHERE role_id = ? AND window_id = ? AND stream_event_id > ?
-      AND event_type = 'message_completed' AND json_extract(payload_json, '$.coplay') = 1 ORDER BY stream_event_id`)
-      .all(this.roleId, windowId, after) as { streamEventId: number; messageId: string; summary: string }[];
+  sharesAfter(windowId: string, after: number) {
+    // 只读已提交且仍可定位的主动来信。兼容旧事件的短信标记，短信摘要不离开数据库。
+    return this.db.prepare(`WITH notices AS (
+      SELECT s.stream_event_id AS streamEventId, m.message_id AS messageId,
+        CASE WHEN m.channel = 'phone' OR json_extract(s.payload_json, '$.phoneMessage') IS NOT NULL
+          OR json_extract(s.payload_json, '$.channel') = 'phone' THEN 'phone' ELSE 'scene' END AS channel,
+        json_extract(s.payload_json, '$.summary') AS summary,
+        json_extract(s.payload_json, '$.homeAssetId') AS homeAssetId
+      FROM execution_stream_events s JOIN messages m
+        ON m.message_id = json_extract(s.payload_json, '$.replyMessageId')
+        AND m.window_id = s.window_id AND m.execution_id = s.execution_id
+      WHERE s.role_id = ? AND s.window_id = ? AND s.stream_event_id > ?
+        AND s.event_type = 'message_completed' AND json_extract(s.payload_json, '$.source') = 'autonomy_share'
+        AND json_extract(s.payload_json, '$.proactive') = 1
+        AND m.sender = 'assistant' AND m.status = 'completed' AND m.deleted_at IS NULL
+    ) SELECT streamEventId, messageId, channel,
+        CASE WHEN channel = 'phone' THEN '收到新短信' ELSE coalesce(substr(summary, 1, 140), '收到新分享') END AS summary,
+        CASE WHEN channel = 'scene' THEN homeAssetId END AS homeAssetId
+      FROM notices ORDER BY streamEventId`)
+      .all(this.roleId, windowId, after) as {
+        streamEventId: number; messageId: string; channel: MessageChannel; summary: string; homeAssetId: string | null;
+      }[];
   }
 
   listLatestEvents(

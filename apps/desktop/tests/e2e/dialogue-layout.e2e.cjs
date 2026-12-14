@@ -14,6 +14,9 @@ const date = '2026-11-09T10:00:00.000Z';
 const roles = [{ roleId: 'a', displayName: '甲角色', status: 'ready', defaultWindowId: 'w1' }, { roleId: 'b', displayName: '乙角色', status: 'ready', defaultWindowId: 'w1' }];
 const streams = new Set(), requests = [];
 const phonePosts = [];
+const waitedPosts = [], discarded = [];
+let uploadRound = 0, lateUpload, directStream;
+const fileInfo = id => ({ attachmentId: id, fileName: id + '.csv', kind: 'document', mediaType: 'text/csv', byteSize: 20 });
 let phoneStreamId = 100;
 const phoneRecord = (id, sender, content, sequence, submissionId = null) => ({
   messageId: id, windowId: 'w1', sender, content, sequence, channel: 'phone', status: 'completed',
@@ -171,6 +174,27 @@ const server = http.createServer((req, res) => {
   const p = new URL(req.url, 'http://127.0.0.1').pathname;
   requests.push(p);
   const role = roles.find(item => p.includes(`/roles/${item.roleId}`)) ?? roles[0];
+  if (p === '/v1/roles/a/attachments' && req.method === 'POST') {
+    req.resume();
+    if (++uploadRound === 1) return json(res, { items: [{ ...fileInfo('shot'), fileName: '截图.png', mediaType: 'image/png', kind: 'image' }] });
+    if (uploadRound === 2) return json(res, { items: ['second', 'first'].map(fileInfo) });
+    if (uploadRound === 3) return json(res, { items: [fileInfo('staged')] });
+    lateUpload = res;
+    return;
+  }
+  if (p.includes('/attachments/') && req.method === 'DELETE') {
+    discarded.push(p);
+    return json(res, {});
+  }
+  if (p === '/v1/roles/a/attachments/shot') {
+    res.writeHead(200, { 'content-type': 'image/png' });
+    return res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2fL8AAAAASUVORK5CYII=', 'base64'));
+  }
+  if (p === '/v1/roles/a/attachments/table/content') {
+    const startRow = Number(new URL(req.url, 'http://localhost').searchParams.get('startRow') || 1);
+    return json(res, { ...fileInfo('table'), format: 'csv', startRow, endRow: startRow, totalRows: 2,
+      label: '第 ' + startRow + ' 行', content: '表格正文 ' + startRow, locator: { type: 'csv_rows', startRow, endRow: startRow } });
+  }
   if (p === '/v1/health') return json(res, { status: 'ok' });
   if (p === '/v1/dialogue-presets') {
     if (req.method === 'POST') return withJsonBody(req, body => {
@@ -209,6 +233,12 @@ const server = http.createServer((req, res) => {
   if (p.endsWith('/messages') && req.method === 'POST') {
     return withJsonBody(req, body => {
       if (p === '/v1/roles/a/windows/w1/messages' && body.channel === 'phone') {
+        if (body.content === '引用并附文件') {
+          waitedPosts.push(body);
+          const message = phoneRecord('wait', 'user', body.content, 11, body.submissionId);
+          if (waitedPosts.length === 1) phoneRows.push(message);
+          return json(res, { message, duplicate: waitedPosts.length > 1, decisionScheduled: false, waitReason: 'WINDOW_BLOCKED' });
+        }
         const sequence = phoneRows.at(-1).sequence + 1;
         const message = phoneRecord(`phone-user-${sequence}`, 'user', body.content, sequence, body.submissionId);
         phoneRows.push(message);
@@ -287,6 +317,7 @@ const server = http.createServer((req, res) => {
     if (typeof body.storyAutoContinue === 'boolean') cfg.storyAutoContinue = body.storyAutoContinue;
     json(res, makeWindow(windowId));
   });
+  if (p === '/v1/roles/a/windows/w1/events') directStream = res;
   if (p.endsWith('/events')) { res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', 'access-control-allow-origin': '*' }); res.write(': connected\n\n'); streams.add(res); res.on('close', () => streams.delete(res)); return; }
   if (p === '/v1/roles/b/windows/w2/segments/s1/speech') { speechResponse = res; return; }
   if (p === prefetchedSpeechPath) { prefetchedSpeechResponse = res; return; }
@@ -675,6 +706,13 @@ async function verifyVoiceFeedback() {
     fs.writeFileSync(path.join(stageDir, 'toast-' + width + 'x' + height + '.png'), Buffer.from(png.data,'base64'));
   }
   assert.equal(requests.filter(p => p === prefetchedSpeechPath).length, 1, '手动点播应合并尚未完成的预取');
+  for (const [code, title] of [['VOICE_DISABLED', '语音已停用'], ['VOICE_SERVICE_UNAVAILABLE', '服务暂不可用']]) {
+    prefetchedSpeechResponse = null;
+    await ev(second + '.click()', true);
+    await until(() => prefetchedSpeechResponse);
+    json(prefetchedSpeechResponse, { error: { code, message: title } }, 400);
+    await until(() => ev(second + ".title === " + JSON.stringify(title)));
+  }
 }
 async function verifyPhoneChannel() {
   const opener = '.dialogue-phone-trigger button';
@@ -687,10 +725,12 @@ async function verifyPhoneChannel() {
   })()`);
   const open = () => ev(`document.querySelector('${opener}').click()`);
   const send = () => ev(`document.querySelector('${panel} button[type=submit]').click()`);
-  assert.equal(await ev(`document.querySelector('${opener}').getAttribute('aria-label')`), '手机');
+  assert.equal(await ev(`document.querySelector('${opener}').getAttribute('aria-label')`), '手机（1 条未读）', '首次进入不能吞掉未读');
+  assert.equal(await ev("localStorage.getItem('nowadays-phone-read:a:w1')"), null);
   assert.equal(await ev("document.querySelector('.dialogue-chat').textContent.includes('已有的短信历史')"), false);
   await open();
   await until(() => ev("document.querySelector('.dialogue-phone-log')?.textContent.includes('已有的短信历史')"));
+  await until(() => ev("localStorage.getItem('nowadays-phone-read:a:w1') === '5'"));
   await write('保留的手机草稿');
   await pressKey('Escape', 27);
   await until(() => ev(`!document.querySelector('${panel}')`));
@@ -724,8 +764,15 @@ async function verifyPhoneChannel() {
   assert.equal(await ev(`document.querySelector('${editor}').value`), '保留的手机草稿', '短信筛选不改变草稿');
   await cmd('Input.insertText', { text: '无匹配内容' });
   await until(() => ev("document.querySelector('.dialogue-phone-note')?.textContent.includes('没有匹配')"));
+  assert.ok(await ev("document.querySelector('.dialogue-phone-scope').textContent.includes('仅搜索已加载')"));
   await write('第一条手机消息');
-  await send();
+  await ev("document.querySelector('.dialogue-phone textarea').focus()");
+  await ev("document.querySelector('.dialogue-phone textarea').dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}))");
+  await pressKey('Enter',13);
+  await ev("document.querySelector('.dialogue-phone textarea').dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}))");
+  assert.equal(phonePosts.length,0);
+  await write('第一条手机消息');
+  await pressKey('Enter',13);
   await until(() => phonePosts.length === 1);
   await until(() => ev(`document.querySelector('${editor}')?.value === '' && document.querySelector('.dialogue-phone-log').textContent.includes('正在等待短信回复')`));
   assert.equal(await ev("document.querySelector('.dialogue-phone-search input').value"), '');
@@ -740,16 +787,103 @@ async function verifyPhoneChannel() {
   await pressKey('Escape', 27);
   await until(() => ev(`!document.querySelector('${panel}')`));
   const reply = phoneRecord('phone-new-reply', 'assistant', '只在手机中的回复。', second.sequence + 1);
+  reply.attachments = [fileInfo('table')];
   phoneRows.push(reply);
   phoneEvent({ type: 'message_delta', executionId: `phone-execution-${second.sequence}`, channel: 'phone', delta: reply.content });
   phoneEvent({ type: 'message_completed', executionId: `phone-execution-${second.sequence}`, replyMessageId: reply.messageId, phoneMessage: reply });
   await until(() => ev(`document.querySelector('${opener}').getAttribute('aria-label').includes('1 条未读')`));
   assert.equal(await ev("document.querySelector('.dialogue-chat').textContent.includes('只在手机中的回复')"), false);
+  const initialStream = directStream;
+  initialStream.write('event: execution\ndata: invalid\n\nretry: 10000\n\n');
+  initialStream.end();
+  await until(() => ev("!!document.querySelector('[aria-label=重试实时连接]')"));
+  await ev("document.querySelector('[aria-label=重试实时连接]').click()");
+  await until(() => directStream !== initialStream && ev("document.querySelector('.dialogue-connection')?.dataset.state==='open'"));
+  assert.equal(await ev("document.querySelector('#dialogue-draft').value"), '等你回来。', '重连保留现场草稿');
   await open();
   await until(() => ev("document.querySelector('.dialogue-phone-log')?.textContent.includes('只在手机中的回复')"));
+  await until(() => ev(`document.querySelector('${opener}').getAttribute('aria-label') === '手机'`));
   await pressKey('Escape', 27);
   await until(() => ev(`!document.querySelector('${panel}')`));
   assert.equal(await ev(`document.querySelector('${opener}').getAttribute('aria-label')`), '手机');
+  await open();
+  await until(() => ev("!!document.querySelector('.dialogue-phone-log .dialogue-attachment-file-actions button')"));
+  await ev("document.querySelector('.dialogue-phone-log .dialogue-attachment-file-actions button').click()");
+  const page = n => until(() => ev(`document.querySelector('.dialogue-doc-content')?.textContent === '表格正文 ${n}'`));
+  await page(1);
+  await ev("document.querySelectorAll('.dialogue-doc-pager button')[1].focus()");
+  await pressKey('Enter', 13);
+  await page(2);
+  await ev("document.querySelector('.dialogue-doc-pager button').click()");
+  await page(1);
+  await pressKey('Escape', 27);
+  await until(() => ev("!document.querySelector('.dialogue-doc-content')"));
+  const cursor = "localStorage.getItem('nowadays-phone-read:a:w1')";
+  const deliver = (id, text, sequence) => {
+    const phoneMessage = phoneRecord(id, 'assistant', text, sequence);
+    phoneRows.push(phoneMessage);
+    phoneEvent({ type: 'message_completed', replyMessageId: id, phoneMessage });
+  };
+  await ev("Object.defineProperty(document, 'hidden', { value:true, configurable:true }); document.dispatchEvent(new Event('visibilitychange'))");
+  deliver('hidden', '隐藏时收到。'.repeat(130), 9);
+  await until(() => ev("!!document.querySelector('#phone-message-hidden')"));
+  assert.equal(await ev(cursor), '8', '窗口隐藏时不标记已读');
+  await ev("delete document.hidden; document.dispatchEvent(new Event('visibilitychange'))");
+  await until(() => ev(cursor + " === '9'"));
+  await ev("document.querySelector('.dialogue-phone-log').scrollTop=0");
+  await until(() => ev("document.querySelector('.dialogue-phone-log').scrollTop === 0"));
+  await ev("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))");
+  deliver('history', '翻阅历史时收到。', 10);
+  await until(() => ev("!!document.querySelector('#phone-message-history')"));
+  assert.equal(await ev(cursor), '9', '翻阅历史不吞新未读');
+  await ev("document.querySelector('.dialogue-phone-log').scrollTop=1e6");
+  await until(() => ev(cursor + " === '10'"));
+  const upload = names => ev(`(() => {
+    const transfer = new DataTransfer();
+    for (const name of ${JSON.stringify(names)}) transfer.items.add(new File(['x'], name + '.csv'));
+    const input = document.querySelector('.dialogue-phone input[type=file]');
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await ev("document.querySelector('#phone-message-phone-new-reply [aria-label=引用此短信]').click()");
+  await until(() => ev("!!document.querySelector('.dialogue-phone-quote')"));
+  await ev("[...document.querySelectorAll('#phone-message-phone-new-reply .dialogue-attachment-file-actions button')].find(b=>b.textContent==='引用').click()");
+  await until(() => ev("document.querySelector('.dialogue-phone-quote')?.textContent.includes('table.csv')"));
+  await ev("(()=>{const data=new DataTransfer();data.items.add(new File([new Uint8Array(33554433)],'too-big.png'));document.querySelector('.dialogue-phone-compose').dispatchEvent(new DragEvent('drop',{dataTransfer:data,bubbles:true,cancelable:true}));})()");
+  await until(() => ev("document.querySelector('.dialogue-phone-compose').textContent.includes('32 MiB')"));
+  assert.equal(uploadRound, 0);
+  await ev("(()=>{const data=new DataTransfer();data.items.add(new File(['shot'],'shot.png',{type:'image/png'}));document.querySelector('.dialogue-phone textarea').dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));})()");
+  await until(() => ev("document.querySelector('.dialogue-phone-compose li img')?.naturalWidth===1"));
+  await ev("document.querySelector('.dialogue-phone-compose li button').click()");
+  await until(() => discarded.includes('/v1/roles/a/attachments/shot'));
+  await ev("(()=>{const data=new DataTransfer();for(const name of ['second','first'])data.items.add(new File(['x'],name+'.csv'));document.querySelector('.dialogue-phone-compose').dispatchEvent(new DragEvent('drop',{dataTransfer:data,bubbles:true,cancelable:true}));})()");
+  await until(() => ev("document.querySelectorAll('.dialogue-phone-compose li').length === 2"));
+  await write('引用并附文件');
+  await send();
+  await until(() => waitedPosts.length === 1 && ev("!!document.querySelector('.dialogue-wait-notice button')"));
+  await pressKey('Escape', 27);
+  await until(() => ev("!document.querySelector('.dialogue-phone')"));
+  await ev("document.querySelector('.dialogue-wait-notice button').click()");
+  await until(() => waitedPosts.length === 2);
+  assert.deepEqual(waitedPosts[0].attachmentIds, ['second', 'first']);
+  assert.equal(waitedPosts[0].references[0].messageId, 'phone-new-reply');
+  assert.equal(waitedPosts[0].references[0].targetKind, 'attachment');
+  assert.equal(waitedPosts[0].references[0].attachmentId, 'table');
+  assert.ok(waitedPosts[0].submissionId);
+  assert.deepEqual(waitedPosts[1], waitedPosts[0], '重试完整保留初次提交内容、渠道和编号');
+  await open();
+  await until(() => ev("!!document.querySelector('.dialogue-phone input[type=file]')"));
+  await upload(['staged']);
+  await until(() => ev("document.querySelector('.dialogue-phone-compose li')?.textContent.includes('staged.csv')"));
+  await pressKey('Escape', 27);
+  await until(() => ev("!document.querySelector('.dialogue-phone')"));
+  await open();
+  await until(() => ev("document.querySelector('.dialogue-phone-compose li')?.textContent.includes('staged.csv')"));
+  assert.deepEqual(discarded, ['/v1/roles/a/attachments/shot']);
+  await upload(['late']);
+  await until(() => !!lateUpload);
+  await pressKey('Escape', 27);
+  await until(() => ev("!document.querySelector('.dialogue-phone')"));
 }
 
 async function run() {
@@ -998,6 +1132,10 @@ async function run() {
   await pressKey('Enter', 13);
   await until(() => ev("document.querySelector('.dialogue-role-switch button')?.getAttribute('aria-label')?.includes('乙角色')"));
   await until(() => ev("document.querySelector('.dialogue-connection')?.dataset.state==='open'"));
+  await until(() => discarded.includes('/v1/roles/a/attachments/staged'));
+  json(lateUpload, { items: [fileInfo('late')] });
+  await until(() => discarded.includes('/v1/roles/a/attachments/late'));
+  assert.equal(discarded.length, 3, '收起手机保留附件，切角色仅回收未提交及晚到的附件');
   await ev("document.querySelector('.dialogue-window-switch button').focus()");
   await pressKey('Enter', 13);
   await until(() => ev("document.activeElement.matches('.dialogue-window-switch [role=menuitemradio][aria-checked=true]')"));

@@ -93,7 +93,6 @@ export class ConversationStreamHub {
       connection: "keep-alive",
     });
     input.response.flushHeaders?.();
-    if (input.sharesOnly) input.response.write(`id: ${cursor}\nevent: ready\ndata: {}\n\n`);
     let lastHeartbeat = Date.now();
       while (
         !closed &&
@@ -105,14 +104,6 @@ export class ConversationStreamHub {
         if (events.length > 0) {
           for (const event of events) {
             cursor = event.streamEventId;
-            if (input.sharesOnly) {
-              if (event.type === "message_completed" && event.payload.source === "autonomy_share") {
-                const notice = { source: "autonomy_share", roleId: input.roleId, windowId: input.windowId,
-                  messageId: event.payload.replyMessageId, summary: event.payload.summary, homeAssetId: event.payload.homeAssetId };
-                input.response.write(`id: ${cursor}\nevent: share\ndata: ${JSON.stringify(notice)}\n\n`);
-              }
-              continue;
-            }
             const data = {
               streamEventId: event.streamEventId,
               type: event.type,

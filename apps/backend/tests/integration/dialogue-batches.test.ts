@@ -239,7 +239,7 @@ test("正式分享提交后可独立订阅和重放，只发送分享且保留�
     const port = await listen(app.server, 0, "127.0.0.1");
     app.conversation.updateInputState({roleId, windowId, typing: true, clientId: "editor"});
     const url = `http://127.0.0.1:${port}/v1/roles/${roleId}/share-events?after=0&clientId=editor`;
-    const subscription = t.mock.method(app.conversation, "streamEvents");
+    const subscription = t.mock.method(app.services.autonomy, "subscribeShares");
     const response = await fetch(url, {signal: abort.signal});
     assert.equal(response.status, 200);
     const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
@@ -250,7 +250,7 @@ test("正式分享提交后可独立订阅和重放，只发送分享且保留�
       ["autonomy_share", roleId, windowId, share.messageId, "正式分享样例"]);
     assert.doesNotMatch(body, /系统熔断样例|message_segments/);
     await reader.cancel();
-    await subscription.mock.calls[0]!.result;
+    assert.equal(subscription.mock.calls.length, 1);
     assert.equal(app.conversation.inputStates.isTyping(roleId, windowId), true);
     assert.equal((await fetch(url.replace(roleId, f.roleId))).status, 404);
   } finally {

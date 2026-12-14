@@ -1,6 +1,6 @@
 import { errorText } from './lib/error-text';
 import { displayOutfit, roleFaceImage } from './components/role-face-image';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { api } from './api';
 import type { Outfit, RoleListItem, RoleStateResponse } from './types';
@@ -273,7 +273,7 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
   const [rolesVisit, setRolesVisit] = useState(0);
   const [roles, setRoles] = useState<RoleListItem[]>();
   const shares = useShareNotices(roles ?? [], page === 'conversation' ? visibleWindow : null);
-  const extensions = useExtensions(shares.receive);
+  const extensions = useExtensions();
   const rolesRef = useRef<RoleListItem[]>([]);
   const removedRoles = useRef(new Set<string>());
   const roleListRequest = useRef(0);
@@ -638,6 +638,22 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
     && currentOutfit.outfitId === state.outfitId ? currentOutfit : null;
   const conversationOutfitHomeUrl = faceImage?.url ?? null;
   const seat = roles?.find(role => role.isBuiltin && role.status === 'ready');
+  const openShare = (target: { roleId: string; windowId: string; messageId: string }, dismiss?: () => void) => {
+    const open = () => {
+      setEntered(true);
+      setPickingRole(false);
+      setDeskBookmark(page === 'extensions' ? deskPosition.current : undefined);
+      setCurrentId(target.roleId);
+      setConversationTarget(target);
+      setConversationFromFeed(false);
+      dismiss?.();
+    };
+    if (page === 'conversation') open();
+    else navigate('conversation', open);
+  };
+  const onNativeShare = useEffectEvent((target: DeskShareTarget) => openShare(target));
+  useEffect(() => window.nowadaysDesk?.onOpenShare(target => onNativeShare(target)), []);
+
   const dockHidden = page === 'conversation' && hideConversationDock;
   const setConversationDockHidden = (hidden: boolean) => {
     setHideConversationDock(hidden);
@@ -691,17 +707,7 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
       <ExtensionOverlays state={extensions} roles={roles ?? []} image={faceImage}/>
     </div>
     {shares.notice && shares.sender && <ShareSlip key={shares.notice.messageId} sender={shares.sender} notice={shares.notice} onDismiss={shares.dismiss}
-      onOpen={(notice, dismiss) => {
-        const open = () => {
-          setDeskBookmark(page === 'extensions' ? deskPosition.current : undefined);
-          setCurrentId(notice.roleId);
-          setConversationTarget(notice);
-          setConversationFromFeed(false);
-          dismiss();
-        };
-        if (page === 'conversation') open();
-        else navigate('conversation', open);
-      }}/>}
+      onOpen={openShare}/>}
     {!dockHidden && <UiThemeScope theme="xiacheng" className="studio-footer-scope"><footer className="studio-footer">
       <div className="studio-footer-info"><BackendConnection/>
         {page === 'role-config' ? <div ref={setConfigFooterLeft} id="config-footer-left" className="config-footer-left"/> : <span className="studio-runtime">{roles ? `${roles.length} 位角色` : error ? '资料暂时无法更新' : '正在读取角色…'}</span>}

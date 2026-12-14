@@ -90,3 +90,19 @@ test("关系页源码不再携带示例文案、掀纸按钮和职员图", () =>
   assert.match(source, /plate-switch/);
   assert.doesNotMatch(source, /page-tools[\s\S]{0,180}换一位/);
 });
+
+test('按经历日期倒序合并概况、经历和感受，日记不填补空白日，未知日期不互相串联', () => {
+  const event = { id: 'walk', title: '散步', summary: '雨后出门', subjective: '很开心', evidenceIds: [], date: '2026-12-03' };
+  const diary = { id: 'd', title: '夜记', date: event.date, paragraphs: [] };
+  const days = dossierModule.experienceDays({
+    events: [event, { ...event, id: 'undated', date: '' }],
+    summaries: [{...event, id: 'next', date:'2026-12-05'}, { ...event, id: 'same-day' }],
+    diaries: [diary, { ...diary, id: 'other', date: '2026-12-04' }, { ...diary, id: 'none', date: '' },
+      { ...diary, id: 'linked', eventIds: ['walk'] }]
+  });
+  assert.deepEqual(days.map(day => day.date), ['2026-12-05', '2026-12-03', '']);
+  assert.deepEqual(days[1].events, [event]);
+  assert.equal(days[1].summaries[0].id, 'same-day');
+  assert.deepEqual(days[1].diaries.map(d => d.id), ['d','linked']);
+  assert.deepEqual(days[2].diaries, []);
+});

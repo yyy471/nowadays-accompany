@@ -6,6 +6,7 @@ import { api } from '../api';
 import { errorText } from '../lib/error-text';
 import type { NowadaysStageCardSet, Outfit, RoleDetail, RoleListItem } from '../types';
 import { useConversationEntrance } from '../conversation/use-conversation-entrance';
+import { useStudyAmbience } from '../conversation/StudyAmbience';
 import { RoomPage } from '../conversation/RoomPage';
 import { appearanceAssetUrl } from '../types';
 import { Button, CancelButton, Checkbox, ControlButton, DropdownMenu, Field, Icon, IconButton, Modal, Select, SettingRow, Textarea, UiThemeScope, readMotionTime, readMotionValue, useMotionPolicy } from '../ui';
@@ -294,28 +295,22 @@ function DirectConversation({
   const [phoneTarget, setPhoneTarget] = useState<string | null>(null);
   const phoneRows = snapshot?.phoneMessages ?? [];
   const phoneReadKey = `nowadays-phone-read:${currentId}:${session.windowId ?? ''}`;
-  const phoneRead = useRef<{ key: string; sequence: number } | null>(null);
-  const [phoneBadge, setPhoneBadge] = useState({ key: '', count: 0 });
-  const phoneUnread = phoneBadge.key === phoneReadKey ? phoneBadge.count : 0;
-  useEffect(() => {
-    if (!snapshot || snapshot.loading || snapshot.roleId !== currentId || snapshot.windowId !== session.windowId || !session.windowId) return;
-    const assistantMessages = phoneRows.filter(row => row.role === 'assistant');
-    const newest = assistantMessages.at(-1)?.sequence ?? 0;
-    if (phoneRead.current?.key !== phoneReadKey) {
-      let saved: string | null = null;
-      try { saved = localStorage.getItem(phoneReadKey); } catch { /* 本地偏好不可用 */ }
-      phoneRead.current = { key: phoneReadKey, sequence: saved && /^\d+$/.test(saved) ? Number(saved) : newest };
-      if (newest && !saved) {
-        try { localStorage.setItem(phoneReadKey, String(newest)); } catch { /* 本地偏好不可用 */ }
-      }
-    }
-    if (phoneOpen && newest) {
-      phoneRead.current.sequence = newest;
-      try { localStorage.setItem(phoneReadKey, String(newest)); } catch { /* 本地偏好不可用 */ }
-    }
-    const count = phoneOpen ? 0 : assistantMessages.filter(row => (row.sequence ?? 0) > (phoneRead.current?.sequence ?? 0)).length;
-    setPhoneBadge(previous => previous.key === phoneReadKey && previous.count === count ? previous : { key: phoneReadKey, count });
-  }, [currentId, phoneOpen, phoneReadKey, phoneRows, session.windowId, snapshot]);
+  const [phoneRead, setPhoneRead] = useState({ key: '', sequence: 0 });
+  const readThrough = useMemo(() => {
+    if (phoneRead.key === phoneReadKey) return phoneRead.sequence;
+    try {
+      const saved = Number(localStorage.getItem(phoneReadKey));
+      if (Number.isSafeInteger(saved) && saved >= 0) return saved;
+    } catch { /* 存储不可用时使用会话内游标。 */ }
+    return 0;
+  }, [phoneReadKey, phoneRead]);
+  const phoneUnread = phoneRows.filter(row => row.role === 'assistant' && (row.sequence ?? 0) > readThrough).length;
+  const markPhoneRead = useCallback((sequence: number) => {
+    if (!phoneOpen || document.hidden || !session.windowId || snapshot?.roleId !== currentId ||
+        snapshot.windowId !== session.windowId || snapshot.loading || sequence <= readThrough) return;
+    setPhoneRead({ key: phoneReadKey, sequence });
+    try { localStorage.setItem(phoneReadKey, String(sequence)); } catch { /* 仍保留会话内游标。 */ }
+  }, [phoneOpen, phoneReadKey, readThrough, session.windowId, currentId, snapshot?.roleId, snapshot?.windowId, snapshot?.loading]);
   const readWindows = useRef(new Set<string>());
   const readRoles = useRef(new Set<string>());
   const readKey = JSON.stringify([currentId, session.windowId]);
@@ -365,8 +360,20 @@ function DirectConversation({
     void session.locateMessage(initialTarget.messageId).then(row => {
       if (!active) return;
       if (row === null) showToast('暂时找不到这条分享，请在对话中再试一次。');
-      else if (row.channel === 'phone') { setPhoneTarget(row.messageId); setPhoneOpen(true); void session.loadPhoneHistory(); }
-      else { setFollow(false); setHistoryLock(true); placeLocation(row.id); }
+      else {
+        setPerformanceOpen(false);
+        setDocumentRow(null);
+        setExpandedScene(null);
+        setPhoneOpen(row.channel === 'phone');
+        setPhoneTarget(row.channel === 'phone' ? row.messageId : null);
+        if (row.channel === 'phone') {
+          historyLocationRequest.current += 1;
+          session.cancelHistory();
+          setHistoryOpen(false);
+          setLocatingHistory(false);
+          void session.loadPhoneHistory();
+        } else placeLocation(row.id);
+      }
       targetRequest.current = false;
       onTargetHandled?.();
     });
@@ -1064,6 +1071,7 @@ function DirectConversation({
   const windowReady = !!snapshot && snapshot.roleId === currentId
     && (session.windowId === null || snapshot.windowId === session.windowId);
   const waitingMessages = snapshot?.loading && snapshot.messages.length === 0;
+  const ambience = useStudyAmbience(!!role && windowReady && !waitingMessages && !snapshot?.loadError && stageLive, voice.playingId !== null);
   useConversationEntrance(paneRef, firstVisit, windowReady && !waitingMessages && !snapshot?.loadError);
 
   const heading = <h1 className="sr-only">{role ? `与 ${roleName} 的对话` : '对话'}</h1>;
@@ -1166,6 +1174,8 @@ function DirectConversation({
             <span className="dialogue-connection" data-state={snapshot.loading ? 'loading' : snapshot.connection} role="status" aria-label={snapshot.loading ? '读取中' : connectionText} title={snapshot.loading ? '读取中' : connectionText}><span className="dialogue-connection-label">{snapshot.loading ? '读取中' : connectionText}</span></span>
             <IconButton ref={sceneStateButton} className="dialogue-pane-icon" variant={theater ? 'ghost' : 'default'} icon="notebook" label="场景与故事状态" onClick={() => setSceneStateOpen(true)} />
             <IconButton className="dialogue-pane-icon" variant={theater ? 'ghost' : 'default'} icon="tune" label="演出设置" onClick={() => { setSettingsError(''); setPerformanceOpen(true); }} />
+            {!snapshot.loading && !snapshot.loadError && (snapshot.connection === 'closed' || snapshot.connection === 'retrying') &&
+              <IconButton className="dialogue-pane-icon" variant={theater ? 'ghost' : 'default'} icon="refresh" label="重试实时连接" onClick={session.retry} />}
             <span className="dialogue-phone-trigger">
               <IconButton className="dialogue-pane-icon" variant={theater ? 'ghost' : 'default'} icon="phone" label={phoneUnread ? `手机（${phoneUnread} 条未读）` : '手机'}
                 onClick={event => { event.currentTarget.focus(); setPhoneOpen(true); void session.loadPhoneHistory(); }} aria-haspopup="dialog" aria-expanded={phoneOpen} />
@@ -1204,7 +1214,7 @@ function DirectConversation({
                   onLatest={onLatest} onSend={send} onLocateMessage={messageId => void locateMessage(messageId)} onStoryContinue={() => session.storyContinue()} onTyping={session.noteTyping} onLoadOlder={() => void session.loadOlder()} onAdvance={advance} onAdvanceAll={advanceAll}
                   waitReason={snapshot.waitReason}
                   roleStopped={roleActivity?.state === 'stopped'}
-                  resuming={resuming} onResumeRole={resumeRole} voiceUnavailable={voice.available === false}
+                  resuming={resuming} onResumeRole={resumeRole} voiceUnavailable={voice.unavailableReason}
                   onConfigureModel={onConfigureModel}
                   onRetryWaiting={() => { session.retryWaiting(); }}
                   onRetryFailedReply={() => { session.retryFailedReply(); }}
@@ -1245,7 +1255,8 @@ function DirectConversation({
       hasOlder={snapshot.phoneHasOlder === true} loadingOlder={snapshot.phoneLoadingOlder === true} errorText={snapshot.phoneError ?? undefined}
       targetMessageId={phoneTarget} onTargetHandled={() => setPhoneTarget(null)} onLocate={messageId => void locateMessage(messageId)}
       onTyping={session.noteTyping} onClose={() => { setPhoneTarget(null); setPhoneOpen(false); }} onOlder={() => void session.loadPhoneHistory()} onRetry={() => { session.retryFailedReply(); }}
-      onSend={(text, attachments, references) => session.send(text, undefined, null, attachments, references, 'phone')} />
+      onRead={markPhoneRead}
+      onSend={(text, attachments, references, receipt) => session.send(text, undefined, null, attachments, references, 'phone', undefined, receipt)} />
     <Modal open={expanded !== null} animate={false} title={<span className="sr-only">过场图</span>}
       className="dialogue-scene-expanded" backdropClassName={theater ? "dialogue-scene-overlay dialogue-theater-pure" : "dialogue-scene-overlay"}
       onClose={() => resizeScene(null)}>
@@ -1271,6 +1282,7 @@ function DirectConversation({
           onChange={event => { const next = event.target.value === 'avg'; setTheater(next); savePreference('avg', next); }}>
           <option value="split">书页对白</option><option value="avg">传统 AVG 剧场</option>
         </Select></SettingRow>
+        {ambience}
         <div className="dialogue-play-options" role="group" aria-label="显示与播放">
           <SettingRow className="dialogue-option" label="隐藏底部导航栏"><Checkbox checked={hideDock} onChange={event => onHideDockChange(event.target.checked)} /></SettingRow>
           <SettingRow className="dialogue-option" label="自动播放新台词"><Checkbox checked={voiceAuto} onChange={event => {

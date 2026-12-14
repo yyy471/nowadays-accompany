@@ -11,7 +11,16 @@ if (process.isMainFrame && location.href === "desk://bundle/index.html") {
     isPackaged: process.argv.includes("--nowadays-packaged=1"),
     setWindowTheme: (preset, color) => ipcRenderer.send("desk:window-theme", preset, color),
     boot: () => ipcRenderer.invoke("desk:boot"),
+    desktopInfo: () => ipcRenderer.invoke("desk:desktop-info"),
     openBackendLogs: () => ipcRenderer.invoke("desk:open-backend-logs"),
+    setShareNotifications: enabled => ipcRenderer.send("desk:share-enabled", enabled === true),
+    notifyShare: ({ source, roleId, windowId, messageId, channel, displayName }) =>
+      ipcRenderer.send("desk:share", { source, roleId, windowId, messageId, channel, displayName }),
+    onOpenShare: callback => {
+      const open = (_event, target) => callback(target);
+      ipcRenderer.on("desk:open-share", open);
+      return () => ipcRenderer.removeListener("desk:open-share", open);
+    },
     onIntent: callback => {
       listener = callback;
       const cancel = (_event, id) => callback({ id, action: "cancel" });

@@ -101,7 +101,6 @@ export interface RunExecutionInput {
 }
 
 export interface StreamEventsInput {
-  sharesOnly?: boolean;
   roleId: string;
   windowId: string;
   after: number | null;

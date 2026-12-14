@@ -46,6 +46,7 @@ export interface RelationDiary {
   date: string;
   title: string;
   paragraphs: string[];
+  eventIds?: readonly string[];
 }
 export interface RelationSummary {
   id: string;
@@ -53,6 +54,29 @@ export interface RelationSummary {
   title: string;
   summary: string;
 }
+interface ExperienceDay {
+  date: string;
+  events: RelationEvent[];
+  summaries: RelationSummary[];
+  diaries: RelationDiary[];
+}
+
+/** 只以已有经历、概况开页。日记同日只用于导航，具体关联另看 eventIds。 */
+export function experienceDays(packet: Pick<RelationPacket, 'events' | 'summaries' | 'diaries'>): ExperienceDay[] {
+  const days = new Map<string, ExperienceDay>();
+  function day(date: string) {
+    const key = /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : '';
+    if (!days.has(key)) days.set(key, { date: key, events: [], summaries: [], diaries: [] });
+    return days.get(key)!;
+  }
+  for (const event of packet.events) day(event.date).events.push(event);
+  for (const summary of packet.summaries) day(summary.date).summaries.push(summary);
+  for (const diary of packet.diaries) {
+    if (diary.date) days.get(diary.date)?.diaries.push(diary);
+  }
+  return [...days.values()].sort((a, b) => b.date.localeCompare(a.date));
+}
+
 export interface RelationUi {
   roleId: string;
   view: "home" | "experiences" | "diary" | "profile";
@@ -68,6 +92,7 @@ export type RelationAction =
   | { type: "failed"; roleId: string; error: string }
   | { type: "view"; view: RelationUi["view"] }
   | { type: "diary"; index: number }
+  | { type: "readDiary"; id: string }
   | { type: "event"; eventId: string }
   | { type: "evidence"; evidenceId: string };
 
@@ -136,6 +161,10 @@ export function reduceRelation(state: RelationUi, action: RelationAction): Relat
   }
   if (action.type === "view") {
     return { ...state, view: action.view, openEventId: null, evidenceId: null };
+  }
+  if (action.type === "readDiary") {
+    const diaryIndex = visiblePacket(state)?.diaries.findIndex(item => item.id === action.id) ?? -1;
+    return diaryIndex < 0 ? state : { ...state, diaryIndex };
   }
   if (action.type === "diary") {
     return { ...state, diaryIndex: action.index };

@@ -7,7 +7,7 @@ import { diaryParagraphs, diaryTitle, formatExperienceDate, stateLines, stateSen
 interface SearchItem { type: string; id: string; title: string; snippet: string }
 interface EventDetail { title: string; summary: string; subjectiveExperience?: string; experienceDate: string; sources?: Array<{ evidenceId: string; consultedRoleId?: string }> }
 interface DiaryRecord { diaryId: string; experienceDate: string }
-interface DiaryDetail { content: string; experienceDate: string }
+interface DiaryDetail { eventIds?: string[]; content: string; experienceDate: string }
 interface SummaryDetail { topic?: string; summary: string; experienceDate: string }
 
 async function search(roleId: string, type: 'event' | 'diary' | 'daily_summary', limit: number, signal: AbortSignal): Promise<SearchItem[]> {
@@ -148,7 +148,7 @@ export async function loadRelationPacket(
               const detail = await api<DiaryDetail>(`/v1/roles/${encodeURIComponent(roleId)}/diaries/${encodeURIComponent(record.diaryId)}`, { signal });
               if (signal.aborted) return;
               const date = formatExperienceDate(detail.experienceDate || record.experienceDate);
-              slots[index] = { id: record.diaryId, date, title: diaryTitle(detail.content, date), paragraphs: diaryParagraphs(detail.content) };
+              slots[index] = { id: record.diaryId, date, eventIds: detail.eventIds ?? [], title: diaryTitle(detail.content, date), paragraphs: diaryParagraphs(detail.content) };
             } catch {
               if (signal.aborted) return;
               failed += 1;

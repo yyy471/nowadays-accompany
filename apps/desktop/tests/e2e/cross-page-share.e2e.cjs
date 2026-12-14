@@ -42,19 +42,8 @@ function route(path, req, res) {
   }
   if (path === '/v1/extension-events') {
     stream();
-    const share = (id, summary) => res.write(`id: ${JSON.stringify({a: id})}\nevent: coplay-share\ndata: ${JSON.stringify({
-      source: 'autonomy_share', roleId: 'a', windowId: 'a-main', messageId: 'coplay-' + id, summary,
-    })}\n\n`);
-    if (!req.headers['last-event-id']) {
-      share(1, '角色列表之前的共玩');
-      res.end();
-    } else {
-      assert.equal(req.headers['last-event-id'], '{"a":1}');
-      share(2, '断流期间的共玩');
-      share(2, '断流期间的共玩');
-      res.write('event: notice\ndata: ' + JSON.stringify({extId:'labels',version:'1',message:'工具已打开'}) + '\n\n');
-      rolesReady.resolve();
-    }
+    res.write('event: snapshot\ndata: []\n\n');
+    res.write('event: notice\ndata: ' + JSON.stringify({extId:'labels',version:'1',message:'工具已打开'}) + '\n\n');
     return true;
   }
   if (path === '/v1/roles/b/appearance/assets/home') {
@@ -62,8 +51,22 @@ function route(path, req, res) {
     res.end(fs.readFileSync(xiachengPortraitFixture));
     return true;
   }
-  if (path === '/v1/roles/b/share-events') {
+  if (path === '/v1/share-events') {
     stream();
+    const share = (id, summary) => res.write(`id: ${JSON.stringify({a: id})}\nevent: share\ndata: ${JSON.stringify({
+      source: 'autonomy_share', roleId: 'a', windowId: 'a-main', messageId: 'coplay-' + id, summary, channel: 'scene',
+    })}\n\n`);
+    if (!req.headers['last-event-id']) {
+      share(1, '角色列表之前的共玩');
+      res.end();
+      return true;
+    }
+    if (!reconnects.length) {
+      assert.equal(req.headers['last-event-id'], '{"a":1}');
+      share(2, '断流期间的共玩');
+      share(2, '断流期间的共玩');
+      rolesReady.resolve();
+    }
     notices.add(res);
     reconnects.push(req.headers['last-event-id']);
     res.on('close', () => notices.delete(res));
@@ -78,10 +81,17 @@ function route(path, req, res) {
     res.on('close', () => { if (chats.get(roleId) === res) chats.delete(roleId); });
     return true;
   }
+  if (path.endsWith('/messages/native-scene') || path.endsWith('/messages/native-sms')) {
+    const messageId = path.split('/').at(-1);
+    return json({ message: { messageId, windowId, sender:'assistant', status:'completed', sourcePlatform:'nowadays',
+      sequence: shares.indexOf(messageId) + 1, channel: messageId === 'native-sms' ? 'phone' : 'scene',
+      content: messageId === 'native-sms' ? '第二封私人内容' : '窗边见', createdAt: date, updatedAt: date }, segments:[] });
+  }
   if (path.endsWith('/messages')) {
     const ids = roleId === 'b' ? shares : ['ongoing'];
     return json({items: ids.map((messageId, i) => ({messageId, windowId, sender: 'assistant', sequence: i + 1,
-      content: messageId, status: roleId === 'b' ? 'completed' : 'generating', sourcePlatform: 'nowadays', createdAt: date, updatedAt: date})),
+      ...(messageId === 'private-sms' ? { channel: 'phone' } : {}),
+      content: messageId === 'private-sms' ? '短信内的私人内容' : messageId, status: roleId === 'b' ? 'completed' : 'generating', sourcePlatform: 'nowadays', createdAt: date, updatedAt: date})),
       segments: [], sceneImages: [], nextAfter: null, nextBefore: null, cursor: 0,
       activeReply: roleId === 'a' ? {executionId: 'running', messageId: 'ongoing'} : null});
   }
@@ -90,8 +100,8 @@ function route(path, req, res) {
 
 function publish(id, source = 'autonomy_share', summary = id) {
   if (source === 'autonomy_share' && !shares.includes(id)) shares.push(id);
-  const payload = {source, roleId: 'b', windowId: 'b-main', messageId: id, summary, homeAssetId: 'home'};
-  for (const res of notices) res.write(`id: ${shares.length}\nevent: share\ndata: ${JSON.stringify(payload)}\n\n`);
+  const payload = { channel: id === 'private-sms' || id === 'native-sms' ? 'phone' : 'scene', source, roleId: 'b', windowId: 'b-main', messageId: id, summary, homeAssetId: 'home'};
+  for (const res of notices) res.write(`id: ${JSON.stringify({a: 2, b: shares.length})}\nevent: share\ndata: ${JSON.stringify(payload)}\n\n`);
 }
 
 check(async ({cmd, ev, until, errors}) => {
@@ -293,5 +303,27 @@ check(async ({cmd, ev, until, errors}) => {
   publish('主页分享');
   publish('重连后的新分享');
   await waitCard('重连后的新分享');
+  await click(element('[aria-label="关闭分享提示"]'));
+  publish('private-sms', 'autonomy_share', '短信内的私人内容');
+  await waitCard('收到新短信');
+  assert.equal(await ev("document.body.innerText.includes('短信内的私人内容')"), false);
+  await click(element(open));
+  await until(() => ev("document.activeElement?.id === 'phone-message-private-sms' && document.activeElement.textContent.includes('短信内的私人内容')"), '纸笺直达角色手机指定消息');
+  assert.equal(await ev("document.querySelector('.dialogue-chat').textContent.includes('短信内的私人内容')"), false);
+  // 测试主进程在两次启用时分别隐藏、最小化原生窗口。只由通知点击恢复并定位。
+  await cmd('Emulation.setFocusEmulationEnabled', { enabled: false });
+  const background = async () => {
+    await ev("window.nowadaysDesk.setShareNotifications(true)");
+    await until(() => ev("document.hidden"), '原生窗口不可见');
+  };
+  await observeLocation('native-scene');
+  await background();
+  publish('native-scene');
+  await until(() => ev("!document.hidden"), '通知点击恢复隐藏窗口');
+  await locate('native-scene');
+  assert.equal(await has('.dialogue-phone-log'), false);
+  await background();
+  publish('native-sms', 'autonomy_share', '第二封私人内容');
+  await until(() => ev("!document.hidden && document.activeElement?.id==='phone-message-native-sms'"), '还原最小化窗口并聚焦原短信');
   assert.deepEqual(errors, []);
-}, route);
+}, route, path.join(__dirname, '../helpers/share-window.cjs'));

@@ -308,7 +308,7 @@ test("共玩只投单个点名角色，普通动作、错误槽位和无摘要�
     await sleep(240);
     assert.deepEqual([wakes(id).length, wakes(f.roleId).length, model.requests.length], [0,0,0]);
     let count = 5;
-    const eventUrl = `http://127.0.0.1:${port}/v1/extension-events`;
+    const eventUrl = `http://127.0.0.1:${port}/v1/share-events`;
     async function readUntil(event: string, lastEventId?: string) {
       const response = await fetch(eventUrl, { headers: lastEventId ? { "Last-Event-ID": lastEventId } : {},
         signal: AbortSignal.timeout(5000) });
@@ -323,7 +323,7 @@ test("共玩只投单个点名角色，普通动作、错误槽位和无摘要�
       } finally { await reader.cancel(); }
       return body;
     }
-    const initial = await readUntil("snapshot");
+    const initial = await readUntil("ready");
     const cursor = /^id: (.+)$/m.exec(initial)![1]!;
     for (const [target, win, text] of [[id, seat.defaultWindowId, "看到了最后的骰点。"], [f.roleId, f.windowId, "这次轮到我了。"]] as const) {
       for (let i = 0; i < 3; i++) assert.equal(await post("roll", hostButton(target)), ++count);
@@ -333,13 +333,16 @@ test("共玩只投单个点名角色，普通动作、错误槽位和无摘要�
       assert.equal(services.messages.list(target, win, null, 10).items.at(-1)?.content, text);
     }
     assert.deepEqual([wakes(id).length, wakes(f.roleId).length], [1,1]);
-    const resumed = await readUntil("coplay-share", cursor);
-    const shares = [...resumed.matchAll(/id: (.+)\nevent: coplay-share\ndata: (.+)\n/g)];
-    assert.equal(shares.length, 1);
-    const notice = JSON.parse(shares[0]![2]!);
+    const resumed = await readUntil("share", cursor);
+    const shares = [...resumed.matchAll(/id: (.+)\nevent: share\ndata: (.+)\n/g)];
+    assert.equal(shares.length, 2);
+    const seatNotice = shares.find(frame => JSON.parse(frame[2]!).roleId === id)!;
+    assert.equal(JSON.parse(seatNotice[2]!).messageId, services.messages.list(id, seat.defaultWindowId, null, 10).items[0]!.messageId);
+    const ordinary = shares.find(frame => JSON.parse(frame[2]!).roleId === f.roleId)!;
+    const notice = JSON.parse(ordinary[2]!);
     assert.equal(notice.roleId, f.roleId);
     assert.equal(notice.messageId, services.messages.list(f.roleId, f.windowId, null, 10).items[0]!.messageId);
-    assert.ok(JSON.parse(shares[0]![1]!)[f.roleId] > JSON.parse(cursor)[f.roleId]);
+    assert.ok(JSON.parse(ordinary[1]!)[f.roleId] > JSON.parse(cursor)[f.roleId]);
     // 领取时还剩一点，模型判断后已耗尽。共玩任务在此结束，次日不再领取预算续行。
     const used = services.autonomy.getBudget(f.roleId).usedPoints;
     services.autonomy.setBudget(f.roleId, { dailyLimit:used + 1, unlimited:false });

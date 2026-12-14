@@ -222,6 +222,10 @@ test("主动联系遵循相处状态，旧账本与明确分开走短信，面�
         windowId: fixture.windowId, state: { ...current.state, contactPresence }, expectedVersion: current.version, now: new Date().toISOString(),
       });
     });
+    const delivered: unknown[] = [];
+    const unsubscribe = fixture.app.services.autonomy.subscribeShares(item => {
+      delivered.push(item);
+    });
     const unknown = share("（她从窗边退开）我晚些就到。");
     assert.equal(unknown.message.channel, "phone");
     assert.equal(unknown.message.content, "我晚些就到。");
@@ -236,6 +240,18 @@ test("主动联系遵循相处状态，旧账本与明确分开走短信，面�
     const faceToFace = share("“你好。”");
     assert.equal(faceToFace.message.channel, "scene");
     assert.ok(faceToFace.segments.length);
+    unsubscribe();
+    // 旧事件即使残留原文、缺失渠道，仍须以实际消息为准，实时与重放均不能泄漏正文。
+    withStorage(fixture, ({ business }) => business.db.prepare(`UPDATE execution_stream_events
+      SET payload_json = json_set(json_remove(payload_json, '$.phoneMessage', '$.channel'), '$.summary', '我晚些就到。')
+      WHERE event_type='message_completed' AND json_extract(payload_json, '$.replyMessageId')=?`).run(unknown.message.messageId));
+    const replay = fixture.app.services.autonomy.shareHistory(fixture.roleId, fixture.windowId, 0);
+    assert.deepEqual(delivered, replay.shares.map(item => ({ ...item, roleId: fixture.roleId, windowId: fixture.windowId })));
+    assert.deepEqual(replay.shares.map(({ channel, summary }) => [channel, summary]),
+      [["phone", "收到新短信"], ["phone", "收到新短信"], ["scene", "“你好。”"]]);
+    assert.equal(replay.shares[0]?.messageId, unknown.message.messageId);
+    assert.doesNotMatch(JSON.stringify(replay.shares.slice(0, 2)), /我晚些|东门|你好|phoneMessage/);
+    assert.equal(replay.shares[2]?.messageId, faceToFace.message.messageId);
   } finally {
     await fixture.close();
   }

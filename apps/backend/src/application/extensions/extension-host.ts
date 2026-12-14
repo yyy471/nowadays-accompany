@@ -5,8 +5,7 @@ import { DEFAULT_KV_LIMITS, ExtensionFiles, assertValidKvKey, createKvStore, ext
 import { ExtensionProcess, type PlatformEvent, type ServiceCall } from "./extension-process.js";
 
 export type Notice = { extId: string; message: string; data?: unknown };
-type UiEvent = "snapshot" | "notice" | "coplay-share";
-export type CoplayShare = { roleId: string; windowId: string; messageId: string; summary: string; streamEventId: number };
+type UiEvent = "snapshot" | "notice";
 type ExtensionCaller = { adminSeat: boolean; roleId: string };
 function canUseTool(spec: ToolSpec, caller: ExtensionCaller) {
   return caller.adminSeat || spec.scope === "all_roles" ||
@@ -238,9 +237,6 @@ export class ExtensionHost {
     listener("snapshot", this.uiSnapshot());
     this.uiListeners.add(listener);
     return () => this.uiListeners.delete(listener);
-  }
-  publishCoplayShare(notice: CoplayShare) {
-    this.publishUi("coplay-share", { source: "autonomy_share", ...notice });
   }
   private publishUi(event: UiEvent = "snapshot", payload?: unknown) {
     if (!this.uiListeners.size) return;

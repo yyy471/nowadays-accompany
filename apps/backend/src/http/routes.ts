@@ -36,7 +36,7 @@ import type {
 import { systemDialoguePresetSummary } from "../domain/dialogue-preset.js";
 import { readJsonBody, readMultipartForm, readOptionalJsonBody } from "./body.js";
 import { HttpError, type JsonResponse } from "./errors.js";
-import type { Router } from "./router.js";
+import type { Router, RouteHandler } from "./router.js";
 import type { ResolveRoleName } from "../storage/conversation/feed-actions.js";
 import { memoryEmbeddingSettingsUpdateSchema, memoryEmbeddingTestSchema } from "../application/memory/memory-embedding-settings.js";
 import { networkProxySettingsUpdateSchema } from "../application/settings/network-proxy-settings.js";
@@ -53,7 +53,8 @@ import { registerRoleActivityRoutes } from "./role-activity-routes.js";
 import { registerRoleTransferWorkspaceRoutes } from "./role-transfer-workspace-routes.js";
 import { registerExtensionImportRoutes } from "./extension-import-routes.js";
 import { uiActionPayloadBytes, uiActionSchema } from "../application/extensions/extension-files.js";
-import { extensionSummary, type CoplayShare } from "../application/extensions/extension-host.js";
+import type { CommittedShare } from "../application/conversation/autonomy-service.js";
+import { extensionSummary } from "../application/extensions/extension-host.js";
 import { z } from "zod";
 import { officialGuide } from "../skills/official-skill.js";
 import { roleModuleMaterialKey } from "../domain/role-module-format.js";
@@ -222,35 +223,12 @@ export function registerApiRoutes(
     const body = parseBody(z.strictObject({ destination: z.string().trim().min(1) }), await readJsonBody(request));
     return { status: 200, body: services.roleTransfer.exportSystemSkill(body.destination) };
   });
-  router.add("GET", "/v1/extension-events", ({ request, response }) => {
-    const header = request.headers["last-event-id"];
-    let after: Record<string, number> | undefined;
-    if (typeof header === "string") {
-      try { after = z.record(z.string(), z.int().nonnegative()).parse(JSON.parse(header)); }
-      catch { throw new SseCursorInvalidError(header); }
-    }
-    // 各角色独立分库，重连时分别续读。首次连接从各默认窗口的当前游标开始。
-    const cursors: Record<string, number> = {};
-    const replay: CoplayShare[] = [];
-    for (const role of services.roles.listRoles()) {
-      if (role.isBuiltin || !role.defaultWindowId) continue;
-      const { roleId, defaultWindowId: windowId } = role;
-      const history = services.autonomy.coplayShareHistory(roleId, windowId, after ? after[roleId] ?? 0 : null);
-      cursors[roleId] = history.cursor;
-      replay.push(...history.shares.map(share => ({ ...share, roleId, windowId })));
-    }
+  router.add("GET", "/v1/extension-events", ({ response }) => {
     response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
     const sse = startSse(response);
-    const writeShare = (share: CoplayShare) => {
-      cursors[share.roleId] = share.streamEventId;
-      sse.write(`id: ${JSON.stringify(cursors)}\nevent: coplay-share\ndata: ${JSON.stringify({ ...share, source: "autonomy_share" })}\n\n`);
-    };
-    sse.write(`id: ${JSON.stringify(cursors)}\n`);
     sse.disposeWith(services.extensions.subscribeUi((event, data) => {
-      if (event === "coplay-share") writeShare(data as CoplayShare);
-      else sse.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      sse.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     }));
-    for (const share of replay) writeShare(share);
     return undefined;
   });
   router.add("GET", "/v1/extensions/:extId/ui/*asset", ({ params, url, response }) => {
@@ -986,13 +964,44 @@ export function registerApiRoutes(
     },
   );
 
-  router.add("GET", "/v1/roles/:roleId/share-events", async ({ request, response, params, url }) => {
-    const seat = services.roles.getRole(params.roleId ?? "");
-    if (!seat.isBuiltin) throw new HttpError(404, "ADMIN_SEAT_REQUIRED", "分享通知仅来自主角色席位");
-    await services.conversation.streamEvents({roleId: seat.roleId, windowId: seat.defaultWindowId,
-      after: parseSseCursor(request, url), clientId: null, sharesOnly: true, request, response});
+  // 主角色旧入口沿用数字游标。桌面只订阅一条全角色流，重连时按角色分库补读。
+  const shareEvents: RouteHandler = ({ request, response, params, url }) => {
+    const seat = params.roleId ? services.roles.getRole(params.roleId) : null;
+    if (seat && !seat.isBuiltin) throw new HttpError(404, "ADMIN_SEAT_REQUIRED", "此入口仅供主角色席位使用");
+    const raw = request.headers["last-event-id"] ?? url.searchParams.get("after");
+    let after: Record<string, number> = {};
+    if (seat) {
+      const cursor = parseSseCursor(request, url);
+      if (cursor !== null) after[seat.roleId] = cursor;
+    } else if (typeof raw === "string") {
+      try { after = z.record(z.string(), z.int().nonnegative()).parse(JSON.parse(raw)); }
+      catch { throw new SseCursorInvalidError(raw); }
+    }
+    const cursors: Record<string, number> = {};
+    const replay: CommittedShare[] = [];
+    for (const role of seat ? [seat] : services.roles.listRoles()) {
+      const { roleId, defaultWindowId: windowId } = role;
+      if (!windowId) continue;
+      const history = services.autonomy.shareHistory(roleId, windowId, after[roleId] ?? null);
+      cursors[roleId] = history.cursor;
+      for (const item of history.shares) replay.push({ ...item, roleId, windowId });
+    }
+    response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
+    const sse = startSse(response);
+    const id = () => seat ? String(cursors[seat.roleId]) : JSON.stringify(cursors);
+    const send = (share: CommittedShare) => {
+      if (seat && share.roleId !== seat.roleId) return;
+      if (share.streamEventId <= (cursors[share.roleId] ?? 0)) return;
+      cursors[share.roleId] = share.streamEventId;
+      sse.write(`id: ${id()}\nevent: share\ndata: ${JSON.stringify({ source: "autonomy_share", ...share })}\n\n`);
+    };
+    sse.write(`id: ${id()}\nevent: ready\ndata: {}\n\n`);
+    for (const share of replay) send(share);
+    sse.disposeWith(services.autonomy.subscribeShares(send));
     return undefined;
-  });
+  };
+  router.add("GET", "/v1/share-events", shareEvents);
+  router.add("GET", "/v1/roles/:roleId/share-events", shareEvents);
 
   router.add(
     "GET",

@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { createTypingState } from './typing-state';
+import { openEventStream } from './event-stream';
 import { api, apiBinary } from '../api';
 import { appearanceAssetUrl, type RoleListItem } from '../types';
 import { BustPicture, useFrameSize, portraitMetrics } from '../components/BustPortrait';
@@ -7,7 +9,14 @@ import { useRoleFaces } from '../components/use-role-faces';
 import { TheaterLine, TheaterReply } from './TheaterLine';
 import { decodeStageFrame } from './stage-frame';
 import { useSpriteMotion } from './sprite-motion';
-import background from '../assets/themes/study/dialogue-day.webp';
+import { AsyncBoundary, Disclosure, DropdownMenu, Select } from '../ui';
+import { useStudyAmbience } from './StudyAmbience';
+import { useThemePreset } from '../ui/presets';
+import { sendOnEnter } from './composer-keys';
+import type { Resource } from '../components/config/settings-shared';
+import { SavedModelField } from '../components/model/SavedModelField';
+import nightBackground from '../assets/themes/study/dialogue-night.webp';
+import dayBackground from '../assets/themes/study/dialogue-day.webp';
 import indoor from '../assets/scene-backgrounds/indoor.webp';
 import street from '../assets/scene-backgrounds/street.webp';
 import outdoor from '../assets/scene-backgrounds/outdoor.webp';
@@ -45,35 +54,90 @@ function RoomMembers({ roles, checked, onChange }: {
   })}</div>;
 }
 
+function useRoomBackground() {
+  return useThemePreset().preset === 'nightwave' ? nightBackground : dayBackground;
+}
+
+function RenameRoom({ room, close, onSaved }: { room: Index; close: () => void; onSaved: (room: Snapshot) => void }) {
+  const [name, setName] = useState(room.name);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  return <Modal open title="重命名房间" onClose={() => { if (!busy) close(); }}>
+    <form className="room-options room-modal-content" onSubmit={event => {
+      event.preventDefault();
+      if (busy || !name.trim()) return;
+      setBusy(true);
+      void api<Snapshot>(roomsPath + '/' + encodeURIComponent(room.roomId) + '/rename', { method: 'POST', body: { name: name.trim() } })
+        .then(saved => { onSaved(saved); close(); })
+        .catch(reason => { setError(errorText(reason)); setBusy(false); });
+    }}>
+      <Field label="新房间名称"><Input autoFocus value={name} disabled={busy} maxLength={100} onChange={event => setName(event.target.value)}/></Field>
+      {error && <p role="alert">{error}</p>}
+      <Button type="submit" variant="primary" busy={busy} disabled={!name.trim() || name.trim() === room.name}>保存名称</Button>
+    </form>
+  </Modal>;
+}
+
 export function RoomPage({roles,onBack}:{roles:RoleListItem[];onBack:()=>void}){
+  const background = useRoomBackground();
   const [list,setList]=useState<Index[]>([]), [selected,setSelected]=useState('');
+  const [renaming, setRenaming] = useState<Index | null>(null);
+  const [listError, setListError] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [retry, setRetry] = useState(0);
+  const [advanced, setAdvanced] = useState(false);
+  const [models, setModels] = useState<Resource[]>([]);
+  const [modelError, setModelError] = useState('');
+  const [service, setService] = useState('');
+  const [model, setModel] = useState('');
+  useEffect(() => {
+    if (!advanced || selected) return;
+    const request = new AbortController();
+    setModelError('');
+    void api<{ items: Resource[] }>('/v1/resources', { signal: request.signal })
+      .then(result => { if (!request.signal.aborted) setModels(result.items.filter(item => item.kind === 'model' && item.enabled)); })
+      .catch(reason => { if (!request.signal.aborted) setModelError(errorText(reason)); });
+    return () => request.abort();
+  }, [advanced, selected]);
   const [name,setName]=useState(''), [members,setMembers]=useState<string[]>([]);
   const [error,setError]=useState(''),[creating,setCreating]=useState(false);
-  useEffect(()=>{
-    if(selected)return;
-    const c=new AbortController();
-    void api<{items:Index[]}>(roomsPath,{signal:c.signal}).then(r=>setList(r.items)).catch(e=>{if(!c.signal.aborted)setError(errorText(e));});
-    return ()=>c.abort();
-  },[selected]);
+  useEffect(() => {
+    if (selected) return;
+    const c = new AbortController();
+    setListError('');
+    setLoading(true);
+    void api<{items: Index[]}>(roomsPath, { signal: c.signal })
+      .then(result => { if (!c.signal.aborted) setList(result.items); })
+      .catch(reason => { if (!c.signal.aborted) setListError(errorText(reason)); })
+      .finally(() => { if (!c.signal.aborted) setLoading(false); });
+    return () => c.abort();
+  }, [selected, retry]);
   async function create(){
-    if(creating)return; setCreating(true);setError('');
+    if(creating || (service && !model.trim()))return; setCreating(true);setError('');
     try {
-      const room=await api<Snapshot>(roomsPath,{method:'POST',body:{name,roleIds:members}});
-      setSelected(room.roomId);setName('');setMembers([]);
+      const room=await api<Snapshot>(roomsPath,{method:'POST',body:{name,roleIds:members,
+        ...(service ? { directorModelBinding: { resourceId: service, modelName: model.trim() } } : {})}});
+      setSelected(room.roomId);setName('');setMembers([]);setAdvanced(false);setService('');setModel('');
     } catch(e){setError(errorText(e));}finally{setCreating(false);}
   }
   return <UiThemeScope theme="xiacheng" className="dialogue-host">
-    {selected?<RoomSession key={selected} id={selected} roles={roles} onBack={()=>setSelected('')}/>:<section className="room-library">
+    {selected?<RoomSession key={selected} id={selected} roles={roles} onBack={()=>{setLoading(true);setList([]);setSelected('');}}/>:<section className="room-library">
       <header><Button icon="chev-left" size="sm" variant="ghost" onClick={onBack}>返回单人对话</Button></header>
       <ListDetailLayout className="room-directory" listTitle="群聊房间"
         list={open => <div className="room-list">
           <div className="room-create-link"><Button icon="plus" onClick={event => open(event.currentTarget)}>新建房间</Button></div>
-          {list.length ? list.map(room => <Button key={room.roomId} variant="entry" icon="messages"
-            onClick={() => setSelected(room.roomId)}><span className="room-name">{room.name}</span></Button>)
-            : <div className="room-list-empty">
-                <img src={background} alt=""/>
-                <p>还没有房间。选几位角色，一起聊聊吧。</p>
-              </div>}
+          <AsyncBoundary hasData={!!list.length} loading={loading} loadingText="正在读取群聊房间…" error={listError}
+            onRetry={() => setRetry(value => value + 1)}
+            empty={<div className="room-list-empty">
+              <img src={background} alt=""/>
+              <p>还没有房间。选几位角色，一起聊聊吧。</p>
+            </div>}>
+            {list.map(room => <div className="room-list-row" key={room.roomId}>
+              <Button variant="entry" icon="messages" onClick={() => setSelected(room.roomId)}><span className="room-name">{room.name}</span></Button>
+              <DropdownMenu label="操作" triggerAriaLabel={room.name + '的房间操作'}
+                items={[{ id: 'rename', label: '重命名', onSelect: () => setRenaming(room) }]}/>
+            </div>)}
+          </AsyncBoundary>
         </div>}
         detail={{
           key: 'new-room', title: '新建房间',
@@ -84,17 +148,34 @@ export function RoomPage({roles,onBack}:{roles:RoleListItem[];onBack:()=>void}){
               <RoomMembers roles={roles} checked={id => members.includes(id)}
                 onChange={(id, selected) => setMembers(ids => selected ? [...ids, id] : ids.filter(item => item !== id))}/>
             </fieldset>
+            <Disclosure title="高级选项" description={service ? '导演模型 · ' + (model || '待填写') : '自动选择导演模型'} open={advanced} onOpenChange={setAdvanced}>
+              {modelError && <p role="alert">{modelError}</p>}
+              <Field label="导演模型服务"><Select value={service} disabled={creating} onChange={event => {
+                const id = event.target.value;
+                const name = models.find(item => item.resourceId === id)?.config.modelName;
+                setService(id);
+                setModel(typeof name === 'string' ? name : '');
+              }}>
+                <option value="">自动选择</option>
+                {models.map(item => <option value={item.resourceId} key={item.resourceId}>{item.name}</option>)}
+              </Select></Field>
+              {service && <SavedModelField label="导演模型" resourceId={service} value={model} onChange={setModel} maxLength={160} disabled={creating}/>}
+            </Disclosure>
             {error && <p role="alert">{error}</p>}
           </form>,
           footer: <><span className="room-count" role="status">已选 {members.length} 位</span>
             <Button form="room-create" type="submit" icon="plus" variant="primary" busy={creating}
-              disabled={!name.trim() || !members.length}>创建房间</Button></>
+              disabled={!name.trim() || !members.length || (!!service && !model.trim())}>创建房间</Button></>
         }}/>
+      {renaming && <RenameRoom room={renaming} close={() => setRenaming(null)} onSaved={saved =>
+        setList(items => items.map(item => item.roomId === saved.roomId ? { ...item, name: saved.name } : item))}/>}
     </section>}
   </UiThemeScope>;
 }
 
 function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleListItem[]}){
+  const background = useRoomBackground();
+  const [renaming, setRenaming] = useState(false);
   const motion=useMotionPolicy();
   const [membersOpen,setMembersOpen]=useState(false);
   const [panel,setPanel]=useState<'settings'|'turn'|null>(null);
@@ -104,7 +185,38 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
   const [room,setRoom]=useState<Snapshot|null>(null),[error,setError]=useState('');
   const [avg,setAvg]=useState(()=>pref('avg')),[history,setHistory]=useState(false);
   const [draft,setDraft]=useState(''),[sending,setSending]=useState(false),[voice,setVoice]=useState(()=>pref('voice'));
-  const client=useRef(crypto.randomUUID()),submission=useRef<{text:string;key:string}|null>(null);
+  const typing = useRef<ReturnType<typeof createTypingState> | null>(null);
+  const composing = useRef<number | null>(null);
+  const [speaking, setSpeaking] = useState(false);
+  const ambience = useStudyAmbience(!!room && !history, speaking);
+  const [hidden, setHidden] = useState(() => document.hidden);
+  function endComposition() {
+    if (composing.current !== null) window.clearInterval(composing.current);
+    composing.current = null;
+  }
+  function stopTyping() {
+    endComposition();
+    typing.current?.stop();
+  }
+  useEffect(() => {
+    const clientId = crypto.randomUUID();
+    const update = (active: boolean) => api(path + '/input-state', { method: 'POST', body: { clientId, active } });
+    const state = createTypingState({ update, clear: () => update(false) });
+    typing.current = state;
+    function visibility() {
+      setHidden(document.hidden);
+      if (document.hidden) stopTyping();
+    }
+    document.addEventListener('visibilitychange', visibility);
+    visibility();
+    return () => {
+      document.removeEventListener('visibilitychange', visibility);
+      endComposition();
+      typing.current = null;
+      void state.close();
+    };
+  }, [path]);
+  const submission=useRef<{text:string;key:string}|null>(null);
   const [imageMenu,setImageMenu]=useState(false),[expanded,setExpanded]=useState(false),[drawing,setDrawing]=useState(false);
   const [sceneOptions,setSceneOptions]=useState<{layers:('background'|'full_scene')[];reason?:string}|null>(null);
   const autoScene=useRef(''),autoSceneEnabled=pref('scene');
@@ -151,7 +263,7 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
   if(sceneUrl)sources.push(sceneUrl);
   const visibleScene=sceneUrl&&readyImages.has(sceneUrl)?sceneUrl:null;
   const fullScene=!!visibleScene&&display?.scene?.layer==='full_scene';
-  const paused=panel!==null||history||membersOpen||imageMenu||expanded||drawing;
+  const paused=hidden||renaming||panel!==null||history||membersOpen||imageMenu||expanded||drawing;
   useEffect(()=>{
     if(!autoSceneEnabled||!live||!display||display.kind!=='role'||display.scene||autoScene.current===key)return;
     autoScene.current=key;let active=true;setDrawing(true);
@@ -185,7 +297,6 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
   },[expanded]);
   useEffect(()=>{
     let live=true;
-    const stream=new EventSource(path+'/events');
     function accept(snapshot:Snapshot){
       if (!live) return;
       if (restored.current === null) {
@@ -195,8 +306,19 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
       }
       setRoom(r=>!r||snapshot.version>=r.version?snapshot:r);
     }
-    stream.addEventListener('snapshot',e=>{accept(JSON.parse((e as MessageEvent).data));setError('');});
-    stream.onerror=()=>{if(live)setError('正在重新连接房间…');};
+    const stream = openEventStream({
+      path: () => path + '/events',
+      events: {
+        snapshot(data) {
+          const next = data as Snapshot;
+          if (next?.roomId !== id || !Number.isSafeInteger(next.version) || !Array.isArray(next.seats) ||
+              !Array.isArray(next.turns) || !next.turns.every(turn => Array.isArray(turn?.segments))) return;
+          accept(next);
+          setError('');
+        }
+      },
+      connection: state => { if (state !== 'open') setError('正在重新连接房间…'); }
+    });
     void api<Snapshot>(path).then(accept).catch(e=>{if(live)setError(errorText(e));});
     return ()=>{live=false;stream.close();};
   },[path]);
@@ -216,11 +338,11 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
   },[visualKey]);
   useEffect(()=>{
     if(paused||!live||!segment||frameKey!==visualKey||chars>=charsTotal)return;
-    const timer=setTimeout(()=>setRead({key,index,chars:motion.reduced?charsTotal:Math.min(chars+2,charsTotal)}),28);
+    const timer=setTimeout(()=>{if(!document.hidden)setRead({key,index,chars:motion.reduced?charsTotal:Math.min(chars+2,charsTotal)});},28);
     return ()=>clearTimeout(timer);
   },[paused,live,segment?.segmentId,frameKey,visualKey,index,chars,charsTotal,motion.reduced]);
   useEffect(()=>{
-    if(!live||paused||frameKey!==visualKey||!display||!segment||index!==display.segments.length-1||chars<charsTotal||ack.current===key)return;
+    if(document.hidden||!live||paused||frameKey!==visualKey||!display||!segment||index!==display.segments.length-1||chars<charsTotal||ack.current===key)return;
     ack.current=key;
     let active=true;
     void api(path+'/presented',{method:'POST',body:{turnId:display.turnId,revision:display.revision,segmentId:segment.segmentId}})
@@ -232,17 +354,28 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
     const c=new AbortController();let candidate:HTMLAudioElement|null=null,url='';
     const timer=window.setTimeout(()=>{void apiBinary(path+'/speech',{method:'POST',signal:c.signal,body:{turnId:display.turnId,revision:display.revision,segmentId:segment.segmentId}})
       .then(async blob=>{
-        if(c.signal.aborted)return;
+        if(c.signal.aborted||document.hidden)return;
         url=URL.createObjectURL(blob);candidate=new Audio(url);
         const player=candidate;
-        player.onplaying=()=>{if(audio.current?.player===player)return;if(c.signal.aborted){player.pause();return;}
+        player.onpause = player.onended = player.onerror = () => {
+          if (audio.current?.player === player) setSpeaking(false);
+        };
+        player.onplaying=()=>{
+          if (audio.current?.player === player) { setSpeaking(true); return; }
+          if(c.signal.aborted||document.hidden){player.pause();return;}
           if(audio.current){audio.current.player.pause();URL.revokeObjectURL(audio.current.url);}
-          spoken.current=segment.segmentId;audio.current={player,url};};
+          spoken.current=segment.segmentId;audio.current={player,url};setSpeaking(true);};
         await player.play();
       }).catch(()=>{/* 语音不可用时仍可阅读。 */});},220);
     return ()=>{window.clearTimeout(timer);c.abort();if(candidate&&candidate!==audio.current?.player){candidate.pause();URL.revokeObjectURL(url);}};
   },[voice,paused,frameKey,visualKey,segment?.segmentId,path]);
-  useEffect(()=>()=>{if(audio.current){audio.current.player.pause();URL.revokeObjectURL(audio.current.url);audio.current=null;}},[path,voice]);
+  useEffect(() => {
+    const player = audio.current?.player;
+    if (!player || player.ended || spoken.current !== segment?.segmentId) return;
+    if (hidden) player.pause();
+    else if (voice && player.paused) void player.play().catch(() => {});
+  }, [hidden, voice, segment?.segmentId]);
+  useEffect(()=>()=>{if(audio.current){audio.current.player.pause();URL.revokeObjectURL(audio.current.url);audio.current=null;setSpeaking(false);}},[path,voice]);
   async function command(route:string,body:unknown){
     const snap=await api<Snapshot>(path+'/'+route,{method:'POST',body});
     setRoom(r=>!r||snap.version>=r.version?snap:r);setError('');
@@ -250,13 +383,14 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
   function action(route:string,body:unknown){void command(route,body).catch(e=>setError(errorText(e)));}
   function nominate(roleId:string){action('nominate',{roleId,idempotencyKey:crypto.randomUUID(),basedOnTurnId:current?.turnId??null,basedOnRevision:current?.revision??null});}
   function advance(){
-    if(!live||paused||frameKey!==visualKey||!display)return;
+    if(document.hidden||!live||paused||frameKey!==visualKey||!display)return;
     if(chars<charsTotal)setRead({key,index,chars:charsTotal});
     else if(index<display.segments.length-1)setRead({key,index:index+1,chars:0});
     else setRetry(n=>n+1);
   }
   async function send(){
-    const text=draft.trim();if(!text||sending)return;
+    const text=draft.trim();if(!text||sending||composing.current!==null)return;
+    stopTyping();
     if(submission.current?.text!==text)submission.current={text,key:crypto.randomUUID()};
     setSending(true);
     try{await command('messages',{submissionId:submission.current.key,text});setDraft(d=>d.trim()===text?'':d);setInputOpen(false);submission.current=null;}
@@ -311,6 +445,7 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
         <Button size="sm" icon="image" onClick={changeLayout}>传统 AVG 剧场</Button>
         <Button variant="ghost" size="sm" icon="accounts" onClick={()=>setMembersOpen(true)}>在场成员</Button>
         <Button variant="ghost" size="sm" icon="history" onClick={()=>setHistory(true)}>回看</Button>
+        <IconButton variant="ghost" icon="tune" label="演出设置" onClick={()=>setPanel('settings')}/>
         <Button variant={voice ? 'default' : 'ghost'} size="sm" icon="speaker" aria-pressed={voice} onClick={toggleVoice}>语音</Button>
       </>}
     </header>
@@ -350,9 +485,17 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
           onOpenChange={setInputOpen} secondary={advanceAction ?? continueAction}>
           <form onSubmit={event => { event.preventDefault(); void send(); }}>
             <Textarea ref={inputRef} aria-label="房间消息" placeholder="说点什么…" variant={avg ? 'inline' : 'default'}
+              onKeyDown={event => sendOnEnter(event, composing.current !== null, () => event.currentTarget.form?.requestSubmit())}
+              onCompositionStart={() => {
+                endComposition();
+                typing.current?.input();
+                composing.current = window.setInterval(() => typing.current?.input(), 500);
+              }}
+              onCompositionEnd={() => { endComposition(); typing.current?.input(); }}
+              onBlur={stopTyping}
               rows={avg ? 1 : 3} value={draft} onChange={event => {
                 setDraft(event.target.value);
-                void api(path+'/input-state',{method:'POST',body:{clientId:client.current,active:!!event.target.value}}).catch(()=>{});
+                typing.current?.input();
               }}/>
             <Button type="submit" variant="primary" size="sm" icon="send" disabled={!draft.trim()} busy={sending}>发送</Button>
           </form>
@@ -362,7 +505,8 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
     {expanded&&visibleScene&&<ControlButton autoFocus className="room-expanded" aria-label="返回当前对白" onClick={()=>setExpanded(false)}><img src={visibleScene} alt="过场图"/></ControlButton>}
     <Modal className="room-options-modal" open={panel==='settings'} title="演出设置" onClose={()=>setPanel(null)}>
       <div className="room-options room-modal-content">
-        <div className="room-setting"><span>切换布局</span><Button size="sm" icon="notebook" onClick={changeLayout}>书页对白</Button></div>
+        <div className="room-setting"><span>切换布局</span><Button size="sm" icon="notebook" onClick={changeLayout}>{avg ? '书页对白' : '传统 AVG 剧场'}</Button></div>
+        {ambience}
         <Switch layout="trailing" checked={voice} onCheckedChange={toggleVoice} label="自动播放语音" hideValue/>
         <div className="room-setting"><span>{seats.length} 位在场</span>
           <Button icon="accounts" size="sm" onClick={()=>{setPanel(null);setMembersOpen(true);}}>在场成员</Button>
@@ -370,8 +514,11 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
       </div>
     </Modal>
     <Modal className="room-options-modal" open={panel==='turn'} title="本句操作" onClose={()=>setPanel(null)}><div className="room-modal-content">{turnTools}</div></Modal>
+    {renaming && room && <RenameRoom room={room} close={() => setRenaming(false)}
+      onSaved={saved => setRoom(current => current && current.version > saved.version ? { ...current, name: saved.name } : saved)}/>}
     <Modal open={membersOpen} title="在场成员" onClose={()=>setMembersOpen(false)}>
       <div className="room-options room-modal-content">
+      <Button size="sm" disabled={!room} onClick={() => setRenaming(true)}>重命名房间</Button>
       <RoomMembers roles={roles} checked={id => seats.some(seat => seat.roleId === id)}
         onChange={(roleId, present) => action('presence', { idempotencyKey: crypto.randomUUID(), roleId, present })}/>
       {current&&!current.sealed&&current.status!=='generating'&&<Button onClick={()=>{action('end',{idempotencyKey:crypto.randomUUID()});setMembersOpen(false);}}>结束本场并封存</Button>}

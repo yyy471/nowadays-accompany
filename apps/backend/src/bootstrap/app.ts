@@ -657,9 +657,6 @@ function assembleBackendApp(
   isRoleDeleting = (roleId) => roleDeletion.isDeleting(roleId);
   autonomy.setWakeListener((roleId) => conversation.refreshWakeTimer(roleId));
   autonomy.setProactiveMessageListener(notice => {
-    const { coplayShare, roleId, windowId, messageId } = notice;
-    if (coplayShare && !isAdminSeat(appStore.getRoleIndex(roleId)?.builtinKey ?? null))
-      extensions.publishCoplayShare({ roleId, windowId, messageId, ...coplayShare });
     if (notice.channel === "scene") conversation.queueSegmentAnnotation(notice);
   });
   const roleWorkspace = new RoleWorkspaceService({ dataRoot: config.dataRoot, roleAccess });

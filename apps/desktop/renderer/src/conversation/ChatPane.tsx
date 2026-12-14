@@ -1,9 +1,11 @@
+import { clipboardFiles, sendOnEnter } from './composer-keys';
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { Button, Disclosure, Field, Icon, IconButton, Select, Textarea, useConfirm, useMotionPolicy } from '../ui';
 import type { StageCardGreeting, StageCardItem } from '../types';
 import { errorText } from '../lib/error-text';
 import { api, apiUpload, ApiError } from '../api';
 import { errorDescriptions } from '../lib/error-descriptions';
+import { useModalLayerManager } from '../ui/modal-layers';
 import { VoiceWave } from '../ui/voice-wave';
 import { dayKey, dateLabel } from './history';
 import type { PerfRow } from './history';
@@ -162,7 +164,7 @@ export function ChatPane({
   /** 页面已知角色处于停止状态；发送被拒绝时也会进入同一恢复入口。 */
   roleStopped: boolean;
   resuming: boolean;
-  voiceUnavailable: boolean;
+  voiceUnavailable: string | null;
   onResumeRole: () => void;
   onConfigureModel: () => void;
   onRetryWaiting: () => void;
@@ -191,6 +193,7 @@ export function ChatPane({
   const composing = useRef(false);
   const focusAdvance = useRef(false);
   const olderAnchor = useRef<{ height: number; top: number } | null>(null);
+  const layers = useModalLayerManager();
   const placedLocation = useRef<DialogueLocation | null>(null);
   const locationScroll = useRef<number | null>(null);
   const [draftValue, setDraftValue] = useState(initialDraft);
@@ -578,8 +581,11 @@ export function ChatPane({
     olderAnchor.current = null;
     host.scrollTo({ top: Math.max(0, top), behavior: 'instant' });
     locationScroll.current = host.scrollTop === previousTop ? null : host.scrollTop;
-    element.focus({ preventScroll: true });
-  }, [location, snapshot.messages]);
+    // 从手机等纸笺跳回现场时，退场动画仍隔离背景，由当前弹窗完成焦点交接。
+    const layer = layers?.top();
+    if (layer && element.closest('[inert]')) layer.restoreFocus = element;
+    else element.focus({ preventScroll: true });
+  }, [location, snapshot.messages, layers]);
 
   useEffect(() => {
     if (requestDraftFocus <= 0) return;
@@ -639,10 +645,7 @@ export function ChatPane({
   };
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !composing.current && event.keyCode !== 229) {
-      event.preventDefault();
-      if (!event.repeat) beforeFirstTurn(send);
-    }
+    sendOnEnter(event, composing.current, () => beforeFirstTurn(send));
   };
 
   /** 编辑最后一轮用户消息：定位到消息末端并聚焦输入框。 */
@@ -863,8 +866,8 @@ export function ChatPane({
               </div>
             </form> : row.text || row.action ? <div className="dialogue-bubble">{theater && row.format ? <button type="button" className="dialogue-scene-chip" onClick={() => onDocument(row)}>{row.text.split('\n')[0].replace(/^#+\s*/, '').slice(0, 36) || '文档'} · 展开阅读</button> : theater ? <TheaterLine speaker={speaker} text={row.text} visible={visibleText(row.text)} next={showNext}
                   render={text => <ReplyContent row={{ ...row, text }} story={snapshot.dialogueMode === 'story'}/>} /> : <>{row.otherSpeaker && <strong>{row.otherSpeaker}：</strong>}<ReplyContent row={row} story={snapshot.dialogueMode === 'story'} /></>}</div> : null}
-            {row.role === 'assistant' && !row.otherSpeaker && !row.format && row.segmentId && <button type="button" className="dialogue-speaker" aria-label={`${voiceAction}：${row.text.slice(0, 28)}`} title={voiceUnavailable ? '尚未配置音色' : voiceAction}
-              aria-disabled={voiceUnavailable || undefined}
+            {row.role === 'assistant' && !row.otherSpeaker && !row.format && row.segmentId && <button type="button" className="dialogue-speaker" aria-label={`${voiceAction}：${row.text.slice(0, 28)}`} title={voiceUnavailable || voiceAction}
+              aria-disabled={!!voiceUnavailable || undefined}
               aria-busy={voiceState === 'synthesizing' || undefined} data-playing={voiceState === 'playing' ? '' : undefined} data-voice={voiceState ?? undefined} onClick={() => onSpeaker(row)}>
               {voiceState ? <>
                 <VoiceWave state={voiceState} />
@@ -1187,10 +1190,7 @@ export function ChatPane({
                 aria-describedby="dialogue-composer-hint"
                 spellCheck={false} value={draftValue} onChange={event => { setDraftValue(event.target.value); onDraftChange(event.target.value); resizeDraft(event.target); onTyping(); }}
                 onPaste={(event: ReactClipboardEvent<HTMLTextAreaElement>) => {
-                  const files = [...event.clipboardData.items]
-                    .filter(item => item.kind === 'file')
-                    .map(item => item.getAsFile())
-                    .filter((file): file is File => file !== null);
+                  const files = clipboardFiles(event.clipboardData);
                   if (files.length === 0) return;
                   event.preventDefault();
                   addFiles(files);
