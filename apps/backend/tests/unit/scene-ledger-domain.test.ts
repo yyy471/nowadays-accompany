@@ -9,6 +9,7 @@ import {
   isSceneLedgerEmpty,
   mergeSceneLedgerPatch,
   normalizeWindowSceneState,
+  prepareSceneForNextTurn,
   sceneLedgerPatchSchema,
   windowSceneStateSchema,
   type SceneLedgerPatch,
@@ -58,6 +59,35 @@ test("在场名单重列和瞬时动作保留本人造型，恢复可分步进�
   assert.equal(state.present[0]?.appearanceDelta, "");
 });
 
+test("重列保留同一人的手持物与持续动作，显式结束后停止续记，禁用分组保持原状", () => {
+  const previous = mergeSceneLedgerPatch(createEmptyWindowSceneState("story"), patch({
+    present: [
+      { name: "阿青", kind: "role", action: "牵着马", actionOngoing: true, holding: "缰绳" },
+      { name: "我", kind: "protagonist", action: "点头" },
+    ],
+  })).state;
+  const disabled = prepareSceneForNextTurn(previous, { allowedBuiltinGroups: new Set(["time_and_scene"]) });
+  assert.equal(disabled.present[1]?.action, "点头");
+  const next = prepareSceneForNextTurn(previous);
+  assert.equal(next.present[1]?.action, "");
+  assert.equal(previous.present[1]?.action, "点头");
+  const relisted = mergeSceneLedgerPatch(next, patch({ present: [{ name: "阿青" }] })).state;
+  assert.equal(relisted.present[0]?.holding, "缰绳");
+  assert.equal(relisted.present[0]?.actionOngoing, true);
+  assert.match(formatSceneStateForPrompt(relisted), /持续动作：牵着马/);
+  const ended = mergeSceneLedgerPatch(relisted, patch({
+    upsertPresent: [{ name: "阿青", action: "", holding: "" }],
+  })).state;
+  assert.equal(ended.present[0]?.actionOngoing, undefined);
+  assert.doesNotMatch(formatSceneStateForPrompt(ended), /牵着马|缰绳/);
+  const stopped = mergeSceneLedgerPatch(relisted, patch({
+    upsertPresent: [{ name: "阿青", actionOngoing: false }],
+  })).state;
+  assert.equal(stopped.present[0]?.action, "");
+  assert.equal(stopped.present[0]?.holding, "缰绳");
+  assert.equal(filterSceneStateForSceneImage(stopped, new Set(["present_and_spatial"])).present[0]?.action, "");
+});
+
 test("空账本按对话模式选择时钟，且除时钟与锁定区外视为空", () => {
   const chat = createEmptyWindowSceneState("chat");
   const story = createEmptyWindowSceneState("story");
@@ -89,6 +119,92 @@ test("增量补丁只覆盖显式字段并生成变化标记", () => {
   assert.equal(state.timeAndScene.weather, "小雨");
   assert.equal(changeFlags.locationChanged, true);
   assert.match(changeFlags.summary, /地点/);
+});
+
+test("换地点只清理旧环境与站位，显式新值、随身物、人物档案与造型继续生效", () => {
+  const previous = windowSceneStateSchema.parse({
+    timeAndScene: {
+      location: "钟表店", subLocation: "柜台后", backgroundCategory: "indoor",
+      fixedAppearance: "墙上挂满摆钟", lightingAndEnv: "橘色台灯", weather: "小雨",
+    },
+    spatialRelations: "隔着柜台",
+    present: [
+      { name: "言初", kind: "role", position: "柜台后", action: "抬眼", holding: "钥匙", appearanceDelta: "披肩" },
+      { name: "我", kind: "protagonist", position: "店门口" },
+    ],
+    roleAttire: { baseOutfitId: "coat", hairAndBodyDelta: "短发" },
+    characterProfiles: [{ name: "店员", clothing: "白衬衫" }],
+    userLocked: { windowRules: ["不用昵称"] },
+  });
+  const move = patch({
+    timeAndScene: { location: "码头" },
+    upsertPresent: [{ name: "言初", position: "栈桥上" }],
+  });
+  const { state, changeFlags } = mergeSceneLedgerPatch(previous, move);
+  assert.deepEqual(state.timeAndScene, {
+    clockMode: "realtime", location: "码头", subLocation: "", storyTime: "",
+    fixedAppearance: "", lightingAndEnv: "", weather: "小雨",
+  });
+  assert.equal(state.spatialRelations, "");
+  assert.equal(state.present[1]?.position, "");
+  assert.deepEqual(state.present[0], { ...previous.present[0], position: "栈桥上", action: "" });
+  assert.deepEqual(state.characterProfiles, previous.characterProfiles);
+  assert.deepEqual(state.roleAttire, previous.roleAttire);
+  assert.deepEqual(state.userLocked, previous.userLocked);
+  assert.equal(changeFlags.locationChanged, true);
+  assert.equal(changeFlags.lightingChanged, true);
+  assert.equal(changeFlags.outfitChanged, false);
+  assert.deepEqual(extractWorldbookCluesFromScene(state), ["码头", "言初"]);
+  assert.doesNotMatch(formatSceneStateForPrompt(state), /店门口|摆钟|柜台|台灯/);
+  const explicit = mergeSceneLedgerPatch(previous, patch({
+    timeAndScene: { location: "码头", subLocation: "北岸", fixedAppearance: "石栏杆", lightingAndEnv: "晨雾", backgroundCategory: "outdoor" },
+    spatialRelations: "并肩",
+  })).state;
+  assert.equal(explicit.timeAndScene.fixedAppearance, "石栏杆");
+  assert.equal(explicit.timeAndScene.subLocation, "北岸");
+  assert.equal(explicit.timeAndScene.backgroundCategory, "outdoor");
+  assert.equal(explicit.timeAndScene.lightingAndEnv, "晨雾");
+  assert.equal(explicit.spatialRelations, "并肩");
+  const local = mergeSceneLedgerPatch(previous, patch({ timeAndScene: { location: "钟表店", subLocation: "橱窗" } })).state;
+  assert.equal(local.timeAndScene.fixedAppearance, "墙上挂满摆钟");
+  assert.equal(local.timeAndScene.backgroundCategory, undefined);
+  const filtered = mergeSceneLedgerPatch(previous, move, { allowedBuiltinGroups: new Set(["time_and_scene"]) }).state;
+  assert.deepEqual(filtered.present, previous.present);
+  assert.equal(filtered.spatialRelations, "隔着柜台");
+  assert.equal(previous.timeAndScene.subLocation, "柜台后");
+});
+
+test("模型只能记角色自己的潜台词，未标明身份、改名目或重列均不能冒写主角内心", () => {
+  const initial = mergeSceneLedgerPatch(createEmptyWindowSceneState("story"), patch({
+    present: [
+      { name: "阿青", kind: "role", subtext: "想先道歉" },
+      { name: "我", kind: "protagonist", subtext: "其实我在怕" },
+      { name: "路人", kind: "npc", subtext: "认出我了" },
+    ],
+  })).state;
+  assert.deepEqual(initial.present.map(entry => entry.subtext), ["想先道歉", "", ""]);
+  const manual = normalizeWindowSceneState({
+    ...initial,
+    present: initial.present.map(entry => entry.kind === "protagonist" ? { ...entry, subtext: "私密备注" } : entry),
+  });
+  const updated = mergeSceneLedgerPatch(manual, patch({
+    upsertPresent: [
+      { name: "阿青", subtext: "还是再等等" },
+      { name: "我", subtext: "越权猜测" },
+      { name: "我", kind: "role", subtext: "越权改身份", mood: "低头" },
+      { name: "访客", kind: "protagonist", subtext: "越权新增" },
+    ],
+  })).state;
+  assert.equal(updated.present[1]?.kind, "protagonist");
+  assert.deepEqual(updated.present.map(entry => entry.subtext), ["还是再等等", "私密备注", "", ""]);
+  assert.match(formatSceneStateForPrompt(updated), /还是再等等/);
+  assert.doesNotMatch(formatSceneStateForPrompt(updated), /越权|私密备注/);
+  const projected = filterSceneStateForSceneImage(updated, new Set(["present_and_spatial"]));
+  assert.ok(projected.present.every(entry => entry.subtext === ""));
+  const relisted = mergeSceneLedgerPatch(updated, patch({ present: [{ name: "我", subtext: "越权重列" }] })).state;
+  assert.equal(relisted.present[0]?.kind, "protagonist");
+  assert.equal(relisted.present[0]?.subtext, "私密备注");
+  assert.doesNotMatch(formatSceneStateForPrompt(relisted), /越权|私密备注/);
 });
 
 test("补丁中的 userLocked 被 Schema 剥离，合并时不可改动用户锁定区", () => {
@@ -158,6 +274,43 @@ test("配角档案按 name 合并，离场配角不因本轮未提及而丢失",
   assert.equal(updated.characterProfiles[0]?.offscreenActivity, "端茶走来");
   assert.equal(updated.characterProfiles[0]?.offscreenLocation, "厨房");
   assert.equal(updated.characterProfiles[0]?.clothing, "黑色燕尾服");
+});
+
+test("配角离场与返场同时更新档案和现场，未提及的同行者不受影响", () => {
+  const before = windowSceneStateSchema.parse({
+    timeAndScene: { location: "车站" },
+    present: [
+      { name: "阿青", kind: "role" },
+      { name: "店员", kind: "npc", action: "看报", actionOngoing: true },
+      { name: "向导", kind: "npc", holding: "地图" },
+    ],
+    characterProfiles: [{ name: "店员", clothing: "蓝背心" }, { name: "向导", clothing: "雨衣" }],
+    spatialRelations: "店员坐在窗边",
+  });
+  const leaving = patch({
+    timeAndScene: { location: "岸边" },
+    characterProfiles: [{ name: "店员", status: "offscreen", offscreenLocation: "值班室" }],
+  });
+  const { state, changeFlags } = mergeSceneLedgerPatch(before, leaving);
+  assert.equal(changeFlags.charactersChanged, true);
+  assert.deepEqual(extractWorldbookCluesFromScene(state), ["岸边", "阿青", "向导"]);
+  assert.equal(state.present[1]?.holding, "地图");
+  assert.match(formatSceneStateForPrompt(state), /店员（离场）：蓝背心/);
+  assert.doesNotMatch(formatSceneStateForPrompt(state), /店员（配角）|看报|值班室/);
+  assert.deepEqual(filterSceneStateForSceneImage(state, new Set(["present_and_spatial"])).present, state.present);
+  const returned = mergeSceneLedgerPatch(state, patch({ upsertPresent: [{ name: "店员", position: "码头" }] })).state;
+  assert.equal(returned.characterProfiles[0]?.status, "present");
+  assert.equal(returned.characterProfiles[0]?.clothing, "蓝背心");
+  assert.equal(returned.present.at(-1)?.action, "");
+  const removed = mergeSceneLedgerPatch(before, patch({ removePresentNames: ["店员"] })).state;
+  assert.equal(removed.characterProfiles[0]?.status, "offscreen");
+  assert.equal(removed.spatialRelations, "");
+  const roster = mergeSceneLedgerPatch(before, patch({ present: [{ name: "向导" }, { name: "阿青" }] })).state;
+  assert.equal(roster.characterProfiles[0]?.status, "offscreen");
+  assert.equal(roster.characterProfiles[1]?.status, "present");
+  const isolated = mergeSceneLedgerPatch(before, leaving, { allowedBuiltinGroups: new Set(["character_profiles"]) });
+  assert.deepEqual(isolated.state.present, before.present);
+  assert.equal(isolated.state.spatialRelations, before.spatialRelations);
 });
 
 test("便签最多保留 10 条，超出时裁掉最旧", () => {
@@ -236,9 +389,11 @@ test("提示词格式化跳过空区块并覆盖主要板块", () => {
   assert.match(text, /【时空与场景】/);
   assert.match(text, /庭院/);
   assert.match(text, /固定样貌：青石地面与六角亭/);
-  assert.match(text, /【在场人物】沈砚（角色）：亭下，合上折扇/);
+  assert.match(text, /【在场人物】沈砚（角色）：亭下，手持折扇/);
+  assert.doesNotMatch(text, /合上折扇/);
   assert.match(text, /【空间关系】两人相距三步/);
-  assert.match(text, /【人物档案】管家（离场，位于厨房）/);
+  assert.match(text, /【人物档案】管家（离场）：黑色燕尾服，知情边界：不知今夜来客/);
+  assert.doesNotMatch(text, /厨房|备茶/);
   assert.match(text, /【目标账本】找出密室钥匙（进行中：已找到线索一）/);
   assert.match(text, /【关系与基调】紧张/);
   assert.match(text, /【用户锁定】窗口规则：保持第一人称/);

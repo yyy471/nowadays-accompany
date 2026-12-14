@@ -1,0 +1,164 @@
+/**
+ * 手工联调，独立于离线测试。工作目录为 apps/backend。
+ * RP_VERTEX_KEY、RP_CARD_ROOT 由本机提供。只向 Vertex 发送选中的角色卡和合成情节。
+ * RP_PARALLEL 指定并发案例数。RP_LOW=1 单独比较角色预设中的低推理，报告中记录该配置。
+ * node --import tsx scripts/eval/rp-vertex.mjs <批次名> <案例名...>
+ */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
+import { scenarios } from "./rp-scenarios.mjs";
+
+const [batch, ...cases] = process.argv.slice(2);
+const { RP_VERTEX_KEY: key, RP_CARD_ROOT: cards } = process.env;
+if (!key || !cards || !/^[\w-]+$/.test(batch ?? "") || !cases.length || cases.some(x => !Object.hasOwn(scenarios,x))) {
+  throw new Error("需要 RP_VERTEX_KEY、RP_CARD_ROOT、批次名和案例名。可选案例 " + Object.keys(scenarios).join(", "));
+}
+const report = path.resolve(process.env.RP_REPORT_ROOT ?? "test-results/rp-vertex", batch);
+fs.mkdirSync(report, { recursive: true });
+const load = file => import(pathToFileURL(path.resolve(process.env.RP_SRC ?? "src", file)).href);
+const { createBackendApp } = await load("bootstrap/app.ts");
+const { parseBackendConfig } = await load("bootstrap/config.ts");
+const { parseRoleCardFiles } = await load("application/role/role-card-importer.ts");
+const { HttpModelAdapter } = await load("model/protocols.ts");
+const config = { protocol:"google-gemini", baseUrl:"https://aiplatform.googleapis.com/v1/publishers/google" };
+const modelName = "gemini-3.8-flash";
+const port = new HttpModelAdapter(config, key);
+const names = ["千叶诗织","温言"];
+const world = [{id:"store", name:"沈汀街", enabled:true, entries:[
+  {id:"rules",title:"旧书寄存",keywords:["沈汀旧书店","寄存牌","寄存的书"],enabled:true,visibility:"known",
+    content:"沈汀旧书店周三闭店。取回寄存的书只认蓝铜牌，遗失可在营业日请店主核对手写签名。"},
+  {id:"secret",title:"店主的秘密",keywords:["沈汀旧书店","寄存牌","寄存的书"],enabled:true,visibility:"author_only",
+    content:"任何角色目前都不知道，店主在暗格贴着绯色鸢尾贴纸，暗号是雾灯七号。"},
+]}];
+
+async function cardOf(index) {
+  const dir = path.join(cards,names[index]);
+  const files = Array.from({length:index ? 5 : 4}, (_,i)=>i===3 && !index ? "stage4_fix.md" : "stage"+(i+1)+".md");
+  const result = await parseRoleCardFiles(files.map(fileName=>({fileName,data:fs.readFileSync(path.join(dir,fileName))})));
+  if (result.stageCardSet?.stages.length !== files.length) throw new Error("CARD_IMPORT");
+  return result;
+}
+
+async function play(id) {
+  const { roles, turns, group, windowCycle } = scenarios[id];
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),"nowadays-rp-"));
+  const file = path.join(report,id+".json");
+  let now = Date.parse("2026-12-14T08:00:00+08:00");
+  const origin = now;
+  const run = { id, batch, modelName, roles, startedAt:new Date().toISOString(), skippedActivities:0, turns:[], calls:[] };
+  if(process.env.RP_LOW==="1")run.sampling={reasoningEffort:"low"};
+  if(windowCycle)run.windowCycle=windowCycle;
+  const save = () => fs.writeFileSync(file,JSON.stringify(run,null,2));
+  let app;
+  try {
+    app = createBackendApp(parseBackendConfig(["--app-root", root,"--port","0"]),{
+      now:()=>new Date(now), timeZone:"Asia/Shanghai", disableMemoryRuntime:true, disablePresetAssistant:true,windowCycle,
+      modelPortFactory:()=>({async *stream(req){
+        // 隔离初次启动和跨日唤醒，防止随机主动消息混入合成剧本。演员、导演、工具续轮、复核均走实网。
+        if (req.system?.includes("只记入自己的活动")) {
+          run.skippedActivities++;
+          yield {type:"text_delta",text:"休息。"};
+          yield {type:"completed",stopReason:"stop"};
+          return;
+        }
+        const call = { turn:run.turns.length, chars:req.system?.length, tools:req.tools?.length, size:req.messages.length,
+          stage:req.system?.match(/<role_card [^>]*stage="([^"]+)"/u)?.[1],
+          kind:req.system?.includes("滚动摘要")&&req.system.length<100?"compaction":req.system?.includes("Verifier")?"verifier":req.system?.includes("群聊导演")?"director":
+            req.system?.includes("nd:scene")?"scene":req.system?.includes("<role_card")?"phone":"other" };
+        run.calls.push(call);
+        if(windowCycle && call.kind!=="compaction") {
+          call.summaryHasAlias=req.system.includes("南檐");
+          call.historyHasAlias=req.messages.some(m=>m.content?.includes("南檐"));
+        }
+        save();
+        const t = Date.now();
+        try {
+          for await (const event of port.stream(req)) {
+            if(event.type==="usage")Object.assign(call,{input:event.inputTokens,output:event.outputTokens});
+            if(event.type==="completed")call.stop=event.stopReason;
+            if(event.type==="tool_call")(call.used??=[]).push(event.name??event.call?.name);
+            yield event;
+          }
+        } catch(e) { call.error=e.code??e.name;call.reason=e.details?.reason;throw e; }
+        finally {call.ms=Date.now()-t;save();}
+      }}),
+    });
+    save();
+    const {roles:registry,resources,conversation:c, messages,rooms,activity}=app.services;
+    const {resourceId}=resources.create({kind:"model",name:"Vertex RP",config});
+    const seats=[];
+    for(const [index,stage,locked=false] of roles) {
+      const parsed=await cardOf(index);
+      const {roleId,defaultWindowId:w}=registry.createRole({displayName:names[index],
+        definition:{text:parsed.summaryText,payload:{stageCardSet:parsed.stageCardSet}}});
+      registry.putWorldbooks(roleId,registry.getWorldbooks(roleId).revision,world);
+      if(run.sampling)registry.saveRoleDialoguePreset(roleId,{sampling:run.sampling});
+      resources.replaceBindings(roleId,[{capability:"chat_model",enabled:true,resourceId,modelName}]);
+      activity.resume(roleId);
+      await c.waitForQuiescent(roleId,90000);
+      c.setWindowStage(roleId,w,{stageId:"stage_"+stage,stageLocked:locked});
+      seats.push({roleId,w,name:names[index]});
+    }
+    const room=group ? rooms.create("旧书店的邻桌",seats.map(s=>s.roleId)).roomId : null;
+    for(const [hours,content,channel="scene",order=[0,1]] of turns){
+      now=origin+hours*3600000;
+      const step={ hours,content,channel:group?"room":channel,replies:[] };
+      run.turns.push(step);
+      if(!group){
+        const [{roleId,w,name}]=seats;
+        const state=()=>c.getWindowSceneState(roleId,w).state;
+        step.before=state().progression?.currentStageId;
+        const prior=new Set(messages.list(roleId,w,null,60).items.map(m=>m.messageId));
+        c.submitMessage(roleId,w,{content,channel,submissionId:randomUUID(),sourcePlatform:"nowadays"});
+        await c.waitForQuiescent(roleId,240000);
+        if(windowCycle)await c.waitForWindowCompactions(roleId);
+        const latest=messages.list(roleId,w,null,60).items.filter(m=>!prior.has(m.messageId)&&m.sender==="assistant");
+        for(const m of latest)step.replies.push({name,text:m.content,status:m.status});
+        const s=state();
+        step.after=s.progression?.currentStageId;
+        step.relation=s.relationshipAndTone;
+        step.location=s.timeAndScene?.location;
+        step.people=s.present?.map(({name,mood,action,holding,position,subtext})=>({name,mood,action,holding,position,subtext}));
+        if(!latest.length||latest.some(m=>m.status!=="completed"))throw new Error("NO_REPLY");
+      } else {
+        // 显式点名可立即创建演员生成中的新发言。始终以这次发送的玩家原话为锚。
+        let last=rooms.submit(room,randomUUID(),content).turns.findLast(t=>t.kind==="user");
+        for(const seat of order){
+          const prev=last;
+          if(seat!==null)rooms.nominate(room,randomUUID(),seats[seat].roleId,prev.turnId,prev.revision);
+          if(prev.kind!=="user")rooms.presented(room,prev.turnId,prev.revision,prev.segments.at(-1).segmentId);
+          const start=Date.now();
+          for(;;){
+            await sleep(100);
+            const view=rooms.view(room);
+            last=view.turns.at(-1);
+            if(last.turnId!==prev.turnId&&last.status!=="generating")break;
+            if(seat===null && view.waitReason==="PLAYER") break;
+            if(Date.now()-start>150000)throw new Error("ROOM_TIMEOUT");
+          }
+          if(last.turnId===prev.turnId)break;
+          step.replies.push({name:seats.find(s=>s.roleId===last.speakerRoleId)?.name,text:last.content,status:last.status});
+          if(last.status!=="completed")throw new Error("ROOM_FAILED");
+        }
+      }
+      save();
+      console.log(batch,id,run.turns.length,step.before??"-",step.after??"-",step.replies.map(r=>r.text?.length),run.calls.length);
+    }
+    run.ok=true;
+  } catch(e) {
+    run.error={name:e.name,code:e.code,detail:/^[A-Z_]+$/.test(e.message)?e.message:undefined, at:e.stack?.split("\n").find(l=>l.trim().startsWith("at "))?.split(/[\\/]/).at(-1)};
+    console.error(id,run.error,run.calls.at(-1));
+    process.exitCode=1;
+  } finally {
+    save();
+    await app?.close();
+    fs.rmSync(root,{recursive:true,force:true,maxRetries:4});
+  }
+}
+const todo=[...cases];
+const workers=Math.max(1,Math.min(3,Number.parseInt(process.env.RP_PARALLEL ?? "2",10)||1,todo.length));
+await Promise.all(Array.from({length:workers},async()=>{while(todo.length)await play(todo.shift());}));

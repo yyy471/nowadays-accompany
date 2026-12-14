@@ -18,6 +18,8 @@ import {
   mergeCapturedBlocksIntoState,
   mergeSceneLedgerPatch,
   normalizeWindowSceneState,
+  prepareSceneForNextTurn,
+  prepareScenePatchesForTurn,
   roleAttireSchema,
   sceneChangeFlagsSchema,
   type DialogueMode,
@@ -300,6 +302,12 @@ export class SceneLedgerStore {
         nextMeta = input.sectionMeta;
       } else {
         const resolvedPrevState = prevState ?? createEmptyWindowSceneState(fallbackClock);
+        // 旧编辑器只回传动作文本。编辑别的字段时，原动作的持续标记不能被意外丢弃。
+        for (const entry of state.present) {
+          if (entry.action && entry.actionOngoing === undefined && resolvedPrevState.present.some(
+            old => old.kind === entry.kind && old.name === entry.name && old.action === entry.action && old.actionOngoing,
+          )) entry.actionOngoing = true;
+        }
         const prevMeta = decodeSectionMeta(row?.section_meta_json);
         const manualChanged = new Set(extractChangedSectionKeys(resolvedPrevState, state));
         nextMeta = {
@@ -338,6 +346,7 @@ export class SceneLedgerStore {
     sequence: number;
     replyStageId?: string | null;
     patches: readonly SceneLedgerPatch[];
+    laterSceneFromVersion?: number;
     capturedBlocks: readonly { itemId: string; content: string }[];
     allowedBuiltinGroups?: ScenePatchMergeOptions["allowedBuiltinGroups"];
     allowedCustomSchemas?: ScenePatchMergeOptions["allowedCustomSchemas"];
@@ -382,7 +391,9 @@ export class SceneLedgerStore {
           : { allowedCustomSchemas: input.allowedCustomSchemas }),
       };
 
-      for (const patch of input.patches) {
+      // 生成期间手工修订过的快照优先，不能用开始时的跳时判断清空新站位。
+      nextState = prepareSceneForNextTurn(nextState, mergeOptions, input.laterSceneFromVersion === latest.version);
+      for (const patch of prepareScenePatchesForTurn(nextState, input.patches)) {
         const merged = mergeSceneLedgerPatch(nextState, patch, mergeOptions);
         nextState = merged.state;
         const flags = merged.changeFlags;

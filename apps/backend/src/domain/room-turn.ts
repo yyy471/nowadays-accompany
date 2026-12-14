@@ -13,7 +13,12 @@ export interface RoomLedger {
 
 export interface RoomSeat {
   subtext?: string;
+  mood?: string;
   attire?: WindowSceneState["roleAttire"];
+  /** 只随本人席位快照保存，避免把个人的打算或观察写进公共场景。 */
+  privateScene?: Pick<WindowSceneState, "characterProfiles" | "goals" | "relationshipAndTone" | "notes"> & {
+    witnessedNpcNames?: string[];
+  };
   roleId: string;
   name: string;
   assetId: string | null;
@@ -85,6 +90,8 @@ export interface RoomState {
   ledger?: RoomLedger;
   background?: RoomBackground | null;
   seats: RoomSeat[];
+  /** 仅在由本条玩家发言发起的自动轮次内沿用点名、依次发言与静默要求。 */
+  activePlayerTurnId?: string;
   used: number;
   pending: string | null;
   // 与点名分开，忙碌等待不改变导演意图、回复目标和自动轮次计数。

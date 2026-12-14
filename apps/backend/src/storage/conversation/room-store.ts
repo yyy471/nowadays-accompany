@@ -138,15 +138,15 @@ export class RoomStore {
       ORDER BY seq DESC LIMIT 8`).all() as Row[];
     return rows.reverse().map(parseTurn);
   }
-  actorHistory(roleId: string, before: number, summarizedThrough = 0) {
-    // 角色可能很久没有开口。摘要需要完整的未总结区间，阶段核对另需最近 12 条亲历。
+  actorHistory(roleId: string, before: number, summarizedThrough = 0, minimumWitnessed = 12) {
+    // 摘要需要完整的未总结区间。复核另取最近若干条亲历，离场期间的发言不占名额。
     const query = this.db.prepare(`SELECT data FROM group_turns WHERE seq>? AND seq<?
       AND json_extract(data,'$.status')='completed' AND coalesce(json_extract(data,'$.deleted'),0)=0
       AND EXISTS (SELECT 1 FROM json_each(data,'$.witnesses') WHERE value=?)
       ORDER BY seq DESC LIMIT ?`);
     const rows = query.all(summarizedThrough, before, roleId, -1) as Row[];
-    if (rows.length < 12 && summarizedThrough > 0)
-      rows.push(...query.all(0, Math.min(before, summarizedThrough + 1), roleId, 12 - rows.length) as Row[]);
+    if (rows.length < minimumWitnessed && summarizedThrough > 0)
+      rows.push(...query.all(0, Math.min(before, summarizedThrough + 1), roleId, minimumWitnessed - rows.length) as Row[]);
     return rows.reverse().map(parseTurn);
   }
   find(turnId: string) {

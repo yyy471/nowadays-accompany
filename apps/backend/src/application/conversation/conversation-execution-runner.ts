@@ -56,6 +56,8 @@ import { StageVerificationStore, type StageProposalCandidate } from "../../stora
 import {
   createEmptyWindowSceneState,
   extractWorldbookCluesFromScene,
+  mergeSceneLedgerPatch,
+  prepareSceneForNextTurn,
   type SceneLedgerPatch,
   type WindowSceneState,
 } from "../../domain/scene-ledger.js";
@@ -76,6 +78,7 @@ import {
 import { attachToolImages } from "./tool-image-projection.js";
 import { loadAgentTools, worldbookLookupTool } from "./agent-tools.js";
 import type { AgentToolCatalog } from "./tool-catalog-types.js";
+import { hasRecentBoundary, startsLaterScene, storyContextQuery } from "./dialogue-continuity.js";
 import type {
   ConversationContext,
   ExecutionRunnerPort,
@@ -442,15 +445,12 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       );
       const recent = cycle.messages;
       // 无用户消息的续写从最近已提交消息提取检索／世界书上下文，不伪造用户 ID。
-      const storyQuery = storyContinue
-        ? recent
-            .slice(-6)
-            .map((message) => message.content)
-            .join(" ")
-            .replace(/\s+/g, " ")
-            .trim()
-            .slice(0, 500)
-        : "";
+      const storyQuery = storyContinue ? storyContextQuery(recent) : "";
+      const recentReplies = recent.filter(message => message.sender === "assistant" &&
+        message.status === "completed" && (message.channel ?? "scene") === replyChannel)
+        .slice(-4).map(message => message.content);
+      const recentBoundary = hasRecentBoundary(recent);
+      const previousUserAt = recent.filter(message => message.sender === "user").at(-1)?.createdAt;
       let contextPressureTriggered = false;
       // 补答遇到已派发的工具时只读取回执；即便模型再次要求执行，也没有工具可派发。
       const replyToolSource = store.savedReplyToolSource(execution.executionId);
@@ -474,6 +474,8 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         exchangeContext?.query ?? [autonomy?.intent, continuationTask?.goal, storyQuery]
           .filter((part): part is string => typeof part === "string" && part.length > 0)
           .join(" "),
+        replyChannel === "scene" && frozenSceneState?.timeAndScene.clockMode === "story" &&
+          resolvedPreset?.enabledBuiltinGroups.has("time_and_scene") === true,
       );
       const initialOutfitBrief = this.ctx.prompt.buildOutfitBrief(
         storage,
@@ -542,6 +544,23 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const interruptedBackground = locationTracking
         ? store.getInterruptedSceneBackground(windowId, dialogueMode, sceneStateRecord?.updatedAt ?? null)
         : undefined;
+      const locationPatch = (background: SceneBackground): SceneLedgerPatch => ({
+        timeAndScene: {
+          location: background.location,
+          subLocation: background.subLocation,
+          backgroundCategory: background.fallbackCategory ?? "neutral",
+        },
+      });
+      const interruptedPlace = interruptedBackground && locationPatch(interruptedBackground);
+      // 中断时已呈现的地点也是续聊与世界书共用的起点。只投影本轮，不改上条完整消息的回放快照。
+      const arrivedState = frozenSceneState && interruptedPlace
+        ? mergeSceneLedgerPatch(frozenSceneState, interruptedPlace).state
+        : frozenSceneState;
+      const sceneGroups = resolvedPreset?.enabledBuiltinGroups;
+      const laterScene = directDialogue && replyChannel === "scene" && sceneGroups &&
+        (sceneGroups.has("present_and_spatial") || sceneGroups.has("time_and_scene")) && startsLaterScene(pendingMessages);
+      const promptSceneState = laterScene && arrivedState && sceneGroups
+        ? prepareSceneForNextTurn(arrivedState, { allowedBuiltinGroups: sceneGroups }, true) : arrivedState;
       if (locationTracking) {
         const ledger = frozenSceneState?.timeAndScene;
         if (interruptedBackground !== undefined) {
@@ -583,12 +602,12 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         { text: autonomy?.intent ?? "" },
         { text: storyQuery },
         // DL-210：仅从已启用系统分组的场景账本提取世界书线索；未启用分组不触发世界书。
-        ...(replyChannel === "phone" || frozenSceneState === null ||
+        ...(replyChannel === "phone" || promptSceneState === null ||
         resolvedPreset === null ||
         !resolvedPreset.hasAnyEnabledBuiltinGroup
           ? []
           : extractWorldbookCluesFromScene(
-              frozenSceneState,
+              promptSceneState,
               resolvedPreset.enabledBuiltinGroups,
             ).map((text) => ({
               text,
@@ -649,6 +668,10 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           warnings: toolsCatalog?.warnings ?? [],
           tools: toolsCatalog?.tools ?? [],
           pendingMessages,
+          recentReplies,
+          recentBoundary,
+          laterScene: !!laterScene,
+          ...(previousUserAt ? { previousUserAt } : {}),
           dialogueRecallEnabled,
           taskBrief: this.ctx.prompt.buildTaskBrief(storage, roleId, taskId,
             purpose === "user_chat" && !input.resume && continuationTask === null && replyToolSource === null
@@ -680,9 +703,9 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           ...(replyStage === null ? {} : { activeStageId: replyStage.stageId }),
           // 同一执行内工具续轮沿用本轮起始快照，保证可见状态一致；仅在预设启用场景特性时注入。
           sceneLedger:
-            frozenSceneState !== null &&
+            promptSceneState !== null &&
             resolvedPreset !== null
-              ? { enabled: resolvedPreset.hasAnySceneFeatureForGuardrails, state: frozenSceneState }
+              ? { enabled: resolvedPreset.hasAnySceneFeatureForGuardrails, state: promptSceneState }
               : null,
         });
         if (inlineSettings !== null) {
@@ -1090,16 +1113,10 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             ? store.listMessageSegments(replyMessage.messageId).at(-1) : undefined;
           const lastArrival = lastSegment === undefined ? undefined : sceneBackgrounds
             .slice(inheritedBackgroundCount).reverse().find(point => point.offset <= lastSegment.startOffset)?.background;
-          const locationPatch = (background: SceneBackground): SceneLedgerPatch => ({
-            timeAndScene: {
-              location: background.location,
-              subLocation: background.subLocation,
-              backgroundCategory: background.fallbackCategory ?? "neutral",
-            },
-          });
-          // 中断正文的地点只补足账本起点。只有这一轮实际抵达的句段才能覆盖尾部地点。
+          // 本轮没有新地点时才补写中断处。否则中断地点会被误当成本轮新站位、陈设的归属地。
+          const hasPlace = lastArrival !== undefined || collectedScenePatches.some(patch => patch.timeAndScene?.location !== undefined);
           const patches = [
-            ...(interruptedBackground === undefined ? [] : [locationPatch(interruptedBackground)]),
+            ...(interruptedPlace && !hasPlace ? [interruptedPlace] : []),
             ...collectedScenePatches,
             ...(lastArrival === undefined ? [] : [locationPatch(lastArrival)]),
           ];
@@ -1112,6 +1129,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             messageId: replyMessage.messageId,
             sequence: replyMessage.sequence,
             replyStageId: replyStage?.stageId ?? null,
+            ...(laterScene && sceneStateRecord ? { laterSceneFromVersion: sceneStateRecord.version } : {}),
             patches,
             capturedBlocks: collectedCapturedBlocks,
             allowedBuiltinGroups: resolvedPreset.enabledBuiltinGroups,

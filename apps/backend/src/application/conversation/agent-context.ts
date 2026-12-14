@@ -57,6 +57,8 @@ export interface AgentSystemPrompt {
   stablePrefix?: string;
   /** DL-239 Layer 2：会话稳定态（渠道 × 模式 × 预设，BP2）。 */
   sessionStable?: string;
+  /** 只在预算紧张时逐级替换完整的示例或格式说明，不裁角色设定。 */
+  sessionReductions?: readonly { full: string; compact: string; minimumOnly?: boolean }[];
   /** DL-239 Layer 3：周期稳定态（仅窗口滚动摘要，BP3，空时省略）。 */
   cycleStable?: string;
   /** DL-239 Layer 4：本轮必选可变材料（当前状态、业务精度时间、场景最新账本、任务/自主/穿搭、尾锚提醒）。 */
@@ -121,6 +123,16 @@ export function selectAgentContext(input: SelectionInput): SelectedAgentContext 
 
 function selectForWire(input: SelectionInput, exactOnly: boolean): SelectedAgentContext {
   const layered = input.prompt.stablePrefix !== undefined;
+  // 始终从原始消息重算预算与送达信息。只替换编译器生成的区段，保留其后追加的群聊约束。
+  const reduceSession = (minimumExceeded: boolean): SelectedAgentContext | undefined => {
+    const { sessionReductions, sessionStable } = input.prompt;
+    if (!layered || !sessionStable || !sessionReductions?.length) return;
+    const [next, ...remaining] = sessionReductions;
+    if (!next || (next.minimumOnly && !minimumExceeded) || !sessionStable.includes(next.full)) return;
+    return selectForWire({ ...input, prompt: {
+      ...input.prompt, sessionStable: sessionStable.replace(next.full, () => next.compact), sessionReductions: remaining,
+    } }, exactOnly);
+  };
   const budget = resolveDialogueBudget({
     ...(input.contextWindowTokens === undefined ? {} : { contextWindowTokens: input.contextWindowTokens }),
     ...(input.maxInputTokens === undefined ? {} : { maxInputTokens: input.maxInputTokens }),
@@ -367,6 +379,8 @@ function selectForWire(input: SelectionInput, exactOnly: boolean): SelectedAgent
       ? minimumUsed + budget.effectiveOutputLimit > budget.effectiveInputLimit
       : minimumUsed > budget.effectiveInputLimit;
   if (minimumExceeds) {
+    const smaller = reduceSession(true);
+    if (smaller) return smaller;
     const countBlock = (kind: string, text: string): number => {
       if (budget.mode === "chars") return text.length;
       return countStaticBlock(kind, text);
@@ -439,8 +453,10 @@ function selectForWire(input: SelectionInput, exactOnly: boolean): SelectedAgent
     .slice(0, committedHistoryGroups.length - recentReserveCount)
     .reverse();
 
+  const missedRecent: MessageGroup[] = [];
   for (const group of reservedRecentGroups) {
     if (!addGroup(group, group.messages)) {
+      missedRecent.push(group);
       addGroup(group, group.messages.map((message) => referenceMessage(message, hasWebReadingTool)));
     }
   }
@@ -469,6 +485,7 @@ function selectForWire(input: SelectionInput, exactOnly: boolean): SelectedAgent
     worldbookChars += entryChars;
   };
   const automaticWorldbooks = configuredWorldbookAccess && !worldbookAccess ? [] : input.prompt.worldbook ?? [];
+  const missedWorldbooks = new Set<string>();
   for (const match of automaticWorldbooks) {
     const key = worldbookEntryKey(match);
     if (projected.has(key)) continue;
@@ -480,7 +497,10 @@ function selectForWire(input: SelectionInput, exactOnly: boolean): SelectedAgent
       if (layered) {
         turnWorldbookLines.push(line);
         included = fits();
-        if (!included) turnWorldbookLines.pop();
+        if (!included) {
+          missedWorldbooks.add(key);
+          turnWorldbookLines.pop();
+        }
       } else {
         const previous = legacySystemExtra;
         legacySystemExtra += `\n${line}`;
@@ -491,6 +511,16 @@ function selectForWire(input: SelectionInput, exactOnly: boolean): SelectedAgent
     selectWorldbook(match, included);
   }
 
+  // 巨型历史或整条设定可能连缩短格式示例后也放不下，仅在能换回完整原文时才牺牲示例。
+  if (missedRecent.length || missedWorldbooks.size) {
+    const smaller = reduceSession(false);
+    if (smaller && (
+      missedRecent.some(group => group.messages.every(original =>
+        smaller.messages.some(m => m === original || (original.source !== undefined &&
+          m.source === original.source && m.content.endsWith(original.content))))) ||
+      smaller.worldbookSelection.some(item => item.status === "included" && missedWorldbooks.has(worldbookEntryKey(item)))
+    )) return smaller;
+  }
   const combined = new Set<ModelMessage>();
   for (const group of groups) {
     group.messages.forEach((message, index) => {
@@ -557,7 +587,10 @@ function selectForWire(input: SelectionInput, exactOnly: boolean): SelectedAgent
     });
   }
 
-  if (input.prompt.remindWhenWorldbookAbsent && projected.size === 0) {
+  if (input.prompt.remindWhenWorldbookAbsent && projected.size > 0) {
+    worldbookAbsenceReminder = "设定只证明它明确提到的内容。其余细节，没听说过就说自己没听说过，不能断言不存在，或虚构自己亲眼见过。";
+    if (!fits()) worldbookAbsenceReminder = "";
+  } else if (input.prompt.remindWhenWorldbookAbsent) {
     // 最近历史与本轮输入已优先保留；根据实际装入结果补充近端状态。
     worldbookAbsenceReminder =
       "本轮没有可引用的额外世界设定。角色卡、上文和确实取回的经历才可支撑已有事实；名字的字面联想或临时编出的回忆都不是角色亲历。用角色自己的话说出知道多少，仍可即兴演绎当下。";

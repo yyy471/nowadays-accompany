@@ -8,7 +8,10 @@ import Database from "better-sqlite3";
 import { AppError } from "../../src/domain/errors.js";
 import {
   createEmptyWindowSceneState,
+  filterSceneStateForSceneImage,
+  formatSceneStateForPrompt,
   isSceneLedgerEmpty,
+  sceneLedgerPatchSchema,
   type SceneChangeFlags,
   type WindowSceneState,
 } from "../../src/domain/scene-ledger.js";
@@ -233,6 +236,72 @@ test("保存账本递增版本，乐观锁冲突返回 409", (t) => {
   });
   assert.equal(second.version, 2);
   assert.equal(second.lastMessageId, "m1");
+});
+
+test("动作按回合过期，保留当轮镜头、持续动作、尾部抵达补丁之前的站位与重画快照", (t) => {
+  const { db, roleId, windowId } = tempDatabase(t);
+  const store = new SceneLedgerStore(db, roleId);
+  const commit = (sequence: number, raw: unknown[]) => store.commitTurnSceneState({
+    windowId, dialogueMode: "story", sequence, now: NOW, messageId: insertMessage(db, windowId, sequence),
+    patches: raw.map(value => sceneLedgerPatchSchema.parse(value)), capturedBlocks: [],
+    enabledSectionKeys: new Set(["builtin:present_and_spatial", "builtin:time_and_scene"]), invalidScenePatch: false,
+  });
+  const first = commit(1, [{
+    timeAndScene: { location: "铺子", subLocation: "柜台", fixedAppearance: "摆钟" },
+    upsertPresent: [
+      { name: "甲", kind: "role", action: "抬眼", holding: "钥匙" },
+      { name: "乙", kind: "protagonist", action: "牵着狗", actionOngoing: true },
+    ],
+  }]);
+  assert.doesNotMatch(formatSceneStateForPrompt(first.state), /抬眼/);
+  assert.match(formatSceneStateForPrompt(first.state), /牵着狗/);
+  const second = commit(2, [
+    { upsertPresent: [{ name: "甲", position: "栈桥上", action: "摆手" }], spatialRelations: "并肩" },
+    { timeAndScene: { fixedAppearance: "防浪堤", lightingAndEnv: "晨光" } },
+    { timeAndScene: { location: "码头", subLocation: "北岸", backgroundCategory: "outdoor" } },
+  ]);
+  assert.equal(second.state.timeAndScene.fixedAppearance, "防浪堤");
+  assert.equal(second.state.timeAndScene.lightingAndEnv, "晨光");
+  assert.equal(second.state.present[0]?.position, "栈桥上");
+  assert.equal(second.state.spatialRelations, "并肩");
+  assert.deepEqual(second.state.present.map(entry => entry.action), ["摆手", "牵着狗"]);
+  const third = commit(3, []);
+  assert.deepEqual(third.state.present.map(entry => entry.action), ["", "牵着狗"]);
+  assert.equal(third.state.present[0]?.holding, "钥匙");
+  assert.ok(third.sectionMeta.updatedKeys.includes("builtin:present_and_spatial"));
+  const snapshot = store.getMessageSnapshot(second.lastMessageId!);
+  assert.ok(snapshot?.changeFlags.locationChanged);
+  const image = filterSceneStateForSceneImage(snapshot.snapshot, new Set(["present_and_spatial"]));
+  assert.equal(image.present[0]?.action, "摆手");
+  assert.equal(store.getMessageSnapshot(first.lastMessageId!)?.snapshot.present[0]?.action, "抬眼");
+  const fourth = commit(4, [{ upsertPresent: [{ name: "乙", action: "松手" }] }, { appendNotes: ["到站"] }]);
+  assert.equal(fourth.state.present[1]?.action, "松手");
+  assert.doesNotMatch(formatSceneStateForPrompt(fourth.state), /牵着狗|松手/);
+  assert.equal(commit(5, []).state.present[1]?.action, "");
+});
+
+test("仅改其他账本字段的旧版编辑器保留持续标记，改动动作本身则不沿用原标记", (t) => {
+  const { db, roleId, windowId } = tempDatabase(t);
+  const store = new SceneLedgerStore(db, roleId);
+  const state = stateAt("码头");
+  state.present = [{
+    name: "阿澄", kind: "role", action: "撑着伞", actionOngoing: true,
+    position: "桥边", holding: "伞", mood: "", subtext: "", appearanceDelta: "",
+  }];
+  const first = store.saveWindowState({ windowId, state, now: NOW });
+  const legacy = { ...first.state.present[0]! };
+  delete legacy.actionOngoing;
+  const second = store.saveWindowState({
+    windowId, state: { ...first.state, notes: ["记得还伞"], present: [legacy] },
+    expectedVersion: first.version, now: NOW,
+  });
+  assert.equal(second.state.present[0]?.actionOngoing, true);
+  const third = store.saveWindowState({
+    windowId, state: { ...second.state, present: [{ ...legacy, action: "收起伞" }] },
+    expectedVersion: second.version, now: NOW,
+  });
+  assert.equal(third.state.present[0]?.action, "收起伞");
+  assert.equal(third.state.present[0]?.actionOngoing, undefined);
 });
 
 test("重置账本可保留或清空用户锁定区", (t) => {

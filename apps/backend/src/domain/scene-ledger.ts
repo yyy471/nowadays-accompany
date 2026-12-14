@@ -80,12 +80,13 @@ const timeAndSceneSchema = z.object({
   lightingAndEnv: textField(TEXT_LIMITS.lightingAndEnv),
 });
 
-/** 在场人物：主角默认只记录空间位置／动作／手持物／情绪，不强制外貌。 */
+/** action 默认仅描述该轮镜头。明确仍在持续的动作才跨轮保留。 */
 const presentEntrySchema = z.object({
   name: text(TEXT_LIMITS.presentName).min(1),
   kind: presentKindSchema.default("npc"),
   position: textField(TEXT_LIMITS.presentPosition),
   action: textField(TEXT_LIMITS.presentAction),
+  actionOngoing: z.boolean().optional(),
   holding: textField(TEXT_LIMITS.presentHolding),
   appearanceDelta: textField(TEXT_LIMITS.presentAppearanceDelta),
   mood: textField(TEXT_LIMITS.presentMood),
@@ -236,11 +237,13 @@ const timeAndScenePatchSchema = z.object({
   lightingAndEnv: text(TEXT_LIMITS.lightingAndEnv).optional(),
 });
 
+// 补丁不能由完整条目的默认值填空，否则无法区分省略、主动清空与替换动作。
 const presentEntryPatchSchema = z.object({
-  name: text(TEXT_LIMITS.presentName).min(1),
+  name: presentEntrySchema.shape.name,
   kind: presentKindSchema.optional(),
   position: text(TEXT_LIMITS.presentPosition).optional(),
   action: text(TEXT_LIMITS.presentAction).optional(),
+  actionOngoing: z.boolean().optional(),
   holding: text(TEXT_LIMITS.presentHolding).optional(),
   appearanceDelta: text(TEXT_LIMITS.presentAppearanceDelta).optional(),
   mood: text(TEXT_LIMITS.presentMood).optional(),
@@ -291,9 +294,7 @@ export const sceneLedgerPatchSchema = z.object({
     hairAndBodyDelta: text(TEXT_LIMITS.presentAppearanceDelta).optional(),
   }).optional(),
   timeAndScene: timeAndScenePatchSchema.optional(),
-  present: z.array(presentEntrySchema.extend({
-    appearanceDelta: text(TEXT_LIMITS.presentAppearanceDelta).optional(),
-  })).max(MAX_SCENE_PRESENT).optional(),
+  present: z.array(presentEntryPatchSchema).max(MAX_SCENE_PRESENT).optional(),
   upsertPresent: z.array(presentEntryPatchSchema).max(MAX_SCENE_PRESENT).optional(),
   spatialRelations: text(TEXT_LIMITS.spatialRelations).optional(),
   contactPresence: z.enum(["face_to_face", "apart", "unknown"]).optional(),
@@ -707,6 +708,104 @@ function cloneCustomEntries(
   return result;
 }
 
+/**
+ * 一轮可能有零个或多个补丁。只在回合边界清理动作，旧快照仍能还原当时的镜头。
+ * 群聊在演员交棒时使用同一规则。
+ */
+export function prepareSceneForNextTurn(
+  state: WindowSceneState,
+  options: ScenePatchMergeOptions = {},
+  laterScene = false,
+): WindowSceneState {
+  const groups = options.allowedBuiltinGroups;
+  const spatial = !groups || groups.has("present_and_spatial");
+  if (laterScene) {
+    // 新一天不沿用上一场的时段、光照和天气。固定陈设、携带物与人物关系仍可延续。
+    const next = !groups || groups.has("time_and_scene")
+      ? { ...state, timeAndScene: { ...state.timeAndScene, storyTime: "", lightingAndEnv: "", weather: "" } }
+      : state;
+    if (!spatial) return next;
+    return {
+      ...next, contactPresence: "unknown", spatialRelations: "",
+      present: state.present.map(({ actionOngoing: _ongoing, ...entry }) => ({ ...entry, action: "", position: "" })),
+    };
+  }
+  if (!spatial) return state;
+  return {
+    ...state,
+    present: state.present.map(entry => entry.action && !entry.actionOngoing
+      ? { ...entry, action: "" }
+      : entry),
+  };
+}
+
+/**
+ * 抵达标记可能晚于同轮的站位、光线等细节。先用首次明确的地点清场，
+ * 原补丁仍按顺序生效，若之后再次换场，上一站的细节不会跟随。
+ */
+export function prepareScenePatchesForTurn(
+  state: WindowSceneState,
+  patches: readonly SceneLedgerPatch[],
+): readonly SceneLedgerPatch[] {
+  if (patches[0]?.timeAndScene?.location !== undefined) return patches;
+  const location = patches.find(patch => patch.timeAndScene?.location !== undefined)?.timeAndScene?.location;
+  if (location === undefined || location === state.timeAndScene.location) return patches;
+  return [{ timeAndScene: { location } }, ...patches];
+}
+
+type PresentEntry = WindowSceneState["present"][number];
+
+function mergePresentEntry(
+  previous: PresentEntry | undefined,
+  patch: z.infer<typeof presentEntryPatchSchema>,
+  replace: boolean,
+): PresentEntry {
+  // 同名主角不能通过一次改写 kind 变成可写潜台词的角色。身份变更也不能继承他人的私密内容。
+  const kind = previous?.kind === "protagonist" ? "protagonist" : patch.kind ?? previous?.kind ?? "npc";
+  const same = previous?.kind === kind ? previous : undefined;
+  const carry = replace ? undefined : same;
+  const previousAction = same?.actionOngoing ? same.action : carry?.action;
+  const action = patch.action ?? (patch.actionOngoing === false ? "" : previousAction ?? "");
+  const ongoing = patch.actionOngoing ?? (patch.action === undefined && same?.actionOngoing);
+  return {
+    name: patch.name,
+    kind,
+    position: patch.position ?? carry?.position ?? "",
+    action,
+    ...(action && ongoing ? { actionOngoing: true } : {}),
+    holding: patch.holding ?? same?.holding ?? "",
+    appearanceDelta: patch.appearanceDelta ?? same?.appearanceDelta ?? "",
+    mood: patch.mood ?? carry?.mood ?? "",
+    // 手工备注和历史内容留在原账本，模型只读写角色自己的潜台词。
+    subtext: kind === "role" ? patch.subtext ?? carry?.subtext ?? "" : same?.subtext ?? "",
+  };
+}
+
+/** 仅同步本次明确的配角出入场。换地点本身不能断定谁没有同行。 */
+function reconcilePresence(previous: WindowSceneState, next: WindowSceneState, patch: SceneLedgerPatch): void {
+  const offscreen = new Set<string>();
+  for (const profile of patch.characterProfiles ?? []) {
+    if (profile.status === "offscreen") offscreen.add(profile.name);
+    if (profile.status === "present") offscreen.delete(profile.name);
+  }
+  if (offscreen.size) {
+    next.present = next.present.filter(person => person.kind !== "npc" || !offscreen.has(person.name));
+  }
+  const removed = new Set(patch.removePresentNames);
+  const entered = new Set([...(patch.present ?? []), ...(patch.upsertPresent ?? [])].map(person => person.name));
+  for (const person of previous.present) {
+    if (next.present.some(current => current.name === person.name && current.kind === person.kind)) continue;
+    if (person.kind === "npc") removed.add(person.name);
+    if (patch.spatialRelations === undefined && next.spatialRelations.includes(person.name)) next.spatialRelations = "";
+  }
+  for (const profile of next.characterProfiles) {
+    if (removed.has(profile.name)) profile.status = "offscreen";
+    else if (entered.has(profile.name) && next.present.some(p => p.kind === "npc" && p.name === profile.name)) {
+      profile.status = "present";
+    }
+  }
+}
+
 export function mergeSceneLedgerPatch(
   previous: WindowSceneState,
   patch: SceneLedgerPatch,
@@ -739,6 +838,20 @@ export function mergeSceneLedgerPatch(
   if (allowGroup("time_and_scene") && patch.timeAndScene !== undefined) {
     const scene = next.timeAndScene;
     const { location, subLocation, backgroundCategory } = patch.timeAndScene;
+    // 给当前地点补名字、在同一地点补充细部均无需丢弃陈设。确认离开旧地点后，
+    // 先解除绑定在旧场地的状态，再应用本次明确提供的新信息。
+    if (scene.location && location !== undefined && location !== scene.location) {
+      scene.subLocation = "";
+      scene.fixedAppearance = "";
+      scene.lightingAndEnv = "";
+      if (allowGroup("present_and_spatial")) {
+        next.spatialRelations = "";
+        for (const entry of next.present) {
+          entry.position = "";
+          if (!entry.actionOngoing) entry.action = "";
+        }
+      }
+    }
     if (backgroundCategory === undefined && ((location !== undefined && location !== scene.location) ||
         (subLocation !== undefined && subLocation !== scene.subLocation))) {
       delete scene.backgroundCategory;
@@ -761,32 +874,13 @@ export function mergeSceneLedgerPatch(
       next.spatialRelations = patch.spatialRelations;
     }
     if (patch.present !== undefined) {
-      // 重列在场名单时，省略持续造型沿用同一人物的记录，显式空串表示恢复。
-      next.present = patch.present.map((entry) => ({
-        ...entry,
-        appearanceDelta: entry.appearanceDelta ?? previous.present.find(
-          person => person.name === entry.name && person.kind === entry.kind,
-        )?.appearanceDelta ?? "",
-      }));
+      const byName = new Map(next.present.map(entry => [entry.name, entry]));
+      next.present = patch.present.map(entry => mergePresentEntry(byName.get(entry.name), entry, true));
     }
     if (patch.upsertPresent !== undefined && patch.upsertPresent.length > 0) {
       const byName = new Map(next.present.map((entry) => [entry.name, entry]));
       for (const entry of patch.upsertPresent) {
-        const existing = byName.get(entry.name);
-        if (existing === undefined) {
-          byName.set(entry.name, {
-            name: entry.name,
-            kind: entry.kind ?? "npc",
-            position: entry.position ?? "",
-            action: entry.action ?? "",
-            holding: entry.holding ?? "",
-            appearanceDelta: entry.appearanceDelta ?? "",
-            mood: entry.mood ?? "",
-            subtext: entry.subtext ?? "",
-          });
-        } else {
-          mergeDefined(existing, entry);
-        }
+        byName.set(entry.name, mergePresentEntry(byName.get(entry.name), entry, false));
       }
       next.present = [...byName.values()].slice(0, MAX_SCENE_PRESENT);
     }
@@ -818,6 +912,10 @@ export function mergeSceneLedgerPatch(
       }
     }
     next.characterProfiles = capProfiles([...byName.values()]);
+  }
+  if (allowGroup("present_and_spatial") && allowGroup("character_profiles") &&
+      (patch.present || patch.upsertPresent || patch.removePresentNames || patch.characterProfiles)) {
+    reconcilePresence(previous, next, patch);
   }
 
   if (allowGroup("goals")) {
@@ -1012,7 +1110,7 @@ export function filterSceneStateForSceneImage(
   return {
     timeAndScene: timeEnabled ? { ...state.timeAndScene } : empty.timeAndScene,
     ...(state.roleAttire ? { roleAttire: { ...state.roleAttire } } : {}),
-    present: presentEnabled ? state.present.map((entry) => ({ ...entry })) : [],
+    present: presentEnabled ? state.present.map((entry) => ({ ...entry, subtext: "" })) : [],
     spatialRelations: presentEnabled ? state.spatialRelations : "",
     ...(presentEnabled && state.contactPresence ? { contactPresence: state.contactPresence } : {}),
     characterProfiles: profileEnabled
@@ -1121,11 +1219,11 @@ function joinParts(parts: readonly (string | undefined)[]): string {
 function formatPresentEntry(entry: WindowSceneState["present"][number]): string {
   const details = joinParts([
     entry.position,
-    entry.action,
+    entry.actionOngoing && entry.action ? `持续动作：${entry.action}` : "",
     entry.holding.length > 0 ? `手持${entry.holding}` : "",
     entry.appearanceDelta.length > 0 ? `当前造型变化：${entry.appearanceDelta}` : "",
-    entry.mood.length > 0 ? `情绪：${entry.mood}` : "",
-    entry.subtext.length > 0 ? `潜台词：${entry.subtext}` : "",
+    entry.mood.length > 0 ? `${entry.kind === "role" ? "情绪" : "神态推测"}：${entry.mood}` : "",
+    entry.kind === "role" && entry.subtext.length > 0 ? `潜台词：${entry.subtext}` : "",
   ]);
   return details.length > 0
     ? `${entry.name}（${PRESENT_KIND_LABEL[entry.kind]}）：${details}`
@@ -1133,14 +1231,11 @@ function formatPresentEntry(entry: WindowSceneState["present"][number]): string 
 }
 
 function formatProfile(profile: WindowSceneState["characterProfiles"][number]): string {
-  const head =
-    profile.status === "present"
-      ? `${profile.name}（在场）`
-      : `${profile.name}（离场${profile.offscreenLocation.length > 0 ? `，位于${profile.offscreenLocation}` : ""}）`;
+  // 离场后的地点和私下活动用于档案维护，不能直接当作在场角色的已知信息。
+  const head = `${profile.name}（${profile.status === "present" ? "在场" : "离场"}）`;
   const body = joinParts([
     profile.appearance,
     profile.clothing,
-    profile.offscreenActivity,
     profile.knowledgeBoundary.length > 0 ? `知情边界：${profile.knowledgeBoundary}` : "",
   ]);
   return body.length > 0 ? `${head}：${body}` : head;

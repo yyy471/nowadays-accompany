@@ -364,6 +364,10 @@ test("长房间按游标回看，八棒导演和语音精确定位，不遗漏�
   assert.equal(history[0]?.seq, 11);
   assert.equal(history.at(-1)?.seq, 129);
   assert.equal(db.actorHistory(f.secondId, 130, 126).length, 12);
+  const reviewHistory = db.actorHistory(f.secondId, 130, 126, 80);
+  assert.equal(reviewHistory.length, 80);
+  assert.equal(reviewHistory[0]?.seq, 49);
+  assert.ok(reviewHistory.every(t => !t.deleted));
   assert.equal(rooms.speechTurn(roomId, "t1", 1)?.content, "1");
   assert.equal(rooms.speechTurn(roomId, "t1", 2), undefined);
   assert.equal(rooms.speechTurn(roomId, "t128", 1), undefined);

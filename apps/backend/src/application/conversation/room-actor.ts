@@ -10,9 +10,10 @@ import { readWebHistoryProjection } from "../../storage/conversation/web-reading
 import { findAgentEvidence } from "./conversation-history.js";
 import { MemoryStore } from "../../storage/memory/memory-store.js";
 import { resolveSceneBackground } from "../../domain/scene-background.js";
+import { prepareScenePatchesForTurn, type SceneLedgerPatch } from "../../domain/scene-ledger.js";
 import { readStageCardSetFromPayload, resolveActiveStage } from "../../domain/stage-card.js";
 import { isRelevantStageEvidence } from "./stage-verification-evidence.js";
-import { parseVerifierDecision } from "./stage-progression-verifier.js";
+import { parseVerifierDecision, stageVerifierSystem } from "./stage-progression-verifier.js";
 import { resolveTurnModel } from "./turn-model.js";
 import { performanceCatalog } from "../../domain/segment-performance.js";
 import { matchWorldbooks } from "../../domain/worldbook.js";
@@ -26,7 +27,9 @@ import type { RoomBackground, RoomTurn, RoomSeat } from "./room-turn.js";
 import type { ModelMessage } from "../../domain/model.js";
 import type { InlinePerformanceDirective } from "../../domain/inline-performance-tags.js";
 import { AppearanceStore } from "../../storage/media/appearance-store.js";
-import {actorScene,updateRoomLedger,publicRoomLedger,type RoomLedger} from "./room-ledger.js";
+import { actorScene, castName, namedRoomScene, updateRoomLedger, publicRoomLedger, type RoomLedger } from "./room-ledger.js";
+
+export const ROOM_STAGE_HISTORY_LIMIT = 80;
 
 // 房间发言只借用当前任务的资源，续行和投递仍由原房间负责。
 interface RoomActorDeps extends Pick<ConversationContext,
@@ -62,30 +65,118 @@ export interface RoomActorInput {
   releaseSlot(): void;
   reclaimSlot(): Promise<void>;
 }
+function witnessedHistory(input: RoomActorInput) {
+  return input.history.filter(t => t.seq < input.turn.seq && t.status === "completed" && !t.deleted &&
+    t.witnesses.includes(input.seat.roleId));
+}
+
+function speakerName(turn: RoomTurn, roleId: string) {
+  return castName(turn.before?.cast ?? [], roleId);
+}
+
+function recipientNames(turn: RoomTurn): string[] {
+  return (turn.addressedTo ?? []).flatMap(id => speakerName(turn, id) ?? []);
+}
+
+function sourceName(t: RoomTurn) {
+  return t.speakerRoleId ? speakerName(t, t.speakerRoleId) ?? t.name : t.kind === "user" ? "玩家" : "旁白";
+}
+
+function describeTurn(t: RoomTurn, maxChars: number) {
+  const scene = (t.afterLedger ?? t.before?.ledger)?.timeAndScene;
+  const text = roomRoleText(t.content, t);
+  return {
+    sequence: t.seq, speaker: sourceName(t), kind: t.kind, addressedTo: recipientNames(t),
+    present: t.witnesses.flatMap(id => speakerName(t, id) ?? []), witnessCount: t.witnesses.length,
+    createdAt: t.createdAt, storyTime: scene?.storyTime || undefined, location: scene?.location || undefined,
+    text: text.length > maxChars ? text.slice(0, maxChars / 2) + "［中段省略］" + text.slice(-maxChars / 2) : text,
+  };
+}
+
+export function historyLabel(t: RoomTurn) {
+  const names = recipientNames(t);
+  return sourceName(t) + (names.length ? " 对 " + names.join("、") : "");
+}
+
+/** 只剥离开头回显的本棒身份标记，正文中的方括号、引文和其他文字保留。 */
+function roomRoleText(text: string, turn: RoomTurn) {
+  if (!turn.speakerRoleId) return text;
+  const prefix = /^\s*\[(?:接续原话·)?([^\]\r\n]+)\]\s*/u.exec(text);
+  if (!prefix) return text;
+  const audience = recipientNames(turn).join("、") || "在场众人";
+  const matches = [sourceName(turn), turn.name].some(name => prefix[1] === name || prefix[1] === name + " 对 " + audience);
+  return matches ? text.slice(prefix[0].length) : text;
+}
+
+const roomRoleInstructions = [
+  "【群聊现场】方括号内是每条原话的说话人和受话人。玩家才是角色设定里的用户，其他人各有身份，旁白只提供场景。不要在正文抄写方括号标签或席位编号。",
+  "只演自己。沿用本人惯用的措辞、叙述视角和节奏，按与受话人的关系选择称呼、距离和行动。别借用上个人的口吻，也别替玩家或同伴说话、决定、行动或补写反应。",
+  "只凭亲历、已知设定与当下可见可闻的线索回应。转述和心声不能当作亲见或公认事实。私下经历可以改变你的选择，勿擅自公开私聊内容或默认旁人知情。",
+  "接住眼前还悬着的事。被直接问到时，用自己的话回应，让对方听到你的意思。若设定或处境要求沉默，可只用动作。已经有人回答的部分不必复述，需要对方作决定时留给对方。",
+].join("\n");
+
 export async function enrichRoomActor(input: RoomActorInput, access: ConversationContext["roleAccess"], model: (system: string, content: string) => Promise<string>) {
-  const { seat, history } = input;
+  const { seat, turn } = input;
+  const history = witnessedHistory(input);
+  const actor = speakerName(turn, seat.roleId) ?? seat.name;
+  const review = async (system: string, data: object) => {
+    try {
+      return await model(system, JSON.stringify(data));
+    } catch {
+      input.signal.throwIfAborted();
+      // 辅助请求失败时保留原阶段和摘要进度，本棒仍可正常发言。
+      return "";
+    }
+  };
   const role = access.withStore(seat.roleId, s => s.business.getRole(seat.roleId));
   const set = readStageCardSetFromPayload(role.definition.payload);
   const stage = set && resolveActiveStage(set, { currentStageId: seat.stageId ?? null });
-  if (stage && !seat.stageLocked && set) {
-    const evidence = history.filter(t => t.seq > (seat.enteredAfter ?? 0) && t.witnesses.includes(seat.roleId)).slice(-12);
+  if (stage?.transitions.length && !seat.stageLocked && set) {
+    const current = history.filter(t => t.seq > (seat.enteredAfter ?? 0)).slice(-ROOM_STAGE_HISTORY_LIMIT);
+    const recent = current.slice(-12);
+    const targets = new Set(stage.transitions.filter(rule => recent.some(t => isRelevantStageEvidence(t.content, rule)))
+      .map(rule => rule.toStageId));
     const rules = stage.transitions.map((rule, i) => ({ ...rule, ruleId: "rule-" + (i + 1),
       targetTitle: set.stages.find(s => s.stageId === rule.toStageId)?.title ?? rule.toStageId }))
-      .filter(rule => evidence.some(t => t.kind === "user" && isRelevantStageEvidence(t.content, rule)));
+      .filter(rule => targets.has(rule.toStageId));
     if (rules.length) {
-      const raw = await model('核对角色已见证的事实与阶段规则。排除未发生和仅被建议的事。返回 {"approved":false} 或 {"approved":true,"ruleId":"rule-1","evidenceSequences":[序号]}', JSON.stringify({ rules, evidence: evidence.map(t => ({ sequence: t.seq, speaker: t.name, text: t.content })) }));
-      const verdict = parseVerifierDecision(raw, rules, new Map(evidence.map(t => [t.seq, t.turnId])));
-      if (verdict?.approved && access.withStore(seat.roleId, s => s.business.getRole(seat.roleId).definitionRevision) === role.definitionRevision) {
-        seat.stageId = rules.find(r => r.ruleId === verdict.ruleId)!.toStageId;
-        seat.enteredAfter = input.turn.seq - 1;
+      // 累计事件可能被其他人多轮对话隔开。带回近期之前的相关原话，摘要和导演意图均不作证据。
+      const earlier = current.slice(0, -12).filter(t => rules.some(rule => isRelevantStageEvidence(t.content, rule) ||
+        rule.exclude && isRelevantStageEvidence(t.content, { ...rule, trigger: rule.exclude }))).slice(-8);
+      const evidence = [...earlier, ...recent];
+      const system = [
+        stageVerifierSystem,
+        "只复核 actor 本人的群聊阶段。按 JSON 的 sequence、speaker、addressedTo、present 核对当事人、受话人与在场者。",
+        "玩家仅指 kind=user。分清谁对谁做了什么，旁人受到的照顾、表白、承诺等不能算给本人。已有身份不能代替新发生的经历。独处条件须核对当时的在场名单。",
+      ].join("\n");
+      const raw = await review(system, {
+        actor, currentStage: stage.title, rules, evidence: evidence.map(t => describeTurn(t, 1600)),
+      });
+      const verdict = parseVerifierDecision(raw, rules, new Map(evidence.map(t => [t.seq, t.turnId])), seat.enteredAfter);
+      if (verdict?.approved) {
+        const rule = rules.find(r => r.ruleId === verdict.ruleId)!;
+        const cited = evidence.filter(t => verdict.evidenceMessageIds.includes(t.turnId));
+        const needsPlayer = /玩家|用户|主角|\b(?:user|player)\b/iu.test(rule.trigger);
+        if ((!needsPlayer || cited.some(t => t.kind === "user")) &&
+            cited.some(t => recent.includes(t)) &&
+            access.withStore(seat.roleId, s => s.business.getRole(seat.roleId).definitionRevision) === role.definitionRevision) {
+          seat.stageId = rule.toStageId;
+          seat.enteredAfter = turn.seq - 1;
+        }
       }
     }
   }
   const unsummarized = history.filter(t => t.seq > (seat.summarizedThrough ?? 0));
   if (unsummarized.length >= 80) {
-    const older = unsummarized.slice(0, -20);
-    seat.summary = await model("更新角色亲历的简短摘要，保留人名、时间、事实与未决事项。", JSON.stringify({ previous: seat.summary ?? "", turns: older.map(t => ({ speaker: t.name, text: t.content })) }));
-    seat.summarizedThrough = older.at(-1)!.seq;
+    const older = unsummarized.slice(0, 60);
+    const summary = await review(
+      "更新 actor 亲历的简短摘要。保留谁对谁说过什么、时间顺序、已兑现或撤回的承诺、关系变化和未决事项。区分转述与亲见，勿猜测他人心意。",
+      { actor, previous: seat.summary ?? "", turns: older.map(t => describeTurn(t, 600)) },
+    );
+    if (summary.trim()) {
+      seat.summary = summary;
+      seat.summarizedThrough = older.at(-1)!.seq;
+    }
   }
 }
 // 图节点的来源标识用于工具上下文，角色库中的窗口外键始终为空。
@@ -94,21 +185,9 @@ class RoomActorStore extends ConversationStore {
     return super.appendStreamEvent({ ...input, windowId: null });
   }
 }
-function speakerName(turn: RoomTurn, roleId: string): string | undefined {
-  if (roleId === "player") return "玩家";
-  const cast = turn.before?.cast ?? [];
-  const member = cast.find(s => s.roleId === roleId);
-  if (!member) return undefined;
-  const ambiguous = cast.some(s => s.roleId !== roleId && s.name === member.name);
-  return ambiguous ? member.name + "（席位 " + roleId + "）" : member.name;
-}
-
-function recipientNames(turn: RoomTurn): string[] {
-  return (turn.addressedTo ?? []).flatMap(id => speakerName(turn, id) ?? []);
-}
-
 export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): Promise<RoomActorResult> {
-  const { roomId, name, turn, history, seat, signal } = input;
+  const { roomId, name, turn, seat, signal } = input;
+  const history = witnessedHistory(input);
   const roleId = seat.roleId, executionId = randomUUID();
   const lease = ctx.roleAccess.borrow(roleId), storage = lease.storage, db = storage.business.db;
   let catalog: Awaited<ReturnType<typeof loadAgentTools>> | undefined;
@@ -140,20 +219,32 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
     const tools = catalog = await loadAgentTools({ roleId, taskId, continuationResourceIds, appStore: ctx.appStore, roleAccess: ctx.roleAccess, memory: ctx.memory,
       appRoot: ctx.appRoot, workspaceDir: storage.paths.workspaceDir, admin: ctx.adminServices });
     check();
-    const query = history.slice(-3).map(t => t.content).join("\n");
+    const target = history.find(t => t.turnId === turn.replyToTurnId);
+    const recipients = recipientNames(turn);
+    const audience = recipients.join("、") || "在场众人";
+    const actor = speakerName(turn, roleId) ?? seat.name;
+    const others = turn.witnesses.filter(id => id !== roleId).flatMap(id => speakerName(turn, id) ?? []);
+    const recentReplies = history.filter(t => t.speakerRoleId === roleId).slice(-4).map(t => roomRoleText(t.content, t));
+    // 定向接续可能隔了数棒，召回与世界书同时使用原话和近况。
+    const queryTurns = history.slice(-3).filter(t => t !== target);
+    if (target) queryTurns.unshift(target);
+    const query = queryTurns.map(t => historyLabel(t) + "：" + t.content).join("\n");
     const recall = await ctx.prompt.autoRecall(roleId, executionId, [], [], query);
     const books = readWorldbookRuntime(db, roleId);
-    const worldbook = matchWorldbooks(books, history.slice(-6).map(t => ({ text: t.content })));
+    const clues = history.slice(-6);
+    if (target && !clues.includes(target)) clues.unshift(target);
+    const worldbook = matchWorldbooks(books, clues.map(t => ({ text: t.content })));
     const preset = resolveEffectiveRolePreset(new RoleDialoguePresetStore(db, roleId).getVersionConfig(null));
     const roleState = { ...role.state, outfitId: seat.outfitId ?? null };
     const outfits = new AppearanceStore(db, roleId).listOutfits();
     const outfit = outfits.find(o => o.outfitId === seat.outfitId);
     const sprites = outfit?.sprites ?? [];
     const directives: RoomDirective[] = [];
-    const cast=turn.before?.cast??[seat];
-    let scene=actorScene(turn.before?.ledger,seat,cast);
-    const target = history.find(t => t.turnId === turn.replyToTurnId);
-    const recipients = recipientNames(turn);
+    const patches: SceneLedgerPatch[] = [];
+    const locationTracking = preset.enabledBuiltinGroups.has("time_and_scene");
+    const cast = turn.before?.cast ?? [seat];
+    let scene = actorScene(turn.before?.ledger, seat, cast);
+    const place = turn.before?.background;
     const booksForTurn = turnWorldbook(db, roleId, executionId, books);
     const buildPrompt = () => {
       const taskBrief = ctx.prompt.buildTaskBrief(storage, roleId, taskId, executionId);
@@ -161,18 +252,28 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
         roleContext: { ...role, state: roleState }, recallBriefs: recall.briefs,
         recallWarning: recall.warning, skillBriefs: tools.skillBriefs, warnings: tools.warnings, tools: tools.tools,
         pendingMessages: [], taskBrief, continuation: input.pendingTask && taskBrief ? taskBrief : null,
-        autonomy: null, segmentHalt: null, dialogueMode: "story", replyChannel: "scene",
-        sceneLedger: { enabled: preset.hasAnySceneFeatureForGuardrails, state: scene },
+        autonomy: null, segmentHalt: null, dialogueMode: "story", replyChannel: "scene", groupChat: true, recentReplies,
+        sceneLedger: { enabled: preset.hasAnySceneFeatureForGuardrails, state: namedRoomScene(scene, cast) },
         dialoguePreset: preset, activeStageId: seat.stageId ?? null, outfitBrief: ctx.prompt.buildOutfitBrief(storage, roleId, roleState),
         inlinePerformance: { sprites, voiceEmotion: true },
       });
-      prompt.sessionStable = (prompt.sessionStable ?? "") + "\n群聊现场。只写自己的动作与发言，不代替其他角色或玩家。";
-      prompt.turnRequired = (prompt.turnRequired ?? "") + "\n房间：" + name + "。当前在场席位：" + turn.witnesses.join("、") + "。公开场景：" + JSON.stringify(turn.before ?? {}) + "。本棒意图：" + (turn.beatIntent ?? "");
-      prompt.turnRequired += "\n本棒发言人：" + (speakerName(turn, roleId) ?? seat.name) + "。本棒受话人：" + (recipients.join("、") || "在场众人") + "。";
-      if (target) prompt.turnRequired += "接续下方标为「接续原话」的发言，结合后续变化自然回应。";
+      prompt.sessionStable = (prompt.sessionStable ?? "") + "\n" + roomRoleInstructions;
+      if (preset.hasAnyWritableSceneOutput) {
+        prompt.sessionStable += "\n群聊场景只共享公开的时空、位置和外在表现。别改写其他席位。自己的情绪、潜台词、目标、人物档案、关系和便签只供自己下次接续。";
+      }
+      if (locationTracking) {
+        prompt.sessionStable += "\n实际抵达时，在该句前标 [[nd:place=标准地点名;area=细部;category=cafe]]。area 可省，category 取 indoor/street/outdoor/cafe/neutral。提及或在途不换场。";
+      }
+      const context = [
+        "房间：" + name + "。本棒发言人：" + actor + "。本棒受话人：" + audience + "。",
+        place && !scene.timeAndScene.location ? "可见背景：" + [place.location, place.subLocation].filter(Boolean).join("·") + "。" : "",
+        others.length ? "另有" + others.join("、") + "在场。即便只对玩家说话，也按设定中有人在场时的分寸，独处限定的称呼和举止不要带到人前。" : "",
+        target ? "接续标为「接续原话」的发言，结合其后的变化，把话说给本棒受话人。" : "",
+        turn.beatIntent ? "场控建议（只供参考，人物设定和亲历事实优先）：" + turn.beatIntent : "",
+      ];
+      prompt.turnRequired = [prompt.turnRequired, ...context].filter(Boolean).join("\n");
       if (receipts.length) prompt.turnRequired += "\n原任务的工程回执。核实结果后再交付，不得自动重派结果未知的工程。\n" + JSON.stringify(receipts);
-      if (seat.subtext) prompt.turnRequired += "\n你自己的潜台词：" + seat.subtext;
-      if (seat.summary) prompt.cycleStable = seat.summary;
+      if (seat.summary) prompt.cycleStable = "【本人在此房间的早前亲历摘要】\n" + seat.summary;
       prompt.worldbook = worldbook;
       prompt.worldbookAccess = booksForTurn.access;
       return prompt;
@@ -181,19 +282,19 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
     // 引用保留在原说话人的消息里，已进入摘要时也只补入这一条见证过的原话。
     if (target && !visible.includes(target)) visible.unshift(target);
     const messages: ModelMessage[] = visible.map(t => {
-      const names = recipientNames(t);
-      const source = t.speakerRoleId ? speakerName(t, t.speakerRoleId) ?? t.name : t.kind === "user" ? "玩家" : t.name;
-      const label = (t === target ? "接续原话·" : "") + source + (names.length ? " 对 " + names.join("、") : "");
+      const own = t.speakerRoleId === roleId;
+      // 本人的历史回答保留干净正文，避免模型照着 assistant 前缀继续输出接话标签。
+      const label = own ? "" : "[" + (t === target ? "接续原话·" : "") + historyLabel(t) + "] ";
       return {
-        role: t.speakerRoleId === roleId ? "assistant" : "user",
-        content: "[" + label + "] " + t.content,
+        role: own ? "assistant" : "user",
+        content: label + roomRoleText(t.content, t),
         source: { roomTurnId: t.turnId, sentAt: t.createdAt, replyTarget: t === target },
       };
     });
-    if (history.at(-1)?.kind === "user" && messages.length)
+    if (target?.kind === "user" && target === history.at(-1) && messages.length)
       messages[messages.length - 1]!.source = { ...messages.at(-1)?.source, currentUserRequest: true };
     else
-      messages.push({ role: "user", content: "轮到你在房间里发言。", source: { currentAppRequest: true } });
+      messages.push({ role: "user", content: "【群聊调度】轮到" + actor + "对" + audience + "回应。", source: { currentAppRequest: true } });
     let background: Promise<void> | null = null;
     const runner = ctx.createTurnEngine({ ...turnHost(store, storage.business, storage.paths), tools: tools.tools, maxToolRounds: ctx.maxToolRounds,
       resolveModel: () => resolveTurnModel(ctx, roleId, binding),
@@ -205,11 +306,9 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
         "", context.messages, true, readWebHistoryProjection,
       ).filter(message => message.role === "tool" && message.source?.scope === "task") : [],
       ...(preset.sampling ? { sampling: preset.sampling } : {}),
-      inlineSceneTags:{onPatches:patches=>{
-        if(preset.hasAnyWritableSceneOutput)for(const patch of patches)scene=updateRoomLedger(scene,patch,seat,cast,{allowedBuiltinGroups:preset.enabledBuiltinGroups});
-      }},
+      inlineSceneTags: { onPatches: items => { if (preset.hasAnyWritableSceneOutput) patches.push(...items); } },
       systemPrompt: buildPrompt, inlinePerformanceTags: {
-        ...performanceCatalog(sprites, outfits), scenePlaces: true, initialOutfitId: seat.outfitId ?? null,
+        ...performanceCatalog(sprites, outfits), scenePlaces: locationTracking, initialOutfitId: seat.outfitId ?? null,
         onDirectives: (items, offset) => directives.push(...items.map(item => ({ ...item, offset: item.offset + offset,
           ...(item.outfit ? { homeAssetId: outfits.find(o => o.outfitId === item.outfit)?.home?.assetId ?? '' } : {}),
           ...(item.place ? { background: { ...resolveSceneBackground(books.books, item.place), roleId, bookRevision: books.revision } } : {}) }))) },
@@ -250,10 +349,23 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
     check();
     const resolution = lifecycle.resolve(result, !!input.pendingTask && !input.playerReply);
     const decision = resolution?.decision ?? null;
-    const text = resolution?.notice ?? result.text;
+    const text = resolution?.notice ?? roomRoleText(result.text, turn);
     if (resolution?.notice) {
       directives.length = 0;
-      scene = actorScene(turn.before?.ledger, seat, cast);
+    } else {
+      const prefixLength = result.text.length - text.length;
+      if (prefixLength) {
+        for (const directive of directives) directive.offset = Math.max(0, directive.offset - prefixLength);
+      }
+      // 只有后面确实跟着可见句段的地点才会切换背景。先合并该棒所有增量，防止晚到的地点抹掉新站位。
+      const endOffset = text.trimEnd().length;
+      const arrival = directives.slice().reverse().find(item => item.background && item.offset < endOffset)?.background;
+      if (arrival) patches.push({ timeAndScene: {
+        location: arrival.location, subLocation: arrival.subLocation, backgroundCategory: arrival.fallbackCategory ?? "neutral",
+      } });
+      for (const patch of prepareScenePatchesForTurn(scene, patches)) {
+        scene = updateRoomLedger(scene, patch, seat, cast, { allowedBuiltinGroups: preset.enabledBuiltinGroups });
+      }
     }
     if (!text.trim())
       throw Error("ROOM_EMPTY_REPLY");

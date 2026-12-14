@@ -8,16 +8,29 @@ import type { RoleAccess } from "../role/role-access.js";
 import type { RoleService } from "../role/role-service.js";
 import type { ConversationService } from "./conversation-service.js";
 import type { GroupRooms } from "./group-rooms.js";
-import { enrichRoomActor } from "./room-actor.js";
+import { enrichRoomActor, historyLabel } from "./room-actor.js";
+import { actorScene, namedRoomScene, publicRoomLedger } from "./room-ledger.js";
 import type { createRoomModel } from "./room-model.js";
 import { TaskLifecycle } from "./task-lifecycle.js";
 
 type RoomHandlers = Omit<ConstructorParameters<typeof GroupRooms>[0], "index" | "root" | "scenes">;
 
+function directionText(value: unknown, limit: number) {
+  if (typeof value !== "string") return "";
+  // 导演只有纯文本权限。避免伪造说话人、改写演员账本或向公开历史插入演出协议。
+  if (/\[\[\/?nd:|【群聊调度】|^\s*\[[^\]\r\n]+\]/imu.test(value)) return "";
+  return value.trim().slice(0, limit);
+}
+
 /** 玩家与旁白不占角色席位。按在场顺序从最近一位在场发言人之后继续。 */
 export function nextLocalSpeaker(
-  present: readonly string[], candidates: readonly string[], history: readonly {speakerRoleId: string | null}[],
+  present: readonly string[], candidates: readonly string[],
+  history: readonly {speakerRoleId: string | null; addressedTo?: string[]; witnesses?: string[]}[],
 ): string {
+  const last = history.at(-1);
+  const called = last?.addressedTo?.find(id => candidates.includes(id) && present.includes(id) &&
+    (!last.witnesses || last.witnesses.includes(id)));
+  if (called) return called;
   let previous = -1;
   for (let i = history.length - 1; i >= 0 && previous < 0; i--) {
     const id = history[i]!.speakerRoleId;
@@ -63,6 +76,7 @@ export function createRoomHandlers(deps: {
     throw new AppError(409, "ROOM_DIRECTOR_UNAVAILABLE", "指定的导演服务不可用，请检查服务状态或更换导演");
   }
   return {
+    now,
     seat(id) {
       const role=roleService.getRole(id);
       const outfitId=roleService.getState(id).state.outfitId;
@@ -80,7 +94,7 @@ export function createRoomHandlers(deps: {
       new TaskLifecycle(storage, anchor.roleId).roomReadiness(anchor)),
     taskInvalidated: anchor => roleAccess.withStore(anchor.roleId, storage =>
       new TaskLifecycle(storage, anchor.roleId).suspendRoomTask(anchor)),
-    enrich(input){return enrichRoomActor(input,roleAccess,(system,content)=>roomModel(input.seat.roleId,system,content,512,input.signal));},
+    enrich(input){return enrichRoomActor(input,roleAccess,(system,content)=>roomModel(input.seat.roleId,system,content,"review",input.signal));},
     async actor(input){
       const { roleId } = input.seat;
       const player = input.history.at(-1), previous = input.history.at(-2);
@@ -124,34 +138,44 @@ export function createRoomHandlers(deps: {
           return deps.exists(id) && deps.canStart(id) && directorReady(bindings.resolveChat(id));
         } catch { return false; }
       });
-      if (!modelOwner) return {
-        roleId: nextLocalSpeaker(present.map(s => s.roleId), seats.map(s => s.roleId), history),
-      };
+      const local = () => ({ roleId: nextLocalSpeaker(present.map(s => s.roleId), seats.map(s => s.roleId), history) });
+      if (!modelOwner) return local();
+      // 导演能生成全场可见的旁白、给演员场控建议。只让它接触当前所有人共同见证的原话。
+      const shared = history.filter(t => present.every(s => t.witnesses.includes(s.roleId)));
+      const sharedIds = new Set(shared.map(t => t.turnId));
+      const last = history.at(-1);
+      const ledger = last?.afterLedger ?? last?.before?.ledger;
       const instruction = [
         '你是群聊导演。只返回一个 JSON 对象，从发言、环境旁白和交还玩家中选一项。',
         '发言：{"nextSpeakerRoleId":"候选编号","addressedTo":["受话人编号"],"replyToTurnId":"接续的发言编号","beatIntent":"一句简短意图"}。',
-        '发言人从 seats 选。优先让被问到的人接话。受话人从 present 选，可含上一位发言人，玩家用 player，面向全场用 []。',
-        '接续 history 中实际回应的那一棒。只描述场控意图，台词与动作留给角色自己决定。',
-        '环境旁白：{"publicCue":"简短环境旁白"}。轮到玩家回应或需要留白时：{"yieldToPlayer":true}。',
+        '发言人从 seats 选，优先让被直接叫到、问到的人接话。受话人从 present 选，可含上一位发言人，排除本人。玩家用 player，面向全场用 []。',
+        '从 history 选实际接续的原话，分清谁在问谁、谁等谁回答。可以接续早先的玩家问题，也可让同伴彼此回应。只点出未决事项，别预写台词、动作、内心、亲疏关系和答案。',
+        'history 只含共同见证的内容。有人新加入时，勿追问其缺席时的事。环境旁白 {"publicCue":"简短环境变化"} 只写所有人可感知的客观变化。',
+        '轮到玩家回应或其他人只能重复、附和时，返回 {"yieldToPlayer":true}。remaining 是上限，不必用完。不要为了轮流说话而打断问答。',
       ].join("\n");
       const output = await roomModel(modelOwner, instruction, JSON.stringify({
         seats: seats.map(({roleId,name}) => ({roleId,name})),
         present: present.map(({roleId,name}) => ({roleId,name})),
-        remaining, scene:history.at(-1)?.afterLedger??history.at(-1)?.before?.ledger,
-        history: history.map(t => ({
-          turnId: t.turnId, speaker: t.name, speakerRoleId: t.kind === "user" ? "player" : t.speakerRoleId,
-          addressedTo: t.addressedTo, replyToTurnId: t.replyToTurnId, content: t.content,
+        remaining, scene: ledger && publicRoomLedger(namedRoomScene(actorScene(ledger, undefined, present), present)),
+        history: shared.map(t => ({
+          turnId: t.turnId, kind: t.kind, speaker: t.kind === "user" ? "玩家" : t.name,
+          speakerRoleId: t.kind === "user" ? "player" : t.speakerRoleId,
+          addressedTo: t.addressedTo, replyToTurnId: t.replyToTurnId && sharedIds.has(t.replyToTurnId) ? t.replyToTurnId : null,
+          content: t.content,
         })),
-      }), 256, signal);
-      const result=JSON.parse(output);
-      if(result.yieldToPlayer===true)return {yield:true};
-      if(typeof result.publicCue==="string"&&result.publicCue.trim())return {cue:result.publicCue.trim().slice(0,500)};
+      }), "director", signal);
+      const result=JSON.parse(output.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/iu, "$1"));
+      if (result.yieldToPlayer === true) return { yield: true };
+      const cue = directionText(result.publicCue, 500);
+      if (cue) return { cue };
       const speaker = seats.find(s => s.roleId === result.nextSpeakerRoleId);
-      if (!speaker) return {roleId:seats[0]!.roleId};
+      if (!speaker) return local();
+      const validTarget = result.replyToTurnId === undefined || sharedIds.has(result.replyToTurnId);
+      const beatIntent = validTarget && directionText(result.beatIntent, 240);
       return {
         roleId: speaker.roleId,
-        ...(typeof result.beatIntent === "string" && {beatIntent: result.beatIntent.slice(0,240)}),
-        ...(typeof result.replyToTurnId === "string" && {replyToTurnId: result.replyToTurnId}),
+        ...(beatIntent && { beatIntent }),
+        ...(validTarget && typeof result.replyToTurnId === "string" && {replyToTurnId: result.replyToTurnId}),
         ...(Array.isArray(result.addressedTo) && {
           addressedTo: result.addressedTo.filter((id:unknown) => typeof id === "string"),
         }),
@@ -162,7 +186,7 @@ export function createRoomHandlers(deps: {
         const db=storage.business.db;
         db.transaction(()=>{
           db.prepare("INSERT INTO group_turn_mirrors VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(turnId) DO NOTHING")
-            .run(turn.turnId,room.roomId,room.name,turn.revision,turn.seq,turn.speakerRoleId,turn.name,turn.content,turn.createdAt);
+            .run(turn.turnId,room.roomId,room.name,turn.revision,turn.seq,turn.speakerRoleId,historyLabel(turn),turn.content,turn.createdAt);
           upsertEvidence(db,{roleId:id,sourceKind:"group_turn",sourceId:turn.turnId,windowId:null,taskId:null,executionId:null,
             sourceStatus:"completed",occurredAt:turn.createdAt,localDate:localDateFromIso(turn.createdAt,deps.timeZone)});
         })();

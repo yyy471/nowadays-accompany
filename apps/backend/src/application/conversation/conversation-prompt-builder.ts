@@ -53,6 +53,7 @@ import type { AgentSystemPrompt } from "./agent-context.js";
 import type { MemoryQueryService } from "../memory/memory-query-service.js";
 import { buildReflectionContextBlock } from "./autonomy-reflection.js";
 import { isUserSelfCorrection } from "./conversation-history.js";
+import { recentExpressionHint, phoneRelationshipHint, recallContextQuery, voiceDirection } from "./dialogue-continuity.js";
 import { voiceEmotionEngineHint } from "./segment-annotation-service.js";
 import {
   formatWindowRollingSummary,
@@ -112,27 +113,12 @@ export class ConversationPromptBuilder {
     pendingMessages: readonly ClaimedMessage[],
     recent: readonly ConversationMessageView[],
     extraQuery = "",
+    storyClock = false,
   ): Promise<{ briefs: RecallBrief[]; warning: string | null }> {
-    const parts = [...pendingMessages].reverse().map((message) =>
-      [message.content, ...(message.attachments?.map((attachment) => attachment.fileName) ?? [])]
-        .join(" "),
-    );
-    parts.push(extraQuery);
-    // 只在用户简短承接前文时借用最近一轮，避免角色自己反复提的旧事持续占据召回。
-    const followsPrevious = /^(?:那个呢|那件事呢|那后来呢|然后呢|后来呢|接着(?:说|讲)?|继续(?:说|讲)?|再说说|你刚(?:刚|才)说的(?:那个)?|what happened next|go on|tell me more)[啊呀吧吗呢？?！!。.…\s]*$/iu;
-    if (!extraQuery && followsPrevious.test(pendingMessages.at(-1)?.content.trim() ?? "")) {
-      const pendingIds = new Set(pendingMessages.map((message) => message.messageId));
-      const previous = recent.filter((message) => !pendingIds.has(message.messageId) && message.status !== "generating");
-      parts.push(...previous.slice(-2).map((message) =>
-        [message.content, ...(message.attachments?.map((attachment) => attachment.fileName) ?? [])].join(" "),
-      ));
-    }
-    const query = parts.map((part) => {
-      const text = part.replace(/\s+/g, " ").trim();
-      return text.length > 500 ? `${text.slice(0, 180)} ${text.slice(-319)}` : text;
-    }).filter(Boolean).join(" ").slice(0, 500);
+    const query = recallContextQuery(pendingMessages, recent, extraQuery);
     if (!query) return { briefs: [], warning: null };
-    const dates = extractDateRange(query, this.ctx.now(), this.ctx.timeZone);
+    // 借来的上一轮台词、故事上下文和文件名不能给本次回忆强加日期。
+    const dates = extractDateRange(pendingMessages.map(m => m.content).join(" "), this.ctx.now(), this.ctx.timeZone, storyClock);
     try {
       const result = await this.ctx.memory.searchHybrid(
         roleId,
@@ -347,6 +333,14 @@ export class ConversationPromptBuilder {
     dialogueMode?: "chat" | "story";
     /** 当前直聊回复渠道。DL-233 接入时由渠道路由显式传入。 */
     replyChannel?: "scene" | "phone";
+    /** 群聊的阶段复核和私有字段由席位管理，演员不能替直接窗口提名。 */
+    groupChat?: boolean;
+    /** 只含同一演员、同一渠道最近提交的正文。 */
+    recentReplies?: readonly string[];
+    /** 近期用户明确更改过安排或提出过限制，避免把指代含混的追问当作撤销。 */
+    recentBoundary?: boolean;
+    previousUserAt?: string;
+    laterScene?: boolean;
     dialoguePreset?: ResolvedDialoguePreset | null;
     /** 本次是否由无用户消息的故事自动推进触发（DL-203）。 */
     storyContinue?: boolean;
@@ -377,7 +371,13 @@ export class ConversationPromptBuilder {
     activeStageId?: string | null;
   }): AgentSystemPrompt {
     const optional: Array<AgentSystemPrompt["optional"][number]> = [];
-    const resolvedPreset = input.dialoguePreset ?? null;
+    const groupChat = input.groupChat === true;
+    const preset = input.dialoguePreset ?? null;
+    const resolvedPreset = groupChat && preset ? {
+      ...preset, customSceneItems: [], tagCaptureItems: [],
+      hasAnyWritableSceneOutput: preset.hasAnyWritableBuiltinGroup,
+      hasAnySceneFeatureForGuardrails: preset.enabledBuiltinGroups.size > 0,
+    } : preset;
     const rawPresetItems = resolvedPreset?.promptItems ?? [];
     const userMessages = input.pendingMessages.map((message) => message.content);
     const adminSeat = isAdminSeat(input.roleContext.builtinKey);
@@ -385,7 +385,7 @@ export class ConversationPromptBuilder {
     const exchange = input.tools.some((tool) => tool.name === "role_chat_reply");
     const phoneReply = input.autonomy === null && input.replyChannel === "phone";
     const sceneReply = input.autonomy === null && !phoneReply;
-    const directCharacterReply = !adminSeat && input.autonomy === null && !exchange;
+    const directCharacterReply = !adminSeat && input.autonomy === null && !exchange && !groupChat;
     const shortForegroundTask = directCharacterReply && input.continuation === null && input.taskBrief?.settledForegroundRead
       ? input.taskBrief : null;
     const channelScope = phoneReply ? "phone" : "scene";
@@ -418,6 +418,8 @@ export class ConversationPromptBuilder {
           })
         : null;
     const hasMultiStageCard = !adminSeat && isMultiStageCardSet(stageCardSet);
+    const canProposeStage = sceneReply && directCharacterReply && hasMultiStageCard &&
+      input.sceneLedger?.state.progression?.stageLocked !== true && !!activeStage?.transitions.length;
     const stageChannel = phoneReply
       ? "phone"
       : exchange
@@ -480,6 +482,8 @@ export class ConversationPromptBuilder {
     stableLines.push(
       "角色卡给出性格底色，眼前关系以实际经历为准；不替用户说话、做决定或描写内心。",
       "按说话人区分对方告知、自己观察与个人猜测；未核对的原话与未确认结果不要编造，未知保持未知，引用他人发言先对得上原话。",
+    );
+    if (!groupChat) stableLines.push(
       "可用工具规则：",
       ...(input.tools.some((tool) => tool.name === "wardrobe_list") && input.outfitBrief?.items.length
         ? ["- 平时只读取当前在身着装；剧情换衣或询问衣柜细节时调用 wardrobe_list。"]
@@ -536,6 +540,11 @@ export class ConversationPromptBuilder {
 
     // Layer 2：会话稳定态（BP2，按渠道 × 对话模式 × 预设装配：直聊渠道按 channelScope 过滤预设条目、输出格式、护栏与静态演出/账本 schema）。
     const sessionLines: string[] = [];
+    const sessionReductions: Array<NonNullable<AgentSystemPrompt["sessionReductions"]>[number]> = [];
+    const examples = compiledStage?.sceneExamples;
+    if (examples && examples.full !== examples.first) {
+      sessionReductions.push({ full: examples.full, compact: examples.first });
+    }
     const sceneFeatureActive =
       sceneReply &&
       (resolvedPreset !== null
@@ -576,6 +585,7 @@ export class ConversationPromptBuilder {
       if (compiledStage?.phoneVoiceHint) {
         sessionLines.push(compiledStage.phoneVoiceHint);
       }
+      if (activeStage) sessionLines.push("沿用人物的年代、亲疏和用词习惯。称谓不改变整句语体。只接短信里能知道的事，不遥写对方的表情、姿态或意图。");
     } else {
       if (compiledStage?.sceneXml) {
         sessionLines.push(compiledStage.sceneXml);
@@ -591,6 +601,9 @@ export class ConversationPromptBuilder {
         /"(?:style|writing_style|文风|叙事风格|写作风格|回复风格)"/iu.test(legacyCard?.corePayloadJson ?? "");
       const hasAuthorStyle = Boolean(activeStage?.style?.trim() || activeStage?.examples.length || hasLegacyStyle);
       sessionLines.push(buildReplyPacingInstruction(mode, resolvedPreset?.replyPacing ?? "auto", hasAuthorStyle));
+      if (activeStage && hasAuthorStyle) {
+        sessionLines.push("从示例体会措辞、留白、动作与台词的衔接。保留作者明定的节拍和称谓，让篇幅随这件事的分量变化。小事说到点就停，动作落在当下这件事上，无需凑齐样例的段数与外貌细节。");
+      }
       const presetPov = resolvedPreset?.narrationPov ?? "auto";
       const effectivePov =
         presetPov === "auto"
@@ -633,14 +646,10 @@ export class ConversationPromptBuilder {
             );
           }
           // 静态 Block 1 只展开 {{char}}/{{user}}/{{date}}/{{weekday}}，刻意不传 localTime（{{time}} 留待 Layer 4 动态尾锚，以免每分钟击穿 BP2 缓存）。
-          sessionLines.push(
-            ...buildSceneOutputInstructions(
-              resolvedPreset,
-              input.roleContext.displayName,
-              macroContext,
-            ),
-          );
-          if (hasMultiStageCard) {
+          const format = buildSceneOutputInstructions(resolvedPreset, input.roleContext.displayName, macroContext);
+          sessionLines.push(format.full);
+          sessionReductions.push(format);
+          if (canProposeStage) {
             sessionLines.push(
               '仅当本轮已明确满足可达阶段转换条件时，可在 [[nd:scene]] 补丁内附加 "stageProposal":{"to":"目标stageId","evidence":"触发事实摘要"}；未触发则省略，勿在正文提及阶段名称。',
             );
@@ -658,7 +667,7 @@ export class ConversationPromptBuilder {
           }
         }
       }
-      if (!writableSceneOutput && hasMultiStageCard) {
+      if (!writableSceneOutput && canProposeStage) {
         sessionLines.push(
           '【阶段转换提名】仅当本轮对话已发生明确满足可达阶段转换条件的剧情事实时，在回复最末行附单行标签 [[nd:scene]]{"stageProposal":{"to":"目标stageId","evidence":"本轮已发生的明确事实"}}[[/nd:scene]]；未触发请完全省略该标签，勿输出其它视觉字段，也不要在正文提及阶段名称或编号。',
         );
@@ -720,6 +729,17 @@ export class ConversationPromptBuilder {
 
     // Layer 4：本轮动态上下文（当前状态、业务精度时间、场景最新账本、当前立绘差分、任务进度、自主唤醒、收尾指令与末尾近端提醒）。
     const turnRequiredLines: string[] = [...dynamicPresetLines];
+    const roleplay = !adminSeat && input.autonomy === null && !exchange && input.continuation === null &&
+      (input.taskBrief === null || shortForegroundTask !== null);
+    if (roleplay && guardrailsEnabled && (resolvedPreset?.guardrailRules.antiRepetition ?? true)) {
+      const hint = recentExpressionHint(input.recentReplies ?? [], phoneReply);
+      if (hint) turnRequiredLines.push(hint);
+    }
+    if (roleplay && phoneReply && input.sceneLedger?.enabled && guardrailsEnabled &&
+        (resolvedPreset?.guardrailRules.emotionalDrive ?? true)) {
+      const hint = phoneRelationshipHint(input.sceneLedger.state, resolvedPreset?.enabledBuiltinGroups, input.roleContext.displayName);
+      if (hint) turnRequiredLines.push(hint);
+    }
     const visibleState = Object.fromEntries(
       Object.entries(input.roleContext.state).filter(
         ([key]) => key !== "outfitId" && key !== "outfitReviewedOn",
@@ -734,6 +754,12 @@ export class ConversationPromptBuilder {
       turnRequiredLines.push("当前窗口采用剧情推进时钟：以账本中的剧情时间与地点为准。");
     } else {
       turnRequiredLines.push(`当前时间：${localClock.label}`);
+      if (roleplay && directCharacterReply && input.previousUserAt && Number.isFinite(Date.parse(input.previousUserAt))) {
+        const previous = localDateTimeLabelFromIso(input.previousUserAt, this.ctx.timeZone);
+        if (previous.localDate !== localClock.localDate) {
+          turnRequiredLines.push(`用户上一次发言的实际发送时间为 ${previous.label}。区分发送时间与讲述的事发时间，按已知间隔接续。`);
+        }
+      }
     }
     if (sceneReply) {
       const scene = input.sceneLedger?.state ?? null;
@@ -765,24 +791,28 @@ export class ConversationPromptBuilder {
     if (onDemandReference !== null) {
       turnRequiredLines.push(onDemandReference);
     }
-    const stageLocked = input.sceneLedger?.state.progression?.stageLocked === true;
+    if (directCharacterReply && hasMultiStageCard && input.sceneLedger?.state.progression?.stageLocked) {
+      turnRequiredLines.push("保留现有关系定位。遇到试探或表态，按此刻的感受回应，可以说出自己想要什么，勿擅自把双方身份写成已经改变。");
+    }
     if (
-      sceneReply &&
+      canProposeStage &&
       stageCardSet !== null &&
-      activeStage !== null &&
-      !stageLocked &&
-      activeStage.transitions.length > 0
+      activeStage !== null
     ) {
       const titleById = new Map(stageCardSet.stages.map((s) => [s.stageId, s.title]));
+      // 以判定者的视角标清条件中的行动人，避免“你”混指演员和玩家。
+      const renderCondition = (value: string) => renderDialoguePresetText(value, input.roleContext.displayName, {
+        ...macroContext, userName: userCallName?.trim() || "用户", localTime: localClock.localTime,
+      });
       turnRequiredLines.push(
         "【当前阶段与可达转换（仅作判定参考，正文不得提及阶段名或编号）】",
         `当前阶段：${activeStage.stageId}（${activeStage.title}）`,
         "可达转换：",
         ...activeStage.transitions.map((t) => {
           const toTitle = titleById.get(t.toStageId) ?? t.toStageId;
-          return `- 目标 ${t.toStageId}（${toTitle}）：触发条件=${t.trigger}${t.exclude ? `；排除=${t.exclude}` : ""}`;
+          return `- 目标 ${t.toStageId}（${toTitle}）：触发条件=${renderCondition(t.trigger)}${t.exclude ? `；排除=${renderCondition(t.exclude)}` : ""}`;
         }),
-        "仅当已发生明确满足触发条件的剧情事实时，在 [[nd:scene]] 中附带 stageProposal；否则省略。",
+        "仅当已发生明确满足触发条件的剧情事实时，在 [[nd:scene]] 中附带 stageProposal；否则省略。既有身份和称呼、假设、转述、排练均不能单独证明转变。按当前关系回应，别为了达成条件引导剧情或预演后续关系。",
       );
     }
     if (input.pendingMessages.length > 1) {
@@ -856,7 +886,7 @@ export class ConversationPromptBuilder {
         turnRequiredLines.push(input.reflectionContext);
       }
     }
-    const attire = input.sceneLedger?.state.roleAttire;
+    const attire = phoneReply ? undefined : input.sceneLedger?.state.roleAttire;
     const current = input.outfitBrief?.current;
     const anchor = current ? `${current.name}：${current.description ?? current.name}` : null;
     if (attire?.state === "nude") {
@@ -933,7 +963,7 @@ export class ConversationPromptBuilder {
     let requiredFooter: string | undefined;
     const antiOmniscience = guardrailsEnabled && (resolvedPreset?.guardrailRules.antiOmniscience ?? true);
     const knownFactsReminder = antiOmniscience
-      ? "可即兴写正在发生的事；被问及已有的具体事实，角色按见闻回答，不清楚就自然发问或核实。"
+      ? "可即兴写正在发生的事。被问及已有的具体事实，按见闻回答，不清楚就自然发问或核实。新提议直接说，别无据加上“上次那家”或“像往常一样”。"
       : "";
     if (input.autonomy === null && input.segmentHalt === null) {
       if (phoneReply) {
@@ -962,6 +992,23 @@ export class ConversationPromptBuilder {
     }
 
     if (requiredFooter !== undefined) {
+      if (roleplay && input.laterScene) {
+        requiredFooter += "已切到另一日的场景。沿用关系与约定，人物此刻的站位和接触从新场景建立，别让牵手、拥抱或递物从上一次见面一直持续到现在。";
+      }
+      if (roleplay && directCharacterReply && input.recentBoundary) {
+        requiredFooter += "涉及先前的安排，按当事人最后一次明确说定的内容来。含糊的追问没有撤销先前的拒绝或取消，意思不明时先接话确认，别擅自写成已出发、见面或履约。";
+      }
+      if (roleplay && guardrailsEnabled && (resolvedPreset?.guardrailRules.emotionalDrive ?? true)) {
+        requiredFooter += "让相关经历影响此刻的选择和分寸。信任受损或逐渐熟悉时，落实到你这次愿意做什么，无需解释性格或复盘往事。";
+      }
+      if (roleplay && antiOmniscience && sceneReply) {
+        requiredFooter += (resolvedPreset?.interiority === "allow_inline" ? "内心描写只限自己。" : "旁白只写镜头能拍到的事。") +
+          "猜到什么用自己的言行表现。只写自己这一侧的动作，把对方是否接过、握住或回应留给对方。外貌特写要与此刻互动有关。";
+      }
+      if (roleplay && activeStage) {
+        requiredFooter += voiceDirection(phoneReply ? compiledStage?.phoneVoiceHint ?? "" : activeStage.style ?? "",
+          phoneReply, (resolvedPreset?.replyPacing ?? "auto") === "auto");
+      }
       const reminder = filterPresetItemsByChannel(resolvedPreset?.recencyItems ?? [], channelScope)
         .map((item) => renderDialoguePresetText(item.text, input.roleContext.displayName, { ...macroContext, localTime: localClock.localTime }).trim())
         .filter(Boolean)
@@ -971,6 +1018,7 @@ export class ConversationPromptBuilder {
     }
 
     const stablePrefix = stableLines.join("\n");
+    if (examples) sessionReductions.push({ full: examples.first, compact: "", minimumOnly: true });
     const sessionStable = sessionLines.join("\n");
     const cycleStable = rollingSummary;
     const turnRequired = turnRequiredLines.join("\n");
@@ -978,15 +1026,16 @@ export class ConversationPromptBuilder {
       required: stablePrefix,
       stablePrefix,
       ...(sessionStable.length > 0 ? { sessionStable } : {}),
+      ...(sessionReductions.length ? { sessionReductions } : {}),
       ...(cycleStable.length > 0 ? { cycleStable } : {}),
       turnRequired,
       ...(requiredFooter === undefined ? {} : { requiredFooter }),
       ...(antiOmniscience ? { remindWhenWorldbookAbsent: true } : {}),
       optional,
-      dialogueClock: {
+      ...(sceneClockIsStory ? {} : { dialogueClock: {
         today: localClock.localDate,
         timeZone: this.ctx.timeZone,
-      },
+      } }),
       stripThinkingTags: resolvedPreset?.stripThinkingTags ?? true,
     };
   }
@@ -1056,15 +1105,21 @@ export function recallStepTopic(calls: readonly ModelToolCall[]): string {
   return [...topics].join(" ").slice(0, 240);
 }
 
-function extractDateRange(
+export function extractDateRange(
   text: string,
   now: Date,
   timeZone: string | undefined,
+  storyClock = false,
 ): { dateFrom?: string; dateTo?: string } {
+  // 同时提及不同日子、从当下追溯旧事时，保留全文检索，不能硬裁到最近一天。
+  const days = new Set(text.match(/\d{4}-\d{2}-\d{2}|今天|昨天|大?前天/gu));
+  if (days.size !== 1 || /去年|前年|上(?:周|个?月|星期|次|回)|当年|那(?:天|次|年|时候)|以前|之前|过去|当初|[一二三四五六七八九十几两\d]+(?:年|个?月|周|天)前/u.test(text)) return {};
   const explicit = /(\d{4}-\d{2}-\d{2})/.exec(text);
   if (explicit?.[1] !== undefined) {
     return { dateFrom: explicit[1], dateTo: explicit[1] };
   }
+  // 剧情里的“昨天”可能只在现实中经过了几分钟，不能按设备日期过滤掉它。
+  if (storyClock || text.includes("大大前天")) return {};
   const today = localDateFromIso(now.toISOString(), timeZone);
   if (text.includes("今天")) {
     return { dateFrom: today, dateTo: today };
@@ -1074,7 +1129,7 @@ function extractDateRange(
     return { dateFrom: date, dateTo: date };
   }
   if (text.includes("前天")) {
-    const date = shiftDate(today, -2);
+    const date = shiftDate(today, text.includes("大前天") ? -3 : -2);
     return { dateFrom: date, dateTo: date };
   }
   return {};
@@ -1134,7 +1189,7 @@ function buildSceneOutputInstructions(
   resolved: ResolvedDialoguePreset | null,
   roleName: string,
   macroValues?: { localDate?: string; weekday?: string },
-): string[] {
+): { full: string; compact: string } {
   const allowBuiltin = (key: "time_and_scene" | "present_and_spatial" | "character_profiles" | "goals" | "relationship_and_tone" | "notes"): boolean =>
     resolved === null || resolved.enabledBuiltinGroups.has(key);
 
@@ -1145,7 +1200,7 @@ function buildSceneOutputInstructions(
   if (allowBuiltin("present_and_spatial")) {
     sample.roleAttire = { state: "modified", effectiveClothing: "仍穿白衬衫", hairAndBodyDelta: "已扎高马尾" };
     sample.upsertPresent = [
-      { name: "角色名", kind: "role", position: "窗边" },
+      { name: "角色名", kind: "role", position: "窗边", holding: "信封", mood: "迟疑", subtext: "想问清寄信缘由" },
       { name: "用户", kind: "protagonist" },
     ];
     sample.spatialRelations = "隔着书桌";
@@ -1159,7 +1214,7 @@ function buildSceneOutputInstructions(
     sample.upsertGoals = [{ title: "阅读来信", status: "active", progress: "刚拆开信封" }];
   }
   if (allowBuiltin("relationship_and_tone")) {
-    sample.relationshipAndTone = { tone: "平静" };
+    sample.relationshipAndTone = { tone: "迟疑", relationshipDynamics: "因上次失约，暂时不肯再约时间" };
   }
   if (allowBuiltin("notes")) {
     sample.appendNotes = ["桌上还有一封未拆的信"];
@@ -1192,6 +1247,7 @@ function buildSceneOutputInstructions(
     rules.push(
       "upsertPresent 必须是对象数组（每项带 name，kind 只用 role、protagonist 或 npc；只修改或新增提及的人并保留其余人，离场用 removePresentNames 移除）",
       "用 upsertPresent 按姓名更新。appearanceDelta 写轮末仍有效的发型及穿着变化，action 写拨发、系扣等这一刻的动作。愿望、假设、遮挡不改变造型。脱下衣物后，如有明确去向，将其写入 holding 或 spatialRelations",
+      "action 默认仅本轮有效，持续动作同时写 actionOngoing:true，结束时 action 写空串。站位写 position，接触写 spatialRelations，交接时同步更新双方 holding，空手写空串。subtext 只写自己的想法",
       '主角色的持续造型使用 roleAttire。其他人物未变时省略 appearanceDelta；发生变化时写齐仍有效的差异，全部恢复默认才写空字符串 ""',
     );
   }
@@ -1204,11 +1260,19 @@ function buildSceneOutputInstructions(
     );
   }
   if (allowBuiltin("relationship_and_tone")) {
-    rules.push("relationshipAndTone 必须是对象");
+    rules.push("relationshipAndTone 必须是对象。仅在相处方式确有改变时更新 relationshipDynamics，简记哪件事如何影响自己的选择或边界，仍有效的约定与芥蒂要保留，解决后更新。tone 只记此刻气氛，勿猜对方心意");
   }
   if (allowBuiltin("notes")) {
     rules.push("appendNotes / removeNotes 为字符串数组（只增量追加或移除笔记，不要全量重写）");
   }
+  // 小窗口仍须遵守自定义字段原文、启用分组和增量写入约束。删去示例取值，改为字段类型速查。
+  const compact = ["正文后另起一行 [[nd:scene]]{}[[/nd:scene]]，仅填已知增量，未知省略，无变化用 {}，禁止改 userLocked。"];
+  if (allowBuiltin("time_and_scene")) compact.push("timeAndScene 对象含 storyTime、location、fixedAppearance");
+  if (allowBuiltin("present_and_spatial")) compact.push("upsertPresent 对象数组按 name、kind(role/protagonist/npc)更新，position 站位，holding 持物，action 瞬时动作，持续加 actionOngoing:true，离场用 removePresentNames，spatialRelations 为文本");
+  if (allowBuiltin("character_profiles")) compact.push("characterProfiles 对象数组含 name、status(present/offscreen)");
+  if (allowBuiltin("goals")) compact.push("upsertGoals 对象数组含 title、status(active/completed)、progress，移除用 removeGoalTitles");
+  if (allowBuiltin("relationship_and_tone")) compact.push("relationshipAndTone 对象含 tone 和 relationshipDynamics，记录事件对选择的影响");
+  if (allowBuiltin("notes")) compact.push("appendNotes/removeNotes 字符串数组");
   if (customItems.length > 0) {
     const fieldSpecs = customItems
       .map((item) => {
@@ -1223,11 +1287,11 @@ function buildSceneOutputInstructions(
         return `${schema.key}（${item.title}，${kindLabel}${desc}）— ${renderDialoguePresetText(item.text, roleName, macroValues)}`;
       })
       .join("；");
-    rules.push(
-      `custom 为扩展场景对象，仅允许写入已启用字段：${fieldSpecs}；需删除某字段整项时用 removeCustomKeys 字符串数组`,
-    );
+    const customRule = `custom 为扩展场景对象，仅允许写入已启用字段：${fieldSpecs}；需删除某字段整项时用 removeCustomKeys 字符串数组`;
+    rules.push(customRule);
+    compact.push(customRule);
   }
   rules.push("禁止用字符串、字符串列表或 null 代替对象或对象数组结构。");
   lines.push(rules.join("；"));
-  return lines;
+  return { full: lines.join("\n"), compact: compact.join("；") };
 }

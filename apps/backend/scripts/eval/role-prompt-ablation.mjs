@@ -4,7 +4,8 @@ import fs from "node:fs";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
-import { ConversationService } from "../../src/application/conversation/conversation-service.ts";
+import { ConversationPromptBuilder } from "../../src/application/conversation/conversation-prompt-builder.ts";
+import { buildSceneReplyFormatInstruction } from "../../src/domain/dialogue-preset.ts";
 import { DEFAULT_MAX_TOOL_ROUNDS } from "../../src/application/conversation/agent-graph.ts";
 import { roleCardForDialogue } from "../../src/application/role/role-card-dialogue.ts";
 import { selectAgentContext } from "../../src/application/conversation/agent-context.ts";
@@ -53,18 +54,19 @@ function renderPair(probe, baseUrl) {
   const [id, user] = probe;
   const roleContext = { isBuiltin: false, displayName: "林知夏", definitionText: card, definitionPayload: {}, stateVersion: 1, state: {} };
   // 调用真实生成路径；这里只固定来自 SQLite、时钟与工具目录的输入，不另行仿写完整提示。
-  const system = ConversationService.prototype.buildSystemPrompt.call({
-    now: () => new Date(fixedTime), maxToolRounds: DEFAULT_MAX_TOOL_ROUNDS,
-  }, {
+  const system = new ConversationPromptBuilder({
+    now: () => new Date(fixedTime), maxToolRounds: DEFAULT_MAX_TOOL_ROUNDS, autoRecallLimit: 0,
+    memory: { searchHybrid() { throw Error("UNEXPECTED_MEMORY_SEARCH"); } },
+  }).buildSystemPrompt({
     roleContext, pendingMessages: [{ content: user }], recallBriefs: [], recallWarning: null, warnings: [],
     skillBriefs: [], tools: [], taskBrief: null, continuation: null, autonomy: null, outfitBrief: null, segmentHalt: null,
   });
   const identity = system.required.split("\n").slice(0, 2).join("\n");
   const minimal = { required: identity + "\n" + roleCardForDialogue(card, [user]), optional: [] };
   if (!system.required.startsWith(minimal.required + "\n")) throw Error("CARD_OR_IDENTITY_MISMATCH");
-  const formatCue = "确有动作值得让对方看见时，用星号标出。";
-  if (!historyStudy && !feedbackStudy && !system.required.includes(formatCue)) throw Error("FORMAT_CUE_MISSING");
-  const noFormatCue = { ...system, required: system.required.replace(formatCue, "") };
+  const formatCue = buildSceneReplyFormatInstruction();
+  if (!system.sessionStable.includes(formatCue)) throw Error("FORMAT_CUE_MISSING");
+  const noFormatCue = { ...system, sessionStable: system.sessionStable.replace(formatCue, "") };
   const pair = {};
   const arms = feedbackStudy ? [["ordinary", system, stagedHistory], ["feedback", { ...system, optional: [...system.optional, feedback] }, stagedHistory]] :
     historyStudy ? [["plain-history", system, plainHistory], ["staged-history", system, stagedHistory]] :
@@ -78,7 +80,9 @@ function renderPair(probe, baseUrl) {
       resuming: false, evidenceQuery: user,
     });
     const wire = serializeModelRequest(protocol, baseUrl, request, provider);
-    const shared = JSON.parse(wire);
+    // Gemini 将本轮动态提示包装为 user，比较固定对话时只在校验副本中剔除，实际请求保持原样。
+    const {turnContext, ...dialogue} = request;
+    const shared = JSON.parse(serializeModelRequest(protocol, baseUrl, dialogue, provider));
     if (vertex) delete shared.systemInstruction;
     else shared.messages = shared.messages.filter(message => message.role !== "system");
     let comparable = JSON.stringify(shared);
@@ -89,7 +93,8 @@ function renderPair(probe, baseUrl) {
         comparable = comparable.replace(prefix, "");
       }
     }
-    pair[arm] = { request, inputHash: hash(wire), nonSystemHash, sharedHash: hash(comparable), systemHash: hash(request.system) };
+    pair[arm] = { request, inputHash: hash(wire), nonSystemHash, sharedHash: hash(comparable),
+      systemHash: hash(JSON.stringify([request.system,turnContext])) };
   }
   if (new Set(Object.values(pair).map(arm => arm.sharedHash)).size !== 1 ||
     new Set(Object.values(pair).map(arm => arm.systemHash)).size !== (historyStudy ? 1 : feedbackStudy ? 2 : 3)) throw Error("ARM_INPUT_MISMATCH:" + id);

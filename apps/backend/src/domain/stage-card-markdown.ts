@@ -470,14 +470,12 @@ function splitProfileAndAppearance(content: string): { profile: string; appearan
 function splitStyleBoundaryAndTrigger(content: string): {
   style: string;
   boundary: string;
-  phoneVoiceHint: string;
   triggerText: string;
 } {
   const extracted = extractStageTriggers(content);
   const lines = extracted.cleanedContent.split("\n");
   const styleLines: string[] = [];
   const boundaryLines: string[] = [];
-  const phoneHints: string[] = [];
   let mode: "style" | "boundary" = "style";
   let boundaryIndent: number | null = null;
 
@@ -502,10 +500,6 @@ function splitStyleBoundaryAndTrigger(content: string): {
         }
       }
     }
-    const spokenHintMatch = /^\s*[-*]\s+\*\*(?:口语边界|称呼规则)\*\*[：:]\s*(.+)$/u.exec(line);
-    if (spokenHintMatch) {
-      phoneHints.push(spokenHintMatch[1]!.trim());
-    }
     if (mode === "boundary") boundaryLines.push(line);
     else styleLines.push(line);
   }
@@ -513,9 +507,61 @@ function splitStyleBoundaryAndTrigger(content: string): {
   return {
     style: styleLines.join("\n").trim(),
     boundary: boundaryLines.join("\n").trim(),
-    phoneVoiceHint: phoneHints.join(" "),
     triggerText: extracted.triggerText,
   };
+}
+
+/** 只从作者标明的说话方式和称呼取短信口吻，禁用旁白、动作和演出节拍。 */
+export function resolveStagePhoneVoiceHint(stage: Pick<StageCardItem, "style" | "boundary" | "phoneVoiceHint">): string | undefined {
+  const configured = stage.phoneVoiceHint?.trim();
+  if (!stage.style && !stage.boundary) return configured;
+  const legacy: string[] = [];
+  const spoken: string[] = [];
+  const phone: string[] = [];
+  let narrativeIndent: number | null = null;
+  let voiceGroup: { indent: number; hints: string[] } | null = null;
+  // 原先也允许把称呼与口语边界写在关系门控下，仅取明确标为口吻的条目。
+  const boundaryHints = (stage.boundary ?? "").split("\n").map((line) => line.trim())
+    .filter((line) => /^[-*]\s+\*\*(?:口语边界|称呼规则|手机口吻|短信口吻)\*\*[：:]/u.test(line));
+  for (const line of [...(stage.style ?? "").split("\n"), ...boundaryHints]) {
+    if (!line.trim()) continue;
+    const indent = lineLeadingSpaces(line);
+    if (narrativeIndent !== null && indent > narrativeIndent) continue;
+    narrativeIndent = null;
+    if (voiceGroup && indent <= voiceGroup.indent) voiceGroup = null;
+    const bullet = /^\s*[-*]\s+\*\*([^*]+)\*\*\s*(?:[：:]\s*(.*))?$/u.exec(line);
+    if (!bullet) {
+      // 作者可能把日常口吻和特定现场的表演要求分项写在一个标题下。
+      const sub = /^\s*[-*]\s+(.+)$/u.exec(line)?.[1]?.trim();
+      if (voiceGroup && sub && (voiceGroup.hints === phone || /^(?:日常|平时|平日|语言|句式|措辞|口语|称呼|语气|语感)/u.test(sub))) {
+        voiceGroup.hints.push(sub);
+      }
+      continue;
+    }
+    const label = bullet[1]!.trim();
+    const value = bullet[2]?.trim();
+    if (/(?:旁白|动作|演出|分镜|拆拍|节拍|描写|格式|示例|场景)/u.test(label)) {
+      narrativeIndent = indent;
+      continue;
+    }
+    if (value && /^(?:口语边界|称呼规则)$/u.test(label)) legacy.push(value);
+    if (voiceGroup && voiceGroup.hints === phone) {
+      if (value) phone.push(value);
+      continue;
+    }
+    if (/(?:手机|短信|线上)(?:口吻|语气|语感|用语|称呼|语体)/u.test(label)) {
+      voiceGroup = { indent, hints: phone };
+    } else if (/(?:口语|口吻|语感|语气|语体|白话|雅白|措辞|方言|称呼|称谓|说话风格|台词风格)/u.test(label)) {
+      voiceGroup = { indent, hints: spoken };
+    } else continue;
+    if (value) voiceGroup.hints.push(value);
+  }
+  // 旧版只抽取两个固定标题。仅在保存值逐字等于旧版推导值时补齐，保留手写的手机口吻。
+  const legacyHint = legacy.join(" ");
+  if (configured && configured !== legacyHint) return configured;
+  const hint = [...new Set(phone.length ? phone : spoken)].join(" ");
+  if (hint && hint.length <= 2_000) return hint;
+  return configured || (legacyHint.length <= 2_000 ? legacyHint : "") || undefined;
 }
 
 function parseGreetingsSection(content: string, stageId: string): StageCardGreeting[] {
@@ -690,7 +736,6 @@ export function parseMarkdownUnits(
     const behaviorParts: string[] = [];
     const styleParts: string[] = [];
     const boundaryParts: string[] = [];
-    const phoneVoiceHints: string[] = [];
     const examples: StageExampleItem[] = [];
     const extraSections: StageExtraSection[] = [];
     const greetings: StageCardGreeting[] = [];
@@ -718,7 +763,6 @@ export function parseMarkdownUnits(
         const split = splitStyleBoundaryAndTrigger(sec.content);
         if (split.style) styleParts.push(split.style);
         if (split.boundary) boundaryParts.push(split.boundary);
-        if (split.phoneVoiceHint) phoneVoiceHints.push(split.phoneVoiceHint);
         if (split.triggerText) triggers.push(split.triggerText);
       } else if (/(?:示例|范例|样例|example|dialogue)/iu.test(label)) {
         examples.push(...parseDialogueExampleBlocks(sec.content));
@@ -733,6 +777,9 @@ export function parseMarkdownUnits(
       }
     }
 
+    const style = styleParts.join("\n\n");
+    const boundary = boundaryParts.join("\n\n");
+    const phoneVoiceHint = resolveStagePhoneVoiceHint({ style, boundary });
     const stage: StageCardItem = {
       stageId: meta.stageId,
       order: meta.order,
@@ -741,9 +788,9 @@ export function parseMarkdownUnits(
       profile: profileParts.join("\n\n").trim() || meta.stageTitle,
       ...(appearanceParts.length > 0 ? { appearance: appearanceParts.join("\n\n") } : {}),
       ...(behaviorParts.length > 0 ? { behavior: behaviorParts.join("\n\n") } : {}),
-      ...(boundaryParts.length > 0 ? { boundary: boundaryParts.join("\n\n") } : {}),
-      ...(styleParts.length > 0 ? { style: styleParts.join("\n\n") } : {}),
-      ...(phoneVoiceHints.length > 0 ? { phoneVoiceHint: phoneVoiceHints.join(" ") } : {}),
+      ...(boundary ? { boundary } : {}),
+      ...(style ? { style } : {}),
+      ...(phoneVoiceHint ? { phoneVoiceHint } : {}),
       ...(extraSections.length > 0 ? { extraSections } : {}),
       examples,
       transitions: fm.transitions ?? [],

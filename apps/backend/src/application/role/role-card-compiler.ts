@@ -1,4 +1,5 @@
 import { renderPromptMacros, type PromptMacroContext } from "../../domain/prompt-macros.js";
+import { resolveStagePhoneVoiceHint } from "../../domain/stage-card-markdown.js";
 import {
   readStageCardSetFromPayload,
   resolveActiveStage,
@@ -53,11 +54,12 @@ export function resolveActiveRoleCardProjection(input: ActiveRoleCardProjectionI
     userCallName: input.userCallName ?? (typeof configuredUserName === "string" ? configuredUserName : undefined),
   }, cardSet);
   const renderText = (text: string) => renderPromptMacros(text, macros);
+  const voiceHint = activeStage && resolveStagePhoneVoiceHint(activeStage);
   return {
     cardSet,
     activeStage,
     persona: renderText(activeStage?.profile ?? input.definition.text).trim(),
-    voiceHint: activeStage?.phoneVoiceHint ? renderText(activeStage.phoneVoiceHint).trim() : null,
+    voiceHint: voiceHint ? renderText(voiceHint).trim() : null,
     greetings: cardSet && activeStage ? activeGreetings(cardSet, activeStage).map((greeting) => ({
       ...greeting,
       title: renderText(greeting.title),
@@ -72,6 +74,8 @@ export interface CompiledStageCardResult {
   coreXml: string;
   /** Block 1（sessionStable / BP2）现场演出层 XML；非 scene 渠道或空时为 null。 */
   sceneXml: string | null;
+  /** 出站预算紧张时按完整示例取舍，保留文风、边界和用户请求的原文。 */
+  sceneExamples?: { full: string; first: string };
   /** 手机渠道轻量口吻与称呼短提示（不含任何动作描写或示例）。 */
   phoneVoiceHint: string | null;
   /** 当轮用户明确索要查看开场白/示例原文时按需提取的 Layer 4 临时参考。 */
@@ -216,6 +220,7 @@ export function compileStageCardForChannel(
   ].join("\n");
 
   let sceneXml: string | null = null;
+  let sceneExamples: CompiledStageCardResult["sceneExamples"];
   if (input.channel === "scene") {
     const sceneBlocks: string[] = [];
     const style = prepareSlotText(stage.style, macros);
@@ -234,13 +239,13 @@ export function compileStageCardForChannel(
         exampleXmlList.push(`<example${attrs}>\n${lines.join("\n")}\n</example>`);
       }
       if (exampleXmlList.length > 0) {
-        sceneBlocks.push(
-          [
+        const wrapExamples = (items: string[]) => [
             '<scene_examples note="以下仅示范当前阶段的口吻与动作台词节奏，不是已发生的真实经历">',
-            ...exampleXmlList,
+            ...items,
             "</scene_examples>",
-          ].join("\n"),
-        );
+          ].join("\n");
+        sceneExamples = { full: wrapExamples(exampleXmlList), first: wrapExamples(exampleXmlList.slice(0, 1)) };
+        sceneBlocks.push(sceneExamples.full);
       }
     }
     if (sceneBlocks.length > 0) {
@@ -250,8 +255,8 @@ export function compileStageCardForChannel(
   }
 
   let phoneVoiceHint: string | null = null;
-  if (input.channel === "phone" && stage.phoneVoiceHint?.trim()) {
-    const hint = prepareSlotText(stage.phoneVoiceHint, macros);
+  if (input.channel === "phone") {
+    const hint = prepareSlotText(resolveStagePhoneVoiceHint(stage), macros);
     if (hint.length > 0) {
       phoneVoiceHint = `当前阶段手机口吻边界：${hint}`;
     }
@@ -301,6 +306,7 @@ export function compileStageCardForChannel(
   return {
     coreXml,
     sceneXml,
+    ...(sceneExamples ? { sceneExamples } : {}),
     phoneVoiceHint,
     onDemandReference,
   };

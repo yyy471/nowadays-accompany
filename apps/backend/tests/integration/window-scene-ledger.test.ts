@@ -148,6 +148,69 @@ test("DL-242 新消息中断保留已到地点，下一轮尾部补丁仍可更�
   }
 });
 
+test("中断续聊的提示和世界书使用实际抵达地，随后再次换场不擦掉本轮新站位", { timeout: 15_000 }, async () => {
+  const delivered = deferred<void>();
+  const release = deferred<void>();
+  const contexts: string[] = [];
+  const fixture = createFixtureWithModel({
+    async *stream(request): AsyncIterable<ModelEvent> {
+      contexts.push(request.turnContext ?? "");
+      if (contexts.length === 1) {
+        yield { type: "text_delta", text: "[[nd:place=石桥;category=outdoor]]走这边。" };
+        yield { type: "text_delta", text: "[[nd:place=公馆;category=indoor]]" };
+        delivered.resolve();
+        await release.promise;
+        yield { type: "text_delta", text: "我们进屋了。" };
+      } else {
+        yield { type: "text_delta", text: "[[nd:place=码头;area=北岸;category=outdoor]]到了。" + sceneTag({
+          timeAndScene: { fixedAppearance: "防浪堤" },
+          upsertPresent: [{ name: "阿澄", position: "栈桥上" }],
+          spatialRelations: "两人并肩",
+        }) };
+      }
+      yield { type: "completed", stopReason: "stop" };
+    },
+  });
+  try {
+    const base = await start(fixture);
+    assert.equal((await api(base, "PATCH", settingsRoute(fixture), { dialogueMode: "story" })).status, 200);
+    const saved = await api(base, "PUT", sceneStateRoute(fixture), {
+      state: {
+        timeAndScene: { location: "钟表店", subLocation: "柜台后", fixedAppearance: "老摆钟" },
+        present: [
+          { name: "阿澄", kind: "role", position: "窗边", holding: "雨伞" },
+          { name: "我", kind: "protagonist", subtext: "私密备注" },
+        ],
+      },
+    });
+    assert.equal(saved.status, 200);
+    fixture.app.services.roles.putWorldbooks(fixture.roleId, 0, [{
+      id: "sites", name: "地方志", enabled: true, entries: [
+        { id: "shop", title: "店面", keywords: ["钟表店"], content: "红木门牌", enabled: true, visibility: "known" },
+        { id: "bridge", title: "桥西", keywords: ["石桥"], content: "青瓦驿站", enabled: true, visibility: "known" },
+      ],
+    }]);
+    await submitMessage(base, fixture, "走吧。");
+    await delivered.promise;
+    await submitMessage(base, fixture, "换条路吧。");
+    release.resolve();
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+    assert.match(contexts[0]!, /红木门牌/);
+    assert.match(contexts[1]!, /【时空与场景】[^\n]*石桥/);
+    assert.match(contexts[1]!, /青瓦驿站/);
+    assert.match(contexts[1]!, /雨伞/);
+    assert.doesNotMatch(contexts[1]!, /红木门牌|钟表店|柜台后|老摆钟|窗边|私密备注/);
+    const view = await getSceneState(base, fixture);
+    assert.equal(view.state.timeAndScene.location, "码头");
+    assert.equal(view.state.timeAndScene.fixedAppearance, "防浪堤");
+    assert.equal(view.state.present[0]?.position, "栈桥上");
+    assert.equal(view.state.spatialRelations, "两人并肩");
+  } finally {
+    release.resolve();
+    await fixture.close();
+  }
+});
+
 test("DL-242 恢复未结算句段后，同一时刻的手动账本更新优先", { timeout: 15_000 }, async () => {
   const delivered = deferred<void>();
   const release = deferred<void>();
@@ -372,8 +435,9 @@ type SceneStateBody = {
   busy: boolean;
   lastScenePatchInvalid: boolean;
   state: {
-    timeAndScene: { location: string };
-    present: Array<{ name: string }>;
+    timeAndScene: { location: string; fixedAppearance: string };
+    present: Array<{ name: string; position: string }>;
+    spatialRelations: string;
     notes: string[];
     goals: Array<{ title: string; status: string }>;
     userLocked: {
@@ -391,6 +455,36 @@ async function getSceneState(
   assert.equal(result.status, 200);
   return result.body as unknown as SceneStateBody;
 }
+
+test("跳日时提示与落库同时解除旧站位，后续空补丁也不会复活旧动作", { timeout: 20_000 }, async () => {
+  const fixture = createFixture([reply("又见面了。" + sceneTag({})), reply("今天弹哪首？" + sceneTag({}))]);
+  try {
+    const base = await start(fixture);
+    assert.equal((await api(base, "PATCH", settingsRoute(fixture), { dialogueMode: "story" })).status, 200);
+    const saved = await api(base, "PUT", sceneStateRoute(fixture), {
+      state: {
+        spatialRelations: "紧挨着站在桥头", contactPresence: "face_to_face",
+        timeAndScene: { clockMode: "story", storyTime: "初一深夜", lightingAndEnv: "打烊的霓虹灯", fixedAppearance: "桥边石碑" },
+        present: [{ name: "阿澄", kind: "role", position: "栏杆左侧", action: "轻扣住手腕", actionOngoing: true, holding: "蓝琴盒" }],
+        relationshipAndTone: { relationshipDynamics: "答应试着合奏" },
+      },
+    });
+    assert.equal(saved.status, 200);
+    for (const cue of ["第二晚，我又走到桥上。", "我们开始吧。"]) {
+      await submitMessage(base, fixture, cue);
+      await fixture.app.conversation.waitForIdle(fixture.roleId);
+      const context = modelRequests(fixture).at(-1)?.turnContext ?? "";
+      assert.match(context, /蓝琴盒/u);
+      assert.match(context, /桥边石碑/u);
+      assert.doesNotMatch(context, /紧挨着站在桥头|栏杆左侧|轻扣住手腕|初一深夜|打烊的霓虹灯/u);
+      const { state } = await getSceneState(base, fixture);
+      assert.equal(state.spatialRelations, "");
+      assert.equal(state.present[0]?.position, "");
+    }
+  } finally {
+    await fixture.close();
+  }
+});
 
 test("默认开关：故事模式开启、普通对话关闭，显式覆写与 null 恢复跟随", async () => {
   const fixture = createFixture([]);

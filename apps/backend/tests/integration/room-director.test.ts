@@ -8,6 +8,10 @@ import path from "node:path";
 import { createBackendApp, listen } from "../../src/bootstrap/app.js";
 import { parseBackendConfig } from "../../src/bootstrap/config.js";
 import { nextLocalSpeaker } from "../../src/application/conversation/room-handlers.js";
+import { playerAddress } from "../../src/application/conversation/room-address.js";
+import { enrichRoomActor, type RoomActorInput } from "../../src/application/conversation/room-actor.js";
+import type { RoomTurn } from "../../src/domain/room-turn.js";
+import { replaceWorldbooks } from "../../src/storage/role/worldbook-store.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createRoomFixture } from "../fixtures/room-fixture.js";
 import { createLegacyRole } from "../fixtures/legacy-role-fixture.js";
@@ -38,6 +42,390 @@ test("本地导演按在场顺序循环，跳过已离场、非候选席位和�
   }
   history.push({speakerRoleId:"已离场"},{speakerRoleId:null});
   assert.equal(nextLocalSpeaker(seats, ["丙","甲"], history), "丙");
+  assert.equal(nextLocalSpeaker(seats, ["乙","丙"], [{speakerRoleId:"甲",addressedTo:["丙"]}]), "丙");
+});
+
+test("点名能辨别多字姓名的唯一简称，列举、转述、同名及多人提问不代导演选人", () => {
+  const cast = [{ roleId: "a", name: "青山小雨" }, { roleId: "b", name: "晨风" }];
+  const address = (text: string) => playerAddress(text, cast);
+  assert.equal(address("青山，你有空吗？").called, "a");
+  assert.equal(address("@晨风 这次你先选。").called, "b");
+  assert.equal(address("小雨，晚饭想吃什么？").called, "a");
+  assert.equal(address("“晨风，晚饭想吃什么？”").called, "b");
+  assert.equal(address("青山，晨风都在。").called, undefined);
+  assert.equal(address("青山，你和晨风分别说说。").called, undefined);
+  assert.equal(address("@青山 @晨风 你们呢？").called, undefined);
+  assert.equal(address("有人问过“晨风，你去吗？”").called, undefined);
+  assert.equal(address("青山，你呢？晨风，你也讲讲。").called, undefined);
+  const both = address("青山，你怎么看，晨风你呢？");
+  assert.deepEqual(both.targets, ["a", "b"]);
+  assert.equal(both.called, undefined);
+  assert.equal(both.ordered, false);
+  const order = address("晨风，你先说，青山接着说。");
+  assert.deepEqual(order.targets, ["b", "a"]);
+  assert.equal(order.ordered, true);
+  assert.deepEqual([...address("青山，你先别回答，晨风也别回答。").silent], ["a", "b"]);
+  assert.deepEqual([...address("青山、晨风都别回答。").silent].sort(), ["a", "b"]);
+  for (const request of ["换晨风回答", "先听晨风说", "我问的是晨风"]) {
+    assert.equal(address("青山，" + request + "。").called, undefined);
+  }
+  assert.deepEqual([...address("青山，晨风都在。晨风，怎么回复长辈？青山先别替她拿主意。").silent], ["a"]);
+  assert.equal(address("晨风，你先别走。").called, "b");
+  assert.equal(playerAddress("小雨，你呢？", [...cast, { roleId: "c", name: "陈小雨" }]).called, undefined);
+});
+
+test("同句多人提问交导演，指定顺序逐个回应原话，全部静默后继续不再沿用旧要求", async () => {
+  let directors = 0;
+  const f = createRoomFixture({ async *stream(req) {
+    if (req.system.includes("你是群聊导演")) {
+      directors++;
+      const { present } = JSON.parse(req.messages[0]!.content as string);
+      yield { type: "text_delta", text: JSON.stringify({
+        nextSpeakerRoleId: present[0].roleId, addressedTo: [present[1].roleId],
+      }) };
+    } else {
+      yield { type: "text_delta", text: "“行。”" };
+    }
+    yield { type: "completed", stopReason: "stop" };
+  } });
+  try {
+    const rooms = f.app.services.rooms;
+    const id = rooms.create("商议", [f.roleId, f.secondId]).roomId;
+    rooms.submit(id, randomUUID(), "阿澄，你怎么看，晓枫你呢？");
+    await until(() => rooms.view(id).turns[1]?.status === "completed");
+    assert.equal(directors, 1);
+    const request = rooms.submit(id, randomUUID(), "晓枫，你先说，阿澄接着说。").turns[2]!;
+    await until(() => rooms.view(id).turns[3]?.status === "completed");
+    end(rooms, id);
+    await until(() => rooms.view(id).turns[4]?.status === "completed");
+    const replies = rooms.view(id).turns.slice(3);
+    assert.deepEqual(replies.map(t => t.speakerRoleId), [f.secondId, f.roleId]);
+    assert.ok(replies.every(t => t.replyToTurnId === request.turnId && t.addressedTo?.[0] === "player"));
+    assert.equal(directors, 1);
+    rooms.submit(id, randomUUID(), "阿澄，你先别回答，晓枫也别回答。");
+    await until(() => rooms.view(id).waitReason === "PLAYER");
+    assert.equal(rooms.view(id).turns.length, 6);
+    assert.equal(rooms.view(id).used, 0);
+    rooms.resume(id, randomUUID());
+    await until(() => rooms.view(id).turns[6]?.status === "completed");
+    end(rooms, id);
+    await until(() => rooms.view(id).turns[7]?.status === "completed");
+    assert.deepEqual(rooms.view(id).turns.slice(6).map(t => t.speakerRoleId), [f.roleId, f.secondId]);
+    assert.equal(directors, 2);
+  } finally { await f.close(); }
+});
+
+test("玩家指名时无需导演且同伴不抢答，记录发言者和受话人，下一轮恢复发言", async () => {
+  let calls = 0;
+  const f = createRoomFixture({ async *stream(req) {
+    if (req.system.includes("你是群聊导演")) calls++;
+    yield { type: "text_delta", text: "“好。”" };
+    yield { type: "completed", stopReason: "stop" };
+  } });
+  try {
+    const rooms = f.app.services.rooms;
+    const id = rooms.create("走廊", [f.roleId, f.secondId]).roomId;
+    rooms.submit(id, randomUUID(), "阿澄，晓枫都在。晓枫，怎么回复长辈？阿澄先别替她拿主意。");
+    await until(() => rooms.view(id).turns[1]?.status === "completed");
+    const [player, actor] = rooms.view(id).turns;
+    assert.deepEqual(player!.addressedTo, [f.secondId]);
+    assert.equal(actor!.speakerRoleId, f.secondId);
+    assert.deepEqual(actor!.addressedTo, ["player"]);
+    end(rooms, id);
+    await until(() => rooms.view(id).waitReason === "PLAYER");
+    rooms.submit(id, randomUUID(), "阿澄，你刚才听到了什么？");
+    await until(() => rooms.view(id).turns[3]?.status === "completed");
+    assert.equal(rooms.view(id).turns[3]?.speakerRoleId, f.roleId);
+    assert.equal(calls, 0);
+    const speakers = f.app.roleAccess.withStore(f.roleId, s => s.business.db
+      .prepare("SELECT speakerName FROM group_turn_mirrors WHERE roomId=? ORDER BY seq").pluck().all(id));
+    assert.deepEqual(speakers, ["玩家 对 晓枫", "晓枫 对 玩家", "玩家 对 阿澄"]);
+  } finally { await f.close(); }
+});
+
+test("两人房间里演员问玩家时可留白，明确交棒时直接由受话人接话", async () => {
+  const calls: string[] = [];
+  let askPlayer = true;
+  const f = createRoomFixture({ async *stream(req) {
+    if (req.system.includes("你是群聊导演")) {
+      const input = JSON.parse(req.messages[0]!.content as string);
+      calls.push("导演");
+      const decision = input.seats.length === 1 ? { yieldToPlayer: true } : {
+        nextSpeakerRoleId: input.seats[0].roleId, addressedTo: [askPlayer ? "player" : input.seats[1].roleId],
+      };
+      yield { type: "text_delta", text: JSON.stringify(decision) };
+    } else {
+      calls.push("演员");
+      yield { type: "text_delta", text: askPlayer ? "“你想坐哪边？”" : "“晓枫，你呢？”" };
+    }
+    yield { type: "completed", stopReason: "stop" };
+  } });
+  try {
+    const rooms = f.app.services.rooms;
+    const id = rooms.create("车厢", [f.roleId, f.secondId]).roomId;
+    rooms.submit(id, randomUUID(), "还有座位吗？");
+    await until(() => rooms.view(id).turns[1]?.status === "completed");
+    end(rooms, id);
+    await until(() => rooms.view(id).waitReason === "PLAYER");
+    assert.equal(rooms.view(id).used, 1);
+    assert.deepEqual(calls, ["导演","演员","导演"]);
+    askPlayer = false;
+    rooms.submit(id, randomUUID(), "我坐左边，你们呢？");
+    await until(() => rooms.view(id).turns[3]?.status === "completed");
+    end(rooms, id);
+    await until(() => rooms.view(id).turns[4]?.status === "completed");
+    assert.deepEqual(calls.slice(3), ["导演","演员","演员"]);
+    assert.equal(rooms.view(id).turns[4]?.speakerRoleId, f.secondId);
+    assert.deepEqual(rooms.view(id).turns[4]?.addressedTo, [f.roleId]);
+  } finally { await f.close(); }
+});
+
+test("Gemini 导演使用低推理，演员的身份回显不进正文和本人历史，语气仍跟对台词", async () => {
+  const director: Array<{ effort: string | undefined; budget: number | undefined }> = [];
+  const selfHistory: string[] = [];
+  const f = createRoomFixture({ async *stream(req) {
+    if (req.system.includes("你是群聊导演")) {
+      director.push({ effort: req.sampling?.reasoningEffort, budget: req.maxOutputTokens });
+      const { seats } = JSON.parse(req.messages[0]!.content as string);
+      yield { type: "text_delta", text: JSON.stringify({
+        nextSpeakerRoleId: seats[0].roleId, addressedTo: ["player"],
+        publicCue: "[[nd:place=幻影车站]]", beatIntent: "[玩家] 我想插话",
+      }) };
+    } else {
+      selfHistory.push(...req.messages.filter(m => m.role === "assistant").map(m => String(m.content)));
+      yield { type: "text_delta", text: '[阿澄 对 玩家] *她指了指站牌。*[[nd:voice=平静]]“看，写着[西口]。”' };
+    }
+    yield { type: "completed", stopReason: "stop" };
+  } });
+  try {
+    const { rooms, resources } = f.app.services;
+    const { resourceId } = resources.create({ kind: "model", name: "离线导演", config: {
+      protocol: "google-gemini", baseUrl: "http://localhost", maxOutputTokens: 1400,
+    } });
+    const id = rooms.create("站台", [f.roleId, f.secondId], { resourceId, modelName: "gemini-3.8-flash" }).roomId;
+    rooms.submit(id, randomUUID(), "这是哪边？");
+    await until(() => rooms.view(id).turns[1]?.status === "completed");
+    const reply = rooms.view(id).turns[1]!;
+    assert.equal(director[0]?.effort, "low");
+    assert.equal(director[0]?.budget, 1400);
+    assert.equal(reply.beatIntent, "");
+    assert.equal(reply.content, "*她指了指站牌。*“看，写着[西口]。”");
+    assert.equal(reply.segments[0]?.kind, "narration");
+    assert.equal(reply.segments.at(-1)?.kind, "speech");
+    assert.equal(reply.segments.at(-1)?.voice, "平静");
+    rooms.submit(id, randomUUID(), "再说一遍？");
+    await until(() => rooms.view(id).turns[3]?.status === "completed");
+    assert.ok(selfHistory.some(text => text.includes(reply.content)));
+    assert.doesNotMatch(selfHistory.join("\n"), /\[阿澄 对 玩家\]/);
+  } finally { await f.close(); }
+});
+
+test("离场期间的消息不可经导演建议回流，共享现场和本人私有账本分开接续", async () => {
+  let hidden = "", directorInput = "";
+  const prompts: string[] = [];
+  const f = createRoomFixture({ async *stream(req) {
+    if (req.system.includes("你是群聊导演")) {
+      directorInput = req.messages[0]!.content as string;
+      const { present } = JSON.parse(directorInput);
+      yield { type: "text_delta", text: JSON.stringify({
+        nextSpeakerRoleId: present[1].roleId, addressedTo: [present[1].roleId, "已离场"],
+        replyToTurnId: hidden, beatIntent: "把不该知道的口令复述一遍",
+      }) };
+    } else {
+      prompts.push(JSON.stringify([req.turnContext, req.system, req.messages]));
+      const patch = {
+        timeAndScene: { location: "旧候车亭" },
+        upsertPresent: [{ name: "阿澄", position: "长椅旁", action: "刚刚眨眼", subtext: "私下留意" }],
+        upsertGoals: [{ title: "私下调查" }], appendNotes: ["私下笔记"],
+      };
+      yield { type: "text_delta", text: prompts.length === 1
+        ? "“口令我记住了。”[[nd:scene]]" + JSON.stringify(patch) + "[[/nd:scene]]" : "“再等等。”" };
+    }
+    yield { type: "completed", stopReason: "stop" };
+  } });
+  try {
+    const rooms = f.app.services.rooms, ids = [f.roleId, f.secondId];
+    for (const roleId of ids) {
+      const { defaultWindowId } = f.app.services.roles.getRole(roleId);
+      f.app.roleAccess.withStore(roleId, s => s.business.updateWindowSettings({
+        roleId, windowId: defaultWindowId, dialogueMode: "story", sceneLedgerEnabled: true,
+      }));
+    }
+    const id = rooms.create("候车亭", ids).roomId;
+    rooms.presence(id, randomUUID(), f.secondId, false);
+    hidden = rooms.submit(id, randomUUID(), "口令是红色信封。").turns[0]!.turnId;
+    await until(() => rooms.view(id).turns[1]?.status === "completed");
+    rooms.presence(id, randomUUID(), f.secondId, true);
+    const question = rooms.submit(id, randomUUID(), "现在走吗？").turns[2]!;
+    await until(() => rooms.view(id).turns[3]?.status === "completed");
+    const response = rooms.view(id).turns[3]!;
+    assert.equal(response.replyToTurnId, question.turnId);
+    assert.deepEqual(response.addressedTo, ["player"]);
+    assert.doesNotMatch(directorInput, /口令|私下|刚刚眨眼/);
+    assert.ok(!directorInput.includes(hidden));
+    assert.match(directorInput, /旧候车亭/);
+    assert.doesNotMatch(prompts[1]!, /口令|红色信封|私下留意|私下调查|私下笔记|刚刚眨眼/);
+    assert.match(prompts[1]!, /接续原话·玩家\] 现在走吗？/);
+    assert.match(prompts[1]!, /另有阿澄在场/);
+    assert.match(prompts[1]!, /长椅旁/);
+    rooms.nominate(id, randomUUID(), f.roleId, response.turnId, response.revision);
+    end(rooms, id);
+    await until(() => rooms.view(id).turns[4]?.status === "completed");
+    assert.match(prompts[2]!, /私下留意/);
+    assert.match(prompts[2]!, /私下调查/);
+    assert.match(prompts[2]!, /私下笔记/);
+    assert.doesNotMatch(JSON.stringify(rooms.view(id)), /私下留意|私下调查|私下笔记/);
+  } finally { await f.close(); }
+});
+
+test("导演指定跨六棒原话时，演员能查到原话触发的本人世界书", async () => {
+  let turnId = "", actorPrompt = "";
+  const f = createRoomFixture({ async *stream(req) {
+    if (req.system.includes("你是群聊导演")) {
+      const { present, history } = JSON.parse(req.messages[0]!.content as string);
+      turnId ||= history[0].turnId;
+      yield { type: "text_delta", text: history.length < 7 ? '{"yieldToPlayer":true}' : JSON.stringify({
+        nextSpeakerRoleId: present[1].roleId, replyToTurnId: turnId, addressedTo: ["player"],
+      }) };
+    } else {
+      actorPrompt = JSON.stringify([req.system, req.turnContext, req.messages]);
+      yield { type: "text_delta", text: "“记起来了。”" };
+    }
+    yield { type: "completed", stopReason: "stop" };
+  } });
+  try {
+    f.app.roleAccess.withStore(f.secondId, s => replaceWorldbooks(s.business.db, f.secondId, 0, [{
+      id: "book", name: "港口", enabled: true, entries: [
+        { id: "known", title: "海灯", keywords: ["海灯"], content: "每逢涨潮亮两次", visibility: "known", enabled: true },
+        { id: "secret", title: "秘密", keywords: ["海灯"], content: "海灯通往密室", visibility: "author_only", enabled: true },
+      ],
+    }]));
+    const rooms = f.app.services.rooms, id = rooms.create("港口", [f.roleId, f.secondId]).roomId;
+    for (let i = 0; i < 6; i++) {
+      rooms.submit(id, randomUUID(), i ? "说起第" + i + "班船。" : "海灯何时亮？");
+      await until(() => rooms.view(id).waitReason === "PLAYER");
+    }
+    rooms.submit(id, randomUUID(), "还记得第一个问题吗？");
+    await until(() => rooms.view(id).turns[7]?.status === "completed");
+    assert.match(actorPrompt, /接续原话·玩家\] 海灯何时亮/);
+    assert.match(actorPrompt, /每逢涨潮亮两次/);
+    assert.doesNotMatch(actorPrompt, /海灯通往密室/);
+  } finally { await f.close(); }
+});
+
+test("群聊阶段只认亲历和当事人，能跨棒累计，锁定或复核失败时沿用原阶段", async () => {
+  const f = createRoomFixture();
+  try {
+    const stageCardSet = {
+      spec: "nowadays.stage-card-bundle/v1", name: "山岚", defaultStageId: "waiting",
+      stages: [
+        { stageId: "waiting", order: 1, title: "等信", profile: "在等来信。",
+          transitions: [{ toStageId: "received", trigger: "玩家递给山岚两封信封", exclude: "转述或交给旁人" }] },
+        { stageId: "received", order: 2, title: "收信", profile: "已经收妥。" },
+      ],
+    };
+    const { roleId } = createLegacyRole(f.app, {
+      displayName: "山岚", definition: { text: "山岚", payload: { stageCardSet } },
+    });
+    const cast = [{ roleId, name: "山岚" }, { roleId: f.roleId, name: "阿澄" }];
+    const witnesses = cast.map(s => s.roleId);
+    function entry(seq: number, kind: "user" | "role", content: string): RoomTurn {
+      return {
+        seq, kind, content, witnesses, turnId: "t" + seq, revision: 1, status: "completed",
+        name: kind === "role" ? "阿澄" : "我", speakerRoleId: kind === "role" ? f.roleId : null,
+        addressedTo: kind === "role" ? [roleId] : [], trigger: kind === "role" ? "director" : "user",
+        before: { cast, present: witnesses, background: null }, assetId: null,
+        createdAt: new Date().toISOString(), segments: [], sealed: true, deliveryPending: false,
+      };
+    }
+    const input: RoomActorInput = {
+      roomId: randomUUID(), name: "车站", signal: new AbortController().signal, releaseSlot() {}, reclaimSlot: async () => {},
+      turn: { ...entry(18, "role", ""), name: "山岚", speakerRoleId: roleId, status: "generating" },
+      seat: { roleId, name: "山岚", present: true, assetId: null, stageId: "waiting" },
+      history: [
+        entry(1, "user", "我递给山岚第一封信封。"),
+        { ...entry(2, "user", "离场期间的密谈"), witnesses: [f.roleId] },
+        ...Array.from({ length: 13 }, (_, i) => entry(i + 3, "role", "车还没到。")),
+        entry(16, "role", "我看见玩家递给你两封信封了。"),
+        entry(17, "user", "我递给山岚第二封信封。"),
+      ],
+    };
+    const calls: string[] = [];
+    const check = (...evidenceSequences: number[]) => enrichRoomActor(input, f.app.roleAccess, async (_system, content) => {
+      calls.push(content);
+      return JSON.stringify({ approved: true, ruleId: "rule-1", evidenceSequences });
+    });
+    input.seat.stageLocked = true;
+    await check(1, 17);
+    assert.equal(calls.length, 0);
+    input.seat.stageLocked = false;
+    await check(16);
+    assert.equal(input.seat.stageId, "waiting", "同伴发言不能替代玩家行为");
+    assert.doesNotMatch(calls[0]!, /密谈/);
+    assert.match(calls[0]!, /第一封信封/);
+    assert.match(calls[0]!, /"speaker":"阿澄","kind":"role","addressedTo":\["山岚"\]/);
+    await check(2, 17);
+    assert.equal(input.seat.stageId, "waiting", "缺席时的序号禁止作为证据");
+    await enrichRoomActor(input, f.app.roleAccess, async () => { throw new Error("TEST_VERIFIER_FAILURE"); });
+    assert.equal(input.seat.stageId, "waiting");
+    await check(1, 17);
+    assert.equal(input.seat.stageId, "received");
+    assert.equal(input.seat.enteredAfter, 17);
+    input.history = Array.from({ length: 80 }, (_, i) => entry(i + 18, "user", "车还没来。"));
+    input.turn.seq = 98;
+    await enrichRoomActor(input, f.app.roleAccess, async () => { throw new Error("TEST_SUMMARY_FAILURE"); });
+    assert.equal(input.seat.summarizedThrough, undefined);
+    await enrichRoomActor(input, f.app.roleAccess, async () => "在车站等车。");
+    assert.equal(input.seat.summarizedThrough, 77);
+    assert.equal(input.seat.summary, "在车站等车。");
+  } finally { await f.close(); }
+});
+
+test("群聊演员采用已复核的新阶段，重演复核原话，直聊和其他席位不跟着切换", async () => {
+  const actors: string[] = [], reviews: string[] = [];
+  const f = createRoomFixture({ async *stream(req) {
+    if (req.system.includes("严格复核器（Verifier）")) {
+      const raw = String(req.messages[0]!.content);
+      reviews.push(raw);
+      const sequence = JSON.parse(raw).evidence.at(-1).sequence;
+      yield { type: "text_delta", text: JSON.stringify({ approved: true, ruleId: "rule-1", evidenceSequences: [sequence] }) };
+    } else {
+      actors.push(req.system + (req.turnContext ?? ""));
+      yield { type: "text_delta", text: "“记下了。”" };
+    }
+    yield { type: "completed", stopReason: "stop" };
+  } });
+  try {
+    const { app, roleId, windowId } = f;
+    app.services.roles.updateDefinition(roleId, { definition: { text: "等信", payload: { stageCardSet: {
+      spec: "nowadays.stage-card-bundle/v1", name: "阿澄", defaultStageId: "waiting", stages: [
+        { stageId: "waiting", order: 1, title: "等信", profile: "正在等候回音。",
+          transitions: [{ toStageId: "received", trigger: "玩家递给阿澄信封" }] },
+        { stageId: "received", order: 2, title: "收信", profile: "已收到无署名回信。" },
+      ],
+    } } } });
+    app.conversation.setWindowStage(roleId, windowId, { stageId: "waiting" });
+    const rooms = app.services.rooms;
+    const id = rooms.create("车站", [roleId, f.secondId]).roomId;
+    rooms.submit(id, randomUUID(), "阿澄，今晚去哪里？");
+    await until(() => rooms.view(id).turns[1]?.status === "completed");
+    assert.match(actors[0]!, /正在等候回音/);
+    assert.doesNotMatch(actors[0]!, /stageProposal|无署名回信|received/);
+    rooms.submit(id, randomUUID(), "阿澄，我把信封递给你。");
+    await until(() => rooms.view(id).turns[3]?.status === "completed");
+    const received = rooms.view(id).turns[3]!;
+    rooms.revise(id, randomUUID(), received.turnId, received.revision, "regenerate");
+    await until(() => rooms.view(id).turns[3]?.revision === 2 && rooms.view(id).turns[3]?.status === "completed");
+    assert.equal(reviews.length, 2);
+    for (const prompt of actors.slice(1)) {
+      assert.match(prompt, /已收到无署名回信/);
+      assert.doesNotMatch(prompt, /stageProposal|正在等候回音/);
+    }
+    assert.equal(app.conversation.getWindowSceneState(roleId, windowId).state.progression?.currentStageId, "waiting");
+    rooms.submit(id, randomUUID(), "晓枫，你也说说吧。");
+    await until(() => rooms.view(id).turns[5]?.status === "completed");
+    assert.doesNotMatch(actors[3]!, /无署名回信|正在等候回音/);
+  } finally { await f.close(); }
 });
 
 test("自动导演跳过缺凭据的首位并使用免密本地模型，显式失效则报告不可用", async t => {
