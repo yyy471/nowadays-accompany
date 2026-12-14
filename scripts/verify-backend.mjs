@@ -1,0 +1,92 @@
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { backendDir } from "./repo-paths.mjs";
+
+// 集成测试常通过同一个入口创建整套应用。沿启动装配追溯会把每个小改动都扩到全仓。
+// 这里按业务入口保留间接调用的回归，再并入所有直接引用改动文件的正式测试。
+const areas = [
+  ["工程与 MCP", /^mcp\/|^application\/conversation\/engineering-tool-host\./,
+    /^(mcp-|engineering-|managed-|pi-|background-tools|resource-task)/],
+  ["Skill", /^skills\/|^application\/conversation\/material-/,
+    /^(skill-|official-skill|preset-assistant-)/],
+  ["语音", /^(tts\/|application\/media\/(global-voice|voice-|audio-)|domain\/voice|http\/voice)/,
+    /^(voice-|tts-|media-maintenance|provider-catalog)/],
+  ["场景与生图", /^(scene\/|application\/media\/(scene-|image-|room-scenes)|domain\/(scene-|image-service)|http\/(scene-image|image-service))/,
+    /^(comfyui-|scene-|window-scene-|provider-catalog|media-maintenance)/],
+  ["模型", /^(model\/|domain\/model-|application\/resources\/(model-|auxiliary-model|token-usage))/,
+    /^(model-|google-gemini|provider-catalog|token-usage|pi-wire-protocols)/],
+  ["出站网络", /^(model\/outbound-|application\/settings\/network-proxy-)/,
+    /^(outbound-|network-proxy-|http-adapter-outbound)/],
+  ["角色材料", /^(application\/transfer\/|domain\/(appearance-import|portable-|role-module-)|http\/role-transfer-workspace-|cli\/role-transfer\.)/,
+    /^(role-module-|role-transfer|workspace-and-transfer-|appearance-management|worldbooks)/],
+  ["角色卡与阶段", /^(application\/role\/role-(card-|stage-)|application\/conversation\/stage-|domain\/stage-card)/,
+    /^(role-card-|role-settings|stage-|staged-card-|role-module-|dialogue-preset)/],
+  ["记忆", /^(application\/memory\/|domain\/memory|application\/conversation\/(recall-history|dialogue-recall))/,
+    /^(memory-|diary-|recall-history-|dialogue-history-|autonomy-reflection)/],
+  ["附件", /^(application\/conversation\/(attachment-|message-attachment)|domain\/message-attachment|http\/message-attachment)/,
+    /^(conversation-attachments|conversation-api-cli|phone-conversation)/],
+  ["群聊", /^(application\/conversation\/(group-rooms|room-)|http\/room-routes)/,
+    /^(group-rooms|room-|role-exchanges)/],
+  ["扩展", /^(application\/extensions\/|domain\/extension-|http\/extension-)/,
+    /^(extension-|resource-task|managed-shutdown)/],
+  ["动态", /^application\/conversation\/feed-events\./, /^feed-/],
+  ["对话标记", /^domain\/(inline-|dialogue-markup|sprite-performance|segment-performance)/,
+    /^(inline-|agent-graph-inline|conversation-(inline-|performance)|dialogue-phase1|scene-image-ledger)/],
+];
+
+// 只在确实需要定向选测时加载后端已安装的 TypeScript。文档巡检不依赖子包安装。
+export function indexBackendImports(tests) {
+  const ts = createRequire(path.join(backendDir, "package.json"))("typescript");
+  const index = new Map();
+  for (const test of tests) {
+    const source = fs.readFileSync(path.join(backendDir, test), "utf8");
+    for (const { fileName } of ts.preProcessFile(source, true, true).importedFiles) {
+      if (!fileName.startsWith(".")) continue;
+      const file = path.posix.join(path.posix.dirname(test), fileName).replace(/\.js$/, ".ts");
+      if (!index.has(file)) index.set(file, new Set());
+      index.get(file).add(test);
+    }
+  }
+  return index;
+}
+
+export function selectBackend(files, tests, getImports = () => indexBackendImports(tests)) {
+  const selected = new Set();
+  const reasons = new Set();
+  const sources = [];
+  const full = reason => ({ tests, reason: "后端全量，" + reason });
+  for (const file of files) {
+    if (tests.includes(file)) {
+      selected.add(file);
+      reasons.add("测试文件改动");
+      continue;
+    }
+    if (!file.startsWith("src/")) return full("公共输入或测试清单变化 " + file);
+    const source = file.slice(4);
+    // 共享写入、身份、恢复及未知路径从严处理。删除或改名也不能只查新文件的引用。
+    if (!fs.existsSync(path.join(backendDir, file)) || /credential|permission|security|migration|write-guard|role-access/.test(source)) {
+      return full("关键边界或文件移除 " + source);
+    }
+    const matches = areas.filter(([, pattern]) => pattern.test(source));
+    if (!matches.length) return full("共享层或未归类路径 " + source);
+    for (const [name, , pattern] of matches) {
+      if (reasons.has(name)) continue;
+      const related = tests.filter(test => pattern.test(path.posix.basename(test)));
+      if (!related.length) return full("缺少专项 " + name);
+      for (const test of related) selected.add(test);
+      reasons.add(name);
+    }
+    sources.push(file);
+  }
+  if (sources.length) {
+    const index = getImports();
+    for (const file of sources) {
+      for (const test of index.get(file) ?? []) selected.add(test);
+    }
+    reasons.add("直接导入");
+    selected.add("tests/unit/architecture-boundaries.test.ts");
+  }
+  if (!selected.size) return full("无法确定影响范围");
+  return { tests: [...selected].sort(), reason: [...reasons].join("、") };
+}

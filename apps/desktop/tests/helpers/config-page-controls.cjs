@@ -3,6 +3,23 @@
 const editor = '.config-role-editor:not([hidden])';
 const sheet = '.config-sheet';
 
+// 这些场景验证前台交互。并发的 Electron 窗口会相互遮挡，后台页面会暂停翻页动画和任务轮询。
+async function prepareConfigWindow(cmd, evaluate, until) {
+  await cmd('Runtime.enable');
+  await cmd('Emulation.setFocusEmulationEnabled', { enabled: true });
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  await until(() => evaluate("document.readyState !== 'loading' && document.visibilityState === 'visible' && !document.hidden && document.hasFocus()"), '配置窗口就绪并获得焦点');
+}
+
+// 只等会影响分区和纸笺操作的动画，忽略持续播放的立绘和加载指示器。
+const settled = "![...document.querySelectorAll('.config-leaf,.config-leaf-body,.config-tabs,.config-sheet,.config-scrim')].some(node=>node.getAnimations().some(a=>(a.pending || a.playState==='running') && a.effect?.getTiming().iterations!==Infinity))";
+async function waitConfigIdle(evaluate, until, sheetOpen) {
+  const sheetState = sheetOpen
+    ? "document.querySelector('.config-sheet:not([data-exiting])')?.getClientRects().length"
+    : "!document.querySelector('.config-sheet')";
+  await until(() => evaluate('!!(' + sheetState + ') && ' + settled), sheetOpen ? '纸笺展开' : '纸笺关闭与分区切换结束');
+}
+
 function button(label, scope) {
   return `[...document.querySelectorAll(${JSON.stringify(scope ? `${scope} button` : 'button')})].find(button=>button.getClientRects().length && button.textContent.trim()===${JSON.stringify(label)})`;
 }
@@ -40,9 +57,9 @@ function configControls(evaluate, until) {
       const result = await evaluate(`(()=>{
         const control=${matching};
         if(!control || !control.getClientRects().length)return false;
-        if(control.getAttribute('aria-current')==='page')return true;
-        const transitioning=[...document.querySelectorAll('.config-leaf,.config-leaf-body,.config-tabs')].some(node=>node.getAnimations().some(animation=>animation.pending || animation.playState==='running'));
-        if(${Date.now() < tryAgainAt} || transitioning || control.disabled || control.closest('[inert]') || document.querySelector('.config-sheet-confirm'))return false;
+        const ready=${settled};
+        if(control.getAttribute('aria-current')==='page')return ready;
+        if(${Date.now() < tryAgainAt} || !ready || control.disabled || control.closest('[inert]') || document.querySelector('.config-sheet-confirm'))return false;
         control.click();
         return 'requested';
       })()`);
@@ -70,4 +87,4 @@ function configControls(evaluate, until) {
   return { click, pickRole, tab, openRoleRow, openSheet };
 }
 
-module.exports = { button, configControls, editor, element, setValue, sheet };
+module.exports = { button, configControls, editor, element, prepareConfigWindow, setValue, sheet, waitConfigIdle };

@@ -6,7 +6,7 @@ const path = require('node:path');
 const os = require('node:os');
 const assert = require('node:assert/strict');
 const { resolveElectronExecutable } = require('../helpers/electron-executable.cjs');
-const { beginPortraitComparison } = require('../helpers/portrait-comparison.cjs');
+const { beginPortraitComparison, waitPortraitSettled } = require('../helpers/portrait-comparison.cjs');
 const { button, configControls, editor, element, setValue, sheet } = require('../helpers/config-page-controls.cjs');
 const { repoRoot: root, backendDir, electronDir, xiachengPortraitFixture, testResultsDir } = require('../helpers/paths.cjs');
 const { PNG } = require(require.resolve('pngjs', { paths: [electronDir, root, backendDir] }));
@@ -384,11 +384,9 @@ const server = http.createServer((req, res) => {
   return json(res, { error: { message: '测试接口未配置' } }, 404);
 });
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-async function until(fn) { let last; for (const start = Date.now(); Date.now() - start < 16000;) { try { if (await fn()) return; } catch (e) { last = e; } await delay(80); } throw Error(`等待超时 ${last || ''}`); }
-let proc, ws, id = 0, logs = '';
-const waiting = new Map(), errors = [];
-function cmd(method, params = {}) { return new Promise((resolve, reject) => { const n = ++id; waiting.set(n, { resolve, reject }); ws.send(JSON.stringify({ id: n, method, params })); }); }
-async function ev(expression, userGesture = false) { const result = await cmd('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true, userGesture }); if (result.exceptionDetails) throw Error(JSON.stringify(result.exceptionDetails)); return result.result.value; }
+const { createConfigSession } = require('../helpers/config-session.cjs');
+const { cmd, ev, until, errors, connect, recordFailure } = createConfigSession({ timeoutMs: 16000, intervalMs: 80 });
+let proc, ws, logs = '';
 function mouse(type, { x, y }) {
   return cmd('Input.dispatchMouseEvent', { type, x, y, buttons: type === 'mousePressed' ? 1 : 0,
     ...(type === 'mouseMoved' ? {} : { button: 'left', clickCount: 1 }) });
@@ -442,16 +440,17 @@ async function run() {
   proc.stdout.on('data', x => logs += x); proc.stderr.on('data', x => logs += x);
   let port; await until(() => port = /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)/.exec(logs)?.[1]);
   let target; await until(async () => target = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(item => item.url.startsWith('desk://bundle/')));
-  ws = new WebSocket(target.webSocketDebuggerUrl); await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
-  ws.onmessage = ({ data }) => { const msg = JSON.parse(data); if (msg.id) { const job = waiting.get(msg.id); waiting.delete(msg.id); msg.error ? job?.reject(msg.error) : job?.resolve(msg.result); } else if (msg.method === 'Runtime.exceptionThrown') errors.push(msg.params.exceptionDetails.exception?.description || msg.params.exceptionDetails.text); };
-  await cmd('Runtime.enable'); await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  ws = new WebSocket(target.webSocketDebuggerUrl);
+  await connect(ws);
   await until(() => ev("!!document.querySelector('.ui-menu-trigger')"));
   await ev("document.querySelector('.ui-menu-trigger').click()");
   await until(() => ev("[...document.querySelectorAll('.ui-menu-item')].some(x=>x.textContent.includes('角色配置'))"));
   await ev("[...document.querySelectorAll('.ui-menu-item')].find(x=>x.textContent.includes('角色配置')).click()");
   await until(() => ev("!!document.querySelector('.config-role-editor:not([hidden]) textarea')"));
-  await until(() => ev("!!document.querySelector('.config-stage img')"));
-  await delay(450);
+  await until(() => ev(`(() => {
+    const img = document.querySelector('.config-stage img[alt="角色立绘"]');
+    return img?.complete && img.naturalWidth > 0 && img.getClientRects().length > 0;
+  })()`), '角色立绘已加载');
   assert.ok(await ev("document.querySelector('.config-footer-ident strong')?.textContent==='甲角色'"), '当前编辑角色应为甲角色（包 3 起右页脚为切换按钮，不再显示陪伴名）');
   const rolePortrait = "document.querySelector('.config-stage img[alt=\"角色立绘\"]')?.getAttribute('src')";
   const profilePortrait = await ev(rolePortrait);
@@ -472,17 +471,20 @@ async function run() {
     return current?.complete && current.naturalWidth > 0 && current.getAttribute('src') === ${JSON.stringify(profilePortrait)}
       && !portrait.querySelector('.config-portrait-old, .config-portrait-pending');
   })()`), '主题切换前立绘交接结束');
+  await waitPortraitSettled(ev, until);
   const { rect: portraitRect, finish: finishPortrait } = await beginPortraitComparison(ev);
   const beforeTheme = await pixels();
   await ev("[...document.querySelectorAll('.ui-theme-switcher button')].find(x=>x.textContent.includes('晚风电台')).click()");
   await until(() => ev("document.querySelector('.studio-shell').dataset.uiPreset==='nightwave'"));
   await delay(350); const duringTheme = await pixels();
-  await delay(750); const afterTheme = await pixels();
+  await until(() => ev("!document.querySelector('html[data-theme-scene], html[data-switching]')"), '夜幕收束');
+  await waitPortraitSettled(ev, until);
+  const afterTheme = await pixels();
   await finishPortrait();
   const midDiff = compareRect(beforeTheme, duringTheme, portraitRect), endDiff = compareRect(beforeTheme, afterTheme, portraitRect);
   assert.ok(midDiff.checked > 3000 && endDiff.checked > 3000, '像素比较覆盖有效的立绘区域');
   await ev("[...document.querySelectorAll('.ui-theme-switcher button')].find(x=>x.textContent.includes('白昼来信')).click()");
-  await until(() => ev("document.querySelector('.studio-shell').dataset.uiPreset==='daylight'")); await delay(1000);
+  await until(() => ev("document.querySelector('.studio-shell').dataset.uiPreset==='daylight' && !document.querySelector('html[data-theme-scene], html[data-switching]')"), '白昼主题切换结束');
   const idleTab = await tabGeometry('外观');
   const neighbor = await tabGeometry('模型');
   await mouse('mouseMoved', idleTab);
@@ -1355,7 +1357,7 @@ async function run() {
   console.log(JSON.stringify({ editIsolation:true, profileDiscard:true, activityStop:true, profileSave:true, outfitManagement:true, roleDeleteBothPaths:true, bindingPreservation:true, quotaSave:true, settingsThreeTabs:true, voiceServiceCreateAndProbe:true, imageServiceCrudAndProbe:true, roleImageDraftProbeAndPreview:true, voiceStagingPreviewAndSave:true, roleCreation:true, modelCreation:true, modelList:true, modelTest:true, extensionManagement:true, night:true, visibleBounds, widths:[1280,1440,720], errors }, null, 2));
 }
 run().catch(async error => {
-  console.error(error, errors, logs.slice(-1200));
-  if (ws?.readyState === 1) console.error(await ev(`({ page:document.querySelector('.studio-shell')?.dataset.page, sheet:document.querySelector('.config-sheet h3')?.textContent, text:document.body.innerText.slice(-1800) })`).catch(() => null));
   process.exitCode = 1;
+  console.error(error, errors, logs.slice(-1200));
+  await recordFailure(error);
 }).finally(async () => { try { if (ws?.readyState === 1) { ws.send(JSON.stringify({ id: 99999, method: 'Browser.close' })); ws.close(); } } catch {} await delay(500); if (proc && proc.exitCode === null) proc.kill(); server.close(); try { if (path.dirname(path.resolve(temp)) === path.resolve(os.tmpdir()) && path.basename(temp).startsWith('settings-workspace-')) fs.rmSync(temp, { recursive: true, force: true }); } catch {} });

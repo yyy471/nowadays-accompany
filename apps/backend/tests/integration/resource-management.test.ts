@@ -15,53 +15,13 @@ import {
   withStorage,
   type Fixture,
 } from "../fixtures/conversation-fixture.js";
+import { api, errorOf, start, type ApiResult } from "../fixtures/fixture-http.js";
 
 /**
  * 252 第二包定向用例：模型与扩展资源管理。
  * 覆盖配置闭环、删除引用检查、MCP／Skill 修改与全局关闭、绑定版本冲突、
  * 以及资源读视图的 MCP 环境变量脱敏。
  */
-
-interface ApiResult {
-  status: number;
-  raw: string;
-  body: Record<string, unknown>;
-}
-
-async function api(
-  base: string,
-  method: string,
-  route: string,
-  body?: unknown,
-): Promise<ApiResult> {
-  const response = await fetch(`${base}${route}`, {
-    method,
-    headers: body === undefined ? {} : { "content-type": "application/json" },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  const raw = await response.text();
-  return {
-    status: response.status,
-    raw,
-    body: raw.length === 0 ? {} : (JSON.parse(raw) as Record<string, unknown>),
-  };
-}
-
-function errorOf(result: ApiResult): {
-  code: string;
-  details: Record<string, unknown> | undefined;
-} {
-  const error = result.body.error as
-    | { code: string; details?: Record<string, unknown> }
-    | undefined;
-  assert.ok(error, `响应不是结构化错误：${result.raw}`);
-  return { code: error.code, details: error.details };
-}
-
-async function start(fixture: Fixture): Promise<string> {
-  const port = await listen(fixture.app.server, 0, "127.0.0.1");
-  return `http://127.0.0.1:${port}`;
-}
 
 function modelResource(fixture: Fixture): string {
   const resource = fixture.app.services.resources.list("model")[0];
@@ -1076,7 +1036,7 @@ function bindDisabled(fixture: Fixture, resourceId: string): void {
   ]);
 }
 
-test("清理记录写入失败不阻断已接受的删除", { timeout: 20_000 }, async () => {
+test("资源删除的清理记录写入失败不阻断已接受的删除", { timeout: 20_000 }, async () => {
   const fixture = createFixture([]);
   const config = fixture.app.config;
   try {

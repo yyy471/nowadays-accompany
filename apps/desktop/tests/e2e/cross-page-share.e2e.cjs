@@ -100,7 +100,21 @@ check(async ({cmd, ev, until, errors}) => {
   const open = ".share-slip aside > button:last-child";
   const has = selector => ev(`!!document.querySelector(${JSON.stringify(selector)})`);
   const waitCard = id => until(() => ev(`document.querySelector('.share-slip p')?.textContent===${JSON.stringify(id)}`), '收到 ' + id);
-  const locate = id => until(() => has(`[data-located][data-message-id="${id}"]`), '定位 ' + id);
+  // 滚动可能在两次轮询之间清除 data-located。记录交接焦点时的标记，再核实焦点仍在目标消息上。
+  const observeLocation = id => ev(`(() => {
+    const id = ${JSON.stringify(id)};
+    window.locatedShare = null;
+    function onFocus({target}) {
+      if (target.dataset?.messageId !== id || !target.hasAttribute('data-located')) return;
+      window.locatedShare = target;
+      document.removeEventListener('focusin', onFocus, true);
+    }
+    document.addEventListener('focusin', onFocus, true);
+  })()`);
+  const locate = id => until(() => ev(`(() => {
+    const row = window.locatedShare;
+    return row?.dataset.messageId === ${JSON.stringify(id)} && row === document.activeElement && row.getClientRects().length > 0;
+  })()`), '定位 ' + id);
   await until(() => notices.size === 1, '独立 SSE');
   await waitCard('角色列表之前的共玩');
   assert.equal(await ev("document.querySelector('.share-slip strong').textContent"), '甲角色');
@@ -198,6 +212,7 @@ check(async ({cmd, ev, until, errors}) => {
     await cmd('Input.dispatchMouseEvent', {type, x: point.x, y: point.y, button: 'left', clickCount: 1});
   }
   await waitLeaveConfirm();
+  await observeLocation('草稿中的分享');
   await click(dialogButton('放弃修改'));
   await locate('草稿中的分享');
   await cmd('Emulation.setDeviceMetricsOverride', {width:1280,height:800,deviceScaleFactor:1,mobile:false});
@@ -230,6 +245,7 @@ check(async ({cmd, ev, until, errors}) => {
   assert.equal(await ev("document.activeElement.id==='dialogue-draft' && document.activeElement.value==='还在输入'"), true);
   assert.equal(chats.get('a'), ongoing);
   assert.equal(writes.some(p => p.endsWith('/cancel') || p.endsWith('/messages')), false);
+  await observeLocation('同页跳转');
   await click(element(open));
   try { await locate('同页跳转'); }
   catch (error) {

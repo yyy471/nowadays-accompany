@@ -24,7 +24,7 @@ npm run build
 
 `npm run build` 将 TypeScript 编译到 `dist`，并原样复制运行所需的 `application/extensions/runner.mjs` 和 `infra/process-launcher.mjs`。编译后可用 `node dist/main.js --app-root <目录> --preset-assets-dir <素材目录> --port 0` 启动；本地 MCP 入口是 `node dist/mcp/local-server.js`，需要设置 `NOWADAYS_WORKSPACE`。
 
-桌面 Windows x64 交付准备在 `apps/desktop` 执行 `npm run prepare:win`，将后端编译产物、生产依赖、Pi 子包、预置素材和校验后的 Node 运行时放入 `build-staging`；`npm run package:win` 在准备后构建便携包。准备完成后可在仓库根目录使用 `.tools/node-v24/node.exe --test apps/desktop/tests/unit/packaged-backend-smoke.test.cjs` 运行脱仓离线冒烟。测试将完整 staging 复制到仓外含空格的临时路径，清理 Node 环境覆盖，使用包内 Node 启动后端；它不是便携 EXE 或干净 Windows 的验收替代品。缺少 staging 或非 Windows 时该测试明确跳过。
+桌面 Windows x64 交付在 `apps/desktop` 执行 `npm run package:win`。它先运行 `prepare:win`，将后端编译产物、生产依赖、Pi 子包、预置素材和校验后的 Node 运行时放入 `build-staging`，再运行[脱仓离线冒烟](../desktop/tests/packaging/packaged-backend-smoke.test.cjs)，通过后构建便携包。单独复核已有暂存时用 `npm run test:packaged`。测试将完整暂存复制到仓外含空格的临时路径，清理 Node 环境覆盖，使用包内 Node 启动后端。缺少暂存或平台不符会失败。便携 EXE 和干净 Windows 仍需单独验收。
 
 本工作区可临时使用 P0 下载的独立 Node；这不是交付时必须依赖的目录：
 
@@ -168,7 +168,7 @@ send 只登记输入并返回执行关联，不等待完整答复；稍后查询
 业务库保存正式身份、状态、消息、记忆、任务和调用事实；execution.sqlite 为图检查点，不替代正式业务数据。`secrets/master.key` 是模型服务直填密钥的本地加密主密钥，首次保存密钥时生成；备份时应保留整个 app-root（至少 `data/` 与 `secrets/`），丢失主密钥后已保存密钥会显示为不可解密，需要重新填写。备份时先停止后端，不要只复制其中一个 SQLite 文件。
 
 ```powershell
-npx -y node@24 scripts/verify/accept-offline.mjs
+npm run accept:offline
 ```
 
 统一离线入口在 Node 24 下运行，也可执行 `npm run accept:offline`。测试按 `tests/{unit,integration,acceptance,fixtures}/` 分层组织，工程脚本按 `scripts/{verify,eval}/` 分类；入口依次运行类型检查、交付回归、当前正式测试（递归收集并校验最低文件与用例数）、真实进程／CLI 重启冒烟，以及 P2～P5 定向场景。每次运行在仓库根目录 `test-results/backend-acceptance/p5-.../` 下保存 summary.json、源码哈希、逐步日志和业务报告。失败、报告缺失或用例数量不完整均返回非零退出码。

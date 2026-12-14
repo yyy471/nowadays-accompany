@@ -9,7 +9,7 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 const { resolveElectronExecutable } = require('../helpers/electron-executable.cjs');
 const { button, configControls, editor, element, setValue, sheet } = require('../helpers/config-page-controls.cjs');
-const { repoRoot: root, backendDir, xiachengPortraitFixture } = require('../helpers/paths.cjs');
+const { repoRoot: root, backendDir, xiachengPortraitFixture, testResultsDir } = require('../helpers/paths.cjs');
 
 if (process.versions.electron) {
   const choiceFile = process.env.NOWADAYS_TEST_WORLDBOOK_DIRECTORY;
@@ -54,11 +54,9 @@ fs.writeFileSync(worldbookDraftPath, JSON.stringify({
   entries: [{ keys: ['码头'], name: '夜间渡船', content: '最后一班渡船在午夜出发。' }],
 }));
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-async function until(fn) { let last; for (const start = Date.now(); Date.now() - start < 25000;) { try { const value = await fn(); if (value) return value; } catch (error) { last = error; } await delay(100); } throw Error(`等待超时: ${last || ''}`); }
-let backend, electron, ws, backendLog = '', electronLog = '', nextId = 0, base = '';
-const waiting = new Map(), errors = [];
-function cmd(method, params = {}) { return new Promise((resolve, reject) => { const id = ++nextId; waiting.set(id, { resolve, reject }); ws.send(JSON.stringify({ id, method, params })); }); }
-async function ev(expression) { const result = await cmd('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }); if (result.exceptionDetails) throw Error(JSON.stringify(result.exceptionDetails)); return result.result.value; }
+const { createConfigSession } = require('../helpers/config-session.cjs');
+const { cmd, ev, until, errors, connect, recordFailure } = createConfigSession();
+let backend, electron, ws, backendLog = '', electronLog = '', base = '';
 const { click, pickRole, tab, openSheet } = configControls(ev, until);
 async function request(route, options = {}) { const response = await fetch(base + route, { ...options, headers: { ...hostHeaders, ...options.headers } }); const body = await response.json(); if (!response.ok) throw Error(`${response.status}: ${JSON.stringify(body)}`); return body; }
 const json = body => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
@@ -212,8 +210,10 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   await click(button('返回条目', page));
   assert.equal(await ev(`${element(`${page} input[type=search]`)}.value`), '暗号', '窄窗返回应保留搜索');
   await editEntry('暗号');
-  await until(() => ev(`!!document.querySelector('${modal}')`));
-  await delay(120);
+  await until(() => ev(`(() => {
+    const panel = document.querySelector('${modal}');
+    return panel?.getClientRects().length && !panel.getAnimations().some(a => a.pending || a.playState === 'running');
+  })()`), '窄窗编辑对话框展开');
   const compactModalBox = await ev(`(() => {
     const panel = document.querySelector('${modal}');
     const header = panel.querySelector('.ui-modal-header').getBoundingClientRect();
@@ -829,12 +829,8 @@ async function run() {
   electron.stdout.on('data', data => electronLog += data); electron.stderr.on('data', data => electronLog += data);
   const debugPort = await until(() => /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)/.exec(electronLog)?.[1]);
   const target = await until(async () => (await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json()).find(item => item.url.startsWith('desk://bundle/')));
-  ws = new WebSocket(target.webSocketDebuggerUrl); await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
-  ws.onmessage = ({ data }) => { const message = JSON.parse(data); if (message.id) { const job = waiting.get(message.id); waiting.delete(message.id); message.error ? job?.reject(message.error) : job?.resolve(message.result); } else if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text); };
-  await cmd('Runtime.enable');
-  // 并发 Electron 窗口可能互相遮挡致 document.hidden；模拟页面保持前台可见，读取列表的点击与焦点才不会被隐藏页吞掉。
-  await cmd('Emulation.setFocusEmulationEnabled', { enabled: true });
-  await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  ws = new WebSocket(target.webSocketDebuggerUrl);
+  await connect(ws);
   await verifyDeliveryLinks();
   await click(element('.ui-page-dock .ui-menu-trigger'));
   await until(() => ev("[...document.querySelectorAll('.ui-menu-item')].some(x=>x.textContent.includes('角色配置'))")); await ev("[...document.querySelectorAll('.ui-menu-item')].find(x=>x.textContent.includes('角色配置')).click()");
@@ -872,7 +868,8 @@ async function run() {
   assert.deepEqual(await ev('spriteRuns'), motions.map(motion => ({motion:'sprite-' + motion,speaker:null,target:'IMG'})));
   await ev(`${motionField}.closest('.config-outfit-hero').scrollIntoView({ block:'center', behavior:'instant' })`);
   const shot = await cmd('Page.captureScreenshot', { format: 'png' });
-  fs.writeFileSync(path.join(root, 'test-results', 'sprite-performance-editor.png'), Buffer.from(shot.data, 'base64'));
+  fs.mkdirSync(testResultsDir, { recursive: true });
+  fs.writeFileSync(path.join(testResultsDir, 'sprite-performance-editor.png'), Buffer.from(shot.data, 'base64'));
   await cmd('Emulation.setEmulatedMedia', { features: [{name:'prefers-reduced-motion',value:'reduce'}] });
   await until(() => ev(`${button('已减少动效', sheet)}?.disabled`));
   await cmd('Emulation.setEmulatedMedia', { features: [] });
@@ -935,15 +932,9 @@ async function run() {
   console.log(JSON.stringify({ realBackend: true, worldbooks: true, worldbookConflict: true, roleIsolation: true, modelProviders: true, rename: true, replaceHome: true, deleteSprite: true, deleteOutfit: true, deleteRoleKeepHistory: true, deleteRoleAndData: true, companionFallback: true, errors }, null, 2));
 }
 run().catch(async error => {
-  console.error(error, backendLog.slice(-1500), electronLog.slice(-1000));
-  if (ws?.readyState === 1) {
-    console.error(await ev(`({ page:document.querySelector('.studio-shell')?.dataset.page,
-      role:document.querySelector('.config-role-switch')?.value,
-      roles:[...document.querySelectorAll('.config-role-switch option')].map(option=>[option.value,option.textContent]),
-      sheet:document.querySelector('.config-sheet h3')?.textContent,
-      text:document.body.innerText.slice(-1600) })`).catch(() => null));
-  }
   process.exitCode = 1;
+  console.error(error, backendLog.slice(-1500), electronLog.slice(-1000));
+  await recordFailure(error);
 }).finally(async () => {
   try { if (ws?.readyState === 1) { ws.send(JSON.stringify({ id: 999999, method: 'Browser.close' })); ws.close(); } } catch {}
   await delay(300); if (electron && electron.exitCode === null) electron.kill(); if (backend && backend.exitCode === null) backend.kill();

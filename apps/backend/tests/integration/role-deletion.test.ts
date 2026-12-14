@@ -2,44 +2,16 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import { configFetch } from "../fixtures/config-write.js";
-import { createBackendApp, listen } from "../../src/bootstrap/app.js";
+import { createBackendApp } from "../../src/bootstrap/app.js";
 import { rolePaths } from "../../src/bootstrap/config.js";
 import { createFixture, deferred, type Fixture } from "../fixtures/conversation-fixture.js";
+import { api, errorOf, start } from "../fixtures/fixture-http.js";
 
 /**
  * 252 第三包定向用例：角色删除的两条数据路径。
  * 保留路径只移除角色索引，角色目录与受管素材保留；清理路径连同角色目录
  * 一并删除。两条路径都保留用户源目录与源文件（后端不保存源路径）。
  */
-
-interface ApiResult {
-  status: number;
-  body: Record<string, unknown>;
-}
-
-async function api(
-  base: string,
-  method: string,
-  route: string,
-): Promise<ApiResult> {
-  const response = await fetch(`${base}${route}`, { method });
-  const raw = await response.text();
-  return {
-    status: response.status,
-    body: raw.length === 0 ? {} : (JSON.parse(raw) as Record<string, unknown>),
-  };
-}
-
-function errorOf(result: ApiResult): { code: string } {
-  const error = result.body.error as { code: string } | undefined;
-  assert.ok(error, `响应不是结构化错误：${JSON.stringify(result.body)}`);
-  return error;
-}
-
-async function start(fixture: Fixture): Promise<string> {
-  const port = await listen(fixture.app.server, 0, "127.0.0.1");
-  return `http://127.0.0.1:${port}`;
-}
 
 function deleteRole(
   base: string,
@@ -310,7 +282,7 @@ test("并发删除不会删到零个角色", { timeout: 30_000 }, async () => {
   }
 });
 
-test("清理记录写入失败不阻断已接受的删除", { timeout: 30_000 }, async () => {
+test("角色删除的清理记录写入失败不阻断已接受的删除", { timeout: 30_000 }, async () => {
   const fixture = createFixture([], { disablePresetAssistant: true });
   try {
     const base = await start(fixture);

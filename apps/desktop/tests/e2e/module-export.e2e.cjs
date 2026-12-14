@@ -35,6 +35,9 @@ async function desktopSession() {
   const wait = (expression, label) => until(() => ev(expression), label);
   const { click } = configControls(ev, until);
   try {
+    // 导入检查会短暂连接调试器做拖放，直接在测试窗口保持前台动画与计时。
+    window.webContents.setBackgroundThrottling(false);
+    await wait("document.visibilityState === 'visible' && !document.hidden", '导出窗口前台可见');
     await click("document.querySelector('.ui-menu-trigger:not([aria-expanded=true])')");
     await click(button('设置', '.ui-menu-panel:not([inert])'));
     await click("[...document.querySelectorAll('.config-tabs button')].find(b=>b.querySelector('strong')?.textContent.includes('角色'))");

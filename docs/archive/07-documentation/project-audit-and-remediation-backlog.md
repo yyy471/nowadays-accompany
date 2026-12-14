@@ -592,7 +592,7 @@ Windows、仓库 Node 24.22.2、离线夹具下，主审核人独立执行以下
 
 冻结 staging 准备使用 Node v24.22.2 win32 x64，SHA-256 为 `1c331340fa6cac5e4294725959070a143fa0507195a78ad77eed7943f719aac9`；SQLite、sharp 和后端及 Pi 两份 koffi 原生模块实际运行通过。桌面打包布局单测 8/8、渲染器指定单测 4/4、渲染器 check/build、后端 typecheck/build 通过。此轮使用已有运行时和依赖，联网下载与干净 CI 安装路径未触发。
 
-指定 [脱仓冒烟](../../../apps/desktop/tests/unit/packaged-backend-smoke.test.cjs) 在仓外含空格临时路径实体复制整个 staging，仅继承系统必需环境，排除宿主 Node、npm 与 Node 覆盖；从包内 Node 启动编译后端，读取实际预置介绍与图像、建角，并经本地离线模型完成一轮对话、热发布扩展与调用其工具。另以复制内 Pi SDK 的真实 worker 请求检查工具集，并调用编译版本地 MCP 读写。关闭 stdin 后检查 `shutdown_complete` 的来源、退出码，以及活体阶段确认可枚举的复制版 Node 进程在退出后归零。冻结 staging 自验 1/1，spawn 至首次 health 200 为 **4630 ms**；最终版本独立复验 1/1、无跳过，首个 health **4267 ms**、整测 32.757 秒。这些本机单次测量均未达到原定 <2 秒目标。
+指定 [脱仓冒烟](../../../apps/desktop/tests/packaging/packaged-backend-smoke.test.cjs) 在仓外含空格临时路径实体复制整个 staging，仅继承系统必需环境，排除宿主 Node、npm 与 Node 覆盖；从包内 Node 启动编译后端，读取实际预置介绍与图像、建角，并经本地离线模型完成一轮对话、热发布扩展与调用其工具。另以复制内 Pi SDK 的真实 worker 请求检查工具集，并调用编译版本地 MCP 读写。关闭 stdin 后检查 `shutdown_complete` 的来源、退出码，以及活体阶段确认可枚举的复制版 Node 进程在退出后归零。冻结 staging 自验 1/1，spawn 至首次 health 200 为 **4630 ms**；最终版本独立复验 1/1、无跳过，首个 health **4267 ms**、整测 32.757 秒。这些本机单次测量均未达到原定 <2 秒目标。
 
 干净 Windows x64、未安装 Node 的便携 EXE 仍需人工检查：
 

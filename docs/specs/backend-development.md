@@ -143,25 +143,12 @@
 | 开发前 | 指明对应 DL 条款和使用者操作。保存一个在旧实现上能失败的样例，记录原行为和目标行为 |
 | 接口或权限改变 | 同步 HTTP、CLI、主角色工具、系统 Skill、桌面实际调用方及旧数据兼容。核对未授权、版本冲突、空值、默认值和脱敏回读 |
 | 任务或存储改变 | 核对直聊、自主和房间。保留已派发与未派发两种时序，重复通知、乱序、丢通知、重启、失败后修复各有证据 |
-| 提交前 | 在 Node 24 下先运行相关定向测试，再跑全量检查。所有测试使用临时库和离线样例。修改后复跑受影响项，验收期间冻结输入，不在同一产物目录并行构建 |
+| 提交前 | 在 Node 24 下按本轮目标选择覆盖所需范围的回归。使用临时库和离线样例。修改后复跑受影响项，验收期间冻结输入，不在同一产物目录并行构建 |
 | 交付时 | 区分开发自验、独立复验与真实上游。记录版本、用例、数量、失败原因与未覆盖项。当前待办写入状态看板，实施证据追加到对应归档，长期约束只在现行规范维护 |
 
-从仓库根目录使用本机 Node 24。以下 PowerShell 示例在子目录执行后恢复工作目录。单项失败先定位原因，保留原断言和基线。
+按[测试与验收规范](./testing.md)选择验证范围。后端改动先用 `node scripts/verify.mjs fast --plan` 核对直接引用、业务入口和架构检查。跨进程及运行时调用依赖[业务映射](../../scripts/verify-backend.mjs)，新增入口时同步补[调度回归](../../scripts/verify.test.mjs)。
 
-```powershell
-$env:Path = (Resolve-Path .tools/node-v24).Path + ';' + $env:Path
-Push-Location apps/backend
-node --import tsx --test tests/unit/architecture-boundaries.test.ts tests/unit/task-plan-queries.test.ts tests/unit/conversation-repositories.test.ts
-npm.cmd run typecheck
-npm.cmd test
-node scripts/verify/accept-offline.mjs
-Pop-Location
-Push-Location apps/pi-mcp
-node --test --test-concurrency=1 test/*.test.mjs
-Pop-Location
-node scripts/check-docs.mjs
-node scripts/check-repo-hygiene.mjs
-node scripts/verify.mjs fast
-```
+- 只验后端时用 Node 24 运行 `npm --prefix apps/backend run accept:offline`，另补仓库文档与卫生检查。全仓交付用 `node scripts/verify.mjs gate`，已包含后端验收。
+- 验收脚本自身可用 `node scripts/verify.mjs fast -- acceptance.test.mjs` 测试。集成测试可复用[HTTP 夹具](../../apps/backend/tests/fixtures/fixture-http.ts)，停止、恢复、故障注入和关闭顺序由具体用例控制。
 
-涉及桌面调用时，再执行[协作指南](../../AGENTS.md)的渲染器、壳和对应 Electron 测试。涉及产品发现时验证 `npm.cmd run build` 的后端产物、Windows 暂存目录及脱仓启动。真实服务联调单独约定账号、调用范围和消耗，禁止把测试凭据和运行日志放入源码。
+涉及产品发现或分发时另验后端编译产物、Windows 暂存目录及脱仓启动。真实服务联调单独约定账号、调用范围和消耗，禁止把测试凭据和运行日志放入源码。

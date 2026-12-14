@@ -18,14 +18,8 @@ const out = path.join(testResultsDir, 'settings-sheet-focus');
 fs.mkdirSync(out, { recursive: true });
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'settings-sheet-focus-'));
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-async function until(fn, label = 'cond', timeoutMs = 20000) {
-  let last;
-  for (const start = Date.now(); Date.now() - start < timeoutMs;) {
-    try { const value = await fn(); if (value) return value; } catch (error) { last = error; }
-    await delay(60);
-  }
-  throw Error(`等待超时(${label})${last ? ': ' + last.message : ''}`);
-}
+const { createConfigSession } = require('../helpers/config-session.cjs');
+const { cmd, ev, until, errors, connect, recordFailure } = createConfigSession({ timeoutMs: 20000, intervalMs: 60 });
 const date = '2026-11-19T10:00:00.000Z';
 const roles = [{ roleId: 'a', displayName: '甲角色', isBuiltin: false }, { roleId: 'b', displayName: '乙角色', isBuiltin: false }];
 const resources = [{ resourceId: 'm1', kind: 'model', name: 'DeepSeek', enabled: true, config: { protocol: 'openai' }, createdAt: date, updatedAt: date }];
@@ -69,10 +63,7 @@ const server = http.createServer((req, res) => {
   if (p.endsWith('/messages')) return json({ items: [], segments: [], sceneImages: [], nextAfter: null, nextBefore: null, activeReply: null, cursor: 0 });
   return json({ items: [] });
 });
-let proc, ws, seq = 0, logs = '';
-const waiting = new Map(), errors = [];
-function cmd(method, params = {}) { return new Promise((resolve, reject) => { const id = ++seq; waiting.set(id, { resolve, reject }); ws.send(JSON.stringify({ id, method, params })); }); }
-async function ev(expression) { const result = await cmd('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }); if (result.exceptionDetails) throw Error('EVAL: ' + JSON.stringify(result.exceptionDetails.exception?.description || result.exceptionDetails.text)); return result.result.value; }
+let proc, ws, logs = '';
 async function touch(selector) {
   const box = await ev(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)return null;const r=e.getBoundingClientRect();if(!r.width)return null;return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)};})()`);
   if (!box) throw Error('no box ' + selector);
@@ -84,7 +75,8 @@ const clickTab = async (label) => {
   if (!ok) throw Error('no tab ' + label);
 };
 // 与其他设置页用例共用分区切换等待，避开创建角色后的过渡帧。
-const { tab: nav } = require('../helpers/config-page-controls.cjs').configControls(ev, until);
+const { configControls, waitConfigIdle } = require('../helpers/config-page-controls.cjs');
+const { tab: nav } = configControls(ev, until);
 async function pickRole(value) {
   // 真机里用户先聚焦选择器再选值；补上 focus 后，纸笺记录的触发元素才是这个选择器。
   await ev(`(()=>{const s=document.querySelector('.config-role-switch');s.focus();Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(s,${JSON.stringify(value)});s.dispatchEvent(new Event('change',{bubbles:true}));return true;})()`);
@@ -103,7 +95,7 @@ const tabDirty = (label) => ev(`(()=>{const b=[...document.querySelectorAll('.co
 async function setDraftModel(value) {
   await ev(`(()=>{const i=[...document.querySelectorAll('.config-sheet input')].find(x=>x.type!=='checkbox');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i,${JSON.stringify(value)});i.dispatchEvent(new Event('input',{bubbles:true}));return true;})()`);
   await until(() => ev(`document.querySelector('.config-sheet input')?.value===${JSON.stringify(value)}`), 'draft value');
-  await delay(160);
+  await until(async () => (await tabDirty('模型'))?.dot, '模型草稿已标记');
 }
 async function clickSheetButton(label) {
   const ok = await ev(`(()=>{const b=[...document.querySelectorAll('.config-sheet button')].find(x=>x.textContent.trim()===${JSON.stringify(label)});if(!b)return false;b.click();return true;})()`);
@@ -123,7 +115,7 @@ async function openChatSheet(tag) {
   await until(() => ev(`getComputedStyle(document.querySelector(${JSON.stringify(row + ' .config-sum-edit')})).opacity === '1'`), '编辑入口在指针离开后仍可见');
   await touch(`${row} .config-sum-edit`);
   await until(() => ev("!!document.querySelector('.config-sheet')"), 'sheet ' + tag);
-  await delay(320);
+  await waitConfigIdle(ev, until, true);
 }
 async function run() {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -134,10 +126,7 @@ async function run() {
   const port = await until(() => /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)/.exec(logs)?.[1], 'devtools');
   const target = await until(async () => (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(item => item.url.startsWith('desk://bundle/')), 'target');
   ws = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
-  ws.onmessage = ({ data }) => { const message = JSON.parse(data); if (message.id) { const job = waiting.get(message.id); waiting.delete(message.id); message.error ? job?.reject(new Error(JSON.stringify(message.error))) : job?.resolve(message.result); } else if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text); };
-  await cmd('Runtime.enable');
-  await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  await connect(ws);
   await until(() => ev("!!document.querySelector('.ui-menu-trigger')"), 'menu');
   await ev("document.querySelector('.ui-menu-trigger').click()");
   await until(() => ev("[...document.querySelectorAll('.ui-menu-item')].some(x=>x.textContent.includes('角色配置'))"), 'menu-config');
@@ -213,7 +202,7 @@ async function run() {
   await clickSheetButton('放弃并切换');
   await until(async () => (await roleName()) === '甲角色', 'role a back');
   await until(() => ev("!document.querySelector('.config-sheet')"), 'sheet closed after switch');
-  await delay(200);
+  await waitConfigIdle(ev, until, false);
   assert.equal((await tabDirty('模型'))?.dot, false, '切回甲后不应继承乙的脏点');
   await openChatSheet('role-a');
   assert.equal(await ev("document.querySelector('.config-sheet input')?.value"), 'deepseek-chat', '甲应显示自己的已保存值，没有被乙的宿主接管');
@@ -230,10 +219,10 @@ async function run() {
   // 6) 「＋ 新建角色…」纸笺创建成功后不残留（R13-1）：纸笺与压暗卸载，焦点回到触发它的选择器。
   await ev("document.querySelector('.config-sheet-x')?.click()");
   await until(() => ev("!document.querySelector('.config-sheet')"), 'sheet closed before create');
-  await delay(160);
+  await waitConfigIdle(ev, until, false);
   await pickRole('__new');
   await until(() => ev("!!document.querySelector('.config-sheet')"), 'create sheet');
-  await delay(320);
+  await waitConfigIdle(ev, until, true);
   assert.equal(await ev("document.querySelector('.config-sheet h3')?.textContent.trim()"), '新建角色', '底栏选「＋ 新建角色…」应打开新建角色纸笺');
   await ev(`(()=>{const d=document.querySelector('.config-sheet');const input=d.querySelector('input');const area=d.querySelector('textarea');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'丙角色');input.dispatchEvent(new Event('input',{bubbles:true}));Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(area,'丙角色设定');area.dispatchEvent(new Event('input',{bubbles:true}));return true;})()`);
   await until(() => ev("[...document.querySelectorAll('.config-sheet button')].some(b=>b.textContent.trim()==='创建角色'&&!b.disabled)"), 'create enabled');
@@ -303,7 +292,11 @@ async function run() {
   fs.writeFileSync(path.join(out, 'result.json'), JSON.stringify({ afterDiscard, cleanSwitch, roleSwitch, dirtyTab, cleanTab, afterCreate, crossPage }, null, 2));
   console.log(JSON.stringify({ sheetFocus: true, discardRollback: true, dirtyIndicator: true, roleSwitchFocus: true, singleSheet: true, createLeavesNothing: true, crossPageFocus: true, windowGuard: true, reducedMotion: true, afterDiscard, cleanSwitch, roleSwitch, afterCreate, crossPage }, null, 2));
 }
-run().catch(error => { console.error(error, logs.slice(-1200)); process.exitCode = 1; }).finally(async () => {
+run().catch(async error => {
+  process.exitCode = 1;
+  console.error(error, logs.slice(-1200));
+  await recordFailure(error);
+}).finally(async () => {
   try { if (ws?.readyState === 1) { ws.send(JSON.stringify({ id: 999999, method: 'Browser.close' })); ws.close(); } } catch {}
   await delay(400); if (proc && proc.exitCode === null) proc.kill(); server.close();
   try { if (path.dirname(path.resolve(temp)) === path.resolve(os.tmpdir()) && path.basename(temp).startsWith('settings-sheet-focus-')) fs.rmSync(temp, { recursive: true, force: true }); } catch {}

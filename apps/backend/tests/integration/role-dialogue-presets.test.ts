@@ -5,7 +5,6 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import Database from "better-sqlite3";
-import { listen } from "../../src/bootstrap/app.js";
 import { parseBackendConfig, rolePaths } from "../../src/bootstrap/config.js";
 import { openBusinessDatabase } from "../../src/storage/core/schema.js";
 import {
@@ -21,26 +20,8 @@ import {
   createFixtureWithModel,
   ScriptedChatModel,
   withStorage,
-  type Fixture,
 } from "../fixtures/conversation-fixture.js";
-
-async function start(fixture: Fixture): Promise<string> {
-  const port = await listen(fixture.app.server, 0, "127.0.0.1");
-  return `http://127.0.0.1:${port}`;
-}
-
-async function api(base: string, method: string, route: string, body?: unknown) {
-  const response = await fetch(`${base}${route}`, {
-    method,
-    headers: body === undefined ? {} : { "content-type": "application/json" },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  const raw = await response.text();
-  return {
-    status: response.status,
-    body: raw.length === 0 ? {} : (JSON.parse(raw) as Record<string, unknown>),
-  };
-}
+import { api, start } from "../fixtures/fixture-http.js";
 
 function reply(text: string): ModelEvent[] {
   return [

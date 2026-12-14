@@ -1,6 +1,6 @@
 ﻿"use strict";
 
-// Run explicitly after staging: node --test tests/unit/packaged-backend-smoke.test.cjs
+// 仅在 Windows 准备好交付暂存目录后运行。缺少产物必须阻断打包。
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -15,7 +15,6 @@ const hostToken = require("node:crypto").randomBytes(32).toString("hex");
 const hostHeaders = { "X-Nowadays-Host-Token": hostToken };
 
 const staging = path.resolve(__dirname, "../../build-staging");
-const hasStage = fs.existsSync(staging);
 
 async function waitFor(fn, timeout = 30000) {
   const deadline = Date.now() + timeout;
@@ -62,8 +61,9 @@ function copiedNodeProcesses(node) {
   return (Array.isArray(entries) ? entries : [entries]).filter(item => item && item.Path && path.resolve(item.Path).toLowerCase() === path.resolve(node).toLowerCase());
 }
 
-test("脱仓生产包离线启动、对话、扩展与工具链及关停回收", { timeout: 120000, skip: process.platform !== "win32" ? "Windows-only staging" : !hasStage && "build-staging is not prepared" }, async t => {
+test("脱仓生产包离线启动、对话、扩展与工具链及关停回收", { timeout: 120000 }, async t => {
   assert.equal(process.platform, "win32", "Windows staging requires Windows");
+  assert.ok(fs.existsSync(staging), "PACKAGED_STAGING_MISSING: npm run prepare:win");
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "nowadays packaged smoke "));
   const relative = path.relative(fs.realpathSync(path.resolve(__dirname, "../../../..")), fs.realpathSync(temp));
   assert.ok(relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative), "temporary directory must be outside repository");

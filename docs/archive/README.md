@@ -188,7 +188,7 @@
 
 ## 07-documentation
 
-- 原 405 · [仓库结构重组与验证提速执行记录](./07-documentation/repo-optimization-execution-record.md)
+- 原 405 · [仓库结构重组与验证提速执行记录](./07-documentation/repo-optimization-execution-record.md) · [验证入口与按改动选测](./07-documentation/repo-optimization-execution-record.md#8-验证入口与按改动选测) · [测试流程复核与清理](./07-documentation/repo-optimization-execution-record.md#9-测试流程复核与清理) · [增量选测与桌面测试稳定性](./07-documentation/repo-optimization-execution-record.md#10-增量选测与桌面测试稳定性) · [慢测试治理与验证报告](./07-documentation/repo-optimization-execution-record.md#11-慢测试治理与验证报告)
 - 原 409 · [项目严苛审计与待处理修复清单（409）](./07-documentation/project-audit-and-remediation-backlog.md)
 - 原 410 · [第二轮全仓严苛复查与待处理修复清单（410）](./07-documentation/second-round-strict-audit-backlog.md)
 - 原 411 · [· 409、410 修订后定向复核与修订清单](./07-documentation/post-remediation-targeted-review.md)

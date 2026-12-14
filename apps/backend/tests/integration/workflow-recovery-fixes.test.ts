@@ -24,38 +24,7 @@ import {
   withStorage,
   type Fixture,
 } from "../fixtures/conversation-fixture.js";
-
-interface ApiResult {
-  status: number;
-  body: Record<string, unknown>;
-}
-
-async function start(fixture: Fixture): Promise<string> {
-  const port = await listen(fixture.app.server, 0, "127.0.0.1");
-  return `http://127.0.0.1:${port}`;
-}
-
-async function api(
-  base: string,
-  method: string,
-  route: string,
-  body?: unknown,
-): Promise<ApiResult> {
-  const response = await fetch(`${base}${route}`, {
-    method,
-    headers: body === undefined ? {} : { "content-type": "application/json" },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  const raw = await response.text();
-  return {
-    status: response.status,
-    body: raw.length === 0 ? {} : (JSON.parse(raw) as Record<string, unknown>),
-  };
-}
-
-function errorCode(result: ApiResult): string {
-  return (result.body.error as { code?: string } | undefined)?.code ?? "";
-}
+import { api, errorCode, start } from "../fixtures/fixture-http.js";
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));

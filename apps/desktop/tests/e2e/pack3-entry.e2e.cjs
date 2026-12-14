@@ -227,12 +227,20 @@ async function run() {
   assert.equal(await ev(`${onboarding}.getAttribute('aria-expanded')`), 'false');
   assert.match(await ev(`${onboarding}.textContent`), /0\/3.*添加服务/);
   assert.equal(await ev("document.querySelector('.home-setup-hint')?.textContent"), '尚未添加模型服务');
+  // 视口变化和真实按键释放都会触发过渡。只按控件是否静止决定何时采样，不按坐标是否相等重试。
+  const anchors = async () => {
+    await ev('document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))))');
+    return until(() => ev(`(() => {
+      const letter = document.querySelector('.home-letter');
+      if (letter.getAnimations({subtree:true}).some(a => (a.pending || a.playState === 'running') &&
+          Number.isFinite(a.effect?.getComputedTiming().endTime))) return null;
+      return [document.querySelector('.home-letter-primary'), ${onboarding}].map(el => {
+        const r = el.getBoundingClientRect(); return [r.x, r.y, r.width, r.height];
+      });
+    })()`), '首页主操作和引导控件过渡结束');
+  };
   for (const [width, height] of [[720, 540], [1440, 840], [1280, 800]]) {
     await cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
-    await ev('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
-    const anchors = () => ev(`[document.querySelector('.home-letter-primary'), ${onboarding}].map(el => {
-      const r = el.getBoundingClientRect(); return [r.x, r.y, r.width, r.height];
-    })`);
     const before = await anchors();
     const [x, y, w, h] = before[1];
     const pressArrow = async () => {
@@ -340,8 +348,11 @@ async function run() {
   await tab('外观');
   assert.equal(profileFrame.background, 'none');
   assert.deepEqual(await stageFrame(), profileFrame, '切换外观保留无背景的胸像取景和姓名');
-  assert.match(await ev(`${element(editor + ' .config-outfit-card')}?.textContent`), /当前穿着/);
-  await openSheet(element(editor + ' .config-outfit-card'), '编辑服饰');
+  // 加载占位和真实服饰共用卡片样式，等到可编辑卡片出现再检查穿着状态。
+  const outfitCard = element(editor + ' .config-outfit-card[data-edit]');
+  await until(() => ev(`!!${outfitCard}`), 'outfit-list-loaded');
+  assert.match(await ev(`${outfitCard}.textContent`), /当前穿着/);
+  await openSheet(outfitCard, '编辑服饰');
   await checkLayout('outfit-editor');
   assert.deepEqual(layoutIssues, []);
   for (const target of [element(sheet + ' [data-sheet-focus]'), button('上传差分', sheet)]) {
@@ -390,7 +401,7 @@ async function run() {
   assert.equal(await ev(`${assetName}.value`), '雨后立绘', '切换时保留其他素材的草稿');
   await click(saveOutfit);
   await until(() => ev(`!${element(sheet)}`), 'outfit-saved');
-  await openSheet(element(editor + ' .config-outfit-card'), '编辑服饰');
+  await openSheet(outfitCard, '编辑服饰');
   await click(homeChoice);
   await until(() => ev(`${assetName}?.value === '雨后立绘'`), 'asset-name-persisted');
   const roleId = (await (await fetch(`${base}/v1/roles`, { headers: hostHeaders })).json()).items.find(role => role.builtinKey === 'xiacheng').roleId;

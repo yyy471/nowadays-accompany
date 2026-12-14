@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { setTimeout as wait } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { workspaceTools } from "../src/workspace/tools.mjs";
 
@@ -85,10 +86,6 @@ test("原生 write、edit 只允许当前工程工作区", async () => {
       const environment = await draftTest.execute("test", { file: "environment.mjs" });
       assert.equal(environment.details.exitCode, 0, environment.content[0].text);
     } finally { delete process.env.PI_FIXTURE_SECRET; }
-    await fs.writeFile(path.join(root, "timeout.mjs"), "import fs from 'node:fs'; fs.writeFileSync('timeout.pid', String(process.pid)); setInterval(() => {}, 1000);");
-    await assert.rejects(draftTest.execute("test", { file: "timeout.mjs" }), /PI_DRAFT_TEST_TIMEOUT/);
-    const pid = Number(await fs.readFile(path.join(root, "timeout.pid"), "utf8"));
-    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
     await fs.mkdir(path.join(root, "directory.js"));
     await fs.link(path.join(root, "example.mjs"), path.join(root, "hard.mjs"));
     for (const file of ["directory.js", "hard.mjs"]) await assert.rejects(draftTest.execute("test", { file }), /PI_WORKSPACE_PATH_DENIED/);
@@ -103,4 +100,37 @@ test("原生 write、edit 只允许当前工程工作区", async () => {
       await assert.rejects(draftTest.execute("test", { file }), /PI_WORKSPACE_PATH_DENIED/);
     }
   } finally { await temp.remove(); }
+});
+
+test("草稿测试在 30 秒边界超时并回收真实子进程", { timeout: 15000 }, async t => {
+  const temp = await fs.mkdtempDisposable(path.join(os.tmpdir(), "pi-timeout-"));
+  t.after(() => temp.remove());
+  const [, , , draftTest] = await workspaceTools(temp.path);
+  await fs.writeFile(path.join(temp.path, "timeout.mjs"), "import fs from 'node:fs'; fs.writeFileSync('timeout.pid', String(process.pid)); setInterval(() => {}, 1000);");
+  // 只推进父进程的定时器，等子进程写出 PID 后再检查边界，保留真实的退出与回收断言。
+  const controller = new AbortController();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const pending = draftTest.execute("test", { file: "timeout.mjs" }, AbortSignal.any([controller.signal, t.signal]));
+  let finished = false;
+  pending.then(() => { finished = true; }, () => { finished = true; });
+  try {
+    const deadline = Date.now() + 10000;
+    let pid;
+    while (!pid && !finished && Date.now() < deadline) {
+      await wait(20);
+      pid = Number(await fs.readFile(path.join(temp.path, "timeout.pid"), "utf8").catch(error => {
+        if (error.code !== "ENOENT") throw error;
+      }));
+    }
+    assert.ok(pid > 0, "DRAFT_TEST_CHILD_NOT_READY");
+    t.mock.timers.tick(29999);
+    assert.equal(process.kill(pid, 0), true);
+    t.mock.timers.tick(1);
+    await assert.rejects(pending, /PI_DRAFT_TEST_TIMEOUT/);
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  } finally {
+    controller.abort();
+    await pending.catch(() => {});
+    t.mock.timers.reset();
+  }
 });

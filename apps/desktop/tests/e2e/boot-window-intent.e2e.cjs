@@ -33,6 +33,14 @@ async function session(profile, mode) {
     if (p === '/v1/health' && !healthy) { waiting = res; return; }
     if (p === '/v1/health') return json({ status: 'ok' });
     if (!healthy) early.push(p);
+    // 本机分区按 settings 读取两个对象，不能走下方的空列表兜底。
+    if (p === '/v1/network/proxy-settings') return json({ settings: {
+      mode: 'off', proxyUrl: null, noProxy: null, systemProxyUrl: null,
+      effective: { kind: 'direct', source: 'off', proxyUrl: null },
+    } });
+    if (p === '/v1/memory/embedding-settings') return json({ settings: {
+      enabled: false, resourceId: null, modelName: null, ready: false,
+    } });
     if (req.headers.accept?.includes('text/event-stream')) {
       if (req.headers['x-nowadays-host-token'] === 'local-test') streams.add(p);
       res.writeHead(200, { 'content-type': 'text/event-stream', 'access-control-allow-origin': '*' });
@@ -75,6 +83,8 @@ async function run() {
   const profile = fs.mkdtempDisposableSync(path.join(os.tmpdir(), 'stage4-profile-'));
   try {
     await session(path.join(profile.path, 'fast'), 'fast');
+    // 严格计时段结束即可释放并发池，后续四个会话继续占用原来的一个槽位。
+    process.send?.('cold-boot-measured');
     await session(profile.path, 'daylight');
     await session(profile.path, 'nightwave');
     await session(profile.path, 'clean');

@@ -6,10 +6,11 @@ Nowadays 是单用户桌面数字生命应用。每个角色拥有独立身份�
 
 ## 快速开始
 
-在仓库根目录打开 PowerShell，使用 Node.js 24 和 npm。首次安装时，分别为后端、渲染器和桌面壳安装依赖。
+在仓库根目录打开 PowerShell，使用 Node.js 24 和 npm。首次安装时，分别为后端、Pi 工程助手、渲染器和桌面壳安装依赖。
 
 ```powershell
 npm --prefix apps/backend ci
+npm --prefix apps/pi-mcp ci
 npm --prefix apps/desktop/renderer ci
 npm --prefix apps/desktop ci
 npm --prefix apps/desktop start
@@ -26,5 +27,6 @@ npm --prefix apps/backend run dev -- --app-root ./.nowadays --port 3210
 | 目的 | 入口 |
 | --- | --- |
 | 修改后端或桌面端 | `apps/backend/` 放置后端代码、样例与测试，`apps/desktop/` 包含桌面壳和 `renderer/`。按[协作指南](./AGENTS.md)选择对应验证命令。 |
-| 运行仓库自检 | 根目录执行 `npm run verify:fast` 按改动验证，`npm run verify:gate` 运行完整离线门禁。 |
+| 运行仓库自检 | 开发中用 `npm run verify:fast`，常规回归用 `npm run verify:unit`，完整离线交付用 `npm run verify:gate`。追加 `-- --plan` 预览范围。选测与用例分层见[测试与验收规范](./docs/specs/testing.md)。 |
+| 查看报告与清理范围 | `node scripts/verify.mjs report` 查看结果与耗时。清理前先看[产物保留与预览规则](./docs/specs/testing.md#6-报告清理与交付)。 |
 | 查找产品决定、现行规范或历史证据 | 从[文档导航](./docs/README.md)按主题进入。 |

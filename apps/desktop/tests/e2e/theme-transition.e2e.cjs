@@ -399,7 +399,25 @@ async function run() {
   assert.ok(await ev("document.activeElement.matches('.role-entry-actions button')"), '从选中票按 Tab 到进入书房');
   for (const type of ['keyDown', 'keyUp']) await cmd('Input.dispatchKeyEvent', { type, key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
   await until(() => ev("!!document.querySelector('.ui-page-dock') && !!document.querySelector('.ui-theme-switcher')"));
-  const resize = (width, height, deviceScaleFactor = 1) => cmd('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor, mobile:false});
+  // CDP 回执先于页面的 resize 事件时，刚启动的羽化会按设计被取消。点击计时前等目标视口连绘两帧。
+  async function resize(width, height, deviceScaleFactor = 1) {
+    await cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor, mobile: false });
+    const ready = await ev('(' + waitForViewport.toString() + ')(' + [width, height, deviceScaleFactor].join(',') + ')');
+    assert.equal(ready, true, '视口未稳定 ' + [width, height, deviceScaleFactor].join('/') + ' 实际 ' + ready);
+  }
+  function waitForViewport(width, height, dpr) {
+    return new Promise(resolve => {
+      let stable = 0, frame;
+      const timer = setTimeout(() => { cancelAnimationFrame(frame); resolve([innerWidth, innerHeight, devicePixelRatio]); }, 3000);
+      function sample() {
+        // 原生 150% 缩放下，模拟 100% 和 125% 会带有单精度换算尾差。
+        stable = innerWidth === width && innerHeight === height && Math.fround(devicePixelRatio) === dpr ? stable + 1 : 0;
+        if (stable < 2) frame = requestAnimationFrame(sample);
+        else { clearTimeout(timer); resolve(true); }
+      }
+      frame = requestAnimationFrame(sample);
+    });
+  }
   const direct = label => ev("[...document.querySelectorAll('.ui-dock-item')].find(b=>b.textContent.includes(" + JSON.stringify(label) + ")).click()");
   await cmd('Emulation.setEmulatedMedia', {features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
   await until(() => ev("document.querySelector('.studio-connection')?.dataset.state==='online' && document.fonts.status==='loaded'"));
@@ -497,7 +515,6 @@ async function run() {
   await measure('对话历史', 'daylight');
   await verifyReversal('对话历史');
   await resize(1280, 800, 1.25);
-  await ev('new Promise(resolve => requestAnimationFrame(resolve))');
   await measure('对话历史 125% DPI', 'nightwave');
   await pictureSwitch('daylight', 'history-125pct-dawn.png');
   await ev("document.querySelector('.dialogue-history-button').click()");
@@ -548,7 +565,11 @@ async function run() {
   console.log(`截图目录: ${path.relative(root, results)}`);
 }
 
-run().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
+run().catch(error => {
+  if (timeline.length) console.error('最后一次测量', timeline.at(-1));
+  console.error(error);
+  process.exitCode = 1;
+}).finally(async () => {
   try { ws?.close(); } catch { /* 忽略 */ }
   try { proc?.kill(); } catch { /* 忽略 */ }
   server.close();

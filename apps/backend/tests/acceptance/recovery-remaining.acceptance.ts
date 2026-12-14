@@ -144,16 +144,26 @@ else {
   fs.mkdirSync(output, { recursive: true });
   const alive = setInterval(() => {}, 1000);
   const watchdog = setTimeout(() => { console.error("P4_REMAINING_WATCHDOG"); process.exit(2); }, 120_000);
-  const results: Array<{ id: string; contractPassed: boolean; observed?: unknown; probeError?: string }> = [];
+  const crashModes = [
+    "before-dispatch", "result-before-checkpoint", "checkpoint-before-commit", "commit-before-task-finish",
+    "result-db-failure", "internal-diary", "committed-crossday", "partial-after-tool", "internal-intent",
+    "internal-intent-crossday", "internal-receipt-db-failure",
+  ];
+  const results: Array<{ id: string; ms: number; contractPassed: boolean; observed?: unknown; probeError?: string }> = [];
   async function probe(id: string, action: () => Promise<{ contractPassed: boolean; observed: unknown }>) {
     if (process.env.NOWADAYS_REVIEW_CASE && process.env.NOWADAYS_REVIEW_CASE !== id) return;
-    try { results.push({ id, ...await action() }); }
-    catch (error) { results.push({ id, contractPassed: false, probeError: error instanceof Error ? error.stack ?? error.message : String(error) }); }
+    const start = Date.now();
+    const result = await action().catch((error: unknown) => ({
+      contractPassed: false, probeError: error instanceof Error ? error.stack ?? error.message : String(error),
+    }));
+    const row = { id, ...result, ms: Date.now() - start };
+    results.push(row);
+    if (crashModes.includes(id)) results.sort((a, b) => crashModes.indexOf(a.id) - crashModes.indexOf(b.id));
     fs.writeFileSync(path.join(output, "p4-remaining-report.json"), JSON.stringify(results, null, 2));
-    console.log(JSON.stringify({ id: results.at(-1)?.id, passed: results.at(-1)?.contractPassed, error: results.at(-1)?.probeError }));
+    console.log(JSON.stringify({ id, passed: row.contractPassed, ms: row.ms, error: "probeError" in row ? row.probeError : undefined }));
   }
-  for (const mode of ["before-dispatch", "result-before-checkpoint", "checkpoint-before-commit", "commit-before-task-finish", "result-db-failure", "internal-diary", "committed-crossday", "partial-after-tool", "internal-intent", "internal-intent-crossday", "internal-receipt-db-failure"]) {
-    await probe(mode, async () => {
+  function crashProbe(mode: string) {
+    return probe(mode, async () => {
       const directory = path.join(output, mode); fs.mkdirSync(directory, { recursive: true });
       const worker = launch(["--crash", directory, mode], directory);
       let app: BackendApp | undefined;
@@ -227,6 +237,11 @@ else {
         return { contractPassed, observed: { pid: worker.child.pid, signal: worker.child.signalCode, before, originalExecutionId: execution.execution_id, originalCheckpoint, after, secondRestart, recoveryRequests: model.requests, effect } };
       } finally { await stop(worker.child, worker.exited); await app?.close(); checkpoints?.close(); fs.closeSync(worker.fd); }
     });
+  }
+  // 每个强杀点有独立进程、应用根目录、数据库及工具。两两并行启动，全部关闭后再测回滚和同库双写。
+  const width = Number(process.env.ACCEPT_REVIEW_CONCURRENCY) === 1 ? 1 : 2;
+  for (let i = 0; i < crashModes.length; i += width) {
+    await Promise.all(crashModes.slice(i, i + width).map(crashProbe));
   }
   await probe("commit-write-failure-rollback", async () => {
     const model = new ScriptedChatModel([done("这段回复的提交将被故障阻止"), done("故障解除后的正式回复")]);

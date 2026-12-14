@@ -74,10 +74,10 @@ export function readTestTotals(log, { minTests = 1 } = {}) {
  * 只选择严格命名且未被文档引用的历史 run。
  * protectedNames 中的 run 永远保留；keep 表示额外保留最新 N 个未保护 run。
  */
-export function selectRunsToRotate(runNames, { keep, protectedNames = new Set() } = {}) {
+export function selectRunsToRotate(runNames, { keep, protectedNames = new Set(), pattern = RUN_NAME_RE } = {}) {
   if (!Number.isSafeInteger(keep) || keep < 0) throw new Error("ACCEPTANCE_KEEP_RUNS_INVALID");
   return [...runNames]
-    .filter((name) => RUN_NAME_RE.test(name))
+    .filter((name) => pattern.test(name))
     .filter((name) => !protectedNames.has(name))
     .sort((left, right) => right.localeCompare(left))
     .slice(keep);

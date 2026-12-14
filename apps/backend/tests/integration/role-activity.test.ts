@@ -17,6 +17,7 @@ import {
   withStorage,
   type Fixture,
 } from "../fixtures/conversation-fixture.js";
+import { api, errorOf, start, type ApiResult } from "../fixtures/fixture-http.js";
 
 /**
  * 252 第一包定向用例：角色活动状态、停止边界、配置写入保护与恢复语义。
@@ -32,45 +33,6 @@ interface ActivityView {
   requestedAt: string | null;
   confirmedAt: string | null;
   boundaryExecutionId: string | null;
-}
-
-interface ApiResult {
-  status: number;
-  body: Record<string, unknown>;
-}
-
-async function api(
-  base: string,
-  method: string,
-  route: string,
-  body?: unknown,
-): Promise<ApiResult> {
-  const response = await fetch(`${base}${route}`, {
-    method,
-    headers: body === undefined ? {} : { "content-type": "application/json" },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  const raw = await response.text();
-  return {
-    status: response.status,
-    body: raw.length === 0 ? {} : (JSON.parse(raw) as Record<string, unknown>),
-  };
-}
-
-function errorOf(result: ApiResult): {
-  code: string;
-  details: Record<string, unknown> | undefined;
-} {
-  const error = result.body.error as
-    | { code: string; details?: Record<string, unknown> }
-    | undefined;
-  assert.ok(error, `响应不是结构化错误：${JSON.stringify(result.body)}`);
-  return { code: error.code, details: error.details };
-}
-
-async function start(fixture: Fixture): Promise<string> {
-  const port = await listen(fixture.app.server, 0, "127.0.0.1");
-  return `http://127.0.0.1:${port}`;
 }
 
 function rolePath(fixture: Fixture): string {
@@ -102,6 +64,7 @@ async function apiForm(
   const raw = await response.text();
   return {
     status: response.status,
+    raw,
     body: raw.length === 0 ? {} : (JSON.parse(raw) as Record<string, unknown>),
   };
 }

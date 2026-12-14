@@ -10,7 +10,8 @@
     "start": "npm --prefix renderer run build && electron .",
     "test": "node --test tests/unit/*.test.cjs && npm --prefix renderer test",
     "check": "npm --prefix renderer run check",
-    "package:win": "npm run prepare:win && npm --prefix renderer run build && electron-builder --win portable --x64 --publish never",
+    "test:packaged": "node --test tests/packaging/packaged-backend-smoke.test.cjs",
+    "package:win": "npm run prepare:win && npm run test:packaged && npm --prefix renderer run build && electron-builder --win portable --x64 --publish never",
     "prepare:win": "node scripts/prepare-package-resources.mjs"
   },
   "devDependencies": {

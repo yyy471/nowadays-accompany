@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { listen } from "../../src/bootstrap/app.js";
 import { STORY_CONTINUE_INPUT } from "../../src/application/conversation/conversation-prompt-builder.js";
 import { ModelRequestFailedError } from "../../src/domain/errors.js";
 import type { ModelEvent, ModelPort, ModelRequest } from "../../src/domain/model.js";
@@ -16,6 +15,7 @@ import {
   type Deferred,
   type Fixture,
 } from "../fixtures/conversation-fixture.js";
+import { api, errorCode, start } from "../fixtures/fixture-http.js";
 
 /**
  * DL-203：无用户消息的故事自动推进（story continue）后端主链。
@@ -23,38 +23,6 @@ import {
  * 覆盖模式/开关拒绝、成功落库与 SSE 意图关联、无需用户消息气泡、
  * submissionId 幂等、开始时对话模式快照以及重启后可重新调度。
  */
-
-interface ApiResult {
-  status: number;
-  body: Record<string, unknown>;
-}
-
-async function start(fixture: Fixture): Promise<string> {
-  const port = await listen(fixture.app.server, 0, "127.0.0.1");
-  return `http://127.0.0.1:${port}`;
-}
-
-async function api(
-  base: string,
-  method: string,
-  route: string,
-  body?: unknown,
-): Promise<ApiResult> {
-  const response = await fetch(`${base}${route}`, {
-    method,
-    headers: body === undefined ? {} : { "content-type": "application/json" },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  const raw = await response.text();
-  return {
-    status: response.status,
-    body: raw.length === 0 ? {} : (JSON.parse(raw) as Record<string, unknown>),
-  };
-}
-
-function errorCode(result: ApiResult): string {
-  return (result.body.error as { code?: string } | undefined)?.code ?? "";
-}
 
 function settingsRoute(fixture: Fixture): string {
   return `/v1/roles/${fixture.roleId}/windows/${fixture.windowId}/settings`;

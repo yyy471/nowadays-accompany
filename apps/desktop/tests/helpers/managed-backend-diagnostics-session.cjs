@@ -4,7 +4,7 @@ const { app, BrowserWindow, shell } = require("electron");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { until } = require("./live-desktop.cjs");
+const { until, startupWindow } = require("./live-desktop.cjs");
 
 const opened = [];
 shell.openPath = async target => { opened.push(target); return ""; };
@@ -12,7 +12,7 @@ require("../../electron/main.cjs");
 
 async function run() {
   await app.whenReady();
-  const window = await until(() => BrowserWindow.getAllWindows()[0], "诊断封面窗口");
+  const window = await startupWindow(BrowserWindow);
   const ev = script => window.webContents.executeJavaScript(script);
   const wait = (script, label) => until(() => ev(script), label);
   const mode = process.env.DIAGNOSTIC_MODE;

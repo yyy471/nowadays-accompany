@@ -9,14 +9,21 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { desktopDir, repoRoot } = require('../helpers/paths.cjs');
 const { resolveElectronExecutable } = require('../helpers/electron-executable.cjs');
 
-async function until(read, label) {
+async function until(read, label, pollMs = 60) {
   const deadline = Date.now() + 15000;
   do {
     const value = await read();
     if (value) return value;
-    await delay(60);
+    await delay(pollMs);
   } while (Date.now() < deadline);
   throw Error('等待超时 ' + label);
+}
+
+// 只为需逐帧观测的原生启动窗口保留绘制。真实显示、隐藏和托盘动作仍由产品控制。
+async function startupWindow(BrowserWindow) {
+  const win = await until(() => BrowserWindow.getAllWindows()[0], '原生启动窗口', 10);
+  win.webContents.setBackgroundThrottling(false);
+  return win;
 }
 
 async function withDesktop(base, verify) {
@@ -87,4 +94,4 @@ async function withDesktop(base, verify) {
     profile.remove();
   }
 }
-module.exports = { withDesktop, until };
+module.exports = { withDesktop, until, startupWindow };

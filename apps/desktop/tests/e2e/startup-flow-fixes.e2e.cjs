@@ -9,7 +9,7 @@ async function pickRole(name) {
  * 308 首次启动/连接/对话体验修复（#1-#6 + 用户裁决 1-2）真实桌面端到端核验：
  * 1. 创建角色弹窗不反复重开；创建后状态及时同步（不卡在「状态未获取」）；
  * 2. 衣柜去除「当前穿着」与默认选中，点开可收起；生图试跑标签语义隔离；
- * 3. 模型 /models 404 时给出手填指引，新建草稿测试通过后保存立刻保留「测试通过」；
+ * 3. 模型 /models 404 时给出手填指引，草稿收到完整回复后保存立刻显示「连接正常」；
  * 4. 语音/生图预览支持主动取消并显示已耗时；
  * 5. 对话首次进入且角色未选首套服饰时，预览已上传的主页立绘，角色仍可自主选装；
  * 6. 多句按句推进在底部提供「继续下一句 / 全部展开」，两轮实时对话严格按正序排列。
@@ -33,19 +33,8 @@ const imagePath = xiachengPortraitFixture;
 const pngBytes = fs.readFileSync(imagePath);
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-async function until(fn, label = 'condition', timeoutMs = 25000) {
-  let last;
-  for (const start = Date.now(); Date.now() - start < timeoutMs;) {
-    try {
-      const value = await fn();
-      if (value) return value;
-    } catch (error) {
-      last = error;
-    }
-    await delay(100);
-  }
-  throw Error(`等待超时(${label}): ${last || ''}`);
-}
+const { createConfigSession } = require('../helpers/config-session.cjs');
+const { cmd, ev, until, errors, connect, recordFailure } = createConfigSession();
 
 function startFakeOpenAi(getTargetOutfitId) {
   const state = { baseUrl: '', list404Count: 0, chatTurn: 0, server: null };
@@ -175,21 +164,7 @@ function startSlowFakeTts() {
 }
 
 let backend, electron, ws, fakeAi, fakeTts;
-let backendLog = '', electronLog = '', nextId = 0, base = '';
-const waiting = new Map(), errors = [];
-
-function cmd(method, params = {}) {
-  return new Promise((resolve, reject) => {
-    const id = ++nextId;
-    waiting.set(id, { resolve, reject });
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-}
-async function ev(expression) {
-  const result = await cmd('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
-  if (result.exceptionDetails) throw Error(JSON.stringify(result.exceptionDetails));
-  return result.result.value;
-}
+let backendLog = '', electronLog = '', base = '';
 async function setInput(selectorExpr, value) {
   await ev(`(()=>{const e=${selectorExpr};const d=Object.getOwnPropertyDescriptor(e instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype,'value');d.set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
 }
@@ -250,19 +225,7 @@ async function run() {
   const debugPort = await until(() => /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)/.exec(electronLog)?.[1], 'devtools');
   const target = await until(async () => (await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json()).find(i => i.url.startsWith('desk://bundle/')), 'target');
   ws = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
-  ws.onmessage = ({ data }) => {
-    const message = JSON.parse(data);
-    if (message.id) {
-      const job = waiting.get(message.id);
-      waiting.delete(message.id);
-      message.error ? job?.reject(message.error) : job?.resolve(message.result);
-    } else if (message.method === 'Runtime.exceptionThrown') {
-      errors.push(message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text);
-    }
-  };
-  await cmd('Runtime.enable');
-  await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  await connect(ws);
 
   // === #1 & #6：以已有内置助手为起点，从角色配置页新建角色，创建后弹窗不重开且活动状态立即可用 ===
   // 包 1 起启动即创建内置助手夏澄，主页不再出现「创建角色」入口；
@@ -351,7 +314,7 @@ async function run() {
   await ev("document.querySelector('.config-sheet-x').click()");
   await until(() => ev("!document.querySelector('.config-sheet')"), 'image-sheet-closed');
 
-  // === #5：新建模型读取 /models 404 时给出手填指引 + 草稿测试通过保存后立即保留「测试通过」 ===
+  // === #5：读取 /models 404 时给出手填指引，保存草稿后保留已测通状态 ===
   await openMenuPage('设置');
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='settings'"), 'page-settings-model');
   await until(() => ev("!!document.querySelector('.config-index button.config-index-new')"), 'new-model-btn');
@@ -365,7 +328,7 @@ async function run() {
 
   await setInput("document.querySelector('.config-sheet input[role=combobox]')", 'custom-chat');
   await ev("[...document.querySelectorAll('.config-sheet .config-grp:has(input[role=combobox]) button')].find(x=>x.textContent==='测试连接').click()");
-  await until(() => ev("document.querySelector('.config-sheet')?.innerText.includes('测试通过')"), 'draft-model-tested');
+  await until(() => ev("/回复完整 · \\d+ ms · 识图未验证/.test(document.querySelector('.config-sheet')?.innerText)"), 'draft-model-tested');
   await ev("[...document.querySelectorAll('.config-sheet button')].find(x=>x.textContent==='添加').click()");
   await until(() => ev("!document.querySelector('.config-sheet') && document.querySelector('.config-leaf-body > .config-prose:not([hidden]) h2')?.textContent==='兼容直连服务'"), 'saved-model-detail');
   const modelSummary = await ev("[...document.querySelectorAll('.config-leaf-body .config-sum')].find(row=>row.querySelector('.config-sum-name')?.textContent.trim()==='模型')?.outerHTML");
@@ -543,11 +506,9 @@ async function run() {
 }
 
 run().catch(async error => {
-  console.error(error, errors, '\n--- backend ---\n', backendLog.slice(-1500), '\n--- electron ---\n', electronLog.slice(-1500));
-  if (ws?.readyState === 1) console.error(await ev(`({ page:document.querySelector('.studio-shell')?.dataset.page,
-    modal:document.querySelector('.config-sheet h3')?.textContent,
-    text:document.body.innerText.slice(-1600), menu:document.querySelector('.ui-menu-trigger')?.getAttribute('aria-expanded') })`).catch(() => null));
   process.exitCode = 1;
+  console.error(error, errors, '\n--- backend ---\n', backendLog.slice(-1500), '\n--- electron ---\n', electronLog.slice(-1500));
+  await recordFailure(error);
 }).finally(async () => {
   try { ws?.close(); } catch { /* ignore */ }
   for (const child of [electron, backend]) {

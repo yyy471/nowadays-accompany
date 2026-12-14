@@ -13,6 +13,8 @@ async function verifyTheaterReply({cmd, ev, wait}) {
   await ev("document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))");
   await wait(`[...document.querySelectorAll('.dialogue-theater-portrait img, .room-bust img')].every(image =>
     image.naturalWidth > 0 && getComputedStyle(image).visibility === 'visible' && image.style.width)`, '立绘完成取景');
+  // 先让当前台词触发的立绘微动作结束，避免把缩放过程当成回复栏引起的位移。
+  await wait("!document.getAnimations().some(a => a.id.startsWith('sprite-') && a.playState === 'running')", '本句立绘动作结束');
   const before = await measure();
   assert.ok(before.length >= 3, '对白框、当前句与立绘均已出现');
   await ev("document.querySelector('.theater-input-toggle').click()");

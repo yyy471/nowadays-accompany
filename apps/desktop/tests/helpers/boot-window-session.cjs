@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { testResultsDir } = require('./paths.cjs');
-const { until } = require('./live-desktop.cjs');
+const { until, startupWindow } = require('./live-desktop.cjs');
 process.on('uncaughtException', error => { console.error(error.stack); app.exit(1); });
 const mode = process.env.STAGE4_MODE;
 const out = path.join(testResultsDir, 'frontend-refinement-stage4');
@@ -67,13 +67,13 @@ require('../../electron/main.cjs');
 
 async function run() {
   await app.whenReady();
-  const win = await until(() => BrowserWindow.getAllWindows()[0], '主窗口');
+  const win = await startupWindow(BrowserWindow);
   const ev = expr => win.webContents.executeJavaScript(expr);
   const wait = (expr, label) => until(() => ev(expr), label);
   const trayClick = label => menu.items.find(item => item.label === label).click();
   win.webContents.on('will-prevent-unload', () => beforeUnload++);
   win.webContents.on('console-message', event => { if (event.level === 'error') console.error(event.message); });
-  try { await until(() => win.isVisible(), '可见封面'); }
+  try { await until(() => win.isVisible(), '可见封面', 10); }
   catch (error) {
     console.error(await ev(`({url:location.href, content:document.body.innerText, bridge:!!window.nowadaysDesk,
       color:getComputedStyle(document.querySelector('.boot-gate')).backgroundColor})`));
@@ -86,7 +86,7 @@ async function run() {
     await ev('(' + observeFastBoot.toString() + ')()');
     assert.deepEqual(await (await fetch(process.env.NOWADAYS_BACKEND_URL + '/test/ready')).json(), []);
     await wait('window.fastBoot?.removed', '冷启动翻页结束').catch(async error => {
-      console.error(await ev("({sample:window.fastBoot, phase:document.querySelector('.boot-gate')?.dataset.phase, mounted:!!document.querySelector('#root > *')})"));
+      console.error(await ev("({sample:window.fastBoot, phase:document.querySelector('.boot-gate')?.dataset.phase, mounted:!!document.querySelector('#root > *'), visibility:document.visibilityState})"));
       throw error;
     });
     const record = await ev('window.fastBoot');
@@ -190,6 +190,7 @@ async function run() {
     await wait("!!document.querySelector('.config-tabs button[aria-label=本机]')", '设置分区');
     await ev("document.querySelector('.config-tabs button[aria-label=本机]').click()");
     await wait("!!document.querySelector('#config-local-connection')", '本机配置');
+    await wait("document.querySelector('#config-local-network select:not(:disabled)')?.value === 'off' && !!document.querySelector('#config-local-memory-embedding [role=switch]:not(:disabled)')", '本机代理和检索配置已读取');
     assert.equal(await ev("document.querySelector('#config-local-connection').innerText.includes('开发版')"), false);
     expectingExit = true;
     trayClick('退出 Nowadays');

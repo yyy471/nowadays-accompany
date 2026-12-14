@@ -28,13 +28,21 @@
 
 后端使用 Node 24，本地运行时在 `.tools/node-v24/`。后端原生依赖按 Node 24 ABI 构建，后端、桌面端依赖与根目录旧产物须隔离。
 
-| 改动范围 | 验证要求 |
+测试分层、覆盖要求、增量基线与复跑规则统一见[测试与验收规范](./docs/specs/testing.md)。在仓库根目录按本轮目标选择入口。同一份代码、配置和依赖下，已覆盖的等价检查无需重复执行。
+
+| 时机 | 常用命令 |
 | --- | --- |
-| 仓库 | 从根目录运行 `node scripts/verify.mjs fast`。按范围选择 `unit`（类型、单测与构建）、`gate`（完整离线门禁）或 `e2e`（Electron）。 |
-| 后端 | 在 `apps/backend/` 运行 `npm run typecheck`、`npm test` 和 `npx -y node@24 scripts/verify/accept-offline.mjs`。 |
-| 桌面渲染器 | 修改 CSS、TSX 或令牌后，在 `apps/desktop/renderer/` 运行 `npm run check`、`npm test` 和 `npm run build`。修改 [tokens.json](./docs/design/character-studio/tokens.json) 后先运行 `npm run tokens`，禁止手改生成的 `ui/character-tokens.css`。 |
-| 桌面壳 | 在 `apps/desktop/` 运行 `npx -y node@24 --test tests/unit/*.test.cjs`。Electron E2E 统一从仓库根目录运行。 |
-| 文档与仓库结构 | 在根目录运行 `node scripts/check-docs.mjs` 和 `node scripts/check-repo-hygiene.mjs`。 |
+| 开发中 | `node scripts/verify.mjs fast` 按改动选测。加 `--plan` 预览范围和原因。 |
+| 连续开发 | `node scripts/verify.mjs fast --since-pass` 比较上次通过的输入。仅验指定路径用 `fast --file <仓库相对路径>`。 |
+| 常规回归 | `node scripts/verify.mjs unit` 覆盖类型、正式测试、跨包回归和渲染器构建。 |
+| 完整离线交付 | `node scripts/verify.mjs gate` 覆盖常规回归、后端离线验收和全套 Electron。 |
+| 桌面专项 | `node scripts/verify.mjs e2e --list` 列清单。按名称选测用 `e2e --filter <关键词>`，复跑失败项用 `e2e --failed <运行编号>`。定向通过只证明所选范围。 |
+
+只验后端、Windows 交付和前端令牌生成见[验证入口](./docs/specs/testing.md#1-选择验证入口)和[分层要求](./docs/specs/testing.md#3-新增测试放在哪里)。修改 CSS、TSX 或令牌后须覆盖渲染器 check、test、build。修改 [tokens.json](./docs/design/character-studio/tokens.json) 后先在渲染器运行 `npm run tokens`，禁止手改生成的 `ui/character-tokens.css`。
+
+### 测试产物
+
+用 `node scripts/verify.mjs report` 查看选测原因、耗时和结果。失败时保留首轮证据，按[复跑规则](./docs/specs/testing.md#5-失败处理与复跑)复验。清理前执行 `node scripts/clean-artifacts.mjs --test-results --dry-run --json` 核对候选与保留理由，遵循[报告与清理规则](./docs/specs/testing.md#6-报告清理与交付)。
 
 ## 实施与交付
 

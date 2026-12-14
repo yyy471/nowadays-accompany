@@ -1,5 +1,16 @@
 const assert = require('node:assert/strict');
 
+// 立绘像素断言前等到图片解码、动画落定且合成器提交两帧，避免并发下采到中间帧。
+async function waitPortraitSettled(ev, until) {
+  await until(() => ev(`(() => {
+    const img = document.querySelector('.config-stage .config-portrait img');
+    return !!img && img.complete && img.naturalWidth > 0;
+  })()`), 'portrait decoded');
+  await ev(`document.querySelector('.config-stage .config-portrait img')?.decode().catch(() => {})`);
+  await until(() => ev('document.getAnimations().every(a => a.playState !== \'running\')'), 'portrait animations settled', 8000);
+  await ev('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
+}
+
 // 仅在像素采样时垫同一底色，隔离昼夜纸色差异，另查人物区域本身透明、取景及素材稳定。
 async function beginPortraitComparison(ev) {
   const sample = () => ev(`(() => {
@@ -37,4 +48,4 @@ async function beginPortraitComparison(ev) {
   return { rect, clip, finish };
 }
 
-module.exports = { beginPortraitComparison };
+module.exports = { beginPortraitComparison, waitPortraitSettled };

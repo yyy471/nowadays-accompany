@@ -9,12 +9,11 @@ import {
   MIN_BACKEND_TEST_FILES,
   readCases,
   readTestTotals,
-  selectRunsToRotate,
 } from "./acceptance-lib.mjs";
+import { rotateSuccessfulRuns } from "../../../../scripts/artifact-policy.mjs";
 
 const backend = fileURLToPath(new URL("../../", import.meta.url));
 const repoRoot = fileURLToPath(new URL("../../../../", import.meta.url));
-const docsRoot = path.join(repoRoot, "docs");
 const toolsRoot = path.join(repoRoot, ".tools");
 const acceptanceResultsDir = path.join(repoRoot, "test-results", "backend-acceptance");
 const MIN_BACKEND_TESTS = 551;
@@ -73,7 +72,7 @@ function printHelp() {
 离线固定全量验收；报告保存于根目录 test-results/backend-acceptance/p5-<时间>-<编号>/。
   --only <id,id>       只运行指定步骤；结果标记 partial，不可作为全量门禁
   --keep-tmp           保留本次 run/tmp（失败时总是保留）
-  --keep-runs <N>      保留最新 N 个未被文档引用的历史 run（默认读 ACCEPT_KEEP_RUNS 或 5）
+  --keep-runs <N>      完整和定向成功记录各保留最近 N 份，0 关闭轮转（默认读 ACCEPT_KEEP_RUNS 或 5）
   --list               列出全部步骤
   --help               显示帮助`);
 }
@@ -342,52 +341,6 @@ async function runStepById(id) {
   }
 }
 
-function markdownFiles(directory) {
-  const files = [];
-  if (!fs.existsSync(directory)) return files;
-  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-    if (entry.isSymbolicLink()) continue;
-    const target = path.join(directory, entry.name);
-    if (entry.isDirectory()) files.push(...markdownFiles(target));
-    else if (entry.isFile() && entry.name.toLowerCase().endsWith(".md")) files.push(target);
-  }
-  return files;
-}
-
-function referencedRuns() {
-  const files = markdownFiles(docsRoot);
-  for (const name of ["README.md", "AGENTS.md"]) {
-    const file = path.join(repoRoot, name);
-    if (fs.existsSync(file)) files.push(file);
-  }
-  const names = new Set();
-  const pattern = /p5-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[0-9a-f]{8}/g;
-  for (const file of files) {
-    for (const match of fs.readFileSync(file, "utf8").matchAll(pattern)) names.add(match[0]);
-  }
-  return names;
-}
-
-function rotateRuns() {
-  const testResults = acceptanceResultsDir;
-  if (!fs.existsSync(testResults)) return [];
-  const names = fs.readdirSync(testResults, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && !entry.isSymbolicLink())
-    .map((entry) => entry.name);
-  const protectedNames = referencedRuns();
-  protectedNames.add(path.basename(run));
-  const rotate = selectRunsToRotate(names, { keep: args.keepRuns, protectedNames });
-  for (const name of rotate) {
-    fs.rmSync(path.join(testResults, name), {
-      recursive: true,
-      force: true,
-      maxRetries: 20,
-      retryDelay: 100,
-    });
-  }
-  return rotate;
-}
-
 let sourceUnchanged = false;
 try {
   await runPool(STAGE_A.filter((id) => selected.includes(id)), STAGE_A.length);
@@ -426,9 +379,9 @@ try {
     summary.tmpRemoved = false;
   }
 
-  if (!partial && summary.selectedPassed && args.keepRuns > 0) {
+  if (!partial && summary.selectedPassed && !summary.error && !summary.tmpCleanupError && args.keepRuns > 0) {
     try {
-      summary.rotatedRuns = rotateRuns();
+      summary.rotatedRuns = rotateSuccessfulRuns("backend-acceptance", run, args.keepRuns);
     } catch (error) {
       summary.rotationError = error instanceof Error ? error.message : String(error);
       summary.rotatedRuns = [];

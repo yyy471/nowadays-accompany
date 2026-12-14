@@ -41,13 +41,15 @@ function snapshot(fixture: Fixture) {
   }));
 }
 
-function addSlowOpMcp(fixture: Fixture, dir: string, delayMsScript: string): void {
+function addSlowOpMcp(fixture: Fixture) {
+  const dir = withStorage(fixture, (s) => s.paths.workspaceDir);
+  fs.mkdirSync(dir, { recursive: true });
   const mcp = pathToFileURL(path.resolve("node_modules/@modelcontextprotocol/sdk/dist/esm/server/mcp.js")).href;
   const stdio = pathToFileURL(path.resolve("node_modules/@modelcontextprotocol/sdk/dist/esm/server/stdio.js")).href;
   const source = `import fs from 'node:fs'; import {McpServer} from ${JSON.stringify(mcp)}; import {StdioServerTransport} from ${JSON.stringify(stdio)};
     const server=new McpServer({name:'p5-slow-op',version:'1'}); process.stdin.on('end',()=>process.exit(0));
     server.registerTool('slow_op',{inputSchema:{}},async(args)=>{fs.writeFileSync(${JSON.stringify(path.join(dir, "bg-started"))},'');const deadline=Date.now()+30000;while(!fs.existsSync(${JSON.stringify(path.join(dir, "bg-release"))})&&Date.now()<deadline){await new Promise(r=>setTimeout(r,10));}return {content:[{type:'text',text:'slow-result'}]};});
-    server.registerTool('delayed_op',{inputSchema:{}},async(args)=>{${delayMsScript}return {content:[{type:'text',text:'delayed-result'}]};});
+    server.registerTool('delayed_op',{inputSchema:{}},async()=>({content:[{type:'text',text:'delayed-result'}]}));
     await server.connect(new StdioServerTransport());`;
   const resource = fixture.app.services.resources.create({
     kind: "mcp",
@@ -55,6 +57,23 @@ function addSlowOpMcp(fixture: Fixture, dir: string, delayMsScript: string): voi
     config: { command: process.execPath, args: ["--input-type=module", "-e", source], env: {} },
   });
   addBinding(fixture, "mcp", resource.resourceId);
+  return {
+    async waitForBackground() {
+      await waitFor(() => fs.existsSync(path.join(dir, "bg-started")));
+      await waitFor(() => snapshot(fixture).executions[0]?.status === "superseded");
+    },
+    release() { fs.writeFileSync(path.join(dir, "bg-release"), ""); },
+  };
+}
+
+// 超时或断言提前退出时也释放等待中的本地工具，再由各场景关闭自己的角色库。
+async function withSlowOp<T>(fixture: Fixture, run: (tool: ReturnType<typeof addSlowOpMcp>) => Promise<T>) {
+  const tool = addSlowOpMcp(fixture);
+  try {
+    return await run(tool);
+  } finally {
+    tool.release();
+  }
 }
 
 function slowOpModel(): ModelPort & { requests: ModelRequest[] } {
@@ -84,6 +103,7 @@ function slowOpModel(): ModelPort & { requests: ModelRequest[] } {
 
 interface CaseResult {
   id: string;
+  ms?: number;
   contractPassed: boolean;
   observed?: unknown;
   probeError?: string;
@@ -113,9 +133,7 @@ async function caseFastForeground(): Promise<CaseResult> {
     done("快工具已完成"),
   ], { toolForegroundWaitMs: WAIT_MS });
   try {
-    const dir = withStorage(fixture, (s) => s.paths.workspaceDir);
-    fs.mkdirSync(dir, { recursive: true });
-    addSlowOpMcp(fixture, dir, "await new Promise(r=>setTimeout(r,50));");
+    addSlowOpMcp(fixture);
     submit(fixture, "执行快工具");
     await fixture.app.conversation.waitForIdle(fixture.roleId);
     const snap = snapshot(fixture);
@@ -141,28 +159,21 @@ async function caseSlowBackgroundThenInterject(): Promise<CaseResult> {
   const model = slowOpModel();
   const fixture = createFixtureWithModel(model, { toolForegroundWaitMs: WAIT_MS });
   try {
-    const dir = withStorage(fixture, (s) => s.paths.workspaceDir);
-    fs.mkdirSync(dir, { recursive: true });
-    addSlowOpMcp(fixture, dir, "");
-    submit(fixture, "请执行慢操作");
-    await waitFor(() => fs.existsSync(path.join(dir, "bg-started")));
-    await waitFor(() => {
-      const snap = snapshot(fixture);
-      return snap.executions[0]?.status === "superseded";
+    const { afterBackground, mode } = await withSlowOp(fixture, async (tool) => {
+      submit(fixture, "请执行慢操作");
+      await tool.waitForBackground();
+      const state = snapshot(fixture);
+      const call = withStorage(fixture, (s) => s.business.getToolCall(fixture.roleId, state.calls[0]?.tool_call_id ?? ""));
+      // 插话先得到回复，再放行后台工具。
+      submit(fixture, "先回答这条消息");
+      await waitFor(() =>
+        fixture.app.services.messages.list(fixture.roleId, fixture.windowId, 0, 20)
+          .items.some((message) => message.sender === "assistant" && message.status === "completed" && message.content === "先回应新消息"),
+      );
+      return { afterBackground: state, mode: call.mode };
     });
-    const afterBackground = snapshot(fixture);
     const toolCallId = afterBackground.calls[0]?.tool_call_id ?? "";
     const backgroundedEvent = afterBackground.streamEvents.find((event) => event.event_type === "tool_backgrounded");
-    const modeRecord = withStorage(fixture, (s) => s.business.getToolCall(fixture.roleId, toolCallId));
-
-    // 决策位置释放：插话先得到回复。
-    submit(fixture, "先回答这条消息");
-    await waitFor(() =>
-      fixture.app.services.messages.list(fixture.roleId, fixture.windowId, 0, 20)
-        .items.some((message) => message.sender === "assistant" && message.status === "completed" && message.content === "先回应新消息"),
-    );
-
-    fs.writeFileSync(path.join(dir, "bg-release"), "");
     await fixture.app.conversation.waitForIdle(fixture.roleId);
     const snap = snapshot(fixture);
     const continuationRequest = model.requests.at(-1);
@@ -172,7 +183,7 @@ async function caseSlowBackgroundThenInterject(): Promise<CaseResult> {
         afterBackground.executions[0]?.status === "superseded" &&
         Boolean(backgroundedEvent) &&
         (JSON.parse(backgroundedEvent?.payload_json ?? "{}") as { toolCallId?: string }).toolCallId === toolCallId &&
-        modeRecord.mode === "background" &&
+        mode === "background" &&
         snap.calls.length === 1 && snap.results[0]?.status === "success" &&
         snap.metering.every((row) => row.count === 1) && snap.metering.length === 1 &&
         snap.messages.some((message) => message.status === "completed" && message.content === "先回应新消息") &&
@@ -183,14 +194,6 @@ async function caseSlowBackgroundThenInterject(): Promise<CaseResult> {
       observed: { afterBackground, snap },
     };
   } finally {
-    try {
-      fs.writeFileSync(
-        path.join(withStorage(fixture, (s) => s.paths.workspaceDir), "bg-release"),
-        "",
-      );
-    } catch {
-      // 角色存储已关闭时无需释放。
-    }
     await fixture.close();
   }
 }
@@ -199,42 +202,38 @@ async function caseBoundaryInvariants(): Promise<CaseResult> {
   // 边界迭代：工具完成时间交替压在窗口两侧，断言每轮全局不变量
   // （恰好一次保存、一次计量，前台或后台二居其一）。
   const observedRounds: Array<{
-    delayMs: number;
+    expectBackground: boolean;
     backgrounded: boolean;
     savedOnce: boolean;
     meteredOnce: boolean;
     exclusive: boolean;
     executionSettled: boolean;
   }> = [];
-  // 前台窗口从工具派发开始计算，包含 MCP 握手；两侧取足够余量避免进程启动抖动。
-  const delays = [WAIT_MS + 1_200, 100, WAIT_MS + 1_200, 100];
-  for (const [index, delayMs] of delays.entries()) {
+  // 保留真实前台窗口。慢轮在观察到后台切换后放行，快轮握手后立即返回。
+  for (const [index, expectBackground] of [true, false, true, false].entries()) {
     const fixture = createFixture([
       (request: ModelRequest) => {
-        const name = request.tools.find((t) => t.name.includes("delayed_op"))?.name;
+        const name = request.tools.find((t) => t.name.includes(expectBackground ? "slow_op" : "delayed_op"))?.name;
         if (!name) throw new Error("P5_DELAYED_TOOL_MISSING");
         return toolCall(name, `wire-round-${index}`);
       },
       done(`边界第 ${index} 轮完成`),
     ], { toolForegroundWaitMs: WAIT_MS });
     try {
-      const dir = withStorage(fixture, (s) => s.paths.workspaceDir);
-      fs.mkdirSync(dir, { recursive: true });
-      addSlowOpMcp(fixture, dir, `await new Promise(r=>setTimeout(r,${delayMs}));`);
-      submit(fixture, `边界第 ${index} 轮`);
+      await withSlowOp(fixture, async (tool) => {
+        submit(fixture, `边界第 ${index} 轮`);
+        if (expectBackground) await tool.waitForBackground();
+      });
       await fixture.app.conversation.waitForIdle(fixture.roleId, 20_000);
       const snap = snapshot(fixture);
-      const toolCallId = snap.calls[0]?.tool_call_id ?? "";
-      const backgrounded =
-        snap.streamEvents.some((event) => event.event_type === "tool_backgrounded") &&
-        snap.modeEvents.some((event) => event.mode === "background");
-      const foreground =
-        !backgrounded &&
-        snap.executions.every((row) => row.status === "completed");
+      const events = snap.streamEvents.filter((event) => event.event_type === "tool_backgrounded").length;
+      const switches = snap.modeEvents.filter((event) => event.mode === "background").length;
+      const backgrounded = events === 1 && switches === 1;
+      const foreground = events === 0 && switches === 0 && snap.executions.every((row) => row.status === "completed");
       observedRounds.push({
-        delayMs,
+        expectBackground,
         backgrounded,
-        savedOnce: snap.calls.length === 1 && snap.results.length === 1,
+        savedOnce: snap.calls.length === 1 && snap.results.length === 1 && snap.results[0]?.status === "success",
         meteredOnce: snap.metering.length === 1 && snap.metering[0]?.count === 1,
         exclusive: backgrounded !== foreground,
         executionSettled: snap.executions.every((row) => row.status !== "running"),
@@ -246,7 +245,7 @@ async function caseBoundaryInvariants(): Promise<CaseResult> {
   return {
     id: "boundary-invariants",
     contractPassed: observedRounds.every(
-      (round) => round.savedOnce && round.meteredOnce && round.exclusive && round.executionSettled,
+      (round) => round.backgrounded === round.expectBackground && round.savedOnce && round.meteredOnce && round.exclusive && round.executionSettled,
     ) && observedRounds.some((round) => round.backgrounded) && observedRounds.some((round) => !round.backgrounded),
     observed: observedRounds,
   };
@@ -255,22 +254,19 @@ async function caseBoundaryInvariants(): Promise<CaseResult> {
 async function caseEndedTaskLateResult(): Promise<CaseResult> {
   const fixture = createFixtureWithModel(slowOpModel(), { toolForegroundWaitMs: WAIT_MS });
   try {
-    const dir = withStorage(fixture, (s) => s.paths.workspaceDir);
-    fs.mkdirSync(dir, { recursive: true });
-    addSlowOpMcp(fixture, dir, "");
-    submit(fixture, "请执行慢操作");
-    await waitFor(() => fs.existsSync(path.join(dir, "bg-started")));
-    await waitFor(() => snapshot(fixture).executions[0]?.status === "superseded");
-    const task = fixture.app.conversation.listTasks(fixture.roleId)[0]!;
-    fixture.app.conversation.finishTask({
-      roleId: fixture.roleId,
-      taskId: task.taskId,
-      status: "completed",
-      endReason: "用户提前结束",
+    await withSlowOp(fixture, async (tool) => {
+      submit(fixture, "请执行慢操作");
+      await tool.waitForBackground();
+      const task = fixture.app.conversation.listTasks(fixture.roleId)[0]!;
+      fixture.app.conversation.finishTask({
+        roleId: fixture.roleId,
+        taskId: task.taskId,
+        status: "completed",
+        endReason: "用户提前结束",
+      });
     });
-    fs.writeFileSync(path.join(dir, "bg-release"), "");
     await waitFor(() => snapshot(fixture).results[0]?.status === "success");
-    await pause(300);
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
     const snap = snapshot(fixture);
     return {
       id: "ended-task-late-result",
@@ -290,31 +286,23 @@ async function caseEndedTaskLateResult(): Promise<CaseResult> {
 async function caseDisabledResourceLateResult(): Promise<CaseResult> {
   const fixture = createFixtureWithModel(slowOpModel(), { toolForegroundWaitMs: WAIT_MS });
   try {
-    const dir = withStorage(fixture, (s) => s.paths.workspaceDir);
-    fs.mkdirSync(dir, { recursive: true });
-    const { resourceId } = (() => {
-      addSlowOpMcp(fixture, dir, "");
-      const binding = fixture.app.services.resources.listBindings(fixture.roleId).find((item) => item.capability === "mcp");
-      return { resourceId: binding?.resourceId ?? "" };
-    })();
-    submit(fixture, "请执行慢操作");
-    await waitFor(() => fs.existsSync(path.join(dir, "bg-started")));
-    await waitFor(() => snapshot(fixture).executions[0]?.status === "superseded");
-    // 资源关闭 + 任务结束：晚到结果只落库，不复活、不续行。
-    for (const binding of fixture.app.services.resources.listBindings(fixture.roleId)) {
-      fixture.app.appStore.updateResource({ resourceId: binding.resourceId, enabled: false });
-    }
-    const task = fixture.app.conversation.listTasks(fixture.roleId)[0]!;
-    fixture.app.conversation.finishTask({
-      roleId: fixture.roleId,
-      taskId: task.taskId,
-      status: "completed",
-      endReason: "资源关闭前结束",
+    await withSlowOp(fixture, async (tool) => {
+      submit(fixture, "请执行慢操作");
+      await tool.waitForBackground();
+      // 资源关闭且任务结束后，晚到结果只落库，不复活、不续行。
+      for (const binding of fixture.app.services.resources.listBindings(fixture.roleId)) {
+        fixture.app.appStore.updateResource({ resourceId: binding.resourceId, enabled: false });
+      }
+      const task = fixture.app.conversation.listTasks(fixture.roleId)[0]!;
+      fixture.app.conversation.finishTask({
+        roleId: fixture.roleId,
+        taskId: task.taskId,
+        status: "completed",
+        endReason: "资源关闭前结束",
+      });
     });
-    void resourceId;
-    fs.writeFileSync(path.join(dir, "bg-release"), "");
     await waitFor(() => snapshot(fixture).results[0]?.status === "success");
-    await pause(300);
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
     const snap = snapshot(fixture);
     return {
       id: "disabled-resource-late-result",
@@ -342,10 +330,11 @@ try {
     if (onlyCase !== null && !run.name.toLowerCase().includes(onlyCase.toLowerCase())) {
       continue;
     }
+    const start = Date.now();
     try {
-      record(await run());
+      record({ ...await run(), ms: Date.now() - start });
     } catch (error) {
-      record({ id: run.name, contractPassed: false, probeError: error instanceof Error ? error.stack ?? error.message : String(error) });
+      record({ id: run.name, contractPassed: false, ms: Date.now() - start, probeError: error instanceof Error ? error.stack ?? error.message : String(error) });
     }
   }
 } finally {

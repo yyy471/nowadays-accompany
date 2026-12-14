@@ -229,6 +229,8 @@ Windows 离线实窗验证覆盖封面恢复主题、切夜再切昼后的原生
 
 启动截图保存在 `test-results/frontend-refinement-stage4/daylight-boot-1280x800.png` 与 `test-results/frontend-refinement-stage4/nightwave-failed-720x540.png`。图名记录 CSS 视口，PNG 保留 Windows 150% 显示缩放。
 
+2026-12-14 补记。旧版启动测试会重复写入上述目录，现存文件只能作为后续运行样本。白昼启动图已确认发生变更，旧版本未找回。后续截图按[执行批次隔离](../07-documentation/repo-optimization-execution-record.md#9-测试流程复核与清理)。
+
 主代理在 Windows 上以 Node 24.22.2 复验。渲染器令牌同步、37 个 CSS 的样式检查（违规 0）、类型检查、185/185 单测和构建通过。另跑 `tsc --noEmit --noUnusedLocals` 通过。桌面壳单测 18/18 通过。720px 和 1280px 两档实窗抽查覆盖七页、选角、历史和编辑纸笺，采样到的可见中文均至少 12px。
 
 首轮全量串行 Electron 为 25/27。启动用例改为等待模型编辑行实际可见，扩展用例从对话返回时明确选择 Dock 菜单。两项定点复跑通过，随后同一构建全量 27/27 通过。报告为 `test-results/desktop-e2e/e2e-2026-11-27T07-25-52-202Z-1b8777c4/gates.json`。其中打包态检查使用测试会话的 `app.isPackaged=true` 和生产 preload。

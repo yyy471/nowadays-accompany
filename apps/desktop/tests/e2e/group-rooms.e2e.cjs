@@ -15,6 +15,8 @@ async function run(){
   try {
     const [{base,roleId,secondId,delayedSprite,coatHome}]=await Promise.race([once(child,'message'),exited.then(()=>{throw Error('房间后端提前退出');})]);
     await withDesktop(base,async({cmd,ev,wait})=>{
+      await cmd('Emulation.setFocusEmulationEnabled', { enabled: true });
+      await wait("!document.hidden && document.hasFocus()", "群聊演出窗口前台可见");
       const click=async label=>{const button=`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(label)})`;
         await wait(button+" && !("+button+").disabled",label);await ev("("+button+").click()");};
       const input=async(selector,value)=>ev(`(()=>{const el=document.querySelector(${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value').set.call(el,${JSON.stringify(value)});el.dispatchEvent(new Event('input',{bubbles:true}));})()`);
@@ -42,6 +44,7 @@ async function run(){
       assert.deepEqual(await ev("[...document.querySelectorAll('.room-portrait')].map(p=>p.getAttribute('aria-label'))"),
         ['点名阿澄','点名远山'], '窄窗同时显示发言人和导演指定的第四席受话人');
       assert.equal(await ev("document.querySelector('.room-dialogue textarea').getClientRects().length"),0);
+      fs.mkdirSync(testResultsDir, { recursive: true });
       fs.writeFileSync(path.join(testResultsDir,'avg-room-720.png'),Buffer.from((await cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
       await require('../helpers/theater-reply.cjs').verifyTheaterReply({cmd, ev, wait});
       await click('说点什么');

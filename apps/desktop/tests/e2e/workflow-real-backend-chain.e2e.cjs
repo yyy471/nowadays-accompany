@@ -9,7 +9,7 @@ async function pickRole(name) {
  * 真实后端 + 本地假 OpenAI/TTS/ComfyUI HTTP 服务 + Electron 全链路交互核验：
  * 覆盖模型主链与在用暂停支链、扩展绑定与回收、生图配置与删除异常支链、
  * 语音暂存/试听/原子保存/启停、跨角色草稿切换与真实对话（聊天+朗读+过场图），
- * 并采集关键页面截图到 test-results/full-chain-review/（不入库）。
+ * 关键页面截图存入本次运行的 artifacts/full-chain-review/（不入库）。
  */
 const { spawn } = require('node:child_process');
 const http = require('node:http');
@@ -336,43 +336,11 @@ function startFakeComfy(name, models) {
 }
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-async function until(fn, label = '', timeoutMs = DEFAULT_WAIT_MS) {
-  let last;
-  for (const start = Date.now(); Date.now() - start < timeoutMs;) {
-    try { const value = await fn(); if (value) return value; } catch (error) { last = error; }
-    await delay(100);
-  }
-  throw Error(`等待超时${label ? `(${label})` : ''}: ${last || ''}`);
-}
+const { createConfigSession } = require('../helpers/config-session.cjs');
+const { cmd, ev, until, errors, connect, recordFailure } = createConfigSession({ timeoutMs: DEFAULT_WAIT_MS });
 
-let backend, electron, ws, backendLog = '', electronLog = '', nextId = 0, base = '';
-const waiting = new Map(), errors = [];
+let backend, electron, ws, backendLog = '', electronLog = '', base = '';
 const closeServers = [];
-
-function cmd(method, params = {}) {
-  return new Promise((resolve, reject) => {
-    if (!ws || ws.readyState !== 1) {
-      reject(new Error(`CDP 连接未就绪(${method})`));
-      return;
-    }
-    const id = ++nextId;
-    const timer = setTimeout(() => {
-      if (!waiting.has(id)) return;
-      waiting.delete(id);
-      reject(new Error(`等待超时(cdp:${method}): ${DEFAULT_WAIT_MS}ms 内未收到响应`));
-    }, DEFAULT_WAIT_MS);
-    waiting.set(id, {
-      resolve: (value) => { clearTimeout(timer); resolve(value); },
-      reject: (err) => { clearTimeout(timer); reject(err); },
-    });
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-}
-async function ev(expression) {
-  const result = await cmd('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
-  if (result.exceptionDetails) throw Error(JSON.stringify(result.exceptionDetails));
-  return result.result.value;
-}
 async function shot(name) {
   const result = await cmd('Page.captureScreenshot', { format: 'png' });
   fs.writeFileSync(path.join(screenshotDir, name), Buffer.from(result.data, 'base64'));
@@ -520,36 +488,7 @@ async function run() {
   const debugPort = await until(() => /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)/.exec(electronLog)?.[1], 'devtools-port');
   const target = await until(async () => (await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json()).find(i => i.url.startsWith('desk://bundle/')), 'electron-target');
   ws = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`等待超时(cdp-open): ${DEFAULT_WAIT_MS}ms 内未连通`)), DEFAULT_WAIT_MS);
-    ws.onopen = () => { clearTimeout(timer); resolve(); };
-    ws.onerror = (err) => { clearTimeout(timer); reject(err); };
-  });
-  ws.onclose = () => {
-    for (const [id, job] of waiting) {
-      waiting.delete(id);
-      job.reject(new Error('CDP 连接已关闭'));
-    }
-  };
-  ws.onmessage = ({ data }) => {
-    const msg = JSON.parse(data);
-    if (msg.id) {
-      const job = waiting.get(msg.id);
-      waiting.delete(msg.id);
-      msg.error ? job?.reject(msg.error) : job?.resolve(msg.result);
-    } else if (msg.method === 'Runtime.exceptionThrown') {
-      errors.push(msg.params.exceptionDetails.exception?.description || msg.params.exceptionDetails.text);
-    } else if (msg.method === 'Page.javascriptDialogOpening') {
-      const { type, message } = msg.params;
-      errors.push(`未预期的本机确认：${type} ${message}`);
-      void cmd('Page.handleJavaScriptDialog', { accept: false }).catch(error => errors.push(String(error)));
-    }
-  };
-  await cmd('Runtime.enable');
-  await cmd('Page.enable');
-  // 并发 Electron 窗口可能互相遮挡致 document.hidden；按用户正查看此页模拟前台焦点，工程分区的轮询才会执行。
-  await cmd('Emulation.setFocusEmulationEnabled', { enabled: true });
-  await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  await connect(ws, { watchDialogs: true });
   await cmd('Emulation.setEmulatedMedia', { features: [{ name:'prefers-reduced-motion', value:'reduce' }] });
 
   const { openRoleRow, tab, openSheet } = configControls(ev, until);
@@ -1395,11 +1334,9 @@ async function run() {
 }
 
 run().catch(async error => {
-  console.error(error, errors, '\n--- BACKEND LOG ---\n', backendLog.slice(-1500), '\n--- ELECTRON LOG ---\n', electronLog.slice(-1000));
-  if (ws?.readyState === 1) console.error(await ev(`({ page:document.querySelector('.studio-shell')?.dataset.page,
-    sheet:document.querySelector('.config-sheet h3')?.textContent, bodyInert:!!document.querySelector('.config-leaf-body[inert]'),
-    text:document.body.innerText.slice(-1900) })`).catch(() => null));
   process.exitCode = 1;
+  console.error(error, errors, '\n--- BACKEND LOG ---\n', backendLog.slice(-1500), '\n--- ELECTRON LOG ---\n', electronLog.slice(-1000));
+  await recordFailure(error);
 }).finally(async () => {
   for (const release of [...releaseAllHolds]) { try { release(); } catch {} }
   try { if (ws?.readyState === 1) { ws.send(JSON.stringify({ id: 999999, method: 'Browser.close' })); ws.close(); } } catch {}

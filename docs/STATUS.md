@@ -1,4 +1,4 @@
-# 当前状态与待办（2026-12-13）
+# 当前状态与待办（2026-12-14）
 
 ## 模型接入待复核
 
@@ -83,7 +83,7 @@ DL-256 的真实模型对照与人工盲评待单独留证，离线复核范围�
 
 三阶段对话方案已通过独立验收。上下文周期按 DL-223，缓存与工具布局按 DL-239。Vertex 实测范围包括预设、世界书、阶段推进、立绘及双渠道记忆来源。真实云端缓存命中仍需单独留证。[验收范围](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#11-rp-组合与桌面独立验收)
 
-只读查证合并后的冻结源码通过后端离线验收 21/21 项、测试 1,071/1,071。全仓门禁并行与串行各跑一次，均为 10/11，Electron 均为 29/33，失败用例见[本次记录](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#1211-只读查证合并)。上次全绿为合并前的[第 12 节基线](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#1210-最终版本复测与门禁2026-12-09)。运行命令见[仓库协作指南](../AGENTS.md)。
+[测试流程第七、八阶段](./archive/07-documentation/repo-optimization-execution-record.md#11-慢测试治理与验证报告)已接入慢用例报告，复查了[增量选测与失败复跑](./archive/07-documentation/repo-optimization-execution-record.md#10-增量选测与桌面测试稳定性)。本机离线门禁 12/12，后端 21/21、正式测试 1,254/1,254，Electron 37/37。两项专项耗时下降，全套用时基本持平。待独立复核。选测和验收按[测试规范](./specs/testing.md)执行。
 
 ## 历史交接
 

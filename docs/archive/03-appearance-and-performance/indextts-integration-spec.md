@@ -15,7 +15,7 @@
 | 试听 | 设置页提供测试文本和试听按钮。试听使用未保存的候选参考音色、语言、语速和地址，直接返回音频，保存配置由单独操作完成。参考音频先导入，试听本身不写配置 |
 | 情绪 | 首版沿用音色参考的语气。现有协议保留 `emoAlpha`，首版界面可隐藏该字段，等独立的情绪参考或向量接入再开放。IndexTTS 2.5 当前源码在无独立情绪参考和向量时使用说话人参考，内部将强度设为 1 |
 
-建议选择 2.5 是为了与 AnimaVN 既有语言和语速参数对齐。官方 Python API 的 2.5 示例提供 `spk_audio_prompt`、`lang` 与 `duration_factor`。`/health` 和 `/tts` 来自 AnimaVN 的桥接约定。 [IndexTTS 官方 Python API](https://github.com/index-tts/index-tts#-python-api) · [官方 2.5 推理源码](https://github.com/index-tts/index-tts/blob/main/indextts/infer_v2_5.py) · [本地 AnimaVN 桥接规范](<E:/tmp/testWorkSpace/AnimaVN-main/docs/superpowers/specs/2026-09-24-indextts-engine-design.md>)
+建议选择 2.5 是为了与 AnimaVN 既有语言和语速参数对齐。官方 Python API 的 2.5 示例提供 `spk_audio_prompt`、`lang` 与 `duration_factor`。`/health` 和 `/tts` 来自 AnimaVN 的桥接约定。 [IndexTTS 官方 Python API](https://github.com/index-tts/index-tts#-python-api) · [官方 2.5 推理源码](https://github.com/index-tts/index-tts/blob/main/indextts/infer_v2_5.py)。桥接规范见 AnimaVN 仓库中的 `docs/superpowers/specs/2026-09-24-indextts-engine-design.md`。
 
 ## 桥接与应用接口
 

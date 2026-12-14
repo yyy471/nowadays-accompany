@@ -5,7 +5,7 @@
 - 测试日期：2026-11-23，本机 WSL ComfyUI `0.45.0` + `MOSS-Image SFT INT8`（RTX 4080 Laptop，12 GB 显存）。
 - 测试角色：系统预置助手「夏澄」（`builtinKey = xiacheng`，两套预置服饰「日常常服」「时序织梦」）。
 - 全部出图走**现有系统流程**：后端正式接口 `probe → 角色生图配置 → 测试出图（`preview`）`，只额外用了一份自定义图生图工作流 JSON（配置资产，非新功能）。
-- 证据目录：[test-results/image-anchor](../../../test-results/image-anchor)（`manifest.json` 用例索引、`metrics.json` 色彩抽样、`payloads/` 请求体）。
+- 下表图片保存在本机 `test-results/image-anchor`（`manifest.json` 用例索引、`metrics.json` 色彩抽样、`payloads/` 请求体）。
 
 ---
 
@@ -57,32 +57,32 @@ curl.exe -s -X POST "http://127.0.0.1:3210/v1/roles/1d8b74a6-3a13-48c3-97c8-33c3
 
 | # | 文件 | 模式 | denoise | 锚点版本 | 场景 | 耗时 | 结论 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 01 | [01-anchor-default.png](../../../test-results/image-anchor/01-anchor-default.png) | text2img | — | base-v1 + 常服 v1 | 站姿锚点（浅灰背景） | 33.7s | 身份稳，服装近似 |
-| 02 | [02-scene-yard-default.png](../../../test-results/image-anchor/02-scene-yard-default.png) | text2img | — | base-v1 | 深夜木质回廊 / 雪后庭院 | 23.0s | 身份稳 |
-| 03 | [03-scene-street-default.png](../../../test-results/image-anchor/03-scene-street-default.png) | text2img | — | base-v1 | 雨后街道 +「抬手理鬓发」 | 19.8s | **漂移**：长卷发→侧马尾；N 发夹→金色箭头 |
-| 04 | [04-scene-desk-default.png](../../../test-results/image-anchor/04-scene-desk-default.png) | text2img | — | base-v1 | 书桌前记笔记 | 19.9s | **漂移**：内搭变露腰运动背心 + 颈带 |
-| 05 | [05-scene-lamp-default-seed.png](../../../test-results/image-anchor/05-scene-lamp-default-seed.png) | text2img | — | base-v1 | 同 02，seed `777001` | 19.8s | 换 seed 身份仍稳 |
-| 06 | [06-anchor-weaver.png](../../../test-results/image-anchor/06-anchor-weaver.png) | text2img | — | base-v1 + 礼服 v1 | 站姿锚点 | 18.5s | **漂移**：挂脖胸衣→高领衬衫+束腰裙 |
-| 07 | [07-scene-hall-weaver.png](../../../test-results/image-anchor/07-scene-hall-weaver.png) | text2img | — | base-v1 + 礼服 v1 | 宴会厅端杯 | 19.0s | **漂移**：裙型→前短后长大摆礼服 |
-| 08 | [08-i2i-yard-default.png](../../../test-results/image-anchor/08-i2i-yard-default.png) | img2img | 0.55 | base-v1 | 深夜木质回廊 | 30.8s | 身份/服装近乎复刻；**背景未换** |
-| 09 | [09-denoise-040.png](../../../test-results/image-anchor/09-denoise-040.png) | img2img | 0.40 | base-v1 | 深夜木质回廊 | 28.7s | 最接近原立绘（仅多金色耳环） |
-| 09 | [09-denoise-070.png](../../../test-results/image-anchor/09-denoise-070.png) | img2img | 0.70 | base-v1 | 深夜木质回廊 | 17.6s | **换装**：黑高领 + 白牛仔外套 |
-| 09 | [09-denoise-085.png](../../../test-results/image-anchor/09-denoise-085.png) | img2img | 0.85 | base-v1 | 深夜木质回廊 | 17.5s | **换装+换背景**：牛仔外套 + 围巾 + 短靴 |
-| 12 | [12-t2i-desk-default-v2.png](../../../test-results/image-anchor/12-t2i-desk-default-v2.png) | text2img | — | base-v2 + 常服 v2 | 书桌前记笔记 | 31.0s | N 字写清后夹子仍是箭头；内搭仍露腰 |
-| 13 | [13-t2i-hall-weaver-v2.png](../../../test-results/image-anchor/13-t2i-hall-weaver-v2.png) | text2img | — | base-v2 + 礼服 v2 | 宴会厅端杯 | 19.8s | 礼服结构基本复原 |
-| 14 | [14-anchor-default-v2.png](../../../test-results/image-anchor/14-anchor-default-v2.png) | text2img | — | base-v2 + 常服 v2 | 站姿锚点 | 30.6s | 接近原立绘 |
-| 15 | [15-i2i-hall-weaver.png](../../../test-results/image-anchor/15-i2i-hall-weaver.png) | img2img | 0.55 | base-v1 | 宴会厅端杯 | 21.3s | 身份/礼服近乎复刻；背景未换 |
-| 16 | [16-t2i-desk-default-v3.png](../../../test-results/image-anchor/16-t2i-desk-default-v3.png) | text2img | — | base-v3（正向写「无耳饰无项链」） | 书桌前记笔记 | 33.4s | **反噬**：项链被画出来 |
-| 17 | [17-t2i-yard-default-v3.png](../../../test-results/image-anchor/17-t2i-yard-default-v3.png) | text2img | — | base-v3 + 常服 v3 | 深夜木质回廊 | 33.4s | 「不露脐」未生效，仍露腰 |
-| 18 | [18-t2i-desk-default-v4.png](../../../test-results/image-anchor/18-t2i-desk-default-v4.png) | text2img | — | base-v3 + 常服 v4 + 负向 v4 | 书桌前记笔记 | 24.5s | 项链消失、衣长到腰带、N 字清晰 |
-| 20 | [20-final-desk-default.png](../../../test-results/image-anchor/20-final-desk-default.png) | text2img | — | **定稿** | 书桌前记笔记 | 19.2s | 身份 + 服装命中 |
-| 21 | [21-final-street-default.png](../../../test-results/image-anchor/21-final-street-default.png) | text2img | — | **定稿** | 雨后街道 +「抬手理鬓发」 | 19.1s | 马尾漂移已消除 |
-| 22 | [22-final-hall-weaver.png](../../../test-results/image-anchor/22-final-hall-weaver.png) | text2img | — | **定稿** | 宴会厅端杯 | 22.1s | 礼服结构命中 |
+| 01 | `01-anchor-default.png` | text2img | — | base-v1 + 常服 v1 | 站姿锚点（浅灰背景） | 33.7s | 身份稳，服装近似 |
+| 02 | `02-scene-yard-default.png` | text2img | — | base-v1 | 深夜木质回廊 / 雪后庭院 | 23.0s | 身份稳 |
+| 03 | `03-scene-street-default.png` | text2img | — | base-v1 | 雨后街道 +「抬手理鬓发」 | 19.8s | **漂移**：长卷发→侧马尾；N 发夹→金色箭头 |
+| 04 | `04-scene-desk-default.png` | text2img | — | base-v1 | 书桌前记笔记 | 19.9s | **漂移**：内搭变露腰运动背心 + 颈带 |
+| 05 | `05-scene-lamp-default-seed.png` | text2img | — | base-v1 | 同 02，seed `777001` | 19.8s | 换 seed 身份仍稳 |
+| 06 | `06-anchor-weaver.png` | text2img | — | base-v1 + 礼服 v1 | 站姿锚点 | 18.5s | **漂移**：挂脖胸衣→高领衬衫+束腰裙 |
+| 07 | `07-scene-hall-weaver.png` | text2img | — | base-v1 + 礼服 v1 | 宴会厅端杯 | 19.0s | **漂移**：裙型→前短后长大摆礼服 |
+| 08 | `08-i2i-yard-default.png` | img2img | 0.55 | base-v1 | 深夜木质回廊 | 30.8s | 身份/服装近乎复刻；**背景未换** |
+| 09 | `09-denoise-040.png` | img2img | 0.40 | base-v1 | 深夜木质回廊 | 28.7s | 最接近原立绘（仅多金色耳环） |
+| 09 | `09-denoise-070.png` | img2img | 0.70 | base-v1 | 深夜木质回廊 | 17.6s | **换装**：黑高领 + 白牛仔外套 |
+| 09 | `09-denoise-085.png` | img2img | 0.85 | base-v1 | 深夜木质回廊 | 17.5s | **换装+换背景**：牛仔外套 + 围巾 + 短靴 |
+| 12 | `12-t2i-desk-default-v2.png` | text2img | — | base-v2 + 常服 v2 | 书桌前记笔记 | 31.0s | N 字写清后夹子仍是箭头；内搭仍露腰 |
+| 13 | `13-t2i-hall-weaver-v2.png` | text2img | — | base-v2 + 礼服 v2 | 宴会厅端杯 | 19.8s | 礼服结构基本复原 |
+| 14 | `14-anchor-default-v2.png` | text2img | — | base-v2 + 常服 v2 | 站姿锚点 | 30.6s | 接近原立绘 |
+| 15 | `15-i2i-hall-weaver.png` | img2img | 0.55 | base-v1 | 宴会厅端杯 | 21.3s | 身份/礼服近乎复刻；背景未换 |
+| 16 | `16-t2i-desk-default-v3.png` | text2img | — | base-v3（正向写「无耳饰无项链」） | 书桌前记笔记 | 33.4s | **反噬**：项链被画出来 |
+| 17 | `17-t2i-yard-default-v3.png` | text2img | — | base-v3 + 常服 v3 | 深夜木质回廊 | 33.4s | 「不露脐」未生效，仍露腰 |
+| 18 | `18-t2i-desk-default-v4.png` | text2img | — | base-v3 + 常服 v4 + 负向 v4 | 书桌前记笔记 | 24.5s | 项链消失、衣长到腰带、N 字清晰 |
+| 20 | `20-final-desk-default.png` | text2img | — | **定稿** | 书桌前记笔记 | 19.2s | 身份 + 服装命中 |
+| 21 | `21-final-street-default.png` | text2img | — | **定稿** | 雨后街道 +「抬手理鬓发」 | 19.1s | 马尾漂移已消除 |
+| 22 | `22-final-hall-weaver.png` | text2img | — | **定稿** | 宴会厅端杯 | 22.1s | 礼服结构命中 |
 
-**定稿对照图**（首行为参考立绘，其后为定稿方案出图）：
+**定稿对照图**可按上表的用例编号在本机证据目录中查找。
 
-- 常服参考：[default/home.png](../../../apps/backend/assets/presets/xiacheng/outfits/default/home.png) → [20](../../../test-results/image-anchor/20-final-desk-default.png) · [21](../../../test-results/image-anchor/21-final-street-default.png)
-- 礼服参考：当时的系统预置 `02_weaver/home.png` → [22](../../../test-results/image-anchor/22-final-hall-weaver.png)。该预置已退役。
+- 常服参考：[default/home.png](../../../apps/backend/assets/presets/xiacheng/outfits/default/home.png) → 用例 20 · 用例 21
+- 礼服参考：当时的系统预置 `02_weaver/home.png` → 用例 22。该预置已退役。
 
 ### 色彩抽样（辅助证据，不作判据）
 
@@ -171,7 +171,7 @@ nsfw, worst quality, bad anatomy, watermark, jpeg artifact, 多个人物, 手部
 ### 5.6 锚点图与参考图落地
 
 - `role_scene_references` 每套服饰传**该服饰的立绘**（`outfits/<slug>/home.png`），不要传场景图或差分图：img2img 的起手潜空间就是它，构图干净才容易出全身。
-- 「锚点图」在本角色这里不是新造一张，而是**先按 5.1／5.2 的锚点出一张站姿全身图做验收**（[14](../../../test-results/image-anchor/14-anchor-default-v2.png)）：能命中就直接沿用预置立绘做参考图；命中不了说明锚点还没写对，不要把错的锚点图拿去当参考图。
+- 「锚点图」在本角色这里不是新造一张，而是**先按 5.1／5.2 的锚点出一张站姿全身图做验收**（用例 14）：能命中就直接沿用预置立绘做参考图；命中不了说明锚点还没写对，不要把错的锚点图拿去当参考图。
 - 若日后换自定义角色没有现成立绘：先用 text2img + 锚点出正侧站姿图，逐张比对后**把满意的那张**写入 `role_scene_references`，再切 img2img。参考图建议浅灰/纯色底、全身、脚部完整入画。
 
 ### 5.7 页面上怎么填

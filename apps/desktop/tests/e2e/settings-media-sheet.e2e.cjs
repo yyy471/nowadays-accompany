@@ -8,20 +8,14 @@ const os = require('node:os');
 const assert = require('node:assert/strict');
 const { PNG } = require('pngjs');
 const { resolveElectronExecutable } = require('../helpers/electron-executable.cjs');
-const { beginPortraitComparison } = require('../helpers/portrait-comparison.cjs');
+const { beginPortraitComparison, waitPortraitSettled } = require('../helpers/portrait-comparison.cjs');
 const { repoRoot: root, desktopDir, xiachengPortraitFixture, testResultsDir } = require('../helpers/paths.cjs');
 const out = path.join(testResultsDir, 'settings-media-sheet');
 fs.mkdirSync(out, { recursive: true });
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'settings-media-sheet-'));
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-async function until(fn, label = 'cond', timeoutMs = 20000) {
-  let last;
-  for (const start = Date.now(); Date.now() - start < timeoutMs;) {
-    try { const value = await fn(); if (value) return value; } catch (error) { last = error; }
-    await delay(60);
-  }
-  throw Error(`等待超时(${label})${last ? ': ' + last.message : ''}`);
-}
+const { createConfigSession } = require('../helpers/config-session.cjs');
+const { cmd, ev, until, errors, connect, recordFailure } = createConfigSession({ timeoutMs: 20000, intervalMs: 60 });
 const date = '2026-11-19T10:00:00.000Z';
 const portraitFixture = fs.readFileSync(xiachengPortraitFixture);
 const roles = [{ roleId: 'a', displayName: '甲角色', isBuiltin: false }, { roleId: 'b', displayName: '乙角色', isBuiltin: false }];
@@ -94,28 +88,9 @@ const server = http.createServer((req, res) => {
   if (p.endsWith('/messages')) return json({ items: [], segments: [], sceneImages: [], nextAfter: null, nextBefore: null, activeReply: null, cursor: 0 });
   return json({ items: [] });
 });
-let proc, ws, seq = 0, logs = '';
-const waiting = new Map(), errors = [];
-function cmd(method, params = {}) { return new Promise((resolve, reject) => { const id = ++seq; waiting.set(id, { resolve, reject }); ws.send(JSON.stringify({ id, method, params })); }); }
-async function ev(expression) { const result = await cmd('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }); if (result.exceptionDetails) throw Error('EVAL: ' + JSON.stringify(result.exceptionDetails.exception?.description || result.exceptionDetails.text)); return result.result.value; }
-// 立绘像素断言前等到图片解码、动画落定且合成器提交两帧，避免并发下采到中间帧。
-async function waitPortraitSettled() {
-  await until(() => ev(`(() => {
-    const img = document.querySelector('.config-stage .config-portrait img');
-    return !!img && img.complete && img.naturalWidth > 0;
-  })()`), 'portrait decoded');
-  await ev(`document.querySelector('.config-stage .config-portrait img')?.decode().catch(() => {})`);
-  await until(() => ev('document.getAnimations().every(a => a.playState !== \'running\')'), 'portrait animations settled', 8000);
-  await ev('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
-}
-const clickTab = async (label) => {
-  const ok = await ev(`(()=>{const b=[...document.querySelectorAll('.config-tabs button')].find(x=>x.textContent.includes(${JSON.stringify(label)}));if(!b)return false;b.click();return true;})()`);
-  if (!ok) throw Error('no tab ' + label);
-};
-async function nav(label) {
-  await clickTab(label);
-  await until(() => ev(`document.querySelector('.config-tabs button[aria-current=page]')?.textContent.includes(${JSON.stringify(label)})`), 'tab ' + label);
-}
+let proc, ws, logs = '';
+const { configControls, waitConfigIdle } = require('../helpers/config-page-controls.cjs');
+const { tab: nav } = configControls(ev, until);
 async function clickSheetButton(label) {
   const ok = await ev(`(()=>{const b=[...document.querySelectorAll('.config-sheet button')].find(x=>x.textContent.trim()===${JSON.stringify(label)});if(!b)return false;b.click();return true;})()`);
   if (!ok) throw Error('no sheet button ' + label);
@@ -129,12 +104,7 @@ async function run(verify) {
   const port = await until(() => /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)/.exec(logs)?.[1], 'devtools');
   const target = await until(async () => (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(item => item.url.startsWith('desk://bundle/')), 'target');
   ws = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
-  ws.onmessage = ({ data }) => { const message = JSON.parse(data); if (message.id) { const job = waiting.get(message.id); waiting.delete(message.id); message.error ? job?.reject(new Error(JSON.stringify(message.error))) : job?.resolve(message.result); } else if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text); };
-  await cmd('Runtime.enable');
-  // 并发 Electron 窗口可能互相遮挡致 document.hidden；模拟页面保持前台可见，主题过渡才会稳定创建快照。
-  await cmd('Emulation.setFocusEmulationEnabled', { enabled: true });
-  await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  await connect(ws);
   await until(() => ev("!!document.querySelector('.ui-menu-trigger')"), 'menu');
   await ev("document.querySelector('.ui-menu-trigger').click()");
   await until(() => ev("[...document.querySelectorAll('.ui-menu-item')].some(x=>x.textContent.includes('角色配置'))"), 'menu-config');
@@ -153,7 +123,7 @@ async function run(verify) {
   assert.equal(await ev(`document.querySelector('${imageRow}').hasAttribute('tabindex')`), false);
   assert.match(await ev(`document.querySelector('${imageRow}').innerText`), /画室.*art/);
   await until(() => ev("document.querySelector('.config-stage .config-portrait img')?.naturalWidth > 0"), 'fixture portrait loaded');
-  await waitPortraitSettled();
+  await waitPortraitSettled(ev, until);
   const { clip: portrait, finish: finishPortrait } = await beginPortraitComparison(ev);
   const changeTheme = async preset => {
     await ev(`document.querySelector('.ui-theme-switcher [data-theme-choice="${preset}"]').click()`);
@@ -163,15 +133,24 @@ async function run(verify) {
   const before = await cmd('Page.captureScreenshot', {format:'png',clip:portrait});
   fs.writeFileSync(path.join(out,'portrait-before.png'), Buffer.from(before.data,'base64'));
   await cmd('Emulation.setEmulatedMedia', { features: [{ name:'prefers-reduced-motion', value:'no-preference' }] });
-  // 同时暂停外层的柔边与内层的反向位移，核对真实画板在过渡中段的取景。
-  await ev("document.querySelector('.ui-theme-switcher [data-theme-choice=nightwave]').click()");
-  await until(() => ev(`(() => {
-    const layers = document.getAnimations().filter(a => ['::view-transition-group(root)', '::view-transition-old(root)'].includes(a.effect?.pseudoElement));
-    if (layers.length !== 2 || !layers.every(a => a.playState === 'running' && a.currentTime > 0)) return false;
-    for (const layer of layers) { layer.pause(); layer.currentTime = 220; }
-    return true;
-  })()`), '昼夜过渡包含同步运动的柔边和旧画面');
-  await ev("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))");
+  // 在点击前安排逐帧采样。两层同时开始运动才定位到 220ms，避免跨进程轮询错过短过渡。
+  await until(() => ev("!document.hidden && matchMedia('(prefers-reduced-motion: no-preference)').matches"), '允许完整昼夜动效');
+  const sampled = await ev(`new Promise(resolve => {
+    const group = '::view-transition-group(root)', paper = '::view-transition-old(root)';
+    function sample() {
+      const layers = document.getAnimations().filter(a => [group, paper].includes(a.effect?.pseudoElement));
+      if (layers.length !== 2 || new Set(layers.map(a => a.effect.pseudoElement)).size !== 2 ||
+          !layers.every(a => a.playState === 'running' && a.currentTime > 0)) {
+        requestAnimationFrame(sample);
+        return;
+      }
+      for (const layer of layers) { layer.pause(); layer.currentTime = 220; }
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)));
+    }
+    requestAnimationFrame(sample);
+    document.querySelector('.ui-theme-switcher [data-theme-choice=nightwave]').click();
+  })`);
+  assert.equal(sampled, true, '昼夜过渡包含同步运动的柔边和旧画面');
   assert.ok(await ev(`(() => {
     const plate = document.querySelector('.config-stage .config-plate');
     const caption = document.querySelector('.config-stage .config-byline');
@@ -185,7 +164,7 @@ async function run(verify) {
   fs.writeFileSync(path.join(out, 'portrait-transition.png'), Buffer.from(middle.data,'base64'));
   const midPixels = PNG.sync.read(Buffer.from(middle.data,'base64'));
   await until(() => ev("!document.querySelector('html[data-theme-scene]') && document.documentElement.dataset.uiPreset==='nightwave'"), '夜幕收束');
-  await waitPortraitSettled();
+  await waitPortraitSettled(ev, until);
   const night = await cmd('Page.captureScreenshot', { format: 'png', clip: portrait });
   fs.writeFileSync(path.join(out, 'portrait-nightwave.png'), Buffer.from(night.data, 'base64'));
   await finishPortrait();
@@ -220,14 +199,14 @@ async function run(verify) {
   await changeTheme('daylight');
   await cmd('Emulation.setEmulatedMedia', { features: [] });
   // 还原昼间场景后，连同背景检查纸笺打开时的遮罩。
-  await waitPortraitSettled();
+  await waitPortraitSettled(ev, until);
   const beforeSheet = await cmd('Page.captureScreenshot', { format: 'png', clip: portrait });
   const scenePixels = PNG.sync.read(Buffer.from(beforeSheet.data, 'base64'));
   await ev(`document.querySelector('${imageRow} .config-chip-k').click()`);
   await until(() => ev("document.querySelector('.config-sheet h3')?.textContent==='生图 · 参数'"), 'image compact');
   assert.equal(await ev("[...document.querySelectorAll('.config-sheet .config-grp')].filter(e=>!e.hidden).length"), 1);
   await until(() => ev("document.activeElement?.matches('.config-sheet input[type=number]')"), 'compact focus');
-  await waitPortraitSettled();
+  await waitPortraitSettled(ev, until);
   const after = await cmd('Page.captureScreenshot', {format:'png',clip:portrait});
   fs.writeFileSync(path.join(out,'portrait-after.png'), Buffer.from(after.data,'base64'));
   const visiblePixels = PNG.sync.read(Buffer.from(after.data, 'base64'));
@@ -238,12 +217,12 @@ async function run(verify) {
   await ev("document.querySelector('.config-sheet-x').click()");
   await until(() => ev("!!document.querySelector('.config-sheet-confirm')"), 'image confirm');
   await clickSheetButton('放弃修改');
-  await until(() => ev("!document.querySelector('.config-sheet')"), 'image closed'); await delay(320);
+  await waitConfigIdle(ev, until, false);
   await ev(`document.querySelector('${imageRow} .config-chip-k').click()`);
   await until(() => ev("document.querySelector('.config-sheet h3')?.textContent==='生图 · 参数'"), 'image reopen');
   assert.equal(await ev("document.querySelector('.config-sheet input[type=number]')?.value"), '832');
   await ev("document.querySelector('.config-sheet-x').click()");
-  await until(() => ev("!document.querySelector('.config-sheet')"), 'image close'); await delay(300);
+  await waitConfigIdle(ev, until, false);
   assert.equal(await ev(`document.activeElement === document.querySelector('${imageRow} .config-sum-edit')`), true, '从参数片段打开纸笺后，关闭时焦点回该行编辑按钮');
   await cmd('Emulation.setDeviceMetricsOverride', { width: 880, height: 760, deviceScaleFactor: 1, mobile: false });
   await ev(`document.querySelector('${imageRow} .config-sum-edit').click()`);
@@ -264,7 +243,7 @@ async function run(verify) {
   await ev("document.querySelector('.config-sheet-x').click()");
   await until(() => ev("!!document.querySelector('.config-sheet-confirm')"), 'workflow dirty');
   await clickSheetButton('放弃修改');
-  await until(() => ev("!document.querySelector('.config-sheet')"), 'workflow discarded'); await delay(320);
+  await waitConfigIdle(ev, until, false);
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   await ev(`document.querySelector('${voiceRow} .config-sum-edit').click()`);
   await until(() => ev("document.querySelector('.config-sheet h3')?.textContent==='编辑语音'"), 'voice full');
@@ -313,7 +292,7 @@ async function run(verify) {
   await ev("document.querySelector('.config-sheet-x').click()");
   await until(() => ev("!!document.querySelector('.config-sheet-confirm')"), 'voice confirm');
   await clickSheetButton('放弃修改');
-  await until(() => ev("!document.querySelector('.config-sheet')"), 'voice close'); await delay(320);
+  await waitConfigIdle(ev, until, false);
   await ev(`document.querySelector('${voiceRow} .config-sum-edit').click()`);
   await until(() => ev("document.querySelector('.config-sheet h3')?.textContent==='编辑语音'"), 'voice reopen');
   assert.equal(await ev("document.querySelector('.config-sheet select[aria-label=语音服务]')?.value"), 'v1');
@@ -324,7 +303,11 @@ async function run(verify) {
 }
 function check(verify, route) {
   scenarioRoute = route;
-  return run(verify).catch(error => { console.error(error, errors, logs.slice(-1200)); process.exitCode = 1; }).finally(async () => {
+  return run(verify).catch(async error => {
+    process.exitCode = 1;
+    console.error(error, errors, logs.slice(-1200));
+    await recordFailure(error);
+  }).finally(async () => {
     try { if (ws?.readyState === 1) { ws.send(JSON.stringify({ id: 999999, method: 'Browser.close' })); ws.close(); } } catch {}
     await delay(400); if (proc && proc.exitCode === null) proc.kill(); server.close();
     try { if (path.dirname(path.resolve(temp)) === path.resolve(os.tmpdir()) && path.basename(temp).startsWith('settings-media-sheet-')) fs.rmSync(temp, { recursive: true, force: true }); } catch {}

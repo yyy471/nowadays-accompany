@@ -1,41 +1,9 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { listen } from "../../src/bootstrap/app.js";
-import { createFixture, createFixtureWithModel, deferred, type Fixture } from "../fixtures/conversation-fixture.js";
+import { createFixture, createFixtureWithModel, deferred } from "../fixtures/conversation-fixture.js";
+import { api, errorCode, start, type ApiResult } from "../fixtures/fixture-http.js";
 import type { ModelEvent, ModelPort, ModelRequest } from "../../src/domain/model.js";
-
-interface ApiResult {
-  status: number;
-  body: Record<string, unknown>;
-}
-
-async function start(fixture: Fixture): Promise<string> {
-  const port = await listen(fixture.app.server, 0, "127.0.0.1");
-  return `http://127.0.0.1:${port}`;
-}
-
-async function api(
-  base: string,
-  method: string,
-  route: string,
-  body?: unknown,
-): Promise<ApiResult> {
-  const response = await fetch(`${base}${route}`, {
-    method,
-    headers: body === undefined ? {} : { "content-type": "application/json" },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  const raw = await response.text();
-  return {
-    status: response.status,
-    body: raw.length === 0 ? {} : (JSON.parse(raw) as Record<string, unknown>),
-  };
-}
-
-function errorCode(result: ApiResult): string {
-  return (result.body.error as { code?: string } | undefined)?.code ?? "";
-}
 
 test("失败可按原消息恢复，保留已展示的半句，过期及跨窗口点击不会重复调度", { timeout: 30_000 }, async () => {
   const release = deferred<void>();

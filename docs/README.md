@@ -7,6 +7,7 @@
 
 | 入口分类 | 关心的问题 | 先看哪里 | 说明 |
 | --- | --- | --- | --- |
+| **测试与验收** | 改动后跑哪些测试，怎样复跑、核对覆盖和交付 | [测试与验收规范](./specs/testing.md) | 选测、分层、门禁、报告及清理 |
 | **后端开发** | 新能力写在哪一层，如何保护原任务、回执和存储 | [后端开发规范](./specs/backend-development.md) | 开发、复核和回归入口 |
 | **用户与 Agent 手册** | 换设备如何迁移、怎样制作仅设定角色包 | [手册目录](./handbook/README.md) · [角色导入与导出](./handbook/role-import-export.md) · [角色设定材料制作](./handbook/role-materials.md) | 标准目录、实际操作和可运行样包 |
 | **开发接入** | 如何登记导出模块、预览目录与确认写出 | [角色文件接入说明](./specs/role-materials.md) | 桌面及后端 |
@@ -35,7 +36,7 @@ docs/
   archive/                                # 历史阶段与专项记录（按领域登记至 archive/README.md）
 ```
 
-> **设计资产与参考底稿**：[`design/character-studio/tokens.json`](./design/character-studio/tokens.json) 是桌面 `--nd-*` 令牌唯一源文件（由 `apps/desktop/scripts/generate-character-theme.mjs` 生成 CSS，勿移动路径）；[`frontend-polish-plan.md`](./design/character-studio/frontend-polish-plan.md) 与 [`frontend-refinement-v2-plan.md`](./design/character-studio/frontend-refinement-v2-plan.md) 分别为桌面前端首轮与二期（`DL-194`～`DL-199`）四阶段视觉交互交付规范；[用户参考底稿](./design/digital-life/langgraph-roleplay-engine-v2.reference.md) 为历史参考材料，原样归档，未整体采纳；[共玩对局接入设计](./design/coplay-arena/DESIGN.md) 为「共玩 · 对局竞技」的接入方案草案（未实现）。
+> **设计资产与参考底稿**：[`design/character-studio/tokens.json`](./design/character-studio/tokens.json) 是桌面 `--nd-*` 令牌唯一源文件（由 `apps/desktop/scripts/generate-character-theme.mjs` 生成 CSS，勿移动路径）；[`frontend-polish-plan.md`](./design/character-studio/frontend-polish-plan.md) 与 [`frontend-refinement-v2-plan.md`](./design/character-studio/frontend-refinement-v2-plan.md) 分别为桌面前端首轮与二期（`DL-194`～`DL-199`）四阶段视觉交互交付规范；[用户参考底稿](./design/digital-life/langgraph-roleplay-engine-v2.reference.md) 为历史参考材料，原样归档，未整体采纳。本地共玩对局设计草案的路径为 `design/coplay-arena/DESIGN.md`，尚未入库。
 
 ## 常用专项
 
