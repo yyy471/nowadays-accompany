@@ -2,7 +2,7 @@
 
 ## 待复核与真机联调焦点
 
-- **多阶段角色对话**　已用隔离角色库在 Vertex Gemini 3.8 Flash 上对照直聊、短信、群聊和阶段流转，剧情时钟由离线回归覆盖。常规回归 14/14 通过。后期自动换段与长期实库表现仍待验证。原始角色卡和日常库保持不变。详见[实测范围、复跑方法与局限](./archive/05-model-settings-and-dialogue/roleplay-quality-evaluation.md)。
+- **多阶段角色对话**　千叶诗织、温言之后，已用温晴原卡和日常版在 Vertex Gemini 3.8 Flash 对照文风、决定、跨渠道事实和姐妹群聊。两条相处路线覆盖温晴首段保持和自然换段，另测戏院交接与机械报时。常规回归 14/14 通过。仍需跟踪同意前代写动作、未演出的前史、后期自动换段与长期实库表现。原卡和日常库不变。详见[实测范围、复跑方法与局限](./archive/05-model-settings-and-dialogue/roleplay-quality-evaluation.md)。
 
 - **角色独立浏览器与 MCP 配置（DL-266～268）**　已完成实施与本窗口宿主机独立复核：内置受管 MCP `nowadays-browser`（五工具、独立 Profile、代理与 SSRF 边界、登录窗互斥、运行时休眠回收）及「设置 → MCP」归口与手动命令表单移除。宿主机 `verify.mjs fast` 9/9（后端 1,307 测、渲染器 408 测、`lint:ui` 0 违规）、定向 E2E 3/3（含 `managed-backend-shutdown`）及真实 Chrome 无头五工具冒烟全通过；真实可见登录窗口继承 Cookie、Edge、Fake-IP 代理与真实模型自主浏览待联调。见[专项记录](./archive/09-role-runtime-and-transfer/managed-browser.md)。
 

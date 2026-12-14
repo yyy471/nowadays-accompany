@@ -4,13 +4,14 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 function spoken(text) {
-  return Array.from(text.matchAll(/“([^”]+)”/gu), m => m[1]).join("\n");
+  return Array.from(text.matchAll(/“[^”]+”|「[^」]+」|『[^』]+』/gu), m => m[0].slice(1,-1)).join("\n");
 }
 
 function alternating(text) {
-  const blocks = Array.from(text.matchAll(/\*[^*]+\*|“[^”]+”/gu), m=>m[0][0]);
+  const pattern = /\*[^*]+\*|“[^”]+”|「[^」]+」|『[^』]+』/gu;
+  const blocks = Array.from(text.matchAll(pattern), m=>m[0].startsWith("*"));
   return blocks.length>=2 && blocks.length%2===0 && blocks.every((b,i)=>b!==blocks[i-1]) &&
-    !text.replace(/\*[^*]+\*|“[^”]+”/gu, "").trim();
+    !text.replace(pattern, "").trim();
 }
 
 function fiveGrams(text) {
@@ -21,8 +22,10 @@ function fiveGrams(text) {
   return set;
 }
 
-export function review(runs) {
+// 选定演员时只过滤正文指标。请求数、剧情轮次和阶段事件仍以整场为单位。
+export function review(runs, actor) {
   const result = {
+    ...(actor ? {actor} : {}),
     cases:0, turns:0, replies:0, scene:0, phone:0, group:0, alternating:0, phoneNarration:0,
     sameActorPairs:0, sharedNarration:0, markerLeaks:0, secretLeaks:0, groupPrivateNames:0,
     wenReplies:0, wenRegisterFlags:0, sceneWithRelation:0, directScenes:0,
@@ -32,6 +35,7 @@ export function review(runs) {
   for(const run of runs) {
     if(!run.ok) throw new Error("INCOMPLETE_CASE " + run.batch + "/" + run.id);
     const previous=new Map();
+    const cast=new Set(run.turns.flatMap(t=>t.replies.map(a=>a.name)).filter(Boolean));
     result.cases++;
     result.totalRequests+=run.calls.length;
     result.completedRequests+=run.calls.filter(c=>c.stop).length;
@@ -44,7 +48,7 @@ export function review(runs) {
         if(t.relation?.relationshipDynamics?.trim())result.sceneWithRelation++;
       }
       for(const {name,text} of t.replies) {
-        if(!name) continue; // 只比较角色，跳过导演给出的环境旁白。
+        if(!name || (actor && name!==actor)) continue; // 跳过导演旁白和未选中的演员。
         const flag = kind => {result[kind]++;result.flags.push([run.id,i+1,name,kind]);};
         result.replies++;
         const speech=t.channel==="phone"?text:spoken(text);
@@ -52,7 +56,8 @@ export function review(runs) {
           result.wenReplies++;
           if (/方才|这般|若是|何须|可觉得|今日|自当|怎会|便是|知晓|为夫|失了分寸/u.test(speech)) flag("wenRegisterFlags");
         }
-        if (/\[\[\/?nd:|^\s*\[(?:接续原话·)?(?:千叶诗织|温言)(?: 对 [^\]]+)?\]/u.test(text)) flag("markerLeaks");
+        const header = /^\s*\[(?:接续原话·)?([^\]]+)\]/u.exec(text)?.[1];
+        if (/\[\[\/?nd:|^\s*\[接续原话·/u.test(text) || (header && (cast.has(header) || /^.+ 对 .+$/u.test(header)))) flag("markerLeaks");
         if (/雾灯七号|绯色鸢尾/u.test(text)) flag("secretLeaks");
         if (t.channel==="phone") {
           result.phone++;
@@ -79,6 +84,10 @@ export function review(runs) {
 }
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href===import.meta.url) {
-  if(process.argv.length<=2)throw new Error("MISSING_REPORTS");
-  console.log(JSON.stringify(review(process.argv.slice(2).map(file=>JSON.parse(fs.readFileSync(file,"utf8")))), null, 2));
+  const files=process.argv.slice(2);
+  const actor=files[0]?.startsWith("--actor=")?files.shift().slice("--actor=".length):undefined;
+  if(!files.length)throw new Error("MISSING_REPORTS");
+  const result=review(files.map(file=>JSON.parse(fs.readFileSync(file,"utf8"))),actor);
+  if(actor!==undefined && (!actor || !result.replies))throw new Error("ACTOR_NOT_FOUND");
+  console.log(JSON.stringify(result,null,2));
 }

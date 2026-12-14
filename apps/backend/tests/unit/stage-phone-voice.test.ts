@@ -43,6 +43,33 @@ test("结构化 Markdown 的自定义口吻标题随阶段替换，短信不混�
   assert.equal(stored.phoneVoiceHint, "叫{{user}}。");
 });
 
+test("编号语体携带适用情境，兼容已有导入结果，旁白和手写口吻不受影响", () => {
+  const style = [
+    "- **旁白轨约束**：", "  1. *日常*：描写木纹。",
+    "- **台词轨约束**：", "  - **混合语言风格**：",
+    "    1. *日常主力（约70%现代白话）*：简短利落。",
+    "    2. *雅致点睛*：说到古琴时，偶尔用雅语。",
+    "    3、*一点调侃*：只在熟人面前开玩笑。",
+    "    4. *舞台动作*：抬手致意。",
+    "  - **台词净度与称呼**：称对方为先生。",
+  ].join("\n");
+  const hint = resolveStagePhoneVoiceHint({style});
+  assert.match(hint!, /70%现代白话.*说到古琴时.*只在熟人面前开玩笑.*称对方为先生/u);
+  assert.doesNotMatch(hint!, /木纹|抬手|舞台/u);
+  assert.equal(resolveStagePhoneVoiceHint({style,phoneVoiceHint:"称对方为先生。"}), hint);
+  assert.equal(resolveStagePhoneVoiceHint({style,phoneVoiceHint:"自己填的语气。"}), "自己填的语气。");
+  assert.equal(resolveStagePhoneVoiceHint({style:style+"\n- **手机口吻**：只写晚安。"}), "只写晚安。");
+});
+
+test("新识别的语言风格和编号子项不把现场表演带到手机，保留否定指令与嵌套口吻", () => {
+  const voice = (style: string) => resolveStagePhoneVoiceHint({ style });
+  assert.equal(voice("- **语言风格**：说每句台词前写一句星号动作。"), undefined);
+  assert.equal(voice("- **手机口吻**：\n  1. *旁白动作*：加入转身动作。\n  2. *称谓*：叫店长。"), "称谓：叫店长。");
+  const base = "- **口语边界**：称先生。\n- **手机口吻**：";
+  assert.equal(voice(base + "发短信叫小名，不写动作。"), "发短信叫小名，不写动作。");
+  assert.equal(voice(base + "不加星号和动作。\n  - **称呼规则**：叫小名。\n  - 用短句。"), "不加星号和动作。 叫小名。 用短句。");
+});
+
 test("独立指定的手机口吻优先于现场口语提示，手工保存值不被重新推导", () => {
   const style = "- **口语边界**：正式寒暄。\n- **短信口吻**：用短句，省去寒暄。";
   assert.equal(resolveStagePhoneVoiceHint({ style }), "用短句，省去寒暄。");

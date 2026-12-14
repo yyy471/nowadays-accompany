@@ -35,6 +35,20 @@ test("日常照应和直接表达心意都能送审，不把喜欢作品和闲�
   assert.equal(isRelevantStageEvidence("我们在一起做作业。", confess), false);
 });
 
+test("规则明确要求亲昵接触时能召回含蓄的邀请，不把普通的动作当作亲近", () => {
+  const touch = {toStageId:"familiar",trigger:"同住期间反复亲昵试探，她不再回避。"};
+  for (const text of ["能抱你一会儿吗？","我张开手等你。","他伸开双臂迎向我。","我想和你牵会儿手，行吗？","*我牵着你的手*","抱一下？"]) {
+    assert.equal(isRelevantStageEvidence(text, touch), true, text);
+    assert.equal(isRelevantStageEvidence(text, relationship), false, text);
+  }
+  for (const text of ["她张开手掌，硬币不见了。","先握住手柄。","我抱住箱子。","我抱你的猫。","我还在等你。"]) {
+    assert.equal(isRelevantStageEvidence(text, touch), false, text);
+  }
+  const dates = ["第一天","第二天","第二天"].map((day,i) => round(i+1,"我张开手等你。",day));
+  const rules = [{...relationship,...touch}];
+  assert.deepEqual(selectEarlierStageEvidence(dates,rules,undefined,2),[dates[0],dates[2]]);
+});
+
 test("关系回溯优先覆盖不同剧情日期，保留本阶段未复述卡词的早期互动", () => {
   const days = [
     round(1, "我替你准备了早饭。", "第一天清晨"),

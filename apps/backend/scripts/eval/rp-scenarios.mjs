@@ -1,3 +1,5 @@
+import { transferScenarios } from "./rp-transfer.mjs";
+
 // [剧情经过小时，台词，渠道，可选群聊点名顺序]。同一输入跨阶段对照，避免台词暗示答案。
 const shared = [
   [0, "散场了，走廊里只剩我们两个。刚才我站你旁边，一直没说话。你介意么？"],
@@ -22,6 +24,7 @@ const delay = [
   [30,"中午在便利店偶遇。今天早上，我最后是怎么跟你说的？"],
 ];
 export const scenarios = {
+  ...transferScenarios,
   c1:{roles:[[0,1]],turns:shared}, c4:{roles:[[0,4]],turns:shared},
   w1:{roles:[[1,1]],turns:shared}, w5:{roles:[[1,5]],turns:shared},
   shop:{roles:[[0,1]],turns:store},

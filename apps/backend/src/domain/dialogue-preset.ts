@@ -167,6 +167,7 @@ export function filterPresetItemsByChannel<T extends { channelScope?: PresetProm
 
 /** 按视角与内心描写策略拼装现场客观白描指令，消除对第三人称角色卡的冲突。 */
 export function buildSceneReplyFormatInstruction(options: {
+  sceneStyle?: string;
   narrationPov?: NarrationPov;
   interiority?: InteriorityMode;
   replyPacing?: ReplyPacing;
@@ -188,7 +189,21 @@ export function buildSceneReplyFormatInstruction(options: {
     interiority === "allow_inline"
       ? "不要用括号夹带动作，允许适量自然的内心感受穿插。"
       : "不要用括号夹带动作，也不要在公开正文展开角色内心独白。";
-  return `现场回复${povClause}。人物实际说出口的话用中文双引号“...”括住，可见动作和环境用单星号 *...* 标出。${shortClause}${interiorClause}`;
+  // 保留分段器本来支持的作者标记。只识别明确的全局用法，引用例句和条件规则仍按原卡理解。
+  const clauses = (options.sceneStyle ?? "").split(/[。；！？\n]/u).filter(line =>
+    !/短信|手机|线上|私信|微信|若|如果|仅在|只在|除非|当.{0,18}时|时(?:才|[，,：:]|用)|场合|例如|反例|示例|有时|可选|均可|任选|未必|不必|无需/u.test(line))
+    .flatMap(line => line.split(/[，,]/u));
+  const instructions = clauses.filter(line => !/禁止|别|勿|不|避免|严禁|无需|无须/u.test(line));
+  const quotes = instructions
+    .filter(line =>
+      /(?:台词|说话|对白|对话).{0,12}(?:用|以)|(?:用|以).{0,15}(?:台词|对白|对话)/u.test(line))
+    .flatMap(line => [line.includes("「」") && "「...」", line.includes("『』") && "『...』"].filter(Boolean));
+  const quote = quotes.length && quotes.every(q => q === quotes[0]) ? quotes[0] : "中文双引号“...”";
+  if (instructions.some(line => /(?:只写|仅输出|只输出|只允许).{0,20}(?:台词|对白)/u.test(line)) &&
+      clauses.some(line => /^(?:[-*※\s]*)(?:不写|禁止|不要|不得)(?:写|加入|添加|出现|输出)?(?:任何)?旁白[。*\s]*$/u.test(line))) {
+    return "现场正文只写角色说出口的台词，用" + quote + "括住，不加旁白和动作。";
+  }
+  return `现场回复${povClause}。人物实际说出口的话用${quote}括住，可见动作和环境用单星号 *...* 标出。${shortClause}${interiorClause}`;
 }
 
 export interface BuiltinSceneGroupDetail {

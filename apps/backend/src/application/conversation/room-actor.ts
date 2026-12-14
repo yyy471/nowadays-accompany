@@ -28,6 +28,7 @@ import type { ModelMessage } from "../../domain/model.js";
 import type { InlinePerformanceDirective } from "../../domain/inline-performance-tags.js";
 import { AppearanceStore } from "../../storage/media/appearance-store.js";
 import { actorScene, castName, namedRoomScene, updateRoomLedger, publicRoomLedger, type RoomLedger } from "./room-ledger.js";
+import { playerLineForActor } from "./room-address.js";
 
 export const ROOM_STAGE_HISTORY_LIMIT = 80;
 
@@ -55,6 +56,7 @@ export interface RoomActorResult {
 }
 export interface RoomActorInput {
   pendingTask?: RoomTaskAnchor;
+  activePlayerTurnId?: string;
   playerReply?: boolean;
   roomId: string;
   name: string;
@@ -225,6 +227,11 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
     const actor = speakerName(turn, roleId) ?? seat.name;
     const others = turn.witnesses.filter(id => id !== roleId).flatMap(id => speakerName(turn, id) ?? []);
     const recentReplies = history.filter(t => t.speakerRoleId === roleId).slice(-4).map(t => roomRoleText(t.content, t));
+    // 只考虑自己在场、尚未回应的玩家发言。其他席位转述的要求不当成对自己说的话。
+    const exchange = input.activePlayerTurnId &&
+      history.slice().reverse().find(t => t.kind === "user" || t.speakerRoleId === roleId);
+    const roomPlayerLine = exchange && exchange.kind === "user" && exchange.turnId === input.activePlayerTurnId
+      ? playerLineForActor(exchange.content, exchange.before?.cast ?? [], roleId) : undefined;
     // 定向接续可能隔了数棒，召回与世界书同时使用原话和近况。
     const queryTurns = history.slice(-3).filter(t => t !== target);
     if (target) queryTurns.unshift(target);
@@ -253,6 +260,7 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
         recallWarning: recall.warning, skillBriefs: tools.skillBriefs, warnings: tools.warnings, tools: tools.tools,
         pendingMessages: [], taskBrief, continuation: input.pendingTask && taskBrief ? taskBrief : null,
         autonomy: null, segmentHalt: null, dialogueMode: "story", replyChannel: "scene", groupChat: true, recentReplies,
+        ...(roomPlayerLine ? { roomPlayerLine } : {}),
         sceneLedger: { enabled: preset.hasAnySceneFeatureForGuardrails, state: namedRoomScene(scene, cast) },
         dialoguePreset: preset, activeStageId: seat.stageId ?? null, outfitBrief: ctx.prompt.buildOutfitBrief(storage, roleId, roleState),
         inlinePerformance: { sprites, voiceEmotion: true },

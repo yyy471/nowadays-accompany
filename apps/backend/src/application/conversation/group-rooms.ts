@@ -708,6 +708,7 @@ export class GroupRooms {
       try {
         const history = room.actorHistory(seat.roleId, turn.seq, seat.summarizedThrough, ROOM_STAGE_HISTORY_LIMIT);
         const input = { roomId: id, name: room.info.name, turn, seat: { ...seat }, history, signal: controller.signal,
+          ...(state.activePlayerTurnId ? { activePlayerTurnId: state.activePlayerTurnId } : {}),
           ...(continuation ? { pendingTask: continuation } : {}),
           releaseSlot: () => {
             slot.suspended = true;

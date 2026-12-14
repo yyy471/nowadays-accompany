@@ -6,6 +6,13 @@ const silence = /^(?:请|麻烦)?(?:也|都|先|暂时|这次|这回){0,3}(?:(?:
 const first = /^(?:请)?先(?:来)?(?:说|回答|作答|答|讲|发言|开口|谈)/u;
 const following = /^(?:请)?(?:接着|随后|然后|再|最后|接下来)(?:来)?(?:说|回答|作答|答|讲|发言|开口|谈)/u;
 
+// 整段以引号写出的台词仍由玩家本人说。叙述中嵌入的引文不参与点名或临场提醒。
+function playerSpeech(text: string): string {
+  const original = normalize(text);
+  return /^[“「『"]([^”」』"]+)[”」』"]$/u.exec(original)?.[1] ??
+    original.replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/gu, " ");
+}
+
 /** 只接受可消歧的直接呼语。称呼相同、转述、多人提问和单纯提到某人交给导演。 */
 export function playerAddress(text: string, cast: readonly Member[]) {
   const aliases = new Map<string, string | null>();
@@ -25,10 +32,7 @@ export function playerAddress(text: string, cast: readonly Member[]) {
   const called = new Map<string, "first" | "following" | "unspecified">();
   const silent = new Set<string>();
   const names = [...aliases.keys()].sort((a, b) => b.length - a.length);
-  const original = normalize(text);
-  // 整段以引号写出的台词仍由玩家本人说。叙述中嵌入的引文不参与点名。
-  const quoted = /^[“「『"]([^”」』"]+)[”」』"]$/u.exec(original);
-  const message = quoted?.[1] ?? original.replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/gu, " ");
+  const message = playerSpeech(text);
   let ambiguous = false;
   for (const sentence of message.split(/[。!?;\n]+/u)) {
     // 逗号后可能接上一个人的问句，也可能另起一个呼语。分开核对，避免先读到的姓名吞掉后续要求。
@@ -78,4 +82,17 @@ export function playerAddress(text: string, cast: readonly Member[]) {
   // 只有明确指定先后顺序时才直接排队，多人提问通常仍需要导演判断谁先接话。
   const ordered = targets.length > 1 && targets.every((id, i) => called.get(id) === (i ? "following" : "first"));
   return { called: targets.length === 1 ? targets[0] : undefined, targets, ordered, silent };
+}
+
+/** 只为临场提醒选取明确对本人说的部分。历史正文、导演选人和角色可见范围不变。 */
+export function playerLineForActor(text: string, cast: readonly Member[], roleId: string): string {
+  const message = playerSpeech(text);
+  const { targets, silent } = playerAddress(message, cast);
+  if (silent.has(roleId) || (targets.length && !targets.includes(roleId))) return "";
+  if (!silent.size && targets.length <= 1) return message;
+  // 一句话同时要求甲安静、乙开口时，不能把甲的要求加到乙身上。
+  return message.split(/(?<=[。!?;\n])/u).filter(sentence => {
+    const part = playerAddress(sentence, cast);
+    return part.called === roleId && !part.silent.size;
+  }).join("\n");
 }

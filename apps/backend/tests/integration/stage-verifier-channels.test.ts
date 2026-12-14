@@ -253,6 +253,44 @@ test("1.B 无提名时按不同的照拂经历补判，闲聊期间不发请求"
   }
 });
 
+test("1.B 含蓄邀请只触发送审，明确拒绝不换卡，后来接受才切换", { timeout: 15_000 }, async () => {
+  const reviews: string[] = [];
+  let accept = false;
+  const fixture = createFixtureWithModel({
+    async *stream(request) {
+      if (request.system.includes("严格复核器（Verifier）")) {
+        const prompt = String(request.messages[0]?.content);
+        reviews.push(prompt);
+        const sequence = Number(prompt.match(/#(\d+) 用户："这次我张开双臂等你。"/u)?.[1]);
+        const decision = Number.isSafeInteger(sequence) && prompt.includes("好，来抱一下。")
+          ? {approved:true, ruleId:"rule-1", evidenceSequences:[sequence]} : {approved:false};
+        yield {type:"text_delta",text:JSON.stringify(decision)};
+      } else {
+        yield {type:"text_delta",text:accept ? "“好，来抱一下。”" : "“先别靠近。”"};
+      }
+      yield {type:"completed",stopReason:"stop"};
+    },
+  });
+  try {
+    configureStageCard(fixture, [{toStageId:"open",trigger:"角色同意接受亲昵接触。"}]);
+    const {app,roleId,windowId} = fixture;
+    const say = async (content: string) => {
+      app.conversation.submitMessage(roleId,windowId,{content,sourcePlatform:"nowadays",submissionId:randomUUID()});
+      await app.conversation.waitForQuiescent(roleId);
+      return app.conversation.getWindowSceneState(roleId,windowId).state.progression?.currentStageId;
+    };
+    assert.equal(await say("可以抱你一下吗？"),"closed");
+    assert.equal(reviews.length,1);
+    assert.equal(await say("我张开手掌，硬币不见了。"),"closed");
+    assert.equal(reviews.length,1);
+    accept=true;
+    assert.equal(await say("这次我张开双臂等你。"),"open");
+    assert.equal(reviews.length,2);
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("1.B 启动恢复已提交的现场候选且下次启动不会重复复核", { timeout: 15_000 }, async () => {
   const entered = deferred<void>();
   const reviews: string[] = [];

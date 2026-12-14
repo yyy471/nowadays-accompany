@@ -518,6 +518,10 @@ export function resolveStagePhoneVoiceHint(stage: Pick<StageCardItem, "style" | 
   const legacy: string[] = [];
   const spoken: string[] = [];
   const phone: string[] = [];
+  const register: string[] = [];
+  const staging = /动作|镜头|场景|旁白|走位|描写|演出|分镜|拆拍|节拍|话外音|台上|舞台|星号|表演时/u;
+  const spokenOnly = (value: string) => !staging.test(value.replace(
+    /(?:不写|不加|不用|不要|禁止|无需|省略)(?:任何)?(?:星号|动作|旁白)(?:[和及、](?:星号|动作|旁白))*/gu, ""));
   let narrativeIndent: number | null = null;
   let voiceGroup: { indent: number; hints: string[] } | null = null;
   // 原先也允许把称呼与口语边界写在关系门控下，仅取明确标为口吻的条目。
@@ -531,16 +535,30 @@ export function resolveStagePhoneVoiceHint(stage: Pick<StageCardItem, "style" | 
     if (voiceGroup && indent <= voiceGroup.indent) voiceGroup = null;
     const bullet = /^\s*[-*]\s+\*\*([^*]+)\*\*\s*(?:[：:]\s*(.*))?$/u.exec(line);
     if (!bullet) {
+      // 作者可以用编号和斜体小标题来区分主语体与按情境出现的次语体。
+      // 连同适用条件保留整行，避免把偶尔的调侃变成每句话的固定尾音。
+      const numbered = /^\s*\d+[.、)]\s*\*{1,2}([^*]+)\*{1,2}[：:]\s*(.+)$/u.exec(line);
+      if (voiceGroup && numbered) {
+        const [, label, value] = numbered;
+        if (spokenOnly(line) && !line.includes("格式") && (
+          voiceGroup.hints === phone || /日常|口语|称呼|语气|语感|白话|措辞|方言|雅致|调侃|语体/u.test(label!)
+        )) {
+          (voiceGroup.hints === phone ? phone : register).push(label + "：" + value);
+        }
+        continue;
+      }
       // 作者可能把日常口吻和特定现场的表演要求分项写在一个标题下。
       const sub = /^\s*[-*]\s+(.+)$/u.exec(line)?.[1]?.trim();
-      if (voiceGroup && sub && (voiceGroup.hints === phone || /^(?:日常|平时|平日|语言|句式|措辞|口语|称呼|语气|语感)/u.test(sub))) {
+      if (voiceGroup && sub && spokenOnly(sub) &&
+          (voiceGroup.hints === phone || /^(?:日常|平时|平日|语言|句式|措辞|口语|称呼|语气|语感)/u.test(sub))) {
         voiceGroup.hints.push(sub);
       }
       continue;
     }
     const label = bullet[1]!.trim();
-    const value = bullet[2]?.trim();
-    if (/(?:旁白|动作|演出|分镜|拆拍|节拍|描写|格式|示例|场景)/u.test(label)) {
+    const raw = bullet[2]?.trim();
+    const value = raw && spokenOnly(raw) ? raw : undefined;
+    if (staging.test(label) || /格式|示例/u.test(label)) {
       narrativeIndent = indent;
       continue;
     }
@@ -551,16 +569,18 @@ export function resolveStagePhoneVoiceHint(stage: Pick<StageCardItem, "style" | 
     }
     if (/(?:手机|短信|线上)(?:口吻|语气|语感|用语|称呼|语体)/u.test(label)) {
       voiceGroup = { indent, hints: phone };
-    } else if (/(?:口语|口吻|语感|语气|语体|白话|雅白|措辞|方言|称呼|称谓|说话风格|台词风格)/u.test(label)) {
+    } else if (/(?:口语|口吻|语感|语气|语体|白话|雅白|措辞|方言|称呼|称谓|说话风格|台词风格|语言风格)/u.test(label)) {
       voiceGroup = { indent, hints: spoken };
     } else continue;
     if (value) voiceGroup.hints.push(value);
   }
   // 旧版只抽取两个固定标题。仅在保存值逐字等于旧版推导值时补齐，保留手写的手机口吻。
   const legacyHint = legacy.join(" ");
-  if (configured && configured !== legacyHint) return configured;
-  const hint = [...new Set(phone.length ? phone : spoken)].join(" ");
+  const previous = [...new Set(spoken)].join(" ");
+  if (configured && configured !== legacyHint && !(register.length && configured === previous)) return configured;
+  const hint = [...new Set(phone.length ? phone : [...register, ...spoken])].join(" ");
   if (hint && hint.length <= 2_000) return hint;
+  if (register.length && previous.length && previous.length <= 2_000) return configured ?? previous;
   return configured || (legacyHint.length <= 2_000 ? legacyHint : "") || undefined;
 }
 

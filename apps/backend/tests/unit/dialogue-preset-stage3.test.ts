@@ -235,28 +235,30 @@ test("未知的既有事实与现场即兴分开，角色心理与动作节拍�
   assert.match(scene.sessionStable ?? "", /已有的位置、接触或姿态可自然持续.*切换差分/u);
   assert.match(scene.sessionStable ?? "", /日常问答和小决定可以只写台词.*作者明确要求/u);
   assert.match(scene.sessionStable ?? "", /需要表现语气变化时在对应台词前/u);
-  assert.match(scene.requiredFooter ?? "", /被问及已有的具体事实.*自然发问或核实/u);
+  const factGuard = /谁做的、谁亲眼见到、谁只提议过.*事实归属仍和原话一致.*没看到的结果、别人的私下交流，留着问本人/u;
+  assert.match(scene.requiredFooter ?? "", factGuard);
 
   const phone = build("phone");
   assert.match(phone.sessionStable ?? "", /反全知与信息差.*实际见闻/u);
+  assert.match(phone.requiredFooter ?? "", factGuard);
   assert.equal(phone.remindWhenWorldbookAbsent, true);
   assert.doesNotMatch(phone.sessionStable ?? "", /voice=|nd:sprite/u);
   preset.guardrailRules.antiOmniscience = false;
   for (const channel of ["scene", "phone"] as const) {
     const prompt = build(channel);
-    assert.doesNotMatch(JSON.stringify(prompt), /可核实|自然发问或核实|他人内心由本人表达/u);
+    assert.doesNotMatch(JSON.stringify(prompt), /可核实|自然发问或核实|他人内心由本人表达|谁亲眼见到|事实归属|留着问本人/u);
     assert.equal(prompt.remindWhenWorldbookAbsent, undefined);
     assert.match(prompt.sessionStable ?? "", /日常问答和小决定可以只写台词/u);
   }
   preset.guardrailRules.antiOmniscience = true;
   preset.guardrailRules.antiRepetition = false;
   assert.doesNotMatch(build("scene").sessionStable ?? "", /反复描写|日常问答和小决定/u);
-  assert.match(build("scene").requiredFooter ?? "", /被问及已有的具体事实/u);
+  assert.match(build("scene").requiredFooter ?? "", factGuard);
 
   preset.guardrailRules.antiRepetition = true;
   preset.guardrailsEnabled = false;
   preset.builtinGroups.present_and_spatial.enabled = true;
   for (const channel of ["scene", "phone"] as const) {
-    assert.doesNotMatch(JSON.stringify(build(channel)), /场景一致性约束|反全知|鲜活表达|可核实|自然发问或核实|日常问答和小决定/u);
+    assert.doesNotMatch(JSON.stringify(build(channel)), /场景一致性约束|反全知|鲜活表达|可核实|自然发问或核实|谁亲眼见到|事实归属|留着问本人|日常问答和小决定/u);
   }
 });

@@ -103,7 +103,7 @@ test("明确跳时才结束持续动作，保留人物、持有物与上次见�
   assert.equal(before.present[0]?.action, "牵着手");
 });
 
-function build(channel: "phone"|"scene", groupChat=false, locked=false, large=false, story=false) {
+function build(channel: "phone"|"scene", groupChat=false, locked=false, large=false, story=false, previousUserAt="2026-12-12T01:05:00Z", pending="") {
   const preset = createDefaultRoleDialoguePresetConfig();
   preset.builtinGroups.present_and_spatial.enabled = true;
   preset.builtinGroups.relationship_and_tone.enabled = true;
@@ -119,13 +119,21 @@ function build(channel: "phone"|"scene", groupChat=false, locked=false, large=fa
   ]};
   return createPromptBuilder({now:()=>now}).buildSystemPrompt({
     roleContext:{builtinKey:null,isBuiltin:false,displayName:"阿琴",bioText:"",definitionText:"",definitionPayload:{stageCardSet:card},state:{},stateVersion:1},
-    recallBriefs:[],recallWarning:null,skillBriefs:[],warnings:[],tools:[],pendingMessages:[],taskBrief:null,continuation:null,autonomy:null,
+    recallBriefs:[],recallWarning:null,skillBriefs:[],warnings:[],tools:[],pendingMessages:pending?[message(2,pending)]:[],taskBrief:null,continuation:null,autonomy:null,
     outfitBrief:null,segmentHalt:null,groupChat,replyChannel:channel,dialoguePreset:resolveEffectiveRolePreset(preset),
-    previousUserAt:"2026-12-12T01:05:00Z",
+    previousUserAt,
     sceneLedger:{enabled:true,state:{...scene,progression:{currentStageId:"a",stageLocked:locked},
       ...(story ? {timeAndScene:{...scene.timeAndScene,clockMode:"story",storyTime:"前一日傍晚"}} : {})}},
   });
 }
+
+test("同日短信提供发送间隔线索，剧情时钟和跨日不会硬贴今天",()=>{
+  const before = new Date(now.getTime()-20*60_000).toISOString();
+  assert.match(build("phone",false,false,false,false,before).turnRequired!,/上一条用户发言也在今天/u);
+  assert.doesNotMatch(build("phone",false,false,false,true,before).turnRequired!,/上一条用户发言也在今天/u);
+  assert.doesNotMatch(build("phone",false,false,false,false,before,"第二天，我在楼下了。").turnRequired!,/上一条用户发言也在今天/u);
+  assert.doesNotMatch(build("phone").turnRequired!,/上一条用户发言也在今天/u);
+});
 
 test("手机读本人关系余波，现场、服饰和他人潜台词留在原处，尊重关闭分组",()=>{
   const text=JSON.stringify(build("phone"));

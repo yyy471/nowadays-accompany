@@ -8,7 +8,7 @@ import path from "node:path";
 import { createBackendApp, listen } from "../../src/bootstrap/app.js";
 import { parseBackendConfig } from "../../src/bootstrap/config.js";
 import { nextLocalSpeaker } from "../../src/application/conversation/room-handlers.js";
-import { playerAddress } from "../../src/application/conversation/room-address.js";
+import { playerAddress, playerLineForActor } from "../../src/application/conversation/room-address.js";
 import { enrichRoomActor, type RoomActorInput } from "../../src/application/conversation/room-actor.js";
 import type { RoomTurn } from "../../src/domain/room-turn.js";
 import { replaceWorldbooks } from "../../src/storage/role/worldbook-store.js";
@@ -140,6 +140,38 @@ test("玩家指名时无需导演且同伴不抢答，记录发言者和受话�
     const speakers = f.app.roleAccess.withStore(f.roleId, s => s.business.db
       .prepare("SELECT speakerName FROM group_turn_mirrors WHERE roomId=? ORDER BY seq").pluck().all(id));
     assert.deepEqual(speakers, ["玩家 对 晓枫", "晓枫 对 玩家", "玩家 对 阿澄"]);
+  } finally { await f.close(); }
+});
+
+test("同轮不同指令不把安静要求套给讲故事的人，转述也不触发提醒", () => {
+  const cast = [{ roleId: "a", name: "晓枫" }, { roleId: "b", name: "乐乐" }];
+  const line = (text: string) => playerLineForActor(text, cast, "b");
+  assert.equal(line("晓枫，先别说话。乐乐，你讲三段故事。"), "乐乐,你讲三段故事。");
+  assert.equal(line("晓枫，昨天到底是谁拿的？乐乐，哪封信是你写的？"), "乐乐,哪封信是你写的?");
+  assert.doesNotMatch(line("晓枫，别碰我，我想静一静。乐乐，你先说。"), /别碰我|静一静/u);
+  assert.doesNotMatch(line("他跟我说“别碰我”，你听到了吗？"), /别碰我/u);
+  assert.match(line("“乐乐，别碰我。”"), /别碰我/u);
+});
+
+test("本轮点名叫停只提醒实际受话人，临场指令不会变成下一棒的要求", async () => {
+  const contexts: string[] = [];
+  const f = createRoomFixture({ async *stream(req) {
+    contexts.push(req.turnContext ?? "");
+    yield { type: "text_delta", text: "“好。”" };
+    yield { type: "completed", stopReason: "stop" };
+  } });
+  try {
+    const rooms = f.app.services.rooms;
+    const id = rooms.create("茶室", [f.roleId, f.secondId]).roomId;
+    rooms.submit(id, randomUUID(), "晓枫，别碰我，我想静一静。");
+    await until(() => rooms.view(id).turns[1]?.status === "completed");
+    const actor = rooms.view(id).turns[1]!;
+    assert.equal(actor.speakerRoleId, f.secondId);
+    assert.match(contexts[0]!, /刚拒绝或叫停.*想安静/u);
+    rooms.nominate(id,randomUUID(),f.roleId,actor.turnId,actor.revision);
+    end(rooms, id);
+    await until(() => rooms.view(id).turns[2]?.status === "completed");
+    assert.doesNotMatch(contexts[1]!, /刚拒绝或叫停|想安静/u);
   } finally { await f.close(); }
 });
 

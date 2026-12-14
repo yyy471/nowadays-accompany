@@ -30,6 +30,8 @@ const ordinaryActions = new Set(["开始", "离开", "回来", "觉得", "知道
 
 // 关系变化常写成记住偏好、分担、回应等实际行动，未必出现规则中的抽象词。
 const rapport = /默契|熟稔|生疏|亲近|亲密|依恋|信赖|信任|交心|敞开心扉|相互依靠|\b(?:rapport|trust|bond|closeness)\b/iu;
+const affectionateContact = /亲昵|亲密(?:接触|举动|试探)|牵手|拥抱|相拥|依偎|相互搀扶/u;
+const contactCue = /抱(?:住|紧|着)?(?:你|我)(?!的)|(?:抱(?:抱|一会儿?|一下)|(?:牵|拉|握)(?:着|起|住|一?会儿?|了)?(?:你|我)?的?手)(?=[吧吗了呀啊]|[^\p{L}\p{N}]|$)|十指相扣|(?:张开|伸开|敞开)(?:了|着)?(?:双臂|怀抱|双手|手臂|手)(?:等|迎|朝|向|示意)|靠在(?:你|我)的?(?:肩|怀)/u;
 const consideration = /照拂|照顾|关照|体贴|关心|体谅|照料|陪伴|替(?!我).{1,10}(?:挡|留|端|拿|准备|备好|撑伞|盖上)|留.{0,8}(?:灯|位子|座位|热茶|热饭|食物)|(?:披|裹|递|端|盖).{0,8}(?:外套|大衣|被子|毛毯|暖手|热水|热茶)|(?:外套|大衣|被子|毛毯).{0,8}(?:披|裹|盖)|怕.{1,8}(?:冷|饿|累)|(?:送|带).{0,8}(?:药|饭)|\b(?:look(?:ed)? after|care(?:d)? for|comfort(?:ed)?)\b/iu;
 const mutualCare = /记(?:得|着)你.{0,8}(?:爱|喜欢|习惯|怕|讨厌|不吃|不喝)|照旧|老规矩|还是你最?(?:爱|喜欢|习惯)|换我来|你来定.{0,6}我听你的|不用?(?:着?急|催你).{0,8}(?:慢慢|等你)|(?:不想|没|别|不去)打扰你|(?:不用|什么都没)说.{0,8}(?:就懂|就知道)|\b(?:your usual|i remember you|my turn to|as we always do)\b/iu;
 
@@ -87,6 +89,8 @@ function evidenceScore(value: string, condition: string, evidence = stageEvidenc
     if (group.test(trigger) && group.test(text)) score += 3;
   }
   if (mentionsConfession(trigger) && mentionsConfession(text)) score += 3;
+  // 只对明确涉及亲昵接触的条件召回邀请或回应。邀请、拒绝、实际接触仍由复核器区分。
+  if (affectionateContact.test(trigger) && contactCue.test(text)) score += 3;
   if (rapport.test(trigger) && (consideration.test(text) || mutualCare.test(text))) {
     score += 3;
   } else if (consideration.test(trigger) && mutualCare.test(text)) {
@@ -100,7 +104,7 @@ export function isRelevantStageEvidence(value: string, rule: StageTransitionRule
 }
 
 export function isCumulativeRelationship(trigger: string): boolean {
-  return (rapport.test(trigger) || consideration.test(trigger)) &&
+  return (rapport.test(trigger) || consideration.test(trigger) || affectionateContact.test(trigger)) &&
     /持续|相处|逐渐|日常|多次|多日|长期|反复|日久|积累|渐渐|一段时间|\b(?:gradually|repeatedly|over time)\b/iu.test(trigger);
 }
 

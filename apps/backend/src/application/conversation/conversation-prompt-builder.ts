@@ -53,7 +53,7 @@ import type { AgentSystemPrompt } from "./agent-context.js";
 import type { MemoryQueryService } from "../memory/memory-query-service.js";
 import { buildReflectionContextBlock } from "./autonomy-reflection.js";
 import { isUserSelfCorrection } from "./conversation-history.js";
-import { recentExpressionHint, phoneRelationshipHint, recallContextQuery, voiceDirection } from "./dialogue-continuity.js";
+import { interactionHint, recentExpressionHint, phoneRelationshipHint, recallContextQuery, startsLaterScene, voiceDirection } from "./dialogue-continuity.js";
 import { voiceEmotionEngineHint } from "./segment-annotation-service.js";
 import {
   formatWindowRollingSummary,
@@ -335,6 +335,8 @@ export class ConversationPromptBuilder {
     replyChannel?: "scene" | "phone";
     /** 群聊的阶段复核和私有字段由席位管理，演员不能替直接窗口提名。 */
     groupChat?: boolean;
+    /** 仅用于识别当下的交互线索，不构造直聊的待答消息。 */
+    roomPlayerLine?: string;
     /** 只含同一演员、同一渠道最近提交的正文。 */
     recentReplies?: readonly string[];
     /** 近期用户明确更改过安排或提出过限制，避免把指代含混的追问当作撤销。 */
@@ -602,7 +604,7 @@ export class ConversationPromptBuilder {
       const hasAuthorStyle = Boolean(activeStage?.style?.trim() || activeStage?.examples.length || hasLegacyStyle);
       sessionLines.push(buildReplyPacingInstruction(mode, resolvedPreset?.replyPacing ?? "auto", hasAuthorStyle));
       if (activeStage && hasAuthorStyle) {
-        sessionLines.push("从示例体会措辞、留白、动作与台词的衔接。保留作者明定的节拍和称谓，让篇幅随这件事的分量变化。小事说到点就停，动作落在当下这件事上，无需凑齐样例的段数与外貌细节。");
+        sessionLines.push("从示例体会措辞、留白和节拍，保留作者明定的格式和称谓。先看此刻符合哪个条件，只演相应的一面。惯常反应和开场步骤随情境选用，已经演过就从结果接下去。小事说到点就停。");
       }
       const presetPov = resolvedPreset?.narrationPov ?? "auto";
       const effectivePov =
@@ -611,6 +613,7 @@ export class ConversationPromptBuilder {
           : presetPov;
       sessionLines.push(
         buildSceneReplyFormatInstruction({
+          ...(activeStage?.style ? { sceneStyle: activeStage.style } : {}),
           ...(resolvedPreset === null
             ? { narrationPov: effectivePov }
             : {
@@ -758,6 +761,8 @@ export class ConversationPromptBuilder {
         const previous = localDateTimeLabelFromIso(input.previousUserAt, this.ctx.timeZone);
         if (previous.localDate !== localClock.localDate) {
           turnRequiredLines.push(`用户上一次发言的实际发送时间为 ${previous.label}。区分发送时间与讲述的事发时间，按已知间隔接续。`);
+        } else if (phoneReply && !startsLaterScene(input.pendingMessages) && input.sceneLedger?.state.timeAndScene.clockMode !== "story") {
+          turnRequiredLines.push(`上一条用户发言也在今天（${previous.localTime}）。按原话区分回忆和刚才的事，转为短信不会自行跨天。`);
         }
       }
     }
@@ -963,7 +968,7 @@ export class ConversationPromptBuilder {
     let requiredFooter: string | undefined;
     const antiOmniscience = guardrailsEnabled && (resolvedPreset?.guardrailRules.antiOmniscience ?? true);
     const knownFactsReminder = antiOmniscience
-      ? "可即兴写正在发生的事。被问及已有的具体事实，按见闻回答，不清楚就自然发问或核实。新提议直接说，别无据加上“上次那家”或“像往常一样”。"
+      ? "可以即兴写现在。按说话人的视角分清谁做的、谁亲眼见到、谁只提议过。你可以偏心或让步，事实归属仍和原话一致。没看到的结果、别人的私下交流，留着问本人。"
       : "";
     if (input.autonomy === null && input.segmentHalt === null) {
       if (phoneReply) {
@@ -996,18 +1001,24 @@ export class ConversationPromptBuilder {
         requiredFooter += "已切到另一日的场景。沿用关系与约定，人物此刻的站位和接触从新场景建立，别让牵手、拥抱或递物从上一次见面一直持续到现在。";
       }
       if (roleplay && directCharacterReply && input.recentBoundary) {
-        requiredFooter += "涉及先前的安排，按当事人最后一次明确说定的内容来。含糊的追问没有撤销先前的拒绝或取消，意思不明时先接话确认，别擅自写成已出发、见面或履约。";
+        requiredFooter += "先前的约定或拒绝，以当事人最后明确的意思和适用时段为准。沉默或含糊追问不算改口，新请求只改变它涉及的事。";
       }
       if (roleplay && guardrailsEnabled && (resolvedPreset?.guardrailRules.emotionalDrive ?? true)) {
-        requiredFooter += "让相关经历影响此刻的选择和分寸。信任受损或逐渐熟悉时，落实到你这次愿意做什么，无需解释性格或复盘往事。";
+        requiredFooter += "先接住这件具体的事。让自己的打算和已有经历影响取舍，关系亲近也可以有主见。对方让你选时，给出倾向或行动。亲疏可以体现在此刻愿意说到哪儿、肯把什么交给对方。";
       }
       if (roleplay && antiOmniscience && sceneReply) {
         requiredFooter += (resolvedPreset?.interiority === "allow_inline" ? "内心描写只限自己。" : "旁白只写镜头能拍到的事。") +
-          "猜到什么用自己的言行表现。只写自己这一侧的动作，把对方是否接过、握住或回应留给对方。外貌特写要与此刻互动有关。";
+          "对方是否接过、默许、动身，都等对方自己写。只写此刻有变化的细节。卡里的性格标签、风格类比只用来揣摩语气，别把“某某式”“透着某种性格”等评语写进旁白。";
       }
       if (roleplay && activeStage) {
         requiredFooter += voiceDirection(phoneReply ? compiledStage?.phoneVoiceHint ?? "" : activeStage.style ?? "",
           phoneReply, (resolvedPreset?.replyPacing ?? "auto") === "auto");
+      }
+      if (roleplay && (directCharacterReply || groupChat)) {
+        const pacing = resolvedPreset?.replyPacing ?? "auto";
+        const hint = interactionHint(groupChat ? [input.roomPlayerLine ?? ""] : userMessages,
+          pacing === "auto" || pacing === "concise", antiOmniscience);
+        if (hint) requiredFooter += "\n" + hint;
       }
       const reminder = filterPresetItemsByChannel(resolvedPreset?.recencyItems ?? [], channelScope)
         .map((item) => renderDialoguePresetText(item.text, input.roleContext.displayName, { ...macroContext, localTime: localClock.localTime }).trim())

@@ -11,13 +11,16 @@ import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { scenarios } from "./rp-scenarios.mjs";
+import { trialCards } from "./rp-transfer.mjs";
 
 const [batch, ...cases] = process.argv.slice(2);
 const { RP_VERTEX_KEY: key, RP_CARD_ROOT: cards } = process.env;
-if (!key || !cards || !/^[\w-]+$/.test(batch ?? "") || !cases.length || cases.some(x => !Object.hasOwn(scenarios,x))) {
+if (!key || !/^[\w-]+$/.test(batch ?? "") || !cases.length || new Set(cases).size !== cases.length ||
+    cases.some(x => !Object.hasOwn(scenarios,x) || (!cards && scenarios[x].roles.some(([i])=>i<3)))) {
   throw new Error("需要 RP_VERTEX_KEY、RP_CARD_ROOT、批次名和案例名。可选案例 " + Object.keys(scenarios).join(", "));
 }
 const report = path.resolve(process.env.RP_REPORT_ROOT ?? "test-results/rp-vertex", batch);
+if (cases.some(id=>fs.existsSync(path.join(report,id+".json")))) throw new Error("REPORT_EXISTS");
 fs.mkdirSync(report, { recursive: true });
 const load = file => import(pathToFileURL(path.resolve(process.env.RP_SRC ?? "src", file)).href);
 const { createBackendApp } = await load("bootstrap/app.ts");
@@ -26,8 +29,10 @@ const { parseRoleCardFiles } = await load("application/role/role-card-importer.t
 const { HttpModelAdapter } = await load("model/protocols.ts");
 const config = { protocol:"google-gemini", baseUrl:"https://aiplatform.googleapis.com/v1/publishers/google" };
 const modelName = "gemini-3.8-flash";
-const port = new HttpModelAdapter(config, key);
-const names = ["千叶诗织","温言"];
+// 可单独延长手工联调的传输等待时间。业务侧中断和复核器超时仍优先。
+const slow = process.env.RP_SLOW === "1";
+const port = new HttpModelAdapter(config, key, slow ? { streamHeaderTimeoutMs:180000, streamIdleTimeoutMs:180000 } : {});
+const names = ["千叶诗织","温言","温晴",...trialCards.map(s=>s.name)];
 const world = [{id:"store", name:"沈汀街", enabled:true, entries:[
   {id:"rules",title:"旧书寄存",keywords:["沈汀旧书店","寄存牌","寄存的书"],enabled:true,visibility:"known",
     content:"沈汀旧书店周三闭店。取回寄存的书只认蓝铜牌，遗失可在营业日请店主核对手写签名。"},
@@ -36,6 +41,7 @@ const world = [{id:"store", name:"沈汀街", enabled:true, entries:[
 ]}];
 
 async function cardOf(index) {
+  if (index>=3) return { summaryText:names[index], stageCardSet:trialCards[index-3] };
   const dir = path.join(cards,names[index]);
   const files = Array.from({length:index ? 5 : 4}, (_,i)=>i===3 && !index ? "stage4_fix.md" : "stage"+(i+1)+".md");
   const result = await parseRoleCardFiles(files.map(fileName=>({fileName,data:fs.readFileSync(path.join(dir,fileName))})));
@@ -44,12 +50,14 @@ async function cardOf(index) {
 }
 
 async function play(id) {
-  const { roles, turns, group, windowCycle } = scenarios[id];
+  const { roles, turns, group, windowCycle, roomName = "旧书店的邻桌", startHour = 8 } = scenarios[id];
   const root = fs.mkdtempSync(path.join(os.tmpdir(),"nowadays-rp-"));
   const file = path.join(report,id+".json");
-  let now = Date.parse("2026-12-14T08:00:00+08:00");
+  let now = Date.parse("2026-12-14T00:00:00+08:00") + startHour * 3600000;
   const origin = now;
   const run = { id, batch, modelName, roles, startedAt:new Date().toISOString(), skippedActivities:0, turns:[], calls:[] };
+  run.startHour=startHour;
+  if(slow)run.transportWaitMs=180000;
   if(process.env.RP_LOW==="1")run.sampling={reasoningEffort:"low"};
   if(windowCycle)run.windowCycle=windowCycle;
   const save = () => fs.writeFileSync(file,JSON.stringify(run,null,2));
@@ -103,7 +111,8 @@ async function play(id) {
       c.setWindowStage(roleId,w,{stageId:"stage_"+stage,stageLocked:locked});
       seats.push({roleId,w,name:names[index]});
     }
-    const room=group ? rooms.create("旧书店的邻桌",seats.map(s=>s.roleId)).roomId : null;
+    const room=group ? rooms.create(roomName,seats.map(s=>s.roleId)).roomId : null;
+    if (group) run.roomName=roomName;
     for(const [hours,content,channel="scene",order=[0,1]] of turns){
       now=origin+hours*3600000;
       const step={ hours,content,channel:group?"room":channel,replies:[] };
@@ -114,7 +123,7 @@ async function play(id) {
         step.before=state().progression?.currentStageId;
         const prior=new Set(messages.list(roleId,w,null,60).items.map(m=>m.messageId));
         c.submitMessage(roleId,w,{content,channel,submissionId:randomUUID(),sourcePlatform:"nowadays"});
-        await c.waitForQuiescent(roleId,240000);
+        await c.waitForQuiescent(roleId,slow?480000:240000);
         if(windowCycle)await c.waitForWindowCompactions(roleId);
         const latest=messages.list(roleId,w,null,60).items.filter(m=>!prior.has(m.messageId)&&m.sender==="assistant");
         for(const m of latest)step.replies.push({name,text:m.content,status:m.status});
@@ -129,7 +138,9 @@ async function play(id) {
         let last=rooms.submit(room,randomUUID(),content).turns.findLast(t=>t.kind==="user");
         for(const seat of order){
           const prev=last;
-          if(seat!==null)rooms.nominate(room,randomUUID(),seats[seat].roleId,prev.turnId,prev.revision);
+          // 点名路由可能在 submit 返回前已开始生成。此时等待这一棒，不能再用旧锚点点名。
+          if(seat!==null && rooms.view(room).turns.at(-1)?.turnId===prev.turnId)
+            rooms.nominate(room,randomUUID(),seats[seat].roleId,prev.turnId,prev.revision);
           if(prev.kind!=="user")rooms.presented(room,prev.turnId,prev.revision,prev.segments.at(-1).segmentId);
           const start=Date.now();
           for(;;){
@@ -138,12 +149,17 @@ async function play(id) {
             last=view.turns.at(-1);
             if(last.turnId!==prev.turnId&&last.status!=="generating")break;
             if(seat===null && view.waitReason==="PLAYER") break;
-            if(Date.now()-start>150000)throw new Error("ROOM_TIMEOUT");
+            if(Date.now()-start>(slow?300000:150000))throw new Error("ROOM_TIMEOUT");
           }
-          if(last.turnId===prev.turnId)break;
+          if(last.turnId===prev.turnId){
+            step.returnedToPlayer=true;
+            break;
+          }
           step.replies.push({name:seats.find(s=>s.roleId===last.speakerRoleId)?.name,text:last.content,status:last.status});
+          if(seat!==null && last.speakerRoleId!==seats[seat].roleId)throw new Error("UNEXPECTED_SPEAKER");
           if(last.status!=="completed")throw new Error("ROOM_FAILED");
         }
+        if(!step.replies.length && id==="qOpen" && run.turns.length<=2)throw new Error("NO_REPLY");
       }
       save();
       console.log(batch,id,run.turns.length,step.before??"-",step.after??"-",step.replies.map(r=>r.text?.length),run.calls.length);
