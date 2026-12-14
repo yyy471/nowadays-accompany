@@ -1,6 +1,6 @@
-import Database from "better-sqlite3";
+import type Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from 'node:timers/promises';
 import { EventEmitter } from "node:events";
@@ -8,56 +8,25 @@ import { AppError } from "../../domain/errors.js";
 import { storeRoomScene, type RoomSceneGenerator } from "../media/room-scenes.js";
 import type { SceneImageLayerMode } from "../../domain/scene-image.js";
 import { resolveSpritePerformance } from "../../domain/appearance.js";
-import { legacySpeakerCorrections, segmentMessage } from "../../domain/message-segments.js";
+import { segmentMessage } from "../../domain/message-segments.js";
 import { segmentDirectives } from "../../domain/segment-performance.js";
 import type { RoomActorInput, RoomActorResult } from "./room-actor.js";
 import type { RoomTaskAnchor } from "./task-lifecycle.js";
-import type { RoomLedger } from "./room-ledger.js";
-import type { RoomBackground, RoomSceneState, RoomSeat, RoomTurn } from "./room-turn.js";
+import type { RoomSceneState, RoomSeat, RoomTurn } from "./room-turn.js";
 
 export type { RoomSceneState, RoomSeat, RoomTurn } from "./room-turn.js";
 
-interface State {
-  ledger?: RoomLedger;
-  background?: RoomBackground | null;
-  seats: RoomSeat[];
-  used: number;
-  pending: string | null;
-  // 与点名分开，忙碌等待不改变导演意图、回复目标和自动轮次计数。
-  planned?: { key: string; direction: Direction };
-  presented: string | null;
-  redo?: string | null;
-  ready: boolean;
-  version: number;
-  waitReason: string | null;
-}
-export interface DirectorBinding {
-  resourceId: string;
-  modelName: string;
-}
-export interface RoomIndex {
-  directorResourceId: string | null;
-  directorModelName: string | null;
-  roomId: string;
-  name: string;
-  createdAt: string;
-}
-export type Direction = {
-  roleId: string;
-  beatIntent?: string;
-  addressedTo?: string[];
-  replyToTurnId?: string;
-} | {
-  cue: string;
-} | {
-  yield: true;
-};
+import type { RoomState as State, Direction, DirectorBinding, RoomIndex } from "../../domain/room-turn.js";
+export type { Direction, DirectorBinding, RoomIndex } from "../../domain/room-turn.js";
+import { RoomDirectory, RoomStore } from "../../storage/conversation/room-store.js";
+
 interface RoomDeps {
   index: Database.Database;
   root: string;
   scenes: RoomSceneGenerator;
   seat(id: string): RoomSeat;
   available(id: string): boolean;
+  observeActivity?(listener: (roleId: string) => void): () => void;
   exists(id: string): boolean;
   busy(id: string): boolean;
   idle(id: string): void;
@@ -74,59 +43,6 @@ const conflict = (message: string) => new AppError(409, "ROOM_STATE_CHANGED", me
 const anchor = (turn: RoomTurn) => turn.turnId + "/" + turn.revision;
 function sceneBefore(state:State,present:string[]):RoomSceneState {
   return {background:state.background??null,present,cast:state.seats.filter(s=>present.includes(s.roleId)).map(({roleId,name})=>({roleId,name})),...(state.ledger?{ledger:state.ledger}:{})};
-}
-const schema = `CREATE TABLE IF NOT EXISTS room_scheduler_state(id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS group_turns(seq INTEGER PRIMARY KEY AUTOINCREMENT, turnId TEXT UNIQUE NOT NULL, data TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS room_scene_images(assetId TEXT PRIMARY KEY,turnId TEXT NOT NULL,revision INTEGER NOT NULL,layer TEXT NOT NULL,data BLOB NOT NULL,mediaType TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS room_receipts(key TEXT PRIMARY KEY, operation TEXT NOT NULL);`;
-class RoomStore {
-  readonly db: Database.Database;
-  constructor(path: string, readonly info: RoomIndex) {
-    this.db = new Database(path);
-    this.db.pragma("journal_mode=WAL");
-    this.db.exec(schema);
-    if (this.db.pragma("user_version", { simple: true }) === 0) {
-      this.db.transaction(() => {
-        for (const turn of this.turns()) {
-          if (turn.kind !== "role" || !/[“「『]/u.test(turn.content)) continue;
-          const changes = legacySpeakerCorrections(turn.content, "story", turn.name, turn.segments);
-          for (const {index, ...correction} of changes) {
-            const segment = turn.segments[index]!;
-            Object.assign(segment, correction);
-            delete segment.voice;
-          }
-          if (changes.length) this.update(turn);
-        }
-        this.db.pragma("user_version = 1");
-      })();
-    }
-  }
-  read(): State {
-    return JSON.parse((this.db.prepare("SELECT data FROM room_scheduler_state WHERE id=1").get() as {
-      data: string;
-    }).data);
-  }
-  save(state: State) {
-    this.db.prepare("INSERT OR REPLACE INTO room_scheduler_state VALUES(1,?)").run(JSON.stringify(state));
-  }
-  turns(): RoomTurn[] {
-    return (this.db.prepare("SELECT data FROM group_turns ORDER BY seq").all() as {
-      data: string;
-    }[]).map(row => JSON.parse(row.data));
-  }
-  latest(): RoomTurn | undefined {
-    const row = this.db.prepare("SELECT data FROM group_turns ORDER BY seq DESC LIMIT 1").get() as {
-      data: string;
-    } | undefined;
-    return row && JSON.parse(row.data);
-  }
-  update(turn: RoomTurn) {
-    this.db.prepare("UPDATE group_turns SET data=? WHERE turnId=?").run(JSON.stringify(turn), turn.turnId);
-  }
-  insert(turn: RoomTurn) {
-    turn.seq = Number(this.db.prepare("INSERT INTO group_turns(turnId,data) VALUES(?, '')").run(turn.turnId).lastInsertRowid);
-    this.update(turn);
-  }
 }
 export class GroupRooms {
   private readonly stores = new Map<string, RoomStore>();
@@ -192,13 +108,7 @@ export class GroupRooms {
   }
   sceneAsset(id: string, assetId: string) {
     // 保留历史图片，但只有未撤回且仍指向这一版本的发言可以读出。
-    const asset = this.get(id).db.prepare(`SELECT i.data,i.mediaType FROM room_scene_images i
-      JOIN group_turns t ON t.turnId=i.turnId
-      WHERE i.assetId=? AND i.revision=json_extract(t.data,'$.revision')
-        AND coalesce(json_extract(t.data,'$.deleted'),0)=0 AND json_extract(t.data,'$.scene.assetId')=i.assetId`).get(assetId) as {
-      data: Buffer;
-      mediaType: string;
-    } | undefined;
+    const asset = this.get(id).sceneAsset(assetId);
     if (!asset)
       throw new AppError(404, "ROOM_ASSET_NOT_FOUND", "房间图片不存在");
     return asset;
@@ -206,56 +116,101 @@ export class GroupRooms {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly typing = new Map<string, Map<string, number>>();
   private closed = false;
-  constructor(private readonly deps: RoomDeps) { }
-  list(): RoomIndex[] {
-    return this.deps.index.prepare("SELECT * FROM group_rooms ORDER BY createdAt DESC").all() as RoomIndex[];
+  private readonly directory: RoomDirectory;
+  constructor(private readonly deps: RoomDeps) { this.directory = new RoomDirectory(deps.index); }
+  private readonly unavailable = new Map<string, AppError>();
+  list() {
+    return this.directory.list().map(item => {
+      const failure = this.unavailable.get(item.roomId);
+      return failure ? { ...item, unavailable: failure.code } : item;
+    });
   }
   create(name: string, ids: string[], director: DirectorBinding | null = null) {
     if (director)
       this.deps.validateDirector(director);
     const seats = [...new Set(ids)].map(id => this.deps.seat(id));
-    const info = { roomId: randomUUID(), name, directorResourceId: director?.resourceId ?? null, directorModelName: director?.modelName ?? null, createdAt: new Date().toISOString() };
-    const room = this.open(info);
-    room.save({ seats, used: 0, pending: null, presented: null, ready: false, version: 0, waitReason: null });
-    this.deps.index.prepare("INSERT INTO group_rooms VALUES(@roomId,@name,@createdAt,@directorResourceId,@directorModelName)").run(info);
+    const info = { metadataRevision: 0, roomId: randomUUID(), name, directorResourceId: director?.resourceId ?? null, directorModelName: director?.modelName ?? null, createdAt: new Date().toISOString() };
+    this.open(info, { seats, used: 0, pending: null, presented: null, ready: false, version: 0, waitReason: null });
+    this.directory.add(info);
     return this.view(info.roomId);
   }
   rename(id: string, name: string) {
     const room = this.get(id);
     // 名称只属于应用库索引。推进发言版本会使在途导演结果失效。
-    this.deps.index.prepare("UPDATE group_rooms SET name=? WHERE roomId=?").run(name, id);
-    room.info.name = name;
+    const result = this.directory.rename(id, name);
+    Object.assign(room.info, result);
     this.publish(id);
-    return this.view(id);
+    return result;
   }
-  private open(info: RoomIndex) {
+  setDirector(id: string, binding: DirectorBinding | null, revision: number) {
+    this.directory.get(id);
+    if (binding) this.deps.validateDirector(binding);
+    const info = this.directory.setDirector(id, binding?.resourceId ?? null, binding?.modelName ?? null, revision);
+    if (!info) throw conflict("房间设置已更新，请刷新后重试");
+    const room = this.stores.get(id);
+    if (room) {
+      Object.assign(room.info, info);
+      this.publish(id);
+    }
+    return info;
+  }
+  private open(info: RoomIndex, initial?: State) {
     const dir = join(this.deps.root, "rooms", info.roomId);
-    mkdirSync(dir, { recursive: true });
-    const room = new RoomStore(join(dir, "room.sqlite"), info);
+    const path = join(dir, "room.sqlite");
+    if (initial) mkdirSync(dir, { recursive: true });
+    else if (!existsSync(path)) throw new AppError(503, "ROOM_STORAGE_MISSING", "房间文件缺失，请恢复后重试");
+    const room = new RoomStore(path, info, initial);
     this.stores.set(info.roomId, room);
     return room;
   }
   private get(id: string) {
+    const failure = this.unavailable.get(id);
+    if (failure) throw failure;
     const cached = this.stores.get(id);
     if (cached)
       return cached;
-    const info = this.deps.index.prepare("SELECT * FROM group_rooms WHERE roomId=?").get(id) as RoomIndex | undefined;
-    if (!info)
-      throw new AppError(404, "ROOM_NOT_FOUND", "房间不存在");
-    return this.open(info);
+    return this.open(this.directory.get(id));
   }
-  view(id: string) {
+  private publicSeat(s: RoomSeat) {
+    return { roleId: s.roleId, name: s.name, present: s.present, assetId: s.assetId, outfitId: s.outfitId, homeAssetId: s.homeAssetId };
+  }
+  history(id: string, before?: number, limit?: number) {
+    const { turns, nextBefore } = this.get(id).page(before, limit);
+    return { nextBefore, turns: turns.map(({ preSeat, seatSnapshot, ...turn }) =>
+      ({ ...turn, ...(seatSnapshot ? { seatSnapshot: this.publicSeat(seatSnapshot) } : {}) })) };
+  }
+  speechTurn(id: string, turnId: string, revision: number) {
+    const turn = this.get(id).find(turnId);
+    return turn && !turn.deleted && turn.revision === revision && turn.status === "completed" ? turn : undefined;
+  }
+  private seats(state: State) {
+    return state.seats.map(s => ({ ...this.publicSeat(s), present: s.present && this.deps.exists(s.roleId), available: this.deps.available(s.roleId) }));
+  }
+  view(id: string, previousVersion?: number) {
     const room = this.get(id);
     const state = room.read();
-    const publicSeat = (s: RoomSeat) => ({ roleId: s.roleId, name: s.name, present: s.present, assetId: s.assetId, outfitId: s.outfitId,homeAssetId:s.homeAssetId });
-    return { ...room.info, version: state.version, ledger:state.ledger, used: state.used, pending: state.pending, presented: state.presented, waitReason: state.waitReason,
-      seats: state.seats.map(s => ({ ...publicSeat(s), present:s.present&&this.deps.exists(s.roleId), available: this.deps.available(s.roleId) })),
-      turns: room.turns().map(({ preSeat, seatSnapshot, ...turn }) => ({ ...turn, ...(seatSnapshot ? { seatSnapshot: publicSeat(seatSnapshot) } : {}) })) };
+    // 单次提交最多封存上一棒并追加新棒。跨版本、首次连接和重连都发送最近一页。
+    const incremental = previousVersion !== undefined && state.version === previousVersion + 1;
+    const page = this.history(id, undefined, incremental ? 2 : 40);
+    return { ...room.info, version: state.version, ledger: state.ledger, used: state.used, pending: state.pending,
+      presented: state.presented, waitReason: state.waitReason, ...page,
+      ...(incremental ? { baseVersion: previousVersion } : {}),
+      seats: this.seats(state) };
+  }
+  streamUpdate(id: string, previousVersion: number) {
+    const room = this.get(id);
+    const state = room.read();
+    if (state.version === previousVersion) return { event: "metadata", data: { ...room.info, seats: this.seats(state) } } as const;
+    const data = this.view(id, previousVersion);
+    return { event: data.baseVersion === undefined ? "snapshot" : "delta", data } as const;
   }
   subscribe(id: string, fn: () => void) {
-    this.get(id);
+    const room = this.get(id);
     this.events.on(id, fn);
-    return () => { this.events.off(id, fn); };
+    const release = this.deps.observeActivity?.(roleId => {
+      if (!this.closed && room.read().seats.some(seat => seat.roleId === roleId)) fn();
+    });
+    return () => { release?.(); this.events.off(id, fn); };
   }
   isRunning(roleId: string) { return [...this.running.values()].some(job => job.roleId === roleId && !job.suspended); }
   hasWork(roleId: string) { return [...this.running.values()].some(job => job.roleId === roleId); }
@@ -314,26 +269,38 @@ export class GroupRooms {
     if (!last || last.sealed)
       return;
     last.sealed = true;
-    last.deliveryPending = last.status === "completed";
+    last.deliveryPending = last.status === "completed" && last.witnesses.length > 0;
+    if (last.deliveryPending) room.enqueue(last);
     room.update(last);
   }
   private readonly deliveryRetries = new Map<string,ReturnType<typeof setTimeout>>();
   private deliver(room: RoomStore) {
-    // 房间已提交，某个角色库暂时不可写时，保持待投递并按原编号重试。
-    const rows=room.db.prepare("SELECT data FROM group_turns WHERE json_extract(data,'$.deliveryPending')=1 ORDER BY seq").all() as {data:string}[];
-    for(const row of rows){
-      const turn:RoomTurn=JSON.parse(row.data);
-      try {
-        for(const id of turn.witnesses)if(this.deps.exists(id))this.deps.remember(id,room.info,turn);
-        turn.deliveryPending=false;room.update(turn);
-      }catch(error){
-        const id=room.info.roomId;
-        if(!this.closed&&!this.deliveryRetries.has(id)){
-          console.warn("ROOM_MEMORY_DELIVERY_PENDING",id,error instanceof Error?error.name:"STORAGE_ERROR");
-          this.deliveryRetries.set(id,setTimeout(()=>{this.deliveryRetries.delete(id);this.deliver(room);},1000));
+    if (this.closed) return;
+    const id = room.info.roomId;
+    let failed = false;
+    for (const roleId of room.pendingRoles()) {
+      for (const { seq, revision, turn } of room.pending(roleId)) {
+        try {
+          if (turn && this.deps.exists(roleId)) this.deps.remember(roleId, room.info, turn);
+          room.acknowledge(roleId, seq, revision);
+        } catch (error) {
+          if (!failed && !this.deliveryRetries.has(id))
+            console.warn("ROOM_MEMORY_DELIVERY_PENDING", id, error instanceof Error ? error.name : "STORAGE_ERROR");
+          failed = true;
+          break;
         }
-        return;
       }
+    }
+    if (!this.deliveryRetries.has(id) && room.pendingRoles().length) {
+      this.deliveryRetries.set(id, setTimeout(() => {
+        this.deliveryRetries.delete(id);
+        try {
+          this.deliver(room);
+        } catch (error) {
+          // 后台补投无法读取分库时保留待投项，下一次命令或重启再试。
+          console.warn("ROOM_DELIVERY_READ_FAILED", id, error instanceof Error ? error.name : "STORAGE_ERROR");
+        }
+      }, failed ? 1000 : 0));
     }
   }
   private makeTurn(state: State, kind: RoomTurn["kind"], trigger: RoomTurn["trigger"], seat?: RoomSeat): RoomTurn {
@@ -399,9 +366,7 @@ export class GroupRooms {
   private command(id: string, key: string, operation: string, fn: (room: RoomStore, state: State) => void | false) {
     const room = this.get(id);
     const changed = room.db.transaction(() => {
-      const old = room.db.prepare("SELECT operation FROM room_receipts WHERE key=?").get(key) as {
-        operation: string;
-      } | undefined;
+      const old = room.operation(key);
       if (old) {
         if (old.operation !== operation)
           throw conflict("请求编号已用于其他操作");
@@ -413,7 +378,7 @@ export class GroupRooms {
         delete state.planned;
         this.changed(room, state);
       }
-      room.db.prepare("INSERT INTO room_receipts VALUES(?,?)").run(key, operation);
+      room.record(key, operation);
       return modified;
     })();
     if (changed) {
@@ -604,16 +569,29 @@ export class GroupRooms {
     const controller = new AbortController();
     this.deciding.set(id, controller);
     const job = (async () => {
-      const recent = room.turns().filter(t => !t.deleted && t.status === "completed").slice(-8);
+      const recent = room.recent();
       const key = JSON.stringify([last && anchor(last), seats.map(s => s.roleId), state.used]);
       const planned = !nominated && state.planned?.key === key ? state.planned.direction : undefined;
       let direction: Direction = planned ?? { roleId: candidates[0]!.roleId };
       if (!planned && !nominated && candidates.length > 1 && last) {
         try {
-          direction = await this.deps.direct(room.info.directorResourceId && room.info.directorModelName ? { resourceId: room.info.directorResourceId, modelName: room.info.directorModelName } : null, candidates, seats, recent, seats.length - state.used, controller.signal);
+          const { directorResourceId, directorModelName } = room.info;
+          // 旧版删除资源后外键可能只清空编号。残留的显式选择不能悄悄切为自动。
+          if ((directorResourceId !== null || directorModelName !== null) && (!directorResourceId || !directorModelName))
+            throw new AppError(409, "ROOM_DIRECTOR_UNAVAILABLE", "原导演服务已失效，请更换或解除绑定");
+          const binding = directorResourceId && directorModelName ? { resourceId: directorResourceId, modelName: directorModelName } : null;
+          direction = await this.deps.direct(binding, candidates, seats, recent, seats.length - state.used, controller.signal);
         }
-        catch {
-          if (!controller.signal.aborted) console.warn("ROOM_DIRECTOR_FALLBACK", id);
+        catch (error) {
+          if (controller.signal.aborted || this.closed || room.read().version !== state.version) return;
+          if (error instanceof AppError && error.code === "ROOM_DIRECTOR_UNAVAILABLE") {
+            state.ready = false;
+            state.waitReason = error.code;
+            this.changed(room, state);
+            this.publish(id);
+            return;
+          }
+          console.warn("ROOM_DIRECTOR_FALLBACK", id);
         }
       }
       if (controller.signal.aborted || this.closed || room.read().version !== state.version)
@@ -701,7 +679,7 @@ export class GroupRooms {
       let deferred: RoomTaskAnchor | undefined;
       this.publish(id);
       try {
-        const history = room.turns().filter(t => t.seq < turn.seq && !t.deleted && t.status === "completed" && t.witnesses.includes(seat.roleId));
+        const history = room.actorHistory(seat.roleId, turn.seq, seat.summarizedThrough);
         const input = { roomId: id, name: room.info.name, turn, seat: { ...seat }, history, signal: controller.signal,
           ...(continuation ? { pendingTask: continuation } : {}),
           releaseSlot: () => {
@@ -782,8 +760,16 @@ export class GroupRooms {
     });
   }
   recover() {
-    for (const info of this.list()) {
-      const room = this.get(info.roomId), last = room.latest();
+    for (const info of this.list()) this.restore(info.roomId);
+  }
+  retry(id: string) {
+    if (this.unavailable.has(id)) this.restore(id);
+    return this.view(id);
+  }
+  private restore(id: string) {
+    this.unavailable.delete(id);
+    try {
+      const room = this.get(id), info = room.info, last = room.latest();
       if (last?.status === "generating")
         room.db.transaction(() => {
           const saved = this.deps.recovered(last, info.roomId);
@@ -812,6 +798,16 @@ export class GroupRooms {
       const task = this.pendingTasks.get(info.roomId);
       if (task) this.deps.idle(task.roleId);
       else this.wake(info.roomId);
+    } catch (error) {
+      this.pendingTasks.delete(id);
+      clearTimeout(this.deliveryRetries.get(id));
+      this.deliveryRetries.delete(id);
+      this.stores.get(id)?.db.close();
+      this.stores.delete(id);
+      const fault = error instanceof AppError && error.code.startsWith("ROOM_") ? error
+        : new AppError(503, "ROOM_STORAGE_DAMAGED", "房间数据无法读取，请检查文件后重试");
+      this.unavailable.set(id, fault);
+      console.warn("ROOM_RECOVERY_FAILED", id, fault.code);
     }
   }
   async close() {

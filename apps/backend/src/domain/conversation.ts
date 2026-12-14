@@ -10,24 +10,8 @@ import type {
   ToolResultRecord,
 } from "./conversation-records.js";
 
-export type ConversationStreamType =
-  | "model_call_status"
-  | "execution_started"
-  | "message_delta"
-  | "tool_started"
-  | "tool_backgrounded"
-  | "tool_result_saved"
-  | "message_segments"
-  | "segment_annotations"
-  | "scene_image_task"
-  | "scene_state_updated"
-  | "message_completed"
-  | "message_interrupted"
-  | "execution_superseded"
-  | "execution_paused"
-  | "execution_failed"
-  | "task_cancelled"
-  | "turn_mutated";
+import type { ConversationStreamType } from "./conversation-stream.js";
+export type { ConversationStreamType } from "./conversation-stream.js";
 
 /**
  * DL-204：最后一轮文字操作类型。

@@ -92,6 +92,7 @@ test("app and role stores initialize, persist and reopen", async () => {
       "image_services",
       "model_test_calls",
       "model_test_capabilities",
+      "pending_token_usage",
       "resource_deletions",
       "resource_secrets",
       "resources",
@@ -507,10 +508,12 @@ test("V57 角色库升级后默认没有待反思，重复打开保留标记", t
   const storage = new RoleStorage(paths);
   try {
     storage.business.createRoleRecord({ roleId: randomUUID(), displayName: "测试", definitionText: "旧角色", definitionPayload: {}, initialState: {} });
-    storage.business.db.exec("ALTER TABLE roles DROP COLUMN pending_reflection_at; ALTER TABLE roles DROP COLUMN pending_reflection_immediate; PRAGMA user_version=57;");
+    storage.business.db.exec("DROP TABLE pending_model_usage; DROP TABLE engineering_pending_results; ALTER TABLE roles DROP COLUMN pending_reflection_at; ALTER TABLE roles DROP COLUMN pending_reflection_immediate; PRAGMA user_version=57;");
   } finally { storage.close(); }
   const db = openBusinessDatabase(paths.businessDatabasePath, { create: false }).db;
   try {
+    assert.ok(tableNames(db).includes("pending_model_usage"));
+    assert.ok(tableNames(db).includes("engineering_pending_results"));
     assert.deepEqual(db.prepare("SELECT pending_reflection_at, pending_reflection_immediate FROM roles").raw().get(), [null, 0]);
     db.exec("UPDATE roles SET pending_reflection_at='2026-11-01T10:00:00.000Z', pending_reflection_immediate=1");
   } finally { db.close(); }

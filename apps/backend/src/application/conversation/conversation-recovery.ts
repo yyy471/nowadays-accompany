@@ -63,7 +63,7 @@ export class ConversationRecovery {
             storage.business.db,
             index.roleId,
           );
-          for (const job of jobs.listRunning()) jobs.settle(job.jobId, "interrupted_unknown", "宿主重新启动，工程结果待核查", now);
+          for (const job of jobs.listRunning()) jobs.recoverResult(job.jobId, now);
           for (const execution of store.listRunningExecutions()) {
             // DL-204：重新生成的替换执行不续跑，交由批量中断恢复判失败后
             // 按真实终态恢复原回复，避免重复生成或遗留隐藏标记。

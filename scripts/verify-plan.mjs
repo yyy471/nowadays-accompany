@@ -3,7 +3,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { backendDir, desktopDir, piMcpDir, rendererDir, repoRoot } from "./repo-paths.mjs";
 import { collectBackendTestFiles } from "../apps/backend/scripts/verify/acceptance-lib.mjs";
-import { selectBackend } from "./verify-backend.mjs";
+import { rendererDependency, selectBackend } from "./verify-backend.mjs";
 import e2e from "../apps/desktop/tests/helpers/run-e2e.cjs";
 
 export function changedFiles(base = "HEAD") {
@@ -122,6 +122,10 @@ function fastSuites(files, filters, add, hints, fallback) {
   const desktopConfig = shared || files.find(file => /^apps\/desktop\/(?!renderer\/|tests\/|electron\/|README\.md$)/.test(file)) ||
     files.includes("docs/design/character-studio/tokens.json");
   if (desktopConfig || touches("apps/desktop/renderer/")) add("renderer-tests", "渲染器与设计系统全量");
+  else {
+    const source = rendererDependency(files);
+    if (source) add("renderer-tests", "渲染器跨包依赖 " + source);
+  }
   if (desktopConfig || touches("apps/desktop/electron/") || touches("apps/desktop/tests/")) {
     add("desktop-tests", "桌面壳与原生边界");
   }

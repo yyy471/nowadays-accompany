@@ -7,7 +7,7 @@ import { createPortal, flushSync } from 'react-dom';
 import { api } from '../api';
 import type { RoleDetail, RoleListItem } from '../types';
 import { readShareNotifications, saveShareNotifications } from '../conversation/share-notice';
-import { Button, Switch, ControlButton, Field, Icon, type IconName, Input, LiveAnnouncer, Select, StatusDot, readMotionTime, readMotionValue, useConfirm, useMotionPolicy } from '../ui';
+import { Button, Switch, ControlButton, Field, Icon, type IconName, Input, LiveAnnouncer, Select, StatusDot, readMotionTime, readMotionValue, useMotionPolicy } from '../ui';
 import { readMotionPx, type MotionPreference } from '../ui/motion';
 import { wardrobeCover } from '../outfit-display';
 import { RolePortrait } from '../components/RolePortrait';
@@ -46,7 +46,8 @@ import { useThemePreset } from '../ui/presets';
 import { ConfigThemeTransition } from '../ui/config-theme-transition';
 import { TokenUsageSection } from '../components/config/TokenUsageSection';
 import { EngineeringSection } from '../components/config/EngineeringSection';
-import type { NetworkProxyDraft } from '../components/config/network-proxy';
+import { useSettingsDrafts } from '../components/config/use-settings-drafts';
+import { canRestoreConfigFocus } from '../components/config/restore-focus';
 import { NetworkProxyGroup } from '../components/config/NetworkProxyGroup';
 import { MemoryEmbeddingGroup } from '../components/config/MemoryEmbeddingGroup';
 import { isOrdinaryResource } from '../components/config/engineering-settings';
@@ -63,11 +64,9 @@ import {
   wideSection,
   type ConfigNavigationGuard,
   type EditorRequest,
-  type Draft,
   type OpenSettingsOptions,
   type Resource,
   type RoleDirty,
-  type RoleEditorState,
   type RoleSection,
   type SettingsSection,
   type WorkspaceRequest,
@@ -92,17 +91,11 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
   const [editId, setEditId] = useState('');
   const [visited, setVisited] = useState<string[]>([]);
   const [roleSection, setRoleSection] = useState<RoleSection>('profile');
-  // 底栏角色下拉的目标：脏改动时先出 T37 确认，再把切换交给纸笺回调（规范 §7.9）。
-  const [pendingSwitch, setPendingSwitch] = useState<{ roleId: string; to: string; count: number } | null>(null);
   // 纸笺状态在 Provider 内，页签在工作区层：用控制器引用跨层读取（仅用于切换前的关闭规则）。
   const sheetController = useRef<SheetContextValue | null>(null);
   const [stagePreview, setStagePreview] = useState<{ roleId: string; assetId: string | null } | null>(null);
   // 切换编辑对象时先清空立绘框上方的服饰名，等新角色读取完成再填。
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('model');
-  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
-  const [roleDirty, setRoleDirty] = useState<Record<string, RoleDirty>>({});
-  const [profileCounts, setProfileCounts] = useState<Record<string, number>>({});
-  const editorActions = useRef(new Map<string, RoleEditorState>());
   const [allResources, setResources] = useState<Resource[]>([]);
   const resources = useMemo(() => allResources.filter(isOrdinaryResource), [allResources]);
   const [removedResources, setRemovedResources] = useState<string[]>([]);
@@ -131,9 +124,13 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
     const heading = [...content.querySelectorAll<HTMLElement>('h2')].find(item => item.offsetParent !== null);
     heading?.focus({ preventScroll: true });
   };
-  const focusSectionHeadingSoon = (sequence?: number) => requestAnimationFrame(() => requestAnimationFrame(() => {
-    if ((sequence === undefined || sequence === sectionSequence.current) && !sheetController.current?.sheet) focusSectionHeading();
-  }));
+  const focusSectionHeadingSoon = (sequence?: number) => {
+    const previous = document.activeElement;
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if ((sequence === undefined || sequence === sectionSequence.current) &&
+          !sheetController.current?.sheet && canRestoreConfigFocus(previous)) focusSectionHeading();
+    }));
+  };
   const [selectedResource, setSelectedResource] = useState('');
   const lastCatalogSelection = useRef<Partial<Record<ServiceKind, string>>>({});
   const [visitedResources, setVisitedResources] = useState<string[]>([]);
@@ -142,8 +139,6 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
   const [voiceServiceError, setVoiceServiceError] = useState('');
   const [newVoiceService, setNewVoiceService] = useState(false);
   const [catalogReady, setCatalogReady] = useState({ resources: false, voice: false, image: false });
-  const [proxyDraft, setProxyDraft] = useState<NetworkProxyDraft | null>(null);
-  const [proxySaving, setProxySaving] = useState(false);
   const [desktop, setDesktop] = useState({ version: desktopVersion, canOpenLogs: false });
   const [logsError, setLogsError] = useState('');
   const [shareNotifications, setShareNotifications] = useState(readShareNotifications);
@@ -223,62 +218,11 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
   const [newModelErrors, setNewModelErrors] = useState(false);
   const [newModelProbePrompt, setNewModelProbePrompt] = useState<ReturnType<typeof serviceProbeNotice>>(null);
   const writeController = useRef<ReturnType<typeof useWrite> | null>(null);
-  const confirm = useConfirm();
-  const leaveConfirmingRef = useRef(false);
-  const hasDrafts = () => !!proxyDraft || !!sheetController.current?.dirty || [...editorActions.current.values()].some(item => Object.values(item.dirty).some(Boolean));
-  useLayoutEffect(() => {
-    if (!navigationGuard) return;
-    navigationGuard.current = (next, proceed) => {
-      const controller = sheetController.current;
-      if (proxySaving || controller?.busy || controller?.closing || writeController.current?.busy || [...editorActions.current.values()].some(item => item.busy)) return;
-      if (next === 'role-config' || next === 'settings') {
-        if (controller?.sheet) controller.requestClose(() => { proceed(); focusSectionHeadingSoon(); });
-        else proceed();
-        return;
-      }
-      if (hasDrafts()) {
-        if (leaveConfirmingRef.current) return;
-        leaveConfirmingRef.current = true;
-        void confirm({
-          title: '放弃未保存的改动？',
-          description: '还有改动没保存，要放弃修改并离开配置页吗？',
-          confirmLabel: '放弃修改',
-          cancelLabel: '继续编辑',
-          tone: 'danger',
-        }).then(accepted => {
-          leaveConfirmingRef.current = false;
-          if (!accepted) return;
-          const leave = () => {
-            setProxyDraft(null);
-            editorActions.current.forEach(item => { if (Object.values(item.dirty).some(Boolean)) item.discard(); });
-            proceed();
-          };
-          const currentController = sheetController.current;
-          if (currentController?.sheet) currentController.discardNow(leave);
-          else leave();
-        });
-        return;
-      }
-      const leave = () => { editorActions.current.forEach(item => { if (Object.values(item.dirty).some(Boolean)) item.discard(); }); proceed(); };
-      if (controller?.sheet) controller.discardNow(leave);
-      else leave();
-    };
-    const beforeUnload = (event: BeforeUnloadEvent) => {
-      if (!hasDrafts() && !writeController.current?.busy) return;
-      event.preventDefault();
-      event.returnValue = '';
-    };
-    const checkDrafts = (event: Event) => {
-      if (hasDrafts() || writeController.current?.busy) event.preventDefault();
-    };
-    window.addEventListener('beforeunload', beforeUnload);
-    window.addEventListener('nowadays:check-drafts', checkDrafts);
-    return () => {
-      navigationGuard.current = null;
-      window.removeEventListener('beforeunload', beforeUnload);
-      window.removeEventListener('nowadays:check-drafts', checkDrafts);
-    };
-  }, [navigationGuard, confirm, proxyDraft, proxySaving]);
+  const draftState = useSettingsDrafts(navigationGuard, sheetController, writeController, focusSectionHeadingSoon);
+  const {
+    drafts, setDrafts, roleDirty, profileCounts, updateEditorState,
+    proxyDraft, setProxyDraft, proxySaving, setProxySaving, pendingSwitch, setPendingSwitch,
+  } = draftState;
   const newModelProbe = useModelProbe(`${modelAdapter}|${modelUrl}|${modelSafety}|${newAddress.manualExpress}|${modelSecret}`);
   const changeNewModelAdapter = (next: string) => {
     const url = resolveModelBaseUrlOnProtocolChange(modelUrl, next, modelAdapter);
@@ -325,15 +269,6 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
   const settingsActive = page === 'settings';
   const newModelVisible = settingsActive && settingsSection === 'model' && modelKind === 'model' && newModel;
   const viewRef = useRef({ roleActive, settingsActive, settingsSection, newModel, newExtension, editId });
-  const updateEditorState = useCallback((roleId: string, value: RoleEditorState | null) => {
-    if (!value) { editorActions.current.delete(roleId); return; }
-    editorActions.current.set(roleId, value);
-    setProfileCounts(previous => previous[roleId] === value.profileCount ? previous : { ...previous, [roleId]: value.profileCount });
-    setRoleDirty(previous => {
-      const current = previous[roleId];
-      return current && current.profile === value.dirty.profile && current.models === value.dirty.models && current.voice === value.dirty.voice && current.image === value.dirty.image && current.worldbooks === value.dirty.worldbooks && current.presets === value.dirty.presets && current.ext === value.dirty.ext && current.quota === value.dirty.quota ? previous : { ...previous, [roleId]: value.dirty };
-    });
-  }, []);
   viewRef.current = { roleActive, settingsActive, settingsSection, newModel, newExtension, editId };
   useEffect(() => {
     if (!roles.some(role => role.roleId === editId)) setEditId(roles.find(role => role.roleId === currentId)?.roleId || roles[0]?.roleId || '');
@@ -545,7 +480,7 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
   const switchRole = (roleId: string) => {
     if (roleId === editId) return;
     const afterClose = () => {
-      const count = editorActions.current.get(editId)?.profileCount ?? 0;
+      const count = draftState.profileCount(editId);
       if (roleId !== '__new' && count > 0) {
         const to = roles.find(role => role.roleId === roleId)?.displayName || '该角色';
         setPendingSwitch({ roleId, to, count });
@@ -554,7 +489,7 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
     };
     const controller = sheetController.current;
     if (controller?.sheet) controller.requestClose(afterClose);
-    else if (!controller?.closing && !writeController.current?.busy && !editorActions.current.get(editId)?.busy) afterClose();
+    else if (!controller?.closing && !writeController.current?.busy && !draftState.busy(editId)) afterClose();
   };
   const cancelWorkspaceMotion = () => {
     const sequence = ++sectionSequence.current;
@@ -886,7 +821,7 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
         </div>
         <footer className="config-leaf-foot" id="config-leaf-actions" data-empty={!materialActions && (!roleActive || !dirtyScopes?.profile) ? 'true' : undefined}><span className="config-leaf-foot-label" hidden={!!materialActions}>{roleActive && dirtyScopes?.profile ? roleSection === 'profile' ? T6.state(profileCounts[editId] ?? 0) : T7(['设定']) : ''}</span>{roleActive && dirtyScopes?.profile && roleSection !== 'profile' && !materialActions && <button type="button" className="config-sheet-link" onClick={() => changeSection('profile')}>回去保存</button>}</footer>
         {/* 工作区级纸笺（T37／新建角色）挂在右页内：与分区纸笺共用双层压暗、右页承载与外部点击关闭（R11-3）。 */}
-        <WorkspaceSheets resources={resources} pendingSwitch={pendingSwitch} clearPendingSwitch={() => setPendingSwitch(null)} onSwitch={roleId => { editorActions.current.get(editId)?.discardProfile(); applyRoleAndFocus(roleId); }} onCreated={createFromSheet}/>
+        <WorkspaceSheets resources={resources} pendingSwitch={pendingSwitch} clearPendingSwitch={() => setPendingSwitch(null)} onSwitch={roleId => { draftState.discardProfile(editId); applyRoleAndFocus(roleId); }} onCreated={createFromSheet}/>
       </section>
     </div>
   </div></SheetProvider></WriteProvider>;

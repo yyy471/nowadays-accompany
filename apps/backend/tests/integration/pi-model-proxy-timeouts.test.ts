@@ -59,12 +59,12 @@ function sseDone(): string {
   return 'data: {"choices":[{"finish_reason":"stop","delta":{}}]}\n\ndata: [DONE]\n\n';
 }
 
-async function setup(baseUrl: string) {
-  // 统一缩短三类边界，避免单测等待真实 90 秒默认值。
+async function setup(baseUrl: string, target?: "headers" | "idle") {
+  // 仅压缩被测阶段，避免并发验收时把响应头等待误判成流空闲或正文超限。
   const f = createFixtureWithModel(new ScriptedChatModel([]), {
     piModelProxyOptions: {
-      streamHeaderTimeoutMs: 150,
-      streamIdleTimeoutMs: 150,
+      streamHeaderTimeoutMs: target === "headers" ? 150 : 5_000,
+      streamIdleTimeoutMs: target === "idle" ? 150 : 5_000,
       maxResponseBytes: 1024,
     },
   });
@@ -103,7 +103,7 @@ test("Pi 代理在响应头截止时间内中止静默上游，失败记账并�
     response.writeHead(200, { "content-type": "text/event-stream" });
     response.end(sseChunk("恢复") + sseDone());
   });
-  const { f, lease, post } = await setup(upstream.baseUrl);
+  const { f, lease, post } = await setup(upstream.baseUrl, "headers");
   const failureCodes: string[] = [];
   const failedLease = lease((code) => failureCodes.push(code));
   const healthyLease = lease();
@@ -160,7 +160,7 @@ test("Pi 代理在 SSE 首包后按空闲上限中止上游并记录失败", asy
     response.once("close", () => closed.resolve());
     // 故意不发送后续分片或 [DONE]，模拟半开连接。
   });
-  const { f, lease, post } = await setup(upstream.baseUrl);
+  const { f, lease, post } = await setup(upstream.baseUrl, "idle");
   const token = lease();
   try {
     const reports = t.mock.method(f.app.services.engineeringPool, "reportFailure");

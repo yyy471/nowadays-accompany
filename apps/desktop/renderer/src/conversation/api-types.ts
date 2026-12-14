@@ -645,8 +645,4 @@ export interface VoiceConfigView {
 export interface VoiceResponse { voice: VoiceConfigView | null; }
 
 /** SSE 事件：payload 字段平铺在顶层。 */
-export interface StreamEventView {
-  streamEventId: number;
-  type: string;
-  [key: string]: unknown;
-}
+export type { ConversationStreamFrame as StreamEventView } from '../../../../backend/src/domain/conversation-stream';

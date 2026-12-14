@@ -1,10 +1,8 @@
 import type http from "node:http";
-import {enrichRoomActor} from '../application/conversation/room-actor.js';
+import { createRoomHandlers } from "../application/conversation/room-handlers.js";
 import { GroupRooms } from "../application/conversation/group-rooms.js";
-import { TaskLifecycle } from "../application/conversation/task-lifecycle.js";
 import { RoomSceneGenerator } from "../application/media/room-scenes.js";
 import { createRoomModel } from "../application/conversation/room-model.js";
-import { localDateFromIso, upsertEvidence } from "../storage/memory/evidence.js";
 import { ExtensionHost } from "../application/extensions/extension-host.js";
 import { ConversationService } from "../application/conversation/conversation-service.js";
 import type { ChatModelPortFactory } from "../application/conversation/turn-model.js";
@@ -50,13 +48,11 @@ import { TokenUsageService } from "../application/resources/token-usage-service.
 import { NetworkProxySettingsService } from "../application/settings/network-proxy-settings.js";
 import {
   OutboundNetwork,
-  installOutboundNetwork,
   readWindowsSystemProxy,
 } from "../model/outbound-network.js";
 import { ensurePresetAssistant } from "../application/role/preset-assistant.js";
 import { ensureOfficialSkill } from "../skills/official-skill.js";
 import type { AdminToolServices } from "../application/role/admin-services.js";
-import { AppError } from "../domain/errors.js";
 import {
   SceneImageService,
   type SceneImageServiceOptions,
@@ -181,13 +177,13 @@ function assembleBackendApp(
   config: BackendConfig, appStore: AppStore, options: BackendAppOptions, roleAccess: RoleAccess, registerStartupStop: (stop: () => Promise<void>) => void,
 ): BackendApp {
   const now = options.now ?? (() => new Date());
-  // 出站网络：策略持久化在 app_meta，进程内只装配一次；模型请求经它决定直连或代理。
+  // 出站网络：策略持久化在 app_meta，每个应用单独持有分派器；模型请求经它决定直连或代理。
   const outboundNetwork = options.outboundNetwork ?? new OutboundNetwork({
     ...(options.readSystemProxy === undefined
       ? {}
       : { readSystemProxy: options.readSystemProxy }),
   });
-  installOutboundNetwork(outboundNetwork);
+  registerStartupStop(() => outboundNetwork.close());
   const networkProxySettings = new NetworkProxySettingsService({
     appStore,
     network: outboundNetwork,
@@ -265,15 +261,17 @@ function assembleBackendApp(
   const mediaMaintenance = new MediaMaintenance(appStore, roleAccess, activity, resourceService.pauseRoles);
   activity.setResumeGuard((roleId) => { resourceService.assertResumeAllowed(roleId); mediaMaintenance.assertResumeAllowed(roleId); });
   const appearanceService = new AppearanceService(roleAccess);
-  const voiceServices = new GlobalVoiceService(appStore, { now });
+  const voiceServices = new GlobalVoiceService(appStore, { now, outbound: outboundNetwork });
   voiceServices.backfillFromRoles(roleAccess);
   mediaMaintenance.backfillBindings();
   const voiceService = new VoiceService(roleAccess, {
+    outbound: outboundNetwork,
     now,
     voiceServices,
     mediaMaintenance,
   });
   const imageServices = new ImageServiceService(appStore, {
+    outbound: outboundNetwork,
     credentialResolver: credentials,
     now,
   });
@@ -292,10 +290,11 @@ function assembleBackendApp(
   const onModelCallFinished = (event: import("../domain/token-usage.js").TokenUsageCallEvent) => {
     tokenUsage.recordCall(event);
   };
+  const modelPortFactory: ChatModelPortFactory = options.modelPortFactory ?? (binding =>
+    new HttpModelAdapter(binding.config, credentials.boundValue(binding.resourceId, binding.config), {outbound: outboundNetwork}));
   const dailyOutfit = new DailyOutfitCoordinator({
     access: roleAccess, bindings, now, timeZone: options.timeZone,
-    model: options.modelPortFactory ?? (binding =>
-      new HttpModelAdapter(binding.config, credentials.boundValue(binding.resourceId, binding.config))),
+    model: modelPortFactory,
     claim: (roleId, resourceId) => resourceService.claimModelCall(roleId, resourceId),
     candidates: () => appStore.listRoleIndexes().filter(role => role.initStatus === "ready").map(role => role.roleId),
     canStart: roleId => appStore.getRoleIndex(roleId)?.initStatus === "ready" &&
@@ -310,6 +309,7 @@ function assembleBackendApp(
   });
   // Embedding 配置依赖资源维护与账本；放在两者就绪后创建，避免前向引用。
   const memoryEmbeddingSettings = new MemoryEmbeddingSettingsService({
+    outbound: outboundNetwork,
     appStore,
     credentials,
     now,
@@ -334,11 +334,10 @@ function assembleBackendApp(
       bindings,
       mediaMaintenance,
       appearance: appearanceService,
+      outbound: outboundNetwork,
       appRoot: config.appRoot,
       credentialResolver: credentials,
-      ...(options.modelPortFactory === undefined
-        ? {}
-        : { modelFactory: options.modelPortFactory }),
+      modelFactory: modelPortFactory,
       maintenance: {
         isUnder: (resourceId) => resourceService.isUnderMaintenance(resourceId),
         wait: (resourceId, signal) =>
@@ -377,6 +376,7 @@ function assembleBackendApp(
     onBackfillIdle: (roleId) => externalIdle(roleId),
   });
   const modelService = new ModelService(appStore, config.appRoot, {
+    outbound: outboundNetwork,
     now,
     credentialResolver: credentials,
     onModelCallFinished,
@@ -398,6 +398,7 @@ function assembleBackendApp(
         {
           now,
           credentialResolver: credentials,
+          outbound: outboundNetwork,
           ...(options.timeZone === undefined
             ? {}
             : { timeZone: options.timeZone }),
@@ -453,7 +454,7 @@ function assembleBackendApp(
     if (status === undefined || status === 401 || status === 402 || status === 403 || status === 429 || status >= 500) {
       engineeringPool.reportFailure(id, model, status === 429 ? retryAfter : null);
     }
-  }, options.piModelProxyOptions);
+  }, { ...options.piModelProxyOptions, outbound: outboundNetwork });
   const toolProxy = new PiToolProxy(modelProxy, engineeringTools, config.appRoot);
   const managedEngineering = new ManagedEngineering(modelProxy, toolProxy, engineeringPool, extensions.work, () => {
     const address = server.address();
@@ -501,9 +502,8 @@ function assembleBackendApp(
       ...(options.toolForegroundWaitMs === undefined
         ? {}
         : { toolForegroundWaitMs: options.toolForegroundWaitMs }),
-      ...(options.modelPortFactory === undefined
-        ? {}
-        : { modelPortFactory: options.modelPortFactory }),
+      outbound: outboundNetwork,
+      ...(options.modelPortFactory === undefined ? {} : { modelPortFactory: options.modelPortFactory }),
       ...(options.windowCycle === undefined
         ? {}
         : { windowCycle: options.windowCycle }),
@@ -609,6 +609,7 @@ function assembleBackendApp(
     },
   });
   const configuredSceneGenerator = new ConfiguredSceneImageGenerator({
+    outbound: outboundNetwork,
     source: sceneImageSettings.source,
   });
   const sceneImages = new SceneImageService(appStore, roleAccess, config.dataRoot, {
@@ -628,9 +629,7 @@ function assembleBackendApp(
         ...(options.timeZone === undefined
           ? {}
           : { timeZone: options.timeZone }),
-        ...(options.modelPortFactory === undefined
-          ? {}
-          : { modelFactory: options.modelPortFactory }),
+        modelFactory: modelPortFactory,
         // 过场图规划等待维护结束并按已保存配置重新解析（278 §2.1）。
         maintenance: {
           isUnder: (resourceId) =>
@@ -663,7 +662,7 @@ function assembleBackendApp(
     roleAccess,
     createRoleDeletionRuntime({ externalRuntimes, managedEngineering, dailyOutfit, sceneImages, conversation, memoryService, memoryRuntime, resourceService }),
     config.dataRoot,
-    { now, waitMs: options.roleDeletionWaitMs ?? 15_000 },
+    { now, waitMs: options.roleDeletionWaitMs ?? 15_000, beforeDiscard: (id, storage) => tokenUsage.handoff(id, storage.business.db) },
   );
   isRoleDeleting = (roleId) => roleDeletion.isDeleting(roleId);
   autonomy.setWakeListener((roleId) => conversation.refreshWakeTimer(roleId));
@@ -673,6 +672,7 @@ function assembleBackendApp(
   const roleWorkspace = new RoleWorkspaceService({ dataRoot: config.dataRoot, roleAccess });
   const roleTransfer = new RoleTransferHttpService({
     config, appStore, roleAccess, activity, feedEvents,
+    beforeDiscard: (id, storage) => tokenUsage.handoff(id, storage.business.db),
     cancelRoleStageVerifications: roleId => conversation.cancelRoleStageVerifications(roleId),
   });
   adminServices.roleTransfer = roleTransfer;
@@ -682,118 +682,29 @@ function assembleBackendApp(
     roles: roleService,
     roleTransfer,
     credentials,
-    ...(options.modelPortFactory === undefined ? {} : { modelPortFactory: options.modelPortFactory }),
+    modelPortFactory,
     isUnderMaintenance: (resourceId) => resourceService.isUnderMaintenance(resourceId),
     claimModelCall: (roleId, resourceId) => resourceService.claimModelCall(roleId, resourceId),
     now,
     onModelCallFinished,
     onFeedChange: (topic, roleId) => feedEvents.emit(topic, roleId),
   });
-  const roomModel = createRoomModel({ access:roleAccess, bindings, model:options.modelPortFactory ?? (binding =>
-    new HttpModelAdapter(binding.config,credentials.boundValue(binding.resourceId, binding.config))),
+  const roomModel = createRoomModel({ access:roleAccess, bindings, model: modelPortFactory,
     claim:(id,resource)=>resourceService.claimModelCall(id,resource), record:event=>tokenUsage.recordCall(event) });
   const rooms = new GroupRooms({
     index:appStore.db, root:config.dataRoot,
     scenes:new RoomSceneGenerator({access:roleAccess,maintenance:mediaMaintenance,generator:options.sceneImageGenerator??configuredSceneGenerator,
       capture:id=>{const snapshot=configuredSceneGenerator.lock(id);return snapshot?.settings&&sceneImageSettings.source.findServiceRecord(snapshot.settings.serviceId)?.enabled?snapshot:null;}}),
-    seat(id) {
-      const role=roleService.getRole(id);
-      const outfitId=roleService.getState(id).state.outfitId;
-      const outfits=appearanceService.list(id).items;
-      const outfit=outfits.find(item=>item.outfitId===outfitId)??outfits[0];
-      const {progression,roleAttire}=conversation.getWindowSceneState(id,role.defaultWindowId).state;
-      const stageId=progression?.currentStageId??null;
-      return {roleId:id,name:role.displayName,present:true,attire:roleAttire,stageId,homeAssetId:outfit?.home?.assetId??null,stageLocked:progression?.stageLocked??false,outfitId:outfit?.outfitId??null,assetId:outfit?.sprites[0]?.assetId??outfit?.home?.assetId??null};
-    },
-    exists:id=>appStore.getRoleIndex(id)?.initStatus==="ready"&&!isRoleDeleting(id),
-    available:id=>appStore.getRoleIndex(id)?.initStatus==="ready"&&!isRoleDeleting(id)&&activity.gate.canStart(id),
-    busy:id=>conversation.isRunning(id)||dailyOutfit.isPreparing(id),
-    idle:id=>{externalIdle(id);wakePendingWork(id);},
-    taskReady: anchor => roleAccess.withStore(anchor.roleId, storage =>
-      new TaskLifecycle(storage, anchor.roleId).roomReadiness(anchor)),
-    taskInvalidated: anchor => roleAccess.withStore(anchor.roleId, storage =>
-      new TaskLifecycle(storage, anchor.roleId).suspendRoomTask(anchor)),
-    enrich(input){return enrichRoomActor(input,roleAccess,(system,content)=>roomModel(input.seat.roleId,system,content,512,input.signal));},
-    async actor(input){
-      const { roleId } = input.seat;
-      const player = input.history.at(-1), previous = input.history.at(-2);
-      if (!input.pendingTask && player?.kind === "user" && player.turnId === input.turn.replyToTurnId &&
-          previous?.speakerRoleId === roleId && player.replyToTurnId === previous.turnId &&
-          input.turn.witnesses.every(id => previous.witnesses.includes(id))) {
-        const source = roleAccess.withStore(roleId, storage =>
-          new TaskLifecycle(storage, roleId).roomSource(input.roomId, previous.turnId, previous.revision));
-        if (source?.status === "paused" && (source.waitReason === "AWAITING_USER_INPUT" || source.waitReason === "CIRCUIT_BREAKER")) {
-          input.pendingTask = source.anchor;
-          input.playerReply = true;
-        }
-      }
-      const binding=(input.pendingTask && bindings.resolveChatForTask(roleId,input.pendingTask.taskId)) ?? bindings.resolveChat(roleId);
-      const claim=resourceService.claimModelCall(input.seat.roleId,binding.resourceId);
-      if(!claim.admitted)throw new AppError(409,"ROOM_MODEL_BUSY","模型正在维护");
-      try{return await conversation.runRoomActor(input);}finally{claim.release();}
-    },
-    recovered(turn,roomId){
-      const id=turn.speakerRoleId;
-      if(!id||appStore.getRoleIndex(id)?.initStatus!=="ready")return null;
-      return roleAccess.withStore(id,s=>{
-        s.business.db.prepare("UPDATE executions SET status='failed',updated_at=? WHERE room_turn_id=? AND room_turn_revision=? AND status IN ('running','paused')")
-          .run(now().toISOString(),turn.turnId,turn.revision);
-        const source = new TaskLifecycle(s, id).roomSource(roomId, turn.turnId, turn.revision);
-        if (source?.status === "active" && source.executionStatus === "failed") {
-          return { text: "", directives: [], pendingTask: source.anchor };
-        }
-        const row=s.business.db.prepare(`SELECT room_result_json AS result FROM executions
-          WHERE room_id=? AND room_turn_id=? AND room_turn_revision=? AND status='completed' ORDER BY rowid DESC LIMIT 1`)
-          .get(roomId,turn.turnId,turn.revision) as {result:string}|undefined;
-        return row?.result?JSON.parse(row.result):null;
-      });
-    },
-    validateDirector:binding=>{bindings.resolveDirector(binding.resourceId,binding.modelName);},
-    async direct(director,seats,present,history,remaining,signal){
-      const modelOwner=director?seats[0]?.roleId:appStore.listRoleIndexes().find(r=>r.initStatus==="ready"&&!isRoleDeleting(r.roleId)&&bindings.hasChatBinding(r.roleId))?.roleId;
-      if(!modelOwner)return {roleId:seats[0]!.roleId};
-      const instruction = [
-        '你是群聊导演。只返回一个 JSON 对象，从发言、环境旁白和交还玩家中选一项。',
-        '发言：{"nextSpeakerRoleId":"候选编号","addressedTo":["受话人编号"],"replyToTurnId":"接续的发言编号","beatIntent":"一句简短意图"}。',
-        '发言人从 seats 选。优先让被问到的人接话。受话人从 present 选，可含上一位发言人，玩家用 player，面向全场用 []。',
-        '接续 history 中实际回应的那一棒。只描述场控意图，台词与动作留给角色自己决定。',
-        '环境旁白：{"publicCue":"简短环境旁白"}。轮到玩家回应或需要留白时：{"yieldToPlayer":true}。',
-      ].join("\n");
-      const output = await roomModel(modelOwner, instruction, JSON.stringify({
-        seats: seats.map(({roleId,name}) => ({roleId,name})),
-        present: present.map(({roleId,name}) => ({roleId,name})),
-        remaining, scene:history.at(-1)?.afterLedger??history.at(-1)?.before?.ledger,
-        history: history.map(t => ({
-          turnId: t.turnId, speaker: t.name, speakerRoleId: t.kind === "user" ? "player" : t.speakerRoleId,
-          addressedTo: t.addressedTo, replyToTurnId: t.replyToTurnId, content: t.content,
-        })),
-      }), 256, signal, director ?? undefined);
-      const result=JSON.parse(output);
-      if(result.yieldToPlayer===true)return {yield:true};
-      if(typeof result.publicCue==="string"&&result.publicCue.trim())return {cue:result.publicCue.trim().slice(0,500)};
-      const speaker = seats.find(s => s.roleId === result.nextSpeakerRoleId);
-      if (!speaker) return {roleId:seats[0]!.roleId};
-      return {
-        roleId: speaker.roleId,
-        ...(typeof result.beatIntent === "string" && {beatIntent: result.beatIntent.slice(0,240)}),
-        ...(typeof result.replyToTurnId === "string" && {replyToTurnId: result.replyToTurnId}),
-        ...(Array.isArray(result.addressedTo) && {
-          addressedTo: result.addressedTo.filter((id:unknown) => typeof id === "string"),
-        }),
-      };
-    },
-    remember(id,room,turn){
-      roleAccess.withStore(id,storage=>{
-        const db=storage.business.db;
-        db.transaction(()=>{
-          db.prepare("INSERT INTO group_turn_mirrors VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(turnId) DO NOTHING")
-            .run(turn.turnId,room.roomId,room.name,turn.revision,turn.seq,turn.speakerRoleId,turn.name,turn.content,turn.createdAt);
-          upsertEvidence(db,{roleId:id,sourceKind:"group_turn",sourceId:turn.turnId,windowId:null,taskId:null,executionId:null,
-            sourceStatus:"completed",occurredAt:turn.createdAt,localDate:localDateFromIso(turn.createdAt,options.timeZone)});
-        })();
-      });
-      memoryRuntime?.kick(id);
-    },
+    observeActivity: listener => activity.subscribe(listener),
+    ...createRoomHandlers({
+      roleService, appearanceService, conversation, roleAccess, bindings, resourceService, roomModel,
+      checkCredential: binding => {
+        if (options.modelPortFactory === undefined) credentials.boundValue(binding.resourceId, binding.config);
+      },
+      exists: id => appStore.getRoleIndex(id)?.initStatus === "ready" && !isRoleDeleting(id),
+      canStart: id => activity.gate.canStart(id), preparing: id => dailyOutfit.isPreparing(id),
+      kickMemory: id => memoryRuntime?.kick(id), externalIdle, wakePendingWork, now, timeZone: options.timeZone,
+    }),
   });
   roomWork=id=>rooms.hasWork(id);
   conversation.setRoomTaskScheduler((roleId, canRun) => rooms.resumeTask(roleId, canRun));
@@ -828,7 +739,9 @@ function assembleBackendApp(
     extensions,
     feedEvents,
   };
+  let draining = false;
   const server = createHttpServer({
+    isDraining: () => draining,
     version: "0.1.0",
     services,
     hostToken: config.hostToken,
@@ -839,6 +752,7 @@ function assembleBackendApp(
   imageSweep.unref();
   let closing: Promise<void> | undefined;
   const closeRuntime = (): Promise<void> => closing ??= (async () => {
+    draining = true;
     clearInterval(imageSweep);
     unsubscribeRuntimes();
     try {
@@ -858,7 +772,7 @@ function assembleBackendApp(
     } finally {
       try { unsubscribeActivityFeed(); }
       finally { try { await sceneImages.close(); await sceneImageSettings.close(); }
-      finally { try { await extensions.close(); } finally { void outboundNetwork.close(); } } }
+      finally { try { await extensions.close(); } finally { await outboundNetwork.close(); } } }
     }
   })();
   registerStartupStop(closeRuntime);
@@ -869,6 +783,7 @@ function assembleBackendApp(
   rooms.recover();
   // 中断调用收敛后再一次性回填历史 Token 账本，避免重复统计或漏计已结算调用（DL-183）。
   tokenUsage.backfillOnce();
+  tokenUsage.recover();
   // 执行记录恢复后再核对持久化的停止请求：已无在途执行或后台工具的
   // stopping 记录自动收敛为 stopped，避免重启后卡在正在停止（RA-R05）。
   activity.reconcileStartup();

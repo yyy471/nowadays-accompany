@@ -390,7 +390,7 @@ export function outboundDispatcherTimeouts(connectTimeoutMs: number): {
 }
 
 /**
- * 进程内唯一的出站网络设施。分派器按“直连/代理地址”缓存，设置变更时优雅关闭
+ * 每个应用独立持有出站策略和连接。分派器按“直连/代理地址”缓存，设置变更时优雅关闭
  * 旧分派器（进行中的请求不受影响），新请求立刻使用新策略。
  */
 export class OutboundNetwork {
@@ -399,6 +399,8 @@ export class OutboundNetwork {
   private readonly readSystemProxy: () => Promise<string | null>;
   private readonly connectTimeoutMs: number;
   private readonly dispatchers = new Map<string, Dispatcher>();
+  private readonly retiring = new Set<Promise<void>>();
+  private closing: Promise<void> | undefined;
   private systemProxyCache: { value: string | null; readAt: number } | null = null;
 
   constructor(options: OutboundNetworkOptions = {}) {
@@ -414,31 +416,36 @@ export class OutboundNetwork {
     this.settings = settings;
     this.systemProxyCache = null;
     for (const dispatcher of this.dispatchers.values()) {
-      void dispatcher.close().catch(() => undefined);
+      const pending = dispatcher.close().catch(() => undefined);
+      this.retiring.add(pending);
+      void pending.finally(() => this.retiring.delete(pending));
     }
     this.dispatchers.clear();
   }
 
   async routeFor(target: string): Promise<OutboundRoute> {
     const url = new URL(target);
-    return resolveOutboundRoute({
-      settings: this.settings,
-      url,
-      env: this.env,
-      systemProxy: await this.systemProxy(),
-    });
+    const input = { settings: this.settings, url, env: this.env };
+    const route = resolveOutboundRoute({ ...input, systemProxy: null });
+    // 回环与显式策略已有确定路由，无需为这次请求等待系统代理探测。
+    if (this.settings.mode !== "auto" || route.kind !== "direct" || route.reason !== "unresolved") return route;
+    return resolveOutboundRoute({ ...input, systemProxy: await this.systemProxy() });
   }
 
   /** 供请求层使用：一次解析出分派器与路由（路由用于失败诊断）。 */
   async resolve(target: string): Promise<OutboundRequestRoute> {
     const route = await this.routeFor(target);
+    if (this.closing) throw new Error("OUTBOUND_NETWORK_CLOSED");
     return { dispatcher: this.dispatcherFor(route), route };
   }
 
-  async close(): Promise<void> {
-    const pending = [...this.dispatchers.values()];
-    this.dispatchers.clear();
-    await Promise.allSettled(pending.map((dispatcher) => dispatcher.close()));
+  close(): Promise<void> {
+    if (!this.closing) {
+      const pending = [...this.dispatchers.values()].map(dispatcher => dispatcher.close());
+      this.dispatchers.clear();
+      this.closing = Promise.allSettled([...pending, ...this.retiring]).then(() => undefined);
+    }
+    return this.closing;
   }
 
   private dispatcherFor(route: OutboundRoute): Dispatcher {
@@ -488,21 +495,7 @@ export class OutboundNetwork {
   }
 }
 
-/**
- * 进程级装配点：由 bootstrap 在启动时安装带持久化策略的实例。
- * 未安装时（单测、CLI、脚本）回落到纯直连，避免把测试机的代理环境变量
- * 误带进离线用例。
- */
-let installed: OutboundNetwork | null = null;
 let fallback: OutboundNetwork | null = null;
-
-export function installOutboundNetwork(network: OutboundNetwork): void {
-  installed = network;
-}
-
-export function installedOutboundNetwork(): OutboundNetwork | null {
-  return installed;
-}
 
 /** 未装配时的直连分派器，仍享受 30 秒连接上限。 */
 export function fallbackOutboundNetwork(): OutboundNetwork {
@@ -510,8 +503,4 @@ export function fallbackOutboundNetwork(): OutboundNetwork {
     settings: { mode: "off", proxyUrl: null, noProxy: null },
   });
   return fallback;
-}
-
-export function activeOutboundNetwork(): OutboundNetwork {
-  return installed ?? fallbackOutboundNetwork();
 }

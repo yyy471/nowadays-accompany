@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { backendDir } from "./repo-paths.mjs";
+import { backendDir, rendererDir, repoRoot } from "./repo-paths.mjs";
 
 // 集成测试常通过同一个入口创建整套应用。沿启动装配追溯会把每个小改动都扩到全仓。
 // 这里按业务入口保留间接调用的回归，再并入所有直接引用改动文件的正式测试。
@@ -53,6 +53,37 @@ export function indexBackendImports(tests) {
     }
   }
   return index;
+}
+
+// 生产代码和渲染器测试都可以直接消费后端的纯模块。沿这些入口继续追踪
+// 类型引用、转导出和间接依赖。保留已删除的候选路径，让下游类型检查能发现断链。
+export function rendererDependency(files) {
+  const changed = new Set(files.filter(file => file.startsWith("apps/backend/src/")));
+  if (!changed.size) return;
+  const ts = createRequire(path.join(backendDir, "package.json"))("typescript");
+  const pending = new Set();
+  for (const subdir of ["src", "tests"]) {
+    for (const file of fs.readdirSync(path.join(rendererDir, subdir), { recursive: true })) {
+      if (/\.[cm]?[jt]sx?$/.test(file)) pending.add("apps/desktop/renderer/" + subdir + "/" + file.replaceAll("\\", "/"));
+    }
+  }
+  for (const source of pending) {
+    const text = fs.readFileSync(path.join(repoRoot, source), "utf8");
+    for (const { fileName } of ts.preProcessFile(text, true, true).importedFiles) {
+      if (!fileName.startsWith(".")) continue;
+      const target = path.posix.join(path.posix.dirname(source), fileName);
+      if (!target.startsWith("apps/backend/src/")) continue;
+      const base = target.replace(/\.[jt]sx?$/, "");
+      const paths = [base + ".ts", base + ".tsx", base + "/index.ts", base + "/index.tsx", target];
+      for (const file of paths) {
+        if (changed.has(file)) return file;
+        if (fs.statSync(path.join(repoRoot, file), { throwIfNoEntry: false })?.isFile()) {
+          pending.add(file);
+          break;
+        }
+      }
+    }
+  }
 }
 
 export function selectBackend(files, tests, getImports = () => indexBackendImports(tests)) {

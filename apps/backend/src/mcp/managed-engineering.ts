@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { EngineeringJobs, type EngineeringJob, type EngineeringTerminal } from "../storage/conversation/engineering-jobs.js";
+import { EngineeringJobs, type EngineeringJob, type EngineeringResult, type EngineeringTerminal } from "../storage/conversation/engineering-jobs.js";
 import type { RoleAccess } from "../application/role/role-access.js";
 import { AppError, PiAdminSeatRequiredError } from "../domain/errors.js";
 import type { ExtensionFiles } from "../application/extensions/extension-files.js";
@@ -32,6 +32,7 @@ type ActiveJob = {
   nonce: string; token: string; timer: NodeJS.Timeout; failureCode?: string;
   hasSuccessfulCall: () => boolean; session?: EngineeringSession;
   dispatched: boolean; stopping?: Promise<void>; poll?: NodeJS.Timeout; reading?: Promise<boolean>;
+  pending?: { prepare: () => EngineeringResult; result?: EngineeringResult; retries: number };
 };
 const reply = (content: Record<string, unknown>) => ({ isError: false, structuredContent: content, content });
 
@@ -199,7 +200,7 @@ export class ManagedEngineering {
     try {
       if (this.jobs.get(jobId) === active) context.onDispatch?.();
       context.checkDispatch?.();
-      if (context.signal.aborted || this.jobs.get(jobId) !== active || active.stopping || this.clients.get(roleId) !== connection)
+      if (context.signal.aborted || this.jobs.get(jobId) !== active || active.stopping || active.pending || this.clients.get(roleId) !== connection)
         throw new Error("PI_ROLE_STOPPED");
       active.dispatched = true;
       // 通知是主路径。长时间没有终态时，合并后台补查与主角色的并发查询。
@@ -314,6 +315,7 @@ export class ManagedEngineering {
   private finish(id: string, status: EngineeringTerminal, summary: string, receipt?: EngineeringReceipt) {
     const job = this.jobs.get(id);
     if (!job) return;
+    if (job.pending) return this.commit(id, job);
     this.proxy.revoke(job.token);
     clearTimeout(job.timer);
     clearInterval(job.poll);
@@ -326,6 +328,11 @@ export class ManagedEngineering {
       status = "failed";
       summary = "ENGINEERING_MODEL_RECEIPT_MISSING";
     }
+    const finishedAt = new Date().toISOString();
+    job.pending = { retries: 0, prepare: () => this.prepareResult(id, job, status, summary, finishedAt, receipt) };
+    this.commit(id, job);
+  }
+  private prepareResult(id: string, job: ActiveJob, status: EngineeringTerminal, summary: string, finishedAt: string, receipt?: EngineeringReceipt): EngineeringResult {
     const stored = this.store(job.roleId, jobs => jobs.find(id));
     let outputDigest: string | null = null;
     if (status === "completed" && stored) {
@@ -341,17 +348,31 @@ export class ManagedEngineering {
       }
     }
     const verification = status === "completed" ? receipt?.verification ?? "not_run" : "unknown";
+    if (job.session) this.sessions.release(id, job.session,
+      status === "completed" && stored?.purpose !== "review" && !job.stopping && !this.closing &&
+        this.clients.get(job.roleId) === job.connection ? receipt?.sessionId : undefined);
+    return { status, summary, finishedAt, outputDigest, verification, ...(receipt?.checks && { checks: receipt.checks }) };
+  }
+  private commit(id: string, job: ActiveJob) {
+    const pending = job.pending;
+    if (!pending || this.jobs.get(id) !== job) return;
+    clearTimeout(job.timer);
+    let changed: boolean;
     try {
-      this.store(job.roleId, jobs => jobs.settle(id, status, summary, new Date().toISOString(),
-        { outputDigest, verification, ...(receipt?.checks && { checks: receipt.checks }) }));
-    } finally {
-      if (job.session) this.sessions.release(id, job.session,
-        status === "completed" && stored?.purpose !== "review" && !job.stopping && !this.closing &&
-          this.clients.get(job.roleId) === job.connection ? receipt?.sessionId : undefined);
-      this.jobs.delete(id);
-      this.notify();
+      // 冻结、收权、回收会话只做一次。后续只重试本机结算，不再向执行器发请求。
+      const result = pending.result ??= pending.prepare();
+      changed = this.store(job.roleId, jobs => jobs.commitResult(id, result));
+    } catch (error) {
+      console.error("ENGINEERING_COMMIT_FAILED", id, error);
+      if (!this.closing) {
+        const delay = Math.min(30_000, 250 * 2 ** pending.retries++);
+        job.timer = setTimeout(() => this.commit(id, job), delay).unref();
+      }
+      return;
     }
-    if (!this.closing) this.schedule(job.roleId);
+    this.jobs.delete(id);
+    this.notify();
+    if (changed && !this.closing) this.schedule(job.roleId);
   }
   private async call(roleId: string, action: string, args: Record<string, unknown>, context: ConversationToolContext) {
     if (typeof args.jobId !== "string" || Object.keys(args).length !== 1) throw new AppError(400, "ENGINEERING_ARGUMENTS_INVALID", "请只提供工程编号");
@@ -371,6 +392,7 @@ export class ManagedEngineering {
     return reply({ ...publicResult(job), diagnostics, steps: action === "status" ? steps.slice(-1) : steps });
   }
   private refresh(id: string, job: ActiveJob) {
+    if (job.pending) { this.commit(id, job); return Promise.resolve(true); }
     return job.reading ??= this.snapshot(id, job).finally(() => { delete job.reading; });
   }
   // 仅读原连接。回读期间若通知已完成结算或连接断开，旧应答不能覆盖本地终态。
@@ -388,6 +410,7 @@ export class ManagedEngineering {
   private async requestStop(id: string, reason: "cancelled" | "timed_out") {
     const job = this.jobs.get(id);
     if (!job) return;
+    if (job.pending) return this.commit(id, job);
     if (job.stopping) return job.stopping;
     if (!job.dispatched) return this.finish(id, reason, reason);
     this.proxy.revoke(job.token);
@@ -395,7 +418,7 @@ export class ManagedEngineering {
     job.stopping = (async () => {
       await this.snapshot(id, job, reason);
       // 停止应答也可能丢失。只补查一次，不重发取消，更不重派工程。
-      if (this.jobs.get(id) === job) await this.snapshot(id, job);
+      if (this.jobs.get(id) === job && !job.pending) await this.snapshot(id, job);
       if (this.jobs.get(id) === job) this.finish(id, "interrupted_unknown", "工程停止回执未确认，结果待核查");
     })();
     return job.stopping;
@@ -441,5 +464,7 @@ export class ManagedEngineering {
     this.closing = true;
     this.sessions.stop();
     await Promise.all([...this.stopping, ...[...this.clients.keys()].map(roleId => this.stop(roleId))]);
+    for (const [id, job] of this.jobs) this.commit(id, job);
+    if (this.jobs.size) throw new Error("ENGINEERING_COMMIT_FAILED");
   }
 }

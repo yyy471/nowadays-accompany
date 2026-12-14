@@ -18,6 +18,10 @@ export type EngineeringVerification = "not_run" | "passed" | "failed" | "unknown
 export type EngineeringCheck = {
   key: string; state: Exclude<EngineeringVerification, "not_run">; environment: string;
 };
+export type EngineeringResult = {
+  status: EngineeringTerminal; summary: string; finishedAt: string;
+  outputDigest: string | null; verification: EngineeringVerification; checks?: EngineeringCheck[];
+};
 // 与 pi-mcp 的 draft_test 沙箱协议同步。切换模型或执行器不改变测试环境。
 const testEnvironment = `draft-test-v1/${process.version}/${process.platform}/${process.arch}`;
 export interface EngineeringJob extends Round {
@@ -143,6 +147,23 @@ export class EngineeringJobs {
     if (stale || states.has("unknown")) return "unknown";
     if (items.size || legacyPassed) return "passed";
     return legacyRetest ? "unknown" : "not_run";
+  }
+  // 首份已核验结果独立提交。即便后面的唤醒事务回滚，重投或重启也只能使用原结果。
+  commitResult(id: string, result: EngineeringResult) {
+    this.db.prepare(`INSERT INTO engineering_pending_results(job_id,result_json)
+      SELECT job_id, ? FROM engineering_jobs WHERE job_id=? AND status='running'
+      ON CONFLICT(job_id) DO NOTHING`).run(JSON.stringify(result), id);
+    return this.recoverResult(id, result.finishedAt);
+  }
+  recoverResult(id: string, now: string) {
+    return this.db.transaction(() => {
+      const json = this.db.prepare("SELECT result_json FROM engineering_pending_results WHERE job_id=?").pluck().get(id);
+      if (typeof json !== "string") return this.settle(id, "interrupted_unknown", "宿主重新启动，工程结果待核查", now);
+      const result = JSON.parse(json) as EngineeringResult;
+      const changed = this.settle(id, result.status, result.summary, result.finishedAt, result);
+      this.db.prepare("DELETE FROM engineering_pending_results WHERE job_id=?").run(id);
+      return changed;
+    })();
   }
   settle(id: string, state: EngineeringTerminal, summary: string, finishedAt: string,
     evidence: Partial<Pick<EngineeringJob, "outputDigest" | "verification">> & { checks?: EngineeringCheck[] } = {}) {

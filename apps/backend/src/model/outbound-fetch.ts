@@ -1,5 +1,5 @@
 import {
-  activeOutboundNetwork,
+  fallbackOutboundNetwork,
   type OutboundNetwork,
 } from "./outbound-network.js";
 
@@ -14,7 +14,7 @@ import {
 export async function outboundFetch(
   url: string,
   init: RequestInit = {},
-  network: OutboundNetwork = activeOutboundNetwork(),
+  network: OutboundNetwork = fallbackOutboundNetwork(),
 ): Promise<Response> {
   const { dispatcher } = await network.resolve(url);
   // undici 的 Dispatcher 与 Node 内置 fetch 的 dispatcher 类型来自不同副本，

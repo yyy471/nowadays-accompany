@@ -1,12 +1,7 @@
 import {createEmptyWindowSceneState,mergeSceneLedgerPatch,type SceneLedgerPatch,type WindowSceneState} from "../../domain/scene-ledger.js";
 
-type Person = WindowSceneState["present"][number];
-export interface RoomLedger {
-  timeAndScene: WindowSceneState["timeAndScene"];
-  positions: Omit<Person,"subtext">[];
-  spatialRelations: string;
-  userLocked: WindowSceneState["userLocked"];
-}
+import type { RoomLedger } from "../../domain/room-turn.js";
+export type { RoomLedger } from "../../domain/room-turn.js";
 interface Actor {roleId:string;name:string;subtext?:string;attire?:WindowSceneState["roleAttire"]}
 type Cast=ReadonlyArray<{roleId:string;name:string}>;
 

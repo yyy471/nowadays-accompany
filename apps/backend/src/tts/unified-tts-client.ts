@@ -1,3 +1,4 @@
+import type { OutboundNetwork } from "../model/outbound-network.js";
 import { outboundFetch } from "../model/outbound-fetch.js";
 import { z } from "zod";
 import {
@@ -97,6 +98,7 @@ export class UnifiedTtsClient {
     private readonly baseUrl: string,
     private readonly timeoutMs: number = DEFAULT_TTS_TIMEOUT_MS,
     private readonly maxAudioBytes: number = MAX_TTS_AUDIO_BYTES,
+    private readonly outbound?: OutboundNetwork,
   ) {}
 
   async probe(signal?: AbortSignal): Promise<VoiceProbeResult> {
@@ -134,7 +136,7 @@ export class UnifiedTtsClient {
           body: form,
           redirect: "manual",
           signal: scope.signal,
-        });
+        }, this.outbound);
       } catch {
         throw scope.error();
       }
@@ -239,7 +241,7 @@ export class UnifiedTtsClient {
         headers: { accept: "application/json" },
         redirect: "manual",
         signal: scope.signal,
-      });
+      }, this.outbound);
     } catch {
       throw scope.error();
     }

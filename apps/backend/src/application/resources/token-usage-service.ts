@@ -1,3 +1,5 @@
+import { acknowledgeUsage, commitUsage, pendingRoleUsage, pendingUsage, queueUsage } from "../../storage/core/pending-usage.js";
+import type Database from "better-sqlite3";
 import { canonicalModel } from "../../domain/model-providers.js";
 import { modelConfigSchema } from "../../domain/resource.js";
 import type { CallDiagnostics } from "../../domain/token-usage.js";
@@ -91,6 +93,58 @@ export class TokenUsageService {
    */
   recordCall(event: TokenUsageCallEvent): void {
     try {
+      const snapshot = this.snapshot(event);
+      queueUsage(this.appStore.db, snapshot);
+      if (event.roleId && event.sourceCallId.startsWith(`role:${event.roleId}:`)) {
+        const roleId = event.roleId;
+        const id = event.sourceCallId.slice(`role:${roleId}:`.length);
+        try {
+          this.roleAccess.withStore(roleId, storage => acknowledgeUsage(storage.business.db, id));
+        } catch { /* 已移交应用库；恢复时去重并重新确认。 */ }
+      }
+      this.settle(snapshot);
+    } catch {
+      // 角色库仍有本机记录，应用库临时不可写时不打断回复。
+    }
+  }
+
+  private snapshot(event: TokenUsageCallEvent): TokenUsageCallEvent {
+    const info = event.resourceId ? this.resolveResourceInfo(event.resourceId) : null;
+    return {
+      ...event,
+      roleName: event.roleName?.trim() || (event.roleId ? this.resolveRoleName(event.roleId) : ""),
+      resourceName: event.resourceName?.trim() || info?.name || "",
+      provider: event.provider ?? info?.provider ?? null,
+    };
+  }
+
+  /** 在目录被删除或覆盖前，移交失败须中止清理。 */
+  handoff(roleId: string, db: Database.Database): void {
+    this.transferPending(roleId, db);
+    const name = db.prepare("SELECT display_name FROM roles WHERE role_id = ?").pluck().get(roleId);
+    if (typeof name === "string") this.store.snapshotRole(roleId, name);
+  }
+
+  private transferPending(roleId: string, db: Database.Database): void {
+    const events = pendingRoleUsage(db, roleId);
+    for (const event of events) {
+      queueUsage(this.appStore.db, this.snapshot(event), true);
+      acknowledgeUsage(db, event.sourceCallId.slice(`role:${roleId}:`.length));
+    }
+  }
+
+  recover(): void {
+    for (const index of this.appStore.listRoleIndexes()) {
+      if (index.initStatus !== "ready") continue;
+      try {
+        this.roleAccess.withStore(index.roleId, storage => this.transferPending(index.roleId, storage.business.db));
+      } catch { /* 单角色不可读不阻断其他角色。 */ }
+    }
+    for (const event of pendingUsage(this.appStore.db)) this.settle(event);
+  }
+
+  private settle(event: TokenUsageCallEvent): void {
+    try {
       const occurredAt = event.occurredAt || this.now().toISOString();
       const localDate = this.safeLocalDate(occurredAt);
       const roleName =
@@ -113,7 +167,7 @@ export class TokenUsageService {
         if (Number.isFinite(amount) && amount >= 0) diagnostics.fee = { currency: price.currency, amount, estimated: true };
       }
       if (event.status === "failed" && !diagnostics.failure) diagnostics.failure = "UNKNOWN";
-      this.store.upsertRecord({
+      commitUsage(this.appStore.db, event, () => this.store.upsertRecord({
         ...(Object.keys(diagnostics).length ? { diagnostics } : {}),
         sourceCallId: event.sourceCallId,
         ...(event.engineering && { engineering: event.engineering }),
@@ -135,7 +189,7 @@ export class TokenUsageService {
           ? sanitizeTokenBigInt(event.usage?.cacheCreationTokens)
           : 0n,
         outputTokens: reported ? sanitizeTokenBigInt(event.usage?.outputTokens) : 0n,
-      });
+      }));
     } catch {
       // 记账异常隔离：不打断主业务链路。
     }
@@ -260,6 +314,7 @@ export class TokenUsageService {
     category?: TokenUsageCategory | null;
     modelKey?: string | null;
   }): TokenUsageSummaryView {
+    this.recover();
     const endDate = localDateFromIso(this.now().toISOString(), this.timeZone);
     const startDate =
       input.range === "today"

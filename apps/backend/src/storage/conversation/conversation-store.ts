@@ -15,6 +15,7 @@ import { observeDialogue } from "./dialogue-batches.js";
 import type { SceneBackground } from "../../domain/scene-background.js";
 import type Database from "better-sqlite3";
 import { SceneImageStore } from "../media/scene-image-store.js";
+import { StreamReplay } from "./stream-replay.js";
 import { appendStreamEvent } from "./stream-event.js";
 import { segmentDirectives } from "../../domain/segment-performance.js";
 import type {
@@ -39,7 +40,6 @@ import {
   ExecutionNotFoundError,
   ExecutionNotRunningError,
   MessageNotFoundError,
-  SseCursorInvalidError,
   StateVersionConflictError,
   WindowNotFoundError,
 } from "../../domain/errors.js";
@@ -77,16 +77,6 @@ interface ExecutionRow {
   dialogue_preset_version: number | null;
   created_at: string;
   updated_at: string;
-}
-
-interface StreamRow {
-  stream_event_id: number;
-  role_id: string;
-  window_id: string | null;
-  execution_id: string;
-  event_type: ConversationStreamType;
-  payload_json: string;
-  created_at: string;
 }
 
 interface MessageRow {
@@ -260,12 +250,14 @@ export class ConversationStore {
   readonly toolReceipts: ToolReceiptStore;
   readonly recovery: ExecutionRecoveryStore;
   readonly segments: MessageSegmentReader;
+  private readonly replay: StreamReplay;
 
   constructor(
     private readonly db: Database.Database,
     private readonly roleId: string,
     private readonly timeZone?: string,
   ) {
+    this.replay = new StreamReplay(db, roleId);
     this.modelCalls = new ModelCallStore(db, roleId);
     this.recovery = new ExecutionRecoveryStore(db, roleId);
     // 保留会话入口的事件写入策略。房间编号不属于直聊窗口，房间执行会将窗口置空。
@@ -727,48 +719,11 @@ export class ConversationStore {
     return row?.story_intent_id ?? null;
   }
 
-  /**
-   * 同窗口等待用户回应的暂停任务（DL-158）。
-   *
-   * 模型暂停（内容待澄清）或熔断暂停的任务保留 `continuable = 1`；
-   * 用户在该窗口发新消息时自动接回同一任务，不另开新任务链。
-   */
   findResumablePausedTask(
     windowId: string,
     first?: { channel: MessageChannel; sequence: number; request_id: string | null },
-  ): string | null {
-    // 维护窗口、停用资源与实际领取均按最早一条待处理消息核对。显式答复不回退到其他等待。
-    const head = first ?? this.db.prepare(`SELECT m.channel, m.sequence, r.request_id
-      FROM messages m LEFT JOIN task_reply_requests r ON r.reply_message_id=m.message_id AND r.status='settled'
-      WHERE m.window_id=? AND m.sender='user' AND m.deleted_at IS NULL AND m.status<>'transfer_interrupted'
-        AND m.claimed_by_execution_id IS NULL AND m.processed_by_execution_id IS NULL
-      ORDER BY m.sequence LIMIT 1`).get(windowId) as typeof first;
-    if (!head) return null;
-    if (head.request_id !== null) {
-      return new TaskReplyRequests(this.db, this.roleId).resumableTaskForWindow(windowId, head.sequence, head.request_id);
-    }
-    const { channel } = head;
-    const row = this.db
-      .prepare(
-        `SELECT t.task_id AS task_id
-           FROM tasks t
-           JOIN execution_tasks et ON et.task_id = t.task_id
-           JOIN executions e ON e.execution_id = et.execution_id
-           LEFT JOIN messages trigger ON trigger.message_id = e.trigger_message_id
-          WHERE e.window_id = ? AND e.role_id = ?
-            AND et.relation IN ('initiates','continues')
-            AND NOT EXISTS (SELECT 1 FROM execution_tasks newer JOIN executions x USING(execution_id)
-              WHERE newer.task_id=t.task_id AND newer.relation IN ('initiates','continues') AND x.rowid>e.rowid)
-            AND COALESCE(trigger.channel, (SELECT reply.channel FROM messages reply
-              WHERE reply.execution_id=e.execution_id AND reply.window_id=e.window_id AND reply.sender='assistant'
-              ORDER BY reply.sequence DESC LIMIT 1), 'scene') = ?
-            AND t.status = 'paused' AND t.origin = 'user' AND t.continuable = 1
-            AND t.wait_reason IN ('AWAITING_USER_INPUT', 'CIRCUIT_BREAKER')
-          ORDER BY e.created_at DESC, e.rowid DESC
-          LIMIT 1`,
-      )
-      .get(windowId, this.roleId, channel) as { task_id: string } | undefined;
-    return row?.task_id ?? null;
+  ) {
+    return new TaskReplyRequests(this.db, this.roleId).findResumablePausedTask(windowId, first);
   }
 
   beginExecution(input: {
@@ -2746,19 +2701,8 @@ export class ConversationStore {
     });
   }
 
-  listStreamEventsAfter(
-    windowId: string,
-    after: number,
-    limit = 200,
-  ): ConversationStreamEvent[] {
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM execution_stream_events
-          WHERE role_id = ? AND window_id = ? AND stream_event_id > ?
-          ORDER BY stream_event_id ASC LIMIT ?`,
-      )
-      .all(this.roleId, windowId, after, limit) as StreamRow[];
-    return rows.map(mapStreamEvent);
+  listStreamEventsAfter(windowId: string, after: number, limit = 200) {
+    return this.replay.listStreamEventsAfter(windowId, after, limit);
   }
 
   sharesAfter(windowId: string, after: number) {
@@ -2785,43 +2729,16 @@ export class ConversationStore {
       }[];
   }
 
-  listLatestEvents(
-    executionId: string,
-    limit = 50,
-  ): ConversationStreamEvent[] {
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM execution_stream_events
-          WHERE role_id = ? AND execution_id = ?
-          ORDER BY stream_event_id DESC LIMIT ?`,
-      )
-      .all(this.roleId, executionId, limit) as StreamRow[];
-    return rows.reverse().map(mapStreamEvent);
+  listLatestEvents(executionId: string, limit = 50) {
+    return this.replay.listLatestEvents(executionId, limit);
   }
 
-  latestEventId(windowId: string): number {
-    const row = this.db
-      .prepare(
-        "SELECT COALESCE(MAX(stream_event_id), 0) AS latest FROM execution_stream_events WHERE role_id = ? AND window_id = ?",
-      )
-      .get(this.roleId, windowId) as { latest: number };
-    return row.latest;
+  latestEventId(windowId: string) {
+    return this.replay.latestEventId(windowId);
   }
 
-  validateCursor(windowId: string, after: number): void {
-    if (after === 0) {
-      return;
-    }
-    const row = this.db
-      .prepare(
-        "SELECT stream_event_id FROM execution_stream_events WHERE role_id = ? AND window_id = ? AND stream_event_id = ?",
-      )
-      .get(this.roleId, windowId, after) as
-      | { stream_event_id: number }
-      | undefined;
-    if (!row) {
-      throw new SseCursorInvalidError(after);
-    }
+  validateCursor(windowId: string, after: number) {
+    this.replay.validateCursor(windowId, after);
   }
 
   startModelCall(input: StartModelCallInput): string {
@@ -3111,18 +3028,6 @@ function mapExecution(row: ExecutionRow): ExecutionRecord {
     dialoguePresetVersion: row.dialogue_preset_version ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
-  };
-}
-
-function mapStreamEvent(row: StreamRow): ConversationStreamEvent {
-  return {
-    streamEventId: row.stream_event_id,
-    roleId: row.role_id,
-    windowId: row.window_id,
-    executionId: row.execution_id,
-    type: row.event_type,
-    payload: parseJsonObject(row.payload_json),
-    createdAt: row.created_at,
   };
 }
 

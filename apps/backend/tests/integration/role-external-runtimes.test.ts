@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
+import { once } from "node:events";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -44,6 +46,35 @@ test("有在途工作时等到停机确认才关闭角色外置资源，恢复�
   exit.resolve();
   await closing;
   assert.equal(app.appStore.db.open, false);
+});
+
+test("关闭入口立即拒绝新工作，慢请求读完再验，已派发租约仍走释放鉴权", { timeout: 15_000 }, async t => {
+  const f = createFixture([]);
+  const { app, roleId, windowId } = f;
+  const release = deferred<void>();
+  t.after(async () => { release.resolve(); await f.close(); });
+  const base = await start(f);
+  app.externalRuntimes.register(roleId, "session", { close() { return release.promise; } });
+  const route = `/v1/roles/${roleId}/windows/${windowId}/messages`;
+  const message = { content: "正在退出", sourcePlatform: "nowadays", submissionId: randomUUID() };
+  const entered = once(app.server, "request");
+  const slow = http.request(base + route, { method:"POST", headers:{"content-type":"application/json"} });
+  const response = once(slow, "response");
+  slow.flushHeaders();
+  await entered;
+  const closing = app.close();
+  slow.end(JSON.stringify(message));
+  const [result] = await response;
+  result.resume();
+  assert.equal(result.statusCode, 503);
+  for (const request of [await api(base, "GET", "/v1/health"), await api(base, "POST", route, message)]) {
+    assert.equal(request.status, 503);
+    assert.equal(errorOf(request).code, "BACKEND_SHUTTING_DOWN");
+  }
+  assert.notEqual((await api(base, "POST", "/v1/internal/model-proxy/release")).status, 503);
+  assert.equal(app.services.messages.list(roleId,windowId,null,20).items.some(item => item.content === message.content), false);
+  release.resolve();
+  await closing;
 });
 
 for (const keep of [true, false]) {

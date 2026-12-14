@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { setBodyReadHook } from "./body.js";
 import {
   HttpError,
   isBinaryResponse,
@@ -42,6 +43,7 @@ export class Router {
   constructor(
     private readonly hostToken?: string,
     allowedOrigins: readonly string[] | undefined = undefined,
+    private readonly isDraining?: () => boolean,
   ) {
     this.allowedOrigins = (allowedOrigins ?? []).map((origin) =>
       origin.trim().replace(/\/+$/, "").toLowerCase(),
@@ -137,6 +139,14 @@ export class Router {
         continue;
       }
       try {
+        // 停机后仅接收已派发模型的租约释放。读取慢请求体的期间也可能开始停机。
+        if (this.isDraining && !(route.method === "POST" && url.pathname === "/v1/internal/model-proxy/release")) {
+          const check = () => {
+            if (this.isDraining?.()) throw new HttpError(503, "BACKEND_SHUTTING_DOWN", "后端正在关闭");
+          };
+          check();
+          if (route.method !== "GET") setBodyReadHook(request, check);
+        }
         const params: Record<string, string> = {};
         route.keys.forEach((key, index) => {
           try {

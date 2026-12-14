@@ -7,13 +7,17 @@ import {
   type RequiredIndex,
 } from "./schema-verify.js";
 
-export const APP_SCHEMA_VERSION = 22;
+export const APP_SCHEMA_VERSION = 23;
+const APP_V23_SQL = `CREATE TABLE IF NOT EXISTS pending_token_usage (
+  source_call_id TEXT PRIMARY KEY, event_json TEXT NOT NULL CHECK(json_valid(event_json))
+);`;
 const APP_V20_SQL = `CREATE TABLE IF NOT EXISTS group_rooms (roomId TEXT PRIMARY KEY, name TEXT NOT NULL, createdAt TEXT NOT NULL, directorResourceId TEXT REFERENCES resources(resource_id) ON DELETE SET NULL, directorModelName TEXT)`;
 
 export const APP_TABLES = [
   "roles",
   "resources",
   "group_rooms",
+  "pending_token_usage",
   "builtin_resource_seeds",
   "engineering_settings",
   "engineering_executors",
@@ -321,6 +325,8 @@ CREATE INDEX IF NOT EXISTS idx_role_media_bindings_service
 `;
 
 const APP_COLUMNS: readonly RequiredColumns[] = [
+  { table: "pending_token_usage", columns: ["source_call_id", "event_json"] },
+  { table: "group_rooms", columns: ["metadataRevision"] },
   { table: "dialogue_presets", columns: ["preset_id", "name", "definition_json"] },
   { table: "engineering_settings", columns: ["id", "mode", "members_json", "allow_shell", "default_executor_id", "revision"] },
   { table: "engineering_executors", columns: ["id", "enabled", "executable_path", "allowed_members_json"] },
@@ -427,7 +433,7 @@ export function openAppDatabase(dbPath: string): OpenedDatabase {
       APP_V10_SQL +
       APP_V11_SQL +
       APP_V12_SQL +
-      APP_V13_SQL + APP_V14_SQL + APP_V15_SQL + APP_V17_SQL + APP_V18_SQL + APP_V19_SQL + ';' + APP_V20_SQL + ';' + APP_V21_SQL,
+      APP_V13_SQL + APP_V14_SQL + APP_V15_SQL + APP_V17_SQL + APP_V18_SQL + APP_V19_SQL + ';' + APP_V20_SQL + ';' + APP_V21_SQL + ';ALTER TABLE group_rooms ADD COLUMN metadataRevision INTEGER NOT NULL DEFAULT 0;' + APP_V23_SQL,
     {
       1: (db) => db.exec(APP_V2_SQL),
       2: (db) => db.exec(APP_V3_SQL),
@@ -449,6 +455,10 @@ export function openAppDatabase(dbPath: string): OpenedDatabase {
       18: (db) => db.exec(APP_V19_SQL),
       19: (db) => db.exec(APP_V20_SQL),
       20: migrateAppV21,
+      22: db => {
+        db.exec(APP_V23_SQL);
+        addColumnIfMissing(db, "group_rooms", "metadataRevision", "INTEGER NOT NULL DEFAULT 0");
+      },
       21: (db) => {
         addColumnIfMissing(db, "token_usage_records", "diagnostics_json", "TEXT");
         addColumnIfMissing(db, "model_test_capabilities", "reply_complete", "INTEGER");

@@ -10,9 +10,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { createBackendApp, listen } from "../../src/bootstrap/app.js";
 import { CoplayBatches } from "../../src/application/extensions/coplay-batches.js";
 import { ExtensionHost, type Notice } from "../../src/application/extensions/extension-host.js";
+import { ExtensionFiles } from "../../src/application/extensions/extension-files.js";
 import { ModelRequestFailedError } from "../../src/domain/errors.js";
 import type { ModelEvent } from "../../src/domain/model.js";
-import { createFixtureWithModel, GatedChatModel, ScriptedChatModel } from "../fixtures/conversation-fixture.js";
+import { createFixtureWithModel, deferred, GatedChatModel, ScriptedChatModel } from "../fixtures/conversation-fixture.js";
 import { seedLegacyPresetAssistant } from "../fixtures/legacy-role-fixture.js";
 import { createAdminTools } from "../../src/application/role/admin-tools.js";
 
@@ -764,6 +765,42 @@ test("SEC-03 KV 独立落盘并在重启后恢复，manifest.json 不再携带 K
       assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir,"kv.json"),"utf8")), { count:3 });
     } finally { await app.close(); }
   } finally { await f.close(); }
+});
+
+test("KV 保存失败有限重试，显式报告失败，关闭等待并发新版本并在重启后读回", async t => {
+  const f = createFixtureWithModel(new ScriptedChatModel([]));
+  const host = f.app.services.extensions;
+  const caller = { adminSeat:false, roleId:f.roleId };
+  const blocked = deferred<void>(), release = deferred<void>();
+  const save = ExtensionFiles.prototype.saveKvTextAsync;
+  let attempts = 0;
+  t.mock.method(ExtensionFiles.prototype, "saveKvTextAsync", async function(this: ExtensionFiles, id: string, text: string) {
+    attempts++;
+    if (attempts <= 3 || attempts === 5) throw Error("TEST_KV_FAILURE");
+    if (attempts === 4) { blocked.resolve(); await release.promise; }
+    await save.call(this, id, text);
+  });
+  try {
+    await host.upsert(source("colors", "v1", `export default (_, api) => {
+      api.tools.register({name:"color",scope:"all_roles",description:"color",inputSchema:{type:"object"}},
+        async ({value}) => { if (value) await api.kv.set("color",value); return api.kv.get("color"); });
+    }`));
+    await host.call("colors", "color", caller, {value:"blue"}, {});
+    await assert.rejects(host.flushKv("colors"), { code:"EXTENSION_KV_FLUSH_FAILED" });
+    assert.equal(attempts, 3);
+    const flush = host.flushKv();
+    await blocked.promise;
+    assert.equal(await host.call("colors", "color", caller, {value:"green"}, {}), "green");
+    const close = f.app.close();
+    release.resolve();
+    await Promise.all([flush, close]);
+    assert.equal(attempts, 6);
+    const restarted = createBackendApp(f.app.config, { disablePresetAssistant:true, disableMemoryRuntime:true });
+    try {
+      await restarted.services.extensions.ready;
+      assert.equal(await restarted.services.extensions.call("colors", "color", caller, {}, {}), "green");
+    } finally { await restarted.close(); }
+  } finally { release.resolve(); await f.close(); }
 });
 
 test("SEC-03 旧 manifest.json 的 KV 自动迁移到 kv.json 并清理清单", async () => {

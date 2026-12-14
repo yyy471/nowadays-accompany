@@ -472,6 +472,70 @@ test("单个通知监听者异常不影响其他监听者与工程收尾调度",
   } finally { await f.close(); }
 });
 
+test("工程终态先保存后唤醒，写失败、断线重投和重启均保留首次冻结结果", async () => {
+  const f = createFixtureWithModel(new ScriptedChatModel([]));
+  const { roleId, windowId, app } = f;
+  const pi = app.services.pi as unknown as {
+    jobs: Map<string, unknown>; finish(id: string, status: string, summary: string, receipt?: EngineeringReceipt): void;
+    schedule(roleId: string): void;
+  };
+  const scheduled: string[] = [];
+  pi.schedule = id => scheduled.push(id);
+  const register = (jobId: string) => {
+    const workDir = app.services.extensions.work.workspace("probe", jobId);
+    fs.writeFileSync(path.join(workDir, "entry.mjs"), "export default () => {}");
+    withStorage(f, ({business}) => {
+      const {taskId} = business.createTask({ roleId, goal: "回执故障" });
+      new EngineeringJobs(business.db).register({jobId,roleId,taskId,windowId,workDir,origin:"user",extId:"probe",
+        modelResourceId:null,modelName:null,title:"回执故障",startedAt:new Date().toISOString()});
+      pi.jobs.set(jobId, { roleId, taskId, timer:setTimeout(() => {}, 10_000).unref(), token:"unused", hasSuccessfulCall:()=>true });
+    });
+    return workDir;
+  };
+  const first = randomUUID(), second = randomUUID();
+  try {
+    const dir = register(first);
+    register(second);
+    withStorage(f, ({business}) => {
+      const db = business.db;
+      db.exec("CREATE TRIGGER reject_result BEFORE INSERT ON engineering_pending_results BEGIN SELECT RAISE(ABORT,'TEST_RESULT'); END");
+      pi.finish(first, "completed", "首次成功", { jobId:first, nonce:randomUUID(), sessionId:randomUUID(), state:"completed", summary:"首次成功" });
+      assert.ok(pi.jobs.has(first));
+      db.exec("DROP TRIGGER reject_result");
+      db.exec("CREATE TRIGGER reject_wake BEFORE INSERT ON engineering_wakes BEGIN SELECT RAISE(ABORT,'TEST_WAKE'); END");
+      pi.finish(first, "interrupted_unknown", "断线");
+      assert.equal(new EngineeringJobs(db).find(first)?.status, "running");
+      const json = db.prepare("SELECT result_json FROM engineering_pending_results").pluck().get() as string;
+      assert.doesNotMatch(json, /sessionId|nonce/);
+      fs.writeFileSync(path.join(dir, "entry.mjs"), "changed");
+      db.exec("DROP TRIGGER reject_wake");
+      pi.finish(first, "failed", "过期通知");
+      pi.finish(first, "completed", "重复");
+      const result = new EngineeringJobs(db).find(first)!;
+      assert.equal(result.outputDigest, JSON.parse(json).outputDigest);
+      assert.equal(result.summary, "首次成功");
+      assert.deepEqual(scheduled, [roleId]);
+      db.exec("CREATE TRIGGER reject_wake BEFORE INSERT ON engineering_wakes BEGIN SELECT RAISE(ABORT,'TEST_WAKE'); END");
+      pi.finish(second, "completed", "重启前成功");
+      db.exec("DROP TRIGGER reject_wake");
+      // 模拟进程丢失所有内存跟踪，只留下已持久化回执。
+      clearTimeout((pi.jobs.get(second) as {timer: NodeJS.Timeout}).timer);
+      pi.jobs.clear();
+    });
+    await app.close();
+    const restarted = createBackendApp(app.config, {disablePresetAssistant:true, disableMemoryRuntime:true});
+    try {
+      withStorage(f, ({business}) => {
+        const job = new EngineeringJobs(business.db).find(second)!;
+        assert.equal(job.status, "completed");
+        assert.equal(job.summary, "重启前成功");
+        assert.equal(business.db.prepare("SELECT COUNT(*) FROM engineering_pending_results").pluck().get(), 0);
+        assert.equal(business.db.prepare("SELECT COUNT(*) FROM engineering_wakes").pluck().get(), 2);
+      });
+    } finally { await restarted.close(); }
+  } finally { await f.close(); }
+});
+
 test("New jobs read the current shell setting for the same parent task", async t => {
   const f = createFixtureWithModel(new ScriptedChatModel([say("done")]), { disablePresetAssistant: false, presetAssetsDir: "tests/fixtures" });
   const { app } = f;

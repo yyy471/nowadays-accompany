@@ -16,6 +16,7 @@ import { sceneFeedback, sceneFeedbackPhase, sceneForEachReply, scenePendingLabel
 import { syncMessageFeather } from './message-scroll';
 import type { SceneLayerMode } from './performance';
 import type { ConversationSnapshot } from './use-window-session';
+import type { DraftInput } from './use-window-draft';
 import { shouldAdvanceFromClick, shouldAdvanceFromKey } from './advance';
 import { canOfferStoryContinue, storyFailureText, storySubmissionText, storyWaitText } from './story-continue';
 import { ComposerAttachments } from './ComposerAttachments';
@@ -49,122 +50,25 @@ function dateCaption(key: string): string {
 
 export type DialogueLocation = { rowId: number; sequence: number; fromHistory: boolean; scrollAnchor?: boolean };
 
-export function ChatPane({
-  snapshot,
-  pendingVoiceId,
-  playingId,
-  follow,
-  hasNew,
-  liveRowId,
-  theater, theaterRowId, reveal, onDocument, onReplayNext, onSkipRead,
-  location,
-  dateNotice,
-  requestDraftFocus,
-  awaitingReplyIds,
-  replyTarget,
-  onReplyTarget,
-  initialDraft, modelMissing, openingDraft, onOpeningDraft,
-  onDraftChange,
-  recoveredDraft,
-  onRecoveredDraftApplied,
-  clearDraft,
-  onClearDraftApplied,
-  settledAttachments = null,
-  onSettledAttachmentsApplied,
-  onDraftFocusHandled,
-  onScrollFollow,
-  onLatest,
-  onSend,
-  onLocateMessage,
-  onStoryContinue,
-  onTyping,
-  onLoadOlder,
-  onAdvance,
-  onAdvanceAll,
-  onSpeaker,
-  onGenerateScene,
-  onRetryScene,
-  onRegenerateScene,
-  onOpenScene,
-  activeSceneMessageId = null,
-  precheckingSceneIds,
-  waitReason,
-  roleStopped,
-  resuming,
-  voiceUnavailable,
-  onResumeRole,
-  onConfigureModel,
-  onRetryWaiting,
-  onRetryFailedReply,
-  onRetryStoryContinue,
-  onEditMessage,
-  onDeleteMessage,
-  onRegenerateMessage,
-  replySettled,
-  onDismissReplySettled,
-  openingGreetings = [],
-  openingStages = [],
-  roleName = '',
-  onSwitchOpeningGreeting,
-}: {
+type DialogueFacts = {
   snapshot: ConversationSnapshot;
-  pendingVoiceId: number | null;
-  playingId: number | null;
-  follow: boolean;
-  hasNew: boolean;
-  liveRowId: number | null;
-  onReplayNext?: () => void;
-  onSkipRead?: () => void;
-  theater: boolean; theaterRowId?: number; reveal: { id: number; offset: number } | null; onDocument: (row: PerfRow) => void;
-  location: DialogueLocation | null;
-  dateNotice: string | null;
-  requestDraftFocus: number;
   /** DL-208：当前窗口由 task API 投影的真实助手提问锚点。 */
   awaitingReplyIds: ReadonlySet<string>;
-  /** 已选中的动态提问；发送时沿原路径携带 replyToMessageId。 */
-  replyTarget: string | null;
-  onReplyTarget: (messageId: string | null) => void;
-  initialDraft: string;
   modelMissing: boolean;
-  openingDraft?: { text: string; stageId: string };
-  onOpeningDraft: (value: { text: string; stageId: string } | undefined) => void;
-  onDraftChange: (value: string) => void;
-  recoveredDraft: { value: string; sequence: number } | null;
-  onRecoveredDraftApplied: () => void;
-  /** 快照确认原提交已入库且草稿未被编辑：清空输入区（283 §9 R02）。 */
-  clearDraft: number | null;
-  /** 清空信号已消费：父页面据此丢弃它，切回窗口时不重放（283 §10 R02）。 */
-  onClearDraftApplied: () => void;
-  /** 发送提交已获后端确认，可安全释放暂存附件的本地预览缓冲。 */
-  settledAttachments?: number | null;
-  onSettledAttachmentsApplied?: () => void;
-  onDraftFocusHandled: () => void;
-  onScrollFollow: (follow: boolean, rowId?: number) => void;
-  onLatest: () => void;
-  onSend: (text: string, attachmentIds: string[], references?: MessageReferenceInput[]) => boolean;
-  onLocateMessage?: (messageId: string) => void;
-  /** 空输入时推进一次故事续写；不产生用户消息。 */
-  onStoryContinue: () => boolean;
-  onTyping: () => void;
-  onLoadOlder: () => void;
-  onAdvance: () => void;
-  onAdvanceAll?: () => void;
-  onSpeaker: (row: PerfRow) => void;
-  onGenerateScene: (messageId: string) => void;
-  onRetryScene: (messageId: string, mode: SceneLayerMode) => void;
-  /** 已有成图时重画：沿用该图原有图层，并在生成期间保留旧图。 */
-  onRegenerateScene: (scene: PerfScene) => void;
-  onOpenScene: (scene: PerfScene) => void;
-  /** 当前已在左侧舞台展示的过场图所属消息编号，供查看/收起状态切换。 */
-  activeSceneMessageId?: string | null;
-  /** 正在读取可用图层的消息集合，便于展示预检阶段文案。 */
-  precheckingSceneIds?: ReadonlySet<string>;
-  /** 已收下但未安排回复的原因；显示等待原因与恢复入口。 */
-  waitReason: string | null;
   /** 页面已知角色处于停止状态；发送被拒绝时也会进入同一恢复入口。 */
   roleStopped: boolean;
   resuming: boolean;
-  voiceUnavailable: string | null;
+  /** DL-235：多阶段/单阶段角色卡开场白列表（首条真实用户消息/续写前可切换或覆盖）。 */
+  openingGreetings?: ReadonlyArray<StageCardGreeting>;
+  openingStages?: ReadonlyArray<StageCardItem>;
+  roleName?: string;
+};
+
+type DialogueActions = {
+  onSend: (text: string, attachmentIds: string[], references?: MessageReferenceInput[]) => boolean;
+  /** 空输入时推进一次故事续写；不产生用户消息。 */
+  onStoryContinue: () => boolean;
+  onTyping: () => void;
   onResumeRole: () => void;
   onConfigureModel: () => void;
   onRetryWaiting: () => void;
@@ -177,15 +81,73 @@ export function ChatPane({
   onDeleteMessage: (messageId: string) => Promise<boolean>;
   /** DL-204：重新生成整轮助手回复，返回是否成功。 */
   onRegenerateMessage: (messageId: string) => Promise<boolean>;
+  onSwitchOpeningGreeting?: (input: { greetingId?: string; content?: string; stageId?: string }) => Promise<boolean>;
+};
+
+type ReadingControls = {
+  follow: boolean;
+  hasNew: boolean;
+  liveRowId: number | null;
+  location: DialogueLocation | null;
+  dateNotice: string | null;
+  onScrollFollow: (follow: boolean, rowId?: number) => void;
+  onLatest: () => void;
+  onLocateMessage?: (messageId: string) => void;
+  onLoadOlder: () => void;
+  onAdvance: () => void;
+  onAdvanceAll?: () => void;
+};
+
+type PlaybackControls = {
+  pendingVoiceId: number | null;
+  playingId: number | null;
+  onReplayNext?: () => void;
+  onSkipRead?: () => void;
+  theater: boolean; theaterRowId?: number; reveal: { id: number; offset: number } | null; onDocument: (row: PerfRow) => void;
+  onSpeaker: (row: PerfRow) => void;
+  onGenerateScene: (messageId: string) => void;
+  onRetryScene: (messageId: string, mode: SceneLayerMode) => void;
+  /** 已有成图时重画：沿用该图原有图层，并在生成期间保留旧图。 */
+  onRegenerateScene: (scene: PerfScene) => void;
+  onOpenScene: (scene: PerfScene) => void;
+  /** 当前已在左侧舞台展示的过场图所属消息编号，供查看/收起状态切换。 */
+  activeSceneMessageId?: string | null;
+  /** 正在读取可用图层的消息集合，便于展示预检阶段文案。 */
+  precheckingSceneIds?: ReadonlySet<string>;
+  voiceUnavailable: string | null;
+};
+
+type ReplySelection = {
+  /** 已选中的动态提问；发送时沿原路径携带 replyToMessageId。 */
+  replyTarget: string | null;
+  onReplyTarget: (messageId: string | null) => void;
   /** DL-208：另一处已结算当前提问；保留草稿并提示，下一次发送才作为普通消息。 */
   replySettled: boolean;
   onDismissReplySettled: () => void;
-  /** DL-235：多阶段/单阶段角色卡开场白列表（首条真实用户消息/续写前可切换或覆盖）。 */
-  openingGreetings?: ReadonlyArray<StageCardGreeting>;
-  openingStages?: ReadonlyArray<StageCardItem>;
-  roleName?: string;
-  onSwitchOpeningGreeting?: (input: { greetingId?: string; content?: string; stageId?: string }) => Promise<boolean>;
+};
+
+export function ChatPane({ facts, actions, reading, playback, draftInput, selection }: {
+  facts: DialogueFacts;
+  actions: DialogueActions;
+  reading: ReadingControls;
+  playback: PlaybackControls;
+  draftInput: DraftInput;
+  selection: ReplySelection;
 }) {
+  const { snapshot, modelMissing, awaitingReplyIds, roleStopped, resuming,
+    openingGreetings = [], openingStages = [], roleName = '' } = facts;
+  const { waitReason } = snapshot;
+  const { onSend, onStoryContinue, onTyping, onResumeRole, onConfigureModel, onRetryWaiting, onRetryFailedReply,
+    onRetryStoryContinue, onEditMessage, onDeleteMessage, onRegenerateMessage, onSwitchOpeningGreeting } = actions;
+  const { follow, hasNew, liveRowId, location, dateNotice, onScrollFollow, onLatest, onLocateMessage,
+    onLoadOlder, onAdvance, onAdvanceAll } = reading;
+  const { pendingVoiceId, playingId, onReplayNext, onSkipRead, theater, theaterRowId, reveal, onDocument,
+    onSpeaker, onGenerateScene, onRetryScene, onRegenerateScene, onOpenScene, activeSceneMessageId = null,
+    precheckingSceneIds, voiceUnavailable } = playback;
+  const { replyTarget, onReplyTarget, replySettled, onDismissReplySettled } = selection;
+  const { requestDraftFocus, initialDraft, openingDraft, onOpeningDraft, onDraftChange, recoveredDraft,
+    onRecoveredDraftApplied, clearDraft, onClearDraftApplied, settledAttachments, onSettledAttachmentsApplied,
+    onDraftFocusHandled } = draftInput;
   const policy = useMotionPolicy();
   const scroller = useRef<HTMLDivElement>(null);
   const draft = useRef<HTMLTextAreaElement>(null);

@@ -325,9 +325,16 @@ async function run() {
       await wait("document.querySelector('.extension-tool')?.textContent==='stamp → 仅主角色'", '新版空名单已刷新');
       await clickAction('widget','v2','increment',{ok:true,data:2});
       const oldUrl = await ev("document.querySelector('[data-extension-slot=page]').src");
-      const toggle = () => ev("document.querySelector('.extension-page [role=switch]').click()");
+      const toggle = async checked => {
+        // 停用快照先于旧进程回收和 KV 落盘返回。开关忙碌时会主动拦截下一次点击。
+        const control = '.extension-page [role=switch][aria-label="slot-demo"]';
+        const ready = value => `${control}[aria-checked="${value}"]:enabled:not([aria-busy=true]):not([aria-disabled=true])`;
+        await wait(`!!document.querySelector('${ready(!checked)}')`, '扩展开关可操作');
+        await ev(`document.querySelector('${ready(!checked)}').click()`);
+        await wait(`!!document.querySelector('${ready(checked)}')`, checked ? '启用扩展已完成' : '停用扩展已完成');
+      };
       const removed = () => wait("!document.querySelector('iframe[data-extension-slot], .extension-overlays')",'三类槽位和提示撤销');
-      await toggle(); await removed();
+      await toggle(false); await removed();
       assert.equal(host.get('slot-demo').status,'disabled');
       await verifyLayout(false);
       // 通过新 iframe 重新读取原协议地址，观察 Chromium 收到的实际响应。
@@ -348,7 +355,7 @@ async function run() {
         await ev("document.querySelector('#slot-probe').remove(); window.slotReports=[]");
       }
       await unavailable();
-      await toggle(); await verify('v2','nightwave');
+      await toggle(true); await verify('v2','nightwave');
       await ev("document.querySelector('.ui-dock-item').click()");
       await wait("document.querySelector('.studio-shell').dataset.page==='home' && !!document.querySelector('[data-extension-slot=overlay]')",'浮层跨页保留');
       await ev("document.querySelector('.ui-menu-trigger').click()");

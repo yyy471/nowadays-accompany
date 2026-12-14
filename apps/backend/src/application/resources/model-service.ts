@@ -1,3 +1,5 @@
+import type { OutboundNetwork } from "../../model/outbound-network.js";
+import { queueUsage } from "../../storage/core/pending-usage.js";
 import { randomInt, createHash } from "node:crypto";
 import { deflateSync } from "node:zlib";
 import {
@@ -32,6 +34,7 @@ import type { AppStore, ModelTestCallRecord } from "../../storage/core/app-store
 import type { CredentialResolver } from "./credential-resolver.js";
 
 export interface ModelServiceOptions {
+  outbound?: OutboundNetwork | undefined;
   now?: () => Date;
   credentialResolver?: CredentialResolver;
   /** 主动连接测试的等待上限；超时按可追溯的失败记录。 */
@@ -63,6 +66,7 @@ const DEFAULT_TEST_TIMEOUT_MS = 60_000;
 const PROBE_COLORS = ["red", "green", "blue", "yellow", "magenta", "cyan"] as const;
 
 export class ModelService {
+  private readonly outbound: OutboundNetwork | undefined;
   private readonly now: () => Date;
   private readonly credentials: CredentialResolver | null;
   private readonly testTimeoutMs: number;
@@ -73,6 +77,7 @@ export class ModelService {
     private readonly appRoot: string,
     options: ModelServiceOptions = {},
   ) {
+    this.outbound = options.outbound;
     this.now = options.now ?? (() => new Date());
     this.credentials = options.credentialResolver ?? null;
     this.testTimeoutMs = options.testTimeoutMs ?? DEFAULT_TEST_TIMEOUT_MS;
@@ -90,7 +95,7 @@ export class ModelService {
   }
 
   private async directory(config: ModelServiceProbe, credential: string | undefined, signal?: AbortSignal): Promise<ModelListResult> {
-    const adapter = new HttpModelAdapter(config, credential);
+    const adapter = new HttpModelAdapter(config, credential, {outbound: this.outbound});
     const models = await adapter.listModels(signal);
     const capabilities = Object.fromEntries(adapter.capabilities);
     const serialized = JSON.stringify(capabilities);
@@ -269,7 +274,7 @@ export class ModelService {
     const usageJson = usage === null ? null : JSON.stringify(usage);
     const finishedAt = this.now();
     const fingerprint = fingerprintOf(input.config, input.salt);
-    const testCallId = this.appStore.db.transaction(() => {
+    const { testCallId, testEvent } = this.appStore.db.transaction(() => {
       const id = this.appStore.saveModelTestCall({
         resourceId: input.resourceId,
         modelName: canonicalModel(input.config.protocol, input.model),
@@ -285,26 +290,28 @@ export class ModelService {
         this.appStore.saveModelTestCapabilities(id, fingerprint, visionSupport, replyComplete);
       }
       if (automatic && status === "succeeded") this.appStore.saveVertexTestRoute(id, vertexRouteFingerprint(input.config, input.salt), baseUrl);
-      return id;
+      const event: TokenUsageCallEvent = {
+        sourceCallId: `test:${id}`,
+        roleId: null,
+        resourceId: input.resourceId,
+        provider: input.config.provider ?? null,
+        modelName: input.model,
+        protocol: input.config.protocol,
+        category: "connection_test",
+        diagnostics: {
+          elapsedMs: finishedAt.getTime() - startedMs,
+          ...(firstTextMs === undefined ? {} : { firstTextMs }),
+          ...(thoughtStart === undefined ? {} : { reasoningMs: Math.max(0, (firstTextMs ?? finishedAt.getTime() - startedMs) - thoughtStart) }),
+          ...(errorCode && { failure: httpStatus ? "HTTP_" + httpStatus : errorCode, rateLimited: httpStatus === 429 }),
+        },
+        status,
+        occurredAt: finishedAt.toISOString(),
+        usage,
+      };
+      queueUsage(this.appStore.db, event);
+      return { testCallId: id, testEvent: event };
     })();
-    this.onModelCallFinished?.({
-      sourceCallId: `test:${testCallId}`,
-      roleId: null,
-      resourceId: input.resourceId,
-      provider: input.config.provider ?? null,
-      modelName: input.model,
-      protocol: input.config.protocol,
-      category: "connection_test",
-      diagnostics: {
-        elapsedMs: finishedAt.getTime() - startedMs,
-        ...(firstTextMs === undefined ? {} : { firstTextMs }),
-        ...(thoughtStart === undefined ? {} : { reasoningMs: Math.max(0, (firstTextMs ?? finishedAt.getTime() - startedMs) - thoughtStart) }),
-        ...(errorCode && { failure: httpStatus ? "HTTP_" + httpStatus : errorCode, rateLimited: httpStatus === 429 }),
-      },
-      status,
-      occurredAt: finishedAt.toISOString(),
-      usage,
-    });
+    this.onModelCallFinished?.(testEvent);
     if (status === "succeeded") {
       return {
         ok: true,
@@ -335,7 +342,7 @@ export class ModelService {
   private testSnapshot(config: ModelServiceProbe, resolve: () => { credential: string | undefined; salt: string }) {
     try {
       const { salt, credential } = resolve();
-      return { salt, createAdapter: (baseUrl: string) => new HttpModelAdapter({ ...config, baseUrl }, credential) };
+      return { salt, createAdapter: (baseUrl: string) => new HttpModelAdapter({ ...config, baseUrl }, credential, {outbound: this.outbound}) };
     } catch (error) {
       return { salt: "unavailable", createAdapter: () => { throw error; } };
     }

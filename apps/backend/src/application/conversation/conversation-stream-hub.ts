@@ -1,5 +1,5 @@
-import { setTimeout as delay } from "node:timers/promises";
-import { ConversationStore } from "../../storage/conversation/conversation-store.js";
+import { setImmediate as yieldBatch, setTimeout as delay } from "node:timers/promises";
+import { StreamReplay } from "../../storage/conversation/stream-replay.js";
 import type { ConversationContext, StreamEventsInput } from "./conversation-internal-types.js";
 
 interface StreamHubDeps extends Pick<ConversationContext, "timeZone" | "schedule"> {
@@ -25,12 +25,7 @@ export class ConversationStreamHub {
 
   async streamEvents(input: StreamEventsInput): Promise<void> {
     const lease = this.ctx.roleAccess.borrow(input.roleId);
-    const storage = lease.storage;
-    const store = new ConversationStore(
-      storage.business.db,
-      input.roleId,
-      this.ctx.timeZone,
-    );
+    const store = new StreamReplay(lease.storage.business.db, input.roleId);
     let cursor: number;
     try {
       cursor = input.after ?? store.latestEventId(input.windowId);
@@ -41,86 +36,87 @@ export class ConversationStreamHub {
       lease.release();
       throw error;
     }
-    let closed = false;
-    let cleanupDone = false;
-    const cleanup = (): void => {
-      if (cleanupDone) {
-        return;
-      }
-      cleanupDone = true;
+    const { request, response } = input;
+    const abort = new AbortController();
+    const { signal } = abort;
+    let resume: (() => void) | undefined;
+    function drain() {
+      response.off("drain", drain);
+      resume?.();
+      resume = undefined;
+    }
+    const cleanup = () => {
+      if (signal.aborted) return;
+      abort.abort();
+      drain();
+      request.off("close", cleanup);
+      request.off("aborted", cleanup);
+      response.off("close", cleanup);
+      response.off("error", cleanup);
+      response.off("finish", cleanup);
       this.ctx.state.activeStreams.delete(cleanup);
-      if (input.clientId !== null && input.clientId.length > 0) {
-        this.ctx.inputStates.clearClient(
-          input.roleId,
-          input.windowId,
-          input.clientId,
-        );
-        this.ctx.schedule(input.roleId);
-      }
       lease.release();
-      if (!input.response.writableEnded && !input.response.destroyed) {
+      if (!response.writableEnded && !response.destroyed) {
         try {
-          input.response.end();
-          if (this.ctx.state.closed) {
-            input.response.destroy();
-          }
+          if (this.ctx.state.closed || response.writableNeedDrain) response.destroy();
+          else response.end();
         } catch {
           // 客户端已经断开。
         }
       }
+      if (input.clientId) {
+        this.ctx.inputStates.clearClient(input.roleId, input.windowId, input.clientId);
+        this.ctx.schedule(input.roleId);
+      }
     };
+    function waitForDrain() {
+      if (signal.aborted) return;
+      return new Promise<void>(resolve => {
+        resume = resolve;
+        response.once("drain", drain);
+      });
+    }
     this.ctx.state.activeStreams.set(cleanup, input.roleId);
-    input.request.once("close", () => {
-      closed = true;
-      cleanup();
-    });
-    input.request.once("aborted", () => {
-      closed = true;
-      cleanup();
-    });
-    input.response.once("close", () => {
-      closed = true;
-      cleanup();
-    });
-    input.response.once("error", () => {
-      closed = true;
-      cleanup();
-    });
+    request.once("close", cleanup);
+    request.once("aborted", cleanup);
+    response.once("close", cleanup);
+    response.once("error", cleanup);
+    response.once("finish", cleanup);
+    const active = () => !signal.aborted && !this.ctx.state.closed && !response.destroyed && !response.writableEnded;
     try {
-    input.response.writeHead(200, {
-      "content-type": "text/event-stream; charset=utf-8",
-      "cache-control": "no-cache, no-store",
-      connection: "keep-alive",
-    });
-    input.response.flushHeaders?.();
-    let lastHeartbeat = Date.now();
-      while (
-        !closed &&
-        !this.ctx.state.closed &&
-        !input.response.destroyed &&
-        !input.response.writableEnded
-      ) {
+      if (!active() || request.aborted) return;
+      response.writeHead(200, {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-cache, no-store",
+        connection: "keep-alive",
+      });
+      response.flushHeaders?.();
+      let lastHeartbeat = Date.now();
+      while (active()) {
         const events = store.listStreamEventsAfter(input.windowId, cursor, 200);
-        if (events.length > 0) {
-          for (const event of events) {
-            cursor = event.streamEventId;
-            const data = {
-              streamEventId: event.streamEventId,
-              type: event.type,
-              ...event.payload,
-            };
-            input.response.write(
-              `id: ${event.streamEventId}\nevent: execution\ndata: ${JSON.stringify(data)}\n\n`,
-            );
-          }
+        for (const event of events) {
+          if (!active()) return;
+          const data = { streamEventId: event.streamEventId, type: event.type, ...event.payload };
+          const writable = response.write(
+            `id: ${event.streamEventId}\nevent: execution\ndata: ${JSON.stringify(data)}\n\n`,
+          );
+          // false 表示此帧已接收，继续读取前须等 drain 或关闭。
+          cursor = event.streamEventId;
+          if (!writable) await waitForDrain();
+        }
+        if (!active()) break;
+        if (events.length) {
+          await yieldBatch(undefined, { signal });
           continue;
         }
         if (Date.now() - lastHeartbeat >= 15_000) {
           lastHeartbeat = Date.now();
-          input.response.write(": heartbeat\n\n");
+          if (!response.write(": heartbeat\n\n")) await waitForDrain();
         }
-        await delay(100, undefined, { ref: false });
+        await delay(100, undefined, { ref: false, signal });
       }
+    } catch (error) {
+      if (!signal.aborted) throw error;
     } finally {
       cleanup();
     }

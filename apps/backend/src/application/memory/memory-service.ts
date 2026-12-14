@@ -1,3 +1,4 @@
+import { markLocalUsage } from "../../storage/core/pending-usage.js";
 import { randomUUID } from "node:crypto";
 import { localDateFromIso } from "../../storage/memory/evidence.js";
 import {
@@ -976,21 +977,25 @@ export class MemoryService {
     const finishedAt = this.now().toISOString();
     const resourceId = meta.resourceId ?? this.modelInfo.resourceId ?? null;
     try {
-      this.store.getDatabase().prepare(
-        `UPDATE model_calls
-            SET status = ?, error_code = ?, finished_at = ?, usage_json = ?,
-                resource_id = ?, model_name = ?, protocol = ?
-         WHERE model_call_id = ?`,
-      ).run(
-        status,
-        errorCode,
-        finishedAt,
-        usage === null ? null : JSON.stringify(usage),
-        resourceId,
-        meta.modelName,
-        meta.protocol,
-        callId,
-      );
+      const db = this.store.getDatabase();
+      db.transaction(() => {
+        const result = db.prepare(
+          `UPDATE model_calls
+              SET status = ?, error_code = ?, finished_at = ?, usage_json = ?,
+                  resource_id = ?, model_name = ?, protocol = ?
+           WHERE model_call_id = ?`,
+        ).run(
+          status,
+          errorCode,
+          finishedAt,
+          usage === null ? null : JSON.stringify(usage),
+          resourceId,
+          meta.modelName,
+          meta.protocol,
+          callId,
+        );
+        if (recordGlobalUsage && result.changes) markLocalUsage(db, callId);
+      })();
     } finally {
       // 未真正向模型发起调用（如本地容量预检拦截）不计入全局调用；已调用则隔离角色库写失败。
       if (recordGlobalUsage) {

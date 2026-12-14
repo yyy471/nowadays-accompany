@@ -1,3 +1,4 @@
+import type { OutboundNetwork } from "../../model/outbound-network.js";
 import { probeSpeech } from "../../tts/cloud-speech.js";
 import { randomUUID } from "node:crypto";
 import {
@@ -18,6 +19,7 @@ import { UnifiedTtsClient } from "../../tts/unified-tts-client.js";
 import type { RoleAccess } from "../role/role-access.js";
 
 export interface GlobalVoiceServiceOptions {
+  outbound?: OutboundNetwork | undefined;
   now?: () => Date;
   probeTimeoutMs?: number;
 }
@@ -42,6 +44,7 @@ const DEFAULT_PROBE_TIMEOUT_MS = 10_000;
  * 并在角色页管理各自音色来源、参考录音、语速／情感与试听。
  */
 export class GlobalVoiceService {
+  private readonly outbound: OutboundNetwork | undefined;
   private readonly now: () => Date;
   private readonly probeTimeoutMs: number;
 
@@ -49,6 +52,7 @@ export class GlobalVoiceService {
     private readonly appStore: AppStore,
     options: GlobalVoiceServiceOptions = {},
   ) {
+    this.outbound = options.outbound;
     this.now = options.now ?? (() => new Date());
     this.probeTimeoutMs = options.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
   }
@@ -197,10 +201,10 @@ export class GlobalVoiceService {
     const started = Date.now();
     const timeout = AbortSignal.timeout(this.probeTimeoutMs);
     const probe = config.speech
-      ? await probeSpeech(config.baseUrl, config.speech, signal ? AbortSignal.any([signal, timeout]) : timeout)
+      ? await probeSpeech(config.baseUrl, config.speech, signal ? AbortSignal.any([signal, timeout]) : timeout, this.outbound)
       : await new UnifiedTtsClient(
       config.baseUrl,
-      this.probeTimeoutMs,
+      this.probeTimeoutMs, undefined, this.outbound,
     ).probe(signal);
     return {
       probe,

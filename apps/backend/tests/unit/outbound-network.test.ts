@@ -90,6 +90,20 @@ test("环境变量里的 SOCKS 代理同样生效", () => {
   );
 });
 
+test("回环地址与显式代理不等待系统探测，自动模式未决时才读系统代理", async t => {
+  const readSystemProxy = t.mock.fn(async () => "127.0.0.1:10808");
+  const network = new OutboundNetwork({ env: {}, readSystemProxy });
+  t.after(() => network.close());
+  assert.deepEqual(await network.routeFor("http://127.0.0.1:12345"), { kind: "direct", reason: "bypass" });
+  network.setSettings({ mode: "manual", proxyUrl: "http://127.0.0.1:3128", noProxy: null });
+  const target = "https://example.invalid/v1/models";
+  assert.deepEqual(await network.routeFor(target), { kind: "proxy", source: "manual", url: "http://127.0.0.1:3128" });
+  assert.equal(readSystemProxy.mock.callCount(), 0);
+  network.setSettings({ mode: "auto", proxyUrl: null, noProxy: null });
+  assert.deepEqual(await network.routeFor(target), { kind: "proxy", source: "system", url: "http://127.0.0.1:10808" });
+  assert.equal(readSystemProxy.mock.callCount(), 1);
+});
+
 test("回环地址与 NO_PROXY 列表永远绕过代理", () => {
   assert.equal(proxyBypassed("127.0.0.1", null, 80), true);
   assert.equal(proxyBypassed("localhost", null, 80), true);

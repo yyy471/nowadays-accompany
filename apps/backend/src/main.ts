@@ -59,7 +59,6 @@ async function main(): Promise<void> {
   if (!config.hostToken && !config.allowUnauthenticated) {
     generatedToken = randomBytes(32).toString("hex");
     config.hostToken = generatedToken;
-    tokenPath = writeSessionToken(config.appRoot, generatedToken);
   }
 
   let app: BackendApp | undefined;
@@ -91,6 +90,8 @@ async function main(): Promise<void> {
       // 先让启动期间积压的 EOF／信号回调处理完，再决定是否公布端口。
       if (config.watchStdin) await new Promise<void>(resolve => setImmediate(resolve));
       if (!shutdownSource) {
+        // 获得安装锁并成功监听后才向 CLI 发布，第二实例启动失败不能覆盖现有令牌。
+        if (generatedToken !== undefined) tokenPath = writeSessionToken(config.appRoot, generatedToken);
         console.log(JSON.stringify({
           event: "listening",
           host: config.host,
@@ -104,6 +105,8 @@ async function main(): Promise<void> {
     }
   } finally {
     try {
+      // 此时仍持有安装锁，避免与下一个实例发布令牌交错。
+      if (generatedToken !== undefined && tokenPath !== undefined) removeSessionToken(tokenPath, generatedToken);
       await app?.close();
     } finally {
       process.off("SIGINT", interrupt);
@@ -112,9 +115,6 @@ async function main(): Promise<void> {
         process.stdin.off("end", stdinClosed);
         process.stdin.off("close", stdinClosed);
         process.stdin.pause();
-      }
-      if (generatedToken !== undefined && tokenPath !== undefined) {
-        removeSessionToken(tokenPath, generatedToken);
       }
     }
   }

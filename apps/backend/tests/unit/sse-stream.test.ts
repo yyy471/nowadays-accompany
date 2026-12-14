@@ -38,6 +38,8 @@ test("SSE 写入返回 false 只表示背压，不解除订阅", () => {
     assert.equal(cleanups, 0);
     assert.equal(sse.closed, false);
     assert.equal(response.destroyed, false);
+    assert.deepEqual(response.writes, ["data: a\n\n"]);
+    response.emit("drain");
     assert.deepEqual(response.writes, ["data: a\n\n", "data: b\n\n"]);
   } finally { sse.dispose(); }
   assert.equal(cleanups, 1);
@@ -114,4 +116,39 @@ test("订阅登记时响应已关闭会立即退订", () => {
   sse.disposeWith(() => { cleanups += 1; });
   assert.equal(cleanups, 1);
   assert.equal(sse.closed, true);
+});
+
+test("快照背压期间不构造中间版本，恢复后只写最新帧，断开时释放", () => {
+  const response = new FakeResponse();
+  response.onWrite = () => false;
+  const stream = startSse(response.asResponse(), 0);
+  let builds = 0;
+  for (let i = 0; i < 10000; i++) stream.snapshot(() => { builds++; return String(i); });
+  assert.equal(builds, 1);
+  response.emit("drain");
+  assert.deepEqual(response.writes, ["0", "9999"]);
+  stream.snapshot(() => "不应写入");
+  response.emit("close");
+  assert.equal(response.listenerCount("drain"), 0);
+  response.emit("drain");
+  assert.equal(response.writes.length, 2);
+});
+
+test("增量帧在连续背压下有序恢复，数量或字节超限时断开并清理订阅", () => {
+  for (const frame of ["小", "大".repeat(90000)]) {
+    const response = new FakeResponse();
+    response.onWrite = () => false;
+    const stream = startSse(response.asResponse(), 0);
+    let cleanups = 0;
+    stream.disposeWith(() => { cleanups++; });
+    for (const item of ["甲", "乙", "丙"]) stream.write(item);
+    response.emit("drain");
+    assert.deepEqual(response.writes, ["甲", "乙"]);
+    response.emit("drain");
+    assert.deepEqual(response.writes, ["甲", "乙", "丙"]);
+    for (let i = 0; i < (frame === "小" ? 65 : 1); i++) stream.write(frame);
+    assert.equal(response.destroyed, true);
+    assert.equal(cleanups, 1);
+    assert.equal(response.listenerCount("drain"), 0);
+  }
 });

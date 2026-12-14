@@ -111,6 +111,24 @@ test("无改动与纯文档不启动业务回归，脚本和设计令牌按实�
   assert.ok(find(fast("apps/desktop/package-lock.json"), "desktop-tests"));
 });
 
+test("单改渲染器使用的后端值、类型或间接依赖时，同时验证消费者", () => {
+  const sources = ["appearance-import", "model-providers", "message-segments", "reply-format",
+    "model-capabilities", "image-service", "scene-image-settings", "sprite-performance", "token-usage",
+    // message-segments 通过 .js 后缀引用这个 TS 模块。
+    "dialogue-markup", "conversation-stream"];
+  for (const name of sources) {
+    const file = "apps/backend/src/domain/" + name + ".ts";
+    const plan = fast(file);
+    assert.ok(find(plan, "backend-typecheck"), file);
+    assert.ok(find(plan, "renderer-check"), file);
+    assert.match(find(plan, "renderer-tests").reason, /跨包/, file);
+    assert.ok(!find(plan, "renderer-build"), file);
+  }
+  assert.ok(!find(fast("apps/backend/src/storage/core/schema.ts"), "renderer-check"));
+  const both = fast("apps/backend/src/domain/token-usage.ts", "apps/desktop/renderer/src/token-usage.ts");
+  assert.equal(ids(both).filter(id => id === "renderer-tests").length, 1);
+});
+
 test("单文件改动保留直接引用和业务回归，跨模块合并不重复", () => {
   const imports = indexBackendImports(all);
   const cases = [

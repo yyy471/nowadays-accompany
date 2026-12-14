@@ -3,6 +3,23 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as target from "../src/conversation/session-types.ts";
 import { handleStreamEvent } from "../src/conversation/session-events.ts";
+import { conversationStreamTypes, isConversationStreamFrame } from "../../../backend/src/domain/conversation-stream.ts";
+
+test("直聊流使用后端判别字段，任务归档事件仅推进游标，不提前结束回复", () => {
+  for (const type of conversationStreamTypes) assert.ok(isConversationStreamFrame({ streamEventId:1, type }));
+  assert.ok(!isConversationStreamFrame({ streamEventId:1, type:"unknown" }));
+  assert.ok(!isConversationStreamFrame({ streamEventId:-1, type:"message_completed" }));
+  const current = target.createEmptyState();
+  const pending = { ...target.pendingSubmission(), awaitingSubmission:false, executionId:"active" };
+  current.pending = pending;
+  const ctx = { state:{ current } } as target.SessionContext;
+  let cursor = 0;
+  for (const type of ["tool_backgrounded", "tool_result_saved", "task_cancelled"] as const) {
+    handleStreamEvent(ctx, { type, streamEventId:++cursor, executionId:"active" });
+    assert.equal(current.cursor, cursor);
+    assert.equal(current.pending, pending);
+  }
+});
 
 function tasksOf(entries: Array<Record<string, unknown>>): target.TaskReplyProjection[] {
   return entries as unknown as target.TaskReplyProjection[];

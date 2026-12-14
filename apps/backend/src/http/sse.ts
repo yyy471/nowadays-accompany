@@ -3,7 +3,12 @@ import type { ServerResponse } from "node:http";
 /** 与 `conversation-stream-hub` 保持相同的 15 秒心跳节奏。 */
 export const SSE_HEARTBEAT_MS = 15_000;
 
+const maxPendingFrames = 64;
+const maxPendingBytes = 256 * 1024;
+
 export interface SseStream {
+  /** 快照互相覆盖。背压时延迟构造，只保留最新一次更新。 */
+  snapshot(build: () => string): void;
   /** 连接是否已结束（关闭、写入失败或主动释放）。 */
   readonly closed: boolean;
   /** 写入一帧已格式化的 SSE；返回 false 只代表背压或连接已关闭。 */
@@ -37,12 +42,19 @@ export function startSse(
   heartbeatMs = SSE_HEARTBEAT_MS,
 ): SseStream {
   let closed = false;
+  let blocked = false;
+  const pending: string[] = [];
+  let bytes = 0;
+  let latest: (() => string) | undefined;
   let heartbeat: NodeJS.Timeout | undefined;
   const cleanups = new Set<() => void>();
 
   const dispose = (): void => {
     if (closed) return;
     closed = true;
+    pending.length = 0;
+    latest = undefined;
+    response.off("drain", drain);
     if (heartbeat !== undefined) {
       clearInterval(heartbeat);
       heartbeat = undefined;
@@ -60,7 +72,18 @@ export function startSse(
       return false;
     }
     try {
-      return response.write(frame);
+      if (blocked || response.writableNeedDrain) {
+        blocked = true;
+        bytes += Buffer.byteLength(frame);
+        if (pending.length >= maxPendingFrames || bytes > maxPendingBytes) {
+          // 增量事件不能任意丢弃。超限断开，让客户端按既有重连流程重新同步。
+          dispose();
+          response.destroy();
+        } else pending.push(frame);
+        return false;
+      }
+      blocked = !response.write(frame);
+      return !blocked;
     } catch {
       dispose();
       // 写入抛错说明连接已不可用；主动销毁且不传错误，避免未处理的 error 事件。
@@ -69,6 +92,36 @@ export function startSse(
     }
   };
 
+  function snapshot(build: () => string) {
+    if (closed) return;
+    if (blocked || response.writableNeedDrain) {
+      latest = build;
+      return;
+    }
+    try {
+      write(build());
+    } catch {
+      dispose();
+      if (!response.destroyed && !response.writableEnded) response.destroy();
+    }
+  }
+
+  function drain() {
+    blocked = false;
+    // 返回 false 的帧已经入缓冲，恢复时从下一帧开始。
+    while (!closed && pending.length) {
+      const frame = pending.shift()!;
+      bytes -= Buffer.byteLength(frame);
+      if (!write(frame)) return;
+    }
+    if (latest) {
+      const build = latest;
+      latest = undefined;
+      snapshot(build);
+    }
+  }
+
+  response.on("drain", drain);
   response.once("close", dispose);
   response.once("finish", dispose);
   response.once("error", dispose);
@@ -81,7 +134,7 @@ export function startSse(
         dispose();
         return;
       }
-      if (response.writableNeedDrain) return;
+      if (blocked || response.writableNeedDrain) return;
       write(": heartbeat\n\n");
     }, heartbeatMs);
     heartbeat.unref?.();
@@ -92,6 +145,7 @@ export function startSse(
       return closed;
     },
     write,
+    snapshot,
     disposeWith(cleanup) {
       if (closed || response.destroyed || response.writableEnded) {
         dispose();

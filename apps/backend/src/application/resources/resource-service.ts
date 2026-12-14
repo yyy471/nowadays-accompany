@@ -121,6 +121,7 @@ export interface ResourceImpactView {
   resourceId: string;
   kind: ResourceKind;
   roles: ResourceImpactRole[];
+  directorRooms?: Array<{ roomId: string; name: string }>;
   /** 删除前会阻塞的角色／任务数量（与引用报告同一规则）。 */
   blockingTasks: number;
   /** 该资源是当前全局启用的记忆 Embedding 选择。 */
@@ -177,7 +178,7 @@ export class ResourceService {
   /** 已领取的模型调用（标注、规划），按实际服务登记（283 §13 R01）。 */
   private readonly inflightClaims = new Map<
     number,
-    { roleId: string; resourceId: string }
+    { roleId: string | null; resourceId: string }
   >();
   private inflightClaimSeq = 0;
 
@@ -482,6 +483,9 @@ export class ResourceService {
         this.assertNotInUse(resourceId, "UPDATE");
       }
     }
+    if (current.kind === "model" && (config || input.secret !== undefined) && this.directorInFlight(resourceId)) {
+      throw new ResourceMaintenanceError(resourceId, "UPDATE");
+    }
     const replacingSecret =
       typeof input.secret === "string" ? input.secret : undefined;
     if (replacingSecret !== undefined) {
@@ -575,11 +579,11 @@ export class ResourceService {
    * 未被接纳时调用方应等待维护结束再重试。
    */
   claimModelCall(
-    roleId: string,
+    roleId: string | null,
     resourceId: string,
   ): { admitted: boolean; release: () => void } {
     // 删除没有服务维护结束事件，不能让调用方按维护拒绝立即循环重试。
-    if (this.isRoleDeleting(roleId)) {
+    if (roleId !== null && this.isRoleDeleting(roleId)) {
       throw new AppError(409, "ROLE_BUSY", "角色正在删除，无法发起模型调用", { roleId });
     }
     if (this.maintenanceResources.has(resourceId)) {
@@ -599,7 +603,7 @@ export class ResourceService {
   inflightRoleIds(resourceId: string): string[] {
     const roles = new Set(this.externalInflightRoleIds(resourceId));
     for (const entry of this.inflightClaims.values()) {
-      if (entry.resourceId === resourceId) roles.add(entry.roleId);
+      if (entry.roleId !== null && entry.resourceId === resourceId) roles.add(entry.roleId);
     }
     return [...roles].sort();
   }
@@ -774,6 +778,7 @@ export class ResourceService {
       kind: resource.kind,
       roles,
       blockingTasks,
+      ...(resource.kind === "model" && {directorRooms: this.appStore.directorRooms(resourceId)}),
       ...(globalEmbedding ? { globalEmbedding: true as const } : {}),
     };
   }
@@ -896,6 +901,14 @@ export class ResourceService {
         reason: "INFLIGHT_CALL",
       });
     }
+    const rooms = this.appStore.directorRooms(resourceId);
+    for (const room of rooms) {
+      references.push({reason: "ROOM_DIRECTOR", roleId: null, capability: "director", bindingEnabled: true,
+        roomId: room.roomId, roomName: room.name});
+    }
+    if (this.directorInFlight(resourceId)) {
+      references.push({reason: "INFLIGHT_CALL", roleId: null, capability: "director", bindingEnabled: null});
+    }
     const bindings = references.filter(
       (item) => item.reason === "ROLE_BINDING",
     );
@@ -919,8 +932,12 @@ export class ResourceService {
       canDisable: true,
       // 删除：启用中的角色开关、未结束任务链与在途调用都拦删除（236 §8、283 §8）。
       canDelete:
-        !enabledBinding && chains.length === 0 && inflight.length === 0,
+        rooms.length === 0 && !enabledBinding && chains.length === 0 && inflight.length === 0,
     };
+  }
+
+  private directorInFlight(resourceId: string): boolean {
+    return [...this.inflightClaims.values()].some(claim => claim.resourceId === resourceId && claim.roleId === null);
   }
 
   private openTaskReferences(storage: RoleStorage, resource: ResourceRecord) {

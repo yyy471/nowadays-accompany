@@ -1,6 +1,8 @@
 import type { RequiredColumns, RequiredIndex } from "./schema-verify.js";
 
 export const BUSINESS_COLUMNS: readonly RequiredColumns[] = [
+  { table: "pending_model_usage", columns: ["model_call_id"] },
+  { table: "engineering_pending_results", columns: ["job_id", "result_json"] },
   { table: "task_plans", columns: ["task_id", "plan_json", "created_at"] },
   { table: "task_step_attempts", columns: ["task_id", "step_key", "attempt", "execution_id", "receipt_key", "kind", "digest", "candidate", "review_json", "created_at"] },
   { table: "material_revisions", columns: ["project_id", "revision", "plan_json", "files_json", "release_digest", "execution_id", "created_at", "review_json"] },

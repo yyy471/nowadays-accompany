@@ -1,3 +1,4 @@
+import { startTurnModelCall } from "./turn-model-call.js";
 import { modelFailureDiagnostics, safeModelStopReason } from "./conversation-failure-diagnostics.js";
 import { needsCredentialEntry } from "../role/admin-credentials.js";
 import { runIsolatedRound } from "./isolated-model-round.js";
@@ -503,17 +504,8 @@ export class AgentGraphRunner implements TurnEngine {
             request.messages,
             "[模型拒绝接收图片输入（可能不支持识图），已自动退回纯文本继续回答，请如实说明无法查看图片]",
           );
-      callId = this.deps.modelCalls.start({
-        executionId: state.executionId,
-        resourceId: current.resourceId,
-        modelName: current.modelName,
-        protocol: current.protocol,
-        taskId: state.taskId,
-        callKind: "primary_decision",
-        purpose: this.deps.purpose ?? "user_chat",
-        counted: attempt === 0 ? counted : false,
-        now: this.deps.now().toISOString(),
-      });
+      const call = startTurnModelCall(this.deps, state, current, attempt === 0 && counted);
+      callId = call.callId;
       roundText = "";
       comparingPrefix = previous.length > 0;
       echoChars = 0;
@@ -638,52 +630,14 @@ export class AgentGraphRunner implements TurnEngine {
         ...(stopReason === undefined ? {} : { stopReason }),
         ...(failure === undefined ? {} : { failure }),
       });
-      const finishedAt = this.deps.now().toISOString();
-      const callStatus: "succeeded" | "failed" =
-        streamFailure === null && completed !== null ? "succeeded" : "failed";
-      try {
-        if (streamFailure === null && completed !== null) {
-          this.deps.modelCalls.finish({
-            modelCallId: callId,
-            status: "succeeded",
-            errorCode: null,
-            usage,
-            rawResponse: completed.rawResponse,
-            continuation: completed.continuation,
-            now: finishedAt,
-          });
-        } else {
-          const failureError = streamFailure?.error;
-          this.deps.modelCalls.finish({
-            modelCallId: callId,
-            status: "failed",
-            errorCode:
-              failureError instanceof Error && "code" in failureError
-                ? String((failureError as { code?: unknown }).code)
-                : "MODEL_REQUEST_FAILED",
-            ...(usage === null ? {} : { usage }),
-            now: finishedAt,
-          });
-        }
-      } finally {
-        this.deps.onModelCallFinished?.({
-          sourceCallId: `role:${state.roleId}:${callId}`,
-          roleId: state.roleId,
-          resourceId: current.resourceId,
-          modelName: current.modelName,
-          protocol: current.protocol,
-          category: this.deps.purpose === "autonomous" ? "autonomy" : "dialogue",
-          status: callStatus,
-          occurredAt: finishedAt,
-          diagnostics: {
-            elapsedMs: elapsed(),
-            ...(firstTextMs === undefined ? {} : { firstTextMs }),
-            ...(thoughtStart === undefined ? {} : { reasoningMs: Math.max(0, (firstTextMs ?? elapsed()) - thoughtStart) }),
-            ...(failure && { failure: failure.reason ?? (failure.httpStatus ? "HTTP_" + failure.httpStatus : failure.stage), rateLimited: failure.httpStatus === 429 }),
-          },
-          usage,
-        });
-      }
+      call.finish({ completed, streamFailure, usage,
+        diagnostics: () => ({
+          elapsedMs: elapsed(),
+          ...(firstTextMs === undefined ? {} : { firstTextMs }),
+          ...(thoughtStart === undefined ? {} : { reasoningMs: Math.max(0, (firstTextMs ?? elapsed()) - thoughtStart) }),
+          ...(failure && { failure: failure.reason ?? (failure.httpStatus ? "HTTP_" + failure.httpStatus : failure.stage), rateLimited: failure.httpStatus === 429 }),
+        }),
+      });
       const canFallbackVision =
         attempt === 0 &&
         !accepted &&

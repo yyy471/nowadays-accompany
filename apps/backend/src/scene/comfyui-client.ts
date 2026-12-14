@@ -1,3 +1,4 @@
+import type { OutboundNetwork } from "../model/outbound-network.js";
 import { inspectWorkflow, workflowIssues } from "./workflow-library.js";
 import type { WorkflowCandidate } from "./workflow-selection.js";
 import { randomUUID } from "node:crypto";
@@ -17,6 +18,7 @@ import {
 } from "./comfyui-workflow.js";
 
 export interface ComfyUiClientOptions {
+  outbound?: OutboundNetwork | undefined;
   baseUrl: string;
   /** 反向代理常用的 Bearer 令牌；ComfyUI 自身不校验。 */
   token?: string | undefined;
@@ -44,6 +46,7 @@ const MAX_JSON_BYTES = 16 * 1024 * 1024;
  * 不依赖 websocket，轮询足以覆盖单机出图。
  */
 export class ComfyUiClient {
+  private readonly outbound: OutboundNetwork | undefined;
   private readonly baseUrl: string;
   private readonly token: string | undefined;
   private readonly requestTimeoutMs: number;
@@ -51,6 +54,7 @@ export class ComfyUiClient {
   private readonly pollIntervalMs: number;
 
   constructor(options: ComfyUiClientOptions) {
+    this.outbound = options.outbound;
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
     this.token = options.token;
     this.requestTimeoutMs =
@@ -391,7 +395,7 @@ export class ComfyUiClient {
         },
         ...(init.body === undefined ? {} : { body: init.body }),
         signal,
-      });
+      }, this.outbound);
       if (response.status >= 300 && response.status < 400) {
         throw new ImageServiceUnavailableError("生图服务返回重定向，已拒绝跟随", {
           status: response.status,

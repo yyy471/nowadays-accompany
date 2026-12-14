@@ -1,11 +1,64 @@
+import { deferred } from "../fixtures/conversation-fixture.js";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { createBackendApp, listen } from "../../src/bootstrap/app.js";
 import { parseBackendConfig } from "../../src/bootstrap/config.js";
 import { OutboundNetwork } from "../../src/model/outbound-network.js";
+import { HttpModelAdapter } from "../../src/model/protocols.js";
+
+test("两个应用的模型请求各用各的网络，关闭完成等待本实例释放且不影响另一实例", async t => {
+  const server = http.createServer((_req,res) => {
+    res.setHeader("content-type","application/json");
+    res.end(JSON.stringify({data:[{id:"offline"}]}));
+  });
+  await new Promise<void>(resolve => server.listen(0,"127.0.0.1",resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const config = {protocol:"openai-chat" as const, baseUrl:`http://127.0.0.1:${address.port}/v1`};
+  const create = () => {
+    const root = tempRoot();
+    const network = new OutboundNetwork({env:{}, readSystemProxy:async () => null});
+    const spy = t.mock.method(network,"resolve");
+    const app = createBackendApp(parseBackendConfig(["--app-root", root, "--port", "0"]),
+      {outboundNetwork:network, disableMemoryRuntime:true, disablePresetAssistant:true});
+    const resource = app.services.resources.create({kind:"model", name:"离线目录", config});
+    return {root, network, spy, app, list:() => app.services.modelServices.listModelsForResource(resource.resourceId)};
+  };
+  const a = create(), b = create();
+  const started = deferred<void>(), release = deferred<void>();
+  t.after(async () => {
+    release.resolve();
+    await Promise.all([a.app.close(),b.app.close()]);
+    server.closeAllConnections();
+    server.close();
+    for (const item of [a,b]) fs.rmSync(item.root,{recursive:true,force:true});
+  });
+  await Promise.all([a.list(),b.list()]);
+  await a.list();
+  await new HttpModelAdapter(config,undefined).listModels();
+  assert.equal(a.spy.mock.callCount(),2);
+  assert.equal(b.spy.mock.callCount(),1);
+  const close = b.network.close.bind(b.network);
+  t.mock.method(b.network, "close", async () => {
+    started.resolve();
+    await release.promise;
+    await close();
+  });
+  let closed = false;
+  const draining = b.app.close().then(() => { closed = true; });
+  await started.promise;
+  await a.list();
+  assert.equal(closed,false);
+  release.resolve();
+  await draining;
+  assert.deepEqual((await a.list()).models,["offline"]);
+  assert.equal(a.spy.mock.callCount(),4);
+  assert.equal(b.spy.mock.callCount(),1);
+});
 
 /**
  * DL-209：设置页读写接口与生效路由。

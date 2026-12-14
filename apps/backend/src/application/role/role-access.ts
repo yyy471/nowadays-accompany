@@ -141,7 +141,7 @@ export class RoleAccess {
     return promise;
   }
 
-  async blockAndEvict(roleId: string, timeoutMs?: number): Promise<void> {
+  async blockAndEvict(roleId: string, timeoutMs?: number, beforeDiscard?: (store: RoleStorage) => void): Promise<void> {
     this.blocked.add(roleId);
     const borrowers = this.borrowers.get(roleId);
     if (borrowers && timeoutMs !== undefined) {
@@ -158,6 +158,10 @@ export class RoleAccess {
       });
     }
     await this.evict(roleId);
+    if (beforeDiscard) {
+      const storage = RoleStorage.openExisting(rolePaths(this.dataRoot, roleId));
+      try { beforeDiscard(storage); } finally { storage.close(); }
+    }
   }
 
   unblock(roleId: string): void { this.blocked.delete(roleId); }

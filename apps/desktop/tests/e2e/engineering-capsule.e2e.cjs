@@ -89,12 +89,15 @@ async function run() {
       assert.deepEqual([column.x, column.bottom, column.height].map(Math.round), [24,436,40]);
       assert.ok(column.width <= 320);
       async function hit(selector) {
-        const point = await ev(`(() => {
+        // 切页和收窄窗口后，布局尺寸会先于鼠标命中区域更新。等中心点真实可点再发一次点击。
+        await ev(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'nearest'})`);
+        const point = await wait(`(() => {
           const node = document.querySelector(${JSON.stringify(selector)});
-          node.scrollIntoView({block:'nearest'});
+          if (!node) return null;
           const rect = node.getBoundingClientRect(), x = rect.x + rect.width/2, y = rect.y + rect.height/2;
-          return {x,y,reachable:node.contains(document.elementFromPoint(x,y))};
-        })()`);
+          const reachable = rect.width > 0 && rect.height > 0 && node.contains(document.elementFromPoint(x,y));
+          return reachable ? {x,y,reachable} : null;
+        })()`, selector+' 中心点能接收鼠标');
         assert.ok(point.reachable, selector);
         for (const type of ['mousePressed','mouseReleased']) await cmd('Input.dispatchMouseEvent', {type, x:point.x, y:point.y, button:'left', clickCount:1});
       }

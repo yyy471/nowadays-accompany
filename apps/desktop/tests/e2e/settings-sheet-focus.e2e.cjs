@@ -288,6 +288,29 @@ async function run() {
   await until(() => ev("!document.querySelector('.config-sheet')"), 'discard before reduced case ends');
   assert.equal(await windowIsGuarded(), false, '草稿清除后窗口允许离开');
 
+  // 在纸笺卸载和下一帧回焦之间打开底栏菜单，模拟连续操作。跨过两帧后仍应能用键盘选项。
+  await ev(`document.querySelector('.config-role-editor:not([hidden]) [data-edit="model:chat"] .config-sum-edit').click()`);
+  await until(() => ev("document.activeElement?.matches('.config-sheet select')"), 'focus before immediate menu');
+  const menuFocus = await ev(`new Promise(resolve => {
+    const observer = new MutationObserver(() => {
+      if (document.querySelector('.config-sheet')) return;
+      observer.disconnect();
+      const trigger = document.querySelector('.ui-page-dock .ui-menu-trigger');
+      trigger.focus();
+      trigger.click();
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve({
+        expanded: trigger.getAttribute('aria-expanded'),
+        inMenu: !!document.activeElement?.closest('.ui-page-dock [role=menu]'),
+        active: document.activeElement?.tagName,
+      })));
+    });
+    observer.observe(document.body, { childList:true, subtree:true });
+    [...document.querySelectorAll('.config-sheet button')].find(b => b.textContent.trim()==='取消').click();
+  })`);
+  assert.deepEqual(menuFocus, {expanded:'true',inMenu:true,active:'BUTTON'}, '关闭纸笺不能从随后打开的菜单抢走焦点');
+  await key('Escape', 'Escape', 27);
+  await until(() => ev("document.activeElement?.matches('.ui-page-dock .ui-menu-trigger[aria-expanded=false]')"), 'escape returns to menu trigger');
+
   assert.deepEqual(errors, []);
   fs.writeFileSync(path.join(out, 'result.json'), JSON.stringify({ afterDiscard, cleanSwitch, roleSwitch, dirtyTab, cleanTab, afterCreate, crossPage }, null, 2));
   console.log(JSON.stringify({ sheetFocus: true, discardRollback: true, dirtyIndicator: true, roleSwitchFocus: true, singleSheet: true, createLeavesNothing: true, crossPageFocus: true, windowGuard: true, reducedMotion: true, afterDiscard, cleanSwitch, roleSwitch, afterCreate, crossPage }, null, 2));

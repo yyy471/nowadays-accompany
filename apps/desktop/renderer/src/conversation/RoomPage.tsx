@@ -24,13 +24,7 @@ import cafe from '../assets/scene-backgrounds/cafe.webp';
 import neutral from '../assets/scene-backgrounds/neutral.webp';
 import './rooms.css';
 const sceneCategories={indoor,street,outdoor,cafe,neutral};
-type Place={roleId:string;assetId?:string;category:keyof typeof sceneCategories};
-
-type Seat = {roleId:string; name:string; present:boolean; available:boolean; homeAssetId?:string|null; assetId:string|null};
-type Turn = {turnId:string; revision:number; addressedTo?:string[]; speakerRoleId:string|null; name:string; content:string; seatSnapshot?:Seat; before?:{background?:Place|null}; scene?:{assetId:string;layer:'background'|'full_scene'}|null; assetId:string|null;
-  kind:'role'|'user'|'narrator'; status:string; segments:{segmentId:string;text:string;kind?:string;otherSpeaker?:string;spriteMotion?:import('../types').SpriteMotion;assetId?:string;homeAssetId?:string;background?:Place}[]; sealed:boolean; deleted?:boolean};
-type Index = {roomId:string; name:string};
-type Snapshot = Index & {version:number; seats:Seat[]; turns:Turn[]; used:number; pending:string|null; presented:string|null; waitReason:string|null};
+import { mergeMetadata, mergeRoom, type Index, type RoomName, type Page, type Seat, type Snapshot } from './room-sync';
 const roomsPath='/v1/rooms';
 import {readPreference as pref,savePreference as savePref} from './dialogue-preference';
 function errorText(e:unknown){return e instanceof Error?e.message:'房间请求失败';}
@@ -58,7 +52,7 @@ function useRoomBackground() {
   return useThemePreset().preset === 'nightwave' ? nightBackground : dayBackground;
 }
 
-function RenameRoom({ room, close, onSaved }: { room: Index; close: () => void; onSaved: (room: Snapshot) => void }) {
+function RenameRoom({ room, close, onSaved }: { room: Index; close: () => void; onSaved: (room: RoomName) => void }) {
   const [name, setName] = useState(room.name);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -67,7 +61,7 @@ function RenameRoom({ room, close, onSaved }: { room: Index; close: () => void; 
       event.preventDefault();
       if (busy || !name.trim()) return;
       setBusy(true);
-      void api<Snapshot>(roomsPath + '/' + encodeURIComponent(room.roomId) + '/rename', { method: 'POST', body: { name: name.trim() } })
+      void api<RoomName>(roomsPath + '/' + encodeURIComponent(room.roomId) + '/rename', { method: 'POST', body: { name: name.trim() } })
         .then(saved => { onSaved(saved); close(); })
         .catch(reason => { setError(errorText(reason)); setBusy(false); });
     }}>
@@ -78,27 +72,100 @@ function RenameRoom({ room, close, onSaved }: { room: Index; close: () => void; 
   </Modal>;
 }
 
-export function RoomPage({roles,onBack}:{roles:RoleListItem[];onBack:()=>void}){
-  const background = useRoomBackground();
-  const [list,setList]=useState<Index[]>([]), [selected,setSelected]=useState('');
-  const [renaming, setRenaming] = useState<Index | null>(null);
-  const [listError, setListError] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [retry, setRetry] = useState(0);
-  const [advanced, setAdvanced] = useState(false);
+function DirectorFields({ service, setService, model, setModel, disabled }: {
+  service: string; setService: (id: string) => void; model: string; setModel: (name: string) => void; disabled: boolean;
+}) {
   const [models, setModels] = useState<Resource[]>([]);
   const [modelError, setModelError] = useState('');
-  const [service, setService] = useState('');
-  const [model, setModel] = useState('');
   useEffect(() => {
-    if (!advanced || selected) return;
     const request = new AbortController();
     setModelError('');
     void api<{ items: Resource[] }>('/v1/resources', { signal: request.signal })
       .then(result => { if (!request.signal.aborted) setModels(result.items.filter(item => item.kind === 'model' && item.enabled)); })
       .catch(reason => { if (!request.signal.aborted) setModelError(errorText(reason)); });
     return () => request.abort();
-  }, [advanced, selected]);
+  }, []);
+  return <>
+    {modelError && <p role="alert">{modelError}</p>}
+    <Field label="导演模型服务"><Select value={service} disabled={disabled} onChange={event => {
+      const id = event.target.value;
+      const name = models.find(item => item.resourceId === id)?.config.modelName;
+      setService(id);
+      setModel(typeof name === 'string' ? name : '');
+    }}>
+      <option value="">自动选择</option>
+      {service && !models.some(item => item.resourceId === service) && <option value={service}>当前服务（未列出）</option>}
+      {models.map(item => <option value={item.resourceId} key={item.resourceId}>{item.name}</option>)}
+    </Select></Field>
+    {service && <SavedModelField label="导演模型" resourceId={service} value={model} onChange={setModel} maxLength={160} disabled={disabled}/>}
+  </>;
+}
+
+function ChangeDirector({ room, close, onSaved }: { room: Index; close: () => void; onSaved: (room: Index) => void }) {
+  const [service, setService] = useState(room.directorResourceId ?? '');
+  const [model, setModel] = useState(room.directorModelName ?? '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  return <Modal open title="导演模型" onClose={() => { if (!busy) close(); }}>
+    <form className="room-options room-modal-content" onSubmit={event => {
+      event.preventDefault();
+      if (busy || (service && !model.trim())) return;
+      setBusy(true);
+      const directorModelBinding = service ? { resourceId: service, modelName: model.trim() } : null;
+      void api<Index>(roomsPath + '/' + encodeURIComponent(room.roomId) + '/director', { method: 'POST', body: { directorModelBinding, metadataRevision: room.metadataRevision } })
+        .then(saved => { onSaved(saved); close(); })
+        .catch(reason => { setError(errorText(reason)); setBusy(false); });
+    }}>
+      <DirectorFields service={service} setService={setService} model={model} setModel={setModel} disabled={busy}/>
+      {!room.directorResourceId && room.directorModelName && <p role="alert">原导演服务已失效。请选择新服务，或保存自动选择以解除绑定。</p>}
+      {!service && <p>按角色编号依次检查在场且可用的成员，使用第一个可用的对话模型。没有可用模型时按本地规则轮转。</p>}
+      {error && <p role="alert">{error}</p>}
+      <Button type="submit" variant="primary" busy={busy} disabled={!!service && !model.trim()}>保存导演设置</Button>
+    </form>
+  </Modal>;
+}
+
+function RoomHistory({ path, room }: { path: string; room: Snapshot }) {
+  const [pages, setPages] = useState<Page[]>([]);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+  const before = pages.length ? pages[0]!.nextBefore : room.nextBefore;
+  async function older() {
+    if (!before || busy) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true);
+    setError('');
+    try {
+      const page = await api<Page>(path + '/history?before=' + before, { signal: controller.signal });
+      if (!controller.signal.aborted) setPages(items => [page, ...items]);
+    } catch (reason) {
+      if (!controller.signal.aborted) setError(errorText(reason));
+    } finally { if (!controller.signal.aborted) setBusy(false); }
+  }
+  const turns = [...pages.flatMap(page => page.turns), ...room.turns].filter(turn => !turn.deleted && turn.status === 'completed');
+  return <div className="room-history room-modal-content">
+    {before && <Button size="sm" busy={busy} onClick={() => void older()}>加载更早的对白</Button>}
+    {error && <p role="alert">{error}</p>}
+    {turns.length ? turns.map(turn =>
+      <article key={turn.turnId}><strong>{turn.name}</strong><p>{turn.content}</p></article>) : <p>还没有可以回看的对白。</p>}
+  </div>;
+}
+
+export function RoomPage({roles,onBack}:{roles:RoleListItem[];onBack:()=>void}){
+  const background = useRoomBackground();
+  const [list,setList]=useState<Index[]>([]), [selected,setSelected]=useState('');
+  const [renaming, setRenaming] = useState<Index | null>(null);
+  const [changingDirector, setChangingDirector] = useState<Index | null>(null);
+  const [repairing, setRepairing] = useState('');
+  const [listError, setListError] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [retry, setRetry] = useState(0);
+  const [advanced, setAdvanced] = useState(false);
+  const [service, setService] = useState('');
+  const [model, setModel] = useState('');
   const [name,setName]=useState(''), [members,setMembers]=useState<string[]>([]);
   const [error,setError]=useState(''),[creating,setCreating]=useState(false);
   useEffect(() => {
@@ -112,6 +179,16 @@ export function RoomPage({roles,onBack}:{roles:RoleListItem[];onBack:()=>void}){
       .finally(() => { if (!c.signal.aborted) setLoading(false); });
     return () => c.abort();
   }, [selected, retry]);
+  async function enter(room: Index) {
+    if (!room.unavailable) return setSelected(room.roomId);
+    setRepairing(room.roomId);
+    setListError('');
+    try {
+      await api(roomsPath + '/' + encodeURIComponent(room.roomId) + '/retry', { method: 'POST' });
+      setSelected(room.roomId);
+    } catch (reason) { setListError(errorText(reason)); }
+    finally { setRepairing(''); }
+  }
   async function create(){
     if(creating || (service && !model.trim()))return; setCreating(true);setError('');
     try {
@@ -133,9 +210,10 @@ export function RoomPage({roles,onBack}:{roles:RoleListItem[];onBack:()=>void}){
               <p>还没有房间。选几位角色，一起聊聊吧。</p>
             </div>}>
             {list.map(room => <div className="room-list-row" key={room.roomId}>
-              <Button variant="entry" icon="messages" onClick={() => setSelected(room.roomId)}><span className="room-name">{room.name}</span></Button>
+              <Button variant="entry" icon="messages" busy={repairing === room.roomId} disabled={!!repairing} onClick={() => void enter(room)}><span className="room-name">{room.name}{room.unavailable && " · 无法读取，点击重试"}</span></Button>
               <DropdownMenu label="操作" triggerAriaLabel={room.name + '的房间操作'}
-                items={[{ id: 'rename', label: '重命名', onSelect: () => setRenaming(room) }]}/>
+                items={[{ id: 'rename', label: '重命名', onSelect: () => setRenaming(room) },
+                  { id: 'director', label: '导演模型', onSelect: () => setChangingDirector(room) }]}/>
             </div>)}
           </AsyncBoundary>
         </div>}
@@ -149,17 +227,7 @@ export function RoomPage({roles,onBack}:{roles:RoleListItem[];onBack:()=>void}){
                 onChange={(id, selected) => setMembers(ids => selected ? [...ids, id] : ids.filter(item => item !== id))}/>
             </fieldset>
             <Disclosure title="高级选项" description={service ? '导演模型 · ' + (model || '待填写') : '自动选择导演模型'} open={advanced} onOpenChange={setAdvanced}>
-              {modelError && <p role="alert">{modelError}</p>}
-              <Field label="导演模型服务"><Select value={service} disabled={creating} onChange={event => {
-                const id = event.target.value;
-                const name = models.find(item => item.resourceId === id)?.config.modelName;
-                setService(id);
-                setModel(typeof name === 'string' ? name : '');
-              }}>
-                <option value="">自动选择</option>
-                {models.map(item => <option value={item.resourceId} key={item.resourceId}>{item.name}</option>)}
-              </Select></Field>
-              {service && <SavedModelField label="导演模型" resourceId={service} value={model} onChange={setModel} maxLength={160} disabled={creating}/>}
+              {advanced && <DirectorFields service={service} setService={setService} model={model} setModel={setModel} disabled={creating}/>}
             </Disclosure>
             {error && <p role="alert">{error}</p>}
           </form>,
@@ -167,8 +235,10 @@ export function RoomPage({roles,onBack}:{roles:RoleListItem[];onBack:()=>void}){
             <Button form="room-create" type="submit" icon="plus" variant="primary" busy={creating}
               disabled={!name.trim() || !members.length || (!!service && !model.trim())}>创建房间</Button></>
         }}/>
+      {changingDirector && <ChangeDirector room={changingDirector} close={() => setChangingDirector(null)}
+        onSaved={saved => setList(items => items.map(item => mergeMetadata(item, saved)))}/>}
       {renaming && <RenameRoom room={renaming} close={() => setRenaming(null)} onSaved={saved =>
-        setList(items => items.map(item => item.roomId === saved.roomId ? { ...item, name: saved.name } : item))}/>}
+        setList(items => items.map(item => mergeMetadata(item, saved)))}/>}
     </section>}
   </UiThemeScope>;
 }
@@ -304,22 +374,29 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
         const shown = last && snapshot.presented === last.turnId + '/' + last.revision;
         restored.current = (shown ? last.segments.at(-1) : last?.segments[0])?.segmentId ?? '';
       }
-      setRoom(r=>!r||snapshot.version>=r.version?snapshot:r);
+      setRoom(r=>mergeRoom(r,snapshot));
+    }
+    function receive(data: unknown) {
+      const next = data as Snapshot;
+      if (next?.roomId !== id || !Number.isSafeInteger(next.version) || !Number.isSafeInteger(next.metadataRevision)
+          || !Array.isArray(next.seats) || !Array.isArray(next.turns)
+          || !next.turns.every(turn => Number.isSafeInteger(turn?.seq) && Array.isArray(turn?.segments))) return;
+      accept(next);
+      setError('');
     }
     const stream = openEventStream({
       path: () => path + '/events',
       events: {
-        snapshot(data) {
-          const next = data as Snapshot;
-          if (next?.roomId !== id || !Number.isSafeInteger(next.version) || !Array.isArray(next.seats) ||
-              !Array.isArray(next.turns) || !next.turns.every(turn => Array.isArray(turn?.segments))) return;
-          accept(next);
-          setError('');
-        }
+        snapshot: receive,
+        delta: receive,
+        metadata(data) {
+          const info = data as Index & {seats: Seat[]};
+          if (info?.roomId === id && Number.isSafeInteger(info.metadataRevision) && typeof info.name === 'string' && Array.isArray(info.seats))
+            setRoom(current => current && { ...mergeMetadata(current, info), seats: info.seats });
+        },
       },
       connection: state => { if (state !== 'open') setError('正在重新连接房间…'); }
     });
-    void api<Snapshot>(path).then(accept).catch(e=>{if(live)setError(errorText(e));});
     return ()=>{live=false;stream.close();};
   },[path]);
   useEffect(()=>{
@@ -378,7 +455,7 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
   useEffect(()=>()=>{if(audio.current){audio.current.player.pause();URL.revokeObjectURL(audio.current.url);audio.current=null;setSpeaking(false);}},[path,voice]);
   async function command(route:string,body:unknown){
     const snap=await api<Snapshot>(path+'/'+route,{method:'POST',body});
-    setRoom(r=>!r||snap.version>=r.version?snap:r);setError('');
+    setRoom(r=>mergeRoom(r,snap));setError('');
   }
   function action(route:string,body:unknown){void command(route,body).catch(e=>setError(errorText(e)));}
   function nominate(roleId:string){action('nominate',{roleId,idempotencyKey:crypto.randomUUID(),basedOnTurnId:current?.turnId??null,basedOnRevision:current?.revision??null});}
@@ -478,6 +555,7 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
       <div className="room-reply">
         {current?.status==='generating'&&<small role="status">{current.name} 正在发言…</small>}
         {room?.waitReason==='TOOL_BACKGROUND'&&<small role="status">工具正在后台处理，结果返回后将继续本棒。</small>}
+        {room?.waitReason==='ROOM_DIRECTOR_UNAVAILABLE'&&<small role="alert">指定导演不可用，请在房间列表的操作菜单更换导演后继续。</small>}
         {room?.waitReason==='ROLE_BUSY'&&<small role="status">正在等待角色空闲，可改点其他成员。</small>}
         {current?.status==='failed'&&<small role="status">角色生成失败，请检查模型后继续。</small>}
         {error && <p role="alert">{error}</p>}
@@ -515,7 +593,7 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
     </Modal>
     <Modal className="room-options-modal" open={panel==='turn'} title="本句操作" onClose={()=>setPanel(null)}><div className="room-modal-content">{turnTools}</div></Modal>
     {renaming && room && <RenameRoom room={room} close={() => setRenaming(false)}
-      onSaved={saved => setRoom(current => current && current.version > saved.version ? { ...current, name: saved.name } : saved)}/>}
+      onSaved={saved => setRoom(current => current && mergeMetadata(current, saved))}/>}
     <Modal open={membersOpen} title="在场成员" onClose={()=>setMembersOpen(false)}>
       <div className="room-options room-modal-content">
       <Button size="sm" disabled={!room} onClick={() => setRenaming(true)}>重命名房间</Button>
@@ -535,10 +613,7 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
       }}>{layer==='background'?'只换背景':'人物与背景'}</Button>)}</div>
     </Modal>
     <Modal open={history} title="房间回看" onClose={()=>setHistory(false)}>
-      <div className="room-history room-modal-content">
-        {newest?.some(turn => turn.status === 'completed') ? room?.turns.filter(turn => !turn.deleted && turn.status === 'completed').map(turn =>
-          <article key={turn.turnId}><strong>{turn.name}</strong><p>{turn.content}</p></article>) : <p>还没有可以回看的对白。</p>}
-      </div>
+      {history && room && <RoomHistory path={path} room={room}/>}
     </Modal>
   </div>;
 }

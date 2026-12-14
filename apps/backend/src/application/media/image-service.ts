@@ -1,3 +1,4 @@
+import type { OutboundNetwork } from "../../model/outbound-network.js";
 import { cloudModels } from "../../model/cloud-media.js";
 import { randomUUID } from "node:crypto";
 import {
@@ -27,6 +28,7 @@ import {
 import type { CredentialResolver } from "../resources/credential-resolver.js";
 
 export interface ImageServiceServiceOptions {
+  outbound?: OutboundNetwork | undefined;
   credentialResolver: CredentialResolver;
   now?: () => Date;
   /** 探测的整体等待上限。 */
@@ -66,6 +68,7 @@ const DEFAULT_PROBE_TIMEOUT_MS = 20_000;
  * 这里只存地址和凭据，角色配置里再选模型与工作流。
  */
 export class ImageServiceService {
+  private readonly outbound: OutboundNetwork | undefined;
   private readonly credentials: CredentialResolver;
   private readonly now: () => Date;
   private readonly probeTimeoutMs: number;
@@ -74,6 +77,7 @@ export class ImageServiceService {
     private readonly appStore: AppStore,
     options: ImageServiceServiceOptions,
   ) {
+    this.outbound = options.outbound;
     this.credentials = options.credentialResolver;
     this.now = options.now ?? (() => new Date());
     this.probeTimeoutMs = options.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
@@ -264,7 +268,7 @@ export class ImageServiceService {
     const { record, token } = this.resolveConnection(serviceId);
     if (!record.enabled) throw new ImageServiceDisabledError(serviceId);
     if (record.config.protocol !== "comfyui") throw new ImageWorkflowInvalidError("请选择 ComfyUI 服务");
-    return new ComfyUiClient({ baseUrl: record.config.baseUrl, token, requestTimeoutMs: this.probeTimeoutMs });
+    return new ComfyUiClient({ outbound: this.outbound, baseUrl: record.config.baseUrl, token, requestTimeoutMs: this.probeTimeoutMs });
   }
 
   async probeConnection(
@@ -273,10 +277,10 @@ export class ImageServiceService {
   ): Promise<ImageServiceProbeResult> {
     const started = Date.now();
     if (connection.record.config.protocol === "openai-images") {
-      const models = await cloudModels(connection.record.config.baseUrl, connection.token, AbortSignal.timeout(this.probeTimeoutMs));
+      const models = await cloudModels(connection.record.config.baseUrl, connection.token, AbortSignal.timeout(this.probeTimeoutMs), this.outbound);
       return { probe: { cloud: true, reachable: true, workflowReady: true, missingNodes: [], devices: [], comfyuiVersion: null, models }, elapsedMs: Date.now() - started };
     }
-    const client = new ComfyUiClient({
+    const client = new ComfyUiClient({ outbound: this.outbound,
       baseUrl: connection.record.config.baseUrl,
       token: connection.token,
       requestTimeoutMs: this.probeTimeoutMs,

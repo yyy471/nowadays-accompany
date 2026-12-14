@@ -26,6 +26,7 @@ export interface RoleDeletionResult {
 export interface RoleDeletionServiceOptions {
   now?: () => Date;
   waitMs?: number;
+  beforeDiscard?: (roleId: string, storage: import("../../storage/core/role-storage.js").RoleStorage) => void;
 }
 
 /**
@@ -50,7 +51,7 @@ export class RoleDeletionService {
     private readonly roleAccess: RoleAccess,
     private readonly runtime: RoleDeletionRuntime,
     private readonly dataRoot: string,
-    options: RoleDeletionServiceOptions = {},
+    private readonly options: RoleDeletionServiceOptions = {},
   ) {
     this.now = options.now ?? (() => new Date());
     this.waitMs = options.waitMs ?? 15_000;
@@ -98,7 +99,8 @@ export class RoleDeletionService {
       const deadline = Date.now() + this.waitMs;
       const remaining = () => Math.max(0, deadline - Date.now());
       await this.runtime.dispose(roleId, remaining);
-      await this.roleAccess.blockAndEvict(roleId, remaining());
+      const handoff = this.options.beforeDiscard;
+      await this.roleAccess.blockAndEvict(roleId, remaining(), handoff && index.initStatus === "ready" ? storage => handoff(roleId, storage) : undefined);
       this.appStore.db.transaction(() => {
         const current = this.appStore.getRoleIndex(roleId);
         if (current !== null && isAdminSeat(current.builtinKey)) {

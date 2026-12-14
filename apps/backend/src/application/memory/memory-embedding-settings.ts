@@ -1,3 +1,4 @@
+import type { OutboundNetwork } from "../../model/outbound-network.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AppError } from "../../domain/errors.js";
@@ -52,6 +53,7 @@ export type MemoryEmbeddingTestInput = z.infer<
 >;
 
 export interface MemoryEmbeddingSettingsServiceOptions {
+  outbound?: OutboundNetwork | undefined;
   appStore: AppStore;
   credentials: CredentialResolver;
   now?: () => Date;
@@ -80,6 +82,7 @@ const SYSTEM_MEMORY_EMBEDDING_ROLE_ID = "system:memory_embedding";
 const SYSTEM_EMBEDDING_TEST_ROLE_ID = "system:embedding_test";
 
 export class MemoryEmbeddingSettingsService {
+  private readonly outbound: OutboundNetwork | undefined;
   private readonly appStore: AppStore;
   private readonly credentials: CredentialResolver;
   private readonly overridePort: EmbeddingPort | null;
@@ -98,6 +101,7 @@ export class MemoryEmbeddingSettingsService {
     | undefined;
 
   constructor(options: MemoryEmbeddingSettingsServiceOptions) {
+    this.outbound = options.outbound;
     this.appStore = options.appStore;
     this.credentials = options.credentials;
     this.overridePort = options.overridePort ?? null;
@@ -215,6 +219,7 @@ export class MemoryEmbeddingSettingsService {
         modelName,
       });
       const inner = new HttpOpenAiEmbeddingPort({
+        outbound: this.outbound,
         provider: providerOf(resource),
         modelKey,
         resourceId,
@@ -265,6 +270,7 @@ export class MemoryEmbeddingSettingsService {
       : undefined;
     const apiKey = this.credentials.resolve(resource.resourceId, credentialRef);
     const port = new HttpOpenAiEmbeddingPort({
+        outbound: this.outbound,
         provider: providerOf(resource),
       modelKey: embeddingSpaceKey({
         resourceId: resource.resourceId,

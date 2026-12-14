@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type Database from "better-sqlite3";
 import type { DialogueMode } from "../../storage/role/role-store.js";
@@ -727,7 +726,6 @@ export class StageProgressionVerifier {
     const { request, evidenceBySequence } = built;
     const claim = this.deps.claimModelCall(roleId, binding.resourceId);
     let modelCallId: string | null = null;
-    const callId = `stage-verify:${roleId}:${Date.now()}:${randomUUID().slice(0, 8)}`;
     const startedAt = this.deps.now().toISOString();
     let usage: ModelUsage | undefined;
 
@@ -763,7 +761,7 @@ export class StageProgressionVerifier {
 
       if (signal.aborted) {
         this.finishCall(roleId, modelCallId, "failed", "VERIFICATION_ABORTED", usage);
-        this.recordTokenUsage("failed", callId, roleId, binding, usage);
+        this.recordTokenUsage("failed", modelCallId, roleId, binding, usage);
         return null;
       }
 
@@ -775,13 +773,13 @@ export class StageProgressionVerifier {
         decision ? null : "VERIFIER_INVALID_JSON",
         usage,
       );
-      this.recordTokenUsage(decision ? "succeeded" : "failed", callId, roleId, binding, usage);
+      this.recordTokenUsage(decision ? "succeeded" : "failed", modelCallId, roleId, binding, usage);
       return decision;
     } catch {
       if (modelCallId) {
         this.finishCall(roleId, modelCallId, "failed", "VERIFICATION_FAILED", usage);
       }
-      this.recordTokenUsage("failed", callId, roleId, binding, usage);
+      this.recordTokenUsage("failed", modelCallId, roleId, binding, usage);
       return null;
     } finally {
       claim.release();
@@ -812,14 +810,14 @@ export class StageProgressionVerifier {
 
   private recordTokenUsage(
     status: "succeeded" | "failed",
-    sourceCallId: string,
+    modelCallId: string | null,
     roleId: string,
     binding: ReturnType<ModelBindingResolver["resolveChat"]>,
     usage?: ModelUsage,
   ): void {
-    if (!this.deps.onModelCallFinished) return;
+    if (!this.deps.onModelCallFinished || !modelCallId) return;
     this.deps.onModelCallFinished({
-      sourceCallId,
+      sourceCallId: `role:${roleId}:${modelCallId}`,
       occurredAt: this.deps.now().toISOString(),
       category: "dialogue",
       roleId,

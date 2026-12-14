@@ -1,3 +1,4 @@
+import type { OutboundNetwork } from "../model/outbound-network.js";
 import { outboundFetch } from "../model/outbound-fetch.js";
 import {
   TtsCanceledError,
@@ -30,6 +31,7 @@ export class IndexTtsClient {
     private readonly baseUrl: string,
     private readonly timeoutMs: number = DEFAULT_TTS_TIMEOUT_MS,
     private readonly maxAudioBytes: number = MAX_TTS_AUDIO_BYTES,
+    private readonly outbound?: OutboundNetwork,
   ) {}
 
   async synthesize(input: IndexTtsSynthesisInput): Promise<SynthesizedAudio> {
@@ -58,7 +60,7 @@ export class IndexTtsClient {
           }),
           redirect: "manual",
           signal: scope.signal,
-        });
+        }, this.outbound);
       } catch {
         throw scope.error();
       }

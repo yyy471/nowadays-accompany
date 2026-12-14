@@ -1,3 +1,4 @@
+import type { OutboundNetwork } from "../model/outbound-network.js";
 import { generateCloudImage } from "../model/cloud-media.js";
 import { primaryWorkflow, selectWorkflow } from "./workflow-selection.js";
 import { randomInt } from "node:crypto";
@@ -315,6 +316,8 @@ export function resolveSceneImageRuntime(
 
 /** 按角色配置调用 ComfyUI 出图；预览与正式过场图共用这一条路径。 */
 export class ComfyUiImageGenerator {
+  constructor(private readonly outbound?: OutboundNetwork) {}
+
   async generate(
     runtime: SceneImageRuntime,
     prompt: string,
@@ -332,12 +335,13 @@ export class ComfyUiImageGenerator {
       const deadline = AbortSignal.timeout(service.config.timeoutMs ?? DEFAULT_GENERATION_TIMEOUT_MS);
       return generateCloudImage(service.config.baseUrl, runtime.token, {
         model: settings.modelPath, prompt, width: settings.width, height: settings.height,
-      }, signal ? AbortSignal.any([deadline, signal]) : deadline).catch(error => {
+      }, signal ? AbortSignal.any([deadline, signal]) : deadline, this.outbound).catch(error => {
         if (deadline.aborted) throw new ImageGenerationTimeoutError(service.config.timeoutMs ?? DEFAULT_GENERATION_TIMEOUT_MS);
         throw error;
       });
     }
     const client = new ComfyUiClient({
+      outbound: this.outbound,
       baseUrl: service.config.baseUrl, token: runtime.token,
       generationTimeoutMs: service.config.timeoutMs ?? DEFAULT_GENERATION_TIMEOUT_MS,
     });
@@ -361,6 +365,7 @@ export class ComfyUiImageGenerator {
 }
 
 export interface ConfiguredSceneImageGeneratorOptions {
+  outbound?: OutboundNetwork;
   source: SceneImageRuntimeSource;
   /**
    * 仅供测试显式注入：未配置生图服务时用占位生成器离线验证任务链路。
@@ -381,7 +386,7 @@ export class ConfiguredSceneImageGenerator
   private readonly comfy: ComfyUiImageGenerator;
 
   constructor(private readonly options: ConfiguredSceneImageGeneratorOptions) {
-    this.comfy = options.generator ?? new ComfyUiImageGenerator();
+    this.comfy = options.generator ?? new ComfyUiImageGenerator(options.outbound);
   }
 
   /** 任务接收时固定配置；未配置且无测试回退时直接拒绝，不创建任务。 */

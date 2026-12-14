@@ -336,6 +336,7 @@ function ResourceDetail({ resource, onConfigure, roles, activities, active, canW
     <ServiceSheet id={sheetId} active={active} count={count} busy={busy} onDiscard={discard}
       footer={<ServiceSheetActions count={count} busy={busy} invalid={showErrors ? (nameInvalid ? T10.name : addressInvalid ? (draftAddress.error || T10.url) : staleSite ? credentialNotice : '') : ''} error={message} pauseNames={pauseNames} onInvalidSubmit={showErrors && fieldInvalid ? expandAndFocus : undefined} onSubmit={() => void save()}/>}>
       {group => <>
+        {connectionDirty && !!impact?.directorRooms?.length && <p className="config-service-form-note">以下群聊的导演将使用新连接：{impact.directorRooms.map(room => room.name).join('、')}</p>}
         <MediaGroup title="名称" group={group}><div className="config-service-field-one"><Field label="模型服务名称" error={showErrors && nameInvalid ? T10.name : undefined}><Input aria-label="模型服务名称" maxLength={200} disabled={busy} value={draftName} onChange={event => setDraftName(event.target.value)}/></Field></div></MediaGroup>
         <MediaGroup title="连接" group={group}>
           <ModelConnectionInputs safety={draftSafety} onSafety={setDraftSafety} adapter={draftAdapter} address={draftAddress} disabled={busy} onAdapter={changeDraftAdapter}
@@ -363,13 +364,18 @@ function ResourceDetail({ resource, onConfigure, roles, activities, active, canW
   </div>;
 }
 
-type ResourceReferences = { references: Array<{ roleId: string; capability?: string | null; reason: 'ROLE_BINDING' | 'TASK_CHAIN' | 'INFLIGHT_CALL'; bindingEnabled: boolean | null; taskId?: string }>; canUpdate: boolean; canDisable: boolean; canDelete: boolean };
-type ResourceImpact = { roles: Array<{ roleId: string; displayName: string; usages: Array<'chat' | 'memory' | 'task'>; taskIds: string[]; state: string; running: boolean }>; blockingTasks: number };
+type ResourceReference = { capability?: string | null; bindingEnabled: boolean | null; taskId?: string } & (
+  | { roleId: string; reason: 'ROLE_BINDING' | 'TASK_CHAIN' | 'INFLIGHT_CALL' }
+  | { roleId: null; reason: 'ROOM_DIRECTOR'; roomName: string }
+  | { roleId: null; reason: 'INFLIGHT_CALL' }
+);
+type ResourceReferences = { references: ResourceReference[]; canUpdate: boolean; canDisable: boolean; canDelete: boolean };
+type ResourceImpact = { directorRooms?: Array<{ roomId: string; name: string }>; roles: Array<{ roleId: string; displayName: string; usages: Array<'chat' | 'memory' | 'task'>; taskIds: string[]; state: string; running: boolean }>; blockingTasks: number };
 
 function referenceUsers(entries: ResourceReferences['references'], roles: RoleListItem[], activities: Activity[], useLabel: (entry: ResourceReferences['references'][number]) => string) {
   const byId = new Map<string, string[]>();
   for (const entry of entries) {
-    if (entry.reason !== 'ROLE_BINDING' || !entry.bindingEnabled) continue;
+    if (!entry.roleId || entry.reason !== 'ROLE_BINDING' || !entry.bindingEnabled) continue;
     const usage = useLabel(entry);
     const usages = byId.get(entry.roleId) ?? [];
     if (!usages.includes(usage)) usages.push(usage);
@@ -385,14 +391,14 @@ function ResourceUseDetails({ entries, roles, busy, pending, closeBindings, endT
   closeBindings: (roleIds: string[], key: string) => Promise<void>; endTask: (roleId: string, taskId: string) => Promise<void>;
 }) {
   if (!entries.length) return null;
-  const boundRoles = [...new Set(entries.filter(item => item.reason === 'ROLE_BINDING' && item.bindingEnabled).map(item => item.roleId))];
+  const boundRoles = [...new Set(entries.flatMap(item => item.reason === 'ROLE_BINDING' && item.bindingEnabled ? [item.roleId] : []))];
   return <details className="config-occupancy-details"><summary>查看占用详情</summary>
     <ul>
       {boundRoles.map(roleId => <li key={roleId}>{roleDisplayName(roles, roleId)} · 已绑定
         <Button size="sm" busy={pending === `binding:${roleId}`} disabled={busy} onClick={() => void closeBindings([roleId], `binding:${roleId}`)}>关闭该角色绑定</Button>
       </li>)}
       {entries.filter(item => item.reason !== 'ROLE_BINDING').map((item, index) => <li key={`${item.reason}-${item.roleId}-${item.taskId ?? index}`}>
-        {roleDisplayName(roles, item.roleId)} · {item.reason === 'TASK_CHAIN' ? '任务仍在使用' : '后台调用进行中'}
+        {item.reason === 'ROOM_DIRECTOR' ? `${item.roomName} · 群聊导演` : item.roleId === null ? '群聊导演 · 调用中' : `${roleDisplayName(roles, item.roleId)} · ${item.reason === 'TASK_CHAIN' ? '任务仍在使用' : '后台调用进行中'}`}
         {item.reason === 'TASK_CHAIN' && item.taskId && <Button size="sm" busy={pending === `task:${item.roleId}:${item.taskId}`} disabled={busy} onClick={() => void endTask(item.roleId, item.taskId!)}>结束任务</Button>}
       </li>)}
     </ul>
@@ -539,6 +545,9 @@ function ModelManagement({ resource, roles, activities, impact, active, canWrite
   }) : referenceUsers(entries, roles, activities, reference => reference.capability === 'memory_model' ? '记忆整理' : '对话');
   const activeUsers = selected.filter(item => item.state !== 'stopped');
   const names = selected.map(item => `${item.name} · ${item.usages.join('、')}`);
+  const rooms = entries.filter(item => item.reason === 'ROOM_DIRECTOR');
+  for (const room of rooms) names.push(`${room.roomName} · 群聊导演`);
+  if (entries.some(item => item.reason === 'INFLIGHT_CALL' && item.capability === 'director')) names.push('群聊导演 · 调用中');
   const deleteId = `model-delete:${resource.resourceId}`;
   const path = `/v1/resources/${encodeURIComponent(resource.resourceId)}`;
   const toggle = async (enabled: boolean) => {
@@ -579,7 +588,7 @@ function ModelManagement({ resource, roles, activities, impact, active, canWrite
     <ResourceUseDetails entries={entries} roles={roles} {...useActions} busy={write.busy || write.resuming}/>
     {useActions.error && <p role="alert">{useActions.error}</p>}
     <ServiceDeleteEntry id={deleteId} kind="model" disabled={busy || write.busy || !canWrite || !report?.canDelete} activeNames={activeUsers.map(item => item.name)}
-      blocker={report && !report.canDelete ? '资源仍在使用，请查看占用详情。' : undefined}/>
+      blocker={rooms.length ? '请先在群聊中更换导演或切回自动选择。' : report && !report.canDelete ? '资源仍在使用，请查看占用详情。' : undefined}/>
     <ServiceDeleteSheet id={deleteId} active={active} name={resource.name} occupied={names} busy={busy} disabled={!report?.canDelete || activeUsers.length > 0} error={deleteError} onRemove={() => void remove()}/>
   </>;
 }

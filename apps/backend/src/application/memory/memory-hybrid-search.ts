@@ -1,3 +1,4 @@
+import type { OutboundNetwork } from "../../model/outbound-network.js";
 import { providerPath, providerHeaders } from "../../domain/model-providers.js";
 /**
  * 可选混合记忆检索的纯计算与外部端口（409 ARCH-03 / DL-51 方案 A）。
@@ -104,6 +105,7 @@ export interface EmbeddingPort {
 }
 
 export interface HttpOpenAiEmbeddingPortOptions {
+  outbound?: OutboundNetwork | undefined;
   provider?: unknown;
   modelKey: string;
   baseUrl: string;
@@ -134,6 +136,7 @@ interface EmbeddingResponse {
  * 并在 JSON.parse 之前限制响应正文字节数。
  */
 export class HttpOpenAiEmbeddingPort implements EmbeddingPort {
+  private readonly outbound: OutboundNetwork | undefined;
   readonly modelKey: string;
   readonly resourceId?: string;
   private readonly baseUrl: string;
@@ -144,6 +147,7 @@ export class HttpOpenAiEmbeddingPort implements EmbeddingPort {
   private readonly maxResponseBytes: number;
 
   constructor(options: HttpOpenAiEmbeddingPortOptions) {
+    this.outbound = options.outbound;
     this.modelKey = options.modelKey;
     if (options.resourceId !== undefined) {
       this.resourceId = options.resourceId;
@@ -194,7 +198,7 @@ export class HttpOpenAiEmbeddingPort implements EmbeddingPort {
         }),
         signal: combined,
         redirect: "manual",
-      });
+      }, this.outbound);
       if (response.status >= 300 && response.status < 400) {
         await cancelResponseBody(response);
         throw new Error("EMBEDDING_REDIRECT_BLOCKED");

@@ -1,3 +1,4 @@
+import type { OutboundNetwork } from "../../model/outbound-network.js";
 import { RoleExchangeService } from "./role-exchanges.js";
 import { DialogueBatchDelivery } from "./dialogue-batch-delivery.js";
 import type Database from "better-sqlite3";
@@ -138,6 +139,8 @@ export interface ConversationServiceOptions {
   maxToolRounds?: number;
   toolForegroundWaitMs?: number;
   modelPortFactory?: ChatModelPortFactory;
+  /** 默认 HTTP 适配器使用当前应用的策略，仍须在首次唤醒前检查凭据。 */
+  outbound?: OutboundNetwork;
   memoryRuntime?: MemoryRuntime | null;
   autonomy?: AutonomyService | null;
   credentialResolver?: CredentialResolver;
@@ -440,6 +443,7 @@ export class ConversationService {
         new HttpModelAdapter(
           binding.config,
           resolveModelCredential(binding),
+          { outbound: options.outbound },
         ));
     const segmentAnnotation = new SegmentAnnotationService(
       roleAccess,

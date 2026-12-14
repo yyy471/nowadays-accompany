@@ -209,6 +209,7 @@
 - [工具图片与角色外置运行时](./09-role-runtime-and-transfer/role-runtime-and-transfer.md#11-工具图片与角色外置运行时) · 临时图片回执与多模态续轮、停机与删除收尾、单角色导出隔离
 - [外部工程 Agent 统一接入（DL-258）](./09-role-runtime-and-transfer/external-engineering-agents.md) · 六步实施与复核，含共享工程池、DeepSeek 真实调用、双 CLI 多轮修订、Windows 脱仓验证
 - [后端架构审查与收敛方案（DL-257、DL-260、DL-261）](./09-role-runtime-and-transfer/backend-architecture-review.md) · 六批实施与 Pi Core 对照、任务和工程验收、依赖方向与类型循环复核
+  - [单房隔离、导演归属、持久化与负载复核](./09-role-runtime-and-transfer/backend-architecture-review.md#11-架构故障修复与跨层复核)
 - [角色如何按委托自动执行、核验与精修（DL-256）](./09-role-runtime-and-transfer/agent-task-orchestration.md) · 委托生命周期、步骤回执、独立试用与签审正文的实现和离线验证
 - [Nowadays 官方系统 Skill 详细设计与实施（DL-250～255）](./09-role-runtime-and-transfer/nowadays-system-skill-design.md) · 角色卡与世界书创作、配置代办、交付验收、七类实测、多轮精修与主角色任务续行
 - 原 401 · [新角色首次思考、网页阅读与单角色迁移，含 DL-243～245 材料交换、局部导入及角色配置标签](./09-role-runtime-and-transfer/role-runtime-and-transfer.md) · [导入入口、条件字段、分层识别与中断恢复](./09-role-runtime-and-transfer/role-runtime-and-transfer.md#92-导入入口与条件字段)

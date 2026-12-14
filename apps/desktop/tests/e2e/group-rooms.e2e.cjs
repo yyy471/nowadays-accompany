@@ -246,6 +246,45 @@ async function run(){
       await click('保存名称');
       await wait("document.querySelector('.room-list-row .room-name')?.textContent==='新的候车室'", "原房间名称更新");
       assert.equal((await (await fetch(url)).json()).name, '新的候车室');
+      // 新增的导演操作沿用菜单的方向键、弹窗退出和保存行为。
+      const press = async (key, windowsVirtualKeyCode) => {
+        for (const type of ['keyDown','keyUp']) await cmd('Input.dispatchKeyEvent', {
+          type, key, code: key, windowsVirtualKeyCode,
+          ...(type === 'keyDown' && key === 'Enter' && {text: '\r', unmodifiedText: '\r'}),
+        });
+      };
+      const openDirector = async () => {
+        await ev("document.querySelector('.room-list-row .ui-menu-trigger').focus()");
+        await press('ArrowUp', 38);
+        await wait("document.activeElement?.textContent.trim()==='导演模型'", '键盘定位导演设置');
+        await press('Enter', 13);
+        await wait("document.querySelector('[role=dialog] select')?.options.length>1 && !!document.querySelector('[role=dialog] [role=combobox]')", '读回显式导演');
+      };
+      const originalDirector = (await (await fetch(url)).json()).directorResourceId;
+      assert.ok(originalDirector);
+      for (const theme of ['晚风电台','白昼来信']) {
+        await ev("[...document.querySelectorAll('.ui-theme-switcher button')].find(button=>button.textContent.includes('"+theme+"')).click()");
+        await wait("!document.documentElement.hasAttribute('data-switching')", theme + '完成主题切换');
+        await openDirector();
+        for (const [width,height] of [[1440,840],[1280,800],[720,540]]) {
+          await cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+          await wait(`innerWidth===${width} && [...document.querySelectorAll('[role=dialog] form')].some(form =>
+            form.scrollWidth <= form.clientWidth+1 && form.getBoundingClientRect().left>=0 &&
+            form.getBoundingClientRect().right <= innerWidth+1)`, theme+' 导演设置 '+width+' 宽度可用');
+        }
+        await press('Escape',27);
+        await wait("!document.querySelector('[role=dialog]')", 'Esc 放弃更换导演');
+        assert.equal((await (await fetch(url)).json()).directorResourceId, originalDirector);
+      }
+      await openDirector();
+      await ev("(() => {const field=document.querySelector('[role=dialog] select');field.value='';field.dispatchEvent(new Event('change',{bubbles:true}));})()");
+      await wait("!document.querySelector('[role=dialog] [role=combobox]')", '自动选择无需指定型号');
+      await click('保存导演设置');
+      await wait("!document.querySelector('[role=dialog]')", '已解除显式导演');
+      const updated = await (await fetch(url)).json();
+      assert.equal(updated.directorResourceId,null);
+      assert.equal(updated.directorModelName,null);
+      assert.equal(updated.name,'新的候车室');
     });
     console.log('群聊真实后端 Electron 验收通过');
   } finally {if(child.connected)child.send('close');await exited;}

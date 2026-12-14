@@ -1,5 +1,6 @@
 import type { CoplayBatches } from "./coplay-batches.js";
 import { z } from "zod";
+import { setTimeout as delay } from "node:timers/promises";
 import { AppError } from "../../domain/errors.js";
 import { DEFAULT_KV_LIMITS, ExtensionFiles, assertValidKvKey, createKvStore, extIdSchema, sourceQuery, upsertSchema, visibleSlot, type Definition, type KvLimits, type Manifest, type ToolSpec, type UiActionTrigger } from "./extension-files.js";
 import { ExtensionProcess, type PlatformEvent, type ServiceCall } from "./extension-process.js";
@@ -32,7 +33,7 @@ function kvTotalBytes(store: Record<string, unknown>) {
   for (const [key, value] of Object.entries(store)) total += Buffer.byteLength(key) + kvBytes(value);
   return total;
 }
-type KvFlushState = { dirty: boolean; timer?: NodeJS.Timeout | undefined; running?: Promise<void> | undefined };
+type KvFlushState = { version: number; timer?: NodeJS.Timeout | undefined; running?: Promise<void> | undefined };
 
 export class ExtensionHost {
   readonly work: ExtensionFiles;
@@ -128,57 +129,64 @@ export class ExtensionHost {
   }
   private kvFlushState(id: string) {
     let state = this.kvPending.get(id);
-    if (!state) { state = { dirty: false }; this.kvPending.set(id, state); }
+    if (!state) { state = { version: 0 }; this.kvPending.set(id, state); }
     return state;
   }
   // 合并防抖：同一扩展的多次写入只保留最新快照，并由单一串行循环落盘。
   private scheduleKvFlush(id: string) {
     const state = this.kvFlushState(id);
-    state.dirty = true;
+    state.version++;
     if (state.running || state.timer) return;
     const timer = setTimeout(() => {
       state.timer = undefined;
-      void this.startKvFlush(id, state);
+      void this.startKvFlush(id, state).catch(error => console.error("EXTENSION_KV_FLUSH_FAILED", id, error));
     }, this.kvLimits.flushDebounceMs);
     timer.unref();
     state.timer = timer;
   }
   private startKvFlush(id: string, state: KvFlushState): Promise<void> {
     if (state.running) return state.running;
-    const job = (async () => {
-      while (state.dirty) {
-        state.dirty = false;
-        const store = this.kvStores[id];
-        if (!store) break;
-        await this.files.saveKvTextAsync(id, JSON.stringify(store));
-      }
-    })();
-    const tracked = job
-      .catch(error => console.error("EXTENSION_KV_FLUSH_FAILED", id, error))
-      .finally(() => {
+    state.running = Promise.resolve().then(async () => {
+      // 持久失败保留待写快照，等待显式刷新、关闭或下一次写入，不无限重排定时器。
+      try {
+        let failures = 0;
+        while (this.kvPending.get(id) === state) {
+          const version = state.version;
+          try {
+            await this.files.saveKvTextAsync(id, JSON.stringify(this.kvStores[id]));
+          } catch (error) {
+            if (this.kvPending.get(id) !== state) return;
+            if (++failures >= 3) {
+              console.error("EXTENSION_KV_WRITE_FAILED", id, error);
+              throw new AppError(503, "EXTENSION_KV_FLUSH_FAILED", "扩展数据保存失败，请稍后重试", { extId: id });
+            }
+            await delay(25 * failures);
+            continue;
+          }
+          failures = 0;
+          if (state.version === version && this.kvPending.get(id) === state) this.kvPending.delete(id);
+        }
+      } finally {
         state.running = undefined;
-        if (state.dirty) this.scheduleKvFlush(id);
-        else if (this.kvPending.get(id) === state) this.kvPending.delete(id);
-      });
-    state.running = tracked;
-    return tracked;
+      }
+    });
+    return state.running;
   }
   async flushKv(id?: string): Promise<void> {
     if (id !== undefined) {
-      const state = this.kvPending.get(id);
-      if (!state) return;
-      while (state.dirty || state.running) {
+      for (;;) {
+        const state = this.kvPending.get(id);
+        if (!state) return;
         if (state.timer) { clearTimeout(state.timer); state.timer = undefined; }
         await (state.running ?? this.startKvFlush(id, state));
       }
-      return;
     }
-    await Promise.all([...this.kvPending.keys()].map(key => this.flushKv(key)));
+    const results = await Promise.allSettled([...this.kvPending.keys()].map(key => this.flushKv(key)));
+    for (const result of results) if (result.status === "rejected") throw result.reason;
   }
   private async cancelKv(id: string) {
     const state = this.kvPending.get(id);
     if (state) {
-      state.dirty = false;
       if (state.timer) { clearTimeout(state.timer); state.timer = undefined; }
     }
     this.kvPending.delete(id);
@@ -395,10 +403,7 @@ export class ExtensionHost {
       this.clearCoplay(id);
       committed = true;
       this.publishUi();
-      if (writes.size) {
-        this.scheduleKvFlush(id);
-        await this.flushKv(id);
-      }
+      if (writes.size) this.scheduleKvFlush(id);
     } catch (err) {
       await worker?.dispose();
       const lastError = diagnostic(err);
@@ -409,11 +414,12 @@ export class ExtensionHost {
       this.publishUi();
       throw new AppError(422, lastError.code, lastError.message, { extId: id, version: spec.version });
     }
+    const hasWrites = writes.size > 0;
     writes.clear();
     for (const notice of notices.splice(0)) deliver(notice);
     await old?.dispose();
     // 旧进程退出时可能仍写入 KV，排空后统一落盘。
-    if (old) await this.flushKv(id);
+    if (old || hasWrites) await this.flushKv(id);
   }
   async close() {
     this.closing = true;

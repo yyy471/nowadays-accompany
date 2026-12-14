@@ -22,6 +22,7 @@ import {
 } from "./role-transfer.js";
 
 export interface RoleTransferHttpServiceDeps extends MaterialImportDeps {
+  beforeDiscard?: (roleId: string, storage: import("../../storage/core/role-storage.js").RoleStorage) => void;
   /**
    * 测试注入的读包实现，用于断言预检／导入各自只读取一次。
    * 生产环境使用带安全与体积检查的异步读取。
@@ -280,8 +281,9 @@ export class RoleTransferHttpService {
         );
         // 仅历史目录没有活动记录，沿用迁移队列和目录独占，排空后由核心重读目标并复验令牌。
         const replaceDirectory = async () => {
-          await this.deps.roleAccess.blockAndEvict(roleId);
+          const handoff = this.deps.beforeDiscard;
           try {
+            await this.deps.roleAccess.blockAndEvict(roleId, undefined, handoff && target.kind === "registered" ? storage => handoff(roleId, storage) : undefined);
             return apply();
           } finally {
             this.deps.roleAccess.unblock(roleId);

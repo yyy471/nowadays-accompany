@@ -1,3 +1,4 @@
+import type { MessageChannel } from "../../domain/conversation-records.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { AppError, TaskNotFoundError } from "../../domain/errors.js";
@@ -210,6 +211,50 @@ export class TaskReplyRequests {
     private readonly db: Database.Database,
     private readonly roleId: string,
   ) {}
+
+  /**
+   * 同窗口等待用户回应的暂停任务（DL-158）。
+   *
+   * 模型暂停（内容待澄清）或熔断暂停的任务保留 `continuable = 1`；
+   * 用户在该窗口发新消息时自动接回同一任务，不另开新任务链。
+   */
+  findResumablePausedTask(
+    windowId: string,
+    first?: { channel: MessageChannel; sequence: number; request_id: string | null },
+  ): string | null {
+    // 维护窗口、停用资源与实际领取均按最早一条待处理消息核对。显式答复不回退到其他等待。
+    const head = first ?? this.db.prepare(`SELECT m.channel, m.sequence, r.request_id
+      FROM messages m LEFT JOIN task_reply_requests r ON r.reply_message_id=m.message_id AND r.status='settled'
+      WHERE m.window_id=? AND m.sender='user' AND m.deleted_at IS NULL AND m.status<>'transfer_interrupted'
+        AND m.claimed_by_execution_id IS NULL AND m.processed_by_execution_id IS NULL
+      ORDER BY m.sequence LIMIT 1`).get(windowId) as typeof first;
+    if (!head) return null;
+    if (head.request_id !== null) {
+      return this.resumableTaskForWindow(windowId, head.sequence, head.request_id);
+    }
+    const { channel } = head;
+    const row = this.db
+      .prepare(
+        `SELECT t.task_id AS task_id
+           FROM tasks t
+           JOIN execution_tasks et ON et.task_id = t.task_id
+           JOIN executions e ON e.execution_id = et.execution_id
+           LEFT JOIN messages trigger ON trigger.message_id = e.trigger_message_id
+          WHERE e.window_id = ? AND e.role_id = ?
+            AND et.relation IN ('initiates','continues')
+            AND NOT EXISTS (SELECT 1 FROM execution_tasks newer JOIN executions x USING(execution_id)
+              WHERE newer.task_id=t.task_id AND newer.relation IN ('initiates','continues') AND x.rowid>e.rowid)
+            AND COALESCE(trigger.channel, (SELECT reply.channel FROM messages reply
+              WHERE reply.execution_id=e.execution_id AND reply.window_id=e.window_id AND reply.sender='assistant'
+              ORDER BY reply.sequence DESC LIMIT 1), 'scene') = ?
+            AND t.status = 'paused' AND t.origin = 'user' AND t.continuable = 1
+            AND t.wait_reason IN ('AWAITING_USER_INPUT', 'CIRCUIT_BREAKER')
+          ORDER BY e.created_at DESC, e.rowid DESC
+          LIMIT 1`,
+      )
+      .get(windowId, this.roleId, channel) as { task_id: string } | undefined;
+    return row?.task_id ?? null;
+  }
 
   /**
    * 定位本次暂停执行中已验证的主动分享锚点。

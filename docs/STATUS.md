@@ -2,6 +2,8 @@
 
 ## 待复核与真机联调焦点
 
+- **架构审视修复（DL-265）**　单房恢复、导演范围、计量补记、工程终态、扩展持久化、历史分页、检查点、进程与网络隔离已通过主进程离线复核。完整门禁 12/12，后端正式测试 1,299/1,299，Electron 37/37。真实服务、长期实库容量与安装包升级另验。[实施与复核](./archive/09-role-runtime-and-transfer/backend-architecture-review.md#11-架构故障修复与跨层复核)
+
 - **工具图片与角色外置运行时**：已完成开发与本窗口独立离线复核（工具图片受管存储/脱敏/四协议续轮与降级、角色停机/删除/退出的常驻运行时释放及 `browser/`、`tool-images/` 迁移隔离）。独立复跑 `verify.mjs fast` 6/6（1,282 测、架构边界、文档 0 错 0 警）、后端离线验收 21/21、Pi 子包 28/28 全通过；具体外置能力与真实模型/真实进程联调待后续推进。[实施与复核](./archive/09-role-runtime-and-transfer/role-runtime-and-transfer.md#11-工具图片与角色外置运行时)
 - **稳定性、体验收敛与沉浸感三阶段（DL-262～264）**：已完成三批实施与本窗口离线复核（凭据/工作空间/PDF/代理边界、重试引用/群聊导演/CSV 分页/短信隐私/连接与托管重启、手机群聊体验/工程池编辑/扩展卸载/记忆重整/安全笔记/V58 待反思、按日经历与日记串联/书房昼夜环境音/托盘来信通知）。宿主机离线门禁后端 21/21（1,266 测）、Pi 28/28、渲染器 404 测与 `check` 全过、`managed-backend-shutdown` 宿主机通过；待前台亮屏补跑 `cross-page-share,dl206-stage-frame` 同次全绿，并实机核对真实输入法、Windows 通知中心、环境音听感与便携安装包。[实施与验证记录](./archive/02-desktop-ui-and-relations/experience-refinements.md)
 - **模型与工作流接入（DL-259）**：已接入四阶段改造与角色工作流选择（开发自验；本机 ComfyUI 可解析 4/5 份，嵌套子图需导出 API JSON）。待独立复核与真实服务联调（账号权限、费用、云端试听试画、ComfyUI 实际出图与取消）。[接入记录](./archive/05-model-settings-and-dialogue/model-and-workflow-integration.md)

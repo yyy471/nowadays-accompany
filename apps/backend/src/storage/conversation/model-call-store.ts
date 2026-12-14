@@ -1,3 +1,4 @@
+import { markLocalUsage } from "../core/pending-usage.js";
 import { randomUUID } from "node:crypto";
 import type { ModelProtocol, ModelUsage } from "../../domain/model.js";
 import type { ModelCallKind } from "../role/role-store.js";
@@ -100,24 +101,27 @@ export class ModelCallStore {
               ? {}
               : { wireCallIds: input.wireCallIds }),
           });
-    this.db
-      .prepare(
-        `UPDATE model_calls
-            SET status = ?, error_code = ?, finished_at = ?, usage_json = ?,
-                raw_response_json = ?
-          WHERE model_call_id = ? AND role_id = ?`,
-      )
-      .run(
-        input.status,
-        input.errorCode,
-        now,
-        input.usage === undefined || input.usage === null
-          ? null
-          : JSON.stringify(input.usage),
-        raw,
-        input.modelCallId,
-        this.roleId,
-      );
+    this.db.transaction(() => {
+      const result = this.db
+        .prepare(
+          `UPDATE model_calls
+              SET status = ?, error_code = ?, finished_at = ?, usage_json = ?,
+                  raw_response_json = ?
+            WHERE model_call_id = ? AND role_id = ?`,
+        )
+        .run(
+          input.status,
+          input.errorCode,
+          now,
+          input.usage === undefined || input.usage === null
+            ? null
+            : JSON.stringify(input.usage),
+          raw,
+          input.modelCallId,
+          this.roleId,
+        );
+      if (result.changes) markLocalUsage(this.db, input.modelCallId);
+    })();
   }
 
   attachWireCallIds(

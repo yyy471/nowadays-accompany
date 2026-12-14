@@ -16,7 +16,8 @@ export function setBodyReadHook(
   request: IncomingMessage,
   hook: () => void,
 ): void {
-  bodyReadHooks.set(request, hook);
+  const previous = bodyReadHooks.get(request);
+  bodyReadHooks.set(request, previous ? () => { previous(); hook(); } : hook);
 }
 
 function afterBodyRead(request: IncomingMessage): void {

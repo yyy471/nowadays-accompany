@@ -3,6 +3,7 @@
  * 并把流事件合并进 SessionState 后通过快照通知页面。
  */
 import { api } from '../api';
+import { isConversationStreamFrame } from '../../../../backend/src/domain/conversation-stream';
 import { errorDescriptions } from '../lib/error-descriptions';
 import type { MessageDetailView, MessageView, SegmentView, StreamEventView } from './api-types';
 import { openEventStream } from './event-stream';
@@ -26,9 +27,8 @@ export function subscribeEvents(ctx: SessionContext, targetRole: string, targetW
     path: () => `/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(targetWindow)}/events?after=${ctx.state.current.cursor}`,
     events: {
       execution(data) {
-        if (ctx.state.current.generation !== generation || !data || typeof data !== 'object') return;
-        const payload = data as StreamEventView;
-        if (typeof payload.type !== 'string' || !Number.isSafeInteger(payload.streamEventId)) return;
+        if (ctx.state.current.generation !== generation || !isConversationStreamFrame(data)) return;
+        const payload = data;
         if (payload.type === 'message_segments' && (!Array.isArray(payload.segments) ||
             !payload.segments.every(part => typeof part?.segmentId === 'string' && typeof part.text === 'string'))) return;
         if (payload.phoneMessage) {
@@ -364,7 +364,13 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
       applyTurnMutation(ctx, current, messageId, operation);
       return;
     }
+    // 工具与任务事实不直接结束回复，仅推进当前窗口游标。
+    case 'tool_backgrounded':
+    case 'tool_result_saved':
+    case 'task_cancelled':
+      return;
     default:
+      payload satisfies never;
       return;
   }
 }

@@ -99,6 +99,10 @@
 
 ## 3. 核心机制、状态机与约束
 
+**结算补记与恢复。** 自角色业务库 V59、应用库 V23 起，本机角色调用结算事务记录 `pending_model_usage`。全局 `pending_token_usage` 持久接收后才可确认角色待办，按 `sourceCallId` 幂等入账，并与全局待办清除一并提交。启动和读取用量时恢复。删除或覆盖角色前先移交待办，单角色迁入不复制本机补记队列。DL-183 的一次性历史回填保持独立。
+
+**检查点格式。** 每行可独立恢复，保留原始 JSON 行。新写入的大型消息数组仅在能节省空间时按 `zlib-v1` 无损压缩，解压受原始字节数和 16 MiB 上限约束，超大输入按原格式保存。读取使用 [CheckpointStore](../../apps/backend/src/storage/conversation/checkpoint-store.ts)，损坏时不得以空上下文续跑。节点 `done` 不等于业务已提交，不据此清除历史。
+
 ### 3.1 角色创建与 4 步初始化
 
 [RoleService](../../apps/backend/src/application/role/role-service.ts#L66-L153) 创建角色按顺序执行：(1) `app.sqlite` 插入 `initializing` 索引与初始 payload；(2) `role_activity` 默认设为 `stopped`（`268 §4`：先配置模型再显式开始）；(3) 创建角色目录、初始化 `business.sqlite`／`execution.sqlite` 并生成默认 `main` 窗口（`source="nowadays"`）；(4) 标记 `ready`。任一步失败记录错误信息为 `failed` 并抛出 `ROLE_INITIALIZATION_FAILED`，后续 `POST /v1/roles/:roleId/initialize` 幂等补齐缺失结构。

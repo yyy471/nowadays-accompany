@@ -194,6 +194,13 @@ function enumerateDates(startDate: string, endDate: string): string[] {
 export class TokenUsageStore {
   constructor(private readonly db: Database.Database) {}
 
+  snapshotRole(roleId: string, name: string): void {
+    this.db.transaction(() => {
+      this.db.prepare("UPDATE token_usage_records SET role_name = ? WHERE role_id = ?").run(name, roleId);
+      this.db.prepare("UPDATE pending_token_usage SET event_json=json_set(event_json, '$.roleName', ?) WHERE json_extract(event_json, '$.roleId')=?").run(name, roleId);
+    })();
+  }
+
   hasMeta(key: string): boolean {
     const row = this.db
       .prepare("SELECT 1 FROM token_usage_meta WHERE meta_key = ?")
@@ -372,7 +379,7 @@ export class TokenUsageStore {
       const roleDeleted = row.role_id !== null && liveRoleName === undefined;
       const resolvedRoleName =
         row.role_id === null
-          ? "全局测试"
+          ? "全局服务"
           : (liveRoleName ?? (row.role_name.trim() || "已删除角色"));
 
       const modelKey = buildTokenModelKey(row.resource_id, row.protocol, row.model_name);

@@ -41,7 +41,7 @@ import { prepareModelWebReadings, readWebHistoryProjection, recordAcceptedWebRea
 import { matchableWorldbookEntries, matchWorldbooks } from "../../domain/worldbook.js";
 import { turnWorldbook } from "./turn-worldbook.js";
 import { resolveSceneBackground, type SceneBackground } from "../../domain/scene-background.js";
-import { resolveTurnModel } from "./turn-model.js";
+import { acquireTurnModel } from "./turn-model.js";
 import { performanceCatalog } from "../../domain/segment-performance.js";
 import { readWorldbookRuntime } from "../../storage/role/worldbook-store.js";
 import {
@@ -318,6 +318,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       });
       publishedBackgrounds = sceneBackgrounds.length;
     };
+    let modelLease: ReturnType<typeof acquireTurnModel> | undefined;
     try {
       // 仅直接对话冻结本轮角色预设版本并准备场景账本；执行过程不受并发配置修改干扰。
       const directDialogue = purpose === "user_chat" && autonomy === null;
@@ -428,11 +429,8 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
               this.ctx.bindings.resolveChat(roleId))
             : this.ctx.bindings.resolveChat(roleId);
       // 本轮执行固定在初始模型服务上；维护等待据此判断目标服务的实际在途调用。
-      this.state.inflightResources.set(execution.executionId, {
-        roleId,
-        resourceId: initialBinding.resourceId,
-      });
-      const resolveModel = () => resolveTurnModel(this.ctx, roleId, initialBinding);
+      modelLease = acquireTurnModel(this.ctx, this.state.inflightResources, execution.executionId, roleId, initialBinding);
+      const { resolveModel } = modelLease;
       const pendingIds = new Set(pendingMessages.map((message) => message.messageId));
       const cycle = selectCycleHistory(
         storage.business.db,
@@ -1541,15 +1539,18 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         this.state.catalogClosePending.add(taskId);
         keepCatalog = true;
       }
-      if (!keepCatalog) {
-        await catalog?.close();
-        if (taskId !== null) {
-          this.state.taskCatalogs.delete(taskId);
-          // 目录直接在此关闭时也要补上资源释放（283 R03）。
-          this.releaseTaskResources(roleId, taskId);
+      try {
+        if (!keepCatalog) {
+          await catalog?.close();
+          if (taskId !== null) {
+            this.state.taskCatalogs.delete(taskId);
+            // 目录直接在此关闭时也要补上资源释放（283 R03）。
+            this.releaseTaskResources(roleId, taskId);
+          }
         }
+      } finally {
+        modelLease?.release();
       }
-      this.state.inflightResources.delete(execution.executionId);
       // 执行已收尾：正常完成或失败时若停止请求没在节点边界命中，这里兜底确认，
       // 避免角色永久卡在 stopping。重复确认由存储的 WHERE state='stopping' 幂等处理。
       // 仍有后台工具在途时不在这里确认：它们还属于本轮活动，由最后一个工具

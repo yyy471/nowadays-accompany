@@ -29,3 +29,17 @@ export function resolveTurnModel(ctx: TurnModelDeps,
     ...(binding.config.maxOutputTokens === undefined ? {} : { maxOutputTokens: binding.config.maxOutputTokens }),
   };
 }
+
+/** 登记整段执行使用的固定资源。各轮只刷新同一绑定，任务链授权仍由宿主维护。 */
+export function acquireTurnModel(ctx: TurnModelDeps,
+  inflight: Map<string, { roleId: string; resourceId: string }>,
+  executionId: string, roleId: string, binding: ResolvedModelBinding) {
+  const entry = { roleId, resourceId: binding.resourceId };
+  inflight.set(executionId, entry);
+  return {
+    resolveModel: () => resolveTurnModel(ctx, roleId, binding),
+    release() {
+      if (inflight.get(executionId) === entry) inflight.delete(executionId);
+    },
+  };
+}

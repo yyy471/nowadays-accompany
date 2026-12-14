@@ -1,15 +1,16 @@
+import type { OutboundNetwork } from "./outbound-network.js";
 import { detectImageFormat } from "../infra/media-formats.js";
 import { validateCloudImageSize } from "../domain/cloud-image-size.js";
 import { AppError } from "../domain/errors.js";
 import { outboundFetch } from "./outbound-fetch.js";
 import { boundedBody } from "./response-body.js";
 
-export async function cloudMediaRequest(baseUrl: string, token: string | undefined, path: string, signal: AbortSignal, input?: object) {
+export async function cloudMediaRequest(baseUrl: string, token: string | undefined, path: string, signal: AbortSignal, input?: object, outbound?: OutboundNetwork) {
   const response = await outboundFetch(baseUrl.replace(/\/+$/, "") + path, {
     method: input ? "POST" : "GET", signal, redirect: "manual",
     headers: { ...(token && { authorization: "Bearer " + token }), ...(input && { "content-type": "application/json" }) },
     ...(input && { body: JSON.stringify(input) }),
-  });
+  }, outbound);
   if (!response.ok) {
     void response.body?.cancel().catch(() => {});
     throw new AppError(502, "CLOUD_MEDIA_FAILED", "云端媒体接口返回 HTTP " + response.status, { status: response.status });
@@ -23,8 +24,8 @@ async function json(response: Response, signal: AbortSignal, maxBytes: number) {
   catch { throw new AppError(502, "CLOUD_MEDIA_INVALID", "云端媒体接口未返回有效 JSON"); }
 }
 
-export async function cloudModels(baseUrl: string, token: string | undefined, signal: AbortSignal) {
-  const body = await json(await cloudMediaRequest(baseUrl, token, "/models", signal), signal, 8 * 1024 * 1024);
+export async function cloudModels(baseUrl: string, token: string | undefined, signal: AbortSignal, outbound?: OutboundNetwork) {
+  const body = await json(await cloudMediaRequest(baseUrl, token, "/models", signal, undefined, outbound), signal, 8 * 1024 * 1024);
   if (!Array.isArray(body?.data)) throw new AppError(502, "CLOUD_MODELS_INVALID", "无法读取型号清单，可手填型号后试用");
   return body.data.map((v: { id?: string }) => v?.id).filter((id: unknown) => typeof id === "string" && id.length <= 300) as string[];
 }
@@ -32,12 +33,12 @@ export async function cloudModels(baseUrl: string, token: string | undefined, si
 /** 只接收内联图片，避免携带服务令牌跟随第三方下载地址。 */
 export async function generateCloudImage(baseUrl: string, token: string | undefined, input: {
   model: string; prompt: string; width: number; height: number;
-}, signal: AbortSignal) {
+}, signal: AbortSignal, outbound?: OutboundNetwork) {
   validateCloudImageSize(input.model, input.width, input.height);
   const response = await cloudMediaRequest(baseUrl, token, "/images/generations", signal, {
     model: input.model, prompt: input.prompt, size: input.width + "x" + input.height, n: 1,
     ...(!/^(gpt-image-|chatgpt-image-latest$)/i.test(input.model) && { response_format: "b64_json" }),
-  });
+  }, outbound);
   const result = await json(response, signal, 46 * 1024 * 1024);
   const encoded = result?.data?.[0]?.b64_json;
   if (typeof encoded !== "string" || !encoded.length) throw new AppError(502, "IMAGE_GENERATION_FAILED", "云端生图需返回 b64_json 图片");

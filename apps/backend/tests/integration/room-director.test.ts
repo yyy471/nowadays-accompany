@@ -1,6 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { createBackendApp, listen } from "../../src/bootstrap/app.js";
+import { parseBackendConfig } from "../../src/bootstrap/config.js";
+import { nextLocalSpeaker } from "../../src/application/conversation/room-handlers.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createRoomFixture } from "../fixtures/room-fixture.js";
 import { createLegacyRole } from "../fixtures/legacy-role-fixture.js";
@@ -20,6 +27,107 @@ function end(rooms: GroupRooms, id: string) {
   const t = rooms.view(id).turns.at(-1)!;
   return rooms.presented(id, t.turnId, t.revision, t.segments.at(-1)!.segmentId);
 }
+
+test("本地导演按在场顺序循环，跳过已离场、非候选席位和无发言人的棒次", () => {
+  const seats = ["甲","乙","丙"];
+  const history: {speakerRoleId:string|null}[] = [];
+  for (const expected of ["甲","乙","丙","甲"]) {
+    const next = nextLocalSpeaker(seats, seats.filter(id => id !== history.at(-1)?.speakerRoleId), history);
+    assert.equal(next, expected);
+    history.push({speakerRoleId:next});
+  }
+  history.push({speakerRoleId:"已离场"},{speakerRoleId:null});
+  assert.equal(nextLocalSpeaker(seats, ["丙","甲"], history), "丙");
+});
+
+test("自动导演跳过缺凭据的首位并使用免密本地模型，显式失效则报告不可用", async t => {
+  const requests: string[] = [];
+  const server = http.createServer(async (req,res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    requests.push(JSON.parse(body).model);
+    res.writeHead(200, {"content-type":"text/event-stream"});
+    const response = {choices:[{delta:{content:'{"yieldToPlayer":true}'},finish_reason:"stop"}]};
+    res.end("data: " + JSON.stringify(response) + "\n\ndata: [DONE]\n\n");
+  });
+  const port = await listen(server, 0, "127.0.0.1");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "nowadays-director-"));
+  const app = createBackendApp(parseBackendConfig(["--app-root",root,"--port","0"]),
+    {disableMemoryRuntime:true, disablePresetAssistant:true});
+  t.after(async () => {
+    await app.close();
+    server.closeAllConnections();
+    server.close();
+    fs.rmSync(root,{recursive:true,force:true});
+  });
+  const {rooms,resources,activity} = app.services;
+  const ids = ["甲","乙"].map(displayName =>
+    createLegacyRole(app,{displayName,definition:{text:displayName}}).roleId).sort();
+  const bindings = ids.map((roleId,i) => {
+    const modelName = i === 0 ? "missing" : "local";
+    const {resourceId} = resources.create({kind:"model",name:modelName,config:{
+      protocol:"openai-chat", baseUrl:`http://127.0.0.1:${port}/v1`,
+      ...(i === 0 && {credentialRef:"file:missing-director-key.txt"}),
+    }});
+    resources.replaceBindings(roleId,[{capability:"chat_model",enabled:true,modelName,resourceId}]);
+    activity.resume(roleId);
+    return {resourceId,modelName};
+  });
+  const id = rooms.create("候车厅",ids).roomId;
+  rooms.submit(id,randomUUID(),"什么时候出发？");
+  await until(() => rooms.view(id).waitReason === "PLAYER");
+  assert.deepEqual(requests,["local"]);
+  assert.throws(() => rooms.setDirector(id, bindings[0]!, 0), {code:"ROOM_DIRECTOR_UNAVAILABLE"});
+  assert.deepEqual(requests,["local"]);
+});
+
+test("导演按在场成员稳定选择，专用导演全局记账并保护资源直到解绑定", async () => {
+  const models: string[] = [];
+  const f = createRoomFixture({async *stream(req) {
+    models.push(req.modelName);
+    yield {type:"text_delta", text:'{"yieldToPlayer":true}'};
+    yield {type:"usage", inputTokens:12, outputTokens:4};
+    yield {type:"completed", stopReason:"stop"};
+  }});
+  try {
+    const {rooms, resources, activity} = f.app.services;
+    const {resourceId} = resources.create({kind:"model", name:"仅导演", config:{protocol:"openai-chat", baseUrl:"http://offline.invalid/v1"}});
+    const members = ["甲", "乙"].map(displayName => {
+      const role = createLegacyRole(f.app, {displayName, definition:{text:displayName}});
+      resources.replaceBindings(role.roleId, [{capability:"chat_model", modelName:displayName, enabled:true,
+        resourceId:resources.listBindings(f.roleId)[0]!.resourceId}]);
+      activity.resume(role.roleId);
+      return role;
+    }).sort((a,b) => a.roleId < b.roleId ? -1 : 1);
+    const ids = members.map(role => role.roleId);
+    const binding = {resourceId, modelName:"独立"};
+    const run = async (seats: string[], dedicated: boolean) => {
+      const id = rooms.create("站台", seats, dedicated ? binding : null).roomId;
+      rooms.submit(id,randomUUID(),"还要等多久？");
+      await until(() => rooms.view(id).waitReason === "PLAYER");
+      return id;
+    };
+    await run(ids, false);
+    await run([...ids].reverse(), false);
+    const roomA = await run(ids, true);
+    const roomB = await run([...ids].reverse(), true);
+    assert.deepEqual(models,[members[0]!.displayName,members[0]!.displayName,"独立","独立"]);
+    assert.deepEqual(f.app.appStore.db.prepare("SELECT role_id FROM token_usage_records WHERE resource_id=?").pluck().all(resourceId), [null,null]);
+    assert.equal(resources.impact(resourceId).directorRooms?.length,2);
+    assert.equal(resources.references(resourceId).references.filter(r => r.reason === "ROOM_DIRECTOR").length,2);
+    assert.throws(() => resources.remove(resourceId), {code:"RESOURCE_IN_USE"});
+    resources.update(resourceId,{enabled:false});
+    rooms.submit(roomA,randomUUID(),"有人吗？");
+    await until(() => rooms.view(roomA).waitReason === "ROOM_DIRECTOR_UNAVAILABLE");
+    assert.equal(models.length,4);
+    rooms.setDirector(roomA,null,0);
+    rooms.setDirector(roomB,null,0);
+    const claim = resources.claimModelCall(null,resourceId);
+    assert.throws(() => resources.remove(resourceId), {code:"RESOURCE_IN_USE"});
+    claim.release();
+    resources.remove(resourceId);
+  } finally { await f.close(); }
+});
 test("导演可把话说给上一位演员，跨棒接续玩家原话，重演保留目标", async () => {
   const prompts: string[] = [];
   let calls = 0;

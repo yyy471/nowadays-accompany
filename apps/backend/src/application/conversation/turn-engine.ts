@@ -33,15 +33,19 @@ export interface TurnCheckpoints {
 export type TurnEngineFactory = (deps: TurnEngineDeps, checkpoints: TurnCheckpoints) => TurnEngine;
 
 type TurnCall = { executionId: string; taskId: string | null; purpose: "user_chat" | "autonomous" };
-export interface TurnModelCalls {
+export interface TurnModelRegistration {
   matchesResource(modelCallId: string, resourceId: string): boolean;
   start(input: TurnCall & { resourceId: string; modelName: string; protocol: ModelProtocol;
     callKind: "primary_decision" | "other"; counted: boolean; now: string }): string;
+}
+export interface TurnModelSettlement {
   status(input: { executionId: string; windowId: string; payload: Record<string, unknown>; now: string }): void;
   finish(input: { modelCallId: string; status: "succeeded" | "failed"; errorCode: string | null;
     usage?: ModelUsage | null; rawResponse?: unknown; continuation?: unknown; now: string }): void;
   attachWireCallIds(modelCallId: string, mapping: Record<string, string>): void;
 }
+
+export interface TurnModelCalls extends TurnModelRegistration, TurnModelSettlement {}
 
 export interface TurnTaskSteps {
   checkActive(roleId: string, taskId: string | null): void;
@@ -143,28 +147,10 @@ export interface AgentInlineCaptureOptions {
   onTruncated?: () => void;
 }
 
-export interface TurnEngineDeps {
+export interface TurnModelLifecycle {
   sampling?: ModelSamplingParams;
   modelCalls: TurnModelCalls;
-  toolCalls: TurnToolCalls;
-  taskSteps: TurnTaskSteps;
   resolveModel: () => AgentModelHandle;
-  tools: ConversationTool[];
-  replyOnly?: boolean;
-  systemPrompt: (
-    messages: readonly ModelMessage[],
-    round: number,
-    statePatch: Readonly<AgentExecutionState["statePatch"]>,
-  ) => string | AgentRoundPrompt | Promise<string | AgentRoundPrompt>;
-  evidenceQuery?: (taskId: string | null) => string;
-  selectEvidence?: (input: {
-    roleId: string;
-    windowId: string;
-    taskId: string | null;
-    query: string;
-    messages: readonly ModelMessage[];
-    initialRound: boolean;
-  }) => ModelMessage[];
   prepareModelMessages?: (
     messages: readonly ModelMessage[],
     options?: { visionSupported: boolean },
@@ -184,34 +170,26 @@ export interface TurnEngineDeps {
     modelCallId: string;
     worldbookSelection: WorldbookSelection[];
   }) => void;
-  signal: AbortSignal;
-  checkRunning: () => void;
-  /** 可保存节点入口的停止检查；中途吐字不检查，避免半句落库。 */
-  checkStopBoundary?: () => void;
-  /** 外部工具派发前的检查；转后台后由服务改用新的存储句柄核对任务。 */
-  checkDispatch?: (toolCallId?: string) => void;
-  markToolDispatched?: (toolCallId: string) => void;
-  emitDelta: (text: string) => void;
-  stripReplyChannelHeader?: boolean;
-  ensureTask: () => string;
-  now: () => Date;
-  /** 本轮开始决策时的业务本地日期。 */
-  localDate?: string;
-  maxToolRounds?: number;
   purpose?: "user_chat" | "autonomous";
-  meter?: AgentCallMeter | null;
-  /** 外部工具前台等待窗口（毫秒），0 表示不启用自动转后台。 */
-  toolForegroundWaitMs?: number;
-  /** 慢工具在后台结算（真实结果已保存）后的回调。 */
-  onBackgroundToolSettled?: (settlement: BackgroundToolSettlement) => void;
-  /** 工具越过前台窗口转入后台时通知服务更新派发检查上下文。 */
-  onToolBackgrounded?: () => void;
-  /** 转后台时登记仍在执行的工具 promise，供空闲判断与退出时等待结算。 */
-  registerBackgroundTool?: (settlement: Promise<void>, roleId: string) => void;
-  /** 本段即将收尾（轮次上限、显式续行、暂停或熔断）时通知服务调整系统提示。 */
-  onSegmentHalt?: (kind: AgentSegmentStopKind) => void;
   /** 模型调用结束时上报全局 Token 账本（DL-183）。 */
   onModelCallFinished?: (event: TokenUsageCallEvent) => void;
+}
+
+export interface TurnContext {
+  systemPrompt: (
+    messages: readonly ModelMessage[],
+    round: number,
+    statePatch: Readonly<AgentExecutionState["statePatch"]>,
+  ) => string | AgentRoundPrompt | Promise<string | AgentRoundPrompt>;
+  evidenceQuery?: (taskId: string | null) => string;
+  selectEvidence?: (input: {
+    roleId: string;
+    windowId: string;
+    taskId: string | null;
+    query: string;
+    messages: readonly ModelMessage[];
+    initialRound: boolean;
+  }) => ModelMessage[];
   /** 实例级静态块 token 计数缓存（DL-202）。 */
   tokenCountCache?: StaticTokenCountCache;
   /** 本轮上下文接近有效预算上限时回调，供窗口周期提前安排滚动摘要（DL-202）。 */
@@ -220,6 +198,44 @@ export interface TurnEngineDeps {
     limit: number;
     mode: "tokens" | "chars";
   }) => void;
+}
+
+export interface TurnToolExecution {
+  toolCalls: TurnToolCalls;
+  taskSteps: TurnTaskSteps;
+  tools: ConversationTool[];
+  replyOnly?: boolean;
+  /** 外部工具派发前的检查；转后台后由服务改用新的存储句柄核对任务。 */
+  checkDispatch?: (toolCallId?: string) => void;
+  markToolDispatched?: (toolCallId: string) => void;
+  ensureTask: () => string;
+  maxToolRounds?: number;
+  /** 外部工具前台等待窗口（毫秒），0 表示不启用自动转后台。 */
+  toolForegroundWaitMs?: number;
+  /** 慢工具在后台结算（真实结果已保存）后的回调。 */
+  onBackgroundToolSettled?: (settlement: BackgroundToolSettlement) => void;
+  /** 工具越过前台窗口转入后台时通知服务更新派发检查上下文。 */
+  onToolBackgrounded?: () => void;
+  /** 转后台时登记仍在执行的工具 promise，供空闲判断与退出时等待结算。 */
+  registerBackgroundTool?: (settlement: Promise<void>, roleId: string) => void;
+}
+
+export interface TurnRunControl {
+  signal: AbortSignal;
+  checkRunning: () => void;
+  /** 可保存节点入口的停止检查；中途吐字不检查，避免半句落库。 */
+  checkStopBoundary?: () => void;
+  now: () => Date;
+  /** 本轮开始决策时的业务本地日期。 */
+  localDate?: string;
+  meter?: AgentCallMeter | null;
+  /** 本段即将收尾（轮次上限、显式续行、暂停或熔断）时通知服务调整系统提示。 */
+  onSegmentHalt?: (kind: AgentSegmentStopKind) => void;
+}
+
+export interface TurnPresentation {
+  emitDelta: (text: string) => void;
+  stripReplyChannelHeader?: boolean;
   /** 主直接对话显式开启内联演出标签解析；缺省时正文原样透传（DL-206）。 */
   inlinePerformanceTags?: AgentInlinePerformanceOptions;
   /** 主直接对话显式开启内联场景账本标签解析；缺省时不剥离、不收集补丁（DL-210）。 */
@@ -227,6 +243,9 @@ export interface TurnEngineDeps {
   /** 主直接对话开启自定义起止标签抓取（B3）。 */
   inlineCaptureTags?: AgentInlineCaptureOptions;
 }
+
+/** 宿主组合各阶段的最小能力。执行器入口与已有实现共用相同的调用契约。 */
+export interface TurnEngineDeps extends TurnModelLifecycle, TurnContext, TurnToolExecution, TurnRunControl, TurnPresentation {}
 
 /** 办事任务单段执行上限；达到后提交进度回复并自动切段续行（DL-154）。 */
 export const DEFAULT_MAX_TOOL_ROUNDS = 15;

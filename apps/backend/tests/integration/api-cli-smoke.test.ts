@@ -257,6 +257,9 @@ test("independent CLI completes the P1 flow through the backend process", async 
 
     // 独立模式默认生成 runtime/session.token；无令牌直连 API 必须被拒绝。
     assert.ok(fs.existsSync(path.join(root, "runtime", "session.token")));
+    const token = fs.readFileSync(path.join(root, "runtime", "session.token"), "utf8");
+    await assert.rejects(startBackend(root), /INSTALLATION_BUSY/);
+    assert.ok(fs.readFileSync(path.join(root, "runtime", "session.token"), "utf8") === token);
     const unauthorized = await fetch(`${baseUrl}/v1/roles`);
     assert.equal(unauthorized.status, 401);
     assert.match(await unauthorized.text(), /HOST_TOKEN_INVALID/);

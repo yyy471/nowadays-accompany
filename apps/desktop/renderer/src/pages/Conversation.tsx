@@ -19,7 +19,8 @@ import { awaitingReplyIdsForWindow, type TaskReplyProjection } from '../conversa
 import { replyTargetLoss } from '../conversation/latest-turn';
 import type { MessageReferenceInput, SegmentBackground, WindowSceneState, WindowSettingsInput } from '../conversation/api-types';
 import { useSegmentVoice } from '../conversation/use-segment-voice';
-import { sceneFeedback, sceneForEachReply, shouldClearRecoveredDraft } from '../conversation/window-model';
+import { sceneFeedback, sceneForEachReply } from '../conversation/window-model';
+import { useWindowDraft } from '../conversation/use-window-draft';
 import { chooseInitialSceneAction, type SceneImageOptionsView } from '../conversation/scene-options';
 import { shouldAdvanceFromGlobalKey } from '../conversation/advance';
 import { DialoguePresetSettings } from '../conversation/DialoguePresetSettings';
@@ -208,19 +209,10 @@ function DirectConversation({
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelBusy, setCancelBusy] = useState(false);
   const [announce, setAnnounce] = useState('');
-  const [requestDraftFocus, setRequestDraftFocus] = useState(0);
   const [toast, setToast] = useState<{ message: string; error: boolean } | null>(null);
   const [cue, setCue] = useState(false);
   // 实时位置直接派生舞台行；离开实时后由 layout effect 冻结，避免 stageRow 二次更新滞后一段。
   const frozenStageRow = useRef<PerfRow | null>(null);
-  const [recoveredDraft, setRecoveredDraft] = useState<{ key: string; value: string; sequence: number } | null>(null);
-  const recoverySequence = useRef(0);
-  // 每次恢复草稿记下来源文本与是否被用户编辑；快照确认时据此决定是否清空（283 §9 R02）。
-  const draftRecovery = useRef(new Map<string, { value: string; edited: boolean }>());
-  const [clearDraft, setClearDraft] = useState<{ key: string; sequence: number } | null>(null);
-  const clearDraftSequence = useRef(0);
-  const [settledAttachments, setSettledAttachments] = useState<{ key: string; sequence: number } | null>(null);
-  const settledAttachmentsSequence = useRef(0);
 
   const prevActive = useRef<string | null>(null);
   const followRef = useRef(follow); followRef.current = follow;
@@ -285,12 +277,7 @@ function DirectConversation({
     resolveBackground
   });
   const snapshot = session.snapshot;
-  const draftKey = `${currentId}:${session.windowId}`;
-  useEffect(() => {
-    // 只清除已落地首句的开场白草稿，提交中或发送失败时保留。
-    if (!snapshot || snapshot.loading || snapshot.roleId !== currentId || snapshot.windowId !== session.windowId) return;
-    if (openingDrafts.has(draftKey) && snapshot.openingLocked) openingDrafts.delete(draftKey);
-  }, [currentId, draftKey, session.windowId, snapshot, openingDrafts]);
+  const windowDraft = useWindowDraft(currentId, session.windowId, snapshot, messageDrafts, openingDrafts);
   const [phoneOpen, setPhoneOpen] = useState(false);
   const [phoneTarget, setPhoneTarget] = useState<string | null>(null);
   const phoneRows = snapshot?.phoneMessages ?? [];
@@ -330,7 +317,7 @@ function DirectConversation({
     // 分页读取之后，保持回看位置并把焦点交给找到的消息。
     setFollow(false);
     setHistoryLock(true);
-    setRequestDraftFocus(0);
+    windowDraft.resetFocus();
     setLocation({ rowId, sequence: ++locationSequence.current, fromHistory });
   }, [session.cancelHistory]);
   const visibleWindow = snapshot?.roleId === currentId ? snapshot.windowId : null;
@@ -491,7 +478,7 @@ function DirectConversation({
     frozenScene.current = null;
     setDismissed(new Set());
     frozenStageRow.current = null;
-    setRequestDraftFocus(0);
+    windowDraft.resetFocus();
     setReplyTarget(null);
     setReplySettled(false);
     locallySettledReplies.current.clear();
@@ -527,6 +514,7 @@ function DirectConversation({
 
   function handleEvent(next: ConversationSnapshot, event: SessionEvent): void {
     if (event.channel === "phone") return;
+    windowDraft.receive(event);
     const wasAdvancing = prevActive.current !== null;
     prevActive.current = next.activeId;
     if (event.reason === 'load') {
@@ -543,7 +531,6 @@ function DirectConversation({
     } else if (event.reason === 'send' || event.reason === 'retryReply') {
       setLiveRowId(null);
       voice.cancelPending();
-      if (event.reason === 'send' && session.windowId) draftRecovery.current.delete(`${currentId}:${session.windowId}`);
       if (!followRef.current) setHasNew(true);
       setAnnounce(event.reason === 'retryReply' ? '正在请求重新回复。' : '正在发送消息。');
     } else if (event.reason === 'storyContinue') {
@@ -580,12 +567,6 @@ function DirectConversation({
         const previousTarget = sentReplyTarget.current;
         if (previousTarget !== null) locallySettledReplies.current.delete(previousTarget);
         sentReplyTarget.current = null;
-        if (session.windowId) {
-          const key = `${currentId}:${session.windowId}`;
-          messageDrafts.set(key, event.draft);
-          draftRecovery.current.set(key, { value: event.draft, edited: false });
-          setRecoveredDraft({ key, value: event.draft, sequence: ++recoverySequence.current });
-        }
         // 答复失败可能因为动态侧已答或任务已不再等待：立即重读投影，收起陈旧提示。
         setTaskRefreshToken(value => value + 1);
       }
@@ -619,12 +600,6 @@ function DirectConversation({
       setTaskRefreshToken(value => value + 1);
       setAnnounce('对话已在另一处更新。');
     }
-    if (event.reason === 'ready' && event.submissionAccepted && session.windowId) {
-      setSettledAttachments({
-        key: `${currentId}:${session.windowId}`,
-        sequence: ++settledAttachmentsSequence.current,
-      });
-    }
     if (event.reason === 'ready' && sentReplyTarget.current !== null) {
       sentReplyTarget.current = null;
       setTaskRefreshToken(value => value + 1);
@@ -633,23 +608,10 @@ function DirectConversation({
       onRoleStateChanged?.();
     }
     if (wasAdvancing && next.activeId === null && !historyOpenRef.current && followRef.current) {
-      setRequestDraftFocus(value => value + 1);
+      windowDraft.focus();
     }
   }
   handleEventRef.current = handleEvent;
-
-  // 快照确认原提交已入库：只清理由那次恢复带来且未被编辑过的草稿（283 §9 R02）。
-  const confirmedDraftSequence = snapshot?.confirmedDraft?.sequence ?? 0;
-  useEffect(() => {
-    if (confirmedDraftSequence <= 0 || !session.windowId || !snapshot?.confirmedDraft) return;
-    const key = `${currentId}:${session.windowId}`;
-    const record = draftRecovery.current.get(key);
-    if (!shouldClearRecoveredDraft(record, snapshot.confirmedDraft.content)) return;
-    draftRecovery.current.delete(key);
-    messageDrafts.set(key, '');
-    setClearDraft({ key, sequence: ++clearDraftSequence.current });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [confirmedDraftSequence, currentId, session.windowId]);
 
   const attireScope = JSON.stringify([currentId, session.windowId]);
   const [windowAttire, setWindowAttire] = useState<{
@@ -795,7 +757,7 @@ function DirectConversation({
     if (messageId && !awaitingReplyIds.has(messageId)) return;
     setReplySettled(false);
     setReplyTarget(messageId);
-    if (messageId) setRequestDraftFocus(value => value + 1);
+    if (messageId) windowDraft.focus();
   };
 
   /** DL-204：删除或重生成前停掉该轮正在播放/合成的语音与实时演出。 */
@@ -1189,57 +1151,46 @@ function DirectConversation({
             {waitingMessages
               ? <div className="dialogue-chat-loading">{readWindows.current.has(readKey)
                   ? <span role="status">正在读取消息…</span> : <PaperSkeleton label="正在读取消息…"/>}</div>
-              : <ChatPane key={`${currentId}:${session.windowId}`} snapshot={snapshot} theater={theater} theaterRowId={readingRow?.id} onReplayNext={nextReadRow ? advance : undefined}
-                  onSkipRead={nextReadRow && readRows.current.get(nextReadRow.id) === rowContent(nextReadRow) ? skipRead : undefined} reveal={revealing ? reading : null} onDocument={row => { voice.cancelPending(); setDocumentRow(row); }} pendingVoiceId={voice.pendingId} playingId={voice.playingId} follow={follow} hasNew={hasNew}
-                  initialDraft={messageDrafts.get(draftKey) ?? ''}
-                  modelMissing={bindingGap === currentId}
-                  openingDraft={openingDrafts.get(draftKey)}
-                  onOpeningDraft={draft => { if (draft) openingDrafts.set(draftKey, draft); else openingDrafts.delete(draftKey); }}
-                  onDraftChange={value => {
-                    const key = `${currentId}:${session.windowId}`;
-                    const record = draftRecovery.current.get(key);
-                    if (record !== undefined && value !== record.value) record.edited = true;
-                    messageDrafts.set(key, value);
+              : <ChatPane key={`${currentId}:${session.windowId}`}
+                  facts={{
+                    snapshot, modelMissing: bindingGap === currentId, roleStopped: roleActivity?.state === 'stopped',
+                    resuming, awaitingReplyIds, roleName, openingGreetings: roleStageCard?.greetings, openingStages: roleStageCard?.stages,
                   }}
-                  recoveredDraft={recoveredDraft?.key === `${currentId}:${session.windowId}` ? recoveredDraft : null}
-                  onRecoveredDraftApplied={() => setRecoveredDraft(null)}
-                  clearDraft={clearDraft?.key === `${currentId}:${session.windowId}` ? clearDraft.sequence : null}
-                  onClearDraftApplied={() => setClearDraft(null)}
-                  settledAttachments={settledAttachments?.key === `${currentId}:${session.windowId}` ? settledAttachments.sequence : null}
-                  onSettledAttachmentsApplied={() => setSettledAttachments(null)}
-                  liveRowId={liveRowId} location={location} dateNotice={dateNotice} requestDraftFocus={requestDraftFocus}
-                  awaitingReplyIds={awaitingReplyIds} replyTarget={replyTarget} onReplyTarget={chooseReplyTarget}
-                  onDraftFocusHandled={() => setRequestDraftFocus(0)}
-                  onScrollFollow={(next, rowId) => { setLocation(!next && rowId != null ? { rowId, sequence: ++locationSequence.current, fromHistory: false, scrollAnchor: true } : null); setFollow(next); if (next) { setHasNew(false); setHistoryLock(false); } }}
-                  onLatest={onLatest} onSend={send} onLocateMessage={messageId => void locateMessage(messageId)} onStoryContinue={() => session.storyContinue()} onTyping={session.noteTyping} onLoadOlder={() => void session.loadOlder()} onAdvance={advance} onAdvanceAll={advanceAll}
-                  waitReason={snapshot.waitReason}
-                  roleStopped={roleActivity?.state === 'stopped'}
-                  resuming={resuming} onResumeRole={resumeRole} voiceUnavailable={voice.unavailableReason}
-                  onConfigureModel={onConfigureModel}
-                  onRetryWaiting={() => { session.retryWaiting(); }}
-                  onRetryFailedReply={() => { session.retryFailedReply(); }}
-                  onRetryStoryContinue={() => { session.retryStoryContinue(); }}
-                  onEditMessage={editMessage}
-                  onDeleteMessage={deleteMessage}
-                  onRegenerateMessage={regenerateMessage}
-                  replySettled={replySettled}
-                  onDismissReplySettled={() => setReplySettled(false)}
-                  openingGreetings={roleStageCard?.greetings ?? []}
-                  openingStages={roleStageCard?.stages ?? []}
-                  roleName={roleName}
-                  onSwitchOpeningGreeting={session.putOpeningGreeting}
-                  onSpeaker={row => {
-                    if (voice.playingId === row.id) voice.stop();
-                    else if (voice.pendingId === row.id) voice.cancelPending();
-                    else voice.play(row);
-                  }} onGenerateScene={beginSceneGeneration}
-                  onRetryScene={(messageId, mode) => session.requestScene(messageId, mode)}
-                  onRegenerateScene={image => setRegenerateModal({
-                    scene: image, prompt: image.prompt ?? image.planDescription ?? '', negativePrompt: image.negativePrompt,
-                  })}
-                  onOpenScene={toggleScene}
-                  activeSceneMessageId={visibleScene?.messageId ?? null}
-                  precheckingSceneIds={precheckingScenes} />}
+                  draftInput={windowDraft.input}
+                  selection={{ replyTarget, onReplyTarget: chooseReplyTarget, replySettled, onDismissReplySettled: () => setReplySettled(false) }}
+                  actions={{
+                    onSend: send, onStoryContinue: session.storyContinue, onTyping: session.noteTyping,
+                    onResumeRole: resumeRole, onConfigureModel, onRetryWaiting: () => { session.retryWaiting(); },
+                    onRetryFailedReply: () => { session.retryFailedReply(); }, onRetryStoryContinue: () => { session.retryStoryContinue(); },
+                    onEditMessage: editMessage, onDeleteMessage: deleteMessage, onRegenerateMessage: regenerateMessage,
+                    onSwitchOpeningGreeting: session.putOpeningGreeting,
+                  }}
+                  reading={{
+                    liveRowId, location, dateNotice, follow, hasNew, onLatest,
+                    onScrollFollow(next, rowId) {
+                      setLocation(!next && rowId != null ? { rowId, sequence: ++locationSequence.current, fromHistory: false, scrollAnchor: true } : null);
+                      setFollow(next);
+                      if (next) { setHasNew(false); setHistoryLock(false); }
+                    },
+                    onLocateMessage: messageId => void locateMessage(messageId), onLoadOlder: () => void session.loadOlder(),
+                    onAdvance: advance, onAdvanceAll: advanceAll,
+                  }}
+                  playback={{
+                    theater, theaterRowId: readingRow?.id, onReplayNext: nextReadRow ? advance : undefined,
+                    onSkipRead: nextReadRow && readRows.current.get(nextReadRow.id) === rowContent(nextReadRow) ? skipRead : undefined,
+                    reveal: revealing ? reading : null, onDocument: row => { voice.cancelPending(); setDocumentRow(row); },
+                    pendingVoiceId: voice.pendingId, playingId: voice.playingId, voiceUnavailable: voice.unavailableReason,
+                    onSpeaker(row) {
+                      if (voice.playingId === row.id) voice.stop();
+                      else if (voice.pendingId === row.id) voice.cancelPending();
+                      else voice.play(row);
+                    },
+                    onGenerateScene: beginSceneGeneration, onRetryScene: (messageId, mode) => session.requestScene(messageId, mode),
+                    onRegenerateScene: image => setRegenerateModal({
+                      scene: image, prompt: image.prompt ?? image.planDescription ?? '', negativePrompt: image.negativePrompt,
+                    }),
+                    onOpenScene: toggleScene, activeSceneMessageId: visibleScene?.messageId ?? null, precheckingSceneIds: precheckingScenes,
+                  }} />}
           </div>
         </section>
         <HistoryPanel onSpeaker={theater ? row => voice.play(row) : undefined} open={historyOpen} feedback={historyOpen ? feedback : null} messages={snapshot.historyMessages}

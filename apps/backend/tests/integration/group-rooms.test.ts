@@ -3,11 +3,12 @@ import test from "node:test";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import Database from "better-sqlite3";
 import { createBackendApp, listen } from "../../src/bootstrap/app.js";
 import { segmentMessage } from "../../src/domain/message-segments.js";
 import type { GroupRooms } from "../../src/application/conversation/group-rooms.js";
+import { RoomStore } from "../../src/storage/conversation/room-store.js";
 import { createRoomFixture } from "../fixtures/room-fixture.js";
 
 test("导演选定忙碌角色后等待同一棒，空闲时保留原场控且只消耗一次额度", async t => {
@@ -224,7 +225,8 @@ test("群聊 HTTP 从玩家发言、改点、末段确认到重启，证据只�
     app.roleAccess.withStore(f.secondId,s=>s.business.db.exec("DROP TRIGGER delay_room_delivery"));
     const old = await request(path);
     const renamed = await post("rename", { name: "  新候车室  " });
-    assert.deepEqual(renamed, { ...old, name: "新候车室" });
+    assert.deepEqual(renamed, { roomId: room.roomId, name: "新候车室", metadataRevision: old.metadataRevision + 1 });
+    assert.deepEqual(await request(path), { ...old, ...renamed });
     assert.equal(app.services.rooms.list().find(item => item.roomId === room.roomId)?.name, "新候车室");
     await assert.rejects(post("rename", { name: " " }), /INVALID_REQUEST/);
     const before = next.turns.map(t => t.turnId);
@@ -264,4 +266,164 @@ test("群聊 HTTP 从玩家发言、改点、末段确认到重启，证据只�
     await app.close();
     await f.close();
   }
+});
+
+test("空库、坏文件、坏末棒、缺文件和高版本隔离，重启不覆盖，修好可单房重试", async t => {
+  const f = createRoomFixture();
+  let app = f.app;
+  t.after(async () => { await app.close(); await f.close(); });
+  const rooms = app.services.rooms;
+  const healthy = rooms.create("正常", [f.roleId]).roomId;
+  const cases = ["empty", "corrupt", "turn", "missing", "future"].map(kind => {
+    const id = rooms.create(kind, [f.roleId, f.secondId]).roomId;
+    rooms.submit(id, randomUUID(), "保留原话");
+    rooms.end(id, randomUUID());
+    return { kind, id, path: join(app.config.dataRoot, "rooms", id, "room.sqlite") };
+  });
+  await app.close();
+  const originals = cases.map(({ kind, path }) => {
+    const original = readFileSync(path);
+    if (kind === "missing") renameSync(path, path + ".bak");
+    else if (kind === "empty" || kind === "corrupt") writeFileSync(path, kind === "empty" ? "" : "损坏");
+    else {
+      const db = new Database(path);
+      try {
+        if (kind === "future") db.pragma("user_version = 999");
+        else db.exec("UPDATE group_turns SET data='{'");
+      } finally { db.close(); }
+    }
+    return { original, damaged: existsSync(path) ? readFileSync(path) : null };
+  });
+  for (let round = 0; round < 2; round++) {
+    app = createBackendApp(app.config, { disablePresetAssistant: true, disableMemoryRuntime: true, modelPortFactory: () => f.model });
+    const port = await listen(app.server, 0, "127.0.0.1");
+    const url = "http://127.0.0.1:" + port + "/v1/";
+    assert.equal((await fetch(url + "roles/" + f.roleId + "/windows")).status, 200);
+    assert.equal((await fetch(url + "rooms/" + healthy)).status, 200);
+    for (const [i, { id, kind, path }] of cases.entries()) {
+      const code = kind === "missing" ? "ROOM_STORAGE_MISSING" : kind === "future" ? "ROOM_VERSION_UNSUPPORTED" : "ROOM_STORAGE_DAMAGED";
+      assert.throws(() => app.services.rooms.view(id), { code });
+      const api = url + "rooms/" + id;
+      assert.equal((await fetch(api)).status, 503);
+      assert.equal((await fetch(api + "/retry", { method: "POST" })).status, 503);
+      assert.deepEqual(existsSync(path) ? readFileSync(path) : null, originals[i]!.damaged);
+      if (round === 1) {
+        writeFileSync(path, originals[i]!.original);
+        assert.equal((await fetch(api + "/retry", { method: "POST" })).status, 200);
+        assert.equal(app.services.rooms.view(id).turns[0]!.content, "保留原话");
+      }
+    }
+    await app.close();
+  }
+});
+
+test("首位见证者持续失败时其他人按序收到两条，跨重启仅补投缺项", async t => {
+  const f = createRoomFixture();
+  let app = f.app;
+  t.after(async () => { await app.close(); await f.close(); });
+  const rooms = app.services.rooms;
+  const { roomId } = rooms.create("投递", [f.roleId, f.secondId]);
+  const mirrors = (id: string) => app.roleAccess.withStore(id, s => s.business.db
+    .prepare("SELECT content FROM group_turn_mirrors WHERE roomId=? ORDER BY rowid").pluck().all(roomId));
+  app.roleAccess.withStore(f.roleId, s => s.business.db.exec(
+    "CREATE TRIGGER fail_first BEFORE INSERT ON group_turn_mirrors BEGIN SELECT RAISE(ABORT,'BUSY'); END"));
+  for (const text of ["一", "二"]) {
+    rooms.submit(roomId, randomUUID(), text);
+    rooms.end(roomId, randomUUID());
+  }
+  assert.deepEqual(mirrors(f.roleId), []);
+  assert.deepEqual(mirrors(f.secondId), ["一", "二"]);
+  app.roleAccess.withStore(f.secondId, s => s.business.db.exec(
+    "CREATE TRIGGER no_duplicate BEFORE INSERT ON group_turn_mirrors BEGIN SELECT RAISE(ABORT,'DUPLICATE'); END"));
+  app.roleAccess.withStore(f.roleId, s => s.business.db.exec("DROP TRIGGER fail_first"));
+  await app.close();
+  app = createBackendApp(app.config, { disablePresetAssistant: true, disableMemoryRuntime: true, modelPortFactory: () => f.model });
+  for (const id of [f.roleId, f.secondId]) assert.deepEqual(mirrors(id), ["一", "二"]);
+  assert.ok(app.services.rooms.view(roomId).turns.every(turn => !turn.deliveryPending));
+});
+
+test("长房间按游标回看，八棒导演和语音精确定位，不遗漏长期旁听者的未摘要亲历", async t => {
+  const f = createRoomFixture();
+  const { rooms } = f.app.services;
+  const { roomId } = rooms.create("记录", [f.roleId, f.secondId]);
+  const db = new RoomStore(join(f.app.config.dataRoot, "rooms", roomId, "room.sqlite"), rooms.list()[0]!);
+  t.after(async () => { db.db.close(); await f.close(); });
+  db.db.transaction(() => {
+    for (let seq = 1; seq <= 129; seq++) db.insert({
+      turnId: "t" + seq, revision: 1, seq, speakerRoleId: f.roleId, name: "发言人", kind: "role", trigger: "director",
+      content: String(seq), segments: [], assetId: null, status: "completed", witnesses: [f.roleId, f.secondId],
+      sealed: true, deliveryPending: false, deleted: seq === 128, createdAt: new Date().toISOString(),
+    });
+  })();
+  const snap = rooms.view(roomId);
+  assert.equal(snap.turns.length, 40);
+  assert.equal(snap.nextBefore, 90);
+  assert.deepEqual(db.recent().map(turn => turn.seq), [121, 122, 123, 124, 125, 126, 127, 129]);
+  const history = db.actorHistory(f.secondId, 130, 10);
+  assert.equal(history.length, 118);
+  assert.equal(history[0]?.seq, 11);
+  assert.equal(history.at(-1)?.seq, 129);
+  assert.equal(db.actorHistory(f.secondId, 130, 126).length, 12);
+  assert.equal(rooms.speechTurn(roomId, "t1", 1)?.content, "1");
+  assert.equal(rooms.speechTurn(roomId, "t1", 2), undefined);
+  assert.equal(rooms.speechTurn(roomId, "t128", 1), undefined);
+  const port = await listen(f.app.server, 0, "127.0.0.1");
+  const api = "http://127.0.0.1:" + port + "/v1/rooms/" + roomId;
+  const historyUrl = api + "/history?before=" + snap.nextBefore;
+  assert.equal((await fetch(historyUrl + "&limit=81")).status, 400);
+  const page = await (await fetch(historyUrl + "&limit=3")).json() as ReturnType<GroupRooms["history"]>;
+  assert.deepEqual(page.turns.map(turn => turn.seq), [87, 88, 89]);
+  assert.equal(page.nextBefore, 87);
+  const abort = new AbortController();
+  const response = await fetch(api + "/events", { signal: abort.signal });
+  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  async function frame() {
+    while (!buffer.includes("\n\n")) {
+      const result = await reader.read();
+      if (result.done) assert.fail("房间事件流提前断开");
+      buffer += result.value;
+    }
+    const index = buffer.indexOf("\n\n");
+    const event = buffer.slice(0, index);
+    buffer = buffer.slice(index + 2);
+    return event;
+  }
+  try {
+    assert.match(await frame(), /event: snapshot/);
+    assert.deepEqual(rooms.rename(roomId, "新名"), { name: "新名", roomId, metadataRevision: 1 });
+    const metadata = await frame();
+    assert.match(metadata, /event: metadata/);
+    assert.doesNotMatch(metadata, /"turns"/);
+    rooms.presence(roomId, randomUUID(), f.secondId, false);
+    const delta = await frame();
+    assert.match(delta, /event: delta/);
+    assert.equal(JSON.parse(delta.split("data: ")[1]!).turns.length, 2);
+    assert.equal(rooms.streamUpdate(roomId, -2).event, "snapshot");
+  } finally { abort.abort(); await reader.cancel().catch(() => {}); }
+});
+
+test("旧版导演资源失效不会转自动，损坏房间仍能按目录修订解除引用", async t => {
+  const f = createRoomFixture();
+  let app = f.app;
+  t.after(async () => { await app.close(); await f.close(); });
+  const director = { resourceId: app.services.resources.listBindings(f.roleId)[0]!.resourceId, modelName: "offline-chat" };
+  const missing = app.services.rooms.create("离线", [f.roleId, f.secondId], director).roomId;
+  const orphan = app.services.rooms.create("旧版", [f.roleId, f.secondId], director).roomId;
+  app.appStore.db.prepare("UPDATE group_rooms SET directorResourceId=NULL WHERE roomId=?").run(orphan);
+  await app.close();
+  const path = join(app.config.dataRoot, "rooms", missing, "room.sqlite");
+  renameSync(path, path + ".bak");
+  app = createBackendApp(app.config, { disablePresetAssistant: true, disableMemoryRuntime: true, modelPortFactory: () => f.model });
+  const { rooms } = app.services;
+  rooms.submit(orphan, randomUUID(), "不会自动切换");
+  await delay(0);
+  assert.equal(rooms.view(orphan).waitReason, "ROOM_DIRECTOR_UNAVAILABLE");
+  assert.equal(rooms.view(orphan).turns.length, 1);
+  assert.equal(rooms.setDirector(missing, null, 0).directorResourceId, null);
+  assert.equal(existsSync(path), false);
+  assert.throws(() => rooms.setDirector(missing, director, 0), { code: "ROOM_STATE_CHANGED" });
+  assert.equal(rooms.setDirector(orphan, null, 0).directorModelName, null);
+  assert.equal(rooms.setDirector(orphan, director, 1).metadataRevision, 2);
+  assert.equal(rooms.view(orphan).directorResourceId, director.resourceId);
 });

@@ -32,7 +32,7 @@ import {
   serializeModelRequest,
 } from "./protocol-serializers.js";
 import {
-  activeOutboundNetwork,
+  fallbackOutboundNetwork,
   type OutboundNetwork,
   type OutboundRoute,
 } from "./outbound-network.js";
@@ -69,8 +69,8 @@ export interface HttpModelAdapterOptions {
   maxRawResponseBytes?: number;
   /** 仅测试使用：允许服务账号 token_uri 指向本地 mock OAuth 服务。 */
   allowCustomGoogleTokenUri?: boolean;
-  /** 出站网络策略；缺省使用进程级装配实例（未装配时纯直连，连接上限仍是 30 秒）。 */
-  outbound?: OutboundNetwork;
+  /** 出站网络策略；独立使用时默认直连，连接上限仍为 30 秒。 */
+  outbound?: OutboundNetwork | undefined;
 }
 
 export class HttpModelAdapter implements ModelPort {
@@ -97,7 +97,7 @@ export class HttpModelAdapter implements ModelPort {
     this.maxRawResponseBytes =
       options.maxRawResponseBytes ?? DEFAULT_MAX_RAW_RESPONSE_BYTES;
     this.allowCustomGoogleTokenUri = options.allowCustomGoogleTokenUri ?? false;
-    this.outbound = options.outbound ?? activeOutboundNetwork();
+    this.outbound = options.outbound ?? fallbackOutboundNetwork();
   }
 
   readonly capabilities = new Map<string, ModelCapabilities>();

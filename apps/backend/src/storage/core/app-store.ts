@@ -427,9 +427,16 @@ export class AppStore {
    * 删除全局资源及其测试记录。引用检查由 ResourceService 在调用前完成；
    * 这里只保证资源不存在时给出 404，而不是静默成功。
    */
+  directorRooms(resourceId: string): Array<{ roomId: string; name: string }> {
+    return this.db.prepare("SELECT roomId, name FROM group_rooms WHERE directorResourceId = ? ORDER BY createdAt, roomId")
+      .all(resourceId) as Array<{ roomId: string; name: string }>;
+  }
+
   deleteResource(resourceId: string): void {
     this.db.transaction(() => {
-      this.getResource(resourceId);
+      const resource = this.getResource(resourceId);
+      this.db.prepare("UPDATE token_usage_records SET resource_name=? WHERE resource_id=?").run(resource.name, resourceId);
+      this.db.prepare("UPDATE pending_token_usage SET event_json=json_set(event_json, '$.resourceName', ?) WHERE json_extract(event_json, '$.resourceId')=?").run(resource.name, resourceId);
       this.db
         .prepare("DELETE FROM model_test_calls WHERE resource_id = ?")
         .run(resourceId);

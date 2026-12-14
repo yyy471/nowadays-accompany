@@ -21,47 +21,14 @@ fs.mkdirSync(emptyPresets, { recursive: true });
 const node = process.execPath;
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function until(fn, label = 'condition') {
-  let last;
-  for (const start = Date.now(); Date.now() - start < 30000; ) {
-    try {
-      const value = await fn();
-      if (value) return value;
-    } catch (error) {
-      last = error;
-    }
-    await delay(100);
-  }
-  throw new Error(`等待超时 (${label}): ${last || ''}`);
-}
+// 与其他配置场景共用窗口就绪检查、单步时限和失败现场，避免后台窗口一直等不到绘制。
+const { createConfigSession } = require('../helpers/config-session.cjs');
+const { cmd, ev, until, errors, connect, recordFailure } = createConfigSession({ timeoutMs: 30000, intervalMs: 100 });
 
 let backend, electron, upstream, ws;
 let backendLog = '';
 let electronLog = '';
-let nextId = 0;
 let base = '';
-const waiting = new Map();
-const errors = [];
-
-function cmd(method, params = {}) {
-  return new Promise((resolve, reject) => {
-    const id = ++nextId;
-    waiting.set(id, { resolve, reject });
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function ev(expression) {
-  const result = await cmd('Runtime.evaluate', {
-    expression,
-    returnByValue: true,
-    awaitPromise: true,
-  });
-  if (result.exceptionDetails) {
-    throw new Error(JSON.stringify(result.exceptionDetails));
-  }
-  return result.result.value;
-}
 
 const { click, tab } = configControls(ev, until);
 
@@ -286,28 +253,7 @@ async function run() {
     'electron bundle target',
   );
   ws = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => {
-    ws.onopen = resolve;
-    ws.onerror = reject;
-  });
-  ws.onmessage = ({ data }) => {
-    const message = JSON.parse(data);
-    if (message.id) {
-      const job = waiting.get(message.id);
-      waiting.delete(message.id);
-      message.error ? job?.reject(message.error) : job?.resolve(message.result);
-    } else if (message.method === 'Runtime.exceptionThrown') {
-      errors.push(message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text);
-    }
-  };
-
-  await cmd('Runtime.enable');
-  await cmd('Emulation.setDeviceMetricsOverride', {
-    width: 1280,
-    height: 800,
-    deviceScaleFactor: 1,
-    mobile: false,
-  });
+  await connect(ws);
   await cmd('Emulation.setEmulatedMedia', {
     features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
   });
@@ -393,7 +339,9 @@ async function run() {
     await ev(`[...document.querySelectorAll('.ui-theme-switcher button')].find(btn => btn.textContent.includes(${JSON.stringify(theme)})).click()`);
     for (const [width, height] of [[1280, 800], [900, 720], [720, 540]]) {
       await cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
-      await ev('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+      await until(() => ev(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() =>
+        resolve(innerWidth === ${width} && innerHeight === ${height} && !document.hidden))))`),
+        `用量页面完成两帧绘制 ${theme} ${width}×${height}`);
       const check = await ev(`(() => {
         const book = document.querySelector('.config-book');
         const leaf = document.querySelector('.config-leaf-body');
@@ -429,9 +377,7 @@ async function run() {
 run()
   .catch(async (error) => {
     console.error(error, backendLog.slice(-1500), electronLog.slice(-1000));
-    if (ws?.readyState === 1) {
-      console.error(await ev('document.body.innerText.slice(-1500)').catch(() => null));
-    }
+    await recordFailure(error);
     process.exitCode = 1;
   })
   .finally(async () => {

@@ -43,6 +43,7 @@ node scripts/verify.mjs e2e --filter token-usage --filter settings-media-sheet
 
 - `--base`、`--file`、`--since-pass`、文件名筛选互斥。指定文件和文件名筛选只验证所选范围。路径错误、关键词无匹配或 Git 基准无效时，先纠正输入。
 - 后端合并被改测试、直接导入、业务回归与架构检查。共享存储、权限、公共装配、共享夹具、删除或未知输入按[后端选测规则](../../scripts/verify-backend.mjs)扩大范围。跨包、运行时注册和间接调用需核对[实际计划](../../scripts/verify-plan.mjs)，漏选时补映射及[调度回归](../../scripts/verify.test.mjs)。
+- 渲染器源码与测试通过相对路径引用的后端模块也属于前端输入。快速选测追踪值、类型、转导出与间接引用，命中时增加 `renderer-check` 和 `renderer-tests`。需验证打包产物时另用 `unit` 或 `gate`。
 - `test-results/verify/last-pass.json` 保存 Git 可见文件的相对路径与内容摘要、运行环境和安装依赖摘要，排除后端私有凭据目录。仅 `unit`、`gate`、`fast --since-pass` 所选步骤全部通过且前后输入一致时更新。
 - 首次使用、基线缺失或损坏、选测逻辑、运行环境或安装依赖摘要变化时，增量检查扩大为全部快速测试。预览、普通 `fast`、指定文件、单独 Electron、失败或验证中改动输入均不推进基线。验收时冻结输入，同一产物目录避免并行构建。
 

@@ -9,27 +9,44 @@ import { abortSignalFor } from "./request-signal.js";
 import { requireSpeechText } from "../application/media/voice-service.js";
 const id = z.string().min(1).max(160);
 const roomName = z.string().trim().min(1).max(100);
+const director = z.object({ resourceId: id, modelName: id.trim().min(1) });
 const key = z.object({ idempotencyKey: id });
 export function registerRoomRoutes(router: Router, { rooms, voice }: Pick<ApiServices, "rooms" | "voice">) {
   const path = "/v1/rooms/:roomId";
   router.add("GET", "/v1/rooms", () => ({ status: 200, body: { items: rooms.list() } }));
   router.add("POST", "/v1/rooms", async ({ request }) => {
-    const body = parseBody(z.object({ name: roomName, roleIds: z.array(id).min(1).max(32), directorModelBinding: z.object({ resourceId: id, modelName: id.trim().min(1) }).optional() }), await readJsonBody(request));
+    const body = parseBody(z.object({ name: roomName, roleIds: z.array(id).min(1).max(32), directorModelBinding: director.optional() }), await readJsonBody(request));
     return { status: 201, body: rooms.create(body.name, body.roleIds, body.directorModelBinding ?? null) };
   });
   router.add("GET", path, ({ params }) => ({ status: 200, body: rooms.view(params.roomId!) }));
+  router.add("POST", path + "/retry", ({ params }) => ({ status: 200, body: rooms.retry(params.roomId!) }));
   router.add("POST", path + "/rename", async ({ params, request }) => {
     const { name } = parseBody(z.object({ name: roomName }).strict(), await readJsonBody(request));
     return { status: 200, body: rooms.rename(params.roomId!, name) };
   });
+  router.add("POST", path + "/director", async ({ params, request }) => {
+    const body = parseBody(z.object({ directorModelBinding: director.nullable(), metadataRevision: z.number().int().nonnegative().safe() }).strict(), await readJsonBody(request));
+    return { status: 200, body: rooms.setDirector(params.roomId!, body.directorModelBinding, body.metadataRevision) };
+  });
+  router.add("GET", path + "/history", ({ params, url }) => {
+    const { before, limit } = parseBody(z.object({
+      before: z.coerce.number().int().positive().safe(), limit: z.coerce.number().int().positive().max(80).optional(),
+    }), Object.fromEntries(url.searchParams));
+    return { status: 200, body: rooms.history(params.roomId!, before, limit) };
+  });
   router.add("GET", path + "/events", ({ params, response }) => {
     const roomId = params.roomId!;
-    rooms.view(roomId);
+    const initial = rooms.view(roomId);
     response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
     const sse = startSse(response);
-    const send = () => { const state = rooms.view(roomId); sse.write("id: " + state.version + "\nevent: snapshot\ndata: " + JSON.stringify(state) + "\n\n"); };
+    let version = initial.version;
+    const send = () => sse.snapshot(() => {
+      const { event, data } = rooms.streamUpdate(roomId, version);
+      if ("version" in data) version = data.version;
+      return `id: ${version}/${data.metadataRevision}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    });
     sse.disposeWith(rooms.subscribe(roomId, send));
-    send();
+    sse.write(`id: ${version}/${initial.metadataRevision}\nevent: snapshot\ndata: ${JSON.stringify(initial)}\n\n`);
     return undefined;
   });
   router.add("POST", path + "/messages", async ({ params, request }) => {
@@ -77,8 +94,7 @@ export function registerRoomRoutes(router: Router, { rooms, voice }: Pick<ApiSer
   });
   router.add("POST", path + "/speech", async ({ params, request, response }) => {
     const b = parseBody(z.object({ turnId: id, revision: z.number().int().positive(), segmentId: id }), await readJsonBody(request));
-    const current = () => rooms.view(params.roomId!).turns.find(t =>
-      t.turnId === b.turnId && !t.deleted && t.revision === b.revision && t.status === "completed");
+    const current = () => rooms.speechTurn(params.roomId!, b.turnId, b.revision);
     const turn = current();
     const segment = turn?.segments.find(s => s.segmentId === b.segmentId);
     if (!turn?.speakerRoleId || !segment || segment.kind === 'narration' || segment.otherSpeaker)

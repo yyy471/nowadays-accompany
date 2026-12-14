@@ -1,3 +1,4 @@
+import type { OutboundNetwork } from "../model/outbound-network.js";
 import { ModelRequestTimeoutError } from "../domain/errors.js";
 import { outboundFetch } from "../model/outbound-fetch.js";
 
@@ -33,7 +34,7 @@ export class UpstreamResponseTooLargeError extends Error {
 export async function fetchWithHeaderTimeout(
   url: string,
   init: RequestInit,
-  options: { timeoutMs: number; signal: AbortSignal },
+  options: { timeoutMs: number; signal: AbortSignal; outbound?: OutboundNetwork | undefined },
 ): Promise<Response> {
   const controller = new AbortController();
   let timedOut = false;
@@ -48,7 +49,7 @@ export async function fetchWithHeaderTimeout(
       // 带凭据的请求不跟随重定向，与既有 Pi 代理一致。
       redirect: "error",
       signal: AbortSignal.any([options.signal, controller.signal]),
-    });
+    }, options.outbound);
   } catch (error) {
     if (timedOut) {
       throw new ModelRequestTimeoutError(options.timeoutMs);

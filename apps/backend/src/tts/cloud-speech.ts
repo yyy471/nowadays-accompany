@@ -1,3 +1,4 @@
+import type { OutboundNetwork } from "../model/outbound-network.js";
 import type { VoiceServiceConfig } from "../domain/voice-service.js";
 import type { VoiceProbeResult } from "../domain/voice.js";
 import { AppError } from "../domain/errors.js";
@@ -13,8 +14,8 @@ function token(config: Speech) {
   return value;
 }
 
-export async function probeSpeech(url: string, config: Speech, signal: AbortSignal): Promise<VoiceProbeResult> {
-  const models = await cloudModels(url, token(config), signal);
+export async function probeSpeech(url: string, config: Speech, signal: AbortSignal, outbound?: OutboundNetwork): Promise<VoiceProbeResult> {
+  const models = await cloudModels(url, token(config), signal, outbound);
   return {
     protocol: "nowadays-tts-v1", service: "OpenAI 兼容语音", model: config.model, ready: models.includes(config.model),
     capabilities: { referenceModes: [], languages: [], presetVoices: true, speed: { min: 0.25, max: 4 } },
@@ -22,7 +23,7 @@ export async function probeSpeech(url: string, config: Speech, signal: AbortSign
   };
 }
 
-export async function synthesizeSpeech(url: string, config: Speech, input: UnifiedTtsSynthesisInput, timeout: number) {
+export async function synthesizeSpeech(url: string, config: Speech, input: UnifiedTtsSynthesisInput, timeout: number, outbound?: OutboundNetwork) {
   if (input.source.kind !== "preset") throw new AppError(400, "VOICE_PRESET_REQUIRED", "云端语音仅支持预置音色");
   const scope = createRequestScope(url, input.signal, timeout);
   try {
@@ -30,7 +31,7 @@ export async function synthesizeSpeech(url: string, config: Speech, input: Unifi
       model: config.model, voice: input.source.voiceId, input: input.text, response_format: "wav",
       ...(input.speed !== null && { speed: input.speed }),
       ...(input.emotion && /^gpt-4o-mini-tts/.test(config.model) && { instructions: input.emotion }),
-    });
+    }, outbound);
     return await readWavResponse(response, scope, MAX_TTS_AUDIO_BYTES);
   } catch (error) {
     if (scope.signal.aborted) throw scope.error();

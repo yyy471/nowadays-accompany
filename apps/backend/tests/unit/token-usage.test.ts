@@ -28,6 +28,63 @@ function tempRoot(prefix = "nowadays-p26-usage-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+test("本机用量跨库移交可重放，账本故障解除、重启与删角后精确补记", async t => {
+  const root = tempRoot();
+  const config = parseBackendConfig(["--app-root", root, "--port", "0"]);
+  const open = () => createBackendApp(config, {disablePresetAssistant: true, disableMemoryRuntime: true});
+  let app = open();
+  t.after(async () => { await app.close(); fs.rmSync(root, {recursive: true, force: true}); });
+  const {roleId} = app.services.roles.createRole({displayName: "计量", definition: {text: "甲"}});
+  app.services.roles.createRole({displayName: "保留", definition: {text: "乙"}});
+  const db = app.appStore.db;
+  const fail = `CREATE TEMP TRIGGER reject_usage BEFORE INSERT ON token_usage_records
+    BEGIN SELECT RAISE(ABORT, 'LEDGER_UNAVAILABLE'); END;`;
+  const settle = (inputTokens: number) => {
+    const storage = RoleStorage.openExisting(rolePaths(config.dataRoot, roleId));
+    try {
+      const calls = new ConversationStore(storage.business.db, roleId);
+      const id = calls.startModelCall({executionId: null, resourceId:"demo", modelName:"local", protocol:"openai-chat"});
+      calls.finishModelCall({modelCallId:id, status:"succeeded", errorCode:null, usage:{inputTokens}});
+      return id;
+    } finally { storage.close(); }
+  };
+  const summary = () => app.services.tokenUsage.getSummary({range:"all"}).totals;
+  db.exec(fail);
+  db.prepare("INSERT INTO pending_token_usage VALUES (?, ?)").run("damaged", '{"sourceCallId":"damaged"}');
+  const id = settle(21);
+  app.services.tokenUsage.recordCall({sourceCallId:`role:${roleId}:${id}`, roleId, resourceId:"demo",
+    modelName:"local", protocol:"openai-chat", status:"succeeded", category:"dialogue",
+    occurredAt:new Date().toISOString(), usage:{inputTokens:21}, diagnostics:{elapsedMs:32}});
+  app.services.tokenUsage.recordCall({sourceCallId:"engineering:pending", roleId, resourceId:"demo",
+    modelName:"local", protocol:"openai-chat", status:"failed", category:"dialogue",
+    occurredAt:new Date().toISOString(), usage:{inputTokens:4}, engineering:{jobId:"job",taskId:"task",executorId:"pi"}});
+  assert.equal(summary().callCount, "0");
+  db.exec("DROP TRIGGER reject_usage");
+  assert.equal(summary().inputTokens, "25");
+  assert.equal(db.prepare("SELECT job_id FROM token_usage_records WHERE source_call_id='engineering:pending'").pluck().get(), "job");
+  // 模拟应用库已提交，角色库尚未确认时进程退出。第二次调用则在全局回调前退出。
+  const store = RoleStorage.openExisting(rolePaths(config.dataRoot, roleId));
+  store.business.db.prepare("INSERT INTO pending_model_usage VALUES (?)").run(id);
+  store.close();
+  settle(13);
+  await app.close();
+  app = open();
+  assert.equal(app.appStore.db.prepare("SELECT count(*) FROM token_usage_records").pluck().get(), 3);
+  assert.equal(summary().inputTokens, "38");
+  assert.match(String(app.appStore.db.prepare("SELECT diagnostics_json FROM token_usage_records WHERE source_call_id=?").pluck().get(`role:${roleId}:${id}`)), /"elapsedMs":32/);
+  app.appStore.db.exec(fail);
+  settle(7);
+  app.roleAccess.withStore(roleId, s => s.business.db.prepare("UPDATE roles SET display_name = ? WHERE role_id = ?").run("删除前名称",roleId));
+  await app.services.roleDeletion.remove(roleId, false);
+  assert.equal(summary().callCount, "3");
+  await app.close();
+  app = open();
+  assert.equal(summary().callCount, "4");
+  assert.equal(summary().inputTokens, "45");
+  assert.deepEqual(app.appStore.db.prepare("SELECT DISTINCT role_name FROM token_usage_records WHERE role_id=?").pluck().all(roleId), ["删除前名称"]);
+  assert.deepEqual(app.appStore.db.prepare("SELECT source_call_id FROM pending_token_usage").pluck().all(), ["damaged"]);
+});
+
 async function getJson<T>(url: string): Promise<{ status: number; body: T }> {
   const res = await fetch(url);
   return { status: res.status, body: (await res.json()) as T };
@@ -566,6 +623,9 @@ test("V11 升级 V12 一次性幂等回填历史，且单角色迁移导入不�
   }
 
   // 2) 导出该角色并导入到一台全新的目标安装：目标安装全局账单必须仍为 0（不叠加导入角色历史）
+  const source = RoleStorage.openExisting(rolePaths(srcConfig.dataRoot, roleId));
+  source.business.db.exec("INSERT INTO pending_model_usage SELECT model_call_id FROM model_calls");
+  source.close();
   const pkg = captureRoleTransfer(srcConfig, roleId);
   const dstConfig = parseBackendConfig(["--app-root", targetRoot, "--port", "0"]);
   const dstBoot = createBackendApp(dstConfig, {

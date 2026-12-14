@@ -1,3 +1,4 @@
+import type { OutboundNetwork } from "../../model/outbound-network.js";
 import { validateCloudImageSize } from "../../domain/cloud-image-size.js";
 import { validateSceneWorkflows, workflowCandidates } from "../../scene/workflow-selection.js";
 import { randomUUID } from "node:crypto";
@@ -75,6 +76,7 @@ export type AnchorPromptModelFactory = (
 import type { MediaMaintenance } from './media-maintenance.js';
 
 export interface SceneImageSettingsServiceOptions {
+  outbound?: OutboundNetwork;
   mediaMaintenance?: MediaMaintenance;
   now?: () => Date;
   /** 探测、锚点提示词生成与测试生图各自的等待上限。 */
@@ -153,7 +155,7 @@ export class SceneImageSettingsService {
     this.previewTimeoutMs = options.previewTimeoutMs ?? DEFAULT_PREVIEW_TIMEOUT_MS;
     this.anchorPromptTimeoutMs =
       options.anchorPromptTimeoutMs ?? DEFAULT_ANCHOR_PROMPT_TIMEOUT_MS;
-    this.generator = options.generator ?? new ComfyUiImageGenerator();
+    this.generator = options.generator ?? new ComfyUiImageGenerator(options.outbound);
     this.appearance = options.appearance ?? new AppearanceService(roleAccess);
     this.bindings = options.bindings ?? null;
     this.modelFactory =

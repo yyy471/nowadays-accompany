@@ -1,3 +1,4 @@
+import type { OutboundNetwork } from "../../model/outbound-network.js";
 import {
   InvalidRoleIdError,
   ModelBindingMissingError,
@@ -46,6 +47,7 @@ export interface MemoryDrainCompletedEvent {
 }
 
 export interface MemoryRuntimeOptions {
+  outbound?: OutboundNetwork | undefined;
   timeZone?: string;
   now?: () => Date;
   enabled?: boolean;
@@ -81,6 +83,7 @@ const MAX_SETTIMEOUT_DELAY_MS = 2_147_483_647;
 const TIMER_RETRY_DELAYS_MS = [250, 1_000, 5_000, 30_000] as const;
 
 export class MemoryRuntime {
+  private readonly outbound: OutboundNetwork | undefined;
   private readonly queues = new Map<string, QueueState>();
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private readonly disposedRoles = new Set<string>();
@@ -122,6 +125,7 @@ export class MemoryRuntime {
     appRoot: string,
     options: MemoryRuntimeOptions & { modelFactory?: MemoryModelFactory } = {},
   ) {
+    this.outbound = options.outbound;
     this.timeZone = options.timeZone;
     this.now = options.now ?? (() => new Date());
     this.enabled = options.enabled ?? true;
@@ -634,6 +638,7 @@ export class MemoryRuntime {
         this.credentials === null
           ? resolveCredential(this.appRoot, binding.config.credentialRef)
           : this.credentials.boundValue(binding.resourceId, binding.config),
+        {outbound: this.outbound},
       ),
       binding,
     );

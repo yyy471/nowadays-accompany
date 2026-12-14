@@ -1,3 +1,4 @@
+import type { OutboundNetwork } from "../model/outbound-network.js";
 import { chatOutputField, chatUsageOptions, openAiOfficial, providerHeaders, providerPath } from "../domain/model-providers.js";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -48,6 +49,7 @@ const denied = () => new AppError(403, "PI_LEASE_REVOKED", "工程租约或请�
 
 /** 工程上游网络边界；默认值与主对话 `HttpModelAdapter` 的流式超时保持一致。 */
 export interface PiModelProxyOptions {
+  outbound?: OutboundNetwork | undefined;
   /** 上游（含凭据获取）等待响应头的上限。 */
   streamHeaderTimeoutMs?: number;
   /** SSE 分片或非 SSE 正文相邻数据块之间的空闲上限。 */
@@ -67,6 +69,7 @@ interface EngineeringModelHost {
 }
 
 export class PiModelProxy implements ToolLeaseReader {
+  private readonly outbound: OutboundNetwork | undefined;
   private readonly leases = new Map<string, Lease>();
   private readonly googleTokens: { current: GoogleOAuthTokenCache | undefined } = { current: undefined };
   private readonly streamHeaderTimeoutMs: number;
@@ -78,6 +81,7 @@ export class PiModelProxy implements ToolLeaseReader {
     private onSourceFailure: (resourceId: string, modelName: string, status?: number, retryAfter?: string | null) => void,
     options: PiModelProxyOptions = {},
   ) {
+    this.outbound = options.outbound;
     this.streamHeaderTimeoutMs = options.streamHeaderTimeoutMs ?? DEFAULT_STREAM_HEADER_TIMEOUT_MS;
     this.streamIdleTimeoutMs = options.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS;
     this.maxResponseBytes = options.maxResponseBytes ?? DEFAULT_MAX_NON_STREAM_RESPONSE_BYTES;
@@ -218,6 +222,7 @@ export class PiModelProxy implements ToolLeaseReader {
         if (lease.flavor === "google-vertex") body.safetySettings = vertexSafetySettings(config.vertexSafety ?? "default");
         headers = await buildGoogleHeaders(credential, "text/event-stream", this.googleTokens, {
           request: (url, init, requestOptions) => fetchWithHeaderTimeout(url, init, {
+            outbound: this.outbound,
             timeoutMs: requestOptions?.timeoutMs ?? this.streamHeaderTimeoutMs,
             signal: requestOptions?.signal ?? cancelSignal,
           }),
@@ -250,7 +255,7 @@ export class PiModelProxy implements ToolLeaseReader {
       started = true;
       const upstream = await fetchWithHeaderTimeout(url,
         { method: "POST", headers, body: JSON.stringify(body) },
-        { timeoutMs: this.streamHeaderTimeoutMs, signal: cancelSignal });
+        { outbound: this.outbound, timeoutMs: this.streamHeaderTimeoutMs, signal: cancelSignal });
       if (!upstream.ok || !upstream.body) {
         status = upstream.ok ? 502 : upstream.status;
         retryAfter = upstream.headers.get("retry-after");

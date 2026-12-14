@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom';
 import { createMotionScope, readMotionTiming, skipsMotion, useMotionPolicy, type MotionScope } from '../../../ui';
 import { focusableControls } from '../../../ui/focus';
 import { useWrite } from '../write-runner';
+import { canRestoreConfigFocus } from '../restore-focus';
 import { captureSavedSummary, finishSavedFeedback } from './save-feedback';
 import { animateSheetExit } from './sheet-motion';
 
@@ -142,9 +143,12 @@ export function SheetProvider({ children, controller }: { children: ReactNode; c
       savedFeedback.current = null;
       if (receipt) reportResult(receipt);
       if (then) then();
-      else requestAnimationFrame(() => {
-        if (closeSeq.current === seq && !current.current) focusAfterClose(target);
-      });
+      else {
+        const previous = document.activeElement;
+        requestAnimationFrame(() => {
+          if (closeSeq.current === seq && !current.current && canRestoreConfigFocus(previous)) focusAfterClose(target);
+        });
+      }
     };
     pendingFinalization.current = finalize;
     const frame = document.querySelector<HTMLElement>('.config-sheet');

@@ -1,3 +1,4 @@
+import type { OutboundNetwork } from "../../model/outbound-network.js";
 import { synthesizeSpeech } from "../../tts/cloud-speech.js";
 import fs from "node:fs";
 import os from "node:os";
@@ -60,6 +61,7 @@ const DEFAULT_PROBE_TIMEOUT_MS = 10_000;
 import type { MediaMaintenance } from './media-maintenance.js';
 
 export interface VoiceServiceOptions {
+  outbound?: OutboundNetwork | undefined;
   mediaMaintenance?: MediaMaintenance;
   now?: () => Date;
   timeoutMs?: number;
@@ -160,6 +162,7 @@ const DEFAULT_ANNOTATION_WAIT_MS = 1800;
 type ResolvedVoice = ResolvedLegacyVoice | ResolvedUnifiedVoice;
 
 export class VoiceService {
+  private readonly outbound: OutboundNetwork | undefined;
   private readonly now: () => Date;
   private readonly timeoutMs: number;
   private readonly probeTimeoutMs: number;
@@ -171,6 +174,7 @@ export class VoiceService {
     private readonly roleAccess: RoleAccess,
     options: VoiceServiceOptions = {},
   ) {
+    this.outbound = options.outbound;
     this.now = options.now ?? (() => new Date());
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TTS_TIMEOUT_MS;
     this.probeTimeoutMs = options.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
@@ -514,7 +518,7 @@ export class VoiceService {
     const normalized = normalizeVoiceBaseUrl(rawUrl);
     const probe = await new UnifiedTtsClient(
       normalized,
-      this.probeTimeoutMs,
+      this.probeTimeoutMs, undefined, this.outbound,
     ).probe(signal);
     return { probe };
   }
@@ -655,7 +659,7 @@ export class VoiceService {
     emotion: string | undefined,
   ): Promise<SynthesizedAudio> {
     if (resolved.protocol === "indextts") {
-      return new IndexTtsClient(resolved.baseUrl, this.timeoutMs).synthesize({
+      return new IndexTtsClient(resolved.baseUrl, this.timeoutMs, undefined, this.outbound).synthesize({
         text,
         language: resolved.language,
         referencePath: resolved.referencePath,
@@ -674,8 +678,8 @@ export class VoiceService {
     if (resolved.speech) return synthesizeSpeech(resolved.baseUrl, resolved.speech, {
       text, source: resolved.source, speed: resolved.speed, language: null,
       ...(signal && { signal }), ...(emotion && { emotion }),
-    }, this.timeoutMs);
-    return new UnifiedTtsClient(resolved.baseUrl, this.timeoutMs).synthesize({
+    }, this.timeoutMs, this.outbound);
+    return new UnifiedTtsClient(resolved.baseUrl, this.timeoutMs, undefined, this.outbound).synthesize({
       text,
       source: resolved.source,
       language: resolved.language,

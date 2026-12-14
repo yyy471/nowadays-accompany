@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import type { DirectorBinding } from "../../domain/room-turn.js";
 import { AppError } from "../../domain/errors.js";
 import type { ModelUsage } from "../../domain/model.js";
 import type { TokenUsageCallEvent } from "../../domain/token-usage.js";
@@ -11,18 +13,19 @@ export function createRoomModel(deps: {
   access: RoleAccess;
   bindings: ModelBindingResolver;
   model: ChatModelPortFactory;
-  claim(roleId: string, resourceId: string): ModelCallClaim;
+  claim(roleId: string | null, resourceId: string): ModelCallClaim;
   record(event: TokenUsageCallEvent): void;
 }) {
-  return async (roleId: string, system: string, content: string, limit: number, signal: AbortSignal, director?: {
-    resourceId: string;
-    modelName: string;
-  }) => {
-    const binding = director ? deps.bindings.resolveDirector(director.resourceId, director.modelName) : deps.bindings.resolveChat(roleId);
-    const withStore = <T>(fn: (store: ConversationStore) => T) => deps.access.withStore(roleId, s => fn(new ConversationStore(s.business.db, roleId)));
+  return async (owner: string | DirectorBinding, system: string, content: string, limit: number, signal: AbortSignal) => {
+    const roleId = typeof owner === "string" ? owner : null;
+    const binding = typeof owner === "string"
+      ? deps.bindings.resolveChat(owner)
+      : deps.bindings.resolveDirector(owner.resourceId, owner.modelName);
+    const withStore = <T>(id: string, fn: (store: ConversationStore) => T) =>
+      deps.access.withStore(id, s => fn(new ConversationStore(s.business.db, id)));
     return withModelClaim(deps.claim(roleId, binding.resourceId), () => new AppError(409, "ROOM_MODEL_BUSY", "模型正在维护"), async () => {
       const model = deps.model(binding);
-      const modelCallId = withStore(store => store.startModelCall({ executionId: null, resourceId: binding.resourceId,
+      const modelCallId = roleId === null ? randomUUID() : withStore(roleId, store => store.startModelCall({ executionId: null, resourceId: binding.resourceId,
         modelName: binding.modelName, protocol: binding.config.protocol, purpose: "user_chat", counted: false, now: new Date().toISOString() }));
       let complete = false, usage: ModelUsage | null = null;
       const incomplete = () => new AppError(502, "ROOM_MODEL_INCOMPLETE", "发言未生成完整");
@@ -37,9 +40,9 @@ export function createRoomModel(deps: {
         const status = complete ? "succeeded" : "failed";
         const occurredAt = new Date().toISOString();
         try {
-          withStore(store => store.finishModelCall({ modelCallId, status, errorCode: status === "failed" ? "ROOM_MODEL_INCOMPLETE" : null, usage, now: occurredAt }));
+          if (roleId !== null) withStore(roleId, store => store.finishModelCall({ modelCallId, status, errorCode: status === "failed" ? "ROOM_MODEL_INCOMPLETE" : null, usage, now: occurredAt }));
         } finally {
-          deps.record({ sourceCallId: `role:${roleId}:${modelCallId}`, roleId, resourceId: binding.resourceId,
+          deps.record({ sourceCallId: roleId === null ? `director:${modelCallId}` : `role:${roleId}:${modelCallId}`, roleId, resourceId: binding.resourceId,
             protocol: binding.config.protocol, modelName: binding.modelName, category: "dialogue", status, occurredAt, usage });
         }
       }
