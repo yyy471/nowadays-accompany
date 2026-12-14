@@ -393,8 +393,8 @@ export class SceneLedgerStore {
 
       // 生成期间手工修订过的快照优先，不能用开始时的跳时判断清空新站位。
       nextState = prepareSceneForNextTurn(nextState, mergeOptions, input.laterSceneFromVersion === latest.version);
-      for (const patch of prepareScenePatchesForTurn(nextState, input.patches)) {
-        const merged = mergeSceneLedgerPatch(nextState, patch, mergeOptions);
+      for (const { patch, goalTurn } of prepareScenePatchesForTurn(nextState, input.patches)) {
+        const merged = mergeSceneLedgerPatch(nextState, patch, { ...mergeOptions, goalTurn });
         nextState = merged.state;
         const flags = merged.changeFlags;
         changeFlags = {

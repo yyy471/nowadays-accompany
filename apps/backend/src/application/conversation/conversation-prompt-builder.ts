@@ -53,7 +53,10 @@ import type { AgentSystemPrompt } from "./agent-context.js";
 import type { MemoryQueryService } from "../memory/memory-query-service.js";
 import { buildReflectionContextBlock } from "./autonomy-reflection.js";
 import { isUserSelfCorrection } from "./conversation-history.js";
-import { interactionHint, recentExpressionHint, phoneRelationshipHint, recallContextQuery, startsLaterScene, voiceDirection } from "./dialogue-continuity.js";
+import {
+  asksAboutOutcome, interactionHint, keepsReturningToTopic, pendingProgressHint, recentExpressionHint, recentRhythmHint,
+  phoneRelationshipHint, recallContextQuery, startsLaterScene, voiceDirection,
+} from "./dialogue-continuity.js";
 import { voiceEmotionEngineHint } from "./segment-annotation-service.js";
 import {
   formatWindowRollingSummary,
@@ -339,6 +342,9 @@ export class ConversationPromptBuilder {
     roomPlayerLine?: string;
     /** 只含同一演员、同一渠道最近提交的正文。 */
     recentReplies?: readonly string[];
+    repeatedTopic?: boolean;
+    previousProposal?: boolean;
+    priorExchange?: string;
     /** 近期用户明确更改过安排或提出过限制，避免把指代含混的追问当作撤销。 */
     recentBoundary?: boolean;
     previousUserAt?: string;
@@ -553,6 +559,9 @@ export class ConversationPromptBuilder {
         ? resolvedPreset.hasAnySceneFeatureForGuardrails
         : input.sceneLedger?.enabled === true);
     const guardrailsEnabled = input.autonomy === null && (resolvedPreset?.guardrailsEnabled ?? true);
+    const hasLegacyStyle = /(?:文风|叙事风格|写作风格|回复风格|口吻片段|口吻样例|口吻参考|(?:语气|说话方式|口吻|对白格式)[：:])/u.test(legacyCard?.coreText ?? "") ||
+      /"(?:style|writing_style|文风|叙事风格|写作风格|回复风格)"/iu.test(legacyCard?.corePayloadJson ?? "");
+    const hasAuthorStyle = Boolean(activeStage?.style?.trim() || activeStage?.examples.length || hasLegacyStyle);
     const activeGuardrailRules = guardrailsEnabled
       ? selectGuardrailRules(resolvedPreset?.guardrailRules, sceneFeatureActive ? "scene" : "conversation")
       : [];
@@ -587,22 +596,24 @@ export class ConversationPromptBuilder {
       if (compiledStage?.phoneVoiceHint) {
         sessionLines.push(compiledStage.phoneVoiceHint);
       }
-      if (activeStage) sessionLines.push("沿用人物的年代、亲疏和用词习惯。称谓不改变整句语体。只接短信里能知道的事，不遥写对方的表情、姿态或意图。");
+      if (directCharacterReply) sessionLines.push("沿用人物的年代、亲疏和用词习惯。称谓不改变整句语体。只接短信里能知道的事，不遥写对方的表情、姿态或意图。");
     } else {
       if (compiledStage?.sceneXml) {
         sessionLines.push(compiledStage.sceneXml);
       }
       const mode = input.dialogueMode ?? "chat";
+      const pacing = resolvedPreset?.replyPacing ?? "auto";
+      const naturalGroupTurn = groupChat && pacing === "auto" && !hasAuthorStyle;
       if (mode === "story") {
         sessionLines.push(
-          STORY_MODE_PROMPT_TEXT,
+          naturalGroupTurn ? "这是多人轮流说话的故事现场，保留本人的视角。" : STORY_MODE_PROMPT_TEXT,
           "故事中引号外的客观叙述按旁白处理；书名用书名号，旁白中的普通词语无需加引号。",
         );
       }
-      const hasLegacyStyle = /(?:文风|叙事风格|写作风格|回复风格|口吻片段|口吻样例|口吻参考)/u.test(legacyCard?.coreText ?? "") ||
-        /"(?:style|writing_style|文风|叙事风格|写作风格|回复风格)"/iu.test(legacyCard?.corePayloadJson ?? "");
-      const hasAuthorStyle = Boolean(activeStage?.style?.trim() || activeStage?.examples.length || hasLegacyStyle);
-      sessionLines.push(buildReplyPacingInstruction(mode, resolvedPreset?.replyPacing ?? "auto", hasAuthorStyle));
+      // 群聊保留现场的故事格式。缺省节奏按一棒发言处理，避免每个席位各写一段完整情节。
+      sessionLines.push(naturalGroupTurn
+        ? "接话时只推进本人眼前的一步。小事一句话或一个动作就可以交给下一位。别人已经说清的理由不再逐项复述，需要详谈或玩家指定篇幅时再展开。"
+        : buildReplyPacingInstruction(mode, pacing, hasAuthorStyle));
       if (activeStage && hasAuthorStyle) {
         sessionLines.push("从示例体会措辞、留白和节拍，保留作者明定的格式和称谓。先看此刻符合哪个条件，只演相应的一面。惯常反应和开场步骤随情境选用，已经演过就从结果接下去。小事说到点就停。");
       }
@@ -737,6 +748,14 @@ export class ConversationPromptBuilder {
     if (roleplay && guardrailsEnabled && (resolvedPreset?.guardrailRules.antiRepetition ?? true)) {
       const hint = recentExpressionHint(input.recentReplies ?? [], phoneReply);
       if (hint) turnRequiredLines.push(hint);
+      if (input.repeatedTopic || (groupChat && input.roomPlayerLine && keepsReturningToTopic(input.recentReplies ?? [], [input.roomPlayerLine]))) {
+        turnRequiredLines.push("最近自己反复提过同一件事。对方若换了话题，就让旧事暂时搁着，别每轮都绕回去催答。对方重新提起、到了约定时间或影响眼前选择时，再接上。");
+      }
+      if ((resolvedPreset?.replyPacing ?? "auto") === "auto" &&
+          (phoneReply ? !compiledStage?.phoneVoiceHint : !hasAuthorStyle && (input.dialogueMode !== "story" || groupChat))) {
+        const rhythm = recentRhythmHint(input.recentReplies ?? [], phoneReply);
+        if (rhythm) turnRequiredLines.push(rhythm);
+      }
     }
     if (roleplay && phoneReply && input.sceneLedger?.enabled && guardrailsEnabled &&
         (resolvedPreset?.guardrailRules.emotionalDrive ?? true)) {
@@ -929,6 +948,7 @@ export class ConversationPromptBuilder {
         .join("、");
       turnRequiredLines.push(`当前服饰可用差分：${list}。`);
     }
+    if (roleplay && directCharacterReply && input.priorExchange) optional.push(input.priorExchange);
     if (input.recallBriefs.length > 0) {
       optional.push("自动召回的相关长期记忆概况（不是完整原文）：");
       for (const brief of input.recallBriefs) {
@@ -1003,8 +1023,18 @@ export class ConversationPromptBuilder {
       if (roleplay && directCharacterReply && input.recentBoundary) {
         requiredFooter += "先前的约定或拒绝，以当事人最后明确的意思和适用时段为准。沉默或含糊追问不算改口，新请求只改变它涉及的事。";
       }
+      if (roleplay && directCharacterReply && antiOmniscience && input.previousProposal) {
+        requiredFooter += "若上次是你在提议或分派事情，先看对方实际回应。只认对方明确接受的部分，转开话题不算答应，也无需追着要答复。";
+      }
       if (roleplay && guardrailsEnabled && (resolvedPreset?.guardrailRules.emotionalDrive ?? true)) {
-        requiredFooter += "先接住这件具体的事。让自己的打算和已有经历影响取舍，关系亲近也可以有主见。对方让你选时，给出倾向或行动。亲疏可以体现在此刻愿意说到哪儿、肯把什么交给对方。";
+        requiredFooter += "先接住这件具体的事。对方让你选时，给出倾向或行动。按自己在意的事、已有经历和眼前的得失取舍。新提议撞上旧安排时，自行决定是否改主意。";
+        if (phoneReply ? !compiledStage?.phoneVoiceHint : !hasAuthorStyle) {
+          requiredFooter += "从人物最在意的地方开口，让用词、话量和没说出口的部分合乎身份与交情。设定留白处可以有眼下的小偏好，别补造一段往事来解释。无需每句话都展示同一性格或职业。";
+          if (sceneReply && directCharacterReply && (input.dialogueMode ?? "chat") === "chat" &&
+              (resolvedPreset?.replyPacing ?? "auto") === "auto") {
+            requiredFooter += "日常接话先说最想说的那一句，小事到这里就够了。分量重的事再多说。";
+          }
+        }
       }
       if (roleplay && antiOmniscience && sceneReply) {
         requiredFooter += (resolvedPreset?.interiority === "allow_inline" ? "内心描写只限自己。" : "旁白只写镜头能拍到的事。") +
@@ -1015,10 +1045,19 @@ export class ConversationPromptBuilder {
           phoneReply, (resolvedPreset?.replyPacing ?? "auto") === "auto");
       }
       if (roleplay && (directCharacterReply || groupChat)) {
+        if (groupChat && (resolvedPreset?.replyPacing ?? "auto") === "auto" && !hasAuthorStyle) {
+          requiredFooter += "留给旁人接话的空隙。先说本人最关心的一个条件或决定，除非对方要求展开，别独自把整场谈完。";
+        }
         const pacing = resolvedPreset?.replyPacing ?? "auto";
-        const hint = interactionHint(groupChat ? [input.roomPlayerLine ?? ""] : userMessages,
+        const lines = groupChat ? [input.roomPlayerLine ?? ""] : userMessages;
+        const hint = interactionHint(lines,
           pacing === "auto" || pacing === "concise", antiOmniscience);
         if (hint) requiredFooter += "\n" + hint;
+        if (antiOmniscience && (input.laterScene || lines.some(asksAboutOutcome))) {
+          const visibleGoals = sceneFeatureActive && (resolvedPreset?.enabledBuiltinGroups.has("goals") ?? true)
+            ? input.sceneLedger?.state.goals ?? [] : [];
+          requiredFooter += "\n" + pendingProgressHint(visibleGoals);
+        }
       }
       const reminder = filterPresetItemsByChannel(resolvedPreset?.recencyItems ?? [], channelScope)
         .map((item) => renderDialoguePresetText(item.text, input.roleContext.displayName, { ...macroContext, localTime: localClock.localTime }).trim())
@@ -1116,6 +1155,21 @@ export function recallStepTopic(calls: readonly ModelToolCall[]): string {
   return [...topics].join(" ").slice(0, 240);
 }
 
+/** “今天”也可能只是当前选择的时间。只有明确回顾或核对已经发生的事才限制经历日期。 */
+function recallsToday(text: string): boolean {
+  // 取最后的提问，避免把铺垫中的已完成动作当成这次请求的检索条件。
+  const trimmed = text.replace(/[”」』"’'\s]+$/u, "");
+  const focus = trimmed.split(/[，,。！？!?；;\n]+/u).map(s => s.trim()).filter(Boolean).at(-1) ?? "";
+  if (/回忆|回顾|复盘|总结|记不记得|还记得/u.test(focus)) return true;
+  const question = /[？?]$/u.test(trimmed) || /吗|呢|什么|哪|谁|怎么|几[点次]|多少|有没有/u.test(focus);
+  if (!question) return false;
+  if (/记得|发生|已经|刚才|刚刚/u.test(focus)) return true;
+  // “愿意了吗”在征求意见，“说过愿意吗”则在核对说过的话。
+  const choice = focus.search(/愿意|可以|可否|能否|能不能|要不要/u);
+  const past = focus.search(/(?<!为)了|过(?!来|去|程)|(?:谁|怎么|哪|什么|几|多少|是).{0,24}的(?:吗|呢|来着)?$/u);
+  return past >= 0 && (choice < 0 || past < choice);
+}
+
 export function extractDateRange(
   text: string,
   now: Date,
@@ -1133,7 +1187,7 @@ export function extractDateRange(
   if (storyClock || text.includes("大大前天")) return {};
   const today = localDateFromIso(now.toISOString(), timeZone);
   if (text.includes("今天")) {
-    return { dateFrom: today, dateTo: today };
+    return recallsToday(text) ? { dateFrom: today, dateTo: today } : {};
   }
   if (text.includes("昨天")) {
     const date = shiftDate(today, -1);
@@ -1267,7 +1321,7 @@ function buildSceneOutputInstructions(
   }
   if (allowBuiltin("goals")) {
     rules.push(
-      "upsertGoals 必须是对象数组（每项带 title，status 只用 active 或 completed；仅增量更新或新增目标并保留其余目标，移除用 removeGoalTitles）",
+      "upsertGoals 必须是对象数组（每项带 title，status 只用 active 或 completed；仅增量更新或新增目标并保留其余目标，移除用 removeGoalTitles）。保留角色自己仍在意的打算。progress 区分谁想做、条件、实际进展。沿用原题名更新，取消则移除，时间过去不算完成",
     );
   }
   if (allowBuiltin("relationship_and_tone")) {

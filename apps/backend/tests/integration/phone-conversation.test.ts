@@ -8,7 +8,7 @@ import { ModelRequestFailedError } from "../../src/domain/errors.js";
 import { SceneLedgerStore } from "../../src/storage/conversation/scene-ledger-store.js";
 import { phoneSpeech } from "../../src/domain/phone-speech.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
-import { createFixtureWithModel, deferred, ScriptedChatModel, withStorage } from "../fixtures/conversation-fixture.js";
+import { createFixtureWithModel, deferred, GatedChatModel, ScriptedChatModel, withStorage } from "../fixtures/conversation-fixture.js";
 import type { ModelEvent, ModelPort, ModelRequest } from "../../src/domain/model.js";
 
 const serialize = (request: ModelRequest) => serializeModelRequest("openai-chat", "https://offline.invalid/v1", request);
@@ -257,6 +257,80 @@ test("主动联系遵循相处状态，旧账本与明确分开走短信，面�
   }
 });
 
+test("未配置账本或长期记忆的普通卡，隔天仍能核对压缩前的实际答复，只在相关话题引入", async () => {
+  const turns: ModelRequest[] = [];
+  const answers = ["“周日排练室用来录制新歌，行吗？”", "这次先不录。", "好。", "知道了。", "你拒绝了。"];
+  const model: ModelPort = {
+    async *stream(request) {
+      if (request.system.includes("输出纯文本中文滚动摘要")) {
+        yield* reply("先前谈过周末安排。");
+      } else {
+        turns.push(request);
+        yield* reply(answers[turns.length - 1]!);
+      }
+    },
+  };
+  const f = createFixtureWithModel(model, { windowCycle: {baseMessages:2,triggerNewMessages:4} });
+  try {
+    for (const [content,channel] of [
+      ["你想做什么？","scene"], ["这周我不想录，改天再说。","phone"],
+      ["第二天，我回来了。","scene"], ["我买了柠檬汽水。","phone"],
+      ["周日排练室录制新歌的事，我是怎么答复的？","phone"],
+    ] as const) {
+      f.app.conversation.submitMessage(f.roleId,f.windowId,{content,channel,submissionId:randomUUID(),sourcePlatform:"nowadays"});
+      await f.app.conversation.waitForIdle(f.roleId);
+      await f.app.conversation.waitForWindowCompactions(f.roleId);
+    }
+    assert.equal(turns.length,5);
+    assert.match(serialize(turns[1]!),/转开话题不算答应/u);
+    assert.match(serialize(turns[2]!),/已切到另一日/u);
+    assert.doesNotMatch(serialize(turns[3]!),/本窗较早的原话节选|这周我不想录/u);
+    const last = turns[4]!;
+    assert.ok(!last.messages.some(m=>m.content.includes("这周我不想录")));
+    assert.match(serialize(last),/本窗较早的原话节选.*现场.*角色本人.*录制新歌.*短信.*用户.*这周我不想录/u);
+    assert.doesNotMatch(serialize(last),/nd:scene/u);
+  } finally {
+    await f.close();
+  }
+});
+
+test("压缩历史里有后续改口或跨轮引用时，不孤立重放原先的提议和答复", async () => {
+  for (const [amendment,byReference] of [
+    ["北门见。",true],["我说错了，改成北门。",false],["改在北门。",false],["地址以北门为准。",false],["别去东门了。",false],
+  ] as const) {
+    const turns: ModelRequest[] = [];
+    const model: ModelPort = {
+      async *stream(request) {
+        if (request.system.includes("输出纯文本中文滚动摘要")) {
+          yield* reply("现在改在北门。");
+        } else {
+          turns.push(request);
+          yield* reply("知道了。");
+        }
+      },
+    };
+    const f = createFixtureWithModel(model,{windowCycle:{baseMessages:2,triggerNewMessages:4}});
+    try {
+      let anchor = "";
+      for (const content of ["合同原件，明天放东门。",amendment,
+        "出去散散步吧。","合同原件，明天放东门？"]) {
+        const sent=f.app.conversation.submitMessage(f.roleId,f.windowId,{
+          content,channel:"scene",submissionId:randomUUID(),sourcePlatform:"nowadays",
+          ...(byReference && turns.length===1 ? {references:[{targetKind:"message" as const,messageId:anchor}]} : {}),
+        });
+        anchor ||= sent.message.messageId;
+        await f.app.conversation.waitForIdle(f.roleId);
+        await f.app.conversation.waitForWindowCompactions(f.roleId);
+      }
+      const wire = serialize(turns[3]!);
+      assert.match(wire,/现在改在北门/u);
+      assert.doesNotMatch(wire,/本窗较早的原话节选/u);
+    } finally {
+      await f.close();
+    }
+  }
+});
+
 test("窗口历史压缩时保留被移出近期区间的短信来源", async () => {
   const compacting: ModelRequest[] = [];
   const model: ModelPort = {
@@ -283,5 +357,44 @@ test("窗口历史压缩时保留被移出近期区间的短信来源", async ()
     assert.match(compacting[0]?.messages[0]?.content ?? "", /角色·短信\]: 好，我记住了。/u);
   } finally {
     await fixture.close();
+  }
+});
+
+test("滚动摘要保留跨日消息的渠道和中断标记，发送时间不推进剧情", { timeout: 15_000 }, async () => {
+  let clockMs = Date.parse("2026-12-01T15:59:00Z");
+  const model = new GatedChatModel();
+  const f = createFixtureWithModel(model, {
+    now: () => new Date(clockMs),
+    timeZone: "Asia/Shanghai",
+    windowCycle: { baseMessages: 2, triggerNewMessages: 6 },
+    autonomyReflection: { enabled: false },
+  });
+  try {
+    const send = (content: string, channel: "scene" | "phone") => f.app.conversation.submitMessage(f.roleId, f.windowId, {
+      content, channel, sourcePlatform: "nowadays", submissionId: randomUUID(),
+    });
+    send("天还没亮，想好要不要去了吗？", "scene");
+    await model.started.promise;
+    clockMs += 120_000;
+    send("先别答，我再想想。", "scene");
+    model.release.resolve();
+    await f.app.conversation.waitForIdle(f.roleId);
+    send("我还没出发。", "phone");
+    await f.app.conversation.waitForIdle(f.roleId);
+    send("现在呢？", "phone");
+    await f.app.conversation.waitForIdle(f.roleId);
+    await f.app.conversation.waitForWindowCompactions(f.roleId);
+    const transcript = model.requests.find(req => req.system.includes("输出纯文本中文滚动摘要"))?.messages[0]?.content ?? "";
+    assert.match(transcript, /#1 \[发送时间 2026-12-01 23:59\] \[用户·现场\]: 天还没亮/u);
+    assert.match(transcript, /\[角色·现场\]: 旧\n\[以上回复中断，未完成\]\n#3 /u);
+    assert.match(transcript, /#3 \[发送时间 2026-12-02 00:01\] \[用户·现场\]: 先别答/u);
+    assert.match(transcript, /\[用户·短信\]: 我还没出发。/u);
+    assert.match(transcript, /发送时间.*剧情时间/u);
+    assert.match(transcript, /角色自己的打算.*动机/u);
+    assert.match(transcript, /勿将计划写成已完成/u);
+    assert.match(transcript, /信号.*原意/u);
+  } finally {
+    model.release.resolve();
+    await f.close();
   }
 });

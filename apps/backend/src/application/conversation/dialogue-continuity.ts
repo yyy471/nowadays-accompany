@@ -2,6 +2,7 @@ import type { ClaimedMessage, ConversationMessageView } from "../../domain/conve
 import type { BuiltinSceneGroupKey } from "../../domain/dialogue-preset.js";
 import type { WindowSceneState } from "../../domain/scene-ledger.js";
 import { segmentMessage } from "../../domain/message-segments.js";
+import { memoryQueryTokens } from "../../domain/memory-query-tokens.js";
 
 // 借前文只为找回短指代的所指，独立新话题不能被旧台词淹没。
 const followUp = /^(?:那个呢|那件事呢|那后来呢|然后呢|后来呢|接着(?:说|讲)?|继续(?:说|讲)?|再说说|你刚(?:刚|才)说的(?:那个)?|what happened next|go on|tell me more|(?:那|所以)?(?:你|咱们|我们)?(?:还)?(?:记得|记不记得|忘了|认得|留着|想起|知道)(?:它|他|她|那(?:个|件事|次|天|时候|句话|件东西))|(?:它|他|她|那件事|那个|那天|那句话)(?:呢|还在|后来(?:呢|怎么了|怎么样了)|怎么样了|最后呢))[啊呀吧吗嘛呢了？?！!。.…，\s]*$/iu;
@@ -23,7 +24,37 @@ function committed(message: ConversationMessageView): boolean {
   return message.sender === "user" || message.status === "completed";
 }
 
-const boundaryCue = /(?:改主意|取消|作废|改成|说错了|别再|先别|请别|不必|不用|不要|别来|别去|不想|不同意|不愿意|别替我|别碰|别动|别按|别摸|别抱|放开我|松手|到此为止)/u;
+const boundaryCue = /(?:改主意|取消|作废|撤回|不算数|改[成为在去到]|以[^，。！？\n]{1,32}为准|说错了|别再|先别|请别|不必|不用|不要|别来|别去|不想|不同意|不愿意|别替我|别碰|别动|别按|别摸|别抱|放开我|松手|到此为止)/u;
+
+export function possibleRevision(text: string): boolean {
+  return boundaryCue.test(text);
+}
+
+export function asksAboutOutcome(line: string): boolean {
+  return /(?:[？?]|[吗呢么]|怎么|如何|到哪|有没有|哪[些件个]|说说|告诉)/u.test(line) &&
+    /(?:结果|进展|成果|后续|处理|解决|做到|做完|办[成好完]|成功|完成|搞定|兑现|说好|说定|答应|约好|后来|最后|有消息|下文|怎么样了)/u.test(line);
+}
+
+/** 跳时不会把待办变成既成事实。提示所用的进度来自本轮开始时冻结的可见目标。 */
+export function pendingProgressHint(goals: WindowSceneState["goals"]): string {
+  const pending = goals.filter(g => g.status === "active").slice(-3)
+    .map(g => [g.title, g.progress].filter(Boolean).join(" — "))
+    .filter(value => value.length <= 150);
+  const snapshot = pending.length ? "以下是进入此刻时仍未完成的事项与已知进度" + JSON.stringify(pending) + "。" : "";
+  return "【此刻的事实边界】" + snapshot +
+    "时间跳过的区间没有自动发生剧情。除非新消息或可核实记录明确补充了进展，继续维持上一次的未决状态。即便是你自己打算做的事，也不能回填成期间已办妥，更不能替别人改口。可以现在做决定或开始行动。";
+}
+
+/** 提议也可能用陈述句。仅提示核对，既不预判对方答应了，也不替对方拒绝。 */
+export function lastReplyProposed(recent: readonly ConversationMessageView[]): boolean {
+  const last = recent.at(-1);
+  if (!last || last.sender !== "assistant" || last.status !== "completed") return false;
+  const text = last.content.slice(-2400);
+  const cue = /[?？]|要不|可否|麻烦你|你(?:们)?(?:来|去|得|帮|负责|替|记得)|(?:帮|替)我|咱们就|说定了|说好了/u;
+  if (last.channel === "phone") return cue.test(text);
+  return segmentMessage(text, /[“「『"]/u.test(text) ? "story" : "chat")
+    .some(s => s.kind === "speech" && !s.otherSpeaker && cue.test(s.text));
+}
 
 /** 只提醒检查最后的约定，不重放原文，也不以关键词判定是否发生或撤销。 */
 export function hasRecentBoundary(recent: readonly ConversationMessageView[]): boolean {
@@ -33,7 +64,12 @@ export function hasRecentBoundary(recent: readonly ConversationMessageView[]): b
 /** 当前话轮只给演员语境线索。拒绝的是哪件事、对谁说、是否改口，由模型按原话判断。 */
 export function interactionHint(lines: readonly string[], allowShortReply: boolean, checkFacts = false): string {
   const hints: string[] = [];
-  if (checkFacts && lines.some(line =>
+  if (checkFacts && lines.some(line => /我的|我[这那][^，。！？\s]{1,8}的|我自己|我家的|属于我|归我/u.test(line))) {
+    hints.push("先辨清物主和动作的主语。玩家说的“我的”在你口中是“你的”。引述里的人称跟随原说话人，别照着玩家的第一人称重说一遍。");
+  }
+  if (checkFacts && lines.some(asksAboutOutcome)) {
+    hints.push("若在问进展，答到有依据的最后一步。分别核对已经发生、只是商量过、还没消息的部分。中间经过若没演到，就让人物此刻去听、看、问，或说自己的打算。别替人补交付、回信、履约或成功的结果。");
+  } else if (checkFacts && lines.some(line =>
     /[?？]|(?:吗|呢)[。…\s]*$/u.test(line) &&
     /(?:到底|究竟|说过|告诉过|记不记得|还记得|有没有|是否已经|已经.{0,12}了|(?:是|归|由)谁|谁(?:的|做|说|写|给|拿|去|来|先))/u.test(line))) {
     hints.push("若在追问过去，先按原话分清当事人和先后。只说自己能确认的那一部分。约好做的事、对外的说法，都不能证明后来真的做了。缺的那一段，用自己的口气问回去或保留猜测。");
@@ -80,13 +116,46 @@ export function recallContextQuery(
 ): string {
   const parts = pending.slice().reverse().map(words);
   if (extraQuery) parts.push(extraQuery);
-  else if (followUp.test(pending.at(-1)?.content.trim() ?? "")) {
+  else if (pending.length === 1 && !pending[0]?.attachments?.length && !pending[0]?.references?.length &&
+      referringBack(pending[0]?.content ?? "")) {
     const ids = new Set(pending.map(message => message.messageId));
     const previous = recent.filter(message => committed(message) && !ids.has(message.messageId));
     // 一条长回复不应挤掉用户亲自提过的名称。
     for (const message of previous.slice(-2)) parts.push(clean(words(message), 220));
   }
   return parts.map(x => clean(x, 500)).filter(Boolean).join(" ").slice(0, 500).replace(/[\uD800-\uDBFF]$/u, "");
+}
+
+function referringBack(line: string): boolean {
+  const text = line.trim();
+  if (followUp.test(text)) return true;
+  // 只承接缺少具体对象的回问，任何一句带上新的事物就让它自行检索。
+  if (text.length > 64 || !/之前|当时|那时|最后|后来|上次|刚才|[这那](?:件|个|事|东西)/u.test(text) ||
+      !/怎么|谁|哪|如何|结果|进展/u.test(text)) return false;
+  const original = text.replace(/之前|当时|那时|最后|后来|上次|刚才|到底|究竟|来着|所以|现在|我们|你们|他们|咱们/gu, "");
+  const subjects = original.replace(/怎么|如何|回事|东西|一步|情况|结果|进展|处理|解决|决定|安排|[你我他她它谁这那个件事哪儿里]/gu, "");
+  return !subjects.replace(/[到说拿给管想办走做选定归是有在还样过着好了的啊呀吧吗嘛呢，,。？！?!…\s]/gu, "");
+}
+
+/** 近期几次回答都提到同一件事，又换了话题时弱化惯性。只发节奏提示，避免重复注入旧事本身。 */
+export function keepsReturningToTopic(replies: readonly string[], pending: readonly string[]): boolean {
+  const incoming = pending.join(" ").trim();
+  if (replies.length < 2 || incoming.length < 5 || referringBack(incoming)) return false;
+  const spoken = (reply: string) => {
+    const sample = reply.slice(0, 1600);
+    return segmentMessage(sample, /[“「『"]/u.test(sample) ? "story" : "chat")
+      .filter(s => s.kind === "speech" && !s.otherSpeaker).map(s => s.text).join(" ").toLowerCase();
+  };
+  const last = spoken(replies.at(-1)!);
+  const previous = spoken(replies.at(-2)!);
+  // 同一个词独立成句和嵌在长句里时分词可能不同。两个互相包含的词只算一次。
+  const repeated: string[] = [];
+  for (const term of memoryQueryTokens(last, "auto")) {
+    if (term.length < 2 || term.length > 12 || !previous.includes(term)) continue;
+    if (!repeated.some(t => t.includes(term) || term.includes(t))) repeated.push(term);
+  }
+  const query = incoming.toLowerCase();
+  return repeated.length >= 2 && !repeated.some(term => query.includes(term));
 }
 
 /** 手机只承接本人知道的关系余波。位置、服饰、他人潜台词等绝不跟入。 */
@@ -187,4 +256,22 @@ export function recentExpressionHint(replies: readonly string[], phone: boolean)
   if (!repeated.length) return "";
   const cue = phone ? "保留惯用的称呼，省掉例行开场和客套收尾。" : "若只是惯用过场，可略去。保留此刻确有必要的动作和人物习惯。";
   return "【近几轮重复的措辞】" + repeated.map(s => "「" + s + "」").join("、") + "。" + cue;
+}
+
+/** 动作换了词，轮轮仍是同一套开场、追问。只观察本人的公开输出，不把这些习惯写回人设。 */
+export function recentRhythmHint(replies: readonly string[], phone: boolean): string {
+  if (replies.length < 2) return "";
+  const turns = replies.slice(-3).map(reply => {
+    if (phone) return { pose: false, end: reply.trimEnd() };
+    const parts = segmentMessage(reply.slice(0, 2400), /[“「『"]/u.test(reply) ? "story" : "chat");
+    const spoken = parts.filter(p => p.kind === "speech" && !p.otherSpeaker);
+    return {
+      pose: parts[0]?.kind === "narration" && spoken.length > 0,
+      end: reply.length <= 2400 ? spoken.at(-1)?.text.trimEnd() ?? "" : "",
+    };
+  });
+  const hints = [];
+  if (turns.every(t => t.pose)) hints.push("最近都先铺动作再开口。这一拍可以直接说话，动作留给真的有变化的地方。");
+  if (turns.every(t => /[？?][”」』"’]*$/u.test(t.end))) hints.push("接连几次用问题收尾了。如果自己已有主意，说到决定处就可以停。");
+  return hints.join("");
 }

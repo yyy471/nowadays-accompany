@@ -38,6 +38,7 @@ import {
 } from "../../domain/memory.js";
 import { localDateFromIso, sha256 } from "../../storage/memory/evidence.js";
 import { MemoryStore, type MemoryStatus } from "../../storage/memory/memory-store.js";
+import { claimSearchText, searchableClaims } from "../../storage/memory/memory-store-types.js";
 import type { RoleAccess } from "../role/role-access.js";
 import { eventWorldbookReferences, type EventWorldbookReference } from "../../storage/role/worldbook-store.js";
 import {
@@ -109,6 +110,14 @@ interface HybridCandidate {
   experienceDate: string;
 }
 
+interface RankedMemory {
+  type: MemoryRecordType;
+  id: string;
+  title: string;
+  body: string;
+  experienceDate: string;
+}
+
 interface CachedEmbeddingRow {
   document_id: number;
   content_hash: string;
@@ -119,7 +128,6 @@ interface CachedEmbeddingRow {
 interface PendingEmbedding {
   documentId: number;
   contentHash: string;
-  text: string;
 }
 
 interface BackfillTask {
@@ -244,11 +252,7 @@ export class MemoryQueryService {
       const retrievalId = randomUUID();
       const now = this.now().toISOString();
       try {
-        const items = this.runSearch(store, roleId, request, context.mode);
-        const limited = items.slice(0, request.limit ?? 20).map((item, index) => ({
-          ...item,
-          rank: index + 1,
-        }));
+        const limited = this.runSearch(store, roleId, request, context.mode);
         store.saveRetrieval({
           retrievalId,
           roleId,
@@ -373,11 +377,11 @@ export class MemoryQueryService {
             }
           } else if (row.vector_blob.byteLength === row.dimensions * 4) {
             // 同键旧向量维度漂移：优先排入重算队列，避免持续命中旧缓存。
-            reeligible.push({ documentId: document.document_id, contentHash, text });
+            reeligible.push({ documentId: document.document_id, contentHash });
             continue;
           }
         }
-        uncached.push({ documentId: document.document_id, contentHash, text });
+        uncached.push({ documentId: document.document_id, contentHash });
       }
       pending.push(...reeligible, ...uncached);
     });
@@ -403,6 +407,7 @@ export class MemoryQueryService {
       const remainingMs = Math.max(50, deadline - Date.now());
       try {
         const batchVectors = await this.embedBatch(
+          roleId,
           port,
           batch,
           Math.min(this.embeddingBatchTimeoutMs, remainingMs),
@@ -470,7 +475,7 @@ export class MemoryQueryService {
           candidate,
         ]),
       );
-      const items = [...fused.entries()]
+      const ranked = [...fused.entries()]
         .filter(([, score]) => score > 0)
         .flatMap(([documentId, score]) => {
           const candidate = byId.get(documentId);
@@ -482,22 +487,14 @@ export class MemoryQueryService {
             type: document.record_type,
             id: document.record_id,
             title: document.title,
-            snippet: makeSnippet(document.body, tokens),
+            body: document.body,
             experienceDate: candidate.experienceDate,
             updatedAt: document.updated_at,
             rrfScore: score,
           }];
         })
-        .sort(compareHybridItems)
-        .slice(0, request.limit ?? 20)
-        .map((item, index) => ({
-          type: item.type,
-          id: item.id,
-          title: item.title,
-          snippet: item.snippet,
-          experienceDate: item.experienceDate,
-          rank: index + 1,
-        }));
+        .sort(compareHybridItems);
+      const items = searchResults(store, roleId, ranked.slice(0, request.limit ?? 20), tokens, context.mode);
       const retrievalId = randomUUID();
       store.saveRetrieval({
         retrievalId,
@@ -521,12 +518,29 @@ export class MemoryQueryService {
 
   /** 把一批文档向量化并校验形状；端口返回值异常视为本批失败。 */
   private async embedBatch(
+    roleId: string,
     port: EmbeddingPort,
-    batch: readonly PendingEmbedding[],
+    pending: readonly PendingEmbedding[],
     timeoutMs: number,
     signal?: AbortSignal,
     expectedDimensions?: number,
   ): Promise<Map<number, Float32Array>> {
+    // 等待查询或上批向量时可能已更正、精炼或撤回。队列不保留旧正文，每批发送前按原哈希复核。
+    // CROSS JOIN 让 SQLite 从批内编号逐个查主键，避免每批扫描该角色的全部文档。
+    const batch = this.access.withStore(roleId, ({ business }) => {
+      const rows = business.db.prepare(
+        `SELECT ids.key AS position, d.title, d.body
+         FROM json_each(?) ids CROSS JOIN memory_search_documents d
+         WHERE d.document_id = ids.value AND d.role_id = ?`,
+      ).all(JSON.stringify(pending.map(item => item.documentId)), roleId) as Array<{
+        position: number; title: string; body: string;
+      }>;
+      return rows.flatMap(row => {
+        const item = pending[row.position]!;
+        const text = `${row.title}\n${row.body}`;
+        return sha256(text) === item.contentHash ? [{ documentId: item.documentId, text }] : [];
+      });
+    });
     if (batch.length === 0) {
       return new Map();
     }
@@ -649,6 +663,7 @@ export class MemoryQueryService {
         let batchVectors: Map<number, Float32Array>;
         try {
           batchVectors = await this.embedBatch(
+            roleId,
             port,
             batch,
             this.embeddingBatchTimeoutMs,
@@ -1099,11 +1114,10 @@ export class MemoryQueryService {
     const wantedTypes = new Set(request.types ?? []);
     const tagFilters = tagFiltersOf(request);
     const eventTags = tagFilters.length ? this.loadEventTags(db, roleId) : undefined;
-    const items: Array<MemorySearchItem & {
+    const items: Array<RankedMemory & {
       tokenMatches: number;
       ftsScore: number | null;
       like: boolean;
-      experienceDate: string;
       updatedAt: string;
     }> = [];
     for (const document of documents) {
@@ -1149,8 +1163,7 @@ export class MemoryQueryService {
         type: document.record_type,
         id: document.record_id,
         title: document.title,
-        snippet: makeSnippet(document.body, tokens),
-        rank: 0,
+        body: document.body,
         tokenMatches,
         ftsScore: match?.ftsScore ?? null,
         like: match?.like ?? false,
@@ -1159,14 +1172,7 @@ export class MemoryQueryService {
       });
     }
     items.sort(compareSearchItems);
-    return items.map(({ type, id, title, snippet, experienceDate }) => ({
-      type,
-      id,
-      title,
-      snippet,
-      experienceDate,
-      rank: 0,
-    }));
+    return searchResults(store, roleId, items.slice(0, request.limit ?? 20), tokens, mode);
   }
 
   /**
@@ -1318,11 +1324,11 @@ export class MemoryQueryService {
     db: Database.Database,
     roleId: string,
     modelKey: string,
-    pending: ReadonlyArray<{ documentId: number; contentHash: string }>,
+    pending: readonly PendingEmbedding[],
     computed: ReadonlyMap<number, Float32Array>,
     now: string,
   ): void {
-    if (pending.length === 0) {
+    if (computed.size === 0) {
       return;
     }
     const insert = db.prepare(
@@ -1657,7 +1663,28 @@ async function embedWithTimeout(
   }
 }
 
-function makeSnippet(body: string, tokens: readonly string[]): string {
+/** 先排名再取概况，只有自动入选的事件才需要读取线索结构。 */
+function searchResults(
+  store: MemoryStore, roleId: string, selected: readonly RankedMemory[],
+  tokens: readonly string[], mode: SearchContext["mode"],
+): MemorySearchItem[] {
+  const items: MemorySearchItem[] = [];
+  for (const { type, id, title, body, experienceDate } of selected) {
+    let snippet: string;
+    if (mode === "auto" && type === "event") {
+      // 等待向量服务时可能已经撤下或更正，过期候选不投递，也不记作本次命中。
+      const current = store.getSearchDocument(roleId, type, id);
+      if (!current || current.title !== title || current.body !== body) continue;
+      snippet = eventSnippet(store, roleId, id, body, tokens);
+    } else {
+      snippet = makeSnippet(body, tokens);
+    }
+    items.push({ type, id, title, snippet, experienceDate, rank: items.length + 1 });
+  }
+  return items;
+}
+
+function snippetWindow(body: string, tokens: readonly string[]) {
   const width = 120;
   let offset = 0;
   let bestStart = 0;
@@ -1678,8 +1705,99 @@ function makeSnippet(body: string, tokens: readonly string[]): string {
     }
     offset += line.length + 1;
   }
+  return { bestStart, bestEnd };
+}
+
+function makeSnippet(body: string, tokens: readonly string[]): string {
+  const { bestStart, bestEnd } = snippetWindow(body, tokens);
   const snippet = body.slice(bestStart, bestEnd).replace(/\s+/g, " ").trim();
   return `${bestStart > 0 ? "…" : ""}${snippet}${bestEnd < body.length ? "…" : ""}`;
+}
+
+const AUTO_EVENT_CHARS = 400;
+
+interface EventPart {
+  kind: MemoryClaimRecord["kind"] | "summary" | "feeling";
+  start: number;
+  source: string;
+  text: string;
+}
+
+function eventSnippet(store: MemoryStore, roleId: string, id: string, body: string, tokens: readonly string[]): string {
+  const compact = body.replace(/\s+/gu, " ").trim();
+  const fits = compact.length <= AUTO_EVENT_CHARS;
+  if (fits && !body.includes("\n")) return compact;
+
+  // 仅按索引的实际顺序对齐结构。精炼后不再取档案里的原摘要，也不从用户文字猜测线索类别。
+  const event = store.getEvent(roleId, id);
+  const parts: EventPart[] = [];
+  let offset = 0;
+  const add = (kind: EventPart["kind"], value: string, source = "") => {
+    if (!value || !body.startsWith(value, offset)) return;
+    const end = offset + value.length;
+    if (end !== body.length && body[end] !== "\n") return;
+    parts.push({ kind, start: offset, source, text: value.slice(source.length) });
+    offset = end + 1;
+  };
+  if (event.lifecycleStatus === "active") {
+    add("summary", event.summary);
+    add("feeling", event.subjectiveExperience);
+  }
+  for (const claim of searchableClaims(store.listEventClaims(roleId, id))) {
+    const line = claimSearchText(claim);
+    add(claim.kind, line, line.slice(0, line.indexOf("） ") + 2));
+  }
+  // 旧格式无法精确对齐时仍只从可检索正文摘录。
+  if (!parts.length || offset <= body.length) return fits ? compact : makeSnippet(body, tokens);
+
+  const { bestStart, bestEnd } = snippetWindow(body, tokens);
+  const window = body.slice(bestStart, bestEnd).toLowerCase();
+  const term = tokens.filter(t => window.includes(t)).sort((a, b) => b.length - a.length)[0];
+  const hit = bestStart + (term ? window.indexOf(term) : 0);
+  const recent = parts.slice().reverse();
+  const relevant = recent.find(part => part.start <= hit)!;
+  const summary = parts.find(p => p.kind === "summary");
+  const chosen = new Set(fits ? parts : [relevant]);
+  for (const extra of [
+    summary,
+    // 仍有效的更正单独保留，后来的感想不能覆盖对约定、地点等事实的修订。
+    recent.find(p => p.kind === "correction"),
+    recent.find(p => p.kind === "released" || p.kind === "reflection" || p.kind === "practice"),
+    recent.find(p => p.kind === "commitment"),
+  ]) if (extra) chosen.add(extra);
+  if (summary && [...chosen].some(p => p.source && p.text === summary.text)) chosen.delete(summary);
+  if (fits) return [...chosen].map(p => p.source + p.text).join(" ").replace(/\s+/gu, " ").trim();
+
+  // 短句先完整保留，余量留给长段；呈现时仍按原始顺序，避免将后来的反转写成起因。
+  let remaining = AUTO_EVENT_CHARS - (chosen.size - 1);
+  const ordered = [...chosen].sort((a, b) => a.text.length + a.source.length - b.text.length - b.source.length);
+  return ordered.map((part, index) => {
+    const budget = Math.floor(remaining / (ordered.length - index));
+    const anchor = part === relevant ? Math.max(0, hit - part.start - part.source.length) : 0;
+    const value = part.source + eventExcerpt(part.text, anchor, budget - part.source.length);
+    remaining -= value.length;
+    return { start: part.start, value };
+  }).sort((a, b) => a.start - b.start).map(p => p.value).join(" ");
+}
+
+function eventExcerpt(text: string, anchor: number, limit: number): string {
+  if (text.length <= limit) return text.replace(/\s+/gu, " ").trim();
+  const width = limit - 2;
+  let start = Math.max(0, Math.min(text.length - width, anchor - Math.floor(width / 3)));
+  if (start > 0) {
+    const boundary = text.slice(start, anchor).search(/[。！？!?\n]/u);
+    if (boundary >= 0) start += boundary + 1;
+  }
+  // 条件变化常在段尾。被截去的结句足够短时保留整句，同时为命中处留下足够的上下文。
+  const ending = text.match(/[。！？!?\n]([^。！？!?\n]{1,90}[。！？!?]?[”」』]?)\s*$/u)?.[1] ?? "";
+  const suffix = start + width < text.length && ending.length <= width / 3 ? ending : "";
+  let end = start + width - suffix.length;
+  if (end < text.length) {
+    const ends = [...text.slice(anchor, end).matchAll(/[。！？!?\n]/gu)];
+    if (ends.length) end = anchor + ends.at(-1)!.index + 1;
+  }
+  const value = text.slice(start, end).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/gu, "").replace(/\s+/gu, " ").trim();
+  return (start ? "…" : "") + value + (end < text.length ? "…" : "") + suffix;
 }
 
 function safeWorkspacePath(workspaceDir: string, relativePath: string): string {

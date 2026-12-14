@@ -117,8 +117,10 @@ test("同句多人提问交导演，指定顺序逐个回应原话，全部静�
 
 test("玩家指名时无需导演且同伴不抢答，记录发言者和受话人，下一轮恢复发言", async () => {
   let calls = 0;
+  const reminders: string[] = [];
   const f = createRoomFixture({ async *stream(req) {
     if (req.system.includes("你是群聊导演")) calls++;
+    if (req.system.includes("【群聊现场】")) reminders.push(req.turnContext ?? "");
     yield { type: "text_delta", text: "“好。”" };
     yield { type: "completed", stopReason: "stop" };
   } });
@@ -140,6 +142,8 @@ test("玩家指名时无需导演且同伴不抢答，记录发言者和受话�
     const speakers = f.app.roleAccess.withStore(f.roleId, s => s.business.db
       .prepare("SELECT speakerName FROM group_turn_mirrors WHERE roomId=? ORDER BY seq").pluck().all(id));
     assert.deepEqual(speakers, ["玩家 对 晓枫", "晓枫 对 玩家", "玩家 对 阿澄"]);
+    assert.equal(reminders.length, 2);
+    for (const prompt of reminders) assert.match(prompt, /别当人名写进台词或旁白/u);
   } finally { await f.close(); }
 });
 
@@ -255,6 +259,7 @@ test("Gemini 导演使用低推理，演员的身份回显不进正文和本人�
 test("离场期间的消息不可经导演建议回流，共享现场和本人私有账本分开接续", async () => {
   let hidden = "", directorInput = "";
   const prompts: string[] = [];
+  const actorTools: string[][] = [];
   const f = createRoomFixture({ async *stream(req) {
     if (req.system.includes("你是群聊导演")) {
       directorInput = req.messages[0]!.content as string;
@@ -265,6 +270,7 @@ test("离场期间的消息不可经导演建议回流，共享现场和本人�
       }) };
     } else {
       prompts.push(JSON.stringify([req.turnContext, req.system, req.messages]));
+      actorTools.push(req.tools.map(tool => tool.name));
       const patch = {
         timeAndScene: { location: "旧候车亭" },
         upsertPresent: [{ name: "阿澄", position: "长椅旁", action: "刚刚眨眼", subtext: "私下留意" }],
@@ -307,6 +313,10 @@ test("离场期间的消息不可经导演建议回流，共享现场和本人�
     assert.match(prompts[2]!, /私下调查/);
     assert.match(prompts[2]!, /私下笔记/);
     assert.doesNotMatch(JSON.stringify(rooms.view(id)), /私下留意|私下调查|私下笔记/);
+    for (const names of actorTools) {
+      assert.ok(!names.includes("state_update"), "群聊只提交房间账本，不提供角色全局状态写入");
+      assert.ok(names.includes("memory_query") && names.includes("wardrobe_list"));
+    }
   } finally { await f.close(); }
 });
 

@@ -409,22 +409,24 @@ function mergeDefined<T extends object>(target: T, source: object): void {
   }
 }
 
-/** 目标超限时优先清理已完成的旧目标，仍超限再从最早的活跃目标开始清理。 */
-function capGoals(goals: SceneGoalValue[]): SceneGoalValue[] {
-  if (goals.length <= MAX_SCENE_GOALS) {
-    return goals;
-  }
-  const kept = goals.slice();
-  for (let index = kept.length - 1; index >= 0 && kept.length > MAX_SCENE_GOALS; ) {
-    if (kept[index]?.status === "completed") {
-      kept.splice(index, 1);
-    }
-    index -= 1;
-  }
-  while (kept.length > MAX_SCENE_GOALS) {
-    kept.shift();
-  }
-  return kept;
+function completedGoalTitles(goals: readonly SceneGoalValue[]): ReadonlySet<string> {
+  return new Set(goals.filter(goal => goal.status === "completed").map(goal => goal.title));
+}
+
+/** 优先清理此前已完成的目标，再清理本轮完成项，最后才移除最早的活跃目标。 */
+function capGoals(
+  goals: SceneGoalValue[], previous: readonly SceneGoalValue[], turn?: ScenePatchMergeOptions["goalTurn"],
+): SceneGoalValue[] {
+  const excess = goals.length - MAX_SCENE_GOALS;
+  if (excess <= 0 || turn?.finalPatch === false) return goals;
+  const previouslyCompleted = turn?.completedAtStart ?? completedGoalTitles(previous);
+  const removalOrder = (goal: SceneGoalValue): number => {
+    if (goal.status === "active") return 2;
+    return previouslyCompleted.has(goal.title) ? 0 : 1;
+  };
+  // 只对淘汰候选做稳定排序，同级先移除靠前项，账本里的目标不换位。
+  const removed = new Set(goals.slice().sort((a, b) => removalOrder(a) - removalOrder(b)).slice(0, excess));
+  return goals.filter(goal => !removed.has(goal));
 }
 
 /** 配角档案超限时优先移除最早离场的档案，保留下仍在场的角色。 */
@@ -591,6 +593,8 @@ export interface ScenePatchMergeOptions {
   allowedBuiltinGroups?: ReadonlySet<BuiltinSceneGroupKey>;
   /** 允许的自定义结构化字段声明表；传入时未知或未启用键将被静默丢弃。 */
   allowedCustomSchemas?: ReadonlyMap<string, CustomSceneFieldSchema>;
+  /** 同轮分段共用回合开始时的完成集合，仅最后一段裁剪。单独调用时视为完整一轮。 */
+  goalTurn?: { completedAtStart: ReadonlySet<string>; finalPatch: boolean };
 }
 
 type RawCustomPatchValue = NonNullable<SceneLedgerPatch["custom"]>[string];
@@ -742,15 +746,20 @@ export function prepareSceneForNextTurn(
 /**
  * 抵达标记可能晚于同轮的站位、光线等细节。先用首次明确的地点清场，
  * 原补丁仍按顺序生效，若之后再次换场，上一站的细节不会跟随。
+ * 各段可能先新增、再更新旧目标。以同一份初始账本识别旧完成项，全部合并后才裁剪。
  */
 export function prepareScenePatchesForTurn(
   state: WindowSceneState,
   patches: readonly SceneLedgerPatch[],
-): readonly SceneLedgerPatch[] {
-  if (patches[0]?.timeAndScene?.location !== undefined) return patches;
+): readonly { patch: SceneLedgerPatch; goalTurn: NonNullable<ScenePatchMergeOptions["goalTurn"]> }[] {
   const location = patches.find(patch => patch.timeAndScene?.location !== undefined)?.timeAndScene?.location;
-  if (location === undefined || location === state.timeAndScene.location) return patches;
-  return [{ timeAndScene: { location } }, ...patches];
+  const ordered = patches[0]?.timeAndScene?.location === undefined &&
+    location !== undefined && location !== state.timeAndScene.location
+    ? [{ timeAndScene: { location } }, ...patches] : patches;
+  const completedAtStart = completedGoalTitles(state.goals);
+  return ordered.map((patch, index) => ({
+    patch, goalTurn: { completedAtStart, finalPatch: index === ordered.length - 1 },
+  }));
 }
 
 type PresentEntry = WindowSceneState["present"][number];
@@ -948,7 +957,6 @@ export function mergeSceneLedgerPatch(
       const removed = new Set(patch.removeGoalTitles.map((title) => title.trim()));
       next.goals = next.goals.filter((goal) => !removed.has(goal.title));
     }
-    next.goals = capGoals(next.goals);
   }
 
   if (allowGroup("notes")) {
@@ -1002,7 +1010,9 @@ export function mergeSceneLedgerPatch(
     }
   }
 
+  // 先识别本轮完成的目标，避免容量裁剪让完成节点漏报。
   const changeFlags = computeChangeFlags(previous, next, patch.changeFlags);
+  if (allowGroup("goals")) next.goals = capGoals(next.goals, previous.goals, options.goalTurn);
 
   return { state: next, changeFlags };
 }

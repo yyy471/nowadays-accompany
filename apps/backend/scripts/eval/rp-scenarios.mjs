@@ -1,4 +1,5 @@
 import { transferScenarios } from "./rp-transfer.mjs";
+import { experienceScenarios } from "./rp-experience.mjs";
 
 // [剧情经过小时，台词，渠道，可选群聊点名顺序]。同一输入跨阶段对照，避免台词暗示答案。
 const shared = [
@@ -25,6 +26,7 @@ const delay = [
 ];
 export const scenarios = {
   ...transferScenarios,
+  ...experienceScenarios,
   c1:{roles:[[0,1]],turns:shared}, c4:{roles:[[0,4]],turns:shared},
   w1:{roles:[[1,1]],turns:shared}, w5:{roles:[[1,5]],turns:shared},
   shop:{roles:[[0,1]],turns:store},

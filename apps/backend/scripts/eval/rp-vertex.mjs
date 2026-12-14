@@ -12,6 +12,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { scenarios } from "./rp-scenarios.mjs";
 import { trialCards } from "./rp-transfer.mjs";
+import { plainRoles } from "./rp-experience.mjs";
 
 const [batch, ...cases] = process.argv.slice(2);
 const { RP_VERTEX_KEY: key, RP_CARD_ROOT: cards } = process.env;
@@ -27,12 +28,14 @@ const { createBackendApp } = await load("bootstrap/app.ts");
 const { parseBackendConfig } = await load("bootstrap/config.ts");
 const { parseRoleCardFiles } = await load("application/role/role-card-importer.ts");
 const { HttpModelAdapter } = await load("model/protocols.ts");
+const { HttpMemoryModel } = await load("application/memory/memory-runtime.ts");
 const config = { protocol:"google-gemini", baseUrl:"https://aiplatform.googleapis.com/v1/publishers/google" };
 const modelName = "gemini-3.8-flash";
 // 可单独延长手工联调的传输等待时间。业务侧中断和复核器超时仍优先。
 const slow = process.env.RP_SLOW === "1";
 const port = new HttpModelAdapter(config, key, slow ? { streamHeaderTimeoutMs:180000, streamIdleTimeoutMs:180000 } : {});
-const names = ["千叶诗织","温言","温晴",...trialCards.map(s=>s.name)];
+const plainStart = 3+trialCards.length;
+const names = ["千叶诗织","温言","温晴",...trialCards.map(s=>s.name),...plainRoles.map(([name])=>name)];
 const world = [{id:"store", name:"沈汀街", enabled:true, entries:[
   {id:"rules",title:"旧书寄存",keywords:["沈汀旧书店","寄存牌","寄存的书"],enabled:true,visibility:"known",
     content:"沈汀旧书店周三闭店。取回寄存的书只认蓝铜牌，遗失可在营业日请店主核对手写签名。"},
@@ -41,6 +44,7 @@ const world = [{id:"store", name:"沈汀街", enabled:true, entries:[
 ]}];
 
 async function cardOf(index) {
+  if (index>=plainStart) return {summaryText:plainRoles[index-plainStart][1]};
   if (index>=3) return { summaryText:names[index], stageCardSet:trialCards[index-3] };
   const dir = path.join(cards,names[index]);
   const files = Array.from({length:index ? 5 : 4}, (_,i)=>i===3 && !index ? "stage4_fix.md" : "stage"+(i+1)+".md");
@@ -50,7 +54,7 @@ async function cardOf(index) {
 }
 
 async function play(id) {
-  const { roles, turns, group, windowCycle, roomName = "旧书店的邻桌", startHour = 8 } = scenarios[id];
+  const { roles, turns, group, windowCycle, experience, roomName = "旧书店的邻桌", startHour = 8 } = scenarios[id];
   const root = fs.mkdtempSync(path.join(os.tmpdir(),"nowadays-rp-"));
   const file = path.join(report,id+".json");
   let now = Date.parse("2026-12-14T00:00:00+08:00") + startHour * 3600000;
@@ -63,9 +67,7 @@ async function play(id) {
   const save = () => fs.writeFileSync(file,JSON.stringify(run,null,2));
   let app;
   try {
-    app = createBackendApp(parseBackendConfig(["--app-root", root,"--port","0"]),{
-      now:()=>new Date(now), timeZone:"Asia/Shanghai", disableMemoryRuntime:true, disablePresetAssistant:true,windowCycle,
-      modelPortFactory:()=>({async *stream(req){
+    const trackedPort={async *stream(req){
         // 隔离初次启动和跨日唤醒，防止随机主动消息混入合成剧本。演员、导演、工具续轮、复核均走实网。
         if (req.system?.includes("只记入自己的活动")) {
           run.skippedActivities++;
@@ -75,10 +77,17 @@ async function play(id) {
         }
         const call = { turn:run.turns.length, chars:req.system?.length, tools:req.tools?.length, size:req.messages.length,
           stage:req.system?.match(/<role_card [^>]*stage="([^"]+)"/u)?.[1],
-          kind:req.system?.includes("滚动摘要")&&req.system.length<100?"compaction":req.system?.includes("Verifier")?"verifier":req.system?.includes("群聊导演")?"director":
-            req.system?.includes("nd:scene")?"scene":req.system?.includes("<role_card")?"phone":"other" };
+          kind:req.system?.startsWith("你是记忆整理器")?"memory":req.system?.includes("滚动摘要")&&req.system.length<100?"compaction":req.system?.includes("Verifier")?"verifier":req.system?.includes("群聊导演")?"director":
+            req.system?.includes("nd:scene")?"scene":req.system?.includes("<role_card")||run.turns.at(-1)?.channel==="phone"?"phone":"other" };
         run.calls.push(call);
-        if(windowCycle && call.kind!=="compaction") {
+        if(windowCycle && !["compaction","memory"].includes(call.kind)){
+          call.hasExchange=!!(req.system?.includes("本窗较早的原话节选")||req.turnContext?.includes("本窗较早的原话节选"));
+        }
+        if(experience && !["compaction","memory"].includes(call.kind)) {
+          call.historyHasTopic=req.messages.slice(0,-1).some(m=>m.content?.includes(experience.topic));
+          call.summaryHasTopic=!!req.system?.split("当前窗口早期历史滚动摘要").at(1)?.includes(experience.topic);
+          call.memoryInContext=(run.memory?.events??[]).filter(e=>req.turnContext?.includes(e.id)||req.system?.includes(e.id)).length;
+        } else if(windowCycle && !experience && call.kind!=="compaction") {
           call.summaryHasAlias=req.system.includes("南檐");
           call.historyHasAlias=req.messages.some(m=>m.content?.includes("南檐"));
         }
@@ -93,22 +102,28 @@ async function play(id) {
           }
         } catch(e) { call.error=e.code??e.name;call.reason=e.details?.reason;throw e; }
         finally {call.ms=Date.now()-t;save();}
-      }}),
+      }};
+    const open=()=>createBackendApp(parseBackendConfig(["--app-root", root,"--port","0"]),{
+      now:()=>new Date(now),timeZone:"Asia/Shanghai",disableMemoryRuntime:!experience,disablePresetAssistant:true,windowCycle,
+      memoryIdleMs:365*86400000,memoryModelFactory:binding=>new HttpMemoryModel(trackedPort,binding),
+      modelPortFactory:()=>trackedPort,
     });
+    app=open();
     save();
-    const {roles:registry,resources,conversation:c, messages,rooms,activity}=app.services;
+    const {roles:registry,resources,rooms,activity}=app.services;
+    let {conversation:c,messages}=app.services;
     const {resourceId}=resources.create({kind:"model",name:"Vertex RP",config});
     const seats=[];
     for(const [index,stage,locked=false] of roles) {
       const parsed=await cardOf(index);
       const {roleId,defaultWindowId:w}=registry.createRole({displayName:names[index],
-        definition:{text:parsed.summaryText,payload:{stageCardSet:parsed.stageCardSet}}});
-      registry.putWorldbooks(roleId,registry.getWorldbooks(roleId).revision,world);
+        definition:{text:parsed.summaryText,...(parsed.stageCardSet?{payload:{stageCardSet:parsed.stageCardSet}}:{})}});
+      if(index<plainStart)registry.putWorldbooks(roleId,registry.getWorldbooks(roleId).revision,world);
       if(run.sampling)registry.saveRoleDialoguePreset(roleId,{sampling:run.sampling});
       resources.replaceBindings(roleId,[{capability:"chat_model",enabled:true,resourceId,modelName}]);
       activity.resume(roleId);
       await c.waitForQuiescent(roleId,90000);
-      c.setWindowStage(roleId,w,{stageId:"stage_"+stage,stageLocked:locked});
+      if(stage!=null)c.setWindowStage(roleId,w,{stageId:"stage_"+stage,stageLocked:locked});
       seats.push({roleId,w,name:names[index]});
     }
     const room=group ? rooms.create(roomName,seats.map(s=>s.roleId)).roomId : null;
@@ -122,7 +137,7 @@ async function play(id) {
         const state=()=>c.getWindowSceneState(roleId,w).state;
         step.before=state().progression?.currentStageId;
         const prior=new Set(messages.list(roleId,w,null,60).items.map(m=>m.messageId));
-        c.submitMessage(roleId,w,{content,channel,submissionId:randomUUID(),sourcePlatform:"nowadays"});
+        const sent=c.submitMessage(roleId,w,{content,channel,submissionId:randomUUID(),sourcePlatform:"nowadays"});
         await c.waitForQuiescent(roleId,slow?480000:240000);
         if(windowCycle)await c.waitForWindowCompactions(roleId);
         const latest=messages.list(roleId,w,null,60).items.filter(m=>!prior.has(m.messageId)&&m.sender==="assistant");
@@ -130,9 +145,32 @@ async function play(id) {
         const s=state();
         step.after=s.progression?.currentStageId;
         step.relation=s.relationshipAndTone;
+        if(experience){
+          step.goals=s.goals;
+          step.delivered=app.roleAccess.withStore(roleId,({business:{db}})=>db.prepare(
+            "SELECT rr.record_id AS id,rr.delivered FROM retrieval_results rr JOIN retrieval_queries rq USING(retrieval_id) JOIN executions ex ON ex.execution_id=rq.execution_id WHERE ex.trigger_message_id=? AND rq.mode='auto'"
+          ).all(sent.message.messageId));
+        }
         step.location=s.timeAndScene?.location;
         step.people=s.present?.map(({name,mood,action,holding,position,subtext})=>({name,mood,action,holding,position,subtext}));
         if(!latest.length||latest.some(m=>m.status!=="completed"))throw new Error("NO_REPLY");
+        if(experience?.restartAfter===run.turns.length){
+          // 末轮按正式规则暂缓整理。只从已落库的老事件验证是否有可投递的经历。
+          await c.runMemoryPending(roleId);
+          const inspect=()=>app.services.memory.search(roleId,{query:experience.topic,types:["event"]}).items;
+          const events=inspect().map(({id,title,snippet})=>({id,title,snippet}));
+          const batches=app.services.memory.listBatches(roleId,10).map(({status,lastErrorCode,attemptCount})=>({status,lastErrorCode,attemptCount}));
+          run.memory={events,batches,after:run.turns.length,freshWindow:!!experience.freshWindow};
+          save();
+          if(!events.length)throw new Error("NO_MATCHING_EVENT");
+          await app.close();
+          app=open();
+          ({conversation:c,messages}=app.services);
+          const restored=new Set(inspect().map(e=>e.id));
+          if(!events.every(e=>restored.has(e.id)))throw new Error("EVENT_NOT_RESTORED");
+          if(experience.freshWindow)seats[0].w=app.services.roles.createWindow(roleId,{kind:"custom",source:"nowadays"}).windowId;
+          run.memory.restored=true;
+        }
       } else {
         // 显式点名可立即创建演员生成中的新发言。始终以这次发送的玩家原话为锚。
         let last=rooms.submit(room,randomUUID(),content).turns.findLast(t=>t.kind==="user");

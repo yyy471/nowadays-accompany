@@ -179,6 +179,8 @@ export interface StartedEvidence {
 
 export interface StartedBatch {
   batch: MemoryBatchRecord;
+  /** 领取时该角色实际已有的最后一条证据，和当前窗口本批选入的末序号不同。 */
+  latestEvidenceSequence: number;
   evidence: StartedEvidence[];
   maintenance: boolean;
 }

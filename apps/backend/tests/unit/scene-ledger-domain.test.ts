@@ -345,6 +345,31 @@ test("目标超限时优先清理已完成的旧目标", () => {
   assert.equal(state.goals.some((goal) => goal.title === "目标2"), false);
 });
 
+test("目标满额时先淘汰此前已完成的事项，保留本轮完成结果及原有顺序", () => {
+  for (const justFinished of [1, 20]) {
+    const titles = Array.from({ length: 20 }, (_, i) => `事项${i + 1}`);
+    const before = mergeSceneLedgerPatch(createEmptyWindowSceneState("story"), patch({
+      goals: titles.map(title => ({ title, status: ["事项5", "事项8"].includes(title) ? "completed" : "active" })),
+    })).state;
+    const { state, changeFlags } = mergeSceneLedgerPatch(before, patch({
+      upsertGoals: [{ title: `事项${justFinished}`, status: "completed", progress: "已交付" }, { title: "新事项" }],
+    }));
+    assert.deepEqual(state.goals.map(goal => goal.title), [...titles.filter(title => title !== "事项5"), "新事项"]);
+    assert.equal(state.goals.find(goal => goal.title === `事项${justFinished}`)?.progress, "已交付");
+    assert.equal(changeFlags.majorBeat, true);
+  }
+});
+
+test("目标全部占满时仍先保留进行项，完成节点不因容量裁剪而漏报", () => {
+  const goals = Array.from({ length: 20 }, (_, i) => ({ title: `事项${i + 1}` }));
+  const before = mergeSceneLedgerPatch(createEmptyWindowSceneState("story"), patch({ goals })).state;
+  const { state, changeFlags } = mergeSceneLedgerPatch(before, patch({
+    upsertGoals: [{ title: "事项2", status: "completed" }, { title: "新增甲" }, { title: "新增乙" }],
+  }));
+  assert.deepEqual(state.goals.map(goal => goal.title), [...goals.slice(2).map(goal => goal.title), "新增甲", "新增乙"]);
+  assert.equal(changeFlags.majorBeat, true);
+});
+
 test("世界书线索提取地点、非主角在场人物与活跃目标并去重", () => {
   const state = createEmptyWindowSceneState("story");
   state.timeAndScene.location = "古宅";

@@ -238,6 +238,35 @@ test("保存账本递增版本，乐观锁冲突返回 409", (t) => {
   assert.equal(second.lastMessageId, "m1");
 });
 
+test("同轮的目标更新不受补丁拆分影响，完成节点和快照一致", (t) => {
+  const run = (patches: unknown[], completedAtStart: number) => {
+    const { db, roleId, windowId } = tempDatabase(t);
+    const store = new SceneLedgerStore(db, roleId);
+    const commit = (sequence: number, raw: unknown[]) => store.commitTurnSceneState({
+      windowId, dialogueMode: "story", sequence, now: NOW, messageId: insertMessage(db, windowId, sequence),
+      patches: raw.map(value => sceneLedgerPatchSchema.parse(value)), capturedBlocks: [],
+      enabledSectionKeys: new Set(["builtin:goals"]), invalidScenePatch: false,
+    });
+    commit(1, [{ goals: Array.from({ length: 20 }, (_, i) => ({
+      title: `事项${i + 1}`, status: i + 1 === completedAtStart ? "completed" : "active",
+    })) }]);
+    const saved = commit(2, patches);
+    const snapshot = store.getMessageSnapshot(saved.lastMessageId!);
+    assert.ok(snapshot?.changeFlags.majorBeat);
+    assert.deepEqual(snapshot.snapshot.goals, store.getWindowState(windowId, "story").state.goals);
+    return snapshot.snapshot.goals;
+  };
+  const done = { title: "事项1", status: "completed", progress: "已交付" };
+  const extra = { title: "新增" };
+  const whole = run([{ upsertGoals: [done, extra] }], 5);
+  assert.deepEqual(whole[0], done);
+  assert.ok(!whole.some(goal => goal.title === "事项5"));
+  assert.deepEqual(run([{ upsertGoals: [done] }, { upsertGoals: [extra] }], 5), whole);
+  // 先新增、后完成时，也不能提前挤掉本轮要更新的进行项目标。
+  assert.deepEqual(run([{ upsertGoals: [extra] }, { upsertGoals: [done] }], 0),
+    run([{ upsertGoals: [extra, done] }], 0));
+});
+
 test("动作按回合过期，保留当轮镜头、持续动作、尾部抵达补丁之前的站位与重画快照", (t) => {
   const { db, roleId, windowId } = tempDatabase(t);
   const store = new SceneLedgerStore(db, roleId);

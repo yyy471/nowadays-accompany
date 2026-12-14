@@ -68,7 +68,7 @@ import {
 import {
   type AgentRoundPrompt,
 } from "./turn-engine.js";
-import { findAgentEvidence } from "./conversation-history.js";
+import { earlierExchange, findAgentEvidence } from "./conversation-history.js";
 import { bindDialogueRecallTools, projectDialogueRecall, refreshDialogueRecallMessages } from "./dialogue-recall-projection.js";
 import {
   formatModelFailureReason,
@@ -78,7 +78,7 @@ import {
 import { attachToolImages } from "./tool-image-projection.js";
 import { loadAgentTools, worldbookLookupTool } from "./agent-tools.js";
 import type { AgentToolCatalog } from "./tool-catalog-types.js";
-import { hasRecentBoundary, startsLaterScene, storyContextQuery } from "./dialogue-continuity.js";
+import { hasRecentBoundary, keepsReturningToTopic, lastReplyProposed, startsLaterScene, storyContextQuery } from "./dialogue-continuity.js";
 import type {
   ConversationContext,
   ExecutionRunnerPort,
@@ -446,9 +446,13 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const recent = cycle.messages;
       // 无用户消息的续写从最近已提交消息提取检索／世界书上下文，不伪造用户 ID。
       const storyQuery = storyContinue ? storyContextQuery(recent) : "";
-      const recentReplies = recent.filter(message => message.sender === "assistant" &&
-        message.status === "completed" && (message.channel ?? "scene") === replyChannel)
+      const completedReplies = recent.filter(message => message.sender === "assistant" && message.status === "completed");
+      const recentReplies = completedReplies.filter(message => (message.channel ?? "scene") === replyChannel)
         .slice(-4).map(message => message.content);
+      // 场景和短信共享经历。只在判断话题惯性时跨渠道比较，绝不把现场台词或动作抄到手机提示。
+      const repeatedTopic = directDialogue && !isAdminSeat(initialRoleMeta.builtinKey) &&
+        resolvedPreset?.guardrailsEnabled && resolvedPreset.guardrailRules.antiRepetition &&
+        keepsReturningToTopic(completedReplies.slice(-2).map(m => m.content), pendingMessages.map(m => m.content));
       const recentBoundary = hasRecentBoundary(recent);
       const previousUserAt = recent.filter(message => message.sender === "user").at(-1)?.createdAt;
       let contextPressureTriggered = false;
@@ -557,9 +561,11 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         ? mergeSceneLedgerPatch(frozenSceneState, interruptedPlace).state
         : frozenSceneState;
       const sceneGroups = resolvedPreset?.enabledBuiltinGroups;
-      const laterScene = directDialogue && replyChannel === "scene" && sceneGroups &&
-        (sceneGroups.has("present_and_spatial") || sceneGroups.has("time_and_scene")) && startsLaterScene(pendingMessages);
-      const promptSceneState = laterScene && arrivedState && sceneGroups
+      // 换日也影响没有启用场景账本的普通角色。只有开启对应分组才读写账本。
+      const laterScene = directDialogue && replyChannel === "scene" && startsLaterScene(pendingMessages);
+      const resetScene = laterScene && sceneGroups &&
+        (sceneGroups.has("present_and_spatial") || sceneGroups.has("time_and_scene"));
+      const promptSceneState = resetScene && arrivedState && sceneGroups
         ? prepareSceneForNextTurn(arrivedState, { allowedBuiltinGroups: sceneGroups }, true) : arrivedState;
       if (locationTracking) {
         const ledger = frozenSceneState?.timeAndScene;
@@ -577,6 +583,13 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const baseCatalog = catalog === null ? null : perRunCatalog(catalog);
       const hasKnownWorldbook = !matchableWorldbookEntries(worldbookSnapshot).next().done;
       const dialogueRecallEnabled = directDialogue && !replyToolSource;
+      const previousProposal = directDialogue && pendingMessages.length > 0 && lastReplyProposed(recent);
+      const priorExchange = dialogueRecallEnabled && !isAdminSeat(initialRoleMeta.builtinKey) &&
+        !continuationTask && pendingMessages.length && resolvedPreset?.guardrailsEnabled &&
+        resolvedPreset.guardrailRules.antiOmniscience
+        ? earlierExchange(storage.business.db, roleId, windowId, execution.executionId,
+            cycle.state.coveredUntilSequence, pendingMessages.map(m => m.content).join(" "))
+        : undefined;
       const worldbookLookup = dialogueRecallEnabled && hasKnownWorldbook
         ? worldbookLookupTool({ roleId, executionId: execution.executionId, revision: worldbookSnapshot.revision })
         : null;
@@ -669,6 +682,9 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           tools: toolsCatalog?.tools ?? [],
           pendingMessages,
           recentReplies,
+          repeatedTopic: !!repeatedTopic,
+          previousProposal,
+          ...(priorExchange && round === 0 ? { priorExchange } : {}),
           recentBoundary,
           laterScene: !!laterScene,
           ...(previousUserAt ? { previousUserAt } : {}),
@@ -1129,7 +1145,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             messageId: replyMessage.messageId,
             sequence: replyMessage.sequence,
             replyStageId: replyStage?.stageId ?? null,
-            ...(laterScene && sceneStateRecord ? { laterSceneFromVersion: sceneStateRecord.version } : {}),
+            ...(resetScene && sceneStateRecord ? { laterSceneFromVersion: sceneStateRecord.version } : {}),
             patches,
             capturedBlocks: collectedCapturedBlocks,
             allowedBuiltinGroups: resolvedPreset.enabledBuiltinGroups,

@@ -172,7 +172,7 @@ export async function enrichRoomActor(input: RoomActorInput, access: Conversatio
   if (unsummarized.length >= 80) {
     const older = unsummarized.slice(0, 60);
     const summary = await review(
-      "更新 actor 亲历的简短摘要。保留谁对谁说过什么、时间顺序、已兑现或撤回的承诺、关系变化和未决事项。区分转述与亲见，勿猜测他人心意。",
+      "更新 actor 亲历的简短摘要。保留谁对谁说过什么、时间顺序、自己的意图和改主意的缘由、关系变化和未决事项。分清谁提议、谁实际同意了哪些条件、哪些已兑现或撤回。区分转述与亲见，勿猜测他人心意。",
       { actor, previous: seat.summary ?? "", turns: older.map(t => describeTurn(t, 600)) },
     );
     if (summary.trim()) {
@@ -218,8 +218,11 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
     ctx.state.inflightResources.set(executionId, { roleId, resourceId: binding.resourceId });
     const continuationResourceIds = taskId ? ctx.scheduler.grantTaskResources(storage, roleId, taskId) : [];
     const receipts = taskId ? new EngineeringJobs(db).receipts(taskId, executionId) : [];
-    const tools = catalog = await loadAgentTools({ roleId, taskId, continuationResourceIds, appStore: ctx.appStore, roleAccess: ctx.roleAccess, memory: ctx.memory,
+    catalog = await loadAgentTools({ roleId, taskId, continuationResourceIds, appStore: ctx.appStore, roleAccess: ctx.roleAccess, memory: ctx.memory,
       appRoot: ctx.appRoot, workspaceDir: storage.paths.workspaceDir, admin: ctx.adminServices });
+    // 群聊只提交房间账本和席位私有记录，不向演员承诺会提交全局状态补丁。
+    const { skillBriefs, warnings } = catalog;
+    const tools = catalog.tools.filter(tool => tool.name !== "state_update");
     check();
     const target = history.find(t => t.turnId === turn.replyToTurnId);
     const recipients = recipientNames(turn);
@@ -257,7 +260,7 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
       const taskBrief = ctx.prompt.buildTaskBrief(storage, roleId, taskId, executionId);
       const prompt = ctx.prompt.buildSystemPrompt({
         roleContext: { ...role, state: roleState }, recallBriefs: recall.briefs,
-        recallWarning: recall.warning, skillBriefs: tools.skillBriefs, warnings: tools.warnings, tools: tools.tools,
+        recallWarning: recall.warning, skillBriefs, warnings, tools,
         pendingMessages: [], taskBrief, continuation: input.pendingTask && taskBrief ? taskBrief : null,
         autonomy: null, segmentHalt: null, dialogueMode: "story", replyChannel: "scene", groupChat: true, recentReplies,
         ...(roomPlayerLine ? { roomPlayerLine } : {}),
@@ -266,6 +269,11 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
         inlinePerformance: { sprites, voiceEmotion: true },
       });
       prompt.sessionStable = (prompt.sessionStable ?? "") + "\n" + roomRoleInstructions;
+      if (!taskBrief && !input.pendingTask) {
+        // 调度和阶段复核仍需稳定的席位标识，正文里不应拿标识称呼在场的人。
+        prompt.requiredFooter = (prompt.requiredFooter ?? "") +
+          "方括号里的“玩家”“用户”是发言标识，别当人名写进台词或旁白。用在场人知道的称呼，没交代就用“你”或略去。别凭空安个职务。";
+      }
       if (preset.hasAnyWritableSceneOutput) {
         prompt.sessionStable += "\n群聊场景只共享公开的时空、位置和外在表现。别改写其他席位。自己的情绪、潜台词、目标、人物档案、关系和便签只供自己下次接续。";
       }
@@ -304,7 +312,7 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
     else
       messages.push({ role: "user", content: "【群聊调度】轮到" + actor + "对" + audience + "回应。", source: { currentAppRequest: true } });
     let background: Promise<void> | null = null;
-    const runner = ctx.createTurnEngine({ ...turnHost(store, storage.business, storage.paths), tools: tools.tools, maxToolRounds: ctx.maxToolRounds,
+    const runner = ctx.createTurnEngine({ ...turnHost(store, storage.business, storage.paths), tools, maxToolRounds: ctx.maxToolRounds,
       resolveModel: () => resolveTurnModel(ctx, roleId, binding),
       prepareModelMessages: (messages, options) =>
         attachToolImages(storage, executionId, [...messages], options?.visionSupported !== false),
@@ -371,8 +379,8 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
       if (arrival) patches.push({ timeAndScene: {
         location: arrival.location, subLocation: arrival.subLocation, backgroundCategory: arrival.fallbackCategory ?? "neutral",
       } });
-      for (const patch of prepareScenePatchesForTurn(scene, patches)) {
-        scene = updateRoomLedger(scene, patch, seat, cast, { allowedBuiltinGroups: preset.enabledBuiltinGroups });
+      for (const { patch, goalTurn } of prepareScenePatchesForTurn(scene, patches)) {
+        scene = updateRoomLedger(scene, patch, seat, cast, { allowedBuiltinGroups: preset.enabledBuiltinGroups, goalTurn });
       }
     }
     if (!text.trim())

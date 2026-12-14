@@ -9,7 +9,7 @@ import {
   formatWindowRollingSummary,
 } from "../../src/application/conversation/window-context-cycle.js";
 import type { ModelEvent, ModelPort, ModelRequest } from "../../src/domain/model.js";
-import { createFixtureWithModel, ScriptedChatModel } from "../fixtures/conversation-fixture.js";
+import { createFixtureWithModel, GatedChatModel, ScriptedChatModel } from "../fixtures/conversation-fixture.js";
 
 const stopReply = (text: string): ModelEvent[] => [
   { type: "text_delta", text },
@@ -211,6 +211,42 @@ test("DL-224 B：热聊记忆整理后延迟 10 分钟反思，新来信或打�
         .filter((w) => w.wakeId.startsWith("reflection:memory:")).length === 2,
     );
   } finally {
+    await f.close();
+  }
+});
+
+test("DL-225 晚间回顾区分同窗现场和短信，标明被打断的回复", { timeout: 15_000 }, async () => {
+  let clockMs = Date.parse("2026-11-06T12:30:00.000Z");
+  const model = new GatedChatModel();
+  const f = createFixtureWithModel(model, {
+    now: () => new Date(clockMs),
+    timeZone: "Asia/Shanghai",
+    autonomyReflection: { eveningJitterMaxMs: 0 },
+  });
+  try {
+    const send = (channel: "scene" | "phone") => f.app.conversation.submitMessage(f.roleId, f.windowId, {
+      content: "明天在哪见？", channel, submissionId: randomUUID(), sourcePlatform: "nowadays",
+    });
+    send("scene");
+    await model.started.promise;
+    send("phone");
+    model.release.resolve();
+    await f.app.conversation.waitForIdle(f.roleId);
+    assert.ok(model.requests[0]!.tools.some(tool => tool.name === "state_update"));
+
+    clockMs = Date.parse("2026-11-06T13:05:00.000Z");
+    f.app.conversation.refreshWakeTimer(f.roleId);
+    await until(() => model.requests.some(req => req.turnContext?.includes("今日直聊近期原话")), "等待晚间回顾");
+    await f.app.conversation.waitForIdle(f.roleId);
+    const review = model.requests.find(req => req.turnContext?.includes("今日直聊近期原话"))!;
+    assert.ok(review.tools.some(tool => tool.name === "state_update"));
+    const chat = review.turnContext!.split("【今日直聊近期原话】\n")[1]!.split("\n【回顾指引】")[0]!;
+    assert.match(chat, /\[现场\] 用户：明天在哪见？/u);
+    assert.match(chat, /\[现场\]\[回复中断，未完成\] 阿澄：旧$/mu);
+    assert.match(chat, /\[短信\] 用户：明天在哪见？/u);
+    assert.match(chat, /\[短信\] 阿澄：新回复/u);
+  } finally {
+    model.release.resolve();
     await f.close();
   }
 });

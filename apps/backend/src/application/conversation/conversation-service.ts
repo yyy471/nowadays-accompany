@@ -1683,15 +1683,21 @@ export class ConversationService {
     if (this.context.isResourceUnderMaintenance?.(binding.resourceId) === true) {
       throw new Error("WINDOW_COMPACTION_RESOURCE_MAINTENANCE");
     }
-    const hasPhoneMessages = input.evictedMessages.some(message => message.channel === "phone") || input.previousSummary.includes("短信");
     const transcript = input.evictedMessages
-      .map((msg) => `#${msg.sequence} [${msg.sender === "user" ? "用户" : "角色"}${msg.channel === "phone" ? "·短信" : ""}]: ${formatMessageWithAttachments(msg.content, msg.attachments, null, msg.references)}`)
+      .map((msg) => {
+        const { localDate, localTime } = localDateTimeLabelFromIso(msg.createdAt, this.timeZone);
+        const speaker = msg.sender === "user" ? "用户" : "角色";
+        const channel = msg.channel === "phone" ? "短信" : "现场";
+        const trailer = msg.status === "interrupted" ? "[以上回复中断，未完成]" : null;
+        const body = formatMessageWithAttachments(msg.content, msg.attachments, trailer, msg.references);
+        return `#${msg.sequence} [发送时间 ${localDate} ${localTime}] [${speaker}·${channel}]: ${body}`;
+      })
       .join("\n");
     const promptLines = [
-      "你是窗口历史滚动摘要整理器。请把较早的窗口对话压缩成客观、简洁、可继续衔接的中文摘要。",
-      "要求：整体控制在 800 字以内；保留仍在延续的关键事实、约定、任务进展、已做决定与未完成事项，主动剪除已结束、已被推翻或不再需要续接的临时过程细节；区分用户所说与角色所说；不编造未出现的信息。",
-      "若相处方式有变化，保留是谁在什么情境下做了什么、角色如何回应、哪些边界或顾虑仍然有效。保留能解释后续选择的转折和修复，避免只概括成关系变好或变差。猜测、假设与排练不当作事实，勿推断用户内心。",
-      ...(hasPhoneMessages ? ["区分短信与现场中尚需续接的事实，保留已有摘要里的渠道出处；不要把短信中转述的现场经历当作在短信中发生。"] : []),
+      "你是窗口历史滚动摘要整理器。请将对话压缩成 800 字以内的客观中文摘要，保留仍需接续的关键事实和决定，删去无关枝节。",
+      "按序号理清谁说了什么、做了什么。发送时间只用于核对消息先后，剧情时间以原文为准，勿用设备日期推进剧情。保留现场与短信的来源，区分亲历和转述。",
+      "保留角色自己的打算、已有动机和未决事项。分清提议、约定和实际进展，勿将计划写成已完成。中断的回复只记已说出的部分，勿补写后文。",
+      "保留信号与约定的原意、适用条件和后来的修订。若相处方式有变化，记下具体回应、转折、修复及仍有效的边界和顾虑。猜测、假设与排练不当作事实，勿推断用户内心。",
       ...(input.previousSummary.trim().length > 0
         ? [`已有历史摘要（覆盖至 #${input.previousCoveredUntilSequence}）：\n${input.previousSummary.trim()}`]
         : []),

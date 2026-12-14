@@ -555,7 +555,7 @@ export class MemoryService {
           organizedByWindow.set(item.windowId, item.maxMessageSeq);
         }
       }
-      if (result.maintenance) {
+      if (result.maintenance || result.batchId === null) {
         break;
       }
     }
@@ -698,16 +698,14 @@ export class MemoryService {
         const visible = Array.from(item.content).slice(item.segment.fromChar, item.segment.toChar).join("");
         const index = visible.indexOf(claim.text);
         if (message.sender !== expected || index < 0) return false;
-        if (claim.kind === "user_quote") {
-          // 取原消息中的前后语句，保留被短引文截掉的主体、时间和否定限定。
-          const prefix = Array.from(item.content).slice(0, item.segment.fromChar).join("").length;
-          const from = prefix + index;
-          const end = from + claim.text.length;
-          const before = item.content.slice(Math.max(0, from - 240), from).match(/[^。！？!?\n]*$/u)?.[0] ?? "";
-          const after = /[。！？!?\n]$/u.test(claim.text) ? "" :
-            item.content.slice(end, end + 240).match(/^[^。！？!?\n]*[。！？!?]?/u)?.[0] ?? "";
-          quoteContext = before + claim.text + after;
-        }
+        // 双方的短引文都可能把“还没”“除非”等条件截掉。只补回原消息中同一句的上下文。
+        const prefix = Array.from(item.content).slice(0, item.segment.fromChar).join("").length;
+        const from = prefix + index;
+        const end = from + claim.text.length;
+        const before = item.content.slice(Math.max(0, from - 240), from).match(/[^。！？!?\n]*$/u)?.[0] ?? "";
+        const after = /[。！？!?\n]$/u.test(claim.text) ? "" :
+          item.content.slice(end, end + 240).match(/^[^。！？!?\n]*[。！？!?]?/u)?.[0] ?? "";
+        quoteContext = before + claim.text + after;
         return true;
       });
       if (!segment || !evidenceIds.includes(claim.evidenceId)) {
@@ -907,7 +905,7 @@ export class MemoryService {
             roleId,
             batchId: batch.batch.batchId,
             evidenceId,
-            afterSequence: batch.batch.inputToSequence,
+            afterSequence: batch.latestEvidenceSequence,
             now: this.now().toISOString(),
           });
         }

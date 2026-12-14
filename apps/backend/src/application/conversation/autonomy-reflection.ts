@@ -6,6 +6,7 @@ import { diaryTitle } from "../../storage/memory/memory-store-types.js";
 import type { AppStore } from "../../storage/core/app-store.js";
 import type { RoleAccess } from "../role/role-access.js";
 import type { RoleActivityGate } from "../../domain/role-activity.js";
+import { MESSAGE_CHANNEL_LABELS } from "../../domain/model.js";
 import type { ModelBindingResolver } from "../resources/model-binding-resolver.js";
 import type { InputStateRegistry } from "./input-state.js";
 
@@ -737,7 +738,7 @@ export function buildReflectionContextBlock(
   // 3) 今日近期直聊对话记录（跨普通窗口，最多 50 条、总长不超过 10,000 字符）
   const rawMessages = db
     .prepare(
-      `SELECT m.sender, m.content, m.created_at, w.window_id, w.kind AS window_kind
+      `SELECT m.sender, m.channel, m.status, m.content, m.created_at, w.window_id, w.kind AS window_kind
          FROM messages m
          JOIN windows w ON w.window_id = m.window_id
         WHERE w.role_id = ?
@@ -750,6 +751,8 @@ export function buildReflectionContextBlock(
     )
     .all(input.roleId) as Array<{
       sender: string;
+      channel: keyof typeof MESSAGE_CHANNEL_LABELS;
+      status: string;
       content: string;
       created_at: string;
       window_id: string;
@@ -772,7 +775,9 @@ export function buildReflectionContextBlock(
     const speaker = msg.sender === "user" ? "用户" : input.roleName;
     const windowTag = msg.window_kind === "main" ? "主窗" : msg.window_id;
     let body = msg.content.trim();
-    const prefix = `- [${hhmm} ${windowTag}] ${speaker}：`;
+    // 状态与渠道写在摘录前，避免超长回复裁剪后把半句话当成完整表态。
+    const interrupted = msg.status === "interrupted" ? "[回复中断，未完成]" : "";
+    const prefix = `- [${hhmm} ${windowTag}] ${MESSAGE_CHANNEL_LABELS[msg.channel]}${interrupted} ${speaker}：`;
     const budgetLeft = REFLECTION_CHAT_MAX_CHARS - totalChars - prefix.length;
     if (budgetLeft <= 0) {
       break;

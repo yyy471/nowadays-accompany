@@ -324,7 +324,12 @@ export class MemoryBatchStore {
         WHERE role_id = ? AND kind = 'manual' AND consumed_at IS NULL AND batch_id IS NULL`)
         .run(batchId, input.roleId);
       const batch = this.getBatch(input.roleId, batchId);
-      return { batch, evidence, maintenance: false };
+      // 同一事务内取值。其他窗口或仍在保护期的末轮也属于已存在的记录；
+      // 等模型返回期间新登记的证据才应使本次 defer 再次可处理。
+      const latest = this.db.prepare(
+        "SELECT MAX(role_sequence) AS seq FROM evidence_records WHERE role_id = ?",
+      ).get(input.roleId) as { seq: number };
+      return { batch, evidence, latestEvidenceSequence: latest.seq, maintenance: false };
     })();
   }
 
@@ -375,6 +380,7 @@ export class MemoryBatchStore {
     }
     return {
       batch: this.getBatch(input.roleId, maintenanceId),
+      latestEvidenceSequence: 0,
       evidence: [],
       maintenance: true,
     };

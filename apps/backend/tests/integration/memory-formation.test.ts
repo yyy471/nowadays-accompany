@@ -862,6 +862,31 @@ test("saved tool results form events from their original evidence", async () => 
   }
 });
 
+test("延后整理不会把另一个窗口已经存在的消息当成新进展，真正的新证据能重新唤起", async () => {
+  const fixture = createRole();
+  try {
+    const other = fixture.store.getOrCreateWindow({roleId:fixture.roleId,kind:"custom",source:"nowadays"});
+    const first = addMessage(fixture,"还要等回复","2026-11-01T10:00:00.000Z");
+    registerMessages(fixture,[first]);
+    registerMessages(fixture,[addMessage(fixture,"另一窗口的记录","2026-11-01T10:01:00.000Z",other.windowId)]);
+    const defer = (input: MemoryFormationInput) => ({
+      operations:[{op:"defer",evidenceIds:[input.evidence[0]!.evidenceId],reason:"等待进展"}],
+    });
+    const {service,model,memory} = createService(fixture,[defer, createEventFromInput, createEventFromInput]);
+    const firstEvidence = memory.listEvidence(fixture.roleId).find(item=>item.sourceId===first)!;
+    assert.equal((await service.runBatch(fixture.roleId)).status,"completed");
+    assert.equal((await service.runBatch(fixture.roleId)).status,"completed");
+    assert.equal(model.requests[1]!.evidence[0]!.windowId,other.windowId);
+    assert.equal((await service.runBatch(fixture.roleId)).status,"none");
+    registerMessages(fixture,[addMessage(fixture,"已经有回复了","2026-11-02T10:01:00.000Z")]);
+    assert.equal((await service.runBatch(fixture.roleId)).status,"completed");
+    assert.equal(model.requests[2]!.evidence[0]!.evidenceId,firstEvidence.evidenceId);
+  } finally {
+    fixture.store.close();
+    fs.rmSync(fixture.root,{recursive:true,force:true});
+  }
+});
+
 test("deferred evidence waits for newer records and then joins the next batch", async () => {
   const fixture = createRole();
   try {
@@ -1337,6 +1362,32 @@ test("old growth episodes return by topic and later evidence revises a scoped pr
     assert.match(current, /先核对版权页/);
     assert.doesNotMatch(current, /比较封面/);
     assert.ok(memory.listEventClaims(fixture.roleId, eventId).some(claim => claim.text === "比较封面"));
+  } finally {
+    fixture.store.close();
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("角色已讲原话的短引保留否定和先决条件，不能把有条件的打算检索成承诺", async () => {
+  const fixture = createRole();
+  try {
+    const at = "2026-11-03T08:00:00.000Z";
+    const id = addMessage(fixture, "我有个想法。除非先排练，不然我不会同意合唱。下一首稍后再说。", at);
+    fixture.store.db.prepare("UPDATE messages SET sender='assistant', status='completed' WHERE message_id=?").run(id);
+    registerMessages(fixture, [id]);
+    const memory = new MemoryStore(fixture.store.db);
+    const evidenceId = memory.listEvidence(fixture.roleId)[0]!.evidenceId;
+    const { service } = createService(fixture, [{ operations: [{
+      op: "create_event", localKey: "choir", title: "合唱", summary: "讨论演出",
+      occurredAtStart: at, experienceDate: "2026-11-03", evidenceIds: [evidenceId],
+      claims: [{ kind: "shared_detail", text: "同意合唱", evidenceId }],
+    }] }]);
+    assert.equal((await service.runBatch(fixture.roleId)).status, "completed");
+    const event = memory.listEvents(fixture.roleId)[0]!;
+    assert.equal(memory.listEventClaims(fixture.roleId, event.eventId)[0]?.quoteContext, "除非先排练，不然我不会同意合唱。");
+    const doc = memory.getSearchDocument(fixture.roleId, "event", event.eventId)!;
+    assert.match(doc.body, /据角色当时的发言） 除非先排练，不然我不会同意合唱/u);
+    assert.doesNotMatch(doc.body, /下一首|有个想法/u);
   } finally {
     fixture.store.close();
     fs.rmSync(fixture.root, { recursive: true, force: true });

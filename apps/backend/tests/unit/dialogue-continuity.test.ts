@@ -4,7 +4,8 @@ import { createPromptBuilder } from "../fixtures/prompt-builder.js";
 import { selectAgentContext } from "../../src/application/conversation/agent-context.js";
 import { extractDateRange } from "../../src/application/conversation/conversation-prompt-builder.js";
 import {
-  hasRecentBoundary, phoneRelationshipHint, recentExpressionHint, recallContextQuery, startsLaterScene, storyContextQuery, voiceDirection,
+  hasRecentBoundary, interactionHint, keepsReturningToTopic, lastReplyProposed, phoneRelationshipHint, recentExpressionHint,
+  recentRhythmHint, recallContextQuery, startsLaterScene, storyContextQuery, voiceDirection,
 } from "../../src/application/conversation/dialogue-continuity.js";
 import { STAGE_CARD_BUNDLE_SPEC } from "../../src/domain/stage-card.js";
 import { prepareSceneForNextTurn, windowSceneStateSchema } from "../../src/domain/scene-ledger.js";
@@ -46,6 +47,42 @@ test("故事续写为末问和末答留出独立空间，长旧事不会顶掉�
   assert.doesNotMatch(q,/未发布/u);
 });
 
+test("进展追问只有缺少具体对象时才延续旧话题，分批输入保留本轮主体", () => {
+  const recent = [message(1, "博物馆的印章不见了。"), message(2, "我托人去问了。", "assistant")];
+  for (const content of ["之前是谁管的？后来处理到哪一步了？", "那件事有结果了吗？", "当时到底是谁给的？"]) {
+    assert.match(recallContextQuery([message(3,content)],recent,""),/印章/u);
+  }
+  for (const content of ["后来图书馆的事有结果了吗？", "上次车票是谁给的？", "谁来接我？"]) {
+    assert.equal(recallContextQuery([message(3,content)],recent,""),content);
+  }
+  assert.doesNotMatch(recallContextQuery([message(3,"聊聊那只小猫。"),message(4,"后来呢？")],recent,""),/印章/u);
+  assert.match(interactionHint(["那件事有结果了吗？"],true,true),/有依据的最后一步/u);
+  assert.equal(interactionHint(["那件事有结果了吗？"],true,false),"");
+  assert.equal(interactionHint(["我已经完成了。"],true,true),"");
+});
+
+test("识别本人连续的提问和动作结构，不把一句旁白或一次中断当作征求同意", () => {
+  const replies = ["*他转过身。*“等一班车吗？”", "*他把杯子放下。*“你愿意帮我吗？”"];
+  assert.match(recentRhythmHint(replies,false),/先铺动作.*用问题收尾/u);
+  assert.equal(recentRhythmHint([replies[0]!,"“走吧。”"],false),"");
+  assert.match(recentRhythmHint(["干嘛？","怎么了？"],true),/用问题收尾/u);
+  assert.equal(lastReplyProposed([message(1,replies[0]!,"assistant")]),true);
+  assert.equal(lastReplyProposed([message(1,replies[0]!,"assistant","interrupted")]),false);
+  assert.equal(lastReplyProposed([message(1,"*为什么会这样？*“走吧。”","assistant")]),false);
+  assert.equal(lastReplyProposed([message(1,"可以吗？","assistant"),message(2,"我再看看")]),false);
+  assert.equal(lastReplyProposed([message(1,"“你负责核对账本，我去门口等。”","assistant")]),true);
+  assert.match(interactionHint(["刚才有人拿错了我的包。"],true,true),/物主/u);
+  assert.equal(interactionHint(["刚才有人拿错了我的包。"],true,false),"");
+});
+
+test("话题惯性仅依据多轮本人发言，用户主动接续时不施加换题偏好", () => {
+  const replies = ["“火车票，行李箱，都找到了吗？”","火车票放进行李箱吧。"];
+  assert.equal(keepsReturningToTopic(replies,["花园里哪棵开花了？"]),true);
+  assert.equal(keepsReturningToTopic(replies,["行李箱有几个？"]),false);
+  assert.equal(keepsReturningToTopic(replies,["那件事有结果了吗？"]),false);
+  assert.equal(keepsReturningToTopic(["*火车票，行李箱。*“走吧。”",replies[1]!],["今天吃什么？"]),false);
+});
+
 test("重复提醒只比较不同回复的旁白，保护台词与短称呼，短信单独统计", () => {
   assert.ok(hasRecentBoundary([message(1, "明早我自己走，别来接我。")]));
   assert.equal(hasRecentBoundary([message(1, "明天先别来。", "assistant")]), false);
@@ -69,6 +106,7 @@ const scene = windowSceneStateSchema.parse({
   present:[{name:"阿琴",kind:"role",subtext:"暂时不敢提借书",mood:"迟疑"},
     {name:"旁人",kind:"npc",subtext:"旁人隐情"},{name:"用户",kind:"protagonist",subtext:"用户隐情"}],
   relationshipAndTone:{relationshipDynamics:"失约后尚未和好"},
+  goals:[{title:"借谱",status:"active",progress:"等乐团回信"},{title:"换弦",status:"completed",progress:"已换弦"}],
   timeAndScene:{location:"旧车站"},
 });
 
@@ -103,11 +141,12 @@ test("明确跳时才结束持续动作，保留人物、持有物与上次见�
   assert.equal(before.present[0]?.action, "牵着手");
 });
 
-function build(channel: "phone"|"scene", groupChat=false, locked=false, large=false, story=false, previousUserAt="2026-12-12T01:05:00Z", pending="") {
+function build(channel: "phone"|"scene", groupChat=false, locked=false, large=false, story=false, previousUserAt="2026-12-12T01:05:00Z", pending="", goals=false) {
   const preset = createDefaultRoleDialoguePresetConfig();
   preset.builtinGroups.present_and_spatial.enabled = true;
   preset.builtinGroups.relationship_and_tone.enabled = true;
   preset.builtinGroups.time_and_scene.enabled = true;
+  preset.builtinGroups.goals.enabled = goals;
   if (story) preset.interiority="allow_inline";
   const card = {spec:STAGE_CARD_BUNDLE_SPEC,name:"阿琴",defaultStageId:"a",greetings:[],stages:[
     {stageId:"a",order:1,title:"初见",profile:"修琴师",style:"轻快简净",
@@ -126,6 +165,41 @@ function build(channel: "phone"|"scene", groupChat=false, locked=false, large=fa
       ...(story ? {timeAndScene:{...scene.timeAndScene,clockMode:"story",storyTime:"前一日傍晚"}} : {})}},
   });
 }
+
+test("仅有一行设定的角色沿用同一套选择与语体规则，兼顾显式节奏、护栏和群聊", () => {
+  const make = (channel: "phone"|"scene", groupChat=false, enabled=true, rich=false) => {
+    const preset = createDefaultRoleDialoguePresetConfig();
+    preset.guardrailsEnabled = enabled;
+    if (rich) preset.replyPacing = "rich";
+    return createPromptBuilder({now:()=>now}).buildSystemPrompt({
+      roleContext:{builtinKey:null,isBuiltin:false,displayName:"秦城",bioText:"",definitionText:"住在山里的木工。",definitionPayload:{},state:{},stateVersion:1},
+      recallBriefs:[],recallWarning:null,skillBriefs:[],warnings:[],tools:[],pendingMessages:[message(3,"下雨了。")],taskBrief:null,continuation:null,autonomy:null,
+      outfitBrief:null,segmentHalt:null,groupChat,replyChannel:channel,dialoguePreset:resolveEffectiveRolePreset(preset),
+      dialogueMode:groupChat?"story":"chat",recentReplies:["*点头。*“走吗？”","*走近。*“来吗？”"],previousProposal:true,repeatedTopic:true,
+    });
+  };
+  const scene = make("scene");
+  assert.match(scene.requiredFooter!,/转开话题不算答应.*自己在意的事.*眼下的小偏好/u);
+  assert.match(scene.turnRequired!,/反复提过/u);
+  assert.match(scene.turnRequired!,/先铺动作/u);
+  assert.doesNotMatch(JSON.stringify(scene),/nd:scene|角色阶段核心设定/u);
+  assert.match(make("phone").sessionStable!,/只接短信里能知道的事/u);
+  assert.match(make("scene",true).sessionStable!,/交给下一位/u);
+  assert.doesNotMatch(make("scene",true,true,true).sessionStable!,/交给下一位/u);
+  assert.doesNotMatch(JSON.stringify(make("scene",false,false)),/转开话题不算答应|先铺动作|反复提过|眼下的小偏好/u);
+  assert.doesNotMatch(JSON.stringify(build("scene")),/眼下的小偏好|交给下一位/u);
+});
+
+test("核对进展时只提醒当前可见的未决目标，禁用或转短信不带入私有账本",()=>{
+  const check = (channel: "scene"|"phone", pending: string, goals = true) =>
+    build(channel,false,false,false,false,undefined,pending,goals).requiredFooter ?? "";
+  const cue = check("scene","后来有结果了吗？");
+  assert.match(cue,/此刻的事实边界.*等乐团回信/u);
+  assert.doesNotMatch(cue,/已换弦/u);
+  assert.doesNotMatch(check("scene","晚饭吃什么？"),/等乐团回信/u);
+  assert.doesNotMatch(check("scene","后来有结果了吗？",false),/等乐团回信/u);
+  assert.doesNotMatch(check("phone","后来有结果了吗？"),/等乐团回信/u);
+});
 
 test("同日短信提供发送间隔线索，剧情时钟和跨日不会硬贴今天",()=>{
   const before = new Date(now.getTime()-20*60_000).toISOString();

@@ -194,6 +194,11 @@ test("a declared capacity smaller than the fixed overhead fails with MEMORY_CAPA
       const result = await service.runBatch(fixture.roleId);
       errorCode = result.errorCode;
       batchId = result.batchId;
+      // 容量校验在领取前即失败，连续整理也必须退出，不能一遍遍重跑同一轮。
+      const drain = await service.runPending(fixture.roleId);
+      assert.equal(drain.status, "failed");
+      assert.equal(drain.batches.length, 1);
+      assert.equal(drain.batches[0]?.errorCode, "MEMORY_CAPACITY_EXCEEDED");
     });
     assert.equal(errorCode, "MEMORY_CAPACITY_EXCEEDED");
     assert.equal(batchId, null);
