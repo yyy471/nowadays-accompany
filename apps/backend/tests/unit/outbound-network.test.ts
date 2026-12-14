@@ -220,7 +220,7 @@ test("设置服务保存三档策略并立即反映到生效路由", async () =>
   );
   await assert.rejects(
     () => service.update({ mode: "manual", proxyUrl: "ftp://127.0.0.1:21" }),
-    /只支持 http:\/\/、https:\/\/ 与 socks5:\/\//,
+    /只支持 http:\/\/、https:\/\/、socks:\/\/ 与 socks5:\/\//,
   );
   // SOCKS 现在可以直接填写，不再要求用户另开 HTTP 端口。
   const socks = await service.update({ mode: "manual", proxyUrl: "socks5://127.0.0.1:1080" });
@@ -228,6 +228,13 @@ test("设置服务保存三档策略并立即反映到生效路由", async () =>
     kind: "proxy",
     source: "manual",
     proxyUrl: "socks5://127.0.0.1:1080",
+  });
+
+  const alias = await service.update({ mode: "manual", proxyUrl: "socks://127.0.0.1:1080" });
+  assert.deepEqual(alias.effective, {
+    kind: "proxy",
+    source: "manual",
+    proxyUrl: "socks://127.0.0.1:1080",
   });
 
   const off = await service.update({ mode: "off", proxyUrl: null });

@@ -1,3 +1,4 @@
+import { openEventStream } from '../../conversation/event-stream';
 import { api } from '../../api';
 
 export interface EngineeringRound { executorId?: string; purpose?: 'build' | 'revise' | 'review' }
@@ -10,8 +11,16 @@ export function engineeringRoundLabel({ executorId = 'pi', purpose = 'build' }: 
 }
 
 export function subscribeEngineering(base: string, update: (jobs: RunningJob[]) => void) {
-  const stream = new EventSource(base + '/v1/engineering/events');
-  stream.addEventListener('snapshot', event => update(JSON.parse(event.data)));
+  const stream = openEventStream({
+    initialBase: base,
+    path: () => '/v1/engineering/events',
+    events: {
+      snapshot(items) {
+        if (Array.isArray(items) && items.every(item => item && typeof item.jobId === 'string' &&
+          typeof item.title === 'string' && typeof item.startedAt === 'string')) update(items);
+      }
+    }
+  });
   return () => stream.close();
 }
 

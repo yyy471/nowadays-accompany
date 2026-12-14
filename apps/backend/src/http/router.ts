@@ -139,7 +139,11 @@ export class Router {
       try {
         const params: Record<string, string> = {};
         route.keys.forEach((key, index) => {
-          params[key] = decodeURIComponent(match[index + 1] ?? "");
+          try {
+            params[key] = decodeURIComponent(match[index + 1] ?? "");
+          } catch {
+            throw new HttpError(400, "INVALID_PATH_ENCODING", "路径参数编码无效");
+          }
         });
         const result = await route.handler({ request, response, url, params });
         if (result !== undefined) {

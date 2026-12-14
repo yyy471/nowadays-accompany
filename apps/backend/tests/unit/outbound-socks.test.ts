@@ -3,7 +3,7 @@ import http from "node:http";
 import net from "node:net";
 import test from "node:test";
 import { HttpModelAdapter } from "../../src/model/protocols.js";
-import { connectorTargetPort, OutboundNetwork } from "../../src/model/outbound-network.js";
+import { normalizeProxyUrl, socksConnector, connectorTargetPort, OutboundNetwork } from "../../src/model/outbound-network.js";
 
 /** 最小 SOCKS5 服务器：只实现「无认证 + CONNECT」，用于验证隧道与握手。 */
 function startSocks5Server(targetPort: number): Promise<{
@@ -97,6 +97,19 @@ function startModelsServer(): Promise<{ port: number; close: () => Promise<void>
     });
   });
 }
+
+test("socks 别名经 SOCKS5 建隧道后限制 TLS 等待", { timeout: 5000 }, async t => {
+  const target = net.createServer(socket => socket.resume());
+  await new Promise<void>(resolve => target.listen(0, "127.0.0.1", resolve));
+  t.after(() => target.close());
+  const proxy = await startSocks5Server((target.address() as net.AddressInfo).port);
+  t.after(() => proxy.close());
+  const connect = socksConnector(normalizeProxyUrl("socks://127.0.0.1:" + proxy.port), 250);
+  const error = await new Promise<Error | null>(resolve =>
+    connect({ hostname: "model.test", protocol: "https:", port: "" }, (...args) => resolve(args[0])));
+  assert.match(error?.message ?? "", /SOCKS_TLS_HANDSHAKE_TIMEOUT/);
+  assert.equal(proxy.connections.length, 1);
+});
 
 test("SOCKS5 代理：握手、CONNECT 目标与隧道回包都正确", async () => {
   const target = await startModelsServer();

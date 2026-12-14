@@ -1730,7 +1730,7 @@ function viewImageTool(
     name: "view_image",
     source: "memory",
     description:
-      "按引用查看本窗口图片附件(attachment)或服饰立绘/差分(appearance)，下轮注入画面。",
+      "按引用查看本窗口图片附件或服饰立绘/差分，下轮注入画面。",
     inputSchema: {
       type: "object",
       properties: {
@@ -1792,7 +1792,7 @@ function attachmentInspectTool(
   return {
     name: "attachment_inspect",
     source: "memory",
-    description: "查文档附件：search 用 query，read 按页、文本行或表格行读取。",
+    description: "用 query 查附件，按页或行读取。",
     inputSchema: {
       type: "object",
       properties: {
@@ -1805,6 +1805,7 @@ function attachmentInspectTool(
         endLine: { type: "integer" },
         startRow: { type: "integer" },
         endRow: { type: "integer" },
+        offset: { type: "integer" },
       },
       required: ["action"],
       additionalProperties: false,
@@ -1840,6 +1841,7 @@ function attachmentInspectTool(
           const endLine = integerArg(args, "endLine") ?? undefined;
           const startRow = integerArg(args, "startRow") ?? undefined;
           const endRow = integerArg(args, "endRow") ?? undefined;
+          const offset = integerArg(args, "offset") ?? undefined;
           const result = attachments.readWindowAttachment(
             roleId,
             context.windowId,
@@ -1852,6 +1854,7 @@ function attachmentInspectTool(
               ...(startLine === undefined ? {} : { startLine }),
               ...(endLine === undefined ? {} : { endLine }),
               ...(startRow === undefined ? {} : { startRow }),
+              ...(offset === undefined ? {} : { offset }),
               ...(endRow === undefined ? {} : { endRow }),
             },
           );

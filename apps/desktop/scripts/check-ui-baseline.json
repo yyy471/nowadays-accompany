@@ -28,7 +28,7 @@
   ["conversation/ChatPane.tsx","ui/native-control","ChatPane | div.dialogue-speech>form.dialogue-message-edit | textarea | disabled id={`dialogue-edit-${row.messageId}`} maxLength onChange onCompositionEnd onCompositionStart onKeyDown rows value={editor.value}",1],
   ["conversation/ComposerAttachments.tsx","ui/native-button","ComposerAttachments",1],
   ["conversation/HistoryPanel.tsx","ui/native-button","HistoryPanel",6],
-  ["conversation/MessageAttachments.tsx","ui/native-button","AttachmentViewerModal",6],
+  ["conversation/MessageAttachments.tsx","ui/native-button","AttachmentViewerModal",4],
   ["conversation/MessageAttachments.tsx","ui/native-button","MessageAttachments",3],
   ["pages/Relations.tsx","ui/custom-menu","Relations",1],
   ["pages/Relations.tsx","ui/native-button","Relations",5],

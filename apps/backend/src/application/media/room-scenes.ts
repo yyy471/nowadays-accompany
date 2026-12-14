@@ -1,7 +1,7 @@
 import type Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import { inspectImage } from "./image-inspect.js";
-import { AppError } from "../../domain/errors.js";
+import { AppError, SceneImageGenerationTimeoutError } from "../../domain/errors.js";
 import type { SceneImageConfigSnapshot, SceneImageGeneratorPort, SceneImageLayerMode } from "../../domain/scene-image.js";
 import { availableSceneImageLayers } from "../../scene/comfyui-generator.js";
 import { sceneReference, readSceneReference } from "../../storage/media/scene-reference.js";
@@ -32,18 +32,25 @@ export class RoomSceneGenerator {
     if (!roleId || !config?.settings || !this.options(turn).layers.some(v => v === layer))
       throw new AppError(409, "ROOM_SCENE_LAYER_UNAVAILABLE", "此房间当前无法生成所选图层");
     const release = this.deps.maintenance.claim("image", config.settings.serviceId, roleId);
+    const timeoutMs = config.service?.timeoutMs ?? 180_000;
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const generationSignal = AbortSignal.any([signal, timeout]);
     try {
       const outfitId = turn.seatSnapshot?.outfitId ?? null;
       const references = layer === "full_scene" && outfitId && config.settings.modelType === "img2img"
         ? this.deps.access.withStore(roleId, s => [readSceneReference(s, roleId, outfitId)]) : [];
-      const generated = await this.deps.generator.generate({ roleId, layerMode: layer, config, references, signal,
+      const generated = await this.deps.generator.generate({ roleId, layerMode: layer, config, references, signal: generationSignal,
         outfit: { outfitId, name: null, description: null }, prompt: (layer === "background" ? "绘制无人环境：" : "绘制当前现场：") + turn.content });
+      generationSignal.throwIfAborted();
       if (generated.data.length > 32 * 1024 * 1024)
         throw new AppError(422, 'ROOM_IMAGE_SIZE_INVALID', '图片过大');
       const inspected = await inspectImage(generated.data, 'room-scene');
       return { ...generated, mediaType: inspected.mediaType };
     }
-    finally {
+    catch (error) {
+      if (timeout.aborted && !signal.aborted) throw new SceneImageGenerationTimeoutError(timeoutMs);
+      throw error;
+    } finally {
       release();
     }
   }

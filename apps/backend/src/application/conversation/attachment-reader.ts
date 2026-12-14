@@ -36,6 +36,7 @@ export interface DocumentSliceResult {
   label: string;
   content: string;
   truncated: boolean;
+  nextOffset?: number;
   totalPages?: number;
   page?: number;
   pageStatus?: "text" | "scanned_or_empty";
@@ -160,6 +161,13 @@ export function extractPdfPages(data: Buffer): PdfExtractedPage[] {
   }
   const source = data.toString("latin1");
   const objects = parsePdfObjects(data, source);
+  // 字体映射和正文会访问同一对象。每份文档只解压、计费一次。
+  let remaining = 32 * 1024 * 1024;
+  for (const obj of objects.values()) {
+    if (!obj.rawStream) continue;
+    obj.rawStream = decompressPdfStream(obj.dict, obj.rawStream, remaining);
+    if (obj.rawStream && /\/FlateDecode\b/u.test(obj.dict)) remaining -= obj.rawStream.length;
+  }
   const toUnicodeMaps = parseAllToUnicodeMaps(objects);
   const orderedPageIds = resolveOrderedPageIds(objects);
 
@@ -186,9 +194,7 @@ export function extractPdfPages(data: Buffer): PdfExtractedPage[] {
     for (const cid of contentIds) {
       const streamObj = objects.get(cid);
       if (!streamObj || streamObj.rawStream === null) continue;
-      const decoded = decompressPdfStream(streamObj.dict, streamObj.rawStream);
-      if (decoded === null) continue;
-      const decodedText = decoded.toString("latin1");
+      const decodedText = streamObj.rawStream.toString("latin1");
       if (/\/(?:Image|Im\d+)\b/u.test(decodedText) || /\bDo\b/u.test(decodedText)) {
         hasInlineOrStreamImage = true;
       }
@@ -256,17 +262,24 @@ function parsePdfObjects(data: Buffer, source: string): Map<number, ParsedPdfObj
   return objects;
 }
 
-function decompressPdfStream(dict: string, raw: Buffer): Buffer | null {
+function decompressPdfStream(dict: string, raw: Buffer, remaining: number): Buffer | null {
   if (/\/FlateDecode\b/u.test(dict)) {
-    try {
-      return zlib.inflateSync(raw);
-    } catch {
+    const perStream = 8 * 1024 * 1024;
+    const maxOutputLength = Math.max(1, Math.min(remaining, perStream));
+    const overflow = () => new AppError(413, "PDF_DECOMPRESSION_LIMIT",
+      remaining < perStream ? "PDF 累计解压体积超过 32 MiB" : "PDF 单流解压体积超过 8 MiB");
+    for (const inflate of [zlib.inflateSync, zlib.inflateRawSync]) {
       try {
-        return zlib.inflateRawSync(raw);
-      } catch {
-        return null;
+        const decoded = inflate(raw, { maxOutputLength });
+        if (decoded.length > remaining) throw overflow();
+        return decoded;
+      } catch (error) {
+        // 超限必须立刻中止，不能再尝试裸 deflate 或误报为扫描页。
+        if (error instanceof AppError) throw error;
+        if ((error as NodeJS.ErrnoException).code === "ERR_BUFFER_TOO_LARGE") throw overflow();
       }
     }
+    return null;
   }
   if (/\/Filter\b/u.test(dict)) {
     return null;
@@ -340,9 +353,7 @@ function parseAllToUnicodeMaps(objects: Map<number, ParsedPdfObject>): Map<strin
   const combined = new Map<string, string>();
   for (const [, obj] of objects) {
     if (obj.rawStream === null) continue;
-    const decoded = decompressPdfStream(obj.dict, obj.rawStream);
-    if (!decoded) continue;
-    const text = decoded.toString("latin1");
+    const text = obj.rawStream.toString("latin1");
     if (!text.includes("begincmap") && !text.includes("beginbfchar") && !text.includes("beginbfrange")) {
       continue;
     }
@@ -498,6 +509,7 @@ function extractTextFromContentStream(stream: string, toUnicode: Map<string, str
 }
 
 export interface DocumentReadQuery {
+  offset?: number;
   page?: number;
   startLine?: number;
   endLine?: number;
@@ -599,6 +611,40 @@ export function searchAttachmentDocument(
   };
 }
 
+function rowChunk(text: string, from: number, available: number, label: string) {
+  if (!Number.isSafeInteger(from) || from < 0 || from > text.length ||
+      (from > 0 && /[\uDC00-\uDFFF]/u.test(text[from] ?? ""))) {
+    throw new AppError(400, "INVALID_QUERY", "行内偏移超出范围");
+  }
+  if (text.length - from <= available) return { content: text.slice(from) };
+  let nextOffset = from + available;
+  if (/[\uD800-\uDBFF]/u.test(text[nextOffset - 1]!)) nextOffset--;
+  return { content: text.slice(from, nextOffset), nextOffset,
+    note: `${label}过长，已截断。下一段从本行 offset=${nextOffset} 继续。` };
+}
+
+// 仅第一行自身放不下时才分段，续读偏移不含重复显示的行号及表头。
+function renderRows(start: number, limit: number, offset: number, row: (n: number) => string, header = ""):
+  Pick<DocumentSliceResult, "content" | "nextOffset" | "note"> & { end: number } {
+  // 超长表头只在首行展示一次，和首行共用续读游标，避免每一页重复占满预算。
+  const inlineHeader = header.length > MAX_RETURNED_CHARS / 2;
+  let content = inlineHeader ? "" : header;
+  let end = start;
+  for (let n = start; n <= limit; n++) {
+    const withHeader = inlineHeader && n === 1;
+    const text = withHeader ? header + "\n1: " + row(n) : row(n);
+    const from = n === start ? offset : 0;
+    const prefix = (content ? "\n" : "") + (withHeader ? "" : n + ": ");
+    const available = MAX_RETURNED_CHARS - content.length - prefix.length;
+    if (n > start && text.length > available) break;
+    const chunk = rowChunk(text, from, available, `第 ${n} 行`);
+    content += prefix + chunk.content;
+    if (chunk.nextOffset !== undefined) return { end, ...chunk, content };
+    end = n;
+  }
+  return { end, content };
+}
+
 export function readAttachmentSlice(
   data: Buffer,
   record: Pick<MessageAttachmentRecord, "attachmentId" | "fileName" | "mediaType" | "kind">,
@@ -641,15 +687,17 @@ export function readAttachmentSlice(
     const { headers, rows } = parseCsvTable(decodeUtf8Text(data, record.fileName));
     if (rows.length === 0) {
       const label = headers.length > 0 ? "表头" : "空表格";
+      const text = headers.join(" | ");
+      const slice = rowChunk(text, query.offset ?? 0, MAX_RETURNED_CHARS, "表头");
       return {
         attachmentId: record.attachmentId,
         fileName: record.fileName,
         format: "csv",
         locator: { type: "csv_rows", startRow: 1, endRow: 1, label },
         label,
-        content: headers.join(" | "),
-        truncated: false,
-        headers,
+        ...slice,
+        truncated: slice.nextOffset !== undefined,
+        ...(text.length <= MAX_RETURNED_CHARS ? { headers } : {}),
         totalRows: 0,
         startRow: 1,
         endRow: 1,
@@ -657,14 +705,10 @@ export function readAttachmentSlice(
     }
     const startRow = Math.max(1, Math.min(rows.length, query.startRow ?? query.startLine ?? 1));
     const requestedEnd = query.endRow ?? query.endLine ?? startRow + DEFAULT_CSV_ROWS - 1;
-    const endRow = Math.min(rows.length, startRow + MAX_CSV_ROWS - 1, Math.max(startRow, requestedEnd));
-    const rendered = [
-      `表头: ${headers.join(" | ")}`,
-      ...rows
-        .slice(startRow - 1, endRow)
-        .map((cells, idx) => `${startRow + idx}: ${cells.join(" | ")}`),
-    ].join("\n");
-    const { content, truncated } = clipReturnedText(rendered);
+    const limit = Math.min(rows.length, startRow + MAX_CSV_ROWS - 1, Math.max(startRow, requestedEnd));
+    const header = "表头: " + headers.join(" | ");
+    const { end: endRow, ...slice } = renderRows(startRow, limit, query.offset ?? 0,
+      n => rows[n - 1]!.join(" | "), header);
     const label = startRow === endRow ? `第 ${startRow} 行` : `第 ${startRow}-${endRow} 行`;
     return {
       attachmentId: record.attachmentId,
@@ -672,9 +716,9 @@ export function readAttachmentSlice(
       format: "csv",
       locator: { type: "csv_rows", startRow, endRow, label },
       label,
-      content,
-      truncated: truncated || endRow < rows.length,
-      headers,
+      ...slice,
+      truncated: slice.nextOffset !== undefined || endRow < rows.length,
+      ...(header.length <= MAX_RETURNED_CHARS ? { headers } : {}),
       totalRows: rows.length,
       startRow,
       endRow,
@@ -685,12 +729,8 @@ export function readAttachmentSlice(
   const totalLines = lines.length;
   const startLine = Math.max(1, Math.min(totalLines, query.startLine ?? 1));
   const requestedEnd = query.endLine ?? startLine + DEFAULT_TEXT_LINES - 1;
-  const endLine = Math.min(totalLines, startLine + MAX_TEXT_LINES - 1, Math.max(startLine, requestedEnd));
-  const rendered = lines
-    .slice(startLine - 1, endLine)
-    .map((line, idx) => `${startLine + idx}: ${line}`)
-    .join("\n");
-  const { content, truncated } = clipReturnedText(rendered);
+  const limit = Math.min(totalLines, startLine + MAX_TEXT_LINES - 1, Math.max(startLine, requestedEnd));
+  const { end: endLine, ...slice } = renderRows(startLine, limit, query.offset ?? 0, n => lines[n - 1]!);
   const label = startLine === endLine ? `第 ${startLine} 行` : `第 ${startLine}-${endLine} 行`;
   return {
     attachmentId: record.attachmentId,
@@ -698,8 +738,8 @@ export function readAttachmentSlice(
     format: "text",
     locator: { type: "lines", startLine, endLine, label },
     label,
-    content,
-    truncated: truncated || endLine < totalLines,
+    ...slice,
+    truncated: slice.nextOffset !== undefined || endLine < totalLines,
     totalLines,
     startLine,
     endLine,

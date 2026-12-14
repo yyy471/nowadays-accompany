@@ -25,6 +25,7 @@ export interface DocumentContentSlice {
   label: string;
   content: string;
   truncated: boolean;
+  nextOffset?: number;
   totalPages?: number;
   page?: number;
   pageStatus?: 'text' | 'scanned_or_empty';
@@ -68,6 +69,7 @@ export function attachmentContentUrl(
   roleId: string,
   attachmentId: string,
   locator?: MessageReferenceLocator | null,
+  offset?: number,
 ): string {
   const base = `${attachmentUrl(roleId, attachmentId)}/content`;
   if (!locator) return base;
@@ -81,8 +83,30 @@ export function attachmentContentUrl(
     params.set('startRow', String(locator.startRow));
     params.set('endRow', String(locator.endRow));
   }
+  if (offset) params.set('offset', String(offset));
   const qs = params.toString();
   return qs ? `${base}?${qs}` : base;
+}
+
+export interface DocumentPosition { locator: MessageReferenceLocator; offset?: number }
+
+export function rowNavigation(slice: DocumentContentSlice) {
+  const csv = slice.format === 'csv';
+  const start = csv ? slice.startRow : slice.startLine;
+  const end = csv ? slice.endRow : slice.endLine;
+  const total = csv ? slice.totalRows : slice.totalLines;
+  if (!start || !end || total === undefined) return null;
+  const range = (from: number, to: number): MessageReferenceLocator => csv
+    ? { type: 'csv_rows', startRow: from, endRow: to }
+    : { type: 'lines', startLine: from, endLine: to };
+  const span = csv ? 40 : 80;
+  const nextStart = slice.nextOffset ? end : end + 1;
+  return {
+    previous: start > 1 ? { locator: range(Math.max(1, start - span), start - 1) } : null,
+    next: nextStart <= total || slice.nextOffset
+      ? { locator: range(nextStart, Math.min(total || 1, nextStart + span - 1)), offset: slice.nextOffset }
+      : null
+  };
 }
 
 export function formatReferenceLabel(

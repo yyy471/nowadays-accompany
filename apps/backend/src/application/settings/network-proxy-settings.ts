@@ -131,7 +131,7 @@ function normalizeOptional(value: string | null): string | null {
     const code = error instanceof Error ? error.message : "";
     if (code === "PROXY_URL_UNSUPPORTED_SCHEME") {
       throw invalidSettings(
-        "代理地址只支持 http://、https:// 与 socks5://（或 socks4://）",
+        "代理地址只支持 http://、https://、socks:// 与 socks5://（或 socks4://）",
       );
     }
     throw invalidSettings("代理地址无效，请填写形如 http://127.0.0.1:10808 的地址");

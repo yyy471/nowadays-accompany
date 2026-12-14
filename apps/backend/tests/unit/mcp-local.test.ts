@@ -76,6 +76,21 @@ test("workspace and command modes expose their own tools", async (t) => {
     assert.equal(cmd.ok, true);
     assert.match(cmd.stdout as string, /command-ok/);
   }
+  const victim = root + "-outside.txt";
+  t.after(() => fs.rmSync(victim, { force: true }));
+  fs.writeFileSync(victim, "outside-content");
+  fs.linkSync(victim, path.join(root, "linked.txt"));
+  for (const params of [{}, { content: "replace" }, { content: "append", append: true }]) {
+    const result = await client.callTool("content" in params ? "workspace_write" : "workspace_read",
+      { path: "linked.txt", ...params });
+    assert.equal(result.isError, true);
+  }
+  assert.equal(fs.readFileSync(victim, "utf8"), "outside-content");
+  assert.deepEqual((await callJson(client, "workspace_search", { query: "outside-content" })).matches, []);
+  const original = fs.statSync(path.join(root, "notes/a.md"), { bigint: true });
+  await callJson(client, "workspace_write", { path: "notes/a.md", content: "新版" });
+  assert.notEqual(fs.statSync(path.join(root, "notes/a.md"), { bigint: true }).ino, original.ino);
+  assert.deepEqual(fs.readdirSync(path.join(root, "notes")), ["a.md"]);
   const escaped = await client.callTool("workspace_read", {
     path: "../outside.txt",
   });
@@ -238,6 +253,10 @@ test("workspace_read uses a bounded descriptor read for oversized files", async 
     assert.equal(read.bytes, 8_000_000);
     assert.equal(read.truncated, true);
     assert.equal(read.content, "a".repeat(1_000_000));
+    fs.writeFileSync(file, "中".repeat(333_334));
+    const chinese = await callJson(client, "workspace_read", { path: "large.txt" });
+    assert.equal(chinese.content, "中".repeat(333_333));
+    assert.equal(chinese.truncated, true);
     assert.equal(fs.existsSync(marker), false, "不得整文件读取，读取长度也不得超过 MAX_TEXT_BYTES + 1");
   } finally {
     await client.close();

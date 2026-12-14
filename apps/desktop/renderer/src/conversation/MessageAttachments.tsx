@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
-import { Icon, Modal } from '../ui';
+import { Button, Icon, Modal } from '../ui';
 import { PublicationLink } from '../components/config/OfficialSkillGuide';
 import type { MessageAttachmentView, MessageReferenceInput, MessageReferenceLocator } from './api-types';
 import {
@@ -9,6 +9,8 @@ import {
   attachmentSizeLabel,
   attachmentUrl,
   isReadableDocumentAttachment,
+  rowNavigation,
+  type DocumentPosition,
   type DocumentContentSlice,
 } from './attachments';
 
@@ -45,6 +47,17 @@ export function AttachmentViewerModal({
   const [docSlice, setDocSlice] = useState<DocumentContentSlice | null>(null);
   const [docLoading, setDocLoading] = useState(false);
   const [docError, setDocError] = useState('');
+  const history = useRef<DocumentPosition[]>([]);
+  const [offset, setOffset] = useState<number>();
+  const navigation = docSlice && rowNavigation(docSlice);
+  useEffect(() => {
+    history.current = [];
+    setOffset(undefined);
+  }, [roleId, target?.attachmentId]);
+  function go(position: DocumentPosition) {
+    setOffset(position.offset);
+    onChangeLocator?.(position.locator);
+  }
 
   useEffect(() => {
     if (!target || target.mode !== 'document') {
@@ -56,7 +69,7 @@ export function AttachmentViewerModal({
     let cancelled = false;
     setDocLoading(true);
     setDocError('');
-    void api<DocumentContentSlice>(attachmentContentUrl(roleId, target.attachmentId, target.locator))
+    void api<DocumentContentSlice>(attachmentContentUrl(roleId, target.attachmentId, target.locator, offset))
       .then(slice => {
         if (!cancelled) {
           setDocSlice(slice);
@@ -73,7 +86,7 @@ export function AttachmentViewerModal({
     return () => {
       cancelled = true;
     };
-  }, [roleId, target]);
+  }, [roleId, target, offset]);
 
   return <Modal
     open={target !== null}
@@ -139,31 +152,18 @@ export function AttachmentViewerModal({
               下一页
             </button>
           </> : null}
-          {docSlice?.format === 'text' && docSlice.totalLines && docSlice.startLine && docSlice.endLine ? <>
-            <button
-              type="button"
-              className="dialogue-scene-chip"
-              disabled={docSlice.startLine <= 1}
+          {navigation && docSlice ? <>
+            <Button size="sm" variant="ghost" disabled={docLoading || (!history.current.length && !navigation.previous)}
               onClick={() => {
-                const span = Math.max(40, docSlice.endLine! - docSlice.startLine! + 1);
-                const start = Math.max(1, docSlice.startLine! - span);
-                onChangeLocator?.({ type: 'lines', startLine: start, endLine: start + span - 1 });
-              }}
-            >
-              上一段
-            </button>
-            <button
-              type="button"
-              className="dialogue-scene-chip"
-              disabled={docSlice.endLine >= docSlice.totalLines}
+                const previous = history.current.pop() ?? navigation.previous;
+                if (previous) go(previous);
+              }}>上一段</Button>
+            <Button size="sm" variant="ghost" disabled={docLoading || !navigation.next}
               onClick={() => {
-                const span = Math.max(40, docSlice.endLine! - docSlice.startLine! + 1);
-                const start = docSlice.endLine! + 1;
-                onChangeLocator?.({ type: 'lines', startLine: start, endLine: Math.min(docSlice.totalLines!, start + span - 1) });
-              }}
-            >
-              下一段
-            </button>
+                if (!navigation.next) return;
+                history.current.push({ locator: docSlice.locator, offset });
+                go(navigation.next);
+              }}>下一段</Button>
           </> : null}
           <a
             className="dialogue-scene-chip"

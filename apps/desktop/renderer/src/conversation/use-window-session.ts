@@ -65,7 +65,7 @@ export function useWindowSession({
   const generationCounter = useRef(0);
   const draftConfirmationSequence = useRef(0);
   const rowIds = useRef<ReturnType<typeof createRowIdRegistry> | null>(null);
-  const source = useRef<EventSource | null>(null);
+  const source = useRef<Pick<EventSource, 'close'> | null>(null);
   const typing = useRef<ReturnType<typeof createTypingState> | null>(null);
   const historyRequest = useRef<AbortController | null>(null);
   const submissions = useRef(new Map<string, SubmissionRecord>());
@@ -246,13 +246,14 @@ export function useWindowSession({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roleId, windowId, reloadToken]);
 
-  const send = useCallback((text: string, failed?: FailedReplyView, replyToMessageId?: string | null, attachmentIds: readonly string[] = [], references: readonly MessageReferenceInput[] = [], channel: 'scene' | 'phone' = 'scene'): boolean => {
+  const send = useCallback((text: string, failed?: FailedReplyView, replyToMessageId?: string | null, attachmentIds: readonly string[] = [], references: readonly MessageReferenceInput[] = [], channel: 'scene' | 'phone' = 'scene', retry?: SubmissionRecord, onReceipt?: (accepted: boolean) => void): boolean => {
     const targetRole = roleRef.current;
     const targetWindow = state.current.windowId;
     const content = text.trim();
     const attachments = [...attachmentIds];
-    const refs = [...references];
+    const refs = structuredClone([...references]);
     const previousReply = state.current.pending;
+    const waiting = retry ? state.current.wait : null;
     if (!targetRole || !targetWindow || (!content && !failed && attachments.length === 0)
       || previousReply?.awaitingSubmission || (previousReply && failed)) return false;
     if (previousReply?.terminal) mergeTerminalReply(ctx);
@@ -265,7 +266,7 @@ export function useWindowSession({
     state.current.phoneError = null;
     emit({ reason: failed ? 'retryReply' : 'send', channel: pending.channel });
     const submissionKey = JSON.stringify([targetRole, targetWindow]);
-    const previous = failed ? undefined : submissions.current.get(submissionKey);
+    const previous = failed ? undefined : retry ?? submissions.current.get(submissionKey);
     // DL-208 / DL-232：原提问编号、附件顺序与引用列表共同参与幂等身份。
     const replyTarget = replyToMessageId ?? null;
     const sameIntent = previous !== undefined && (previous.channel ?? 'scene') === channel && previous.content === content
@@ -274,7 +275,7 @@ export function useWindowSession({
       && JSON.stringify(previous.references ?? []) === JSON.stringify(refs);
     const submissionId = sameIntent && previous !== undefined ? previous.submissionId : makeUuid();
     const startCursor = sameIntent && previous !== undefined ? previous.startCursor : state.current.cursor;
-    if (!failed) submissions.current.set(submissionKey, {
+    const submission: SubmissionRecord = {
       content,
       channel,
       submissionId,
@@ -282,7 +283,8 @@ export function useWindowSession({
       replyToMessageId: replyTarget,
       ...(attachments.length ? { attachmentIds: attachments } : {}),
       ...(refs.length ? { references: refs } : {})
-    });
+    };
+    if (!failed) submissions.current.set(submissionKey, submission);
     const generation = state.current.generation;
     const messagesUrl = `/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(targetWindow)}/messages`;
     void api<SubmitMessageView>(failed ? `${messagesUrl}/${encodeURIComponent(failed.messageId)}/retry` : messagesUrl, {
@@ -291,6 +293,7 @@ export function useWindowSession({
         ? { executionId: failed.executionId }
         : submitMessageBody({ content, submissionId, sourcePlatform: 'nowadays', replyToMessageId: replyTarget, attachmentIds: attachments, references: refs, channel })
     }).then(result => {
+      onReceipt?.(true);
       if (state.current.windowId !== targetWindow || state.current.generation !== generation || roleRef.current !== targetRole) return;
       const waitReason = result.waitReason ?? null;
       const releaseWaiting = result.decisionScheduled === false && (
@@ -321,10 +324,10 @@ export function useWindowSession({
             kind: 'message',
             reason: waitReason as ConversationWaitReason,
             submissionId: message.submissionId ?? submissionId,
-            content: message.content,
+            content: failed ? message.content : content,
+            submission,
             messageId: message.messageId,
             ...(replyTarget ? { replyToMessageId: replyTarget } : {}),
-            ...(attachments.length ? { attachmentIds: attachments } : {}),
             ...(failed ? { failedReply: failed } : {})
           };
           state.current.pending = null;
@@ -346,8 +349,10 @@ export function useWindowSession({
       typing.current?.stop();
       emit(failed ? { reason: 'ready', channel: pending.channel } : { reason: 'ready', channel: pending.channel, submissionAccepted: true });
     }).catch(error => {
+      onReceipt?.(false);
       if (state.current.generation !== generation || roleRef.current !== targetRole || state.current.windowId !== targetWindow) return;
       if (state.current.pending === pending) {
+        if (waiting) state.current.wait = waiting;
         state.current.pending = previousReply ?? null;
         for (const event of pending.bufferedEvents) handleStreamEvent(ctx, event);
       }
@@ -667,9 +672,11 @@ export function useWindowSession({
   const retryWaiting = useCallback((): boolean => {
     const wait = state.current.wait;
     if (wait === null) return false;
-    state.current.wait = null;
     if (wait.kind === 'story') return storyContinue();
-    return send(wait.content, wait.failedReply, wait.replyToMessageId, wait.attachmentIds, [], state.current.messages.get(wait.messageId ?? "")?.record.channel);
+    const original = wait.submission;
+    if (!original) return false;
+    return send(original.content, wait.failedReply, original.replyToMessageId, original.attachmentIds,
+      original.references, original.channel, original);
   }, [send, storyContinue]);
 
   const retryFailedReply = useCallback((): boolean => {
@@ -1133,6 +1140,13 @@ export function useWindowSession({
           emit({ reason: 'history', channel: 'phone' });
           return build().phoneMessages?.find(row => row.messageId === messageId) ?? null;
         }
+        // 来信流可先于当前窗口事件到达。新消息直接并入，旧消息仍逐页回溯以保留上下文。
+        if (detail.message.messageId === messageId && detail.message.windowId === current.windowId &&
+            detail.message.status === 'completed' &&
+            [...current.messages.values()].every(entry => entry.record.sequence < detail.message.sequence)) {
+          mergeMessageIntoState(current, detail.message, detail.segments ?? []);
+          emit({ reason: 'ready' });
+        }
       } catch {
         // 旧服务端的单条接口不可用时仍可按历史分页定位。
       }
@@ -1146,6 +1160,10 @@ export function useWindowSession({
   }, [build, emit, loadOlder]);
 
   const retry = useCallback(() => {
+    if (state.current.windowId && !state.current.loadError && !state.current.loading && roleRef.current) {
+      subscribeEvents(ctx, roleRef.current, state.current.windowId);
+      return;
+    }
     if (windows.length === 0) setWindowsToken(value => value + 1);
     else setReloadToken(value => value + 1);
   }, [windows.length]);

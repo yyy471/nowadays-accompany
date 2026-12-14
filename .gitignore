@@ -21,6 +21,7 @@ dist/
 
 # Local runtime data and credentials; *.example.json remains versioned
 /data/
+/apps/backend/secrets/
 /.accompany/
 /.nowadays/
 /config.json

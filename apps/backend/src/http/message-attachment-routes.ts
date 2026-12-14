@@ -68,6 +68,7 @@ export function registerMessageAttachmentRoutes(
     const endLine = intParam("endLine");
     const startRow = intParam("startRow");
     const endRow = intParam("endRow");
+    const offset = intParam("offset");
     return {
       status: 200,
       body: services.attachments.readDocumentContent(
@@ -79,6 +80,7 @@ export function registerMessageAttachmentRoutes(
           ...(startLine === undefined ? {} : { startLine }),
           ...(endLine === undefined ? {} : { endLine }),
           ...(startRow === undefined ? {} : { startRow }),
+          ...(offset === undefined ? {} : { offset }),
           ...(endRow === undefined ? {} : { endRow }),
         },
       ),

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  rowNavigation,
   attachmentContentUrl,
   attachmentDownloadUrl,
   canRetryDraftAttachment,
@@ -15,6 +16,17 @@ import {
 } from "../src/conversation/attachments.ts";
 import { filterHistoryRows, type PerfRow } from "../src/conversation/history.ts";
 import { rowsForMessage } from "../src/conversation/window-model.ts";
+
+test("CSV 下一段按实际结束行定位，超长末行继续当前行", () => {
+  const page = { attachmentId: "a", fileName: "a.csv", format: "csv" as const, content: "1: A", label: "",
+    locator: { type: "csv_rows" as const, startRow: 1, endRow: 1 }, startRow: 1, endRow: 1, totalRows: 80, truncated: true };
+  assert.deepEqual(rowNavigation(page)?.next?.locator, { type: "csv_rows", startRow: 2, endRow: 41 });
+  const partial = rowNavigation({ ...page, startRow: 80, endRow: 80, nextOffset: 7973 });
+  assert.ok(partial?.next);
+  assert.equal(attachmentContentUrl("role", "a", partial.next.locator, partial.next.offset),
+    "/v1/roles/role/attachments/a/content?startRow=80&endRow=80&offset=7973");
+  assert.equal(rowNavigation({ ...page, startRow: 80, endRow: 80 })?.next, null);
+});
 
 function draftItem(
   localId: string,

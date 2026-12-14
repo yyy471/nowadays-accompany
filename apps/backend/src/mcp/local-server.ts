@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -47,7 +48,9 @@ if (mode === "workspace") {
         path: relativePath,
         bytes,
         truncated: prefix.length > MAX_TEXT_BYTES,
-        content: prefix.subarray(0, MAX_TEXT_BYTES).toString("utf8"),
+        content: new TextDecoder("utf-8", { ignoreBOM: true }).decode(prefix.subarray(0, MAX_TEXT_BYTES), {
+          stream: prefix.length > MAX_TEXT_BYTES,
+        }),
       });
     },
   );
@@ -69,11 +72,7 @@ if (mode === "workspace") {
       const directory = path.dirname(target);
       fs.mkdirSync(directory, { recursive: true });
       assertInsideWorkspace(fs.realpathSync(directory));
-      if (append) {
-        fs.appendFileSync(target, content, "utf8");
-      } else {
-        fs.writeFileSync(target, content, "utf8");
-      }
+      writeText(target, content, !!append);
       return jsonResult({
         ok: true,
         path: relativePath,
@@ -130,6 +129,8 @@ if (mode === "workspace") {
           if (!entry.isFile()) {
             continue;
           }
+          const stat = lstatIfExists(absolute);
+          if (!stat?.isFile() || stat.nlink !== 1) continue;
           visited += 1;
           if (entry.name.toLowerCase().includes(lower)) {
             matches.push({ path: relative });
@@ -138,13 +139,14 @@ if (mode === "workspace") {
               return;
             }
           }
-          const stat = fs.statSync(absolute);
           if (stat.size > MAX_TEXT_BYTES) {
             continue;
           }
           let text: string;
           try {
-            text = fs.readFileSync(absolute, "utf8");
+            const read = readPrefix(absolute, stat.size);
+            if (read.bytes !== stat.size) continue;
+            text = read.prefix.toString("utf8");
           } catch {
             continue;
           }
@@ -206,17 +208,53 @@ if (mode === "workspace") {
   );
 }
 
+function assertSingleFile(stat: fs.Stats) {
+  if (!stat.isFile()) throw new Error("NOT_A_FILE");
+  if (stat.nlink !== 1) throw new Error("WORKSPACE_HARD_LINK");
+}
+
+function writeText(target: string, content: string, append: boolean) {
+  const existing = lstatIfExists(target);
+  if (existing) assertSingleFile(existing);
+  if (append) {
+    const flags = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT;
+    const fd = fs.openSync(target, flags | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
+    try {
+      assertSingleFile(fs.fstatSync(fd));
+      fs.writeFileSync(fd, content);
+    } finally {
+      fs.closeSync(fd);
+    }
+    return;
+  }
+  // 同目录独占创建，只有完整写入并关闭后才替换目标。
+  const temp = path.join(path.dirname(target), "." + randomUUID() + ".tmp");
+  const fd = fs.openSync(temp, "wx", existing?.mode ?? 0o600);
+  try {
+    try {
+      fs.writeFileSync(fd, content);
+    } finally {
+      fs.closeSync(fd);
+    }
+    assertInsideWorkspace(fs.realpathSync(path.dirname(target)));
+    const current = lstatIfExists(target);
+    if (current) assertSingleFile(current);
+    fs.renameSync(temp, target);
+  } catch (error) {
+    fs.rmSync(temp, { force: true });
+    throw error;
+  }
+}
+
 /** 只读取限定前缀；短读时继续，直到读满或到达文件末尾。 */
 function readPrefix(
   target: string,
   maxBytes: number,
 ): { bytes: number; prefix: Buffer } {
-  const descriptor = fs.openSync(target, "r");
+  const descriptor = fs.openSync(target, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
   try {
     const stat = fs.fstatSync(descriptor);
-    if (!stat.isFile()) {
-      throw new Error("NOT_A_FILE");
-    }
+    assertSingleFile(stat);
     const buffer = Buffer.allocUnsafe(maxBytes);
     let total = 0;
     while (total < maxBytes) {
@@ -283,9 +321,10 @@ function safePath(relativePath: string, mustExist: boolean): string {
 
 function lstatIfExists(target: string): fs.Stats | null {
   try {
-    return fs.lstatSync(target);
-  } catch {
-    return null;
+    return fs.lstatSync(target, { throwIfNoEntry: false }) ?? null;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOTDIR") return null;
+    throw error;
   }
 }
 

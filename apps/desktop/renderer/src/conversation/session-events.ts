@@ -5,10 +5,9 @@
 import { api } from '../api';
 import { errorDescriptions } from '../lib/error-descriptions';
 import type { MessageDetailView, MessageView, SegmentView, StreamEventView } from './api-types';
-import { backendBaseUrl, invalidateBackendBaseUrl } from './backend-base';
+import { openEventStream } from './event-stream';
 import { lastRowOf, mergeSegments, nextMessageSequence, reconcileFinalSegments, rowsForMessage } from './window-model';
 import type {
-  ConnectionState,
   PendingReply,
   SegmentAnnotationItem,
   SessionContext,
@@ -22,53 +21,30 @@ import { stageRevealFor } from './stage-reveal';
 export function subscribeEvents(ctx: SessionContext, targetRole: string, targetWindow: string): void {
   if (typeof EventSource === 'undefined') return;
   const generation = ctx.state.current.generation;
-  const path = `/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(targetWindow)}/events?after=${ctx.state.current.cursor}`;
-  void backendBaseUrl().then(base => {
-    if (ctx.state.current.generation !== generation) return;
-    attachStream(ctx, base === null ? path : `${base}${path}`, generation);
-  }).catch(() => {
-    if (ctx.state.current.generation !== generation) return;
-    attachStream(ctx, path, generation);
-  });
-}
-
-function attachStream(ctx: SessionContext, url: string, generation: number): void {
-  let stream: EventSource;
-  try {
-    stream = new EventSource(url);
-  } catch {
-    ctx.state.current.connection = 'closed';
-    ctx.emit({ reason: 'connection' });
-    return;
-  }
-  ctx.source.current = stream;
-  stream.addEventListener('execution', event => {
-    if (ctx.state.current.generation !== generation) return;
-    let payload: StreamEventView;
-    try {
-      payload = JSON.parse((event as MessageEvent<string>).data) as StreamEventView;
-    } catch {
-      return;
-    }
-    handleStreamEvent(ctx, payload);
-  });
-  stream.onopen = () => {
-    if (ctx.state.current.generation !== generation) return;
-    if (ctx.state.current.connection !== 'open') {
-      ctx.state.current.connection = 'open';
-      ctx.emit({ reason: 'connection' });
-    }
-  };
-  stream.onerror = () => {
-    if (ctx.state.current.generation !== generation) return;
-    const next: ConnectionState = stream.readyState === EventSource.CLOSED ? 'closed' : 'retrying';
-    // 关闭后不会自动重连：丢弃地址缓存，用户重试时重新读取（后端重启可能换端口）。
-    if (stream.readyState === EventSource.CLOSED) invalidateBackendBaseUrl();
-    if (ctx.state.current.connection !== next) {
+  ctx.source.current?.close();
+  ctx.source.current = openEventStream({
+    path: () => `/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(targetWindow)}/events?after=${ctx.state.current.cursor}`,
+    events: {
+      execution(data) {
+        if (ctx.state.current.generation !== generation || !data || typeof data !== 'object') return;
+        const payload = data as StreamEventView;
+        if (typeof payload.type !== 'string' || !Number.isSafeInteger(payload.streamEventId)) return;
+        if (payload.type === 'message_segments' && (!Array.isArray(payload.segments) ||
+            !payload.segments.every(part => typeof part?.segmentId === 'string' && typeof part.text === 'string'))) return;
+        if (payload.phoneMessage) {
+          const message = payload.phoneMessage as MessageView;
+          if (typeof message.messageId !== 'string' || message.channel !== 'phone' ||
+              typeof message.content !== 'string' || !Number.isSafeInteger(message.sequence)) return;
+        }
+        handleStreamEvent(ctx, payload);
+      }
+    },
+    connection(next) {
+      if (ctx.state.current.generation !== generation || ctx.state.current.connection === next) return;
       ctx.state.current.connection = next;
       ctx.emit({ reason: 'connection', message: next === 'closed' ? '实时连接已断开。' : undefined });
     }
-  };
+  });
 }
 
 function bindPending(current: SessionState, payload: Record<string, unknown>): PendingReply | null {
@@ -531,6 +507,10 @@ async function ingestExtraMessage(ctx: SessionContext, messageId: string, status
     if (ctx.state.current.generation !== generation) return;
     if (ctx.state.current.messages.has(messageId)) return;
     ctx.state.current.messages.set(messageId, { record: { ...detail.message, status }, segments: detail.segments });
+    if (detail.message.channel === 'phone') {
+      ctx.emit({ reason: 'ready', channel: 'phone' });
+      return;
+    }
     for (const task of detail.sceneImages ?? []) rememberScene(ctx.state.current, task);
     const rows = rowsForMessage({ ...detail.message, status }, detail.segments, ctx.rowIds.current!.id);
     ctx.state.current.current = lastRowOf(rows) ?? ctx.state.current.current;

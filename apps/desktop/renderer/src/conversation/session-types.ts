@@ -224,8 +224,8 @@ export interface SessionState {
     messageId?: string;
     /** DL-208：这次等待来自动态答复时，重试仍按原提问结算。 */
     replyToMessageId?: string;
-    /** DL-232：等待重试沿用原附件顺序。 */
-    attachmentIds?: string[];
+    /** 普通消息保留原始请求，重试不依赖分页后的消息投影。 */
+    submission?: SubmissionRecord;
     failedReply?: FailedReplyView;
   } | null;
   failedReply: FailedReplyView | null;
@@ -263,7 +263,7 @@ export interface SessionContext {
   state: { current: SessionState };
   roleRef: { current: string };
   rowIds: { current: RowIdRegistry | null };
-  source: { current: EventSource | null };
+  source: { current: Pick<EventSource, 'close'> | null };
   submissions: { current: Map<string, SubmissionRecord> };
   /** 每个窗口尚未收尾的故事续写提交标识；重试复用避免重复意图。 */
   storySubmissions: { current: Map<string, string> };

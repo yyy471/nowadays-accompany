@@ -109,6 +109,17 @@ function routerWithPing(allowedOrigins?: readonly string[]): Router {
   return router;
 }
 
+test("路径参数的非法转义或错误 UTF-8 返回 400", async t => {
+  const router = routerWithPing();
+  router.add("GET", "/ping/:value", () => ({ status: 200, body: {} }));
+  const server = await serveRouter(router);
+  t.after(() => server.close());
+  for (const value of ["%", "%GG", "%E4%B8"]) {
+    assert.equal((await fetch(server.base + "/ping/" + value)).status, 400);
+  }
+  assert.equal((await fetch(server.base + "/ping/%E4%B8%AD")).status, 200);
+});
+
 test("Router 默认只放行桌面壳，白名单精确命中", async () => {
   const server = await serveRouter(
     routerWithPing(["http://localhost:5173"]),

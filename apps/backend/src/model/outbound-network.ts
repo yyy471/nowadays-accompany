@@ -60,6 +60,7 @@ export interface OutboundNetworkOptions {
 const PROXY_PROTOCOLS = new Set([
   "http:",
   "https:",
+  "socks:",
   "socks4:",
   "socks4a:",
   "socks5:",
@@ -164,11 +165,22 @@ export function socksConnector(
         // 模型接口都是 HTTP/1.1 SSE，显式声明避免协商到 h2 后流解析失败。
         ALPNProtocols: ["http/1.1"],
       });
-      secure.once("secureConnect", () => callback(null, secure));
-      secure.once("error", (error: Error) => {
+      const timer = setTimeout(() => {
+        secure.destroy(Object.assign(new Error("SOCKS_TLS_HANDSHAKE_TIMEOUT"), { code: "ETIMEDOUT" }));
+      }, connectTimeoutMs);
+      const failed = (error: Error) => {
+        clearTimeout(timer);
+        secure.off("secureConnect", connected);
         secure.destroy();
         callback(error, null);
-      });
+      };
+      const connected = () => {
+        clearTimeout(timer);
+        secure.off("error", failed);
+        callback(null, secure);
+      };
+      secure.once("secureConnect", connected);
+      secure.once("error", failed);
     }).catch((error: unknown) => {
       callback(error instanceof Error ? error : new Error(String(error)), null);
     });
