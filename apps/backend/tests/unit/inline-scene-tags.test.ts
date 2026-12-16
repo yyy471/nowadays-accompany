@@ -100,16 +100,42 @@ test("断流时未闭合场景块不泄漏，普通前缀原样输出", () => {
   assert.equal(parseInlineSceneTags("abc[[n").text, "abc[[n");
 });
 
-test("超长未闭合块安全丢弃并恢复后续正文", () => {
+test("超长未闭合块丢弃到可靠闭合位置，只恢复其后正文", () => {
   const parser = new InlineSceneTagParser({ maxBlockLength: 16 });
   const first = parser.push(`前[[nd:scene]]${"x".repeat(17)}`);
   assert.equal(first.text, "前");
   assert.deepEqual(first.patches, []);
   assert.equal(parser.invalidCount, 1);
 
-  // 恢复后继续输出正文；迟到的闭合符也必须从正文剥离。
-  const second = parser.push("后[[/nd:scene]]尾");
-  assert.equal(second.text, "后尾");
+  const second = parser.push("隐藏尾段[[/nd:scene]]尾");
+  assert.equal(second.text, "尾");
+  assert.equal(parser.invalidCount, 1);
+});
+
+test("同片和跨片超限均不泄露隐藏尾段，后续合法块仍可采集", () => {
+  const tooLong = '[[nd:scene]]{"appendNotes":["' + "隐".repeat(64) + '"]}[[/nd:scene]]';
+  const input = "前" + tooLong + "后" + BLOCK;
+  for (const size of [1, 2, 11, 33, input.length]) {
+    const parser = new InlineSceneTagParser({ maxBlockLength: 48 });
+    const chunks = [];
+    for (let i = 0; i < input.length; i += size) chunks.push(parser.push(input.slice(i, i + size)));
+    chunks.push(parser.flush());
+    assert.equal(chunks.map(c => c.text).join(""), "前后");
+    assert.deepEqual(chunks.flatMap(c => c.patches), [{ timeAndScene: { location: "庭院" } }]);
+    assert.equal(chunks.reduce((sum, c) => sum + c.invalidCount, 0), 1);
+  }
+});
+
+test("超限后的嵌套块、伪演出和未闭合结尾持续隐藏，恰好等于限额的块允许分片闭合", () => {
+  const parser = new InlineSceneTagParser({ maxBlockLength: 2 });
+  assert.equal(parser.push("前[[nd:scene]]***").text, "前");
+  assert.equal(parser.push(BLOCK + "隐[[nd:place=假地点]]").text, "");
+  assert.equal(parser.push("不能泄漏").text, "");
+  assert.equal(parser.flush().text, "");
+  assert.equal(parser.invalidCount, 1);
+  const valid = new InlineSceneTagParser({ maxBlockLength: 2 });
+  valid.push("[[nd:scene]]{}[[/nd:sce");
+  assert.deepEqual(valid.push("ne]]后"), { text: "后", patches: [{}], invalidCount: 0 });
 });
 
 test("闭合符被分片切开时仍能正确收尾", () => {

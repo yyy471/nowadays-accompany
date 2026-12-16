@@ -51,7 +51,8 @@ export interface InlineSceneParseResult {
 export class InlineSceneTagParser {
   private readonly maxBlockLength: number;
   private buffer = "";
-  private inSceneBlock = false;
+  private depth = 0;
+  private discarding = false;
   /** 累计被静默丢弃的非法场景块数量，供接线方观测而不影响对话。 */
   invalidCount = 0;
 
@@ -75,37 +76,45 @@ export class InlineSceneTagParser {
     const patches: SceneLedgerPatch[] = [];
     let invalidCount = 0;
     let text = "";
+    const discard = () => {
+      if (this.discarding) return;
+      this.discarding = true;
+      invalidCount += 1;
+      this.invalidCount += 1;
+    };
 
     for (;;) {
-      if (this.inSceneBlock) {
+      if (this.depth > 0) {
+        const nested = this.buffer.indexOf(SCENE_OPEN);
         const closeIndex = this.buffer.indexOf(SCENE_CLOSE);
-        if (closeIndex >= 0) {
-          const raw = this.buffer.slice(0, closeIndex);
-          this.buffer = this.buffer.slice(closeIndex + SCENE_CLOSE.length);
-          this.inSceneBlock = false;
-          const patch = parseSceneBlock(raw);
-          if (patch === null) {
-            invalidCount += 1;
-            this.invalidCount += 1;
-          } else {
-            patches.push(patch);
-          }
+        if (nested >= 0 && (closeIndex < 0 || nested < closeIndex)) {
+          // 账本块不能嵌套。内层的结束标记不能提前放出外层的隐藏尾段。
+          discard();
+          this.depth += 1;
+          this.buffer = this.buffer.slice(nested + SCENE_OPEN.length);
           continue;
         }
-        if (this.buffer.length > this.maxBlockLength) {
-          // 超长仍未闭合：整段丢弃并恢复普通扫描，随后出现的闭合符会被静默剥离。
-          this.buffer = "";
-          this.inSceneBlock = false;
-          invalidCount += 1;
-          this.invalidCount += 1;
+        if (closeIndex >= 0) {
+          if (!this.discarding) {
+            const patch = closeIndex > this.maxBlockLength ? null : parseSceneBlock(this.buffer.slice(0, closeIndex));
+            if (patch === null) discard();
+            else patches.push(patch);
+          }
+          this.buffer = this.buffer.slice(closeIndex + SCENE_CLOSE.length);
+          this.depth -= 1;
+          if (this.depth === 0) this.discarding = false;
           continue;
         }
         if (final) {
-          // 断流：未闭合场景块内容属于模型内部补丁，绝不外泄。
+          discard();
           this.buffer = "";
-          this.inSceneBlock = false;
-          invalidCount += 1;
-          this.invalidCount += 1;
+          this.depth = 0;
+          this.discarding = false;
+        } else {
+          // 闭合符前缀不计入正文上限。超限后仅保留可能跨片的标记前缀，直至外层闭合。
+          const hold = trailingMarkerPrefixLength(this.buffer);
+          if (this.buffer.length - hold > this.maxBlockLength) discard();
+          if (this.discarding) this.buffer = this.buffer.slice(this.buffer.length - hold);
         }
         break;
       }
@@ -121,12 +130,12 @@ export class InlineSceneTagParser {
           text += this.buffer.slice(0, openIndex);
         }
         this.buffer = this.buffer.slice(openIndex + SCENE_OPEN.length);
-        this.inSceneBlock = true;
+        this.depth = 1;
         continue;
       }
 
       if (strayCloseIndex >= 0) {
-        // 无配对开标签的闭合符（例如超长丢弃后迟到）同样从正文剥离。
+        // 无配对开标签的闭合符同样从正文剥离。
         if (strayCloseIndex > 0) {
           text += this.buffer.slice(0, strayCloseIndex);
         }

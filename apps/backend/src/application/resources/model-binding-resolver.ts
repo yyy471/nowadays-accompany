@@ -12,10 +12,15 @@ import type { RoleAccess } from "../role/role-access.js";
 import type { AppStore, ResourceRecord } from "../../storage/core/app-store.js";
 
 export interface ResolvedModelBinding {
-  capability: "chat_model" | "memory_model";
+  capability: "chat_model" | "memory_model" | "scene_extraction";
   resourceId: string;
   modelName: string;
   config: ModelServiceConfig;
+}
+
+export interface SceneExtractionBinding extends ResolvedModelBinding {
+  capability: "scene_extraction";
+  bindingKey: string;
 }
 
 export class ModelBindingResolver {
@@ -34,6 +39,19 @@ export class ModelBindingResolver {
 
   resolveChat(roleId: string): ResolvedModelBinding {
     return this.resolve(roleId, "chat_model");
+  }
+
+  /** 独立选定的现场提取模型。禁止通过角色的对话或记忆绑定补齐缺项。 */
+  resolveSceneExtraction(resourceId: string, modelName: string): SceneExtractionBinding {
+    const resource = this.appStore.getResource(resourceId);
+    const saved = resource.enabled && resource.kind === "model" && parseModelConfig(resource);
+    if (!saved || !modelName.trim() || modelName.length > 200) {
+      throw new ModelBindingMissingError(resourceId, "scene_extraction");
+    }
+    const config = this.withVerifiedRoute(saved, resourceId, modelName);
+    // 检查点只带不可逆的目标标识，配置更新或更换服务后不能转交旧执行的私聊。
+    const bindingKey = fingerprintOf(config, JSON.stringify([resourceId, modelName, resource.updatedAt]));
+    return { capability: "scene_extraction", resourceId, modelName, config, bindingKey };
   }
 
   hasChatBinding(roleId: string): boolean {
@@ -80,9 +98,6 @@ export class ModelBindingResolver {
         (item) =>
           item.resourceId === resourceId && item.capability === "chat_model",
       );
-      if (binding === undefined && !this.modelUsedByTask(roleId, taskId, resourceId)) {
-        continue;
-      }
       const modelName =
         binding?.modelName ??
         this.latestTaskModelName(roleId, taskId, resourceId);
@@ -147,6 +162,9 @@ export class ModelBindingResolver {
   }
 
   refresh(binding: ResolvedModelBinding, roleId: string): ResolvedModelBinding {
+    if (binding.capability === "scene_extraction") {
+      return this.resolveSceneExtraction(binding.resourceId, binding.modelName);
+    }
     let latest: ResolvedModelBinding | null = null;
     try {
       latest = this.tryResolve(roleId, binding.capability);
@@ -183,26 +201,7 @@ export class ModelBindingResolver {
     return resolved;
   }
 
-  private modelUsedByTask(
-    roleId: string,
-    taskId: string,
-    resourceId: string,
-  ): boolean {
-    return this.access.withStore(roleId, (storage) => {
-      const row = storage.business.db
-        .prepare(
-          `SELECT 1 FROM model_calls mc
-             JOIN executions e ON e.execution_id = mc.execution_id
-             JOIN execution_tasks et ON et.execution_id = e.execution_id
-            WHERE et.task_id = ? AND e.role_id = ? AND mc.resource_id = ?
-              AND mc.purpose IN ('user_chat', 'user_task', 'autonomous')
-            LIMIT 1`,
-        )
-        .get(taskId, roleId, resourceId);
-      return row !== undefined;
-    });
-  }
-
+  /** 只从主决策找原任务型号。同一服务上更晚的标注、提取、过场图调用不能接管对话。 */
   private latestTaskModelName(
     roleId: string,
     taskId: string,
@@ -215,6 +214,7 @@ export class ModelBindingResolver {
              JOIN executions e ON e.execution_id = mc.execution_id
              JOIN execution_tasks et ON et.execution_id = e.execution_id
             WHERE et.task_id = ? AND e.role_id = ? AND mc.resource_id = ?
+              AND mc.call_kind = 'primary_decision'
               AND mc.purpose IN ('user_chat', 'user_task', 'autonomous')
             ORDER BY mc.started_at DESC, mc.rowid DESC
             LIMIT 1`,

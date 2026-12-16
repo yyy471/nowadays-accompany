@@ -1,0 +1,139 @@
+import { createHash } from "node:crypto";
+import type { AgentSceneOutputContext, ClaimedMessage } from "../../../domain/conversation.js";
+import type { ExecutionRecord, MessageChannel } from "../../../domain/conversation-records.js";
+import type { ResolvedDialoguePreset } from "../../../domain/dialogue-preset.js";
+import type { CapturedTagBlock } from "../../../domain/inline-capture-tags.js";
+import type { SceneLedgerPatch } from "../../../domain/scene-ledger.js";
+import type { TurnPresentation } from "../turn-engine.js";
+import type { RoleSceneExtraction } from "../scene-extraction-service.js";
+import type { OutfitBrief } from "./prompt-input.js";
+import { canExtractScene, extractedPatch, type SceneExtractionInput } from "./scene-extraction/index.js";
+
+interface OutputPlan {
+  readonly checkpoint?: AgentSceneOutputContext;
+  readonly extractor?: RoleSceneExtraction;
+}
+
+/** 只比较本次执行领取的原话，正文、附件和引用内容都不另存进策略检查点。 */
+export function sceneSourceKey(execution: ExecutionRecord, lines: readonly ClaimedMessage[]): string {
+  return createHash("sha256").update(JSON.stringify([
+    execution.roleId, execution.windowId, execution.executionId, execution.dialoguePresetVersion,
+    lines.map(m => [m.windowId, m.messageId, m.sequence, m.channel, m.content]),
+  ])).digest("hex");
+}
+
+export function planSceneOutput(input: {
+  execution: ExecutionRecord;
+  replyChannel: MessageChannel;
+  adminSeat: boolean;
+  preset: ResolvedDialoguePreset | null;
+  scene: { version: number; stageEntryId: string } | null;
+  definitionRevision: number;
+  pendingMessages: readonly ClaimedMessage[];
+  nowIso: string;
+  resume: boolean;
+  saved: AgentSceneOutputContext | undefined;
+  resolve: () => RoleSceneExtraction | null;
+}): OutputPlan {
+  const { execution, preset, scene, pendingMessages, saved } = input;
+  // 原内联执行与旧检查点均不带此字段。不能因为重启后启用了辅助模型就转发原对话。
+  if ((input.resume && !saved) || !preset || !scene || input.adminSeat || input.replyChannel !== "scene" ||
+      execution.triggerType !== "user_message" || !canExtractScene(preset)) return {};
+  let extractor: RoleSceneExtraction | null;
+  try {
+    extractor = input.resolve();
+  } catch {
+    extractor = null;
+  }
+  if (saved) {
+    if (!extractor || saved.bindingKey !== extractor.bindingKey || saved.mode !== extractor.mode) return { checkpoint: saved };
+    return { checkpoint: saved, extractor };
+  }
+  if (!extractor) return {};
+  return {
+    checkpoint: {
+      mode: extractor.mode, bindingKey: extractor.bindingKey,
+      sourceKey: sceneSourceKey(execution, pendingMessages),
+      version: scene.version, stageEntryId: scene.stageEntryId,
+      definitionRevision: input.definitionRevision, presetVersion: preset.version, nowIso: input.nowIso,
+    },
+    extractor,
+  };
+}
+
+/** 每次执行独享一份未提交草稿。演出与工具仍走原链路；提名只能交独立复核。 */
+export class SceneOutputDraft {
+  readonly patches: SceneLedgerPatch[] = [];
+  readonly captures: CapturedTagBlock[] = [];
+  proposal: NonNullable<SceneLedgerPatch["stageProposal"]> | null = null;
+  invalid = false;
+  stale = false;
+
+  constructor(readonly plan: OutputPlan) {}
+
+  get mode() { return this.plan.checkpoint?.mode ?? "inline"; }
+
+  reset(): void {
+    this.patches.length = 0;
+    this.captures.length = 0;
+    this.proposal = null;
+    this.invalid = false;
+  }
+
+  handlers(channel: MessageChannel, preset: ResolvedDialoguePreset | null, staged: boolean,
+    outfit: OutfitBrief | null): Pick<TurnPresentation, "inlineSceneTags" | "inlineCaptureTags"> {
+    const hooks: Pick<TurnPresentation, "inlineSceneTags" | "inlineCaptureTags"> = {};
+    if (channel === "phone" || (preset && (preset.hasAnyWritableSceneOutput || staged))) {
+      hooks.inlineSceneTags = {
+        onPatches: patches => {
+          if (channel !== "scene" || !preset) return;
+          for (const patch of patches) {
+            if (patch.stageProposal) this.proposal = patch.stageProposal;
+            if (this.mode === "assisted" || !preset.hasAnyWritableSceneOutput) continue;
+            const base = patch.roleAttire?.baseOutfitId;
+            if (base && !outfit?.items.some(item => item.outfitId === base)) {
+              const { baseOutfitId: _invalidOutfit, ...roleAttire } = patch.roleAttire!;
+              this.patches.push({ ...patch, roleAttire });
+            } else this.patches.push(patch);
+          }
+        },
+        onInvalidPatch: () => { if (channel === "scene" && this.mode !== "assisted") this.invalid = true; },
+      };
+    }
+    if (preset?.captureSpecs.length) {
+      hooks.inlineCaptureTags = {
+        specs: preset.captureSpecs,
+        onCaptures: captures => { if (channel === "scene") this.captures.push(...captures); },
+      };
+    }
+    return hooks;
+  }
+
+  /** 在主模型收尾之后、进入提交事务之前等待。无变化、失败及影子对照分别处理。 */
+  async extract(input: SceneExtractionInput & {
+    executionId: string;
+    signal: AbortSignal;
+  }): Promise<void> {
+    const { extractor } = this.plan;
+    const { executionId, signal, ...materials } = input;
+    if (!extractor || signal.aborted) {
+      if (this.mode === "assisted") this.invalid = true;
+      return;
+    }
+    try {
+      const result = await extractor.extract(executionId, materials, signal);
+      if (this.mode !== "assisted" || signal.aborted) return;
+      // 局部拒绝只计入模型诊断。无变化是有效结果，全部拒绝或宿主复查失败才标记本轮无效。
+      if (!result.patch) {
+        if (result.rejected.length) this.invalid = true;
+        return;
+      }
+      const parsed = extractedPatch.safeParse(result.patch);
+      if (parsed.success && Object.values(parsed.data).some(value => value !== undefined)) this.patches.push(parsed.data);
+      else this.invalid = true;
+    } catch {
+      // 辅助失败不能触发重新生成已发布的正文。取消归执行宿主处理。
+      if (this.mode === "assisted") this.invalid = true;
+    }
+  }
+}

@@ -273,6 +273,18 @@ export interface AgentReplyStageContext {
   sceneState: WindowSceneState | null;
 }
 
+/** 仅显式启用的双模型执行写入。旧检查点缺省使用原内联协议，恢复时不得改投新目标。 */
+export interface AgentSceneOutputContext {
+  readonly mode: "shadow" | "assisted";
+  readonly bindingKey: string;
+  readonly sourceKey: string;
+  readonly version: number;
+  readonly stageEntryId: string;
+  readonly definitionRevision: number;
+  readonly presetVersion: number;
+  readonly nowIso: string;
+}
+
 export type ExecutionNode = "model" | "tools" | "closing" | "done";
 
 export interface AgentExecutionState {
@@ -294,6 +306,7 @@ export interface AgentExecutionState {
   successfulToolCalls: number;
   progressNotes: number;
   replyStage?: AgentReplyStageContext;
+  sceneOutput?: AgentSceneOutputContext;
 }
 
 export interface AgentRound {

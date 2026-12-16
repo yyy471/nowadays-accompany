@@ -30,6 +30,7 @@ import type { MemoryQueryService } from "../memory/memory-query-service.js";
 import type { MemoryRuntime } from "../memory/memory-runtime.js";
 import type { RoleExchangeService } from "./role-exchanges.js";
 import type { SegmentAnnotationService } from "./segment-annotation-service.js";
+import type { SceneExtractionService } from "./scene-extraction-service.js";
 import type { SceneImageService } from "../media/scene-image-service.js";
 import type { MessageAttachmentService } from "./message-attachment-service.js";
 import type { AutonomyReflectionCoordinator } from "./autonomy-reflection.js";
@@ -178,6 +179,7 @@ export interface ConversationContext {
   readonly modelFactory: ChatModelPortFactory;
   readonly usesHttpModel: boolean;
   readonly segmentAnnotation: SegmentAnnotationService;
+  readonly sceneExtraction?: SceneExtractionService | null;
   readonly memoryRuntime: MemoryRuntime | null;
   readonly autonomy: AutonomyService | null;
   readonly activity: RoleActivityGate | null;

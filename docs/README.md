@@ -38,6 +38,8 @@ docs/
 
 > **设计资产与参考底稿**：[`design/character-studio/tokens.json`](./design/character-studio/tokens.json) 是桌面 `--nd-*` 令牌唯一源文件（由 `apps/desktop/scripts/generate-character-theme.mjs` 生成 CSS，勿移动路径）；[`frontend-polish-plan.md`](./design/character-studio/frontend-polish-plan.md) 与 [`frontend-refinement-v2-plan.md`](./design/character-studio/frontend-refinement-v2-plan.md) 分别为桌面前端首轮与二期（`DL-194`～`DL-199`）四阶段视觉交互交付规范；[用户参考底稿](./design/digital-life/langgraph-roleplay-engine-v2.reference.md) 为历史参考材料，原样归档，未整体采纳。本地共玩对局设计草案的路径为 `design/coplay-arena/DESIGN.md`，尚未入库。
 
+> [角色运行时开发方案](./design/digital-life/roleplay-runtime-plan.md)为待评审的架构草案，包含单聊、多阶段、外部预设兼容、自主活动与日记的五阶段路线和验收方式。
+
 ## 常用专项
 
 [对话与过场图](./specs/conversation-performance-and-scene-images.md) · [存储、记忆与自主执行](./specs/storage-memory-and-autonomy.md)。其他领域先查[现行规范](./specs/README.md)，实施与复核证据按领域查[归档专项索引](./archive/README.md)。

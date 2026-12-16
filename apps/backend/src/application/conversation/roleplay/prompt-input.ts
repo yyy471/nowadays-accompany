@@ -86,6 +86,8 @@ export interface RoleplayPromptInput {
   previousUserAt?: string;
   laterScene?: boolean;
   dialoguePreset?: ResolvedDialoguePreset | null;
+  /** 辅助提取只接管现场的内置账本字段。阶段线索、演出、工具仍由主模型决定。 */
+  sceneOutputMode?: "inline" | "shadow" | "assisted";
   /** 本次是否由无用户消息的故事自动推进触发（DL-203）。 */
   storyContinue?: boolean;
   /**

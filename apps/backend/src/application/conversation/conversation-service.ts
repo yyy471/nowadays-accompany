@@ -118,6 +118,7 @@ import {
   type StageProgressSummary,
 } from "../../domain/stage-card.js";
 import { StageProgressionVerifier } from "./stage-progression-verifier.js";
+import { SceneExtractionService, type SceneExtractionOptions } from "./scene-extraction-service.js";
 
 import {runRoomActor} from "./room-actor.js";
 export type { ChatModelPortFactory } from "./turn-model.js";
@@ -142,6 +143,7 @@ export interface ConversationServiceOptions {
   maxToolRounds?: number;
   toolForegroundWaitMs?: number;
   modelPortFactory?: ChatModelPortFactory;
+  sceneExtraction?: SceneExtractionOptions;
   /** 默认 HTTP 适配器使用当前应用的策略，仍须在首次唤醒前检查凭据。 */
   outbound?: OutboundNetwork;
   memoryRuntime?: MemoryRuntime | null;
@@ -529,6 +531,18 @@ export class ConversationService {
       onExternalIdle: (roleId) => this.scheduler.notifyExternalIdle(roleId),
     });
     this.stageVerifier = stageVerifier;
+    const sceneExtraction = options.sceneExtraction ? new SceneExtractionService(options.sceneExtraction, {
+      roleAccess,
+      bindings,
+      modelFactory,
+      now: this.now,
+      canStart: roleId => !state.closed && (activity?.canStart(roleId) ?? true),
+      isUnderMaintenance: isResourceUnderMaintenance,
+      claimModelCall: this.claimModelCall,
+      checkCredential: binding => { if (usesHttpModel) resolveModelCredential(binding); },
+      onModelCallFinished,
+      onIdle: (roleId, executionId) => this.scheduler.confirmStopIfIdle(roleId, executionId),
+    }) : null;
     const promptDeps = {
       now: this.now,
       timeZone: this.timeZone,
@@ -549,11 +563,12 @@ export class ConversationService {
       modelFactory,
       usesHttpModel,
       segmentAnnotation,
+      sceneExtraction,
       memoryRuntime,
       autonomy,
       activity,
       isResourceUnderMaintenance,
-      hasExternalWork,
+      hasExternalWork: roleId => sceneExtraction?.isBusy(roleId) === true || hasExternalWork(roleId),
       isPreparingOutfit: options.isPreparingOutfit ?? (() => false),
       adminServices,
       onModelCallFinished,
@@ -1304,6 +1319,10 @@ export class ConversationService {
     this.stageVerifier.cancelRole(roleId);
   }
 
+  cancelRoleSceneExtraction(roleId: string): void {
+    this.context.sceneExtraction?.cancelRole(roleId);
+  }
+
   async disposeRoleStageVerifications(roleId: string): Promise<void> {
     await this.stageVerifier.disposeRole(roleId);
   }
@@ -1930,6 +1949,7 @@ export class ConversationService {
       ...active.map((running) => running.promise),
       stageVerifierClosing,
     ]);
+    await this.context.sceneExtraction?.close();
     const backgroundSettles = [...this.state.backgroundToolSettles];
     if (backgroundSettles.length > 0) {
       await Promise.allSettled(backgroundSettles);
@@ -1954,7 +1974,7 @@ export class ConversationService {
 
   /** 是否还有属于该角色的执行或后台工具在跑；停止确认据此判断是否要等边界。 */
   isRunning(roleId: string): boolean {
-    return this.scheduler.isRunning(roleId);
+    return this.scheduler.isRunning(roleId) || this.context.sceneExtraction?.isBusy(roleId) === true;
   }
 
   /**

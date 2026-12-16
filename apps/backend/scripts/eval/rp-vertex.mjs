@@ -1,22 +1,40 @@
 /**
  * 手工联调，独立于离线测试。工作目录为 apps/backend。
- * RP_VERTEX_KEY、RP_CARD_ROOT 由本机提供。只向 Vertex 发送选中的角色卡和合成情节。
+ * RP_VERTEX_KEY、RP_CARD_ROOT 由本机提供。默认只向 Vertex 发送选中的角色卡和合成情节。
  * RP_PARALLEL 指定并发案例数。RP_LOW=1 单独比较角色预设中的低推理，报告中记录该配置。
  * RP_PREFIX_BATCH 可选。仅对无工具、无换卡的普通直聊重放既有公开回复，末轮走实网，单独留证。
  * node --import tsx scripts/eval/rp-vertex.mjs <批次名> <案例名...>
+ * 现场提取试验须同时指定 --scene-extraction=shadow|assisted 和 --scene-model=same|deepseek。
+ * same 仍按辅助用途单独请求 Vertex。deepseek 仅使用独立 RP_DEEPSEEK_KEY 和受限现场材料。
+ * --scene-timeout-ms=20000 可延长观测等待，缺省跟随后端。内置合成卡可用 boothPhone。
  */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
+import { parseArgs } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
 import { scenarios } from "./rp-scenarios.mjs";
 import { trialCards, runtimeCards } from "./rp-transfer.mjs";
 import { plainRoles } from "./rp-experience.mjs";
 
-const [batch, ...cases] = process.argv.slice(2);
+const { positionals: [batch, ...cases], values } = parseArgs({
+  allowPositionals: true,
+  options: Object.fromEntries(["scene-extraction", "scene-model", "scene-timeout-ms"]
+    .map(name => [name, { type: "string", multiple: true }])),
+});
+const mode = values["scene-extraction"]?.[0];
+const target = values["scene-model"]?.[0];
+const timeout = values["scene-timeout-ms"]?.[0];
+if (Object.keys(values).length && (
+  Object.values(values).some(options => options.length !== 1) ||
+  !["shadow", "assisted"].includes(mode) || !["same", "deepseek"].includes(target) ||
+  (timeout !== undefined && (!/^[1-9]\d{0,4}$/u.test(timeout) || Number(timeout) > 30000))
+)) throw new Error("INVALID_SCENE_EXPERIMENT");
 const { RP_VERTEX_KEY: key, RP_CARD_ROOT: cards } = process.env;
+if (target === "deepseek" && (!process.env.RP_DEEPSEEK_KEY?.trim() ||
+    process.env.RP_DEEPSEEK_KEY.trim() === key?.trim())) throw new Error("RP_DEEPSEEK_KEY_REQUIRED");
 if (!key || !/^[\w-]+$/.test(batch ?? "") || !cases.length || new Set(cases).size !== cases.length ||
     cases.some(x => !Object.hasOwn(scenarios,x) || (!cards && scenarios[x].roles.some(([i])=>i<3)))) {
   throw new Error("需要 RP_VERTEX_KEY、RP_CARD_ROOT、批次名和案例名。可选案例 " + Object.keys(scenarios).join(", "));
@@ -24,6 +42,8 @@ if (!key || !/^[\w-]+$/.test(batch ?? "") || !cases.length || new Set(cases).siz
 const report = path.resolve(process.env.RP_REPORT_ROOT ?? "test-results/rp-vertex", batch);
 const prefixBatch = process.env.RP_PREFIX_BATCH;
 if (prefixBatch && !/^[\w-]+$/.test(prefixBatch)) throw new Error("INVALID_PREFIX_BATCH");
+// 重放报告只有公开正文，不能恢复该轮权威场景，也不把旧批次的正文转发给新提供方。
+if (mode && prefixBatch) throw new Error("INCOMPATIBLE_SCENE_PREFIX");
 if (cases.some(id=>fs.existsSync(path.join(report,id+".json")))) throw new Error("REPORT_EXISTS");
 fs.mkdirSync(report, { recursive: true });
 const load = file => import(pathToFileURL(path.resolve(process.env.RP_SRC ?? "src", file)).href);
@@ -35,9 +55,75 @@ const { HttpMemoryModel } = await load("application/memory/memory-runtime.ts");
 const { parseInlineSceneTags } = await load("domain/inline-scene-tags.ts");
 const config = { protocol:"google-gemini", baseUrl:"https://aiplatform.googleapis.com/v1/publishers/google" };
 const modelName = "gemini-3.8-flash";
+const sceneExperiment = mode ? {
+  mode, target, modelName: target === "same" ? modelName : "deepseek-flash",
+  timeoutMs: timeout === undefined
+    ? (await load("application/conversation/scene-extraction-service.ts")).DEFAULT_SCENE_EXTRACTION_TIMEOUT_MS
+    : Number(timeout),
+} : null;
+const fieldGroups = mode ? (await load("application/conversation/roleplay/scene-extraction/contract.ts")).fieldGroups : null;
+const deepSeek = { protocol: "openai-chat", provider: "deepseek", baseUrl: "https://api.deepseek.com" };
 // 可单独延长手工联调的传输等待时间。业务侧中断和复核器超时仍优先。
 const slow = process.env.RP_SLOW === "1";
 const port = new HttpModelAdapter(config, key, slow ? { streamHeaderTimeoutMs:180000, streamIdleTimeoutMs:180000 } : {});
+const extractionPort = target === "deepseek" ? new HttpModelAdapter(deepSeek, process.env.RP_DEEPSEEK_KEY.trim()) : port;
+
+// 调用用途由绑定决定。同提供方、同型号也不依赖提示词猜测。仅保留白名单字段名，不记录候选值和引文。
+function trackExtraction(run, save) {
+  return { async *stream(req) {
+    if (req.tools.length || req.messages.length !== 1 || req.messages[0].role !== "user" ||
+        req.messages[0].images || req.turnContext || req.sessionId || req.modelName !== sceneExperiment.modelName) {
+      throw new Error("SCENE_REQUEST_OUT_OF_SCOPE");
+    }
+    const call = { kind: "scene_extraction", modelName: req.modelName, turn: run.turns.length,
+      chars: req.system.length, tools: 0, size: 1 };
+    run.calls.push(call);
+    save();
+    const start = Date.now();
+    let draft = "";
+    try {
+      for await (const event of extractionPort.stream(req)) {
+        if (event.type === "text_delta" && draft.length <= 6144) draft += event.text;
+        if (event.type === "usage") {
+          if (event.inputTokens !== undefined) call.input = event.inputTokens;
+          if (event.outputTokens !== undefined) call.output = event.outputTokens;
+        }
+        if (event.type === "completed") call.stop = event.stopReason;
+        yield event;
+      }
+    } catch (error) {
+      call.error = req.signal?.aborted ? "SCENE_EXTRACTION_ABORTED" : "SCENE_EXTRACTION_FAILED";
+      throw error;
+    } finally {
+      call.ms = Date.now() - start;
+      try {
+        const raw = draft.trim();
+        const changes = JSON.parse(/^```(?:json)?\s*([\s\S]*?)\s*```$/iu.exec(raw)?.[1] ?? raw).changes;
+        if (Array.isArray(changes)) call.candidateFields = changes.slice(0, 12)
+          .map(change => change?.field).filter(field => typeof field === "string" && Object.hasOwn(fieldGroups, field));
+      } catch { /* 业务是否采信以本轮登记结果为准。 */ }
+      save();
+    }
+  } };
+}
+
+function summarizeCalls(calls) {
+  const count = items => ({
+    calls: items.length,
+    failed: items.filter(c => c.error || c.status === "failed").length,
+    input: items.reduce((n, c) => n + (c.input ?? 0), 0),
+    output: items.reduce((n, c) => n + (c.output ?? 0), 0),
+    missingUsage: items.filter(c => c.input === undefined || c.output === undefined).length,
+    totalMs: items.reduce((n, c) => n + (c.ms ?? 0), 0),
+  });
+  const auxiliary = calls.filter(c => c.kind === "scene_extraction");
+  return {
+    primary: count(calls.filter(c => c.kind === "scene" || c.kind === "phone")),
+    extraction: { ...count(auxiliary), withCandidate: auxiliary.filter(c => c.hasPatch).length,
+      rejected: auxiliary.reduce((n, c) => n + (c.rejectedCount ?? 0), 0) },
+    other: count(calls.filter(c => !["scene", "phone", "scene_extraction"].includes(c.kind))),
+  };
+}
 const plainStart = 3+trialCards.length;
 const names = ["千叶诗织","温言","温晴",...trialCards.map(s=>s.name),...plainRoles.map(([name])=>name)];
 const world = [{id:"store", name:"沈汀街", enabled:true, entries:[
@@ -82,12 +168,16 @@ async function play(id) {
   let now = Date.parse("2026-12-14T00:00:00+08:00") + startHour * 3600000;
   const origin = now;
   const run = { id, batch, modelName, roles, startedAt:new Date().toISOString(), skippedActivities:0, turns:[], calls:[] };
+  if (sceneExperiment) run.sceneExtraction = sceneExperiment;
   if (prefix) Object.assign(run, {prefixBatch, replayedTurns:prefix.length});
   run.startHour=startHour;
   if(slow)run.transportWaitMs=180000;
   if(process.env.RP_LOW==="1")run.sampling={reasoningEffort:"low"};
   if(windowCycle)run.windowCycle=windowCycle;
-  const save = () => fs.writeFileSync(file,JSON.stringify(run,null,2));
+  const save = () => {
+    if (sceneExperiment) run.byPurpose = summarizeCalls(run.calls);
+    fs.writeFileSync(file,JSON.stringify(run,null,2));
+  };
   let app;
   try {
     const trackedPort={async *stream(req){
@@ -109,6 +199,10 @@ async function play(id) {
             run.turns.at(-1)?.channel==="phone"?"phone":run.turns.at(-1)?.channel==="scene"?"scene":"other" };
         run.calls.push(call);
         const context=(req.turnContext??"")+"\n"+(req.system??"");
+        if (sceneExperiment) {
+          call.modelName = req.modelName;
+          if (call.kind === "scene") call.inlineSchema = req.system?.includes("[[nd:scene]]") ?? false;
+        }
         if(context.includes("【约定核对】"))call.agreement=true;
         if(context.includes("【核对对方的行动】"))call.playerEvidence=true;
         if(context.includes("【此刻的取舍】"))call.choice=true;
@@ -136,7 +230,11 @@ async function play(id) {
         try {
           for await (const event of port.stream(req)) {
             if(event.type==="text_delta"&&(call.continuity||call.kind==="verifier"||((goals||experience)&&call.kind==="scene")))draft+=event.text;
-            if(event.type==="usage")Object.assign(call,{input:event.inputTokens,output:event.outputTokens});
+            if(event.type==="usage"){
+              if(event.inputTokens!==undefined)call.input=event.inputTokens;
+              if(event.outputTokens!==undefined)call.output=event.outputTokens;
+            }
+            if(sceneExperiment && event.type==="text_delta" && call.firstTextMs===undefined)call.firstTextMs=Date.now()-t;
             if(event.type==="completed")call.stop=event.stopReason;
             if(event.type==="tool_call")(call.used??=[]).push(event.name??event.call?.name);
             yield event;
@@ -162,10 +260,18 @@ async function play(id) {
           save();
         }
       }};
-    const open=()=>createBackendApp(parseBackendConfig(["--app-root", root,"--port","0"]),{
+    let sceneExtraction;
+    const trackedExtraction = sceneExperiment ? trackExtraction(run, save) : null;
+    const open=()=>createBackendApp(parseBackendConfig(["--app-root", root,"--port","0"], sceneExperiment ? {} : process.env),{
       now:()=>new Date(now),timeZone:"Asia/Shanghai",disableMemoryRuntime:!experience,disablePresetAssistant:true,windowCycle,
       memoryIdleMs:365*86400000,memoryModelFactory:binding=>new HttpMemoryModel(trackedPort,binding),
-      modelPortFactory:()=>trackedPort,
+      ...(sceneExtraction ? { sceneExtraction } : {}),
+      modelPortFactory: binding => {
+        if (binding.capability !== "scene_extraction") return trackedPort;
+        if (!sceneExtraction || binding.resourceId !== sceneExtraction.resourceId ||
+            binding.modelName !== sceneExtraction.modelName) throw new Error("SCENE_ROUTE_MISMATCH");
+        return trackedExtraction;
+      },
     });
     app=open();
     save();
@@ -190,6 +296,16 @@ async function play(id) {
       if(stage!=null)c.setWindowStage(roleId,w,{stageId:"stage_"+stage,stageLocked:locked});
       seats.push({roleId,w,name:displayName});
     }
+    if (sceneExperiment && !group) {
+      // 先在临时应用登记模型和角色，再以该案例的显式授权重启。凭据只交给内存中的协议适配器。
+      const auxiliaryId = target === "same" ? resourceId :
+        resources.create({ kind: "model", name: "DeepSeek RP", config: deepSeek }).resourceId;
+      sceneExtraction = { mode, roleIds: seats.map(seat => seat.roleId), resourceId: auxiliaryId,
+        modelName: sceneExperiment.modelName, timeoutMs: sceneExperiment.timeoutMs };
+      await app.close();
+      app = open();
+      ({conversation:c,messages}=app.services);
+    }
     const room=group ? rooms.create(roomName,seats.map(s=>s.roleId)).roomId : null;
     if (group) run.roomName=roomName;
     for(const [hours,content,channel="scene",order=[0,1]] of turns){
@@ -201,8 +317,28 @@ async function play(id) {
         const state=()=>c.getWindowSceneState(roleId,w).state;
         step.before=state().progression?.currentStageId;
         const prior=new Set(messages.list(roleId,w,null,60).items.map(m=>m.messageId));
+        const submittedAt = Date.now();
         const sent=c.submitMessage(roleId,w,{content,channel,submissionId:randomUUID(),sourcePlatform:"nowadays"});
         await c.waitForQuiescent(roleId,slow?480000:240000);
+        if (sceneExtraction) {
+          step.quiescentMs = Date.now() - submittedAt;
+          step.invalidScenePatch = c.getWindowSceneState(roleId,w).lastScenePatchInvalid;
+          const call = run.calls.findLast(entry => entry.turn === run.turns.length && entry.kind === "scene_extraction");
+          if (call) {
+            // 传输完成与候选校验分开记录。只回读该临时角色、该轮执行的提取结算。
+            await app.services.resources.waitForRoleInflightIdle(roleId, 1000);
+            const settled = app.roleAccess.withStore(roleId, ({ business }) => business.db.prepare(`
+              SELECT status, error_code AS errorCode,
+                json_extract(raw_response_json,'$.rawResponse.hasPatch') AS hasPatch,
+                json_extract(raw_response_json,'$.rawResponse.rejectedCount') AS rejectedCount
+              FROM model_calls WHERE role_id = ? AND resource_id = ? AND model_name = ?
+                AND execution_id = (SELECT processed_by_execution_id FROM messages WHERE message_id = ?)
+                AND json_extract(raw_response_json,'$.rawResponse.purpose') = 'scene_extraction'`)
+              .get(roleId, sceneExtraction.resourceId, sceneExtraction.modelName, sent.message.messageId));
+            if (settled) Object.assign(call, { ...settled, hasPatch: !!settled.hasPatch });
+            else call.status = "unsettled";
+          }
+        }
         if(windowCycle)await c.waitForWindowCompactions(roleId);
         const latest=messages.list(roleId,w,null,60).items.filter(m=>!prior.has(m.messageId)&&m.sender==="assistant");
         for(const m of latest)step.replies.push({name,text:m.content,status:m.status});

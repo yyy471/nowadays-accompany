@@ -7,6 +7,15 @@ import { ContextDraft } from "./context/provider.js";
 import type { RoleplayPromptInput, RuntimeSettings } from "./prompt-input.js";
 import type { AgentSystemPrompt } from "../agent-system-prompt.js";
 
+/** 工具续轮只替换角色状态和本轮材料。身份、阶段、输入、协议与时间沿用执行快照。 */
+export type RoleplayTurnSnapshot = Readonly<Pick<RoleplayPromptInput,
+  | "roleContext" | "cardRuntime" | "stageJustChanged" | "pendingMessages" | "dialogueMode"
+  | "storyContinue" | "dialoguePreset" | "replyChannel" | "nowIso" | "sceneLedger" | "sceneOutputMode"
+>>;
+export type RoundInput = Omit<RoleplayPromptInput, keyof RoleplayTurnSnapshot> & {
+  roleState: Pick<RoleplayPromptInput["roleContext"], "state" | "stateVersion">;
+};
+
 /** 每个会话服务独立配置。卡片按执行冻结，渠道与上下文按模型轮重建。 */
 export class RoleplayRuntimeFactory {
   readonly cards: CardRuntimeFactory;
@@ -16,6 +25,18 @@ export class RoleplayRuntimeFactory {
 
   constructor(private readonly settings: RuntimeSettings, extension?: CardExtensionSlot) {
     this.cards = new CardRuntimeFactory(extension);
+  }
+
+  forExecution(snapshot: RoleplayTurnSnapshot) {
+    const { roleContext, ...fixed } = snapshot;
+    const nowIso = fixed.nowIso ?? this.settings.now().toISOString();
+    const cardRuntime = fixed.cardRuntime ?? this.cards.create(roleContext, fixed.sceneLedger?.state.progression?.currentStageId);
+    return {
+      assembleRound: ({ roleState, ...round }: RoundInput): AgentSystemPrompt => this.create({
+        ...round, ...fixed, cardRuntime, nowIso,
+        roleContext: { ...roleContext, state: roleState.state, stateVersion: roleState.stateVersion },
+      }),
+    };
   }
 
   create(input: RoleplayPromptInput): AgentSystemPrompt {

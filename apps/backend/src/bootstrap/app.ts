@@ -6,6 +6,7 @@ import { RoomSceneGenerator } from "../application/media/room-scenes.js";
 import { createRoomModel } from "../application/conversation/room-model.js";
 import { ExtensionHost } from "../application/extensions/extension-host.js";
 import { ConversationService } from "../application/conversation/conversation-service.js";
+import type { SceneExtractionOptions } from "../application/conversation/scene-extraction-service.js";
 import type { ChatModelPortFactory } from "../application/conversation/turn-model.js";
 import { AutonomyService } from "../application/conversation/autonomy-service.js";
 import { FeedEventHub } from "../application/conversation/feed-events.js";
@@ -83,6 +84,8 @@ export interface BackendAppOptions {
   createTurnEngine?: import("../application/conversation/turn-engine.js").TurnEngineFactory;
   toolForegroundWaitMs?: number;
   modelPortFactory?: ChatModelPortFactory;
+  /** 仅宿主显式指定模型和授权角色后才启用现场提取试验。 */
+  sceneExtraction?: SceneExtractionOptions;
   memoryModelFactory?: MemoryModelFactory;
   memoryWindowBaseMessages?: number;
   memoryTriggerStepMessages?: number;
@@ -507,6 +510,7 @@ function assembleBackendApp(
         : { toolForegroundWaitMs: options.toolForegroundWaitMs }),
       outbound: outboundNetwork,
       ...(options.modelPortFactory === undefined ? {} : { modelPortFactory: options.modelPortFactory }),
+      ...(options.sceneExtraction === undefined ? {} : { sceneExtraction: options.sceneExtraction }),
       ...(options.windowCycle === undefined
         ? {}
         : { windowCycle: options.windowCycle }),
@@ -599,6 +603,7 @@ function assembleBackendApp(
     stopExchanges: (roleId) => {
       stopRoomRole(roleId);
       conversation.cancelRoleStageVerifications(roleId);
+      conversation.cancelRoleSceneExtraction(roleId);
       autonomy.coplay.discard(batch => batch.roleId === roleId);
       void managedEngineering.stop(roleId).catch(error => console.warn("PI_STOP_FAILED", roleId, error));
       conversation.exchanges.stop(roleId);

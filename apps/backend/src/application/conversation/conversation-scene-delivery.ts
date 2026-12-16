@@ -1,0 +1,204 @@
+import type Database from "better-sqlite3";
+import type { ClaimedMessage } from "../../domain/conversation.js";
+import type { ExecutionRecord, MessageChannel } from "../../domain/conversation-records.js";
+import type { DialogueMode, SceneLedgerPatch, WindowSceneState } from "../../domain/scene-ledger.js";
+import type { SceneBackground } from "../../domain/scene-background.js";
+import type { ConversationStore, CommitConversationInput } from "../../storage/conversation/conversation-store.js";
+import { SceneLedgerStore } from "../../storage/conversation/scene-ledger-store.js";
+import type { PreparedRoleplayTurn } from "./conversation-roleplay-turn.js";
+import type { OutfitBrief } from "./roleplay/prompt-input.js";
+import { sceneSourceKey, type SceneOutputDraft } from "./roleplay/scene-output.js";
+
+interface SceneTurn {
+  turn: PreparedRoleplayTurn;
+  sceneOutput: SceneOutputDraft;
+  execution: ExecutionRecord;
+  windowId: string;
+  dialogueMode: DialogueMode;
+  store: Pick<ConversationStore, "getRoleContext" | "getExecution" | "listClaimedMessages" | "listMessageSegments">;
+}
+
+export const locationPatch = (background: SceneBackground): SceneLedgerPatch => ({
+  timeAndScene: {
+    location: background.location,
+    subLocation: background.subLocation,
+    backgroundCategory: background.fallbackCategory ?? "neutral",
+  },
+});
+
+/** 只在事务外执行。提取的证据来自已清理的本轮原话，重答与后续消息各自有独立执行编号。 */
+export async function extractTurnScene(input: SceneTurn & {
+  scene: WindowSceneState;
+  reply: string;
+  userLines: readonly string[];
+  mayDispatch: boolean;
+  signal: AbortSignal;
+  checkRunning: () => void;
+}): Promise<void> {
+  const { sceneOutput, execution, store, windowId, dialogueMode } = input;
+  const { resolvedPreset, sceneLedgerStore, initialRoleMeta } = input.turn;
+  const { checkpoint } = sceneOutput.plan;
+  if (!checkpoint || !resolvedPreset || !sceneLedgerStore) return;
+  const sourceCurrent = () => sceneSourceKey(store.getExecution(execution.executionId),
+    store.listClaimedMessages(execution.executionId)) === checkpoint.sourceKey;
+  const latest = sceneLedgerStore.getWindowState(windowId, dialogueMode);
+  sceneOutput.stale = checkpoint.version !== latest.version || checkpoint.stageEntryId !== latest.stageEntryId ||
+    checkpoint.definitionRevision !== store.getRoleContext().definitionRevision ||
+    checkpoint.presetVersion !== resolvedPreset.version || !sourceCurrent();
+  if (sceneOutput.stale || !input.mayDispatch) {
+    if (sceneOutput.mode === "assisted") sceneOutput.invalid = true;
+    return;
+  }
+  await sceneOutput.extract({
+    executionId: execution.executionId, roleName: initialRoleMeta.displayName, userLines: input.userLines,
+    reply: input.reply, scene: input.scene, preset: resolvedPreset, signal: input.signal,
+  });
+  input.checkRunning();
+  sceneOutput.stale = !sourceCurrent();
+}
+
+/** 必须在 commitConversation 已持有的原事务内执行。此处只有同步复查、合入与独立复核入队。 */
+export function commitTurnScene(input: SceneTurn & {
+  db: Database.Database;
+  replyChannel: MessageChannel;
+  completionOnly: boolean;
+  initialOutfitBrief: OutfitBrief | null;
+  inlineOutfitId: string | undefined;
+  stateOutfitId: unknown;
+  sceneBackgrounds: readonly { offset: number; background: SceneBackground }[];
+  inheritedBackgroundCount: number;
+  interruptedPlace: SceneLedgerPatch | undefined;
+  resetScene: boolean;
+  checkFacts: boolean;
+  checkProgress: boolean;
+  pendingMessages: readonly ClaimedMessage[];
+}): NonNullable<CommitConversationInput["onBeforeComplete"]> {
+  const { db, store, execution, windowId, dialogueMode, replyChannel, completionOnly, sceneOutput,
+    initialOutfitBrief, inlineOutfitId, stateOutfitId, sceneBackgrounds, inheritedBackgroundCount,
+    interruptedPlace, resetScene, checkFacts, checkProgress, pendingMessages } = input;
+  const { sceneLedgerStore, resolvedPreset, replyStageSnapshot, replyStageId, sceneStateRecord,
+    stageVerificationStore, cardRevision, frozenReplyStage, cardRuntime } = input.turn;
+  const { checkpoint } = sceneOutput.plan;
+  return ({ replyMessage, now }) => {
+    if (completionOnly) {
+      return;
+    }
+    // 手机和后台回复保留实际用卡；它们不推进现场账本的锚点。
+    if (replyChannel === "phone" || sceneLedgerStore === null || resolvedPreset === null) {
+      if (replyStageSnapshot !== undefined) {
+        (sceneLedgerStore ?? new SceneLedgerStore(db, execution.roleId)).saveMessageSnapshot({
+          messageId: replyMessage.messageId,
+          windowId,
+          sequence: replyMessage.sequence,
+          snapshot: replyStageSnapshot.snapshot,
+          replyStageId: replyStageSnapshot.stageId,
+          replyStageOnly: true,
+          now,
+        });
+      }
+      return;
+    }
+    const { patches: collectedScenePatches, captures: collectedCapturedBlocks, invalid: invalidScenePatch } = sceneOutput;
+    if (checkpoint) {
+      const latest = sceneLedgerStore.getWindowState(windowId, dialogueMode);
+      if (sceneOutput.stale || checkpoint.version !== latest.version || checkpoint.stageEntryId !== latest.stageEntryId ||
+          checkpoint.definitionRevision !== store.getRoleContext().definitionRevision) {
+        // 手改优先。跳过整次场景合入，连换场和瞬时动作清理也不能覆盖新快照。
+        sceneLedgerStore.saveMessageSnapshot({
+          messageId: replyMessage.messageId, windowId, sequence: replyMessage.sequence,
+          snapshot: latest.state, replyStageId, invalidScenePatch: true, now,
+        });
+        return;
+      }
+    }
+    const hasStoredLedger = (sceneStateRecord?.version ?? 0) > 0;
+    if (
+      !resolvedPreset.hasAnyWritableSceneOutput &&
+      replyStageId === null &&
+      resolvedPreset.captureSpecs.length === 0 &&
+      collectedScenePatches.length === 0 &&
+      collectedCapturedBlocks.length === 0 &&
+      !hasStoredLedger && inlineOutfitId === undefined && initialOutfitBrief?.current == null
+    ) {
+      return;
+    }
+    const enabledSectionKeys = new Set<string>();
+    for (const key of resolvedPreset.enabledBuiltinGroups) {
+      enabledSectionKeys.add(`builtin:${key}`);
+    }
+    if (replyStageId !== null) {
+      enabledSectionKeys.add("builtin:progression");
+    }
+    for (const item of resolvedPreset.customSceneItems) {
+      enabledSectionKeys.add(`custom:${item.customSchema.key}`);
+    }
+    for (const item of resolvedPreset.tagCaptureItems) {
+      enabledSectionKeys.add(`capture:${item.id}`);
+    }
+    const lastSegment = sceneBackgrounds.length > inheritedBackgroundCount
+      ? store.listMessageSegments(replyMessage.messageId).at(-1) : undefined;
+    const lastArrival = lastSegment === undefined ? undefined : sceneBackgrounds
+      .slice(inheritedBackgroundCount).reverse().find(point => point.offset <= lastSegment.startOffset)?.background;
+    // 本轮没有新地点时才补写中断处。否则中断地点会被误当成本轮新站位、陈设的归属地。
+    const hasPlace = lastArrival !== undefined || collectedScenePatches.some(patch => patch.timeAndScene?.location !== undefined);
+    const patches = [
+      ...(interruptedPlace && !hasPlace ? [interruptedPlace] : []),
+      ...collectedScenePatches,
+      ...(lastArrival === undefined ? [] : [locationPatch(lastArrival)]),
+    ];
+    const updated = sceneLedgerStore.commitTurnSceneState({
+      outfitId: inlineOutfitId ?? (typeof stateOutfitId === "string" ? stateOutfitId : initialOutfitBrief?.current?.outfitId),
+      previousOutfitId: initialOutfitBrief?.current?.outfitId,
+      outfitChanged: inlineOutfitId !== undefined || typeof stateOutfitId === "string",
+      windowId,
+      dialogueMode,
+      messageId: replyMessage.messageId,
+      sequence: replyMessage.sequence,
+      replyStageId,
+      ...(resetScene && sceneStateRecord ? { laterSceneFromVersion: sceneStateRecord.version } : {}),
+      ...((checkFacts || sceneOutput.mode === "assisted") && resolvedPreset.enabledBuiltinGroups.has("goals") ? {
+        goalEvidence: {
+          checkProgress,
+          lines: [
+            ...pendingMessages.map(m => ({ source: "user" as const, sequence: m.sequence, text: m.content })),
+            { source: "self" as const, sequence: replyMessage.sequence, text: replyMessage.content },
+          ],
+        },
+      } : {}),
+      patches,
+      capturedBlocks: collectedCapturedBlocks,
+      allowedBuiltinGroups: resolvedPreset.enabledBuiltinGroups,
+      allowedCustomSchemas: resolvedPreset.allowedCustomSchemas,
+      allowedCaptureIds: new Set(
+        resolvedPreset.tagCaptureItems.map((item) => item.id),
+      ),
+      enabledSectionKeys,
+      invalidScenePatch,
+      now,
+    });
+    if (stageVerificationStore !== null && cardRevision !== null && replyStageId !== null &&
+      frozenReplyStage?.stageEntryId === updated.stageEntryId &&
+      cardRuntime.transition.canReview(replyChannel, updated.state.progression?.stageLocked === true)
+    ) {
+      const proposal = sceneOutput.proposal;
+      stageVerificationStore.enqueue({
+        windowId,
+        dialogueMode,
+        anchorMessageId: replyMessage.messageId,
+        executionId: execution.executionId,
+        fromStageId: replyStageId,
+        cardRevision,
+        stageEntryId: updated.stageEntryId,
+        proposal: proposal !== null && cardRuntime.transition.accepts(proposal.to) ? proposal : null,
+        now,
+      });
+    }
+    return {
+      sceneStateUpdated: {
+        windowId,
+        version: updated.version,
+        updatedKeys: updated.sectionMeta.updatedKeys,
+      },
+    };
+  };
+}

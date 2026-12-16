@@ -2,6 +2,7 @@ import { isAdminSeat } from "../../../domain/admin-seat.js";
 import { filterPresetItemsByChannel, selectGuardrailRules } from "../../../domain/dialogue-preset.js";
 import type { StageCompileChannel } from "../../role/role-card-compiler.js";
 import type { RoleplayPromptInput } from "./prompt-input.js";
+import { canExtractScene } from "./scene-extraction/index.js";
 import type { ChannelKind } from "./runtime-types.js";
 
 /** 角色身份、运行环境和文本渠道是独立维度。群聊沿用现场排版，不能借用直聊的私有写入权限。 */
@@ -25,7 +26,10 @@ export class ChannelPolicyFactory {
     const promptPresetItems = input.autonomy === null
       ? filterPresetItemsByChannel(resolvedPreset?.promptItems ?? [], channelScope) : [];
     const sceneFeatureActive = sceneReply && (resolvedPreset?.hasAnySceneFeatureForGuardrails ?? input.sceneLedger?.enabled === true);
-    const writableSceneOutput = sceneReply && (resolvedPreset?.hasAnyWritableSceneOutput ?? input.sceneLedger?.enabled === true);
+    const assisted = kind === "scene" && input.sceneOutputMode === "assisted" &&
+      resolvedPreset !== null && canExtractScene(resolvedPreset);
+    const writableSceneOutput = sceneReply && !assisted &&
+      (resolvedPreset?.hasAnyWritableSceneOutput ?? input.sceneLedger?.enabled === true);
     const guardrailsEnabled = input.autonomy === null && (resolvedPreset?.guardrailsEnabled ?? true);
     const activeGuardrailRules = guardrailsEnabled
       ? selectGuardrailRules(resolvedPreset?.guardrailRules, sceneFeatureActive ? "scene" : "conversation")

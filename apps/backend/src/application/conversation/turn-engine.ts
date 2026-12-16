@@ -18,6 +18,7 @@ export interface TurnInput {
   taskId?: string | null;
   resume?: boolean;
   replyStage?: AgentReplyStageContext;
+  sceneOutput?: AgentExecutionState["sceneOutput"];
 }
 
 /** 宿主一次只委托一段角色决策。返回意图，任务状态与业务提交仍由宿主裁定。 */

@@ -140,6 +140,9 @@ export class AgentGraphRunner implements TurnEngine {
     if (state.replyStage === undefined && input.replyStage !== undefined) {
       state = { ...state, replyStage: input.replyStage };
     }
+    if (!saved && input.sceneOutput !== undefined) {
+      state = { ...state, sceneOutput: input.sceneOutput };
+    }
     let step = saved?.step ?? 0;
     let nextNode: ExecutionNode = saved?.nextNode ?? "model";
     if (saved?.state.stopKind && nextNode !== "done") this.deps.onSegmentHalt?.(saved.state.stopKind);
@@ -344,7 +347,15 @@ export class AgentGraphRunner implements TurnEngine {
     let inlineParser: InlinePerformanceTagParser | null = null;
     const inlineScene = this.deps.inlineSceneTags;
     const inlineCapture = this.deps.inlineCaptureTags;
+    // 只将成功尝试的隐藏候选交回宿主。已经发布的正文和演出偏移仍按原时序保留。
+    const patches: SceneLedgerPatch[] = [];
+    const captures: CapturedTagBlock[] = [];
+    let invalidScene = false;
+    let truncatedCapture = false;
     const resetInlineParsers = (): void => {
+      patches.length = 0;
+      captures.length = 0;
+      invalidScene = truncatedCapture = false;
       thinkParser = stripThinkingTags || stripContinuityTags
         ? new InlineThinkTagParser({ enabled: stripThinkingTags, continuity: stripContinuityTags }) : null;
       sceneParser = inlineScene === undefined
@@ -360,25 +371,17 @@ export class AgentGraphRunner implements TurnEngine {
     };
     resetInlineParsers();
     let inlineFlushed = false;
-    const deliverScenePatches = (patches: readonly SceneLedgerPatch[]): void => {
-      if (patches.length === 0) return;
-      inlineScene?.onPatches?.(patches);
-    };
-    const deliverCaptures = (captures: readonly CapturedTagBlock[]): void => {
-      if (captures.length === 0) return;
-      inlineCapture?.onCaptures?.(captures);
-    };
     // 严格流水线顺序：InlineThinkTagParser -> InlineSceneTagParser -> InlineCaptureTagParser -> InlinePerformanceTagParser（B-11）。
     const pushDownstreamTags = (text: string): void => {
       let remainder = text;
       if (sceneParser !== null) {
         const sceneChunk = sceneParser.push(remainder);
-        deliverScenePatches(sceneChunk.patches);
+        patches.push(...sceneChunk.patches);
         remainder = sceneChunk.text;
       }
       if (captureParser !== null) {
         const captureChunk = captureParser.push(remainder);
-        deliverCaptures(captureChunk.captures);
+        captures.push(...captureChunk.captures);
         remainder = captureChunk.text;
       }
       if (inlineParser === null) {
@@ -404,7 +407,7 @@ export class AgentGraphRunner implements TurnEngine {
         if (thinkTail.length > 0) {
           if (sceneParser !== null) {
             const sHead = sceneParser.push(thinkTail);
-            deliverScenePatches(sHead.patches);
+            patches.push(...sHead.patches);
             tailText = sHead.text;
           } else {
             tailText = thinkTail;
@@ -413,19 +416,19 @@ export class AgentGraphRunner implements TurnEngine {
       }
       if (sceneParser !== null) {
         const sceneTail = sceneParser.flush();
-        deliverScenePatches(sceneTail.patches);
-        if (sceneParser.invalidCount > 0) inlineScene?.onInvalidPatch?.();
+        patches.push(...sceneTail.patches);
+        invalidScene = sceneParser.invalidCount > 0;
         tailText = `${tailText}${sceneTail.text}`;
       }
       if (captureParser !== null) {
         if (tailText.length > 0) {
           const capHead = captureParser.push(tailText);
-          deliverCaptures(capHead.captures);
+          captures.push(...capHead.captures);
           tailText = capHead.text;
         }
         const capTail = captureParser.flush();
-        deliverCaptures(capTail.captures);
-        if (captureParser.truncatedCount > 0) inlineCapture?.onTruncated?.();
+        captures.push(...capTail.captures);
+        truncatedCapture = captureParser.truncatedCount > 0;
         tailText = `${tailText}${capTail.text}`;
       }
       if (inlineParser === null) {
@@ -669,6 +672,10 @@ export class AgentGraphRunner implements TurnEngine {
       });
     }
     this.deps.checkRunning();
+    if (patches.length) inlineScene?.onPatches?.(patches);
+    if (invalidScene) inlineScene?.onInvalidPatch?.();
+    if (captures.length) inlineCapture?.onCaptures?.(captures);
+    if (truncatedCapture) inlineCapture?.onTruncated?.();
     const delivery = {
       text: state.text + roundText.slice(echoChars),
       lastRoundEchoOnly: echoChars > 0 && echoChars === roundText.length,

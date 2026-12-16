@@ -1,0 +1,68 @@
+import { z } from "zod";
+import type { BuiltinSceneGroupKey, ResolvedDialoguePreset } from "../../../../domain/dialogue-preset.js";
+import { sceneLedgerPatchSchema, type SceneLedgerPatch, type WindowSceneState } from "../../../../domain/scene-ledger.js";
+
+export interface SceneExtractionInput {
+  readonly roleName: string;
+  readonly userLines: readonly string[];
+  readonly reply: string;
+  readonly scene: WindowSceneState;
+  readonly preset: ResolvedDialoguePreset;
+}
+
+export interface SceneExtractionResult {
+  readonly patch: SceneLedgerPatch | null;
+  /** 只返回固定错误码，不把原文、模型输出或校验器错误带回诊断。 */
+  readonly rejected: readonly string[];
+}
+
+// 共用同一份字段表生成提示和检查写权。其余键（包括潜台词、身份、授权和阶段）一概不接收。
+export const fieldGroups = {
+  storyTime: "time_and_scene", location: "time_and_scene", subLocation: "time_and_scene",
+  fixedAppearance: "time_and_scene", weather: "time_and_scene", lightingAndEnv: "time_and_scene",
+  position: "present_and_spatial", action: "present_and_spatial",
+  holding: "present_and_spatial", release: "present_and_spatial", spatialRelations: "present_and_spatial",
+  appearance: "character_profiles", clothing: "character_profiles",
+  goal: "goals", tone: "relationship_and_tone", note: "notes",
+} as const satisfies Record<string, BuiltinSceneGroupKey>;
+
+export type ExtractionField = keyof typeof fieldGroups;
+
+const shortText = z.string().trim().min(1).max(96).regex(/^[^\p{C}<>\[\]{}]+$/u);
+const step = z.enum(["intent", "proposal", "started", "done"]);
+export const changeSchema = z.strictObject({
+  field: z.enum(Object.keys(fieldGroups) as ExtractionField[]),
+  source: z.string().regex(/^(?:U[1-9]\d?|R1)$/u),
+  quote: shortText.min(2),
+  value: shortText,
+  name: shortText.max(80).optional(),
+  step: step.optional(),
+}).refine(c => (c.field === "goal") === !!c.step &&
+  (c.field === "appearance" || c.field === "clothing") === !!c.name);
+export type SceneChange = z.infer<typeof changeSchema>;
+
+// 辅助调用边界和宿主提交前共用。领域补丁为兼容旧卡会忽略未知键，这里必须连同嵌套越权一起拒绝。
+const time = sceneLedgerPatchSchema.shape.timeAndScene.unwrap().pick({
+  storyTime: true, location: true, subLocation: true, fixedAppearance: true, weather: true, lightingAndEnv: true,
+}).strict();
+const person = z.strictObject({
+  name: shortText.max(80), kind: z.enum(["role", "protagonist"]),
+  action: shortText.optional(), position: shortText.optional(), holding: z.union([shortText, z.literal("")]).optional(),
+}).refine(p => p.action || p.position || p.holding !== undefined);
+const profile = z.strictObject({
+  name: shortText.max(80), appearance: shortText.optional(), clothing: shortText.optional(),
+}).refine(p => p.appearance || p.clothing);
+const goal = z.strictObject({
+  title: shortText.min(2).max(48), progress: shortText, basis: shortText.min(2),
+  status: z.enum(["active", "completed"]), step,
+}).refine(g => g.progress === g.basis && g.basis.includes(g.title) && (g.status === "completed") === (g.step === "done"));
+
+export const extractedPatch = z.strictObject({
+  timeAndScene: time.refine(t => Object.keys(t).length && Object.values(t).every(v => shortText.safeParse(v).success)).optional(),
+  upsertPresent: z.array(person).min(1).max(2).optional(),
+  spatialRelations: shortText.optional(),
+  characterProfiles: z.array(profile).min(1).max(12).optional(),
+  upsertGoals: z.array(goal).min(1).max(12).optional(),
+  relationshipAndTone: z.strictObject({ tone: shortText }).optional(),
+  appendNotes: z.array(shortText).min(1).max(12).optional(),
+});
