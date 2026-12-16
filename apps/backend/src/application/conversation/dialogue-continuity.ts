@@ -2,7 +2,8 @@ import type { ClaimedMessage, ConversationMessageView } from "../../domain/conve
 import type { BuiltinSceneGroupKey } from "../../domain/dialogue-preset.js";
 import type { WindowSceneState } from "../../domain/scene-ledger.js";
 import { describeGoalStep } from "../../domain/goal-evidence.js";
-import { containsReportedSpeech, segmentMessage } from "../../domain/message-segments.js";
+import { segmentMessage } from "../../domain/message-segments.js";
+import { proposalLines } from "./role-decision.js";
 import { memoryQueryTokens } from "../../domain/memory-query-tokens.js";
 import { correctionSignal } from "./recall-history-retrieval.js";
 
@@ -101,11 +102,7 @@ function agreementTerms(text: string): string[] {
 }
 
 function ownLines(m: ConversationMessageView): string[] {
-  // 转述里的第一人称不能脱离说话人单独拿来对照。短信也可能转发他人的请求。
-  if (containsReportedSpeech(m.content)) return [];
-  if (m.channel === "phone") return /[“「『"]/u.test(m.content) ? [] : [m.content];
-  return segmentMessage(m.content, /[“「『"]/u.test(m.content) ? "story" : "chat")
-    .filter(s => s.kind === "speech" && !s.otherSpeaker).map(s => s.text);
+  return proposalLines({ text: m.content, phone: m.channel === "phone" });
 }
 
 /** 历史原话只作定位。提醒核对回应和后来变更，不把关键词、临近发言或转述直接判作承诺。 */

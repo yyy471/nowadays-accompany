@@ -241,6 +241,7 @@ export class AgentGraphRunner implements TurnEngine {
       budgetMode,
       budgetUsed,
       budgetLimit,
+      stripContinuityTags = false,
       ...request
     } = selectAgentContext({
       request: {
@@ -344,7 +345,8 @@ export class AgentGraphRunner implements TurnEngine {
     const inlineScene = this.deps.inlineSceneTags;
     const inlineCapture = this.deps.inlineCaptureTags;
     const resetInlineParsers = (): void => {
-      thinkParser = stripThinkingTags ? new InlineThinkTagParser() : null;
+      thinkParser = stripThinkingTags || stripContinuityTags
+        ? new InlineThinkTagParser({ enabled: stripThinkingTags, continuity: stripContinuityTags }) : null;
       sceneParser = inlineScene === undefined
         ? null
         : new InlineSceneTagParser(sceneTagParserOptions(inlineScene));
@@ -570,7 +572,8 @@ export class AgentGraphRunner implements TurnEngine {
             ...(event.continuation === undefined || calls.some(c => needsCredentialEntry(c.name, c.arguments))
               ? {}
               : { continuation: { ...event.continuation, resourceId: current.resourceId } }),
-            ...(event.rawResponse === undefined || calls.some(c => needsCredentialEntry(c.name, c.arguments))
+            // 原始协议分片可能包含临时场记。该轮只保存净化过的续轮材料及计量。
+            ...(event.rawResponse === undefined || stripContinuityTags || calls.some(c => needsCredentialEntry(c.name, c.arguments))
               ? {}
               : { rawResponse: event.rawResponse }),
           };
@@ -596,7 +599,7 @@ export class AgentGraphRunner implements TurnEngine {
       if (
         streamFailure === null &&
         completed !== null &&
-        (stripThinkingTags ||
+        (stripThinkingTags || stripContinuityTags ||
           this.deps.stripReplyChannelHeader ||
           inlinePerformance !== undefined ||
           inlineScene !== undefined ||
@@ -607,6 +610,7 @@ export class AgentGraphRunner implements TurnEngine {
           completed.continuation,
           {
             stripThinkingTags,
+            stripContinuityTags,
             stripReplyChannelHeader: this.deps.stripReplyChannelHeader === true,
             ...(inlinePerformance === undefined
               ? {}
@@ -1225,6 +1229,7 @@ export class AgentGraphRunner implements TurnEngine {
 /** 续轮材料可见正文需要剥离的标签来源（DL-206 / DL-210 / B-11）。 */
 export interface ContinuationVisibleTagOptions {
   stripThinkingTags?: boolean;
+  stripContinuityTags?: boolean;
   stripReplyChannelHeader?: boolean;
   performance?: AgentInlinePerformanceOptions;
   scene?: AgentInlineSceneOptions;
@@ -1268,6 +1273,7 @@ export function stripInlineVisibleTagsFromContinuation(
   const stripThinkingTags = options.stripThinkingTags ?? true;
   const clean = (texts: readonly string[]) => cleanContinuationTexts(
     texts, performanceOptions, sceneOptions, captureOptions, stripThinkingTags, options.stripReplyChannelHeader === true,
+    options.stripContinuityTags === true,
   );
   switch (continuation.protocol) {
     case "anthropic-messages":
@@ -1353,11 +1359,12 @@ function cleanContinuationTexts(
   captureOptions: InlineCaptureTagOptions | undefined,
   stripThinkingTags: boolean,
   stripReplyChannelHeader: boolean,
+  stripContinuityTags: boolean,
 ): string[] {
   if (texts.length === 0) return [];
   let cleaned: readonly string[] = texts;
-  if (stripThinkingTags) {
-    cleaned = streamCleanTexts(cleaned, new InlineThinkTagParser());
+  if (stripThinkingTags || stripContinuityTags) {
+    cleaned = streamCleanTexts(cleaned, new InlineThinkTagParser({ enabled: stripThinkingTags, continuity: stripContinuityTags }));
   }
   if (sceneOptions !== undefined) {
     cleaned = streamCleanTexts(cleaned, new InlineSceneTagParser(sceneOptions));

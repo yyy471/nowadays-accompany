@@ -123,6 +123,21 @@ export class StageVerificationStore {
     return row ? mapCandidate(row) : null;
   }
 
+  /** 仅供新阶段首次承接。限定在原卡修订、本窗及已落库的复核，不读取提名或判词。 */
+  appliedSceneSources(windowId: string, anchor: string, revision: number): string[] {
+    const rows = this.db.prepare(`SELECT m.message_id AS id, m.deleted_at AS deleted, m.sender, m.channel
+      FROM stage_verification_candidates c
+      JOIN json_each(c.evidence_message_ids_json) e
+      LEFT JOIN messages m ON m.message_id = e.value AND m.window_id = c.window_id
+      WHERE c.role_id = ? AND c.window_id = ? AND c.anchor_message_id = ?
+        AND c.card_revision = ? AND c.status = 'applied'
+      ORDER BY m.sequence`).all(this.roleId, windowId, anchor, revision) as
+        { id: string | null; deleted: string | null; sender: string; channel: string }[];
+    // 混合证据中的短信可能包含更正。任何一项不可用时，整批不摘。
+    if (rows.some(row => !row.id || row.deleted !== null || row.channel !== "scene")) return [];
+    return rows.flatMap(row => row.sender === "user" && row.id ? [row.id] : []);
+  }
+
   listPending(): StageVerificationCandidate[] {
     const rows = this.db.prepare(`SELECT ${CANDIDATE_COLUMNS}
       FROM stage_verification_candidates c JOIN messages m ON m.message_id = c.anchor_message_id

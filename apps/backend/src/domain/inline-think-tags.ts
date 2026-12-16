@@ -13,6 +13,8 @@ export interface InlineThinkTagOptions {
   enabled?: boolean;
   /** 单段思考块最大字符数；超限未闭合时丢弃并恢复普通扫描。 */
   maxBlockLength?: number;
+  /** 直聊的临时事实记录也需先于补丁和演出标签丢弃，开关与思考标签独立。 */
+  continuity?: boolean;
 }
 
 export interface InlineThinkChunk {
@@ -29,33 +31,41 @@ export interface InlineThinkParseResult {
 
 const DEFAULT_MAX_THINK_BLOCK_LENGTH = 65_536;
 const OPEN_THINK_PATTERN = /<(thinking|thought|think)(?:\s[^>\n]*)?>/iu;
+const OPEN_CONTINUITY_PATTERN = /<(nd-continuity)(?:\s[^>\n]{0,32})?>/iu;
+const CONTINUITY_MARKER = /<(?:\/nd-continuity\s*|nd-continuity(?:\s[^>\n]{0,32})?)>/iu;
 const TRAILING_OPEN_PREFIX = /^<(?:(?:t(?:h(?:i(?:n(?:k(?:i(?:n(?:g)?)?)?)?|o(?:u(?:g(?:h(?:t)?)?)?)?)?)?)?)?(?:\s[^>\n]*)?)?$/iu;
 
 function closingTagPattern(tagName: string): RegExp {
   return new RegExp(`</${tagName}\\s*>`, "iu");
 }
 
-function trailingPrefixLength(buffer: string): number {
+function trailingPrefixLength(buffer: string, continuity: boolean): number {
   const ltIndex = buffer.lastIndexOf("<");
   if (ltIndex < 0) return 0;
   const tail = buffer.slice(ltIndex);
   // 最长合法开标签（含紧凑属性）限制在 48 字符内；超过则放行前面文本避免无界滞留。
   if (tail.length > 48) return 0;
+  if (continuity && ("<nd-continuity".startsWith(tail.toLowerCase()) || /^<nd-continuity\s[^>\n]*$/iu.test(tail))) return tail.length;
   return TRAILING_OPEN_PREFIX.test(tail) ? tail.length : 0;
 }
 
 export class InlineThinkTagParser {
   private readonly enabled: boolean;
+  private readonly continuity: boolean;
+  private readonly thinking: boolean;
   private readonly maxBlockLength: number;
   private buffer = "";
   private activeTag: string | null = null;
+  private nestedContinuity = 0;
   private droppedBlockLength = 0;
   private trimLeadingNewline = false;
   strippedCount = 0;
   truncatedCount = 0;
 
   constructor(options: InlineThinkTagOptions = {}) {
-    this.enabled = options.enabled !== false;
+    this.continuity = !!options.continuity;
+    this.thinking = options.enabled !== false;
+    this.enabled = this.continuity || this.thinking;
     this.maxBlockLength =
       options.maxBlockLength ?? DEFAULT_MAX_THINK_BLOCK_LENGTH;
   }
@@ -104,11 +114,21 @@ export class InlineThinkTagParser {
       }
 
       if (this.activeTag !== null) {
-        const closeMatch = closingTagPattern(this.activeTag).exec(this.buffer);
+        const isRecord = this.activeTag === "nd-continuity";
+        const closeMatch = (isRecord ? CONTINUITY_MARKER : closingTagPattern(this.activeTag)).exec(this.buffer);
         if (closeMatch !== null) {
           this.buffer = this.buffer.slice(
             closeMatch.index + closeMatch[0].length,
           );
+          // 记录中即使引用了同名标签，也必须等最外层闭合才能交给后续场景和演出解析。
+          if (isRecord && closeMatch[0][1] !== "/") {
+            this.nestedContinuity++;
+            continue;
+          }
+          if (isRecord && this.nestedContinuity > 0) {
+            this.nestedContinuity--;
+            continue;
+          }
           this.activeTag = null;
           this.droppedBlockLength = 0;
           strippedCount += 1;
@@ -116,7 +136,7 @@ export class InlineThinkTagParser {
           this.trimLeadingNewline = true;
           continue;
         }
-        if (final || this.droppedBlockLength + this.buffer.length > this.maxBlockLength) {
+        if (final || (!isRecord && this.droppedBlockLength + this.buffer.length > this.maxBlockLength)) {
           this.buffer = "";
           this.activeTag = null;
           this.droppedBlockLength = 0;
@@ -125,7 +145,8 @@ export class InlineThinkTagParser {
           break;
         }
         // 保留尾部可能被分片截断的闭标签前缀（如 "</think"），丢弃更早的无用推理文本以节省内存，同时累计总块长。
-        const keepTail = Math.min(this.buffer.length, 32);
+        if (isRecord) this.buffer = this.buffer.replace(/<\/nd-continuity\s+$/iu, "</nd-continuity");
+        const keepTail = Math.min(this.buffer.length, isRecord ? 48 : 32);
         if (this.buffer.length > keepTail) {
           this.droppedBlockLength += this.buffer.length - keepTail;
           this.buffer = this.buffer.slice(this.buffer.length - keepTail);
@@ -133,13 +154,15 @@ export class InlineThinkTagParser {
         break;
       }
 
-      const openMatch = OPEN_THINK_PATTERN.exec(this.buffer);
+      const think = this.thinking ? OPEN_THINK_PATTERN.exec(this.buffer) : null;
+      const record = this.continuity ? OPEN_CONTINUITY_PATTERN.exec(this.buffer) : null;
+      const openMatch = record && (!think || record.index < think.index) ? record : think;
       if (openMatch === null) {
         if (final) {
-          text += this.buffer;
+          if (!this.continuity || !/^<nd-/iu.test(this.buffer)) text += this.buffer;
           this.buffer = "";
         } else {
-          const hold = trailingPrefixLength(this.buffer);
+          const hold = trailingPrefixLength(this.buffer, this.continuity);
           const safeLength = this.buffer.length - hold;
           if (safeLength > 0) {
             text += this.buffer.slice(0, safeLength);

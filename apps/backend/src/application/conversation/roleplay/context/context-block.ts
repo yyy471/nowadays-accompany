@@ -15,6 +15,8 @@ export interface ContextBlock {
   readonly content: string;
   readonly recall?: MemoryDelivery;
   readonly recallPart?: "heading" | "footer";
+  /** 只有该块被实际投递，才启用对应的输出处理。 */
+  readonly discardContinuity?: boolean;
 }
 
 /** 按正文的 UTF-16 长度记录，不计拼接分隔符和协议包装。请求预算仍以实际协议序列化为准。 */

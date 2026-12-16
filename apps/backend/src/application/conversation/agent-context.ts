@@ -63,6 +63,7 @@ interface MessageGroup {
 
 export type SelectedAgentContext = ModelRequest & {
   readonly contextTrace?: readonly ContextTraceEntry[];
+  readonly stripContinuityTags?: boolean;
   worldbookSelection: WorldbookSelection[];
   memoryReads: MemoryDelivery[];
   budgetMode: "tokens" | "chars";
@@ -590,6 +591,8 @@ function selectForWire(
   const optional = input.prompt.optional;
   const optionalBlocks = input.prompt.contextBlocks?.filter(block => block.layer === "optional");
   const pushPart = (index: number, provisional = false): boolean => {
+    if (optionalBlocks?.[index]?.discardContinuity &&
+        ((request.maxOutputTokens ?? Infinity) < 512 || (input.maxOutputChars ?? Infinity) < 800)) return false;
     const part = optional[index]!;
     const line = typeof part === "string" ? part : part.text;
     const previous = legacySystemExtra;
@@ -702,6 +705,9 @@ function selectForWire(
     budgetLimit: budget.effectiveInputLimit,
   };
   if (input.prompt.contextBlocks) {
+    if (optionalBlocks?.some((block, i) => block.discardContinuity && includedOptional.has(i))) {
+      Object.defineProperty(result, "stripContinuityTags", { value: true });
+    }
     // AgentGraph 通过对象解构把其余字段交给模型。诊断只允许显式读取，不能随展开运算进入请求。
     Object.defineProperty(result, "contextTrace", {
       value: traceContextSelection(input.prompt, includedOptional, appliedReductions, {

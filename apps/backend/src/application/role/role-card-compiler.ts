@@ -70,6 +70,8 @@ export function resolveActiveRoleCardProjection(input: ActiveRoleCardProjectionI
 }
 
 export interface CompiledStageCardResult {
+  /** 仅供已核准的换卡首轮，使用与卡核相同的宏展开及内容处理。 */
+  entryScope?: string;
   /** Block 0（coreStable / BP1）渠道中立卡核 XML，不含示例对话与未来阶段正文。 */
   coreXml: string;
   /** Block 1（sessionStable / BP2）现场演出层 XML；非 scene 渠道或空时为 null。 */
@@ -305,6 +307,7 @@ export function compileStageCardForChannel(
 
   return {
     coreXml,
+    ...((boundary || profile).length <= 180 ? { entryScope: boundary || profile } : {}),
     sceneXml,
     ...(sceneExamples ? { sceneExamples } : {}),
     phoneVoiceHint,

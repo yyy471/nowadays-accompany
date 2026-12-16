@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import Database from "better-sqlite3";
 import { createBackendApp, type BackendApp } from "../../src/bootstrap/app.js";
 import { isRelevantStageEvidence, readConfirmedReceipts } from "../../src/application/conversation/stage-verification-evidence.js";
+import { stageVerifierSystem } from "../../src/application/conversation/stage-progression-verifier.js";
 import type { ModelPort } from "../../src/domain/model.js";
 import type { StageTransitionRule } from "../../src/domain/stage-card.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
@@ -42,6 +43,8 @@ for (const phoneConfirms of [false, true]) {
     const fixture = createFixtureWithModel({
       async *stream(request) {
         if (request.system.includes("严格复核器（Verifier）")) {
+          assert.match(request.system, /玩家直接叙述眼前正在发生的场面/u);
+          assert.doesNotMatch(stageVerifierSystem, /玩家直接叙述眼前正在发生的场面/u);
           evidenceRequests.push(String(request.messages[0]?.content));
           if (evidenceRequests.length === 1) {
             entered.resolve();
@@ -593,6 +596,9 @@ test("流转后第一条正式短信使用新卡，下一条现场发言不重�
     }
     assert.equal(actor.length, 3);
     assert.deepEqual(actor.map(text => text.includes("上一轮之后，当前设定已经生效")), [false, true, false]);
+    assert.deepEqual(actor.map(text => text.includes("变化发生时的现场来句")), [false, true, false]);
+    assert.match(actor[1]!, /变化发生时的现场来句.*我当面递出纸质信封/u);
+    assert.doesNotMatch(actor[1]!, /用户当面递出纸质信封|信封收到了|严格复核器/u);
   } finally {
     await fixture.close();
   }

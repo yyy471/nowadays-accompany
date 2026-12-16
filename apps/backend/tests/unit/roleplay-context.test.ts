@@ -23,6 +23,28 @@ function select(prompt: AgentSystemPrompt, maxInputChars = 48_000, protocol: Mod
   });
 }
 
+test("临时场记须通过输入与输出预算，过滤开关仅在实际装入后生效，不传到模型协议", () => {
+  const prompt = assembler.assemble([
+    block("stablePrefix", "core", "角色设定"),
+    { ...block("optional", "record", "本轮场记" + "摘".repeat(1500)), discardContinuity: true },
+  ]);
+  for (const [limits, admitted] of [
+    [{ maxInputChars: 10_000, maxOutputChars: 799 }, false],
+    [{ maxInputChars: 10_000, maxOutputChars: 800 }, true],
+    [{ maxInputChars: 1_800, maxOutputChars: 800 }, false],
+    [{ contextWindowTokens: 10_000, maxOutputTokens: 511 }, false],
+    [{ contextWindowTokens: 10_000, maxOutputTokens: 512 }, true],
+  ] as const) {
+    const selection = selectAgentContext({
+      prompt, protocol: "openai-chat", baseUrl, resuming: false, evidenceQuery: "", ...limits,
+      request: { system: "", modelName: "offline", tools: [], messages: [{ role: "user", content: "后来呢？" }] },
+    });
+    assert.equal(!!selection.turnContext?.includes("本轮场记"), admitted);
+    assert.equal(!!selection.stripContinuityTags, admitted);
+    assert.equal(Object.hasOwn({ ...selection }, "stripContinuityTags"), false);
+  }
+});
+
 test("上下文按层组装，同优先级保留提供顺序，四协议请求和展开后的对象不包含诊断字段", () => {
   const blocks = [
     block("optional", "hint", "一些细节", 90), block("sessionStable", "session", "渠道"),

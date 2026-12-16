@@ -53,8 +53,22 @@ export function decisionEvidence(
 }
 
 /** 分句只用于核对说话人。按原文偏移合拢相邻片段，不在引文里补连接词或省略号。 */
-function ownSpeech({ text, phone }: OwnReply): string[] {
-  if (!text.trim() || text.length > 2400 || containsReportedSpeech(text) || /[?？]/u.test(text)) return [];
+function ownSpeech(reply: OwnReply): string[] {
+  return /[?？]/u.test(reply.text) ? [] : speechLines(reply, true);
+}
+
+/** 问句也可以出现在有明确来源的往来中，不能单凭它推断本人已经作出决定。 */
+export function publicLines(reply: OwnReply): string[] {
+  return speechLines(reply, false);
+}
+
+/** 约定定位要逐句检查条件，同时遵守与本人立场相同的来源限制。 */
+export function proposalLines(reply: OwnReply): string[] {
+  return speechLines(reply, true, false);
+}
+
+function speechLines({ text, phone }: OwnReply, allowGesture: boolean, merge = true): string[] {
+  if (!text.trim() || text.length > 2400 || containsReportedSpeech(text)) return [];
   const quoted = /[“「『"]/u.test(text);
   if (phone && quoted) return [];
   const lines: string[] = [];
@@ -62,13 +76,15 @@ function ownSpeech({ text, phone }: OwnReply): string[] {
   for (const part of segmentMessage(text, quoted ? "story" : "chat")) {
     if (part.otherSpeaker) return [];
     if (part.kind !== "speech") {
-      // 普通叙述可能是转述的引语或补充的条件。只允许略去显式动作。
-      if (phone || !/[*（(【]/u.test(text[part.startOffset - 1] ?? "")) return [];
+      // 只省略明确标为动作的短句。无主语的补充、复句和演绎提示都留给完整历史。
+      if (!allowGesture || phone || text[part.startOffset - 1] !== "*" ||
+          !/^[我他她][\p{Script=Han}]{1,16}。?$/u.test(part.text.trim()) ||
+          /如果|只有|要是|倘若|除非|前提|[只仅限才则]|说|扮|读|演|念|练|转述|引用|模仿|假装/u.test(part.text)) return [];
       continue;
     }
     // 数字之间的冒号是时间等数值的一部分，不按署名剔除。
     if (/[“「『"‘]|(?:^|\s)'|^[^，。！？,\n]{1,32}[：:]/u.test(part.text.replace(/\d[：:]\d/gu, ""))) return [];
-    if (end >= 0 && !text.slice(end, part.startOffset).trim()) {
+    if (merge && end >= 0 && !text.slice(end, part.startOffset).trim()) {
       lines[lines.length - 1] += text.slice(end, part.endOffset);
     } else lines.push(part.text);
     end = part.endOffset;

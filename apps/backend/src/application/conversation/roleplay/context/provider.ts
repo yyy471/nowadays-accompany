@@ -9,7 +9,7 @@ export class ContextDraft {
 
   add(
     layer: ContextBlock["layer"], id: string, reason: string, value: string | readonly string[],
-    priority = 0, delivery?: Pick<ContextBlock, "recall" | "recallPart">,
+    priority = 0, delivery?: Pick<ContextBlock, "recall" | "recallPart" | "discardContinuity">,
   ) {
     const content = typeof value === "string" ? value : value.join("\n");
     if (!content.trim()) return;

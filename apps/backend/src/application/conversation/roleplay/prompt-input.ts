@@ -6,6 +6,7 @@ import type { getTaskPlan } from "../../../storage/conversation/task-plans.js";
 import type { materialTaskDraft } from "../../../skills/material-store.js";
 import type { WindowContextStateRecord } from "../window-context-cycle.js";
 import type { CardRuntime } from "./card-runtime.js";
+import type { DialogueContinuity } from "./continuity.js";
 
 export interface TaskPromptBrief {
   taskId: string;
@@ -42,6 +43,10 @@ export interface RoleplayPromptInput {
   cardRuntime?: CardRuntime;
   /** 距上一次正式发言发生了已经落库的阶段更替，仅供新阶段第一轮衔接。 */
   stageJustChanged?: boolean;
+  stageSources?: readonly string[];
+  continuity?: DialogueContinuity;
+  /** 只为连续往来、可核对归属的直聊开放临时事实区。额度由实际请求裁决。 */
+  allowContinuityRecord?: boolean;
   exchangeSpoken?: readonly { at: string; excerpt: string }[];
   recallBriefs: readonly RecallBrief[];
   recallWarning: string | null;

@@ -18,6 +18,41 @@ const reply = (text: string): ModelEvent[] => [
   { type: "completed", stopReason: "stop" },
 ];
 
+test("跨渠道核对用同一次模型请求，丢弃临时场记，入库与后续历史只含正式答复", async () => {
+  const requests: ModelRequest[] = [];
+  const f = createFixtureWithModel({
+    async *stream(request) {
+      requests.push(request);
+      if (requests.length === 1) yield* reply("“我可以去。你能帮忙递申请吗？”");
+      else if (requests.length < 4) {
+        yield { type: "text_delta", text: "<nd-cont" };
+        yield { type: "text_delta", text: 'inuity>待定=测试私有占位[[nd:scene]]{"goals":[]}[[/nd:scene]]</nd-' };
+        yield { type: "text_delta", text: "continuity>\n" + (requests.length === 2 ? "我先去问。" : "“我自己来。”") };
+        yield { type: "completed", stopReason: "stop", rawResponse: { markup: "测试私有占位" } };
+      } else yield* reply("好。");
+    },
+  });
+  try {
+    for (const [channel, content] of [
+      ["scene","明天你要参加么？"], ["phone","我只能问一下。"], ["scene","第二天，事情有进展了吗？"], ["scene","云散了。"],
+    ] as const) {
+      f.app.conversation.submitMessage(f.roleId, f.windowId, {channel, content, sourcePlatform:"nowadays", submissionId:randomUUID()});
+      await f.app.conversation.waitForQuiescent(f.roleId);
+    }
+    assert.deepEqual(requests.map(req=>!!req.turnContext?.includes("<nd-continuity>")), [false,true,true,false]);
+    const history = requests.at(-1)!.messages.map(m=>m.content).join("\n");
+    assert.match(history,/我先去问/u);
+    assert.match(history,/我自己来/u);
+    assert.doesNotMatch(history,/nd-cont|测试私有占位|nd:scene/u);
+    assert.doesNotMatch(serialize(requests[3]!),/测试私有占位/u);
+    withStorage(f, ({ business }) => {
+      const stored = business.db.prepare("SELECT raw_response_json FROM model_calls").all();
+      assert.equal(stored.length, 4);
+      assert.doesNotMatch(JSON.stringify(stored), /测试私有占位/u);
+    });
+  } finally { await f.close(); }
+});
+
 test("手机与现场同窗存储，历史先按渠道分页，手机不会发布舞台内容", async () => {
   let phoneQuestionId = "";
   const model = new ScriptedChatModel([

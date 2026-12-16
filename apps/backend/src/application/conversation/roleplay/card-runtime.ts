@@ -33,6 +33,7 @@ export interface CardProjection {
   readonly style?: string | undefined;
   readonly pov?: StageCardItem["pov"];
   readonly hasAuthorStyle: boolean;
+  readonly entryScope?: string;
 }
 
 export interface CardRuntime {
@@ -73,6 +74,7 @@ function structuredProjection(set: NowadaysStageCardSet, stage: StageCardItem): 
       sceneXml: compiled.sceneXml, sceneExamples: compiled.sceneExamples, phoneVoiceHint: compiled.phoneVoiceHint,
       style: stage.style, pov: stage.pov ?? set.defaultPov,
       hasAuthorStyle: Boolean(stage.style?.trim() || stage.examples.length),
+      ...(compiled.entryScope ? { entryScope: compiled.entryScope } : {}),
     };
   };
 }

@@ -57,7 +57,7 @@ export class VerifiedStageTransitionPolicy implements StageTransitionPolicy {
       "可达转换：",
       ...this.transitions.map(rule =>
         `- 目标 ${rule.toStageId}：触发条件=${render(rule.trigger)}${rule.exclude ? `；排除=${render(rule.exclude)}` : ""}`),
-      "依当前设定回应，条件仅用于核对已发生的事实。假设、引述和演练不能单独证明事情发生。承接本轮已经完成的动作，不重复执行或追加门槛。变化待确认时，先写此刻的反应，不抢先行使新权限，也不预断之后的决定。",
+      "当前设定贯穿本次回复，包括最后一句。假设、引述和演练不能单独证明事情发生。条件刚满足的这一拍，承认已发生的动作，写到自己的即时反应就停。不要改写经过、追加门槛或抢先行使新权限。偏好可以表达，决定权、知情范围和行动能力仍按当前设定。",
     ].join("\n");
   }
 }

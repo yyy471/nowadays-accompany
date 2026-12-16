@@ -2,6 +2,7 @@
  * 手工联调，独立于离线测试。工作目录为 apps/backend。
  * RP_VERTEX_KEY、RP_CARD_ROOT 由本机提供。只向 Vertex 发送选中的角色卡和合成情节。
  * RP_PARALLEL 指定并发案例数。RP_LOW=1 单独比较角色预设中的低推理，报告中记录该配置。
+ * RP_PREFIX_BATCH 可选。仅对无工具、无换卡的普通直聊重放既有公开回复，末轮走实网，单独留证。
  * node --import tsx scripts/eval/rp-vertex.mjs <批次名> <案例名...>
  */
 import fs from "node:fs";
@@ -21,6 +22,8 @@ if (!key || !/^[\w-]+$/.test(batch ?? "") || !cases.length || new Set(cases).siz
   throw new Error("需要 RP_VERTEX_KEY、RP_CARD_ROOT、批次名和案例名。可选案例 " + Object.keys(scenarios).join(", "));
 }
 const report = path.resolve(process.env.RP_REPORT_ROOT ?? "test-results/rp-vertex", batch);
+const prefixBatch = process.env.RP_PREFIX_BATCH;
+if (prefixBatch && !/^[\w-]+$/.test(prefixBatch)) throw new Error("INVALID_PREFIX_BATCH");
 if (cases.some(id=>fs.existsSync(path.join(report,id+".json")))) throw new Error("REPORT_EXISTS");
 fs.mkdirSync(report, { recursive: true });
 const load = file => import(pathToFileURL(path.resolve(process.env.RP_SRC ?? "src", file)).href);
@@ -60,11 +63,26 @@ async function cardOf(index) {
 
 async function play(id) {
   const { roles, turns, group, windowCycle, experience, goals, roomName = "旧书店的邻桌", startHour = 8 } = scenarios[id];
+  let prefix;
+  if (prefixBatch) {
+    const original = JSON.parse(fs.readFileSync(path.join(report, "..", prefixBatch, id + ".json")));
+    if (group || windowCycle || goals || experience || roles.some(([i])=>!Number.isInteger(i)||i<plainStart) ||
+      !original.ok || original.prefixBatch ||
+      original.modelName !== modelName || original.startHour !== startHour ||
+      JSON.stringify(original.roles) !== JSON.stringify(roles) || original.turns.length !== turns.length ||
+      original.turns.some((s, i) => s.content !== turns[i][1] || s.hours !== turns[i][0] ||
+        s.channel !== (turns[i][2] ?? "scene") || s.replies.length !== 1 || s.before !== s.after) ||
+      original.calls.some(c => c.turn < turns.length && (c.used?.length || c.kind === "verifier"))) {
+      throw new Error("INCOMPATIBLE_PREFIX");
+    }
+    prefix = original.turns.slice(0, -1);
+  }
   const root = fs.mkdtempSync(path.join(os.tmpdir(),"nowadays-rp-"));
   const file = path.join(report,id+".json");
   let now = Date.parse("2026-12-14T00:00:00+08:00") + startHour * 3600000;
   const origin = now;
   const run = { id, batch, modelName, roles, startedAt:new Date().toISOString(), skippedActivities:0, turns:[], calls:[] };
+  if (prefix) Object.assign(run, {prefixBatch, replayedTurns:prefix.length});
   run.startHour=startHour;
   if(slow)run.transportWaitMs=180000;
   if(process.env.RP_LOW==="1")run.sampling={reasoningEffort:"low"};
@@ -73,23 +91,33 @@ async function play(id) {
   let app;
   try {
     const trackedPort={async *stream(req){
-        // 隔离初次启动和跨日唤醒，防止随机主动消息混入合成剧本。演员、导演、工具续轮、复核均走实网。
+        // 隔离初次启动和跨日唤醒，防止随机主动消息混入合成剧本。
         if (req.system?.includes("只记入自己的活动")) {
           run.skippedActivities++;
           yield {type:"text_delta",text:"休息。"};
           yield {type:"completed",stopReason:"stop"};
           return;
         }
+        if (prefix && run.turns.length <= prefix.length) {
+          yield {type:"text_delta",text:prefix[run.turns.length-1].replies[0].text};
+          yield {type:"completed",stopReason:"stop"};
+          return;
+        }
         const call = { turn:run.turns.length, chars:req.system?.length, tools:req.tools?.length, size:req.messages.length,
           stage:req.system?.match(/<role_card [^>]*stage="([^"]+)"/u)?.[1],
           kind:req.system?.startsWith("你是记忆整理器")?"memory":req.system?.includes("滚动摘要")&&req.system.length<100?"compaction":req.system?.includes("Verifier")?"verifier":req.system?.includes("群聊导演")?"director":
-            req.system?.includes("nd:scene")?"scene":req.system?.includes("<role_card")||run.turns.at(-1)?.channel==="phone"?"phone":"other" };
+            run.turns.at(-1)?.channel==="phone"?"phone":run.turns.at(-1)?.channel==="scene"?"scene":"other" };
         run.calls.push(call);
         const context=(req.turnContext??"")+"\n"+(req.system??"");
         if(context.includes("【约定核对】"))call.agreement=true;
         if(context.includes("【核对对方的行动】"))call.playerEvidence=true;
         if(context.includes("【此刻的取舍】"))call.choice=true;
+        if(/本人(?:短信|现场台词)（按先后|场景账本中的进行中目标/u.test(context))call.stance=true;
+        if(context.includes("<nd-continuity>"))call.continuity=true;
         if(context.includes("【此刻的事实边界】"))call.checkProgress=true;
+        if(context.includes("【此前往来节选】"))call.exchanges=true;
+        if(context.includes("上一轮之后，当前设定已经生效"))call.handoff=true;
+        if(context.includes("变化发生时的现场来句"))call.stageSources=true;
         if(windowCycle && !["compaction","memory"].includes(call.kind)){
           call.hasExchange=!!(req.system?.includes("本窗较早的原话节选")||req.turnContext?.includes("本窗较早的原话节选"));
         }
@@ -106,7 +134,7 @@ async function play(id) {
         let draft="";
         try {
           for await (const event of port.stream(req)) {
-            if((goals||experience)&&call.kind==="scene"&&event.type==="text_delta")draft+=event.text;
+            if(event.type==="text_delta"&&(call.continuity||call.kind==="verifier"||((goals||experience)&&call.kind==="scene")))draft+=event.text;
             if(event.type==="usage")Object.assign(call,{input:event.inputTokens,output:event.outputTokens});
             if(event.type==="completed")call.stop=event.stopReason;
             if(event.type==="tool_call")(call.used??=[]).push(event.name??event.call?.name);
@@ -115,7 +143,15 @@ async function play(id) {
         } catch(e) { call.error=e.code??e.name;call.reason=e.details?.reason;throw e; }
         finally {
           call.ms=Date.now()-t;
-          if(draft){
+          if(call.kind==="verifier" && draft){
+            try {
+              const result=JSON.parse(draft);
+              if(typeof result.approved==="boolean")call.approved=result.approved;
+              if(Array.isArray(result.evidenceSequences))call.evidenceSequences=result.evidenceSequences.filter(Number.isSafeInteger);
+            } catch { call.unparsed=true; }
+          }
+          if(call.continuity)call.continuityClosed=/<nd-continuity>[\s\S]*?<\/nd-continuity>/iu.test(draft);
+          if(draft&&(goals||experience)&&call.kind==="scene"){
             const {patches}=parseInlineSceneTags(draft);
             const changes=patches.flatMap(p=>[...(p.goals??[]),...(p.upsertGoals??[])]);
             if(changes.length)call.proposedGoals=changes;
@@ -181,6 +217,10 @@ async function play(id) {
         step.location=s.timeAndScene?.location;
         step.people=s.present?.map(({name,mood,action,holding,position,subtext})=>({name,mood,action,holding,position,subtext}));
         if(!latest.length||latest.some(m=>m.status!=="completed"))throw new Error("NO_REPLY");
+        if(prefix && run.turns.length <= prefix.length &&
+          (latest.length !== 1 || latest[0].content !== prefix[run.turns.length-1].replies[0].text)) {
+          throw new Error("REPLAY_MISMATCH");
+        }
         if(experience?.restartAfter===run.turns.length){
           // 末轮按正式规则暂缓整理。只从已落库的老事件验证是否有可投递的经历。
           await c.runMemoryPending(roleId);

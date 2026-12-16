@@ -179,15 +179,18 @@ test("普通卡的明确风格栏沿用既有格式规则，正文、扩展字�
 test("流转首轮只衔接本轮生效的设定，旧阶段和新阶段均不反复注入", () => {
   const runtime = new RoleplayRuntimeFactory(settings);
   const base = input(structured(true));
-  const first = runtime.create({ ...base, activeStageId: "b", stageJustChanged: true });
+  const source = { stageSources: ["现场指针归零。"] };
+  const first = runtime.create({ ...base, activeStageId: "b", stageJustChanged: true, ...source });
   assert.ok(first.contextBlocks?.some(b => b.id === "stage.entry"));
+  assert.ok(first.contextBlocks?.some(b => b.id === "stage.sources" && b.layer === "optional" && b.content.includes("现场指针归零")));
+  assert.doesNotMatch(first.turnRequired!, /现场指针归零/);
   assert.doesNotMatch(JSON.stringify(first), /只接收信号|完成校准|stageProposal/);
   assert.deepEqual(first.stablePrefix, runtime.create({ ...base, activeStageId: "b" }).stablePrefix);
   for (const prompt of [
-    runtime.create({ ...base, activeStageId: "b" }),
-    runtime.create({ ...base, groupChat: true, stageJustChanged: true }),
-    runtime.create({ ...input(structured(false)), stageJustChanged: true }),
-  ]) assert.ok(!prompt.contextBlocks?.some(b => b.id === "stage.entry"));
+    runtime.create({ ...base, activeStageId: "b", ...source }),
+    runtime.create({ ...base, groupChat: true, stageJustChanged: true, ...source }),
+    runtime.create({ ...input(structured(false)), stageJustChanged: true, ...source }),
+  ]) assert.ok(!prompt.contextBlocks?.some(b => b.id === "stage.entry" || b.id === "stage.sources"));
 });
 
 test("直聊的事实边界由渠道、护栏和历史控制，跨轮提醒不依赖话题或触发句式", () => {

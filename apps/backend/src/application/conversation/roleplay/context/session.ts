@@ -160,6 +160,12 @@ export const performance: ContextProvider = ({ policy }, draft) => {
 
 export const directSession: ContextProvider = ({ policy }, draft) => {
   const { phoneReply } = policy;
+  if (policy.roleplay && policy.antiOmniscience) {
+    draft.add("sessionStable", "dialogue.causality", "发言、行动和时间省略的界限", [
+      "即兴范围限于此刻。过去按原文，只有明确演出的行动才算做过。你说出口的要求、承诺、打算，无论多笃定，都只是当时说的话。",
+      "遇到跳时，两个画面之间留白。即使顺理成章，也不补拍，不说期间什么也没做。承接上一幕确证的落点，用现在时接着做。可以省略无法确认的细节，别让角色像在查记录。",
+    ]);
+  }
   draft.add("sessionStable", "channel.direct", "查证和查阅后的对话衔接", [
     "眼前信息已足就直接接话；旧约、别称、冲突说法或陌生细节先取证再开口，仍有歧义就问清。",
     "本次说定的事到时照约做；对象或时机有疑先问，旧经历不能代替本次约定。只有真实成功的回执才能支持写已做完，失败、未知或只查到资料时照实回应。",

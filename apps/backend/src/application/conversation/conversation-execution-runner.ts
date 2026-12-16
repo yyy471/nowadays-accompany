@@ -76,6 +76,7 @@ import {
   modelFailureDiagnostics,
 } from "./conversation-failure-diagnostics.js";
 import { attachToolImages } from "./tool-image-projection.js";
+import { adjacentInput, dialogueContinuity, recentDecisions, stageEntryLines } from "./roleplay/continuity.js";
 import { loadAgentTools, worldbookLookupTool } from "./agent-tools.js";
 import type { AgentToolCatalog } from "./tool-catalog-types.js";
 import {
@@ -384,9 +385,10 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         throw new AppError(409, "STAGE_CARD_REVISION_CHANGED", "已中断回复所用的阶段卡版本已更换");
       }
       const hasMultiStageCard = cardRuntime.kind === "staged";
-      const stageVerificationStore = directDialogue &&
-        cardRuntime.transition.canReview(replyChannel, frozenSceneState?.progression?.stageLocked === true)
+      const stageHistory = directDialogue && hasMultiStageCard
         ? new StageVerificationStore(storage.business.db, roleId) : null;
+      const stageVerificationStore = cardRuntime.transition.canReview(
+        replyChannel, frozenSceneState?.progression?.stageLocked === true) ? stageHistory : null;
       const frozenReplyStage: AgentReplyStageContext | undefined = resumedStage ??
         (replyStageId !== null && cardRevision !== null ? {
           stageId: replyStageId,
@@ -452,10 +454,6 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const completedReplies = recent.filter(message => message.sender === "assistant" && message.status === "completed");
       const sameChannel = (message: typeof completedReplies[number]) => (message.channel ?? "scene") === replyChannel;
       const recentReplies = completedReplies.filter(sameChannel).slice(-4).map(message => message.content);
-      // 跨渠道可能已有新决定。只摘取切换后连续的本人原话，完整经历仍由历史和召回提供。
-      const candidates = completedReplies.slice(-3);
-      const decisionReplies = candidates.slice(candidates.map(sameChannel).lastIndexOf(false) + 1)
-        .map(message => message.content);
       // 场景和短信共享经历。只在判断话题惯性时跨渠道比较，绝不把现场台词或动作抄到手机提示。
       const repeatedTopic = directDialogue && !isAdminSeat(initialRoleMeta.builtinKey) &&
         resolvedPreset?.guardrailsEnabled && resolvedPreset.guardrailRules.antiRepetition &&
@@ -590,17 +588,29 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const baseCatalog = catalog === null ? null : perRunCatalog(catalog);
       const hasKnownWorldbook = !matchableWorldbookEntries(worldbookSnapshot).next().done;
       const dialogueRecallEnabled = directDialogue && !replyToolSource;
-      const previousProposal = directDialogue && pendingMessages.length > 0 && lastReplyProposed(recent);
+      const adjacent = adjacentInput(recent, pendingMessages);
+      const previousProposal = directDialogue && adjacent && lastReplyProposed(recent);
       const checkFacts = dialogueRecallEnabled && !isAdminSeat(initialRoleMeta.builtinKey) && !continuationTask &&
         resolvedPreset?.guardrailsEnabled && resolvedPreset.guardrailRules.antiOmniscience;
-      const checkProgress = laterScene || pendingMessages.some(m => asksAboutOutcome(m.content));
+      const dateChanged = previousUserAt && Number.isFinite(Date.parse(previousUserAt)) &&
+        !(locationTracking && frozenSceneState?.timeAndScene.clockMode === "story") &&
+        localDateFromIso(previousUserAt, this.ctx.timeZone) !== roundLocalDate;
+      const checkProgress = laterScene || pendingMessages.some(m => asksAboutOutcome(m.content)) ||
+        !!(checkFacts && dateChanged);
       const pendingLines = pendingMessages.map(m => m.content);
-      const agreement = checkFacts && pendingLines.length ? agreementHint(recent, pendingLines) : "";
-      const priorExchange = checkFacts && !agreement && pendingMessages.length
+      const agreement = checkFacts && adjacent ? agreementHint(recent, pendingLines) : "";
+      const priorExchange = checkFacts && !agreement && pendingMessages.length &&
+        (adjacent || (!recent.length && pendingMessages[0]?.sequence === cycle.state.coveredUntilSequence + 1))
         ? earlierExchange(storage.business.db, roleId, windowId, execution.executionId,
             cycle.state.coveredUntilSequence, pendingLines.join(" "), recent)
         : undefined;
-      const playerEvidence = checkFacts && checkProgress && !agreement && !priorExchange
+      const continuity = checkFacts && pendingLines.length
+        ? dialogueContinuity(recent, pendingMessages, {
+            checkingProgress: checkProgress, previousProposal, hasAgreement: !!(agreement || priorExchange),
+          }) : undefined;
+      const stageSources = stageJustChanged && stageHistory && transitionAnchor && cardRevision !== null
+        ? stageEntryLines(recent, stageHistory.appliedSceneSources(windowId, transitionAnchor, cardRevision)) : [];
+      const playerEvidence = checkFacts && adjacent && checkProgress && !agreement && !priorExchange && !continuity
         ? recentPlayerEvidence(recent, pendingLines.join(" ")) : "";
       const worldbookLookup = dialogueRecallEnabled && hasKnownWorldbook
         ? worldbookLookupTool({ roleId, executionId: execution.executionId, revision: worldbookSnapshot.revision })
@@ -694,9 +704,12 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           tools: toolsCatalog?.tools ?? [],
           pendingMessages,
           recentReplies,
-          decisionReplies,
+          decisionReplies: pendingMessages.length && !adjacent ? [] : recentDecisions(recent, replyChannel),
           repeatedTopic: !!repeatedTopic,
           previousProposal,
+          allowContinuityRecord: !!checkFacts && adjacent,
+          ...(continuity ? { continuity } : {}),
+          ...(stageSources.length ? { stageSources } : {}),
           ...((agreement || playerEvidence) ? { agreement: agreement || playerEvidence } : {}),
           ...(priorExchange && round === 0 ? { priorExchange } : {}),
           recentBoundary,

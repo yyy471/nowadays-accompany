@@ -91,10 +91,19 @@ export const sceneState: ContextProvider = ({ input, policy }, draft) => {
   draft.add("turnRequired", "scene.state", "当前启用的场景账本快照", turnRequiredLines);
 };
 
-export const stageReference: ContextProvider = ({ card, input, locked, canProposeStage, macroContext, localClock }, draft) => {
+export const stageReference: ContextProvider = ({ card, input, locked, canProposeStage, macroContext, localClock, projection }, draft) => {
   if (input.stageJustChanged) {
     draft.add("turnRequired", "stage.entry", "已核实变化后的首次承接",
-      "上一轮之后，当前设定已经生效。保留真实经历和说过的话，按现在的能力与边界行动。若和先前的打算不同，让人从眼下的反应看出变化，不要否认先前的决定。");
+      "上一轮之后，当前设定已经生效。之前的言行属于当时。现在直接行使或遵守当前权限，不重复旧考验。权限改变不会自动移动物品或替人完成交接。位置、持有者、已做的事仍从最后一幕接起，有必要就在此刻亲手做。");
+    if (input.stageSources?.length) {
+      draft.add("optional", "stage.sources", "本次生效所据的现场来句",
+        "变化发生时的现场来句，仅回看缘由，并非其中的每句话都已证实。保留当时表态，未交代的后续从此刻接起。" +
+        JSON.stringify(input.stageSources));
+    }
+    if (projection.entryScope) {
+      draft.add("optional", "stage.scope", "新阶段首轮重申当前权限或短设定",
+        "此刻谁有权决定、自己能做什么，以这段当前设定为准。\n" + projection.entryScope);
+    }
   }
   if (locked) {
     draft.add("turnRequired", "stage.locked", "阶段已锁定",

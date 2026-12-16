@@ -55,10 +55,14 @@ export const reminders: ContextProvider = (frame, draft) => {
     }
     const asking = userMessages.some(asksAboutOutcome);
     if (guardrailsEnabled && (resolvedPreset?.guardrailRules.emotionalDrive ?? true)) {
-      const evidence = decisionEvidence(userMessages.join(" "), (input.decisionReplies ?? input.recentReplies ?? [])
+      const recent = input.stageJustChanged || input.continuity ? [] : input.decisionReplies ?? input.recentReplies ?? [];
+      const evidence = decisionEvidence(userMessages.join(" "), recent
         .map(text => ({ text, phone: phoneReply })), goals, asking);
       if (evidence) draft.add("optional", "history.stance", "本人近期原话和仍在进行的目标", evidence);
-      requiredFooter += "让自己在意的事、经历过的后果和现在的处境影响判断。是否坚持、改变或暂不表态，依本人性格和所知。";
+      requiredFooter += "先想自己在意的事。碰到取舍，按自己的脾性拿主意，让偏爱和代价落在具体言行里。";
+      if (input.previousUserAt || input.recentReplies?.length) {
+        requiredFooter += "如果先前的打算在此刻仍要紧，接着往下走。条件变了可以改主意。";
+      }
       if (phoneReply ? !projection.phoneVoiceHint : !projection.hasAuthorStyle) {
         requiredFooter += "设定留白处可以有眼下的小偏好，别补造往事。措辞和话量符合身份、能力与交情。";
       }
