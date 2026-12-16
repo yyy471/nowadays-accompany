@@ -42,6 +42,10 @@ import {
   type StaticTokenCountCache,
 } from "./context-budget.js";
 import type { DialogueRecall } from "./dialogue-recall-projection.js";
+import { traceContextSelection } from "./roleplay/context/context-assembler.js";
+import type { AgentSystemPrompt } from "./agent-system-prompt.js";
+export type { AgentSystemPrompt } from "./agent-system-prompt.js";
+import type { ContextTraceEntry } from "./roleplay/context/context-block.js";
 
 export {
   DEFAULT_AGENT_INPUT_CHARS,
@@ -49,40 +53,6 @@ export {
   DEFAULT_DIALOGUE_INPUT_TOKENS,
   DEFAULT_DIALOGUE_OUTPUT_TOKENS,
 };
-
-export interface AgentSystemPrompt {
-  /** 兼容旧调用方；若同时提供 stablePrefix，则按 DL-202 分层拼装。 */
-  required: string;
-  /** DL-239 Layer 1：跨会话长期稳定前缀（固定指令、完整核心设定、工具规则与技能清单，BP1 与 tools 共享）。 */
-  stablePrefix?: string;
-  /** DL-239 Layer 2：会话稳定态（渠道 × 模式 × 预设，BP2）。 */
-  sessionStable?: string;
-  /** 只在预算紧张时逐级替换完整的示例或格式说明，不裁角色设定。 */
-  sessionReductions?: readonly { full: string; compact: string; minimumOnly?: boolean }[];
-  /** DL-239 Layer 3：周期稳定态（仅窗口滚动摘要，BP3，空时省略）。 */
-  cycleStable?: string;
-  /** DL-239 Layer 4：本轮必选可变材料（当前状态、业务精度时间、场景最新账本、任务/自主/穿搭、尾锚提醒）。 */
-  turnRequired?: string;
-  optional: readonly (string | { text: string; recall: MemoryDelivery })[];
-  worldbook?: readonly WorldbookMatch[];
-  worldbookAccess?: {
-    executionId: string;
-    snapshot: WorldbookRuntimeSnapshot;
-    deliveredKeys: ReadonlySet<string>;
-    deliveredChars: number;
-    isCurrent(): boolean;
-  };
-  dialogueRecall?: {
-    executionId: string;
-    project(call: ModelToolCall, result: Record<string, unknown>): DialogueRecall | undefined;
-  };
-  requiredFooter?: string;
-  /** 仅在直聊启用反全知时，由预算后的世界书准入结果决定是否提醒。 */
-  remindWhenWorldbookAbsent?: boolean;
-  dialogueClock?: { today: string; timeZone: string | undefined };
-  /** 是否在流式输出与 continuation 清理中剥离模型思考标签（DL-240 / B-11）。 */
-  stripThinkingTags?: boolean;
-}
 
 interface MessageGroup {
   messages: ModelMessage[];
@@ -92,6 +62,7 @@ interface MessageGroup {
 }
 
 export type SelectedAgentContext = ModelRequest & {
+  readonly contextTrace?: readonly ContextTraceEntry[];
   worldbookSelection: WorldbookSelection[];
   memoryReads: MemoryDelivery[];
   budgetMode: "tokens" | "chars";
@@ -121,7 +92,11 @@ export function selectAgentContext(input: SelectionInput): SelectedAgentContext 
   return selectForWire(input, false);
 }
 
-function selectForWire(input: SelectionInput, exactOnly: boolean): SelectedAgentContext {
+function selectForWire(
+  input: SelectionInput,
+  exactOnly: boolean,
+  appliedReductions: NonNullable<AgentSystemPrompt["sessionReductions"]> = [],
+): SelectedAgentContext {
   const layered = input.prompt.stablePrefix !== undefined;
   // 始终从原始消息重算预算与送达信息。只替换编译器生成的区段，保留其后追加的群聊约束。
   const reduceSession = (minimumExceeded: boolean): SelectedAgentContext | undefined => {
@@ -131,7 +106,7 @@ function selectForWire(input: SelectionInput, exactOnly: boolean): SelectedAgent
     if (!next || (next.minimumOnly && !minimumExceeded) || !sessionStable.includes(next.full)) return;
     return selectForWire({ ...input, prompt: {
       ...input.prompt, sessionStable: sessionStable.replace(next.full, () => next.compact), sessionReductions: remaining,
-    } }, exactOnly);
+    } }, exactOnly, [...appliedReductions, next]);
   };
   const budget = resolveDialogueBudget({
     ...(input.contextWindowTokens === undefined ? {} : { contextWindowTokens: input.contextWindowTokens }),
@@ -223,7 +198,7 @@ function selectForWire(input: SelectionInput, exactOnly: boolean): SelectedAgent
     }
   }
 
-  const withSelection = (): ModelRequest => {
+  const withSelection = (notes?: { date: number; channel: number }): ModelRequest => {
     let hasCrossDay = false;
     let lastCommittedDate = "";
     const ordered = [...selected.entries()]
@@ -258,6 +233,10 @@ function selectForWire(input: SelectionInput, exactOnly: boolean): SelectedAgent
     const channelNote = messages.some(message => message.source?.messageChannel === "phone")
       ? `${currentChannel === undefined ? "" : `本轮来句的渠道是${currentChannel === "phone" ? "短信" : "现场"}。`}历史里的 [现场] 和 [短信] 是对应消息的来源信息。区分当面说过与短信写过的内容。被问及某句话的出处，先找真正说出那句话的用户原话或自己的原回复，只看那条旧消息的标记；不要用本轮提问渠道、转述或无标记历史判断出处。必要时用 history_lookup 核对原话和渠道，回复时自然说清。渠道标记由系统记录，正文不要添加渠道行；用户明确要求引用字面标记时，按原样写。`
       : "";
+    if (notes) {
+      notes.date = dateNote.length;
+      notes.channel = channelNote.length;
+    }
     const footer = input.prompt.requiredFooter?.trim() ?? "";
     if (layered) {
       const turnParts = [
@@ -485,6 +464,7 @@ function selectForWire(input: SelectionInput, exactOnly: boolean): SelectedAgent
     worldbookChars += entryChars;
   };
   const automaticWorldbooks = configuredWorldbookAccess && !worldbookAccess ? [] : input.prompt.worldbook ?? [];
+  const automaticAdmissions: { chars: number; included: boolean }[] = [];
   const missedWorldbooks = new Set<string>();
   for (const match of automaticWorldbooks) {
     const key = worldbookEntryKey(match);
@@ -508,6 +488,7 @@ function selectForWire(input: SelectionInput, exactOnly: boolean): SelectedAgent
         if (!included) legacySystemExtra = previous;
       }
     }
+    if (input.prompt.contextBlocks) automaticAdmissions.push({ chars: line.length, included });
     selectWorldbook(match, included);
   }
 
@@ -587,13 +568,16 @@ function selectForWire(input: SelectionInput, exactOnly: boolean): SelectedAgent
     });
   }
 
+  let reminderChars = 0;
   if (input.prompt.remindWhenWorldbookAbsent && projected.size > 0) {
     worldbookAbsenceReminder = "设定只证明它明确提到的内容。其余细节，没听说过就说自己没听说过，不能断言不存在，或虚构自己亲眼见过。";
+    reminderChars = worldbookAbsenceReminder.length;
     if (!fits()) worldbookAbsenceReminder = "";
   } else if (input.prompt.remindWhenWorldbookAbsent) {
     // 最近历史与本轮输入已优先保留；根据实际装入结果补充近端状态。
     worldbookAbsenceReminder =
       "本轮没有可引用的额外世界设定。角色卡、上文和确实取回的经历才可支撑已有事实；名字的字面联想或临时编出的回忆都不是角色亲历。用角色自己的话说出知道多少，仍可即兴演绎当下。";
+    reminderChars = worldbookAbsenceReminder.length;
     if (!fits()) {
       worldbookAbsenceReminder = "本轮无额外世界设定。已有事实看卡内、上文或确凿经历；勿以名字联想或现编回忆充当亲历。";
       if (!fits()) worldbookAbsenceReminder = "";
@@ -602,85 +586,57 @@ function selectForWire(input: SelectionInput, exactOnly: boolean): SelectedAgent
 
   // 召回标题/条目/尾注原子准入：若没有任何召回条目能装入，回滚标题与尾注避免空壳残留（B-04）。
   const memoryReads: MemoryDelivery[] = [];
-  const recallParts = input.prompt.optional.filter((part) => typeof part !== "string");
-  if (recallParts.length === 0) {
-    for (const part of input.prompt.optional) {
-      const line = typeof part === "string" ? part : part.text;
-      if (layered) {
-        turnOptionalLines.push(line);
-        if (!fits()) turnOptionalLines.pop();
-      } else {
-        const previous = legacySystemExtra;
-        legacySystemExtra = `${previous}\n${line}`;
-        if (!fits()) legacySystemExtra = previous;
-      }
+  const includedOptional = new Set<number>();
+  const optional = input.prompt.optional;
+  const optionalBlocks = input.prompt.contextBlocks?.filter(block => block.layer === "optional");
+  const pushPart = (index: number, provisional = false): boolean => {
+    const part = optional[index]!;
+    const line = typeof part === "string" ? part : part.text;
+    const previous = legacySystemExtra;
+    if (layered) turnOptionalLines.push(line);
+    else legacySystemExtra += "\n" + line;
+    if (!provisional && !fits()) {
+      if (layered) turnOptionalLines.pop();
+      else legacySystemExtra = previous;
+      return false;
+    }
+    includedOptional.add(index);
+    if (typeof part !== "string") memoryReads.push(part.recall);
+    return true;
+  };
+
+  const firstRecallIdx = optional.findIndex(part => typeof part !== "string");
+  if (firstRecallIdx < 0) {
+    for (let i = 0; i < optional.length; i += 1) {
+      if (!optionalBlocks?.[i]?.recallPart) pushPart(i);
     }
   } else {
-    const firstRecallIdx = input.prompt.optional.findIndex((part) => typeof part !== "string");
-    const lastRecallIdx =
-      input.prompt.optional.length -
-      1 -
-      [...input.prompt.optional].reverse().findIndex((part) => typeof part !== "string");
-    const hasRecallHeading = firstRecallIdx > 0 && typeof input.prompt.optional[firstRecallIdx - 1] === "string";
-    const hasRecallFooter =
-      lastRecallIdx + 1 < input.prompt.optional.length &&
-      typeof input.prompt.optional[lastRecallIdx + 1] === "string" &&
-      String(input.prompt.optional[lastRecallIdx + 1]).includes("不要仅凭概况编造原文");
-    const recallBlockStart = hasRecallHeading ? firstRecallIdx - 1 : firstRecallIdx;
-    const recallBlockEnd = hasRecallFooter ? lastRecallIdx + 1 : lastRecallIdx;
+    const lastRecallIdx = optional.length - 1 - [...optional].reverse().findIndex(part => typeof part !== "string");
+    // 已装配的块通过元数据识别标题和尾注。仅兼容旧版无块提示时保留原有推断。
+    const hasHeading = firstRecallIdx > 0 && (optionalBlocks
+      ? optionalBlocks[firstRecallIdx - 1]?.recallPart === "heading"
+      : typeof optional[firstRecallIdx - 1] === "string");
+    const hasFooter = optionalBlocks
+      ? optionalBlocks[lastRecallIdx + 1]?.recallPart === "footer"
+      : String(optional[lastRecallIdx + 1]).includes("不要仅凭概况编造原文");
+    const start = hasHeading ? firstRecallIdx - 1 : firstRecallIdx;
+    const end = hasFooter ? lastRecallIdx + 1 : lastRecallIdx;
+    for (let i = 0; i < start; i += 1) pushPart(i);
 
-    const pushStandalone = (line: string): boolean => {
-      if (layered) {
-        turnOptionalLines.push(line);
-        if (fits()) return true;
-        turnOptionalLines.pop();
-        return false;
-      }
-      const previous = legacySystemExtra;
-      legacySystemExtra = `${previous}\n${line}`;
-      if (fits()) return true;
-      legacySystemExtra = previous;
-      return false;
-    };
-
-    for (let i = 0; i < recallBlockStart; i += 1) {
-      const part = input.prompt.optional[i]!;
-      pushStandalone(typeof part === "string" ? part : part.text);
-    }
-
-    const savedLinesLen = turnOptionalLines.length;
+    const savedLength = turnOptionalLines.length;
     const savedLegacy = legacySystemExtra;
-    const savedReadsLen = memoryReads.length;
-    if (hasRecallHeading) {
-      const heading = input.prompt.optional[recallBlockStart] as string;
-      if (layered) turnOptionalLines.push(heading);
-      else legacySystemExtra = `${legacySystemExtra}\n${heading}`;
-    }
-    let fittedRecallCount = 0;
+    if (hasHeading) pushPart(start, true);
     for (let i = firstRecallIdx; i <= lastRecallIdx; i += 1) {
-      const part = input.prompt.optional[i]!;
-      if (typeof part === "string") {
-        if (pushStandalone(part)) continue;
-        break;
-      }
-      if (pushStandalone(part.text)) {
-        memoryReads.push(part.recall);
-        fittedRecallCount += 1;
-      }
+      if (!pushPart(i) && typeof optional[i] === "string") break;
     }
-    if (fittedRecallCount === 0) {
-      turnOptionalLines.length = savedLinesLen;
+    if (!memoryReads.length) {
+      turnOptionalLines.length = savedLength;
       legacySystemExtra = savedLegacy;
-      memoryReads.length = savedReadsLen;
-    } else if (hasRecallFooter) {
-      const footerLine = input.prompt.optional[recallBlockEnd] as string;
-      pushStandalone(footerLine);
+      for (let i = start; i <= lastRecallIdx; i += 1) includedOptional.delete(i);
+    } else if (hasFooter) {
+      pushPart(end);
     }
-
-    for (let i = recallBlockEnd + 1; i < input.prompt.optional.length; i += 1) {
-      const part = input.prompt.optional[i]!;
-      pushStandalone(typeof part === "string" ? part : part.text);
-    }
+    for (let i = end + 1; i < optional.length; i += 1) pushPart(i);
   }
 
   const relevant = groups.flatMap((group) => {
@@ -727,16 +683,17 @@ function selectForWire(input: SelectionInput, exactOnly: boolean): SelectedAgent
     }
   }
 
-  const final = withSelection();
+  const notes = { date: 0, channel: 0 };
+  const final = withSelection(notes);
   const finalUsed = measureExact(final);
   // 转义和协议包装可能显著大于快速估算。重建整个投影，避免已被裁掉的记忆和世界书误记送达。
   const exceeds = finalUsed + (budget.mode === "chars" ? budget.effectiveOutputLimit : 0) > budget.effectiveInputLimit;
-  if (exceeds && !exactOnly) return selectForWire(input, true);
+  if (exceeds && !exactOnly) return selectForWire(input, true, appliedReductions);
   if (exceeds) throw new AppError(422, "MODEL_CONTEXT_EXCEEDED", "完整请求超过模型上下文容量");
   for (const message of final.messages) {
     if (message.source?.memoryReads) memoryReads.push(...message.source.memoryReads);
   }
-  return {
+  const result: SelectedAgentContext = {
     ...final,
     worldbookSelection: [...worldbookSelection.values()],
     memoryReads,
@@ -744,6 +701,16 @@ function selectForWire(input: SelectionInput, exactOnly: boolean): SelectedAgent
     budgetUsed: finalUsed,
     budgetLimit: budget.effectiveInputLimit,
   };
+  if (input.prompt.contextBlocks) {
+    // AgentGraph 通过对象解构把其余字段交给模型。诊断只允许显式读取，不能随展开运算进入请求。
+    Object.defineProperty(result, "contextTrace", {
+      value: traceContextSelection(input.prompt, includedOptional, appliedReductions, {
+        ...notes, worldbooks: automaticAdmissions,
+        reminder: { chars: reminderChars, selectedChars: worldbookAbsenceReminder.length },
+      }),
+    });
+  }
+  return result;
 }
 
 function worldbookLookupBody(

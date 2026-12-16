@@ -1,0 +1,211 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { RoleplayRuntimeFactory } from "../../src/application/conversation/roleplay/roleplay-runtime.js";
+import type { CardExtensionSlot } from "../../src/application/conversation/roleplay/card-runtime.js";
+import type { RoleContext, RoleplayPromptInput } from "../../src/application/conversation/roleplay/prompt-input.js";
+import { createDefaultRoleDialoguePresetConfig, resolveEffectiveRolePreset } from "../../src/domain/dialogue-preset.js";
+import { XIA_CHENG_BUILTIN_KEY } from "../../src/domain/admin-seat.js";
+import { createEmptyWindowSceneState } from "../../src/domain/scene-ledger.js";
+import { STAGE_CARD_BUNDLE_SPEC } from "../../src/domain/stage-card.js";
+
+const now = () => new Date("2026-12-16T03:00:00Z");
+const settings = { now, timeZone: "Asia/Shanghai", maxToolRounds: 5 };
+const identity = { roleId: "role-1", definitionRevision: 8 };
+const textRole: RoleContext = {
+  displayName: "拾音器", builtinKey: null, isBuiltin: false, bioText: "",
+  definitionText: "台上的旧拾音器，按听见的内容播报。", definitionPayload: {}, state: {}, stateVersion: 1,
+};
+
+function structured(staged: boolean, style = "用极简的现场韵文。") {
+  const stages = [
+    { stageId: "a", order: 1, title: "试机", profile: "只接收信号。", style, phoneVoiceHint: "短信只传短码",
+      examples: [{ user: "听得见吗", assistant: "「回声。」" }],
+      transitions: staged ? [{ toStageId: "b", trigger: "{{user}}在场完成校准", exclude: "口头承诺不算" }] : [] },
+    ...staged ? [{ stageId: "b", order: 2, title: "播音许可", profile: "将接收的信号转播出去。",
+      examples: [{ user: "听得见吗", assistant: "「传入会场。」" }], transitions: [] }] : [],
+  ];
+  return { ...textRole, definitionPayload: {
+    stageCardSet: { spec: STAGE_CARD_BUNDLE_SPEC, name: "拾音器", defaultStageId: "a", stages, greetings: [] },
+  } };
+}
+
+function input(roleContext: RoleContext, content = "你选哪个？"): RoleplayPromptInput {
+  return {
+    roleContext, recallBriefs: [], recallWarning: null, skillBriefs: [], warnings: [], tools: [],
+    pendingMessages: [{ content, sequence: 1, messageId: "m", windowId: "w", createdAt: now().toISOString() }],
+    taskBrief: null, continuation: null, autonomy: null, outfitBrief: null, segmentHalt: null,
+    replyChannel: "scene", dialogueMode: "chat",
+    sceneLedger: { enabled: false, state: createEmptyWindowSceneState("chat") },
+  };
+}
+
+test("工厂只按有效阶段数量选能力，单张结构卡仍编译原文、例句和渠道口吻", () => {
+  const runtime = new RoleplayRuntimeFactory(settings);
+  const single = structured(false);
+  const invalid = structured(true);
+  invalid.definitionPayload.stageCardSet.stages[1]!.stageId = "a";
+  for (const role of [textRole, single, invalid]) {
+    const card = runtime.cards.create(role);
+    assert.equal(card.kind, "standard");
+    assert.equal(card.transition.canReview("scene", false), false);
+    assert.equal(card.transition.accepts("b"), false);
+    const prompt = runtime.create(input(role));
+    assert.doesNotMatch(JSON.stringify(prompt), /stageProposal|可达转换|将接收的信号转播出去|口头承诺不算/);
+    assert.ok(!prompt.contextBlocks?.some(b => b.source === "stage"));
+  }
+  const scene = runtime.create(input(single));
+  assert.match(scene.stablePrefix!, /只接收信号/);
+  assert.match(scene.sessionStable!, /现场韵文[\s\S]*「回声。」/);
+  const phone = runtime.create({ ...input(single, "读出角色卡原文"), replyChannel: "phone" });
+  assert.match(phone.sessionStable!, /短信只传短码/);
+  assert.doesNotMatch(JSON.stringify(phone), /现场韵文|回声。/);
+});
+
+test("有向边只交给未锁定的直聊现场，末阶段、跨渠道、回退和宿主权限各自独立", () => {
+  const runtime = new RoleplayRuntimeFactory(settings);
+  const role = structured(true);
+  const card = runtime.cards.create(role, "missing");
+  assert.equal(card.kind, "staged");
+  assert.equal(card.activeStageId, "a");
+  assert.ok(card.transition.accepts("b"));
+  assert.ok(!card.transition.accepts("a"));
+  assert.ok(!card.transition.canReview("scene", true));
+  const base = input(role);
+  const scene = runtime.create({ ...base, userCallName: "维护员" });
+  assert.match(scene.sessionStable!, /stageProposal/);
+  assert.match(scene.turnRequired!, /目标 b.*维护员在场完成校准.*口头承诺不算/);
+  assert.doesNotMatch(JSON.stringify(scene), /播音许可|转播出去|传入会场/);
+  const state = createEmptyWindowSceneState("chat");
+  state.progression = { currentStageId: "a", stageLocked: true };
+  const autonomy = { intent: "整理日志", resumed: false };
+  const admin = { ...role, builtinKey: XIA_CHENG_BUILTIN_KEY, isBuiltin: true };
+  const variants: Partial<RoleplayPromptInput>[] = [
+    { replyChannel: "phone" }, { groupChat: true }, { autonomy }, { roleContext: admin },
+    { sceneLedger: { enabled: true, state } }, { activeStageId: "b" },
+    { autonomy, tools: [{ source: "autonomy", name: "role_chat_reply", description: "", inputSchema: {},
+      execute: async () => { throw new Error("UNEXPECTED_TOOL"); } }] },
+  ];
+  for (const variant of variants) {
+    const prompt = runtime.create({ ...base, ...variant });
+    assert.doesNotMatch(JSON.stringify(prompt), /stageProposal|完成校准|口头承诺不算/);
+    assert.ok(!prompt.contextBlocks?.some(b => b.id === "stage.rules" || b.id === "stage.proposal"));
+  }
+  const end = runtime.create({ ...base, activeStageId: "b" });
+  assert.match(end.stablePrefix!, /转播出去/);
+  assert.match(end.sessionStable!, /传入会场/);
+  assert.doesNotMatch(JSON.stringify(end), /只接收信号|回声。/);
+});
+
+test("同一执行冻结已解析的阶段，后续工具轮只更新角色状态和本轮请求材料", () => {
+  const runtime = new RoleplayRuntimeFactory(settings);
+  const role = structured(true);
+  const cardRuntime = runtime.cards.create(role, "a", identity);
+  const first = runtime.create({ ...input(role), cardRuntime });
+  role.definitionPayload.stageCardSet.stages[0]!.profile = "后来改动的卡";
+  const second = runtime.create({ ...input({ ...role, state: { gain: 12 }, stateVersion: 2 }, "读出角色卡原文"),
+    activeStageId: "b", cardRuntime });
+  assert.equal(second.stablePrefix, first.stablePrefix);
+  assert.equal(second.sessionStable, first.sessionStable);
+  assert.match(second.turnRequired!, /"gain":12[\s\S]*当前阶段原文[\s\S]*只接收信号/);
+  assert.doesNotMatch(JSON.stringify(second), /后来改动的卡|转播出去/);
+  assert.match(runtime.create(input(role)).stablePrefix!, /后来改动的卡/);
+});
+
+test("单卡扩展只在精确修订上追加可裁剪说明，不能接触原运行时，默认没有任何额外材料", () => {
+  const calls: string[] = [];
+  const slot: CardExtensionSlot = { ...identity, supplement(base) {
+    assert.equal(this, undefined);
+    assert.ok(Object.isFrozen(base));
+    assert.deepEqual(Object.keys(base).sort(), ["channel", "kind", "stageId"]);
+    calls.push([base.kind, base.stageId, base.channel].join("/"));
+    return "模拟的附加口吻";
+  } };
+  const factory = new RoleplayRuntimeFactory(settings, slot);
+  const defaultFactory = new RoleplayRuntimeFactory(settings);
+  for (const role of [textRole, structured(true)]) {
+    const base = input(role);
+    const cardRuntime = factory.cards.create(role, null, identity);
+    const active = factory.create({ ...base, cardRuntime });
+    const standard = defaultFactory.create(base);
+    assert.deepEqual(active.optional, [...standard.optional, "模拟的附加口吻"]);
+    assert.deepEqual(active.contextBlocks?.filter(b => b.id !== "card.supplement"), standard.contextBlocks);
+    assert.equal(active.contextBlocks?.find(b => b.id === "card.supplement")?.required, false);
+    for (const binding of [undefined, { ...identity, roleId: "role-2" }, { ...identity, definitionRevision: 9 }]) {
+      assert.deepEqual(factory.create({ ...base, cardRuntime: factory.cards.create(role, null, binding) }), standard);
+    }
+    for (const variant of [{ groupChat: true }, { autonomy: { intent: "整理", resumed: true } }]) {
+      assert.doesNotMatch(JSON.stringify(factory.create({ ...base, cardRuntime, ...variant })), /模拟的附加口吻/);
+    }
+    factory.create({ ...base, cardRuntime, replyChannel: "phone" });
+  }
+  const admin = { ...textRole, builtinKey: XIA_CHENG_BUILTIN_KEY, isBuiltin: true };
+  assert.equal(factory.cards.create(admin, null, identity).supplement, undefined);
+  assert.deepEqual(calls, ["standard//scene", "standard//phone", "staged/a/scene", "staged/a/phone"]);
+});
+
+test("文风保留作者的条件和例外，改名或改写题材不触发另一套直聊指令", () => {
+  const runtime = new RoleplayRuntimeFactory(settings);
+  const styles = ["日常以现代白话为主，禁用古装腔。动作和台词1:1。", "只在下雨时才用长句。", "Only use notation during a recital."];
+  const prompts = styles.map((style, i) => {
+    const role = { ...structured(true, style), displayName: "设备" + i };
+    const prompt = runtime.create(input(role, "我只剩一次机会，你选哪一个？"));
+    assert.ok(prompt.sessionStable?.includes(style));
+    assert.doesNotMatch(JSON.stringify(prompt), /按作者的一对一节拍|先想这句话平时会怎么说|此刻的取舍|自己拿主意|最舍不得放弃/);
+    assert.ok(!prompt.contextBlocks?.some(b => b.id === "history.stance"));
+    return prompt.requiredFooter;
+  });
+  assert.equal(new Set(prompts).size, 1);
+});
+
+test("普通卡的明确风格栏沿用既有格式规则，正文、扩展字段和相邻栏目不升格为输出要求", () => {
+  const runtime = new RoleplayRuntimeFactory(settings);
+  const style = "台词用「」标记。只写台词。不写旁白。";
+  for (const role of [
+    { ...textRole, definitionText: "一台设备。\n文风：" + style },
+    { ...textRole, definitionText: "## 文风\n" + style + "\n## 过往\n台词用『』标记。" },
+    { ...textRole, definitionPayload: { data: { style } } },
+    { ...textRole, definitionPayload: { writing_style: style } },
+    structured(false, style),
+  ]) {
+    const prompt = runtime.create(input(role));
+    assert.match(prompt.sessionStable!, /现场正文只写角色说出口的台词，用「...」括住，不加旁白和动作/);
+    assert.doesNotMatch(prompt.sessionStable!, /可见动作和环境用单星号/);
+  }
+  const incidental = runtime.create(input({ ...textRole, definitionText: "上次比赛的要求是" + style,
+    definitionPayload: { extensions: { style } } }));
+  assert.doesNotMatch(incidental.sessionStable!, /现场正文只写角色说出口的台词/);
+});
+
+test("流转首轮只衔接本轮生效的设定，旧阶段和新阶段均不反复注入", () => {
+  const runtime = new RoleplayRuntimeFactory(settings);
+  const base = input(structured(true));
+  const first = runtime.create({ ...base, activeStageId: "b", stageJustChanged: true });
+  assert.ok(first.contextBlocks?.some(b => b.id === "stage.entry"));
+  assert.doesNotMatch(JSON.stringify(first), /只接收信号|完成校准|stageProposal/);
+  assert.deepEqual(first.stablePrefix, runtime.create({ ...base, activeStageId: "b" }).stablePrefix);
+  for (const prompt of [
+    runtime.create({ ...base, activeStageId: "b" }),
+    runtime.create({ ...base, groupChat: true, stageJustChanged: true }),
+    runtime.create({ ...input(structured(false)), stageJustChanged: true }),
+  ]) assert.ok(!prompt.contextBlocks?.some(b => b.id === "stage.entry"));
+});
+
+test("直聊的事实边界由渠道、护栏和历史控制，跨轮提醒不依赖话题或触发句式", () => {
+  const runtime = new RoleplayRuntimeFactory(settings);
+  const note = (data: RoleplayPromptInput) =>
+    runtime.create(data).contextBlocks?.find(block => block.id === "dialogue.grounding")?.content;
+  const first = input(textRole);
+  assert.doesNotMatch(note(first)!, /跨轮没交代/);
+  const next = { ...first, previousUserAt: "2026-12-16T02:00:00Z" };
+  assert.match(note(next)!, /打算也不等于完成/);
+  assert.equal(note(next), note({ ...input(structured(true), "What else?"), previousUserAt: next.previousUserAt }));
+  const phone = note({ ...next, replyChannel: "phone" });
+  assert.match(phone!, /打算也不等于完成/);
+  assert.doesNotMatch(phone!, /现场|当场动作/);
+  const config = createDefaultRoleDialoguePresetConfig();
+  config.guardrailRules.antiOmniscience = false;
+  assert.equal(note({ ...next, dialoguePreset: resolveEffectiveRolePreset(config) }), undefined);
+  assert.equal(note({ ...next, groupChat: true }), undefined);
+  assert.equal(note({ ...next, autonomy: { intent: "整理", resumed: false } }), undefined);
+  assert.equal(note({ ...next, segmentHalt: "round_limit" }), undefined);
+});

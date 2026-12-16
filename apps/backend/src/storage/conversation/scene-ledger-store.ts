@@ -781,6 +781,21 @@ export class SceneLedgerStore {
     return row?.invalid === 1;
   }
 
+  /** 复核期间可能插入旧阶段短信或主动分享。只用转变之后、确实采用新卡的正式发言消耗首次承接。 */
+  awaitingStageReply(windowId: string, anchorMessageId: string, currentStageId: string): boolean {
+    const row = this.db.prepare(
+      `SELECT 1 FROM messages a
+        WHERE a.window_id = ? AND a.message_id = ? AND a.deleted_at IS NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM messages m JOIN message_scene_snapshots s ON s.message_id = m.message_id
+             WHERE m.window_id = a.window_id AND m.sequence > a.sequence
+               AND m.deleted_at IS NULL AND m.sender = 'assistant' AND m.status = 'completed'
+               AND s.role_id = ? AND json_extract(s.snapshot_json, '$.replyStageId') = ?
+          )`,
+    ).get(windowId, anchorMessageId, this.roleId, currentStageId);
+    return row !== undefined;
+  }
+
   /** 读取某条消息的场景快照；不存在时返回空。 */
   getMessageSnapshot(messageId: string): MessageSceneSnapshotRecord | null {
     const row = this.db

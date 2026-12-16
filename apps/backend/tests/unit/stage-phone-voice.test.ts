@@ -61,6 +61,53 @@ test("编号语体携带适用情境，兼容已有导入结果，旁白和手�
   assert.equal(resolveStagePhoneVoiceHint({style:style+"\n- **手机口吻**：只写晚安。"}), "只写晚安。");
 });
 
+test("口吻父项按作者次序保留自定义主调与例外，旧导入只留下的次调可补全", () => {
+  const style = [
+    "- **口吻**：",
+    "  1. *高频主调（90%）*：三字一顿，仿电码。",
+    "  2. *雅致点睛（10%）*：偶尔引用诗句。",
+  ].join("\n");
+  const prior = "雅致点睛（10%）：偶尔引用诗句。";
+  const full = "高频主调（90%）：三字一顿，仿电码。 " + prior;
+  assert.equal(resolveStagePhoneVoiceHint({ style }), full);
+  assert.equal(resolveStagePhoneVoiceHint({ style, phoneVoiceHint: prior }), full);
+  const manual = prior + " 仅发给值班员。";
+  assert.equal(resolveStagePhoneVoiceHint({ style, phoneVoiceHint: manual }), manual);
+  const explicit = style + "\n- **手机口吻**：只报编号。";
+  assert.equal(resolveStagePhoneVoiceHint({ style: explicit }), "只报编号。");
+  assert.equal(resolveStagePhoneVoiceHint({ style: explicit, phoneVoiceHint: manual }), manual);
+});
+
+test("口吻列表保留自定义条件，排除现场和格式的子树，到同级段落结束", () => {
+  const style = [
+    "- **口吻**：先报编号。",
+    "  - **断联前**：",
+    "    1. *橙灯*：把数字重复两遍。",
+    "    2. *红灯*：只报个位。",
+    "  - **复联后的语气**：从上次的号码接起。",
+    "  - 句尾读出校验码。",
+    "  3. *现场*：向右挥手。",
+    "    - **语气**：先说开场词。",
+    "  - **输出格式**：",
+    "    - **短信口吻**：添加尖括号。",
+    "  - 用星号包住动作。",
+    "  4. 加入 [[nd:sprite=故障]]。",
+    "- **检修记录**：",
+    "  1. *日常*：开机测试。",
+    "  - **红灯**：清点库存。",
+  ].join("\n");
+  assert.equal(resolveStagePhoneVoiceHint({ style }),
+    "先报编号。 断联前：橙灯：把数字重复两遍。 断联前：红灯：只报个位。 复联后的语气：从上次的号码接起。 句尾读出校验码。");
+  const nested = [
+    "- **口吻**：现场要放慢语速。",
+    "  - **手机口吻**：",
+    "    - **弱信号**：只发尾号。",
+    "  - **恢复连接**：从头报数。",
+    "- **设备限制**：断电后离线。",
+  ].join("\n");
+  assert.equal(resolveStagePhoneVoiceHint({ style: nested }), "弱信号：只发尾号。");
+});
+
 test("新识别的语言风格和编号子项不把现场表演带到手机，保留否定指令与嵌套口吻", () => {
   const voice = (style: string) => resolveStagePhoneVoiceHint({ style });
   assert.equal(voice("- **语言风格**：说每句台词前写一句星号动作。"), undefined);

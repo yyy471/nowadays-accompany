@@ -364,3 +364,31 @@ export function splitRoleCardForDialogue(
     onDemandReference: extras.length > 0 ? extras.join("\n") : null,
   };
 }
+
+/** 普通卡只读取作者明确标出的现场风格。自由叙述、示例和扩展对象不承担格式配置。 */
+export function legacySceneStyle(coreText: string, payload: Record<string, unknown>): string | undefined {
+  const lines = coreText.split(/\r?\n/u);
+  for (const [index, line] of lines.entries()) {
+    const heading = /^\s*(?:#{1,6}\s*|[-*]\s+)?(?:\*\*)?(?:文风|叙事风格|写作风格|回复风格|语气|说话方式|口吻|对白格式|writing style|style)(?:\*\*)?\s*(?:[：:]\s*(.*))?$/iu.exec(line);
+    if (!heading) continue;
+    const section = [heading[1]?.trim() ?? ""];
+    // 同行字段到行尾结束。独立标题下读取本段，避免把下一栏的例句或否定当成全局指令。
+    if (!section[0]) {
+      for (const next of lines.slice(index + 1)) {
+        if (/^\s*(?:#{1,6}\s|(?:\*\*)?[^，。！？：:\s]{1,20}(?:\*\*)?[：:])/u.test(next)) break;
+        if (!next.trim() && section.length > 1) break;
+        if (next.trim()) section.push(next.trim());
+      }
+    }
+    const text = section.join("\n").trim();
+    if (text) return text;
+  }
+  for (const fields of [payload, payload.data]) {
+    if (!fields || typeof fields !== "object" || Array.isArray(fields)) continue;
+    for (const key of ["style", "writing_style", "文风", "叙事风格", "写作风格", "回复风格"]) {
+      const value = (fields as Record<string, unknown>)[key];
+      if (typeof value === "string" && value.trim()) return value.trim();
+    }
+  }
+  return undefined;
+}

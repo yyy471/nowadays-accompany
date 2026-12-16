@@ -1,0 +1,153 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { selectAgentContext, type AgentSystemPrompt } from "../../src/application/conversation/agent-context.js";
+import { appendTurnBlock, ContextAssembler } from "../../src/application/conversation/roleplay/context/context-assembler.js";
+import type { ContextBlock } from "../../src/application/conversation/roleplay/context/context-block.js";
+import type { ModelProtocol } from "../../src/domain/model.js";
+import { serializeModelRequest } from "../../src/model/protocols.js";
+
+const assembler = new ContextAssembler();
+const baseUrl = "https://offline.invalid/v1";
+const reserve = 100;
+const protocols: ModelProtocol[] = ["openai-chat", "openai-responses", "anthropic-messages", "google-gemini"];
+function block(layer: ContextBlock["layer"], id: string, content: string, priority = 0): ContextBlock {
+  return { layer, id, content, priority, required: layer !== "optional", source: "offline-source", reason: "本地测试元数据" };
+}
+function select(prompt: AgentSystemPrompt, maxInputChars = 48_000, protocol: ModelProtocol = "openai-chat") {
+  return selectAgentContext({
+    prompt, protocol, baseUrl, maxInputChars, maxOutputChars: reserve, resuming: false, evidenceQuery: "",
+    request: {
+      system: "", modelName: "offline", tools: [],
+      messages: [{ role: "user", content: "当前来句", source: { currentUserRequest: true } }],
+    },
+  });
+}
+
+test("上下文按层组装，同优先级保留提供顺序，四协议请求和展开后的对象不包含诊断字段", () => {
+  const blocks = [
+    block("optional", "hint", "一些细节", 90), block("sessionStable", "session", "渠道"),
+    block("stablePrefix", "first", "甲"), block("turnRequired", "turn", "今早"),
+    block("stablePrefix", "higher", "核心", 10), block("stablePrefix", "empty", " \n "),
+    block("requiredFooter", "footer", "最后"), block("stablePrefix", "next", "乙"),
+    block("cycleStable", "cycle", "过去"),
+  ];
+  const prompt = assembler.assemble(blocks);
+  assert.equal(prompt.stablePrefix, "核心\n甲\n乙");
+  assert.equal(prompt.required, prompt.stablePrefix);
+  assert.equal(blocks[0]?.id, "hint");
+  const { contextBlocks, ...legacy } = prompt;
+  assert.deepEqual(contextBlocks?.map(b => b.id), ["higher", "first", "next", "session", "cycle", "turn", "hint", "footer"]);
+  for (const protocol of protocols) {
+    const selected = select(prompt, 48_000, protocol);
+    const old = select(legacy, 48_000, protocol);
+    assert.equal(selected.system, "核心\n甲\n乙\n\n渠道\n\n过去");
+    assert.equal(selected.turnContext, "今早\n一些细节\n最后");
+    assert.equal(selected.contextTrace?.length, 8);
+    assert.ok(selected.contextTrace?.every(item => item.status === "included" && item.chars === item.selectedChars));
+    assert.equal(old.contextTrace, undefined);
+    assert.doesNotMatch(JSON.stringify(selected.contextTrace), /核心|今早|一些细节|当前来句/);
+    assert.ok(!("contextTrace" in { ...selected }));
+    assert.equal(serializeModelRequest(protocol, baseUrl, selected), serializeModelRequest(protocol, baseUrl, old));
+  }
+  assert.throws(() => assembler.assemble([{ ...blocks[0]!, required: true }]), /INVALID_CONTEXT_BLOCK_LAYER/);
+});
+
+test("同一段原文有多个来源，按实际准入下标标记降级，不根据出站文本猜测", () => {
+  const core = block("stablePrefix", "core", "核心");
+  const text = "不能混淆的相同内容";
+  const high = block("optional", "prior", text, 20);
+  const low = block("optional", "other", text);
+  const limit = select(assembler.assemble([core, high])).budgetUsed + reserve;
+  const selected = select(assembler.assemble([core, low, high]), limit);
+  assert.equal(selected.turnContext, text);
+  assert.deepEqual(selected.contextTrace?.slice(1).map(t => [t.id, t.status, t.selectedChars, t.cause]), [
+    ["prior", "included", text.length, undefined], ["other", "omitted", 0, "budget"],
+  ]);
+});
+
+test("召回显式分组，标题与尾注随最后一条记录回滚，其他提示和实际送达凭证独立", () => {
+  const independent = block("optional", "other", "原约定");
+  const heading = { ...block("optional", "heading", "自定义标题"), recallPart: "heading" as const };
+  const footer = { ...block("optional", "footer", "自定义尾注"), recallPart: "footer" as const };
+  const large = { ...block("optional", "long", "内容".repeat(1500)), recall: { type: "event" as const, id: "private-1" } };
+  const small = { ...block("optional", "short", "短条"), recall: { type: "event" as const, id: "private-2" } };
+  const warning = block("optional", "after", "无关提示");
+  const empty = select(assembler.assemble([independent, heading, large, footer, warning]), 1_000);
+  assert.equal(empty.turnContext, "原约定\n无关提示");
+  assert.deepEqual(empty.memoryReads, []);
+  assert.deepEqual(empty.contextTrace?.map(t => t.cause), [undefined, "recall_empty", "budget", "recall_empty", undefined]);
+  const partial = select(assembler.assemble([independent, heading, large, small, footer, warning]), 1_000);
+  assert.equal(partial.turnContext, "原约定\n自定义标题\n短条\n自定义尾注\n无关提示");
+  assert.deepEqual(partial.memoryReads, [small.recall]);
+  assert.doesNotMatch(JSON.stringify(partial.contextTrace), /private-2|短条/);
+  const noHeading = select(assembler.assemble([independent, large, warning]), 1_000);
+  assert.equal(noHeading.turnContext, "原约定\n无关提示");
+});
+
+test("逐次压缩编译示例后仍保留群聊追加的说明，替换的旧摘要不算送达", () => {
+  const first = "第一个示例".repeat(80);
+  const full = first + "第二个示例".repeat(200);
+  const prompt = assembler.assemble([
+    block("sessionStable", "examples", full), block("sessionStable", "boundaries", "边界"),
+    block("cycleStable", "summary", "旧摘要"), block("requiredFooter", "footer", "提醒"),
+  ]);
+  prompt.sessionReductions = [{ full, compact: first }, { full: first, compact: "", minimumOnly: true }];
+  prompt.sessionStable += "\n房间规则";
+  prompt.cycleStable = "成员的本房亲历";
+  prompt.requiredFooter += "仅本人";
+  const selected = select(prompt, select({ ...prompt, sessionStable: "边界\n房间规则" }).budgetUsed + reserve);
+  assert.equal(selected.system, "边界\n房间规则\n\n成员的本房亲历");
+  assert.equal(selected.turnContext, "提醒仅本人");
+  const byId = new Map(selected.contextTrace?.map(item => [item.id, item]));
+  assert.equal(byId.get("examples")?.status, "omitted");
+  assert.equal(byId.get("summary")?.cause, "replaced");
+  assert.equal(byId.get("host.sessionStable")?.selectedChars, "房间规则".length);
+  assert.equal(byId.get("host.cycleStable")?.selectedChars, "成员的本房亲历".length);
+  assert.equal(byId.get("host.requiredFooter")?.selectedChars, "仅本人".length);
+  assert.ok(prompt.sessionStable?.includes(full));
+});
+
+test("只有世界书条目实际恢复时才采纳示例压缩分支，落选分支不污染诊断", () => {
+  const full = "作者的示例".repeat(200);
+  const compact = "保留首条";
+  const prompt = assembler.assemble([block("sessionStable", "examples", full)]);
+  prompt.sessionReductions = [{ full, compact }];
+  const limit = select(prompt).budgetUsed + reserve;
+  const worldbook = { revision: 1, bookId: "book", entryId: "one", title: "地标", messageIds: ["m"] };
+  const selected = select({ ...prompt, worldbook: [{ ...worldbook, content: "小店开业" }] }, limit);
+  assert.equal(selected.worldbookSelection[0]?.status, "included");
+  assert.equal(selected.contextTrace?.find(item => item.id === "worldbook.auto.0")?.status, "included");
+  assert.equal(selected.contextTrace?.[0]?.status, "compacted");
+  assert.equal(selected.contextTrace?.[0]?.selectedChars, compact.length);
+  assert.equal(selected.system, compact);
+  const rejected = select({ ...prompt, worldbook: [{ ...worldbook, content: "木".repeat(1600) }] }, limit);
+  assert.equal(rejected.worldbookSelection[0]?.status, "budget_omitted");
+  assert.equal(rejected.contextTrace?.find(item => item.id === "worldbook.auto.0")?.status, "omitted");
+  assert.equal(rejected.contextTrace?.[0]?.status, "included");
+  assert.equal(rejected.system, full);
+});
+
+test("运行器追加信息与预算器动态材料按送达顺序留痕，派生轮次不改变原提示", () => {
+  const base = assembler.assemble([
+    block("turnRequired", "base", "本轮状态"), block("optional", "prior", "上一轮"), block("requiredFooter", "end", "只说自己的话"),
+  ]);
+  const prompt = { ...base, remindWhenWorldbookAbsent: true, dialogueClock: { today: "2026-12-13", timeZone: "Asia/Shanghai" } };
+  appendTurnBlock(prompt, "tools.receipt", "工程回执", "未完成");
+  appendTurnBlock(prompt, "scene.location", "当前地点", "站台");
+  appendTurnBlock(prompt, "scene.empty", "空材料", "  ");
+  assert.equal(base.turnRequired, "本轮状态");
+  assert.equal(base.contextBlocks?.length, 3);
+  const selected = selectAgentContext({
+    prompt, protocol: "google-gemini", baseUrl, maxInputTokens: 4096, resuming: false, evidenceQuery: "",
+    request: { modelName: "gemini", system: "", tools: [], messages: [
+      { role: "assistant", content: "明天见", source: { messageChannel: "phone", sentAt: "2026-12-12T05:01:00Z" } },
+      { role: "user", content: "你好", source: { currentUserRequest: true, messageChannel: "scene" } },
+    ] },
+  });
+  assert.match(selected.turnContext ?? "", /^本轮状态\n未完成\n站台\n本轮当地日期/);
+  assert.deepEqual(selected.contextTrace?.map(t => t.id), [
+    "base", "tools.receipt", "scene.location", "history.date", "history.channel", "prior", "worldbook.reminder", "end",
+  ]);
+  assert.equal(selected.contextTrace?.[1]?.source, "tools");
+  assert.doesNotMatch(JSON.stringify(selected.contextTrace), /明天见|未完成|站台|2026-12/);
+});

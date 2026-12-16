@@ -1,0 +1,51 @@
+import type { RoleplayFrame } from "../roleplay-frame.js";
+import type { ContextProvider } from "./provider.js";
+import { capabilities, cardSupplement, exampleBoundary, identity } from "./identity.js";
+import {
+  directSession, performance, phoneSession, presetItems, privateSession, sceneSchema, sceneSession, stageInstructions,
+} from "./session.js";
+import { attire, continuity, currentInput, rollingSummary, sceneState, stageReference, stateAndClock } from "./turn.js";
+import { autonomy, closing, task } from "./activity.js";
+import { experience, recall, turnGrounding } from "./evidence.js";
+import { reminders } from "./reminders.js";
+
+/** 只由能力、渠道和预设决定启用项，不按角色名或卡片文案注册分支。 */
+export class ContextProviderFactory {
+  create({ input, policy, projection, card, canProposeStage }: RoleplayFrame): ContextProvider[] {
+    const providers: ContextProvider[] = [identity, capabilities];
+    if (!policy.adminSeat) providers.push(exampleBoundary);
+
+    if (input.autonomy) providers.push(privateSession);
+    else if (policy.phoneReply) providers.push(phoneSession);
+    else {
+      providers.push(sceneSession);
+      if (policy.sceneFeatureActive) providers.push(sceneSchema);
+      if (canProposeStage) providers.push(stageInstructions);
+      if (policy.hasOutfitTag || policy.hasSpriteOrVoiceTag) providers.push(performance);
+    }
+    if (policy.directCharacterReply) providers.push(directSession);
+    providers.push(presetItems, rollingSummary);
+
+    if (policy.roleplay && policy.guardrailsEnabled) providers.push(continuity);
+    providers.push(stateAndClock);
+    if (policy.sceneFeatureActive) providers.push(sceneState);
+    if (projection.onDemandReference) providers.push(cardReference);
+    if (policy.directCharacterReply && card.kind === "staged") providers.push(stageReference);
+    providers.push(currentInput);
+    if (input.taskBrief || input.continuation) providers.push(task);
+    if (input.autonomy) providers.push(autonomy);
+    providers.push(attire);
+    if (policy.directCharacterReply && policy.roleplay && policy.antiOmniscience) providers.push(experience);
+    providers.push(recall, closing);
+    if (!input.autonomy && !input.segmentHalt) {
+      providers.push(reminders);
+      if (policy.roleplay && policy.directCharacterReply && policy.antiOmniscience) providers.push(turnGrounding);
+    }
+    if (policy.directCharacterReply && policy.roleplay && card.supplement) providers.push(cardSupplement);
+    return providers;
+  }
+}
+
+const cardReference: ContextProvider = ({ projection }, draft) => {
+  draft.add("turnRequired", "card.reference", "用户本轮请求的原卡材料", projection.onDemandReference ?? "");
+};

@@ -1642,6 +1642,7 @@ export class ConversationStore {
     isBuiltin: boolean;
     displayName: string;
     bioText: string;
+    definitionRevision: number;
     definitionText: string;
     definitionPayload: Record<string, unknown>;
     state: Record<string, unknown>;
@@ -1649,13 +1650,14 @@ export class ConversationStore {
   } {
     const row = this.db
       .prepare(
-        "SELECT builtin_key, display_name, bio_text, definition_text, definition_payload_json, state_json, state_version FROM roles WHERE role_id = ?",
+        "SELECT builtin_key, display_name, bio_text, definition_revision, definition_text, definition_payload_json, state_json, state_version FROM roles WHERE role_id = ?",
       )
       .get(this.roleId) as
       | {
           builtin_key: string | null;
           display_name: string;
           bio_text: string;
+          definition_revision: number;
           definition_text: string;
           definition_payload_json: string;
           state_json: string;
@@ -1670,6 +1672,7 @@ export class ConversationStore {
       isBuiltin: isAdminSeat(row.builtin_key),
       displayName: row.display_name,
       bioText: row.bio_text,
+      definitionRevision: row.definition_revision,
       definitionText: row.definition_text,
       definitionPayload: parseJsonObject(row.definition_payload_json),
       state: parseJsonObject(row.state_json),

@@ -1,0 +1,103 @@
+import { isAdminSeat } from "../../../domain/admin-seat.js";
+import {
+  isMultiStageCardSet, readStageCardSetFromPayload, resolveActiveStage,
+  type NowadaysStageCardSet, type StageCardItem,
+} from "../../../domain/stage-card.js";
+import { compileStageCardForChannel, type CompileStageCardInput, type CompiledStageCardResult } from "../../role/role-card-compiler.js";
+import { legacySceneStyle, splitRoleCardForDialogue } from "../../role/role-card-dialogue.js";
+import type { RoleContext } from "./runtime-types.js";
+import { NoStageTransitionPolicy, VerifiedStageTransitionPolicy, type StageTransitionPolicy } from "./stages/transition-policy.js";
+
+export interface CardIdentity {
+  readonly roleId: string;
+  readonly definitionRevision: number;
+}
+
+/** 仅预留宿主注入点。绑定精确到本地角色及卡片修订，补充说明不能改写运行时或阶段策略。 */
+export interface CardExtensionSlot extends CardIdentity {
+  readonly supplement: (this: void, base: Readonly<{
+    kind: CardRuntime["kind"];
+    stageId: string | null;
+    channel: "scene" | "phone";
+  }>) => string | undefined;
+}
+
+type ProjectionInput = Omit<CompileStageCardInput, "cardSet" | "activeStage"> & { userMessages: readonly string[] };
+export interface CardProjection {
+  readonly coreText: string;
+  readonly corePayloadJson: string | null;
+  readonly onDemandReference: string | null;
+  readonly sceneXml?: string | null;
+  readonly sceneExamples?: CompiledStageCardResult["sceneExamples"];
+  readonly phoneVoiceHint?: string | null;
+  readonly style?: string | undefined;
+  readonly pov?: StageCardItem["pov"];
+  readonly hasAuthorStyle: boolean;
+}
+
+export interface CardRuntime {
+  readonly kind: "standard" | "staged";
+  readonly activeStageId: string | null;
+  readonly transition: StageTransitionPolicy;
+  readonly supplement?: CardExtensionSlot["supplement"] | undefined;
+  project(input: ProjectionInput): CardProjection;
+}
+
+/** 结构化单张卡沿用完整编译器，只获得普通角色的能力。 */
+export class StandardCardRuntime implements CardRuntime {
+  readonly kind: CardRuntime["kind"] = "standard";
+  readonly transition: StageTransitionPolicy = new NoStageTransitionPolicy();
+
+  constructor(
+    readonly activeStageId: string | null,
+    readonly project: CardRuntime["project"],
+    readonly supplement?: CardExtensionSlot["supplement"],
+  ) {}
+}
+
+export class StagedCardRuntime extends StandardCardRuntime {
+  override readonly kind = "staged";
+  override readonly transition: StageTransitionPolicy;
+
+  constructor(stage: StageCardItem, project: CardRuntime["project"], supplement?: CardExtensionSlot["supplement"]) {
+    super(stage.stageId, project, supplement);
+    this.transition = new VerifiedStageTransitionPolicy(stage.stageId, stage.title, stage.transitions);
+  }
+}
+
+function structuredProjection(set: NowadaysStageCardSet, stage: StageCardItem): CardRuntime["project"] {
+  return input => {
+    const compiled = compileStageCardForChannel({ ...input, cardSet: set, activeStage: stage });
+    return {
+      coreText: compiled.coreXml, corePayloadJson: null, onDemandReference: compiled.onDemandReference,
+      sceneXml: compiled.sceneXml, sceneExamples: compiled.sceneExamples, phoneVoiceHint: compiled.phoneVoiceHint,
+      style: stage.style, pov: stage.pov ?? set.defaultPov,
+      hasAuthorStyle: Boolean(stage.style?.trim() || stage.examples.length),
+    };
+  };
+}
+
+export class CardRuntimeFactory {
+  constructor(private readonly extension?: CardExtensionSlot) {}
+
+  create(role: RoleContext, stageId?: string | null, identity?: CardIdentity): CardRuntime {
+    const admin = isAdminSeat(role.builtinKey);
+    const slot = this.extension;
+    const supplement = !admin && identity && slot && slot.roleId === identity.roleId &&
+      slot.definitionRevision === identity.definitionRevision ? slot.supplement : undefined;
+    const set = admin ? null : readStageCardSetFromPayload(role.definitionPayload);
+    if (set) {
+      const stage = resolveActiveStage(set, { currentStageId: stageId ?? null });
+      const project = structuredProjection(set, stage);
+      return isMultiStageCardSet(set)
+        ? new StagedCardRuntime(stage, project, supplement)
+        : new StandardCardRuntime(stage.stageId, project, supplement);
+    }
+    const { definitionText, definitionPayload } = role;
+    return new StandardCardRuntime(null, ({ userMessages }) => {
+      const legacy = splitRoleCardForDialogue(definitionText, definitionPayload, userMessages, admin);
+      const style = legacySceneStyle(legacy.coreText, definitionPayload);
+      return { ...legacy, style, hasAuthorStyle: !!style };
+    }, supplement);
+  }
+}

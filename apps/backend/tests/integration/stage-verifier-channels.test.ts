@@ -89,6 +89,8 @@ for (const phoneConfirms of [false, true]) {
       withStorage(fixture, (storage) => {
         const ledger = new SceneLedgerStore(storage.business.db, roleId);
         assert.equal(ledger.getMessageSnapshot(phone.messageId), null);
+        if (phoneConfirms) assert.equal(ledger.awaitingStageReply(windowId, sceneAnchor, "open"), true,
+          "复核前的主动分享没有用过新卡，不能消耗首次承接");
         assert.equal(ledger.getMessageSnapshot(sceneAnchor)?.snapshot.progression?.currentStageId, phoneConfirms ? "open" : "closed");
         if (phoneConfirms) {
           const now = new Date().toISOString();
@@ -248,6 +250,55 @@ test("1.B 无提名时按不同的照拂经历补判，闲聊期间不发请求"
     assert.equal(reviews.length, countAfterRetelling + 1);
     assert.match(reviews.at(-1)!, /\[较早回溯\]\n#\d+ 用户："我给你留了一盏灯。"/u);
     assert.equal(app.conversation.getWindowSceneState(roleId, windowId).state.progression?.currentStageId, "open");
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("无提名的累计任务跨轮取证，保留已撤销的记录并等待实际第三次完成", { timeout: 15_000 }, async () => {
+  const reviews: string[] = [];
+  const first = "第一次验收我自己做完了。";
+  const second = "第二次验收也由我独自完成。";
+  const corrected = "更正，第三次验收实际由同事代办，原记录作废。";
+  const third = "第三次验收完成了。这一回全是我亲自做的。";
+  const fixture = createFixtureWithModel({
+    async *stream(request) {
+      if (request.system.includes("严格复核器（Verifier）")) {
+        const prompt = String(request.messages[0]?.content);
+        reviews.push(prompt);
+        const quotes = [...prompt.matchAll(/^#(\d+) 用户：(.+)$/gmu)];
+        const ids = [first, second, third].map((fact) =>
+          Number(quotes.find((match) => match[2] === JSON.stringify(fact))?.[1]));
+        const approved = ids.every(Number.isSafeInteger) && prompt.includes(corrected);
+        yield { type: "text_delta", text: JSON.stringify(approved
+          ? { approved, ruleId: "rule-1", evidenceSequences: ids } : { approved }) };
+      } else {
+        yield { type: "text_delta", text: "“我把原话记下了。”" };
+      }
+      yield { type: "completed", stopReason: "stop" };
+    },
+  });
+  try {
+    configureStageCard(fixture, [{
+      toStageId: "open", trigger: "独立完成三次验收。", exclude: "他人代办或原记录作废。",
+    }]);
+    const { app, roleId, windowId } = fixture;
+    const say = async (content: string) => {
+      app.conversation.submitMessage(roleId, windowId, { content, sourcePlatform: "nowadays", submissionId: randomUUID() });
+      await app.conversation.waitForQuiescent(roleId);
+      return app.conversation.getWindowSceneState(roleId, windowId).state.progression?.currentStageId;
+    };
+    for (const text of [first, second, "这次也做完了。", corrected]) {
+      assert.equal(await say(text), "closed");
+    }
+    assert.equal(reviews.length, 4, "省略了任务名的后续进展和更正都应单独送审");
+    for (let i = 0; i < 6; i++) await say("楼下的树长高了。");
+    assert.equal(reviews.length, 4, "旧进展不能在无关来句时重新送审");
+    assert.equal(await say(third), "open");
+    assert.equal(reviews.length, 5);
+    assert.match(reviews.at(-1)!, /\[较早回溯\]\n#\d+ 用户："第一次验收我自己做完了。"/u);
+    assert.ok(reviews.at(-1)?.includes(corrected));
+    assert.doesNotMatch(reviews.at(-1)!, /主模型提名依据/u);
   } finally {
     await fixture.close();
   }
@@ -513,5 +564,36 @@ test("阶段证据只纳入确立实际行动的持久回执", () => {
       value: '{"status":"started","durationSeconds":300}' });
   } finally {
     db.close();
+  }
+});
+
+test("流转后第一条正式短信使用新卡，下一条现场发言不重复提示", async () => {
+  const actor: string[] = [];
+  const fixture = createFixtureWithModel({
+    async *stream(request) {
+      if (request.system.includes("严格复核器（Verifier）")) {
+        yield { type: "text_delta", text: verdict(String(request.messages[0]?.content), true) };
+      } else {
+        actor.push(request.turnContext ?? "");
+        yield { type: "text_delta", text: actor.length === 1 ? "“信封收到了。”" : "好的。" };
+      }
+      yield { type: "completed", stopReason: "stop" };
+    },
+  });
+  try {
+    configureStageCard(fixture, [{ toStageId: "open", trigger: "用户当面递出纸质信封。" }]);
+    const { app, roleId, windowId } = fixture;
+    for (const [channel, content] of [
+      ["scene", "我当面递出纸质信封。"], ["phone", "我到家了。"], ["scene", "我回来了。"],
+    ] as const) {
+      app.conversation.submitMessage(roleId, windowId, {
+        content, channel, sourcePlatform: "nowadays", submissionId: randomUUID(),
+      });
+      await app.conversation.waitForQuiescent(roleId);
+    }
+    assert.equal(actor.length, 3);
+    assert.deepEqual(actor.map(text => text.includes("上一轮之后，当前设定已经生效")), [false, true, false]);
+  } finally {
+    await fixture.close();
   }
 });

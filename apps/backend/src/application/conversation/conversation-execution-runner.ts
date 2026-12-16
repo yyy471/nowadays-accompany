@@ -50,8 +50,8 @@ import {
 } from "../../domain/dialogue-preset.js";
 import type { CapturedTagBlock } from "../../domain/inline-capture-tags.js";
 import { RoleDialoguePresetStore } from "../../storage/role/role-dialogue-preset-store.js";
+import { appendTurnBlock } from "./roleplay/context/context-assembler.js";
 import { isAdminSeat } from "../../domain/admin-seat.js";
-import { isMultiStageCardSet, readStageCardSetFromPayload, resolveActiveStage } from "../../domain/stage-card.js";
 import { StageVerificationStore, type StageProposalCandidate } from "../../storage/conversation/stage-verification-store.js";
 import {
   createEmptyWindowSceneState,
@@ -347,19 +347,6 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           )
         : null;
       const initialRoleMeta = store.getRoleContext();
-      const stageCardSet = isAdminSeat(initialRoleMeta.builtinKey)
-        ? null
-        : readStageCardSetFromPayload(initialRoleMeta.definitionPayload);
-      const hasMultiStageCard = isMultiStageCardSet(stageCardSet);
-      const cardRevision = stageCardSet !== null ? (storage.business.db.prepare(
-        "SELECT definition_revision FROM roles WHERE role_id = ?",
-      ).get(roleId) as { definition_revision: number }).definition_revision : null;
-      if (resumedStage && (resumedStage.cardRevision !== cardRevision ||
-          !stageCardSet?.stages.some((stage) => stage.stageId === resumedStage.stageId))) {
-        throw new AppError(409, "STAGE_CARD_REVISION_CHANGED", "已中断回复所用的阶段卡版本已更换");
-      }
-      const stageVerificationStore = hasMultiStageCard && directDialogue && replyChannel === "scene"
-        ? new StageVerificationStore(storage.business.db, roleId) : null;
       const sceneLedgerStore = directDialogue
         ? new SceneLedgerStore(storage.business.db, roleId)
         : null;
@@ -369,7 +356,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           : sceneLedgerStore.getWindowState(windowId, dialogueMode);
       // 自主活动/角色互聊在 nowadays-autonomy 窗口运行（sceneStateRecord === null），从主直接窗口读取真实阶段（DL-235 §3.3.3）。
       const autonomyStageId =
-        !directDialogue && stageCardSet !== null
+        !directDialogue && !isAdminSeat(initialRoleMeta.builtinKey) && initialRoleMeta.definitionPayload.stageCardSet
           ? (() => {
               const mainWin = storage.business.db
                 .prepare(
@@ -388,20 +375,33 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             })()
           : null;
       const frozenSceneState = resumedStage ? resumedStage.sceneState : sceneStateRecord?.state ?? null;
-      const replyStage = stageCardSet === null ? null : resolveActiveStage(
-        stageCardSet,
-        { currentStageId: resumedStage?.stageId ?? frozenSceneState?.progression?.currentStageId ?? autonomyStageId },
-      );
+      const cardRuntime = this.ctx.prompt.runtime.cards.create(initialRoleMeta,
+        resumedStage?.stageId ?? frozenSceneState?.progression?.currentStageId ?? autonomyStageId,
+        { roleId, definitionRevision: initialRoleMeta.definitionRevision });
+      const replyStageId = cardRuntime.activeStageId;
+      const cardRevision = replyStageId === null ? null : initialRoleMeta.definitionRevision;
+      if (resumedStage && (resumedStage.cardRevision !== cardRevision || resumedStage.stageId !== replyStageId)) {
+        throw new AppError(409, "STAGE_CARD_REVISION_CHANGED", "已中断回复所用的阶段卡版本已更换");
+      }
+      const hasMultiStageCard = cardRuntime.kind === "staged";
+      const stageVerificationStore = directDialogue &&
+        cardRuntime.transition.canReview(replyChannel, frozenSceneState?.progression?.stageLocked === true)
+        ? new StageVerificationStore(storage.business.db, roleId) : null;
       const frozenReplyStage: AgentReplyStageContext | undefined = resumedStage ??
-        (replyStage !== null && cardRevision !== null ? {
-          stageId: replyStage.stageId,
+        (replyStageId !== null && cardRevision !== null ? {
+          stageId: replyStageId,
           cardRevision,
           stageEntryId: sceneStateRecord?.stageEntryId ?? null,
           sceneState: frozenSceneState,
         } : undefined);
-      if (replyStage !== null) {
+      const transitionAnchor = frozenSceneState?.progression?.lastTransitionMessageId;
+      const stageJustChanged = cardRuntime.kind === "staged" && replyStageId !== null &&
+        frozenSceneState?.progression?.currentStageId === replyStageId &&
+        !!transitionAnchor && transitionAnchor === sceneStateRecord?.lastMessageId &&
+        sceneLedgerStore?.awaitingStageReply(windowId, transitionAnchor, replyStageId) === true;
+      if (replyStageId !== null) {
         replyStageSnapshot = {
-          stageId: replyStage.stageId,
+          stageId: replyStageId,
           snapshot: frozenSceneState ?? createEmptyWindowSceneState(dialogueMode),
         };
       }
@@ -450,9 +450,12 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       // 无用户消息的续写从最近已提交消息提取检索／世界书上下文，不伪造用户 ID。
       const storyQuery = storyContinue ? storyContextQuery(recent) : "";
       const completedReplies = recent.filter(message => message.sender === "assistant" && message.status === "completed");
-      const decisionReplies = completedReplies.filter(message => (message.channel ?? "scene") === replyChannel)
-        .slice(-10).map(message => message.content);
-      const recentReplies = decisionReplies.slice(-4);
+      const sameChannel = (message: typeof completedReplies[number]) => (message.channel ?? "scene") === replyChannel;
+      const recentReplies = completedReplies.filter(sameChannel).slice(-4).map(message => message.content);
+      // 跨渠道可能已有新决定。只摘取切换后连续的本人原话，完整经历仍由历史和召回提供。
+      const candidates = completedReplies.slice(-3);
+      const decisionReplies = candidates.slice(candidates.map(sameChannel).lastIndexOf(false) + 1)
+        .map(message => message.content);
       // 场景和短信共享经历。只在判断话题惯性时跨渠道比较，绝不把现场台词或动作抄到手机提示。
       const repeatedTopic = directDialogue && !isAdminSeat(initialRoleMeta.builtinKey) &&
         resolvedPreset?.guardrailsEnabled && resolvedPreset.guardrailRules.antiRepetition &&
@@ -727,7 +730,9 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           replyChannel,
           inlinePerformance: inlineSettings,
           nowIso: roundNowIso,
-          ...(replyStage === null ? {} : { activeStageId: replyStage.stageId }),
+          cardRuntime,
+          stageJustChanged,
+          ...(exchangeContext?.spoken.length ? { exchangeSpoken: exchangeContext.spoken } : {}),
           // 同一执行内工具续轮沿用本轮起始快照，保证可见状态一致；仅在预设启用场景特性时注入。
           sceneLedger:
             promptSceneState !== null &&
@@ -751,11 +756,6 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         } else if (purpose === "user_chat") {
           prompt.inlinePerformanceTags = { spriteWhitelist: new Set() };
         }
-        const appendTurnRequired = (extra: string) => {
-          prompt.turnRequired = prompt.turnRequired
-            ? `${prompt.turnRequired}\n${extra}`
-            : extra;
-        };
         if (locationTracking) {
           const performanceTags = prompt.inlinePerformanceTags;
           prompt.inlinePerformanceTags = {
@@ -772,25 +772,19 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             },
           };
           const background = sceneBackgrounds.at(-1)?.background;
-          appendTurnRequired([
+          appendTurnBlock(prompt, "scene.arrival", "地点标记及中断恢复", [
             "每次实际抵达时，在该句前写 [[nd:place=标准地点名;area=细部;category=cafe]]。初始地点已知也可标记。仅提及或在路上不标记。area 可省；category 取 indoor/street/outdoor/cafe/neutral。",
             ...(interruptedBackground && background ? [`上次中断时已到${background.location}${background.subLocation ? `·${background.subLocation}` : ""}。`] : []),
           ].join("\n"));
         }
         if (outfitPending && outfitBrief?.current) {
-          appendTurnRequired("本轮穿搭已确认。对话演出以本轮穿搭和可用差分为准，已保存的角色状态随回复提交后更新。");
+          appendTurnBlock(prompt, "performance.confirmed", "穿搭确认", "本轮穿搭已确认。对话演出以本轮穿搭和可用差分为准，已保存的角色状态随回复提交后更新。");
         }
-        if (receipts.length) appendTurnRequired("原任务的后台工程回执如下。依据实际结果完成原交办，发布对应草稿时同时传入 extId 和 jobId。interrupted_unknown 表示结果待核查，不得自动重跑工程。\n" + JSON.stringify(receipts));
-        if (replyToolSource) appendTurnRequired("接着原消息重新回答。已派发操作以保存的回执为据；仍在处理、失败和结果未知都按实际状态说。未提交的角色状态以当前状态为准。");
+        if (receipts.length) appendTurnBlock(prompt, "task.receipts", "后台工程回执", "原任务的后台工程回执如下。依据实际结果完成原交办，发布对应草稿时同时传入 extId 和 jobId。interrupted_unknown 表示结果待核查，不得自动重跑工程。\n" + JSON.stringify(receipts));
+        if (replyToolSource) appendTurnBlock(prompt, "task.retry", "原消息重新回答", "接着原消息重新回答。已派发操作以保存的回执为据；仍在处理、失败和结果未知都按实际状态说。未提交的角色状态以当前状态为准。");
         const worldbook = worldbookEnabled ? automaticWorldbook : [];
         const worldbookAccess = worldbookEnabled ? booksForTurn.access : undefined;
         const worldbookContext = { worldbook, ...(worldbookAccess ? { worldbookAccess } : {}), ...(dialogueRecall ? { dialogueRecall } : {}) };
-        if (exchangeContext?.spoken.length) {
-          return { ...prompt, ...worldbookContext, optional: [
-            "与本次互聊有关、你曾向用户发表的回复摘录（按发言时间核对更正；只证明你当时这样说过）：" + JSON.stringify(exchangeContext.spoken),
-            ...prompt.optional,
-          ] };
-        }
         return { ...prompt, ...worldbookContext };
       };
       const ensureTask = (): string => {
@@ -1115,7 +1109,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           const hasStoredLedger = (sceneStateRecord?.version ?? 0) > 0;
           if (
             !resolvedPreset.hasAnyWritableSceneOutput &&
-            replyStage === null &&
+            replyStageId === null &&
             resolvedPreset.captureSpecs.length === 0 &&
             collectedScenePatches.length === 0 &&
             collectedCapturedBlocks.length === 0 &&
@@ -1127,7 +1121,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           for (const key of resolvedPreset.enabledBuiltinGroups) {
             enabledSectionKeys.add(`builtin:${key}`);
           }
-          if (stageCardSet !== null) {
+          if (replyStageId !== null) {
             enabledSectionKeys.add("builtin:progression");
           }
           for (const item of resolvedPreset.customSceneItems) {
@@ -1155,7 +1149,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             dialogueMode,
             messageId: replyMessage.messageId,
             sequence: replyMessage.sequence,
-            replyStageId: replyStage?.stageId ?? null,
+            replyStageId,
             ...(resetScene && sceneStateRecord ? { laterSceneFromVersion: sceneStateRecord.version } : {}),
             ...(checkFacts && resolvedPreset.enabledBuiltinGroups.has("goals") ? {
               goalEvidence: {
@@ -1177,9 +1171,9 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             invalidScenePatch,
             now,
           });
-          if (stageVerificationStore !== null && cardRevision !== null && replyStage !== null &&
-            replyStage.transitions.length > 0 && frozenReplyStage?.stageEntryId === updated.stageEntryId &&
-            frozenSceneState?.progression?.stageLocked !== true && updated.state.progression?.stageLocked !== true
+          if (stageVerificationStore !== null && cardRevision !== null && replyStageId !== null &&
+            frozenReplyStage?.stageEntryId === updated.stageEntryId &&
+            cardRuntime.transition.canReview(replyChannel, updated.state.progression?.stageLocked === true)
           ) {
             const proposal = latestStageProposal;
             stageVerificationStore.enqueue({
@@ -1187,10 +1181,10 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
               dialogueMode,
               anchorMessageId: replyMessage.messageId,
               executionId: execution.executionId,
-              fromStageId: replyStage.stageId,
+              fromStageId: replyStageId,
               cardRevision,
               stageEntryId: updated.stageEntryId,
-              proposal: proposal !== null && replyStage.transitions.some(rule => rule.toStageId === proposal.to) ? proposal : null,
+              proposal: proposal !== null && cardRuntime.transition.accepts(proposal.to) ? proposal : null,
               now,
             });
           }

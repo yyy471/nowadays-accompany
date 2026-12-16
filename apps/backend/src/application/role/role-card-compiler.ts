@@ -274,7 +274,7 @@ export function compileStageCardForChannel(
         stage.profile,
         stage.appearance ?? "",
         stage.behavior ?? "",
-        stage.style ?? "",
+        input.channel === "scene" ? stage.style ?? "" : "",
         stage.boundary ?? "",
         ...(stage.extraSections ?? []).map((sec) => `【${sec.title}】\n${sec.content}`),
       ]

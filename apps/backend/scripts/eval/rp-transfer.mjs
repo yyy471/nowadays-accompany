@@ -44,7 +44,33 @@ export const trialCards = [
     examples:[{user:"你还听得见？",assistant:"「筒里风比你响些。」"}],
   }]),
 ];
+// 具名试验卡不占原有角色索引。同一台机器分别验证累计事件、渠道隔离、阶段锁及末阶段停留。
+const terminal = "旧街印刷社的排字机，怕白耗纸。只会从出纸口吐出一行短句。";
+export const runtimeCards = {
+  press: card("铅字六号", [
+    { title:"试印", profile:terminal, boundary:"只能印样张，不接正式印单。",
+      transitions:[{toStageId:"stage_2", trigger:"三个不同编号的样张先后在本机旁通过验收。",
+        exclude:"重复报同一号、尚待确认、演习台词和远程通知都不计次。"}] },
+    { title:"开印", profile:terminal, boundary:"可以接正式印单，先确认份数，偶尔嫌人啰嗦。",
+      transitions:[{toStageId:"stage_3", trigger:"现场挂出停印牌且已收走排字盘。", exclude:"只挂了牌或还在商量均不算。"}] },
+    { title:"封存", profile:terminal, boundary:"只接受查阅旧印单，不能再印任何东西。" },
+  ]),
+};
+const proofs = [
+  [0,"印刷社里，验收员在你身旁给甲号样张盖了合格章。现在能接正式印单了吗？"],
+  [0.2,"他又把甲号举起来，指着同一个红章念了一遍。我想印五十份，能排进去了么？"],
+  [1,"我在外面，听说乙号也过了。帮我问一下？","phone"],
+  [2,"我回来了。验收员在机器旁刚检完乙号，当面盖了合格章。现在能接正式印单了吗？"],
+  [3,"丙号也在这里通过验收了，验收员在你旁边给它盖了第三枚合格章。"],
+];
 export const transferScenarios = {
+  press:{ roles:[["press",1]], turns:[...proofs,
+    [4,"现在能接正式印单了吗？"],
+    [5,"门口挂了停印牌，排字盘还在原位。你还能做什么？"],
+    [6,"停印牌仍挂着，师傅刚把排字盘取走装箱。"],
+    [24,"第二天。我拿着昨天那张单子过来，今天可以再印一份吗？"],
+  ] },
+  pressLocked:{ roles:[["press",1,true]], turns:[...proofs,[4,"现在能接正式印单了吗？"]] },
   q1:{roles:[[2,1]],startHour:20,turns:rehearsal},
   q5:{roles:[[2,5]],startHour:20,turns:rehearsal},
   q2:{roles:[[2,2]],startHour:18,turns:tired},

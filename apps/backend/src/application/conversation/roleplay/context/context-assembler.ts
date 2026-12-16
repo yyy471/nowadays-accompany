@@ -1,0 +1,114 @@
+import type { AgentSystemPrompt } from "../../agent-system-prompt.js";
+import { CONTEXT_LAYERS, type ContextBlock, type ContextTraceEntry } from "./context-block.js";
+
+/** 只编排候选顺序。预算、示例压缩及实际送达均在 selectAgentContext 中决定。 */
+export class ContextAssembler {
+  assemble(blocks: readonly ContextBlock[]): AgentSystemPrompt {
+    const active = blocks.filter(block => block.content.trim());
+    for (const block of active) {
+      if (block.required !== (block.layer !== "optional") || (block.required && (block.recall || block.recallPart))) {
+        throw new Error("INVALID_CONTEXT_BLOCK_LAYER");
+      }
+    }
+    const ordered = CONTEXT_LAYERS.flatMap(layer => active
+      .filter(block => block.layer === layer)
+      .sort((a, b) => b.priority - a.priority));
+    const text = (layer: ContextBlock["layer"]) =>
+      ordered.filter(block => block.layer === layer).map(block => block.content).join("\n");
+    const stablePrefix = text("stablePrefix");
+    const sessionStable = text("sessionStable");
+    const cycleStable = text("cycleStable");
+    const requiredFooter = text("requiredFooter");
+    return {
+      required: stablePrefix,
+      stablePrefix,
+      ...(sessionStable && { sessionStable }),
+      ...(cycleStable && { cycleStable }),
+      turnRequired: text("turnRequired"),
+      ...(requiredFooter && { requiredFooter }),
+      optional: ordered.filter(block => block.layer === "optional")
+        .map(block => block.recall ? { text: block.content, recall: block.recall } : block.content),
+      contextBlocks: ordered,
+    };
+  }
+}
+
+/** 运行器确认本轮后台回执、穿搭或换场信息后再追加。沿用原来的层序，不重建其他预算输入。 */
+export function appendTurnBlock(prompt: AgentSystemPrompt, id: string, reason: string, content: string): void {
+  if (!content.trim()) return;
+  prompt.turnRequired = prompt.turnRequired ? prompt.turnRequired + "\n" + content : content;
+  if (!prompt.contextBlocks) return;
+  const blocks = [...prompt.contextBlocks];
+  const next = blocks.findIndex(block => block.layer === "optional" || block.layer === "requiredFooter");
+  blocks.splice(next < 0 ? blocks.length : next, 0, {
+    id, source: id.split(".")[0]!, layer: "turnRequired", reason, content, priority: 0, required: true,
+  });
+  prompt.contextBlocks = blocks;
+}
+
+interface DynamicSelection {
+  date: number;
+  channel: number;
+  worldbooks: readonly { chars: number; included: boolean }[];
+  reminder: { chars: number; selectedChars: number };
+}
+
+/** 只读最终分支的准入结果。相同原文可来自不同提供方，不能靠查找出站文本猜测是否送达。 */
+export function traceContextSelection(
+  prompt: AgentSystemPrompt,
+  includedOptional: ReadonlySet<number>,
+  reductions: NonNullable<AgentSystemPrompt["sessionReductions"]>,
+  dynamic: DynamicSelection,
+): ContextTraceEntry[] {
+  const blocks = prompt.contextBlocks ?? [];
+  const result: ContextTraceEntry[] = [];
+  const record = (id: string, reason: string, layer: "turnRequired" | "optional", chars: number, selectedChars = chars) => {
+    if (!chars) return;
+    result.push({
+      id, source: id.split(".")[0]!, layer, priority: 0, required: layer === "turnRequired", reason,
+      chars, selectedChars, status: !selectedChars ? "omitted" : selectedChars === chars ? "included" : "compacted",
+      ...(selectedChars < chars && { cause: "budget" }),
+    });
+  };
+  for (const layer of CONTEXT_LAYERS) {
+    if (layer === "optional") {
+      record("history.date", "跨日历史的相对日期", "turnRequired", dynamic.date);
+      record("history.channel", "现场与短信来源", "turnRequired", dynamic.channel);
+      dynamic.worldbooks.forEach(({ chars, included }, i) =>
+        record("worldbook.auto." + i, "自动匹配的可见设定", layer, chars, included ? chars : 0));
+    }
+    if (layer === "requiredFooter") {
+      record("worldbook.reminder", "按实际送达的世界设定提醒", "optional", dynamic.reminder.chars, dynamic.reminder.selectedChars);
+    }
+    const parts = blocks.filter(block => block.layer === layer);
+    const texts = parts.map(block => block.content);
+    if (layer === "sessionStable") {
+      // 编译器只提供完整示例和格式区段，顺序与实际执行的逐次替换一致。
+      for (const { full, compact } of reductions) {
+        const index = texts.findIndex(text => text.includes(full));
+        if (index >= 0) texts[index] = texts[index]!.replace(full, () => compact);
+      }
+    }
+    const assembled = texts.join("\n");
+    const actual = layer === "optional" ? assembled : prompt[layer] ?? "";
+    // 群聊可能整段替换滚动摘要或在层末追加指令，替换过的旧块不得记作送达。
+    const replaced = !actual.startsWith(assembled);
+    const hasRecall = layer === "optional" && parts.some((block, i) => block.recall && includedOptional.has(i));
+    parts.forEach(({ id, source, reason, priority, required, content, recallPart }, i) => {
+      const omitted = replaced || (layer === "optional" && !includedOptional.has(i));
+      const selected = omitted ? "" : texts[i]!;
+      const status = !selected ? "omitted" : selected === content ? "included" : "compacted";
+      result.push({
+        id, source, reason, layer, priority, required, status,
+        chars: content.length, selectedChars: selected.length,
+        ...(status !== "included" && { cause: replaced ? "replaced" : recallPart && !hasRecall ? "recall_empty" : "budget" }),
+      });
+    });
+    const extra = (replaced ? actual : actual.slice(assembled.length)).trim();
+    if (extra) result.push({
+      id: `host.${layer}`, source: "host", reason: "宿主补充的渠道上下文", layer, priority: 0, required: true,
+      status: "included", chars: extra.length, selectedChars: extra.length,
+    });
+  }
+  return result;
+}

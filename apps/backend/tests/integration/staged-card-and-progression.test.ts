@@ -905,6 +905,8 @@ test("1.B 通用复核器：拒绝后维持原阶段、通过后原子推进且 
     await app.services.conversation.waitForQuiescent(role.roleId);
     assert.ok(seenPromptsByTurn[2]!.includes("北坡伏击战"), "Turn 3 应已切换到 ambush_battle 正文");
     assert.ok(!seenPromptsByTurn[2]!.includes("清点粮草"), "Turn 3 不得再残留旧阶段 camp_prep 设定");
+    assert.doesNotMatch(seenPromptsByTurn[1]!, /上一轮之后，当前设定已经生效/u);
+    assert.match(seenPromptsByTurn[2]!, /上一轮之后，当前设定已经生效/u, "已核准的流转只在下一次起答时提醒承接");
 
     // 轮次 4（story 模式 + roleAttire=modified -> 再推进到 truce_negotiation）：校验 json_set 保留 previousAttire
     await httpJson(baseUrl, `/v1/roles/${role.roleId}/windows/${winId}/settings`, "PATCH", {

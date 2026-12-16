@@ -11,7 +11,7 @@ import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { scenarios } from "./rp-scenarios.mjs";
-import { trialCards } from "./rp-transfer.mjs";
+import { trialCards, runtimeCards } from "./rp-transfer.mjs";
 import { plainRoles } from "./rp-experience.mjs";
 
 const [batch, ...cases] = process.argv.slice(2);
@@ -45,6 +45,10 @@ const world = [{id:"store", name:"沈汀街", enabled:true, entries:[
 ]}];
 
 async function cardOf(index) {
+  if (typeof index === "string") {
+    if (!Object.hasOwn(runtimeCards,index)) throw new Error("TRIAL_CARD_MISSING");
+    return {summaryText:runtimeCards[index].name, stageCardSet:runtimeCards[index]};
+  }
   if (index>=plainStart) return {summaryText:plainRoles[index-plainStart][1]};
   if (index>=3) return { summaryText:names[index], stageCardSet:trialCards[index-3] };
   const dir = path.join(cards,names[index]);
@@ -134,7 +138,8 @@ async function play(id) {
     const seats=[];
     for(const [index,stage,locked=false] of roles) {
       const parsed=await cardOf(index);
-      const {roleId,defaultWindowId:w}=registry.createRole({displayName:names[index],
+      const displayName=typeof index==="string"?parsed.stageCardSet.name:names[index];
+      const {roleId,defaultWindowId:w}=registry.createRole({displayName,
         definition:{text:parsed.summaryText,...(parsed.stageCardSet?{payload:{stageCardSet:parsed.stageCardSet}}:{})}});
       if(index<plainStart)registry.putWorldbooks(roleId,registry.getWorldbooks(roleId).revision,world);
       if(goals){
@@ -146,7 +151,7 @@ async function play(id) {
       activity.resume(roleId);
       await c.waitForQuiescent(roleId,90000);
       if(stage!=null)c.setWindowStage(roleId,w,{stageId:"stage_"+stage,stageLocked:locked});
-      seats.push({roleId,w,name:names[index]});
+      seats.push({roleId,w,name:displayName});
     }
     const room=group ? rooms.create(roomName,seats.map(s=>s.roleId)).roomId : null;
     if (group) run.roomName=roomName;

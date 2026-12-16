@@ -1,0 +1,28 @@
+import { localDateTimeLabelFromIso } from "../../../storage/memory/evidence.js";
+import type { CardRuntime } from "./card-runtime.js";
+import type { ChannelPolicyFactory } from "./channel-policy.js";
+import type { RoleplayPromptInput, RuntimeSettings } from "./prompt-input.js";
+
+/** 日期、称谓和当前卡投影在一次组装内只解析一次，所有提供方共用同一快照。 */
+export function createFrame(input: RoleplayPromptInput, settings: RuntimeSettings, card: CardRuntime, channels: ChannelPolicyFactory) {
+  const policy = channels.create(input);
+  const userMessages = input.pendingMessages.map(message => message.content);
+  const localClock = localDateTimeLabelFromIso(input.nowIso ?? settings.now().toISOString(), settings.timeZone);
+  const payloadCallName = input.roleContext.definitionPayload.userCallName;
+  const userCallName = input.userCallName ?? (typeof payloadCallName === "string" ? payloadCallName : undefined);
+  const macroContext = {
+    ...(userCallName === undefined ? {} : { userName: userCallName }),
+    localDate: localClock.localDate, weekday: localClock.weekday,
+  };
+  const projection = card.project({
+    channel: policy.cardChannel, displayName: input.roleContext.displayName, userMessages, userCallName,
+    localDate: localClock.localDate, weekday: localClock.weekday, localTime: localClock.localTime,
+  });
+  const locked = input.sceneLedger?.state.progression?.stageLocked === true;
+  return {
+    input, settings, policy, card, projection, userMessages, localClock, macroContext, locked,
+    canProposeStage: card.transition.canReview(policy.kind, locked),
+  };
+}
+
+export type RoleplayFrame = Readonly<ReturnType<typeof createFrame>>;

@@ -518,69 +518,63 @@ export function resolveStagePhoneVoiceHint(stage: Pick<StageCardItem, "style" | 
   const legacy: string[] = [];
   const spoken: string[] = [];
   const phone: string[] = [];
-  const register: string[] = [];
-  const staging = /动作|镜头|场景|旁白|走位|描写|演出|分镜|拆拍|节拍|话外音|台上|舞台|星号|表演时/u;
+  const numbered: string[] = [];
+  const staging = /动作|镜头|场景|现场|旁白|走位|描写|演出|分镜|拆拍|节拍|话外音|台上|舞台|星号|表演时|格式|示例|\[\[nd:/u;
   const spokenOnly = (value: string) => !staging.test(value.replace(
     /(?:不写|不加|不用|不要|禁止|无需|省略)(?:任何)?(?:星号|动作|旁白)(?:[和及、](?:星号|动作|旁白))*/gu, ""));
-  let narrativeIndent: number | null = null;
-  let voiceGroup: { indent: number; hints: string[] } | null = null;
-  // 原先也允许把称呼与口语边界写在关系门控下，仅取明确标为口吻的条目。
-  const boundaryHints = (stage.boundary ?? "").split("\n").map((line) => line.trim())
-    .filter((line) => /^[-*]\s+\*\*(?:口语边界|称呼规则|手机口吻|短信口吻)\*\*[：:]/u.test(line));
-  for (const line of [...(stage.style ?? "").split("\n"), ...boundaryHints]) {
-    if (!line.trim()) continue;
-    const indent = lineLeadingSpaces(line);
-    if (narrativeIndent !== null && indent > narrativeIndent) continue;
-    narrativeIndent = null;
-    if (voiceGroup && indent <= voiceGroup.indent) voiceGroup = null;
-    const bullet = /^\s*[-*]\s+\*\*([^*]+)\*\*\s*(?:[：:]\s*(.*))?$/u.exec(line);
-    if (!bullet) {
-      // 作者可以用编号和斜体小标题来区分主语体与按情境出现的次语体。
-      // 连同适用条件保留整行，避免把偶尔的调侃变成每句话的固定尾音。
-      const numbered = /^\s*\d+[.、)]\s*\*{1,2}([^*]+)\*{1,2}[：:]\s*(.+)$/u.exec(line);
-      if (voiceGroup && numbered) {
-        const [, label, value] = numbered;
-        if (spokenOnly(line) && !line.includes("格式") && (
-          voiceGroup.hints === phone || /日常|口语|称呼|语气|语感|白话|措辞|方言|雅致|调侃|语体/u.test(label!)
-        )) {
-          (voiceGroup.hints === phone ? phone : register).push(label + "：" + value);
-        }
+  // 只按显式口吻字段进入。子项的标题、条件和排列由作者决定，同级条目不继承上一项的范围。
+  function collect(markdown: string, boundary: boolean) {
+    const groups: { indent: number; hints: string[]; prefix: string }[] = [];
+    let narrativeIndent: number | null = null;
+    for (const line of markdown.split("\n")) {
+      if (!line.trim()) continue;
+      const indent = lineLeadingSpaces(line);
+      while (groups.length && indent <= groups.at(-1)!.indent) groups.pop();
+      if (narrativeIndent !== null && indent > narrativeIndent) continue;
+      narrativeIndent = null;
+      const item = /^\s*(?:[-*+]\s+|(\d+[.、)])\s*)(.+)$/u.exec(line);
+      if (!item) continue;
+      const body = item[2]!.trim();
+      const heading = /^(\*{1,2})([^*]+)\1\s*(?:[：:]\s*(.*))?$/u.exec(body);
+      const label = heading?.[2]?.trim() ?? "";
+      const value = heading ? heading[3]?.trim() : body;
+      const parent = groups.at(-1);
+      const forPhone = /(?:手机|短信|线上)(?:口吻|语气|语感|用语|称呼|语体)/u.test(label);
+      const voiceField = /口语|口吻|语感|语气|语体|措辞|方言|称呼|称谓|说话风格|台词风格|语言风格/u.test(label);
+      const legacyField = /^(?:口语边界|称呼规则)$/u.test(label);
+      // 现场标题排除整棵子树。口吻标题下的正文和短信子项分别筛选。
+      if (!spokenOnly(forPhone || voiceField ? label : body)) {
+        narrativeIndent = indent;
         continue;
       }
-      // 作者可能把日常口吻和特定现场的表演要求分项写在一个标题下。
-      const sub = /^\s*[-*]\s+(.+)$/u.exec(line)?.[1]?.trim();
-      if (voiceGroup && sub && spokenOnly(sub) &&
-          (voiceGroup.hints === phone || /^(?:日常|平时|平日|语言|句式|措辞|口语|称呼|语气|语感)/u.test(sub))) {
-        voiceGroup.hints.push(sub);
-      }
-      continue;
+      // 关系门控中只接纳明确的口语和称呼字段，不把一般边界条件摘作短信语气。
+      if (!parent && !forPhone && !(boundary ? legacyField : voiceField)) continue;
+      const hints = forPhone ? phone : parent?.hints ?? spoken;
+      const keepLabel = parent && label && !forPhone && (item[1] || !legacyField);
+      const prefix = (parent?.prefix ?? "") + (keepLabel ? label + "：" : "");
+      if (label) groups.push({ indent, hints, prefix });
+      if (!value || !spokenOnly(value)) continue;
+      const text = prefix + value;
+      hints.push(text);
+      if (item[1] && label && hints === spoken) numbered.push(text);
+      if (legacyField) legacy.push(value);
     }
-    const label = bullet[1]!.trim();
-    const raw = bullet[2]?.trim();
-    const value = raw && spokenOnly(raw) ? raw : undefined;
-    if (staging.test(label) || /格式|示例/u.test(label)) {
-      narrativeIndent = indent;
-      continue;
-    }
-    if (value && /^(?:口语边界|称呼规则)$/u.test(label)) legacy.push(value);
-    if (voiceGroup && voiceGroup.hints === phone) {
-      if (value) phone.push(value);
-      continue;
-    }
-    if (/(?:手机|短信|线上)(?:口吻|语气|语感|用语|称呼|语体)/u.test(label)) {
-      voiceGroup = { indent, hints: phone };
-    } else if (/(?:口语|口吻|语感|语气|语体|白话|雅白|措辞|方言|称呼|称谓|说话风格|台词风格|语言风格)/u.test(label)) {
-      voiceGroup = { indent, hints: spoken };
-    } else continue;
-    if (value) voiceGroup.hints.push(value);
   }
-  // 旧版只抽取两个固定标题。仅在保存值逐字等于旧版推导值时补齐，保留手写的手机口吻。
+  collect(stage.style ?? "", false);
+  collect(stage.boundary ?? "", true);
+  // 旧导入器曾把部分编号项放在普通口吻前。只识别完整、同序的原文及其余字段，
+  // 不靠某些语体的名称判断，任何额外手写内容都按配置保留。
   const legacyHint = legacy.join(" ");
-  const previous = [...new Set(spoken)].join(" ");
-  if (configured && configured !== legacyHint && !(register.length && configured === previous)) return configured;
-  const hint = [...new Set(phone.length ? phone : [...register, ...spoken])].join(" ");
+  const registers = new Set(numbered);
+  const previous = [...new Set(spoken.filter(value => !registers.has(value)))].join(" ");
+  let remainder = configured;
+  for (const entry of registers) {
+    if (remainder === entry || remainder?.startsWith(entry + " ")) remainder = remainder.slice(entry.length).trimStart();
+  }
+  if (configured && configured !== legacyHint && !(registers.size && remainder === previous)) return configured;
+  const hint = [...new Set(phone.length ? phone : spoken)].join(" ");
   if (hint && hint.length <= 2_000) return hint;
-  if (register.length && previous.length && previous.length <= 2_000) return configured ?? previous;
+  if (registers.size && previous.length && previous.length <= 2_000) return configured ?? previous;
   return configured || (legacyHint.length <= 2_000 ? legacyHint : "") || undefined;
 }
 

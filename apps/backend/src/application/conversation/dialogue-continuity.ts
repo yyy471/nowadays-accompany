@@ -315,7 +315,7 @@ export function phoneRelationshipHint(
     "。仅供把握自己此刻的语气，后来的消息和更正优先，别照搬或假定仍在一起。";
 }
 
-/** 只重申作者已经指定的语体与拆拍要求。短信只能使用短信口吻，不向它透传现场文风。 */
+/** 群聊兼容路径。直聊只使用原卡风格和例句，不根据语体词或比例改写要求。 */
 export function voiceDirection(voice: string, phone: boolean, naturalLength: boolean): string {
   const hints: string[] = [];
   // 条件和例外常在逗号另一侧，先按完整句核对适用范围，再识别其中的正面要求。

@@ -1,0 +1,188 @@
+import {
+  buildSceneReplyFormatInstruction, buildReplyPacingInstruction, CONSISTENCY_GUARDRAIL_INTRO,
+  renderDialoguePresetText, STORY_MODE_PROMPT_TEXT,
+} from "../../../../domain/dialogue-preset.js";
+import { stripPromptComments } from "../../../../domain/prompt-macros.js";
+import { voiceEmotionEngineHint } from "../../segment-annotation-service.js";
+import type { ContextProvider } from "./provider.js";
+import { buildSceneOutputInstructions } from "./scene-output.js";
+
+export const privateSession: ContextProvider = (_, draft) => {
+  draft.add("sessionStable", "channel.private", "自主活动与角色互聊", [
+    "这次思考和收尾文字只记入自己的活动。想独处时可以安静结束，把心情留在私下；只有此刻确实想把某件事告诉对方，才另用主动分享工具发消息。",
+    "角色卡内的舞台动作、现场描写与演出格式仅用于面对面现场。互聊和主动分享应采用角色自己的自然口语。",
+  ]);
+};
+
+export const phoneSession: ContextProvider = ({ projection, policy }, draft) => {
+  const { activeGuardrailRules, directCharacterReply } = policy;
+  const sessionLines: string[] = [];
+  sessionLines.push(...activeGuardrailRules);
+  sessionLines.push(
+    "使用纯口语短消息回应。角色卡内的舞台动作、现场描写与演出格式仅用于面对面现场。手机正文不带动作、场景叙述、心理旁白、星号动作或演出标记。",
+  );
+  if (projection.phoneVoiceHint) {
+    sessionLines.push(projection.phoneVoiceHint);
+  }
+  if (directCharacterReply) sessionLines.push("沿用人物的年代、亲疏和用词习惯。称谓不改变整句语体。只接短信里能知道的事，不遥写对方的表情、姿态或意图。");
+  draft.add("sessionStable", "channel.phone", "短信表达与可见范围", sessionLines);
+};
+
+export const sceneSession: ContextProvider = ({ input, policy, card, projection }, draft) => {
+  const examples = projection.sceneExamples;
+  if (examples && examples.full !== examples.first) draft.reductions.push({ full: examples.full, compact: examples.first });
+  if (projection.sceneXml) draft.add("sessionStable", "card.scene", "当前卡片的现场文风和示例", projection.sceneXml);
+  const { resolvedPreset, groupChat, activeGuardrailRules, sceneFeatureActive } = policy;
+  const { hasAuthorStyle } = projection;
+  const sessionLines: string[] = [];
+  const mode = input.dialogueMode ?? "chat";
+  const pacing = resolvedPreset?.replyPacing ?? "auto";
+  const naturalGroupTurn = groupChat && pacing === "auto" && !hasAuthorStyle;
+  if (mode === "story") {
+    sessionLines.push(
+      naturalGroupTurn ? "这是多人轮流说话的故事现场，保留本人的视角。" : STORY_MODE_PROMPT_TEXT,
+      "故事中引号外的客观叙述按旁白处理；书名用书名号，旁白中的普通词语无需加引号。",
+    );
+  }
+  // 群聊保留现场的故事格式。缺省节奏按一棒发言处理，避免每个席位各写一段完整情节。
+  sessionLines.push(naturalGroupTurn
+    ? "接话时只推进本人眼前的一步。小事一句话或一个动作就可以交给下一位。别人已经说清的理由不再逐项复述，需要详谈或玩家指定篇幅时再展开。"
+    : buildReplyPacingInstruction(mode, pacing, hasAuthorStyle));
+  if (hasAuthorStyle && (!groupChat || card.activeStageId !== null)) {
+    sessionLines.push("依作者原文把握用词、称谓、节奏和格式。条件与例外连着读，只采用此刻适用的写法。示例用于体会表达，已发生的事从结果接下去。");
+  }
+  const presetPov = resolvedPreset?.narrationPov ?? "auto";
+  const effectivePov =
+    presetPov === "auto"
+      ? (projection.pov ?? "auto")
+      : presetPov;
+  sessionLines.push(
+    buildSceneReplyFormatInstruction({
+      ...(projection.style ? { sceneStyle: projection.style } : {}),
+      ...(resolvedPreset === null
+        ? { narrationPov: effectivePov }
+        : {
+            narrationPov: effectivePov,
+            interiority: resolvedPreset.interiority,
+            replyPacing: resolvedPreset.replyPacing,
+          }),
+      ...(input.dialogueMode === undefined ? {} : { dialogueMode: input.dialogueMode }),
+    }),
+  );
+  if (activeGuardrailRules.length > 0) {
+    if (sceneFeatureActive) sessionLines.push(CONSISTENCY_GUARDRAIL_INTRO);
+    sessionLines.push(...activeGuardrailRules);
+  }
+  draft.add("sessionStable", "channel.scene", "现场视角、节奏和表达规则", sessionLines);
+};
+
+export const sceneSchema: ContextProvider = ({ input, policy, macroContext }, draft) => {
+  const { resolvedPreset, guardrailsEnabled, adminSeat, writableSceneOutput } = policy;
+  const sessionLines: string[] = [];
+  if (guardrailsEnabled && adminSeat) {
+    sessionLines.push(
+      "当真实工具调用结果、文件内容或系统管理规则与剧情、场景规则冲突时，始终以真实结果与系统规则为准。",
+    );
+  }
+  if (writableSceneOutput) {
+    if (
+      resolvedPreset === null ||
+      resolvedPreset.enabledBuiltinGroups.has("present_and_spatial")
+    ) {
+      const subtextInstruction =
+        (resolvedPreset?.interiority ?? "subtext_only") === "allow_inline"
+          ? "角色未说出口的潜台词可记入场景账本 present[].subtext。"
+          : "角色未说出口的真实想法只记入场景账本 present[].subtext。";
+      sessionLines.push(
+        subtextInstruction,
+        "主角色着装变化写入 roleAttire（完整穿着用 intact，局部穿脱用 modified，衣柜外临时装用 custom，全无衣物用 nude；modified 和 custom 的 effectiveClothing 只写此刻在身的最终状态，遮挡写 occlusionNote，持续发型和体表写 hairAndBodyDelta）。",
+      );
+    }
+    // 静态 Block 1 只展开 {{char}}/{{user}}/{{date}}/{{weekday}}，刻意不传 localTime（{{time}} 留待 Layer 4 动态尾锚，以免每分钟击穿 BP2 缓存）。
+    const format = buildSceneOutputInstructions(resolvedPreset, input.roleContext.displayName, macroContext);
+    sessionLines.push(format.full);
+    draft.reductions.push(format);
+  }
+  if (resolvedPreset !== null && resolvedPreset.tagCaptureItems.length > 0) {
+    for (const item of resolvedPreset.tagCaptureItems) {
+      sessionLines.push(
+        `【状态标签 · ${item.title}】请将内容用 ${item.captureTags.open}...${item.captureTags.close} 包住输出（系统会自动抓取并隐藏展示）：${renderDialoguePresetText(
+          item.text,
+          input.roleContext.displayName,
+          macroContext,
+        )}`,
+      );
+    }
+  }
+  draft.add("sessionStable", "scene.schema", "已启用的账本字段与输出格式", sessionLines);
+};
+
+export const stageInstructions: ContextProvider = ({ card, policy }, draft) => {
+  draft.add("sessionStable", "stage.proposal", "允许提名当前阶段的可达转换",
+    card.transition.instructions(policy.writableSceneOutput));
+};
+
+export const performance: ContextProvider = ({ policy }, draft) => {
+  const { hasOutfitTag, hasSpriteOrVoiceTag, inlinePerf } = policy;
+  const sessionLines: string[] = [];
+  if (hasOutfitTag || hasSpriteOrVoiceTag) {
+    sessionLines.push(
+      "本轮可在句段正文前输出演出标记；系统会在展示、保存和后续输入前剥离，用户看不到标记，也不要解释标记本身。",
+    );
+  }
+  if (hasOutfitTag) {
+    sessionLines.push(
+      "换上衣柜套装时，在对应正文前使用 [[nd:outfit=服饰ID或唯一名称]]，可以同标记附加 sprite。",
+    );
+  }
+  if (inlinePerf !== null && (inlinePerf.sprites.length > 0 || inlinePerf.voiceEmotion)) {
+    if (inlinePerf.sprites.length > 0) {
+      sessionLines.push(
+        "差分标记只写在对应句段正文之前：[[nd:sprite=差分名称或id]]（当前服饰内唯一名称可直接写名称，重名时请用 id）。表情延续到下一个标记；不需要切换的句段不要重复标注，没有合适差分或不确定时不要输出 sprite。",
+      );
+    }
+    if (inlinePerf.voiceEmotion) {
+      const voiceSample =
+        inlinePerf.ttsEngine === "indextts" ? "[[nd:voice=温柔]]" : "[[nd:voice=轻快含笑打趣]]";
+      sessionLines.push(
+        `本轮已开启角色语音：需要表现语气变化时在对应台词前用 voice=情绪指示 标注（如 ${voiceSample}，值内勿使用分号「;」）；普通延续的台词和旁白可以直接写。`,
+        `- 语音情绪指令${voiceEmotionEngineHint(inlinePerf.ttsEngine)}`,
+      );
+    }
+    if (inlinePerf.sprites.length > 0 && inlinePerf.voiceEmotion) {
+      sessionLines.push(
+        "同一句同时需要差分和语音时合并为一个标记：[[nd:sprite=差分;voice=情绪]]。",
+      );
+    }
+  }
+  draft.add("sessionStable", "performance.tags", "当前可用的演出标记", sessionLines);
+};
+
+export const directSession: ContextProvider = ({ policy }, draft) => {
+  const { phoneReply } = policy;
+  draft.add("sessionStable", "channel.direct", "查证和查阅后的对话衔接", [
+    "眼前信息已足就直接接话；旧约、别称、冲突说法或陌生细节先取证再开口，仍有歧义就问清。",
+    "本次说定的事到时照约做；对象或时机有疑先问，旧经历不能代替本次约定。只有真实成功的回执才能支持写已做完，失败、未知或只查到资料时照实回应。",
+    phoneReply
+      ? "查到资料后仍用自己的短信口吻接话，接上已发的话。自然带出事实，省去工具口吻、清单和内部字段。"
+      : "查完回到眼前的人和情绪，接上已说的台词，沿用角色的口吻、视角和表达方式。自然带出事实，省去工具口吻、清单和内部字段。",
+  ]);
+};
+
+export const presetItems: ContextProvider = ({ input, policy, localClock, macroContext }, draft) => {
+  const { promptPresetItems } = policy;
+  const sessionLines: string[] = [];
+  const dynamicPresetLines: string[] = [];
+  for (const item of promptPresetItems) {
+    const isDynamic = /\{\{\s*time\s*\}\}/iu.test(stripPromptComments(item.text));
+    (isDynamic ? dynamicPresetLines : sessionLines).push(
+      `【对话预设 · ${item.title}】\n${renderDialoguePresetText(
+        item.text,
+        input.roleContext.displayName,
+        isDynamic ? { ...macroContext, localTime: localClock.localTime } : macroContext,
+      )}`,
+    );
+  }
+  draft.add("sessionStable", "preset.static", "按渠道启用的预设", sessionLines);
+  draft.add("turnRequired", "preset.dynamic", "含时间宏的预设", dynamicPresetLines);
+};

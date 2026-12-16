@@ -1,32 +1,14 @@
 import type Database from "better-sqlite3";
 import type { StageTransitionRule } from "../../domain/stage-card.js";
+import {
+  stageEvidenceTerms,
+  type StageEvidenceMessage,
+} from "./roleplay/stages/evidence.js";
 
-export interface StageEvidenceMessage {
-  message_id: string;
-  sender: "user" | "assistant";
-  channel: "scene" | "phone";
-  content: string;
-  sequence: number;
-  created_at: string;
-  story_time?: string | null;
-  round_key: string;
-}
+export { selectEarlierStageEvidence, stageEvidenceTerms, type StageEvidenceMessage, type StageEvidenceRule }
+  from "./roleplay/stages/evidence.js";
 
-export interface StageEvidenceRule extends StageTransitionRule {
-  ruleId: string;
-  targetTitle: string;
-}
-
-const segmenter = new Intl.Segmenter(["zh", "en"], { granularity: "word" });
-const genericWords = new Set([
-  "用户", "玩家", "角色", "双方", "对方", "自己", "我们", "他们", "她们", "已经", "发生",
-  "他的", "她的", "你的", "我的", "两人", "你们", "彼此", "相互", "后的",
-  "完成", "达成", "成功", "实际", "确认", "需要", "必须", "进行", "情况", "行为", "互动", "进入", "到达",
-  "阶段", "条件", "阶段卡", "不是", "只有", "一次", "多次", "重复", "真正", "只是", "这次", "等到",
-  "the", "with", "and", "that", "must", "user", "player", "character", "after", "before",
-  "actually", "then", "this", "stage", "have", "has", "happened", "completed",
-]);
-const ordinaryActions = new Set(["开始", "离开", "回来", "觉得", "知道", "看到", "告诉", "表示", "喜欢", "收到"]);
+// 以下旧语义匹配仅保留给群聊演员。直聊的候选与历史取证统一由 roleplay/stages/evidence 处理。
 
 // 关系变化常写成记住偏好、分担、回应等实际行动，未必出现规则中的抽象词。
 const rapport = /默契|熟稔|生疏|亲近|亲密|依恋|信赖|信任|交心|敞开心扉|相互依靠|\b(?:rapport|trust|bond|closeness)\b/iu;
@@ -59,25 +41,12 @@ const relatedTerms = [
   /计时|倒计时|计时器|定时(?:器|钟)|掐表|\b(?:timer|countdown|stopwatch)\b/iu,
 ];
 
-export function stageEvidenceTerms(value: string): Set<string> {
-  const words = new Set<string>();
-  const text = value.normalize("NFKC").toLowerCase().replaceAll("_", " ");
-  let previousHan = "";
-  for (const segment of segmenter.segment(text)) {
-    const word = segment.segment;
-    const singleHan = segment.isWordLike && /^\p{Script=Han}$/u.test(word);
-    if (singleHan && previousHan) words.add(previousHan + word);
-    previousHan = singleHan ? word : "";
-    if (segment.isWordLike && word.length >= 2 && !genericWords.has(word) &&
-        !ordinaryActions.has(word) && /\p{Letter}/u.test(word)) words.add(word);
-  }
-  return words;
-}
-
-function evidenceScore(value: string, condition: string, evidence = stageEvidenceTerms(value)): number {
+function roomEvidenceScore(value: string, condition: string): number {
   const text = value.normalize("NFKC").toLowerCase().replaceAll("_", " ");
   const trigger = condition.normalize("NFKC").toLowerCase();
-  const triggerTerms = stageEvidenceTerms(trigger);
+  const triggerTerms = stageEvidenceTerms(trigger, false);
+  const evidence = stageEvidenceTerms(text, false);
+  triggerTerms.delete("喜欢");
   let score = 0;
   for (const term of triggerTerms) {
     const singleAnchor = triggerTerms.size === 1 && /^\p{Script=Han}+$/u.test(term);
@@ -99,65 +68,9 @@ function evidenceScore(value: string, condition: string, evidence = stageEvidenc
   return score;
 }
 
+/** 仅用于群聊兼容。直聊不以题材词表判断事件。 */
 export function isRelevantStageEvidence(value: string, rule: StageTransitionRule): boolean {
-  return evidenceScore(value, rule.trigger) >= 3;
-}
-
-export function isCumulativeRelationship(trigger: string): boolean {
-  return (rapport.test(trigger) || consideration.test(trigger) || affectionateContact.test(trigger)) &&
-    /持续|相处|逐渐|日常|多次|多日|长期|反复|日久|积累|渐渐|一段时间|\b(?:gradually|repeatedly|over time)\b/iu.test(trigger);
-}
-
-export function selectEarlierStageEvidence(
-  rounds: StageEvidenceMessage[][],
-  rules: readonly StageEvidenceRule[],
-  proposalEvidence: string | undefined,
-  count: number,
-  stageEnteredAfterSequence = 0,
-): StageEvidenceMessage[][] {
-  const cumulative = rules.some(({ trigger }) => isCumulativeRelationship(trigger));
-  const scored = rounds.map((messages, index) => {
-    const original = messages.map((message) => message.content).join("\n");
-    // 同轮原话只分词一次，供所有正反条件与提名依据共用。
-    const terms = stageEvidenceTerms(original);
-    const score = (value: string | undefined) => value ? evidenceScore(original, value, terms) : 0;
-    const trigger = Math.max(...rules.map((rule) => score(rule.trigger)));
-    const exclude = Math.max(...rules.map((rule) => score(rule.exclude)));
-    const storyTime = messages.find(({ story_time }) => story_time)?.story_time;
-    return {
-      index, trigger, exclude,
-      score: Math.max(trigger + score(proposalEvidence), exclude),
-      current: messages.some(({ sequence, sender }) => sequence > stageEnteredAfterSequence && sender === "user"),
-      date: storyTime?.match(/^.*?(?:月.{1,3}日|第.{1,4}天|\d{4}-\d{2}-\d{2})/u)?.[0] ??
-        storyTime ?? messages[0]?.created_at.slice(0, 10),
-    };
-  });
-  const ranked = scored
-    .filter((round) => round.score > 0)
-    .sort((a, b) => b.score - a.score || b.index - a.index);
-  const selected = new Set<number>();
-  // 新近连续重复的正向描述不能占满回溯窗口，给单独出现的排除事实留一个位置。
-  const exclusion = ranked.filter((item) => item.exclude >= 3 && item.exclude > item.trigger)
-    .sort((a, b) => b.exclude - a.exclude || b.index - a.index)[0];
-  if (exclusion) selected.add(exclusion.index);
-  if (cumulative) {
-    // 一段关系的变化要能看到前后差异，避免最近同一天的多段转述挤掉更早的互动。
-    const dates = new Set<string>();
-    for (const item of ranked) {
-      if (!item.current || !item.date || dates.has(item.date)) continue;
-      selected.add(item.index);
-      dates.add(item.date);
-    }
-  }
-  for (const { index } of ranked) selected.add(index);
-  if (cumulative && selected.size < count) {
-    // 早期日常相处未必命中抽象条件，用剩余位置补本阶段最早和中段的双向原话。
-    const interactions = scored.filter(({ index, current }) => current && rounds[index]!.some(({ sender }) => sender === "assistant"));
-    for (const item of [interactions[0], interactions[Math.floor(interactions.length / 2)], interactions.at(-1)]) {
-      if (item) selected.add(item.index);
-    }
-  }
-  return [...selected].slice(0, count).sort((a, b) => a - b).map((index) => rounds[index]!);
+  return roomEvidenceScore(value, rule.trigger) >= 3;
 }
 
 export function collectStageEvidenceRounds(

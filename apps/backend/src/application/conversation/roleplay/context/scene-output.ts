@@ -1,0 +1,117 @@
+import { renderDialoguePresetText, type ResolvedDialoguePreset } from "../../../../domain/dialogue-preset.js";
+
+/** 根据已启用的可写场景分组与自定义字段动态生成 `[[nd:scene]]` 输出指令。 */
+export function buildSceneOutputInstructions(
+  resolved: ResolvedDialoguePreset | null,
+  roleName: string,
+  macroValues?: { localDate?: string; weekday?: string },
+): { full: string; compact: string } {
+  const allowBuiltin = (key: "time_and_scene" | "present_and_spatial" | "character_profiles" | "goals" | "relationship_and_tone" | "notes"): boolean =>
+    resolved === null || resolved.enabledBuiltinGroups.has(key);
+
+  const verifyGoals = allowBuiltin("goals") && (resolved === null || (resolved.guardrailsEnabled && resolved.guardrailRules.antiOmniscience));
+  const sample: Record<string, unknown> = {};
+  if (allowBuiltin("time_and_scene")) {
+    sample.timeAndScene = { storyTime: "傍晚", location: "书房", fixedAppearance: "靠窗有一张桌子" };
+  }
+  if (allowBuiltin("present_and_spatial")) {
+    sample.roleAttire = { state: "modified", effectiveClothing: "仍穿白衬衫", hairAndBodyDelta: "已扎高马尾" };
+    sample.upsertPresent = [
+      { name: "角色名", kind: "role", position: "窗边", holding: "信封", mood: "迟疑", subtext: "想问清寄信缘由" },
+      { name: "用户", kind: "protagonist" },
+    ];
+    sample.spatialRelations = "隔着书桌";
+  }
+  if (allowBuiltin("character_profiles")) {
+    sample.characterProfiles = [
+      { name: "配角名", status: "offscreen", offscreenLocation: "走廊" },
+    ];
+  }
+  if (allowBuiltin("goals")) {
+    sample.upsertGoals = [{ title: "阅读来信", status: "active", progress: "刚拆开信封",
+      ...(verifyGoals ? { step: "started", basis: "拆开信封" } : {}) }];
+  }
+  if (allowBuiltin("relationship_and_tone")) {
+    sample.relationshipAndTone = { tone: "迟疑", relationshipDynamics: "因上次失约，暂时不肯再约时间" };
+  }
+  if (allowBuiltin("notes")) {
+    sample.appendNotes = ["桌上还有一封未拆的信"];
+  }
+  const customItems = resolved?.customSceneItems ?? [];
+  if (customItems.length > 0) {
+    const customSample: Record<string, unknown> = {};
+    for (const item of customItems) {
+      if (item.customSchema.valueKind === "text") {
+        customSample[item.customSchema.key] = "当前值";
+      } else if (item.customSchema.valueKind === "list") {
+        customSample[item.customSchema.key] = ["条目1"];
+      } else {
+        customSample[item.customSchema.key] = { 属性: "数值" };
+      }
+    }
+    sample.custom = customSample;
+  }
+
+  const lines: string[] = [
+    "正文完全结束后，在最后一行按下方示例的标签包住一个 JSON 对象。不要在正文提及该块。空状态首次填入已知信息，后续只输出变化字段，无变化输出空对象 {}。未知字段省略，禁止编造事实或写入 userLocked。",
+    `严格按下例的 JSON 类型输出，示例内容不要照抄：[[nd:scene]]${JSON.stringify(sample)}[[/nd:scene]]`,
+  ];
+
+  const rules: string[] = [];
+  if (allowBuiltin("time_and_scene")) {
+    rules.push("timeAndScene 必须是对象");
+  }
+  if (allowBuiltin("present_and_spatial")) {
+    rules.push(
+      "upsertPresent 必须是对象数组（每项带 name，kind 只用 role、protagonist 或 npc；只修改或新增提及的人并保留其余人，离场用 removePresentNames 移除）",
+      "用 upsertPresent 按姓名更新。appearanceDelta 写轮末仍有效的发型及穿着变化，action 写拨发、系扣等这一刻的动作。愿望、假设、遮挡不改变造型。脱下衣物后，如有明确去向，将其写入 holding 或 spatialRelations",
+      "action 默认仅本轮有效，持续动作同时写 actionOngoing:true，结束时 action 写空串。站位写 position，接触写 spatialRelations，交接时同步更新双方 holding，空手写空串。subtext 只写自己的想法",
+      '主角色的持续造型使用 roleAttire。其他人物未变时省略 appearanceDelta；发生变化时写齐仍有效的差异，全部恢复默认才写空字符串 ""',
+    );
+  }
+  if (allowBuiltin("character_profiles")) {
+    rules.push("characterProfiles 必须是对象数组（按 name 增量更新，status 只用 present 或 offscreen）");
+  }
+  if (allowBuiltin("goals")) {
+    rules.push(
+      "upsertGoals 必须是对象数组（每项带 title，status 只用 active 或 completed；仅增量更新或新增目标并保留其余目标，移除用 removeGoalTitles）。保留角色自己仍在意的打算。progress 区分谁想做、条件、实际进展。沿用原题名更新，取消则移除，时间过去不算完成",
+    );
+    if (verifyGoals) rules.push("有进展时附 step 和 basis。step 用 intent 打算、proposal 提议、accepted 明确应允、started 已动手、done 做完、confirmed 结果核实、declined 拒绝或 changed 改口。basis 逐字摘本轮支持这一步的当事人原话或当场动作，保留否定与条件，2 至 96 字。谁开口只算谁的意思，建议和征询只到 proposal。没有依据的旧事不更新，不靠复述补出经过");
+  }
+  if (allowBuiltin("relationship_and_tone")) {
+    rules.push("relationshipAndTone 必须是对象。仅在相处方式确有改变时更新 relationshipDynamics，简记哪件事如何影响自己的选择或边界，仍有效的约定与芥蒂要保留，解决后更新。tone 只记此刻气氛，勿猜对方心意");
+  }
+  if (allowBuiltin("notes")) {
+    rules.push("appendNotes / removeNotes 为字符串数组（只增量追加或移除笔记，不要全量重写）");
+  }
+  // 小窗口仍须遵守自定义字段原文、启用分组和增量写入约束。删去示例取值，改为字段类型速查。
+  const compact = ["正文后另起一行 [[nd:scene]]{}[[/nd:scene]]，仅填已知增量，未知省略，无变化用 {}，禁止改 userLocked。"];
+  if (allowBuiltin("time_and_scene")) compact.push("timeAndScene 对象含 storyTime、location、fixedAppearance");
+  if (allowBuiltin("present_and_spatial")) compact.push("upsertPresent 对象数组按 name、kind(role/protagonist/npc)更新，position 站位，holding 持物，action 瞬时动作，持续加 actionOngoing:true，离场用 removePresentNames，spatialRelations 为文本");
+  if (allowBuiltin("character_profiles")) compact.push("characterProfiles 对象数组含 name、status(present/offscreen)");
+  if (allowBuiltin("goals")) compact.push("upsertGoals 对象数组含 title、status(active/completed)、progress，移除用 removeGoalTitles");
+  if (verifyGoals) compact.push("进展附 step(intent/proposal/accepted/started/done/confirmed/declined/changed) 和 basis（本轮原话或当场动作短引）。未决旧事无新依据不更新");
+  if (allowBuiltin("relationship_and_tone")) compact.push("relationshipAndTone 对象含 tone 和 relationshipDynamics，记录事件对选择的影响");
+  if (allowBuiltin("notes")) compact.push("appendNotes/removeNotes 字符串数组");
+  if (customItems.length > 0) {
+    const fieldSpecs = customItems
+      .map((item) => {
+        const schema = item.customSchema;
+        const kindLabel =
+          schema.valueKind === "text"
+            ? "字符串(text)"
+            : schema.valueKind === "list"
+              ? "字符串数组(list)"
+              : "键值对对象(kv)";
+        const desc = schema.description ? `：${schema.description}` : "";
+        return `${schema.key}（${item.title}，${kindLabel}${desc}）— ${renderDialoguePresetText(item.text, roleName, macroValues)}`;
+      })
+      .join("；");
+    const customRule = `custom 为扩展场景对象，仅允许写入已启用字段：${fieldSpecs}；需删除某字段整项时用 removeCustomKeys 字符串数组`;
+    rules.push(customRule);
+    compact.push(customRule);
+  }
+  rules.push("禁止用字符串、字符串列表或 null 代替对象或对象数组结构。");
+  lines.push(rules.join("；"));
+  return { full: lines.join("\n"), compact: compact.join("；") };
+}

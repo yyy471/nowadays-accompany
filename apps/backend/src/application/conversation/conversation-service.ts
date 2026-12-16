@@ -88,6 +88,7 @@ import {
   type QueueSegmentAnnotationInput,
   type StreamEventsInput,
 } from "./conversation-internal-types.js";
+import type { CardExtensionSlot } from "./roleplay/card-runtime.js";
 import { ConversationPromptBuilder, windowKey } from "./conversation-prompt-builder.js";
 import { ConversationStreamHub } from "./conversation-stream-hub.js";
 import { ConversationRecovery } from "./conversation-recovery.js";
@@ -136,6 +137,8 @@ export interface ConversationServiceOptions {
   timeZone?: string;
   typingMs?: number;
   autoRecallLimit?: number;
+  /** 预留给宿主的单卡扩展，无默认实现，不从卡片正文或导入数据加载。 */
+  cardExtension?: CardExtensionSlot;
   maxToolRounds?: number;
   toolForegroundWaitMs?: number;
   modelPortFactory?: ChatModelPortFactory;
@@ -535,7 +538,7 @@ export class ConversationService {
     const context: ConversationContext = {
       state,
       ...promptDeps,
-      prompt: new ConversationPromptBuilder({ ...promptDeps, autoRecallLimit }),
+      prompt: new ConversationPromptBuilder({ ...promptDeps, autoRecallLimit, cardExtension: options.cardExtension }),
       appStore,
       roleAccess,
       bindings,
