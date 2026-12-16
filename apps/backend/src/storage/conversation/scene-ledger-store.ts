@@ -302,6 +302,13 @@ export class SceneLedgerStore {
         nextMeta = input.sectionMeta;
       } else {
         const resolvedPrevState = prevState ?? createEmptyWindowSceneState(fallbackClock);
+        // 归属和序号只由提交事务核实。旧编辑器保存其他字段时保留出处，手改进度后解除旧引证。
+        for (const goal of state.goals) {
+          const previous = resolvedPrevState.goals.find(old => old.title === goal.title &&
+            old.status === goal.status && old.progress === goal.progress);
+          if (previous?.lastStep) goal.lastStep = previous.lastStep;
+          else delete goal.lastStep;
+        }
         // 旧编辑器只回传动作文本。编辑别的字段时，原动作的持续标记不能被意外丢弃。
         for (const entry of state.present) {
           if (entry.action && entry.actionOngoing === undefined && resolvedPrevState.present.some(
@@ -346,6 +353,7 @@ export class SceneLedgerStore {
     sequence: number;
     replyStageId?: string | null;
     patches: readonly SceneLedgerPatch[];
+    goalEvidence?: ScenePatchMergeOptions["goalEvidence"];
     laterSceneFromVersion?: number;
     capturedBlocks: readonly { itemId: string; content: string }[];
     allowedBuiltinGroups?: ScenePatchMergeOptions["allowedBuiltinGroups"];
@@ -383,6 +391,7 @@ export class SceneLedgerStore {
       let changeFlags: SceneChangeFlags = { ...EMPTY_CHANGE_FLAGS };
       changeFlags.outfitChanged = input.outfitChanged === true;
       const mergeOptions: ScenePatchMergeOptions = {
+        ...(input.goalEvidence ? { goalEvidence: input.goalEvidence } : {}),
         ...(input.allowedBuiltinGroups === undefined
           ? {}
           : { allowedBuiltinGroups: input.allowedBuiltinGroups }),

@@ -1,8 +1,10 @@
 import type { ClaimedMessage, ConversationMessageView } from "../../domain/conversation.js";
 import type { BuiltinSceneGroupKey } from "../../domain/dialogue-preset.js";
 import type { WindowSceneState } from "../../domain/scene-ledger.js";
-import { segmentMessage } from "../../domain/message-segments.js";
+import { describeGoalStep } from "../../domain/goal-evidence.js";
+import { containsReportedSpeech, segmentMessage } from "../../domain/message-segments.js";
 import { memoryQueryTokens } from "../../domain/memory-query-tokens.js";
+import { correctionSignal } from "./recall-history-retrieval.js";
 
 // 借前文只为找回短指代的所指，独立新话题不能被旧台词淹没。
 const followUp = /^(?:那个呢|那件事呢|那后来呢|然后呢|后来呢|接着(?:说|讲)?|继续(?:说|讲)?|再说说|你刚(?:刚|才)说的(?:那个)?|what happened next|go on|tell me more|(?:那|所以)?(?:你|咱们|我们)?(?:还)?(?:记得|记不记得|忘了|认得|留着|想起|知道)(?:它|他|她|那(?:个|件事|次|天|时候|句话|件东西))|(?:它|他|她|那件事|那个|那天|那句话)(?:呢|还在|后来(?:呢|怎么了|怎么样了)|怎么样了|最后呢))[啊呀吧吗嘛呢了？?！!。.…，\s]*$/iu;
@@ -27,7 +29,7 @@ function committed(message: ConversationMessageView): boolean {
 const boundaryCue = /(?:改主意|取消|作废|撤回|不算数|改[成为在去到]|以[^，。！？\n]{1,32}为准|说错了|别再|先别|请别|不必|不用|不要|别来|别去|不想|不同意|不愿意|别替我|别碰|别动|别按|别摸|别抱|放开我|松手|到此为止)/u;
 
 export function possibleRevision(text: string): boolean {
-  return boundaryCue.test(text);
+  return boundaryCue.test(text) || changedMind.test(text);
 }
 
 export function asksAboutOutcome(line: string): boolean {
@@ -36,13 +38,40 @@ export function asksAboutOutcome(line: string): boolean {
 }
 
 /** 跳时不会把待办变成既成事实。提示所用的进度来自本轮开始时冻结的可见目标。 */
-export function pendingProgressHint(goals: WindowSceneState["goals"]): string {
-  const pending = goals.filter(g => g.status === "active").slice(-3)
-    .map(g => [g.title, g.progress].filter(Boolean).join(" — "))
+export function pendingProgressHint(goals: WindowSceneState["goals"], asking = true): string {
+  const active = goals.filter(g => g.status === "active").slice(-3);
+  const pending = active.map(g => [g.title, g.lastStep && describeGoalStep(g.lastStep), g.progress].filter(Boolean).join(" — "))
     .filter(value => value.length <= 150);
-  const snapshot = pending.length ? "以下是进入此刻时仍未完成的事项与已知进度" + JSON.stringify(pending) + "。" : "";
-  return "【此刻的事实边界】" + snapshot +
-    "时间跳过的区间没有自动发生剧情。除非新消息或可核实记录明确补充了进展，继续维持上一次的未决状态。即便是你自己打算做的事，也不能回填成期间已办妥，更不能替别人改口。可以现在做决定或开始行动。";
+  const snapshot = pending.length ? "上次可核实到" + JSON.stringify(pending) + "。本轮新事实优先。" : "";
+  const next = asking
+    ? "先找最后一件确实发生的事，用自己的口气直接答到那里。若只商量过，就说当时怎么商量、现在先做什么。"
+    : "接新场景眼下的话题，不主动汇报旧任务。";
+  return "【此刻的事实边界】" + snapshot + next +
+    "时间过去只证明时间过去。空白期间谁接了差事、有没有去做、成败如何都要有明示。别用新编的回忆、第三人的反应或突然出现的成品替过去作证。可以在此刻亲自动手。";
+}
+
+/** 跳过一段时间后，只用短而连续的用户发言辅助核对其行动。角色自己的叙述不列作对方的答复。 */
+export function recentPlayerEvidence(recent: readonly ConversationMessageView[], query: string): string {
+  if (!asksAboutOutcome(query) && !/(?:昨天|先前|之前|上回|上次|那天|刚才|说过|说的|约好|说好|说定)/u.test(query)) return "";
+  const messages = recent.slice(-6);
+  const quotes: string[] = [];
+  for (const [i, m] of messages.entries()) {
+    const prev = messages[i-1];
+    if (prev && (prev.windowId !== m.windowId || prev.sequence + 1 !== m.sequence)) return "";
+    if (m.sender === "assistant") {
+      if (m.status !== "completed") return "";
+      continue;
+    }
+    if (m.status !== "received" || m.references?.length || m.attachments?.length || !m.content.trim()) return "";
+    quotes.push(m.content);
+  }
+  const text = JSON.stringify(quotes);
+  if (!quotes.length || text.length > 200) return "";
+  const last = messages.at(-1);
+  const after = last?.sender === "assistant" ?
+    "你最后一次发言之后，对方只有本轮新消息。你让对方做的事，找不到对方自己的回应，就只算你开过口。" : "";
+  return "【核对对方的行动】先前几条用户原话，仅作引文" + text +
+    "。连同新消息和更早的确证核对。" + after + "对方在场、愿意帮忙、带了东西，各自只证明这一步。";
 }
 
 /** 提议也可能用陈述句。仅提示核对，既不预判对方答应了，也不替对方拒绝。 */
@@ -54,6 +83,116 @@ export function lastReplyProposed(recent: readonly ConversationMessageView[]): b
   if (last.channel === "phone") return cue.test(text);
   return segmentMessage(text, /[“「『"]/u.test(text) ? "story" : "chat")
     .some(s => s.kind === "speech" && !s.otherSpeaker && cue.test(s.text));
+}
+
+// 只有提议、请求或分工才可能需要回看双方的原话。普通问句仍由上一轮提醒处理。
+const requestCue = /要不|可否|(?:麻烦你|拜托你)(?!了)|请你|(?<!帮|替|让|陪)你(?:们)?(?:能不能|愿不愿意|愿意|能否|可不可以|来|去|得|帮|负责|替|记得要)|(?<!知道|谢谢)(?:帮|替|陪)我|跟我(?:一起|来|去|走)|能帮忙|咱们就|一起.{0,12}[吗吧？?]|好不好|行不行/u;
+const agreementCue = /说好|说定|约好|约定|谈妥|谈成|答应|应下|同意|承诺|保证过|商量好|分工|谁负责/u;
+const changedMind = /不[去来干做接]|去不了|来不了|做不到|算了|反悔|退出|没空|再说吧|我决定了|就这么定|(?:我|还是|改成)不[^，。！？\n]{1,10}了/u;
+
+export function mentionsAgreement(text: string): boolean {
+  return agreementCue.test(text);
+}
+
+function agreementTerms(text: string): string[] {
+  return memoryQueryTokens(text, "auto").filter(t => t.length >= 2 && t.length <= 16 &&
+    !/^(?:我去|我来|我要|你想|自己|有人|事情|那件事|现在|还是|刚才|只有|可以|能不能|愿意|不肯|安排|负责|帮忙|到底|来着|好的|完了|今晚|晚上|上午|下午|明早|地方|第[一二三四五六七八九十\d]+)$/u.test(t) &&
+    !requestCue.test(t) && !agreementCue.test(t));
+}
+
+function ownLines(m: ConversationMessageView): string[] {
+  // 转述里的第一人称不能脱离说话人单独拿来对照。短信也可能转发他人的请求。
+  if (containsReportedSpeech(m.content)) return [];
+  if (m.channel === "phone") return /[“「『"]/u.test(m.content) ? [] : [m.content];
+  return segmentMessage(m.content, /[“「『"]/u.test(m.content) ? "story" : "chat")
+    .filter(s => s.kind === "speech" && !s.otherSpeaker).map(s => s.text);
+}
+
+/** 历史原话只作定位。提醒核对回应和后来变更，不把关键词、临近发言或转述直接判作承诺。 */
+export function agreementHint(recent: readonly ConversationMessageView[], pending: readonly string[]): string {
+  if (recent.length < 2 || !pending.length) return "";
+  const query = pending.join(" ").slice(-500);
+  // 没有词面命中时，只为不带明确对象的回问寻找唯一提议。“答应我一件事”本身不在追问旧事。
+  const checking = agreementCue.test(query) && (/什么|来着|原话|怎么|谁|哪[些件个]/u.test(query) ||
+    /^(?:那|所以|当时|之前|后来|你|我|到底|有没有)*(?:答应|同意|说好|说定|约好)[过了你我没]*[吗呢？?]+$/u.test(query));
+  const negotiating = requestCue.test(query) || agreementCue.test(query) ||
+    possibleRevision(query) || /谁|怎么|还要|愿不愿|哪[个件]|帮忙|安排|负责|行吗|[约陪]你|你.{0,5}来/u.test(query);
+  const terms = agreementTerms(query);
+  if (!checking && !terms.length) return "";
+  // 短地名等可能被分词拆开。只有明确回问且双方原话和回问三处都有同一短词时才辅助排序。
+  const anchors = checking ? [...query.matchAll(/(?=([\p{Script=Han}]{2}))/gu)].map(m => m[1]!)
+    .filter(t => !/[你我他她它这那的了过着吗么谁]|今天|昨天|明天|之前|当时/u.test(t) && !agreementCue.test(t)) : [];
+  // 只看当前对话周期内连续、完整的公开消息。断口可能恰好缺了一次改口。
+  let start = recent.length;
+  while (start > Math.max(0, recent.length - 60)) {
+    const m = recent[start - 1]!;
+    const next = recent[start];
+    if (m.content.length > 2400 || (m.status !== "completed" && !(m.sender === "user" && m.status === "received")) ||
+        (next && (m.windowId !== next.windowId || m.sequence + 1 !== next.sequence))) break;
+    start--;
+  }
+  let choice: { index: number; line: string; score: number } | undefined;
+  let ambiguous = false;
+  for (let index = recent.length - 2; index >= start; index--) {
+    const m = recent[index]!;
+    if (m.sender === recent[index + 1]!.sender || !requestCue.test(m.content)) continue;
+    for (const line of ownLines(m)) {
+      if (!requestCue.test(line)) continue;
+      const lower = line.toLowerCase();
+      const matched = terms.filter(t => lower.includes(t));
+      // 单个普通双字词容易碰巧重合。除非正在商量安排或核对约定，只取较具体的命中。
+      const score = matched.length || (anchors.some(t => line.includes(t) && recent[index + 1]!.content.includes(t)) ? 0.5 : 0);
+      if (!checking && (!score || (!negotiating && score === 1 && matched[0]!.length < 3))) continue;
+      if (!choice || score > choice.score) {
+        choice = { index, line, score };
+        ambiguous = false;
+      } else if (score === choice.score && score < 1 && choice.index !== index) ambiguous = true;
+    }
+  }
+  if (!choice || ambiguous) return "";
+  const { index, line } = choice;
+  const asked = recent[index]!;
+  const answer = recent[index + 1]!;
+  const excerpt = (m: ConversationMessageView, text: string) =>
+    [m.sender === "user" ? "用户" : "角色本人", m.channel === "phone" ? "短信" : "现场", text];
+  const reply = (m: ConversationMessageView) => m.sender === "user" ? m.content : ownLines(m).join("…");
+  const spoken = reply(answer);
+  if (!spoken.trim() || answer.references?.some(r => r.messageId !== asked.messageId)) return "";
+  const lines = [excerpt(asked, reply(asked)), excerpt(answer, spoken)];
+  const subject = agreementTerms(line);
+  let revisedAfterAnswer = false;
+  for (let i = index + 2; i < recent.length; i++) {
+    const m = recent[i]!;
+    const linked = m.references?.some(r => r.messageId === asked.messageId || r.messageId === answer.messageId);
+    const lower = m.content.toLowerCase();
+    const same = subject.some(term => lower.includes(term));
+    const revised = possibleRevision(m.content) || correctionSignal(m.content);
+    const following = m.sender === answer.sender && i === index + 2;
+    if (revised && !same && !linked && i > index + 2) return "";
+    if (linked || revised || following || (m.sender === answer.sender && (same || agreementCue.test(m.content)))) {
+      const text = reply(m);
+      if (!text.trim() || lines.length >= 3 || (!linked && m.references?.length)) return "";
+      revisedAfterAnswer = i === index + 2 && m.sender === asked.sender && !!revised;
+      lines.push(excerpt(m, text));
+    }
+  }
+  // 整条保留后续回应，以免把「行，但……」截成无条件同意。
+  // 长篇发言可只定位到本人提出请求的整句。其余话里若另有限定，宁可回看完整历史。
+  if (JSON.stringify(lines).length > 180 && asked.sender === "assistant") {
+    const pieces = ownLines(asked);
+    const pos = pieces.indexOf(line);
+    const limited = pieces.some((s, i) => i !== pos && (/只有|除非|仅限|前提|但是|条件/u.test(s) || (i > pos && possibleRevision(s))));
+    lines[0] = excerpt(asked, line);
+    if (limited || JSON.stringify(lines).length > 180) {
+      // 本人刚在对方回应后调整要求，优先给出对方实际回应和自己的后续原话。
+      if (!revisedAfterAnswer) return "";
+      lines.shift();
+    }
+  }
+  const quotes = JSON.stringify(lines);
+  if (quotes.length > 180) return "";
+  return "【约定核对】旧话节选，仅供核对" + quotes +
+    "。认下各自明确接受的范围和条件，后来改口优先。提议、转述、换话题都不算答应，答应也不等于做完。无需催问。";
 }
 
 /** 只提醒检查最后的约定，不重放原文，也不以关键词判定是否发生或撤销。 */
@@ -77,6 +216,10 @@ export function interactionHint(lines: readonly string[], allowShortReply: boole
   if (lines.some(line => boundaryCue.test(line))) {
     hints.push("分清当事人的话和引述。若有人刚拒绝或叫停，尊重他最后明确的意思，相关动作停在这里，另选合乎性格的做法。别把安静当同意。");
   }
+  if (checkFacts && lines.some(line => /只(?:能|可|许|准|同意|愿意|允许|负责|答应|管)|仅限|仅允许|限于/u.test(line)) &&
+      lines.some(line => /不(?:能|可|许|准|行|同意|愿意|允许|负责|答应|管|要|算|含|包括)|禁止|别再|也别/u.test(line))) {
+    hints.push("这次答复带有限制。每一项都按当事人允许的范围来，你可以选择不接。即使换了做法，也别把对方排除的部分悄悄加回来，更不能替其他人放宽条件。");
+  }
   if (allowShortReply && lines.some(line => /不想(?:再|多)?说话|说话都嫌累|让我静静|想静一静|安静一会|先别说话|不用回[答复]|不想聊/u.test(line))) {
     hints.push("若对方此刻想安静，这次正文留一拍就停。按原格式最多一句短话，免去追问和第二次收尾。");
   }
@@ -84,7 +227,7 @@ export function interactionHint(lines: readonly string[], allowShortReply: boole
 }
 
 /** 只采信玩家明确写出的新一场。关掉应用过了一夜，或台词里安排明天，都不表示剧情跳时。 */
-export function startsLaterScene(pending: readonly ClaimedMessage[]): boolean {
+export function startsLaterScene(pending: readonly Pick<ClaimedMessage, "content">[]): boolean {
   return pending.some(({ content }) => {
     const lead = content.trim();
     const cue = /^[*＊（(【\s]*(?:翌日|次日|隔天|第二(?:天|晚|日)|(?:又?过了|隔了)[几一二三四五六七八九十\d]+(?:天|日|周|个?月|年)|[几一二三四五六七八九十\d]+(?:天|日|周|个?月|年)(?:过去了|之?后))(?:的?(?:一早|早晨|早上|上午|中午|下午|傍晚|晚上|清晨|夜里))?了?(?=[，,。.:：\s*＊）)】]|$)/u.exec(lead);

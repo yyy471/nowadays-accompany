@@ -59,6 +59,10 @@ test("进展追问只有缺少具体对象时才延续旧话题，分批输入�
   assert.match(interactionHint(["那件事有结果了吗？"],true,true),/有依据的最后一步/u);
   assert.equal(interactionHint(["那件事有结果了吗？"],true,false),"");
   assert.equal(interactionHint(["我已经完成了。"],true,true),"");
+  const limits = ["只允许借展一天。", "不许带出大厅。"];
+  assert.match(interactionHint(limits, true, true), /每一项都按当事人允许的范围/u);
+  assert.equal(interactionHint(limits, true, false), "");
+  assert.doesNotMatch(interactionHint(["我只想吃一口。"], true, true), /每一项/u);
 });
 
 test("识别本人连续的提问和动作结构，不把一句旁白或一次中断当作征求同意", () => {

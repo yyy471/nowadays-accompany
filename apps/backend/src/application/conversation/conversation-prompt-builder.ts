@@ -53,6 +53,7 @@ import type { AgentSystemPrompt } from "./agent-context.js";
 import type { MemoryQueryService } from "../memory/memory-query-service.js";
 import { buildReflectionContextBlock } from "./autonomy-reflection.js";
 import { isUserSelfCorrection } from "./conversation-history.js";
+import { decisionContext } from "./role-decision.js";
 import {
   asksAboutOutcome, interactionHint, keepsReturningToTopic, pendingProgressHint, recentExpressionHint, recentRhythmHint,
   phoneRelationshipHint, recallContextQuery, startsLaterScene, voiceDirection,
@@ -342,8 +343,11 @@ export class ConversationPromptBuilder {
     roomPlayerLine?: string;
     /** 只含同一演员、同一渠道最近提交的正文。 */
     recentReplies?: readonly string[];
+    /** 只含同渠道、同一角色已经公开的正文，供取舍时回看自己说过的话。 */
+    decisionReplies?: readonly string[];
     repeatedTopic?: boolean;
     previousProposal?: boolean;
+    agreement?: string;
     priorExchange?: string;
     /** 近期用户明确更改过安排或提出过限制，避免把指代含混的追问当作撤销。 */
     recentBoundary?: boolean;
@@ -948,7 +952,10 @@ export class ConversationPromptBuilder {
         .join("、");
       turnRequiredLines.push(`当前服饰可用差分：${list}。`);
     }
-    if (roleplay && directCharacterReply && input.priorExchange) optional.push(input.priorExchange);
+    if (roleplay && directCharacterReply && guardrailsEnabled && (resolvedPreset?.guardrailRules.antiOmniscience ?? true)) {
+      if (input.agreement) optional.push(input.agreement);
+      if (input.priorExchange) optional.push(input.priorExchange);
+    }
     if (input.recallBriefs.length > 0) {
       optional.push("自动召回的相关长期记忆概况（不是完整原文）：");
       for (const brief of input.recallBriefs) {
@@ -1027,9 +1034,17 @@ export class ConversationPromptBuilder {
         requiredFooter += "若上次是你在提议或分派事情，先看对方实际回应。只认对方明确接受的部分，转开话题不算答应，也无需追着要答复。";
       }
       if (roleplay && guardrailsEnabled && (resolvedPreset?.guardrailRules.emotionalDrive ?? true)) {
-        requiredFooter += "先接住这件具体的事。对方让你选时，给出倾向或行动。按自己在意的事、已有经历和眼前的得失取舍。新提议撞上旧安排时，自行决定是否改主意。";
+        const incoming = groupChat ? [input.roomPlayerLine ?? ""] : userMessages;
+        const goals = sceneFeatureActive && (resolvedPreset?.enabledBuiltinGroups.has("goals") ?? true)
+          ? input.sceneLedger?.state.goals ?? [] : [];
+        const decision = decisionContext(incoming.join(" "), (input.decisionReplies ?? input.recentReplies ?? [])
+          .map(text => ({ text, phone: phoneReply })), goals, incoming.some(asksAboutOutcome));
+        if (decision) optional.push(decision);
+        requiredFooter += "先接住眼前的事。让自己在意的事、已有经历和眼前的得失影响决定，可以坚持、让步或另出主意。";
         if (phoneReply ? !compiledStage?.phoneVoiceHint : !hasAuthorStyle) {
-          requiredFooter += "从人物最在意的地方开口，让用词、话量和没说出口的部分合乎身份与交情。设定留白处可以有眼下的小偏好，别补造一段往事来解释。无需每句话都展示同一性格或职业。";
+          requiredFooter += "设定留白处可以有眼下的小偏好，别补造往事。用词和话量跟着身份、熟练程度和交情走，日常无需句句提职业。";
+          if (!phoneReply) requiredFooter += "性格可以藏在临场的小动作、迟疑或例外里。事情再来一次时，可以换个做法回应上次的得失。只用本人确实有的身体和能力。";
+          if (decision) requiredFooter += "对方交给你决定时自己拿主意。直接演出最舍不得放弃的一点，不把选择再推回去。";
           if (sceneReply && directCharacterReply && (input.dialogueMode ?? "chat") === "chat" &&
               (resolvedPreset?.replyPacing ?? "auto") === "auto") {
             requiredFooter += "日常接话先说最想说的那一句，小事到这里就够了。分量重的事再多说。";
@@ -1056,7 +1071,7 @@ export class ConversationPromptBuilder {
         if (antiOmniscience && (input.laterScene || lines.some(asksAboutOutcome))) {
           const visibleGoals = sceneFeatureActive && (resolvedPreset?.enabledBuiltinGroups.has("goals") ?? true)
             ? input.sceneLedger?.state.goals ?? [] : [];
-          requiredFooter += "\n" + pendingProgressHint(visibleGoals);
+          requiredFooter += "\n" + pendingProgressHint(visibleGoals, lines.some(asksAboutOutcome));
         }
       }
       const reminder = filterPresetItemsByChannel(resolvedPreset?.recencyItems ?? [], channelScope)
@@ -1258,6 +1273,7 @@ function buildSceneOutputInstructions(
   const allowBuiltin = (key: "time_and_scene" | "present_and_spatial" | "character_profiles" | "goals" | "relationship_and_tone" | "notes"): boolean =>
     resolved === null || resolved.enabledBuiltinGroups.has(key);
 
+  const verifyGoals = allowBuiltin("goals") && (resolved === null || (resolved.guardrailsEnabled && resolved.guardrailRules.antiOmniscience));
   const sample: Record<string, unknown> = {};
   if (allowBuiltin("time_and_scene")) {
     sample.timeAndScene = { storyTime: "傍晚", location: "书房", fixedAppearance: "靠窗有一张桌子" };
@@ -1276,7 +1292,8 @@ function buildSceneOutputInstructions(
     ];
   }
   if (allowBuiltin("goals")) {
-    sample.upsertGoals = [{ title: "阅读来信", status: "active", progress: "刚拆开信封" }];
+    sample.upsertGoals = [{ title: "阅读来信", status: "active", progress: "刚拆开信封",
+      ...(verifyGoals ? { step: "started", basis: "拆开信封" } : {}) }];
   }
   if (allowBuiltin("relationship_and_tone")) {
     sample.relationshipAndTone = { tone: "迟疑", relationshipDynamics: "因上次失约，暂时不肯再约时间" };
@@ -1323,6 +1340,7 @@ function buildSceneOutputInstructions(
     rules.push(
       "upsertGoals 必须是对象数组（每项带 title，status 只用 active 或 completed；仅增量更新或新增目标并保留其余目标，移除用 removeGoalTitles）。保留角色自己仍在意的打算。progress 区分谁想做、条件、实际进展。沿用原题名更新，取消则移除，时间过去不算完成",
     );
+    if (verifyGoals) rules.push("有进展时附 step 和 basis。step 用 intent 打算、proposal 提议、accepted 明确应允、started 已动手、done 做完、confirmed 结果核实、declined 拒绝或 changed 改口。basis 逐字摘本轮支持这一步的当事人原话或当场动作，保留否定与条件，2 至 96 字。谁开口只算谁的意思，建议和征询只到 proposal。没有依据的旧事不更新，不靠复述补出经过");
   }
   if (allowBuiltin("relationship_and_tone")) {
     rules.push("relationshipAndTone 必须是对象。仅在相处方式确有改变时更新 relationshipDynamics，简记哪件事如何影响自己的选择或边界，仍有效的约定与芥蒂要保留，解决后更新。tone 只记此刻气氛，勿猜对方心意");
@@ -1336,6 +1354,7 @@ function buildSceneOutputInstructions(
   if (allowBuiltin("present_and_spatial")) compact.push("upsertPresent 对象数组按 name、kind(role/protagonist/npc)更新，position 站位，holding 持物，action 瞬时动作，持续加 actionOngoing:true，离场用 removePresentNames，spatialRelations 为文本");
   if (allowBuiltin("character_profiles")) compact.push("characterProfiles 对象数组含 name、status(present/offscreen)");
   if (allowBuiltin("goals")) compact.push("upsertGoals 对象数组含 title、status(active/completed)、progress，移除用 removeGoalTitles");
+  if (verifyGoals) compact.push("进展附 step(intent/proposal/accepted/started/done/confirmed/declined/changed) 和 basis（本轮原话或当场动作短引）。未决旧事无新依据不更新");
   if (allowBuiltin("relationship_and_tone")) compact.push("relationshipAndTone 对象含 tone 和 relationshipDynamics，记录事件对选择的影响");
   if (allowBuiltin("notes")) compact.push("appendNotes/removeNotes 字符串数组");
   if (customItems.length > 0) {

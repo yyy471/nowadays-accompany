@@ -456,6 +456,32 @@ async function getSceneState(
   return result.body as unknown as SceneStateBody;
 }
 
+test("跳日后无依据进展不能冲掉计划，用户带来回执后可以正常办结", { timeout: 20_000 }, async () => {
+  const title = "领取回执";
+  const planned = { title, progress: "打算去问", status: "active" };
+  const finished = { title, progress: "已拿到回执", status: "completed" };
+  const actual = "我亲手把回执放在桌上了。";
+  const fixture = createFixture([
+    reply("“我会去问。”" + sceneTag({ upsertGoals: [{ ...planned, step: "intent", basis: "我会去问。" }] })),
+    reply("“茶给我吧。”" + sceneTag({ upsertGoals: [{ title, progress: "已经向对方交涉", step: "started", basis: "茶给我吧" }] })),
+    reply("“回执到了。”" + sceneTag({ upsertGoals: [{ ...finished, step: "confirmed", basis: actual }] })),
+  ]);
+  try {
+    const base = await start(fixture);
+    assert.equal((await api(base, "PATCH", settingsRoute(fixture), { dialogueMode: "story" })).status, 200);
+    for (const cue of ["明天去问一下回执的事吧。", "三天后。我带了茶。", actual]) {
+      await submitMessage(base, fixture, cue);
+      await fixture.app.conversation.waitForIdle(fixture.roleId);
+      const { state } = await getSceneState(base, fixture);
+      assert.deepEqual(state.goals, [cue === actual
+        ? { ...finished, lastStep: { step: "confirmed", source: "user", sequence: 5 } }
+        : { ...planned, lastStep: { step: "intent", source: "self", sequence: 2 } }]);
+    }
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("跳日时提示与落库同时解除旧站位，后续空补丁也不会复活旧动作", { timeout: 20_000 }, async () => {
   const fixture = createFixture([reply("又见面了。" + sceneTag({})), reply("今天弹哪首？" + sceneTag({}))]);
   try {

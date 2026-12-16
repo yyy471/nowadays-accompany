@@ -294,6 +294,47 @@ test("未配置账本或长期记忆的普通卡，隔天仍能核对压缩前�
   }
 });
 
+test("约定跨越压缩线时保留部分同意，撤回或重新协商后不再并排注入旧答复", async () => {
+  for (const mode of ["partial", "cancel", "renew"] as const) {
+    const turns: ModelRequest[] = [];
+    const proposal = "“周五你替我去登记入场，好不好？”";
+    const answers = [proposal, "知道了。", mode === "renew" ? proposal : "知道了。", "嗯。", "好。"];
+    const model: ModelPort = {
+      async *stream(request) {
+        if (request.system.includes("输出纯文本中文滚动摘要")) {
+          yield* reply("先前谈过周末安排。");
+        } else {
+          turns.push(request);
+          yield* reply(answers[turns.length - 1]!);
+        }
+      },
+    };
+    const f = createFixtureWithModel(model, { windowCycle: { baseMessages: 2, triggerNewMessages: 4 } });
+    try {
+      for (const [content, channel] of [
+        ["你想做什么？", "scene"], ["行，但我只能登记，布展不行。", "phone"],
+        [mode === "cancel" ? "我不去了。" : "今天有点冷。", "scene"],
+        [mode === "renew" ? "不行，我不去了。" : "我买了柠檬汽水。", "phone"],
+        ["周五登记入场，最后我答应了什么？", "phone"],
+      ] as const) {
+        f.app.conversation.submitMessage(f.roleId, f.windowId, { content, channel, submissionId: randomUUID(), sourcePlatform: "nowadays" });
+        await f.app.conversation.waitForIdle(f.roleId);
+        await f.app.conversation.waitForWindowCompactions(f.roleId);
+      }
+      assert.equal(turns.length, 5);
+      const wire = serialize(turns[4]!);
+      assert.doesNotMatch(wire, /本窗较早的原话节选/u);
+      if (mode === "partial") assert.match(wire, /【约定核对】.*短信.*只能登记，布展不行/u);
+      else {
+        assert.doesNotMatch(wire, /【约定核对】.*只能登记/u);
+        if (mode === "renew") assert.match(wire, /【约定核对】.*不行，我不去了/u);
+      }
+    } finally {
+      await f.close();
+    }
+  }
+});
+
 test("压缩历史里有后续改口或跨轮引用时，不孤立重放原先的提议和答复", async () => {
   for (const [amendment,byReference] of [
     ["北门见。",true],["我说错了，改成北门。",false],["改在北门。",false],["地址以北门为准。",false],["别去东门了。",false],

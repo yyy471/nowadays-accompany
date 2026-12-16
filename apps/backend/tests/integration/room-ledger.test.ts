@@ -68,17 +68,21 @@ test("个人记事跨棒归本人，公开位置按姓名展示，拒绝越权�
 
 test("群聊同一棒分两段完成和新增目标，下一棒仍能读到本次结果", async () => {
   const prompts: string[] = [];
+  const handover = "她把第一份文件交付到柜台。";
   const goals = Array.from({ length: 20 }, (_, i) => ({
     title: `私事${i + 1}`, status: i === 4 ? "completed" : "active",
   }));
   const patches = [
     [{ goals }],
-    [{ upsertGoals: [{ title: "私事1", status: "completed", progress: "已交付" }] }, { upsertGoals: [{ title: "私事21" }] }],
+    [{ upsertGoals: [
+      { title: "私事1", status: "completed", progress: "第一份文件已交付", step: "done", basis: handover },
+      { title: "私事2", status: "completed", progress: "已交付" },
+    ] }, { upsertGoals: [{ title: "私事21" }] }],
   ];
   const f = createRoomFixture({ async *stream(req) {
     const current = patches[prompts.length] ?? [];
     prompts.push(req.turnContext ?? "");
-    yield { type: "text_delta", text: "“好。”" };
+    yield { type: "text_delta", text: prompts.length === 2 ? `*${handover}*“好。”` : "“好。”" };
     for (const patch of current) yield { type: "text_delta", text: `[[nd:scene]]${JSON.stringify(patch)}[[/nd:scene]]` };
     yield { type: "completed", stopReason: "stop" };
   } });
@@ -97,7 +101,7 @@ test("群聊同一棒分两段完成和新增目标，下一棒仍能读到本�
       assert.equal(response()?.status, "completed");
     }
     assert.match(prompts[1]!, /私事5（已完成）/u);
-    assert.match(prompts[2]!, /私事1（已完成：已交付）.*私事21（进行中）/u);
+    assert.match(prompts[2]!, /私事1（已完成，已做，据本人第\d+条：第一份文件已交付）.*私事2（进行中）.*私事21（进行中）/u);
     assert.doesNotMatch(prompts[2]!, /私事5（/u);
     assert.doesNotMatch(JSON.stringify(rooms.view(id)), /私事/u);
   } finally { await f.close(); }

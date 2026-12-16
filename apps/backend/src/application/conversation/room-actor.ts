@@ -29,6 +29,8 @@ import type { InlinePerformanceDirective } from "../../domain/inline-performance
 import { AppearanceStore } from "../../storage/media/appearance-store.js";
 import { actorScene, castName, namedRoomScene, updateRoomLedger, publicRoomLedger, type RoomLedger } from "./room-ledger.js";
 import { playerLineForActor } from "./room-address.js";
+import { asksAboutOutcome, startsLaterScene } from "./dialogue-continuity.js";
+import type { GoalEvidenceContext } from "../../domain/goal-evidence.js";
 
 export const ROOM_STAGE_HISTORY_LIMIT = 80;
 
@@ -235,6 +237,7 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
       history.slice().reverse().find(t => t.kind === "user" || t.speakerRoleId === roleId);
     const roomPlayerLine = exchange && exchange.kind === "user" && exchange.turnId === input.activePlayerTurnId
       ? playerLineForActor(exchange.content, exchange.before?.cast ?? [], roleId) : undefined;
+    const laterScene = !!roomPlayerLine && startsLaterScene([{ content: roomPlayerLine }]);
     // 定向接续可能隔了数棒，召回与世界书同时使用原话和近况。
     const queryTurns = history.slice(-3).filter(t => t !== target);
     if (target) queryTurns.unshift(target);
@@ -263,7 +266,7 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
         recallWarning: recall.warning, skillBriefs, warnings, tools,
         pendingMessages: [], taskBrief, continuation: input.pendingTask && taskBrief ? taskBrief : null,
         autonomy: null, segmentHalt: null, dialogueMode: "story", replyChannel: "scene", groupChat: true, recentReplies,
-        ...(roomPlayerLine ? { roomPlayerLine } : {}),
+        ...(roomPlayerLine ? { roomPlayerLine, laterScene } : {}),
         sceneLedger: { enabled: preset.hasAnySceneFeatureForGuardrails, state: namedRoomScene(scene, cast) },
         dialoguePreset: preset, activeStageId: seat.stageId ?? null, outfitBrief: ctx.prompt.buildOutfitBrief(storage, roleId, roleState),
         inlinePerformance: { sprites, voiceEmotion: true },
@@ -379,8 +382,23 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
       if (arrival) patches.push({ timeAndScene: {
         location: arrival.location, subLocation: arrival.subLocation, backgroundCategory: arrival.fallbackCategory ?? "neutral",
       } });
+      let goalEvidence: GoalEvidenceContext | undefined;
+      if (preset.guardrailsEnabled && preset.guardrailRules.antiOmniscience &&
+          preset.enabledBuiltinGroups.has("goals") && !input.pendingTask && !taskId) {
+        // 只取本席刚听到的发言。对其他席说的话、导演安排和私聊均不能代替玩家应允。
+        goalEvidence = {
+          checkProgress: laterScene || asksAboutOutcome(roomPlayerLine ?? ""),
+          lines: [
+            ...(roomPlayerLine && exchange ? [{ source: "user" as const, sequence: exchange.seq, text: roomPlayerLine }] : []),
+            ...history.slice(-12).filter(t => t.speakerRoleId && t.speakerRoleId !== roleId &&
+                t.seq > (exchange ? exchange.seq : turn.seq))
+              .map(t => ({ source: "peer" as const, sequence: t.seq, text: roomRoleText(t.content, t) })),
+            { source: "self", sequence: turn.seq, text },
+          ],
+        };
+      }
       for (const { patch, goalTurn } of prepareScenePatchesForTurn(scene, patches)) {
-        scene = updateRoomLedger(scene, patch, seat, cast, { allowedBuiltinGroups: preset.enabledBuiltinGroups, goalTurn });
+        scene = updateRoomLedger(scene, patch, seat, cast, { allowedBuiltinGroups: preset.enabledBuiltinGroups, goalTurn, ...(goalEvidence ? { goalEvidence } : {}) });
       }
     }
     if (!text.trim())

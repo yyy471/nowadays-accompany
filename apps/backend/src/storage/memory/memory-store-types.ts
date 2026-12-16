@@ -628,13 +628,21 @@ export function readEvidenceMessageContext(
   db: Database.Database,
   kind: MemorySourceKind,
   sourceId: string,
-): { sender: EvidenceSender; publishedReply?: boolean } {
+  // 仅入库校验需要原始正文。构造整理请求时不能把整条消息附到每个片段。
+  verifyForRole?: string,
+): { sender: EvidenceSender; publishedReply?: boolean; body?: string } {
   if (kind !== "message") return { sender: null };
   const row = db.prepare(
-    `SELECT m.sender, (${SPOKEN_REPLY_SQL}) AS published
-     FROM messages m JOIN windows w ON w.window_id = m.window_id WHERE m.message_id = ?`,
-  ).get(sourceId) as { sender: EvidenceSender; published: number } | undefined;
-  return row?.sender === "assistant" ? { sender: row.sender, publishedReply: Boolean(row.published) } : { sender: row?.sender ?? null };
+    `SELECT m.sender, (${SPOKEN_REPLY_SQL}) AS published,
+            CASE WHEN @roleId IS NOT NULL THEN m.content END AS body
+     FROM messages m JOIN windows w ON w.window_id = m.window_id WHERE m.message_id = @sourceId
+       AND (@roleId IS NULL OR (w.role_id = @roleId AND m.deleted_at IS NULL))`,
+  ).get({ sourceId, roleId: verifyForRole ?? null }) as { sender: EvidenceSender; published: number; body: string | null } | undefined;
+  return {
+    sender: row?.sender ?? null,
+    ...(row?.sender === "assistant" ? { publishedReply: Boolean(row.published) } : {}),
+    ...(row?.body != null ? { body: row.body } : {}),
+  };
 }
 
 export function loadEvidenceContent(

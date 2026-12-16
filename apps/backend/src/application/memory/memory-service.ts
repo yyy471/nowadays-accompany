@@ -1,6 +1,8 @@
 import { markLocalUsage } from "../../storage/core/pending-usage.js";
 import { randomUUID } from "node:crypto";
 import { localDateFromIso } from "../../storage/memory/evidence.js";
+import { readEvidenceMessageContext } from "../../storage/memory/memory-store-types.js";
+import { groundMessageClaim } from "./memory-claim-evidence.js";
 import {
   DEFAULT_MEMORY_BUDGET_CHARS,
   DEFAULT_MEMORY_RETRY_DELAYS_MS,
@@ -396,8 +398,6 @@ export class MemoryService {
             context,
           );
           this.assertRequestCapacity(modelInput);
-          const refineCandidates = modelInput.refineCandidates;
-          const summaryCandidates = modelInput.summaryCandidates;
           modelInvoked = true;
           const raw = await this.model.form(modelInput, {
             onUsage: (usage) => {
@@ -418,15 +418,7 @@ export class MemoryService {
             );
           }
           response = parsed.data;
-          this.applyResponse(
-            roleId,
-            batch,
-            next,
-            response,
-            modelInput.relatedEvents,
-            refineCandidates,
-            summaryCandidates,
-          );
+          this.applyResponse(roleId, batch, next, response, context);
         } catch (error) {
           failureCode =
             error instanceof MemoryOperationInvalidError ||
@@ -682,47 +674,53 @@ export class MemoryService {
     claims: MemoryClaim[] | undefined,
     evidenceIds: readonly string[],
     segments: NextSegment[],
-    relatedEvents: readonly RelatedEventBrief[],
+    context: BatchContext,
   ): MemoryClaimRecord[] {
-    return (claims ?? []).map(claim => {
-      if (claim.relatedEventId && !relatedEvents.some(event => event.eventId === claim.relatedEventId)) {
+    const sources = new Map<string, ReturnType<typeof readEvidenceMessageContext>>();
+    const quotes = new Set<string>();
+    const records: MemoryClaimRecord[] = [];
+    for (const claim of claims ?? []) {
+      if (claim.relatedEventId && !context.relatedEvents.some(event => event.eventId === claim.relatedEventId)) {
         throw new MemoryOperationInvalidError("关联的成长经历不在本次整理上下文", { eventId: claim.relatedEventId });
       }
-      let quoteContext: string | undefined;
-      const segment = segments.find(item => {
-        if (item.evidence.evidenceId !== claim.evidenceId) return false;
-        if (claim.kind !== "user_quote" && claim.kind !== "shared_detail") return true;
-        const message = this.store.evidenceMessageContext(item.evidence.sourceKind, item.evidence.sourceId);
-        if (claim.kind === "shared_detail" && !message.publishedReply) return false;
-        const expected = claim.kind === "user_quote" ? "user" : "assistant";
-        const visible = Array.from(item.content).slice(item.segment.fromChar, item.segment.toChar).join("");
-        const index = visible.indexOf(claim.text);
-        if (message.sender !== expected || index < 0) return false;
-        // 双方的短引文都可能把“还没”“除非”等条件截掉。只补回原消息中同一句的上下文。
-        const prefix = Array.from(item.content).slice(0, item.segment.fromChar).join("").length;
-        const from = prefix + index;
-        const end = from + claim.text.length;
-        const before = item.content.slice(Math.max(0, from - 240), from).match(/[^。！？!?\n]*$/u)?.[0] ?? "";
-        const after = /[。！？!?\n]$/u.test(claim.text) ? "" :
-          item.content.slice(end, end + 240).match(/^[^。！？!?\n]*[。！？!?]?/u)?.[0] ?? "";
-        quoteContext = before + claim.text + after;
-        return true;
-      });
-      if (!segment || !evidenceIds.includes(claim.evidenceId)) {
+      const items = segments.filter(item => item.evidence.evidenceId === claim.evidenceId);
+      const evidence = items[0]?.evidence;
+      if (!evidence || !evidenceIds.includes(claim.evidenceId) ||
+          (evidence.sourceKind !== "message" && (claim.kind === "user_quote" || claim.kind === "shared_detail"))) {
         throw new MemoryOperationInvalidError("说法必须与当前片段的来源、原话和事件证据匹配", { kind: claim.kind, evidenceId: claim.evidenceId });
       }
-      const sourceAt = segment.evidence.occurredAt;
+      let source = sources.get(evidence.evidenceId);
+      if (!source) {
+        source = readEvidenceMessageContext(this.store.getDatabase(), evidence.sourceKind, evidence.sourceId, evidence.roleId);
+        // 等待模型期间原消息可能已变更。不能用新正文的同一偏移核验旧请求。
+        const submitted = items[0]!.content;
+        if (source.body !== undefined && source.body.length && submitted !== source.body &&
+            !submitted.startsWith(source.body + "\n")) {
+          throw new MemoryOperationInvalidError("证据正文已变化", { evidenceId: evidence.evidenceId });
+        }
+        sources.set(evidence.evidenceId, source);
+      }
+      const grounded = evidence.sourceKind === "message"
+        ? groundMessageClaim(claim, source, items.map(item => item.segment), context.roleName)
+        : claim;
+      // 多条不可靠的转述可能退回同一句原话，不能靠重复增加它的分量。
+      if (grounded.kind === "user_quote" || grounded.kind === "shared_detail") {
+        const key = JSON.stringify([grounded.evidenceId, grounded.kind, grounded.text, grounded.relatedEventId]);
+        if (quotes.has(key)) continue;
+        quotes.add(key);
+      }
+      const sourceAt = evidence.occurredAt;
       // 知悉依据与后台整理各有时间；延迟运行整理不能改写角色历史。
-      return {
-        ...claim,
-        ...(quoteContext === undefined ? {} : { quoteContext }),
-        sourceKind: segment.evidence.sourceKind,
-        sourceSender: this.store.evidenceMessageContext(segment.evidence.sourceKind, segment.evidence.sourceId).sender,
+      records.push({
+        ...grounded,
+        sourceKind: evidence.sourceKind,
+        sourceSender: source.sender,
         sourceAt,
-        learnedAt: claim.kind === "unknown" ? null : sourceAt,
+        learnedAt: grounded.kind === "unknown" ? null : sourceAt,
         recordedAt: this.now().toISOString(),
-      };
-    });
+      });
+    }
+    return records;
   }
 
   private applyResponse(
@@ -730,15 +728,13 @@ export class MemoryService {
     batch: StartedBatch,
     next: NextSegment[],
     response: MemoryFormationResponse,
-    relatedEvents: readonly RelatedEventBrief[],
-    refineCandidates: readonly { eventId: string }[],
-    summaryCandidates: readonly { summaryId: string }[],
+    context: BatchContext,
   ): void {
     const allowedCandidates = new Set(
-      refineCandidates.map((candidate) => candidate.eventId),
+      context.refineCandidates.map((candidate) => candidate.eventId),
     );
     const allowedSummaries = new Set(
-      summaryCandidates.map((candidate) => candidate.summaryId),
+      context.summaryCandidates.map((candidate) => candidate.summaryId),
     );
     const allowedEvidence = new Set(
       batch.evidence.map((item) => item.evidence.evidenceId),
@@ -844,7 +840,7 @@ export class MemoryService {
         if (operation.op === "create_event") {
           this.store.createEvent({
             roleId,
-            claims: this.resolveClaims(operation.claims, operation.evidenceIds, next, relatedEvents),
+            claims: this.resolveClaims(operation.claims, operation.evidenceIds, next, context),
             title: operation.title,
             summary: operation.summary,
             subjectiveExperience: operation.subjectiveExperience ?? "",
@@ -863,7 +859,7 @@ export class MemoryService {
             roleId,
             eventId: operation.eventId,
             expectedVersion: operation.expectedVersion,
-            claims: this.resolveClaims(operation.claims, operation.addEvidenceIds ?? [], next, relatedEvents),
+            claims: this.resolveClaims(operation.claims, operation.addEvidenceIds ?? [], next, context),
             patch: operation.patch,
             addEvidenceIds: operation.addEvidenceIds ?? [],
             currentRound: this.store.getCurrentRound(roleId),

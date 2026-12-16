@@ -78,7 +78,10 @@ import {
 import { attachToolImages } from "./tool-image-projection.js";
 import { loadAgentTools, worldbookLookupTool } from "./agent-tools.js";
 import type { AgentToolCatalog } from "./tool-catalog-types.js";
-import { hasRecentBoundary, keepsReturningToTopic, lastReplyProposed, startsLaterScene, storyContextQuery } from "./dialogue-continuity.js";
+import {
+  agreementHint, asksAboutOutcome, hasRecentBoundary, keepsReturningToTopic, lastReplyProposed,
+  recentPlayerEvidence, startsLaterScene, storyContextQuery,
+} from "./dialogue-continuity.js";
 import type {
   ConversationContext,
   ExecutionRunnerPort,
@@ -447,8 +450,9 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       // 无用户消息的续写从最近已提交消息提取检索／世界书上下文，不伪造用户 ID。
       const storyQuery = storyContinue ? storyContextQuery(recent) : "";
       const completedReplies = recent.filter(message => message.sender === "assistant" && message.status === "completed");
-      const recentReplies = completedReplies.filter(message => (message.channel ?? "scene") === replyChannel)
-        .slice(-4).map(message => message.content);
+      const decisionReplies = completedReplies.filter(message => (message.channel ?? "scene") === replyChannel)
+        .slice(-10).map(message => message.content);
+      const recentReplies = decisionReplies.slice(-4);
       // 场景和短信共享经历。只在判断话题惯性时跨渠道比较，绝不把现场台词或动作抄到手机提示。
       const repeatedTopic = directDialogue && !isAdminSeat(initialRoleMeta.builtinKey) &&
         resolvedPreset?.guardrailsEnabled && resolvedPreset.guardrailRules.antiRepetition &&
@@ -584,12 +588,17 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const hasKnownWorldbook = !matchableWorldbookEntries(worldbookSnapshot).next().done;
       const dialogueRecallEnabled = directDialogue && !replyToolSource;
       const previousProposal = directDialogue && pendingMessages.length > 0 && lastReplyProposed(recent);
-      const priorExchange = dialogueRecallEnabled && !isAdminSeat(initialRoleMeta.builtinKey) &&
-        !continuationTask && pendingMessages.length && resolvedPreset?.guardrailsEnabled &&
-        resolvedPreset.guardrailRules.antiOmniscience
+      const checkFacts = dialogueRecallEnabled && !isAdminSeat(initialRoleMeta.builtinKey) && !continuationTask &&
+        resolvedPreset?.guardrailsEnabled && resolvedPreset.guardrailRules.antiOmniscience;
+      const checkProgress = laterScene || pendingMessages.some(m => asksAboutOutcome(m.content));
+      const pendingLines = pendingMessages.map(m => m.content);
+      const agreement = checkFacts && pendingLines.length ? agreementHint(recent, pendingLines) : "";
+      const priorExchange = checkFacts && !agreement && pendingMessages.length
         ? earlierExchange(storage.business.db, roleId, windowId, execution.executionId,
-            cycle.state.coveredUntilSequence, pendingMessages.map(m => m.content).join(" "))
+            cycle.state.coveredUntilSequence, pendingLines.join(" "), recent)
         : undefined;
+      const playerEvidence = checkFacts && checkProgress && !agreement && !priorExchange
+        ? recentPlayerEvidence(recent, pendingLines.join(" ")) : "";
       const worldbookLookup = dialogueRecallEnabled && hasKnownWorldbook
         ? worldbookLookupTool({ roleId, executionId: execution.executionId, revision: worldbookSnapshot.revision })
         : null;
@@ -682,8 +691,10 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           tools: toolsCatalog?.tools ?? [],
           pendingMessages,
           recentReplies,
+          decisionReplies,
           repeatedTopic: !!repeatedTopic,
           previousProposal,
+          ...((agreement || playerEvidence) ? { agreement: agreement || playerEvidence } : {}),
           ...(priorExchange && round === 0 ? { priorExchange } : {}),
           recentBoundary,
           laterScene: !!laterScene,
@@ -1146,6 +1157,15 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             sequence: replyMessage.sequence,
             replyStageId: replyStage?.stageId ?? null,
             ...(resetScene && sceneStateRecord ? { laterSceneFromVersion: sceneStateRecord.version } : {}),
+            ...(checkFacts && resolvedPreset.enabledBuiltinGroups.has("goals") ? {
+              goalEvidence: {
+                checkProgress,
+                lines: [
+                  ...pendingMessages.map(m => ({ source: "user" as const, sequence: m.sequence, text: m.content })),
+                  { source: "self" as const, sequence: replyMessage.sequence, text: content },
+                ],
+              },
+            } : {}),
             patches,
             capturedBlocks: collectedCapturedBlocks,
             allowedBuiltinGroups: resolvedPreset.enabledBuiltinGroups,

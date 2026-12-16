@@ -4,6 +4,11 @@ import { actionEndAt, ATX_HEADING, inlineLiteralEnd, quoteSpanAt, QUOTE_PAIRS } 
 type DialogueMode = "chat" | "story" | "phone";
 export type MessageSegmentKind = "speech" | "narration";
 
+/** “有人说：‘我……’”里的第一人称可能属于转述对象，不能默认归给发消息的人。 */
+export function containsReportedSpeech(text: string): boolean {
+  return /(?:说|问|写|道|转述|回复|转发|引用|原话)(?:过|了)?[：:]?\s*[“「『"'‘]/u.test(text);
+}
+
 export interface MessageSegmentDraft {
   ordinal: number;
   kind: MessageSegmentKind;

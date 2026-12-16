@@ -9,6 +9,7 @@
 
 import { z } from "zod";
 import { sceneBackgroundCategorySchema } from "./scene-background.js";
+import { describeGoalStep, goalEvidenceSchema, goalStepSchema, groundedGoal, type GoalEvidenceContext } from "./goal-evidence.js";
 import {
   BUILTIN_SCENE_GROUP_KEYS,
   type BuiltinSceneGroupKey,
@@ -108,6 +109,7 @@ const goalSchema = z.object({
   title: text(TEXT_LIMITS.goalTitle).min(1),
   progress: textField(TEXT_LIMITS.goalProgress),
   status: goalStatusSchema.default("active"),
+  lastStep: goalEvidenceSchema.optional(),
 });
 
 const relationshipAndToneSchema = z.object({
@@ -264,6 +266,9 @@ const goalPatchSchema = z.object({
   title: text(TEXT_LIMITS.goalTitle).min(1),
   progress: text(TEXT_LIMITS.goalProgress).optional(),
   status: goalStatusSchema.optional(),
+  // 仅识别模型提供的变化和短引。归属与序号由服务端核对，不接受模型自填 lastStep。
+  step: goalStepSchema.optional().catch(undefined),
+  basis: text(96).optional().catch(undefined),
 });
 
 const relationshipAndTonePatchSchema = z.object({
@@ -595,6 +600,7 @@ export interface ScenePatchMergeOptions {
   allowedCustomSchemas?: ReadonlyMap<string, CustomSceneFieldSchema>;
   /** 同轮分段共用回合开始时的完成集合，仅最后一段裁剪。单独调用时视为完整一轮。 */
   goalTurn?: { completedAtStart: ReadonlySet<string>; finalPatch: boolean };
+  goalEvidence?: GoalEvidenceContext;
 }
 
 type RawCustomPatchValue = NonNullable<SceneLedgerPatch["custom"]>[string];
@@ -928,28 +934,24 @@ export function mergeSceneLedgerPatch(
   }
 
   if (allowGroup("goals")) {
+    const previousByTitle = new Map(next.goals.map(goal => [goal.title, goal]));
     if (patch.goals !== undefined) {
-      next.goals = dedupeGoals(
-        patch.goals.map((goal) => ({
-          title: goal.title,
-          progress: goal.progress ?? "",
-          status: goal.status ?? "active",
-        })),
-      );
+      let rejected = false;
+      const accepted = patch.goals.flatMap(goal => {
+        const before = previousByTitle.get(goal.title);
+        const checked = groundedGoal(before, goal, options.goalEvidence, true);
+        if (!checked || (checked === before && (checked.progress !== (goal.progress ?? "") ||
+            checked.status !== (goal.status ?? "active")))) rejected = true;
+        return checked ? [checked] : [];
+      });
+      // 整组包含无依据的替换时，只增量合入可靠项，不因改名或漏列清空其他悬而未决的事。
+      next.goals = dedupeGoals(rejected ? [...next.goals, ...accepted] : accepted);
     }
     if (patch.upsertGoals !== undefined && patch.upsertGoals.length > 0) {
       const byTitle = new Map(next.goals.map((goal) => [goal.title, goal]));
       for (const entry of patch.upsertGoals) {
-        const existing = byTitle.get(entry.title);
-        if (existing === undefined) {
-          byTitle.set(entry.title, {
-            title: entry.title,
-            progress: entry.progress ?? "",
-            status: entry.status ?? "active",
-          });
-        } else {
-          mergeDefined(existing, entry);
-        }
+        const checked = groundedGoal(byTitle.get(entry.title), entry, options.goalEvidence);
+        if (checked) byTitle.set(entry.title, checked);
       }
       next.goals = [...byTitle.values()];
     }
@@ -1253,7 +1255,8 @@ function formatProfile(profile: WindowSceneState["characterProfiles"][number]): 
 
 function formatGoal(goal: WindowSceneState["goals"][number]): string {
   const status = goal.status === "completed" ? "已完成" : "进行中";
-  return `${goal.title}（${status}${goal.progress.length > 0 ? `：${goal.progress}` : ""}）`;
+  const step = goal.lastStep ? "，" + describeGoalStep(goal.lastStep) : "";
+  return `${goal.title}（${status}${step}${goal.progress.length > 0 ? `：${goal.progress}` : ""}）`;
 }
 
 function formatCustomValue(value: CustomSceneValue): string {

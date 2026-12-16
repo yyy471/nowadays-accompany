@@ -29,6 +29,7 @@ const { parseBackendConfig } = await load("bootstrap/config.ts");
 const { parseRoleCardFiles } = await load("application/role/role-card-importer.ts");
 const { HttpModelAdapter } = await load("model/protocols.ts");
 const { HttpMemoryModel } = await load("application/memory/memory-runtime.ts");
+const { parseInlineSceneTags } = await load("domain/inline-scene-tags.ts");
 const config = { protocol:"google-gemini", baseUrl:"https://aiplatform.googleapis.com/v1/publishers/google" };
 const modelName = "gemini-3.8-flash";
 // 可单独延长手工联调的传输等待时间。业务侧中断和复核器超时仍优先。
@@ -54,7 +55,7 @@ async function cardOf(index) {
 }
 
 async function play(id) {
-  const { roles, turns, group, windowCycle, experience, roomName = "旧书店的邻桌", startHour = 8 } = scenarios[id];
+  const { roles, turns, group, windowCycle, experience, goals, roomName = "旧书店的邻桌", startHour = 8 } = scenarios[id];
   const root = fs.mkdtempSync(path.join(os.tmpdir(),"nowadays-rp-"));
   const file = path.join(report,id+".json");
   let now = Date.parse("2026-12-14T00:00:00+08:00") + startHour * 3600000;
@@ -80,6 +81,11 @@ async function play(id) {
           kind:req.system?.startsWith("你是记忆整理器")?"memory":req.system?.includes("滚动摘要")&&req.system.length<100?"compaction":req.system?.includes("Verifier")?"verifier":req.system?.includes("群聊导演")?"director":
             req.system?.includes("nd:scene")?"scene":req.system?.includes("<role_card")||run.turns.at(-1)?.channel==="phone"?"phone":"other" };
         run.calls.push(call);
+        const context=(req.turnContext??"")+"\n"+(req.system??"");
+        if(context.includes("【约定核对】"))call.agreement=true;
+        if(context.includes("【核对对方的行动】"))call.playerEvidence=true;
+        if(context.includes("【此刻的取舍】"))call.choice=true;
+        if(context.includes("【此刻的事实边界】"))call.checkProgress=true;
         if(windowCycle && !["compaction","memory"].includes(call.kind)){
           call.hasExchange=!!(req.system?.includes("本窗较早的原话节选")||req.turnContext?.includes("本窗较早的原话节选"));
         }
@@ -93,15 +99,27 @@ async function play(id) {
         }
         save();
         const t = Date.now();
+        let draft="";
         try {
           for await (const event of port.stream(req)) {
+            if((goals||experience)&&call.kind==="scene"&&event.type==="text_delta")draft+=event.text;
             if(event.type==="usage")Object.assign(call,{input:event.inputTokens,output:event.outputTokens});
             if(event.type==="completed")call.stop=event.stopReason;
             if(event.type==="tool_call")(call.used??=[]).push(event.name??event.call?.name);
             yield event;
           }
         } catch(e) { call.error=e.code??e.name;call.reason=e.details?.reason;throw e; }
-        finally {call.ms=Date.now()-t;save();}
+        finally {
+          call.ms=Date.now()-t;
+          if(draft){
+            const {patches}=parseInlineSceneTags(draft);
+            const changes=patches.flatMap(p=>[...(p.goals??[]),...(p.upsertGoals??[])]);
+            if(changes.length)call.proposedGoals=changes;
+            const removed=patches.flatMap(p=>p.removeGoalTitles??[]);
+            if(removed.length)call.removedGoals=removed;
+          }
+          save();
+        }
       }};
     const open=()=>createBackendApp(parseBackendConfig(["--app-root", root,"--port","0"]),{
       now:()=>new Date(now),timeZone:"Asia/Shanghai",disableMemoryRuntime:!experience,disablePresetAssistant:true,windowCycle,
@@ -119,6 +137,10 @@ async function play(id) {
       const {roleId,defaultWindowId:w}=registry.createRole({displayName:names[index],
         definition:{text:parsed.summaryText,...(parsed.stageCardSet?{payload:{stageCardSet:parsed.stageCardSet}}:{})}});
       if(index<plainStart)registry.putWorldbooks(roleId,registry.getWorldbooks(roleId).revision,world);
+      if(goals){
+        const {builtinGroups}=registry.getRoleDialoguePreset(roleId);
+        registry.saveRoleDialoguePreset(roleId,{builtinGroups:{...builtinGroups,goals:{...builtinGroups.goals,enabled:true}}});
+      }
       if(run.sampling)registry.saveRoleDialoguePreset(roleId,{sampling:run.sampling});
       resources.replaceBindings(roleId,[{capability:"chat_model",enabled:true,resourceId,modelName}]);
       activity.resume(roleId);
@@ -145,8 +167,8 @@ async function play(id) {
         const s=state();
         step.after=s.progression?.currentStageId;
         step.relation=s.relationshipAndTone;
+        if(experience||goals)step.goals=s.goals;
         if(experience){
-          step.goals=s.goals;
           step.delivered=app.roleAccess.withStore(roleId,({business:{db}})=>db.prepare(
             "SELECT rr.record_id AS id,rr.delivered FROM retrieval_results rr JOIN retrieval_queries rq USING(retrieval_id) JOIN executions ex ON ex.execution_id=rq.execution_id WHERE ex.trigger_message_id=? AND rq.mode='auto'"
           ).all(sent.message.messageId));
@@ -158,6 +180,18 @@ async function play(id) {
           // 末轮按正式规则暂缓整理。只从已落库的老事件验证是否有可投递的经历。
           await c.runMemoryPending(roleId);
           const inspect=()=>app.services.memory.search(roleId,{query:experience.topic,types:["event"]}).items;
+          // 在剧本的跳时间隔内，允许失败批次按业务重试时间再整理一次。保留两次完整状态。
+          if(!inspect().length){
+            const retryAt=app.roleAccess.withStore(roleId,({business:{db}})=>db.prepare(
+              "SELECT MIN(next_retry_at) AS at FROM evidence_processing WHERE status='failed'"
+            ).get().at);
+            const nextHour=turns[run.turns.length]?.[0];
+            if(retryAt&&Date.parse(retryAt)>now&&Date.parse(retryAt)<origin+nextHour*3600000){
+              now=Date.parse(retryAt);
+              run.memoryRetryAt=retryAt;
+              await c.runMemoryPending(roleId);
+            }
+          }
           const events=inspect().map(({id,title,snippet})=>({id,title,snippet}));
           const batches=app.services.memory.listBatches(roleId,10).map(({status,lastErrorCode,attemptCount})=>({status,lastErrorCode,attemptCount}));
           run.memory={events,batches,after:run.turns.length,freshWindow:!!experience.freshWindow};

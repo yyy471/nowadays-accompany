@@ -1368,6 +1368,94 @@ test("old growth episodes return by topic and later evidence revises a scoped pr
   }
 });
 
+test("引用角色的旧承诺不属于用户本次原话，同一消息中的真实答复仍可验证", async () => {
+  for (const quoted of [true, false]) {
+    const fixture = createRole();
+    try {
+      const at = "2026-11-03T08:00:00.000Z";
+      const text = "我答应帮忙搬家。";
+      const old = addMessage(fixture, text, at);
+      fixture.store.db.prepare("UPDATE messages SET sender='assistant',status='completed' WHERE message_id=?").run(old);
+      const reply = "🕰️我只答应去借车。";
+      const { message } = fixture.store.submitMessage(fixture.roleId, fixture.windowId, {
+        content: reply, submissionId: randomUUID(), sourcePlatform: "nowadays",
+        references: [{ targetKind: "message", messageId: old, excerpt: text }],
+      });
+      registerMessages(fixture, [message.messageId]);
+      const { service, memory, model } = createService(fixture, [(input: MemoryFormationInput) => {
+        const evidenceId = input.evidence[0]!.evidenceId;
+        return { operations: [{
+          op: "create_event", localKey: "move", title: "分工", summary: "讨论搬家",
+          occurredAtStart: at, experienceDate: "2026-11-03", evidenceIds: [evidenceId],
+          claims: [{ kind: "user_quote", text: quoted ? text : "答应去借车", evidenceId }],
+        }] };
+      }]);
+      const result = await service.runBatch(fixture.roleId);
+      assert.ok(model.requests[0]!.evidence[0]!.content.includes(text));
+      assert.equal(result.status, quoted ? "failed" : "completed");
+      const events = memory.listEvents(fixture.roleId);
+      if (quoted) {
+        assert.equal(result.errorCode, "MEMORY_OPERATION_INVALID");
+        assert.equal(events.length, 0);
+      } else {
+        assert.equal(memory.listEventClaims(fixture.roleId, events[0]!.eventId)[0]?.quoteContext, reply);
+      }
+    } finally {
+      fixture.store.close();
+      fs.rmSync(fixture.root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("整理和增补均按证据归属区别角色承诺、本人请求与用户的有条件答复", async () => {
+  const fixture = createRole();
+  try {
+    const at = "2026-11-03T08:00:00.000Z";
+    const roleText = "如果雨停了，我答应去取车。你明天能帮我搬行李吗？";
+    const sent = addMessage(fixture, roleText, at);
+    fixture.store.db.prepare("UPDATE messages SET sender='assistant',status='completed' WHERE message_id=?").run(sent);
+    registerMessages(fixture, [sent]);
+    const memory = new MemoryStore(fixture.store.db);
+    const evidenceId = memory.listEvidence(fixture.roleId)[0]!.evidenceId;
+    const first = createService(fixture, [{ operations: [{
+      op: "create_event", localKey: "trip", title: "出行", summary: "讨论出门的安排",
+      occurredAtStart: at, experienceDate: "2026-11-03", evidenceIds: [evidenceId],
+      claims: [
+        { kind: "commitment", text: "我答应去取车", evidenceId },
+        { kind: "observation", text: "用户已搬好行李", evidenceId },
+        { kind: "commitment", text: "用户已同意搬行李", evidenceId },
+      ],
+    }] }]);
+    assert.equal((await first.service.runBatch(fixture.roleId)).status, "completed");
+    const event = memory.listEvents(fixture.roleId)[0]!;
+    const claims = memory.listEventClaims(fixture.roleId, event.eventId);
+    assert.deepEqual(claims.filter(c => c.kind === "commitment").map(c => c.quoteContext), ["如果雨停了，我答应去取车。"]);
+    assert.equal(claims.some(c => c.kind === "observation"), false);
+    const doc = memory.getSearchDocument(fixture.roleId, "event", event.eventId)!;
+    assert.match(doc.body, /角色承诺.*如果雨停了，我答应去取车。/u);
+    assert.doesNotMatch(doc.body, /用户已同意|用户已搬好/u);
+
+    const answer = "时间能错开的话，我答应帮你搬行李，其他的暂时不行。";
+    const reply = addMessage(fixture, answer, at);
+    registerMessages(fixture, [reply]);
+    const nextId = memory.listEvidence(fixture.roleId).find(item => item.sourceId === reply)!.evidenceId;
+    const second = createService(fixture, [{ operations: [{
+      op: "update_event", eventId: event.eventId, expectedVersion: 1, patch: {}, addEvidenceIds: [nextId],
+      claims: [{ kind: "commitment", text: "答应帮你搬行李", evidenceId: nextId }],
+    }] }]);
+    assert.equal((await second.service.runBatch(fixture.roleId)).status, "completed");
+    const userClaim = memory.listEventClaims(fixture.roleId, event.eventId).find(c => c.evidenceId === nextId)!;
+    assert.equal(userClaim.kind, "user_quote");
+    assert.equal(userClaim.quoteContext, answer);
+    const refreshed = memory.getSearchDocument(fixture.roleId, "event", event.eventId)!;
+    assert.match(refreshed.body, /用户原话.*时间能错开的话，我答应帮你搬行李，其他的暂时不行。/u);
+    assert.doesNotMatch(refreshed.body, /角色承诺.*搬行李/u);
+  } finally {
+    fixture.store.close();
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
 test("角色已讲原话的短引保留否定和先决条件，不能把有条件的打算检索成承诺", async () => {
   const fixture = createRole();
   try {

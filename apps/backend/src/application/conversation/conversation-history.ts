@@ -1,6 +1,6 @@
 import type Database from "better-sqlite3";
 import { z } from "zod";
-import type { ConversationTool } from "../../domain/conversation.js";
+import type { ConversationMessageView, ConversationTool } from "../../domain/conversation.js";
 import type { MemoryDelivery, ModelMessage } from "../../domain/model.js";
 import { formatMessageWithAttachments } from "../../domain/message-attachment.js";
 import { memoryQueryTokens } from "../../domain/memory-query-tokens.js";
@@ -8,7 +8,7 @@ import { MessageAttachmentStore } from "../../storage/conversation/message-attac
 import { MessageReferenceStore } from "../../storage/conversation/message-references.js";
 import { SPOKEN_REPLY_SQL, VISIBLE_HISTORY_MESSAGE_SQL } from "../../storage/memory/evidence.js";
 import { contextTerms } from "./context-terms.js";
-import { possibleRevision } from "./dialogue-continuity.js";
+import { agreementHint, mentionsAgreement, possibleRevision } from "./dialogue-continuity.js";
 import { readsInExcerpt, savedMemoryReads } from "../memory/memory-read-projection.js";
 import type { RoleAccess } from "../role/role-access.js";
 import { correctionSignal, rankRecallHistory, type RecallHistoryInput, type RecallHistoryResult, type RecallHistoryRow } from "./recall-history-retrieval.js";
@@ -146,14 +146,28 @@ const HISTORY_CONTEXT_CHARS = 500;
  */
 export function earlierExchange(
   db: Database.Database, roleId: string, windowId: string, executionId: string, through: number, query: string,
+  recent: readonly ConversationMessageView[],
 ): string | undefined {
   if (through <= 0) return;
   const terms = memoryQueryTokens(query.slice(-500), "auto")
     .filter(t => t.length >= 2 && t.length <= 16 && !/^(?:能不能|一下子|我们|你说|你们|你想|到底|还是|刚才|现在|自己|要不要|可以|这个|那个|东西|愿意|一起|是不是|今天|晚上|上午|下午|然后|时候|怎么|事情)$/u.test(t));
-  if (terms.length < 2 || !canReadUserQuotes(db, roleId, windowId, executionId)) return;
+  // 追问“我到底答应了什么”往往没有两个实词。允许用连续老消息找一处可消歧的提议及回应。
+  const checkAgreement = mentionsAgreement(query) || /提议|陪我|你来|要不要/u.test(query);
+  if ((terms.length < 2 && !checkAgreement) || !canReadUserQuotes(db, roleId, windowId, executionId)) return;
   // 只查当前窗口较近的已压缩区间。沿用历史工具的可见性、来源限制，每次读取当前仍有效的正文。
   const rows = db.prepare(directHistorySql + " AND m.window_id=@windowId AND m.sequence BETWEEN @start AND @through ORDER BY m.sequence")
     .all({ roleId, windowId, start: Math.max(1, through - 63), through }) as DirectHistoryMessage[];
+  if (checkAgreement && rows.at(-1)?.sequence === through &&
+      (!recent.length || recent[0]?.sequence === through + 1) &&
+      !db.prepare("SELECT 1 FROM message_references WHERE role_id=? AND source_message_id IN (SELECT value FROM json_each(?)) LIMIT 1")
+        .get(roleId, JSON.stringify(rows.map(m => m.id)))) {
+    const covered = rows.map(m => ({ ...m, messageId: m.id, createdAt: m.occurredAt }));
+    const cue = agreementHint([...covered, ...recent], [query]);
+    if (cue) return cue;
+  }
+  // 明确问约定时，找不到一组可核实的连续问答就不退回孤立摘录。最近一次改口可能在压缩线另一侧。
+  if (mentionsAgreement(query) || recent.some(m =>
+    correctionSignal(m.content) || possibleRevision(m.content) || m.references?.length)) return;
   for (let index = rows.length - 1; index >= 0; index--) {
     const row = rows[index]!;
     const line = row.content.toLowerCase();

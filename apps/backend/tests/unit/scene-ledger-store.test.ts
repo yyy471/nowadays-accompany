@@ -67,6 +67,31 @@ function insertMessage(
   return messageId;
 }
 
+test("目标出处随窗口和消息快照恢复，普通编辑保留出处，手改进度不沿用或伪造出处", t => {
+  const { db, windowId, roleId } = tempDatabase(t);
+  const messageId = insertMessage(db, windowId, 1);
+  const entry = { title: "问主办方", status: "active" as const, progress: "打算问问" };
+  const basis = "我想再问问。";
+  new SceneLedgerStore(db, roleId).commitTurnSceneState({
+    windowId, dialogueMode: "story", messageId, sequence: 1, now: NOW,
+    patches: [sceneLedgerPatchSchema.parse({ upsertGoals: [{ ...entry, step: "intent", basis }] })],
+    capturedBlocks: [], enabledSectionKeys: new Set(["builtin:goals"]), invalidScenePatch: false,
+    goalEvidence: { lines: [{ source: "self", sequence: 1, text: basis }], checkProgress: false },
+  });
+  const store = new SceneLedgerStore(db, roleId);
+  const loaded = store.getWindowState(windowId, "story").state;
+  const stamped = { ...entry, lastStep: { step: "intent", source: "self", sequence: 1 } };
+  assert.deepEqual(loaded.goals, [stamped]);
+  assert.deepEqual(store.getMessageSnapshot(messageId)?.snapshot.goals, [stamped]);
+  const manual = (goals: WindowSceneState["goals"]) =>
+    store.saveWindowState({ windowId, state: { ...loaded, goals }, now: NOW }).state.goals;
+  assert.deepEqual(manual([entry]), [stamped]);
+  const forged = { step: "confirmed", source: "user", sequence: 88 } as const;
+  assert.deepEqual(manual([{ ...entry, lastStep: forged }]), [stamped]);
+  assert.deepEqual(manual([{ ...entry, progress: "已询问", lastStep: forged }]), [{ ...entry, progress: "已询问" }]);
+  assert.deepEqual(store.getMessageSnapshot(messageId)?.snapshot.goals, [stamped]);
+});
+
 function stateAt(location: string): WindowSceneState {
   const state = createEmptyWindowSceneState("story");
   state.timeAndScene.location = location;
