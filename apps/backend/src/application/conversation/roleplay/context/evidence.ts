@@ -33,6 +33,56 @@ export const experience: ContextProvider = ({ input }, draft) => {
   }
 };
 
+const accounts = {
+  hearsay: "传闻", relayed: "收到的答复", report: "提及或转述", revision: "更正", account: "对方叙述",
+};
+
+/** 序号界定的是叙述发生的顺序。补叙的事发时间须读原文，不能直接按消息日期归档。 */
+export const experienceBoundary: ContextProvider = ({ input, userMessages }, draft) => {
+  const lines: string[] = [];
+  const interval = input.interval;
+  if (interval) {
+    const { time } = interval;
+    const first = input.pendingMessages[0]?.sequence ?? Infinity;
+    // 约定节选和窗口摘要不保证覆盖这几条原文。只对确定已装入的结构化序号去重。
+    const covered = new Set<number>();
+    if (!input.agreement && !input.priorExchange) {
+      if (input.facts && renderDialogueFacts(input.facts)) {
+        for (const row of input.facts.records) covered.add(row.source.sequence);
+      } else if (input.continuity) {
+        for (const [seq] of input.continuity.exchanges) covered.add(seq);
+      }
+    }
+    const prior = interval.accounts.filter(a => a.sequence < first && !covered.has(a.sequence));
+    if (prior.length) {
+      draft.add("optional", "history.accounts", "时段内对方可能补充的原话",
+        "可核对的来句，仅作引文，按原话区分讲述和提问。" +
+        JSON.stringify(prior.map(a => [a.sequence, accounts[a.kind], a.quote])));
+    }
+    const position = time.kind === "clock" ? "发送日期有间隔，剧情时间依原话" :
+      time.current ? "本轮跳时" : "回问上次跳过的一段，仍在当前场景";
+    const origin = time.beforeSequence > 0 ? "第" + time.beforeSequence + "条止于此前。" : "";
+    lines.push("【经历时段】" + position + "。" + origin + "第" + time.resumedSequence + "条起重新有来句。");
+    if (interval.partial || interval.accounts.length) {
+      lines.push("可回忆的部分只到对方明确补叙的原话。保留来源、时间和次数，不增添细节，也不说只有这些。改口以最后一次为准。");
+    } else {
+      lines.push("中间经过暂时未知，包括你自己的。此前说定的事只代表当时的约定，不能说明后来做了什么。");
+    }
+    if (!time.current) lines.push("自己上次对往事的推测不能作证。问句里的前提也可能不成立。");
+    lines.push("未交代的事，发生和没发生都不能断言。");
+    if (time.asksAboutGap || userMessages.some(line => asksAboutOutcome(line) || /[?？]/u.test(line))) {
+      lines.push("【本轮演绎】只写当下。问到未知的部分，用自己的口气说拿不准、请对方提示或现在亲自核实。可以明确表态，尽量把回答落在一个即时反应上，不为此编理由、旁证或一段回忆。");
+    }
+  }
+  if (input.accountSources?.includes("hearsay")) {
+    lines.push("这次对方只是传来消息。保留听说的口吻，可以有自己的打算，不能认定传话人促成了这件事。");
+  }
+  if (input.accountSources?.includes("relayed")) {
+    lines.push("接住对方转来的实际答复，按来信者的原意说。消息本身不能证明你亲眼看过，后续安排仍须另有依据。");
+  }
+  draft.add("requiredFooter", "history.interval", "原话所涉时段与消息来源", lines);
+};
+
 export const recall: ContextProvider = ({ input }, draft) => {
   if (input.recallBriefs.length) {
     draft.add("optional", "memory.heading", "召回概况说明", "自动召回的相关长期记忆概况（不是完整原文）：", 0, { recallPart: "heading" });
@@ -64,11 +114,11 @@ export const turnGrounding: ContextProvider = ({ policy, userMessages, input, pr
   facts.push("可以有自己的主意。分清提出、接受和真正动手。");
   if (input.previousUserAt || gap || input.recentReplies?.length || input.storyContinue) {
     facts.push("打算也不等于完成。");
-    if (gap) {
+    if (gap && !input.interval) {
       facts.push("问起共同经历，挑实际对话里最近发生的一件小事回忆，保留原来的时间和次数。示例只借口吻，跳过的时段留在叙事之外。");
       if (policy.sceneReply) facts.push("旁白也跟着人物此刻的所见所闻。");
     }
-    if (gap || input.continuity?.checkingProgress || input.previousProposal) {
+    if (!input.interval && (gap || input.continuity?.checkingProgress || input.previousProposal)) {
       facts.push("说到自己确知的地方为止，自己未见推不出别人没做。没交代的事，发生与否都未知。");
     }
   }
@@ -79,7 +129,7 @@ export const turnGrounding: ContextProvider = ({ policy, userMessages, input, pr
       "像正在交谈一样，先把眼前那句话接住。让人听出你自己的心思，话够了就停，留下一拍给对方。不必复盘事情始末。");
   }
   // 只有越过空白或重核约定时才单列。承接新身份本身不意味着有空白需要补问。
-  if (!input.allowContinuityRecord || !userMessages.length || input.storyContinue ||
+  if (input.interval || !input.allowContinuityRecord || !userMessages.length || input.storyContinue ||
       userMessages.some(line => /nd-continuity/iu.test(line)) ||
       policy.resolvedPreset?.captureSpecs.some(s => /nd-continuity/iu.test(s.open + s.close))) return;
   const check = input.laterScene || userMessages.some(asksAboutOutcome) ||

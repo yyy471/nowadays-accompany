@@ -6,7 +6,7 @@ import {
 } from "./session.js";
 import { attire, continuity, currentInput, rollingSummary, sceneState, stagePerformance, stageReference, stateAndClock } from "./turn.js";
 import { autonomy, closing, task } from "./activity.js";
-import { experience, recall, turnGrounding } from "./evidence.js";
+import { experience, experienceBoundary, recall, turnGrounding } from "./evidence.js";
 import { reminders } from "./reminders.js";
 
 /** 只由能力、渠道和预设决定启用项，不按角色名或卡片文案注册分支。 */
@@ -39,8 +39,10 @@ export class ContextProviderFactory {
     providers.push(recall, closing);
     if (!input.autonomy && !input.segmentHalt) {
       providers.push(reminders);
-      if (policy.roleplay && policy.directCharacterReply && policy.antiOmniscience) providers.push(turnGrounding);
+      const grounded = policy.roleplay && policy.directCharacterReply && policy.antiOmniscience;
+      if (grounded) providers.push(turnGrounding);
       if (policy.roleplay && stage) providers.push(stagePerformance);
+      if (grounded && (input.interval || input.accountSources?.length)) providers.push(experienceBoundary);
     }
     if (policy.directCharacterReply && policy.roleplay && card.supplement) providers.push(cardSupplement);
     return providers;

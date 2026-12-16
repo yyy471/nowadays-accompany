@@ -6,8 +6,8 @@ import type { getTaskPlan } from "../../../storage/conversation/task-plans.js";
 import type { materialTaskDraft } from "../../../skills/material-store.js";
 import type { WindowContextStateRecord } from "../window-context-cycle.js";
 import type { CardRuntime } from "./card-runtime.js";
-import type { DialogueContinuity, StageHandoff } from "./continuity.js";
-import type { DialogueFactState } from "../../../domain/dialogue-facts.js";
+import type { StageHandoff } from "./continuity.js";
+import type { ExperienceContext } from "./experience.js";
 
 export interface TaskPromptBrief {
   taskId: string;
@@ -38,17 +38,13 @@ export interface OutfitBrief {
 
 export type { RoleContext } from "./runtime-types.js";
 
-export interface RoleplayPromptInput {
+export interface RoleplayPromptInput extends ExperienceContext {
   roleContext: RoleContext;
   /** 执行器在首轮冻结卡片和阶段。独立预览、群聊等调用方可以按本次输入构造。 */
   cardRuntime?: CardRuntime;
   /** 当前渠道尚未用本次生效的设定正式作答。与经过几轮、是否发生跳时无关。 */
   stageJustChanged?: boolean;
   stageHandoff?: StageHandoff;
-  continuity?: DialogueContinuity;
-  facts?: DialogueFactState;
-  /** 只为连续往来、可核对归属的直聊开放临时事实区。额度由实际请求裁决。 */
-  allowContinuityRecord?: boolean;
   exchangeSpoken?: readonly { at: string; excerpt: string }[];
   recallBriefs: readonly RecallBrief[];
   recallWarning: string | null;
@@ -78,8 +74,6 @@ export interface RoleplayPromptInput {
   /** 只含同渠道、同一角色已经公开的正文，供取舍时回看自己说过的话。 */
   decisionReplies?: readonly string[];
   repeatedTopic?: boolean;
-  previousProposal?: boolean;
-  agreement?: string;
   priorExchange?: string;
   /** 近期用户明确更改过安排或提出过限制，避免把指代含混的追问当作撤销。 */
   recentBoundary?: boolean;

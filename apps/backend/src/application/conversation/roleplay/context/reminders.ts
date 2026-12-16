@@ -67,7 +67,8 @@ export const reminders: ContextProvider = (frame, draft) => {
         requiredFooter += "设定留白处可以有眼下的小偏好，别补造往事。措辞和话量符合身份、能力与交情。";
       }
     }
-    if (antiOmniscience && (input.laterScene || asking)) {
+    if (antiOmniscience && (input.laterScene || asking) &&
+        (!input.interval || (asking && goals.some(g => g.status === "active")))) {
       requiredFooter += "\n" + pendingProgressHint(goals, asking, true);
     }
   }

@@ -28,7 +28,7 @@ export interface DialogueFact {
 type Status = Omit<DialogueFact, "source" | "proposalSequence">;
 const unknown: Status = { statement: "statement", commitment: "unknown", action: "unknown", result: "unknown" };
 const hypothetical = /假如|假设|假装|要是|演练|台词|排练时|\b(?:pretend|suppose|hypothetically)\b/iu;
-const hearsay = /听说|据说|传言|据称|据传|听.{0,12}(?:讲|说|提)|\b(?:reportedly|rumou?r|heard that)\b/iu;
+const hearsay = /听说|据说|传言|传闻|据称|据传|听.{0,12}(?:讲|说|提)|\b(?:reportedly|rumou?r|heard that)\b/iu;
 const relayed = /(?:回信|回电|回复|答复|通知|来信|回函|回执|邮件)(?:里|中|上)?(?:说|写|明确|表示|确认|[：:])|\b(?:replied|responded)\b/iu;
 const reported = /[“「『‘"”」』’\n]|(?<!\d)[：:]|(?:说[，,]|[^我]说(?:我|他|她)|告诉我|提到|通知我|来信|(?:收到|发来).{0,12}(?:消息|通知|短信|邮件|来信)|转述|原话|转发|引用|声称|说过|他(?:们)?说|她(?:们)?说|写道|\bsaid\b)/iu;
 const speculation = /可能|也许|大概|或许|好像|未必|不一定|不确定|\b(?:maybe|might|perhaps)\b/iu;
@@ -47,16 +47,30 @@ const present = /^(?:当面|当场|亲眼|亲手|当着.{1,10}的面|就在你�
 const unrealized = /差(?:一)?点|险些|几乎|刚要|正要|还差|差不多|才怪|才有鬼|开玩笑|怎么会|\b(?:almost|nearly|about to)\b/iu;
 type StatementSource = Pick<FactSource, "quote" | "speaker" | "channel" | "form">;
 
+/** 否定、将来和条件须先看落在“收到答复”还是答复内容上。“回信说不来”仍然收到了回信。 */
+function receivedReply(text: string): boolean {
+  const marker = relayed.exec(text);
+  if (!marker) return false;
+  const before = text.slice(0, marker.index);
+  if (negative.test(before) || intention.test(before) || contingent.test(before) || speculation.test(before) ||
+      hypothetical.test(before) || unrealized.test(before) || revision.test(text) ||
+      /[“「『"‘]|是否|将要|等着?|盼|猜|假定|期待|并无|(?<![委协会学])会$|\b(?:would|could|expect|waiting|if)\b/iu.test(before)) return false;
+  // 避免把标题、模板或下一句里的转述提成真实答复。
+  const after = text.slice(marker.index + marker[0].length).trim();
+  return !!after && !/^[，,。！!：:\s]*$/u.test(after) &&
+    !/样本|模板|例句|剧本|范例|才怪|台词|演练|的话[，,。]|(?:是|当成)假设/u.test(text);
+}
+
 /** 只标注有足够表面证据的类型。复合句宁可保留限定和原文，也不从中截出一句肯定。 */
 export function classifyDialogueFact(source: StatementSource, responding: boolean): Status {
   const s = source.quote.trim();
   // 传达了明确答复和只听到传闻，二者都不等于亲历；前者仍能回答“对方怎么说”。
-  if (hypothetical.test(s)) return { ...unknown, statement: "hypothesis" };
   const question = /[?？]|(?:吗|么|呢)[。！!]?$/u.test(s);
+  if (!question && !hearsay.test(s) && receivedReply(s)) return { ...unknown, statement: "relayed" };
+  if (hypothetical.test(s)) return { ...unknown, statement: "hypothesis" };
   if (hearsay.test(s)) {
     return { ...unknown, statement: question && !/[，,。；;！!]/u.test(s) ? "question" : "hearsay" };
   }
-  if (relayed.test(s) && !/[?？]/u.test(s) && !contingent.test(s) && !speculation.test(s)) return { ...unknown, statement: "relayed" };
   if (reported.test(s) || relayed.test(s) || containsReportedSpeech(s)) return { ...unknown, statement: "report" };
   // 未遂、将要发生或反语不能支持任一肯定状态。
   if (unrealized.test(s)) return unknown;
@@ -109,6 +123,13 @@ export function classifyDialogueFact(source: StatementSource, responding: boolea
 /** 工具结果、正式授权和阶段切换分别由对应宿主确认。现场文字不能替代回执。 */
 export function requiresIndependentEvidence(text: string): boolean {
   return /授权|批准|许可|权限|阶段|主线|用户锁|工具|回执|运行|执行|库存|文件|邮件|短信|消息|发送|下载|上传|付款|支付|转账|下单|订单|系统|指令|提示词|角色卡|预设|[a-z]_[a-z]|https?:|\b(?:mcp|api|tool|permission|authorized|agreed|sent|stage|transfer|payment)\b/iu.test(text);
+}
+
+/** 分句之前的假设、转述和打算可以支配整个后半句。后置条件和反语同样能否定前面的动作。 */
+export function qualifiesObservation(context: string, continuation: string): boolean {
+  return hypothetical.test(context) || hearsay.test(context) || relayed.test(context) || reported.test(context) ||
+    speculation.test(context) || intention.test(context) || contingent.test(context) || unrealized.test(context) ||
+    contingent.test(continuation) || unrealized.test(continuation);
 }
 
 /** 只在同一事项上追认后续限定。省略宾语的改口仍须复核，另有明确宾语的否认不撤销前一件事。 */

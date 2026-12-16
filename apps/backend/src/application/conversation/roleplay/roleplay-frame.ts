@@ -12,7 +12,11 @@ export function createFrame(input: RoleplayPromptInput, settings: RuntimeSetting
     input.previousUserAt && Number.isFinite(Date.parse(input.previousUserAt))
     ? localDateTimeLabelFromIso(input.previousUserAt, settings.timeZone) : null;
   // 跨日只说明中间的经过没有观测值。是否换场仍由输入与场景时钟决定。
-  const gap = !!(input.laterScene || input.facts?.gap || (previousClock && previousClock.localDate !== localClock.localDate));
+  const sentAt = input.pendingMessages.at(-1)?.createdAt;
+  const sentDate = previousClock && sentAt && Number.isFinite(Date.parse(sentAt))
+    ? localDateTimeLabelFromIso(sentAt, settings.timeZone).localDate : undefined;
+  const gap = !!(input.laterScene || input.interval || input.facts?.gap ||
+    (previousClock && sentDate && previousClock.localDate < sentDate));
   const payloadCallName = input.roleContext.definitionPayload.userCallName;
   const userCallName = input.userCallName ?? (typeof payloadCallName === "string" ? payloadCallName : undefined);
   const macroContext = {

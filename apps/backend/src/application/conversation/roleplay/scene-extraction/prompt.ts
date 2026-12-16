@@ -63,17 +63,17 @@ export function buildSceneExtractionPrompt(input: SceneExtractionInput): { syste
       "。R1 是角色，用户编号必须带数字，禁用 U 或 user。quote 逐字引用该来源内唯一的原句，2 至 96 字。不要假设、转述、猜测内心、授权、阶段或工具结果。",
   ];
   if (fields.length) {
-    rules.push("changes 仅记轮末可观察的现场变化，最多 12 项。每项填 field、value、source、quote。value 从 quote 连续摘取。每人每字段只报最终值，排除否定、回忆、台词声称的动作。field 只用 " + fields.join("、") + "。");
+    rules.push("changes 仅记轮末可观察的现场变化，最多 12 项。每项填 field、value、source、quote。quote 保留动作主体与限定，value 从同一分句连续摘取。每人每字段只报最后一项。R1 只采当前旁白。追问前已发生的动作可记，否定、回忆、转述和补叙的成败均不记。field 只用 " + fields.join("、") + "。");
   }
   if (groups.has("time_and_scene")) {
-    rules.push('到达或身处才记地点，想去、提及、离开均不算。单项如 {"field":"location","value":"车站","source":"R1","quote":"她走进车站"}。');
+    rules.push('storyTime 只记当前时点或用户明确说已过去的时间，排除未来约定与事项时长。到达或身处才记地点，想去、提及、离开均不算。单项如 {"field":"location","value":"车站","source":"R1","quote":"她走进车站"}。');
   }
-  if (groups.has("present_and_spatial")) rules.push("分清双方，position、action、holding 只写来源本人站位、动作、轮末持物。放下或交出原持物用 release，value 摘物名。接过后放下只记去向 spatialRelations。");
-  if (groups.has("character_profiles")) rules.push("appearance、clothing 另加 name，限原句点名的在场配角。");
+  if (groups.has("present_and_spatial")) rules.push("position、action、holding 只写来源本人站位、动作、轮末持物。放下或交出先前持物用 release，value 摘物名。接过后放下只记去向 spatialRelations。");
+  if (groups.has("character_profiles")) rules.push("appearance、clothing 另加 name，限 before.profiles 中原句点名的配角，排除角色本人。");
   if (groups.has("goals")) {
     rules.push(
       'goals 单独提取双方本轮目标事件，最多 4 项。现场未变也要查。before.goals 只表示前态（user 用户、self 角色），同题有新步骤仍要报告。每项如 {"title":"整理相册","source":"R1","quote":"我负责整理相册。","step":"accepted"}。',
-      "quote 用本人完整单句，保留主语和否定。title 从原句逐字摘最小行动短语，2 至 48 字，去掉请求、协作助词和语气词，同题沿用原名。step 用 intent 打算、proposal 提议、accepted 本人明确应允或承担职责、changed 本人改口、declined 本人拒绝、started 当场动手、done 当场做完。单说条件不记。谁说只算谁的表态，不能代另一方答应。说做过和跳时都不证明完成。",
+      "quote 用本人完整单句，保留主语和否定。title 从原句逐字摘最小行动短语，2 至 48 字，去掉请求、协作助词和语气词，同题沿用原名。step 用 intent 打算、proposal 提议、accepted 本人明确应允或承担职责、changed 本人改口、declined 本人拒绝、started 当场动手、done 当场做完。单说条件、询问能力或追问进度时不记。谁说只算谁的表态，不能代另一方答应。说做过和跳时都不证明完成。",
     );
   }
   return {

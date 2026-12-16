@@ -148,6 +148,121 @@ test("两人持物、动作和站位逐人合并，原文可带完整表演标�
   assert.deepEqual(parse(input(), { ...location, quote: "*她走进车站。*" }).patch, { timeAndScene: { location: "车站" } });
 });
 
+test("现场动作和另起的追问、转述各有范围，保留逐字一致的动作和明确移交", () => {
+  const line = "第二天傍晚，我把相机搁在桌上，你想先看哪张？";
+  const action = { field: "action", source: "U1", quote: line, value: "把相机搁在桌上" };
+  const time = { ...action, field: "storyTime", value: "第二天傍晚" };
+  assert.deepEqual(parse(input("*她转头。*", [line]), action, time, { ...action, field: "note", value: "先看哪张" }), {
+    patch: { timeAndScene: { storyTime: time.value },
+      upsertPresent: [{ name: "用户", kind: "protagonist", action: action.value }] },
+    rejected: ["INVALID_EVIDENCE"],
+  });
+  const quote = "我拿着一本笔记，说封面像地图。";
+  const held = { field: "holding", value: "笔记", source: "U1", quote };
+  assert.deepEqual(parse(input("*她抬头。*", [quote]), held, { ...held, field: "note", value: "封面像地图" }), {
+    patch: { upsertPresent: [{ name: "用户", kind: "protagonist", holding: "笔记" }] },
+    rejected: ["INVALID_EVIDENCE"],
+  });
+  const transfer = "我把笔记交给你，你打算从哪页看起？";
+  const prior = normalizeWindowSceneState({ present: [{ name: "访客", kind: "protagonist", holding: "笔记" }] });
+  assert.deepEqual(parse({ ...input("*她点点头。*", [transfer]), scene: prior },
+    { ...held, field: "release", quote: "我把笔记交给你" }).patch?.upsertPresent,
+    [{ name: "访客", kind: "protagonist", holding: "" }]);
+});
+
+test("按候选值核对行动者和动作依据，不能借相邻分句的主语和持物动词替本人演出", () => {
+  const quote = "阿南握着短笛";
+  const scene = normalizeWindowSceneState({ characterProfiles: [{ name: "阿南", status: "present" }] });
+  for (const [source, sentence] of [
+    ["U1", "我坐在桌边，阿南握着短笛。"], ["R1", "她坐在桌边，阿南握着短笛。"],
+    ["U1", "我握着短笛，桌上放着一张地图。"], ["R1", "她握着短笛，桌上放着一张地图。"],
+  ] as const) {
+    const turn = source === "R1" ? input("*" + sentence + "*") : input("*她点头。*", [sentence]);
+    const value = sentence.includes(quote) ? "短笛" : "地图";
+    assert.equal(parse({ ...turn, scene }, { ...holding, source, value, quote: sentence }).patch, null, sentence);
+  }
+  const turn = input("*见你站在门口没有动，她慢慢收回手，视线落在窗外。*");
+  assert.deepEqual(parse(turn, { field: "action", value: "收回手", quote: "她慢慢收回手", source: "R1" }), {
+    patch: { upsertPresent: [{ name: "小舟", kind: "role", action: "收回手" }] }, rejected: [],
+  });
+  const third = { ...input("*阿南坐在桌边，握着短笛。*"), scene };
+  assert.equal(parse(third, { ...holding, quote: "握着短笛" }).patch, null);
+  assert.equal(parse(input("*她看见你握着短笛。*"), { ...holding, quote: "握着短笛" }).patch, null);
+  const witnessed = "我当着你把杯子摆上桌。";
+  assert.equal(parse(input("*她点头。*", [witnessed]), {
+    field: "action", source: "U1", quote: witnessed, value: "把杯子摆上桌",
+  }).patch?.upsertPresent?.[0]?.action, "把杯子摆上桌");
+});
+
+test("未观察的跨日结果、台词、条件和否定不能靠截取后半句变成事实", () => {
+  for (const text of [
+    "如果有空，我拿着短笛。", "听说散场以后，我拿着短笛。", "她告诉我，我拿着短笛。",
+    "我猜大概那时，我拿着短笛。", "我拿着短笛，对吗？", "我拿着短笛，才怪。",
+    "我拿着短笛，你确定吗？", "我拿着短笛，你是听谁说的？", "我拿着短笛，你没记错吧？",
+    "我拿着短笛，是开玩笑的。", "我拿着短笛，除非你先拿走。", "我拿着短笛，结果又放下了，你想吹吗？",
+    "如果明天有空，*我拿着短笛。*", "有人说：“这件事我有充分的把握，马上就能办好。我拿着短笛。”",
+    "以下是原话：\n我拿着短笛。", "我拿着短笛，其实并没有。",
+  ]) {
+    assert.equal(parse(input("*她抬起手。*", [text]), {
+      ...holding, source: "U1", quote: "拿着短笛",
+    }).patch, null, text);
+  }
+  for (const sentence of [
+    "这期间，她办妥了登记。", "她早已办妥了登记。", "她下周会办妥登记。", "她多半办妥了登记。",
+    "这几天她登记失败了。", "她已答应明早办妥登记。", "她猜登记成功了。", "她已经办妥了登记。",
+    "她拿起手机，打了几个字发了过去。",
+  ]) {
+    const turn = input("*" + sentence + "*", ["转眼过了三天。结果怎么样？"]);
+    const changes = ["action", "note", "lightingAndEnv"].map(field =>
+      ({ field, source: "R1", quote: sentence, value: sentence.slice(0, -1) }));
+    assert.equal(parse(turn, ...changes).patch, null, sentence);
+  }
+});
+
+test("经过的时间只说明换了时点，未来约定、时长和对往事的提问不推进现场时钟", () => {
+  for (const [quote, value] of [
+    ["下周我们在这里见。", "下周"], ["两天后，咱们再来取书吧。", "两天后"],
+    ["你还记得上周见面的时间吗？", "上周"], ["我们约好三天后交还。", "三天后"],
+    ["演出持续了两小时。", "两小时"], ["她回忆起那天傍晚。", "傍晚"],
+    ["这周六下午三点见。", "下午三点"], ["下午三点碰面。", "下午三点"],
+  ] as const) {
+    const turn = input("*她翻开书。*", [quote]);
+    assert.equal(parse(turn, { field: "storyTime", source: "U1", quote, value }).patch, null, quote);
+  }
+  const text = "转眼过去了三个月。她还在这里吗？";
+  assert.deepEqual(parse(input("*她翻开书。*", [text]),
+    { field: "storyTime", source: "U1", quote: "转眼过去了三个月。", value: "过去了三个月" }).patch,
+    { timeAndScene: { storyTime: "过去了三个月" } });
+  assert.deepEqual(parse(input("*她翻开书。*", ["已经是下午三点。"]),
+    { field: "storyTime", source: "U1", quote: "已经是下午三点", value: "下午三点" }).patch,
+    { timeAndScene: { storyTime: "下午三点" } });
+});
+
+test("同批多条来信中，换场前的位置和持物不能续到新时点，提议未来见面保留现场", () => {
+  const arrival = { ...location, source: "U1" };
+  const carried = { ...holding, source: "U1", quote: "我握着短笛" };
+  const run = (next: string) => parse(input("*她点头。*", ["我走进车站。我握着短笛。", next]), arrival, carried);
+  assert.deepEqual(run("两天后，我们再约在门口见吧。").patch, {
+    timeAndScene: { location: "车站" }, upsertPresent: [{ name: "用户", kind: "protagonist", holding: "短笛" }],
+  });
+  assert.deepEqual(run("又过了两天。你还记得我当时拿着什么吗？"),
+    { patch: null, rejected: ["INVALID_EVIDENCE", "INVALID_EVIDENCE"] });
+});
+
+test("同批的引文与假设不能证明下一条行动，纠正和转述对上一条持物的影响不同", () => {
+  const claim = "我握着短笛。";
+  const carried = { ...holding, source: "U1", quote: "我握着短笛" };
+  const check = (...lines: string[]) => parse(input("*她抬头。*", lines), carried).patch?.upsertPresent?.[0]?.holding;
+  for (const lead of ["接下来这句是台词：", "假设车门已经打开，", "请听我念下一段："]) {
+    assert.equal(parse(input("*她抬头。*", [lead, claim]), { ...carried, source: "U2" }).patch, null, lead);
+  }
+  assert.equal(check(claim, "这里有句旁白：", "【第二天】门又开了。"), "短笛");
+  assert.equal(check(claim, "说错了，我手里是筷子。"), undefined);
+  assert.equal(check(claim, "我更正一下，是两根筷子。"), undefined);
+  assert.equal(check("我握着短笛，你拿什么？"), "短笛");
+  assert.equal(check("我握着短笛，你去开灯吗？"), "短笛");
+});
+
 test("目标以完整原话作依据，当事人的意向、提议和当场动作独立核验", () => {
   const turn = input("“我打算折纸船。”", ["我们去海边吗？"]);
   const intent = { field: "goal", value: "折纸船", source: "R1", quote: "我打算折纸船", step: "intent" };
@@ -202,6 +317,26 @@ test("同一人两项互相冲突的动作不影响另一人持物和省略主�
     rejected: ["CONFLICTING_CHANGE"],
   });
   assert.equal(parse(turn, { field: "position", value: "入口旁的架子", source: "R1", quote: "指了指入口旁的架子" }).patch, null);
+});
+
+test("空间字段保留相对位置，物名、姿势、操作与视线落点不覆盖站位", () => {
+  const turn = input("*她坐直了身子。她把账册放在石台上。她的视线落在墙上。她站在大厅。*");
+  const one = (field: string, quote: string, value: string) => parse(turn, { field, value, quote, source: "R1" }).patch;
+  assert.equal(one("position", "她坐直了身子", "坐直了身子"), null);
+  assert.equal(one("spatialRelations", "她把账册放在石台上", "账册"), null);
+  assert.equal(parse(input("*她坐下。*"), { field: "spatialRelations", source: "R1", quote: "她坐下", value: "坐下" }).patch, null);
+  assert.equal(one("spatialRelations", "她的视线落在墙上", "视线落在墙上"), null);
+  assert.equal(one("spatialRelations", "落在墙上", "墙上"), null);
+  assert.equal(one("position", "她把账册放在石台上", "石台上"), null);
+  assert.equal(one("position", "放在石台上", "石台上"), null);
+  assert.equal(one("position", "她站在大厅", "大厅")?.upsertPresent?.[0]?.position, "大厅");
+  assert.equal(one("spatialRelations", "她把账册放在石台上", "石台上")?.spatialRelations, "石台上");
+  assert.equal(one("action", "她坐直了身子", "坐直了身子")?.upsertPresent?.[0]?.action, "坐直了身子");
+  const scene = "她站在花架旁看向桥下";
+  const view = (value: string) => parse(input("*" + scene + "。*"),
+    { field: "position", value, quote: scene, source: "R1" }).patch;
+  assert.equal(view("花架旁")?.upsertPresent?.[0]?.position, "花架旁");
+  assert.equal(view("桥下"), null);
 });
 
 test("交出证据按原持有者核对，接收方的错误、放下或相互矛盾不能污染另一人的结果", () => {

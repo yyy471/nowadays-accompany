@@ -58,7 +58,7 @@ import {
   type AgentRoundPrompt,
 } from "./turn-engine.js";
 import { dialogueFactHistory, earlierExchange, findAgentEvidence } from "./conversation-history.js";
-import { dialogueFactState, hasFactUpdate } from "./roleplay/fact-state.js";
+import { prepareDialogueExperience } from "./roleplay/experience.js";
 import { bindDialogueRecallTools, projectDialogueRecall, refreshDialogueRecallMessages } from "./dialogue-recall-projection.js";
 import {
   formatModelFailureReason,
@@ -66,12 +66,11 @@ import {
   modelFailureDiagnostics,
 } from "./conversation-failure-diagnostics.js";
 import { attachToolImages } from "./tool-image-projection.js";
-import { adjacentInput, dialogueContinuity, recentDecisions, sceneHandoff } from "./roleplay/continuity.js";
+import { recentDecisions, sceneHandoff } from "./roleplay/continuity.js";
 import { loadAgentTools, worldbookLookupTool } from "./agent-tools.js";
 import type { AgentToolCatalog } from "./tool-catalog-types.js";
 import {
-  agreementHint, asksAboutOutcome, hasRecentBoundary, keepsReturningToTopic, lastReplyProposed, mentionsAgreement, possibleRevision,
-  recentPlayerEvidence, startsLaterScene, storyContextQuery,
+  hasRecentBoundary, keepsReturningToTopic, storyContextQuery,
 } from "./dialogue-continuity.js";
 import type {
   ConversationContext,
@@ -503,8 +502,25 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         ? mergeSceneLedgerPatch(frozenSceneState, interruptedPlace).state
         : frozenSceneState;
       const sceneGroups = resolvedPreset?.enabledBuiltinGroups;
+      const dialogueRecallEnabled = directDialogue && !replyToolSource;
+      const checkFacts = dialogueRecallEnabled && !isAdminSeat(initialRoleMeta.builtinKey) && !continuationTask &&
+        resolvedPreset?.guardrailsEnabled && resolvedPreset.guardrailRules.antiOmniscience;
+      const storyClock = locationTracking && frozenSceneState?.timeAndScene.clockMode === "story";
+      const localDate = (iso: string) => Number.isFinite(Date.parse(iso))
+        ? localDateFromIso(iso, this.ctx.timeZone) : undefined;
+      const previousDate = !storyClock && previousUserAt ? localDate(previousUserAt) : undefined;
+      // 跨午夜排队不能改变两次用户发言之间的时间。处理中使用的当地日期仍供工具和当前时钟使用。
+      const firstDate = previousDate && pendingMessages.length ? localDate(pendingMessages[0]!.createdAt) : undefined;
+      const pendingLines = pendingMessages.map(m => m.content);
+      const { adjacent, laterScene, checkProgress, context: experience, priorExchange } = prepareDialogueExperience({
+        recent, pending: pendingMessages, channel: replyChannel, direct: directDialogue, checkFacts: !!checkFacts,
+        dateChanged: !!previousDate && !!firstDate && previousDate < firstDate, ...(!storyClock && { localDate }),
+        stageEntry: !!stageJustChanged, coveredUntil: cycle.state.coveredUntilSequence,
+        readHistory: () => dialogueFactHistory(storage.business.db, roleId, windowId, execution.executionId, pendingMessages),
+        earlierExchange: query => earlierExchange(storage.business.db, roleId, windowId, execution.executionId,
+          cycle.state.coveredUntilSequence, query, recent),
+      });
       // 换日也影响没有启用场景账本的普通角色。只有开启对应分组才读写账本。
-      const laterScene = directDialogue && replyChannel === "scene" && startsLaterScene(pendingMessages);
       const resetScene = laterScene && sceneGroups &&
         (sceneGroups.has("present_and_spatial") || sceneGroups.has("time_and_scene"));
       const promptSceneState = resetScene && arrivedState && sceneGroups
@@ -524,42 +540,10 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const inheritedBackgroundCount = sceneBackgrounds.length;
       const baseCatalog = catalog === null ? null : perRunCatalog(catalog);
       const hasKnownWorldbook = !matchableWorldbookEntries(worldbookSnapshot).next().done;
-      const dialogueRecallEnabled = directDialogue && !replyToolSource;
-      const adjacent = adjacentInput(recent, pendingMessages);
-      const previousProposal = directDialogue && adjacent && lastReplyProposed(recent);
-      const checkFacts = dialogueRecallEnabled && !isAdminSeat(initialRoleMeta.builtinKey) && !continuationTask &&
-        resolvedPreset?.guardrailsEnabled && resolvedPreset.guardrailRules.antiOmniscience;
-      const dateChanged = previousUserAt && Number.isFinite(Date.parse(previousUserAt)) &&
-        !(locationTracking && frozenSceneState?.timeAndScene.clockMode === "story") &&
-        localDateFromIso(previousUserAt, this.ctx.timeZone) !== roundLocalDate;
-      const checkProgress = laterScene || pendingMessages.some(m => asksAboutOutcome(m.content)) ||
-        !!(checkFacts && dateChanged);
-      const pendingLines = pendingMessages.map(m => m.content);
-      const agreement = checkFacts && adjacent ? agreementHint(recent, pendingLines) : "";
-      const priorExchange = checkFacts && !agreement && pendingMessages.length &&
-        (adjacent || (!recent.length && pendingMessages[0]?.sequence === cycle.state.coveredUntilSequence + 1))
-        ? earlierExchange(storage.business.db, roleId, windowId, execution.executionId,
-            cycle.state.coveredUntilSequence, pendingLines.join(" "), recent)
-        : undefined;
-      // 每次执行只重建一次。专门的约定核对已定位到原对话时，不并排投递另一份状态。
-      const factState = checkFacts && !agreement && !priorExchange && pendingLines.length &&
-        (checkProgress || stageJustChanged || previousProposal || recent.at(-1)?.channel !== replyChannel ||
-          pendingLines.some(line => /[？?]/u.test(line) || mentionsAgreement(line) || possibleRevision(line)))
-        ? dialogueFactState(dialogueFactHistory(storage.business.db, roleId, windowId, execution.executionId, pendingMessages),
-            pendingMessages, { progress: checkProgress, stageEntry: !!stageJustChanged, previousProposal,
-              gap: !!laterScene || !!dateChanged })
-        : undefined;
-      const facts = factState && hasFactUpdate(factState) ? factState : undefined;
-      const continuity = checkFacts && pendingLines.length
-        ? dialogueContinuity(recent, pendingMessages, {
-            checkingProgress: checkProgress, previousProposal, hasAgreement: !!(agreement || priorExchange),
-          }) : undefined;
       const stageHandoff = replyChannel === "scene" && stageJustChanged && stageHistory && transitionAnchor && cardRevision !== null
         ? sceneHandoff(recent, pendingMessages,
             stageHistory.appliedSceneSources(windowId, transitionAnchor, cardRevision), transitionAnchor)
         : undefined;
-      const playerEvidence = checkFacts && adjacent && checkProgress && !agreement && !priorExchange && !continuity && !facts
-        ? recentPlayerEvidence(recent, pendingLines.join(" ")) : "";
       const worldbookLookup = dialogueRecallEnabled && hasKnownWorldbook
         ? worldbookLookupTool({ roleId, executionId: execution.executionId, revision: worldbookSnapshot.revision })
         : null;
@@ -658,12 +642,8 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           recentReplies,
           decisionReplies: pendingMessages.length && !adjacent ? [] : recentDecisions(recent, replyChannel),
           repeatedTopic: !!repeatedTopic,
-          previousProposal,
-          allowContinuityRecord: !!checkFacts && adjacent,
-          ...(continuity ? { continuity } : {}),
-          ...(facts ? { facts } : {}),
+          ...experience,
           ...(stageHandoff ? { stageHandoff } : {}),
-          ...((agreement || playerEvidence) ? { agreement: agreement || playerEvidence } : {}),
           ...(priorExchange && round === 0 ? { priorExchange } : {}),
           recentBoundary,
           laterScene: !!laterScene,
