@@ -42,7 +42,7 @@ export class ModelBindingResolver {
   }
 
   /** 独立选定的现场提取模型。禁止通过角色的对话或记忆绑定补齐缺项。 */
-  resolveSceneExtraction(resourceId: string, modelName: string): SceneExtractionBinding {
+  resolveSceneExtraction(resourceId: string, modelName: string, deferred = false): SceneExtractionBinding {
     const resource = this.appStore.getResource(resourceId);
     const saved = resource.enabled && resource.kind === "model" && parseModelConfig(resource);
     if (!saved || !modelName.trim() || modelName.length > 200) {
@@ -50,7 +50,10 @@ export class ModelBindingResolver {
     }
     const config = this.withVerifiedRoute(saved, resourceId, modelName);
     // 检查点只带不可逆的目标标识，配置更新或更换服务后不能转交旧执行的私聊。
-    const bindingKey = fingerprintOf(config, JSON.stringify([resourceId, modelName, resource.updatedAt]));
+    const identity = [resourceId, modelName, resource.updatedAt];
+    // 持久待办还可能跨进程恢复。引用的环境凭据换值时也不能沿用旧的私聊授权。
+    if (deferred) identity.push(this.credentials?.fingerprintSalt(resourceId, config.credentialRef) ?? "none");
+    const bindingKey = fingerprintOf(config, JSON.stringify(identity));
     return { capability: "scene_extraction", resourceId, modelName, config, bindingKey };
   }
 

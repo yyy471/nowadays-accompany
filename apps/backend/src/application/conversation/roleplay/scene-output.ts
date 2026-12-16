@@ -1,25 +1,32 @@
-import { createHash } from "node:crypto";
 import type { AgentSceneOutputContext, ClaimedMessage } from "../../../domain/conversation.js";
 import type { ExecutionRecord, MessageChannel } from "../../../domain/conversation-records.js";
 import type { ResolvedDialoguePreset } from "../../../domain/dialogue-preset.js";
 import type { CapturedTagBlock } from "../../../domain/inline-capture-tags.js";
-import type { SceneLedgerPatch } from "../../../domain/scene-ledger.js";
+import { createEmptyWindowSceneState, type SceneLedgerPatch, type WindowSceneState } from "../../../domain/scene-ledger.js";
 import type { TurnPresentation } from "../turn-engine.js";
 import type { RoleSceneExtraction } from "../scene-extraction-service.js";
 import type { OutfitBrief } from "./prompt-input.js";
 import { canExtractScene, extractedPatch, type SceneExtractionInput } from "./scene-extraction/index.js";
+import { sceneSourceKey } from "./scene-source.js";
+
+export { sceneSourceKey };
 
 interface OutputPlan {
   readonly checkpoint?: AgentSceneOutputContext;
   readonly extractor?: RoleSceneExtraction;
 }
 
-/** 只比较本次执行领取的原话，正文、附件和引用内容都不另存进策略检查点。 */
-export function sceneSourceKey(execution: ExecutionRecord, lines: readonly ClaimedMessage[]): string {
-  return createHash("sha256").update(JSON.stringify([
-    execution.roleId, execution.windowId, execution.executionId, execution.dialoguePresetVersion,
-    lines.map(m => [m.windowId, m.messageId, m.sequence, m.channel, m.content]),
-  ])).digest("hex");
+/** 待补期间只把宿主确定的事实当作现状。对话仍从正常历史通道送入，避免重复引用或把旧值当成最新值。 */
+export function confirmedSceneView(state: WindowSceneState, protectPlace: boolean): WindowSceneState {
+  const { clockMode, location, subLocation, backgroundCategory } = state.timeAndScene;
+  const view = createEmptyWindowSceneState(clockMode === "story" ? "story" : "chat");
+  if (protectPlace) Object.assign(view.timeAndScene, { location, subLocation, backgroundCategory });
+  view.userLocked = state.userLocked;
+  view.custom = state.custom;
+  view.capturedBlocks = state.capturedBlocks;
+  if (state.progression) view.progression = state.progression;
+  if (state.roleAttire) view.roleAttire = state.roleAttire;
+  return view;
 }
 
 export function planSceneOutput(input: {
@@ -68,16 +75,19 @@ export class SceneOutputDraft {
   proposal: NonNullable<SceneLedgerPatch["stageProposal"]> | null = null;
   invalid = false;
   stale = false;
+  deferReady = false;
 
   constructor(readonly plan: OutputPlan) {}
 
   get mode() { return this.plan.checkpoint?.mode ?? "inline"; }
+  get external() { return this.mode === "assisted" || this.mode === "deferred"; }
 
   reset(): void {
     this.patches.length = 0;
     this.captures.length = 0;
     this.proposal = null;
     this.invalid = false;
+    this.deferReady = false;
   }
 
   handlers(channel: MessageChannel, preset: ResolvedDialoguePreset | null, staged: boolean,
@@ -89,7 +99,7 @@ export class SceneOutputDraft {
           if (channel !== "scene" || !preset) return;
           for (const patch of patches) {
             if (patch.stageProposal) this.proposal = patch.stageProposal;
-            if (this.mode === "assisted" || !preset.hasAnyWritableSceneOutput) continue;
+            if (this.external || !preset.hasAnyWritableSceneOutput) continue;
             const base = patch.roleAttire?.baseOutfitId;
             if (base && !outfit?.items.some(item => item.outfitId === base)) {
               const { baseOutfitId: _invalidOutfit, ...roleAttire } = patch.roleAttire!;
@@ -97,7 +107,7 @@ export class SceneOutputDraft {
             } else this.patches.push(patch);
           }
         },
-        onInvalidPatch: () => { if (channel === "scene" && this.mode !== "assisted") this.invalid = true; },
+        onInvalidPatch: () => { if (channel === "scene" && !this.external) this.invalid = true; },
       };
     }
     if (preset?.captureSpecs.length) {
@@ -117,7 +127,12 @@ export class SceneOutputDraft {
     const { extractor } = this.plan;
     const { executionId, signal, ...materials } = input;
     if (!extractor || signal.aborted) {
-      if (this.mode === "assisted") this.invalid = true;
+      if (this.external) this.invalid = true;
+      return;
+    }
+    if (this.mode === "deferred") {
+      // 只标记当前稿件可入队。正文和消息编号以随后同一笔提交事务为准。
+      this.deferReady = true;
       return;
     }
     try {

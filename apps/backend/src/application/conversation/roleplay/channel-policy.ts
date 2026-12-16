@@ -26,7 +26,7 @@ export class ChannelPolicyFactory {
     const promptPresetItems = input.autonomy === null
       ? filterPresetItemsByChannel(resolvedPreset?.promptItems ?? [], channelScope) : [];
     const sceneFeatureActive = sceneReply && (resolvedPreset?.hasAnySceneFeatureForGuardrails ?? input.sceneLedger?.enabled === true);
-    const assisted = kind === "scene" && input.sceneOutputMode === "assisted" &&
+    const assisted = kind === "scene" && (input.sceneOutputMode === "assisted" || input.sceneOutputMode === "deferred") &&
       resolvedPreset !== null && canExtractScene(resolvedPreset);
     const writableSceneOutput = sceneReply && !assisted &&
       (resolvedPreset?.hasAnyWritableSceneOutput ?? input.sceneLedger?.enabled === true);

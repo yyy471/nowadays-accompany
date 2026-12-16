@@ -275,7 +275,7 @@ export interface AgentReplyStageContext {
 
 /** 仅显式启用的双模型执行写入。旧检查点缺省使用原内联协议，恢复时不得改投新目标。 */
 export interface AgentSceneOutputContext {
-  readonly mode: "shadow" | "assisted";
+  readonly mode: "shadow" | "assisted" | "deferred";
   readonly bindingKey: string;
   readonly sourceKey: string;
   readonly version: number;

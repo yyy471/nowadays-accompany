@@ -22,7 +22,7 @@ import {
   BUSINESS_V22_SQL,
 } from "./schema-business-migrations.js";
 
-export const BUSINESS_SCHEMA_VERSION = 59;
+export const BUSINESS_SCHEMA_VERSION = 60;
 
 export const BUSINESS_TABLES = [
   "task_plans", "task_step_attempts",
@@ -32,6 +32,7 @@ export const BUSINESS_TABLES = [
   "window_context_states",
   "window_scene_states",
   "message_scene_snapshots",
+  "scene_extraction_jobs",
   "window_stage_verification_scopes",
   "stage_verification_candidates",
   "role_dialogue_presets",

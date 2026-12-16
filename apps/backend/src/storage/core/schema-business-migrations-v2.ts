@@ -221,6 +221,41 @@ CREATE TABLE IF NOT EXISTS pending_model_usage (
 );
 `;
 
+// V60：只保留本机提取任务的锚点与版本，不复制原文、模型输出或服务凭据。旧消息不补建任务。
+const BUSINESS_V60_SQL = `
+CREATE TABLE IF NOT EXISTS scene_extraction_jobs (
+  message_id TEXT PRIMARY KEY NOT NULL REFERENCES messages(message_id) ON DELETE CASCADE,
+  execution_id TEXT NOT NULL UNIQUE REFERENCES executions(execution_id) ON DELETE CASCADE,
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  window_id TEXT NOT NULL REFERENCES windows(window_id) ON DELETE CASCADE,
+  sequence INTEGER NOT NULL CHECK (sequence > 0),
+  dialogue_mode TEXT NOT NULL CHECK (dialogue_mode IN ('chat', 'story')),
+  binding_key TEXT NOT NULL CHECK (length(binding_key) = 32 AND binding_key NOT GLOB '*[^0-9a-f]*'),
+  source_key TEXT NOT NULL CHECK (length(source_key) = 64 AND source_key NOT GLOB '*[^0-9a-f]*'),
+  reply_key TEXT NOT NULL CHECK (length(reply_key) = 64 AND reply_key NOT GLOB '*[^0-9a-f]*'),
+  stage_entry_id TEXT NOT NULL,
+  definition_revision INTEGER NOT NULL CHECK (definition_revision >= 0),
+  preset_version INTEGER NOT NULL CHECK (preset_version >= 0),
+  version INTEGER NOT NULL CHECK (version > 0),
+  expected_version INTEGER NOT NULL CHECK (expected_version >= version),
+  applied_version INTEGER,
+  reset_scene INTEGER NOT NULL CHECK (reset_scene IN (0, 1)),
+  protect_place INTEGER NOT NULL CHECK (protect_place IN (0, 1)),
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'running', 'applied', 'empty', 'failed', 'stale')),
+  attempt INTEGER NOT NULL DEFAULT 0 CHECK (attempt >= 0),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  CHECK ((status = 'applied' AND applied_version IS NOT NULL AND applied_version = expected_version + 1)
+      OR (status <> 'applied' AND applied_version IS NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_scene_extraction_open ON scene_extraction_jobs (role_id, window_id, sequence)
+  WHERE status IN ('pending', 'running');
+CREATE UNIQUE INDEX IF NOT EXISTS idx_scene_extraction_applied ON scene_extraction_jobs (role_id, window_id, applied_version)
+  WHERE applied_version IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_messages_processed_users ON messages (processed_by_execution_id, sequence)
+  WHERE sender = 'user' AND processed_by_execution_id IS NOT NULL;
+`;
+
 const BUSINESS_V58_SQL = "ALTER TABLE roles ADD COLUMN pending_reflection_at TEXT;" +
   "ALTER TABLE roles ADD COLUMN pending_reflection_immediate INTEGER NOT NULL DEFAULT 0 CHECK (pending_reflection_immediate IN (0,1));";
 
@@ -1007,7 +1042,7 @@ export function openBusinessDatabase(
   return openVersionedDatabase(
     dbPath,
     BUSINESS_SCHEMA_VERSION,
-    BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL + BUSINESS_V34_SQL + BUSINESS_V35_SQL + BUSINESS_V36_SQL + BUSINESS_V37_STREAM_SQL + BUSINESS_V38_SQL + BUSINESS_V39_SQL + BUSINESS_V40_SQL + BUSINESS_V41_SQL + BUSINESS_V42_SQL + BUSINESS_V43_SQL + BUSINESS_V44_SQL + BUSINESS_V45_SQL + BUSINESS_V46_SQL + BUSINESS_V47_SQL + BUSINESS_V48_SQL + BUSINESS_V49_SQL + BUSINESS_V50_SQL + BUSINESS_V51_SQL + BUSINESS_V52_SQL + BUSINESS_V53_SQL + BUSINESS_V54_SQL + TASK_PLAN_SCHEMA_SQL + BUSINESS_V56_SQL + BUSINESS_V57_SQL + BUSINESS_V58_SQL + BUSINESS_V59_SQL,
+    BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL + BUSINESS_V34_SQL + BUSINESS_V35_SQL + BUSINESS_V36_SQL + BUSINESS_V37_STREAM_SQL + BUSINESS_V38_SQL + BUSINESS_V39_SQL + BUSINESS_V40_SQL + BUSINESS_V41_SQL + BUSINESS_V42_SQL + BUSINESS_V43_SQL + BUSINESS_V44_SQL + BUSINESS_V45_SQL + BUSINESS_V46_SQL + BUSINESS_V47_SQL + BUSINESS_V48_SQL + BUSINESS_V49_SQL + BUSINESS_V50_SQL + BUSINESS_V51_SQL + BUSINESS_V52_SQL + BUSINESS_V53_SQL + BUSINESS_V54_SQL + TASK_PLAN_SCHEMA_SQL + BUSINESS_V56_SQL + BUSINESS_V57_SQL + BUSINESS_V58_SQL + BUSINESS_V59_SQL + BUSINESS_V60_SQL,
     {
       1: (db) => {
         db.exec(BUSINESS_V2_SQL);
@@ -1112,6 +1147,7 @@ export function openBusinessDatabase(
         db.exec(taskExecutionsIndex);
       },
       58: db => db.exec(BUSINESS_V59_SQL),
+      59: db => db.exec(BUSINESS_V60_SQL),
       57: db => {
         addColumnIfMissing(db, "roles", "pending_reflection_at", "TEXT");
         addColumnIfMissing(db, "roles", "pending_reflection_immediate", "INTEGER NOT NULL DEFAULT 0 CHECK (pending_reflection_immediate IN (0,1))");

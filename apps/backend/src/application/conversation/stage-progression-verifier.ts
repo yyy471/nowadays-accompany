@@ -10,6 +10,7 @@ import { serializeModelRequest } from "../../model/protocol-serializers.js";
 import { geminiSamplingFields } from "../../model/sampling-compat.js";
 import { ConversationStore } from "../../storage/conversation/conversation-store.js";
 import { SceneLedgerStore } from "../../storage/conversation/scene-ledger-store.js";
+import { SceneExtractionStore } from "../../storage/conversation/scene-extraction-store.js";
 import {
   MAX_STAGE_VERIFICATION_ATTEMPTS,
   StageVerificationStore,
@@ -478,6 +479,12 @@ export class StageProgressionVerifier {
     this.scheduleCandidate(input.roleId, input.windowId, input.anchorMessageId);
   }
 
+  /** 仅唤醒补写完成的窗口。不能全角色恢复，以免重置另一窗口正在执行的复核。 */
+  resumeWindow(roleId: string, windowId: string): void {
+    const waiting = this.withCandidates(roleId, store => store.listPending().filter(c => c.windowId === windowId));
+    for (const candidate of waiting.reverse()) this.scheduleCandidate(roleId, windowId, candidate.anchorMessageId);
+  }
+
   recoverRole(roleId: string): void {
     if (this.isBusy(roleId)) return;
     const pending = this.withCandidates(roleId, (store) => {
@@ -537,6 +544,8 @@ export class StageProgressionVerifier {
       const candidate = candidates.get(anchorMessageId);
       if (!candidate || !["pending", "retry", "running"].includes(candidate.status)) return null;
       const { windowId, dialogueMode, fromStageId } = candidate;
+      // 等待时保留持久候选，不领取复核次数。只在该窗口场景追平后重新读取依据。
+      if (new SceneExtractionStore(db, roleId).hasOpen(windowId)) return null;
       const role = storage.business.getRole(roleId);
       const cardSet = readStageCardSetFromPayload(role.definition.payload);
       const ledgerStore = new SceneLedgerStore(db, roleId);

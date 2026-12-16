@@ -44,7 +44,7 @@ import { acquireTurnModel } from "./turn-model.js";
 import { performanceCatalog } from "../../domain/segment-performance.js";
 import { readWorldbookRuntime } from "../../storage/role/worldbook-store.js";
 import { prepareRoleplayTurn } from "./conversation-roleplay-turn.js";
-import { planSceneOutput, SceneOutputDraft } from "./roleplay/scene-output.js";
+import { confirmedSceneView, planSceneOutput, SceneOutputDraft } from "./roleplay/scene-output.js";
 import { commitTurnScene, extractTurnScene, locationPatch } from "./conversation-scene-delivery.js";
 import { appendTurnBlock } from "./roleplay/context/context-assembler.js";
 import { isAdminSeat } from "../../domain/admin-seat.js";
@@ -336,10 +336,13 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         cards: this.ctx.prompt.runtime.cards, resumedStage,
       });
       const {
-        resolvedPreset, initialRoleMeta, sceneStateRecord, frozenSceneState,
+        resolvedPreset, initialRoleMeta, sceneStateRecord, sceneIncomplete,
         cardRuntime, cardRevision, stageHistory, stageVerificationStore,
         frozenReplyStage, transitionAnchor, stageJustChanged,
       } = roleplayTurn;
+      const frozenSceneState = sceneIncomplete && roleplayTurn.frozenSceneState
+        ? confirmedSceneView(roleplayTurn.frozenSceneState, roleplayTurn.protectPlace)
+        : roleplayTurn.frozenSceneState;
       replyStageSnapshot = roleplayTurn.replyStageSnapshot;
       const sceneOutput = new SceneOutputDraft(planSceneOutput({
         execution, replyChannel, adminSeat: isAdminSeat(initialRoleMeta.builtinKey), preset: resolvedPreset,
@@ -601,7 +604,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         roleContext: initialRoleMeta, cardRuntime, nowIso: roundNowIso, stageJustChanged, pendingMessages,
         dialogueMode, storyContinue, dialoguePreset: resolvedPreset, replyChannel, sceneOutputMode: sceneOutput.mode,
         sceneLedger: promptSceneState && resolvedPreset
-          ? { enabled: resolvedPreset.hasAnySceneFeatureForGuardrails, state: promptSceneState } : null,
+          ? { enabled: resolvedPreset.hasAnySceneFeatureForGuardrails, state: promptSceneState, incomplete: sceneIncomplete } : null,
       });
       let previousStep = "";
       let holdOutput = false;
@@ -961,13 +964,14 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         });
       }
       if (content && (replyChannel === "phone" || (holdOutput && !running.partialText))) emitDelta(content);
-      const delivery = { turn: roleplayTurn, sceneOutput, execution, windowId, dialogueMode, store };
+      const delivery = { turn: roleplayTurn, sceneOutput, execution, windowId, dialogueMode, store, db: storage.business.db };
       if (sceneOutput.plan.checkpoint && promptSceneState && !completionOnly &&
           !resolution?.notice && !heldOutput && !stopKind && replyText.trim()) {
-        // 末节点已完成的旧执行可能已派发提取。恢复时只交付原文，避免重复请求。
+        // 同步提取可能在崩溃前就已派发。持久任务只和正文同事务建立，恢复提交时仍需入队。
         await extractTurnScene({
           ...delivery, scene: promptSceneState, reply: content, userLines: pendingLines, signal: running.controller.signal,
-          mayDispatch: saved?.nextNode !== "done" && !this.ctx.activity?.isStopRequested(roleId), checkRunning,
+          mayDispatch: (sceneOutput.mode === "deferred" || saved?.nextNode !== "done") &&
+            !this.ctx.activity?.isStopRequested(roleId), checkRunning,
         });
         checkRunning();
       }
@@ -1006,7 +1010,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         ...(sceneBackgrounds.length === 0 ? {} : { sceneBackgrounds }),
         ...(initialOutfitBrief?.current ? { sceneOutfitId: initialOutfitBrief.current.outfitId } : {}),
         onBeforeComplete: commitTurnScene({
-          ...delivery, db: storage.business.db, replyChannel, completionOnly: !!completionOnly,
+          ...delivery, replyChannel, completionOnly: !!completionOnly,
           initialOutfitBrief, inlineOutfitId, stateOutfitId: result.statePatch.outfitId,
           sceneBackgrounds, inheritedBackgroundCount, interruptedPlace, resetScene: !!resetScene,
           checkFacts: !!checkFacts, checkProgress, pendingMessages,
@@ -1023,6 +1027,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         });
         return reply;
       })() : commitReply();
+      if (sceneOutput.deferReady) this.ctx.sceneExtraction?.schedule(roleId);
       const stageCandidate = stageVerificationStore?.get(committed.replyMessage.messageId);
       if (stageCandidate?.status === "pending") {
         this.ctx.stageVerifier?.scheduleVerification({

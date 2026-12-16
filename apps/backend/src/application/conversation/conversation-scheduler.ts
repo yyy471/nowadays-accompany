@@ -31,7 +31,7 @@ const FIRST_ACTIVATION_CREDENTIAL_RETRY_MS = 1_000;
 
 interface SchedulerDeps extends Pick<ConversationContext,
   | "state" | "roleAccess" | "appStore" | "withConversationStore" | "now" | "timeZone"
-  | "activity" | "autonomy" | "reflection" | "memoryRuntime" | "stageVerifier" | "inputStates"
+  | "activity" | "autonomy" | "reflection" | "memoryRuntime" | "stageVerifier" | "sceneExtraction" | "inputStates"
   | "bindings" | "usesHttpModel" | "resolveModelCredential" | "isResourceUnderMaintenance"
   | "hasExternalWork" | "isPreparingOutfit"> {
   readonly runner: Pick<ConversationContext["runner"], "runExecution" | "releaseTaskResources">;
@@ -1156,6 +1156,8 @@ export class ConversationScheduler implements ConversationSchedulerPort {
   }
 
   private isQuiescent(roleId: string): boolean {
+    // 等待彻底静止和普通回复空闲分开，下一轮消息不会被提取流挡住。
+    if (this.ctx.sceneExtraction?.isBusy(roleId)) return false;
     if ((this.state.segmentAnnotations.get(roleId)?.size ?? 0) > 0) {
       return false;
     }

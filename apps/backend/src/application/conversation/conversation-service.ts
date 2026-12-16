@@ -542,6 +542,14 @@ export class ConversationService {
       checkCredential: binding => { if (usesHttpModel) resolveModelCredential(binding); },
       onModelCallFinished,
       onIdle: (roleId, executionId) => this.scheduler.confirmStopIfIdle(roleId, executionId),
+      onSettled: (roleId, windowId) => {
+        if (state.closed || activity?.canStart(roleId) === false) return;
+        try {
+          stageVerifier.resumeWindow(roleId, windowId);
+        } finally {
+          this.context.autoScenes?.dispatchAutomatic(roleId, windowId);
+        }
+      },
     }) : null;
     const promptDeps = {
       now: this.now,
@@ -2031,6 +2039,10 @@ export class ConversationService {
    */
   rescheduleAfterStop(roleId: string): void {
     this.scheduler.rescheduleAfterStop(roleId);
+    if (this.state.closed || !this.context.sceneExtraction || this.context.activity?.canStart(roleId) === false) return;
+    // 停止时可能撤销了提取，此时复核和判图仍是各自库里的待办。恢复只接回已有工作。
+    this.stageVerifier.recoverRole(roleId);
+    this.context.autoScenes?.resumeAutomatic(roleId);
   }
 
   /**

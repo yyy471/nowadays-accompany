@@ -5,17 +5,29 @@ import type { DialogueMode, SceneLedgerPatch, WindowSceneState } from "../../dom
 import type { SceneBackground } from "../../domain/scene-background.js";
 import type { ConversationStore, CommitConversationInput } from "../../storage/conversation/conversation-store.js";
 import { SceneLedgerStore } from "../../storage/conversation/scene-ledger-store.js";
+import { SceneExtractionStore } from "../../storage/conversation/scene-extraction-store.js";
 import type { PreparedRoleplayTurn } from "./conversation-roleplay-turn.js";
 import type { OutfitBrief } from "./roleplay/prompt-input.js";
-import { sceneSourceKey, type SceneOutputDraft } from "./roleplay/scene-output.js";
+import type { SceneOutputDraft } from "./roleplay/scene-output.js";
+import { sceneReplyKey, sceneSourceKey } from "./roleplay/scene-source.js";
 
 interface SceneTurn {
+  db: Database.Database;
   turn: PreparedRoleplayTurn;
   sceneOutput: SceneOutputDraft;
   execution: ExecutionRecord;
   windowId: string;
   dialogueMode: DialogueMode;
   store: Pick<ConversationStore, "getRoleContext" | "getExecution" | "listClaimedMessages" | "listMessageSegments">;
+}
+
+// 主模型生成期间，上一轮补写可能已完成。只能跨过逐版本可证明的同窗补写。
+function sameSceneVersion(input: SceneTurn, version: number): boolean {
+  const checkpoint = input.sceneOutput.plan.checkpoint;
+  if (!checkpoint || checkpoint.version === version) return true;
+  return checkpoint.mode === "deferred" && version > checkpoint.version &&
+    new SceneExtractionStore(input.db, input.execution.roleId)
+      .isOnlyAmendments(input.windowId, checkpoint.version, version);
 }
 
 export const locationPatch = (background: SceneBackground): SceneLedgerPatch => ({
@@ -42,11 +54,11 @@ export async function extractTurnScene(input: SceneTurn & {
   const sourceCurrent = () => sceneSourceKey(store.getExecution(execution.executionId),
     store.listClaimedMessages(execution.executionId)) === checkpoint.sourceKey;
   const latest = sceneLedgerStore.getWindowState(windowId, dialogueMode);
-  sceneOutput.stale = checkpoint.version !== latest.version || checkpoint.stageEntryId !== latest.stageEntryId ||
+  sceneOutput.stale = !sameSceneVersion(input, latest.version) || checkpoint.stageEntryId !== latest.stageEntryId ||
     checkpoint.definitionRevision !== store.getRoleContext().definitionRevision ||
     checkpoint.presetVersion !== resolvedPreset.version || !sourceCurrent();
   if (sceneOutput.stale || !input.mayDispatch) {
-    if (sceneOutput.mode === "assisted") sceneOutput.invalid = true;
+    if (sceneOutput.external) sceneOutput.invalid = true;
     return;
   }
   await sceneOutput.extract({
@@ -59,7 +71,6 @@ export async function extractTurnScene(input: SceneTurn & {
 
 /** 必须在 commitConversation 已持有的原事务内执行。此处只有同步复查、合入与独立复核入队。 */
 export function commitTurnScene(input: SceneTurn & {
-  db: Database.Database;
   replyChannel: MessageChannel;
   completionOnly: boolean;
   initialOutfitBrief: OutfitBrief | null;
@@ -99,9 +110,10 @@ export function commitTurnScene(input: SceneTurn & {
       return;
     }
     const { patches: collectedScenePatches, captures: collectedCapturedBlocks, invalid: invalidScenePatch } = sceneOutput;
+    let baseVersion = sceneStateRecord?.version;
     if (checkpoint) {
       const latest = sceneLedgerStore.getWindowState(windowId, dialogueMode);
-      if (sceneOutput.stale || checkpoint.version !== latest.version || checkpoint.stageEntryId !== latest.stageEntryId ||
+      if (sceneOutput.stale || !sameSceneVersion(input, latest.version) || checkpoint.stageEntryId !== latest.stageEntryId ||
           checkpoint.definitionRevision !== store.getRoleContext().definitionRevision) {
         // 手改优先。跳过整次场景合入，连换场和瞬时动作清理也不能覆盖新快照。
         sceneLedgerStore.saveMessageSnapshot({
@@ -110,6 +122,7 @@ export function commitTurnScene(input: SceneTurn & {
         });
         return;
       }
+      baseVersion = latest.version;
     }
     const hasStoredLedger = (sceneStateRecord?.version ?? 0) > 0;
     if (
@@ -155,12 +168,12 @@ export function commitTurnScene(input: SceneTurn & {
       messageId: replyMessage.messageId,
       sequence: replyMessage.sequence,
       replyStageId,
-      ...(resetScene && sceneStateRecord ? { laterSceneFromVersion: sceneStateRecord.version } : {}),
-      ...((checkFacts || sceneOutput.mode === "assisted") && resolvedPreset.enabledBuiltinGroups.has("goals") ? {
+      ...(resetScene && baseVersion !== undefined ? { laterSceneFromVersion: baseVersion } : {}),
+      ...((checkFacts || sceneOutput.external) && resolvedPreset.enabledBuiltinGroups.has("goals") ? {
         goalEvidence: {
           // 提取时只使用本轮相对编号，落账前必须再用实际消息和最终正文核对一次。
-          ...(sceneOutput.mode === "assisted" ? { assisted: true } : {}),
-          checkProgress: sceneOutput.mode === "assisted" || checkProgress,
+          ...(sceneOutput.external ? { assisted: true } : {}),
+          checkProgress: sceneOutput.external || checkProgress,
           lines: [
             ...pendingMessages.map(m => ({ source: "user" as const, sequence: m.sequence, text: m.content })),
             { source: "self" as const, sequence: replyMessage.sequence, text: replyMessage.content },
@@ -178,6 +191,16 @@ export function commitTurnScene(input: SceneTurn & {
       invalidScenePatch,
       now,
     });
+    if (checkpoint?.mode === "deferred" && sceneOutput.deferReady) {
+      // 不存双份正文。与消息、前台可靠事实、复核候选同成同败，后台按出处重取。
+      new SceneExtractionStore(db, execution.roleId).enqueue({
+        windowId, dialogueMode, executionId: execution.executionId, messageId: replyMessage.messageId,
+        sequence: replyMessage.sequence, sourceKey: checkpoint.sourceKey, replyKey: sceneReplyKey(replyMessage.content),
+        bindingKey: checkpoint.bindingKey, stageEntryId: updated.stageEntryId, version: updated.version,
+        presetVersion: checkpoint.presetVersion, definitionRevision: checkpoint.definitionRevision,
+        resetScene, protectPlace: lastArrival !== undefined, now,
+      });
+    }
     if (stageVerificationStore !== null && cardRevision !== null && replyStageId !== null &&
       frozenReplyStage?.stageEntryId === updated.stageEntryId &&
       cardRuntime.transition.canReview(replyChannel, updated.state.progression?.stageLocked === true)

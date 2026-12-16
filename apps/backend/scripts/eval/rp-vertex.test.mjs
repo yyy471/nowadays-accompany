@@ -64,7 +64,7 @@ test("默认不转发，显式试验按用途分开统计同型号与 DeepSeek�
   const baseline = await invoke([]);
   assert.equal(baseline.sceneExtraction, undefined);
   assert.ok(calls.length && calls.every(c => !c.extracting && c.key === primary));
-  for (const [mode, model] of [["shadow", "same"], ["assisted", "deepseek"]]) {
+  for (const [mode, model] of [["shadow", "same"], ["assisted", "deepseek"], ["deferred", "deepseek"]]) {
     const run = await invoke(["--scene-extraction=" + mode, "--scene-model=" + model,
       ...(model === "same" ? [] : ["--scene-timeout-ms=20000"])]);
     assert.equal(run.sceneExtraction.timeoutMs, model === "same" ? 7000 : 20000);
@@ -74,6 +74,11 @@ test("默认不转发，显式试验按用途分开统计同型号与 DeepSeek�
     assert.equal(run.byPurpose.extraction.output, 36);
     assert.equal(run.byPurpose.primary.calls, 4);
     assert.equal(run.turns[0].location, mode === "shadow" ? "门厅" : "车站");
+    if (mode === "deferred") {
+      assert.deepEqual(run.turns[0].deferred, { status: "applied", attempt: 1 });
+      assert.equal(run.turns[2].deferred, null);
+      assert.ok(run.turns.every(turn => turn.foregroundIdleMs <= turn.quiescentMs));
+    }
     const extracted = run.calls.filter(call => call.kind === "scene_extraction");
     assert.deepEqual(extracted.map(call => call.turn), [1, 2, 4]);
     assert.equal(extracted[0].hasPatch, true);
@@ -105,7 +110,7 @@ test("目标联调分开统计候选与实际入账，过滤未知步骤和引�
   assert.equal(baseline.calls[0].proposedGoals[0].title, "内联私密");
   assert.deepEqual(baseline.calls[0].removedGoals, ["移除私密"]);
   assert.ok(Array.isArray(baseline.turns[0].goals));
-  for (const mode of ["shadow", "assisted"]) {
+  for (const mode of ["shadow", "assisted", "deferred"]) {
     const run = await invoke(["--scene-extraction=" + mode, "--scene-model=same"]);
     const extracted = run.calls.filter(c => c.kind === "scene_extraction");
     assert.equal(extracted.length, run.turns.length);
@@ -114,7 +119,7 @@ test("目标联调分开统计候选与实际入账，过滤未知步骤和引�
     assert.deepEqual(extracted[0].candidateGoalSteps, { intent: 1, invalid: 1 });
     assert.equal(extracted[0].rejectedCount, 1);
     assert.equal(extracted[0].hasPatch, true);
-    assert.deepEqual(run.turns[0].recordedGoalSteps, mode === "assisted" ? { intent: 1 } : {});
+    assert.deepEqual(run.turns[0].recordedGoalSteps, mode !== "shadow" ? { intent: 1 } : {});
     for (const turn of run.turns.slice(1)) assert.deepEqual(turn.recordedGoalSteps, {});
     assert.ok(run.turns.every(turn => !("goals" in turn)));
     assert.doesNotMatch(JSON.stringify(run), /私密|proposedGoals|removedGoals/u);

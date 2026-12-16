@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { MAX_SCENE_IMAGE_REDRAW_PROMPT_CHARS, SceneImageNotSelected } from "../../domain/scene-image.js";
 import { SceneImageSettingsStore } from "../../storage/media/scene-image-settings-store.js";
+import { SceneExtractionStore } from "../../storage/conversation/scene-extraction-store.js";
 import {
   AppError,
   MessageNotFoundError,
@@ -184,9 +185,20 @@ export class SceneImageService {
     return attachPinnedReferences({ version: 1, settings, service: null }, db, roleId);
   }
 
+  resumeAutomatic(roleId: string): void {
+    if (this.closed || this.isRoleDeleting(roleId)) return;
+    const windows = this.roleAccess.withStore(roleId, ({ business }) => new Set(
+      new SceneImageStore(business.db, roleId).listUnfinished()
+        .filter(task => task.trigger === "auto" && task.status === "queued").map(task => task.windowId),
+    ));
+    for (const windowId of windows) this.dispatchAutomatic(roleId, windowId);
+  }
+
   dispatchAutomatic(roleId: string, windowId: string): void {
     if (this.closed || this.isRoleDeleting(roleId) || this.automaticWindows.has(windowId)) return;
     const queued = this.roleAccess.withStore(roleId, storage => {
+      // 自动任务已有持久队列。正常派发、前一张图结束和重启恢复都需要等待场景补写。
+      if (new SceneExtractionStore(storage.business.db, roleId).hasOpen(windowId)) return null;
       const store = new SceneImageStore(storage.business.db, roleId);
       const task = store.nextAutomatic(windowId);
       return task ? { task, config: store.getTaskConfig(task.taskId) } : null;

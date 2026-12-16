@@ -4,7 +4,7 @@
  * RP_PARALLEL 指定并发案例数。RP_LOW=1 单独比较角色预设中的低推理，报告中记录该配置。
  * RP_PREFIX_BATCH 可选。仅对无工具、无换卡的普通直聊重放既有公开回复，末轮走实网，单独留证。
  * node --import tsx scripts/eval/rp-vertex.mjs <批次名> <案例名...>
- * 现场提取试验须同时指定 --scene-extraction=shadow|assisted 和 --scene-model=same|deepseek。
+ * 现场提取试验须同时指定 --scene-extraction=shadow|assisted|deferred 和 --scene-model=same|deepseek。
  * same 仍按辅助用途单独请求 Vertex。deepseek 仅使用独立 RP_DEEPSEEK_KEY 和受限现场材料。
  * --scene-timeout-ms=20000 可延长观测等待，缺省跟随后端。内置合成卡可用 boothPhone。
  */
@@ -29,7 +29,7 @@ const target = values["scene-model"]?.[0];
 const timeout = values["scene-timeout-ms"]?.[0];
 if (Object.keys(values).length && (
   Object.values(values).some(options => options.length !== 1) ||
-  !["shadow", "assisted"].includes(mode) || !["same", "deepseek"].includes(target) ||
+  !["shadow", "assisted", "deferred"].includes(mode) || !["same", "deepseek"].includes(target) ||
   (timeout !== undefined && (!/^[1-9]\d{0,4}$/u.test(timeout) || Number(timeout) > 30000))
 )) throw new Error("INVALID_SCENE_EXPERIMENT");
 const { RP_VERTEX_KEY: key, RP_CARD_ROOT: cards } = process.env;
@@ -334,10 +334,21 @@ async function play(id) {
         const prior=new Set(messages.list(roleId,w,null,60).items.map(m=>m.messageId));
         const submittedAt = Date.now();
         const sent=c.submitMessage(roleId,w,{content,channel,submissionId:randomUUID(),sourcePlatform:"nowadays"});
+        if (sceneExtraction) {
+          await c.waitForIdle(roleId,slow?480000:240000);
+          step.foregroundIdleMs = Date.now() - submittedAt;
+        }
         await c.waitForQuiescent(roleId,slow?480000:240000);
         if (sceneExtraction) {
           step.quiescentMs = Date.now() - submittedAt;
           step.invalidScenePatch = c.getWindowSceneState(roleId,w).lastScenePatchInvalid;
+          if (mode === "deferred") {
+            // 模型请求成功不一定意味着已落账，另列持久任务终态和领取次数。
+            step.deferred = app.roleAccess.withStore(roleId, ({ business }) => business.db.prepare(`
+              SELECT status, attempt FROM scene_extraction_jobs WHERE role_id = ?
+                AND execution_id = (SELECT processed_by_execution_id FROM messages WHERE message_id = ?)`)
+              .get(roleId, sent.message.messageId)) ?? null;
+          }
           const call = run.calls.findLast(entry => entry.turn === run.turns.length && entry.kind === "scene_extraction");
           if (call) {
             // 传输完成与候选校验分开记录。只回读该临时角色、该轮执行的提取结算。

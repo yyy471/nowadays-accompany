@@ -1,6 +1,15 @@
 import type { RequiredColumns, RequiredIndex } from "./schema-verify.js";
 
 export const BUSINESS_COLUMNS: readonly RequiredColumns[] = [
+  {
+    table: "scene_extraction_jobs",
+    columns: [
+      "message_id", "execution_id", "role_id", "window_id", "sequence", "dialogue_mode",
+      "binding_key", "source_key", "reply_key", "stage_entry_id", "definition_revision", "preset_version",
+      "version", "expected_version", "applied_version", "reset_scene", "protect_place",
+      "status", "attempt", "created_at", "updated_at",
+    ],
+  },
   { table: "pending_model_usage", columns: ["model_call_id"] },
   { table: "engineering_pending_results", columns: ["job_id", "result_json"] },
   { table: "task_plans", columns: ["task_id", "plan_json", "created_at"] },
@@ -371,6 +380,18 @@ export const BUSINESS_COLUMNS: readonly RequiredColumns[] = [
 ];
 
 export const BUSINESS_INDEXES: readonly RequiredIndex[] = [
+  {
+    name: "idx_scene_extraction_open", table: "scene_extraction_jobs", columns: ["role_id", "window_id", "sequence"],
+    unique: false, partial: true, predicate: "status IN ('pending', 'running')",
+  },
+  {
+    name: "idx_scene_extraction_applied", table: "scene_extraction_jobs", columns: ["role_id", "window_id", "applied_version"],
+    unique: true, partial: true, predicate: "applied_version IS NOT NULL",
+  },
+  {
+    name: "idx_messages_processed_users", table: "messages", columns: ["processed_by_execution_id", "sequence"],
+    unique: false, partial: true, predicate: "sender = 'user' AND processed_by_execution_id IS NOT NULL",
+  },
   { name: "idx_execution_tasks_task", table: "execution_tasks", columns: ["task_id","execution_id"], unique: false, partial: false },
   {
     name: "idx_tool_calls_dialogue_action",

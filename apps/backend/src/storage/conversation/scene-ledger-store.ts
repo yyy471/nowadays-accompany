@@ -11,6 +11,7 @@
 
 import type Database from "better-sqlite3";
 import { AppError } from "../../domain/errors.js";
+import { amendSceneFrames, type SceneAmendmentInput } from "./scene-ledger-amendment.js";
 import { StageVerificationStore, type StageEntry, type StageEvidenceVersion, type StageVerificationCandidate } from "./stage-verification-store.js";
 import {
   createEmptyWindowSceneState,
@@ -22,6 +23,7 @@ import {
   prepareScenePatchesForTurn,
   roleAttireSchema,
   sceneChangeFlagsSchema,
+  windowSceneStateSchema,
   type DialogueMode,
   type SceneChangeFlags,
   type SceneLedgerPatch,
@@ -731,6 +733,78 @@ export class SceneLedgerStore {
           updatedAt: input.now,
         },
       };
+    })();
+  }
+
+  /** 调用方在同一事务内确认队首和消息修订。这里再次核对整段快照，全部通过后才写入。 */
+  amendExtractedScene(input: SceneAmendmentInput): WindowSceneStateRecord | null {
+    const { windowId, dialogueMode, expectedVersion, chain, stageEntryId, now } = input;
+    if (!chain.length) return null;
+    return this.db.transaction(() => {
+      const latest = this.getWindowState(windowId, dialogueMode);
+      if (latest.version !== expectedVersion || latest.stageEntryId !== stageEntryId ||
+          latest.lastMessageId !== chain.at(-1)!.messageId) return null;
+      const rows = this.db.prepare(
+        `SELECT s.message_id, s.window_id, s.sequence, s.snapshot_json, s.change_flags_json, s.created_at, m.status
+           FROM message_scene_snapshots s JOIN messages m ON m.message_id = s.message_id
+          WHERE s.role_id = ? AND s.window_id = ? AND s.sequence >= ?
+            AND m.window_id = s.window_id AND m.sequence = s.sequence AND m.deleted_at IS NULL
+            AND m.sender = 'assistant' AND m.channel = 'scene' AND m.status IN ('completed','interrupted')
+          ORDER BY s.sequence LIMIT ?`,
+      ).all(this.roleId, windowId, chain[0]!.sequence, chain.length + 1) as (SnapshotRow & { status: string })[];
+      if (rows.length !== chain.length) return null;
+      const originals = [];
+      for (const [i, row] of rows.entries()) {
+        if (row.status !== "completed" || row.message_id !== chain[i]!.messageId ||
+            row.sequence !== chain[i]!.sequence || (i > 0 && row.sequence <= rows[i - 1]!.sequence)) return null;
+        // 不能把破损快照按空状态处理，否则会把前台已经交付的事实整个清空。
+        try {
+          const data: Record<string, unknown> = JSON.parse(row.snapshot_json);
+          const flags: Record<string, unknown> = JSON.parse(row.change_flags_json);
+          const snapshot = windowSceneStateSchema.safeParse(data);
+          const changeFlags = sceneChangeFlagsSchema.safeParse(flags);
+          if (!snapshot.success || !changeFlags.success || !data.timeAndScene || data.replyStageOnly) return null;
+          originals.push({ data, flags, snapshot: snapshot.data, changeFlags: changeFlags.data });
+        } catch {
+          return null;
+        }
+      }
+      if (extractChangedSectionKeys(originals.at(-1)!.snapshot, latest.state).length) return null;
+      const { frames, lastChanged, invalid } = amendSceneFrames(input, originals);
+      const update = this.db.prepare(
+        `UPDATE message_scene_snapshots SET snapshot_json = ?, change_flags_json = ?
+          WHERE message_id = ? AND role_id = ? AND window_id = ? AND sequence = ?`,
+      );
+      for (const [i, frame] of frames.entries()) {
+        const original = originals[i]!;
+        if (frame === original && (i !== 0 || (original.flags.invalidScenePatch === true) === invalid)) continue;
+        // 保留 previousAttire、replyStageId、创建时刻及其他回放数据，不替换消息或重建快照行。
+        const flags: Record<string, unknown> = { ...original.flags, ...frame.changeFlags };
+        if (i === 0) {
+          if (invalid) flags.invalidScenePatch = true;
+          else delete flags.invalidScenePatch;
+        }
+        const saved = frame === original ? rows[i]!.snapshot_json : JSON.stringify({ ...original.data, ...frame.snapshot });
+        update.run(saved, JSON.stringify(flags), chain[i]!.messageId, this.roleId, windowId, chain[i]!.sequence);
+      }
+      if (!lastChanged.size) return latest;
+      const state = frames.at(-1)!.snapshot;
+      const lastUpdatedSeq = { ...latest.sectionMeta.lastUpdatedSeq };
+      const updatedKeys = new Set(latest.sectionMeta.updatedKeys);
+      for (const [key, sequence] of lastChanged) {
+        lastUpdatedSeq[key] = sequence;
+        // “本轮更新”只标窗口锚点这一轮；早先消息的补写不会变成末轮的新动作。
+        if (sequence === chain.at(-1)!.sequence) updatedKeys.add(key);
+        else updatedKeys.delete(key);
+      }
+      return this.saveWindowState({
+        windowId, state, expectedVersion, now,
+        sectionMeta: {
+          updatedKeys: [...updatedKeys],
+          staleKeys: latest.sectionMeta.staleKeys.filter(key => !lastChanged.has(key)),
+          lastUpdatedSeq,
+        },
+      });
     })();
   }
 

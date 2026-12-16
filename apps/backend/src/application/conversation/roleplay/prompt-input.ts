@@ -1,4 +1,4 @@
-import type { AgentSegmentStopKind, ClaimedMessage, ConversationTool, RecallBrief, SkillBrief } from "../../../domain/conversation.js";
+import type { AgentSceneOutputContext, AgentSegmentStopKind, ClaimedMessage, ConversationTool, RecallBrief, SkillBrief } from "../../../domain/conversation.js";
 import type { ResolvedDialoguePreset } from "../../../domain/dialogue-preset.js";
 import type { WindowSceneState } from "../../../domain/scene-ledger.js";
 import type { RoleContext } from "./runtime-types.js";
@@ -87,7 +87,7 @@ export interface RoleplayPromptInput {
   laterScene?: boolean;
   dialoguePreset?: ResolvedDialoguePreset | null;
   /** 辅助提取只接管现场的内置账本字段。阶段线索、演出、工具仍由主模型决定。 */
-  sceneOutputMode?: "inline" | "shadow" | "assisted";
+  sceneOutputMode?: "inline" | AgentSceneOutputContext["mode"];
   /** 本次是否由无用户消息的故事自动推进触发（DL-203）。 */
   storyContinue?: boolean;
   /**
@@ -107,6 +107,8 @@ export interface RoleplayPromptInput {
   sceneLedger?: {
     enabled: boolean;
     state: WindowSceneState;
+    /** 最近的有效消息尚未全部核实，临时以对话原文为准。 */
+    incomplete?: boolean;
   } | null;
   /** DL-225：自主反思与晚间回顾专用的 Layer 4 今日回顾材料（绝不进入直聊与 Layer 1/2）。 */
   reflectionContext?: string | null;

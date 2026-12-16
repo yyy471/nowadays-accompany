@@ -68,6 +68,9 @@ export const sceneState: ContextProvider = ({ input, policy }, draft) => {
   const scene = input.sceneLedger?.state;
   if (!scene) return;
   const turnRequiredLines: string[] = [];
+  if (input.sceneLedger?.incomplete) {
+    turnRequiredLines.push("最近一幕以对话中的原话和实际动作接续。没有交代的经过与结果留空，不把提议当成应允。");
+  }
   const formattedScene =
     resolvedPreset !== null
       ? formatSceneStateForPrompt(scene, {
@@ -77,17 +80,15 @@ export const sceneState: ContextProvider = ({ input, policy }, draft) => {
           captureItems: resolvedPreset.tagCaptureItems,
         })
       : formatSceneStateForPrompt(scene, { directDialogue: policy.directCharacterReply });
-  if (isSceneLedgerEmpty(scene) || formattedScene.length === 0) {
-    if (writableSceneOutput) {
-      turnRequiredLines.push(
-        "【当前场景账本】尚未初始化。请在正文结束后输出本轮已启用字段的初始场景状态。",
-      );
-    }
-  } else {
+  // 空账本的判断专用于可写字段。用户锁定规则即使是唯一可见内容也必须保留。
+  if (formattedScene.length > 0) {
     turnRequiredLines.push(
-      "【当前场景账本（最新一份，仅此一份）】",
+      input.sceneLedger?.incomplete ? "【当前仍可确认的现场】" : "【当前场景账本（最新一份，仅此一份）】",
       formattedScene,
     );
+  }
+  if (writableSceneOutput && (isSceneLedgerEmpty(scene) || !formattedScene)) {
+    turnRequiredLines.push("【当前场景账本】尚未初始化。请在正文结束后输出本轮已启用字段的初始场景状态。");
   }
   draft.add("turnRequired", "scene.state", "当前启用的场景账本快照", turnRequiredLines);
 };

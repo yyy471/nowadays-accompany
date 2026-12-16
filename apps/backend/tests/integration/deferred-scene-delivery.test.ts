@@ -1,0 +1,267 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test, { type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { createBackendApp } from "../../src/bootstrap/app.js";
+import type { ModelPort, ModelRequest, ModelEvent } from "../../src/domain/model.js";
+import { sceneImageSettingsSchema } from "../../src/domain/scene-image-settings.js";
+import { SceneImageStore } from "../../src/storage/media/scene-image-store.js";
+import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
+import { SceneLedgerStore } from "../../src/storage/conversation/scene-ledger-store.js";
+import { SceneExtractionStore } from "../../src/storage/conversation/scene-extraction-store.js";
+import { RoleDialoguePresetStore } from "../../src/storage/role/role-dialogue-preset-store.js";
+import { createFixture, deferred } from "../fixtures/conversation-fixture.js";
+
+const first = "我负责整理相册。";
+const second = "我正在整理相册。";
+const arrived = "*她走进车站。*";
+const proposal = JSON.stringify({
+  changes: [{ field: "location", value: "车站", source: "R1", quote: "她走进车站" }],
+  goals: [{ title: "整理相册", quote: first, step: "accepted", source: "U1" }],
+});
+const started = JSON.stringify({ goals: [{ title: "整理相册", quote: second, step: "started", source: "U1" }] });
+const empty = '{"changes":[],"goals":[]}';
+const script = (text: string): ModelEvent[] => [{ type: "text_delta", text }, { type: "completed", stopReason: "stop" }];
+
+async function openConversation(t: TestContext, options: { staged?: boolean; blockSecond?: boolean } = {}) {
+  const fixture = createFixture([]);
+  const { roleId, windowId } = fixture;
+  const resourceId = fixture.app.services.resources.listBindings(roleId).find(b => b.capability === "chat_model")!.resourceId;
+  if (options.staged) {
+    fixture.app.services.roles.updateDefinition(roleId, {
+      definition: { text: "书店角色", payload: { stageCardSet: {
+        spec: "nowadays.stage-card-bundle/v1", name: "书店角色", defaultStageId: "closed",
+        stages: [
+          { stageId: "closed", title: "等待", order: 1, profile: "站在柜台前。",
+            transitions: [{ toStageId: "open", trigger: "用户已当面在柜台递出纸质信封。" }] },
+          { stageId: "open", title: "完成", order: 2, profile: "继续当前活动。" },
+        ],
+      } } },
+    });
+    fixture.app.conversation.setWindowStage(roleId, windowId, { stageId: "closed" });
+  }
+  fixture.app.roleAccess.withStore(roleId, ({ business }) => {
+    new RoleDialoguePresetStore(business.db, roleId).saveConfig({ legacySceneLedgerEnabled: true }, null);
+  });
+  await fixture.app.close();
+  const release = deferred<void>(), begun = deferred<void>(), secondTurn = deferred<void>(), continueTurn = deferred<void>();
+  const aux: ModelRequest[] = [], primary: ModelRequest[] = [], reviews: string[] = [], automatic: string[] = [];
+  const extractor: ModelPort = {
+    async *stream(request) {
+      aux.push(request);
+      const index = aux.length;
+      if (index === 1) {
+        begun.resolve();
+        await release.promise;
+      }
+      const { sources } = JSON.parse(request.messages[0]!.content as string);
+      yield* script(sources.R1 === arrived ? proposal : sources.U1 === second ? started : empty);
+    },
+  };
+  const actor: ModelPort = {
+    async *stream(request) {
+      if (request.system.includes("这是自动判图")) {
+        automatic.push(String(request.messages[0]?.content));
+        yield* script('{"draw":false,"reason":"本轮不需出图。"}');
+        return;
+      }
+      if (request.system.includes("严格复核器（Verifier）")) {
+        reviews.push(String(request.messages[0]?.content));
+        yield* script('{"approved":false}');
+        return;
+      }
+      primary.push(request);
+      if (options.blockSecond && primary.length === 2) {
+        secondTurn.resolve();
+        await continueTurn.promise;
+      }
+      yield* script(primary.length === 1 ? arrived : "“嗯。”");
+    },
+  };
+  const open = (modelName: string | null = "offline-scene") => createBackendApp(fixture.app.config, {
+    disableMemoryRuntime: true, disablePresetAssistant: true,
+    ...(modelName ? { sceneExtraction: { mode: "deferred" as const, roleIds: [roleId], resourceId, modelName, timeoutMs: 20_000 } } : {}),
+    modelPortFactory: binding => binding.capability === "scene_extraction" ? extractor : actor,
+  });
+  let app = open();
+  t.after(async () => { release.resolve(); continueTurn.resolve(); await app.close(); await fixture.close(); });
+  return {
+    get app() { return app; }, roleId, windowId, aux, primary, reviews, automatic, release, begun, secondTurn, continueTurn,
+    restart: async (model?: string | null) => { await app.close(); app = open(model); },
+    send: (content: string) => app.conversation.submitMessage(roleId, windowId,
+      { content, submissionId: randomUUID(), sourcePlatform: "nowadays" }),
+    idle: () => app.conversation.waitForIdle(roleId, 4000),
+    settled: () => app.conversation.waitForQuiescent(roleId, 5000),
+    ledger: () => app.conversation.getWindowSceneState(roleId, windowId),
+    job: (id: string) => app.roleAccess.withStore(roleId, ({ business }) => new SceneExtractionStore(business.db, roleId).get(id)),
+    snapshot: (id: string) => app.roleAccess.withStore(roleId, ({ business }) => new SceneLedgerStore(business.db, roleId).getMessageSnapshot(id)),
+    replies: () => app.services.messages.list(roleId, windowId, null, 40).items.filter(m => m.sender === "assistant"),
+    events: () => app.roleAccess.withStore(roleId, ({ business }) => new ConversationStore(business.db, roleId).listStreamEventsAfter(windowId, 0)),
+  };
+}
+
+test("后台提取未返回时可立即接话，前台不重交付，轮末快照按原话顺序追平", { timeout: 15_000 }, async t => {
+  const f = await openConversation(t);
+  const initial = f.ledger();
+  initial.state.timeAndScene.location = "待更新旧地点";
+  initial.state.userLocked.windowRules.push("请保留固定窗口规则");
+  f.app.conversation.updateWindowSceneState(f.roleId, f.windowId, { state: initial.state, expectedVersion: initial.version });
+  f.send(first);
+  await f.begun.promise;
+  await f.idle();
+  const a = f.replies()[0]!;
+  assert.equal(a.status, "completed");
+  assert.equal(f.job(a.messageId)?.status, "running");
+  assert.equal(f.events().filter(e => e.type === "message_completed").length, 1);
+  assert.equal(f.ledger().state.goals.length, 0);
+  const user = f.send(second);
+  await f.idle();
+  const b = f.replies()[1]!;
+  assert.equal(f.job(b.messageId)?.status, "pending");
+  assert.equal(f.aux.length, 1);
+  const turn = f.primary[1]!;
+  assert.doesNotMatch(turn.system + turn.turnContext, /待更新旧地点|nd:scene|upsertPresent/);
+  assert.match(turn.turnContext!, /请保留固定窗口规则/);
+  assert.match(JSON.stringify(turn.messages), /她走进车站/);
+  f.release.resolve();
+  await f.settled();
+  assert.deepEqual([a, b].map(r => f.job(r.messageId)?.status), ["applied", "applied"]);
+  assert.equal(f.aux.length, 2);
+  const input = JSON.parse(String(f.aux[1]!.messages[0]!.content));
+  assert.deepEqual(input.before.goals, [{ title: "整理相册", step: "accepted", source: "user" }]);
+  assert.deepEqual(input.sources, { U1: second, R1: "“嗯。”" });
+  assert.equal(f.snapshot(a.messageId)?.snapshot.goals[0]?.lastStep?.step, "accepted");
+  assert.deepEqual(f.ledger().state.goals[0]?.lastStep, { step: "started", sequence: user.message.sequence, source: "user" });
+  assert.equal(f.ledger().state.timeAndScene.location, "车站");
+  assert.deepEqual(f.snapshot(b.messageId)?.snapshot, f.ledger().state);
+  const events = f.events().filter(e => e.type === "message_completed" || e.type === "scene_state_updated");
+  assert.deepEqual(events.map(e => e.type), ["scene_state_updated", "message_completed",
+    "scene_state_updated", "message_completed", "scene_state_updated", "scene_state_updated"]);
+  assert.equal(f.primary.length, 2);
+});
+
+test("前一轮在新正文生成途中补写，允许跨过纯后台版本且不漏掉新一轮", { timeout: 12_000 }, async t => {
+  const f = await openConversation(t, { blockSecond: true });
+  f.send(first);
+  await f.begun.promise;
+  const id = f.replies()[0]!.messageId;
+  f.send(second);
+  await f.secondTurn.promise;
+  f.release.resolve();
+  for (let i = 0; i < 200 && f.job(id)?.status === "running"; i++) await delay(10);
+  assert.equal(f.job(id)?.status, "applied");
+  f.continueTurn.resolve();
+  await f.settled();
+  assert.equal(f.aux.length, 2);
+  assert.equal(f.ledger().state.goals[0]?.lastStep?.step, "started");
+  assert.equal(f.ledger().state.timeAndScene.location, "车站");
+});
+
+test("手改发生在后台回包之前，旧结果不会覆盖手改或伪造场景更新", { timeout: 12_000 }, async t => {
+  const f = await openConversation(t);
+  f.send(first);
+  await f.begun.promise;
+  const initial = f.ledger();
+  initial.state.timeAndScene.location = "用户已更正";
+  f.app.conversation.updateWindowSceneState(f.roleId, f.windowId, { state: initial.state, expectedVersion: initial.version });
+  const latest = f.ledger();
+  f.release.resolve();
+  await f.settled();
+  assert.deepEqual(f.ledger(), latest);
+  assert.equal(f.job(f.replies()[0]!.messageId)?.status, "stale");
+});
+
+test("重新回答使已发出的旧请求失效，删除替代消息后不复活旧事实", { timeout: 12_000 }, async t => {
+  const f = await openConversation(t);
+  f.send(first);
+  await f.begun.promise;
+  await f.idle();
+  const old = f.replies()[0]!.messageId;
+  f.app.conversation.regenerateLatestReply(f.roleId, f.windowId, old);
+  await f.idle();
+  const replacement = f.replies().at(-1)!;
+  assert.notEqual(replacement.messageId, old);
+  f.release.resolve();
+  await f.settled();
+  assert.equal(f.job(old)?.status, "stale");
+  assert.equal(f.job(replacement.messageId)?.status, "empty");
+  assert.equal(f.ledger().state.timeAndScene.location, "");
+  assert.deepEqual(f.ledger().state.goals, []);
+  f.app.conversation.softDeleteLatestMessage(f.roleId, f.windowId, replacement.messageId);
+  await f.restart();
+  await f.settled();
+  assert.deepEqual(f.ledger().state.goals, []);
+  assert.equal(f.aux.length, 2);
+});
+
+test("阶段复核在补写后读取同一条消息的完整现场，未返回前不触发", { timeout: 12_000 }, async t => {
+  const f = await openConversation(t, { staged: true });
+  f.send("我在柜台当面递出纸质信封。");
+  await f.begun.promise;
+  await f.idle();
+  assert.equal(f.reviews.length, 0);
+  f.release.resolve();
+  await f.settled();
+  assert.equal(f.reviews.length, 1);
+  assert.match(f.reviews[0]!, /车站/);
+  assert.equal(f.ledger().state.progression?.currentStageId, "closed");
+});
+
+for (const action of ["重启", "停止再恢复"] as const) {
+  test("同事务创建的自动判图等待提取，" + action + "后仍只判一次", { timeout: 12_000 }, async t => {
+    const f = await openConversation(t);
+    const service = f.app.services.imageServices.create({
+      name: "离线占位", config: { protocol: "comfyui", baseUrl: "http://127.0.0.1:1" },
+    });
+    f.app.services.sceneImageSettings.save(f.roleId, sceneImageSettingsSchema.parse({
+      serviceId: service.serviceId, modelType: "text2img", modelPath: "offline.safetensors", autoGenerateEnabled: true,
+    }));
+    f.send(first);
+    await f.begun.promise;
+    const id = f.replies()[0]!.messageId;
+    const task = () => f.app.roleAccess.withStore(f.roleId, ({ business }) =>
+      new SceneImageStore(business.db, f.roleId).listForMessages(f.windowId, [id])[0]!);
+    assert.equal(task().status, "queued");
+    assert.equal(f.automatic.length, 0);
+    if (action === "重启") {
+      await f.restart();
+      assert.equal(task().status, "queued");
+      f.release.resolve();
+    } else {
+      f.app.services.activity.requestStop(f.roleId);
+      f.release.resolve();
+      await f.settled();
+      assert.equal(f.app.services.activity.view(f.roleId).state, "stopped");
+      assert.equal(task().status, "queued");
+      f.app.services.activity.resume(f.roleId);
+    }
+    await f.settled();
+    await f.app.services.sceneImages.waitForIdle(f.roleId);
+    assert.equal(f.job(id)?.status, action === "重启" ? "applied" : "stale");
+    assert.equal(f.automatic.length, 1);
+    assert.equal(task().errorCode, "SCENE_IMAGE_AUTO_NOT_SELECTED");
+  });
+}
+
+for (const mode of ["same", "changed", "disabled"] as const) {
+  test("已提交的待办跨重启只在授权和路由保持一致时恢复 " + mode, { timeout: 12_000 }, async t => {
+    const f = await openConversation(t);
+    f.send(first);
+    await f.begun.promise;
+    const id = f.replies()[0]!.messageId;
+    await f.restart(mode === "disabled" ? null : mode === "same" ? undefined : "another-model");
+    f.release.resolve();
+    await f.settled();
+    const expected = mode === "same";
+    assert.equal(f.aux.length, expected ? 2 : 1);
+    assert.equal(f.primary.length, 1);
+    // 领取次数包含校验后拒绝的任务，实际外发次数按上面的模型请求单独核对。
+    assert.equal(f.job(id)?.attempt, mode === "disabled" ? 1 : 2);
+    assert.equal(f.job(id)?.status, expected ? "applied" : "stale");
+    assert.equal(f.ledger().state.timeAndScene.location, expected ? "车站" : "");
+    assert.equal(f.events().filter(e => e.type === "message_completed").length, 1);
+    await f.restart();
+    await f.settled();
+    assert.equal(f.aux.length, expected ? 2 : 1);
+  });
+}

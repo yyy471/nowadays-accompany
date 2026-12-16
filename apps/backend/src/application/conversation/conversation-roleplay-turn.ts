@@ -7,6 +7,7 @@ import { resolveEffectiveRolePreset } from "../../domain/dialogue-preset.js";
 import { createEmptyWindowSceneState, type DialogueMode } from "../../domain/scene-ledger.js";
 import type { ConversationStore } from "../../storage/conversation/conversation-store.js";
 import { SceneLedgerStore } from "../../storage/conversation/scene-ledger-store.js";
+import { SceneExtractionStore } from "../../storage/conversation/scene-extraction-store.js";
 import { StageVerificationStore } from "../../storage/conversation/stage-verification-store.js";
 import { RoleDialoguePresetStore } from "../../storage/role/role-dialogue-preset-store.js";
 import type { CardRuntimeFactory } from "./roleplay/card-runtime.js";
@@ -43,6 +44,11 @@ export function prepareRoleplayTurn(input: {
   const initialRoleMeta = store.getRoleContext();
   const sceneLedgerStore = directDialogue ? new SceneLedgerStore(db, roleId) : null;
   const sceneStateRecord = sceneLedgerStore?.getWindowState(windowId, dialogueMode) ?? null;
+  const tail = sceneStateRecord?.lastMessageId
+    ? new SceneExtractionStore(db, roleId).get(sceneStateRecord.lastMessageId) : null;
+  // 手工修订后沿用新版本，旧任务不应再遮住用户刚改好的状态。
+  const sceneIncomplete = !!tail && tail.expectedVersion === sceneStateRecord?.version &&
+    (tail.status === "pending" || tail.status === "running" || tail.status === "failed" || tail.status === "stale");
   const autonomyStageId =
     !directDialogue && !isAdminSeat(initialRoleMeta.builtinKey) && initialRoleMeta.definitionPayload.stageCardSet
       ? activeMainStage(db, roleId) : null;
@@ -77,7 +83,8 @@ export function prepareRoleplayTurn(input: {
     snapshot: frozenSceneState ?? createEmptyWindowSceneState(dialogueMode),
   };
   return {
-    resolvedPreset, initialRoleMeta, sceneLedgerStore, sceneStateRecord, frozenSceneState,
+    resolvedPreset, initialRoleMeta, sceneLedgerStore, sceneStateRecord, frozenSceneState, sceneIncomplete,
+    protectPlace: sceneIncomplete && tail.protectPlace,
     cardRuntime, replyStageId, cardRevision, stageHistory, stageVerificationStore,
     frozenReplyStage, transitionAnchor, stageJustChanged, replyStageSnapshot,
   };
