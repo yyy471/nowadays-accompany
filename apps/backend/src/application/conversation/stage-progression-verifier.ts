@@ -606,7 +606,7 @@ export class StageProgressionVerifier {
         stageEnteredAfterSequence: ledger.stageEnteredAfterSequence,
         guardrails: preset.guardrailsEnabled ? selectGuardrailRules(preset.guardrailRules) : [],
         earlier, recentRounds, receipts,
-        sceneLedgerContext: formatSceneStateForPrompt(frozenScene.snapshot),
+        sceneLedgerContext: formatSceneStateForPrompt(frozenScene.snapshot, { directDialogue: true }),
         sceneDiffSummary: buildSceneDiffSummary(db, roleId, windowId, dialogueMode, anchorRow.sequence),
       };
     });

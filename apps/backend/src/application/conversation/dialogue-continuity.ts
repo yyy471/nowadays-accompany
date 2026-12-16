@@ -39,9 +39,9 @@ export function asksAboutOutcome(line: string): boolean {
 }
 
 /** 跳时不会把待办变成既成事实。提示所用的进度来自本轮开始时冻结的可见目标。 */
-export function pendingProgressHint(goals: WindowSceneState["goals"], asking = true): string {
+export function pendingProgressHint(goals: WindowSceneState["goals"], asking = true, direct = false): string {
   const active = goals.filter(g => g.status === "active").slice(-3);
-  const pending = active.map(g => [g.title, g.lastStep && describeGoalStep(g.lastStep), g.progress].filter(Boolean).join(" — "))
+  const pending = active.map(g => [g.title, g.lastStep && describeGoalStep(g.lastStep, direct), g.progress].filter(Boolean).join(" — "))
     .filter(value => value.length <= 150);
   const snapshot = pending.length ? "上次可核实到" + JSON.stringify(pending) + "。本轮新事实优先。" : "";
   const next = asking

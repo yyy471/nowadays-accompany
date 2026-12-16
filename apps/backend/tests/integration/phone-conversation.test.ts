@@ -40,6 +40,11 @@ test("跨渠道核对用同一次模型请求，丢弃临时场记，入库与�
       await f.app.conversation.waitForQuiescent(f.roleId);
     }
     assert.deepEqual(requests.map(req=>!!req.turnContext?.includes("<nd-continuity>")), [false,true,true,false]);
+    const frame = requests[2]!.turnContext?.split("【事实状态】")[1]?.split("\n")[1];
+    assert.ok(frame);
+    assert.match(frame, /对方短信.*我只能问一下/u);
+    assert.doesNotMatch(frame, /我先去问|事情有进展/u);
+    assert.ok(!requests[3]!.turnContext?.includes("【事实状态】"));
     const history = requests.at(-1)!.messages.map(m=>m.content).join("\n");
     assert.match(history,/我先去问/u);
     assert.match(history,/我自己来/u);

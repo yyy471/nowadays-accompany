@@ -68,7 +68,8 @@ import {
 import {
   type AgentRoundPrompt,
 } from "./turn-engine.js";
-import { earlierExchange, findAgentEvidence } from "./conversation-history.js";
+import { dialogueFactHistory, earlierExchange, findAgentEvidence } from "./conversation-history.js";
+import { dialogueFactState, hasFactUpdate } from "./roleplay/fact-state.js";
 import { bindDialogueRecallTools, projectDialogueRecall, refreshDialogueRecallMessages } from "./dialogue-recall-projection.js";
 import {
   formatModelFailureReason,
@@ -80,7 +81,7 @@ import { adjacentInput, dialogueContinuity, recentDecisions, stageEntryLines } f
 import { loadAgentTools, worldbookLookupTool } from "./agent-tools.js";
 import type { AgentToolCatalog } from "./tool-catalog-types.js";
 import {
-  agreementHint, asksAboutOutcome, hasRecentBoundary, keepsReturningToTopic, lastReplyProposed,
+  agreementHint, asksAboutOutcome, hasRecentBoundary, keepsReturningToTopic, lastReplyProposed, mentionsAgreement, possibleRevision,
   recentPlayerEvidence, startsLaterScene, storyContextQuery,
 } from "./dialogue-continuity.js";
 import type {
@@ -604,13 +605,22 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         ? earlierExchange(storage.business.db, roleId, windowId, execution.executionId,
             cycle.state.coveredUntilSequence, pendingLines.join(" "), recent)
         : undefined;
+      // 每次执行只重建一次。专门的约定核对已定位到原对话时，不并排投递另一份状态。
+      const factState = checkFacts && !agreement && !priorExchange && pendingLines.length &&
+        (checkProgress || stageJustChanged || previousProposal || recent.at(-1)?.channel !== replyChannel ||
+          pendingLines.some(line => /[？?]/u.test(line) || mentionsAgreement(line) || possibleRevision(line)))
+        ? dialogueFactState(dialogueFactHistory(storage.business.db, roleId, windowId, execution.executionId, pendingMessages),
+            pendingMessages, { progress: checkProgress, stageEntry: !!stageJustChanged, previousProposal,
+              gap: !!laterScene || !!dateChanged || !!stageJustChanged })
+        : undefined;
+      const facts = factState && hasFactUpdate(factState) ? factState : undefined;
       const continuity = checkFacts && pendingLines.length
         ? dialogueContinuity(recent, pendingMessages, {
             checkingProgress: checkProgress, previousProposal, hasAgreement: !!(agreement || priorExchange),
           }) : undefined;
       const stageSources = stageJustChanged && stageHistory && transitionAnchor && cardRevision !== null
         ? stageEntryLines(recent, stageHistory.appliedSceneSources(windowId, transitionAnchor, cardRevision)) : [];
-      const playerEvidence = checkFacts && adjacent && checkProgress && !agreement && !priorExchange && !continuity
+      const playerEvidence = checkFacts && adjacent && checkProgress && !agreement && !priorExchange && !continuity && !facts
         ? recentPlayerEvidence(recent, pendingLines.join(" ")) : "";
       const worldbookLookup = dialogueRecallEnabled && hasKnownWorldbook
         ? worldbookLookupTool({ roleId, executionId: execution.executionId, revision: worldbookSnapshot.revision })
@@ -709,6 +719,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           previousProposal,
           allowContinuityRecord: !!checkFacts && adjacent,
           ...(continuity ? { continuity } : {}),
+          ...(facts ? { facts } : {}),
           ...(stageSources.length ? { stageSources } : {}),
           ...((agreement || playerEvidence) ? { agreement: agreement || playerEvidence } : {}),
           ...(priorExchange && round === 0 ? { priorExchange } : {}),

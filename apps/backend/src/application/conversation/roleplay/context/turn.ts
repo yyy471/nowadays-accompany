@@ -71,11 +71,12 @@ export const sceneState: ContextProvider = ({ input, policy }, draft) => {
   const formattedScene =
     resolvedPreset !== null
       ? formatSceneStateForPrompt(scene, {
+          directDialogue: policy.directCharacterReply,
           enabledBuiltinGroups: resolvedPreset.enabledBuiltinGroups,
           customItems: resolvedPreset.customSceneItems,
           captureItems: resolvedPreset.tagCaptureItems,
         })
-      : formatSceneStateForPrompt(scene);
+      : formatSceneStateForPrompt(scene, { directDialogue: policy.directCharacterReply });
   if (isSceneLedgerEmpty(scene) || formattedScene.length === 0) {
     if (writableSceneOutput) {
       turnRequiredLines.push(

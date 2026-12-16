@@ -26,9 +26,10 @@ const names = {
   done: "已做", confirmed: "核实结果", declined: "拒绝", changed: "变更",
 };
 
-export function describeGoalStep(step: Evidence) {
+export function describeGoalStep(step: Evidence, direct = false) {
   const source = { user: "用户", self: "本人", peer: "同场发言者" }[step.source];
-  return names[step.step] + "，据" + source + "第" + step.sequence + "条";
+  const label = direct && step.step === "accepted" ? "已应允，是否履行未知" : names[step.step];
+  return label + "，据" + source + "第" + step.sequence + "条";
 }
 
 const negativeState = /(?:没有|暂(?:时)?无|还没(?:有)?|尚未|并未|没能|未能)/u;

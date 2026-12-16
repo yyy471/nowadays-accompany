@@ -6,6 +6,7 @@ import type { RoleContext, RoleplayPromptInput } from "../../src/application/con
 import { createDefaultRoleDialoguePresetConfig, resolveEffectiveRolePreset } from "../../src/domain/dialogue-preset.js";
 import { XIA_CHENG_BUILTIN_KEY } from "../../src/domain/admin-seat.js";
 import { createEmptyWindowSceneState } from "../../src/domain/scene-ledger.js";
+import { replayDialogueFacts } from "../../src/domain/dialogue-facts.js";
 import { STAGE_CARD_BUNDLE_SPEC } from "../../src/domain/stage-card.js";
 
 const now = () => new Date("2026-12-16T03:00:00Z");
@@ -38,6 +39,35 @@ function input(roleContext: RoleContext, content = "你选哪个？"): RoleplayP
     sceneLedger: { enabled: false, state: createEmptyWindowSceneState("chat") },
   };
 }
+
+test("事实状态对所有直聊卡同构，禁止越过守则、活动渠道或专门的约定核对", () => {
+  const runtime = new RoleplayRuntimeFactory(settings);
+  const facts = replayDialogueFacts("w", [{
+    sender: "user", status: "received", messageId: "private-id", windowId: "w", createdAt: now().toISOString(),
+    sequence: 1, channel: "phone", content: "我只负责前半程。",
+  }], true);
+  const projection = (data: RoleplayPromptInput) => {
+    const prompt = runtime.create({ ...data, facts });
+    assert.doesNotMatch(prompt.stablePrefix! + prompt.sessionStable + prompt.cycleStable, /前半程|事实状态/u);
+    assert.doesNotMatch(JSON.stringify(prompt), /private-id/u);
+    return prompt.contextBlocks?.find(b => b.id === "history.facts");
+  };
+  const sample = input(textRole);
+  for (const card of [textRole, structured(false), structured(true)]) {
+    for (const replyChannel of ["scene", "phone"] as const) {
+      const block = projection({ ...input(card), replyChannel });
+      assert.match(block!.content, /对方短信.*我只负责前半程/u);
+      assert.equal(block!.layer, "optional");
+    }
+  }
+  const config = createDefaultRoleDialoguePresetConfig();
+  config.guardrailRules.antiOmniscience = false;
+  for (const scenario of [
+    { dialoguePreset: resolveEffectiveRolePreset(config) }, { groupChat: true }, { agreement: "较新的答复" },
+    { priorExchange: "核对过的更正" }, { autonomy: { intent: "整理", resumed: false } },
+    { roleContext: { ...textRole, builtinKey: XIA_CHENG_BUILTIN_KEY, isBuiltin: true } },
+  ]) assert.equal(projection({ ...sample, ...scenario }), undefined);
+});
 
 test("工厂只按有效阶段数量选能力，单张结构卡仍编译原文、例句和渠道口吻", () => {
   const runtime = new RoleplayRuntimeFactory(settings);

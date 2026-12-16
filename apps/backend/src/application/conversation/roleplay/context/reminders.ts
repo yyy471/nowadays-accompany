@@ -68,7 +68,7 @@ export const reminders: ContextProvider = (frame, draft) => {
       }
     }
     if (antiOmniscience && (input.laterScene || asking)) {
-      requiredFooter += "\n" + pendingProgressHint(goals, asking);
+      requiredFooter += "\n" + pendingProgressHint(goals, asking, true);
     }
   }
   if (roleplay && antiOmniscience && sceneReply) {

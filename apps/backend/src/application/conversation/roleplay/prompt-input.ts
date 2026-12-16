@@ -7,6 +7,7 @@ import type { materialTaskDraft } from "../../../skills/material-store.js";
 import type { WindowContextStateRecord } from "../window-context-cycle.js";
 import type { CardRuntime } from "./card-runtime.js";
 import type { DialogueContinuity } from "./continuity.js";
+import type { DialogueFactState } from "../../../domain/dialogue-facts.js";
 
 export interface TaskPromptBrief {
   taskId: string;
@@ -45,6 +46,7 @@ export interface RoleplayPromptInput {
   stageJustChanged?: boolean;
   stageSources?: readonly string[];
   continuity?: DialogueContinuity;
+  facts?: DialogueFactState;
   /** 只为连续往来、可核对归属的直聊开放临时事实区。额度由实际请求裁决。 */
   allowContinuityRecord?: boolean;
   exchangeSpoken?: readonly { at: string; excerpt: string }[];

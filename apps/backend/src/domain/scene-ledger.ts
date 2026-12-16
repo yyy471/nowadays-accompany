@@ -1253,9 +1253,9 @@ function formatProfile(profile: WindowSceneState["characterProfiles"][number]): 
   return body.length > 0 ? `${head}：${body}` : head;
 }
 
-function formatGoal(goal: WindowSceneState["goals"][number]): string {
+function formatGoal(goal: WindowSceneState["goals"][number], direct: boolean): string {
   const status = goal.status === "completed" ? "已完成" : "进行中";
-  const step = goal.lastStep ? "，" + describeGoalStep(goal.lastStep) : "";
+  const step = goal.lastStep ? "，" + describeGoalStep(goal.lastStep, direct) : "";
   return `${goal.title}（${status}${step}${goal.progress.length > 0 ? `：${goal.progress}` : ""}）`;
 }
 
@@ -1269,6 +1269,7 @@ function formatCustomValue(value: CustomSceneValue): string {
 }
 
 export interface FormatScenePromptOptions {
+  directDialogue?: boolean;
   enabledBuiltinGroups?: ReadonlySet<BuiltinSceneGroupKey>;
   customItems?: readonly { title: string; customSchema: CustomSceneFieldSchema }[];
   captureItems?: readonly { id: string; title: string }[];
@@ -1318,7 +1319,7 @@ export function formatSceneStateForPrompt(
     lines.push(`【人物档案】${state.characterProfiles.map(formatProfile).join("；")}`);
   }
   if (allowGroup("goals") && state.goals.length > 0) {
-    lines.push(`【目标账本】${state.goals.map(formatGoal).join("；")}`);
+    lines.push(`【目标账本】${state.goals.map(goal => formatGoal(goal, !!options.directDialogue)).join("；")}`);
   }
   if (allowGroup("relationship_and_tone")) {
     const tone = joinParts([

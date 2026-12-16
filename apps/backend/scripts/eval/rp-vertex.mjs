@@ -116,6 +116,7 @@ async function play(id) {
         if(context.includes("<nd-continuity>"))call.continuity=true;
         if(context.includes("【此刻的事实边界】"))call.checkProgress=true;
         if(context.includes("【此前往来节选】"))call.exchanges=true;
+        if(context.includes("【事实状态】"))call.facts=true;
         if(context.includes("上一轮之后，当前设定已经生效"))call.handoff=true;
         if(context.includes("变化发生时的现场来句"))call.stageSources=true;
         if(windowCycle && !["compaction","memory"].includes(call.kind)){

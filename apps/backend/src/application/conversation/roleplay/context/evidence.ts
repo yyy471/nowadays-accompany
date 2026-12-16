@@ -1,10 +1,18 @@
 import type { ContextProvider } from "./provider.js";
 import { asksAboutOutcome, mentionsAgreement } from "../../dialogue-continuity.js";
 import { truncate } from "./truncate.js";
+import { renderDialogueFacts } from "../fact-state.js";
 
 export const experience: ContextProvider = ({ input }, draft) => {
   if (input.agreement) draft.add("optional", "history.agreement", "近期约定或用户原话", input.agreement);
   if (input.priorExchange) draft.add("optional", "history.exchange", "相关对话的当时说法", input.priorExchange);
+  // 专门的约定核对已消歧。同轮不再把另一份语境中可能被撤销的承诺投回提示。
+  if (input.agreement || input.priorExchange) return;
+  const facts = input.facts && renderDialogueFacts(input.facts);
+  if (facts) {
+    draft.add("optional", "history.facts", "同窗原文中的表态、行动和可证实的结果", facts);
+    return;
+  }
   const frame = input.continuity;
   if (frame) {
     const statements = frame.exchanges.filter(row => row[1] === "你");

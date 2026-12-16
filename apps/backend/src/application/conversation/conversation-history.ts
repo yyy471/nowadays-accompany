@@ -1,6 +1,6 @@
 import type Database from "better-sqlite3";
 import { z } from "zod";
-import type { ConversationMessageView, ConversationTool } from "../../domain/conversation.js";
+import type { ClaimedMessage, ConversationMessageView, ConversationTool } from "../../domain/conversation.js";
 import type { MemoryDelivery, ModelMessage } from "../../domain/model.js";
 import { formatMessageWithAttachments } from "../../domain/message-attachment.js";
 import { memoryQueryTokens } from "../../domain/memory-query-tokens.js";
@@ -128,15 +128,52 @@ interface DirectHistoryMessage {
   status: string;
 }
 
+const DIRECT_HISTORY_CONTENT_LIMIT = 4000;
 const directHistorySql = `
   SELECT m.message_id AS id, m.window_id AS windowId, m.sequence, m.sender,
-         m.channel, m.created_at AS occurredAt, substr(m.content, 1, 4000) AS content, m.status
+         m.channel, m.created_at AS occurredAt, substr(m.content, 1, ${DIRECT_HISTORY_CONTENT_LIMIT}) AS content, m.status
     FROM messages m JOIN windows w USING (window_id)
    WHERE w.role_id = @roleId AND w.source = 'nowadays' AND m.source_platform = 'nowadays'
      AND ${VISIBLE_HISTORY_MESSAGE_SQL} AND m.is_opening = 0 AND length(trim(m.content)) > 0
      AND (m.sender = 'assistant' OR EXISTS (SELECT 1 FROM evidence_records er
        WHERE er.role_id = @roleId AND er.source_kind = 'message' AND er.source_id = m.message_id))
 `;
+
+/** 从本轮来句向前核对原文。摘要边界可以跨过，删除、未完成及依赖其他材料的消息不能跨过。 */
+export function dialogueFactHistory(
+  db: Database.Database, roleId: string, windowId: string, executionId: string, pending: readonly ClaimedMessage[],
+): ConversationMessageView[] {
+  const first = pending[0];
+  const channel = first?.channel ?? "scene";
+  if (!first || first.sequence <= 1 || pending.some((m, i) =>
+    m.windowId !== windowId || m.sequence !== first.sequence + i || (m.channel ?? "scene") !== channel ||
+    !m.content.trim() || m.attachments?.length || m.references?.length) ||
+    !canReadUserQuotes(db, roleId, windowId, executionId)) return [];
+
+  // 重新生成或恢复可能改变领取关系。不能用另一轮的输入作为取证上界。
+  const claimed = db.prepare(`SELECT message_id AS id FROM messages
+    WHERE window_id = ? AND sequence BETWEEN ? AND ? AND claimed_by_execution_id = ?
+      AND channel = ? AND sender = 'user' AND status = 'received'
+      AND processed_by_execution_id IS NULL AND deleted_at IS NULL ORDER BY sequence`)
+    .all(windowId, first.sequence, first.sequence + pending.length - 1, executionId, channel) as { id: string }[];
+  if (claimed.length !== pending.length || claimed.some((row, i) => row.id !== pending[i]!.messageId)) return [];
+
+  const rows = db.prepare(directHistorySql + `
+    AND m.window_id = @windowId AND m.sequence BETWEEN @start AND @through
+    AND m.status = CASE m.sender WHEN 'user' THEN 'received' ELSE 'completed' END
+    AND length(m.content) <= ${DIRECT_HISTORY_CONTENT_LIMIT} AND instr(m.content, char(0)) = 0
+    AND NOT EXISTS (SELECT 1 FROM message_attachments a WHERE a.message_id = m.message_id AND a.status = 'committed')
+    AND NOT EXISTS (SELECT 1 FROM message_references r WHERE r.source_message_id = m.message_id)
+    ORDER BY m.sequence DESC`).all({
+      roleId, windowId, start: Math.max(1, first.sequence - 32), through: first.sequence - 1,
+    }) as DirectHistoryMessage[];
+  const result: ConversationMessageView[] = [];
+  for (const { id, occurredAt, ...message } of rows) {
+    if (message.sequence !== first.sequence - result.length - 1 || !message.content.trim()) break;
+    result.push({ ...message, messageId: id, createdAt: occurredAt });
+  }
+  return result.reverse();
+}
 
 const HISTORY_CONTEXT_CHARS = 500;
 
