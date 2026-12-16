@@ -8,6 +8,11 @@ export function createFrame(input: RoleplayPromptInput, settings: RuntimeSetting
   const policy = channels.create(input);
   const userMessages = input.pendingMessages.map(message => message.content);
   const localClock = localDateTimeLabelFromIso(input.nowIso ?? settings.now().toISOString(), settings.timeZone);
+  const previousClock = policy.roleplay && policy.directCharacterReply && !policy.sceneClockIsStory &&
+    input.previousUserAt && Number.isFinite(Date.parse(input.previousUserAt))
+    ? localDateTimeLabelFromIso(input.previousUserAt, settings.timeZone) : null;
+  // 跨日只说明中间的经过没有观测值。是否换场仍由输入与场景时钟决定。
+  const gap = !!(input.laterScene || input.facts?.gap || (previousClock && previousClock.localDate !== localClock.localDate));
   const payloadCallName = input.roleContext.definitionPayload.userCallName;
   const userCallName = input.userCallName ?? (typeof payloadCallName === "string" ? payloadCallName : undefined);
   const macroContext = {
@@ -18,10 +23,14 @@ export function createFrame(input: RoleplayPromptInput, settings: RuntimeSetting
     channel: policy.cardChannel, displayName: input.roleContext.displayName, userMessages, userCallName,
     localDate: localClock.localDate, weekday: localClock.weekday, localTime: localClock.localTime,
   });
-  const locked = input.sceneLedger?.state.progression?.stageLocked === true;
+  const stage = card.transition.project({
+    channel: policy.kind, locked: input.sceneLedger?.state.progression?.stageLocked === true,
+    entering: input.stageJustChanged === true, writableSceneOutput: policy.writableSceneOutput,
+    displayName: input.roleContext.displayName, userName: userCallName,
+    localDate: localClock.localDate, weekday: localClock.weekday, localTime: localClock.localTime,
+  });
   return {
-    input, settings, policy, card, projection, userMessages, localClock, macroContext, locked,
-    canProposeStage: card.transition.canReview(policy.kind, locked),
+    input, settings, policy, card, projection, userMessages, localClock, previousClock, gap, macroContext, stage,
   };
 }
 

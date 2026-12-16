@@ -17,7 +17,7 @@ function fixture(t, { caseId = "boothPhone", response } = {}) {
     const extracting = request.messages[0]?.content.includes('"sources":{');
     calls.push({ extracting, request, target: this.config.baseUrl, key: this.credential });
     yield { type: "usage", inputTokens: extracting ? 11 : 31 };
-    const text = response ? response(extracting, calls.filter(c => c.extracting === extracting).length) : extracting
+    const text = response ? response(extracting, calls.filter(c => c.extracting === extracting).length, request) : extracting
       ? '{"changes":[{"field":"location","source":"R1","quote":"她走进车站","value":"车站"}]}'
       : request.system.includes("Verifier") ? '{"approved":false}'
       : '*她走进车站。*“到了。”[[nd:scene]]{"timeAndScene":{"location":"门厅"}}[[/nd:scene]]';
@@ -45,6 +45,28 @@ function fixture(t, { caseId = "boothPhone", response } = {}) {
   };
   return { invoke, calls, primary, auxiliary };
 }
+
+test("分支联调区分触发当轮用卡、复核结果和下次承接，不提前展示任何分支设定", async t => {
+  const { invoke, calls } = fixture(t, {
+    caseId: "archiveOpen",
+    response(_, turn, request) {
+      if (request.system.includes("Verifier")) {
+        const source = Number(request.messages[0].content.match(/#(\d+) 用户：/u)?.[1]);
+        return JSON.stringify({ approved: true, ruleId: "rule-1", evidenceSequences: [source] });
+      }
+      return turn === 1 ? "我接过授权书，逐项登记。" : "每份附一枚朱砂叶签。";
+    },
+  });
+  const run = await invoke([]);
+  assert.deepEqual(run.turns.map(step => [step.stageReceipt.used, step.stageReceipt.review, step.after]),
+    [["stage_1", "applied", "stage_2"], ["stage_2", null, "stage_2"]]);
+  assert.equal(run.turns[0].stageReceipt.appliedRule, "rule-1");
+  const actor = calls.filter(c => !c.request.system.includes("Verifier"));
+  assert.doesNotMatch(JSON.stringify(actor[0].request), /朱砂叶签|白铜日晷/u);
+  assert.match(JSON.stringify(actor[1].request), /朱砂叶签/u);
+  assert.doesNotMatch(JSON.stringify(actor[1].request), /白铜日晷/u);
+  assert.deepEqual(run.calls.filter(c => c.kind === "scene").map(c => !!c.handoff), [false, true]);
+});
 
 test("辅助联调要求两项显式选择，拒绝缺少独立凭据、越界等待或转发旧批次", async t => {
   const { invoke, calls, primary } = fixture(t);

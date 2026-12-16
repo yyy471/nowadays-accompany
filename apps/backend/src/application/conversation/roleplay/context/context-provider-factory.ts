@@ -4,14 +4,14 @@ import { capabilities, cardSupplement, exampleBoundary, identity } from "./ident
 import {
   directSession, performance, phoneSession, presetItems, privateSession, sceneSchema, sceneSession, stageInstructions,
 } from "./session.js";
-import { attire, continuity, currentInput, rollingSummary, sceneState, stageReference, stateAndClock } from "./turn.js";
+import { attire, continuity, currentInput, rollingSummary, sceneState, stagePerformance, stageReference, stateAndClock } from "./turn.js";
 import { autonomy, closing, task } from "./activity.js";
 import { experience, recall, turnGrounding } from "./evidence.js";
 import { reminders } from "./reminders.js";
 
 /** 只由能力、渠道和预设决定启用项，不按角色名或卡片文案注册分支。 */
 export class ContextProviderFactory {
-  create({ input, policy, projection, card, canProposeStage }: RoleplayFrame): ContextProvider[] {
+  create({ input, policy, projection, card, stage }: RoleplayFrame): ContextProvider[] {
     const providers: ContextProvider[] = [identity, capabilities];
     if (!policy.adminSeat) providers.push(exampleBoundary);
 
@@ -20,7 +20,7 @@ export class ContextProviderFactory {
     else {
       providers.push(sceneSession);
       if (policy.sceneFeatureActive) providers.push(sceneSchema);
-      if (canProposeStage) providers.push(stageInstructions);
+      if (stage?.review) providers.push(stageInstructions);
       if (policy.hasOutfitTag || policy.hasSpriteOrVoiceTag) providers.push(performance);
     }
     if (policy.directCharacterReply) providers.push(directSession);
@@ -30,7 +30,7 @@ export class ContextProviderFactory {
     providers.push(stateAndClock);
     if (policy.sceneFeatureActive) providers.push(sceneState);
     if (projection.onDemandReference) providers.push(cardReference);
-    if (policy.directCharacterReply && card.kind === "staged") providers.push(stageReference);
+    if (stage) providers.push(stageReference);
     providers.push(currentInput);
     if (input.taskBrief || input.continuation) providers.push(task);
     if (input.autonomy) providers.push(autonomy);
@@ -40,6 +40,7 @@ export class ContextProviderFactory {
     if (!input.autonomy && !input.segmentHalt) {
       providers.push(reminders);
       if (policy.roleplay && policy.directCharacterReply && policy.antiOmniscience) providers.push(turnGrounding);
+      if (policy.roleplay && stage) providers.push(stagePerformance);
     }
     if (policy.directCharacterReply && policy.roleplay && card.supplement) providers.push(cardSupplement);
     return providers;

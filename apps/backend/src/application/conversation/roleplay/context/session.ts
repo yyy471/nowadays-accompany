@@ -117,9 +117,9 @@ export const sceneSchema: ContextProvider = ({ input, policy, macroContext }, dr
   draft.add("sessionStable", "scene.schema", "已启用的账本字段与输出格式", sessionLines);
 };
 
-export const stageInstructions: ContextProvider = ({ card, policy }, draft) => {
+export const stageInstructions: ContextProvider = ({ stage }, draft) => {
   draft.add("sessionStable", "stage.proposal", "允许提名当前阶段的可达转换",
-    card.transition.instructions(policy.writableSceneOutput));
+    stage?.review?.instructions ?? "");
 };
 
 export const performance: ContextProvider = ({ policy }, draft) => {

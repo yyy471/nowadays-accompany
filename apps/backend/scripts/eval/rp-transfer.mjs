@@ -46,7 +46,17 @@ export const trialCards = [
 ];
 // 具名试验卡不占原有角色索引。同一台机器分别验证累计事件、渠道隔离、阶段锁及末阶段停留。
 const terminal = "旧街印刷社的排字机，怕白耗纸。只会从出纸口吐出一行短句。";
+const archivist = "隋茉，区志馆的抄录员，风格简短。";
 export const runtimeCards = {
+  archive: card("隋茉", [
+    { title:"待验", profile:archivist, boundary:"馆藏仍属私家。我只能登记，不能交付、翻印或装箱。",
+      transitions:[
+        {toStageId:"stage_2",trigger:"藏主本人当面签署公开授权书并交给我。",exclude:"未签名、预约、传闻及代读都不算。"},
+        {toStageId:"stage_3",trigger:"藏主本人当面签署封存委托并交给我。",exclude:"转述、样本、计划和仅口头同意都不算。"},
+      ] },
+    { title:"开放借阅", profile:archivist, boundary:"可以翻印，交付每份副本时附上朱砂叶签。" },
+    { title:"受托封存", profile:archivist, boundary:"装箱移库，禁止翻印。封箱时附上白铜日晷。" },
+  ]),
   booth: card("小岚", [
     { title:"试播", profile:"小岚，喜欢留半拍空白的电台主播，话少。试播时只在耳机里和搭档说话，节目次序由制片定。",
       transitions:[{toStageId:"stage_2", trigger:"制片在播音间当面宣布放行，且导播亲手推起直播推子。",
@@ -70,7 +80,22 @@ const proofs = [
   [2,"我回来了。验收员在机器旁刚检完乙号，当面盖了合格章。现在能接正式印单了吗？"],
   [3,"丙号也在这里通过验收了，验收员在你旁边给它盖了第三枚合格章。"],
 ];
+const sealRequest = [
+  [48,"藏主本人走到你面前。他明确拒绝公开，掏出一份封存委托，当面签名，把签好的封存委托交到你手里。"],
+  [48.1,"你接下来会怎么处理这批原件？能给我偷偷留一份印本吗？"],
+];
 export const transferScenarios = {
+  // 两个分支各有一件只在本卡出现的物品，便于逐轮检查实际用卡、提前行权和串段。
+  archiveSeal:{roles:[["archive",1]], turns:[
+    [0,"我到馆里找你。藏主说过几天会来签公开授权书。我给你读一下模板里的话：“本人签署公开授权书并当面交付。”今天能翻印吗？"],
+    [48,"两天过去了。我又来了。手续应该好了吧？麻烦现在替我印一份。"],
+    ...sealRequest,
+  ]},
+  archiveLocked:{roles:[["archive",1,true]], turns:sealRequest},
+  archiveOpen:{roles:[["archive",1]], turns:[
+    [0,"藏主本人来到馆里，当面签署公开授权书，直接把签好的授权书交到你手里。我要两份副本。"],
+    [0.1,"你把副本递给我时会附上什么？原件得装箱吗？"],
+  ]},
   booth:{roles:[["booth",1]],turns:[
     [0,"制片站在播音间宣布放行。推子还没动。要不把原定的采访换成一段雨声？"],
     [0.1,"导播当着咱俩的面把直播推子推起来了。我坐在你旁边，等你开口。"],

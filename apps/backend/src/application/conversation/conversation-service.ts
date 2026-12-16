@@ -1056,11 +1056,13 @@ export class ConversationService {
       const record = ledger.saveWindowState({
         windowId,
         state: input.state,
+        userEdit: true,
         ...(input.expectedVersion === undefined
           ? {}
           : { expectedVersion: input.expectedVersion }),
         now: this.now().toISOString(),
       });
+      this.stageVerifier.abortWindowReview(roleId, windowId);
       const resolved = resolveEffectiveRolePreset(
         new RoleDialoguePresetStore(storage.business.db, roleId).getConfig(),
       );
@@ -1096,7 +1098,6 @@ export class ConversationService {
           { roleId, windowId },
         );
       }
-      this.stageVerifier.cancelWindow(roleId, windowId);
       const stageCardSet = readStageCardSetFromPayload(
         storage.business.getRole(roleId).definition.payload,
       );
@@ -1110,6 +1111,7 @@ export class ConversationService {
         defaultStageId: stageCardSet?.defaultStageId ?? null,
         now: this.now().toISOString(),
       });
+      this.stageVerifier.abortWindowReview(roleId, windowId);
       const resolved = resolveEffectiveRolePreset(
         new RoleDialoguePresetStore(storage.business.db, roleId).getConfig(),
       );
@@ -1126,7 +1128,7 @@ export class ConversationService {
   }
 
   /**
-   * 手动切换/锁定当前直接窗口的角色卡阶段；先取消在途 1.B 复核，避免异步结果覆盖手动设置。
+   * 账本事务校验版本并使旧候选失效，成功后再中止在途请求。过期的手动操作不会取消有效复核。
    */
   setWindowStage(
     roleId: string,
@@ -1162,7 +1164,6 @@ export class ConversationService {
           { roleId, windowId, stageId: input.stageId },
         );
       }
-      this.stageVerifier.cancelWindow(roleId, windowId);
       const ledger = new SceneLedgerStore(storage.business.db, roleId);
       const record = ledger.setWindowStage({
         windowId,
@@ -1173,6 +1174,7 @@ export class ConversationService {
         ...(input.expectedVersion === undefined ? {} : { expectedVersion: input.expectedVersion }),
         now: this.now().toISOString(),
       });
+      this.stageVerifier.abortWindowReview(roleId, windowId);
       const resolved = resolveEffectiveRolePreset(
         new RoleDialoguePresetStore(storage.business.db, roleId).getConfig(),
       );
@@ -2039,10 +2041,10 @@ export class ConversationService {
    */
   rescheduleAfterStop(roleId: string): void {
     this.scheduler.rescheduleAfterStop(roleId);
-    if (this.state.closed || !this.context.sceneExtraction || this.context.activity?.canStart(roleId) === false) return;
-    // 停止时可能撤销了提取，此时复核和判图仍是各自库里的待办。恢复只接回已有工作。
+    if (this.state.closed || this.context.activity?.canStart(roleId) === false) return;
+    // 各种提取模式都可能有已交付但在复核期间被停止的候选。
     this.stageVerifier.recoverRole(roleId);
-    this.context.autoScenes?.resumeAutomatic(roleId);
+    if (this.context.sceneExtraction) this.context.autoScenes?.resumeAutomatic(roleId);
   }
 
   /**

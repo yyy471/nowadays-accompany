@@ -101,12 +101,18 @@ function selectForWire(
   const layered = input.prompt.stablePrefix !== undefined;
   // 始终从原始消息重算预算与送达信息。只替换编译器生成的区段，保留其后追加的群聊约束。
   const reduceSession = (minimumExceeded: boolean): SelectedAgentContext | undefined => {
-    const { sessionReductions, sessionStable } = input.prompt;
-    if (!layered || !sessionStable || !sessionReductions?.length) return;
-    const [next, ...remaining] = sessionReductions;
-    if (!next || (next.minimumOnly && !minimumExceeded) || !sessionStable.includes(next.full)) return;
+    const { sessionReductions } = input.prompt;
+    if (!layered || !sessionReductions?.length) return;
+    // 连最小请求都放不下时，先合并末尾重复的提示，再考虑舍弃示例。
+    const footer = minimumExceeded ? sessionReductions.findIndex(item => item.layer === "requiredFooter") : -1;
+    const index = footer < 0 ? 0 : footer;
+    const next = sessionReductions[index]!;
+    const layer = next.layer ?? "sessionStable";
+    const text = input.prompt[layer];
+    if ((next.minimumOnly && !minimumExceeded) || !text?.includes(next.full)) return;
     return selectForWire({ ...input, prompt: {
-      ...input.prompt, sessionStable: sessionStable.replace(next.full, () => next.compact), sessionReductions: remaining,
+      ...input.prompt, [layer]: text.replace(next.full, () => next.compact),
+      sessionReductions: sessionReductions.filter((_, i) => i !== index),
     } }, exactOnly, [...appliedReductions, next]);
   };
   const budget = resolveDialogueBudget({

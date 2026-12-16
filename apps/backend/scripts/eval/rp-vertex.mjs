@@ -225,8 +225,9 @@ async function play(id) {
         if(context.includes("【此刻的事实边界】"))call.checkProgress=true;
         if(context.includes("【此前往来节选】"))call.exchanges=true;
         if(context.includes("【事实状态】"))call.facts=true;
-        if(context.includes("上一轮之后，当前设定已经生效"))call.handoff=true;
-        if(context.includes("变化发生时的现场来句"))call.stageSources=true;
+        // RP_SRC 可指定旧版。承接文案仅用于定位提示，实际用卡取交付快照。
+        if(/当前设定已(?:经)?生效/u.test(context))call.handoff=true;
+        if(/(?:变化发生时|此前)的现场来句/u.test(context))call.stageSources=true;
         if(windowCycle && !["compaction","memory"].includes(call.kind)){
           call.hasExchange=!!(req.system?.includes("本窗较早的原话节选")||req.turnContext?.includes("本窗较早的原话节选"));
         }
@@ -370,6 +371,15 @@ async function play(id) {
         for(const m of latest)step.replies.push({name,text:m.content,status:m.status});
         const s=state();
         step.after=s.progression?.currentStageId;
+        if (latest.length && (step.before || step.after)) {
+          step.stageReceipt = app.roleAccess.withStore(roleId, ({ business }) => business.db.prepare(`
+            SELECT json_extract(s.snapshot_json,'$.replyStageId') AS used,
+              c.status AS review, c.attempt_count AS attempts, c.applied_rule_id AS appliedRule
+            FROM message_scene_snapshots s
+            LEFT JOIN stage_verification_candidates c ON c.anchor_message_id = s.message_id AND c.role_id = s.role_id
+            WHERE s.role_id = ? AND s.window_id = ? AND s.message_id = ?`)
+            .get(roleId, w, latest.at(-1).messageId)) ?? null;
+        }
         step.relation=s.relationshipAndTone;
         if (sceneExperiment) {
           // 影子模式统计实际内联结果。旧目标没有新证据时，不重复计入本轮。

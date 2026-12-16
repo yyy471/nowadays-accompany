@@ -17,8 +17,7 @@ export const identity: ContextProvider = ({ input, projection, card, policy }, d
       ]
     : card.kind === "staged"
       ? [
-          `你是角色「${input.roleContext.displayName}」，始终以该角色的身份、当前阶段定位、经历和状态回应。`,
-          "以下角色阶段核心设定是长期身份依据：",
+          `你是角色「${input.roleContext.displayName}」。从第一句到最后一句，身份、知情范围、能力和决定权都以这份当前设定为准。`,
           projection.coreText,
         ]
       : [

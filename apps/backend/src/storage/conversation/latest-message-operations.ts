@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import type { TurnMutationOperation } from "../../domain/conversation.js";
 import { AppError, WindowNotFoundError } from "../../domain/errors.js";
+import { SceneLedgerStore } from "./scene-ledger-store.js";
 
 /**
  * DL-204：直接对话最后一轮的消息文字操作。
@@ -705,7 +706,7 @@ export class LatestMessageOperations {
           attempted,
         );
       // 原本可见的原回复恢复；原本已删除的保持删除，避免失败后凭空复活。
-      this.db
+      const restored = this.db
         .prepare(
           `UPDATE messages SET status = 'completed', deleted_at = NULL, updated_at = ?
             WHERE window_id = ? AND sender = 'assistant' AND execution_id = ?
@@ -719,6 +720,9 @@ export class LatestMessageOperations {
               AND status = ?`,
         )
         .run(now, windowId, previousExecutionId, REGENERATE_REPLY_DELETED_STATUS);
+      if (restored.changes) {
+        new SceneLedgerStore(this.db, this.roleId).restoreRegeneratedStage(windowId, previousExecutionId, now, attemptedExecutionId);
+      }
     })();
   }
 

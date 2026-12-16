@@ -1,6 +1,7 @@
 import { renderPromptMacros, type PromptMacroContext } from "../../domain/prompt-macros.js";
 import { resolveStagePhoneVoiceHint } from "../../domain/stage-card-markdown.js";
 import {
+  isMultiStageCardSet,
   readStageCardSetFromPayload,
   resolveActiveStage,
   type NowadaysStageCardSet,
@@ -31,7 +32,7 @@ interface ActiveRoleCardProjectionInput extends StageMacroInput {
   progression?: { currentStageId?: string | null } | null | undefined;
 }
 
-function makeMacroContext(input: StageMacroInput, cardSet: NowadaysStageCardSet | null): PromptMacroContext {
+function makeMacroContext(input: StageMacroInput, cardSet: Pick<NowadaysStageCardSet, "name"> | null): PromptMacroContext {
   return {
     roleName: input.displayName.trim() || cardSet?.name || input.displayName,
     ...(input.userCallName === undefined ? {} : { userName: input.userCallName }),
@@ -70,8 +71,8 @@ export function resolveActiveRoleCardProjection(input: ActiveRoleCardProjectionI
 }
 
 export interface CompiledStageCardResult {
-  /** 仅供已核准的换卡首轮，使用与卡核相同的宏展开及内容处理。 */
-  entryScope?: string;
+  /** 选择时可就近引用的短边界，未单列边界时用短人物设定。长文本留在完整卡核。 */
+  performanceScope?: string;
   /** Block 0（coreStable / BP1）渠道中立卡核 XML，不含示例对话与未来阶段正文。 */
   coreXml: string;
   /** Block 1（sessionStable / BP2）现场演出层 XML；非 scene 渠道或空时为 null。 */
@@ -176,18 +177,36 @@ function formatExampleLines(example: StageExampleItem, macros: PromptMacroContex
   });
 }
 
+type ChannelInput = Omit<CompileStageCardInput, "cardSet" | "activeStage">;
+
+/** 只把当前阶段及其开场交给演绎编译器。多阶段的整包简介没有归属，可能预告后续剧情。 */
+export function prepareStageCardCompiler(set: NowadaysStageCardSet, stage: StageCardItem) {
+  const material = {
+    name: set.name,
+    bio: isMultiStageCardSet(set) ? undefined : set.bio,
+    greetings: activeGreetings(set, stage),
+  };
+  return (input: ChannelInput) => compileActiveStage(input, stage, material);
+}
+
+export function compileStageCardForChannel(input: CompileStageCardInput): CompiledStageCardResult {
+  const { cardSet, activeStage, ...channel } = input;
+  return prepareStageCardCompiler(cardSet, activeStage)(channel);
+}
+
 /**
  * 将规范阶段卡编译为渠道分流 XML（DL-235 / DL-236）：
  * - Block 0 (`coreXml`)：渠道中立核（profile / appearance / behavior / boundary / extraSections），全渠道共享 BP1；
  * - Block 1 (`sceneXml`)：仅 scene 渠道注入 style 与 `<scene_examples>`（`<example>` 内部绝不包裹 XML，防 `'literal'` 降级）；
  * - phone / autonomy / exchange 渠道严格不含 `<scene_examples>` 与星号示范。
  */
-export function compileStageCardForChannel(
-  input: CompileStageCardInput,
+function compileActiveStage(
+  input: ChannelInput,
+  stage: StageCardItem,
+  material: Pick<NowadaysStageCardSet, "name" | "bio" | "greetings">,
 ): CompiledStageCardResult {
-  const macros = makeMacroContext(input, input.cardSet);
+  const macros = makeMacroContext(input, material);
   const charName = macros.roleName;
-  const stage = input.activeStage;
 
   const coreBlocks: string[] = [];
   const profile = prepareSlotText(stage.profile, macros);
@@ -270,9 +289,9 @@ export function compileStageCardForChannel(
     const extras: string[] = [];
     if (wanted.readCard) {
       const cardOverview = [
-        `角色：${input.cardSet.name}`,
+        `角色：${material.name}`,
         `当前阶段：${stage.title}（${stage.stageId}）`,
-        ...(input.cardSet.bio ? [`简介：${input.cardSet.bio}`] : []),
+        ...(material.bio ? [`简介：${material.bio}`] : []),
         stage.profile,
         stage.appearance ?? "",
         stage.behavior ?? "",
@@ -293,9 +312,8 @@ export function compileStageCardForChannel(
         .join("\n\n");
       extras.push(`当前阶段对话示例（仅本轮参考，非已发生经历）：\n${renderedExamples}`);
     }
-    const greetings = activeGreetings(input.cardSet, stage);
-    if (wanted.readOpening && greetings.length > 0) {
-      const greetingsText = greetings
+    if (input.channel === "scene" && wanted.readOpening && material.greetings.length > 0) {
+      const greetingsText = material.greetings
         .map((g) => renderPromptMacros(`- ${g.title}：${g.content}`, macros))
         .join("\n\n");
       extras.push(`角色卡开场白列表（仅本轮参考）：\n${greetingsText}`);
@@ -305,9 +323,10 @@ export function compileStageCardForChannel(
     }
   }
 
+  const scope = boundary || profile;
   return {
     coreXml,
-    ...((boundary || profile).length <= 180 ? { entryScope: boundary || profile } : {}),
+    ...(scope && scope.length <= 180 ? { performanceScope: scope } : {}),
     sceneXml,
     ...(sceneExamples ? { sceneExamples } : {}),
     phoneVoiceHint,

@@ -131,17 +131,27 @@ function recordedStageReply(db: Database.Database, roleId: string, windowId: str
 
 test("复核落盘与重启去重，新短信更正使旧证据不可提交，回复保留实际落笔阶段", (t) => {
   const { db, dbPath, roleId, windowId } = tempDatabase(t);
+  db.prepare("UPDATE roles SET definition_payload_json = ? WHERE role_id = ?").run(JSON.stringify({
+    stageCardSet: {
+      spec: "nowadays.stage-card-bundle/v1", name: "演练", defaultStageId: "first",
+      stages: [
+        { stageId: "first", title: "开始", order: 1, profile: "准备演练。",
+          transitions: [{ toStageId: "next", trigger: "现场发出指令。" }] },
+        { stageId: "next", title: "继续", order: 2, profile: "继续演练。" },
+      ],
+    },
+  }), roleId);
   const { anchorMessageId, ledger, verification } = recordedStageReply(db, roleId, windowId, 1);
   const evidence = verification.readEvidence(windowId);
-  assert.equal(verification.beginAttempt(anchorMessageId, evidence.version, ["rule"], NOW), true);
-  assert.equal(verification.beginAttempt(anchorMessageId, evidence.version, ["rule"], NOW), false);
+  assert.equal(verification.beginAttempt(anchorMessageId, evidence.version, ["rule-1"], NOW), true);
+  assert.equal(verification.beginAttempt(anchorMessageId, evidence.version, ["rule-1"], NOW), false);
   const resumed = openBusinessDatabase(dbPath).db;
   const candidate = (() => {
     try {
       const recovered = new StageVerificationStore(resumed, roleId);
       recovered.recoverInterrupted();
       assert.equal(recovered.listPending()[0]?.status, "retry");
-      assert.equal(recovered.beginAttempt(anchorMessageId, evidence.version, ["rule"], NOW), true);
+      assert.equal(recovered.beginAttempt(anchorMessageId, evidence.version, ["rule-1"], NOW), true);
       return recovered.get(anchorMessageId)!;
     } finally {
       resumed.close();
@@ -149,7 +159,8 @@ test("复核落盘与重启去重，新短信更正使旧证据不可提交，�
   })();
   assert.equal(candidate.attemptCount, 2);
   const apply = { windowId, dialogueMode: "story" as const, anchorMessageId, fromStageId: "first",
-    toStageId: "next", now: NOW, candidate, evidence, ruleId: "rule", evidenceMessageIds: [anchorMessageId] };
+    toStageId: "next", now: NOW, candidate, evidence, ruleId: "rule-1", evidenceMessageIds: [anchorMessageId],
+    expectedVersion: ledger.getWindowState(windowId, "story").version };
 
   const correction = randomUUID();
   db.prepare(`INSERT INTO messages (message_id, window_id, sender, content, source_platform, status,
@@ -162,11 +173,13 @@ test("复核落盘与重启去重，新短信更正使旧证据不可提交，�
   db.prepare("UPDATE messages SET claimed_by_execution_id = ? WHERE message_id = ?")
     .run(candidate.executionId, correction);
   assert.deepEqual(verification.readEvidence(windowId), nextEvidence);
-  assert.equal(verification.beginAttempt(anchorMessageId, nextEvidence.version, ["rule"], NOW), true);
+  assert.equal(verification.beginAttempt(anchorMessageId, nextEvidence.version, ["rule-1"], NOW), true);
   assert.equal(verification.get(anchorMessageId)?.attemptCount, 1);
-  const applied = ledger.applyStageProgression({ ...apply, evidence: nextEvidence, evidenceMessageIds: [correction] });
+  const rechecked = { ...apply, candidate: verification.get(anchorMessageId)!, evidence: nextEvidence };
+  assert.equal(ledger.applyStageProgression({ ...rechecked, evidenceMessageIds: [correction] }).reason, "EVIDENCE_INVALID");
+  const applied = ledger.applyStageProgression(rechecked);
   assert.equal(applied.applied, true);
-  assert.equal(applied.record?.stageEnteredAfterSequence, 2);
+  assert.equal(applied.record?.stageEnteredAfterSequence, 1);
   assert.equal(verification.get(anchorMessageId)?.status, "applied");
   assert.equal(ledger.getMessageSnapshot(anchorMessageId)?.replyStageId, "first");
   assert.equal(ledger.getMessageSnapshot(anchorMessageId)?.snapshot.progression?.currentStageId, "next");

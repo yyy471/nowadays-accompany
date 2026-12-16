@@ -149,6 +149,31 @@ test("只有世界书条目实际恢复时才采纳示例压缩分支，落选�
   assert.equal(rejected.system, full);
 });
 
+test("极小窗口只压缩重复的末尾提醒，先保留卡核、判据与整组作者示例", () => {
+  const full = "甲负责值班。".repeat(50);
+  const examples = "场景示例".repeat(45);
+  const compact = "守住当前权限。";
+  const prompt = assembler.assemble([
+    block("stablePrefix", "card.core", full),
+    block("sessionStable", "card.scene", examples),
+    block("turnRequired", "stage.rules", "需当面签收。"),
+    block("requiredFooter", "stage.performance", full),
+  ]);
+  prompt.sessionReductions = [
+    { full: examples, compact: "示例首句" },
+    { layer: "requiredFooter", full, compact, minimumOnly: true },
+  ];
+  for (const protocol of protocols) {
+    const fullRequest = select(prompt, 48_000, protocol);
+    const small = select(prompt, fullRequest.budgetUsed + reserve - 1, protocol);
+    assert.equal(small.system, fullRequest.system);
+    assert.equal(small.turnContext, "需当面签收。\n" + compact);
+    assert.equal(small.contextTrace?.find(c => c.id === "stage.performance")?.status, "compacted");
+    assert.equal(small.contextTrace?.find(c => c.id === "card.core")?.status, "included");
+    assert.equal(prompt.requiredFooter, full);
+  }
+});
+
 test("运行器追加信息与预算器动态材料按送达顺序留痕，派生轮次不改变原提示", () => {
   const base = assembler.assemble([
     block("turnRequired", "base", "本轮状态"), block("optional", "prior", "上一轮"), block("requiredFooter", "end", "只说自己的话"),

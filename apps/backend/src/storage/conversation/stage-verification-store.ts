@@ -1,6 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
-import type { DialogueMode } from "../../domain/scene-ledger.js";
+import type { DialogueMode, SceneProgressionState } from "../../domain/scene-ledger.js";
+import { readStageCardSetFromPayload, resolveActiveStage } from "../../domain/stage-card.js";
 
 export interface StageProposalCandidate {
   to: string;
@@ -39,6 +40,20 @@ export interface StageVerificationCandidate extends CandidateIdentity {
   ruleIds: string[];
 }
 
+export interface StageActivationInput {
+  windowId: string;
+  dialogueMode: DialogueMode;
+  anchorMessageId: string;
+  fromStageId: string;
+  toStageId: string;
+  expectedVersion: number;
+  candidate: StageVerificationCandidate;
+  evidence: StageEvidenceVersion;
+  ruleId: string;
+  evidenceMessageIds: readonly string[];
+  now: string;
+}
+
 interface CandidateRow extends Omit<StageVerificationCandidate, "proposal" | "ruleIds"> {
   proposalJson: string | null;
   ruleIdsJson: string;
@@ -53,6 +68,21 @@ const CANDIDATE_COLUMNS = `c.window_id AS windowId, c.dialogue_mode AS dialogueM
 const PENDING = "'pending', 'running', 'retry'";
 const INITIAL_STAGE_ENTRY = "initial";
 export const MAX_STAGE_VERIFICATION_ATTEMPTS = 3;
+
+interface EvidenceSource {
+  id: string;
+  sequence: number;
+  sender: string;
+  channel: string;
+  content: string;
+}
+
+/** 不复制原文。任何一条来源被改写、替换或移到别的渠道后，不再以获准证据名义引用这批话。 */
+function sourceHash(rows: readonly EvidenceSource[]): string {
+  const hash = createHash("sha256");
+  for (const row of rows) hash.update(JSON.stringify([row.id, row.sequence, row.sender, row.channel, row.content]));
+  return hash.digest("hex");
+}
 
 function mapCandidate(row: CandidateRow): StageVerificationCandidate {
   const { proposalJson, ruleIdsJson, ...candidate } = row;
@@ -78,8 +108,8 @@ export class StageVerificationStore {
     return { stageEntryId: INITIAL_STAGE_ENTRY, stageEnteredAfterSequence: legacy?.sequence ?? 0 };
   }
 
-  enterStage(windowId: string, throughSequence: number): StageEntry {
-    const stageEntryId = randomUUID();
+  enterStage(windowId: string, throughSequence: number, restoredEntryId?: string | null): StageEntry {
+    const stageEntryId = restoredEntryId ?? randomUUID();
     this.db.prepare(`INSERT INTO window_stage_verification_scopes
       (window_id, stage_entry_id, stage_entered_after_sequence) VALUES (?, ?, ?)
       ON CONFLICT (window_id) DO UPDATE SET stage_entry_id = excluded.stage_entry_id,
@@ -125,17 +155,19 @@ export class StageVerificationStore {
 
   /** 仅供新阶段首次承接。限定在原卡修订、本窗及已落库的复核，不读取提名或判词。 */
   appliedSceneSources(windowId: string, anchor: string, revision: number): string[] {
-    const rows = this.db.prepare(`SELECT m.message_id AS id, m.deleted_at AS deleted, m.sender, m.channel
+    const rows = this.db.prepare(`SELECT m.message_id AS id, m.sequence, m.sender, m.channel, m.content,
+        json_extract(s.snapshot_json, '$.activationSourceHash') AS sourceHash
       FROM stage_verification_candidates c
+      JOIN message_scene_snapshots s ON s.message_id = c.anchor_message_id AND s.role_id = c.role_id AND s.window_id = c.window_id
       JOIN json_each(c.evidence_message_ids_json) e
-      LEFT JOIN messages m ON m.message_id = e.value AND m.window_id = c.window_id
+      JOIN messages m ON m.message_id = e.value AND m.window_id = c.window_id
       WHERE c.role_id = ? AND c.window_id = ? AND c.anchor_message_id = ?
-        AND c.card_revision = ? AND c.status = 'applied'
-      ORDER BY m.sequence`).all(this.roleId, windowId, anchor, revision) as
-        { id: string | null; deleted: string | null; sender: string; channel: string }[];
-    // 混合证据中的短信可能包含更正。任何一项不可用时，整批不摘。
-    if (rows.some(row => !row.id || row.deleted !== null || row.channel !== "scene")) return [];
-    return rows.flatMap(row => row.sender === "user" && row.id ? [row.id] : []);
+        AND c.card_revision = ? AND c.status = 'applied' AND m.deleted_at IS NULL AND m.is_opening = 0
+      ORDER BY m.sequence, m.message_id`).all(this.roleId, windowId, anchor, revision) as
+        (EvidenceSource & { sourceHash: string | null })[];
+    // 混合证据中的短信可能包含更正。旧快照无摘要或任一来源缺失时仍保留阶段，只省略引文。
+    if (!rows[0]?.sourceHash || rows.some(row => row.channel !== "scene") || rows[0].sourceHash !== sourceHash(rows)) return [];
+    return rows.filter(row => row.sender === "user").map(row => row.id);
   }
 
   listPending(): StageVerificationCandidate[] {
@@ -218,9 +250,105 @@ export class StageVerificationStore {
     ).run(now, this.roleId, windowId);
   }
 
-  markApplied(anchorMessageId: string, ruleId: string, evidenceMessageIds: readonly string[], now: string): void {
-    this.db.prepare(`UPDATE stage_verification_candidates SET status = 'applied', applied_rule_id = ?,
-      evidence_message_ids_json = ?, updated_at = ? WHERE role_id = ? AND anchor_message_id = ?`
-    ).run(ruleId, JSON.stringify(evidenceMessageIds), now, this.roleId, anchorMessageId);
+  /** 只在账本提交事务内调用。以库内当前卡的出边顺序重建规则编号，提名和判词不能指定别的目标。 */
+  checkActivation(input: StageActivationInput, progression: SceneProgressionState | undefined):
+    { sequence: number; previousFloor: number; sourceHash: string } | { reason: string } {
+    const { windowId, anchorMessageId, fromStageId, candidate, ruleId } = input;
+    const role = this.db.prepare(`SELECT r.definition_revision, r.definition_payload_json
+      FROM roles r JOIN windows w USING (role_id) WHERE r.role_id = ? AND w.window_id = ?`)
+      .get(this.roleId, windowId) as { definition_revision: number; definition_payload_json: string } | undefined;
+    if (!role || role.definition_revision !== candidate.cardRevision) return { reason: "CARD_CHANGED" };
+    let card;
+    try {
+      card = readStageCardSetFromPayload(JSON.parse(role.definition_payload_json));
+    } catch {
+      return { reason: "CARD_UNAVAILABLE" };
+    }
+    if (!card || card.stages.length < 2) return { reason: "CARD_UNAVAILABLE" };
+    const current = resolveActiveStage(card, progression);
+    if (current.stageId !== fromStageId) return { reason: "STAGE_ALREADY_CHANGED" };
+    const rule = current.transitions.find((_, i) => ruleId === `rule-${i + 1}`);
+    if (!rule || rule.toStageId !== input.toStageId) return { reason: "RULE_MISMATCH" };
+
+    const entry = this.getStageEntry(windowId, progression?.lastTransitionMessageId);
+    if (entry.stageEntryId !== candidate.stageEntryId) return { reason: "STAGE_ENTRY_CHANGED" };
+    const evidence = this.readEvidence(windowId);
+    if (evidence.version !== input.evidence.version || evidence.throughSequence !== input.evidence.throughSequence ||
+        evidence.latestUserSequence !== input.evidence.latestUserSequence) return { reason: "EVIDENCE_CHANGED" };
+    const running = this.get(anchorMessageId);
+    if (running?.status !== "running" || candidate.status !== "running" ||
+        running.attemptCount !== candidate.attemptCount || running.evidenceVersion !== evidence.version ||
+        candidate.evidenceVersion !== evidence.version || candidate.anchorMessageId !== anchorMessageId ||
+        running.cardRevision !== candidate.cardRevision || running.stageEntryId !== entry.stageEntryId ||
+        running.windowId !== windowId || candidate.windowId !== windowId || running.executionId !== candidate.executionId ||
+        running.dialogueMode !== input.dialogueMode || candidate.dialogueMode !== input.dialogueMode ||
+        running.fromStageId !== fromStageId || candidate.fromStageId !== fromStageId ||
+        !running.ruleIds.includes(ruleId) || !candidate.ruleIds.includes(ruleId)) return { reason: "CANDIDATE_INACTIVE" };
+
+    const anchor = this.db.prepare(`SELECT m.sequence FROM messages m
+      JOIN executions e ON e.execution_id = m.execution_id AND e.window_id = m.window_id
+      JOIN message_scene_snapshots s ON s.message_id = m.message_id AND s.window_id = m.window_id AND s.sequence = m.sequence
+      WHERE m.message_id = @anchorMessageId AND m.window_id = @windowId AND s.role_id = @roleId
+        AND m.sequence > @after AND m.sender = 'assistant' AND m.channel = 'scene' AND m.status = 'completed'
+        AND m.deleted_at IS NULL AND m.is_opening = 0 AND e.execution_id = @executionId
+        AND e.role_id = @roleId AND e.status = 'completed' AND e.trigger_type <> 'autonomous'
+        AND json_extract(s.snapshot_json, '$.replyStageOnly') IS NOT 1
+        AND json_extract(s.snapshot_json, '$.replyStageId') = @fromStageId
+        AND COALESCE(json_extract(s.snapshot_json, '$.replyStageEntryId'), @stageEntryId) = @stageEntryId
+        AND COALESCE(json_extract(s.snapshot_json, '$.replyCardRevision'), @cardRevision) = @cardRevision`)
+      .get({ ...candidate, roleId: this.roleId, after: entry.stageEnteredAfterSequence }) as { sequence: number } | undefined;
+    if (!anchor) return { reason: "ANCHOR_MISSING" };
+    const ids = input.evidenceMessageIds;
+    if (!ids.length || ids.length > 16 || new Set(ids).size !== ids.length) return { reason: "EVIDENCE_INVALID" };
+    // 既往证据可以作补充。锚后的更正会触发重判，但不能替这次角色落笔提供新正证。
+    const matched = this.db.prepare(`SELECT m.message_id AS id, m.sequence, m.sender, m.channel, m.content
+      FROM messages m WHERE m.message_id IN (SELECT value FROM json_each(?) WHERE type = 'text')
+        AND m.window_id = ? AND m.sequence <= ? AND m.deleted_at IS NULL AND m.is_opening = 0
+        AND ((m.sender = 'user' AND m.status IN ('received', 'pending')) OR
+          (m.sender = 'assistant' AND m.status IN ('completed', 'interrupted', 'receipt_delivered') AND m.content <> ''))
+      ORDER BY m.sequence, m.message_id`)
+      .all(JSON.stringify(ids), windowId, anchor.sequence) as EvidenceSource[];
+    if (matched.length !== ids.length || matched.at(-1)!.sequence <= entry.stageEnteredAfterSequence) {
+      return { reason: "EVIDENCE_INVALID" };
+    }
+    return { sequence: anchor.sequence, previousFloor: entry.stageEnteredAfterSequence, sourceHash: sourceHash(matched) };
+  }
+
+  markApplied(input: StageActivationInput): void {
+    const saved = this.db.prepare(`UPDATE stage_verification_candidates SET status = 'applied', applied_rule_id = ?,
+      evidence_message_ids_json = ?, updated_at = ? WHERE role_id = ? AND anchor_message_id = ?
+        AND status = 'running' AND evidence_version = ? AND attempt_count = ?`
+    ).run(input.ruleId, JSON.stringify(input.evidenceMessageIds), input.now, this.roleId, input.anchorMessageId,
+      input.evidence.version, input.candidate.attemptCount);
+    if (!saved.changes) throw new Error("STAGE_VERIFICATION_ATTEMPT_LOST");
+  }
+
+  /** 最近一次手动切换可能早于本轮、晚于上一条快照。撤回自动生效锚时恢复实际落笔阶段。 */
+  previousProgression(windowId: string, anchor: string, entry: StageEntry) {
+    // 连续流转后撤回，必须找回上一生效锚的真实入阶段记录，才能沿用已消费的渠道和继续撤回。
+    return this.db.prepare(`SELECT c.from_stage_id AS currentStageId, m.status,
+      ps.message_id AS lastTransitionMessageId, json_extract(ps.snapshot_json, '$.activationEntryId') AS restoredEntryId,
+      json_extract(s.snapshot_json, '$.previousProgression.afterSequence') AS afterSequence
+      FROM stage_verification_candidates c
+      JOIN roles r ON r.role_id = c.role_id AND r.definition_revision = c.card_revision
+      JOIN message_scene_snapshots s ON s.message_id = c.anchor_message_id AND s.role_id = c.role_id AND s.window_id = c.window_id
+      JOIN messages m ON m.message_id = s.message_id AND m.window_id = s.window_id AND m.sequence = s.sequence
+      LEFT JOIN stage_verification_candidates p
+        ON p.anchor_message_id = json_extract(s.snapshot_json, '$.previousProgression.lastTransitionMessageId')
+        AND p.role_id = c.role_id AND p.window_id = c.window_id AND p.card_revision = c.card_revision AND p.status = 'applied'
+      LEFT JOIN messages pm ON pm.message_id = p.anchor_message_id AND pm.window_id = p.window_id AND pm.execution_id = p.execution_id
+        AND pm.channel = 'scene' AND pm.sender = 'assistant' AND pm.status = 'completed'
+        AND pm.deleted_at IS NULL AND pm.is_opening = 0 AND pm.sequence < m.sequence
+      LEFT JOIN message_scene_snapshots ps ON ps.message_id = pm.message_id AND ps.window_id = pm.window_id
+        AND ps.role_id = p.role_id AND ps.sequence = pm.sequence
+        AND json_extract(ps.snapshot_json, '$.activationEntryId') = c.stage_entry_id
+        AND json_extract(ps.snapshot_json, '$.progression.currentStageId') = c.from_stage_id
+        AND json_extract(ps.snapshot_json, '$.progression.lastTransitionMessageId') = pm.message_id
+      WHERE c.role_id = ? AND c.window_id = ? AND c.anchor_message_id = ? AND c.status = 'applied'
+        AND json_extract(s.snapshot_json, '$.activationEntryId') = ?
+        AND json_extract(s.snapshot_json, '$.previousProgression.currentStageId') = c.from_stage_id`)
+      .get(this.roleId, windowId, anchor, entry.stageEntryId) as
+        { currentStageId: string; lastTransitionMessageId: string | null; afterSequence: number;
+          restoredEntryId: string | null; status: string } | undefined;
   }
 }

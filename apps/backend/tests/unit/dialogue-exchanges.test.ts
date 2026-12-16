@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import Database from "better-sqlite3";
 import type { ConversationMessageView } from "../../src/domain/conversation.js";
 import { agreementHint } from "../../src/application/conversation/dialogue-continuity.js";
-import { dialogueContinuity, recentDecisions, stageEntryLines } from "../../src/application/conversation/roleplay/continuity.js";
+import { dialogueContinuity, recentDecisions, sceneHandoff, stageEntryLines } from "../../src/application/conversation/roleplay/continuity.js";
 import { StageVerificationStore } from "../../src/storage/conversation/stage-verification-store.js";
 import { stripInlineVisibleTagsFromContinuation } from "../../src/application/conversation/agent-graph.js";
 import { InlineThinkTagParser } from "../../src/domain/inline-think-tags.js";
@@ -93,24 +94,38 @@ test("旧立场不能跨过缺失、中断、撤回、换窗或换渠道的消�
   ]) assert.deepEqual(recentDecisions([...prior, ...tail], "scene"), [current.content]);
 });
 
-test("阶段凭据存在短信更正、缺失、删除或不属本次复核时，整组不摘录", () => {
+test("阶段凭据存在短信更正、缺失、编辑、删除或旧版无摘要时，整组不摘录", () => {
   const db = new Database(":memory:");
   try {
     db.exec(`CREATE TABLE stage_verification_candidates (role_id TEXT, window_id TEXT, anchor_message_id TEXT,
       card_revision INTEGER, status TEXT, evidence_message_ids_json TEXT);
-      CREATE TABLE messages (message_id TEXT, window_id TEXT, sequence INTEGER, sender TEXT, channel TEXT, deleted_at TEXT);
+      CREATE TABLE messages (message_id TEXT, window_id TEXT, sequence INTEGER, sender TEXT, channel TEXT,
+        deleted_at TEXT, content TEXT, is_opening INTEGER);
+      CREATE TABLE message_scene_snapshots (message_id TEXT, role_id TEXT, window_id TEXT, snapshot_json TEXT);
       INSERT INTO stage_verification_candidates VALUES ('r','w','m2',1,'applied','["m1","m2","m3"]');
-      INSERT INTO messages VALUES ('m1','w',1,'user','scene',NULL), ('m2','w',2,'assistant','scene',NULL);`);
+      INSERT INTO message_scene_snapshots VALUES ('m2','r','w','{}');
+      INSERT INTO messages VALUES ('m1','w',1,'user','scene',NULL,'第一句',0), ('m2','w',2,'assistant','scene',NULL,'回复',0);`);
     const store = new StageVerificationStore(db, "r");
     const sources = () => store.appliedSceneSources("w", "m2", 1);
     assert.deepEqual(sources(), []);
-    db.exec("INSERT INTO messages VALUES ('m3','w',3,'user','phone',NULL)");
+    const digest = createHash("sha256")
+      .update(JSON.stringify(["m1", 1, "user", "scene", "第一句"]))
+      .update(JSON.stringify(["m2", 2, "assistant", "scene", "回复"]))
+      .update(JSON.stringify(["m3", 3, "user", "scene", "第三句"])).digest("hex");
+    db.prepare("UPDATE message_scene_snapshots SET snapshot_json=?").run(JSON.stringify({ activationSourceHash: digest }));
+    assert.deepEqual(sources(), []);
+    db.exec("INSERT INTO messages VALUES ('m3','w',3,'user','phone',NULL,'第三句',0)");
     assert.deepEqual(sources(), []);
     db.exec("UPDATE messages SET channel='scene' WHERE message_id='m3'");
     assert.deepEqual(sources(), ["m1", "m3"]);
     assert.deepEqual(store.appliedSceneSources("w", "m2", 2), []);
     assert.deepEqual(new StageVerificationStore(db, "another").appliedSceneSources("w", "m2", 1), []);
+    db.exec("UPDATE messages SET content='改写' WHERE message_id='m1'");
+    assert.deepEqual(sources(), []);
+    db.exec("UPDATE messages SET content='第一句' WHERE message_id='m1'");
     db.exec("UPDATE messages SET deleted_at='x' WHERE message_id='m3'");
+    assert.deepEqual(sources(), []);
+    db.exec("UPDATE messages SET deleted_at=NULL; UPDATE message_scene_snapshots SET snapshot_json='{}'");
     assert.deepEqual(sources(), []);
   } finally { db.close(); }
 });
@@ -120,6 +135,21 @@ test("换卡只带入同一批可见现场来句，正文不得被裁成半个�
   assert.deepEqual(stageEntryLines(rows, ["m7","m1"]), [history[0]!.content, rows.at(-1)!.content]);
   for (const id of ["m2", "m3", "已删除"]) assert.deepEqual(stageEntryLines(rows, ["m1", id]), []);
   assert.deepEqual(stageEntryLines([turn(1, "user", "重复".repeat(170))], ["m1"]), []);
+});
+
+test("首次承接只成对引用紧邻的正式现场，不能把中断或更正前的演出当作最新状态", () => {
+  const pair = history.slice(0, 2);
+  const next = [turn(3, "user", "接着呢？")];
+  const sources = [history[0]!.content];
+  assert.deepEqual(sceneHandoff(pair, next, ["m1"], "m2"), { sources, lastSceneReply: history[1]!.content });
+  assert.deepEqual(sceneHandoff(history, current("后来呢？"), ["m1"], "m2"), { sources });
+  assert.deepEqual(sceneHandoff(pair, current("接着呢？"), ["m1"], "m2"), { sources });
+  assert.equal(sceneHandoff(pair, next, ["已删除"], "m2"), undefined);
+  for (const reply of [
+    { ...history[1]!, status: "interrupted" as const },
+    turn(2, "assistant", "仅作参考。".repeat(100)),
+    turn(2, "assistant", "我没去。", "phone"),
+  ]) assert.deepEqual(sceneHandoff([history[0]!, reply], next, ["m1"], "m2"), { sources });
 });
 
 test("临时事实区在每个字符边界截开也不会送到下游，未开启时保留原文字面", () => {

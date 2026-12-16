@@ -112,3 +112,20 @@ export function stageEntryLines(recent: readonly Message[], approved: readonly s
   const quotes = sources.map(m => m.content);
   return JSON.stringify(quotes).length <= 300 ? quotes : [];
 }
+
+export interface StageHandoff {
+  readonly sources: readonly string[];
+  readonly lastSceneReply?: string;
+}
+
+/** 触发事实和实际演到的位置分开。只在紧接完整现场时重引原答，不越过短信、更正或中断。 */
+export function sceneHandoff(recent: readonly Message[], pending: readonly ClaimedMessage[],
+  approved: readonly string[], anchor: string): StageHandoff | undefined {
+  const sources = stageEntryLines(recent, approved);
+  if (!sources.length) return;
+  const last = recent.at(-1);
+  if (last?.messageId !== anchor || last.sender !== "assistant" || last.channel !== "scene" ||
+    !eligible(last) || !adjacentInput(recent, pending) || pending[0]?.channel === "phone" ||
+    JSON.stringify([sources, last.content]).length > 480) return { sources };
+  return { sources, lastSceneReply: last.content };
+}

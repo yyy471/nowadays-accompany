@@ -92,7 +92,7 @@ function compileRule(rule: StageEvidenceRule) {
   const trigger = anchors(rule.trigger);
   const positive = new Set(trigger);
   const exclude = anchors(rule.exclude).filter((term) => !positive.has(term));
-  const involvesUser = /用户|玩家|\b(?:user|player)\b/iu.test(rule.trigger);
+  const involvesUser = /用户|玩家|主角|\b(?:user|player|protagonist)\b/iu.test(rule.trigger);
   const involvesRole = /角色|\b(?:char|character)\b/iu.test(rule.trigger);
   const requiresResponse = response.test(rule.trigger);
   return {
@@ -100,7 +100,31 @@ function compileRule(rule: StageEvidenceRule) {
     interactive: interaction.test(rule.trigger) || (involvesUser && involvesRole) || requiresResponse,
     requiresResponse,
     inPerson: inPerson.test(rule.trigger),
-    roleOnly: involvesRole && !involvesUser,
+    roleOnly: involvesRole && !involvesUser, involvesUser,
+  };
+}
+
+/** 召回按目标保留替代条件，采信时必须回到被裁决的那一条边。共有的动作或物品不能区分分支。 */
+export function stageRuleScope(rule: StageEvidenceRule, alternatives: readonly StageEvidenceRule[]) {
+  const compiled = compileRule(rule);
+  const siblings = alternatives.filter(other => other.ruleId !== rule.ruleId).map(other => {
+    const terms = anchors(other.trigger);
+    return {
+      own: compiled.trigger.filter(term => !terms.includes(term)),
+      other: terms.filter(term => !compiled.trigger.includes(term)),
+      shared: terms.filter(term => compiled.trigger.includes(term)),
+    };
+  });
+  return {
+    ...compiled,
+    mentions: (value: string) => source(value).score(compiled.trigger) > 0,
+    interaction: (value: string) => hasInteraction(value, false),
+    onsite: (turn: StageEvidenceMessage) => compiled.inPerson && hasInPersonAction(turn),
+    differentBranch(value: string) {
+      const evidence = source(value);
+      return siblings.some(({ own, other, shared }) => own.length && other.length &&
+        !evidence.score(own) && (evidence.score(other) || evidence.score(shared)));
+    },
   };
 }
 
@@ -189,13 +213,16 @@ export function planEarlierStageEvidence(
   const scored = rounds.map((messages, index) => {
     const original = messages.map((message) => message.content).join("\n");
     const evidence = source(original);
-    const trigger = Math.max(0, ...compiled.map((item) => evidence.score(item.trigger)));
-    const exclude = Math.max(0, ...compiled.map((item) => evidence.score(item.exclude)));
+    const matches = compiled.map(item => ({
+      trigger: evidence.score(item.trigger), exclude: evidence.score(item.exclude),
+    }));
+    const trigger = Math.max(0, ...matches.map(item => item.trigger));
+    const exclude = Math.max(0, ...matches.map(item => item.exclude));
     const interactionCue = messages.some((message) => message.sender === "user" &&
       ((interactive && hasInteraction(message.content, requiresResponse)) || (inPerson && hasInPersonAction(message))));
     const storyTime = messages.find(({ story_time }) => story_time)?.story_time;
     return {
-      index, exclude, negated: trigger > 0 && negation.test(original),
+      index, matches, negated: trigger > 0 && negation.test(original),
       score: Math.max(trigger + evidence.score(proposal), exclude, interactionCue ? 1 : 0),
       current: messages.some(({ sequence, sender }) => sequence > stageEnteredAfterSequence && sender === "user"),
       date: storyTime?.match(/^.*?(?:月.{1,3}日|第.{1,4}天|\d{4}-\d{2}-\d{2})/u)?.[0] ??
@@ -211,11 +238,13 @@ export function planEarlierStageEvidence(
     if (anchor >= 0) selected.add(anchor);
   }
   // 重复的正向叙述不能挤掉独立排除事实、否定或撤回。
-  const exclusion = ranked.filter((item) => item.exclude > 0)
-    .sort((a, b) => b.exclude - a.exclude || b.index - a.index)[0];
-  if (exclusion) selected.add(exclusion.index);
-  const correction = ranked.find((item) => item.negated);
-  if (correction) selected.add(correction.index);
+  for (const index of compiled.keys()) {
+    const exclusion = ranked.filter(item => item.matches[index]!.exclude > 0)
+      .sort((a, b) => b.matches[index]!.exclude - a.matches[index]!.exclude || b.index - a.index)[0];
+    if (exclusion) selected.add(exclusion.index);
+    const correction = ranked.find(item => item.negated && item.matches[index]!.trigger > 0);
+    if (correction) selected.add(correction.index);
+  }
   const required = selected.size;
   if (cumulative) {
     const dates = new Set<string>();

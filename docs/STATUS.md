@@ -2,11 +2,13 @@
 
 ## 待复核与真机联调焦点
 
-- **直聊后台异步提取**　已增加显式 `deferred` 模式，桌面默认沿用内联。业务库 V60 将待办与正文同事务保存，支持有序补写、重启恢复和过期结果丢弃。46 轮实测正文全部完成，45 次现场提取均在正文交付后启动，11 次交叠追问都正常接续。31 次写入、5 次有效空、8 次校验未通过、1 次超时。固定原话和句段背景重放 25/25 一致。常规回归 14/14，后端 1,563 项通过。阶段复核与判图仍需等待追平，崩溃恢复可能再次计费。见[异步提取与实测](./archive/05-model-settings-and-dialogue/roleplay-quality-evaluation.md#2026-12-16-直聊后台异步提取)。
+- **多阶段角色卡的边界与生效**　触发轮沿用当前卡，复核通过后现场与短信各自承接一次。两版各 43 轮用卡符合预期，各切换 10 次。首答提示从 10/12 到 12/12，提名后立即追问及时用新卡从 0/4 到 3/4，代价是最多等 8 秒。常规回归 14/14，后端 1,605 项通过。待跟进跳时补造经历和现场提取漏记，文风尚无稳定优势。见[阶段对照与独立复核](./archive/05-model-settings-and-dialogue/roleplay-quality-evaluation.md#2026-12-16-多阶段角色卡的边界与生效)。
+
+- **直聊后台异步提取**　`de0b7e4` 增加显式 `deferred` 模式，桌面默认沿用内联。业务库 V60 将待办与正文同事务保存，支持有序补写、重启恢复和过期结果丢弃。46 轮正文交付完成，11 次交叠追问正常接续，重放 25/25 一致。崩溃恢复可能再次计费。见[异步提取与实测](./archive/05-model-settings-and-dialogue/roleplay-quality-evaluation.md#2026-12-16-直聊后台异步提取)。
 
 - **直聊事实与目标分离**　`ed3dd52` 将现场事实与七种目标事件拆开，按原话核实发言人、步骤与阶段证据。固定样本正例 1/25 → 21/25，负例 25/25 未误记。能力问句仍保守处理，角色主动目标与文风收益待验证。见[事实与目标分离](./archive/05-model-settings-and-dialogue/roleplay-quality-evaluation.md#2026-12-16-事实与目标分离)。
 
-- **通用角色对话与多阶段流转**　`2d75eeb` 建立同窗事实状态，`f8ce3ef` 接入双模型试验。单卡扩展仍空置，未改角色卡与群聊策略。阶段生效前越权和跳时补造结果仍需验证。见[现场提取试验](./archive/05-model-settings-and-dialogue/roleplay-quality-evaluation.md#2026-12-16-直聊的前台演绎与现场提取试验)和[多轮实测](./archive/05-model-settings-and-dialogue/roleplay-quality-evaluation.md)。
+- **通用角色对话与多阶段流转**　`2d75eeb` 建立同窗事实状态，`f8ce3ef` 接入双模型试验。单卡扩展仍空置，未改角色卡与群聊策略。见[现场提取试验](./archive/05-model-settings-and-dialogue/roleplay-quality-evaluation.md#2026-12-16-直聊的前台演绎与现场提取试验)和[多轮实测](./archive/05-model-settings-and-dialogue/roleplay-quality-evaluation.md)。
 
 - **角色独立浏览器与 MCP 配置（DL-266～268）**　已完成实施与本窗口宿主机独立复核：内置受管 MCP `nowadays-browser`（五工具、独立 Profile、代理与 SSRF 边界、登录窗互斥、运行时休眠回收）及「设置 → MCP」归口与手动命令表单移除。宿主机 `verify.mjs fast` 9/9（后端 1,307 测、渲染器 408 测、`lint:ui` 0 违规）、定向 E2E 3/3（含 `managed-backend-shutdown`）及真实 Chrome 无头五工具冒烟全通过；真实可见登录窗口继承 Cookie、Edge、Fake-IP 代理与真实模型自主浏览待联调。见[专项记录](./archive/09-role-runtime-and-transfer/managed-browser.md)。
 

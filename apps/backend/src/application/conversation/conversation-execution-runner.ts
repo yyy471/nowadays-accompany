@@ -66,7 +66,7 @@ import {
   modelFailureDiagnostics,
 } from "./conversation-failure-diagnostics.js";
 import { attachToolImages } from "./tool-image-projection.js";
-import { adjacentInput, dialogueContinuity, recentDecisions, stageEntryLines } from "./roleplay/continuity.js";
+import { adjacentInput, dialogueContinuity, recentDecisions, sceneHandoff } from "./roleplay/continuity.js";
 import { loadAgentTools, worldbookLookupTool } from "./agent-tools.js";
 import type { AgentToolCatalog } from "./tool-catalog-types.js";
 import {
@@ -315,6 +315,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       publishedBackgrounds = sceneBackgrounds.length;
     };
     let modelLease: ReturnType<typeof acquireTurnModel> | undefined;
+    let stageReplyHeld = false;
     try {
       // 仅直接对话冻结本轮角色预设版本并准备场景账本；执行过程不受并发配置修改干扰。
       const directDialogue = purpose === "user_chat" && autonomy === null;
@@ -323,13 +324,18 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const roundNowIso = resumedState?.sceneOutput?.nowIso ?? startedAt;
       const roundLocalDate = localDateFromIso(roundNowIso, this.ctx.timeZone);
       const resumedStage = resumedState?.replyStage;
-      if (directDialogue && replyChannel === "scene" && this.ctx.stageVerifier && resumedStage === undefined) {
-        await this.ctx.stageVerifier.awaitWindowVerification(
-          roleId,
-          windowId,
-          running.controller.signal,
-        );
-        checkRunning();
+      if (directDialogue && replyChannel === "scene" && this.ctx.stageVerifier) {
+        if (resumedStage === undefined) {
+          await this.ctx.stageVerifier.awaitWindowVerification(
+            roleId,
+            windowId,
+            running.controller.signal,
+          );
+          checkRunning();
+        }
+        // 等待超时也要用同一张卡写完整条消息。迟到的裁决在交付或中断后再核对。
+        this.ctx.stageVerifier.beginReply(roleId, windowId, execution.executionId);
+        stageReplyHeld = true;
       }
       const roleplayTurn = prepareRoleplayTurn({
         db: storage.business.db, store, execution, windowId, directDialogue, dialogueMode, replyChannel,
@@ -541,15 +547,17 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           pendingLines.some(line => /[？?]/u.test(line) || mentionsAgreement(line) || possibleRevision(line)))
         ? dialogueFactState(dialogueFactHistory(storage.business.db, roleId, windowId, execution.executionId, pendingMessages),
             pendingMessages, { progress: checkProgress, stageEntry: !!stageJustChanged, previousProposal,
-              gap: !!laterScene || !!dateChanged || !!stageJustChanged })
+              gap: !!laterScene || !!dateChanged })
         : undefined;
       const facts = factState && hasFactUpdate(factState) ? factState : undefined;
       const continuity = checkFacts && pendingLines.length
         ? dialogueContinuity(recent, pendingMessages, {
             checkingProgress: checkProgress, previousProposal, hasAgreement: !!(agreement || priorExchange),
           }) : undefined;
-      const stageSources = stageJustChanged && stageHistory && transitionAnchor && cardRevision !== null
-        ? stageEntryLines(recent, stageHistory.appliedSceneSources(windowId, transitionAnchor, cardRevision)) : [];
+      const stageHandoff = replyChannel === "scene" && stageJustChanged && stageHistory && transitionAnchor && cardRevision !== null
+        ? sceneHandoff(recent, pendingMessages,
+            stageHistory.appliedSceneSources(windowId, transitionAnchor, cardRevision), transitionAnchor)
+        : undefined;
       const playerEvidence = checkFacts && adjacent && checkProgress && !agreement && !priorExchange && !continuity && !facts
         ? recentPlayerEvidence(recent, pendingLines.join(" ")) : "";
       const worldbookLookup = dialogueRecallEnabled && hasKnownWorldbook
@@ -654,7 +662,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           allowContinuityRecord: !!checkFacts && adjacent,
           ...(continuity ? { continuity } : {}),
           ...(facts ? { facts } : {}),
-          ...(stageSources.length ? { stageSources } : {}),
+          ...(stageHandoff ? { stageHandoff } : {}),
           ...((agreement || playerEvidence) ? { agreement: agreement || playerEvidence } : {}),
           ...(priorExchange && round === 0 ? { priorExchange } : {}),
           recentBoundary,
@@ -1345,6 +1353,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         }
       }
     } finally {
+      if (stageReplyHeld) this.ctx.stageVerifier?.endReply(roleId, windowId, execution.executionId);
       let keepCatalog = false;
       if (continuationQueued) {
         // 本段已排队续行：任务目录与资源延续要留给下一执行段复用。

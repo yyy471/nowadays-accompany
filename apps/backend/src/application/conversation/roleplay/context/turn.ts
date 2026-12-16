@@ -1,5 +1,4 @@
 import { formatSceneStateForPrompt, isSceneLedgerEmpty } from "../../../../domain/scene-ledger.js";
-import { localDateTimeLabelFromIso } from "../../../../storage/memory/evidence.js";
 import { isUserSelfCorrection } from "../../conversation-history.js";
 import {
   keepsReturningToTopic, phoneRelationshipHint, recentExpressionHint, recentRhythmHint, startsLaterScene,
@@ -34,8 +33,8 @@ export const continuity: ContextProvider = ({ input, policy, projection }, draft
   }
 };
 
-export const stateAndClock: ContextProvider = ({ input, policy, localClock, settings }, draft) => {
-  const { sceneClockIsStory, roleplay, directCharacterReply, phoneReply } = policy;
+export const stateAndClock: ContextProvider = ({ input, policy, localClock, previousClock }, draft) => {
+  const { sceneClockIsStory, phoneReply } = policy;
   const turnRequiredLines: string[] = [];
   const visibleState = Object.fromEntries(
     Object.entries(input.roleContext.state).filter(
@@ -51,12 +50,11 @@ export const stateAndClock: ContextProvider = ({ input, policy, localClock, sett
     turnRequiredLines.push("当前窗口采用剧情推进时钟：以账本中的剧情时间与地点为准。");
   } else {
     turnRequiredLines.push(`当前时间：${localClock.label}`);
-    if (roleplay && directCharacterReply && input.previousUserAt && Number.isFinite(Date.parse(input.previousUserAt))) {
-      const previous = localDateTimeLabelFromIso(input.previousUserAt, settings.timeZone);
-      if (previous.localDate !== localClock.localDate) {
-        turnRequiredLines.push(`用户上一次发言的实际发送时间为 ${previous.label}。区分发送时间与讲述的事发时间，按已知间隔接续。`);
+    if (previousClock) {
+      if (previousClock.localDate !== localClock.localDate) {
+        turnRequiredLines.push(`用户上一次发言的实际发送时间为 ${previousClock.label}。区分发送时间与讲述的事发时间，按已知间隔接续。`);
       } else if (phoneReply && !startsLaterScene(input.pendingMessages) && input.sceneLedger?.state.timeAndScene.clockMode !== "story") {
-        turnRequiredLines.push(`上一条用户发言也在今天（${previous.localTime}）。按原话区分回忆和刚才的事，转为短信不会自行跨天。`);
+        turnRequiredLines.push(`上一条用户发言也在今天（${previousClock.localTime}）。按原话区分回忆和刚才的事，转为短信不会自行跨天。`);
       }
     }
   }
@@ -93,29 +91,45 @@ export const sceneState: ContextProvider = ({ input, policy }, draft) => {
   draft.add("turnRequired", "scene.state", "当前启用的场景账本快照", turnRequiredLines);
 };
 
-export const stageReference: ContextProvider = ({ card, input, locked, canProposeStage, macroContext, localClock, projection }, draft) => {
-  if (input.stageJustChanged) {
-    draft.add("turnRequired", "stage.entry", "已核实变化后的首次承接",
-      "上一轮之后，当前设定已经生效。之前的言行属于当时。现在直接行使或遵守当前权限，不重复旧考验。权限改变不会自动移动物品或替人完成交接。位置、持有者、已做的事仍从最后一幕接起，有必要就在此刻亲手做。");
-    if (input.stageSources?.length) {
-      draft.add("optional", "stage.sources", "本次生效所据的现场来句",
-        "变化发生时的现场来句，仅回看缘由，并非其中的每句话都已证实。保留当时表态，未交代的后续从此刻接起。" +
-        JSON.stringify(input.stageSources));
-    }
-    if (projection.entryScope) {
-      draft.add("optional", "stage.scope", "新阶段首轮重申当前权限或短设定",
-        "此刻谁有权决定、自己能做什么，以这段当前设定为准。\n" + projection.entryScope);
+export const stageReference: ContextProvider = ({ stage, input, policy }, draft) => {
+  if (!stage) return;
+  if (stage.entering) {
+    draft.add("turnRequired", "stage.entry", "此渠道首次承接当前设定",
+      "当前设定已生效，沿用已发生的事实和仍有效的承诺。直接以现在的身份回应，无需重走旧门槛。物品、位置、行动进度接上实况，尚缺的交接可以此刻亲手去做。");
+    const handoff = input.stageHandoff;
+    if (policy.sceneReply && handoff?.sources.length) {
+      draft.add("optional", "stage.sources", "生效时可核对的现场原文", [
+        "此前的现场来句，仅作引文，保留原话的限定。后续以实际经过为准。" + JSON.stringify(handoff.sources),
+        ...(handoff.lastSceneReply ? [
+          "你上次只演到这里，发言只代表当时的态度。接着往下演，不倒填未发生的动作。" + JSON.stringify(handoff.lastSceneReply),
+        ] : []),
+      ]);
     }
   }
-  if (locked) {
-    draft.add("turnRequired", "stage.locked", "阶段已锁定",
-      "沿用当前阶段的身份、能力和边界。此刻可以有新的感受和决定，尚未生效的阶段变化不作为既成事实。");
-  } else if (canProposeStage) {
-    draft.add("turnRequired", "stage.rules", "仅核对当前阶段可达条件", card.transition.reference({
-      displayName: input.roleContext.displayName, userName: macroContext.userName,
-      localDate: localClock.localDate, weekday: localClock.weekday, localTime: localClock.localTime,
-    }));
+  if (stage.locked) {
+    draft.add("turnRequired", "stage.locked", "阶段已锁定", "本次沿用当前身份与权限，感受和选择可以随事态发展。");
   }
+  if (stage.review) {
+    draft.add("turnRequired", "stage.rules", "仅核对当前阶段可达条件", stage.review.rules);
+  }
+};
+
+/** 最后回到本人的选择。候选条件只留在判定区，不把目标权力投回演出。 */
+export const stagePerformance: ContextProvider = ({ stage, projection, policy }, draft) => {
+  if (!stage) return;
+  const lines: string[] = [];
+  if (projection.performanceScope) lines.push("【当前设定】" + projection.performanceScope);
+  if (policy.guardrailsEnabled && (policy.resolvedPreset?.guardrailRules.emotionalDrive ?? true)) {
+    lines.push("遇到取舍，按自己在意的事拿主意。由你决定的，给出自己的选择。由别人决定的，说清你的意愿。");
+  }
+  if (stage.review) {
+    lines.push(`【本条起止】这一整条仍属于${JSON.stringify(stage.currentTitle)}。能对谁说话、知道什么、能亲手做什么，直到写完都受这份设定约束。外部条件刚改变时，只写当前权限内的即时反应，可以给出你自己的答复。把获得新能力或新身份后的第一句话、第一个动作留到下次生效后再做。`);
+    draft.reductions.push({
+      layer: "requiredFooter", minimumOnly: true, full: lines.join("\n"),
+      compact: "整条按当前设定行动和答复。新权限生效前只写即时反应，不追加考验。",
+    });
+  }
+  draft.add("requiredFooter", "stage.performance", "当前身份下的选择与行动范围", lines);
 };
 
 export const currentInput: ContextProvider = ({ input }, draft) => {

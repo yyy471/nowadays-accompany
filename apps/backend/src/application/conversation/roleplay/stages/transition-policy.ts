@@ -5,11 +5,22 @@ import type { ChannelKind } from "../runtime-types.js";
 export interface StageTransitionPolicy {
   canReview(channel: ChannelKind, locked: boolean): boolean;
   accepts(target: string): boolean;
-  instructions(writableSceneOutput: boolean): string;
-  reference(input: TransitionPrompt): string;
+  project(input: TransitionPrompt): StagePerformance | null;
+}
+
+/** 承接当前设定和提名下一次变更相互独立。手机、锁定与终局仍可承接，不能取得提名材料。 */
+export interface StagePerformance {
+  readonly currentTitle: string;
+  readonly entering: boolean;
+  readonly locked: boolean;
+  readonly review: { readonly instructions: string; readonly rules: string } | null;
 }
 
 interface TransitionPrompt {
+  channel: ChannelKind;
+  locked: boolean;
+  entering: boolean;
+  writableSceneOutput: boolean;
   displayName: string;
   userName: string | undefined;
   localDate: string;
@@ -20,8 +31,7 @@ interface TransitionPrompt {
 export class NoStageTransitionPolicy implements StageTransitionPolicy {
   canReview() { return false; }
   accepts() { return false; }
-  instructions() { return ""; }
-  reference() { return ""; }
+  project() { return null; }
 }
 
 /** 提名只提供线索。是否换卡必须由独立复核确认，且落库前再核对阶段、版本、锁和证据。 */
@@ -40,24 +50,37 @@ export class VerifiedStageTransitionPolicy implements StageTransitionPolicy {
     return this.transitions.some(rule => rule.toStageId === target);
   }
 
-  instructions(writableSceneOutput: boolean) {
-    return writableSceneOutput
-      ? '仅当本轮已明确满足可达阶段转换条件时，可在 [[nd:scene]] 补丁内附加 "stageProposal":{"to":"目标stageId","evidence":"触发事实摘要"}。未触发则省略，勿在正文提及阶段名称。'
-      : '【阶段转换提名】仅当本轮已发生明确满足可达阶段转换条件的事实时，在回复最末行附单行标签 [[nd:scene]]{"stageProposal":{"to":"目标stageId","evidence":"本轮已发生的明确事实"}}[[/nd:scene]]。未触发请完全省略该标签，勿输出其它字段，也不要在正文提及阶段名称或编号。';
+  project(input: TransitionPrompt): StagePerformance | null {
+    const { channel, entering, locked, writableSceneOutput } = input;
+    if (channel !== "scene" && channel !== "phone") return null;
+    return {
+      entering, locked, currentTitle: this.title,
+      review: this.canReview(channel, locked) ? {
+        instructions: this.instructions(writableSceneOutput),
+        rules: this.reference(input),
+      } : null,
+    };
   }
 
-  reference({ displayName, userName, ...clock }: TransitionPrompt) {
-    const render = (value: string) => renderDialoguePresetText(value, displayName, {
-      ...clock, userName: userName?.trim() || "用户",
-    });
+  private instructions(writableSceneOutput: boolean) {
+    const proposal = '"stageProposal":{"to":"目标stageId","evidence":"本轮已发生的明确事实"}';
+    const format = writableSceneOutput
+      ? `在 [[nd:scene]] 补丁内附加 ${proposal}。否则省略此字段。`
+      : `在回复末行单独附上 [[nd:scene]]{${proposal}}[[/nd:scene]]，勿附其他字段。否则省略整个标签。`;
+    return `仅在本轮新事实满足某条可达条件且未命中其排除项时，才${format}正文不提阶段与编号。`;
+  }
+
+  private reference({ displayName, userName, localDate, localTime, weekday }: TransitionPrompt) {
+    // 逐条引用，规则内的换行和引号不能把排除项拆成另一项指令。
+    const render = (value: string) => JSON.stringify(renderDialoguePresetText(value, displayName, {
+      localDate, localTime, weekday, userName: userName?.trim() || "用户",
+    }));
     // 不持有下一阶段标题、正文或示例，避免把目标人格提前交给演员。
     return [
-      "【当前阶段与可达转换（仅作判定参考，正文不得提及阶段名或编号）】",
-      `当前阶段：${this.stageId}（${this.title}）`,
-      "可达转换：",
+      `【${this.stageId}（${JSON.stringify(this.title)}）可达条件，仅供核对提名】`,
       ...this.transitions.map(rule =>
-        `- 目标 ${rule.toStageId}：触发条件=${render(rule.trigger)}${rule.exclude ? `；排除=${render(rule.exclude)}` : ""}`),
-      "当前设定贯穿本次回复，包括最后一句。假设、引述和演练不能单独证明事情发生。条件刚满足的这一拍，承认已发生的动作，写到自己的即时反应就停。不要改写经过、追加门槛或抢先行使新权限。偏好可以表达，决定权、知情范围和行动能力仍按当前设定。",
+        `- 目标 ${rule.toStageId} | 触发条件=${render(rule.trigger)}${rule.exclude ? ` | 排除=${render(rule.exclude)}` : ""}`),
+      "按实际发生的事逐条核对。命中排除项的情形不计。假设、转述、演练和时间流逝都不能代替履行。",
     ].join("\n");
   }
 }

@@ -226,17 +226,24 @@ export function interactionHint(lines: readonly string[], allowShortReply: boole
   return hints.join("");
 }
 
+const sceneDuration = String.raw`[几一二两三四五六七八九十\d]+(?:天|日|周|个?月|年)`;
+const laterSceneCue = new RegExp([
+  String.raw`^[*＊（(【\s]*(?:转眼间?[，,\s]*)?`,
+  String.raw`(?:翌日|次日|隔天|第二(?:天|晚|日)|(?:又?过了|过去了|隔了)${sceneDuration}|${sceneDuration}(?:过去了|之?后))`,
+  String.raw`(?:的?(?:一早|早晨|早上|上午|中午|下午|傍晚|晚上|清晨|夜里))?了?(?=[，,。.:：\s*＊）)】]|$)`,
+].join(""), "u");
+
 /** 只采信玩家明确写出的新一场。关掉应用过了一夜，或台词里安排明天，都不表示剧情跳时。 */
 export function startsLaterScene(pending: readonly Pick<ClaimedMessage, "content">[]): boolean {
   return pending.some(({ content }) => {
     const lead = content.trim();
-    const cue = /^[*＊（(【\s]*(?:翌日|次日|隔天|第二(?:天|晚|日)|(?:又?过了|隔了)[几一二三四五六七八九十\d]+(?:天|日|周|个?月|年)|[几一二三四五六七八九十\d]+(?:天|日|周|个?月|年)(?:过去了|之?后))(?:的?(?:一早|早晨|早上|上午|中午|下午|傍晚|晚上|清晨|夜里))?了?(?=[，,。.:：\s*＊）)】]|$)/u.exec(lead);
+    const cue = laterSceneCue.exec(lead);
     if (!cue) return false;
     const rest = lead.slice(cue[0].length).trimStart();
     // 独立场记之后可以紧接问句。普通句则只看日期后的第一分句，避免把约见当作赴约。
     if (!rest || /^[*＊）)】。]/u.test(rest)) return true;
     const clause = rest.replace(/^[，,：:]\s*/u, "").split(/[，,。.!！\n]/u, 1)[0] ?? "";
-    return !/(?:[？?]|记得要|打算|如果|假设|计划|要不要|想象|比如|台词|应该|会不会|到时候|再见|[吧吗呢]$)/u.test(clause);
+    return !/(?:[？?]|记得(?:要|把|带|去|来)|提醒|打算|如果|假设|计划|要不要|想象|比如|台词|应该|会不会|到时候|再见|[吧吗呢]$|^(?:我|你|咱|大家)们?(?:将要?|还?会|想再|准备))/u.test(clause);
   });
 }
 

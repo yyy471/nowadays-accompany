@@ -6,7 +6,7 @@ import type { getTaskPlan } from "../../../storage/conversation/task-plans.js";
 import type { materialTaskDraft } from "../../../skills/material-store.js";
 import type { WindowContextStateRecord } from "../window-context-cycle.js";
 import type { CardRuntime } from "./card-runtime.js";
-import type { DialogueContinuity } from "./continuity.js";
+import type { DialogueContinuity, StageHandoff } from "./continuity.js";
 import type { DialogueFactState } from "../../../domain/dialogue-facts.js";
 
 export interface TaskPromptBrief {
@@ -42,9 +42,9 @@ export interface RoleplayPromptInput {
   roleContext: RoleContext;
   /** 执行器在首轮冻结卡片和阶段。独立预览、群聊等调用方可以按本次输入构造。 */
   cardRuntime?: CardRuntime;
-  /** 距上一次正式发言发生了已经落库的阶段更替，仅供新阶段第一轮衔接。 */
+  /** 当前渠道尚未用本次生效的设定正式作答。与经过几轮、是否发生跳时无关。 */
   stageJustChanged?: boolean;
-  stageSources?: readonly string[];
+  stageHandoff?: StageHandoff;
   continuity?: DialogueContinuity;
   facts?: DialogueFactState;
   /** 只为连续往来、可核对归属的直聊开放临时事实区。额度由实际请求裁决。 */

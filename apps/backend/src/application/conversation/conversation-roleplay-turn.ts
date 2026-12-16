@@ -76,8 +76,8 @@ export function prepareRoleplayTurn(input: {
   const transitionAnchor = frozenSceneState?.progression?.lastTransitionMessageId;
   const stageJustChanged = cardRuntime.kind === "staged" && replyStageId !== null &&
     frozenSceneState?.progression?.currentStageId === replyStageId &&
-    !!transitionAnchor && transitionAnchor === sceneStateRecord?.lastMessageId &&
-    sceneLedgerStore?.awaitingStageReply(windowId, transitionAnchor, replyStageId) === true;
+    !!transitionAnchor &&
+    sceneLedgerStore?.awaitingStageReply(windowId, transitionAnchor, replyStageId, replyChannel) === true;
   const replyStageSnapshot = replyStageId === null ? undefined : {
     stageId: replyStageId,
     snapshot: frozenSceneState ?? createEmptyWindowSceneState(dialogueMode),

@@ -90,6 +90,10 @@ export function commitTurnScene(input: SceneTurn & {
   const { sceneLedgerStore, resolvedPreset, replyStageSnapshot, replyStageId, sceneStateRecord,
     stageVerificationStore, cardRevision, frozenReplyStage, cardRuntime } = input.turn;
   const { checkpoint } = sceneOutput.plan;
+  const stageReceipt = frozenReplyStage ? {
+    replyStageEntryId: frozenReplyStage.stageEntryId,
+    replyCardRevision: frozenReplyStage.cardRevision,
+  } : {};
   return ({ replyMessage, now }) => {
     if (completionOnly) {
       return;
@@ -103,6 +107,7 @@ export function commitTurnScene(input: SceneTurn & {
           sequence: replyMessage.sequence,
           snapshot: replyStageSnapshot.snapshot,
           replyStageId: replyStageSnapshot.stageId,
+          ...stageReceipt,
           replyStageOnly: true,
           now,
         });
@@ -118,7 +123,7 @@ export function commitTurnScene(input: SceneTurn & {
         // 手改优先。跳过整次场景合入，连换场和瞬时动作清理也不能覆盖新快照。
         sceneLedgerStore.saveMessageSnapshot({
           messageId: replyMessage.messageId, windowId, sequence: replyMessage.sequence,
-          snapshot: latest.state, replyStageId, invalidScenePatch: true, now,
+          snapshot: latest.state, replyStageId, ...stageReceipt, invalidScenePatch: true, now,
         });
         return;
       }
@@ -168,6 +173,7 @@ export function commitTurnScene(input: SceneTurn & {
       messageId: replyMessage.messageId,
       sequence: replyMessage.sequence,
       replyStageId,
+      ...stageReceipt,
       ...(resetScene && baseVersion !== undefined ? { laterSceneFromVersion: baseVersion } : {}),
       ...((checkFacts || sceneOutput.external) && resolvedPreset.enabledBuiltinGroups.has("goals") ? {
         goalEvidence: {

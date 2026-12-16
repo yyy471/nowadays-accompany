@@ -209,7 +209,7 @@ test("普通卡的明确风格栏沿用既有格式规则，正文、扩展字�
 test("流转首轮只衔接本轮生效的设定，旧阶段和新阶段均不反复注入", () => {
   const runtime = new RoleplayRuntimeFactory(settings);
   const base = input(structured(true));
-  const source = { stageSources: ["现场指针归零。"] };
+  const source = { stageHandoff: { sources: ["现场指针归零。"] } };
   const first = runtime.create({ ...base, activeStageId: "b", stageJustChanged: true, ...source });
   assert.ok(first.contextBlocks?.some(b => b.id === "stage.entry"));
   assert.ok(first.contextBlocks?.some(b => b.id === "stage.sources" && b.layer === "optional" && b.content.includes("现场指针归零")));

@@ -23,7 +23,12 @@ const started = JSON.stringify({ goals: [{ title: "整理相册", quote: second,
 const empty = '{"changes":[],"goals":[]}';
 const script = (text: string): ModelEvent[] => [{ type: "text_delta", text }, { type: "completed", stopReason: "stop" }];
 
-async function openConversation(t: TestContext, options: { staged?: boolean; blockSecond?: boolean } = {}) {
+async function openConversation(t: TestContext, options: {
+  staged?: boolean;
+  blockSecond?: boolean;
+  nominate?: boolean;
+  approve?: boolean;
+} = {}) {
   const fixture = createFixture([]);
   const { roleId, windowId } = fixture;
   const resourceId = fixture.app.services.resources.listBindings(roleId).find(b => b.capability === "chat_model")!.resourceId;
@@ -67,7 +72,10 @@ async function openConversation(t: TestContext, options: { staged?: boolean; blo
       }
       if (request.system.includes("严格复核器（Verifier）")) {
         reviews.push(String(request.messages[0]?.content));
-        yield* script('{"approved":false}');
+        const sequence = Number(reviews.at(-1)!.match(/#(\d+) 用户：/u)?.[1]);
+        yield* script(options.approve
+          ? JSON.stringify({ approved: true, ruleId: "rule-1", evidenceSequences: [sequence] })
+          : '{"approved":false}');
         return;
       }
       primary.push(request);
@@ -75,7 +83,10 @@ async function openConversation(t: TestContext, options: { staged?: boolean; blo
         secondTurn.resolve();
         await continueTurn.promise;
       }
-      yield* script(primary.length === 1 ? arrived : "“嗯。”");
+      const hint = options.nominate
+        ? '[[nd:scene]]{"stageProposal":{"to":"open","evidence":"用户当面递出了纸质信封。"}}[[/nd:scene]]'
+        : "";
+      yield* script(primary.length === 1 ? arrived + hint : "“嗯。”");
     },
   };
   const open = (modelName: string | null = "offline-scene") => createBackendApp(fixture.app.config, {
@@ -205,6 +216,119 @@ test("阶段复核在补写后读取同一条消息的完整现场，未返回�
   assert.equal(f.reviews.length, 1);
   assert.match(f.reviews[0]!, /车站/);
   assert.equal(f.ledger().state.progression?.currentStageId, "closed");
+});
+
+test("用户在提取等待期更正现场后，旧提名连同补写失效", { timeout: 12_000 }, async t => {
+  const f = await openConversation(t, { staged: true, nominate: true, approve: true });
+  f.send("我在柜台当面递出纸质信封。");
+  await f.begun.promise;
+  await f.idle();
+  const { state, version } = f.ledger();
+  state.userLocked.windowRules = ["之前是排演，纸质信封尚未交接。"];
+  f.app.conversation.updateWindowSceneState(f.roleId, f.windowId, { state, expectedVersion: version });
+  f.release.resolve();
+  await f.settled();
+  assert.equal(f.job(f.replies()[0]!.messageId)?.status, "stale");
+  assert.equal(f.reviews.length, 0);
+  assert.deepEqual(f.ledger().state.userLocked.windowRules, state.userLocked.windowRules);
+  assert.equal(f.ledger().state.progression?.currentStageId, "closed");
+  await f.restart();
+  await f.settled();
+  assert.equal(f.reviews.length, 0);
+});
+
+test("修改已触发换段的原话后，不能把修改后的话当成获准引文", { timeout: 12_000 }, async t => {
+  const f = await openConversation(t, { staged: true, nominate: true, approve: true });
+  const source = f.send("我在柜台当面递出纸质信封。");
+  await f.begun.promise;
+  f.release.resolve();
+  await f.settled();
+  assert.equal(f.ledger().state.progression?.currentStageId, "open");
+  const edited = "我没有递出信封，只在柜台前看书。";
+  f.app.conversation.editLatestUserMessage(f.roleId, f.windowId, source.message.messageId, edited);
+  f.send("接着呢？");
+  await f.settled();
+  assert.doesNotMatch(f.primary.at(-1)!.turnContext!, /此前的现场来句.*我没有递出信封/u);
+});
+
+for (const approve of [true, false]) {
+  test(`有明确提名时连续追问等现场与裁决一并结算，${approve ? "批准即启用新卡" : "驳回保留旧卡"}`,
+    { timeout: 12_000 }, async t => {
+      const f = await openConversation(t, { staged: true, nominate: true, approve });
+      f.send("我在柜台当面递出纸质信封。");
+      await f.begun.promise;
+      await f.idle();
+      const waiting = deferred<void>();
+      const verifier = f.app.conversation.stageVerifier;
+      const wait = verifier.awaitWindowVerification.bind(verifier);
+      t.mock.method(verifier, "awaitWindowVerification", (role: string, window: string, signal: AbortSignal) => {
+        waiting.resolve();
+        return wait(role, window, signal);
+      });
+      f.send("接下来你有什么打算？");
+      await waiting.promise;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      assert.equal(f.primary.length, 1, "已完成的提名不能在异步提取和复核之间消失");
+      assert.equal(f.reviews.length, 0);
+      f.release.resolve();
+      await f.settled();
+      assert.match(f.reviews[0]!, /车站/u);
+      assert.match(f.primary[1]!.system, approve ? /继续当前活动/u : /站在柜台前/u);
+      assert.equal(f.snapshot(f.replies()[0]!.messageId)?.replyStageId, "closed");
+      assert.equal(f.snapshot(f.replies()[1]!.messageId)?.replyStageId, approve ? "open" : "closed");
+      assert.equal(f.ledger().state.progression?.currentStageId, approve ? "open" : "closed");
+    });
+}
+
+for (const nominate of [true, false]) {
+  test(nominate ? "已提名但提取超时放行后保留未决事实，补判只生效一次"
+    : "没有提名的多阶段现场可以立即接话，稍后补判保留早一轮未裁决的真实触发",
+    { timeout: 12_000 }, async t => {
+    const f = await openConversation(t, { staged: true, approve: true, nominate });
+    f.send("我在柜台当面递出纸质信封。");
+    await f.begun.promise;
+    await f.idle();
+    if (nominate) {
+      const verifier = f.app.conversation.stageVerifier;
+      const wait = verifier.awaitWindowVerification.bind(verifier);
+      t.mock.method(verifier, "awaitWindowVerification",
+        (role: string, window: string, signal: AbortSignal) => wait(role, window, signal, 1));
+    }
+    f.send("天色暗了。");
+    await f.idle();
+    assert.equal(f.primary.length, 2);
+    assert.equal(f.reviews.length, 0);
+    f.release.resolve();
+    await f.settled();
+    assert.equal(f.reviews.length, 1);
+    assert.match(f.reviews[0]!, /递出纸质信封/u);
+    assert.equal(f.snapshot(f.replies()[1]!.messageId)?.replyStageId, "closed");
+    assert.equal(f.ledger().state.progression?.currentStageId, "open");
+    assert.equal(f.ledger().state.progression?.lastTransitionMessageId, f.replies()[1]!.messageId);
+  });
+}
+
+test("中断接话等待不会丢失原提名，手动锁定才会取消待审", { timeout: 10_000 }, async t => {
+  const f = await openConversation(t, { staged: true, approve: true, nominate: true });
+  f.send("我在柜台当面递出纸质信封。");
+  await f.begun.promise;
+  await f.idle();
+  const wait = (signal: AbortSignal) =>
+    f.app.conversation.stageVerifier.awaitWindowVerification(f.roleId, f.windowId, signal);
+  const controller = new AbortController();
+  const firstWait = wait(controller.signal);
+  controller.abort();
+  await firstWait;
+  let released = false;
+  const nextWait = wait(new AbortController().signal).then(() => { released = true; });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(released, false);
+  f.app.conversation.setWindowStage(f.roleId, f.windowId, { stageId: "closed", stageLocked: true });
+  await nextWait;
+  f.release.resolve();
+  await f.settled();
+  assert.equal(f.ledger().state.progression?.stageLocked, true);
+  assert.equal(f.reviews.length, 0);
 });
 
 for (const action of ["重启", "停止再恢复"] as const) {

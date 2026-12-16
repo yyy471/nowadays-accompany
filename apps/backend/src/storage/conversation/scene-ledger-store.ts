@@ -12,7 +12,7 @@
 import type Database from "better-sqlite3";
 import { AppError } from "../../domain/errors.js";
 import { amendSceneFrames, type SceneAmendmentInput } from "./scene-ledger-amendment.js";
-import { StageVerificationStore, type StageEntry, type StageEvidenceVersion, type StageVerificationCandidate } from "./stage-verification-store.js";
+import { StageVerificationStore, type StageActivationInput, type StageEntry } from "./stage-verification-store.js";
 import {
   createEmptyWindowSceneState,
   extractChangedSectionKeys,
@@ -255,6 +255,7 @@ export class SceneLedgerStore {
   saveWindowState(input: {
     windowId: string;
     state: WindowSceneState;
+    userEdit?: boolean;
     lastMessageId?: string | null;
     expectedVersion?: number;
     sectionMeta?: SceneLedgerSectionMeta;
@@ -331,6 +332,8 @@ export class SceneLedgerStore {
           ? (row?.last_message_id ?? null)
           : input.lastMessageId;
       this.upsertWindowState(input.windowId, nextVersion, state, lastMessageId, nextMeta, input.now);
+      // 人工更正与作废旧候选一起提交。提取补写和普通回复不能中止同批尚待核对的事实。
+      if (input.userEdit) this.stageVerification.invalidateWindow(input.windowId, input.now);
       return {
         ...this.stageVerification.getStageEntry(input.windowId, state.progression?.lastTransitionMessageId),
         version: nextVersion,
@@ -354,6 +357,8 @@ export class SceneLedgerStore {
     messageId: string;
     sequence: number;
     replyStageId?: string | null;
+    replyStageEntryId?: string | null | undefined;
+    replyCardRevision?: number | null | undefined;
     patches: readonly SceneLedgerPatch[];
     goalEvidence?: ScenePatchMergeOptions["goalEvidence"];
     laterSceneFromVersion?: number;
@@ -467,6 +472,8 @@ export class SceneLedgerStore {
         sequence: input.sequence,
         snapshot: nextState,
         replyStageId: input.replyStageId ?? null,
+        replyStageEntryId: input.replyStageEntryId,
+        replyCardRevision: input.replyCardRevision,
         previousAttire: latest.state.roleAttire ?? (input.previousOutfitId === undefined
           ? undefined : roleAttireSchema.parse({ baseOutfitId: input.previousOutfitId })),
         changeFlags,
@@ -576,19 +583,14 @@ export class SceneLedgerStore {
       const state = row
         ? decodeState(row.state_json, input.dialogueMode)
         : createEmptyWindowSceneState(input.dialogueMode);
-      const previousStage = state.progression;
       const nextLocked =
         input.stageLocked !== undefined
           ? input.stageLocked
           : state.progression?.stageLocked;
-      const nextTransitionMsg =
-        input.lastTransitionMessageId !== undefined
-          ? input.lastTransitionMessageId
-          : (state.progression?.lastTransitionMessageId ?? null);
       state.progression = {
         currentStageId: input.currentStageId,
         ...(nextLocked ? { stageLocked: true } : {}),
-        lastTransitionMessageId: nextTransitionMsg,
+        lastTransitionMessageId: input.lastTransitionMessageId ?? null,
       };
       const prevMeta = decodeSectionMeta(row?.section_meta_json);
       const nextMeta: SceneLedgerSectionMeta = {
@@ -602,10 +604,9 @@ export class SceneLedgerStore {
           ? (row?.last_message_id ?? null)
           : input.lastMessageId;
       this.upsertWindowState(input.windowId, nextVersion, state, lastMessageId, nextMeta, input.now);
-      const stageEntry = previousStage?.currentStageId === input.currentStageId
-        ? this.stageVerification.getStageEntry(input.windowId, previousStage.lastTransitionMessageId)
-        : this.stageVerification.enterStage(input.windowId,
-          this.stageVerification.readEvidence(input.windowId).throughSequence);
+      // 手动指定同名阶段或改变锁定也要隔离先前的复核和承接记录。
+      const stageEntry = this.stageVerification.enterStage(input.windowId,
+        this.stageVerification.readEvidence(input.windowId).throughSequence);
       this.stageVerification.invalidateWindow(input.windowId, input.now);
       return {
         ...stageEntry,
@@ -621,25 +622,14 @@ export class SceneLedgerStore {
   /**
    * 1.B 复核通过后原子落库，重核卡、入阶段、锚点与当次证据；保留落笔阶段与着装快照。
    */
-  applyStageProgression(input: {
-    windowId: string;
-    dialogueMode: DialogueMode;
-    anchorMessageId: string;
-    fromStageId: string;
-    toStageId: string;
-    candidate: StageVerificationCandidate;
-    evidence: StageEvidenceVersion;
-    ruleId: string;
-    evidenceMessageIds: readonly string[];
-    now: string;
-  }): { applied: boolean; record?: WindowSceneStateRecord; reason?: string } {
+  applyStageProgression(input: StageActivationInput): { applied: boolean; record?: WindowSceneStateRecord; reason?: string } {
     return this.db.transaction(() => {
       const row = this.db
         .prepare(
           `SELECT version, state_json, last_message_id, section_meta_json
-             FROM window_scene_states WHERE window_id = ?`,
+             FROM window_scene_states WHERE window_id = ? AND role_id = ?`,
         )
-        .get(input.windowId) as
+        .get(input.windowId, this.roleId) as
         | {
             version: number;
             state_json: string;
@@ -653,43 +643,20 @@ export class SceneLedgerStore {
       if (row.last_message_id !== input.anchorMessageId) {
         return { applied: false, reason: "WINDOW_ADVANCED" };
       }
-      const activeAnchor = this.db.prepare(
-        `SELECT 1 FROM message_scene_snapshots s JOIN messages m USING (message_id)
-          WHERE s.message_id = ? AND s.window_id = ? AND s.role_id = ?
-            AND m.execution_id = ? AND m.channel = 'scene'
-            AND m.deleted_at IS NULL AND m.is_opening = 0 AND m.sender = 'assistant'
-            AND m.status IN ('completed', 'interrupted')`,
-      ).get(input.anchorMessageId, input.windowId, this.roleId, input.candidate.executionId);
-      if (!activeAnchor) return { applied: false, reason: "ANCHOR_MISSING" };
-      const state = decodeState(row.state_json, input.dialogueMode);
+      if (row.version !== input.expectedVersion) return { applied: false, reason: "WINDOW_VERSION_CHANGED" };
+      const parsed = windowSceneStateSchema.safeParse(JSON.parse(row.state_json));
+      if (!parsed.success) return { applied: false, reason: "WINDOW_STATE_INVALID" };
+      const state = parsed.data;
       if (state.progression?.stageLocked === true) {
         return { applied: false, reason: "STAGE_LOCKED" };
       }
-      const actualFrom = state.progression?.currentStageId;
-      if (actualFrom !== undefined && actualFrom !== input.fromStageId) {
-        return { applied: false, reason: "STAGE_ALREADY_CHANGED" };
-      }
-      const currentCard = this.db.prepare("SELECT definition_revision FROM roles WHERE role_id = ?")
-        .get(this.roleId) as { definition_revision: number } | undefined;
-      if (currentCard?.definition_revision !== input.candidate.cardRevision) {
-        return { applied: false, reason: "CARD_CHANGED" };
-      }
-      const stageEntry = this.stageVerification.getStageEntry(input.windowId, state.progression?.lastTransitionMessageId);
-      if (stageEntry.stageEntryId !== input.candidate.stageEntryId) {
-        return { applied: false, reason: "STAGE_ENTRY_CHANGED" };
-      }
-      const evidence = this.stageVerification.readEvidence(input.windowId);
-      if (evidence.version !== input.evidence.version || evidence.throughSequence !== input.evidence.throughSequence ||
-        evidence.latestUserSequence !== input.evidence.latestUserSequence) {
-        return { applied: false, reason: "EVIDENCE_CHANGED" };
-      }
-      const candidate = this.stageVerification.get(input.anchorMessageId);
-      if (candidate?.status !== "running" || candidate.evidenceVersion !== evidence.version ||
-        candidate.cardRevision !== input.candidate.cardRevision || candidate.stageEntryId !== stageEntry.stageEntryId ||
-        candidate.windowId !== input.windowId || candidate.executionId !== input.candidate.executionId ||
-        candidate.fromStageId !== input.fromStageId || !candidate.ruleIds.includes(input.ruleId)) {
-        return { applied: false, reason: "CANDIDATE_INACTIVE" };
-      }
+      const anchor = this.stageVerification.checkActivation(input, state.progression);
+      if ("reason" in anchor) return { applied: false, reason: anchor.reason };
+      const previousProgression = {
+        currentStageId: input.fromStageId,
+        lastTransitionMessageId: state.progression?.lastTransitionMessageId ?? null,
+        afterSequence: anchor.previousFloor,
+      };
       const nextProgression = {
         currentStageId: input.toStageId,
         lastTransitionMessageId: input.anchorMessageId,
@@ -703,24 +670,28 @@ export class SceneLedgerStore {
       };
       const nextVersion = row.version + 1;
       this.upsertWindowState(input.windowId, nextVersion, state, row.last_message_id, nextMeta, input.now);
-      this.db
+      // 锚后到达的来信还未在本次现场得到回复，留给下轮独立取证。
+      const nextEntry = this.stageVerification.enterStage(input.windowId, anchor.sequence);
+      const stamped = this.db
         .prepare(
           `UPDATE message_scene_snapshots
               SET snapshot_json = json_set(
                 snapshot_json, '$.progression', json(?),
-                '$.replyStageId', COALESCE(json_extract(snapshot_json, '$.replyStageId'), ?)
+                '$.activationEntryId', ?, '$.activationSourceHash', ?, '$.previousProgression', json(?)
               )
             WHERE message_id = ? AND window_id = ? AND role_id = ?`,
         )
         .run(
           JSON.stringify(nextProgression),
-          input.fromStageId,
+          nextEntry.stageEntryId,
+          anchor.sourceHash,
+          JSON.stringify(previousProgression),
           input.anchorMessageId,
           input.windowId,
           this.roleId,
         );
-      const nextEntry = this.stageVerification.enterStage(input.windowId, evidence.throughSequence);
-      this.stageVerification.markApplied(input.anchorMessageId, input.ruleId, input.evidenceMessageIds, input.now);
+      if (!stamped.changes) throw new Error("STAGE_ACTIVATION_ANCHOR_LOST");
+      this.stageVerification.markApplied(input);
       this.stageVerification.invalidateWindow(input.windowId, input.now);
       return {
         applied: true,
@@ -815,6 +786,8 @@ export class SceneLedgerStore {
     sequence: number;
     snapshot: WindowSceneState;
     replyStageId?: string | null | undefined;
+    replyStageEntryId?: string | null | undefined;
+    replyCardRevision?: number | null | undefined;
     replyStageOnly?: boolean;
     previousAttire?: WindowSceneState["roleAttire"];
     changeFlags?: SceneChangeFlags;
@@ -835,6 +808,7 @@ export class SceneLedgerStore {
         input.windowId,
         input.sequence,
         JSON.stringify({ ...snapshot, previousAttire: input.previousAttire, replyStageId: input.replyStageId,
+          replyStageEntryId: input.replyStageEntryId, replyCardRevision: input.replyCardRevision,
           ...(input.replyStageOnly === true ? { replyStageOnly: true } : {}) }),
         JSON.stringify({
           ...(input.changeFlags ?? EMPTY_CHANGE_FLAGS),
@@ -855,18 +829,43 @@ export class SceneLedgerStore {
     return row?.invalid === 1;
   }
 
-  /** 复核期间可能插入旧阶段短信或主动分享。只用转变之后、确实采用新卡的正式发言消耗首次承接。 */
-  awaitingStageReply(windowId: string, anchorMessageId: string, currentStageId: string): boolean {
+  /** 手机和现场分别承接一次。中断、旧阶段落笔、同名阶段上次进入时的发言都不能消耗本次承接。 */
+  awaitingStageReply(windowId: string, anchorMessageId: string, currentStageId: string,
+    channel: "scene" | "phone" = "scene"): boolean {
     const row = this.db.prepare(
-      `SELECT 1 FROM messages a
-        WHERE a.window_id = ? AND a.message_id = ? AND a.deleted_at IS NULL
+      `SELECT 1 FROM stage_verification_candidates c
+        JOIN roles r ON r.role_id = c.role_id AND r.definition_revision = c.card_revision
+        JOIN window_scene_states w ON w.window_id = c.window_id AND w.role_id = c.role_id
+        JOIN window_stage_verification_scopes scope ON scope.window_id = c.window_id
+        JOIN messages a ON a.message_id = c.anchor_message_id AND a.window_id = c.window_id AND a.execution_id = c.execution_id
+        JOIN message_scene_snapshots t ON t.message_id = a.message_id AND t.role_id = c.role_id
+          AND t.window_id = a.window_id AND t.sequence = a.sequence
+        WHERE c.role_id = @roleId AND c.window_id = @windowId AND c.anchor_message_id = @anchorMessageId
+          AND c.status = 'applied' AND a.sender = 'assistant' AND a.channel = 'scene' AND a.status = 'completed'
+          AND a.deleted_at IS NULL AND a.is_opening = 0
+          AND json_extract(w.state_json, '$.progression.currentStageId') = @currentStageId
+          AND json_extract(w.state_json, '$.progression.lastTransitionMessageId') = a.message_id
+          AND json_extract(t.snapshot_json, '$.progression.currentStageId') = @currentStageId
+          AND json_extract(t.snapshot_json, '$.progression.lastTransitionMessageId') = a.message_id
+          AND json_extract(t.snapshot_json, '$.replyStageId') = c.from_stage_id
+          AND COALESCE(json_extract(t.snapshot_json, '$.activationEntryId'), scope.stage_entry_id) = scope.stage_entry_id
           AND NOT EXISTS (
-            SELECT 1 FROM messages m JOIN message_scene_snapshots s ON s.message_id = m.message_id
-             WHERE m.window_id = a.window_id AND m.sequence > a.sequence
-               AND m.deleted_at IS NULL AND m.sender = 'assistant' AND m.status = 'completed'
-               AND s.role_id = ? AND json_extract(s.snapshot_json, '$.replyStageId') = ?
+            SELECT 1 FROM messages m
+              JOIN executions e ON e.execution_id = m.execution_id AND e.role_id = c.role_id AND e.window_id = m.window_id
+              JOIN message_scene_snapshots s ON s.message_id = m.message_id AND s.window_id = m.window_id AND s.sequence = m.sequence
+             WHERE m.window_id = a.window_id AND m.sequence > a.sequence AND m.channel = @channel
+               AND m.deleted_at IS NULL AND m.is_opening = 0 AND m.sender = 'assistant' AND m.status = 'completed'
+               AND e.status = 'completed' AND e.trigger_type <> 'autonomous'
+               AND s.role_id = c.role_id AND json_extract(s.snapshot_json, '$.replyStageId') = @currentStageId
+               AND ((json_extract(s.snapshot_json, '$.replyCardRevision') = c.card_revision
+                 AND json_extract(s.snapshot_json, '$.replyStageEntryId') = scope.stage_entry_id)
+                 OR (json_extract(t.snapshot_json, '$.activationEntryId') IS NULL
+                   AND json_extract(s.snapshot_json, '$.replyCardRevision') IS NULL
+                   AND json_extract(s.snapshot_json, '$.replyStageEntryId') IS NULL
+                   AND json_extract(s.snapshot_json, '$.progression.lastTransitionMessageId') = a.message_id))
+               AND (@channel = 'phone' OR json_extract(s.snapshot_json, '$.replyStageOnly') IS NOT 1)
           )`,
-    ).get(windowId, anchorMessageId, this.roleId, currentStageId);
+    ).get({ windowId, anchorMessageId, currentStageId, channel, roleId: this.roleId });
     return row !== undefined;
   }
 
@@ -877,9 +876,9 @@ export class SceneLedgerStore {
         `SELECT message_id, window_id, sequence, snapshot_json,
                 CASE WHEN json_valid(snapshot_json) THEN json_extract(snapshot_json, '$.replyStageId') END AS reply_stage_id,
                 change_flags_json, created_at
-           FROM message_scene_snapshots WHERE message_id = ?`,
+           FROM message_scene_snapshots WHERE message_id = ? AND role_id = ?`,
       )
-      .get(messageId) as (SnapshotRow & { reply_stage_id: unknown }) | undefined;
+      .get(messageId, this.roleId) as (SnapshotRow & { reply_stage_id: unknown }) | undefined;
     if (row === undefined) {
       return null;
     }
@@ -921,13 +920,14 @@ export class SceneLedgerStore {
         prevDecoded === null
           ? createEmptyWindowSceneState(dialogueMode).userLocked
           : cloneUserLocked(prevDecoded);
-      const currentStageLocked = prevDecoded?.progression?.stageLocked === true;
+      const currentStage = prevDecoded?.progression;
+      const previousEntry = this.stageVerification.getStageEntry(windowId, currentStage?.lastTransitionMessageId);
 
       const row = this.db
         .prepare(
-          `SELECT s.message_id AS message_id, s.snapshot_json AS snapshot_json
+          `SELECT s.message_id AS message_id, s.snapshot_json AS snapshot_json, m.sequence
              FROM messages m
-             JOIN message_scene_snapshots s ON s.message_id = m.message_id
+             JOIN message_scene_snapshots s ON s.message_id = m.message_id AND s.window_id = m.window_id AND s.sequence = m.sequence
             WHERE m.window_id = ?
               AND m.sender = 'assistant'
               AND m.channel = 'scene'
@@ -939,7 +939,7 @@ export class SceneLedgerStore {
             LIMIT 1`,
         )
         .get(windowId, this.roleId) as
-        | { message_id: string; snapshot_json: string }
+        | { message_id: string; snapshot_json: string; sequence: number }
         | undefined;
 
       const state =
@@ -957,14 +957,19 @@ export class SceneLedgerStore {
       }
       // 用户锁定区始终以当前窗口为准，历史快照不得改写。
       state.userLocked = userLocked;
-      if (state.progression) {
-        if (currentStageLocked) {
-          state.progression = { ...state.progression, stageLocked: true };
-        }
+      const transition = currentStage?.lastTransitionMessageId;
+      const origin = transition && transition === current?.last_message_id && transition !== row?.message_id
+        ? this.stageVerification.previousProgression(windowId, transition, previousEntry) : undefined;
+      if (currentStage && (!transition || currentStage.stageLocked || current?.last_message_id === row?.message_id)) {
+        // 手动切换、锁定和解锁均以当前操作为准。单独撤回手机回复也不能把现场阶段回拨。
+        state.progression = { ...currentStage };
+      } else if (origin) {
+        state.progression = { currentStageId: origin.currentStageId, lastTransitionMessageId: origin.lastTransitionMessageId };
+      } else if (state.progression) {
+        delete state.progression.stageLocked;
       } else if (defaultStageId) {
         state.progression = {
           currentStageId: defaultStageId,
-          ...(currentStageLocked ? { stageLocked: true } : {}),
           lastTransitionMessageId: null,
         };
       }
@@ -974,10 +979,19 @@ export class SceneLedgerStore {
       const nextVersion = actualVersion + 1;
       const rollbackMeta = emptySectionMeta();
       this.upsertWindowState(windowId, nextVersion, state, lastMessageId, rollbackMeta, now);
-      const previousStageId = prevDecoded?.progression?.currentStageId ?? defaultStageId;
-      const stageEntry = previousStageId === state.progression?.currentStageId
-        ? this.stageVerification.getStageEntry(windowId, state.progression?.lastTransitionMessageId)
-        : this.stageVerification.enterStage(windowId, this.stageVerification.readEvidence(windowId).throughSequence);
+      // 重答沿用仍在的来信，不能把它一起纳入已处理下界。上一个现场和手动入阶段之前的旧证仍受限。
+      const sameEntry = (currentStage?.currentStageId ?? defaultStageId) === state.progression?.currentStageId &&
+        (transition ?? null) === (state.progression?.lastTransitionMessageId ?? null);
+      const stageEntry = sameEntry ? previousEntry
+        : this.stageVerification.enterStage(windowId, Math.max(row?.sequence ?? 0,
+          origin?.afterSequence ?? previousEntry.stageEnteredAfterSequence), origin?.restoredEntryId);
+      if (transition && origin?.status === "regenerating" && !sameEntry) {
+        // 原回复暂时收起。记录这一次回退，供失败结算及重启恢复核对，无需另存现场内容。
+        this.db.prepare(`UPDATE message_scene_snapshots SET snapshot_json = json_set(snapshot_json,
+          '$.stageRollback', json_object('version', ?, 'entryId', ?))
+          WHERE role_id = ? AND window_id = ? AND message_id = ?`)
+          .run(nextVersion, stageEntry.stageEntryId, this.roleId, windowId, transition);
+      }
       this.stageVerification.invalidateWindow(windowId, now);
       return {
         ...stageEntry,
@@ -988,6 +1002,41 @@ export class SceneLedgerStore {
         updatedAt: now,
       };
     })();
+  }
+
+  /** 只在重答失败且原回复重新可见的事务内调用。原回复收起和恢复各推进一次证据版本。 */
+  restoreRegeneratedStage(windowId: string, previousExecutionId: string, now: string, attemptedExecutionId?: string): void {
+    const anchor = this.db.prepare(`SELECT m.message_id, m.sequence, c.dialogue_mode, scope.evidence_version
+      FROM messages m JOIN stage_verification_candidates c ON c.anchor_message_id = m.message_id
+      JOIN roles r ON r.role_id = c.role_id AND r.definition_revision = c.card_revision
+      JOIN window_scene_states w ON w.window_id = m.window_id AND w.role_id = r.role_id
+      JOIN window_stage_verification_scopes scope ON scope.window_id = w.window_id
+      JOIN message_scene_snapshots s ON s.message_id = m.message_id AND s.window_id = w.window_id
+        AND s.sequence = m.sequence AND s.role_id = r.role_id
+      WHERE m.window_id = @windowId AND m.execution_id = @previousExecutionId AND m.sender = 'assistant'
+        AND m.channel = 'scene' AND m.status = 'completed' AND m.deleted_at IS NULL
+        AND c.execution_id = m.execution_id AND c.window_id = m.window_id AND c.status = 'applied' AND c.role_id = @roleId
+        AND json_extract(s.snapshot_json, '$.stageRollback.version') = w.version
+        AND json_extract(s.snapshot_json, '$.stageRollback.entryId') = scope.stage_entry_id
+        AND scope.evidence_version = COALESCE(json_extract(s.snapshot_json, '$.activationEvidenceVersion'), c.evidence_version) + 2
+        AND json_extract(w.state_json, '$.progression.currentStageId') = c.from_stage_id
+        AND json_extract(w.state_json, '$.progression.stageLocked') IS NOT 1
+        AND NOT EXISTS (SELECT 1 FROM messages n WHERE n.window_id = m.window_id AND n.sequence > m.sequence
+          AND n.sender = 'assistant' AND (n.deleted_at IS NULL OR n.execution_id = @attemptedExecutionId)
+          AND (length(n.content) > 0 OR EXISTS (SELECT 1 FROM message_segments seg WHERE seg.message_id = n.message_id)))`)
+      .get({ roleId: this.roleId, windowId, previousExecutionId, attemptedExecutionId: attemptedExecutionId ?? null }) as
+        { message_id: string; sequence: number; dialogue_mode: DialogueMode; evidence_version: number } | undefined;
+    if (!anchor) return;
+    const state = this.getMessageSnapshot(anchor.message_id)?.snapshot;
+    if (state?.progression?.lastTransitionMessageId !== anchor.message_id || state.progression.stageLocked) return;
+    const current = this.getWindowState(windowId, anchor.dialogue_mode);
+    state.userLocked = cloneUserLocked(current.state);
+    this.upsertWindowState(windowId, current.version + 1, state, anchor.message_id, emptySectionMeta(), now);
+    const entry = this.stageVerification.enterStage(windowId, anchor.sequence);
+    this.db.prepare(`UPDATE message_scene_snapshots SET snapshot_json = json_set(json_remove(snapshot_json, '$.stageRollback'),
+      '$.activationEntryId', ?, '$.activationEvidenceVersion', ?) WHERE role_id = ? AND window_id = ? AND message_id = ?`)
+      .run(entry.stageEntryId, anchor.evidence_version, this.roleId, windowId, anchor.message_id);
+    this.stageVerification.invalidateWindow(windowId, now);
   }
 
   private upsertWindowState(

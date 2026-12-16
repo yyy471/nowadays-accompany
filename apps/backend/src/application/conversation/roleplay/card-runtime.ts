@@ -3,7 +3,7 @@ import {
   isMultiStageCardSet, readStageCardSetFromPayload, resolveActiveStage,
   type NowadaysStageCardSet, type StageCardItem,
 } from "../../../domain/stage-card.js";
-import { compileStageCardForChannel, type CompileStageCardInput, type CompiledStageCardResult } from "../../role/role-card-compiler.js";
+import { prepareStageCardCompiler, type CompileStageCardInput, type CompiledStageCardResult } from "../../role/role-card-compiler.js";
 import { legacySceneStyle, splitRoleCardForDialogue } from "../../role/role-card-dialogue.js";
 import type { RoleContext } from "./runtime-types.js";
 import { NoStageTransitionPolicy, VerifiedStageTransitionPolicy, type StageTransitionPolicy } from "./stages/transition-policy.js";
@@ -33,7 +33,7 @@ export interface CardProjection {
   readonly style?: string | undefined;
   readonly pov?: StageCardItem["pov"];
   readonly hasAuthorStyle: boolean;
-  readonly entryScope?: string;
+  readonly performanceScope?: string;
 }
 
 export interface CardRuntime {
@@ -67,14 +67,16 @@ export class StagedCardRuntime extends StandardCardRuntime {
 }
 
 function structuredProjection(set: NowadaysStageCardSet, stage: StageCardItem): CardRuntime["project"] {
+  const compile = prepareStageCardCompiler(set, stage);
+  const pov = stage.pov ?? set.defaultPov;
   return input => {
-    const compiled = compileStageCardForChannel({ ...input, cardSet: set, activeStage: stage });
+    const compiled = compile(input);
     return {
       coreText: compiled.coreXml, corePayloadJson: null, onDemandReference: compiled.onDemandReference,
       sceneXml: compiled.sceneXml, sceneExamples: compiled.sceneExamples, phoneVoiceHint: compiled.phoneVoiceHint,
-      style: stage.style, pov: stage.pov ?? set.defaultPov,
+      style: stage.style, pov,
       hasAuthorStyle: Boolean(stage.style?.trim() || stage.examples.length),
-      ...(compiled.entryScope ? { entryScope: compiled.entryScope } : {}),
+      ...(compiled.performanceScope ? { performanceScope: compiled.performanceScope } : {}),
     };
   };
 }

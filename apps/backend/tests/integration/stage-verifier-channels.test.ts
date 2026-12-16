@@ -570,7 +570,7 @@ test("阶段证据只纳入确立实际行动的持久回执", () => {
   }
 });
 
-test("流转后第一条正式短信使用新卡，下一条现场发言不重复提示", async () => {
+test("新阶段在短信和现场各自只接一次，短信不复述现场来句", async () => {
   const actor: string[] = [];
   const fixture = createFixtureWithModel({
     async *stream(request) {
@@ -587,19 +587,146 @@ test("流转后第一条正式短信使用新卡，下一条现场发言不重�
     configureStageCard(fixture, [{ toStageId: "open", trigger: "用户当面递出纸质信封。" }]);
     const { app, roleId, windowId } = fixture;
     for (const [channel, content] of [
-      ["scene", "我当面递出纸质信封。"], ["phone", "我到家了。"], ["scene", "我回来了。"],
+      ["scene", "我当面递出纸质信封。"], ["phone", "我到家了。"], ["phone", "还有一站。"],
+      ["scene", "我回来了。"], ["scene", "我带了杯水。"], ["phone", "再见。"],
     ] as const) {
       app.conversation.submitMessage(roleId, windowId, {
         content, channel, sourcePlatform: "nowadays", submissionId: randomUUID(),
       });
       await app.conversation.waitForQuiescent(roleId);
     }
-    assert.equal(actor.length, 3);
-    assert.deepEqual(actor.map(text => text.includes("上一轮之后，当前设定已经生效")), [false, true, false]);
-    assert.deepEqual(actor.map(text => text.includes("变化发生时的现场来句")), [false, true, false]);
-    assert.match(actor[1]!, /变化发生时的现场来句.*我当面递出纸质信封/u);
-    assert.doesNotMatch(actor[1]!, /用户当面递出纸质信封|信封收到了|严格复核器/u);
+    assert.deepEqual(actor.map(text => text.includes("当前设定已生效")), [false, true, false, true, false, false]);
+    assert.match(actor[3]!, /我当面递出纸质信封/u);
+    assert.doesNotMatch(actor[1]!, /用户当面递出纸质信封|我当面递出纸质信封|信封收到了|严格复核器/u);
+    assert.doesNotMatch(actor[4]!, /我当面递出纸质信封/u);
   } finally {
+    await fixture.close();
+  }
+});
+
+for (const action of ["停止再恢复", "锁定成功", "锁定版本冲突", "现场手改"] as const) {
+  test(`默认内联现场在复核期间${action}，只保留仍有权生效的结果`, { timeout: 12_000 }, async t => {
+    const reviewing = deferred<void>(), release = deferred<void>();
+    let calls = 0;
+    const fixture = createFixtureWithModel({
+      async *stream(request) {
+        if (request.system.includes("严格复核器（Verifier）")) {
+          if (++calls === 1) {
+            reviewing.resolve();
+            await release.promise;
+          }
+          yield { type: "text_delta", text: verdict(String(request.messages[0]!.content), true) };
+        } else {
+          yield { type: "text_delta", text: "“我看到了。”" };
+        }
+        yield { type: "completed", stopReason: "stop" };
+      },
+    });
+    t.after(async () => { release.resolve(); await fixture.close(); });
+    const { app, roleId, windowId } = fixture;
+    configureStageCard(fixture, [{ toStageId: "open", trigger: "用户登顶" }]);
+    app.conversation.submitMessage(roleId, windowId, {
+      content: "我已经登顶了。", sourcePlatform: "nowadays", submissionId: randomUUID(),
+    });
+    await reviewing.promise;
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const scene = () => app.conversation.getWindowSceneState(roleId, windowId);
+    const { state, version } = scene();
+    const lock = (expectedVersion: number) => app.conversation.setWindowStage(roleId, windowId,
+      { stageId: "closed", stageLocked: true, expectedVersion });
+    if (action === "停止再恢复") app.services.activity.requestStop(roleId);
+    if (action === "锁定成功") lock(version);
+    if (action === "锁定版本冲突") assert.throws(() => lock(version - 1), { code: "SCENE_STATE_VERSION_CONFLICT" });
+    if (action === "现场手改") app.conversation.updateWindowSceneState(roleId, windowId,
+      { state: { ...state, notes: ["保留我的现场记录"] }, expectedVersion: version });
+    release.resolve();
+    await app.conversation.waitForQuiescent(roleId);
+    if (action === "停止再恢复") {
+      assert.equal(app.services.activity.view(roleId).state, "stopped");
+      assert.equal(scene().state.progression?.currentStageId, "closed");
+      app.services.activity.resume(roleId);
+      await app.conversation.waitForQuiescent(roleId);
+    }
+    const applied = action === "停止再恢复" || action === "锁定版本冲突";
+    assert.equal(scene().state.progression?.currentStageId, applied ? "open" : "closed");
+    assert.equal(scene().state.progression?.stageLocked === true, action === "锁定成功");
+    if (action === "现场手改") assert.deepEqual(scene().state.notes, ["保留我的现场记录"]);
+    assert.equal(calls, action === "停止再恢复" ? 2 : 1);
+  });
+}
+
+test("等待耗尽后迟到的批准须等当轮完整交付，沿用实际出场卡并在下条生效", { timeout: 15_000 }, async t => {
+  const reviewing = deferred<void>();
+  const releaseReview = deferred<void>();
+  const reviewed = deferred<void>();
+  const writing = deferred<void>();
+  const releaseReply = deferred<void>();
+  const actors: string[] = [];
+  const reviews: string[] = [];
+  const fixture = createFixtureWithModel({
+    async *stream(request) {
+      if (request.system.includes("严格复核器（Verifier）")) {
+        const prompt = String(request.messages[0]?.content);
+        reviews.push(prompt);
+        if (reviews.length === 1) {
+          reviewing.resolve();
+          await releaseReview.promise;
+        }
+        yield { type: "text_delta", text: verdict(prompt, true) };
+        yield { type: "completed", stopReason: "stop" };
+        reviewed.resolve();
+        return;
+      }
+      actors.push(request.system + "\n" + request.turnContext);
+      if (actors.length === 2) {
+        writing.resolve();
+        await releaseReply.promise;
+      }
+      yield { type: "text_delta", text: actors.length === 1 ? "“信封收到了。”" : "“我听着。”" };
+      yield { type: "completed", stopReason: "stop" };
+    },
+  });
+  try {
+    configureStageCard(fixture, [{ toStageId: "open", trigger: "用户当面递出纸质信封。" }]);
+    const { app, roleId, windowId } = fixture;
+    const send = (content: string) => app.conversation.submitMessage(roleId, windowId, {
+      content, channel: "scene", sourcePlatform: "nowadays", submissionId: randomUUID(),
+    });
+    const scene = () => app.conversation.getWindowSceneState(roleId, windowId);
+    const verifier = app.conversation.stageVerifier;
+    const wait = verifier.awaitWindowVerification.bind(verifier);
+    t.mock.method(verifier, "awaitWindowVerification",
+      (role: string, window: string, signal: AbortSignal) => wait(role, window, signal, 1));
+    send("我当面递出纸质信封。");
+    await reviewing.promise;
+    const first = scene().lastMessageId;
+    send("我留在柜台旁等你。");
+    await writing.promise;
+    releaseReview.resolve();
+    await reviewed.promise;
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(scene().state.progression?.currentStageId, "closed");
+    assert.equal(reviews.length, 1, "正在生成的轮次不触发新的独立复核");
+    releaseReply.resolve();
+    await app.conversation.waitForQuiescent(roleId);
+    const after = scene();
+    assert.ok(after.lastMessageId && after.lastMessageId !== first);
+    assert.equal(after.state.progression?.currentStageId, "open");
+    assert.equal(after.state.progression?.lastTransitionMessageId, after.lastMessageId);
+    withStorage(fixture, storage => {
+      const ledger = new SceneLedgerStore(storage.business.db, roleId);
+      assert.equal(ledger.getMessageSnapshot(first!)?.snapshot.progression?.currentStageId, "closed");
+      assert.equal(ledger.getMessageSnapshot(after.lastMessageId!)?.replyStageId, "closed");
+    });
+    send("接下来呢？");
+    await app.conversation.waitForQuiescent(roleId);
+    assert.match(actors[1]!, /站在柜台前/u);
+    assert.doesNotMatch(actors[1]!, /继续当前活动|当前设定已生效/u);
+    assert.match(actors[2]!, /继续当前活动/u);
+    assert.match(actors[2]!, /当前设定已生效/u);
+  } finally {
+    releaseReview.resolve();
+    releaseReply.resolve();
     await fixture.close();
   }
 });
