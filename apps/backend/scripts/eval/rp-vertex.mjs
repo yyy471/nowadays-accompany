@@ -62,13 +62,24 @@ const sceneExperiment = mode ? {
     : Number(timeout),
 } : null;
 const fieldGroups = mode ? (await load("application/conversation/roleplay/scene-extraction/contract.ts")).fieldGroups : null;
+const goalSteps = mode ? (await load("domain/goal-evidence.ts")).goalStepSchema.options : [];
 const deepSeek = { protocol: "openai-chat", provider: "deepseek", baseUrl: "https://api.deepseek.com" };
 // 可单独延长手工联调的传输等待时间。业务侧中断和复核器超时仍优先。
 const slow = process.env.RP_SLOW === "1";
 const port = new HttpModelAdapter(config, key, slow ? { streamHeaderTimeoutMs:180000, streamIdleTimeoutMs:180000 } : {});
 const extractionPort = target === "deepseek" ? new HttpModelAdapter(deepSeek, process.env.RP_DEEPSEEK_KEY.trim()) : port;
 
-// 调用用途由绑定决定。同提供方、同型号也不依赖提示词猜测。仅保留白名单字段名，不记录候选值和引文。
+// 只统计已知步骤和无效项，避免把未经核验的模型字符串用作报告键名。
+function countGoalSteps(events) {
+  const counts = {};
+  for (const event of events) {
+    const key = goalSteps.includes(event?.step) ? event.step : "invalid";
+    counts[key] = (counts[key] ?? 0) + 1;
+  }
+  return counts;
+}
+
+// 调用用途由绑定决定。同提供方、同型号也不依赖提示词猜测。仅保留白名单字段名和计数。
 function trackExtraction(run, save) {
   return { async *stream(req) {
     if (req.tools.length || req.messages.length !== 1 || req.messages[0].role !== "user" ||
@@ -98,9 +109,12 @@ function trackExtraction(run, save) {
       call.ms = Date.now() - start;
       try {
         const raw = draft.trim();
-        const changes = JSON.parse(/^```(?:json)?\s*([\s\S]*?)\s*```$/iu.exec(raw)?.[1] ?? raw).changes;
+        const { changes, goals } = JSON.parse(/^```(?:json)?\s*([\s\S]*?)\s*```$/iu.exec(raw)?.[1] ?? raw);
         if (Array.isArray(changes)) call.candidateFields = changes.slice(0, 12)
           .map(change => change?.field).filter(field => typeof field === "string" && Object.hasOwn(fieldGroups, field));
+        const candidates = Array.isArray(goals) ? [...goals] : [];
+        if (Array.isArray(changes)) candidates.push(...changes.filter(c => c?.field === "goal"));
+        call.candidateGoalSteps = countGoalSteps(candidates);
       } catch { /* 业务是否采信以本轮登记结果为准。 */ }
       save();
     }
@@ -250,7 +264,7 @@ async function play(id) {
             } catch { call.unparsed=true; }
           }
           if(call.continuity)call.continuityClosed=/<nd-continuity>[\s\S]*?<\/nd-continuity>/iu.test(draft);
-          if(draft&&(goals||experience)&&call.kind==="scene"){
+          if(!sceneExperiment&&draft&&(goals||experience)&&call.kind==="scene"){
             const {patches}=parseInlineSceneTags(draft);
             const changes=patches.flatMap(p=>[...(p.goals??[]),...(p.upsertGoals??[])]);
             if(changes.length)call.proposedGoals=changes;
@@ -315,7 +329,8 @@ async function play(id) {
       if(!group){
         const [{roleId,w,name}]=seats;
         const state=()=>c.getWindowSceneState(roleId,w).state;
-        step.before=state().progression?.currentStageId;
+        const before = state();
+        step.before=before.progression?.currentStageId;
         const prior=new Set(messages.list(roleId,w,null,60).items.map(m=>m.messageId));
         const submittedAt = Date.now();
         const sent=c.submitMessage(roleId,w,{content,channel,submissionId:randomUUID(),sourcePlatform:"nowadays"});
@@ -345,7 +360,15 @@ async function play(id) {
         const s=state();
         step.after=s.progression?.currentStageId;
         step.relation=s.relationshipAndTone;
-        if(experience||goals)step.goals=s.goals;
+        if (sceneExperiment) {
+          // 影子模式统计实际内联结果。旧目标没有新证据时，不重复计入本轮。
+          const known = new Map(before.goals.map(goal => [goal.title, goal.lastStep]));
+          step.recordedGoalSteps = countGoalSteps(s.goals.flatMap(({ title, lastStep }) => {
+            const prior = known.get(title);
+            return lastStep && (prior?.sequence !== lastStep.sequence || prior.source !== lastStep.source ||
+              prior.step !== lastStep.step) ? [lastStep] : [];
+          }));
+        } else if(experience||goals)step.goals=s.goals;
         if(experience){
           step.delivered=app.roleAccess.withStore(roleId,({business:{db}})=>db.prepare(
             "SELECT rr.record_id AS id,rr.delivered FROM retrieval_results rr JOIN retrieval_queries rq USING(retrieval_id) JOIN executions ex ON ex.execution_id=rq.execution_id WHERE ex.trigger_message_id=? AND rq.mode='auto'"

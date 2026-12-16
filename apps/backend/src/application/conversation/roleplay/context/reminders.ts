@@ -58,7 +58,7 @@ export const reminders: ContextProvider = (frame, draft) => {
       const recent = input.stageJustChanged || input.continuity ? [] : input.decisionReplies ?? input.recentReplies ?? [];
       const evidence = decisionEvidence(userMessages.join(" "), recent
         .map(text => ({ text, phone: phoneReply })), goals, asking);
-      if (evidence) draft.add("optional", "history.stance", "本人近期原话和仍在进行的目标", evidence);
+      if (evidence) draft.add("optional", "history.stance", "本人近期原话和目标记录", evidence);
       requiredFooter += "先想自己在意的事。碰到取舍，按自己的脾性拿主意，让偏爱和代价落在具体言行里。";
       if (input.previousUserAt || input.recentReplies?.length) {
         requiredFooter += "如果先前的打算在此刻仍要紧，接着往下走。条件变了可以改主意。";

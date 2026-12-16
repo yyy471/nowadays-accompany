@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { BuiltinSceneGroupKey, ResolvedDialoguePreset } from "../../../../domain/dialogue-preset.js";
+import { goalStepSchema } from "../../../../domain/goal-evidence.js";
 import { sceneLedgerPatchSchema, type SceneLedgerPatch, type WindowSceneState } from "../../../../domain/scene-ledger.js";
 
 export interface SceneExtractionInput {
@@ -23,22 +24,29 @@ export const fieldGroups = {
   position: "present_and_spatial", action: "present_and_spatial",
   holding: "present_and_spatial", release: "present_and_spatial", spatialRelations: "present_and_spatial",
   appearance: "character_profiles", clothing: "character_profiles",
-  goal: "goals", tone: "relationship_and_tone", note: "notes",
+  tone: "relationship_and_tone", note: "notes",
 } as const satisfies Record<string, BuiltinSceneGroupKey>;
 
 export type ExtractionField = keyof typeof fieldGroups;
 
 const shortText = z.string().trim().min(1).max(96).regex(/^[^\p{C}<>\[\]{}]+$/u);
-const step = z.enum(["intent", "proposal", "started", "done"]);
+const step = goalStepSchema.extract(["intent", "proposal", "accepted", "started", "done", "changed", "declined"]);
+const source = z.string().regex(/^(?:U[1-9]\d?|R1)$/u);
+const title = shortText.min(2).max(48);
+export const goalEventSchema = z.strictObject({ title, source, quote: shortText.min(2), step });
+export type GoalEvent = z.infer<typeof goalEventSchema>;
+
+// 仅用于读取旧输出。统一投影后与新格式使用同一条证据校验路径。
+export const legacyGoalSchema = goalEventSchema.omit({ title: true }).extend({
+  field: z.literal("goal"), value: title,
+}).transform(({ source, quote, step, value }) => ({ title: value, source, quote, step }));
 export const changeSchema = z.strictObject({
   field: z.enum(Object.keys(fieldGroups) as ExtractionField[]),
-  source: z.string().regex(/^(?:U[1-9]\d?|R1)$/u),
+  source,
   quote: shortText.min(2),
   value: shortText,
   name: shortText.max(80).optional(),
-  step: step.optional(),
-}).refine(c => (c.field === "goal") === !!c.step &&
-  (c.field === "appearance" || c.field === "clothing") === !!c.name);
+}).refine(c => (c.field === "appearance" || c.field === "clothing") === !!c.name);
 export type SceneChange = z.infer<typeof changeSchema>;
 
 // 辅助调用边界和宿主提交前共用。领域补丁为兼容旧卡会忽略未知键，这里必须连同嵌套越权一起拒绝。
@@ -53,7 +61,7 @@ const profile = z.strictObject({
   name: shortText.max(80), appearance: shortText.optional(), clothing: shortText.optional(),
 }).refine(p => p.appearance || p.clothing);
 const goal = z.strictObject({
-  title: shortText.min(2).max(48), progress: shortText, basis: shortText.min(2),
+  title, progress: shortText, basis: shortText.min(2),
   status: z.enum(["active", "completed"]), step,
 }).refine(g => g.progress === g.basis && g.basis.includes(g.title) && (g.status === "completed") === (g.step === "done"));
 

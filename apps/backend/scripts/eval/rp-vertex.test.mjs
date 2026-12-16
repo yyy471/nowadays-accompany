@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { HttpModelAdapter } from "../../src/model/protocols.ts";
 
 // 加载真实脚本和临时应用。先替换协议入口，所有路径都只能收到离线帧。
-function fixture(t) {
+function fixture(t, { caseId = "boothPhone", response } = {}) {
   const before = { argv: process.argv, env: process.env, exitCode: process.exitCode };
   const reports = fs.mkdtempSync(path.join(os.tmpdir(), "rp-vertex-fixture-"));
   const primary = randomUUID(), auxiliary = randomUUID();
@@ -17,7 +17,7 @@ function fixture(t) {
     const extracting = request.messages[0]?.content.includes('"sources":{');
     calls.push({ extracting, request, target: this.config.baseUrl, key: this.credential });
     yield { type: "usage", inputTokens: extracting ? 11 : 31 };
-    const text = extracting
+    const text = response ? response(extracting, calls.filter(c => c.extracting === extracting).length) : extracting
       ? '{"changes":[{"field":"location","source":"R1","quote":"她走进车站","value":"车站"}]}'
       : request.system.includes("Verifier") ? '{"approved":false}'
       : '*她走进车站。*“到了。”[[nd:scene]]{"timeAndScene":{"location":"门厅"}}[[/nd:scene]]';
@@ -31,13 +31,13 @@ function fixture(t) {
   });
   const invoke = async (flags, extra = {}) => {
     const batch = randomUUID();
-    process.argv = [process.execPath, "rp-vertex.mjs", batch, "boothPhone", ...flags];
+    process.argv = [process.execPath, "rp-vertex.mjs", batch, caseId, ...flags];
     process.env = { ...before.env, RP_VERTEX_KEY: primary, RP_DEEPSEEK_KEY: auxiliary,
       RP_SRC: fileURLToPath(new URL("../../src", import.meta.url)),
       RP_REPORT_ROOT: reports, RP_PREFIX_BATCH: "", ...extra };
     calls.length = 0;
     await import("./rp-vertex.mjs?batch=" + batch);
-    const text = fs.readFileSync(path.join(reports, batch, "boothPhone.json"), "utf8");
+    const text = fs.readFileSync(path.join(reports, batch, caseId + ".json"), "utf8");
     assert.equal(text.includes(primary) || text.includes(auxiliary), false);
     const run = JSON.parse(text);
     assert.equal(run.ok, true);
@@ -85,5 +85,39 @@ test("默认不转发，显式试验按用途分开统计同型号与 DeepSeek�
       assert.equal(call.target, deepseek ? "https://api.deepseek.com" : "https://aiplatform.googleapis.com/v1/publishers/google");
       if (call.extracting) assert.deepEqual(call.request.tools, []);
     }
+  }
+});
+
+test("目标联调分开统计候选与实际入账，过滤未知步骤和引文，复用旧目标不重复计数", { timeout: 20_000 }, async t => {
+  const { invoke, calls } = fixture(t, {
+    caseId: "clockWait",
+    response(extracting, index) {
+      if (!extracting) return index === 1
+        ? '“我打算整理相册。”[[nd:scene]]{"upsertGoals":[{"title":"内联私密","progress":"等回复"}],"removeGoalTitles":["移除私密"]}[[/nd:scene]]'
+        : '“嗯。”[[nd:scene]]{}[[/nd:scene]]';
+      return JSON.stringify({ goals: index === 1 ? [
+        { title: "整理相册", source: "R1", quote: "我打算整理相册。", step: "intent" },
+        { title: "候选私密", source: "U1", quote: "引文私密", step: "步骤私密" },
+      ] : [] });
+    },
+  });
+  const baseline = await invoke([]);
+  assert.equal(baseline.calls[0].proposedGoals[0].title, "内联私密");
+  assert.deepEqual(baseline.calls[0].removedGoals, ["移除私密"]);
+  assert.ok(Array.isArray(baseline.turns[0].goals));
+  for (const mode of ["shadow", "assisted"]) {
+    const run = await invoke(["--scene-extraction=" + mode, "--scene-model=same"]);
+    const extracted = run.calls.filter(c => c.kind === "scene_extraction");
+    assert.equal(extracted.length, run.turns.length);
+    assert.equal(extracted.length, calls.filter(c => c.extracting).length);
+    assert.equal(run.byPurpose.extraction.calls, extracted.length);
+    assert.deepEqual(extracted[0].candidateGoalSteps, { intent: 1, invalid: 1 });
+    assert.equal(extracted[0].rejectedCount, 1);
+    assert.equal(extracted[0].hasPatch, true);
+    assert.deepEqual(run.turns[0].recordedGoalSteps, mode === "assisted" ? { intent: 1 } : {});
+    for (const turn of run.turns.slice(1)) assert.deepEqual(turn.recordedGoalSteps, {});
+    assert.ok(run.turns.every(turn => !("goals" in turn)));
+    assert.doesNotMatch(JSON.stringify(run), /私密|proposedGoals|removedGoals/u);
+    assert.doesNotMatch(JSON.stringify(extracted), /整理相册/u);
   }
 });

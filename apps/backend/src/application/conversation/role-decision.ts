@@ -47,7 +47,7 @@ export function decisionEvidence(
   if (matches.length === 1) {
     const goal = matches[0]!;
     const record = JSON.stringify([goal.title, goal.lastStep && describeGoalStep(goal.lastStep, true), goal.progress].filter(Boolean));
-    if (record.length <= 120) evidence.push("场景账本中的进行中目标" + record);
+    if (record.length <= 120) evidence.push("场景账本中的目标记录" + record);
   }
   return evidence.join("\n");
 }

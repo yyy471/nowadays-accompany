@@ -1,10 +1,18 @@
 import { z } from "zod";
 import type { SceneLedgerPatch } from "../../../../domain/scene-ledger.js";
-import { changeSchema, extractedPatch, fieldGroups, type SceneChange, type SceneExtractionInput, type SceneExtractionResult } from "./contract.js";
+import {
+  changeSchema, extractedPatch, fieldGroups, goalEventSchema, legacyGoalSchema,
+  type GoalEvent, type SceneChange, type SceneExtractionInput, type SceneExtractionResult,
+} from "./contract.js";
 import { explicitHandoff, indexEvidence, validEvidence } from "./evidence.js";
+import { projectGoals } from "./goals.js";
 import { turnSources } from "./prompt.js";
 
-const response = z.strictObject({ changes: z.array(z.unknown()).max(12) });
+// 最外层拒绝多余键。两个区块单独检查类型与容量，避免一处失误吞掉另一组有效证据。
+const response = z.strictObject({ changes: z.unknown().optional(), goals: z.unknown().optional() })
+  .refine(r => r.changes !== undefined || r.goals !== undefined);
+const changes = z.array(z.unknown()).max(12).default([]);
+const goals = z.array(z.unknown()).max(4).default([]);
 
 /** 交出和持有更新同一个位置。人物之间、同一人物不同字段之间可以独立采信。 */
 function changeKey({ field, source, name, value }: SceneChange): string {
@@ -12,13 +20,13 @@ function changeKey({ field, source, name, value }: SceneChange): string {
     case "position": case "action": case "holding": case "release":
       return (source === "R1" ? "role:" : "protagonist:") + (field === "release" ? "holding" : field);
     case "appearance": case "clothing": return field + ":" + name;
-    case "goal": case "note": return field + ":" + value;
+    case "note": return field + ":" + value;
     default: return field;
   }
 }
 
 function appendChange(patch: SceneLedgerPatch, change: SceneChange, input: SceneExtractionInput): boolean {
-  const { field, value, name, step, quote } = change;
+  const { field, value, name } = change;
   switch (field) {
     case "location": case "subLocation": case "storyTime":
     case "weather": case "lightingAndEnv": case "fixedAppearance": {
@@ -58,11 +66,6 @@ function appendChange(patch: SceneLedgerPatch, change: SceneChange, input: Scene
       (patch.appendNotes ??= []).push(value);
       return true;
     }
-    case "goal": {
-      const goals = patch.upsertGoals ??= [];
-      goals.push({ title: value, progress: quote, basis: quote, step, status: step === "done" ? "completed" : "active" });
-      return true;
-    }
   }
 }
 
@@ -81,8 +84,24 @@ export function parseSceneExtraction(input: SceneExtractionInput, text: string):
   const parsed = response.safeParse(data);
   if (!parsed.success) return fail("INVALID_RESPONSE");
   const rejected: string[] = [];
+  const records = changes.safeParse(parsed.data.changes);
+  const events = goals.safeParse(parsed.data.goals);
+  if (!records.success) rejected.push("INVALID_CHANGES");
+  if (!events.success) rejected.push("INVALID_GOALS");
+  const goalEvents: GoalEvent[] = [];
+  for (const raw of events.data ?? []) {
+    const event = goalEventSchema.safeParse(raw);
+    if (event.success) goalEvents.push(event.data);
+    else rejected.push("INVALID_GOAL");
+  }
   const selected = new Map<string, SceneChange | null>();
-  for (const raw of parsed.data.changes) {
+  for (const raw of records.data ?? []) {
+    if (raw && typeof raw === "object" && "field" in raw && raw.field === "goal") {
+      const event = legacyGoalSchema.safeParse(raw);
+      if (event.success && goalEvents.length < 12) goalEvents.push(event.data);
+      else rejected.push("INVALID_GOAL");
+      continue;
+    }
     const change = changeSchema.safeParse(raw);
     if (!change.success) {
       rejected.push(change.error.issues.some(issue => issue.path[0] === "field") ? "UNKNOWN_FIELD" : "INVALID_CHANGE");
@@ -98,7 +117,14 @@ export function parseSceneExtraction(input: SceneExtractionInput, text: string):
       selected.set(key, null);
     } else selected.set(key, change.data);
   }
-  if (!selected.size) return { patch: null, rejected };
+  const upsertGoals = projectGoals(input, sources, goalEvents, rejected);
+  const patch = selected.size ? projectObservations(input, sources, selected, rejected) : {};
+  if (upsertGoals.length) patch.upsertGoals = upsertGoals;
+  return { patch: Object.keys(patch).length ? patch : null, rejected };
+}
+
+function projectObservations(input: SceneExtractionInput, sources: ReadonlyMap<string, string>,
+  selected: Map<string, SceneChange | null>, rejected: string[]): SceneLedgerPatch {
   const evidence = indexEvidence(input, sources);
   if (input.preset.enabledBuiltinGroups.has("present_and_spatial")) {
     for (const actor of input.scene.present) {
@@ -125,7 +151,8 @@ export function parseSceneExtraction(input: SceneExtractionInput, text: string):
     if (!validEvidence(input, change, evidence)) rejected.push("INVALID_EVIDENCE");
     else if (!appendChange(patch, change, input)) rejected.push("CONFLICTING_CHANGE");
   }
-  if (!Object.keys(patch).length) return { patch: null, rejected };
   const validated = extractedPatch.safeParse(patch);
-  return validated.success ? { patch: validated.data, rejected } : fail("INVALID_PATCH");
+  if (validated.success) return validated.data;
+  rejected.push("INVALID_PATCH");
+  return {};
 }

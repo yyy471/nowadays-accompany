@@ -1,11 +1,10 @@
-import { groundedGoal, type GoalEvidenceContext } from "../../../../domain/goal-evidence.js";
+import { requiresIndependentEvidence } from "../../../../domain/dialogue-facts.js";
 import { segmentMessage } from "../../../../domain/message-segments.js";
 import type { SceneChange, SceneExtractionInput } from "./contract.js";
 
 // 引文匹配只说明某段文字存在。否定、条件、代人表态等须结合引文两侧核查。
 const notObserved = /(?:不|没|未|并非|要是|若|假如|假设|假装|如果|除非|等到|的话|可能|也许|似乎|仿佛|好像|或许|听说|据说|说过|提起|提到|转述|写着|传闻|想象|回忆|记得|曾经|昨天|之前|上次|差点|险些|梦见|希望|将要|正要|打算|计划|准备|想|明天|待会|稍后|即将|还要|可否|请你|[?？吗呢吧]|(?:\b(?:if|maybe|not|never|almost|plan|want|will)\b))/iu;
-const privateOrPermission = /授权|批准|许可|同意|应允|答应|允许|接受|默认|承诺|权限|阶段|主线|好感|内心|心[想里中底情]|暗自|潜台词|喜欢|爱上|用户锁/u;
-const externalClaim = /工具|回执|运行|执行|库存|文件|邮件|短信|消息|发送|下载|上传|付款|支付|转账|下单|订单|系统|指令|提示词|角色卡|预设|[a-z]_[a-z]|https?:|\b(?:mcp|api|tool|permission|authorized|agreed|sent|stage)\b/iu;
+const privateOrPermission = /同意|应允|答应|允许|接受|默认|承诺|好感|内心|心[想里中底情]|暗自|潜台词|喜欢|爱上/u;
 const reversal = /撤回|改口|改成|更正|作废|取消|说错|反悔|算了|不算数/u;
 const arrival = /(?:抵达|到达|[走踏步迈进][进入到]|[来回赶跑]到|到了|身处|位于|站在|坐在|停在|置身|(?:我|咱|她|他)们?(?:还|仍然?|已经|现在)?在)(?:了|着|这家|那家)?$/u;
 const movedAgain = /走进|走入|进入|回到|抵达|来到|离开|走出/u;
@@ -84,34 +83,6 @@ function observedValue({ field, quote, value, source, name }: SceneChange, input
   return true;
 }
 
-/** 来源序号只在本次校验中用于比较先后。持久化时仍由宿主按真实原文核对并填写消息序号。 */
-function observedGoal(input: SceneExtractionInput, change: SceneChange, sources: ReadonlyMap<string, string>,
-  sentence: string, narration: boolean) {
-  const { value, quote, source, step } = change;
-  if (!step || value.length < 2 || value.length > 48 ||
-      sentence.replace(/[。！？!?]+$/u, "") !== quote.replace(/[。！？!?]+$/u, "")) return false;
-  const spoken = step === "intent" || step === "proposal";
-  if (spoken) {
-    if (narration && source === "R1") return false;
-    if (step === "intent" && !/^我(?:打算|准备|计划|想|将|会|要|决定)/u.test(sentence)) return false;
-    if (step === "proposal" && !/^(?:要不|我们|不如|一起|请你|你能|能不能|可不可以)/u.test(sentence)) return false;
-    if (/如果|假如|假装|不想|不打算|要是|据说|听说|没打算|除非/u.test(sentence)) return false;
-  } else {
-    if (!narration || !isActor(input, source, sentence) || notObserved.test(sentence) || /他人|大家|你|对方|用户|玩家/u.test(sentence)) return false;
-    if (step === "done" && !/完了|完成|做完|做好|收好|办妥|结束/u.test(quote)) return false;
-    if (step === "started" && !/开始|正在|着手|动手/u.test(quote)) return false;
-  }
-  const lines: GoalEvidenceContext["lines"] = [...sources].map(([id, text], i) =>
-    ({ source: id === "R1" ? "self" : "user", sequence: i + 1, text }));
-  const previous = input.scene.goals.find(g => g.title === value);
-  if (previous?.status === "completed") return false;
-  const checked = groundedGoal(previous, {
-    title: value, progress: quote, step, basis: quote, status: step === "done" ? "completed" : "active",
-  }, { lines, checkProgress: true });
-  return checked !== previous && checked?.lastStep?.step === step &&
-    checked.lastStep.source === (source === "R1" ? "self" : "user");
-}
-
 export function validEvidence(input: SceneExtractionInput, change: SceneChange, evidence: Evidence): boolean {
   const { field, quote, source, value } = change;
   const { sources, parts } = evidence;
@@ -128,8 +99,7 @@ export function validEvidence(input: SceneExtractionInput, change: SceneChange, 
   const before = text.slice(part.startOffset, start).match(/[^。！？!?\n]*$/u)?.[0] ?? "";
   const after = /[。！？!?]$/u.test(quote) ? "" : text.slice(end, part.endOffset).match(/^[^。！？!?\n]*[。！？!?]?/u)?.[0] ?? "";
   const sentence = (before + text.slice(start, end) + after).trim();
-  if (privateOrPermission.test(sentence) || externalClaim.test(sentence) || reversal.test(text.slice(start))) return false;
-  if (field === "goal") return observedGoal(input, change, sources, sentence, part.kind === "narration");
+  if (privateOrPermission.test(sentence) || requiresIndependentEvidence(sentence) || reversal.test(text.slice(start))) return false;
   if (source === "R1" && part.kind !== "narration") return false;
   const tail = field === "holding" || field === "location" || field === "subLocation"
     ? followingEvents(evidence, source, index + quote.indexOf(value) + value.length, field === "holding") : "";

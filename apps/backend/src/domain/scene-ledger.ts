@@ -1212,7 +1212,9 @@ export function extractWorldbookCluesFromScene(
   }
   if (allow("goals")) {
     for (const goal of state.goals) {
-      if (goal.status === "active") push(goal.title);
+      if (goal.status === "active" && goal.lastStep?.step !== "declined" && goal.lastStep?.step !== "changed") {
+        push(goal.title);
+      }
     }
   }
   return clues;
@@ -1255,8 +1257,10 @@ function formatProfile(profile: WindowSceneState["characterProfiles"][number]): 
 
 function formatGoal(goal: WindowSceneState["goals"][number], direct: boolean): string {
   const status = goal.status === "completed" ? "已完成" : "进行中";
-  const step = goal.lastStep ? "，" + describeGoalStep(goal.lastStep, direct) : "";
-  return `${goal.title}（${status}${step}${goal.progress.length > 0 ? `：${goal.progress}` : ""}）`;
+  // active 是旧账本的存储状态。直聊有明确原话时，以实际步骤为准，不能据此推断已经动手。
+  const step = goal.lastStep ? describeGoalStep(goal.lastStep, direct) : "";
+  const label = step && direct && goal.status === "active" ? step : [status, step].filter(Boolean).join("，");
+  return `${goal.title}（${label}${goal.progress.length > 0 ? `：${goal.progress}` : ""}）`;
 }
 
 function formatCustomValue(value: CustomSceneValue): string {

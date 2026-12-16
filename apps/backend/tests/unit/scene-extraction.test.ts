@@ -45,7 +45,7 @@ test("提示仅含启用字段必要前态和本轮编号原文，移除原补�
   assert.deepEqual(user.sources, { U1: "我站在站台。", U2: "‘明天’只是提议。", R1: "*她走进车站。*" });
   assert.equal(user.before.location, "公园");
   assert.equal(user.before.present[0].position, "湖边");
-  assert.deepEqual(user.before.goals, ["还书"]);
+  assert.deepEqual(user.before.goals, [{ title: "还书", step: "unknown", source: "unknown" }]);
   assert.deepEqual(parse({ ...turn, scene, preset }, location).patch, { timeAndScene: { location: "车站" } });
 });
 

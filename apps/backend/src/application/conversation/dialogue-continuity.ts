@@ -44,11 +44,14 @@ export function pendingProgressHint(goals: WindowSceneState["goals"], asking = t
   const pending = active.map(g => [g.title, g.lastStep && describeGoalStep(g.lastStep, direct), g.progress].filter(Boolean).join(" — "))
     .filter(value => value.length <= 150);
   const snapshot = pending.length ? "上次可核实到" + JSON.stringify(pending) + "。本轮新事实优先。" : "";
+  const revised = direct && active.some(g => g.lastStep?.step === "declined" || g.lastStep?.step === "changed");
   const next = asking
-    ? "先找最后一件确实发生的事，用自己的口气直接答到那里。若只商量过，就说当时怎么商量、现在先做什么。"
+    ? "先找最后一件确实发生的事，用自己的口气直接答到那里。" +
+      (revised ? "若已拒绝、取消或改口，以最后的表态为准。" : "若只商量过，就说当时怎么商量、现在先做什么。")
     : "接新场景眼下的话题，不主动汇报旧任务。";
   return "【此刻的事实边界】" + snapshot + next +
-    "时间过去只证明时间过去。空白期间谁接了差事、有没有去做、成败如何都要有明示。别用新编的回忆、第三人的反应或突然出现的成品替过去作证。可以在此刻亲自动手。";
+    "时间过去只证明时间过去。空白期间谁接了差事、有没有去做、成败如何都要有明示。别用新编的回忆、第三人的反应或突然出现的成品替过去作证。" +
+    (revised ? "不要沿用已经失效的约定。" : "可以在此刻亲自动手。");
 }
 
 /** 跳过一段时间后，只用短而连续的用户发言辅助核对其行动。角色自己的叙述不列作对方的答复。 */

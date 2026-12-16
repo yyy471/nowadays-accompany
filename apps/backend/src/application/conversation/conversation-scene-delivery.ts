@@ -158,7 +158,9 @@ export function commitTurnScene(input: SceneTurn & {
       ...(resetScene && sceneStateRecord ? { laterSceneFromVersion: sceneStateRecord.version } : {}),
       ...((checkFacts || sceneOutput.mode === "assisted") && resolvedPreset.enabledBuiltinGroups.has("goals") ? {
         goalEvidence: {
-          checkProgress,
+          // 提取时只使用本轮相对编号，落账前必须再用实际消息和最终正文核对一次。
+          ...(sceneOutput.mode === "assisted" ? { assisted: true } : {}),
+          checkProgress: sceneOutput.mode === "assisted" || checkProgress,
           lines: [
             ...pendingMessages.map(m => ({ source: "user" as const, sequence: m.sequence, text: m.content })),
             { source: "self" as const, sequence: replyMessage.sequence, text: replyMessage.content },

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { currentSceneFact, qualifiesEarlierFact } from "./dialogue-fact-classifier.js";
 import { containsReportedSpeech, segmentMessage } from "./message-segments.js";
 
 // 目标的状态仍兼容 active/completed。step 只记最近一次有出处的变化，不把时间流逝当成事件。
@@ -19,6 +20,8 @@ export interface GoalEvidenceContext {
   /** 本轮可见的原消息，不含提示、引用附件、旧摘要或模型写入的账本。 */
   lines: readonly Line[];
   checkProgress: boolean;
+  /** 独立提取只接受可在当轮原话逐字复核的完整句子。 */
+  assisted?: boolean;
 }
 
 const names = {
@@ -53,20 +56,32 @@ const onlyPlan = /(?:没(?!问题)|未[能做曾完]|并未|不[去做愿敢会�
 const observed = /(?:已经|刚刚|刚才|刚[^,。!?\n]{1,8}完|当面|当场|当着[^,。!?\n]{1,8}的面|亲眼|亲手|完毕|办妥|做完|完工|送达|送到|收到|了|过[。!]|已[^经])/u;
 
 /** 只认当前说话人的完整语境，不能在“没有答应”里截出“答应”。 */
-function sourceFor(lines: readonly Line[], basis: string) {
+function sourceFor(lines: readonly Line[], basis: string, assistedTitle?: string) {
   if (basis.length < 2 || basis.length > 96) return;
   let match: { line: Line; sentence: string; offset: number } | undefined;
-  const normalized = basis.normalize("NFKC").toLowerCase();
+  const literal = assistedTitle !== undefined;
+  const normalized = literal ? basis : basis.normalize("NFKC").toLowerCase();
+  const revised = (tail: string) => {
+    if (!literal) return reversal.test(tail);
+    return tail.split(/(?<=[。！？.!?；;\n])/u).some(raw => {
+      const text = raw.replace(/^[\s“”「」『』"*]+|[\s“”「」『』"*]+$/gu, "");
+      return text && qualifiesEarlierFact(text, { sameTopic: sharesDetail(assistedTitle, text), withdrawn: reversal.test(text) });
+    });
+  };
   for (const original of lines) {
-    const line = { ...original, text: original.text.normalize("NFKC").toLowerCase() };
+    const line = literal ? original : { ...original, text: original.text.normalize("NFKC").toLowerCase() };
     const i = line.text.indexOf(normalized);
     if (i < 0) continue;
     // 同一句被转述或在不同地方出现，无法由引文确定出处。
     if (match || line.text.indexOf(normalized, i + 1) >= 0) return;
-    const before = line.text.slice(Math.max(0, i - 250), i).match(/[^。！？!?\n]*$/u)?.[0] ?? "";
     const tail = line.text.slice(i + normalized.length);
-    if (reversal.test(tail) || lines.some(other => other.sequence > line.sequence &&
-        other.source === line.source && reversal.test(other.text))) return;
+    if (revised(tail) || lines.some(other => other.sequence > line.sequence &&
+        other.source === line.source && revised(other.text))) return;
+    if (literal) {
+      match = { line, sentence: basis, offset: i };
+      continue;
+    }
+    const before = line.text.slice(Math.max(0, i - 250), i).match(/[^。！？!?\n]*$/u)?.[0] ?? "";
     const after = /[。！？!?\n]$/u.test(normalized) ? "" : tail.slice(0,250).match(/^[^。！？!?\n]*[。！？!?]?/u)?.[0] ?? "";
     match = { line, sentence: before + normalized + after, offset: i + (normalized.match(/^[*＊\s]+/u)?.[0].length ?? 0) };
   }
@@ -122,6 +137,71 @@ function confirmedObstacle(sentence: string, progress: string): string | undefin
   return sharesDetail(subject(clauses[index]!), subject(known)) ? known : undefined;
 }
 
+/** 依据紧邻目标的主语和谓语确定范围。若目标实际是新方案、别人的任务或某一分句的宾语，不借用其余部分的动作。 */
+function assistedStep(fact: NonNullable<ReturnType<typeof currentSceneFact>>, title: string): Evidence["step"] | undefined {
+  const { source } = fact;
+  const sentence = source.quote.replace(/[。.!！?？]+$/u, "");
+  const index = sentence.indexOf(title);
+  if (index < 0 || sentence.indexOf(title, index + 1) >= 0 || /[，,；;、。！？!?]/u.test(sentence)) return;
+  const prefix = sentence.slice(0, index).trimEnd();
+  const suffix = sentence.slice(index + title.length).trimStart();
+  const question = /[？?]|(?:吗|么|呢)[。！!]?$/u.test(source.quote);
+  if (source.form !== "performance") {
+    if (fact.statement === "revision" && !question && /^(?:这件事)?$/u.test(suffix)) {
+      if (fact.commitment === "declined" && /^(?:我(?:还是)?(?:拒绝|不愿意|不同意|不答应)|I (?:refuse|decline)(?: to)?)$/iu.test(prefix)) return "declined";
+      if (/^我(?:决定)?(?:撤回|取消)$/u.test(prefix)) return "changed";
+    }
+    if (fact.negated) return;
+    if (!question && fact.statement === "revision" && /^我(?:决定)?把$/u.test(prefix) &&
+        /^改[到在成为].+/u.test(suffix)) return "changed";
+    const address = prefix.replace(/^(?:要不然?|不如)/u, "");
+    const invitation = /^(?:我们|咱们)?(?:一起)?$/u.test(address);
+    const request = fact.requestPrefixes.includes(address) || address === "你愿意";
+    if (prefix && (invitation || request) && /^(?:吗|吧|如何|好不好)?$/u.test(suffix) &&
+        (question || fact.statement === "proposal" || suffix === "吧" || address !== prefix)) return "proposal";
+    if (!question && !suffix) {
+      const verb = prefix.replace(/(?:今天|明天|后天|现在|稍后|待会儿?|周末|下周)$/u, "");
+      if (fact.commitment === "accepted" || /^我已经(?:答应|同意|承诺)$/u.test(verb)) {
+        if (/^(?:我(?:已经)?(?:答应|同意|负责|愿意|承诺)|I (?:agree|promise|accept)(?: to)?)$/iu.test(verb)) return "accepted";
+        return;
+      }
+      if (/^(?:我(?:打算|准备|计划|想要?|将|会|要|决定要?)|I (?:(?:plan|intend|want) to|will))$/iu.test(verb)) return "intent";
+    }
+  }
+  // 台词里的自述不能代替在场动作。用户的第一人称现场输入和明确的本人演出可以作证。
+  if (source.form === "speech" || fact.negated || question) return;
+  const actor = prefix.match(source.speaker === "user" ? /^(?:我|I\b)/iu : /^(?:我|他|她|I\b)/iu);
+  if (!actor) return;
+  const action = prefix.slice(actor[0].length).trimStart().replace(/^(?:当场|亲手|现在)/u, "");
+  if (!suffix && /^(?:正在|开始了?|着手|动手|started|began)$/iu.test(action)) return "started";
+  if ((!suffix && /^(?:(?:完成|做好|做完|办妥|收好|结束)了?|finished|completed)$/iu.test(action)) ||
+      (action === "把" && /^(?:做完|做好|办妥|收好|完成)了?$/u.test(suffix))) return "done";
+  return;
+}
+
+function assistedGoal(previous: Goal | undefined, change: Change, context: GoalEvidenceContext): Goal | undefined {
+  const { title, progress, status, step, basis } = change;
+  if (!basis || progress !== basis || !step || status !== (step === "done" ? "completed" : "active") ||
+      title.length < 2 || title.length > 48 || !basis.includes(title) || previous?.status === "completed" ||
+      (previous && previous.title !== title)) return previous;
+  const proof = sourceFor(context.lines, basis, title);
+  if (!proof || proof.line.source === "peer") return previous;
+  const { source, text, sequence } = proof.line;
+  const fact = currentSceneFact(text, source === "user" ? "user" : "assistant", basis, proof.offset);
+  if (!fact || assistedStep(fact, title) !== step) return previous;
+
+  const prior = previous?.lastStep;
+  if ((step === "changed" || step === "declined") && !prior) return previous;
+  if (prior) {
+    // 提议的接收者可以自行应允或拒绝。其他人不能替既有承担者改口、履约或取消。
+    if (prior.source !== source && (prior.source === "peer" || prior.step !== "proposal" ||
+        (step !== "accepted" && step !== "declined" && step !== "started" && step !== "done"))) return previous;
+    if (prior.step === "done" || (prior.step === "started" && (step === "accepted" || step === "intent" || step === "proposal")) ||
+        (prior.step === "accepted" && (step === "intent" || step === "proposal"))) return previous;
+  }
+  return { title, progress, status, lastStep: { step, source, sequence } };
+}
+
 /**
  * 只在模型写入入口核实。旧卡无证据字段仍能记普通进度，跨场、追问结果、代人同意等
  * 高风险更新必须有本轮依据。拒绝某一项不改变同轮其他事项，也不拦下人物此刻的自主选择。
@@ -129,6 +209,7 @@ function confirmedObstacle(sentence: string, progress: string): string | undefin
 export function groundedGoal(
   previous: Goal | undefined, change: Change, context?: GoalEvidenceContext, replace = false,
 ): Goal | undefined {
+  if (context?.assisted) return assistedGoal(previous, change, context);
   const progress = change.progress ?? (replace ? "" : previous?.progress ?? "");
   const status = change.status ?? (replace ? "active" : previous?.status ?? "active");
   const next = { title: change.title, progress, status };

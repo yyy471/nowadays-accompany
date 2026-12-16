@@ -3,7 +3,7 @@ import type Database from "better-sqlite3";
 import type { DialogueMode } from "../../storage/role/role-store.js";
 import { selectGuardrailRules } from "../../domain/dialogue-preset.js";
 import type { ModelEvent, ModelRequest, ModelUsage } from "../../domain/model.js";
-import { formatSceneStateForPrompt, normalizeWindowSceneState } from "../../domain/scene-ledger.js";
+import { formatSceneStateForPrompt, normalizeWindowSceneState, type WindowSceneState } from "../../domain/scene-ledger.js";
 import { readStageCardSetFromPayload, resolveActiveStage, type StageCardItem } from "../../domain/stage-card.js";
 import type { TokenUsageCallEvent } from "../../domain/token-usage.js";
 import { serializeModelRequest } from "../../model/protocol-serializers.js";
@@ -145,9 +145,16 @@ function formatRound(
   ).join("\n");
 }
 
+// 带步骤的目标是对消息的归纳。复核直接查原消息，不能让同一句话又以账本变化的身份作证。
+// 启用目标组时，保留手工设定和没有步骤的旧记录。快照、摘要与筛选使用同一范围。
+function stageGoals(scene: WindowSceneState, enabled: boolean): WindowSceneState["goals"] {
+  return enabled ? scene.goals.filter(goal => !goal.lastStep) : [];
+}
+
 function changedLedgerEvidence(
   previous: ReturnType<SceneLedgerStore["getMessageSnapshot"]>,
   current: NonNullable<ReturnType<SceneLedgerStore["getMessageSnapshot"]>>,
+  goalsEnabled: boolean,
 ): string {
   const before = previous?.snapshot ?? normalizeWindowSceneState({});
   const after = current.snapshot;
@@ -160,8 +167,8 @@ function changedLedgerEvidence(
     return [JSON.stringify(right) ?? ""];
   };
   return changedText(
-    { ...before, progression: null, timeAndScene: { ...before.timeAndScene, storyTime: "" } },
-    { ...after, progression: null, timeAndScene: { ...after.timeAndScene, storyTime: "" } },
+    { ...before, goals: stageGoals(before, goalsEnabled), progression: null, timeAndScene: { ...before.timeAndScene, storyTime: "" } },
+    { ...after, goals: stageGoals(after, goalsEnabled), progression: null, timeAndScene: { ...after.timeAndScene, storyTime: "" } },
   ).join("\n");
 }
 
@@ -171,6 +178,7 @@ function buildSceneDiffSummary(
   windowId: string,
   dialogueMode: DialogueMode,
   anchorSequence: number,
+  goalsEnabled: boolean,
 ): string {
   const rows = db
     .prepare(
@@ -197,8 +205,9 @@ function buildSceneDiffSummary(
       const snap = normalizeWindowSceneState(JSON.parse(row.snapshot_json) as unknown, dialogueMode);
       const parts: string[] = [];
       if (snap.timeAndScene.location) parts.push(`地点=${snap.timeAndScene.location}`);
-      if (snap.goals.length > 0) {
-        parts.push(`目标=${snap.goals.map((g) => `${g.title}(${g.status})`).join("、")}`);
+      const goals = stageGoals(snap, goalsEnabled);
+      if (goals.length > 0) {
+        parts.push(`目标=${goals.map((g) => `${g.title}(${g.status})`).join("、")}`);
       }
       if (snap.relationshipAndTone.tone || snap.relationshipAndTone.relationshipDynamics) {
         parts.push(
@@ -209,7 +218,8 @@ function buildSceneDiffSummary(
         if (actor.kind === "role" && actor.subtext) parts.push(`${actor.name}潜台词=${actor.subtext}`);
       }
       if (Object.keys(snap.custom).length) parts.push(`自定义状态=${JSON.stringify(snap.custom)}`);
-      if (flags.summary) parts.push(`变化=${flags.summary}`);
+      // 旧内联摘要是自由文本，可能复述同一行被隐藏的目标。只保留可分组的字段。
+      if (flags.summary && goals.length === snap.goals.length) parts.push(`变化=${flags.summary}`);
       if (parts.length > 0) {
         lines.push(`- 消息#${row.sequence}：${parts.join("；")}`);
       }
@@ -564,7 +574,9 @@ export class StageProgressionVerifier {
       ).get(windowId, roleId, anchorRow.sequence) as { message_id: string; sequence: number } | undefined;
       const freshAfterSequence = before?.sequence ?? 0;
       const previous = before ? ledgerStore.getMessageSnapshot(before.message_id) : null;
-      const changedLedger = changedLedgerEvidence(previous, frozenScene);
+      const preset = new RoleDialoguePresetStore(db, roleId).getVersionConfig(anchorRow.dialogue_preset_version);
+      const goalsEnabled = preset.builtinGroups.goals.enabled;
+      const changedLedger = changedLedgerEvidence(previous, frozenScene, goalsEnabled);
       const conversation = new ConversationStore(db, roleId);
       const savedToolSource = conversation.savedReplyToolSource(candidate.executionId);
       const backgroundReceipts = readBackgroundStageReceiptIds(db, {
@@ -598,7 +610,6 @@ export class StageProgressionVerifier {
       const earlier = planEarlierStageEvidence(
         rounds.slice(0, -RECENT_ROUND_COUNT), rules, proposal?.evidence, ledger.stageEnteredAfterSequence, anchorMessageId,
       );
-      const preset = new RoleDialoguePresetStore(db, roleId).getVersionConfig(anchorRow.dialogue_preset_version);
       return {
         candidate, fromStage: currentStage, rules, proposal, evidence,
         anchorSequence: anchorRow.sequence,
@@ -606,8 +617,10 @@ export class StageProgressionVerifier {
         stageEnteredAfterSequence: ledger.stageEnteredAfterSequence,
         guardrails: preset.guardrailsEnabled ? selectGuardrailRules(preset.guardrailRules) : [],
         earlier, recentRounds, receipts,
-        sceneLedgerContext: formatSceneStateForPrompt(frozenScene.snapshot, { directDialogue: true }),
-        sceneDiffSummary: buildSceneDiffSummary(db, roleId, windowId, dialogueMode, anchorRow.sequence),
+        sceneLedgerContext: formatSceneStateForPrompt({
+          ...frozenScene.snapshot, goals: stageGoals(frozenScene.snapshot, goalsEnabled),
+        }, { directDialogue: true }),
+        sceneDiffSummary: buildSceneDiffSummary(db, roleId, windowId, dialogueMode, anchorRow.sequence, goalsEnabled),
       };
     });
   }
