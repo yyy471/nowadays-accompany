@@ -1,3 +1,4 @@
+import { cancelQueuedStory } from "./story-intent.js";
 import { ExecutionOutputStore } from "./execution-output-store.js";
 import { insertAssistantRow, type AssistantMessageInput } from "./assistant-message.js";
 import { MessageSegmentWriter, type InlinePerformanceInput, type SceneBackgroundPoint } from "./message-segment-writer.js";
@@ -375,6 +376,10 @@ export class ConversationStore {
       if (existing !== null) {
         return { intent: existing, duplicate: true };
       }
+      // 不同提交键也只能排一条。已领取的执行及失败重试仍按原意图处理。
+      const queued = this.db.prepare(`SELECT * FROM story_continue_intents WHERE role_id=? AND window_id=?
+        AND status IN ('pending','paused') ORDER BY rowid DESC LIMIT 1`).get(this.roleId,input.windowId) as StoryIntentRow | undefined;
+      if (queued) return {intent:mapStoryIntent(queued),duplicate:true};
       const intentId = randomUUID();
       this.db
         .prepare(
@@ -426,13 +431,7 @@ export class ConversationStore {
     windowId: string,
     now = new Date().toISOString(),
   ): number {
-    return this.db
-      .prepare(
-        `UPDATE story_continue_intents
-            SET status = 'superseded', error_code = 'NEW_MESSAGE', updated_at = ?
-          WHERE role_id = ? AND window_id = ? AND status = 'pending'`,
-      )
-      .run(now, this.roleId, windowId).changes;
+    return cancelQueuedStory(this.db,this.roleId,windowId,now);
   }
 
   /** 恢复活动后重新排队因角色停止而暂停的故事续写意图（RA-R02）。 */

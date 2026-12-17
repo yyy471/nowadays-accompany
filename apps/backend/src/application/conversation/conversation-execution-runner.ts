@@ -1,3 +1,8 @@
+import { rebuildStoryProgress } from "./story-progress.js";
+import { CharacterThreadService } from "../memory/character-thread-service.js";
+import { LearnedPreferenceService } from "../memory/learned-preference-service.js";
+import { threadMatches, type CharacterThread } from "../../domain/character-thread.js";
+import { isReflectionWakeId } from "./autonomy-reflection.js";
 import { directAudience, type ExperienceAudience } from "../../domain/experience-visibility.js";
 import { ExperienceResolver } from "../memory/experience-resolver.js";
 import { ConversationOutputDelivery } from "./conversation-output-delivery.js";
@@ -40,7 +45,7 @@ import { TaskLifecycle } from "./task-lifecycle.js";
 import type { ExecutionRecord, TaskRecord } from "../../storage/role/role-store.js";
 import type { RoleStorage } from "../../storage/core/role-storage.js";
 import { prepareModelWebReadings, readWebHistoryProjection, recordAcceptedWebReadings } from "../../storage/conversation/web-reading.js";
-import { matchableWorldbookEntries, matchWorldbooks } from "../../domain/worldbook.js";
+import { matchableWorldbookEntries } from "../../domain/worldbook.js";
 import { turnWorldbook } from "./turn-worldbook.js";
 import { resolveSceneBackground, type SceneBackground } from "../../domain/scene-background.js";
 import { acquireTurnModel } from "./turn-model.js";
@@ -72,7 +77,7 @@ import {
 } from "./conversation-failure-diagnostics.js";
 import { attachToolImages } from "./tool-image-projection.js";
 import { recentDecisions, sceneHandoff } from "./roleplay/continuity.js";
-import { loadAgentTools, worldbookLookupTool } from "./agent-tools.js";
+import { autonomyShareTool, loadAgentTools, worldbookLookupTool } from "./agent-tools.js";
 import type { AgentToolCatalog } from "./tool-catalog-types.js";
 import {
   hasRecentBoundary, keepsReturningToTopic, storyContextQuery,
@@ -202,12 +207,16 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
     // 复用的任务目录可能来自自主执行、带有 autonomy_share；本轮是用户直接执行
     // （autonomy === null，与新建目录的 allowAutonomyShare 同判据）时只在派发合同
     // 里过滤该工具，不改写缓存目录本身，也不提前关闭其资源。purpose 只用于计量。
-    const perRunCatalog = (base: AgentToolCatalog): AgentToolCatalog => {
-      if (autonomy !== null) return base;
+    const perRunCatalog = (base: AgentToolCatalog, reused: boolean): AgentToolCatalog => {
+      // 后台任务复用工具目录时，分享的对话修订仍以本次执行开始时为准。
+      const share = autonomy && reused && this.ctx.autonomy && base.tools.some(t => t.name === "autonomy_share")
+        ? autonomyShareTool(roleId, this.ctx.autonomy) : null;
+      if (autonomy !== null && !share) return base;
       const refreshEngineering = base.refreshEngineering;
       return {
         get tools() {
-          return base.tools.filter((tool) => tool.name !== "autonomy_share");
+          return share ? base.tools.map(tool => tool.name === "autonomy_share" ? share : tool)
+            : base.tools.filter(tool => tool.name !== "autonomy_share");
         },
         skillBriefs: base.skillBriefs,
         warnings: base.warnings,
@@ -353,7 +362,9 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         this.ctx.now().toISOString(),
         this.ctx.windowCycle,
       );
-      const recent = cycle.messages;
+      // 互聊只承接本会话已核验的往来，不拼接自主窗口中其他任务的历史、摘要或回执。
+      const exchangeTurn = exchangeWake(autonomy?.wakeId);
+      const recent = exchangeTurn ? [] : cycle.messages;
       // 无用户消息的续写从最近已提交消息提取检索／世界书上下文，不伪造用户 ID。
       const storyQuery = storyContinue ? storyContextQuery(recent) : "";
       const completedReplies = recent.filter(message => message.sender === "assistant" && message.status === "completed");
@@ -372,7 +383,6 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         (autonomy !== null && !autonomy.resumed)
           ? null
           : storage.business.getTask(roleId, input.taskId);
-      const exchangeTurn = exchangeWake(autonomy?.wakeId);
       const exchangeContext = exchangeTurn ? this.ctx.exchanges.recallContext(roleId, exchangeTurn.sessionId) : null;
       // 自主唤醒也有主动分享能力，出站按实际接收者裁选。
       const audience: ExperienceAudience = exchangeTurn && exchangeContext
@@ -443,6 +453,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             exchanges: this.ctx.exchanges,
             exchangeTurn, audience,
             allowAutonomyShare: autonomy !== null,
+            reflection: !!autonomy?.wakeId && isReflectionWakeId(autonomy.wakeId),
             continuationResourceIds,
             ...(legacyResourceIds && { legacyResourceIds }),
             appRoot: this.ctx.appRoot,
@@ -586,7 +597,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         }
       }
       const inheritedBackgroundCount = sceneBackgrounds.length;
-      const baseCatalog = catalog === null ? null : perRunCatalog(catalog);
+      const baseCatalog = catalog === null ? null : perRunCatalog(catalog, !!borrowed);
       const hasKnownWorldbook = !matchableWorldbookEntries(worldbookSnapshot).next().done;
       const stageHandoff = replyChannel === "scene" && stageJustChanged && stageHistory && transitionAnchor && cardRevision !== null
         ? sceneHandoff(recent, pendingMessages,
@@ -611,7 +622,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       if (taskId && !running.superseded && continuationTask?.status === "active") engineering.claim(taskId, execution.executionId);
       const receipts = taskId ? engineering.receipts(taskId, execution.executionId) : [];
       let activeRecall = recall;
-      const automaticWorldbook = matchWorldbooks(worldbookSnapshot, [
+      const worldbookSources = [
         ...pendingMessages.map(message => ({ id: message.messageId, text: message.content })),
         { text: continuationTask?.goal ?? "" },
         { text: autonomy?.intent ?? "" },
@@ -627,8 +638,10 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             ).map((text) => ({
               text,
             }))),
-      ]);
-      const booksForTurn = turnWorldbook(storage.business.db, roleId, execution.executionId, worldbookSnapshot, input.resume);
+      ];
+      const booksForTurn = turnWorldbook(storage.business.db, roleId, execution.executionId, worldbookSnapshot, input.resume, {
+        ...(directDialogue && {scope:{kind:"direct",id:windowId}}), channel:replyChannel, sources:worldbookSources,
+      });
       const worldbookEnabled = hasKnownWorldbook && booksForTurn.enabled;
       const reflectionContext =
         autonomy !== null &&
@@ -647,6 +660,27 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           ? { enabled: resolvedPreset.hasAnySceneFeatureForGuardrails, state: promptSceneState,
               incomplete: uncertainKeys.length > 0, uncertainKeys } : null,
       });
+      const threadService = new CharacterThreadService(storage.business.db,roleId);
+      const preferenceService = new LearnedPreferenceService(storage.business.db,roleId);
+      const userQuery = pendingMessages.map(message => message.content).join("\n");
+      const interactionQuery = userQuery || storyQuery || extraQuery;
+      let projectedThreads: CharacterThread[] = [];
+      // 每次工具续轮都从当前库重新投影。偏好不进入静态前缀、周期摘要或检索缓存。
+      const interactionContext = (round: number) => {
+        if (exchangeTurn || !directDialogue && !autonomy) return {};
+        const now = this.ctx.now().toISOString();
+        const promiseHistory = directDialogue && threadService.recallPromise(userQuery,audience,now);
+        projectedThreads = round === 0 && !promiseHistory
+          ? threadService.project(audience,now,interactionQuery,!!autonomy) : [];
+        const preferences = preferenceService.list(audience).slice(0,2);
+        return {
+          ...(promiseHistory && {promiseHistory}),
+          ...(projectedThreads.length && {characterThreads:projectedThreads.map(t =>
+            JSON.stringify({类别:t.kind,内容:t.description,剧情期限:t.storyDeadline}))}),
+          ...(preferences.length && {learnedPreferences:preferences.map(p =>
+            (p.subjectId === "player" ? "用户" : p.subjectId === "shared" ? "双方" : "自己") + " · " + JSON.stringify(p.description))}),
+        };
+      };
       let previousStep = "";
       let holdOutput = false;
       let heldOutput = false;
@@ -688,6 +722,9 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         const prompt: AgentRoundPrompt = roleplay.assembleRound({
           roleState: currentRoleContext,
           ...visibility.prompt(activeRecall, this.ctx.now().toISOString()),
+          ...interactionContext(round),
+          ...(storyContinue && {storyProgress: rebuildStoryProgress(storage.business.db, roleId, windowId,
+            this.ctx.now().toISOString(), promptSceneState && replyChannel === "scene" ? sceneGroups : undefined, uncertainKeys)}),
           recallWarning: activeRecall.warning,
           skillBriefs: toolsCatalog?.skillBriefs ?? [],
           warnings: toolsCatalog?.warnings ?? [],
@@ -723,7 +760,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           ...(reflectionContext === null ? {} : { reflectionContext }),
           outfitBrief: replyChannel === "phone" ? null : outfitBrief,
           segmentHalt: haltKind,
-          windowContextState: cycle.state,
+          windowContextState: exchangeTurn ? null : cycle.state,
           inlinePerformance: inlineSettings,
           ...(exchangeContext?.spoken.length ? { exchangeSpoken: exchangeContext.spoken } : {}),
         });
@@ -769,7 +806,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         }
         if (receipts.length) appendTurnBlock(prompt, "task.receipts", "后台工程回执", "原任务的后台工程回执如下。依据实际结果完成原交办，发布对应草稿时同时传入 extId 和 jobId。interrupted_unknown 表示结果待核查，不得自动重跑工程。\n" + JSON.stringify(receipts));
         if (replyToolSource) appendTurnBlock(prompt, "task.retry", "原消息重新回答", "接着原消息重新回答。已派发操作以保存的回执为据；仍在处理、失败和结果未知都按实际状态说。未提交的角色状态以当前状态为准。");
-        const worldbook = worldbookEnabled ? automaticWorldbook : [];
+        const worldbook = worldbookEnabled ? booksForTurn.automatic : [];
         const worldbookAccess = worldbookEnabled ? booksForTurn.access : undefined;
         const worldbookContext = { worldbook, ...(worldbookAccess ? { worldbookAccess } : {}), ...(dialogueRecall ? { dialogueRecall } : {}) };
         return { ...prompt, ...worldbookContext };
@@ -822,6 +859,10 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             );
           },
           onModelAccepted: (accepted) => {
+            for (const [index,thread] of projectedThreads.entries()) {
+              if (accepted.retainedBlocks.includes("memory.thread." + index))
+                threadService.delivered(thread,this.ctx.now().toISOString(),threadMatches(thread.description,userQuery));
+            }
             new MemoryStore(storage.business.db).recordDeliveries(roleId, accepted.executionId, accepted.memoryReads, this.ctx.now().toISOString());
             recordAcceptedWebReadings(storage.business.db, {
               ...accepted,
@@ -840,7 +881,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             autonomy?.intent ?? "",
             storyQuery,
           ].join("\n"),
-          selectEvidence: (context) => findAgentEvidence(
+          selectEvidence: (context) => exchangeTurn ? [] : findAgentEvidence(
             storage.business.db,
             { roleId, windowId, taskId: replyToolTask ?? context.taskId, scope: "window" },
             context.query,
@@ -1043,12 +1084,15 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         ...(inlineBinding === null ? {} : { inlinePerformance: inlineBinding }),
         ...(sceneBackgrounds.length === 0 ? {} : { sceneBackgrounds }),
         ...(initialOutfitBrief?.current ? { sceneOutfitId: initialOutfitBrief.current.outfitId } : {}),
-        onBeforeComplete: commitTurnScene({
-          ...delivery, ...epoch(), replyChannel, completionOnly: !!completionOnly,
-          initialOutfitBrief, inlineOutfitId, stateOutfitId: result.statePatch.outfitId,
-          sceneBackgrounds, inheritedBackgroundCount, interruptedPlace, resetScene: !!resetScene,
-          checkFacts: !!checkFacts, checkProgress, pendingMessages,
-        }),
+        onBeforeComplete: context => {
+          booksForTurn.commit(context.now);
+          return commitTurnScene({
+            ...delivery, ...epoch(), replyChannel, completionOnly: !!completionOnly,
+            initialOutfitBrief, inlineOutfitId, stateOutfitId: result.statePatch.outfitId,
+            sceneBackgrounds, inheritedBackgroundCount, interruptedPlace, resetScene: !!resetScene,
+            checkFacts: !!checkFacts, checkProgress, pendingMessages,
+          })(context);
+        },
         taskDecision,
         now: this.ctx.now().toISOString(),
       });

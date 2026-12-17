@@ -259,6 +259,7 @@ test("主动联系遵循相处状态，旧账本与明确分开走短信，面�
     });
     const share = (content: string) => {
       const result = fixture.app.services.autonomy.shareMessage(fixture.roleId, { content, executionId });
+      assert.equal(result.status,"delivered");
       assert.equal(result.windowId, fixture.windowId);
       return withStorage(fixture, ({ business }) =>
         new ConversationStore(business.db, fixture.roleId).getMessageDetail(fixture.windowId, result.messageId)

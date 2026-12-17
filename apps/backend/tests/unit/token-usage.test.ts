@@ -342,7 +342,34 @@ test("全链路 7 类调用记账、缓存字段保留、删角色与删服务�
     storage.close();
   }
 
-  // 6) 触发一次在返回 usage 前断流的真实失败对话调用
+  // 6) DL-206：直接对话改为内联标注后不再产生独立标注调用。这里走受支持的自主分享通道
+  // 触发一次真实异步句段标注，继续覆盖 annotation 用途并保持 8 次已上报调用的账本口径。
+  setFaceToFace({ app, roleId: roleA.roleId, windowId: roleA.defaultWindowId });
+  const shareExecutionId = (() => {
+    const shareStorage = RoleStorage.openExisting(rolePaths(config.dataRoot, roleA.roleId));
+    try {
+      const { executionId } = shareStorage.business.createExecution({
+        roleId: roleA.roleId,
+        windowId: roleA.defaultWindowId,
+        triggerType: "tool_result",
+      });
+      shareStorage.business.commitExecution({
+        roleId: roleA.roleId, executionId,
+        stateVersionCommitted: app.services.roles.getState(roleA.roleId).stateVersion,
+      });
+      return executionId;
+    } finally {
+      shareStorage.close();
+    }
+  })();
+  const delivered = app.services.autonomy.shareMessage(roleA.roleId, {
+    content: "自主分享补充一次异步句段标注。",
+    executionId: shareExecutionId,
+  });
+  assert.equal(delivered.status, "delivered");
+  await app.conversation.waitForIdle(roleA.roleId);
+
+  // 6.5) 断流后真实提问仍待回复。额外分享必须让路，不得多记一次标注。
   app.conversation.submitMessage(roleA.roleId, roleA.defaultWindowId, {
     content: "会断流的提问",
     submissionId: randomUUID(),
@@ -350,26 +377,12 @@ test("全链路 7 类调用记账、缓存字段保留、删角色与删服务�
   });
   await app.conversation.waitForIdle(roleA.roleId);
 
-  // 6.5) DL-206：直接对话改为内联标注后不再产生独立标注调用。这里走受支持的自主分享通道
-  // 触发一次真实异步句段标注，继续覆盖 annotation 用途并保持 8 次已上报调用的账本口径。
-  setFaceToFace({ app, roleId: roleA.roleId, windowId: roleA.defaultWindowId });
-  const shareExecutionId = (() => {
-    const shareStorage = RoleStorage.openExisting(rolePaths(config.dataRoot, roleA.roleId));
-    try {
-      return shareStorage.business.createExecution({
-        roleId: roleA.roleId,
-        windowId: roleA.defaultWindowId,
-        triggerType: "tool_result",
-      }).executionId;
-    } finally {
-      shareStorage.close();
-    }
-  })();
-  app.services.autonomy.shareMessage(roleA.roleId, {
-    content: "自主分享补充一次异步句段标注。",
+  const deferred = app.services.autonomy.shareMessage(roleA.roleId, {
+    content: "待回复时不会插入主动分享。",
     executionId: shareExecutionId,
   });
-  await app.conversation.waitForIdle(roleA.roleId);
+  assert.equal(deferred.status, "superseded");
+  assert.equal(deferred.reason, "USER_MESSAGE");
 
   // 7) 查询全量汇总，核对 7 类用途齐备与精确数字
   const { status, body: summary } = await getJson<TokenUsageSummaryView>(

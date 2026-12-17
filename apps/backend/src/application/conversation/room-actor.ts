@@ -20,7 +20,6 @@ import { stageRules } from "./roleplay/stages/evidence-policy.js";
 import type { RoomStagePolicyState } from "../../domain/stage-evidence-scope.js";
 import { resolveTurnModel } from "./turn-model.js";
 import { performanceCatalog } from "../../domain/segment-performance.js";
-import { matchWorldbooks } from "../../domain/worldbook.js";
 import { turnWorldbook } from "./turn-worldbook.js";
 import { readWorldbookRuntime } from "../../storage/role/worldbook-store.js";
 import { RoleDialoguePresetStore } from "../../storage/role/role-dialogue-preset-store.js";
@@ -338,7 +337,8 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
     const books = readWorldbookRuntime(db, roleId);
     const clues = history.slice(-6);
     if (target && !clues.includes(target)) clues.unshift(target);
-    const worldbook = matchWorldbooks(books, clues.map(t => ({ text: t.content })));
+    // 旧书保留原有近况检索。带轮次策略的条目只从本棒原话和明确接续的目标重新激活。
+    const sources = clues.map(t => ({text:t.content,historical:t!==history.at(-1) && t!==target}));
     const preset = resolveEffectiveRolePreset(new RoleDialoguePresetStore(db, roleId).getVersionConfig(null));
     // 私聊中形成的自由文本状态不能随换场进入公开发言模型。
     const roleState = { outfitId: seat.outfitId ?? null };
@@ -356,7 +356,9 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
     const cast = turn.before?.cast ?? [seat];
     let scene = actorScene(turn.before?.ledger, seat, cast, { boundary: turn.before?.boundary });
     const place = turn.before?.background;
-    const booksForTurn = turnWorldbook(db, roleId, executionId, books);
+    const booksForTurn = turnWorldbook(db, roleId, executionId, books, false, {
+      scope:{kind:"room",id:roomId},channel:"scene",sources,
+    });
     const buildPrompt = () => {
       holdOutput = lifecycle.holdsOutput(taskId);
       const taskBrief = ctx.prompt.buildTaskBrief(storage, roleId, taskId, executionId);
@@ -384,7 +386,7 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
       });
       if (receipts.length) appendTurnBlock(prompt, "task.receipts", "原任务的工程回执",
         "原任务的工程回执。核实结果后再交付，不得自动重派结果未知的工程。\n" + JSON.stringify(receipts));
-      prompt.worldbook = worldbook;
+      prompt.worldbook = booksForTurn.automatic;
       prompt.worldbookAccess = booksForTurn.access;
       return prompt;
     };
@@ -504,6 +506,7 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
           .run(now(), JSON.stringify(reply), decision ? JSON.stringify(decision) : null, executionId).changes) {
         throw new Error("ROOM_EXECUTION_SUPERSEDED");
       }
+      booksForTurn.commit(now());
       if (decision) return lifecycle.apply(decision, executionId, now());
     })();
     success = true;

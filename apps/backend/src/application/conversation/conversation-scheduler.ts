@@ -126,7 +126,8 @@ export class ConversationScheduler implements ConversationSchedulerPort {
   schedule(roleId: string, options: { allowReflection?: boolean } = {}): boolean {
     const allowReflection = options.allowReflection !== false;
     const started = this.scheduleInternal(roleId, { allowReflection });
-    this.armWakeTimer(roleId, { allowReflection });
+    // 单次手动运行可跳过反思，后续正常计时仍须保留晚间机会。
+    this.armWakeTimer(roleId);
     return started;
   }
 
@@ -186,6 +187,9 @@ export class ConversationScheduler implements ConversationSchedulerPort {
       return false;
     }
     this.registerFirstActivation(roleId);
+    // 输入结束、真实来信及活动收尾共用这一入口。候选核验失败不阻塞用户消息。
+    try { this.ctx.autonomy?.flushShares(roleId); }
+    catch (error) { logReflectionFailure("SHARE_REVIEW_FAILED",roleId,error); }
     // DL-204：结算已终态但尚未落库的重新生成标记（如发送新消息抢占后），
     // 避免遗留标记把窗口误判为处理中或触发重复领取。
     try {
@@ -331,23 +335,16 @@ export class ConversationScheduler implements ConversationSchedulerPort {
     }
     let due: number;
     let dueKey: string;
-    if (next !== null) {
-      if (!this.canStartAutonomyWake(roleId, next)) {
-        return;
-      }
+    // 同一个计时器比较最早预约和可用回顾。相同时明确预约先领取。
+    const reflection = options.allowReflection !== false ? this.ctx.reflection.nextCandidate(roleId) : null;
+    if (next && (!reflection || Date.parse(next.scheduledAt) <= reflection.wakeAtMs)) {
+      if (!this.canStartAutonomyWake(roleId,next)) return;
       due = Date.parse(next.scheduledAt);
-      if (Number.isNaN(due)) {
-        return;
-      }
+      if (!Number.isFinite(due)) return;
       dueKey = `${next.wakeId}\u0000${next.scheduledAt}`;
-    } else if (options.allowReflection !== false) {
-      const reflectionNext = this.ctx.reflection.nextCandidate(roleId);
-      if (reflectionNext === null) {
-        this.state.dueWakeChecks.delete(roleId);
-        return;
-      }
-      due = reflectionNext.wakeAtMs;
-      dueKey = reflectionNext.dueKey;
+    } else if (reflection) {
+      due = reflection.wakeAtMs;
+      dueKey = reflection.dueKey;
     } else {
       this.state.dueWakeChecks.delete(roleId);
       return;

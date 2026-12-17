@@ -4,7 +4,7 @@ import test from "node:test";
 import type { ModelEvent, ModelRequest } from "../../src/domain/model.js";
 import type { Worldbook } from "../../src/domain/worldbook.js";
 import { listen } from "../../src/bootstrap/app.js";
-import { createFixture, createFixtureWithModel, type Fixture, withStorage } from "../fixtures/conversation-fixture.js";
+import { createFixture, createFixtureWithModel, deferred, type Fixture, withStorage } from "../fixtures/conversation-fixture.js";
 
 function entry(id: string, keywords: string[], content: string, changes: Partial<Worldbook["entries"][number]> = {}) {
   return { id, title: id, keywords, content, enabled: true, visibility: "known" as const, ...changes };
@@ -47,6 +47,81 @@ function worldbookUsage(fixture: Fixture) {
   return withStorage(fixture, ({ business }) => business.db.prepare(`SELECT entry_id AS entryId, revision, status
     FROM worldbook_usage GROUP BY execution_id, revision, book_id, entry_id, status ORDER BY MIN(rowid)`).all());
 }
+
+test("真实执行成功才结算世界书，失败重试和工具续轮不推进，代词续命、预算裁剪与前缀稳定", async () => {
+  const fixture = createFixture([
+    () => { throw new Error("offline"); },
+    [lookup("more","雾港"),{type:"completed",stopReason:"tool_calls"}],
+    answer("记下了。"),answer("我在听。"),answer("好。"),
+  ]);
+  try {
+    const {app,roleId} = fixture;
+    app.services.roles.putWorldbooks(roleId,0,[book(Array.from({length:8},(_,i) =>
+      entry("港"+i,["雾港"],"码头设定"+i,{activation:{stickyTurns:1,cooldownTurns:2}})))]);
+    const states = () => withStorage(fixture,({business}) => business.db.prepare(
+      "SELECT scope_key AS scope,activated_count AS n,last_injected_turn AS t FROM worldbook_activation_states"
+    ).all() as {scope:string;n:number;t:number}[]);
+    const input = {submissionId:randomUUID(),sourcePlatform:"nowadays" as const,content:"雾港"};
+    app.conversation.submitMessage(roleId,fixture.windowId,input);
+    await app.conversation.waitForIdle(roleId);
+    assert.deepEqual(states(),[]);
+    app.conversation.submitMessage(roleId,fixture.windowId,input);
+    await app.conversation.waitForIdle(roleId);
+    assert.equal(states().length,6);
+    assert.ok(states().every(r => r.scope==="direct:"+fixture.windowId && r.n===1 && r.t===1));
+    send(fixture,"那里呢");
+    await app.conversation.waitForIdle(roleId);
+    assert.ok(states().every(r => r.n===2 && r.t===2));
+    send(fixture,"然后呢");
+    await app.conversation.waitForIdle(roleId);
+    const requests = (fixture.model as import("../fixtures/conversation-fixture.js").ScriptedChatModel).requests;
+    assert.match(requests.at(-2)?.turnContext ?? "",/码头设定/);
+    assert.doesNotMatch(requests.at(-1)?.turnContext ?? "",/码头设定/);
+    assert.equal(requests.at(-1)?.system,requests.at(-2)?.system);
+    assert.doesNotMatch(requests.at(-1)?.system ?? "",/码头设定/);
+  } finally { await fixture.close(); }
+});
+
+test("延迟只推进成功对话，已消费后被来信中断的模型请求不跳过注入轮", {timeout:15_000}, async () => {
+  const entered = deferred<void>();
+  const release = deferred<void>();
+  const prompts: string[] = [];
+  const fixture = createFixtureWithModel({
+    async *stream(request): AsyncIterable<ModelEvent> {
+      prompts.push(request.turnContext ?? "");
+      if (prompts.length === 2) {
+        yield {type:"text_delta",text:"我想想。"};
+        entered.resolve();
+        await release.promise;
+      }
+      yield* answer("好。");
+    },
+  });
+  try {
+    const {app,roleId} = fixture;
+    app.services.roles.putWorldbooks(roleId,0,[book([
+      entry("店",["雾港"],"凭蓝色船票入场",{activation:{delayTurns:1,cooldownTurns:2}}),
+    ])]);
+    send(fixture,"雾港");
+    await app.conversation.waitForIdle(roleId);
+    const state = () => withStorage(fixture,({business}) => business.db.prepare(
+      "SELECT delay_until_turn,last_injected_turn,activated_count FROM worldbook_activation_states").get());
+    assert.deepEqual(state(),{delay_until_turn:2,last_injected_turn:null,activated_count:0});
+    send(fixture,"那里呢");
+    await entered.promise;
+    send(fixture,"等一下");
+    release.resolve();
+    await app.conversation.waitForIdle(roleId);
+    assert.deepEqual(prompts.map(p => p.includes("凭蓝色船票入场")),[false,true,true]);
+    assert.deepEqual(state(),{delay_until_turn:null,last_injected_turn:2,activated_count:1});
+    send(fixture,"雾港");
+    await app.conversation.waitForIdle(roleId);
+    assert.doesNotMatch(prompts.at(-1)!,/凭蓝色船票入场/u);
+  } finally {
+    release.resolve();
+    await fixture.close();
+  }
+});
 
 test("worldbook_lookup 由原话别称查回短信所需规则，重复查阅只投递一次", async () => {
   let oldLookupStep = "";

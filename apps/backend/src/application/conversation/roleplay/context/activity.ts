@@ -85,7 +85,13 @@ export const closing: ContextProvider = ({ input, policy }, draft) => {
   const { resolvedPreset, sceneReply, exchange, directCharacterReply, shortForegroundTask } = policy;
   const turnRequiredLines: string[] = [];
   if (sceneReply && input.dialogueMode === "story" && input.storyContinue === true) {
-    turnRequiredLines.push(STORY_AUTO_CONTINUE_PROMPT_TEXT);
+    turnRequiredLines.push(STORY_AUTO_CONTINUE_PROMPT_TEXT,
+      "应用触发，没有新的玩家发言。不替玩家作重大决定，不代为承诺，不虚构未完成的行动。遇到待玩家决定的问题允许自然留白。");
+    const progress = input.storyProgress;
+    if (progress) draft.add("optional","story.progress","故事进度",
+      "【故事进度】只作背景，问句不代表玩家已选择。承接已有变化，避免重复开场。"
+      + JSON.stringify({近期原话与变化:progress.recentChanges,待玩家决定:progress.pendingPlayerChoices,
+        近期叙述开头:progress.recentNarrativePatterns}));
     if (resolvedPreset === null || (resolvedPreset.guardrailsEnabled && resolvedPreset.guardrailRules.antiRepetition)) {
       turnRequiredLines.push("续写时避免复述旧段。");
     }

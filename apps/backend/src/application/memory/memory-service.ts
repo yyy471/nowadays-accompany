@@ -1,3 +1,5 @@
+import { CharacterThreadService } from "./character-thread-service.js";
+import { LearnedPreferenceService } from "./learned-preference-service.js";
 import type { FactAuthority, MemoryDecision } from "../../domain/memory-fact.js";
 import { MemoryFactStore } from "../../storage/memory/memory-fact-store.js";
 import { ExperienceResolver } from "./experience-resolver.js";
@@ -73,6 +75,7 @@ export interface MemoryServiceOptions {
 
 /** 整理请求中除证据片段以外的固定与上下文内容。 */
 interface BatchContext {
+  openThreads: MemoryFormationInput["openThreads"];
   roleName: string;
   currentRound: number;
   refineCandidates: RefineCandidateBrief[];
@@ -88,6 +91,7 @@ export interface MemoryBatchRunResult {
   errorCode: string | null;
   maintenance: boolean;
   processedWindows?: OrganizedWindowProgress[];
+  hasDirectInput?: boolean;
   processedRoom?: OrganizedRoomProgress;
 }
 
@@ -200,6 +204,7 @@ export class MemoryService {
         batchId,
         currentRound: context.currentRound,
         evidence: [],
+        ...(context.openThreads?.length && {openThreads:context.openThreads}),
         relatedEvents: context.relatedEvents,
         refineCandidates: context.refineCandidates,
         summaryCandidates: context.summaryCandidates,
@@ -382,7 +387,7 @@ export class MemoryService {
     try {
       while (true) {
         // 候选与关联事件会随操作变化，逐轮按最新内容重测预算。
-        const context = this.prepareBatchContext(roleId, batch.evidence.map(item => item.content.slice(0, 2000)).join("\n").slice(0, 16000).toLowerCase());
+        const context = this.prepareBatchContext(roleId, batch.evidence.map(item => item.content.slice(0, 2000)).join("\n").slice(0, 16000).toLowerCase(),batch.roomId);
         let next: NextSegment[] = [];
         if (!batch.maintenance) {
           const budget = this.effectiveEvidenceBudget(
@@ -500,6 +505,13 @@ export class MemoryService {
         errorCode: null,
         maintenance: batch.maintenance,
         processedWindows,
+        // 观察进度仍同步所有已整理消息。只由用户原话或正式故事轮续接反思，分享、互聊和反思本身不自激。
+        hasDirectInput: processedWindows.length>0 && !!this.store.getDatabase().prepare(`SELECT 1 FROM messages m
+          JOIN windows w USING(window_id) LEFT JOIN executions x ON x.execution_id=m.execution_id
+          WHERE w.role_id=? AND w.source<>'nowadays-autonomy' AND m.deleted_at IS NULL
+          AND (m.sender='user' OR x.story_intent_id IS NOT NULL)
+          AND m.message_id IN (SELECT value FROM json_each(?)) LIMIT 1`).get(roleId,
+            JSON.stringify(processedEvidences.filter(e => e.sourceKind==="message").map(e => e.sourceId))),
         ...(batch.roomId && processedEvidences.length > 0 && {
           processedRoom: { roomId: batch.roomId, maxEvidenceSequence: processedEvidences.at(-1)!.roleSequence },
         }),
@@ -653,7 +665,7 @@ export class MemoryService {
     return delays[index] ?? 3_600_000;
   }
 
-  private prepareBatchContext(roleId: string, evidenceText = ""): BatchContext {
+  private prepareBatchContext(roleId: string, evidenceText = "", roomId?: string | null): BatchContext {
     const currentRound = this.store.getCurrentRound(roleId);
     const refineCandidates = this.store.listRefineCandidates(
       roleId,
@@ -671,6 +683,8 @@ export class MemoryService {
     ]);
     return {
       roleName: this.store.roleName(roleId),
+      openThreads: evidenceText && !roomId ? new CharacterThreadService(this.store.getDatabase(),roleId)
+        .review(evidenceText,this.now().toISOString()) : [],
       currentRound,
       refineCandidates: refineCandidates.filter(e => allowed.has("event:" + e.eventId)),
       summaryCandidates: summaryCandidates.filter(s => allowed.has("daily_summary:" + s.summaryId)),
@@ -689,6 +703,7 @@ export class MemoryService {
       roleName: context.roleName,
       batchId: batch.batchId,
       currentRound: context.currentRound,
+      ...(context.openThreads?.length && {openThreads:context.openThreads}),
       evidence: next.map((item) => {
         const chars = Array.from(item.content);
         return {
@@ -787,6 +802,21 @@ export class MemoryService {
       const submitted = new Set(next.map(item => item.evidence.evidenceId));
       for (const id of submitted) {
         if (!resolver.evidence(id)) throw new MemoryOperationInvalidError("本批原件已失效", { evidenceId: id });
+      }
+      const now = this.now().toISOString();
+      const threads = new CharacterThreadService(db,roleId);
+      const preferences = new LearnedPreferenceService(db,roleId);
+      for (const proposal of [...response.characterThreads ?? [], ...response.learnedPreferences ?? []]) {
+        if (proposal.sourceEvidenceIds.some(id => !submitted.has(id)))
+          throw new MemoryOperationInvalidError("关注线或偏好的依据超出本次可见片段");
+        if ("kind" in proposal) threads.propose(proposal,now);
+        else preferences.propose(proposal,now);
+      }
+      for (const change of response.threadChanges ?? []) {
+        if (!submitted.has(change.evidenceId) || !context.openThreads?.some(t =>
+          t.threadId === change.threadId && t.revision === change.expectedRevision))
+          throw new MemoryOperationInvalidError("关注线变更超出本次核对范围");
+        threads.change(change,now);
       }
       for (const decision of response.decisions ?? []) {
         // 模型不能指定用户权限，也不能通过猜测其他版本编号删除本批之外的事实。

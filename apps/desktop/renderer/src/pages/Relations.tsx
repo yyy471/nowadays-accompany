@@ -6,6 +6,7 @@ import { Button, ControlButton, IconButton, UiThemeScope, readMotionTime, useMot
 import { RoleFace, type RoleFaceImage } from '../components/RoleFace';
 import { useRoleFaces } from '../components/use-role-faces';
 import { BustImage, BustPicture, useFrameSize } from '../components/BustPortrait';
+import { LearnedPreferences } from '../relations/LearnedPreferences';
 import { EvidenceList } from '../relations/EvidenceRecord';
 import { MemoryCorrection, type MemoryTarget } from '../relations/MemoryCorrection';
 import { useThemePreset, useThemeTransitionStrategy } from '../ui/presets';
@@ -377,6 +378,7 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
               {ui.view === 'experiences' && packet && <>
                 <p className="chapter-intro">翻开一条经历，可以回看其中记下的感受和原始记录。</p>
                 <Button size="sm" onClick={e => setCorrection({ roleId: currentId, target: null, source: e.currentTarget })}>搜索全部记忆</Button>
+                <LearnedPreferences key={currentId} roleId={currentId} roleName={listRole?.displayName || '角色'} revision={loadRevision} />
                 {correctionStatus && <p role="status">{correctionStatus}</p>}
                 {memoriesLoading && <p className="status-line">{packet.events.length || packet.summaries.length ? '还有记录正在读取…' : '正在读取经历与日常摘要…'}</p>}
                 {packet.memoryError && <p className="status-line error">{packet.memoryError}</p>}

@@ -5,7 +5,7 @@ import test from "node:test";
 import { selectAgentContext } from "../../src/application/conversation/agent-context.js";
 import { listen } from "../../src/bootstrap/app.js";
 import { rolePaths } from "../../src/bootstrap/config.js";
-import { matchWorldbooks, type Worldbook } from "../../src/domain/worldbook.js";
+import { matchWorldbooks, prepareWorldbooks, worldbookEntryKey, worldbooksSchema, type Worldbook } from "../../src/domain/worldbook.js";
 import { type ModelRequest } from "../../src/domain/model.js";
 import { serializeModelRequest } from "../../src/model/protocols.js";
 import { MemoryStore } from "../../src/storage/memory/memory-store.js";
@@ -25,6 +25,56 @@ const books: Worldbook[] = [{ id: "port", name: "雾港", enabled: true, entries
   entry("recursion", "青陶牌", "条目内容不能递归触发。"),
   entry("gallery", "Art", "英文词边界。"),
 ] }, { id: "off", name: "停用书", enabled: false, entries: [entry("off", "雾港", "未启用。")] }];
+
+test("世界书中文词元、精确、同名条件与递归深度和防环", () => {
+  const entries: Worldbook["entries"] = [
+    {...entry("甲","青苔书屋","青陶牌"),activation:{matchMode:"token",requireAll:["城南"],excludeAny:["闭店"],recursion:"bounded"}},
+    {...entry("乙","青苔书屋","同名另址"),activation:{requireAll:["城北"]}},
+    {...entry("丙","青陶牌","青苔书屋和晚渡船"),activation:{recursion:"bounded"}},
+    {...entry("丁","晚渡船","白帆巷"),activation:{recursion:"bounded"}},
+    entry("戊","白帆巷","过深"),
+    {...entry("己","ＡＲＴ","精确"),activation:{matchMode:"exact"}},
+  ];
+  const snapshot = {revision:1,books:worldbooksSchema.parse([{...books[0],entries}])};
+  const ids = (text:string) => matchWorldbooks(snapshot,[{text}]).map(m => m.entryId);
+  assert.deepEqual(ids("我们去城南的青苔书屋吧"),["甲","丙","丁"]);
+  assert.deepEqual(ids("城南青苔书屋闭店"),[]);
+  assert.deepEqual(ids("城北青苔书屋"),["乙"]);
+  assert.deepEqual(ids("art"),["己"]);
+  assert.deepEqual(ids("Art Gallery"),[]);
+  assert.deepEqual(ids("青苔书屋"),[]);
+});
+
+test("激活按真实轮次延迟、粘性、冷却，每次复查权限渠道与排除项，未送达不计数", () => {
+  const item: Worldbook["entries"][number] = {...entry("甲","雾港","雾港码头"),
+    channels:["scene"],activation:{delayTurns:1,stickyTurns:1,cooldownTurns:2,excludeAny:["避开"]}};
+  const snapshot = {revision:3,books:[{...books[0]!,entries:[item]}]};
+  const key = worldbookEntryKey({revision:3,bookId:"port",entryId:"甲"});
+  const states = new Map();
+  const plan = (turn:number,text:string,channel:"scene"|"phone"="scene") =>
+    prepareWorldbooks(snapshot,[{text}],{turn,states,channel});
+  const consume = (turn:number,text:string) => {
+    const p = plan(turn,text);
+    for (const [k,s] of p.changes(new Set(p.matches.map(worldbookEntryKey)))) states.set(k,s);
+    return p.matches.length;
+  };
+  assert.equal(consume(1,"雾港"),0);
+  assert.equal(consume(1,"雾港"),0);
+  assert.equal(plan(2,"那里").changes(new Set()).size,0);
+  assert.equal(consume(2,"那里"),1);
+  assert.equal(consume(2,"那里"),1);
+  assert.equal(states.get(key).activatedCount,1);
+  assert.equal(plan(3,"避开").matches.length,0);
+  assert.equal(plan(3,"那里","phone").lookup.books[0]?.entries.length,0);
+  item.visibility="author_only";
+  assert.equal(plan(3,"那里").matches.length,0);
+  item.visibility="known";
+  assert.equal(consume(3,"那里"),1);
+  assert.equal(consume(4,"雾港"),0);
+  assert.equal(consume(5,"雾港"),0);
+  assert.equal(consume(6,"那里"),1);
+  assert.equal(states.get(key).activatedCount,3);
+});
 
 test("中文、全角英文及词边界匹配，整条可知内容受实际序列化容量约束", () => {
   const matches = matchWorldbooks({ revision: 3, books }, [{ id: "m1", text: "雾港 cart" }, { id: "m2", text: "ＡＲＴ" }]);

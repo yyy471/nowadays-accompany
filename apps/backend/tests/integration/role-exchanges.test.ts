@@ -1,3 +1,6 @@
+import { directAudience } from "../../src/domain/experience-visibility.js";
+import { ExperienceResolver } from "../../src/application/memory/experience-resolver.js";
+import { MemoryFactStore } from "../../src/storage/memory/memory-fact-store.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
@@ -162,6 +165,35 @@ test("记忆仍未整理时，互聊可以参考本角色近期已说过的相�
     assert.doesNotMatch(lastTurn, /折桂731|私人留言|红色琴盒/);
     assert.match(lastTurn, /记不清/);
   } finally { await f.close(); }
+});
+
+test("互聊仅参与方可见，转述不能升为玩家事实，无新来信禁止自主活动再开互聊",async t => {
+  const f = createFixtureWithModel({async *stream(){ yield {type:"completed",stopReason:"stop"}; }});
+  t.after(() => f.close());
+  const seat = prepareSeat(f);
+  const exchanges = f.app.conversation.exchanges;
+  const first = exchanges.start(seat.id,f.roleId,"行程","听说玩家去杭州了。",2,randomUUID());
+  exchanges.reply(f.roleId,first.sessionId,1,"只是听说。",true);
+  assert.throws(() => exchanges.start(seat.id,f.roleId,"追问","再说一次？",2,randomUUID()),/新的用户来信/);
+  f.app.roleAccess.withStore(f.roleId,({business:{db}}) => {
+    const id = db.prepare("SELECT evidence_id FROM evidence_records WHERE source_kind='role_exchange' ORDER BY role_sequence LIMIT 1")
+      .pluck().get() as string;
+    assert.ok(id);
+    const actorId = f.roleId;
+    const allowed = new ExperienceResolver(db,actorId,{actorId,scope:{kind:"exchange",sessionId:first.sessionId},
+      presentIds:[actorId,seat.id],recipientIds:[seat.id]});
+    assert.ok(allowed.evidence(id));
+    assert.equal(new ExperienceResolver(db,actorId,directAudience(actorId,f.windowId,"scene")).evidence(id),false);
+    assert.equal(new ExperienceResolver(db,actorId,{actorId,scope:{kind:"room",roomId:"r",revision:1},
+      presentIds:[actorId,seat.id],recipientIds:[seat.id]}).evidence(id),false);
+    const facts = new MemoryFactStore(db,actorId);
+    const now = new Date().toISOString();
+    assert.equal(facts.applyProposal({kind:"add",candidate:{subjectId:"player",predicate:"位置",value:"杭州",
+      scopeKey:"direct",modality:"fact",timeDomain:"real_utc",cardinality:"single",validFrom:now,confidence:1,sourceEvidenceIds:[id]}},now),undefined);
+    assert.deepEqual(facts.history("player","位置"),[]);
+    db.prepare("UPDATE role_exchange_sessions SET targetRoleId=? WHERE sessionId=?").run(randomUUID(),first.sessionId);
+  });
+  assert.throws(() => exchanges.recallContext(f.roleId,first.sessionId),/会话不存在/);
 });
 
 test("两场互聊的证据分别交给整理器", async () => {

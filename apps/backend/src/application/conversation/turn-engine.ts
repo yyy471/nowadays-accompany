@@ -157,6 +157,7 @@ export interface TurnModelLifecycle {
     options?: { visionSupported: boolean },
   ) => ModelMessage[] | Promise<ModelMessage[]>;
   onModelAccepted?: (input: {
+    retainedBlocks: readonly string[];
     memoryReads: MemoryDelivery[];
     roleId: string;
     windowId: string;

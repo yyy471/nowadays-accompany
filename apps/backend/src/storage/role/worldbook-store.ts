@@ -83,6 +83,7 @@ export function replaceWorldbooks(db: Database.Database, roleId: string, expecte
     db.prepare(`INSERT INTO role_worldbooks (role_id, revision, books_json) VALUES (?, ?, ?)
       ON CONFLICT(role_id) DO UPDATE SET revision = excluded.revision, books_json = excluded.books_json`)
       .run(roleId, revision, JSON.stringify(storedBooks));
+    db.prepare("DELETE FROM worldbook_activation_states WHERE role_id=? AND entry_version<>?").run(roleId,revision);
     // 正在执行的回复可能已取旧图但尚未落句段，待角色空闲再按引用清理。
     collectUnusedWorldbookImages(db, roleId);
     const saved = readWorldbooks(db, roleId);

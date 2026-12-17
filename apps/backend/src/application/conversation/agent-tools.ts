@@ -1,3 +1,6 @@
+import { shareArguments } from "../../domain/proactive-share.js";
+import { rethinkSchema, rethinkToolSchema } from "../../domain/memory-rethink.js";
+import { preferenceProposalSchema } from "../../domain/learned-preference.js";
 import type { ExperienceAudience } from "../../domain/experience-visibility.js";
 import path from "node:path";
 import fs from "node:fs";
@@ -71,6 +74,7 @@ export interface LoadAgentToolsInput {
   memory: MemoryQueryService;
   autonomy?: AutonomyService | null;
   allowAutonomyShare?: boolean;
+  reflection?: boolean;
   continuationResourceIds?: readonly string[];
   legacyResourceIds?: readonly string[];
   appRoot: string;
@@ -131,7 +135,7 @@ async function buildAgentTools(input: LoadAgentToolsInput, mcpPools: McpConnecti
     // 房间原文由本棒历史和带见证校验的 evidence 提供，禁止跨窗查词与回执绕过听众。
     ...(input.audience?.scope.kind === "room" ? [] : [
       historyLookupTool(input.roleId, input.roleAccess, input.readWebToolProjection),
-      memoryWriteTool(input.roleId, input.memory, input.audience),
+      memoryWriteTool(input.roleId, input.memory, input.audience, input.reflection),
     ]),
     memoryQueryTool(input.roleId, input.memory, ALL_MEMORY_QUERY_ACTIONS, input.audience),
     stateUpdateTool(input.roleId, input.roleAccess),
@@ -187,7 +191,8 @@ async function buildAgentTools(input: LoadAgentToolsInput, mcpPools: McpConnecti
           context.checkDispatch?.();
           if (typeof args.targetRoleId !== "string" || typeof args.topic !== "string" || typeof args.opening !== "string" ||
             (args.maxTurns !== undefined && typeof args.maxTurns !== "number")) return failedOutcome("INVALID_TOOL_ARGUMENTS", "请提供目标角色、话题和开场白");
-          const result = exchanges.start(input.roleId, args.targetRoleId, args.topic, args.opening, args.maxTurns);
+          const result = exchanges.start(input.roleId,args.targetRoleId,args.topic,args.opening,args.maxTurns,
+            context.autonomous ? context.executionId : undefined);
           return { status: "success", adaptedResult: result };
         }),
       });
@@ -725,18 +730,20 @@ function memoryWriteTool(
   roleId: string,
   memory: MemoryQueryService,
   audience?: ExperienceAudience,
+  reflection = false,
 ): ConversationTool {
   return {
     name: "memory_write",
     requiresTask: true, countsAsProgress: true,
     source: "memory",
-    description: "写日记，或按 expectedVersion 纠正事件和日摘要。",
+    description: "写日记，或按 expectedVersion 纠正事件和日摘要。" + (reflection
+      ? "可用 propose_preference 提交有原话依据的相处偏好候选，宿主核实三条独立原件后才会采用。也可用 rethink 提交巩固候选，仅引用 memory_query 核实的原件。" : ""),
     inputSchema: {
       type: "object",
       properties: {
         action: {
           type: "string",
-          enum: ["diary", "correct_event", "correct_summary"],
+          enum: ["diary", "correct_event", "correct_summary", ...(reflection ? ["propose_preference", "rethink"] : [])],
         },
         mode: {
           type: "string",
@@ -753,6 +760,15 @@ function memoryWriteTool(
         addEvidenceIds: { type: "array", items: { type: "string" } },
         supersedeClaimIds: { type: "array", items: { type: "string" } },
         claimReplacements: { type: "object" },
+        ...(reflection && { rethink:rethinkToolSchema(), preference: {
+          type:"object", description:"只提交相处偏好候选。用 memory_query 核对原话，不得用日记和摘要代替。",
+          properties: {
+            subjectId:{type:"string",enum:["player","self","shared"]},
+            canonicalKey:{type:"string",description:"属性:原话中的对象"}, description:{type:"string"},
+            confidence:{type:"number"}, sourceEvidenceIds:{type:"array",items:{type:"string"}},
+          },
+          required:["subjectId","canonicalKey","description","confidence","sourceEvidenceIds"],
+        }}),
         summary: { type: "string" },
         reason: { type: "string" },
       },
@@ -761,6 +777,21 @@ function memoryWriteTool(
     async execute(args, context) {
       return runTool(async () => {
         const action = stringArg(args, "action");
+        if (action === "rethink" && reflection && audience?.scope.kind === "direct" && context.autonomous) {
+          context.checkDispatch?.();
+          const parsed = rethinkSchema.safeParse(args.rethink);
+          if (!parsed.success) return failedOutcome("INVALID_TOOL_ARGUMENTS","仅可提交有原件依据的候选与待核冲突");
+          memory.proposeRethink(roleId,parsed.data,audience);
+          return {status:"success",adaptedResult:{action,submitted:true}};
+        }
+        if (action === "propose_preference" && reflection && audience?.scope.kind === "direct") {
+          context.checkDispatch?.();
+          const parsed = preferenceProposalSchema.safeParse(args.preference);
+          if (!parsed.success) return failedOutcome("INVALID_TOOL_ARGUMENTS","请提供偏好候选和原话依据");
+          memory.proposePreference(roleId,parsed.data,audience);
+          // 不向模型泄露锁定、删除或抑制状态，也不回显候选文案。
+          return {status:"success",adaptedResult:{action,submitted:true}};
+        }
         if (action === "diary") {
           // 调用身份由宿主持有，模型参数不能指定或改写幂等键。
           const step = context.internalStepKey ?? context.toolCallId;
@@ -979,19 +1010,23 @@ function autonomyScheduleTool(
   };
 }
 
-function autonomyShareTool(
+export function autonomyShareTool(
   roleId: string,
   autonomy: AutonomyService,
 ): ConversationTool {
+  const conversationRevision = autonomy.shareRevision(roleId);
   return {
     name: "autonomy_share",
     delivers: true,
     source: "autonomy",
     description:
-      "在自主活动中主动向主对话窗口分享一条消息。只在确实想对用户说点什么时使用；分享不结束当前活动。",
+      "自主活动中向主窗口提出分享。topicKey 写具体话题，短期状态提供到期时间 expiresAt。只有 delivered 表示已送达，scheduled 仅已安排，superseded、expired、cancelled 均未发送，不重复催促。",
     inputSchema: {
       type: "object",
-      properties: { content: { type: "string" } },
+      properties: {
+        content:{type:"string"},topicKey:{type:"string"},expiresAt:{type:"string",description:"ISO 8601 到期时间，含时区"},
+        threadId:{type:"string"},sourceEvidenceIds:{type:"array",items:{type:"string"}},
+      },
       required: ["content"],
     },
     async execute(args, context) {
@@ -1016,9 +1051,12 @@ function autonomyShareTool(
           );
         }
         try {
+          context.checkDispatch?.();
+          const parsed = shareArguments.safeParse(args);
+          if (!parsed.success) return failedOutcome("INVALID_TOOL_ARGUMENTS","请核对话题、有效期和原件编号");
+          const candidateId = context.internalStepKey ?? context.toolCallId;
           const shared = autonomy.shareMessage(roleId, {
-            content,
-            executionId: context.executionId,
+            ...parsed.data,executionId:context.executionId,conversationRevision,...(candidateId && {candidateId}),
           });
           return {
             status: "success",

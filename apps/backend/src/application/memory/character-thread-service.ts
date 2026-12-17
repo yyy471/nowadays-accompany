@@ -1,0 +1,124 @@
+import { randomUUID } from "node:crypto";
+import type Database from "better-sqlite3";
+import {
+  confirmsPromiseChange, nextThreadReview, threadChangeSchema, threadIdentity, threadLifetime, threadMatches, threadProposalSchema, threadWeight,
+  type CharacterThread, type ThreadChange, type ThreadProposal,
+} from "../../domain/character-thread.js";
+import type { ExperienceAudience } from "../../domain/experience-visibility.js";
+import { CharacterThreadStore } from "../../storage/memory/character-thread-store.js";
+import { interactionSources } from "../../storage/memory/interaction-evidence.js";
+
+export class CharacterThreadService {
+  private readonly store: CharacterThreadStore;
+  constructor(private readonly db: Database.Database, private readonly roleId: string) {
+    this.store = new CharacterThreadStore(db, roleId);
+  }
+
+  propose(input: ThreadProposal, now: string) {
+    const p = threadProposalSchema.parse(input);
+    return this.db.transaction(() => {
+      const ids = [...new Set(p.sourceEvidenceIds)];
+      const refs = interactionSources(this.db, this.roleId, ids);
+      if (refs.length !== ids.length || refs.some(ref => ref.scopeKey !== refs[0]!.scopeKey)) return;
+      if (!refs.some(ref => threadMatches(p.description, ref.content) || threadMatches(ref.content, p.description))) return;
+      const existing = this.store.related(p.kind, ids);
+      if (existing && ids.every(id => existing.sourceEvidenceIds.includes(id))) return existing;
+      const identity = threadIdentity(p);
+      const same = this.store.list(refs[0]!.scopeKey, now, false, true).find(t => threadIdentity(t) === identity);
+      if (same) return this.store.addSources(same, ids, now);
+      if (existing) return existing;
+      const occurredAt = refs.map(ref => ref.occurredAt).sort().at(-1)!;
+      const thread: CharacterThread = {
+        threadId: randomUUID(), roleId: this.roleId, kind: p.kind, scopeKey: refs[0]!.scopeKey,
+        description: p.description, subjectIds: [...new Set(p.subjectIds)], sourceEvidenceIds: ids,
+        salience: p.salience, status: "candidate", occurredAt, ignoredCount: 0, revision: 1,
+        ...(p.storyDeadline && { storyDeadline: p.storyDeadline }), ...threadLifetime(p, occurredAt, refs.map(ref => ref.content)),
+      };
+      this.store.insert(thread, now);
+      return this.store.get(thread.threadId);
+    }).immediate();
+  }
+
+  change(input: ThreadChange, now: string) {
+    const change = threadChangeSchema.parse(input);
+    return this.db.transaction(() => {
+      const t = this.store.get(change.threadId);
+      if (!t || change.expectedRevision !== t.revision || !["active", "cooled_off"].includes(t.status)) return;
+      const [basis] = interactionSources(this.db, this.roleId, [change.evidenceId]);
+      if (!basis || basis.scopeKey !== t.scopeKey || basis.occurredAt < t.occurredAt ||
+        t.sourceEvidenceIds.includes(change.evidenceId)) return;
+      // 对他人的承诺不能用“淡忘”静默销账，须有新的、明确改变承诺的原话。
+      if (t.kind === "promise" && !confirmsPromiseChange(t.description, basis.content, change.status)) return;
+      return this.store.transition(t, change.status, change.reason, now, change.evidenceId);
+    }).immediate();
+  }
+
+  invalidate(id: string, now: string) {
+    const t = this.store.get(id);
+    if (t && t.status !== "revoked" && !interactionSources(this.db, this.roleId, t.sourceEvidenceIds).length)
+      this.store.transition(t, "revoked", "source_revoked", now);
+  }
+
+  history(id: string, audience: ExperienceAudience) {
+    const t = this.store.get(id);
+    if (!t || t.status === "revoked") return;
+    const sources = interactionSources(this.db, this.roleId, t.sourceEvidenceIds, audience);
+    if (!sources.length || sources.length !== t.sourceEvidenceIds.length) return;
+    return { thread: t, sources, transitions: this.store.history(id) };
+  }
+
+  review(query: string, now: string) {
+    const matches = this.store.list("direct", now, false, true).filter(t => threadMatches(t.description, query));
+    const refs = interactionSources(this.db, this.roleId, matches.flatMap(t => t.sourceEvidenceIds));
+    const valid = new Set(refs.map(ref => ref.evidenceId));
+    return matches.filter(t => t.sourceEvidenceIds.length && t.sourceEvidenceIds.every(id => valid.has(id)))
+      .slice(0, 6).map(({ threadId, revision, description, kind }) => ({ threadId, revision, description, kind }));
+  }
+
+  /** 先算相关性与寿命，再批量核验实际听众。主动分享也按用户在场裁选。 */
+  project(audience: ExperienceAudience, now: string, query: string, autonomous: boolean) {
+    const scope = audience.scope.kind === "room" ? "room:" + audience.scope.roomId : "direct";
+    const candidates = this.store.list(scope, now)
+      .map(t => ({ t, score: threadWeight(t, now), match: threadMatches(t.description, query) }))
+      .filter(row => row.score > 0 && (row.match || autonomous && row.score >= 0.12))
+      .sort((a, b) => Number(b.match) - Number(a.match) || b.score - a.score);
+    const sources = interactionSources(this.db, this.roleId, candidates.flatMap(row => row.t.sourceEvidenceIds), audience);
+    const visible = new Set(sources.filter(ref => ref.scopeKey === scope).map(ref => ref.evidenceId));
+    return candidates.map(row => row.t).filter(t => t.sourceEvidenceIds.length && t.sourceEvidenceIds.every(id => visible.has(id)))
+      .slice(0, autonomous ? 1 : 2);
+  }
+
+  /** 只有预算器真正保留且模型已接受的条目进入冷却。无回应时逐次退让。 */
+  delivered(thread: CharacterThread, now: string, engaged: boolean) {
+    this.db.transaction(() => {
+      const current = this.store.get(thread.threadId);
+      if (!current || current.revision !== thread.revision || !threadWeight(current, now)) return;
+      const ignored = engaged ? 0 : current.ignoredCount + 1;
+      this.store.transition(current, ignored >= 2 ? "cooled_off" : "active", engaged ? "engaged" : "unanswered", now,
+        undefined, { next: nextThreadReview(now, ignored), ignored });
+    }).immediate();
+  }
+
+  /** 明确查问旧约定时只回顾可复核的原话与变更，不把已结束的历史投作当前催促。 */
+  recallPromise(query: string, audience: ExperienceAudience, now: string) {
+    if (!/承诺|答应|说好|约定|约好|兑现/u.test(query) || audience.scope.kind !== "direct") return;
+    const promises = this.store.list("direct", now, true);
+    const matches = promises.filter(t => threadMatches(t.description, query));
+    const general = /什么|哪[些个]|以前.*(?:承诺|约定)(?:呢|了吗)?[?？]?$/u.test(query);
+    for (const t of matches.length || !general ? matches : promises) {
+      const record = this.history(t.threadId, audience);
+      if (!record) continue;
+      const latest = record.transitions.filter(step => step.evidenceId &&
+        (step.toStatus === "abandoned" || step.toStatus === "resolved")).at(-1);
+      const first = record.transitions[0]?.evidenceId;
+      const quote = (id?: string | null) => {
+        const ref = record.sources.find(item => item.evidenceId === id);
+        if (!ref) return;
+        const time = ref.storyTime ? "剧情时间 " + ref.storyTime : ref.occurredAt;
+        return time + " " + JSON.stringify(ref.content.slice(0, 160));
+      };
+      return [quote(first), latest?.evidenceId !== first && latest && latest.createdAt + " " + latest.reason + " " + quote(latest.evidenceId)]
+        .filter(Boolean).join(" → ");
+    }
+  }
+}

@@ -12,14 +12,14 @@ import { AppStore } from "../../src/storage/core/app-store.js";
 import { RoleStore } from "../../src/storage/role/role-store.js";
 import { RoleStorage } from "../../src/storage/core/role-storage.js";
 import { APP_SCHEMA_VERSION, BUSINESS_SCHEMA_VERSION, openBusinessDatabase, openAppDatabase } from "../../src/storage/core/schema.js";
-import { BUSINESS_SCHEMA_V61_SQL, BUSINESS_SCHEMA_V62_SQL, BUSINESS_SCHEMA_V63_SQL, BUSINESS_SCHEMA_V64_SQL } from "../../src/storage/core/schema-business-migrations-v2.js";
+import { BUSINESS_SCHEMA_V60_SQL, BUSINESS_SCHEMA_V61_SQL, BUSINESS_SCHEMA_V62_SQL, BUSINESS_SCHEMA_V63_SQL, BUSINESS_SCHEMA_V64_SQL, BUSINESS_SCHEMA_V65_SQL, BUSINESS_SCHEMA_V66_SQL, BUSINESS_SCHEMA_V67_SQL, BUSINESS_SCHEMA_V68_SQL } from "../../src/storage/core/schema-business-migrations-v2.js";
 import { DiaryWriteJournalStore } from "../../src/storage/memory/diary-write-journal-store.js";
 
 function tempRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "nowadays-p1-02-"));
 }
 
-test("真实 V61 逐版升级 V65，保留旧日记，重复打开并按角色级联清理日志", t => {
+test("真实 V61 逐版升级 V69，保留旧日记，重复打开并按角色级联清理日志", t => {
   const root = tempRoot();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const file = path.join(root, "business.sqlite");
@@ -35,7 +35,7 @@ test("真实 V61 逐版升级 V65，保留旧日记，重复打开并按角色�
   for (let pass = 0; pass < 2; pass++) {
     const { db } = openBusinessDatabase(file, { create: false });
     try {
-      assert.equal(db.pragma("user_version", { simple: true }), 65);
+      assert.equal(db.pragma("user_version", { simple: true }), 69);
       assert.equal(db.prepare("SELECT content FROM diaries").pluck().get(), "旧日记");
       assert.equal(db.prepare("SELECT count(*) FROM diary_write_journal").pluck().get(), 0);
       if (!pass) continue;
@@ -61,7 +61,7 @@ test("真实 V61 逐版升级 V65，保留旧日记，重复打开并按角色�
   }
 });
 
-test("新建 V65 拒绝日志缺表、缺列、错误索引及 V66，V61 损坏升级回滚", t => {
+test("新建 V69 拒绝日志缺表、缺列、错误索引及 V70，V61 损坏升级回滚", t => {
   const root = tempRoot();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   for (const [sql, reason] of [
@@ -75,12 +75,12 @@ test("新建 V65 拒绝日志缺表、缺列、错误索引及 V66，V61 损坏�
       WHERE state='prepared'`, /SCHEMA_INDEX_INVALID:idx_diary_write_pending/],
     [`DROP INDEX idx_diary_write_recovery; CREATE INDEX idx_diary_write_recovery ON diary_write_journal(state,role_id,created_at)`,
       /SCHEMA_INDEX_INVALID:idx_diary_write_recovery/],
-    ["PRAGMA user_version=66", /SCHEMA_VERSION_UNSUPPORTED:65:66/],
+    ["PRAGMA user_version=70", /SCHEMA_VERSION_UNSUPPORTED:69:70/],
   ] as const) {
     const file = path.join(root, randomUUID());
     const { db } = openBusinessDatabase(file);
     try {
-      assert.equal(db.pragma("user_version", { simple: true }), 65);
+      assert.equal(db.pragma("user_version", { simple: true }), 69);
       db.exec(sql);
     } finally { db.close(); }
     assert.throws(() => openBusinessDatabase(file), reason);
@@ -128,7 +128,7 @@ test("V63 从真实 V62 镜像保守回填，旧原件与见证不因重启改�
     for (let pass=0; pass<2; pass++) {
       const {db} = openBusinessDatabase(file, {create:false});
       try {
-        assert.equal(db.pragma("user_version", {simple:true}), 65);
+        assert.equal(db.pragma("user_version", {simple:true}), 69);
         assert.deepEqual(db.prepare("SELECT scope_kind,scope_id,source_revision,length(content_hash) AS len FROM experience_references").all(),
           [{scope_kind:"room",scope_id:"room",source_revision:2,len:64}]);
         assert.deepEqual(db.prepare("SELECT participant_id FROM experience_participants WHERE relation='witness'").pluck().all(), ["r"]);
@@ -140,7 +140,7 @@ test("V63 从真实 V62 镜像保守回填，旧原件与见证不因重启改�
   }
 });
 
-test("新建 V65 必须具备六表全列和六个按指定顺序建立的普通索引", t => {
+test("新建 V69 必须具备六表全列和六个按指定顺序建立的普通索引", t => {
   const root = tempRoot();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const tables = ["experience_references", "experience_participants", "experience_derivations", "memory_fact_versions", "memory_fact_sources", "memory_derivation_invalidations"];
@@ -161,7 +161,7 @@ test("新建 V65 必须具备六表全列和六个按指定顺序建立的普通
     const file = path.join(root, randomUUID());
     const {db} = openBusinessDatabase(file);
     try {
-      assert.equal(db.pragma("user_version", {simple:true}), 65);
+      assert.equal(db.pragma("user_version", {simple:true}), 69);
       for (const table of tables) assert.ok(tableNames(db).includes(table));
       db.exec(sql);
     } finally { db.close(); }
@@ -169,7 +169,7 @@ test("新建 V65 必须具备六表全列和六个按指定顺序建立的普通
   }
 });
 
-test("真实 V63 升级 V65 保持原快照，重复打开不回填任务，旧结构损坏时整笔回滚", t => {
+test("真实 V63 升级 V69 保持原快照，重复打开不回填任务，旧结构损坏时整笔回滚", t => {
   const root = tempRoot();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   for (const broken of [false, true]) {
@@ -197,7 +197,7 @@ test("真实 V63 升级 V65 保持原快照，重复打开不回填任务，旧�
     for (let pass = 0; pass < 2; pass++) {
       const { db } = openBusinessDatabase(file);
       try {
-        assert.equal(db.pragma("user_version", { simple: true }), 65);
+        assert.equal(db.pragma("user_version", { simple: true }), 69);
         assert.equal(db.prepare("SELECT json_extract(state_json,'$.timeAndScene.location') FROM window_scene_states").pluck().get(), "咖啡馆");
         for (const name of ["scene_field_versions", "pending_scene_fields", "scene_field_dependencies"]) {
           assert.equal(db.prepare("SELECT count(*) FROM " + name).pluck().get(), 0);
@@ -208,7 +208,7 @@ test("真实 V63 升级 V65 保持原快照，重复打开不回填任务，旧�
   }
 });
 
-test("新建 V65 严格校验三表、列、主键、索引顺序和待处理谓词", t => {
+test("新建 V69 严格校验三表、列、主键、索引顺序和待处理谓词", t => {
   const root = tempRoot();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   for (const [sql, reason] of [
@@ -235,7 +235,7 @@ test("新建 V65 严格校验三表、列、主键、索引顺序和待处理谓
   }
 });
 
-test("V64 → V65 不从历史镜像产生候选，结构损坏时完整回滚", t => {
+test("V64 → V67 不从历史镜像产生候选，结构损坏时完整回滚", t => {
   const root = tempRoot();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   for (const damaged of [false, true]) {
@@ -257,7 +257,7 @@ test("V64 → V65 不从历史镜像产生候选，结构损坏时完整回滚",
     for (let pass = 0; pass < 2; pass++) {
       const { db } = openBusinessDatabase(file, { create: false });
       try {
-        assert.equal(db.pragma("user_version", { simple: true }), 65);
+        assert.equal(db.pragma("user_version", { simple: true }), 69);
         assert.equal(db.prepare("SELECT content FROM group_turn_mirrors").pluck().get(), "旧话");
         for (const table of ["main_stage_evidence_candidates","main_stage_candidate_sources","stage_evidence_consumptions"])
           assert.equal(db.prepare("SELECT count(*) FROM " + table).pluck().get(), 0);
@@ -289,6 +289,127 @@ test("V65 新建库拒绝候选、来源、消费记录、反向索引或唯一�
     const { db } = openBusinessDatabase(file);
     try { db.exec(sql); } finally { db.close(); }
     assert.throws(() => openBusinessDatabase(file), new RegExp(reason));
+  }
+});
+
+test("V65 → V66 → V67 保留旧记录，V66 损坏不能跳过，失败时整笔回滚", t => {
+  const root = tempRoot();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (const [version, damaged] of [[65,false], [66,false], [66,true]] as const) {
+    const file = path.join(root, randomUUID());
+    const old = new Database(file);
+    old.exec(version === 65 ? BUSINESS_SCHEMA_V65_SQL : BUSINESS_SCHEMA_V66_SQL);
+    old.pragma("user_version=" + version);
+    old.exec(`INSERT INTO roles(role_id,display_name,definition_text,definition_payload_json,definition_revision,state_json,state_version,created_at,updated_at)
+      VALUES ('r','旧角色','原稿','{}',1,'{}',0,'x','x')`);
+    if (version === 66) old.exec(`INSERT INTO character_threads
+      (thread_id,role_id,kind,scope_key,subject_ids_json,description,status,salience,occurred_at,revision,created_at,updated_at)
+      VALUES ('t','r','promise','direct','[]','旧承诺','active',1,'x',3,'x','x')`);
+    if (damaged) old.exec("DROP INDEX idx_thread_source");
+    old.close();
+    if (damaged) {
+      assert.throws(() => openBusinessDatabase(file), /SCHEMA_MIGRATION_FAILED.*idx_thread_source/);
+      const raw = new Database(file);
+      try {
+        assert.equal(raw.pragma("user_version", {simple:true}), 66);
+        assert.ok(!tableNames(raw).includes("learned_preferences"));
+      } finally { raw.close(); }
+      continue;
+    }
+    for (let i=0;i<2;i++) {
+      const {db} = openBusinessDatabase(file);
+      try {
+        assert.equal(db.pragma("user_version", {simple:true}), 69);
+        assert.equal(db.prepare("SELECT definition_text FROM roles").pluck().get(), "原稿");
+        assert.equal(db.prepare("SELECT revision FROM character_threads").pluck().get(), version === 66 ? 3 : undefined);
+        assert.equal(db.prepare("SELECT count(*) FROM learned_preferences").pluck().get(), 0);
+      } finally { db.close(); }
+    }
+  }
+});
+
+test("V67 严查关注线与偏好六表、列、关联键、索引唯一性和部分谓词", t => {
+  const root = tempRoot();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (const [sql, reason] of [
+    ...["character_threads","character_thread_sources","character_thread_transitions","learned_preferences",
+      "learned_preference_sources","preference_suppressions"].map(name => ["DROP TABLE " + name, "SCHEMA_TABLE_MISSING:" + name] as const),
+    ...["idx_thread_eligible","idx_thread_scope","idx_thread_source","idx_thread_revision","idx_preference_live",
+      "idx_preference_source","idx_preference_suppression"].map(name => ["DROP INDEX " + name, "SCHEMA_INDEX_MISSING:" + name] as const),
+    ["ALTER TABLE character_threads DROP COLUMN story_deadline", "SCHEMA_COLUMN_MISSING"],
+    ["ALTER TABLE learned_preferences DROP COLUMN updated_at", "SCHEMA_COLUMN_MISSING"],
+    ["DROP TRIGGER experience_link_preference", "SCHEMA_TRIGGER_MISSING"],
+    [`DROP INDEX idx_preference_live; CREATE UNIQUE INDEX idx_preference_live
+      ON learned_preferences(role_id,subject_id,scope_key,canonical_key) WHERE status IN ('candidate','active')`,
+      "SCHEMA_INDEX_INVALID:idx_preference_live"],
+    [`DROP INDEX idx_preference_suppression; CREATE INDEX idx_preference_suppression
+      ON preference_suppressions(role_id,scope_key,canonical_key,evidence_fingerprint)`, "SCHEMA_INDEX_INVALID:idx_preference_suppression"],
+  ] as const) {
+    const file = path.join(root, randomUUID());
+    const {db} = openBusinessDatabase(file);
+    try { db.exec(sql); } finally { db.close(); }
+    assert.throws(() => openBusinessDatabase(file), new RegExp(reason));
+  }
+});
+
+test("V60 至 V68 各真实旧结构逐版升级 V69，重开、日终唯一约束与旧库损坏回滚", t => {
+  const root = tempRoot();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const schemas = [BUSINESS_SCHEMA_V60_SQL, BUSINESS_SCHEMA_V61_SQL, BUSINESS_SCHEMA_V62_SQL,
+    BUSINESS_SCHEMA_V63_SQL, BUSINESS_SCHEMA_V64_SQL, BUSINESS_SCHEMA_V65_SQL, BUSINESS_SCHEMA_V66_SQL,
+    BUSINESS_SCHEMA_V67_SQL, BUSINESS_SCHEMA_V68_SQL];
+  for (const [i, schema] of schemas.entries()) {
+    const file = path.join(root, randomUUID());
+    const raw = new Database(file);
+    raw.exec(schema);
+    raw.pragma("user_version=" + (60 + i));
+    raw.exec(`INSERT INTO roles(role_id,display_name,definition_text,definition_payload_json,definition_revision,state_json,state_version,created_at,updated_at)
+      VALUES ('r','旧角色','原稿','{}',1,'{}',0,'x','x')`);
+    raw.close();
+    for (let pass = 0; pass < 2; pass++) {
+      const {db} = openBusinessDatabase(file);
+      try {
+        assert.equal(db.pragma("user_version", {simple:true}), 69);
+        assert.equal(db.prepare("SELECT definition_text FROM roles").pluck().get(), "原稿");
+        assert.equal(db.prepare("SELECT count(*) FROM reflection_opportunities").pluck().get(), pass);
+        const insert = db.prepare(`INSERT INTO reflection_opportunities VALUES (?, 'r','evening','2026-12-17','x',NULL,1,?,'claimed','x','x')`);
+        if (!pass) insert.run("first","one");
+        assert.throws(() => insert.run("second","two"), /UNIQUE/);
+      } finally { db.close(); }
+    }
+  }
+  const file = path.join(root, randomUUID());
+  const old = new Database(file);
+  old.exec(BUSINESS_SCHEMA_V68_SQL + "PRAGMA user_version=68; ALTER TABLE worldbook_activation_states DROP COLUMN activated_count");
+  old.close();
+  assert.throws(() => openBusinessDatabase(file), /SCHEMA_MIGRATION_FAILED.*activated_count/);
+  const raw = new Database(file);
+  try {
+    assert.equal(raw.pragma("user_version",{simple:true}), 68);
+    assert.ok(!tableNames(raw).includes("reflection_opportunities"));
+  } finally { raw.close(); }
+});
+
+test("新建 V69 拒绝 V68/V69 缺表、缺列、缺索引、非唯一及错误晚间谓词", t => {
+  const root = tempRoot();
+  t.after(() => fs.rmSync(root, {recursive:true,force:true}));
+  for (const [sql,reason] of [
+    ...["worldbook_activation_states","story_progress_projections","reflection_opportunities","proactive_share_candidates"]
+      .flatMap(name => [["DROP TABLE " + name,"SCHEMA_TABLE_MISSING"],["ALTER TABLE " + name + " DROP COLUMN updated_at","SCHEMA_COLUMN_MISSING"]] as const),
+    ...["idx_reflection_key","idx_reflection_evening","idx_share_pending"]
+      .map(name => ["DROP INDEX " + name, "SCHEMA_INDEX_MISSING"] as const),
+    [`DROP INDEX idx_reflection_key; CREATE INDEX idx_reflection_key
+      ON reflection_opportunities(role_id,idempotency_key)`, "SCHEMA_INDEX_INVALID"],
+    [`DROP INDEX idx_reflection_evening; CREATE UNIQUE INDEX idx_reflection_evening
+      ON reflection_opportunities(role_id,local_date,kind) WHERE kind='idle'`, "SCHEMA_INDEX_INVALID"],
+  ] as const) {
+    const file = path.join(root,randomUUID());
+    const {db} = openBusinessDatabase(file);
+    try {
+      assert.equal(db.pragma("user_version",{simple:true}),69);
+      db.exec(sql);
+    } finally { db.close(); }
+    assert.throws(() => openBusinessDatabase(file),new RegExp(reason));
   }
 });
 

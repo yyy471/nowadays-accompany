@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 const key = z.string().trim().min(1).max(200);
-const candidateSchema = z.object({
+export const candidateSchema = z.object({
   subjectId: key, predicate: key, objectId: key.optional(), value: z.string().trim().min(1).max(2000), scopeKey: key,
   cardinality: z.enum(["single", "multiple"]), timeDomain: z.enum(["real_utc", "story"]),
   modality: z.enum(["fact", "plan", "transient", "speculation", "reported", "denial"]),

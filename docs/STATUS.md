@@ -2,9 +2,9 @@
 
 ## 待复核与真机联调焦点
 
-- **[RP 优化](./design/digital-life/rp-full-chain-development-plan.md)**　Phase 1～4 已复核（`unit` 14/14、`accept:offline` 21/21）。5A 轻量输出与提示预算待复核，库版本仍为 V64/V2/V3。
+- **[RP 优化](./design/digital-life/rp-full-chain-development-plan.md)**　Phase 1～6 已独立复核（`unit` 14/14、`accept:offline` 21/21、Electron 9/9，库 V69/V2/V5）；待推进 Phase 7 离线门禁与真机联调。
 
-- **直聊经历与时间连续性**　区分跳时、跨日、补叙与转述。两版各 38 轮，9 组重启状态一致。合唱谱能按改口后的承诺应对，仍会补造空白期经历。后端 1,630 项通过。见[对照与反例](./archive/05-model-settings-and-dialogue/roleplay-quality-evaluation.md#2026-12-16-直聊经历与时间连续性)。
+- **直聊经历与时间连续性**　区分跳时、跨日、补叙与转述。两版各 38 轮，9 组重启一致。改口后能修正承诺，仍会补造空白期经历。见[对照与反例](./archive/05-model-settings-and-dialogue/roleplay-quality-evaluation.md#2026-12-16-直聊经历与时间连续性)。
 
 - **多阶段角色卡的边界与生效**　`d59fa4e` 触发轮沿用当前卡，复核后现场与短信各自承接。两版各 43 轮用卡符合预期，立即追问及时用新卡从 0/4 到 3/4，最多等 8 秒。见[阶段对照与独立复核](./archive/05-model-settings-and-dialogue/roleplay-quality-evaluation.md#2026-12-16-多阶段角色卡的边界与生效)。
 

@@ -14,6 +14,10 @@ import { assertPublishedEnd } from "../../domain/execution-output.js";
 import { roomSegment } from "./room-publication.js";
 import { ROOM_STAGE_HISTORY_LIMIT, type RoomActorInput, type RoomActorResult } from "./room-actor.js";
 import { playerAddress } from "./room-address.js";
+import { sharedWith } from "../../domain/experience-visibility.js";
+import { localDecision, rankSpeakers, type SpeakerCandidate } from "../../domain/room-speaker.js";
+import { roomInteractionSignals } from "./room-interactions.js";
+import { fastDecision, speakerEligibility } from "./room-speaker-funnel.js";
 import { startsLaterScene } from "./dialogue-continuity.js";
 import { preparePublicRoomScene } from "./room-ledger.js";
 import type { RoomTaskAnchor } from "./task-lifecycle.js";
@@ -21,8 +25,8 @@ import type { RoomSceneState, RoomSeat, RoomTurn } from "./room-turn.js";
 
 export type { RoomSceneState, RoomSeat, RoomTurn } from "./room-turn.js";
 
-import type { RoomState as State, Direction, DirectorBinding, RoomImageAnchor, RoomIndex, RoomPresentationProgress, RoomPublishedSegment } from "../../domain/room-turn.js";
-export type { Direction, DirectorBinding, RoomIndex } from "../../domain/room-turn.js";
+import type { RoomState as State, DirectorDecision, DirectorBinding, RoomImageAnchor, RoomIndex, RoomPresentationProgress, RoomPublishedSegment } from "../../domain/room-turn.js";
+export type { DirectorDecision, DirectorBinding, RoomIndex } from "../../domain/room-turn.js";
 import { RoomDirectory, RoomStore } from "../../storage/conversation/room-store.js";
 import type { StageEvidencePolicy } from "../../domain/stage-evidence-scope.js";
 import type { RoomStageEvidenceService } from "./room-stage-evidence-service.js";
@@ -35,6 +39,7 @@ interface RoomDeps {
   scenes: RoomSceneGenerator;
   seat(id: string): RoomSeat;
   available(id: string): boolean;
+  canSpeak(id: string): boolean;
   observeActivity?(listener: (roleId: string) => void): () => void;
   exists(id: string): boolean;
   busy(id: string, foreground?: boolean): boolean;
@@ -46,7 +51,7 @@ interface RoomDeps {
   taskReady(anchor: RoomTaskAnchor): "ready" | "waiting" | "closed";
   taskInvalidated(anchor: RoomTaskAnchor): void;
   validateDirector(binding: DirectorBinding): void;
-  direct(binding: DirectorBinding | null, candidates: RoomSeat[], present: RoomSeat[], history: RoomTurn[], remaining: number, signal: AbortSignal): Promise<Direction>;
+  direct(binding: DirectorBinding | null, candidates: SpeakerCandidate[], present: RoomSeat[], history: RoomTurn[], remaining: number, signal: AbortSignal): Promise<DirectorDecision | null>;
   remember(roleId: string, room: RoomIndex, turn: RoomTurn): void;
   invalidateMirror?(roleId: string, roomId: string, seq: number, revision: number): void;
 }
@@ -200,7 +205,30 @@ export class GroupRooms {
   private readonly releaseActivity: (() => void) | undefined;
   constructor(private readonly deps: RoomDeps) {
     this.directory = new RoomDirectory(deps.index);
-    if (deps.stageEvidence) this.releaseActivity = deps.observeActivity?.(id => deps.stageEvidence?.resumeRole(id));
+    const availability = new Map<string, boolean>();
+    this.releaseActivity = deps.observeActivity?.(id => {
+      deps.stageEvidence?.resumeRole(id);
+      const active = deps.available(id);
+      if (availability.get(id) === active) return;
+      availability.set(id, active);
+      for (const [roomId, room] of this.stores) {
+        if (this.deciding.has(roomId) || this.timers.has(roomId)) this.reconsider(room, id);
+      }
+    });
+  }
+  private reconsider(room: RoomStore, roleId?: string) {
+    const id = room.info.roomId;
+    if (this.closed || this.running.has(id)) return;
+    const state = room.read();
+    if (!state.ready || (roleId && !state.seats.some(seat => seat.present && seat.roleId === roleId))) return;
+    this.deciding.get(id)?.abort();
+    this.deciding.delete(id);
+    if (state.planned) {
+      delete state.planned;
+      this.changed(room, state);
+      this.publish(id);
+    }
+    this.wake(id);
   }
   private readonly unavailable = new Map<string, AppError>();
   list() {
@@ -234,6 +262,7 @@ export class GroupRooms {
     const room = this.stores.get(id);
     if (room) {
       Object.assign(room.info, info);
+      this.reconsider(room);
       this.publish(id);
     }
     return info;
@@ -468,6 +497,9 @@ export class GroupRooms {
     turn.segments = segmentMessage(text, mode, breaks, turn.name).map(s => ({ ...s, segmentId: anchor(turn) + "/" + s.ordinal }));
     turn.status = "completed";
   }
+  private projectInteractions(room: RoomStore, turn: RoomTurn) {
+    room.interactions.record(turn, roomInteractionSignals(turn), room.recent(), this.deps.now().toISOString());
+  }
   private commitActor(room: RoomStore, turn: RoomTurn, result: RoomActorResult) {
     if (!result.text.startsWith(turn.content)) throw new Error("ROOM_OUTPUT_PREFIX_CONFLICT");
     for (const unit of result.tail ?? []) this.appendUnit(room, turn, unit);
@@ -555,6 +587,7 @@ export class GroupRooms {
     if (changed) {
       afterCommit?.();
       this.deciding.get(id)?.abort();
+      this.deciding.delete(id);
       clearTimeout(this.timers.get(id));
       this.timers.delete(id);
       this.failures.delete(id);
@@ -596,6 +629,7 @@ export class GroupRooms {
       }
       this.finish(turn, text);
       room.insert(turn);
+      this.projectInteractions(room, turn);
       state.activePlayerTurnId = turn.turnId;
       state.used = 0;
       state.redo = null;
@@ -613,7 +647,7 @@ export class GroupRooms {
       const last = room.latest();
       if ((last?.turnId ?? null) !== turnId || (last?.revision ?? null) !== revision)
         throw conflict("房间已有新发言，请重新点名");
-      if (!state.seats.some(s => s.roleId === roleId && s.present) || !this.deps.available(roleId))
+      if (!state.seats.some(s => s.roleId === roleId && s.present) || !this.deps.available(roleId) || !this.deps.canSpeak(roleId))
         throw conflict("角色当前不可点名");
       state.pending = roleId;
       state.ready = !last || state.presented === anchor(last) || state.redo === last.turnId;
@@ -686,9 +720,10 @@ export class GroupRooms {
         state.ready = false;
         state.redo = null;
         state.waitReason = "PLAYER";
-        if (t.trigger === "director") state.used = Math.max(0, state.used - 1);
+        if (t.trigger === "director" && t.status === "completed") state.used = Math.max(0, state.used - 1);
       } else {
         // 受理重演时立即换版。即便原角色仍忙，旧语音和图片回调也不得生效。
+        if (t.trigger === "director" && t.status !== "completed") state.used++;
         t.revision++;
         t.status = "generating";
         state.redo = t.turnId;
@@ -763,30 +798,37 @@ export class GroupRooms {
       this.later(id, 200);
       return;
     }
-    const seats = state.seats.filter(s => s.present && this.deps.available(s.roleId));
     const last = room.latest();
     const redo = last && state.redo === last.turnId ? last : null;
+    if (continuation && (last?.turnId !== continuation.turnId || last.revision !== continuation.revision ||
+        last.status !== "generating" || last.sealed || last.deleted || last.speakerRoleId !== continuation.roleId)) return;
+    if (!continuation && !redo && last && (last.status === "generating" ||
+        (!last.deleted && last.status === "completed" && state.presented !== anchor(last)))) return;
     const nominated = continuation?.roleId ?? redo?.speakerRoleId ?? state.pending;
     const recent = room.recent();
     const active = !nominated && state.activePlayerTurnId
       ? recent.find(t => t.turnId === state.activePlayerTurnId) ?? room.find(state.activePlayerTurnId) : undefined;
     const player = active?.kind === "user" && active.status === "completed" && !active.deleted ? active : undefined;
-    const address = player && playerAddress(player.content, player.before?.cast ?? []);
-    let candidates = seats.filter(s => s.roleId !== last?.speakerRoleId);
-    if (nominated) {
-      candidates = seats.filter(s => s.roleId === nominated);
-    } else if (address) {
-      // 玩家直接点名时不等待导演。未被问到的同伴不抢答，暂时不发言的要求只管这一轮。
-      candidates = candidates.filter(s => !address.silent.has(s.roleId) &&
-        (address.ordered ? address.targets[state.used] === s.roleId : !address.called || s.roleId === address.called));
-    }
-    if (!candidates.length || (!nominated && state.used >= seats.length)) {
+    const eligibility = () => {
+      const present = state.seats.filter(seat => seat.present && this.deps.exists(seat.roleId));
+      const seats = present.filter(seat => this.deps.available(seat.roleId));
+      const audience = seats.map(seat => seat.roleId);
+      const selection = speakerEligibility(state, last, player, nominated, seats, roleId => !!continuation || this.deps.canSpeak(roleId));
+      const eligible = selection.candidates.map(seat => seat.roleId);
+      const remaining = present.length - state.used;
+      const key = JSON.stringify([last && anchor(last), audience, eligible, remaining, state.used,
+        room.info.directorResourceId, room.info.directorModelName]);
+      return { ...selection, seats, audience, eligible, remaining, key };
+    };
+    const { seats, audience, candidates, eligible, requested, manual, remaining, key } = eligibility();
+    if (!candidates.length || (!manual && remaining <= 0)) {
       state.ready = false;
       delete state.planned;
       state.waitReason = nominated ? "ROLE_UNAVAILABLE" : "PLAYER";
       room.db.transaction(() => {
         if (redo) {
           redo.status = "interrupted";
+          if (redo.trigger === "director") state.used = Math.max(0, state.used - 1);
           state.redo = null;
           room.update(redo);
         }
@@ -798,28 +840,38 @@ export class GroupRooms {
     const controller = new AbortController();
     this.deciding.set(id, controller);
     const job = (async () => {
-      const key = JSON.stringify([last && anchor(last), seats.map(s => s.roleId), state.used]);
-      const planned = !nominated && state.planned?.key === key ? state.planned.direction : undefined;
-      let direction: Direction = planned ?? {
-        roleId: candidates[0]!.roleId,
-        ...(address?.ordered && player ? { replyToTurnId: player.turnId, addressedTo: ["player"] } : {}),
+      const stale = () => {
+        if (controller.signal.aborted || this.closed || room.read().version !== state.version) return true;
+        const latest = room.latest();
+        return latest?.turnId !== last?.turnId || latest?.revision !== last?.revision || latest?.status !== last?.status ||
+          latest?.deleted !== last?.deleted || latest?.sealed !== last?.sealed || eligibility().key !== key;
       };
-      // 两人房间的第一位说完后，另一人未被点到时也需要判断是否该把话交回玩家。
-      const openHandoff = candidates.length === 1 && state.used > 0 && last?.kind === "role" &&
-        !last.addressedTo?.includes(candidates[0]!.roleId);
-      if (!planned && !nominated && !address?.ordered && (candidates.length > 1 || openHandoff) && last) {
+      const planned = !requested && state.planned?.key === key && state.planned.version === state.version
+        ? state.planned.direction : undefined;
+      const ranked = planned || requested ? [] : rankSpeakers(eligible, audience, recent,
+        room.interactions.openFor(audience, last?.seq ?? 0), room.interactions.activity(eligible));
+      const quick = planned ? undefined : fastDecision(requested, player, ranked, last, state.used);
+      let direction = planned ?? quick;
+      if (!direction || planned) {
+        direction ??= localDecision(ranked, last?.kind === "role" && state.used > 0);
         try {
           const { directorResourceId, directorModelName } = room.info;
           // 旧版删除资源后外键可能只清空编号。残留的显式选择不能悄悄切为自动。
           if ((directorResourceId !== null || directorModelName !== null) && (!directorResourceId || !directorModelName))
             throw new AppError(409, "ROOM_DIRECTOR_UNAVAILABLE", "原导演服务已失效，请更换或解除绑定");
           const binding = directorResourceId && directorModelName ? { resourceId: directorResourceId, modelName: directorModelName } : null;
-          direction = await this.deps.direct(binding, candidates, seats, recent, seats.length - state.used, controller.signal);
+          if (planned) {
+            if (binding) this.deps.validateDirector(binding);
+          } else {
+            const decision = await this.deps.direct(binding, ranked, seats, recent, remaining, controller.signal);
+            if (decision && (decision.kind !== "speak" || eligible.includes(decision.roleId))) direction = decision;
+          }
         }
         catch (error) {
-          if (controller.signal.aborted || this.closed || room.read().version !== state.version) return;
+          if (stale()) return;
           if (error instanceof AppError && error.code === "ROOM_DIRECTOR_UNAVAILABLE") {
             state.ready = false;
+            delete state.planned;
             state.waitReason = error.code;
             this.changed(room, state);
             this.publish(id);
@@ -828,17 +880,16 @@ export class GroupRooms {
           console.warn("ROOM_DIRECTOR_FALLBACK", id);
         }
       }
-      if (controller.signal.aborted || this.closed || room.read().version !== state.version)
-        return;
-      if (!nominated && !planned) {
-        state.planned = { key, direction };
+      if (stale()) return;
+      if (!quick && !planned) {
+        state.planned = { key, version: state.version, direction };
         room.save(state);
       }
       if ([...this.typing.get(id)?.values() ?? []].some(until => until > Date.now())) {
         this.later(id, 200);
         return;
       }
-      if ("yield" in direction) {
+      if (direction.kind === "yield") {
         delete state.planned;
         state.ready = false;
         state.waitReason = "PLAYER";
@@ -846,17 +897,18 @@ export class GroupRooms {
         this.publish(id);
         return;
       }
-      const selected = "roleId" in direction ? direction.roleId : null;
-      const seat = (continuation ? last?.seatSnapshot : undefined) ?? redo?.preSeat ?? redo?.seatSnapshot ?? candidates.find(s => s.roleId === selected) ?? candidates[0]!;
-      const cue = "cue" in direction ? direction.cue.trim() : null;
-      const foreground = !continuation && !redo && (state.pending === seat.roleId ||
-        address?.called === seat.roleId || !!address?.ordered && address.targets[state.used] === seat.roleId);
+      const selected = direction.kind === "speak" ? direction.roleId : null;
+      const seat = (continuation ? last?.seatSnapshot : undefined) ?? redo?.preSeat ?? redo?.seatSnapshot ??
+        (selected ? candidates.find(candidate => candidate.roleId === selected) : candidates[0]);
+      if (!seat || (selected && seat.roleId !== selected)) throw conflict("发言候选已失效");
+      const cue = direction.kind === "public_cue" ? direction.text : null;
+      const foreground = !continuation && !redo && requested === seat.roleId;
       if (!cue && foreground && !this.isRunning(seat.roleId) && this.deps.available(seat.roleId)) {
         const waiting = this.deps.prepareForeground?.(seat.roleId);
         if (waiting) {
           await waiting;
           // 等待期间可能已换棒、停机、开始输入，或者直聊已领取同一角色。
-          if (controller.signal.aborted || this.closed || room.read().version !== state.version) return;
+          if (stale()) return;
           if ([...this.typing.get(id)?.values() ?? []].some(until => until > Date.now())) {
             this.later(id, 200);
             return;
@@ -866,6 +918,7 @@ export class GroupRooms {
       if (!cue && (!this.deps.available(seat.roleId) || this.isRunning(seat.roleId) || this.deps.busy(seat.roleId, foreground))) {
         if (state.waitReason !== "ROLE_BUSY") {
           state.waitReason = "ROLE_BUSY";
+          if (state.planned) state.planned.version = state.version + 1;
           this.changed(room, state);
           this.publish(id);
         }
@@ -873,7 +926,7 @@ export class GroupRooms {
         return;
       }
       delete state.planned;
-      const turn = continuation ? last! : redo ?? this.makeTurn(state, cue ? "narrator" : "role", nominated ? "nomination" : "director", cue ? undefined : seat);
+      const turn = continuation ? last! : redo ?? this.makeTurn(state, cue ? "narrator" : "role", manual ? "nomination" : "director", cue ? undefined : seat);
       room.db.transaction(() => {
         // 工程或计划续行仍是原来这一棒，不挤占点名、不增加自动交棒次数。
         if (continuation) {
@@ -884,20 +937,22 @@ export class GroupRooms {
         if (!redo) {
           turn.replyToTurnId = last?.turnId ?? null;
           turn.before = sceneBefore(state,turn.witnesses);
-          if ("roleId" in direction) {
+          if (direction.kind === "speak") {
             // 接话只能引用本人见证的公开内容。点名或导演省略对象时自然接上一位。
-            const canReply = (t: RoomTurn) => t.witnesses.includes(seat.roleId) && t.speakerRoleId !== seat.roleId;
+            const canReply = (t: RoomTurn) => sharedWith(t.witnesses, turn.witnesses) && t.speakerRoleId !== seat.roleId;
             const latest = recent.at(-1);
-            const requested = player && player.turnId === direction.replyToTurnId && canReply(player) ? player :
-              recent.find(t => t.turnId === direction.replyToTurnId && canReply(t));
+            const replyId = direction.replyToTurnId ?? ranked.find(item => item.roleId === seat.roleId)?.replyToTurnId;
+            const source = player && player.turnId === replyId && canReply(player) ? player :
+              recent.find(t => t.turnId === replyId && canReply(t));
             // 刚回场时不把离场前的旧问题自动当成当前提问，也不让演员把本人上一棒当成提问者。
-            const target = requested ?? (latest && canReply(latest) ? latest : undefined);
+            const target = source ?? (latest && canReply(latest) ? latest : undefined);
             turn.replyToTurnId = target?.turnId ?? null;
             if (target) turn.replyToRevision = target.revision;
-            turn.beatIntent = direction.replyToTurnId && !requested ? "" : direction.beatIntent ?? "";
+            turn.beatIntent = direction.replyToTurnId && !source ? "" : direction.beatIntent ?? "";
             const fallback = target?.kind === "user" ? "player" : target?.speakerRoleId;
             const validRecipient = (id: string) => id === "player" || (id !== seat.roleId && turn.witnesses.includes(id));
             const recipients = [...new Set(direction.addressedTo)].filter(validRecipient);
+            turn.explicitHandoff = recipients.some(id => id !== "player");
             // [] 是明确面向全场。缺省或全部非法时，优先回到仍在场的原说话人。
             turn.addressedTo = !recipients.length && direction.addressedTo?.length !== 0 && fallback && validRecipient(fallback)
               ? [fallback] : recipients;
@@ -911,7 +966,8 @@ export class GroupRooms {
           if (cue)
             this.finish(turn, cue);
           room.insert(turn);
-          if (!nominated)
+          if (cue) this.projectInteractions(room, turn);
+          if (!manual)
             state.used++;
         }
         state.pending = null;
@@ -1014,6 +1070,7 @@ export class GroupRooms {
         if (turn.trigger === "director") state.used = Math.max(0, state.used - 1);
       }
       room.update(turn);
+      if (result && !result.pendingTask) this.projectInteractions(room, turn);
       this.changed(room, state);
       return result?.pendingTask;
     })();

@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { createBackendApp, listen } from "../../src/bootstrap/app.js";
 import { parseBackendConfig } from "../../src/bootstrap/config.js";
-import { nextLocalSpeaker } from "../../src/application/conversation/room-handlers.js";
+import { localDecision, rankSpeakers } from "../../src/domain/room-speaker.js";
 import { playerAddress, playerLineForActor } from "../../src/application/conversation/room-address.js";
 import { enrichRoomActor, type RoomActorInput } from "../../src/application/conversation/room-actor.js";
 import type { RoomTurn } from "../../src/domain/room-turn.js";
@@ -32,17 +32,16 @@ function end(rooms: GroupRooms, id: string) {
   return rooms.presented(id, t.turnId, t.revision, t.segments.at(-1)!.segmentId);
 }
 
-test("本地导演按在场顺序循环，跳过已离场、非候选席位和无发言人的棒次", () => {
-  const seats = ["甲","乙","丙"];
-  const history: {speakerRoleId:string|null}[] = [];
-  for (const expected of ["甲","乙","丙","甲"]) {
-    const next = nextLocalSpeaker(seats, seats.filter(id => id !== history.at(-1)?.speakerRoleId), history);
-    assert.equal(next, expected);
-    history.push({speakerRoleId:next});
-  }
-  history.push({speakerRoleId:"已离场"},{speakerRoleId:null});
-  assert.equal(nextLocalSpeaker(seats, ["丙","甲"], history), "丙");
-  assert.equal(nextLocalSpeaker(seats, ["乙","丙"], [{speakerRoleId:"甲",addressedTo:["丙"]}]), "丙");
+test("本地导演只在合规候选中选人，明确交棒优先于席位顺序，无接话依据可留白", () => {
+  const seats = ["甲","乙","丙","丁"];
+  const last: RoomTurn = { turnId: "t", seq: 1, revision: 1, status: "completed", kind: "role", trigger: "director",
+    speakerRoleId: "甲", name: "甲", witnesses: seats, addressedTo: ["丙"], content: "丙，你呢？", segments: [],
+    assetId: null, createdAt: "2026-12-17", sealed: false, deliveryPending: false };
+  const rank = (ids: string[]) => rankSpeakers(ids, seats, [last], [], new Map());
+  assert.deepEqual(localDecision(rank(["乙", "丙"]), true), { kind: "speak", roleId: "丙" });
+  assert.deepEqual(localDecision(rank(["丁", "乙"]), true), { kind: "yield" });
+  assert.deepEqual(localDecision(rank(["丁"]), false), { kind: "speak", roleId: "丁" });
+  assert.deepEqual(localDecision(rank([]), false), { kind: "yield" });
 });
 
 test("点名能辨别多字姓名的唯一简称，列举、转述、同名及多人提问不代导演选人", () => {
@@ -187,7 +186,7 @@ test("两人房间里演员问玩家时可留白，明确交棒时直接由受�
       const input = JSON.parse(req.messages[0]!.content as string);
       calls.push("导演");
       const decision = input.seats.length === 1 ? { yieldToPlayer: true } : {
-        nextSpeakerRoleId: input.seats[0].roleId, addressedTo: [askPlayer ? "player" : input.seats[1].roleId],
+        nextSpeakerRoleId: input.present[0].roleId, addressedTo: [askPlayer ? "player" : input.present[1].roleId],
       };
       yield { type: "text_delta", text: JSON.stringify(decision) };
     } else {
@@ -222,9 +221,9 @@ test("Gemini 导演使用低推理，演员的身份回显不进正文和本人�
   const f = createRoomFixture({ async *stream(req) {
     if (req.system.includes("你是群聊导演")) {
       director.push({ effort: req.sampling?.reasoningEffort, budget: req.maxOutputTokens });
-      const { seats } = JSON.parse(req.messages[0]!.content as string);
+      const { present } = JSON.parse(req.messages[0]!.content as string);
       yield { type: "text_delta", text: JSON.stringify({
-        nextSpeakerRoleId: seats[0].roleId, addressedTo: ["player"],
+        nextSpeakerRoleId: present[0].roleId, addressedTo: ["player"],
         publicCue: "[[nd:place=幻影车站]]", beatIntent: "[玩家] 我想插话",
       }) };
     } else {
@@ -584,6 +583,8 @@ test("导演可把话说给上一位演员，跨棒接续玩家原话，重演�
   try {
     const {app, roleId, secondId} = f;
     const third = createLegacyRole(app, { displayName: "远山", definition: { text: "你是远山。" } });
+    app.services.resources.replaceBindings(third.roleId, [{ capability: "chat_model", enabled: true,
+      resourceId: app.services.resources.listBindings(roleId)[0]!.resourceId, modelName: "offline-chat" }]);
     app.services.activity.resume(third.roleId);
     const rooms = app.services.rooms;
     const id = rooms.create("车厢", [roleId, secondId, third.roleId]).roomId;

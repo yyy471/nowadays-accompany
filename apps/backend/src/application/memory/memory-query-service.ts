@@ -1,3 +1,7 @@
+import { submitRethink } from "./memory-rethink.js";
+import type { MemoryRethinkResult } from "../../domain/memory-rethink.js";
+import { LearnedPreferenceService } from "./learned-preference-service.js";
+import type { PreferenceProposal } from "../../domain/learned-preference.js";
 import type { ExperienceAudience } from "../../domain/experience-visibility.js";
 import type { FactQuery } from "../../domain/memory-fact.js";
 import { MemoryFactStore } from "../../storage/memory/memory-fact-store.js";
@@ -800,6 +804,26 @@ export class MemoryQueryService {
       resolver.require("daily_summary", summaryId);
       return new MemoryStore(storage.business.db).listSummaryEvidence({roleId, summaryId, ...options})
         .filter(item => resolver.evidence(item.evidenceId));
+    });
+  }
+
+  listLearnedPreferences(roleId: string) {
+    return this.access.withStore(roleId, ({business}) => new LearnedPreferenceService(business.db,roleId).list());
+  }
+
+  manageLearnedPreference(roleId: string, id: string, expectedRevision: number, action: "lock" | "unlock" | "delete") {
+    return this.access.withStore(roleId, ({business}) => new LearnedPreferenceService(business.db,roleId)
+      .manage(id,expectedRevision,action,this.now().toISOString()));
+  }
+
+  proposeRethink(roleId: string, result: MemoryRethinkResult, audience: ExperienceAudience) {
+    this.access.withStore(roleId, ({business}) =>
+      submitRethink(business.db,roleId,result,audience,this.now().toISOString()));
+  }
+
+  proposePreference(roleId: string, proposal: PreferenceProposal, audience: ExperienceAudience) {
+    return this.access.withStore(roleId, ({business}) => {
+      new LearnedPreferenceService(business.db,roleId).propose(proposal,this.now().toISOString(),audience);
     });
   }
 

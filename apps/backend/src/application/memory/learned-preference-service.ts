@@ -1,0 +1,109 @@
+import { randomUUID } from "node:crypto";
+import type Database from "better-sqlite3";
+import { AppError } from "../../domain/errors.js";
+import { directAudience, type ExperienceAudience } from "../../domain/experience-visibility.js";
+import {
+  expressesPreference, independentSources, preferenceConflicts, preferenceKey, preferenceProposalSchema, preferenceSubject, preferenceTopic,
+  type InteractionSource, type LearnedPreference, type PreferenceProposal,
+} from "../../domain/learned-preference.js";
+import { LearnedPreferenceStore } from "../../storage/memory/learned-preference-store.js";
+import { interactionSources } from "../../storage/memory/interaction-evidence.js";
+
+function supported(p: LearnedPreference, sources: InteractionSource[], card: string) {
+  const topic = preferenceTopic(p.canonicalKey);
+  return sources.length === p.sourceEvidenceIds.length && independentSources(sources) &&
+    preferenceKey(p.description).includes(topic) && !preferenceConflicts(p.description, topic, card) &&
+    sources.every(source => source.scopeKey === p.scopeKey && (p.subjectId === "shared" || source.actorId === p.subjectId) &&
+      expressesPreference(source.content, topic) && !preferenceConflicts(p.description, topic, source.content));
+}
+
+export class LearnedPreferenceService {
+  private readonly store: LearnedPreferenceStore;
+  constructor(private readonly db: Database.Database, private readonly roleId: string) {
+    this.store = new LearnedPreferenceStore(db, roleId);
+  }
+
+  /** 巩固与反思只提交候选。作用域、独立事件和原件归属全部由宿主从库内重取。 */
+  propose(input: PreferenceProposal, now: string, audience?: ExperienceAudience) {
+    const proposal = preferenceProposalSchema.parse(input);
+    const subjectId = preferenceSubject(proposal.subjectId, this.roleId);
+    const topic = preferenceTopic(proposal.canonicalKey);
+    const attribute = preferenceKey(proposal.canonicalKey.split(/[:：/]/u).slice(0, -1).join(""));
+    const canonicalKey = attribute ? attribute + ":" + topic : topic;
+    if (!subjectId || !topic || !preferenceKey(proposal.description).includes(topic)) return;
+    return this.db.transaction(() => {
+      const ids = [...new Set(proposal.sourceEvidenceIds)];
+      const originals = interactionSources(this.db, this.roleId, ids, audience);
+      if (!originals.length || originals.length !== ids.length || originals.some(item =>
+        item.scopeKey !== originals[0]!.scopeKey || subjectId !== "shared" && item.actorId !== subjectId ||
+        !expressesPreference(item.content, topic))) return;
+      const key = { subjectId, canonicalKey, scopeKey: originals[0]!.scopeKey };
+      const current = this.store.find(key);
+      if (current?.status === "locked") return current;
+      const combined = [...new Set([...(current?.sourceEvidenceIds ?? []), ...ids])];
+      if (this.store.suppressed(key, combined) || this.store.suppressed(key, ids)) return;
+      if (current && current.sourceEvidenceIds.length === combined.length) return current;
+      const record: LearnedPreference = current ?? {
+        ...key, preferenceId: randomUUID(), roleId: this.roleId, status: "candidate", revision: 1, updatedAt: now,
+        sourceEvidenceIds: [], description: proposal.description, confidence: proposal.confidence,
+      };
+      // 同一原件重复整理不换文案也不叠加置信度。发生反证时保留原件并撤下有效投影。
+      this.store.saveCandidate({ ...record, sourceEvidenceIds: ids }, now);
+      const saved = this.store.get(record.preferenceId)!;
+      const sources = interactionSources(this.db, this.roleId, saved.sourceEvidenceIds, audience);
+      if (!supported(saved, sources, this.store.cardText())) return saved;
+      if (this.store.suppressed(saved, saved.sourceEvidenceIds)) return;
+      return this.store.setStatus(saved, "active", now);
+    }).immediate();
+  }
+
+  invalidate(id: string, now: string) {
+    const p = this.store.get(id);
+    if (p?.status === "active") this.store.setStatus(p, "candidate", now);
+  }
+
+  /** 管理视图保留锁定项；原件撤回或作者改卡时不改锁，模型视图仍要重新过门禁。 */
+  list(audience?: ExperienceAudience) {
+    const scope = audience?.scope.kind === "room" ? "room:" + audience.scope.roomId : "direct";
+    const items = this.store.list(audience ? scope : undefined);
+    if (!items.length) return [];
+    const allowed = audience ?? directAudience(this.roleId, "", "scene");
+    const all = interactionSources(this.db, this.roleId, items.flatMap(p => p.sourceEvidenceIds), allowed);
+    const byId = new Map(all.map(source => [source.evidenceId, source]));
+    const card = this.store.cardText();
+    return items.flatMap(p => {
+      const refs = p.sourceEvidenceIds.flatMap(id => byId.get(id) ?? []);
+      const effective = supported(p, refs, card) && !this.store.suppressed(p, p.sourceEvidenceIds);
+      if (!effective && (audience || p.status !== "locked")) return [];
+      // 锁定只保护用户的选择。来源撤销后，即使是管理接口也不能从键名和文案读回旧内容。
+      const redact = refs.length !== p.sourceEvidenceIds.length;
+      const sources = refs.map(({ evidenceId, occurredAt, actorId, content }) => ({
+        evidenceId, occurredAt, actorId, excerpt: content.slice(0, 160),
+      }));
+      return [{
+        ...p, ...(redact && { canonicalKey: "", description: "原始依据已变化的相处偏好" }),
+        sourceEvidenceIds: sources.map(s => s.evidenceId), sources, effective, locked: p.status === "locked",
+      }];
+    });
+  }
+
+  manage(id: string, expectedRevision: number, action: "lock" | "unlock" | "delete", now: string) {
+    return this.db.transaction(() => {
+      const p = this.store.get(id);
+      if (!p) throw new AppError(404, "PREFERENCE_NOT_FOUND", "找不到这条相处偏好");
+      if (p.revision !== expectedRevision || p.status === "deleted")
+        throw new AppError(409, "PREFERENCE_REVISION_CONFLICT", "相处偏好已更新，请刷新后重试", { actualRevision: p.revision });
+      if (action === "delete") {
+        const deleted = this.store.setStatus(p, "deleted", now);
+        this.store.suppress(p, now);
+        return { preferenceId: id, revision: deleted.revision, status: deleted.status };
+      }
+      if (p.status !== (action === "lock" ? "active" : "locked"))
+        throw new AppError(409, "PREFERENCE_STATE_CONFLICT", "当前状态无法执行此操作");
+      const valid = supported(p, interactionSources(this.db, this.roleId, p.sourceEvidenceIds), this.store.cardText());
+      if (action === "lock" && !valid) throw new AppError(409, "PREFERENCE_SOURCE_CHANGED", "偏好依据已变化，请刷新后重试");
+      const updated = this.store.setStatus(p, action === "lock" ? "locked" : valid ? "active" : "candidate", now);
+      return { preferenceId: id, revision: updated.revision, status: updated.status };
+    }).immediate();
+  }
+}

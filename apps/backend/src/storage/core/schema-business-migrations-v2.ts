@@ -1399,6 +1399,120 @@ WHEN NEW.definition_revision<>OLD.definition_revision BEGIN
 END;
 `;
 
+export const BUSINESS_SCHEMA_V65_SQL = BUSINESS_SCHEMA_V64_SQL + BUSINESS_V65_SQL;
+
+const BUSINESS_V66_SQL = `
+CREATE TABLE IF NOT EXISTS character_threads (
+  thread_id TEXT PRIMARY KEY NOT NULL,
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK(kind IN ('promise','open_loop','personal_wish','concern')),
+  scope_key TEXT NOT NULL, subject_ids_json TEXT NOT NULL CHECK(json_type(subject_ids_json)='array'),
+  description TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('candidate','active','resolved','drifted','cooled_off','abandoned','revoked')),
+  salience REAL NOT NULL CHECK(salience BETWEEN 0 AND 1),
+  occurred_at TEXT NOT NULL, story_deadline TEXT, next_eligible_at TEXT, expires_at TEXT,
+  half_life_hours REAL CHECK(half_life_hours>0), last_raised_at TEXT,
+  ignored_count INTEGER NOT NULL DEFAULT 0 CHECK(ignored_count>=0),
+  revision INTEGER NOT NULL CHECK(revision>0), created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS character_thread_sources (
+  thread_id TEXT NOT NULL REFERENCES character_threads(thread_id) ON DELETE CASCADE,
+  evidence_id TEXT NOT NULL REFERENCES experience_references(evidence_id) ON DELETE CASCADE,
+  PRIMARY KEY(thread_id,evidence_id)
+);
+CREATE TABLE IF NOT EXISTS character_thread_transitions (
+  transition_id TEXT PRIMARY KEY NOT NULL,
+  thread_id TEXT NOT NULL REFERENCES character_threads(thread_id) ON DELETE CASCADE,
+  from_status TEXT, to_status TEXT NOT NULL, reason TEXT NOT NULL, evidence_id TEXT,
+  revision INTEGER NOT NULL, created_at TEXT NOT NULL,
+  FOREIGN KEY(thread_id,evidence_id) REFERENCES character_thread_sources(thread_id,evidence_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_thread_eligible ON character_threads(role_id,status,next_eligible_at);
+CREATE INDEX IF NOT EXISTS idx_thread_scope ON character_threads(role_id,scope_key,status);
+CREATE INDEX IF NOT EXISTS idx_thread_source ON character_thread_sources(evidence_id,thread_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_thread_revision ON character_thread_transitions(thread_id,revision);
+CREATE TRIGGER IF NOT EXISTS experience_link_thread AFTER INSERT ON character_thread_sources BEGIN
+  INSERT OR IGNORE INTO experience_derivations VALUES(NEW.evidence_id,'thread',NEW.thread_id);
+END;
+`;
+
+export const BUSINESS_SCHEMA_V66_SQL = BUSINESS_SCHEMA_V65_SQL + BUSINESS_V66_SQL;
+
+const BUSINESS_V67_SQL = `
+CREATE TABLE IF NOT EXISTS learned_preferences (
+  preference_id TEXT PRIMARY KEY NOT NULL,
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  subject_id TEXT NOT NULL, canonical_key TEXT NOT NULL, description TEXT NOT NULL, scope_key TEXT NOT NULL,
+  confidence REAL NOT NULL CHECK(confidence BETWEEN 0 AND 1),
+  status TEXT NOT NULL CHECK(status IN ('candidate','active','locked','deleted')),
+  revision INTEGER NOT NULL CHECK(revision>0), created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS learned_preference_sources (
+  preference_id TEXT NOT NULL REFERENCES learned_preferences(preference_id) ON DELETE CASCADE,
+  evidence_id TEXT NOT NULL REFERENCES experience_references(evidence_id) ON DELETE CASCADE,
+  PRIMARY KEY(preference_id,evidence_id)
+);
+CREATE TABLE IF NOT EXISTS preference_suppressions (
+  suppression_id TEXT PRIMARY KEY NOT NULL,
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  canonical_key TEXT NOT NULL, scope_key TEXT NOT NULL, evidence_fingerprint TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_preference_live ON learned_preferences(role_id,subject_id,scope_key,canonical_key)
+  WHERE status IN ('candidate','active','locked');
+CREATE UNIQUE INDEX IF NOT EXISTS idx_preference_suppression
+  ON preference_suppressions(role_id,scope_key,canonical_key,evidence_fingerprint);
+CREATE INDEX IF NOT EXISTS idx_preference_source ON learned_preference_sources(evidence_id,preference_id);
+CREATE TRIGGER IF NOT EXISTS experience_link_preference AFTER INSERT ON learned_preference_sources BEGIN
+  INSERT OR IGNORE INTO experience_derivations VALUES(NEW.evidence_id,'preference',NEW.preference_id);
+END;
+`;
+
+export const BUSINESS_SCHEMA_V67_SQL = BUSINESS_SCHEMA_V66_SQL + BUSINESS_V67_SQL;
+
+const BUSINESS_V68_SQL = `
+CREATE TABLE IF NOT EXISTS worldbook_activation_states (
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  scope_key TEXT NOT NULL, entry_version INTEGER NOT NULL, entry_id TEXT NOT NULL,
+  last_matched_turn INTEGER, last_injected_turn INTEGER, sticky_until_turn INTEGER,
+  cooldown_until_turn INTEGER, delay_until_turn INTEGER, activated_count INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL, PRIMARY KEY(role_id,scope_key,entry_version,entry_id)
+);
+CREATE TABLE IF NOT EXISTS story_progress_projections (
+  window_id TEXT PRIMARY KEY NOT NULL REFERENCES windows(window_id) ON DELETE CASCADE,
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  source_sequence INTEGER NOT NULL, scene_generation INTEGER NOT NULL,
+  recent_changes_json TEXT NOT NULL, active_thread_ids_json TEXT NOT NULL,
+  pending_player_choices_json TEXT NOT NULL, recent_narrative_patterns_json TEXT NOT NULL,
+  last_meaningful_change_at TEXT, updated_at TEXT NOT NULL
+);
+`;
+export const BUSINESS_SCHEMA_V68_SQL = BUSINESS_SCHEMA_V67_SQL + BUSINESS_V68_SQL;
+
+const BUSINESS_V69_SQL = `
+CREATE TABLE IF NOT EXISTS reflection_opportunities (
+  opportunity_id TEXT PRIMARY KEY NOT NULL,
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK(kind IN ('post_memory','idle','evening')),
+  local_date TEXT NOT NULL, eligible_at TEXT NOT NULL, expires_at TEXT,
+  source_revision INTEGER NOT NULL, idempotency_key TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('pending','claimed','completed','expired','skipped')),
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_reflection_key ON reflection_opportunities(role_id,idempotency_key);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_reflection_evening ON reflection_opportunities(role_id,local_date,kind) WHERE kind = 'evening';
+CREATE TABLE IF NOT EXISTS proactive_share_candidates (
+  candidate_id TEXT PRIMARY KEY NOT NULL,
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  execution_id TEXT NOT NULL, source_evidence_ids_json TEXT NOT NULL, thread_id TEXT,
+  preferred_channel TEXT NOT NULL CHECK(preferred_channel IN ('scene','phone')),
+  content TEXT NOT NULL, topic_key TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT,
+  conversation_revision INTEGER NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('pending','delivered','superseded','expired','cancelled')),
+  delivered_message_id TEXT, resolved_reason TEXT, updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_share_pending ON proactive_share_candidates(role_id,status,created_at);
+`;
+
 export function openBusinessDatabase(
   dbPath: string,
   options: DatabaseOpenOptions = {},
@@ -1406,7 +1520,7 @@ export function openBusinessDatabase(
   return openVersionedDatabase(
     dbPath,
     BUSINESS_SCHEMA_VERSION,
-    BUSINESS_SCHEMA_V64_SQL + BUSINESS_V65_SQL,
+    BUSINESS_SCHEMA_V68_SQL + BUSINESS_V69_SQL,
     {
       1: (db) => {
         db.exec(BUSINESS_V2_SQL);
@@ -1520,6 +1634,10 @@ export function openBusinessDatabase(
       },
       63: db => db.exec(BUSINESS_V64_SQL),
       64: db => db.exec(BUSINESS_V65_SQL),
+      65: db => db.exec(BUSINESS_V66_SQL),
+      66: db => db.exec(BUSINESS_V67_SQL),
+      67: db => db.exec(BUSINESS_V68_SQL),
+      68: db => db.exec(BUSINESS_V69_SQL),
       57: db => {
         addColumnIfMissing(db, "roles", "pending_reflection_at", "TEXT");
         addColumnIfMissing(db, "roles", "pending_reflection_immediate", "INTEGER NOT NULL DEFAULT 0 CHECK (pending_reflection_immediate IN (0,1))");

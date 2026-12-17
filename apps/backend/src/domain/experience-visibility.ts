@@ -39,6 +39,7 @@ export function experiencePermission(ref: ExperienceReference, audience: Experie
     audience.recipientIds.every(id => id === actor || id === PLAYER_ID);
   // 私人判断与对外输出分开。没有单独获准的摘要时隔离整段，不从原话生成“脱敏”摘录。
   const mayDisclose = mayKnow && scope.kind !== "autonomy" &&
+    (ref.scope.kind !== "exchange" || scope.kind === "exchange") &&
     (scope.kind !== "room" || (ref.scope.kind === "room" && ref.scope.roomId === scope.roomId)) &&
     (scope.kind !== "exchange" || ref.scope.kind === "exchange" && listeners.some(id => id !== actor)) &&
     (soloToDirect || sharedWith(allowed, listeners, audience.recipientIds));

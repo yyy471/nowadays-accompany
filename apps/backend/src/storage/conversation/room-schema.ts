@@ -2,6 +2,35 @@ import type Database from "better-sqlite3";
 import { AppError } from "../../domain/errors.js";
 import { STAGE_EVIDENCE_POLICIES } from "../../domain/stage-evidence-scope.js";
 
+export const roomV5 = `
+  CREATE TABLE room_open_interactions(
+    interaction_id TEXT PRIMARY KEY NOT NULL, source_turn_id TEXT NOT NULL,
+    source_revision INTEGER NOT NULL CHECK(source_revision>0),
+    kind TEXT NOT NULL CHECK(kind IN ('question','invitation','disagreement','handoff')),
+    initiator_id TEXT NOT NULL, target_role_id TEXT NOT NULL CHECK(target_role_id<>initiator_id),
+    target_ids_json TEXT NOT NULL CHECK(target_ids_json=json_array(target_role_id)),
+    created_sequence INTEGER NOT NULL CHECK(created_sequence>0),
+    expires_after_sequence INTEGER NOT NULL CHECK(expires_after_sequence>=created_sequence),
+    status TEXT NOT NULL CHECK(status IN ('open','answered','declined','expired','revoked')),
+    resolved_turn_id TEXT, resolved_revision INTEGER, updated_at TEXT NOT NULL,
+    CHECK((resolved_turn_id IS NULL)=(resolved_revision IS NULL))
+  );
+  CREATE TABLE room_interaction_witnesses(
+    interaction_id TEXT NOT NULL REFERENCES room_open_interactions(interaction_id) ON DELETE CASCADE,
+    witness_id TEXT NOT NULL, PRIMARY KEY(interaction_id,witness_id)
+  ) WITHOUT ROWID;
+  CREATE TABLE room_speaker_activity(
+    role_id TEXT PRIMARY KEY NOT NULL, last_spoke_sequence INTEGER CHECK(last_spoke_sequence>0),
+    consecutive_turns INTEGER NOT NULL CHECK(consecutive_turns>=0),
+    recent_turns_count INTEGER NOT NULL CHECK(recent_turns_count>=0),
+    activity_band TEXT NOT NULL CHECK(activity_band IN ('quiet','normal','active')), updated_at TEXT NOT NULL
+  );
+  CREATE INDEX room_interaction_status ON room_open_interactions(status,created_sequence);
+  CREATE INDEX room_interaction_target ON room_open_interactions(target_role_id,status);
+  CREATE INDEX room_interaction_source ON room_open_interactions(source_turn_id,source_revision);
+  CREATE INDEX room_interaction_resolution ON room_open_interactions(resolved_turn_id,resolved_revision);
+  CREATE INDEX room_speaker_last ON room_speaker_activity(role_id,last_spoke_sequence);`;
+
 const policies = STAGE_EVIDENCE_POLICIES.map(value => "'" + value + "'").join(",");
 export const roomV4 = `
   CREATE TABLE room_stage_policy(
@@ -66,13 +95,26 @@ export function verifyRoomV2(db: Database.Database) {
   index(db, "room_deliveries", "room_delivery_turn", "seq,revision");
 }
 
-export function verifyRoomV4(db: Database.Database) {
-  // V4 的单行约束、策略枚举和修订类型都是授权边界，逐表核对完整声明。
-  for (const sql of roomV4.split(";").slice(0, 2)) {
+function verifyDeclarations(db: Database.Database, migration: string) {
+  for (const sql of migration.split(";").filter(statement => statement.includes("CREATE TABLE"))) {
     const name = /CREATE TABLE (\w+)/u.exec(sql)![1]!;
     const actual = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").pluck().get(name);
     check(typeof actual === "string" && actual.replace(/\s/g, "") === sql.replace(/\s/g, ""));
   }
+}
+
+export function verifyRoomV5(db: Database.Database) {
+  verifyDeclarations(db, roomV5);
+  index(db, "room_open_interactions", "room_interaction_status", "status,created_sequence");
+  index(db, "room_open_interactions", "room_interaction_target", "target_role_id,status");
+  index(db, "room_open_interactions", "room_interaction_source", "source_turn_id,source_revision");
+  index(db, "room_open_interactions", "room_interaction_resolution", "resolved_turn_id,resolved_revision");
+  index(db, "room_speaker_activity", "room_speaker_last", "role_id,last_spoke_sequence");
+}
+
+export function verifyRoomV4(db: Database.Database) {
+  // V4 的单行约束、策略枚举和修订类型都是授权边界，逐表核对完整声明。
+  verifyDeclarations(db, roomV4);
   index(db, "room_stage_evidence_outbox", "room_stage_delivery_status", "status,created_at");
   check(!!db.prepare(`SELECT 1 FROM room_stage_policy WHERE id=1 AND policy IN (${policies})
     AND typeof(revision)='integer' AND revision>0 AND length(updated_at)>0`).get());

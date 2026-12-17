@@ -22,7 +22,7 @@ import {
   BUSINESS_V22_SQL,
 } from "./schema-business-migrations.js";
 
-export const BUSINESS_SCHEMA_VERSION = 65;
+export const BUSINESS_SCHEMA_VERSION = 69;
 
 export const BUSINESS_TABLES = [
   "task_plans", "task_step_attempts",
@@ -68,6 +68,16 @@ export const BUSINESS_TABLES = [
   "experience_derivations",
   "memory_fact_versions",
   "memory_fact_sources",
+  "worldbook_activation_states",
+  "story_progress_projections",
+  "reflection_opportunities",
+  "proactive_share_candidates",
+  "character_threads",
+  "character_thread_sources",
+  "character_thread_transitions",
+  "learned_preferences",
+  "learned_preference_sources",
+  "preference_suppressions",
   "memory_derivation_invalidations",
   "evidence_processing",
   "memory_evidence_segments",

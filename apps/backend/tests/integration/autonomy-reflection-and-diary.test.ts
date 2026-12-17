@@ -215,6 +215,53 @@ test("DL-224 B：热聊记忆整理后延迟 10 分钟反思，新来信或打�
   }
 });
 
+test("未来预约保留且同一计时器准时领取晚间机会，静默、过窗、每日幂等与日记新鲜度", async t => {
+  let clock = Date.parse("2026-11-06T12:55:00Z");
+  const f = createFixtureWithModel({async *stream() { yield* stopReply("安静看看。"); }},{
+    now:()=>new Date(clock),timeZone:"Asia/Shanghai",autonomyReflection:{
+      eveningJitterMaxMs:0,startupDelayBaseMs:0,startupJitterMaxMs:0,
+    },
+  });
+  t.after(() => f.close());
+  const {app,roleId,windowId} = f;
+  const {autonomy,memory} = app.services;
+  const read = () => app.roleAccess.withStore(roleId,({business}) => business.db.prepare(
+    "SELECT kind,status FROM reflection_opportunities WHERE kind='evening' ORDER BY local_date").all());
+  const send = async () => {
+    app.conversation.submitMessage(roleId,windowId,{content:"今天去了书店",sourcePlatform:"nowadays",submissionId:randomUUID()});
+    await app.conversation.waitForIdle(roleId);
+  };
+  const due = () => app.conversation.reflection.dueReflection(roleId);
+  const future = autonomy.scheduleWake(roleId,{wakeAt:"2026-11-10T12:00:00Z",intent:"周二去取书"});
+  assert.equal(due(),null);
+  await send();
+  clock += 599_999;
+  assert.equal(due(),null);
+  clock++;
+  assert.equal(due()?.kind,"evening");
+  assert.deepEqual(read(),[{kind:"evening",status:"pending"}]);
+  app.conversation.refreshWakeTimer(roleId);
+  await until(() => read().some(r => (r as {status:string}).status==="completed"),"未来预约不应压制今日回顾");
+  await app.conversation.waitForIdle(roleId);
+  assert.equal(autonomy.listWakes(roleId).find(w=>w.wakeId===future.wakeId)?.status,"pending");
+  clock += 60_000;
+  await send();
+  clock += 600_000;
+  assert.equal(due(),null);
+  assert.deepEqual(read(),[{kind:"evening",status:"completed"}]);
+  clock = Date.parse("2026-11-07T12:00:00Z");
+  await send();
+  clock += 60_000;
+  memory.createDiary(roleId,{content:"今日已经写过。",occurredAt:new Date(clock).toISOString()});
+  clock += 3_600_000;
+  assert.equal(due(),null);
+  clock = Date.parse("2026-11-07T14:55:00Z");
+  await send();
+  clock += 600_000;
+  assert.equal(due(),null);
+  assert.equal(autonomy.listWakes(roleId).filter(w=>w.wakeId.startsWith("reflection:evening:")).length,1);
+});
+
 test("DL-225 晚间回顾区分同窗现场和短信，标明被打断的回复", { timeout: 15_000 }, async () => {
   let clockMs = Date.parse("2026-11-06T12:30:00.000Z");
   const model = new GatedChatModel("旧句。未发表");

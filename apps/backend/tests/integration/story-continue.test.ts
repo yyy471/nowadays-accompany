@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { rebuildStoryProgress } from "../../src/application/conversation/story-progress.js";
 import { STORY_CONTINUE_INPUT } from "../../src/application/conversation/conversation-prompt-builder.js";
 import { ModelRequestFailedError } from "../../src/domain/errors.js";
 import type { ModelEvent, ModelPort, ModelRequest } from "../../src/domain/model.js";
+import { SceneLedgerStore } from "../../src/storage/conversation/scene-ledger-store.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
 import {
   createFixture,
@@ -231,6 +233,76 @@ function readExecutionFacts(fixture: Fixture): {
     };
   });
 }
+
+test("故事进度按正式原件重建，零关注线允许留白，进度只进动态尾部", async () => {
+  const fixture = createFixture(["门开了。你愿意进去吗？","她停在门边。"].map(text => [
+    {type:"text_delta",text}, {type:"completed",stopReason:"stop"},
+  ]));
+  try {
+    await enableStory(await start(fixture),fixture);
+    for (let n=0;n<2;n++) {
+      fixture.app.conversation.submitStoryContinue(fixture.roleId,fixture.windowId,{submissionId:randomUUID()});
+      await fixture.app.conversation.waitForIdle(fixture.roleId);
+    }
+    const [first,second] = (fixture.model as ScriptedChatModel).requests;
+    assert.ok(first && second);
+    assert.equal(first.system,second.system);
+    assert.doesNotMatch(second.system,/【故事进度】/);
+    assert.match(second.turnContext ?? "",/【故事进度】.*你愿意进去吗/);
+    assert.match(second.turnContext ?? "",/不替玩家作重大决定.*自然留白/);
+    withStorage(fixture,({business:{db}}) => {
+      const row = db.prepare("SELECT * FROM story_progress_projections").get() as Record<string,unknown>;
+      assert.equal(row.active_thread_ids_json,"[]");
+      assert.equal(row.source_sequence,1);
+      db.exec("UPDATE messages SET deleted_at='x' WHERE sequence=1; DELETE FROM story_progress_projections");
+      const p = rebuildStoryProgress(db,fixture.roleId,fixture.windowId,new Date().toISOString());
+      assert.equal(p.sourceSequence,2);
+      assert.deepEqual(p.pendingPlayerChoices,[]);
+      assert.doesNotMatch(JSON.stringify(p),/进去吗/);
+    });
+  } finally { await fixture.close(); }
+});
+
+test("故事只采纳已启用且已确认的场景字段，待核与禁用状态不经续写投影泄露", async t => {
+  const fixture = createFixture([]);
+  t.after(() => fixture.close());
+  const {roleId,windowId} = fixture;
+  withStorage(fixture,({business:{db}}) => {
+    const now = new Date().toISOString();
+    const ledger = new SceneLedgerStore(db,roleId);
+    const state = ledger.getWindowState(windowId,"story").state;
+    state.timeAndScene.location = "清风书局";
+    ledger.saveWindowState({windowId,state,now});
+    db.prepare(`INSERT OR REPLACE INTO scene_field_versions
+      (window_id,field_key,role_id,revision,manual_revision,source_sequence,status,updated_at)
+      VALUES (?,'place',?,1,0,0,'confirmed',?)`).run(windowId,roleId,now);
+    const rebuild = (enabled: boolean, uncertain: string[] = []) =>
+      rebuildStoryProgress(db,roleId,windowId,now,new Set(enabled ? ["time_and_scene"] : []),uncertain);
+    assert.match(JSON.stringify(rebuild(true).recentChanges),/清风书局/);
+    assert.deepEqual(rebuild(false).recentChanges,[]);
+    assert.deepEqual(rebuild(true,["place"]).recentChanges,[]);
+    db.exec("UPDATE scene_field_versions SET status='uncertain' WHERE field_key='place'");
+    assert.deepEqual(rebuild(true).recentChanges,[]);
+  });
+});
+
+test("输入期间只保留一条未领取续写，真实来信原子取消，重复提交不误取消", async () => {
+  const fixture = createFixture([]);
+  try {
+    await enableStory(await start(fixture),fixture);
+    const {roleId,windowId,app:{conversation:c}} = fixture;
+    c.updateInputState({roleId,windowId,clientId:"test",typing:true});
+    const first = c.submitStoryContinue(roleId,windowId,{submissionId:randomUUID()});
+    const second = c.submitStoryContinue(roleId,windowId,{submissionId:randomUUID()});
+    assert.equal(second.intent.intentId,first.intent.intentId);
+    const input = {submissionId:randomUUID(),content:"等一下",sourcePlatform:"nowadays" as const};
+    c.submitMessage(roleId,windowId,input);
+    assert.equal(readIntentFacts(fixture,first.intent.intentId).status,"superseded");
+    const third = c.submitStoryContinue(roleId,windowId,{submissionId:randomUUID()});
+    c.submitMessage(roleId,windowId,input);
+    assert.equal(readIntentFacts(fixture,third.intent.intentId).status,"pending");
+  } finally { await fixture.close(); }
+});
 
 test("故事自动推进守卫：普通模式与关闭开关均拒绝", async () => {
   const fixture = createFixture([]);

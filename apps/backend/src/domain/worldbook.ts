@@ -37,6 +37,16 @@ const placeSchema = z.object({
   image: worldbookImageSchema.optional(),
 }).strict();
 const runtimePlaceSchema = placeSchema.extend({ image: worldbookImageReferenceSchema.optional() });
+const turnCount = z.number().int().min(0).max(10_000);
+const terms = z.array(text(WORLDBOOK_KEYWORD_MAX)).max(WORLDBOOK_KEYWORDS_MAX);
+export const worldbookActivationPolicySchema = z.object({
+  stickyTurns: turnCount.optional(), cooldownTurns: turnCount.optional(), delayTurns: turnCount.optional(),
+  requireAll: terms.optional(), excludeAny: terms.optional(),
+  matchMode: z.enum(["substring","token","exact"]).optional(),
+  recursion: z.enum(["disabled","bounded"]).optional(),
+}).strict();
+export type WorldbookActivationPolicy = z.infer<typeof worldbookActivationPolicySchema>;
+
 const entryFields = z.object({
   id: text(96),
   title: text(WORLDBOOK_TITLE_MAX),
@@ -44,6 +54,8 @@ const entryFields = z.object({
   content: text(WORLDBOOK_CONTENT_MAX),
   enabled: z.boolean(),
   visibility: z.enum(["known", "author_only"]),
+  activation: worldbookActivationPolicySchema.optional(),
+  channels: z.array(z.enum(["scene","phone"])).min(1).max(2).optional(),
 }).strict();
 const entrySchema = entryFields.extend({ place: placeSchema.optional() });
 const runtimeEntrySchema = entryFields.extend({ place: runtimePlaceSchema.optional() });
@@ -80,7 +92,7 @@ export type Worldbook = z.infer<typeof bookSchema>;
 export interface WorldbookSnapshot { revision: number; books: Worldbook[] }
 export type WorldbookRuntime = z.infer<typeof runtimeBookSchema>;
 export interface WorldbookRuntimeSnapshot { revision: number; books: WorldbookRuntime[] }
-type MatchableWorldbookSnapshot = Pick<WorldbookSnapshot, "revision"> & {
+export type MatchableWorldbookSnapshot = Pick<WorldbookSnapshot, "revision"> & {
   books: Array<Pick<Worldbook, "id" | "name" | "enabled"> & { entries: z.infer<typeof entryFields>[] }>;
 };
 export interface WorldbookMatch {
@@ -90,6 +102,8 @@ export interface WorldbookMatch {
   title: string;
   content: string;
   messageIds: string[];
+  /** 递归命中仅在其父条目确实进入本次提示时可见。 */
+  parentKey?: string;
 }
 export type WorldbookSelection = Omit<WorldbookMatch, "content" | "title"> & {
   status: "included" | "budget_omitted";
@@ -110,7 +124,7 @@ export function worldbookEntryCost(match: WorldbookMatch): number {
   return JSON.stringify(worldbookResultEntry(match)).length + 1;
 }
 
-export function* matchableWorldbookEntries(snapshot: MatchableWorldbookSnapshot): IterableIterator<WorldbookMatch & { keywords: string[] }> {
+export function* matchableWorldbookEntries(snapshot: MatchableWorldbookSnapshot): IterableIterator<WorldbookMatch & { keywords: string[]; activation?: WorldbookActivationPolicy }> {
   for (const book of snapshot.books) {
     if (!book.enabled) continue;
     for (const entry of book.entries) {
@@ -118,7 +132,7 @@ export function* matchableWorldbookEntries(snapshot: MatchableWorldbookSnapshot)
       yield {
         revision: snapshot.revision, bookId: book.id, entryId: entry.id,
         title: entry.title, content: entry.content, messageIds: [],
-        keywords: entry.keywords,
+        keywords: entry.keywords, ...(entry.activation && { activation:entry.activation }),
       };
     }
   }
@@ -283,6 +297,8 @@ function normalizeBookEntries(
       content,
       enabled,
       visibility,
+      ...(entry.activation !== undefined && {activation:entry.activation}),
+      ...(entry.channels !== undefined && {channels:entry.channels}),
     });
     if (!candidate.success) {
       if (!options.requireKeysArray) {
@@ -508,9 +524,139 @@ function containsKeyword(value: string, keyword: string): boolean {
   return false;
 }
 
-/** 仅本次真实输入或正在执行的目标能触发设定。过去的回复和条目正文均不参与递归匹配。 */
-export function matchWorldbooks(snapshot: MatchableWorldbookSnapshot, sources: { id?: string; text: string }[]): WorldbookMatch[] {
-  return findWorldbookMatches(snapshot, sources, false);
+// 旧书沿用 ASCII 词边界。中文词元按分词边界拼接，允许一个专名由多个词元构成。
+function matcher(raw: string) {
+  const text = normalize(raw);
+  let boundaries: Set<number> | undefined;
+  return (key: string, mode: WorldbookActivationPolicy["matchMode"]) => {
+    if (mode === "exact") return text.trim() === key;
+    if (mode === "substring") return text.includes(key);
+    if (mode !== "token") return containsKeyword(text,key);
+    if (!text.includes(key)) return false;
+    if (!boundaries) {
+      boundaries = new Set([text.length]);
+      for (const part of new Intl.Segmenter("zh",{granularity:"word"}).segment(text)) boundaries.add(part.index);
+    }
+    for (let i=text.indexOf(key); i>=0; i=text.indexOf(key,i+1))
+      if (boundaries.has(i) && boundaries.has(i+key.length)) return true;
+    return false;
+  };
+}
+
+export type WorldbookSource = {id?: string; text:string; historical?:boolean};
+export interface WorldbookActivationState {
+  lastMatchedTurn: number | null;
+  lastInjectedTurn: number | null;
+  stickyUntilTurn: number | null;
+  cooldownUntilTurn: number | null;
+  delayUntilTurn: number | null;
+  activatedCount: number;
+}
+
+export interface WorldbookActivationContext {
+  channel: "scene" | "phone";
+  turn: number;
+  states: ReadonlyMap<string,WorldbookActivationState>;
+}
+
+export function matchWorldbooks(snapshot: MatchableWorldbookSnapshot, sources: WorldbookSource[],
+  context?: WorldbookActivationContext): WorldbookMatch[] {
+  return prepareWorldbooks(snapshot,sources,context).matches;
+}
+
+/** 只计划，不在组提示时写状态。直聊、群聊及查证共用已过渠道、权限与条件检查的视图。 */
+export function prepareWorldbooks(snapshot: MatchableWorldbookSnapshot, sources: WorldbookSource[],
+  context: WorldbookActivationContext = {channel:"scene",turn:1,states:new Map()}) {
+  const {turn,states,channel} = context;
+  const tests = sources.filter(s => !s.historical).map(s => matcher(s.text));
+  const policies = new Map<string,WorldbookActivationPolicy>();
+  const blocked = new Set<string>();
+  const filtered = { revision:snapshot.revision, books:snapshot.books.filter(b => b.enabled).map(book => ({
+    ...book, entries:book.entries.filter(entry => {
+      if (!entry.enabled || entry.visibility !== "known" || entry.channels && !entry.channels.includes(channel)) return false;
+      const policy = entry.activation;
+      if (!policy) return true;
+      const has = (term:string) => tests.some(test => test(normalize(term),policy.matchMode));
+      if (policy.excludeAny?.some(has) || policy.requireAll?.some(term => !has(term))) return false;
+      const key = worldbookEntryKey({revision:snapshot.revision,bookId:book.id,entryId:entry.id});
+      const state = states.get(key);
+      if ((state?.cooldownUntilTurn ?? 0) >= turn && (state?.stickyUntilTurn ?? 0) < turn) return false;
+      policies.set(key,policy);
+      if (policy.delayTurns && state?.delayUntilTurn !== turn && (state?.stickyUntilTurn ?? 0)<turn) blocked.add(key);
+      return true;
+    }),
+  })) };
+  const direct = findWorldbookMatches(filtered,sources,false);
+  const hits = new Map(direct.map(m => [worldbookEntryKey(m),m]));
+  const matches = direct.filter(m => !blocked.has(worldbookEntryKey(m)));
+  for (const {keywords:_,activation:__,...entry} of matchableWorldbookEntries(filtered)) {
+    const key = worldbookEntryKey(entry), state = states.get(key);
+    if (!state || hits.has(key)) continue;
+    if (state.delayUntilTurn === turn || (state.lastInjectedTurn !== null && (state.stickyUntilTurn ?? 0) >= turn)) {
+      matches.push(entry);
+      blocked.delete(key);
+    }
+  }
+  // 仅允许显式开启的父项向下展开两层。每个键最多一次，扫描正文也受总字符和条数约束。
+  const visited = new Set(matches.map(worldbookEntryKey));
+  let remaining = WORLDBOOK_TURN_CHAR_LIMIT - WORLDBOOK_CONTEXT_HEADING.length - 1;
+  let slots = WORLDBOOK_TURN_ENTRY_LIMIT;
+  const admit = (match:WorldbookMatch) => {
+    const cost = worldbookEntryCost(match);
+    if (!slots || cost>remaining) return false;
+    remaining -= cost;
+    slots--;
+    return true;
+  };
+  let frontier = matches.filter(admit);
+  for (let depth=0;depth<2 && frontier.length && slots;depth++) {
+    const next: WorldbookMatch[] = [];
+    for (const parent of frontier) {
+      const parentKey = worldbookEntryKey(parent);
+      if (!slots) break;
+      if (policies.get(parentKey)?.recursion !== "bounded") continue;
+      for (const child of findWorldbookMatches(filtered,[{text:parent.content}],false)) {
+        const key = worldbookEntryKey(child);
+        if (visited.has(key) || blocked.has(key) || !admit(child)) continue;
+        visited.add(key);
+        hits.set(key,child);
+        next.push({...child,parentKey,messageIds:parent.messageIds});
+        if (!slots) break;
+      }
+    }
+    matches.push(...next);
+    frontier = next;
+  }
+  const lookup = blocked.size ? {...filtered,books:filtered.books.map(book => ({...book,
+    entries:book.entries.filter(e => !blocked.has(worldbookEntryKey({revision:snapshot.revision,bookId:book.id,entryId:e.id}))),
+  }))} : filtered;
+
+  function changes(delivered: ReadonlySet<string>) {
+    const updates = new Map<string,WorldbookActivationState>();
+    for (const [key,p] of policies) {
+      const previous = states.get(key);
+      const state = previous ? {...previous} : {lastMatchedTurn:null,lastInjectedTurn:null,stickyUntilTurn:null,
+        cooldownUntilTurn:null,delayUntilTurn:null,activatedCount:0};
+      if (blocked.has(key) && hits.has(key) && (state.delayUntilTurn ?? 0)<turn) {
+        state.delayUntilTurn = turn + p.delayTurns!;
+        state.lastMatchedTurn = turn;
+        updates.set(key,state);
+      }
+      if (!delivered.has(key) || blocked.has(key) || state.lastInjectedTurn === turn) continue;
+      const sticky = state.lastInjectedTurn !== null && (state.stickyUntilTurn ?? 0)>=turn;
+      if (!sticky) {
+        if (state.delayUntilTurn !== turn) state.lastMatchedTurn = turn;
+        state.stickyUntilTurn = p.stickyTurns ? turn+p.stickyTurns : null;
+        state.cooldownUntilTurn = p.cooldownTurns ? turn+p.cooldownTurns : null;
+      }
+      state.delayUntilTurn = null;
+      state.lastInjectedTurn = turn;
+      state.activatedCount++;
+      updates.set(key,state);
+    }
+    return updates;
+  }
+  return {matches, lookup, changes};
 }
 
 /** 主动查阅使用关键词别称，也可用原话中找到的实体名匹配条目标题。 */
@@ -559,27 +705,27 @@ export function lookupRecallWorldbooks(snapshot: MatchableWorldbookSnapshot, clu
   return grounded.map(item => ({ ...item, ...((titleCounts.get(normalize(item.match.title)) ?? 0) > 1 ? { ambiguous: true } : {}) }));
 }
 
-function findWorldbookMatches<T extends { id?: string; text: string }>(
+function findWorldbookMatches<T extends WorldbookSource>(
   snapshot: MatchableWorldbookSnapshot,
   sources: T[],
   includeTitle: boolean,
   onMatch?: (entry: WorldbookMatch, source: T) => void,
 ): WorldbookMatch[] {
-  const inputs = sources.filter(source => source.text).map(source => ({ source, text: normalize(source.text) }));
+  const inputs = sources.filter(source => source.text).map(source => ({ source, text: normalize(source.text), test:matcher(source.text) }));
   const matches: { match: WorldbookMatch; specificity: number }[] = [];
-  for (const { keywords, ...entry } of matchableWorldbookEntries(snapshot)) {
+  for (const { keywords, activation, ...entry } of matchableWorldbookEntries(snapshot)) {
     let specificity = 0;
     const messageIds = new Set<string>();
     const title = includeTitle ? normalize(entry.title) : "";
     for (const keyword of new Set((title ? [...keywords, title] : keywords).map(normalize))) {
-      for (const { source, text } of inputs) {
-        if (!containsKeyword(text, keyword)) continue;
+      for (const { source, test } of inputs) {
+        if (activation && source.historical || !test(keyword,activation?.matchMode)) continue;
         specificity = Math.max(specificity, keyword.length);
         if (source.id !== undefined) messageIds.add(source.id);
         onMatch?.(entry, source);
       }
     }
-    if (title && specificity === 0) {
+    if (title && specificity === 0 && !activation?.matchMode) {
       const first = inputs[0];
       const query = first?.text ?? "";
       if (first && query.length >= (/\p{Script=Han}/u.test(query) ? 2 : 3) && containsKeyword(title, query)) {

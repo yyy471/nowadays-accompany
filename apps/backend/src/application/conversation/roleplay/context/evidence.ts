@@ -1,4 +1,5 @@
-import type { ContextProvider } from "./provider.js";
+import type { RoleplayPromptInput } from "../prompt-input.js";
+import type { ContextDraft, ContextProvider } from "./provider.js";
 import { asksAboutOutcome, mentionsAgreement } from "../../dialogue-continuity.js";
 import { truncate } from "./truncate.js";
 import { renderDialogueFacts } from "../fact-state.js";
@@ -108,7 +109,24 @@ export const experienceBoundary: ContextProvider = ({ input, userMessages }, dra
   draft.add("requiredFooter", "history.interval", "原话所涉时段与消息来源", lines);
 };
 
+export function addInteractionHints(
+  input: Pick<RoleplayPromptInput, "promiseHistory" | "characterThreads" | "learnedPreferences">,
+  draft: ContextDraft,
+) {
+  if (input.promiseHistory) draft.add("optional","memory.promiseHistory","旧约定及改变依据",
+    "【承诺回查】仅作历史原话核对，不推断后来履行情况。" + input.promiseHistory);
+  for (const [index,line] of (input.characterThreads ?? []).entries()) {
+    draft.add("optional","memory.thread." + index,"相关关注线",
+      "【可自然忽略的牵挂】不必催促或声称已经办到。" + line,-1);
+  }
+  for (const [index,line] of (input.learnedPreferences ?? []).entries()) {
+    draft.add("optional","memory.preference." + index,"后天相处偏好",
+      "【相处偏好】只供参考，以作者设定和当下表达为准。" + line,-2);
+  }
+}
+
 export const recall: ContextProvider = ({ input }, draft) => {
+  addInteractionHints(input, draft);
   if (input.memoryFacts?.length) {
     draft.add("optional", "memory.current", "消歧后的当前事实和计划", ["【当前记忆】计划只代表意向。", ...input.memoryFacts]);
   }

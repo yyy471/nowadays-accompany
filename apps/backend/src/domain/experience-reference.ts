@@ -20,5 +20,5 @@ export interface ExperienceReference {
 }
 
 /** 这些投影只能引用 L0，不能相互引用来增加独立来源数。 */
-export type ExperienceDerivation = "fact" | "event" | "daily_summary" | "diary" | "reflection" | "stage";
+export type ExperienceDerivation = "fact" | "event" | "daily_summary" | "diary" | "reflection" | "stage" | "thread" | "preference";
 export const PLAYER_ID = "player";

@@ -1326,10 +1326,12 @@ function shareFaceToFace(
       .run(created.executionId);
     return created;
   });
-  return fixture.app.services.autonomy.shareMessage(fixture.roleId, {
+  const receipt = fixture.app.services.autonomy.shareMessage(fixture.roleId, {
     content,
     executionId: execution.executionId,
   });
+  assert.equal(receipt.status,"delivered");
+  return receipt;
 }
 
 async function attachOutfitWithSprite(fixture: Fixture, name: string): Promise<string> {

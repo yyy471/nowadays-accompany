@@ -444,7 +444,7 @@ function assembleBackendApp(
             );
             // 仅用户对话窗口实际形成新记忆时安排反思（排除互聊独有批次的合成 idle 触发）；
             // 纯 24h 闲置兜底触发的记忆整理可立即反思，热聊整理则等待 10 分钟静默期。
-            if (event.organizedWindows.length > 0) {
+            if (event.hasDirectInput) {
               const immediate =
                 event.triggerKinds.length > 0 &&
                 event.triggerKinds.every((kind) => kind === "idle");

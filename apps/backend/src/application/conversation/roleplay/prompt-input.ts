@@ -48,6 +48,9 @@ export interface RoleplayPromptInput extends ExperienceContext {
   exchangeSpoken?: readonly { at: string; excerpt: string }[];
   recallBriefs: readonly RecallBrief[];
   memoryFacts?: readonly string[];
+  characterThreads?: readonly string[];
+  learnedPreferences?: readonly string[];
+  promiseHistory?: string;
   recallWarning: string | null;
   skillBriefs: readonly SkillBrief[];
   warnings: readonly string[];
@@ -94,6 +97,7 @@ export interface RoleplayPromptInput extends ExperienceContext {
   comparisonEvaluation?: boolean;
   /** 本次是否由无用户消息的故事自动推进触发（DL-203）。 */
   storyContinue?: boolean;
+  storyProgress?: import("../../../domain/story-progress.js").StoryProgressProjection;
   /**
    * DL-206 主对话内联演出：只列当前服饰可用差分；语音开启时才要求附带
    * 简短语音情绪。为 null 时（自主活动等）不注入演出标记要求。

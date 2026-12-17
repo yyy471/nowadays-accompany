@@ -539,7 +539,7 @@ function selectForWire(
     const entryLine = JSON.stringify({ 条目: match.title, 设定: match.content });
     const line = heading ? `${heading}\n${entryLine}` : entryLine;
     let included = false;
-    if (mayFitWorldbook(match, key)) {
+    if ((!match.parentKey || projected.has(match.parentKey)) && mayFitWorldbook(match, key)) {
       if (layered) {
         turnWorldbookLines.push(line);
         included = fits();

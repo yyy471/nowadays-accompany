@@ -1,0 +1,47 @@
+.exlibris .learned-preferences {
+  margin-block: var(--nd-semantic-space-field-group);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.exlibris .learned-preferences ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.exlibris .preference-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--nd-semantic-space-icon-label);
+  padding-block: var(--nd-semantic-space-field-group);
+  border-top: 1px solid var(--rule);
+}
+
+.exlibris .preference-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--nd-semantic-space-icon-label);
+}
+
+.exlibris .preference-line > div:first-child {
+  flex: 1 1 18em;
+  min-width: 0;
+  max-width: 40em;
+}
+
+.exlibris .learned-preferences p {
+  margin-block: var(--nd-semantic-space-field-hint);
+  line-height: var(--nd-semantic-type-body-line);
+}
+
+.exlibris .learned-preferences .preference-meta {
+  color: var(--muted);
+  font-size: var(--nd-semantic-type-caption-size);
+  line-height: var(--nd-semantic-type-caption-line);
+}
+
+@media (max-width: 959px) {
+  .exlibris .preference-line > div:first-child { flex-basis: 100%; }
+}

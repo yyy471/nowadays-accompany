@@ -1,3 +1,4 @@
+import { ReflectionOpportunityStore } from "./reflection-opportunity-store.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { AppError, AutonomyBudgetExhaustedError } from "../../domain/errors.js";
@@ -823,14 +824,15 @@ export class AutonomyStore {
     now?: string;
   }): AutonomyWakeRecord {
     const now = input.now ?? new Date().toISOString();
-    this.db
-      .prepare(
-        `UPDATE autonomy_wakes
-            SET status = 'completed', completed_at = ?, last_error_code = ?, updated_at = ?
-          WHERE wake_id = ? AND role_id = ? AND status = 'claimed'`,
-      )
-      .run(now, input.errorCode ?? null, now, input.wakeId, this.roleId);
-    return this.getWake(input.wakeId);
+    return this.db.transaction(() => {
+      const changed = this.db.prepare(`UPDATE autonomy_wakes
+        SET status='completed',completed_at=?,last_error_code=?,updated_at=?
+        WHERE wake_id=? AND role_id=? AND status='claimed'`)
+        .run(now,input.errorCode ?? null,now,input.wakeId,this.roleId);
+      if (changed.changes && input.wakeId.startsWith("reflection:"))
+        new ReflectionOpportunityStore(this.db,this.roleId).finish(input.wakeId,now,!!input.errorCode);
+      return this.getWake(input.wakeId);
+    })();
   }
 
   cancelWake(wakeId: string, now = new Date().toISOString()): AutonomyWakeRecord {
@@ -1145,6 +1147,12 @@ export class AutonomyStore {
     return this.getActivity(activityId);
   }
 
+  /** 延后投递只关联正式消息，不能改写已结束活动的终态与完成时间。 */
+  linkShare(activityId: string, messageId: string, now: string): void {
+    this.db.prepare(`UPDATE autonomy_activities SET shared_message_id=?,updated_at=?
+      WHERE activity_id=? AND role_id=?`).run(messageId,now,activityId,this.roleId);
+  }
+
   updateActivity(input: {
     activityId: string;
     status: AutonomyActivityStatus;
@@ -1226,6 +1234,8 @@ export class AutonomyStore {
         throw new AppError(404, "AUTONOMY_WINDOW_NOT_FOUND", "自主活动窗口不存在");
       }
 
+      if (!wakeRow && input.coplay?.wakeId.startsWith("reflection:") &&
+        !new ReflectionOpportunityStore(this.db,this.roleId).claim(input.coplay.wakeId,now)) return null;
       // 共玩只在领取事务中落库，忙时后续点击仍可更新该批。
       const wake = wakeRow ? mapWake(wakeRow) : this.createWake({
         wakeId: input.coplay!.wakeId, intent: input.coplay!.intent, kind: "scheduled", scheduledAt: now, now,
@@ -1359,6 +1369,7 @@ export class AutonomyStore {
         .run(activityId, now, now, wake.wakeId);
       // 仅在实际领取时与执行记录一起提交，避免崩溃重启重复消费。
       if (wake.wakeId.startsWith("reflection:memory:") || wake.wakeId.startsWith("reflection:evening:")) {
+        new ReflectionOpportunityStore(this.db,this.roleId).consumeMemory(now);
         this.db.prepare("UPDATE roles SET pending_reflection_at = NULL, pending_reflection_immediate = 0 " +
           "WHERE role_id = ? AND pending_reflection_at <= ?").run(this.roleId, now);
       }

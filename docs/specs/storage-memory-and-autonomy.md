@@ -47,7 +47,7 @@
 | --- | --- | --- |
 | `<app-root>/data/app.sqlite` | 全局索引库（V22） | `engineering_settings` 单行存储调度模式、有序成员、默认执行器和配置修订号，默认优先级与空列表。`engineering_executors` 记录本机执行器启停、程序路径及允许成员。总开关复用内置工程资源的 enabled。存角色索引、活动状态、预置身份、资源与加密凭据、内置资源首次绑定进度（`builtin_resource_seeds` 记录待写入的资源 ID，角色分库写入后清空该字段并保留播种记录）、删除队列、单角色迁移的基线／选择记录／发布日志，以及全局持久 Token 用量台账（`token_usage_records`、`token_usage_meta`，含本机历史一次性回填；删除角色或模型服务保留名称快照，不随单角色迁移导入外部历史，`DL-183`） |
 | `<app-root>/secrets/master.key` | 本地主密钥盒（AES-256-GCM `v1`） | [secret-cipher.ts](../../apps/backend/src/security/secret-cipher.ts#L20-L100) `0o700` 目录／`0o600` 密钥文件，竞争写使用 `flag: "wx"` |
-| `.../roles/<roleId>/business.sqlite` | 角色业务库（V58） | 保存身份与首次启用资格、窗口消息、任务、执行与计量、记忆证据、自主安排、外观与媒体、普通角色对话批次及消息归属。阶段候选与入场标识见 V47，工具的作用类型、触发原话与明确次数见 V48。检索派生缓存、滚动摘要状态和网页原文送达区间分别由 `memory_search_embeddings`、`window_context_states`、`web_reading_deliveries` 保存。 |
+| `.../roles/<roleId>/business.sqlite` | 角色业务库（V69） | 保存身份与首次启用资格、窗口消息、任务、执行与计量、记忆证据、自主安排、外观与媒体、普通角色对话批次及消息归属。阶段候选与入场标识见 V47，工具的作用类型、触发原话与明确次数见 V48。检索派生缓存、滚动摘要状态和网页原文送达区间分别由 `memory_search_embeddings`、`window_context_states`、`web_reading_deliveries` 保存。 |
 | `.../roles/<roleId>/execution.sqlite` | 节点检查点库（`EXECUTION_SCHEMA_VERSION = 2`） | `execution_checkpoints` 按执行编号与步号保存完整状态、下一节点与保存时间 |
 | `.../roles/<roleId>/workspace/` | 角色独立工作空间 | 本地 MCP 根目录；日记落盘 `diaries/YYYY-MM-DD/<diaryId>.md`；外观／语音／过场图分置同级 `appearance/`、`voice/`、`scene-images/` |
 | `.../roles/<roleId>/tool-images/` | 工具图片临时存储 | 按需创建，文件保留 24 小时。启动时和每小时清扫过期的受管文件，过期后即使尚未清扫也不可读取 |
@@ -119,6 +119,8 @@
 
 按 [DL-269](../digital-life-direction-decisions.md#dl-269-群聊主线阶段证物三档策略)，群房库 V4 单独保存主线阶段证物策略及修订。默认 `isolated`。三档都按实际见证关系回流记忆，席位独立演进。允许主线处理时，封存事务登记投递，角色库 V65 在授权镜像写入后按卡修订、主线入口、可达规则及原件指纹去重。独立复核通过后，`allow_main_review` 等待用户核对来源并确认，`allow_main_auto_apply` 可以自动推进。提交时复查当前策略、当事人、场合、锁定、冲突和来源权限。降档收紧在途授权，升档不追溯历史。原件撤销、手动换段或锁定使未提交建议失效。角色事务完成后确认房间投递，重启只补未确认项。v1 迁移包保留生效后的窗口阶段，跨房候选、来源关联和消费回执留在源机。执行库仍为 V2。见[群聊主线复核](../../apps/backend/src/application/conversation/room-stage-evidence-service.ts)。
 
+群房库 V5 的[短期交互](../../apps/backend/src/storage/conversation/room-interaction-store.ts)按原棒修订和目标分行，冻结见证者，不复制原话。只在整棒完成时登记、应答、拒绝或过期；撤回和重演撤销旧来源，并恢复由该修订关闭的交互。发言活跃度取最近八条有效棒次。交互与活跃度仅供本房间选人，不创建 `CharacterThread`，不进入角色迁移包。公开导演只读全员共同见证的信息；按 DL-246 以在场人数限制自动接棒，旁白计入，点名不计。见[发言漏斗](../../apps/backend/src/application/conversation/room-speaker-funnel.ts)。
+
 角色库保存后台阶段候选和该次入阶段的标识。模型节点检查点记录起笔时的阶段与卡修订。恢复同一执行时，续写沿用其演出阶段。现场或短信回复的历史快照保存 `replyStageId`，供演出回放和语音标注读取。[执行入口](../../apps/backend/src/application/conversation/conversation-execution-runner.ts) · [场景快照](../../apps/backend/src/storage/conversation/scene-ledger-store.ts)
 
 - **节点执行与恢复**。模型节点有待调工具时进入工具节点，否则结束。工具节点完成后通常回到模型，触发切段、暂停或熔断时转入收尾。角色互聊已交付则直接结束。任务单段默认最多 15 轮，收尾轮只交付文字。每个完成节点原子写入一个检查点，第一步为 1。恢复时读取原执行的最新步，若下一节点为 `done`，用已保存的结果完成业务提交，模型调用次数为零。[执行循环](../../apps/backend/src/application/conversation/agent-graph.ts)
@@ -145,6 +147,12 @@ Skill 包目录与可写工作空间须位于互不包含的目录中。两者�
 ### 3.3 记忆形成、容量预算、检索与主客观演化（`GAP-04`、`GAP-06`、`306`）
 
 - **原文与见证（角色业务库 V63）**　[经历锚点](../../apps/backend/src/storage/memory/experience-reference-store.ts)按原件修订保存来源、参与者、时间及内容哈希。原话仍从消息、互聊、工具观测或群聊镜像读取。历史镜像缺少见证名单时只确认该分库角色本人见证。摘要、日记、反思及回查回执都不增加独立原件数。
+- **角色关注线（V66）**　[宿主](../../apps/backend/src/application/memory/character-thread-service.ts)按实际原话的发生时间计算衰减。短期身体和情绪关注最长保留 24 小时。剧情期限保留原词，不生成现实唤醒。每轮直聊最多两条相关关注线，自主活动最多一条。仅预算保留且模型接受的材料进入冷却，反复未回应则降权并延长间隔。承诺不随时间自动完成，放弃或履行须有新原话，历史保留变更时间与依据。
+- **后天相处偏好（V67，DL-271）**　[整理与反思](../../apps/backend/src/application/memory/learned-preference-service.ts)只能提交候选。按角色、主体、作用域与规范化属性和对象归并。至少三条可回查、跨日或来自三个独立事件的原话才可生效。投影前复核来源、听众、抑制和作者设定，冲突时撤下。锁定项不被后台改写。用户改卡触发复查，自动链路只读作者设定。两类提示均在每轮动态尾部按预算取舍。
+- **故事进度（V68）**　[续写](../../apps/backend/src/application/conversation/story-progress.ts)从当前窗口正式历史、已确认且没有待核差分的场景字段及仍可见的活跃关注线重建。中断只取已发布的完整语句。进度独立于阶段卡，动态尾部提示保留玩家选择。新玩家消息落库时一并取消未领取的续写。
+- **世界书激活（V68）**　旧条目沿用关键词匹配。可选 `channels` 限定渠道，`activation` 配置词元或精确匹配、必需词、排除词、延迟、延续和冷却。角色按直聊窗口或群房及书库版本隔离状态，仅成功对话推进轮次。每轮重验权限和条件，按实际送达结算，裁掉的条目不启动延续或冷却。递归默认关闭，显式启用后最多两层，按条目去重，共用 6 条、4,000 字符上限。
+- **后台巩固（V69）**　反思可通过 `memory_write(action="rethink")` 提交有上限的事实、关注线和相处偏好候选及未解冲突。[宿主](../../apps/backend/src/application/memory/memory-rethink.ts)回查可见原话，分别走现有准入和去重，未解冲突不自动裁决，不据此改卡、改锁或强制写日记。
+- **用户管理（DL-271）**　`GET /v1/roles/:roleId/learned-preferences` 返回可管理项及原话摘要。对单项发起 `PATCH`（`locked`）或 `DELETE` 均须提交 `expectedRevision`，冲突返回 409。删除、递增版本、写入抑制、撤销旧候选共用一个事务。候选写入与升格前均重查，同一主体和作用域下，语义键相同或整组原件指纹相同都不能自动恢复。
 - **双时间事实**　[宿主](../../apps/backend/src/storage/memory/memory-fact-store.ts)校验新增、更新、删除和不变建议。事实适用区间与系统持有该认知的区间分开记录，均为左闭右开。剧情坐标只在剧情域内排序。计划、推测和转述不能随日期推进自动变成事实。用户纠错与锁定优先，撤销的事实不由后台恢复。
 - **可见性与失效**　[授权](../../apps/backend/src/domain/experience-visibility.ts)分别判断知情、私人使用和对外披露。公开场合核对全体在场者与受话人，未获授权的内容从模型输入隔离。撤回原件与登记失效任务在同一事务完成。[重算](../../apps/backend/src/application/memory/memory-invalidation-service.ts)保留独立证据仍能支持的事实，撤下混有失效来源的旧文本，剩余依据重新整理。更正解读保留原话，切换阶段或修订卡片会使旧阶段候选失效。
 - **直接对话末轮（DL-204，待落地）**。最新可操作轮暂缓整理，同一窗口接受新一轮后放行转为只读的上一轮。已有触发方式都按已放行的范围执行；已放行轮继续只读。见 [开发方案](../archive/02-desktop-ui-and-relations/demo-dialogue-settings-development-plan.md)。
@@ -161,7 +169,9 @@ Skill 包目录与可写工作空间须位于互不包含的目录中。两者�
 
 HTTP、CLI 与主角色工具修改每日额度时遵循相同的[输入规则](../../apps/backend/src/domain/role-activity.ts)。只切换无限状态会保留原限额，关闭无限后恢复原限额。指定限额时应为 1 至 1000000 的整数，超界不得更改原值与开关。
 
-角色库 V58 在 `roles` 保存最近一次待反思的整理时间和是否来自静默整理，合并同一角色的重复通知。启动时与正常调度共用角色可用性、输入、模型、已有安排与额度检查。热聊整理耗时计入距最后直接对话的 10 分钟静默。领取记忆反思或晚间回顾时，在同一事务消费对应标记。数据库异常只记录操作、角色和错误码。
+角色库 V58 在 `roles` 合并待反思的整理通知。V69 的 [反思机会](../../apps/backend/src/storage/conversation/reflection-opportunity-store.ts)复用自主唤醒的单一定时器和执行槽，领取与消费标记在同一事务内。空闲与整理后反思避让已有安排，晚间反思可与未来预约并存，按角色、本地日期唯一，仍须通过当日活动、日记新鲜度、静默、输入、角色、资源和额度检查。只有含真实直接输入或故事续写的整理可再次触发整理后反思。
+
+V69 的[主动分享](../../apps/backend/src/application/conversation/autonomy-service.ts)按候选编号持久化，输入期间只回执 `scheduled`，发送前复查对话修订、真实来信、已解决话题、停止要求、时效、依据及当前渠道。消息、活动链接与 `delivered` 回执一并提交，重启仅重查待投递项。角色互聊仅参与方可见，转述不得升级为玩家自述。自主互聊按最近一次玩家输入限制再次发起。
 
 角色配置从记忆状态读取待整理数与最近批次。没有运行批次时，失败或待整理达到 80 条才显示「重新整理」，沿用手动批次接口与失败退避。
 
@@ -207,6 +217,10 @@ HTTP、CLI 与主角色工具修改每日额度时遵循相同的[输入规则](
 ### 3.9 单角色迁移（DL-165、DL-166）
 
 角色迁移包 v1 沿用[固定表清单](../../apps/backend/src/application/transfer/role-transfer-data.ts)。目标机仅从可核实的原件重建 V63 经历引用、参与者和衍生关联。v1 不携带独立事实版本及其锁定、事实来源表或本机待重算队列，不从当前房间成员推断历史见证人。
+
+V66 关注线与历史、V67 偏好与抑制各为一组可选扩展。缺少整组的旧包仍可导入。随选定时间线迁移的关注线、偏好及锁定状态必须能用直聊原件重建并通过权限和内容校验，依赖群聊见证的投影留在源机。删除项仅迁移抑制记录。预检和安装都并入目标机已保存的删除选择，回退旧时间线同样受语义键和原件指纹限制。
+
+V68 的 `worldbook_activation_states`、`story_progress_projections` 和 V69 的 `reflection_opportunities`、`proactive_share_candidates` 属于本机运行态、可重建投影或待核验队列，不进入 v1 角色包与时间线指纹。
 
 角色包导出前先恢复源机未决日记，按实际打包的 Markdown 字节校准日记快照。目标库重建检索索引，`diary_write_journal`、操作回执及写入临时文件不随包迁移。导入预检只读，遇到本机未决日记会提示先恢复。
 

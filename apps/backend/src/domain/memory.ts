@@ -1,3 +1,5 @@
+import { threadProposalSchema, threadChangeSchema } from "./character-thread.js";
+import { preferenceProposalSchema } from "./learned-preference.js";
 import { memoryDecisionSchema, type MemoryFactVersion } from "./memory-fact.js";
 import { z } from "zod";
 import type { ModelProtocol } from "./model.js";
@@ -125,6 +127,9 @@ export const memoryOperationSchema = z.discriminatedUnion("op", [
 export const memoryFormationResponseSchema = z.object({
   operations: z.array(memoryOperationSchema).max(100),
   decisions: z.array(memoryDecisionSchema).max(50).optional(),
+  characterThreads: z.array(threadProposalSchema).max(8).optional(),
+  threadChanges: z.array(threadChangeSchema).max(8).optional(),
+  learnedPreferences: z.array(preferenceProposalSchema).max(8).optional(),
 }).strict();
 
 export type MemoryOperation = z.infer<typeof memoryOperationSchema>;
@@ -168,6 +173,7 @@ export interface DailySummaryBrief {
 }
 
 export interface MemoryFormationInput {
+  openThreads?: {threadId: string; revision: number; description: string; kind: string}[];
   roleId: string;
   roleName?: string;
   batchId: string;

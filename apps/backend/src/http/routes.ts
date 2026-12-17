@@ -1433,6 +1433,22 @@ export function registerApiRoutes(
     },
   );
 
+  const preferencesPath = "/v1/roles/:roleId/learned-preferences";
+  const revision = z.object({ expectedRevision: z.number().int().positive() }).strict();
+  router.add("GET", preferencesPath, ({params}): JsonResponse => ({
+    status: 200, body: { items: services.memory.listLearnedPreferences(params.roleId ?? "") },
+  }));
+  router.add("PATCH", preferencesPath + "/:id", async ({request,params}): Promise<JsonResponse> => {
+    const body = parseBody(revision.extend({locked:z.boolean()}), await readJsonBody(request));
+    return {status:200, body:services.memory.manageLearnedPreference(params.roleId ?? "",params.id ?? "",
+      body.expectedRevision,body.locked ? "lock" : "unlock")};
+  });
+  router.add("DELETE", preferencesPath + "/:id", async ({request,params}): Promise<JsonResponse> => {
+    const body = parseBody(revision, await readJsonBody(request));
+    return {status:200, body:services.memory.manageLearnedPreference(params.roleId ?? "",params.id ?? "",
+      body.expectedRevision,"delete")};
+  });
+
   router.add(
     "POST",
     "/v1/roles/:roleId/memory/search",

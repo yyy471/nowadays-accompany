@@ -1,5 +1,9 @@
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
+import { directAudience } from "../../domain/experience-visibility.js";
+import { suppressionKey } from "../../domain/learned-preference.js";
+import { interactionSources } from "../../storage/memory/interaction-evidence.js";
+import { preferenceFingerprint } from "../../storage/memory/learned-preference-store.js";
 import { backfillExperienceReferences } from "../../storage/memory/experience-reference-store.js";
 import { MemoryStore } from "../../storage/memory/memory-store.js";
 import { restoreAutonomyShareLinks } from "../../storage/conversation/autonomy-store.js";
@@ -14,6 +18,12 @@ export type TransferTables = Record<TransferTable, TransferRow[]>;
 // V62 的 diary_write_journal（含已完成回执）仅供源机恢复，包内只携带对账后的日记及事件关联。
 // V64 字段版本从合法窗口快照重建。V60 提取任务、待核对字段和跨字段依赖均留在源机。
 // V65 跨房候选、来源关联和消费回执依赖本机房间权限，不进入 v1 投影。已生效阶段随窗口账本迁移。
+// v1 白名单不带 V68 本机激活上下文 worldbook_activation_states 和可重建投影 story_progress_projections。
+// V69 reflection_opportunities 属于本机调度，proactive_share_candidates 是本机待核验队列及投递回执，均不跨机重放。
+// V66/V67 两组可选扩展。v1 只能重建直聊原件，群房的权限快照和依赖它的投影留在源机。
+export const THREAD_TABLES = ["character_threads","character_thread_sources","character_thread_transitions"] as const;
+export const PREFERENCE_TABLES = ["learned_preferences","learned_preference_sources","preference_suppressions"] as const;
+export const INTERACTION_TABLES: readonly string[] = [...THREAD_TABLES,...PREFERENCE_TABLES];
 const PROJECTION = {
   roles: "role_id display_name definition_text definition_payload_json definition_revision state_json state_version created_at updated_at builtin_key bio_text first_activation_pending",
   windows: "window_id role_id kind source created_at updated_at dialogue_mode story_auto_continue scene_ledger_enabled dialogue_preset_json",
@@ -80,6 +90,12 @@ const PROJECTION = {
   // 角色级对话预设与执行冻结版本。未自定义或旧包缺失时保持原时间线指纹。
   role_dialogue_presets: "role_id version config_json updated_at",
   role_dialogue_preset_versions: "role_id version config_json created_at",
+  character_threads: "thread_id role_id kind scope_key subject_ids_json description status salience occurred_at story_deadline next_eligible_at expires_at half_life_hours last_raised_at ignored_count revision created_at updated_at",
+  character_thread_sources: "thread_id evidence_id",
+  character_thread_transitions: "transition_id thread_id from_status to_status reason evidence_id revision created_at",
+  learned_preferences: "preference_id role_id subject_id canonical_key description scope_key confidence status revision created_at updated_at",
+  learned_preference_sources: "preference_id evidence_id",
+  preference_suppressions: "suppression_id role_id canonical_key scope_key evidence_fingerprint created_at",
 } as const;
 
 export type TransferTable = keyof typeof PROJECTION;
@@ -251,6 +267,64 @@ export function portableTransferTables(tables: TransferTables): TransferTables {
     task_reply_requests: (tables.task_reply_requests ?? []).map(row => ({ ...row })) };
   normalizeExecutionFacts(upgraded);
   return upgraded;
+}
+
+/** 撤销、缺件或混有外部作用域的整条投影都不出机。删除只带抑制凭证，不带被删文案。 */
+export function filterInteractionTransfer(db: Database.Database, tables: TransferTables) {
+  const roleId = String(tables.roles[0]!.role_id);
+  const sourceIds = [...tables.character_thread_sources, ...tables.learned_preference_sources]
+    .map(row => String(row.evidence_id));
+  const valid = new Set(interactionSources(db, roleId, sourceIds, directAudience(roleId, "", "scene"))
+    .filter(ref => ref.scopeKey === "direct").map(ref => ref.evidenceId));
+  const retain = (list: TransferRow[], links: TransferRow[], key: string) => {
+    const present = new Set(links.map(link => link[key]));
+    const blocked = new Set(links.filter(link => !valid.has(String(link.evidence_id))).map(link => link[key]));
+    return list.filter(row => row.scope_key === "direct" && row.status !== "deleted" && row.status !== "revoked" &&
+      present.has(row[key]) && !blocked.has(row[key]));
+  };
+  tables.character_threads = retain(tables.character_threads,tables.character_thread_sources,"thread_id");
+  const threads = new Set(tables.character_threads.map(row => row.thread_id));
+  tables.character_thread_sources = tables.character_thread_sources.filter(row => threads.has(row.thread_id));
+  tables.character_thread_transitions = tables.character_thread_transitions.filter(row => threads.has(row.thread_id));
+  tables.learned_preferences = retain(tables.learned_preferences, tables.learned_preference_sources, "preference_id");
+  if (tables.preference_suppressions.length)
+    tables.learned_preferences = unsuppressedPreferences(tables, tables.preference_suppressions);
+  const prefs = new Set(tables.learned_preferences.map(row => row.preference_id));
+  tables.learned_preference_sources = tables.learned_preference_sources.filter(row => prefs.has(row.preference_id));
+}
+
+/** 用户曾在目标机删除的语义不能随时间线回退而重生。预检和发布使用同一份合并结果。 */
+export function preservePreferenceSuppressions(incoming: TransferTables, local?: TransferTables): TransferTables {
+  if (!local?.preference_suppressions?.length) return incoming;
+  const key = (r: TransferRow) => canonicalJson([r.role_id,r.scope_key,r.canonical_key,r.evidence_fingerprint]);
+  const seen = new Set((incoming.preference_suppressions ?? []).map(key));
+  const missing = local.preference_suppressions.filter(row => !seen.has(key(row)));
+  if (!missing.length) return incoming;
+  const suppressions = sortedRows([...(incoming.preference_suppressions ?? []),...missing]);
+  const preferences = unsuppressedPreferences(incoming, suppressions);
+  const ids = new Set(preferences.map(p => p.preference_id));
+  return {
+    ...incoming, preference_suppressions: suppressions, learned_preferences: preferences,
+    learned_preference_sources: (incoming.learned_preference_sources ?? []).filter(row => ids.has(row.preference_id)),
+  };
+}
+
+function unsuppressedPreferences(incoming: TransferTables, suppressions: TransferRow[]) {
+  const keys = new Set(suppressions.map(s => canonicalJson([s.scope_key, s.canonical_key])));
+  const hashes = new Set(suppressions.map(s => canonicalJson([s.scope_key, s.evidence_fingerprint])));
+  const byPreference = new Map<string, string[]>();
+  for (const link of incoming.learned_preference_sources ?? []) {
+    const id = String(link.preference_id);
+    const links = byPreference.get(id) ?? [];
+    links.push(String(link.evidence_id));
+    byPreference.set(id, links);
+  }
+  return (incoming.learned_preferences ?? []).filter(p => {
+    const subject = String(p.subject_id);
+    const semantic = suppressionKey(subject, String(p.canonical_key));
+    const hash = preferenceFingerprint(subject, byPreference.get(String(p.preference_id)) ?? []);
+    return !keys.has(canonicalJson([p.scope_key, semantic])) && !hashes.has(canonicalJson([p.scope_key, hash]));
+  });
 }
 
 export function rebuildTransferMemorySearch(db: Database.Database): void {

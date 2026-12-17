@@ -1,3 +1,10 @@
+import { createHash } from "node:crypto";
+import { phoneSpeech } from "../../domain/phone-speech.js";
+import { reviewShare, type ProactiveShareCandidate, type ProactiveShareInput, type ShareReceipt } from "../../domain/proactive-share.js";
+import { ProactiveShareStore } from "../../storage/conversation/proactive-share-store.js";
+import { directAudience } from "../../domain/experience-visibility.js";
+import { ExperienceResolver } from "../memory/experience-resolver.js";
+import { CharacterThreadService } from "../memory/character-thread-service.js";
 import { CoplayBatches } from "../extensions/coplay-batches.js";
 import type Database from "better-sqlite3";
 import { AppError, AutonomyBudgetExhaustedError } from "../../domain/errors.js";
@@ -44,6 +51,14 @@ export type CommittedShare = ReturnType<ConversationStore["sharesAfter"]>[number
   windowId: string;
 };
 
+function shareReceipt(c:ProactiveShareCandidate,windowId:string):ShareReceipt {
+  const candidateId = c.candidateId;
+  if (c.status==="delivered" && c.deliveredMessageId)
+    return {candidateId,windowId,status:"delivered",messageId:c.deliveredMessageId};
+  if (c.status==="delivered" || c.status==="pending") throw Error("SHARE_INVALID_RECEIPT");
+  return {candidateId,windowId,status:c.status,messageId:null,reason:c.resolvedReason ?? c.status};
+}
+
 const AUTONOMY_WINDOW_SOURCE = "nowadays-autonomy";
 
 export class AutonomyService {
@@ -53,6 +68,7 @@ export class AutonomyService {
   private readonly onFeedChange:
     | ((topic: "wake" | "activity", roleId: string) => void)
     | undefined;
+  private isTyping: (roleId:string) => boolean = () => false;
   private wakeListener: ((roleId: string) => void) | null = null;
   private readonly shareListeners = new Set<(notice: CommittedShare) => void>();
   private proactiveMessageListener:
@@ -342,60 +358,114 @@ export class AutonomyService {
     });
   }
 
-  shareMessage(
-    roleId: string,
-    input: { content: string; executionId: string },
-  ): { messageId: string; windowId: string } {
+  setShareTypingProbe(probe:(roleId:string) => boolean) {
+    this.isTyping = probe;
+  }
+
+  shareRevision(roleId:string) {
+    return this.access.withStore(roleId,({business}) =>
+      new ProactiveShareStore(business.db,roleId).revision(business.getDefaultWindow(roleId).windowId));
+  }
+
+  hasPendingShares(roleId:string) {
+    return this.access.withStore(roleId,({business}) => new ProactiveShareStore(business.db,roleId).pending().length>0);
+  }
+
+  flushShares(roleId:string) {
+    const ids = this.access.withStore(roleId,({business}) => new ProactiveShareStore(business.db,roleId).pending());
+    for (const id of ids) this.settleShare(roleId,id);
+  }
+
+  shareMessage(roleId:string, input:ProactiveShareInput):ShareReceipt {
     const content = input.content.trim();
-    if (content.length === 0) {
-      throw new AppError(
-        400,
-        "AUTONOMY_SHARE_EMPTY",
-        "主动分享内容不能为空",
-      );
-    }
-    return this.access.withStore(roleId, (storage) => {
-      const window = storage.business.getDefaultWindow(roleId);
-      const store = new ConversationStore(
-        storage.business.db,
-        roleId,
-        this.timeZone,
-      );
-      const now = this.now().toISOString();
-      const before = this.shareListeners.size ? store.latestEventId(window.windowId) : null;
-      const message = storage.business.db.transaction(() => {
-        const autonomy = this.store(storage.business.db, roleId);
-        const activity = autonomy.getActivityByExecution(input.executionId);
-        const coplay = activity?.wakeId?.startsWith("coplay/") === true;
-        const presence = new SceneLedgerStore(storage.business.db, roleId)
-          .getWindowState(window.windowId, window.dialogueMode).state.contactPresence;
-        const message = store.appendProactiveMessage({
-          source: "autonomy_share", coplay, channel: presence === "face_to_face" ? "scene" : "phone", windowId: window.windowId, content, executionId: input.executionId, now,
-        });
-        if (activity) autonomy.updateActivity({
-          activityId: activity.activityId, status: activity.status, sharedMessageId: message.messageId, now,
-        });
-        return message;
-      })();
-      // 只在事务返回后读取与补发相同的投影，通知故障不能撤回来信或令工具误报失败。
-      if (before !== null) {
-        try {
-          const share = store.sharesAfter(window.windowId, before).find(item => item.messageId === message.messageId);
-          if (share) for (const listener of this.shareListeners) {
-            try { listener({ ...share, roleId, windowId: window.windowId }); }
-            catch { /* 单个连接断开不影响其他订阅。 */ }
-          }
-        } catch { console.warn("SHARE_NOTICE_READ_FAILED"); }
+    if (!content) throw new AppError(400,"AUTONOMY_SHARE_EMPTY","主动分享内容不能为空");
+    const id = input.candidateId ?? createHash("sha256").update(JSON.stringify([input.executionId,content])).digest("hex");
+    const expiresAt = input.expiresAt && new Date(input.expiresAt).toISOString();
+    const ids = [...new Set(input.sourceEvidenceIds ?? [])].sort();
+    const topicKey = input.topicKey?.trim() || content.slice(0,100);
+    this.access.withStore(roleId,({business}) => business.db.transaction(() => {
+      const candidates = new ProactiveShareStore(business.db,roleId);
+      const existing = candidates.get(id);
+      if (existing) {
+        if (existing.executionId!==input.executionId || existing.content!==content || existing.topicKey!==topicKey ||
+          existing.threadId!==input.threadId || existing.expiresAt!==expiresAt || JSON.stringify(ids)!==JSON.stringify(existing.sourceEvidenceIds))
+          throw new AppError(409,"SHARE_CANDIDATE_CONFLICT","该分享编号已用于不同内容");
+        return;
       }
-      this.proactiveMessageListener?.({
-        channel: message.channel,
-        roleId,
-        windowId: window.windowId,
-        messageId: message.messageId,
-        executionId: input.executionId,
+      const window = business.getDefaultWindow(roleId);
+      const presence = new SceneLedgerStore(business.db,roleId).getWindowState(window.windowId,window.dialogueMode).state.contactPresence;
+      candidates.insert({
+        candidateId:id,roleId,content,topicKey,executionId:input.executionId,sourceEvidenceIds:ids,
+        ...(input.threadId && {threadId:input.threadId}),preferredChannel:presence==="face_to_face"?"scene":"phone",
+        conversationRevision:input.conversationRevision ?? candidates.revision(window.windowId),
+        createdAt:this.now().toISOString(),...(expiresAt && {expiresAt}),status:"pending",
       });
-      this.notifyFeed("activity", roleId);
-      return { messageId: message.messageId, windowId: window.windowId };
+    }).immediate());
+    return this.settleShare(roleId,id);
+  }
+
+  private settleShare(roleId:string,candidateId:string):ShareReceipt {
+    // 输入状态可能触发到期调度，在进入写事务之前读取。真正插入前再核验主窗、原件和当前渠道。
+    const typing = this.isTyping(roleId);
+    return this.access.withStore(roleId,({business}) => {
+      const {db} = business;
+      const window = business.getDefaultWindow(roleId);
+      const windowId = window.windowId;
+      const store = new ConversationStore(db,roleId,this.timeZone);
+      const candidates = new ProactiveShareStore(db,roleId);
+      const now = this.now().toISOString();
+      const before = this.shareListeners.size ? store.latestEventId(windowId) : null;
+      const result = db.transaction(() => {
+        const c = candidates.get(candidateId);
+        if (!c) throw Error("SHARE_CANDIDATE_NOT_FOUND");
+        if (c.status!=="pending") return {receipt:shareReceipt(c,windowId)};
+        const autonomy = this.store(db,roleId);
+        const activity = autonomy.getActivityByExecution(c.executionId);
+        const presence = new SceneLedgerStore(db,roleId).getWindowState(windowId,window.dialogueMode).state.contactPresence;
+        const channel = presence==="face_to_face"?"scene":"phone";
+        const audience = directAudience(roleId,windowId,channel);
+        const resolver = new ExperienceResolver(db,roleId,audience);
+        const thread = c.threadId ? new CharacterThreadService(db,roleId).history(c.threadId,audience)?.thread : undefined;
+        const denied = activity?.wakeId.startsWith("role-exchange:") ||
+          c.sourceEvidenceIds.some(id => !resolver.evidence(id)) || (c.threadId && !thread);
+        let decision = reviewShare(c,candidates.context(c,windowId,now,typing));
+        if (thread?.expiresAt && thread.expiresAt <= now)
+          decision = {status:"expired",reason:"THREAD_EXPIRED"};
+        else if (denied || thread && thread.status !== "active" && thread.status !== "resolved")
+          decision = {status:"cancelled",reason:"SOURCE_UNAVAILABLE"};
+        else if (thread?.status === "resolved")
+          decision = {status:"superseded",reason:"THREAD_RESOLVED"};
+        else if (!decision && channel === "phone" && !phoneSpeech(c.content))
+          decision = {status:"cancelled",reason:"PROACTIVE_EMPTY_SPEECH"};
+        if (decision) {
+          if (decision.status!=="scheduled") candidates.resolve(candidateId,decision.status,decision.reason,now);
+          return {receipt:{candidateId,windowId,messageId:null,...decision} satisfies ShareReceipt};
+        }
+        const message = store.appendProactiveMessage({
+          source:"autonomy_share",coplay:activity?.wakeId.startsWith("coplay/")===true,channel,
+          windowId,content:c.content,executionId:c.executionId,now,
+        });
+        if (activity) autonomy.linkShare(activity.activityId, message.messageId, now);
+        candidates.resolve(candidateId,"delivered","DELIVERED",now,message.messageId);
+        return {receipt:{candidateId,windowId,messageId:message.messageId,status:"delivered"} satisfies ShareReceipt,
+          message,executionId:c.executionId};
+      }).immediate();
+      // 只有首次正式提交才通知。重放回执不再产生消息、活动、标注或推送。
+      if (result.message) {
+        const {message,executionId} = result;
+        if (before!==null) {
+          try {
+            const share = store.sharesAfter(windowId,before).find(item => item.messageId===message.messageId);
+            if (share) for (const listener of this.shareListeners) {
+              try { listener({...share,roleId,windowId}); } catch { /* 单个订阅断开不影响其他订阅。 */ }
+            }
+          } catch { console.warn("SHARE_NOTICE_READ_FAILED"); }
+        }
+        try { this.proactiveMessageListener?.({channel:message.channel,roleId,windowId,messageId:message.messageId,executionId}); }
+        catch { console.warn("SHARE_ANNOTATION_FAILED"); }
+        this.notifyFeed("activity",roleId);
+      }
+      return result.receipt;
     });
   }
 

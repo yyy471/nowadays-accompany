@@ -51,6 +51,18 @@ const request = (extra = {}) => ({
   ...extra
 });
 
+test("DELETE 流式转发无长度请求时保留乐观并发版本", async (t) => {
+  const { base, agent } = await startServer(t, (req, res) => {
+    let raw = "";
+    req.on("data", part => { raw += part; });
+    req.on("end", () => res.end(raw));
+  });
+  const body = JSON.stringify({ expectedRevision: 7 });
+  const input = new Request(base + "/v1/roles/r/learned-preferences/p", { method: "DELETE", body });
+  const response = await proxyBackendRequest(input.url, input, input.headers, { httpAgent: agent });
+  assert.equal(await response.text(), body);
+});
+
 test("预中止信号立即拒绝且不发起上游连接", async (t) => {
   let requests = 0;
   const { base, agent } = await startServer(t, (_req, res) => {

@@ -13,7 +13,7 @@ const localDateTime: Intl.DateTimeFormatOptions = {
 };
 
 export function EvidenceList({ id, roleId, evidenceIds, trigger }: {
-  id: string; roleId: string; evidenceIds: readonly string[]; trigger: RefObject<HTMLButtonElement | null>;
+  id: string; roleId: string; evidenceIds: readonly string[]; trigger?: RefObject<HTMLButtonElement | null>;
 }) {
   const [open, setOpen] = useState(false);
   const [chosen, setChosen] = useState('');

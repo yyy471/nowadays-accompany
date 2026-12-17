@@ -75,6 +75,13 @@ export class ExperienceReferenceStore {
     return row && reference(row);
   }
 
+  many(roleId: string, evidenceIds: readonly string[]) {
+    const rows = this.db.prepare(`SELECT ${columns} FROM experience_references r
+      WHERE role_id=? AND evidence_id IN (SELECT value FROM json_each(?))`)
+      .all(roleId, JSON.stringify(evidenceIds)) as AnchorRow[];
+    return new Map(rows.map(row => [row.evidence_id, reference(row)]));
+  }
+
   /** 一次读取一组目标的全部依据，不能在联表时提前删掉不获准的来源。 */
   links(roleId: string, targets: readonly { type: string; id: string }[]) {
     const rows = this.db.prepare(`SELECT d.target_kind,d.target_id,${columns}

@@ -187,7 +187,7 @@ export class ConversationRecovery {
         recovered += interrupted.length;
         this.ctx.scheduler.registerFirstActivation(index.roleId);
         this.ctx.scheduler.armWakeTimer(index.roleId);
-        if (continuationQueued || pendingUserRecovery || pendingStoryRecovery || resumeFallback || this.ctx.withConversationStore(index.roleId, s => s.nextEngineeringDelivery())) {
+        if (continuationQueued || pendingUserRecovery || pendingStoryRecovery || resumeFallback || this.ctx.autonomy?.hasPendingShares(index.roleId) || this.ctx.withConversationStore(index.roleId, s => s.nextEngineeringDelivery())) {
           this.ctx.schedule(index.roleId);
         }
       } catch (error) {

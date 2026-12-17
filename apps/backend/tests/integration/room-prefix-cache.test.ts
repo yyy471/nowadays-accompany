@@ -132,6 +132,45 @@ test("room_actor_prefix_survives_appended_turn", () => {
   }
 });
 
+test("群房、另一间房与直聊各自维护世界书轮次，动态条目不改三层前缀", async t => {
+  const requests:ModelRequest[] = [];
+  const f = createRoomFixture({async *stream(req) {
+    requests.push(req);
+    yield {type:"text_delta",text:"我在这里。"};
+    yield {type:"completed",stopReason:"stop"};
+  }});
+  t.after(() => f.close());
+  const {app,roleId,windowId} = f;
+  const {rooms,roles} = app.services;
+  roles.putWorldbooks(roleId,0,[{id:"b",enabled:true,name:"雾港",entries:[
+    {id:"a",enabled:true,visibility:"known",keywords:["雾港"],title:"码头",content:"木牌编号四十七",
+      activation:{stickyTurns:1,cooldownTurns:2}},
+  ]}]);
+  const a = rooms.create("甲",[roleId]), b = rooms.create("乙",[roleId]);
+  const act = async (roomId:string,text:string,seq:number) => {
+    rooms.submit(roomId,randomUUID(),text);
+    const reply = () => rooms.view(roomId).turns[seq*2-1];
+    for (let i=0;i<200 && reply()?.status!=="completed";i++) await delay(10);
+    assert.equal(reply()?.status,"completed");
+    return requests.at(-1)!;
+  };
+  const first = await act(a.roomId,"记得雾港吗",1);
+  const other = await act(b.roomId,"那里呢",1);
+  assert.doesNotMatch(other.turnContext ?? "",/木牌编号/);
+  app.conversation.submitMessage(roleId,windowId,{content:"那里呢",sourcePlatform:"nowadays",submissionId:randomUUID()});
+  await app.conversation.waitForIdle(roleId);
+  assert.doesNotMatch(requests.at(-1)?.turnContext ?? "",/木牌编号/);
+  const second = await act(a.roomId,"那里呢",2);
+  const third = await act(a.roomId,"还有呢",3);
+  assert.match(first.turnContext ?? "",/木牌编号/);
+  assert.match(second.turnContext ?? "",/木牌编号/);
+  assert.doesNotMatch(third.turnContext ?? "",/木牌编号/);
+  assert.equal(first.system,third.system);
+  assert.deepEqual(first.systemBlocks,third.systemBlocks);
+  app.roleAccess.withStore(roleId,({business}) => assert.deepEqual(business.db.prepare(
+    "SELECT scope_key,activated_count FROM worldbook_activation_states").all(),[{scope_key:"room:"+a.roomId,activated_count:2}]));
+});
+
 test("真实演员连续接棒时，完整组装后的四协议请求保留已提交前缀", async t => {
   const requests: ModelRequest[] = [];
   const f = createRoomFixture({ async *stream(request) {

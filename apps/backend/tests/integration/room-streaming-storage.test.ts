@@ -10,6 +10,8 @@ const info = { roomId: "station", name: "站台", directorModelName: null, direc
 const state = { version: 12, ready: false, pending: null, used: 0, presented: null, waitReason: null, seats: [] };
 const tables = ["room_published_units", "room_image_jobs", "room_effect_candidates", "room_presentation_acks"];
 const indexes = ["room_image_active", "room_image_status_created", "room_image_turn"];
+const interactionTables = ["room_interaction_witnesses", "room_open_interactions", "room_speaker_activity"];
+const interactionIndexes = ["room_interaction_status", "room_interaction_target", "room_interaction_source", "room_interaction_resolution", "room_speaker_last"];
 
 function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), "room-v3-"));
@@ -30,6 +32,7 @@ function fixture(t: TestContext) {
     room.insert({ seq: 0, turnId: "t", revision: 1, speakerRoleId: null, kind: "user", trigger: "user",
       name: "我", content: "等车", segments: [], status: "completed", assetId: null, sealed: true,
       deliveryPending: true, witnesses: ["a", "b"], createdAt: info.createdAt });
+    if (version < 5) for (const table of interactionTables) room.db.exec("DROP TABLE " + table);
     if (version < 4) room.db.exec("DROP TABLE room_stage_policy; DROP TABLE room_stage_evidence_outbox");
     if (version < 3) for (const table of tables) room.db.exec("DROP TABLE " + table);
     if (version < 2) room.db.exec("DROP TABLE room_deliveries");
@@ -42,12 +45,13 @@ function fixture(t: TestContext) {
   return { open, prepare, path };
 }
 
-for (const version of [0,1,2,3,4]) test("群房 V" + version + " 升级并重开，保留回执、时间线和未确认投递", t => {
+for (const version of [0,1,2,3,4,5]) test("群房 V" + version + " 升级并重开，保留回执、时间线和未确认投递", t => {
   const { open, prepare } = fixture(t);
   prepare(version);
   for (let i = 0; i < 2; i++) {
     const room = open();
-    assert.equal(room.db.pragma("user_version", { simple: true }), 4);
+    assert.equal(room.db.pragma("user_version", { simple: true }), 5);
+    for (const table of interactionTables) assert.ok(room.db.prepare("SELECT 1 FROM " + table));
     assert.equal(room.stagePolicy().policy, "isolated");
     assert.equal(room.stagePolicy().revision, 1);
     assert.deepEqual(room.pendingStageDeliveries(), []);
@@ -60,9 +64,9 @@ for (const version of [0,1,2,3,4]) test("群房 V" + version + " 升级并重开
   }
 });
 
-test("新建 V4 校验策略约束、发布双键、图片仅活跃任务排重和进度单调性", t => {
+test("新建 V5 校验策略约束、发布双键、图片仅活跃任务排重和进度单调性", t => {
   const room = fixture(t).open(true);
-  assert.equal(room.db.pragma("user_version", { simple: true }), 4);
+  assert.equal(room.db.pragma("user_version", { simple: true }), 5);
   for (const update of ["id=2", "policy='other'", "revision=0", "revision=1.5"])
     assert.throws(() => room.db.exec("UPDATE room_stage_policy SET " + update), /CHECK/);
   const point = { turnId: "t", revision: 2, throughOrdinal: 3 };
@@ -90,7 +94,7 @@ test("新建 V4 校验策略约束、发布双键、图片仅活跃任务排重�
 
 for (const [version, damage] of [
   [1, "DROP TABLE room_scene_images"],
-  ...[2,3,4].flatMap(v => [[v, "DROP TABLE room_deliveries"], [v, "DROP INDEX room_delivery_turn"]] as const),
+  ...[2,3,4,5].flatMap(v => [[v, "DROP TABLE room_deliveries"], [v, "DROP INDEX room_delivery_turn"]] as const),
   ...tables.map(name => [3, "DROP TABLE " + name] as const),
   ...indexes.map(name => [3, "DROP INDEX " + name] as const),
   [3, "ALTER TABLE room_effect_candidates RENAME COLUMN data TO broken"],
@@ -103,11 +107,35 @@ for (const [version, damage] of [
   [4, "ALTER TABLE room_stage_evidence_outbox DROP COLUMN scope_json"],
   [4, "DROP INDEX room_stage_delivery_status"],
   [4, "DROP INDEX room_stage_delivery_status; CREATE INDEX room_stage_delivery_status ON room_stage_evidence_outbox(created_at,status)"],
-  [5, ""],
+  [5, "DROP TABLE room_published_units"],
+  [5, "DROP TABLE room_stage_policy"],
+  ...interactionTables.map(name => [5, "DROP TABLE " + name] as const),
+  ...interactionIndexes.map(name => [5, "DROP INDEX " + name] as const),
+  [5, "ALTER TABLE room_open_interactions RENAME COLUMN initiator_id TO broken"],
+  [5, "ALTER TABLE room_interaction_witnesses RENAME COLUMN witness_id TO broken"],
+  [5, "ALTER TABLE room_speaker_activity DROP COLUMN updated_at"],
+  [5, "DROP INDEX room_interaction_target; CREATE INDEX room_interaction_target ON room_open_interactions(status,target_role_id)"],
+  [6, ""],
 ] as const) test("拒绝损坏或未来群房 V" + version + " " + damage, t => {
   const { open, prepare } = fixture(t);
   prepare(version, damage);
-  assert.throws(() => open(), { code: version === 5 ? "ROOM_VERSION_UNSUPPORTED" : "ROOM_STORAGE_DAMAGED" });
+  assert.throws(() => open(), { code: version > 5 ? "ROOM_VERSION_UNSUPPORTED" : "ROOM_STORAGE_DAMAGED" });
+});
+
+test("V4 升级冲突回滚，保留既有策略和修订，排障后可重开", t => {
+  const { path, prepare, open } = fixture(t);
+  prepare(4, `UPDATE room_stage_policy SET policy='allow_main_review',revision=9;
+    CREATE INDEX room_speaker_last ON group_turns(seq)`);
+  assert.throws(() => open(), { code: "ROOM_STORAGE_DAMAGED" });
+  const db = new Database(path);
+  try {
+    assert.equal(db.pragma("user_version", { simple: true }), 4);
+    assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name='room_open_interactions'").pluck().get(), undefined);
+    db.exec("DROP INDEX room_speaker_last");
+  } finally { db.close(); }
+  const room = open();
+  assert.equal(room.stagePolicy().policy, "allow_main_review");
+  assert.equal(room.stagePolicy().revision, 9);
 });
 
 test("V2 升级中遇到错误索引，回滚新增结构和版本", t => {

@@ -1,8 +1,10 @@
 import Database from "better-sqlite3";
 import { AppError } from "../../domain/errors.js";
 import { legacySpeakerCorrections } from "../../domain/message-segments.js";
+import { ROOM_INTERACTION_WINDOW } from "../../domain/room-interaction.js";
+import { RoomInteractionStore } from "./room-interaction-store.js";
 import type { RoomImageAnchor, RoomImageStatus, RoomIndex, RoomPresentationProgress, RoomPublishedSegment, RoomState, RoomTurn } from "../../domain/room-turn.js";
-import { roomV3, roomV4, verifyRoomV2, verifyRoomV3, verifyRoomV4 } from "./room-schema.js";
+import { roomV3, roomV4, roomV5, verifyRoomV2, verifyRoomV3, verifyRoomV4, verifyRoomV5 } from "./room-schema.js";
 import type { MainStageScope, RoomStageDelivery, RoomStagePolicyState, StageEvidencePolicy } from "../../domain/stage-evidence-scope.js";
 
 const schema = `CREATE TABLE IF NOT EXISTS room_scheduler_state(id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);
@@ -10,7 +12,7 @@ const schema = `CREATE TABLE IF NOT EXISTS room_scheduler_state(id INTEGER PRIMA
  CREATE TABLE IF NOT EXISTS room_scene_images(assetId TEXT PRIMARY KEY,turnId TEXT NOT NULL,revision INTEGER NOT NULL,layer TEXT NOT NULL,data BLOB NOT NULL,mediaType TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS room_receipts(key TEXT PRIMARY KEY, operation TEXT NOT NULL);`;
 
-const version = 4;
+const version = 5;
 const damaged = () => new AppError(503, "ROOM_STORAGE_DAMAGED", "房间数据损坏，请从备份恢复后重试");
 type Row = { data: string };
 
@@ -50,8 +52,10 @@ export class RoomDirectory {
 
 export class RoomStore {
   readonly db: Database.Database;
+  readonly interactions: RoomInteractionStore;
   constructor(path: string, readonly info: RoomIndex, initial?: RoomState, policy: StageEvidencePolicy = "isolated") {
     this.db = new Database(path, { fileMustExist: !initial });
+    this.interactions = new RoomInteractionStore(this.db, info.roomId);
     try {
       const previous = this.db.pragma("user_version", { simple: true }) as number;
       if (previous < 0 || previous > version)
@@ -69,6 +73,7 @@ export class RoomStore {
         if (previous >= 2) verifyRoomV2(this.db);
         if (previous >= 3) verifyRoomV3(this.db);
         if (previous >= 4) verifyRoomV4(this.db);
+        if (previous >= 5) verifyRoomV5(this.db);
       }
       if (previous < version) this.db.transaction(() => {
         if (previous === 0) this.db.exec(schema);
@@ -82,12 +87,19 @@ export class RoomStore {
             SELECT w.value,t.seq,json_extract(t.data,'$.revision') FROM group_turns t,
               json_each(t.data,'$.witnesses') w WHERE json_extract(t.data,'$.deliveryPending')=1;`);
         if (previous < 3) this.db.exec(roomV3);
-        this.db.exec(roomV4);
-        this.db.prepare("INSERT INTO room_stage_policy(id,policy,updated_at) VALUES(1,?,?)")
-          .run(creating ? policy : "isolated", creating ? info.createdAt : new Date().toISOString());
+        if (previous < 4) {
+          this.db.exec(roomV4);
+          this.db.prepare("INSERT INTO room_stage_policy(id,policy,updated_at) VALUES(1,?,?)")
+            .run(creating ? policy : "isolated", creating ? info.createdAt : new Date().toISOString());
+        }
+        if (previous < 5) {
+          this.db.exec(roomV5);
+          if (!creating) this.interactions.refreshActivity(this.recent(), new Date().toISOString());
+        }
         verifyRoomV2(this.db);
         verifyRoomV3(this.db);
         verifyRoomV4(this.db);
+        verifyRoomV5(this.db);
         this.db.pragma("user_version = " + version);
       })();
     } catch (error) {
@@ -197,6 +209,7 @@ export class RoomStore {
     this.db.prepare("DELETE FROM room_effect_candidates WHERE turn_id=? AND revision=?").run(turn.turnId, turn.revision);
   }
   invalidate(turn: RoomTurn, now: string) {
+    this.interactions.invalidate(turn, this.recent(turn.seq), now);
     this.db.prepare(`UPDATE room_stage_evidence_outbox SET status='cancelled',updated_at=?
       WHERE turn_id=? AND revision=?`).run(now, turn.turnId, turn.revision);
     this.clearEffects(turn);
@@ -278,10 +291,10 @@ export class RoomStore {
     const nextBefore = rows.length > limit ? rows[limit - 1]!.seq : null;
     return { nextBefore, turns: rows.slice(0, limit).reverse().map(parseTurn) };
   }
-  recent() {
+  recent(before = Number.MAX_SAFE_INTEGER) {
     const rows = this.db.prepare(`SELECT data FROM group_turns
-      WHERE json_extract(data,'$.status')='completed' AND coalesce(json_extract(data,'$.deleted'),0)=0
-      ORDER BY seq DESC LIMIT 8`).all() as Row[];
+      WHERE seq<? AND json_extract(data,'$.status')='completed' AND coalesce(json_extract(data,'$.deleted'),0)=0
+      ORDER BY seq DESC LIMIT ?`).all(before, ROOM_INTERACTION_WINDOW) as Row[];
     return rows.reverse().map(parseTurn);
   }
   actorHistory(roleId: string, before: number, summarizedThrough = 0, minimumWitnessed = 12) {

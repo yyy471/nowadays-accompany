@@ -1,3 +1,4 @@
+import type { ShareReceipt } from "../../src/domain/proactive-share.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -13,6 +14,11 @@ import type { OutfitRecord } from "../../src/domain/appearance.js";
 import { segmentMessage, settledMessageSegments } from "../../src/domain/message-segments.js";
 import { replyFormat } from "../../src/domain/reply-format.js";
 import { cleanSpeechTextForTts } from "../../src/application/media/voice-service.js";
+
+function deliveredShare(receipt:ShareReceipt) {
+  assert.equal(receipt.status,"delivered");
+  return receipt;
+}
 
 test("TTS cleans legacy quote shells and emphasis without losing spoken words", () => {
   assert.equal(cleanSpeechTextForTts(" “这可是**头号机密**哦！  在车站（东门）说。” "), "这可是头号机密哦！ 在车站（东门）说。");
@@ -683,10 +689,10 @@ test("a proactive share also stores segments and publishes them before completio
       }),
     );
     const content = "我刚看到窗外的云很好看。\n（她望向窗外）";
-    const shared = fixture.app.services.autonomy.shareMessage(fixture.roleId, {
+    const shared = deliveredShare(fixture.app.services.autonomy.shareMessage(fixture.roleId, {
       content,
       executionId: execution.executionId,
-    });
+    }));
     await fixture.app.conversation.waitForIdle(fixture.roleId);
 
     const detail = fixture.app.services.messages.get(
@@ -722,10 +728,10 @@ test("未知相处状态下主动联系以手机消息送达，有可用差分�
     const execution = withStorage(fixture, (storage) => storage.business.createExecution({
       roleId: fixture.roleId, windowId: fixture.windowId, triggerType: "autonomous",
     }));
-    const shared = fixture.app.services.autonomy.shareMessage(fixture.roleId, {
+    const shared = deliveredShare(fixture.app.services.autonomy.shareMessage(fixture.roleId, {
       content: "到家以后给我发条消息。",
       executionId: execution.executionId,
-    });
+    }));
     await fixture.app.conversation.waitForIdle(fixture.roleId);
     const detail = fixture.app.services.messages.get(fixture.roleId, shared.windowId, shared.messageId);
     assert.equal(detail.message.channel, "phone");
@@ -805,10 +811,10 @@ test("自主分享的标注从已提交服饰选择差分并忽略未知标识",
         triggerType: "autonomous",
       }),
     );
-    return fixture.app.services.autonomy.shareMessage(fixture.roleId, {
+    return deliveredShare(fixture.app.services.autonomy.shareMessage(fixture.roleId, {
       content,
       executionId: execution.executionId,
-    });
+    }));
   };
   try {
     setFaceToFace(fixture);
@@ -945,10 +951,10 @@ test("SSE replays segments before completion and late annotations after it", { t
         triggerType: "autonomous",
       }),
     );
-    fixture.app.services.autonomy.shareMessage(fixture.roleId, {
+    deliveredShare(fixture.app.services.autonomy.shareMessage(fixture.roleId, {
       content: "第一句话说得比较完整。第二句话也足够长，单独成为一段。",
       executionId: execution.executionId,
-    });
+    }));
     await fixture.app.conversation.waitForIdle(fixture.roleId);
 
     const port = await listen(fixture.app.server, 0, "127.0.0.1");
@@ -1079,10 +1085,10 @@ test("自主分享的异步标注为推理和完整 JSON 保留有限输出空�
         triggerType: "autonomous",
       }),
     );
-    return fixture.app.services.autonomy.shareMessage(fixture.roleId, {
+    return deliveredShare(fixture.app.services.autonomy.shareMessage(fixture.roleId, {
       content,
       executionId: execution.executionId,
-    });
+    }));
   };
   try {
     setFaceToFace(fixture);
@@ -1379,10 +1385,10 @@ test("自主分享的句段保留提交时服饰，即使标注省略", { timeou
         triggerType: "autonomous",
       }),
     );
-    return fixture.app.services.autonomy.shareMessage(fixture.roleId, {
+    return deliveredShare(fixture.app.services.autonomy.shareMessage(fixture.roleId, {
       content,
       executionId: execution.executionId,
-    });
+    }));
   };
   try {
     setFaceToFace(fixture);
@@ -1533,13 +1539,13 @@ test("autonomous annotation respects the budget and records its model call", { t
         triggerType: "autonomous",
       }),
     );
-    const first = fixture.app.services.autonomy.shareMessage(
+    const first = deliveredShare(fixture.app.services.autonomy.shareMessage(
       fixture.roleId,
       {
         content: "预算用完了吗？",
         executionId: firstExecution.executionId,
       },
-    );
+    ));
     await fixture.app.conversation.waitForIdle(fixture.roleId);
     assert.equal((fixture.model as ScriptedChatModel).requests.length, 0);
     const firstDetail = fixture.app.services.messages.get(
@@ -1569,13 +1575,13 @@ test("autonomous annotation respects the budget and records its model call", { t
         triggerType: "autonomous",
       }),
     );
-    const second = fixture.app.services.autonomy.shareMessage(
+    const second = deliveredShare(fixture.app.services.autonomy.shareMessage(
       fixture.roleId,
       {
         content: "这次有额度了。",
         executionId: secondExecution.executionId,
       },
-    );
+    ));
     await fixture.app.conversation.waitForIdle(fixture.roleId);
     assert.equal((fixture.model as ScriptedChatModel).requests.length, 1);
     assert.match(
@@ -1685,10 +1691,10 @@ test("a failed annotation registration rolls back the autonomy point", { timeout
          BEGIN SELECT RAISE(ABORT, 'injected call_metering failure'); END`,
       ),
     );
-    const failed = fixture.app.services.autonomy.shareMessage(fixture.roleId, {
+    const failed = deliveredShare(fixture.app.services.autonomy.shareMessage(fixture.roleId, {
       content: "这次登记会失败。",
       executionId: execution.executionId,
-    });
+    }));
     await fixture.app.conversation.waitForIdle(fixture.roleId);
     const failedDetail = fixture.app.services.messages.get(
       fixture.roleId,
@@ -1719,13 +1725,13 @@ test("a failed annotation registration rolls back the autonomy point", { timeout
         triggerType: "autonomous",
       }),
     );
-    const recovered = fixture.app.services.autonomy.shareMessage(
+    const recovered = deliveredShare(fixture.app.services.autonomy.shareMessage(
       fixture.roleId,
       {
         content: "这次登记成功。",
         executionId: secondExecution.executionId,
       },
-    );
+    ));
     await fixture.app.conversation.waitForIdle(fixture.roleId);
     const recoveredDetail = fixture.app.services.messages.get(
       fixture.roleId,
@@ -1798,10 +1804,10 @@ test("annotation with a missing model credential keeps points and call records u
       metering: countTableRows(fixture, "call_metering"),
     };
 
-    const shared = fixture.app.services.autonomy.shareMessage(fixture.roleId, {
+    const shared = deliveredShare(fixture.app.services.autonomy.shareMessage(fixture.roleId, {
       content: "缺少凭据时也要保留分享。",
       executionId: execution.executionId,
-    });
+    }));
     await fixture.app.conversation.waitForIdle(fixture.roleId);
     const detail = fixture.app.services.messages.get(
       fixture.roleId,
@@ -1847,10 +1853,10 @@ test("an autonomous annotation failure after dispatch keeps its failed call and 
     );
     const before =
       fixture.app.services.autonomy.getBudget(fixture.roleId).usedPoints;
-    const shared = fixture.app.services.autonomy.shareMessage(fixture.roleId, {
+    const shared = deliveredShare(fixture.app.services.autonomy.shareMessage(fixture.roleId, {
       content: "派发后失败也要留痕。",
       executionId: execution.executionId,
-    });
+    }));
     await fixture.app.conversation.waitForIdle(fixture.roleId);
     const detail = fixture.app.services.messages.get(
       fixture.roleId,

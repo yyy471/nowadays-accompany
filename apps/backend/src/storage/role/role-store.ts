@@ -1,3 +1,5 @@
+import { cancelQueuedStory } from "../conversation/story-intent.js";
+import { LearnedPreferenceStore } from "../memory/learned-preference-store.js";
 import { isAdminSeat } from "../../domain/admin-seat.js";
 import { EngineeringJobs } from "../conversation/engineering-jobs.js";
 import { SceneFieldStore } from "../conversation/scene-field-store.js";
@@ -489,6 +491,7 @@ export class RoleStore {
           now,
           input.roleId,
         );
+      new LearnedPreferenceStore(this.db, input.roleId).recheckCard(now);
       new SceneFieldStore(this.db, input.roleId).invalidate(now);
       return this.getRole(input.roleId);
     })();
@@ -766,6 +769,7 @@ export class RoleStore {
         attachmentIds,
         now,
       });
+      cancelQueuedStory(this.db,roleId,windowId,now);
       const references = new MessageReferenceStore(this.db, roleId).commitReferences({
         roleId,
         sourceMessageId: messageId,

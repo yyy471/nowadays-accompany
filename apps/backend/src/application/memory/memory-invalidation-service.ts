@@ -1,3 +1,5 @@
+import { CharacterThreadService } from "./character-thread-service.js";
+import { LearnedPreferenceService } from "./learned-preference-service.js";
 import type Database from "better-sqlite3";
 import { MemoryStore } from "../../storage/memory/memory-store.js";
 import { ExperienceReferenceStore } from "../../storage/memory/experience-reference-store.js";
@@ -53,7 +55,11 @@ export class MemoryInvalidationService {
         WHERE role_id=? AND state='pending' ORDER BY created_at,rowid LIMIT ?`).all(this.roleId, limit) as Pending[];
       for (const job of jobs) {
         const {target_kind: kind, target_id: id} = job;
-        if (kind === "fact") {
+        if (kind === "thread") {
+          new CharacterThreadService(this.db,this.roleId).invalidate(id,now);
+        } else if (kind === "preference") {
+          new LearnedPreferenceService(this.db,this.roleId).invalidate(id,now);
+        } else if (kind === "fact") {
           // 一条独立原件仍可证明同一原子事实。不得给已关闭的版本重新赋予有效期。
           this.db.prepare(`UPDATE memory_fact_versions SET status='revoked', recorded_to=max(recorded_from,?),reason='source_revoked'
             WHERE role_id=? AND fact_version_id=? AND status IN ('candidate','active','disputed') AND locked=0

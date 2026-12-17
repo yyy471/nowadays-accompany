@@ -1,3 +1,9 @@
+import { CharacterThreadService } from "../../src/application/memory/character-thread-service.js";
+import { LearnedPreferenceService } from "../../src/application/memory/learned-preference-service.js";
+import { INTERACTION_TABLES } from "../../src/application/transfer/role-transfer-data.js";
+import { applyRoleTransfer, preflightRoleTransfer } from "../../src/application/transfer/role-transfer.js";
+import { directAudience } from "../../src/domain/experience-visibility.js";
+import { teaEvidence } from "../fixtures/interaction-evidence.js";
 import { registerMessageEvidence, upsertEvidence } from "../../src/storage/memory/evidence.js";
 import { MainStageCandidateStore } from "../../src/storage/conversation/main-stage-candidate-store.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
@@ -999,6 +1005,96 @@ test("V63 兼容 v1 白名单，重建合法原件，撤回与本机重算队列
     assert.equal(db.prepare("SELECT count(*) FROM memory_derivation_invalidations").pluck().get(),0);
     assert.deepEqual(db.pragma("foreign_key_check"),[]);
   } finally { restored.close(); }
+});
+
+test("V68/V69 四张本机表不进入 v1 时间线或角色包，目标机不恢复待核来信",async t => {
+  const source = installation(), target = installation();
+  const app = createBackendApp(source,options);
+  t.after(async () => { await app.close(); removeInstallation(source); removeInstallation(target); });
+  const {roleId,defaultWindowId:windowId} = app.services.roles.createRole(roleInput);
+  const before = captureRoleTransfer(source,roleId);
+  app.roleAccess.withStore(roleId,({business:{db}}) => {
+    db.prepare(`INSERT INTO worldbook_activation_states VALUES (?, 'direct',1,'only-local',1,1,3,NULL,NULL,1,?)`).run(roleId,NOW);
+    db.prepare(`INSERT INTO story_progress_projections VALUES (?,?,1,0,'["only-local"]','[]','[]','[]',NULL,?)`).run(windowId,roleId,NOW);
+    db.prepare(`INSERT INTO reflection_opportunities VALUES ('only-local',?,'idle','2026-12-17',?,NULL,1,'idle','pending',?,?)`)
+      .run(roleId,NOW,NOW,NOW);
+    db.prepare(`INSERT INTO proactive_share_candidates VALUES ('only-local',?,'x','[]',NULL,'phone','only-local','local',?,NULL,0,'pending',NULL,NULL,?)`)
+      .run(roleId,NOW,NOW);
+  });
+  const pkg = captureRoleTransfer(source,roleId);
+  assert.equal(pkg.timelineFingerprint,before.timelineFingerprint);
+  assert.doesNotMatch(JSON.stringify(pkg.tables),/only-local|worldbook_activation_states|story_progress_projections|reflection_opportunities|proactive_share_candidates/);
+  const file = path.join(source.appRoot,"local.json");
+  writeRoleTransferPackage(file,pkg);
+  assert.equal(applyRoleTransfer(target,file,preflightRoleTransfer(target,file).token).outcome,"published");
+  const storage = RoleStorage.openExisting(rolePaths(target.dataRoot,roleId));
+  try {
+    for (const name of ["worldbook_activation_states","story_progress_projections","reflection_opportunities","proactive_share_candidates"])
+      assert.equal(storage.business.db.prepare("SELECT count(*) FROM "+name).pluck().get(),0);
+  } finally { storage.close(); }
+});
+
+test("V66/V67 直聊原件、锁定、删除抑制与旧 v1 兼容，旧时间线不能复活目标机删除项", async t => {
+  const source = installation(), target = installation();
+  const app = createBackendApp(source, options);
+  t.after(async () => { await app.close(); removeInstallation(source); removeInstallation(target); });
+  const {roleId,defaultWindowId:windowId} = app.services.roles.createRole(roleInput);
+  const legacy = captureRoleTransfer(source,roleId);
+  for (const name of INTERACTION_TABLES) Reflect.deleteProperty(legacy.tables,name);
+  assert.equal(roleTransferTimelineFingerprint(legacy),legacy.timelineFingerprint);
+  const legacyFile = path.join(source.appRoot,"old.json");
+  writeRoleTransferPackage(legacyFile,roleTransferWithAncestors(legacy,[]));
+  assert.equal(readRoleTransferPackage(legacyFile).timelineFingerprint,legacy.timelineFingerprint);
+  const {proposal,thread,deleted} = app.roleAccess.withStore(roleId,({business})=>{
+    const proposal = teaEvidence(business,roleId,windowId);
+    const service = new LearnedPreferenceService(business.db,roleId);
+    const locked = service.propose(proposal,NOW)!;
+    service.manage(locked.preferenceId,locked.revision,"lock",NOW);
+    const deleted = service.propose({...proposal,subjectId:"shared",description:"一起品尝红茶"},NOW)!;
+    const thread = new CharacterThreadService(business.db,roleId).propose({kind:"promise",description:"带红茶",
+      subjectIds:["player"],salience:0.8,sourceEvidenceIds:[proposal.sourceEvidenceIds[0]!]},NOW)!;
+    return {proposal,thread,deleted};
+  });
+  const older = captureRoleTransfer(source,roleId);
+  const olderFile = path.join(source.appRoot,"older.json");
+  // 分支上的旧包曾换过属性名。强制走实际发布路径，检查相同来源仍受本机删除约束。
+  older.tables.learned_preferences.find(row => row.subject_id === "shared")!.canonical_key = "口味:红茶";
+  older.tables.roles[0]!.display_name = "旧时间线";
+  older.timelineFingerprint = roleTransferTimelineFingerprint(older);
+  writeRoleTransferPackage(olderFile, roleTransferWithAncestors(older, []));
+  app.services.memory.manageLearnedPreference(roleId,deleted.preferenceId,deleted.revision,"delete");
+  await app.close();
+  const pkg = captureRoleTransfer(source,roleId);
+  assert.equal(pkg.tables.learned_preferences.length,1);
+  assert.equal(pkg.tables.preference_suppressions.length,1);
+  assert.equal(pkg.tables.learned_preferences[0]?.status,"locked");
+  assert.doesNotMatch(JSON.stringify(pkg.tables.learned_preferences),/一起品尝/);
+  const file = path.join(source.appRoot,"role.json");
+  writeRoleTransferPackage(file,pkg);
+  assert.equal(applyRoleTransfer(target,file,preflightRoleTransfer(target,file).token).outcome,"published");
+  const check = () => {
+    const storage = RoleStorage.openExisting(rolePaths(target.dataRoot,roleId));
+    try {
+      const db = storage.business.db;
+      const prefs = new LearnedPreferenceService(db,roleId);
+      assert.equal(prefs.list()[0]?.locked,true);
+      assert.equal(prefs.list()[0]?.sources.length,3);
+      assert.equal(prefs.propose({...proposal,subjectId:"shared",description:"又喝红茶"},NOW),undefined);
+      assert.equal(prefs.list().length,1);
+      const history = new CharacterThreadService(db,roleId).history(thread.threadId,directAudience(roleId,windowId,"scene"));
+      assert.match(history!.sources[0]!.content,/喜欢和你喝红茶/);
+      assert.equal(history?.transitions[0]?.toStatus,"active");
+      assert.deepEqual(db.pragma("foreign_key_check"),[]);
+    } finally { storage.close(); }
+  };
+  check();
+  const oldPreview = preflightRoleTransfer(target,olderFile);
+  assert.equal(applyRoleTransfer(target,olderFile,oldPreview.token,{},"package").outcome, "published");
+  check();
+  const bad = structuredClone(pkg);
+  bad.tables.character_thread_sources[0]!.evidence_id = randomUUID();
+  bad.timelineFingerprint = roleTransferTimelineFingerprint(bad);
+  assert.throws(()=>writeRoleTransferPackage(path.join(source.appRoot,"bad.json"),roleTransferWithAncestors(bad,[])),/ROLE_TRANSFER_/);
 });
 
 test("V65 待核准的跨房候选、授权和消费回执留在源机，v1 包仅承接已生效阶段", async t => {

@@ -233,6 +233,7 @@ test("正式分享提交后可独立订阅和重放，只发送分享且保留�
       source: "task_circuit_breaker", executionId, windowId, content: "系统熔断样例",
     }));
     const share = app.services.autonomy.shareMessage(roleId, {executionId, content: "正式分享样例"});
+    assert.equal(share.status,"delivered");
     assert.equal(annotation.mock.calls.length, 1);
     assert.equal(annotation.mock.calls[0]?.arguments[0].messageId, share.messageId);
     assert.ok(app.services.messages.get(roleId, windowId, share.messageId).segments.length);

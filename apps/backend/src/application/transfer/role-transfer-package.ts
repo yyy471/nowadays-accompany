@@ -18,11 +18,13 @@ import {
 } from "./role-transfer-bindings.js";
 import { installCredentialValues, RoleTransferCredentialFilter } from "./role-transfer-credentials.js";
 import {
+  filterInteractionTransfer, INTERACTION_TABLES, THREAD_TABLES, PREFERENCE_TABLES,
   canonicalJson, isDefaultTransferColumn, normalizeExecutionFacts, optionalTransferColumns, portableTransferTables,
   rebuildTransferMemorySearch, sha256, sortedRows, TRANSFER_TABLES,
   transferColumns, type TransferRow, type TransferTables,
 } from "./role-transfer-data.js";
 import { assertRegularPath, captureTransferFiles, readBoundedFile, stageTransferFiles, validateTransferFiles } from "./role-transfer-files.js";
+import { backfillExperienceReferences } from "../../storage/memory/experience-reference-store.js";
 import { withReadableTransferSource } from "./role-transfer-source.js";
 
 export type { RoleTransferBinding, RoleTransferBindings } from "./role-transfer-bindings.js";
@@ -86,7 +88,7 @@ export function captureRoleTransfer(
 }
 
 function captureTables(db: Database.Database): TransferTables {
-  return Object.fromEntries(TRANSFER_TABLES.map((table) => {
+  const tables = Object.fromEntries(TRANSFER_TABLES.map((table) => {
     if (table === "web_reading_deliveries" && !db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table)) {
       return [table, []];
     }
@@ -117,6 +119,8 @@ function captureTables(db: Database.Database): TransferTables {
     }
     return [table, rows];
   })) as TransferTables;
+  filterInteractionTransfer(db,tables);
+  return tables;
 }
 
 function openAppReadOnly(config: BackendConfig): Database.Database | null {
@@ -318,14 +322,20 @@ function validateOwnership(roleId: string, builtinKey: unknown, tables: Transfer
   // DL-232：旧包没有对话附件与普通引用表，各自允许整表缺失。
   const hasAttachments = Object.hasOwn(tables, "message_attachments");
   const hasReferences = Object.hasOwn(tables, "message_references");
-  const tableCount = TRANSFER_TABLES.length - (hasJobs ? 0 : 2) - (hasBooks ? 0 : 2) - (hasPlans ? 0 : 2) -
+  let absent = 0;
+  for (const group of [THREAD_TABLES,PREFERENCE_TABLES]) {
+    const count = group.filter(name => Object.hasOwn(tables,name)).length;
+    if (count === 0) absent += group.length;
+    else if (count !== group.length) throw new Error("ROLE_TRANSFER_TABLE_INVALID");
+  }
+  const tableCount = TRANSFER_TABLES.length - absent - (hasJobs ? 0 : 2) - (hasBooks ? 0 : 2) - (hasPlans ? 0 : 2) -
     (Object.hasOwn(tables, "worldbook_images") ? 0 : 1) -
     (Object.hasOwn(tables, "role_scene_references") ? 0 : 1) - (hasStoryIntents ? 0 : 1) - (hasTaskReplies ? 0 : 1) -
     (hasSceneStates ? 0 : 1) - (hasSceneSnapshots ? 0 : 1) - (hasRolePresets ? 0 : 1) - (hasRolePresetVersions ? 0 : 1) -
     (hasAttachments ? 0 : 1) - (hasReferences ? 0 : 1);
   if (Object.keys(tables).length !== tableCount || Object.hasOwn(tables, "engineering_wakes") !== hasJobs || Object.hasOwn(tables, "worldbook_usage") !== hasBooks ||
       Object.hasOwn(tables, "task_step_attempts") !== hasPlans ||
-      !TRANSFER_TABLES.every(table => Object.hasOwn(tables, table) || isWorldbookTable(table) || isEngineeringTable(table) || isTaskPlanTable(table) || table === "worldbook_images" ||
+      !TRANSFER_TABLES.every(table => Object.hasOwn(tables, table) || INTERACTION_TABLES.includes(table) || isWorldbookTable(table) || isEngineeringTable(table) || isTaskPlanTable(table) || table === "worldbook_images" ||
         table === "role_scene_references" || table === "story_continue_intents" || table === "task_reply_requests" ||
         table === "window_scene_states" || table === "message_scene_snapshots" ||
         table === "role_dialogue_presets" || table === "role_dialogue_preset_versions" ||
@@ -432,7 +442,7 @@ export function roleTransferWithAncestors(
 
 function timelineProjection(pkg: Pick<RoleTransferPackage, "roleId" | "tables" | "files">) {
   const tables = Object.fromEntries(TRANSFER_TABLES.filter((table) => table !== "execution_stream_events" &&
-    (!(isEngineeringTable(table) || isTaskPlanTable(table) || isWorldbookTable(table) || table === "role_scene_references" ||
+    (!(INTERACTION_TABLES.includes(table) || isEngineeringTable(table) || isTaskPlanTable(table) || isWorldbookTable(table) || table === "role_scene_references" ||
       table === "worldbook_images" ||
       table === "story_continue_intents" || table === "task_reply_requests" ||
       table === "window_scene_states" || table === "message_scene_snapshots" ||
@@ -474,7 +484,7 @@ function writeBusinessFacts(
       const tables = portableTransferTables(pkg.tables);
       const { general, voice, image } = targetTransferSettings(pkg.tables, pkg.bindings, targets);
       for (const table of TRANSFER_TABLES) {
-        if (table === "role_voice_settings" || table === "role_scene_image_settings") continue;
+        if (table === "role_voice_settings" || table === "role_scene_image_settings" || INTERACTION_TABLES.includes(table)) continue;
         const rows = tables[table] ?? [];
         // 源机型号留作历史；空工作目录表示目标机没有派发过这项工程。
         insertRows(db, table, table === "engineering_jobs" ? rows.map(row => ({
@@ -484,6 +494,16 @@ function writeBusinessFacts(
       insertRows(db, "role_bindings", general);
       insertRows(db, "role_voice_settings", voice);
       insertRows(db, "role_scene_image_settings", image);
+      if (INTERACTION_TABLES.some(name => tables[name as keyof TransferTables]?.length)) {
+        // 外键和反向派生触发器都需要目标机重建后的原件。验包沙箱与实际安装走同一条路径。
+        backfillExperienceReferences(db);
+        for (const table of [...THREAD_TABLES,...PREFERENCE_TABLES]) insertRows(db,table,tables[table] ?? []);
+        const checked = {...tables};
+        for (const table of [...THREAD_TABLES,...PREFERENCE_TABLES]) checked[table] ??= [];
+        filterInteractionTransfer(db,checked);
+        if ([...THREAD_TABLES,...PREFERENCE_TABLES].some(name => checked[name].length !== (tables[name]?.length ?? 0)))
+          throw new Error("ROLE_TRANSFER_INTERACTION_SOURCE_INVALID");
+      }
       if ((db.pragma("foreign_key_check") as unknown[]).length !== 0) throw new Error("ROLE_TRANSFER_RELATION_INVALID");
       assertTransferRelations(db);
       if (rebuild) rebuildTransferMemorySearch(db);

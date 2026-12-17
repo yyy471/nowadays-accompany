@@ -7,7 +7,7 @@ const first = /^(?:请)?先(?:来)?(?:说|回答|作答|答|讲|发言|开口|�
 const following = /^(?:请)?(?:接着|随后|然后|再|最后|接下来)(?:来)?(?:说|回答|作答|答|讲|发言|开口|谈)/u;
 
 // 整段以引号写出的台词仍由玩家本人说。叙述中嵌入的引文不参与点名或临场提醒。
-function playerSpeech(text: string): string {
+export function playerSpeech(text: string): string {
   const original = normalize(text);
   return /^[“「『"]([^”」』"]+)[”」』"]$/u.exec(original)?.[1] ??
     original.replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/gu, " ");
@@ -41,7 +41,12 @@ export function playerAddress(text: string, cast: readonly Member[]) {
     let consumed = -1;
     for (const [index, item] of parts.entries()) {
       if (index === consumed) continue;
-      const clause = item.replace(/^(?:请问|我想问问?|我问)[:\s]*/u, "");
+      const exclusion = /^(?:除了?|排除|不让)(.+?)(?:以外|之外|外|发言|说话|回答)?$/u.exec(item);
+      if (exclusion) {
+        const excluded = aliases.get(exclusion[1]!.replace(/^@/u, "").trim());
+        if (excluded) { silent.add(excluded); continue; }
+      }
+      const clause = item.replace(/^(?:请问|我想问问?|我问|回复|答复|只让|只请)[:\s]*/u, "");
       const at = clause.startsWith("@");
       const address = at ? clause.slice(1).trimStart() : clause;
       const match = names.find(name => address.startsWith(name));
@@ -73,7 +78,8 @@ export function playerAddress(text: string, cast: readonly Member[]) {
       } else if (!listed.length && !/^(?:你们|你俩|您二位|你和|你跟|大家)/u.test(spoken) && !rest.includes("@")) {
         const order = first.test(request) ? "first" : following.test(request) ? "following" : "unspecified";
         if ((at && (!rest || /^[:\s]/u.test(rest))) || (!rest && spoken) || order !== "unspecified" ||
-            /^(?::\s*\S|你|您|请|来答|来说|呢$)/u.test(rest)) called.set(id, order);
+            /^(?::\s*\S|你|您|请|来答|来说|呢$)/u.test(rest) ||
+            (/^只[让请]/u.test(item) && /^(?:来)?(?:说|讲|答|回答|发言)/u.test(rest))) called.set(id, order);
       }
       listed.length = 0;
     }

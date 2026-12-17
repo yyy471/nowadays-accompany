@@ -42,6 +42,7 @@ export type MemoryModelFactory = (
 ) => MemoryModelPort;
 
 export interface MemoryDrainCompletedEvent {
+  hasDirectInput: boolean;
   roleId: string;
   triggerKinds: MemoryTriggerKind[];
   organizedWindows: OrganizedWindowProgress[];
@@ -883,6 +884,7 @@ export class MemoryRuntime {
               .reduce((sum, b) => sum + b.evidenceProcessed, 0);
             if (digestedEvidence > 0 || drainResult.organizedWindows.length > 0) {
               completedDrainEvent = {
+                hasDirectInput:drainResult.batches.some(b => b.hasDirectInput),
                 roleId,
                 triggerKinds: drainResult.triggerKinds,
                 organizedWindows: drainResult.organizedWindows,
@@ -1040,6 +1042,9 @@ const MEMORY_SYSTEM_PROMPT = [
   "你是记忆整理器，不是对话角色。",
   "阅读用户提供的 JSON（batchId、currentRound、evidence、relatedEvents、refineCandidates、summaryCandidates），只输出一个 JSON 对象，不要 Markdown、解释或代码围栏。",
   '输出格式：{"operations":[...]}；没有合适操作时输出 {"operations":[]}。',
+  '可选顶层 characterThreads 数组，每项 {kind:"promise"|"open_loop"|"personal_wish"|"concern",subjectIds:["player"或角色编号],description,salience:0到1,sourceEvidenceIds,storyDeadline?,transient?}。只用本批明确原话，短期身体或心情标 transient，剧情期限保留原词，不安排现实唤醒。',
+  '仅对 openThreads 中确有新原话证明的转念返回 threadChanges:[{threadId,expectedRevision,status:"resolved"|"drifted"|"abandoned",evidenceId,reason}]。承诺不能因时间推移而完成或放弃。',
+  '可选顶层 learnedPreferences 数组，每项 {subjectId:"player"|"self"|"shared",canonicalKey:"属性:原话中的对象",description,confidence:0到1,sourceEvidenceIds}。只报共同经历中清晰表达的相处倾向，沿用同一语义键，反证也须引用。仅本批原件可作依据，不可改写作者设定。',
   '可选顶层 decisions 数组，只用当前原件。新增用 {"kind":"add","candidate":{"subjectId":"player","predicate":"居住地","value":"上海","scopeKey":"direct","cardinality":"single","modality":"fact","timeDomain":"real_utc","validFrom":"原件的 ISO 时间","confidence":0.9,"sourceEvidenceIds":["原件编号"]}}。没有稳定身份就用原件编号区分同名者。多值用 multiple，剧情用 story 和同一故事内可排序时间，瞬时 transient 必填 validTo。计划 plan、推测 speculation、转述 reported、否认 denial 不得当作既成事实。摘要、日记和反思不能充当原件。',
   "可用操作及必需字段：",
   '1. create_event：{"op":"create_event","localKey":"批次内唯一字符串","title":"...","summary":"...","subjectiveExperience":"可选","occurredAtStart":"ISO 时间","occurredAtEnd":"可选 ISO 或 null","experienceDate":"YYYY-MM-DD，必须与 occurredAtStart 的本地日期一致","tags":{"person":[],"topic":[],"place":[],"emotion":[],"source":[]},"evidenceIds":["本批 evidence 中的 evidenceId，至少一个"]}',

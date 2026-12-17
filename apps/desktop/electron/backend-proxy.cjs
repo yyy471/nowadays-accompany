@@ -45,6 +45,9 @@ function proxyBackendRequest(targetUrl, request, headers, options = {}) {
     }
     if (Buffer.isBuffer(request.body) || request.body instanceof Uint8Array) {
       reqHeaders["content-length"] = String(request.body.byteLength);
+    } else if (hasBody && request.method === "DELETE" && !reqHeaders["content-length"]) {
+      // Node 不为 DELETE 自动启用分块传输。没有长度的请求也须透传版本号，不能整包缓冲。
+      reqHeaders["transfer-encoding"] = "chunked";
     }
 
     let settled = false;

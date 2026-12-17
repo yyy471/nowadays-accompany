@@ -83,6 +83,7 @@ for (const phoneConfirms of [false, true]) {
       const phone = app.services.autonomy.shareMessage(roleId, {
         executionId: phoneExecution.executionId, content: "收到短信。",
       });
+      assert.equal(phone.status,"delivered");
       release.resolve();
       await app.conversation.waitForQuiescent(roleId);
       assert.equal(evidenceRequests.length, 2);

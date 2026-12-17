@@ -46,6 +46,12 @@ export class MemoryFactStore {
     if (!("candidate" in decision)) return this.apply(decision, now);
     const c = decision.candidate;
     const sources = [...c.sourceEvidenceIds].sort();
+    // 听闻不等于亲历，互聊参与者的复述不能证明玩家说过这句话。
+    const originals = this.refs.many(this.roleId,sources);
+    for (const ref of originals.values()) {
+      if (ref.scope.kind==="exchange" && (c.modality!=="reported" || c.subjectId==="player")) return;
+      if (c.subjectId==="player" && c.modality==="fact" && ref.actorId!==c.subjectId) return;
+    }
     const stable = this.db.prepare(`SELECT 1 FROM experience_participants p JOIN experience_references r USING(evidence_id)
       WHERE r.role_id=? AND p.participant_id=? AND p.evidence_id IN (SELECT value FROM json_each(?))`);
     const identify = (value: string) => stable.get(this.roleId, value, JSON.stringify(sources)) ? value :

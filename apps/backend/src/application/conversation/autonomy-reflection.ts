@@ -1,7 +1,8 @@
 import { LIVE_MESSAGE_SQL } from "../../storage/memory/experience-reference-store.js";
 import { directAudience } from "../../domain/experience-visibility.js";
 import { ExperienceResolver } from "../memory/experience-resolver.js";
-import { randomUUID } from "node:crypto";
+import type { ReflectionOpportunity, ReflectionOpportunityKind } from "../../domain/reflection-opportunity.js";
+import { ReflectionOpportunityStore } from "../../storage/conversation/reflection-opportunity-store.js";
 import type Database from "better-sqlite3";
 import { AutonomyStore } from "../../storage/conversation/autonomy-store.js";
 import { localDateFromIso } from "../../storage/memory/evidence.js";
@@ -42,7 +43,7 @@ export interface AutonomyReflectionOptions {
   startupJitterMaxMs?: number;
 }
 
-export type ReflectionWakeKind = "post_memory" | "evening" | "idle";
+export type ReflectionWakeKind = ReflectionOpportunityKind;
 
 export interface DueReflectionWake {
   wakeId: string;
@@ -72,7 +73,7 @@ export interface AutonomyReflectionDeps {
 
 /**
  * DL-224 / DL-225：统一计算并维护角色的被动自主反思触发（空闲防断链、记忆整理后、晚间 21:00–23:00 日终回顾）。
- * 仅在角色 idle 且无待执行唤醒时作为虚拟候选并在真正领取时落库，避免在待办队列预先堆积合成唤醒。
+ * 机会独立于预约。只在领取事务中创建唤醒和活动，空闲与整理后反思仍避开预约。
  */
 export class AutonomyReflectionCoordinator {
   private readonly enabled: boolean;
@@ -220,7 +221,8 @@ export class AutonomyReflectionCoordinator {
         .get(roleId) as { first_activation_pending: number; pending_reflection_at: string | null; pending_reflection_immediate: number } | undefined;
       if (!role || role.first_activation_pending !== 0) return null;
       const pendingWake = db.prepare("SELECT 1 FROM autonomy_wakes WHERE role_id = ? AND status = 'pending' LIMIT 1").get(roleId);
-      if (pendingWake !== undefined) return null;
+      new ReflectionOpportunityStore(db,roleId).expire(nowIso);
+      if (db.prepare("SELECT 1 FROM executions WHERE role_id=? AND status='running' LIMIT 1").get(roleId)) return null;
       const budget = new AutonomyStore(db, roleId, this.deps.timeZone).getBudget(nowIso);
       if (!budget.unlimited && budget.usedPoints >= budget.dailyLimit) return null;
 
@@ -231,7 +233,7 @@ export class AutonomyReflectionCoordinator {
              JOIN windows w ON w.window_id = m.window_id
             WHERE w.role_id = ?
               AND w.source <> 'nowadays-autonomy'
-              AND m.deleted_at IS NULL
+              AND ${LIVE_MESSAGE_SQL}
               AND m.is_opening = 0
               AND m.status IN ('received', 'pending', 'generating', 'completed', 'interrupted')
             ORDER BY m.created_at DESC, m.rowid DESC
@@ -313,6 +315,7 @@ export class AutonomyReflectionCoordinator {
       const todayEveningWakeMaxMs = parseMs(eveningRow?.max_created_at ?? null);
 
       return {
+        hasPendingWake: pendingWake !== undefined,
         formedAtMs: parseMs(role.pending_reflection_at),
         immediate: role.pending_reflection_immediate === 1,
         dbLastDirectMs,
@@ -348,8 +351,7 @@ export class AutonomyReflectionCoordinator {
       todayRealActivityMs !== null &&
       (snapshot.todayDiaryMaxUpdatedMs === null ||
         snapshot.todayDiaryMaxUpdatedMs < todayRealActivityMs) &&
-      (snapshot.todayEveningWakeMaxMs === null ||
-        snapshot.todayEveningWakeMaxMs < todayRealActivityMs)
+      snapshot.todayEveningWakeMaxMs === null
     ) {
       const eveningStartMs =
         localDateHourMs(todayLocalDate, this.eveningStartHour, this.deps.timeZone) +
@@ -362,10 +364,7 @@ export class AutonomyReflectionCoordinator {
         this.eveningEndHour,
         this.deps.timeZone,
       );
-      const silenceAnchorMs =
-        snapshot.todayDirectChatMaxMs !== null
-          ? Math.max(snapshot.todayDirectChatMaxMs, lastDirectMs)
-          : todayRealActivityMs;
+      const silenceAnchorMs = lastDirectMs;
       const eveningDueMs = Math.max(
         eveningStartMs,
         silenceAnchorMs + this.postMemorySilenceMs,
@@ -373,8 +372,8 @@ export class AutonomyReflectionCoordinator {
           this.startupDelayBaseMs +
           deterministicJitterMs(`${roleId}:startup`, this.startupJitterMaxMs),
       );
-      if (eveningDueMs < eveningEndMs) {
-        const wakeId = `${REFLECTION_EVENING_WAKE_PREFIX}${todayLocalDate}:${randomUUID().slice(0, 8)}`;
+      if (nowMs < eveningEndMs && eveningDueMs < eveningEndMs) {
+        const wakeId = `${REFLECTION_EVENING_WAKE_PREFIX}${todayLocalDate}:${roleId}`;
         candidates.push({
           priority: 1,
           candidate: {
@@ -395,7 +394,7 @@ export class AutonomyReflectionCoordinator {
 
     // 2) DL-224 B：记忆整理完成后的自主反思（热聊延迟 10 分钟静默，24h 闲置整理后可立即评估）
     const { formedAtMs, immediate } = snapshot;
-    if (formedAtMs !== null) {
+    if (!snapshot.hasPendingWake && formedAtMs !== null) {
       // 整理耗时也计入静默期。无直接对话记录时才用整理时刻兜底。
       const memDueMs = immediate && lastDirectMs <= formedAtMs
         ? formedAtMs
@@ -406,7 +405,7 @@ export class AutonomyReflectionCoordinator {
           dueKey: `reflection:memory:${memDueMs}`,
           wakeAtMs: memDueMs,
           due: {
-            wakeId: `${REFLECTION_MEMORY_WAKE_PREFIX}${randomUUID().slice(0, 12)}`,
+            wakeId: `${REFLECTION_MEMORY_WAKE_PREFIX}${formedAtMs}`,
             kind: "post_memory",
             taskId: null,
             intent:
@@ -419,7 +418,7 @@ export class AutonomyReflectionCoordinator {
 
     // 3) DL-224 A：空闲 3–5 小时防断链唤醒（避开本地安静时段 00:00–07:00，并在冷启动时错峰避免多角色齐发）
     const lastTouchMs = Math.max(lastDirectMs, lastActivityMs);
-    if (lastTouchMs > 0) {
+    if (!snapshot.hasPendingWake && lastTouchMs > 0) {
       const idleIntervalMs =
         this.idleBaseMs + deterministicJitterMs(`${roleId}:idle`, this.idleJitterMaxMs);
       const startupFloorMs =
@@ -434,7 +433,7 @@ export class AutonomyReflectionCoordinator {
           dueKey: `reflection:idle:${idleDueMs}`,
           wakeAtMs: idleDueMs,
           due: {
-            wakeId: `${REFLECTION_IDLE_WAKE_PREFIX}${randomUUID().slice(0, 12)}`,
+            wakeId: `${REFLECTION_IDLE_WAKE_PREFIX}${lastTouchMs}`,
             kind: "idle",
             taskId: null,
             intent:
@@ -450,10 +449,22 @@ export class AutonomyReflectionCoordinator {
     }
     candidates.sort(
       (left, right) =>
-        left.candidate.wakeAtMs - right.candidate.wakeAtMs ||
+        // 多种机会均已到期时优先晚间回顾，一并消费已形成的反思标记。
+        Math.max(nowMs,left.candidate.wakeAtMs) - Math.max(nowMs,right.candidate.wakeAtMs) ||
         left.priority - right.priority,
     );
     const chosen = candidates[0]!.candidate;
+    const kind = chosen.due.kind;
+    chosen.due.intent += "\n如有值得巩固的内容，可用 memory_query 核对原件，再用 memory_write 的 rethink 提交事实、关注线和偏好候选。摘要、日记或自己的转述都不能代替玩家原话。冲突只列作待核，不改作者设定。";
+    const opportunity: ReflectionOpportunity = {
+      opportunityId:chosen.due.wakeId, roleId, kind, localDate:todayLocalDate,
+      eligibleAt:new Date(chosen.wakeAtMs).toISOString(),
+      sourceRevision:kind === "evening" ? todayRealActivityMs! : kind === "post_memory" ? formedAtMs! : lastTouchMs,
+      idempotencyKey:kind === "evening" ? "evening:" + todayLocalDate : chosen.due.wakeId,
+      ...(kind === "evening" && {expiresAt:new Date(localDateHourMs(todayLocalDate,this.eveningEndHour,this.deps.timeZone)).toISOString()}),
+    };
+    if (!this.deps.roleAccess.withStore(roleId, ({business}) =>
+      new ReflectionOpportunityStore(business.db,roleId).plan(opportunity,nowIso))) return null;
     if (this.hasActiveTyping(roleId)) {
       const deferredAtMs = Math.max(chosen.wakeAtMs, nowMs + 2_000);
       return {

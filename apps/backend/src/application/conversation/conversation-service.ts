@@ -488,6 +488,7 @@ export class ConversationService {
         void this.scheduler.schedule(roleId);
       },
     });
+    autonomy?.setShareTypingProbe(roleId => this.inputStates.list(roleId).length>0);
     this.reflection = new AutonomyReflectionCoordinator({
       appStore,
       roleAccess,
@@ -660,9 +661,8 @@ export class ConversationService {
     const replyToMessageId = input.replyToMessageId;
     const result = this.roleAccess.withStore(roleId, (storage) => {
       const now = this.now().toISOString();
-      if (replyToMessageId === undefined) {
-        return storage.business.submitMessage(roleId, windowId, input, now);
-      }
+      // 消息存储在写入新原话的同一事务中取消未领取续写，覆盖所有提交入口。
+      if (replyToMessageId === undefined) return storage.business.submitMessage(roleId,windowId,input,now);
       const db = storage.business.db;
       return db.transaction(() => {
         const submitted = storage.business.submitMessage(
@@ -705,10 +705,6 @@ export class ConversationService {
     this.state.blockedWindows.delete(windowKey(roleId, windowId));
     this.reflection.noteDirectChatActivity(roleId);
     this.scheduler.supersedeWindow(roleId, windowId);
-    // 普通发送优先于尚未领取的故事自动推进；作废遗留意图，避免落后再写一轮。
-    this.context.withConversationStore(roleId, (store) =>
-      store.cancelPendingStoryContinues(windowId, this.now().toISOString()),
-    );
     const decisionScheduled = this.scheduler.schedule(roleId);
     return {
       ...result,

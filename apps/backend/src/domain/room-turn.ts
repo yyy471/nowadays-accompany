@@ -100,6 +100,7 @@ export interface RoomSceneState extends RoomScenePreparation {
 }
 
 export interface RoomTurn {
+  explicitHandoff?: boolean;
   replyToTurnId?: string | null;
   replyToRevision?: number;
   beatIntent?: string;
@@ -155,7 +156,7 @@ export interface RoomState extends RoomScenePreparation {
   used: number;
   pending: string | null;
   // 与点名分开，忙碌等待不改变导演意图、回复目标和自动轮次计数。
-  planned?: { key: string; direction: Direction };
+  planned?: { version: number; key: string; direction: DirectorDecision };
   presented: string | null;
   redo?: string | null;
   ready: boolean;
@@ -174,13 +175,15 @@ export interface RoomIndex {
   name: string;
   createdAt: string;
 }
-export type Direction = {
+export type DirectorDecision = {
+  kind: "speak";
   roleId: string;
   beatIntent?: string;
   addressedTo?: string[];
   replyToTurnId?: string;
 } | {
-  cue: string;
+  kind: "public_cue";
+  text: string;
 } | {
-  yield: true;
+  kind: "yield";
 };

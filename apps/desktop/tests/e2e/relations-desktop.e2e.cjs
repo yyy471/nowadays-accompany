@@ -17,6 +17,8 @@ const profileFields = { outfitReviewedOn: '2026-11-25', longCustomProfileFieldWi
 const requests = [];
 const evidenceResponses = [];
 let extraEvidenceReads = 0;
+let preference = { preferenceId: 'p1', subjectId: 'shared', description: '散步时一起听歌', revision: 1,
+  status: 'active', locked: false, effective: true, sources: [1, 2, 3].map(i => ({ evidenceId: 'music-' + i, occurredAt: now, excerpt: '听歌' })) };
 let rolesAvailable = false;
 let firstRoleDetailAvailable = false;
 let refreshResponse;
@@ -44,6 +46,19 @@ const server = http.createServer((req, res) => {
       if (holdRefresh && role.roleId === 'role-two') { refreshResponse = res; holdRefresh = false; return; }
       return json(res, { state: { outfitId: 'o', mood: `${role.displayName}的近况`, ...profileFields }, stateVersion: 1, updatedAt: now });
     }
+    if (p.endsWith('/learned-preferences')) return json(res, { items: preference ? [preference] : [] });
+    if (p.endsWith('/learned-preferences/p1')) {
+      if (body?.expectedRevision !== preference?.revision) return json(res, { error: { message: '偏好版本已变化' } }, 409);
+      const revision = preference.revision + 1;
+      if (req.method === 'DELETE') {
+        preference = null;
+        return json(res, { preferenceId: 'p1', revision, status: 'deleted' });
+      }
+      if (req.method !== 'PATCH' || typeof body.locked !== 'boolean') return json(res, {}, 400);
+      preference = { ...preference, revision, locked: body.locked, status: body.locked ? 'locked' : 'active' };
+      return json(res, preference);
+    }
+    if (p.includes('/memory/evidence/music-')) return json(res, { content: '散步时一起听歌的原话', occurredAt: now });
     if (p.endsWith('/memory/search')) {
       const type = body?.types?.[0];
       return json(res, { items: type === 'event' ? [{ type, id: 'event-1', title: `${role.displayName}的经历`, snippet: '一起散步' }] : type === 'daily_summary' ? [{ type, id: 'summary-1', title: '日常概况' }] : [] });
@@ -198,6 +213,55 @@ async function verifyEvidence() {
   await checkEvidenceAnimation('none');
   await cmd('Emulation.setEmulatedMedia', { features: [] });
 }
+async function verifyPreferences(mode) {
+  const key = async (key, code) => {
+    for (const type of ['keyDown', 'keyUp']) await cmd('Input.dispatchKeyEvent', {
+      type, key, code: key, windowsVirtualKeyCode: code, text: key === 'Enter' && type === 'keyDown' ? '\r' : ''
+    });
+  };
+  const toggle = "document.querySelector('.learned-preferences .ui-disclosure-trigger')";
+  const actions = "document.querySelectorAll('.preference-row .moment-actions button')";
+  await ev(toggle + '.focus()');
+  await key('Enter', 13);
+  await until(() => ev("document.querySelector('.preference-row')?.textContent.includes('散步时一起听歌')"));
+  await key('Tab', 9);
+  assert.ok(await ev('document.activeElement === ' + actions + '[0]'));
+  await key('Enter', 13);
+  await until(() => ev(actions + "[0].textContent.includes('取消锁定')"));
+  await key('Enter', 13);
+  await until(() => ev(actions + "[0].textContent === '锁定'"));
+  await key('Tab', 9);
+  await key('Tab', 9);
+  await key('Enter', 13);
+  await until(() => ev("document.querySelector('.preference-row .evidence')?.textContent.includes('听歌的原话')"));
+  for (const [width, height] of [[1440,840],[1280,800],[720,540]]) {
+    await cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+    await ev("document.querySelector('.preference-row').scrollIntoView({block:'center',behavior:'instant'})");
+    await delay(100);
+    assert.ok(await ev(`[...document.querySelectorAll('.learned-preferences, .preference-row, .preference-line, .preference-row .evidence')]
+      .every(node => node.scrollWidth <= node.clientWidth + 1 && node.clientWidth > 0)`), mode + width + ' 偏好或依据溢出');
+    if (width !== 1280) await screenshot('preferences-' + mode + '-' + width + '.png');
+  }
+  await ev(actions + '[1].focus()');
+  await key('Enter', 13);
+  await until(() => ev("document.querySelector('[role=alertdialog]')?.textContent.includes('不再根据这些经历重新生成')"));
+  await key('Escape', 27);
+  await until(() => ev('document.activeElement === ' + actions + '[1]'));
+  if (mode === 'night') {
+    await key('Enter', 13);
+    await until(() => ev("document.activeElement.textContent === '取消'"));
+    await key('Tab', 9);
+    assert.equal(await ev('document.activeElement.textContent'), '删除偏好');
+    await key('Enter', 13);
+    await until(() => ev("document.querySelector('.learned-preferences')?.textContent.includes('还没有记下相处偏好')"));
+    assert.equal(preference, null);
+    assert.ok(await ev("document.activeElement === document.querySelector('.learned-preferences [role=status]')"));
+  }
+  await ev(toggle + '.click()');
+  await cmd('Emulation.setDeviceMetricsOverride', { width: mode === 'day' ? 1280 : 720, height: mode === 'day' ? 800 : 540, deviceScaleFactor: 1, mobile: false });
+  await ev("document.querySelector('.reading-sheet').scrollTop = 0");
+}
+
 async function verifyRefresh() {
   holdRefresh = true;
   await ev("document.querySelector('[aria-label=刷新藏页]').focus(); document.querySelector('[aria-label=刷新藏页]').click()");
@@ -324,6 +388,8 @@ async function run() {
   assert.equal(await ev("document.querySelector('#inner-eyebrow')?.textContent"), '经历 · 回看');
   assert.equal(await ev("document.querySelector('#inner-title')?.textContent"), '一起经过');
   await checkStrip('day');
+  await until(() => ev("!document.querySelector('.enter-experiences')"));
+  await verifyPreferences('day');
   await ev("document.querySelector('.moment-open').click()");
   await until(() => ev("!!document.querySelector('.evidence-button')"));
   await until(() => ev("document.querySelectorAll('.experience-day header button').length === 2"));
@@ -388,6 +454,7 @@ async function run() {
   await until(() => ev("!!document.querySelector('.experience-day header button') && !document.querySelector('.enter-experiences')"));
   assert.ok(await ev("[...document.querySelectorAll('.experience-day')].every(day => day.scrollWidth <= day.clientWidth + 1)"));
   await screenshot('compact-experiences-night.png');
+  await verifyPreferences('night');
   await ev("document.querySelector('.moment-open').click()");
   await until(() => ev("document.querySelector('.moment-detail button')?.textContent.includes('关联日记')"));
   await ev("document.querySelector('.moment-detail button').click()");
@@ -419,7 +486,7 @@ async function run() {
   await ev("document.querySelector('.back-button').click()"); await delay(1000);
   assert.equal(await ev("document.activeElement?.classList.contains('tab-diary')"), true, '返回日记藏页时焦点应回到日记标签');
   assert.equal(errors.length, 0, JSON.stringify(errors));
-  console.log(JSON.stringify({ bookWidth: width, leftRatio, selector, diaryErrorsIsolated: true, keyboardFocus: true, switchRole: true, evidence: true, refresh: true, correctionLayout: true, desktopNight: true, mobileDiary: true, errors }, null, 2));
+  console.log(JSON.stringify({ bookWidth: width, leftRatio, selector, diaryErrorsIsolated: true, keyboardFocus: true, switchRole: true, evidence: true, refresh: true, correctionLayout: true, preferences: true, desktopNight: true, mobileDiary: true, errors }, null, 2));
 }
 run().catch(error => { console.error(error, logs.slice(-1500)); process.exitCode = 1; }).finally(async () => {
   try { if (ws?.readyState === 1) { ws.send(JSON.stringify({ id: 99999, method: 'Browser.close' })); ws.close(); } } catch {}

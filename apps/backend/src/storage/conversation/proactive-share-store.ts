@@ -1,0 +1,58 @@
+import type Database from "better-sqlite3";
+import type { ProactiveShareCandidate, ShareContext } from "../../domain/proactive-share.js";
+import { LIVE_MESSAGE_SQL } from "../memory/experience-reference-store.js";
+
+const columns = `candidate_id AS candidateId,role_id AS roleId,execution_id AS executionId,
+  source_evidence_ids_json AS ids,thread_id AS threadId,preferred_channel AS preferredChannel,
+  content,topic_key AS topicKey,created_at AS createdAt,expires_at AS expiresAt,
+  conversation_revision AS conversationRevision,status,delivered_message_id AS deliveredMessageId,resolved_reason AS resolvedReason`;
+
+export class ProactiveShareStore {
+  constructor(private readonly db:Database.Database,private readonly roleId:string) {}
+
+  get(id:string): ProactiveShareCandidate | undefined {
+    const row = this.db.prepare(`SELECT ${columns} FROM proactive_share_candidates WHERE role_id=? AND candidate_id=?`)
+      .get(this.roleId,id) as (Omit<ProactiveShareCandidate,"sourceEvidenceIds"> & {ids:string}) | undefined;
+    if (!row) return;
+    const {ids,threadId,expiresAt,deliveredMessageId,resolvedReason,...base} = row;
+    return {...base,sourceEvidenceIds:JSON.parse(ids),...(threadId && {threadId}),...(expiresAt && {expiresAt}),
+      ...(deliveredMessageId && {deliveredMessageId}),...(resolvedReason && {resolvedReason})};
+  }
+
+  pending() {
+    return this.db.prepare(`SELECT candidate_id FROM proactive_share_candidates
+      WHERE role_id=? AND status='pending' ORDER BY created_at,rowid`).pluck().all(this.roleId) as string[];
+  }
+
+  revision(windowId:string) {
+    return Number(this.db.prepare("SELECT coalesce(max(sequence),0) FROM messages WHERE window_id=?").pluck().get(windowId));
+  }
+
+  insert(c:ProactiveShareCandidate) {
+    this.db.prepare(`INSERT INTO proactive_share_candidates
+      (candidate_id,role_id,execution_id,source_evidence_ids_json,thread_id,preferred_channel,content,topic_key,
+       created_at,expires_at,conversation_revision,status,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,'pending',?)`)
+      .run(c.candidateId,this.roleId,c.executionId,JSON.stringify(c.sourceEvidenceIds),c.threadId ?? null,c.preferredChannel,
+        c.content,c.topicKey,c.createdAt,c.expiresAt ?? null,c.conversationRevision,c.createdAt);
+  }
+
+  context(c:ProactiveShareCandidate, windowId:string, now:string, typing:boolean):ShareContext {
+    const recent = this.db.prepare(`SELECT m.sender,m.content FROM messages m
+      WHERE m.window_id=? AND ${LIVE_MESSAGE_SQL} AND m.is_opening=0
+      AND m.status IN ('received','completed','interrupted') ORDER BY sequence DESC LIMIT 24`)
+      .all(windowId) as ShareContext["recent"];
+    const pendingUser = !!this.db.prepare(`SELECT 1 FROM messages m JOIN windows w USING(window_id)
+      WHERE w.role_id=? AND w.source<>'nowadays-autonomy' AND m.sender='user' AND m.deleted_at IS NULL
+        AND m.processed_by_execution_id IS NULL AND m.status<>'transfer_interrupted' LIMIT 1`).get(this.roleId);
+    const edited = !!this.db.prepare(`SELECT 1 FROM messages WHERE window_id=? AND sequence<=? AND updated_at>? LIMIT 1`)
+      .get(windowId,c.conversationRevision,c.createdAt);
+    return {now,revision:this.revision(windowId),pendingUser,edited,typing,recent};
+  }
+
+  resolve(id:string,status:Exclude<ProactiveShareCandidate["status"],"pending">,reason:string,now:string,messageId?:string) {
+    if (!this.db.prepare(`UPDATE proactive_share_candidates
+      SET status=?,resolved_reason=?,updated_at=?,delivered_message_id=?
+      WHERE role_id=? AND candidate_id=? AND status='pending'`)
+      .run(status,reason,now,messageId ?? null,this.roleId,id).changes) throw Error("SHARE_CANDIDATE_STALE");
+  }
+}

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { selectAgentContext } from "../../src/application/conversation/agent-context.js";
 import { ContextAssembler } from "../../src/application/conversation/roleplay/context/context-assembler.js";
+import { addInteractionHints } from "../../src/application/conversation/roleplay/context/evidence.js";
 import { ContextDraft } from "../../src/application/conversation/roleplay/context/provider.js";
 import { budgetBlock, messageBlock, projectRecallEvidence } from "../../src/application/conversation/roleplay/context/prompt-budget.js";
 import { messageSource, PromptSources, roomSource, type PromptBudgetReport } from "../../src/domain/prompt-budget.js";
@@ -18,6 +19,24 @@ function select(draft: ContextDraft, messages: ModelMessage[], limit = 8192, pro
     maxInputTokens: limit, maxOutputTokens: 256, protocol, baseUrl, resuming: false, evidenceQuery: "",
   });
 }
+
+test("无关注线不占预算，预算不足时只丢弃软提示，回执不记录未投递的关注线", () => {
+  const draft = new ContextDraft();
+  addInteractionHints({}, draft);
+  assert.equal(draft.blocks.length, 0);
+  draft.add("stablePrefix", "identity", "作者卡", "守夜人");
+  const base = select(draft, [current]);
+  addInteractionHints({ characterThreads: ["合唱谱".repeat(55)], learnedPreferences: ["偏爱红茶".repeat(40)] }, draft);
+  assert.deepEqual(draft.blocks.slice(1).map(b => budgetBlock(b).layer), ["tail", "tail"]);
+  const limited = select(draft, [current], base.budgetUsed + 256 + 10);
+  for (const id of ["memory.thread.0", "memory.preference.0"]) {
+    assert.ok(limited.promptBudgetReport.omittedBlocks.includes(id));
+    assert.ok(!limited.promptBudgetReport.retainedBlocks.includes(id));
+  }
+  assert.equal(limited.system, base.system);
+  assert.equal(limited.turnContext, base.turnContext);
+  assert.deepEqual(limited.messages, base.messages);
+});
 
 test("按职责合并规则，保留必需权限，同文异源和部分重叠的证据不能整块误删", () => {
   const draft = new ContextDraft();

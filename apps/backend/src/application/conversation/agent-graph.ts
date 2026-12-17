@@ -240,6 +240,7 @@ export class AgentGraphRunner implements TurnEngine {
         : rawPrepared;
     const {
       worldbookSelection,
+      promptBudgetReport,
       memoryReads,
       budgetMode,
       budgetUsed,
@@ -486,6 +487,7 @@ export class AgentGraphRunner implements TurnEngine {
         executionId: state.executionId,
         modelCallId: callId,
         messages: request.messages,
+        retainedBlocks: promptBudgetReport.retainedBlocks,
         memoryReads,
       });
     };
@@ -1232,7 +1234,8 @@ export class AgentGraphRunner implements TurnEngine {
         visionSupported: this.currentVisionSupported(state.roleId),
         signal: this.deps.signal,
         checkDispatch,
-        ...(tool.source === "memory" && tool.name === "memory_write" ? { internalStepKey: stepKey } : {}),
+        ...((tool.source === "memory" && tool.name === "memory_write" || tool.source === "autonomy" && tool.name === "autonomy_share")
+          ? { internalStepKey: stepKey } : {}),
         ...(tool.source === "task" && tool.isolatedRounds === "review" ? {
           internalStepKey: stepKey,
           reviewRound: request => runIsolatedRound(this.deps, state, taskId, checkDispatch, request),

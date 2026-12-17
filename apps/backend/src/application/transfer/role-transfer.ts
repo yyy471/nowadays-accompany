@@ -4,7 +4,7 @@ import Database from "better-sqlite3";
 import { rolePaths, type BackendConfig } from "../../infra/backend-paths.js";
 import { AppStore } from "../../storage/core/app-store.js";
 import { checkAppDatabaseFiles, checkedInstallEntry, lockInstallation } from "../../storage/core/installation-lock.js";
-import { canonicalJson, portableTransferTables, sha256 } from "./role-transfer-data.js";
+import { canonicalJson, portableTransferTables, preservePreferenceSuppressions, sha256 } from "./role-transfer-data.js";
 import {
   captureRoleTransfer, MAX_ROLE_TRANSFER_PACKAGE_BYTES, readRoleTransferPackage, resolveRoleTransferBindings,
   roleTransferTimelineFacts, roleTransferTimelineFingerprint, roleTransferWithAncestors, writeRoleTransferPackage,
@@ -304,10 +304,6 @@ function inspectTransferPackage(
   mapping: TransferMapping,
 ) {
   const bindings = resolveRoleTransferBindings(config, incoming, mapping);
-  const tables = portableTransferTables(incoming.tables);
-  const portable = tables === incoming.tables ? incoming : { ...incoming, tables,
-    timelineFingerprint: roleTransferTimelineFingerprint({ ...incoming, tables }) };
-  const incomingEvidence = timelineEvidence(portable);
   const { roleId, builtinKey } = incoming;
   return context.read((db) => {
     const { hasDirectory, index } = readTransferTarget(config, db, roleId);
@@ -320,6 +316,14 @@ function inspectTransferPackage(
     ) && db.prepare("SELECT 1 FROM roles WHERE builtin_key = ? AND role_id <> ?").get(builtinKey, roleId)) {
       throw new Error("ROLE_TRANSFER_PRESET_KEY_IN_USE");
     }
+    const merged = preservePreferenceSuppressions(incoming.tables,local?.tables);
+    const installation = merged === incoming.tables ? incoming : roleTransferWithAncestors({
+      ...incoming,tables:merged,timelineFingerprint:roleTransferTimelineFingerprint({...incoming,tables:merged}),
+    },incoming.ancestors);
+    const tables = portableTransferTables(installation.tables);
+    const portable = tables === installation.tables ? installation : { ...installation, tables,
+      timelineFingerprint: roleTransferTimelineFingerprint({ ...installation, tables }) };
+    const incomingEvidence = timelineEvidence(portable);
     const snapshots = localSnapshots(db, roleId);
     const relation = compareTimelines(local, portable, incomingEvidence, snapshots);
     const activity = tableExists(db, "role_activity") ?
@@ -333,7 +337,7 @@ function inspectTransferPackage(
     }));
     const requiresChoice = relation === "diverged" || relation === "unknown" || (!index && relation === "same");
     return {
-      incoming, incomingEvidence, bindings, index, selection,
+      incoming, installation, incomingEvidence, bindings, index, selection,
       preview: {
         roleId, token, relation, requiresChoice, packageDigest: incoming.digest,
         localFingerprint: local?.timelineFingerprint ?? null, packageFingerprint: portable.timelineFingerprint,
@@ -383,7 +387,7 @@ function applyInspectPackage(
   choice: TransferChoice | undefined,
   hook: PublicationHook | undefined,
 ) {
-  const { preview, incomingEvidence, bindings, index, selection } =
+  const { preview, installation, incomingEvidence, bindings, index, selection } =
     inspectTransferPackage(config, context, incoming, mapping);
   if (token !== preview.token) throw new Error("ROLE_TRANSFER_PREFLIGHT_STALE");
   if (preview.requiresChoice && !choice) throw new Error("ROLE_TRANSFER_CHOICE_REQUIRED");
@@ -394,7 +398,7 @@ function applyInspectPackage(
   const alreadyApplied = selection?.package_digest === incoming.digest && selection.target_fingerprint === bindings.targetFingerprint;
   if (preview.relation === "local-ahead" || (index && preview.relation === "same" &&
       (alreadyApplied || choice !== "package"))) return { ...preview, outcome: "unchanged" };
-  context.write((store) => publishRoleTransfer(config, store, incoming, bindings, () => {
+  context.write((store) => publishRoleTransfer(config, store, installation, {...bindings,packageDigest:installation.digest}, () => {
     const role = incoming.tables.roles[0]!;
     const stoppedAt = new Date().toISOString();
     store.db.prepare(`
@@ -417,7 +421,7 @@ function applyInspectPackage(
     };
     store.setRoleMediaBinding(incoming.roleId, "voice", importedService("voice"), stoppedAt);
     store.setRoleMediaBinding(incoming.roleId, "image", importedService("image"), stoppedAt);
-    saveSnapshot(store.db, { ...incoming, timelineFingerprint: preview.packageFingerprint }, incomingEvidence);
+    saveSnapshot(store.db, { ...installation, timelineFingerprint: preview.packageFingerprint }, incomingEvidence);
     store.db.prepare(`
       INSERT INTO role_transfer_selections (role_id, package_digest, target_fingerprint) VALUES (?, ?, ?)
       ON CONFLICT(role_id) DO UPDATE SET
