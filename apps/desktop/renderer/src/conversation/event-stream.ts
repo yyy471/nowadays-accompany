@@ -6,6 +6,11 @@ interface StreamOptions {
   initialBase?: string;
   events: Record<string, (data: unknown, event: MessageEvent<string>) => void>;
   connection?: (state: StreamState) => void;
+  reset?: {
+    accepts: (data: unknown) => boolean;
+    begin: () => void;
+    reload: (signal: AbortSignal) => Promise<void>;
+  };
 }
 
 /** 短断线交给浏览器带 Last-Event-ID 重试。终止后重读地址，按业务游标重建。 */
@@ -14,6 +19,38 @@ export function openEventStream(options: StreamOptions) {
   let closed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let delay = 1000;
+  let resetDelay = 0;
+  let restoredAt = 0;
+  let recovery: AbortController | undefined;
+
+  function recover() {
+    const reset = options.reset;
+    if (!reset || closed || recovery) return;
+    source?.close();
+    source = undefined;
+    recovery = new AbortController();
+    const { signal } = recovery;
+    reset.begin();
+    // 收到 200/open 并不保证已恢复，服务端可能紧接着再次重置。
+    if (Date.now() - restoredAt >= 30_000) resetDelay = 0;
+    const reload = async () => {
+      timer = undefined;
+      if (closed || signal.aborted) return;
+      resetDelay = Math.min(30_000, resetDelay ? resetDelay * 2 : 1000);
+      try {
+        await reset.reload(signal);
+      } catch {
+        if (!closed && !signal.aborted) timer = setTimeout(reload, resetDelay);
+        return;
+      }
+      if (closed || signal.aborted) return;
+      recovery = undefined;
+      restoredAt = Date.now();
+      resolveAddress();
+    };
+    if (resetDelay) timer = setTimeout(reload, resetDelay);
+    else void reload();
+  }
 
   function retry() {
     if (closed || timer !== undefined) return;
@@ -37,6 +74,18 @@ export function openEventStream(options: StreamOptions) {
       return;
     }
     source = stream;
+    const reset = options.reset;
+    if (reset) {
+      stream.addEventListener('reset_required', raw => {
+        if (stream !== source || closed) return;
+        const event = raw as MessageEvent<string>;
+        try {
+          if (reset.accepts(JSON.parse(event.data))) recover();
+        } catch {
+          console.warn('INVALID_STREAM_EVENT', 'reset_required');
+        }
+      });
+    }
     for (const [name, receive] of Object.entries(options.events)) {
       stream.addEventListener(name, raw => {
         if (stream !== source || closed) return;
@@ -71,6 +120,7 @@ export function openEventStream(options: StreamOptions) {
     close() {
       closed = true;
       clearTimeout(timer);
+      recovery?.abort();
       source?.close();
       source = undefined;
     }

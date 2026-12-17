@@ -30,6 +30,7 @@ function setup(t: TestContext) {
   const players: Player[] = [], urls: string[] = [], revoked: string[] = [];
   const requests: { path: string; body: object; signal: AbortSignal; finish(status?: number): void }[] = [];
   const notices: string[] = [];
+  const started: PerfRow[] = [];
   let available: boolean | null = null, playing: number | null = null, pending: number | null = null;
   const timers = new Map<number, () => void>();
   let nextTimer = 0;
@@ -50,6 +51,7 @@ function setup(t: TestContext) {
   }));
   const voice = new SegmentVoicePlayer({
     availability: value => { available = value; }, playing: id => { playing = id; },
+    started: row => started.push(row),
     pending: id => { pending = id; }, notify: text => notices.push(text),
   });
   voice.reset('role', 'window');
@@ -60,10 +62,34 @@ function setup(t: TestContext) {
     Reflect.deleteProperty(globalThis, 'Audio');
     assert.deepEqual([...revoked].sort(), [...urls].sort());
   });
-  return { voice, players, urls, revoked, requests, notices,
+  return { voice, players, urls, revoked, requests, notices, started,
     state: () => ({ available, playing, pending }),
     advance() { const due = [...timers.values()]; timers.clear(); due.forEach(fn => fn()); } };
 }
+
+test('只在实际开始播放时回报一次；重置撤销候选，不中断已播放的声音或误报迟到启动', async t => {
+  const { voice, players, requests, started, advance } = setup(t);
+  const first = line(1), second = line(2);
+  voice.prefetch([first, second]);
+  requests.forEach(request => request.finish());
+  await tick();
+  voice.play(first, true);
+  advance();
+  await tick();
+  assert.deepEqual(started, []);
+  players[0]!.onplaying!();
+  players[0]!.onplaying!();
+  assert.deepEqual(started, [first]);
+  voice.play(second, true);
+  advance();
+  await tick();
+  const late = players[1]!.onplaying!;
+  voice.cancelPending();
+  late();
+  assert.equal(players[0]!.paused, false);
+  assert.equal(players[1]!.paused, true);
+  assert.deepEqual(started, [first]);
+});
 
 test('voice_cache_key_includes_emotion', async t => {
   const identity = { roleId: 'r', windowId: 'w', segmentId: 's', text: '你好', voiceRevision: 'none' };

@@ -719,10 +719,14 @@ function memoryWriteTool(
       },
       required: ["action"],
     },
-    async execute(args) {
+    async execute(args, context) {
       return runTool(async () => {
         const action = stringArg(args, "action");
         if (action === "diary") {
+          // 调用身份由宿主持有，模型参数不能指定或改写幂等键。
+          const step = context.internalStepKey ?? context.toolCallId;
+          if (!step) return failedOutcome("DIARY_OPERATION_ID_MISSING", "日记工具缺少调用编号");
+          const operationId = `diary:${step}`;
           const content = stringArg(args, "content");
           if (!content) {
             return failedOutcome("INVALID_TOOL_ARGUMENTS", "memory_write(diary) 需要 content");
@@ -747,6 +751,7 @@ function memoryWriteTool(
                 );
               }
               const diary = memory.updateDiary(roleId, diaryId, {
+                operationId,
                 mode,
                 content,
                 ...(eventIds === undefined ? {} : { eventIds }),
@@ -770,6 +775,7 @@ function memoryWriteTool(
               };
             }
             const diary = memory.createDiary(roleId, {
+              operationId,
               content,
               ...(typeof args.occurredAt === "string" ? { occurredAt: args.occurredAt } : {}),
               ...(eventIds === undefined ? {} : { eventIds }),

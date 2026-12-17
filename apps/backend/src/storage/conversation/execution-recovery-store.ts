@@ -1,3 +1,4 @@
+import { ExecutionOutputReader } from "./execution-output-reader.js";
 import type { ExecutionTriggerType, TaskOrigin } from "../role/role-store.js";
 import type Database from "better-sqlite3";
 import { parseJsonObject } from "./conversation-json.js";
@@ -44,7 +45,11 @@ export interface CommittedExecutionGap {
 
 /** 启动恢复和任务续行的只读查询。中断执行及补交回复由原业务事务负责。 */
 export class ExecutionRecoveryStore {
-  constructor(private readonly db: Database.Database, private readonly roleId: string) {}
+  private readonly outputs: ExecutionOutputReader;
+
+  constructor(private readonly db: Database.Database, private readonly roleId: string) {
+    this.outputs = new ExecutionOutputReader(db, roleId);
+  }
 
   findInterruptedUserTask(windowId: string, through = Number.MAX_SAFE_INTEGER): string | null {
     // 待回复消息仍指向原中断执行；在改写消息归属前找回独立任务。
@@ -274,6 +279,10 @@ export class ExecutionRecoveryStore {
   }
 
   hasInterruptedOutput(executionId: string): boolean {
+    if (this.outputs.readLatestOutput(executionId)) {
+      return this.db.prepare("SELECT 1 FROM execution_outputs WHERE role_id=? AND execution_id=? AND state='interrupted' LIMIT 1")
+        .get(this.roleId, executionId) !== undefined;
+    }
     return this.db.prepare(
       `SELECT 1 FROM execution_stream_events
        WHERE role_id = ? AND execution_id = ? AND event_type = 'message_interrupted' LIMIT 1`,
@@ -281,6 +290,8 @@ export class ExecutionRecoveryStore {
   }
 
   partialText(executionId: string): string {
+    const output = this.outputs.readLatestOutput(executionId);
+    if (output) return output.state === "open" ? output.publishedText : "";
     const rows = this.db
       .prepare(
         `SELECT payload_json FROM execution_stream_events

@@ -32,6 +32,11 @@ export interface FinishModelCallInput {
 export class ModelCallStore {
   constructor(private readonly db: Database.Database, private readonly roleId: string) {}
 
+  hasSucceeded(executionId: string, modelCallId: string): boolean {
+    return this.db.prepare("SELECT 1 FROM model_calls WHERE role_id=? AND execution_id=? AND model_call_id=? AND status='succeeded'")
+      .get(this.roleId, executionId, modelCallId) !== undefined;
+  }
+
   matchesResource(modelCallId: string, resourceId: string): boolean {
     return this.db.prepare("SELECT 1 FROM model_calls WHERE role_id = ? AND model_call_id = ? AND resource_id = ?")
       .get(this.roleId, modelCallId, resourceId) !== undefined;

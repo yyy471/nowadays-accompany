@@ -12,10 +12,92 @@ import { AppStore } from "../../src/storage/core/app-store.js";
 import { RoleStore } from "../../src/storage/role/role-store.js";
 import { RoleStorage } from "../../src/storage/core/role-storage.js";
 import { APP_SCHEMA_VERSION, BUSINESS_SCHEMA_VERSION, openBusinessDatabase, openAppDatabase } from "../../src/storage/core/schema.js";
+import { BUSINESS_SCHEMA_V61_SQL } from "../../src/storage/core/schema-business-migrations-v2.js";
+import { DiaryWriteJournalStore } from "../../src/storage/memory/diary-write-journal-store.js";
 
 function tempRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "nowadays-p1-02-"));
 }
+
+test("真实 V61 逐版升级 V62，保留旧日记，重复打开并按角色级联清理日志", t => {
+  const root = tempRoot();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, "business.sqlite");
+  const old = new Database(file);
+  try {
+    old.exec(BUSINESS_SCHEMA_V61_SQL);
+    old.exec(`PRAGMA user_version=61;
+      INSERT INTO roles(role_id,display_name,definition_text,definition_payload_json,definition_revision,state_json,state_version,created_at,updated_at)
+        VALUES ('r','阿临','旧角色','{}',1,'{}',0,'now','now');
+      INSERT INTO diaries VALUES ('d','r','diaries/old.md','旧日记','old','now','2026-12-01','now','now');`);
+    assert.equal(tableNames(old).includes("diary_write_journal"), false);
+  } finally { old.close(); }
+  for (let pass = 0; pass < 2; pass++) {
+    const { db } = openBusinessDatabase(file, { create: false });
+    try {
+      assert.equal(db.pragma("user_version", { simple: true }), 62);
+      assert.equal(db.prepare("SELECT content FROM diaries").pluck().get(), "旧日记");
+      assert.equal(db.prepare("SELECT count(*) FROM diary_write_journal").pluck().get(), 0);
+      if (!pass) continue;
+      const journal = new DiaryWriteJournalStore(db, "r");
+      const input = {
+        operationId: "a", diaryId: "d", operationKind: "append" as const, relativePath: "diaries/old.md",
+        previousHash: "old", targetHash: "new", targetContent: "新日记", eventIds: [],
+        metadata: { occurredAt: "now", experienceDate: "2026-12-01" }, createdAt: "now",
+      };
+      const first = journal.prepare(input);
+      assert.deepEqual(journal.prepare({ ...input, targetContent: "不能覆盖" }), first);
+      for (const state of ["prepared", "file_committed"]) {
+        if (state === "file_committed") journal.markFileCommitted("a", "now");
+        assert.throws(() => journal.prepare({ ...input, operationId: "b" }), /UNIQUE constraint failed/);
+      }
+      journal.markCompleted("a", "now");
+      assert.equal(journal.getByOperationId("a")?.targetContent, "");
+      journal.prepare({ ...input, operationId: "b" });
+      assert.deepEqual(journal.listPending(), [{ operationId: "b", diaryId: "d" }]);
+      db.exec("DELETE FROM diaries; DELETE FROM roles");
+      assert.equal(db.prepare("SELECT count(*) FROM diary_write_journal").pluck().get(), 0);
+    } finally { db.close(); }
+  }
+});
+
+test("新建 V62 拒绝日志缺表、缺列、错误索引及 V63，V61 损坏升级回滚", t => {
+  const root = tempRoot();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (const [sql, reason] of [
+    ["DROP TABLE diary_write_journal", /SCHEMA_TABLE_MISSING:diary_write_journal/],
+    ["ALTER TABLE diary_write_journal DROP COLUMN target_content", /SCHEMA_COLUMN_MISSING:diary_write_journal.target_content/],
+    ["DROP INDEX idx_diary_write_pending", /SCHEMA_INDEX_MISSING:idx_diary_write_pending/],
+    ["DROP INDEX idx_diary_write_recovery", /SCHEMA_INDEX_MISSING:idx_diary_write_recovery/],
+    [`DROP INDEX idx_diary_write_pending; CREATE INDEX idx_diary_write_pending ON diary_write_journal(role_id,diary_id)
+      WHERE state IN ('prepared','file_committed')`, /SCHEMA_INDEX_INVALID:idx_diary_write_pending/],
+    [`DROP INDEX idx_diary_write_pending; CREATE UNIQUE INDEX idx_diary_write_pending ON diary_write_journal(role_id,diary_id)
+      WHERE state='prepared'`, /SCHEMA_INDEX_INVALID:idx_diary_write_pending/],
+    [`DROP INDEX idx_diary_write_recovery; CREATE INDEX idx_diary_write_recovery ON diary_write_journal(state,role_id,created_at)`,
+      /SCHEMA_INDEX_INVALID:idx_diary_write_recovery/],
+    ["PRAGMA user_version=63", /SCHEMA_VERSION_UNSUPPORTED:62:63/],
+  ] as const) {
+    const file = path.join(root, randomUUID());
+    const { db } = openBusinessDatabase(file);
+    try {
+      assert.equal(db.pragma("user_version", { simple: true }), 62);
+      db.exec(sql);
+    } finally { db.close(); }
+    assert.throws(() => openBusinessDatabase(file), reason);
+  }
+  const file = path.join(root, "broken.sqlite");
+  const old = new Database(file);
+  try {
+    old.exec(BUSINESS_SCHEMA_V61_SQL);
+    old.exec("PRAGMA user_version=61; DROP INDEX idx_execution_output_open");
+  } finally { old.close(); }
+  assert.throws(() => openBusinessDatabase(file), /SCHEMA_MIGRATION_FAILED.*idx_execution_output_open/);
+  const raw = new Database(file);
+  try {
+    assert.equal(raw.pragma("user_version", { simple: true }), 61);
+    assert.equal(tableNames(raw).includes("diary_write_journal"), false);
+  } finally { raw.close(); }
+});
 
 function tableNames(db: Database.Database): string[] {
   return (

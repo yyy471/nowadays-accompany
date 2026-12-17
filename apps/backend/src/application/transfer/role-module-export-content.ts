@@ -173,7 +173,7 @@ async function captureModules(config: BackendConfig, roleId: string, modules: re
     db.transaction(() => {
       if (!db.prepare("SELECT 1 FROM roles WHERE role_id = ?").get(roleId)) throw new RoleNotFoundError(roleId);
       return modules.map(module => moduleReaders[module]({ db, roleId, roleDir }));
-    })());
+    })(), modules.includes("diaries") ? "recover" : "skip");
   // 图片解码只访问已捕获的字节，不延长角色库读事务。
   const manifestModules: Partial<Record<RoleExportModuleKey, ModuleValue>> = {};
   const files = new Map<string, FileContent>();

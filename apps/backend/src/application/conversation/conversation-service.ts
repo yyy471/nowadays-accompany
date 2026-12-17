@@ -1957,6 +1957,20 @@ export class ConversationService {
     for (const running of active) {
       running.superseded = true;
       running.controller.abort();
+      // 停机不提前释放工具和来信领取。先封住输出，重启仍由原节点恢复执行。
+      if (running.outputEpoch !== undefined) {
+        const { executionId, outputEpoch, roleId } = running;
+        try {
+          this.context.withConversationStore(roleId, store => {
+            if (store.outputs.readPublished(executionId, outputEpoch)?.state === "open") {
+              store.outputs.interrupt({ executionId, outputEpoch, reason: "PROCESS_INTERRUPTED", now: this.context.now().toISOString() });
+            }
+          });
+        } catch (error) {
+          // 保留未提交的执行，启动对账再处理。
+          console.error("OUTPUT_SHUTDOWN_RECONCILE_FAILED", roleId, error);
+        }
+      }
     }
     const stageVerifierClosing = this.stageVerifier.close();
     await Promise.allSettled([

@@ -50,11 +50,12 @@
 | `GET /v1/roles/:roleId/windows` | — | `200 { items }` | 角色目录与 `initStatus` 校验（`RoleAccess`） |
 | `POST /v1/roles/:roleId/windows/:windowId/messages` | JSON：`{ content, submissionId, source }` | `201` 新消息 / `200` 重复提交；均含 `{ message, duplicate, decisionScheduled, waitReason }` | 先执行 `findSubmittedMessage`，**之后**才检查 `activity.assertCanStart(roleId)`；同 `submissionId` 不同内容返回 `409 SUBMISSION_CONFLICT`；未入库新消息遇到角色停用返回 `409 ROLE_ACTIVITY_STOPPED` |
 | `POST /v1/roles/:roleId/windows/:windowId/messages/:messageId/retry` | JSON：`{ executionId }` | `200` 与 `POST .../messages` 同结构提交结果 | 仅重派当前 `getFailedReply(windowId)` 指向的最新失败尝试，沿用原 `submissionId` 且不复制用户消息、不重派已保存回复对应的既有工具；状态过期返回 `409 REPLY_RETRY_STALE` |
-| `GET /v1/roles/:roleId/windows/:windowId/messages` | `?after=` 或 `?before=`（互斥），`limit`（`1..200`，默认 `50`） | `200 { items, hasMore, nextAfter, nextBefore, segments, activeReply, failedReply, awaitingReply, cursor, sceneImages }` | `after` 与 `before` 同传或非整数越界返回 `400 INVALID_QUERY`；单读事务采集全字段、失败／待恢复锚点与 `cursor`，确保快照、重载与 SSE 无缝衔接 |
+| `GET /v1/roles/:roleId/windows/:windowId/messages` | `after` 或 `before`（互斥），`limit`（`1..200`，默认 `50`），可选 `clientId` | 同一读事务返回消息、句段、回复状态、过场图、数值 `cursor` 和 `streamCursor: { streamEpoch, eventId }` | `cursor` 等于 `eventId`。V61 活动回复提供 `activeReply.outputEpoch`。传入客户端标识时，同时返回这次输出的 `presentationAck`，尚无确认时为 `null`。分页参数冲突或越界返回 `400 INVALID_QUERY` |
+| `POST /v1/roles/:roleId/windows/:windowId/presentation-ack` | JSON 含 `clientId`、`executionId`、`outputEpoch`、`throughOrdinal`，可选 `lastAudioOrdinal` | `200` 返回该客户端在该窗口和输出代际的最新记录。阅读和实播序号分别取最大值 | 序号从 1 开始，0 表示尚未推进。实播不得超过阅读，阅读不得超过已发布位置。参数错误返回 `400 PRESENTATION_ACK_INVALID`，越界或归属不匹配返回 `400 PRESENTATION_ACK_OUT_OF_RANGE` |
 | `GET /v1/roles/:roleId/windows/:windowId/messages/:messageId` | — | `200 { message, segments, sceneImages }` | 窗口与消息归属不匹配返回 `404 WINDOW_NOT_FOUND` / `404 MESSAGE_NOT_FOUND` |
 | `POST /v1/roles/:roleId/windows/:windowId/input-state` | JSON：`{ clientId, typing }` | `200` 输入态或清空确认 | 请求体结构校验失败（空或空白 `clientId`、非布尔 `typing`、缺少 `typing` 或多余字段，[schemas.ts](../../apps/backend/src/http/schemas.ts#L130-L135)）返回 `400 INVALID_REQUEST`；省略 `clientId` 或空白路径标识触发输入态业务校验（`InputStateInvalidError`，[input-state.ts](../../apps/backend/src/application/conversation/input-state.ts#L144-L154)）返回 `400 INPUT_STATE_INVALID`；更新内存态并在 `typing=false` 时顺带触发 `schedule` |
 | `DELETE /v1/roles/:roleId/windows/:windowId/input-state` | `?clientId=`（必填） | `200 { cleared: true }` | `clientId` 缺失或为空返回 `400 INPUT_STATE_INVALID`；清理指定客户端状态并触发 `schedule` |
-| `GET /v1/roles/:roleId/windows/:windowId/events` | `?after=` 与／或 Header `Last-Event-ID`，可选 `?clientId=` | `200 text/event-stream` | 游标非法或非本窗口有效事件编号返回 `400 SSE_CURSOR_INVALID`；见 §2.4 重放与心跳 |
+| `GET /v1/roles/:roleId/windows/:windowId/events` | V1 使用数值 `after`。V2 使用 `protocol=2&streamEpoch=…&after=…`。均支持 `Last-Event-ID` 和 `clientId` | `200 text/event-stream` | 非法游标返回 `400 SSE_CURSOR_INVALID`。V2 代际变化或游标过期时按 §2.4 重建快照 |
 | `GET /v1/share-events` | `?after=` 或 `Last-Event-ID`，以角色编号为键的 JSON 游标 | `ready` 给出各默认窗口当前游标，`share` 携带角色、窗口、渠道、消息编号和安全摘要 | DL-264 桌面唯一主动来信订阅。首次连接跳过存量，重连续读。实时和补读均校验已提交的主动分享事件和未删除的已完成角色消息。手机只给出「收到新短信」。 |
 | `GET /v1/roles/:roleId/share-events` | `?after=` 或 `Last-Event-ID` | 主角色分享 SSE，`ready` 给出起始游标，`share` 携带消息编号、来源、窗口、摘要与可用立绘编号 | 独立订阅正式 `autonomy_share` 完成事件。首次连接从当前游标起，重连按游标重放，断开仅释放订阅资源。普通角色返回 `404 ADMIN_SEAT_REQUIRED` |
 | `GET /v1/roles/:roleId/executions/:executionId` | — | `200` 执行详情 | 不存在返回 `404 EXECUTION_NOT_FOUND` |
@@ -83,9 +84,10 @@
 
 工程、动态和扩展事件流每 15 秒发送注释心跳。响应结束、连接关闭或写入失败时释放订阅和计时器，工程订阅者的异常由宿主隔离。[事件流写入](../../apps/backend/src/http/sse.ts)
 
-1. **SSE 数据帧与心跳**（[conversation-service.ts](../../apps/backend/src/application/conversation/conversation-service.ts#L620-L647)）：
-   - 每条持久化流事件发送为 `id: <streamEventId>\nevent: execution\ndata: {"streamEventId":...,"type":...,...}\n\n`。
-   - 游标解析（[routes.ts](../../apps/backend/src/http/routes.ts#L972-L998)）：同时存在查询参数 `?after=` 与请求头 `Last-Event-ID` 时取 `Math.max(...)`，防止 `EventSource` 带旧 URL 自动重连时重复吐字。
+1. **SSE 数据帧与心跳**（[路由解析](../../apps/backend/src/http/routes.ts)、[重放校验](../../apps/backend/src/storage/conversation/stream-replay.ts)、[窗口订阅](../../apps/backend/src/application/conversation/conversation-stream-hub.ts)）
+   - V1 的 `execution` 帧沿用数值 ID。查询参数 `after` 与请求头 `Last-Event-ID` 取较大值，非零游标必须命中本角色、本窗口的事件行。
+   - V2 的 `execution` 帧使用 `id: <streamEpoch>:<streamEventId>`，载荷同时提供这两个字段。URL 与请求头分别校验，同代有效游标才取较大位置。格式错误、负数、超过窗口高水位或保留区内无法精确匹配的编号均返回 400。
+   - 窗口换代发送 `reset_required`，原因为 `EPOCH_CHANGED`。同代正游标低于保留线时原因为 `CURSOR_EXPIRED`。控制帧携带当前 `streamEpoch`，无 ID，不入库，发送后结束连接。等待可写后与每次补读前均复核边界。V61 只提供按窗口分批推进逻辑保留线的入口，默认保留历史事件。
    - 空闲连接每 `15_000` ms 输出 `: heartbeat\n\n`；客户端断连或 `closeStreams(roleId)` 时立即清理对应的 `clientId` 输入态并尝试恢复队列调度。
 2. **现行 16 种 `ConversationStreamType`**（[conversation.ts](../../apps/backend/src/domain/conversation.ts#L9-L25)）：
    - `execution_started`、`message_delta`、`tool_started`、`tool_backgrounded`、`tool_result_saved`、`message_segments`（支持流式 `partial: true` 与终态正式段）、`segment_annotations`、`scene_image_task`、`scene_state_updated`、`message_completed`、`message_interrupted`、`execution_superseded`、`execution_paused`、`execution_failed`、`task_cancelled`、`turn_mutated`。
@@ -165,6 +167,10 @@ DL-264 的来信只认默认窗口 `message_completed` 中已提交的 `autonomy
   - 舞台角色图按严格降级链取首个未触发解码错误（`failedSources`）的源：`spriteAssetId` 差分图 -> 句段当轮快照 `segmentHomeUrl`（`homeAssetId`） -> 角色当前服饰主页图 `outfitUrl` -> 主题角色底图 `themeUrl`。双缓冲 `CrossfadeLayer` 仅在新图解码完成后切槽淡入。
 
 ### 3.3 桌面对话交互、按句语音与对象切换隔离
+
+同一桌面用本地保存的 `clientId` 读取快照、订阅事件与上报演出进度。收到重置帧后立即关闭旧流，撤销待揭示和待播候选，已开始的声音可自然结束。重新读取快照后用新游标订阅。快照失败或连续重置按 1、2、4 秒递增退避，最多 30 秒。切窗或卸载取消在途恢复。
+
+同一输出按客户端确认和本地已揭示位置恢复，首次打开没有确认时只显示首句，快照不自动播音。句段揭示和语音实际触发 `onplaying` 后异步合并上报。预取、排队与失败的播放请求不计入实播。确认失败不阻塞阅读。依据 DL-270，角色说过的内容仍由宿主持久发布的单元决定。
 
 - **逐句推进与等待反馈**（[ChatPane.tsx](../../apps/desktop/renderer/src/conversation/ChatPane.tsx#L177-L335)、[advance.ts](../../apps/desktop/renderer/src/conversation/advance.ts)）：
   - 用户发送后立即清除当前 `wait` 与错误、聚焦消息滚动容器并隐藏输入框；收到首个可用句段即自动推进显示第一句；之后用户在消息区域点击（`shouldAdvanceFromClick`，避开按钮／链接／输入框／已选中文本）或按键 `Enter` / `Space`（`shouldAdvanceFromKey`，且已处理 `Shift+Enter` 换行与 IME `isComposing`/`keyCode === 229`）推进下一段；未到下一段时显示「正在组织回复…」或「下一句还在准备…」（`271 MR-05`）。

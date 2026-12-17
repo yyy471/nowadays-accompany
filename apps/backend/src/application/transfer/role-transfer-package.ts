@@ -60,7 +60,7 @@ export function captureRoleTransfer(
   config: BackendConfig,
   roleId: string,
   ancestors: readonly string[] = [],
-  options?: ReadRoleTransferPackageOptions,
+  options?: ReadRoleTransferPackageOptions & { readOnly?: boolean },
 ): RoleTransferPackage {
   const paths = rolePaths(config.dataRoot, roleId);
   return withReadableTransferSource(config, roleId, (working) => {
@@ -74,15 +74,15 @@ export function captureRoleTransfer(
       credentials.sanitizeTables(tables);
       normalizeExecutionFacts(tables);
       const bindings = captureTransferBindings(working, roleId, credentials);
-      for (const table of TRANSFER_TABLES) tables[table] = sortedRows(tables[table]);
       const files = captureTransferFiles(paths.roleDir, tables, credentials, options?.maxBytes);
+      for (const table of TRANSFER_TABLES) tables[table] = sortedRows(tables[table]);
       const body = { version: 1 as const, roleId, builtinKey: builtinKey as RoleTransferPackage["builtinKey"], bindings, tables, files };
       const fingerprint = timelineFingerprint(body);
       return validateRoleTransfer(roleTransferWithAncestors({ ...body, timelineFingerprint: fingerprint }, ancestors));
     } finally {
       app?.close();
     }
-  });
+  }, options?.readOnly ? "inspect" : "recover");
 }
 
 function captureTables(db: Database.Database): TransferTables {

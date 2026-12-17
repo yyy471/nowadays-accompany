@@ -319,6 +319,10 @@ export class MemoryStore {
     return this.summaries.getDiary(roleId, diaryId);
   }
 
+  findDiarySnapshot(roleId: string, diaryId: string) {
+    return this.summaries.findDiarySnapshot(roleId, diaryId);
+  }
+
   updateDiarySnapshot(input: UpdateDiarySnapshotInput): DiaryRecord {
     return this.summaries.updateDiarySnapshot(input);
   }
@@ -349,5 +353,9 @@ export class MemoryStore {
 
   rebuildSummarySearch(): void {
     this.search.rebuildSummarySearch();
+  }
+
+  rebuildDiarySearch(): void {
+    this.summaries.rebuildDiarySearch();
   }
 }

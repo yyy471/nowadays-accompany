@@ -8,6 +8,8 @@ export type TransferRow = Record<string, TransferCell>;
 export type TransferTables = Record<TransferTable, TransferRow[]>;
 
 // 包 v1 的业务投影固定列名。授权、目标配置快照与派生搜索索引由目标重建。
+// V61 的输出代际、草稿、发布单元、窗口游标与客户端确认只属于本机，历史仍通过消息和句段迁移。
+// V62 的 diary_write_journal（含已完成回执）仅供源机恢复，包内只携带对账后的日记及事件关联。
 const PROJECTION = {
   roles: "role_id display_name definition_text definition_payload_json definition_revision state_json state_version created_at updated_at builtin_key bio_text first_activation_pending",
   windows: "window_id role_id kind source created_at updated_at dialogue_mode story_auto_continue scene_ledger_enabled dialogue_preset_json",
@@ -107,6 +109,16 @@ export function optionalTransferColumns(table: TransferTable): string[] {
 
 export function sha256(data: string | Buffer): string {
   return createHash("sha256").update(data).digest("hex");
+}
+
+/** 手改文件以实际打包的字节为准，不能把已过期的数据库正文随文件一起交付。 */
+export function alignTransferDiary(row: TransferRow, data: Buffer): void {
+  const hash = sha256(data);
+  if (row.content_hash === hash && typeof row.content === "string" && sha256(row.content) === hash) return;
+  const content = data.toString("utf8");
+  if (sha256(content) !== hash) throw new Error("ROLE_TRANSFER_DIARY_ENCODING_INVALID");
+  row.content = content;
+  row.content_hash = hash;
 }
 
 export function canonicalJson(value: unknown): string {
@@ -239,12 +251,6 @@ export function rebuildTransferMemorySearch(db: Database.Database): void {
   const memory = new MemoryStore(db);
   memory.rebuildEventSearch();
   memory.rebuildSummarySearch();
+  memory.rebuildDiarySearch();
   restoreAutonomyShareLinks(db);
-  const insert = db.prepare(`INSERT INTO memory_search_documents
-    (role_id, record_type, record_id, title, body, updated_at) VALUES (?, 'diary', ?, ?, ?, ?)`);
-  for (const row of db.prepare("SELECT * FROM diaries").iterate() as Iterable<TransferRow>) {
-    const content = String(row.content);
-    const firstLine = content.split(/\r?\n/).map((line) => line.trim()).find(Boolean);
-    insert.run(row.role_id, row.diary_id, (firstLine ?? String(row.experience_date)).slice(0, 120), content, row.updated_at);
-  }
 }

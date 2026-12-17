@@ -4,6 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { DiaryFileMissingError } from "../../src/domain/errors.js";
+import { sha256 } from "../../src/storage/memory/evidence.js";
+import { DiaryWriteJournalStore } from "../../src/storage/memory/diary-write-journal-store.js";
 import { createFixture, withStorage } from "../fixtures/conversation-fixture.js";
 import type { ModelEvent, ModelRequest } from "../../src/domain/model.js";
 
@@ -17,6 +19,29 @@ function submit(
     sourcePlatform: "nowadays",
   });
 }
+
+test("分段读取前先恢复未决追加，保留准备时已合并的手改原文和检索索引", async t => {
+  const fixture = createFixture([]);
+  t.after(() => fixture.close());
+  const { app, roleId } = fixture;
+  const memory = app.services.memory;
+  const diary = memory.createDiary(roleId, { content: "原稿" });
+  const edited = "纸飞机与一杯茶";
+  const content = edited + "\n\n补上晚霞。";
+  app.roleAccess.withStore(roleId, ({ business: { db }, paths }) => {
+    fs.writeFileSync(path.join(paths.workspaceDir, diary.relativePath), edited);
+    const journal = new DiaryWriteJournalStore(db, roleId);
+    journal.prepare({
+      operationId: "before-read", diaryId: diary.diaryId, operationKind: "append", relativePath: diary.relativePath,
+      previousHash: sha256(edited), targetHash: sha256(content), targetContent: content, eventIds: [],
+      metadata: { occurredAt: diary.occurredAt, experienceDate: diary.experienceDate, snapshotHash: sha256(diary.content) },
+      createdAt: diary.createdAt,
+    });
+    assert.equal(memory.getDiarySegment(roleId, diary.diaryId).content, content);
+    assert.equal(journal.getByOperationId("before-read")?.state, "completed");
+    assert.deepEqual(memory.search(roleId, { types: ["diary"], query: "补上晚霞" }).items.map(item => item.id), [diary.diaryId]);
+  });
+});
 
 test("getDiarySegment pages through a long diary by code points with boundary metadata", { timeout: 30_000 }, async () => {
   const fixture = createFixture([]);

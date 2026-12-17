@@ -1223,6 +1223,7 @@ export class AgentGraphRunner implements TurnEngine {
         visionSupported: this.currentVisionSupported(state.roleId),
         signal: this.deps.signal,
         checkDispatch,
+        ...(tool.source === "memory" && tool.name === "memory_write" ? { internalStepKey: stepKey } : {}),
         ...(tool.source === "task" && tool.isolatedRounds === "review" ? {
           internalStepKey: stepKey,
           reviewRound: request => runIsolatedRound(this.deps, state, taskId, checkDispatch, request),

@@ -239,6 +239,7 @@ export type SummaryCorrection = z.infer<typeof summaryCorrectionSchema>;
 
 export const diaryCreateSchema = z
   .object({
+    operationId: z.string().trim().min(1).max(512).optional(),
     content: z.string().trim().min(1).max(100_000),
     occurredAt: z.iso.datetime().optional(),
     eventIds: z.array(z.uuid()).max(50).optional(),
@@ -248,6 +249,7 @@ export type DiaryCreateInput = z.infer<typeof diaryCreateSchema>;
 
 export const diaryUpdateSchema = z
   .object({
+    operationId: z.string().trim().min(1).max(512).optional(),
     mode: z.enum(["append", "rewrite"]),
     content: z.string().trim().min(1).max(100_000),
     eventIds: z.array(z.uuid()).max(50).optional(),

@@ -600,7 +600,31 @@ export class MemorySummaryDiaryStore {
     return rows.map(mapDiary);
   }
 
+  /** 迁入时按行号分批读完再写索引，避免遍历游标占用同一连接或一次装入全部正文。 */
+  rebuildDiarySearch(): void {
+    const read = this.db.prepare(`SELECT rowid, role_id, diary_id, content, experience_date, updated_at
+      FROM diaries WHERE rowid > ? ORDER BY rowid LIMIT 32`);
+    let cursor = 0;
+    for (;;) {
+      const rows = read.all(cursor) as (Pick<DiaryRow, "role_id" | "diary_id" | "content" | "experience_date" | "updated_at"> & { rowid: number })[];
+      if (!rows.length) return;
+      for (const row of rows) {
+        upsertSearchDocument(this.db, {
+          roleId: row.role_id, recordType: "diary", recordId: row.diary_id, body: row.content,
+          title: diaryTitle(row.content, row.experience_date), now: row.updated_at,
+        });
+        cursor = row.rowid;
+      }
+    }
+  }
+
   getDiary(roleId: string, diaryId: string): DiaryDetail {
+    const snapshot = this.findDiarySnapshot(roleId, diaryId);
+    if (!snapshot) throw new DiaryNotFoundError(diaryId);
+    return snapshot.detail;
+  }
+
+  findDiarySnapshot(roleId: string, diaryId: string): { detail: DiaryDetail; contentHash: string } | null {
     const row = this.db
       .prepare(
         `SELECT diary_id, role_id, relative_path, content, content_hash,
@@ -608,18 +632,19 @@ export class MemorySummaryDiaryStore {
          FROM diaries WHERE diary_id = ? AND role_id = ?`,
       )
       .get(diaryId, roleId) as DiaryRow | undefined;
-    if (!row) {
-      throw new DiaryNotFoundError(diaryId);
-    }
+    if (!row) return null;
     const links = this.db
       .prepare(
         "SELECT event_id FROM diary_events WHERE diary_id = ? ORDER BY linked_at ASC, event_id ASC",
       )
       .all(diaryId) as Array<{ event_id: string }>;
     return {
-      ...mapDiary(row),
-      content: row.content,
-      eventIds: links.map((link) => link.event_id),
+      contentHash: row.content_hash,
+      detail: {
+        ...mapDiary(row),
+        content: row.content,
+        eventIds: links.map((link) => link.event_id),
+      },
     };
   }
 

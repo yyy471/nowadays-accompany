@@ -86,6 +86,21 @@ const MAINTENANCE_RECHECK_MS = 3_600_000;
 const MAX_SETTIMEOUT_DELAY_MS = 2_147_483_647;
 const TIMER_RETRY_DELAYS_MS = [250, 1_000, 5_000, 30_000] as const;
 
+/** 日记属于本机文件恢复，即便禁用了模型整理队列，也要在角色继续执行前完成对账。 */
+export function recoverDiariesOnStartup(
+  appStore: Pick<AppStore, "listRoleIndexes">,
+  memory: { recoverPendingDiaries(roleId: string): void },
+): void {
+  for (const role of appStore.listRoleIndexes()) {
+    if (role.initStatus !== "ready") continue;
+    try {
+      memory.recoverPendingDiaries(role.roleId);
+    } catch {
+      // 损坏或被锁的角色不影响其他角色；下次日记读写会再次尝试未决操作。
+    }
+  }
+}
+
 export class MemoryRuntime {
   private readonly outbound: OutboundNetwork | undefined;
   private readonly queues = new Map<string, QueueState>();

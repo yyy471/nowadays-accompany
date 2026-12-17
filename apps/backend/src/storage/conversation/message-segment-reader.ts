@@ -31,18 +31,18 @@ export interface SegmentRow {
 export class MessageSegmentReader {
   constructor(private readonly db: Database.Database, private readonly roleId: string) {}
 
-  listMessageSegments(messageId: string): MessageSegmentRecord[] {
+  listMessageSegments(messageId: string, fromOrdinal = 0): MessageSegmentRecord[] {
     const rows = this.db
       .prepare(
         `SELECT s.*, e.dialogue_mode AS reply_dialogue_mode FROM message_segments s
            JOIN messages m ON m.message_id = s.message_id
            LEFT JOIN executions e ON e.execution_id = m.execution_id
            JOIN windows w ON w.window_id = m.window_id
-          WHERE s.message_id = ? AND w.role_id = ?
+          WHERE s.message_id = ? AND w.role_id = ? AND s.ordinal >= ?
             AND m.deleted_at IS NULL
           ORDER BY s.ordinal ASC`,
       )
-      .all(messageId, this.roleId) as SegmentRow[];
+      .all(messageId, this.roleId, fromOrdinal) as SegmentRow[];
     return rows.map(mapSegment);
   }
 

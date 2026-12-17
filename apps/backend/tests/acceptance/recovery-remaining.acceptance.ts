@@ -26,6 +26,7 @@ function snap(f: Fixture) {
     tasks: s.business.db.prepare("SELECT task_id, status, origin FROM tasks ORDER BY rowid").all(),
     calls: s.business.db.prepare("SELECT tool_call_id, execution_id, task_id, status, tool_name FROM tool_calls ORDER BY rowid").all(),
     results: s.business.db.prepare("SELECT tool_call_id, status, diagnostic_code FROM tool_results ORDER BY rowid").all(),
+    outputs: s.business.db.prepare("SELECT output_epoch, state, published_text FROM execution_outputs ORDER BY rowid").all(),
     messages: s.business.db.prepare("SELECT message_id, execution_id, sender, status, content, processed_by_execution_id FROM messages ORDER BY sequence").all(),
     state: f.app.services.roles.getState(f.roleId),
     wakes: f.app.services.autonomy.listWakes(f.roleId),
@@ -58,7 +59,7 @@ async function crashWorker(mode: string, directory: string) {
       }
       yield* tool(name, {});
     } else if (calls === 2 && mode === "partial-after-tool") {
-      yield { type: "text_delta", text: "旧模型已输出的未完成片段" };
+      yield { type: "text_delta", text: "旧模型已发布。尚未发表的尾部" };
       stopAt(directory, mode);
     } else if (calls === 2) yield* tool("state_update", { patch: { mood: "检查点内的状态" } });
     else yield* done("原检查点中的最终回复");
@@ -196,7 +197,13 @@ else {
         let contractPassed: boolean;
         if (mode === "before-dispatch") contractPassed = effect === "" && after.results.some((r: any) => r.status === "failed" && r.diagnostic_code === "PROCESS_INTERRUPTED") && after.budget.usedPoints === after.metering.filter((m) => m.counted === 1).length;
         else if (mode === "result-before-checkpoint") contractPassed = original?.status === "completed" && after.executions.length === 1 && effect === "effect\n" && after.calls.length === 1;
-        else if (mode === "checkpoint-before-commit") contractPassed = original?.status === "completed" && after.executions.length === 1 && model.requests.length === 0 && after.messages.some((m: any) => m.status === "completed" && m.content === "原检查点中的最终回复") && after.state.state.mood === "检查点内的状态";
+        else if (mode === "checkpoint-before-commit") {
+          const output = after.outputs[0] as { output_epoch: number; state: string; published_text: string } | undefined;
+          contractPassed = original?.status === "completed" && after.executions.length === 1 && model.requests.length === 0 &&
+            after.messages.some((m: any) => m.status === "completed" && m.content === "原检查点中的最终回复") &&
+            after.state.state.mood === "检查点内的状态" && after.outputs.length === 1 && output?.output_epoch === 1 &&
+            output.state === "completed" && output.published_text === "原检查点中的最终回复" && effect === "effect\n";
+        }
         else if (mode === "commit-before-task-finish") contractPassed = original?.status === "completed" && model.requests.length === 0 && after.tasks.every((t: any) => t.status === "completed") && after.wakes.every((w) => w.status === "completed") && after.activities.every((a) => a.status === "completed");
         else if (mode.startsWith("internal-intent") || mode === "internal-receipt-db-failure") {
           const unknown = after.internalReceipts.find((r) => r.event_type === "tool_result_saved" && JSON.parse(r.payload_json).outcome?.status === "unknown");
@@ -221,7 +228,7 @@ else {
           const dayMetering = after.metering.filter((m) => m.counted === 1 && m.created_at.startsWith(restartAt.slice(0, 10))).length;
           contractPassed = after.diaries.length === 1 && after.budget.usedPoints === dayMetering && unknown !== undefined && (mode.startsWith("internal-intent") ? seenByModel && after.tasks.every((t: any) => t.status === "completed") : model.requests.length === 0 && after.tasks.every((t: any) => t.status === "failed"));
         }
-        else if (mode === "partial-after-tool") contractPassed = original?.status === "completed" && after.messages.some((m: any) => m.status === "interrupted" && m.content.includes("旧模型已输出的未完成片段")) && after.messages.some((m: any) => m.status === "completed" && m.content === "恢复后新执行另写的回复") && effect === "effect\n";
+        else if (mode === "partial-after-tool") contractPassed = original?.status === "completed" && after.messages.some((m: any) => m.status === "interrupted" && m.content === "旧模型已发布。") && after.messages.some((m: any) => m.status === "completed" && m.content === "恢复后新执行另写的回复") && effect === "effect\n";
         else if (mode === "internal-diary") contractPassed = original?.status === "completed" && after.diaries.length === 1 && after.budget.usedPoints === after.metering.filter((m) => m.counted === 1).length && effect === "effect\n";
         else if (mode === "committed-crossday") contractPassed = original?.status === "completed" && after.budget.usedPoints === after.metering.filter((m) => m.counted === 1 && m.created_at.startsWith("2026-11-06")).length && effect === "effect\n";
         else contractPassed = effect === "effect\n" && after.results.some((r: any) => r.status === "unknown") && model.requests.length === 0;

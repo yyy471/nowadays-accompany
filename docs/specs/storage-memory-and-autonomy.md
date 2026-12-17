@@ -148,7 +148,9 @@ Skill 包目录与可写工作空间须位于互不包含的目录中。两者�
 - **混合检索与实际召回**。角色可按关键词、日期、人物和地点取回经历、日常摘要与日记。检索先登记候选，模型接受请求后按实际出站内容更新送达状态。自动概况、工具结果与原任务续行共用这套规则。同一次执行读同一条只计一次，容量裁掉的正文、仅供回查的编号及人工查找均不增加计数。[检索服务](../../apps/backend/src/application/memory/memory-query-service.ts) · [上下文裁选](../../apps/backend/src/application/conversation/agent-context.ts)
 - **可选 Embedding 检索与回填**。向量缓存按所选资源、端点、协议、服务商和模型区分，切换配置或维度失配时可按新向量空间重算。后台回填仅在活动角色上运行，停机、删除和关机中止批次并等待结算。服务维护时检索可回退 FTS5，删除所选服务时同步清除选择。[Embedding 设置](../../apps/backend/src/application/memory/memory-embedding-settings.ts)
 - **低频经历精炼**。自创建或最近补充至少经过 100 个决策轮，且近 100 轮实际召回至多一次的活跃事件可供整理器精炼。同日事件可归入日常摘要。精炼后，普通检索通过摘要或单独保留的珍惜细节、兴趣、承诺、实践及相关成长线索找到这段经历。原始事件、各次理解及证据仍可按编号核查。升级和角色迁移按同样规则重建索引。[记忆存储](../../apps/backend/src/storage/memory/memory-store.ts)
-- **日记文件、追加／重写与主观分离（`GAP-06`、`DL-225`）**：日记写入工作空间 Markdown 文件，`diary_write` 与 `PATCH /v1/roles/:roleId/diaries/:diaryId` 支持新建以及对已有日记进行追加（`append`）或重写（`rewrite`）并合并 `eventIds`，读取 `getDiary`／Agent 工具 `memory_diary`（经 `getDiarySegment` 按 Unicode 码点切片，默认 `4000`、上限 `20_000` 字符）时比对 SHA-256，外部修改实时回写快照与检索索引。角色 `state_update` 仅在决策提交同一事务内浅合并更新（乐观锁），后台整理不可直接改动当前状态；纠错仅改事件／摘要并写 `memory_revisions`。
+- **日记文件与主观分离（`GAP-06`、`DL-225`）**　角色用 `memory_write(action="diary")` 新建、追加或重写 Markdown，HTTP 入口为 `POST /v1/roles/:roleId/diaries` 和 `PATCH /v1/roles/:roleId/diaries/:diaryId`。追加以当前文件为准，追加和重写均合并 `eventIds`。读取详情和 `memory_query(action="diary")` 时按 SHA-256 刷新手改内容的快照与索引。分段按 Unicode 码点切片，默认 4000、上限 20,000。角色 `state_update` 仅在决策提交事务内按乐观锁浅合并，后台整理不可直接修改当前状态。纠错只改事件或摘要并写 `memory_revisions`。
+- **日记写入恢复（角色业务库 V62）**　新建和更新可传 `operationId`。角色工具从宿主调用标识派生，同号同参数重放返回该篇日记，参数变更报 `DIARY_OPERATION_ID_CONFLICT`。同篇日记只允许一笔未决操作。[写入日志](../../apps/backend/src/storage/memory/diary-write-journal-store.ts)先保存完整目标正文、事件和原始哈希，同目录临时文件刷新后原子替换，复验目标哈希后记为 `file_committed`。快照、关联、FTS 更新与 `completed` 在同一事务提交，清空日志正文并保留回执。
+- [恢复器](../../apps/backend/src/application/memory/diary-write-recovery.ts)重新校验工作空间路径。文件已达到目标时只补缺失的数据库记录，仍为旧内容或准备时就缺文件的新建、显式重写可发布已准备的完整正文。第三种内容记为 `conflict` 并保留原文件，重放返回 `DIARY_WRITE_CONFLICT`。发布前失败记为 `failed`，替换后数据库提交中断留待启动或下次日记读写恢复。
 
 ### 3.4 自主活动调度与统一额度预算（`186`＋`190`＋`DL-224`＋`DL-225`）
 
@@ -166,7 +168,7 @@ HTTP、CLI 与主角色工具修改每日额度时遵循相同的[输入规则](
 ### 3.5 启动崩溃恢复顺序（`app.ts`＋`P4`＋`198 R01`＋`306`）
 
 启动先取得安装排他锁，按全局发布日志收敛中断的角色迁移，再初始化预置角色、记忆和调度服务。后续服务按以下顺序处理上次退出的状态。[启动实现](../../apps/backend/src/bootstrap/app.ts)
-1. `memoryRuntime.recoverOnStartup()` 将 `running` 批次标记 `failed (PROCESS_INTERRUPTED)`，回退未提交 `processing` 证据保留已提交子批与待处理触发（目录暂不可用则登记 `pendingStartupRecoveryRoles` 待就绪后先补救）；
+1. `recoverDiariesOnStartup()` 逐个就绪角色处理未决日记，禁用模型整理也会执行。单个角色损坏或文件冲突不阻断启动。随后 `memoryRuntime.recoverOnStartup()` 将 `running` 批次标记 `failed (PROCESS_INTERRUPTED)`，回退未提交的 `processing` 证据，保留已提交子批与待处理触发。目录暂不可用则登记 `pendingStartupRecoveryRoles` 待就绪后补救。
 2. `conversation.recoverOnStartup()` 逐角色检查 `execution.sqlite` 可续跑检查点生成 `resumableIds` → 清理中断 `model_calls` → `reconcileInterruptedInternalTools()` 将 started-only 内部操作归档 `unknown` 并按原日期补账 → `reconcileToolReservations()` 结算工具预留 → `recoverInterruptedExecutions()` 把非续跑执行转为失败／中断并按最新流标记分段保存半截输出为 `interrupted` 消息 → 将遗留外部工具标为 `unknown` → `reconcileCommittedGaps()` 应用尚未落实的 `task_decision_json`（按同任务最新执行择一且排除已有更晚主执行或续行记录的历史旧暂停，`198 R01`）→ 将仍为 `active` 的自主／用户任务重新入队恢复；进程启动恢复 `blockedWindows` 时排除以 `PROCESS_INTERRUPTED` 结算的异常，避免重启后锁死窗口；
 3. `activity.reconcileStartup()` 收敛无在途工作的 `stopping` 记录 → `resourceService.reconcilePendingDeletions()` → `sceneImages.recoverOnStartup()`（保留 `auto`+`queued` 恢复调度、将 `auto`+`generating` 结算为 `SCENE_IMAGE_GENERATION_OUTCOME_UNKNOWN`，其余未结束任务结算为 `SCENE_IMAGE_INTERRUPTED`）→ `roleDeletion.reconcilePendingDeletions()`。
 
@@ -198,6 +200,8 @@ HTTP、CLI 与主角色工具修改每日额度时遵循相同的[输入规则](
 角色通过 `web_reading` 的 `positions` 查询读过的版本和区间，通过 `read` 按工具编号和偏移继续阅读。记忆形成、事件证据和历史回查使用已送达原文。历史库升级会撤下尚未整理的预取证据，保留已形成的事件和引用。[网页证据实现](../../apps/backend/src/storage/conversation/web-reading.ts)
 
 ### 3.9 单角色迁移（DL-165、DL-166）
+
+角色包导出前先恢复源机未决日记，按实际打包的 Markdown 字节校准日记快照。目标库重建检索索引，`diary_write_journal`、操作回执及写入临时文件不随包迁移。导入预检只读，遇到本机未决日记会提示先恢复。
 
 用户可在关闭后端后导出一个角色，预检包和目标服务，选择时间线并导入。版本化包保存角色业务事实（含可选 `role_scene_references` 与空表时的 v1 时间线指纹兼容）、任务用量、工作空间笔记及受管素材。目标安装按其本地服务编号和用途重新绑定，用自己的密钥调用，缺失映射保持待配置。导入后角色处于停止状态，已派发但尚未决算的执行保留可查事实。目标启动前先恢复中断的发布。
 

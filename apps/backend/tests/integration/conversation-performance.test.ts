@@ -608,8 +608,8 @@ test("a running reply publishes settled segments and keeps their IDs after compl
   }
 });
 
-test("an interrupted reply finalizes its partial text into segments before the interruption event", { timeout: 30_000 }, async () => {
-  const model = new GatedChatModel();
+test("an interrupted reply preserves its published segments before the interruption event", { timeout: 30_000 }, async () => {
+  const model = new GatedChatModel("旧句。后续");
   const fixture = createFixtureWithModel(model);
   try {
     submit(fixture, "旧问题");
@@ -621,8 +621,8 @@ test("an interrupted reply finalizes its partial text into segments before the i
       50,
     );
     assert.ok(snapshot.activeReply);
-    assert.equal(snapshot.activeReply.text, "旧");
-    assert.deepEqual(snapshot.segments, []);
+    assert.equal(snapshot.activeReply.text, "旧句。");
+    assert.deepEqual(snapshot.segments.map(s => s.text), ["旧句。"]);
     submit(fixture, "换个问题");
     model.release.resolve(undefined);
     await fixture.app.conversation.waitForIdle(fixture.roleId);
@@ -645,7 +645,7 @@ test("an interrupted reply finalizes its partial text into segments before the i
       (message) => message.status === "interrupted",
     );
     assert.ok(interrupted);
-    assert.equal(interrupted.content, "旧");
+    assert.equal(interrupted.content, "旧句。");
     const detail = fixture.app.services.messages.get(
       fixture.roleId,
       fixture.windowId,
@@ -653,7 +653,7 @@ test("an interrupted reply finalizes its partial text into segments before the i
     );
     assert.deepEqual(
       detail.segments.map((segment) => segment.text),
-      ["旧"],
+      ["旧句。"],
     );
 
     const eventTypes = executionEvents(
@@ -666,6 +666,7 @@ test("an interrupted reply finalizes its partial text into segments before the i
     assert.ok(interruptedIndex > segmentsIndex);
     assert.ok(eventTypes.includes("execution_superseded"));
   } finally {
+    model.release.resolve();
     await fixture.close();
   }
 });
@@ -1108,7 +1109,7 @@ test("自主分享的异步标注为推理和完整 JSON 保留有限输出空�
 });
 
 test("window snapshot carries the SSE cursor across a reply that finishes before connect", { timeout: 30_000 }, async () => {
-  const model = new GatedChatModel();
+  const model = new GatedChatModel("旧句。后续");
   const fixture = createFixtureWithModel(model);
   const controller = new AbortController();
   try {
@@ -1129,7 +1130,7 @@ test("window snapshot carries the SSE cursor across a reply that finishes before
       cursor: number;
     };
     assert.ok(snapshot.activeReply);
-    assert.equal(snapshot.activeReply.text, "旧");
+    assert.equal(snapshot.activeReply.text, "旧句。");
     const expectedCursor = withStorage(fixture, (storage) =>
       new ConversationStore(
         storage.business.db,
@@ -1168,7 +1169,7 @@ test("window snapshot carries the SSE cursor across a reply that finishes before
       .filter((frame) => frame.data.type === "message_delta")
       .map((frame) => String(frame.data.delta ?? ""))
       .join("");
-    assert.equal(snapshot.activeReply.text + newText, "旧回复");
+    assert.equal(snapshot.activeReply.text + newText, "旧句。后续回复");
     assert.ok(
       frames.some((frame) => frame.data.type === "message_segments"),
     );
@@ -1185,9 +1186,10 @@ test("window snapshot carries the SSE cursor across a reply that finishes before
     const reply = finalPage.items.find(
       (message) => message.sender === "assistant",
     );
-    assert.equal(reply?.content, "旧回复");
+    assert.equal(reply?.content, "旧句。后续回复");
     assert.equal(finalPage.activeReply, null);
   } finally {
+    model.release.resolve();
     controller.abort();
     await fixture.close();
   }

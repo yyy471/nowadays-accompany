@@ -311,7 +311,7 @@ function inspectTransferPackage(
   const { roleId, builtinKey } = incoming;
   return context.read((db) => {
     const { hasDirectory, index } = readTransferTarget(config, db, roleId);
-    const local = hasDirectory ? captureRoleTransfer(config, roleId) : null;
+    const local = hasDirectory ? captureRoleTransfer(config, roleId, [], { readOnly: true }) : null;
     if ((index && !local) || (index && (index.builtin_key ?? null) !== builtinKey) || (local && local.builtinKey !== builtinKey)) {
       throw new Error("ROLE_TRANSFER_PRESET_IDENTITY_MISMATCH");
     }

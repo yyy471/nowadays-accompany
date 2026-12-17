@@ -24,18 +24,31 @@ import type {
 } from './api-types';
 import { createRowIdRegistry, groupSegments, lastRowOf, nextMessageSequence, rowsForMessage } from './window-model';
 import { createTypingState } from './typing-state';
+import { PresentationProgress } from './presentation-progress';
 import { storyFailureText } from './story-continue';
 import type { SceneLayerMode } from './performance';
 import type { PerfRow } from './history';
 import type { ConversationSnapshot, PendingReply, SessionContext, SessionEvent, SessionState, SubmissionRecord } from './session-types';
-import { createEmptyState, LIMIT, makeUuid, pendingSubmission, rememberScene, submitMessageBody, syntheticReplyRecord } from './session-types';
+import { createEmptyState, LIMIT, makeUuid, pendingSubmission, rememberScene, revealThrough, submitMessageBody, syntheticReplyRecord } from './session-types';
 import { applyStoryRetryProjection, buildSnapshot, hydratePage, mergeMessageIntoState, mergeTerminalReply } from './session-snapshot';
-import { handleStreamEvent, subscribeEvents } from './session-events';
+import { handleStreamEvent, subscribeEvents, windowSnapshotPath } from './session-events';
 import { StageFrameGate } from './stage-frame';
 import { createStageRevealBridge, setStageReveal, type StageRevealBridge } from './stage-reveal';
 import { latestTurnErrorText } from './latest-turn';
 
 export type { ConnectionState, SessionEventReason, SessionEvent, ConversationSnapshot } from './session-types';
+
+/** 同一桌面重启后仍可找回上次阅读位置。存储不可用时退回本次挂载的身份。 */
+export function presentationClientId(): string {
+  const key = 'nowadays-presentation-client';
+  const id = makeUuid();
+  try {
+    const saved = localStorage.getItem(key);
+    if (saved && saved.length <= 128 && saved === saved.trim()) return saved;
+    localStorage.setItem(key, id);
+  } catch { /* 隐私模式下只在内存中使用。 */ }
+  return id;
+}
 
 /**
  * 窗口数据接入层：读取快照、订阅 SSE、提交消息、按句推进与过场图任务。
@@ -62,6 +75,7 @@ export function useWindowSession({
   resolveBackground?: (background: SegmentBackground) => readonly string[];
 }) {
   const state = useRef(createEmptyState());
+  const [clientId] = useState(presentationClientId);
   const generationCounter = useRef(0);
   const draftConfirmationSequence = useRef(0);
   const rowIds = useRef<ReturnType<typeof createRowIdRegistry> | null>(null);
@@ -110,11 +124,12 @@ export function useWindowSession({
 
   useEffect(() => {
     if (!roleId || !windowId) return;
-    const clientId = makeUuid();
+    // 输入态仍按挂载隔离，演出订阅换代关闭不能清掉当前正在输入的状态。
+    const typingId = makeUuid();
     const path = `/v1/roles/${encodeURIComponent(roleId)}/windows/${encodeURIComponent(windowId)}/input-state`;
     const input = createTypingState({
-      update: value => api(path, { method: 'POST', body: { clientId, typing: value } }),
-      clear: () => api(`${path}?clientId=${encodeURIComponent(clientId)}`, { method: 'DELETE' })
+      update: value => api(path, { method: 'POST', body: { clientId: typingId, typing: value } }),
+      clear: () => api(`${path}?clientId=${encodeURIComponent(typingId)}`, { method: 'DELETE' })
     });
     typing.current = input;
     return () => {
@@ -137,6 +152,9 @@ export function useWindowSession({
   // 拆出的模块共享同一组可变引用；emit 每次渲染保持最新（与原有闭包语义一致）。
   const contextRef = useRef<SessionContext | null>(null);
   const ctx: SessionContext = contextRef.current ?? (contextRef.current = {
+    clientId,
+    presentation: null,
+    nextGeneration: () => ++generationCounter.current,
     state,
     roleRef,
     rowIds,
@@ -213,18 +231,17 @@ export function useWindowSession({
     fresh.loading = true;
     fresh.connection = 'connecting';
     state.current = fresh;
+    ctx.presentation = new PresentationProgress(targetRole, targetWindow, clientId);
     rowIds.current = createRowIdRegistry();
     // 切角色/窗口后旧纪元无权再补播揭示。
     revealRef.current?.cancel();
     emit({ reason: 'load' });
     let active = true;
-    void api<MessagePageView>(`/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(targetWindow)}/messages?limit=${LIMIT}`).then(page => {
+    const controller = new AbortController();
+    void api<MessagePageView>(windowSnapshotPath(targetRole, targetWindow, clientId), { signal: controller.signal }).then(page => {
       if (!active || state.current.generation !== generation) return;
       hydratePage(ctx, page);
-      state.current.nextBefore = page.nextBefore;
-      state.current.historyBefore = page.nextBefore;
       state.current.loading = false;
-      state.current.cursor = page.cursor;
       emit({ reason: 'load' });
       subscribeEvents(ctx, targetRole, targetWindow);
     }).catch(error => {
@@ -235,6 +252,9 @@ export function useWindowSession({
     });
     return () => {
       active = false;
+      controller.abort();
+      ctx.presentation?.flush();
+      ctx.presentation = null;
       historyRequest.current?.abort();
       historyRequest.current = null;
       state.current.generation = ++generationCounter.current;
@@ -275,11 +295,13 @@ export function useWindowSession({
       && JSON.stringify(previous.references ?? []) === JSON.stringify(refs);
     const submissionId = sameIntent && previous !== undefined ? previous.submissionId : makeUuid();
     const startCursor = sameIntent && previous !== undefined ? previous.startCursor : state.current.cursor;
+    const startStreamEpoch = sameIntent && previous !== undefined ? previous.startStreamEpoch : state.current.streamEpoch;
     const submission: SubmissionRecord = {
       content,
       channel,
       submissionId,
       startCursor,
+      startStreamEpoch,
       replyToMessageId: replyTarget,
       ...(attachments.length ? { attachmentIds: attachments } : {}),
       ...(refs.length ? { references: refs } : {})
@@ -336,10 +358,14 @@ export function useWindowSession({
           // 上次请求可能已提交但响应丢失，重放原提交之前的游标以恢复执行归属。
           source.current?.close();
           source.current = null;
-          state.current.cursor = startCursor;
-          state.current.lastEventId = startCursor;
-          state.current.connection = 'connecting';
-          subscribeEvents(ctx, targetRole, targetWindow);
+          if (state.current.streamEpoch !== startStreamEpoch) {
+            setReloadToken(value => value + 1);
+          } else {
+            state.current.cursor = startCursor;
+            state.current.lastEventId = startCursor;
+            state.current.connection = 'connecting';
+            subscribeEvents(ctx, targetRole, targetWindow);
+          }
           pending.bufferedEvents = [];
         } else {
           for (const event of pending.bufferedEvents) handleStreamEvent(ctx, event);
@@ -723,7 +749,7 @@ export function useWindowSession({
       if (state.current !== current || state.current.pending !== pending) return;
       const shown = Math.min(target, pending.segments.length);
       if (shown <= pending.shown) return;
-      pending.shown = shown;
+      revealThrough(ctx, pending, shown);
       const record = syntheticReplyRecord(pending, nextMessageSequence([...state.current.messages.values()].map(item => item.record)));
       const effective: MessageView = { ...record, status: 'generating' };
       const row = lastRowOf(rowsForMessage(effective, pending.segments.slice(0, pending.shown), rowIds.current!.id));
@@ -745,7 +771,7 @@ export function useWindowSession({
       // 保持点击时的目标：等待期间新到的句段留作后续「继续」，不一次多放。
       const shown = Math.min(target, pending.segments.length);
       if (shown <= pending.shown) return;
-      pending.shown = shown;
+      revealThrough(ctx, pending, shown);
       const record = syntheticReplyRecord(pending, nextMessageSequence([...state.current.messages.values()].map(item => item.record)));
       const effective: MessageView = { ...record, status: 'generating' };
       const row = lastRowOf(rowsForMessage(effective, pending.segments.slice(0, shown), rowIds.current!.id));
@@ -914,7 +940,7 @@ export function useWindowSession({
     if (!targetRole || !targetWindow) return;
     const generation = current.generation;
     try {
-      const page = await api<MessagePageView>(`/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(targetWindow)}/messages?limit=${LIMIT}`);
+      const page = await api<MessagePageView>(windowSnapshotPath(targetRole, targetWindow, ctx.clientId));
       if (state.current.generation !== generation || roleRef.current !== targetRole || state.current.windowId !== targetWindow) return;
       const grouped = groupSegments(page.segments);
       const serverDeleted = new Set(page.latestTurn?.deletedMessageIds ?? []);
@@ -1160,7 +1186,7 @@ export function useWindowSession({
   }, [build, emit, loadOlder]);
 
   const retry = useCallback(() => {
-    if (state.current.windowId && !state.current.loadError && !state.current.loading && roleRef.current) {
+    if (state.current.windowId && !state.current.resetting && !state.current.loadError && !state.current.loading && roleRef.current) {
       subscribeEvents(ctx, roleRef.current, state.current.windowId);
       return;
     }
@@ -1169,5 +1195,7 @@ export function useWindowSession({
   }, [windows.length]);
 
   const noteTyping = useCallback(() => typing.current?.input(), []);
-  return { snapshot, windows, windowId, selectWindow, retry, send, storyContinue, retryStoryContinue, updateWindowSettings, retryWaiting, retryFailedReply, clearRejection, advance, advanceAll, requestScene, noteTyping, loadOlder, loadPhoneHistory, loadHistory, cancelHistory, ensureVisible, locateMessage, refreshMessages, editMessage, deleteMessage, regenerateMessage, sceneStateRevision: snapshot?.sceneStateRevision ?? 0, loadSceneState, saveSceneState, resetSceneState, saveWindowStage, putOpeningGreeting };
+  const audioStarted = useCallback((row: PerfRow) => ctx.presentation?.audioStarted(row), [ctx]);
+  const canAutoPlay = useCallback((row: PerfRow) => ctx.presentation?.canAutoPlay(row) ?? true, [ctx]);
+  return { snapshot, windows, windowId, selectWindow, retry, send, storyContinue, retryStoryContinue, updateWindowSettings, retryWaiting, retryFailedReply, clearRejection, advance, advanceAll, audioStarted, canAutoPlay, requestScene, noteTyping, loadOlder, loadPhoneHistory, loadHistory, cancelHistory, ensureVisible, locateMessage, refreshMessages, editMessage, deleteMessage, regenerateMessage, sceneStateRevision: snapshot?.sceneStateRevision ?? 0, loadSceneState, saveSceneState, resetSceneState, saveWindowStage, putOpeningGreeting };
 }

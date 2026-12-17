@@ -3,9 +3,9 @@
  * 并把流事件合并进 SessionState 后通过快照通知页面。
  */
 import { api } from '../api';
-import { isConversationStreamFrame } from '../../../../backend/src/domain/conversation-stream';
+import { isConversationStreamFrame, isStreamCursor, isStreamResetRequired } from '../../../../backend/src/domain/conversation-stream';
 import { errorDescriptions } from '../lib/error-descriptions';
-import type { MessageDetailView, MessageView, SegmentView, StreamEventView } from './api-types';
+import type { MessageDetailView, MessagePageView, MessageView, SegmentView, StreamEventView } from './api-types';
 import { openEventStream } from './event-stream';
 import { lastRowOf, mergeSegments, nextMessageSequence, reconcileFinalSegments, rowsForMessage } from './window-model';
 import type {
@@ -14,20 +14,59 @@ import type {
   SessionContext,
   SessionState
 } from './session-types';
-import { applySegmentPatch, mergeSceneTask, pendingSubmission, rememberScene, syntheticReplyRecord } from './session-types';
-import { applyAnnotationUpdate, mergeTerminalReply } from './session-snapshot';
+import { applySegmentPatch, createEmptyState, LIMIT, mergeSceneTask, pendingSubmission, rememberScene, revealThrough, syntheticReplyRecord } from './session-types';
+import { applyAnnotationUpdate, hydratePage, mergeTerminalReply } from './session-snapshot';
 import { stageRevealFor } from './stage-reveal';
+
+export function windowSnapshotPath(role: string, windowId: string, clientId: string) {
+  return `/v1/roles/${encodeURIComponent(role)}/windows/${encodeURIComponent(windowId)}/messages?limit=${LIMIT}&clientId=${encodeURIComponent(clientId)}`;
+}
 
 /** 读取实时事件游标后建立连接；地址解析失败时退回同源代理。 */
 export function subscribeEvents(ctx: SessionContext, targetRole: string, targetWindow: string): void {
   if (typeof EventSource === 'undefined') return;
-  const generation = ctx.state.current.generation;
+  let generation = ctx.state.current.generation;
+  const ownsWindow = () => ctx.state.current.generation === generation && ctx.roleRef.current === targetRole &&
+    ctx.state.current.windowId === targetWindow;
   ctx.source.current?.close();
   ctx.source.current = openEventStream({
-    path: () => `/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(targetWindow)}/events?after=${ctx.state.current.cursor}`,
+    path() {
+      const { streamEpoch, cursor } = ctx.state.current;
+      const protocol = streamEpoch === undefined ? '' : `protocol=2&streamEpoch=${streamEpoch}&`;
+      return `/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(targetWindow)}/events?${protocol}after=${cursor}&clientId=${encodeURIComponent(ctx.clientId)}`;
+    },
+    reset: {
+      accepts: data => ownsWindow() && isStreamResetRequired(data),
+      begin() {
+        stageRevealFor(ctx)?.cancel();
+        ctx.presentation?.flush();
+        ctx.state.current.resetting = true;
+        ctx.state.current.connection = 'retrying';
+        ctx.emit({ reason: 'reset' });
+      },
+      async reload(signal) {
+        const old = ctx.state.current;
+        const pending = old.pending;
+        // 提交回执与快照交错时等待本地提交结算，避免旧请求覆盖新窗口或丢失草稿。
+        if (pending?.awaitingSubmission) throw new Error('SUBMISSION_IN_FLIGHT');
+        const page = await api<MessagePageView>(windowSnapshotPath(targetRole, targetWindow, ctx.clientId), { signal });
+        if (signal.aborted || !ownsWindow()) return;
+        if (!isStreamCursor(page.streamCursor) || old.pending !== pending) throw new Error('SNAPSHOT_STALE');
+        const fresh = createEmptyState();
+        fresh.windows = old.windows;
+        fresh.windowId = targetWindow;
+        fresh.sceneStateRevision = old.sceneStateRevision + 1;
+        fresh.rowGeneration = old.rowGeneration ?? old.generation;
+        hydratePage({ ...ctx, state: { current: fresh } }, page, pending);
+        stageRevealFor(ctx)?.cancel();
+        fresh.generation = generation = ctx.nextGeneration();
+        ctx.state.current = fresh;
+        ctx.emit({ reason: 'load' });
+      }
+    },
     events: {
       execution(data) {
-        if (ctx.state.current.generation !== generation || !isConversationStreamFrame(data)) return;
+        if (!ownsWindow() || !isConversationStreamFrame(data)) return;
         const payload = data;
         if (payload.type === 'message_segments' && (!Array.isArray(payload.segments) ||
             !payload.segments.every(part => typeof part?.segmentId === 'string' && typeof part.text === 'string'))) return;
@@ -40,7 +79,7 @@ export function subscribeEvents(ctx: SessionContext, targetRole: string, targetW
       }
     },
     connection(next) {
-      if (ctx.state.current.generation !== generation || ctx.state.current.connection === next) return;
+      if (!ownsWindow() || ctx.state.current.connection === next) return;
       ctx.state.current.connection = next;
       ctx.emit({ reason: 'connection', message: next === 'closed' ? '实时连接已断开。' : undefined });
     }
@@ -58,6 +97,10 @@ function bindPending(current: SessionState, payload: Record<string, unknown>): P
   // 尚未收到 execution_started 时不认领事件，避免把同窗口的主动分享挂到本次发送上。
   if (pending.executionId === null) return null;
   if (executionId !== null && executionId !== pending.executionId) return null;
+  if (typeof payload.outputEpoch === 'number' && Number.isSafeInteger(payload.outputEpoch) && payload.outputEpoch > 0) {
+    if (pending.outputEpoch !== undefined && pending.outputEpoch !== payload.outputEpoch) return null;
+    pending.outputEpoch = payload.outputEpoch;
+  }
   if (replyMessageId !== null) pending.replyMessageId = replyMessageId;
   if (typeof payload.replySequence === 'number' && Number.isFinite(payload.replySequence)) {
     pending.replySequence = payload.replySequence;
@@ -93,6 +136,7 @@ function revealPending(
 
 export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView): void {
   const current = ctx.state.current;
+  if (payload.streamEpoch !== current.streamEpoch) return;
   if (current.pending?.awaitingSubmission) {
     current.pending.bufferedEvents.push(payload);
     return;
@@ -199,11 +243,11 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
           }
         }
         const added = pending.segments.length > before;
-        if (pending.shown === 0 && pending.segments.length > 0) {
+        if (pending.shown === 0 && before === 0 && pending.segments.length > 0) {
           const replyId = pending.replyMessageId ?? pending.executionId ?? 'pending';
           revealPending(ctx, current, pending, 1, `first:${replyId}:1`, () => {
             if (ctx.state.current !== current || current.pending !== pending || pending.shown !== 0) return;
-            pending.shown = 1;
+            revealThrough(ctx, pending, 1);
             const record = syntheticReplyRecord(pending, nextMessageSequence([...current.messages.values()].map(item => item.record)));
             const row = lastRowOf(rowsForMessage({ ...record, status: 'generating' }, pending.segments.slice(0, 1), ctx.rowIds.current!.id));
             if (row) current.current = row;
@@ -254,7 +298,7 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
           const replyId = pending.replyMessageId ?? pending.executionId ?? 'pending';
           revealPending(ctx, current, pending, target, `terminal:${replyId}:${target}`, () => {
             if (ctx.state.current !== current || current.pending !== pending) return;
-            pending.shown = pending.segments.length;
+            revealThrough(ctx, pending, pending.segments.length);
             settlePending(ctx);
           });
           return;
@@ -334,7 +378,7 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
           const replyId = pending.replyMessageId ?? pending.executionId ?? 'pending';
           revealPending(ctx, current, pending, target, `terminal:${replyId}:${target}`, () => {
             if (ctx.state.current !== current || current.pending !== pending) return;
-            pending.shown = pending.segments.length;
+            revealThrough(ctx, pending, pending.segments.length);
             settlePending(ctx);
           });
           return;

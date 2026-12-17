@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isRoleRuntimePath } from "../../infra/backend-paths.js";
-import { sha256, type TransferTables } from "./role-transfer-data.js";
+import { alignTransferDiary, sha256, type TransferTables } from "./role-transfer-data.js";
 import type { RoleTransferCredentialFilter } from "./role-transfer-credentials.js";
 import { detectImageFormat } from "../media/image-inspect.js";
 import { MAX_SCENE_REFERENCE_BYTES } from "../../storage/media/scene-reference.js";
@@ -108,6 +108,7 @@ export function captureTransferFiles(
   maxBytes = Number.POSITIVE_INFINITY,
 ): TransferFile[] {
   const files: TransferFile[] = [];
+  const diaries = new Map(tables.diaries.map(row => [`workspace/${row.relative_path}`, row]));
   let projectedBytes = 0;
   function capture(relative: string, directory: boolean): void {
     if (isRoleRuntimePath(relative)) badPath();
@@ -118,6 +119,7 @@ export function captureTransferFiles(
       files.push({ path: relative, kind: "directory" });
       const entries = fs.readdirSync(source, { withFileTypes: true });
       for (const entry of entries.sort((a, b) => comparePath(a.name, b.name))) {
+        if (relative.startsWith("workspace/diaries/") && /^\.nowadays-diary-[0-9a-f]{64}\.tmp$/.test(entry.name)) continue;
         capture(`${relative}/${entry.name}`, entry.isDirectory());
       }
       return;
@@ -130,9 +132,16 @@ export function captureTransferFiles(
     projectedBytes += projected;
     const data = readBoundedFile(source, remaining);
     credentials.assertSafeData(data, location);
+    const diary = diaries.get(relative);
+    if (diary) {
+      alignTransferDiary(diary, data);
+      if (credentials.text(String(diary.content)) !== diary.content) throw new Error("ROLE_TRANSFER_CREDENTIAL_IN_FILE:diary");
+      diaries.delete(relative);
+    }
     files.push({ path: relative, kind: "file", sha256: sha256(data), byteSize: data.length, data: data.toString("base64") });
   }
   capture("workspace", true);
+  if (diaries.size) throw new Error("ROLE_TRANSFER_DIARY_FILE_MISSING");
   for (const asset of materialPaths(tables)) capture(asset, false);
   return files.sort((a, b) => comparePath(a.path, b.path));
 }

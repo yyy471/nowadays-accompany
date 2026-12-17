@@ -19,6 +19,7 @@ import type {
 import type { LatestTurnView } from './latest-turn';
 import type { PerfRow } from './history';
 import type { PerformanceSnapshot } from './performance';
+import type { PresentationProgress } from './presentation-progress';
 import type { RowIdRegistry, SceneRequestError } from './window-model';
 import { mergeSegments, newerSceneTask, reconcileFinalSegments } from './window-model';
 
@@ -79,7 +80,7 @@ export function submitMessageBody(input: {
 }
 
 export type ConnectionState = 'connecting' | 'open' | 'retrying' | 'closed';
-export type SessionEventReason = 'load' | 'send' | 'retryReply' | 'storyContinue' | 'segment' | 'ready' | 'annotation' | 'terminal' | 'scene' | 'error' | 'connection' | 'history' | 'mutation';
+export type SessionEventReason = 'load' | 'reset' | 'send' | 'retryReply' | 'storyContinue' | 'segment' | 'ready' | 'annotation' | 'terminal' | 'scene' | 'error' | 'connection' | 'history' | 'mutation';
 
 export interface SessionEvent {
   reason: SessionEventReason;
@@ -171,6 +172,7 @@ export interface PendingReply {
   /** 故事续写的意图编号；用于在 SSE 中认领无用户消息的执行。 */
   storyIntentId: string | null;
   executionId: string | null;
+  outputEpoch?: number;
   replyMessageId: string | null;
   replySequence: number | null;
   replyCreatedAt: string | null;
@@ -207,6 +209,10 @@ export interface SessionState {
   current: PerfRow | null;
   error: string;
   cursor: number;
+  streamEpoch?: number;
+  resetting?: boolean;
+  /** 同窗控制帧只更新请求代际，不重新分配演出行号或中断已开始的声音。 */
+  rowGeneration?: number;
   lastEventId: number;
   generation: number;
   nextBefore: number | null;
@@ -253,6 +259,7 @@ export interface SubmissionRecord {
   content: string;
   submissionId: string;
   startCursor: number;
+  startStreamEpoch?: number;
   /** DL-208：动态答复的原提问；普通发送为空。 */
   replyToMessageId?: string | null;
   /** DL-232：同一提交标识的附件顺序与普通引用参与幂等身份。 */
@@ -262,6 +269,9 @@ export interface SubmissionRecord {
 
 /** 拆出的模块共享同一份可变引用，调用时读取最新值。 */
 export interface SessionContext {
+  clientId: string;
+  presentation: PresentationProgress | null;
+  nextGeneration: () => number;
   state: { current: SessionState };
   roleRef: { current: string };
   rowIds: { current: RowIdRegistry | null };
@@ -331,6 +341,15 @@ export function pendingSubmission(submissionKind: SubmissionKind | null = null):
     submittedMessageId: null, messageRecord: null, segments: [], shown: 0, terminal: null,
     error: '', awaitingExecution: true, startedAt: Date.now(), awaitingSubmission: true, bufferedEvents: []
   };
+}
+
+/** 仅在揭示闸放行后确认位置。终态合入历史前仍保留当前输出的身份。 */
+export function revealThrough(ctx: SessionContext, pending: PendingReply, shown: number) {
+  pending.shown = shown;
+  const { replyMessageId, executionId, outputEpoch } = pending;
+  if (replyMessageId && executionId && outputEpoch && shown > 0) {
+    ctx.presentation?.shown({ messageId: replyMessageId, executionId, outputEpoch }, shown);
+  }
 }
 
 export function rememberScene(current: SessionState, task: SceneTaskView): void {

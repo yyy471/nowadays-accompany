@@ -424,8 +424,8 @@ test("duplicate submission neither interrupts nor starts a second decision", { t
   }
 });
 
-test("a real new message supersedes the running reply and preserves its partial text in order", { timeout: 15_000 }, async () => {
-  const model = new GatedChatModel();
+test("a real new message supersedes the reply and preserves only published text in order", { timeout: 15_000 }, async () => {
+  const model = new GatedChatModel("旧句。未完");
   const fixture = createFixtureWithModel(model);
   try {
     const first = randomUUID();
@@ -462,7 +462,7 @@ test("a real new message supersedes the running reply and preserves its partial 
       messages.items.map((message) => [message.sender, message.status, message.content]),
       [
         ["user", "received", "旧问题"],
-        ["assistant", "interrupted", "旧"],
+        ["assistant", "interrupted", "旧句。"],
         ["user", "received", "换个问题"],
         ["assistant", "completed", "新回复"],
       ],
@@ -490,7 +490,7 @@ test("a real new message supersedes the running reply and preserves its partial 
       model.requests[1]?.messages.map((message) => [message.role, message.content]),
       [
         ["user", "旧问题"],
-        ["assistant", `[消息发送日 ${model.requests[1]?.messages[1]?.content.match(/^\[消息发送日 (\d{4}-\d{2}-\d{2})\]/)?.[1] ?? ""}]\n旧\n[以上回复中断，未完成]`],
+        ["assistant", `[消息发送日 ${model.requests[1]?.messages[1]?.content.match(/^\[消息发送日 (\d{4}-\d{2}-\d{2})\]/)?.[1] ?? ""}]\n旧句。\n[以上回复中断，未完成]`],
         ["user", "换个问题"],
       ],
     );

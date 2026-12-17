@@ -23,6 +23,7 @@ import { MemoryEmbeddingSettingsService } from "../application/memory/memory-emb
 import type { EmbeddingPort } from "../application/memory/memory-hybrid-search.js";
 import {
   MemoryRuntime,
+  recoverDiariesOnStartup,
   type MemoryModelFactory,
 } from "../application/memory/memory-runtime.js";
 import { MessageService } from "../application/conversation/message-service.js";
@@ -800,6 +801,7 @@ function assembleBackendApp(
   })();
   registerStartupStop(closeRuntime);
   sweepToolImages(config.dataRoot);
+  recoverDiariesOnStartup(appStore, memoryService);
   dailyOutfit.start();
   memoryRuntime?.recoverOnStartup();
   conversation.recoverOnStartup();

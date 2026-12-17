@@ -217,7 +217,7 @@ test("DL-224 B：热聊记忆整理后延迟 10 分钟反思，新来信或打�
 
 test("DL-225 晚间回顾区分同窗现场和短信，标明被打断的回复", { timeout: 15_000 }, async () => {
   let clockMs = Date.parse("2026-11-06T12:30:00.000Z");
-  const model = new GatedChatModel();
+  const model = new GatedChatModel("旧句。未发表");
   const f = createFixtureWithModel(model, {
     now: () => new Date(clockMs),
     timeZone: "Asia/Shanghai",
@@ -242,7 +242,7 @@ test("DL-225 晚间回顾区分同窗现场和短信，标明被打断的回复"
     assert.ok(review.tools.some(tool => tool.name === "state_update"));
     const chat = review.turnContext!.split("【今日直聊近期原话】\n")[1]!.split("\n【回顾指引】")[0]!;
     assert.match(chat, /\[现场\] 用户：明天在哪见？/u);
-    assert.match(chat, /\[现场\]\[回复中断，未完成\] 阿澄：旧$/mu);
+    assert.match(chat, /\[现场\]\[回复中断，未完成\] 阿澄：旧句。$/mu);
     assert.match(chat, /\[短信\] 用户：明天在哪见？/u);
     assert.match(chat, /\[短信\] 阿澄：新回复/u);
   } finally {
@@ -358,7 +358,13 @@ test("DL-225 晚间回顾、Layer 4 材料边界及日记 append/rewrite 全链�
     assert.ok(chatBlock.length <= 10_200, `实际直聊区字符长度超出上限：${chatBlock.length}`);
     assert.match(chatBlock, /第28条/);
 
-  // 验证角色通过 diary_write(mode="append") 成功追加同一篇日记。
+    // 日记操作与已派发的内部步骤使用同一个稳定标识，不能信任模型侧的 wire callId。
+    f.app.roleAccess.withStore(f.roleId, ({ business: { db } }) => {
+      assert.equal(db.prepare(`SELECT count(*) FROM diary_write_journal j JOIN execution_stream_events e
+        ON j.operation_id='diary:' || json_extract(e.payload_json,'$.internalStepKey')
+        WHERE j.diary_id=? AND j.operation_kind='append' AND j.state='completed' AND j.target_content=''
+          AND e.event_type='tool_started'`).pluck().get(diaryEarly.diaryId), 1);
+    });
     const finalDiary = f.app.services.memory.getDiary(f.roleId, diaryEarly.diaryId);
     assert.match(finalDiary.content, /上午记了一小笔。/);
     assert.match(finalDiary.content, /夜里安静下来，把白天没来得及写完的事补进同一篇日记。/);

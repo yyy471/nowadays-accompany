@@ -216,7 +216,9 @@ export interface MessagePageView {
   nextAfter: number | null;
   nextBefore: number | null;
   segments: SegmentView[];
-  activeReply: { messageId: string; executionId: string; text: string } | null;
+  activeReply: { messageId: string; executionId: string; outputEpoch?: number; text: string; segments?: SegmentView[] } | null;
+  presentationAck?: import('../../../../backend/src/domain/conversation-stream').PresentationAck | null;
+  streamCursor?: import('../../../../backend/src/domain/conversation-stream').StreamCursor;
   failedReply?: FailedReplyView | null;
   awaitingReply?: { executionId: string; messageId: string; receiptSummary?: string; stage?: string } | null;
   cursor: number;

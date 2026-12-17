@@ -34,6 +34,7 @@ const SUITE = [
   "settings-binding-recovery.e2e.cjs",
   "token-usage.e2e.cjs",
   "dialogue-layout.e2e.cjs",
+  "stream-cursor-v2.e2e.cjs",
   "ui-lab.e2e.cjs",
   "dl206-stage-frame.e2e.cjs",
   "cross-page-share.e2e.cjs",

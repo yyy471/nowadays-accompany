@@ -453,7 +453,10 @@ test("换装当轮使用新服饰差分，下一轮按唯一名称绑定", { tim
     assert.ok(switchReply!.length > 1);
     assert.deepEqual(
       switchReply!.map((segment) => [segment.outfitId, segment.homeAssetId, segment.spriteAssetId]),
-      switchReply!.map((segment) => [ids.newOutfit, newOutfit.home!.assetId, segment.text === after ? ids.newSprite : null]),
+      // DL-270：换装前已发布的句段沿用当时的演出，工具续轮只能影响新增句段。
+      switchReply!.map((segment) => segment.text === after
+        ? [ids.newOutfit, newOutfit.home!.assetId, ids.newSprite]
+        : [oldOutfit.outfitId, oldOutfit.home!.assetId, ids.oldSprite]),
     );
     assert.deepEqual(nextReply!.map((segment) => segment.spriteAssetId), [ids.newSprite]);
     assert.deepEqual(ambiguousReply!.map((segment) => segment.spriteAssetId), [null]);
@@ -463,6 +466,7 @@ test("换装当轮使用新服饰差分，下一轮按唯一名称绑定", { tim
         .filter((event) => event.type === "message_segments" && event.payload.partial === true)
         .flatMap((event) => event.payload.segments as MessageSegmentRecord[]),
     );
+    assert.deepEqual(liveSegments.filter(s => s.messageId === assistants[0]!.messageId), switchReply);
     const live = liveSegments.find((segment) => segment.text === after);
     assert.deepEqual(
       [live?.outfitId, live?.homeAssetId, live?.spriteAssetId],

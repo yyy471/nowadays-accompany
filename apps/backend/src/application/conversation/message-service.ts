@@ -5,6 +5,9 @@ import type {
   MessageSegmentRecord,
 } from "../../domain/conversation.js";
 import type { SceneImageTaskRecord } from "../../domain/scene-image.js";
+import type { PresentationAck, StreamCursor } from "../../domain/conversation-stream.js";
+import { PresentationAckStore } from "../../storage/conversation/presentation-ack-store.js";
+import { StreamReplay } from "../../storage/conversation/stream-replay.js";
 import type {
   ListMessagesResult,
   MessagePageQuery,
@@ -33,6 +36,8 @@ export interface MessagePageResult extends ListMessagesResult {
   awaitingReply: ReturnType<ConversationStore["getAwaitingReply"]>;
   /** 与本次读取同一快照边界的 SSE 游标。 */
   cursor: number;
+  streamCursor: StreamCursor;
+  presentationAck?: PresentationAck | null;
   /** 本页消息关联的过场图任务与结果引用。 */
   sceneImages: SceneImageTaskRecord[];
   /** DL-204：当前窗口最新轮能力；内部窗口或无消息时为 null。 */
@@ -118,6 +123,7 @@ export class MessageService {
     before: number | null = null,
     attachmentFilter: AttachmentHistoryFilter = "all",
     channel?: MessagePageQuery["channel"],
+    clientId?: string,
   ): MessagePageResult {
     return this.access.withStore(roleId, (storage) => {
       const db = storage.business.db;
@@ -132,14 +138,24 @@ export class MessageService {
           ...(channel === undefined ? {} : { channel }),
         });
         const store = new ConversationStore(db, roleId);
+        // 与游标共用本次读快照。V61 的当前回复仅投影宿主已发布部分。
+        const activeReply = store.getActiveReply(windowId, channel);
+        const streamCursor = new StreamReplay(db, roleId).snapshotCursor(windowId);
+        const presentationAck = clientId && activeReply?.outputEpoch !== undefined
+          ? new PresentationAckStore(db, roleId).getAck({
+              clientId, windowId, executionId: activeReply.executionId, outputEpoch: activeReply.outputEpoch,
+            })
+          : undefined;
         const messageIds = page.items.map((message) => message.messageId);
         return {
           ...page,
           segments: store.listMessageSegmentsForMessages(windowId, messageIds),
-          activeReply: store.getActiveReply(windowId, channel),
+          activeReply,
           failedReply: store.getFailedReply(windowId, true),
           awaitingReply: store.getAwaitingReply(windowId),
-          cursor: store.latestEventId(windowId),
+          cursor: streamCursor.eventId,
+          streamCursor,
+          ...(presentationAck === undefined ? {} : { presentationAck }),
           sceneImages: new SceneImageStore(db, roleId).listForMessages(
             windowId,
             messageIds,
@@ -149,6 +165,24 @@ export class MessageService {
           openingLocked: store.isOpeningLocked(windowId),
         };
       })();
+    });
+  }
+
+  recordPresentationAck(roleId: string, windowId: string, input: Omit<PresentationAck, "windowId" | "updatedAt">): PresentationAck {
+    return this.access.withStore(roleId, ({ business }) => {
+      try {
+        return new PresentationAckStore(business.db, roleId).recordAck({
+          ...input, windowId, updatedAt: this.now().toISOString(),
+        });
+      } catch (error) {
+        if (error instanceof Error && error.message === "PRESENTATION_ACK_OUT_OF_RANGE") {
+          throw new AppError(400, error.message, "确认位置超出本窗口该次回复的已发布范围");
+        }
+        if (error instanceof Error && error.message === "PRESENTATION_ACK_INVALID") {
+          throw new AppError(400, error.message, "演出确认参数无效");
+        }
+        throw error;
+      }
     });
   }
 

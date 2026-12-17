@@ -1,6 +1,24 @@
 import type { RequiredColumns, RequiredIndex } from "./schema-verify.js";
 
 export const BUSINESS_COLUMNS: readonly RequiredColumns[] = [
+  { table: "execution_outputs", columns: [
+    "execution_id", "output_epoch", "role_id", "window_id", "message_id", "channel",
+    "state", "published_text", "published_end", "published_ordinal", "parser_version", "created_at", "updated_at",
+  ] },
+  { table: "execution_drafts", columns: [
+    "execution_id", "output_epoch", "revision", "clean_text", "updated_at",
+  ] },
+  { table: "published_output_units", columns: [
+    "execution_id", "output_epoch", "ordinal", "segment_id", "start_offset", "end_offset",
+    "kind", "publication_event_id", "performance_json", "created_at",
+  ] },
+  { table: "conversation_stream_cursors", columns: [
+    "role_id", "window_id", "stream_epoch", "high_watermark", "retained_after", "updated_at",
+  ] },
+  { table: "presentation_acks", columns: [
+    "window_id", "client_id", "execution_id", "output_epoch", "through_ordinal", "last_audio_ordinal",
+    "updated_at",
+  ] },
   {
     table: "scene_extraction_jobs",
     columns: [
@@ -219,6 +237,11 @@ export const BUSINESS_COLUMNS: readonly RequiredColumns[] = [
     table: "diaries",
     columns: ["diary_id", "role_id", "relative_path", "content", "content_hash"],
   },
+  { table: "diary_write_journal", columns: [
+    "operation_id", "role_id", "diary_id", "operation_kind", "relative_path", "previous_hash",
+    "target_hash", "target_content", "event_ids_json", "metadata_json", "state", "error_code",
+    "created_at", "updated_at",
+  ] },
   {
     table: "memory_recalls",
     columns: ["execution_id", "record_type", "record_id"],
@@ -380,6 +403,30 @@ export const BUSINESS_COLUMNS: readonly RequiredColumns[] = [
 ];
 
 export const BUSINESS_INDEXES: readonly RequiredIndex[] = [
+  {
+    name: "idx_diary_write_pending", table: "diary_write_journal", columns: ["role_id", "diary_id"],
+    unique: true, partial: true, predicate: "state IN ('prepared','file_committed')",
+  },
+  {
+    name: "idx_diary_write_recovery", table: "diary_write_journal", columns: ["role_id", "state", "created_at"],
+    unique: false, partial: false,
+  },
+  {
+    name: "idx_execution_output_open", table: "execution_outputs", columns: ["execution_id"],
+    unique: true, partial: true, predicate: "state = 'open'",
+  },
+  {
+    name: "idx_execution_output_message", table: "execution_outputs", columns: ["message_id", "output_epoch"],
+    unique: false, partial: false,
+  },
+  {
+    name: "idx_execution_output_window", table: "execution_outputs", columns: ["role_id", "window_id", "updated_at"],
+    unique: false, partial: false,
+  },
+  {
+    name: "idx_published_unit_segment", table: "published_output_units", columns: ["segment_id"],
+    unique: true, partial: true, predicate: "segment_id IS NOT NULL",
+  },
   {
     name: "idx_scene_extraction_open", table: "scene_extraction_jobs", columns: ["role_id", "window_id", "sequence"],
     unique: false, partial: true, predicate: "status IN ('pending', 'running')",

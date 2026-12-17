@@ -1,3 +1,4 @@
+import type { OutputCheckpoint } from "./execution-output.js";
 import type { MemoryDelivery, ModelMessage, ModelToolSpec } from "./model.js";
 import type { MessageAttachmentView } from "./message-attachment.js";
 import type { MessageReferenceView } from "./message-reference.js";
@@ -108,6 +109,7 @@ export interface MessageDetail {
 
 /** 打开窗口时读取的未完成回复快照；正文文字仍以流事件为增量。 */
 export interface ConversationActiveReply {
+  outputEpoch?: number;
   channel?: "scene" | "phone";
   messageId: string;
   executionId: string;
@@ -183,7 +185,7 @@ export type ConversationToolSource =
 export interface ConversationToolContext {
   /** 派发前已落库的主机调用号。工程代理同样传给外部 MCP 用于关联。 */
   toolCallId?: string;
-  /** 由宿主注入，仅 task_control 可获得，第三方工具不可访问。 */
+  /** 由宿主注入，仅 task_control 和 memory_write 可获得，第三方工具不可访问。 */
   internalStepKey?: string;
   reviewRound?: (request: { kind: "scene" | "verdict"; system: string; input: string }) => Promise<string>;
   /** 仅官方制卡工具可申请独立模型轮。不能访问会话历史、记忆或工具。 */
@@ -288,6 +290,7 @@ export interface AgentSceneOutputContext {
 export type ExecutionNode = "model" | "tools" | "closing" | "done";
 
 export interface AgentExecutionState {
+  outputCheckpoint?: OutputCheckpoint;
   executionId: string;
   roleId: string;
   windowId: string;

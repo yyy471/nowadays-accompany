@@ -3,6 +3,7 @@
  * 并处理分页/事件抵达后的消息与句段合并。保持纯逻辑，便于测试。
  */
 import type { MessagePageView, MessageView, SegmentView } from './api-types';
+import { isStreamCursor } from '../../../../backend/src/domain/conversation-stream';
 import type { PerfRow } from './history';
 import type { PerfScene } from './performance';
 import {
@@ -18,6 +19,7 @@ import {
 } from './window-model';
 import type {
   ConversationSnapshot,
+  PendingReply,
   SegmentAnnotationItem,
   SessionContext,
   SessionState
@@ -142,7 +144,7 @@ export function buildSnapshot(
     activeId: current.pending === null || pendingChannel === "phone" ? null : (current.pending.replyMessageId ?? '__reply__'),
     canAdvance: current.pending !== null && current.pending.shown < current.pending.segments.length,
     current: currentRow,
-    generation: current.generation,
+    generation: current.rowGeneration ?? current.generation,
     error: current.pending?.error || current.error,
     scenes,
     sceneImagesAvailable: current.sceneImagesAvailable,
@@ -198,8 +200,12 @@ export function buildSnapshot(
 }
 
 /** 初次加载窗口快照：合并历史消息、活动回复与过场图任务。 */
-export function hydratePage(ctx: SessionContext, page: MessagePageView): void {
+export function hydratePage(ctx: SessionContext, page: MessagePageView, previous?: PendingReply | null): void {
   const current = ctx.state.current;
+  if (page.streamCursor !== undefined && !isStreamCursor(page.streamCursor)) throw new Error('INVALID_STREAM_CURSOR');
+  current.streamEpoch = page.streamCursor?.streamEpoch;
+  current.cursor = current.lastEventId = page.streamCursor?.eventId ?? page.cursor;
+  current.nextBefore = current.historyBefore = page.nextBefore;
   current.failedReply = page.failedReply ?? null;
   // DL-203：整页重载后从消息快照恢复同一失败续写意图；不可重试时投影为 null。
   applyStoryRetryProjection(current, page.storyRetry);
@@ -217,28 +223,38 @@ export function hydratePage(ctx: SessionContext, page: MessagePageView): void {
   const grouped = groupSegments(page.segments);
   const activeReply = page.activeReply;
   for (const message of page.items) {
-    const segments = grouped.get(message.messageId) ?? [];
-    if (activeReply !== null && activeReply.messageId === message.messageId) {
+    const active = activeReply?.messageId === message.messageId ? activeReply : null;
+    const segments = active?.segments ?? grouped.get(message.messageId) ?? [];
+    // 重置期间生成可能已结束。若仍在读同一条回复，保留未揭示的末段，继续按句推进。
+    const finishing = !activeReply && !page.awaitingReply && previous?.replyMessageId === message.messageId &&
+      previous.shown < segments.length && (message.status === 'completed' || message.status === 'interrupted');
+    if (active || finishing) {
+      const executionId = active?.executionId ?? previous!.executionId;
+      const outputEpoch = active ? active.outputEpoch : previous?.outputEpoch;
+      const shown = executionId && outputEpoch && ctx.presentation
+        ? ctx.presentation.restore({ messageId: message.messageId, executionId, outputEpoch }, segments.length, page.presentationAck)
+        : Math.min(segments.length, previous?.replyMessageId === message.messageId ? previous.shown : 1);
       current.pending = {
         submissionKind: null,
         storyIntentId: null,
-        executionId: activeReply.executionId,
+        executionId,
+        outputEpoch,
         replyMessageId: message.messageId,
         replySequence: message.sequence,
         replyCreatedAt: message.createdAt,
         submittedMessageId: page.awaitingReply?.messageId ?? null,
         messageRecord: message,
-        ...(message.channel === "phone" ? { channel: "phone" as const, phoneText: activeReply.text } : {}),
+        ...(message.channel === "phone" ? { channel: "phone" as const, phoneText: active?.text } : {}),
         segments,
-        shown: segments.length,
-        terminal: null,
+        shown,
+        terminal: finishing ? message.status : null,
         error: '',
         awaitingExecution: false,
         startedAt: parseDate(message.createdAt),
         awaitingSubmission: false,
         bufferedEvents: []
       };
-      const shownRows = rowsForMessage(message, segments, ctx.rowIds.current!.id);
+      const shownRows = shown ? rowsForMessage(message, segments.slice(0, shown), ctx.rowIds.current!.id) : [];
       current.current = lastRowOf(shownRows) ?? current.current;
       continue;
     }
@@ -247,6 +263,15 @@ export function hydratePage(ctx: SessionContext, page: MessagePageView): void {
   if (!current.pending && page.awaitingReply) {
     current.pending = { ...pendingSubmission(), executionId: page.awaitingReply.executionId,
       submittedMessageId: page.awaitingReply.messageId, awaitingSubmission: false, awaitingExecution: false };
+  }
+  // 消息落库到执行领取之间还没有 awaitingReply。只保留本窗已确认、仍在队尾等待的那次提交。
+  if (!current.pending && !page.failedReply && previous?.awaitingExecution && !previous.awaitingSubmission &&
+      previous.submittedMessageId && previous.executionId === null) {
+    const submitted = current.messages.get(previous.submittedMessageId)?.record;
+    if (submitted?.sender === 'user' && submitted.status === 'received' &&
+        page.items.every(item => item.sequence <= submitted.sequence)) {
+      current.pending = { ...previous, bufferedEvents: [] };
+    }
   }
   current.sceneImagesAvailable = Array.isArray(page.sceneImages);
   current.openingLocked = Boolean(page.openingLocked);

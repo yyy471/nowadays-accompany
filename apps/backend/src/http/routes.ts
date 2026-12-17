@@ -65,6 +65,7 @@ import {
   ROLE_CONFIG_WRITES,
 } from "./config-writes.js";
 import { InputStateInvalidError, SseCursorInvalidError, AppError } from "../domain/errors.js";
+import { isStreamCursor, type StreamCursor } from "../domain/conversation-stream.js";
 import { attachmentHistoryFilterSchema } from "../domain/message-reference.js";
 import { resourceKindSchema } from "../domain/resource.js";
 import {
@@ -871,6 +872,7 @@ export function registerApiRoutes(
           before,
           attachmentFilter,
           channel ?? undefined,
+          streamClientId(url),
         ),
       };
     },
@@ -922,6 +924,23 @@ export function registerApiRoutes(
       );
       if (!body.alreadyDeleted && body.message.sender === "assistant") services.feedEvents.emit("activity", roleId);
       return { status: 200, body };
+    },
+  );
+
+  router.add(
+    "POST",
+    "/v1/roles/:roleId/windows/:windowId/presentation-ack",
+    async ({ request, params }): Promise<JsonResponse> => {
+      const parsed = presentationAckSchema.safeParse(await readJsonBody(request));
+      if (!parsed.success) throw new HttpError(400, "PRESENTATION_ACK_INVALID", "演出确认参数无效");
+      const { clientId, executionId, outputEpoch, throughOrdinal, lastAudioOrdinal } = parsed.data;
+      return {
+        status: 200,
+        body: services.messages.recordPresentationAck(params.roleId ?? "", params.windowId ?? "", {
+          clientId, executionId, outputEpoch, throughOrdinal,
+          ...(lastAudioOrdinal === undefined ? {} : { lastAudioOrdinal }),
+        }),
+      };
     },
   );
 
@@ -1007,13 +1026,12 @@ export function registerApiRoutes(
     "GET",
     "/v1/roles/:roleId/windows/:windowId/events",
     async ({ request, response, params, url }): Promise<undefined> => {
-      const after = parseSseCursor(request, url);
-      const clientId = url.searchParams.get("clientId");
+      const cursor = parseWindowStreamCursor(request, url);
       await services.conversation.streamEvents({
         roleId: params.roleId ?? "",
         windowId: params.windowId ?? "",
-        after,
-        clientId,
+        ...cursor,
+        clientId: cursor.protocol === 2 ? streamClientId(url) ?? null : url.searchParams.get("clientId"),
         request,
         response,
       });
@@ -1719,6 +1737,53 @@ export function registerApiRoutes(
   registerImageServiceRoutes(router, services);
 
   return router;
+}
+
+const clientIdSchema = z.string().trim().min(1).max(128);
+const presentationAckSchema = z.strictObject({
+  clientId: clientIdSchema,
+  executionId: z.string().trim().min(1).max(128),
+  outputEpoch: z.int().positive(),
+  throughOrdinal: z.int().nonnegative(),
+  lastAudioOrdinal: z.int().nonnegative().optional(),
+});
+
+function streamClientId(url: URL): string | undefined {
+  const values = url.searchParams.getAll("clientId");
+  if (!values.length) return undefined;
+  const id = clientIdSchema.safeParse(values[0]);
+  if (values.length !== 1 || !id.success) throw new HttpError(400, "INVALID_QUERY", "clientId 无效");
+  return id.data;
+}
+
+function parseWindowStreamCursor(request: import("node:http").IncomingMessage, url: URL) {
+  const params = url.searchParams;
+  const protocol = params.get("protocol");
+  const epoch = params.get("streamEpoch");
+  if ((protocol === null || protocol === "1") && epoch === null) {
+    return { protocol: 1 as const, after: parseSseCursor(request, url) };
+  }
+  if ((protocol !== null && protocol !== "2") ||
+      ["protocol", "streamEpoch", "after"].some(key => params.getAll(key).length > 1)) {
+    throw new SseCursorInvalidError(protocol);
+  }
+  const cursors: StreamCursor[] = [];
+  function add(rawEpoch: string | null, rawId: string | null) {
+    const cursor = { streamEpoch: Number(rawEpoch), eventId: Number(rawId) };
+    if (!/^\d+$/.test(rawEpoch ?? "") || !/^\d+$/.test(rawId ?? "") || !isStreamCursor(cursor)) {
+      throw new SseCursorInvalidError([rawEpoch, rawId]);
+    }
+    cursors.push(cursor);
+  }
+  const after = params.get("after");
+  if (epoch !== null || after !== null) add(epoch, after);
+  const header = request.headers["last-event-id"];
+  if (header !== undefined) {
+    const parts = typeof header === "string" ? header.split(":") : [];
+    if (parts.length !== 2) throw new SseCursorInvalidError(header);
+    add(parts[0]!, parts[1]!);
+  }
+  return { protocol: 2 as const, cursors };
 }
 
 function parseSseCursor(

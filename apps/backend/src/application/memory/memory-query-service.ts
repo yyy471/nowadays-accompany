@@ -1,11 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { memoryQueryTokens } from "../../domain/memory-query-tokens.js";
-import fs from "node:fs";
-import path from "node:path";
 import type Database from "better-sqlite3";
 import {
   AppError,
   DiaryFileMissingError,
+  DiaryNotFoundError,
   InvalidMemoryCorrectionError,
   MemoryQueryFailedError,
 } from "../../domain/errors.js";
@@ -38,6 +37,8 @@ import {
 } from "../../domain/memory.js";
 import { localDateFromIso, sha256 } from "../../storage/memory/evidence.js";
 import { MemoryStore, type MemoryStatus } from "../../storage/memory/memory-store.js";
+import { DiaryWriteRecovery, readDiaryFile, safeWorkspacePath } from "./diary-write-recovery.js";
+import type { RoleStorage } from "../../storage/core/role-storage.js";
 import { claimSearchText, searchableClaims } from "../../storage/memory/memory-store-types.js";
 import type { RoleAccess } from "../role/role-access.js";
 import { eventWorldbookReferences, type EventWorldbookReference } from "../../storage/role/worldbook-store.js";
@@ -250,6 +251,7 @@ export class MemoryQueryService {
   ): MemorySearchOutcome {
     context.signal?.throwIfAborted();
     return this.access.withStore(roleId, (storage) => {
+      if (!request.types?.length || request.types.includes("diary")) this.diaryWrites(roleId, storage).recoverPending();
       const store = new MemoryStore(storage.business.db);
       const retrievalId = randomUUID();
       const now = this.now().toISOString();
@@ -319,6 +321,7 @@ export class MemoryQueryService {
     // 避免查询超时/失败时浪费缓存读取与解码，并支持按候选集合缩小 SQL 读取范围（411 R3-09）。
     signal?.throwIfAborted();
     const prepared = this.access.withStore(roleId, (storage) => {
+      if (!request.types?.length || request.types.includes("diary")) this.diaryWrites(roleId, storage).recoverPending();
       const db = storage.business.db;
       const candidates = this.collectCandidates(db, roleId, request);
       const matches = this.matchDocuments(db, roleId, tokens);
@@ -867,133 +870,87 @@ export class MemoryQueryService {
     });
   }
 
+  private diaryWrites(roleId: string, storage: RoleStorage): DiaryWriteRecovery {
+    return new DiaryWriteRecovery(storage.business.db, roleId, () => storage.paths.workspaceDir, this.now);
+  }
+
+  recoverPendingDiaries(roleId: string) {
+    return this.access.withStore(roleId, storage => this.diaryWrites(roleId, storage).recoverPending());
+  }
+
   listDiaries(roleId: string): DiaryRecord[] {
-    return this.access.withStore(roleId, (storage) =>
-      new MemoryStore(storage.business.db).listDiaries(roleId),
-    );
-  }
-
-  createDiary(
-    roleId: string,
-    input: DiaryCreateInput,
-  ): DiaryDetail {
-    return this.access.withStore(roleId, (storage) => {
-      const store = new MemoryStore(storage.business.db);
-      const diaryId = randomUUID();
-      const occurredAt = input.occurredAt ?? this.now().toISOString();
-      const experienceDate = localDateFromIso(occurredAt, this.timeZone);
-      const relativePath = `diaries/${experienceDate}/${diaryId}.md`;
-      const target = safeWorkspacePath(storage.paths.workspaceDir, relativePath);
-      const contentHash = sha256(input.content);
-      const eventIds = [...new Set(input.eventIds ?? [])];
-      this.writeDiaryFileAtomic(target, input.content);
-      try {
-        storage.business.db.transaction(() =>
-          store.createDiary({
-            diaryId,
-            roleId,
-            relativePath,
-            content: input.content,
-            contentHash,
-            occurredAt,
-            experienceDate,
-            eventIds,
-            now: this.now().toISOString(),
-          }),
-        )();
-      } catch (error) {
-        fs.rmSync(target, { force: true });
-        throw error;
-      }
-      return store.getDiary(roleId, diaryId);
+    return this.access.withStore(roleId, storage => {
+      this.diaryWrites(roleId, storage).recoverPending();
+      return new MemoryStore(storage.business.db).listDiaries(roleId);
     });
   }
 
-  /**
-   * DL-225：向已有日记末尾追加段落（append）或重写整篇日记（rewrite）。
-   * 同步更新工作空间 Markdown、diaries 内容与哈希、diary_events 关联与 FTS 检索索引。
-   */
-  updateDiary(
-    roleId: string,
-    diaryId: string,
-    input: DiaryUpdateInput,
-  ): DiaryDetail {
-    return this.access.withStore(roleId, (storage) => {
-      const store = new MemoryStore(storage.business.db);
-      const existing = store.getDiary(roleId, diaryId);
-      const target = safeWorkspacePath(storage.paths.workspaceDir, existing.relativePath);
-      let hadFile = true;
-      let previousContent: string;
-      try {
-        previousContent = fs.readFileSync(target, "utf8");
-      } catch {
+  createDiary(roleId: string, input: DiaryCreateInput): DiaryDetail {
+    return this.access.withStore(roleId, storage => {
+      const writes = this.diaryWrites(roleId, storage);
+      const eventIds = [...new Set(input.eventIds ?? [])];
+      const requestHash = sha256(JSON.stringify(["create", input.content, input.occurredAt, eventIds]));
+      return writes.write(input.operationId ?? randomUUID(), requestHash, () => {
+        writes.recoverPending();
+        const diaryId = randomUUID();
+        const createdAt = this.now().toISOString();
+        const occurredAt = input.occurredAt ?? createdAt;
+        const experienceDate = localDateFromIso(occurredAt, this.timeZone);
+        return {
+          diaryId, operationKind: "create", relativePath: `diaries/${experienceDate}/${diaryId}.md`,
+          previousHash: null, targetHash: sha256(input.content), targetContent: input.content,
+          eventIds, metadata: { occurredAt, experienceDate }, createdAt,
+        };
+      });
+    });
+  }
+
+  /** DL-225：以工作空间原文为追加底稿，只在首次准备时拼接一次。 */
+  updateDiary(roleId: string, diaryId: string, input: DiaryUpdateInput): DiaryDetail {
+    return this.access.withStore(roleId, storage => {
+      const writes = this.diaryWrites(roleId, storage);
+      const eventIds = [...new Set(input.eventIds ?? [])];
+      const requestHash = sha256(JSON.stringify([input.mode, diaryId, input.content, eventIds]));
+      return writes.write(input.operationId ?? randomUUID(), requestHash, () => {
+        writes.recoverPending(diaryId);
+        const snapshot = new MemoryStore(storage.business.db).findDiarySnapshot(roleId, diaryId);
+        if (!snapshot) throw new DiaryNotFoundError(diaryId);
+        const { relativePath, occurredAt, experienceDate } = snapshot.detail;
+        const file = readDiaryFile(safeWorkspacePath(storage.paths.workspaceDir, relativePath));
+        let targetContent = input.content;
         if (input.mode === "append") {
-          throw new DiaryFileMissingError(diaryId);
+          if (!file) throw new DiaryFileMissingError(diaryId);
+          targetContent = mergeDiaryAppendContent(file.content, input.content);
         }
-        hadFile = false;
-        previousContent = existing.content;
-      }
-      const nextContent =
-        input.mode === "rewrite"
-          ? input.content
-          : mergeDiaryAppendContent(previousContent, input.content);
-      const contentHash = sha256(nextContent);
-      const eventIds = [...new Set(input.eventIds ?? [])];
-      this.writeDiaryFileAtomic(target, nextContent);
-      try {
-        storage.business.db.transaction(() =>
-          store.updateDiarySnapshot({
-            roleId,
-            diaryId,
-            content: nextContent,
-            contentHash,
-            ...(eventIds.length === 0 ? {} : { eventIds }),
-            now: this.now().toISOString(),
-          }),
-        )();
-      } catch (error) {
-        if (hadFile) {
-          this.writeDiaryFileAtomic(target, previousContent);
-        } else {
-          fs.rmSync(target, { force: true });
-        }
-        throw error;
-      }
-      return store.getDiary(roleId, diaryId);
+        return {
+          diaryId, operationKind: input.mode, relativePath, previousHash: file?.hash ?? null,
+          targetHash: sha256(targetContent), targetContent, eventIds,
+          metadata: { occurredAt, experienceDate, snapshotHash: snapshot.contentHash }, createdAt: this.now().toISOString(),
+        };
+      });
     });
-  }
-
-  private writeDiaryFileAtomic(target: string, content: string): void {
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    const tempPath = `${target}.tmp-${randomUUID()}`;
-    fs.writeFileSync(tempPath, content, "utf8");
-    fs.renameSync(tempPath, target);
   }
 
   getDiary(roleId: string, diaryId: string): DiaryDetail {
     return this.access.withStore(roleId, (storage) => {
+      this.diaryWrites(roleId, storage).recoverPending(diaryId);
       const store = new MemoryStore(storage.business.db);
-      const diary = store.getDiary(roleId, diaryId);
-      const filePath = safeWorkspacePath(storage.paths.workspaceDir, diary.relativePath);
-      let content: string;
+      const snapshot = store.findDiarySnapshot(roleId, diaryId);
+      if (!snapshot) throw new DiaryNotFoundError(diaryId);
+      const filePath = safeWorkspacePath(storage.paths.workspaceDir, snapshot.detail.relativePath);
+      let file;
       try {
-        content = fs.readFileSync(filePath, "utf8");
+        file = readDiaryFile(filePath);
       } catch {
         throw new DiaryFileMissingError(diaryId);
       }
-      const contentHash = sha256(content);
-      storage.business.db.transaction(() => {
-        if (contentHash !== sha256(diary.content)) {
-          store.updateDiarySnapshot({
-            roleId,
-            diaryId,
-            content,
-            contentHash,
-            now: this.now().toISOString(),
-          });
-        }
-      })();
-      return { ...diary, content };
+      if (!file) throw new DiaryFileMissingError(diaryId);
+      const { content, hash: contentHash } = file;
+      if (contentHash === snapshot.contentHash && content === snapshot.detail.content) return snapshot.detail;
+      const updated = storage.business.db.transaction(() => store.updateDiarySnapshot({
+        roleId, diaryId, content, contentHash, now: this.now().toISOString(),
+      }))();
+      return { ...updated, content, eventIds: snapshot.detail.eventIds };
     });
   }
 
@@ -1015,48 +972,23 @@ export class MemoryQueryService {
       MAX_DIARY_SEGMENT_CHARS,
       Math.max(1, Math.floor(options.maxChars ?? DEFAULT_DIARY_SEGMENT_CHARS)),
     );
-    return this.access.withStore(roleId, (storage) => {
-      const store = new MemoryStore(storage.business.db);
-      const diary = store.getDiary(roleId, diaryId);
-      const filePath = safeWorkspacePath(
-        storage.paths.workspaceDir,
-        diary.relativePath,
-      );
-      let content: string;
-      try {
-        content = fs.readFileSync(filePath, "utf8");
-      } catch {
-        throw new DiaryFileMissingError(diaryId);
-      }
-      const contentHash = sha256(content);
-      storage.business.db.transaction(() => {
-        if (contentHash !== sha256(diary.content)) {
-          store.updateDiarySnapshot({
-            roleId,
-            diaryId,
-            content,
-            contentHash,
-            now: this.now().toISOString(),
-          });
-        }
-      })();
-      const chars = Array.from(content);
-      const totalChars = chars.length;
-      const start = Math.min(fromChar, totalChars);
-      const end = Math.min(start + maxChars, totalChars);
-      return {
-        diaryId: diary.diaryId,
-        relativePath: diary.relativePath,
-        occurredAt: diary.occurredAt,
-        experienceDate: diary.experienceDate,
-        content: chars.slice(start, end).join(""),
-        totalChars,
-        fromChar: start,
-        toChar: end,
-        hasMore: end < totalChars,
-        eventIds: diary.eventIds,
-      };
-    });
+    const diary = this.getDiary(roleId, diaryId);
+    const chars = Array.from(diary.content);
+    const totalChars = chars.length;
+    const start = Math.min(fromChar, totalChars);
+    const end = Math.min(start + maxChars, totalChars);
+    return {
+      diaryId: diary.diaryId,
+      relativePath: diary.relativePath,
+      occurredAt: diary.occurredAt,
+      experienceDate: diary.experienceDate,
+      content: chars.slice(start, end).join(""),
+      totalChars,
+      fromChar: start,
+      toChar: end,
+      hasMore: end < totalChars,
+      eventIds: diary.eventIds,
+    };
   }
 
   getStatus(roleId: string): MemoryStatus {
@@ -1815,15 +1747,6 @@ function eventExcerpt(text: string, anchor: number, limit: number): string {
   }
   const value = text.slice(start, end).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/gu, "").replace(/\s+/gu, " ").trim();
   return (start ? "…" : "") + value + (end < text.length ? "…" : "") + suffix;
-}
-
-function safeWorkspacePath(workspaceDir: string, relativePath: string): string {
-  const root = path.resolve(workspaceDir);
-  const target = path.resolve(root, relativePath);
-  if (target !== root && !target.startsWith(`${root}${path.sep}`)) {
-    throw new Error("DIARY_PATH_INVALID");
-  }
-  return target;
 }
 
 function mergeDiaryAppendContent(existing: string, appended: string): string {

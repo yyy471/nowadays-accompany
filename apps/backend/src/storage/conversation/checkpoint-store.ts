@@ -1,3 +1,4 @@
+import { isOutputCheckpoint } from "../../domain/execution-output.js";
 import type Database from "better-sqlite3";
 import { deflateSync, inflateSync } from "node:zlib";
 import type { AgentExecutionState, ExecutionNode } from "../../domain/conversation.js";
@@ -25,6 +26,8 @@ function encodeState(state: AgentExecutionState): string {
 
 function decodeState(json: string): AgentExecutionState {
   const state = JSON.parse(json) as AgentExecutionState & { packedMessages?: PackedMessages };
+  // 提示损坏可以丢弃。正文、代际和已发布位置必须回到角色库核验。
+  if (!isOutputCheckpoint(state.outputCheckpoint)) delete state.outputCheckpoint;
   const packed = state.packedMessages;
   if (packed === undefined) return state;
   try {

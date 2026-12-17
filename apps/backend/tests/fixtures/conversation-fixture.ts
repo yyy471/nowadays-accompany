@@ -51,6 +51,8 @@ export function deferred<T>(): Deferred<T> {
 }
 
 export class GatedChatModel implements ModelPort {
+  constructor(private readonly prefix = "旧") {}
+
   readonly requests: ModelRequest[] = [];
   readonly started = deferred<void>();
   readonly release = deferred<void>();
@@ -60,7 +62,7 @@ export class GatedChatModel implements ModelPort {
     this.requests.push(request);
     this.calls += 1;
     if (this.calls === 1) {
-      yield { type: "text_delta", text: "旧" };
+      yield { type: "text_delta", text: this.prefix };
       this.started.resolve();
       await this.release.promise;
       yield { type: "text_delta", text: "回复" };

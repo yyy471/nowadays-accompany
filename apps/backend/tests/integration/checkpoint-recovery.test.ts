@@ -677,7 +677,7 @@ async function verifyRecoveredToolRound(suffix: string) {
   try {
     await fixture.app.close();
     const earlier = "河边展馆今天提前闭馆。我把门口告示和你发来的时间表放在一起核对过了，两个落款日期不同。我们先去看街对面的展，再回来问工作人员。";
-    // 直接停在第二轮已输出首个 delta 的进程上，保留真实 SQLite 节点检查点。
+    // 直接停在第二轮只写了草稿的进程上，保留真实 SQLite 节点检查点。
     const script = `
       import { createBackendApp } from "./src/bootstrap/app.ts";
       import { parseBackendConfig } from "./src/bootstrap/config.ts";
@@ -685,7 +685,7 @@ async function verifyRecoveredToolRound(suffix: string) {
       let round = 0;
       const model = { async *stream() {
         if (++round === 1) {
-          yield { type: "text_delta", text: ${JSON.stringify(earlier)} };
+          yield { type: "text_delta", text: ${JSON.stringify(earlier + (suffix ? "" : "工具轮的草稿尾部"))} };
           yield { type: "tool_call", callId: "state-before-crash", name: "state_update", arguments: { patch: { mood: "已核对" } } };
           yield { type: "completed", stopReason: "tool_calls" };
           return;
@@ -707,6 +707,21 @@ async function verifyRecoveredToolRound(suffix: string) {
       cwd: fileURLToPath(new URL("../../", import.meta.url)), encoding: "utf8", timeout: 15_000,
     });
     assert.equal(child.status, 77, child.stderr);
+    const { executionId, publishedOrdinal } = withStorage(fixture, ({ business, checkpoint }) => {
+      const original = business.db.prepare("SELECT execution_id AS executionId, published_ordinal AS publishedOrdinal FROM execution_outputs WHERE state='open'")
+        .get() as { executionId: string; publishedOrdinal: number };
+      assert.ok(original.publishedOrdinal > 0);
+      const saved = checkpoint.loadLatestCheckpoint(original.executionId)!;
+      assert.equal(checkpoint.schemaVersion, 2);
+      assert.equal(saved.state.outputCheckpoint?.outputEpoch, 1);
+      assert.equal(saved.state.outputCheckpoint?.publishedOrdinal, original.publishedOrdinal);
+      // 保留真实节点、工具回执与压缩上下文，模拟两个库落盘进度不一致。
+      const ordinal = suffix ? 0 : original.publishedOrdinal + 10;
+      checkpoint.db.prepare("UPDATE execution_checkpoints SET state_json=json_set(state_json, '$.outputCheckpoint.publishedOrdinal', ?) WHERE execution_id=? AND step=?")
+        .run(ordinal, original.executionId, saved.step);
+      assert.equal(checkpoint.loadLatestCheckpoint(original.executionId)?.state.outputCheckpoint?.publishedOrdinal, ordinal);
+      return original;
+    });
     const cursor = rows<{ id: number }>(fixture,
       "SELECT MAX(stream_event_id) AS id FROM execution_stream_events WHERE window_id=?", fixture.windowId)[0]!.id;
     const model = new ScriptedChatModel([
@@ -721,16 +736,29 @@ async function verifyRecoveredToolRound(suffix: string) {
     restored = reopen(fixture, model, restartAt);
     await restored.conversation.waitForIdle(fixture.roleId);
     assert.equal(model.requests.length, 1);
+    assert.doesNotMatch(JSON.stringify(model.requests[0]!.messages), /工具轮的草稿尾部|断在半句/);
     assert.deepEqual(rows<{ content: string; status: string }>(fixture,
       "SELECT content, status FROM messages WHERE sender='assistant' AND window_id=? ORDER BY sequence", fixture.windowId),
     [
-      { content: earlier + "断在半句", status: "interrupted" },
+      { content: earlier, status: "interrupted" },
       { content: suffix, status: "completed" },
     ]);
     const deltas = rows<{ delta: string }>(fixture,
       "SELECT json_extract(payload_json,'$.delta') AS delta FROM execution_stream_events WHERE window_id=? AND stream_event_id>? AND event_type='message_delta' ORDER BY stream_event_id",
       fixture.windowId, cursor);
     assert.equal(deltas.map(row => row.delta).join(""), suffix);
+    withStorage(fixture, ({ business, checkpoint }) => {
+      const { outputs } = new ConversationStore(business.db, fixture.roleId);
+      const prior = outputs.readPublished(executionId, 1)!;
+      assert.equal(prior.state, "interrupted");
+      assert.equal(prior.publishedOrdinal, publishedOrdinal);
+      assert.equal(prior.publishedText, earlier);
+      const next = outputs.readLatestOutput(executionId)!;
+      assert.equal(next.outputEpoch, 2);
+      assert.equal(next.state, "completed");
+      assert.equal(next.publishedText, suffix);
+      assert.equal(checkpoint.loadLatestCheckpoint(executionId)?.state.outputCheckpoint?.outputEpoch, 2);
+    });
     if (!suffix) {
       const completion = rows<{ messageId: string; status: string }>(fixture,
         "SELECT m.message_id AS messageId, e.status FROM messages m JOIN executions e ON e.execution_id=m.execution_id WHERE m.window_id=? AND m.sender='assistant' AND m.status='completed'",
@@ -755,8 +783,8 @@ async function verifyRecoveredToolRound(suffix: string) {
   }
 }
 
-test("process exit in a later model round delivers checkpoint text once across message boundaries",
+test("检查点落后于角色库，强退续行按已发布单元分代且不重复交付",
   { timeout: 25_000 }, () => verifyRecoveredToolRound("恢复后的结论。"));
 
-test("recovery completes an entirely echoed round without another visible segment or memory evidence",
+test("检查点超前于角色库，回声续行不虚构新句段或记忆证据",
   { timeout: 25_000 }, () => verifyRecoveredToolRound(""));

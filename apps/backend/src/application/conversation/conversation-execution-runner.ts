@@ -1,3 +1,4 @@
+import { ConversationOutputDelivery } from "./conversation-output-delivery.js";
 import { setTimeout as waitForRetry } from "node:timers/promises";
 import { settleToolCall } from "./tool-dispatcher.js";
 import { turnCheckpoints, turnHost } from "./turn-host.js";
@@ -52,7 +53,6 @@ import {
   extractWorldbookCluesFromScene,
   mergeSceneLedgerPatch,
   prepareSceneForNextTurn,
-  type WindowSceneState,
 } from "../../domain/scene-ledger.js";
 import {
   type AgentRoundPrompt,
@@ -294,32 +294,15 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       | { outfitId: string | null; directives: InlinePerformanceDirectiveInput[] }
       | null = null;
     const sceneBackgrounds: { offset: number; background: SceneBackground }[] = [];
-    let publishedBackgrounds = 0;
-    let replyStageSnapshot: { stageId: string; snapshot: WindowSceneState } | undefined;
-    const emitDelta = (text: string): void => {
-      checkRunning();
-      running.partialText += text;
-      store.appendMessageDelta({
-        windowId,
-        executionId: execution.executionId,
-        text,
-        fullText: running.partialText,
-        ...(sceneBackgrounds.length === 0 ? {} : {
-          sceneBackgrounds,
-          newSceneBackgrounds: sceneBackgrounds.slice(publishedBackgrounds),
-        }),
-        ...(inlinePerformance === null ? {} : { inlinePerformance }),
-        ...(replyStageSnapshot === undefined ? {} : { replyStage: replyStageSnapshot }),
-        now: this.ctx.now().toISOString(),
-      });
-      publishedBackgrounds = sceneBackgrounds.length;
-    };
+    let output: ConversationOutputDelivery | undefined;
+    const epoch = () => running.outputEpoch === undefined ? {} : { outputEpoch: running.outputEpoch };
     let modelLease: ReturnType<typeof acquireTurnModel> | undefined;
     let stageReplyHeld = false;
     try {
       // 仅直接对话冻结本轮角色预设版本并准备场景账本；执行过程不受并发配置修改干扰。
       const directDialogue = purpose === "user_chat" && autonomy === null;
-      const saved = input.resume ? storage.checkpoint.loadLatestCheckpoint(execution.executionId) : null;
+      const checkpoints = turnCheckpoints(storage.checkpoint, () => output?.checkpoint(), store.outputs);
+      const saved = input.resume ? checkpoints.loadLatestCheckpoint(execution.executionId) : null;
       const resumedState = saved?.state;
       const roundNowIso = resumedState?.sceneOutput?.nowIso ?? startedAt;
       const roundLocalDate = localDateFromIso(roundNowIso, this.ctx.timeZone);
@@ -349,7 +332,19 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const frozenSceneState = sceneIncomplete && roleplayTurn.frozenSceneState
         ? confirmedSceneView(roleplayTurn.frozenSceneState, roleplayTurn.protectPlace)
         : roleplayTurn.frozenSceneState;
-      replyStageSnapshot = roleplayTurn.replyStageSnapshot;
+      const replyStageSnapshot = roleplayTurn.replyStageSnapshot;
+      const outputDelivery = new ConversationOutputDelivery(store, {
+        executionId: execution.executionId, windowId, channel: replyChannel, dialogueMode,
+        roleName: initialRoleMeta.displayName, resume: input.resume === true, now: this.ctx.now,
+        ...(saved?.nextNode === "done" && { completedText: saved.state.text }),
+      });
+      output = outputDelivery;
+      if (outputDelivery.outputEpoch !== undefined) running.outputEpoch = outputDelivery.outputEpoch;
+      const performance = () => ({
+        sceneBackgrounds, sceneOutfitId: initialOutfitBrief?.current?.outfitId ?? null,
+        ...(inlinePerformance && { inlinePerformance }),
+        ...(replyStageSnapshot && { replyStage: replyStageSnapshot }),
+      });
       const sceneOutput = new SceneOutputDraft(planSceneOutput({
         execution, replyChannel, adminSeat: isAdminSeat(initialRoleMeta.builtinKey), preset: resolvedPreset,
         scene: sceneStateRecord, definitionRevision: initialRoleMeta.definitionRevision,
@@ -611,7 +606,10 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         round: number,
         statePatch: Readonly<Record<string, unknown>>,
       ): Promise<AgentRoundPrompt> => {
-        holdOutput = lifecycle.holdsOutput(taskId);
+        // 熔断说明和续行收尾可能被宿主裁决替换，裁决前不发布该轮的候选正文。
+        holdOutput = haltKind === "circuit_breaker" ||
+          (execution.triggerType === "tool_result" && (haltKind === "continue_requested" || haltKind === "round_limit")) ||
+          lifecycle.holdsOutput(taskId);
         lastRoundText = "";
         const latest = round > 0 ? [...messages].reverse().find((message) => message.role === "assistant" && message.toolCalls?.length) : undefined;
         const calls = latest?.role === "assistant" ? latest.toolCalls ?? [] : [];
@@ -689,7 +687,8 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             initialOutfitId: outfitId,
             onDirectives: (directives, baseOffset) => {
               for (const directive of directives) {
-                performance.directives.push({ ...directive, offset: baseOffset + directive.offset });
+                const offset = baseOffset + directive.offset - (resumedState?.text.length ?? 0);
+                if (offset >= 0) performance.directives.push({ ...directive, offset });
               }
             },
           };
@@ -822,8 +821,8 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           emitDelta: (text) => {
             if (holdOutput) heldOutput = true;
             lastRoundText += text;
-            if (replyChannel === "phone" || holdOutput) checkRunning();
-            else emitDelta(text);
+            checkRunning();
+            if (!holdOutput) outputDelivery.append(text, performance());
           },
           stripReplyChannelHeader: directDialogue &&
             !pendingMessages.some(({ content }) => mentionsReplyChannelLabel(content)),
@@ -904,7 +903,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             });
           },
         },
-        turnCheckpoints(storage.checkpoint),
+        checkpoints,
       );
       const result = await runner.run({
         executionId: execution.executionId,
@@ -926,8 +925,11 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       // 切段／暂停／熔断时模型可能没有给出正文：按已保存的真实进度补一段说明，
       // 不把「本段已推进」误判成空回复失败（DL-154 / DL-158）。
       // checkpoint 保留整条执行的工具和正文；已经独立交付的中断回复有自己的消息边界。
-      const resumedAfterDelivery = input.resume && store.hasInterruptedOutput(execution.executionId);
-      const rawReplyText = resolution?.notice ?? (heldOutput ? lastRoundText : resumedAfterDelivery ? running.partialText : result.text);
+      const resumedAfterDelivery = input.resume && (outputDelivery.outputEpoch !== undefined || store.hasInterruptedOutput(execution.executionId));
+      const reviewed = resolution?.notice ?? (holdOutput ? lastRoundText : undefined);
+      const rawReplyText = reviewed === undefined
+        ? (resumedAfterDelivery || heldOutput ? outputDelivery.cleanText : result.text)
+        : outputDelivery.replaceUnpublishedTail(reviewed);
       const replyText = replyChannel === "phone" && !resolution?.reviewedText
         ? phoneSpeech(rawReplyText, { preserveChannelLabels: directDialogue }) : rawReplyText;
       if (resolution?.notice) {
@@ -949,7 +951,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           reason: "EMPTY_RESPONSE",
         });
       }
-      if (content && (replyChannel === "phone" || (holdOutput && !running.partialText))) emitDelta(content);
+      outputDelivery.finish(content, performance());
       const delivery = { turn: roleplayTurn, sceneOutput, execution, windowId, dialogueMode, store, db: storage.business.db };
       if (sceneOutput.plan.checkpoint && promptSceneState && !completionOnly &&
           !resolution?.notice && !heldOutput && !stopKind && replyText.trim()) {
@@ -980,6 +982,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         delete replyStatePatch.outfitReviewedOn;
       }
       const commitReply = () => store.commitConversation({
+        ...epoch(),
         automaticScene,
         executionId: execution.executionId,
         content,
@@ -1144,7 +1147,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           try {
             store.interruptExecution({
               executionId: execution.executionId,
-              partialText: running.partialText,
+              ...epoch(),
               ...(sceneBackgrounds.length === 0 ? {} : { sceneBackgrounds }),
               status: "superseded",
               reason: code,
@@ -1169,7 +1172,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           try {
             store.interruptExecution({
               executionId: execution.executionId,
-              partialText: running.partialText,
+              ...epoch(),
               ...(sceneBackgrounds.length === 0 ? {} : { sceneBackgrounds }),
               status: "paused",
               reason: code,
@@ -1211,7 +1214,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           try {
             store.interruptExecution({
               executionId: execution.executionId,
-              partialText: running.partialText,
+              ...epoch(),
               ...(sceneBackgrounds.length === 0 ? {} : { sceneBackgrounds }),
               status: "paused",
               reason: code,
@@ -1242,7 +1245,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           // modelErrorReason / modelHttpStatus，不写入凭据、正文、URL 或原始异常文本。
           const diagnostics =
             code === "MODEL_REQUEST_FAILED" || code === "MODEL_REQUEST_TIMEOUT"
-              ? modelFailureDiagnostics(error, running.partialText)
+              ? modelFailureDiagnostics(error, output?.cleanText ?? "")
               : null;
           try {
             const upstreamStatus = diagnostics?.httpStatus;
@@ -1260,7 +1263,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             // 场记损坏只允许空白、无副作用的原轮补答一次。已派发但未返回的工具同样不可重放。
             const continuityRetry = diagnostics?.reason?.startsWith("CONTINUITY_") &&
               !input.resume && !hasExecutionDelivery() && !store.replyToolSource(execution.executionId);
-            const mayRetry = execution.triggerType === "user_message" && pendingMessages.length > 0 && !running.partialText &&
+            const mayRetry = execution.triggerType === "user_message" && pendingMessages.length > 0 && !output?.cleanText &&
               !running.controller.signal.aborted && (transientFailure || !!continuityRetry) && !store.wasReplyRetry(execution.executionId);
             if (mayRetry && cooldown > 0 && cooldown <= 30_000) {
               await waitForRetry(cooldown, undefined, { signal: running.controller.signal }).catch(() => {});
@@ -1269,7 +1272,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             const autoRetryPending = mayRetry && cooldown <= 30_000;
             store.interruptExecution({
               executionId: execution.executionId,
-              partialText: running.partialText,
+              ...epoch(),
               ...(sceneBackgrounds.length === 0 ? {} : { sceneBackgrounds }),
               status: "failed",
               autoRetryPending,
@@ -1616,7 +1619,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             if (activeTask?.taskId === input.taskId && activeTask.relation !== "references") {
               store.interruptExecution({
                 executionId: runningSnapshot.executionId,
-                partialText: runningSnapshot.partialText,
+                ...(runningSnapshot.outputEpoch !== undefined && { outputEpoch: runningSnapshot.outputEpoch }),
                 status: "failed",
                 reason,
                 errorCode: reason,

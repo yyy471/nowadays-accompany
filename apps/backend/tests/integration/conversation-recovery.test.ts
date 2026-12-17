@@ -35,8 +35,8 @@ function formedEvent(input: MemoryFormationInput): unknown {
   };
 }
 
-test("restart marks an abandoned execution failed and rebuilds its partial reply", { timeout: 20_000 }, async () => {
-  const model = new GatedChatModel();
+test("restart marks an abandoned execution failed without replaying its settled output", { timeout: 20_000 }, async () => {
+  const model = new GatedChatModel("旧句。未闭合");
   const fixture = createFixtureWithModel(model);
   let reopened: ReturnType<typeof createBackendApp> | null = null;
   try {
@@ -98,7 +98,7 @@ test("restart marks an abandoned execution failed and rebuilds its partial reply
       ]),
       [
         ["user", "received", "说一半就好"],
-        ["assistant", "generating", ""],
+        ["assistant", "interrupted", "旧句。"],
       ],
     );
     assert.ok(abandoned.messages[0]?.claimed_by_execution_id);
@@ -167,7 +167,7 @@ test("restart marks an abandoned execution failed and rebuilds its partial reply
       ]),
       [
         ["user", "received", "说一半就好"],
-        ["assistant", "interrupted", "旧"],
+        ["assistant", "interrupted", "旧句。"],
       ],
     );
     assert.equal(recovered.messages[0]?.claimed_by_execution_id, null);
@@ -213,7 +213,7 @@ test("restart marks an abandoned execution failed and rebuilds its partial reply
       ]),
       [
         ["user", "received", "说一半就好"],
-        ["assistant", "interrupted", "旧"],
+        ["assistant", "interrupted", "旧句。"],
         ["user", "received", "重新开始"],
         ["assistant", "completed", "这次说完。"],
       ],

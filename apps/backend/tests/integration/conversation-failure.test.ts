@@ -11,7 +11,7 @@ class FailingThenRecoveringModel implements ModelPort {
   async *stream(request: ModelRequest): AsyncIterable<ModelEvent> {
     this.requests.push(request);
     if (this.requests.length === 1) {
-      yield { type: "text_delta", text: "先说一半" };
+      yield { type: "text_delta", text: "先说到这里。未完" };
       throw new ModelRequestFailedError("上游模型暂时不可用");
     }
     yield { type: "text_delta", text: "这次成功回复。" };
@@ -60,7 +60,7 @@ class IncompleteThenSuccessModel implements ModelPort {
   async *stream(request: ModelRequest): AsyncIterable<ModelEvent> {
     this.requests.push(request);
     if (this.requests.length === 1) {
-      yield { type: "text_delta", text: "尚未完成的半句话" };
+      yield { type: "text_delta", text: "第一句已发表。尚未完成的半句话" };
       if (this.withTool) {
         yield {
           type: "tool_call",
@@ -150,7 +150,7 @@ function assertIncompleteNotCommitted(
     ]),
     [
       ["user", "received", "不完整的请求"],
-      ["assistant", "interrupted", "尚未完成的半句话"],
+      ["assistant", "interrupted", "第一句已发表。"],
     ],
   );
   assert.equal(model.requests.length, 1);
@@ -175,7 +175,7 @@ for (const stopReason of ["length", "max_tokens", "response.incomplete"]) {
         ]),
         [
           ["user", "不完整的请求"],
-          ["assistant", `[消息发送日 ${model.requests[1]?.messages[1]?.content.match(/^\[消息发送日 (\d{4}-\d{2}-\d{2})\]/)?.[1] ?? ""}]\n尚未完成的半句话\n[以上回复中断，未完成]`],
+          ["assistant", `[消息发送日 ${model.requests[1]?.messages[1]?.content.match(/^\[消息发送日 (\d{4}-\d{2}-\d{2})\]/)?.[1] ?? ""}]\n第一句已发表。\n[以上回复中断，未完成]`],
           ["user", "再试一次"],
         ],
       );
@@ -322,7 +322,7 @@ test("model failure keeps partial text, does not auto retry, and a new message r
       ]),
       [
         ["user", "received", "会失败的请求"],
-        ["assistant", "interrupted", "先说一半"],
+        ["assistant", "interrupted", "先说到这里。"],
       ],
     );
     assert.equal(model.requests.length, 1);
@@ -334,7 +334,7 @@ test("model failure keeps partial text, does not auto retry, and a new message r
       model.requests[1]?.messages.map((message) => [message.role, message.content]),
       [
         ["user", "会失败的请求"],
-        ["assistant", `[消息发送日 ${model.requests[1]?.messages[1]?.content.match(/^\[消息发送日 (\d{4}-\d{2}-\d{2})\]/)?.[1] ?? ""}]\n先说一半\n[以上回复中断，未完成]`],
+        ["assistant", `[消息发送日 ${model.requests[1]?.messages[1]?.content.match(/^\[消息发送日 (\d{4}-\d{2}-\d{2})\]/)?.[1] ?? ""}]\n先说到这里。\n[以上回复中断，未完成]`],
         ["user", "再试一次"],
       ],
     );
@@ -349,7 +349,7 @@ test("model failure keeps partial text, does not auto retry, and a new message r
       afterRetry.items.map((message) => [message.sender, message.status, message.content]),
       [
         ["user", "received", "会失败的请求"],
-        ["assistant", "interrupted", "先说一半"],
+        ["assistant", "interrupted", "先说到这里。"],
         ["user", "received", "再试一次"],
         ["assistant", "completed", "这次成功回复。"],
       ],

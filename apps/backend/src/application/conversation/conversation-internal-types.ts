@@ -1,4 +1,5 @@
 import type http from "node:http";
+import type { StreamCursor } from "../../domain/conversation-stream.js";
 import type { RoleAccess } from "../role/role-access.js";
 import type { AdminToolServices } from "../role/admin-services.js";
 import type { AutonomyService } from "./autonomy-service.js";
@@ -47,7 +48,7 @@ export interface RunningExecution {
   windowId: string;
   executionId: string;
   controller: AbortController;
-  partialText: string;
+  outputEpoch?: number;
   superseded: boolean;
   autonomous: boolean;
   promise: Promise<void>;
@@ -102,14 +103,16 @@ export interface RunExecutionInput {
   resume?: boolean;
 }
 
-export interface StreamEventsInput {
+export type StreamEventsInput = {
   roleId: string;
   windowId: string;
-  after: number | null;
   clientId: string | null;
   request: http.IncomingMessage;
   response: http.ServerResponse;
-}
+} & (
+  | { protocol?: 1; after: number | null }
+  | { protocol: 2; cursors: readonly StreamCursor[] }
+);
 
 export interface ConversationState {
   readonly running: Map<string, RunningExecution>;

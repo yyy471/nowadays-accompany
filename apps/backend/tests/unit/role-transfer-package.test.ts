@@ -1,3 +1,7 @@
+import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
+import { ConversationOutputDelivery } from "../../src/application/conversation/conversation-output-delivery.js";
+import { PresentationAckStore } from "../../src/storage/conversation/presentation-ack-store.js";
+import { ConversationStreamCursorStore } from "../../src/storage/conversation/conversation-stream-cursor-store.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -16,6 +20,7 @@ import { sceneImageSettingsSchema } from "../../src/domain/scene-image-settings.
 import { AppStore } from "../../src/storage/core/app-store.js";
 import { RoleActivityStore } from "../../src/storage/role/role-activity-store.js";
 import { RoleStorage } from "../../src/storage/core/role-storage.js";
+import { DiaryWriteJournalStore } from "../../src/storage/memory/diary-write-journal-store.js";
 import { createTaskPlan, finishReview, getTaskPlan, startReview } from "../../src/storage/conversation/task-plans.js";
 import { SceneImageSettingsStore } from "../../src/storage/media/scene-image-settings-store.js";
 import { readSceneReference, saveSceneReference } from "../../src/storage/media/scene-reference.js";
@@ -916,4 +921,88 @@ test("对话附件随角色包导出、导入还原并校验摘要与旧包兼�
   const legacyPaths = rolePaths(legacyTarget.dataRoot, role.roleId);
   stageRoleTransfer(legacyPaths, legacyRead, resolveRoleTransferBindings(legacyTarget, legacyRead, {}));
   assert.equal(captureRoleTransfer(legacyTarget, role.roleId).timelineFingerprint, legacyRead.timelineFingerprint);
+});
+
+test("V62 角色包在导出前恢复日记，已完成回执、未决日志与私有临时文件均留在源机", async t => {
+  const source = installation(), target = installation();
+  const app = createBackendApp(source, options);
+  t.after(async () => { await app.close(); removeInstallation(source); removeInstallation(target); });
+  const { roleId } = app.services.roles.createRole(roleInput);
+  const diary = app.services.memory.createDiary(roleId, { operationId: "receipt-local", content: "原稿" });
+  const edited = app.services.memory.createDiary(roleId, { operationId: "edited-local", content: "手改前" });
+  const paths = rolePaths(source.dataRoot, roleId);
+  const content = "原稿\n\n补写秋日车站";
+  app.roleAccess.withStore(roleId, ({ business: { db } }) => {
+    new DiaryWriteJournalStore(db, roleId).prepare({
+      operationId: "retry-local", diaryId: diary.diaryId, operationKind: "append", relativePath: diary.relativePath,
+      previousHash: sha256(diary.content), targetHash: sha256(content), targetContent: content, eventIds: [],
+      metadata: { occurredAt: diary.occurredAt, experienceDate: diary.experienceDate }, createdAt: NOW,
+    });
+  });
+  await app.close();
+  const file = path.join(paths.workspaceDir, diary.relativePath);
+  fs.writeFileSync(path.join(paths.workspaceDir, edited.relativePath), "手改后");
+  fs.writeFileSync(path.join(path.dirname(file), `.nowadays-diary-${sha256("stray")}.tmp`), "临时文件残留");
+  assert.throws(() => captureRoleTransfer(source, roleId, [], { readOnly: true }), /ROLE_TRANSFER_DIARY_RECOVERY_REQUIRED/);
+  assert.equal(fs.readFileSync(file, "utf8"), "原稿");
+  const pkg = captureRoleTransfer(source, roleId);
+  assert.equal(Object.hasOwn(pkg.tables, "diary_write_journal"), false);
+  assert.doesNotMatch(JSON.stringify(pkg), /receipt-local|retry-local|edited-local|\.nowadays-diary-/);
+  assert.equal(pkg.tables.diaries.find(row => row.diary_id === diary.diaryId)?.content, content);
+  assert.equal(pkg.tables.diaries.find(row => row.diary_id === edited.diaryId)?.content_hash, sha256("手改后"));
+  assert.equal(fs.readFileSync(file, "utf8"), content);
+  const original = RoleStorage.openExisting(paths);
+  try {
+    assert.deepEqual(original.business.db.prepare("SELECT state,target_content FROM diary_write_journal").all(),
+      Array(3).fill({ state: "completed", target_content: "" }));
+  } finally { original.close(); }
+  const destination = rolePaths(target.dataRoot, roleId);
+  stageRoleTransfer(destination, pkg, resolveRoleTransferBindings(target, pkg, {}));
+  const restored = RoleStorage.openExisting(destination);
+  try {
+    assert.equal(restored.business.db.prepare("SELECT count(*) FROM diary_write_journal").pluck().get(), 0);
+    assert.equal(restored.business.db.prepare("SELECT content FROM diaries WHERE diary_id=?").pluck().get(diary.diaryId), content);
+    assert.equal(fs.readFileSync(path.join(destination.workspaceDir, diary.relativePath), "utf8"), content);
+    assert.equal(restored.business.db.prepare("SELECT count(*) FROM memory_search_fts WHERE memory_search_fts MATCH '秋日车站'").pluck().get(), 1);
+  } finally { restored.close(); }
+  assert.equal(captureRoleTransfer(target, roleId).timelineFingerprint, pkg.timelineFingerprint);
+});
+
+test("V61 角色包只迁移已发布的消息和句段，五张本机运行态表及未发布草稿不随包传递", async t => {
+  const source = installation(), target = installation();
+  const app = createBackendApp(source, options);
+  t.after(async () => { await app.close(); removeInstallation(source); removeInstallation(target); });
+  const { roleId, defaultWindowId: windowId } = app.services.roles.createRole(roleInput);
+  await app.close();
+  const storage = RoleStorage.openExisting(rolePaths(source.dataRoot, roleId));
+  const names = ["execution_outputs", "execution_drafts", "published_output_units", "presentation_acks", "conversation_stream_cursors"];
+  try {
+    const { business } = storage;
+    business.submitMessage(roleId, windowId, { content: "来看", submissionId: randomUUID(), sourcePlatform: "nowadays" });
+    const store = new ConversationStore(business.db, roleId);
+    const { execution: { executionId } } = store.beginExecution({ windowId })!;
+    const delivery = new ConversationOutputDelivery(store, {
+      executionId, windowId, channel: "scene", roleName: "阿临", dialogueMode: "chat", resume: false, now: () => new Date(NOW),
+    });
+    delivery.append("已经说完。仅本机草稿", {});
+    new PresentationAckStore(business.db, roleId).recordAck({ executionId, outputEpoch: 1, windowId,
+      clientId: "仅本机阅读设备", throughOrdinal: 1, updatedAt: NOW });
+    new ConversationStreamCursorStore(business.db, roleId).advance({ windowId, streamEpoch: 1, highWatermark: store.latestEventId(windowId),
+      retainedAfter: 0, updatedAt: NOW });
+    for (const name of names) assert.equal(business.db.prepare(`SELECT count(*) FROM ${name}`).pluck().get(), 1);
+  } finally { storage.close(); }
+  const pkg = captureRoleTransfer(source, roleId);
+  for (const name of names) assert.equal(Object.hasOwn(pkg.tables, name), false);
+  assert.doesNotMatch(JSON.stringify(pkg), /仅本机草稿|仅本机阅读设备/u);
+  const targetPaths = rolePaths(target.dataRoot, roleId);
+  stageRoleTransfer(targetPaths, pkg, resolveRoleTransferBindings(target, pkg, {}));
+  const restored = RoleStorage.openExisting(targetPaths);
+  try {
+    const db = restored.business.db;
+    for (const name of names) assert.equal(db.prepare(`SELECT count(*) FROM ${name}`).pluck().get(), 0);
+    assert.deepEqual(db.prepare("SELECT content,status FROM messages WHERE sender='assistant'").all(),
+      [{ content: "已经说完。", status: "interrupted" }]);
+    assert.equal(db.prepare("SELECT text FROM message_segments").pluck().get(), "已经说完。");
+    assert.deepEqual(db.pragma("foreign_key_check"), []);
+  } finally { restored.close(); }
 });

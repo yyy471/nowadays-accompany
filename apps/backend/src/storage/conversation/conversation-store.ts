@@ -1,11 +1,12 @@
-import { resolveSpritePerformance, type OutfitAssetRecord } from "../../domain/appearance.js";
+import { ExecutionOutputStore } from "./execution-output-store.js";
+import { insertAssistantRow, type AssistantMessageInput } from "./assistant-message.js";
+import { MessageSegmentWriter, type InlinePerformanceInput, type SceneBackgroundPoint } from "./message-segment-writer.js";
 import { parseJsonObject, parseJsonValue } from "./conversation-json.js";
 import { ModelCallStore, type StartModelCallInput, type FinishModelCallInput } from "./model-call-store.js";
 import { ToolReceiptStore, type SaveInternalToolReceiptInput, type RecordToolMeteringInput } from "./tool-receipt-store.js";
 import { MessageSegmentReader, mapSegment, type SegmentRow } from "./message-segment-reader.js";
 import { ExecutionRecoveryStore, type CommitConversationTaskDecision, type RecoveredExecution,
   type RecoverableTaskContinuation, type PrimaryExecutionTask, type CommittedExecutionGap } from "./execution-recovery-store.js";
-import { AppearanceStore } from "../media/appearance-store.js";
 import { EngineeringJobs } from "./engineering-jobs.js";
 import { pendingTaskRequirement, requiresReviewedDelivery } from "./task-plans.js";
 import { TaskReplyRequests } from "./task-reply-requests.js";
@@ -17,7 +18,6 @@ import type Database from "better-sqlite3";
 import { SceneImageStore } from "../media/scene-image-store.js";
 import { StreamReplay } from "./stream-replay.js";
 import { appendStreamEvent } from "./stream-event.js";
-import { segmentDirectives } from "../../domain/segment-performance.js";
 import type {
   ClaimedMessage,
   ConversationActiveReply,
@@ -30,11 +30,6 @@ import type {
   MessageSegmentRecord,
   PendingWindow,
 } from "../../domain/conversation.js";
-import {
-  segmentMessage,
-  settledMessageSegments,
-  type MessageSegmentDraft,
-} from "../../domain/message-segments.js";
 import {
   AppError,
   ExecutionNotFoundError,
@@ -94,7 +89,6 @@ interface MessageRow {
   updated_at: string;
 }
 
-type SceneBackgroundPoint = { offset: number; background: SceneBackground };
 
 interface StoryIntentRow {
   intent_id: string;
@@ -160,6 +154,7 @@ export interface ExecutionStoryContext {
 }
 
 export interface CommitConversationInput {
+  outputEpoch?: number;
   batchDelayMs?: number;
   automaticScene?: import("../../domain/scene-image.js").SceneImageConfigSnapshot | null;
   executionId: string;
@@ -192,19 +187,7 @@ export interface SegmentAnnotationInput {
   voiceEmotion?: string | null;
 }
 
-/** 内联演出标签的净正文偏移绑定；`offset` 对应该句段正文起点（字符偏移）。 */
-export interface InlinePerformanceDirectiveInput {
-  offset: number;
-  sprite?: string;
-  outfit?: string;
-  voice?: string;
-}
-
-/** 主对话流内联演出标签落到句段的输入；流式句段采用当次模型调用的服饰。 */
-export interface InlinePerformanceInput {
-  outfitId: string | null;
-  directives: readonly InlinePerformanceDirectiveInput[];
-}
+export type { InlinePerformanceInput, InlinePerformanceDirectiveInput } from "./message-segment-writer.js";
 
 export interface CommitConversationResult {
   observedBatch: boolean;
@@ -219,7 +202,9 @@ export interface CommitConversationResult {
 export interface InterruptExecutionInput {
   autoRetryPending?: boolean;
   executionId: string;
-  partialText: string;
+  outputEpoch?: number;
+  /** 仅兼容没有 V61 输出记录的旧执行。 */
+  partialText?: string;
   status: "superseded" | "failed" | "paused";
   reason: string;
   errorCode?: string | null;
@@ -246,10 +231,12 @@ export interface InterruptExecutionResult {
 export type { CommitConversationTaskDecision, RecoveredExecution, RecoverableTaskContinuation, PrimaryExecutionTask, CommittedExecutionGap };
 
 export class ConversationStore {
+  readonly outputs: ExecutionOutputStore;
   readonly modelCalls: ModelCallStore;
   readonly toolReceipts: ToolReceiptStore;
   readonly recovery: ExecutionRecoveryStore;
   readonly segments: MessageSegmentReader;
+  private readonly writer: MessageSegmentWriter;
   private readonly replay: StreamReplay;
 
   constructor(
@@ -258,11 +245,13 @@ export class ConversationStore {
     private readonly timeZone?: string,
   ) {
     this.replay = new StreamReplay(db, roleId);
+    this.outputs = new ExecutionOutputStore(db, roleId, timeZone);
     this.modelCalls = new ModelCallStore(db, roleId);
     this.recovery = new ExecutionRecoveryStore(db, roleId);
     // 保留会话入口的事件写入策略。房间编号不属于直聊窗口，房间执行会将窗口置空。
     this.toolReceipts = new ToolReceiptStore(db, roleId, this.recovery, input => this.appendStreamEvent(input));
     this.segments = new MessageSegmentReader(db, roleId);
+    this.writer = new MessageSegmentWriter(db, roleId);
   }
 
   nextEngineeringDelivery() { return new EngineeringJobs(this.db).nextDelivery(); }
@@ -1147,11 +1136,15 @@ export class ConversationStore {
     if (row === undefined || row.execution_id === null) {
       return null;
     }
+    const output = this.outputs.readLatestOutput(row.execution_id);
+    if (output && (!output.publishedOrdinal || output.state !== "open")) return null;
+    if (output && output.messageId !== row.message_id) throw new Error("OUTPUT_MESSAGE_INCONSISTENT");
     return {
       messageId: row.message_id,
       executionId: row.execution_id,
-      text: this.partialText(row.execution_id),
-      ...(row.channel === "scene" ? { segments: this.listMessageSegments(row.message_id) } : {}),
+      ...(output ? { outputEpoch: output.outputEpoch } : {}),
+      text: output?.publishedText ?? this.partialText(row.execution_id),
+      ...(row.channel === "scene" ? { segments: output ? this.outputs.verifiedSegments(output) : this.listMessageSegments(row.message_id) } : {}),
       channel: row.channel,
     };
   }
@@ -1375,7 +1368,7 @@ export class ConversationStore {
       );
       for (const annotation of input.annotations) {
         const performance = annotation.spriteAssetId
-          ? this.activeSprite(annotation.spriteAssetId, annotation.outfitId)?.performance : undefined;
+          ? this.writer.activeSprite(annotation.spriteAssetId, annotation.outfitId)?.performance : undefined;
         const result = update.run(
           annotation.outfitId,
           annotation.spriteAssetId,
@@ -1418,222 +1411,8 @@ export class ConversationStore {
     })();
   }
 
-  /**
-   * DL-206：把内联演出标签按净正文偏移落到尚未标注的句段。
-   *
-   * 标签位于其关联句段正文之前，作用范围从该净正文偏移起直到下一个标签，
-   * 因此句段取最后一个 `offset < endOffset` 的标签；没有前置标签的句段保持
-   * 默认立绘回退（不写入差分，也不额外调用独立标注模型）。语音情绪只写入
-   * 台词句段。已标注的句段不再改写，便于 partial 与最终提交重复调用。
-   */
-  private applyInlinePerformance(
-    messageId: string,
-    windowId: string,
-    segments: readonly MessageSegmentRecord[],
-    input: readonly InlinePerformanceDirectiveInput[],
-    now: string,
-    baseOutfitId?: string | null,
-  ): MessageSegmentRecord[] {
-    if (segments.length === 0 || input.length === 0) {
-      return [...segments];
-    }
-    const takeDirectives = segmentDirectives(input);
-    const update = this.db.prepare(
-      `UPDATE message_segments
-          SET outfit_id = ?, home_asset_id = ?, sprite_asset_id = ?,
-              voice_emotion = ?, sprite_motion = ?, annotated_at = ?
-        WHERE segment_id = ? AND message_id = ? AND window_id = ?`,
-    );
-    let directiveIndex = 0;
-    let outfitId = baseOutfitId === undefined ? segments[0]!.outfitId : baseOutfitId;
-    let homeAssetId = baseOutfitId === undefined ? segments[0]!.homeAssetId : this.homeAssetIdOf(outfitId);
-    let sprite: OutfitAssetRecord | null = null;
-    let voice: string | null = null;
-    const updated = new Map<string, MessageSegmentRecord>();
-    for (const segment of segments) {
-      for (const directive of takeDirectives(segment.endOffset)) {
-        directiveIndex++;
-        if (directive.outfit !== undefined && this.outfitIdOf({ outfitId: directive.outfit }) !== null) {
-          if (outfitId !== directive.outfit) {
-            outfitId = directive.outfit;
-            homeAssetId = this.homeAssetIdOf(outfitId);
-            sprite = null;
-          }
-        }
-        if (directive.sprite !== undefined) {
-          sprite = this.activeSprite(directive.sprite, outfitId);
-        }
-        if (directive.voice !== undefined) voice = directive.voice;
-      }
-      if (directiveIndex === 0 && segment.outfitId === outfitId) continue;
-      const spriteAssetId = sprite?.assetId ?? null;
-      const { voiceEmotion, spriteMotion } = resolveSpritePerformance(sprite?.performance, segment, voice);
-      if (outfitId === segment.outfitId && sprite === null && voiceEmotion === null && segment.annotatedAt === null) continue;
-      const annotatedAt = directiveIndex > 0 ? segment.annotatedAt ?? now : null;
-      update.run(outfitId, homeAssetId, spriteAssetId, voiceEmotion, spriteMotion, annotatedAt, segment.segmentId, messageId, windowId);
-      updated.set(segment.segmentId, {
-        ...segment, outfitId, homeAssetId, spriteAssetId, voiceEmotion, annotatedAt,
-        ...(spriteMotion || segment.spriteMotion ? { spriteMotion } : {}),
-      });
-    }
-    return segments.map((segment) => updated.get(segment.segmentId) ?? segment);
-  }
-
-  private insertMessageSegments(
-    messageId: string,
-    windowId: string,
-    content: string,
-    outfitId: string | null,
-    now: string,
-    {
-      mode = "chat",
-      streaming = false,
-      preserveOutfit = false,
-      breakOffsets = [],
-      sceneBackgrounds = [],
-    }: {
-      mode?: DialogueMode;
-      streaming?: boolean;
-      preserveOutfit?: boolean;
-      breakOffsets?: readonly number[];
-      sceneBackgrounds?: readonly SceneBackgroundPoint[];
-    } = {},
-  ): MessageSegmentRecord[] {
-    const message = this.db.prepare(
-      "SELECT m.channel, r.display_name FROM messages m JOIN windows w USING(window_id) JOIN roles r ON r.role_id=w.role_id WHERE m.message_id=?",
-    ).get(messageId) as { channel: MessageChannel; display_name: string } | undefined;
-    if (message?.channel === "phone") return [];
-    const boundaries = [...breakOffsets, ...sceneBackgrounds.map(point => point.offset)];
-    const drafts = streaming
-      ? settledMessageSegments(content, mode, boundaries, message?.display_name)
-      : segmentMessage(content, mode, boundaries, message?.display_name);
-    if (streaming && drafts.length === 0) {
-      return [];
-    }
-    const existing = this.listMessageSegments(messageId);
-    const homeAssetId = this.homeAssetIdOf(outfitId);
-    let retained = 0;
-    while (retained < existing.length && sameSegment(existing[retained]!, drafts[retained])) {
-      retained += 1;
-    }
-    if (streaming && retained !== existing.length) {
-      return [];
-    }
-    if (!streaming && existing.length > 0) {
-      // 恢复后若正式正文改变，只替换发生变化的后缀，保留一致句段的 ID。
-      if (retained < existing.length) {
-        this.db.prepare("DELETE FROM message_segments WHERE message_id = ? AND ordinal >= ?")
-          .run(messageId, retained);
-      }
-      if (!preserveOutfit) this.db.prepare(
-        `UPDATE message_segments
-            SET outfit_id = ?, home_asset_id = ?,
-                sprite_asset_id = CASE
-                  WHEN sprite_asset_id IS NULL THEN NULL
-                  WHEN EXISTS (
-                    SELECT 1 FROM outfit_assets a
-                     WHERE a.asset_id = message_segments.sprite_asset_id
-                       AND a.outfit_id = ?
-                       AND a.role_id = ?
-                       AND a.usage = 'sprite'
-                       AND a.deleted_at IS NULL
-                  ) THEN sprite_asset_id
-                  ELSE NULL
-                END
-          WHERE message_id = ?`,
-      ).run(outfitId, homeAssetId, outfitId, this.roleId, messageId);
-    }
-    const pending = drafts.slice(retained);
-    if (streaming && pending.length === 0) {
-      return [];
-    }
-    const insert = this.db.prepare(
-      `INSERT INTO message_segments
-         (segment_id, message_id, window_id, ordinal, kind, text, start_offset,
-          end_offset, outfit_id, sprite_asset_id, home_asset_id, annotated_at,
-          created_at, background_json, other_speaker)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?)`,
-    );
-    const timeline = [...sceneBackgrounds].sort((a, b) => a.offset - b.offset);
-    let background = existing[retained - 1]?.background;
-    let change = 0;
-    for (const draft of pending) {
-      while (timeline[change] !== undefined && timeline[change]!.offset <= draft.startOffset) {
-        background = timeline[change]!.background;
-        change += 1;
-      }
-      insert.run(
-        randomUUID(),
-        messageId,
-        windowId,
-        draft.ordinal,
-        draft.kind,
-        draft.text,
-        draft.startOffset,
-        draft.endOffset,
-        outfitId,
-        homeAssetId,
-        now,
-        background === undefined ? null : JSON.stringify(background),
-        draft.otherSpeaker ?? null,
-      );
-    }
-    const segments = this.listMessageSegments(messageId);
-    return streaming ? segments.slice(retained) : segments;
-  }
-
-  private performanceBoundaries(directives: readonly InlinePerformanceDirectiveInput[] = []) {
-    // 两个短句即使会自然合并，也不能跨过中间的换装、表情或语气标记。
-    const breakOffsets: number[] = [];
-    let inlineSwitch = false;
-    for (const directive of directives) {
-      const switchOutfit = directive.outfit !== undefined && this.outfitIdOf({ outfitId: directive.outfit }) !== null;
-      if (switchOutfit) inlineSwitch = true;
-      if (switchOutfit || directive.sprite || directive.voice) breakOffsets.push(directive.offset);
-    }
-    return { breakOffsets, inlineSwitch };
-  }
-
-  /** 句段服饰在回复落库时确定；没有对应服饰时为空，差分仍可后补。 */
   private readCurrentOutfitId(): string | null {
-    return this.outfitIdOf(this.readRoleState());
-  }
-
-  private outfitIdOf(state: Record<string, unknown>): string | null {
-    const outfitId =
-      typeof state.outfitId === "string" ? state.outfitId : null;
-    if (outfitId === null) {
-      return null;
-    }
-    const row = this.db
-      .prepare(
-        "SELECT 1 FROM outfits WHERE outfit_id = ? AND role_id = ? AND deleted_at IS NULL",
-      )
-      .get(outfitId, this.roleId);
-    return row === undefined ? null : outfitId;
-  }
-
-  /** 校验差分资源确实属于指定服饰；换装后旧服饰的差分不能沿用到新片段。 */
-  private activeSprite(assetId: string, outfitId: string | null): OutfitAssetRecord | null {
-    if (!outfitId) return null;
-    const asset = new AppearanceStore(this.db, this.roleId).getAsset(assetId);
-    return asset?.usage === "sprite" && asset.outfitId === outfitId && !asset.deletedAt ? asset : null;
-  }
-
-  /** 句段落库时快照服饰当前的主页立绘，之后替换或删除不影响旧回放。 */
-  private homeAssetIdOf(outfitId: string | null): string | null {
-    if (outfitId === null) {
-      return null;
-    }
-    const row = this.db
-      .prepare(
-        `SELECT asset_id FROM outfit_assets
-          WHERE outfit_id = ? AND role_id = ? AND usage = 'home'
-            AND deleted_at IS NULL
-          ORDER BY created_at DESC, rowid DESC LIMIT 1`,
-      )
-      .get(outfitId, this.roleId) as { asset_id: string } | undefined;
-    return row?.asset_id ?? null;
+    return this.writer.outfitIdOf(this.readRoleState());
   }
 
   private readRoleState(): Record<string, unknown> {
@@ -1704,45 +1483,10 @@ export class ConversationStore {
     return row?.channel ?? "scene";
   }
 
-  insertAssistantMessage(input: {
-    channel?: MessageChannel;
-    windowId: string;
-    content: string;
-    status: "generating" | "completed" | "interrupted";
-    executionId: string;
-    sequence?: number;
-    now?: string;
-  }): MessageRecord {
-    const now = input.now ?? new Date().toISOString();
-    const sequence =
-      input.sequence ??
-      (
-        this.db
-          .prepare(
-            "SELECT COALESCE(MAX(sequence), 0) + 1 AS next_sequence FROM messages WHERE window_id = ?",
-          )
-          .get(input.windowId) as { next_sequence: number }
-      ).next_sequence;
-    const messageId = randomUUID();
-    this.db
-      .prepare(
-        `INSERT INTO messages
-           (message_id, window_id, sender, content, source_platform, status,
-            sequence, submission_id, submission_hash, created_at, updated_at,
-            execution_id, channel)
-         VALUES (?, ?, 'assistant', ?, 'nowadays', ?, ?, NULL, NULL, ?, ?, ?, ?)`,
-      )
-      .run(
-        messageId,
-        input.windowId,
-        input.content,
-        input.status,
-        sequence,
-        now,
-        now,
-        input.executionId,
-        input.channel ?? this.getExecutionChannel(input.executionId),
-      );
+  insertAssistantMessage(input: AssistantMessageInput): MessageRecord {
+    const { messageId } = insertAssistantRow(this.db, {
+      ...input, channel: input.channel ?? this.getExecutionChannel(input.executionId), now: input.now ?? new Date().toISOString(),
+    });
     return this.getMessage(messageId);
   }
 
@@ -1783,7 +1527,7 @@ export class ConversationStore {
         ...(this.timeZone === undefined ? {} : { timeZone: this.timeZone }),
         now,
       });
-      const segments = this.insertMessageSegments(
+      const segments = this.writer.insertMessageSegments(
         message.messageId,
         input.windowId,
         content,
@@ -1966,7 +1710,7 @@ export class ConversationStore {
         .run(messageId, input.windowId, input.content, sequence, now, now, executionId);
       const message = this.getMessage(messageId);
 
-      const segments = this.insertMessageSegments(
+      const segments = this.writer.insertMessageSegments(
         message.messageId,
         input.windowId,
         input.content,
@@ -2097,6 +1841,7 @@ export class ConversationStore {
   }): ConversationStreamEvent {
     const now = input.now ?? new Date().toISOString();
     return this.db.transaction(() => {
+      if (this.outputs.readLatestOutput(input.executionId)) throw new Error("OUTPUT_LEGACY_WRITE_FORBIDDEN");
       let messageMeta = this.generatingMessageMeta(input.executionId);
       if (input.text.length > 0 && messageMeta === null) {
         const inserted = this.insertAssistantMessage({
@@ -2140,7 +1885,7 @@ export class ConversationStore {
         now,
       });
       if (messageMeta !== null && input.fullText !== undefined && this.getExecutionChannel(input.executionId) === "scene") {
-        const inserted = this.insertMessageSegments(
+        const inserted = this.writer.insertMessageSegments(
           messageMeta.messageId,
           input.windowId,
           input.fullText,
@@ -2149,13 +1894,13 @@ export class ConversationStore {
           {
             mode: this.getExecutionStoryContext(input.executionId).dialogueMode,
             streaming: true,
-            breakOffsets: this.performanceBoundaries(input.inlinePerformance?.directives).breakOffsets,
+            breakOffsets: this.writer.performanceBoundaries(input.inlinePerformance?.directives).breakOffsets,
             ...(input.sceneBackgrounds === undefined ? {} : { sceneBackgrounds: input.sceneBackgrounds }),
           },
         );
         const segments = input.inlinePerformance === undefined
           ? inserted
-          : this.applyInlinePerformance(
+          : this.writer.applyInlinePerformance(
               messageMeta.messageId,
               input.windowId,
               inserted,
@@ -2239,7 +1984,13 @@ export class ConversationStore {
           "UPDATE roles SET state_json = ?, state_version = ?, updated_at = ? WHERE role_id = ?",
         )
         .run(JSON.stringify(nextState), nextVersion, now, this.roleId);
-      const generatingId = this.generatingMessageId(input.executionId);
+      if (input.outputEpoch === undefined && this.outputs.readLatestOutput(input.executionId)) {
+        throw new Error("OUTPUT_EPOCH_REQUIRED");
+      }
+      const settled = input.outputEpoch === undefined ? null : this.outputs.settle({
+        executionId: input.executionId, outputEpoch: input.outputEpoch, content: input.content, now,
+      });
+      const generatingId = settled ? settled.messageId : this.generatingMessageId(input.executionId);
       const windowId = execution.windowId;
       // DL-204：重新生成沿用原轮已保存的用户消息，本次提交只是在替换原回复。
       // 该轮不推进对话轮次，也不再登记观察批次：原用户消息在更早批次里已经观察过，
@@ -2333,29 +2084,33 @@ export class ConversationStore {
           delayMs: input.batchDelayMs ?? null, now,
         });
       }
-      const { breakOffsets, inlineSwitch } = this.performanceBoundaries(input.inlinePerformance?.directives);
-      const insertedSegments = this.insertMessageSegments(
-        replyMessage.messageId,
-        windowId,
-        input.content,
-        inlineSwitch && input.inlinePerformance
-          ? input.inlinePerformance.outfitId
-          : typeof input.statePatch.outfitId === "string" ? this.outfitIdOf(nextState)
-            : input.sceneOutfitId ?? this.outfitIdOf(nextState),
-        now,
-        { mode: this.getExecutionStoryContext(input.executionId).dialogueMode, preserveOutfit: inlineSwitch, breakOffsets,
-          ...(input.sceneBackgrounds === undefined ? {} : { sceneBackgrounds: input.sceneBackgrounds }) },
-      );
-      const segments = input.inlinePerformance === undefined
-        ? insertedSegments
-        : this.applyInlinePerformance(
-            replyMessage.messageId,
-            windowId,
-            insertedSegments,
-            input.inlinePerformance.directives,
-            now,
-            inlineSwitch ? input.inlinePerformance.outfitId : undefined,
-          );
+      // 已发布的句段及演出不可由完成时的新状态重新切分或覆盖。
+      let segments = settled?.segments;
+      if (!segments) {
+        const { breakOffsets, inlineSwitch } = this.writer.performanceBoundaries(input.inlinePerformance?.directives);
+        const insertedSegments = this.writer.insertMessageSegments(
+          replyMessage.messageId,
+          windowId,
+          input.content,
+          inlineSwitch && input.inlinePerformance
+            ? input.inlinePerformance.outfitId
+            : typeof input.statePatch.outfitId === "string" ? this.writer.outfitIdOf(nextState)
+              : input.sceneOutfitId ?? this.writer.outfitIdOf(nextState),
+          now,
+          { mode: this.getExecutionStoryContext(input.executionId).dialogueMode, preserveOutfit: inlineSwitch, breakOffsets,
+            ...(input.sceneBackgrounds === undefined ? {} : { sceneBackgrounds: input.sceneBackgrounds }) },
+        );
+        segments = input.inlinePerformance === undefined
+          ? insertedSegments
+          : this.writer.applyInlinePerformance(
+              replyMessage.messageId,
+              windowId,
+              insertedSegments,
+              input.inlinePerformance.directives,
+              now,
+              inlineSwitch ? input.inlinePerformance.outfitId : undefined,
+            );
+      }
       if (segments.length > 0) {
         this.appendStreamEventInternal({
           windowId,
@@ -2363,6 +2118,7 @@ export class ConversationStore {
           type: "message_segments",
           payload: {
             executionId: input.executionId,
+            ...(input.outputEpoch === undefined ? {} : { outputEpoch: input.outputEpoch }),
             replyMessageId: replyMessage.messageId,
             replySequence: replyMessage.sequence,
             replyCreatedAt: replyMessage.createdAt,
@@ -2415,6 +2171,7 @@ export class ConversationStore {
         type: "message_completed",
         payload: {
           executionId: input.executionId,
+          ...(input.outputEpoch === undefined ? {} : { outputEpoch: input.outputEpoch }),
           ...(this.savedReplyToolSource(input.executionId) ? { receiptReply: true } : {}),
           ...(storyIntentId === null
             ? {}
@@ -2482,20 +2239,30 @@ export class ConversationStore {
       }
       const events: ConversationStreamEvent[] = [];
       let replyMessage: MessageRecord | null = null;
-      if (execution.windowId !== null) {
+      const output = this.outputs.readLatestOutput(input.executionId);
+      if (input.outputEpoch !== undefined && output?.outputEpoch !== input.outputEpoch) throw new Error("OUTPUT_EPOCH_STALE");
+      if (output?.state === "open") {
+        const result = this.outputs.interrupt({ ...output, reason: input.reason, now,
+          failed: input.status === "failed" && input.reason !== "PROCESS_INTERRUPTED" });
+        if (result) {
+          replyMessage = result.replyMessage;
+          events.push(result.event);
+        }
+      } else if (!output && execution.windowId !== null) {
+        const partialText = input.partialText ?? this.partialText(input.executionId);
         const generatingId = this.generatingMessageId(input.executionId);
-        if (generatingId !== null && input.partialText.length === 0) {
+        if (generatingId !== null && partialText.length === 0) {
           this.db.prepare("DELETE FROM message_segments WHERE message_id = ?").run(generatingId);
           this.db
             .prepare("DELETE FROM messages WHERE message_id = ?")
             .run(generatingId);
-        } else if (input.partialText.length > 0) {
+        } else if (partialText.length > 0) {
           if (generatingId !== null) {
             this.db
               .prepare(
                 "UPDATE messages SET content = ?, status = 'interrupted', updated_at = ? WHERE message_id = ?",
               )
-              .run(input.partialText, now, generatingId);
+              .run(partialText, now, generatingId);
             replyMessage = this.getMessage(generatingId);
           } else {
             const insertedSequence =
@@ -2507,7 +2274,7 @@ export class ConversationStore {
                 : undefined;
             replyMessage = this.insertAssistantMessage({
               windowId: execution.windowId,
-              content: input.partialText,
+              content: partialText,
               status: "interrupted",
               executionId: input.executionId,
               ...(insertedSequence === undefined
@@ -2523,12 +2290,12 @@ export class ConversationStore {
             ...(this.timeZone === undefined ? {} : { timeZone: this.timeZone }),
             now,
           });
-          const { breakOffsets, inlineSwitch } = this.performanceBoundaries(input.inlinePerformance?.directives);
+          const { breakOffsets, inlineSwitch } = this.writer.performanceBoundaries(input.inlinePerformance?.directives);
           const sceneBackgrounds = input.sceneBackgrounds ?? this.readPublishedSceneBackgrounds(input.executionId, replyMessage.messageId);
-          const insertedSegments = this.insertMessageSegments(
+          const insertedSegments = this.writer.insertMessageSegments(
             replyMessage.messageId,
             execution.windowId,
-            input.partialText,
+            partialText,
             input.inlinePerformance === undefined ? this.readCurrentOutfitId() : input.inlinePerformance.outfitId,
             now,
             {
@@ -2540,7 +2307,7 @@ export class ConversationStore {
           );
           const segments = input.inlinePerformance === undefined
             ? insertedSegments
-            : this.applyInlinePerformance(
+            : this.writer.applyInlinePerformance(
                 replyMessage.messageId,
                 execution.windowId,
                 insertedSegments,
@@ -2789,10 +2556,8 @@ export class ConversationStore {
     const rows = this.recovery.listInterruptedExecutions(excludedExecutionIds);
     const recovered: RecoveredExecution[] = [];
     for (const row of rows) {
-      const text = this.partialText(row.execution_id);
       this.interruptExecution({
         executionId: row.execution_id,
-        partialText: text,
         status: "failed",
         reason: "PROCESS_INTERRUPTED",
         errorCode: "PROCESS_INTERRUPTED",
@@ -2827,7 +2592,11 @@ export class ConversationStore {
   ): number {
     return this.db.transaction(() => {
       const changes = this.modelCalls.markRunningFailed(executionId, now, errorCode);
-      if (changes > 0) {
+      const output = this.outputs.readLatestOutput(executionId);
+      // 即使模型已结束、图检查点已保存，业务提交之前崩溃也必须关闭旧代际。
+      if (output?.state === "open") {
+        this.outputs.interrupt({ ...output, reason: errorCode, now });
+      } else if (!output && changes > 0) {
         const messageId = this.generatingMessageId(executionId);
         const text = this.partialText(executionId);
         if (messageId !== null && text.length > 0) {
@@ -2843,7 +2612,7 @@ export class ConversationStore {
           const recoveredReply = this.getMessage(messageId);
           const windowId = this.getExecution(executionId).windowId;
           if (windowId !== null) {
-            const segments = this.insertMessageSegments(
+            const segments = this.writer.insertMessageSegments(
               messageId,
               windowId,
               text,
@@ -3055,18 +2824,6 @@ function mapMessage(row: MessageRow): MessageRecord {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
-}
-
-function sameSegment(
-  segment: MessageSegmentRecord,
-  draft: MessageSegmentDraft | undefined,
-): boolean {
-  return draft !== undefined &&
-    segment.kind === draft.kind &&
-    segment.otherSpeaker === draft.otherSpeaker &&
-    segment.text === draft.text &&
-    segment.startOffset === draft.startOffset &&
-    segment.endOffset === draft.endOffset;
 }
 
 function mapStoryIntent(row: StoryIntentRow): StoryContinueIntentRecord {

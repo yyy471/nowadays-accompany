@@ -1035,6 +1035,129 @@ function migrateBusinessV44(db: Database.Database): void {
   restoreAutoincrementCursor(db, "execution_stream_events", cursor);
 }
 
+// 保留发布过的完整建库语句，迁移回归可直接建立真实的旧库。
+export const BUSINESS_SCHEMA_V60_SQL =
+  BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL + BUSINESS_V34_SQL + BUSINESS_V35_SQL + BUSINESS_V36_SQL + BUSINESS_V37_STREAM_SQL + BUSINESS_V38_SQL + BUSINESS_V39_SQL + BUSINESS_V40_SQL + BUSINESS_V41_SQL + BUSINESS_V42_SQL + BUSINESS_V43_SQL + BUSINESS_V44_SQL + BUSINESS_V45_SQL + BUSINESS_V46_SQL + BUSINESS_V47_SQL + BUSINESS_V48_SQL + BUSINESS_V49_SQL + BUSINESS_V50_SQL + BUSINESS_V51_SQL + BUSINESS_V52_SQL + BUSINESS_V53_SQL + BUSINESS_V54_SQL + TASK_PLAN_SCHEMA_SQL + BUSINESS_V56_SQL + BUSINESS_V57_SQL + BUSINESS_V58_SQL + BUSINESS_V59_SQL + BUSINESS_V60_SQL;
+
+// 清理零发布占位时保留代际与终态，发布事件编号不依赖事件行的保留周期。
+const BUSINESS_V61_SQL = `
+CREATE TABLE IF NOT EXISTS execution_outputs (
+  execution_id TEXT NOT NULL
+    REFERENCES executions(execution_id) ON DELETE CASCADE,
+  output_epoch INTEGER NOT NULL CHECK(output_epoch > 0),
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  window_id TEXT NOT NULL REFERENCES windows(window_id) ON DELETE CASCADE,
+  message_id TEXT REFERENCES messages(message_id) ON DELETE SET NULL,
+  channel TEXT NOT NULL CHECK(channel IN ('scene','phone')),
+  state TEXT NOT NULL CHECK(
+    state IN ('open','completed','interrupted','failed','discarded')
+  ),
+  published_text TEXT NOT NULL DEFAULT '',
+  published_end INTEGER NOT NULL DEFAULT 0 CHECK(published_end >= 0),
+  published_ordinal INTEGER NOT NULL DEFAULT 0 CHECK(published_ordinal >= 0),
+  parser_version INTEGER NOT NULL CHECK(parser_version > 0),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(execution_id, output_epoch)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_execution_output_open
+ON execution_outputs(execution_id)
+WHERE state = 'open';
+
+CREATE INDEX IF NOT EXISTS idx_execution_output_message
+ON execution_outputs(message_id, output_epoch);
+
+CREATE INDEX IF NOT EXISTS idx_execution_output_window
+ON execution_outputs(role_id, window_id, updated_at);
+
+CREATE TABLE IF NOT EXISTS execution_drafts (
+  execution_id TEXT NOT NULL,
+  output_epoch INTEGER NOT NULL,
+  revision INTEGER NOT NULL CHECK(revision > 0),
+  clean_text TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(execution_id, output_epoch),
+  FOREIGN KEY(execution_id, output_epoch)
+    REFERENCES execution_outputs(execution_id, output_epoch)
+    ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS published_output_units (
+  execution_id TEXT NOT NULL,
+  output_epoch INTEGER NOT NULL,
+  ordinal INTEGER NOT NULL CHECK(ordinal > 0),
+  segment_id TEXT,
+  start_offset INTEGER NOT NULL CHECK(start_offset >= 0),
+  end_offset INTEGER NOT NULL CHECK(end_offset > start_offset),
+  kind TEXT NOT NULL CHECK(
+    kind IN ('speech','narration','bubble','literal')
+  ),
+  publication_event_id INTEGER NOT NULL CHECK(publication_event_id > 0),
+  performance_json TEXT,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY(execution_id, output_epoch, ordinal),
+  FOREIGN KEY(execution_id, output_epoch)
+    REFERENCES execution_outputs(execution_id, output_epoch)
+    ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_published_unit_segment
+ON published_output_units(segment_id)
+WHERE segment_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS conversation_stream_cursors (
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  window_id TEXT NOT NULL REFERENCES windows(window_id) ON DELETE CASCADE,
+  stream_epoch INTEGER NOT NULL CHECK(stream_epoch > 0),
+  high_watermark INTEGER NOT NULL DEFAULT 0 CHECK(high_watermark >= 0),
+  retained_after INTEGER NOT NULL DEFAULT 0 CHECK(retained_after >= 0),
+  updated_at TEXT NOT NULL,
+  CHECK(retained_after <= high_watermark),
+  PRIMARY KEY(role_id, window_id)
+);
+
+CREATE TABLE IF NOT EXISTS presentation_acks (
+  window_id TEXT NOT NULL REFERENCES windows(window_id) ON DELETE CASCADE,
+  client_id TEXT NOT NULL,
+  execution_id TEXT NOT NULL,
+  output_epoch INTEGER NOT NULL,
+  through_ordinal INTEGER NOT NULL DEFAULT 0 CHECK(through_ordinal >= 0),
+  last_audio_ordinal INTEGER CHECK(last_audio_ordinal >= 0 AND last_audio_ordinal <= through_ordinal),
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(window_id, client_id, execution_id, output_epoch),
+  FOREIGN KEY(execution_id, output_epoch)
+    REFERENCES execution_outputs(execution_id, output_epoch)
+    ON DELETE CASCADE
+);
+`;
+
+export const BUSINESS_SCHEMA_V61_SQL = BUSINESS_SCHEMA_V60_SQL + BUSINESS_V61_SQL;
+
+// V62：创建日记时快照尚不存在，日志只引用所属角色，完成后仅保留幂等回执。
+const BUSINESS_V62_SQL = `
+CREATE TABLE IF NOT EXISTS diary_write_journal (
+  operation_id TEXT PRIMARY KEY NOT NULL,
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  diary_id TEXT NOT NULL,
+  operation_kind TEXT NOT NULL CHECK (operation_kind IN ('create','append','rewrite')),
+  relative_path TEXT NOT NULL,
+  previous_hash TEXT,
+  target_hash TEXT NOT NULL,
+  target_content TEXT NOT NULL,
+  event_ids_json TEXT NOT NULL CHECK (json_valid(event_ids_json)),
+  metadata_json TEXT NOT NULL CHECK (json_valid(metadata_json)),
+  state TEXT NOT NULL CHECK (state IN ('prepared','file_committed','completed','conflict','failed')),
+  error_code TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_diary_write_pending
+  ON diary_write_journal(role_id, diary_id) WHERE state IN ('prepared','file_committed');
+CREATE INDEX IF NOT EXISTS idx_diary_write_recovery
+  ON diary_write_journal(role_id, state, created_at);
+`;
+
 export function openBusinessDatabase(
   dbPath: string,
   options: DatabaseOpenOptions = {},
@@ -1042,7 +1165,7 @@ export function openBusinessDatabase(
   return openVersionedDatabase(
     dbPath,
     BUSINESS_SCHEMA_VERSION,
-    BUSINESS_SCHEMA_V22_SQL + BUSINESS_V23_SQL + BUSINESS_V24_SQL + BUSINESS_V26_SQL + BUSINESS_V27_SQL + BUSINESS_V28_SQL + BUSINESS_V29_SQL + BUSINESS_V30_SQL + BUSINESS_V31_SQL + BUSINESS_V32_SQL + BUSINESS_V33_SQL + BUSINESS_V34_SQL + BUSINESS_V35_SQL + BUSINESS_V36_SQL + BUSINESS_V37_STREAM_SQL + BUSINESS_V38_SQL + BUSINESS_V39_SQL + BUSINESS_V40_SQL + BUSINESS_V41_SQL + BUSINESS_V42_SQL + BUSINESS_V43_SQL + BUSINESS_V44_SQL + BUSINESS_V45_SQL + BUSINESS_V46_SQL + BUSINESS_V47_SQL + BUSINESS_V48_SQL + BUSINESS_V49_SQL + BUSINESS_V50_SQL + BUSINESS_V51_SQL + BUSINESS_V52_SQL + BUSINESS_V53_SQL + BUSINESS_V54_SQL + TASK_PLAN_SCHEMA_SQL + BUSINESS_V56_SQL + BUSINESS_V57_SQL + BUSINESS_V58_SQL + BUSINESS_V59_SQL + BUSINESS_V60_SQL,
+    BUSINESS_SCHEMA_V61_SQL + BUSINESS_V62_SQL,
     {
       1: (db) => {
         db.exec(BUSINESS_V2_SQL);
@@ -1148,6 +1271,8 @@ export function openBusinessDatabase(
       },
       58: db => db.exec(BUSINESS_V59_SQL),
       59: db => db.exec(BUSINESS_V60_SQL),
+      60: db => db.exec(BUSINESS_V61_SQL),
+      61: db => db.exec(BUSINESS_V62_SQL),
       57: db => {
         addColumnIfMissing(db, "roles", "pending_reflection_at", "TEXT");
         addColumnIfMissing(db, "roles", "pending_reflection_immediate", "INTEGER NOT NULL DEFAULT 0 CHECK (pending_reflection_immediate IN (0,1))");

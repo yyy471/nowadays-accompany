@@ -1,4 +1,5 @@
 import { setImmediate as yieldBatch } from "node:timers/promises";
+import type { StreamCursor, StreamResetRequired } from "../../domain/conversation-stream.js";
 import { StreamReplay } from "../../storage/conversation/stream-replay.js";
 import type { ConversationContext, StreamEventsInput } from "./conversation-internal-types.js";
 
@@ -27,11 +28,13 @@ export class ConversationStreamHub {
   async streamEvents(input: StreamEventsInput): Promise<void> {
     const lease = this.ctx.roleAccess.borrow(input.roleId);
     const store = new StreamReplay(lease.storage.business.db, input.roleId);
-    let cursor: number;
+    let start: number | StreamCursor | StreamResetRequired;
     try {
-      cursor = input.after ?? store.latestEventId(input.windowId);
-      if (input.after !== null) {
-        store.validateCursor(input.windowId, input.after);
+      if (input.protocol === 2) {
+        start = store.resumeV2(input.windowId, input.cursors);
+      } else {
+        start = input.after ?? store.latestEventId(input.windowId);
+        if (input.after !== null) store.validateCursor(input.windowId, input.after);
       }
     } catch (error) {
       lease.release();
@@ -92,21 +95,41 @@ export class ConversationStreamHub {
         connection: "keep-alive",
       });
       response.flushHeaders?.();
+      const reset = (frame: StreamResetRequired) => {
+        response.end(`event: reset_required\ndata: ${JSON.stringify(frame)}\n\n`);
+      };
+      if (typeof start !== "number" && "type" in start) return reset(start);
+      const streamEpoch = typeof start === "number" ? undefined : start.streamEpoch;
+      let cursor = typeof start === "number" ? start : start.eventId;
       const key = { roleId: input.roleId, windowId: input.windowId };
       const wake = this.ctx.streamWake;
       let lastHeartbeat = Date.now();
       while (active()) {
         const generation = wake.generation(key);
-        const events = store.listStreamEventsAfter(input.windowId, cursor, 200);
+        const events = streamEpoch === undefined
+          ? store.listStreamEventsAfter(input.windowId, cursor, 200)
+          : store.readV2(input.windowId, { streamEpoch, eventId: cursor });
+        if (!Array.isArray(events)) return reset(events);
         for (const event of events) {
           if (!active()) return;
-          const data = { streamEventId: event.streamEventId, type: event.type, ...event.payload };
+          const id = streamEpoch === undefined ? event.streamEventId : `${streamEpoch}:${event.streamEventId}`;
+          const data = streamEpoch === undefined
+            ? { streamEventId: event.streamEventId, type: event.type, ...event.payload }
+            : { ...event.payload, type: event.type, streamEventId: event.streamEventId, streamEpoch };
           const writable = response.write(
-            `id: ${event.streamEventId}\nevent: execution\ndata: ${JSON.stringify(data)}\n\n`,
+            `id: ${id}\nevent: execution\ndata: ${JSON.stringify(data)}\n\n`,
           );
           // false 表示此帧已接收，继续读取前须等 drain 或关闭。
           cursor = event.streamEventId;
-          if (!writable) await waitForDrain();
+          if (!writable) {
+            await waitForDrain();
+            if (!active()) return;
+            // 等待期间可能换代或推进保留线。先复核，仍有效时直接继续当前批，避免逐帧重读整批。
+            if (streamEpoch !== undefined) {
+              const required = store.checkBoundary(input.windowId, { streamEpoch, eventId: cursor });
+              if (required) return reset(required);
+            }
+          }
         }
         if (!active()) break;
         if (events.length) {
@@ -115,7 +138,10 @@ export class ConversationStreamHub {
         }
         if (Date.now() - lastHeartbeat >= 15_000) {
           lastHeartbeat = Date.now();
-          if (!response.write(": heartbeat\n\n")) await waitForDrain();
+          if (!response.write(": heartbeat\n\n")) {
+            await waitForDrain();
+            continue;
+          }
         }
         if (active()) await wake.wait(key, generation, signal, Math.max(0, lastHeartbeat + 15_000 - Date.now()));
       }

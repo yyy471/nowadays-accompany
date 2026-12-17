@@ -1,3 +1,4 @@
+import { ExecutionOutputReader } from "../conversation/execution-output-reader.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { MemoryEventNotFoundError } from "../../domain/errors.js";
@@ -419,6 +420,8 @@ export interface RevisionInput {
 }
 
 export interface EvidenceContentSource {
+  evidence_id?: string;
+  source_status?: string;
   role_id: string;
   source_kind: MemorySourceKind;
   source_id: string;
@@ -688,6 +691,11 @@ export function loadEvidenceContent(
     return JSON.stringify({ source: "角色间对话", perspectiveRoleId: row.role_id, turn });
   }
   if (row.source_kind === "message") {
+    // 记忆在事务提交后按证据读取受限观察。历史消息与原文回查仍保留真实原话。
+    if (row.source_status === "interrupted" && row.evidence_id && options === undefined) {
+      const observations = new ExecutionOutputReader(db, row.role_id).observations(row.source_id, row.evidence_id);
+      if (observations !== null) return JSON.stringify(observations);
+    }
     const message = db
       .prepare("SELECT content FROM messages WHERE message_id = ?")
       .get(row.source_id) as { content: string } | undefined;

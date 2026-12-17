@@ -49,6 +49,7 @@ export class SegmentVoicePlayer {
     availability(value: boolean | null, reason: string | null): void;
     pending(id: number | null): void;
     playing(id: number | null): void;
+    started?(row: PerfRow): void;
     notify(message: string): void;
   }) {}
 
@@ -217,6 +218,7 @@ export class SegmentVoicePlayer {
           this.playing = next;
           this.events.pending(null);
           this.events.playing(row.id);
+          this.events.started?.(row);
         };
         const finish = (failed: boolean) => {
           if (this.candidate === next) this.cancelPending();

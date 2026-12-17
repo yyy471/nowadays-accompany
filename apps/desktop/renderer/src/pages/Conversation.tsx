@@ -444,7 +444,7 @@ function DirectConversation({
     }
   };
   const voice = useSegmentVoice({ roleId: currentId, windowId: session.windowId,
-    outputGeneration: snapshot?.generation ?? 0, onToast: showToast });
+    outputGeneration: snapshot?.generation ?? 0, onToast: showToast, onStarted: session.audioStarted });
   const voiceRows = [...(snapshot?.current ? [snapshot.current] : []), ...(snapshot?.upcoming ?? []).slice(0, 2)];
   const prefetchSignature = voicePrefetchSignature(voiceRows, voice.revision);
   useLayoutEffect(() => {
@@ -515,7 +515,14 @@ function DirectConversation({
     windowDraft.receive(event);
     const wasAdvancing = prevActive.current !== null;
     prevActive.current = next.activeId;
-    if (event.reason === 'load') {
+    if (event.reason === 'reset') {
+      // 同窗重建保留行号，已开始的声音自然结束，撤销尚未开始的播报和逐字演出。
+      voice.cancelPending();
+      setReading(null);
+      setLiveRowId(null);
+      motionSegment.current = undefined;
+    } else if (event.reason === 'load') {
+      voice.cancelPending();
       setLiveRowId(null);
       setFollow(true);
       setHasNew(false);
@@ -552,7 +559,7 @@ function DirectConversation({
           if (cueTimer.current) window.clearTimeout(cueTimer.current);
           cueTimer.current = window.setTimeout(() => setCue(false), readMotionTime(pageRef.current, '--nd-semantic-motion-scene', 900));
         }
-      } else if (row?.text && voiceAutoRef.current && followRef.current && stageLive) {
+      } else if (row?.text && voiceAutoRef.current && followRef.current && stageLive && session.canAutoPlay(row)) {
         voice.play(row, true);
       }
       if (!followRef.current) setHasNew(true);

@@ -96,7 +96,7 @@ export class ConversationRecovery {
               taskOrigin: resumableTask.task?.origin ?? null,
               windowId: execution.windowId!,
             });
-            store.failRunningModelCalls(execution.executionId, now);
+            if (!resumableTask.settlePublished) store.failRunningModelCalls(execution.executionId, now);
           }
           const resumableIds = resumable.map(
             (item) => item.execution.executionId,
@@ -202,7 +202,7 @@ export class ConversationRecovery {
     store: ConversationStore,
     storage: RoleStorage,
     execution: ExecutionRecord,
-  ): { task: PrimaryExecutionTask | null } | null {
+  ): { task: PrimaryExecutionTask | null; settlePublished?: boolean } | null {
     if (execution.status !== "running" || execution.windowId === null) {
       return null;
     }
@@ -226,8 +226,19 @@ export class ConversationRecovery {
     if (pending.some((window) => window.windowId === execution.windowId)) {
       return null;
     }
-    if (!storage.checkpoint.hasCompletedCheckpoint(execution.executionId)) {
-      return null;
+    if (!storage.checkpoint.hasCompletedCheckpoint(execution.executionId)) return null;
+    const output = store.outputs.readLatestOutput(execution.executionId);
+    if (output) {
+      const saved = storage.checkpoint.loadLatestCheckpoint(execution.executionId);
+      if (saved?.nextNode === "done") {
+        // 模型成功、图已结束且宿主已完整发布，只差业务提交。不重发、不从检查点补字。
+        // 缺少任一证据都按中断处理，不能用图中的正文或状态补丁推进业务。
+        const { modelCallId, text, pendingCalls } = saved.state;
+        if (!modelCallId || pendingCalls.length || !store.modelCalls.hasSucceeded(execution.executionId, modelCallId) ||
+            output.state !== "open" || !output.publishedOrdinal || output.publishedText !== text) return null;
+        store.outputs.verifiedSegments(output);
+        return { task, settlePublished: true };
+      }
     }
     return { task };
   }
@@ -331,7 +342,6 @@ export class ConversationRecovery {
         windowId: execution.windowId,
         executionId: execution.executionId,
         controller: new AbortController(),
-        partialText: store.partialText(execution.executionId),
         superseded: false,
         autonomous,
         promise: Promise.resolve(),
@@ -409,7 +419,6 @@ export class ConversationRecovery {
           );
           store.interruptExecution({
             executionId: item.execution.executionId,
-            partialText: store.partialText(item.execution.executionId),
             status: "failed",
             reason: "RECOVERY_RESUME_FAILED",
             errorCode: "RECOVERY_RESUME_FAILED",

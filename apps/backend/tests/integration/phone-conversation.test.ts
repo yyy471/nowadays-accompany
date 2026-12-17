@@ -443,7 +443,7 @@ test("窗口历史压缩时保留被移出近期区间的短信来源", async ()
 
 test("滚动摘要保留跨日消息的渠道和中断标记，发送时间不推进剧情", { timeout: 15_000 }, async () => {
   let clockMs = Date.parse("2026-12-01T15:59:00Z");
-  const model = new GatedChatModel();
+  const model = new GatedChatModel("旧句。未发表");
   const f = createFixtureWithModel(model, {
     now: () => new Date(clockMs),
     timeZone: "Asia/Shanghai",
@@ -467,7 +467,7 @@ test("滚动摘要保留跨日消息的渠道和中断标记，发送时间不�
     await f.app.conversation.waitForWindowCompactions(f.roleId);
     const transcript = model.requests.find(req => req.system.includes("输出纯文本中文滚动摘要"))?.messages[0]?.content ?? "";
     assert.match(transcript, /#1 \[发送时间 2026-12-01 23:59\] \[用户·现场\]: 天还没亮/u);
-    assert.match(transcript, /\[角色·现场\]: 旧\n\[以上回复中断，未完成\]\n#3 /u);
+    assert.match(transcript, /\[角色·现场\]: 旧句。\n\[以上回复中断，未完成\]\n#3 /u);
     assert.match(transcript, /#3 \[发送时间 2026-12-02 00:01\] \[用户·现场\]: 先别答/u);
     assert.match(transcript, /\[用户·短信\]: 我还没出发。/u);
     assert.match(transcript, /发送时间.*剧情时间/u);

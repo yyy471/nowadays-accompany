@@ -143,7 +143,7 @@ test("stream failure before any text is persisted as a first-event failure", { t
   }
 });
 
-test("stream failure after partial output keeps the interrupted reply", { timeout: 15_000 }, async () => {
+test("stream failure reports partial generation without delivering a draft", { timeout: 15_000 }, async () => {
   const { fixture, payload } = await run(
     new ModelRequestFailedError(
       "模型流中断",
@@ -165,8 +165,7 @@ test("stream failure after partial output keeps the interrupted reply", { timeou
     const assistant = messages.items.find(
       (message) => message.sender === "assistant",
     );
-    assert.equal(assistant?.status, "interrupted");
-    assert.equal(assistant?.content, "先说半句");
+    assert.equal(assistant, undefined);
   } finally {
     await fixture.close();
   }

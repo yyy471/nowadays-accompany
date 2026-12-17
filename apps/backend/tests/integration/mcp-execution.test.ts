@@ -394,7 +394,7 @@ class NewReplyWhileToolRunsModel implements ModelPort {
         candidate.name.includes("command_run"),
       );
       assert.ok(tool);
-      yield { type: "text_delta", text: "正在处理原任务" };
+      yield { type: "text_delta", text: "正在处理原任务。" };
       yield {
         type: "tool_call",
         callId: "wire-slow-command",
@@ -463,7 +463,7 @@ test("a new message replies while an external tool keeps running and preserves t
       ]),
       [
         ["user", "received", "请处理一个慢任务"],
-        ["assistant", "interrupted", "正在处理原任务"],
+        ["assistant", "interrupted", "正在处理原任务。"],
         ["user", "received", "先回答这条消息"],
         ["assistant", "completed", "先回应新消息"],
         ["assistant", "completed", "原任务继续完成"],

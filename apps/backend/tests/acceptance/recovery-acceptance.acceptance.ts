@@ -60,7 +60,7 @@ async function worker(mode: string, directory: string) {
       return;
     }
     if (mode === "partial" || mode === "superseded") {
-      yield { type: "text_delta", text: "强杀前已输出的半句话" };
+      yield { type: "text_delta", text: "强杀前已发布。尚未发表的尾部" };
     } else if (calls === 1) {
       const fragment = mode === "unknown" ? "effect_then_wait" : "workspace_write";
       const name = request.tools.find((t) => t.name.includes(fragment))?.name;
@@ -213,10 +213,10 @@ if (process.argv[2] === "--worker") {
           restored.conversation.submitMessage(metadata.roleId, metadata.windowId, { content: "新的消息，请依据最新设定回复", submissionId: randomUUID(), sourcePlatform: "nowadays" });
           await restored.conversation.waitForIdle(metadata.roleId);
           const messages = restored.services.messages.list(metadata.roleId, metadata.windowId, 0, 100).items;
-          contractPassed = recoveryRequests === 0 && messages.some((m) => m.status === "interrupted" && m.content === "强杀前已输出的半句话") && messages.filter((m) => m.sender === "assistant" && m.status === "completed").length === 1 && (model.requests[0]?.system.includes("最新角色设定") ?? false);
+          contractPassed = recoveryRequests === 0 && messages.some((m) => m.status === "interrupted" && m.content === "强杀前已发布。") && messages.filter((m) => m.sender === "assistant" && m.status === "completed").length === 1 && (model.requests[0]?.system.includes("最新角色设定") ?? false);
         } else if (mode === "superseded") {
           const state = restored.services.roles.getState(metadata.roleId);
-          contractPassed = recoveryRequests === 0 && beforeNewMessage.messages.some((m: any) => m.status === "interrupted" && m.content === "强杀前已输出的半句话") && beforeNewMessage.messages.filter((m: any) => m.sender === "assistant" && m.status === "completed" && m.content === "强杀前新消息的正式回复").length === 1 && state.state.mood === "新回复之后的最新状态";
+          contractPassed = recoveryRequests === 0 && beforeNewMessage.messages.some((m: any) => m.status === "interrupted" && m.content === "强杀前已发布。") && beforeNewMessage.messages.filter((m: any) => m.sender === "assistant" && m.status === "completed" && m.content === "强杀前新消息的正式回复").length === 1 && state.state.mood === "新回复之后的最新状态";
         } else if (mode === "saved") {
           contractPassed = recoveryRequests > 0 && beforeNewMessage.results.some((r: any) => r.status === "success");
         } else {

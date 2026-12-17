@@ -343,11 +343,14 @@ test("故事自动推进成功：无用户气泡、模式快照与 SSE 意图关
       ["speech", "你听，雨停了。"],
       ["narration", "院子里传来鸟鸣。"],
     ]);
-    const firstStreamed = withStorage(fixture, (storage) => storage.business.db.prepare(
-      "SELECT payload_json FROM execution_stream_events WHERE role_id = ? AND event_type = 'message_segments' ORDER BY stream_event_id LIMIT 1",
-    ).get(fixture.roleId) as { payload_json: string });
-    const streamed = JSON.parse(firstStreamed.payload_json).segments as Array<{ segmentId: string }>;
-    assert.deepEqual(streamed.map(({ segmentId }) => segmentId), segments.slice(0, 2).map(({ segmentId }) => segmentId));
+    // 首次发布只包含已闭合的旁白，随后追加完整台词与院子里的声音。终态沿用原句段 ID。
+    const streamed = withStorage(fixture, ({ business }) => business.db.prepare(
+      "SELECT payload_json FROM execution_stream_events WHERE role_id = ? AND event_type = 'message_segments' " +
+      "AND json_extract(payload_json, '$.partial') = 1 ORDER BY stream_event_id",
+    ).all(fixture.roleId) as { payload_json: string }[]).map(({ payload_json }) =>
+      (JSON.parse(payload_json).segments as { segmentId: string }[]).map(segment => segment.segmentId));
+    assert.deepEqual(streamed[0], [segments[0]!.segmentId]);
+    assert.deepEqual(streamed.flat(), segments.map(segment => segment.segmentId));
 
     // 业务库：无用户消息行、执行固化故事模式并关联意图、意图已完成。
     const facts = readExecutionFacts(fixture);

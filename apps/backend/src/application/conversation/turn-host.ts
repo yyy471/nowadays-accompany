@@ -1,7 +1,9 @@
-import type { ConversationToolOutcome } from "../../domain/conversation.js";
+import type { OutputCheckpoint } from "../../domain/execution-output.js";
+import type { AgentExecutionState, ConversationToolOutcome } from "../../domain/conversation.js";
 import type { RolePaths } from "../../infra/backend-paths.js";
 import { prepareToolOutcome } from "./tool-image-receipt.js";
 import { TaskEndedError } from "../../domain/errors.js";
+import type { ExecutionOutputReader } from "../../storage/conversation/execution-output-reader.js";
 import type { ConversationStore } from "../../storage/conversation/conversation-store.js";
 import { bindTaskStep } from "../../storage/conversation/task-plans.js";
 import type { RoleStore } from "../../storage/role/role-store.js";
@@ -9,11 +11,44 @@ import { readToolOutcome, settleToolCall } from "./tool-dispatcher.js";
 import type { TurnCheckpoints, TurnEngineDeps } from "./turn-engine.js";
 
 /** 只交给执行器读写节点的能力，连接的持有和关闭由宿主负责。 */
-export function turnCheckpoints(source: TurnCheckpoints): TurnCheckpoints {
+export function turnCheckpoints(
+  source: TurnCheckpoints,
+  output?: () => OutputCheckpoint | undefined,
+  facts?: Pick<ExecutionOutputReader, "interruptedContext">,
+): TurnCheckpoints {
   return {
-    loadLatestCheckpoint: id => source.loadLatestCheckpoint(id),
-    saveCheckpoint: (step, next, state, at) => source.saveCheckpoint(step, next, state, at),
+    loadLatestCheckpoint(id) {
+      const saved = source.loadLatestCheckpoint(id);
+      if (!saved || !facts || saved.nextNode === "done") return saved;
+      const published = facts.interruptedContext(id);
+      if (published === null || saved.state.text === published) return saved;
+      return { ...saved, state: reconcileToolRoundText(saved.state, published) };
+    },
+    saveCheckpoint: (step, next, state, at) => {
+      const hint = output?.();
+      source.saveCheckpoint(step, next, hint ? { ...state, outputCheckpoint: hint } : state, at);
+    },
   };
+}
+
+/** 恢复时只校正本执行的工具轮原话，保留历史、调用编号和回执。未发布的文字也不能用来消重。 */
+function reconcileToolRoundText(state: AgentExecutionState, published: string): AgentExecutionState {
+  const messages = [...state.messages];
+  const indexes: number[] = [];
+  for (let i = messages.length - 1; i >= 0 && indexes.length < state.round; i--) {
+    const message = messages[i]!;
+    if (message.role === "user" || message.source?.historical) break;
+    if (message.role === "assistant") indexes.push(i);
+  }
+  let remaining = published;
+  for (const index of indexes.reverse()) {
+    const message = messages[index]!;
+    // 只保留能完整核对的轮次或其已发布前缀。不能把后续代际的文字移到此前的工具调用上。
+    const content = remaining.startsWith(message.content) ? message.content : message.content.startsWith(remaining) ? remaining : "";
+    if (content !== message.content) messages[index] = { ...message, content };
+    remaining = remaining.slice(content.length);
+  }
+  return { ...state, messages, text: published };
 }
 
 /** 当前执行借用同一角色库连接。转后台后的派发与结算走宿主重新借用连接的回调。 */

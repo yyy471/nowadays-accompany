@@ -116,7 +116,7 @@ test("DL-242 新消息中断保留已到地点，下一轮尾部补丁仍可更�
   const fixture = createFixtureWithModel({
     async *stream(): AsyncIterable<ModelEvent> {
       if (calls++ === 0) {
-        yield { type: "text_delta", text: "[[nd:place=街道;category=street]]我们来到街口" };
+        yield { type: "text_delta", text: "[[nd:place=街道;category=street]]我们来到街口。" };
         yield { type: "text_delta", text: "[[nd:place=白鹭;category=cafe]]" };
         delivered.resolve();
         await release.promise;
@@ -137,7 +137,7 @@ test("DL-242 新消息中断保留已到地点，下一轮尾部补丁仍可更�
     await fixture.app.conversation.waitForIdle(fixture.roleId);
     const [interrupted, completed] = (await listMessages(base, fixture)).filter(item => item.sender === "assistant");
     assert.equal(interrupted?.status, "interrupted");
-    assert.equal(interrupted.content, "我们来到街口");
+    assert.equal(interrupted.content, "我们来到街口。");
     assert.equal(placeSegments(fixture, interrupted.messageId).at(-1)?.background?.location, "街道");
     assert.equal(completed?.status, "completed");
     assert.equal(placeSegments(fixture, completed.messageId)[0]?.background?.location, "街道");
@@ -219,7 +219,7 @@ test("DL-242 恢复未结算句段后，同一时刻的手动账本更新优先"
   const fixture = createFixtureWithModel({
     async *stream(): AsyncIterable<ModelEvent> {
       if (calls++ === 0) {
-        yield { type: "text_delta", text: "[[nd:place=街道;category=street]]我们来到街口" };
+        yield { type: "text_delta", text: "[[nd:place=街道;category=street]]我们来到街口。" };
         delivered.resolve();
         await release.promise;
         throw new Error("模拟模型进程中止");
@@ -240,7 +240,7 @@ test("DL-242 恢复未结算句段后，同一时刻的手动账本更新优先"
     await fixture.app.conversation.waitForIdle(fixture.roleId);
     const recoveredReply = (await listMessages(base, fixture)).find(item => item.sender === "assistant")!;
     assert.equal(recoveredReply.status, "interrupted");
-    assert.equal(recoveredReply.content, "我们来到街口");
+    assert.equal(recoveredReply.content, "我们来到街口。");
     assert.equal(placeSegments(fixture, recoveredReply.messageId).at(-1)?.background?.location, "街道");
 
     const { version } = await getSceneState(base, fixture);
