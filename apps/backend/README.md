@@ -177,6 +177,26 @@ npm run accept:offline
 
 命令使用本机回环 HTTP、子进程和临时数据。最新报告见[当前状态看板](../../docs/STATUS.md)，首轮交付与既往复验见 [194](../../docs/archive/01-backend-prototype/p5-prototype-delivery-record.md) 和 [283 第 26 节](../../docs/archive/06-workflow-simplification/workflow-simplification-independent-review.md#26-306-补修独立复验)。
 
+### RP 离线对照与上线门禁
+
+在 `apps/backend/` 用 Node 24 运行。命令只处理本地文件与离线样例。运行计划不发起模型请求，真实采样、人工评分与供应商计量需单独留证。
+
+```powershell
+node --import tsx scripts/eval/rp-phase7.mjs plan
+node --import tsx scripts/eval/rp-phase7.mjs redlines
+node --import tsx scripts/eval/rp-phase7.mjs blind samples.json ../../test-results/rp-blind
+node --import tsx scripts/eval/rp-phase7.mjs gate evidence.json
+node --import tsx scripts/eval/rp-phase7.mjs prefix
+```
+
+1. `plan` 可选传入 JSON 文件。先冻结 `design` 的三档 `models`、`resources`、`samples` 和 `margin`，后续命令使用相同设计。默认 144 个单元各采样三次，五分制非劣效界值为 0.2。默认的离线模型名仅供制表。
+2. `redlines` 执行十二套固定剧本及历史反例，输出 `fixed`、`history`、执行明细和红线结论。漏跑、跳过和意外失败均阻断通过。报告仅证明本次运行所覆盖的路径。
+3. `blind` 接收 `{ design, records }`。每条记录提供计划中的 `runId`、实际 `controls`、实际 `armConfig` 和用户可见的 `performance` 数组，每行至少有 `text`。完整四组产生 648 对。只分发 `packet.json`，另存 `private-key.json` 和原始评分。每份评分含匿名任务 `id`、`reviewer`、`left` 和 `right` 两份八项整数评分，可用 `breaks` 数组标注 `side`、`position`、`reason`。非群聊双方的 `group` 可填 `null`。
+4. `gate` 接收 `{ design, key, ratings, evidence }`，其中 `key` 为解盲键内容。各档证据含 `tier`、`designId`、`modelVersion`、`config` 及各组测量，候选组另附同条件 `redLines`。完整字段与边界样例见 [门禁测试](./scripts/eval/rp-gates.test.mjs)。同一配对先合并复评，再按剧本等权计算 95% 置信区间。供应商读缓存 token 与可缓存字符数分列。没有任何档位准入时命令非零退出。按档读取 `decision`，程序不改线上配置。
+5. `prefix` 默认关闭。传入含 `{"enabled":true}` 的文件可比较离线样例，也可传入 `trial` 复核独立请求快照、换人顺序及实测数据。报告只输出汇总与停止原因。结构复用收益不能证明真实命中或成本收益。
+
+可选语音会话由 `VoiceService.createPublishedSpeechStreamer` 按窗口创建。传入发布锚点与递增的 `generationId`，实际开声时通知 `audioStarted`，跳句或退出时调用 `cancel`。现有桥接均沿用整段 WAV 接口，支持输入流、音频流和取消的适配器才可开启流式会话。
+
 ## 7. 单角色迁移
 
 在 `apps/backend/` 使用 Node 24。分别停止源端和目标端对应的后端进程。先在源安装导出，将生成的 JSON 文件带到目标安装，然后做一次预检。下列 PowerShell 示例中的目录和角色编号需换成实际值，导出目录应已存在。

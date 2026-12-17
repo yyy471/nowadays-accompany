@@ -2,7 +2,7 @@
 
 ## 待复核与真机联调焦点
 
-- **[RP 优化](./design/digital-life/rp-full-chain-development-plan.md)**　Phase 1～6 已独立复核（`unit` 14/14、`accept:offline` 21/21、Electron 9/9，库 V69/V2/V5）；待推进 Phase 7 离线门禁与真机联调。
+- **[RP 优化](./design/digital-life/rp-full-chain-development-plan.md)**　Phase 1～7 离线已独立复核（`unit` 14/14、`accept:offline` 21/21、红线 35/35，库 V69/V2/V5，默认 A）；待真实盲评、TTS 与 ComfyUI 联调。
 
 - **直聊经历与时间连续性**　区分跳时、跨日、补叙与转述。两版各 38 轮，9 组重启一致。改口后能修正承诺，仍会补造空白期经历。见[对照与反例](./archive/05-model-settings-and-dialogue/roleplay-quality-evaluation.md#2026-12-16-直聊经历与时间连续性)。
 

@@ -79,6 +79,7 @@ export class InlineThinkTagParser {
   private trimLeadingNewline = false;
   strippedCount = 0;
   truncatedCount = 0;
+  sawContinuity = false;
 
   constructor(options: InlineThinkTagOptions = {}) {
     this.continuity = !!options.continuity;
@@ -253,6 +254,7 @@ export class InlineThinkTagParser {
       }
       this.buffer = this.buffer.slice(openMatch.index + openMatch[0].length);
       if (openMatch === record) {
+        this.sawContinuity = true;
         // 识别出场记名后，超长或损坏的属性也不可回退为可见文本。
         if (!openMatch[0].endsWith(">")) {
           this.fault = "CONTINUITY_BLOCK_TOO_LONG";

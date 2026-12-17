@@ -349,6 +349,12 @@ export class AgentGraphRunner implements TurnEngine {
     let inlineParser: InlinePerformanceTagParser | null = null;
     const inlineScene = this.deps.inlineSceneTags;
     const inlineCapture = this.deps.inlineCaptureTags;
+    // 轻量或预算裁切后，模型仍可能沿用上一轮的私密场记格式。只有玩家明确讨论该字面
+    // 或预设自定义捕获占用了同名标签时，才把未请求的标记留给原处理路径。
+    const protectContinuity = stripContinuityTags || (inlinePerformance !== undefined &&
+      !request.messages.some(m => m.source?.currentUserRequest && /nd-continuity/iu.test(m.content)) &&
+      !inlineCapture?.specs.some(s => /nd-continuity/iu.test(s.open + s.close)));
+    const hasPrivateRecord = () => stripContinuityTags || thinkParser?.sawContinuity === true;
     // 只将成功尝试的隐藏候选交回宿主。已经发布的正文和演出偏移仍按原时序保留。
     const patches: SceneLedgerPatch[] = [];
     const captures: CapturedTagBlock[] = [];
@@ -361,8 +367,8 @@ export class AgentGraphRunner implements TurnEngine {
       captures.length = 0;
       invalidScene = truncatedCapture = false;
       trailingSceneBlock = false;
-      thinkParser = stripThinkingTags || stripContinuityTags
-        ? new InlineThinkTagParser({ enabled: stripThinkingTags, continuity: stripContinuityTags }) : null;
+      thinkParser = stripThinkingTags || protectContinuity
+        ? new InlineThinkTagParser({ enabled: stripThinkingTags, continuity: protectContinuity }) : null;
       sceneParser = inlineScene === undefined
         ? null
         : new InlineSceneTagParser(sceneTagParserOptions(inlineScene));
@@ -586,7 +592,8 @@ export class AgentGraphRunner implements TurnEngine {
               ? {}
               : { continuation: { ...event.continuation, resourceId: current.resourceId } }),
             // 原始协议分片可能包含临时场记。该轮只保存净化过的续轮材料及计量。
-            ...(event.rawResponse === undefined || stripContinuityTags || calls.some(c => needsCredentialEntry(c.name, c.arguments))
+            ...(event.rawResponse === undefined || hasPrivateRecord() ||
+              calls.some(c => needsCredentialEntry(c.name, c.arguments))
               ? {}
               : { rawResponse: event.rawResponse }),
           };
@@ -608,18 +615,20 @@ export class AgentGraphRunner implements TurnEngine {
         // 工具事实、思考内容与签名等非可见字段保持原样。
         if (
           !protocolFault &&
-          (stripThinkingTags || stripContinuityTags ||
+          (stripThinkingTags || protectContinuity ||
             this.deps.stripReplyChannelHeader ||
             inlinePerformance !== undefined ||
             inlineScene !== undefined ||
             inlineCapture !== undefined) &&
           completed.continuation !== undefined
         ) {
+          let continuationHasRecord = false;
           const sanitized = stripInlineVisibleTagsFromContinuation(
             completed.continuation,
             {
               stripThinkingTags,
-              stripContinuityTags,
+              stripContinuityTags: protectContinuity,
+              onContinuity: () => { continuationHasRecord = true; },
               onFault: fault => { protocolFault ??= fault; },
               stripReplyChannelHeader: this.deps.stripReplyChannelHeader === true,
               ...(inlinePerformance === undefined
@@ -629,6 +638,7 @@ export class AgentGraphRunner implements TurnEngine {
               ...(inlineCapture === undefined ? {} : { capture: inlineCapture }),
             },
           );
+          if (continuationHasRecord) delete completed.rawResponse;
           if (sanitized === undefined) {
             const { continuation: _continuation, ...rest } = completed;
             completed = rest;
@@ -1262,6 +1272,7 @@ export class AgentGraphRunner implements TurnEngine {
 export interface ContinuationVisibleTagOptions {
   stripThinkingTags?: boolean;
   stripContinuityTags?: boolean;
+  onContinuity?: () => void;
   onFault?: (fault: InlineProtocolFault) => void;
   stripReplyChannelHeader?: boolean;
   performance?: AgentInlinePerformanceOptions;
@@ -1303,10 +1314,8 @@ export function stripInlineVisibleTagsFromContinuation(
     options.capture === undefined || options.capture.specs.length === 0
       ? undefined
       : captureTagParserOptions(options.capture);
-  const stripThinkingTags = options.stripThinkingTags ?? true;
   const clean = (texts: readonly string[]) => cleanContinuationTexts(
-    texts, performanceOptions, sceneOptions, captureOptions, stripThinkingTags, options.stripReplyChannelHeader === true,
-    options.stripContinuityTags === true, options.onFault,
+    texts, performanceOptions, sceneOptions, captureOptions, options,
   );
   switch (continuation.protocol) {
     case "anthropic-messages":
@@ -1398,15 +1407,15 @@ function cleanContinuationTexts(
   performanceOptions: InlinePerformanceTagOptions | undefined,
   sceneOptions: InlineSceneTagOptions | undefined,
   captureOptions: InlineCaptureTagOptions | undefined,
-  stripThinkingTags: boolean,
-  stripReplyChannelHeader: boolean,
-  stripContinuityTags: boolean,
-  onFault?: (fault: InlineProtocolFault) => void,
+  options: ContinuationVisibleTagOptions,
 ): string[] {
   if (texts.length === 0) return [];
+  const { stripThinkingTags = true, stripReplyChannelHeader, stripContinuityTags = false } = options;
   let cleaned: readonly string[] = texts;
   if (stripThinkingTags || stripContinuityTags) {
-    cleaned = streamCleanTexts(cleaned, new InlineThinkTagParser({ enabled: stripThinkingTags, continuity: stripContinuityTags }), onFault);
+    const parser = new InlineThinkTagParser({ enabled: stripThinkingTags, continuity: stripContinuityTags });
+    cleaned = streamCleanTexts(cleaned, parser, options.onFault);
+    if (parser.sawContinuity) options.onContinuity?.();
   }
   if (sceneOptions !== undefined) {
     cleaned = streamCleanTexts(cleaned, new InlineSceneTagParser(sceneOptions));

@@ -1,4 +1,5 @@
 import type { OutboundNetwork } from "../model/outbound-network.js";
+import { wholeSpeechCapabilities } from "./speech-capabilities.js";
 import { outboundFetch } from "../model/outbound-fetch.js";
 import {
   TtsCanceledError,
@@ -27,6 +28,9 @@ export interface IndexTtsSynthesisInput {
 
 /** IndexTTS 小服务：POST /tts 返回 audio/wav；音色参考传服务可读取的绝对路径。 */
 export class IndexTtsClient {
+  // 旧桥接仅有强度系数，没有按句指定情绪的指令。
+  readonly speechCapabilities = wholeSpeechCapabilities(false);
+
   constructor(
     private readonly baseUrl: string,
     private readonly timeoutMs: number = DEFAULT_TTS_TIMEOUT_MS,

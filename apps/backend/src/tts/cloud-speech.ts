@@ -1,4 +1,5 @@
 import type { OutboundNetwork } from "../model/outbound-network.js";
+import { wholeSpeechCapabilities } from "./speech-capabilities.js";
 import type { VoiceServiceConfig } from "../domain/voice-service.js";
 import type { VoiceProbeResult } from "../domain/voice.js";
 import { AppError } from "../domain/errors.js";
@@ -7,6 +8,10 @@ import { createRequestScope, readWavResponse, MAX_TTS_AUDIO_BYTES } from "./tran
 import type { UnifiedTtsSynthesisInput } from "./unified-tts-client.js";
 
 type Speech = NonNullable<VoiceServiceConfig["speech"]>;
+
+export function cloudSpeechCapabilities(model: string) {
+  return wholeSpeechCapabilities(/^gpt-4o-mini-tts/.test(model));
+}
 
 function token(config: Speech) {
   const value = process.env[config.keyEnv];
@@ -30,7 +35,7 @@ export async function synthesizeSpeech(url: string, config: Speech, input: Unifi
     const response = await cloudMediaRequest(url, token(config), "/audio/speech", scope.signal, {
       model: config.model, voice: input.source.voiceId, input: input.text, response_format: "wav",
       ...(input.speed !== null && { speed: input.speed }),
-      ...(input.emotion && /^gpt-4o-mini-tts/.test(config.model) && { instructions: input.emotion }),
+      ...(input.emotion && cloudSpeechCapabilities(config.model).emotionControl && { instructions: input.emotion }),
     }, outbound);
     return await readWavResponse(response, scope, MAX_TTS_AUDIO_BYTES);
   } catch (error) {

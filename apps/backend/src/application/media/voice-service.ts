@@ -1,5 +1,7 @@
 import type { OutboundNetwork } from "../../model/outbound-network.js";
-import { synthesizeSpeech } from "../../tts/cloud-speech.js";
+import { cloudSpeechCapabilities, synthesizeSpeech } from "../../tts/cloud-speech.js";
+import { cleanSpeechTextForTts, PublishedSpeechStreamer, type SpeechPlayback } from "../../tts/streaming-speech.js";
+import { wholeSpeechCapabilities } from "../../tts/speech-capabilities.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -561,6 +563,32 @@ export class VoiceService {
     }
   }
 
+  /** 可选的按窗口播放入口。旧客户端仍经原整段接口取得情绪障栅、维护租约和音频。 */
+  createPublishedSpeechStreamer(roleId: string, windowId: string, playback: SpeechPlayback) {
+    const voice = this.getVoice(roleId).voice;
+    const speech = voice?.serviceId && this.voiceServices?.findRecord(voice.serviceId)?.config.speech;
+    return new PublishedSpeechStreamer({
+      capabilities: speech ? cloudSpeechCapabilities(speech.model) : wholeSpeechCapabilities(voice?.protocol === "nowadays-tts-v1"),
+      readPublished: (executionId, epoch, segmentId) => this.roleAccess.withStore(roleId, ({ business }) => {
+        const store = new ConversationStore(business.db, roleId);
+        const output = store.outputs.readPublished(executionId, epoch);
+        if (!output?.messageId || output.windowId !== windowId) return null;
+        const unit = output.units.find(u => u.segmentId === segmentId);
+        if (!unit) return null;
+        // 只校验原件身份与正文。发布后补标的表情和语音情绪按现行句段重新读取。
+        const segment = store.getSegment(windowId, segmentId);
+        if (segment.messageId !== output.messageId || segment.ordinal + 1 !== unit.ordinal ||
+            segment.text !== output.publishedText.slice(unit.startOffset, unit.endOffset) ||
+            segment.kind !== unit.kind || segment.otherSpeaker !== unit.performance?.otherSpeaker) return null;
+        return output;
+      }),
+      synthesizeSegment: (segmentId, signal) => this.synthesizeSegment(roleId, windowId, segmentId, signal),
+      enqueue: (id, audio) => playback.enqueue(id, audio),
+      clearBuffered: id => playback.clearBuffered(id),
+      onSkip: (id, reason) => playback.onSkip(id, reason),
+    });
+  }
+
   async synthesizeSegment(
     roleId: string,
     windowId: string,
@@ -704,14 +732,7 @@ export function requireSpeechText(text: string, segmentId: string): string {
   return spoken;
 }
 
-export function cleanSpeechTextForTts(text: string): string {
-  return text.trim()
-    .replace(/^(?:“([^”]*)”|「([^」]*)」|『([^』]*)』|"([^"]*)")$/u, (_match, ...groups: unknown[]) =>
-      groups.slice(0, 4).find((value): value is string => typeof value === "string") ?? "")
-    .replace(/\*\*([^*\n]+)\*\*|__([^_\n]+)__|`([^`\n]+)`|\[([^\]\n]+)\]\([^\s)\n]+\)/gu, "$1$2$3$4")
-    .replace(/\s+/gu, " ")
-    .trim();
-}
+export { cleanSpeechTextForTts };
 
 function validateUploadedAudio(audio: UploadedAudio): {
   fileName: string;

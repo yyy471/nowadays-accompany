@@ -1,4 +1,5 @@
 import type { OutboundNetwork } from "../model/outbound-network.js";
+import { wholeSpeechCapabilities } from "./speech-capabilities.js";
 import { outboundFetch } from "../model/outbound-fetch.js";
 import { z } from "zod";
 import {
@@ -94,6 +95,8 @@ const voicesSchema = z
 
 /** Nowadays TTS 统一协议：健康发现、预置音色列表和 multipart 合成。 */
 export class UnifiedTtsClient {
+  readonly speechCapabilities = wholeSpeechCapabilities(true);
+
   constructor(
     private readonly baseUrl: string,
     private readonly timeoutMs: number = DEFAULT_TTS_TIMEOUT_MS,

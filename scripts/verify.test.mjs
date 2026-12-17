@@ -129,6 +129,14 @@ test("单改渲染器使用的后端值、类型或间接依赖时，同时验�
   assert.equal(ids(both).filter(id => id === "renderer-tests").length, 1);
 });
 
+test("RP 剧本、共享前缀和流式语音变动保留正式运行时与离线对照", () => {
+  for (const path of ["scripts/eval/rp-standard-scripts.ts", "src/application/conversation/room-shared-prefix-experiment.ts"]) {
+    const plan = fast("apps/backend/" + path);
+    assert.ok(find(plan, "backend-eval-tests").tests.includes("scripts/eval/rp-prefix.test.mjs"));
+    assert.ok(find(plan, "backend-tests").tests.includes("tests/integration/rp-phase7-gates.test.ts"));
+  }
+});
+
 test("单文件改动保留直接引用和业务回归，跨模块合并不重复", () => {
   const imports = indexBackendImports(all);
   const cases = [
@@ -144,7 +152,7 @@ test("单文件改动保留直接引用和业务回归，跨模块合并不重�
     ["src/application/role/role-external-runtimes.ts", "role-external-runtimes", "role-deletion", "role-transfer"],
     ["src/skills/official-skill.ts", "official-skill", "skill-run"],
     ["src/application/transfer/role-module-import.ts", "role-module-import-apply", "role-transfer"],
-    ["src/tts/cloud-speech.ts", "provider-catalog", "voice-tts"],
+    ["src/tts/cloud-speech.ts", "provider-catalog", "voice-tts", "streaming-speech", "rp-phase7-gates"],
   ];
   for (const [file, ...names] of cases) {
     const { tests } = selectBackend([file], all, () => imports);

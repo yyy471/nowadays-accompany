@@ -17,7 +17,7 @@ const areas = [
   ["Skill", /^skills\/|^application\/conversation\/material-/,
     /^(skill-|official-skill|preset-assistant-)/],
   ["语音", /^(tts\/|application\/media\/(global-voice|voice-|audio-)|domain\/voice|http\/voice)/,
-    /^(voice-|tts-|media-maintenance|provider-catalog)/],
+    /^(voice-|tts-|streaming-speech|rp-phase7-gates|media-maintenance|provider-catalog)/],
   ["场景与生图", /^(scene\/|application\/media\/(scene-|image-|room-scenes)|domain\/(scene-|image-service)|http\/(scene-image|image-service))/,
     /^(comfyui-|scene-|window-scene-|provider-catalog|media-maintenance)/],
   ["模型", /^(model\/|domain\/model-|application\/resources\/(model-|auxiliary-model|token-usage))/,
@@ -37,12 +37,12 @@ const areas = [
   ["附件", /^(application\/conversation\/(attachment-|message-attachment)|domain\/message-attachment|http\/message-attachment)/,
     /^(conversation-attachments|conversation-api-cli|phone-conversation)/],
   ["群聊", /^(application\/conversation\/(group-rooms|room-)|http\/room-routes)/,
-    /^(group-rooms|room-|role-exchanges)/],
+    /^(group-rooms|room-|role-exchanges|rp-phase7-gates)/],
   ["扩展", /^(application\/extensions\/|domain\/extension-|http\/extension-)/,
     /^(extension-|resource-task|managed-shutdown)/],
   ["动态", /^application\/conversation\/feed-events\./, /^feed-/],
   ["对话标记", /^domain\/(inline-|dialogue-markup|sprite-performance|segment-performance)/,
-    /^(inline-|agent-graph-inline|conversation-(inline-|performance)|dialogue-phase1|scene-image-ledger)/],
+    /^(inline-|agent-graph-inline|conversation-(inline-|performance)|dialogue-phase1|scene-image-ledger|rp-phase7-gates)/],
 ];
 
 // 只在确实需要定向选测时加载后端已安装的 TypeScript。文档巡检不依赖子包安装。

@@ -99,6 +99,7 @@ function fastSuites(files, filters, add, hints, fallback) {
     .map(file => file.slice("apps/backend/".length))
     .filter(file => !/^(README\.md$|secrets\/|scripts\/eval\/|scripts\/verify\/.*\.test\.mjs$)/.test(file));
   const piSource = touches("apps/pi-mcp/src/") || touches("apps/pi-mcp/package");
+  if (touches("apps/backend/scripts/eval/rp-standard-scripts.ts")) backend.push("tests/integration/rp-phase7-gates.test.ts");
   if (shared || backend.length || piSource) {
     const all = suites["backend-tests"]();
     if (shared) add("backend-tests", "后端全量，" + (fallback || "共用或未知输入 " + shared), all);
@@ -112,7 +113,10 @@ function fastSuites(files, filters, add, hints, fallback) {
       add("backend-tests", selection.reason, selection.tests);
     }
   }
-  if (shared || touches("apps/backend/scripts/eval/")) add("backend-eval-tests", "离线评测工具");
+  if (shared || touches("apps/backend/scripts/eval/") ||
+      touches("apps/backend/src/application/conversation/room-shared-prefix-experiment.ts")) {
+    add("backend-eval-tests", "离线评测工具");
+  }
   const pi = files.filter(file => file.startsWith("apps/pi-mcp/")).map(file => file.slice("apps/pi-mcp/".length));
   if (shared || pi.length) {
     const all = suites["pi-tests"]();
