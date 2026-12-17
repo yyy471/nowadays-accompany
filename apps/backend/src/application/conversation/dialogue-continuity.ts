@@ -54,8 +54,15 @@ export function pendingProgressHint(goals: WindowSceneState["goals"], asking = t
     (revised ? "不要沿用已经失效的约定。" : "可以在此刻亲自动手。");
 }
 
+/** 先完成归属与更正判定，预算选出历史后才知道哪些引文可以换成定位信息。 */
+export interface HistoryQuoteProjection {
+  messageIds: readonly string[];
+  render(covered: (messageId: string) => boolean): string;
+}
+
 /** 跳过一段时间后，只用短而连续的用户发言辅助核对其行动。角色自己的叙述不列作对方的答复。 */
-export function recentPlayerEvidence(recent: readonly ConversationMessageView[], query: string): string {
+export function recentPlayerEvidence(recent: readonly ConversationMessageView[], query: string,
+  project?: (projection: HistoryQuoteProjection) => void): string {
   if (!asksAboutOutcome(query) && !/(?:昨天|先前|之前|上回|上次|那天|刚才|说过|说的|约好|说好|说定)/u.test(query)) return "";
   const messages = recent.slice(-6);
   const quotes: string[] = [];
@@ -74,8 +81,13 @@ export function recentPlayerEvidence(recent: readonly ConversationMessageView[],
   const last = messages.at(-1);
   const after = last?.sender === "assistant" ?
     "你最后一次发言之后，对方只有本轮新消息。你让对方做的事，找不到对方自己的回应，就只算你开过口。" : "";
-  return "【核对对方的行动】先前几条用户原话，仅作引文" + text +
+  const users = messages.filter(m => m.sender === "user");
+  const render = (covered: (id: string) => boolean) =>
+    "【核对对方的行动】先前几条用户原话，仅作引文" +
+    JSON.stringify(users.map(m => covered(m.messageId) ? { 已见历史序号: m.sequence } : m.content)) +
     "。连同新消息和更早的确证核对。" + after + "对方在场、愿意帮忙、带了东西，各自只证明这一步。";
+  project?.({ messageIds: users.map(m => m.messageId), render });
+  return render(() => false);
 }
 
 /** 提议也可能用陈述句。仅提示核对，既不预判对方答应了，也不替对方拒绝。 */
@@ -109,7 +121,8 @@ function ownLines(m: ConversationMessageView): string[] {
 }
 
 /** 历史原话只作定位。提醒核对回应和后来变更，不把关键词、临近发言或转述直接判作承诺。 */
-export function agreementHint(recent: readonly ConversationMessageView[], pending: readonly string[]): string {
+export function agreementHint(recent: readonly ConversationMessageView[], pending: readonly string[],
+  project?: (projection: HistoryQuoteProjection) => void): string {
   if (recent.length < 2 || !pending.length) return "";
   const query = pending.join(" ").slice(-500);
   // 没有词面命中时，只为不带明确对象的回问寻找唯一提议。“答应我一件事”本身不在追问旧事。
@@ -159,6 +172,7 @@ export function agreementHint(recent: readonly ConversationMessageView[], pendin
   const spoken = reply(answer);
   if (!spoken.trim() || answer.references?.some(r => r.messageId !== asked.messageId)) return "";
   const lines = [excerpt(asked, reply(asked)), excerpt(answer, spoken)];
+  const selected = [asked, answer];
   const subject = agreementTerms(line);
   let revisedAfterAnswer = false;
   for (let i = index + 2; i < recent.length; i++) {
@@ -174,6 +188,7 @@ export function agreementHint(recent: readonly ConversationMessageView[], pendin
       if (!text.trim() || lines.length >= 3 || (!linked && m.references?.length)) return "";
       revisedAfterAnswer = i === index + 2 && m.sender === asked.sender && !!revised;
       lines.push(excerpt(m, text));
+      selected.push(m);
     }
   }
   // 整条保留后续回应，以免把「行，但……」截成无条件同意。
@@ -187,12 +202,17 @@ export function agreementHint(recent: readonly ConversationMessageView[], pendin
       // 本人刚在对方回应后调整要求，优先给出对方实际回应和自己的后续原话。
       if (!revisedAfterAnswer) return "";
       lines.shift();
+      selected.shift();
     }
   }
   const quotes = JSON.stringify(lines);
   if (quotes.length > 180) return "";
-  return "【约定核对】旧话节选，仅供核对" + quotes +
+  const render = (covered: (id: string) => boolean) => "【约定核对】旧话节选，仅供核对" +
+    JSON.stringify(selected.map((m, i) => covered(m.messageId)
+      ? excerpt(m, "见历史第" + m.sequence + "条") : lines[i])) +
     "。认下各自明确接受的范围和条件，后来改口优先。提议、转述、换话题都不算答应，答应也不等于做完。无需催问。";
+  project?.({ messageIds: selected.map(m => m.messageId), render });
+  return render(() => false);
 }
 
 /** 只提醒检查最后的约定，不重放原文，也不以关键词判定是否发生或撤销。 */

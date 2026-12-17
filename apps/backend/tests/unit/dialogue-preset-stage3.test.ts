@@ -181,7 +181,8 @@ test("当前阶段作者节拍、完整示例、手机与全关守则各自生�
     dialoguePreset: resolveEffectiveRolePreset(preset),
   });
   const scene = build("story", "scene");
-  assert.match(scene.stablePrefix ?? "", /卡核称呼 长+，当地时间 20:05/u);
+  assert.match(scene.turnRequired ?? "", /卡核称呼 长+，当地时间 20:05/u);
+  assert.doesNotMatch(scene.stablePrefix ?? "", /20:05/u);
   assert.match(scene.sessionStable ?? "", /作者笔调独白三拍[\s\S]*作者分类一[\s\S]*原样例甲[\s\S]*作者分类二[\s\S]*原样例乙/u);
   assert.match(scene.sessionStable ?? "", /作者的叙事风格与示例节拍/u);
   assert.doesNotMatch(scene.sessionStable ?? "", /几段自然连贯/u);

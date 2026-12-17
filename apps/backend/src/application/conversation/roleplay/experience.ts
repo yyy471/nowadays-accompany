@@ -2,7 +2,7 @@ import type { ClaimedMessage, ConversationMessageView } from "../../../domain/co
 import { classifyDialogueFact } from "../../../domain/dialogue-fact-classifier.js";
 import type { DialogueFactState } from "../../../domain/dialogue-facts.js";
 import {
-  agreementHint, asksAboutOutcome, lastReplyProposed, mentionsAgreement, possibleRevision, recentPlayerEvidence,
+  agreementHint, asksAboutOutcome, lastReplyProposed, mentionsAgreement, possibleRevision, recentPlayerEvidence, type HistoryQuoteProjection,
 } from "../dialogue-continuity.js";
 import { adjacentInput, dialogueContinuity, type DialogueContinuity } from "./continuity.js";
 import { dialogueFactState, hasFactUpdate } from "./fact-state.js";
@@ -90,7 +90,7 @@ interface ExperienceInput {
   stageEntry: boolean;
   coveredUntil: number;
   readHistory(): readonly Message[];
-  earlierExchange(query: string): string | undefined;
+  earlierExchange(query: string, project: (projection: HistoryQuoteProjection) => void): string | undefined;
 }
 
 export interface ExperienceContext {
@@ -98,6 +98,7 @@ export interface ExperienceContext {
   continuity?: DialogueContinuity;
   facts?: DialogueFactState;
   agreement?: string;
+  quoteProjection?: HistoryQuoteProjection;
   interval?: ExperienceInterval;
   accountSources?: readonly ("hearsay" | "relayed")[];
   /** 只为连续往来、可核对归属的直聊开放临时事实区。额度由实际请求裁决。 */
@@ -132,14 +133,15 @@ export function prepareDialogueExperience(input: ExperienceInput) {
   const sources = new Set(pending.map(m => kinds.get(m.sequence)).filter(k => k === "hearsay" || k === "relayed"));
   if (sources.size) context.accountSources = [...sources];
 
-  const agreement = adjacent ? agreementHint(recent, lines) : "";
+  const project = (projection: HistoryQuoteProjection) => { context.quoteProjection = projection; };
+  const agreement = adjacent ? agreementHint(recent, lines, project) : "";
   const interval = time && (time.kind === "scene" || time.asksAboutGap || checkingOutcome)
     ? intervalAccounts(time, statements, kinds) : undefined;
   // 追问中间一段时，较早的一问一答很可能是人物自己的猜测。优先采用可定位的用户补叙。
   const useExchange = !interval?.time.asksAboutGap || mentionsAgreement(query);
   const priorExchange = !agreement && useExchange &&
     (adjacent || (!recent.length && pending[0]?.sequence === input.coveredUntil + 1))
-    ? input.earlierExchange(query) : undefined;
+    ? input.earlierExchange(query, project) : undefined;
   const state = !agreement && !priorExchange &&
     (checkProgress || stageEntry || previousProposal || recent.at(-1)?.channel !== channel ||
       lines.some(line => /[？?]/u.test(line) || mentionsAgreement(line) || possibleRevision(line)))
@@ -155,7 +157,7 @@ export function prepareDialogueExperience(input: ExperienceInput) {
   if (continuity) context.continuity = continuity;
   if (agreement) context.agreement = agreement;
   else if (adjacent && checkProgress && !priorExchange && !continuity && !context.facts) {
-    const evidence = recentPlayerEvidence(recent, query);
+    const evidence = recentPlayerEvidence(recent, query, project);
     if (evidence) context.agreement = evidence;
   }
   return { adjacent, laterScene, checkProgress, context, priorExchange };

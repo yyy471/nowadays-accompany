@@ -13,6 +13,11 @@ let actors=0;
 let direction = "{}";
 const f=createRoomFixture({async *stream(req){
   if (req.system.includes("你是群聊导演")) yield { type: "text_delta", text: direction };
+  else if (req.system.includes("严格复核器")) {
+    const main = req.system.includes("独立复核群聊证据");
+    const sequence = main ? JSON.parse(String(req.messages[0]!.content)).evidence[0].sequence : 0;
+    yield { type: "text_delta", text: JSON.stringify({ approved: main, ruleId: "rule-1", evidenceSequences: [sequence] }) };
+  }
   else if (actors++ === 0) {
     yield { type: "text_delta", text: '[[nd:sprite=微笑;voice=严肃]]“听见了。”[[nd:outfit=雨衣]][[nd:sprite=微笑]]“换好雨衣。' };
     await actorTail.promise;
@@ -56,6 +61,13 @@ try {
       return role.roleId;
     })];
   direction = JSON.stringify({nextSpeakerRoleId: f.roleId, addressedTo: [people[3]]});
+  f.app.services.roles.updateDefinition(f.roleId, { definition: { text: "你是阿澄。", payload: { stageCardSet: {
+    spec: "nowadays.stage-card-bundle/v1", name: "阿澄", defaultStageId: "wait",
+    stages: [{ stageId: "wait", title: "候车", order: 1, profile: "在候车室等待。",
+      transitions: [{ trigger: "玩家亲手交出蓝色凭证", toStageId: "travel" }] },
+      { stageId: "travel", title: "同行", order: 2, profile: "结伴出发。" }],
+  } } } });
+  f.app.conversation.setWindowStage(f.roleId, f.windowId, { stageId: "wait" });
   for (const [i, id] of people.entries()) {
     const pose=["speaking","listen","wave","thinking"][i];
     const art=new URL("../../assets/presets/xiacheng/outfits/default/sprites/"+pose+".png",import.meta.url);

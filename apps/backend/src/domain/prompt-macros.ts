@@ -34,6 +34,11 @@ export function stripPromptComments(text: string): string {
   return kept.join("");
 }
 
+/** 含时钟的材料随本轮投递，注释中的示例不影响稳定分层。 */
+export function hasPromptClock(text: string): boolean {
+  return /\{\{\s*(?:time|date|today|weekday)\s*\}\}/iu.test(stripPromptComments(text));
+}
+
 /** 渲染文本中的统一模板宏并剥离注释。 */
 export function renderPromptMacros(
   text: string,

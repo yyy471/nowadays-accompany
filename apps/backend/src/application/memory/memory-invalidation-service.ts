@@ -1,8 +1,10 @@
 import type Database from "better-sqlite3";
 import { MemoryStore } from "../../storage/memory/memory-store.js";
 import { ExperienceReferenceStore } from "../../storage/memory/experience-reference-store.js";
+import { MainStageCandidateStore } from "../../storage/conversation/main-stage-candidate-store.js";
 
 interface Pending {
+  evidence_id: string | null;
   invalidation_id: string;
   target_kind: string;
   target_id: string;
@@ -47,7 +49,7 @@ export class MemoryInvalidationService {
 
   drain(now: string, limit = 128): number {
     return this.db.transaction(() => {
-      const jobs = this.db.prepare(`SELECT invalidation_id,target_kind,target_id,reason FROM memory_derivation_invalidations
+      const jobs = this.db.prepare(`SELECT invalidation_id,evidence_id,target_kind,target_id,reason FROM memory_derivation_invalidations
         WHERE role_id=? AND state='pending' ORDER BY created_at,rowid LIMIT ?`).all(this.roleId, limit) as Pending[];
       for (const job of jobs) {
         const {target_kind: kind, target_id: id} = job;
@@ -58,6 +60,7 @@ export class MemoryInvalidationService {
               AND NOT EXISTS (SELECT 1 FROM memory_fact_sources s JOIN experience_references r USING(evidence_id)
                 WHERE s.fact_version_id=? AND r.role_id=? AND r.status<>'revoked')`).run(now, this.roleId, id, id, this.roleId);
         } else if (kind === "stage") {
+          if (job.evidence_id) new MainStageCandidateStore(this.db, this.roleId).invalidateSource(job.evidence_id, now);
           this.db.prepare(`UPDATE stage_verification_candidates SET status='invalidated',updated_at=?
             WHERE role_id=? AND anchor_message_id=? AND status IN ('pending','running','retry')`).run(now, this.roleId, id);
         } else if (!["memory_correction","correction_dependency"].includes(job.reason) && ["event","daily_summary","diary"].includes(kind)) {

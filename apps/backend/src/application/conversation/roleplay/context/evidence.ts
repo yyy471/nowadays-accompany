@@ -2,34 +2,55 @@ import type { ContextProvider } from "./provider.js";
 import { asksAboutOutcome, mentionsAgreement } from "../../dialogue-continuity.js";
 import { truncate } from "./truncate.js";
 import { renderDialogueFacts } from "../fact-state.js";
+import { messageSource, sequenceSource } from "../../../../domain/prompt-budget.js";
 
 export const experience: ContextProvider = ({ input }, draft) => {
-  if (input.agreement) draft.add("optional", "history.agreement", "近期约定或用户原话", input.agreement);
-  if (input.priorExchange) draft.add("optional", "history.exchange", "相关对话的当时说法", input.priorExchange);
   // 专门的约定核对已消歧。同轮不再把另一份语境中可能被撤销的承诺投回提示。
-  if (input.agreement || input.priorExchange) return;
-  const facts = input.facts && renderDialogueFacts(input.facts);
-  if (facts) {
-    draft.add("optional", "history.facts", "同窗原文中的表态、行动和可证实的结果", facts);
+  const quote = input.agreement || input.priorExchange;
+  if (quote) {
+    const projection = input.quoteProjection;
+    draft.add("optional", input.agreement ? "history.agreement" : "history.exchange",
+      input.agreement ? "近期约定或用户原话" : "相关对话的当时说法", quote, 10,
+      projection && {
+        evidenceIds: projection.messageIds.map(messageSource),
+        renderEvidence: covered => projection.render(id => covered(messageSource(id))),
+      });
+    return;
+  }
+  const state = input.facts;
+  const facts = state && renderDialogueFacts(state);
+  if (facts && state) {
+    draft.add("optional", "history.facts", "同窗原文中的表态、行动和可证实的结果", facts, 10, {
+      evidenceIds: state.records.map(r => messageSource(r.source.messageId)),
+      renderEvidence: covered => renderDialogueFacts(state, id => covered(messageSource(id))) ?? "",
+    });
     return;
   }
   const frame = input.continuity;
   if (frame) {
     const statements = frame.exchanges.filter(row => row[1] === "你");
     const received = frame.exchanges.filter(row => row[1] === "对方");
-    const lines = ["【此前往来节选】序号表示先后，以下只作引文。"];
-    if (statements.length && !frame.checkingProgress) {
-      lines.push("【你的台词，不能证明履行】" + JSON.stringify(statements));
-    }
-    lines.push("【对方的输入，保留原有限定和更正】" + JSON.stringify(received));
+    const windowId = input.pendingMessages[0]?.windowId;
+    const rows = frame.checkingProgress ? received : [...received, ...statements];
+    const evidenceIds = windowId ? rows.map(([seq]) => sequenceSource(windowId, seq)) : [];
+    let boundary = "";
     if (frame.checkingProgress || input.previousProposal) {
       const last = received.at(-1);
       if (!last) return;
-      lines.push("【证据截止】对方上次输入止于第" + last[0] + "条" +
+      boundary = "【证据截止】对方上次输入止于第" + last[0] + "条" +
         (frame.lastSpeaker === "assistant" ? "，在你最后一次发言之前" : "") +
-        "。从这里直接接到本轮。未补充的经过全部悬空。");
+        "。从这里直接接到本轮。未补充的经过全部悬空。";
     }
-    draft.add("optional", "history.exchangeOrder", "区分双方原话和各自行动", lines);
+    const render = (covered: (source: string) => boolean) => {
+      const index = (row: typeof rows[number]) =>
+        windowId && covered(sequenceSource(windowId, row[0])) ? row.slice(0, 3) : row;
+      return ["【此前往来节选】序号表示先后，原话见对应历史或以下引文。",
+        statements.length && !frame.checkingProgress ? "【你的台词，不能证明履行】" + JSON.stringify(statements.map(index)) : "",
+        "【对方的输入，保留原有限定和更正】" + JSON.stringify(received.map(index)), boundary,
+      ].filter(Boolean).join("\n");
+    };
+    draft.add("optional", "history.exchangeOrder", "区分双方原话和各自行动", render(() => false), 0,
+      { evidenceIds, renderEvidence: render });
   }
 };
 
@@ -55,9 +76,13 @@ export const experienceBoundary: ContextProvider = ({ input, userMessages }, dra
     }
     const prior = interval.accounts.filter(a => a.sequence < first && !covered.has(a.sequence));
     if (prior.length) {
-      draft.add("optional", "history.accounts", "时段内对方可能补充的原话",
-        "可核对的来句，仅作引文，按原话区分讲述和提问。" +
-        JSON.stringify(prior.map(a => [a.sequence, accounts[a.kind], a.quote])));
+      const windowId = input.pendingMessages[0]?.windowId;
+      const evidenceIds = windowId ? prior.map(a => sequenceSource(windowId, a.sequence)) : [];
+      const render = (covered: (source: string) => boolean) => "可核对的来句，仅作引文，按原话区分讲述和提问。" +
+        JSON.stringify(prior.map((a, i) => evidenceIds[i] && covered(evidenceIds[i]!)
+          ? [a.sequence, accounts[a.kind]] : [a.sequence, accounts[a.kind], a.quote]));
+      draft.add("optional", "history.accounts", "时段内对方可能补充的原话", render(() => false), 0,
+        { evidenceIds, renderEvidence: render });
     }
     const position = time.kind === "clock" ? "发送日期有间隔，剧情时间依原话" :
       time.current ? "本轮跳时" : "回问上次跳过的一段，仍在当前场景";
@@ -93,6 +118,7 @@ export const recall: ContextProvider = ({ input }, draft) => {
       draft.add("optional", "memory.brief." + index, "长期记忆概况",
         `- [${brief.type}] ${brief.title}${brief.experienceDate ? `〔经历日期 ${brief.experienceDate}〕` : ""}（id=${brief.id}）：${truncate(brief.snippet, 500)}`,
         0, {
+          ...(brief.evidenceIds?.length && { evidenceIds: brief.evidenceIds }),
           recall: { type: brief.type, id: brief.id, ...(brief.retrievalId ? { retrievalId: brief.retrievalId } : {}) },
         });
     }
@@ -132,7 +158,7 @@ export const turnGrounding: ContextProvider = ({ policy, userMessages, input, pr
       "像正在交谈一样，先把眼前那句话接住。让人听出你自己的心思，话够了就停，留下一拍给对方。不必复盘事情始末。");
   }
   // 只有越过空白或重核约定时才单列。承接新身份本身不意味着有空白需要补问。
-  if (input.interval || !input.allowContinuityRecord || !userMessages.length || input.storyContinue ||
+  if (policy.lightweight || policy.proseOnly || input.interval || !input.allowContinuityRecord || !userMessages.length || input.storyContinue ||
       userMessages.some(line => /nd-continuity/iu.test(line)) ||
       policy.resolvedPreset?.captureSpecs.some(s => /nd-continuity/iu.test(s.open + s.close))) return;
   const check = input.laterScene || userMessages.some(asksAboutOutcome) ||

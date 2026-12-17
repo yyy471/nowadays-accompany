@@ -1,4 +1,5 @@
-import { registerMessageEvidence } from "../../src/storage/memory/evidence.js";
+import { registerMessageEvidence, upsertEvidence } from "../../src/storage/memory/evidence.js";
+import { MainStageCandidateStore } from "../../src/storage/conversation/main-stage-candidate-store.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
 import { SceneFieldStore } from "../../src/storage/conversation/scene-field-store.js";
 import { SceneLedgerStore } from "../../src/storage/conversation/scene-ledger-store.js";
@@ -997,6 +998,45 @@ test("V63 兼容 v1 白名单，重建合法原件，撤回与本机重算队列
     assert.deepEqual(db.prepare("SELECT status FROM experience_references ORDER BY status").pluck().all(),["completed","revoked"]);
     assert.equal(db.prepare("SELECT count(*) FROM memory_derivation_invalidations").pluck().get(),0);
     assert.deepEqual(db.pragma("foreign_key_check"),[]);
+  } finally { restored.close(); }
+});
+
+test("V65 待核准的跨房候选、授权和消费回执留在源机，v1 包仅承接已生效阶段", async t => {
+  const source = installation(), target = installation();
+  const app = createBackendApp(source, options);
+  t.after(async () => { await app.close(); removeInstallation(source); removeInstallation(target); });
+  const { roleId, defaultWindowId: windowId } = app.services.roles.createRole(roleInput);
+  const local = ["main_stage_evidence_candidates", "main_stage_candidate_sources", "stage_evidence_consumptions"];
+  app.roleAccess.withStore(roleId, ({ business: { db } }) => {
+    const entry = new SceneLedgerStore(db, roleId).setWindowStage({
+      windowId, dialogueMode: "chat", currentStageId: "friends", now: NOW,
+    });
+    db.prepare("INSERT INTO group_turn_mirrors VALUES('turn','room','旧房',1,1,NULL,'玩家','房内原话',?)").run(NOW);
+    upsertEvidence(db, { roleId, sourceKind: "group_turn", sourceId: "turn", windowId: null, taskId: null, executionId: null,
+      sourceStatus: "completed", occurredAt: NOW, localDate: "2026-11-20",
+      room: { revision: 1, actorId: "player", witnessIds: [roleId], recipientIds: [roleId] } }, NOW);
+    const store = new MainStageCandidateStore(db, roleId);
+    const candidate = store.prepare({ roleId, windowId, target: "main", roomId: "room", currentStageId: "friends",
+      stageEntryId: entry.stageEntryId, ledgerVersion: entry.version, evidenceVersion: 0,
+      cardRevision: 1, policy: "allow_main_review", policyRevision: 1 }, "rule-1", "together",
+      [store.source("room", "turn", 1)!.ref], NOW)!;
+    assert.ok(store.consume(candidate, NOW));
+    assert.ok(store.change(candidate, "review_required", "VERIFIED", NOW));
+    for (const table of local) assert.ok(db.prepare("SELECT 1 FROM " + table).get());
+  });
+  await app.close();
+  const pkg = captureRoleTransfer(source, roleId);
+  assert.equal(pkg.version, 1);
+  for (const name of local) assert.equal(Object.hasOwn(pkg.tables, name), false);
+  assert.doesNotMatch(JSON.stringify(pkg.tables), /房内原话|allow_main_review|review_required/);
+  const paths = rolePaths(target.dataRoot, roleId);
+  stageRoleTransfer(paths, pkg, resolveRoleTransferBindings(target, pkg, {}));
+  const restored = RoleStorage.openExisting(paths);
+  try {
+    const db = restored.business.db;
+    for (const table of local) assert.equal(db.prepare("SELECT count(*) FROM " + table).pluck().get(), 0);
+    assert.equal(new SceneLedgerStore(db, roleId).getWindowState(windowId, "chat").state.progression?.currentStageId, "friends");
+    assert.deepEqual(db.pragma("foreign_key_check"), []);
   } finally { restored.close(); }
 });
 

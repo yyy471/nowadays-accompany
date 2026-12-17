@@ -9,6 +9,7 @@ import type { ConversationStore } from "../../storage/conversation/conversation-
 import { SceneLedgerStore } from "../../storage/conversation/scene-ledger-store.js";
 import { SceneFieldStore } from "../../storage/conversation/scene-field-store.js";
 import { StageVerificationStore } from "../../storage/conversation/stage-verification-store.js";
+import { MainStageCandidateStore } from "../../storage/conversation/main-stage-candidate-store.js";
 import { RoleDialoguePresetStore } from "../../storage/role/role-dialogue-preset-store.js";
 import type { CardRuntimeFactory } from "./roleplay/card-runtime.js";
 
@@ -75,10 +76,14 @@ export function prepareRoleplayTurn(input: {
       sceneState: frozenSceneState,
     } : undefined);
   const transitionAnchor = frozenSceneState?.progression?.lastTransitionMessageId;
+  const roomHandoff = !transitionAnchor && stageHistory && sceneStateRecord && cardRevision !== null &&
+      frozenSceneState?.progression?.currentStageId === replyStageId
+    ? new MainStageCandidateStore(db, roleId).handoff(windowId, sceneStateRecord.stageEntryId, cardRevision,
+        sceneStateRecord.stageEnteredAfterSequence, replyChannel) : undefined;
   const stageJustChanged = cardRuntime.kind === "staged" && replyStageId !== null &&
     frozenSceneState?.progression?.currentStageId === replyStageId &&
-    !!transitionAnchor &&
-    sceneLedgerStore?.awaitingStageReply(windowId, transitionAnchor, replyStageId, replyChannel) === true;
+    (!!roomHandoff || (!!transitionAnchor &&
+      sceneLedgerStore?.awaitingStageReply(windowId, transitionAnchor, replyStageId, replyChannel) === true));
   const replyStageSnapshot = replyStageId === null ? undefined : {
     stageId: replyStageId,
     snapshot: frozenSceneState ?? createEmptyWindowSceneState(dialogueMode),
@@ -87,7 +92,7 @@ export function prepareRoleplayTurn(input: {
     resolvedPreset, initialRoleMeta, sceneLedgerStore, sceneStateRecord, frozenSceneState,
     promptScene: projection?.state ?? frozenSceneState, uncertainKeys: projection?.uncertainKeys ?? [],
     cardRuntime, replyStageId, cardRevision, stageHistory, stageVerificationStore,
-    frozenReplyStage, transitionAnchor, stageJustChanged, replyStageSnapshot,
+    frozenReplyStage, transitionAnchor, stageJustChanged, replyStageSnapshot, roomHandoff,
   };
 }
 

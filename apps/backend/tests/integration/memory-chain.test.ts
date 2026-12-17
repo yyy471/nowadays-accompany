@@ -65,7 +65,6 @@ class TwoTurnChatModel implements ModelPort {
       yield { type: "completed", stopReason: "tool_calls" };
       return;
     }
-    assert.match(String(toolMessages[1]?.content ?? ""), /杭州旧书店/);
     yield { type: "text_delta", text: "记得，那本旧诗集还在书架上。" };
     yield { type: "completed", stopReason: "stop" };
   }
@@ -197,6 +196,16 @@ test("conversation-formed memory is recalled with original evidence in the next 
 
     assert.equal(chat.requests.length, 4);
     assert.match(chat.requests[1]?.turnContext ?? "", /第一次逛杭州旧书店/);
+    const checked = chat.requests[3]!;
+    const receipt = checked.messages.find(m => m.role === "tool" && m.toolCallId === "wire-evidence");
+    assert.ok(receipt);
+    const evidence = JSON.parse(receipt.content).result;
+    assert.equal(evidence.evidenceId, linkedEvidence[0]);
+    assert.equal(evidence.alreadyAvailable, true);
+    const quote = checked.messages.find(m => m.source?.messageId === evidence.sourceId);
+    const raw = formed.evidence.find(item => item.evidence_id === evidence.evidenceId)!.content;
+    assert.ok(quote?.content.includes(raw) && raw.includes("杭州旧书店"));
+    assert.equal(checked.messages.map(m => m.content).join("\n").split(raw).length, 2);
     const messages = fixture.app.services.messages.list(
       fixture.roleId,
       fixture.windowId,

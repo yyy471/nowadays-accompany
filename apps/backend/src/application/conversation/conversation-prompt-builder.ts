@@ -13,6 +13,7 @@ import type {
   RecallBrief,
 } from "../../domain/conversation.js";
 import type { ModelMessage, ModelToolCall } from "../../domain/model.js";
+import { sequenceSource } from "../../domain/prompt-budget.js";
 import { formatMessageWithAttachments } from "../../domain/message-attachment.js";
 import { localDateFromIso } from "../../storage/memory/evidence.js";
 import type { RoleStorage } from "../../storage/core/role-storage.js";
@@ -124,6 +125,10 @@ export class ConversationPromptBuilder {
   ): ModelMessage[] {
     // 重试可能同时领取旧问题和新请求。按窗口序号合并，保留旧问题与中断回复的因果顺序。
     const pendingIds = new Set(pendingMessages.map((message) => message.messageId));
+    const source = (message: ClaimedMessage) => ({
+      messageId: message.messageId, messageChannel: message.channel ?? "scene", sentAt: message.createdAt,
+      windowSequenceKey: sequenceSource(message.windowId, message.sequence),
+    });
     const history = recent.flatMap((message): Array<{ sequence: number; model: ModelMessage }> => {
       if (message.status === "generating" || pendingIds.has(message.messageId)) return [];
       const text = formatMessageWithAttachments(
@@ -137,7 +142,7 @@ export class ConversationPromptBuilder {
         model: {
           role: message.sender,
           content: text,
-          source: { messageId: message.messageId, sentAt: message.createdAt, messageChannel: message.channel ?? "scene" },
+          source: source(message),
         },
       }];
     });
@@ -152,7 +157,7 @@ export class ConversationPromptBuilder {
             null,
             message.references,
           ),
-          source: { messageId: message.messageId, sentAt: message.createdAt, messageChannel: message.channel ?? "scene", currentUserRequest: true },
+          source: { ...source(message), currentUserRequest: true },
         },
       });
     }

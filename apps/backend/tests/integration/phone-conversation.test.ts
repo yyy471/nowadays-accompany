@@ -42,7 +42,9 @@ test("跨渠道核对用同一次模型请求，丢弃临时场记，入库与�
     assert.deepEqual(requests.map(req=>!!req.turnContext?.includes("<nd-continuity>")), [false,true,true,false]);
     const frame = requests[2]!.turnContext?.split("【事实状态】")[1]?.split("\n")[1];
     assert.ok(frame);
-    assert.match(frame, /对方短信.*我只能问一下/u);
+    assert.match(frame, /\[3,"对方短信","有限定"\]/u);
+    assert.ok(requests[2]!.messages.some(m => m.source?.messageChannel === "phone" && m.content.includes("我只能问一下。")));
+    assert.equal(serialize(requests[2]!).split("我只能问一下。").length, 2);
     assert.doesNotMatch(frame, /我先去问|事情有进展/u);
     assert.ok(!requests[3]!.turnContext?.includes("【事实状态】"));
     const history = requests.at(-1)!.messages.map(m=>m.content).join("\n");
@@ -60,6 +62,7 @@ test("跨渠道核对用同一次模型请求，丢弃临时场记，入库与�
 
 test("手机与现场同窗存储，历史先按渠道分页，手机不会发布舞台内容", async () => {
   let phoneQuestionId = "";
+  const lookups: ModelRequest[] = [];
   const model = new ScriptedChatModel([
     request => {
       assert.doesNotMatch(serialize(request), /\[短信\]/u);
@@ -85,20 +88,14 @@ test("手机与现场同窗存储，历史先按渠道分页，手机不会发�
       ];
     },
     request => {
-      const result = request.messages.at(-1);
-      assert.equal(result?.role, "tool");
-      assert.match(result.content, /"channel":"phone"/u);
-      assert.match(result.content, /"snippet":"你到哪了？"/u);
+      lookups.push(request);
       return [
         { type: "tool_call", callId: "read-phone", name: "history_lookup", arguments: { kind: "message", id: phoneQuestionId, offset: 1 } },
         { type: "completed", stopReason: "tool_calls" },
       ];
     },
     request => {
-      const result = request.messages.at(-1);
-      assert.equal(result?.role, "tool");
-      assert.match(result.content, /"channel":"phone"/u);
-      assert.match(result.content, /"content":"到哪了？","offset":1/u);
+      lookups.push(request);
       return reply("收到，我们在东门见。");
     },
   ]);
@@ -137,6 +134,18 @@ test("手机与现场同窗存储，历史先按渠道分页，手机不会发�
     const sceneBody = await scene.json() as { items: Array<{ channel: string; content: string }> };
     assert.ok(sceneBody.items.every(item => item.channel === "scene"));
     assert.ok(sceneBody.items.some(item => item.content.includes("收到，我们在东门见。")));
+    assert.equal(lookups.length, 2);
+    for (const request of lookups) {
+      const result = request.messages.at(-1);
+      assert.equal(result?.role, "tool");
+      assert.match(result.content, /"channel":"phone"/u);
+      assert.ok(result.content.includes(phoneQuestionId));
+    }
+    const first = lookups[0]!;
+    assert.match(first.messages.at(-1)!.content, /"alreadyAvailable":true/u);
+    assert.ok(first.messages.some(m => m.source?.messageId === phoneQuestionId && m.content.includes("你到哪了？")));
+    assert.equal(serialize(first).split("你到哪了？").length, 2);
+    assert.match(lookups[1]!.messages.at(-1)!.content, /"content":"到哪了？","offset":1/u);
     const rebuilt = withStorage(fixture, ({ business }) => findAgentEvidence(business.db, {
       roleId: fixture.roleId, windowId: fixture.windowId, taskId: null, scope: "window",
     }, phoneQuestionId, [], false));
@@ -367,7 +376,12 @@ test("约定跨越压缩线时保留部分同意，撤回或重新协商后不�
       if (mode === "partial") assert.match(wire, /【约定核对】.*短信.*只能登记，布展不行/u);
       else {
         assert.doesNotMatch(wire, /【约定核对】.*只能登记/u);
-        if (mode === "renew") assert.match(wire, /【约定核对】.*不行，我不去了/u);
+        if (mode === "renew") {
+          assert.match(wire, /【约定核对】.*用户.*短信.*见历史第7条/u);
+          assert.ok(turns[4]!.messages.some(m => m.role === "user" && m.source?.messageChannel === "phone" &&
+            m.content.includes("不行，我不去了。")));
+          assert.equal(wire.split("不行，我不去了。").length, 2);
+        }
       }
     } finally {
       await f.close();

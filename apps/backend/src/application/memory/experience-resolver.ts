@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { memoryQueryTokens } from "../../domain/memory-query-tokens.js";
 import type { MemoryDelivery, ModelMessage } from "../../domain/model.js";
 import { savedMemoryReads } from "./memory-read-projection.js";
@@ -7,6 +8,7 @@ import { MemoryFactStore } from "../../storage/memory/memory-fact-store.js";
 import type Database from "better-sqlite3";
 import { AppError } from "../../domain/errors.js";
 import type { ExperienceReference } from "../../domain/experience-reference.js";
+import { messageSource, roomSource } from "../../domain/prompt-budget.js";
 import { experiencePermission, type ExperienceAudience } from "../../domain/experience-visibility.js";
 import { ExperienceReferenceStore } from "../../storage/memory/experience-reference-store.js";
 
@@ -127,8 +129,18 @@ export class ExperienceResolver {
 
   /** 并发召回先于场景冻结时，剧情事实须等本轮坐标确定后再取，不能回退到现实日期。 */
   prompt(recall: {briefs: readonly RecallBrief[]; facts?: readonly MemoryFactVersion[]; factSearch?: string}, now: string) {
-    const allowed = this.allowed(recall.briefs);
-    const recallBriefs = recall.briefs.filter(b => allowed.has(b.type + ":" + b.id) && this.fresh(b));
+    const links = this.refs.links(this.roleId, recall.briefs);
+    const allowed = this.allowed(recall.briefs, true, false, links);
+    const recallBriefs = recall.briefs.flatMap(brief => {
+      const key = brief.type + ":" + brief.id;
+      if (!allowed.has(key) || !this.fresh(brief)) return [];
+      // 引用了同一原件的记忆还可能含有独立的感受或进展。只将原文摘录认作该原件的副本。
+      const hash = createHash("sha256").update(brief.snippet).digest("hex");
+      const evidenceIds = links.get(key)?.filter(ref => ref.contentHash === hash)
+        .map(ref => ref.scope.kind === "direct" ? messageSource(ref.sourceId)
+          : ref.scope.kind === "room" ? roomSource(ref.sourceId) : ref.evidenceId);
+      return [evidenceIds?.length ? { ...brief, evidenceIds } : brief];
+    });
     const ids = new Set(recall.facts?.map(f => f.factVersionId));
     const store = new MemoryFactStore(this.db, this.roleId);
     const story = this.audience?.storyTime;

@@ -87,6 +87,26 @@ interface RecallQuote {
   channel: "scene" | "phone";
   content: string;
   sequence: number;
+  alreadyAvailable?: true;
+}
+
+// 引用只能指向同一请求中可见、渠道和发言者都相符的原话，不能从数据库补读。
+function visibleQuote(request: ModelRequest, row: RecallQuote): RecallQuote {
+  if (!row.alreadyAvailable) return row;
+  assert.equal(row.content, undefined);
+  const original = request.messages.find(m => m.source?.messageId === row.id && !m.source.summary);
+  if (original) {
+    assert.equal(original.role, row.sender);
+    assert.equal(original.source?.messageChannel, row.channel);
+    return { ...row, content: original.content.replace(/^\[消息发送日 [^\]]+\]\n/u, "") };
+  }
+  for (const message of request.messages.filter(m => m.role === "tool")) {
+    const prior = JSON.parse(message.content).result?.recall;
+    const match = [...prior?.messages ?? [], ...prior?.corrections ?? []].find(item =>
+      item.id === row.id && item.channel === row.channel && item.sender === row.sender && item.content);
+    if (match) return { ...row, content: match.content };
+  }
+  assert.fail("回执指向了未送达的原话 " + row.id);
 }
 
 function recallReceipt(request: ModelRequest, callId: string) {
@@ -110,7 +130,9 @@ function recallReceipt(request: ModelRequest, callId: string) {
   };
   assert.equal(body.status, "success");
   assert.ok(body.result?.recall, message.content);
-  return body.result.recall;
+  const recall = body.result.recall;
+  return { ...recall, messages: recall.messages.map(row => visibleQuote(request, row)),
+    corrections: recall.corrections.map(row => visibleQuote(request, row)) };
 }
 
 function recallBook(entries: Worldbook["entries"], options: Partial<Worldbook> = {}): Worldbook {
@@ -497,7 +519,12 @@ test("DL-241 现场从命中下钻原话和短信更正，隐去已撤原文、�
       return lookup("memory-before-withdrawal", { action: "evidence", evidenceId: withdrawnEvidenceId }, "memory_query");
     },
     (request) => {
-      assert.match(toolText(request), /鹤纹/u);
+      const result = JSON.parse(toolText(request)).result;
+      assert.equal(result.evidenceId, withdrawnEvidenceId);
+      assert.equal(result.sourceId, withdrawnId);
+      assert.equal(result.alreadyAvailable, true);
+      assert.equal(recallReceipt(request, "memory-before-withdrawal").messages.find(row => row.id === withdrawnId)?.content, withdrawn);
+      assert.equal(request.messages.map(m => m.content).join("\n").split(withdrawn).length, 2);
       return reply("“我找到当时那句话了。”");
     },
     lookup("history-search", { scope: "user_quote", query: "青苔书屋" }),
@@ -507,14 +534,20 @@ test("DL-241 现场从命中下钻原话和短信更正，隐去已撤原文、�
     },
     (request) => {
       const material = toolText(request);
-      assert.match(material, /"label":"user"[^\n]*"channel":"scene"[^\n]*去青苔书屋时，我记门牌，你带钥匙/u);
+      assert.match(material, /"label":"user"[^\n]*"channel":"scene"[^\n]*"alreadyAvailable":true/u);
+      const recall = recallReceipt(request, "history-neighbor");
+      assert.equal(recall.messages.find(row => row.id === anchorId)?.content, oldAgreement);
       assert.match(material, /"sender":"assistant","channel":"scene"[^\n]*行，我会带上钥匙/u);
-      assert.match(material, new RegExp(`"possibleCorrections":\\[\\{"id":"${correctionId}"[^\\n]*"sender":"user","channel":"phone"[^\\n]*${correction}`, "u"));
+      const [changed] = JSON.parse(material).result.possibleCorrections;
+      assert.equal(changed.id, correctionId);
+      assert.equal(changed.channel, "phone");
+      assert.equal(changed.sender, "user");
+      assert.equal(visibleQuote(request, changed).content, correction);
       assert.doesNotMatch(material, /晚饭留到|鹤纹|未处理稿/u);
       return lookup("history-old-quote", { id: correctionId, kind: "message" });
     },
     (request) => {
-      assert.match(toolText(request), /钥匙由我带/u);
+      assert.equal(recallReceipt(request, "history-old-quote").messages.find(row => row.id === correctionId)?.content, correction);
       assert.doesNotMatch(toolText(request), /旧位置|鹤纹/u);
       return lookup("history-withdrawn", { id: withdrawnId, kind: "message" });
     },
@@ -644,7 +677,7 @@ test("DL-241 直聊寒暄零工具，三个读证据续轮保留阶段演出和�
     },
     (request) => {
       checkScene(request);
-      assert.match(toolText(request), /上次在青苔书屋门前是我提灯/u);
+      assert.equal(recallReceipt(request, "read-origin").messages.find(row => row.id === event.messageId)?.content, "上次在青苔书屋门前是我提灯。");
       return lookup("beyond-short-search-budget", { action: "search", query: "无需再查" }, "memory_query");
     },
     (request) => {
@@ -660,7 +693,7 @@ test("DL-241 直聊寒暄零工具，三个读证据续轮保留阶段演出和�
     },
     (request) => {
       checkPhone(request);
-      assert.match(toolText(request), /上次在青苔书屋门前是我提灯/u);
+      assert.equal(recallReceipt(request, "phone-origin").messages.find(row => row.id === event.messageId)?.content, "上次在青苔书屋门前是我提灯。");
       return reply(phoneReply);
     },
   ]);

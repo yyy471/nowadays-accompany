@@ -187,8 +187,9 @@ test("仅有一行设定的角色沿用同一套选择与语体规则，兼顾�
   };
   const scene = make("scene");
   assert.match(scene.requiredFooter!,/转开话题不算答应.*自己在意的事.*眼下的小偏好/u);
-  assert.match(scene.turnRequired!,/反复提过/u);
-  assert.match(scene.turnRequired!,/先铺动作/u);
+  assert.match(scene.optional.join("\n"),/反复提过/u);
+  assert.match(scene.optional.join("\n"),/先铺动作/u);
+  assert.doesNotMatch(scene.turnRequired!,/先铺动作/u);
   assert.doesNotMatch(JSON.stringify(scene),/nd:scene|角色阶段核心设定/u);
   assert.match(make("phone").sessionStable!,/只接短信里能知道的事/u);
   assert.match(make("scene",true).sessionStable!,/交给下一位/u);
@@ -242,7 +243,7 @@ test("锁定与群聊不向演员提供跳转指令，群聊不重复灌入直�
   assert.match(group,/轻快简净/u);
 });
 
-test("只在预算不足时缩减整组示例，保留演员提示、原卡、完整近史和正文要求",()=>{
+test("多阶段作者示例整组必保，容不下时明确报错，不改动原卡与原话",()=>{
   const prompt=build("scene",false,false,true);
   prompt.sessionStable+="\n本席私有要求";
   const original=prompt.sessionStable;
@@ -254,12 +255,15 @@ test("只在预算不足时缩减整组示例，保留演员提示、原卡、�
     const select=(maxInputChars:number)=>selectAgentContext({request,protocol,baseUrl:"https://offline.invalid/v1",
       prompt,maxInputChars,maxOutputChars:128,evidenceQuery:"调琴",resuming:false});
     assert.match(select(30000).system,/第二例/u);
-    const chosen=select(6500);
+    assert.throws(()=>select(6500),{code:"MODEL_CONTEXT_EXCEEDED"});
+    const chosen=select(19000);
     assert.match(chosen.system,/修琴师.*轻快简净.*琴弦还没调好.*本席私有要求/su);
-    assert.doesNotMatch(chosen.system,/第二例|未来设定/u);
+    assert.ok(chosen.system.includes("第二例"+"练".repeat(9000)));
+    assert.equal(chosen.promptBudgetReport.protectedExamples,2);
+    assert.doesNotMatch(chosen.system,/未来设定/u);
     assert.equal(chosen.messages[0]?.content,"答应过周五调琴");
     request.messages[0]!.content = "超长".repeat(25000);
-    assert.match(select(19000).system,/第二例/u, "缩短示例仍放不下的历史不应挤走任何示例");
+    assert.match(select(19000).system,/第二例/u, "放不下的旧历史不应挤走任何示例");
     request.messages[0]!.content = "答应过周五调琴";
     assert.match(chosen.turnContext??"",/明确决定一起登台/u);
     assert.equal(prompt.sessionStable,original);

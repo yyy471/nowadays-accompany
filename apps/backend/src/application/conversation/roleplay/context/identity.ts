@@ -33,6 +33,7 @@ export const identity: ContextProvider = ({ input, projection, card, policy }, d
     "按说话人区分对方告知、自己观察与个人猜测；未核对的原话与未确认结果不要编造，未知保持未知，引用他人发言先对得上原话。",
   );
   draft.add("stablePrefix", "card.identity", "角色核心设定与身份边界", stableLines);
+  if (projection.clockCore) draft.add("turnRequired", "card.clock", "本轮展开时钟的当前卡设定", projection.clockCore);
 };
 
 export const capabilities: ContextProvider = ({ input, settings, policy }, draft) => {
@@ -45,7 +46,7 @@ export const capabilities: ContextProvider = ({ input, settings, policy }, draft
       : []),
     ...(input.tools.some((tool) => tool.name === "history_lookup")
       ? [input.dialogueRecallEnabled
-        ? "- 需要核对才查。用 history_lookup 查原话（用户用 user_quote，自己用 spoken），用 memory_query 查旧经历；先看同次结果里的原话、更正和已知设定，再决定是否补查。"
+        ? "- 需要核对才查。用 history_lookup 查原话（用户用 user_quote，自己用 spoken），用 memory_query 查旧经历。alreadyAvailable 表示原文已在历史或本轮回执中，按发言人、渠道和先后核对。"
         : "- 核对窗口或任务历史用 history_lookup。用户原话用 scope=user_quote，自己的公开回复用 scope=spoken；可用命中消息的 id 加 nearby 和 includeCorrections 核对上下句与后来可能的更正，依原发言人、渠道和顺序确认它们是否相关。"]
       : []),
     ...(input.tools.some((tool) => tool.name === "memory_query")

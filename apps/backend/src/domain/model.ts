@@ -81,6 +81,8 @@ export interface ModelMessageSource {
   /** 当前内部查证的世界书引用版本，不随厂商请求正文送出。 */
   dialogueRecallRevision?: number;
   messageId?: string;
+  /** 往来节选只记录窗内序号，通过同窗别名核对是否已经投递原话。 */
+  windowSequenceKey?: string;
   /** 房间消息保留独立来源，不能用作直接窗口的历史查询编号。 */
   roomTurnId?: string;
   replyTarget?: boolean;

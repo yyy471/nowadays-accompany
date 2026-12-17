@@ -10,7 +10,7 @@ import type { AgentSystemPrompt } from "../agent-system-prompt.js";
 /** 工具续轮只替换角色状态和本轮材料。身份、阶段、输入、协议与时间沿用执行快照。 */
 export type RoleplayTurnSnapshot = Readonly<Pick<RoleplayPromptInput,
   | "roleContext" | "cardRuntime" | "stageJustChanged" | "pendingMessages" | "dialogueMode"
-  | "storyContinue" | "dialoguePreset" | "replyChannel" | "nowIso" | "sceneLedger" | "sceneOutputMode"
+  | "storyContinue" | "dialoguePreset" | "replyChannel" | "nowIso" | "sceneLedger" | "sceneOutputMode" | "comparisonEvaluation"
 >>;
 export type RoundInput = Omit<RoleplayPromptInput, keyof RoleplayTurnSnapshot> & {
   roleState: Pick<RoleplayPromptInput["roleContext"], "state" | "stateVersion">;
@@ -45,8 +45,6 @@ export class RoleplayRuntimeFactory {
     const frame = createFrame(input, this.settings, card, this.channels);
     const draft = new ContextDraft();
     for (const provide of this.providers.create(frame)) provide(frame, draft);
-    const examples = frame.projection.sceneExamples;
-    if (examples) draft.reductions.push({ full: examples.first, compact: "", minimumOnly: true });
     const { sceneClockIsStory, antiOmniscience, resolvedPreset } = frame.policy;
     return {
       ...this.assembler.assemble(draft.blocks),

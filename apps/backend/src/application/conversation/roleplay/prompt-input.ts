@@ -1,4 +1,4 @@
-import type { AgentSceneOutputContext, AgentSegmentStopKind, ClaimedMessage, ConversationTool, RecallBrief, SkillBrief } from "../../../domain/conversation.js";
+import type { RpOutputMode, AgentSegmentStopKind, ClaimedMessage, ConversationTool, RecallBrief, SkillBrief } from "../../../domain/conversation.js";
 import type { ResolvedDialoguePreset } from "../../../domain/dialogue-preset.js";
 import type { WindowSceneState } from "../../../domain/scene-ledger.js";
 import type { RoleContext } from "./runtime-types.js";
@@ -68,6 +68,14 @@ export interface RoleplayPromptInput extends ExperienceContext {
   replyChannel?: "scene" | "phone";
   /** 群聊的阶段复核和私有字段由席位管理，演员不能替直接窗口提名。 */
   groupChat?: boolean;
+  /** 已按当前席位、见证人与发言修订筛选。接续原话只在未进入公开历史时附上。 */
+  room?: {
+    cast: readonly string[];
+    replyHint: string;
+    quotedTurnId?: string;
+    suggestion?: string;
+    summary?: string;
+  };
   /** 仅用于识别当下的交互线索，不构造直聊的待答消息。 */
   roomPlayerLine?: string;
   /** 只含同一演员、同一渠道最近提交的正文。 */
@@ -81,8 +89,9 @@ export interface RoleplayPromptInput extends ExperienceContext {
   previousUserAt?: string;
   laterScene?: boolean;
   dialoguePreset?: ResolvedDialoguePreset | null;
-  /** 辅助提取只接管现场的内置账本字段。阶段线索、演出、工具仍由主模型决定。 */
-  sceneOutputMode?: "inline" | AgentSceneOutputContext["mode"];
+  /** 正式执行只接受 planSceneOutput 冻结的模式。纯正文只供显式对照评测使用。 */
+  sceneOutputMode?: RpOutputMode;
+  comparisonEvaluation?: boolean;
   /** 本次是否由无用户消息的故事自动推进触发（DL-203）。 */
   storyContinue?: boolean;
   /**

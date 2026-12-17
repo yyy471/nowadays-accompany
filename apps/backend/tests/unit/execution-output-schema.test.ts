@@ -45,12 +45,12 @@ function v60(t: TestContext) {
   return open;
 }
 
-test("空库与带中断消息、待提取任务和群房镜像的真实 V60 库均可重复打开 V64，不回填历史", t => {
+test("空库与带中断消息、待提取任务和群房镜像的真实 V60 库均可重复打开 V65，不回填历史", t => {
   for (const legacy of [false, true]) {
     const open = legacy ? v60(t) : database(t);
     for (let pass = 0; pass < 2; pass++) {
       const db = open();
-      assert.equal(db.pragma("user_version", { simple: true }), 64);
+      assert.equal(db.pragma("user_version", { simple: true }), 65);
       for (const table of tables) assert.equal(db.prepare(`SELECT count(*) FROM ${table}`).pluck().get(), 0);
       assert.equal(db.prepare(`SELECT on_delete FROM pragma_foreign_key_list('execution_outputs')
         WHERE "from"='message_id' AND "table"='messages'`).pluck().get(), "SET NULL");
@@ -78,7 +78,7 @@ test("V60 升级校验失败回滚新表、索引和版本号", t => {
   assert.equal(raw.prepare("SELECT status FROM scene_extraction_jobs").pluck().get(), "pending");
 });
 
-test("V64 拒绝 V61 发布表缺表、缺列、缺索引、伪造的部分唯一索引与未来版本", t => {
+test("V65 拒绝 V61 发布表缺表、缺列、缺索引、伪造的部分唯一索引与未来版本", t => {
   for (const [sql, expected] of [
     ["DROP TABLE presentation_acks", /SCHEMA_TABLE_MISSING:presentation_acks/],
     ["ALTER TABLE published_output_units DROP COLUMN performance_json", /SCHEMA_COLUMN_MISSING:published_output_units.performance_json/],
@@ -89,7 +89,7 @@ test("V64 拒绝 V61 发布表缺表、缺列、缺索引、伪造的部分唯�
       ON published_output_units(segment_id) WHERE segment_id IS NOT NULL`, /SCHEMA_INDEX_INVALID:idx_published_unit_segment/],
     [`DROP INDEX idx_published_unit_segment; CREATE UNIQUE INDEX idx_published_unit_segment
       ON published_output_units(segment_id) WHERE segment_id IS NULL`, /SCHEMA_INDEX_INVALID:idx_published_unit_segment/],
-    ["PRAGMA user_version=65", /SCHEMA_VERSION_UNSUPPORTED:64:65/],
+    ["PRAGMA user_version=66", /SCHEMA_VERSION_UNSUPPORTED:65:66/],
   ] as const) {
     const open = database(t);
     const db = open();

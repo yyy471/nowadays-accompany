@@ -71,7 +71,7 @@ const kinds = {
 };
 const commitments = { accepted: "发言者应允", limited: "表态有限定", declined: "发言者拒绝", conditional: "有条件，未定", withdrawn: "发言者撤回" };
 
-function project(record: DialogueFact) {
+function project(record: DialogueFact, covered?: (id: string) => boolean) {
   const { source, statement, commitment, action, result } = record;
   const who = source.speaker === "user" ? "对方" : "角色";
   const where = source.channel === "phone" ? "短信" : "现场";
@@ -83,12 +83,12 @@ function project(record: DialogueFact) {
     action === "started" ? "开始行动" : action === "observed" ? "现场动作" : "",
     result === "confirmed" ? "明确结果" : result === "negative" ? "明确否定" : "",
   ].filter(Boolean).join("，");
-  return [source.sequence, who + where, status, source.quote];
+  return [source.sequence, who + where, status, ...(covered?.(source.messageId) ? [] : [source.quote])];
 }
 
 /** 整块可裁剪，永远不截断最后的限制或把单独的“好”留在问题之外。 */
-export function renderDialogueFacts(state: DialogueFactState): string | undefined {
-  const rows = state.records.map(project);
+export function renderDialogueFacts(state: DialogueFactState, covered?: (id: string) => boolean): string | undefined {
+  const rows = state.records.map(record => project(record, covered));
   const text = JSON.stringify(rows);
   if (text.length > 720) return;
   return [

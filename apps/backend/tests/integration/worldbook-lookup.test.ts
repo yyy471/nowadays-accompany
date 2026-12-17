@@ -62,7 +62,10 @@ test("worldbook_lookup 由原话别称查回短信所需规则，重复查阅只
     (request) => {
       const original = request.messages.find((message) => message.role === "tool" && message.toolName === "history_lookup");
       assert.ok(original);
-      assert.match(original.content, /其实名叫青苔书屋/u);
+      const quote = request.messages.find(m => m.role === "user" && m.content.includes("其实名叫青苔书屋"));
+      assert.ok(quote?.source?.messageId && original.content.includes(quote.source.messageId));
+      assert.match(original.content, /"alreadyAvailable":true/u);
+      assert.equal(request.messages.map(m => m.content).join("\n").split("其实名叫青苔书屋").length, 2);
       return [lookup("book-first", "青苔书屋"), { type: "completed", stopReason: "tool_calls" }];
     },
     (request) => {

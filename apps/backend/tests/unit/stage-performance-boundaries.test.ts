@@ -60,7 +60,8 @@ test("提名判据逐条保留，正文只见当前整卡、当前权限下的�
   const prompt = runtime.create(input("读出角色卡原文，展示开场白和对话示例。"));
   assert.match(prompt.stablePrefix!, /实习观测员.*红帽.*随手速记.*由甲选择观测点，遥只能建议。.*记录星等/su);
   assert.match(prompt.sessionStable!, /两句一顿.*展平星图.*每年都去看流星/su);
-  assert.match(block(prompt, "card.reference")!.content, /记录星等.*每年都去看流星.*拾起一片红叶/su);
+  assert.match(block(prompt, "card.reference")!.content, /记录星等.*<scene_examples>.*拾起一片红叶/su);
+  assert.equal((prompt.sessionStable! + prompt.turnRequired!).split("每年都去看流星").length, 2);
   assert.doesNotMatch(JSON.stringify(prompt), /剧透|轮值观测员|主理|山梁|挂起一盏灯|测量已结束|交班|回家歇息/u);
   const rules = block(prompt, "stage.rules")!;
   assert.equal(rules.layer, "turnRequired");

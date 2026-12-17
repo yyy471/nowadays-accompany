@@ -13,6 +13,7 @@ export type TransferTables = Record<TransferTable, TransferRow[]>;
 // V61 的输出代际、草稿、发布单元、窗口游标与客户端确认只属于本机，历史仍通过消息和句段迁移。
 // V62 的 diary_write_journal（含已完成回执）仅供源机恢复，包内只携带对账后的日记及事件关联。
 // V64 字段版本从合法窗口快照重建。V60 提取任务、待核对字段和跨字段依赖均留在源机。
+// V65 跨房候选、来源关联和消费回执依赖本机房间权限，不进入 v1 投影。已生效阶段随窗口账本迁移。
 const PROJECTION = {
   roles: "role_id display_name definition_text definition_payload_json definition_revision state_json state_version created_at updated_at builtin_key bio_text first_activation_pending",
   windows: "window_id role_id kind source created_at updated_at dialogue_mode story_auto_continue scene_ledger_enabled dialogue_preset_json",

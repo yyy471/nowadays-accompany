@@ -30,6 +30,7 @@ function fixture(t: TestContext) {
     room.insert({ seq: 0, turnId: "t", revision: 1, speakerRoleId: null, kind: "user", trigger: "user",
       name: "我", content: "等车", segments: [], status: "completed", assetId: null, sealed: true,
       deliveryPending: true, witnesses: ["a", "b"], createdAt: info.createdAt });
+    if (version < 4) room.db.exec("DROP TABLE room_stage_policy; DROP TABLE room_stage_evidence_outbox");
     if (version < 3) for (const table of tables) room.db.exec("DROP TABLE " + table);
     if (version < 2) room.db.exec("DROP TABLE room_deliveries");
     else room.db.exec("INSERT INTO room_deliveries VALUES('b',1,1)");
@@ -41,12 +42,15 @@ function fixture(t: TestContext) {
   return { open, prepare, path };
 }
 
-for (const version of [0,1,2,3]) test("群房 V" + version + " 升级并重开，保留回执、时间线和未确认投递", t => {
+for (const version of [0,1,2,3,4]) test("群房 V" + version + " 升级并重开，保留回执、时间线和未确认投递", t => {
   const { open, prepare } = fixture(t);
   prepare(version);
   for (let i = 0; i < 2; i++) {
     const room = open();
-    assert.equal(room.db.pragma("user_version", { simple: true }), 3);
+    assert.equal(room.db.pragma("user_version", { simple: true }), 4);
+    assert.equal(room.stagePolicy().policy, "isolated");
+    assert.equal(room.stagePolicy().revision, 1);
+    assert.deepEqual(room.pendingStageDeliveries(), []);
     assert.equal(room.read().version, 12);
     assert.deepEqual(room.operation("key"), { operation: "send:等车" });
     assert.equal(room.latest()?.content, "等车");
@@ -56,9 +60,11 @@ for (const version of [0,1,2,3]) test("群房 V" + version + " 升级并重开�
   }
 });
 
-test("新建 V3 校验发布双键、图片仅活跃任务排重和进度单调性", t => {
+test("新建 V4 校验策略约束、发布双键、图片仅活跃任务排重和进度单调性", t => {
   const room = fixture(t).open(true);
-  assert.equal(room.db.pragma("user_version", { simple: true }), 3);
+  assert.equal(room.db.pragma("user_version", { simple: true }), 4);
+  for (const update of ["id=2", "policy='other'", "revision=0", "revision=1.5"])
+    assert.throws(() => room.db.exec("UPDATE room_stage_policy SET " + update), /CHECK/);
   const point = { turnId: "t", revision: 2, throughOrdinal: 3 };
   room.progress("a", point, "1");
   room.progress("a", { ...point, throughOrdinal: 1 }, "2");
@@ -84,17 +90,24 @@ test("新建 V3 校验发布双键、图片仅活跃任务排重和进度单调�
 
 for (const [version, damage] of [
   [1, "DROP TABLE room_scene_images"],
-  ...[2,3].flatMap(v => [[v, "DROP TABLE room_deliveries"], [v, "DROP INDEX room_delivery_turn"]] as const),
+  ...[2,3,4].flatMap(v => [[v, "DROP TABLE room_deliveries"], [v, "DROP INDEX room_delivery_turn"]] as const),
   ...tables.map(name => [3, "DROP TABLE " + name] as const),
   ...indexes.map(name => [3, "DROP INDEX " + name] as const),
   [3, "ALTER TABLE room_effect_candidates RENAME COLUMN data TO broken"],
   [3, "DROP INDEX room_image_active; CREATE UNIQUE INDEX room_image_active ON room_image_jobs(turn_id,revision,layer,input_hash) WHERE status='queued'"],
   [3, "DROP INDEX room_image_status_created; CREATE INDEX room_image_status_created ON room_image_jobs(created_at,status)"],
-  [4, ""],
+  [4, "DROP TABLE room_published_units"],
+  [4, "DROP TABLE room_stage_policy"],
+  [4, "DELETE FROM room_stage_policy"],
+  [4, "DROP TABLE room_stage_evidence_outbox"],
+  [4, "ALTER TABLE room_stage_evidence_outbox DROP COLUMN scope_json"],
+  [4, "DROP INDEX room_stage_delivery_status"],
+  [4, "DROP INDEX room_stage_delivery_status; CREATE INDEX room_stage_delivery_status ON room_stage_evidence_outbox(created_at,status)"],
+  [5, ""],
 ] as const) test("拒绝损坏或未来群房 V" + version + " " + damage, t => {
   const { open, prepare } = fixture(t);
   prepare(version, damage);
-  assert.throws(() => open(), { code: version === 4 ? "ROOM_VERSION_UNSUPPORTED" : "ROOM_STORAGE_DAMAGED" });
+  assert.throws(() => open(), { code: version === 5 ? "ROOM_VERSION_UNSUPPORTED" : "ROOM_STORAGE_DAMAGED" });
 });
 
 test("V2 升级中遇到错误索引，回滚新增结构和版本", t => {

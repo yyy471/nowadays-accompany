@@ -16,6 +16,7 @@ import { enrichRoomActor, historyLabel } from "./room-actor.js";
 import { actorScene, namedRoomScene, publicRoomLedger } from "./room-ledger.js";
 import type { createRoomModel } from "./room-model.js";
 import { TaskLifecycle } from "./task-lifecycle.js";
+import { RoomStageEvidenceService } from "./room-stage-evidence-service.js";
 
 type RoomHandlers = Omit<ConstructorParameters<typeof GroupRooms>[0], "index" | "root" | "scenes">;
 
@@ -50,7 +51,7 @@ export function nextLocalSpeaker(
 export function createRoomHandlers(deps: {
   roleService: Pick<RoleService, "getRole" | "getState">;
   appearanceService: Pick<AppearanceService, "list">;
-  conversation: Pick<ConversationService, "getWindowSceneState" | "runRoomActor" | "isRunning" | "hasPendingUserMessage">;
+  conversation: Pick<ConversationService, "getWindowSceneState" | "runRoomActor" | "isRunning" | "hasPendingUserMessage" | "stageVerifier">;
   roleAccess: RoleAccess;
   bindings: ModelBindingResolver;
   checkCredential(binding: ResolvedModelBinding): void;
@@ -81,6 +82,7 @@ export function createRoomHandlers(deps: {
   }
   return {
     now,
+    stageEvidence: new RoomStageEvidenceService(roleAccess, conversation.stageVerifier, deps.exists, deps.canStart, now),
     seat(id) {
       const role=roleService.getRole(id);
       const outfitId=roleService.getState(id).state.outfitId;

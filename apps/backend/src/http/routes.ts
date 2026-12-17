@@ -642,6 +642,16 @@ export function registerApiRoutes(
     }),
   );
 
+  const stageCandidates = "/v1/roles/:roleId/stage-candidates";
+  router.add("GET", stageCandidates, ({ params }) => ({
+    status: 200, body: { items: services.rooms.stageCandidates(params.roleId!) },
+  }));
+  for (const action of ["approve", "reject"] as const) {
+    router.add("POST", stageCandidates + "/:candidateId/" + action, ({ params }) => ({
+      status: 200, body: services.rooms.decideStageCandidate(params.roleId!, params.candidateId!, action),
+    }));
+  }
+
   router.add(
     "PUT",
     "/v1/roles/:roleId/windows/:windowId/stage",

@@ -117,6 +117,8 @@
 
 在直接对话中，角色主动使用 `memory_query` 或 `history_lookup` 核对一件事时，同一次查阅可以同时提供原话、后续更正和有关的已知世界书条目。每段原话标明发言人、现场或短信渠道、时间以及可回查的消息编号。世界书按角色的知情范围和本轮剩余额度投递。资料有歧义或缺页时，角色可以继续下钻或向用户问清。[只读查证合并](../archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#1211-只读查证合并)
 
+按 [DL-269](../digital-life-direction-decisions.md#dl-269-群聊主线阶段证物三档策略)，群房库 V4 单独保存主线阶段证物策略及修订。默认 `isolated`。三档都按实际见证关系回流记忆，席位独立演进。允许主线处理时，封存事务登记投递，角色库 V65 在授权镜像写入后按卡修订、主线入口、可达规则及原件指纹去重。独立复核通过后，`allow_main_review` 等待用户核对来源并确认，`allow_main_auto_apply` 可以自动推进。提交时复查当前策略、当事人、场合、锁定、冲突和来源权限。降档收紧在途授权，升档不追溯历史。原件撤销、手动换段或锁定使未提交建议失效。角色事务完成后确认房间投递，重启只补未确认项。v1 迁移包保留生效后的窗口阶段，跨房候选、来源关联和消费回执留在源机。执行库仍为 V2。见[群聊主线复核](../../apps/backend/src/application/conversation/room-stage-evidence-service.ts)。
+
 角色库保存后台阶段候选和该次入阶段的标识。模型节点检查点记录起笔时的阶段与卡修订。恢复同一执行时，续写沿用其演出阶段。现场或短信回复的历史快照保存 `replyStageId`，供演出回放和语音标注读取。[执行入口](../../apps/backend/src/application/conversation/conversation-execution-runner.ts) · [场景快照](../../apps/backend/src/storage/conversation/scene-ledger-store.ts)
 
 - **节点执行与恢复**。模型节点有待调工具时进入工具节点，否则结束。工具节点完成后通常回到模型，触发切段、暂停或熔断时转入收尾。角色互聊已交付则直接结束。任务单段默认最多 15 轮，收尾轮只交付文字。每个完成节点原子写入一个检查点，第一步为 1。恢复时读取原执行的最新步，若下一节点为 `done`，用已保存的结果完成业务提交，模型调用次数为零。[执行循环](../../apps/backend/src/application/conversation/agent-graph.ts)

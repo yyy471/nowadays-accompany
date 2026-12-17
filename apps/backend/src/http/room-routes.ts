@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { AppError } from "../domain/errors.js";
+import { STAGE_EVIDENCE_POLICIES } from "../domain/stage-evidence-scope.js";
 import type { ApiServices } from "./api-services.js";
 import type { Router } from "./router.js";
 import { parseBody } from "./validation.js";
@@ -10,13 +11,21 @@ import { requireSpeechText } from "../application/media/voice-service.js";
 const id = z.string().min(1).max(160);
 const roomName = z.string().trim().min(1).max(100);
 const director = z.object({ resourceId: id, modelName: id.trim().min(1) });
+const stageEvidencePolicy = z.enum(STAGE_EVIDENCE_POLICIES);
 const key = z.object({ idempotencyKey: id });
 export function registerRoomRoutes(router: Router, { rooms, voice }: Pick<ApiServices, "rooms" | "voice">) {
   const path = "/v1/rooms/:roomId";
   router.add("GET", "/v1/rooms", () => ({ status: 200, body: { items: rooms.list() } }));
   router.add("POST", "/v1/rooms", async ({ request }) => {
-    const body = parseBody(z.object({ name: roomName, roleIds: z.array(id).min(1).max(32), directorModelBinding: director.optional() }), await readJsonBody(request));
-    return { status: 201, body: rooms.create(body.name, body.roleIds, body.directorModelBinding ?? null) };
+    const body = parseBody(z.object({ name: roomName, roleIds: z.array(id).min(1).max(32),
+      directorModelBinding: director.optional(), stageEvidencePolicy: stageEvidencePolicy.optional() }), await readJsonBody(request));
+    return { status: 201, body: rooms.create(body.name, body.roleIds, body.directorModelBinding ?? null, body.stageEvidencePolicy) };
+  });
+  router.add("GET", path + "/stage-evidence", ({ params }) => ({ status: 200, body: rooms.stageSettings(params.roomId!) }));
+  router.add("PUT", path + "/stage-evidence", async ({ params, request }) => {
+    const body = parseBody(z.object({ stageEvidencePolicy, expectedRevision: z.number().int().positive().safe() }).strict(),
+      await readJsonBody(request));
+    return { status: 200, body: rooms.setStagePolicy(params.roomId!, body.stageEvidencePolicy, body.expectedRevision) };
   });
   router.add("GET", path, ({ params }) => ({ status: 200, body: rooms.view(params.roomId!) }));
   router.add("POST", path + "/retry", ({ params }) => ({ status: 200, body: rooms.retry(params.roomId!) }));

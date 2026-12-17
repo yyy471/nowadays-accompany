@@ -159,6 +159,8 @@ export interface ConversationContext {
 }
 
 export interface RecallBrief extends MemoryDelivery {
+  /** 经过本次听众权限复核的来源，仅供本地提示去重。 */
+  evidenceIds?: readonly string[];
   experienceDate?: string;
   title: string;
   snippet: string;
@@ -275,9 +277,11 @@ export interface AgentReplyStageContext {
   sceneState: WindowSceneState | null;
 }
 
+export type RpOutputMode = "inline" | "shadow" | "assisted" | "deferred" | "prose_experiment";
+
 /** 仅显式启用的双模型执行写入。旧检查点缺省使用原内联协议，恢复时不得改投新目标。 */
 export interface AgentSceneOutputContext {
-  readonly mode: "shadow" | "assisted" | "deferred";
+  readonly mode: Extract<RpOutputMode, "shadow" | "assisted" | "deferred">;
   readonly bindingKey: string;
   readonly sourceKey: string;
   readonly version: number;

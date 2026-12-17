@@ -111,6 +111,10 @@ export class StageVerificationStore {
 
   enterStage(windowId: string, throughSequence: number, restoredEntryId?: string | null): StageEntry {
     const stageEntryId = restoredEntryId ?? randomUUID();
+    // 同名重入、手动锁定和直聊复核都会替换入口。正在本事务提交的 approved 单独结算。
+    this.db.prepare(`UPDATE main_stage_evidence_candidates SET status='stale',reason='ENTRY_CHANGED',
+      updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE role_id=? AND window_id=?
+        AND status IN ('pending','review_required') AND stage_entry_id<>?`).run(this.roleId, windowId, stageEntryId);
     this.db.prepare(`INSERT INTO window_stage_verification_scopes
       (window_id, stage_entry_id, stage_entered_after_sequence) VALUES (?, ?, ?)
       ON CONFLICT (window_id) DO UPDATE SET stage_entry_id = excluded.stage_entry_id,

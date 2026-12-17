@@ -2,14 +2,15 @@ import Database from "better-sqlite3";
 import { AppError } from "../../domain/errors.js";
 import { legacySpeakerCorrections } from "../../domain/message-segments.js";
 import type { RoomImageAnchor, RoomImageStatus, RoomIndex, RoomPresentationProgress, RoomPublishedSegment, RoomState, RoomTurn } from "../../domain/room-turn.js";
-import { roomV3, verifyRoomV2, verifyRoomV3 } from "./room-schema.js";
+import { roomV3, roomV4, verifyRoomV2, verifyRoomV3, verifyRoomV4 } from "./room-schema.js";
+import type { MainStageScope, RoomStageDelivery, RoomStagePolicyState, StageEvidencePolicy } from "../../domain/stage-evidence-scope.js";
 
 const schema = `CREATE TABLE IF NOT EXISTS room_scheduler_state(id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS group_turns(seq INTEGER PRIMARY KEY AUTOINCREMENT, turnId TEXT UNIQUE NOT NULL, data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS room_scene_images(assetId TEXT PRIMARY KEY,turnId TEXT NOT NULL,revision INTEGER NOT NULL,layer TEXT NOT NULL,data BLOB NOT NULL,mediaType TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS room_receipts(key TEXT PRIMARY KEY, operation TEXT NOT NULL);`;
 
-const version = 3;
+const version = 4;
 const damaged = () => new AppError(503, "ROOM_STORAGE_DAMAGED", "房间数据损坏，请从备份恢复后重试");
 type Row = { data: string };
 
@@ -49,7 +50,7 @@ export class RoomDirectory {
 
 export class RoomStore {
   readonly db: Database.Database;
-  constructor(path: string, readonly info: RoomIndex, initial?: RoomState) {
+  constructor(path: string, readonly info: RoomIndex, initial?: RoomState, policy: StageEvidencePolicy = "isolated") {
     this.db = new Database(path, { fileMustExist: !initial });
     try {
       const previous = this.db.pragma("user_version", { simple: true }) as number;
@@ -67,6 +68,7 @@ export class RoomStore {
         if (previous >= 1) this.db.prepare("SELECT assetId,turnId,revision,layer,data,mediaType FROM room_scene_images");
         if (previous >= 2) verifyRoomV2(this.db);
         if (previous >= 3) verifyRoomV3(this.db);
+        if (previous >= 4) verifyRoomV4(this.db);
       }
       if (previous < version) this.db.transaction(() => {
         if (previous === 0) this.db.exec(schema);
@@ -79,9 +81,13 @@ export class RoomStore {
           INSERT OR IGNORE INTO room_deliveries(roleId,seq,revision)
             SELECT w.value,t.seq,json_extract(t.data,'$.revision') FROM group_turns t,
               json_each(t.data,'$.witnesses') w WHERE json_extract(t.data,'$.deliveryPending')=1;`);
-        this.db.exec(roomV3);
+        if (previous < 3) this.db.exec(roomV3);
+        this.db.exec(roomV4);
+        this.db.prepare("INSERT INTO room_stage_policy(id,policy,updated_at) VALUES(1,?,?)")
+          .run(creating ? policy : "isolated", creating ? info.createdAt : new Date().toISOString());
         verifyRoomV2(this.db);
         verifyRoomV3(this.db);
+        verifyRoomV4(this.db);
         this.db.pragma("user_version = " + version);
       })();
     } catch (error) {
@@ -91,6 +97,79 @@ export class RoomStore {
           ["SQLITE_ERROR", "SQLITE_CORRUPT", "SQLITE_NOTADB"].includes(error.code))) throw damaged();
       throw error;
     }
+  }
+
+  stagePolicy(): RoomStagePolicyState {
+    const state = this.db.prepare("SELECT policy,revision,updated_at AS updatedAt FROM room_stage_policy WHERE id=1")
+      .get() as RoomStagePolicyState | undefined;
+    if (!state) throw damaged();
+    return state;
+  }
+
+  setStagePolicy(policy: StageEvidencePolicy, expectedRevision: number, now: string) {
+    return this.db.transaction(() => {
+      if (!this.db.prepare(`UPDATE room_stage_policy SET policy=?,revision=revision+1,updated_at=?
+        WHERE id=1 AND revision=?`).run(policy, now, expectedRevision).changes)
+        throw new AppError(409, "ROOM_STAGE_POLICY_CONFLICT", "主线阶段证物策略已更新，请重新核对", this.stagePolicy());
+      // 在途权限只收紧。降档后再升级也不能恢复原来的自动提交权限。
+      this.db.prepare(`UPDATE room_stage_evidence_outbox SET
+        policy=CASE WHEN ?='allow_main_auto_apply' THEN policy ELSE ? END, policy_revision=?,updated_at=?
+        WHERE status='pending' AND policy<>'isolated'`).run(policy, policy, expectedRevision + 1, now);
+      return this.stagePolicy();
+    }).immediate();
+  }
+
+  enqueueStageEvidence(turn: RoomTurn, scope: MainStageScope, now: string) {
+    this.db.prepare(`INSERT INTO room_stage_evidence_outbox
+      SELECT ?,?,?,?, ?,?,'pending',?,? FROM room_deliveries WHERE roleId=? AND seq=? AND revision=?
+      ON CONFLICT(turn_id,revision,role_id) DO NOTHING`)
+      .run(turn.turnId, turn.revision, scope.roleId, scope.policy, scope.policyRevision, JSON.stringify(scope), now, now,
+        scope.roleId, turn.seq, turn.revision);
+  }
+
+  private stageDeliveries(where: string, ...args: (string | number)[]): RoomStageDelivery[] {
+    const rows = this.db.prepare(`SELECT turn_id AS turnId, revision, role_id AS roleId, policy,
+      policy_revision AS policyRevision, scope_json AS frozen FROM room_stage_evidence_outbox o WHERE ${where}`)
+      .all(...args) as (Omit<RoomStageDelivery, "scope"> & { frozen: string })[];
+    return rows.map(({ frozen, ...item }) => {
+      const scope: MainStageScope = JSON.parse(frozen);
+      if (scope?.roleId !== item.roleId || scope.roomId !== this.info.roomId || scope.target !== "main" ||
+          !scope.windowId || !scope.stageEntryId || !Number.isSafeInteger(scope.policyRevision) ||
+          scope.policyRevision > item.policyRevision || scope.policy === "isolated" ||
+          (scope.policy !== "allow_main_auto_apply" && item.policy === "allow_main_auto_apply")) throw damaged();
+      return { ...item, scope };
+    });
+  }
+
+  stageDelivery(turnId: string, revision: number, roleId: string) {
+    return this.stageDeliveries("turn_id=? AND revision=? AND role_id=? AND status<>'cancelled'", turnId, revision, roleId)[0];
+  }
+
+  pendingStageDeliveries() {
+    // 每个角色只取队首，暂停角色的积压不能占满其他见证者的投递名额。
+    return this.stageDeliveries(`status='pending' AND NOT EXISTS
+      (SELECT 1 FROM room_deliveries d WHERE d.roleId=o.role_id)
+      AND (turn_id,revision,role_id) IN (
+        SELECT turn_id,revision,role_id FROM (
+          SELECT turn_id,revision,role_id,row_number() OVER (PARTITION BY role_id ORDER BY created_at,turn_id) AS n
+          FROM room_stage_evidence_outbox WHERE status='pending'
+        ) WHERE n=1
+      ) ORDER BY created_at,turn_id`);
+  }
+
+  /** 只读来源之后、本人见证的玩家更正。尚未封存的新话可以否定旧证，不可充当正证。 */
+  *stageCorrections(roleId: string, after: number) {
+    const rows = this.db.prepare(`SELECT data FROM group_turns t WHERE seq>? AND json_extract(data,'$.kind')='user'
+      AND coalesce(json_extract(data,'$.deleted'),0)=0 AND EXISTS
+        (SELECT 1 FROM json_each(t.data,'$.witnesses') WHERE value=?)
+      ORDER BY seq`).iterate(after, roleId) as Iterable<Row>;
+    for (const row of rows) yield parseTurn(row);
+  }
+
+  finishStageDelivery(item: RoomStageDelivery, now: string, cancelled = false) {
+    this.db.prepare(`UPDATE room_stage_evidence_outbox SET status=?,updated_at=?
+      WHERE turn_id=? AND revision=? AND role_id=? AND status='pending'`)
+      .run(cancelled ? "cancelled" : "delivered", now, item.turnId, item.revision, item.roleId);
   }
 
   appendUnit(unit: RoomPublishedSegment) {
@@ -118,6 +197,8 @@ export class RoomStore {
     this.db.prepare("DELETE FROM room_effect_candidates WHERE turn_id=? AND revision=?").run(turn.turnId, turn.revision);
   }
   invalidate(turn: RoomTurn, now: string) {
+    this.db.prepare(`UPDATE room_stage_evidence_outbox SET status='cancelled',updated_at=?
+      WHERE turn_id=? AND revision=?`).run(now, turn.turnId, turn.revision);
     this.clearEffects(turn);
     for (const table of ["room_published_units", "room_presentation_acks"])
       this.db.prepare(`DELETE FROM ${table} WHERE turn_id=? AND revision=?`).run(turn.turnId, turn.revision);

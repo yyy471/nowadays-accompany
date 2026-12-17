@@ -89,6 +89,14 @@ async function run(){
       for(const person of ['阿澄','晓枫','小雨','远山'])await ev(`[...document.querySelectorAll('.room-library label')].find(l=>l.textContent===${JSON.stringify(person)}).querySelector('input').click()`);
       await ev("document.querySelector('#room-create .ui-disclosure-trigger').click()");
       await wait("document.querySelector('#room-create select')?.options.length>1", "读取可用导演服务");
+      const choosePolicy = value => ev(`(() => {
+        const field = document.querySelector('select[name=stageEvidencePolicy]');
+        field.value = ${JSON.stringify(value)};
+        field.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await wait("document.querySelector('#room-create select[name=stageEvidencePolicy]')?.value==='isolated' && document.querySelector('#room-create').textContent.includes('群聊经历保留，主线阶段独立')", '默认主线独立');
+      await choosePolicy('allow_main_review');
+      await wait("document.querySelector('#room-create').textContent.includes('待确认建议')", '创建时选择人工确认');
       await ev("const directorSelect = document.querySelector('#room-create select');directorSelect.selectedIndex=1;directorSelect.dispatchEvent(new Event('change',{bubbles:true}))");
       await wait("!!document.querySelector('#room-create [role=combobox]')", "导演型号");
       await input('#room-create [role=combobox]', 'offline-chat');
@@ -270,7 +278,8 @@ async function run(){
       // 新增的导演操作沿用菜单的方向键、弹窗退出和保存行为。
       const press = async (key, windowsVirtualKeyCode) => {
         for (const type of ['keyDown','keyUp']) await cmd('Input.dispatchKeyEvent', {
-          type, key, code: key, windowsVirtualKeyCode,
+          type, key, code: key === ' ' ? 'Space' : key, windowsVirtualKeyCode, nativeVirtualKeyCode: windowsVirtualKeyCode,
+          ...(type === 'keyDown' && key === ' ' && { text: ' ' }),
           ...(type === 'keyDown' && key === 'Enter' && {text: '\r', unmodifiedText: '\r'}),
         });
       };
@@ -281,6 +290,18 @@ async function run(){
         await press('Enter', 13);
         await wait("document.querySelector('[role=dialog] select')?.options.length>1 && !!document.querySelector('[role=dialog] [role=combobox]')", '读回显式导演');
       };
+      const openPolicy = async () => {
+        await ev("document.querySelector('.room-list-row .ui-menu-trigger').focus()");
+        await press('ArrowDown', 40);
+        await wait("document.activeElement?.textContent.trim()==='重命名'", '键盘打开操作菜单');
+        await press('ArrowDown', 40);
+        await wait("document.activeElement?.textContent.trim()==='主线阶段证物策略'", '键盘定位策略');
+        await press('Enter', 13);
+        await wait("document.querySelector('[role=dialog] select[name=stageEvidencePolicy]')?.value==='allow_main_review'", '读回创建时选择的策略');
+        await wait("document.querySelector('[role=dialog]').getAnimations().every(a=>a.playState!=='running')", '策略弹窗入场完成');
+      };
+      const capturePolicy = async name => fs.writeFileSync(path.join(testResultsDir, 'room-stage-' + name + '-720.png'),
+        Buffer.from((await cmd('Page.captureScreenshot', { format:'png' })).data, 'base64'));
       const originalDirector = (await (await fetch(url)).json()).directorResourceId;
       assert.ok(originalDirector);
       for (const theme of ['晚风电台','白昼来信']) {
@@ -296,6 +317,31 @@ async function run(){
         await press('Escape',27);
         await wait("!document.querySelector('[role=dialog]')", 'Esc 放弃更换导演');
         assert.equal((await (await fetch(url)).json()).directorResourceId, originalDirector);
+        await openPolicy();
+        await ev("document.querySelector('.room-stage-settings select').focus()");
+        await press(' ', 32);
+        await wait("!!document.querySelector('.room-stage-settings select:open')", '空格展开策略');
+        await press('Escape', 27);
+        await wait("!!document.querySelector('.room-stage-settings select:not(:open)')", 'Esc 先收起选项并保留弹窗');
+        await press(' ', 32);
+        await wait("!!document.querySelector('.room-stage-settings select:open')", '再次展开策略');
+        await press('ArrowDown', 40);
+        await press('Enter', 13);
+        await wait("document.querySelector('.room-stage-settings')?.textContent.includes('可能自动改变角色主线阶段')", '键盘选择自动档并显示风险提示');
+        await press('Tab', 9);
+        await wait("document.activeElement?.textContent.trim()==='保存策略'", theme + ' Tab 到保存');
+        for (const [width,height] of [[1440,840],[1280,800],[720,540]]) {
+          await cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+          await wait(`innerWidth===${width} && innerHeight===${height} &&
+            [...document.querySelectorAll('.room-stage-settings, .room-stage-settings select, .room-stage-settings button')].every(el => {
+              const box = el.getBoundingClientRect();
+              return el.scrollWidth<=el.clientWidth+1 && box.left>=0 && box.right<=innerWidth+1 && box.top>=0 && box.bottom<=innerHeight+1;
+            })`, theme + ' 主线策略 ' + width + ' 宽度可用');
+        }
+        await capturePolicy(theme === '晚风电台' ? 'night' : 'day');
+        await press('Escape',27);
+        await wait("!document.querySelector('[role=dialog]') && document.activeElement===document.querySelector('.room-list-row .ui-menu-trigger')", 'Esc 取消并还焦');
+        assert.equal((await snapshot()).stageEvidencePolicy, 'allow_main_review');
       }
       await openDirector();
       await ev("(() => {const field=document.querySelector('[role=dialog] select');field.value='';field.dispatchEvent(new Event('change',{bubbles:true}));})()");
@@ -306,6 +352,25 @@ async function run(){
       assert.equal(updated.directorResourceId,null);
       assert.equal(updated.directorModelName,null);
       assert.equal(updated.name,'新的候车室');
+      for (const decision of ['拒绝','确认推进']) {
+        const response = await fetch(url+'/messages', {method:'POST',headers:{'content-type':'application/json'},
+          body:JSON.stringify({submissionId:crypto.randomUUID(), text:'阿澄，我亲手交出蓝色凭证。'})});
+        assert.equal(response.status,200);
+        await until(async () => (await (await fetch(url+'/stage-evidence')).json()).suggestions.length === 1, '待确认建议入库');
+        await openPolicy();
+        await wait("document.querySelector('.room-stage-settings article')?.textContent.includes('蓝色凭证') && document.querySelector('.room-stage-settings article').textContent.includes('候车 → 同行')", '查看实际来源和前后阶段');
+        if (decision === '拒绝') await capturePolicy('review');
+        await ev(`[...document.querySelectorAll('.room-stage-settings article button')].find(el=>el.textContent.trim()===${JSON.stringify(decision)}).focus()`);
+        await press('Enter',13);
+        await wait("!document.querySelector('.room-stage-settings article') && !!document.querySelector('.room-stage-settings [role=status]')", decision + '后刷新建议');
+        await press('Escape',27);
+        await wait("!document.querySelector('[role=dialog]')", '审核完毕');
+      }
+      await openPolicy();
+      await choosePolicy('isolated');
+      await click('保存策略');
+      await wait("document.querySelector('.room-stage-settings [role=status]')?.textContent.includes('策略已保存')", '保存主线独立');
+      assert.equal((await snapshot()).stageEvidencePolicy, 'isolated');
     });
     console.log('群聊真实后端 Electron 验收通过');
   } finally {if(child.connected)child.send('close');await exited;}

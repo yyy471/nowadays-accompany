@@ -1,5 +1,6 @@
 import { modelMessageChannelPrefix } from "../../domain/model.js";
 import { AppError } from "../../domain/errors.js";
+import { memorySource, PromptSources, type PromptBudgetReport } from "../../domain/prompt-budget.js";
 import { contextTerms } from "./context-terms.js";
 import type {
   MemoryDelivery,
@@ -43,6 +44,7 @@ import {
 } from "./context-budget.js";
 import type { DialogueRecall } from "./dialogue-recall-projection.js";
 import { traceContextSelection } from "./roleplay/context/context-assembler.js";
+import { budgetBlock, budgetReport, messageBlock, projectRecallEvidence, type MessageGroup } from "./roleplay/context/prompt-budget.js";
 import type { AgentSystemPrompt } from "./agent-system-prompt.js";
 export type { AgentSystemPrompt } from "./agent-system-prompt.js";
 import type { ContextTraceEntry } from "./roleplay/context/context-block.js";
@@ -54,14 +56,8 @@ export {
   DEFAULT_DIALOGUE_OUTPUT_TOKENS,
 };
 
-interface MessageGroup {
-  messages: ModelMessage[];
-  required: boolean;
-  active: boolean;
-  index: number;
-}
-
 export type SelectedAgentContext = ModelRequest & {
+  readonly promptBudgetReport: PromptBudgetReport;
   readonly contextTrace?: readonly ContextTraceEntry[];
   readonly stripContinuityTags?: boolean;
   worldbookSelection: WorldbookSelection[];
@@ -103,13 +99,19 @@ function selectForWire(
   const reduceSession = (minimumExceeded: boolean): SelectedAgentContext | undefined => {
     const { sessionReductions } = input.prompt;
     if (!layered || !sessionReductions?.length) return;
-    // 连最小请求都放不下时，先合并末尾重复的提示，再考虑舍弃示例。
+    // 先合并末尾重复提醒。只有编译器显式提供的可缩减段才能替换。
     const footer = minimumExceeded ? sessionReductions.findIndex(item => item.layer === "requiredFooter") : -1;
     const index = footer < 0 ? 0 : footer;
     const next = sessionReductions[index]!;
     const layer = next.layer ?? "sessionStable";
     const text = input.prompt[layer];
     if ((next.minimumOnly && !minimumExceeded) || !text?.includes(next.full)) return;
+    const start = text.indexOf(next.full);
+    if (input.prompt.contextBlocks?.some(block => {
+      if (block.layer !== layer || (!block.protectedExamples && block.reductionPolicy !== "never")) return false;
+      const pos = text.indexOf(block.content);
+      return pos >= 0 && start < pos + block.content.length && start + next.full.length > pos;
+    })) return;
     return selectForWire({ ...input, prompt: {
       ...input.prompt, [layer]: text.replace(next.full, () => next.compact),
       sessionReductions: sessionReductions.filter((_, i) => i !== index),
@@ -189,7 +191,24 @@ function selectForWire(
     }
     return { ...message, content: worldbookLookupBody([], "unavailable") };
   });
-  const groups = groupMessages(projectedMessages, input);
+  const contextBlocks = input.prompt.contextBlocks ?? [];
+  const blocks = contextBlocks.map(budgetBlock);
+  const sources = new PromptSources();
+  for (const rule of input.prompt.mergedRules ?? []) sources.duplicates.add(rule.sourceKey);
+  for (const block of blocks) if (block.required) sources.retain(block);
+  const allGroups = groupMessages(projectedMessages, input);
+  const groupBlocks = new Map(allGroups.map(group => [group.index, messageBlock(group)]));
+  // 当前请求、定向接续和原生工具组不可去除。重复的临时证据给已提交原话让位。
+  const unique = new PromptSources();
+  const skipped = new Set<number>();
+  for (const group of [...allGroups].sort((a, b) =>
+    groupBlocks.get(b.index)!.priority - groupBlocks.get(a.index)!.priority || b.index - a.index)) {
+    const block = groupBlocks.get(group.index)!;
+    if (!group.required && unique.duplicate(block)) skipped.add(group.index);
+    else unique.retain(block);
+  }
+  for (const key of unique.duplicates) sources.duplicates.add(key);
+  const groups = allGroups.filter(group => !skipped.has(group.index));
   const clock = input.prompt.dialogueClock;
   const formatDate = clock ? createLocalDateFormatter(clock.timeZone) : null;
 
@@ -202,8 +221,30 @@ function selectForWire(
       ));
     } else if (group.required) {
       selected.set(group.index, group.messages);
+      sources.retain(groupBlocks.get(group.index)!);
     }
   }
+  const includedOptional = new Set<number>();
+  const projectedOptional = new Map<number, string>();
+  const automaticAdmissions: { chars: number; included: boolean }[] = [];
+  const audit = (used: number, notes: { date: number; channel: number }, reminderChars = 0) => {
+    const trace = traceContextSelection(input.prompt, includedOptional, appliedReductions, {
+      ...notes, worldbooks: automaticAdmissions, projectedOptional,
+      reminder: { chars: reminderChars, selectedChars: worldbookAbsenceReminder.length },
+    });
+    const report = budgetReport({
+      limit: budget.effectiveInputLimit, used, blocks: contextBlocks, trace,
+      groups: groupBlocks, selected, duplicates: sources.duplicates, tools: request.tools.length > 0,
+    });
+    for (const rule of input.prompt.mergedRules ?? []) report.omittedBlocks.push(rule.id);
+    if (!input.prompt.contextBlocks) {
+      if (!layered && input.prompt.required) report.retainedBlocks.push("host.required");
+      input.prompt.optional.forEach((_, i) => {
+        (includedOptional.has(i) ? report.retainedBlocks : report.omittedBlocks).push("host.optional." + i);
+      });
+    }
+    return { trace, report };
+  };
 
   const withSelection = (notes?: { date: number; channel: number }): ModelRequest => {
     let hasCrossDay = false;
@@ -358,7 +399,8 @@ function selectForWire(
     return measureExact(candidate) <= budget.effectiveInputLimit;
   };
 
-  const minimumRequest = withSelection();
+  const minimumNotes = { date: 0, channel: 0 };
+  const minimumRequest = withSelection(minimumNotes);
   const minimumUsed = measureExact(minimumRequest);
   const minimumExceeds =
     budget.mode === "chars"
@@ -382,6 +424,7 @@ function selectForWire(
         ? minimumUsed + budget.effectiveOutputLimit - budget.effectiveInputLimit
         : minimumUsed - budget.effectiveInputLimit;
     throw new AppError(422, "MODEL_CONTEXT_EXCEEDED", "模型容量不足以容纳本轮必要上下文", {
+      promptBudgetReport: audit(minimumUsed, minimumNotes).report,
       budgetMode: budget.mode,
       ...(budget.mode === "chars"
         ? {
@@ -418,8 +461,13 @@ function selectForWire(
   const rank = (message: ModelMessage) => contextRelevance(query, terms, message);
   const addGroup = (group: MessageGroup, messages: ModelMessage[]): boolean => {
     const previous = selected.get(group.index);
+    const block = groupBlocks.get(group.index)!;
+    if (!previous && !group.required && sources.duplicate(block)) return false;
     selected.set(group.index, messages);
-    if (fits()) return true;
+    if (fits()) {
+      if (!group.active && !messages.some(m => m.source?.summary)) sources.retain(block);
+      return true;
+    }
     if (previous === undefined) selected.delete(group.index);
     else selected.set(group.index, previous);
     return false;
@@ -444,6 +492,14 @@ function selectForWire(
     if (!addGroup(group, group.messages)) {
       missedRecent.push(group);
       addGroup(group, group.messages.map((message) => referenceMessage(message, hasWebReadingTool)));
+    }
+  }
+  // 先尝试投递阶段交接、改口或事实索引指向的完整原话，再决定尾部哪些引文仍有必要。
+  const localEvidence = new Set(blocks.flatMap(block => block.evidenceIds ?? []));
+  for (const group of olderCommittedGroups) {
+    const block = groupBlocks.get(group.index)!;
+    if (localEvidence.has(block.sourceKey) || block.evidenceIds?.some(key => localEvidence.has(key))) {
+      addGroup(group, group.messages);
     }
   }
 
@@ -471,11 +527,14 @@ function selectForWire(
     worldbookChars += entryChars;
   };
   const automaticWorldbooks = configuredWorldbookAccess && !worldbookAccess ? [] : input.prompt.worldbook ?? [];
-  const automaticAdmissions: { chars: number; included: boolean }[] = [];
   const missedWorldbooks = new Set<string>();
   for (const match of automaticWorldbooks) {
     const key = worldbookEntryKey(match);
-    if (projected.has(key)) continue;
+    if (projected.has(key)) {
+      sources.duplicates.add("worldbook:" + key);
+      automaticAdmissions.push({ chars: worldbookEntryCost(match), included: false });
+      continue;
+    }
     const heading = projected.size === 0 ? WORLDBOOK_CONTEXT_HEADING : "";
     const entryLine = JSON.stringify({ 条目: match.title, 设定: match.content });
     const line = heading ? `${heading}\n${entryLine}` : entryLine;
@@ -495,11 +554,11 @@ function selectForWire(
         if (!included) legacySystemExtra = previous;
       }
     }
-    if (input.prompt.contextBlocks) automaticAdmissions.push({ chars: line.length, included });
+    automaticAdmissions.push({ chars: line.length, included });
     selectWorldbook(match, included);
   }
 
-  // 巨型历史或整条设定可能连缩短格式示例后也放不下，仅在能换回完整原文时才牺牲示例。
+  // 兼容显式允许按历史压力缩减的旧格式说明。当前阶段的作者示例不注册此类候选。
   if (missedRecent.length || missedWorldbooks.size) {
     const smaller = reduceSession(false);
     if (smaller && (
@@ -529,6 +588,7 @@ function selectForWire(
           message,
           body: { ...body, result: body.result },
           recalled,
+          sources,
           snapshot: revision === worldbookAccess?.snapshot.revision ? worldbookAccess.snapshot : undefined,
           alreadyProjected: projected,
           mayFitWorldbook,
@@ -557,6 +617,7 @@ function selectForWire(
       for (const match of matches) {
         const key = worldbookEntryKey(match);
         if (projected.has(key)) {
+          sources.duplicates.add("worldbook:" + key);
           alreadyAvailable = true;
           continue;
         }
@@ -591,16 +652,56 @@ function selectForWire(
     }
   }
 
+  // 主动查阅优先于自动召回。只有实际装入原文的结果才会认领记忆来源。
+  const restoreTool = (group: MessageGroup, index: number) => {
+    const message = group.messages[index]!;
+    const replace = (replacement: ModelMessage) => {
+      const next = [...selected.get(group.index)!];
+      next[index] = replacement;
+      return addGroup(group, next);
+    };
+    if (!replace(message)) fitRelevantPartial(message, terms, true, replace);
+  };
+  for (const group of groups) {
+    if (!group.active) continue;
+    group.messages.forEach((message, i) => {
+      if (message.role === "tool" && message.source?.memoryReads?.length && !combined.has(message)) {
+        restoreTool(group, i);
+      }
+    });
+  }
+
   // 召回标题/条目/尾注原子准入：若没有任何召回条目能装入，回滚标题与尾注避免空壳残留（B-04）。
   const memoryReads: MemoryDelivery[] = [];
-  const includedOptional = new Set<number>();
   const optional = input.prompt.optional;
   const optionalBlocks = input.prompt.contextBlocks?.filter(block => block.layer === "optional");
+  const candidates = optionalBlocks?.map(budgetBlock);
+  for (const messages of selected.values()) {
+    for (const message of messages) {
+      for (const read of message.source?.memoryReads ?? []) sources.retain({ sourceKey: memorySource(read.type, read.id) });
+    }
+  }
   const pushPart = (index: number, provisional = false): boolean => {
     if (optionalBlocks?.[index]?.discardContinuity &&
         ((request.maxOutputTokens ?? Infinity) < 512 || (input.maxOutputChars ?? Infinity) < 800)) return false;
     const part = optional[index]!;
-    const line = typeof part === "string" ? part : part.text;
+    const block = candidates?.[index];
+    const render = optionalBlocks?.[index]?.renderEvidence;
+    let line = typeof part === "string" ? part : part.text;
+    if (block && !provisional) {
+      if (render) {
+        line = render(key => {
+          if (!sources.has(key)) return false;
+          sources.duplicates.add(key);
+          return true;
+        });
+        if (line !== block.content) projectedOptional.set(index, line);
+      } else if (sources.duplicate(block)) {
+        projectedOptional.set(index, "");
+        return false;
+      }
+      if (!line) return false;
+    }
     const previous = legacySystemExtra;
     if (layered) turnOptionalLines.push(line);
     else legacySystemExtra += "\n" + line;
@@ -610,6 +711,7 @@ function selectForWire(
       return false;
     }
     includedOptional.add(index);
+    if (block && !provisional) sources.retain(block);
     if (typeof part !== "string") memoryReads.push(part.recall);
     return true;
   };
@@ -650,7 +752,8 @@ function selectForWire(
 
   const relevant = groups.flatMap((group) => {
     if (group.active) return group.messages.flatMap((message, index) =>
-      message.role === "tool" && message.toolName !== WORLDBOOK_LOOKUP_TOOL && !combined.has(message) ? [{ group, index, rank: rank(message) + 0.5 }] : [],
+      message.role === "tool" && message.toolName !== WORLDBOOK_LOOKUP_TOOL && !combined.has(message) &&
+        !message.source?.memoryReads?.length ? [{ group, index, rank: rank(message) + 0.5 }] : [],
     );
     if (group.required || group.messages.some((message) => combined.has(message))) return [];
     const score = Math.max(...group.messages.map((message) => rank(message) + (message.source?.webPrefetch ? 0.5 : 0)));
@@ -671,13 +774,7 @@ function selectForWire(
       }
       continue;
     }
-    const message = group.messages[index]!;
-    const replace = (replacement: ModelMessage) => {
-      const next = [...selected.get(group.index)!];
-      next[index] = replacement;
-      return addGroup(group, next);
-    };
-    if (!replace(message)) fitRelevantPartial(message, terms, true, replace);
+    restoreTool(group, index);
   }
 
   // 按交互倒序装入其余已提交历史，最后再装入临时证据（最新优先；超限时按摘要+回查保留）。
@@ -698,29 +795,30 @@ function selectForWire(
   // 转义和协议包装可能显著大于快速估算。重建整个投影，避免已被裁掉的记忆和世界书误记送达。
   const exceeds = finalUsed + (budget.mode === "chars" ? budget.effectiveOutputLimit : 0) > budget.effectiveInputLimit;
   if (exceeds && !exactOnly) return selectForWire(input, true, appliedReductions);
-  if (exceeds) throw new AppError(422, "MODEL_CONTEXT_EXCEEDED", "完整请求超过模型上下文容量");
+  if (exceeds) throw new AppError(422, "MODEL_CONTEXT_EXCEEDED", "完整请求超过模型上下文容量", {
+    budgetMode: budget.mode, promptBudgetReport: audit(finalUsed, notes, reminderChars).report,
+  });
   for (const message of final.messages) {
     if (message.source?.memoryReads) memoryReads.push(...message.source.memoryReads);
   }
+  const { trace, report } = audit(finalUsed, notes, reminderChars);
   const result: SelectedAgentContext = {
     ...final,
+    promptBudgetReport: report,
     worldbookSelection: [...worldbookSelection.values()],
     memoryReads,
     budgetMode: budget.mode,
     budgetUsed: finalUsed,
     budgetLimit: budget.effectiveInputLimit,
   };
+  // 诊断不得随 AgentGraph 的对象展开进入模型、检查点或供应商请求。
+  Object.defineProperty(result, "promptBudgetReport", { enumerable: false });
   if (input.prompt.contextBlocks) {
     if (optionalBlocks?.some((block, i) => block.discardContinuity && includedOptional.has(i))) {
       Object.defineProperty(result, "stripContinuityTags", { value: true });
     }
     // AgentGraph 通过对象解构把其余字段交给模型。诊断只允许显式读取，不能随展开运算进入请求。
-    Object.defineProperty(result, "contextTrace", {
-      value: traceContextSelection(input.prompt, includedOptional, appliedReductions, {
-        ...notes, worldbooks: automaticAdmissions,
-        reminder: { chars: reminderChars, selectedChars: worldbookAbsenceReminder.length },
-      }),
-    });
+    Object.defineProperty(result, "contextTrace", { value: trace });
   }
   return result;
 }
@@ -739,6 +837,7 @@ function worldbookLookupBody(
 }
 
 function fitDialogueRecall(input: {
+  sources: PromptSources;
   message: Extract<ModelMessage, { role: "tool" }>;
   body: { status?: string; result: Record<string, unknown> };
   recalled: DialogueRecall;
@@ -761,20 +860,27 @@ function fitDialogueRecall(input: {
   let budgetLimited = false;
   let booksLimited = false;
   let showWorldbook = false;
-  const render = () => replace({ ...message,
-    content: JSON.stringify({ ...body, result: { ...result, recall: {
-      status: messages.length || corrections.length || entries.length || references.length || groupTurns.length ? "found" : "limited",
-      ...(groupTurns.length?{groupTurns}:{}),
-      messages, corrections: corrections.map(({ replacementField: _replacementField, ...correction }) => correction),
-      ...(budgetLimited ? { budgetLimited: true } : {}),
-      ...(showWorldbook ? { worldbook: {
-        entries,
-        ...(references.length ? { alreadyAvailable: true, references } : {}),
-        ...(booksLimited ? { budgetLimited: true } : {}),
-      } } : {}),
-    } } }),
-    source: { ...message.source, ...(reads ? { memoryReads: reads } : {}) },
-  });
+  let accepted: ReturnType<typeof projectRecallEvidence> | undefined;
+  const render = () => {
+    const view = projectRecallEvidence(input.sources, result, { messages, corrections, groupTurns });
+    const fits = replace({
+      ...message,
+      content: JSON.stringify({ ...body, result: { ...view.result, recall: {
+        status: messages.length || corrections.length || entries.length || references.length || groupTurns.length ? "found" : "limited",
+        ...(groupTurns.length ? { groupTurns: view.groupTurns } : {}),
+        messages: view.messages, corrections: view.corrections,
+        ...(budgetLimited ? { budgetLimited: true } : {}),
+        ...(showWorldbook ? { worldbook: {
+          entries,
+          ...(references.length ? { alreadyAvailable: true, references } : {}),
+          ...(booksLimited ? { budgetLimited: true } : {}),
+        } } : {}),
+      } } }),
+      source: { ...message.source, ...(reads ? { memoryReads: reads } : {}) },
+    });
+    if (fits) accepted = view;
+    return fits;
+  };
   const reduce = () => {
     if (result !== body.result) return;
     result = searchItems ? { ...body.result, items: [] } : Object.fromEntries(
@@ -793,7 +899,7 @@ function fitDialogueRecall(input: {
     if(!renderWithReduction()){groupTurns.pop();budgetLimited=true;break;}
   }
   const candidates = snapshot ? lookupRecallWorldbooks(snapshot, recallWorldbookClues(recalled, recalled.messages, recalled.corrections)) : [];
-  if (!recalled.messages.length && !recalled.corrections.length &&
+  if (!groupTurns.length && !recalled.messages.length && !recalled.corrections.length &&
       !candidates.some(({ match, priority }) => priority > 0 || alreadyProjected.has(worldbookEntryKey(match)))) return false;
   if (!renderWithReduction()) return false;
   // 原话和更正逐条准入。无预算回退到有明确来源的条目或原工具回查提示。
@@ -818,6 +924,7 @@ function fitDialogueRecall(input: {
       const attribution = { bookName, matchedFrom, ...(ambiguous ? { ambiguous } : {}) };
       const key = worldbookEntryKey(match);
       if (alreadyProjected.has(key)) {
+        input.sources.duplicates.add("worldbook:" + key);
         references.push({ bookId: match.bookId, entryId: match.entryId, ...attribution, ...(priority === 0 ? { earlierEntity: true } : {}) });
         if (render()) selectWorldbook(match, true);
         else references.pop();
@@ -846,13 +953,17 @@ function fitDialogueRecall(input: {
     while (count > 0) {
       result = { ...reduced, items: searchItems.slice(0, count) };
       reads = originalReads.slice(0, count);
-      if (render()) return true;
+      if (render()) {
+        accepted?.commit();
+        return true;
+      }
       count -= 1;
     }
     result = reduced;
     reads = [];
   }
   render();
+  accepted?.commit();
   return true;
 }
 

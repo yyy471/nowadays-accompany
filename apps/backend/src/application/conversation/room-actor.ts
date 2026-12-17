@@ -16,6 +16,8 @@ import { prepareScenePatchesForTurn, type SceneLedgerPatch } from "../../domain/
 import { readStageCardSetFromPayload, resolveActiveStage } from "../../domain/stage-card.js";
 import { isRelevantStageEvidence } from "./stage-verification-evidence.js";
 import { parseVerifierDecision, stageVerifierSystem } from "./stage-progression-verifier.js";
+import { stageRules } from "./roleplay/stages/evidence-policy.js";
+import type { RoomStagePolicyState } from "../../domain/stage-evidence-scope.js";
 import { resolveTurnModel } from "./turn-model.js";
 import { performanceCatalog } from "../../domain/segment-performance.js";
 import { matchWorldbooks } from "../../domain/worldbook.js";
@@ -33,6 +35,7 @@ import { actorScene, castName, namedRoomScene, updateRoomLedger, publicRoomLedge
 import { playerLineForActor } from "./room-address.js";
 import { asksAboutOutcome, startsLaterScene } from "./dialogue-continuity.js";
 import type { GoalEvidenceContext } from "../../domain/goal-evidence.js";
+import { appendTurnBlock } from "./roleplay/context/context-assembler.js";
 
 export const ROOM_STAGE_HISTORY_LIMIT = 80;
 
@@ -56,6 +59,7 @@ export interface RoomActorResult {
   seat?: RoomSeat;
 }
 export interface RoomActorInput {
+  stagePolicy?: RoomStagePolicyState;
   publication: RoomPublicationPort;
   pendingTask?: RoomTaskAnchor;
   activePlayerTurnId?: string;
@@ -196,13 +200,6 @@ export function roomReplyHint(anchor: RoomReplyAnchor | undefined): string {
     "结合其后的变化，把话说给本棒受话人。";
 }
 
-const roomRoleInstructions = [
-  "【群聊现场】方括号内是每条原话的说话人和受话人。玩家才是角色设定里的用户，其他人各有身份，旁白只提供场景。不要在正文抄写方括号标签或席位编号。",
-  "只演自己。沿用本人惯用的措辞、叙述视角和节奏，按与受话人的关系选择称呼、距离和行动。别借用上个人的口吻，也别替玩家或同伴说话、决定、行动或补写反应。",
-  "只凭亲历、已知设定与当下可见可闻的线索回应。转述和心声不能当作亲见或公认事实。私下经历可以改变你的选择，勿擅自公开私聊内容或默认旁人知情。",
-  "接住眼前还悬着的事。被直接问到时，用自己的话回应，让对方听到你的意思。若设定或处境要求沉默，可只用动作。已经有人回答的部分不必复述，需要对方作决定时留给对方。",
-].join("\n");
-
 export async function enrichRoomActor(input: RoomActorInput, access: ConversationContext["roleAccess"], model: (system: string, content: string) => Promise<string>) {
   const { seat, turn } = input;
   const history = witnessedHistory(input);
@@ -224,8 +221,10 @@ export async function enrichRoomActor(input: RoomActorInput, access: Conversatio
     const recent = current.slice(-12);
     const targets = new Set(stage.transitions.filter(rule => recent.some(t => isRelevantStageEvidence(t.content, rule)))
       .map(rule => rule.toStageId));
-    const rules = stage.transitions.map((rule, i) => ({ ...rule, ruleId: "rule-" + (i + 1),
-      targetTitle: set.stages.find(s => s.stageId === rule.toStageId)?.title ?? rule.toStageId }))
+    const rules = stageRules({ roleId: seat.roleId, target: "room", seatRoleId: seat.roleId, roomId: input.roomId,
+      currentStageId: stage.stageId, cardRevision: role.definitionRevision,
+      stageEntryId: [input.roomId, seat.roleId, seat.enteredAfter ?? 0].join("/"),
+      policy: input.stagePolicy?.policy ?? "isolated", policyRevision: input.stagePolicy?.revision ?? 0 }, stage, set.stages)
       .filter(rule => targets.has(rule.toStageId));
     if (rules.length) {
       // 累计事件可能被其他人多轮对话隔开。带回近期之前的相关原话，摘要和导演意图均不作证据。
@@ -361,39 +360,30 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
     const buildPrompt = () => {
       holdOutput = lifecycle.holdsOutput(taskId);
       const taskBrief = ctx.prompt.buildTaskBrief(storage, roleId, taskId, executionId);
+      const summary = permittedSummary(seat, turn);
       const prompt = ctx.prompt.buildSystemPrompt({
         roleContext: { ...role, state: roleState }, ...visibility.prompt(recall, now()),
         recallWarning: recall.warning, skillBriefs, warnings, tools,
         pendingMessages: [], taskBrief, continuation: input.pendingTask && taskBrief ? taskBrief : null,
         autonomy: null, segmentHalt: null, dialogueMode: "story", replyChannel: "scene", groupChat: true, recentReplies,
+        room: {
+          cast: [
+            "房间：" + name + "。本棒发言人：" + actor + "。本棒受话人：" + audience + "。",
+            place && !scene.timeAndScene.location ? "可见背景：" + [place.location, place.subLocation].filter(Boolean).join("·") + "。" : "",
+            others.length ? "另有" + others.join("、") + "在场。即便只对玩家说话，也按设定中有人在场时的分寸，独处限定的称呼和举止不要带到人前。" : "",
+          ],
+          replyHint: roomReplyHint(projection.anchor),
+          ...(projection.anchor?.quotedText && { quotedTurnId: projection.anchor.turnId }),
+          ...(turn.beatIntent && { suggestion: turn.beatIntent }),
+          ...(summary && { summary }),
+        },
         ...(roomPlayerLine ? { roomPlayerLine, laterScene } : {}),
         sceneLedger: { enabled: preset.hasAnySceneFeatureForGuardrails, state: namedRoomScene(scene, cast) },
         dialoguePreset: preset, activeStageId: seat.stageId ?? null, outfitBrief: ctx.prompt.buildOutfitBrief(storage, roleId, roleState),
         inlinePerformance: { sprites, voiceEmotion: true },
       });
-      prompt.sessionStable = (prompt.sessionStable ?? "") + "\n" + roomRoleInstructions;
-      if (!taskBrief && !input.pendingTask) {
-        // 调度和阶段复核仍需稳定的席位标识，正文里不应拿标识称呼在场的人。
-        prompt.requiredFooter = (prompt.requiredFooter ?? "") +
-          "方括号里的“玩家”“用户”是发言标识，别当人名写进台词或旁白。用在场人知道的称呼，没交代就用“你”或略去。别凭空安个职务。";
-      }
-      if (preset.hasAnyWritableSceneOutput) {
-        prompt.sessionStable += "\n群聊场景只共享公开的时空、位置和外在表现。别改写其他席位。自己的情绪、潜台词、目标、人物档案、关系和便签只供自己下次接续。";
-      }
-      if (locationTracking) {
-        prompt.sessionStable += "\n实际抵达时，在该句前标 [[nd:place=标准地点名;area=细部;category=cafe]]。area 可省，category 取 indoor/street/outdoor/cafe/neutral。提及或在途不换场。";
-      }
-      const context = [
-        "房间：" + name + "。本棒发言人：" + actor + "。本棒受话人：" + audience + "。",
-        place && !scene.timeAndScene.location ? "可见背景：" + [place.location, place.subLocation].filter(Boolean).join("·") + "。" : "",
-        others.length ? "另有" + others.join("、") + "在场。即便只对玩家说话，也按设定中有人在场时的分寸，独处限定的称呼和举止不要带到人前。" : "",
-        roomReplyHint(projection.anchor),
-        turn.beatIntent ? "场控建议（只供参考，人物设定和亲历事实优先）：" + turn.beatIntent : "",
-      ];
-      prompt.turnRequired = [prompt.turnRequired, ...context].filter(Boolean).join("\n");
-      if (receipts.length) prompt.turnRequired += "\n原任务的工程回执。核实结果后再交付，不得自动重派结果未知的工程。\n" + JSON.stringify(receipts);
-      const summary = permittedSummary(seat, turn);
-      if (summary) prompt.cycleStable = "【本人在此房间的早前亲历摘要】\n" + summary;
+      if (receipts.length) appendTurnBlock(prompt, "task.receipts", "原任务的工程回执",
+        "原任务的工程回执。核实结果后再交付，不得自动重派结果未知的工程。\n" + JSON.stringify(receipts));
       prompt.worldbook = worldbook;
       prompt.worldbookAccess = booksForTurn.access;
       return prompt;

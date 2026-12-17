@@ -129,6 +129,11 @@ test("重开旧房间修正店员和纸面文字的归属，保留段号与本�
     }));
     const db = new Database(join(app.config.dataRoot, "rooms", roomId, "room.sqlite"));
     try {
+      // 还原 V0 的真实表集合，避免把新版本的投递与策略伪装成旧房间已有的授权。
+      db.exec(`DROP TABLE room_stage_evidence_outbox; DROP TABLE room_stage_policy;
+        DROP TABLE room_published_units; DROP TABLE room_image_jobs;
+        DROP TABLE room_presentation_acks; DROP TABLE room_effect_candidates;
+        DROP TABLE room_deliveries; DROP TABLE room_scene_images;`);
       db.pragma("user_version = 0");
       db.prepare("UPDATE group_turns SET data=? WHERE turnId=?")
         .run(JSON.stringify({ ...turn, segments }), turn.turnId);
@@ -136,7 +141,9 @@ test("重开旧房间修正店员和纸面文字的归属，保留段号与本�
       db.close();
     }
     app = createBackendApp(app.config, { disablePresetAssistant: true, disableMemoryRuntime: true, modelPortFactory: () => f.model });
-    const saved = app.services.rooms.view(roomId).turns[1]!.segments;
+    const restored = app.services.rooms.view(roomId);
+    assert.equal(restored.stageEvidencePolicy, "isolated");
+    const saved = restored.turns[1]!.segments;
     assert.deepEqual(saved.map(s => s.segmentId), segments.map(s => s.segmentId));
     const guest = saved.find(s => s.text === "请进。");
     assert.equal(guest?.otherSpeaker, "店员");

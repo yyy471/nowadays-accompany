@@ -141,15 +141,15 @@ test("首次承接只成对引用紧邻的正式现场，不能把中断或更�
   const pair = history.slice(0, 2);
   const next = [turn(3, "user", "接着呢？")];
   const sources = [history[0]!.content];
-  assert.deepEqual(sceneHandoff(pair, next, ["m1"], "m2"), { sources, lastSceneReply: history[1]!.content });
-  assert.deepEqual(sceneHandoff(history, current("后来呢？"), ["m1"], "m2"), { sources });
-  assert.deepEqual(sceneHandoff(pair, current("接着呢？"), ["m1"], "m2"), { sources });
+  assert.deepEqual(sceneHandoff(pair, next, ["m1"], "m2"), { sources, lastSceneReply: history[1]!.content, messageIds: ["m1", "m2"] });
+  assert.deepEqual(sceneHandoff(history, current("后来呢？"), ["m1"], "m2"), { sources, messageIds: ["m1"] });
+  assert.deepEqual(sceneHandoff(pair, current("接着呢？"), ["m1"], "m2"), { sources, messageIds: ["m1"] });
   assert.equal(sceneHandoff(pair, next, ["已删除"], "m2"), undefined);
   for (const reply of [
     { ...history[1]!, status: "interrupted" as const },
     turn(2, "assistant", "仅作参考。".repeat(100)),
     turn(2, "assistant", "我没去。", "phone"),
-  ]) assert.deepEqual(sceneHandoff([history[0]!, reply], next, ["m1"], "m2"), { sources });
+  ]) assert.deepEqual(sceneHandoff([history[0]!, reply], next, ["m1"], "m2"), { sources, messageIds: ["m1"] });
 });
 
 test("临时事实区在每个字符边界截开也不会送到下游，未开启时保留原文字面", () => {

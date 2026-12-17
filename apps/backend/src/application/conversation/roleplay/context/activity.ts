@@ -19,7 +19,9 @@ export const task: ContextProvider = ({ input, policy }, draft) => {
     }
   } else if (input.taskBrief !== null && input.taskBrief.status === "active") {
     turnRequiredLines.push(
-      `当前任务（taskId=${input.taskBrief.taskId}）：目标「${input.taskBrief.goal}」，状态 ${input.taskBrief.status}，来源 ${input.taskBrief.origin}。`,
+      input.continuation?.taskId === input.taskBrief.taskId && input.continuation.goal === input.taskBrief.goal
+        ? `任务状态 ${input.taskBrief.status}，来源 ${input.taskBrief.origin}。`
+        : `当前任务（taskId=${input.taskBrief.taskId}）：目标「${input.taskBrief.goal}」，状态 ${input.taskBrief.status}，来源 ${input.taskBrief.origin}。`,
     );
     if (input.taskBrief.toolCalls.length > 0) {
       const callSummary = input.taskBrief.toolCalls

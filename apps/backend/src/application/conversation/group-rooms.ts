@@ -24,8 +24,11 @@ export type { RoomSceneState, RoomSeat, RoomTurn } from "./room-turn.js";
 import type { RoomState as State, Direction, DirectorBinding, RoomImageAnchor, RoomIndex, RoomPresentationProgress, RoomPublishedSegment } from "../../domain/room-turn.js";
 export type { Direction, DirectorBinding, RoomIndex } from "../../domain/room-turn.js";
 import { RoomDirectory, RoomStore } from "../../storage/conversation/room-store.js";
+import type { StageEvidencePolicy } from "../../domain/stage-evidence-scope.js";
+import type { RoomStageEvidenceService } from "./room-stage-evidence-service.js";
 
 interface RoomDeps {
+  stageEvidence?: RoomStageEvidenceService;
   now(): Date;
   index: Database.Database;
   root: string;
@@ -90,6 +93,7 @@ export class GroupRooms {
     suspended: boolean;
   }>();
   stopRole(roleId: string) {
+    this.deps.stageEvidence?.stopRole(roleId);
     for (const job of this.running.values())
       if (job.roleId === roleId)
         job.controller.abort();
@@ -193,7 +197,11 @@ export class GroupRooms {
   private readonly typing = new Map<string, Map<string, number>>();
   private closed = false;
   private readonly directory: RoomDirectory;
-  constructor(private readonly deps: RoomDeps) { this.directory = new RoomDirectory(deps.index); }
+  private readonly releaseActivity: (() => void) | undefined;
+  constructor(private readonly deps: RoomDeps) {
+    this.directory = new RoomDirectory(deps.index);
+    if (deps.stageEvidence) this.releaseActivity = deps.observeActivity?.(id => deps.stageEvidence?.resumeRole(id));
+  }
   private readonly unavailable = new Map<string, AppError>();
   list() {
     return this.directory.list().map(item => {
@@ -201,12 +209,12 @@ export class GroupRooms {
       return failure ? { ...item, unavailable: failure.code } : item;
     });
   }
-  create(name: string, ids: string[], director: DirectorBinding | null = null) {
+  create(name: string, ids: string[], director: DirectorBinding | null = null, policy: StageEvidencePolicy = "isolated") {
     if (director)
       this.deps.validateDirector(director);
     const seats = [...new Set(ids)].map(id => this.deps.seat(id));
     const info = { metadataRevision: 0, roomId: randomUUID(), name, directorResourceId: director?.resourceId ?? null, directorModelName: director?.modelName ?? null, createdAt: this.deps.now().toISOString() };
-    this.open(info, { seats, used: 0, pending: null, presented: null, ready: false, version: 0, waitReason: null });
+    this.open(info, { seats, used: 0, pending: null, presented: null, ready: false, version: 0, waitReason: null }, policy);
     this.directory.add(info);
     return this.view(info.roomId);
   }
@@ -230,12 +238,36 @@ export class GroupRooms {
     }
     return info;
   }
-  private open(info: RoomIndex, initial?: State) {
+  private stageMetadata(room: RoomStore) {
+    const state = room.stagePolicy();
+    return { stageEvidencePolicy: state.policy, policyRevision: state.revision, policyUpdatedAt: state.updatedAt };
+  }
+  stageSettings(id: string) {
+    const room = this.get(id);
+    const suggestions = room.stagePolicy().policy === "isolated" ? [] :
+      room.read().seats.flatMap(s => this.deps.exists(s.roleId) ? this.stageCandidates(s.roleId, id) : []);
+    return { ...this.stageMetadata(room), suggestions };
+  }
+  setStagePolicy(id: string, policy: StageEvidencePolicy, expectedRevision: number) {
+    const room = this.get(id);
+    const updated = room.setStagePolicy(policy, expectedRevision, this.deps.now().toISOString());
+    this.deps.stageEvidence?.policyChanged(room, updated);
+    this.publish(id);
+    return this.stageSettings(id);
+  }
+  stageCandidates(roleId: string, roomId?: string) {
+    return this.deps.stageEvidence?.suggestions(roleId, id => this.get(id), roomId) ?? [];
+  }
+  decideStageCandidate(roleId: string, candidateId: string, action: "approve" | "reject") {
+    if (!this.deps.stageEvidence) throw new AppError(503, "STAGE_REVIEW_UNAVAILABLE", "暂时无法核对阶段建议");
+    return this.deps.stageEvidence.decide(roleId, candidateId, action, id => this.get(id));
+  }
+  private open(info: RoomIndex, initial?: State, policy?: StageEvidencePolicy) {
     const dir = join(this.deps.root, "rooms", info.roomId);
     const path = join(dir, "room.sqlite");
     if (initial) mkdirSync(dir, { recursive: true });
     else if (!existsSync(path)) throw new AppError(503, "ROOM_STORAGE_MISSING", "房间文件缺失，请恢复后重试");
-    const room = new RoomStore(path, info, initial);
+    const room = new RoomStore(path, info, initial, policy);
     this.stores.set(info.roomId, room);
     return room;
   }
@@ -270,7 +302,7 @@ export class GroupRooms {
     const incremental = previousVersion !== undefined && state.version === previousVersion + 1;
     const page = this.history(id, undefined, incremental ? 2 : 40);
     const last = page.turns.at(-1);
-    return { ...room.info, version: state.version, mediaVersion: state.mediaVersion ?? 0,
+    return { ...room.info, ...this.stageMetadata(room), version: state.version, mediaVersion: state.mediaVersion ?? 0,
       imageJob: last && !last.deleted ? room.imageJob(last) ?? null : null, ledger: state.ledger, boundary: state.boundary, used: state.used, pending: state.pending,
       presented: state.presented, waitReason: state.waitReason, ...page,
       ...(incremental ? { baseVersion: previousVersion } : {}),
@@ -282,7 +314,7 @@ export class GroupRooms {
     // 图片可回填两棒以外的历史，不能用仅含末两棒的增量代替。
     if (previousMediaVersion !== undefined && previousMediaVersion !== (state.mediaVersion ?? 0))
       return { event: "snapshot", data: this.view(id) } as const;
-    if (state.version === previousVersion) return { event: "metadata", data: { ...room.info, seats: this.seats(state) } } as const;
+    if (state.version === previousVersion) return { event: "metadata", data: { ...room.info, ...this.stageMetadata(room), seats: this.seats(state) } } as const;
     const data = this.view(id, previousVersion);
     return { event: data.baseVersion === undefined ? "snapshot" : "delta", data } as const;
   }
@@ -295,7 +327,9 @@ export class GroupRooms {
     return () => { release?.(); this.events.off(id, fn); };
   }
   isRunning(roleId: string) { return [...this.running.values()].some(job => job.roleId === roleId && !job.suspended); }
-  hasWork(roleId: string) { return [...this.running.values()].some(job => job.roleId === roleId); }
+  hasWork(roleId: string) {
+    return [...this.running.values()].some(job => job.roleId === roleId) || !!this.deps.stageEvidence?.hasWork(roleId);
+  }
   private changed(room: RoomStore, state: State) {
     state.version++;
     room.save(state);
@@ -382,6 +416,7 @@ export class GroupRooms {
     last.deliveryPending = (last.status === "completed" || (last.status === "interrupted" && last.segments.length > 0)) &&
       last.witnesses.length > 0;
     if (last.deliveryPending) room.enqueue(last);
+    if (last.deliveryPending) this.deps.stageEvidence?.seal(room, last);
     room.clearEffects(last);
     room.update(last);
   }
@@ -406,6 +441,7 @@ export class GroupRooms {
         }
       }
     }
+    this.deps.stageEvidence?.deliver(room);
     if (!this.deliveryRetries.has(id) && room.pendingRoles().length) {
       this.deliveryRetries.set(id, setTimeout(() => {
         this.deliveryRetries.delete(id);
@@ -900,6 +936,7 @@ export class GroupRooms {
         const replySource = turn.replyToTurnId && !history.some(t => t.turnId === turn.replyToTurnId)
           ? room.find(turn.replyToTurnId) : undefined;
         const input: RoomActorInput = { roomId: id, name: room.info.name, turn, seat: { ...seat }, history, signal: controller.signal,
+          stagePolicy: room.stagePolicy(),
           publication: { publish: unit => this.publishSegment(room, turn, controller.signal, unit) },
           ...(replySource?.witnesses.includes(seat.roleId) && { replySource }),
           ...(state.activePlayerTurnId ? { activePlayerTurnId: state.activePlayerTurnId } : {}),
@@ -1030,6 +1067,8 @@ export class GroupRooms {
   }
   async close() {
     this.closed = true;
+    this.releaseActivity?.();
+    const stageClosed = this.deps.stageEvidence?.close();
     for(const timer of this.deliveryRetries.values())clearTimeout(timer);
     for (const timer of this.timers.values())
       clearTimeout(timer);
@@ -1039,7 +1078,7 @@ export class GroupRooms {
       job.controller.abort();
     for (const image of this.images.values())
       image.controller.abort();
-    await Promise.allSettled([...this.jobs, ...[...this.images.values()].map(i => i.promise)]);
+    await Promise.allSettled([stageClosed, ...this.jobs, ...[...this.images.values()].map(i => i.promise)]);
     for (const room of this.stores.values())
       room.db.close();
   }

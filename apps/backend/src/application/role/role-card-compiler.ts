@@ -1,4 +1,4 @@
-import { renderPromptMacros, type PromptMacroContext } from "../../domain/prompt-macros.js";
+import { hasPromptClock, renderPromptMacros, type PromptMacroContext } from "../../domain/prompt-macros.js";
 import { resolveStagePhoneVoiceHint } from "../../domain/stage-card-markdown.js";
 import {
   isMultiStageCardSet,
@@ -25,6 +25,8 @@ export interface CompileStageCardInput extends StageMacroInput {
   activeStage: StageCardItem;
   channel: StageCompileChannel;
   userMessages?: readonly string[] | undefined;
+  /** 对话运行时按槽位隔离时钟宏。单独预览仍返回完整渲染结果。 */
+  splitClock?: boolean;
 }
 
 interface ActiveRoleCardProjectionInput extends StageMacroInput {
@@ -77,8 +79,11 @@ export interface CompiledStageCardResult {
   coreXml: string;
   /** Block 1（sessionStable / BP2）现场演出层 XML；非 scene 渠道或空时为 null。 */
   sceneXml: string | null;
-  /** 出站预算紧张时按完整示例取舍，保留文风、边界和用户请求的原文。 */
-  sceneExamples?: { full: string; first: string };
+  clockCore?: string;
+  clockScene?: boolean;
+  clockPhone?: boolean;
+  /** 只有单阶段卡允许在最小请求装不下时缩减示例。 */
+  sceneExamples?: { full: string; first: string; count: number; requested?: boolean };
   /** 手机渠道轻量口吻与称呼短提示（不含任何动作描写或示例）。 */
   phoneVoiceHint: string | null;
   /** 当轮用户明确索要查看开场白/示例原文时按需提取的 Layer 4 临时参考。 */
@@ -209,26 +214,28 @@ function compileActiveStage(
   const charName = macros.roleName;
 
   const coreBlocks: string[] = [];
+  const clockBlocks: string[] = [];
+  const slot = (raw?: string) => input.splitClock && raw && hasPromptClock(raw) ? clockBlocks : coreBlocks;
   const profile = prepareSlotText(stage.profile, macros);
   if (profile.length > 0) {
-    coreBlocks.push(`<persona>\n${profile}\n</persona>`);
+    slot(stage.profile).push(`<persona>\n${profile}\n</persona>`);
   }
   const appearance = prepareSlotText(stage.appearance, macros);
   if (appearance.length > 0) {
-    coreBlocks.push(`<appearance>\n${appearance}\n</appearance>`);
+    slot(stage.appearance).push(`<appearance>\n${appearance}\n</appearance>`);
   }
   const behavior = prepareSlotText(stage.behavior, macros);
   if (behavior.length > 0) {
-    coreBlocks.push(`<behavior>\n${behavior}\n</behavior>`);
+    slot(stage.behavior).push(`<behavior>\n${behavior}\n</behavior>`);
   }
   const boundary = prepareSlotText(stage.boundary, macros);
   if (boundary.length > 0) {
-    coreBlocks.push(`<stage_bounds>\n${boundary}\n</stage_bounds>`);
+    slot(stage.boundary).push(`<stage_bounds>\n${boundary}\n</stage_bounds>`);
   }
   for (const extra of stage.extraSections ?? []) {
     const content = prepareSlotText(extra.content, macros);
     if (content.length > 0) {
-      coreBlocks.push(
+      slot(extra.content).push(
         `<extra title="${escapeXmlAttr(extra.title)}">\n${content}\n</extra>`,
       );
     }
@@ -265,7 +272,7 @@ function compileActiveStage(
             ...items,
             "</scene_examples>",
           ].join("\n");
-        sceneExamples = { full: wrapExamples(exampleXmlList), first: wrapExamples(exampleXmlList.slice(0, 1)) };
+        sceneExamples = { full: wrapExamples(exampleXmlList), first: wrapExamples(exampleXmlList.slice(0, 1)), count: exampleXmlList.length };
         sceneBlocks.push(sceneExamples.full);
       }
     }
@@ -303,7 +310,10 @@ function compileActiveStage(
         .join("\n\n");
       extras.push(`角色卡当前阶段原文（按本轮用户要求临时提供）：\n${renderPromptMacros(cardOverview, macros)}`);
     }
-    if (input.channel === "scene" && (wanted.readExamples || wanted.readCard) && stage.examples.length > 0) {
+    if (input.splitClock && sceneExamples && (wanted.readExamples || wanted.readCard)) {
+      sceneExamples.requested = true;
+      extras.push("本轮索要的当前阶段对话示例见完整的 <scene_examples>，按原顺序引用。");
+    } else if (input.channel === "scene" && (wanted.readExamples || wanted.readCard) && stage.examples.length > 0) {
       const renderedExamples = stage.examples
         .map((ex) => {
           const head = [ex.category, ex.title].filter(Boolean).join(" / ") || "示例";
@@ -326,6 +336,10 @@ function compileActiveStage(
   const scope = boundary || profile;
   return {
     coreXml,
+    ...(clockBlocks.length && { clockCore: clockBlocks.join("\n") }),
+    ...(input.splitClock && sceneXml && (hasPromptClock(stage.style ?? "") || stage.examples.some(ex =>
+      (ex.turns?.map(t => t.content) ?? [ex.user, ex.assistant]).some(hasPromptClock))) && { clockScene: true }),
+    ...(input.splitClock && phoneVoiceHint && hasPromptClock(resolveStagePhoneVoiceHint(stage) ?? "") && { clockPhone: true }),
     ...(scope && scope.length <= 180 ? { performanceScope: scope } : {}),
     sceneXml,
     ...(sceneExamples ? { sceneExamples } : {}),

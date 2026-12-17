@@ -572,12 +572,14 @@ test("阶段证据只纳入确立实际行动的持久回执", () => {
 
 test("新阶段在短信和现场各自只接一次，短信不复述现场来句", async () => {
   const actor: string[] = [];
+  const history: string[][] = [];
   const fixture = createFixtureWithModel({
     async *stream(request) {
       if (request.system.includes("严格复核器（Verifier）")) {
         yield { type: "text_delta", text: verdict(String(request.messages[0]?.content), true) };
       } else {
         actor.push(request.turnContext ?? "");
+        history.push(request.messages.filter(m => m.role === "user" && m.source?.messageChannel === "scene").map(m => m.content));
         yield { type: "text_delta", text: actor.length === 1 ? "“信封收到了。”" : "好的。" };
       }
       yield { type: "completed", stopReason: "stop" };
@@ -596,9 +598,11 @@ test("新阶段在短信和现场各自只接一次，短信不复述现场来�
       await app.conversation.waitForQuiescent(roleId);
     }
     assert.deepEqual(actor.map(text => text.includes("当前设定已生效")), [false, true, false, true, false, false]);
-    assert.match(actor[3]!, /我当面递出纸质信封/u);
+    assert.match(actor[3]!, /交接依据见上文的现场来句/u);
+    assert.equal(history[3]!.filter(line => line.includes("我当面递出纸质信封。")).length, 1);
+    assert.doesNotMatch(actor[3]!, /我当面递出纸质信封/u);
     assert.doesNotMatch(actor[1]!, /用户当面递出纸质信封|我当面递出纸质信封|信封收到了|严格复核器/u);
-    assert.doesNotMatch(actor[4]!, /我当面递出纸质信封/u);
+    assert.doesNotMatch(actor[4]!, /我当面递出纸质信封|交接依据见上文/u);
   } finally {
     await fixture.close();
   }

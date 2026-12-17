@@ -8,6 +8,7 @@ import { attire, continuity, currentInput, rollingSummary, sceneState, stagePerf
 import { autonomy, closing, task } from "./activity.js";
 import { experience, experienceBoundary, recall, turnGrounding } from "./evidence.js";
 import { reminders } from "./reminders.js";
+import { groupContext } from "./group-turn.js";
 
 /** 只由能力、渠道和预设决定启用项，不按角色名或卡片文案注册分支。 */
 export class ContextProviderFactory {
@@ -15,15 +16,16 @@ export class ContextProviderFactory {
     const providers: ContextProvider[] = [identity, capabilities];
     if (!policy.adminSeat) providers.push(exampleBoundary);
 
-    if (input.autonomy) providers.push(privateSession);
+    if (input.autonomy || policy.exchange) providers.push(privateSession);
     else if (policy.phoneReply) providers.push(phoneSession);
     else {
       providers.push(sceneSession);
       if (policy.sceneFeatureActive) providers.push(sceneSchema);
-      if (stage?.review) providers.push(stageInstructions);
-      if (policy.hasOutfitTag || policy.hasSpriteOrVoiceTag) providers.push(performance);
+      if (stage?.review && !policy.proseOnly) providers.push(stageInstructions);
+      if (policy.hasOutfitTag || policy.hasSpriteOrVoiceTag || policy.hasPlaceTag) providers.push(performance);
     }
     if (policy.directCharacterReply) providers.push(directSession);
+    if (policy.groupChat) providers.push(groupContext);
     providers.push(presetItems, rollingSummary);
 
     if (policy.roleplay && policy.guardrailsEnabled) providers.push(continuity);
@@ -37,7 +39,7 @@ export class ContextProviderFactory {
     providers.push(attire);
     if (policy.directCharacterReply && policy.roleplay && policy.antiOmniscience) providers.push(experience);
     providers.push(recall, closing);
-    if (!input.autonomy && !input.segmentHalt) {
+    if (!input.autonomy && !policy.exchange && !input.segmentHalt) {
       providers.push(reminders);
       const grounded = policy.roleplay && policy.directCharacterReply && policy.antiOmniscience;
       if (grounded) providers.push(turnGrounding);

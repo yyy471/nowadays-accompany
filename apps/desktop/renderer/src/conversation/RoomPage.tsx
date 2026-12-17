@@ -27,6 +27,8 @@ import neutral from '../assets/scene-backgrounds/neutral.webp';
 import './rooms.css';
 const sceneCategories={indoor,street,outdoor,cafe,neutral};
 import { roomHistoryLine, roomPerformance } from './room-performance';
+import { RoomStageDialog, StagePolicyField } from './RoomStageSettings';
+import { stagePolicies, type StageEvidencePolicy } from './room-stage-policy';
 import { createRoomSync, mergeMetadata, type Index, type RoomName, type Page, type Seat, type Snapshot } from './room-sync';
 const roomsPath='/v1/rooms';
 import {readPreference as pref,savePreference as savePref} from './dialogue-preference';
@@ -162,6 +164,8 @@ export function RoomPage({roles,onBack}:{roles:RoleListItem[];onBack:()=>void}){
   const [list,setList]=useState<Index[]>([]), [selected,setSelected]=useState('');
   const [renaming, setRenaming] = useState<Index | null>(null);
   const [changingDirector, setChangingDirector] = useState<Index | null>(null);
+  const [stageRoom, setStageRoom] = useState<Index | null>(null);
+  const [policy, setPolicy] = useState<StageEvidencePolicy>('isolated');
   const [repairing, setRepairing] = useState('');
   const [listError, setListError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -195,9 +199,10 @@ export function RoomPage({roles,onBack}:{roles:RoleListItem[];onBack:()=>void}){
   async function create(){
     if(creating || (service && !model.trim()))return; setCreating(true);setError('');
     try {
-      const room=await api<Snapshot>(roomsPath,{method:'POST',body:{name,roleIds:members,
+      const room=await api<Snapshot>(roomsPath,{method:'POST',body:{name,roleIds:members,stageEvidencePolicy:policy,
         ...(service ? { directorModelBinding: { resourceId: service, modelName: model.trim() } } : {})}});
       setSelected(room.roomId);setName('');setMembers([]);setAdvanced(false);setService('');setModel('');
+      setPolicy('isolated');
     } catch(e){setError(errorText(e));}finally{setCreating(false);}
   }
   return <UiThemeScope theme="xiacheng" className="dialogue-host">
@@ -216,6 +221,7 @@ export function RoomPage({roles,onBack}:{roles:RoleListItem[];onBack:()=>void}){
               <Button variant="entry" icon="messages" busy={repairing === room.roomId} disabled={!!repairing} onClick={() => void enter(room)}><span className="room-name">{room.name}{room.unavailable && " · 无法读取，点击重试"}</span></Button>
               <DropdownMenu label="操作" triggerAriaLabel={room.name + '的房间操作'}
                 items={[{ id: 'rename', label: '重命名', onSelect: () => setRenaming(room) },
+                  { id: 'stage', label: '主线阶段证物策略', onSelect: () => setStageRoom(room) },
                   { id: 'director', label: '导演模型', onSelect: () => setChangingDirector(room) }]}/>
             </div>)}
           </AsyncBoundary>
@@ -229,8 +235,12 @@ export function RoomPage({roles,onBack}:{roles:RoleListItem[];onBack:()=>void}){
               <RoomMembers roles={roles} checked={id => members.includes(id)}
                 onChange={(id, selected) => setMembers(ids => selected ? [...ids, id] : ids.filter(item => item !== id))}/>
             </fieldset>
-            <Disclosure title="高级选项" description={service ? '导演模型 · ' + (model || '待填写') : '自动选择导演模型'} open={advanced} onOpenChange={setAdvanced}>
-              {advanced && <DirectorFields service={service} setService={setService} model={model} setModel={setModel} disabled={creating}/>}
+            <Disclosure title="高级选项" description={(service ? '导演模型 · ' + (model || '待填写') : '自动选择导演模型') +
+              ' · ' + stagePolicies[policy].label} open={advanced} onOpenChange={setAdvanced}>
+              {advanced && <div className="room-options">
+                <DirectorFields service={service} setService={setService} model={model} setModel={setModel} disabled={creating}/>
+                <StagePolicyField value={policy} change={setPolicy} disabled={creating}/>
+              </div>}
             </Disclosure>
             {error && <p role="alert">{error}</p>}
           </form>,
@@ -238,6 +248,7 @@ export function RoomPage({roles,onBack}:{roles:RoleListItem[];onBack:()=>void}){
             <Button form="room-create" type="submit" icon="plus" variant="primary" busy={creating}
               disabled={!name.trim() || !members.length || (!!service && !model.trim())}>创建房间</Button></>
         }}/>
+      {stageRoom && <RoomStageDialog roomId={stageRoom.roomId} name={stageRoom.name} close={() => setStageRoom(null)}/>}
       {changingDirector && <ChangeDirector room={changingDirector} close={() => setChangingDirector(null)}
         onSaved={saved => setList(items => items.map(item => mergeMetadata(item, saved)))}/>}
       {renaming && <RenameRoom room={renaming} close={() => setRenaming(null)} onSaved={saved =>
@@ -251,7 +262,7 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
   const [renaming, setRenaming] = useState(false);
   const motion=useMotionPolicy();
   const [membersOpen,setMembersOpen]=useState(false);
-  const [panel,setPanel]=useState<'settings'|'turn'|null>(null);
+  const [panel,setPanel]=useState<'settings'|'turn'|'stage'|null>(null);
   const [inputOpen,setInputOpen]=useState(false);
   const inputRef=useRef<HTMLTextAreaElement>(null);
   const path=roomsPath+'/'+encodeURIComponent(id);
@@ -627,11 +638,13 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
         <div className="room-setting"><span>切换布局</span><Button size="sm" icon="notebook" onClick={changeLayout}>{avg ? '书页对白' : '传统 AVG 剧场'}</Button></div>
         {ambience}
         <Switch layout="trailing" checked={voice} onCheckedChange={toggleVoice} label="自动播放语音" hideValue/>
+        <Button size="sm" onClick={() => setPanel('stage')}>主线阶段证物策略</Button>
         <div className="room-setting"><span>{seats.length} 位在场</span>
           <Button icon="accounts" size="sm" onClick={()=>{setPanel(null);setMembersOpen(true);}}>在场成员</Button>
         </div>
       </div>
     </Modal>
+    {panel === 'stage' && room && <RoomStageDialog roomId={id} name={room.name} close={() => setPanel(null)}/>}
     <Modal className="room-options-modal" open={panel==='turn'} title="本句操作" onClose={()=>setPanel(null)}><div className="room-modal-content">{turnTools}</div></Modal>
     {renaming && room && <RenameRoom room={room} close={() => setRenaming(false)}
       onSaved={saved => sync.current?.metadata(saved)}/>}

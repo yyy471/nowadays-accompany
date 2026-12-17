@@ -2,12 +2,21 @@ import type { RequiredColumns, RequiredIndex } from "./schema-verify.js";
 
 // 撤回与下游入队依赖这些触发器，残缺库不能继续接受写入。
 export const BUSINESS_TRIGGERS = [
+  "main_stage_source_revoked", "main_stage_source_deleted", "main_stage_card_changed",
   "experience_link_event", "experience_link_summary", "experience_link_diary", "experience_link_fact",
   "experience_stage_anchor", "experience_stage_changed", "experience_enqueue", "experience_message_change",
   "experience_message_delete", "experience_message_story", "experience_room_change", "experience_room_delete",
 ] as const;
 
+const stageEvidenceKey = ["role_id", "target_scope", "stage_entry_id", "card_revision", "rule_id", "evidence_fingerprint"];
 export const BUSINESS_COLUMNS: readonly RequiredColumns[] = [
+  { table: "main_stage_evidence_candidates", primaryKey: ["candidate_id"],
+    columns: [...stageEvidenceKey, "candidate_id", "window_id", "room_id", "ledger_version", "evidence_version",
+      "policy", "policy_revision", "current_stage_id", "proposed_stage_id", "status", "reason", "applied_entry_id",
+      "created_at", "updated_at"] },
+  { table: "main_stage_candidate_sources", primaryKey: ["candidate_id", "evidence_id"],
+    columns: ["candidate_id", "evidence_id"] },
+  { table: "stage_evidence_consumptions", primaryKey: stageEvidenceKey, columns: [...stageEvidenceKey, "created_at"] },
   { table: "scene_field_versions", primaryKey: ["window_id", "field_key"],
     columns: ["window_id", "field_key", "role_id", "revision", "manual_revision", "source_sequence",
       "source_message_id", "status", "updated_at"] },
@@ -431,6 +440,12 @@ export const BUSINESS_COLUMNS: readonly RequiredColumns[] = [
 ];
 
 export const BUSINESS_INDEXES: readonly RequiredIndex[] = [
+  { name: "idx_main_stage_evidence_unique", table: "main_stage_evidence_candidates",
+    columns: stageEvidenceKey, unique: true, partial: false },
+  { name: "idx_main_stage_status", table: "main_stage_evidence_candidates",
+    columns: ["role_id", "status", "created_at"], unique: false, partial: false },
+  { name: "idx_main_stage_source", table: "main_stage_candidate_sources",
+    columns: ["evidence_id"], unique: false, partial: false },
   { name: "idx_scene_field_source", table: "scene_field_versions",
     columns: ["window_id", "source_sequence"], unique: false, partial: false },
   { name: "idx_pending_scene_fields", table: "pending_scene_fields",

@@ -1,4 +1,4 @@
-import type { AgentSceneOutputContext, ClaimedMessage } from "../../../domain/conversation.js";
+import type { AgentSceneOutputContext, ClaimedMessage, RpOutputMode } from "../../../domain/conversation.js";
 import type { ExecutionRecord, MessageChannel } from "../../../domain/conversation-records.js";
 import type { ResolvedDialoguePreset } from "../../../domain/dialogue-preset.js";
 import type { CapturedTagBlock } from "../../../domain/inline-capture-tags.js";
@@ -32,7 +32,7 @@ export function planSceneOutput(input: {
   const { execution, preset, scene, pendingMessages, saved } = input;
   // 原内联执行与旧检查点均不带此字段。不能因为重启后启用了辅助模型就转发原对话。
   if ((input.resume && !saved) || !preset || !scene || input.adminSeat || input.replyChannel !== "scene" ||
-      execution.triggerType !== "user_message" || !canExtractScene(preset)) return {};
+      execution.triggerType !== "user_message" || preset.captureSpecs.length || !canExtractScene(preset)) return {};
   let extractor: RoleSceneExtraction | null;
   try {
     extractor = input.resolve();
@@ -66,7 +66,7 @@ export class SceneOutputDraft {
 
   constructor(readonly plan: OutputPlan) {}
 
-  get mode() { return this.plan.checkpoint?.mode ?? "inline"; }
+  get mode(): Exclude<RpOutputMode, "prose_experiment"> { return this.plan.checkpoint?.mode ?? "inline"; }
   get external() { return this.mode === "assisted" || this.mode === "deferred"; }
 
   reset(): void {

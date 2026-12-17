@@ -137,6 +137,8 @@ test("单文件改动保留直接引用和业务回归，跨模块合并不重�
     ["src/mcp/browser/pages.ts", "managed-browser", "tool-images", "role-external-runtimes"],
     ["src/mcp/model-proxy.ts", "pi-wire-protocols", "mcp-execution"],
     ["src/application/conversation/tool-image-receipt.ts", "tool-images", "conversation-attachments", "group-rooms"],
+    ["src/application/conversation/room-stage-evidence-service.ts", "room-stage-evidence", "stage-evidence-policy", "group-rooms"],
+    ["src/domain/room-stage-policy.ts", "room-stage-evidence", "stage-verification-boundaries"],
     ["src/application/role/role-external-runtimes.ts", "role-external-runtimes", "role-deletion", "role-transfer"],
     ["src/skills/official-skill.ts", "official-skill", "skill-run"],
     ["src/application/transfer/role-module-import.ts", "role-module-import-apply", "role-transfer"],

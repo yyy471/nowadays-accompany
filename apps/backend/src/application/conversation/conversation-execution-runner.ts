@@ -563,8 +563,8 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         dateChanged: !!previousDate && !!firstDate && previousDate < firstDate, ...(!storyClock && { localDate }),
         stageEntry: !!stageJustChanged, coveredUntil: cycle.state.coveredUntilSequence,
         readHistory: () => dialogueFactHistory(storage.business.db, roleId, windowId, execution.executionId, pendingMessages),
-        earlierExchange: query => earlierExchange(storage.business.db, roleId, windowId, execution.executionId,
-          cycle.state.coveredUntilSequence, query, recent),
+        earlierExchange: (query, project) => earlierExchange(storage.business.db, roleId, windowId, execution.executionId,
+          cycle.state.coveredUntilSequence, query, recent, project),
       });
       // 换日也影响没有启用场景账本的普通角色。只有开启对应分组才读写账本。
       const resetScene = laterScene && sceneGroups &&
@@ -591,7 +591,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const stageHandoff = replyChannel === "scene" && stageJustChanged && stageHistory && transitionAnchor && cardRevision !== null
         ? sceneHandoff(recent, pendingMessages,
             stageHistory.appliedSceneSources(windowId, transitionAnchor, cardRevision), transitionAnchor)
-        : undefined;
+        : roleplayTurn.roomHandoff;
       const worldbookLookup = dialogueRecallEnabled && hasKnownWorldbook
         ? worldbookLookupTool({ roleId, executionId: execution.executionId, revision: worldbookSnapshot.revision })
         : null;
@@ -761,10 +761,8 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             },
           };
           const background = sceneBackgrounds.at(-1)?.background;
-          appendTurnBlock(prompt, "scene.arrival", "地点标记及中断恢复", [
-            "每次实际抵达时，在该句前写 [[nd:place=标准地点名;area=细部;category=cafe]]。初始地点已知也可标记。仅提及或在路上不标记。area 可省；category 取 indoor/street/outdoor/cafe/neutral。",
-            ...(interruptedBackground && background ? [`上次中断时已到${background.location}${background.subLocation ? `·${background.subLocation}` : ""}。`] : []),
-          ].join("\n"));
+          if (interruptedBackground && background) appendTurnBlock(prompt, "scene.arrival", "中断地点恢复",
+            `上次中断时已到${background.location}${background.subLocation ? `·${background.subLocation}` : ""}。`);
         }
         if (outfitPending && outfitBrief?.current) {
           appendTurnBlock(prompt, "performance.confirmed", "穿搭确认", "本轮穿搭已确认。对话演出以本轮穿搭和可用差分为准，已保存的角色状态随回复提交后更新。");

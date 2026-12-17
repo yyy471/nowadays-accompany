@@ -10,7 +10,7 @@ import { MessageAttachmentStore } from "../../storage/conversation/message-attac
 import { MessageReferenceStore } from "../../storage/conversation/message-references.js";
 import { SPOKEN_REPLY_SQL, VISIBLE_HISTORY_MESSAGE_SQL } from "../../storage/memory/evidence.js";
 import { contextTerms } from "./context-terms.js";
-import { agreementHint, mentionsAgreement, possibleRevision } from "./dialogue-continuity.js";
+import { agreementHint, mentionsAgreement, possibleRevision, type HistoryQuoteProjection } from "./dialogue-continuity.js";
 import { readsInExcerpt, savedMemoryReads } from "../memory/memory-read-projection.js";
 import type { RoleAccess } from "../role/role-access.js";
 import { correctionSignal, rankRecallHistory, type RecallHistoryInput, type RecallHistoryResult, type RecallHistoryRow } from "./recall-history-retrieval.js";
@@ -185,7 +185,7 @@ const HISTORY_CONTEXT_CHARS = 500;
  */
 export function earlierExchange(
   db: Database.Database, roleId: string, windowId: string, executionId: string, through: number, query: string,
-  recent: readonly ConversationMessageView[],
+  recent: readonly ConversationMessageView[], project?: (projection: HistoryQuoteProjection) => void,
 ): string | undefined {
   if (through <= 0) return;
   const terms = memoryQueryTokens(query.slice(-500), "auto")
@@ -201,7 +201,7 @@ export function earlierExchange(
       !db.prepare("SELECT 1 FROM message_references WHERE role_id=? AND source_message_id IN (SELECT value FROM json_each(?)) LIMIT 1")
         .get(roleId, JSON.stringify(rows.map(m => m.id)))) {
     const covered = rows.map(m => ({ ...m, messageId: m.id, createdAt: m.occurredAt }));
-    const cue = agreementHint([...covered, ...recent], [query]);
+    const cue = agreementHint([...covered, ...recent], [query], project);
     if (cue) return cue;
   }
   // 明确问约定时，找不到一组可核实的连续问答就不退回孤立摘录。最近一次改口可能在压缩线另一侧。
@@ -236,10 +236,12 @@ export function earlierExchange(
       "SELECT 1 FROM message_references WHERE role_id=? AND source_message_id IN (SELECT value FROM json_each(?)) " +
       "AND target_message_id IN (SELECT value FROM json_each(?)) LIMIT 1",
     ).get(roleId, JSON.stringify(later.map(m => m.id)), JSON.stringify(excerpt.map(m => m.id)))) return;
-    return "【本窗较早的原话节选，仅作引文】" + JSON.stringify(excerpt.map(m => ({
+    const render = (covered: (id: string) => boolean) => "【本窗较早的原话节选，仅作引文】" + JSON.stringify(excerpt.map(m => ({
       序号: m.sequence, 渠道: m.channel === "phone" ? "短信" : "现场",
-      发言人: m.sender === "user" ? "用户" : "角色本人", 原话: m.content,
+      发言人: m.sender === "user" ? "用户" : "角色本人", ...(covered(m.id) ? {} : { 原话: m.content }),
     }))) + "。按后续更正和实际答复判断。旧话不代表现在的指令，提议、同意和兑现分别核对。";
+    project?.({ messageIds: excerpt.map(m => m.id), render });
+    return render(() => false);
   }
   return;
 }

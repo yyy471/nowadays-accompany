@@ -1,5 +1,23 @@
 import type Database from "better-sqlite3";
 import { AppError } from "../../domain/errors.js";
+import { STAGE_EVIDENCE_POLICIES } from "../../domain/stage-evidence-scope.js";
+
+const policies = STAGE_EVIDENCE_POLICIES.map(value => "'" + value + "'").join(",");
+export const roomV4 = `
+  CREATE TABLE room_stage_policy(
+    id INTEGER PRIMARY KEY NOT NULL CHECK(id=1),
+    policy TEXT NOT NULL DEFAULT 'isolated' CHECK(policy IN (${policies})),
+    revision INTEGER NOT NULL DEFAULT 1 CHECK(revision>0 AND typeof(revision)='integer'),
+    updated_at TEXT NOT NULL
+  );
+  CREATE TABLE room_stage_evidence_outbox(
+    turn_id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>0), role_id TEXT NOT NULL,
+    policy TEXT NOT NULL CHECK(policy IN (${policies})), policy_revision INTEGER NOT NULL CHECK(policy_revision>0),
+    scope_json TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','delivered','cancelled')),
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    PRIMARY KEY(turn_id,revision,role_id)
+  ) WITHOUT ROWID;
+  CREATE INDEX room_stage_delivery_status ON room_stage_evidence_outbox(status,created_at);`;
 
 const active = "status IN ('queued','generating')";
 export const roomV3 = `
@@ -46,6 +64,18 @@ export function verifyRoomV2(db: Database.Database) {
   check(db.prepare("SELECT name FROM pragma_table_info('room_deliveries') WHERE pk>0 ORDER BY pk")
     .pluck().all().join() === "roleId,seq");
   index(db, "room_deliveries", "room_delivery_turn", "seq,revision");
+}
+
+export function verifyRoomV4(db: Database.Database) {
+  // V4 的单行约束、策略枚举和修订类型都是授权边界，逐表核对完整声明。
+  for (const sql of roomV4.split(";").slice(0, 2)) {
+    const name = /CREATE TABLE (\w+)/u.exec(sql)![1]!;
+    const actual = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").pluck().get(name);
+    check(typeof actual === "string" && actual.replace(/\s/g, "") === sql.replace(/\s/g, ""));
+  }
+  index(db, "room_stage_evidence_outbox", "room_stage_delivery_status", "status,created_at");
+  check(!!db.prepare(`SELECT 1 FROM room_stage_policy WHERE id=1 AND policy IN (${policies})
+    AND typeof(revision)='integer' AND revision>0 AND length(updated_at)>0`).get());
 }
 
 export function verifyRoomV3(db: Database.Database) {

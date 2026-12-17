@@ -2,7 +2,7 @@ import {
   buildSceneReplyFormatInstruction, buildReplyPacingInstruction, CONSISTENCY_GUARDRAIL_INTRO,
   renderDialoguePresetText, STORY_MODE_PROMPT_TEXT,
 } from "../../../../domain/dialogue-preset.js";
-import { stripPromptComments } from "../../../../domain/prompt-macros.js";
+import { hasPromptClock } from "../../../../domain/prompt-macros.js";
 import { voiceEmotionEngineHint } from "../../segment-annotation-service.js";
 import type { ContextProvider } from "./provider.js";
 import { buildSceneOutputInstructions } from "./scene-output.js";
@@ -22,7 +22,8 @@ export const phoneSession: ContextProvider = ({ projection, policy }, draft) => 
     "使用纯口语短消息回应。角色卡内的舞台动作、现场描写与演出格式仅用于面对面现场。手机正文不带动作、场景叙述、心理旁白、星号动作或演出标记。",
   );
   if (projection.phoneVoiceHint) {
-    sessionLines.push(projection.phoneVoiceHint);
+    if (projection.clockPhone) draft.add("turnRequired", "card.phoneClock", "本轮的手机口吻", projection.phoneVoiceHint);
+    else sessionLines.push(projection.phoneVoiceHint);
   }
   if (directCharacterReply) sessionLines.push("沿用人物的年代、亲疏和用词习惯。称谓不改变整句语体。只接短信里能知道的事，不遥写对方的表情、姿态或意图。");
   draft.add("sessionStable", "channel.phone", "短信表达与可见范围", sessionLines);
@@ -30,8 +31,18 @@ export const phoneSession: ContextProvider = ({ projection, policy }, draft) => 
 
 export const sceneSession: ContextProvider = ({ input, policy, card, projection }, draft) => {
   const examples = projection.sceneExamples;
-  if (examples && examples.full !== examples.first) draft.reductions.push({ full: examples.full, compact: examples.first });
-  if (projection.sceneXml) draft.add("sessionStable", "card.scene", "当前卡片的现场文风和示例", projection.sceneXml);
+  const protect = card.kind === "staged" || examples?.requested || projection.clockScene;
+  if (examples && !protect) {
+    if (examples.full !== examples.first) draft.reductions.push({ full: examples.full, compact: examples.first, minimumOnly: true });
+    draft.reductions.push({ full: examples.first, compact: "", minimumOnly: true });
+  }
+  if (projection.sceneXml) draft.add(projection.clockScene ? "turnRequired" : "sessionStable",
+    "card.scene", "当前卡片的现场文风和示例", projection.sceneXml, 0, {
+      sourceKey: "card.scene:" + card.activeStageId,
+      ...(examples && protect && { protectedExamples: examples.count }),
+      ...(examples?.requested && { reusedSources: ["card.examples:" + card.activeStageId] }),
+      reductionPolicy: examples && !protect ? "bounded" : "never",
+    });
   const { resolvedPreset, groupChat, activeGuardrailRules, sceneFeatureActive } = policy;
   const { hasAuthorStyle } = projection;
   const sessionLines: string[] = [];
@@ -48,7 +59,7 @@ export const sceneSession: ContextProvider = ({ input, policy, card, projection 
   sessionLines.push(naturalGroupTurn
     ? "接话时只推进本人眼前的一步。小事一句话或一个动作就可以交给下一位。别人已经说清的理由不再逐项复述，需要详谈或玩家指定篇幅时再展开。"
     : buildReplyPacingInstruction(mode, pacing, hasAuthorStyle));
-  if (hasAuthorStyle && (!groupChat || card.activeStageId !== null)) {
+  if (hasAuthorStyle && !examples && (!groupChat || card.activeStageId !== null)) {
     sessionLines.push("依作者原文把握用词、称谓、节奏和格式。条件与例外连着读，只采用此刻适用的写法。示例用于体会表达，已发生的事从结果接下去。");
   }
   const presetPov = resolvedPreset?.narrationPov ?? "auto";
@@ -69,16 +80,29 @@ export const sceneSession: ContextProvider = ({ input, policy, card, projection 
       ...(input.dialogueMode === undefined ? {} : { dialogueMode: input.dialogueMode }),
     }),
   );
-  if (activeGuardrailRules.length > 0) {
+  if (examples && activeGuardrailRules.length) {
+    // 作者已给出演法，只留下启用的事实边界，不再逐条讲解通用文风。
+    const rules = resolvedPreset?.guardrailRules;
+    if (sceneFeatureActive && (rules?.spatialContinuity ?? true)) sessionLines.push("接续在场位置、接触和持物，写清移动与交接。");
+    if (rules?.antiOmniscience ?? true) draft.add("sessionStable", "channel.authorCausality", "作者示例下的事实边界",
+      "即兴限于当下，旧事以本人见闻和确证为准。承诺不等于履行，若有跳时则留白。",
+      0, { sourceKey: "rule:causality" });
+    if (rules?.antiRepetition ?? true) sessionLines.push("延续已有姿态，变化时再写动作。");
+    if (sceneFeatureActive && (rules?.emotionalDrive ?? true)) sessionLines.push("让眼前得失落在人物的言行里。");
+    if (sceneFeatureActive && (rules?.attireAndStageBoundary ?? true)) sessionLines.push("遵守当前身份权限和实际穿着。");
+  } else if (activeGuardrailRules.length > 0) {
     if (sceneFeatureActive) sessionLines.push(CONSISTENCY_GUARDRAIL_INTRO);
     sessionLines.push(...activeGuardrailRules);
   }
   draft.add("sessionStable", "channel.scene", "现场视角、节奏和表达规则", sessionLines);
 };
 
-export const sceneSchema: ContextProvider = ({ input, policy, macroContext }, draft) => {
+export const sceneSchema: ContextProvider = ({ input, policy, macroContext, localClock }, draft) => {
   const { resolvedPreset, guardrailsEnabled, adminSeat, writableSceneOutput } = policy;
   const sessionLines: string[] = [];
+  const timed = [...(resolvedPreset?.customSceneItems ?? []), ...(resolvedPreset?.tagCaptureItems ?? [])]
+    .some(item => hasPromptClock(item.text));
+  const macros = { ...macroContext, localTime: localClock.localTime };
   if (guardrailsEnabled && adminSeat) {
     sessionLines.push(
       "当真实工具调用结果、文件内容或系统管理规则与剧情、场景规则冲突时，始终以真实结果与系统规则为准。",
@@ -98,10 +122,9 @@ export const sceneSchema: ContextProvider = ({ input, policy, macroContext }, dr
         "主角色着装变化写入 roleAttire（完整穿着用 intact，局部穿脱用 modified，衣柜外临时装用 custom，全无衣物用 nude；modified 和 custom 的 effectiveClothing 只写此刻在身的最终状态，遮挡写 occlusionNote，持续发型和体表写 hairAndBodyDelta）。",
       );
     }
-    // 静态 Block 1 只展开 {{char}}/{{user}}/{{date}}/{{weekday}}，刻意不传 localTime（{{time}} 留待 Layer 4 动态尾锚，以免每分钟击穿 BP2 缓存）。
-    const format = buildSceneOutputInstructions(resolvedPreset, input.roleContext.displayName, macroContext);
+    const format = buildSceneOutputInstructions(resolvedPreset, input.roleContext.displayName, macros);
     sessionLines.push(format.full);
-    draft.reductions.push(format);
+    if (!timed) draft.reductions.push({ ...format, minimumOnly: true });
   }
   if (resolvedPreset !== null && resolvedPreset.tagCaptureItems.length > 0) {
     for (const item of resolvedPreset.tagCaptureItems) {
@@ -109,22 +132,36 @@ export const sceneSchema: ContextProvider = ({ input, policy, macroContext }, dr
         `【状态标签 · ${item.title}】请将内容用 ${item.captureTags.open}...${item.captureTags.close} 包住输出（系统会自动抓取并隐藏展示）：${renderDialoguePresetText(
           item.text,
           input.roleContext.displayName,
-          macroContext,
+          macros,
         )}`,
       );
     }
   }
-  draft.add("sessionStable", "scene.schema", "已启用的账本字段与输出格式", sessionLines);
+  draft.add(timed ? "turnRequired" : "sessionStable", "scene.schema", "已启用的账本字段与输出格式", sessionLines,
+    0, { reductionPolicy: timed ? "never" : "bounded" });
 };
 
-export const stageInstructions: ContextProvider = ({ stage }, draft) => {
+export const stageInstructions: ContextProvider = ({ stage, policy }, draft) => {
   draft.add("sessionStable", "stage.proposal", "允许提名当前阶段的可达转换",
-    stage?.review?.instructions ?? "");
+    policy.lightweight
+      ? '新事实符合可达条件且未被排除时，可在末行提名 [[nd:scene]]{"stageProposal":{"to":"目标stageId","evidence":"事实短引"}}[[/nd:scene]]。'
+      : stage?.review?.instructions ?? "");
 };
 
 export const performance: ContextProvider = ({ policy }, draft) => {
   const { hasOutfitTag, hasSpriteOrVoiceTag, inlinePerf } = policy;
   const sessionLines: string[] = [];
+  if (policy.hasPlaceTag) draft.add("turnRequired", "performance.place", "抵达地点的轻量标记",
+    "实际抵达或初始地点已知时，在该句前标 [[nd:place=标准地点名;area=细部;category=cafe]]。area 可省，category 取 indoor/street/outdoor/cafe/neutral。仅提及或在途不换场。");
+  if (policy.lightweight) {
+    if (hasOutfitTag) sessionLines.push("真正换装时在句前标 [[nd:outfit=套装ID或唯一名称]]。");
+    if (inlinePerf?.sprites.length) sessionLines.push("表情变化时在句前标 [[nd:sprite=差分名称或id]]，重名用 id。");
+    if (inlinePerf?.voiceEmotion) sessionLines.push("语气变化时在台词前标 [[nd:voice=情绪]]，" +
+      (inlinePerf.ttsEngine === "indextts" ? "用 2～6 字中文情绪词。" : "用 4～16 字中文语气短语。") +
+      (inlinePerf.sprites.length ? "与差分同用时以分号合并。" : ""));
+    draft.add("sessionStable", "performance.tags", "当前可用的演出标记", sessionLines);
+    return;
+  }
   if (hasOutfitTag || hasSpriteOrVoiceTag) {
     sessionLines.push(
       "本轮可在句段正文前输出演出标记；系统会在展示、保存和后续输入前剥离，用户看不到标记，也不要解释标记本身。",
@@ -164,7 +201,7 @@ export const directSession: ContextProvider = ({ policy }, draft) => {
     draft.add("sessionStable", "dialogue.causality", "发言、行动和时间省略的界限", [
       "即兴范围限于此刻。过去按原文，只有明确演出的行动才算做过。你说出口的要求、承诺、打算，无论多笃定，都只是当时说的话。",
       "遇到跳时，两个画面之间留白。即使顺理成章，也不补拍，不说期间什么也没做。承接上一幕确证的落点，用现在时接着做。可以省略无法确认的细节，别让角色像在查记录。",
-    ]);
+    ], 0, { sourceKey: "rule:causality" });
   }
   draft.add("sessionStable", "channel.direct", "查证和查阅后的对话衔接", [
     "眼前信息已足就直接接话；旧约、别称、冲突说法或陌生细节先取证再开口，仍有歧义就问清。",
@@ -180,7 +217,7 @@ export const presetItems: ContextProvider = ({ input, policy, localClock, macroC
   const sessionLines: string[] = [];
   const dynamicPresetLines: string[] = [];
   for (const item of promptPresetItems) {
-    const isDynamic = /\{\{\s*time\s*\}\}/iu.test(stripPromptComments(item.text));
+    const isDynamic = hasPromptClock(item.text);
     (isDynamic ? dynamicPresetLines : sessionLines).push(
       `【对话预设 · ${item.title}】\n${renderDialoguePresetText(
         item.text,

@@ -10,7 +10,19 @@ export class ContextAssembler {
         throw new Error("INVALID_CONTEXT_BLOCK_LAYER");
       }
     }
-    const ordered = CONTEXT_LAYERS.flatMap(layer => active
+    // 只有提供方明确标注同一职责的规则才能合并。作者原文、同名预设和不同权限的块不按文本猜测。
+    const rules = new Map<string, ContextBlock>();
+    for (const block of active) {
+      if (!block.sourceKey?.startsWith("rule:")) continue;
+      const previous = rules.get(block.sourceKey);
+      if (!previous || (block.required && !previous.required) ||
+          (block.required === previous.required && block.content.length < previous.content.length)) {
+        rules.set(block.sourceKey, block);
+      }
+    }
+    const duplicates = active.filter(b => b.sourceKey?.startsWith("rule:") && rules.get(b.sourceKey) !== b);
+    const kept = active.filter(block => !block.sourceKey?.startsWith("rule:") || rules.get(block.sourceKey) === block);
+    const ordered = CONTEXT_LAYERS.flatMap(layer => kept
       .filter(block => block.layer === layer)
       .sort((a, b) => b.priority - a.priority));
     const text = (layer: ContextBlock["layer"]) =>
@@ -29,6 +41,7 @@ export class ContextAssembler {
       optional: ordered.filter(block => block.layer === "optional")
         .map(block => block.recall ? { text: block.content, recall: block.recall } : block.content),
       contextBlocks: ordered,
+      ...(duplicates.length && { mergedRules: duplicates.map(b => ({ id: b.id, sourceKey: b.sourceKey! })) }),
     };
   }
 }
@@ -47,6 +60,7 @@ export function appendTurnBlock(prompt: AgentSystemPrompt, id: string, reason: s
 }
 
 interface DynamicSelection {
+  projectedOptional: ReadonlyMap<number, string>;
   date: number;
   channel: number;
   worldbooks: readonly { chars: number; included: boolean }[];
@@ -97,12 +111,14 @@ export function traceContextSelection(
     const hasRecall = layer === "optional" && parts.some((block, i) => block.recall && includedOptional.has(i));
     parts.forEach(({ id, source, reason, priority, required, content, recallPart }, i) => {
       const omitted = replaced || (layer === "optional" && !includedOptional.has(i));
-      const selected = omitted ? "" : texts[i]!;
+      const projection = layer === "optional" ? dynamic.projectedOptional.get(i) : undefined;
+      const selected = omitted ? "" : projection ?? texts[i]!;
       const status = !selected ? "omitted" : selected === content ? "included" : "compacted";
       result.push({
         id, source, reason, layer, priority, required, status,
         chars: content.length, selectedChars: selected.length,
-        ...(status !== "included" && { cause: replaced ? "replaced" : recallPart && !hasRecall ? "recall_empty" : "budget" }),
+        ...(status !== "included" && { cause: replaced ? "replaced" : projection !== undefined && (!omitted || !projection)
+          ? "duplicate" : recallPart && !hasRecall ? "recall_empty" : "budget" }),
       });
     });
     const extra = (replaced ? actual : actual.slice(assembled.length)).trim();

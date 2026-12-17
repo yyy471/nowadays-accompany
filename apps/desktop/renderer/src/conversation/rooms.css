@@ -13,6 +13,9 @@
   max-width: 66rem;
 }
 .room-options-modal { max-width: 28rem; }
+.room-stage-settings { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.room-stage-actions { display: flex; gap: var(--nd-primitive-space-2); flex-wrap: wrap; }
+.room-stage-settings article { padding-block: var(--nd-primitive-space-3); }
 .room-modal-content { padding: 0 var(--nd-component-modal-padding) var(--nd-component-modal-padding); }
 .room-setting { display: flex; align-items: center; justify-content: space-between; gap: var(--nd-primitive-space-2); }
 .room-history article + article { border-block-start: 1px solid var(--nd-semantic-color-line-decorative); padding-block-start: var(--nd-primitive-space-4); }

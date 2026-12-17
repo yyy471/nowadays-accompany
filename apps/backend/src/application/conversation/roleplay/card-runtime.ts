@@ -24,6 +24,9 @@ export interface CardExtensionSlot extends CardIdentity {
 
 type ProjectionInput = Omit<CompileStageCardInput, "cardSet" | "activeStage"> & { userMessages: readonly string[] };
 export interface CardProjection {
+  readonly clockCore?: string;
+  readonly clockScene?: boolean;
+  readonly clockPhone?: boolean;
   readonly coreText: string;
   readonly corePayloadJson: string | null;
   readonly onDemandReference: string | null;
@@ -70,9 +73,12 @@ function structuredProjection(set: NowadaysStageCardSet, stage: StageCardItem): 
   const compile = prepareStageCardCompiler(set, stage);
   const pov = stage.pov ?? set.defaultPov;
   return input => {
-    const compiled = compile(input);
+    const compiled = compile({ ...input, splitClock: true });
     return {
       coreText: compiled.coreXml, corePayloadJson: null, onDemandReference: compiled.onDemandReference,
+      ...(compiled.clockCore && { clockCore: compiled.clockCore }),
+      ...(compiled.clockScene && { clockScene: true }),
+      ...(compiled.clockPhone && { clockPhone: true }),
       sceneXml: compiled.sceneXml, sceneExamples: compiled.sceneExamples, phoneVoiceHint: compiled.phoneVoiceHint,
       style: stage.style, pov,
       hasAuthorStyle: Boolean(stage.style?.trim() || stage.examples.length),

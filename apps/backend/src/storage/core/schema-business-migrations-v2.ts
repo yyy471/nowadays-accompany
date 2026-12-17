@@ -1349,6 +1349,56 @@ CREATE TABLE IF NOT EXISTS scene_field_dependencies (
 CREATE INDEX IF NOT EXISTS idx_scene_field_dependency ON scene_field_dependencies(depends_on_key);
 `;
 
+export const BUSINESS_SCHEMA_V64_SQL = BUSINESS_SCHEMA_V63_SQL + BUSINESS_V64_SQL;
+
+const BUSINESS_V65_SQL = `
+CREATE TABLE IF NOT EXISTS main_stage_evidence_candidates (
+  candidate_id TEXT PRIMARY KEY NOT NULL,
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  window_id TEXT NOT NULL REFERENCES windows(window_id) ON DELETE CASCADE,
+  target_scope TEXT NOT NULL CHECK(target_scope='main'), room_id TEXT NOT NULL,
+  stage_entry_id TEXT NOT NULL, card_revision INTEGER NOT NULL, rule_id TEXT NOT NULL,
+  evidence_fingerprint TEXT NOT NULL, ledger_version INTEGER NOT NULL, evidence_version INTEGER NOT NULL,
+  policy TEXT NOT NULL CHECK(policy IN ('isolated','allow_main_review','allow_main_auto_apply')),
+  policy_revision INTEGER NOT NULL CHECK(policy_revision>0),
+  current_stage_id TEXT NOT NULL, proposed_stage_id TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('pending','review_required','approved','rejected','applied','stale')),
+  reason TEXT NOT NULL, applied_entry_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_main_stage_evidence_unique ON main_stage_evidence_candidates
+  (role_id,target_scope,stage_entry_id,card_revision,rule_id,evidence_fingerprint);
+CREATE INDEX IF NOT EXISTS idx_main_stage_status ON main_stage_evidence_candidates(role_id,status,created_at);
+CREATE TABLE IF NOT EXISTS main_stage_candidate_sources (
+  candidate_id TEXT NOT NULL REFERENCES main_stage_evidence_candidates(candidate_id) ON DELETE CASCADE,
+  evidence_id TEXT NOT NULL REFERENCES experience_references(evidence_id) ON DELETE CASCADE,
+  PRIMARY KEY(candidate_id,evidence_id)
+);
+CREATE INDEX IF NOT EXISTS idx_main_stage_source ON main_stage_candidate_sources(evidence_id);
+CREATE TABLE IF NOT EXISTS stage_evidence_consumptions (
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  target_scope TEXT NOT NULL, stage_entry_id TEXT NOT NULL, card_revision INTEGER NOT NULL,
+  rule_id TEXT NOT NULL, evidence_fingerprint TEXT NOT NULL, created_at TEXT NOT NULL,
+  PRIMARY KEY(role_id,target_scope,stage_entry_id,card_revision,rule_id,evidence_fingerprint)
+) WITHOUT ROWID;
+
+-- 与 V63 撤销在同一事务撤下未提交建议，包含改写镜像及删除原件的路径。
+CREATE TRIGGER IF NOT EXISTS main_stage_source_revoked AFTER UPDATE OF status ON experience_references
+WHEN NEW.status='revoked' BEGIN
+  UPDATE main_stage_evidence_candidates SET status='stale',reason='SOURCE_REVOKED',updated_at=NEW.updated_at
+    WHERE candidate_id IN (SELECT candidate_id FROM main_stage_candidate_sources WHERE evidence_id=NEW.evidence_id)
+      AND status IN ('pending','review_required','approved');
+END;
+CREATE TRIGGER IF NOT EXISTS main_stage_source_deleted BEFORE DELETE ON main_stage_candidate_sources BEGIN
+  UPDATE main_stage_evidence_candidates SET status='stale',reason='SOURCE_REMOVED',updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+    WHERE candidate_id=OLD.candidate_id AND status IN ('pending','review_required','approved');
+END;
+CREATE TRIGGER IF NOT EXISTS main_stage_card_changed AFTER UPDATE OF definition_revision ON roles
+WHEN NEW.definition_revision<>OLD.definition_revision BEGIN
+  UPDATE main_stage_evidence_candidates SET status='stale',reason='CARD_CHANGED',updated_at=NEW.updated_at
+    WHERE role_id=NEW.role_id AND card_revision<>NEW.definition_revision AND status IN ('pending','review_required','approved');
+END;
+`;
+
 export function openBusinessDatabase(
   dbPath: string,
   options: DatabaseOpenOptions = {},
@@ -1356,7 +1406,7 @@ export function openBusinessDatabase(
   return openVersionedDatabase(
     dbPath,
     BUSINESS_SCHEMA_VERSION,
-    BUSINESS_SCHEMA_V63_SQL + BUSINESS_V64_SQL,
+    BUSINESS_SCHEMA_V64_SQL + BUSINESS_V65_SQL,
     {
       1: (db) => {
         db.exec(BUSINESS_V2_SQL);
@@ -1469,6 +1519,7 @@ export function openBusinessDatabase(
         backfillExperienceReferences(db);
       },
       63: db => db.exec(BUSINESS_V64_SQL),
+      64: db => db.exec(BUSINESS_V65_SQL),
       57: db => {
         addColumnIfMissing(db, "roles", "pending_reflection_at", "TEXT");
         addColumnIfMissing(db, "roles", "pending_reflection_immediate", "INTEGER NOT NULL DEFAULT 0 CHECK (pending_reflection_immediate IN (0,1))");

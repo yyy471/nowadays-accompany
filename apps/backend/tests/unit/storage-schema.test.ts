@@ -12,14 +12,14 @@ import { AppStore } from "../../src/storage/core/app-store.js";
 import { RoleStore } from "../../src/storage/role/role-store.js";
 import { RoleStorage } from "../../src/storage/core/role-storage.js";
 import { APP_SCHEMA_VERSION, BUSINESS_SCHEMA_VERSION, openBusinessDatabase, openAppDatabase } from "../../src/storage/core/schema.js";
-import { BUSINESS_SCHEMA_V61_SQL, BUSINESS_SCHEMA_V62_SQL, BUSINESS_SCHEMA_V63_SQL } from "../../src/storage/core/schema-business-migrations-v2.js";
+import { BUSINESS_SCHEMA_V61_SQL, BUSINESS_SCHEMA_V62_SQL, BUSINESS_SCHEMA_V63_SQL, BUSINESS_SCHEMA_V64_SQL } from "../../src/storage/core/schema-business-migrations-v2.js";
 import { DiaryWriteJournalStore } from "../../src/storage/memory/diary-write-journal-store.js";
 
 function tempRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "nowadays-p1-02-"));
 }
 
-test("真实 V61 逐版升级 V64，保留旧日记，重复打开并按角色级联清理日志", t => {
+test("真实 V61 逐版升级 V65，保留旧日记，重复打开并按角色级联清理日志", t => {
   const root = tempRoot();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const file = path.join(root, "business.sqlite");
@@ -35,7 +35,7 @@ test("真实 V61 逐版升级 V64，保留旧日记，重复打开并按角色�
   for (let pass = 0; pass < 2; pass++) {
     const { db } = openBusinessDatabase(file, { create: false });
     try {
-      assert.equal(db.pragma("user_version", { simple: true }), 64);
+      assert.equal(db.pragma("user_version", { simple: true }), 65);
       assert.equal(db.prepare("SELECT content FROM diaries").pluck().get(), "旧日记");
       assert.equal(db.prepare("SELECT count(*) FROM diary_write_journal").pluck().get(), 0);
       if (!pass) continue;
@@ -61,7 +61,7 @@ test("真实 V61 逐版升级 V64，保留旧日记，重复打开并按角色�
   }
 });
 
-test("新建 V64 拒绝日志缺表、缺列、错误索引及 V65，V61 损坏升级回滚", t => {
+test("新建 V65 拒绝日志缺表、缺列、错误索引及 V66，V61 损坏升级回滚", t => {
   const root = tempRoot();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   for (const [sql, reason] of [
@@ -75,12 +75,12 @@ test("新建 V64 拒绝日志缺表、缺列、错误索引及 V65，V61 损坏�
       WHERE state='prepared'`, /SCHEMA_INDEX_INVALID:idx_diary_write_pending/],
     [`DROP INDEX idx_diary_write_recovery; CREATE INDEX idx_diary_write_recovery ON diary_write_journal(state,role_id,created_at)`,
       /SCHEMA_INDEX_INVALID:idx_diary_write_recovery/],
-    ["PRAGMA user_version=65", /SCHEMA_VERSION_UNSUPPORTED:64:65/],
+    ["PRAGMA user_version=66", /SCHEMA_VERSION_UNSUPPORTED:65:66/],
   ] as const) {
     const file = path.join(root, randomUUID());
     const { db } = openBusinessDatabase(file);
     try {
-      assert.equal(db.pragma("user_version", { simple: true }), 64);
+      assert.equal(db.pragma("user_version", { simple: true }), 65);
       db.exec(sql);
     } finally { db.close(); }
     assert.throws(() => openBusinessDatabase(file), reason);
@@ -128,7 +128,7 @@ test("V63 从真实 V62 镜像保守回填，旧原件与见证不因重启改�
     for (let pass=0; pass<2; pass++) {
       const {db} = openBusinessDatabase(file, {create:false});
       try {
-        assert.equal(db.pragma("user_version", {simple:true}), 64);
+        assert.equal(db.pragma("user_version", {simple:true}), 65);
         assert.deepEqual(db.prepare("SELECT scope_kind,scope_id,source_revision,length(content_hash) AS len FROM experience_references").all(),
           [{scope_kind:"room",scope_id:"room",source_revision:2,len:64}]);
         assert.deepEqual(db.prepare("SELECT participant_id FROM experience_participants WHERE relation='witness'").pluck().all(), ["r"]);
@@ -140,7 +140,7 @@ test("V63 从真实 V62 镜像保守回填，旧原件与见证不因重启改�
   }
 });
 
-test("新建 V64 必须具备六表全列和六个按指定顺序建立的普通索引", t => {
+test("新建 V65 必须具备六表全列和六个按指定顺序建立的普通索引", t => {
   const root = tempRoot();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const tables = ["experience_references", "experience_participants", "experience_derivations", "memory_fact_versions", "memory_fact_sources", "memory_derivation_invalidations"];
@@ -161,7 +161,7 @@ test("新建 V64 必须具备六表全列和六个按指定顺序建立的普通
     const file = path.join(root, randomUUID());
     const {db} = openBusinessDatabase(file);
     try {
-      assert.equal(db.pragma("user_version", {simple:true}), 64);
+      assert.equal(db.pragma("user_version", {simple:true}), 65);
       for (const table of tables) assert.ok(tableNames(db).includes(table));
       db.exec(sql);
     } finally { db.close(); }
@@ -169,7 +169,7 @@ test("新建 V64 必须具备六表全列和六个按指定顺序建立的普通
   }
 });
 
-test("真实 V63 升级 V64 保持原快照，重复打开不回填任务，旧结构损坏时整笔回滚", t => {
+test("真实 V63 升级 V65 保持原快照，重复打开不回填任务，旧结构损坏时整笔回滚", t => {
   const root = tempRoot();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   for (const broken of [false, true]) {
@@ -197,7 +197,7 @@ test("真实 V63 升级 V64 保持原快照，重复打开不回填任务，旧�
     for (let pass = 0; pass < 2; pass++) {
       const { db } = openBusinessDatabase(file);
       try {
-        assert.equal(db.pragma("user_version", { simple: true }), 64);
+        assert.equal(db.pragma("user_version", { simple: true }), 65);
         assert.equal(db.prepare("SELECT json_extract(state_json,'$.timeAndScene.location') FROM window_scene_states").pluck().get(), "咖啡馆");
         for (const name of ["scene_field_versions", "pending_scene_fields", "scene_field_dependencies"]) {
           assert.equal(db.prepare("SELECT count(*) FROM " + name).pluck().get(), 0);
@@ -208,7 +208,7 @@ test("真实 V63 升级 V64 保持原快照，重复打开不回填任务，旧�
   }
 });
 
-test("新建 V64 严格校验三表、列、主键、索引顺序和待处理谓词", t => {
+test("新建 V65 严格校验三表、列、主键、索引顺序和待处理谓词", t => {
   const root = tempRoot();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   for (const [sql, reason] of [
@@ -227,6 +227,63 @@ test("新建 V64 严格校验三表、列、主键、索引顺序和待处理谓
       "DROP INDEX idx_pending_scene_fields; CREATE INDEX idx_pending_scene_fields ON pending_scene_fields(status,message_id)" + where,
       "SCHEMA_INDEX_INVALID:idx_pending_scene_fields",
     ] as const),
+  ] as const) {
+    const file = path.join(root, randomUUID());
+    const { db } = openBusinessDatabase(file);
+    try { db.exec(sql); } finally { db.close(); }
+    assert.throws(() => openBusinessDatabase(file), new RegExp(reason));
+  }
+});
+
+test("V64 → V65 不从历史镜像产生候选，结构损坏时完整回滚", t => {
+  const root = tempRoot();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (const damaged of [false, true]) {
+    const file = path.join(root, randomUUID());
+    const old = new Database(file);
+    old.exec(BUSINESS_SCHEMA_V64_SQL);
+    old.exec(`PRAGMA user_version=64;
+      INSERT INTO group_turn_mirrors VALUES('turn','room','旧房',1,1,NULL,'玩家','旧话','now');`);
+    if (damaged) old.exec("DROP INDEX idx_scene_field_source");
+    old.close();
+    if (damaged) {
+      assert.throws(() => openBusinessDatabase(file), /SCHEMA_MIGRATION_FAILED.*idx_scene_field_source/);
+      const raw = new Database(file);
+      assert.equal(raw.pragma("user_version", { simple: true }), 64);
+      assert.ok(!tableNames(raw).includes("main_stage_evidence_candidates"));
+      raw.close();
+      continue;
+    }
+    for (let pass = 0; pass < 2; pass++) {
+      const { db } = openBusinessDatabase(file, { create: false });
+      try {
+        assert.equal(db.pragma("user_version", { simple: true }), 65);
+        assert.equal(db.prepare("SELECT content FROM group_turn_mirrors").pluck().get(), "旧话");
+        for (const table of ["main_stage_evidence_candidates","main_stage_candidate_sources","stage_evidence_consumptions"])
+          assert.equal(db.prepare("SELECT count(*) FROM " + table).pluck().get(), 0);
+      } finally { db.close(); }
+    }
+  }
+});
+
+test("V65 新建库拒绝候选、来源、消费记录、反向索引或唯一性损坏", t => {
+  const root = tempRoot();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (const [sql, reason] of [
+    ...["main_stage_evidence_candidates","main_stage_candidate_sources","stage_evidence_consumptions"]
+      .map(name => ["DROP TABLE " + name, "SCHEMA_TABLE_MISSING:" + name] as const),
+    ...["idx_main_stage_evidence_unique","idx_main_stage_status","idx_main_stage_source"]
+      .map(name => ["DROP INDEX " + name, "SCHEMA_INDEX_MISSING:" + name] as const),
+    ["ALTER TABLE main_stage_evidence_candidates DROP COLUMN reason", "SCHEMA_COLUMN_MISSING"],
+    ["ALTER TABLE stage_evidence_consumptions DROP COLUMN created_at", "SCHEMA_COLUMN_MISSING"],
+    ["DROP TRIGGER main_stage_source_revoked", "SCHEMA_TRIGGER_MISSING"],
+    [`DROP INDEX idx_main_stage_evidence_unique; CREATE INDEX idx_main_stage_evidence_unique
+      ON main_stage_evidence_candidates(role_id,target_scope,stage_entry_id,card_revision,rule_id,evidence_fingerprint)`,
+      "SCHEMA_INDEX_INVALID:idx_main_stage_evidence_unique"],
+    [`DROP TABLE stage_evidence_consumptions; CREATE TABLE stage_evidence_consumptions(
+      role_id,target_scope,stage_entry_id,card_revision,rule_id,evidence_fingerprint,created_at,
+      PRIMARY KEY(role_id,target_scope,stage_entry_id,rule_id,card_revision,evidence_fingerprint))`,
+      "SCHEMA_PRIMARY_KEY_INVALID:stage_evidence_consumptions"],
   ] as const) {
     const file = path.join(root, randomUUID());
     const { db } = openBusinessDatabase(file);

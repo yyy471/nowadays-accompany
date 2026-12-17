@@ -6,6 +6,7 @@ import type { ContextBlock } from "./roleplay/context/context-block.js";
 export interface AgentSystemPrompt {
   /** 仅供本地诊断和召回分组，保留编排后的层内顺序。 */
   contextBlocks?: readonly ContextBlock[];
+  mergedRules?: readonly { id: string; sourceKey: string }[];
   /** 兼容旧调用方；若同时提供 stablePrefix，则按 DL-202 分层拼装。 */
   required: string;
   /** DL-239 Layer 1：跨会话长期稳定前缀（固定指令、完整核心设定、工具规则与技能清单，BP1 与 tools 共享）。 */

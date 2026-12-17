@@ -9,7 +9,8 @@ export const reminders: ContextProvider = (frame, draft) => {
   const { antiOmniscience, roleplay, guardrailsEnabled, resolvedPreset, phoneReply, sceneReply, writableSceneOutput,
     hasSpriteOrVoiceTag, inlinePerf, directCharacterReply, groupChat, sceneFeatureActive, channelScope } = policy;
   let requiredFooter: string;
-  const knownFactsReminder = antiOmniscience
+  const examples = !!projection.sceneExamples;
+  const knownFactsReminder = antiOmniscience && !examples
     ? "可以即兴写现在。按说话人的视角分清谁做的、谁亲眼见到、谁只提议过。你可以偏心或让步，事实归属仍和原话一致。没看到的结果、别人的私下交流，留着问本人。"
     : "";
   if (phoneReply) {
@@ -18,10 +19,10 @@ export const reminders: ContextProvider = (frame, draft) => {
     const footerParts = [
       "【本轮提醒】紧扣眼前情境回应，不代用户发言或描写内心",
     ];
-    if (!writableSceneOutput) {
+    if (!writableSceneOutput && !examples) {
       footerParts.push("需引用记忆先查证，勿虚构工具调用与结果");
     }
-    if (hasSpriteOrVoiceTag && inlinePerf !== null) {
+    if (hasSpriteOrVoiceTag && inlinePerf !== null && !policy.lightweight) {
       const perfTagSample =
         inlinePerf.sprites.length > 0 && inlinePerf.voiceEmotion
           ? "[[nd:sprite=...;voice=...]]"
@@ -49,7 +50,7 @@ export const reminders: ContextProvider = (frame, draft) => {
     ? input.sceneLedger?.state.goals ?? [] : [];
   if (roleplay && directCharacterReply) {
     if (guardrailsEnabled) requiredFooter += "尊重当事人当前的意愿和限制，沉默不代表同意。";
-    if ((input.dialogueMode ?? "chat") === "chat" && (resolvedPreset?.replyPacing ?? "auto") === "auto" &&
+    if (!examples && (input.dialogueMode ?? "chat") === "chat" && (resolvedPreset?.replyPacing ?? "auto") === "auto" &&
         guardrailsEnabled && (resolvedPreset?.guardrailRules.emotionalDrive ?? true)) {
       requiredFooter += "按自己的说话习惯回应眼前最要紧的事，说到需要对方接话就停。";
     }
@@ -59,7 +60,7 @@ export const reminders: ContextProvider = (frame, draft) => {
       const evidence = decisionEvidence(userMessages.join(" "), recent
         .map(text => ({ text, phone: phoneReply })), goals, asking);
       if (evidence) draft.add("optional", "history.stance", "本人近期原话和目标记录", evidence);
-      if (!frame.stage) requiredFooter += "先想自己在意的事。碰到取舍，按自己的脾性拿主意，让偏爱和代价落在具体言行里。";
+      if (!frame.stage && !examples) requiredFooter += "先想自己在意的事。碰到取舍，按自己的脾性拿主意，让偏爱和代价落在具体言行里。";
       if (!frame.stage?.entering && (input.previousUserAt || input.recentReplies?.length)) {
         requiredFooter += "如果先前的打算在此刻仍要紧，接着往下走。条件变了可以改主意。";
       }
@@ -72,7 +73,7 @@ export const reminders: ContextProvider = (frame, draft) => {
       requiredFooter += "\n" + pendingProgressHint(goals, asking, true);
     }
   }
-  if (roleplay && antiOmniscience && sceneReply) {
+  if (roleplay && antiOmniscience && sceneReply && !examples) {
     requiredFooter += (resolvedPreset?.interiority === "allow_inline" ? "内心描写只限自己。" : "旁白只写镜头能拍到的事。") +
       "对方的决定和行动留给对方。照角色的方式表达，不在正文解说性格标签。";
   }
