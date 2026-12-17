@@ -7,7 +7,7 @@ import { resolveEffectiveRolePreset } from "../../domain/dialogue-preset.js";
 import { createEmptyWindowSceneState, type DialogueMode } from "../../domain/scene-ledger.js";
 import type { ConversationStore } from "../../storage/conversation/conversation-store.js";
 import { SceneLedgerStore } from "../../storage/conversation/scene-ledger-store.js";
-import { SceneExtractionStore } from "../../storage/conversation/scene-extraction-store.js";
+import { SceneFieldStore } from "../../storage/conversation/scene-field-store.js";
 import { StageVerificationStore } from "../../storage/conversation/stage-verification-store.js";
 import { RoleDialoguePresetStore } from "../../storage/role/role-dialogue-preset-store.js";
 import type { CardRuntimeFactory } from "./roleplay/card-runtime.js";
@@ -44,15 +44,16 @@ export function prepareRoleplayTurn(input: {
   const initialRoleMeta = store.getRoleContext();
   const sceneLedgerStore = directDialogue ? new SceneLedgerStore(db, roleId) : null;
   const sceneStateRecord = sceneLedgerStore?.getWindowState(windowId, dialogueMode) ?? null;
-  const tail = sceneStateRecord?.lastMessageId
-    ? new SceneExtractionStore(db, roleId).get(sceneStateRecord.lastMessageId) : null;
-  // 手工修订后沿用新版本，旧任务不应再遮住用户刚改好的状态。
-  const sceneIncomplete = !!tail && tail.expectedVersion === sceneStateRecord?.version &&
-    (tail.status === "pending" || tail.status === "running" || tail.status === "failed" || tail.status === "stale");
   const autonomyStageId =
     !directDialogue && !isAdminSeat(initialRoleMeta.builtinKey) && initialRoleMeta.definitionPayload.stageCardSet
       ? activeMainStage(db, roleId) : null;
   const frozenSceneState = resumedStage ? resumedStage.sceneState : sceneStateRecord?.state ?? null;
+  // 演出与阶段回执保留原快照。只有提示、世界书及接话读取待核对字段的投影。
+  const projection = frozenSceneState && sceneStateRecord && resolvedPreset
+    ? new SceneFieldStore(db, roleId).project(frozenSceneState, {
+        windowId, stageEntryId: sceneStateRecord.stageEntryId, lastMessageId: sceneStateRecord.lastMessageId,
+        definitionRevision: initialRoleMeta.definitionRevision, presetVersion: resolvedPreset.version,
+      }) : null;
   const cardRuntime = cards.create(initialRoleMeta,
     resumedStage?.stageId ?? frozenSceneState?.progression?.currentStageId ?? autonomyStageId,
     { roleId, definitionRevision: initialRoleMeta.definitionRevision });
@@ -83,8 +84,8 @@ export function prepareRoleplayTurn(input: {
     snapshot: frozenSceneState ?? createEmptyWindowSceneState(dialogueMode),
   };
   return {
-    resolvedPreset, initialRoleMeta, sceneLedgerStore, sceneStateRecord, frozenSceneState, sceneIncomplete,
-    protectPlace: sceneIncomplete && tail.protectPlace,
+    resolvedPreset, initialRoleMeta, sceneLedgerStore, sceneStateRecord, frozenSceneState,
+    promptScene: projection?.state ?? frozenSceneState, uncertainKeys: projection?.uncertainKeys ?? [],
     cardRuntime, replyStageId, cardRevision, stageHistory, stageVerificationStore,
     frozenReplyStage, transitionAnchor, stageJustChanged, replyStageSnapshot,
   };

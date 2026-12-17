@@ -1,3 +1,4 @@
+import { LIVE_MESSAGE_SQL } from "../../storage/memory/experience-reference-store.js";
 import type Database from "better-sqlite3";
 import type { StageTransitionRule } from "../../domain/stage-card.js";
 import {
@@ -83,8 +84,8 @@ export function collectStageEvidenceRounds(
     `WITH eligible AS (
        SELECT message_id, sequence,
               COALESCE(processed_by_execution_id, execution_id, message_id) AS round_key
-         FROM messages
-        WHERE window_id = ? AND deleted_at IS NULL AND is_opening = 0 AND sequence <= ?
+         FROM messages m
+        WHERE window_id = ? AND ${LIVE_MESSAGE_SQL} AND is_opening = 0 AND sequence <= ?
           AND (sender = 'user' OR (status IN ('completed', 'interrupted', 'receipt_delivered') AND content <> ''))
      ), latest_rounds AS (
        SELECT round_key, MAX(sequence) AS last_sequence

@@ -2,7 +2,7 @@ import type { AgentSceneOutputContext, ClaimedMessage } from "../../../domain/co
 import type { ExecutionRecord, MessageChannel } from "../../../domain/conversation-records.js";
 import type { ResolvedDialoguePreset } from "../../../domain/dialogue-preset.js";
 import type { CapturedTagBlock } from "../../../domain/inline-capture-tags.js";
-import { createEmptyWindowSceneState, type SceneLedgerPatch, type WindowSceneState } from "../../../domain/scene-ledger.js";
+import type { SceneLedgerPatch, WindowSceneState } from "../../../domain/scene-ledger.js";
 import type { TurnPresentation } from "../turn-engine.js";
 import type { RoleSceneExtraction } from "../scene-extraction-service.js";
 import type { OutfitBrief } from "./prompt-input.js";
@@ -14,19 +14,6 @@ export { sceneSourceKey };
 interface OutputPlan {
   readonly checkpoint?: AgentSceneOutputContext;
   readonly extractor?: RoleSceneExtraction;
-}
-
-/** 待补期间只把宿主确定的事实当作现状。对话仍从正常历史通道送入，避免重复引用或把旧值当成最新值。 */
-export function confirmedSceneView(state: WindowSceneState, protectPlace: boolean): WindowSceneState {
-  const { clockMode, location, subLocation, backgroundCategory } = state.timeAndScene;
-  const view = createEmptyWindowSceneState(clockMode === "story" ? "story" : "chat");
-  if (protectPlace) Object.assign(view.timeAndScene, { location, subLocation, backgroundCategory });
-  view.userLocked = state.userLocked;
-  view.custom = state.custom;
-  view.capturedBlocks = state.capturedBlocks;
-  if (state.progression) view.progression = state.progression;
-  if (state.roleAttire) view.roleAttire = state.roleAttire;
-  return view;
 }
 
 export function planSceneOutput(input: {

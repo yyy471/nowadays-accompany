@@ -750,6 +750,7 @@ export class ConversationService {
         });
       },
     );
+    this.context.memoryRuntime?.kick(roleId);
     return {
       message: result.message,
       previousContent: result.previousContent,
@@ -810,6 +811,7 @@ export class ConversationService {
         });
       },
     );
+    this.context.memoryRuntime?.kick(roleId);
     return {
       message: result.message,
       alreadyDeleted: result.alreadyDeleted,
@@ -860,6 +862,7 @@ export class ConversationService {
         },
       });
     });
+    this.context.memoryRuntime?.kick(roleId);
     this.state.blockedWindows.delete(windowKey(roleId, windowId));
     const reason = this.scheduler.roleWaitReason(roleId, windowId);
     const decisionScheduled =

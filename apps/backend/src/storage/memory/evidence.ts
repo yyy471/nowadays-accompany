@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { derivedTool, ExperienceReferenceStore, LIVE_MESSAGE_SQL, type RoomWitnesses } from "./experience-reference-store.js";
 import type Database from "better-sqlite3";
 import { extractMcpWebFragments, parseWebJson } from "../../domain/web-reading.js";
 
@@ -10,7 +11,7 @@ export const SPOKEN_REPLY_SQL = `w.source <> '${INTERNAL_WINDOW_SOURCE}' AND m.s
   AND m.status IN ('completed', 'interrupted') AND length(trim(m.content)) > 0`;
 
 /** 范围调用方另行校验角色和窗口；此处只判断可回查的消息生命状态。 */
-export const VISIBLE_HISTORY_MESSAGE_SQL = `m.deleted_at IS NULL AND (
+export const VISIBLE_HISTORY_MESSAGE_SQL = `${LIVE_MESSAGE_SQL} AND (
   (m.sender = 'user' AND m.processed_by_execution_id IS NOT NULL)
   OR (m.sender = 'assistant' AND m.status IN ('completed', 'interrupted'))
 )`;
@@ -38,7 +39,12 @@ function messageOwnerExecutionSql(alias: string): string {
 export function evidenceRoundShieldSql(alias = "er"): string {
   const owner = messageOwnerExecutionSql("m");
   return `(
-    ${alias}.source_kind = 'message' AND EXISTS (
+    EXISTS (SELECT 1 FROM experience_references xr WHERE xr.evidence_id=${alias}.evidence_id AND xr.status='revoked')
+    OR ${alias}.source_kind = 'tool_result' AND EXISTS (
+      SELECT 1 FROM tool_calls tc WHERE tc.tool_call_id=${alias}.source_id
+        AND (tc.tool_name GLOB 'memory_*' OR tc.tool_name IN ('history_lookup','state_update','role_chat_reply'))
+    )
+    OR ${alias}.source_kind = 'message' AND EXISTS (
       SELECT 1
         FROM messages m
         JOIN windows w ON w.window_id = m.window_id
@@ -99,6 +105,7 @@ interface EvidenceInput {
   sourceStatus: string;
   occurredAt: string;
   localDate: string;
+  room?: RoomWitnesses;
 }
 
 export function sha256(value: string): string {
@@ -231,7 +238,7 @@ export function registerToolResultEvidence(
        WHERE tr.tool_call_id = ? AND t.role_id = ?`,
     )
     .get(input.toolCallId, input.roleId) as ToolEvidenceRow | undefined;
-  if (!row || isWebResult(row)) {
+  if (!row || isWebResult(row) || derivedTool(row.tool_name)) {
     return false;
   }
   upsertEvidence(db, {
@@ -330,7 +337,7 @@ export function backfillEvidence(
   for (const item of rows) {
     if (item.kind === "message") {
       const row = item.row as MessageEvidenceRow;
-      upsertEvidence(db, {
+      writeEvidence(db, {
         roleId: role.role_id,
         sourceKind: "message",
         sourceId: row.message_id,
@@ -340,11 +347,11 @@ export function backfillEvidence(
         sourceStatus: row.status,
         occurredAt: row.created_at,
         localDate: localDateFromIso(row.created_at, timeZone),
-      });
+      }, undefined, true);
       continue;
     }
     const row = item.row as ToolEvidenceRow;
-    upsertEvidence(db, {
+    writeEvidence(db, {
       roleId: role.role_id,
       sourceKind: "tool_result",
       sourceId: row.tool_call_id,
@@ -354,7 +361,7 @@ export function backfillEvidence(
       sourceStatus: row.status,
       occurredAt: row.saved_at,
       localDate: localDateFromIso(row.saved_at, timeZone),
-    });
+    }, undefined, true);
   }
 }
 
@@ -391,6 +398,14 @@ export function upsertEvidence(
   input: EvidenceInput,
   now = new Date().toISOString(),
 ): void {
+  writeEvidence(db, input, now);
+}
+
+function writeEvidence(db: Database.Database, input: EvidenceInput, now = new Date().toISOString(), legacy = false, revision = 1): void {
+  if (!db.inTransaction) {
+    db.transaction(() => writeEvidence(db, input, now, legacy, revision)).immediate();
+    return;
+  }
   const existing = db
     .prepare(
       "SELECT evidence_id FROM evidence_records WHERE role_id = ? AND source_kind = ? AND source_id = ?",
@@ -411,6 +426,7 @@ export function upsertEvidence(
       input.executionId,
       existing.evidence_id,
     );
+    if (!legacy) new ExperienceReferenceStore(db).register(existing.evidence_id, input.room, revision);
     return;
   }
   const sequence = (
@@ -443,4 +459,26 @@ export function upsertEvidence(
   db.prepare(
     "INSERT INTO evidence_processing (evidence_id, status, updated_at) VALUES (?, 'pending', ?)",
   ).run(evidenceId, now);
+  if (!legacy) new ExperienceReferenceStore(db).register(evidenceId, input.room, revision);
+}
+
+/** 已提交的旧锚不可换绑。正常末轮尚未整理，可原位替换待办，不增加待处理证据数。 */
+export function replaceRevisedEvidence(db: Database.Database, roleId: string, kind: "message" | "group_turn",
+  sourceId: string, now: string, room?: RoomWitnesses): void {
+  const old = db.prepare(`SELECT er.*,r.source_revision FROM evidence_records er JOIN experience_references r USING(evidence_id)
+    WHERE er.role_id=? AND er.source_kind=? AND er.source_id=? AND r.status='revoked'`).get(roleId, kind, sourceId) as
+    { evidence_id: string; source_revision: number; execution_id: string | null; window_id: string | null;
+      source_status: string; occurred_at: string; local_date: string } | undefined;
+  if (!old) return;
+  const id = old.evidence_id;
+  if (db.prepare(`SELECT 1 FROM memory_event_sources WHERE evidence_id=?
+    UNION ALL SELECT 1 FROM memory_evidence_segments WHERE evidence_id=?`).get(id, id)) {
+    db.prepare("UPDATE evidence_records SET source_id=? WHERE evidence_id=?").run("revoked:" + id, id);
+  } else {
+    db.prepare("DELETE FROM evidence_processing WHERE evidence_id=?").run(id);
+    db.prepare("DELETE FROM evidence_records WHERE evidence_id=?").run(id);
+  }
+  writeEvidence(db, { roleId, sourceKind: kind, sourceId, sourceStatus: old.source_status, windowId: old.window_id,
+    executionId: old.execution_id, taskId: null, occurredAt: old.occurred_at, localDate: old.local_date, ...(room && { room }) },
+    now, false, old.source_revision + 1);
 }

@@ -10,6 +10,7 @@ export function sceneSourceKey(execution: ExecutionRecord, lines: readonly Claim
   ])).digest("hex");
 }
 
-export function sceneReplyKey(content: string): string {
-  return createHash("sha256").update(content).digest("hex");
+export function sceneReplyKey(content: string, outputEpoch?: number): string {
+  // V60 兼容没有发布代际的历史执行。新消息把代际和正文一起冻结，防止同文重放。
+  return createHash("sha256").update(outputEpoch === undefined ? content : JSON.stringify([outputEpoch, content])).digest("hex");
 }

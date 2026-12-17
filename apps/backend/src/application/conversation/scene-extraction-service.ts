@@ -9,7 +9,7 @@ import type { ModelBindingResolver, SceneExtractionBinding } from "../resources/
 import type { ModelCallClaim } from "../resources/model-maintenance.js";
 import type { RoleAccess } from "../role/role-access.js";
 import { estimateWireRequestTokens, getTokenEstimationMeta } from "./context-budget.js";
-import { DeferredSceneExtraction, ownsExtraction, SCENE_EXTRACTION_CONCURRENCY } from "./deferred-scene-extraction.js";
+import { DeferredSceneExtraction, matchesPublishedReply, ownsExtraction, SCENE_EXTRACTION_CONCURRENCY } from "./deferred-scene-extraction.js";
 import {
   buildSceneExtractionPrompt,
   parseSceneExtraction,
@@ -201,9 +201,12 @@ export class SceneExtractionService {
       const execution = business.getExecution(roleId, executionId);
       if (execution.triggerType !== "user_message" || execution.status !== (job ? "completed" : "running") ||
           !execution.windowId || request.signal?.aborted) return null;
-      if (job && (job.windowId !== execution.windowId || job.executionId !== executionId ||
-          job.roleId !== roleId || job.bindingKey !== binding.bindingKey ||
-          !ownsExtraction(new SceneExtractionStore(business.db, roleId).get(job.messageId), job))) return null;
+      if (job) {
+        const queue = new SceneExtractionStore(business.db, roleId);
+        if (job.windowId !== execution.windowId || job.executionId !== executionId ||
+            job.roleId !== roleId || job.bindingKey !== binding.bindingKey ||
+            !ownsExtraction(queue.get(job.messageId), job) || !matchesPublishedReply(queue, job, input.reply)) return null;
+      }
       return new ModelCallStore(business.db, roleId).startModelCall({
         executionId, resourceId, modelName, protocol: config.protocol,
         purpose: "user_chat", callKind: "other", counted: false, now: started.toISOString(),

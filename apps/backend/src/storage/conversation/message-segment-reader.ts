@@ -1,3 +1,4 @@
+import { LIVE_MESSAGE_SQL } from "../memory/experience-reference-store.js";
 import type Database from "better-sqlite3";
 import type { SpriteMotion } from "../../domain/appearance.js";
 import type { MessageSegmentRecord } from "../../domain/conversation.js";
@@ -39,7 +40,7 @@ export class MessageSegmentReader {
            LEFT JOIN executions e ON e.execution_id = m.execution_id
            JOIN windows w ON w.window_id = m.window_id
           WHERE s.message_id = ? AND w.role_id = ? AND s.ordinal >= ?
-            AND m.deleted_at IS NULL
+            AND ${LIVE_MESSAGE_SQL}
           ORDER BY s.ordinal ASC`,
       )
       .all(messageId, this.roleId, fromOrdinal) as SegmentRow[];
@@ -54,7 +55,7 @@ export class MessageSegmentReader {
            LEFT JOIN executions e ON e.execution_id = m.execution_id
            JOIN windows w ON w.window_id = s.window_id
           WHERE s.segment_id = ? AND s.window_id = ? AND w.role_id = ?
-            AND m.deleted_at IS NULL`,
+            AND ${LIVE_MESSAGE_SQL}`,
       )
       .get(segmentId, windowId, this.roleId) as SegmentRow | undefined;
     if (!row) {
@@ -78,7 +79,7 @@ export class MessageSegmentReader {
            LEFT JOIN executions e ON e.execution_id = m.execution_id
            JOIN windows w ON w.window_id = m.window_id
           WHERE s.window_id = ? AND w.role_id = ?
-            AND m.deleted_at IS NULL
+            AND ${LIVE_MESSAGE_SQL}
             AND s.message_id IN (${placeholders})
           ORDER BY m.sequence ASC, s.ordinal ASC`,
       )
@@ -93,7 +94,7 @@ export class MessageSegmentReader {
       "JOIN windows w ON w.window_id = m.window_id LEFT JOIN executions e ON e.execution_id = m.execution_id " +
       "WHERE w.role_id = ? AND m.window_id = ? AND m.sender = 'assistant' AND m.channel = 'scene' " +
       "AND m.status IN ('completed', 'interrupted') " +
-      "AND m.deleted_at IS NULL AND COALESCE(e.dialogue_mode, 'chat') = ? " +
+      `AND ${LIVE_MESSAGE_SQL} AND COALESCE(e.dialogue_mode, 'chat') = ? ` +
       "ORDER BY m.sequence DESC, s.ordinal DESC LIMIT 1",
     ).get(this.roleId, windowId, mode) as { background_json: string | null; status: string; updated_at: string } | undefined;
     if (row?.status !== "interrupted" || (ledgerUpdatedAt !== null && row.updated_at <= ledgerUpdatedAt)) return undefined;

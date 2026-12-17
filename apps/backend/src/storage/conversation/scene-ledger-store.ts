@@ -11,7 +11,11 @@
 
 import type Database from "better-sqlite3";
 import { AppError } from "../../domain/errors.js";
-import { amendSceneFrames, type SceneAmendmentInput } from "./scene-ledger-amendment.js";
+import { changedSceneFields, type SceneFieldCommitResult } from "../../domain/scene-field-overlay.js";
+import { SceneFieldStore } from "./scene-field-store.js";
+import { amendSceneFrames, carrySceneChanges, type SceneAmendmentInput } from "./scene-ledger-amendment.js";
+import { finishFieldCommit, selectFieldCommit } from "./scene-field-commit.js";
+import type { SceneExtractionJob } from "./scene-extraction-store.js";
 import { StageVerificationStore, type StageActivationInput, type StageEntry } from "./stage-verification-store.js";
 import {
   createEmptyWindowSceneState,
@@ -209,12 +213,14 @@ function cloneUserLocked(state: WindowSceneState): SceneUserLocked {
 
 export class SceneLedgerStore {
   private readonly stageVerification: StageVerificationStore;
+  private readonly fields: SceneFieldStore;
 
   constructor(
     private readonly db: Database.Database,
     private readonly roleId: string,
   ) {
     this.stageVerification = new StageVerificationStore(db, roleId);
+    this.fields = new SceneFieldStore(db, roleId);
   }
 
   /** 读取窗口最新账本；尚无记录时返回对应模式的空状态与版本 0。 */
@@ -332,6 +338,14 @@ export class SceneLedgerStore {
           ? (row?.last_message_id ?? null)
           : input.lastMessageId;
       this.upsertWindowState(input.windowId, nextVersion, state, lastMessageId, nextMeta, input.now);
+      // 正文和补写由各自的提交点携带真实来源。面板整份回传也只推进实际变化的字段。
+      if (input.userEdit || !input.sectionMeta) {
+        const sequence = lastMessageId ? this.db.prepare("SELECT sequence FROM messages WHERE window_id=? AND message_id=?")
+          .pluck().get(input.windowId, lastMessageId) as number | undefined : undefined;
+        this.fields.record({ windowId: input.windowId, version: nextVersion, now: input.now,
+          messageId: null, sequence: sequence ?? 0 },
+          changedSceneFields(prevState ?? createEmptyWindowSceneState(fallbackClock), state), input.userEdit === true);
+      }
       // 人工更正与作废旧候选一起提交。提取补写和普通回复不能中止同批尚待核对的事实。
       if (input.userEdit) this.stageVerification.invalidateWindow(input.windowId, input.now);
       return {
@@ -465,6 +479,9 @@ export class SceneLedgerStore {
         sectionMeta: nextMeta,
         now: input.now,
       });
+      this.fields.advance({ ...input, version: saved.version }, latest.state, saved.state,
+        input.laterSceneFromVersion === latest.version, input.patches.some(p => p.timeAndScene?.location !== undefined),
+        input.outfitChanged === true);
 
       this.saveMessageSnapshot({
         messageId: input.messageId,
@@ -523,6 +540,9 @@ export class SceneLedgerStore {
       const nextVersion = actualVersion + 1;
       const resetMeta = emptySectionMeta();
       this.upsertWindowState(input.windowId, nextVersion, state, null, resetMeta, input.now);
+      this.fields.invalidate(input.now, input.windowId);
+      this.fields.record({ windowId: input.windowId, version: nextVersion, sequence: 0, messageId: null, now: input.now },
+        changedSceneFields(prevDecoded ?? createEmptyWindowSceneState(input.dialogueMode), state), true);
       const stageEntry = this.stageVerification.enterStage(input.windowId,
         this.stageVerification.readEvidence(input.windowId).throughSequence);
       this.stageVerification.invalidateWindow(input.windowId, input.now);
@@ -605,6 +625,7 @@ export class SceneLedgerStore {
           : input.lastMessageId;
       this.upsertWindowState(input.windowId, nextVersion, state, lastMessageId, nextMeta, input.now);
       // 手动指定同名阶段或改变锁定也要隔离先前的复核和承接记录。
+      this.fields.invalidate(input.now, input.windowId);
       const stageEntry = this.stageVerification.enterStage(input.windowId,
         this.stageVerification.readEvidence(input.windowId).throughSequence);
       this.stageVerification.invalidateWindow(input.windowId, input.now);
@@ -672,6 +693,7 @@ export class SceneLedgerStore {
       this.upsertWindowState(input.windowId, nextVersion, state, row.last_message_id, nextMeta, input.now);
       // 锚后到达的来信还未在本次现场得到回复，留给下轮独立取证。
       const nextEntry = this.stageVerification.enterStage(input.windowId, anchor.sequence);
+      this.fields.invalidate(input.now, input.windowId);
       const stamped = this.db
         .prepare(
           `UPDATE message_scene_snapshots
@@ -707,8 +729,19 @@ export class SceneLedgerStore {
     })();
   }
 
-  /** 调用方在同一事务内确认队首和消息修订。这里再次核对整段快照，全部通过后才写入。 */
+  /** 旧调用没有逐字段基线，仍要求末轮快照和窗口完全相同。 */
   amendExtractedScene(input: SceneAmendmentInput): WindowSceneStateRecord | null {
+    return this.writeAmendment(input, null)?.record ?? null;
+  }
+
+  /** 应用层已在同一事务复核原文、代际和授权。字段筛选在读完全部合法快照之后执行。 */
+  commitExtractedFields(input: SceneAmendmentInput, job: SceneExtractionJob): SceneFieldCommitResult {
+    const result = this.writeAmendment(input, job);
+    return result?.fields ?? { applied: [], skipped: [], conflicts: [], stale: true,
+      resultingVersion: this.getWindowState(input.windowId, input.dialogueMode).version };
+  }
+
+  private writeAmendment(input: SceneAmendmentInput, job: SceneExtractionJob | null) {
     const { windowId, dialogueMode, expectedVersion, chain, stageEntryId, now } = input;
     if (!chain.length) return null;
     return this.db.transaction(() => {
@@ -724,7 +757,9 @@ export class SceneLedgerStore {
           ORDER BY s.sequence LIMIT ?`,
       ).all(this.roleId, windowId, chain[0]!.sequence, chain.length + 1) as (SnapshotRow & { status: string })[];
       if (rows.length !== chain.length) return null;
-      const originals = [];
+      const originals: {
+        data: Record<string, unknown>; flags: Record<string, unknown>; snapshot: WindowSceneState; changeFlags: SceneChangeFlags;
+      }[] = [];
       for (const [i, row] of rows.entries()) {
         if (row.status !== "completed" || row.message_id !== chain[i]!.messageId ||
             row.sequence !== chain[i]!.sequence || (i > 0 && row.sequence <= rows[i - 1]!.sequence)) return null;
@@ -740,8 +775,17 @@ export class SceneLedgerStore {
           return null;
         }
       }
-      if (extractChangedSectionKeys(originals.at(-1)!.snapshot, latest.state).length) return null;
-      const { frames, lastChanged, invalid } = amendSceneFrames(input, originals);
+      const tail = originals.at(-1)!.snapshot;
+      if (!job && extractChangedSectionKeys(tail, latest.state).length) return null;
+      if (job && (job.windowId !== windowId || job.roleId !== this.roleId || job.stageEntryId !== stageEntryId ||
+          job.messageId !== chain[0]!.messageId || job.sequence !== chain[0]!.sequence ||
+          job.version > expectedVersion || job.dialogueMode !== dialogueMode)) return null;
+      const selected = job && selectFieldCommit(this.fields, job, originals[0]!.snapshot, input);
+      const { frames, lastChanged, invalid } = amendSceneFrames(selected ? { ...input, patch: selected.patch } : input, originals);
+      const finish = (record: WindowSceneStateRecord) => ({
+        record, fields: job && selected ? finishFieldCommit(this.fields, job, originals[0]!.snapshot,
+          frames[0]!.snapshot, selected, record.version, now) : null,
+      });
       const update = this.db.prepare(
         `UPDATE message_scene_snapshots SET snapshot_json = ?, change_flags_json = ?
           WHERE message_id = ? AND role_id = ? AND window_id = ? AND sequence = ?`,
@@ -758,24 +802,24 @@ export class SceneLedgerStore {
         const saved = frame === original ? rows[i]!.snapshot_json : JSON.stringify({ ...original.data, ...frame.snapshot });
         update.run(saved, JSON.stringify(flags), chain[i]!.messageId, this.roleId, windowId, chain[i]!.sequence);
       }
-      if (!lastChanged.size) return latest;
-      const state = frames.at(-1)!.snapshot;
+      if (!lastChanged.size) return finish(latest);
+      const state = job ? carrySceneChanges(tail, frames.at(-1)!.snapshot, latest.state) : frames.at(-1)!.snapshot;
       const lastUpdatedSeq = { ...latest.sectionMeta.lastUpdatedSeq };
       const updatedKeys = new Set(latest.sectionMeta.updatedKeys);
       for (const [key, sequence] of lastChanged) {
-        lastUpdatedSeq[key] = sequence;
+        lastUpdatedSeq[key] = Math.max(lastUpdatedSeq[key] ?? 0, sequence);
         // “本轮更新”只标窗口锚点这一轮；早先消息的补写不会变成末轮的新动作。
         if (sequence === chain.at(-1)!.sequence) updatedKeys.add(key);
-        else updatedKeys.delete(key);
+        else if (lastUpdatedSeq[key] === sequence) updatedKeys.delete(key);
       }
-      return this.saveWindowState({
+      return finish(this.saveWindowState({
         windowId, state, expectedVersion, now,
         sectionMeta: {
           updatedKeys: [...updatedKeys],
           staleKeys: latest.sectionMeta.staleKeys.filter(key => !lastChanged.has(key)),
           lastUpdatedSeq,
         },
-      });
+      }));
     })();
   }
 
@@ -979,12 +1023,15 @@ export class SceneLedgerStore {
       const nextVersion = actualVersion + 1;
       const rollbackMeta = emptySectionMeta();
       this.upsertWindowState(windowId, nextVersion, state, lastMessageId, rollbackMeta, now);
+      this.fields.rollback({ windowId, version: nextVersion, now, messageId: lastMessageId, sequence: row?.sequence ?? 0 },
+        prevDecoded ?? createEmptyWindowSceneState(dialogueMode), state);
       // 重答沿用仍在的来信，不能把它一起纳入已处理下界。上一个现场和手动入阶段之前的旧证仍受限。
       const sameEntry = (currentStage?.currentStageId ?? defaultStageId) === state.progression?.currentStageId &&
         (transition ?? null) === (state.progression?.lastTransitionMessageId ?? null);
       const stageEntry = sameEntry ? previousEntry
         : this.stageVerification.enterStage(windowId, Math.max(row?.sequence ?? 0,
           origin?.afterSequence ?? previousEntry.stageEnteredAfterSequence), origin?.restoredEntryId);
+      if (!sameEntry) this.fields.invalidate(now, windowId);
       if (transition && origin?.status === "regenerating" && !sameEntry) {
         // 原回复暂时收起。记录这一次回退，供失败结算及重启恢复核对，无需另存现场内容。
         this.db.prepare(`UPDATE message_scene_snapshots SET snapshot_json = json_set(snapshot_json,
@@ -1026,17 +1073,46 @@ export class SceneLedgerStore {
           AND (length(n.content) > 0 OR EXISTS (SELECT 1 FROM message_segments seg WHERE seg.message_id = n.message_id)))`)
       .get({ roleId: this.roleId, windowId, previousExecutionId, attemptedExecutionId: attemptedExecutionId ?? null }) as
         { message_id: string; sequence: number; dialogue_mode: DialogueMode; evidence_version: number } | undefined;
-    if (!anchor) return;
+    if (!anchor) {
+      this.restoreDeferredScene(windowId, previousExecutionId, now, attemptedExecutionId);
+      return;
+    }
     const state = this.getMessageSnapshot(anchor.message_id)?.snapshot;
     if (state?.progression?.lastTransitionMessageId !== anchor.message_id || state.progression.stageLocked) return;
     const current = this.getWindowState(windowId, anchor.dialogue_mode);
     state.userLocked = cloneUserLocked(current.state);
     this.upsertWindowState(windowId, current.version + 1, state, anchor.message_id, emptySectionMeta(), now);
+    this.fields.rollback({ windowId, version: current.version + 1, now, messageId: anchor.message_id, sequence: anchor.sequence },
+      current.state, state);
     const entry = this.stageVerification.enterStage(windowId, anchor.sequence);
     this.db.prepare(`UPDATE message_scene_snapshots SET snapshot_json = json_set(json_remove(snapshot_json, '$.stageRollback'),
       '$.activationEntryId', ?, '$.activationEvidenceVersion', ?) WHERE role_id = ? AND window_id = ? AND message_id = ?`)
       .run(entry.stageEntryId, anchor.evidence_version, this.roleId, windowId, anchor.message_id);
     this.stageVerification.invalidateWindow(windowId, now);
+  }
+
+  /** 原回复未换段时，只有紧接回退的一次失败可恢复。已终结的任务不重派，也不绕过阶段复核。 */
+  private restoreDeferredScene(windowId: string, executionId: string, now: string, attemptedExecutionId?: string) {
+    const row = this.db.prepare(`SELECT j.message_id, j.dialogue_mode, j.status FROM scene_extraction_jobs j
+      JOIN messages m ON m.message_id=j.message_id AND m.execution_id=j.execution_id AND m.sequence=j.sequence
+      JOIN roles r ON r.role_id=j.role_id AND r.definition_revision=j.definition_revision
+      JOIN window_scene_states w ON w.window_id=j.window_id AND w.role_id=j.role_id
+      JOIN message_scene_snapshots s ON s.message_id=m.message_id AND s.window_id=w.window_id AND s.role_id=r.role_id
+      LEFT JOIN role_dialogue_presets p ON p.role_id=r.role_id
+      WHERE j.role_id=? AND j.window_id=? AND j.execution_id=? AND j.stage_entry_id=?
+        AND j.preset_version=coalesce(p.version,0) AND m.deleted_at IS NULL AND m.status='completed'
+        AND w.version=coalesce(j.applied_version,j.expected_version)+1
+        AND json_extract(s.snapshot_json,'$.stageRollback') IS NULL
+        AND NOT EXISTS (SELECT 1 FROM messages n WHERE n.window_id=m.window_id AND n.sequence>m.sequence
+          AND n.sender='assistant' AND (n.deleted_at IS NULL OR n.execution_id=?) AND length(n.content)>0)`)
+      .get(this.roleId, windowId, executionId, this.stageVerification.getStageEntry(windowId).stageEntryId,
+        attemptedExecutionId ?? null) as { message_id: string; dialogue_mode: DialogueMode; status: string } | undefined;
+    if (!row) return;
+    const restored = this.rollbackToLatestActiveMessage(windowId, row.dialogue_mode, now);
+    if (restored.lastMessageId !== row.message_id || (row.status !== "running" && row.status !== "pending")) return;
+    this.db.prepare(`UPDATE pending_scene_fields SET status='pending',updated_at=?
+      WHERE role_id=? AND window_id=? AND message_id=? AND status='invalidated'`)
+      .run(now, this.roleId, windowId, row.message_id);
   }
 
   private upsertWindowState(

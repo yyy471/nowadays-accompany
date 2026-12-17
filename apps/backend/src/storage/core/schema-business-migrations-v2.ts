@@ -7,6 +7,7 @@ import {
   type RoleDialoguePresetConfig,
 } from "../../domain/dialogue-preset.js";
 import { MemoryStore } from "../memory/memory-store.js";
+import { backfillExperienceReferences } from "../memory/experience-reference-store.js";
 import { backfillEvidence } from "../memory/evidence.js";
 import { restoreAutonomyShareLinks } from "../conversation/autonomy-store.js";
 import { TASK_REPLY_REQUESTS_SCHEMA_SQL } from "../conversation/task-reply-requests.js";
@@ -53,6 +54,7 @@ import {
   migrateBusinessV22,
 } from "./schema-business-migrations.js";
 import {
+  BUSINESS_TRIGGERS,
   BUSINESS_COLUMNS,
   BUSINESS_INDEXES,
 } from "./schema-business-verify.js";
@@ -1158,6 +1160,195 @@ CREATE INDEX IF NOT EXISTS idx_diary_write_recovery
   ON diary_write_journal(role_id, state, created_at);
 `;
 
+export const BUSINESS_SCHEMA_V62_SQL = BUSINESS_SCHEMA_V61_SQL + BUSINESS_V62_SQL;
+
+// 每个修订独立留锚。末轮编辑会替换待整理记录，历史锚不能级联指向新原话。
+const BUSINESS_V63_SQL = `
+CREATE TABLE IF NOT EXISTS experience_references (
+  evidence_id TEXT PRIMARY KEY NOT NULL,
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  scope_kind TEXT NOT NULL CHECK(scope_kind IN ('direct','room','exchange','autonomy')),
+  scope_id TEXT NOT NULL, channel TEXT CHECK(channel IN ('scene','phone')),
+  source_id TEXT NOT NULL, source_revision INTEGER NOT NULL CHECK(source_revision > 0),
+  actor_id TEXT, occurred_at TEXT NOT NULL, story_time TEXT, content_hash TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('completed','interrupted','revoked')),
+  revoked_reason TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  CHECK((scope_kind='direct') = (channel IS NOT NULL))
+);
+CREATE TABLE IF NOT EXISTS experience_participants (
+  evidence_id TEXT NOT NULL REFERENCES experience_references(evidence_id) ON DELETE CASCADE,
+  participant_id TEXT NOT NULL, relation TEXT NOT NULL CHECK(relation IN ('actor','recipient','witness')),
+  PRIMARY KEY(evidence_id, participant_id, relation)
+);
+CREATE TABLE IF NOT EXISTS experience_derivations (
+  evidence_id TEXT NOT NULL REFERENCES experience_references(evidence_id) ON DELETE CASCADE,
+  target_kind TEXT NOT NULL, target_id TEXT NOT NULL,
+  PRIMARY KEY(evidence_id, target_kind, target_id)
+);
+CREATE TABLE IF NOT EXISTS memory_fact_versions (
+  fact_version_id TEXT PRIMARY KEY NOT NULL,
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  subject_id TEXT NOT NULL, predicate TEXT NOT NULL, object_id TEXT, value TEXT NOT NULL, scope_key TEXT NOT NULL,
+  cardinality TEXT NOT NULL CHECK(cardinality IN ('single','multiple')),
+  modality TEXT NOT NULL CHECK(modality IN ('fact','plan','transient','speculation','reported','denial')),
+  time_domain TEXT NOT NULL CHECK(time_domain IN ('real_utc','story')),
+  valid_from TEXT NOT NULL, valid_to TEXT, original_valid_to TEXT, recorded_from TEXT NOT NULL, recorded_to TEXT,
+  confidence REAL NOT NULL CHECK(confidence BETWEEN 0 AND 1),
+  status TEXT NOT NULL CHECK(status IN ('candidate','active','superseded','disputed','revoked')),
+  locked INTEGER NOT NULL DEFAULT 0 CHECK(locked IN (0,1)),
+  authority TEXT NOT NULL CHECK(authority IN ('user','background')), reason TEXT,
+  CHECK(valid_to IS NULL OR valid_to >= valid_from),
+  CHECK(recorded_to IS NULL OR recorded_to >= recorded_from)
+);
+CREATE TABLE IF NOT EXISTS memory_fact_sources (
+  fact_version_id TEXT NOT NULL REFERENCES memory_fact_versions(fact_version_id) ON DELETE CASCADE,
+  evidence_id TEXT NOT NULL REFERENCES experience_references(evidence_id) ON DELETE CASCADE,
+  PRIMARY KEY(fact_version_id, evidence_id)
+);
+CREATE TABLE IF NOT EXISTS memory_derivation_invalidations (
+  invalidation_id TEXT PRIMARY KEY NOT NULL,
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  evidence_id TEXT REFERENCES experience_references(evidence_id) ON DELETE CASCADE,
+  reason TEXT NOT NULL, target_kind TEXT NOT NULL, target_id TEXT NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('pending','done')), created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_experience_scope_time ON experience_references(role_id, scope_kind, scope_id, occurred_at);
+CREATE INDEX IF NOT EXISTS idx_experience_participant ON experience_participants(participant_id, relation, evidence_id);
+CREATE INDEX IF NOT EXISTS idx_experience_derivation_target ON experience_derivations(target_kind, target_id);
+CREATE INDEX IF NOT EXISTS idx_memory_fact_lookup ON memory_fact_versions(role_id, subject_id, predicate, valid_from);
+CREATE INDEX IF NOT EXISTS idx_memory_fact_recorded ON memory_fact_versions(role_id, recorded_from, recorded_to);
+CREATE INDEX IF NOT EXISTS idx_memory_invalidation_pending ON memory_derivation_invalidations(role_id, state, created_at);
+
+-- 只链接原子来源。聚合、追加和重放都不能把摘要或日记提升为新证据。
+CREATE TRIGGER IF NOT EXISTS experience_link_event AFTER INSERT ON memory_event_sources BEGIN
+  INSERT OR IGNORE INTO experience_derivations SELECT evidence_id,'event',NEW.event_id
+    FROM experience_references WHERE evidence_id=NEW.evidence_id;
+  INSERT OR IGNORE INTO experience_derivations SELECT d.evidence_id,'diary',de.diary_id
+    FROM experience_derivations d JOIN diary_events de ON de.event_id=d.target_id
+    WHERE d.target_kind='event' AND d.target_id=NEW.event_id AND d.evidence_id=NEW.evidence_id;
+  INSERT OR IGNORE INTO experience_derivations SELECT d.evidence_id,'daily_summary',e.refined_summary_id
+    FROM experience_derivations d JOIN memory_events e ON e.event_id=d.target_id
+    WHERE d.target_kind='event' AND d.target_id=NEW.event_id AND d.evidence_id=NEW.evidence_id
+      AND e.refined_summary_id IS NOT NULL;
+END;
+CREATE TRIGGER IF NOT EXISTS experience_link_summary AFTER UPDATE OF refined_summary_id ON memory_events
+WHEN NEW.refined_summary_id IS NOT NULL BEGIN
+  INSERT OR IGNORE INTO experience_derivations SELECT evidence_id,'daily_summary',NEW.refined_summary_id
+    FROM experience_derivations WHERE target_kind='event' AND target_id=NEW.event_id;
+END;
+CREATE TRIGGER IF NOT EXISTS experience_link_diary AFTER INSERT ON diary_events BEGIN
+  INSERT OR IGNORE INTO experience_derivations SELECT evidence_id,'diary',NEW.diary_id
+    FROM experience_derivations WHERE target_kind='event' AND target_id=NEW.event_id;
+END;
+CREATE TRIGGER IF NOT EXISTS experience_link_fact AFTER INSERT ON memory_fact_sources BEGIN
+  INSERT OR IGNORE INTO experience_derivations VALUES(NEW.evidence_id,'fact',NEW.fact_version_id);
+END;
+
+-- 阶段或角色卡修订只废止旧候选的授权，不抹去独立发生的对话。
+CREATE TRIGGER IF NOT EXISTS experience_stage_anchor AFTER INSERT ON stage_verification_candidates BEGIN
+  INSERT OR IGNORE INTO experience_derivations SELECT r.evidence_id,'stage',NEW.anchor_message_id
+    FROM experience_references r WHERE r.role_id=NEW.role_id AND r.scope_kind='direct' AND r.scope_id=NEW.window_id
+      AND r.source_id=NEW.anchor_message_id AND r.status<>'revoked';
+END;
+CREATE TRIGGER IF NOT EXISTS experience_stage_changed AFTER UPDATE OF status ON stage_verification_candidates
+WHEN NEW.status='invalidated' AND OLD.status<>'invalidated' BEGIN
+  INSERT INTO memory_derivation_invalidations
+    SELECT lower(hex(randomblob(16))),NEW.role_id,d.evidence_id,
+      CASE WHEN NEW.card_revision<>(SELECT definition_revision FROM roles WHERE role_id=NEW.role_id)
+        THEN 'card_revised' ELSE 'stage_changed' END,'stage',NEW.anchor_message_id,'pending',NEW.updated_at,NEW.updated_at
+      FROM (SELECT 1) LEFT JOIN experience_derivations d ON d.target_kind='stage' AND d.target_id=NEW.anchor_message_id;
+END;
+
+-- 原话失效和逐目标待办由同一次写入触发，事务回滚时一起消失。无衍生项时仍留下来源回执。
+CREATE TRIGGER IF NOT EXISTS experience_enqueue AFTER UPDATE OF status ON experience_references
+WHEN NEW.status='revoked' AND OLD.status<>'revoked' BEGIN
+  -- 被压缩过的原话无法靠过滤近期消息移除。清空旧投影并让在途摘要的版本校验失败。
+  UPDATE window_context_states SET summary_text='',summary_version=summary_version+1,
+    covered_until_sequence=0,updated_at=NEW.updated_at
+    WHERE window_id=NEW.scope_id AND NEW.scope_kind='direct' AND role_id=NEW.role_id
+      AND covered_until_sequence >= (SELECT sequence FROM messages WHERE message_id=NEW.source_id);
+  INSERT INTO memory_derivation_invalidations
+    SELECT lower(hex(randomblob(16))),NEW.role_id,NEW.evidence_id,COALESCE(NEW.revoked_reason,'source_revoked'),
+      COALESCE(d.target_kind,'source'),COALESCE(d.target_id,NEW.source_id),'pending',NEW.updated_at,NEW.updated_at
+    FROM (SELECT 1) LEFT JOIN experience_derivations d ON d.evidence_id=NEW.evidence_id;
+END;
+CREATE TRIGGER IF NOT EXISTS experience_message_change AFTER UPDATE OF content,channel,deleted_at,status ON messages
+WHEN OLD.content<>NEW.content OR OLD.channel<>NEW.channel OR NEW.deleted_at IS NOT NULL
+  OR (OLD.sender='assistant' AND OLD.status IN ('completed','interrupted') AND NEW.status NOT IN ('completed','interrupted'))
+BEGIN
+  UPDATE experience_references SET status='revoked', updated_at=NEW.updated_at,
+    revoked_reason=CASE WHEN NEW.deleted_at IS NOT NULL THEN 'message_deleted'
+      WHEN OLD.content<>NEW.content OR OLD.channel<>NEW.channel THEN 'message_revised' ELSE 'message_regenerated' END
+    WHERE scope_kind IN ('direct','autonomy') AND source_id=OLD.message_id AND status<>'revoked';
+END;
+CREATE TRIGGER IF NOT EXISTS experience_message_delete BEFORE DELETE ON messages BEGIN
+  UPDATE experience_references SET status='revoked', revoked_reason='message_deleted', updated_at=OLD.updated_at
+    WHERE scope_kind IN ('direct','autonomy') AND source_id=OLD.message_id AND status<>'revoked';
+END;
+CREATE TRIGGER IF NOT EXISTS experience_message_story AFTER INSERT ON message_scene_snapshots
+WHEN json_extract(NEW.snapshot_json,'$.timeAndScene.clockMode')='story' BEGIN
+  UPDATE experience_references SET story_time=nullif(json_extract(NEW.snapshot_json,'$.timeAndScene.storyTime'),'')
+    WHERE role_id=NEW.role_id AND scope_kind='direct' AND scope_id=NEW.window_id AND source_id=NEW.message_id AND status<>'revoked' AND story_time IS NULL;
+END;
+CREATE TRIGGER IF NOT EXISTS experience_room_change BEFORE UPDATE OF revision,content ON group_turn_mirrors
+WHEN NEW.revision<>OLD.revision OR NEW.content<>OLD.content BEGIN
+  UPDATE experience_references SET status='revoked', revoked_reason='room_revised', updated_at=NEW.occurredAt
+    WHERE scope_kind='room' AND scope_id=OLD.roomId AND source_id=OLD.turnId AND status<>'revoked';
+END;
+CREATE TRIGGER IF NOT EXISTS experience_room_delete BEFORE DELETE ON group_turn_mirrors BEGIN
+  UPDATE experience_references SET status='revoked', revoked_reason='room_deleted', updated_at=OLD.occurredAt
+    WHERE scope_kind='room' AND scope_id=OLD.roomId AND source_id=OLD.turnId AND status<>'revoked';
+END;
+`;
+
+export const BUSINESS_SCHEMA_V63_SQL = BUSINESS_SCHEMA_V62_SQL + BUSINESS_V63_SQL;
+
+// V64 只记录冲突单元与出处。正文和已确认值仍分别由消息与场景快照持有。
+const BUSINESS_V64_SQL = `
+CREATE TABLE IF NOT EXISTS scene_field_versions (
+  window_id TEXT NOT NULL REFERENCES windows(window_id) ON DELETE CASCADE,
+  field_key TEXT NOT NULL CHECK(length(field_key)>0),
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  revision INTEGER NOT NULL CHECK(revision>=0),
+  manual_revision INTEGER NOT NULL CHECK(manual_revision BETWEEN 0 AND revision),
+  source_sequence INTEGER NOT NULL CHECK(source_sequence>=0),
+  source_message_id TEXT REFERENCES messages(message_id) ON DELETE SET NULL,
+  status TEXT NOT NULL CHECK(status IN ('confirmed','pending','uncertain','locked')),
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(window_id, field_key)
+);
+CREATE INDEX IF NOT EXISTS idx_scene_field_source ON scene_field_versions(window_id, source_sequence);
+
+CREATE TABLE IF NOT EXISTS pending_scene_fields (
+  message_id TEXT NOT NULL REFERENCES scene_extraction_jobs(message_id) ON DELETE CASCADE,
+  field_key TEXT NOT NULL CHECK(length(field_key)>0),
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  window_id TEXT NOT NULL REFERENCES windows(window_id) ON DELETE CASCADE,
+  sequence INTEGER NOT NULL CHECK(sequence>0),
+  stage_entry_id TEXT NOT NULL,
+  definition_revision INTEGER NOT NULL CHECK(definition_revision>=0),
+  preset_version INTEGER NOT NULL CHECK(preset_version>=0),
+  base_revision INTEGER NOT NULL CHECK(base_revision>=0),
+  base_manual_revision INTEGER NOT NULL CHECK(base_manual_revision BETWEEN 0 AND base_revision),
+  operation TEXT NOT NULL CHECK(operation IN ('verify','replace','clear')),
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','applied','skipped','conflict','invalidated')),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(message_id, field_key)
+);
+CREATE INDEX IF NOT EXISTS idx_pending_scene_fields ON pending_scene_fields(status, message_id)
+  WHERE status = 'pending';
+
+CREATE TABLE IF NOT EXISTS scene_field_dependencies (
+  message_id TEXT NOT NULL,
+  field_key TEXT NOT NULL,
+  depends_on_key TEXT NOT NULL CHECK(depends_on_key<>field_key),
+  PRIMARY KEY(message_id, field_key, depends_on_key),
+  FOREIGN KEY(message_id, field_key) REFERENCES pending_scene_fields(message_id, field_key) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_scene_field_dependency ON scene_field_dependencies(depends_on_key);
+`;
+
 export function openBusinessDatabase(
   dbPath: string,
   options: DatabaseOpenOptions = {},
@@ -1165,7 +1356,7 @@ export function openBusinessDatabase(
   return openVersionedDatabase(
     dbPath,
     BUSINESS_SCHEMA_VERSION,
-    BUSINESS_SCHEMA_V61_SQL + BUSINESS_V62_SQL,
+    BUSINESS_SCHEMA_V63_SQL + BUSINESS_V64_SQL,
     {
       1: (db) => {
         db.exec(BUSINESS_V2_SQL);
@@ -1273,6 +1464,11 @@ export function openBusinessDatabase(
       59: db => db.exec(BUSINESS_V60_SQL),
       60: db => db.exec(BUSINESS_V61_SQL),
       61: db => db.exec(BUSINESS_V62_SQL),
+      62: db => {
+        db.exec(BUSINESS_V63_SQL);
+        backfillExperienceReferences(db);
+      },
+      63: db => db.exec(BUSINESS_V64_SQL),
       57: db => {
         addColumnIfMissing(db, "roles", "pending_reflection_at", "TEXT");
         addColumnIfMissing(db, "roles", "pending_reflection_immediate", "INTEGER NOT NULL DEFAULT 0 CHECK (pending_reflection_immediate IN (0,1))");
@@ -1282,5 +1478,6 @@ export function openBusinessDatabase(
     BUSINESS_INDEXES,
     BUSINESS_COLUMNS,
     options,
+    BUSINESS_TRIGGERS,
   );
 }

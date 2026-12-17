@@ -28,6 +28,7 @@ import {
 import type { ModelSamplingParams } from "../../domain/model.js";
 import { AppError } from "../../domain/errors.js";
 import { loadDialoguePreset } from "../conversation/dialogue-preset-store.js";
+import { SceneFieldStore } from "../conversation/scene-field-store.js";
 
 export interface SaveRoleDialoguePresetInput {
   presetId?: string | undefined;
@@ -545,6 +546,7 @@ export class RoleDialoguePresetStore {
 
   private persist(config: RoleDialoguePresetConfig, now: string): void {
     validateRecencyBudget(resolveEffectiveRolePreset(config).effectiveItems);
+    new SceneFieldStore(this.db, this.roleId).invalidate(now);
     const encoded = JSON.stringify(config);
     this.db
       .prepare(

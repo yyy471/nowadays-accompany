@@ -31,6 +31,8 @@ export interface RoomSeat {
   enteredAfter?: number;
   summary?: string;
   summarizedThrough?: number;
+  /** 滚动摘要各棒共同见证者的交集。旧摘要无名单时不得投到公开轮。 */
+  summaryWitnessIds?: string[];
 }
 
 export type RoomBackground = SceneBackground & {

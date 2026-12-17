@@ -3,6 +3,8 @@ import { resolveEffectiveRolePreset } from "../../domain/dialogue-preset.js";
 import { ConversationStore } from "../../storage/conversation/conversation-store.js";
 import { SceneExtractionStore, type SceneExtractionJob } from "../../storage/conversation/scene-extraction-store.js";
 import { SceneLedgerStore } from "../../storage/conversation/scene-ledger-store.js";
+import { SceneFieldStore } from "../../storage/conversation/scene-field-store.js";
+import type { SceneFieldCommitResult } from "../../domain/scene-field-overlay.js";
 import { RoleDialoguePresetStore } from "../../storage/role/role-dialogue-preset-store.js";
 import type { RoleAccess } from "../role/role-access.js";
 import {
@@ -38,18 +40,25 @@ export function ownsExtraction(current: SceneExtractionJob | null | undefined,
     current.protectPlace === job.protectPlace;
 }
 
-/** 取材和提交各查一次。只读取队首自己的快照和原话，不能把后续消息带进旧请求。 */
+export function matchesPublishedReply(queue: SceneExtractionStore, job: SceneExtractionJob, reply: string) {
+  const epoch = queue.outputEpoch(job, reply);
+  // V61～63 已封存的旧任务只有正文摘要。只接受仍绑定原消息、没有换代的首代输出。
+  return epoch !== null && (sceneReplyKey(reply, epoch) === job.replyKey ||
+    (epoch === 1 && sceneReplyKey(reply) === job.replyKey));
+}
+
+/** 取材和提交各查一次。只读取本次领取的快照和原话，不能把后续消息带进旧请求。 */
 function material(db: Database.Database, queue: SceneExtractionStore, job: SceneExtractionJob) {
   const { roleId, windowId, dialogueMode } = job;
-  const chain = queue.listOpen(windowId);
-  const head = chain[0];
-  if (!ownsExtraction(head, job) || chain.some(turn => turn.expectedVersion !== head.expectedVersion ||
-      turn.dialogueMode !== dialogueMode || turn.stageEntryId !== head.stageEntryId ||
-      turn.presetVersion !== head.presetVersion || turn.definitionRevision !== head.definitionRevision)) return null;
+  const head = queue.get(job.messageId);
+  if (!ownsExtraction(head, job)) return null;
+  const chain = queue.amendmentChain(head);
   const ledger = new SceneLedgerStore(db, roleId);
   const latest = ledger.getWindowState(windowId, dialogueMode);
-  if (latest.version !== head.expectedVersion || latest.stageEntryId !== head.stageEntryId ||
-      latest.lastMessageId !== chain.at(-1)!.messageId) return null;
+  if (latest.version < head.expectedVersion || latest.stageEntryId !== head.stageEntryId ||
+      chain[0]?.messageId !== head.messageId || latest.lastMessageId !== chain.at(-1)?.messageId) return null;
+  const fields = new SceneFieldStore(db, roleId);
+  if (fields.anchors(windowId, ["userLocked"]).some(a => a.manualRevision > job.version)) return null;
   const frozen = ledger.getMessageSnapshot(job.messageId);
   if (!frozen || frozen.windowId !== windowId || frozen.sequence !== job.sequence) return null;
   const conversation = new ConversationStore(db, roleId);
@@ -58,7 +67,7 @@ function material(db: Database.Database, queue: SceneExtractionStore, job: Scene
   const preset = resolveEffectiveRolePreset(new RoleDialoguePresetStore(db, roleId).getConfig());
   if (!canExtractScene(preset) || preset.version !== job.presetVersion || preset.dialogueMode !== dialogueMode) return null;
   const sources = queue.sources(head);
-  if (!sources || sceneReplyKey(sources.reply.content) !== head.replyKey) return null;
+  if (!sources || !matchesPublishedReply(queue, head, sources.reply.content)) return null;
   const execution = conversation.getExecution(job.executionId);
   if ((execution.dialoguePresetVersion != null && execution.dialoguePresetVersion !== job.presetVersion) ||
       sceneSourceKey(execution, sources.userLines) !== head.sourceKey) return null;
@@ -66,23 +75,24 @@ function material(db: Database.Database, queue: SceneExtractionStore, job: Scene
     roleName: role.displayName, preset, scene: frozen.snapshot,
     userLines: sources.userLines.map(line => line.content), reply: sources.reply.content,
   };
-  return { head, chain, conversation, ledger, sources, input };
+  return { head, chain, conversation, ledger, sources, input, expectedVersion: latest.version };
 }
 
-type Settlement = { status: "stale" | "failed" | "empty" } |
-  { status: "applied" | "failed"; version: number; updatedKeys: string[] };
+type Settlement = ({ status: "stale" | "failed" | "empty" } |
+  { status: "applied" | "failed"; version: number; updatedKeys: string[] }) & { fields?: SceneFieldCommitResult };
 
 function amend(db: Database.Database, queue: SceneExtractionStore, job: SceneExtractionJob,
   result: SceneExtractionResult, now: string): Settlement {
   const current = material(db, queue, job);
   if (!current) return { status: "stale" };
   if (!result.patch && !result.rejected.length) return { status: "empty" };
-  const { head, chain, ledger, conversation, sources, input } = current;
-  const { messageId, windowId, dialogueMode, stageEntryId, expectedVersion, executionId } = head;
+  const { head, chain, ledger, conversation, sources, input, expectedVersion } = current;
+  const { messageId, windowId, dialogueMode, stageEntryId, executionId } = head;
   const wasInvalid = chain.length === 1 && ledger.hasInvalidPatch(windowId, messageId);
   const checked = extractedPatch.safeParse(result.patch);
   const patch = checked.success && Object.values(checked.data).some(value => value !== undefined) ? checked.data : null;
-  const updated = ledger.amendExtractedScene({
+  if (!queue.relocate(head, expectedVersion, now)) return { status: "stale" };
+  const fields = ledger.commitExtractedFields({
     windowId, dialogueMode, stageEntryId, expectedVersion, chain, patch, invalid: !patch, now,
     allowedBuiltinGroups: input.preset.enabledBuiltinGroups,
     goalEvidence: {
@@ -92,12 +102,13 @@ function amend(db: Database.Database, queue: SceneExtractionStore, job: SceneExt
         { source: "self", sequence: sources.reply.sequence, text: sources.reply.content },
       ],
     },
-  });
-  if (!updated) return { status: "stale" };
-  const { version } = updated;
+  }, head);
+  if (fields.stale) return { status: "stale", fields };
+  const version = fields.resultingVersion;
+  const updated = ledger.getWindowState(windowId, dialogueMode);
   const applied = version !== expectedVersion;
   if (!applied) {
-    if (!ledger.hasInvalidPatch(windowId, messageId)) return { status: "empty" };
+    if (!ledger.hasInvalidPatch(windowId, messageId)) return { status: "empty", fields };
     // 只有末轮标记首次变为无效才影响当前账本视图。通知刷新时保持原版本，不推进后续任务。
     if (updated.lastMessageId !== messageId || wasInvalid) return { status: "failed" };
   }
@@ -106,7 +117,23 @@ function amend(db: Database.Database, queue: SceneExtractionStore, job: SceneExt
     executionId, windowId, type: "scene_state_updated", now,
     payload: { executionId, replyMessageId: messageId, windowId, version, updatedKeys },
   });
-  return { status: applied ? "applied" : "failed", version, updatedKeys };
+  return { status: applied ? "applied" : "failed", version, updatedKeys, fields };
+}
+
+/** 领取、原文与阶段均在最新视图上复查。补写、字段结算、流事件和 V60 版本等式共用一次提交。 */
+export function settleSceneExtraction(db: Database.Database, job: SceneExtractionJob,
+  result: SceneExtractionResult | "failed" | "stale", now: string) {
+  const queue = new SceneExtractionStore(db, job.roleId);
+  return db.transaction(() => {
+    const current = queue.get(job.messageId);
+    if (current?.status !== "running" || current.attempt !== job.attempt) return null;
+    const settled: Settlement = typeof result === "string" ? { status: result } : amend(db, queue, job, result, now);
+    const version = settled.status === "applied" ? settled.version : undefined;
+    if (!queue.finish(job.messageId, settled.status, now, version, job.attempt)) {
+      throw new Error("SCENE_EXTRACTION_CLAIM_LOST");
+    }
+    return { settled, more: queue.hasOpen(), last: !queue.hasOpen(job.windowId) };
+  })();
 }
 
 /** 仅在内存维护可调度角色。每次只领一个任务，完成后排到队尾，慢角色不占用其他角色的名额。 */
@@ -175,7 +202,7 @@ export class DeferredSceneExtraction {
     let job: SceneExtractionJob | null = null;
     try {
       if (this.deps.signal.aborted) return;
-      job = this.withQueue(roleId, queue => queue.claim(this.deps.now().toISOString()));
+      job = this.withQueue(roleId, queue => queue.claim(this.deps.now().toISOString(), true));
       if (job) await this.process(job);
     } finally {
       // 超时任务可以先结算；未响应取消的真实流仍占用并发和角色，直至计量收尾。
@@ -214,17 +241,7 @@ export class DeferredSceneExtraction {
   }
 
   private finish(job: SceneExtractionJob, result: SceneExtractionResult | "failed" | "stale") {
-    return this.withQueue(job.roleId, (queue, db) => db.transaction(() => {
-      const current = queue.get(job.messageId);
-      if (current?.status !== "running" || current.attempt !== job.attempt) return null;
-      const now = this.deps.now().toISOString();
-      const settled: Settlement = typeof result === "string" ? { status: result } : amend(db, queue, job, result, now);
-      const version = settled.status === "applied" ? settled.version : undefined;
-      if (!queue.finish(job.messageId, settled.status, now, version, job.attempt)) {
-        throw new Error("SCENE_EXTRACTION_CLAIM_LOST");
-      }
-      return { settled, more: queue.hasOpen(), last: !queue.hasOpen(job.windowId) };
-    })());
+    return this.withQueue(job.roleId, (_, db) => settleSceneExtraction(db, job, result, this.deps.now().toISOString()));
   }
 
   async close(): Promise<void> {

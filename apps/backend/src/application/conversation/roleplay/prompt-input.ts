@@ -47,6 +47,7 @@ export interface RoleplayPromptInput extends ExperienceContext {
   stageHandoff?: StageHandoff;
   exchangeSpoken?: readonly { at: string; excerpt: string }[];
   recallBriefs: readonly RecallBrief[];
+  memoryFacts?: readonly string[];
   recallWarning: string | null;
   skillBriefs: readonly SkillBrief[];
   warnings: readonly string[];
@@ -103,6 +104,7 @@ export interface RoleplayPromptInput extends ExperienceContext {
     state: WindowSceneState;
     /** 最近的有效消息尚未全部核实，临时以对话原文为准。 */
     incomplete?: boolean;
+    uncertainKeys?: readonly string[];
   } | null;
   /** DL-225：自主反思与晚间回顾专用的 Layer 4 今日回顾材料（绝不进入直聊与 Layer 1/2）。 */
   reflectionContext?: string | null;

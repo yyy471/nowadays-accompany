@@ -1,0 +1,204 @@
+import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import type { BuiltinSceneGroupKey } from "./dialogue-preset.js";
+import { prepareSceneForNextTurn, type WindowSceneState } from "./scene-ledger.js";
+
+export type SceneFieldStatus = "confirmed" | "pending" | "uncertain" | "locked";
+export interface SceneFieldAnchor {
+  key: string;
+  revision: number;
+  sourceMessageId?: string;
+  sourceSequence: number;
+  manualRevision: number;
+  status: SceneFieldStatus;
+}
+export interface PendingSceneField {
+  key: string;
+  baseRevision: number;
+  baseManualRevision: number;
+  operation: "verify" | "replace" | "clear";
+}
+export interface PendingSceneOverlay {
+  messageId: string;
+  windowId: string;
+  sequence: number;
+  stageEntryId: string;
+  definitionRevision: number;
+  presetVersion: number;
+  fields: readonly PendingSceneField[];
+}
+export interface SceneFieldCommitResult {
+  applied: string[];
+  skipped: string[];
+  conflicts: string[];
+  stale: boolean;
+  resultingVersion: number;
+}
+
+type Person = WindowSceneState["present"][number];
+type Goal = WindowSceneState["goals"][number];
+
+// 和账本增量键保持一致。名字、标题、便签原文不进入本机任务表和诊断。
+const identity = (text: string) => createHash("sha256").update(text).digest("hex");
+export const profileKey = (name: string) => "profile:" + identity(name);
+export const noteKey = (note: string) => "note:" + identity(note);
+export const goalKey = (title: string) => "goal:" + identity(title);
+
+// 直聊只有一个主角色和一个用户。旧数据的重名、重复席位或无出处目标不按数组下标拆分。
+export function personId(state: WindowSceneState, person: Pick<Person, "name" | "kind">): string {
+  if (!person.name.trim() || state.present.filter(p => p.name === person.name).length > 1) return "";
+  if (person.kind === "npc") return "npc:" + identity(person.name);
+  return state.present.filter(p => p.kind === person.kind).length > 1 ? "" : person.kind;
+}
+export function goalField(state: WindowSceneState, goal: Pick<Goal, "title">): string {
+  const matches = state.goals.filter(g => g.title === goal.title);
+  return matches.length > 1 || (matches.length === 1 && !matches[0]!.lastStep) ? "goals" : goalKey(goal.title);
+}
+
+/** 只比较语义值。时空、人物和目标的内部属性不逐个拼接，短时动作和手持物可以单独过期。 */
+export function sceneFields(state: WindowSceneState): Map<string, unknown> {
+  const { location, subLocation, backgroundCategory, fixedAppearance, ...time } = state.timeAndScene;
+  const fields = new Map<string, unknown>([
+    ["place", { location, subLocation, backgroundCategory }], ["time", time], ["fixedAppearance", fixedAppearance],
+    ["spatial", [state.spatialRelations, state.contactPresence]], ["relationship", state.relationshipAndTone],
+    ["attire", state.roleAttire], ["userLocked", state.userLocked],
+  ]);
+  for (const person of state.present) {
+    const id = personId(state, person);
+    if (!id) { fields.set("present", state.present); continue; }
+    const { action, actionOngoing, holding, position, ...identityAndMood } = person;
+    fields.set("present:" + id, identityAndMood);
+    if (position) fields.set("position:" + id, position);
+    if (holding) fields.set("holding:" + id, holding);
+    if (action) fields.set("action:" + id, [action, actionOngoing]);
+  }
+  for (const entry of state.characterProfiles) fields.set(profileKey(entry.name), entry);
+  for (const entry of state.goals) {
+    const key = goalField(state, entry);
+    fields.set(key, key === "goals" ? state.goals.filter(g => goalField(state, g) === "goals") : entry);
+  }
+  for (const note of state.notes) fields.set(noteKey(note), note);
+  for (const [key, value] of Object.entries(state.custom)) fields.set("custom:" + key, value);
+  for (const [key, value] of Object.entries(state.capturedBlocks)) fields.set("capture:" + key, value);
+  return fields;
+}
+
+export function changedSceneFields(before: WindowSceneState, after: WindowSceneState): string[] {
+  const left = sceneFields(before), right = sceneFields(after);
+  return [...new Set([...left.keys(), ...right.keys()])].filter(key => !isDeepStrictEqual(left.get(key), right.get(key)));
+}
+
+export interface SceneFieldSignal {
+  key: string;
+  operation: PendingSceneField["operation"];
+  dependsOn?: readonly string[];
+}
+
+/** 只标记需要核对的范围，不凭关键词写入事实。强信号无法归类时收窄到相关动作或环境。 */
+export function pendingSceneSignals(state: WindowSceneState, groups: ReadonlySet<BuiltinSceneGroupKey>,
+  reply: string, userLines: readonly string[], protectPlace: boolean): SceneFieldSignal[] {
+  const signals = new Map<string, SceneFieldSignal>();
+  function mark(key: string, dependsOn?: string[], operation: PendingSceneField["operation"] = "verify") {
+    signals.set(key, { key, operation, ...(dependsOn && { dependsOn }) });
+  }
+  const text = [...userLines, reply].join("\n");
+  if (groups.has("time_and_scene")) {
+    // “取出了书”“找到了吗”没有到达新场所。单独的“到了”须有独立主语或句界。
+    if (!protectPlace && /走进|走出|走入|进入|来到|抵达|到达|回到|赶到|去了|离开|换到|转到|挪到|搬到|身处|置身|现在在|已经在|换场|换个地方|(?:^|[\s，。！？*“我他她])(?:已经|终于)?(?:到了|进了|出了)/mu.test(text)) mark("place");
+    if (/天色|天气|[下落]雨|[雨雪]停|下雪|放晴|阴天|阳光|灯光|光线|天亮|天黑|清晨|傍晚|深夜|时钟|[点时]整|[0-9一二三四五六七八九十]点/u.test(text)) mark("time");
+    if (/陈设|布置|布局|装修|装潢|摆设|环境.{0,6}(?:变|不同)/u.test(text)) mark("fixedAppearance", ["place"]);
+  }
+  if (groups.has("present_and_spatial")) {
+    // “那本书你带了吗”指向角色，不应把用户自己的手持物也遮住。
+    const asksRole = (line: string) => /[你您].{0,20}(?:吗|呢|[?？])/u.test(line);
+    const roleLines = [reply, ...userLines.filter(asksRole)].join("\n");
+    const ownLines = userLines.filter(line => !asksRole(line)).join("\n");
+    for (const [kind, lines] of [["role", roleLines], ["protagonist", ownLines]] as const) {
+      const person = state.present.find(p => p.kind === kind);
+      const id = person ? personId(state, person) : kind;
+      const field = (name: string) => id ? name + ":" + id : "present";
+      const holding = /取出|翻出|掏|拿|握|捧|端起|提起|递|交给|接过|抱着|拎|手中|手里|手上|放下|松开|收起|塞进|背包|包里|带了|携带|翻找|摸出|抽出|举起/u.test(lines);
+      const moving = /站在|坐在|站到|坐到|靠近|走近|起身|挪|移步|退后|转身|上前|蹲下|坐下|走向|走进|走出|离开|进门|身旁|对面/u.test(lines);
+      const identity = id ? ["present:" + id] : [];
+      if (holding) mark(field("holding"), identity, /放下|松开|交给|递给|收起/u.test(lines) ? "clear" : "verify");
+      if (moving) mark(field("position"), [...identity, "place", "spatial"]);
+      if (/相隔|并肩|对坐|面对面|牵手|相拥|距离|身旁|对面|靠近|走近|接触/u.test(lines)) {
+        mark("spatial", ["place", "position:role", "position:protagonist"]);
+      }
+      if (!moving && !holding && (/\*[^*]+\*|动作|忽然|突然|变了|不一样了|发生了变化/u.test(lines))) mark(field("action"), identity);
+    }
+  }
+  if (groups.has("character_profiles") && /身穿|穿着|外套|衣服|头发|发色|发型|眼睛|长相|戴着|外貌|模样|打扮/u.test(text)) {
+    const named = state.characterProfiles.filter(p => text.includes(p.name));
+    if (!named.length) mark("profileCandidate");
+    for (const p of named) mark(profileKey(p.name));
+  }
+  if (groups.has("goals") && /答应|同意|负责|承诺|说定|约好|完成|办妥|取消|改口|拒绝|正在|开始|打算|我想|归还了|还完|改成|不做了/u.test(text)) {
+    const goals = state.goals.filter(g => text.includes(g.title));
+    if (!goals.length) mark("goalCandidate");
+    for (const goal of goals) mark(goalField(state, goal));
+  }
+  if (groups.has("relationship_and_tone") && /语气|口气|关系|态度|和好|决裂|分手|冷淡|亲密|疏远/u.test(text)) mark("relationship");
+  if (groups.has("notes") && /便签|记下|线索|秘密|伏笔|别忘了/u.test(text)) {
+    const notes = state.notes.filter(n => text.includes(n));
+    if (!notes.length) mark("noteCandidate");
+    for (const note of notes) mark(noteKey(note));
+  }
+  return [...signals.values()];
+}
+
+/** 多轮取并集，同一字段只接受晚于其最近确认且未越过手改的待办。返回值不修改持久快照。 */
+export function projectSceneForPrompt(confirmed: WindowSceneState, anchors: readonly SceneFieldAnchor[],
+  pending: readonly PendingSceneOverlay[]): { state: WindowSceneState; uncertainKeys: readonly string[] } {
+  const byKey = new Map(anchors.map(a => [a.key, a]));
+  const dirty = new Set(anchors.filter(a => a.status === "uncertain" || a.status === "pending").map(a => a.key));
+  for (const turn of pending) for (const field of turn.fields) {
+    const anchor = byKey.get(field.key);
+    if (anchor && (anchor.status === "locked" || anchor.sourceSequence > turn.sequence ||
+        anchor.manualRevision !== field.baseManualRevision)) continue;
+    dirty.add(field.key);
+  }
+  dirty.delete("attire");
+  dirty.delete("userLocked");
+  const state = prepareSceneForNextTurn(confirmed);
+  const scene = { ...state.timeAndScene };
+  if (dirty.has("place")) {
+    scene.location = scene.subLocation = scene.fixedAppearance = "";
+    delete scene.backgroundCategory;
+  }
+  if (dirty.has("fixedAppearance")) scene.fixedAppearance = "";
+  if (dirty.has("time")) scene.storyTime = scene.weather = scene.lightingAndEnv = "";
+  state.timeAndScene = scene;
+  if (dirty.has("spatial") || dirty.has("place") || dirty.has("present") || [...dirty].some(key => key.startsWith("position:"))) {
+    state.spatialRelations = "";
+    state.contactPresence = "unknown";
+  }
+  state.present = dirty.has("present") ? [] : confirmed.present.flatMap(person => {
+    const id = personId(confirmed, person);
+    if (dirty.has("present:" + id)) return [];
+    const entry = { ...person };
+    if (dirty.has("position:" + id) || dirty.has("place")) entry.position = "";
+    if (dirty.has("action:" + id) || !entry.actionOngoing) {
+      entry.action = "";
+      delete entry.actionOngoing;
+    }
+    if (dirty.has("holding:" + id)) entry.holding = "";
+    return [entry];
+  });
+  state.characterProfiles = state.characterProfiles.filter(p => !dirty.has(profileKey(p.name)));
+  state.goals = state.goals.filter(g => !dirty.has(goalField(confirmed, g)));
+  state.notes = state.notes.filter(n => !dirty.has(noteKey(n)));
+  if (dirty.has("relationship")) state.relationshipAndTone = { tone: "", relationshipDynamics: "" };
+  state.custom = Object.fromEntries(Object.entries(state.custom).filter(([key]) => !dirty.has("custom:" + key)));
+  return { state, uncertainKeys: [...dirty] };
+}
+
+export function describeUncertainFields(keys: readonly string[]): string {
+  const labels: Record<string, string> = {
+    place: "地点", time: "时间、天气与光照", fixedAppearance: "场景陈设", spatial: "相对位置",
+    position: "站位", action: "动作", present: "在场人物", holding: "手持物", profile: "人物档案", profileCandidate: "人物档案",
+    goal: "目标进展", goals: "目标进展", goalCandidate: "新目标或进展", relationship: "关系与语气",
+    note: "便签", noteCandidate: "新线索", custom: "自定义信息",
+  };
+  return [...new Set(keys.map(key => labels[key.split(":")[0]!] ?? "现场变化"))].join("、");
+}

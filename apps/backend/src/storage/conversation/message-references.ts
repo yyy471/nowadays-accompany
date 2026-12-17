@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { LIVE_MESSAGE_SQL } from "../memory/experience-reference-store.js";
 import type Database from "better-sqlite3";
 import { AppError } from "../../domain/errors.js";
 import type { MessageAttachmentKind } from "../../domain/message-attachment.js";
@@ -64,7 +65,7 @@ export class MessageReferenceStore {
          FROM messages m
          JOIN windows w ON w.window_id = m.window_id
         WHERE m.message_id = ? AND m.window_id = ? AND w.role_id = ?
-          AND m.deleted_at IS NULL AND m.status <> 'generating'`,
+          AND ${LIVE_MESSAGE_SQL} AND m.status <> 'generating'`,
     );
     const checkAttachment = this.db.prepare(
       `SELECT attachment_id, message_id, file_name, kind
@@ -157,7 +158,7 @@ export class MessageReferenceStore {
              ON a.attachment_id = r.target_attachment_id AND a.role_id = r.role_id
           WHERE r.role_id = ? AND r.source_message_id IN (${placeholders})
             ${options?.activeTargetsOnly ? `AND EXISTS (SELECT 1 FROM messages m
-              WHERE m.message_id = r.target_message_id AND m.window_id = r.window_id AND m.deleted_at IS NULL)` : ""}
+              WHERE m.message_id = r.target_message_id AND m.window_id = r.window_id AND ${LIVE_MESSAGE_SQL})` : ""}
           ORDER BY r.source_message_id ASC, r.ordinal ASC`,
       )
       .all(this.roleId, ...messageIds) as Array<ReferenceRow & { source_message_id: string }>;

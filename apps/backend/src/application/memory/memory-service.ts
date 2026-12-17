@@ -1,3 +1,6 @@
+import type { FactAuthority, MemoryDecision } from "../../domain/memory-fact.js";
+import { MemoryFactStore } from "../../storage/memory/memory-fact-store.js";
+import { ExperienceResolver } from "./experience-resolver.js";
 import { markLocalUsage } from "../../storage/core/pending-usage.js";
 import { randomUUID } from "node:crypto";
 import { localDateFromIso } from "../../storage/memory/evidence.js";
@@ -225,6 +228,10 @@ export class MemoryService {
         },
       );
     }
+  }
+
+  applyDecision(roleId: string, decision: MemoryDecision, authority: FactAuthority = "background") {
+    return new MemoryFactStore(this.store.getDatabase(), roleId).apply(decision, this.now().toISOString(), authority);
   }
 
   onEvidenceRegistered(roleId: string): void {
@@ -656,12 +663,18 @@ export class MemoryService {
       roleId,
       refineCandidates.map((candidate) => candidate.experienceDate),
     );
+    const resolver = new ExperienceResolver(this.store.getDatabase(), roleId);
+    const relatedEvents = this.store.listRecentEvents(roleId, 20, evidenceText);
+    const allowed = resolver.allowed([
+      ...[...refineCandidates, ...relatedEvents].map(e => ({type: "event", id: e.eventId})),
+      ...summaryCandidates.map(s => ({type: "daily_summary", id: s.summaryId})),
+    ]);
     return {
       roleName: this.store.roleName(roleId),
       currentRound,
-      refineCandidates,
-      summaryCandidates,
-      relatedEvents: this.store.listRecentEvents(roleId, 20, evidenceText),
+      refineCandidates: refineCandidates.filter(e => allowed.has("event:" + e.eventId)),
+      summaryCandidates: summaryCandidates.filter(s => allowed.has("daily_summary:" + s.summaryId)),
+      relatedEvents: relatedEvents.filter(e => allowed.has("event:" + e.eventId)),
     };
   }
 
@@ -770,11 +783,26 @@ export class MemoryService {
     );
     const db = this.store.getDatabase();
     db.transaction(() => {
+      const resolver = new ExperienceResolver(db, roleId);
+      const submitted = new Set(next.map(item => item.evidence.evidenceId));
+      for (const id of submitted) {
+        if (!resolver.evidence(id)) throw new MemoryOperationInvalidError("本批原件已失效", { evidenceId: id });
+      }
+      for (const decision of response.decisions ?? []) {
+        // 模型不能指定用户权限，也不能通过猜测其他版本编号删除本批之外的事实。
+        if (decision.kind === "delete") {
+          const fact = new MemoryFactStore(db, roleId).get(decision.previousId);
+          if (!fact?.sourceEvidenceIds.some(id => submitted.has(id))) throw new MemoryOperationInvalidError("撤销范围越界");
+        }
+        if ("candidate" in decision && decision.candidate.sourceEvidenceIds.some(id => !submitted.has(id)))
+          throw new MemoryOperationInvalidError("事实依据超出本次可见片段");
+        new MemoryFactStore(db, roleId).applyProposal(decision, this.now().toISOString());
+      }
       const localKeys = new Set<string>();
       for (const operation of response.operations) {
         const evidenceIds = operationEvidenceIds(operation);
         for (const evidenceId of evidenceIds) {
-          if (!allowedEvidence.has(evidenceId)) {
+          if (!allowedEvidence.has(evidenceId) || !resolver.evidence(evidenceId)) {
             throw new MemoryOperationInvalidError(
               "整理结果引用了本批次之外的证据",
               { evidenceId, batchId: batch.batch.batchId },
@@ -804,6 +832,7 @@ export class MemoryService {
           }
         }
         if (operation.op === "update_event") {
+          resolver.require("event", operation.eventId);
           const event = this.store.getEvent(roleId, operation.eventId);
           if (event.version !== operation.expectedVersion) {
             throw new MemoryOperationInvalidError(
@@ -842,6 +871,7 @@ export class MemoryService {
                 { eventId: target.eventId },
               );
             }
+            resolver.require("event", target.eventId);
             const event = this.store.getEvent(roleId, target.eventId);
             if (event.version !== target.expectedVersion) {
               throw new MemoryOperationInvalidError(

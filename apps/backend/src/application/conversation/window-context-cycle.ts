@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import type { ConversationMessageView } from "../../domain/conversation.js";
+import { LIVE_MESSAGE_SQL } from "../../storage/memory/experience-reference-store.js";
 import { MessageAttachmentStore } from "../../storage/conversation/message-attachments.js";
 import { MessageReferenceStore } from "../../storage/conversation/message-references.js";
 
@@ -195,8 +196,8 @@ function listCommittedPublicMessages(
   const rows = db
     .prepare(
       `SELECT message_id, window_id, sender, content, status, sequence, created_at, channel
-       FROM messages
-       WHERE window_id = ? AND status != 'generating' AND deleted_at IS NULL
+       FROM messages m
+       WHERE window_id = ? AND status != 'generating' AND ${LIVE_MESSAGE_SQL}
          AND sequence >= ?
          AND (sender <> 'user' OR processed_by_execution_id IS NOT NULL OR sequence < ?)
        ORDER BY sequence ASC`,
@@ -207,7 +208,7 @@ function listCommittedPublicMessages(
     filtered.map((row) => row.message_id),
   );
   const referencesByMessage = new MessageReferenceStore(db, roleId).listViewsForMessages(
-    filtered.map((row) => row.message_id),
+    filtered.map((row) => row.message_id), {activeTargetsOnly: true},
   );
   return filtered.map((row) => {
     const attachments = attachmentsByMessage.get(row.message_id);
@@ -242,7 +243,7 @@ function listStoryContinuationMessageIds(
          JOIN executions e ON e.execution_id = m.execution_id
          JOIN story_continue_intents s ON s.intent_id = e.story_intent_id
         WHERE m.window_id = ? AND m.sender = 'assistant'
-          AND m.deleted_at IS NULL
+          AND ${LIVE_MESSAGE_SQL}
           AND s.window_id = m.window_id`,
     )
     .all(windowId) as Array<{ message_id: string }>;

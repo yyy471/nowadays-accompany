@@ -706,7 +706,7 @@ export function loadEvidenceContent(
       .listViewsForMessages([row.source_id])
       .get(row.source_id);
     const references = new MessageReferenceStore(db, row.role_id)
-      .listViewsForMessages([row.source_id], { activeTargetsOnly: options?.activeReferencesOnly === true })
+      .listViewsForMessages([row.source_id], { activeTargetsOnly: true })
       .get(row.source_id);
     return formatMessageWithAttachments(message.content, attachments, null, references);
   }

@@ -364,6 +364,7 @@ function assembleBackendApp(
   );
   const memoryService = new MemoryQueryService(roleAccess, {
     now,
+    onInvalidation: roleId => memoryRuntime?.kick(roleId),
     ...(options.timeZone === undefined ? {} : { timeZone: options.timeZone }),
     resolveEmbeddingPort: (roleId) => memoryEmbeddingSettings.resolvePort(roleId),
     ...(options.embeddingBatchSize === undefined

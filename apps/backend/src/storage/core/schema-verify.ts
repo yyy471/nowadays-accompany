@@ -30,6 +30,7 @@ export interface RequiredIndex {
 }
 
 export interface RequiredColumns {
+  primaryKey?: readonly string[];
   table: string;
   columns: readonly string[];
 }
@@ -81,6 +82,7 @@ export function openVersionedDatabase(
   requiredIndexes: readonly RequiredIndex[],
   requiredColumns: readonly RequiredColumns[],
   options: DatabaseOpenOptions,
+  requiredTriggers: readonly string[] = [],
 ): OpenedDatabase {
   const create = options.create !== false;
   const db = openRawDatabase(dbPath, create);
@@ -92,6 +94,12 @@ export function openVersionedDatabase(
       assertTables(db, requiredTables);
       assertIndexes(db, requiredIndexes);
       assertColumns(db, requiredColumns);
+      if (requiredTriggers.length) {
+        const present = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='trigger'").pluck().all());
+        for (const name of requiredTriggers) {
+          if (!present.has(name)) throw new Error(`SCHEMA_TRIGGER_MISSING:${name}`);
+        }
+      }
       if (requiredTables.includes("memory_search_fts")) {
         assertFtsIndex(db);
       }
@@ -265,12 +273,17 @@ function assertColumns(
   for (const spec of requiredColumns) {
     const rows = db.pragma(`table_info("${spec.table}")`) as Array<{
       name: string;
+      pk: number;
     }>;
     const existing = new Set(rows.map((row) => row.name));
     for (const column of spec.columns) {
       if (!existing.has(column)) {
         throw new Error(`SCHEMA_COLUMN_MISSING:${spec.table}.${column}`);
       }
+    }
+    if (spec.primaryKey) {
+      const actual = rows.filter(row => row.pk).sort((a, b) => a.pk - b.pk).map(row => row.name);
+      if (actual.join(",") !== spec.primaryKey.join(",")) throw new Error(`SCHEMA_PRIMARY_KEY_INVALID:${spec.table}`);
     }
   }
 }

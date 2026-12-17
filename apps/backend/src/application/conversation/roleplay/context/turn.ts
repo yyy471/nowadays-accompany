@@ -1,4 +1,5 @@
 import { formatSceneStateForPrompt, isSceneLedgerEmpty } from "../../../../domain/scene-ledger.js";
+import { describeUncertainFields } from "../../../../domain/scene-field-overlay.js";
 import { isUserSelfCorrection } from "../../conversation-history.js";
 import {
   keepsReturningToTopic, phoneRelationshipHint, recentExpressionHint, recentRhythmHint, startsLaterScene,
@@ -67,7 +68,8 @@ export const sceneState: ContextProvider = ({ input, policy }, draft) => {
   if (!scene) return;
   const turnRequiredLines: string[] = [];
   if (input.sceneLedger?.incomplete) {
-    turnRequiredLines.push("最近一幕以对话中的原话和实际动作接续。没有交代的经过与结果留空，不把提议当成应允。");
+    const scope = describeUncertainFields(input.sceneLedger.uncertainKeys ?? []);
+    turnRequiredLines.push((scope || "最近一幕") + "尚待核对，以原话和实际动作接续，未交代的结果留空。");
   }
   const formattedScene =
     resolvedPreset !== null

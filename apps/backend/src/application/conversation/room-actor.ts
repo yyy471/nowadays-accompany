@@ -1,3 +1,5 @@
+import { sharedWith, type ExperienceAudience } from "../../domain/experience-visibility.js";
+import { ExperienceResolver } from "../memory/experience-resolver.js";
 import type { SpritePerformance } from "../../domain/appearance.js";
 import { ToolBackgroundedError } from "../../domain/errors.js";
 import { randomUUID } from "node:crypto";
@@ -70,8 +72,12 @@ export interface RoomActorInput {
 }
 function witnessed(input: RoomActorInput, t: RoomTurn) {
   return t.seq < input.turn.seq && t.status === "completed" && !t.deleted &&
-    t.witnesses.includes(input.seat.roleId) &&
+    t.witnesses.includes(input.seat.roleId) && sharedWith(t.witnesses, input.turn.witnesses) &&
     (t.turnId !== input.turn.replyToTurnId || t.revision === (input.turn.replyToRevision ?? 1));
+}
+
+function permittedSummary(seat: RoomSeat, turn: RoomTurn) {
+  return seat.summary && sharedWith(seat.summaryWitnessIds ?? [], turn.witnesses) ? seat.summary : undefined;
 }
 
 function witnessedHistory(input: RoomActorInput) {
@@ -253,9 +259,10 @@ export async function enrichRoomActor(input: RoomActorInput, access: Conversatio
     const older = unsummarized.slice(0, 60);
     const summary = await review(
       "更新 actor 亲历的简短摘要。保留谁对谁说过什么、时间顺序、自己的意图和改主意的缘由、关系变化和未决事项。分清谁提议、谁实际同意了哪些条件、哪些已兑现或撤回。区分转述与亲见，勿猜测他人心意。",
-      { actor, previous: seat.summary ?? "", turns: older.map(t => describeTurn(t, 600)) },
+      { actor, previous: permittedSummary(seat, turn) ?? "", turns: older.map(t => describeTurn(t, 600)) },
     );
     if (summary.trim()) {
+      seat.summaryWitnessIds = turn.witnesses.filter(id => older.every(t => t.witnesses.includes(id)));
       seat.summary = summary;
       seat.summarizedThrough = older.at(-1)!.seq;
     }
@@ -298,7 +305,12 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
     ctx.state.inflightResources.set(executionId, { roleId, resourceId: binding.resourceId });
     const continuationResourceIds = taskId ? ctx.scheduler.grantTaskResources(storage, roleId, taskId) : [];
     const receipts = taskId ? new EngineeringJobs(db).receipts(taskId, executionId) : [];
-    catalog = await loadAgentTools({ roleId, taskId, continuationResourceIds, appStore: ctx.appStore, roleAccess: ctx.roleAccess, memory: ctx.memory,
+    const clock = turn.before?.ledger?.timeAndScene;
+    const listeners: ExperienceAudience = { actorId: roleId, scope: {kind: "room", roomId, revision: turn.revision},
+      ...(clock?.clockMode === "story" && {storyTime: clock.storyTime}),
+      presentIds: [...turn.witnesses, "player"], recipientIds: turn.addressedTo ?? [] };
+    const visibility = new ExperienceResolver(db, roleId, listeners);
+    catalog = await loadAgentTools({ roleId, taskId, audience: listeners, continuationResourceIds, appStore: ctx.appStore, roleAccess: ctx.roleAccess, memory: ctx.memory,
       appRoot: ctx.appRoot, workspaceDir: storage.paths.workspaceDir, admin: ctx.adminServices });
     // 群聊只提交房间账本和席位私有记录，不向演员承诺会提交全局状态补丁。
     const { skillBriefs, warnings } = catalog;
@@ -322,14 +334,15 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
     const queryTurns = history.slice(-3).filter(t => t !== target);
     if (target) queryTurns.unshift(target);
     const query = queryTurns.map(t => historyLabel(t) + "：" + t.content).join("\n");
-    const recall = await ctx.prompt.autoRecall(roleId, executionId, [], [], query, false, input.signal);
+    const recall = await ctx.prompt.autoRecall(roleId, executionId, [], [], query, clock?.clockMode === "story", input.signal, ctx.now(), listeners);
     check();
     const books = readWorldbookRuntime(db, roleId);
     const clues = history.slice(-6);
     if (target && !clues.includes(target)) clues.unshift(target);
     const worldbook = matchWorldbooks(books, clues.map(t => ({ text: t.content })));
     const preset = resolveEffectiveRolePreset(new RoleDialoguePresetStore(db, roleId).getVersionConfig(null));
-    const roleState = { ...role.state, outfitId: seat.outfitId ?? null };
+    // 私聊中形成的自由文本状态不能随换场进入公开发言模型。
+    const roleState = { outfitId: seat.outfitId ?? null };
     const outfits = new AppearanceStore(db, roleId).listOutfits();
     const outfit = outfits.find(o => o.outfitId === seat.outfitId);
     const sprites = outfit?.sprites ?? [];
@@ -349,7 +362,7 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
       holdOutput = lifecycle.holdsOutput(taskId);
       const taskBrief = ctx.prompt.buildTaskBrief(storage, roleId, taskId, executionId);
       const prompt = ctx.prompt.buildSystemPrompt({
-        roleContext: { ...role, state: roleState }, recallBriefs: recall.briefs,
+        roleContext: { ...role, state: roleState }, ...visibility.prompt(recall, now()),
         recallWarning: recall.warning, skillBriefs, warnings, tools,
         pendingMessages: [], taskBrief, continuation: input.pendingTask && taskBrief ? taskBrief : null,
         autonomy: null, segmentHalt: null, dialogueMode: "story", replyChannel: "scene", groupChat: true, recentReplies,
@@ -379,7 +392,8 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
       ];
       prompt.turnRequired = [prompt.turnRequired, ...context].filter(Boolean).join("\n");
       if (receipts.length) prompt.turnRequired += "\n原任务的工程回执。核实结果后再交付，不得自动重派结果未知的工程。\n" + JSON.stringify(receipts);
-      if (seat.summary) prompt.cycleStable = "【本人在此房间的早前亲历摘要】\n" + seat.summary;
+      const summary = permittedSummary(seat, turn);
+      if (summary) prompt.cycleStable = "【本人在此房间的早前亲历摘要】\n" + summary;
       prompt.worldbook = worldbook;
       prompt.worldbookAccess = booksForTurn.access;
       return prompt;
@@ -390,7 +404,7 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
     const runner = ctx.createTurnEngine({ ...turnHost(store, storage.business, storage.paths), tools, maxToolRounds: ctx.maxToolRounds,
       resolveModel: () => resolveTurnModel(ctx, roleId, binding),
       prepareModelMessages: (messages, options) =>
-        attachToolImages(storage, executionId, [...messages], options?.visionSupported !== false),
+        attachToolImages(storage, executionId, visibility.projectMessages(messages, now()), options?.visionSupported !== false),
       // 仅恢复同一群聊委托已保存的工具回执，不能把任何私聊正文带到房间。
       selectEvidence: context => input.pendingTask && context.initialRound ? findAgentEvidence(
         db, { roleId, windowId: roomId, taskId: input.pendingTask.taskId, scope: "window" },

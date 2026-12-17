@@ -1,7 +1,9 @@
+import { sharedWith } from "../../domain/experience-visibility.js";
+import { MemoryInvalidationService } from "../memory/memory-invalidation-service.js";
 import { AppError } from "../../domain/errors.js";
 import { interruptedObservations } from "../../domain/execution-output.js";
 import type { DirectorBinding } from "../../domain/room-turn.js";
-import { localDateFromIso, upsertEvidence } from "../../storage/memory/evidence.js";
+import { localDateFromIso, replaceRevisedEvidence, upsertEvidence } from "../../storage/memory/evidence.js";
 import type { AppearanceService } from "../media/appearance-service.js";
 import type { ModelBindingResolver, ResolvedModelBinding } from "../resources/model-binding-resolver.js";
 import type { ResourceService } from "../resources/resource-service.js";
@@ -148,7 +150,8 @@ export function createRoomHandlers(deps: {
       const local = () => ({ roleId: nextLocalSpeaker(present.map(s => s.roleId), seats.map(s => s.roleId), history) });
       if (!modelOwner) return local();
       // 导演能生成全场可见的旁白、给演员场控建议。只让它接触当前所有人共同见证的原话。
-      const shared = history.filter(t => present.every(s => t.witnesses.includes(s.roleId)));
+      const shared = history.filter(t => !t.deleted && t.status === "completed" &&
+        sharedWith(t.witnesses, present.map(s => s.roleId)));
       const sharedIds = new Set(shared.map(t => t.turnId));
       const last = history.at(-1);
       const ledger = last?.afterLedger ?? last?.before?.ledger;
@@ -189,6 +192,11 @@ export function createRoomHandlers(deps: {
         }),
       };
     },
+    invalidateMirror(id, roomId, seq, revision) {
+      roleAccess.withStore(id, storage => new MemoryInvalidationService(storage.business.db, id)
+        .invalidateRoom(roomId, seq, revision, now().toISOString()));
+      deps.kickMemory(id);
+    },
     remember(id,room,turn){
       if (!turn.sealed || turn.deleted || !turn.witnesses.includes(id) ||
           (turn.status !== "completed" && turn.status !== "interrupted")) return;
@@ -203,10 +211,19 @@ export function createRoomHandlers(deps: {
       roleAccess.withStore(id,storage=>{
         const db=storage.business.db;
         db.transaction(()=>{
-          db.prepare("INSERT INTO group_turn_mirrors VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(turnId) DO NOTHING")
+          const clock = (turn.afterLedger ?? turn.before?.ledger)?.timeAndScene;
+          const witnesses = { revision: turn.revision, witnessIds: turn.witnesses, recipientIds: turn.addressedTo ?? [],
+            ...(turn.kind === "user" ? { actorId: "player" } : turn.speakerRoleId ? { actorId: turn.speakerRoleId } : {}),
+            ...(clock?.clockMode === "story" && { storyTime: clock.storyTime }) };
+          const changed = db.prepare(`INSERT INTO group_turn_mirrors VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(turnId) DO UPDATE SET
+            revision=excluded.revision,speakerName=excluded.speakerName,speakerRoleId=excluded.speakerRoleId,content=excluded.content
+            WHERE excluded.roomId=roomId AND excluded.revision>revision`)
             .run(turn.turnId,room.roomId,room.name,turn.revision,turn.seq,turn.speakerRoleId,
               historyLabel(turn) + (interrupted ? "（发言中断，仅含已发表片段）" : ""),content,turn.createdAt);
-          upsertEvidence(db,{roleId:id,sourceKind:"group_turn",sourceId:turn.turnId,windowId:null,taskId:null,executionId:null,
+          if (changed.changes) replaceRevisedEvidence(db, id, "group_turn", turn.turnId, now().toISOString(), witnesses);
+          if (!changed.changes && !db.prepare("SELECT 1 FROM group_turn_mirrors WHERE turnId=? AND roomId=? AND revision=?")
+            .get(turn.turnId, room.roomId, turn.revision)) return;
+          upsertEvidence(db,{roleId:id,room:witnesses,sourceKind:"group_turn",sourceId:turn.turnId,windowId:null,taskId:null,executionId:null,
             sourceStatus:turn.status,occurredAt:turn.createdAt,localDate:localDateFromIso(turn.createdAt,deps.timeZone)}, now().toISOString());
         })();
       });

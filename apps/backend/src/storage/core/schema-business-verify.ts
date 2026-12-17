@@ -1,6 +1,22 @@
 import type { RequiredColumns, RequiredIndex } from "./schema-verify.js";
 
+// 撤回与下游入队依赖这些触发器，残缺库不能继续接受写入。
+export const BUSINESS_TRIGGERS = [
+  "experience_link_event", "experience_link_summary", "experience_link_diary", "experience_link_fact",
+  "experience_stage_anchor", "experience_stage_changed", "experience_enqueue", "experience_message_change",
+  "experience_message_delete", "experience_message_story", "experience_room_change", "experience_room_delete",
+] as const;
+
 export const BUSINESS_COLUMNS: readonly RequiredColumns[] = [
+  { table: "scene_field_versions", primaryKey: ["window_id", "field_key"],
+    columns: ["window_id", "field_key", "role_id", "revision", "manual_revision", "source_sequence",
+      "source_message_id", "status", "updated_at"] },
+  { table: "pending_scene_fields", primaryKey: ["message_id", "field_key"],
+    columns: ["message_id", "field_key", "role_id", "window_id", "sequence", "stage_entry_id",
+      "definition_revision", "preset_version", "base_revision", "base_manual_revision", "operation",
+      "status", "created_at", "updated_at"] },
+  { table: "scene_field_dependencies", primaryKey: ["message_id", "field_key", "depends_on_key"],
+    columns: ["message_id", "field_key", "depends_on_key"] },
   { table: "execution_outputs", columns: [
     "execution_id", "output_epoch", "role_id", "window_id", "message_id", "channel",
     "state", "published_text", "published_end", "published_ordinal", "parser_version", "created_at", "updated_at",
@@ -237,6 +253,18 @@ export const BUSINESS_COLUMNS: readonly RequiredColumns[] = [
     table: "diaries",
     columns: ["diary_id", "role_id", "relative_path", "content", "content_hash"],
   },
+  { table: "experience_references", primaryKey: ["evidence_id"],
+    columns: ["evidence_id", "role_id", "scope_kind", "scope_id", "channel", "source_id", "source_revision", "actor_id", "occurred_at", "story_time", "content_hash", "status", "revoked_reason", "created_at", "updated_at"] },
+  { table: "experience_participants", primaryKey: ["evidence_id", "participant_id", "relation"],
+    columns: ["evidence_id", "participant_id", "relation"] },
+  { table: "experience_derivations", primaryKey: ["evidence_id", "target_kind", "target_id"],
+    columns: ["evidence_id", "target_kind", "target_id"] },
+  { table: "memory_fact_versions", primaryKey: ["fact_version_id"],
+    columns: ["fact_version_id", "role_id", "subject_id", "predicate", "object_id", "value", "scope_key", "cardinality", "modality", "time_domain", "valid_from", "valid_to", "original_valid_to", "recorded_from", "recorded_to", "confidence", "status", "locked", "authority", "reason"] },
+  { table: "memory_fact_sources", primaryKey: ["fact_version_id", "evidence_id"],
+    columns: ["fact_version_id", "evidence_id"] },
+  { table: "memory_derivation_invalidations", primaryKey: ["invalidation_id"],
+    columns: ["invalidation_id", "role_id", "evidence_id", "reason", "target_kind", "target_id", "state", "created_at", "updated_at"] },
   { table: "diary_write_journal", columns: [
     "operation_id", "role_id", "diary_id", "operation_kind", "relative_path", "previous_hash",
     "target_hash", "target_content", "event_ids_json", "metadata_json", "state", "error_code",
@@ -403,6 +431,24 @@ export const BUSINESS_COLUMNS: readonly RequiredColumns[] = [
 ];
 
 export const BUSINESS_INDEXES: readonly RequiredIndex[] = [
+  { name: "idx_scene_field_source", table: "scene_field_versions",
+    columns: ["window_id", "source_sequence"], unique: false, partial: false },
+  { name: "idx_pending_scene_fields", table: "pending_scene_fields",
+    columns: ["status", "message_id"], unique: false, partial: true, predicate: "status = 'pending'" },
+  { name: "idx_scene_field_dependency", table: "scene_field_dependencies",
+    columns: ["depends_on_key"], unique: false, partial: false },
+  { name: "idx_experience_scope_time", table: "experience_references",
+    columns: ["role_id", "scope_kind", "scope_id", "occurred_at"], unique: false, partial: false },
+  { name: "idx_experience_participant", table: "experience_participants",
+    columns: ["participant_id", "relation", "evidence_id"], unique: false, partial: false },
+  { name: "idx_experience_derivation_target", table: "experience_derivations",
+    columns: ["target_kind", "target_id"], unique: false, partial: false },
+  { name: "idx_memory_fact_lookup", table: "memory_fact_versions",
+    columns: ["role_id", "subject_id", "predicate", "valid_from"], unique: false, partial: false },
+  { name: "idx_memory_fact_recorded", table: "memory_fact_versions",
+    columns: ["role_id", "recorded_from", "recorded_to"], unique: false, partial: false },
+  { name: "idx_memory_invalidation_pending", table: "memory_derivation_invalidations",
+    columns: ["role_id", "state", "created_at"], unique: false, partial: false },
   {
     name: "idx_diary_write_pending", table: "diary_write_journal", columns: ["role_id", "diary_id"],
     unique: true, partial: true, predicate: "state IN ('prepared','file_committed')",

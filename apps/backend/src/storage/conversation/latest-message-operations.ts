@@ -1,7 +1,9 @@
+import { replaceRevisedEvidence } from "../memory/evidence.js";
 import type Database from "better-sqlite3";
 import type { TurnMutationOperation } from "../../domain/conversation.js";
 import { AppError, WindowNotFoundError } from "../../domain/errors.js";
 import { SceneLedgerStore } from "./scene-ledger-store.js";
+import { SceneFieldStore } from "./scene-field-store.js";
 
 /**
  * DL-204：直接对话最后一轮的消息文字操作。
@@ -303,7 +305,7 @@ export class LatestMessageOperations {
    * 编辑本轮单条用户消息的文字。
    *
    * 只更新 content 与 updated_at；submission_id、submission_hash、sequence、
-   * status 以及任何证据、工具、过场图记录都保持原样，不自动触发重新生成。
+   * status、工具及过场图记录保持原样。旧原文锚失效，新文本重新登记，不触发重新生成。
    */
   editLatestUserMessage(
     input: EditLatestUserMessageInput,
@@ -354,6 +356,9 @@ export class LatestMessageOperations {
       const updated = this.requireMessage(target.message_id);
       const updatedRound = this.resolveTarget(updated);
       if (content !== target.content) {
+        replaceRevisedEvidence(this.db, this.roleId, "message", target.message_id, now);
+        const owner = ownerExecutionId(target);
+        if (owner) new SceneFieldStore(this.db, this.roleId).invalidate(now, target.window_id, owner);
         input.onMutated?.({
           messageId: target.message_id,
           operation: "edit",
@@ -408,6 +413,8 @@ export class LatestMessageOperations {
         };
       }
       const updatedRound = this.resolveTarget(updated);
+      const owner = ownerExecutionId(target);
+      if (owner) new SceneFieldStore(this.db, this.roleId).invalidate(now, target.window_id, owner);
       input.onMutated?.({
         messageId: target.message_id,
         operation: "delete",
@@ -522,6 +529,7 @@ export class LatestMessageOperations {
               AND deleted_at IS NULL`,
         )
         .run(now, ...users.map((message) => message.messageId));
+      new SceneFieldStore(this.db, this.roleId).invalidate(now, round.windowId, executionId);
       input.onMutated?.({
         messageId: reply.messageId,
         operation: "regenerate",
@@ -721,6 +729,9 @@ export class LatestMessageOperations {
         )
         .run(now, windowId, previousExecutionId, REGENERATE_REPLY_DELETED_STATUS);
       if (restored.changes) {
+        const ids = this.db.prepare(`SELECT message_id FROM messages WHERE window_id=? AND execution_id=?
+          AND sender='assistant' AND deleted_at IS NULL AND status='completed'`).pluck().all(windowId, previousExecutionId) as string[];
+        for (const id of ids) replaceRevisedEvidence(this.db, this.roleId, "message", id, now);
         new SceneLedgerStore(this.db, this.roleId).restoreRegeneratedStage(windowId, previousExecutionId, now, attemptedExecutionId);
       }
     })();

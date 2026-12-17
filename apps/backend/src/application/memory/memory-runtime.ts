@@ -22,6 +22,7 @@ import { mergeModelUsage, type TokenUsageCallEvent } from "../../domain/token-us
 import { resolveCredential } from "../../model/credentials.js";
 import { HttpModelAdapter } from "../../model/protocols.js";
 import type { AppStore } from "../../storage/core/app-store.js";
+import { MemoryInvalidationService } from "./memory-invalidation-service.js";
 import { MemoryStore } from "../../storage/memory/memory-store.js";
 import {
   DEFAULT_MEMORY_IDLE_MS,
@@ -192,6 +193,7 @@ export class MemoryRuntime {
         let shouldWake = false;
         try {
           const store = new MemoryStore(storage.business.db);
+          this.recompute(index.roleId, storage.business.db);
           recovered += store.recoverInterruptedBatches(index.roleId, now);
           startupRecovered = true;
           try {
@@ -697,6 +699,11 @@ export class MemoryRuntime {
     );
   }
 
+  private recompute(roleId: string, db: ReturnType<MemoryStore["getDatabase"]>): void {
+    const service = new MemoryInvalidationService(db, roleId);
+    if (service.drain(this.now().toISOString()) === 128) this.kick(roleId);
+  }
+
   private async runOnce(
     roleId: string,
     input: {
@@ -706,6 +713,8 @@ export class MemoryRuntime {
       scheduled: boolean;
     },
   ): Promise<void> {
+    if (this.isRoleDeleting(roleId)) return;
+    this.roleAccess.withStore(roleId, storage => this.recompute(roleId, storage.business.db));
     let binding: ResolvedModelBinding;
     try {
       binding = this.bindings.resolveMemory(roleId);
@@ -1031,6 +1040,7 @@ const MEMORY_SYSTEM_PROMPT = [
   "你是记忆整理器，不是对话角色。",
   "阅读用户提供的 JSON（batchId、currentRound、evidence、relatedEvents、refineCandidates、summaryCandidates），只输出一个 JSON 对象，不要 Markdown、解释或代码围栏。",
   '输出格式：{"operations":[...]}；没有合适操作时输出 {"operations":[]}。',
+  '可选顶层 decisions 数组，只用当前原件。新增用 {"kind":"add","candidate":{"subjectId":"player","predicate":"居住地","value":"上海","scopeKey":"direct","cardinality":"single","modality":"fact","timeDomain":"real_utc","validFrom":"原件的 ISO 时间","confidence":0.9,"sourceEvidenceIds":["原件编号"]}}。没有稳定身份就用原件编号区分同名者。多值用 multiple，剧情用 story 和同一故事内可排序时间，瞬时 transient 必填 validTo。计划 plan、推测 speculation、转述 reported、否认 denial 不得当作既成事实。摘要、日记和反思不能充当原件。',
   "可用操作及必需字段：",
   '1. create_event：{"op":"create_event","localKey":"批次内唯一字符串","title":"...","summary":"...","subjectiveExperience":"可选","occurredAtStart":"ISO 时间","occurredAtEnd":"可选 ISO 或 null","experienceDate":"YYYY-MM-DD，必须与 occurredAtStart 的本地日期一致","tags":{"person":[],"topic":[],"place":[],"emotion":[],"source":[]},"evidenceIds":["本批 evidence 中的 evidenceId，至少一个"]}',
   '2. update_event：{"op":"update_event","eventId":"...","expectedVersion":1,"patch":{"title?","summary?","subjectiveExperience?","occurredAtStart?","occurredAtEnd?","tags?"},"addEvidenceIds":["本批 evidence 中的 id，可选"],"reason":"可选"}',

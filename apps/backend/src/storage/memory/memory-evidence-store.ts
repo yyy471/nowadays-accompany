@@ -56,6 +56,7 @@ export class MemoryEvidenceStore {
          JOIN evidence_records er ON er.evidence_id = s.evidence_id
          JOIN evidence_processing ep ON ep.evidence_id = er.evidence_id
          WHERE s.batch_id = ? AND er.role_id = ? AND ep.status = 'processing'
+           AND NOT EXISTS (SELECT 1 FROM experience_references r WHERE r.evidence_id=er.evidence_id AND r.status='revoked')
            AND s.status IN ('pending', 'failed')
          ORDER BY er.role_sequence ASC, s.segment_index ASC`,
       )
@@ -209,6 +210,7 @@ export class MemoryEvidenceStore {
              JOIN evidence_records er ON er.evidence_id = s.evidence_id
              JOIN evidence_processing ep ON ep.evidence_id = er.evidence_id
              WHERE s.batch_id = ? AND er.role_id = ? AND ep.status = 'processing'
+           AND NOT EXISTS (SELECT 1 FROM experience_references r WHERE r.evidence_id=er.evidence_id AND r.status='revoked')
                AND s.status IN ('pending', 'failed')
              ORDER BY er.role_sequence ASC, s.segment_index ASC`,
           )
@@ -415,7 +417,8 @@ export class MemoryEvidenceStore {
              MAX(er.role_sequence) AS lastSequence, MAX(er.occurred_at) AS lastOccurredAt
       FROM evidence_records er JOIN evidence_processing ep USING(evidence_id)
       JOIN group_turn_mirrors mirror ON mirror.turnId = er.source_id
-      WHERE er.role_id = ? AND er.source_kind = 'group_turn' AND ep.status = 'pending'
+      WHERE er.role_id = ? AND er.source_kind = 'group_turn'
+        AND NOT EXISTS (SELECT 1 FROM experience_references r WHERE r.evidence_id=er.evidence_id AND r.status='revoked') AND ep.status = 'pending'
       GROUP BY mirror.roomId ORDER BY firstSequence`).all(roleId) as PendingRoomEvidenceStat[];
   }
 
@@ -430,6 +433,7 @@ export class MemoryEvidenceStore {
       FROM evidence_records er JOIN evidence_processing ep USING(evidence_id)
       JOIN group_turn_mirrors mirror ON mirror.turnId = er.source_id
       WHERE er.role_id = ? AND er.source_kind = 'group_turn'
+        AND NOT EXISTS (SELECT 1 FROM experience_references r WHERE r.evidence_id=er.evidence_id AND r.status='revoked')
         AND (ep.status IN ('pending', 'failed') OR (ep.status = 'deferred' AND ${RELEASED_DEFERRED_SQL}))
       GROUP BY mirror.roomId ORDER BY MIN(er.role_sequence)`).all(roleId) as RoomEvidenceSchedule[];
   }
@@ -523,7 +527,8 @@ export class MemoryEvidenceStore {
         `SELECT er.*, ep.status AS processing_status, ep.attempt_count
          FROM evidence_records er
          JOIN evidence_processing ep ON ep.evidence_id = er.evidence_id
-         WHERE er.evidence_id = ? AND er.role_id = ?`,
+         WHERE er.evidence_id = ? AND er.role_id = ?
+           AND NOT EXISTS (SELECT 1 FROM experience_references r WHERE r.evidence_id=er.evidence_id AND r.status='revoked')`,
       )
       .get(evidenceId, roleId) as
       | (EvidenceRow & { attempt_count: number })

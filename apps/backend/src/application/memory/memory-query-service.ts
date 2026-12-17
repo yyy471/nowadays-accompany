@@ -1,3 +1,8 @@
+import type { ExperienceAudience } from "../../domain/experience-visibility.js";
+import type { FactQuery } from "../../domain/memory-fact.js";
+import { MemoryFactStore } from "../../storage/memory/memory-fact-store.js";
+import { ExperienceResolver } from "./experience-resolver.js";
+import { MemoryInvalidationService } from "./memory-invalidation-service.js";
 import { randomUUID } from "node:crypto";
 import { memoryQueryTokens } from "../../domain/memory-query-tokens.js";
 import type Database from "better-sqlite3";
@@ -53,6 +58,7 @@ import {
 } from "./memory-hybrid-search.js";
 
 export interface MemoryQueryServiceOptions {
+  onInvalidation?: (roleId: string) => void;
   timeZone?: string;
   now?: () => Date;
   /** 可选 Embedding 端口解析器；返回 null 时混合检索零开销退回纯 FTS5。 */
@@ -76,6 +82,8 @@ export interface MemoryQueryServiceOptions {
 }
 
 export interface SearchContext {
+  audience?: ExperienceAudience | undefined;
+  factQuery?: FactQuery;
   mode: "auto" | "agent" | "manual";
   signal?: AbortSignal;
   executionId?: string | null;
@@ -154,6 +162,7 @@ export class MemoryQueryService {
   private readonly embeddingBatchTimeoutMs: number;
   private readonly isRoleActive: ((roleId: string) => boolean) | undefined;
   private readonly isRoleDeleting: ((roleId: string) => boolean) | undefined;
+  private readonly onInvalidation: ((roleId: string) => void) | undefined;
   private readonly onBackfillIdle: ((roleId: string) => void) | undefined;
   /** 每个角色最多一个后台回填任务，实例级状态，避免模块级单例串角色。 */
   private readonly backfillTasks = new Map<string, BackfillTask>();
@@ -189,6 +198,7 @@ export class MemoryQueryService {
     );
     this.isRoleActive = options.isRoleActive;
     this.isRoleDeleting = options.isRoleDeleting;
+    this.onInvalidation = options.onInvalidation;
     this.onBackfillIdle = options.onBackfillIdle;
   }
 
@@ -244,6 +254,23 @@ export class MemoryQueryService {
     await task.promise.catch(() => undefined);
   }
 
+  currentFacts(roleId: string, query: FactQuery, audience?: ExperienceAudience) {
+    return this.access.withStore(roleId, ({ business }) => new MemoryFactStore(business.db, roleId).current(query, audience));
+  }
+
+  private factMatches(db: Database.Database, roleId: string, request: MemorySearchRequest, context: SearchContext) {
+    if (request.dateFrom || request.dateTo || tagFiltersOf(request).length || request.types?.length && !request.types.includes("event"))
+      return {};
+    const tokens = memoryQueryTokens(request.query ?? "", context.mode);
+    if (!tokens.length && !context.factQuery) return {};
+    const story = context.audience?.storyTime;
+    if (!context.factQuery && story !== undefined && !story.trim()) return {};
+    const query = context.factQuery ?? (story !== undefined ? { timeDomain: "story", at: story } :
+      { timeDomain: "real_utc", at: this.now().toISOString() });
+    const facts = new MemoryFactStore(db, roleId).matching(query, tokens, request.limit ?? 6, context.audience);
+    return facts.length ? { facts } : {};
+  }
+
   search(
     roleId: string,
     request: MemorySearchRequest,
@@ -256,7 +283,7 @@ export class MemoryQueryService {
       const retrievalId = randomUUID();
       const now = this.now().toISOString();
       try {
-        const limited = this.runSearch(store, roleId, request, context.mode);
+        const limited = this.runSearch(store, roleId, request, context);
         context.signal?.throwIfAborted();
         store.saveRetrieval({
           retrievalId,
@@ -274,7 +301,7 @@ export class MemoryQueryService {
             delivered: false,
           })),
         });
-        return { retrievalId, items: limited };
+        return { retrievalId, items: limited, ...this.factMatches(store.getDatabase(), roleId, request, context) };
       } catch (error) {
         context.signal?.throwIfAborted();
         const code = error instanceof AppError ? error.code : "MEMORY_QUERY_FAILED";
@@ -323,7 +350,10 @@ export class MemoryQueryService {
     const prepared = this.access.withStore(roleId, (storage) => {
       if (!request.types?.length || request.types.includes("diary")) this.diaryWrites(roleId, storage).recoverPending();
       const db = storage.business.db;
-      const candidates = this.collectCandidates(db, roleId, request);
+      const rows = this.collectCandidates(db, roleId, request);
+      const allowed = new ExperienceResolver(db, roleId, context.audience).allowed(rows.map(({document: d}) =>
+        ({type: d.record_type, id: d.record_id})));
+      const candidates = rows.filter(({document: d}) => allowed.has(d.record_type + ":" + d.record_id));
       const matches = this.matchDocuments(db, roleId, tokens);
       const ftsMatchedIds = this.rankFtsMatches(
         candidates,
@@ -512,7 +542,8 @@ export class MemoryQueryService {
           }];
         })
         .sort(compareHybridItems);
-      const items = searchResults(store, roleId, ranked.slice(0, request.limit ?? 20), tokens, context.mode);
+      const visible = new ExperienceResolver(db, roleId, context.audience).select(ranked, request.limit ?? 20, context.mode === "manual");
+      const items = searchResults(store, roleId, visible, tokens, context.mode, true);
       const retrievalId = randomUUID();
       signal?.throwIfAborted();
       store.saveRetrieval({
@@ -531,7 +562,7 @@ export class MemoryQueryService {
           delivered: false,
         })),
       });
-      return { retrievalId, items };
+      return { retrievalId, items, ...this.factMatches(db, roleId, request, context) };
     });
   }
 
@@ -548,13 +579,15 @@ export class MemoryQueryService {
     // CROSS JOIN 让 SQLite 从批内编号逐个查主键，避免每批扫描该角色的全部文档。
     const batch = this.access.withStore(roleId, ({ business }) => {
       const rows = business.db.prepare(
-        `SELECT ids.key AS position, d.title, d.body
+        `SELECT ids.key AS position, d.title, d.body, d.record_type AS type, d.record_id AS id
          FROM json_each(?) ids CROSS JOIN memory_search_documents d
          WHERE d.document_id = ids.value AND d.role_id = ?`,
       ).all(JSON.stringify(pending.map(item => item.documentId)), roleId) as Array<{
-        position: number; title: string; body: string;
+        position: number; title: string; body: string; type: string; id: string;
       }>;
+      const allowed = new ExperienceResolver(business.db, roleId).allowed(rows);
       return rows.flatMap(row => {
+        if (!allowed.has(row.type + ":" + row.id)) return [];
         const item = pending[row.position]!;
         const text = `${row.title}\n${row.body}`;
         return sha256(text) === item.contentHash ? [{ documentId: item.documentId, text }] : [];
@@ -735,8 +768,9 @@ export class MemoryQueryService {
     return true;
   }
 
-  getEvent(roleId: string, eventId: string): EventDetail {
+  getEvent(roleId: string, eventId: string, audience?: ExperienceAudience): EventDetail {
     return this.access.withStore(roleId, (storage) => {
+      new ExperienceResolver(storage.business.db, roleId, audience).require("event", eventId);
       const store = new MemoryStore(storage.business.db);
       return {
         ...store.getEvent(roleId, eventId),
@@ -758,25 +792,27 @@ export class MemoryQueryService {
       toSequence?: number;
       limit?: number;
       visibleMessagesOnly?: boolean;
+      audience?: ExperienceAudience | undefined;
     } = {},
   ): SummaryEvidenceItem[] {
-    return this.access.withStore(roleId, (storage) =>
-      new MemoryStore(storage.business.db).listSummaryEvidence({
-        roleId,
-        summaryId,
-        ...options,
-      }),
-    );
-  }
-
-  getEvidence(roleId: string, evidenceId: string, options?: { visibleMessagesOnly: boolean }): MemoryEvidenceDetail {
-    return this.access.withStore(roleId, (storage) =>
-      new MemoryStore(storage.business.db).getEvidenceDetail(roleId, evidenceId, options?.visibleMessagesOnly),
-    );
-  }
-
-  getSummary(roleId: string, summaryId: string): SummaryDetail {
     return this.access.withStore(roleId, (storage) => {
+      const resolver = new ExperienceResolver(storage.business.db, roleId, options.audience);
+      resolver.require("daily_summary", summaryId);
+      return new MemoryStore(storage.business.db).listSummaryEvidence({roleId, summaryId, ...options})
+        .filter(item => resolver.evidence(item.evidenceId));
+    });
+  }
+
+  getEvidence(roleId: string, evidenceId: string, options?: { visibleMessagesOnly: boolean; audience?: ExperienceAudience | undefined }): MemoryEvidenceDetail {
+    return this.access.withStore(roleId, (storage) => {
+      new ExperienceResolver(storage.business.db, roleId, options?.audience).require("evidence", evidenceId);
+      return new MemoryStore(storage.business.db).getEvidenceDetail(roleId, evidenceId, options?.visibleMessagesOnly);
+    });
+  }
+
+  getSummary(roleId: string, summaryId: string, audience?: ExperienceAudience): SummaryDetail {
+    return this.access.withStore(roleId, (storage) => {
+      new ExperienceResolver(storage.business.db, roleId, audience).require("daily_summary", summaryId);
       const store = new MemoryStore(storage.business.db);
       return {
         ...store.getSummary(roleId, summaryId),
@@ -790,6 +826,7 @@ export class MemoryQueryService {
     eventId: string,
     input: EventCorrection,
     actor: MemoryCorrectionSource = "agent_correction",
+    audience?: ExperienceAudience,
   ): { eventId: string; version: number; updatedAt: string } {
     return this.access.withStore(roleId, (storage) => {
       const store = new MemoryStore(storage.business.db);
@@ -820,6 +857,11 @@ export class MemoryQueryService {
         const experienceDate = input.patch.occurredAtStart
           ? localDateFromIso(input.patch.occurredAtStart, this.timeZone)
           : current.experienceDate;
+        const resolver = new ExperienceResolver(storage.business.db, roleId, audience);
+        resolver.require("event", eventId);
+        for (const id of input.addEvidenceIds ?? []) resolver.require("evidence", id);
+        const invalidations = new MemoryInvalidationService(storage.business.db, roleId);
+        invalidations.corrected("event", eventId, this.now().toISOString());
         return store.updateEvent({
           roleId,
           eventId,
@@ -835,6 +877,7 @@ export class MemoryQueryService {
           ...(input.reason ? { reason: input.reason } : {}),
         });
       }).immediate();
+      this.onInvalidation?.(roleId);
       return {
         eventId: updated.eventId,
         version: updated.version,
@@ -848,11 +891,14 @@ export class MemoryQueryService {
     summaryId: string,
     input: SummaryCorrection,
     actor: MemoryCorrectionSource = "agent_correction",
+    audience?: ExperienceAudience,
   ): { summaryId: string; version: number; updatedAt: string } {
     return this.access.withStore(roleId, (storage) => {
       const store = new MemoryStore(storage.business.db);
-      const updated = storage.business.db.transaction(() =>
-        store.correctSummary({
+      const updated = storage.business.db.transaction(() => {
+        new MemoryInvalidationService(storage.business.db, roleId).corrected("daily_summary", summaryId, this.now().toISOString());
+        new ExperienceResolver(storage.business.db, roleId, audience).require("daily_summary", summaryId);
+        return store.correctSummary({
           roleId,
           summaryId,
           expectedVersion: input.expectedVersion,
@@ -860,8 +906,9 @@ export class MemoryQueryService {
           changeSource: actor,
           ...(input.reason ? { reason: input.reason } : {}),
           now: this.now().toISOString(),
-        }),
-      ).immediate();
+        });
+      }).immediate();
+      this.onInvalidation?.(roleId);
       return {
         summaryId: updated.summaryId,
         version: updated.version,
@@ -875,7 +922,10 @@ export class MemoryQueryService {
   }
 
   recoverPendingDiaries(roleId: string) {
-    return this.access.withStore(roleId, storage => this.diaryWrites(roleId, storage).recoverPending());
+    return this.access.withStore(roleId, storage => {
+      new MemoryInvalidationService(storage.business.db, roleId).drain(this.now().toISOString());
+      return this.diaryWrites(roleId, storage).recoverPending();
+    });
   }
 
   listDiaries(roleId: string): DiaryRecord[] {
@@ -885,10 +935,12 @@ export class MemoryQueryService {
     });
   }
 
-  createDiary(roleId: string, input: DiaryCreateInput): DiaryDetail {
+  createDiary(roleId: string, input: DiaryCreateInput, audience?: ExperienceAudience): DiaryDetail {
     return this.access.withStore(roleId, storage => {
       const writes = this.diaryWrites(roleId, storage);
       const eventIds = [...new Set(input.eventIds ?? [])];
+      const resolver = new ExperienceResolver(storage.business.db, roleId, audience);
+      for (const eventId of eventIds) resolver.require("event", eventId);
       const requestHash = sha256(JSON.stringify(["create", input.content, input.occurredAt, eventIds]));
       return writes.write(input.operationId ?? randomUUID(), requestHash, () => {
         writes.recoverPending();
@@ -906,13 +958,16 @@ export class MemoryQueryService {
   }
 
   /** DL-225：以工作空间原文为追加底稿，只在首次准备时拼接一次。 */
-  updateDiary(roleId: string, diaryId: string, input: DiaryUpdateInput): DiaryDetail {
+  updateDiary(roleId: string, diaryId: string, input: DiaryUpdateInput, audience?: ExperienceAudience): DiaryDetail {
     return this.access.withStore(roleId, storage => {
       const writes = this.diaryWrites(roleId, storage);
       const eventIds = [...new Set(input.eventIds ?? [])];
+      const resolver = new ExperienceResolver(storage.business.db, roleId, audience);
+      for (const eventId of eventIds) resolver.require("event", eventId);
       const requestHash = sha256(JSON.stringify([input.mode, diaryId, input.content, eventIds]));
       return writes.write(input.operationId ?? randomUUID(), requestHash, () => {
         writes.recoverPending(diaryId);
+        if (input.mode === "append" || audience) resolver.require("diary", diaryId);
         const snapshot = new MemoryStore(storage.business.db).findDiarySnapshot(roleId, diaryId);
         if (!snapshot) throw new DiaryNotFoundError(diaryId);
         const { relativePath, occurredAt, experienceDate } = snapshot.detail;
@@ -935,6 +990,7 @@ export class MemoryQueryService {
     return this.access.withStore(roleId, (storage) => {
       this.diaryWrites(roleId, storage).recoverPending(diaryId);
       const store = new MemoryStore(storage.business.db);
+      new ExperienceResolver(storage.business.db, roleId).require("diary", diaryId);
       const snapshot = store.findDiarySnapshot(roleId, diaryId);
       if (!snapshot) throw new DiaryNotFoundError(diaryId);
       const filePath = safeWorkspacePath(storage.paths.workspaceDir, snapshot.detail.relativePath);
@@ -962,8 +1018,9 @@ export class MemoryQueryService {
   getDiarySegment(
     roleId: string,
     diaryId: string,
-    options: { fromChar?: number; maxChars?: number } = {},
+    options: { fromChar?: number; maxChars?: number; audience?: ExperienceAudience | undefined } = {},
   ): DiarySegmentView {
+    this.access.withStore(roleId, storage => new ExperienceResolver(storage.business.db, roleId, options.audience).require("diary", diaryId));
     const fromChar = Math.max(
       0,
       Math.floor(options.fromChar ?? 0),
@@ -1044,8 +1101,9 @@ export class MemoryQueryService {
     store: MemoryStore,
     roleId: string,
     request: MemorySearchRequest,
-    mode: SearchContext["mode"],
+    context: SearchContext,
   ): MemorySearchItem[] {
+    const {mode} = context;
     const db = store.getDatabase();
     const tokens = memoryQueryTokens(request.query ?? "", mode);
     if (request.query?.trim() && tokens.length === 0 && !request.dateFrom && !request.dateTo) return [];
@@ -1120,7 +1178,8 @@ export class MemoryQueryService {
       });
     }
     items.sort(compareSearchItems);
-    return searchResults(store, roleId, items.slice(0, request.limit ?? 20), tokens, mode);
+    const visible = new ExperienceResolver(db, roleId, context.audience).select(items, request.limit ?? 20, mode === "manual");
+    return searchResults(store, roleId, visible, tokens, mode);
   }
 
   /**
@@ -1615,15 +1674,17 @@ async function embedWithTimeout(
 /** 先排名再取概况，只有自动入选的事件才需要读取线索结构。 */
 function searchResults(
   store: MemoryStore, roleId: string, selected: readonly RankedMemory[],
-  tokens: readonly string[], mode: SearchContext["mode"],
+  tokens: readonly string[], mode: SearchContext["mode"], recheck = false,
 ): MemorySearchItem[] {
   const items: MemorySearchItem[] = [];
   for (const { type, id, title, body, experienceDate } of selected) {
     let snippet: string;
-    if (mode === "auto" && type === "event") {
+    if (recheck || mode === "auto" && type === "event") {
       // 等待向量服务时可能已经撤下或更正，过期候选不投递，也不记作本次命中。
       const current = store.getSearchDocument(roleId, type, id);
       if (!current || current.title !== title || current.body !== body) continue;
+    }
+    if (mode === "auto" && type === "event") {
       snippet = eventSnippet(store, roleId, id, body, tokens);
     } else {
       snippet = makeSnippet(body, tokens);

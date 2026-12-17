@@ -6,6 +6,8 @@ import type { SceneBackground } from "../../domain/scene-background.js";
 import type { ConversationStore, CommitConversationInput } from "../../storage/conversation/conversation-store.js";
 import { SceneLedgerStore } from "../../storage/conversation/scene-ledger-store.js";
 import { SceneExtractionStore } from "../../storage/conversation/scene-extraction-store.js";
+import { SceneFieldStore } from "../../storage/conversation/scene-field-store.js";
+import { pendingSceneSignals } from "../../domain/scene-field-overlay.js";
 import type { PreparedRoleplayTurn } from "./conversation-roleplay-turn.js";
 import type { OutfitBrief } from "./roleplay/prompt-input.js";
 import type { SceneOutputDraft } from "./roleplay/scene-output.js";
@@ -71,6 +73,7 @@ export async function extractTurnScene(input: SceneTurn & {
 
 /** 必须在 commitConversation 已持有的原事务内执行。此处只有同步复查、合入与独立复核入队。 */
 export function commitTurnScene(input: SceneTurn & {
+  outputEpoch?: number;
   replyChannel: MessageChannel;
   completionOnly: boolean;
   initialOutfitBrief: OutfitBrief | null;
@@ -199,13 +202,17 @@ export function commitTurnScene(input: SceneTurn & {
     });
     if (checkpoint?.mode === "deferred" && sceneOutput.deferReady) {
       // 不存双份正文。与消息、前台可靠事实、复核候选同成同败，后台按出处重取。
-      new SceneExtractionStore(db, execution.roleId).enqueue({
+      const anchor = {
         windowId, dialogueMode, executionId: execution.executionId, messageId: replyMessage.messageId,
-        sequence: replyMessage.sequence, sourceKey: checkpoint.sourceKey, replyKey: sceneReplyKey(replyMessage.content),
+        sequence: replyMessage.sequence, sourceKey: checkpoint.sourceKey, replyKey: sceneReplyKey(replyMessage.content, input.outputEpoch),
         bindingKey: checkpoint.bindingKey, stageEntryId: updated.stageEntryId, version: updated.version,
         presetVersion: checkpoint.presetVersion, definitionRevision: checkpoint.definitionRevision,
-        resetScene, protectPlace: lastArrival !== undefined, now,
-      });
+        resetScene, protectPlace: lastArrival !== undefined || (!!interruptedPlace && !hasPlace), now,
+      };
+      if (new SceneExtractionStore(db, execution.roleId).enqueue(anchor)) {
+        new SceneFieldStore(db, execution.roleId).register(anchor, pendingSceneSignals(updated.state,
+          resolvedPreset.enabledBuiltinGroups, replyMessage.content, pendingMessages.map(m => m.content), anchor.protectPlace), now);
+      }
     }
     if (stageVerificationStore !== null && cardRevision !== null && replyStageId !== null &&
       frozenReplyStage?.stageEntryId === updated.stageEntryId &&

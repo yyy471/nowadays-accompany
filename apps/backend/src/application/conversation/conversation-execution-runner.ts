@@ -1,3 +1,5 @@
+import { directAudience, type ExperienceAudience } from "../../domain/experience-visibility.js";
+import { ExperienceResolver } from "../memory/experience-resolver.js";
 import { ConversationOutputDelivery } from "./conversation-output-delivery.js";
 import { setTimeout as waitForRetry } from "node:timers/promises";
 import { settleToolCall } from "./tool-dispatcher.js";
@@ -48,7 +50,7 @@ import { TURN_PREPARATION_TIMEOUT_MS, TurnPreparation } from "./turn-preparation
 import { taskToolResources } from "../resources/task-tool-resources.js";
 import { prepareRoleplayTurn, type PreparedRoleplayTurn } from "./conversation-roleplay-turn.js";
 import { sceneSourceKey } from "./roleplay/scene-source.js";
-import { confirmedSceneView, planSceneOutput, SceneOutputDraft } from "./roleplay/scene-output.js";
+import { planSceneOutput, SceneOutputDraft } from "./roleplay/scene-output.js";
 import { commitTurnScene, extractTurnScene, locationPatch } from "./conversation-scene-delivery.js";
 import { appendTurnBlock } from "./roleplay/context/context-assembler.js";
 import { isAdminSeat } from "../../domain/admin-seat.js";
@@ -372,11 +374,17 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           : storage.business.getTask(roleId, input.taskId);
       const exchangeTurn = exchangeWake(autonomy?.wakeId);
       const exchangeContext = exchangeTurn ? this.ctx.exchanges.recallContext(roleId, exchangeTurn.sessionId) : null;
+      // 自主唤醒也有主动分享能力，出站按实际接收者裁选。
+      const audience: ExperienceAudience = exchangeTurn && exchangeContext
+        ? { actorId: roleId, scope: {kind: "exchange", sessionId: exchangeTurn.sessionId},
+            presentIds: [roleId, exchangeContext.peerId], recipientIds: [exchangeContext.peerId] }
+        : directAudience(roleId, windowId, replyChannel);
+      const visibility = new ExperienceResolver(storage.business.db, roleId, audience);
       // 互聊意图带有内部 UTC 时间戳，只取对方、话题和发言原文作检索。
       const extraQuery = exchangeContext?.query ?? [autonomy?.intent, continuationTask?.goal, storyQuery]
         .filter((part): part is string => typeof part === "string" && part.length > 0).join(" ");
       const recallFor = (signal: AbortSignal, storyClock = false) => this.ctx.prompt.autoRecall(
-        roleId, execution.executionId, pendingMessages, recent, extraQuery, storyClock, signal, new Date(roundNowIso));
+        roleId, execution.executionId, pendingMessages, recent, extraQuery, storyClock, signal, new Date(roundNowIso), audience);
       const verifier = directDialogue && replyChannel === "scene" ? this.ctx.stageVerifier : null;
       const borrowed = replyToolSource ? undefined : cachedCatalog?.catalog;
       catalog = borrowed ?? null;
@@ -433,7 +441,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             memory: this.ctx.memory,
             autonomy: this.ctx.autonomy,
             exchanges: this.ctx.exchanges,
-            exchangeTurn,
+            exchangeTurn, audience,
             allowAutonomyShare: autonomy !== null,
             continuationResourceIds,
             ...(legacyResourceIds && { legacyResourceIds }),
@@ -476,13 +484,10 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       }
       const { snapshot: roleplayTurn, recall, attachments: attachmentImages } = prepared;
       const {
-        resolvedPreset, initialRoleMeta, sceneStateRecord, sceneIncomplete,
+        resolvedPreset, initialRoleMeta, sceneStateRecord, promptScene: frozenSceneState,
         cardRuntime, cardRevision, stageHistory, stageVerificationStore,
         frozenReplyStage, transitionAnchor, stageJustChanged,
       } = roleplayTurn;
-      const frozenSceneState = sceneIncomplete && roleplayTurn.frozenSceneState
-        ? confirmedSceneView(roleplayTurn.frozenSceneState, roleplayTurn.protectPlace)
-        : roleplayTurn.frozenSceneState;
       const replyStageSnapshot = roleplayTurn.replyStageSnapshot;
       const outputDelivery = new ConversationOutputDelivery(store, {
         executionId: execution.executionId, windowId, channel: replyChannel, dialogueMode,
@@ -546,6 +551,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const checkFacts = dialogueRecallEnabled && !isAdminSeat(initialRoleMeta.builtinKey) && !continuationTask &&
         resolvedPreset?.guardrailsEnabled && resolvedPreset.guardrailRules.antiOmniscience;
       const storyClock = locationTracking && frozenSceneState?.timeAndScene.clockMode === "story";
+      if (storyClock) audience.storyTime = frozenSceneState.timeAndScene.storyTime;
       const localDate = (iso: string) => Number.isFinite(Date.parse(iso))
         ? localDateFromIso(iso, this.ctx.timeZone) : undefined;
       const previousDate = !storyClock && previousUserAt ? localDate(previousUserAt) : undefined;
@@ -565,6 +571,8 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         (sceneGroups.has("present_and_spatial") || sceneGroups.has("time_and_scene"));
       const promptSceneState = resetScene && arrivedState && sceneGroups
         ? prepareSceneForNextTurn(arrivedState, { allowedBuiltinGroups: sceneGroups }, true) : arrivedState;
+      const uncertainKeys = roleplayTurn.uncertainKeys.filter(key =>
+        !(interruptedPlace && key === "place") && !(resetScene && /^(time$|spatial$|position:|action:)/u.test(key)));
       if (locationTracking) {
         const ledger = frozenSceneState?.timeAndScene;
         if (interruptedBackground !== undefined) {
@@ -636,7 +644,8 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         roleContext: initialRoleMeta, cardRuntime, nowIso: roundNowIso, stageJustChanged, pendingMessages,
         dialogueMode, storyContinue, dialoguePreset: resolvedPreset, replyChannel, sceneOutputMode: sceneOutput.mode,
         sceneLedger: promptSceneState && resolvedPreset
-          ? { enabled: resolvedPreset.hasAnySceneFeatureForGuardrails, state: promptSceneState, incomplete: sceneIncomplete } : null,
+          ? { enabled: resolvedPreset.hasAnySceneFeatureForGuardrails, state: promptSceneState,
+              incomplete: uncertainKeys.length > 0, uncertainKeys } : null,
       });
       let previousStep = "";
       let holdOutput = false;
@@ -658,7 +667,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         // 从已命中的事件下钻到原文或非主题检索类工具均保留既有 activeRecall，不误清空或重算（B-02）。
         const readingEvidence = calls.length > 0 && calls.every(isMemoryDetailCall);
         if (latest && !readingEvidence && step.length > 0 && step !== previousStep) {
-          activeRecall = await this.ctx.prompt.autoRecall(roleId, execution.executionId, [], [], step, false, running.controller.signal);
+          activeRecall = await this.ctx.prompt.autoRecall(roleId, execution.executionId, [], [], step, false, running.controller.signal, this.ctx.now(), audience);
           checkRunning();
           previousStep = step;
         }
@@ -678,7 +687,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           : null;
         const prompt: AgentRoundPrompt = roleplay.assembleRound({
           roleState: currentRoleContext,
-          recallBriefs: activeRecall.briefs,
+          ...visibility.prompt(activeRecall, this.ctx.now().toISOString()),
           recallWarning: activeRecall.warning,
           skillBriefs: toolsCatalog?.skillBriefs ?? [],
           warnings: toolsCatalog?.warnings ?? [],
@@ -803,7 +812,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
               roleId, windowId, executionId: execution.executionId, taskId, signal: running.controller.signal,
             }) : messages;
             const withTurn = attachTurnImages(
-              prepareModelWebReadings(storage.business.db, roleId, refreshed),
+              prepareModelWebReadings(storage.business.db, roleId, visibility.projectMessages(refreshed, this.ctx.now().toISOString())),
               options?.visionSupported === false ? undefined : attachmentImages,
             );
             return attachToolImages(
@@ -1037,7 +1046,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         ...(sceneBackgrounds.length === 0 ? {} : { sceneBackgrounds }),
         ...(initialOutfitBrief?.current ? { sceneOutfitId: initialOutfitBrief.current.outfitId } : {}),
         onBeforeComplete: commitTurnScene({
-          ...delivery, replyChannel, completionOnly: !!completionOnly,
+          ...delivery, ...epoch(), replyChannel, completionOnly: !!completionOnly,
           initialOutfitBrief, inlineOutfitId, stateOutfitId: result.statePatch.outfitId,
           sceneBackgrounds, inheritedBackgroundCount, interruptedPlace, resetScene: !!resetScene,
           checkFacts: !!checkFacts, checkProgress, pendingMessages,

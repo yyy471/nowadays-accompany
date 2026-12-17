@@ -1,3 +1,4 @@
+import { replaceRevisedEvidence } from "../../src/storage/memory/evidence.js";
 import { BUSINESS_SCHEMA_VERSION } from "../../src/storage/core/schema.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -588,6 +589,8 @@ test("dialogue-first inline voiceEmotion runs without outfits, injects persona a
     withStorage(fixture, (storage) => {
       const db = storage.business.db;
       db.prepare("UPDATE messages SET content = ? WHERE message_id = ?").run(legacy, assistantTurn2.messageId);
+      // 直接构造旧版原话后同步换锚，否则 V63 会把不匹配的句段视为已撤回。
+      replaceRevisedEvidence(db, fixture.roleId, "message", assistantTurn2.messageId, new Date().toISOString());
       db.prepare("DELETE FROM message_segments WHERE message_id = ? AND segment_id <> ?").run(assistantTurn2.messageId, speechSeg0.segmentId);
       db.prepare("UPDATE message_segments SET text = ?, start_offset = 0, end_offset = ? WHERE segment_id = ?")
         .run(legacy, legacy.length, speechSeg0.segmentId);
@@ -605,6 +608,7 @@ test("dialogue-first inline voiceEmotion runs without outfits, injects persona a
       withStorage(fixture, (storage) => {
         const db = storage.business.db;
         db.prepare("UPDATE messages SET content = ? WHERE message_id = ?").run(content, assistantTurn2.messageId);
+        replaceRevisedEvidence(db, fixture.roleId, "message", assistantTurn2.messageId, new Date().toISOString());
         db.prepare("UPDATE message_segments SET text = ?, end_offset = ? WHERE segment_id = ?")
           .run(content, content.length, speechSeg0.segmentId);
         db.prepare("UPDATE executions SET dialogue_mode = ? WHERE execution_id = (SELECT execution_id FROM messages WHERE message_id = ?)")

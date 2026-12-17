@@ -1,3 +1,4 @@
+import { memoryDecisionSchema, type MemoryFactVersion } from "./memory-fact.js";
 import { z } from "zod";
 import type { ModelProtocol } from "./model.js";
 
@@ -123,6 +124,7 @@ export const memoryOperationSchema = z.discriminatedUnion("op", [
 
 export const memoryFormationResponseSchema = z.object({
   operations: z.array(memoryOperationSchema).max(100),
+  decisions: z.array(memoryDecisionSchema).max(50).optional(),
 }).strict();
 
 export type MemoryOperation = z.infer<typeof memoryOperationSchema>;
@@ -210,6 +212,7 @@ export interface MemorySearchItem {
 }
 
 export interface MemorySearchOutcome {
+  facts?: MemoryFactVersion[];
   retrievalId: string;
   items: MemorySearchItem[];
 }

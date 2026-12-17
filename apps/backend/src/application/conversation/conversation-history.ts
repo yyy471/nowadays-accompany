@@ -1,3 +1,5 @@
+import { ExperienceResolver } from "../memory/experience-resolver.js";
+import { directAudience } from "../../domain/experience-visibility.js";
 import type Database from "better-sqlite3";
 import { z } from "zod";
 import type { ClaimedMessage, ConversationMessageView, ConversationTool } from "../../domain/conversation.js";
@@ -594,6 +596,10 @@ function projectRow(db: Database.Database, roleId: string, row: HistoryRow, webP
   if (row.kind === "internal") {
     const outcome = JSON.parse(row.content);
     const reads = outcome.memoryReads ?? savedMemoryReads(row.label, outcome.rawResponse ?? outcome.adaptedResult);
+    if (row.label.startsWith("memory_") && !new ExperienceResolver(db, roleId, directAudience(roleId, "", "scene"))
+      .canReplay(row.label, outcome.rawResponse ?? outcome.adaptedResult, reads, new Date().toISOString())) {
+      return {...row, content: "", memoryReads: []};
+    }
     const content = JSON.stringify({ status: outcome.status, ...(outcome.diagnosticCode && { diagnosticCode: outcome.diagnosticCode }),
       result: outcome.adaptedResult ?? null });
     return { ...row, content, ...(reads.length && { memoryReads: reads }) };

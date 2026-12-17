@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   extractChangedSectionKeys,
   MAX_SCENE_GOALS,
+  MAX_SCENE_NOTES,
   MAX_SCENE_PRESENT,
   MAX_SCENE_PROFILES,
   mergeSceneLedgerPatch,
@@ -105,17 +106,7 @@ function nextFrame(before: WindowSceneState, after: WindowSceneState, stored: Fr
   };
   const original = advance(before).state;
   const carried = advance(after);
-  const snapshot = carryFields(original, carried.state, stored.snapshot);
-  snapshot.timeAndScene = carryFields(original.timeAndScene, carried.state.timeAndScene, place);
-  snapshot.present = carryEntries(original.present, carried.state.present, stored.snapshot.present, p => p.name,
-    MAX_SCENE_PRESENT, (old, updated, current) => {
-      if (current.kind !== old.kind || updated.kind !== old.kind) return current;
-      return carryFields(old, updated, current);
-    });
-  snapshot.characterProfiles = carryEntries(original.characterProfiles, carried.state.characterProfiles,
-    stored.snapshot.characterProfiles, p => p.name, MAX_SCENE_PROFILES, carryFields);
-  // 一个目标的出处、进度和状态是同一份证据，不逐字段拼接。
-  snapshot.goals = carryEntries(original.goals, carried.state.goals, stored.snapshot.goals, g => g.title, MAX_SCENE_GOALS);
+  const snapshot = carrySceneChanges(original, carried.state, stored.snapshot);
   if (protectedPlace) {
     snapshot.timeAndScene.location = place.location;
     snapshot.timeAndScene.subLocation = place.subLocation;
@@ -123,6 +114,28 @@ function nextFrame(before: WindowSceneState, after: WindowSceneState, stored: Fr
     else snapshot.timeAndScene.backgroundCategory = place.backgroundCategory;
   }
   return { snapshot, changeFlags: carried.changeFlags };
+}
+
+/** 将历史补写的有效差量投到后继或手改后的当前窗口，不以历史回放覆盖当前窗口。 */
+export function carrySceneChanges(original: WindowSceneState, corrected: WindowSceneState, current: WindowSceneState) {
+  const snapshot = carryFields(original, corrected, current);
+  snapshot.timeAndScene = carryFields(original.timeAndScene, corrected.timeAndScene, current.timeAndScene);
+  snapshot.present = carryEntries(original.present, corrected.present, current.present, p => p.name,
+    MAX_SCENE_PRESENT, (old, updated, current) => {
+      if (current.kind !== old.kind || updated.kind !== old.kind) return current;
+      return carryFields(old, updated, current);
+    });
+  snapshot.characterProfiles = carryEntries(original.characterProfiles, corrected.characterProfiles,
+    current.characterProfiles, p => p.name, MAX_SCENE_PROFILES, carryFields);
+  // 一个目标的出处、进度和状态是同一份证据，不逐字段拼接。
+  snapshot.goals = carryEntries(original.goals, corrected.goals, current.goals, g => g.title, MAX_SCENE_GOALS);
+  if (!isDeepStrictEqual(original.notes, corrected.notes) && !isDeepStrictEqual(original.notes, current.notes)) {
+    const added = corrected.notes.filter(note => !original.notes.includes(note) && !current.notes.includes(note));
+    const later = current.notes.filter(note => !original.notes.includes(note));
+    snapshot.notes = [...current.notes.filter(note => original.notes.includes(note) && corrected.notes.includes(note)),
+      ...added, ...later].slice(-MAX_SCENE_NOTES);
+  }
+  return snapshot;
 }
 
 /** 队首的回合边界已经在前台结算过。补写不再清理本轮动作、不再切换锚点，也不复制候选到后续回合。 */

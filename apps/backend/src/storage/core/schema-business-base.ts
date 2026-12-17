@@ -22,7 +22,7 @@ import {
   BUSINESS_V22_SQL,
 } from "./schema-business-migrations.js";
 
-export const BUSINESS_SCHEMA_VERSION = 62;
+export const BUSINESS_SCHEMA_VERSION = 64;
 
 export const BUSINESS_TABLES = [
   "task_plans", "task_step_attempts",
@@ -33,6 +33,7 @@ export const BUSINESS_TABLES = [
   "window_scene_states",
   "message_scene_snapshots",
   "scene_extraction_jobs",
+  "scene_field_versions", "pending_scene_fields", "scene_field_dependencies",
   "window_stage_verification_scopes",
   "stage_verification_candidates",
   "role_dialogue_presets",
@@ -61,6 +62,12 @@ export const BUSINESS_TABLES = [
   "memory_triggers",
   "group_turn_mirrors",
   "evidence_records",
+  "experience_references",
+  "experience_participants",
+  "experience_derivations",
+  "memory_fact_versions",
+  "memory_fact_sources",
+  "memory_derivation_invalidations",
   "evidence_processing",
   "memory_evidence_segments",
   "daily_summaries",

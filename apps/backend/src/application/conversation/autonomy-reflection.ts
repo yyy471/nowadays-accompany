@@ -1,3 +1,6 @@
+import { LIVE_MESSAGE_SQL } from "../../storage/memory/experience-reference-store.js";
+import { directAudience } from "../../domain/experience-visibility.js";
+import { ExperienceResolver } from "../memory/experience-resolver.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { AutonomyStore } from "../../storage/conversation/autonomy-store.js";
@@ -630,6 +633,8 @@ export function buildReflectionContextBlock(
   },
 ): string {
   const today = localDateFromIso(input.nowIso, input.timeZone);
+  // 同一个自主模型可以直接发起分享，材料在送入模型前按玩家受众裁选。
+  const resolver = new ExperienceResolver(db, input.roleId, directAudience(input.roleId, "", "scene"));
   const lines: string[] = [
     `今日回顾材料（业务本地日期 ${today}，仅供私下回顾，不代表必须对用户说话或必须动笔）：`,
   ];
@@ -666,6 +671,7 @@ export function buildReflectionContextBlock(
     lines.push("- 今天还没有写过日记。");
   } else {
     for (const row of todayDiaries) {
+      if (!resolver.canRead("diary", row.diary_id)) continue;
       const title = diaryTitle(row.content, row.experience_date);
       const preview = row.content.replace(/\s+/g, " ").trim().slice(0, 200);
       lines.push(
@@ -676,6 +682,7 @@ export function buildReflectionContextBlock(
   if (recentPastDiaries.length > 0) {
     lines.push("【近期日记标题（前几日参考）】");
     for (const row of recentPastDiaries) {
+      if (!resolver.canRead("diary", row.diary_id)) continue;
       lines.push(
         `- [${row.experience_date}] ${diaryTitle(row.content, row.experience_date)}（diaryId=${row.diary_id}）`,
       );
@@ -720,12 +727,14 @@ export function buildReflectionContextBlock(
     lines.push("- 今天尚未整理出长期事件或日摘要（近期对话仍在下方近期直聊中保留）。");
   } else {
     for (const s of todaySummaries) {
+      if (!resolver.canRead("daily_summary", s.summary_id)) continue;
       const topicPart = s.topic ? `（${s.topic}）` : "";
       lines.push(
         `- [日摘要 ${s.summary_id}]${topicPart} ${s.summary.replace(/\s+/g, " ").trim().slice(0, 240)}`,
       );
     }
     for (const ev of [...todayEvents].reverse()) {
+      if (!resolver.canRead("event", ev.event_id)) continue;
       const feeling = ev.subjective_experience
         ? `｜内心感受：${ev.subjective_experience.replace(/\s+/g, " ").trim().slice(0, 120)}`
         : "";
@@ -743,7 +752,7 @@ export function buildReflectionContextBlock(
          JOIN windows w ON w.window_id = m.window_id
         WHERE w.role_id = ?
           AND w.source <> 'nowadays-autonomy'
-          AND m.deleted_at IS NULL
+          AND ${LIVE_MESSAGE_SQL}
           AND m.is_opening = 0
           AND m.status IN ('received', 'completed', 'interrupted')
         ORDER BY m.created_at DESC, m.sequence DESC

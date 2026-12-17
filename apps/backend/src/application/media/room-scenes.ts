@@ -1,3 +1,4 @@
+import { sharedWith } from "../../domain/experience-visibility.js";
 import type Database from "better-sqlite3";
 import { createHash, randomUUID } from "node:crypto";
 import { inspectImage } from "./image-inspect.js";
@@ -18,7 +19,8 @@ export class RoomSceneGenerator {
   constructor(private readonly deps: Deps) { }
   options(turn: RoomTurn, config = turn.speakerRoleId ? this.deps.capture(turn.speakerRoleId) : null) {
     const id = turn.speakerRoleId, outfit = turn.seatSnapshot?.outfitId;
-    if (!id || turn.deleted || turn.status !== "completed" || !config?.settings)
+    if (!id || turn.deleted || turn.status !== "completed" || !config?.settings ||
+        !sharedWith(turn.witnesses, turn.before?.present ?? turn.witnesses, [id]))
       return { layers: [], reason: "没有可用的生图服务或已完成的角色发言" };
     const reference = !!outfit && this.deps.access.withStore(id, s => !!sceneReference(s, id, outfit));
     const support = availableSceneImageLayers(config.settings, reference);

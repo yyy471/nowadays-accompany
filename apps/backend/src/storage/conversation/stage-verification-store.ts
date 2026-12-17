@@ -1,3 +1,4 @@
+import { LIVE_MESSAGE_SQL } from "../memory/experience-reference-store.js";
 import { createHash, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import type { DialogueMode, SceneProgressionState } from "../../domain/scene-ledger.js";
@@ -303,7 +304,7 @@ export class StageVerificationStore {
     // 既往证据可以作补充。锚后的更正会触发重判，但不能替这次角色落笔提供新正证。
     const matched = this.db.prepare(`SELECT m.message_id AS id, m.sequence, m.sender, m.channel, m.content
       FROM messages m WHERE m.message_id IN (SELECT value FROM json_each(?) WHERE type = 'text')
-        AND m.window_id = ? AND m.sequence <= ? AND m.deleted_at IS NULL AND m.is_opening = 0
+        AND m.window_id = ? AND m.sequence <= ? AND ${LIVE_MESSAGE_SQL} AND m.is_opening = 0
         AND ((m.sender = 'user' AND m.status IN ('received', 'pending')) OR
           (m.sender = 'assistant' AND m.status IN ('completed', 'interrupted', 'receipt_delivered') AND m.content <> ''))
       ORDER BY m.sequence, m.message_id`)

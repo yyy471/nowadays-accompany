@@ -168,7 +168,7 @@ test("前一轮在新正文生成途中补写，允许跨过纯后台版本且�
   assert.equal(f.ledger().state.timeAndScene.location, "车站");
 });
 
-test("手改发生在后台回包之前，旧结果不会覆盖手改或伪造场景更新", { timeout: 12_000 }, async t => {
+test("手改地点后旧地点被拒，独立的目标按真实原话落账且只通知实际变化", { timeout: 12_000 }, async t => {
   const f = await openConversation(t);
   f.send(first);
   await f.begun.promise;
@@ -178,8 +178,16 @@ test("手改发生在后台回包之前，旧结果不会覆盖手改或伪造�
   const latest = f.ledger();
   f.release.resolve();
   await f.settled();
-  assert.deepEqual(f.ledger(), latest);
-  assert.equal(f.job(f.replies()[0]!.messageId)?.status, "stale");
+  const updated = f.ledger();
+  assert.deepEqual(updated.state, { ...latest.state, goals: [{ title: "整理相册", progress: first, status: "active",
+    lastStep: { source: "user", sequence: 1, step: "accepted" } }] });
+  assert.deepEqual(updated.updatedKeys, ["builtin:goals"]);
+  assert.equal(updated.version, latest.version + 1);
+  const job = f.job(f.replies()[0]!.messageId)!;
+  assert.equal(job.status, "applied");
+  assert.equal(job.expectedVersion, latest.version);
+  assert.equal(job.appliedVersion, updated.version);
+  assert.equal(f.events().filter(e => e.type === "scene_state_updated").length, 2);
 });
 
 test("重新回答使已发出的旧请求失效，删除替代消息后不复活旧事实", { timeout: 12_000 }, async t => {

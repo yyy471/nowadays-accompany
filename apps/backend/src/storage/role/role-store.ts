@@ -1,5 +1,6 @@
 import { isAdminSeat } from "../../domain/admin-seat.js";
 import { EngineeringJobs } from "../conversation/engineering-jobs.js";
+import { SceneFieldStore } from "../conversation/scene-field-store.js";
 import { createHash, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import {
@@ -488,6 +489,7 @@ export class RoleStore {
           now,
           input.roleId,
         );
+      new SceneFieldStore(this.db, input.roleId).invalidate(now);
       return this.getRole(input.roleId);
     })();
   }

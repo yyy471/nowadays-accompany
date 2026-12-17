@@ -1,3 +1,4 @@
+import { LIVE_MESSAGE_SQL } from "../../storage/memory/experience-reference-store.js";
 import type { RoleAccess } from "../role/role-access.js";
 import type { CredentialResolver } from "../resources/credential-resolver.js";
 import type { ModelBindingResolver, ResolvedModelBinding } from "../resources/model-binding-resolver.js";
@@ -123,6 +124,20 @@ export class ModelSceneImagePlanner implements SceneImagePlannerPort {
       return this.fallbackPlan(input, signal);
     }
     try {
+      // 等待维护时可能已发生修订，取消旧帧，并按序号与当前原文再次核对已取的上下文。
+      input = this.access.withStore(input.roleId, ({ business: {db} }) => {
+        const stale = db.prepare(`SELECT 1 FROM messages m WHERE m.message_id=?
+          AND (m.window_id<>? OR m.content<>? OR NOT (${LIVE_MESSAGE_SQL}))
+          UNION ALL SELECT 1 FROM experience_references r WHERE r.role_id=? AND r.scope_kind='direct'
+            AND r.scope_id=? AND r.source_id=? AND r.status='revoked'
+            AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.message_id=r.source_id)`)
+          .get(input.messageId, input.windowId, input.content, input.roleId, input.windowId, input.messageId);
+        if (stale) throw new SceneImageCanceledError();
+        const visible = db.prepare(`SELECT 1 FROM messages m JOIN windows w USING(window_id) WHERE w.role_id=?
+          AND m.window_id=? AND m.sequence=? AND m.content=? AND m.sender=? AND ${LIVE_MESSAGE_SQL}`);
+        return { ...input, context: input.context.filter(m => m.sequence !== undefined &&
+          visible.get(input.roleId, input.windowId, m.sequence, m.content, m.sender)) };
+      });
       const { binding } = claimed;
       let model: ModelPort;
       try {

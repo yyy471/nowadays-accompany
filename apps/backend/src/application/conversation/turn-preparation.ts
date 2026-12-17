@@ -1,3 +1,4 @@
+import type { MemoryFactVersion } from "../../domain/memory-fact.js";
 import type { RecallBrief } from "../../domain/conversation.js";
 import { AppError } from "../../domain/errors.js";
 import type { ModelImageAttachment } from "../../domain/model.js";
@@ -14,7 +15,7 @@ export interface PreparationContext {
   inputRevision: string;
 }
 
-type RecallResult = { briefs: RecallBrief[]; warning: string | null };
+type RecallResult = { factSearch?: string; facts?: MemoryFactVersion[]; briefs: RecallBrief[]; warning: string | null };
 type Attachments = Map<string, ModelImageAttachment[]>;
 type Close = () => Promise<void>;
 /** 初始化期间即登记，正常结束与异常撤销共用同一个幂等释放操作。 */

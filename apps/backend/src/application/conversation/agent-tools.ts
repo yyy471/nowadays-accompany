@@ -1,3 +1,4 @@
+import type { ExperienceAudience } from "../../domain/experience-visibility.js";
 import path from "node:path";
 import fs from "node:fs";
 import {
@@ -63,6 +64,7 @@ export interface LoadAgentToolsInput {
   taskId?: string | null;
   exchanges?: RoleExchangeService;
   exchangeTurn?: { sessionId: string; after: number } | null;
+  audience?: ExperienceAudience;
   roleId: string;
   appStore: AppStore;
   roleAccess: RoleAccess;
@@ -126,9 +128,12 @@ export async function loadAgentTools(
 async function buildAgentTools(input: LoadAgentToolsInput, mcpPools: McpConnectionPool[]): Promise<AgentToolCatalog> {
   const warnings: string[] = [];
   const tools: ConversationTool[] = [
-    historyLookupTool(input.roleId, input.roleAccess, input.readWebToolProjection),
-    memoryQueryTool(input.roleId, input.memory),
-    memoryWriteTool(input.roleId, input.memory),
+    // 房间原文由本棒历史和带见证校验的 evidence 提供，禁止跨窗查词与回执绕过听众。
+    ...(input.audience?.scope.kind === "room" ? [] : [
+      historyLookupTool(input.roleId, input.roleAccess, input.readWebToolProjection),
+      memoryWriteTool(input.roleId, input.memory, input.audience),
+    ]),
+    memoryQueryTool(input.roleId, input.memory, ALL_MEMORY_QUERY_ACTIONS, input.audience),
     stateUpdateTool(input.roleId, input.roleAccess),
     wardrobeListTool(input.roleId, input.roleAccess),
     taskControlTool(input.roleId, input.roleAccess),
@@ -156,7 +161,7 @@ async function buildAgentTools(input: LoadAgentToolsInput, mcpPools: McpConnecti
         return { status: "success", adaptedResult: result };
       }),
     };
-    return { tools: [reply, memoryQueryTool(input.roleId, input.memory, ["search", "event", "evidence"])], skillBriefs: [], warnings: [], close: async () => {} };
+    return { tools: [reply, memoryQueryTool(input.roleId, input.memory, ["search", "event", "evidence"], input.audience)], skillBriefs: [], warnings: [], close: async () => {} };
   }
   let adminSeat = false;
   const extensions = input.admin?.extensions;
@@ -191,7 +196,7 @@ async function buildAgentTools(input: LoadAgentToolsInput, mcpPools: McpConnecti
         ...createAdminTools({
           ...input.admin,
           builtinRoleId: input.roleId,
-        }),
+        }).filter(tool => input.audience?.scope.kind !== "room" || tool.name !== "app_role_records_query"),
       );
     }
   }
@@ -445,6 +450,7 @@ function memoryQueryTool(
   roleId: string,
   memory: MemoryQueryService,
   allowedActions: readonly MemoryQueryAction[] = ALL_MEMORY_QUERY_ACTIONS,
+  audience?: ExperienceAudience,
 ): ConversationTool {
   const allowsAll = allowedActions.length === ALL_MEMORY_QUERY_ACTIONS.length;
   return {
@@ -505,7 +511,7 @@ function memoryQueryTool(
           }
           try {
             const result = await memory.searchHybrid(roleId, parsed.data, {
-              mode: "agent",
+              mode: "agent", audience,
               executionId: context.executionId,
             });
             return {
@@ -518,7 +524,8 @@ function memoryQueryTool(
               })),
               adaptedResult: {
                 action: "search",
-                status: result.items.length === 0 ? "no_match" : "succeeded",
+                status: !result.items.length && !result.facts?.length ? "no_match" : "succeeded",
+                ...(result.facts?.length && {facts: result.facts}),
                 retrievalId: result.retrievalId,
                 items: result.items,
               },
@@ -533,7 +540,7 @@ function memoryQueryTool(
             return failedOutcome("INVALID_TOOL_ARGUMENTS", "memory_query(event) 需要 eventId");
           }
           try {
-            const event = memory.getEvent(roleId, eventId);
+            const event = memory.getEvent(roleId, eventId, audience);
             return {
               status: "success",
               rawResponse: { action: "event", ...event },
@@ -550,7 +557,7 @@ function memoryQueryTool(
             return failedOutcome("INVALID_TOOL_ARGUMENTS", "memory_query(evidence) 需要 evidenceId");
           }
           try {
-            const evidence = memory.getEvidence(roleId, evidenceId, { visibleMessagesOnly: true });
+            const evidence = memory.getEvidence(roleId, evidenceId, { visibleMessagesOnly: true, audience });
             return {
               status: "success",
               rawResponse: { action: "evidence", ...evidence },
@@ -566,7 +573,7 @@ function memoryQueryTool(
             return failedOutcome("INVALID_TOOL_ARGUMENTS", "memory_query(summary) 需要 summaryId");
           }
           try {
-            const summary = memory.getSummary(roleId, summaryId);
+            const summary = memory.getSummary(roleId, summaryId, audience);
             return {
               status: "success",
               rawResponse: { action: "summary", ...summary },
@@ -591,7 +598,7 @@ function memoryQueryTool(
           const limit = integerArg(args, "limit");
           try {
             const items = memory.getSummaryEvidence(roleId, summaryId, {
-              visibleMessagesOnly: true,
+              visibleMessagesOnly: true, audience,
               ...(windowId === null ? {} : { windowId }),
               ...(fromSequence === null ? {} : { fromSequence }),
               ...(toSequence === null ? {} : { toSequence }),
@@ -627,7 +634,7 @@ function memoryQueryTool(
             "fromChar 需不小于 0，maxChars 需在 1 到 20000 之间",
           );
         }
-        const segment = memory.getDiarySegment(roleId, diaryId, { fromChar, maxChars });
+        const segment = memory.getDiarySegment(roleId, diaryId, { fromChar, maxChars, audience });
         return {
           status: "success",
           rawResponse: { action: "diary", ...segment },
@@ -717,6 +724,7 @@ function webReadingTool(roleId: string, access: RoleAccess): ConversationTool {
 function memoryWriteTool(
   roleId: string,
   memory: MemoryQueryService,
+  audience?: ExperienceAudience,
 ): ConversationTool {
   return {
     name: "memory_write",
@@ -786,7 +794,7 @@ function memoryWriteTool(
                 mode,
                 content,
                 ...(eventIds === undefined ? {} : { eventIds }),
-              });
+              }, audience);
               return {
                 status: "success",
                 rawResponse: {
@@ -810,7 +818,7 @@ function memoryWriteTool(
               content,
               ...(typeof args.occurredAt === "string" ? { occurredAt: args.occurredAt } : {}),
               ...(eventIds === undefined ? {} : { eventIds }),
-            });
+            }, audience);
             return {
               status: "success",
               rawResponse: {
@@ -854,7 +862,7 @@ function memoryWriteTool(
             );
           }
           try {
-            const updated = memory.correctEvent(roleId, eventId, parsed.data);
+            const updated = memory.correctEvent(roleId, eventId, parsed.data, "agent_correction", audience);
             return {
               status: "success",
               rawResponse: { action: "correct_event", ...updated },
@@ -884,7 +892,7 @@ function memoryWriteTool(
             );
           }
           try {
-            const updated = memory.correctSummary(roleId, summaryId, parsed.data);
+            const updated = memory.correctSummary(roleId, summaryId, parsed.data, "agent_correction", audience);
             return {
               status: "success",
               rawResponse: { action: "correct_summary", ...updated },

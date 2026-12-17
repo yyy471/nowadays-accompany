@@ -84,6 +84,9 @@ export const experienceBoundary: ContextProvider = ({ input, userMessages }, dra
 };
 
 export const recall: ContextProvider = ({ input }, draft) => {
+  if (input.memoryFacts?.length) {
+    draft.add("optional", "memory.current", "消歧后的当前事实和计划", ["【当前记忆】计划只代表意向。", ...input.memoryFacts]);
+  }
   if (input.recallBriefs.length) {
     draft.add("optional", "memory.heading", "召回概况说明", "自动召回的相关长期记忆概况（不是完整原文）：", 0, { recallPart: "heading" });
     for (const [index, brief] of input.recallBriefs.entries()) {

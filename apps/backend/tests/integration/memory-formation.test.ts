@@ -1280,7 +1280,10 @@ test("formation rejects invented quotations and misattributed assistant quotes a
     try {
       const at = "2026-10-28T01:10:00.000Z";
       const id = addMessage(fixture, "那年是我姐姐喜欢栀子花。", at);
-      fixture.store.db.prepare("UPDATE messages SET sender = ? WHERE message_id = ?").run(sender, id);
+      // 模拟已发布的角色消息，不能把待处理的用户输入仅改发送者后当作角色原话。
+      if (sender === "assistant") {
+        fixture.store.db.prepare("UPDATE messages SET sender = 'assistant', status = 'completed' WHERE message_id = ?").run(id);
+      }
       registerMessages(fixture, [id]);
       const memory = new MemoryStore(fixture.store.db);
       const evidenceId = memory.listEvidence(fixture.roleId)[0]!.evidenceId;

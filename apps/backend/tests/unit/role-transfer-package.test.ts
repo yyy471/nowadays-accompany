@@ -1,4 +1,8 @@
+import { registerMessageEvidence } from "../../src/storage/memory/evidence.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
+import { SceneFieldStore } from "../../src/storage/conversation/scene-field-store.js";
+import { SceneLedgerStore } from "../../src/storage/conversation/scene-ledger-store.js";
+import { SceneExtractionStore } from "../../src/storage/conversation/scene-extraction-store.js";
 import { ConversationOutputDelivery } from "../../src/application/conversation/conversation-output-delivery.js";
 import { PresentationAckStore } from "../../src/storage/conversation/presentation-ack-store.js";
 import { ConversationStreamCursorStore } from "../../src/storage/conversation/conversation-stream-cursor-store.js";
@@ -966,6 +970,82 @@ test("V62 角色包在导出前恢复日记，已完成回执、未决日志与�
     assert.equal(restored.business.db.prepare("SELECT count(*) FROM memory_search_fts WHERE memory_search_fts MATCH '秋日车站'").pluck().get(), 1);
   } finally { restored.close(); }
   assert.equal(captureRoleTransfer(target, roleId).timelineFingerprint, pkg.timelineFingerprint);
+});
+
+test("V63 兼容 v1 白名单，重建合法原件，撤回与本机重算队列不随包复活", async t => {
+  const source = installation(), target = installation();
+  const app = createBackendApp(source, options);
+  t.after(async () => { await app.close(); removeInstallation(source); removeInstallation(target); });
+  const {roleId,defaultWindowId:windowId} = app.services.roles.createRole(roleInput);
+  app.roleAccess.withStore(roleId, ({business}) => {
+    for (const text of ["保留", "撤回"]) {
+      const {message} = business.submitMessage(roleId, windowId, {content:text, submissionId:randomUUID(), sourcePlatform:"nowadays"});
+      registerMessageEvidence(business.db,{roleId,executionId:null,messageIds:[message.messageId]});
+      if (text === "撤回") business.db.prepare("UPDATE messages SET deleted_at=? WHERE message_id=?").run(NOW,message.messageId);
+    }
+    assert.equal(business.db.prepare("SELECT count(*) FROM memory_derivation_invalidations WHERE state='pending'").pluck().get(),1);
+  });
+  await app.close();
+  const pkg = captureRoleTransfer(source,roleId);
+  for (const table of ["experience_references", "experience_participants", "experience_derivations", "memory_fact_versions", "memory_fact_sources", "memory_derivation_invalidations"])
+    assert.equal(Object.hasOwn(pkg.tables,table),false);
+  const paths = rolePaths(target.dataRoot,roleId);
+  stageRoleTransfer(paths,pkg,resolveRoleTransferBindings(target,pkg,{}));
+  const restored = RoleStorage.openExisting(paths);
+  try {
+    const db = restored.business.db;
+    assert.deepEqual(db.prepare("SELECT status FROM experience_references ORDER BY status").pluck().all(),["completed","revoked"]);
+    assert.equal(db.prepare("SELECT count(*) FROM memory_derivation_invalidations").pluck().get(),0);
+    assert.deepEqual(db.pragma("foreign_key_check"),[]);
+  } finally { restored.close(); }
+});
+
+test("V64 角色包从有效场景快照重建字段来源，任务、手改修订和依赖不出机", async t => {
+  const source = installation(), target = installation();
+  const app = createBackendApp(source, options);
+  t.after(async () => { await app.close(); removeInstallation(source); removeInstallation(target); });
+  const { roleId, defaultWindowId: windowId } = app.services.roles.createRole(roleInput);
+  const local = ["scene_field_versions", "pending_scene_fields", "scene_field_dependencies", "scene_extraction_jobs"];
+  const reply = app.roleAccess.withStore(roleId, ({ business }) => {
+    const { db } = business;
+    business.submitMessage(roleId, windowId, { content: "来了吗？", submissionId: randomUUID(), sourcePlatform: "nowadays" });
+    const store = new ConversationStore(db, roleId), ledger = new SceneLedgerStore(db, roleId);
+    const { execution: { executionId } } = store.beginExecution({ windowId })!;
+    const { replyMessage } = store.commitConversation({ executionId, content: "我在车站。", statePatch: {},
+      countsAsConversationRound: false, onBeforeComplete({ replyMessage: { messageId, sequence }, now }) {
+        const saved = ledger.commitTurnSceneState({
+          windowId, dialogueMode: "chat", messageId, sequence, now, capturedBlocks: [], invalidScenePatch: false,
+          patches: [{ timeAndScene: { location: "车站" } }], enabledSectionKeys: new Set(["builtin:time_and_scene"]),
+        });
+        const job = { windowId, dialogueMode: "chat" as const, executionId, messageId, sequence, now,
+          version: saved.version, stageEntryId: saved.stageEntryId, definitionRevision: 1, presetVersion: 1,
+          bindingKey: "a".repeat(32), replyKey: "b".repeat(64), sourceKey: "c".repeat(64), resetScene: false, protectPlace: true };
+        assert.ok(new SceneExtractionStore(db, roleId).enqueue(job));
+        new SceneFieldStore(db, roleId).register(job, [{ key: "spatial", operation: "verify", dependsOn: ["position:role"] }], now);
+      } });
+    const record = ledger.getWindowState(windowId, "chat");
+    record.state.userLocked.windowRules = ["请保留本窗规则"];
+    ledger.saveWindowState({ windowId, state: record.state, userEdit: true, now: NOW });
+    for (const name of local) assert.ok(db.prepare("SELECT 1 FROM " + name).get());
+    return replyMessage;
+  });
+  await app.close();
+  const pkg = captureRoleTransfer(source, roleId);
+  for (const name of local) assert.equal(Object.hasOwn(pkg.tables, name), false);
+  const paths = rolePaths(target.dataRoot, roleId);
+  stageRoleTransfer(paths, pkg, resolveRoleTransferBindings(target, pkg, {}));
+  const restored = RoleStorage.openExisting(paths);
+  try {
+    const db = restored.business.db;
+    const anchors = new SceneFieldStore(db, roleId).anchors(windowId);
+    assert.equal(anchors.find(a => a.key === "place")?.sourceMessageId, reply.messageId);
+    assert.equal(anchors.find(a => a.key === "userLocked")?.manualRevision, 0);
+    const { state } = new SceneLedgerStore(db, roleId).getWindowState(windowId, "chat");
+    assert.deepEqual(state.userLocked.windowRules, ["请保留本窗规则"]);
+    assert.equal(state.timeAndScene.location, "车站");
+    for (const name of local.slice(1)) assert.equal(db.prepare("SELECT count(*) FROM " + name).pluck().get(), 0);
+    assert.deepEqual(db.pragma("foreign_key_check"), []);
+  } finally { restored.close(); }
 });
 
 test("V61 角色包只迁移已发布的消息和句段，五张本机运行态表及未发布草稿不随包传递", async t => {

@@ -1,3 +1,5 @@
+import type { ExperienceAudience } from "../../domain/experience-visibility.js";
+import type { MemoryFactVersion } from "../../domain/memory-fact.js";
 import { AppearanceStore } from "../../storage/media/appearance-store.js";
 import { materialTaskDraft } from "../../skills/material-store.js";
 import { getTaskPlan } from "../../storage/conversation/task-plans.js";
@@ -72,7 +74,8 @@ export class ConversationPromptBuilder {
     storyClock = false,
     signal?: AbortSignal,
     now = this.ctx.now(),
-  ): Promise<{ briefs: RecallBrief[]; warning: string | null }> {
+    audience?: ExperienceAudience,
+  ): Promise<{ briefs: RecallBrief[]; warning: string | null; factSearch?: string; facts?: MemoryFactVersion[] }> {
     signal?.throwIfAborted();
     const query = recallContextQuery(pendingMessages, recent, extraQuery);
     if (!query) return { briefs: [], warning: null };
@@ -87,10 +90,12 @@ export class ConversationPromptBuilder {
           ...dates,
           limit: this.ctx.autoRecallLimit,
         },
-        { mode: "auto", executionId, ...(signal && { signal }) },
+        { mode: "auto", executionId, audience, ...(signal && { signal }) },
       );
       signal?.throwIfAborted();
       return {
+        ...(!dates?.dateFrom && !dates?.dateTo && {factSearch: query}),
+        ...(result.facts?.length && {facts: result.facts}),
         briefs: result.items.map((item) => ({
           retrievalId: result.retrievalId,
           type: item.type,

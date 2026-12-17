@@ -45,6 +45,7 @@ interface RoomDeps {
   validateDirector(binding: DirectorBinding): void;
   direct(binding: DirectorBinding | null, candidates: RoomSeat[], present: RoomSeat[], history: RoomTurn[], remaining: number, signal: AbortSignal): Promise<Direction>;
   remember(roleId: string, room: RoomIndex, turn: RoomTurn): void;
+  invalidateMirror?(roleId: string, roomId: string, seq: number, revision: number): void;
 }
 const conflict = (message: string) => new AppError(409, "ROOM_STATE_CHANGED", message);
 const anchor = (turn: RoomTurn) => turn.turnId + "/" + turn.revision;
@@ -392,7 +393,10 @@ export class GroupRooms {
     for (const roleId of room.pendingRoles()) {
       for (const { seq, revision, turn } of room.pending(roleId)) {
         try {
-          if (turn && this.deps.exists(roleId)) this.deps.remember(roleId, room.info, turn);
+          if (this.deps.exists(roleId)) {
+            if (turn) this.deps.remember(roleId, room.info, turn);
+            else this.deps.invalidateMirror?.(roleId, id, seq, revision);
+          }
           room.acknowledge(roleId, seq, revision);
         } catch (error) {
           if (!failed && !this.deliveryRetries.has(id))
@@ -635,6 +639,8 @@ export class GroupRooms {
         throw conflict("原发言人当前无法重演");
       state.presented = null;
       state.pending = null;
+      // V3 投递回执同时承载旧修订的补偿。提交后逐库处理，断电后按原序号和修订幂等重放。
+      room.enqueue(t);
       room.invalidate(t, this.deps.now().toISOString());
       resetRevision(state, t);
       if (operation === "retract") {
@@ -992,6 +998,7 @@ export class GroupRooms {
         // V2 仅记录重演意图，等到领取时才换版。升级后首次恢复时先让旧引用失效。
         const state = room.read();
         if (last && state.redo === last.turnId && last.status !== "generating" && !last.deleted && !last.sealed) {
+          room.enqueue(last);
           room.invalidate(last, this.deps.now().toISOString());
           resetRevision(state, last);
           last.revision++;

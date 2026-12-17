@@ -1,3 +1,5 @@
+import { directAudience } from "../../domain/experience-visibility.js";
+import { ExperienceResolver } from "../memory/experience-resolver.js";
 import type { ConversationTool, ConversationToolContext } from "../../domain/conversation.js";
 import { MemoryEventNotFoundError, MemorySummaryNotFoundError } from "../../domain/errors.js";
 import type { MemorySearchItem } from "../../domain/memory.js";
@@ -142,11 +144,13 @@ export function projectDialogueRecall(input: RecallToolInput): DialogueRecall | 
           if ((item?.sourceKind === "message" || item?.sourceKind === "group_turn") && typeof item.evidenceId === "string") linked.push({ evidenceId: item.evidenceId });
         }
       }
-      if(linked.length)groupTurns=business.db.prepare(`SELECT m.roomId,m.roomName,m.turnId,m.speakerName,m.content,m.occurredAt
+      const resolver = new ExperienceResolver(business.db, roleId, directAudience(roleId, input.windowId, "scene"));
+      const permitted = linked.filter(s => resolver.evidence(s.evidenceId));
+      if(permitted.length)groupTurns=business.db.prepare(`SELECT m.roomId,m.roomName,m.turnId,m.speakerName,m.content,m.occurredAt
         FROM group_turn_mirrors m JOIN evidence_records e ON e.source_id=m.turnId AND e.source_kind='group_turn'
         WHERE e.role_id=? AND e.evidence_id IN (SELECT value FROM json_each(?)) ORDER BY m.occurredAt DESC LIMIT 4`)
-        .all(roleId,JSON.stringify(linked.map(s=>s.evidenceId))) as RoomQuote[];
-      return linked;
+        .all(roleId,JSON.stringify(permitted.map(s=>s.evidenceId))) as RoomQuote[];
+      return permitted;
     });
     const terms = sourceOnly ? [] : matchedItems.flatMap(({ title, snippet }) => [title, snippet]);
     history = { query, sources, terms, sourceOnly };

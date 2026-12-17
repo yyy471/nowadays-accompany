@@ -1127,6 +1127,7 @@ test("V44 -> V45 迁移、is_opening=1 隔离反思/交换/证据与发送后 40
     ALTER TABLE tool_calls DROP COLUMN dialogue_occurrence;
     ALTER TABLE tool_calls DROP COLUMN dialogue_scope_id;
     ALTER TABLE tool_calls DROP COLUMN effect;
+    DROP TRIGGER experience_message_change;
     DROP TRIGGER messages_stage_evidence_insert;
     DROP TRIGGER messages_stage_evidence_update;
     DROP TRIGGER messages_stage_evidence_delete;

@@ -142,6 +142,9 @@ Skill 包目录与可写工作空间须位于互不包含的目录中。两者�
 
 ### 3.3 记忆形成、容量预算、检索与主客观演化（`GAP-04`、`GAP-06`、`306`）
 
+- **原文与见证（角色业务库 V63）**　[经历锚点](../../apps/backend/src/storage/memory/experience-reference-store.ts)按原件修订保存来源、参与者、时间及内容哈希。原话仍从消息、互聊、工具观测或群聊镜像读取。历史镜像缺少见证名单时只确认该分库角色本人见证。摘要、日记、反思及回查回执都不增加独立原件数。
+- **双时间事实**　[宿主](../../apps/backend/src/storage/memory/memory-fact-store.ts)校验新增、更新、删除和不变建议。事实适用区间与系统持有该认知的区间分开记录，均为左闭右开。剧情坐标只在剧情域内排序。计划、推测和转述不能随日期推进自动变成事实。用户纠错与锁定优先，撤销的事实不由后台恢复。
+- **可见性与失效**　[授权](../../apps/backend/src/domain/experience-visibility.ts)分别判断知情、私人使用和对外披露。公开场合核对全体在场者与受话人，未获授权的内容从模型输入隔离。撤回原件与登记失效任务在同一事务完成。[重算](../../apps/backend/src/application/memory/memory-invalidation-service.ts)保留独立证据仍能支持的事实，撤下混有失效来源的旧文本，剩余依据重新整理。更正解读保留原话，切换阶段或修订卡片会使旧阶段候选失效。
 - **直接对话末轮（DL-204，待落地）**。最新可操作轮暂缓整理，同一窗口接受新一轮后放行转为只读的上一轮。已有触发方式都按已放行的范围执行；已放行轮继续只读。见 [开发方案](../archive/02-desktop-ui-and-relations/demo-dialogue-settings-development-plan.md)。
 - **触发、串行与模型继承（`DL-223`）**：证据在消息入库与工具结算时写入 `evidence_records` 并按当时配置时区固定 `experience_date`。同一角色经 `idx_memory_batch_single_running` 与 [MemoryRuntime](../../apps/backend/src/application/memory/memory-runtime.ts#L60-L413) 双重约束保持单批串行且不阻塞聊天。单窗口热聊保留最新 `60` 条消息底数暂不提前整理，待处理消息达 `80` 条（`60 + 20`）时触发 `message_threshold` 仅整理滑出底数的最早部分（默认 `20` 条）；单窗口距最后一条消息停歇满 `24` 小时且存在未整理消息时触发 `idle` 整理该窗口全部未整理消息并重新计数（不清空窗口最近原文）；任务进入 `completed`/`failed` 或晚到工具结果补记触发 `task_end`，另支持 `manual`。非主角色完成长期记忆整理后，将其已整理且未投递的直接对话按窗口合并为 1 批推送给主角色观察（替代原 3 秒静默推送）。模型通过 `resolveMemory` 取启用的 `memory_model`，未单独绑定则继承 `chat_model`；缺绑定、角色删除中或模型维护时保留触发与进度、暂不调度；失败按 `[30s, 2m, 10m, 1h]` 退避（之后维持 1 小时），**不自动换模型**；角色目录暂时缺失或 `SQLITE_BUSY` 时暂停轮询并保留启动恢复标记（[283 §26](../archive/06-workflow-simplification/workflow-simplification-independent-review.md#26-306-补修独立复验)）。
 - **容量分批与严谨 JSON 校验（`GAP-04`／`R06`）**：[MemoryService](../../apps/backend/src/application/memory/memory-service.ts#L112-L345) 在绑定模型声明 `maxInputChars`／`maxOutputChars` 时，按完整请求（系统提示 ＋ `1000` 骨架冗余 ＋ 候选元数据 ＋ JSON 转义后证据分段 `memory_evidence_segments` ＋ 输出预留）核算预算并在发送前复检 `assertRequestCapacity`；未声明时使用保守默认（`DEFAULT_MEMORY_BUDGET_CHARS = 24_000`、`DEFAULT_OUTPUT_RESERVE_CHARS = 4_000`、`requestOverheadChars = 2_000`）。每子批校验严格 JSON schema 后原子提交并推进证据状态，任一操作失败整批回滚（已提交前序子批保留）。
@@ -200,6 +203,8 @@ HTTP、CLI 与主角色工具修改每日额度时遵循相同的[输入规则](
 角色通过 `web_reading` 的 `positions` 查询读过的版本和区间，通过 `read` 按工具编号和偏移继续阅读。记忆形成、事件证据和历史回查使用已送达原文。历史库升级会撤下尚未整理的预取证据，保留已形成的事件和引用。[网页证据实现](../../apps/backend/src/storage/conversation/web-reading.ts)
 
 ### 3.9 单角色迁移（DL-165、DL-166）
+
+角色迁移包 v1 沿用[固定表清单](../../apps/backend/src/application/transfer/role-transfer-data.ts)。目标机仅从可核实的原件重建 V63 经历引用、参与者和衍生关联。v1 不携带独立事实版本及其锁定、事实来源表或本机待重算队列，不从当前房间成员推断历史见证人。
 
 角色包导出前先恢复源机未决日记，按实际打包的 Markdown 字节校准日记快照。目标库重建检索索引，`diary_write_journal`、操作回执及写入临时文件不随包迁移。导入预检只读，遇到本机未决日记会提示先恢复。
 

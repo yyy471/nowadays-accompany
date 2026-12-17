@@ -1,3 +1,4 @@
+import { LIVE_MESSAGE_SQL } from "../memory/experience-reference-store.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { sceneCastSchema } from "../../domain/scene-image.js";
@@ -144,7 +145,7 @@ export class SceneImageStore {
       .prepare(
         `SELECT m.message_id, m.window_id, m.sender, m.status, m.content, m.sequence, m.execution_id
            FROM messages m JOIN windows w ON w.window_id = m.window_id
-          WHERE m.message_id = ? AND m.window_id = ? AND w.role_id = ?`,
+          WHERE m.message_id = ? AND m.window_id = ? AND w.role_id = ? AND ${LIVE_MESSAGE_SQL}`,
       )
       .get(messageId, windowId, this.roleId) as AnchorRow | undefined;
     if (row === undefined) {
@@ -223,8 +224,8 @@ export class SceneImageStore {
     }
     const rows = this.db
       .prepare(
-        `SELECT sender, content, sequence FROM messages
-          WHERE window_id = ? AND sequence < ? AND status <> 'generating' AND deleted_at IS NULL
+        `SELECT sender, content, sequence FROM messages m
+          WHERE window_id = ? AND sequence < ? AND status <> 'generating' AND ${LIVE_MESSAGE_SQL}
           ORDER BY sequence DESC LIMIT ?`,
       )
       .all(windowId, sequence, limit) as Array<{
@@ -241,7 +242,7 @@ export class SceneImageStore {
       `SELECT t.message_id, t.plan_json, m.sequence FROM scene_image_tasks t
        JOIN messages m ON m.message_id = t.message_id AND m.window_id = t.window_id
        WHERE t.role_id = ? AND t.window_id = ? AND m.sequence < ?
-         AND t.status = 'succeeded' AND t.layer_mode = 'full_scene'
+         AND ${LIVE_MESSAGE_SQL} AND t.status = 'succeeded' AND t.layer_mode = 'full_scene'
          AND json_array_length(t.plan_json, '$.cast') > 0
        ORDER BY m.sequence DESC, t.created_at DESC, t.rowid DESC LIMIT 1`,
     ).get(this.roleId, windowId, beforeSequence) as

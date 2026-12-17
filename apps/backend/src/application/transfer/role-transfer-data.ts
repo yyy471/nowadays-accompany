@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
+import { backfillExperienceReferences } from "../../storage/memory/experience-reference-store.js";
 import { MemoryStore } from "../../storage/memory/memory-store.js";
 import { restoreAutonomyShareLinks } from "../../storage/conversation/autonomy-store.js";
+import { rebuildSceneFieldVersions } from "../../storage/conversation/scene-field-store.js";
 
 export type TransferCell = string | number | null;
 export type TransferRow = Record<string, TransferCell>;
@@ -10,6 +12,7 @@ export type TransferTables = Record<TransferTable, TransferRow[]>;
 // 包 v1 的业务投影固定列名。授权、目标配置快照与派生搜索索引由目标重建。
 // V61 的输出代际、草稿、发布单元、窗口游标与客户端确认只属于本机，历史仍通过消息和句段迁移。
 // V62 的 diary_write_journal（含已完成回执）仅供源机恢复，包内只携带对账后的日记及事件关联。
+// V64 字段版本从合法窗口快照重建。V60 提取任务、待核对字段和跨字段依赖均留在源机。
 const PROJECTION = {
   roles: "role_id display_name definition_text definition_payload_json definition_revision state_json state_version created_at updated_at builtin_key bio_text first_activation_pending",
   windows: "window_id role_id kind source created_at updated_at dialogue_mode story_auto_continue scene_ledger_enabled dialogue_preset_json",
@@ -30,6 +33,8 @@ const PROJECTION = {
   tool_results: "tool_call_id status raw_response_json adapted_result_json diagnostic_code error_json saved_at previous_status previous_diagnostic_code previous_raw_response_json previous_adapted_result_json previous_error_json reconciled_at reconciled_by_call_id",
   memory_batches: "batch_id role_id status input_from_sequence input_to_sequence context_budget_chars output_reserve_chars attempt_count last_error_code started_at finished_at created_at",
   memory_triggers: "trigger_id role_id kind window_id task_id consumed_at batch_id created_at",
+  // v1 固定白名单只携带原有证据与事件。V63 引用、参与者和反向索引在目标机按可核验原件重建。
+  // v1 无群房见证快照与事实版本契约，故不迁移独立事实及其来源，也绝不迁移待重算队列。
   evidence_records: "evidence_id role_id source_kind source_id window_id task_id execution_id source_status occurred_at local_date role_sequence created_at",
   evidence_processing: "evidence_id status last_batch_id attempt_count next_retry_at deferred_after_sequence last_error_code updated_at",
   memory_evidence_segments: "evidence_id segment_index from_char to_char status batch_id updated_at",
@@ -248,6 +253,8 @@ export function portableTransferTables(tables: TransferTables): TransferTables {
 }
 
 export function rebuildTransferMemorySearch(db: Database.Database): void {
+  backfillExperienceReferences(db);
+  rebuildSceneFieldVersions(db);
   const memory = new MemoryStore(db);
   memory.rebuildEventSearch();
   memory.rebuildSummarySearch();
