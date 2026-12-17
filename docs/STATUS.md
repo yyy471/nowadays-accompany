@@ -2,7 +2,7 @@
 
 ## 待复核与真机联调焦点
 
-- **[RP 优化 Phase 1～2](./design/digital-life/rp-full-chain-development-plan.md)**　V61～V62 发布边界、V2 游标与日记恢复已离线复核（`unit` 14/14、`accept:offline` 21/21、强杀 8/8）。
+- **[RP 优化 Phase 1～3](./design/digital-life/rp-full-chain-development-plan.md)**　V62/群房 V3、增量分段、双时钟演出、并发准备与群聊流式已复核（`unit` 14/14、`accept:offline` 21/21）。
 
 - **直聊经历与时间连续性**　区分跳时、跨日、补叙与转述。两版各 38 轮，9 组重启状态一致。合唱谱能按改口后的承诺应对，仍会补造空白期经历。后端 1,630 项通过。见[对照与反例](./archive/05-model-settings-and-dialogue/roleplay-quality-evaluation.md#2026-12-16-直聊经历与时间连续性)。
 

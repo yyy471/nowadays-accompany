@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import type { VoiceResponse } from './api-types';
 import type { PerfRow } from './history';
+import type { PerformanceAnchor } from './performance-controller';
 import { SegmentVoicePlayer } from './segment-voice-player';
 
 export interface SegmentVoiceHandle extends Pick<SegmentVoicePlayer,
@@ -14,12 +15,14 @@ export interface SegmentVoiceHandle extends Pick<SegmentVoicePlayer,
 }
 
 /** 同窗重载会复用行号。切换输出代际时同步撤销旧请求和播放器，迟到响应不再持有写入权。 */
-export function useSegmentVoice({ roleId, windowId, outputGeneration, onToast, onStarted }: {
+export function useSegmentVoice({ roleId, windowId, outputGeneration, onToast, capture, onStarted, onEnded }: {
   roleId: string;
   windowId: string | null;
   outputGeneration: number;
   onToast: (message: string) => void;
-  onStarted?: (row: PerfRow) => void;
+  capture: (row: PerfRow) => PerformanceAnchor | undefined;
+  onStarted: (row: PerfRow, anchor?: PerformanceAnchor) => void;
+  onEnded: (anchor: PerformanceAnchor) => void;
 }): SegmentVoiceHandle {
   const [pendingId, setPendingId] = useState<number | null>(null);
   const [playingId, setPlayingId] = useState<number | null>(null);
@@ -28,12 +31,12 @@ export function useSegmentVoice({ roleId, windowId, outputGeneration, onToast, o
   const [revision, setRevision] = useState('unknown');
   const toast = useRef(onToast);
   toast.current = onToast;
-  const started = useRef(onStarted);
-  started.current = onStarted;
   const [player] = useState(() => new SegmentVoicePlayer({
     pending: setPendingId,
     playing: setPlayingId,
-    started: row => started.current?.(row),
+    capture,
+    started: onStarted,
+    ended: onEnded,
     notify: message => toast.current(message),
     availability: (value, reason) => {
       setAvailable(value);

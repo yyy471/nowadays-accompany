@@ -268,3 +268,49 @@ test("跨分片的 Markdown 列表和单独旁白标记必须等待完整正文"
     assert.equal(published.publishedText, first + second);
   }
 });
+
+test("书面后缀不抢发，换装断点与已发布原话在 Markdown 到达后不改写", t => {
+  const { start, store, executionId } = fixture(t);
+  const output = start();
+  const read = () => store.outputs.readLatestOutput(executionId)!;
+  for (const text of ["“好。”", "两", "个", "字，她说得很轻"]) {
+    output.append(text, {});
+    assert.equal(read().publishedOrdinal, 0);
+  }
+  output.append("。\n店员：「带上🧳", {});
+  const point = output.cleanText.length;
+  const performance = { inlinePerformance: { outfitId: null, directives: [{ offset: point, voice: "轻声" }] } };
+  output.append("，请进。」\n", performance);
+  const before = read();
+  assert.deepEqual(before.units.map(u => [u.kind, u.performance?.otherSpeaker,
+    before.publishedText.slice(u.startOffset, u.endOffset)]), [
+    ["narration", undefined, "“好。”两个字，她说得很轻。"],
+    ["speech", "店员", "带上🧳"], ["speech", "店员", "，请进。"],
+  ]);
+  for (const char of "| 甲 | 乙 |\n| --- | --- |\n| 好。 | 🧳 |") output.append(char, performance);
+  assert.deepEqual(read().units, before.units);
+  output.finish(output.cleanText, performance);
+  store.commitConversation({ executionId, outputEpoch: 1, content: output.cleanText, statePatch: {}, now });
+  const after = read();
+  assert.deepEqual(after.units.slice(0, before.publishedOrdinal), before.units);
+  assert.equal(after.units.at(-1)?.kind, "literal");
+  assert.equal(after.publishedText, output.cleanText);
+});
+
+test("中断只保留已有单元，未消歧闭引号与整个格式草稿一并作废", t => {
+  for (const pending of ["“好。”两", "```ts\nconst x = '未发布。';", "「尚未说完。"]) {
+    const { start, store, executionId } = fixture(t);
+    const output = start();
+    output.append("「请坐。」\n", {});
+    const before = store.outputs.readLatestOutput(executionId)!;
+    output.append(pending, {});
+    output.checkpoint();
+    assert.equal(store.outputs.drafts.readDraft(executionId, 1)!.cleanText, output.cleanText);
+    store.interruptExecution({ executionId, outputEpoch: 1, status: "superseded", reason: "NEW_MESSAGE", now });
+    const interrupted = store.outputs.readLatestOutput(executionId)!;
+    assert.equal(interrupted.state, "interrupted");
+    assert.equal(interrupted.publishedText, "「请坐。」\n");
+    assert.deepEqual(interrupted.units, before.units);
+    assert.equal(store.outputs.drafts.readDraft(executionId, 1), null);
+  }
+});

@@ -7,6 +7,7 @@ import { api, apiUpload, ApiError } from '../api';
 import { errorDescriptions } from '../lib/error-descriptions';
 import { useModalLayerManager } from '../ui/modal-layers';
 import { VoiceWave } from '../ui/voice-wave';
+import { isSpeakable } from './segment-voice-key';
 import { dayKey, dateLabel } from './history';
 import type { PerfRow } from './history';
 import type { PerfScene } from './performance';
@@ -828,7 +829,7 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
               </div>
             </form> : row.text || row.action ? <div className="dialogue-bubble">{theater && row.format ? <button type="button" className="dialogue-scene-chip" onClick={() => onDocument(row)}>{row.text.split('\n')[0].replace(/^#+\s*/, '').slice(0, 36) || '文档'} · 展开阅读</button> : theater ? <TheaterLine speaker={speaker} text={row.text} visible={visibleText(row.text)} next={showNext}
                   render={text => <ReplyContent row={{ ...row, text }} story={snapshot.dialogueMode === 'story'}/>} /> : <>{row.otherSpeaker && <strong>{row.otherSpeaker}：</strong>}<ReplyContent row={row} story={snapshot.dialogueMode === 'story'} /></>}</div> : null}
-            {row.role === 'assistant' && !row.otherSpeaker && !row.format && row.segmentId && <button type="button" className="dialogue-speaker" aria-label={`${voiceAction}：${row.text.slice(0, 28)}`} title={voiceUnavailable || voiceAction}
+            {isSpeakable(row) && <button type="button" className="dialogue-speaker" aria-label={`${voiceAction}：${row.text.slice(0, 28)}`} title={voiceUnavailable || voiceAction}
               aria-disabled={!!voiceUnavailable || undefined}
               aria-busy={voiceState === 'synthesizing' || undefined} data-playing={voiceState === 'playing' ? '' : undefined} data-voice={voiceState ?? undefined} onClick={() => onSpeaker(row)}>
               {voiceState ? <>

@@ -1,7 +1,8 @@
 import { apiBinary, ApiError } from '../api';
 import { errorText } from '../lib/error-text';
 import type { PerfRow } from './history';
-import { isSpeakable, normalizeVoiceEmotion, segmentSpeechKey } from './segment-voice-key';
+import { canAutoSpeak, isSpeakable, normalizeVoiceEmotion, segmentSpeechKey } from './segment-voice-key';
+import type { PerformanceAnchor } from './performance-controller';
 
 const MAX_CACHE = 48;
 export const AUTO_DEBOUNCE_MS = 220;
@@ -14,8 +15,8 @@ type Request = {
   controller: AbortController;
   promise: Promise<SpeechResult>;
 };
-type Playback = { key: string; element: HTMLAudioElement };
-type Intent = { key: string; row: PerfRow; automatic: boolean };
+type Playback = { key: string; element: HTMLAudioElement; anchor?: PerformanceAnchor };
+type Intent = { key: string; row: PerfRow; automatic: boolean; anchor?: PerformanceAnchor };
 
 function releasePlayer({ element }: Playback) {
   element.onplaying = element.onended = element.onerror = null;
@@ -49,7 +50,9 @@ export class SegmentVoicePlayer {
     availability(value: boolean | null, reason: string | null): void;
     pending(id: number | null): void;
     playing(id: number | null): void;
-    started?(row: PerfRow): void;
+    capture?(row: PerfRow): PerformanceAnchor | undefined;
+    started?(row: PerfRow, anchor?: PerformanceAnchor): void;
+    ended?(anchor: PerformanceAnchor): void;
     notify(message: string): void;
   }) {}
 
@@ -145,29 +148,46 @@ export class SegmentVoicePlayer {
       const key = isSpeakable(row) ? this.key(row) : null;
       this.discardSuperseded(row.segmentId, key);
       const intent = this.intent;
-      if (intent?.row.segmentId !== row.segmentId || intent.key === key) continue;
-      if (key) this.play(row, intent.automatic);
+      if (intent?.row.segmentId !== row.segmentId) continue;
+      if (intent.key === key) {
+        // 同一语音键只补齐当前行演出修订，历史点播不能借新指针取得舞台所有权。
+        if (intent.anchor) intent.anchor = this.events.capture?.(row);
+        intent.row = row;
+        continue;
+      }
+      if (key && (!intent.automatic || canAutoSpeak(row))) this.play(row, intent.automatic);
       else this.cancelPending();
     }
   };
 
   prefetch = (rows: readonly PerfRow[]) => {
     this.sync(rows);
-    for (const row of rows) if (isSpeakable(row)) void this.ensure(row);
+    const candidates = rows.filter(canAutoSpeak);
+    const keep = new Set(candidates.map(row => this.key(row)));
+    // 快进越过的预取即使还没成为待播意图，也不再占用合成槽或回写服务状态。
+    for (const key of this.requests.keys()) {
+      if (!keep.has(key) && key !== this.intent?.key) this.remove(key);
+    }
+    for (const row of candidates) void this.ensure(row);
   };
 
   cancelPending = () => {
     if (this.timer !== undefined) window.clearTimeout(this.timer);
     this.timer = undefined;
+    const key = this.intent?.key;
     this.intent = null;
+    if (key && this.requests.has(key)) this.remove(key);
     if (this.candidate) releasePlayer(this.candidate);
     this.candidate = null;
     this.events.pending(null);
   };
 
   private stopPlaying() {
-    if (this.playing) releasePlayer(this.playing);
+    const previous = this.playing;
+    if (!previous) return;
     this.playing = null;
+    releasePlayer(previous);
+    if (previous.anchor) this.events.ended?.(previous.anchor);
     this.events.playing(null);
   }
 
@@ -190,9 +210,11 @@ export class SegmentVoicePlayer {
   };
 
   play = (row: PerfRow, automatic = false) => {
-    if (!isSpeakable(row)) return;
+    if (!(automatic ? canAutoSpeak(row) : isSpeakable(row))) return;
+    const anchor = this.events.capture?.(row);
+    if (automatic && this.events.capture && !anchor) return;
     this.cancelPending();
-    const intent = this.intent = { key: this.key(row), row, automatic };
+    const intent: Intent = this.intent = { key: this.key(row), row, automatic, anchor };
     this.discardSuperseded(row.segmentId, intent.key);
     const start = () => {
       this.timer = undefined;
@@ -210,23 +232,25 @@ export class SegmentVoicePlayer {
           return;
         }
         const element = new Audio(result.url);
-        const next = this.candidate = { element, key: intent.key };
+        const next: Playback = this.candidate = { element, key: intent.key };
         element.onplaying = () => {
           if (this.intent !== intent || this.candidate !== next) return;
+          if (automatic && this.events.capture && (!intent.anchor || this.events.capture(intent.row) !== intent.anchor)) {
+            this.cancelPending();
+            return;
+          }
           this.candidate = this.intent = null;
-          if (this.playing) releasePlayer(this.playing);
+          this.stopPlaying();
+          next.anchor = intent.anchor;
           this.playing = next;
           this.events.pending(null);
           this.events.playing(row.id);
-          this.events.started?.(row);
+          this.events.started?.(intent.row, next.anchor);
         };
         const finish = (failed: boolean) => {
           if (this.candidate === next) this.cancelPending();
-          else if (this.playing === next) {
-            this.playing = null;
-            releasePlayer(next);
-            this.events.playing(null);
-          } else return;
+          else if (this.playing === next) this.stopPlaying();
+          else return;
           if (failed && !automatic) this.events.notify('这句语音暂时播不出来。');
         };
         element.onended = () => finish(false);

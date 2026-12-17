@@ -100,7 +100,7 @@ export class MemorySummaryDiaryStore {
         FROM memory_events e JOIN memory_event_sources s USING(event_id)
         JOIN evidence_records er USING(evidence_id) JOIN group_turn_mirrors t ON t.turnId=er.source_id
         WHERE e.role_id=? AND e.refined_summary_id=? AND er.role_id=e.role_id
-        AND er.source_kind='group_turn' AND er.source_status='completed'
+        AND er.source_kind='group_turn' AND er.source_status IN ('completed','interrupted')
         ORDER BY er.role_sequence LIMIT ?`).all(input.roleId,input.summaryId,limit) as Array<{
           evidence_id:string; source_id:string; occurred_at:string; role_sequence:number;
         }>;

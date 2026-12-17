@@ -7,16 +7,17 @@ import { isConversationStreamFrame, isStreamCursor, isStreamResetRequired } from
 import { errorDescriptions } from '../lib/error-descriptions';
 import type { MessageDetailView, MessagePageView, MessageView, SegmentView, StreamEventView } from './api-types';
 import { openEventStream } from './event-stream';
-import { lastRowOf, mergeSegments, nextMessageSequence, reconcileFinalSegments, rowsForMessage } from './window-model';
+import { lastRowOf, nextMessageSequence } from './window-model';
 import type {
   PendingReply,
   SegmentAnnotationItem,
   SessionContext,
   SessionState
 } from './session-types';
-import { applySegmentPatch, createEmptyState, LIMIT, mergeSceneTask, pendingSubmission, rememberScene, revealThrough, syntheticReplyRecord } from './session-types';
-import { applyAnnotationUpdate, hydratePage, mergeTerminalReply } from './session-snapshot';
-import { stageRevealFor } from './stage-reveal';
+import { applySegmentPatch, createEmptyState, LIMIT, mergeSceneTask, pendingSubmission, rememberScene, revealThrough } from './session-types';
+import { applyAnnotationUpdate, hydratePage, mergeTerminalReply, pendingRows, projectionsFor, shownRows } from './session-snapshot';
+import { revisionOf } from './session-projection-cache';
+import { latestRoundMessages } from './latest-turn';
 
 export function windowSnapshotPath(role: string, windowId: string, clientId: string) {
   return `/v1/roles/${encodeURIComponent(role)}/windows/${encodeURIComponent(windowId)}/messages?limit=${LIMIT}&clientId=${encodeURIComponent(clientId)}`;
@@ -38,7 +39,7 @@ export function subscribeEvents(ctx: SessionContext, targetRole: string, targetW
     reset: {
       accepts: data => ownsWindow() && isStreamResetRequired(data),
       begin() {
-        stageRevealFor(ctx)?.cancel();
+        ctx.performance?.cancel();
         ctx.presentation?.flush();
         ctx.state.current.resetting = true;
         ctx.state.current.connection = 'retrying';
@@ -58,7 +59,8 @@ export function subscribeEvents(ctx: SessionContext, targetRole: string, targetW
         fresh.sceneStateRevision = old.sceneStateRevision + 1;
         fresh.rowGeneration = old.rowGeneration ?? old.generation;
         hydratePage({ ...ctx, state: { current: fresh } }, page, pending);
-        stageRevealFor(ctx)?.cancel();
+        ctx.performance?.cancel();
+        old.projections?.clear();
         fresh.generation = generation = ctx.nextGeneration();
         ctx.state.current = fresh;
         ctx.emit({ reason: 'load' });
@@ -111,27 +113,53 @@ function bindPending(current: SessionState, payload: Record<string, unknown>): P
   return pending;
 }
 
-/**
- * DL-206：在写入「已展示」状态前，先让目标差分解码完成（短时有界），
- * 就绪后与文字在同一次快照提交里揭示。没有差分、已就绪、已失败或超时都放行回退链，
- * 不阻塞 SSE 接收，也不补播晚到切换。
- */
-function revealPending(
-  ctx: SessionContext,
-  current: SessionState,
-  pending: PendingReply,
-  shownTarget: number,
-  key: string,
-  run: () => void
-): void {
-  const bridge = stageRevealFor(ctx);
-  if (bridge === undefined) {
-    run();
-    return;
-  }
-  const record = syntheticReplyRecord(pending, nextMessageSequence([...current.messages.values()].map(item => item.record)));
-  const rows = rowsForMessage({ ...record, status: 'generating' }, pending.segments.slice(0, shownTarget), ctx.rowIds.current!.id);
-  bridge.request({ key, row: lastRowOf(rows), rows, run });
+/** 首句、手动推进和回执共用一扇闸。等待时继续接收 SSE，不预写 shown 和 ACK。 */
+function requestReveal(ctx: SessionContext, pending: PendingReply, target: number,
+  kind: NonNullable<PendingReply['preparing']>['kind']) {
+  const current = ctx.state.current;
+  pending.preparing = { target, kind };
+  const rows = shownRows(pending, pendingRows(current, pending, ctx.rowIds.current!.id), target);
+  const row = lastRowOf(rows);
+  const run = () => {
+    if (ctx.state.current !== current || current.pending !== pending) return;
+    const request = pending.preparing;
+    if (!request || request.target !== target) return;
+    pending.preparing = undefined;
+    const shown = Math.min(target, pending.segments.length);
+    revealThrough(ctx, pending, shown);
+    if (request.kind === 'terminal') {
+      settlePending(ctx);
+      return;
+    }
+    // 等待时可能已收到终态、附件或补标，提交时以最新整条投影为准。
+    const latest = lastRowOf(shownRows(pending, pendingRows(current, pending, ctx.rowIds.current!.id), shown));
+    if (latest) current.current = latest;
+    if (pending.terminal !== null && shown >= pending.segments.length) mergeTerminalReply(ctx);
+    ctx.emit({ reason: 'segment', row: latest ?? undefined, skipped: request.kind === 'all' });
+  };
+  if (ctx.performance) void ctx.performance.present({ rows, row, run }, pending.outputEpoch);
+  else run();
+}
+
+/** 连续点击以正在准备的目标为起点；跳过只读到这次点击时已发布的末段。 */
+export function advancePending(ctx: SessionContext, all = false): boolean {
+  const pending = ctx.state.current.pending;
+  if (!pending || pending.shown >= pending.segments.length) return false;
+  const from = pending.preparing?.target ?? pending.shown;
+  const target = all ? pending.segments.length : Math.min(from + 1, pending.segments.length);
+  requestReveal(ctx, pending, target, all ? 'all' : 'advance');
+  return true;
+}
+
+export function refreshPreparation(ctx: SessionContext, pending: PendingReply) {
+  if (ctx.state.current.pending !== pending) return;
+  const request = pending.preparing;
+  if (!request) return;
+  const target = Math.min(request.target, pending.segments.length);
+  if (target <= pending.shown) {
+    pending.preparing = undefined;
+    ctx.performance?.cancel(pending.replyMessageId ?? undefined);
+  } else requestReveal(ctx, pending, target, request.kind);
 }
 
 export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView): void {
@@ -182,6 +210,13 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
         current.failedReply = null;
         current.error = '';
       }
+      // 重生成重新领取原轮用户消息。只认领这一轮的执行，不重建窗口和无关历史。
+      if (!current.pending && triggerType === 'user_message' && current.messages.ordered.at(-1)?.status === 'regenerating') {
+        const round = latestRoundMessages(current.messages.ordered);
+        const origin = round.find(item => item.sender === 'user' && messageIds.includes(item.messageId));
+        if (origin) current.pending = { ...pendingSubmission(), awaitingSubmission: false,
+          submittedMessageId: origin.messageId, regenerates: round.at(-1)!.messageId };
+      }
       // 原消息对应的执行真正开始：清除「等待处理」提示。其他窗口或自主
       // 消息不会出现在本窗口的 messageIds 里，不会提前清除（283 §4 R02）。
       let clearedWait = false;
@@ -227,42 +262,34 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
       const pending = bindPending(current, payload as Record<string, unknown>);
       if (pending !== null) {
         const before = pending.segments.length;
-        if (payload.partial === true) {
-          pending.segments = mergeSegments(pending.segments, segments);
-        } else {
-          const reconciled = reconcileFinalSegments(pending.segments, segments, pending.shown);
-          pending.segments = reconciled.segments;
-          pending.shown = reconciled.shown;
-          if (pending.shown > 0) {
-            const record = syntheticReplyRecord(pending, nextMessageSequence([...current.messages.values()].map(item => item.record)));
-            current.current = lastRowOf(rowsForMessage({ ...record, status: 'generating' }, pending.segments.slice(0, pending.shown), ctx.rowIds.current!.id));
-          } else {
-            const previousRows = [...current.messages.values()].sort((a, b) => a.record.sequence - b.record.sequence)
-              .flatMap(entry => rowsForMessage(entry.record, entry.segments, ctx.rowIds.current!.id));
-            current.current = lastRowOf(previousRows);
-          }
+        const patch = applySegmentPatch(pending.segments, segments, payload.partial === true, pending.shown);
+        pending.segments = patch.segments;
+        pending.shown = patch.shown;
+        const revision = revisionOf(pending);
+        pending.revision = { ...revision, segmentRevision: revision.segmentRevision + 1 };
+        if (payload.partial !== true) {
+          // 无已读前缀时让快照选最近可见行，不再排序、重投全部旧消息。
+          current.current = pending.shown
+            ? lastRowOf(shownRows(pending, pendingRows(current, pending, ctx.rowIds.current!.id), pending.shown))
+            : null;
         }
         const added = pending.segments.length > before;
-        if (pending.shown === 0 && before === 0 && pending.segments.length > 0) {
-          const replyId = pending.replyMessageId ?? pending.executionId ?? 'pending';
-          revealPending(ctx, current, pending, 1, `first:${replyId}:1`, () => {
-            if (ctx.state.current !== current || current.pending !== pending || pending.shown !== 0) return;
-            revealThrough(ctx, pending, 1);
-            const record = syntheticReplyRecord(pending, nextMessageSequence([...current.messages.values()].map(item => item.record)));
-            const row = lastRowOf(rowsForMessage({ ...record, status: 'generating' }, pending.segments.slice(0, 1), ctx.rowIds.current!.id));
-            if (row) current.current = row;
-            if (pending.terminal !== null && pending.shown >= pending.segments.length) mergeTerminalReply(ctx);
-            ctx.emit({ reason: 'segment', row: row ?? undefined });
-          });
+        if (!pending.preparing && pending.shown === 0 && before === 0 && pending.segments.length > 0) {
+          requestReveal(ctx, pending, 1, 'first');
+          // 冷帧等待期间也发布预热候选，正文仍停在上一句。
+          if (pending.preparing) ctx.emit({ reason: 'ready' });
           return;
         }
+        refreshPreparation(ctx, pending);
+        if (current.pending !== pending) return;
         if (pending.terminal !== null && pending.shown >= pending.segments.length) {
           mergeTerminalReply(ctx);
           ctx.emit({ reason: 'terminal' });
         } else if (added || payload.partial !== true) ctx.emit({ reason: 'ready' });
         return;
       }
-      if (replyMessageId !== null) {
+      if (replyMessageId !== null && !current.locallyDeletedMessageIds.has(replyMessageId) &&
+          !current.latestTurn?.deletedMessageIds.includes(replyMessageId)) {
         const existing = current.extraSegments.get(replyMessageId) ?? [];
         current.extraSegments.set(replyMessageId, applySegmentPatch(existing, segments, payload.partial === true).segments);
       }
@@ -273,7 +300,12 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
       if (messageId === null) return;
       const items = Array.isArray(payload.items) ? payload.items as SegmentAnnotationItem[] : [];
       applyAnnotationUpdate(current, messageId, items);
-      ctx.emit({ reason: 'annotation', messageId });
+      if (current.pending?.replyMessageId === messageId) refreshPreparation(ctx, current.pending);
+      const entry = current.messages.get(messageId) ?? current.historyEntries.get(messageId);
+      const annotatedRows = current.pending?.replyMessageId === messageId
+        ? pendingRows(current, current.pending, ctx.rowIds.current!.id)
+        : entry ? projectionsFor(current, ctx.rowIds.current!.id).project(entry).rows : [];
+      ctx.emit({ reason: 'annotation', messageId, annotatedRows });
       return;
     }
     case 'scene_state_updated': {
@@ -294,13 +326,7 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
         }
         if (payload.receiptReply === true) {
           // 终态直接发布：先等目标差分有界就绪，再与全部文字同帧揭示。
-          const target = pending.segments.length;
-          const replyId = pending.replyMessageId ?? pending.executionId ?? 'pending';
-          revealPending(ctx, current, pending, target, `terminal:${replyId}:${target}`, () => {
-            if (ctx.state.current !== current || current.pending !== pending) return;
-            revealThrough(ctx, pending, pending.segments.length);
-            settlePending(ctx);
-          });
+          requestReveal(ctx, pending, pending.segments.length, 'terminal');
           return;
         }
         settlePending(ctx);
@@ -346,7 +372,8 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
       const executionId = typeof payload.executionId === 'string' ? payload.executionId : null;
       if (payload.type === 'execution_failed' && typeof payload.failedMessageId === 'string' && typeof payload.deliveredReceipt === 'string') {
         const origin = current.messages.get(payload.failedMessageId);
-        if (origin) origin.record = { ...origin.record, status: 'receipt_delivered', deliveredReceipt: payload.deliveredReceipt };
+        if (origin) current.messages.set(origin.record.messageId, { ...origin,
+          record: { ...origin.record, status: 'receipt_delivered', deliveredReceipt: payload.deliveredReceipt } });
         else void ingestExtraMessage(ctx, payload.failedMessageId, 'receipt_delivered');
         ctx.emit({ reason: 'ready' });
       }
@@ -374,13 +401,7 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
         }
         if (payload.deliveredReceipt) {
           // 失败但回执已送达：同样先等目标差分有界就绪，再与文字同帧揭示。
-          const target = pending.segments.length;
-          const replyId = pending.replyMessageId ?? pending.executionId ?? 'pending';
-          revealPending(ctx, current, pending, target, `terminal:${replyId}:${target}`, () => {
-            if (ctx.state.current !== current || current.pending !== pending) return;
-            revealThrough(ctx, pending, pending.segments.length);
-            settlePending(ctx);
-          });
+          requestReveal(ctx, pending, pending.segments.length, 'terminal');
           return;
         }
       }
@@ -419,9 +440,18 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
   }
 }
 
+/** POST 和 SSE 抵达顺序不固定。只临时收起原回复，保留其失败恢复所需的源记录。 */
+export function markRegenerating(current: SessionState, messageId: string) {
+  const entry = current.messages.get(messageId);
+  if (!entry || entry.record.status === 'regenerating' || entry.record.status === 'regenerating_deleted') return;
+  current.messages.set(messageId, { ...entry, record: { ...entry.record, status: 'regenerating' } });
+  if (current.current?.messageId === messageId) current.current = null;
+  current.projections?.invalidate(messageId);
+}
+
 /**
  * DL-204：把别处的轮次改写并入本地快照。
- * - 删除与重新生成把目标消息记为墓碑，补读分页时不复活旧内容；
+ * - 删除保留墓碑，重新生成只临时收起原消息；
  * - 只清理本条消息的过场图与状态，保留无关的待发送草稿与在途回合；
  * - 编辑需要拉取正文，其余交给窗口快照补齐 latestTurn 与新回复。
  */
@@ -431,17 +461,15 @@ function applyTurnMutation(
   messageId: string,
   operation: 'edit' | 'delete' | 'regenerate'
 ): void {
+  ctx.performance?.cancel(messageId);
+  current.projections?.invalidate(messageId);
   if (operation === 'delete') {
     // 删除是墓碑：记为本地已删，补读分页时不会把旧内容复活。
     current.locallyDeletedMessageIds.add(messageId);
     current.messages.delete(messageId);
     current.historyEntries.delete(messageId);
   } else if (operation === 'regenerate') {
-    // 重新生成只是临时收起原回复；执行失败时服务端会恢复，不能用墓碑永久隐藏。
-    const entry = current.messages.get(messageId);
-    if (entry !== undefined) {
-      current.messages.set(messageId, { ...entry, record: { ...entry.record, status: 'regenerating' } });
-    }
+    markRegenerating(current, messageId);
   }
   if (operation === 'delete' || operation === 'regenerate') {
     // 旧回复的迟到碎片不能把它重新拼回列表。
@@ -470,16 +498,9 @@ async function refreshMessageDetail(ctx: SessionContext, messageId: string): Pro
     const detail = await api<MessageDetailView>(`/v1/roles/${encodeURIComponent(ctx.roleRef.current)}/windows/${encodeURIComponent(windowId)}/messages/${encodeURIComponent(messageId)}`);
     if (ctx.state.current.generation !== generation) return;
     if (ctx.state.current.locallyDeletedMessageIds.has(messageId)) return;
-    const entry = ctx.state.current.messages.get(messageId);
-    if (entry !== undefined) {
-      entry.record = { ...entry.record, ...detail.message };
-      entry.segments = detail.segments;
-    } else {
-      const history = ctx.state.current.historyEntries.get(messageId);
-      if (history !== undefined) {
-        history.record = { ...history.record, ...detail.message };
-        history.segments = detail.segments;
-      }
+    for (const map of [current.messages, current.historyEntries]) {
+      const entry = map.get(messageId);
+      if (entry) map.set(messageId, { record: { ...entry.record, ...detail.message }, segments: detail.segments });
     }
     for (const task of detail.sceneImages ?? []) rememberScene(ctx.state.current, task);
     ctx.emit({ reason: 'ready' });
@@ -540,8 +561,14 @@ function ingestPhoneReply(
 }
 
 function settlePending(ctx: SessionContext): void {
-  const pending = ctx.state.current.pending;
+  const current = ctx.state.current;
+  const pending = current.pending;
   if (pending === null) return;
+  if (pending.regenerates && pending.terminal === 'completed') {
+    current.locallyDeletedMessageIds.add(pending.regenerates);
+    current.messages.delete(pending.regenerates);
+    current.historyEntries.delete(pending.regenerates);
+  }
   if (pending.terminal !== null && pending.shown >= pending.segments.length) {
     mergeTerminalReply(ctx);
     ctx.emit({ reason: 'terminal', channel: pending.channel });
@@ -551,23 +578,30 @@ function settlePending(ctx: SessionContext): void {
 }
 
 async function ingestExtraMessage(ctx: SessionContext, messageId: string, status: string): Promise<void> {
-  const generation = ctx.state.current.generation;
+  const current = ctx.state.current;
+  const generation = current.generation;
+  const accepts = () => ctx.state.current === current && current.generation === generation &&
+    !current.messages.has(messageId) && !current.locallyDeletedMessageIds.has(messageId) &&
+    !current.latestTurn?.deletedMessageIds.includes(messageId);
+  if (!accepts()) return;
   try {
     const detail = await api<MessageDetailView>(`/v1/roles/${encodeURIComponent(ctx.roleRef.current)}/windows/${encodeURIComponent(ctx.state.current.windowId ?? '')}/messages/${encodeURIComponent(messageId)}`);
-    if (ctx.state.current.generation !== generation) return;
-    if (ctx.state.current.messages.has(messageId)) return;
+    if (!accepts()) return;
+    current.extraSegments.delete(messageId);
     ctx.state.current.messages.set(messageId, { record: { ...detail.message, status }, segments: detail.segments });
     if (detail.message.channel === 'phone') {
       ctx.emit({ reason: 'ready', channel: 'phone' });
       return;
     }
     for (const task of detail.sceneImages ?? []) rememberScene(ctx.state.current, task);
-    const rows = rowsForMessage({ ...detail.message, status }, detail.segments, ctx.rowIds.current!.id);
+    const rows = projectionsFor(ctx.state.current, ctx.rowIds.current!.id).project(ctx.state.current.messages.get(messageId)!).rows;
     ctx.state.current.current = lastRowOf(rows) ?? ctx.state.current.current;
     ctx.emit({ reason: 'ready' });
   } catch {
+    if (!accepts()) return;
     const segments = ctx.state.current.extraSegments.get(messageId);
     if (!segments || segments.length === 0) return;
+    current.extraSegments.delete(messageId);
     const record: MessageView = {
       messageId,
       windowId: ctx.state.current.windowId ?? '',
@@ -575,13 +609,14 @@ async function ingestExtraMessage(ctx: SessionContext, messageId: string, status
       content: segments.filter(segment => segment.kind === 'speech').map(segment => segment.text).join('\n\n'),
       sourcePlatform: 'nowadays',
       status,
-      sequence: nextMessageSequence([...ctx.state.current.messages.values()].map(item => item.record)),
+      sequence: nextMessageSequence(ctx.state.current.messages.ordered),
       submissionId: null,
       createdAt: segments[0].createdAt,
       updatedAt: segments[0].createdAt
     };
     ctx.state.current.messages.set(messageId, { record, segments });
-    ctx.state.current.current = lastRowOf(rowsForMessage(record, segments, ctx.rowIds.current!.id)) ?? ctx.state.current.current;
+    const rows = projectionsFor(ctx.state.current, ctx.rowIds.current!.id).project(ctx.state.current.messages.get(messageId)!).rows;
+    ctx.state.current.current = lastRowOf(rows) ?? ctx.state.current.current;
     ctx.emit({ reason: 'ready' });
   }
 }

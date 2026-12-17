@@ -21,7 +21,7 @@ import { TOOL_RESULT_LIMIT, failedOutcome, safeMessage, truncateText, truncateVa
 import type { MemoryQueryService } from "../memory/memory-query-service.js";
 import type { RoleExchangeService } from "./role-exchanges.js";
 import type { AutonomyService } from "./autonomy-service.js";
-import { managedPiCommand, McpToolClient, type McpToolInfo } from "../../mcp/client.js";
+import { managedPiCommand, McpToolClient, type McpDiscoveryContext, type McpToolInfo } from "../../mcp/client.js";
 import { managedBrowserCommand } from "../../domain/resource.js";
 import { browserTools, type BrowserTool } from "../../mcp/browser/tools.js";
 import type { ManagedBrowser } from "../resources/managed-browser.js";
@@ -38,6 +38,7 @@ import { matchesFields } from "../../domain/task-plan.js";
 import type { AdminToolServices } from "../role/admin-services.js";
 import { createAdminTools } from "../role/admin-tools.js";
 import type { AgentToolCatalog } from "./tool-catalog-types.js";
+import type { RegisterPreparationCleanup } from "./turn-preparation.js";
 import { needsCredentialEntry } from "../role/admin-credentials.js";
 import { isAdminSeat } from "../../domain/admin-seat.js";
 import type { AppStore } from "../../storage/core/app-store.js";
@@ -57,6 +58,8 @@ import { listWebReadingPositions, webSourceLocations } from "../../storage/conve
 import { WORLDBOOK_LOOKUP_QUERY_LIMIT, WORLDBOOK_LOOKUP_TOOL } from "../../domain/worldbook.js";
 
 export interface LoadAgentToolsInput {
+  signal?: AbortSignal;
+  registerCleanup?: RegisterPreparationCleanup;
   taskId?: string | null;
   exchanges?: RoleExchangeService;
   exchangeTurn?: { sessionId: string; after: number } | null;
@@ -110,8 +113,18 @@ export function worldbookLookupTool(binding: {
 export async function loadAgentTools(
   input: LoadAgentToolsInput,
 ): Promise<AgentToolCatalog> {
+  input.signal?.throwIfAborted();
+  const pools: McpConnectionPool[] = [];
+  try {
+    return await buildAgentTools(input, pools);
+  } catch (error) {
+    await Promise.allSettled(pools.map(pool => pool.close()));
+    throw error;
+  }
+}
+
+async function buildAgentTools(input: LoadAgentToolsInput, mcpPools: McpConnectionPool[]): Promise<AgentToolCatalog> {
   const warnings: string[] = [];
-  const mcpPools: McpConnectionPool[] = [];
   const tools: ConversationTool[] = [
     historyLookupTool(input.roleId, input.roleAccess, input.readWebToolProjection),
     memoryQueryTool(input.roleId, input.memory),
@@ -193,15 +206,25 @@ export async function loadAgentTools(
   const systemId = officialId(input.appStore);
   const managedEngineering = adminSeat ? input.admin?.managedEngineering : undefined;
   let engineeringTools: ConversationTool[] = [];
-  const readEngineering = async (taskId?: string | null) => {
+  const readEngineering = async (taskId?: string | null, preparation?: McpDiscoveryContext) => {
     if (!managedEngineering) return;
-    try { engineeringTools = await managedEngineering.tools(input.roleId, taskId); }
-    catch (error) { engineeringTools = []; warnings.push("工程服务不可用，" + safeMessage(error)); }
+    try {
+      const found = await managedEngineering.tools(input.roleId, taskId, preparation);
+      preparation?.signal.throwIfAborted();
+      engineeringTools = found;
+    } catch (error) {
+      preparation?.signal.throwIfAborted();
+      engineeringTools = [];
+      warnings.push("工程服务不可用，" + safeMessage(error));
+    }
   };
-  await readEngineering(input.taskId);
+  // 首次让出执行权前取定授权，等待期间新绑定的目录不进入这一轮。
   const { paths, resources } = input.roleAccess.withStore(input.roleId, ({ business, paths }) => ({
     paths, resources: taskToolResources(input.appStore, business.listRoleBindings(input.roleId), input.continuationResourceIds ?? []),
   }));
+  await readEngineering(input.taskId, input.signal && input.registerCleanup
+    ? { signal: input.signal, registerCleanup: input.registerCleanup } : undefined);
+  input.signal?.throwIfAborted();
   const mcpTools: ConversationTool[] = [];
   const retained = new Set(input.legacyResourceIds);
   let legacyComplete = !!input.taskId && [...retained].every(id => {
@@ -209,6 +232,7 @@ export async function loadAgentTools(
     catch { return false; }
   });
   for (const resource of resources) {
+    input.signal?.throwIfAborted();
     if (resource.kind === "skill") {
       const library = skillLibraryFor(
         input.appStore,
@@ -248,13 +272,18 @@ export async function loadAgentTools(
         }, browser)));
         continue;
       }
-      let client: McpToolClient | null = null;
+      let release: (() => Promise<void>) | undefined;
       try {
-        client = await McpToolClient.connect(
+        const client = await McpToolClient.connect(
           withWorkspaceEnv(config, input.workspaceDir),
-          { cwd: input.workspaceDir },
+          { cwd: input.workspaceDir, ...(input.signal && { signal: input.signal }) },
         );
+        // 初始化只做目录发现。发现期间其他分支失败时也能立即关闭连接。
+        const close = () => client.close();
+        release = input.registerCleanup?.(close) ?? close;
+        input.signal?.throwIfAborted();
         const serverTools = await discoverMcpTools(client, resource.resourceId, resource.name);
+        input.signal?.throwIfAborted();
         const pool = new McpConnectionPool(
           input.appStore,
           resource.resourceId,
@@ -268,12 +297,13 @@ export async function loadAgentTools(
           })),
         );
       } catch (error) {
+        input.signal?.throwIfAborted();
         if (retained.has(resource.resourceId)) legacyComplete = false;
         warnings.push(
           `MCP 资源 ${resource.name} 不可用：${safeMessage(error)}`,
         );
       } finally {
-        await client?.close().catch(() => {});
+        await release?.().catch(() => {});
       }
     }
   }
@@ -317,6 +347,7 @@ export async function loadAgentTools(
       return [...tools, ...engineeringTools, ...registered];
     },
     skillBriefs: dedupeSkills(skillBriefs),
+    resourceIds: resources.map(resource => resource.resourceId),
     ...(managedEngineering && { refreshEngineering: readEngineering }),
     warnings,
     async close() {

@@ -22,18 +22,19 @@ import type {
   WindowSettingsInput,
   WindowView
 } from './api-types';
-import { createRowIdRegistry, groupSegments, lastRowOf, nextMessageSequence, rowsForMessage } from './window-model';
+import { createRowIdRegistry, groupSegments } from './window-model';
 import { createTypingState } from './typing-state';
 import { PresentationProgress } from './presentation-progress';
 import { storyFailureText } from './story-continue';
 import type { SceneLayerMode } from './performance';
 import type { PerfRow } from './history';
-import type { ConversationSnapshot, PendingReply, SessionContext, SessionEvent, SessionState, SubmissionRecord } from './session-types';
-import { createEmptyState, LIMIT, makeUuid, pendingSubmission, rememberScene, revealThrough, submitMessageBody, syntheticReplyRecord } from './session-types';
+import type { ConversationSnapshot, SessionContext, SessionEvent, SubmissionRecord } from './session-types';
+import { createEmptyState, LIMIT, makeUuid, pendingSubmission, rememberScene, submitMessageBody } from './session-types';
 import { applyStoryRetryProjection, buildSnapshot, hydratePage, mergeMessageIntoState, mergeTerminalReply } from './session-snapshot';
-import { handleStreamEvent, subscribeEvents, windowSnapshotPath } from './session-events';
+import { advancePending, handleStreamEvent, markRegenerating, refreshPreparation, subscribeEvents, windowSnapshotPath } from './session-events';
 import { StageFrameGate } from './stage-frame';
-import { createStageRevealBridge, setStageReveal, type StageRevealBridge } from './stage-reveal';
+import { createStageRevealBridge } from './stage-reveal';
+import { PerformanceController, type PerformanceAnchor } from './performance-controller';
 import { latestTurnErrorText } from './latest-turn';
 
 export type { ConnectionState, SessionEventReason, SessionEvent, ConversationSnapshot } from './session-types';
@@ -60,6 +61,7 @@ export function useWindowSession({
   preferredWindowId,
   onEvent,
   stageFrameGate,
+  cancelPendingVoice,
   resolveSprite,
   preparePortrait,
   resolveBackground
@@ -69,12 +71,17 @@ export function useWindowSession({
   onEvent: (snapshot: ConversationSnapshot, event: SessionEvent) => void;
   /** DL-206：与舞台预览共享的解码门；首句/推进前用它做短时有界等待。 */
   stageFrameGate?: StageFrameGate;
+  cancelPendingVoice?: (messageId?: string) => void;
   /** 差分素材编号解析为图片地址；与舞台立绘使用同一解析。 */
   preparePortrait?: (assetId: string) => Promise<unknown> | undefined;
   resolveSprite?: (assetId: string) => string;
   resolveBackground?: (background: SegmentBackground) => readonly string[];
 }) {
-  const state = useRef(createEmptyState());
+  const [initial] = useState(createEmptyState);
+  const state = useRef(initial);
+  const [speaking, setSpeaking] = useState<PerformanceAnchor | null>(null);
+  const cancelVoice = useRef(cancelPendingVoice);
+  cancelVoice.current = cancelPendingVoice;
   const [clientId] = useState(presentationClientId);
   const generationCounter = useRef(0);
   const draftConfirmationSequence = useRef(0);
@@ -110,18 +117,6 @@ export function useWindowSession({
     stageGate = stageFrameGate ?? new StageFrameGate();
     stageGateRef.current = stageGate;
   }
-  const revealRef = useRef<StageRevealBridge | null>(null);
-  let revealBridge = revealRef.current;
-  if (revealBridge === null) {
-    revealBridge = createStageRevealBridge({
-      gate: stageGate,
-      preparePortrait: asset => preparePortraitRef.current?.(asset),
-      resolveSprite: assetId => resolveSpriteRef.current?.(assetId) ?? '',
-      resolveBackground: background => resolveBackgroundRef.current?.(background) ?? []
-    });
-    revealRef.current = revealBridge;
-  }
-
   useEffect(() => {
     if (!roleId || !windowId) return;
     // 输入态仍按挂载隔离，演出订阅换代关闭不能清掉当前正在输入的状态。
@@ -143,14 +138,17 @@ export function useWindowSession({
     [roleId]
   );
 
+  const contextRef = useRef<SessionContext | null>(null);
   const emit = useCallback((event: SessionEvent) => {
     const next = build();
+    const pending = state.current.pending;
+    if (!state.current.resetting) contextRef.current?.performance?.restore(next.current,
+      pending?.replyMessageId === next.current?.messageId ? pending?.outputEpoch : undefined);
     setSnapshot(next);
     onEventRef.current(next, event);
   }, [build]);
 
   // 拆出的模块共享同一组可变引用；emit 每次渲染保持最新（与原有闭包语义一致）。
-  const contextRef = useRef<SessionContext | null>(null);
   const ctx: SessionContext = contextRef.current ?? (contextRef.current = {
     clientId,
     presentation: null,
@@ -166,8 +164,6 @@ export function useWindowSession({
     refresh: () => {}
   });
   ctx.emit = emit;
-  // 事件分发层通过会话实例找回同一扇揭示闸（不引入模块级单例）。
-  setStageReveal(ctx, revealBridge);
 
   // 角色切换：读取窗口列表并选定默认窗口。
   useEffect(() => {
@@ -181,13 +177,8 @@ export function useWindowSession({
       return;
     }
     let active = true;
-    state.current.windows = [];
-    state.current.pending = null;
-    state.current.failedReply = null;
-    state.current.storyRetry = null;
-    state.current.messages = new Map();
-    state.current.scenes = new Map();
-    state.current.error = '';
+    state.current = createEmptyState();
+    state.current.generation = ++generationCounter.current;
     state.current.loading = true;
     setWindows([]);
     setWindowId(null);
@@ -233,8 +224,17 @@ export function useWindowSession({
     state.current = fresh;
     ctx.presentation = new PresentationProgress(targetRole, targetWindow, clientId);
     rowIds.current = createRowIdRegistry();
-    // 切角色/窗口后旧纪元无权再补播揭示。
-    revealRef.current?.cancel();
+    const performance = ctx.performance = new PerformanceController({
+      scopeId: JSON.stringify([targetRole, targetWindow, generation]), epoch: generation,
+      stage: createStageRevealBridge({
+        gate: stageGate,
+        preparePortrait: asset => preparePortraitRef.current?.(asset),
+        resolveSprite: assetId => resolveSpriteRef.current?.(assetId) ?? '',
+        resolveBackground: background => resolveBackgroundRef.current?.(background) ?? []
+      }),
+      cancelPending: id => cancelVoice.current?.(id),
+      onAudio: setSpeaking,
+    });
     emit({ reason: 'load' });
     let active = true;
     const controller = new AbortController();
@@ -258,7 +258,10 @@ export function useWindowSession({
       historyRequest.current?.abort();
       historyRequest.current = null;
       state.current.generation = ++generationCounter.current;
-      revealRef.current?.cancel();
+      performance.dispose();
+      ctx.performance = undefined;
+      stageGate.reset();
+      state.current.projections?.clear();
       source.current?.close();
       source.current = null;
     };
@@ -276,6 +279,8 @@ export function useWindowSession({
     const waiting = retry ? state.current.wait : null;
     if (!targetRole || !targetWindow || (!content && !failed && attachments.length === 0)
       || previousReply?.awaitingSubmission || (previousReply && failed)) return false;
+    // 只有实际发送才撤销旧揭示。若提交失败，先重放缓冲事件，再按最新句段恢复等待。
+    if (previousReply?.preparing) ctx.performance?.cancel();
     if (previousReply?.terminal) mergeTerminalReply(ctx);
     state.current.error = '';
     state.current.wait = null;
@@ -381,6 +386,7 @@ export function useWindowSession({
         if (waiting) state.current.wait = waiting;
         state.current.pending = previousReply ?? null;
         for (const event of pending.bufferedEvents) handleStreamEvent(ctx, event);
+        if (previousReply?.preparing) refreshPreparation(ctx, previousReply);
       }
       if (pending.channel === 'phone') {
         state.current.phoneError = errorText(error);
@@ -717,70 +723,8 @@ export function useWindowSession({
     emit({ reason: 'ready' });
   }, [emit]);
 
-  /**
-   * DL-206：用同一扇揭示闸决定何时把目标句写入「已展示」。
-   * 帧已就绪/已失败/无差分时同步提交，保持原先的即时推进；
-   * 冷缓存时短时等待，就绪后与文字同帧揭示，超时也提交并走默认回退。
-   */
-  const requestReveal = useCallback((
-    current: SessionState,
-    pending: PendingReply,
-    target: number,
-    key: string,
-    run: () => void
-  ): void => {
-    const bridge = revealRef.current;
-    if (bridge === null) {
-      run();
-      return;
-    }
-    const record = syntheticReplyRecord(pending, nextMessageSequence([...current.messages.values()].map(item => item.record)));
-    const rows = rowsForMessage({ ...record, status: 'generating' }, pending.segments.slice(0, target), rowIds.current!.id);
-    bridge.request({ key, row: lastRowOf(rows), rows, run });
-  }, []);
-
-  const advance = useCallback((): boolean => {
-    const current = state.current;
-    const pending = current.pending;
-    if (pending === null || pending.shown >= pending.segments.length) return false;
-    const target = pending.shown + 1;
-    const replyId = pending.replyMessageId ?? pending.executionId ?? 'pending';
-    requestReveal(current, pending, target, `advance:${replyId}:${target}`, () => {
-      if (state.current !== current || state.current.pending !== pending) return;
-      const shown = Math.min(target, pending.segments.length);
-      if (shown <= pending.shown) return;
-      revealThrough(ctx, pending, shown);
-      const record = syntheticReplyRecord(pending, nextMessageSequence([...state.current.messages.values()].map(item => item.record)));
-      const effective: MessageView = { ...record, status: 'generating' };
-      const row = lastRowOf(rowsForMessage(effective, pending.segments.slice(0, pending.shown), rowIds.current!.id));
-      if (row) state.current.current = row;
-      if (pending.terminal !== null && pending.shown >= pending.segments.length) mergeTerminalReply(ctx);
-      emit({ reason: 'segment', row: row ?? undefined });
-    });
-    return true;
-  }, [emit, requestReveal]);
-
-  const advanceAll = useCallback((): boolean => {
-    const current = state.current;
-    const pending = current.pending;
-    if (pending === null || pending.shown >= pending.segments.length) return false;
-    const target = pending.segments.length;
-    const replyId = pending.replyMessageId ?? pending.executionId ?? 'pending';
-    requestReveal(current, pending, target, `advanceAll:${replyId}:${target}`, () => {
-      if (state.current !== current || state.current.pending !== pending) return;
-      // 保持点击时的目标：等待期间新到的句段留作后续「继续」，不一次多放。
-      const shown = Math.min(target, pending.segments.length);
-      if (shown <= pending.shown) return;
-      revealThrough(ctx, pending, shown);
-      const record = syntheticReplyRecord(pending, nextMessageSequence([...state.current.messages.values()].map(item => item.record)));
-      const effective: MessageView = { ...record, status: 'generating' };
-      const row = lastRowOf(rowsForMessage(effective, pending.segments.slice(0, shown), rowIds.current!.id));
-      if (row) state.current.current = row;
-      if (pending.terminal !== null && shown >= pending.segments.length) mergeTerminalReply(ctx);
-      emit({ reason: 'segment', row: row ?? undefined, skipped: true });
-    });
-    return true;
-  }, [emit, requestReveal]);
+  const advance = useCallback(() => advancePending(ctx), [ctx]);
+  const advanceAll = useCallback(() => advancePending(ctx, true), [ctx]);
 
   const requestScene = useCallback((messageId: string, mode: SceneLayerMode, options?: { prompt?: string; negativePrompt?: string }): void => {
     const targetRole = roleRef.current;
@@ -946,6 +890,9 @@ export function useWindowSession({
       const serverDeleted = new Set(page.latestTurn?.deletedMessageIds ?? []);
       let changed = false;
       for (const message of page.items) {
+        // 生成中的正文由已发布句段和阅读闸维护，补读不能把尚未揭示的行直接塞进历史。
+        if (message.channel !== 'phone' && (message.status === 'generating' ||
+          message.messageId === current.pending?.replyMessageId)) continue;
         const existing = state.current.messages.get(message.messageId);
         if (existing && (message.channel !== 'phone' || existing.record.status === message.status)) continue;
         if (state.current.pending?.replyMessageId === message.messageId && message.channel === 'phone' && message.status !== 'generating') {
@@ -985,10 +932,11 @@ export function useWindowSession({
         { method: 'PATCH', body: { content } }
       );
       if (roleRef.current !== targetRole || state.current.windowId !== targetWindow) return null;
-      const entry = state.current.messages.get(messageId);
-      if (entry) entry.record = { ...entry.record, content: result.message.content, updatedAt: result.message.updatedAt };
-      const history = state.current.historyEntries.get(messageId);
-      if (history) history.record = { ...history.record, content: result.message.content, updatedAt: result.message.updatedAt };
+      for (const map of [state.current.messages, state.current.historyEntries]) {
+        const entry = map.get(messageId);
+        if (entry) map.set(messageId, { ...entry,
+          record: { ...entry.record, content: result.message.content, updatedAt: result.message.updatedAt } });
+      }
       if (state.current.current?.messageId === messageId) state.current.current = null;
       emit({ reason: 'ready' });
       void refreshMessages();
@@ -1012,7 +960,9 @@ export function useWindowSession({
         { method: 'DELETE' }
       );
       if (roleRef.current !== targetRole || state.current.windowId !== targetWindow) return null;
+      ctx.performance?.cancel(messageId);
       state.current.locallyDeletedMessageIds.add(messageId);
+      state.current.projections?.invalidate(messageId);
       state.current.messages.delete(messageId);
       state.current.historyEntries.delete(messageId);
       for (const [taskId, task] of state.current.scenes) {
@@ -1032,32 +982,32 @@ export function useWindowSession({
   }, [emit, refreshMessages]);
 
   /**
-   * DL-204：按回复消息编号重新生成整轮。端点与响应仍在服务端接入中；
-   * 成功后重读窗口快照，让新执行与旧回复的去留以服务端为准。
+   * DL-204：按回复消息编号重新生成整轮。沿用原订阅，由执行终态裁决原回复去留。
    */
   const regenerateMessage = useCallback(async (messageId: string): Promise<string | null> => {
     const targetRole = roleRef.current;
     const targetWindow = state.current.windowId;
     if (!targetRole || !targetWindow) return '当前对话窗口暂不可用。';
+    const original = state.current.messages.get(messageId);
     try {
       await api<RegenerateMessageView>(
         `/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(targetWindow)}/messages/${encodeURIComponent(messageId)}/regenerate`,
         { method: 'POST' }
       );
       if (roleRef.current !== targetRole || state.current.windowId !== targetWindow) return null;
+      // SSE 可能已抢先进入新执行，甚至已结算失败；迟到的 POST 不覆盖它。
+      if (state.current.messages.get(messageId) !== original) return null;
       state.current.error = '';
       state.current.failedReply = null;
-      // 原回复在重新生成期间由服务端收起；先本地隐藏，避免重读快照前短暂显示两条。
-      state.current.locallyDeletedMessageIds.add(messageId);
-      state.current.messages.delete(messageId);
-      if (state.current.current?.messageId === messageId) state.current.current = null;
+      ctx.performance?.cancel(messageId);
+      markRegenerating(state.current, messageId);
       emit({ reason: 'ready' });
-      setReloadToken(value => value + 1);
+      void refreshMessages();
       return null;
     } catch (error) {
       return latestTurnErrorText(error);
     }
-  }, [emit]);
+  }, [ctx, emit, refreshMessages]);
 
   /** DL-235：手动切换或锁定当前窗口的角色卡阶段。 */
   const saveWindowStage = useCallback(async (
@@ -1195,7 +1145,11 @@ export function useWindowSession({
   }, [windows.length]);
 
   const noteTyping = useCallback(() => typing.current?.input(), []);
-  const audioStarted = useCallback((row: PerfRow) => ctx.presentation?.audioStarted(row), [ctx]);
+  const capture = useCallback((row: PerfRow) => ctx.performance?.capture(row), [ctx]);
+  const audioStarted = useCallback((row: PerfRow, anchor?: PerformanceAnchor) => {
+    if (anchor && ctx.performance?.audioStarted(anchor)) ctx.presentation?.audioStarted(row);
+  }, [ctx]);
+  const audioEnded = useCallback((anchor: PerformanceAnchor) => ctx.performance?.audioEnded(anchor), [ctx]);
   const canAutoPlay = useCallback((row: PerfRow) => ctx.presentation?.canAutoPlay(row) ?? true, [ctx]);
-  return { snapshot, windows, windowId, selectWindow, retry, send, storyContinue, retryStoryContinue, updateWindowSettings, retryWaiting, retryFailedReply, clearRejection, advance, advanceAll, audioStarted, canAutoPlay, requestScene, noteTyping, loadOlder, loadPhoneHistory, loadHistory, cancelHistory, ensureVisible, locateMessage, refreshMessages, editMessage, deleteMessage, regenerateMessage, sceneStateRevision: snapshot?.sceneStateRevision ?? 0, loadSceneState, saveSceneState, resetSceneState, saveWindowStage, putOpeningGreeting };
+  return { snapshot, windows, windowId, selectWindow, retry, send, storyContinue, retryStoryContinue, updateWindowSettings, retryWaiting, retryFailedReply, clearRejection, advance, advanceAll, capture, speaking, audioStarted, audioEnded, canAutoPlay, requestScene, noteTyping, loadOlder, loadPhoneHistory, loadHistory, cancelHistory, ensureVisible, locateMessage, refreshMessages, editMessage, deleteMessage, regenerateMessage, sceneStateRevision: snapshot?.sceneStateRevision ?? 0, loadSceneState, saveSceneState, resetSceneState, saveWindowStage, putOpeningGreeting };
 }

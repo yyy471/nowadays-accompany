@@ -352,12 +352,14 @@ export class AgentGraphRunner implements TurnEngine {
     const patches: SceneLedgerPatch[] = [];
     const captures: CapturedTagBlock[] = [];
     let invalidScene = false;
+    let trailingSceneBlock = false;
     let truncatedCapture = false;
     const resetInlineParsers = (): void => {
       protocolFault = undefined;
       patches.length = 0;
       captures.length = 0;
       invalidScene = truncatedCapture = false;
+      trailingSceneBlock = false;
       thinkParser = stripThinkingTags || stripContinuityTags
         ? new InlineThinkTagParser({ enabled: stripThinkingTags, continuity: stripContinuityTags }) : null;
       sceneParser = inlineScene === undefined
@@ -419,6 +421,7 @@ export class AgentGraphRunner implements TurnEngine {
       }
       if (sceneParser !== null) {
         const sceneTail = sceneParser.flush();
+        trailingSceneBlock = sceneParser.endsWithBlock;
         patches.push(...sceneTail.patches);
         invalidScene = sceneParser.invalidCount > 0;
         tailText = `${tailText}${sceneTail.text}`;
@@ -677,7 +680,13 @@ export class AgentGraphRunner implements TurnEngine {
       }
       break;
     }
-    if (streamFailure !== null) throw streamFailure.error;
+    if (streamFailure !== null) {
+      // 隔离后不再有可见后继，仅传递明确分隔事实。取消不触发任何补发。
+      if (!this.deps.signal.aborted && roundText.length > echoChars && (protocolFault || trailingSceneBlock)) {
+        this.deps.onTrailingControlBlock?.();
+      }
+      throw streamFailure.error;
+    }
     if (completed === null) {
       throw new ModelRequestFailedError("模型流未收到完整终态", {
         reason: "STREAM_TRUNCATED",

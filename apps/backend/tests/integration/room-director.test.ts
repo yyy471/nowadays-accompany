@@ -385,6 +385,7 @@ test("群聊阶段只认亲历和当事人，能跨棒累计，锁定或复核�
       };
     }
     const input: RoomActorInput = {
+      publication: { async publish() { throw new Error("UNEXPECTED_PUBLICATION"); } },
       roomId: randomUUID(), name: "车站", signal: new AbortController().signal, releaseSlot() {}, reclaimSlot: async () => {},
       turn: { ...entry(18, "role", ""), name: "山岚", speakerRoleId: roleId, status: "generating" },
       seat: { roleId, name: "山岚", present: true, assetId: null, stageId: "waiting" },

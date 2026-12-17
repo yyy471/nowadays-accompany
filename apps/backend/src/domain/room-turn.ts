@@ -1,4 +1,5 @@
 import type { SpriteMotion } from "./appearance.js";
+import type { MessageSegmentDraft } from "./message-segments.js";
 import type { SceneBackground } from "./scene-background.js";
 import type { SceneImageLayerMode } from "./scene-image.js";
 import type { WindowSceneState } from "./scene-ledger.js";
@@ -36,6 +37,47 @@ export type RoomBackground = SceneBackground & {
   roleId: string;
   bookRevision: number;
 };
+
+/** ordinal 从零开始。sourceText 保留当前单元随附的引号、动作定界符及段间空白。 */
+export interface RoomPublishedSegment extends MessageSegmentDraft {
+  roomId: string;
+  turnId: string;
+  revision: number;
+  segmentId: string;
+  sourceText: string;
+  speakerRoleId: string | null;
+  assetId?: string;
+  homeAssetId?: string;
+  outfitId?: string;
+  voiceEmotion?: string;
+  spriteMotion?: SpriteMotion;
+  background?: RoomBackground;
+}
+
+export interface RoomPublicationPort {
+  publish(segment: RoomPublishedSegment): Promise<"accepted" | "stale">;
+}
+
+export interface RoomPresentationProgress {
+  turnId: string;
+  revision: number;
+  throughOrdinal: number;
+  finalSegmentId?: string;
+}
+
+export interface SceneImageAnchor {
+  roomId?: string;
+  windowId?: string;
+  turnId?: string;
+  messageId?: string;
+  revision: number;
+  segmentId?: string;
+  inputHash: string;
+  layer: SceneImageLayerMode;
+}
+
+export type RoomImageAnchor = SceneImageAnchor & { roomId: string; turnId: string };
+export type RoomImageStatus = "queued" | "generating" | "succeeded" | "failed" | "discarded";
 
 export interface RoomSceneBoundary {
   sourceTurnId: string;
@@ -92,6 +134,7 @@ export interface RoomTurn {
   scene?: {
     assetId: string;
     layer: SceneImageLayerMode;
+    inputHash?: string;
   } | null;
   preSeat?: RoomSeat;
   deleted?: boolean;
@@ -101,6 +144,8 @@ export interface RoomTurn {
   createdAt: string;
 }
 export interface RoomState extends RoomScenePreparation {
+  /** 图片任务和历史素材独立变化，不能撤销正在等待的导演选择。 */
+  mediaVersion?: number;
   background?: RoomBackground | null;
   seats: RoomSeat[];
   /** 仅在由本条玩家发言发起的自动轮次内沿用点名、依次发言与静默要求。 */

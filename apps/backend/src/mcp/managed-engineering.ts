@@ -7,7 +7,7 @@ import { AppError, PiAdminSeatRequiredError } from "../domain/errors.js";
 import type { ExtensionFiles } from "../application/extensions/extension-files.js";
 import type { EngineeringPool } from "./engineering-pool.js";
 import type { ConversationTool, ConversationToolContext } from "../domain/conversation.js";
-import { McpToolClient, managedPiCommand, engineeringSnapshot, type EngineeringReceipt } from "./client.js";
+import { McpToolClient, managedPiCommand, engineeringSnapshot, type EngineeringReceipt, type McpDiscoveryContext } from "./client.js";
 import { piApiFlavor, type PiModelProxy } from "./model-proxy.js";
 
 import { engineeringToolSpecs, parseEngineeringRequest, type EngineeringRequest } from "./engineering-tools.js";
@@ -54,13 +54,14 @@ export class ManagedEngineering {
     private adminSeat: (roleId: string) => boolean, private access: RoleAccess,
     private readySeats: () => string[], private schedule: (roleId: string) => void, private ttlMs = 15 * 60_000) {}
 
-  private connection(roleId: string) {
+  private connection(roleId: string, signal?: AbortSignal) {
     if (!this.adminSeat(roleId)) throw new PiAdminSeatRequiredError();
     if (!this.active(roleId)) throw new Error("PI_ROLE_STOPPED");
     if (this.closing) throw new Error("PI_CLOSING");
     let pending = this.clients.get(roleId);
     if (!pending) {
       pending = McpToolClient.connect({ command: managedPiCommand, args: [], env: {} }, {
+        ...(signal && { signal }),
         onEngineeringTerminal: receipt => {
           const job = this.jobs.get(receipt.jobId);
           if (job && job.connection === pending && job.roleId === roleId && job.nonce === receipt.nonce) {
@@ -77,12 +78,23 @@ export class ManagedEngineering {
     }
     return pending;
   }
-  async tools(roleId: string, taskId?: string | null): Promise<ConversationTool[]> {
+  async tools(roleId: string, taskId?: string | null, preparation?: McpDiscoveryContext): Promise<ConversationTool[]> {
     if (!this.adminSeat(roleId)) throw new PiAdminSeatRequiredError();
     const { ids: eligible, defaultExecutorId } = this.pool.available(roleId, taskId);
     const owned = taskId && this.store(roleId, jobs => jobs.hasLocalTask(taskId));
     if (!eligible.length && !owned) return [];
-    const client = await this.connection(roleId);
+    // 目录只做协议握手，不派发工程。失败时只回收本次新开的空闲连接，已有工程归角色托管。
+    preparation?.signal.throwIfAborted();
+    const ownedConnection = !this.clients.has(roleId);
+    const connection = this.connection(roleId, preparation?.signal);
+    if (ownedConnection && preparation) preparation.registerCleanup(async () => {
+      if (!preparation.signal.aborted || this.clients.get(roleId) !== connection ||
+          [...this.jobs.values()].some(job => job.connection === connection)) return;
+      this.clients.delete(roleId);
+      await (await connection).close();
+    });
+    const client = await connection;
+    preparation?.signal.throwIfAborted();
     if (client.serverName !== "nowadays-pi" || client.serverVersion !== "2") {
       throw new AppError(503, "ENGINEERING_PROTOCOL_MISMATCH", "工程服务版本与宿主不兼容，请检查安装包");
     }

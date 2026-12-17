@@ -1,12 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { PerformanceSnapshot, PerfScene } from './performance';
 import type { PerfRow } from './history';
+import type { PerformanceAnchor } from './performance-controller';
 import type { SegmentBackground } from './api-types';
 import { spriteForRow } from './window-model';
 import { useSpriteMotion } from './sprite-motion';
 import { shouldAdvanceFromClick } from './advance';
 import { BustImage, useFrameSize } from '../components/BustPortrait';
 import { IconButton, useMotionPolicy } from '../ui';
+import { createMotionScope, readMotionTiming } from '../ui/motion';
 import { PhotoDevelopment } from '../ui/photo-development';
 
 export interface StageSources {
@@ -55,15 +57,6 @@ export function firstUsableCharacter(chain: readonly string[], failed: ReadonlyS
   return chain.find(src => !failed.has(src)) ?? null;
 }
 
-function decodeImage(src: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const image = new Image();
-    image.onload = () => resolve();
-    image.onerror = () => reject(new Error('decode'));
-    image.src = src;
-  });
-}
-
 /** 双缓冲图层：新图解码成功后淡入，旧图留在非活动缓冲槽。 */
 function CrossfadeLayer({ src, alt, className, sceneAsset, onDecodeError, onReady }: { src: string | null; alt: string; className: string; sceneAsset?: string | null; onDecodeError?: (src: string) => void; onReady?: (src: string) => void }) {
   const [slots, setSlots] = useState<[string, string]>([src ?? '', '']);
@@ -81,7 +74,8 @@ function CrossfadeLayer({ src, alt, className, sceneAsset, onDecodeError, onRead
     if (src === current) { readyRef.current?.(src); return; }
     // 目标图仍在另一缓冲槽时直接切回，不必重新解码。
     if (src === other) { setActive(1 - active); readyRef.current?.(src); return; }
-    void decodeImage(src).then(() => {
+    const image = new Image();
+    image.onload = () => {
       if (generation.current !== version) return;
       const nextActive = 1 - active;
       const nextSlots: [string, string] = [...slots];
@@ -89,8 +83,14 @@ function CrossfadeLayer({ src, alt, className, sceneAsset, onDecodeError, onRead
       setSlots(nextSlots);
       setActive(nextActive);
       readyRef.current?.(src);
-    }).catch(() => { errorRef.current?.(src); });
-    return () => { generation.current += 1; };
+    };
+    image.onerror = () => { if (generation.current === version) errorRef.current?.(src); };
+    image.src = src;
+    return () => {
+      generation.current += 1;
+      image.onload = image.onerror = null;
+      image.removeAttribute('src');
+    };
   }, [src, slots, active]);
   const first = active === 0;
   return <div className={className} aria-hidden="true">
@@ -105,6 +105,7 @@ export function ConversationStage({
   roleName,
   actorKey,
   animateSprite,
+  speaking,
   snapshot,
   current,
   sources,
@@ -131,6 +132,7 @@ export function ConversationStage({
   roleName?: string;
   actorKey: string;
   animateSprite: boolean;
+  speaking?: PerformanceAnchor | null;
   snapshot: PerformanceSnapshot | null;
   current: PerfRow | null;
   sources: StageSources;
@@ -193,6 +195,22 @@ export function ConversationStage({
     live: live && animateSprite && !!directUrl && !showFullScene && !sceneExpanded &&
       current?.role === 'assistant' && !current.otherSpeaker && !current.format,
   });
+  // 语音仅为当前静态台词加一次轻微起伏。换帧、回看、减弱动效或音频结束立即取消，不补播。
+  const [voiceMotion] = useState(createMotionScope);
+  const consumed = useRef<PerformanceAnchor | null>(null);
+  const voiceVisible = live && !frameLoading && !showFullScene && !sceneExpanded && !current?.spriteMotion &&
+    !!speaking && speaking.messageId === current?.messageId && speaking.segmentId === current.segmentId &&
+    speaking.ordinal === current.ordinal;
+  useLayoutEffect(() => {
+    if (!speaking || consumed.current === speaking) return;
+    consumed.current = speaking;
+    const image = portraitBox.current?.querySelector('img');
+    if (!voiceVisible || !image || policy.reduced) return;
+    voiceMotion.transition(image, [{ translate: 'none' }, { translate: '0 -0.35%' }, { translate: 'none' }], {
+      ...readMotionTiming(image, 'page', 'enter'), slot: 'voice', reduced: policy.reduced,
+    });
+    return () => voiceMotion.cancelAll();
+  }, [speaking, voiceVisible, policy.reduced, portraitBox, voiceMotion, characterUrl, theater]);
   const backgroundSrc = visible && !full ? sceneAsset : null;
   const [failedLocations, setFailedLocations] = useState<ReadonlySet<string>>(() => new Set());
   const handleLocationError = (url: string) => setFailedLocations(previous =>

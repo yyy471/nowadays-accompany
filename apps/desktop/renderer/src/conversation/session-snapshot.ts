@@ -14,7 +14,6 @@ import {
   latestSceneTarget,
   messageStatusOf,
   nextMessageSequence,
-  rowsForMessage,
   sceneView
 } from './window-model';
 import type {
@@ -25,6 +24,7 @@ import type {
   SessionState
 } from './session-types';
 import { parseDate, pendingSubmission, rememberScene, syntheticReplyRecord } from './session-types';
+import { historicalEntry, revisionOf, SessionProjectionCache, type MessageEntry } from './session-projection-cache';
 import { resolveLatestTurn } from './latest-turn';
 
 /**
@@ -43,67 +43,58 @@ export function applyStoryRetryProjection(
   return true;
 }
 
+export function projectionsFor(state: SessionState, idFor: (key: string) => number) {
+  return state.projections ??= new SessionProjectionCache(idFor);
+}
+
+/** 揭示闸、当前行和后续预热共享同一条完整投影。阅读位置只在外层切片。 */
+export function pendingRows(state: SessionState, pending: PendingReply, idFor: (key: string) => number) {
+  if (!pending.replyMessageId) return [];
+  const previous = pending.projectedEntry;
+  if (!previous || previous.segments !== pending.segments || previous.revision !== pending.revision ||
+      previous.record.messageId !== pending.replyMessageId ||
+      previous.record.attachments !== (pending.attachments ?? pending.messageRecord?.attachments)) {
+    const record = syntheticReplyRecord(pending, nextMessageSequence(state.messages.ordered));
+    pending.projectedEntry = { record: { ...record, status: 'generating' }, segments: pending.segments, revision: pending.revision };
+  }
+  return projectionsFor(state, idFor).project(pending.projectedEntry!).rows;
+}
+
+/** 旧版整段可能展开为多行，附件按原约定跟随此时已揭示的末行。 */
+export function shownRows(pending: PendingReply, rows: readonly PerfRow[], shown: number): PerfRow[] {
+  if (!shown || !pending.segments.length) return [];
+  const visible = shown >= pending.segments.length ? rows.slice() : rows.slice(0, shown);
+  const last = visible.at(-1);
+  const attachments = rows.at(-1)?.attachments;
+  if (last && !last.attachments && attachments?.length) visible[visible.length - 1] = Object.freeze({ ...last, attachments });
+  return visible;
+}
+
 /** 把接入层状态投影成页面快照；行标识由调用方提供以保持稳定。 */
 export function buildSnapshot(
   current: SessionState,
   idFor: (anchor: string) => number,
   roleId: string
 ): ConversationSnapshot {
-  const rows: PerfRow[] = [];
-  const segmentsByMessage = new Map<string, SegmentView[]>();
-  const entries = [...current.messages.values()].sort((left, right) => left.record.sequence - right.record.sequence);
-  // 软删除消息不应因分页补读或旧服务端未过滤 deleted_at 而重新出现。
+  const cache = projectionsFor(current, idFor);
   const deletedMessageIds = new Set(current.locallyDeletedMessageIds);
   for (const messageId of current.latestTurn?.deletedMessageIds ?? []) deletedMessageIds.add(messageId);
-  // 后端重新生成期间把原回复标记为这两个临时状态，成功后软删除、失败恢复。
-  const hiddenStatus = (status: string) => status === 'regenerating' || status === 'regenerating_deleted';
-  let latestVisibleAssistantSequence = -1;
-  for (const entry of entries) {
-    if (deletedMessageIds.has(entry.record.messageId) || hiddenStatus(entry.record.status)) continue;
-    if (entry.record.sender === 'assistant') latestVisibleAssistantSequence = Math.max(latestVisibleAssistantSequence, entry.record.sequence);
+  const pending = current.pending;
+  const views = current.rowViews.update(current.messages, current.historyEntries, deletedMessageIds,
+    pending?.replyMessageId ?? null, cache);
+  const all = pending ? pendingRows(current, pending, idFor) : [];
+  const shown = pending ? shownRows(pending, all, pending.shown).filter(row => row.channel !== 'phone') : [];
+  const sceneRows = shown.length ? views.scene.concat(shown) : views.scene;
+  const upcoming = all.slice(pending?.shown ?? 0);
+  // 只有过场图任务需要原句段，避免每次为历史上每条消息复制一份索引。
+  const segmentsByMessage = new Map<string, SegmentView[]>();
+  for (const { messageId } of current.scenes.values()) {
+    const live = current.messages.get(messageId);
+    const saved = historicalEntry(live, current.historyEntries.get(messageId))
+      ?? (live?.record.status === 'generating' ? live : undefined);
+    const segments = pending?.replyMessageId === messageId ? pending.segments : saved?.segments;
+    if (segments) segmentsByMessage.set(messageId, segments);
   }
-  const visibleEntries = entries.filter(entry => !deletedMessageIds.has(entry.record.messageId)
-    && !hiddenStatus(entry.record.status));
-  // 旧回复仍标记为重新生成且尚无更晚的新回复时，本轮视为在途；新回复出现后自行解除。
-  const regenerating = entries.some(entry => hiddenStatus(entry.record.status)
-    && entry.record.sequence > latestVisibleAssistantSequence);
-  for (const entry of visibleEntries) {
-    segmentsByMessage.set(entry.record.messageId, entry.segments);
-    if (current.pending?.replyMessageId === entry.record.messageId) continue;
-    rows.push(...rowsForMessage(entry.record, entry.segments, idFor));
-  }
-  const historyEntries = new Map(current.historyEntries);
-  for (const entry of visibleEntries) {
-    if (entry.record.status !== 'generating') historyEntries.set(entry.record.messageId, entry);
-  }
-  const historyMessages = [...historyEntries.values()]
-    .filter(entry => !deletedMessageIds.has(entry.record.messageId) && !hiddenStatus(entry.record.status))
-    .sort((left, right) => left.record.sequence - right.record.sequence)
-    .flatMap(entry => {
-      segmentsByMessage.set(entry.record.messageId, entry.segments);
-      return rowsForMessage(entry.record, entry.segments, idFor);
-    });
-  let upcoming: PerfRow[] = [];
-  if (current.pending !== null) {
-    const pending = current.pending;
-    if (pending.replyMessageId !== null) {
-      segmentsByMessage.set(pending.replyMessageId, pending.segments);
-      const record = syntheticReplyRecord(pending, nextMessageSequence(entries.map(item => item.record)));
-      const effective: MessageView = {
-        ...record,
-        // 生成中的末段不提前显示「未说完」；终态在收尾写入保存消息时生效。
-        status: 'generating'
-      };
-      const shownSegments = pending.segments.slice(0, pending.shown);
-      if (shownSegments.length > 0) {
-        rows.push(...rowsForMessage(effective, shownSegments, idFor));
-      }
-      const all = rowsForMessage(effective, pending.segments, idFor);
-      upcoming = all.slice(pending.shown);
-    }
-  }
-  const sceneRows = rows.filter(row => row.channel !== 'phone');
-  const phoneMessages = historyMessages.filter(row => row.channel === 'phone');
   const pendingChannel = current.pending?.channel ?? current.pending?.messageRecord?.channel
     ?? current.messages.get(current.pending?.submittedMessageId ?? '')?.record.channel;
   const phoneFailed = current.failedReply !== null && current.messages.get(current.failedReply.messageId)?.record.channel === 'phone';
@@ -116,11 +107,6 @@ export function buildSnapshot(
   const scenes = [...current.scenes.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
     .map(task => sceneView(task, segmentsByMessage, roleId))
     .filter((scene): scene is PerfScene => scene !== null && !deletedMessageIds.has(scene.messageId));
-  const availableRounds = new Set(
-    visibleEntries
-      .filter(entry => entry.record.sender === 'assistant' && entry.record.status !== 'generating')
-      .map(entry => entry.record.messageId)
-  );
   // 自动任务的排队／规划阶段尚无可展示的图，但该轮已不能再发起生成。
   const excluded = new Set([...current.sceneRequests, ...current.sceneRequestErrors.keys()]);
   for (const task of current.scenes.values()) {
@@ -128,13 +114,11 @@ export function buildSnapshot(
   }
   if (current.pending?.replyMessageId) excluded.add(current.pending.replyMessageId);
   const currentWindow = current.windows.find(item => item.windowId === current.windowId);
-  const openingLocked = current.openingLocked || visibleEntries.some(({ record }) =>
-    record.sender === 'user' || (record.sender === 'assistant' && record.isOpening !== true),
-  );
+  const openingLocked = current.openingLocked || views.openingLocked;
   return {
-    latestSceneTarget: current.sceneImagesAvailable ? latestSceneTarget(visibleEntries, excluded) : null,
+    latestSceneTarget: current.sceneImagesAvailable ? latestSceneTarget(views.visible, excluded) : null,
     messages: sceneRows,
-    phoneMessages,
+    phoneMessages: views.phone,
     phonePending: pendingChannel === "phone",
     phoneHasOlder: current.phoneBefore !== null,
     phoneLoadingOlder: current.phoneLoading,
@@ -150,7 +134,7 @@ export function buildSnapshot(
     sceneImagesAvailable: current.sceneImagesAvailable,
     sceneRequests: new Set(current.sceneRequests),
     sceneRequestErrors: new Map(current.sceneRequestErrors),
-    availableRounds,
+    availableRounds: views.availableRounds,
     upcoming,
     awaiting: pendingChannel !== "phone" && current.pending !== null && current.pending.segments.length === 0,
     roleId,
@@ -161,7 +145,7 @@ export function buildSnapshot(
     windows: current.windows,
     hasOlder: current.nextBefore !== null,
     loadingOlder: current.loadingOlder,
-    historyMessages: historyMessages.filter(row => row.channel !== "phone"),
+    historyMessages: views.history,
     historyLoading: current.historyLoading,
     historyComplete: current.historyBefore === null,
     historyError: current.historyError,
@@ -182,8 +166,8 @@ export function buildSnapshot(
     // DL-204：服务端能力优先；发送新消息后尚未刷新时按本地消息保守推导。
     latestTurn: resolveLatestTurn(
       current.latestTurn,
-      visibleEntries.map(entry => entry.record),
-      current.pending !== null || regenerating
+      views.round,
+      current.pending !== null || views.regenerating
     ),
     sceneStateRevision: current.sceneStateRevision,
     openingLocked,
@@ -192,10 +176,7 @@ export function buildSnapshot(
       current.wait === null &&
       current.storyRetry === null &&
       !openingLocked && current.nextBefore === null,
-    activeOpeningContent:
-      visibleEntries.find(
-        entry => entry.record.sender === 'assistant' && entry.record.isOpening === true,
-      )?.record.content ?? null,
+    activeOpeningContent: views.opening,
   };
 }
 
@@ -254,8 +235,10 @@ export function hydratePage(ctx: SessionContext, page: MessagePageView, previous
         awaitingSubmission: false,
         bufferedEvents: []
       };
-      const shownRows = shown ? rowsForMessage(message, segments.slice(0, shown), ctx.rowIds.current!.id) : [];
-      current.current = lastRowOf(shownRows) ?? current.current;
+      if (shown) {
+        const rows = pendingRows(current, current.pending, ctx.rowIds.current!.id);
+        current.current = lastRowOf(shownRows(current.pending, rows, shown)) ?? current.current;
+      }
       continue;
     }
     current.messages.set(message.messageId, { record: message, segments });
@@ -281,10 +264,9 @@ export function hydratePage(ctx: SessionContext, page: MessagePageView, previous
   if (current.pending && page.awaitingReply?.stage) current.pending.stage = page.awaitingReply.stage;
   for (const task of page.sceneImages ?? []) rememberScene(current, task);
   if (current.pending === null) {
-    const entries = [...current.messages.values()].sort((left, right) => left.record.sequence - right.record.sequence);
-    const last = entries.at(-1);
+    const last = current.messages.ordered.at(-1);
     if (last !== undefined) {
-      const rows = rowsForMessage(last.record, last.segments, ctx.rowIds.current!.id);
+      const rows = projectionsFor(current, ctx.rowIds.current!.id).project(current.messages.get(last.messageId)!).rows;
       current.current = lastRowOf(rows) ?? current.current;
     }
   }
@@ -310,7 +292,7 @@ export function mergeTerminalReply(ctx: SessionContext): void {
     else current.error = pending.error;
   }
   if (pending.replyMessageId === null) return;
-  const record = syntheticReplyRecord(pending, nextMessageSequence([...current.messages.values()].map(item => item.record)));
+  const record = syntheticReplyRecord(pending, nextMessageSequence(current.messages.ordered));
   current.messages.set(pending.replyMessageId, {
     record: {
       ...record,
@@ -319,20 +301,34 @@ export function mergeTerminalReply(ctx: SessionContext): void {
     segments: pending.segments
   });
   if (pending.segments.length > 0) {
-    const rows = rowsForMessage({ ...record, status: messageStatusOf(pending.terminal) }, pending.segments, ctx.rowIds.current!.id);
+    const rows = projectionsFor(current, ctx.rowIds.current!.id).project(current.messages.get(pending.replyMessageId)!).rows;
     current.current = lastRowOf(rows) ?? current.current;
   }
 }
 
 /** 晚到标注同时作用于生成中回复、当前消息与历史副本。 */
 export function applyAnnotationUpdate(current: SessionState, messageId: string, items: SegmentAnnotationItem[]): void {
+  if (!items.length) return;
+  const matches = new Set(items.map(item => item.segmentId));
+  const updated = (entry: Pick<MessageEntry, 'segments' | 'revision'>) => {
+    if (!entry.segments.some(segment => matches.has(segment.segmentId))) return;
+    const revision = revisionOf(entry);
+    return { segments: applySegmentAnnotations(entry.segments, items),
+      revision: { ...revision, annotationRevision: revision.annotationRevision + 1 } };
+  };
   if (current.pending?.replyMessageId === messageId) {
-    current.pending.segments = applySegmentAnnotations(current.pending.segments, items);
+    const patch = updated(current.pending);
+    if (patch) Object.assign(current.pending, patch);
   }
-  const entry = current.messages.get(messageId);
-  if (entry !== undefined) entry.segments = applySegmentAnnotations(entry.segments, items);
-  const historyEntry = current.historyEntries.get(messageId);
-  if (historyEntry !== undefined && historyEntry !== entry) {
-    historyEntry.segments = applySegmentAnnotations(historyEntry.segments, items);
+  const live = current.messages.get(messageId);
+  for (const map of [current.messages, current.historyEntries]) {
+    const entry = map.get(messageId);
+    if (map === current.historyEntries && entry === live) continue;
+    const patch = entry && updated(entry);
+    if (entry && patch) {
+      // 标注不改变顺序，沿用源记录并显式换修订；旧快照仍持有冻结的行。
+      Object.assign(entry, patch);
+      map.set(messageId, entry);
+    }
   }
 }

@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import Database from "better-sqlite3";
+import { RoomStore } from "../../src/storage/conversation/room-store.js";
+
+const info = { roomId: "station", name: "站台", directorModelName: null, directorResourceId: null, metadataRevision: 0, createdAt: "2026-12-17" };
+const state = { version: 12, ready: false, pending: null, used: 0, presented: null, waitReason: null, seats: [] };
+const tables = ["room_published_units", "room_image_jobs", "room_effect_candidates", "room_presentation_acks"];
+const indexes = ["room_image_active", "room_image_status_created", "room_image_turn"];
+
+function fixture(t: TestContext) {
+  const root = mkdtempSync(join(tmpdir(), "room-v3-"));
+  const path = join(root, "room.sqlite");
+  const stores: RoomStore[] = [];
+  t.after(() => {
+    for (const room of stores) if (room.db.open) room.db.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  });
+  function open(create = false) {
+    const room = new RoomStore(path, info, create ? state : undefined);
+    stores.push(room);
+    return room;
+  }
+  function prepare(version: number, damage = "") {
+    const room = open(true);
+    room.record("key", "send:等车");
+    room.insert({ seq: 0, turnId: "t", revision: 1, speakerRoleId: null, kind: "user", trigger: "user",
+      name: "我", content: "等车", segments: [], status: "completed", assetId: null, sealed: true,
+      deliveryPending: true, witnesses: ["a", "b"], createdAt: info.createdAt });
+    if (version < 3) for (const table of tables) room.db.exec("DROP TABLE " + table);
+    if (version < 2) room.db.exec("DROP TABLE room_deliveries");
+    else room.db.exec("INSERT INTO room_deliveries VALUES('b',1,1)");
+    if (!version) room.db.exec("DROP TABLE room_scene_images");
+    room.db.pragma("user_version=" + version);
+    if (damage) room.db.exec(damage);
+    room.db.close();
+  }
+  return { open, prepare, path };
+}
+
+for (const version of [0,1,2,3]) test("群房 V" + version + " 升级并重开，保留回执、时间线和未确认投递", t => {
+  const { open, prepare } = fixture(t);
+  prepare(version);
+  for (let i = 0; i < 2; i++) {
+    const room = open();
+    assert.equal(room.db.pragma("user_version", { simple: true }), 3);
+    assert.equal(room.read().version, 12);
+    assert.deepEqual(room.operation("key"), { operation: "send:等车" });
+    assert.equal(room.latest()?.content, "等车");
+    assert.deepEqual(room.pendingRoles().sort(), version < 2 ? ["a", "b"] : ["b"]);
+    assert.deepEqual(room.db.pragma("integrity_check"), [{ integrity_check: "ok" }]);
+    room.db.close();
+  }
+});
+
+test("新建 V3 校验发布双键、图片仅活跃任务排重和进度单调性", t => {
+  const room = fixture(t).open(true);
+  assert.equal(room.db.pragma("user_version", { simple: true }), 3);
+  const point = { turnId: "t", revision: 2, throughOrdinal: 3 };
+  room.progress("a", point, "1");
+  room.progress("a", { ...point, throughOrdinal: 1 }, "2");
+  room.progress("b", { ...point, throughOrdinal: 2 }, "3");
+  assert.deepEqual(room.db.prepare("SELECT through_ordinal,updated_at FROM room_presentation_acks ORDER BY client_id").all(),
+    [{ through_ordinal: 3, updated_at: "1" }, { through_ordinal: 2, updated_at: "3" }]);
+  const insert = room.db.prepare("INSERT INTO room_published_units VALUES('t',1,?,?,'{}')");
+  insert.run(0, "s");
+  assert.throws(() => insert.run(0, "other"), /UNIQUE/);
+  assert.throws(() => insert.run(1, "s"), /UNIQUE/);
+  const anchor = { roomId: info.roomId, turnId: "t", revision: 2, layer: "background" as const, inputHash: "h" };
+  room.queueImage("a", anchor, "1");
+  assert.throws(() => room.queueImage("b", anchor, "1"), /UNIQUE/);
+  assert.ok(room.transitionImage("a", anchor, "generating", "2"));
+  assert.throws(() => room.queueImage("b", anchor, "2"), /UNIQUE/);
+  for (const change of [{ roomId: "x" }, { turnId: "x" }, { revision: 3 }, { layer: "full_scene" as const }, { inputHash: "x" }])
+    assert.equal(room.transitionImage("a", { ...anchor, ...change }, "succeeded", "3"), false);
+  assert.ok(room.transitionImage("a", anchor, "failed", "4"));
+  room.queueImage("b", anchor, "5");
+  assert.equal(room.abandonImages("6"), 1);
+  assert.equal(room.imageJob(point)?.status, "failed");
+});
+
+for (const [version, damage] of [
+  [1, "DROP TABLE room_scene_images"],
+  ...[2,3].flatMap(v => [[v, "DROP TABLE room_deliveries"], [v, "DROP INDEX room_delivery_turn"]] as const),
+  ...tables.map(name => [3, "DROP TABLE " + name] as const),
+  ...indexes.map(name => [3, "DROP INDEX " + name] as const),
+  [3, "ALTER TABLE room_effect_candidates RENAME COLUMN data TO broken"],
+  [3, "DROP INDEX room_image_active; CREATE UNIQUE INDEX room_image_active ON room_image_jobs(turn_id,revision,layer,input_hash) WHERE status='queued'"],
+  [3, "DROP INDEX room_image_status_created; CREATE INDEX room_image_status_created ON room_image_jobs(created_at,status)"],
+  [4, ""],
+] as const) test("拒绝损坏或未来群房 V" + version + " " + damage, t => {
+  const { open, prepare } = fixture(t);
+  prepare(version, damage);
+  assert.throws(() => open(), { code: version === 4 ? "ROOM_VERSION_UNSUPPORTED" : "ROOM_STORAGE_DAMAGED" });
+});
+
+test("V2 升级中遇到错误索引，回滚新增结构和版本", t => {
+  const { path, prepare, open } = fixture(t);
+  prepare(2, "CREATE INDEX room_image_active ON group_turns(seq)");
+  assert.throws(() => open(), { code: "ROOM_STORAGE_DAMAGED" });
+  const db = new Database(path);
+  try {
+    assert.equal(db.pragma("user_version", { simple: true }), 2);
+    assert.equal(db.prepare("SELECT count(*) FROM sqlite_master WHERE name='room_published_units'").pluck().get(), 0);
+    assert.equal(db.prepare("SELECT count(*) FROM room_deliveries").pluck().get(), 1);
+  } finally { db.close(); }
+});

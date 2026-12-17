@@ -40,7 +40,8 @@ export function stageFrameTargets(
   resolveSprite: (assetId: string) => string,
   limit = STAGE_FRAME_LOOKAHEAD
 ): StageFrameTarget[] {
-  const all = [...rows, ...upcoming];
+  const lookahead = upcoming.slice(0, Math.max(0, limit - 1));
+  const all = lookahead.length ? [...rows, ...lookahead] : rows;
   const seen = new Set<string>();
   const targets: StageFrameTarget[] = [];
   const push = (row: PerfRow | null, isCurrent: boolean) => {
@@ -53,7 +54,7 @@ export function stageFrameTargets(
     targets.push({ key: `${row.messageId}:${row.ordinal}:${assetId}`, url, current: isCurrent });
   };
   push(current, true);
-  for (const row of upcoming) {
+  for (const row of lookahead) {
     if (targets.length >= limit) break;
     push(row, false);
   }
@@ -73,7 +74,7 @@ export class StageFrameGate {
   private scope: string;
   private ready = new Set<string>();
   private failed = new Set<string>();
-  private inflight = new Set<string>();
+  private inflight = new Map<string, AbortController>();
   private listeners = new Set<() => void>();
 
   constructor(scope = '') {
@@ -86,6 +87,7 @@ export class StageFrameGate {
     this.epoch += 1;
     this.ready.clear();
     this.failed.clear();
+    for (const job of this.inflight.values()) job.abort();
     this.inflight.clear();
     this.notify();
     return this.epoch;
@@ -112,13 +114,33 @@ export class StageFrameGate {
   /** 登记一次解码；已就绪、已失败或本纪元仍在途时返回 false（避免重复解码）。 */
   begin(url: string): boolean {
     if (this.ready.has(url) || this.failed.has(url) || this.inflight.has(url)) return false;
-    this.inflight.add(url);
+    this.inflight.set(url, new AbortController());
     return true;
+  }
+
+  /** 只有启动该次解码的调用方能撤销它；等候共享预热的揭示闸仅取消自己的等待。 */
+  async decode(url: string, timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
+    const job = this.inflight.get(url);
+    if (!job) return false;
+    const epoch = this.epoch;
+    const cancel = () => {
+      if (this.inflight.get(url) === job) this.inflight.delete(url);
+      job.abort();
+    };
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+      const ok = await decodeStageFrame(url, timeoutMs, job.signal);
+      if (job.signal.aborted || this.inflight.get(url) !== job) return false;
+      return this.settle(epoch, url, ok) && ok;
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+    }
   }
 
   /** 仅在启动解码时的纪元未失效时落账；返回是否被接受。 */
   settle(epoch: number, url: string, ok: boolean): boolean {
     if (epoch !== this.epoch) return false;
+    this.inflight.get(url)?.abort();
     this.inflight.delete(url);
     if (ok) {
       // 本纪元已判失败（超时/坏图）的帧不接受迟到成功，避免揭示后补播切换。
@@ -136,7 +158,8 @@ export class StageFrameGate {
    * 可 await 的短窗口门：等待这些帧全部就绪或失败，超时或作用域纠正即结束。
    * 返回窗口结束时是否全部就绪。调用方需通过 begin/settle 驱动解码。
    */
-  waitFor(urls: readonly string[], timeoutMs = STAGE_FRAME_DECODE_TIMEOUT_MS): Promise<boolean> {
+  waitFor(urls: readonly string[], timeoutMs = STAGE_FRAME_DECODE_TIMEOUT_MS, signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted) return Promise.resolve(false);
     const pending = urls.filter(url => !this.ready.has(url) && !this.failed.has(url));
     if (pending.length === 0) return Promise.resolve(urls.every(url => this.ready.has(url)));
     const epoch = this.epoch;
@@ -153,14 +176,17 @@ export class StageFrameGate {
           finish(pending.every(url => this.ready.has(url)));
         }
       };
+      const abort = () => finish(false);
       finish = (value: boolean) => {
         if (done) return;
         done = true;
         if (timer !== undefined) clearTimeout(timer);
         this.listeners.delete(listener);
+        signal?.removeEventListener('abort', abort);
         resolve(value);
       };
       this.listeners.add(listener);
+      signal?.addEventListener('abort', abort, { once: true });
       timer = setTimeout(() => finish(false), timeoutMs);
       // 注册前可能已落账，立即检查一次。
       listener();
@@ -173,22 +199,27 @@ export class StageFrameGate {
 }
 
 /** 短时有界解码；超时、坏图或缺少 DOM 图片能力都返回 false。 */
-export function decodeStageFrame(url: string, timeoutMs = STAGE_FRAME_DECODE_TIMEOUT_MS): Promise<boolean> {
-  if (typeof Image === 'undefined') return Promise.resolve(false);
+export function decodeStageFrame(url: string, timeoutMs = STAGE_FRAME_DECODE_TIMEOUT_MS, signal?: AbortSignal): Promise<boolean> {
+  if (typeof Image === 'undefined' || signal?.aborted) return Promise.resolve(false);
   return new Promise(resolve => {
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const image = new Image();
+    const abort = () => finish(false);
     const finish = (ok: boolean) => {
       if (settled) return;
       settled = true;
       if (timer !== undefined) clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+      image.onload = image.onerror = null;
+      if (!ok) image.removeAttribute?.('src');
       resolve(ok);
     };
-    const image = new Image();
+    signal?.addEventListener('abort', abort, { once: true });
     image.onload = () => finish(true);
     image.onerror = () => finish(false);
-    image.src = url;
     timer = setTimeout(() => finish(false), timeoutMs);
+    image.src = url;
     try {
       void image.decode().then(() => finish(true), () => { /* onload 兜底 */ });
     } catch {
@@ -205,16 +236,14 @@ export function decodeStageFrame(url: string, timeoutMs = STAGE_FRAME_DECODE_TIM
 export async function loadStageFrame(
   gate: StageFrameGate,
   url: string,
-  timeoutMs = STAGE_FRAME_DECODE_TIMEOUT_MS
+  timeoutMs = STAGE_FRAME_DECODE_TIMEOUT_MS,
+  signal?: AbortSignal
 ): Promise<boolean> {
+  if (signal?.aborted) return false;
   if (gate.isReady(url)) return true;
   if (gate.hasFailed(url)) return false;
-  if (gate.begin(url)) {
-    const epoch = gate.currentEpoch();
-    const ok = await decodeStageFrame(url, timeoutMs);
-    return gate.settle(epoch, url, ok) ? ok : false;
-  }
-  return gate.waitFor([url], timeoutMs);
+  if (gate.begin(url)) return gate.decode(url, timeoutMs, signal);
+  return gate.waitFor([url], timeoutMs, signal);
 }
 
 /**
@@ -291,8 +320,8 @@ export function useStageFrame(options: {
     const epoch = gate.currentEpoch();
     for (const target of targets) {
       if (!gate.begin(target.url)) continue;
-      void decodeStageFrame(target.url).then(ok => {
-        if (gate.settle(epoch, target.url, ok)) bump(value => value + 1);
+      void gate.decode(target.url, STAGE_FRAME_DECODE_TIMEOUT_MS).then(() => {
+        if (gate.currentEpoch() === epoch) bump(value => value + 1);
       });
     }
     // targetSignature 覆盖标记、键、地址与顺序；避免数组身份变化导致重复解码。

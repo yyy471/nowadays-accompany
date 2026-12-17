@@ -23,9 +23,9 @@ import { RoleDialoguePresetStore } from "../../storage/role/role-dialogue-preset
 import { resolveEffectiveRolePreset } from "../../domain/dialogue-preset.js";
 import { loadAgentTools } from "./agent-tools.js";
 import { attachToolImages } from "./tool-image-projection.js";
-import type { RoomBackground, RoomTurn, RoomSeat } from "./room-turn.js";
+import type { RoomPublicationPort, RoomPublishedSegment, RoomTurn, RoomSeat } from "../../domain/room-turn.js";
+import { RoomSegmentStream, type RoomDirective } from "./room-publication.js";
 import type { ModelMessage } from "../../domain/model.js";
-import type { InlinePerformanceDirective } from "../../domain/inline-performance-tags.js";
 import { AppearanceStore } from "../../storage/media/appearance-store.js";
 import { actorScene, castName, namedRoomScene, updateRoomLedger, publicRoomLedger, type RoomLedger } from "./room-ledger.js";
 import { playerLineForActor } from "./room-address.js";
@@ -44,11 +44,8 @@ interface RoomActorDeps extends Pick<ConversationContext,
   readonly prompt: Pick<ConversationContext["prompt"], "autoRecall" | "buildTaskBrief" | "buildSystemPrompt" | "buildOutfitBrief">;
 }
 
-type RoomDirective = InlinePerformanceDirective & {
-  homeAssetId?: string;
-  background?: RoomBackground;
-};
 export interface RoomActorResult {
+  tail?: RoomPublishedSegment[];
   pendingTask?: RoomTaskAnchor;
   ledger?: RoomLedger;
   text: string;
@@ -57,6 +54,7 @@ export interface RoomActorResult {
   seat?: RoomSeat;
 }
 export interface RoomActorInput {
+  publication: RoomPublicationPort;
   pendingTask?: RoomTaskAnchor;
   activePlayerTurnId?: string;
   playerReply?: boolean;
@@ -336,6 +334,11 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
     const outfit = outfits.find(o => o.outfitId === seat.outfitId);
     const sprites = outfit?.sprites ?? [];
     const directives: RoomDirective[] = [];
+    const bindings: Record<string, SpritePerformance> = {};
+    for (const item of outfits) for (const sprite of item.sprites)
+      if (sprite.performance) bindings[sprite.assetId] = sprite.performance;
+    const stream = new RoomSegmentStream(roomId, turn, directives, bindings, text => roomRoleText(text, turn), input.publication);
+    let holdOutput = false;
     const patches: SceneLedgerPatch[] = [];
     const locationTracking = preset.enabledBuiltinGroups.has("time_and_scene");
     const cast = turn.before?.cast ?? [seat];
@@ -343,6 +346,7 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
     const place = turn.before?.background;
     const booksForTurn = turnWorldbook(db, roleId, executionId, books);
     const buildPrompt = () => {
+      holdOutput = lifecycle.holdsOutput(taskId);
       const taskBrief = ctx.prompt.buildTaskBrief(storage, roleId, taskId, executionId);
       const prompt = ctx.prompt.buildSystemPrompt({
         roleContext: { ...role, state: roleState }, recallBriefs: recall.briefs,
@@ -405,7 +409,9 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
       },
       onBackgroundToolSettled:settlement=>ctx.runner.handleBackgroundToolSettled({...settlement,windowId:null}),
       registerBackgroundTool: promise => { background = promise; },
-      signal, checkRunning: check, checkDispatch: check, checkStopBoundary: check, emitDelta: () => { }, now: ctx.now,
+      signal, checkRunning: check, checkDispatch: check, checkStopBoundary: check, now: ctx.now,
+      emitDelta: chunk => { if (!holdOutput) stream.append(chunk); },
+      onTrailingControlBlock: () => { if (!holdOutput) stream.settleBeforeControlBlock(); },
       ensureTask: () => {
         if (taskId)
           return taskId;
@@ -423,6 +429,7 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
         break;
       }
       catch (e) {
+        await stream.drain();
         if (!(e instanceof ToolBackgroundedError) || !background)
           throw e;
         await background;
@@ -433,14 +440,21 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
         resume = true;
       }
     }
+    await stream.drain();
     check();
     const resolution = lifecycle.resolve(result, !!input.pendingTask && !input.playerReply);
     const decision = resolution?.decision ?? null;
-    const text = resolution?.notice ?? roomRoleText(result.text, turn);
+    let text = resolution?.notice ?? roomRoleText(result.text, turn);
+    const deferred = decision?.action.kind === "continue" ||
+      (decision?.action.kind === "pause" && decision.action.waitReason === engineeringWait);
+    if (!text.trim()) throw Error("ROOM_EMPTY_REPLY");
+    const final = deferred ? undefined : stream.finish(text, !!resolution?.notice);
+    if (final) text = final.text;
+    check();
     if (resolution?.notice) {
       directives.length = 0;
     } else {
-      const prefixLength = result.text.length - text.length;
+      const prefixLength = result.text.length - roomRoleText(result.text, turn).length;
       if (prefixLength) {
         for (const directive of directives) directive.offset = Math.max(0, directive.offset - prefixLength);
       }
@@ -469,20 +483,14 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
         scene = updateRoomLedger(scene, patch, seat, cast, { allowedBuiltinGroups: preset.enabledBuiltinGroups, goalTurn, ...(goalEvidence ? { goalEvidence } : {}) });
       }
     }
-    if (!text.trim())
-      throw Error("ROOM_EMPTY_REPLY");
     // 只快照本棒用到的绑定，后台工具恢复或重启补交时仍使用同一份演出。
     const usedSprites = new Set(directives.map(d => d.sprite));
     if (seat.assetId) usedSprites.add(seat.assetId);
     const spritePerformances: Record<string, SpritePerformance> = {};
-    for (const item of outfits) {
-      for (const sprite of item.sprites) {
-        if (sprite.performance && usedSprites.has(sprite.assetId)) spritePerformances[sprite.assetId] = sprite.performance;
-      }
-    }
-    const deferred = decision?.action.kind === "continue" ||
-      (decision?.action.kind === "pause" && decision.action.waitReason === engineeringWait);
-    const reply: RoomActorResult = { text, directives, seat, spritePerformances, ledger:publicRoomLedger(scene) };
+    for (const [assetId, performance] of Object.entries(bindings))
+      if (usedSprites.has(assetId)) spritePerformances[assetId] = performance;
+    const reply: RoomActorResult = { text, directives, seat, spritePerformances, ledger:publicRoomLedger(scene),
+      ...(final && { tail: final.tail }) };
     if (deferred && decision) {
       reply.pendingTask = { taskId: decision.taskId, executionId, roleId, roomId, turnId: turn.turnId, revision: turn.revision };
     }

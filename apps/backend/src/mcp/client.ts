@@ -15,6 +15,12 @@ export interface McpServerConfig {
   env: Record<string, string>;
 }
 
+/** 目录发现只借用本轮的取消信号，新建的临时连接须及时登记回收。 */
+export interface McpDiscoveryContext {
+  signal: AbortSignal;
+  registerCleanup(close: () => Promise<void>): void;
+}
+
 export interface McpToolInfo {
   name: string;
   description: string;
@@ -56,9 +62,10 @@ export class McpToolClient {
 
   static async connect(
     config: McpServerConfig,
-    options: { isolatedEnv?: boolean; cwd?: string; timeoutMs?: number; onClose?: () => void; onPiTerminal?: (receipt: PiReceipt) => void;
+    options: { isolatedEnv?: boolean; cwd?: string; timeoutMs?: number; signal?: AbortSignal; onClose?: () => void; onPiTerminal?: (receipt: PiReceipt) => void;
       onEngineeringTerminal?: (receipt: EngineeringReceipt) => void } = {},
   ): Promise<McpToolClient> {
+    options.signal?.throwIfAborted();
     if (config.command.trim().toLowerCase() === managedBrowserCommand) throw new Error("BROWSER_MANAGED_ONLY");
     // MCP SDK 模块仅在真正连接工具服务时按需加载，避免拖慢后端冷启动（410 R2-12）。
     const [{ Client }, { StdioClientTransport }] = await Promise.all([
@@ -66,6 +73,7 @@ export class McpToolClient {
       import("@modelcontextprotocol/sdk/client/stdio.js"),
     ]);
     const pi = config.command === managedPiCommand;
+    options.signal?.throwIfAborted();
     const transport = new StdioClientTransport({
       command: pi ? process.execPath : config.command,
       args: pi ? [resolvePiEntry()] : config.args,
@@ -88,10 +96,11 @@ export class McpToolClient {
     if (options.onClose) client.onclose = options.onClose;
     try {
       await withTimeout(
-        client.connect(transport),
+        client.connect(transport, options.signal ? { signal: options.signal } : undefined),
         options.timeoutMs ?? 15_000,
         "MCP_CONNECT_TIMEOUT",
       );
+      options.signal?.throwIfAborted();
     } catch (error) {
       await client.close().catch(() => {});
       throw error;

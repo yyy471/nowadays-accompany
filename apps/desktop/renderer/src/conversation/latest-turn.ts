@@ -80,8 +80,13 @@ export function normalizeLatestTurn(value: LatestTurnCapability | null | undefin
   };
 }
 
-function ordered(messages: readonly LatestTurnMessageLike[]): LatestTurnMessageLike[] {
-  return [...messages].sort((left, right) => left.sequence - right.sequence);
+function ordered(messages: readonly LatestTurnMessageLike[]): readonly LatestTurnMessageLike[] {
+  for (let i = 1; i < messages.length; i++) {
+    if (messages[i - 1].sequence > messages[i].sequence) {
+      return [...messages].sort((left, right) => left.sequence - right.sequence);
+    }
+  }
+  return messages;
 }
 
 /**

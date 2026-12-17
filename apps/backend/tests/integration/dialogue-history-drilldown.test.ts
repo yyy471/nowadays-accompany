@@ -921,30 +921,39 @@ test("正式现场流、工具续轮和短信正文过滤模型渠道头，字�
   }
 });
 
-test("普通首句在模型继续输出前就进入流式正文", async () => {
+test("闭引号保留前瞻，动作起始符一到就发布首句，无须等动作写完", async () => {
+  const quoted = deferred<void>();
+  const next = deferred<void>();
   const sent = deferred<void>();
   const release = deferred<void>();
   const first = "“我在这里。”";
   const fixture = createFixtureWithModel({
     async *stream() {
       yield { type: "text_delta", text: first };
+      quoted.resolve();
+      await next.promise;
+      yield { type: "text_delta", text: "*" };
       sent.resolve();
       await release.promise;
-      yield* reply("*我把灯向外转了一点。*");
+      yield* reply("我把灯向外转了一点。*");
     },
   });
   try {
     const dialogue = await openDialogue(fixture);
     const submitted = dialogue.send("还亮着灯吗？");
-    await sent.promise;
-    const deltas = withStorage(fixture, ({ business }) =>
+    const deltas = () => withStorage(fixture, ({ business }) =>
       new ConversationStore(business.db, fixture.roleId).listStreamEventsAfter(fixture.windowId, 0)
         .filter(({ type }) => type === "message_delta").map(({ payload }) => payload.delta));
-    assert.deepEqual(deltas, [first]);
+    await quoted.promise;
+    assert.deepEqual(deltas(), []);
+    next.resolve();
+    await sent.promise;
+    assert.deepEqual(deltas(), [first]);
     release.resolve();
     await submitted;
     assert.equal(await dialogue.lastAssistantContent("scene"), `${first}*我把灯向外转了一点。*`);
   } finally {
+    next.resolve();
     release.resolve();
     await fixture.close();
   }

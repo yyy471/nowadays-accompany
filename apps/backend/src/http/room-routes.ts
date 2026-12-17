@@ -40,9 +40,11 @@ export function registerRoomRoutes(router: Router, { rooms, voice }: Pick<ApiSer
     response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
     const sse = startSse(response);
     let version = initial.version;
+    let mediaVersion = initial.mediaVersion;
     const send = () => sse.snapshot(() => {
-      const { event, data } = rooms.streamUpdate(roomId, version);
+      const { event, data } = rooms.streamUpdate(roomId, version, mediaVersion);
       if ("version" in data) version = data.version;
+      if ("mediaVersion" in data) mediaVersion = data.mediaVersion;
       return `id: ${version}/${data.metadataRevision}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     });
     sse.disposeWith(rooms.subscribe(roomId, send));
@@ -58,7 +60,16 @@ export function registerRoomRoutes(router: Router, { rooms, voice }: Pick<ApiSer
     return { status: 200, body: rooms.nominate(params.roomId!, b.idempotencyKey, b.roleId, b.basedOnTurnId, b.basedOnRevision) };
   });
   router.add("POST", path + "/presented", async ({ params, request }) => {
-    const b = parseBody(z.object({ turnId: id, revision: z.number().int().positive(), segmentId: id }), await readJsonBody(request));
+    const turn = z.object({ turnId: id, revision: z.number().int().positive() });
+    const b = parseBody(z.union([
+      turn.extend({ clientId: id, throughOrdinal: z.number().int().nonnegative().safe(), finalSegmentId: id.optional(),
+        expectedVersion: z.number().int().nonnegative().safe() }).strict(),
+      turn.extend({ segmentId: id }).strict(),
+    ]), await readJsonBody(request));
+    if ("throughOrdinal" in b) return { status: 200, body: rooms.progress(params.roomId!, b.clientId, {
+      turnId: b.turnId, revision: b.revision, throughOrdinal: b.throughOrdinal,
+      ...(b.finalSegmentId && { finalSegmentId: b.finalSegmentId }),
+    }, b.expectedVersion) };
     return { status: 200, body: rooms.presented(params.roomId!, b.turnId, b.revision, b.segmentId) };
   });
   router.add("POST", path + "/end", async ({ params, request }) => {
@@ -86,7 +97,7 @@ export function registerRoomRoutes(router: Router, { rooms, voice }: Pick<ApiSer
   router.add("GET", path + "/turns/:turnId/scene-options", ({ params, url }) => ({ status: 200, body: rooms.sceneOptions(params.roomId!, params.turnId!, Number(url.searchParams.get("revision"))) }));
   router.add("POST", path + "/scene", async ({ params, request }) => {
     const b = parseBody(z.object({ turnId: id, revision: z.number().int().positive(), layer: z.enum(["full_scene", "background"]) }), await readJsonBody(request));
-    return { status: 200, body: await rooms.generateScene(params.roomId!, b.turnId, b.revision, b.layer) };
+    return { status: 202, body: rooms.requestScene(params.roomId!, b.turnId, b.revision, b.layer) };
   });
   router.add("GET", path + "/images/:assetId", ({ params }) => {
     const asset = rooms.sceneAsset(params.roomId!, params.assetId!);

@@ -4,6 +4,7 @@ import { Button, ControlButton, Icon, IconButton, SearchInput, readMotionTime, u
 import { buildDays, calendarDays, dateLabel, dayKey, daySessions, daySnippets, dotTier, filterHistoryRows, findHits, keyToDate, rangesFor, snippet, termsFor, textFor } from './history';
 import type { DaySummary, HistoryAttachmentFilter, HistoryMessageEntry, PerfRow, SnippetCard } from './history';
 import { InlineDialogue, StorySpeech } from './ReplyContent';
+import { isSpeakable } from './segment-voice-key';
 
 const WEEK = '日一二三四五六';
 const weekday = (key: string) => `周${WEEK[keyToDate(key).getDay()]}`;
@@ -563,7 +564,7 @@ export function HistoryPanel({
                               const showIncomplete = isLast && entry.status === 'interrupted';
                               const showFallback = !segment.text && !segment.actionVisible;
                               return <div key={segment.id} className="dialogue-history-segment">
-                                {onSpeaker && entry.role === 'assistant' && !segment.otherSpeaker && segment.segmentId && segment.text && !segment.format &&
+                                {onSpeaker && isSpeakable(segment) &&
                                   <button type="button" className="dialogue-scene-chip" onClick={event => { event.stopPropagation(); onSpeaker(segment); }}>播放这句</button>}
                                 {segment.actionVisible && segment.action
                                   ? <p className="dialogue-history-cue"><span className="sr-only">动作：</span>{entry.role === 'assistant' ? <InlineDialogue text={segment.action} /> : segment.action}</p>

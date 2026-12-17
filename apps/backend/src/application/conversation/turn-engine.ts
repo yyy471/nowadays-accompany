@@ -236,6 +236,8 @@ export interface TurnRunControl {
 
 export interface TurnPresentation {
   emitDelta: (text: string) => void;
+  /** 断流前净正文与已识别的隐藏协议块之间有明确分隔。 */
+  onTrailingControlBlock?: () => void;
   stripReplyChannelHeader?: boolean;
   /** 主直接对话显式开启内联演出标签解析；缺省时正文原样透传（DL-206）。 */
   inlinePerformanceTags?: AgentInlinePerformanceOptions;

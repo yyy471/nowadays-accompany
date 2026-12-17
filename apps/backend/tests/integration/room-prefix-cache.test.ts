@@ -25,7 +25,7 @@ function input(target = 1, extra: RoomTurn[] = []): RoomActorInput {
   const history = [line(1, null, "蓝信封放哪了？"), line(2, "a", "[接续原话·阿澄 对 玩家] 收好了。"),
     line(3, "b", "西口的纸箱里。"), ...extra];
   return {
-    roomId: "r", name: "站台", history,
+    roomId: "r", name: "站台", history, publication: { async publish() { throw new Error("UNEXPECTED_PUBLICATION"); } },
     turn: { ...line(history.length + 1, "a", ""), status: "generating", replyToTurnId: "t" + target, replyToRevision: 1 },
     seat: { ...cast[0]!, present: true, assetId: null, summary: "冻存摘要甲" },
     signal: new AbortController().signal, releaseSlot() {}, async reclaimSlot() {},

@@ -8,7 +8,6 @@
  */
 import type { PerfRow } from './history';
 import type { SegmentBackground } from './api-types';
-import type { SessionContext } from './session-types';
 import { spriteForRow } from './window-model';
 import { STAGE_FRAME_DECODE_TIMEOUT_MS, StageFrameGate, loadStageFrame } from './stage-frame';
 
@@ -29,17 +28,6 @@ export interface StageRevealBridge {
   cancel(): void;
 }
 
-/** 会话实例与揭示闸一一对应；不引入模块级可变业务单例。 */
-const registry = new WeakMap<SessionContext, StageRevealBridge>();
-
-export function setStageReveal(ctx: SessionContext, bridge: StageRevealBridge): void {
-  registry.set(ctx, bridge);
-}
-
-export function stageRevealFor(ctx: SessionContext): StageRevealBridge | undefined {
-  return registry.get(ctx);
-}
-
 /**
  * 建立一扇按会话实例隔离的揭示闸。
  *
@@ -54,17 +42,22 @@ export function createStageRevealBridge(options: {
   preparePortrait?: (assetId: string) => Promise<unknown> | undefined;
   timeoutMs?: number;
   /** 测试注入；缺省使用真实有界解码。 */
-  decode?: (gate: StageFrameGate, url: string, timeoutMs: number) => Promise<boolean>;
+  decode?: (gate: StageFrameGate, url: string, timeoutMs: number, signal: AbortSignal) => Promise<boolean>;
 }): StageRevealBridge {
   const timeoutMs = options.timeoutMs ?? STAGE_FRAME_DECODE_TIMEOUT_MS;
   const decode = options.decode ?? loadStageFrame;
-  let sequence = 0;
-  let activeKey: string | null = null;
-  let activeToken = 0;
+  let active: { key: string; controller: AbortController; timer?: ReturnType<typeof setTimeout> } | null = null;
+  function cancel() {
+    const previous = active;
+    active = null;
+    if (!previous) return;
+    clearTimeout(previous.timer);
+    previous.controller.abort();
+  }
 
   const frameUrls = (input: StageRevealRequest): string[] => {
     if (input.row === null) return [];
-    const assetId = spriteForRow([...input.rows], input.row);
+    const assetId = spriteForRow(input.rows, input.row);
     const sprite = assetId === null ? '' : options.resolveSprite(assetId);
     const background = input.row.channel !== 'phone' && input.row.background
       ? options.resolveBackground?.(input.row.background) ?? []
@@ -76,44 +69,40 @@ export function createStageRevealBridge(options: {
     request(input) {
       const targets = frameUrls(input);
       const key = JSON.stringify([input.key, input.row?.segmentId, input.row?.outfitId, targets]);
-      if (activeKey === key) return;
-      // 新请求先作废任何在途目标；同步放行时旧 Promise 也不能再提交。
-      const token = ++sequence;
-      activeKey = key;
-      activeToken = token;
+      if (active?.key === key) return;
+      cancel();
       const urls = targets.filter(url => !options.gate.isReady(url) && !options.gate.hasFailed(url));
-      const portraits = new Set([input.row?.homeAssetId, spriteForRow([...input.rows], input.row)]);
-      const measurements = [...portraits].flatMap(asset => {
+      const portraits = new Set([input.row?.homeAssetId, spriteForRow(input.rows, input.row)]);
+      const jobs = [...portraits].flatMap(asset => {
         const job = asset && options.preparePortrait?.(asset);
         return job ? [job.catch(() => undefined)] : [];
       });
-      if (urls.length === 0 && !measurements.length) {
-        activeKey = null;
+      if (urls.length === 0 && !jobs.length) {
         input.run();
         return;
       }
       const epoch = options.gate.currentEpoch();
-      const frames = urls.map(async url => {
-        const ok = await decode(options.gate, url, timeoutMs);
-        // 门由别处持有在途解码时，超时/坏图要显式落账，避免其迟到成功在揭示后补播切换。
-        if (!ok && options.gate.currentEpoch() === epoch) options.gate.settle(epoch, url, false);
-      });
-      // 解码与轮廓测量同时启动，共享当前句的截止时间。
-      let deadline: ReturnType<typeof setTimeout> | undefined;
-      const framing = measurements.length ? Promise.race([
-        Promise.all(measurements),
-        new Promise<void>(resolve => { deadline = setTimeout(resolve, timeoutMs); })
-      ]) : undefined;
-      void Promise.all([...frames, framing]).then(() => {
-        clearTimeout(deadline);
-        if (token !== activeToken) return;
-        activeKey = null;
+      const controller = new AbortController();
+      const { signal } = controller;
+      const outstanding = new Set(urls);
+      const finish = () => {
+        if (active?.controller !== controller) return;
+        // 测量与图片共用一个截止时间。超时后不再接受该地址的迟到成功。
+        if (options.gate.currentEpoch() !== epoch) { cancel(); return; }
+        for (const url of outstanding) options.gate.settle(epoch, url, false);
+        cancel();
         input.run();
-      });
+      };
+      active = { key, controller, timer: setTimeout(finish, timeoutMs) };
+      for (const url of urls) {
+        jobs.push(decode(options.gate, url, timeoutMs, signal).catch(() => false).then(ok => {
+          if (signal.aborted || options.gate.currentEpoch() !== epoch) return;
+          outstanding.delete(url);
+          if (!ok) options.gate.settle(epoch, url, false);
+        }));
+      }
+      void Promise.all(jobs).then(finish);
     },
-    cancel() {
-      activeToken = ++sequence;
-      activeKey = null;
-    }
+    cancel
   };
 }

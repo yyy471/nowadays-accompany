@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { ModelImageAttachment } from "../../domain/model.js";
 import { AppError } from "../../domain/errors.js";
@@ -462,13 +463,16 @@ export class MessageAttachmentService {
    * 把本轮待处理消息里的图片附件转成模型图片载荷，按消息分组。
    *
    * 原图只在这一轮请求内存里编码，不进入消息正文、工具回执或检查点。
-   * 图片总数与总体积有上限，超出的图片只保留文件事实，由 view_image 工具按需重看。
+   * 超过上限和必要文件失效均明确报告，不能让模型误以为已看过全部图片。
    */
   async turnImagesForMessages(
     storage: RoleStorage,
     roleId: string,
     messageIds: readonly string[],
+    signal?: AbortSignal,
+    windowId?: string,
   ): Promise<Map<string, ModelImageAttachment[]>> {
+    signal?.throwIfAborted();
     const grouped = new Map<string, ModelImageAttachment[]>();
     const records = new MessageAttachmentStore(storage.business.db, roleId)
       .listRecordsForMessages(messageIds);
@@ -476,24 +480,41 @@ export class MessageAttachmentService {
     let totalBytes = 0;
     for (const record of records) {
       if (record.messageId === null || record.kind !== "image") continue;
-      if (count >= MAX_TURN_IMAGE_ATTACHMENTS || totalBytes + record.byteSize > MAX_TURN_IMAGE_BYTES) {
-        break;
+      signal?.throwIfAborted();
+      if (record.sender !== "user" || (windowId !== undefined && record.windowId !== windowId)) {
+        throw new AppError(403, "ATTACHMENT_WINDOW_FORBIDDEN", "只能读取当前对话中用户发送的图片");
       }
+      if (count >= MAX_TURN_IMAGE_ATTACHMENTS) {
+        throw new AppError(413, "TURN_IMAGES_TOO_LARGE", "本轮图片过多，请分批发送");
+      }
+      let data: Buffer;
       try {
-        const data = fs.readFileSync(resolveAttachmentPath(storage, record));
-        const encoded = await encodeModelImage(data, record.mediaType, {
+        data = await readFile(resolveAttachmentPath(storage, record), { signal });
+      } catch {
+        signal?.throwIfAborted();
+        throw new AppError(404, "ATTACHMENT_FILE_MISSING", "本轮图片无法读取，请重新发送");
+      }
+      signal?.throwIfAborted();
+      if (data.length !== record.byteSize || createHash("sha256").update(data).digest("hex") !== record.sha256) {
+        throw new AppError(409, "ATTACHMENT_FILE_CHANGED", "本轮图片内容已变更，请重新发送");
+      }
+      let encoded: ModelImageAttachment;
+      try {
+        encoded = await encodeModelImage(data, record.mediaType, {
           width: record.width,
           height: record.height,
         });
-        totalBytes += Buffer.byteLength(encoded.dataBase64, "base64");
-        count += 1;
-        const list = grouped.get(record.messageId) ?? [];
-        list.push(encoded);
-        grouped.set(record.messageId, list);
       } catch {
-        // 缺文件或解码异常时保留附件事实，模型可按结果说明无法查看；不阻断整轮回复。
-        continue;
+        signal?.throwIfAborted();
+        throw new AppError(422, "ATTACHMENT_IMAGE_INVALID", "本轮图片无法解码，请重新发送");
       }
+      signal?.throwIfAborted();
+      totalBytes += Buffer.byteLength(encoded.dataBase64, "base64");
+      if (totalBytes > MAX_TURN_IMAGE_BYTES) throw new AppError(413, "TURN_IMAGES_TOO_LARGE", "本轮图片过大，请分批发送");
+      count += 1;
+      const list = grouped.get(record.messageId) ?? [];
+      list.push(encoded);
+      grouped.set(record.messageId, list);
     }
     return grouped;
   }

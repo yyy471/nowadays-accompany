@@ -1,14 +1,15 @@
 import Database from "better-sqlite3";
 import { AppError } from "../../domain/errors.js";
 import { legacySpeakerCorrections } from "../../domain/message-segments.js";
-import type { RoomIndex, RoomState, RoomTurn } from "../../domain/room-turn.js";
+import type { RoomImageAnchor, RoomImageStatus, RoomIndex, RoomPresentationProgress, RoomPublishedSegment, RoomState, RoomTurn } from "../../domain/room-turn.js";
+import { roomV3, verifyRoomV2, verifyRoomV3 } from "./room-schema.js";
 
 const schema = `CREATE TABLE IF NOT EXISTS room_scheduler_state(id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS group_turns(seq INTEGER PRIMARY KEY AUTOINCREMENT, turnId TEXT UNIQUE NOT NULL, data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS room_scene_images(assetId TEXT PRIMARY KEY,turnId TEXT NOT NULL,revision INTEGER NOT NULL,layer TEXT NOT NULL,data BLOB NOT NULL,mediaType TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS room_receipts(key TEXT PRIMARY KEY, operation TEXT NOT NULL);`;
 
-const version = 2;
+const version = 3;
 const damaged = () => new AppError(503, "ROOM_STORAGE_DAMAGED", "房间数据损坏，请从备份恢复后重试");
 type Row = { data: string };
 
@@ -54,35 +55,95 @@ export class RoomStore {
       const previous = this.db.pragma("user_version", { simple: true }) as number;
       if (previous < 0 || previous > version)
         throw new AppError(503, "ROOM_VERSION_UNSUPPORTED", "当前应用不支持此房间的数据版本");
-      if (initial) {
+      const creating = initial && previous === 0 && !this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' LIMIT 1").get();
+      if (creating) {
         this.db.pragma("journal_mode=WAL");
       } else {
         // 先确认基础结构、调度行和末棒可读。既有空库不得套用建库流程。
         this.read();
         this.latest();
+        this.db.prepare("SELECT seq,turnId,data FROM group_turns");
         this.db.prepare("SELECT operation FROM room_receipts WHERE key=?");
-        if (previous >= 1) this.db.prepare("SELECT assetId FROM room_scene_images");
-        if (previous === version) this.db.prepare("SELECT roleId,seq,revision FROM room_deliveries");
+        if (previous >= 1) this.db.prepare("SELECT assetId,turnId,revision,layer,data,mediaType FROM room_scene_images");
+        if (previous >= 2) verifyRoomV2(this.db);
+        if (previous >= 3) verifyRoomV3(this.db);
       }
       if (previous < version) this.db.transaction(() => {
-        this.db.exec(schema);
-        if (initial) this.save(initial);
+        if (previous === 0) this.db.exec(schema);
+        if (creating) this.save(initial);
         if (previous === 0) this.correctSpeakers();
-        this.db.exec(`CREATE TABLE IF NOT EXISTS room_deliveries(
+        if (previous < 2) this.db.exec(`CREATE TABLE IF NOT EXISTS room_deliveries(
           roleId TEXT NOT NULL, seq INTEGER NOT NULL, revision INTEGER NOT NULL,
           PRIMARY KEY(roleId,seq)) WITHOUT ROWID;
           CREATE INDEX IF NOT EXISTS room_delivery_turn ON room_deliveries(seq, revision);
           INSERT OR IGNORE INTO room_deliveries(roleId,seq,revision)
             SELECT w.value,t.seq,json_extract(t.data,'$.revision') FROM group_turns t,
               json_each(t.data,'$.witnesses') w WHERE json_extract(t.data,'$.deliveryPending')=1;`);
+        this.db.exec(roomV3);
+        verifyRoomV2(this.db);
+        verifyRoomV3(this.db);
         this.db.pragma("user_version = " + version);
       })();
     } catch (error) {
       this.db.close();
+      if (error instanceof AppError) throw error;
+      if (error instanceof SyntaxError || (error instanceof Database.SqliteError &&
+          ["SQLITE_ERROR", "SQLITE_CORRUPT", "SQLITE_NOTADB"].includes(error.code))) throw damaged();
       throw error;
     }
   }
 
+  appendUnit(unit: RoomPublishedSegment) {
+    if (unit.roomId !== this.info.roomId) throw damaged();
+    this.db.prepare("INSERT INTO room_published_units VALUES(?,?,?,?,?)")
+      .run(unit.turnId, unit.revision, unit.ordinal, unit.segmentId, JSON.stringify(unit));
+  }
+  published(turn: RoomTurn): RoomPublishedSegment[] {
+    const rows = this.db.prepare("SELECT data FROM room_published_units WHERE turn_id=? AND revision=? ORDER BY ordinal")
+      .all(turn.turnId, turn.revision) as Row[];
+    return rows.map(row => JSON.parse(row.data));
+  }
+  progress(client: string, position: RoomPresentationProgress, now: string) {
+    this.db.prepare(`INSERT INTO room_presentation_acks VALUES(?,?,?,?,?)
+      ON CONFLICT(client_id,turn_id,revision) DO UPDATE SET
+        through_ordinal=excluded.through_ordinal,updated_at=excluded.updated_at
+      WHERE through_ordinal<excluded.through_ordinal`)
+      .run(client, position.turnId, position.revision, position.throughOrdinal, now);
+  }
+  stageEffect(turn: RoomTurn, operationId: string, data: unknown) {
+    this.db.prepare("INSERT OR IGNORE INTO room_effect_candidates VALUES(?,?,?,?)")
+      .run(turn.turnId, turn.revision, operationId, JSON.stringify(data));
+  }
+  clearEffects(turn: RoomTurn) {
+    this.db.prepare("DELETE FROM room_effect_candidates WHERE turn_id=? AND revision=?").run(turn.turnId, turn.revision);
+  }
+  invalidate(turn: RoomTurn, now: string) {
+    this.clearEffects(turn);
+    for (const table of ["room_published_units", "room_presentation_acks"])
+      this.db.prepare(`DELETE FROM ${table} WHERE turn_id=? AND revision=?`).run(turn.turnId, turn.revision);
+    this.db.prepare(`UPDATE room_image_jobs SET status='discarded',updated_at=?
+      WHERE turn_id=? AND revision=? AND status IN ('queued','generating','succeeded')`).run(now, turn.turnId, turn.revision);
+  }
+  queueImage(jobId: string, anchor: RoomImageAnchor, now: string) {
+    if (anchor.roomId !== this.info.roomId) throw damaged();
+    this.db.prepare(`INSERT INTO room_image_jobs VALUES(?,?,?,?,?,'queued',0,?,?)`)
+      .run(jobId, anchor.turnId, anchor.revision, anchor.layer, anchor.inputHash, now, now);
+  }
+  transitionImage(jobId: string, anchor: RoomImageAnchor, status: Exclude<RoomImageStatus, "queued">, now: string) {
+    return anchor.roomId === this.info.roomId && this.db.prepare(`UPDATE room_image_jobs
+      SET status=?,updated_at=?,attempt=attempt+? WHERE job_id=? AND turn_id=? AND revision=? AND layer=? AND input_hash=?
+      AND status=?`).run(status, now, Number(status === "generating"), jobId, anchor.turnId, anchor.revision,
+        anchor.layer, anchor.inputHash, status === "generating" ? "queued" : "generating").changes === 1;
+  }
+  imageJob(turn: Pick<RoomTurn, "turnId" | "revision">) {
+    return this.db.prepare(`SELECT layer,status FROM room_image_jobs
+      WHERE turn_id=? AND revision=? ORDER BY rowid DESC LIMIT 1`).get(turn.turnId, turn.revision) as
+      { layer: RoomImageAnchor["layer"]; status: RoomImageStatus } | undefined;
+  }
+  abandonImages(now: string) {
+    // 上游可能已经计费。重启后允许玩家手动重试，不能自动重复发单。
+    return this.db.prepare("UPDATE room_image_jobs SET status='failed',updated_at=? WHERE status IN ('queued','generating')").run(now).changes;
+  }
   sceneAsset(assetId: string) {
     return this.db.prepare(`SELECT i.data,i.mediaType FROM room_scene_images i
       JOIN group_turns t ON t.turnId=i.turnId
@@ -121,7 +182,11 @@ export class RoomStore {
     return state;
   }
   save(state: RoomState) {
-    this.db.prepare("INSERT OR REPLACE INTO room_scheduler_state VALUES(1,?)").run(JSON.stringify(state));
+    // 导演可能持有较早的媒体版本。调度状态回写不允许将其回退。
+    this.db.prepare(`INSERT INTO room_scheduler_state VALUES(1,?) ON CONFLICT(id) DO UPDATE SET data=
+      CASE WHEN json_extract(data,'$.mediaVersion') > coalesce(json_extract(excluded.data,'$.mediaVersion'),0)
+        THEN json_set(excluded.data,'$.mediaVersion',json_extract(data,'$.mediaVersion')) ELSE excluded.data END`)
+      .run(JSON.stringify(state));
   }
   private turns(): RoomTurn[] {
     return (this.db.prepare("SELECT data FROM group_turns ORDER BY seq").all() as Row[]).map(parseTurn);
@@ -167,8 +232,12 @@ export class RoomStore {
 
   // 与封存同一事务。每位见证者独立推进，重启后只补投未确认项。
   enqueue(turn: RoomTurn) {
+    // V2、玩家棒和中断投递没有完整经历候选。任何候选都不能扩大在场范围。
+    const candidate = turn.status === "completed" ? this.db.prepare(`SELECT data FROM room_effect_candidates
+      WHERE turn_id=? AND revision=? AND operation_id='deliver'`).get(turn.turnId, turn.revision) as Row | undefined : undefined;
+    const witnesses: string[] = candidate ? JSON.parse(candidate.data).witnesses : turn.witnesses;
     const insert = this.db.prepare("INSERT OR IGNORE INTO room_deliveries VALUES(?,?,?)");
-    for (const roleId of turn.witnesses) insert.run(roleId, turn.seq, turn.revision);
+    for (const roleId of turn.witnesses) if (witnesses.includes(roleId)) insert.run(roleId, turn.seq, turn.revision);
   }
   pendingRoles() {
     return this.db.prepare("SELECT DISTINCT roleId FROM room_deliveries").pluck().all() as string[];
@@ -181,7 +250,8 @@ export class RoomStore {
       const turn = row.data ? parseTurn({ data: row.data }) : undefined;
       return { seq: row.seq, revision: row.revision,
         turn: turn?.seq === row.seq && turn.revision === row.revision && turn.sealed && turn.deliveryPending &&
-          !turn.deleted && turn.status === "completed" && turn.witnesses.includes(roleId) ? turn : undefined };
+          !turn.deleted && (turn.status === "completed" || (turn.status === "interrupted" && turn.segments.length > 0)) &&
+          turn.witnesses.includes(roleId) ? turn : undefined };
     });
   }
   acknowledge(roleId: string, seq: number, revision: number) {

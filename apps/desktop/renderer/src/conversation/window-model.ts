@@ -321,12 +321,12 @@ export function parseTime(value: string | number): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-export function lastRowOf(rows: PerfRow[]): PerfRow | null {
+export function lastRowOf(rows: readonly PerfRow[]): PerfRow | null {
   return rows.length ? rows[rows.length - 1] : null;
 }
 
 /** 差分仅从当前句段及其之前的同轮句段回退，不能提前采用后续句段的姿态。 */
-export function spriteForRow(rows: PerfRow[], current: PerfRow | null): string | null {
+export function spriteForRow(rows: readonly PerfRow[], current: PerfRow | null): string | null {
   if (!current) return null;
   for (let index = rows.length - 1; index >= 0; index -= 1) {
     const row = rows[index];

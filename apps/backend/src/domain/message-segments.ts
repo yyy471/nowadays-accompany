@@ -19,8 +19,9 @@ export interface MessageSegmentDraft {
   endOffset: number;
 }
 
-const SHORT_SEGMENT_CHARS = 8;
-const MAX_MERGED_CHARS = 30;
+export const SHORT_SEGMENT_CHARS = 8;
+export const MAX_MERGED_CHARS = 30;
+export const WRITTEN_QUOTE_SUFFIXES = ["二字", "两个字", "几个字", "这行字", "的字样", "按钮"] as const;
 const CLOSING_MARKS = new Set(["”", "’", "」", "』", "）", ")", "】", "]", '"', "'"]);
 const OPENING_BRACKETS = new Set(["（", "(", "【"]);
 const CLOSING_BRACKETS = new Set(["）", ")", "】"]);
@@ -232,7 +233,8 @@ function inlineSpans(
     if (quote !== null) {
       const prefix = content.slice(cursor, index).trimEnd();
       const spoken = SPEAKING_CUE.test(prefix);
-      const written = WRITTEN_CUE.test(prefix) || /^(?:二字|两个字|几个字|这行字|的字样|按钮)/u.test(content.slice(quote.end, end));
+      const written = WRITTEN_CUE.test(prefix) || WRITTEN_QUOTE_SUFFIXES.some(suffix =>
+        quote.end + suffix.length <= end && content.startsWith(suffix, quote.end));
       if (mode !== "phone" && (written || (!spoken && /[\p{L}\p{N}]$/u.test(prefix)))) {
         // 文字引用连同引号保留在原句，不能单独触发语音或打断阅读。
         if (written) writtenQuotes.add(index);

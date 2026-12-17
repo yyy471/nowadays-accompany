@@ -108,7 +108,9 @@ async function run(){
       await ev(`(() => {
         const original = window.fetch;
         window.inputStates = [];
+        window.roomProgress = [];
         window.fetch = async (url, init) => {
+          if (String(url).endsWith('/presented')) roomProgress.push(JSON.parse(init.body));
           if (!String(url).endsWith('/input-state')) return original(url, init);
           inputStates.push(JSON.parse(init.body).active);
           if (inputStates.length === 1) await new Promise(resolve => window.releaseInput = resolve);
@@ -136,6 +138,10 @@ async function run(){
       assert.equal(await enter(''),false);
       await wait("document.querySelector('.room-line strong')?.textContent==='阿澄'","第一位演员");
       await wait("roomAudioEvents.some(e=>e[0]==='playing')","第一位演员实际开始播放");
+      await wait("document.querySelector('.room-line span')?.textContent==='听见了。' && document.querySelector('.room-reply')?.textContent.includes('正在发言') && roomProgress.length>0", "模型仍在生成时已能读、听、确认首句");
+      assert.ok(await ev("roomProgress.every(p => p.throughOrdinal===0 && !p.finalSegmentId)"));
+      child.send('finish-actor');
+      await wait("!document.querySelector('.room-reply')?.textContent.includes('正在发言')", "演员交付尾段");
       await wait("studyGains.some(g => Math.abs(g - 0.056) < 0.001)", "群聊语音播报压低环境音");
       assert.deepEqual(await ev("spriteRuns"), [{motion:'sprite-lean', speaker:'点名阿澄', target:'IMG'}]);
       await click('传统 AVG 剧场');
@@ -236,6 +242,21 @@ async function run(){
         {motion:'sprite-lean',speaker:'点名阿澄',target:'IMG'},
         {motion:'sprite-back',speaker:'点名晓枫',target:'IMG'},
       ], '仅当前演员换到及时就绪的表情时做动作，迟到、重排、配角与同图旁白不补播');
+      await click('过场图');
+      await click('只换背景');
+      await wait("!document.querySelector('[role=dialog]') && document.querySelector('.room-reply')?.textContent.includes('正在绘制')", "异步绘图关闭纸笺");
+      const beforeVoice = await ev("roomAudioEvents.filter(e => e[0]==='playing').length");
+      await ev("document.querySelector('.room-line').focus()");
+      for (const type of ['keyDown','keyUp']) await cmd('Input.dispatchKeyEvent', { type, key:' ', code:'Space', windowsVirtualKeyCode:32 });
+      await wait("document.querySelector('.room-line span')?.textContent==='我们在这里等下一班车。'", "绘图期间空格推进");
+      await wait("roomAudioEvents.filter(e => e[0]==='playing').length>" + beforeVoice, "绘图期间继续配音");
+      assert.equal((await snapshot()).imageJob.status, 'generating');
+      await ev("document.querySelector('.room-line').click()");
+      await until(async () => (await snapshot()).turns[3]?.status === 'completed', '绘图期间仍正常交棒');
+      child.send('finish-image');
+      await until(async () => !!(await snapshot()).turns[2].scene, '迟到画面回填原棒');
+      const late = (await snapshot()).turns[2].scene.assetId;
+      assert.ok(!(await ev("document.querySelector('.room-stage').style.backgroundImage")).includes(late));
       await click('返回房间列表');
       await wait('studyTracks.every(t => t.stopped)', '退出群聊清理全部音源');
       await wait("!!document.querySelector('.room-list-row .ui-menu-trigger')", "房间菜单");

@@ -20,6 +20,8 @@ import type { LatestTurnView } from './latest-turn';
 import type { PerfRow } from './history';
 import type { PerformanceSnapshot } from './performance';
 import type { PresentationProgress } from './presentation-progress';
+import type { PerformanceController } from './performance-controller';
+import { MessageEntries, SessionRowViews, type MessageEntry, type ProjectionRevision, type SessionProjectionCache } from './session-projection-cache';
 import type { RowIdRegistry, SceneRequestError } from './window-model';
 import { mergeSegments, newerSceneTask, reconcileFinalSegments } from './window-model';
 
@@ -84,6 +86,7 @@ export type SessionEventReason = 'load' | 'reset' | 'send' | 'retryReply' | 'sto
 
 export interface SessionEvent {
   reason: SessionEventReason;
+  annotatedRows?: readonly PerfRow[];
   channel?: MessageChannel;
   /** 一次略过剩余句段时不触发落点表情的动作。 */
   skipped?: boolean;
@@ -164,6 +167,10 @@ export interface ConversationSnapshot extends PerformanceSnapshot {
 export type SubmissionKind = 'send' | 'retry' | 'story';
 
 export interface PendingReply {
+  revision?: ProjectionRevision;
+  projectedEntry?: MessageEntry;
+  preparing?: { target: number; kind: 'first' | 'advance' | 'all' | 'terminal' };
+  regenerates?: string;
   phoneText?: string;
   channel?: MessageChannel;
   stage?: string;
@@ -199,7 +206,9 @@ export interface SessionState {
   loading: boolean;
   loadError: string;
   connection: ConnectionState;
-  messages: Map<string, { record: MessageView; segments: SegmentView[] }>;
+  messages: MessageEntries;
+  projections?: SessionProjectionCache;
+  rowViews: SessionRowViews;
   extraSegments: Map<string, SegmentView[]>;
   pending: PendingReply | null;
   scenes: Map<string, SceneTaskView>;
@@ -217,7 +226,7 @@ export interface SessionState {
   generation: number;
   nextBefore: number | null;
   loadingOlder: boolean;
-  historyEntries: Map<string, { record: MessageView; segments: SegmentView[] }>;
+  historyEntries: MessageEntries;
   historyBefore: number | null;
   historyLoading: boolean;
   historyError: string;
@@ -269,6 +278,7 @@ export interface SubmissionRecord {
 
 /** 拆出的模块共享同一份可变引用，调用时读取最新值。 */
 export interface SessionContext {
+  performance?: PerformanceController;
   clientId: string;
   presentation: PresentationProgress | null;
   nextGeneration: () => number;
@@ -303,7 +313,8 @@ export function createEmptyState(): SessionState {
     loading: false,
     loadError: '',
     connection: 'connecting',
-    messages: new Map(),
+    messages: new MessageEntries(),
+    rowViews: new SessionRowViews(),
     extraSegments: new Map(),
     pending: null,
     scenes: new Map(),
@@ -317,7 +328,7 @@ export function createEmptyState(): SessionState {
     generation: 0,
     nextBefore: null,
     loadingOlder: false,
-    historyEntries: new Map(),
+    historyEntries: new MessageEntries(),
     historyBefore: null,
     historyLoading: false,
     historyError: '',

@@ -53,6 +53,8 @@ export class InlineSceneTagParser {
   private buffer = "";
   private depth = 0;
   private discarding = false;
+  /** 可见流末尾紧跟完整场景块，供断流时确认分隔符，不暴露隐藏内容。 */
+  endsWithBlock = false;
   /** 累计被静默丢弃的非法场景块数量，供接线方观测而不影响对话。 */
   invalidCount = 0;
 
@@ -76,6 +78,7 @@ export class InlineSceneTagParser {
     const patches: SceneLedgerPatch[] = [];
     let invalidCount = 0;
     let text = "";
+    let lastBlockAt = this.endsWithBlock ? 0 : -1;
     const discard = () => {
       if (this.discarding) return;
       this.discarding = true;
@@ -102,6 +105,7 @@ export class InlineSceneTagParser {
           }
           this.buffer = this.buffer.slice(closeIndex + SCENE_CLOSE.length);
           this.depth -= 1;
+          if (this.depth === 0) lastBlockAt = text.length;
           if (this.depth === 0) this.discarding = false;
           continue;
         }
@@ -153,6 +157,7 @@ export class InlineSceneTagParser {
       break;
     }
 
+    this.endsWithBlock = lastBlockAt === text.length;
     return { text, patches, invalidCount };
   }
 }

@@ -44,7 +44,10 @@ import { resolveSceneBackground, type SceneBackground } from "../../domain/scene
 import { acquireTurnModel } from "./turn-model.js";
 import { performanceCatalog } from "../../domain/segment-performance.js";
 import { readWorldbookRuntime } from "../../storage/role/worldbook-store.js";
-import { prepareRoleplayTurn } from "./conversation-roleplay-turn.js";
+import { TURN_PREPARATION_TIMEOUT_MS, TurnPreparation } from "./turn-preparation.js";
+import { taskToolResources } from "../resources/task-tool-resources.js";
+import { prepareRoleplayTurn, type PreparedRoleplayTurn } from "./conversation-roleplay-turn.js";
+import { sceneSourceKey } from "./roleplay/scene-source.js";
 import { confirmedSceneView, planSceneOutput, SceneOutputDraft } from "./roleplay/scene-output.js";
 import { commitTurnScene, extractTurnScene, locationPatch } from "./conversation-scene-delivery.js";
 import { appendTurnBlock } from "./roleplay/context/context-assembler.js";
@@ -81,6 +84,7 @@ import type {
 import {
   errorCodeOf,
   isMemoryDetailCall,
+  recallNeedsClock,
   recallStepTopic,
   segmentNotice,
   STORY_CONTINUE_INPUT,
@@ -207,7 +211,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         warnings: base.warnings,
         ...(refreshEngineering === undefined
           ? {}
-          : { refreshEngineering: (id: string) => refreshEngineering(id) }),
+          : { refreshEngineering }),
         close: () => base.close(),
       };
     };
@@ -298,6 +302,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
     const epoch = () => running.outputEpoch === undefined ? {} : { outputEpoch: running.outputEpoch };
     let modelLease: ReturnType<typeof acquireTurnModel> | undefined;
     let stageReplyHeld = false;
+    let disposePreparation: ((keepCatalog: boolean) => Promise<void>) | undefined;
     try {
       // 仅直接对话冻结本轮角色预设版本并准备场景账本；执行过程不受并发配置修改干扰。
       const directDialogue = purpose === "user_chat" && autonomy === null;
@@ -307,23 +312,169 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const roundNowIso = resumedState?.sceneOutput?.nowIso ?? startedAt;
       const roundLocalDate = localDateFromIso(roundNowIso, this.ctx.timeZone);
       const resumedStage = resumedState?.replyStage;
-      if (directDialogue && replyChannel === "scene" && this.ctx.stageVerifier) {
-        if (resumedStage === undefined) {
-          await this.ctx.stageVerifier.awaitWindowVerification(
-            roleId,
-            windowId,
-            running.controller.signal,
-          );
-          checkRunning();
-        }
-        // 等待超时也要用同一张卡写完整条消息。迟到的裁决在交付或中断后再核对。
-        this.ctx.stageVerifier.beginReply(roleId, windowId, execution.executionId);
-        stageReplyHeld = true;
+      // 新绑定可能与旧目录同名。补充本轮授权前先冻结旧检查点原有的资源范围。
+      const legacyResourceIds = input.taskId &&
+        resumedState?.pendingCalls.some(call => call.name.startsWith("mcp_") && !call.mcpIdentity)
+        ? storage.business.listResourceContinuations(roleId, input.taskId)
+            .filter(record => record.endedAt === null).map(record => record.resourceId)
+        : undefined;
+      const continuationResourceIds =
+        input.taskId !== null &&
+        input.taskId !== undefined
+          ? this.ctx.scheduler.grantTaskResources(storage, roleId, input.taskId)
+          : [];
+      const cachedCatalog =
+        input.taskId === null || input.taskId === undefined
+          ? undefined
+          : this.state.taskCatalogs.get(input.taskId);
+      if (cachedCatalog && cachedCatalog.roleId !== roleId) {
+        throw new AppError(409, "TURN_CATALOG_ROLE_MISMATCH", "任务工具目录不属于当前角色");
       }
-      const roleplayTurn = prepareRoleplayTurn({
-        db: storage.business.db, store, execution, windowId, directDialogue, dialogueMode, replyChannel,
-        cards: this.ctx.prompt.runtime.cards, resumedStage,
+      // 续行仍属原任务链，沿用已取得的模型；开关仅限制新任务。
+      const initialBinding =
+        cachedCatalog
+          ? cachedCatalog.modelBinding
+          : input.taskId !== null &&
+              input.taskId !== undefined
+            ? (this.ctx.bindings.resolveChatForTask(roleId, input.taskId) ??
+              this.ctx.bindings.resolveChat(roleId))
+            : this.ctx.bindings.resolveChat(roleId);
+      // 本轮执行固定在初始模型服务上；维护等待据此判断目标服务的实际在途调用。
+      modelLease = acquireTurnModel(this.ctx, this.state.inflightResources, execution.executionId, roleId, initialBinding);
+      const { resolveModel } = modelLease;
+      const pendingIds = new Set(pendingMessages.map((message) => message.messageId));
+      const cycle = selectCycleHistory(
+        storage.business.db,
+        roleId,
+        windowId,
+        pendingIds,
+        this.ctx.now().toISOString(),
+        this.ctx.windowCycle,
+      );
+      const recent = cycle.messages;
+      // 无用户消息的续写从最近已提交消息提取检索／世界书上下文，不伪造用户 ID。
+      const storyQuery = storyContinue ? storyContextQuery(recent) : "";
+      const completedReplies = recent.filter(message => message.sender === "assistant" && message.status === "completed");
+      const sameChannel = (message: typeof completedReplies[number]) => (message.channel ?? "scene") === replyChannel;
+      const recentReplies = completedReplies.filter(sameChannel).slice(-4).map(message => message.content);
+      const recentBoundary = hasRecentBoundary(recent);
+      const previousUserAt = recent.filter(message => message.sender === "user").at(-1)?.createdAt;
+      let contextPressureTriggered = false;
+      // 补答遇到已派发的工具时只读取回执；即便模型再次要求执行，也没有工具可派发。
+      const replyToolSource = store.savedReplyToolSource(execution.executionId);
+      const replyToolTask = replyToolSource ? store.getPrimaryExecutionTask(replyToolSource)?.taskId ?? null : null;
+      const replyToolKeys = replyToolSource ? store.recoveryToolKeys(replyToolSource) : [];
+      const continuationTask =
+        input.taskId === null ||
+        input.taskId === undefined ||
+        (autonomy !== null && !autonomy.resumed)
+          ? null
+          : storage.business.getTask(roleId, input.taskId);
+      const exchangeTurn = exchangeWake(autonomy?.wakeId);
+      const exchangeContext = exchangeTurn ? this.ctx.exchanges.recallContext(roleId, exchangeTurn.sessionId) : null;
+      // 互聊意图带有内部 UTC 时间戳，只取对方、话题和发言原文作检索。
+      const extraQuery = exchangeContext?.query ?? [autonomy?.intent, continuationTask?.goal, storyQuery]
+        .filter((part): part is string => typeof part === "string" && part.length > 0).join(" ");
+      const recallFor = (signal: AbortSignal, storyClock = false) => this.ctx.prompt.autoRecall(
+        roleId, execution.executionId, pendingMessages, recent, extraQuery, storyClock, signal, new Date(roundNowIso));
+      const verifier = directDialogue && replyChannel === "scene" ? this.ctx.stageVerifier : null;
+      const borrowed = replyToolSource ? undefined : cachedCatalog?.catalog;
+      catalog = borrowed ?? null;
+      const prepared = await new TurnPreparation().prepare<PreparedRoleplayTurn>({
+        roleId, windowId, executionId: execution.executionId, signal: running.controller.signal,
+        deadline: globalThis.performance.now() + TURN_PREPARATION_TIMEOUT_MS,
+        inputRevision: inputKey(execution, pendingMessages),
+      }, {
+        waitForStage: async signal => {
+          if (verifier && !resumedStage) await verifier.awaitWindowVerification(roleId, windowId, signal);
+        },
+        freeze: () => {
+          checkRunning();
+          // 复核等待一结束就占住本轮卡，不能等图片或目录返回才冻结。迟到裁决在 endReply 后重审。
+          if (verifier) {
+            verifier.beginReply(roleId, windowId, execution.executionId);
+            stageReplyHeld = true;
+          }
+          return prepareRoleplayTurn({
+            db: storage.business.db, store, execution, windowId, directDialogue, dialogueMode, replyChannel,
+            cards: this.ctx.prompt.runtime.cards, resumedStage,
+          });
+        },
+        attachments: async signal => {
+          if (!this.ctx.attachments) {
+            if (pendingMessages.some(m => m.attachments?.some(a => a.kind === "image"))) {
+              throw new AppError(503, "ATTACHMENT_SERVICE_UNAVAILABLE", "本轮图片服务不可用");
+            }
+            return new Map();
+          }
+          const images = await this.ctx.attachments.turnImagesForMessages(storage, roleId, [...pendingIds], signal, windowId);
+          for (const message of pendingMessages) {
+            const required = message.attachments?.filter(a => a.kind === "image").length ?? 0;
+            if ((images.get(message.messageId)?.length ?? 0) !== required) {
+              throw new AppError(409, "TURN_IMAGES_MISMATCH", "本轮图片与已领取的附件不符");
+            }
+          }
+          return images;
+        },
+        ...(borrowed && { borrowed }),
+        tools: async (signal, registerCleanup) => {
+          if (replyToolSource) return { tools: [], skillBriefs: [], warnings: [], close: async () => {} };
+          if (borrowed) {
+            if (input.taskId) await borrowed.refreshEngineering?.(input.taskId, { signal, registerCleanup });
+            return borrowed;
+          }
+          return loadAgentTools({
+            signal, registerCleanup,
+            roleId,
+            taskId: input.taskId ?? null,
+            readWebToolProjection: readWebHistoryProjection,
+            appStore: this.ctx.appStore,
+            roleAccess: this.ctx.roleAccess,
+            memory: this.ctx.memory,
+            autonomy: this.ctx.autonomy,
+            exchanges: this.ctx.exchanges,
+            exchangeTurn,
+            allowAutonomyShare: autonomy !== null,
+            continuationResourceIds,
+            ...(legacyResourceIds && { legacyResourceIds }),
+            appRoot: this.ctx.appRoot,
+            workspaceDir: storage.paths.workspaceDir,
+            attachments: this.ctx.attachments,
+            ...(this.ctx.adminServices === null
+              ? {}
+              : { admin: this.ctx.adminServices }),
+          });
+        },
+        recall: directDialogue && replyChannel === "scene" && recallNeedsClock(pendingMessages)
+          ? { kind: "afterFreeze", run: (turn, signal) => recallFor(signal,
+              turn.frozenSceneState?.timeAndScene.clockMode === "story" &&
+              turn.resolvedPreset?.enabledBuiltinGroups.has("time_and_scene") === true) }
+          : { kind: "independent", run: recallFor },
+        authorize: (_, directory, context) => {
+          checkDispatch();
+          if (pendingMessages.length && inputKey(execution, store.listClaimedMessages(context.executionId)) !== context.inputRevision) {
+            throw new AppError(409, "TURN_INPUT_CHANGED", "本轮领取的消息或附件已变更");
+          }
+          if (borrowed && this.state.taskCatalogs.get(input.taskId!)?.catalog !== borrowed) {
+            throw new AppError(409, "TURN_TOOL_AUTHORIZATION_CHANGED", "原任务工具目录已释放");
+          }
+          if (!directory.resourceIds?.length) return;
+          const retained = input.taskId ? storage.business.listResourceContinuations(roleId, input.taskId)
+            .filter(r => !r.endedAt).map(r => r.resourceId) : [];
+          const allowed = taskToolResources(this.ctx.appStore, storage.business.listRoleBindings(roleId), retained);
+          const ids = new Set(allowed.map(resource => resource.resourceId));
+          if (directory.resourceIds.some(id => !ids.has(id))) {
+            throw new AppError(409, "TURN_TOOL_AUTHORIZATION_CHANGED", "本轮工具授权已变更");
+          }
+        },
       });
+      disposePreparation = prepared.dispose;
+      catalog = prepared.catalog;
+      checkRunning();
+      if (input.taskId && !borrowed && !replyToolSource) {
+        this.state.taskCatalogs.set(input.taskId, { roleId, catalog, modelBinding: initialBinding });
+      }
+      const { snapshot: roleplayTurn, recall, attachments: attachmentImages } = prepared;
       const {
         resolvedPreset, initialRoleMeta, sceneStateRecord, sceneIncomplete,
         cardRuntime, cardRevision, stageHistory, stageVerificationStore,
@@ -351,82 +502,10 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         pendingMessages, nowIso: roundNowIso, resume: input.resume === true, saved: resumedState?.sceneOutput,
         resolve: () => this.ctx.sceneExtraction?.forRole(roleId) ?? null,
       }));
-      // 新绑定可能与旧目录同名。补充本轮授权前先冻结旧检查点原有的资源范围。
-      const legacyResourceIds = input.taskId &&
-        resumedState?.pendingCalls.some(call => call.name.startsWith("mcp_") && !call.mcpIdentity)
-        ? storage.business.listResourceContinuations(roleId, input.taskId)
-            .filter(record => record.endedAt === null).map(record => record.resourceId)
-        : undefined;
-      const continuationResourceIds =
-        input.taskId !== null &&
-        input.taskId !== undefined
-          ? this.ctx.scheduler.grantTaskResources(storage, roleId, input.taskId)
-          : [];
-      const cachedCatalog =
-        input.taskId === null || input.taskId === undefined
-          ? undefined
-          : this.state.taskCatalogs.get(input.taskId);
-      // 续行仍属原任务链，沿用已取得的模型；开关仅限制新任务。
-      const initialBinding =
-        cachedCatalog?.roleId === roleId
-          ? cachedCatalog.modelBinding
-          : input.taskId !== null &&
-              input.taskId !== undefined
-            ? (this.ctx.bindings.resolveChatForTask(roleId, input.taskId) ??
-              this.ctx.bindings.resolveChat(roleId))
-            : this.ctx.bindings.resolveChat(roleId);
-      // 本轮执行固定在初始模型服务上；维护等待据此判断目标服务的实际在途调用。
-      modelLease = acquireTurnModel(this.ctx, this.state.inflightResources, execution.executionId, roleId, initialBinding);
-      const { resolveModel } = modelLease;
-      const pendingIds = new Set(pendingMessages.map((message) => message.messageId));
-      const cycle = selectCycleHistory(
-        storage.business.db,
-        roleId,
-        windowId,
-        pendingIds,
-        this.ctx.now().toISOString(),
-        this.ctx.windowCycle,
-      );
-      const recent = cycle.messages;
-      // 无用户消息的续写从最近已提交消息提取检索／世界书上下文，不伪造用户 ID。
-      const storyQuery = storyContinue ? storyContextQuery(recent) : "";
-      const completedReplies = recent.filter(message => message.sender === "assistant" && message.status === "completed");
-      const sameChannel = (message: typeof completedReplies[number]) => (message.channel ?? "scene") === replyChannel;
-      const recentReplies = completedReplies.filter(sameChannel).slice(-4).map(message => message.content);
       // 场景和短信共享经历。只在判断话题惯性时跨渠道比较，绝不把现场台词或动作抄到手机提示。
       const repeatedTopic = directDialogue && !isAdminSeat(initialRoleMeta.builtinKey) &&
         resolvedPreset?.guardrailsEnabled && resolvedPreset.guardrailRules.antiRepetition &&
         keepsReturningToTopic(completedReplies.slice(-2).map(m => m.content), pendingMessages.map(m => m.content));
-      const recentBoundary = hasRecentBoundary(recent);
-      const previousUserAt = recent.filter(message => message.sender === "user").at(-1)?.createdAt;
-      let contextPressureTriggered = false;
-      // 补答遇到已派发的工具时只读取回执；即便模型再次要求执行，也没有工具可派发。
-      const replyToolSource = store.savedReplyToolSource(execution.executionId);
-      const replyToolTask = replyToolSource ? store.getPrimaryExecutionTask(replyToolSource)?.taskId ?? null : null;
-      const replyToolKeys = replyToolSource ? store.recoveryToolKeys(replyToolSource) : [];
-      const continuationTask =
-        input.taskId === null ||
-        input.taskId === undefined ||
-        (autonomy !== null && !autonomy.resumed)
-          ? null
-          : storage.business.getTask(roleId, input.taskId);
-      const exchangeTurn = exchangeWake(autonomy?.wakeId);
-      const exchangeContext = exchangeTurn ? this.ctx.exchanges.recallContext(roleId, exchangeTurn.sessionId) : null;
-      const recall = await this.ctx.prompt.autoRecall(
-        roleId,
-        execution.executionId,
-        pendingMessages,
-        recent,
-        // 互聊意图含带 UTC 时间戳的逐轮 JSON，只用对方、话题与发言文本做记忆检索。
-        // 这样内部时间戳不会被识别成角色提到的日期，误筛跨本地午夜的经历。
-        exchangeContext?.query ?? [autonomy?.intent, continuationTask?.goal, storyQuery]
-          .filter((part): part is string => typeof part === "string" && part.length > 0)
-          .join(" "),
-        replyChannel === "scene" && frozenSceneState?.timeAndScene.clockMode === "story" &&
-          resolvedPreset?.enabledBuiltinGroups.has("time_and_scene") === true,
-        running.controller.signal,
-      );
-      checkRunning();
       const initialOutfitBrief = this.ctx.prompt.buildOutfitBrief(
         storage,
         roleId,
@@ -449,44 +528,6 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           outfitId: initialOutfitBrief?.current?.outfitId ?? null,
           directives: [],
         };
-      }
-      if (replyToolSource) {
-        catalog = { tools: [], skillBriefs: [], warnings: [], close: async () => {} };
-      } else if (
-        cachedCatalog !== undefined &&
-        cachedCatalog.roleId === roleId
-      ) {
-        catalog = cachedCatalog.catalog;
-        // 工程权来自该链实际登记的 job；复用对话目录时重新读取工程池与该链证据。
-        if (input.taskId) await catalog.refreshEngineering?.(input.taskId);
-      } else {
-        catalog = await loadAgentTools({
-          roleId,
-          taskId: input.taskId ?? null,
-          readWebToolProjection: readWebHistoryProjection,
-          appStore: this.ctx.appStore,
-          roleAccess: this.ctx.roleAccess,
-          memory: this.ctx.memory,
-          autonomy: this.ctx.autonomy,
-          exchanges: this.ctx.exchanges,
-          exchangeTurn,
-          allowAutonomyShare: autonomy !== null,
-          continuationResourceIds,
-          ...(legacyResourceIds && { legacyResourceIds }),
-          appRoot: this.ctx.appRoot,
-          workspaceDir: storage.paths.workspaceDir,
-          attachments: this.ctx.attachments,
-          ...(this.ctx.adminServices === null
-            ? {}
-            : { admin: this.ctx.adminServices }),
-        });
-        if (input.taskId !== null && input.taskId !== undefined) {
-          this.state.taskCatalogs.set(input.taskId, {
-            roleId,
-            catalog,
-            modelBinding: initialBinding,
-          });
-        }
       }
       // 本轮所有阶段的工具合同（系统提示与图派发）统一读取同一投影；
       // 非自主执行时过滤缓存目录里的 autonomy_share，但不改写缓存本身。
@@ -745,13 +786,6 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         return taskId;
       };
       ensureTaskForStop = ensureTask;
-      const attachmentImages = this.ctx.attachments === null
-        ? undefined
-        : await this.ctx.attachments.turnImagesForMessages(
-            storage,
-            roleId,
-            pendingMessages.map((message) => message.messageId),
-          );
       const messages = this.ctx.prompt.buildMessages(recent, pendingMessages);
       if (storyContinue) {
         // 无用户消息时补足协议所需的输入轮；只在本次模型请求使用，不落库为消息。
@@ -823,6 +857,10 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             lastRoundText += text;
             checkRunning();
             if (!holdOutput) outputDelivery.append(text, performance());
+          },
+          onTrailingControlBlock: () => {
+            checkRunning();
+            if (!holdOutput) outputDelivery.settleBeforeControlBlock(performance());
           },
           stripReplyChannelHeader: directDialogue &&
             !pendingMessages.some(({ content }) => mentionsReplyChannelLabel(content)),
@@ -1337,6 +1375,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         }
       }
     } finally {
+      output?.discardUnpublished();
       if (stageReplyHeld) this.ctx.stageVerifier?.endReply(roleId, windowId, execution.executionId);
       let keepCatalog = false;
       if (continuationQueued) {
@@ -1401,10 +1440,11 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         keepCatalog = true;
       }
       try {
+        if (disposePreparation) await disposePreparation(keepCatalog);
+        else if (!keepCatalog) await catalog?.close();
         if (!keepCatalog) {
-          await catalog?.close();
           if (taskId !== null) {
-            this.state.taskCatalogs.delete(taskId);
+            if (this.state.taskCatalogs.get(taskId)?.catalog === catalog) this.state.taskCatalogs.delete(taskId);
             // 目录直接在此关闭时也要补上资源释放（283 R03）。
             this.releaseTaskResources(roleId, taskId);
           }
@@ -1704,6 +1744,11 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
     void this.ctx.schedule(input.roleId);
     return finished;
   }
+}
+
+/** 消息与有序附件只在本次准备中比较，不输出到日志或模型。 */
+function inputKey(execution: ExecutionRecord, messages: RunExecutionInput["pendingMessages"]) {
+  return JSON.stringify([sceneSourceKey(execution, messages), messages.map(m => m.attachments?.map(a => a.attachmentId))]);
 }
 
 function attachTurnImages(

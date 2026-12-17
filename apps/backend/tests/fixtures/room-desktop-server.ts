@@ -4,14 +4,27 @@ import sharp from "sharp";
 import { createLegacyRole } from "./legacy-role-fixture.js";
 import { listen } from "../../src/bootstrap/app.js";
 import { createRoomFixture } from "./room-fixture.js";
+import { deferred } from "./conversation-fixture.js";
+import { FakeSceneImageGenerator } from "../../src/scene/fake-generator.js";
+const actorTail = deferred<void>(), imageReturn = deferred<void>();
+const images = new FakeSceneImageGenerator();
+let drawings = 0;
 let actors=0;
 let direction = "{}";
 const f=createRoomFixture({async *stream(req){
-  const text=req.system.includes("你是群聊导演")?direction:actors++===0
-    ?'[[nd:sprite=微笑;voice=严肃]]“听见了。”[[nd:outfit=雨衣]][[nd:sprite=微笑]]“换好雨衣。'+ "我们在这里等下一班车".repeat(12)+'”'
-    :'[[nd:sprite=微笑;voice=严肃]]“听见了。”\n店员：「车到了。」\n她看着写着“打烊”的招牌。\n“我们在这里等下一班车。”';
-  yield {type:"text_delta",text};yield {type:"completed",stopReason:"stop"};
-}},true);
+  if (req.system.includes("你是群聊导演")) yield { type: "text_delta", text: direction };
+  else if (actors++ === 0) {
+    yield { type: "text_delta", text: '[[nd:sprite=微笑;voice=严肃]]“听见了。”[[nd:outfit=雨衣]][[nd:sprite=微笑]]“换好雨衣。' };
+    await actorTail.promise;
+    yield { type: "text_delta", text: "我们在这里等下一班车".repeat(12) + "”" };
+  } else {
+    yield { type: "text_delta", text: '[[nd:sprite=微笑;voice=严肃]]“听见了。”\n店员：「车到了。」\n她看着写着“打烊”的招牌。\n“我们在这里等下一班车。”\n“快到了。”' };
+  }
+  yield {type:"completed",stopReason:"stop"};
+}},true, { async generate(input) {
+  if (++drawings === 2) await imageReturn.promise;
+  return images.generate(input);
+} });
 let delayedSprite="",coatHome="";
 const wave = Buffer.alloc(44 + 16000 * 2 * 3);
 wave.write("RIFF");
@@ -66,9 +79,18 @@ try {
   }
   const port = await listen(f.app.server, 0, "127.0.0.1");
   process.send?.({ base: "http://127.0.0.1:" + port, roleId: f.roleId, secondId: f.secondId, delayedSprite,coatHome });
-  await new Promise<void>(resolve => { process.once("message", () => resolve()); process.once("disconnect", () => resolve()); });
+  await new Promise<void>(resolve => {
+    process.on("message", message => {
+      if (message === "finish-actor") actorTail.resolve();
+      if (message === "finish-image") imageReturn.resolve();
+      if (message === "close") resolve();
+    });
+    process.once("disconnect", () => resolve());
+  });
 }
 finally {
+  actorTail.resolve();
+  imageReturn.resolve();
   speech.close();
   await f.close();
   process.disconnect?.();

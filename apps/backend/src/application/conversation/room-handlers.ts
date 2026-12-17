@@ -1,4 +1,5 @@
 import { AppError } from "../../domain/errors.js";
+import { interruptedObservations } from "../../domain/execution-output.js";
 import type { DirectorBinding } from "../../domain/room-turn.js";
 import { localDateFromIso, upsertEvidence } from "../../storage/memory/evidence.js";
 import type { AppearanceService } from "../media/appearance-service.js";
@@ -123,8 +124,8 @@ export function createRoomHandlers(deps: {
       const id=turn.speakerRoleId;
       if(!id||!deps.exists(id))return null;
       return roleAccess.withStore(id,s=>{
-        s.business.db.prepare("UPDATE executions SET status='failed',updated_at=? WHERE room_turn_id=? AND room_turn_revision=? AND status IN ('running','paused')")
-          .run(now().toISOString(),turn.turnId,turn.revision);
+        s.business.db.prepare("UPDATE executions SET status='failed',updated_at=? WHERE room_id=? AND room_turn_id=? AND room_turn_revision=? AND status IN ('running','paused')")
+          .run(now().toISOString(),roomId,turn.turnId,turn.revision);
         const source = new TaskLifecycle(s, id).roomSource(roomId, turn.turnId, turn.revision);
         if (source?.status === "active" && source.executionStatus === "failed") {
           return { text: "", directives: [], pendingTask: source.anchor };
@@ -189,13 +190,24 @@ export function createRoomHandlers(deps: {
       };
     },
     remember(id,room,turn){
+      if (!turn.sealed || turn.deleted || !turn.witnesses.includes(id) ||
+          (turn.status !== "completed" && turn.status !== "interrupted")) return;
+      const interrupted = turn.status === "interrupted";
+      // 中断棒只回流闭合原话和已发生动作。镜像本身也需受限，避免从回查入口读出猜测或草稿。
+      const content = interrupted ? interruptedObservations({
+        publishedText: turn.content,
+        units: turn.segments.flatMap(s => s.kind && s.startOffset !== undefined && s.endOffset !== undefined
+          ? [{ kind: s.kind, startOffset: s.startOffset, endOffset: s.endOffset, performance: s }] : []),
+      }, turn.turnId).map(item => item.kind === "utterance" ? item.text : "（" + item.text + "）").join("\n") : turn.content;
+      if (!content) return;
       roleAccess.withStore(id,storage=>{
         const db=storage.business.db;
         db.transaction(()=>{
           db.prepare("INSERT INTO group_turn_mirrors VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(turnId) DO NOTHING")
-            .run(turn.turnId,room.roomId,room.name,turn.revision,turn.seq,turn.speakerRoleId,historyLabel(turn),turn.content,turn.createdAt);
+            .run(turn.turnId,room.roomId,room.name,turn.revision,turn.seq,turn.speakerRoleId,
+              historyLabel(turn) + (interrupted ? "（发言中断，仅含已发表片段）" : ""),content,turn.createdAt);
           upsertEvidence(db,{roleId:id,sourceKind:"group_turn",sourceId:turn.turnId,windowId:null,taskId:null,executionId:null,
-            sourceStatus:"completed",occurredAt:turn.createdAt,localDate:localDateFromIso(turn.createdAt,deps.timeZone)}, now().toISOString());
+            sourceStatus:turn.status,occurredAt:turn.createdAt,localDate:localDateFromIso(turn.createdAt,deps.timeZone)}, now().toISOString());
         })();
       });
       deps.kickMemory(id);

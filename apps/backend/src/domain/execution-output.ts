@@ -92,7 +92,12 @@ export interface InterruptedObservation {
 }
 
 /** 只投影闭合原话和明确的可见动作，不推演承诺的履行结果，也不向提取器提供写入能力。 */
-type ObservationSource = Pick<PublishedOutputView, "publishedText" | "units">;
+type ObservationSource = {
+  publishedText: string;
+  units: readonly (Pick<PublishedUnit, "startOffset" | "endOffset" | "kind"> & {
+    performance: Pick<PublishedPerformance, "otherSpeaker"> | null;
+  })[];
+};
 function* closedObservations(output: ObservationSource): Generator<Omit<InterruptedObservation, "sourceEvidenceIds">> {
   for (const unit of output.units) {
     if (unit.kind === "literal" || unit.performance?.otherSpeaker) continue;

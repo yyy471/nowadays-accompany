@@ -71,12 +71,13 @@ export class ConversationPromptBuilder {
     extraQuery = "",
     storyClock = false,
     signal?: AbortSignal,
+    now = this.ctx.now(),
   ): Promise<{ briefs: RecallBrief[]; warning: string | null }> {
     signal?.throwIfAborted();
     const query = recallContextQuery(pendingMessages, recent, extraQuery);
     if (!query) return { briefs: [], warning: null };
     // 借来的上一轮台词、故事上下文和文件名不能给本次回忆强加日期。
-    const dates = extractDateRange(pendingMessages.map(m => m.content).join(" "), this.ctx.now(), this.ctx.timeZone, storyClock);
+    const dates = extractDateRange(pendingMessages.map(m => m.content).join(" "), now, this.ctx.timeZone, storyClock);
     try {
       const result = await this.ctx.memory.searchHybrid(
         roleId,
@@ -341,6 +342,12 @@ function recallsToday(text: string): boolean {
   return past >= 0 && (choice < 0 || past < choice);
 }
 
+/** 只判依赖，不提前按设备日期过滤剧情经历。与下方日期语法共用相对日期集合。 */
+const relativeDay = /今天|昨天|大?前天/u;
+export function recallNeedsClock(messages: readonly ClaimedMessage[]) {
+  return messages.some(message => relativeDay.test(message.content));
+}
+
 export function extractDateRange(
   text: string,
   now: Date,
@@ -348,7 +355,7 @@ export function extractDateRange(
   storyClock = false,
 ): { dateFrom?: string; dateTo?: string } {
   // 同时提及不同日子、从当下追溯旧事时，保留全文检索，不能硬裁到最近一天。
-  const days = new Set(text.match(/\d{4}-\d{2}-\d{2}|今天|昨天|大?前天/gu));
+  const days = new Set(text.match(new RegExp(String.raw`\d{4}-\d{2}-\d{2}|${relativeDay.source}`, "gu")));
   if (days.size !== 1 || /去年|前年|上(?:周|个?月|星期|次|回)|当年|那(?:天|次|年|时候)|以前|之前|过去|当初|[一二三四五六七八九十几两\d]+(?:年|个?月|周|天)前/u.test(text)) return {};
   const explicit = /(\d{4}-\d{2}-\d{2})/.exec(text);
   if (explicit?.[1] !== undefined) {

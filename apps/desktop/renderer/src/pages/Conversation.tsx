@@ -19,7 +19,7 @@ import { awaitingReplyIdsForWindow, type TaskReplyProjection } from '../conversa
 import { replyTargetLoss } from '../conversation/latest-turn';
 import type { MessageReferenceInput, SegmentBackground, WindowSceneState, WindowSettingsInput } from '../conversation/api-types';
 import { useSegmentVoice } from '../conversation/use-segment-voice';
-import { voicePrefetchSignature } from '../conversation/segment-voice-key';
+import { canAutoSpeak, voicePrefetchSignature } from '../conversation/segment-voice-key';
 import { sceneFeedback, sceneForEachReply } from '../conversation/window-model';
 import { useWindowDraft } from '../conversation/use-window-draft';
 import { chooseInitialSceneAction, type SceneImageOptionsView } from '../conversation/scene-options';
@@ -257,6 +257,7 @@ function DirectConversation({
   }, [task, cancelBusy, currentId, showToast, onRoleStateChanged]);
 
   const handleEventRef = useRef<(snapshot: ConversationSnapshot, event: SessionEvent) => void>(() => {});
+  const cancelPendingVoice = useRef<(messageId?: string) => void>(() => {});
   // DL-206：会话层与舞台共享同一解码门，首句/推进的揭示与差分解码同帧落定。
   const stageGateRef = useRef<StageFrameGate | null>(null);
   if (stageGateRef.current === null) stageGateRef.current = new StageFrameGate();
@@ -273,6 +274,7 @@ function DirectConversation({
     preferredWindowId: initialTarget?.roleId === currentId ? initialTarget.windowId : rememberedWindowId ?? role?.defaultWindowId ?? null,
     onEvent: (snapshot, event) => handleEventRef.current(snapshot, event),
     stageFrameGate: stageGate,
+    cancelPendingVoice: id => cancelPendingVoice.current(id),
     preparePortrait: asset => theater ? portraitMetrics(appearanceAssetUrl(currentId, asset)) : undefined,
     resolveSprite: assetId => appearanceAssetUrl(currentId, assetId),
     resolveBackground
@@ -443,21 +445,35 @@ function DirectConversation({
       if (currentRole.current === scope) setResuming(false);
     }
   };
-  const voice = useSegmentVoice({ roleId: currentId, windowId: session.windowId,
-    outputGeneration: snapshot?.generation ?? 0, onToast: showToast, onStarted: session.audioStarted });
+  const voice = useSegmentVoice({ roleId: currentId, windowId: session.windowId, capture: session.capture,
+    outputGeneration: snapshot?.generation ?? 0, onToast: showToast, onStarted: session.audioStarted, onEnded: session.audioEnded });
+  cancelPendingVoice.current = id => id ? voice.invalidateMessage(id) : voice.cancelPending();
+  const [hidden, setHidden] = useState(() => document.hidden);
+  useEffect(() => {
+    const visibility = () => setHidden(document.hidden);
+    document.addEventListener('visibilitychange', visibility);
+    return () => document.removeEventListener('visibilitychange', visibility);
+  }, []);
+  const stageLive = follow && !historyLock && !historyOpen && !phoneOpen && !expandedScene && !documentRow && !hidden;
+  useLayoutEffect(() => {
+    if (!stageLive) voice.cancelPending();
+  }, [stageLive, voice.cancelPending]);
   const voiceRows = [...(snapshot?.current ? [snapshot.current] : []), ...(snapshot?.upcoming ?? []).slice(0, 2)];
   const prefetchSignature = voicePrefetchSignature(voiceRows, voice.revision);
   useLayoutEffect(() => {
     if (!snapshot || snapshot.roleId !== currentId || snapshot.windowId !== session.windowId) return;
-    if (voiceAuto && voice.available) voice.prefetch(voiceRows);
+    if (stageLive && voiceAuto && voice.available) voice.prefetch(voiceRows);
     else voice.sync(voiceRows);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [voiceAuto, voice.available, currentId, session.windowId, snapshot?.roleId, snapshot?.windowId,
+  }, [stageLive, voiceAuto, voice.available, currentId, session.windowId, snapshot?.roleId, snapshot?.windowId,
     snapshot?.generation, prefetchSignature, voice.prefetch, voice.sync]);
 
   // 切换角色或窗口后重置页面阅读与演出状态。
   useEffect(() => {
     prevActive.current = null;
+    window.clearTimeout(cueTimer.current);
+    setCue(false);
+    motionSegment.current = undefined;
     setLiveRowId(null);
     setFollow(true);
     setHasNew(false);
@@ -490,7 +506,6 @@ function DirectConversation({
   }, [currentId, session.windowId]);
 
   // 舞台只跟随实时演出；回看或历史定位期间冻结在离开实时位置时的句段。
-  const stageLive = follow && !historyLock && !historyOpen && !phoneOpen && !expandedScene && !documentRow;
   useLayoutEffect(() => {
     if (stageLive) frozenStageRow.current = snapshot?.current ?? null;
   }, [stageLive, snapshot?.current]);
@@ -512,6 +527,10 @@ function DirectConversation({
 
   function handleEvent(next: ConversationSnapshot, event: SessionEvent): void {
     if (event.channel === "phone") return;
+    if (['segment', 'load', 'reset', 'send', 'storyContinue', 'retryReply'].includes(event.reason)) {
+      window.clearTimeout(cueTimer.current);
+      setCue(false);
+    }
     windowDraft.receive(event);
     const wasAdvancing = prevActive.current !== null;
     prevActive.current = next.activeId;
@@ -550,24 +569,19 @@ function DirectConversation({
       const content = row?.text || row?.action || '';
       setReading(theater && row && !row.format && content && !reducedRef.current
         ? { id: row.id, content, offset: 0 } : null);
-      if (row?.otherSpeaker) {
-        voice.cancelPending();
-      } else if (row?.action) {
-        voice.cancelPending();
-        if (!reducedRef.current) {
+      if (row?.action) {
+        if (stageLive && !event.skipped && !reducedRef.current) {
           setCue(true);
-          if (cueTimer.current) window.clearTimeout(cueTimer.current);
           cueTimer.current = window.setTimeout(() => setCue(false), readMotionTime(pageRef.current, '--nd-semantic-motion-scene', 900));
         }
-      } else if (row?.text && voiceAutoRef.current && followRef.current && stageLive && session.canAutoPlay(row)) {
+      } else if (row && canAutoSpeak(row) && voiceAutoRef.current && followRef.current && stageLive && session.canAutoPlay(row)) {
         voice.play(row, true);
       }
       if (!followRef.current) setHasNew(true);
       setAnnounce(row?.action || row?.text || '');
     } else if (event.reason === 'annotation' && event.messageId) {
       // 历史点播也可能仍在等合成，收到标注即撤销旧候选，不等下一帧重新渲染。
-      voice.sync([...next.historyMessages, ...next.messages, ...(next.upcoming ?? [])]
-        .filter(row => row.messageId === event.messageId));
+      voice.sync(event.annotatedRows ?? []);
     } else if (event.reason === 'terminal' && next.current?.status === 'interrupted') {
       setAnnounce('本轮回复未说完。');
     } else if (event.reason === 'error') {
@@ -595,9 +609,12 @@ function DirectConversation({
         const rowIds = new Set([...(snapshot?.messages ?? []), ...(snapshot?.upcoming ?? [])]
           .filter(row => row.messageId === touched).map(row => row.id));
         voice.invalidateMessage(touched);
+        if (frozenStageRow.current?.messageId === touched) frozenStageRow.current = null;
         setDocumentRow(row => row?.messageId === touched ? null : row);
         if (liveRowId !== null && rowIds.has(liveRowId)) {
           setLiveRowId(null);
+          window.clearTimeout(cueTimer.current);
+          setReading(null);
           setCue(false);
         }
         if (frozenScene.current?.messageId === touched) frozenScene.current = null;
@@ -771,6 +788,9 @@ function DirectConversation({
   /** DL-204：删除或重生成前停掉该轮正在播放/合成的语音与实时演出。 */
   const stopMessageMedia = (messageId: string) => {
     voice.invalidateMessage(messageId);
+    if (frozenStageRow.current?.messageId === messageId) frozenStageRow.current = null;
+    window.clearTimeout(cueTimer.current);
+    setReading(null);
     setLiveRowId(null);
     setCue(false);
     if (frozenScene.current?.messageId === messageId) frozenScene.current = null;
@@ -1100,6 +1120,7 @@ function DirectConversation({
     {renderLayout(<>
         <ConversationStage inert={historyOpen} theater={theater} roleName={roleName} snapshot={snapshot} current={visibleStageRow} sources={sources}
           visibleScene={visibleScene} live={stageLive} cue={cue} characterFrame={stageCharacterFrame}
+          speaking={session.speaking}
           actorKey={stageFrameScope} animateSprite={liveRowId === visibleStageRow?.id &&
             motionSegment.current === visibleStageRow?.segmentId && !performanceOpen}
           locationBackground={stageBackground ? {
