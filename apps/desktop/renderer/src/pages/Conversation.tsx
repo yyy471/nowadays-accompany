@@ -19,6 +19,7 @@ import { awaitingReplyIdsForWindow, type TaskReplyProjection } from '../conversa
 import { replyTargetLoss } from '../conversation/latest-turn';
 import type { MessageReferenceInput, SegmentBackground, WindowSceneState, WindowSettingsInput } from '../conversation/api-types';
 import { useSegmentVoice } from '../conversation/use-segment-voice';
+import { voicePrefetchSignature } from '../conversation/segment-voice-key';
 import { sceneFeedback, sceneForEachReply } from '../conversation/window-model';
 import { useWindowDraft } from '../conversation/use-window-draft';
 import { chooseInitialSceneAction, type SceneImageOptionsView } from '../conversation/scene-options';
@@ -442,20 +443,17 @@ function DirectConversation({
       if (currentRole.current === scope) setResuming(false);
     }
   };
-  const voice = useSegmentVoice({ roleId: currentId, windowId: session.windowId, onToast: showToast });
-  const prefetchRef = useRef(voice.prefetch);
-  prefetchRef.current = voice.prefetch;
-
-  // 预取当前台词与后续已就绪句段；失败静默，点播时再提示。
-  const prefetchIds = [snapshot?.current?.id ?? 0, ...(snapshot?.upcoming ?? []).slice(0, 2).map(row => row.id)].join(',');
-  useEffect(() => {
-    if (!voiceAuto || !voice.available || !snapshot || snapshot.roleId !== currentId || snapshot.windowId !== session.windowId) return;
-    const rows: PerfRow[] = [];
-    if (snapshot.current) rows.push(snapshot.current);
-    rows.push(...(snapshot.upcoming ?? []).slice(0, 2));
-    prefetchRef.current(rows.slice(0, 3));
+  const voice = useSegmentVoice({ roleId: currentId, windowId: session.windowId,
+    outputGeneration: snapshot?.generation ?? 0, onToast: showToast });
+  const voiceRows = [...(snapshot?.current ? [snapshot.current] : []), ...(snapshot?.upcoming ?? []).slice(0, 2)];
+  const prefetchSignature = voicePrefetchSignature(voiceRows, voice.revision);
+  useLayoutEffect(() => {
+    if (!snapshot || snapshot.roleId !== currentId || snapshot.windowId !== session.windowId) return;
+    if (voiceAuto && voice.available) voice.prefetch(voiceRows);
+    else voice.sync(voiceRows);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [voiceAuto, voice.available, currentId, session.windowId, snapshot?.roleId, snapshot?.windowId, prefetchIds]);
+  }, [voiceAuto, voice.available, currentId, session.windowId, snapshot?.roleId, snapshot?.windowId,
+    snapshot?.generation, prefetchSignature, voice.prefetch, voice.sync]);
 
   // 切换角色或窗口后重置页面阅读与演出状态。
   useEffect(() => {
@@ -559,6 +557,10 @@ function DirectConversation({
       }
       if (!followRef.current) setHasNew(true);
       setAnnounce(row?.action || row?.text || '');
+    } else if (event.reason === 'annotation' && event.messageId) {
+      // 历史点播也可能仍在等合成，收到标注即撤销旧候选，不等下一帧重新渲染。
+      voice.sync([...next.historyMessages, ...next.messages, ...(next.upcoming ?? [])]
+        .filter(row => row.messageId === event.messageId));
     } else if (event.reason === 'terminal' && next.current?.status === 'interrupted') {
       setAnnounce('本轮回复未说完。');
     } else if (event.reason === 'error') {
@@ -585,8 +587,7 @@ function DirectConversation({
       if (touched) {
         const rowIds = new Set([...(snapshot?.messages ?? []), ...(snapshot?.upcoming ?? [])]
           .filter(row => row.messageId === touched).map(row => row.id));
-        if ((voice.playingId !== null && rowIds.has(voice.playingId))
-          || (voice.pendingId !== null && rowIds.has(voice.pendingId))) voice.stop();
+        voice.invalidateMessage(touched);
         setDocumentRow(row => row?.messageId === touched ? null : row);
         if (liveRowId !== null && rowIds.has(liveRowId)) {
           setLiveRowId(null);
@@ -762,8 +763,7 @@ function DirectConversation({
 
   /** DL-204：删除或重生成前停掉该轮正在播放/合成的语音与实时演出。 */
   const stopMessageMedia = (messageId: string) => {
-    voice.stop();
-    voice.cancelPending();
+    voice.invalidateMessage(messageId);
     setLiveRowId(null);
     setCue(false);
     if (frozenScene.current?.messageId === messageId) frozenScene.current = null;

@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { segmentSpeechKey } from './segment-voice-key';
+import { AUTO_DEBOUNCE_MS } from './segment-voice-player';
 import { createTypingState } from './typing-state';
 import { openEventStream } from './event-stream';
 import { api, apiBinary } from '../api';
@@ -297,7 +299,7 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
   const [frameKey,setFrameKey]=useState(''), [read,setRead]=useState({key:'',index:0,chars:0});
   const ack=useRef(''),[retry,setRetry]=useState(0);
   const spoken=useRef('');
-  const audio=useRef<{player:HTMLAudioElement;url:string}|null>(null);
+  const audio=useRef<{player:HTMLAudioElement;release():void}|null>(null);
   const current=room?.turns.at(-1);
   const newest=room?.turns.filter(t=>!t.deleted).reverse();
   const display=!current?.deleted&&current?.status==='completed'?current:newest?.find(t=>t.status==='completed');
@@ -426,33 +428,56 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
       .catch(e=>{if(ack.current===key)ack.current='';if(active)setError(errorText(e));});
     return ()=>{active=false;};
   },[live,paused,frameKey,visualKey,segment?.segmentId,index,chars,charsTotal,path,retry]);
-  useEffect(()=>{
-    if(!voice||paused||!live||frameKey!==visualKey||!display?.speakerRoleId||!segment||segment.otherSpeaker||segment.kind==='narration'||spoken.current===segment.segmentId)return;
-    const c=new AbortController();let candidate:HTMLAudioElement|null=null,url='';
-    const timer=window.setTimeout(()=>{void apiBinary(path+'/speech',{method:'POST',signal:c.signal,body:{turnId:display.turnId,revision:display.revision,segmentId:segment.segmentId}})
-      .then(async blob=>{
-        if(c.signal.aborted||document.hidden)return;
-        url=URL.createObjectURL(blob);candidate=new Audio(url);
-        const player=candidate;
-        player.onpause = player.onended = player.onerror = () => {
-          if (audio.current?.player === player) setSpeaking(false);
-        };
-        player.onplaying=()=>{
-          if (audio.current?.player === player) { setSpeaking(true); return; }
-          if(c.signal.aborted||document.hidden){player.pause();return;}
-          if(audio.current){audio.current.player.pause();URL.revokeObjectURL(audio.current.url);}
-          spoken.current=segment.segmentId;audio.current={player,url};setSpeaking(true);};
-        await player.play();
-      }).catch(()=>{/* 语音不可用时仍可阅读。 */});},220);
-    return ()=>{window.clearTimeout(timer);c.abort();if(candidate&&candidate!==audio.current?.player){candidate.pause();URL.revokeObjectURL(url);}};
-  },[voice,paused,frameKey,visualKey,segment?.segmentId,path]);
+  // 群聊由服务端读取对应修订的台词与语气。补标只替换尚未开始的请求。
+  const speechKey = display?.speakerRoleId && segment && !segment.otherSpeaker && segment.kind !== 'narration'
+    ? segmentSpeechKey({ roleId: display.speakerRoleId, windowId: id, segmentId: segment.segmentId,
+        text: segment.text, emotion: segment.voice, voiceRevision: key }) : null;
+  useLayoutEffect(() => {
+    if (!speechKey || !voice || paused || !live || frameKey !== visualKey || !display || !segment ||
+        spoken.current === segment.segmentId) return;
+    const controller = new AbortController();
+    let cancelCandidate: (() => void) | undefined;
+    const timer = window.setTimeout(() => {
+      void apiBinary(path + '/speech', { method: 'POST', signal: controller.signal,
+        body: { turnId: display.turnId, revision: display.revision, segmentId: segment.segmentId } })
+        .then(async blob => {
+          if (controller.signal.aborted || document.hidden || !blob.size) return;
+          const player = new Audio();
+          const url = URL.createObjectURL(blob);
+          let released = false;
+          const release = () => {
+            if (released) return;
+            released = true;
+            player.onplaying = player.onpause = player.onended = player.onerror = null;
+            player.pause();
+            URL.revokeObjectURL(url);
+            if (audio.current?.player === player) { audio.current = null; setSpeaking(false); }
+          };
+          cancelCandidate = release;
+          player.onpause = () => { if (audio.current?.player === player) setSpeaking(false); };
+          player.onended = player.onerror = release;
+          player.onplaying = () => {
+            if (audio.current?.player === player) { setSpeaking(true); return; }
+            if (released || controller.signal.aborted || document.hidden) { release(); return; }
+            cancelCandidate = undefined;
+            audio.current?.release();
+            spoken.current = segment.segmentId;
+            audio.current = { player, release };
+            setSpeaking(true);
+          };
+          player.src = url;
+          await player.play();
+        }).catch(() => cancelCandidate?.());
+    }, AUTO_DEBOUNCE_MS);
+    return () => { window.clearTimeout(timer); controller.abort(); cancelCandidate?.(); };
+  }, [voice, paused, frameKey, visualKey, speechKey, path]);
   useEffect(() => {
     const player = audio.current?.player;
     if (!player || player.ended || spoken.current !== segment?.segmentId) return;
     if (hidden) player.pause();
     else if (voice && player.paused) void player.play().catch(() => {});
   }, [hidden, voice, segment?.segmentId]);
-  useEffect(()=>()=>{if(audio.current){audio.current.player.pause();URL.revokeObjectURL(audio.current.url);audio.current=null;setSpeaking(false);}},[path,voice]);
+  useLayoutEffect(() => () => { audio.current?.release(); }, [path, voice]);
   async function command(route:string,body:unknown){
     const snap=await api<Snapshot>(path+'/'+route,{method:'POST',body});
     setRoom(r=>mergeRoom(r,snap));setError('');

@@ -8,7 +8,7 @@ import type {
   MemorySourceKind,
 } from "../../domain/memory.js";
 import { readWebEvidenceProjection } from "../conversation/web-reading.js";
-import { evidenceRoundShieldSql, VISIBLE_HISTORY_MESSAGE_SQL } from "./evidence.js";
+import { evidenceRoundShieldSql, RELEASED_DEFERRED_SQL, VISIBLE_HISTORY_MESSAGE_SQL } from "./evidence.js";
 import {
   loadEvidenceContent,
   mapBatch,
@@ -25,6 +25,8 @@ import type {
   MemoryStatus,
   NextSegment,
   PendingMessageStat,
+  PendingRoomEvidenceStat,
+  RoomEvidenceSchedule,
   SegmentRow,
 } from "./memory-store-types.js";
 
@@ -407,6 +409,31 @@ export class MemoryEvidenceStore {
       );
   }
 
+  pendingRoomEvidenceStats(roleId: string): PendingRoomEvidenceStat[] {
+    return this.db.prepare(`
+      SELECT mirror.roomId, COUNT(*) AS count, MIN(er.role_sequence) AS firstSequence,
+             MAX(er.role_sequence) AS lastSequence, MAX(er.occurred_at) AS lastOccurredAt
+      FROM evidence_records er JOIN evidence_processing ep USING(evidence_id)
+      JOIN group_turn_mirrors mirror ON mirror.turnId = er.source_id
+      WHERE er.role_id = ? AND er.source_kind = 'group_turn' AND ep.status = 'pending'
+      GROUP BY mirror.roomId ORDER BY firstSequence`).all(roleId) as PendingRoomEvidenceStat[];
+  }
+
+  // 合并从真正封存投递时起算。旧棒延迟封存时，发言时间仍只用于经历日期。
+  roomEvidenceSchedule(roleId: string): RoomEvidenceSchedule[] {
+    return this.db.prepare(`
+      SELECT mirror.roomId, MAX(er.role_sequence) AS throughSequence,
+             SUM(ep.status = 'pending') AS pendingCount,
+             SUM(ep.status = 'deferred') AS releasedCount,
+             MAX(er.created_at) FILTER (WHERE ep.status = 'pending') AS lastRegisteredAt,
+             MIN(COALESCE(ep.next_retry_at, ep.updated_at)) FILTER (WHERE ep.status = 'failed') AS retryAt
+      FROM evidence_records er JOIN evidence_processing ep USING(evidence_id)
+      JOIN group_turn_mirrors mirror ON mirror.turnId = er.source_id
+      WHERE er.role_id = ? AND er.source_kind = 'group_turn'
+        AND (ep.status IN ('pending', 'failed') OR (ep.status = 'deferred' AND ${RELEASED_DEFERRED_SQL}))
+      GROUP BY mirror.roomId ORDER BY MIN(er.role_sequence)`).all(roleId) as RoomEvidenceSchedule[];
+  }
+
   pendingMessageStats(roleId: string): PendingMessageStat[] {
     const rows = this.db
       .prepare(
@@ -459,7 +486,7 @@ export class MemoryEvidenceStore {
     return row.count;
   }
 
-  nextFailedRetryAt(roleId: string): string | null {
+  nextFailedRetryAt(roleId: string, excludeRooms = false): string | null {
     const row = this.db
       .prepare(
         `SELECT MIN(ep.next_retry_at) AS at
@@ -467,13 +494,14 @@ export class MemoryEvidenceStore {
            JOIN evidence_records er ON er.evidence_id = ep.evidence_id
           WHERE er.role_id = ? AND ep.status = 'failed'
             AND ep.next_retry_at IS NOT NULL
+            ${excludeRooms ? "AND er.source_kind <> 'group_turn'" : ""}
             AND NOT ${evidenceRoundShieldSql("er")}`,
       )
       .get(roleId) as { at: string | null };
     return row.at;
   }
 
-  hasDueFailedEvidence(roleId: string, now: string): boolean {
+  hasDueFailedEvidence(roleId: string, now: string, excludeRooms = false): boolean {
     const row = this.db
       .prepare(
         `SELECT 1 AS due
@@ -481,6 +509,7 @@ export class MemoryEvidenceStore {
            JOIN evidence_records er ON er.evidence_id = ep.evidence_id
           WHERE er.role_id = ? AND ep.status = 'failed'
             AND (ep.next_retry_at IS NULL OR ep.next_retry_at <= ?)
+            ${excludeRooms ? "AND er.source_kind <> 'group_turn'" : ""}
             AND NOT ${evidenceRoundShieldSql("er")}
           LIMIT 1`,
       )

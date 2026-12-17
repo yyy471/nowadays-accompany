@@ -126,6 +126,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
     const replyChannel = input.replyChannel ?? store.getExecutionChannel(execution.executionId);
     const dialogueMode = replyChannel === "phone" ? "chat" : storyContext.dialogueMode;
     const storyContinue = storyContext.storyIntentId !== null;
+    const hasExecutionDelivery = () => store.hasAssistantAttachment(execution.executionId);
     // 每日穿搭与提示词时间快照按本轮开始决策时冻结，跨零点或工具续轮不改变本轮本地日期（B-08）。
     const startedAt = this.ctx.now().toISOString();
     // 续行计量按原任务来源（DL-110）：唤醒接回的用户任务仍是用户任务，
@@ -428,12 +429,15 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           .join(" "),
         replyChannel === "scene" && frozenSceneState?.timeAndScene.clockMode === "story" &&
           resolvedPreset?.enabledBuiltinGroups.has("time_and_scene") === true,
+        running.controller.signal,
       );
+      checkRunning();
       const initialOutfitBrief = this.ctx.prompt.buildOutfitBrief(
         storage,
         roleId,
         {
-          ...store.getRoleContext().state,
+          // 沿用领取时的服饰快照，异步召回或选衣收尾都不能改写本轮初始着装。
+          ...initialRoleMeta.state,
           ...(frozenSceneState?.roleAttire?.baseOutfitId
             ? { outfitId: frozenSceneState.roleAttire.baseOutfitId } : {}),
         },
@@ -615,7 +619,8 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         // 从已命中的事件下钻到原文或非主题检索类工具均保留既有 activeRecall，不误清空或重算（B-02）。
         const readingEvidence = calls.length > 0 && calls.every(isMemoryDetailCall);
         if (latest && !readingEvidence && step.length > 0 && step !== previousStep) {
-          activeRecall = await this.ctx.prompt.autoRecall(roleId, execution.executionId, [], [], step);
+          activeRecall = await this.ctx.prompt.autoRecall(roleId, execution.executionId, [], [], step, false, running.controller.signal);
+          checkRunning();
           previousStep = step;
         }
         const currentRoleContext = store.getRoleContext();
@@ -643,6 +648,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           decisionReplies: pendingMessages.length && !adjacent ? [] : recentDecisions(recent, replyChannel),
           repeatedTopic: !!repeatedTopic,
           ...experience,
+          ...(input.withoutContinuityRecord && { allowContinuityRecord: false }),
           ...(stageHandoff ? { stageHandoff } : {}),
           ...(priorExchange && round === 0 ? { priorExchange } : {}),
           recentBoundary,
@@ -673,6 +679,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           inlinePerformance: inlineSettings,
           ...(exchangeContext?.spoken.length ? { exchangeSpoken: exchangeContext.spoken } : {}),
         });
+        if (input.withoutContinuityRecord) prompt.stripContinuityTags = true;
         if (inlineSettings !== null) {
           const outfitId = outfitBrief?.current?.outfitId ?? null;
           const performance = inlinePerformance ??= { outfitId, directives: [] };
@@ -937,16 +944,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           : stopKind === null || completionOnly
             ? ""
             : segmentNotice(stopKind);
-      const hasExecutionDelivery =
-        storage.business.db
-          .prepare(
-            `SELECT 1 FROM message_attachments
-              WHERE role_id = ? AND execution_id = ? AND sender = 'assistant'
-                AND status IN ('staged', 'committed')
-              LIMIT 1`,
-          )
-          .get(roleId, execution.executionId) !== undefined;
-      if (content.length === 0 && !completionOnly && !hasExecutionDelivery) {
+      if (content.length === 0 && !completionOnly && !hasExecutionDelivery()) {
         throw new ModelRequestFailedError("模型没有产生可保存的回复文字", {
           reason: "EMPTY_RESPONSE",
         });
@@ -1259,8 +1257,11 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
                   diagnostics?.reason === "STREAM_INTERRUPTED" || diagnostics?.reason === "STREAM_TRUNCATED"));
             const retryAfter = (error as { details?: { retryAfterMs?: number } } | null)?.details?.retryAfterMs;
             const cooldown = upstreamStatus === 429 ? retryAfter ?? 1000 : 0;
+            // 场记损坏只允许空白、无副作用的原轮补答一次。已派发但未返回的工具同样不可重放。
+            const continuityRetry = diagnostics?.reason?.startsWith("CONTINUITY_") &&
+              !input.resume && !hasExecutionDelivery() && !store.replyToolSource(execution.executionId);
             const mayRetry = execution.triggerType === "user_message" && pendingMessages.length > 0 && !running.partialText &&
-              transientFailure && !store.wasReplyRetry(execution.executionId);
+              !running.controller.signal.aborted && (transientFailure || !!continuityRetry) && !store.wasReplyRetry(execution.executionId);
             if (mayRetry && cooldown > 0 && cooldown <= 30_000) {
               await waitForRetry(cooldown, undefined, { signal: running.controller.signal }).catch(() => {});
               if (running.superseded || running.controller.signal.aborted) return;

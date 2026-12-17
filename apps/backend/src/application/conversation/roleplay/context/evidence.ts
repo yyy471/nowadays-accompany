@@ -140,6 +140,6 @@ export const turnGrounding: ContextProvider = ({ policy, userMessages, input, pr
     policy.resolvedPreset?.guardrailRules.emotionalDrive === false ? "此刻能做的事" : "眼下想要什么，自己会怎么做";
   draft.add("optional", "dialogue.record", "跨轮事实、空白与当前选择的临时核对",
     "先单列本轮短场记，紧接角色正文。开头格式严格为 <nd-continuity>最后依据=对方最近一次明确的行动或限制，逐字短引；待定=此后谁是否做过什么仍未知，包括自己；主张=" + stance +
-    "</nd-continuity>。三栏共80字内。你的台词不能证明对方的行动。正文只从有据的那一刻讲起，待定的事既不能肯定也不能否定。需要知道就当场看、问或给出条件。其余直接演出角色的心思，不提场记。",
+    "</nd-continuity>。三栏共80字内，只写一组，禁止嵌套，必须先闭合再写正文。你的台词不能证明对方的行动。正文只从有据的那一刻讲起，待定的事既不能肯定也不能否定。需要知道就当场看、问或给出条件。其余直接演出角色的心思，不提场记。",
     0, { discardContinuity: true });
 };

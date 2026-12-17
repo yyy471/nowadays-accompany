@@ -186,3 +186,25 @@ test("Gemini 原生续轮跨块去除场记，不改变原生签名和工具。�
   }, { stripContinuityTags: true, stripThinkingTags: false, scene: {} });
   assert.deepEqual(record?.items, [{ text: "答复" }, { text: "<think>保留字面</think>" }, tool]);
 });
+
+test("continuation_protocols_remove_private_records", () => {
+  for (const protocol of ["google-gemini", "anthropic-messages", "openai-responses"] as const) {
+    for (const broken of [false, true]) {
+      const texts = ["好<nd-cont", "inuity>秘密", broken ? "x".repeat(257) : "", "</nd-continuity>答"];
+      const tool = { type: "function_call", name: "lookup", thoughtSignature: "signed" };
+      const items = protocol === "google-gemini" ? texts.map(text => ({ text })) :
+        protocol === "anthropic-messages" ? texts.map(text => ({ type: "text", text })) :
+        texts.map(text => ({ type: "message", content: [{ type: "output_text", text }] }));
+      const faults: string[] = [];
+      const result = stripInlineVisibleTagsFromContinuation({
+        protocol, modelName: "offline", baseUrl: "https://offline.invalid/v1", items: [...items, tool],
+      }, { stripContinuityTags: true, onFault: fault => faults.push(fault) });
+      const wire = JSON.stringify(result);
+      assert.doesNotMatch(wire, /秘密|nd-cont|xxx/u);
+      assert.match(wire, /好/u);
+      assert.equal(wire.includes("答"), !broken);
+      assert.deepEqual(result?.items.at(-1), tool);
+      assert.deepEqual(faults, broken ? ["CONTINUITY_BLOCK_TOO_LONG"] : []);
+    }
+  }
+});

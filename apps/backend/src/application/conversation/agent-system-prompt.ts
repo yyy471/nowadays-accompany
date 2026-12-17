@@ -37,4 +37,6 @@ export interface AgentSystemPrompt {
   dialogueClock?: { today: string; timeZone: string | undefined };
   /** 是否在流式输出与 continuation 清理中剥离模型思考标签（DL-240 / B-11）。 */
   stripThinkingTags?: boolean;
+  /** 场记失败后的补答仍须隔离意外重复的协议内容。 */
+  stripContinuityTags?: boolean;
 }

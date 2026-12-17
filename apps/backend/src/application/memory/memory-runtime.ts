@@ -29,6 +29,7 @@ import {
   DEFAULT_WINDOW_BASE_MESSAGES,
   MemoryService,
   type MemoryDrainResult,
+  type OrganizedRoomProgress,
   type OrganizedWindowProgress,
 } from "./memory-service.js";
 import type { CredentialResolver } from "../resources/credential-resolver.js";
@@ -43,6 +44,7 @@ export interface MemoryDrainCompletedEvent {
   roleId: string;
   triggerKinds: MemoryTriggerKind[];
   organizedWindows: OrganizedWindowProgress[];
+  organizedRooms: OrganizedRoomProgress[];
   evidenceProcessed: number;
 }
 
@@ -54,6 +56,8 @@ export interface MemoryRuntimeOptions {
   windowBaseMessages?: number;
   triggerStepMessages?: number;
   idleMs?: number;
+  roomMergeMs?: number;
+  canOrganizeRooms?: (roleId: string) => boolean;
   credentialResolver?: CredentialResolver;
   /** 目标模型服务维护中：暂缓后台调用，等维护结束后重新唤醒（283 R01）。 */
   maintenance?: (resourceId: string) => boolean;
@@ -93,6 +97,8 @@ export class MemoryRuntime {
   private readonly windowBaseMessages: number;
   private readonly triggerStepMessages: number;
   private readonly idleWakeMs: number;
+  private readonly roomMergeMs: number;
+  private readonly canOrganizeRooms: (roleId: string) => boolean;
   private readonly modelFactory: MemoryModelFactory;
   private readonly customModelFactory: boolean;
   private readonly appRoot: string;
@@ -138,6 +144,8 @@ export class MemoryRuntime {
       options.triggerStepMessages ?? DEFAULT_TRIGGER_STEP_MESSAGES,
     );
     this.idleWakeMs = options.idleMs ?? DEFAULT_MEMORY_IDLE_MS;
+    this.roomMergeMs = Math.max(0, options.roomMergeMs ?? 15_000);
+    this.canOrganizeRooms = options.canOrganizeRooms ?? (() => true);
     this.appRoot = appRoot;
     this.credentials = options.credentialResolver ?? null;
     this.maintenance = options.maintenance ?? (() => false);
@@ -178,17 +186,19 @@ export class MemoryRuntime {
           }
           shouldWake =
             store.listPendingTriggers(index.roleId).length > 0 ||
-            store.listFinishedTasksNeedingTrigger(index.roleId).length > 0;
+            store.listFinishedTasksNeedingTrigger(index.roleId).length > 0 ||
+            (this.nextRoomDrain(store, index.roleId)?.at ?? Infinity) <= Date.parse(now);
         } finally {
           lease.release();
         }
         this.pendingStartupRecoveryRoles.delete(index.roleId);
-        this.armTimer(index.roleId);
         if (shouldWake) {
-          // 待处理触发或待对账结束任务跨重启保留；启动后主动检查一次，模型可用时自动继续（283 §20/§21）。
+          // 本轮结束统一挂钟，避免同一笔未绑定的房间证据在启动时重复累计退避。
           void this.enqueue(index.roleId, (queue) => {
             queue.pendingScheduled = true;
           });
+        } else {
+          this.armTimer(index.roleId);
         }
       } catch {
         // 单个角色损坏不应阻止后端启动；临时锁冲突时登记待补齐的中断批次恢复并退避重查（283 §24/§25）。
@@ -395,6 +405,7 @@ export class MemoryRuntime {
   }
 
   private async drain(roleId: string, queue: QueueState): Promise<void> {
+    let blocked = false;
     try {
       while (
         queue.pendingEvidence ||
@@ -411,17 +422,19 @@ export class MemoryRuntime {
         queue.pendingScheduled = false;
         try {
           await this.runOnce(roleId, { evidence, taskIds, manual, scheduled });
+          blocked = false;
         } catch {
+          blocked = true;
           // 后台整理失败保留待处理证据，下次触发或重启后继续重试。
         }
       }
     } finally {
-      this.armTimer(roleId);
+      this.armTimer(roleId, blocked);
     }
   }
 
-  /** 删除中、缺少模型绑定或目标服务维护期间暂不安排定时轮询；临时读库错误向上交给 armTimer 退避重查（283 §23/§24）。 */
-  private canScheduleNow(roleId: string): boolean {
+  /** 删除和维护期间暂停轮询。缺少绑定时仅对已持久接收的房间证据安排低频复查。 */
+  private canScheduleNow(roleId: string): boolean | "unbound" {
     if (this.isRoleDeleting(roleId)) {
       return false;
     }
@@ -429,8 +442,8 @@ export class MemoryRuntime {
       const binding = this.bindings.resolveMemory(roleId);
       return !this.maintenance(binding.resourceId);
     } catch (error) {
+      if (error instanceof ModelBindingMissingError) return "unbound";
       if (
-        error instanceof ModelBindingMissingError ||
         error instanceof ResourceKindMismatchError ||
         error instanceof RoleNotFoundError ||
         error instanceof RoleNotReadyError ||
@@ -442,14 +455,10 @@ export class MemoryRuntime {
     }
   }
 
-  private nextTimerRetryDelayMs(roleId: string): number {
+  private nextTimerRetryDelayMs(roleId: string, delays: readonly number[] = TIMER_RETRY_DELAYS_MS): number {
     const attempts = (this.timerRetryAttempts.get(roleId) ?? 0) + 1;
     this.timerRetryAttempts.set(roleId, attempts);
-    return (
-      TIMER_RETRY_DELAYS_MS[
-        Math.min(attempts - 1, TIMER_RETRY_DELAYS_MS.length - 1)
-      ] ?? 30_000
-    );
+    return delays[Math.min(attempts - 1, delays.length - 1)] ?? 30_000;
   }
 
   private scheduleWakeTimer(roleId: string, delay: number): void {
@@ -463,7 +472,21 @@ export class MemoryRuntime {
     this.timers.set(roleId, timer);
   }
 
-  private armTimer(roleId: string): void {
+  private nextRoomDrain(store: MemoryStore, roleId: string) {
+    if (!this.canOrganizeRooms(roleId)) return;
+    let next: { roomId: string; throughSequence: number; at: number } | undefined;
+    for (const room of store.roomEvidenceSchedule(roleId)) {
+      // 有新投递时合并同房间已释放的旧证据。只有失败项时严格等到退避期满。
+      const mergeAt = room.pendingCount >= this.triggerStepMessages ? 0
+        : room.lastRegisteredAt ? Date.parse(room.lastRegisteredAt) + this.roomMergeMs
+        : room.releasedCount ? 0 : Infinity;
+      const at = Math.min(mergeAt, room.retryAt ? Date.parse(room.retryAt) : Infinity);
+      if (!next || at < next.at) next = { roomId: room.roomId, throughSequence: room.throughSequence, at };
+    }
+    return next;
+  }
+
+  private armTimer(roleId: string, blocked = false): void {
     if (!this.enabled || this.closed || this.disposedRoles.has(roleId)) {
       return;
     }
@@ -475,7 +498,8 @@ export class MemoryRuntime {
     let wakeAt: number | null = null;
     let shouldResetRetry = true;
     try {
-      if (!this.canScheduleNow(roleId)) {
+      const schedule = this.canScheduleNow(roleId);
+      if (!schedule) {
         this.timerRetryAttempts.delete(roleId);
         return;
       }
@@ -484,10 +508,21 @@ export class MemoryRuntime {
       try {
         const store = new MemoryStore(storage.business.db);
         const nowMs = this.now().getTime();
-        const retryAt = store.nextFailedRetryAt(roleId);
+        const room = this.nextRoomDrain(store, roleId);
+        if (schedule === "unbound") {
+          if (room) {
+            const backoff = this.nextTimerRetryDelayMs(roleId, DEFAULT_MEMORY_RETRY_DELAYS_MS);
+            this.scheduleWakeTimer(roleId, Math.min(MAX_SETTIMEOUT_DELAY_MS, Math.max(backoff, room.at - nowMs)));
+          } else {
+            this.timerRetryAttempts.delete(roleId);
+          }
+          return;
+        }
+        const retryAt = store.nextFailedRetryAt(roleId, true);
         if (retryAt !== null) {
           wakeAt = Date.parse(retryAt);
         }
+        if (room && (wakeAt === null || room.at < wakeAt)) wakeAt = room.at;
         const maintenanceRetryAt = this.maintenanceRetryAt(store, roleId);
         if (maintenanceRetryAt !== null) {
           const at = Date.parse(maintenanceRetryAt);
@@ -540,7 +575,10 @@ export class MemoryRuntime {
       } finally {
         lease.release();
       }
-      if (shouldResetRetry) {
+      if (blocked && wakeAt !== null) {
+        // 领取前即失败（例如预算不足或模型工厂抛错）时没有批次可记录 next_retry_at。
+        wakeAt = Math.max(wakeAt, this.now().getTime() + this.nextTimerRetryDelayMs(roleId));
+      } else if (shouldResetRetry) {
         this.timerRetryAttempts.delete(roleId);
       }
     } catch (error) {
@@ -788,21 +826,30 @@ export class MemoryRuntime {
 
           const dueRetry =
             (input.scheduled || recoveredStartupBatches > 0) &&
-            store.hasDueFailedEvidence(roleId, nowIso);
+            store.hasDueFailedEvidence(roleId, nowIso, true);
           const maintenanceRetryAt = this.maintenanceRetryAt(store, roleId);
           const dueMaintenance =
             maintenanceRetryAt !== null && maintenanceRetryAt <= nowIso;
           const checkAt = this.maintenanceCheckAt(store, roleId);
           const dueMaintenanceCheck = checkAt !== null && checkAt <= nowIso;
           const pendingTriggers = store.listPendingTriggers(roleId);
-          if (pendingTriggers.length > 0 || dueRetry) {
+          const room = pendingTriggers.length || dueRetry ? undefined : this.nextRoomDrain(store, roleId);
+          const dueRoom = room && room.at <= Date.parse(nowIso) ? room : undefined;
+          if (pendingTriggers.length > 0 || dueRetry || dueRoom) {
             this.notifyFeedChange(roleId);
             let drainResult: MemoryDrainResult | null = null;
             try {
-              drainResult = await service.runPending(roleId, {
+              drainResult = await service.runPending(roleId, dueRoom ? {
+                scope: { kind: "room", roomId: dueRoom.roomId, throughSequence: dueRoom.throughSequence },
+              } : {
+                excludeRooms: !pendingTriggers.length || !this.canOrganizeRooms(roleId),
                 includeRefinement: true,
                 includeDeferred: pendingTriggers.some((trigger) => trigger.kind === "manual" && trigger.batchId === null),
               });
+              if (drainResult.batches.some(batch => batch.batchId === null && batch.status === "failed") ||
+                  (dueRoom && drainResult.status === "none")) {
+                throw new Error("MEMORY_DRAIN_NOT_STARTED");
+              }
             } finally {
               // 完成、失败或部分完成都会落库，统一在结束后再广播一次。
               this.notifyFeedChange(roleId);
@@ -815,6 +862,7 @@ export class MemoryRuntime {
                 roleId,
                 triggerKinds: drainResult.triggerKinds,
                 organizedWindows: drainResult.organizedWindows,
+                organizedRooms: drainResult.organizedRooms,
                 evidenceProcessed: digestedEvidence,
               };
             }

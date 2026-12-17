@@ -95,6 +95,7 @@ export interface RunExecutionInput {
   running: RunningExecution;
   execution: ExecutionRecord;
   pendingMessages: ClaimedMessage[];
+  withoutContinuityRecord?: boolean;
   replyChannel?: "scene" | "phone" | undefined;
   taskId?: string | null;
   autonomy?: AutonomyExecutionContext | null;
@@ -163,7 +164,24 @@ export interface ConversationSchedulerPort extends TaskResourceGrants {
   armWakeTimer(roleId: string, options?: { allowReflection?: boolean }): void;
 }
 
+export type OutfitPreparationState = "idle" | "queued" | "running" | "yielding";
+
+export interface OutfitPreparationPort {
+  state(roleId: string): OutfitPreparationState;
+  /** 排队时同步让路。已经发出的请求只等待本次尝试剩余的前台预算。 */
+  yieldToForeground(roleId: string): Promise<void> | void;
+  isBusy(roleId: string): boolean;
+  cancel(roleId: string): Promise<void>;
+}
+
+export interface ForegroundGuards {
+  isRoomBusy(roleId: string): boolean;
+  isRoleDeleting?(roleId: string): boolean;
+  outfitPreparation: OutfitPreparationPort;
+}
+
 export interface ConversationContext {
+  readonly streamWake: import("./conversation-stream-wake.js").StreamWakePort;
   readonly createTurnEngine: import("./turn-engine.js").TurnEngineFactory;
   readonly state: ConversationState;
   readonly appStore: AppStore;
@@ -188,7 +206,7 @@ export interface ConversationContext {
   readonly adminServices: AdminToolServices | null;
   readonly onModelCallFinished: ((event: TokenUsageCallEvent) => void) | undefined;
   readonly onFeedChange?: ((topic: FeedTopic, roleId: string) => void) | undefined;
-  readonly isPreparingOutfit?: (roleId: string) => boolean;
+  readonly foregroundGuards: ForegroundGuards;
   readonly inputStates: InputStateRegistry;
   readonly exchanges: RoleExchangeService;
   readonly batchDelivery: DialogueBatchDelivery;

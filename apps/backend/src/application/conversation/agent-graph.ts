@@ -44,7 +44,7 @@ import {
   type InlinePerformanceDirective,
   type InlinePerformanceTagOptions,
 } from "../../domain/inline-performance-tags.js";
-import { InlineThinkTagParser } from "../../domain/inline-think-tags.js";
+import { InlineThinkTagParser, type InlineProtocolFault } from "../../domain/inline-think-tags.js";
 import { ReplyChannelHeaderParser } from "../../domain/reply-channel-header.js";
 import {
   InlineSceneTagParser,
@@ -244,7 +244,7 @@ export class AgentGraphRunner implements TurnEngine {
       budgetMode,
       budgetUsed,
       budgetLimit,
-      stripContinuityTags = false,
+      stripContinuityTags = typeof prompt !== "string" && prompt.stripContinuityTags === true,
       ...request
     } = selectAgentContext({
       request: {
@@ -341,6 +341,7 @@ export class AgentGraphRunner implements TurnEngine {
       const text = channelHeaderParser === null ? chunk : channelHeaderParser.push(chunk).text;
       if (text.length > 0) publish(text);
     };
+    let protocolFault: InlineProtocolFault | undefined;
     let thinkParser: InlineThinkTagParser | null = null;
     let sceneParser: InlineSceneTagParser | null = null;
     let captureParser: InlineCaptureTagParser | null = null;
@@ -353,6 +354,7 @@ export class AgentGraphRunner implements TurnEngine {
     let invalidScene = false;
     let truncatedCapture = false;
     const resetInlineParsers = (): void => {
+      protocolFault = undefined;
       patches.length = 0;
       captures.length = 0;
       invalidScene = truncatedCapture = false;
@@ -393,17 +395,18 @@ export class AgentGraphRunner implements TurnEngine {
       publishWithChannelHeaderRemoved(chunk.text);
     };
     const publishModelText = (text: string): void => {
-      const cleaned = thinkParser === null ? text : thinkParser.push(text).text;
-      if (cleaned.length > 0) {
-        pushDownstreamTags(cleaned);
-      }
+      const chunk = thinkParser?.push(text);
+      protocolFault ??= chunk?.fault;
+      const cleaned = chunk?.text ?? text;
+      if (cleaned) pushDownstreamTags(cleaned);
     };
     const flushInlineTags = (): void => {
       if (inlineFlushed) return;
       inlineFlushed = true;
       let tailText = "";
       if (thinkParser !== null) {
-        const thinkTail = thinkParser.flush().text;
+        const { text: thinkTail, fault } = thinkParser.flush();
+        protocolFault ??= fault;
         if (thinkTail.length > 0) {
           if (sceneParser !== null) {
             const sHead = sceneParser.push(thinkTail);
@@ -545,6 +548,8 @@ export class AgentGraphRunner implements TurnEngine {
             onAccepted();
             onWorldbookConsumed();
           }
+          // 隔离后只读计量与终态。此批工具未派发，也不能进入下轮或检查点。
+          if (protocolFault && (event.type === "text_delta" || event.type === "tool_call")) continue;
           if (event.type === "text_delta") {
             publishModelText(event.text);
             continue;
@@ -594,40 +599,54 @@ export class AgentGraphRunner implements TurnEngine {
             stopReason: completed.stopReason,
           });
         }
+        // 续轮材料中的可见正文同样先剥标签，避免下一轮把标签回放给模型；
+        // 工具事实、思考内容与签名等非可见字段保持原样。
+        if (
+          !protocolFault &&
+          (stripThinkingTags || stripContinuityTags ||
+            this.deps.stripReplyChannelHeader ||
+            inlinePerformance !== undefined ||
+            inlineScene !== undefined ||
+            inlineCapture !== undefined) &&
+          completed.continuation !== undefined
+        ) {
+          const sanitized = stripInlineVisibleTagsFromContinuation(
+            completed.continuation,
+            {
+              stripThinkingTags,
+              stripContinuityTags,
+              onFault: fault => { protocolFault ??= fault; },
+              stripReplyChannelHeader: this.deps.stripReplyChannelHeader === true,
+              ...(inlinePerformance === undefined
+                ? {}
+                : { performance: inlinePerformance }),
+              ...(inlineScene === undefined ? {} : { scene: inlineScene }),
+              ...(inlineCapture === undefined ? {} : { capture: inlineCapture }),
+            },
+          );
+          if (sanitized === undefined) {
+            const { continuation: _continuation, ...rest } = completed;
+            completed = rest;
+          } else {
+            completed = { ...completed, continuation: sanitized };
+          }
+        }
       } catch (error) {
         streamFailure = { error };
-      }
-      // 续轮材料中的可见正文同样先剥标签，避免下一轮把标签回放给模型；
-      // 工具事实、思考内容与签名等非可见字段保持原样。
-      if (
-        streamFailure === null &&
-        completed !== null &&
-        (stripThinkingTags || stripContinuityTags ||
-          this.deps.stripReplyChannelHeader ||
-          inlinePerformance !== undefined ||
-          inlineScene !== undefined ||
-          inlineCapture !== undefined) &&
-        completed.continuation !== undefined
-      ) {
-        const sanitized = stripInlineVisibleTagsFromContinuation(
-          completed.continuation,
-          {
-            stripThinkingTags,
-            stripContinuityTags,
-            stripReplyChannelHeader: this.deps.stripReplyChannelHeader === true,
-            ...(inlinePerformance === undefined
-              ? {}
-              : { performance: inlinePerformance }),
-            ...(inlineScene === undefined ? {} : { scene: inlineScene }),
-            ...(inlineCapture === undefined ? {} : { capture: inlineCapture }),
-          },
-        );
-        if (sanitized === undefined) {
-          const { continuation: _continuation, ...rest } = completed;
-          completed = rest;
-        } else {
-          completed = { ...completed, continuation: sanitized };
+        // 断流也须检查未闭合场记。下游发布失败不能跳过本次调用结算。
+        if (!this.deps.signal.aborted) {
+          try {
+            flushInlineTags();
+            flushPartialPrefix();
+          } catch (publishError) {
+            streamFailure = { error: publishError };
+          }
         }
+      }
+      if (protocolFault) {
+        // 取消与上游终帧可能同时到达，未净化的原生续轮在任何情况下都不能按成功保存。
+        completed = null;
+        streamFailure = { error: new ModelRequestFailedError("临时场记协议损坏", { reason: protocolFault }) };
       }
       const failure = streamFailure === null ? undefined : modelFailureDiagnostics(streamFailure.error, roundText);
       const stopReason = safeModelStopReason(completed?.stopReason);
@@ -658,14 +677,7 @@ export class AgentGraphRunner implements TurnEngine {
       }
       break;
     }
-    if (streamFailure !== null) {
-      // 未满整段即断流仍是部分有效正文。已被用户新消息打断时，旧执行禁止再吐字。
-      if (!this.deps.signal.aborted) {
-        flushInlineTags();
-        flushPartialPrefix();
-      }
-      throw streamFailure.error;
-    }
+    if (streamFailure !== null) throw streamFailure.error;
     if (completed === null) {
       throw new ModelRequestFailedError("模型流未收到完整终态", {
         reason: "STREAM_TRUNCATED",
@@ -1237,6 +1249,7 @@ export class AgentGraphRunner implements TurnEngine {
 export interface ContinuationVisibleTagOptions {
   stripThinkingTags?: boolean;
   stripContinuityTags?: boolean;
+  onFault?: (fault: InlineProtocolFault) => void;
   stripReplyChannelHeader?: boolean;
   performance?: AgentInlinePerformanceOptions;
   scene?: AgentInlineSceneOptions;
@@ -1280,7 +1293,7 @@ export function stripInlineVisibleTagsFromContinuation(
   const stripThinkingTags = options.stripThinkingTags ?? true;
   const clean = (texts: readonly string[]) => cleanContinuationTexts(
     texts, performanceOptions, sceneOptions, captureOptions, stripThinkingTags, options.stripReplyChannelHeader === true,
-    options.stripContinuityTags === true,
+    options.stripContinuityTags === true, options.onFault,
   );
   switch (continuation.protocol) {
     case "anthropic-messages":
@@ -1342,12 +1355,20 @@ function captureTagParserOptions(
 }
 
 /** 按内容块出现顺序喂给同一解析器，保证跨块切开的标签也能完整剥离。 */
-function streamCleanTexts<P extends { push(text: string): { text: string }; flush(): { text: string } }>(
+function streamCleanTexts<P extends { push(text: string): { text: string; fault?: InlineProtocolFault }; flush(): { text: string; fault?: InlineProtocolFault } }>(
   texts: readonly string[],
   parser: P,
+  onFault?: (fault: InlineProtocolFault) => void,
 ): string[] {
-  const cleaned = texts.map((text) => parser.push(text).text);
-  const tail = parser.flush().text;
+  let fault: InlineProtocolFault | undefined;
+  const cleaned = texts.map(text => {
+    const chunk = parser.push(text);
+    fault ??= chunk.fault;
+    return chunk.text;
+  });
+  const { text: tail, fault: atEnd } = parser.flush();
+  fault ??= atEnd;
+  if (fault) onFault?.(fault);
   if (tail.length > 0) {
     const last = cleaned.length - 1;
     cleaned[last] = `${cleaned[last] ?? ""}${tail}`;
@@ -1367,11 +1388,12 @@ function cleanContinuationTexts(
   stripThinkingTags: boolean,
   stripReplyChannelHeader: boolean,
   stripContinuityTags: boolean,
+  onFault?: (fault: InlineProtocolFault) => void,
 ): string[] {
   if (texts.length === 0) return [];
   let cleaned: readonly string[] = texts;
   if (stripThinkingTags || stripContinuityTags) {
-    cleaned = streamCleanTexts(cleaned, new InlineThinkTagParser({ enabled: stripThinkingTags, continuity: stripContinuityTags }));
+    cleaned = streamCleanTexts(cleaned, new InlineThinkTagParser({ enabled: stripThinkingTags, continuity: stripContinuityTags }), onFault);
   }
   if (sceneOptions !== undefined) {
     cleaned = streamCleanTexts(cleaned, new InlineSceneTagParser(sceneOptions));

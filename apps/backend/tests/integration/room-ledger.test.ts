@@ -1,9 +1,176 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
+import { join } from "node:path";
+import { RoomStore } from "../../src/storage/conversation/room-store.js";
+import type { RoomSeat } from "../../src/domain/room-turn.js";
+import { createFixtureWithModel } from "../fixtures/conversation-fixture.js";
 import {randomUUID} from "node:crypto";
 import {setTimeout as delay} from "node:timers/promises";
 import {createRoomFixture} from "../fixtures/room-fixture.js";
-import {actorScene,namedRoomScene,updateRoomLedger,publicRoomLedger} from "../../src/application/conversation/room-ledger.js";
+import {actorScene,namedRoomScene,updateRoomLedger,publicRoomLedger,preparePublicRoomScene} from "../../src/application/conversation/room-ledger.js";
+
+function yesterday(a: RoomSeat, cast: RoomSeat[]) {
+  const scene = updateRoomLedger(actorScene(undefined, a, cast), {
+    timeAndScene: { location: "车站", fixedAppearance: "木长椅", storyTime: "昨夜", weather: "大雨", lightingAndEnv: "霓虹灯" },
+    upsertPresent: [
+      { name: a.name, position: "门口", holding: "车票", action: "等车", actionOngoing: true, subtext: "私下的打算" },
+      { name: "店员", kind: "npc", position: "柜台", action: "挥手" },
+    ],
+    roleAttire: { state: "custom", effectiveClothing: "灰风衣" },
+    upsertGoals: [{ title: "私下的承诺", progress: "等答复" }],
+    characterProfiles: [{ name: "店员", knowledgeBoundary: "私下的观察" }],
+    relationshipAndTone: { relationshipDynamics: "私下的印象" },
+    spatialRelations: "面对面",
+  }, a, cast);
+  scene.userLocked.windowRules = ["不许改锁定"];
+  return publicRoomLedger(scene);
+}
+
+function sceneFixture(t: TestContext) {
+  const directors: string[] = [], actors: string[] = [];
+  const f = createRoomFixture({ async *stream(req) {
+    if (req.system.includes("你是群聊导演")) {
+      directors.push(String(req.messages.at(-1)?.content));
+      yield { type: "text_delta", text: '{"yieldToPlayer":true}' };
+    } else {
+      actors.push(req.turnContext ?? "");
+      const patch = { timeAndScene: { storyTime: "上午", weather: "放晴" },
+        upsertPresent: [{ name: "阿澄", position: "新站台", action: "等下一班", actionOngoing: true }] };
+      yield { type: "text_delta", text: "走吧。[[nd:scene]]" + JSON.stringify(patch) + "[[/nd:scene]]" };
+    }
+    yield { type: "completed", stopReason: "stop" };
+  } });
+  const { rooms, roles } = f.app.services;
+  const ids = [f.roleId, f.secondId];
+  for (const roleId of ids) f.app.roleAccess.withStore(roleId, s => s.business.updateWindowSettings({
+    roleId, windowId: roles.getRole(roleId).defaultWindowId, dialogueMode: "story", sceneLedgerEnabled: true,
+  }));
+  const { roomId } = rooms.create("车站", ids);
+  const db = new RoomStore(join(f.app.config.dataRoot, "rooms", roomId, "room.sqlite"), rooms.list()[0]!);
+  t.after(async () => { db.db.close(); await f.close(); });
+  const state = db.read();
+  state.ledger = yesterday(state.seats[0]!, state.seats);
+  db.save(state);
+  async function completed(index: number, revision = 1) {
+    for (let i = 0; i < 200; i++) {
+      const turn = rooms.view(roomId).turns[index];
+      if (turn?.status === "completed" && turn.revision === revision) return turn;
+      await delay(15);
+    }
+    assert.fail("未收到演员回复");
+  }
+  return { ...f, roomId, rooms, db, directors, actors, completed, old: state.ledger };
+}
+
+test("room_explicit_next_day_clears_transient_scene_once", async t => {
+  const { rooms, roomId, db, old, app } = sceneFixture(t);
+  t.mock.method(app.conversation, "isRunning", () => true);
+  const key = randomUUID(), text = "阿澄，【次日清晨】你到哪了？";
+  const turn = rooms.submit(roomId, key, text).turns[0]!;
+  assert.deepEqual(turn.before?.ledger, old);
+  assert.deepEqual(turn.boundary, { sourceTurnId: turn.turnId, sourceRevision: 1, generation: 1, reason: "explicit_later_scene" });
+  assert.deepEqual(db.read().boundary, turn.boundary);
+  const after = turn.afterLedger!;
+  assert.deepEqual(after, db.read().ledger);
+  assert.doesNotMatch(JSON.stringify(after), /昨夜|大雨|霓虹灯|门口|等车|柜台|挥手|面对面|actionOngoing/);
+  assert.equal(after.timeAndScene.fixedAppearance, "木长椅");
+  assert.equal(after.positions[0]?.holding, "车票");
+  rooms.submit(roomId, key, text);
+  assert.equal(db.read().boundary?.generation, 1);
+  rooms.revise(roomId, randomUUID(), turn.turnId, 1, "retract");
+  assert.deepEqual(db.read().ledger, old);
+  assert.equal(db.read().boundary, undefined);
+});
+
+test("room_second_actor_keeps_new_scene_from_first_actor", async t => {
+  const { rooms, roomId, secondId, completed, actors } = sceneFixture(t);
+  rooms.submit(roomId, randomUUID(), "【第二天】。阿澄，你先说。");
+  const a = await completed(1);
+  rooms.nominate(roomId, randomUUID(), secondId, a.turnId, a.revision);
+  rooms.presented(roomId, a.turnId, a.revision, a.segments.at(-1)!.segmentId);
+  const b = await completed(2);
+  assert.equal(b.before?.boundary?.generation, 1);
+  assert.deepEqual(b.before?.ledger, a.afterLedger);
+  assert.match(actors[1]!, /新站台/);
+  assert.match(actors[1]!, /放晴/);
+  assert.match(actors[1]!, /等下一班/);
+  assert.doesNotMatch(actors[1]!, /私下的/);
+});
+
+test("room_director_reads_post_boundary_ledger", async t => {
+  const { rooms, roomId, directors } = sceneFixture(t);
+  rooms.submit(roomId, randomUUID(), "【翌日】大家都在吗？");
+  for (let i = 0; i < 100 && !directors.length; i++) await delay(10);
+  assert.match(directors[0]!, /木长椅/);
+  assert.doesNotMatch(directors[0]!, /昨夜|大雨|霓虹灯|等车|面对面|私下的/);
+});
+
+test("room_future_appointment_is_not_time_jump", t => {
+  const { rooms, roomId, db, old, app } = sceneFixture(t);
+  t.mock.method(app.conversation, "isRunning", () => true);
+  for (const text of ["明天见。", "假设明天放晴。", "明天要不要去？", "次日，你要不要来？", "他说：“第二天，雨停了。”"]) {
+    rooms.submit(roomId, randomUUID(), text);
+    assert.deepEqual(db.read().ledger, old);
+    assert.equal(db.read().boundary, undefined);
+  }
+});
+
+test("room_real_midnight_does_not_advance_story", t => {
+  let now = new Date("2026-12-16T15:59:59Z");
+  const f = createFixtureWithModel({ async *stream() { throw new Error("UNEXPECTED_CHAT"); } }, { now: () => now });
+  t.mock.method(f.app.conversation, "isRunning", () => true);
+  const { rooms } = f.app.services;
+  const { roomId } = rooms.create("夜车", [f.roleId]);
+  const db = new RoomStore(join(f.app.config.dataRoot, "rooms", roomId, "room.sqlite"), rooms.list()[0]!);
+  t.after(async () => { db.db.close(); await f.close(); });
+  const state = db.read();
+  state.ledger = yesterday(state.seats[0]!, state.seats);
+  db.save(state);
+  rooms.submit(roomId, randomUUID(), "还在吗？");
+  now = new Date("2026-12-16T16:00:01Z");
+  rooms.submit(roomId, randomUUID(), "还在。");
+  assert.deepEqual(db.read().ledger, state.ledger);
+  assert.equal(db.read().boundary, undefined);
+});
+
+test("room_regeneration_uses_original_boundary_snapshot", async t => {
+  const { rooms, roomId, db, completed, actors } = sceneFixture(t);
+  rooms.submit(roomId, randomUUID(), "【次日】。阿澄，你先说。");
+  const first = await completed(1);
+  assert.equal(first.before?.boundary?.generation, 1);
+  assert.equal(first.afterLedger?.timeAndScene.weather, "放晴");
+  rooms.revise(roomId, randomUUID(), first.turnId, 1, "regenerate");
+  const redo = await completed(1, 2);
+  assert.deepEqual(redo.before, first.before);
+  assert.deepEqual(db.read().boundary, first.before?.boundary);
+  assert.doesNotMatch(actors[1]!, /放晴|昨夜|等车/);
+  rooms.revise(roomId, randomUUID(), first.turnId, 2, "retract");
+  assert.deepEqual(db.read().ledger, first.before?.ledger);
+  assert.deepEqual(db.read().boundary, first.before?.boundary);
+});
+
+test("room_boundary_preserves_private_goals_and_attire", t => {
+  const { db, old } = sceneFixture(t);
+  const { seats } = db.read();
+  const before = structuredClone(old);
+  const next = preparePublicRoomScene(old, seats, true);
+  const actor = actorScene(next, seats[0], seats);
+  assert.deepEqual(old, before);
+  assert.equal(actor.goals[0]?.title, "私下的承诺");
+  assert.equal(actor.roleAttire?.effectiveClothing, "灰风衣");
+  assert.equal(actor.characterProfiles[0]?.knowledgeBoundary, "私下的观察");
+  assert.deepEqual(actor.userLocked, old.userLocked);
+  assert.equal(actor.timeAndScene.location, "车站");
+});
+
+test("room_boundary_does_not_expose_private_scene", t => {
+  const { rooms, roomId, db, app } = sceneFixture(t);
+  t.mock.method(app.conversation, "isRunning", () => true);
+  rooms.submit(roomId, randomUUID(), "【次日】阿澄，你来。");
+  const { seats, ledger } = db.read();
+  assert.match(JSON.stringify(seats[0]), /私下的/);
+  assert.doesNotMatch(JSON.stringify([rooms.view(roomId), actorScene(ledger, seats[1], seats)]), /私下的|灰风衣/);
+});
 
 test("同名演员按角色编号更新位置，每人只读自己的潜台词",()=>{
   const a={roleId:"a",name:"阿蓝"},b={roleId:"b",name:"阿蓝"},cast=[a,b];

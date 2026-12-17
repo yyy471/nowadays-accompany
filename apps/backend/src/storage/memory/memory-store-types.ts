@@ -179,6 +179,7 @@ export interface StartedEvidence {
 
 export interface StartedBatch {
   batch: MemoryBatchRecord;
+  roomId?: string;
   /** 领取时该角色实际已有的最后一条证据，和当前窗口本批选入的末序号不同。 */
   latestEvidenceSequence: number;
   evidence: StartedEvidence[];
@@ -256,8 +257,33 @@ export interface PendingMessageStat {
   lastWindowActivityAt?: string;
 }
 
+export interface PendingRoomEvidenceStat {
+  roomId: string;
+  count: number;
+  firstSequence: number;
+  lastSequence: number;
+  lastOccurredAt: string;
+}
+
+export interface RoomEvidenceDrainScope {
+  kind: "room";
+  roomId: string;
+  throughSequence: number;
+}
+
+export interface RoomEvidenceSchedule {
+  roomId: string;
+  throughSequence: number;
+  pendingCount: number;
+  releasedCount: number;
+  lastRegisteredAt: string | null;
+  retryAt: string | null;
+}
+
 export interface StartBatchInput {
   roleId: string;
+  scope?: RoomEvidenceDrainScope;
+  excludeRooms?: boolean;
   budgetChars: number;
   outputReserveChars: number;
   includeDeferred?: boolean;

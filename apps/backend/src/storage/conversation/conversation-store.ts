@@ -1242,6 +1242,12 @@ export class ConversationStore {
     return { ...row, receiptSummary };
   }
 
+  hasAssistantAttachment(executionId: string): boolean {
+    return this.db.prepare(`SELECT 1 FROM message_attachments
+      WHERE role_id = ? AND execution_id = ? AND sender = 'assistant'
+        AND status IN ('staged', 'committed') LIMIT 1`).get(this.roleId, executionId) !== undefined;
+  }
+
   wasReplyRetry(executionId: string): boolean {
     return this.db.prepare(`SELECT 1 FROM execution_stream_events
       WHERE execution_id=? AND role_id=? AND event_type='execution_started'

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import type { RolePaths } from "../../infra/backend-paths.js";
 import { CheckpointStore } from "../conversation/checkpoint-store.js";
 import { RoleStore } from "../role/role-store.js";
+import { bindStreamNotifications, type StreamNotificationPort } from "../conversation/stream-notification.js";
 
 export type RoleStorageMode = "initialize" | "open";
 
@@ -49,8 +50,10 @@ export class RoleStorage {
     }
   }
 
-  static openExisting(paths: RolePaths): RoleStorage {
-    return new RoleStorage(paths, "open");
+  static openExisting(paths: RolePaths, notifications?: StreamNotificationPort): RoleStorage {
+    const storage = new RoleStorage(paths, "open");
+    if (notifications) bindStreamNotifications(storage.business.db, notifications);
+    return storage;
   }
 
   close(): void {

@@ -70,6 +70,14 @@ interface MessageEvidenceRow {
   created_at: string;
 }
 
+/** 普通领取和房间定时器共用释放条件，避免定时器唤醒后没有可领证据。 */
+export const RELEASED_DEFERRED_SQL = `(
+  (SELECT MAX(x.role_sequence) FROM evidence_records x WHERE x.role_id = er.role_id) > ep.deferred_after_sequence
+  AND NOT EXISTS (SELECT 1 FROM memory_triggers mt
+    WHERE mt.role_id = er.role_id AND mt.kind = 'manual'
+      AND mt.consumed_at IS NULL AND mt.batch_id IS NOT NULL)
+)`;
+
 interface ToolEvidenceRow {
   tool_call_id: string;
   status: string;

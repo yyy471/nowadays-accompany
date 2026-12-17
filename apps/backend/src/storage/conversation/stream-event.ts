@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import { recordStreamInsert } from "./stream-notification.js";
 import type { ConversationStreamEvent, ConversationStreamType } from "../../domain/conversation.js";
 
 /** 复用调用方连接。回复、演出或图片更新与流事件同一事务提交和回滚。 */
@@ -29,8 +30,10 @@ export function appendStreamEvent(db: Database.Database, roleId: string, input: 
       JSON.stringify(payload),
       input.now,
     );
+  const streamEventId = Number(result.lastInsertRowid);
+  if (input.windowId !== null) recordStreamInsert(db, { roleId, windowId: input.windowId }, streamEventId);
   return {
-    streamEventId: Number(result.lastInsertRowid),
+    streamEventId,
     roleId,
     windowId: input.windowId,
     executionId: input.executionId,

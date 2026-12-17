@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { randomUUID } from "node:crypto";
 import {
   AgentGraphRunner,
   stripInlinePerformanceTagsFromContinuation,
@@ -13,10 +14,12 @@ import type {
   ModelPort,
 } from "../../src/domain/model.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
+import { MessageAttachmentStore } from "../../src/storage/conversation/message-attachments.js";
 import { turnCheckpoints, turnHost } from "../../src/application/conversation/turn-host.js";
 import { RoleStorage } from "../../src/storage/core/role-storage.js";
 import {
   createFixtureWithModel,
+  withStorage,
   ScriptedChatModel,
   type Fixture,
 } from "../fixtures/conversation-fixture.js";
@@ -74,6 +77,7 @@ function setup(model: ModelPort): {
 function createRunner(input: {
   f: ReturnType<typeof setup>;
   deltas: string[];
+  continuitySignal?: AbortSignal;
   inline?: {
     directives: InlinePerformanceDirective[];
     bases: number[];
@@ -93,8 +97,10 @@ function createRunner(input: {
         protocol: "openai-chat",
       }),
       tools: [],
-      systemPrompt: () => "内联演出标签测试",
-      signal: new AbortController().signal,
+      systemPrompt: () => input.continuitySignal
+        ? { required: "场记保护", optional: [], stripContinuityTags: true }
+        : "内联演出标签测试",
+      signal: input.continuitySignal ?? new AbortController().signal,
       checkRunning: () => {},
       emitDelta: (text) => input.deltas.push(text),
       ensureTask: () => input.f.state.executionId,
@@ -116,6 +122,133 @@ function createRunner(input: {
     turnCheckpoints(input.f.storage.checkpoint),
   );
 }
+
+async function continuityTurn(f: Fixture, content: string) {
+  f.app.conversation.submitMessage(f.roleId, f.windowId, { sourcePlatform: "nowadays", content, submissionId: randomUUID() });
+  await f.app.conversation.waitForQuiescent(f.roleId);
+}
+
+const opening: ModelEvent[] = [{ type: "text_delta", text: "“我可以去。你能帮忙递申请吗？”" }, { type: "completed", stopReason: "stop" }];
+function brokenRecord(prefix = "", overflow = false): ModelEvent[] {
+  return [
+    { type: "text_delta", text: prefix + "<nd-continuity>私密草稿" + (overflow ? "字".repeat(257) : "") },
+    { type: "text_delta", text: "[[nd:sprite=泄露]][[nd:scene]]{}" },
+    { type: "usage", outputTokens: 39 },
+    { type: "completed", stopReason: "stop", rawResponse: { secret: "私密草稿" } },
+  ];
+}
+
+test("场记未闭合只去场记补答一次，失败、补答分别计量且不回放私有内容", async t => {
+  const model = new ScriptedChatModel([opening, brokenRecord(), brokenRecord("", true)]);
+  const f = createFixtureWithModel(model);
+  t.after(() => f.close());
+  await continuityTurn(f, "明天你要参加么？");
+  await continuityTurn(f, "第二天，事情有进展了吗？");
+  assert.deepEqual(model.requests.map(q => !!q.turnContext?.includes("<nd-continuity>")), [false, true, false]);
+  assert.doesNotMatch(JSON.stringify(model.requests), /私密草稿|sprite=泄露/u);
+  withStorage(f, ({ business: { db } }) => {
+    const calls = db.prepare("SELECT status, usage_json, raw_response_json FROM model_calls ORDER BY rowid").all();
+    assert.deepEqual(calls.slice(1), Array(2).fill({ status: "failed", usage_json: '{"outputTokens":39}', raw_response_json: null }));
+    const events = JSON.stringify(db.prepare("SELECT payload_json FROM execution_stream_events").all());
+    assert.match(events, /CONTINUITY_BLOCK_UNCLOSED/u);
+    assert.match(events, /CONTINUITY_BLOCK_TOO_LONG/u);
+    assert.doesNotMatch(events, /私密草稿|sprite=泄露/u);
+  });
+});
+
+test("场记越界保留同分片已发布的安全正文，隔离剩余演出且不补答", async t => {
+  const model = new ScriptedChatModel([opening, brokenRecord("“我去看看。”", true)]);
+  const f = createFixtureWithModel(model);
+  t.after(() => f.close());
+  await continuityTurn(f, "明天你要参加么？");
+  await continuityTurn(f, "第二天，事情有进展了吗？");
+  assert.equal(model.requests.length, 2);
+  withStorage(f, ({ business: { db } }) => {
+    assert.deepEqual(db.prepare("SELECT content,status FROM messages WHERE sender='assistant' ORDER BY sequence DESC LIMIT 1").get(),
+      { content: "“我去看看。”", status: "interrupted" });
+    assert.doesNotMatch(JSON.stringify(db.prepare("SELECT * FROM execution_stream_events").all()), /私密草稿|sprite=泄露/u);
+  });
+});
+
+test("取消与损坏的场记终帧同时抵达时仍结算用量，不落库未清洗的续轮", async t => {
+  const controller = new AbortController();
+  const f = setup({ async *stream() {
+    yield { type: "text_delta", text: "<nd-continuity>" + "私".repeat(257) };
+    controller.abort();
+    yield { type: "usage", outputTokens: 8 };
+    yield { type: "completed", stopReason: "stop", continuation: {
+      protocol: "google-gemini", modelName: "offline", baseUrl: "https://offline.invalid", items: [{ text: "私密草稿" }],
+    } };
+  } });
+  t.after(() => f.close());
+  const runner = createRunner({ f, deltas: [], continuitySignal: controller.signal });
+  await assert.rejects(runner.modelNode(f.state), { code: "MODEL_REQUEST_FAILED" });
+  assert.deepEqual(f.storage.business.db.prepare("SELECT status, usage_json, raw_response_json FROM model_calls").get(),
+    { status: "failed", usage_json: '{"outputTokens":8}', raw_response_json: null });
+});
+
+test("仅原生续轮含损坏的场记也会阻止派发，安全补答可成功提交", async t => {
+  const model = new ScriptedChatModel([opening, [
+    { type: "tool_call", callId: "do-not-send", name: "history_lookup", arguments: { scope: "spoken", query: "申请" } },
+    { type: "completed", stopReason: "tool_calls", continuation: {
+      protocol: "anthropic-messages", modelName: "offline", baseUrl: "https://offline.invalid",
+      items: [{ type: "text", text: "<nd-cont" }, { type: "text", text: "inuity>私密草稿" }],
+    } },
+  ], [{ type: "text_delta", text: "“我这就去问。”" }, { type: "completed", stopReason: "stop" }]]);
+  const f = createFixtureWithModel(model);
+  t.after(() => f.close());
+  await continuityTurn(f, "明天你要参加么？");
+  await continuityTurn(f, "第二天，事情有进展了吗？");
+  assert.equal(model.requests.length, 3);
+  assert.doesNotMatch(JSON.stringify(model.requests[2]), /nd-continuity|私密草稿|do-not-send/u);
+  withStorage(f, ({ business: { db } }) => {
+    assert.equal(db.prepare("SELECT 1 FROM execution_stream_events WHERE event_type='tool_started'").get(), undefined);
+    assert.deepEqual(db.prepare("SELECT content FROM messages WHERE sender='assistant' ORDER BY sequence DESC LIMIT 1").get(),
+      { content: "“我这就去问。”" });
+  });
+});
+
+test("场记故障遇到已暂存的助手附件不能整轮重试", async t => {
+  const model = new ScriptedChatModel([opening, () => {
+    withStorage(f, ({ business: { db } }) => {
+      const { id } = db.prepare("SELECT execution_id AS id FROM executions WHERE status='running'").get() as { id: string };
+      new MessageAttachmentStore(db, f.roleId).stageDelivered({
+        roleId: f.roleId, windowId: f.windowId, executionId: id, attachmentId: randomUUID(),
+        kind: "document", fileName: "稿件.txt", relativePath: "draft.txt", mediaType: "text/plain",
+        sha256: "a".repeat(64), byteSize: 1, width: null, height: null, now: new Date().toISOString(),
+      });
+    });
+    return brokenRecord();
+  }]);
+  const f = createFixtureWithModel(model);
+  t.after(() => f.close());
+  await continuityTurn(f, "明天你要参加么？");
+  await continuityTurn(f, "第二天，事情有进展了吗？");
+  assert.equal(model.requests.length, 2);
+  withStorage(f, ({ business: { db } }) => {
+    const row = db.prepare("SELECT payload_json AS payload FROM execution_stream_events WHERE event_type='execution_failed'").get() as { payload: string };
+    assert.match(row.payload, /CONTINUITY_BLOCK_UNCLOSED/u);
+    assert.equal(JSON.parse(row.payload).autoRetryPending, undefined);
+  });
+});
+
+test("continuity_failure_does_not_replay_tools", async t => {
+  const model = new ScriptedChatModel([opening, [
+    { type: "tool_call", callId: "check-once", name: "history_lookup", arguments: { scope: "spoken", query: "申请" } },
+    { type: "completed", stopReason: "tool_calls" },
+  ], brokenRecord()]);
+  const f = createFixtureWithModel(model);
+  t.after(() => f.close());
+  await continuityTurn(f, "明天你要参加么？");
+  await continuityTurn(f, "第二天，事情有进展了吗？");
+  assert.equal(model.requests.length, 3);
+  withStorage(f, ({ business: { db } }) => {
+    assert.equal(db.prepare("SELECT * FROM execution_stream_events WHERE event_type='tool_started'").all().length, 1);
+    const failure = db.prepare("SELECT payload_json AS payload FROM execution_stream_events WHERE event_type='execution_failed'").get() as { payload: string };
+    assert.match(failure.payload, /CONTINUITY_BLOCK_UNCLOSED/u);
+    assert.equal(JSON.parse(failure.payload).autoRetryPending, undefined);
+  });
+});
 
 test("未显式开启时内联标签原样透传", async () => {
   const f = setup(new ScriptedChatModel([[

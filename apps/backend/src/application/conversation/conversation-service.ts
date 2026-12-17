@@ -91,6 +91,7 @@ import {
 import type { CardExtensionSlot } from "./roleplay/card-runtime.js";
 import { ConversationPromptBuilder, windowKey } from "./conversation-prompt-builder.js";
 import { ConversationStreamHub } from "./conversation-stream-hub.js";
+import type { StreamWakePort } from "./conversation-stream-wake.js";
 import { ConversationRecovery } from "./conversation-recovery.js";
 import { ConversationExecutionRunner } from "./conversation-execution-runner.js";
 import { ConversationScheduler } from "./conversation-scheduler.js";
@@ -159,7 +160,8 @@ export interface ConversationServiceOptions {
     | null;
   /** 角色是否仍有对话之外的在途调用（后台记忆整理）；停止确认要一起等（283 §5 R01）。 */
   hasExternalWork?: ((roleId: string) => boolean) | null;
-  isPreparingOutfit?: (roleId: string) => boolean;
+  streamWake: StreamWakePort;
+  foregroundGuards: ConversationContext["foregroundGuards"];
   /** 后台标注的调用领取：维护检查与在途登记同步完成（283 §13 R01）。 */
   claimModelCall?:
     | ((roleId: string, resourceId: string) => ModelCallClaim)
@@ -406,7 +408,7 @@ export class ConversationService {
     private readonly bindings: ModelBindingResolver,
     private readonly memory: MemoryQueryService,
     private readonly appRoot: string,
-    options: ConversationServiceOptions = {},
+    options: ConversationServiceOptions,
   ) {
     this.now = options.now ?? (() => new Date());
     this.claimModelCall = options.claimModelCall ?? (() => ({ admitted: true, release: () => undefined }));
@@ -558,6 +560,7 @@ export class ConversationService {
       maxToolRounds,
     };
     const context: ConversationContext = {
+      streamWake: options.streamWake,
       state,
       ...promptDeps,
       prompt: new ConversationPromptBuilder({ ...promptDeps, autoRecallLimit, cardExtension: options.cardExtension }),
@@ -577,7 +580,7 @@ export class ConversationService {
       activity,
       isResourceUnderMaintenance,
       hasExternalWork: roleId => sceneExtraction?.isBusy(roleId) === true || hasExternalWork(roleId),
-      isPreparingOutfit: options.isPreparingOutfit ?? (() => false),
+      foregroundGuards: options.foregroundGuards,
       adminServices,
       onModelCallFinished,
       onFeedChange,
@@ -1948,6 +1951,7 @@ export class ConversationService {
     for (const cleanup of [...this.state.activeStreams.keys()]) {
       cleanup();
     }
+    this.context.streamWake.close();
     this.inputStates.close();
     const active = [...this.state.running.values(), ...this.state.detached];
     for (const running of active) {
@@ -1983,6 +1987,11 @@ export class ConversationService {
   }
 
   /** 是否还有属于该角色的执行或后台工具在跑；停止确认据此判断是否要等边界。 */
+  hasPendingUserMessage(roleId: string): boolean {
+    return this.context.withConversationStore(roleId, store => store.listPendingWindows()
+      .some(window => !this.state.blockedWindows.has(windowKey(roleId, window.windowId))));
+  }
+
   isRunning(roleId: string): boolean {
     return this.scheduler.isRunning(roleId) || this.context.sceneExtraction?.isBusy(roleId) === true;
   }

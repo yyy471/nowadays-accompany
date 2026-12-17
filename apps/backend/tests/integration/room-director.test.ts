@@ -303,7 +303,9 @@ test("离场期间的消息不可经导演建议回流，共享现场和本人�
     assert.ok(!directorInput.includes(hidden));
     assert.match(directorInput, /旧候车亭/);
     assert.doesNotMatch(prompts[1]!, /口令|红色信封|私下留意|私下调查|私下笔记|刚刚眨眼/);
-    assert.match(prompts[1]!, /接续原话·玩家\] 现在走吗？/);
+    assert.match(prompts[1]!, /接续第3棒 \[玩家\]/);
+    assert.match(prompts[1]!, /\[玩家\] 现在走吗？/);
+    assert.doesNotMatch(prompts[1]!, /接续原话·/);
     assert.match(prompts[1]!, /另有阿澄在场/);
     assert.match(prompts[1]!, /长椅旁/);
     rooms.nominate(id, randomUUID(), f.roleId, response.turnId, response.revision);
@@ -349,7 +351,9 @@ test("导演指定跨六棒原话时，演员能查到原话触发的本人世�
     }
     rooms.submit(id, randomUUID(), "还记得第一个问题吗？");
     await until(() => rooms.view(id).turns[7]?.status === "completed");
-    assert.match(actorPrompt, /接续原话·玩家\] 海灯何时亮/);
+    assert.match(actorPrompt, /接续第1棒 \[玩家\]/);
+    assert.match(actorPrompt, /\[玩家\] 海灯何时亮/);
+    assert.doesNotMatch(actorPrompt, /接续原话·/);
     assert.match(actorPrompt, /每逢涨潮亮两次/);
     assert.doesNotMatch(actorPrompt, /海灯通往密室/);
   } finally { await f.close(); }
@@ -597,7 +601,9 @@ test("导演可把话说给上一位演员，跨棒接续玩家原话，重演�
     assert.equal(calls, 2);
     for (const prompt of prompts.slice(1)) {
       assert.match(prompt, /本棒受话人：阿澄/);
-      assert.match(prompt, /接续原话·玩家\] 下一站是哪儿/);
+      assert.match(prompt, /接续第1棒 \[玩家\]/);
+      assert.match(prompt, /\[玩家\] 下一站是哪儿/);
+      assert.doesNotMatch(prompt, /接续原话·/);
       assert.match(prompt, /阿澄 对 晓枫/);
       assert.doesNotMatch(prompt, /离场的人/);
     }
@@ -630,7 +636,9 @@ test("同名成员按席位区分受话人，非法接话编号回退到见证�
     await until(() => rooms.view(id).turns[1]?.status === "completed");
     assert.equal(rooms.view(id).turns[1]!.replyToTurnId, player.turnId);
     assert.ok(prompt.includes("本棒受话人：晓枫（席位 " + namesake.roleId + "）"));
-    assert.ok(prompt.includes("接续原话·玩家] 等哪位？"));
+    assert.ok(prompt.includes("接续第1棒 [玩家]"));
+    assert.ok(prompt.includes("[玩家] 等哪位？"));
+    assert.doesNotMatch(prompt, /接续原话·/);
   } finally {
     await f.close();
   }

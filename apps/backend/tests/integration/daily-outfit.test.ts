@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
+import { setImmediate as tick } from "node:timers/promises";
+import { createLegacyRole } from "../fixtures/legacy-role-fixture.js";
 import { createBackendApp } from "../../src/bootstrap/app.js";
-import type { ModelEvent } from "../../src/domain/model.js";
+import type { ModelEvent, ModelRequest } from "../../src/domain/model.js";
 import { SceneLedgerStore } from "../../src/storage/conversation/scene-ledger-store.js";
 import { createEmptyWindowSceneState, roleAttireSchema } from "../../src/domain/scene-ledger.js";
 import { DailyOutfitCoordinator, parseDailyOutfitSelection } from "../../src/application/conversation/daily-outfit-coordinator.js";
 import { ModelBindingResolver } from "../../src/application/resources/model-binding-resolver.js";
 import {
   createFixture,
+  createFixtureWithModel,
+  deferred,
   ScriptedChatModel,
   withStorage,
   type Fixture,
@@ -56,6 +60,227 @@ async function importOutfit(
     home: { fileName: "home.png", data: PNG_1X1 },
   })).outfitId;
 }
+
+// 只推进选衣的前台等待，不影响真实 SQLite 事务、模型结算与输入计时。
+function controlledOutfit(t: TestContext, holdChat = false) {
+  let now = 0;
+  const timers = new Map<() => void, number>();
+  const outfit = deferred<void>(), chat = deferred<void>();
+  const started = deferred<void>(), talking = deferred<void>();
+  const selections: ModelRequest[] = [], messages: ModelRequest[] = [];
+  const f = createFixtureWithModel({
+    async *stream(request) {
+      if (request.system.includes("为角色选今日衣服")) {
+        selections.push(request);
+        started.resolve();
+        // 端口在让路后仍然持有资源，直到测试显式允许其返回。
+        await outfit.promise;
+        yield { type: "usage", outputTokens: 7 };
+        yield* reply('{"outfitId":"蓝毛衣"}');
+      } else {
+        messages.push(request);
+        talking.resolve();
+        if (holdChat) await chat.promise;
+        yield* reply("“听见了。”");
+      }
+    },
+  }, {
+    now: () => new Date("2026-11-08T01:00:00.000Z"),
+    outfitWaitClock(ms, elapsed) {
+      timers.set(elapsed, now + ms);
+      return () => timers.delete(elapsed);
+    },
+  });
+  t.after(async () => { outfit.resolve(); chat.resolve(); await f.close(); });
+  const advance = async (ms: number) => {
+    now += ms;
+    for (const [callback, due] of timers) if (due <= now) { timers.delete(callback); callback(); }
+    await tick();
+  };
+  async function prepare(target: Fixture = f) {
+    const id = target.roleId;
+    if (f.app.services.activity.view(id).state === "active") assert.equal(f.app.services.activity.requestStop(id).confirmed, true);
+    const prior = await importOutfit(target, "旧雨衣");
+    const next = await importOutfit(target, "蓝毛衣");
+    f.app.services.roles.setState(id, { state: { outfitId: prior, outfitReviewedOn: "2026-11-07" } });
+    f.app.services.activity.resume(id);
+    await tick();
+    return { prior, next };
+  }
+  async function another(name: string) {
+    const role = createLegacyRole(f.app, { displayName: name, definition: { text: name } });
+    const { resourceId } = f.app.services.resources.listBindings(f.roleId)[0]!;
+    f.app.services.resources.replaceBindings(role.roleId, [
+      { resourceId, modelName: "offline-chat", enabled: true, capability: "chat_model" },
+    ]);
+    const target = { ...f, roleId: role.roleId, windowId: role.defaultWindowId };
+    await prepare(target);
+    return target;
+  }
+  const state = () => f.app.services.roles.getState(f.roleId).state;
+  return { ...f, state, prepare, another, timers, selections, messages, advance, outfit, chat, started, talking };
+}
+
+const limit = { timeout: 15_000 };
+
+test("queued_outfit_never_blocks_foreground_message", limit, async t => {
+  const f = controlledOutfit(t);
+  await f.prepare();
+  await f.another("甲");
+  const target = await f.another("乙");
+  assert.equal(f.selections.length, 2);
+  submit(target, "你在吗？");
+  await f.talking.promise;
+  await f.app.conversation.waitForIdle(target.roleId);
+  assert.equal(f.messages.length, 1);
+  assert.equal(f.timers.size, 0);
+  f.outfit.resolve();
+  await tick();
+  assert.equal(f.selections.length, 2);
+});
+
+test("slow_outfit_yields_to_direct_message", limit, async t => {
+  const f = controlledOutfit(t);
+  const { prior } = await f.prepare();
+  await f.started.promise;
+  submit(f, "现在穿什么？");
+  await f.advance(199);
+  f.app.conversation.wakePendingWork(f.roleId);
+  assert.equal(f.timers.size, 1);
+  assert.equal(f.messages.length, 0);
+  assert.equal(f.selections[0]!.signal?.aborted, false);
+  await f.advance(1);
+  await f.talking.promise;
+  assert.equal(f.selections[0]!.signal?.aborted, true);
+  assert.match(f.messages[0]!.turnContext!, /旧雨衣/u);
+  await f.app.conversation.waitForIdle(f.roleId);
+  assert.equal(f.app.services.messages.list(f.roleId, f.windowId, 0, 10).segments[0]?.outfitId, prior);
+  f.outfit.resolve();
+  await tick();
+  assert.equal(f.state().outfitId, prior);
+  assert.equal(f.state().outfitReviewedOn, "2026-11-07");
+});
+
+test("fast_outfit_preserves_cold_start_selection", limit, async t => {
+  const f = controlledOutfit(t);
+  const { next } = await f.prepare();
+  submit(f, "你在吗？");
+  await f.advance(100);
+  assert.equal(f.messages.length, 0);
+  f.outfit.resolve();
+  await f.talking.promise;
+  assert.equal(f.timers.size, 0);
+  assert.equal(f.state().outfitId, next);
+  assert.match(f.messages[0]!.turnContext!, /蓝毛衣/u);
+  assert.equal(f.selections[0]!.signal?.aborted, false);
+});
+
+test("cancelled_outfit_cannot_overwrite_manual_change", limit, async t => {
+  const f = controlledOutfit(t);
+  await f.prepare();
+  const manual = await importOutfit(f, "手选外套");
+  submit(f, "我们走吧。");
+  await f.advance(200);
+  await f.app.conversation.waitForIdle(f.roleId);
+  f.app.services.roles.setState(f.roleId, { state: { outfitId: manual } });
+  f.outfit.resolve();
+  await tick();
+  assert.equal(f.state().outfitId, manual);
+  assert.equal(f.state().outfitReviewedOn, undefined);
+});
+
+test("cancelled_outfit_can_retry_same_day", limit, async t => {
+  const f = controlledOutfit(t);
+  const { next } = await f.prepare();
+  submit(f, "出门吗？");
+  await f.advance(200);
+  await f.app.conversation.waitForIdle(f.roleId);
+  f.outfit.resolve();
+  await tick();
+  assert.equal(f.state().outfitReviewedOn, "2026-11-07");
+  assert.equal(f.app.services.activity.requestStop(f.roleId).confirmed, true);
+  f.app.services.activity.resume(f.roleId);
+  await tick();
+  assert.equal(f.selections.length, 2);
+  assert.equal(f.state().outfitReviewedOn, "2026-11-08");
+  assert.equal(f.state().outfitId, next);
+});
+
+test("protected_story_attire_survives_outfit_preemption", limit, async t => {
+  const f = controlledOutfit(t);
+  const { prior } = await f.prepare();
+  const attire = roleAttireSchema.parse({ baseOutfitId: prior, state: "modified", effectiveClothing: "雨衣袖口卷起" });
+  withStorage(f, ({ business }) => new SceneLedgerStore(business.db, f.roleId).saveWindowState({
+    windowId: f.windowId, now: "2026-11-07T22:00:00.000Z",
+    state: { ...createEmptyWindowSceneState("story"), roleAttire: attire },
+  }));
+  submit(f, "接着走。");
+  await f.advance(200);
+  await f.app.conversation.waitForIdle(f.roleId);
+  f.outfit.resolve();
+  await tick();
+  const state = f.app.conversation.getWindowSceneState(f.roleId, f.windowId).state;
+  assert.equal(state.timeAndScene.clockMode, "story");
+  assert.equal(state.roleAttire?.state, "modified");
+  assert.equal(state.roleAttire?.baseOutfitId, prior);
+});
+
+test("outfit_preemption_keeps_room_exclusive", limit, async t => {
+  const f = controlledOutfit(t, true);
+  await f.prepare();
+  const rooms = f.app.services.rooms;
+  const { roomId } = rooms.create("点名", [f.roleId]);
+  rooms.nominate(roomId, randomUUID(), f.roleId, null, null);
+  await f.advance(199);
+  assert.equal(f.messages.length, 0);
+  await f.advance(1);
+  await f.talking.promise;
+  assert.equal(rooms.isRunning(f.roleId), true);
+  assert.equal(f.selections[0]!.signal?.aborted, true);
+  submit(f, "请看直聊。");
+  await tick();
+  assert.equal(f.messages.length, 1);
+  assert.equal(f.app.conversation.isRunning(f.roleId), false);
+  f.chat.resolve();
+  await f.app.conversation.waitForIdle(f.roleId);
+  assert.equal(f.messages.length, 2);
+  assert.equal(rooms.isRunning(f.roleId), false);
+});
+
+test("outfit_stop_waits_for_call_cleanup", limit, async t => {
+  const f = controlledOutfit(t);
+  await f.prepare();
+  submit(f, "先说句话。");
+  await f.advance(200);
+  await f.app.conversation.waitForIdle(f.roleId);
+  const activity = f.app.services.activity;
+  assert.equal(activity.requestStop(f.roleId).confirmed, false);
+  assert.equal(activity.view(f.roleId).state, "stopping");
+  f.outfit.resolve();
+  await tick();
+  assert.equal(activity.view(f.roleId).state, "stopped");
+  assert.deepEqual(withStorage(f, s => s.business.db.prepare(
+    "SELECT status, error_code, usage_json FROM model_calls WHERE purpose='autonomous'").get()),
+    { status: "failed", error_code: "DAILY_OUTFIT_SELECTION_CANCELLED", usage_json: '{"outputTokens":7}' });
+});
+
+test("排队选衣不阻塞玩家点名，自动选角仍等待正常选衣", limit, async t => {
+  const f = controlledOutfit(t);
+  await f.prepare();
+  await f.another("甲");
+  const other = await f.another("乙");
+  const rooms = f.app.services.rooms;
+  const first = rooms.create("普通发言", [f.roleId]);
+  rooms.submit(first.roomId, randomUUID(), "有人吗？");
+  assert.equal(rooms.view(first.roomId).waitReason, "ROLE_BUSY");
+  assert.equal(f.timers.size, 0);
+  const second = rooms.create("点名", [other.roleId]);
+  rooms.submit(second.roomId, randomUUID(), "乙，你先说。");
+  await f.talking.promise;
+  assert.equal(f.selections.length, 2);
+  assert.equal(f.timers.size, 0);
+  assert.equal(f.selections[0]!.signal?.aborted, false);
+});
 
 test("cold start picks daily clothes before replying and preserves the story's outfit", { timeout: 60_000 }, async () => {
   const clock = { now: new Date("2026-11-08T01:00:00.000Z") };

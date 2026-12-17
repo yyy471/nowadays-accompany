@@ -11,6 +11,7 @@ import type { ChatModelPortFactory } from "../application/conversation/turn-mode
 import { AutonomyService } from "../application/conversation/autonomy-service.js";
 import { FeedEventHub } from "../application/conversation/feed-events.js";
 import { DailyOutfitCoordinator } from "../application/conversation/daily-outfit-coordinator.js";
+import { ConversationStreamWake } from "../application/conversation/conversation-stream-wake.js";
 import { HttpModelAdapter } from "../model/protocols.js";
 import { AppearanceService } from "../application/media/appearance-service.js";
 import { GlobalVoiceService } from "../application/media/global-voice-service.js";
@@ -79,6 +80,7 @@ export interface BackendAppOptions {
   now?: () => Date;
   timeZone?: string;
   typingMs?: number;
+  outfitWaitClock?: import("../application/conversation/daily-outfit-coordinator.js").OutfitWaitClock;
   autoRecallLimit?: number;
   maxToolRounds?: number;
   createTurnEngine?: import("../application/conversation/turn-engine.js").TurnEngineFactory;
@@ -90,6 +92,7 @@ export interface BackendAppOptions {
   memoryWindowBaseMessages?: number;
   memoryTriggerStepMessages?: number;
   memoryIdleMs?: number;
+  memoryRoomMergeMs?: number;
   disableMemoryRuntime?: boolean;
   /** DL-224 / DL-225：被动自主反思触发周期与晚间回顾配置（测试可调）。 */
   autonomyReflection?: import("../application/conversation/autonomy-reflection.js").AutonomyReflectionOptions;
@@ -147,8 +150,9 @@ export function createBackendApp(
     checkAppDatabaseFiles(config);
     appStore = new AppStore(config.appDatabasePath);
     recoverRoleTransfer(config, appStore);
-    roleAccess = new RoleAccess(appStore, config.dataRoot);
-    const app = assembleBackendApp(config, appStore, options, roleAccess, stop => { stopStartup = stop; });
+    const streamWake = new ConversationStreamWake();
+    roleAccess = new RoleAccess(appStore, config.dataRoot, streamWake);
+    const app = assembleBackendApp(config, appStore, options, roleAccess, streamWake, stop => { stopStartup = stop; });
     let closing: Promise<void> | undefined;
     return {
       ...app,
@@ -179,7 +183,8 @@ export function createBackendApp(
 }
 
 function assembleBackendApp(
-  config: BackendConfig, appStore: AppStore, options: BackendAppOptions, roleAccess: RoleAccess, registerStartupStop: (stop: () => Promise<void>) => void,
+  config: BackendConfig, appStore: AppStore, options: BackendAppOptions, roleAccess: RoleAccess,
+  streamWake: ConversationStreamWake, registerStartupStop: (stop: () => Promise<void>) => void,
 ): BackendApp {
   const now = options.now ?? (() => new Date());
   // 出站网络：策略持久化在 app_meta，每个应用单独持有分派器；模型请求经它决定直连或代理。
@@ -298,6 +303,7 @@ function assembleBackendApp(
   const modelPortFactory: ChatModelPortFactory = options.modelPortFactory ?? (binding =>
     new HttpModelAdapter(binding.config, credentials.boundValue(binding.resourceId, binding.config), {outbound: outboundNetwork}));
   const dailyOutfit = new DailyOutfitCoordinator({
+    ...(options.outfitWaitClock && { waitClock: options.outfitWaitClock }),
     access: roleAccess, bindings, now, timeZone: options.timeZone,
     model: modelPortFactory,
     claim: (roleId, resourceId) => resourceService.claimModelCall(roleId, resourceId),
@@ -419,6 +425,8 @@ function assembleBackendApp(
           ...(options.memoryIdleMs === undefined
             ? {}
             : { idleMs: options.memoryIdleMs }),
+          ...(options.memoryRoomMergeMs === undefined ? {} : { roomMergeMs: options.memoryRoomMergeMs }),
+          canOrganizeRooms: roleId => activity.gate.canStart(roleId),
           // 维护窗口内暂缓后台记忆调用，结束后重新唤醒（283 R01/R02）。
           maintenance: (resourceId) =>
             resourceService.isUnderMaintenance(resourceId),
@@ -523,6 +531,7 @@ function assembleBackendApp(
       memoryRuntime,
       autonomy,
       activity: activity.gate,
+      streamWake,
       // 维护中的模型服务暂缓新执行与调用领取（283 R01）。
       isResourceUnderMaintenance: (resourceId) =>
         resourceService.isUnderMaintenance(resourceId),
@@ -534,7 +543,11 @@ function assembleBackendApp(
         roomWork(roleId) || dailyOutfit.isBusy(roleId) ||
         (memoryRuntime?.isBusy(roleId) ?? false) ||
         memoryService.isBackfilling(roleId),
-      isPreparingOutfit: roleId => dailyOutfit.isPreparing(roleId) || roomBusy(roleId),
+      foregroundGuards: {
+        isRoomBusy: roleId => roomBusy(roleId),
+        isRoleDeleting: roleId => isRoleDeleting(roleId),
+        outfitPreparation: dailyOutfit,
+      },
       // 后台句段标注的调用领取（283 §13 R01）。
       claimModelCall: (roleId, resourceId) =>
         resourceService.claimModelCall(roleId, resourceId),
@@ -602,6 +615,7 @@ function assembleBackendApp(
     // 恢复后把停止时暂停的原任务链与到期待办接回调度（RA-R02）。
     stopExchanges: (roleId) => {
       stopRoomRole(roleId);
+      conversation.closeStreams(roleId);
       conversation.cancelRoleStageVerifications(roleId);
       conversation.cancelRoleSceneExtraction(roleId);
       autonomy.coplay.discard(batch => batch.roleId === roleId);
@@ -613,6 +627,7 @@ function assembleBackendApp(
     },
     resumeWork: (roleId) => {
       dailyOutfit.request(roleId);
+      memoryRuntime?.kick(roleId);
       conversation.rescheduleAfterStop(roleId);
     },
   });
@@ -710,7 +725,7 @@ function assembleBackendApp(
         if (options.modelPortFactory === undefined) credentials.boundValue(binding.resourceId, binding.config);
       },
       exists: id => appStore.getRoleIndex(id)?.initStatus === "ready" && !isRoleDeleting(id),
-      canStart: id => activity.gate.canStart(id), preparing: id => dailyOutfit.isPreparing(id),
+      canStart: id => activity.gate.canStart(id), outfitPreparation: dailyOutfit,
       kickMemory: id => memoryRuntime?.kick(id), externalIdle, wakePendingWork, now, timeZone: options.timeZone,
     }),
   });

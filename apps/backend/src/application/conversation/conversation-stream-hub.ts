@@ -1,8 +1,8 @@
-import { setImmediate as yieldBatch, setTimeout as delay } from "node:timers/promises";
+import { setImmediate as yieldBatch } from "node:timers/promises";
 import { StreamReplay } from "../../storage/conversation/stream-replay.js";
 import type { ConversationContext, StreamEventsInput } from "./conversation-internal-types.js";
 
-interface StreamHubDeps extends Pick<ConversationContext, "timeZone" | "schedule"> {
+interface StreamHubDeps extends Pick<ConversationContext, "timeZone" | "schedule" | "streamWake"> {
   readonly state: Pick<ConversationContext["state"], "activeStreams" | "closed">;
   readonly roleAccess: Pick<ConversationContext["roleAccess"], "borrow">;
   readonly inputStates: Pick<ConversationContext["inputStates"], "clearClient">;
@@ -21,6 +21,7 @@ export class ConversationStreamHub {
         cleanup();
       }
     }
+    this.ctx.streamWake.closeRole(roleId);
   }
 
   async streamEvents(input: StreamEventsInput): Promise<void> {
@@ -91,8 +92,11 @@ export class ConversationStreamHub {
         connection: "keep-alive",
       });
       response.flushHeaders?.();
+      const key = { roleId: input.roleId, windowId: input.windowId };
+      const wake = this.ctx.streamWake;
       let lastHeartbeat = Date.now();
       while (active()) {
+        const generation = wake.generation(key);
         const events = store.listStreamEventsAfter(input.windowId, cursor, 200);
         for (const event of events) {
           if (!active()) return;
@@ -113,7 +117,7 @@ export class ConversationStreamHub {
           lastHeartbeat = Date.now();
           if (!response.write(": heartbeat\n\n")) await waitForDrain();
         }
-        await delay(100, undefined, { ref: false, signal });
+        if (active()) await wake.wait(key, generation, signal, Math.max(0, lastHeartbeat + 15_000 - Date.now()));
       }
     } catch (error) {
       if (!signal.aborted) throw error;

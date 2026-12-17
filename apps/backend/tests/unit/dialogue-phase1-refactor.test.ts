@@ -765,6 +765,13 @@ test("§8.2 #4 unit + P1R-04 流式超限思考块按累计总长截断，P1R-03
   assert.equal(parser.truncatedCount, 1);
   assert.equal(parser.push("安全恢复输出").text + parser.flush().text, "安全恢复输出");
 
+  // 思考块超限恢复不适用于场记。两种协议分别使用独立上限。
+  const mixed = new InlineThinkTagParser({ continuity: true, maxBlockLength: 4, maxContinuityLength: 6 });
+  assert.equal(mixed.push("<think>12345").truncatedCount, 1);
+  assert.equal(mixed.push("正文<nd-continuity>123456").text, "正文");
+  assert.equal(mixed.push("7</nd-continuity>").fault, "CONTINUITY_BLOCK_TOO_LONG");
+  assert.equal(mixed.push("不可恢复").text, "");
+
   // P1R-03：token 预算包含 assistant continuation 与用户图片 1024 口径、非分层 dateNote/footer，且不超 budgetLimit。
   const bigThinking = "推理内容".repeat(400);
   const selectedTokens = selectAgentContext({

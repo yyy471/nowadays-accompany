@@ -2,7 +2,7 @@ type Place={roleId:string;assetId?:string;category:'indoor'|'street'|'outdoor'|'
 
 export type Seat = {roleId:string; name:string; present:boolean; available:boolean; homeAssetId?:string|null; assetId:string|null};
 export type Turn = {seq:number;turnId:string; revision:number; addressedTo?:string[]; speakerRoleId:string|null; name:string; content:string; seatSnapshot?:Seat; before?:{background?:Place|null}; scene?:{assetId:string;layer:'background'|'full_scene'}|null; assetId:string|null;
-  kind:'role'|'user'|'narrator'; status:string; segments:{segmentId:string;text:string;kind?:string;otherSpeaker?:string;spriteMotion?:import('../types').SpriteMotion;assetId?:string;homeAssetId?:string;background?:Place}[]; sealed:boolean; deleted?:boolean};
+  kind:'role'|'user'|'narrator'; status:string; segments:{segmentId:string;text:string;voice?:string;kind?:string;otherSpeaker?:string;spriteMotion?:import('../types').SpriteMotion;assetId?:string;homeAssetId?:string;background?:Place}[]; sealed:boolean; deleted?:boolean};
 export type RoomName = {roomId:string; name:string; metadataRevision:number};
 export type Index = RoomName & {directorResourceId:string|null; directorModelName:string|null; unavailable?:string};
 export type Page = {turns:Turn[]; nextBefore:number|null};

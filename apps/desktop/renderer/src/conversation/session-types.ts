@@ -105,6 +105,8 @@ export interface StoryRetryState {
 }
 
 export interface ConversationSnapshot extends PerformanceSnapshot {
+  /** 同一窗口重新加载后行号会重新分配，旧演出资源不能复用。 */
+  generation: number;
   pendingStage?: string;
   phoneMessages?: PerfRow[];
   phonePending?: boolean;

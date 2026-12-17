@@ -70,7 +70,9 @@ export class ConversationPromptBuilder {
     recent: readonly ConversationMessageView[],
     extraQuery = "",
     storyClock = false,
+    signal?: AbortSignal,
   ): Promise<{ briefs: RecallBrief[]; warning: string | null }> {
+    signal?.throwIfAborted();
     const query = recallContextQuery(pendingMessages, recent, extraQuery);
     if (!query) return { briefs: [], warning: null };
     // 借来的上一轮台词、故事上下文和文件名不能给本次回忆强加日期。
@@ -84,8 +86,9 @@ export class ConversationPromptBuilder {
           ...dates,
           limit: this.ctx.autoRecallLimit,
         },
-        { mode: "auto", executionId },
+        { mode: "auto", executionId, ...(signal && { signal }) },
       );
+      signal?.throwIfAborted();
       return {
         briefs: result.items.map((item) => ({
           retrievalId: result.retrievalId,
@@ -98,6 +101,7 @@ export class ConversationPromptBuilder {
         warning: null,
       };
     } catch (error) {
+      signal?.throwIfAborted();
       return {
         briefs: [],
         warning:

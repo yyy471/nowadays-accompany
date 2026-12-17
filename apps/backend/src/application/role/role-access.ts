@@ -8,6 +8,7 @@ import {
 } from "../../domain/errors.js";
 import type { AppStore, RoleIndexRecord } from "../../storage/core/app-store.js";
 import { RoleStorage } from "../../storage/core/role-storage.js";
+import type { StreamNotificationPort } from "../../storage/conversation/stream-notification.js";
 
 export interface RoleStorageLease { storage: RoleStorage; release(): void }
 interface PoolEntry {
@@ -22,6 +23,7 @@ export class RoleAccess {
   constructor(
     private readonly appStore: AppStore,
     private readonly dataRoot: string,
+    private readonly notifications?: StreamNotificationPort,
   ) {}
 
   getIndex(roleId: string): RoleIndexRecord {
@@ -63,7 +65,7 @@ export class RoleAccess {
     }
     if (!entry) {
       let storage: RoleStorage;
-      try { storage = RoleStorage.openExisting(rolePaths(this.dataRoot, roleId)); }
+      try { storage = RoleStorage.openExisting(rolePaths(this.dataRoot, roleId), this.notifications); }
       catch (error) { throw toStorageError(error); }
       entry = { storage, refs: 0 };
       this.entries.set(roleId, entry);

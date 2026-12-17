@@ -35,6 +35,8 @@ import type {
   MemoryStatus,
   NextSegment,
   PendingMessageStat,
+  PendingRoomEvidenceStat,
+  RoomEvidenceSchedule,
   PendingTrigger,
   RecordRecallInput,
   RefineEventInput,
@@ -59,6 +61,9 @@ export type {
   MemoryStatus,
   NextSegment,
   PendingMessageStat,
+  PendingRoomEvidenceStat,
+  RoomEvidenceDrainScope,
+  RoomEvidenceSchedule,
   PendingTrigger,
   RecordRecallInput,
   RefineEventInput,
@@ -109,6 +114,14 @@ export class MemoryStore {
     return this.batches.listPendingTriggers(roleId);
   }
 
+  pendingRoomEvidenceStats(roleId: string): PendingRoomEvidenceStat[] {
+    return this.evidence.pendingRoomEvidenceStats(roleId);
+  }
+
+  roomEvidenceSchedule(roleId: string): RoomEvidenceSchedule[] {
+    return this.evidence.roomEvidenceSchedule(roleId);
+  }
+
   pendingMessageStats(roleId: string): PendingMessageStat[] {
     return this.evidence.pendingMessageStats(roleId);
   }
@@ -128,12 +141,12 @@ export class MemoryStore {
     return this.batches.reconcileFinishedTaskTriggers(roleId, now);
   }
 
-  nextFailedRetryAt(roleId: string): string | null {
-    return this.evidence.nextFailedRetryAt(roleId);
+  nextFailedRetryAt(roleId: string, excludeRooms = false): string | null {
+    return this.evidence.nextFailedRetryAt(roleId, excludeRooms);
   }
 
-  hasDueFailedEvidence(roleId: string, now: string): boolean {
-    return this.evidence.hasDueFailedEvidence(roleId, now);
+  hasDueFailedEvidence(roleId: string, now: string, excludeRooms = false): boolean {
+    return this.evidence.hasDueFailedEvidence(roleId, now, excludeRooms);
   }
 
   startBatch(input: StartBatchInput): StartedBatch | null {

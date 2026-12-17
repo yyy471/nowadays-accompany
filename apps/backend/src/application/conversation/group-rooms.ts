@@ -12,6 +12,8 @@ import { segmentMessage } from "../../domain/message-segments.js";
 import { segmentDirectives } from "../../domain/segment-performance.js";
 import { ROOM_STAGE_HISTORY_LIMIT, type RoomActorInput, type RoomActorResult } from "./room-actor.js";
 import { playerAddress } from "./room-address.js";
+import { startsLaterScene } from "./dialogue-continuity.js";
+import { preparePublicRoomScene } from "./room-ledger.js";
 import type { RoomTaskAnchor } from "./task-lifecycle.js";
 import type { RoomSceneState, RoomSeat, RoomTurn } from "./room-turn.js";
 
@@ -30,7 +32,8 @@ interface RoomDeps {
   available(id: string): boolean;
   observeActivity?(listener: (roleId: string) => void): () => void;
   exists(id: string): boolean;
-  busy(id: string): boolean;
+  busy(id: string, foreground?: boolean): boolean;
+  prepareForeground?(id: string): Promise<void> | void;
   idle(id: string): void;
   enrich(input: RoomActorInput): Promise<void>;
   actor(input: RoomActorInput): Promise<RoomActorResult>;
@@ -44,7 +47,19 @@ interface RoomDeps {
 const conflict = (message: string) => new AppError(409, "ROOM_STATE_CHANGED", message);
 const anchor = (turn: RoomTurn) => turn.turnId + "/" + turn.revision;
 function sceneBefore(state:State,present:string[]):RoomSceneState {
-  return {background:state.background??null,present,cast:state.seats.filter(s=>present.includes(s.roleId)).map(({roleId,name})=>({roleId,name})),...(state.ledger?{ledger:state.ledger}:{})};
+  return {
+    background: state.background ?? null, present,
+    cast: state.seats.filter(s => present.includes(s.roleId)).map(({roleId, name}) => ({roleId, name})),
+    ...(state.ledger && { ledger: state.ledger }), ...(state.boundary && { boundary: state.boundary }),
+  };
+}
+
+function restoreScene(state: State, before: RoomSceneState | undefined) {
+  state.background = before?.background ?? null;
+  if (before?.ledger) state.ledger = before.ledger;
+  else delete state.ledger;
+  if (before?.boundary) state.boundary = before.boundary;
+  else delete state.boundary;
 }
 export class GroupRooms {
   private readonly stores = new Map<string, RoomStore>();
@@ -194,7 +209,7 @@ export class GroupRooms {
     // 单次提交最多封存上一棒并追加新棒。跨版本、首次连接和重连都发送最近一页。
     const incremental = previousVersion !== undefined && state.version === previousVersion + 1;
     const page = this.history(id, undefined, incremental ? 2 : 40);
-    return { ...room.info, version: state.version, ledger: state.ledger, used: state.used, pending: state.pending,
+    return { ...room.info, version: state.version, ledger: state.ledger, boundary: state.boundary, used: state.used, pending: state.pending,
       presented: state.presented, waitReason: state.waitReason, ...page,
       ...(incremental ? { baseVersion: previousVersion } : {}),
       seats: this.seats(state) };
@@ -410,8 +425,21 @@ export class GroupRooms {
       const turn = this.makeTurn(state, "user", "user");
       turn.replyToTurnId = last?.turnId ?? null;
       turn.before = sceneBefore(state,turn.witnesses);
-      const { targets } = playerAddress(text, turn.before.cast ?? []);
+      const cast = turn.before.cast ?? [];
+      const { targets } = playerAddress(text, cast);
       if (targets.length) turn.addressedTo = targets;
+      // 先读完整原文。仅允许在场者的明确呼语置于场记之前，不从转述或假设中截取日期。
+      const lead = /^\s*[@＠]?([^，,:：\s]+)[，,:：\s]+/u.exec(text);
+      const addressed = lead && cast.some(s => s.name === lead[1]);
+      if (startsLaterScene([{ content: text }]) ||
+          (addressed && startsLaterScene([{ content: text.slice(lead[0].length) }]))) {
+        turn.boundary = state.boundary = {
+          sourceTurnId: turn.turnId, sourceRevision: turn.revision,
+          generation: (state.boundary?.generation ?? 0) + 1, reason: "explicit_later_scene",
+        };
+        const ledger = preparePublicRoomScene(state.ledger, state.seats, true);
+        if (ledger) turn.afterLedger = state.ledger = ledger;
+      }
       this.finish(turn, text);
       room.insert(turn);
       state.activePlayerTurnId = turn.turnId;
@@ -470,10 +498,9 @@ export class GroupRooms {
         const member = state.seats.find(s => s.roleId === t.speakerRoleId);
         if (member && t.preSeat)
           state.seats[state.seats.indexOf(member)]={...t.preSeat,present:member.present};
-        state.background = t.before?.background ?? null;
-        if(t.before?.ledger)state.ledger=t.before.ledger;
-        else delete state.ledger;
+        restoreScene(state, t.before);
         delete t.afterLedger;
+        delete t.boundary;
         t.deleted = true;
         t.sealed = true;
         t.content = "";
@@ -637,7 +664,21 @@ export class GroupRooms {
       const selected = "roleId" in direction ? direction.roleId : null;
       const seat = (continuation ? last?.seatSnapshot : undefined) ?? redo?.preSeat ?? redo?.seatSnapshot ?? candidates.find(s => s.roleId === selected) ?? candidates[0]!;
       const cue = "cue" in direction ? direction.cue.trim() : null;
-      if (!cue && (!this.deps.available(seat.roleId) || this.deps.busy(seat.roleId) || this.isRunning(seat.roleId))) {
+      const foreground = !continuation && !redo && (state.pending === seat.roleId ||
+        address?.called === seat.roleId || !!address?.ordered && address.targets[state.used] === seat.roleId);
+      if (!cue && foreground && !this.isRunning(seat.roleId) && this.deps.available(seat.roleId)) {
+        const waiting = this.deps.prepareForeground?.(seat.roleId);
+        if (waiting) {
+          await waiting;
+          // 等待期间可能已换棒、停机、开始输入，或者直聊已领取同一角色。
+          if (controller.signal.aborted || this.closed || room.read().version !== state.version) return;
+          if ([...this.typing.get(id)?.values() ?? []].some(until => until > Date.now())) {
+            this.later(id, 200);
+            return;
+          }
+        }
+      }
+      if (!cue && (!this.deps.available(seat.roleId) || this.isRunning(seat.roleId) || this.deps.busy(seat.roleId, foreground))) {
         if (state.waitReason !== "ROLE_BUSY") {
           state.waitReason = "ROLE_BUSY";
           this.changed(room, state);
@@ -667,6 +708,7 @@ export class GroupRooms {
             // 刚回场时不把离场前的旧问题自动当成当前提问，也不让演员把本人上一棒当成提问者。
             const target = requested ?? (latest && canReply(latest) ? latest : undefined);
             turn.replyToTurnId = target?.turnId ?? null;
+            if (target) turn.replyToRevision = target.revision;
             turn.beatIntent = direction.replyToTurnId && !requested ? "" : direction.beatIntent ?? "";
             const fallback = target?.kind === "user" ? "player" : target?.speakerRoleId;
             const validRecipient = (id: string) => id === "player" || (id !== seat.roleId && turn.witnesses.includes(id));
@@ -677,6 +719,7 @@ export class GroupRooms {
           }
         }
         if (redo) {
+          restoreScene(state, turn.before);
           delete turn.afterLedger;
           room.update(turn);
           state.redo = null;
@@ -707,7 +750,11 @@ export class GroupRooms {
       this.publish(id);
       try {
         const history = room.actorHistory(seat.roleId, turn.seq, seat.summarizedThrough, ROOM_STAGE_HISTORY_LIMIT);
+        // 摘要前的接续原话单独读取，绝不扩大历史或阶段证据窗口。
+        const replySource = turn.replyToTurnId && !history.some(t => t.turnId === turn.replyToTurnId)
+          ? room.find(turn.replyToTurnId) : undefined;
         const input = { roomId: id, name: room.info.name, turn, seat: { ...seat }, history, signal: controller.signal,
+          ...(replySource?.witnesses.includes(seat.roleId) && { replySource }),
           ...(state.activePlayerTurnId ? { activePlayerTurnId: state.activePlayerTurnId } : {}),
           ...(continuation ? { pendingTask: continuation } : {}),
           releaseSlot: () => {

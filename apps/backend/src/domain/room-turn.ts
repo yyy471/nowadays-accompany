@@ -37,8 +37,19 @@ export type RoomBackground = SceneBackground & {
   bookRevision: number;
 };
 
-export interface RoomSceneState {
+export interface RoomSceneBoundary {
+  sourceTurnId: string;
+  sourceRevision: number;
+  generation: number;
+  reason: "explicit_later_scene";
+}
+
+export interface RoomScenePreparation {
   ledger?: RoomLedger;
+  boundary?: RoomSceneBoundary;
+}
+
+export interface RoomSceneState extends RoomScenePreparation {
   cast?: Array<{ roleId: string; name: string }>;
   background: RoomBackground | null;
   present: string[];
@@ -46,10 +57,13 @@ export interface RoomSceneState {
 
 export interface RoomTurn {
   replyToTurnId?: string | null;
+  replyToRevision?: number;
   beatIntent?: string;
   addressedTo?: string[];
   before?: RoomSceneState;
   afterLedger?: RoomLedger;
+  /** 仅标记触发换场的玩家棒，后继棒通过 before 继承。 */
+  boundary?: RoomSceneBoundary;
   turnId: string;
   revision: number;
   seq: number;
@@ -86,8 +100,7 @@ export interface RoomTurn {
   deliveryPending: boolean;
   createdAt: string;
 }
-export interface RoomState {
-  ledger?: RoomLedger;
+export interface RoomState extends RoomScenePreparation {
   background?: RoomBackground | null;
   seats: RoomSeat[];
   /** 仅在由本条玩家发言发起的自动轮次内沿用点名、依次发言与静默要求。 */

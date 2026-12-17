@@ -10,8 +10,31 @@ import type { RoleAccess } from "../role/role-access.js";
 import { resolveActiveRoleCardProjection } from "../role/role-card-compiler.js";
 import type { ModelBindingResolver, ResolvedModelBinding } from "../resources/model-binding-resolver.js";
 import type { ModelCallClaim } from "../resources/model-maintenance.js";
+import type { OutfitPreparationPort, OutfitPreparationState } from "./conversation-internal-types.js";
+
+export type OutfitWaitClock = (ms: number, elapsed: () => void) => () => void;
+
+const waitForOutfit: OutfitWaitClock = (ms, elapsed) => {
+  const timer = setTimeout(elapsed, ms);
+  timer.unref();
+  return () => clearTimeout(timer);
+};
+
+interface OutfitAttempt {
+  roleId: string;
+  generation: number;
+  controller: AbortController;
+  localDate: string;
+  expectedStateVersion: number;
+}
+
+type ActiveOutfit = Pick<OutfitAttempt, "roleId" | "generation" | "controller"> & {
+  completion: Promise<void>;
+  foreground?: { ready: Promise<void>; release(): void };
+};
 
 interface DailyOutfitDeps {
+  waitClock?: OutfitWaitClock;
   access: RoleAccess;
   bindings: ModelBindingResolver;
   model: (binding: ResolvedModelBinding) => ModelPort;
@@ -26,8 +49,9 @@ interface DailyOutfitDeps {
   onModelCallFinished: (event: TokenUsageCallEvent) => void;
 }
 
-export class DailyOutfitCoordinator {
-  private readonly active = new Map<string, { controller: AbortController; completion: Promise<void> }>();
+export class DailyOutfitCoordinator implements OutfitPreparationPort {
+  private readonly active = new Map<string, ActiveOutfit>();
+  private nextGeneration = 0;
   private readonly queue = new Set<string>();
   private readonly attempted = new Map<string, string>();
   private timer: NodeJS.Timeout | undefined;
@@ -66,14 +90,37 @@ export class DailyOutfitCoordinator {
     return this.active.has(roleId);
   }
 
+  state(roleId: string): OutfitPreparationState {
+    const current = this.active.get(roleId);
+    if (current) return current.controller.signal.aborted ? "yielding" : "running";
+    return this.queue.has(roleId) ? "queued" : "idle";
+  }
+
   isPreparing(roleId: string): boolean {
-    return this.active.has(roleId) || this.queue.has(roleId);
+    return this.state(roleId) !== "idle";
+  }
+
+  yieldToForeground(roleId: string): Promise<void> | void {
+    this.queue.delete(roleId);
+    const active = this.active.get(roleId);
+    if (!active || active.controller.signal.aborted) return;
+    if (active.foreground) return active.foreground.ready;
+    // 直聊和玩家点名共享一次等待。到期只撤销提交权，真实租约仍归原调用负责。
+    let resolve!: () => void;
+    const ready = new Promise<void>(done => { resolve = done; });
+    const clear = (this.deps.waitClock ?? waitForOutfit)(200, () => {
+      if (this.active.get(roleId) === active) active.controller.abort();
+      resolve();
+    });
+    active.foreground = { ready, release: () => { clear(); resolve(); } };
+    return ready;
   }
 
   cancel(roleId: string): Promise<void> {
     this.queue.delete(roleId);
     const active = this.active.get(roleId);
     active?.controller.abort();
+    active?.foreground?.release();
     return active?.completion ?? Promise.resolve();
   }
 
@@ -85,8 +132,7 @@ export class DailyOutfitCoordinator {
   }
 
   private enqueue(roleId: string): void {
-    const active = this.active.get(roleId);
-    if (this.closed || (active !== undefined && !active.controller.signal.aborted) || this.queue.has(roleId) ||
+    if (this.closed || this.active.has(roleId) || this.queue.has(roleId) ||
         !this.deps.canStart(roleId) || this.deps.isChatRunning(roleId)) return;
     const today = localDateFromIso(this.deps.now().toISOString(), this.deps.timeZone);
     if (this.attempted.get(roleId) === today) return;
@@ -111,19 +157,28 @@ export class DailyOutfitCoordinator {
       if (this.active.has(roleId)) continue;
       this.queue.delete(roleId);
       if (!this.deps.canStart(roleId) || this.deps.isChatRunning(roleId)) continue;
-      const controller = new AbortController();
-      const completion = Promise.resolve().then(() => this.pick(roleId, controller.signal))
+      const ticket = { roleId, generation: ++this.nextGeneration, controller: new AbortController() };
+      const completion = Promise.resolve().then(() => this.pick(ticket))
         .catch(() => undefined)
         .finally(() => {
+          const current = this.active.get(roleId);
+          if (current?.generation !== ticket.generation) return;
+          current.foreground?.release();
           this.active.delete(roleId);
           this.deps.idle(roleId);
           this.drain();
         });
-      this.active.set(roleId, { controller, completion });
+      this.active.set(roleId, { ...ticket, completion });
     }
   }
 
-  private async pick(roleId: string, signal: AbortSignal): Promise<void> {
+  private current(attempt: OutfitAttempt): boolean {
+    return !this.closed && !attempt.controller.signal.aborted &&
+      this.active.get(attempt.roleId)?.generation === attempt.generation;
+  }
+
+  private async pick(ticket: Pick<OutfitAttempt, "roleId" | "generation" | "controller">): Promise<void> {
+    const { roleId, controller: { signal } } = ticket;
     if (signal.aborted || !this.deps.canStart(roleId) || this.deps.isChatRunning(roleId)) return;
     const now = this.deps.now().toISOString();
     const localDate = localDateFromIso(now, this.deps.timeZone);
@@ -141,8 +196,9 @@ export class DailyOutfitCoordinator {
       return { role, outfits: new AppearanceStore(db, roleId).listOutfits(), persona: projection.persona };
     });
     if (role.state.outfitReviewedOn === localDate || this.attempted.get(roleId) === localDate || !outfits.length) return;
+    const attempt: OutfitAttempt = { ...ticket, localDate, expectedStateVersion: role.stateVersion };
     if (outfits.length === 1) {
-      if (role.state.outfitId !== outfits[0]!.outfitId) this.commit(roleId, role.stateVersion, outfits[0]!.outfitId, localDate);
+      if (role.state.outfitId !== outfits[0]!.outfitId) this.commit(attempt, outfits[0]!.outfitId);
       return;
     }
     if (!this.deps.bindings.hasChatBinding(roleId)) return;
@@ -205,24 +261,25 @@ export class DailyOutfitCoordinator {
           protocol: binding.config.protocol, modelName: binding.modelName, category: "autonomy", status, occurredAt, usage,
         });
       }
-      if (!signal.aborted) {
+      if (this.current(attempt)) {
         // 被停机或取消中止时允许同日恢复后重试；非取消的完成或失败则保持同日去重。
         this.attempted.set(roleId, localDate);
-        if (selected) this.commit(roleId, role.stateVersion, selected, localDate);
+        if (selected) this.commit(attempt, selected);
       }
     } finally {
       lease.release();
     }
   }
 
-  private commit(roleId: string, expectedVersion: number, outfitId: string, localDate: string): void {
-    if (!this.deps.canStart(roleId) || this.deps.isChatRunning(roleId)) return;
+  private commit(attempt: OutfitAttempt, outfitId: string): void {
+    const { roleId, expectedStateVersion: expectedVersion, localDate } = attempt;
+    if (!this.current(attempt) || !this.deps.canStart(roleId) || this.deps.isChatRunning(roleId)) return;
     const now = this.deps.now().toISOString();
     if (localDateFromIso(now, this.deps.timeZone) !== localDate) return;
     const changed = this.deps.access.withStore(roleId, storage => storage.business.db.transaction(() => {
       const db = storage.business.db;
       const role = storage.business.getRole(roleId);
-      if (role.stateVersion !== expectedVersion || role.state.outfitReviewedOn === localDate ||
+      if (!this.current(attempt) || role.stateVersion !== expectedVersion || role.state.outfitReviewedOn === localDate ||
           !new AppearanceStore(db, roleId).getOutfit(outfitId)) return false;
       storage.business.setState({ roleId, expectedVersion, state: { ...role.state, outfitId, outfitReviewedOn: localDate } });
       const ledger = new SceneLedgerStore(db, roleId);
@@ -231,7 +288,10 @@ export class DailyOutfitCoordinator {
         if (window.source === "nowadays-autonomy") continue;
         const record = ledger.getWindowState(window.windowId, window.dialogueMode);
         const { roleAttire, timeAndScene } = record.state;
-        const protectedScene = timeAndScene.clockMode === "story" || (roleAttire && roleAttire.state !== "intact");
+        // 当天已演出的窗口保留原锚点，空闲后再选衣也不追改已发生的场景。
+        const performed = record.lastMessageId !== null && record.updatedAt !== null &&
+          localDateFromIso(record.updatedAt, this.deps.timeZone) === localDate;
+        const protectedScene = performed || timeAndScene.clockMode === "story" || (roleAttire && roleAttire.state !== "intact");
         if (protectedScene && (roleAttire?.baseOutfitId || previousOutfitId === null)) continue;
         if (!protectedScene && !roleAttire) continue;
         const nextAttire = roleAttire ?? {

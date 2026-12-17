@@ -76,6 +76,7 @@ export interface MemoryQueryServiceOptions {
 
 export interface SearchContext {
   mode: "auto" | "agent" | "manual";
+  signal?: AbortSignal;
   executionId?: string | null;
 }
 
@@ -247,12 +248,14 @@ export class MemoryQueryService {
     request: MemorySearchRequest,
     context: SearchContext = { mode: "manual" },
   ): MemorySearchOutcome {
+    context.signal?.throwIfAborted();
     return this.access.withStore(roleId, (storage) => {
       const store = new MemoryStore(storage.business.db);
       const retrievalId = randomUUID();
       const now = this.now().toISOString();
       try {
         const limited = this.runSearch(store, roleId, request, context.mode);
+        context.signal?.throwIfAborted();
         store.saveRetrieval({
           retrievalId,
           roleId,
@@ -271,6 +274,7 @@ export class MemoryQueryService {
         });
         return { retrievalId, items: limited };
       } catch (error) {
+        context.signal?.throwIfAborted();
         const code = error instanceof AppError ? error.code : "MEMORY_QUERY_FAILED";
         store.saveRetrieval({
           retrievalId,
@@ -303,6 +307,8 @@ export class MemoryQueryService {
     request: MemorySearchRequest,
     context: SearchContext = { mode: "manual" },
   ): Promise<MemorySearchOutcome> {
+    const { signal } = context;
+    signal?.throwIfAborted();
     const port = this.resolveEmbeddingPort?.(roleId) ?? null;
     const query = request.query?.trim() ?? "";
     if (port === null || query.length === 0) {
@@ -311,6 +317,7 @@ export class MemoryQueryService {
     const tokens = memoryQueryTokens(query, context.mode);
     // 先仅收集经结构化条件过滤的候选与 FTS 排序，推迟向量 BLOB 读取至查询向量成功返回后，
     // 避免查询超时/失败时浪费缓存读取与解码，并支持按候选集合缩小 SQL 读取范围（411 R3-09）。
+    signal?.throwIfAborted();
     const prepared = this.access.withStore(roleId, (storage) => {
       const db = storage.business.db;
       const candidates = this.collectCandidates(db, roleId, request);
@@ -329,13 +336,17 @@ export class MemoryQueryService {
         port,
         [query],
         this.embeddingQueryTimeoutMs,
+        signal,
       );
+      signal?.throwIfAborted();
       const rawQuery = asEmbeddingVector(queryEmbedding[0]);
       if (rawQuery === null) {
         throw new Error("EMBEDDING_QUERY_VECTOR_INVALID");
       }
       queryVector = rawQuery;
     } catch {
+      // 仅服务自身超时或向量错误降级。前台执行已失效时连 FTS 召回记录也不能写入。
+      signal?.throwIfAborted();
       return this.search(roleId, request, context);
     }
 
@@ -394,6 +405,7 @@ export class MemoryQueryService {
       batchIndex < this.onlineBackfillMaxBatches;
       batchIndex += 1
     ) {
+      signal?.throwIfAborted();
       if (nextOffset >= pending.length || this.closed) {
         break;
       }
@@ -411,9 +423,10 @@ export class MemoryQueryService {
           port,
           batch,
           Math.min(this.embeddingBatchTimeoutMs, remainingMs),
-          undefined,
+          signal,
           queryVector.length,
         );
+        signal?.throwIfAborted();
         // 落盘前复核：关机或删除收尾开始后不得再写角色库。
         if (this.closed || this.isRoleDeleting?.(roleId) === true) {
           break;
@@ -438,11 +451,13 @@ export class MemoryQueryService {
         }
         nextOffset += batch.length;
       } catch {
+        signal?.throwIfAborted();
         // 保留已落盘的前序批次，停止本轮在线补算并交给后台回填。
         break;
       }
     }
 
+    signal?.throwIfAborted();
     if (nextOffset < pending.length && !this.closed) {
       this.scheduleBackgroundBackfill(
         roleId,
@@ -496,6 +511,7 @@ export class MemoryQueryService {
         .sort(compareHybridItems);
       const items = searchResults(store, roleId, ranked.slice(0, request.limit ?? 20), tokens, context.mode);
       const retrievalId = randomUUID();
+      signal?.throwIfAborted();
       store.saveRetrieval({
         retrievalId,
         roleId,
@@ -1617,6 +1633,7 @@ async function embedWithTimeout(
   timeoutMs: number,
   signal?: AbortSignal,
 ): Promise<Float32Array[]> {
+  signal?.throwIfAborted();
   const controller = new AbortController();
   const combined = signal === undefined
     ? controller.signal

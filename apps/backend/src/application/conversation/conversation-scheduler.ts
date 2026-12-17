@@ -33,7 +33,7 @@ interface SchedulerDeps extends Pick<ConversationContext,
   | "state" | "roleAccess" | "appStore" | "withConversationStore" | "now" | "timeZone"
   | "activity" | "autonomy" | "reflection" | "memoryRuntime" | "stageVerifier" | "sceneExtraction" | "inputStates"
   | "bindings" | "usesHttpModel" | "resolveModelCredential" | "isResourceUnderMaintenance"
-  | "hasExternalWork" | "isPreparingOutfit"> {
+  | "hasExternalWork" | "foregroundGuards"> {
   readonly runner: Pick<ConversationContext["runner"], "runExecution" | "releaseTaskResources">;
 }
 
@@ -171,11 +171,14 @@ export class ConversationScheduler implements ConversationSchedulerPort {
     }
   }
 
+  private readonly waitingForOutfit = new Map<string, Promise<void>>();
+
   private scheduleInternal(
     roleId: string,
     options: { allowReflection?: boolean } = {},
   ): boolean {
-    if (this.state.closed || this.state.running.has(roleId) || this.ctx.isPreparingOutfit?.(roleId)) {
+    const guards = this.ctx.foregroundGuards;
+    if (this.state.closed || this.state.running.has(roleId) || guards.isRoleDeleting?.(roleId) || guards.isRoomBusy(roleId)) {
       return false;
     }
     // 已停止或正在停止的角色不再启动任何新步骤（DL-148）。
@@ -202,6 +205,23 @@ export class ConversationScheduler implements ConversationSchedulerPort {
       );
     } catch {
       return false;
+    }
+    const outfit = guards.outfitPreparation;
+    if (outfit.state(roleId) !== "idle") {
+      if (!pending.some(w => !this.state.blockedWindows.has(windowKey(roleId, w.windowId)))) return false;
+      const waiting = outfit.yieldToForeground(roleId);
+      if (waiting) {
+        if (this.waitingForOutfit.get(roleId) !== waiting) {
+          this.waitingForOutfit.set(roleId, waiting);
+          void waiting.then(() => {
+            if (this.waitingForOutfit.get(roleId) !== waiting) return;
+            this.waitingForOutfit.delete(roleId);
+            // 正常完成由选衣的空闲回调唤醒。取消时资源可能还没释放，立即重新检查来信与房间。
+            if (!this.state.closed && outfit.state(roleId) === "yielding") this.schedule(roleId);
+          });
+        }
+        return false;
+      }
     }
     let target: (typeof pending)[number] | undefined;
     let pendingTaskId: string | null = null;
@@ -234,6 +254,7 @@ export class ConversationScheduler implements ConversationSchedulerPort {
       }
       return this.startExecution(roleId, target.windowId);
     }
+    if (outfit.state(roleId) !== "idle") return false;
     const continuation = (this.state.pendingContinuations.get(roleId) ?? []).find(
       (item) => !this.chatTargetUnderMaintenance(roleId, item.taskId),
     );
@@ -294,7 +315,10 @@ export class ConversationScheduler implements ConversationSchedulerPort {
       clearTimeout(existing);
       this.state.wakeTimers.delete(roleId);
     }
-    if (this.state.closed || autonomy === null || this.state.running.has(roleId) || this.ctx.isPreparingOutfit?.(roleId) ||
+    const guards = this.ctx.foregroundGuards;
+    if (this.state.closed || autonomy === null || this.state.running.has(roleId) ||
+        guards.isRoomBusy(roleId) || guards.isRoleDeleting?.(roleId) ||
+        guards.outfitPreparation.state(roleId) !== "idle" ||
         this.ctx.activity?.canStart(roleId) === false) {
       return;
     }
@@ -1010,6 +1034,7 @@ export class ConversationScheduler implements ConversationSchedulerPort {
         running: controller,
         execution: begun.execution,
         pendingMessages: begun.messages,
+        withoutContinuityRecord: failed?.modelErrorReason?.startsWith("CONTINUITY_") === true,
         taskId: begun.taskId,
       })
         .then(

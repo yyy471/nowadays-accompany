@@ -10,7 +10,7 @@ import type {
 } from "../../domain/memory.js";
 import type { MemoryEventStore } from "./memory-event-store.js";
 import type { MemoryEvidenceStore } from "./memory-evidence-store.js";
-import { evidenceRoundShieldSql } from "./evidence.js";
+import { evidenceRoundShieldSql, RELEASED_DEFERRED_SQL } from "./evidence.js";
 import {
   loadEvidenceContent,
   mapBatch,
@@ -183,28 +183,32 @@ export class MemoryBatchStore {
       if (running) {
         throw new MemoryBatchConflictError(input.roleId);
       }
-      const maintenanceRequested = input.maintenanceOnly === true;
+      const { scope } = input;
+      const maintenanceRequested = !scope && input.maintenanceOnly === true;
       if (maintenanceRequested) {
         return this.startMaintenanceBatch(input, now, false);
       }
-      if (input.includeDeferred === true) {
+      const includeDeferred = !scope && input.includeDeferred === true;
+      const excludeRooms = input.excludeRooms ? "AND er.source_kind <> 'group_turn'" : "";
+      if (includeDeferred) {
         // 手动整理领取时固定本轮延后证据；本轮再次 defer 的证据不会被重复领取。
         // 末轮与软删证据即使仍为 deferred 也不提前放行，等窗口接受新一轮后再领取。
         this.db.prepare(`UPDATE evidence_processing SET status = 'pending'
           WHERE status = 'deferred' AND evidence_id IN
-            (SELECT er.evidence_id FROM evidence_records er WHERE er.role_id = ?
+            (SELECT er.evidence_id FROM evidence_records er WHERE er.role_id = ? ${excludeRooms}
                AND NOT ${evidenceRoundShieldSql("er")})`)
           .run(input.roleId);
       }
       const rows = this.db
         .prepare(
-          `SELECT er.*, COALESCE(turn.sessionId, 'room:' || mirror.roomId) AS exchange_session_id, ep.status AS processing_status, ep.next_retry_at,
+          `SELECT er.*, mirror.roomId AS room_id, turn.sessionId AS exchange_session_id, ep.status AS processing_status, ep.next_retry_at,
                   ep.deferred_after_sequence, ep.attempt_count
            FROM evidence_records er
            JOIN evidence_processing ep ON ep.evidence_id = er.evidence_id
            LEFT JOIN group_turn_mirrors mirror ON er.source_kind='group_turn' AND mirror.turnId=er.source_id
            LEFT JOIN role_exchange_turns turn ON er.source_kind='role_exchange' AND turn.exchangeId=er.source_id
            WHERE er.role_id = ?
+             ${scope ? "AND er.source_kind = 'group_turn' AND mirror.roomId = ? AND er.role_sequence <= ?" : excludeRooms}
              AND (er.source_kind <> 'role_exchange' OR EXISTS (
                SELECT 1 FROM role_exchange_sessions s WHERE s.sessionId=turn.sessionId AND s.status <> 'active'))
              AND (
@@ -214,27 +218,25 @@ export class MemoryBatchStore {
                  ep.status = 'deferred'
                  AND (
                    ? = 1
-                   OR ((SELECT MAX(x.role_sequence) FROM evidence_records x
-                       WHERE x.role_id = er.role_id) > ep.deferred_after_sequence
-                       AND NOT EXISTS (SELECT 1 FROM memory_triggers mt
-                         WHERE mt.role_id = er.role_id AND mt.kind = 'manual'
-                           AND mt.consumed_at IS NULL AND mt.batch_id IS NOT NULL))
+                   OR ${RELEASED_DEFERRED_SQL}
                  )
                )
              )
              AND NOT ${evidenceRoundShieldSql("er")}
            ORDER BY er.role_sequence ASC`,
         )
-        .all(input.roleId, now, input.includeDeferred ? 1 : 0) as Array<
+        .all(input.roleId, ...(scope ? [scope.roomId, scope.throughSequence] : []),
+          now, includeDeferred ? 1 : 0) as Array<
         EvidenceRow & {
           attempt_count: number;
+          room_id: string | null;
           exchange_session_id: string | null;
           processing_status: string;
         }
       >;
-      const eligibleRows = this.filterRetainedWindowMessages(input, rows);
+      const eligibleRows = scope ? rows : this.filterRetainedWindowMessages(input, rows);
       if (eligibleRows.length === 0) {
-        if (input.includeRefinement !== true) {
+        if (scope || input.includeRefinement !== true) {
           return null;
         }
         const maintenance = this.startMaintenanceBatch(input, now, true);
@@ -250,7 +252,8 @@ export class MemoryBatchStore {
       // 互聊没有用户窗口，按会话归组，避免一次整理把不同往来的发言归给同一个人。
       const first = eligibleRows[0]!;
       const grouped = eligibleRows.filter(
-        (row) => row.window_id === first.window_id && row.exchange_session_id === first.exchange_session_id,
+        (row) => row.window_id === first.window_id && row.room_id === first.room_id &&
+          row.exchange_session_id === first.exchange_session_id,
       );
       const selected: Array<{ row: EvidenceRow & { attempt_count: number }; content: string }> = [];
       let usedChars = 0;
@@ -313,23 +316,22 @@ export class MemoryBatchStore {
           attemptCount: item.row.attempt_count,
         });
       }
-      this.db
-        .prepare(
-          `UPDATE memory_triggers
-           SET consumed_at = ?, batch_id = ?
-           WHERE role_id = ? AND consumed_at IS NULL AND kind <> 'manual'`,
-        )
-        .run(now, batchId, input.roleId);
-      this.db.prepare(`UPDATE memory_triggers SET batch_id = ?
-        WHERE role_id = ? AND kind = 'manual' AND consumed_at IS NULL AND batch_id IS NULL`)
-        .run(batchId, input.roleId);
+      if (!scope) {
+        this.db.prepare(`UPDATE memory_triggers SET consumed_at = ?, batch_id = ?
+          WHERE role_id = ? AND consumed_at IS NULL AND kind <> 'manual'`)
+          .run(now, batchId, input.roleId);
+        this.db.prepare(`UPDATE memory_triggers SET batch_id = ?
+          WHERE role_id = ? AND kind = 'manual' AND consumed_at IS NULL AND batch_id IS NULL`)
+          .run(batchId, input.roleId);
+      }
       const batch = this.getBatch(input.roleId, batchId);
       // 同一事务内取值。其他窗口或仍在保护期的末轮也属于已存在的记录；
       // 等模型返回期间新登记的证据才应使本次 defer 再次可处理。
       const latest = this.db.prepare(
         "SELECT MAX(role_sequence) AS seq FROM evidence_records WHERE role_id = ?",
       ).get(input.roleId) as { seq: number };
-      return { batch, evidence, latestEvidenceSequence: latest.seq, maintenance: false };
+      return { batch, evidence, latestEvidenceSequence: latest.seq, maintenance: false,
+        ...(first.room_id !== null && { roomId: first.room_id }) };
     })();
   }
 

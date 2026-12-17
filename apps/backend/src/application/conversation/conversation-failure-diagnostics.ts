@@ -1,4 +1,5 @@
 import { AppError } from "../../domain/errors.js";
+import { INLINE_PROTOCOL_FAULTS } from "../../domain/inline-think-tags.js";
 
 /**
  * DL-207：模型调用失败的可观察诊断分类。
@@ -49,6 +50,7 @@ const SAFE_ROUTE_SOURCES = new Set([
 
 /** 允许进入可观察字段的原因白名单。新增 INCOMPLETE_RESPONSE 以覆盖显式截断。 */
 const SAFE_MODEL_FAILURE_REASONS = new Set([
+  ...INLINE_PROTOCOL_FAULTS,
   "STREAM_TRUNCATED",
   "INCOMPLETE_RESPONSE",
   "MESSAGE_ERROR",

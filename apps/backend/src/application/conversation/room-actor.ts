@@ -65,13 +65,26 @@ export interface RoomActorInput {
   turn: RoomTurn;
   seat: RoomSeat;
   history: RoomTurn[];
+  replySource?: RoomTurn;
   signal: AbortSignal;
   releaseSlot(): void;
   reclaimSlot(): Promise<void>;
 }
+function witnessed(input: RoomActorInput, t: RoomTurn) {
+  return t.seq < input.turn.seq && t.status === "completed" && !t.deleted &&
+    t.witnesses.includes(input.seat.roleId) &&
+    (t.turnId !== input.turn.replyToTurnId || t.revision === (input.turn.replyToRevision ?? 1));
+}
+
 function witnessedHistory(input: RoomActorInput) {
-  return input.history.filter(t => t.seq < input.turn.seq && t.status === "completed" && !t.deleted &&
-    t.witnesses.includes(input.seat.roleId));
+  return input.history.filter(t => witnessed(input, t));
+}
+
+function replyTarget(input: RoomActorInput) {
+  const id = input.turn.replyToTurnId;
+  if (!id) return;
+  const target = input.history.find(t => t.turnId === id) ?? input.replySource;
+  return target?.turnId === id && witnessed(input, target) ? target : undefined;
 }
 
 function speakerName(turn: RoomTurn, roleId: string) {
@@ -105,11 +118,78 @@ export function historyLabel(t: RoomTurn) {
 /** 只剥离开头回显的本棒身份标记，正文中的方括号、引文和其他文字保留。 */
 function roomRoleText(text: string, turn: RoomTurn) {
   if (!turn.speakerRoleId) return text;
-  const prefix = /^\s*\[(?:接续原话·)?([^\]\r\n]+)\]\s*/u.exec(text);
+  const prefix = /^\s*(?:\[第\d+棒\][ \t]*)?\[(?:接续原话·)?([^\]\r\n]+)\]\s*/u.exec(text);
   if (!prefix) return text;
   const audience = recipientNames(turn).join("、") || "在场众人";
   const matches = [sourceName(turn), turn.name].some(name => prefix[1] === name || prefix[1] === name + " 对 " + audience);
   return matches ? text.slice(prefix[0].length) : text;
+}
+
+export interface RoomReplyAnchor {
+  turnId: string;
+  revision: number;
+  sequence: number;
+  speaker: string;
+  recipients: readonly string[];
+  inVisibleHistory: boolean;
+  quotedText?: string;
+}
+
+export interface RoomHistoryProjection {
+  committed: ModelMessage[];
+  anchor?: RoomReplyAnchor;
+  currentRequest?: ModelMessage;
+}
+
+function boundedQuote(t: RoomTurn) {
+  const chars = Array.from(roomRoleText(t.content, t));
+  return chars.length <= 600 ? chars.join("") : chars.slice(0, 296).join("") + "［中段省略］" + chars.slice(-296).join("");
+}
+
+/** 先核实见证与版本。已提交正文只依赖发言快照，本棒变化只进入来源标记和尾部。 */
+export function projectRoomHistory(input: RoomActorInput, limit: number): RoomHistoryProjection {
+  const { seat, turn } = input;
+  const target = replyTarget(input);
+  const visible = witnessedHistory(input).filter(t => t.seq > (seat.summarizedThrough ?? 0));
+  const recent = visible.slice(Math.max(0, visible.length - Math.max(0, limit)));
+  const latest = recent.at(-1);
+  // 最新玩家请求的归属独立于导演选中的目标，改接早先发言时也不移动协议断点。
+  const current = latest?.kind === "user" && (latest.seq === turn.seq - 1 || latest.turnId === input.activePlayerTurnId)
+    ? latest : undefined;
+  const committed: ModelMessage[] = [];
+  let currentRequest: ModelMessage | undefined;
+  for (const t of recent) {
+    const own = t.speakerRoleId === seat.roleId;
+    const message: ModelMessage = {
+      role: own ? "assistant" : "user",
+      content: (own ? "" : "[第" + t.seq + "棒] [" + historyLabel(t) + "] ") + roomRoleText(t.content, t),
+      source: { roomTurnId: t.turnId, sentAt: t.createdAt, ...(t === target && { replyTarget: true }),
+        ...(t === current && { currentUserRequest: true }) },
+    };
+    if (t === current) currentRequest = message;
+    else committed.push(message);
+  }
+  if (!currentRequest) {
+    const actor = speakerName(turn, seat.roleId) ?? seat.name;
+    const audience = recipientNames(turn).join("、") || "在场众人";
+    currentRequest = { role: "user", content: "【群聊调度】轮到" + actor + "对" + audience + "回应。",
+      source: { currentAppRequest: true } };
+  }
+  if (!target) return { committed, currentRequest };
+  const inVisibleHistory = recent.includes(target);
+  return { committed, currentRequest, anchor: {
+    turnId: target.turnId, revision: target.revision, sequence: target.seq, speaker: sourceName(target),
+    recipients: recipientNames(target), inVisibleHistory,
+    ...(!inVisibleHistory && { quotedText: boundedQuote(target) }),
+  } };
+}
+
+export function roomReplyHint(anchor: RoomReplyAnchor | undefined): string {
+  if (!anchor) return "";
+  const audience = anchor.recipients.length ? " 对 " + anchor.recipients.join("、") : "";
+  const quote = anchor.quotedText === undefined ? "" : "本席当时听到的原话：" + JSON.stringify(anchor.quotedText) + "。";
+  return "接续第" + anchor.sequence + "棒 [" + anchor.speaker + audience + "]。" + quote +
+    "结合其后的变化，把话说给本棒受话人。";
 }
 
 const roomRoleInstructions = [
@@ -226,7 +306,8 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
     const { skillBriefs, warnings } = catalog;
     const tools = catalog.tools.filter(tool => tool.name !== "state_update");
     check();
-    const target = history.find(t => t.turnId === turn.replyToTurnId);
+    const target = replyTarget(input);
+    const projection = projectRoomHistory(input, ROOM_STAGE_HISTORY_LIMIT);
     const recipients = recipientNames(turn);
     const audience = recipients.join("、") || "在场众人";
     const actor = speakerName(turn, roleId) ?? seat.name;
@@ -237,12 +318,14 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
       history.slice().reverse().find(t => t.kind === "user" || t.speakerRoleId === roleId);
     const roomPlayerLine = exchange && exchange.kind === "user" && exchange.turnId === input.activePlayerTurnId
       ? playerLineForActor(exchange.content, exchange.before?.cast ?? [], roleId) : undefined;
-    const laterScene = !!roomPlayerLine && startsLaterScene([{ content: roomPlayerLine }]);
+    const laterScene = !!roomPlayerLine && (!!exchange && exchange.boundary?.sourceTurnId === exchange.turnId ||
+      startsLaterScene([{ content: roomPlayerLine }]));
     // 定向接续可能隔了数棒，召回与世界书同时使用原话和近况。
     const queryTurns = history.slice(-3).filter(t => t !== target);
     if (target) queryTurns.unshift(target);
     const query = queryTurns.map(t => historyLabel(t) + "：" + t.content).join("\n");
-    const recall = await ctx.prompt.autoRecall(roleId, executionId, [], [], query);
+    const recall = await ctx.prompt.autoRecall(roleId, executionId, [], [], query, false, input.signal);
+    check();
     const books = readWorldbookRuntime(db, roleId);
     const clues = history.slice(-6);
     if (target && !clues.includes(target)) clues.unshift(target);
@@ -256,7 +339,7 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
     const patches: SceneLedgerPatch[] = [];
     const locationTracking = preset.enabledBuiltinGroups.has("time_and_scene");
     const cast = turn.before?.cast ?? [seat];
-    let scene = actorScene(turn.before?.ledger, seat, cast);
+    let scene = actorScene(turn.before?.ledger, seat, cast, { boundary: turn.before?.boundary });
     const place = turn.before?.background;
     const booksForTurn = turnWorldbook(db, roleId, executionId, books);
     const buildPrompt = () => {
@@ -287,7 +370,7 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
         "房间：" + name + "。本棒发言人：" + actor + "。本棒受话人：" + audience + "。",
         place && !scene.timeAndScene.location ? "可见背景：" + [place.location, place.subLocation].filter(Boolean).join("·") + "。" : "",
         others.length ? "另有" + others.join("、") + "在场。即便只对玩家说话，也按设定中有人在场时的分寸，独处限定的称呼和举止不要带到人前。" : "",
-        target ? "接续标为「接续原话」的发言，结合其后的变化，把话说给本棒受话人。" : "",
+        roomReplyHint(projection.anchor),
         turn.beatIntent ? "场控建议（只供参考，人物设定和亲历事实优先）：" + turn.beatIntent : "",
       ];
       prompt.turnRequired = [prompt.turnRequired, ...context].filter(Boolean).join("\n");
@@ -297,23 +380,8 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
       prompt.worldbookAccess = booksForTurn.access;
       return prompt;
     };
-    const visible = history.filter(t => t.seq > (seat.summarizedThrough ?? 0)).slice(-80);
-    // 引用保留在原说话人的消息里，已进入摘要时也只补入这一条见证过的原话。
-    if (target && !visible.includes(target)) visible.unshift(target);
-    const messages: ModelMessage[] = visible.map(t => {
-      const own = t.speakerRoleId === roleId;
-      // 本人的历史回答保留干净正文，避免模型照着 assistant 前缀继续输出接话标签。
-      const label = own ? "" : "[" + (t === target ? "接续原话·" : "") + historyLabel(t) + "] ";
-      return {
-        role: own ? "assistant" : "user",
-        content: label + roomRoleText(t.content, t),
-        source: { roomTurnId: t.turnId, sentAt: t.createdAt, replyTarget: t === target },
-      };
-    });
-    if (target?.kind === "user" && target === history.at(-1) && messages.length)
-      messages[messages.length - 1]!.source = { ...messages.at(-1)?.source, currentUserRequest: true };
-    else
-      messages.push({ role: "user", content: "【群聊调度】轮到" + actor + "对" + audience + "回应。", source: { currentAppRequest: true } });
+    const messages = [...projection.committed];
+    if (projection.currentRequest) messages.push(projection.currentRequest);
     let background: Promise<void> | null = null;
     const runner = ctx.createTurnEngine({ ...turnHost(store, storage.business, storage.paths), tools, maxToolRounds: ctx.maxToolRounds,
       resolveModel: () => resolveTurnModel(ctx, roleId, binding),

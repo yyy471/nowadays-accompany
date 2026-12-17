@@ -7,6 +7,7 @@ import type { ResourceService } from "../resources/resource-service.js";
 import type { RoleAccess } from "../role/role-access.js";
 import type { RoleService } from "../role/role-service.js";
 import type { ConversationService } from "./conversation-service.js";
+import type { OutfitPreparationPort } from "./conversation-internal-types.js";
 import type { GroupRooms } from "./group-rooms.js";
 import { enrichRoomActor, historyLabel } from "./room-actor.js";
 import { actorScene, namedRoomScene, publicRoomLedger } from "./room-ledger.js";
@@ -46,7 +47,7 @@ export function nextLocalSpeaker(
 export function createRoomHandlers(deps: {
   roleService: Pick<RoleService, "getRole" | "getState">;
   appearanceService: Pick<AppearanceService, "list">;
-  conversation: Pick<ConversationService, "getWindowSceneState" | "runRoomActor" | "isRunning">;
+  conversation: Pick<ConversationService, "getWindowSceneState" | "runRoomActor" | "isRunning" | "hasPendingUserMessage">;
   roleAccess: RoleAccess;
   bindings: ModelBindingResolver;
   checkCredential(binding: ResolvedModelBinding): void;
@@ -54,7 +55,7 @@ export function createRoomHandlers(deps: {
   roomModel: ReturnType<typeof createRoomModel>;
   exists(id: string): boolean;
   canStart(id: string): boolean;
-  preparing(id: string): boolean;
+  outfitPreparation: Pick<OutfitPreparationPort, "state" | "yieldToForeground">;
   kickMemory(id: string): void;
   externalIdle(id: string): void;
   wakePendingWork(id: string): void;
@@ -88,7 +89,12 @@ export function createRoomHandlers(deps: {
     },
     exists:id=>deps.exists(id),
     available:id=>deps.exists(id)&&deps.canStart(id),
-    busy:id=>conversation.isRunning(id)||deps.preparing(id),
+    prepareForeground: id => deps.outfitPreparation.yieldToForeground(id),
+    busy(id, foreground) {
+      if (conversation.isRunning(id) || conversation.hasPendingUserMessage(id)) return true;
+      const state = deps.outfitPreparation.state(id);
+      return state !== "idle" && !(foreground && state === "yielding");
+    },
     idle:id=>{externalIdle(id);wakePendingWork(id);},
     taskReady: anchor => roleAccess.withStore(anchor.roleId, storage =>
       new TaskLifecycle(storage, anchor.roleId).roomReadiness(anchor)),
@@ -156,7 +162,8 @@ export function createRoomHandlers(deps: {
       const output = await roomModel(modelOwner, instruction, JSON.stringify({
         seats: seats.map(({roleId,name}) => ({roleId,name})),
         present: present.map(({roleId,name}) => ({roleId,name})),
-        remaining, scene: ledger && publicRoomLedger(namedRoomScene(actorScene(ledger, undefined, present), present)),
+        remaining, scene: ledger && publicRoomLedger(namedRoomScene(actorScene(ledger, undefined, present,
+          { boundary: last?.boundary ?? last?.before?.boundary }), present)),
         history: shared.map(t => ({
           turnId: t.turnId, kind: t.kind, speaker: t.kind === "user" ? "玩家" : t.name,
           speakerRoleId: t.kind === "user" ? "player" : t.speakerRoleId,
@@ -188,7 +195,7 @@ export function createRoomHandlers(deps: {
           db.prepare("INSERT INTO group_turn_mirrors VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(turnId) DO NOTHING")
             .run(turn.turnId,room.roomId,room.name,turn.revision,turn.seq,turn.speakerRoleId,historyLabel(turn),turn.content,turn.createdAt);
           upsertEvidence(db,{roleId:id,sourceKind:"group_turn",sourceId:turn.turnId,windowId:null,taskId:null,executionId:null,
-            sourceStatus:"completed",occurredAt:turn.createdAt,localDate:localDateFromIso(turn.createdAt,deps.timeZone)});
+            sourceStatus:"completed",occurredAt:turn.createdAt,localDate:localDateFromIso(turn.createdAt,deps.timeZone)}, now().toISOString());
         })();
       });
       deps.kickMemory(id);

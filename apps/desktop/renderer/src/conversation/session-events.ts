@@ -229,7 +229,7 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
       if (messageId === null) return;
       const items = Array.isArray(payload.items) ? payload.items as SegmentAnnotationItem[] : [];
       applyAnnotationUpdate(current, messageId, items);
-      ctx.emit({ reason: 'annotation' });
+      ctx.emit({ reason: 'annotation', messageId });
       return;
     }
     case 'scene_state_updated': {

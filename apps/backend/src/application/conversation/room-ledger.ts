@@ -2,7 +2,7 @@ import {
   createEmptyWindowSceneState, mergeSceneLedgerPatch, prepareSceneForNextTurn,
   type SceneLedgerPatch, type ScenePatchMergeOptions, type WindowSceneState,
 } from "../../domain/scene-ledger.js";
-import type { RoomLedger, RoomSeat } from "../../domain/room-turn.js";
+import type { RoomLedger, RoomSceneBoundary, RoomSeat } from "../../domain/room-turn.js";
 export type { RoomLedger } from "../../domain/room-turn.js";
 
 type Actor = Pick<RoomSeat, "roleId" | "name" | "attire" | "subtext" | "mood" | "privateScene">;
@@ -25,7 +25,7 @@ export function castName(cast: Cast, roleId: string): string | undefined {
 }
 
 /** 导演只读取当前公开的场景。只有演员会合并自己的私有记录。 */
-export function actorScene(ledger: RoomLedger | undefined, actor: Actor | undefined, cast: Cast): WindowSceneState {
+function projectScene(ledger: RoomLedger | undefined, actor: Actor | undefined, cast: Cast): WindowSceneState {
   const state = createEmptyWindowSceneState("story");
   if (ledger) {
     state.timeAndScene = ledger.timeAndScene;
@@ -56,8 +56,21 @@ export function actorScene(ledger: RoomLedger | undefined, actor: Actor | undefi
       return profile;
     });
   }
-  // 只在本棒开始时清理瞬时动作，后续分段补丁仍能在同一棒内累积。
-  return prepareSceneForNextTurn(state);
+  return state;
+}
+
+/** 只在玩家棒首次受理时跨场，不读取或写回席位私有记录。 */
+export function preparePublicRoomScene(ledger: RoomLedger | undefined, cast: Cast, laterScene: boolean) {
+  if (!ledger || !laterScene) return ledger;
+  return publicRoomLedger(prepareSceneForNextTurn(projectScene(ledger, undefined, cast), {}, true));
+}
+
+export function actorScene(
+  ledger: RoomLedger | undefined, actor: Actor | undefined, cast: Cast,
+  _options: { boundary?: RoomSceneBoundary | undefined } = {},
+): WindowSceneState {
+  // 边界是已提交的快照标识，不能当成新的清场命令。交棒只清理上一棒的瞬时动作。
+  return prepareSceneForNextTurn(projectScene(ledger, actor, cast));
 }
 
 /** 内部用稳定席位编号合并，送模型时与历史说话人使用同一套称呼。 */

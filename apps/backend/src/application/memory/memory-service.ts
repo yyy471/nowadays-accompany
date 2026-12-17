@@ -30,6 +30,7 @@ import {
 import type {
   MemoryStore,
   NextSegment,
+  RoomEvidenceDrainScope,
   StartedBatch,
 } from "../../storage/memory/memory-store.js";
 import type { ModelUsage } from "../../domain/model.js";
@@ -42,6 +43,11 @@ export const DEFAULT_MEMORY_IDLE_MS = 86_400_000;
 export interface OrganizedWindowProgress {
   windowId: string;
   maxMessageSeq: number;
+}
+
+export interface OrganizedRoomProgress {
+  roomId: string;
+  maxEvidenceSequence: number;
 }
 
 export interface MemoryServiceOptions {
@@ -79,6 +85,7 @@ export interface MemoryBatchRunResult {
   errorCode: string | null;
   maintenance: boolean;
   processedWindows?: OrganizedWindowProgress[];
+  processedRoom?: OrganizedRoomProgress;
 }
 
 export interface MemoryDrainResult {
@@ -88,6 +95,7 @@ export interface MemoryDrainResult {
   evidenceProcessed: number;
   triggerKinds: MemoryTriggerKind[];
   organizedWindows: OrganizedWindowProgress[];
+  organizedRooms: OrganizedRoomProgress[];
 }
 
 export class MemoryService {
@@ -272,6 +280,8 @@ export class MemoryService {
   async runBatch(
     roleId: string,
     options: {
+      scope?: RoomEvidenceDrainScope;
+      excludeRooms?: boolean;
       includeDeferred?: boolean;
       includeRefinement?: boolean;
       maintenanceOnly?: boolean;
@@ -303,6 +313,8 @@ export class MemoryService {
     try {
       batch = this.store.startBatch({
         roleId,
+        ...(options.scope && { scope: options.scope }),
+        ...(options.excludeRooms && { excludeRooms: true }),
         budgetChars: initialBudget,
         outputReserveChars: this.outputReserveChars,
         ...(this.retainWindowBaseMessages > 0
@@ -481,6 +493,9 @@ export class MemoryService {
         errorCode: null,
         maintenance: batch.maintenance,
         processedWindows,
+        ...(batch.roomId && processedEvidences.length > 0 && {
+          processedRoom: { roomId: batch.roomId, maxEvidenceSequence: processedEvidences.at(-1)!.roleSequence },
+        }),
       };
     } catch (error) {
       const code =
@@ -512,17 +527,23 @@ export class MemoryService {
 
   async runPending(
     roleId: string,
-    options: { includeDeferred?: boolean; includeRefinement?: boolean } = {},
+    options: {
+      includeDeferred?: boolean;
+      includeRefinement?: boolean;
+      scope?: RoomEvidenceDrainScope;
+      excludeRooms?: boolean;
+    } = {},
   ): Promise<MemoryDrainResult> {
     const batches: MemoryBatchRunResult[] = [];
     const seenTriggerKinds = new Set<MemoryTriggerKind>();
     let includeAllPending = false;
     const exemptIdleWindows = new Set<string | null>();
     const organizedByWindow = new Map<string, number>();
+    const organizedByRoom = new Map<string, number>();
     let includeDeferred = options.includeDeferred === true;
     const includeRefinement = options.includeRefinement === true;
     while (true) {
-      for (const trigger of this.store.listPendingTriggers(roleId)) {
+      for (const trigger of options.scope ? [] : this.store.listPendingTriggers(roleId)) {
         seenTriggerKinds.add(trigger.kind);
         if (trigger.kind === "manual") {
           includeAllPending = true;
@@ -531,6 +552,8 @@ export class MemoryService {
         }
       }
       const result = await this.runBatch(roleId, {
+        ...(options.scope && { scope: options.scope }),
+        ...(options.excludeRooms && { excludeRooms: true }),
         includeDeferred,
         includeRefinement,
         includeAllPending,
@@ -541,13 +564,18 @@ export class MemoryService {
         break;
       }
       batches.push(result);
+      if (result.processedRoom) {
+        const { roomId, maxEvidenceSequence } = result.processedRoom;
+        organizedByRoom.set(roomId, Math.max(organizedByRoom.get(roomId) ?? 0, maxEvidenceSequence));
+      }
       for (const item of result.processedWindows ?? []) {
         const prev = organizedByWindow.get(item.windowId);
         if (prev === undefined || item.maxMessageSeq > prev) {
           organizedByWindow.set(item.windowId, item.maxMessageSeq);
         }
       }
-      if (result.maintenance || result.batchId === null) {
+      // 房间每次只领一个预算批，交还调度器重查余量、其他房间及新触发。
+      if (options.scope || result.maintenance || result.batchId === null) {
         break;
       }
     }
@@ -568,6 +596,7 @@ export class MemoryService {
         0,
       ),
       triggerKinds: [...seenTriggerKinds],
+      organizedRooms: [...organizedByRoom].map(([roomId, maxEvidenceSequence]) => ({ roomId, maxEvidenceSequence })),
       organizedWindows: [...organizedByWindow.entries()].map(
         ([windowId, maxMessageSeq]) => ({ windowId, maxMessageSeq }),
       ),

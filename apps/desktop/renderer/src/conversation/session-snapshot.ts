@@ -105,7 +105,11 @@ export function buildSnapshot(
   const pendingChannel = current.pending?.channel ?? current.pending?.messageRecord?.channel
     ?? current.messages.get(current.pending?.submittedMessageId ?? '')?.record.channel;
   const phoneFailed = current.failedReply !== null && current.messages.get(current.failedReply.messageId)?.record.channel === 'phone';
-  const currentRow = current.current?.channel !== 'phone' ? current.current ?? lastRowOf(sceneRows) : lastRowOf(sceneRows);
+  // 阅读指针保存的是揭示当时的行。晚到情绪或终态修订应从本次投影取回同一行的新内容。
+  const pointer = current.current;
+  const currentRow = pointer && pointer.channel !== 'phone'
+    ? sceneRows.find(row => row.id === pointer.id && row.segmentId === pointer.segmentId) ?? pointer
+    : lastRowOf(sceneRows);
   // 历史分页可能在实时事件之后返回，按任务创建时间决定哪张属于最新版本。
   const scenes = [...current.scenes.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
     .map(task => sceneView(task, segmentsByMessage, roleId))
@@ -138,6 +142,7 @@ export function buildSnapshot(
     activeId: current.pending === null || pendingChannel === "phone" ? null : (current.pending.replyMessageId ?? '__reply__'),
     canAdvance: current.pending !== null && current.pending.shown < current.pending.segments.length,
     current: currentRow,
+    generation: current.generation,
     error: current.pending?.error || current.error,
     scenes,
     sceneImagesAvailable: current.sceneImagesAvailable,

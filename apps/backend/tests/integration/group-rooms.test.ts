@@ -11,6 +11,28 @@ import type { GroupRooms } from "../../src/application/conversation/group-rooms.
 import { RoomStore } from "../../src/storage/conversation/room-store.js";
 import { createRoomFixture } from "../fixtures/room-fixture.js";
 
+test("自动候选不能越过已经受理、正在等输入结束的直聊", async t => {
+  const f = createRoomFixture();
+  t.after(() => f.close());
+  const { conversation, services: { rooms } } = f.app;
+  const { roleId, windowId } = f;
+  const { roomId } = rooms.create("等候", [roleId]);
+  conversation.updateInputState({ roleId, windowId, clientId: "c", typing: true });
+  conversation.submitMessage(roleId, windowId, {
+    content: "先看这里。", sourcePlatform: "nowadays", submissionId: randomUUID(),
+  });
+  assert.equal(conversation.isRunning(roleId), false);
+  rooms.submit(roomId, randomUUID(), "谁在？");
+  assert.equal(rooms.view(roomId).waitReason, "ROLE_BUSY");
+  assert.equal(rooms.isRunning(roleId), false);
+  conversation.updateInputState({ roleId, windowId, clientId: "c", typing: false });
+  await conversation.waitForIdle(roleId);
+  assert.equal(f.app.services.messages.list(roleId, windowId, 0, 10).items.at(-1)?.sender, "assistant");
+  rooms.input(roomId, "c", false);
+  for (let i = 0; i < 100 && rooms.view(roomId).turns[1]?.status !== "completed"; i++) await delay(20);
+  assert.equal(rooms.view(roomId).turns[1]?.status, "completed");
+});
+
 test("导演选定忙碌角色后等待同一棒，空闲时保留原场控且只消耗一次额度", async t => {
   let speaker = "", calls = 0;
   const f = createRoomFixture({ async *stream(req) {
