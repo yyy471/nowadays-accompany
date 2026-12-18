@@ -3,6 +3,7 @@ import type { StageTransitionRule } from "../../../../domain/stage-card.js";
 export interface StageEvidenceMessage {
   message_id: string;
   sender: "user" | "assistant";
+  status?: string;
   channel: "scene" | "phone";
   content: string;
   sequence: number;
@@ -56,6 +57,14 @@ const negation = /并未|没有|尚未|从未|没发生|误会|撤回|撤销|只
 // 只有条件涉及当事人互动、决策或渐变时，才在无共词的情况下回收面向对方的行为。
 // 这里识别表达结构，不猜测具体行为的含义、意愿或是否发生。
 const interaction = /双方|彼此|互相|相互|两人|共同|互动|逐渐|渐渐|\b(?:both|each other|mutual|gradually)\b/iu;
+const relationship = /默契|依恋|依赖|信赖|亲密|亲近|熟稔|熟悉|生疏|生分|感情|情感|信任|\b(?:rapport|intimacy|attachment|trust)\b/iu;
+const developing = /相处|日常|朝夕|磨合|褪去|消除|加深|日渐|慢慢|渐入|渐深|渐增|逐步|建立|培养|增进/u;
+const mutual = /两人|二人|双方|彼此|互相|相互|相处|共同|你我|\b(?:both|each other|mutual)\b/iu;
+const directedCare = /我.{0,12}(?:给|为|替|帮|陪|照顾|照料|记得|惦记|护|接|送|牵|握|扶|搀|安慰|鼓励|分担|递|端|披|盖|留|带|备|煮|捂).{0,12}[你您]|(?:换|轮到|由)我来|我.{0,10}[你您].{0,10}(?:披|盖|捂|倒|端|递|擦|准备|坐下|暖|挡|撑伞|牵|握|照顾|分担|守夜)/u;
+
+export function progressiveInteraction(value: string): boolean {
+  return directedCare.test(value);
+}
 const response = /同意|接受|拒绝|答应|回应|\b(?:agrees?|accepts?|refuses?|responds?)\b/iu;
 const inPerson = /当面|当场|亲手|\b(?:in person|face to face)\b/iu;
 const directed = /我(?!们|的)\p{Script=Han}{1,12}你(?!们|的)|你(?!们|的)\p{Script=Han}{1,12}我(?!们|的)|(?:换|轮到|由)[我你]来|\b(?:i\b.{1,48}\byou|you\b.{1,48}\bme|my turn to)\b/iu;
@@ -92,15 +101,19 @@ function compileRule(rule: StageEvidenceRule) {
   const trigger = anchors(rule.trigger);
   const positive = new Set(trigger);
   const exclude = anchors(rule.exclude).filter((term) => !positive.has(term));
-  const involvesUser = /用户|玩家|主角|\b(?:user|player|protagonist)\b/iu.test(rule.trigger);
-  const involvesRole = /角色|\b(?:char|character)\b/iu.test(rule.trigger);
+  const involvesUser = rule.actorScope ? rule.actorScope !== "role" : /用户|玩家|主角|\b(?:user|player|protagonist)\b/iu.test(rule.trigger);
+  const involvesRole = rule.actorScope ? rule.actorScope !== "user" : /角色|\b(?:char|character)\b/iu.test(rule.trigger);
+  const gradual = rule.evidenceMode ? rule.evidenceMode === "progressive" :
+    relationship.test(rule.trigger) && (cumulative.test(rule.trigger) || developing.test(rule.trigger));
+  const bilateral = rule.actorScope ? rule.actorScope === "mutual" :
+    gradual && (mutual.test(rule.trigger) || (involvesUser && involvesRole));
   const requiresResponse = response.test(rule.trigger);
   return {
-    rule, trigger, exclude, cumulative: cumulative.test(rule.trigger),
-    interactive: interaction.test(rule.trigger) || (involvesUser && involvesRole) || requiresResponse,
+    rule, trigger, exclude, gradual, bilateral, cumulative: gradual || (rule.evidenceMode !== "event" && cumulative.test(rule.trigger)),
+    interactive: bilateral || interaction.test(rule.trigger) || (involvesUser && involvesRole) || requiresResponse,
     requiresResponse,
     inPerson: inPerson.test(rule.trigger),
-    roleOnly: involvesRole && !involvesUser, involvesUser,
+    roleOnly: !bilateral && involvesRole && !involvesUser, involvesUser,
   };
 }
 
@@ -182,10 +195,11 @@ export function selectStageEvidenceRules(
     : undefined;
   const targets = new Set<string>();
   if (input.nominatedTarget) targets.add(input.nominatedTarget);
-  for (const { rule, trigger, cumulative, interactive, requiresResponse, inPerson, roleOnly } of rules.map(compileRule)) {
+  for (const { rule, trigger, cumulative, interactive, requiresResponse, inPerson, roleOnly, bilateral } of rules.map(compileRule)) {
     if (input.carriedRuleIds.includes(rule.ruleId) ||
         direct.score(trigger) > 0 || (continuation && continuation.score(trigger) > 0) ||
         (interactive && interactionCue) || (requiresResponse && responseCue) || (inPerson && actionCue) ||
+        (bilateral && fresh.some(turn => progressiveInteraction(turn.content))) ||
         // 条件显式指向角色本人时，现场行动原文也可送审。不能拿角色自述补玩家的行动。
         (roleOnly && actor.score(trigger) > 0) ||
         // 基调、潜台词等账本改写不能单独证明一批新经历。
@@ -208,6 +222,7 @@ export function planEarlierStageEvidence(
   const proposal = anchors(proposalEvidence);
   const cumulative = compiled.some((item) => item.cumulative);
   const interactive = compiled.some((item) => item.interactive);
+  const bilateral = compiled.some((item) => item.bilateral && item.gradual);
   const requiresResponse = compiled.some((item) => item.requiresResponse);
   const inPerson = compiled.some((item) => item.inPerson);
   const scored = rounds.map((messages, index) => {
@@ -219,7 +234,8 @@ export function planEarlierStageEvidence(
     const trigger = Math.max(0, ...matches.map(item => item.trigger));
     const exclude = Math.max(0, ...matches.map(item => item.exclude));
     const interactionCue = messages.some((message) => message.sender === "user" &&
-      ((interactive && hasInteraction(message.content, requiresResponse)) || (inPerson && hasInPersonAction(message))));
+      ((interactive && hasInteraction(message.content, requiresResponse)) || (inPerson && hasInPersonAction(message)) ||
+        (bilateral && progressiveInteraction(message.content))));
     const storyTime = messages.find(({ story_time }) => story_time)?.story_time;
     return {
       index, matches, negated: trigger > 0 && negation.test(original),

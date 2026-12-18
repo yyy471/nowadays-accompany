@@ -118,14 +118,14 @@ export function pendingSceneSignals(state: WindowSceneState, groups: ReadonlySet
       const id = person ? personId(state, person) : kind;
       const field = (name: string) => id ? name + ":" + id : "present";
       const holding = /取出|翻出|掏|拿|握|捧|端起|提起|递|交给|接过|抱着|拎|手中|手里|手上|放下|松开|收起|塞进|背包|包里|带了|携带|翻找|摸出|抽出|举起/u.test(lines);
-      const moving = /站在|坐在|站到|坐到|靠近|走近|起身|挪|移步|退后|转身|上前|蹲下|坐下|走向|走进|走出|离开|进门|身旁|对面/u.test(lines);
+      const moving = /站在|坐在|站到|坐到|靠近|走近|起身|挪|移步|退后|转身|上前|蹲下|坐下|坐直|走向|走进|走出|离开|进门|身旁|对面/u.test(lines);
       const identity = id ? ["present:" + id] : [];
       if (holding) mark(field("holding"), identity, /放下|松开|交给|递给|收起/u.test(lines) ? "clear" : "verify");
       if (moving) mark(field("position"), [...identity, "place", "spatial"]);
       if (/相隔|并肩|对坐|面对面|牵手|相拥|距离|身旁|对面|靠近|走近|接触/u.test(lines)) {
         mark("spatial", ["place", "position:role", "position:protagonist"]);
       }
-      if (!moving && !holding && (/\*[^*]+\*|动作|忽然|突然|变了|不一样了|发生了变化/u.test(lines))) mark(field("action"), identity);
+      if (/松开|[抽收]了?回|移开/u.test(lines) || (!moving && !holding && /\*[^*]+\*|动作|忽然|突然|变了|不一样了|发生了变化/u.test(lines))) mark(field("action"), identity);
     }
   }
   if (groups.has("character_profiles") && /身穿|穿着|外套|衣服|头发|发色|发型|眼睛|长相|戴着|外貌|模样|打扮/u.test(text)) {

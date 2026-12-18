@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { geminiDialogueSampling } from "../../src/model/sampling-compat.js";
 import { createPromptBuilder } from "../fixtures/prompt-builder.js";
 import { STAGE_CARD_BUNDLE_SPEC } from "../../src/domain/stage-card.js";
 import { buildManualDialoguePreset, createDefaultRoleDialoguePresetConfig, importDialoguePreset, resolveEffectiveRolePreset } from "../../src/domain/dialogue-preset.js";
@@ -13,6 +14,23 @@ const sampling = { temperature: 1.8, topP: 0.8, presencePenalty: 0.5, frequencyP
 function body(protocol: ModelProtocol, modelName: string, options: Partial<ModelRequest> = {}, provider?: ModelProvider) {
   return JSON.parse(serializeModelRequest(protocol, "http://offline.invalid/v1", { ...request, modelName, ...options }, provider));
 }
+
+test("Gemini 对话只补缺省预算，复核只发送型号支持的最小思考配置", () => {
+  const config = (model: string, verifier: boolean) => body("google-gemini", model, {
+    sampling: geminiDialogueSampling(model, { temperature: 0.6 }, verifier)!,
+  }).generationConfig;
+  for (const verifier of [true, false]) {
+    assert.deepEqual(config("gemini-3.8-flash", verifier), { thinkingConfig: { thinkingLevel: "LOW" } });
+    assert.equal(config("gemini-2.5-pro", verifier).thinkingConfig.thinkingBudget > 0, true);
+  }
+  assert.deepEqual(config("gemini-3-flash", true).thinkingConfig, { thinkingLevel: "MINIMAL" });
+  assert.deepEqual(config("gemini-2.5-flash", true).thinkingConfig, { thinkingBudget: 0 });
+  assert.equal(geminiDialogueSampling("offline-model"), undefined);
+  for (const reasoningEffort of ["default", "off", "low", "medium", "high"] as const) {
+    const preset = { temperature: 0.6, reasoningEffort };
+    assert.deepEqual(geminiDialogueSampling("gemini-3.8-flash", preset), preset);
+  }
+});
 
 test("empty and default effort keep the same wire bytes across protocols", () => {
   for (const protocol of ["openai-chat", "openai-responses", "anthropic-messages", "google-gemini"] as const) {

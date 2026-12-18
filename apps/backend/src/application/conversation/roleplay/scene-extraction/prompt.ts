@@ -68,7 +68,7 @@ export function buildSceneExtractionPrompt(input: SceneExtractionInput): { syste
   if (groups.has("time_and_scene")) {
     rules.push('storyTime 只记当前时点或用户明确说已过去的时间，排除未来约定与事项时长。到达或身处才记地点，想去、提及、离开均不算。单项如 {"field":"location","value":"车站","source":"R1","quote":"她走进车站"}。');
   }
-  if (groups.has("present_and_spatial")) rules.push("position、action、holding 只写来源本人站位、动作、轮末持物。放下或交出先前持物用 release，value 摘物名。接过后放下只记去向 spatialRelations。");
+  if (groups.has("present_and_spatial")) rules.push("position、action、holding 只写来源本人轮末仍有效的姿态站位、动作与持物。按原文顺序，先按住后松开、抽回或移开，只报最后的结束动作，不留短暂接触。坐下、坐直要连同相对位置摘录。换场不沿用旧站位或空间关系。放下或交出先前持物用 release，value 摘物名。接过后放下只记去向 spatialRelations。");
   if (groups.has("character_profiles")) rules.push("appearance、clothing 另加 name，限 before.profiles 中原句点名的配角，排除角色本人。");
   if (groups.has("goals")) {
     rules.push(

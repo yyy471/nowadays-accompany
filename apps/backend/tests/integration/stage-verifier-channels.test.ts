@@ -172,7 +172,7 @@ test("1.B 保留同目标独立排除条件，技术重试拒绝越界证据并�
       if (request.system.includes("严格复核器（Verifier）")) {
         const prompt = String(request.messages[0]?.content);
         requests.push(prompt);
-        const text = requests.length === 1
+        const text = requests.length === 1 ? "私密无效回包" : requests.length === 2
           ? JSON.stringify({ approved: true, ruleId: "rule-2", evidenceSequences: [999_999] })
           : verdict(prompt, true, "rule-2");
         yield { type: "text_delta", text };
@@ -192,7 +192,7 @@ test("1.B 保留同目标独立排除条件，技术重试拒绝越界证据并�
       content: "我把蓝色信封塞进你手里。", channel: "scene", sourcePlatform: "nowadays", submissionId: randomUUID(),
     });
     await app.conversation.waitForQuiescent(roleId);
-    assert.equal(requests.length, 2);
+    assert.equal(requests.length, 3);
     const rules = requests[0]!.split("\n").filter((line) => line.startsWith("{")).map((line) => JSON.parse(line));
     assert.equal(rules.find((rule) => rule.ruleId === "rule-1")?.exclude, "蓝色信封");
     assert.equal(rules.find((rule) => rule.ruleId === "rule-2")?.exclude, "仅口头答应");
@@ -200,6 +200,14 @@ test("1.B 保留同目标独立排除条件，技术重试拒绝越界证据并�
     assert.equal(scene.state.progression?.currentStageId, "open");
     assert.ok(scene.lastMessageId);
     withStorage(fixture, ({ business }) => {
+      const raw = business.db.prepare(`SELECT raw_response_json FROM model_calls
+        WHERE json_extract(raw_response_json,'$.rawResponse.purpose')='stage_verification' ORDER BY rowid`)
+        .pluck().all() as string[];
+      assert.doesNotMatch(raw.join(""), /私密无效回包|信封|柜台/u);
+      const traces = raw.map(text => JSON.parse(text).rawResponse);
+      assert.deepEqual(traces.map(trace => trace.rejectionCode), ["INVALID_JSON", "INVALID_EVIDENCE_SEQUENCE", null]);
+      assert.deepEqual(traces.map(trace => trace.attempt), [1, 2, 3]);
+      assert.deepEqual(traces[1].proposedEvidenceSequences, [999_999]);
       const row = business.db.prepare(`SELECT applied_rule_id, evidence_message_ids_json
         FROM stage_verification_candidates WHERE anchor_message_id = ?`).get(scene.lastMessageId) as
         { applied_rule_id: string; evidence_message_ids_json: string };
@@ -657,6 +665,10 @@ for (const action of ["停止再恢复", "锁定成功", "锁定版本冲突", "
     assert.equal(scene().state.progression?.stageLocked === true, action === "锁定成功");
     if (action === "现场手改") assert.deepEqual(scene().state.notes, ["保留我的现场记录"]);
     assert.equal(calls, action === "停止再恢复" ? 2 : 1);
+    const reason = withStorage(fixture, ({ business }) => business.db.prepare(`
+      SELECT json_extract(raw_response_json,'$.rawResponse.abortReason') FROM model_calls
+      WHERE json_extract(raw_response_json,'$.rawResponse.purpose')='stage_verification' ORDER BY rowid LIMIT 1`).pluck().get());
+    assert.equal(reason, action === "停止再恢复" ? "ABORTED" : action === "锁定版本冲突" ? null : "SUPERSEDED");
   });
 }
 

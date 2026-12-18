@@ -25,6 +25,27 @@ async function until(check: () => boolean, message: string) {
   assert.fail(message);
 }
 
+test("非紧急闲置唤醒冷却从正文完成算起，不占用下一条用户来信", async t => {
+  let clockMs = Date.parse("2026-11-04T02:00:00.000Z");
+  const fixture = createFixtureWithModel({ async *stream() {
+    clockMs += 10_000;
+    yield* stopReply("“好。”");
+  } }, { now: () => new Date(clockMs), timeZone: "Asia/Shanghai", autonomyReflection: {
+    directChatCooldownMs: 45_000, idleBaseMs: 1, idleJitterMaxMs: 0, startupDelayBaseMs: 0, startupJitterMaxMs: 0,
+  } });
+  t.after(() => fixture.close());
+  const { app, roleId, windowId } = fixture;
+  for (const content of ["先聊几句。", "还有一件事。"]) {
+    app.conversation.submitMessage(roleId, windowId, { content, submissionId: randomUUID(), sourcePlatform: "nowadays" });
+    await app.conversation.waitForIdle(roleId);
+    assert.equal(app.conversation.reflection.nextCandidate(roleId)?.wakeAtMs, clockMs + 45_000);
+    clockMs += 44_999;
+    assert.equal(app.conversation.reflection.dueReflection(roleId), null);
+  }
+  clockMs++;
+  assert.equal(app.conversation.reflection.dueReflection(roleId)?.kind, "idle");
+});
+
 test("DL-223 60+20 上下文周期默认值与滚动摘要纠偏优先级、800 字整理提示", async () => {
   assert.equal(DEFAULT_CYCLE_BASE_MESSAGES, 60);
   assert.equal(DEFAULT_CYCLE_TRIGGER_NEW_MESSAGES, 20);

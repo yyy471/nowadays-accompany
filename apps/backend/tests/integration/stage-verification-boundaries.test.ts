@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import type { StageTransitionRule } from "../../src/domain/stage-card.js";
+import { SceneLedgerStore } from "../../src/storage/conversation/scene-ledger-store.js";
 import { StageVerificationStore } from "../../src/storage/conversation/stage-verification-store.js";
 import { createFixtureWithModel, deferred } from "../fixtures/conversation-fixture.js";
 
@@ -56,7 +57,11 @@ function setup(t: TestContext, transitions: StageTransitionRule[], options: {
     await app.conversation.waitForQuiescent(roleId);
     return stage();
   };
-  return { app, roleId, windowId, reviews, send, say, stage };
+  const diagnostics = () => app.roleAccess.withStore(roleId, ({ business }) => (business.db.prepare(`
+    SELECT json_extract(raw_response_json, '$.rawResponse') FROM model_calls
+    WHERE json_extract(raw_response_json, '$.rawResponse.purpose')='stage_verification' ORDER BY rowid`)
+    .pluck().all() as string[]).map(text => JSON.parse(text)));
+  return { app, roleId, windowId, reviews, send, say, stage, diagnostics };
 }
 
 const propose = (index: number, to = "second") =>
@@ -72,6 +77,126 @@ test("强行批准不能把问句、转述、跳时、条件或角色编造的�
   for (const line of negatives) assert.equal(await f.say(line), "initial", line);
   assert.equal(await f.say("我亲手封存了原稿。"), "second");
   assert.equal(f.reviews.length, negatives.length + 1);
+  const traces = f.diagnostics();
+  assert.equal(traces[0].rejectionCode, "HOST_UNSUPPORTED");
+  assert.equal(traces[0].hostSupported, false);
+  assert.equal(traces[0].modelApproved, true);
+  assert.equal(traces[0].finalDecision, "insufficient");
+  assert.doesNotMatch(JSON.stringify(traces), /原稿|建议切换|听说/u);
+});
+
+test("正文交付后明确提名抢占仍在途的普通补判，旧判断不得落地", { timeout: 12000 }, async t => {
+  const entered = deferred<void>(), release = deferred<void>(), nominated = deferred<void>();
+  const fixture = setup(t, [{ toStageId: "second", trigger: "用户封存原稿。" }], {
+    review: async ({ user }, index) => {
+      if (index === 1) {
+        entered.resolve();
+        await release.promise;
+        return { ruleId: "rule-1", evidenceSequences: user };
+      }
+      nominated.resolve();
+      return null;
+    },
+    reply: index => "“我在听。”" + (index === 2 ? propose(index) : ""),
+  });
+  const verifier = fixture.app.conversation.stageVerifier;
+  const wait = verifier.awaitWindowVerification.bind(verifier);
+  t.mock.method(verifier, "awaitWindowVerification", (role: string, window: string, signal: AbortSignal) => wait(role, window, signal, 1));
+  try {
+    fixture.send("我已经封存了原稿。");
+    await entered.promise;
+    fixture.send("我再核对一遍。");
+    await nominated.promise;
+    release.resolve();
+    await fixture.app.conversation.waitForQuiescent(fixture.roleId);
+    assert.equal(fixture.stage(), "initial");
+    assert.match(fixture.reviews[1]!, /建议切换2/u);
+    assert.deepEqual(fixture.diagnostics().map(trace => trace.rejectionCode), ["SUPERSEDED", "MODEL_REJECTED"]);
+  } finally { release.resolve(); }
+});
+
+test("温言 T5 明确提名在 T6 到来后合并重审，仍可仅凭 T4～T5 结算，两轮出场均冻结旧卡", { timeout: 15000 }, async t => {
+  const entered = deferred<void>();
+  const release = deferred<void>();
+  const writing = deferred<void>();
+  const fixture = setup(t, [{ toStageId: "second", trigger: "两人在定亲后的日常相处中褪去初识生疏、建立深厚默契与情感依恋" }], {
+    review: async ({ user, actor }) => {
+      if (user.length < 2) return null;
+      if (user.length === 2) { entered.resolve(); await release.promise; }
+      return { ruleId: "rule-1", evidenceSequences: [user[0]!, actor[0]!, user[1]!, actor[1]!] };
+    },
+    reply: index => {
+      if (index === 1) return "*温言指尖微顿了一下，顺从地任由你牵握着，并未将手抽离。*";
+      if (index === 2) return "*顺着你手上的力道，温言端正地在你身旁坐下，任由手指被你握在掌心里。*“身旁有了依托，我心里自然也是踏实的。”" + propose(index);
+      writing.resolve();
+      return "“先去书房吧。”";
+    },
+  });
+  const { app, roleId, windowId, say, send, stage, reviews, diagnostics } = fixture;
+  const verifier = app.conversation.stageVerifier;
+  const wait = verifier.awaitWindowVerification.bind(verifier);
+  t.mock.method(verifier, "awaitWindowVerification", (role: string, window: string, signal: AbortSignal) => wait(role, window, signal, 1));
+  const anchor = () => app.conversation.getWindowSceneState(roleId, windowId).lastMessageId!;
+  try {
+    assert.equal(await say("看你手又凉了，我把自己外衣披在你肩上，顺手牵起你的手捂暖些。"), "initial");
+    send("我轻轻把你拉到身旁坐下，握着你微凉的手问你：温言，如今你我在彼此心里早就褪去初识生疏、心意相通了吧，往后私下里只管自在依恋我，好不好？");
+    await entered.promise;
+    const nominated = anchor();
+    send("我们去书房吧。");
+    await writing.promise;
+    assert.equal(stage(), "initial");
+    release.resolve();
+    await app.conversation.waitForQuiescent(roleId);
+    assert.match(reviews.at(-1)!, /建议切换2/u);
+    const traces = diagnostics();
+    const last = traces.at(-1);
+    assert.equal(traces.at(-2).abortReason, "EVIDENCE_CHANGED");
+    assert.equal(last.freshAfterSequence, traces.at(-2).freshAfterSequence);
+    assert.deepEqual(last.proposedEvidenceSequences, traces.at(-2).proposedEvidenceSequences);
+    assert.equal(last.anchorMessageId, anchor());
+    assert.ok(last.elapsedMs >= 0 && last.evidenceVersion > traces.at(-2).evidenceVersion);
+    assert.equal(last.modelRuleId, "rule-1");
+    assert.equal(last.hostSupported, true);
+    assert.equal(last.finalDecision, "applied");
+    assert.equal(last.abortReason, null);
+    assert.equal(last.rejectionCode, null);
+    assert.doesNotMatch(JSON.stringify(traces), /温言|书房|手指|建议切换/u);
+    assert.equal(stage(), "second");
+    const latest = anchor();
+    app.roleAccess.withStore(roleId, ({ business }) => {
+      const ledger = new SceneLedgerStore(business.db, roleId);
+      assert.notEqual(nominated, latest);
+      for (const id of [nominated, latest]) assert.equal(ledger.getMessageSnapshot(id)?.replyStageId, "initial");
+    });
+  } finally { release.resolve(); }
+});
+
+test("明确提名超时耗尽后下一轮可续审，记录每次超时而不存错误原文", async t => {
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  let deadline: AbortController;
+  t.mock.method(AbortSignal, "timeout", (ms: number) => {
+    if (ms !== 30_000) return timeout(ms);
+    deadline = new AbortController();
+    return deadline.signal;
+  });
+  const fixture = setup(t, [{ toStageId: "second", trigger: "用户封存原稿。" }], {
+    review: async ({ user }) => {
+      if (user.length === 1) {
+        deadline.abort(new DOMException("timeout", "TimeoutError"));
+        throw new Error("不应落库的私密错误");
+      }
+      return { ruleId: "rule-1", evidenceSequences: [user[0]!] };
+    },
+    reply: index => "“我听到了。”" + (index === 1 ? propose(index) : ""),
+  });
+  assert.equal(await fixture.say("我已经封存了原稿。"), "initial");
+  const traces = fixture.diagnostics();
+  assert.deepEqual(traces.map(trace => trace.attempt), [1, 2, 3]);
+  assert.ok(traces.every(trace => trace.abortReason === "CALL_TIMEOUT" && trace.rejectionCode === "CALL_TIMEOUT"));
+  assert.doesNotMatch(JSON.stringify(traces), /私密|原稿/u);
+  assert.equal(await fixture.say("窗外很冷。"), "second");
+  assert.match(fixture.reviews.at(-1)!, /建议切换1/u);
+  assert.equal(fixture.diagnostics().at(-1).freshAfterSequence, traces[0].freshAfterSequence);
 });
 
 test("具体出边独立核对，不能借同目标规则或另一条提名的依据转入错误分支", async t => {

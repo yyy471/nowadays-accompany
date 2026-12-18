@@ -686,6 +686,12 @@ export class AutonomyStore {
       .get(this.roleId) !== undefined;
   }
 
+  deferFirstActivation(until: string): void {
+    this.db.prepare(`UPDATE autonomy_wakes SET scheduled_at = ?
+      WHERE role_id = ? AND wake_id = ? AND status = 'pending' AND julianday(scheduled_at) < julianday(?)`)
+      .run(until, this.roleId, FIRST_ACTIVATION_WAKE_PREFIX + this.roleId, until);
+  }
+
   enqueueFirstActivation(now: string): void {
     this.db.transaction(() => {
       const claimed = this.db.prepare(

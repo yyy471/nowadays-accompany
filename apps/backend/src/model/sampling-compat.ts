@@ -131,3 +131,12 @@ export function geminiSamplingFields(
     ...(thinkingConfig === undefined ? {} : { thinkingConfig }),
   };
 }
+
+export function geminiDialogueSampling(modelName: string, preset?: ModelRequest["sampling"], verifier = false) {
+  if (preset?.reasoningEffort !== undefined) return preset;
+  if (verifier && "thinkingConfig" in geminiSamplingFields(modelName, { reasoningEffort: "off" })) {
+    return { ...preset, reasoningEffort: "off" as const };
+  }
+  const low = { ...preset, reasoningEffort: "low" as const };
+  return "thinkingConfig" in geminiSamplingFields(modelName, low) ? low : preset;
+}

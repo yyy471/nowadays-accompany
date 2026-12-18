@@ -7,7 +7,7 @@ import { formatSceneStateForPrompt, normalizeWindowSceneState, type WindowSceneS
 import { readStageCardSetFromPayload, resolveActiveStage, type StageCardItem } from "../../domain/stage-card.js";
 import type { TokenUsageCallEvent } from "../../domain/token-usage.js";
 import { serializeModelRequest } from "../../model/protocol-serializers.js";
-import { geminiSamplingFields } from "../../model/sampling-compat.js";
+import { geminiDialogueSampling } from "../../model/sampling-compat.js";
 import { ConversationStore } from "../../storage/conversation/conversation-store.js";
 import { SceneLedgerStore } from "../../storage/conversation/scene-ledger-store.js";
 import { SceneExtractionStore } from "../../storage/conversation/scene-extraction-store.js";
@@ -88,10 +88,40 @@ type VerificationDecision =
   | { approved: false }
   | { approved: true; ruleId: string; evidenceMessageIds: string[] };
 
+type AbortReason = "CALL_TIMEOUT" | "EVIDENCE_CHANGED" | "SUPERSEDED" | "ABORTED";
+interface VerificationDiagnostic {
+  purpose: "stage_verification";
+  anchorMessageId: string | null;
+  evidenceVersion: number;
+  freshAfterSequence: number;
+  attempt: number;
+  modelApproved: boolean | null;
+  modelRuleId: string | null;
+  proposedEvidenceSequences: number[];
+  hostSupported: boolean | null;
+  finalDecision: "approved" | "applied" | "insufficient" | "failed" | "retry" | "aborted";
+  rejectionCode: AbortReason | "MODEL_REJECTED" | "INVALID_JSON" | "INVALID_EVIDENCE_SEQUENCE" | "HOST_UNSUPPORTED" | "CALL_FAILED" | null;
+  elapsedMs: number;
+  abortReason: AbortReason | null;
+}
+
+function diagnostic(anchorMessageId: string | null, evidenceVersion: number, freshAfterSequence: number,
+    attempt: number): VerificationDiagnostic {
+  return { purpose: "stage_verification", anchorMessageId, evidenceVersion, freshAfterSequence, attempt,
+    modelApproved: null, modelRuleId: null, proposedEvidenceSequences: [], hostSupported: null,
+    finalDecision: "failed", rejectionCode: null, elapsedMs: 0, abortReason: null };
+}
+
+interface VerificationCall {
+  decision: VerificationDecision | null;
+  finish(outcome?: string): void;
+}
+
 interface InflightVerificationEntry {
   roleId: string;
   windowId: string;
   nextAnchorMessageId: string | null;
+  nominated: boolean;
   controller: AbortController;
   promise: Promise<void>;
 }
@@ -263,7 +293,9 @@ export function parseVerifierDecision(
   rules: readonly StageEvidenceRule[],
   messages: ReadonlyMap<number, string>,
   stageEnteredAfterSequence = 0,
+  trace?: VerificationDiagnostic,
 ): VerificationDecision | null {
+  if (trace) trace.rejectionCode = "INVALID_JSON";
   const trimmed = rawText.trim();
   const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
   const candidate = (fenced ? fenced[1]! : trimmed).trim();
@@ -276,10 +308,21 @@ export function parseVerifierDecision(
       ruleId?: unknown;
       evidenceSequences?: unknown;
     };
-    if (obj.approved === false) return { approved: false };
+    if (trace) {
+      trace.modelApproved = typeof obj.approved === "boolean" ? obj.approved : null;
+      trace.modelRuleId = rules.find(rule => rule.ruleId === obj.ruleId)?.ruleId ?? null;
+      if (Array.isArray(obj.evidenceSequences)) {
+        trace.proposedEvidenceSequences = obj.evidenceSequences.slice(0, 16).filter(Number.isSafeInteger);
+      }
+    }
+    if (obj.approved === false) {
+      if (trace) trace.rejectionCode = "MODEL_REJECTED";
+      return { approved: false };
+    }
     if (obj.approved !== true || typeof obj.ruleId !== "string" ||
-        !rules.some(({ ruleId }) => ruleId === obj.ruleId) ||
-        !Array.isArray(obj.evidenceSequences) || obj.evidenceSequences.length === 0 ||
+        !rules.some(({ ruleId }) => ruleId === obj.ruleId)) return null;
+    if (trace) trace.rejectionCode = "INVALID_EVIDENCE_SEQUENCE";
+    if (!Array.isArray(obj.evidenceSequences) || obj.evidenceSequences.length === 0 ||
         obj.evidenceSequences.length > 16) return null;
     const ids = new Set<string>();
     let hasCurrentEvidence = false;
@@ -291,6 +334,7 @@ export function parseVerifierDecision(
     }
     // 既往事实仍可参与证明，但纯旧证据不能在一次入阶段后重复触发下一条边。
     if (!hasCurrentEvidence) return { approved: false };
+    if (trace) trace.rejectionCode = null;
     return { approved: true, ruleId: obj.ruleId, evidenceMessageIds: [...ids] };
   } catch {
     return null;
@@ -303,6 +347,7 @@ const verifierInstructions = (direct: boolean): string => [
   "1. factOccurred：触发事实已在真实对话或行动中确凿发生（假设、玩笑、未来计划、单方面臆想均不算发生）。",
   "2. scopeAligned：客观变更须与账本一致，指定当事人须满足规则要求的在场、知情和回应条件。",
   ...(direct ? [
+    "双向渐进关系须引用不同轮的用户实际行动和角色本人已交付的接纳、回应或态度变化。角色只证明本人，用户单方宣称关系变化、替角色预写动作或许可均不作证。遵守 evidenceMode、actorScope、minimumDistinctEvents（如有）。",
     "玩家直接叙述眼前正在发生的场面，可以证明现场可见的行动，包括在场第三人的行动。区分直接叙事与转述、剧本或条件复述。没有矛盾时，不要求角色再复述一遍或账本重复记载。不能用回复自行添加的细节补足缺失条件。",
     "必须引用本批待审且属于所选规则的一条新事实。现场锚之后的资料只用于查错、撤回和否定，不可引用为正证。其他分支的事件、重复旧话、跳过时段和无关回应都不能充当这条新事实。每份回执只对应其 anchorSequence。",
   ] : []),
@@ -322,11 +367,10 @@ const directStageVerifierSystem = verifierInstructions(true);
 function verifierBudget(binding: ResolvedModelBinding, signal: AbortSignal) {
   const config = binding.config;
   // 支持思考的 Gemini 模型把思考和 JSON 共用输出预算，沿用现有型号兼容表。
-  const sampling = { reasoningEffort: "low" } as const;
-  const geminiThinking = config.protocol === "google-gemini" &&
-    "thinkingConfig" in geminiSamplingFields(binding.modelName, sampling);
+  const sampling = config.protocol === "google-gemini"
+    ? geminiDialogueSampling(binding.modelName, undefined, true) : undefined;
   const maxOutputTokens = Math.min(
-    VERIFIER_MAX_OUTPUT_TOKENS + (geminiThinking ? 1536 : 0),
+    VERIFIER_MAX_OUTPUT_TOKENS + (sampling ? 1536 : 0),
     config.maxOutputTokens ?? Infinity,
     config.maxOutputChars === undefined ? Infinity : Math.floor(config.maxOutputChars / 4),
   );
@@ -351,7 +395,7 @@ function verifierBudget(binding: ResolvedModelBinding, signal: AbortSignal) {
     tools: [],
     messages: [],
     maxOutputTokens,
-    ...(geminiThinking ? { sampling } : {}),
+    ...(sampling ? { sampling } : {}),
     signal,
   };
   const { maxErrorRatio } = getTokenEstimationMeta(config.protocol, binding.modelName, config.provider);
@@ -443,6 +487,10 @@ export class StageProgressionVerifier {
     return (this.inflightByRole.get(roleId) ?? 0) > 0;
   }
 
+  hasPendingReview(roleId: string): boolean {
+    return this.isBusy(roleId) || [...this.nominations.values()].some(item => item.roleId === roleId);
+  }
+
   /** 从冻结用卡到角色本轮交付结束，已有裁决不能改变本窗正在使用的阶段。 */
   beginReply(roleId: string, windowId: string, executionId: string): void {
     const key = windowKey(roleId, windowId);
@@ -493,7 +541,7 @@ export class StageProgressionVerifier {
     const key = windowKey(roleId, windowId);
     this.releaseNomination(key);
     const entry = this.inflightByWindow.get(key);
-    entry?.controller.abort();
+    entry?.controller.abort("SUPERSEDED");
     this.inflightByWindow.delete(key);
   }
 
@@ -543,14 +591,14 @@ export class StageProgressionVerifier {
   }
 
   scheduleVerification(input: ScheduleStageVerificationInput): void {
-    this.scheduleCandidate(input.roleId, input.windowId, input.anchorMessageId);
+    this.scheduleCandidate(input.roleId, input.windowId, input.anchorMessageId, !!input.proposal);
   }
 
   /** 仅唤醒补写完成的窗口。不能全角色恢复，以免重置另一窗口正在执行的复核。 */
   resumeWindow(roleId: string, windowId: string): void {
     this.releaseNomination(windowKey(roleId, windowId));
     const waiting = this.withCandidates(roleId, store => store.listPending().filter(c => c.windowId === windowId));
-    for (const candidate of waiting.reverse()) this.scheduleCandidate(roleId, windowId, candidate.anchorMessageId);
+    for (const candidate of waiting.reverse()) this.scheduleCandidate(roleId, windowId, candidate.anchorMessageId, !!candidate.proposal);
   }
 
   recoverRole(roleId: string): void {
@@ -559,24 +607,26 @@ export class StageProgressionVerifier {
       store.recoverInterrupted();
       return store.listPending();
     });
-    for (const { windowId, anchorMessageId } of pending.reverse()) {
-      this.scheduleCandidate(roleId, windowId, anchorMessageId);
+    for (const { windowId, anchorMessageId, proposal } of pending.reverse()) {
+      this.scheduleCandidate(roleId, windowId, anchorMessageId, !!proposal);
     }
   }
 
-  private scheduleCandidate(roleId: string, windowId: string, anchorMessageId: string): void {
+  private scheduleCandidate(roleId: string, windowId: string, anchorMessageId: string, nominated = false): void {
     const key = windowKey(roleId, windowId);
     const active = this.inflightByWindow.get(key);
-    if (active) {
+    if (active && (!nominated || active.nominated)) {
       active.nextAnchorMessageId = anchorMessageId;
       return;
     }
+    active?.controller.abort("SUPERSEDED");
 
     const controller = new AbortController();
     const entry: InflightVerificationEntry = {
       roleId,
       windowId,
       nextAnchorMessageId: null,
+      nominated,
       controller,
       promise: Promise.resolve(),
     };
@@ -659,7 +709,9 @@ export class StageProgressionVerifier {
       const rounds = collectStageEvidenceRounds(db, windowId, evidence.throughSequence, RECENT_ROUND_COUNT + EARLIER_ROUND_COUNT);
       const sequenceById = new Map(rounds.flat().map(turn => [turn.message_id, turn.sequence]));
       const predecessors = pending.filter(row => row.anchorMessageId !== anchorMessageId);
-      const batch = [candidate, ...predecessors.filter(row => {
+      const failed = candidates.previousFailedNomination(predecessors.at(-1) ?? candidate);
+      const prior = failed ? [...predecessors, failed] : predecessors;
+      const batch = [candidate, ...prior.filter(row => {
         const seq = sequenceById.get(row.anchorMessageId);
         return seq && seq > ledger.stageEnteredAfterSequence && seq < anchorRow.sequence;
       })];
@@ -697,7 +749,7 @@ export class StageProgressionVerifier {
       const allRules = stageRules({ roleId, target: "main", windowId, currentStageId: fromStageId,
         stageEntryId: candidate.stageEntryId, cardRevision: candidate.cardRevision, policy: "isolated",
         policyRevision: 0 }, currentStage, cardSet.stages);
-      const proposals = batch.flatMap(row => row.proposal && !candidates.hasReviewedProposal(row) ? [row.proposal] : []);
+      const proposals = [...batch].reverse().flatMap(row => row.proposal && !candidates.hasReviewedProposal(row) ? [row.proposal] : []);
       const rules = selectStageEvidenceRules(allRules, {
         rounds: delivered, freshAfterSequence, stageEnteredAfterSequence: ledger.stageEnteredAfterSequence,
         receipts, changedLedger, carriedRuleIds: [
@@ -715,7 +767,8 @@ export class StageProgressionVerifier {
       const proposal = proposals.find(p => rules.some(rule => rule.toStageId === p.to)) ?? null;
       const recentRounds = delivered.slice(-RECENT_ROUND_COUNT);
       const earlier = planEarlierStageEvidence(
-        delivered.slice(0, -RECENT_ROUND_COUNT), rules, proposal?.evidence, ledger.stageEnteredAfterSequence, anchorMessageId,
+        delivered.slice(0, -RECENT_ROUND_COUNT), rules, proposal?.evidence, ledger.stageEnteredAfterSequence,
+        batch.find(row => proposal && row.proposal === proposal)?.anchorMessageId ?? anchorMessageId,
       );
       return {
         candidate, predecessors, fromStage: currentStage, rules, proposal, evidence, ledgerVersion: ledger.version,
@@ -753,20 +806,17 @@ export class StageProgressionVerifier {
         const running = this.withCandidates(roleId, store => store.beginAttempt(anchorMessageId, evidence.version,
           ruleIds, now()) ? store.get(anchorMessageId) : null);
         if (running?.status !== "running") return null;
-        let decision: VerificationDecision | null;
-        try {
-          decision = await this.invokeVerifierModel(roleId, material, signal);
-        } catch {
-          decision = null;
-        }
+        const call = await this.invokeVerifierModel(roleId, material, signal, running.attemptCount).catch(() => null);
+        const decision = call?.decision;
         // 在有界等待超时后，主模型可能已经用旧卡起笔。让它先交付，再在同一事务重查证据和锚点。
         while (this.replies.has(key) && !signal.aborted) await waitFor(this.replies.get(key)!.closed, signal);
         if (signal.aborted) {
+          call?.finish(signal.reason === "SUPERSEDED" ? "SUPERSEDED" : "ABORTED");
           this.withCandidates(roleId, (store) => store.finishAttempt(anchorMessageId, evidence.version, "retry", now()));
           return null;
         }
 
-        const outcome = this.deps.roleAccess.withStore(roleId, (storage) => storage.business.db.transaction(() => {
+        const settleAttempt = () => this.deps.roleAccess.withStore(roleId, (storage) => storage.business.db.transaction(() => {
           const db = storage.business.db;
           const store = new StageVerificationStore(db, roleId);
           const latest = store.readEvidence(windowId);
@@ -775,9 +825,9 @@ export class StageProgressionVerifier {
             store.finishAttempt(anchorMessageId, evidence.version, "retry", now());
             return "EVIDENCE_CHANGED";
           }
-          const settle = () => {
+          const settle = (result: "SETTLED" | "SUPERSEDED" = "SETTLED") => {
             for (const old of material.predecessors) store.invalidate(old.anchorMessageId, now());
-            return "SETTLED" as const;
+            return result;
           };
           if (!decision) {
             const exhausted = (store.get(anchorMessageId)?.attemptCount ?? maxCalls) >= maxCalls;
@@ -792,7 +842,7 @@ export class StageProgressionVerifier {
           const role = storage.business.getRole(roleId);
           if (role.definitionRevision !== candidate.cardRevision) {
             store.invalidate(anchorMessageId, now());
-            return settle();
+            return settle("SUPERSEDED");
           }
           const rule = rules.find(({ ruleId }) => ruleId === decision.ruleId)!;
           const ledger = new SceneLedgerStore(db, roleId);
@@ -807,7 +857,7 @@ export class StageProgressionVerifier {
               return "EVIDENCE_CHANGED";
             }
             store.invalidate(anchorMessageId, now());
-            return settle();
+            return settle("SUPERSEDED");
           }
           new ConversationStore(db, roleId).appendStreamEvent({
             windowId, executionId: candidate.executionId, type: "scene_state_updated",
@@ -821,6 +871,12 @@ export class StageProgressionVerifier {
           return "APPLIED";
         })());
 
+        let outcome: ReturnType<typeof settleAttempt> | undefined;
+        try {
+          outcome = settleAttempt();
+        } finally {
+          call?.finish(outcome ?? "ABORTED");
+        }
         if (outcome === "APPLIED") this.deps.onStageUpdated?.(roleId, windowId);
         if (outcome === "EVIDENCE_CHANGED") {
           windowChanged = true;
@@ -860,7 +916,8 @@ export class StageProgressionVerifier {
 
   async reviewRoomEvidence(scope: MainStageScope, rules: StageEvidenceRule[], sources: RoomStageSource[],
       guardrails: readonly string[], parent: AbortSignal): Promise<VerificationDecision | null> {
-    const signal = AbortSignal.any([parent, AbortSignal.timeout(VERIFIER_CALL_TIMEOUT_MS)]);
+    const timeout = AbortSignal.timeout(VERIFIER_CALL_TIMEOUT_MS);
+    const signal = AbortSignal.any([parent, timeout]);
     const binding = this.deps.bindings.resolveChat(scope.roleId);
     const budget = verifierBudget(binding, signal);
     if (!budget || signal.aborted) return null;
@@ -875,38 +932,58 @@ export class StageProgressionVerifier {
         occurredAt: ref.occurredAt, storyTime: ref.storyTime })) });
     if (!budget.fits(content)) return null;
     const ids = new Map(sources.map(({ turn, ref }) => [turn.seq, ref.evidenceId]));
-    return this.adjudicate(scope.roleId, binding, budget.request, signal, text => parseVerifierDecision(text, rules, ids));
+    const trace = diagnostic(null, scope.evidenceVersion, 0, 1);
+    const call = await this.adjudicate(scope.roleId, binding, budget.request, signal, timeout, trace,
+      text => parseVerifierDecision(text, rules, ids, 0, trace));
+    call?.finish();
+    return call?.decision ?? null;
   }
 
   private async invokeVerifierModel(
     roleId: string,
     material: VerificationMaterial,
     parentSignal: AbortSignal,
-  ): Promise<VerificationDecision | null> {
-    const signal = AbortSignal.any([parentSignal, AbortSignal.timeout(VERIFIER_CALL_TIMEOUT_MS)]);
+    attempt: number,
+  ): Promise<VerificationCall | null> {
+    const timeout = AbortSignal.timeout(VERIFIER_CALL_TIMEOUT_MS);
+    const signal = AbortSignal.any([parentSignal, timeout]);
     if (signal.aborted) return null;
     const binding = this.deps.bindings.resolveChat(roleId);
     const built = buildVerificationRequest(binding, material, signal);
     if (!built) return null;
     const { request, messages } = built;
     const evidenceBySequence = new Map(messages.map(turn => [turn.sequence, turn.message_id]));
-    return this.adjudicate(roleId, binding, request, signal, text => {
-      const decision = parseVerifierDecision(text, material.rules, evidenceBySequence, material.stageEnteredAfterSequence);
+    const trace = diagnostic(material.candidate.anchorMessageId, material.evidence.version, material.freshAfterSequence, attempt);
+    return this.adjudicate(roleId, binding, request, signal, timeout, trace, text => {
+      const decision = parseVerifierDecision(text, material.rules, evidenceBySequence, material.stageEnteredAfterSequence, trace);
+      if (decision?.approved && trace.proposedEvidenceSequences.some(sequence => sequence > material.anchorSequence)) {
+        trace.rejectionCode = "INVALID_EVIDENCE_SEQUENCE";
+        return { approved: false };
+      }
       const supported = decision?.approved && supportsStageTransition({
         rule: material.rules.find(rule => rule.ruleId === decision.ruleId)!,
         rules: material.rules, messages, evidenceMessageIds: decision.evidenceMessageIds,
         freshAfterSequence: material.freshAfterSequence, stageEnteredAfterSequence: material.stageEnteredAfterSequence,
         anchorSequence: material.anchorSequence, receipts: material.receipts,
       });
-      return decision?.approved && !supported ? { approved: false } : decision;
+      if (decision?.approved) {
+        trace.hostSupported = !!supported;
+        if (!supported) {
+          trace.rejectionCode = "HOST_UNSUPPORTED";
+          return { approved: false };
+        }
+      }
+      return decision;
     });
   }
 
   private async adjudicate(roleId: string, binding: ResolvedModelBinding, request: ModelRequest,
-      signal: AbortSignal, parse: (text: string) => VerificationDecision | null): Promise<VerificationDecision | null> {
+      signal: AbortSignal, timeout: AbortSignal, trace: VerificationDiagnostic,
+      parse: (text: string) => VerificationDecision | null): Promise<VerificationCall | null> {
     const claim = this.deps.claimModelCall(roleId, binding.resourceId);
     let modelCallId: string | null = null;
     const startedAt = this.deps.now().toISOString();
+    const started = performance.now();
     let usage: ModelUsage | undefined;
 
     try {
@@ -931,18 +1008,29 @@ export class StageProgressionVerifier {
       });
 
       const decision = parse(text);
-      this.finishCall(
-        roleId,
-        modelCallId,
-        decision ? "succeeded" : "failed",
-        decision ? null : "VERIFIER_INVALID_JSON",
-        usage,
-      );
-      this.recordTokenUsage(decision ? "succeeded" : "failed", modelCallId, roleId, binding, usage);
-      return decision;
+      trace.elapsedMs = Math.round(performance.now() - started);
+      const callId = modelCallId;
+      const status = decision ? "succeeded" : "failed";
+      return { decision, finish: outcome => {
+        trace.finalDecision = outcome === "APPLIED" ? "applied" : outcome === "RETRY" ? "retry" :
+          !decision ? "failed" : decision.approved ? "approved" : "insufficient";
+        if (outcome === "EVIDENCE_CHANGED" || outcome === "SUPERSEDED" || outcome === "ABORTED") {
+          trace.abortReason = trace.rejectionCode = outcome;
+          trace.finalDecision = outcome === "EVIDENCE_CHANGED" ? "retry" : "aborted";
+        }
+        const errorCode = decision ? null : trace.rejectionCode === "INVALID_EVIDENCE_SEQUENCE"
+          ? "VERIFIER_INVALID_EVIDENCE_SEQUENCE" : "VERIFIER_INVALID_JSON";
+        this.finishCall(roleId, callId, status, errorCode, trace, usage);
+        this.recordTokenUsage(status, callId, roleId, binding, usage);
+      } };
     } catch {
       if (modelCallId) {
-        this.finishCall(roleId, modelCallId, "failed", signal.aborted ? "VERIFICATION_ABORTED" : "VERIFICATION_FAILED", usage);
+        trace.elapsedMs = Math.round(performance.now() - started);
+        trace.abortReason = !signal.aborted ? null : timeout.aborted && signal.reason === timeout.reason ? "CALL_TIMEOUT" :
+          signal.reason === "SUPERSEDED" ? "SUPERSEDED" : "ABORTED";
+        trace.rejectionCode = trace.abortReason ?? "CALL_FAILED";
+        trace.finalDecision = signal.aborted ? "aborted" : "failed";
+        this.finishCall(roleId, modelCallId, "failed", signal.aborted ? "VERIFICATION_ABORTED" : "VERIFICATION_FAILED", trace, usage);
       }
       this.recordTokenUsage("failed", modelCallId, roleId, binding, usage);
       return null;
@@ -956,6 +1044,7 @@ export class StageProgressionVerifier {
     modelCallId: string,
     status: "succeeded" | "failed",
     errorCode: string | null,
+    trace: VerificationDiagnostic,
     usage?: ModelUsage,
   ): void {
     try {
@@ -964,6 +1053,7 @@ export class StageProgressionVerifier {
           modelCallId,
           status,
           errorCode,
+          rawResponse: trace,
           ...(usage === undefined ? {} : { usage }),
           now: this.deps.now().toISOString(),
         });

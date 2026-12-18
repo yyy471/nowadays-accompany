@@ -13,6 +13,7 @@ import { DeferredSceneExtraction, matchesPublishedReply, ownsExtraction, SCENE_E
 import {
   buildSceneExtractionPrompt,
   parseSceneExtraction,
+  type ExtractionMetrics,
   type SceneExtractionInput,
   type SceneExtractionResult,
 } from "./roleplay/scene-extraction/index.js";
@@ -197,6 +198,8 @@ export class SceneExtractionService {
     const { resourceId, modelName, config } = binding;
     const model = this.deps.modelFactory(binding);
     const started = this.deps.now();
+    const startMs = performance.now();
+    const metrics: ExtractionMetrics = { candidateCount: 0, appliedFields: [], rejectedByField: {} };
     const modelCallId = this.deps.roleAccess.withStore(roleId, ({ business }) => {
       const execution = business.getExecution(roleId, executionId);
       if (execution.triggerType !== "user_message" || execution.status !== (job ? "completed" : "running") ||
@@ -226,31 +229,38 @@ export class SceneExtractionService {
         onUsage: value => { usage = value; },
       }), this.shutdown.signal);
       request.signal?.throwIfAborted();
-      result = parseSceneExtraction(input, text);
+      result = parseSceneExtraction(input, text, metrics);
       if (!result.patch && result.rejected.length) errorCode = "SCENE_EXTRACTION_INVALID";
     } catch (error) {
       errorCode = request.signal?.aborted ? abortCode() :
         error === incomplete ? incomplete.message :
         error === unexpectedTool ? unexpectedTool.message : "SCENE_EXTRACTION_FAILED";
       result = rejected(errorCode);
+      metrics.rejectedByField = { response: 1 };
+      metrics.appliedFields = [];
     }
     const status = errorCode === null ? "succeeded" : "failed";
     const finished = this.deps.now();
     const occurredAt = finished.toISOString();
+    const elapsedMs = Math.round(performance.now() - startMs);
+    const rejectedByCode: Record<string, number> = {};
+    for (const code of result.rejected) rejectedByCode[code] = (rejectedByCode[code] ?? 0) + 1;
     try {
       this.deps.roleAccess.withStore(roleId, ({ business }) =>
         new ModelCallStore(business.db, roleId).finishModelCall({
           modelCallId, status, errorCode, usage, now: occurredAt,
           // 仅存用途和结果计数。原话、提示词、推理内容和候选都不再复制到用途记录。
-          rawResponse: { purpose: "scene_extraction", mode: this.options.mode,
-            hasPatch: result.patch !== null, rejectedCount: result.rejected.length },
+          rawResponse: { purpose: "scene_extraction", mode: this.options.mode, hasPatch: result.patch !== null,
+            candidateCount: metrics.candidateCount, acceptedCount: metrics.appliedFields.length,
+            rejectedCount: result.rejected.length, rejectedByCode, rejectedByField: metrics.rejectedByField,
+            appliedFields: [...new Set(metrics.appliedFields)], elapsedMs },
         }));
     } finally {
       this.deps.onModelCallFinished?.({
         sourceCallId: `role:${roleId}:${modelCallId}`, roleId, resourceId, modelName,
         protocol: config.protocol, provider: config.provider ?? null,
         category: "dialogue", status, occurredAt, usage,
-        diagnostics: { elapsedMs: Math.max(0, finished.getTime() - started.getTime()),
+        diagnostics: { elapsedMs,
           ...(errorCode ? { failure: errorCode } : {}) },
       });
     }

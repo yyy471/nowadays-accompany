@@ -91,7 +91,7 @@ export function collectStageEvidenceRounds(
        SELECT round_key, MAX(sequence) AS last_sequence
          FROM eligible GROUP BY round_key ORDER BY last_sequence DESC LIMIT ?
      )
-     SELECT m.message_id, m.sender, m.channel, m.content, m.created_at,
+     SELECT m.message_id, m.sender, m.channel, m.content, m.created_at, m.status,
             CASE WHEN json_extract(s.snapshot_json, '$.timeAndScene.clockMode') = 'story'
                  THEN nullif(CAST(json_extract(s.snapshot_json, '$.timeAndScene.storyTime') AS TEXT), '') END AS story_time,
             eligible.sequence, eligible.round_key

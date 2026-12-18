@@ -112,7 +112,7 @@ test("新建角色开始活动一次；真实预置也先等显式启用，重�
 
 test("先启用后绑定保留资格，已有用户消息优先", async (t) => {
   const model = recordingModel();
-  const env = installation(t, { modelPortFactory: () => model });
+  const env = installation(t, { modelPortFactory: () => model, autonomyReflection: { directChatCooldownMs: 250 } });
   const app = env.app;
   const role = app.services.roles.createRole(definition);
   app.services.activity.resume(role.roleId);
@@ -124,8 +124,10 @@ test("先启用后绑定保留资格，已有用户消息优先", async (t) => {
   assert.equal(sent.waitReason, "MODEL_MISSING");
   assert.equal(env.pending(role.roleId), 1);
   assert.equal(model.requests.length, 0);
+  const boundAt = Date.now();
   env.bind(role.roleId);
   await until(() => app.services.autonomy.listWakes(role.roleId)[0]?.status === "completed");
+  assert.ok(Date.parse(app.services.autonomy.listWakes(role.roleId)[0]!.scheduledAt) >= boundAt + 250);
   assert.equal(model.requests.length, 2);
   assert.match(JSON.stringify(model.requests[0]), /先回答我正在读什么/);
   assert.match(JSON.stringify(model.requests[1]), /第一次开始活动/);

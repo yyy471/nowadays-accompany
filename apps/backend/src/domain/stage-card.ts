@@ -12,6 +12,9 @@ export interface StageTransitionRule {
   trigger: string;
   /** 易混淆但不得触发切换的排除情形（可选） */
   exclude?: string | undefined;
+  evidenceMode?: "event" | "progressive" | undefined;
+  actorScope?: "user" | "role" | "mutual" | undefined;
+  minimumDistinctEvents?: number | undefined;
 }
 
 export interface StageExampleItem {
@@ -85,6 +88,9 @@ export const stageTransitionRuleSchema = z.object({
   toStageId: stageIdSchema,
   trigger: z.string().trim().min(1).max(8_000),
   exclude: z.string().trim().min(1).max(8_000).optional(),
+  evidenceMode: z.enum(["event", "progressive"]).optional(),
+  actorScope: z.enum(["user", "role", "mutual"]).optional(),
+  minimumDistinctEvents: z.number().int().min(1).max(16).optional(),
 });
 
 export const stageExampleItemSchema = z.object({

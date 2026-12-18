@@ -758,10 +758,12 @@ export function prepareScenePatchesForTurn(
   state: WindowSceneState,
   patches: readonly SceneLedgerPatch[],
 ): readonly { patch: SceneLedgerPatch; goalTurn: NonNullable<ScenePatchMergeOptions["goalTurn"]> }[] {
-  const location = patches.find(patch => patch.timeAndScene?.location !== undefined)?.timeAndScene?.location;
-  const ordered = patches[0]?.timeAndScene?.location === undefined &&
-    location !== undefined && location !== state.timeAndScene.location
-    ? [{ timeAndScene: { location } }, ...patches] : patches;
+  const place = patches.find(patch => patch.timeAndScene?.location !== undefined ||
+    patch.timeAndScene?.subLocation !== undefined)?.timeAndScene;
+  const ordered = place && place !== patches[0]?.timeAndScene &&
+    ((place.location !== undefined && place.location !== state.timeAndScene.location) ||
+     (place.subLocation !== undefined && place.subLocation !== state.timeAndScene.subLocation))
+    ? [{ timeAndScene: { location: place.location, subLocation: place.subLocation } }, ...patches] : patches;
   const completedAtStart = completedGoalTitles(state.goals);
   return ordered.map((patch, index) => ({
     patch, goalTurn: { completedAtStart, finalPatch: index === ordered.length - 1 },
@@ -855,16 +857,18 @@ export function mergeSceneLedgerPatch(
     const { location, subLocation, backgroundCategory } = patch.timeAndScene;
     // 给当前地点补名字、在同一地点补充细部均无需丢弃陈设。确认离开旧地点后，
     // 先解除绑定在旧场地的状态，再应用本次明确提供的新信息。
-    if (scene.location && location !== undefined && location !== scene.location) {
+    const relocated = !!scene.location && location !== undefined && location !== scene.location;
+    const movedWithin = !!scene.subLocation && subLocation !== undefined && subLocation !== scene.subLocation;
+    if (relocated) {
       scene.subLocation = "";
       scene.fixedAppearance = "";
       scene.lightingAndEnv = "";
-      if (allowGroup("present_and_spatial")) {
-        next.spatialRelations = "";
-        for (const entry of next.present) {
-          entry.position = "";
-          if (!entry.actionOngoing) entry.action = "";
-        }
+    }
+    if ((relocated || movedWithin) && allowGroup("present_and_spatial")) {
+      next.spatialRelations = "";
+      for (const entry of next.present) {
+        entry.position = "";
+        if (!entry.actionOngoing) entry.action = "";
       }
     }
     if (backgroundCategory === undefined && ((location !== undefined && location !== scene.location) ||
@@ -887,6 +891,10 @@ export function mergeSceneLedgerPatch(
     }
     if (patch.spatialRelations !== undefined) {
       next.spatialRelations = patch.spatialRelations;
+    } else if (next.spatialRelations && patch.upsertPresent?.some(entry => entry.position &&
+        next.present.some(previous => previous.name === entry.name && previous.position === next.spatialRelations &&
+          entry.position !== previous.position))) {
+      next.spatialRelations = "";
     }
     if (patch.present !== undefined) {
       const byName = new Map(next.present.map(entry => [entry.name, entry]));

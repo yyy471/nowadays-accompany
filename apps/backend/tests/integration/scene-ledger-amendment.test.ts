@@ -76,6 +76,23 @@ const facts: SceneLedgerPatch = {
   upsertGoals: [{ title: "核对清单", step: "accepted", status: "active", basis: pledge, progress: pledge }],
 };
 
+test("换场清理旧站位与相对距离，迟到的旧地点提取不能重新污染新快照", t => {
+  const { store, ledger, add, request, snapshot } = fixture(t);
+  const standing = "并肩立在半步近的距离";
+  add(2, { place: "后院" });
+  add(4, { place: "书房" });
+  store.amendExtractedScene(request({ spatialRelations: standing, upsertPresent: [
+    { name: "角色", kind: "role", position: standing },
+  ] }));
+  assert.equal(snapshot(2).snapshot.spatialRelations, standing);
+  assert.equal(ledger().state.timeAndScene.location, "书房");
+  assert.ok(!JSON.stringify(snapshot(4).snapshot).includes(standing));
+  add(6, { patch: { spatialRelations: standing, upsertPresent: [{ name: "角色", kind: "role", position: standing }] } });
+  assert.equal(ledger().state.spatialRelations, standing);
+  add(8, { patch: { timeAndScene: { subLocation: "窗前" } } });
+  assert.ok(!JSON.stringify(ledger().state).includes(standing));
+});
+
 test("原轮与快速接话快照同步补齐，动作过期、来源和锚点正确，只更新一次窗口版本", t => {
   const { db, store, ledger, add, request, snapshot } = fixture(t);
   add(2);

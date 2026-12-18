@@ -263,6 +263,12 @@ export class AutonomyService {
     this.notifyFeed("activity", roleId);
   }
 
+  deferFirstActivation(roleId: string, cooldownMs: number): void {
+    if (cooldownMs <= 0) return;
+    const until = new Date(this.now().getTime() + cooldownMs).toISOString();
+    this.access.withStore(roleId, storage => this.store(storage.business.db, roleId).deferFirstActivation(until));
+  }
+
   nextPendingWake(roleId: string): AutonomyWakeRecord | null {
     return this.access.withStore(roleId, (storage) =>
       this.store(storage.business.db, roleId).nextPendingWake(),

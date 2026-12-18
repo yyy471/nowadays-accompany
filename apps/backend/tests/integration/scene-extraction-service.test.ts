@@ -84,11 +84,33 @@ test("读取显式的角色范围和型号，提取不执行工具、不落场�
       JOIN call_metering m ON c.model_call_id=m.call_id WHERE c.execution_id=? AND c.call_kind='other'`)
       .get(executionId) as { raw_response_json: string; counted: number };
     assert.equal(call.counted, 0);
-    assert.deepEqual(JSON.parse(call.raw_response_json), { rawResponse: {
-      purpose: "scene_extraction", mode: "shadow", hasPatch: true, rejectedCount: 0 } });
+    const { elapsedMs, ...summary } = JSON.parse(call.raw_response_json).rawResponse;
+    assert.ok(elapsedMs >= 0);
+    assert.deepEqual(summary, { purpose: "scene_extraction", mode: "shadow", hasPatch: true,
+      candidateCount: 1, acceptedCount: 1, rejectedCount: 0, rejectedByCode: {}, rejectedByField: {}, appliedFields: ["location"] });
     assert.equal(business.db.prepare("SELECT COUNT(*) FROM message_scene_snapshots").pluck().get(), 0);
     assert.equal(business.db.prepare("SELECT COUNT(*) FROM pending_model_usage").pluck().get(), 0);
   });
+});
+
+test("提取诊断仅按白名单字段与错误码统计，不能回显未知字段、证据或私密原文", async t => {
+  const model = new ScriptedChatModel([[
+    { type: "text_delta", text: JSON.stringify({ changes: [
+      { field: "location", value: "车站", source: "R1", quote: "她走进车站" },
+      { field: "action", value: "私密动作", source: "R1", quote: "私密动作" },
+      { field: "私密字段", value: "私密值", source: "R1", quote: "私密值" },
+    ] }) }, { type: "completed", stopReason: "stop" },
+  ]]);
+  const { app, roleId, service, start } = setup(t, model);
+  const executionId = start();
+  await service.forRole(roleId)!.extract(executionId, sample(), new AbortController().signal);
+  const record = app.roleAccess.withStore(roleId, ({ business }) => business.db.prepare(
+    "SELECT raw_response_json FROM model_calls WHERE execution_id=?").pluck().get(executionId) as string);
+  assert.doesNotMatch(record, /私密|车站|我们出发/u);
+  const trace = JSON.parse(record).rawResponse;
+  assert.deepEqual([trace.candidateCount, trace.acceptedCount, trace.rejectedCount], [3, 1, 2]);
+  assert.deepEqual(trace.rejectedByField, { action: 1, unknown: 1 });
+  assert.deepEqual(trace.rejectedByCode, { INVALID_EVIDENCE: 1, UNKNOWN_FIELD: 1 });
 });
 
 test("选用后维护、停用、服务换站或输入过长均不外发，不回退到对话绑定", async t => {

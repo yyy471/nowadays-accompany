@@ -2,7 +2,7 @@ import { classifyDialogueFact, shortYes } from "../../../../domain/dialogue-fact
 import { QUOTE_PAIRS } from "../../../../domain/dialogue-markup.js";
 import { segmentMessage } from "../../../../domain/message-segments.js";
 import {
-  stageRuleScope, type StageEvidenceMessage, type StageEvidenceRule,
+  progressiveInteraction, stageRuleScope, type StageEvidenceMessage, type StageEvidenceRule,
 } from "./evidence.js";
 
 interface StageVerificationProof {
@@ -61,7 +61,9 @@ function retracts(turn: StageEvidenceMessage, scope: Scope) {
 }
 
 function observation(turn: StageEvidenceMessage, sentence: string, scope: Scope): string[] {
-  const text = sentence.trim().replace(/^\*|\*$/gu, "");
+  const original = sentence.trim().replace(/^\*|\*$/gu, "");
+  const text = scope.bilateral && turn.sender === "user" && /^我(?!们)/u.test(original)
+    ? original.split(/问[你您][：:]/u, 1)[0]! : original;
   if (!text) return [];
   let fact = status(turn, text);
   if (fact.statement === "hypothesis" && scope.mentions(text)) {
@@ -110,11 +112,13 @@ function selfStatement(content: string) {
 }
 
 function directText(turn: StageEvidenceMessage, scope: Scope): string {
-  if ((scope.inPerson && turn.channel !== "scene") || (turn.sender === "assistant" && !scope.roleOnly)) return "";
+  if ((scope.inPerson && turn.channel !== "scene") || (turn.sender === "assistant" &&
+      ((!scope.roleOnly && !scope.bilateral) || (turn.status !== undefined && turn.status !== "completed")))) return "";
+  if (scope.rule.actorScope === "role" && turn.sender !== "assistant") return "";
   // 角色只能证明规则指定的本人表现。第三方叙述、用户的动作和被引述者的话不能借角色的序号入账。
   const parts = turn.sender === "assistant"
     ? segmentMessage(turn.content, /[“「『"]/u.test(turn.content) ? "story" : "chat")
-      .filter(p => !p.otherSpeaker && (p.kind === "narration" || scope.requiresResponse) &&
+      .filter(p => !p.otherSpeaker && (p.kind === "narration" || scope.requiresResponse || scope.bilateral || scope.gradual) &&
         !/^(?:你|用户|玩家|主角|对方|您|他人|旁人|别人|其他人)|(?:看到|看见|见到|等到|听到|发现)你/u.test(p.text))
       .map(p => p.text)
     : [selfStatement(turn.content)];
@@ -132,6 +136,34 @@ function takesPosition(turn: StageEvidenceMessage, scope: Scope) {
   return stance === "accepted" || shortYes.test(turn.content.split(/[，,\n]/u)[0]!);
 }
 
+const relationshipClaim = /我们|咱们|彼此|双方|两人|你我|关系|心意相通|默契|依恋|亲密|相爱|已经是|宣[布称]|同意|允许|许可|默认|答应|你愿意/u;
+const reciprocal = /回握|回抱|回牵|依偎|(?:靠[在向近]|挨着|牵住|握住|任由).{0,8}(?:你|您|对方)|主动.{0,8}(?:伸|递|拉|牵|靠|挽)|接过|收下|放下.{0,6}戒备|褪去.{0,8}防备|安心|踏实|欢喜|信任|放心|有了依托|我愿意|我.{0,5}(?:帮|替|陪着?|给|为|照顾)你/u;
+const presumedConsent = /(?:你|她|对方).{0,5}(?:默认|同意|允许|许可|答应|主动|愿意|回吻).{0,5}(?:我|了)|深吻|亲吻|吻上|亲了|解开.{0,6}(?:衣|领)|探进.{0,6}衣/u;
+const correction = /(?:刚才|之前|先前|此前|方才|那次|那些|上次|前面|前几次).{0,18}(?:没(?:有|发生)|不是真的|并未|并非|作废|只是演|是假的|撤回|不算)|(?:撤回|否认).{0,12}(?:刚才|之前|先前|那次|那些|上次|前面|照拂|互动)|(?:从未|根本没|并没有).{0,10}(?:发生|照顾|照拂|牵|握|同意|答应)/u;
+
+function supportsBilateral(input: StageVerificationProof, scope: Scope, observations: StageEvidenceMessage[], start: number) {
+  const reset = input.messages.reduce((floor, turn) => turn.sequence > floor &&
+    (turn.sender === "user" || turn.status === undefined || turn.status === "completed") &&
+    (retracts(turn, scope) || correction.test(turn.content)) ? turn.sequence : floor, input.stageEnteredAfterSequence);
+  const exchanges = new Map<string, string>();
+  let freshResponse = false;
+  for (const turn of observations) {
+    if (turn.sequence <= reset || scope.differentBranch(turn.content)) continue;
+    const clauses = turn.content.split(/[，,。！？；\n]/u).map(text => text.trim());
+    if (turn.sender === "user") {
+      if (scope.gradual && presumedConsent.test(turn.content)) continue;
+      const action = clauses.find(text => !/^(?:你|他|她|别人|旁人)|[“「『"]|(?:说|以为|假装|希望|要求)你|我(?:看见|看到|听见|听到)/u.test(text) &&
+        (scope.gradual ? !relationshipClaim.test(text) && progressiveInteraction(text) : scope.mentions(text)));
+      if (action) exchanges.set(turn.round_key, action.replace(/[\s*]/gu, ""));
+    } else if (exchanges.has(turn.round_key) && turn.sequence > start &&
+        clauses.some(text => !/^(?:你|您|用户|对方|别|请勿)|不可|不许|休想/u.test(text) &&
+          (scope.gradual ? reciprocal.test(text) : scope.mentions(text) || takesPosition({ ...turn, content: text }, scope)))) {
+      freshResponse = true;
+    }
+  }
+  return freshResponse && new Set(exchanges.values()).size >= (scope.rule.minimumDistinctEvents ?? (scope.gradual ? 2 : 1));
+}
+
 /** 复核器保留语义判断。宿主只认本批交付、来源和所选出边相符的事实。 */
 export function supportsStageTransition(input: StageVerificationProof): boolean {
   const { rule, rules, messages, evidenceMessageIds, freshAfterSequence, stageEnteredAfterSequence, anchorSequence } = input;
@@ -146,6 +178,12 @@ export function supportsStageTransition(input: StageVerificationProof): boolean 
     const content = directText(turn, scope);
     return content ? [{ ...turn, content }] : [];
   });
+  if (scope.bilateral) return supportsBilateral(input, scope, observations, start);
+  if (rule.minimumDistinctEvents || rule.evidenceMode === "progressive") {
+    const events = observations.filter(turn => turn.sequence > stageEnteredAfterSequence &&
+      (scope.mentions(turn.content) || (scope.gradual && scope.interaction(turn.content))));
+    if (new Set(events.map(turn => turn.round_key)).size < (rule.minimumDistinctEvents ?? 2)) return false;
+  }
   const current = observations.filter(turn => turn.sequence > start);
   const currentText = [...current.map(m => m.content), ...receipts.map(r => r.tool + " " + r.value)].join("\n");
   if (!currentText || scope.differentBranch(currentText)) return false;

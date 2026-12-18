@@ -31,6 +31,7 @@ export const REFLECTION_EVENING_WAKE_PREFIX = "reflection:evening:";
 
 export interface AutonomyReflectionOptions {
   enabled?: boolean;
+  directChatCooldownMs?: number;
   idleBaseMs?: number;
   idleJitterMaxMs?: number;
   postMemorySilenceMs?: number;
@@ -78,6 +79,7 @@ export interface AutonomyReflectionDeps {
 export class AutonomyReflectionCoordinator {
   private readonly enabled: boolean;
   private readonly idleBaseMs: number;
+  readonly directChatCooldownMs: number;
   private readonly idleJitterMaxMs: number;
   private readonly postMemorySilenceMs: number;
   private readonly eveningStartHour: number;
@@ -95,6 +97,7 @@ export class AutonomyReflectionCoordinator {
   constructor(private readonly deps: AutonomyReflectionDeps) {
     const opts = deps.options ?? {};
     this.enabled = opts.enabled ?? true;
+    this.directChatCooldownMs = Math.max(0, opts.directChatCooldownMs ?? 20_000);
     this.idleBaseMs = Math.max(
       0,
       opts.idleBaseMs ?? DEFAULT_REFLECTION_IDLE_BASE_MS,
@@ -425,7 +428,7 @@ export class AutonomyReflectionCoordinator {
         this.bootedAtMs +
         this.startupDelayBaseMs +
         deterministicJitterMs(`${roleId}:startup`, this.startupJitterMaxMs);
-      let idleDueMs = Math.max(lastTouchMs + idleIntervalMs, startupFloorMs);
+      let idleDueMs = Math.max(lastTouchMs + idleIntervalMs, startupFloorMs, lastDirectMs + this.directChatCooldownMs);
       idleDueMs = this.deferPastQuietHours(Math.max(idleDueMs, nowMs), idleDueMs);
       candidates.push({
         priority: 3,

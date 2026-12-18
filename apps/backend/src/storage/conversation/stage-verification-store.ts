@@ -183,6 +183,17 @@ export class StageVerificationStore {
     return rows.map(mapCandidate);
   }
 
+  previousFailedNomination(candidate: StageVerificationCandidate): StageVerificationCandidate | null {
+    const row = this.db.prepare(`SELECT ${CANDIDATE_COLUMNS}
+      FROM stage_verification_candidates c JOIN messages m ON m.message_id = c.anchor_message_id
+      WHERE c.role_id = ? AND c.window_id = ? AND c.stage_entry_id = ? AND c.card_revision = ?
+        AND c.from_stage_id = ? AND m.deleted_at IS NULL AND m.status = 'completed'
+        AND m.sequence < (SELECT sequence FROM messages WHERE message_id = ?)
+      ORDER BY m.sequence DESC LIMIT 1`).get(this.roleId, candidate.windowId, candidate.stageEntryId,
+        candidate.cardRevision, candidate.fromStageId, candidate.anchorMessageId) as CandidateRow | undefined;
+    return row?.status === "failed" && row.proposalJson !== null ? mapCandidate(row) : null;
+  }
+
   hasReviewedProposal(candidate: StageVerificationCandidate): boolean {
     if (candidate.proposal === null) return false;
     return this.db.prepare(`SELECT 1 FROM stage_verification_candidates c

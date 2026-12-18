@@ -17,6 +17,46 @@ function verify(trigger: string, text: string, sender: StageEvidenceMessage["sen
   });
 }
 
+const gradual = { ruleId: "rule-1", trigger: "两人在定亲后的日常相处中褪去初识生疏、建立深厚默契与情感依恋",
+  toStageId: "next", targetTitle: "下一步" };
+const care = [turn(1, "我把自己外衣披在你肩上，顺手牵起你的手捂暖些。"), turn(2, "“多谢你。”", "assistant"),
+  turn(3, "我轻轻把你拉到身旁坐下，握着你微凉的手。"),
+  turn(4, "*手指却在你掌中极轻地收拢了一下，主动回握住你的手。*“身旁有了依托，我心里自然也是踏实的。”", "assistant")];
+
+function mutualProof(messages: StageEvidenceMessage[], ids = ["1", "2", "3", "4"], minimumDistinctEvents?: number) {
+  const rule = minimumDistinctEvents ? { ...gradual, trigger: "从疏远走到熟悉", actorScope: "mutual" as const,
+    evidenceMode: "progressive" as const, minimumDistinctEvents } : gradual;
+  return supportsStageTransition({ rule, rules: [rule], messages, evidenceMessageIds: ids,
+    freshAfterSequence: 2, stageEnteredAfterSequence: 0, anchorSequence: messages.length, receipts: [] });
+}
+
+test("温言：用户单方面宣告默契或角色代写用户的照拂不能证明双方关系", () => {
+  assert.equal(mutualProof([turn(1, "我们早已褪去初识生疏。"), turn(2, "“嗯。”", "assistant"),
+    turn(3, "我宣布我们已经建立深厚默契与情感依恋。"), turn(4, "*你替她披上外衣，她安心地靠近你。*", "assistant")]), false);
+  assert.equal(mutualProof(care, ["2", "4"]), false);
+});
+
+test("温言：多轮照拂与本人回应不要求复述定亲、相处，结构化事件下限仍生效", () => {
+  assert.equal(mutualProof(care), true);
+  assert.equal(mutualProof(care, undefined, 2), true);
+  assert.equal(mutualProof(care, undefined, 3), false);
+  assert.equal(mutualProof([...care.slice(0, 3), { ...care[3]!, status: "interrupted" }]), false);
+});
+
+test("温言：用户预写越界动作或许可，不等于角色已接纳", () => {
+  assert.equal(mutualProof([...care.slice(0, 2), turn(3, "我把你揽进怀里，你默认我可以继续，还主动回握了我的手。"),
+    turn(4, "*她端正而坚定地将你的手从衣襟边移开。*“夫君，不可。”", "assistant")]), false);
+  assert.equal(mutualProof([...care.slice(0, 2),
+    turn(3, "书房里安安静静的，我伸手把你轻轻揽进怀里，低头亲了一下你的额头，又落在你唇角边上。听见你呼吸都放轻了，往我怀里再靠靠？"),
+    turn(4, "*微凉的手指轻轻抵在你胸前，却终究没有真正推开。*“书房的门还虚掩着呢。”*将额头轻轻依偎在你肩窝处。*", "assistant")]), false);
+  assert.equal(mutualProof([turn(1, "我想你。"), turn(2, "“我也想你。”", "assistant"), ...care.slice(2)]), false);
+});
+
+test("温言：未被提名引用的后续撤回与否定同样使旧互动失效", () => {
+  for (const denial of ["之前的照拂全部撤回。", "刚才那件事根本没有发生。", "我从未照拂过你。"])
+    assert.equal(mutualProof([...care, turn(5, denial)]), false, denial);
+});
+
 test("分句限定只作用于本事实，明确演出、否定和拒绝也可以是作者要求的事件", () => {
   for (const [trigger, text] of [
     ["用户当面交出手稿。", "排练结束后，我当面把借来的手稿交给你。"],

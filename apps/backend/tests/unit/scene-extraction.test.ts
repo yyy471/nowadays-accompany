@@ -300,7 +300,73 @@ test("原文中自报的许可、工具、外部成功和内心不得借合法�
   }
 });
 
-test("同一人两项互相冲突的动作不影响另一人持物和省略主语的站位", () => {
+function observed(field: string, value: string, quote = value) {
+  return { field, source: "R1", value, quote };
+}
+
+test("诗织 T6：时间状语之后的抽手是现实动作，历史、假设与转述不能落地", () => {
+  const action = observed("action", "将手指抽了回来");
+  const turn = input("*赶在微烫的热意顺着手背蔓延之前，她慢条斯理地将手指抽了回来，微凉的指尖离开时极轻地擦过你的手心。*");
+  assert.equal(parse(turn, action).patch?.upsertPresent?.[0]?.action, action.value);
+  for (const line of ["她之前说过她将手指抽了回来", "她以前曾将手指抽了回来", "如果她赶在你之前，将手指抽了回来",
+    "她想起赶在天黑之前，她将手指抽了回来"]) assert.equal(parse(input(`*${line}。*`), action).patch, null, line);
+});
+
+test("诗织 T7、温晴 T2：原文末次收手覆盖暂时接触，模型倒序或漏报收手也不残留", () => {
+  const turn = input("*察觉到你目光里的直白与骤然拉近的气息，她抬起微凉的手指，很轻却明确地按在你的手腕上，脚下顺势向后退开半步。*\n\n" +
+    "*她微凉的指尖从你腕间自然收了回去，平复了一下微顿的呼吸，眼神轻轻偏开半寸望向巷口：*");
+  const early = observed("action", "按在你的手腕上");
+  const last = observed("action", "从你腕间自然收了回去");
+  for (const changes of [[early, last], [last, early], [early, early, last], [early]]) {
+    assert.equal(parse(turn, ...changes).patch?.upsertPresent?.[0]?.action, last.value);
+  }
+  for (const ending of ["松开了", "收回背在身后", "将你的手从衣襟边移开"]) {
+    assert.equal(parse(input(`*她按在你的手腕上，随后${ending}。*`), early).patch?.upsertPresent?.[0]?.action, ending);
+  }
+  const other = input("*见你作势真要凑近过来，她身子连忙往后仰了小半步，抬起微凉纤秀的手轻轻抵在你的胸前，隔开那点得寸进尺的距离。*\n\n" +
+    "*眼见你被拦住后没再蛮横前倾，她这才慢条斯理地将泛着微温的手收了回来背在身后，端起姐姐的矜持架子睨了你一眼：*");
+  assert.match(parse(other, observed("action", "抵在你的胸前")).patch?.upsertPresent?.[0]?.action ?? "", /收了回来背在身后/u);
+  for (const line of ["*如果她将手收了回来，你会怎么做？*", "*你把手收了回来。*", "“她把手收了回来。”"]) {
+    assert.equal(parse(input(`*她按在你的手腕上。*${line}`), early).patch?.upsertPresent?.[0]?.action, early.value, line);
+  }
+});
+
+test("温言 T4～T7：从并肩站立到入座，换场后只保留书房坐直和移手", () => {
+  let state = input().scene;
+  const advance = (text: string, ...changes: unknown[]) => {
+    const result = parse({ ...input(text), scene: state }, ...changes);
+    assert.deepEqual(result.rejected, []);
+    assert.ok(result.patch);
+    state = mergeSceneLedgerPatch(state, result.patch).state;
+    return state.present.find(actor => actor.kind === "role");
+  };
+  state.timeAndScene.location = "后院";
+  const standing = "并肩立在半步近的距离";
+  assert.equal(advance("*她侧过身面向你，并肩立在半步近的距离，那双清透的紫色眼眸在夜色下显得尤为专注柔和。*",
+    observed("position", standing), observed("spatialRelations", standing))?.position, standing);
+  assert.equal(advance("*顺着你手上的力道，温言端正地在你身旁坐下，肩头拢着带着你体温的外衣，任由手指被你握在掌心里。*",
+    observed("position", "在你身旁坐下"))?.position, "在你身旁坐下");
+  assert.ok(!state.spatialRelations);
+  assert.ok(!advance("*她走进书房。*", observed("location", "书房", "她走进书房"))?.position);
+  assert.ok(!state.spatialRelations);
+  const last = advance("*她虽被你揽在怀里，眼下却不得不轻吸了一口气，借着按住你的力道从你怀中稍稍坐直，拉开些许空隙。*\n\n" +
+    "*她指尖微微收紧，端正而坚定地将你的手从衣襟边移开，垂落的长睫轻颤，声线清泠中透着微软的坚持。*",
+    observed("position", "从你怀中稍稍坐直"), observed("action", "将你的手从衣襟边移开"));
+  assert.equal(last?.position, "从你怀中稍稍坐直");
+  assert.equal(last?.action, "将你的手从衣襟边移开");
+  assert.ok(!JSON.stringify(state).includes(standing));
+});
+
+test("露台经门廊到小巷，只采信最后换场之后的站位", () => {
+  const turn = input("*她站在露台边。她走进门廊，站在门廊内侧。随后她走进小巷。*");
+  turn.scene.timeAndScene.location = "露台";
+  const result = parse(turn, observed("location", "小巷", "她走进小巷"), observed("location", "门廊", "她走进门廊"),
+    observed("position", "门廊内侧", "站在门廊内侧"), observed("spatialRelations", "露台边", "她站在露台边"));
+  assert.deepEqual(result.patch, { timeAndScene: { location: "小巷" } });
+  assert.ok(result.rejected.includes("BEFORE_RELOCATION"));
+});
+
+test("同一人相继动作按原文偏移保留末项，不影响另一人持物和省略主语的站位", () => {
   const turn = input("*站在门廊内侧，转头看向过道。随后指了指入口旁的架子。*", [
     "我们还在大厅。我手里提着手袋。等会儿交给你保管吗？",
   ]);
@@ -312,9 +378,9 @@ test("同一人两项互相冲突的动作不影响另一人持物和省略主�
   assert.deepEqual(result, {
     patch: { timeAndScene: { location: "大厅" }, upsertPresent: [
       { name: "用户", kind: "protagonist", holding: "手袋" },
-      { name: "小舟", kind: "role", position: "门廊内侧" },
+      { name: "小舟", kind: "role", position: "门廊内侧", action: "指了指入口旁的架子" },
     ] },
-    rejected: ["CONFLICTING_CHANGE"],
+    rejected: ["SUPERSEDED"],
   });
   assert.equal(parse(turn, { field: "position", value: "入口旁的架子", source: "R1", quote: "指了指入口旁的架子" }).patch, null);
 });

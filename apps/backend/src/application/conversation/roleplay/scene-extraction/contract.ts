@@ -29,6 +29,13 @@ export const fieldGroups = {
 
 export type ExtractionField = keyof typeof fieldGroups;
 
+export type DiagnosticField = ExtractionField | "goal" | "unknown" | "response";
+export interface ExtractionMetrics {
+  candidateCount: number;
+  appliedFields: DiagnosticField[];
+  rejectedByField: Partial<Record<DiagnosticField, number>>;
+}
+
 const shortText = z.string().trim().min(1).max(96).regex(/^[^\p{C}<>\[\]{}]+$/u);
 const step = goalStepSchema.extract(["intent", "proposal", "accepted", "started", "done", "changed", "declined"]);
 const source = z.string().regex(/^(?:U[1-9]\d?|R1)$/u);

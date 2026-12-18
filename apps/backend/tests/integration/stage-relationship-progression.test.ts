@@ -2,16 +2,19 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import type { ModelRequest } from "../../src/domain/model.js";
+import { RoleDialoguePresetStore } from "../../src/storage/role/role-dialogue-preset-store.js";
 import { createFixtureWithModel } from "../fixtures/conversation-fixture.js";
 
 test("只改写关系基调不触发累计复核，受支持的 Gemini 复核使用低推理并遵守输出上限", async () => {
   const requests: ModelRequest[] = [];
+  const replies: ModelRequest[] = [];
   const fixture = createFixtureWithModel({
     async *stream(request) {
       if (request.system.includes("严格复核器（Verifier）")) {
         requests.push(request);
         yield { type: "text_delta", text: '{"approved":false}' };
       } else {
+        replies.push(request);
         const patch = { relationshipAndTone: { tone: "温和", relationshipDynamics: "初见生疏，仍需日常相处培养默契。" } };
         yield { type: "text_delta", text: "“我在看书。”\n[[nd:scene]]" + JSON.stringify(patch) + "[[/nd:scene]]" };
       }
@@ -44,9 +47,13 @@ test("只改写关系基调不触发累计复核，受支持的 Gemini 复核使
       await app.conversation.waitForQuiescent(roleId);
     };
     await say("先替我拿着那张牌。");
+    assert.equal(replies[0]?.sampling?.reasoningEffort, "low");
     assert.ok(app.conversation.getWindowSceneState(roleId, windowId).state.relationshipAndTone.relationshipDynamics.includes("默契"));
     assert.equal(requests.length, 0);
+    app.roleAccess.withStore(roleId, ({ business }) => new RoleDialoguePresetStore(business.db, roleId)
+      .saveConfig({ sampling: { reasoningEffort: "high" } }, null));
     await say("这回换我来替你拿。");
+    assert.equal(replies[1]?.sampling?.reasoningEffort, "high");
     assert.equal(requests[0]?.sampling?.reasoningEffort, "low");
     assert.equal(requests[0]?.maxOutputTokens, 1800);
     bind("offline-model");

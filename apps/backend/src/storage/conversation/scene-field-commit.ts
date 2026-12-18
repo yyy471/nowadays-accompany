@@ -12,7 +12,7 @@ interface Unit extends SceneFieldSignal {
 }
 
 /** 只拆分已过提取白名单的候选。每个单元持有它的全部写入，冲突时不能仅删掉其中一个属性。 */
-function patchUnits(state: WindowSceneState, input: SceneAmendmentInput): Unit[] {
+function patchUnits(state: WindowSceneState, input: SceneAmendmentInput, protectedPositions: ReadonlySet<string>): Unit[] {
   const patch = input.patch;
   if (!patch) return [];
   const units: Unit[] = [];
@@ -26,8 +26,15 @@ function patchUnits(state: WindowSceneState, input: SceneAmendmentInput): Unit[]
       // 换场引发的陈设、光照和站位清理也是写操作，须和地点一起检查。
       const implicit = mergeSceneLedgerPatch(state, { timeAndScene: { location, subLocation } },
         { allowedBuiltinGroups: allowed }).state;
-      add("place", p => { p.timeAndScene = { ...p.timeAndScene, location, subLocation }; },
-        changedSceneFields(state, implicit).filter(key => key !== "place"));
+      const affected = changedSceneFields(state, implicit).filter(key => key !== "place");
+      add("place", p => {
+        p.timeAndScene = { ...p.timeAndScene, location, subLocation };
+        if (protectedPositions.has("spatial")) p.spatialRelations = state.spatialRelations;
+        for (const person of state.present) {
+          if (!protectedPositions.has("position:" + personId(state, person))) continue;
+          (p.upsertPresent ??= []).push({ name: person.name, kind: person.kind, position: person.position });
+        }
+      }, affected.filter(key => !protectedPositions.has(key)));
     }
     if (fixedAppearance !== undefined) add("fixedAppearance",
       p => { p.timeAndScene = { ...p.timeAndScene, fixedAppearance }; }, ["place"]);
@@ -71,7 +78,13 @@ function patchUnits(state: WindowSceneState, input: SceneAmendmentInput): Unit[]
 /** 正文信号只能预估范围。新识别出的具体人物、便签或目标仍以入队版本为上界，不能借回包刷新基线。 */
 export function selectFieldCommit(store: SceneFieldStore, job: SceneExtractionJob, state: WindowSceneState,
   input: SceneAmendmentInput) {
-  const units = patchUnits(state, input);
+  const place = input.patch?.timeAndScene;
+  const withinLocation = place?.subLocation !== undefined && place.subLocation !== state.timeAndScene.subLocation &&
+    (place.location === undefined || place.location === state.timeAndScene.location);
+  const protectedPositions = new Set(withinLocation ? store.anchors(job.windowId,
+    ["spatial", ...state.present.map(person => "position:" + personId(state, person))])
+    .filter(anchor => anchor.manualRevision > job.version).map(anchor => anchor.key) : []);
+  const units = patchUnits(state, input, protectedPositions);
   const targets = new Set(units.map(u => u.key));
   store.register(job, units, input.now);
   const rows = store.rows(job.messageId);

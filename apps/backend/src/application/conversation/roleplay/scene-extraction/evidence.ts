@@ -8,7 +8,7 @@ import type { SceneChange, SceneExtractionInput } from "./contract.js";
 const indirect = /若|似乎|仿佛|多半|猜|说|提起|写着|传闻|回忆|记得|曾经|昨[天晚]|之前|上次|当时|早已|早就|梦见|将要|想|待会|稍后|即将|还要|可否|请你|约[好定在]|负责|[上下]个?(?:月|星期|周)|[明后](?:早|晚|天|年)/u;
 const negative = /不|没|未|并非|\b(?:not|never)\b/iu;
 const question = /[?？吗呢吧]/u;
-const privateOrPermission = /同意|应允|答应|允许|接受|默认|承诺|好感|内心|心[想里中底情]|暗自|潜台词|喜欢|爱上/u;
+const privateOrPermission = /同意|应允|答应|允许|接受|默认|承诺|好感|内心|心[想底情]|(?<![掌手])心[里中]|暗自|潜台词|喜欢|爱上/u;
 // 任务结果只走目标证据校验，跨渠道送达要有对应的真实记录。
 const outcome = /成功|失败|办妥|完成|做完|发(?:了)?(?:出去|过去)/u;
 const otherAction = /(?<!当着)[你您](?:们)?(?:已|在|正|拿|到|坐|站|把|将|握)|(?:见|看到|看着|提醒|要求|吩咐)[你您]/u;
@@ -53,7 +53,7 @@ function beforeQuestion(text: string): string {
 }
 
 function indirectObservation(text: string, continuation = ""): boolean {
-  return indirect.test(text) || mentionsInterval(text) ||
+  return indirect.test(text) || /以前|曾做过|曾有过/u.test(text) || mentionsInterval(text) ||
     qualifiesObservation(text.replace(/[：:]$/u, ""), continuation);
 }
 
@@ -118,6 +118,8 @@ function hasSpatialReference(value: string): boolean {
     /并肩|相对而|面对面|背对背|相隔|隔着|相距|紧挨|[坐站停放搁摆躺]在.+|[倚靠]着.+/u.test(value);
 }
 
+const seated = /(?:在|挨着|靠着|从)[^，,。；;！？]{1,20}(?:身[旁侧边]|怀[里中]|旁边|侧边|对面|[椅凳床榻]上)(?:稍稍|慢慢|缓缓|轻轻|重新)?坐(?:下|直)(?:了身子)?[。！!]?$/u;
+
 function observedValue({ field, quote, value, source, name }: SceneChange, input: SceneExtractionInput,
   sentence: string, previous: string, tail: string) {
   const before = quote.slice(0, quote.indexOf(value));
@@ -129,9 +131,9 @@ function observedValue({ field, quote, value, source, name }: SceneChange, input
   }
   if (field === "storyTime") return sceneTime(source, sentence, value);
   if (field === "spatialRelations" || field === "position") {
-    if (/[放搁坐躺蹲站停落]下[。！!]?$/u.test(value) ||
+    if ((/[放搁坐躺蹲站停落]下[。！!]?$/u.test(value) && !seated.test(value)) ||
         /目光|视线|眼神|[看望瞥盯朝][向着]|扫过|望去|指向|指了指/u.test(sentence)) return false;
-    if (field === "spatialRelations") return hasSpatialReference(value);
+    if (field === "spatialRelations") return hasSpatialReference(value) || seated.test(value);
   }
   if (field === "weather") return /雨|雪|风|晴|阴|云|雷|雾|霜|冰雹|天色|阳光|天气/u.test(value);
   if (field === "tone") return /气氛|氛围|语气|口气|声调|语调|声线|声音|语速/u.test(quote);
@@ -150,7 +152,7 @@ function observedValue({ field, quote, value, source, name }: SceneChange, input
     if (field === "holding") return !letGo.test(tail) &&
       /握|持|拿|捧|提着|抱|拎|攥|夹着|托着|手上|手中|手里|接过/u.test(quote);
     if (field === "position") return !/把|将|放下|搁下|手指|指尖/u.test(sentence) &&
-      (arrival.test(before) || (hasSpatialReference(value) && /在|靠|坐|站|倚|躺|蹲|停|挨/u.test(quote)));
+      (seated.test(value) || arrival.test(before) || (hasSpatialReference(value) && /在|靠|坐|站|倚|躺|蹲|停|挨/u.test(quote)));
   }
   return true;
 }
@@ -183,11 +185,12 @@ export function validEvidence(input: SceneExtractionInput, change: SceneChange, 
   const previous = left.slice(0, left.length - before.length);
   const continuation = right.slice(after.length);
   const clause = (before + value + after).trim().replace(/^\*/u, "");
+  const contextBefore = previous.replace(/^(赶在|抢在|在)([^，,；;。！？]{2,48})之前([，,])/u, "$1$2$3");
   if (question.test(clause) || negative.test(clause) ||
-      indirectObservation(previous + clause, continuation) || privateOrPermission.test(direct) ||
+      indirectObservation(contextBefore + clause, continuation) || privateOrPermission.test(direct) ||
       requiresIndependentEvidence(direct) || outcome.test(clause) || reversal.test(text.slice(start)) || otherAction.test(clause)) return false;
   if (source === "R1" && (field === "action" || field === "note") && /已[经]?/u.test(clause)) return false;
-  if (negative.test(previous) && !(source === "R1" && (field === "tone" || roleSubject(input, clause)))) return false;
+  if (negative.test(previous.replaceAll("不得不", "")) && !(source === "R1" && (field === "tone" || roleSubject(input, clause)))) return false;
   const rest = direct.slice(left.length + value.length + after.length);
   if (negative.test(rest) && (source !== "R1" || /其实|并非|根本|实际上/u.test(rest))) return false;
   const proof = text.slice(Math.max(start, at - before.length), Math.min(end, until + after.length));
@@ -196,6 +199,35 @@ export function validEvidence(input: SceneExtractionInput, change: SceneChange, 
   // “站在窗边看向门外”只有窗边是站位。检查指向时读到候选末尾，不能借后面的动作，也不能被它抹掉。
   const context = field === "position" || field === "spatialRelations" ? (before + value).trim() : clause;
   return observedValue({ ...change, quote: proof }, input, context, previous, tail);
+}
+
+export function evidenceOffset(change: SceneChange, sources: ReadonlyMap<string, string>): number {
+  let offset = 0;
+  for (const [source, text] of sources) {
+    if (source === change.source) return offset + text.indexOf(change.quote) + change.quote.indexOf(change.value);
+    offset += text.length;
+  }
+  return -1;
+}
+
+export function finalContactAction(input: SceneExtractionInput, change: SceneChange, evidence: Evidence): SceneChange {
+  if (change.field !== "action" || !/按|抵|握|牵|抓|拉住|扣住|搭在|扶住|搂住|抱住/u.test(change.value)) return change;
+  const { source } = change;
+  const text = evidence.sources.get(source)!;
+  const end = text.indexOf(change.quote) + change.quote.indexOf(change.value) + change.value.length;
+  const release = /(?:[把将](?:你的?|自己的?)?手(?:指|掌)?从[^，,。！？；;\n]{1,16}移开)|(?:从[你您]?的?(?:手腕|腕间|手背|掌心|胸前|怀中|手心)[上里处]?(?:自然|轻轻|缓缓|慢慢)?|手指|指尖|双手|手掌|手)?(?:[收抽]了?回[来去]?(?:背在身后)?|松开了?(?:你的?)?(?:手腕|手指|手)?|移开了?(?:手指|手))/gu;
+  let last = change;
+  for (const match of text.slice(end).matchAll(release)) {
+    const value = match[0];
+    const until = end + match.index + value.length;
+    const clause = text.slice(0, until).split(/[，,。！？；;\n]/u).at(-1)!;
+    const explicitHand = /手|指|腕|臂|掌|胸前|怀中/u.test(clause);
+    if (!explicitHand && (!/手|掌|腕|胸前/u.test(change.quote) || !/^(?:[，,。！？；;*\s]|$)/u.test(text.slice(until)))) continue;
+    if (/^(?:了)?(?:视线|目光|话|衣|领|绳|门|杯)/u.test(text.slice(until))) continue;
+    const candidate = { ...change, value, quote: value };
+    if (validEvidence(input, candidate, evidence)) last = candidate;
+  }
+  return last;
 }
 
 /**

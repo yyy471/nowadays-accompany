@@ -385,9 +385,11 @@ export class ConversationScheduler implements ConversationSchedulerPort {
    * 停止请求可能只等这些调用；这里在它们真正结束后确认停止。
    */
   notifyExternalIdle(roleId: string, executionId: string | null = null): void {
+    if (this.state.closed || this.ctx.foregroundGuards.isRoleDeleting?.(roleId)) return;
     this.confirmStopIfIdle(roleId, executionId);
     if (
       this.ctx.autonomy?.coplay.hasDue(roleId) ||
+      isFirstActivationWake(this.state.dueWakeChecks.get(roleId) ?? "") ||
       this.ctx.reflection.dueReflection(roleId) !== null
     ) {
       this.schedule(roleId);
@@ -608,6 +610,7 @@ export class ConversationScheduler implements ConversationSchedulerPort {
       return false;
     }
     const due = autonomy.dueWake(roleId);
+    if ((!due || isFirstActivationWake(due.wakeId)) && this.ctx.stageVerifier?.hasPendingReview(roleId)) return false;
     const coplay = due === null ? autonomy.coplay.due(roleId) : undefined;
     const reflection =
       options.allowReflection !== false &&
@@ -1032,6 +1035,14 @@ export class ConversationScheduler implements ConversationSchedulerPort {
       })
         .then(
           () => {
+            if (begun.execution.triggerType === "user_message" && !controller.superseded) {
+              try {
+                if (store.getExecution(begun.execution.executionId).status === "completed") {
+                  this.ctx.reflection.noteDirectChatActivity(roleId);
+                  this.ctx.autonomy?.deferFirstActivation(roleId, this.ctx.reflection.directChatCooldownMs);
+                }
+              } catch (error) { logReflectionFailure("AUTONOMY_COOLDOWN_FAILED", roleId, error); }
+            }
             if (regeneration === null) {
               return;
             }
