@@ -97,11 +97,10 @@ export function modelConnectionFields(
   };
 }
 
-export function modelCredentialScope(adapter: string, baseUrl: string, savedProvider?: unknown): string {
-  const { protocol, provider } = modelConnectionFields(adapter, baseUrl, savedProvider);
+export function modelCredentialScope(_adapter: string, baseUrl: string, _savedProvider?: unknown): string {
   let origin = baseUrl.trim();
   try { origin = new URL(origin).origin; } catch { /* 允许正在输入的草稿地址。 */ }
-  return [provider, protocol, origin].join("|");
+  return origin;
 }
 
 export function modelPresets(protocol: unknown, baseUrl: unknown): readonly string[] | undefined {

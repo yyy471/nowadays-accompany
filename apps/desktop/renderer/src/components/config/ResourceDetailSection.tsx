@@ -202,7 +202,7 @@ function ResourceDetail({ resource, onConfigure, roles, activities, active, canW
       }
     }
   };
-  // 未保存的修改用草稿探测；保留密钥时按资源解析（后端核对协议与 origin）。
+  // 未保存的修改用草稿探测；保留密钥时按资源解析（后端核对 origin）。
   const probeTarget = (forTest = false): ModelProbeTarget => {
     const base = modelConnectionFields(draftAdapter, draftUrl, resource.config.provider, draftSafety, draftAddress.manualExpress);
     // 未改动的配置走按资源接口，结果写回资源摘要；其余用草稿探测。
@@ -219,7 +219,7 @@ function ResourceDetail({ resource, onConfigure, roles, activities, active, canW
   const pauseNames = connectionDirty ? activeDeps.map(item => item.displayName) : [];
   const staleSite = !!draftUrl.trim() && secretDraft.hasExisting && secretOp.action === 'keep' &&
     modelCredentialScope(draftAdapter, draftUrl, resource.config.provider) !== modelCredentialScope(savedAdapter, savedBaseUrl, resource.config.provider);
-  const credentialNotice = serviceHost(draftUrl) === serviceHost(savedBaseUrl) ? '服务商或协议已更换，请重新填写密钥。' : T12;
+  const credentialNotice = T12;
   const runProbe = (action: 'test' | 'list', group: 'connection' | 'model' = 'model') => {
     setProbeGroup(group);
     const problem = draftAddress.error || (!draftUrl.trim() ? T16.needUrl : action === 'test' && !model.trim() ? T16.needModel : staleSite ? credentialNotice : '');

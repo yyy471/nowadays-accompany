@@ -266,7 +266,15 @@ test("已保存的资源、探测与测试指纹区分共用协议和地址的�
   });
   const changed = { ...legacy, provider: "zai" as const };
   assert.notEqual(fingerprintOf(changed, "salt"), fingerprintOf(config, "salt"));
-  await assert.rejects(() => app.services.modelServices.listModels({ ...changed, resourceId: resource.resourceId }), { code: "RESOURCE_CREDENTIAL_STALE" });
-  assert.throws(() => app.services.resources.update(resource.resourceId, { config: changed }), { code: "RESOURCE_CREDENTIAL_STALE" });
-  assert.equal(fetch.mock.callCount(), 2);
+  const movedOrigin = { ...legacy, provider: "zai" as const, baseUrl: "https://other.example/v1" };
+  await assert.rejects(() => app.services.modelServices.listModels({ ...movedOrigin, resourceId: resource.resourceId }), { code: "RESOURCE_CREDENTIAL_STALE" });
+  assert.throws(() => app.services.resources.update(resource.resourceId, { config: movedOrigin }), { code: "RESOURCE_CREDENTIAL_STALE" });
+  fetch.mock.mockImplementation(async (_url: string, init: RequestInit) => {
+    assert.equal(new Headers(init.headers).get("authorization"), `Bearer ${key}`);
+    return Response.json({ data: [{ id: "same-origin-model" }] });
+  });
+  assert.deepEqual(await app.services.modelServices.listModels({ ...changed, resourceId: resource.resourceId }), { models: ["same-origin-model"] });
+  const updated = app.services.resources.update(resource.resourceId, { config: changed });
+  assert.equal(updated.config.provider, "zai");
+  assert.equal(fetch.mock.callCount(), 3);
 });

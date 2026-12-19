@@ -105,7 +105,7 @@ test("固定采样型号只调整出站参数，切回支持型号仍可使用�
   assert.deepEqual(JSON.parse(serialize("openai-responses", "gpt-5", configured)).reasoning, { effort: "medium" });
   assert.deepEqual(preset.sampling, { ...sampling, reasoningEffort: "medium" });
 
-  for (const model of ["gpt-5-pro", "gpt-5-pro-2025-10-06"]) {
+  for (const model of ["gpt-5-pro", "gpt-5-pro-2025-10-06", "gpt-6-pro"]) {
     for (const reasoningEffort of ["low", "medium", "high"] as const) {
       const output = JSON.parse(serialize("openai-responses", model, { ...sampling, reasoningEffort }));
       assert.deepEqual(output.reasoning, { effort: "high" });
@@ -115,6 +115,18 @@ test("固定采样型号只调整出站参数，切回支持型号仍可使用�
     for (const reasoningEffort of ["default", "off"] as const) {
       assert.equal(serialize("openai-responses", model, { ...sampling, reasoningEffort }), serialize("openai-responses", model));
     }
+  }
+  for (const model of ["gpt-6-sol", "gpt-6.2-sol", "o5"]) {
+    const chat = JSON.parse(serialize("openai-chat", model, { ...sampling, reasoningEffort: "medium" }));
+    assert.equal(chat.reasoning_effort, "medium");
+    assert.equal(chat.temperature, undefined);
+    assert.equal(chat.top_p, undefined);
+    assert.equal(chat.frequency_penalty, undefined);
+    assert.equal(chat.presence_penalty, undefined);
+    const resp = JSON.parse(serialize("openai-responses", model, { ...sampling, reasoningEffort: "medium" }));
+    assert.deepEqual(resp.reasoning, { effort: "medium" });
+    assert.equal(resp.temperature, undefined);
+    assert.equal(resp.top_p, undefined);
   }
 });
 

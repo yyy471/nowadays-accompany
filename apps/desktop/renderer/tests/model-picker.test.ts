@@ -122,8 +122,10 @@ test("服务商选项回显官网地址、实际协议与独立的凭据范围",
     assert.equal(resolveModelBaseUrlOnProtocolChange(url, "anthropic-messages", adapter), "");
   }
   const shared = "https://proxy.example/v1";
-  assert.notEqual(modelCredentialScope("mimo", shared), modelCredentialScope("deepseek", shared));
+  assert.equal(modelCredentialScope("mimo", shared), modelCredentialScope("deepseek", shared));
+  assert.equal(modelCredentialScope("openai-chat", shared), modelCredentialScope("openai-responses", shared));
   assert.equal(modelCredentialScope("mimo", shared), modelCredentialScope("mimo", shared + "/other"));
+  assert.notEqual(modelCredentialScope("openai-chat", shared), modelCredentialScope("openai-chat", "https://other.example/v1"));
   assert.equal(modelConnectionFields("openai-chat", shared).provider, undefined);
   const studio = modelConnectionFields("google-ai-studio", defaultModelBaseUrl("google-ai-studio"));
   assert.equal(modelAdapterOf(studio), "google-ai-studio");

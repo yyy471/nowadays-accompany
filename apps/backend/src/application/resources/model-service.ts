@@ -337,7 +337,7 @@ export class ModelService {
 
   /**
    * 候选配置的适配器。带 `resourceId` 且未另填密钥时以已保存资源为基准
-   * 解析密钥；协议与 origin 不一致时拒绝复用（268 §2）。
+   * 解析密钥；origin 不一致时拒绝复用（268 §2）。
    */
   private testSnapshot(config: ModelServiceProbe, resolve: () => { credential: string | undefined; salt: string }) {
     try {
@@ -412,14 +412,13 @@ export class ModelService {
   }
 }
 
-/** 同一服务商、协议和 origin 内可复用凭据，路径可调。 */
+/** 同一 origin 内可复用凭据；协议、服务商与路径可调，跨站点仍须重新确认密钥。 */
 export function modelServiceIdentity(config: Record<string, unknown>): string {
   const baseUrl = String(config.baseUrl ?? "");
-  const adapter = [config.provider, config.protocol].filter(Boolean).join(" ");
   try {
-    return `${adapter} ${new URL(baseUrl).origin}`;
+    return new URL(baseUrl).origin;
   } catch {
-    return `${adapter} ${baseUrl}`;
+    return baseUrl;
   }
 }
 

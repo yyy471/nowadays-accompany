@@ -534,7 +534,7 @@ export class ResourceService {
       const from = modelServiceIdentity(current.config);
       const to = modelServiceIdentity(nextConfig);
       if (from !== to) {
-        // 换站点或换协议后，旧凭据会被发到未确认的新服务。
+        // 换站点后，旧凭据会被发到未确认的新地址。
         // 直填密钥与 env:/file: 引用都要重新确认，不能只拦其中一种。
         const referenceUnchanged =
           nextConfig.credentialRef !== undefined &&

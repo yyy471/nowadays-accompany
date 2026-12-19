@@ -3,8 +3,12 @@ import type { ModelProvider } from "../domain/model-providers.js";
 
 type Effort = NonNullable<NonNullable<ModelRequest["sampling"]>["reasoningEffort"]>;
 
+function isOpenAiReasoningModel(model: string): boolean {
+  return /^(?:gpt-(?:[5-9]|[1-9]\d+)(?:[.-]|$)|o[1-9](?:-|$))/u.test(model) && !model.includes("chat-latest");
+}
+
 function openAiEffort(model: string, effort: Effort): string | undefined {
-  if (!/^(?:gpt-5(?:[.-]|$)|o[134](?:-|$))/u.test(model) || model.includes("chat-latest")) return undefined;
+  if (!isOpenAiReasoningModel(model)) return undefined;
   if (effort === "default" || model.startsWith("o1-mini") || model.startsWith("o1-preview")) return undefined;
   if (effort !== "off") return effort;
   if (/^gpt-5\.[12](?:$|-)/u.test(model) && !model.includes("pro") && !model.includes("codex")) return "none";
@@ -60,7 +64,7 @@ export function samplingFields(
     };
   }
 
-  const openAiReasoning = /^(?:gpt-5(?:[.-]|$)|o[134](?:-|$))/u.test(model) && !model.includes("chat-latest");
+  const openAiReasoning = isOpenAiReasoningModel(model);
   const deepSeekReasoning = /(?:deepseek-reasoner|deepseek-r1)/u.test(model) ||
     (effort !== "off" && /deepseek-(?:v4|flash|pro)/u.test(model));
   if (protocol === "openai-responses") {
@@ -70,8 +74,8 @@ export function samplingFields(
         : /^grok-3-mini(?:-|$)/u.test(model) && activeEffort
         ? effort === "low" ? "low" : "high"
         : undefined
-      : /^gpt-5-pro(?:-|$)/u.test(model)
-        // GPT-5 Pro 仅接受 high；未显式要求推理档位时沿用服务端默认。
+      : /^gpt-(?:[5-9]|[1-9]\d+)(?:\.\d+)?-pro(?:-|$)/u.test(model)
+        // GPT-5+ Pro 仅接受 high；未显式要求推理档位时沿用服务端默认。
         ? activeEffort ? "high" : undefined
         : openAiEffort(model, effort);
     const grokReasoning = /^grok-4(?:[.-]|$)/u.test(model) || (/^grok-3-mini(?:-|$)/u.test(model) && activeEffort);

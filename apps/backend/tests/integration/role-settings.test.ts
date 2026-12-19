@@ -1089,15 +1089,16 @@ test("a stored key is rejected when the model service moves to another origin", 
       "RESOURCE_CREDENTIAL_STALE",
     );
 
-    await rejectsWithCode(
-      async () =>
-        app.app.services.resources.update(resourceId, {
-          config: {
-            protocol: "anthropic-messages",
-            baseUrl: "http://127.0.0.1:9101",
-          },
-        }),
-      "RESOURCE_CREDENTIAL_STALE",
+    const switchedProtocol = app.app.services.resources.update(resourceId, {
+      config: {
+        protocol: "openai-responses",
+        baseUrl: "http://127.0.0.1:9101",
+      },
+    });
+    assert.equal(
+      credentialOf(switchedProtocol as unknown as Record<string, unknown>).status,
+      "stored",
+      "同站点切换协议允许复用已保存密钥",
     );
 
     const replaced = app.app.services.resources.update(resourceId, {

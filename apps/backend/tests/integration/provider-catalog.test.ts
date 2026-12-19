@@ -122,10 +122,16 @@ test("目录翻页、重复游标保护和响应正文截止时间", async t => 
 test("官方端点参数与兼容网关隔离，厂商推理档位和用量开关区分", () => {
   const req = { modelName: "o3", system: "test", tools: [], messages: [], maxOutputTokens: 300 };
   const official = "https://api.openai.com/v1";
-  const wire = (url: string) => JSON.parse(serializeModelRequest("openai-chat", url, req));
-  assert.equal(wire(official).max_completion_tokens, 300);
-  assert.equal(wire(official).max_tokens, undefined);
-  assert.equal(wire(local).max_tokens, 300);
+  const wire = (url: string, modelName = req.modelName) =>
+    JSON.parse(serializeModelRequest("openai-chat", url, { ...req, modelName }));
+  for (const modelName of ["o3", "gpt-4.1", "gpt-6-sol", "gpt-6.2-sol", "gpt-future-x"]) {
+    assert.equal(wire(official, modelName).max_completion_tokens, 300);
+    assert.equal(wire(official, modelName).max_tokens, undefined);
+    assert.equal(wire(local, modelName).max_tokens, 300);
+    assert.equal(wire(local, modelName).max_completion_tokens, undefined);
+  }
+  assert.equal(wire("https://api.openai.com:443/v1", "gpt-6-sol").max_completion_tokens, 300);
+  assert.equal(wire("https://api.openai.com.example/v1", "gpt-6-sol").max_tokens, 300);
   assert.equal(JSON.parse(serializeModelRequest("openai-responses", official, req)).store, false);
   assert.equal(JSON.parse(serializeModelRequest("openai-chat", local, req, "zai")).stream_options, undefined);
   for (const reasoningEffort of ["low","medium","high"] as const) {

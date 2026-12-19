@@ -65,11 +65,16 @@ export function canonicalModel(protocol: string, id: string): string {
 }
 
 export function openAiOfficial(baseUrl: string): boolean {
-  return /^https:\/\/api\.openai\.com(?:\/|$)/i.test(baseUrl);
+  try {
+    return new URL(baseUrl.trim()).origin === "https://api.openai.com";
+  } catch {
+    return false;
+  }
 }
 
-export function chatOutputField(baseUrl: string, model: string): string {
-  return openAiOfficial(baseUrl) && /^(?:o[134]|gpt-5)(?:[.-]|$)/i.test(model) ? "max_completion_tokens" : "max_tokens";
+export function chatOutputField(baseUrl: string, _model?: string): string {
+  // OpenAI 官方 Chat Completions 统一使用 max_completion_tokens；兼容网关仍沿用 max_tokens。
+  return openAiOfficial(baseUrl) ? "max_completion_tokens" : "max_tokens";
 }
 
 export function chatUsageOptions(provider?: string): Record<string, unknown> {
