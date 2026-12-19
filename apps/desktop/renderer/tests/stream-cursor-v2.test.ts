@@ -269,3 +269,41 @@ test('重置期间回复结束仍保留余下两句，不在快照中直接读�
   assert.equal(snapshot().upcoming?.length, 2);
   assert.equal(ctx.state.current.pending?.terminal, 'completed');
 });
+
+test('流式引言后出现整份文档，终态和重连都恢复原文，不额外要求翻句', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const lead = '值班表如下。';
+  const rest = '\n\n---\n\n### 今晚\n\n- **甲**\n- 乙';
+  const full = lead + rest;
+  const [first, last] = page().segments;
+  const segments = [{ ...first!, text: lead, endOffset: lead.length },
+    { ...last!, text: rest.trimStart(), startOffset: lead.length + 2, endOffset: full.length }];
+  for (const restore of ['live', 'during', 'finished']) {
+    const { ctx, snapshot } = session();
+    ctx.state.current.pending = { ...pendingSubmission(), awaitingSubmission: false, executionId: 'exec' };
+    handleStreamEvent(ctx, { ...output, type: 'message_delta', streamEventId: 1, channel: 'scene', delta: lead });
+    handleStreamEvent(ctx, { ...output, type: 'message_segments', streamEventId: 2, replyMessageId: 'reply',
+      partial: true, segments: segments.slice(0, 1) });
+    assert.equal(snapshot().current?.text, lead);
+    if (restore !== 'live') {
+      const previous = ctx.state.current.pending;
+      ctx.state.current = { ...createEmptyState(), windowId: 'win' };
+      const ended = restore === 'finished';
+      hydratePage(ctx, { ...page(), items: [{ ...page().items[0]!, status: ended ? 'completed' : 'generating',
+        content: ended ? full : lead }], activeReply: ended ? null : { ...output, text: lead },
+        presentationAck: null, segments: ended ? segments : segments.slice(0, 1) }, previous);
+    }
+    if (restore !== 'finished') {
+      const source = { ...output, streamEpoch: ctx.state.current.streamEpoch };
+      handleStreamEvent(ctx, { ...source, type: 'message_delta', streamEventId: 8, channel: 'scene', delta: rest });
+      handleStreamEvent(ctx, { ...source, type: 'message_segments', streamEventId: 9, replyMessageId: 'reply', segments });
+      assert.equal(snapshot().current?.text, lead);
+      handleStreamEvent(ctx, { ...source, type: 'message_completed', streamEventId: 10, replyMessageId: 'reply' });
+    }
+    assert.equal(snapshot().messages.length, 1);
+    assert.equal(snapshot().current?.text, full, restore);
+    assert.equal(snapshot().current?.format, 'markdown');
+    assert.equal(snapshot().canAdvance, false);
+    assert.equal(ctx.state.current.pending, null);
+  }
+});

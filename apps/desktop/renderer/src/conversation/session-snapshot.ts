@@ -3,6 +3,7 @@
  * 并处理分页/事件抵达后的消息与句段合并。保持纯逻辑，便于测试。
  */
 import type { MessagePageView, MessageView, SegmentView } from './api-types';
+import { replyFormat } from '../../../../backend/src/domain/reply-format';
 import { isStreamCursor } from '../../../../backend/src/domain/conversation-stream';
 import type { PerfRow } from './history';
 import type { PerfScene } from './performance';
@@ -208,7 +209,8 @@ export function hydratePage(ctx: SessionContext, page: MessagePageView, previous
     const segments = active?.segments ?? grouped.get(message.messageId) ?? [];
     // 重置期间生成可能已结束。若仍在读同一条回复，保留未揭示的末段，继续按句推进。
     const finishing = !activeReply && !page.awaitingReply && previous?.replyMessageId === message.messageId &&
-      previous.shown < segments.length && (message.status === 'completed' || message.status === 'interrupted');
+      previous.shown < segments.length && (message.status === 'completed' || message.status === 'interrupted') &&
+      !(message.status === 'completed' && replyFormat(message.content));
     if (active || finishing) {
       const executionId = active?.executionId ?? previous!.executionId;
       const outputEpoch = active ? active.outputEpoch : previous?.outputEpoch;
@@ -279,6 +281,16 @@ export function mergeMessageIntoState(current: SessionState, message: MessageVie
   if (!current.messages.has(message.messageId)) {
     current.messages.set(message.messageId, { record: message, segments });
   }
+}
+
+/** 流式首句可早于标题或列表发布。等全文确认是文档，才恢复句段之间的原始标点和空行。 */
+export function restoreDocument(state: SessionState, pending: PendingReply) {
+  const content = pending.sceneText ?? pending.messageRecord?.content;
+  if (!content || pending.segments.length < 2 || !replyFormat(content)) return false;
+  pending.messageRecord = { ...syntheticReplyRecord(pending, nextMessageSequence(state.messages.ordered)), content };
+  const revision = revisionOf(pending);
+  pending.revision = { ...revision, messageRevision: revision.messageRevision + 1 };
+  return true;
 }
 
 /** 把终态回复从 pending 并入已保存消息，并推进当前行。 */

@@ -15,7 +15,7 @@ import type {
   SessionState
 } from './session-types';
 import { applySegmentPatch, createEmptyState, LIMIT, mergeSceneTask, pendingSubmission, rememberScene, revealThrough } from './session-types';
-import { applyAnnotationUpdate, hydratePage, mergeTerminalReply, pendingRows, projectionsFor, shownRows } from './session-snapshot';
+import { applyAnnotationUpdate, hydratePage, mergeTerminalReply, pendingRows, projectionsFor, restoreDocument, shownRows } from './session-snapshot';
 import { revisionOf } from './session-projection-cache';
 import { latestRoundMessages } from './latest-turn';
 
@@ -252,8 +252,10 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
         pending.channel = 'phone';
         pending.phoneText = (pending.phoneText ?? '') + payload.delta;
         ctx.emit({ reason: 'ready' });
+      } else if (pending && payload.channel === 'scene' && typeof payload.delta === 'string') {
+        pending.sceneText = (pending.sceneText ?? pending.messageRecord?.content ?? '') + payload.delta;
       }
-      // 增量文字只用于恢复生成中内容；逐句展示使用 message_segments。
+      // 增量原文尚未判定为文档，逐句展示只用 message_segments。
       return;
     }
     case 'message_segments': {
@@ -324,7 +326,7 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
         if (Array.isArray(payload.attachments) && payload.attachments.length > 0) {
           pending.attachments = payload.attachments as MessageView['attachments'];
         }
-        if (payload.receiptReply === true) {
+        if (restoreDocument(current, pending) || payload.receiptReply === true) {
           // 终态直接发布：先等目标差分有界就绪，再与全部文字同帧揭示。
           requestReveal(ctx, pending, pending.segments.length, 'terminal');
           return;

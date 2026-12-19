@@ -172,6 +172,8 @@ export interface PendingReply {
   preparing?: { target: number; kind: 'first' | 'advance' | 'all' | 'terminal' };
   regenerates?: string;
   phoneText?: string;
+  /** 已发布的现场原文只用于终态判断文档。逐句演出继续以句段和阅读位置为准。 */
+  sceneText?: string;
   channel?: MessageChannel;
   stage?: string;
   receiptSummary?: string;
