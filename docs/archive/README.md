@@ -209,6 +209,7 @@
 
 ## 09-role-runtime-and-transfer
 
+- [用户资料与称呼替换（DL-276～279）](./09-role-runtime-and-transfer/role-runtime-and-transfer.md#12-用户资料与称呼替换) · 角色独立偏好、导入开场白、上下文与桌面专项
 - [工具图片与角色外置运行时](./09-role-runtime-and-transfer/role-runtime-and-transfer.md#11-工具图片与角色外置运行时) · 临时图片回执与多模态续轮、停机与删除收尾、单角色导出隔离
 - [外部工程 Agent 统一接入（DL-258）](./09-role-runtime-and-transfer/external-engineering-agents.md) · 六步实施与复核，含共享工程池、DeepSeek 真实调用、双 CLI 多轮修订、Windows 脱仓验证
 - [后端架构审查与收敛方案（DL-257、DL-260、DL-261）](./09-role-runtime-and-transfer/backend-architecture-review.md) · 六批实施与 Pi Core 对照、任务和工程验收、依赖方向与类型循环复核

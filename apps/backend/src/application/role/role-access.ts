@@ -1,4 +1,6 @@
 import { rolePaths } from "../../infra/backend-paths.js";
+import { resolveUserProfile } from "../../domain/user-profile.js";
+import { UserProfileStore } from "../../storage/role/user-profile-store.js";
 import {
   AppError,
   InvalidRoleIdError,
@@ -25,6 +27,12 @@ export class RoleAccess {
     private readonly dataRoot: string,
     private readonly notifications?: StreamNotificationPort,
   ) {}
+
+  /** 会话和开场白共用同一份可投递资料，用户编辑用的原始数据不进入角色卡。 */
+  userProfile(roleId: string, legacyName?: unknown) {
+    const profiles = new UserProfileStore(this.appStore);
+    return resolveUserProfile(profiles.role(roleId), () => profiles.global(), legacyName);
+  }
 
   getIndex(roleId: string): RoleIndexRecord {
     assertRoleId(roleId);

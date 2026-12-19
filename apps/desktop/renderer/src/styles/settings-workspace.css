@@ -708,6 +708,7 @@ html[data-motion="reduced"] .studio-shell:is([data-page="role-config"],[data-pag
 }
 .config-index-caption strong { font: 400 var(--nd-semantic-type-section-size)/1.3 var(--nd-semantic-font-title); color: var(--cfg-ink); }
 .config-local-page { container-type: inline-size; }
+.config-user-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: var(--nd-semantic-type-body-line); }
 .config-local-page .config-grp {
   grid-template-columns: clamp(128px, 18%, 194px) minmax(0,1fr);
   padding-block: clamp(16px, 3vh, 28px);

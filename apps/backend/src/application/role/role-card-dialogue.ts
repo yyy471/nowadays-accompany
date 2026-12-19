@@ -50,6 +50,7 @@ export function roleCardPayloadForDialogue(payload: Record<string, unknown>, use
   const project = (fields: Record<string, unknown>) => {
     const selected = { ...fields };
     delete selected.character_book;
+    delete selected.userCallName;
     delete selected.stageCardSet;
     if (!preserveExamples && !readCard) {
       if (typeof selected.description === "string") {
@@ -116,7 +117,7 @@ export function roleCardForDialogue(card: string, userMessages: readonly string[
     // 非 Markdown 标题只略去直接跟随的显式说话人行，后续自由段落的边界无法可靠推断。
     if (!fence && !skipped && !readExamples && /^\s*(?:对话示例|示例对话|Example Dialogues)\s*[:：]\s*$/iu.test(row)) {
       let end = i + 1;
-      while (end < lines.length && /^\s*(?:\{\{(?:user|char)\}\}|用户|角色|user|assistant|character)\s*[:：]/iu.test(lines[end]!)) end++;
+      while (end < lines.length && /^\s*(?:\{\{(?:user|char)\}\}|\(\(\s*user\s*\)\)|用户|角色|user|assistant|character)\s*[:：]/iu.test(lines[end]!)) end++;
       if (end > i + 1) {
         omitted = true;
         for (const line of lines.slice(i + 1, end)) {
@@ -147,7 +148,7 @@ export function roleCardForDialogue(card: string, userMessages: readonly string[
       else if (unattributed.length < 2 && /^[“「『"]/u.test(row.trim())) {
         unattributed.push(Array.from(row.trim()).slice(0, 100).join(""));
       } else if (!sampleProse && /[\p{L}]/u.test(row) &&
-          !/^(?:\{\{user\}\}|用户|对方|玩家|user)\s*[:：]/iu.test(row.trim())) {
+          !/^(?:\{\{user\}\}|\(\(\s*user\s*\)\)|用户|对方|玩家|user)\s*[:：]/iu.test(row.trim())) {
         sampleProse = Array.from(row.trim()).slice(0, 100).join("");
       }
     }
@@ -172,18 +173,18 @@ export interface SplitRoleCardResult {
   onDemandReference: string | null;
 }
 
-function stableJsonStringify(value: unknown): string {
+function stableJsonStringify(value: unknown, render: (text: string) => string): string {
   if (value === null || typeof value !== "object") {
-    return JSON.stringify(value);
+    return JSON.stringify(typeof value === "string" ? render(value) : value);
   }
   if (Array.isArray(value)) {
-    return `[${value.map((item) => stableJsonStringify(item)).join(",")}]`;
+    return `[${value.map((item) => stableJsonStringify(item, render)).join(",")}]`;
   }
   const record = value as Record<string, unknown>;
   const keys = Object.keys(record)
     .filter((key) => record[key] !== undefined)
     .sort();
-  return `{${keys.map((key) => `${JSON.stringify(key)}:${stableJsonStringify(record[key])}`).join(",")}}`;
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${stableJsonStringify(record[key], render)}`).join(",")}}`;
 }
 
 function deduplicatePayloadFields(
@@ -244,7 +245,7 @@ function extractOmittedScriptSections(
     const heading = fence ? null : /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/u.exec(row);
     if (!fence && !active && wanted.readExamples && /^\s*(?:对话示例|示例对话|Example Dialogues)\s*[:：]\s*$/iu.test(row)) {
       let end = i + 1;
-      while (end < lines.length && /^\s*(?:\{\{(?:user|char)\}\}|用户|角色|user|assistant|character)\s*[:：]/iu.test(lines[end]!)) end += 1;
+      while (end < lines.length && /^\s*(?:\{\{(?:user|char)\}\}|\(\(\s*user\s*\)\)|用户|角色|user|assistant|character)\s*[:：]/iu.test(lines[end]!)) end += 1;
       if (end > i + 1) {
         collected.push(...lines.slice(i, end));
         i = end - 1;
@@ -285,24 +286,26 @@ export function splitRoleCardForDialogue(
   definitionPayload: Record<string, unknown>,
   userMessages: readonly string[],
   adminSeat: boolean,
+  render: (text: string) => string = text => text,
 ): SplitRoleCardResult {
-  const coreText = adminSeat
+  const rawCore = adminSeat
     ? definitionText
     : roleCardForDialogue(definitionText, []);
+  const coreText = render(rawCore);
   const rawCorePayload = roleCardPayloadForDialogue(
     definitionPayload,
     [],
     adminSeat,
   );
   const seenTexts = new Set<string>();
-  const trimmedCore = coreText.trim();
+  const trimmedCore = rawCore.trim();
   const trimmedRaw = definitionText.trim();
   if (trimmedCore.length > 0) seenTexts.add(trimmedCore);
   if (trimmedRaw.length > 0) seenTexts.add(trimmedRaw);
   const dedupedPayload = deduplicatePayloadFields(rawCorePayload, seenTexts);
   const corePayloadJson =
     Object.keys(dedupedPayload).length > 0
-      ? stableJsonStringify(dedupedPayload)
+      ? stableJsonStringify(dedupedPayload, render)
       : null;
 
   if (adminSeat || userMessages.length === 0) {
@@ -316,12 +319,12 @@ export function splitRoleCardForDialogue(
 
   const extras: string[] = [];
   if (readCard) {
-    if (definitionText !== coreText) {
-      extras.push(`角色卡完整原文（按本轮用户要求临时提供）：\n${definitionText}`);
+    if (definitionText !== rawCore) {
+      extras.push(`角色卡完整原文（按本轮用户要求临时提供）：\n${render(definitionText)}`);
     }
     const fullPayload = roleCardPayloadForDialogue(definitionPayload, userMessages, false);
     const fullPayloadJson =
-      Object.keys(fullPayload).length > 0 ? stableJsonStringify(fullPayload) : null;
+      Object.keys(fullPayload).length > 0 ? stableJsonStringify(fullPayload, render) : null;
     if (fullPayloadJson !== null && fullPayloadJson !== corePayloadJson) {
       extras.push(`角色卡完整结构化字段（按本轮用户要求临时提供）：${fullPayloadJson}`);
     }
@@ -331,7 +334,7 @@ export function splitRoleCardForDialogue(
       readOpening,
     });
     if (omittedText.length > 0) {
-      extras.push(`角色卡按需片段（仅本轮参考，非已发生经历）：\n${omittedText}`);
+      extras.push(`角色卡按需片段（仅本轮参考，非已发生经历）：\n${render(omittedText)}`);
     }
     const onDemandPayload: Record<string, unknown> = {};
     const collectField = (source: Record<string, unknown>, key: "first_mes" | "mes_example") => {
@@ -354,7 +357,7 @@ export function splitRoleCardForDialogue(
       if (dataField && onDemandPayload.mes_example === undefined) collectField(dataField, "mes_example");
     }
     if (Object.keys(onDemandPayload).length > 0) {
-      extras.push(`角色卡按需结构化字段（仅本轮参考）：${stableJsonStringify(onDemandPayload)}`);
+      extras.push(`角色卡按需结构化字段（仅本轮参考）：${stableJsonStringify(onDemandPayload, render)}`);
     }
   }
 

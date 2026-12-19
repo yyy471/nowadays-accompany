@@ -1,4 +1,5 @@
 import { MemoryProgress } from './MemoryProgress';
+import { UserProfileSettings } from '../UserProfileSettings';
 import { describeCapabilities } from '../../model/model-catalog';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -489,6 +490,7 @@ export function RoleEditor({ editorRequest, onEditorHandled, roleId, roleCount, 
       }}/></div>{draft.isBuiltin && <small className="config-inline-hint" id={`config-builtin-name-${roleId}`}>常驻主角色 · 默认保留</small>}</Field>
       {draft.isBuiltin && <div className="config-ledger"><div className="config-ledger-label"><b>人物介绍</b></div><div className="config-ctl" data-dirty={bioDirty || undefined}><Textarea aria-label="人物介绍" disabled={saveBusy} rows={3} value={draft.bio} onChange={event => setDraft({ ...draft, bio: event.target.value })}/></div></div>}
       <Field label="人设" error={profileErrors.definition}><div className="config-ctl" data-dirty={definitionDirty || undefined}><Textarea ref={definitionRef} aria-label="角色设定" aria-describedby="config-definition-count" className="config-ruled" disabled={saveBusy} rows={4} value={draft.definition} onChange={event => { const definition = event.target.value; setDraft({ ...draft, definition }); if (profileErrors.definition && definition.trim()) setProfileErrors(previous => ({ ...previous, definition: undefined })); }}/></div><div className="config-field-foot"><span/><span className="config-count" id="config-definition-count"><b>{draft.definition.length}</b> 字</span></div></Field>
+      {active && section === 'profile' && <UserProfileSettings key={roleId} roleId={roleId}/>}
       {!draft.isBuiltin && (
         <StageCardEditorSection
           roleName={draft.name}

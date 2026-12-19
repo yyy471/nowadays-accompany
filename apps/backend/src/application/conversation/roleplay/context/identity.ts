@@ -28,6 +28,9 @@ export const identity: ContextProvider = ({ input, projection, card, policy }, d
   if (projection.corePayloadJson !== null) {
     stableLines.push(`设定附加信息：${projection.corePayloadJson}`);
   }
+  if (input.userPersona?.trim()) {
+    stableLines.push("【用户设定】以下是你预先知道的用户背景。", input.userPersona);
+  }
   stableLines.push(
     "角色卡给出性格底色，眼前关系以实际经历为准；不替用户说话、做决定或描写内心。",
     "按说话人区分对方告知、自己观察与个人猜测；未核对的原话与未确认结果不要编造，未知保持未知，引用他人发言先对得上原话。",

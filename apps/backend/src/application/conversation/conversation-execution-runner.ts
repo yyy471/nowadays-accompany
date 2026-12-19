@@ -628,6 +628,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const includeReflection = autonomy !== null && exchangeContext === null &&
         (autonomy.wakeId === null || !isFirstActivationWake(autonomy.wakeId));
       const roleplay = this.ctx.prompt.runtime.forExecution({
+        ...this.ctx.roleAccess.userProfile(roleId, initialRoleMeta.definitionPayload.userCallName),
         roleContext: initialRoleMeta, cardRuntime, nowIso: roundNowIso, stageJustChanged, pendingMessages,
         dialogueMode, storyContinue, dialoguePreset: resolvedPreset, replyChannel, sceneOutputMode: sceneOutput.mode,
         sceneLedger: promptSceneState && resolvedPreset

@@ -129,6 +129,8 @@ export interface RoleplayPromptInput extends ExperienceContext {
   /** 本执行冻结的当前时间戳 ISO；传入后跨工具轮/跨零点仍保持日期一致（B-08）。 */
   nowIso?: string;
   userCallName?: string;
+  /** 仅包含预先知晓时允许随角色卡投递的正文。 */
+  userPersona?: string;
   /** DL-235/236：显式指定的阶段标识（自主窗口/角色互聊从主直接窗口同步传参；缺省读 sceneLedger）。 */
   activeStageId?: string | null;
 }

@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { UserProfileStore } from "../../storage/role/user-profile-store.js";
+import type { SaveGlobalProfile, SaveRoleProfile } from "../../domain/user-profile.js";
 import { rolePaths } from "../../infra/backend-paths.js";
 import {
   AppError,
@@ -352,6 +354,21 @@ export class RoleService {
         };
       }
     });
+  }
+
+  globalUserProfile(update?: SaveGlobalProfile) {
+    const profiles = new UserProfileStore(this.appStore);
+    return update ? profiles.saveGlobal(update) : profiles.global();
+  }
+
+  roleUserProfile(roleId: string, update?: SaveRoleProfile) {
+    this.access.requireReady(roleId);
+    if (this.appStore.isRoleDeletionPending(roleId)) {
+      throw new AppError(409, "ROLE_DELETING", "角色正在删除。");
+    }
+    const profiles = new UserProfileStore(this.appStore);
+    const settings = update ? profiles.saveRole(roleId, update) : profiles.role(roleId);
+    return { ...settings, globalCallName: profiles.global().profile.callName };
   }
 
   getRole(roleId: string): RoleView {

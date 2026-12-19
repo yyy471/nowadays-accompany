@@ -324,6 +324,7 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
     const binding = (taskId && ctx.bindings.resolveChatForTask(roleId, taskId)) || ctx.bindings.resolveChat(roleId);
     const store = new RoomActorStore(db, roleId, ctx.timeZone);
     const role = store.getRoleContext();
+    const userProfile = ctx.roleAccess.userProfile(roleId, role.definitionPayload.userCallName);
     db.transaction(() => {
       db.prepare(`INSERT INTO executions(execution_id,role_id,window_id,trigger_type,status,state_version_loaded,created_at,updated_at,
         room_id,room_turn_id,room_turn_revision) VALUES(?,?,NULL,?,'running',?,?,?,?,?,?)`)
@@ -404,6 +405,7 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
       const taskBrief = ctx.prompt.buildTaskBrief(storage, roleId, taskId, executionId);
       const summary = permittedSummary(seat, turn);
       const prompt = ctx.prompt.buildSystemPrompt({
+        ...userProfile,
         roleContext: { ...role, state: roleState }, ...behavior.create(recall, now(), round),
         recallWarning: recall.warning, skillBriefs, warnings, tools,
         pendingMessages: [], taskBrief, continuation: input.pendingTask && taskBrief ? taskBrief : null,

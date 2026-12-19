@@ -1260,6 +1260,7 @@ export class ConversationService {
       }
 
       const renderedContent = resolveActiveRoleCardProjection({
+        userCallName: this.roleAccess.userProfile(roleId, role.definition.payload.userCallName).userCallName,
         definition: role.definition,
         displayName: role.displayName,
         ...localDateTimeLabelFromIso(now, this.timeZone),

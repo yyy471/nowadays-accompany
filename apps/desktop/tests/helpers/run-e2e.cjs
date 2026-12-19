@@ -26,6 +26,7 @@ const SUITE = [
   "startup-flow-fixes.e2e.cjs",
   "settings-workspace.e2e.cjs",
   "settings-real-backend.e2e.cjs",
+  "user-profile.e2e.cjs",
   "module-export.e2e.cjs",
   "settings-review-fixes.e2e.cjs",
   "relations-desktop.e2e.cjs",

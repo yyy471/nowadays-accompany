@@ -188,6 +188,7 @@ export class DailyOutfitCoordinator implements OutfitPreparationPort {
       const window = storage.business.getDefaultWindow(roleId);
       const { state } = new SceneLedgerStore(db, roleId).getWindowState(window.windowId, window.dialogueMode);
       const projection = resolveActiveRoleCardProjection({
+        userCallName: this.deps.access.userProfile(roleId, role.definition.payload.userCallName).userCallName,
         definition: role.definition,
         displayName: role.displayName,
         progression: state.progression,

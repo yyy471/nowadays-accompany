@@ -45,6 +45,7 @@ import { savedImageModelOf } from '../image-config';
 import { useThemePreset } from '../ui/presets';
 import { ConfigThemeTransition } from '../ui/config-theme-transition';
 import { TokenUsageSection } from '../components/config/TokenUsageSection';
+import { UserProfileSettings } from '../components/config/UserProfileSettings';
 import { EngineeringSection } from '../components/config/EngineeringSection';
 import { useSettingsDrafts } from '../components/config/use-settings-drafts';
 import { canRestoreConfigFocus } from '../components/config/restore-focus';
@@ -79,7 +80,7 @@ export type { ConfigNavigationGuard, SettingsSection, WorkspaceRequest };
 
 const settingsIcons: Record<SettingsSection, IconName> = {
   model: 'slots', mcp: 'package', skill: 'notebook', roles: 'accounts',
-  usage: 'activity', local: 'settings', engineering: 'terminal',
+  usage: 'activity', local: 'settings', engineering: 'terminal', 'user-profile': 'user',
 };
 
 type Props = { page: string; roles: RoleListItem[]; currentId: string; roleListError: string; retryingRoles: boolean; onRetryRoles: () => void; onRoleDeleted: (id: string) => void; onRefresh: () => Promise<void>; onNavigate: (page: string) => void; navigationGuard?: MutableRefObject<ConfigNavigationGuard | null>; footerLeft?: HTMLElement | null; footerRight?: HTMLElement | null; workspaceRequest?: (WorkspaceRequest & { key: number }) | null; onConfigureResource: (roleId: string, resourceId: string) => void; onWorkspaceRequestHandled?: (key: number) => void };
@@ -780,6 +781,7 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
               sheetController.current?.open({ id: 'create-role', title: '新建角色', shape: 'full' });
             }}/>}
           {settingsActive && settingsSection === 'usage' && <TokenUsageSection active={true} />}
+          {settingsActive && settingsSection === 'user-profile' && <UserProfileSettings/>}
           {settingsActive && settingsSection === 'engineering' && <EngineeringSection models={resources.filter(item => item.kind === 'model' && item.enabled)}
             catalogError={resourceError} catalogReady={catalogReady.resources} onAddService={() => {
               serviceSource.current = { source: 'engineering', direct: true };

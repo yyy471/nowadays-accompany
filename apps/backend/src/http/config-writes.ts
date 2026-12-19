@@ -32,6 +32,7 @@ export const ROLE_CONFIG_WRITES: ReadonlySet<string> = new Set([
  * 因此也不会进入 classifyConfigWrite 的受保护范围。
  */
 export const ROLE_HOT_CONFIG_WRITES: ReadonlySet<string> = new Set([
+  "PUT /v1/roles/:roleId/user-profile",
   "PUT /v1/roles/:roleId/worldbooks",
   "PUT /v1/roles/:roleId/dialogue-preset",
   "POST /v1/roles/:roleId/dialogue-preset/sync",

@@ -236,13 +236,13 @@ function compileActiveStage(
     const content = prepareSlotText(extra.content, macros);
     if (content.length > 0) {
       slot(extra.content).push(
-        `<extra title="${escapeXmlAttr(extra.title)}">\n${content}\n</extra>`,
+        `<extra title="${escapeXmlAttr(renderPromptMacros(extra.title, macros))}">\n${content}\n</extra>`,
       );
     }
   }
 
   const coreXml = [
-    `<role_card name="${escapeXmlAttr(charName)}" stage="${escapeXmlAttr(stage.title)}">`,
+    `<role_card name="${escapeXmlAttr(charName)}" stage="${escapeXmlAttr(renderPromptMacros(stage.title, macros))}">`,
     ...coreBlocks,
     "</role_card>",
   ].join("\n");
@@ -261,8 +261,8 @@ function compileActiveStage(
         const lines = formatExampleLines(ex, macros);
         if (!lines.length) continue;
         const attrs = [
-          ex.title ? ` title="${escapeXmlAttr(ex.title)}"` : "",
-          ex.category ? ` category="${escapeXmlAttr(ex.category)}"` : "",
+          ex.title ? ` title="${escapeXmlAttr(renderPromptMacros(ex.title, macros))}"` : "",
+          ex.category ? ` category="${escapeXmlAttr(renderPromptMacros(ex.category, macros))}"` : "",
         ].join("");
         exampleXmlList.push(`<example${attrs}>\n${lines.join("\n")}\n</example>`);
       }

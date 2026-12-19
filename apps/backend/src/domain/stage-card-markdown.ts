@@ -177,7 +177,7 @@ export function parseDialogueExampleBlocks(
         parts = [];
       };
       for (const row of block.split("\n")) {
-        const userMatch = /^\s*(?:\{\{user\}\}|用户|User)\s*[:：]\s*(.*)$/iu.exec(row);
+        const userMatch = /^\s*(?:\{\{\s*user\s*\}\}|\(\(\s*user\s*\)\)|用户|User)\s*[:：]\s*(.*)$/iu.exec(row);
         if (userMatch) {
           flushTurn();
           activeSpeaker = "user";
@@ -217,12 +217,12 @@ export function parseDialogueExampleBlocks(
     }
     const itemTitle = /^\s*[-*]\s+\*\*\[([^\]]+)\]\*\*\s*$/u.exec(line) ??
       /^\s*[-*]\s+\*\*([^\n*]+)\*\*\s*$/u.exec(line);
-    if (itemTitle && i + 1 < lines.length && lines.slice(i + 1, i + 4).some((l) => /<START>|\{\{(?:user|char)\}\}/i.test(l))) {
+    if (itemTitle && i + 1 < lines.length && lines.slice(i + 1, i + 4).some((l) => /<START>|\{\{(?:user|char)\}\}|\(\(\s*user\s*\)\)/i.test(l))) {
       flushExample();
       currentTitle = itemTitle[1]!.trim();
       continue;
     }
-    if (/^\s*<START>\s*$/iu.test(line) && bufferLines.some((l) => /\{\{(?:user|char)\}\}/i.test(l))) {
+    if (/^\s*<START>\s*$/iu.test(line) && bufferLines.some((l) => /\{\{(?:user|char)\}\}|\(\(\s*user\s*\)\)/i.test(l))) {
       flushExample();
       bufferLines.push(line);
       continue;

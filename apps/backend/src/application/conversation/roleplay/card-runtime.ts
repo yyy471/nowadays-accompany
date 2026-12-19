@@ -1,4 +1,5 @@
 import { isAdminSeat } from "../../../domain/admin-seat.js";
+import { renderPromptMacros } from "../../../domain/prompt-macros.js";
 import {
   isMultiStageCardSet, readStageCardSetFromPayload, resolveActiveStage,
   type NowadaysStageCardSet, type StageCardItem,
@@ -104,8 +105,10 @@ export class CardRuntimeFactory {
         : new StandardCardRuntime(stage.stageId, project, supplement);
     }
     const { definitionText, definitionPayload } = role;
-    return new StandardCardRuntime(null, ({ userMessages }) => {
-      const legacy = splitRoleCardForDialogue(definitionText, definitionPayload, userMessages, admin);
+    return new StandardCardRuntime(null, ({ userMessages, displayName, userCallName }) => {
+      const macros = { roleName: displayName, ...(userCallName && { userName: userCallName }) };
+      const legacy = splitRoleCardForDialogue(definitionText, definitionPayload, userMessages, admin,
+        text => renderPromptMacros(text, macros));
       const style = legacySceneStyle(legacy.coreText, definitionPayload);
       return { ...legacy, style, hasAuthorStyle: !!style };
     }, supplement);

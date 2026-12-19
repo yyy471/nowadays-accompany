@@ -145,6 +145,21 @@ Vertex 的「连接 → 安全阈值」对四类可配置内容统一生效。�
   - `model` / `image-service` 常规创建、列表与详情视图均仅返回凭据状态不回显明文；模型资源详情支持在用户主动点击「显示」时通过 `POST /v1/resources/:resourceId/secret/reveal` 按需取回原文，默认仍以掩码文本形式编辑（未改则保留、清空则删除、改写则替换）；直填 `secret` 与 `config.credentialRef` 不可并存（`409 RESOURCE_CREDENTIAL_CONFLICT`）；更换 `protocol` 或站点（`baseUrl` origin 变更）而试图沿用旧密钥或未变更的 `credentialRef` 会被拒绝（`409 RESOURCE_CREDENTIAL_STALE`）。
   - `mcp` 资源 `config.env` 所有值统一脱敏返回 `***`；更新 `mcp` 时 `mergeRedactedMcpEnv` 将提交值仍为 `***` 的键保留库中原值。
 
+#### 2.4.1 用户资料与角色使用方式
+
+按 DL-276～279，用户在「设置 → 我的资料」维护全局资料，角色级入口为「角色配置 → 设定 → 我的身份」。两处共用称呼和自由文本两个字段。用户通过桌面或 CLI 自行管理，角色代办工具不提供资料读写接口。
+
+| 范围 | GET / PUT 路径 | PUT 请求字段 |
+| --- | --- | --- |
+| 全局 | `/v1/user-profile` | `expectedRevision`、`profile: { callName, persona }` |
+| 按角色 | `/v1/roles/:roleId/user-profile` | 在全局请求结构上增加 `source`（`global`、`custom`、`off`）和 `knowledge`（`natural`、`known`）。此处 `profile` 保存独立资料，切换来源时可以保留 |
+
+称呼为单行，去除首尾空白后最多 200 字符。设定最多 32,000 字符，保留换行。两者都允许留空。读取和写入成功均返回保存值与 `revision`，角色级另返回只读的 `globalCallName` 供用户核对。全局与各角色的版本分别从 0 开始，提交时用读取的版本作 `expectedRevision`。冲突返回 `409 USER_PROFILE_REVISION_CONFLICT`，保留编辑，用户可选择重新读取。
+
+这两类用户偏好写入本机应用库 `app_meta`，独立资料按角色 ID 隔离。删除角色索引时同一事务清理该角色的使用偏好，角色卡导出及角色迁移不携带资料配置。保存无需停机，新执行读取新值，工具续轮使用本次执行的快照。已经写入历史的开场白和消息保持原文。
+
+所有角色扮演场景用所选资料的称呼替换 `{{user}}` 和 `((user))`。未填写或关闭时用「你」。已有角色从未配置全局或独立资料时，兼容旧版已保存的 `userCallName`。默认使用全局资料、自然认识。只有选用资料且预先知晓时才随角色卡提供非空设定全文。关闭不读取全局资料作为替补。
+
 #### 本地 MCP 与 Skill 导入
 
 桌面按 DL-194、DL-268 导入本地扩展。MCP 新建表单识别 `mcpServers` 或单个 stdio 配置，多服务可选择本次添加项。草稿通过 `POST /v1/resources/mcp/probe` 启动测试，读取工具清单并关闭进程。Skill 的 `POST /v1/resources/skills/discover` 读取单包或一级子目录的名称与用途，`POST /v1/resources/skills/import` 将勾选项原子登记为各自独立的资源。技能文件沿用所选目录，历史绑定的整库路径仍可按需发现和读取技能。

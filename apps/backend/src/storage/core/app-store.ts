@@ -1,4 +1,5 @@
 import { isAdminSeat } from "../../domain/admin-seat.js";
+import { roleProfileKey } from "../role/user-profile-store.js";
 import { randomUUID } from "node:crypto";
 import {
   ResourceNotFoundError,
@@ -493,6 +494,7 @@ export class AppStore {
       this.db
         .prepare("DELETE FROM role_activity WHERE role_id = ?")
         .run(roleId);
+      this.db.prepare("DELETE FROM app_meta WHERE key = ?").run(roleProfileKey(roleId));
       this.db.prepare("DELETE FROM roles WHERE role_id = ?").run(roleId);
     })();
   }

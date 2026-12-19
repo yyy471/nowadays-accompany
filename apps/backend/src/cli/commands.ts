@@ -17,6 +17,15 @@ export async function runCli(
       return client.request("GET", "/v1/health");
     case "role":
       return runRole(rest, client);
+    case "user-profile": {
+      const [action, ...flags] = rest;
+      if (action !== "get" && action !== "put") throw new CliError("UNKNOWN_COMMAND", "用户资料支持 get 或 put");
+      const options = parseArgs(flags, action === "get" ? ["role"] : ["role", "json"]);
+      const path = options.has("role")
+        ? `/v1/roles/${encodeURIComponent(required(options, "role"))}/user-profile` : "/v1/user-profile";
+      return action === "get" ? client.request("GET", path)
+        : client.request("PUT", path, parseJsonObject(required(options, "json"), "--json"));
+    }
     case "state":
       return runState(rest, client);
     case "window":

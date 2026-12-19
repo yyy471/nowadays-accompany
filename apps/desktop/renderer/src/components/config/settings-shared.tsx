@@ -29,7 +29,7 @@ export function savedModelNameOf(resource: Resource): string {
 export type Binding = { capability: string; resourceId: string; modelName: string | null; enabled: boolean };
 export type Activity = { roleId: string; state: 'active' | 'stopping' | 'stopped'; running: boolean; initStatus: string };
 export type RoleSection = 'profile' | 'look' | 'models' | 'worldbooks' | 'presets' | 'ext' | 'quota' | 'done';
-export type SettingsSection = 'model' | 'mcp' | 'skill' | 'roles' | 'usage' | 'local' | 'engineering';
+export type SettingsSection = 'model' | 'mcp' | 'skill' | 'roles' | 'usage' | 'local' | 'engineering' | 'user-profile';
 export type CapabilityTarget = 'chat' | 'memory' | 'voice' | 'image';
 export type EditorRequest = { roleId: string; target: CapabilityTarget; binding?: { resourceId: string; modelName: string } };
 export type OpenSettingsOptions = {
@@ -42,8 +42,8 @@ export type OpenSettingsOptions = {
 };
 export type Draft = { name: string; definition: string; revision: number; payload: Record<string, unknown>; isBuiltin: boolean; bio: string };
 export const roleSections: Array<[RoleSection, string, string]> = [['profile', '设定', '关于这个人'], ['look', '外观', '立绘与服饰'], ['models', '模型', '对话与演出'], ['worldbooks', '世界书', '角色知道的设定'], ['presets', '预设', '对话方式与条目'], ['ext', '扩展', '工具与知识'], ['quota', '自主额度', '属于自己的时间'], ['done', '完成度', '慢慢补全']];
-export const settingSections: Array<[SettingsSection, string, string]> = [['model', '模型', '服务与连接'], ['mcp', 'MCP', '工具服务'], ['skill', 'Skill', '方法与知识'], ['roles', '角色状态', '活动与停止'], ['usage', '用量', 'Token 消耗'], ['local', '本机', '此设备的偏好'], ['engineering', '工程', '工程模型与调度']];
-export const wideSection = (id: string) => id === 'roles' || id === 'usage' || id === 'engineering';
+export const settingSections: Array<[SettingsSection, string, string]> = [['model', '模型', '服务与连接'], ['mcp', 'MCP', '工具服务'], ['skill', 'Skill', '方法与知识'], ['roles', '角色状态', '活动与停止'], ['user-profile', '我的资料', '默认称呼与设定'], ['usage', '用量', 'Token 消耗'], ['local', '本机', '此设备的偏好'], ['engineering', '工程', '工程模型与调度']];
+export const wideSection = (id: string) => id === 'roles' || id === 'usage' || id === 'engineering' || id === 'user-profile';
 export const modelBaseUrlPlaceholder = (adapter: string) => defaultModelBaseUrl(adapter) || 'https://…/v1';
 export const modelAdapterLabel = (adapter: string) => MODEL_ADAPTER_OPTIONS.find(option => option.value === adapter)?.label ?? adapter;
 export type RoleDirty = { profile: boolean; models: boolean; voice: boolean; image: boolean; worldbooks: boolean; presets: boolean; ext: boolean; quota: boolean };

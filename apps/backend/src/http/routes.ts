@@ -104,6 +104,7 @@ import {
   updateWindowSceneStateSchema,
 } from "./schemas.js";
 import { parseBody, queryInt } from "./validation.js";
+import { saveGlobalProfileSchema, saveRoleProfileSchema } from "../domain/user-profile.js";
 import { startSse } from "./sse.js";
 import { registerAppearanceRoutes } from "./appearance-routes.js";
 import { registerMessageAttachmentRoutes } from "./message-attachment-routes.js";
@@ -129,6 +130,16 @@ export function registerApiRoutes(
   version: string,
 ): Router {
   registerRoomRoutes(router, services);
+  router.add("GET", "/v1/user-profile", () => ({ status: 200, body: services.roles.globalUserProfile() }));
+  router.add("PUT", "/v1/user-profile", async ({ request }) => ({
+    status: 200, body: services.roles.globalUserProfile(parseBody(saveGlobalProfileSchema, await readJsonBody(request))),
+  }));
+  router.add("GET", "/v1/roles/:roleId/user-profile", ({ params }) => ({
+    status: 200, body: services.roles.roleUserProfile(params.roleId ?? ""),
+  }));
+  router.add("PUT", "/v1/roles/:roleId/user-profile", async ({ params, request }) => ({
+    status: 200, body: services.roles.roleUserProfile(params.roleId ?? "", parseBody(saveRoleProfileSchema, await readJsonBody(request))),
+  }));
   for (const route of ["list", "call", "skill/read", "skill/run"]) {
     router.add("POST", "/v1/internal/tool-proxy/" + route, async ({ request }) => ({
       status: 200, body: await services.toolProxy.forward(request, route),

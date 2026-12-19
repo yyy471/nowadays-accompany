@@ -1,7 +1,7 @@
 /**
  * 全系统统一模板宏与注释解析器（DL-240 / DL-235）：
  * - 统一剥离酒馆/作者注释宏 `{{// ...}}`，绝不将其送入模型上下文；
- * - 统一替换 `{{char}}`（当前角色名）、`{{user}}`（用户称呼，未设置回退为「你」）与
+ * - 统一替换 `{{char}}`（当前角色名）、`{{user}}` / `((user))`（用户称呼，未设置回退为「你」）与
  *   基于冻结本地时钟的日期/时间宏（`{{date}}`、`{{time}}`、`{{weekday}}`、`{{today}}`）。
  */
 
@@ -50,8 +50,9 @@ export function renderPromptMacros(
       ? ctx.userName.trim()
       : "你";
   return withoutComments.replace(
-    /\{\{\s*(char|user|date|today|time|weekday)\s*\}\}/giu,
-    (match, rawMacro: string) => {
+    /\{\{\s*(char|user|date|today|time|weekday)\s*\}\}|\(\(\s*user\s*\)\)/giu,
+    (match, rawMacro: string | undefined) => {
+      if (!rawMacro) return userLabel;
       switch (rawMacro.toLowerCase()) {
         case "char":
           return ctx.roleName;

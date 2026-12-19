@@ -10,6 +10,7 @@ import type { AgentSystemPrompt } from "../agent-system-prompt.js";
 /** 工具续轮只替换角色状态和本轮材料。身份、阶段、输入、协议与时间沿用执行快照。 */
 export type RoleplayTurnSnapshot = Readonly<Pick<RoleplayPromptInput,
   | "roleContext" | "cardRuntime" | "stageJustChanged" | "pendingMessages" | "dialogueMode"
+  | "userCallName" | "userPersona"
   | "storyContinue" | "dialoguePreset" | "replyChannel" | "nowIso" | "sceneLedger" | "sceneOutputMode" | "comparisonEvaluation"
 >>;
 export type RoundInput = Omit<RoleplayPromptInput, keyof RoleplayTurnSnapshot> & {

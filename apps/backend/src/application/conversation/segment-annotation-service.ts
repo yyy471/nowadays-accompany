@@ -478,6 +478,7 @@ export class SegmentAnnotationService {
             : messageScene.snapshot.progression
           : ledger.getWindowState(window.windowId, window.dialogueMode).state.progression;
         const projection = resolveActiveRoleCardProjection({
+          userCallName: this.access.userProfile(input.roleId, role.definitionPayload.userCallName).userCallName,
           displayName: role.displayName,
           definition: { text: role.definitionText, payload: role.definitionPayload },
           progression,

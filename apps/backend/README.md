@@ -60,6 +60,8 @@ $windowId = $role.defaultWindowId
 node --import tsx src/cli.ts role get --role $roleId
 ```
 
+用 `user-profile get` 读取「我的资料」，加 `--role <id>` 读取该角色的「我的身份」。用 `user-profile put --json @文件` 写入同一范围，角色级写入也要加 `--role <id>`。请求字段与修订冲突处理见[用户资料规范](../../docs/specs/role-config-and-activity.md#241-用户资料与角色使用方式)。
+
 角色创建即获得默认窗口，初始活动状态为 `stopped`（`GET /v1/roles/:roleId/activity` 可查）。修改角色设定、绑定、语音、生图、外观与额度等角色级配置前，目标角色须处于 `stopped`（可用 `activity stop --role $roleId` / `activity resume --role $roleId` 启停）；设定修订使用 `role update --role <id> --definition @文件 --expected-revision <当前版本>`，身份和已有记录保留。
 
 从 examples/model-anthropic.json、model-openai-chat.json、model-openai-responses.json 或 model-google-gemini.json 复制一份到 `.nowadays/model.json`，按实际服务修改 baseUrl；样例地址故意不可用。baseUrl 只接受 http/https，不能内嵌账号、查询串或片段，末尾斜杠会统一去掉；适配层按协议拼接 messages、chat/completions、responses 或 models/{model}:streamGenerateContent?alt=sse。google-gemini 同时支持 Vertex AI Express（`https://aiplatform.googleapis.com/v1/publishers/google`）、Google AI Studio（`https://generativelanguage.googleapis.com/v1beta`）与带项目路径的 Vertex AI；API Key 走 `x-goog-api-key` 请求头，也支持填 Google 服务账号 JSON 自动换取 Bearer 令牌。credentialRef 可为 `env:NOWADAYS_MODEL_API_KEY` 或 `file:<密钥文件绝对路径>`。环境引用应在启动后端前设置，后端进程才能读到；密钥不要放入样例或提交。

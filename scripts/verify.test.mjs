@@ -141,6 +141,7 @@ test("单文件改动保留直接引用和业务回归，跨模块合并不重�
   const imports = indexBackendImports(all);
   const cases = [
     ["src/scene/comfyui-client.ts", "comfyui-client", "scene-image-auto"],
+    ["src/domain/user-profile.ts", "user-profile", "roleplay-runtime", "staged-card-and-progression"],
     ["src/model/outbound-network.ts", "outbound-network", "network-proxy-settings"],
     ["src/mcp/browser/pages.ts", "managed-browser", "tool-images", "role-external-runtimes"],
     ["src/domain/worldbook.ts", "story-continue", "worldbook-lookup", "room-prefix-cache"],

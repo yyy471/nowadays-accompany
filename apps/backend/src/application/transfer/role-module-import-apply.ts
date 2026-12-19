@@ -45,10 +45,10 @@ function readTarget(storage: RoleStorage, roleId: string) {
   return { role, worldbooks, revision, appearance };
 }
 
-function writeStandaloneGreeting(storage: RoleStorage, roleId: string, windowId: string, now: string): void {
+function writeStandaloneGreeting(storage: RoleStorage, roleId: string, windowId: string, now: string, userCallName: string): void {
   const role = storage.business.getRole(roleId);
   const greeting = resolveActiveRoleCardProjection({
-    displayName: role.displayName, definition: role.definition, ...localDateTimeLabelFromIso(now),
+    displayName: role.displayName, definition: role.definition, userCallName, ...localDateTimeLabelFromIso(now),
   }).greetings[0];
   if (!greeting) return;
   if (!greeting.content.trim()) {
@@ -183,7 +183,7 @@ export class RoleModuleImportApply {
       for (const item of plan.experience) writeExperience(storage, roleId, windowId, item, journal, now);
       if (created && (plan.standaloneCard || commit.kind === "publication" && plan.card)
           && !plan.experience.some(item => item.module === "conversations")) {
-        writeStandaloneGreeting(storage, roleId, windowId, now);
+        writeStandaloneGreeting(storage, roleId, windowId, now, this.deps.roleAccess.userProfile(roleId).userCallName);
       }
       journal.recordCommit(db, now);
     };

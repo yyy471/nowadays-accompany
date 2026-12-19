@@ -3,11 +3,14 @@ import test from "node:test";
 import { RoleplayRuntimeFactory } from "../../src/application/conversation/roleplay/roleplay-runtime.js";
 import type { CardExtensionSlot } from "../../src/application/conversation/roleplay/card-runtime.js";
 import type { RoleContext, RoleplayPromptInput } from "../../src/application/conversation/roleplay/prompt-input.js";
-import { createDefaultRoleDialoguePresetConfig, resolveEffectiveRolePreset } from "../../src/domain/dialogue-preset.js";
+import { buildManualDialoguePreset, createDefaultRoleDialoguePresetConfig, resolveEffectiveRolePreset } from "../../src/domain/dialogue-preset.js";
 import { XIA_CHENG_BUILTIN_KEY } from "../../src/domain/admin-seat.js";
 import { createEmptyWindowSceneState } from "../../src/domain/scene-ledger.js";
 import { replayDialogueFacts } from "../../src/domain/dialogue-facts.js";
 import { STAGE_CARD_BUNDLE_SPEC } from "../../src/domain/stage-card.js";
+import { resolveUserProfile, type RoleProfile } from "../../src/domain/user-profile.js";
+import { renderPromptMacros } from "../../src/domain/prompt-macros.js";
+import { parseDialogueExampleBlocks } from "../../src/domain/stage-card-markdown.js";
 
 const now = () => new Date("2026-12-16T03:00:00Z");
 const settings = { now, timeZone: "Asia/Shanghai", maxToolRounds: 5 };
@@ -39,6 +42,67 @@ function input(roleContext: RoleContext, content = "你选哪个？"): RoleplayP
     sceneLedger: { enabled: false, state: createEmptyWindowSceneState("chat") },
   };
 }
+
+test("两种用户宏只展开一次，示例中的双括号说话人仍属于用户", () => {
+  assert.equal(renderPromptMacros("{{user}} / (( USER )) / {{char}}", { roleName: "林", userName: "{{date}}$1" }),
+    "{{date}}$1 / {{date}}$1 / 林");
+  assert.equal(renderPromptMacros("((user)) {{user}}", { roleName: "林", userName: "   " }), "你 你");
+  assert.deepEqual(parseDialogueExampleBlocks("<START>\n((user))：早。\n{{char}}：早啊，((user))。"),
+    [{ user: "早。", assistant: "早啊，((user))。" }]);
+});
+
+test("DL-279 每种渠道和卡片均按角色注入一次用户设定，关闭和自然认识不投递正文", () => {
+  const runtime = new RoleplayRuntimeFactory(settings);
+  const global = () => ({ revision: 1, profile: { callName: "林远", persona: "隐藏的全局背景" } });
+  const role: RoleProfile = { revision: 1, source: "custom", knowledge: "known",
+    profile: { callName: "冬青", persona: "一段独立设定\n保留 ((user)) 原文。" } };
+  const off = resolveUserProfile({ ...role, source: "off" }, () => assert.fail("关闭时不能读取全局"), "旧名");
+  const custom = resolveUserProfile(role, () => assert.fail("独立资料不能读取全局"));
+  const natural = resolveUserProfile({ ...role, source: "global", knowledge: "natural" }, global);
+  const staged = structured(true);
+  staged.definitionPayload.stageCardSet.stages[0]!.profile = "来客是((user))，代号{{user}}。";
+  const text = { ...textRole, definitionText: "来客是((user))，代号{{user}}。",
+    definitionPayload: { userCallName: "旧名", note: "转交给((user))" } };
+  const autonomy = { intent: "散步", resumed: false };
+  const scenes: Partial<RoleplayPromptInput>[] = [
+    {}, { replyChannel: "phone" }, { dialogueMode: "story", storyContinue: true }, { groupChat: true },
+    { autonomy }, { autonomy, tools: [{ source: "autonomy", name: "role_chat_reply", description: "", inputSchema: {},
+      execute: async () => { throw new Error("UNEXPECTED_TOOL"); } }] },
+  ];
+  for (const card of [text, staged, { ...text, isBuiltin: true, builtinKey: XIA_CHENG_BUILTIN_KEY }]) {
+    for (const scene of scenes) {
+      for (const [profile, name] of [[custom, "冬青"], [natural, "林远"], [off, "你"]] as const) {
+        const prompt = runtime.create({ ...input(card), ...scene, ...profile });
+        assert.ok(prompt.stablePrefix?.includes(`来客是${name}，代号${name}。`));
+        assert.equal(prompt.stablePrefix!.split(role.profile.persona).length, profile === custom ? 2 : 1);
+        assert.doesNotMatch(JSON.stringify(prompt), /隐藏的全局背景|旧名/u);
+        if (profile !== custom) assert.doesNotMatch(JSON.stringify(prompt), /一段独立设定/u);
+      }
+    }
+  }
+});
+
+test("没有占位符的卡也注入已知正文，预设的静态与动态条目沿用同一称呼", () => {
+  const preset = createDefaultRoleDialoguePresetConfig();
+  preset.presetSnapshot = buildManualDialoguePreset({ name: "称呼测试", description: "", items: [
+    { id: "one", title: "固定", kind: "prompt", text: "等待((user))", enabled: true, channelScope: "all" },
+    { id: "two", title: "时间", kind: "prompt", text: "{{time}}问候{{user}}", enabled: true, channelScope: "all" },
+  ] });
+  preset.presetId = preset.presetSnapshot.id;
+  const runtime = new RoleplayRuntimeFactory(settings);
+  const base = input(textRole);
+  const snapshot = { ...base, dialoguePreset: resolveEffectiveRolePreset(preset), userCallName: "星竹", userPersona: "喜欢海浪。" };
+  const execution = runtime.forExecution(snapshot);
+  snapshot.userCallName = "新称呼";
+  snapshot.userPersona = "新背景";
+  for (const stateVersion of [1, 2]) {
+    const prompt = execution.assembleRound({ ...base, roleState: { state: {}, stateVersion } });
+    assert.match(prompt.stablePrefix!, /喜欢海浪。/u);
+    assert.match(prompt.sessionStable!, /等待星竹/u);
+    assert.match(prompt.turnRequired!, /11:00问候星竹/u);
+    assert.doesNotMatch(JSON.stringify(prompt), /新称呼|新背景/u);
+  }
+});
 
 test("事实状态对所有直聊卡同构，禁止越过守则、活动渠道或专门的约定核对", () => {
   const runtime = new RoleplayRuntimeFactory(settings);
