@@ -1,14 +1,14 @@
-# 当前状态与待办（2026-12-17）
+# 当前状态与待办（2026-12-19）
 
 ## 待复核与真机联调焦点
 
-- **[RP 优化](./design/digital-life/rp-full-chain-development-plan.md)**　Phase 1～7 离线已独立复核（`unit` 14/14、`accept:offline` 21/21、红线 35/35，库 V69/V2/V5，默认 A）；待真实盲评、TTS 与 ComfyUI 联调。
+- **[RP 优化](./design/digital-life/rp-full-chain-development-plan.md)**　Phase 1～7 离线已独立复核（库 V69/V2/V5，默认 A）。[单人直聊收尾](./archive/05-model-settings-and-dialogue/roleplay-quality-evaluation.md#2026-12-19-直聊阶段完成依据与时间回查)六卡实测交付 33/33，阶段检查点 20/21，重开一致 15/15，完整门禁 12/12。两位评审共同指出 2 处补造经历，精确报时仍不稳。全链路真实盲评、TTS 与 ComfyUI 联调待做。
 
-- **直聊经历与时间连续性**　区分跳时、跨日、补叙与转述。两版各 38 轮，9 组重启一致。改口后能修正承诺，仍会补造空白期经历。见[对照与反例](./archive/05-model-settings-and-dialogue/roleplay-quality-evaluation.md#2026-12-16-直聊经历与时间连续性)。
+- **直聊连续性**　跨日改口可修正承诺，空白期仍有补造。[经历与时间对照](./archive/05-model-settings-and-dialogue/roleplay-quality-evaluation.md#2026-12-16-直聊经历与时间连续性)
 
-- **多阶段角色卡的边界与生效**　`d59fa4e` 触发轮沿用当前卡，复核后现场与短信各自承接。两版各 43 轮用卡符合预期，立即追问及时用新卡从 0/4 到 3/4，最多等 8 秒。见[阶段对照与独立复核](./archive/05-model-settings-and-dialogue/roleplay-quality-evaluation.md#2026-12-16-多阶段角色卡的边界与生效)。
+- **阶段生效**　触发轮沿用原卡，后续最多等 8 秒。新消息使证据过期时提前重判。[原阶段对照](./archive/05-model-settings-and-dialogue/roleplay-quality-evaluation.md#2026-12-16-多阶段角色卡的边界与生效)
 
-- **直聊后台异步提取**　`de0b7e4` 增加显式 `deferred` 模式，桌面默认沿用内联。业务库 V60 将待办与正文同事务保存，支持有序补写、重启恢复和过期结果丢弃。46 轮正文交付完成，11 次交叠追问正常接续，重放 25/25 一致。崩溃恢复可能再次计费。见[异步提取与实测](./archive/05-model-settings-and-dialogue/roleplay-quality-evaluation.md#2026-12-16-直聊后台异步提取)。
+- **直聊后台异步提取**　桌面默认内联，显式 `deferred` 支持有序补写和重启恢复，崩溃后可能再次计费。[异步提取与实测](./archive/05-model-settings-and-dialogue/roleplay-quality-evaluation.md#2026-12-16-直聊后台异步提取)
 
 - **直聊事实与目标分离**　`ed3dd52` 将现场事实与七种目标事件拆开，按原话核实发言人、步骤与阶段证据。固定样本正例 1/25 → 21/25，负例 25/25 未误记。能力问句仍保守处理，角色主动目标与文风收益待验证。见[事实与目标分离](./archive/05-model-settings-and-dialogue/roleplay-quality-evaluation.md#2026-12-16-事实与目标分离)。
 
