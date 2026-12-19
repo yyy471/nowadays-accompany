@@ -113,7 +113,7 @@ async function run(verify, entry = desktopDir) {
   await until(() => ev("document.querySelector('.config-footer-ident strong')?.textContent==='甲角色'"), 'role a');
 
   if (verify) {
-    await verify({ cmd, ev, until, nav, out, errors, longResourceName, longResourceAddress });
+    await verify({ cmd, ev, until, nav, out, errors, electronLog: () => logs, longResourceName, longResourceAddress });
     return;
   }
   await nav('模型');

@@ -104,7 +104,7 @@ function publish(id, source = 'autonomy_share', summary = id) {
   for (const res of notices) res.write(`id: ${JSON.stringify({a: 2, b: shares.length})}\nevent: share\ndata: ${JSON.stringify(payload)}\n\n`);
 }
 
-check(async ({cmd, ev, until, errors}) => {
+check(async ({cmd, ev, until, errors, electronLog}) => {
   const {tab, openRoleRow, click} = configControls(ev, until);
   const card = '.share-slip';
   const open = ".share-slip aside > button:last-child";
@@ -312,18 +312,21 @@ check(async ({cmd, ev, until, errors}) => {
   assert.equal(await ev("document.querySelector('.dialogue-chat').textContent.includes('短信内的私人内容')"), false);
   // 测试主进程在两次启用时分别隐藏、最小化原生窗口。只由通知点击恢复并定位。
   await cmd('Emulation.setFocusEmulationEnabled', { enabled: false });
-  const background = async () => {
-    await ev("window.nowadaysDesk.setShareNotifications(true)");
-    await until(() => ev("document.hidden"), '原生窗口不可见');
-  };
+  const observed = (pattern, name) => until(() => pattern.test(electronLog()), name);
   await observeLocation('native-scene');
-  await background();
+  await ev("window.nowadaysDesk.setShareNotifications(true)");
+  await observed(/SHARE_WINDOW 1 hide false false/, '原生窗口已隐藏');
+  await until(() => ev("document.hidden"), '网页随窗口隐藏');
   publish('native-scene');
+  await observed(/SHARE_WINDOW 1 show true false/, '点击通知后原生窗口重新显示');
   await until(() => ev("!document.hidden"), '通知点击恢复隐藏窗口');
   await locate('native-scene');
   assert.equal(await has('.dialogue-phone-log'), false);
-  await background();
+  await ev("window.nowadaysDesk.setShareNotifications(true)");
+  await observed(/SHARE_WINDOW 2 minimize (?:true|false) true/, '原生窗口已最小化');
+  await until(() => ev("document.hidden"), '网页随窗口最小化');
   publish('native-sms', 'autonomy_share', '第二封私人内容');
-  await until(() => ev("!document.hidden && document.activeElement?.id==='phone-message-native-sms'"), '还原最小化窗口并聚焦原短信');
+  await observed(/SHARE_WINDOW 2 restore true false/, '点击通知后原生窗口还原');
+  await until(() => ev("!document.hidden && document.activeElement?.id==='phone-message-native-sms' && document.activeElement.textContent.includes('第二封私人内容')"), '还原最小化窗口并聚焦原短信');
   assert.deepEqual(errors, []);
 }, route, path.join(__dirname, '../helpers/share-window.cjs'));
